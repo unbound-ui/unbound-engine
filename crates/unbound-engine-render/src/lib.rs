@@ -48,7 +48,7 @@ impl Default for FollowCameraRig {
             shake_intensity: 0.0,
             shake_decay: 4.5,
             shake_phase: 0.0,
-            fov_y_rad: 0.785_398_2,
+            fov_y_rad: std::f32::consts::FRAC_PI_4,
             near: 0.1,
             far: 200.0,
         }
@@ -107,8 +107,8 @@ impl FollowCameraRig {
         let shake_x = self.shake_phase.sin() * self.shake_intensity;
         let shake_z = (self.shake_phase * 1.37).cos() * self.shake_intensity;
         let shake_offset = Vec3::new(shake_x, 0.0, shake_z);
-        let focus = self.focus.add(shake_offset);
-        let position = focus.add(self.offset);
+        let focus = self.focus + shake_offset;
+        let position = focus + self.offset;
 
         CameraState {
             position: position.to_array(),

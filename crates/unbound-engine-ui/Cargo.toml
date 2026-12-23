@@ -10,5 +10,8 @@ unbound-ui.workspace = true
 unbound-widgets.workspace = true
 unbound-3d-ui.workspace = true
 
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+unbound-text = { workspace = true, features = ["backend-swash"] }
+
 [lints]
 workspace = true

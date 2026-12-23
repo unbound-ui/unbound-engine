@@ -87,7 +87,7 @@ impl SpatialHashGrid {
 #[must_use]
 pub fn resolve_circle_overlap(a: CircleBody, b: CircleBody) -> Option<Vec2> {
     let min_dist = a.radius.max(0.0) + b.radius.max(0.0);
-    let delta = a.position.sub(b.position);
+    let delta = a.position - b.position;
     let dist_sq = delta.length_sq();
     if dist_sq >= min_dist * min_dist {
         return None;

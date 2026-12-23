@@ -1,5 +1,7 @@
 //! 纯 CPU 轻量向量与变换类型（零外部数学库依赖）。
 
+use std::ops::{Add, Sub};
+
 /// 二维单精度向量（常用于水平面 XZ 移动、空间哈希与圆碰撞）。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Vec2 {
@@ -17,18 +19,6 @@ impl Vec2 {
     #[must_use]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
-    }
-
-    /// 向量加法。
-    #[must_use]
-    pub fn add(self, other: Self) -> Self {
-        Self::new(self.x + other.x, self.y + other.y)
-    }
-
-    /// 向量减法。
-    #[must_use]
-    pub fn sub(self, other: Self) -> Self {
-        Self::new(self.x - other.x, self.y - other.y)
     }
 
     /// 标量乘法。
@@ -73,6 +63,22 @@ impl Vec2 {
             self.x + (target.x - self.x) * t,
             self.y + (target.y - self.y) * t,
         )
+    }
+}
+
+impl Add for Vec2 {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self::new(self.x + other.x, self.y + other.y)
+    }
+}
+
+impl Sub for Vec2 {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self::new(self.x - other.x, self.y - other.y)
     }
 }
 
@@ -124,18 +130,6 @@ impl Vec3 {
         }
     }
 
-    /// 向量加法。
-    #[must_use]
-    pub fn add(self, other: Self) -> Self {
-        Self::new(self.x + other.x, self.y + other.y, self.z + other.z)
-    }
-
-    /// 向量减法。
-    #[must_use]
-    pub fn sub(self, other: Self) -> Self {
-        Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
-    }
-
     /// 标量乘法。
     #[must_use]
     pub fn scale(self, factor: f32) -> Self {
@@ -150,6 +144,22 @@ impl Vec3 {
             self.y + (target.y - self.y) * t,
             self.z + (target.z - self.z) * t,
         )
+    }
+}
+
+impl Add for Vec3 {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self::new(self.x + other.x, self.y + other.y, self.z + other.z)
+    }
+}
+
+impl Sub for Vec3 {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
     }
 }
 

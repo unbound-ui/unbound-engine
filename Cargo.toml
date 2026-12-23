@@ -32,7 +32,6 @@ unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52f
 unbound-gpu = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
 unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
 unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1", default-features = false }
-unbound-math = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
 unbound-text = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
 
 # 轻量基础依赖（与 unbound-3d 保持一致）
