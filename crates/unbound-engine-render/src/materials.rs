@@ -3,6 +3,7 @@
 //! 上游 `pbr.frag.slang` 中：
 //! - `base_color.rgb` 与顶点色 `v_color` 均按 sRGB 解码后相乘；
 //! - `emissive` 独立于 `v_color` 计算，不乘顶点色。
+//!
 //! 因此本模块负责将 `contracts.rs` 中的线性 RGB 转换为 sRGB，
 //! 并为不同视觉语义分配独立材质槽以避免单一白光自发光污染全场景。
 
