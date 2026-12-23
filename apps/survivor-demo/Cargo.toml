@@ -3,6 +3,10 @@ name = "survivor-demo"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+name = "survivor_demo"
+path = "src/lib.rs"
+
 [[bin]]
 name = "survivor-demo"
 path = "src/main.rs"

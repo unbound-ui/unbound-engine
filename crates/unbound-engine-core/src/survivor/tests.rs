@@ -425,3 +425,74 @@ fn stress_simulation_handles_over_200_concurrent_entities_cleanly() {
         assert!(entity.position.z.is_finite());
     }
 }
+
+#[test]
+fn starter_arc_bolt_one_shots_swarmer_and_pause_clears_camera_shake() {
+    let mut sim = started_sim(2026);
+    // 验证前 30 秒开局手感：1 级电弧弹可一击击杀普通群聚怪，避免开局坐牢。
+    let _ = sim.spawn_enemy_at(EnemyKind::Swarmer, Vec2::new(4.0, 0.0), false);
+    let mut killed = false;
+    for _ in 0..90 {
+        let out = sim.tick(1.0 / 60.0, &InputState::default());
+        if out.hud.kills >= 1 {
+            killed = true;
+            break;
+        }
+    }
+    assert!(killed, "Lv1 ArcBolt should quickly eliminate a Swarmer");
+
+    // 触发冲刺产生震屏，随后暂停并验证快照中相机震屏立即归零。
+    let dash_out = sim.tick(
+        1.0 / 60.0,
+        &InputState {
+            move_axis: Vec2::new(1.0, 0.0),
+            confirm_pressed: true,
+            ..InputState::default()
+        },
+    );
+    assert!(dash_out.scene.camera_target.shake_intensity > 0.0);
+    let (rem, total) = sim.dash_cooldown_remaining_and_total();
+    assert!(rem > 0.0 && total > 0.0 && rem <= total);
+
+    sim.apply_action(UiAction::PauseGame);
+    let paused = sim.tick(1.0 / 60.0, &InputState::default());
+    assert_eq!(paused.steps_executed, 0);
+    assert_eq!(paused.scene.camera_target.shake_intensity, 0.0);
+}
+
+#[test]
+fn meteor_orb_emits_falling_projectile_and_telegraph_snapshot() {
+    let mut sim = started_sim(777);
+    sim.set_weapon_level(WeaponKind::MeteorOrb, 2);
+    let _ = sim.spawn_enemy_at(EnemyKind::Brute, Vec2::new(5.0, 0.0), false);
+
+    let mut saw_falling_meteor = false;
+    let mut saw_meteor_ring = false;
+    for _ in 0..180 {
+        let out = sim.tick(1.0 / 60.0, &InputState::default());
+        if out
+            .scene
+            .projectiles
+            .iter()
+            .any(|p| p.weapon == WeaponKind::MeteorOrb && p.position.y > 0.5)
+        {
+            saw_falling_meteor = true;
+        }
+        if out
+            .scene
+            .telegraphs
+            .iter()
+            .any(|t| t.color[0] > 0.8 && t.color[1] > 0.4)
+        {
+            saw_meteor_ring = true;
+        }
+        if saw_falling_meteor && saw_meteor_ring {
+            break;
+        }
+    }
+    assert!(
+        saw_falling_meteor,
+        "expected falling MeteorOrb 3D projectile"
+    );
+    assert!(saw_meteor_ring, "expected warm MeteorOrb ground telegraph");
+}

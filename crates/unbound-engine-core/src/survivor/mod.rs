@@ -297,6 +297,13 @@ impl SurvivorSimulation {
         (1.0 - self.player.dash_cooldown / stats.dash_cooldown).clamp(0.0, 1.0)
     }
 
+    /// 返回玩家冲刺权威剩余冷却秒数与总冷却秒数 `(remaining, total)`。
+    #[must_use]
+    pub fn dash_cooldown_remaining_and_total(&self) -> (f32, f32) {
+        let total = self.player_stats().dash_cooldown.max(0.05);
+        (self.player.dash_cooldown.clamp(0.0, total), total)
+    }
+
     /// 返回玩家当前世界水平坐标。
     #[must_use]
     pub const fn player_position(&self) -> Vec2 {
@@ -1778,6 +1785,21 @@ impl SurvivorSimulation {
             })
             .collect();
 
+        // 为玩家陨石（非纯视觉玩家预警区）生成俯冲下落的 3D 陨石投射物快照，与地面预警圈呼应。
+        for hazard in &self.hazards {
+            if hazard.is_player_attack && !hazard.visual_only {
+                let progress = (hazard.elapsed / hazard.duration.max(1e-4)).clamp(0.0, 1.0);
+                let altitude = (1.0 - progress) * 14.0 + 0.55;
+                projectiles.push(ProjectileSnapshot {
+                    weapon: WeaponKind::MeteorOrb,
+                    position: Vec3::from_xz(hazard.center, altitude),
+                    direction: Vec3::new(0.0, -1.0, 0.0),
+                    radius: (hazard.radius * 0.22).clamp(0.38, 0.85),
+                    color: [1.0, 0.54, 0.16],
+                });
+            }
+        }
+
         let telegraphs = self
             .hazards
             .iter()
@@ -1789,6 +1811,12 @@ impl SurvivorSimulation {
             })
             .collect();
 
+        let effective_shake = if self.phase == GamePhase::Playing {
+            self.camera_shake
+        } else {
+            0.0
+        };
+
         RenderSceneSnapshot {
             phase: self.phase,
             interpolation_alpha: alpha,
@@ -1797,7 +1825,7 @@ impl SurvivorSimulation {
             camera_target: CameraTarget {
                 focus: Vec3::from_xz(interp_player, 0.0),
                 offset: CameraTarget::default().offset,
-                shake_intensity: self.camera_shake,
+                shake_intensity: effective_shake,
             },
             entities,
             projectiles,

@@ -1,9 +1,35 @@
-//! `unbound-engine`：统一聚合门面 crate，重导出核心仿真、渲染、音频与 UI 层。
+//! `unbound-engine`：统一聚合门面 crate，重导出核心仿真、渲染、音频、UI 层与窗口/3D 视口宿主接口。
 
+pub use unbound_3d_host as host_3d;
+pub use unbound_3d_ui as ui_3d;
+pub use unbound_app as app;
 pub use unbound_engine_audio as audio;
 pub use unbound_engine_core as core;
 pub use unbound_engine_render as render;
 pub use unbound_engine_ui as ui;
+pub use unbound_gpu as gpu;
+
+/// 常用集成预导入集合，便于应用层一站式引入核心契约与 3D 视口宿主接口。
+pub mod prelude {
+    pub use unbound_3d_host::Viewport3DHostController;
+    pub use unbound_3d_ui::{Viewport3DDesc, mount_viewport_3d_with_overlay};
+    pub use unbound_app::prelude::{
+        AppContext, AppEvent, AppKey, Application, Dim, DirtyFlags, EventOutcome, Modifiers,
+        RawNodeDesc, ViewBuilder, WindowConfig, run_windowed,
+    };
+    pub use unbound_engine_audio::{AudioEngine, ProceduralAudioBackend};
+    pub use unbound_engine_core::{
+        AudioEvent, GamePhase, GameSimulation, HudSnapshot, InputState, RenderSceneSnapshot,
+        SimulationStepOutput, SurvivorConfig, SurvivorSimulation, UiAction,
+    };
+    pub use unbound_engine_render::{
+        ProceduralSceneBatcher, SceneRenderer, ViewportBridge, ViewportBridgeConfig,
+    };
+    pub use unbound_engine_ui::{
+        InputMapper, SurvivorOverlayBuilder, SurvivorUiController, UiOverlayBuilder, UiScreen,
+    };
+    pub use unbound_gpu::ViewportId;
+}
 
 #[cfg(test)]
 mod tests {
