@@ -1,0 +1,5 @@
+[toolchain]
+channel = "nightly"
+# cargo-nextest 为第三方二进制，由 `pengj-templates-cli setup` 管理，不可写入 `components`
+components = ["rustfmt", "clippy"]
+profile = "minimal"
