@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-    # 在此处添加工作区成员 crate，例如 "crates/*" 或具体子目录
+    "crates/*",
 ]
 
 [workspace.package]
@@ -11,8 +11,6 @@ edition = "2024"
 # 放行 Cargo unused_dependencies 检查，避免 cargo-hakari 的 workspace-hack 空壳包与成员依赖在新版 nightly Cargo 下刷出大量误报警。
 [workspace.lints.cargo]
 unused_dependencies = "allow"
-
-
 
 [workspace.dependencies]
 
