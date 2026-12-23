@@ -1,0 +1,7 @@
+[package]
+name = "unbound-engine"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
