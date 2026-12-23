@@ -1,5 +1,9 @@
 //! 基于 XorShift64* 的确定性伪随机数生成器。
 
+use std::f32::consts::TAU;
+
+use crate::math::Vec2;
+
 /// 无全局状态的确定性伪随机数生成器。
 ///
 /// 相同种子在任意平台与线程上都会生成完全相同的随机序列，
@@ -25,6 +29,12 @@ impl DeterministicRng {
             seed
         };
         Self { state: safe_seed }
+    }
+
+    /// 返回当前内部状态值（便于快照或测试断言）。
+    #[must_use]
+    pub const fn state(&self) -> u64 {
+        self.state
     }
 
     /// 返回下一个 `u64` 伪随机数。
@@ -58,6 +68,33 @@ impl DeterministicRng {
         }
         min + (max - min) * self.next_f32()
     }
+
+    /// 按概率 `probability`（`0.0..=1.0`）返回是否命中。
+    pub fn chance(&mut self, probability: f32) -> bool {
+        if probability <= 0.0 {
+            return false;
+        }
+        if probability >= 1.0 {
+            return true;
+        }
+        self.next_f32() < probability
+    }
+
+    /// 返回单位圆上的随机方向向量。
+    pub fn unit_circle_dir(&mut self) -> Vec2 {
+        Vec2::from_angle(self.next_f32() * TAU)
+    }
+
+    /// 使用 Fisher-Yates 算法确定性原地打乱切片。
+    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
+        if slice.len() <= 1 {
+            return;
+        }
+        for i in (1..slice.len()).rev() {
+            let j = self.next_usize(i + 1);
+            slice.swap(i, j);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -71,6 +108,11 @@ mod tests {
         for _ in 0..16 {
             assert_eq!(a.next_u64(), b.next_u64());
         }
+        let mut arr_a = [1, 2, 3, 4, 5, 6];
+        let mut arr_b = [1, 2, 3, 4, 5, 6];
+        a.shuffle(&mut arr_a);
+        b.shuffle(&mut arr_b);
+        assert_eq!(arr_a, arr_b);
     }
 
     #[test]
@@ -79,5 +121,7 @@ mod tests {
         assert_ne!(rng.next_u64(), 0);
         let unit = rng.next_f32();
         assert!((0.0..1.0).contains(&unit));
+        let dir = rng.unit_circle_dir();
+        assert!((dir.length() - 1.0).abs() < 1e-5);
     }
 }

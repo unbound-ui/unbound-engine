@@ -1,8 +1,8 @@
-//! 二维空间哈希网格与圆碰撞分离计算（适用于水平面 XZ 群集实体）。
+//! 二维/三维空间哈希网格、批量圆碰撞分离与轻量投射物命中检测。
 
 use std::collections::HashMap;
 
-use crate::math::Vec2;
+use crate::math::{Vec2, Vec3};
 
 /// 参与二维空间查询与圆碰撞分离的轻量实体条目。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,7 +15,10 @@ pub struct CircleBody {
     pub radius: f32,
 }
 
-/// 均匀网格空间哈希索引。
+/// 二维均匀网格空间哈希索引（面向同屏 200+ 实体优化）。
+///
+/// 内部按固定格子边长分桶；查询按 `(gx, gy)` 坐标有序遍历，
+/// 当插入顺序确定时，查询结果顺序也保持 100% 确定性。
 #[derive(Debug)]
 pub struct SpatialHashGrid {
     cell_size: f32,
@@ -45,7 +48,7 @@ impl SpatialHashGrid {
         self.cell_size
     }
 
-    /// 清空全部桶数据但保留哈希表容量。
+    /// 清空全部桶数据但保留哈希表与桶容量，避免每帧重复堆分配。
     pub fn clear(&mut self) {
         for bucket in self.buckets.values_mut() {
             bucket.clear();
@@ -81,6 +84,83 @@ impl SpatialHashGrid {
     }
 }
 
+/// 三维均匀网格空间哈希索引（适用于带高度差的投射物、空中粒子或 3D 体积查询）。
+#[derive(Debug)]
+pub struct SpatialHashGrid3D {
+    cell_size: f32,
+    inv_cell_size: f32,
+    buckets: HashMap<(i32, i32, i32), Vec<u64>>,
+}
+
+impl SpatialHashGrid3D {
+    /// 创建指定网格单元边长的三维空间哈希索引。
+    #[must_use]
+    pub fn new(cell_size: f32) -> Self {
+        let safe_size = if cell_size.is_finite() && cell_size > 0.0 {
+            cell_size
+        } else {
+            2.0
+        };
+        Self {
+            cell_size: safe_size,
+            inv_cell_size: safe_size.recip(),
+            buckets: HashMap::new(),
+        }
+    }
+
+    /// 返回网格单元边长。
+    #[must_use]
+    pub const fn cell_size(&self) -> f32 {
+        self.cell_size
+    }
+
+    /// 清空全部桶数据并保留容量。
+    pub fn clear(&mut self) {
+        for bucket in self.buckets.values_mut() {
+            bucket.clear();
+        }
+    }
+
+    /// 插入一个三维实体到其中心所在体素单元。
+    pub fn insert(&mut self, id: u64, position: Vec3) {
+        let key = self.cell_key(position);
+        self.buckets.entry(key).or_default().push(id);
+    }
+
+    /// 查询覆盖指定球形区域的候选实体 ID 列表（按体素坐标有序输出，保持确定性）。
+    pub fn query_sphere(&self, center: Vec3, radius: f32, out: &mut Vec<u64>) {
+        out.clear();
+        let safe_radius = radius.max(0.0);
+        let min_key = self.cell_key(Vec3::new(
+            center.x - safe_radius,
+            center.y - safe_radius,
+            center.z - safe_radius,
+        ));
+        let max_key = self.cell_key(Vec3::new(
+            center.x + safe_radius,
+            center.y + safe_radius,
+            center.z + safe_radius,
+        ));
+
+        for gx in min_key.0..=max_key.0 {
+            for gy in min_key.1..=max_key.1 {
+                for gz in min_key.2..=max_key.2 {
+                    if let Some(bucket) = self.buckets.get(&(gx, gy, gz)) {
+                        out.extend_from_slice(bucket);
+                    }
+                }
+            }
+        }
+    }
+
+    fn cell_key(&self, pos: Vec3) -> (i32, i32, i32) {
+        let gx = (pos.x * self.inv_cell_size).floor() as i32;
+        let gy = (pos.y * self.inv_cell_size).floor() as i32;
+        let gz = (pos.z * self.inv_cell_size).floor() as i32;
+        (gx, gy, gz)
+    }
+}
+
 /// 计算两个圆发生重叠时应当施加的对称分离位移向量（返回 `Some(push_a)` 表示 `a` 需移动量，`b` 取反）。
 ///
 /// 若两圆未重叠，返回 `None`。当中心完全重合时沿 `+X` 方向推开避免零向量停滞。
@@ -102,10 +182,84 @@ pub fn resolve_circle_overlap(a: CircleBody, b: CircleBody) -> Option<Vec2> {
     Some(delta.scale(overlap / dist))
 }
 
+/// 轻量投射物扫掠线段与目标圆的命中检测（防高速投射物隧穿）。
+///
+/// 判断线段 `start -> end` 与中心 `target_center`、总碰撞半径 `combined_radius`
+/// 的圆是否相交，命中时返回最近点在线段上的归一化参数 `t`（`0.0..=1.0`）。
+#[must_use]
+pub fn segment_circle_hit(
+    start: Vec2,
+    end: Vec2,
+    target_center: Vec2,
+    combined_radius: f32,
+) -> Option<f32> {
+    let safe_radius = combined_radius.max(0.0);
+    let seg = end - start;
+    let seg_len_sq = seg.length_sq();
+    let t = if seg_len_sq <= 1e-10 {
+        0.0
+    } else {
+        ((target_center - start).dot(seg) / seg_len_sq).clamp(0.0, 1.0)
+    };
+    let closest = start + seg.scale(t);
+    if closest.distance_sq(target_center) <= safe_radius * safe_radius {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+/// 借助二维空间哈希对一组圆刚体执行一轮确定性批量分离推挤求解。
+///
+/// `grid` 与 `scratch` 由调用方复用以实现零热路径分配；`max_radius` 为最大实体半径。
+pub fn solve_circle_separations(
+    bodies: &mut [CircleBody],
+    grid: &mut SpatialHashGrid,
+    scratch: &mut Vec<u64>,
+    max_radius: f32,
+    relaxation: f32,
+) {
+    if bodies.len() < 2 {
+        return;
+    }
+
+    grid.clear();
+    for (idx, body) in bodies.iter().enumerate() {
+        grid.insert(idx as u64, body.position);
+    }
+
+    let factor = relaxation.clamp(0.05, 1.0);
+    let query_pad = max_radius.max(0.1);
+    let mut offsets = vec![Vec2::ZERO; bodies.len()];
+
+    for i in 0..bodies.len() {
+        let a = bodies[i];
+        grid.query_radius(a.position, a.radius + query_pad, scratch);
+        for &raw_j in scratch.iter() {
+            let j = raw_j as usize;
+            if j <= i || j >= bodies.len() {
+                continue;
+            }
+            if let Some(push) = resolve_circle_overlap(a, bodies[j]) {
+                let scaled = push.scale(factor);
+                offsets[i] = offsets[i] + scaled;
+                offsets[j] = offsets[j] - scaled;
+            }
+        }
+    }
+
+    for (body, offset) in bodies.iter_mut().zip(offsets) {
+        body.position = body.position + offset;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CircleBody, SpatialHashGrid, resolve_circle_overlap};
-    use crate::math::Vec2;
+    use super::{
+        CircleBody, SpatialHashGrid, SpatialHashGrid3D, resolve_circle_overlap, segment_circle_hit,
+        solve_circle_separations,
+    };
+    use crate::math::{Vec2, Vec3};
 
     #[test]
     fn spatial_hash_grid_finds_nearby_entities() {
@@ -119,6 +273,20 @@ mod tests {
         assert!(hits.contains(&1));
         assert!(hits.contains(&2));
         assert!(!hits.contains(&3));
+    }
+
+    #[test]
+    fn spatial_hash_grid_3d_finds_nearby_entities() {
+        let mut grid = SpatialHashGrid3D::new(2.0);
+        grid.insert(10, Vec3::new(0.5, 1.0, 0.5));
+        grid.insert(20, Vec3::new(1.2, 1.5, 0.8));
+        grid.insert(30, Vec3::new(12.0, 8.0, 12.0));
+
+        let mut hits = Vec::new();
+        grid.query_sphere(Vec3::new(0.8, 1.2, 0.6), 1.5, &mut hits);
+        assert!(hits.contains(&10));
+        assert!(hits.contains(&20));
+        assert!(!hits.contains(&30));
     }
 
     #[test]
@@ -142,5 +310,41 @@ mod tests {
             radius: 1.0,
         };
         assert_eq!(resolve_circle_overlap(a, far), None);
+    }
+
+    #[test]
+    fn segment_circle_hit_detects_swept_projectile() {
+        let hit = segment_circle_hit(
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(5.0, 0.4),
+            0.5,
+        );
+        assert!(hit.is_some());
+
+        let miss = segment_circle_hit(
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(5.0, 2.0),
+            0.5,
+        );
+        assert!(miss.is_none());
+    }
+
+    #[test]
+    fn solve_circle_separations_pushes_overlapping_crowd_apart() {
+        let mut bodies: Vec<CircleBody> = (0..220)
+            .map(|i| CircleBody {
+                id: i as u64,
+                position: Vec2::new((i % 15) as f32 * 0.4, (i / 15) as f32 * 0.4),
+                radius: 0.45,
+            })
+            .collect();
+        let mut grid = SpatialHashGrid::new(2.0);
+        let mut scratch = Vec::new();
+        let initial_min_dist = bodies[0].position.distance(bodies[1].position);
+        solve_circle_separations(&mut bodies, &mut grid, &mut scratch, 0.5, 0.8);
+        let after_dist = bodies[0].position.distance(bodies[1].position);
+        assert!(after_dist > initial_min_dist);
     }
 }

@@ -44,6 +44,12 @@ impl<T> EventBus<T> {
         self.queue.is_empty()
     }
 
+    /// 以只读切片查看尚未消费的事件。
+    #[must_use]
+    pub fn as_slice(&self) -> &[T] {
+        &self.queue
+    }
+
     /// 取出全部事件并清空内部队列（保留容量）。
     pub fn drain_all(&mut self) -> Vec<T> {
         let mut out = Vec::with_capacity(self.queue.len());
@@ -67,6 +73,7 @@ mod tests {
         bus.push(1_u32);
         bus.extend([2, 3]);
         assert_eq!(bus.len(), 3);
+        assert_eq!(bus.as_slice(), &[1, 2, 3]);
         assert_eq!(bus.drain_all(), vec![1, 2, 3]);
         assert!(bus.is_empty());
     }
