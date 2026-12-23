@@ -117,7 +117,10 @@ mod tests {
     fn materials_srgb_conversion_and_hit_flash_slot_work() {
         let mats = MaterialPalette::build_materials();
         assert_eq!(mats.len(), MaterialSlot::COUNT);
-        assert_eq!(mats[MaterialSlot::TelegraphRing.index()].alpha_mode, AlphaMode::Blend);
+        assert_eq!(
+            mats[MaterialSlot::TelegraphRing.index()].alpha_mode,
+            AlphaMode::Blend
+        );
         assert!(mats[MaterialSlot::TelegraphRing.index()].double_sided);
 
         // sRGB 转换提升暗部中间调且保持端点不变。

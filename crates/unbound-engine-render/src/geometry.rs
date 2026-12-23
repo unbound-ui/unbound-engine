@@ -700,7 +700,11 @@ pub fn append_boss_model(
     );
     for angle_deg in [0.0_f32, 90.0, 180.0, 270.0] {
         let a = angle_deg.to_radians();
-        let crown_off = rotate_y([a.cos() * r * 0.62, r * 2.95, a.sin() * r * 0.62], sin_y, cos_y);
+        let crown_off = rotate_y(
+            [a.cos() * r * 0.62, r * 2.95, a.sin() * r * 0.62],
+            sin_y,
+            cos_y,
+        );
         append_pyramid(
             armor.vertices,
             armor.indices,
