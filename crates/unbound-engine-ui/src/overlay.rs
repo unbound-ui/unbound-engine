@@ -1,10 +1,10 @@
 //! 基于 `unbound-ui` / `unbound-app` 的声明式 Survivor-like 局内外覆层构建器。
 
-use unbound_app::ViewBuilder;
 use unbound_app::prelude::{
-    Align, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, Dim, DividerDesc, Edges,
+    Align, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, Dim, DividerDesc,
     Justify, NodeFlags, ProgressDesc, RawNodeDesc, Rect, Token,
 };
+use unbound_app::{Edges, ViewBuilder};
 use unbound_engine_core::{HudSnapshot, UiAction};
 
 use crate::controller::{SurvivorUiController, UiScreen};
@@ -358,7 +358,10 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
                 } else {
                     for (idx, weapon) in vm.weapons.iter().enumerate() {
                         let label = if weapon.evolved {
-                            format!("[{}] {} EVO {}", weapon.icon_code, weapon.name, weapon.level)
+                            format!(
+                                "[{}] {} EVO {}",
+                                weapon.icon_code, weapon.name, weapon.level
+                            )
                         } else {
                             format!("[{}] {} LV {}", weapon.icon_code, weapon.name, weapon.level)
                         };
@@ -445,7 +448,8 @@ fn build_level_up_modal(vm: &LevelUpViewModel, view: &mut ViewBuilder<'_>) {
                         );
                         top.badge(
                             card_base + 3,
-                            BadgeDesc::tag(card.level_badge.as_str()).variant(BadgeVariant::Neutral),
+                            BadgeDesc::tag(card.level_badge.as_str())
+                                .variant(BadgeVariant::Neutral),
                         );
                     });
                     c.text_primary(
@@ -497,7 +501,11 @@ fn build_pause_menu(vm: &PauseMenuViewModel, view: &mut ViewBuilder<'_>) {
             let resume_btn = ButtonDesc::new(Rect::ZERO, "Resume [Esc]")
                 .with_variant(ButtonVariant::Primary)
                 .with_size(ButtonSize::Lg);
-            col.button_action(widget_keys::BTN_RESUME_GAME, resume_btn, UiAction::ResumeGame);
+            col.button_action(
+                widget_keys::BTN_RESUME_GAME,
+                resume_btn,
+                UiAction::ResumeGame,
+            );
 
             let mute_btn = ButtonDesc::new(Rect::ZERO, vm.mute_button_text)
                 .with_variant(ButtonVariant::Secondary)

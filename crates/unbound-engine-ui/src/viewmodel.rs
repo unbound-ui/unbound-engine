@@ -326,7 +326,9 @@ pub fn is_evolution_card(card: &UpgradeCard) -> bool {
         return true;
     }
     let lower_title = card.title.to_ascii_lowercase();
-    lower_title.contains("evolv") || lower_title.contains("super") || lower_title.contains("overdrive")
+    lower_title.contains("evolv")
+        || lower_title.contains("super")
+        || lower_title.contains("overdrive")
 }
 
 /// 从 [`HudSnapshot`] 与冲刺状态构建局内 HUD 视图模型。

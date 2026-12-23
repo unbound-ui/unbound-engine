@@ -170,7 +170,13 @@ impl InputMapper {
     }
 
     /// 根据视口内指针位置与视口宽高推导相对中心的归一化瞄准方向。
-    pub fn set_aim_from_viewport_cursor(&mut self, cursor_x: f32, cursor_y: f32, width: f32, height: f32) {
+    pub fn set_aim_from_viewport_cursor(
+        &mut self,
+        cursor_x: f32,
+        cursor_y: f32,
+        width: f32,
+        height: f32,
+    ) {
         if !cursor_x.is_finite()
             || !cursor_y.is_finite()
             || !width.is_finite()

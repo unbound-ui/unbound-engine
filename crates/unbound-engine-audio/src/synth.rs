@@ -194,7 +194,9 @@ impl ProceduralSynth {
             }
             let start_sample = (voice.delay_secs.max(0.0) * self.sample_rate_hz as f32) as usize;
             let voice_samples = (duration * self.sample_rate_hz as f32).ceil() as usize;
-            let end_sample = start_sample.saturating_add(voice_samples).min(total_samples);
+            let end_sample = start_sample
+                .saturating_add(voice_samples)
+                .min(total_samples);
             let voice_gain = if voice.gain.is_finite() {
                 voice.gain.clamp(0.0, 1.0) * clamped_gain
             } else {
@@ -212,7 +214,8 @@ impl ProceduralSynth {
             for (offset, slot) in buffer[start_sample..end_sample].iter_mut().enumerate() {
                 let t = offset as f32 * inv_sr;
                 let progress = (t / duration).clamp(0.0, 1.0);
-                let freq = voice.start_freq_hz + (voice.end_freq_hz - voice.start_freq_hz) * progress;
+                let freq =
+                    voice.start_freq_hz + (voice.end_freq_hz - voice.start_freq_hz) * progress;
                 let safe_freq = if freq.is_finite() {
                     freq.clamp(20.0, 20_000.0)
                 } else {
@@ -252,7 +255,9 @@ fn sample_waveform(waveform: Waveform, phase: f32, rng_state: &mut u32) -> f32 {
         Waveform::Sawtooth => 2.0 * phase - 1.0,
         Waveform::Noise => {
             // 确定性 LCG 伪随机白噪声，保证无头测试结果可复现。
-            *rng_state = rng_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *rng_state = rng_state
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
             let normalized = (*rng_state >> 9) as f32 / ((1_u32 << 23) as f32);
             normalized * 2.0 - 1.0
         }

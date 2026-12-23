@@ -126,7 +126,14 @@ impl AudioEventRouter {
 /// 路由各类武器发射音效。
 fn route_weapon_fired(weapon: WeaponKind) -> RoutedSfx {
     let (name, waveform, start_hz, end_hz, duration_secs, gain) = match weapon {
-        WeaponKind::ArcBolt => ("weapon_arc_bolt", Waveform::Square, 880.0, 320.0, 0.08, 0.38),
+        WeaponKind::ArcBolt => (
+            "weapon_arc_bolt",
+            Waveform::Square,
+            880.0,
+            320.0,
+            0.08,
+            0.38,
+        ),
         WeaponKind::OrbitBlade => (
             "weapon_orbit_blade",
             Waveform::Triangle,

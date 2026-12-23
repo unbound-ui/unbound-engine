@@ -23,7 +23,7 @@ mod tests {
         InputMapper, SurvivorOverlayBuilder, SurvivorUiController, UiOverlayBuilder, UiScreen,
         UpgradeCardCategory, format_countdown, resolve_widget_action, widget_keys,
     };
-    use unbound_app::prelude::{AppContext, AppEvent, Application, EventOutcome};
+    use unbound_app::prelude::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome};
     use unbound_app::testing::HeadlessTestHarness;
     use unbound_app::{AppKey, Modifiers, ViewBuilder};
     use unbound_engine_core::{
@@ -266,7 +266,7 @@ mod tests {
             _event: AppEvent,
             _ctx: &mut AppContext,
         ) -> EventOutcome {
-            EventOutcome::IGNORED
+            EventOutcome::new(DirtyFlags::NONE)
         }
 
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {

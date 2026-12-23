@@ -6,7 +6,9 @@ pub mod synth;
 use unbound_engine_core::AudioEvent;
 
 pub use router::{AudioEventRouter, ProceduralAudioBackend, RoutedSfx, SfxChannel, SynthesizedCue};
-pub use synth::{DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform};
+pub use synth::{
+    DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
+};
 
 /// 全局混音音量与静音状态。
 #[derive(Debug, Clone, Copy, PartialEq)]
