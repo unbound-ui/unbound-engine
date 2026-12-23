@@ -372,3 +372,5 @@ fn stress_220_entities_batching_and_scene_snapshot_stability() {
     );
     assert!(state.total_audio_events_routed > 0);
 }
+
+mod qa_wave4;
