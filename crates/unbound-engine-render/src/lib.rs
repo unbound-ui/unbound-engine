@@ -9,7 +9,9 @@ pub mod materials;
 use unbound_3d_core::{CameraState, LightingConfig, MeshData};
 use unbound_engine_core::RenderSceneSnapshot;
 
-pub use batcher::{BatchScratchBuffers, BatchStats, ProceduralSceneBatcher};
+pub use batcher::{
+    BatchScratchBuffers, BatchStats, ProceduralSceneBatcher, core_yaw_to_render_yaw,
+};
 pub use bridge::{ViewportBridge, ViewportBridgeConfig};
 pub use camera::{FollowCameraConfig, FollowCameraRig, ShakePreset};
 pub use materials::{
@@ -498,5 +500,90 @@ mod tests {
         let stats = bridge.sync_renderer_buffered(&mut batcher, &scene);
         assert!(stats.vertex_count > 0);
         let _pass = bridge.build_pass();
+    }
+
+    #[test]
+    fn player_facing_yaw_matches_world_xz_movement_direction() {
+        // 验证 Core 极角（0 => +X, -PI/2 => -Z, +PI/2 => +Z, PI => -X）与玩家前向面罩严格一致。
+        let cases = [
+            (0.0_f32, 1.0_f32, 0.0_f32),
+            (-std::f32::consts::FRAC_PI_2, 0.0, -1.0),
+            (std::f32::consts::FRAC_PI_2, 0.0, 1.0),
+            (std::f32::consts::PI, -1.0, 0.0),
+        ];
+
+        for (core_yaw, expected_dx, expected_dz) in cases {
+            let scene = RenderSceneSnapshot {
+                arena_half_extent: 12.0,
+                entities: vec![RenderEntitySnapshot {
+                    id: 1,
+                    kind: RenderEntityKind::Player,
+                    position: Vec3::ZERO,
+                    yaw_rad: core_yaw,
+                    radius: 0.6,
+                    hit_flash: 0.0,
+                    tint: [0.25, 0.7, 1.0],
+                }],
+                ..RenderSceneSnapshot::default()
+            };
+            let batcher = ProceduralSceneBatcher::new();
+            let mesh = batcher.build_mesh_data(&scene);
+            let fx_sub = mesh
+                .submeshes
+                .iter()
+                .find(|s| s.material_index == MaterialSlot::AllyEnergyFx.index())
+                .expect("player visor should emit into AllyEnergyFx");
+            let start = fx_sub.index_offset as usize;
+            let end = start + fx_sub.index_count as usize;
+            let mut sum_x = 0.0_f32;
+            let mut sum_z = 0.0_f32;
+            let count = (end - start) as f32;
+            for &idx in &mesh.indices[start..end] {
+                let p = mesh.vertices[idx as usize].position;
+                sum_x += p[0];
+                sum_z += p[2];
+            }
+            let avg_x = sum_x / count;
+            let avg_z = sum_z / count;
+            let dot = avg_x * expected_dx + avg_z * expected_dz;
+            assert!(
+                dot > 0.2,
+                "visor center ({avg_x:.3}, {avg_z:.3}) must align with ({expected_dx}, {expected_dz}) for yaw={core_yaw}"
+            );
+        }
+    }
+
+    #[test]
+    fn ally_and_enemy_telegraphs_route_to_distinct_material_slots() {
+        let scene = RenderSceneSnapshot {
+            arena_half_extent: 16.0,
+            telegraphs: vec![
+                TelegraphRingSnapshot {
+                    center: Vec3::new(0.0, 0.05, 0.0),
+                    radius: 3.0,
+                    progress: 0.5,
+                    color: [1.0, 0.16, 0.22],
+                },
+                TelegraphRingSnapshot {
+                    center: Vec3::new(4.0, 0.05, 0.0),
+                    radius: 4.0,
+                    progress: 0.5,
+                    color: [0.35, 0.92, 1.0],
+                },
+            ],
+            ..RenderSceneSnapshot::default()
+        };
+        let batcher = ProceduralSceneBatcher::new();
+        let mesh = batcher.build_mesh_data(&scene);
+        assert!(
+            mesh.submeshes
+                .iter()
+                .any(|s| s.material_index == MaterialSlot::TelegraphRing.index())
+        );
+        assert!(
+            mesh.submeshes
+                .iter()
+                .any(|s| s.material_index == MaterialSlot::AllyEnergyFx.index())
+        );
     }
 }

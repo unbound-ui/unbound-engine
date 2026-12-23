@@ -3,8 +3,8 @@
 use unbound_3d_core::{Aabb, CameraState, LightingConfig, MeshData, PbrVertex, Submesh};
 use unbound_3d_host::Viewport3DHostController;
 use unbound_engine_core::{
-    EnemyKind, ParticleSnapshot, ProjectileSnapshot, RenderEntityKind, RenderEntitySnapshot,
-    RenderSceneSnapshot, TelegraphRingSnapshot, Vec3, WeaponKind,
+    EnemyKind, GamePhase, ParticleSnapshot, ProjectileSnapshot, RenderEntityKind,
+    RenderEntitySnapshot, RenderSceneSnapshot, TelegraphRingSnapshot, Vec3, WeaponKind,
 };
 
 use crate::SceneRenderer;
@@ -398,13 +398,20 @@ impl ProceduralSceneBatcher {
             Self::emit_particle(particle, debris_v, debris_i);
         }
 
-        // 5. Boss/敌人地面蓄力预警圈（支持非零 center.y）。
+        // 5. 地面预警圈与技能冲击波（敌方红圈走 TelegraphRing，我方技能圈按冷暖色分流至我方特效槽）。
         for ring in &scene.telegraphs {
             if !is_finite_vec3(ring.center) {
                 continue;
             }
             stats.telegraph_count += 1;
-            Self::emit_telegraph(ring, ring_v, ring_i);
+            let linear = sanitize_linear_color(ring.color);
+            if is_enemy_projectile(linear) {
+                Self::emit_telegraph(ring, ring_v, ring_i);
+            } else if linear[0] > linear[2] * 1.35 {
+                Self::emit_telegraph(ring, ally_i_v, ally_i_i);
+            } else {
+                Self::emit_telegraph(ring, ally_e_v, ally_e_i);
+            }
         }
 
         stats.vertex_count = scratch.total_vertices();
@@ -424,7 +431,7 @@ impl ProceduralSceneBatcher {
             0.3
         };
         let pos = entity.position;
-        let yaw = entity.yaw_rad;
+        let yaw = core_yaw_to_render_yaw(entity.yaw_rad);
 
         match entity.kind {
             RenderEntityKind::Player => {
@@ -747,7 +754,14 @@ impl ProceduralSceneBatcher {
 
 impl SceneRenderer for ProceduralSceneBatcher {
     fn prepare_frame(&mut self, scene: &RenderSceneSnapshot, delta_seconds: f32) {
-        self.camera_rig.update(scene.camera_target, delta_seconds);
+        if scene.phase == GamePhase::Playing {
+            self.camera_rig.update(scene.camera_target, delta_seconds);
+        } else {
+            self.camera_rig.clear_shake();
+            let mut calm_target = scene.camera_target;
+            calm_target.shake_intensity = 0.0;
+            self.camera_rig.update(calm_target, delta_seconds);
+        }
     }
 
     fn build_mesh_data(&self, scene: &RenderSceneSnapshot) -> MeshData {
@@ -797,4 +811,18 @@ struct EntitySinks<'a> {
 
 fn is_finite_vec3(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// 将核心仿真约定的极角（`atan2(dz, dx)`，`0` 弧度指向 `+X`）
+/// 转换为渲染模型局部 `+Z` 前向的绕 Y 轴旋转角。
+///
+/// 经 `rotate_y([0, 0, 1], sin, cos) = [sin, 0, cos]` 验证：
+/// 当 `render_yaw = FRAC_PI_2 - core_yaw` 时，前向向量精确落在 `[cos(core_yaw), 0, sin(core_yaw)]`。
+#[must_use]
+pub fn core_yaw_to_render_yaw(core_yaw_rad: f32) -> f32 {
+    if core_yaw_rad.is_finite() {
+        std::f32::consts::FRAC_PI_2 - core_yaw_rad
+    } else {
+        std::f32::consts::FRAC_PI_2
+    }
 }

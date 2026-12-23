@@ -138,6 +138,11 @@ impl FollowCameraRig {
         self.shake_intensity
     }
 
+    /// 立即清空残余震屏（用于暂停、升级选卡与重开静默）。
+    pub fn clear_shake(&mut self) {
+        self.shake_intensity = 0.0;
+    }
+
     /// 按帧耗时平滑追随目标并严格单调衰减震屏。
     pub fn update(&mut self, target: CameraTarget, delta_seconds: f32) {
         let dt = sanitize_dt(delta_seconds);

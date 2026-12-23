@@ -121,7 +121,7 @@ pub const fn enemy_archetype(kind: EnemyKind) -> EnemyArchetype {
     match kind {
         EnemyKind::Swarmer => EnemyArchetype {
             kind,
-            max_hp: 26.0,
+            max_hp: 22.0,
             move_speed: 3.1,
             radius: 0.55,
             contact_damage: 9.0,

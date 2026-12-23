@@ -2127,10 +2127,14 @@ dependencies = [
 name = "unbound-engine"
 version = "0.1.0"
 dependencies = [
+ "unbound-3d-host",
+ "unbound-3d-ui",
+ "unbound-app",
  "unbound-engine-audio",
  "unbound-engine-core",
  "unbound-engine-render",
  "unbound-engine-ui",
+ "unbound-gpu",
 ]
 
 [[package]]
