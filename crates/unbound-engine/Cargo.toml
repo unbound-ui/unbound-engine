@@ -3,5 +3,11 @@ name = "unbound-engine"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+unbound-engine-core.workspace = true
+unbound-engine-render.workspace = true
+unbound-engine-audio.workspace = true
+unbound-engine-ui.workspace = true
+
 [lints]
 workspace = true
