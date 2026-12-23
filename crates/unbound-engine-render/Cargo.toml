@@ -1,0 +1,13 @@
+[package]
+name = "unbound-engine-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+unbound-engine-core.workspace = true
+unbound-3d-core.workspace = true
+unbound-3d-host.workspace = true
+unbound-gpu.workspace = true
+
+[lints]
+workspace = true

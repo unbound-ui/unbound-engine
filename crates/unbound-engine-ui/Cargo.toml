@@ -1,0 +1,14 @@
+[package]
+name = "unbound-engine-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+unbound-engine-core.workspace = true
+unbound-app.workspace = true
+unbound-ui.workspace = true
+unbound-widgets.workspace = true
+unbound-3d-ui.workspace = true
+
+[lints]
+workspace = true

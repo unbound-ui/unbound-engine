@@ -1,0 +1,14 @@
+[package]
+name = "survivor-demo"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "survivor-demo"
+path = "src/main.rs"
+
+[dependencies]
+unbound-engine.workspace = true
+
+[lints]
+workspace = true
