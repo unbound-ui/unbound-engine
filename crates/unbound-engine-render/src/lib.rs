@@ -1,14 +1,22 @@
 //! 渲染层核心抽象、相机跟随震屏、程序化 PBR 批次合并与宿主桥接配置。
 
-use unbound_3d_core::{
-    CameraProjection, CameraState, LightingConfig, MeshData, PbrMaterial, PbrVertex,
-    RenderQualityTier, Submesh,
+pub mod batcher;
+pub mod bridge;
+pub mod camera;
+pub mod geometry;
+pub mod materials;
+
+use unbound_3d_core::{CameraState, LightingConfig, MeshData};
+use unbound_engine_core::RenderSceneSnapshot;
+
+pub use batcher::{BatchScratchBuffers, BatchStats, ProceduralSceneBatcher};
+pub use bridge::{ViewportBridge, ViewportBridgeConfig};
+pub use camera::{FollowCameraConfig, FollowCameraRig, ShakePreset};
+pub use materials::{
+    HIT_FLASH_MATERIAL_THRESHOLD, MaterialPalette, MaterialSlot, apply_hit_flash_tint,
+    is_enemy_projectile, linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color,
+    survivor_lighting_config,
 };
-use unbound_3d_host::Viewport3DHostController;
-use unbound_engine_core::{
-    CameraTarget, RenderEntityKind, RenderEntitySnapshot, RenderSceneSnapshot, Vec3,
-};
-use unbound_gpu::ViewportId;
 
 /// 基于只读 [`RenderSceneSnapshot`] 的统一渲染器抽象。
 pub trait SceneRenderer {
@@ -25,485 +33,317 @@ pub trait SceneRenderer {
     fn lighting_config(&self) -> LightingConfig;
 }
 
-/// 平滑第三人称斜俯视跟随相机与震屏衰减控制器。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FollowCameraRig {
-    focus: Vec3,
-    offset: Vec3,
-    smoothing_speed: f32,
-    shake_intensity: f32,
-    shake_decay: f32,
-    shake_phase: f32,
-    fov_y_rad: f32,
-    near: f32,
-    far: f32,
-}
-
-impl Default for FollowCameraRig {
-    fn default() -> Self {
-        Self {
-            focus: Vec3::ZERO,
-            offset: Vec3::new(0.0, 18.0, 14.0),
-            smoothing_speed: 10.0,
-            shake_intensity: 0.0,
-            shake_decay: 4.5,
-            shake_phase: 0.0,
-            fov_y_rad: std::f32::consts::FRAC_PI_4,
-            near: 0.1,
-            far: 200.0,
-        }
-    }
-}
-
-impl FollowCameraRig {
-    /// 立即对齐至给定目标，跳过插值延迟。
-    pub fn snap_to(&mut self, target: CameraTarget) {
-        self.focus = target.focus;
-        self.offset = target.offset;
-        self.shake_intensity = target.shake_intensity.max(0.0);
-    }
-
-    /// 触发一次额外震屏脉冲（与当前强度取最大值防止叠加溢出）。
-    pub fn add_shake(&mut self, intensity: f32) {
-        if intensity.is_finite() && intensity > 0.0 {
-            self.shake_intensity = self.shake_intensity.max(intensity).min(3.0);
-        }
-    }
-
-    /// 返回当前剩余震屏强度。
-    #[must_use]
-    pub const fn shake_intensity(&self) -> f32 {
-        self.shake_intensity
-    }
-
-    /// 按帧耗时平滑追随目标并衰减震屏。
-    pub fn update(&mut self, target: CameraTarget, delta_seconds: f32) {
-        let dt = if delta_seconds.is_finite() && delta_seconds > 0.0 {
-            delta_seconds.min(0.25)
-        } else {
-            0.0
-        };
-        let blend = (1.0 - (-self.smoothing_speed * dt).exp()).clamp(0.0, 1.0);
-        self.focus = self.focus.lerp(target.focus, blend);
-        self.offset = self.offset.lerp(target.offset, blend);
-
-        let incoming_shake = if target.shake_intensity.is_finite() {
-            target.shake_intensity.max(0.0)
-        } else {
-            0.0
-        };
-        self.shake_intensity = self.shake_intensity.max(incoming_shake);
-        if self.shake_intensity > 1e-4 {
-            self.shake_phase += dt * 42.0;
-            self.shake_intensity = (self.shake_intensity - self.shake_decay * dt).max(0.0);
-        } else {
-            self.shake_intensity = 0.0;
-        }
-    }
-
-    /// 输出供 `unbound-3d-core` / `unbound-3d-host` 消费的 [`CameraState`]。
-    #[must_use]
-    pub fn camera_state(&self) -> CameraState {
-        let shake_x = self.shake_phase.sin() * self.shake_intensity;
-        let shake_z = (self.shake_phase * 1.37).cos() * self.shake_intensity;
-        let shake_offset = Vec3::new(shake_x, 0.0, shake_z);
-        let focus = self.focus + shake_offset;
-        let position = focus + self.offset;
-
-        CameraState {
-            position: position.to_array(),
-            target: focus.to_array(),
-            up: [0.0, 1.0, 0.0],
-            near: self.near,
-            far: self.far,
-            projection: CameraProjection::Perspective {
-                fov_y_rad: self.fov_y_rad,
-            },
-        }
-    }
-}
-
-/// 接入 `unbound-3d-host` 离屏视口的桥接配置骨架。
-#[derive(Debug, Clone, PartialEq)]
-pub struct ViewportBridgeConfig {
-    /// 与 `unbound-ui` 视口节点绑定的唯一 ID。
-    pub viewport_id: u64,
-    /// DevTools 显存统计标签。
-    pub debug_label: String,
-    /// 默认渲染画质档位。
-    pub quality_tier: RenderQualityTier,
-    /// 是否启用主光单向阴影贴图。
-    pub shadows_enabled: bool,
-    /// HDR 离屏背景清屏颜色（线性 RGBA）。
-    pub clear_color: [f32; 4],
-}
-
-impl Default for ViewportBridgeConfig {
-    fn default() -> Self {
-        Self {
-            viewport_id: 1,
-            debug_label: String::from("unbound-engine-survivor-viewport"),
-            quality_tier: RenderQualityTier::Studio,
-            shadows_enabled: true,
-            clear_color: [0.03, 0.04, 0.06, 1.0],
-        }
-    }
-}
-
-impl ViewportBridgeConfig {
-    /// 根据配置创建线程安全的 [`Viewport3DHostController`]。
-    #[must_use]
-    pub fn build_host_controller(&self) -> Viewport3DHostController {
-        let controller = Viewport3DHostController::new(ViewportId::new(self.viewport_id))
-            .with_debug_label(self.debug_label.clone());
-        controller.set_quality_tier(self.quality_tier);
-        controller.set_shadows_enabled(self.shadows_enabled);
-        controller.set_clear_color(self.clear_color);
-        controller
-    }
-}
-
-/// CPU 端程序化场景批次合并器。
-///
-/// 因上游 `unbound-3d-render` 为单 `MeshData` + 多 `Submesh` 架构，
-/// 此组件将竞技场、实体、投射物、粒子与地面预警圈统一打包为单个 [`MeshData`]。
-#[derive(Debug, Default)]
-pub struct ProceduralSceneBatcher {
-    camera_rig: FollowCameraRig,
-    lighting: LightingConfig,
-}
-
-impl ProceduralSceneBatcher {
-    /// 创建带默认灯光与斜俯视相机的批次合并器。
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            camera_rig: FollowCameraRig::default(),
-            lighting: LightingConfig::default(),
-        }
-    }
-
-    /// 获取可变相机控制器引用（例如外部触发震屏脉冲）。
-    pub fn camera_rig_mut(&mut self) -> &mut FollowCameraRig {
-        &mut self.camera_rig
-    }
-
-    /// 覆盖场景光照配置。
-    pub fn set_lighting(&mut self, lighting: LightingConfig) {
-        self.lighting = lighting;
-    }
-
-    /// 将完整场景快照批量同步至 [`Viewport3DHostController`]。
-    pub fn sync_to_host(&self, host: &Viewport3DHostController, scene: &RenderSceneSnapshot) {
-        host.set_camera(Some(self.camera_state()));
-        host.set_lighting(self.lighting_config());
-        host.set_mesh(self.build_mesh_data(scene));
-    }
-
-    fn append_box(
-        vertices: &mut Vec<PbrVertex>,
-        indices: &mut Vec<u32>,
-        center: [f32; 3],
-        half_extents: [f32; 3],
-        color: [f32; 3],
-    ) {
-        let base = vertices.len() as u32;
-        let [cx, cy, cz] = center;
-        let [hx, hy, hz] = half_extents;
-
-        // 顶面（+Y 法线）与四个侧面采用简洁 24 顶点硬法线立方体，确保光照边界锐利。
-        let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-            (
-                [0.0, 1.0, 0.0],
-                [
-                    [cx - hx, cy + hy, cz - hz],
-                    [cx - hx, cy + hy, cz + hz],
-                    [cx + hx, cy + hy, cz + hz],
-                    [cx + hx, cy + hy, cz - hz],
-                ],
-            ),
-            (
-                [0.0, -1.0, 0.0],
-                [
-                    [cx - hx, cy - hy, cz + hz],
-                    [cx - hx, cy - hy, cz - hz],
-                    [cx + hx, cy - hy, cz - hz],
-                    [cx + hx, cy - hy, cz + hz],
-                ],
-            ),
-            (
-                [0.0, 0.0, 1.0],
-                [
-                    [cx - hx, cy - hy, cz + hz],
-                    [cx + hx, cy - hy, cz + hz],
-                    [cx + hx, cy + hy, cz + hz],
-                    [cx - hx, cy + hy, cz + hz],
-                ],
-            ),
-            (
-                [0.0, 0.0, -1.0],
-                [
-                    [cx + hx, cy - hy, cz - hz],
-                    [cx - hx, cy - hy, cz - hz],
-                    [cx - hx, cy + hy, cz - hz],
-                    [cx + hx, cy + hy, cz - hz],
-                ],
-            ),
-            (
-                [1.0, 0.0, 0.0],
-                [
-                    [cx + hx, cy - hy, cz + hz],
-                    [cx + hx, cy - hy, cz - hz],
-                    [cx + hx, cy + hy, cz - hz],
-                    [cx + hx, cy + hy, cz + hz],
-                ],
-            ),
-            (
-                [-1.0, 0.0, 0.0],
-                [
-                    [cx - hx, cy - hy, cz - hz],
-                    [cx - hx, cy - hy, cz + hz],
-                    [cx - hx, cy + hy, cz + hz],
-                    [cx - hx, cy + hy, cz - hz],
-                ],
-            ),
-        ];
-
-        for (face_idx, (normal, corners)) in faces.iter().enumerate() {
-            let v_offset = base + (face_idx as u32) * 4;
-            let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-            for (corner_idx, pos) in corners.iter().enumerate() {
-                vertices.push(
-                    PbrVertex::new(*pos, *normal)
-                        .with_uv0(uvs[corner_idx])
-                        .with_color(color),
-                );
-            }
-            indices.extend_from_slice(&[
-                v_offset,
-                v_offset + 1,
-                v_offset + 2,
-                v_offset,
-                v_offset + 2,
-                v_offset + 3,
-            ]);
-        }
-    }
-
-    fn append_ground_quad(
-        vertices: &mut Vec<PbrVertex>,
-        indices: &mut Vec<u32>,
-        center: [f32; 3],
-        half_x: f32,
-        half_z: f32,
-        color: [f32; 3],
-    ) {
-        let base = vertices.len() as u32;
-        let [cx, cy, cz] = center;
-        let normal = [0.0, 1.0, 0.0];
-        let corners = [
-            ([cx - half_x, cy, cz - half_z], [0.0, 0.0]),
-            ([cx - half_x, cy, cz + half_z], [0.0, 1.0]),
-            ([cx + half_x, cy, cz + half_z], [1.0, 1.0]),
-            ([cx + half_x, cy, cz - half_z], [1.0, 0.0]),
-        ];
-        for (pos, uv) in corners {
-            vertices.push(PbrVertex::new(pos, normal).with_uv0(uv).with_color(color));
-        }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-
-    fn entity_color(entity: &RenderEntitySnapshot) -> [f32; 3] {
-        let flash = entity.hit_flash.clamp(0.0, 1.0);
-        [
-            entity.tint[0] + (1.0 - entity.tint[0]) * flash,
-            entity.tint[1] + (1.0 - entity.tint[1]) * flash,
-            entity.tint[2] + (1.0 - entity.tint[2]) * flash,
-        ]
-    }
-}
-
-impl SceneRenderer for ProceduralSceneBatcher {
-    fn prepare_frame(&mut self, scene: &RenderSceneSnapshot, delta_seconds: f32) {
-        self.camera_rig.update(scene.camera_target, delta_seconds);
-    }
-
-    fn build_mesh_data(&self, scene: &RenderSceneSnapshot) -> MeshData {
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        let mut submeshes = Vec::new();
-
-        // 材质 0：竞技场地面；材质 1：不透明实体；材质 2：自发光投射物/粒子/预警圈。
-        let materials = vec![
-            PbrMaterial::default()
-                .with_base_color([0.14, 0.16, 0.20, 1.0])
-                .with_roughness(0.88)
-                .with_metallic(0.05),
-            PbrMaterial::default()
-                .with_base_color([1.0, 1.0, 1.0, 1.0])
-                .with_roughness(0.45)
-                .with_metallic(0.15),
-            PbrMaterial::default()
-                .with_base_color([1.0, 1.0, 1.0, 1.0])
-                .with_roughness(0.25)
-                .with_emissive([1.0, 1.0, 1.0], 2.0),
-        ];
-
-        // 1. 竞技场地面切片。
-        let half_arena = scene.arena_half_extent.max(8.0);
-        let floor_offset = indices.len() as u32;
-        Self::append_ground_quad(
-            &mut vertices,
-            &mut indices,
-            [0.0, 0.0, 0.0],
-            half_arena,
-            half_arena,
-            [1.0, 1.0, 1.0],
-        );
-        submeshes.push(Submesh::new(
-            floor_offset,
-            (indices.len() as u32) - floor_offset,
-            0,
-        ));
-
-        // 2. 不透明实体切片。
-        let entities_offset = indices.len() as u32;
-        for entity in &scene.entities {
-            let r = entity.radius.max(0.1);
-            let h = match entity.kind {
-                RenderEntityKind::Player => r * 1.6,
-                RenderEntityKind::Enemy(_) => r * 1.2,
-                RenderEntityKind::XpGem | RenderEntityKind::PickupHeal => r * 0.65,
-                RenderEntityKind::Prop => r * 2.2,
-            };
-            let color = Self::entity_color(entity);
-            Self::append_box(
-                &mut vertices,
-                &mut indices,
-                [entity.position.x, entity.position.y + h, entity.position.z],
-                [r, h, r],
-                color,
-            );
-        }
-        let entities_count = (indices.len() as u32) - entities_offset;
-        if entities_count > 0 {
-            submeshes.push(Submesh::new(entities_offset, entities_count, 1));
-        }
-
-        // 3. 自发光投射物、粒子与预警圈切片。
-        let fx_offset = indices.len() as u32;
-        for proj in &scene.projectiles {
-            let r = proj.radius.max(0.08);
-            Self::append_box(
-                &mut vertices,
-                &mut indices,
-                proj.position.to_array(),
-                [r, r, r],
-                proj.color,
-            );
-        }
-        for particle in &scene.particles {
-            let s = (particle.size * particle.life_ratio.clamp(0.0, 1.0)).max(0.04);
-            Self::append_box(
-                &mut vertices,
-                &mut indices,
-                particle.position.to_array(),
-                [s, s, s],
-                particle.color,
-            );
-        }
-        for ring in &scene.telegraphs {
-            let r = ring.radius.max(0.2);
-            Self::append_ground_quad(
-                &mut vertices,
-                &mut indices,
-                [ring.center.x, 0.02, ring.center.z],
-                r,
-                r,
-                ring.color,
-            );
-        }
-        let fx_count = (indices.len() as u32) - fx_offset;
-        if fx_count > 0 {
-            submeshes.push(Submesh::new(fx_offset, fx_count, 2));
-        }
-
-        MeshData::new(vertices, indices, submeshes, materials)
-    }
-
-    fn camera_state(&self) -> CameraState {
-        self.camera_rig.camera_state()
-    }
-
-    fn lighting_config(&self) -> LightingConfig {
-        self.lighting
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{FollowCameraRig, ProceduralSceneBatcher, SceneRenderer, ViewportBridgeConfig};
+    use super::{
+        FollowCameraConfig, FollowCameraRig, HIT_FLASH_MATERIAL_THRESHOLD, MaterialPalette,
+        MaterialSlot, ProceduralSceneBatcher, SceneRenderer, ShakePreset, ViewportBridge,
+        ViewportBridgeConfig, is_enemy_projectile, linear_channel_to_srgb, linear_to_srgb,
+    };
+    use unbound_3d_core::{AlphaMode, MeshData};
     use unbound_engine_core::{
         CameraTarget, EnemyKind, ParticleSnapshot, ProjectileSnapshot, RenderEntityKind,
         RenderEntitySnapshot, RenderSceneSnapshot, TelegraphRingSnapshot, Vec3, WeaponKind,
     };
 
-    #[test]
-    fn follow_camera_rig_smooths_position_and_decays_shake() {
-        let mut rig = FollowCameraRig::default();
-        let target = CameraTarget {
-            focus: Vec3::new(10.0, 0.0, -5.0),
-            offset: Vec3::new(0.0, 18.0, 14.0),
-            shake_intensity: 0.8,
-        };
-        rig.update(target, 0.1);
-        let cam = rig.camera_state();
-        assert!(cam.target[0] > 0.0);
-        assert!(rig.shake_intensity() < 0.8);
+    fn assert_valid_mesh(mesh: &MeshData) {
+        assert!(!mesh.vertices.is_empty());
+        assert!(!mesh.indices.is_empty());
+        assert_eq!(mesh.materials.len(), MaterialSlot::COUNT);
+        assert!(
+            mesh.indices
+                .iter()
+                .all(|&idx| (idx as usize) < mesh.vertices.len()),
+            "index out of vertex bounds"
+        );
+        for v in &mesh.vertices {
+            assert!(
+                v.position.iter().all(|c| c.is_finite())
+                    && v.normal.iter().all(|c| c.is_finite())
+                    && v.tangent.iter().all(|c| c.is_finite())
+                    && v.uv0.iter().all(|c| c.is_finite())
+                    && v.color.iter().all(|c| c.is_finite()),
+                "vertex contains non-finite value"
+            );
+            let n_len =
+                (v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2])
+                    .sqrt();
+            assert!((n_len - 1.0).abs() < 1e-3, "normal length = {n_len}");
+        }
+        for sub in &mesh.submeshes {
+            assert!(sub.material_index < mesh.materials.len());
+            assert!((sub.index_offset as usize + sub.index_count as usize) <= mesh.indices.len());
+        }
     }
 
     #[test]
-    fn procedural_batcher_builds_valid_mesh_and_submeshes() {
+    fn follow_camera_rig_smooths_decays_presets_and_guards_invalid_inputs() {
+        let mut rig = FollowCameraRig::with_config(FollowCameraConfig::default());
+        let target = CameraTarget {
+            focus: Vec3::new(10.0, 0.0, -5.0),
+            offset: Vec3::new(0.0, 18.0, 14.0),
+            shake_intensity: 0.0,
+        };
+
+        rig.trigger_shake_preset(ShakePreset::HeavyHit);
+        let initial_shake = rig.shake_intensity();
+        assert!((initial_shake - ShakePreset::HeavyHit.intensity()).abs() < 1e-5);
+
+        // 严格单调衰减验证。
+        let mut prev_shake = initial_shake;
+        for _ in 0..8 {
+            rig.update(target, 0.05);
+            let cur = rig.shake_intensity();
+            assert!(cur <= prev_shake);
+            prev_shake = cur;
+        }
+        assert!(rig.focus().x > 0.0);
+        assert!(rig.focus().z < 0.0);
+
+        // 非法输入防御：NaN / Inf / 负 dt 不得污染状态。
+        let bad_target = CameraTarget {
+            focus: Vec3::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY),
+            offset: Vec3::new(f32::NAN, 18.0, 14.0),
+            shake_intensity: f32::NAN,
+        };
+        rig.update(bad_target, -0.5);
+        rig.add_shake(f32::INFINITY);
+        let cam = rig.camera_state();
+        assert!(cam.position.iter().all(|v| v.is_finite()));
+        assert!(cam.target.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn materials_srgb_conversion_and_hit_flash_slot_work() {
+        let mats = MaterialPalette::build_materials();
+        assert_eq!(mats.len(), MaterialSlot::COUNT);
+        assert_eq!(mats[MaterialSlot::TelegraphRing.index()].alpha_mode, AlphaMode::Blend);
+        assert!(mats[MaterialSlot::TelegraphRing.index()].double_sided);
+
+        // sRGB 转换提升暗部中间调且保持端点不变。
+        assert_eq!(linear_channel_to_srgb(0.0), 0.0);
+        assert!((linear_channel_to_srgb(1.0) - 1.0).abs() < 1e-5);
+        assert!(linear_to_srgb([0.2, 0.2, 0.2])[0] > 0.4);
+
+        // 敌我弹幕区分。
+        assert!(is_enemy_projectile([1.0, 0.12, 0.15]));
+        assert!(!is_enemy_projectile([0.2, 0.9, 1.0]));
+
+        // 受击闪白阈值切换 HitFlash 材质槽。
         let scene = RenderSceneSnapshot {
-            arena_half_extent: 20.0,
+            arena_half_extent: 16.0,
+            entities: vec![
+                RenderEntitySnapshot {
+                    id: 1,
+                    kind: RenderEntityKind::Enemy(EnemyKind::Swarmer),
+                    position: Vec3::new(2.0, 0.0, 0.0),
+                    yaw_rad: 0.0,
+                    radius: 0.4,
+                    hit_flash: HIT_FLASH_MATERIAL_THRESHOLD + 0.1,
+                    tint: [0.9, 0.2, 0.2],
+                },
+                RenderEntitySnapshot {
+                    id: 2,
+                    kind: RenderEntityKind::Enemy(EnemyKind::Swarmer),
+                    position: Vec3::new(-2.0, 0.0, 0.0),
+                    yaw_rad: 0.0,
+                    radius: 0.4,
+                    hit_flash: 0.05,
+                    tint: [0.9, 0.2, 0.2],
+                },
+            ],
+            ..RenderSceneSnapshot::default()
+        };
+        let mut batcher = ProceduralSceneBatcher::new();
+        let mut mesh = MeshData::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            MaterialPalette::build_materials(),
+        );
+        let stats = batcher.build_mesh_into(&scene, &mut mesh);
+        assert_eq!(stats.hit_flash_entities, 1);
+        assert!(
+            mesh.submeshes
+                .iter()
+                .any(|s| s.material_index == MaterialSlot::HitFlash.index())
+        );
+    }
+
+    #[test]
+    fn arena_entities_weapons_pickups_particles_and_telegraphs_build_cleanly() {
+        let scene = RenderSceneSnapshot {
+            arena_half_extent: 24.0,
             entities: vec![
                 RenderEntitySnapshot {
                     id: 1,
                     kind: RenderEntityKind::Player,
                     position: Vec3::ZERO,
-                    yaw_rad: 0.0,
+                    yaw_rad: 0.4,
                     radius: 0.5,
-                    hit_flash: 1.0,
-                    tint: [0.2, 0.4, 0.8],
+                    hit_flash: 0.0,
+                    tint: [0.2, 0.55, 0.95],
                 },
                 RenderEntitySnapshot {
                     id: 2,
                     kind: RenderEntityKind::Enemy(EnemyKind::Swarmer),
                     position: Vec3::new(3.0, 0.0, 2.0),
-                    yaw_rad: 0.5,
+                    yaw_rad: 0.1,
                     radius: 0.4,
                     hit_flash: 0.0,
-                    tint: [0.9, 0.2, 0.2],
+                    tint: [0.85, 0.2, 0.2],
+                },
+                RenderEntitySnapshot {
+                    id: 3,
+                    kind: RenderEntityKind::Enemy(EnemyKind::Sprinter),
+                    position: Vec3::new(5.0, 0.0, -1.0),
+                    yaw_rad: 1.2,
+                    radius: 0.45,
+                    hit_flash: 0.0,
+                    tint: [0.95, 0.45, 0.15],
+                },
+                RenderEntitySnapshot {
+                    id: 4,
+                    kind: RenderEntityKind::Enemy(EnemyKind::Brute),
+                    position: Vec3::new(-4.0, 0.0, 3.0),
+                    yaw_rad: 0.8,
+                    radius: 1.05,
+                    hit_flash: 0.0,
+                    tint: [0.55, 0.2, 0.25],
+                },
+                RenderEntitySnapshot {
+                    id: 5,
+                    kind: RenderEntityKind::Enemy(EnemyKind::Spitter),
+                    position: Vec3::new(-3.0, 0.0, -4.0),
+                    yaw_rad: 2.0,
+                    radius: 0.55,
+                    hit_flash: 0.0,
+                    tint: [0.65, 0.2, 0.75],
+                },
+                RenderEntitySnapshot {
+                    id: 6,
+                    kind: RenderEntityKind::Enemy(EnemyKind::Boss),
+                    position: Vec3::new(0.0, 0.0, -10.0),
+                    yaw_rad: 0.0,
+                    radius: 1.6,
+                    hit_flash: 0.0,
+                    tint: [0.7, 0.12, 0.18],
+                },
+                RenderEntitySnapshot {
+                    id: 7,
+                    kind: RenderEntityKind::XpGem,
+                    position: Vec3::new(1.5, 0.0, 1.5),
+                    yaw_rad: 0.5,
+                    radius: 0.22,
+                    hit_flash: 0.0,
+                    tint: [0.2, 0.95, 0.55],
+                },
+                RenderEntitySnapshot {
+                    id: 8,
+                    kind: RenderEntityKind::PickupHeal,
+                    position: Vec3::new(-1.5, 0.0, 1.0),
+                    yaw_rad: 0.0,
+                    radius: 0.28,
+                    hit_flash: 0.0,
+                    tint: [0.25, 0.95, 0.35],
+                },
+                RenderEntitySnapshot {
+                    id: 9,
+                    kind: RenderEntityKind::PickupHeal,
+                    position: Vec3::new(2.0, 0.0, -2.0),
+                    yaw_rad: 0.3,
+                    radius: 0.48,
+                    hit_flash: 0.0,
+                    tint: [0.95, 0.78, 0.2],
+                },
+                RenderEntitySnapshot {
+                    id: 10,
+                    kind: RenderEntityKind::PickupHeal,
+                    position: Vec3::new(-2.0, 0.0, -2.0),
+                    yaw_rad: 0.7,
+                    radius: 0.3,
+                    hit_flash: 0.0,
+                    tint: [0.2, 0.65, 0.95],
+                },
+                RenderEntitySnapshot {
+                    id: 11,
+                    kind: RenderEntityKind::Prop,
+                    position: Vec3::new(8.0, 0.0, 8.0),
+                    yaw_rad: 0.0,
+                    radius: 0.7,
+                    hit_flash: 0.0,
+                    tint: [0.45, 0.48, 0.55],
                 },
             ],
-            projectiles: vec![ProjectileSnapshot {
-                weapon: WeaponKind::ArcBolt,
-                position: Vec3::new(1.0, 1.0, 0.0),
-                direction: Vec3::new(1.0, 0.0, 0.0),
-                radius: 0.15,
-                color: [0.2, 0.9, 1.0],
-            }],
-            particles: vec![ParticleSnapshot {
-                position: Vec3::new(2.0, 0.5, 0.0),
-                size: 0.2,
-                life_ratio: 0.5,
-                color: [1.0, 0.8, 0.3],
-            }],
+            projectiles: vec![
+                ProjectileSnapshot {
+                    weapon: WeaponKind::ArcBolt,
+                    position: Vec3::new(1.0, 1.0, 0.0),
+                    direction: Vec3::new(1.0, 0.0, 0.0),
+                    radius: 0.14,
+                    color: [0.2, 0.9, 1.0],
+                },
+                ProjectileSnapshot {
+                    weapon: WeaponKind::OrbitBlade,
+                    position: Vec3::new(1.8, 1.0, 0.8),
+                    direction: Vec3::new(0.0, 0.0, 1.0),
+                    radius: 0.16,
+                    color: [1.0, 0.78, 0.25],
+                },
+                ProjectileSnapshot {
+                    weapon: WeaponKind::PulseNova,
+                    position: Vec3::new(0.0, 0.2, 0.0),
+                    direction: Vec3::new(0.0, 1.0, 0.0),
+                    radius: 2.2,
+                    color: [0.4, 0.85, 1.0],
+                },
+                ProjectileSnapshot {
+                    weapon: WeaponKind::PiercingLance,
+                    position: Vec3::new(0.0, 1.0, 2.0),
+                    direction: Vec3::new(0.0, 0.0, 1.0),
+                    radius: 0.14,
+                    color: [0.35, 0.95, 1.0],
+                },
+                ProjectileSnapshot {
+                    weapon: WeaponKind::MeteorOrb,
+                    position: Vec3::new(3.0, 2.5, -3.0),
+                    direction: Vec3::new(0.0, -1.0, 0.0),
+                    radius: 0.42,
+                    color: [1.0, 0.62, 0.2],
+                },
+                ProjectileSnapshot {
+                    weapon: WeaponKind::ArcBolt,
+                    position: Vec3::new(-1.0, 1.0, -3.0),
+                    direction: Vec3::ZERO,
+                    radius: 0.2,
+                    color: [1.0, 0.1, 0.14],
+                },
+            ],
+            particles: vec![
+                ParticleSnapshot {
+                    position: Vec3::new(2.0, 0.6, 0.0),
+                    size: 0.25,
+                    life_ratio: 0.6,
+                    color: [1.0, 0.7, 0.3],
+                },
+                ParticleSnapshot {
+                    position: Vec3::new(2.0, 0.6, 0.0),
+                    size: 0.25,
+                    life_ratio: 0.0,
+                    color: [1.0, 0.7, 0.3],
+                },
+                ParticleSnapshot {
+                    position: Vec3::new(2.0, 0.6, 0.0),
+                    size: 0.0,
+                    life_ratio: 0.5,
+                    color: [1.0, 0.7, 0.3],
+                },
+            ],
             telegraphs: vec![TelegraphRingSnapshot {
-                center: Vec3::new(3.0, 0.0, 2.0),
-                radius: 1.5,
-                progress: 0.7,
-                color: [1.0, 0.1, 0.1],
+                center: Vec3::new(0.0, 1.5, -6.0),
+                radius: 3.0,
+                progress: 0.65,
+                color: [1.0, 0.16, 0.14],
             }],
             ..RenderSceneSnapshot::default()
         };
@@ -511,17 +351,149 @@ mod tests {
         let mut batcher = ProceduralSceneBatcher::new();
         batcher.prepare_frame(&scene, 1.0 / 60.0);
         let mesh = batcher.build_mesh_data(&scene);
+        assert_valid_mesh(&mesh);
 
-        assert_eq!(mesh.submeshes.len(), 3);
-        assert_eq!(mesh.materials.len(), 3);
-        assert!(!mesh.vertices.is_empty());
-        assert!(
-            mesh.indices
-                .iter()
-                .all(|&idx| (idx as usize) < mesh.vertices.len())
+        let mut reusable = MeshData::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            MaterialPalette::build_materials(),
         );
+        let stats = batcher.build_mesh_into(&scene, &mut reusable);
+        assert_eq!(stats.particle_count, 1);
+        assert_eq!(stats.enemy_projectile_count, 1);
+        assert!(
+            reusable
+                .submeshes
+                .iter()
+                .any(|s| s.material_index == MaterialSlot::ArenaFloor.index())
+        );
+        assert!(
+            reusable
+                .submeshes
+                .iter()
+                .any(|s| s.material_index == MaterialSlot::ArenaAccent.index())
+        );
+    }
 
+    #[test]
+    fn high_density_scene_batches_and_reuses_scratch_capacity() {
+        let mut entities = Vec::with_capacity(341);
+        entities.push(RenderEntitySnapshot {
+            id: 0,
+            kind: RenderEntityKind::Player,
+            position: Vec3::ZERO,
+            yaw_rad: 0.0,
+            radius: 0.5,
+            hit_flash: 0.0,
+            tint: [0.2, 0.6, 1.0],
+        });
+        for i in 0..220u64 {
+            let angle = (i as f32) * 0.29;
+            let dist = 3.0 + ((i % 15) as f32) * 1.1;
+            let kind = match i % 4 {
+                0 => EnemyKind::Swarmer,
+                1 => EnemyKind::Sprinter,
+                2 => EnemyKind::Brute,
+                _ => EnemyKind::Spitter,
+            };
+            entities.push(RenderEntitySnapshot {
+                id: i + 1,
+                kind: RenderEntityKind::Enemy(kind),
+                position: Vec3::new(angle.cos() * dist, 0.0, angle.sin() * dist),
+                yaw_rad: angle,
+                radius: 0.45,
+                hit_flash: if i % 10 == 0 { 0.8 } else { 0.0 },
+                tint: [0.9, 0.25, 0.2],
+            });
+        }
+        for i in 0..120u64 {
+            let angle = (i as f32) * 0.41;
+            entities.push(RenderEntitySnapshot {
+                id: 1000 + i,
+                kind: RenderEntityKind::XpGem,
+                position: Vec3::new(angle.cos() * 6.0, 0.0, angle.sin() * 6.0),
+                yaw_rad: angle,
+                radius: 0.2,
+                hit_flash: 0.0,
+                tint: [0.2, 0.9, 0.5],
+            });
+        }
+
+        let projectiles = (0..100u32)
+            .map(|i| {
+                let angle = (i as f32) * 0.37;
+                let enemy = i % 5 == 0;
+                ProjectileSnapshot {
+                    weapon: if enemy {
+                        WeaponKind::ArcBolt
+                    } else {
+                        WeaponKind::PiercingLance
+                    },
+                    position: Vec3::new(angle.cos() * 5.0, 1.0, angle.sin() * 5.0),
+                    direction: Vec3::new(angle.cos(), 0.0, angle.sin()),
+                    radius: 0.14,
+                    color: if enemy {
+                        [1.0, 0.1, 0.14]
+                    } else {
+                        [0.2, 0.9, 1.0]
+                    },
+                }
+            })
+            .collect();
+
+        let particles = (0..150u32)
+            .map(|i| ParticleSnapshot {
+                position: Vec3::new((i as f32) * 0.05, 0.4, 0.0),
+                size: 0.18,
+                life_ratio: 0.5,
+                color: [1.0, 0.72, 0.3],
+            })
+            .collect();
+
+        let scene = RenderSceneSnapshot {
+            arena_half_extent: 28.0,
+            entities,
+            projectiles,
+            particles,
+            telegraphs: vec![TelegraphRingSnapshot {
+                center: Vec3::new(4.0, 0.0, -4.0),
+                radius: 2.5,
+                progress: 0.5,
+                color: [1.0, 0.18, 0.16],
+            }],
+            ..RenderSceneSnapshot::default()
+        };
+
+        let mut batcher = ProceduralSceneBatcher::new();
+        let mut reusable = MeshData::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            MaterialPalette::build_materials(),
+        );
+        let first_stats = batcher.build_mesh_into(&scene, &mut reusable);
+        let cap_after_first = batcher.scratch_capacity();
+        assert_valid_mesh(&reusable);
+
+        let second_stats = batcher.build_mesh_into(&scene, &mut reusable);
+        let cap_after_second = batcher.scratch_capacity();
+        assert_eq!(first_stats, second_stats);
+        assert_eq!(cap_after_first, cap_after_second);
+    }
+
+    #[test]
+    fn viewport_bridge_builds_controller_and_pass() {
         let cfg = ViewportBridgeConfig::default();
         assert_eq!(cfg.viewport_id, 1);
+
+        let bridge = ViewportBridge::new(cfg.clone());
+        assert_eq!(bridge.config().viewport_id, cfg.viewport_id);
+
+        let mut batcher = ProceduralSceneBatcher::new();
+        let scene = RenderSceneSnapshot::default();
+        let stats = bridge.sync_renderer_buffered(&mut batcher, &scene);
+        assert!(stats.vertex_count > 0);
+        let _pass = bridge.build_pass();
     }
 }
