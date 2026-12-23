@@ -251,6 +251,9 @@ impl SurvivorApp {
         };
 
         let output = state.simulation.tick(safe_dt, &sim_input);
+        if matches!(output.hud.phase, GamePhase::Victory | GamePhase::Defeat) {
+            state.input_mapper.clear_held_keys();
+        }
         state.last_steps_executed = output.steps_executed;
         Self::route_audio_events(state, &output.audio_events);
         Self::sync_ui_and_render(state, output.scene, output.hud, safe_dt, false);

@@ -125,7 +125,9 @@ impl SurvivorUiController {
             self.dash_tracker.reset();
         }
         self.screen = next_screen;
-        self.available_upgrade_cards = if hud.upgrade_cards.is_empty() {
+        self.available_upgrade_cards = if next_screen == UiScreen::LevelUpModal {
+            hud.upgrade_cards.len().min(3)
+        } else if hud.upgrade_cards.is_empty() {
             3
         } else {
             hud.upgrade_cards.len().min(3)

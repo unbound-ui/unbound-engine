@@ -449,6 +449,7 @@ impl SurvivorSimulation {
         self.heal_pickups.clear();
         self.particles.clear();
         self.upgrade_cards.clear();
+        self.audio_bus.clear();
 
         let player_entity = self.world.spawn();
         self.props = build_arena_props(&mut self.world, self.config.arena_half_extent);
