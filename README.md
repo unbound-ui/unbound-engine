@@ -14,7 +14,7 @@
 
 | 仓库 | 定位与职责 |
 | :--- | :--- |
-| **`unbound-ui/unbound-engine`**（本仓） | 引擎核心工作区（`core` / `render` / `ui` / `audio` 与统一 `prelude` 门面），仅维护引擎库与基础设施。 |
+| **`unbound-ui/unbound-engine`**（本仓） | 引擎核心工作区（`core` / `render` / `ui` / `audio` 与统一 `prelude` 门面），仅维护通用引擎库与基础设施。 |
 | [`unbound-ui/unbound-engine-demo-vampire-survivor`](https://github.com/unbound-ui/unbound-engine-demo-vampire-survivor) | 独立可玩示例项目，包含游戏应用入口、玩法展示、键位说明与自动化 Release 打包发布。 |
 | [`unbound-ui/unbound-engine-hub`](https://github.com/unbound-ui/unbound-engine-hub) | 引擎生态桌面端统一启动器，支持浏览、下载与增量更新各演示项目。 |
 
@@ -29,19 +29,19 @@ crates/unbound-engine               # 统一 Facade 聚合导出（prelude）
    └── crates/unbound-engine-audio  ──► 跨平台实时声部混音（Windows WASAPI / macOS CoreAudio，无头自动静默降级）
         │
         ▼
-crates/unbound-engine-core          # 纯 CPU 确定性仿真、ECS、空间网格与冻结跨 Crate 契约
+crates/unbound-engine-core          # 纯 CPU 确定性基础设施、ECS、空间网格与基础契约
 ```
 
-核心架构决策详见 [ADR 0001](docs/adr/0001-engine-architecture-and-survivor-contracts.md) 与 [术语表](GLOSSARY.md)。
+核心术语与不变量定义详见 [术语表](GLOSSARY.md)。
 
 ## 核心引擎能力清单
 
 | 模块 | 职责与核心能力 |
 | :--- | :--- |
-| **`unbound-engine-core`** | 固定时间步时钟（`FixedTimestepClock`，60Hz 子步 + 插值 `alpha`）、可复现随机源（`DeterministicRng`）、轻量槽位 ECS、均匀空间哈希网格（`SpatialHashGrid`）、内存事件总线（`EventBus`）及纯 CPU 确定性仿真内核与冻结跨 Crate 契约。 |
-| **`unbound-engine-render`** | 面向单 `MeshData` + 多 `Submesh` 渲染架构的 CPU 跨帧复桶合批器（`ProceduralSceneBatcher`）、11 槽位语义高对比 PBR 材质板（`MaterialPalette` / sRGB 线性转换 / 独立受击闪白与猩红预警槽）、平滑斜俯视跟随与多频谐波震屏相机（`FollowCameraRig`），以及 `unbound-3d-host` 视口桥接（`ViewportBridge`）。 |
-| **`unbound-engine-ui`** | 基于 `unbound-ui` / `unbound-app` 的声明式界面覆层与状态机控制器、键鼠输入映射与冷却追踪器（`InputMapper`），以及 `HudSnapshot` 驱动的纯 CPU 视图模型与无头 UI 回归支持。 |
-| **`unbound-engine-audio`** | 冻结契约 `AudioEvent` 到 5 声道程序化合成配方路由器（`AudioEventRouter`）、纯 CPU 波形合成器（正弦/方波/三角/锯齿/噪声 + ADSR 包络）、多声部软件混音与 `tanh` 软削波（`AudioMixEngine`），在 Windows / macOS 桌面环境通过 `cpal` 实时播放，无头 CI 与无声卡环境自动静默降级。 |
+| **`unbound-engine-core`** | 固定时间步时钟（`FixedTimestepClock`，60Hz 子步 + 插值 `alpha`）、可复现随机源（`DeterministicRng`）、轻量槽位 ECS、均匀空间哈希网格（`SpatialHashGrid`）、内存事件总线（`EventBus`）及通用基础契约（`InputState`、`CameraTarget`）。 |
+| **`unbound-engine-render`** | 通用 3D 程序化几何原语构建工具（盒体/棱柱/八面体/锥体/圆柱/圆环/地面与切线计算）、sRGB 线性颜色工具、平滑斜俯视跟随与多频谐波震屏相机（`FollowCameraRig`）、泛型场景渲染抽象（`SceneRenderer<S>`）以及 `unbound-3d-host` 视口桥接（`ViewportBridge`）。 |
+| **`unbound-engine-ui`** | 通用键鼠输入状态映射器（`InputMapper`）与 `LocalePreference` 系统语言偏好解析及本地持久化工具。 |
+| **`unbound-engine-audio`** | 泛型事件音频后端抽象（`AudioBackend<E>` / `AudioEngine<E, B>`）、纯 CPU 程序化波形合成器（正弦/方波/三角/锯齿/噪声 + ADSR 包络）、多声部软件混音与 `tanh` 软削波（`AudioMixEngine`），在 Windows / macOS 桌面环境通过 `cpal` 实时播放，无头 CI 与无声卡环境自动静默降级。 |
 
 ## 构建与测试
 
@@ -56,7 +56,7 @@ crates/unbound-engine-core          # 纯 CPU 确定性仿真、ECS、空间网�
 # 1. 全仓零告警静态检查
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 2. 运行全仓单元测试与无头回归测试（推荐 nextest，或标准 cargo test）
+# 2. 运行全仓单元测试（推荐 nextest，或标准 cargo test）
 cargo nextest run --workspace
 # 若未安装 cargo-nextest，可使用：
 cargo test --workspace
@@ -68,6 +68,6 @@ just gate-check
 
 ## 已知限制
 
-1. **CPU 动态合批上限**：受上游 `unbound-3d-render` 当前单 `MeshData` + 多 `Submesh` 模型约束，动态场景采用 CPU 端分桶重建合批。千级实体内裕量充足；若未来扩展至万级同屏单位，建议向上游 `unbound-3d` 演进 GPU Instancing。
+1. **CPU 动态合批上限**：受上游 `unbound-3d-render` 当前单 `MeshData` + 多 `Submesh` 模型约束，动态场景需在应用层采用 CPU 端分桶合批。千级实体内裕量充足；若未来扩展至万级同屏单位，建议向上游 `unbound-3d` 演进 GPU Instancing。
 2. **音频硬件输出**：`unbound-engine-audio` 在 Windows（WASAPI）与 macOS（CoreAudio）默认通过 `cpal` 启用实时多声部混音输出，无声卡或无头 Linux CI 自动静默降级以保持零系统 C 库依赖。
-3. **无头环境像素渲染**：本仓 CI 无头回归覆盖纯 CPU 确定性仿真、全网格顶点/材质/相机断言与 `HeadlessTestHarness` UI 覆层栈不变量；真实 Vulkan 帧像素显示依赖支持 Vulkan 1.3 的桌面或软光栅（Mesa Lavapipe）环境。
+3. **无头环境像素渲染**：本仓 CI 无头回归覆盖纯 CPU 确定性基础设施、几何原语/相机断言与混音器测试；真实 Vulkan 帧像素显示依赖支持 Vulkan 1.3 的桌面或软光栅（Mesa Lavapipe）环境。

@@ -2516,7 +2516,6 @@ name = "unbound-engine-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
- "unbound-engine-core",
 ]
 
 [[package]]
@@ -2543,7 +2542,6 @@ dependencies = [
  "unbound-app",
  "unbound-engine-core",
  "unbound-i18n",
- "unbound-i18n-codegen",
  "unbound-text",
  "unbound-ui",
  "unbound-widgets",

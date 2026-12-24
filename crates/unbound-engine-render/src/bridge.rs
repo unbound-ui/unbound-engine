@@ -1,11 +1,10 @@
 //! `unbound-3d-host` 离屏视口桥接配置与控制器封装。
 
-use unbound_3d_core::RenderQualityTier;
+use unbound_3d_core::{CameraState, LightingConfig, MeshData, RenderQualityTier};
 use unbound_3d_host::{Unbound3DViewportPass, Viewport3DHostController};
-use unbound_engine_core::RenderSceneSnapshot;
 use unbound_gpu::ViewportId;
 
-use crate::batcher::{BatchStats, ProceduralSceneBatcher};
+use crate::SceneRenderer;
 
 /// 接入 `unbound-3d-host` 离屏视口的桥接配置骨架。
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +25,7 @@ impl Default for ViewportBridgeConfig {
     fn default() -> Self {
         Self {
             viewport_id: 1,
-            debug_label: String::from("unbound-engine-survivor-viewport"),
+            debug_label: String::from("unbound-engine-viewport"),
             quality_tier: RenderQualityTier::Studio,
             shadows_enabled: true,
             clear_color: [0.03, 0.04, 0.06, 1.0],
@@ -80,17 +79,22 @@ impl ViewportBridge {
         self.controller.build_pass()
     }
 
-    /// 将只读渲染批次同步至宿主视口控制器。
-    pub fn sync_renderer(&self, renderer: &ProceduralSceneBatcher, scene: &RenderSceneSnapshot) {
-        renderer.sync_to_host(&self.controller, scene);
+    /// 将网格、相机与光照状态同步至宿主视口控制器。
+    pub fn sync_frame(&self, mesh: MeshData, camera: CameraState, lighting: LightingConfig) {
+        self.controller.set_mesh(mesh);
+        self.controller.set_camera(Some(camera));
+        self.controller.set_lighting(lighting);
     }
 
-    /// 复用跨帧暂存缓冲，将场景同步至宿主视口控制器并返回统计信息。
-    pub fn sync_renderer_buffered(
-        &self,
-        renderer: &mut ProceduralSceneBatcher,
-        scene: &RenderSceneSnapshot,
-    ) -> BatchStats {
-        renderer.sync_to_host_buffered(&self.controller, scene)
+    /// 通过通用 [`SceneRenderer`] 同步一帧场景到宿主视口控制器。
+    pub fn sync_renderer<S, R>(&self, renderer: &R, scene: &S)
+    where
+        R: SceneRenderer<S>,
+    {
+        self.sync_frame(
+            renderer.build_mesh_data(scene),
+            renderer.camera_state(),
+            renderer.lighting_config(),
+        );
     }
 }

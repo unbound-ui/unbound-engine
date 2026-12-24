@@ -1,13 +1,11 @@
-//! 音频混音状态、程序化波形路由与无头 CI 自动静默降级后端。
+//! 音频混音状态、纯 CPU 程序化波形合成、实时多声部混音输出与无头 CI 自动静默降级抽象。
 
 pub mod output;
-pub mod router;
 pub mod synth;
 
-use unbound_engine_core::AudioEvent;
+use std::marker::PhantomData;
 
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
-pub use router::{AudioEventRouter, ProceduralAudioBackend, RoutedSfx, SfxChannel, SynthesizedCue};
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
 };
@@ -64,20 +62,26 @@ impl AudioMixerState {
     }
 }
 
-/// 音频输出后端抽象 trait。
-pub trait AudioBackend {
-    /// 消费本帧仿真产出的音频事件切片。
-    fn play_events(&mut self, events: &[AudioEvent], mixer: &AudioMixerState);
+/// 通用音频输出后端抽象 trait（按应用侧自定义音频事件类型 `E` 参数化）。
+pub trait AudioBackend<E> {
+    /// 消费本帧应用或仿真产出的音频事件切片。
+    fn play_events(&mut self, events: &[E], mixer: &AudioMixerState);
 }
 
 /// 无头 CI 与无声卡环境使用的静默降级后端，可记录已消费事件供单元测试断言。
-#[derive(Debug, Default)]
-pub struct NullAudioBackend {
-    recorded_events: Vec<AudioEvent>,
+#[derive(Debug)]
+pub struct NullAudioBackend<E> {
+    recorded_events: Vec<E>,
     last_gain: f32,
 }
 
-impl NullAudioBackend {
+impl<E> Default for NullAudioBackend<E> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<E> NullAudioBackend<E> {
     /// 创建静默后端实例。
     #[must_use]
     pub const fn new() -> Self {
@@ -89,7 +93,7 @@ impl NullAudioBackend {
 
     /// 返回累计记录到的音频事件切片。
     #[must_use]
-    pub fn recorded_events(&self) -> &[AudioEvent] {
+    pub fn recorded_events(&self) -> &[E] {
         &self.recorded_events
     }
 
@@ -105,8 +109,8 @@ impl NullAudioBackend {
     }
 }
 
-impl AudioBackend for NullAudioBackend {
-    fn play_events(&mut self, events: &[AudioEvent], mixer: &AudioMixerState) {
+impl<E: Clone> AudioBackend<E> for NullAudioBackend<E> {
+    fn play_events(&mut self, events: &[E], mixer: &AudioMixerState) {
         self.last_gain = mixer.effective_sfx_gain();
         self.recorded_events.extend_from_slice(events);
     }
@@ -133,42 +137,26 @@ pub fn is_headless_ci_environment() -> bool {
     }
 }
 
-/// 音频引擎包装器，聚合混音状态与具体后端实现。
+/// 通用音频引擎包装器，聚合混音状态与具体后端实现。
 #[derive(Debug)]
-pub struct AudioEngine<B = NullAudioBackend> {
+pub struct AudioEngine<E, B = NullAudioBackend<E>> {
     mixer: AudioMixerState,
     backend: B,
+    _event: PhantomData<fn(&[E])>,
 }
 
-impl Default for AudioEngine<NullAudioBackend> {
+impl<E> Default for AudioEngine<E, NullAudioBackend<E>>
+where
+    E: Clone,
+{
     fn default() -> Self {
         Self::new(NullAudioBackend::new())
     }
 }
 
-impl AudioEngine<ProceduralAudioBackend> {
-    /// 按运行环境自动构造程序化音频引擎：无头 CI 自动静默降级，桌面环境启用波形合成并挂载系统音频输出。
-    #[must_use]
-    pub fn auto_detect_procedural() -> Self {
-        if is_headless_ci_environment() {
-            Self::new(ProceduralAudioBackend::new_headless_silent())
-        } else {
-            Self::new(ProceduralAudioBackend::new_live_output(
-                DEFAULT_SAMPLE_RATE_HZ,
-            ))
-        }
-    }
-
-    /// 显式构造无头静默降级程序化音频引擎。
-    #[must_use]
-    pub fn headless_procedural() -> Self {
-        Self::new(ProceduralAudioBackend::new_headless_silent())
-    }
-}
-
-impl<B> AudioEngine<B>
+impl<E, B> AudioEngine<E, B>
 where
-    B: AudioBackend,
+    B: AudioBackend<E>,
 {
     /// 以指定后端创建音频引擎。
     #[must_use]
@@ -176,6 +164,7 @@ where
         Self {
             mixer: AudioMixerState::default(),
             backend,
+            _event: PhantomData,
         }
     }
 
@@ -202,7 +191,7 @@ where
     }
 
     /// 提交一帧音频事件到后端。
-    pub fn submit_events(&mut self, events: &[AudioEvent]) {
+    pub fn submit_events(&mut self, events: &[E]) {
         if !events.is_empty() {
             self.backend.play_events(events, &self.mixer);
         }
@@ -212,10 +201,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioEngine, AudioEventRouter, AudioMixerState, DEFAULT_SAMPLE_RATE_HZ,
-        ProceduralAudioBackend, ProceduralSynth, SfxChannel,
+        AudioEngine, AudioMixerState, DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch,
+        SfxVoiceSpec, Waveform,
     };
-    use unbound_engine_core::{AudioEvent, EnemyKind, GamePhase, WeaponKind};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum DummyAudioEvent {
+        Ping,
+        Confirm,
+    }
 
     #[test]
     fn mixer_clamps_volume_and_respects_mute() {
@@ -233,98 +227,38 @@ mod tests {
 
     #[test]
     fn null_audio_engine_records_events_in_headless_mode() {
-        let mut engine = AudioEngine::default();
-        let events = [
-            AudioEvent::WeaponFired {
-                weapon: WeaponKind::ArcBolt,
-            },
-            AudioEvent::XpCollected,
-        ];
+        let mut engine = AudioEngine::<DummyAudioEvent>::default();
+        let events = [DummyAudioEvent::Ping, DummyAudioEvent::Confirm];
         engine.submit_events(&events);
         assert_eq!(engine.backend().recorded_events(), &events);
         assert!(engine.backend().last_gain() > 0.0);
     }
 
     #[test]
-    fn headless_procedural_backend_silently_degrades_without_pcm_allocation() {
-        let mut engine = AudioEngine::headless_procedural();
-        assert!(engine.backend().is_silent_degraded());
+    fn procedural_synth_renders_bounded_pcm_and_clamps_sample_rate() {
+        let synth = ProceduralSynth::new(DEFAULT_SAMPLE_RATE_HZ);
+        let patch = SfxPatch {
+            name: "test_ping",
+            voices: vec![SfxVoiceSpec {
+                waveform: Waveform::Sine,
+                start_freq_hz: 440.0,
+                end_freq_hz: 660.0,
+                duration_secs: 0.08,
+                delay_secs: 0.0,
+                gain: 0.5,
+                envelope: Envelope::percussive(0.005, 0.05),
+            }],
+        };
+        let samples = synth.render_patch(&patch, 0.8);
+        assert!(!samples.is_empty());
+        assert!(
+            samples
+                .iter()
+                .all(|&sample| sample.is_finite() && (-1.0..=1.0).contains(&sample))
+        );
 
-        let events = [
-            AudioEvent::WeaponFired {
-                weapon: WeaponKind::PulseNova,
-            },
-            AudioEvent::EnemyDefeated {
-                kind: EnemyKind::Boss,
-            },
-            AudioEvent::PhaseChanged {
-                phase: GamePhase::Victory,
-            },
-        ];
-        engine.submit_events(&events);
-
-        let cues = engine.backend_mut().drain_cues();
-        assert_eq!(cues.len(), 3);
-        assert_eq!(cues[0].channel, SfxChannel::Weapon);
-        assert_eq!(cues[1].channel, SfxChannel::Fanfare);
-        assert_eq!(cues[2].patch_name, "phase_victory");
-        assert!(cues.iter().all(|cue| cue.pcm_samples.is_empty()));
-    }
-
-    #[test]
-    fn procedural_synth_renders_bounded_pcm_for_every_audio_event() {
-        let mut engine = AudioEngine::new(ProceduralAudioBackend::new_synthesizing(
-            DEFAULT_SAMPLE_RATE_HZ,
-        ));
-        let events = [
-            AudioEvent::WeaponFired {
-                weapon: WeaponKind::ArcBolt,
-            },
-            AudioEvent::WeaponFired {
-                weapon: WeaponKind::OrbitBlade,
-            },
-            AudioEvent::WeaponFired {
-                weapon: WeaponKind::PiercingLance,
-            },
-            AudioEvent::WeaponFired {
-                weapon: WeaponKind::MeteorOrb,
-            },
-            AudioEvent::EnemyHit { critical: false },
-            AudioEvent::EnemyHit { critical: true },
-            AudioEvent::EnemyDefeated {
-                kind: EnemyKind::Swarmer,
-            },
-            AudioEvent::PlayerDamaged { amount: 25.0 },
-            AudioEvent::XpCollected,
-            AudioEvent::LevelUp,
-            AudioEvent::UiConfirm,
-            AudioEvent::PhaseChanged {
-                phase: GamePhase::Defeat,
-            },
-        ];
-
-        engine.submit_events(&events);
-        let cues = engine.backend().rendered_cues();
-        assert_eq!(cues.len(), events.len());
-        for cue in cues {
-            assert!(!cue.pcm_samples.is_empty());
-            assert!(
-                cue.pcm_samples
-                    .iter()
-                    .all(|&sample| sample.is_finite() && (-1.0..=1.0).contains(&sample))
-            );
-        }
-
-        // 静音后应跳过 PCM 合成。
-        engine.backend_mut().drain_cues();
-        engine.mixer_mut().toggle_mute();
-        engine.submit_events(&[AudioEvent::UiConfirm]);
-        assert!(engine.backend().rendered_cues()[0].pcm_samples.is_empty());
-
-        // 校验采样率下限钳制与零增益输出。
         let low_sr = ProceduralSynth::new(1_000);
         assert_eq!(low_sr.sample_rate_hz(), 8_000);
-        let routed = AudioEventRouter::route(AudioEvent::LevelUp);
-        assert!(low_sr.render_patch(&routed.patch, 0.0).is_empty());
+        assert!(low_sr.render_patch(&patch, 0.0).is_empty());
     }
 }

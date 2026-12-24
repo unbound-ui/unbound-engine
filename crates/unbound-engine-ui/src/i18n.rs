@@ -1,12 +1,10 @@
-//! 引擎与演示应用的国际化词典、系统语言探测与本地偏好持久化。
+//! 引擎通用国际化语言偏好、系统语言探测与本地配置持久化。
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use unbound_i18n::{AUTO_LOCALE_TAG, Locale, set_global_locale};
-
-include!(concat!(env!("OUT_DIR"), "/survivor_strings.rs"));
 
 /// 配置文件目录名。
 const APP_CONFIG_DIR_NAME: &str = "unbound-engine";
@@ -80,18 +78,6 @@ impl LocalePreference {
         let resolved = self.resolve();
         set_global_locale(resolved);
         resolved
-    }
-
-    /// 格式化展示给用户的当前语言标签（`Auto` 时附带实际生效语种的原生名称）。
-    #[must_use]
-    pub fn display_label(self, resolved: Locale) -> String {
-        let strings = SurvivorStrings::for_locale(resolved);
-        match self {
-            Self::Auto => {
-                strings.fmt_language_auto_resolved(strings.language_auto, resolved.native_name())
-            }
-            Self::Fixed(locale) => String::from(locale.native_name()),
-        }
     }
 }
 

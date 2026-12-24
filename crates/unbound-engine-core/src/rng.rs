@@ -7,7 +7,7 @@ use crate::math::Vec2;
 /// 无全局状态的确定性伪随机数生成器。
 ///
 /// 相同种子在任意平台与线程上都会生成完全相同的随机序列，
-/// 便于复现 Survivor-like 的刷怪、掉落与升级卡抽取行为。
+/// 便于在任意平台确定性复现仿真、随机生成与事件抽取行为。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeterministicRng {
     state: u64,
