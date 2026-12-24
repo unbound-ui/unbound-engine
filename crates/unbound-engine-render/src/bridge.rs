@@ -1,7 +1,11 @@
 //! `unbound-3d-host` 离屏视口桥接配置与控制器封装。
+//!
+//! 兼容单网格路径（[`ViewportBridge::sync_frame`] / [`ViewportBridge::sync_renderer`]），
+//! 并完整透传 `unbound-3d` 多物体网格池、Instancing、GPU 蒙皮矩阵池与 Render Graph 诊断快照契约。
 
-use unbound_3d_core::{CameraState, LightingConfig, MeshData, RenderQualityTier};
-use unbound_3d_host::{Unbound3DViewportPass, Viewport3DHostController};
+use unbound_3d_core::{CameraState, LightingConfig, Mat3x4, MeshData, RenderQualityTier, UpAxis};
+use unbound_3d_host::{HostDiagnosticsSnapshot, Unbound3DViewportPass, Viewport3DHostController};
+use unbound_3d_render::{MeshId, RenderDiagnosticsSnapshot, SceneInstance};
 use unbound_gpu::ViewportId;
 
 use crate::SceneRenderer;
@@ -79,7 +83,7 @@ impl ViewportBridge {
         self.controller.build_pass()
     }
 
-    /// 将网格、相机与光照状态同步至宿主视口控制器。
+    /// 将单物体网格、相机与光照状态同步至宿主视口控制器（向后兼容路径）。
     pub fn sync_frame(&self, mesh: MeshData, camera: CameraState, lighting: LightingConfig) {
         self.controller.set_mesh(mesh);
         self.controller.set_camera(Some(camera));
@@ -96,5 +100,79 @@ impl ViewportBridge {
             renderer.camera_state(),
             renderer.lighting_config(),
         );
+    }
+
+    /// 向多物体网格池注册或更新指定 [`MeshId`] 的静态或蒙皮网格。
+    pub fn set_pool_mesh(&self, mesh_id: MeshId, mesh: MeshData) {
+        self.controller.set_pool_mesh(mesh_id, mesh);
+    }
+
+    /// 从多物体网格池移除指定 [`MeshId`] 的网格资产。
+    pub fn remove_pool_mesh(&self, mesh_id: MeshId) -> bool {
+        self.controller.remove_pool_mesh(mesh_id)
+    }
+
+    /// 清空多物体网格池。
+    pub fn clear_pool_meshes(&self) {
+        self.controller.clear_pool_meshes();
+    }
+
+    /// 提交多物体 / GPU 实例化场景实例列表至宿主控制器。
+    pub fn set_instances(&self, instances: Vec<SceneInstance>) {
+        self.controller.set_instances(instances);
+    }
+
+    /// 清空多物体实例列表。
+    pub fn clear_instances(&self) {
+        self.controller.clear_instances();
+    }
+
+    /// 提交本帧全局 SSBO 48B [`Mat3x4`] 骨骼矩阵池至宿主控制器。
+    pub fn set_skin_matrices(&self, matrices: Vec<Mat3x4>) {
+        self.controller.set_skin_matrices(matrices);
+    }
+
+    /// 清空全局骨骼矩阵池。
+    pub fn clear_skin_matrices(&self) {
+        self.controller.clear_skin_matrices();
+    }
+
+    /// 更新当前视口相机快照。
+    pub fn set_camera(&self, camera: Option<CameraState>) {
+        self.controller.set_camera(camera);
+    }
+
+    /// 更新当前视口光照与环境配置。
+    pub fn set_lighting(&self, lighting: LightingConfig) {
+        self.controller.set_lighting(lighting);
+    }
+
+    /// 开关世界地面参考网格叠加。
+    pub fn set_ground_grid(&self, visible: bool, up_axis: UpAxis, elevation: f32) {
+        self.controller
+            .set_ground_grid(visible, up_axis, elevation);
+    }
+
+    /// 开关模型 AABB 包围盒框线叠加。
+    pub fn set_aabb_bounds(&self, visible: bool) {
+        self.controller.set_aabb_bounds(visible);
+    }
+
+    /// 读取宿主桥接运行时诊断快照（attach/detach/vram）。
+    #[must_use]
+    pub fn diagnostics(&self) -> HostDiagnosticsSnapshot {
+        self.controller.diagnostics()
+    }
+
+    /// 读取最近一帧 Render Graph 导出的纯数据诊断快照。
+    #[must_use]
+    pub fn render_diagnostics(&self) -> RenderDiagnosticsSnapshot {
+        self.controller.render_diagnostics()
+    }
+
+    /// 读取剥离墙钟录制耗时（`cpu_record_time_us = 0`）的确定性诊断快照。
+    #[must_use]
+    pub fn deterministic_render_diagnostics(&self) -> RenderDiagnosticsSnapshot {
+        self.controller.render_diagnostics().without_timings()
     }
 }

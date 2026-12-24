@@ -1,16 +1,22 @@
-//! 平滑跟随相机与多频谐波震屏控制器。
+//! 平滑跟随相机、多频谐波震屏、依赖倒置防穿模弹簧臂与主/辅相机 `alpha` 插值提取。
+
+use std::cmp::Reverse;
 
 use unbound_3d_core::{CameraProjection, CameraState};
-use unbound_engine_core::{CameraTarget, Vec3};
+use unbound_engine_core::{
+    CameraTarget, Entity, GlobalTransform, Parent, PreviousTransform, Transform, Vec3, World,
+};
+
+use crate::visibility::RenderLayer;
 
 /// 震屏脉冲预设档位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShakePreset {
-    /// 轻度受击反馈（普通碰撞或小型受击）。
+    /// 轻度冲击反馈。
     LightHit,
-    /// 重度受击反馈（精英怪击中或玩家受伤）。
+    /// 重度冲击反馈。
     HeavyHit,
-    /// 终极冲击反馈（Boss 技能落地或大型清屏）。
+    /// 强力冲击反馈。
     Ultimate,
 }
 
@@ -138,7 +144,7 @@ impl FollowCameraRig {
         self.shake_intensity
     }
 
-    /// 立即清空残余震屏（用于暂停、升级选卡与重开静默）。
+    /// 立即清空残余震屏（用于暂停、切换场景或 PIE 切换静默）。
     pub fn clear_shake(&mut self) {
         self.shake_intensity = 0.0;
     }
@@ -199,6 +205,429 @@ impl FollowCameraRig {
             },
         }
     }
+}
+
+/// 依赖倒置的相机遮挡探针契约（由物理子系统在组合层实现，避免 `render` 依赖 `physics`）。
+pub trait CameraObstacleQuery {
+    /// 从 `origin` 沿单位方向 `direction` 发射半径为 `probe_radius` 的球体扫掠，
+    /// 若在 `max_distance` 内命中静态阻挡体，返回最近命中距离（米）。
+    fn sphere_cast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        probe_radius: f32,
+    ) -> Option<f32>;
+}
+
+/// 默认无遮挡查询实现（无物理场景或纯 CPU 单元测试兜底）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoObstacleQuery;
+
+impl CameraObstacleQuery for NoObstacleQuery {
+    fn sphere_cast(
+        &self,
+        _origin: Vec3,
+        _direction: Vec3,
+        _max_distance: f32,
+        _probe_radius: f32,
+    ) -> Option<f32> {
+        None
+    }
+}
+
+/// 非对称阻尼防穿模弹簧臂配置。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpringArmConfig {
+    /// 期望臂长（米）。
+    pub desired_arm_len: f32,
+    /// 最小允许臂长（米，防相机贴近角色穿模）。
+    pub min_arm_len: f32,
+    /// 遮挡解除时的指数回弹速度系数（帧率无关：`1 - exp(-return_speed * dt)`）。
+    pub return_speed: f32,
+    /// 球体扫掠探针半径（米）。
+    pub probe_radius: f32,
+}
+
+impl Default for SpringArmConfig {
+    fn default() -> Self {
+        Self {
+            desired_arm_len: 5.0,
+            min_arm_len: 0.6,
+            return_speed: 6.0,
+            probe_radius: 0.2,
+        }
+    }
+}
+
+/// 非对称阻尼弹簧臂状态（遇遮挡瞬间拉近，遮挡解除按指数阻尼平滑回弹）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpringArmState {
+    current_arm_len: f32,
+    config: SpringArmConfig,
+}
+
+impl Default for SpringArmState {
+    fn default() -> Self {
+        Self::new(SpringArmConfig::default())
+    }
+}
+
+impl SpringArmState {
+    /// 以给定配置构造弹簧臂状态。
+    #[must_use]
+    pub fn new(config: SpringArmConfig) -> Self {
+        let desired = sanitize_positive(config.desired_arm_len, 5.0);
+        let min_len = sanitize_positive(config.min_arm_len, 0.6).min(desired);
+        Self {
+            current_arm_len: desired.max(min_len),
+            config: SpringArmConfig {
+                desired_arm_len: desired,
+                min_arm_len: min_len,
+                return_speed: sanitize_positive(config.return_speed, 6.0),
+                probe_radius: sanitize_positive(config.probe_radius, 0.2),
+            },
+        }
+    }
+
+    /// 返回当前生效臂长（米）。
+    #[inline]
+    #[must_use]
+    pub const fn current_arm_len(&self) -> f32 {
+        self.current_arm_len
+    }
+
+    /// 返回当前臂长与期望臂长的比值（`[0.0, 1.0]`，可供越肩偏置自适应收拢）。
+    #[inline]
+    #[must_use]
+    pub fn arm_ratio(&self) -> f32 {
+        (self.current_arm_len / self.config.desired_arm_len).clamp(0.0, 1.0)
+    }
+
+    /// 立即重置臂长至期望长度（传送/重生/PIE 切换使用）。
+    pub fn snap_to_desired(&mut self) {
+        self.current_arm_len = self.config.desired_arm_len;
+    }
+
+    /// 根据遮挡查询与帧间隔推进弹簧臂，返回本帧最终生效的相机位置。
+    pub fn resolve(
+        &mut self,
+        anchor: Vec3,
+        arm_direction: Vec3,
+        delta_seconds: f32,
+        query: &dyn CameraObstacleQuery,
+    ) -> Vec3 {
+        let safe_anchor = sanitize_vec3(anchor, Vec3::ZERO);
+        let dir = if arm_direction.is_finite() && arm_direction.length_squared() > 1e-8 {
+            arm_direction.normalize()
+        } else {
+            Vec3::new(0.0, 0.4, 0.916_515_1).normalize()
+        };
+        let dt = sanitize_dt(delta_seconds);
+
+        let target_len = query
+            .sphere_cast(
+                safe_anchor,
+                dir,
+                self.config.desired_arm_len,
+                self.config.probe_radius,
+            )
+            .filter(|d| d.is_finite() && *d >= 0.0)
+            .map_or(self.config.desired_arm_len, |hit| {
+                hit.clamp(self.config.min_arm_len, self.config.desired_arm_len)
+            });
+
+        if target_len < self.current_arm_len {
+            // 遇遮挡瞬间拉近，杜绝近裁剪面穿模。
+            self.current_arm_len = target_len;
+        } else {
+            // 遮挡消失时按帧率无关指数阻尼平滑回弹。
+            let blend = (1.0 - (-self.config.return_speed * dt).exp()).clamp(0.0, 1.0);
+            self.current_arm_len += (target_len - self.current_arm_len) * blend;
+        }
+        self.current_arm_len = self
+            .current_arm_len
+            .clamp(self.config.min_arm_len, self.config.desired_arm_len);
+
+        safe_anchor + dir * self.current_arm_len
+    }
+}
+
+/// 使用固定步长插值因子 `alpha` 合成平滑的 [`CameraTarget`]，根除高刷微抖动。
+#[must_use]
+pub fn interpolate_camera_target(
+    prev_focus: Vec3,
+    cur_focus: Vec3,
+    offset: Vec3,
+    shake_intensity: f32,
+    alpha: f32,
+) -> CameraTarget {
+    let t = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let a = sanitize_vec3(prev_focus, Vec3::ZERO);
+    let b = sanitize_vec3(cur_focus, a);
+    CameraTarget {
+        focus: a.lerp(b, t),
+        offset: sanitize_vec3(offset, FollowCameraConfig::default().default_offset),
+        shake_intensity: if shake_intensity.is_finite() && shake_intensity > 0.0 {
+            shake_intensity
+        } else {
+            0.0
+        },
+    }
+}
+
+/// 相机在渲染管线中的角色分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum CameraRole {
+    /// 主视口相机（按最高优先级择优）。
+    #[default]
+    Primary,
+    /// 辅助相机（小地图、画中画、编辑器辅助视口等）。
+    Secondary,
+}
+
+/// 挂载在 ECS 相机实体上的渲染相机组件。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderCamera {
+    /// 相机角色（主相机或辅助相机）。
+    pub role: CameraRole,
+    /// 是否激活参与本帧提取。
+    pub active: bool,
+    /// 优先级（数值越大越优先）。
+    pub priority: i32,
+    /// 该相机可见的渲染层掩码。
+    pub render_layers: RenderLayer,
+    /// 透视或正交投影参数。
+    pub projection: CameraProjection,
+    /// 近裁剪面距离。
+    pub near: f32,
+    /// 远裁剪面距离。
+    pub far: f32,
+    /// 局部前向注视偏移（当 `look_at` 为 `None` 时沿相机旋转施加该偏移计算注视点）。
+    pub local_look_offset: Vec3,
+    /// 可选显式世界空间注视目标（`Some` 时覆盖 `local_look_offset`）。
+    pub look_at: Option<Vec3>,
+    /// 世界上轴方向。
+    pub up: Vec3,
+}
+
+impl Default for RenderCamera {
+    fn default() -> Self {
+        Self::primary()
+    }
+}
+
+impl RenderCamera {
+    /// 构造默认透视主相机。
+    #[must_use]
+    pub fn primary() -> Self {
+        Self {
+            role: CameraRole::Primary,
+            active: true,
+            priority: 0,
+            render_layers: RenderLayer::ALL,
+            projection: CameraProjection::default(),
+            near: 0.1,
+            far: 200.0,
+            local_look_offset: Vec3::NEG_Z,
+            look_at: None,
+            up: Vec3::Y,
+        }
+    }
+
+    /// 构造默认透视辅助相机。
+    #[must_use]
+    pub fn secondary(priority: i32) -> Self {
+        Self {
+            role: CameraRole::Secondary,
+            priority,
+            ..Self::primary()
+        }
+    }
+
+    /// 设置显式世界空间注视目标。
+    #[must_use]
+    pub const fn with_look_at(mut self, target: Vec3) -> Self {
+        self.look_at = Some(target);
+        self
+    }
+
+    /// 设置相机优先级。
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// 设置相机可见渲染层掩码。
+    #[must_use]
+    pub const fn with_render_layers(mut self, layers: RenderLayer) -> Self {
+        self.render_layers = layers;
+        self
+    }
+
+    /// 设置投影模式。
+    #[must_use]
+    pub const fn with_projection(mut self, projection: CameraProjection) -> Self {
+        self.projection = projection;
+        self
+    }
+
+    /// 设置近远裁剪面。
+    #[must_use]
+    pub const fn with_clip_planes(mut self, near: f32, far: f32) -> Self {
+        self.near = near;
+        self.far = far;
+        self
+    }
+}
+
+/// 经 `RenderExtract` 插值提取后的单台相机快照。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExtractedCamera {
+    /// 来源 ECS 实体（由独立控制器注入时为 `None`）。
+    pub entity: Option<Entity>,
+    /// 相机角色。
+    pub role: CameraRole,
+    /// 相机优先级。
+    pub priority: i32,
+    /// 相机可见渲染层掩码。
+    pub render_layers: RenderLayer,
+    /// 直接供 `unbound-3d-core` / `unbound-3d-host` 消费的 [`CameraState`]。
+    pub state: CameraState,
+}
+
+/// 帧末提取的主/辅相机集合资源（存放于 `unbound-engine-core::Resources`）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExtractedCameras {
+    /// 本帧生效的主相机（按最高优先级择优）。
+    pub primary: Option<ExtractedCamera>,
+    /// 本帧全部激活辅助相机（按优先级降序、实体位序升序确定性排列）。
+    pub secondary: Vec<ExtractedCamera>,
+}
+
+impl ExtractedCameras {
+    /// 返回主相机的 [`CameraState`] 快照（若存在）。
+    #[inline]
+    #[must_use]
+    pub fn primary_state(&self) -> Option<CameraState> {
+        self.primary.map(|c| c.state)
+    }
+
+    /// 返回本帧提取到的相机总数（主相机 + 辅助相机）。
+    #[inline]
+    #[must_use]
+    pub fn total_count(&self) -> usize {
+        usize::from(self.primary.is_some()) + self.secondary.len()
+    }
+}
+
+/// 从 ECS 世界确定性提取全部激活的主/辅相机，并按 `alpha` 执行 `PreviousTransform` 插值。
+#[must_use]
+pub fn extract_cameras(world: &World, alpha: f32) -> ExtractedCameras {
+    let safe_alpha = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+
+    let entities = world.query_entities_sorted::<&RenderCamera>();
+    let mut primaries: Vec<ExtractedCamera> = Vec::new();
+    let mut secondaries: Vec<ExtractedCamera> = Vec::new();
+
+    for entity in entities {
+        let Ok(cam_ref) = world.get::<RenderCamera>(entity) else {
+            continue;
+        };
+        if !cam_ref.active {
+            continue;
+        }
+        let cam = *cam_ref;
+        drop(cam_ref);
+
+        let transform = resolve_camera_transform(world, entity, safe_alpha);
+        let position = sanitize_vec3(transform.translation, Vec3::new(0.0, 1.5, 4.0));
+        let target = if let Some(explicit) = cam.look_at {
+            sanitize_vec3(explicit, Vec3::ZERO)
+        } else {
+            let local_off = if cam.local_look_offset.is_finite()
+                && cam.local_look_offset.length_squared() > 1e-8
+            {
+                cam.local_look_offset
+            } else {
+                Vec3::NEG_Z
+            };
+            position + transform.rotation * local_off
+        };
+        let up = if cam.up.is_finite() && cam.up.length_squared() > 1e-8 {
+            cam.up.normalize()
+        } else {
+            Vec3::Y
+        };
+        let near = sanitize_positive(cam.near, 0.1);
+        let far = sanitize_positive(cam.far, 200.0).max(near + 0.1);
+
+        let extracted = ExtractedCamera {
+            entity: Some(entity),
+            role: cam.role,
+            priority: cam.priority,
+            render_layers: cam.render_layers,
+            state: CameraState {
+                position: position.to_array(),
+                target: target.to_array(),
+                up: up.to_array(),
+                near,
+                far,
+                projection: cam.projection,
+            },
+        };
+
+        match cam.role {
+            CameraRole::Primary => primaries.push(extracted),
+            CameraRole::Secondary => secondaries.push(extracted),
+        }
+    }
+
+    primaries.sort_by_key(|c| {
+        (
+            Reverse(c.priority),
+            c.entity.map_or(u64::MAX, |e| e.to_bits().get()),
+        )
+    });
+    secondaries.sort_by_key(|c| {
+        (
+            Reverse(c.priority),
+            c.entity.map_or(u64::MAX, |e| e.to_bits().get()),
+        )
+    });
+
+    ExtractedCameras {
+        primary: primaries.into_iter().next(),
+        secondary: secondaries,
+    }
+}
+
+fn resolve_camera_transform(world: &World, entity: Entity, alpha: f32) -> Transform {
+    let has_parent = world.get::<Parent>(entity).is_ok();
+    let global = world.get::<GlobalTransform>(entity).ok().map(|g| *g);
+    let local = world.get::<Transform>(entity).ok().map(|t| *t);
+    let prev = world.get::<PreviousTransform>(entity).ok().map(|p| p.0);
+
+    if !has_parent
+        && let Some(prev_t) = prev
+        && let Some(cur_t) = local.or_else(|| global.map(|g| g.to_transform()))
+    {
+        return prev_t.lerp(cur_t, alpha);
+    }
+
+    if let Some(g) = global {
+        return g.to_transform();
+    }
+    local.unwrap_or(Transform::IDENTITY)
 }
 
 fn sanitize_dt(delta_seconds: f32) -> f32 {
