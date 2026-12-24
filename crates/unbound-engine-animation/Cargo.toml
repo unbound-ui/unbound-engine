@@ -3,9 +3,15 @@ name = "unbound-engine-animation"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["gpu-skinning"]
+gpu-skinning = ["dep:unbound-3d-core", "dep:bytemuck"]
+
 [dependencies]
+bytemuck = { workspace = true, optional = true }
 glam = { workspace = true }
 gltf = { workspace = true }
+unbound-3d-core = { workspace = true, optional = true }
 unbound-engine-core = { workspace = true }
 
 [lints]

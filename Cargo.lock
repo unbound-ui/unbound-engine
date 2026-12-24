@@ -3575,8 +3575,10 @@ dependencies = [
 name = "unbound-engine-animation"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "glam 0.33.12",
  "gltf",
+ "unbound-3d-core",
  "unbound-engine-core",
 ]
 

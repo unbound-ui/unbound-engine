@@ -1,8 +1,10 @@
-//! `unbound-engine-animation`：L1 glTF 1.4.1 纯 Rust CPU 骨骼采样、分层混合、`BoneSocket` 与强类型 Tween 子系统。
+//! `unbound-engine-animation`：L1 glTF 1.4.1 纯 Rust CPU 骨骼采样、分层混合、`BoneSocket`、强类型 Tween 与 `unbound-3d` GPU 蒙皮桥接子系统。
 
 pub mod clip;
 pub mod error;
 pub mod gltf_loader;
+#[cfg(feature = "gpu-skinning")]
+pub mod gpu_bridge;
 pub mod mixer;
 pub mod plugin;
 pub mod pose;
@@ -15,6 +17,14 @@ pub use clip::{
 };
 pub use error::AnimationError;
 pub use gltf_loader::{GltfAnimationAsset, load_gltf_bytes, load_gltf_with_buffers};
+#[cfg(feature = "gpu-skinning")]
+pub use gpu_bridge::{
+    MAT3X4_BYTE_SIZE, Mat3x4, RecordingSkinningSink, SkinAabb, SkinBoundsConfig,
+    SkinPaletteAllocation, SkinVertex, SkinnedEntitySubmission, SkinningBatch, SkinningPaletteSink,
+    Unbound3dBoundsMode, matrices_as_ssbo_bytes, pack_pose_mat3x4, pack_pose_mat3x4_into,
+    pose_joint_world_aabb, resolve_unbound3d_bounds_mode, resolve_world_culling_bounds,
+    skin_vertex_mat3x4,
+};
 pub use mixer::{
     AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, PlaybackMode,
 };
