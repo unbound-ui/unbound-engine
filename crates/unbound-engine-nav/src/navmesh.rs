@@ -36,7 +36,7 @@ pub const DEADLOCK_STALL_TICKS: u32 = 30;
 const STALL_DISTANCE_EPSILON: f32 = 0.05;
 
 /// 窄门破死锁触发后的让行窗口（Tick）。
-const DEADLOCK_YIELD_TICKS: u32 = 18;
+const DEADLOCK_YIELD_TICKS: u32 = 12;
 
 /// 窄门破死锁触发后的优先通行窗口（Tick）。
 const DEADLOCK_PROCEED_TICKS: u32 = 36;

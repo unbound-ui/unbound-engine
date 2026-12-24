@@ -686,8 +686,8 @@ fn ac_nav_03_narrow_doorway_deadlock_orca_pullback_animation_link_and_wall_goal(
     // 2. 双 Agent 对向穿越 `2.2 * agent_radius` 窄门：触发 30-tick 破死锁并在 <= 180 tick 内双双通行且零越界。
     let agent_cfg = NavAgentConfig {
         radius,
-        desired_speed: 4.2,
-        max_speed: 5.0,
+        desired_speed: 3.5,
+        max_speed: 4.5,
         target_reached_distance: Some(0.5),
     };
     let a1 = runtime.add_agent(Vec3::new(6.0, 0.0, 8.0), agent_cfg);
