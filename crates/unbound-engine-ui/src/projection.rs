@@ -1,0 +1,387 @@
+//! 3D-to-2D world anchor projection (`RenderExtract` stage), post-tonemap UI pass ordering
+//! contract, and `1920x1080` screen adaptation (`Expand` / `Integer` scaling + Safe Area).
+
+use unbound_engine_core::{Mat4, PreviousTransform, Transform, Vec2, Vec3, Vec4, World};
+
+/// Built-in default reference UI resolution (`1920x1080`).
+pub const REFERENCE_RESOLUTION: Vec2 = Vec2::new(1920.0, 1080.0);
+
+/// Clip-space `w` threshold below which a projected world point is treated as behind the camera.
+pub const BEHIND_CAMERA_W_EPSILON: f32 = 1e-6;
+
+/// Resolution scaling policy relative to [`REFERENCE_RESOLUTION`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ScalePolicy {
+    /// Scales uniformly by `min(w / ref_w, h / ref_h)` and expands the non-limiting axis so the
+    /// entire reference area stays visible without letterboxing.
+    #[default]
+    Expand,
+    /// Uses pixel-aligned integer scale multiples `floor(min(w / ref_w, h / ref_h)).max(1.0)`
+    /// centered inside the physical viewport.
+    Integer,
+}
+
+/// Safe-area margin insets in logical reference coordinates.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SafeAreaInsets {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl SafeAreaInsets {
+    /// Zero safe-area insets.
+    pub const ZERO: Self = Self {
+        left: 0.0,
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+    };
+
+    /// Creates explicit four-sided safe-area insets (negative or non-finite values clamp to `0.0`).
+    #[must_use]
+    pub fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Self {
+            left: sanitize_non_neg(left),
+            top: sanitize_non_neg(top),
+            right: sanitize_non_neg(right),
+            bottom: sanitize_non_neg(bottom),
+        }
+    }
+
+    /// Creates uniform safe-area insets on all four sides.
+    #[must_use]
+    pub fn uniform(margin: f32) -> Self {
+        let m = sanitize_non_neg(margin);
+        Self {
+            left: m,
+            top: m,
+            right: m,
+            bottom: m,
+        }
+    }
+}
+
+/// Resolved logical canvas dimensions, pixel scale factor, and safe-area rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenLayoutMetrics {
+    /// Input physical/window viewport size in pixels.
+    pub physical_viewport: Vec2,
+    /// Reference design resolution (default `1920x1080`).
+    pub reference_resolution: Vec2,
+    /// Active UI scale factor converting logical UI units to physical pixels.
+    pub scale_factor: f32,
+    /// Resulting logical UI canvas dimensions.
+    pub logical_canvas_size: Vec2,
+    /// Physical pixel origin offset of the logical canvas (non-zero when `Integer` centers).
+    pub canvas_offset_px: Vec2,
+    /// Usable safe-area rectangle `[x, y, width, height]` inside logical canvas coordinates.
+    pub safe_area_rect: [f32; 4],
+}
+
+impl ScreenLayoutMetrics {
+    /// Converts a physical viewport pixel coordinate into logical UI canvas coordinates.
+    #[must_use]
+    pub fn physical_to_logical(&self, physical_pos: Vec2) -> Vec2 {
+        let inv_scale = if self.scale_factor > 0.0 {
+            1.0 / self.scale_factor
+        } else {
+            1.0
+        };
+        (physical_pos - self.canvas_offset_px) * inv_scale
+    }
+}
+
+/// Screen adaptation solver supporting `1920x1080` reference resolution, Safe Area, and
+/// `Expand` / `Integer` scale policies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CanvasScaler {
+    /// Target reference resolution (defaults to [`REFERENCE_RESOLUTION`]).
+    pub reference_resolution: Vec2,
+    /// Scaling strategy (`Expand` or `Integer`).
+    pub policy: ScalePolicy,
+    /// Safe-area insets applied inside the resolved logical canvas.
+    pub safe_area: SafeAreaInsets,
+}
+
+impl Default for CanvasScaler {
+    fn default() -> Self {
+        Self::new(
+            REFERENCE_RESOLUTION,
+            ScalePolicy::Expand,
+            SafeAreaInsets::ZERO,
+        )
+    }
+}
+
+impl CanvasScaler {
+    /// Creates a [`CanvasScaler`] with custom reference resolution, policy, and safe area.
+    #[must_use]
+    pub fn new(reference_resolution: Vec2, policy: ScalePolicy, safe_area: SafeAreaInsets) -> Self {
+        let ref_w = if reference_resolution.x.is_finite() && reference_resolution.x > 0.0 {
+            reference_resolution.x
+        } else {
+            REFERENCE_RESOLUTION.x
+        };
+        let ref_h = if reference_resolution.y.is_finite() && reference_resolution.y > 0.0 {
+            reference_resolution.y
+        } else {
+            REFERENCE_RESOLUTION.y
+        };
+        Self {
+            reference_resolution: Vec2::new(ref_w, ref_h),
+            policy,
+            safe_area,
+        }
+    }
+
+    /// Resolves logical canvas size, scale factor, centering offset, and safe-area rectangle
+    /// for a given physical `viewport`.
+    #[must_use]
+    pub fn resolve(&self, viewport: Vec2) -> ScreenLayoutMetrics {
+        let vw = if viewport.x.is_finite() && viewport.x > 0.0 {
+            viewport.x
+        } else {
+            self.reference_resolution.x
+        };
+        let vh = if viewport.y.is_finite() && viewport.y > 0.0 {
+            viewport.y
+        } else {
+            self.reference_resolution.y
+        };
+        let clean_viewport = Vec2::new(vw, vh);
+        let raw_scale = (vw / self.reference_resolution.x).min(vh / self.reference_resolution.y);
+
+        let (scale_factor, logical_canvas_size, canvas_offset_px) = match self.policy {
+            ScalePolicy::Expand => {
+                let scale = if raw_scale.is_finite() && raw_scale > 1e-6 {
+                    raw_scale
+                } else {
+                    1.0
+                };
+                (scale, clean_viewport / scale, Vec2::ZERO)
+            }
+            ScalePolicy::Integer => {
+                let scale = if raw_scale.is_finite() && raw_scale >= 1.0 {
+                    raw_scale.floor()
+                } else {
+                    1.0
+                };
+                let scaled_ref = self.reference_resolution * scale;
+                if vw >= scaled_ref.x && vh >= scaled_ref.y {
+                    let offset = ((clean_viewport - scaled_ref) * 0.5).floor();
+                    (scale, self.reference_resolution, offset)
+                } else {
+                    (1.0, clean_viewport, Vec2::ZERO)
+                }
+            }
+        };
+
+        let left = sanitize_non_neg(self.safe_area.left).min(logical_canvas_size.x);
+        let top = sanitize_non_neg(self.safe_area.top).min(logical_canvas_size.y);
+        let right = sanitize_non_neg(self.safe_area.right);
+        let bottom = sanitize_non_neg(self.safe_area.bottom);
+        let safe_w = (logical_canvas_size.x - left - right).max(0.0);
+        let safe_h = (logical_canvas_size.y - top - bottom).max(0.0);
+
+        ScreenLayoutMetrics {
+            physical_viewport: clean_viewport,
+            reference_resolution: self.reference_resolution,
+            scale_factor,
+            logical_canvas_size,
+            canvas_offset_px,
+            safe_area_rect: [left, top, safe_w, safe_h],
+        }
+    }
+}
+
+/// Render-graph ordering guarantee for the UI overlay pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UiPassOrder {
+    /// UI executes strictly after 3D scene rendering, post-processing, and tonemapping.
+    #[default]
+    PostTonemap,
+}
+
+/// Declarative render pass contract enforcing that UI composites after 3D tonemapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UiRenderPassContract {
+    /// Guaranteed pass order relative to 3D post-processing/tonemapping.
+    pub pass_order: UiPassOrder,
+    /// Whether UI uses premultiplied alpha blending in SDR UI space.
+    pub premultiplied_alpha: bool,
+    /// Prevents 3D bloom/exposure/tonemap passes from mutating UI colors.
+    pub bypass_scene_tonemap: bool,
+}
+
+impl Default for UiRenderPassContract {
+    fn default() -> Self {
+        Self {
+            pass_order: UiPassOrder::PostTonemap,
+            premultiplied_alpha: true,
+            bypass_scene_tonemap: true,
+        }
+    }
+}
+
+impl UiRenderPassContract {
+    /// Returns `true` when the UI pass is guaranteed to execute strictly post-tonemapping.
+    #[must_use]
+    pub const fn is_post_tonemap(&self) -> bool {
+        matches!(self.pass_order, UiPassOrder::PostTonemap) && self.bypass_scene_tonemap
+    }
+}
+
+/// ECS component / descriptor attaching a 2D UI element to a 3D world position.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldAnchor3D {
+    /// Stable anchor identifier (e.g., entity or HUD slot ID).
+    pub id: u64,
+    /// World-space offset applied on top of the entity or base world position (e.g., head height).
+    pub world_offset: Vec3,
+    /// Optional explicit world position when projecting outside an ECS entity query.
+    pub fallback_world_pos: Vec3,
+}
+
+impl WorldAnchor3D {
+    /// Creates a [`WorldAnchor3D`] with a world-space vertical/3D offset.
+    #[must_use]
+    pub const fn new(id: u64, world_offset: Vec3) -> Self {
+        Self {
+            id,
+            world_offset,
+            fallback_world_pos: Vec3::ZERO,
+        }
+    }
+
+    /// Creates a standalone [`WorldAnchor3D`] at an explicit world coordinate.
+    #[must_use]
+    pub const fn at_world_pos(id: u64, world_pos: Vec3, world_offset: Vec3) -> Self {
+        Self {
+            id,
+            world_offset,
+            fallback_world_pos: world_pos,
+        }
+    }
+}
+
+/// Result of projecting a 3D world anchor into 2D UI coordinates during `RenderExtract`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectedAnchor2D {
+    /// Stable anchor identifier matching [`WorldAnchor3D::id`].
+    pub id: u64,
+    /// Projected 2D coordinates in logical canvas space (origin top-left, +X right, +Y down).
+    pub screen_position: Vec2,
+    /// Normalized device coordinates `[x, y, z]`.
+    pub ndc: Vec3,
+    /// Homogeneous clip-space `w` coordinate (`<= 0` indicates behind camera).
+    pub clip_w: f32,
+    /// `true` only when in front of the camera (`w > 0`) and finite.
+    pub visible: bool,
+    /// `true` when `clip_w <= 0` or projection produced non-finite values.
+    pub behind_camera: bool,
+    /// `true` when inside NDC bounds (`x, y in [-1, 1]`, Vulkan depth `z in [0, 1]`).
+    pub in_viewport: bool,
+}
+
+/// Interpolates a 3D world position between `prev` and `current` using `RenderExtract` `alpha`.
+#[must_use]
+pub fn interpolate_world_position(prev: Vec3, current: Vec3, alpha: f32) -> Vec3 {
+    let t = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    prev.lerp(current, t)
+}
+
+/// Projects a 3D world coordinate into 2D logical UI coordinates using a right-handed Vulkan
+/// `view_proj` matrix (`glam::Mat4::perspective_rh` with `[0, 1]` depth).
+///
+/// Explicitly culls and hides points behind the camera (`clip.w <= 0.0`) or with non-finite
+/// clip coordinates to prevent inverted ghost markers.
+#[must_use]
+pub fn project_world_to_screen(
+    id: u64,
+    world_pos: Vec3,
+    world_offset: Vec3,
+    view_proj: Mat4,
+    logical_canvas_size: Vec2,
+) -> ProjectedAnchor2D {
+    let target = world_pos + world_offset;
+    let clip = view_proj * Vec4::new(target.x, target.y, target.z, 1.0);
+
+    if !clip.is_finite()
+        || !logical_canvas_size.is_finite()
+        || logical_canvas_size.x <= 0.0
+        || logical_canvas_size.y <= 0.0
+        || clip.w <= BEHIND_CAMERA_W_EPSILON
+    {
+        return ProjectedAnchor2D {
+            id,
+            screen_position: Vec2::ZERO,
+            ndc: Vec3::ZERO,
+            clip_w: clip.w,
+            visible: false,
+            behind_camera: true,
+            in_viewport: false,
+        };
+    }
+
+    let inv_w = 1.0 / clip.w;
+    let ndc = Vec3::new(clip.x * inv_w, clip.y * inv_w, clip.z * inv_w);
+    let screen_x = (ndc.x * 0.5 + 0.5) * logical_canvas_size.x;
+    let screen_y = (0.5 - ndc.y * 0.5) * logical_canvas_size.y;
+    let in_viewport = ndc.x >= -1.0
+        && ndc.x <= 1.0
+        && ndc.y >= -1.0
+        && ndc.y <= 1.0
+        && ndc.z >= 0.0
+        && ndc.z <= 1.0;
+
+    ProjectedAnchor2D {
+        id,
+        screen_position: Vec2::new(screen_x, screen_y),
+        ndc,
+        clip_w: clip.w,
+        visible: true,
+        behind_camera: false,
+        in_viewport,
+    }
+}
+
+/// Extracts and projects all ECS entities carrying [`WorldAnchor3D`] and [`Transform`]
+/// (optionally interpolated with [`PreviousTransform`] using `alpha`) during `RenderExtract`.
+pub fn extract_ecs_world_anchors(
+    world: &World,
+    view_proj: Mat4,
+    alpha: f32,
+    logical_canvas_size: Vec2,
+    out: &mut Vec<ProjectedAnchor2D>,
+) {
+    out.clear();
+    for (anchor, transform, prev) in world
+        .query::<(&WorldAnchor3D, &Transform, Option<&PreviousTransform>)>()
+        .iter()
+    {
+        let world_pos = match prev {
+            Some(prev_tf) => {
+                interpolate_world_position(prev_tf.0.translation, transform.translation, alpha)
+            }
+            None => transform.translation,
+        };
+        out.push(project_world_to_screen(
+            anchor.id,
+            world_pos,
+            anchor.world_offset,
+            view_proj,
+            logical_canvas_size,
+        ));
+    }
+    out.sort_by_key(|item| item.id);
+}
+
+fn sanitize_non_neg(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { v } else { 0.0 }
+}
