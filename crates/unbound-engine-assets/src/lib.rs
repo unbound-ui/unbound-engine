@@ -1,6 +1,47 @@
-//! `unbound-engine-assets`：L1 资产管线、`.meta` 边车、Cook/VFS 与 Scene/Prefab 序列化子系统空壳。
+//! `unbound-engine-assets`：L1 纯 CPU、零 GPU/窗口依赖的资产与场景子系统。
+//!
+//! 提供分散式 `.meta` 文本边车与确定性内存索引、强类型代际句柄 [`Handle<T>`]、
+//! Dev 直读热重载与 Ship 离线 Cook/只读 VFS 双模管线、以及基于 `RON 0.12.3` 与
+//! `#[derive(Inspectable)]` 的 `.scene.ron` / `.prefab.ron` 稀疏覆写序列化能力。
 
-/// L1 子系统骨架占位标记类型。
+pub mod error;
+pub mod handle;
+pub mod loader;
+pub mod meta;
+pub mod reload;
+pub mod scene;
+pub mod server;
+pub mod uid;
+pub mod vfs;
+
+pub use error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
+pub use handle::{Asset, Handle, LoadState, UntypedHandle};
+pub use loader::{
+    AssetLoader, AudioAssetLoader, AudioFormat, AudioSourceAsset, BinaryAsset, BinaryAssetLoader,
+    GltfAssetLoader, GltfSourceAsset, ImageAssetLoader, ImageFormat, ImageSourceAsset,
+    RonAssetLoader, TextAsset, TextAssetLoader,
+};
+pub use meta::{
+    AssetIndex, AssetMeta, AssetRecord, META_EXTENSION, META_SCHEMA_VERSION, ScanOptions,
+    is_meta_path, meta_path_for,
+};
+pub use reload::{
+    AssetReloadFailed, AssetReloaded, DEFAULT_RELOAD_DEBOUNCE_MS, ReloadDebounceQueue, ReloadReport,
+};
+pub use scene::{
+    ComponentData, ComponentRegistry, EntityBlueprint, FieldOverride, LocalId,
+    PREFAB_SCHEMA_VERSION, PrefabAsset, PrefabAssetLoader, PrefabInstance, PrefabResolver,
+    ResolvedEntity, ResolvedScene, SCENE_SCHEMA_VERSION, SceneAsset, SceneAssetLoader,
+    SerializedFieldValue, resolve_scene,
+};
+pub use server::{AssetServer, AssetsPlugin};
+pub use uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
+pub use vfs::{
+    AssetSource, COOK_PACK_MAGIC, COOK_PACK_VERSION, CookOptions, CookReport, DevFsSource,
+    PipelineMode, ShipVfsSource, cook_directory, cook_directory_to_bytes,
+};
+
+/// L1 资产子系统标识标记类型。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AssetsSubsystem;
 
