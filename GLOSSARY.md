@@ -16,7 +16,7 @@
 - **SceneRenderer（场景渲染器抽象）**：`unbound-engine-render` 定义的渲染桥接契约，将 ECS 增量状态提交至上游 `unbound-3d` 驱动主视口、编辑器多视口与无头 Lavapipe 回归。
 - **Viewport3DHostController（3D 视口宿主控制器）**：上游 `unbound-3d-host` 提供的线程安全桥接句柄，维护 CPU 影子状态并支持 `DeviceLost` 后自动重放。
 - **SkeletonPose & BoneSocket（骨骼姿态与命名挂点）**：`unbound-engine-animation` 产出的紧凑骨骼矩阵数组及按需暴露的命名骨骼挂点，避免将整棵骨骼树展开为海量 ECS 实体。
-- **BoundsMode（包围盒剔除模式）**：`unbound-3d` 渲染对象的三态剔除契约（静态、动态/蒙皮动画、始终可见），防止骨骼大幅位移触发误剔除。
+- **BoundsMode（包围盒剔除模式）**：`unbound-3d` 渲染对象的三态剔除契约（`ConservativeStatic` 离线保守最大 AABB、`PerJointUnion` 每骨骼局部 AABB 每帧求并集、`Disabled` 逃生舱），防止骨骼大幅位移触发误剔除。
 - **AudioService（音频服务门面）**：`unbound-engine-audio` 对外暴露的统一音频门面（底层封装 `kira`，严禁泄漏底层类型），配合 `audio-output` Feature 与无头 `NullAudioBackend` 保障跨平台与 CI 确定性。
 - **PendingInputQueue & InputSource（待消费输入队列与统一输入源）**：OS/`Update` 侧向 `PendingInputQueue` 只追加不覆盖、由本帧首个 `FixedUpdate` Tick 消费清零边沿，根治固定步长丢键/连跳；玩法层统一通过 `InputSource` trait 接入真机、稀疏 `.replay` 回放或 AI 脚本注入。
 - **RenderTransform（视觉变换）**：`unbound-ui` 与 Flexbox 布局解耦的纯视觉平移/缩放/旋转/透明度变换，供高频 HUD 动画与 3D 挂点使用而不触发整树重排。
