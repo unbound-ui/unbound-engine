@@ -1,12 +1,12 @@
 //! 物理世界单轨封装（`rapier3d 0.36.x`）：负责刚体/碰撞体句柄私有托管、
-//! 四步确定性单向同步管线、场景查询、KCC 驱动与快照序列化。
+//! 四步确定性单向同步管线、场景查询、球体扫掠、KCC 驱动与字节级无损快照恢复。
 
-use crate::determinism::det_sqrt;
-use crate::kcc::{KccCollision, KccConfig, KccMoveResult, KccState};
+use crate::determinism::{det_cos, det_extract_twist_angle, det_quat_from_axis_angle, det_sqrt};
+use crate::kcc::{CharacterLength, KccCollision, KccConfig, KccMoveResult, KccState};
 use crate::types::{
     Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups, ExternalForce,
     PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType,
-    SensorEvent, ShapecastHit,
+    SensorEvent, ShapecastHit, SphereCastHit, SphereCastQuery,
 };
 use glam::{Quat, Vec3};
 use rapier3d::control::CharacterCollision;
@@ -97,15 +97,15 @@ impl EventHandler for RawEventCollector {
         _contact_pair: &ContactPair,
         _total_force_magnitude: f32,
     ) {
-        // 接触力阈值事件按需扩展，M1 聚焦碰撞与传感器进入/离开事件。
+        // 接触力阈值事件按需扩展，M1/M2 聚焦碰撞与传感器进入/离开事件。
     }
 
     fn handle_soft_body_tear_event(&self, _soft_bodies: &SoftBodySet, _event: &SoftBodyTearEvent) {
-        // M1 不启用柔体撕裂事件。
+        // 不启用柔体撕裂事件。
     }
 }
 
-/// 可完整序列化的物理世界状态（用于确定性快照与 M3 快照 PIE）。
+/// 可完整序列化的物理世界状态（用于确定性快照与 PIE 零泄漏回滚）。
 #[derive(Serialize, Deserialize)]
 struct PhysicsWorldState {
     gravity: Vector,
@@ -124,6 +124,20 @@ struct PhysicsWorldState {
     entity_to_collider: BTreeMap<u64, ColliderHandle>,
     collider_to_entity: BTreeMap<(u32, u32), u64>,
     step_count: u64,
+}
+
+/// 物理世界与全部 KCC 状态的组合快照（序列化借用视图）。
+#[derive(Serialize)]
+struct FullPhysicsSnapshotRef<'a> {
+    world: &'a PhysicsWorldState,
+    kcc_states: &'a BTreeMap<u64, KccState>,
+}
+
+/// 物理世界与全部 KCC 状态的组合快照（反序列化所有权载体）。
+#[derive(Deserialize)]
+struct FullPhysicsSnapshot {
+    world: PhysicsWorldState,
+    kcc_states: BTreeMap<u64, KccState>,
 }
 
 /// 单轨 `rapier3d 0.36.x` 物理世界资源。
@@ -208,9 +222,31 @@ impl PhysicsWorld {
     #[must_use]
     pub fn body_transform(&self, entity: Entity) -> Option<Transform> {
         let bits = entity.to_bits().get();
-        let handle = self.state.entity_to_body.get(&bits)?;
-        let body = self.state.bodies.get(*handle)?;
-        Some(from_rapier_pose(body.position(), Vec3::ONE))
+        if let Some(&handle) = self.state.entity_to_body.get(&bits) {
+            let body = self.state.bodies.get(handle)?;
+            return Some(from_rapier_pose(body.position(), Vec3::ONE));
+        }
+        let col_handle = self.state.entity_to_collider.get(&bits)?;
+        let collider = self.state.colliders.get(*col_handle)?;
+        Some(from_rapier_pose(collider.position(), Vec3::ONE))
+    }
+
+    /// 查询指定实体在本 Tick 步进后的目标位姿（运动学刚体取 `next_position`，其余取当前 `position`）。
+    #[must_use]
+    fn body_next_transform(&self, entity: Entity) -> Option<Transform> {
+        let bits = entity.to_bits().get();
+        if let Some(&handle) = self.state.entity_to_body.get(&bits) {
+            let body = self.state.bodies.get(handle)?;
+            let pose = if body.is_kinematic() {
+                body.next_position()
+            } else {
+                body.position()
+            };
+            return Some(from_rapier_pose(pose, Vec3::ONE));
+        }
+        let col_handle = self.state.entity_to_collider.get(&bits)?;
+        let collider = self.state.colliders.get(*col_handle)?;
+        Some(from_rapier_pose(collider.position(), Vec3::ONE))
     }
 
     /// 查询指定实体刚体的当前线速度。
@@ -598,7 +634,7 @@ impl PhysicsWorld {
     }
 
     /// 移动指定的 3D 运动学角色实体，支持斜坡攀爬/滑落、自动上台阶、贴地吸附、
-    /// 高速防穿子步、动态平台跟随与推动动态刚体回调。
+    /// 高速 4 子步防穿、动态平台单权威位姿/偏航跟随与推动动态刚体回调。
     #[expect(
         clippy::too_many_arguments,
         reason = "KCC movement entry requires explicit entity, config, state, input, dt, and push callback"
@@ -640,50 +676,71 @@ impl PhysicsWorld {
             .ok_or(PhysicsError::EntityNotRegistered(entity))?
             .position();
 
-        // 1. 整数 Tick 土狼时间与跳跃缓冲窗口判定。
-        let jumped = state.tick_jump_window(config, jump_pressed);
-        let up = config.up.try_normalize().unwrap_or(Vec3::Y);
+        let local_extents = character_shape.compute_local_aabb().extents();
+        let approx_radius = (local_extents.x.min(local_extents.z) * 0.5).max(0.1);
+        let max_substeps = usize::from(config.max_horizontal_substeps.max(1));
+        let up = det_normalize_vec3(config.up).unwrap_or(Vec3::Y);
 
-        // 2. 若着地且未起跳，叠加脚下动态平台上一 Tick 的位姿增量（单权威位移）。
+        // 1. 整数 Tick 土狼时间与跳跃缓冲窗口判定（记录步前缓冲态以支持“触地即跳”）。
+        let was_grounded = state.grounded;
+        let had_jump_buffer_this_tick = state.jump_buffer_ticks_remaining > 0 || jump_pressed;
+        let mut jumped = state.tick_jump_window(config, jump_pressed);
+
+        let mut total_effective = Vec3::ZERO;
         let mut platform_delta = Vec3::ZERO;
+        let mut platform_yaw_delta = 0.0_f32;
+        let mut substeps_executed: u8 = 0;
+
+        // 2. 若支撑体已在上一物理步完成位移（如动态刚体或已步进的运动学平台），
+        //    先以排除支撑体碰撞过滤单次施加 prev_iso -> curr_pose 增量，避免双重挤压。
         if state.grounded
             && !jumped
             && let (Some(support_ent), Some((prev_pos, prev_rot))) =
                 (state.support_entity(), state.last_support_pose)
             && let Some(curr_support) = self.body_transform(support_ent)
+            && (curr_support.translation != prev_pos || curr_support.rotation != prev_rot)
         {
             let char_pos = from_rapier_vec(current_pose.translation);
-            let rel = char_pos - prev_pos;
-            let rot_delta = curr_support.rotation * prev_rot.inverse();
-            let target_pos = curr_support.translation + rot_delta * rel;
-            platform_delta = target_pos - char_pos;
+            let (raw_delta, raw_yaw) = compute_platform_carry(
+                char_pos,
+                prev_pos,
+                prev_rot,
+                curr_support.translation,
+                curr_support.rotation,
+                up,
+            );
+            let (applied_delta, carry_steps) = self.sweep_platform_carry(
+                config,
+                &character_shape,
+                &mut current_pose,
+                raw_delta,
+                dt,
+                up,
+                approx_radius,
+                max_substeps,
+                body_handle,
+                collider_handle,
+                support_ent,
+            );
+            total_effective += applied_delta;
+            platform_delta += applied_delta;
+            platform_yaw_delta += raw_yaw;
+            substeps_executed = substeps_executed.max(carry_steps);
         }
 
-        let total_desired = desired_translation + platform_delta;
-        let suppress_snap = jumped || state.should_suppress_snap(total_desired, up);
+        // 3. 角色自身期望位移：超出 0.5 * radius 自动拆分为最多 max_horizontal_substeps 次确定性子步。
+        let suppress_snap = jumped || state.should_suppress_snap(desired_translation, up);
         let controller = config.to_rapier_controller(suppress_snap);
-
-        // 3. 高速水平位移自动拆分为最多 max_horizontal_substeps 次确定性子步，防止穿薄墙。
-        let horiz = total_desired - up * total_desired.dot(up);
-        let horiz_dist = det_sqrt(horiz.length_squared());
-        let local_extents = character_shape.compute_local_aabb().extents();
-        let approx_radius = (local_extents.x.min(local_extents.z) * 0.5).max(0.1);
-        let max_substeps = usize::from(config.max_horizontal_substeps.max(1));
-        let substeps = if horiz_dist > 0.5 * approx_radius {
-            let needed = (horiz_dist / (0.5 * approx_radius)).ceil() as usize;
-            needed.clamp(1, max_substeps)
-        } else {
-            1
-        };
+        let substeps = compute_substeps(desired_translation, up, approx_radius, max_substeps);
+        substeps_executed = substeps_executed.max(substeps as u8);
 
         let sub_dt = dt / (substeps as f32);
-        let sub_desired = total_desired / (substeps as f32);
+        let sub_desired = desired_translation / (substeps as f32);
         let filter = QueryFilter::default()
             .exclude_rigid_body(body_handle)
             .exclude_collider(collider_handle)
             .exclude_sensors();
 
-        let mut total_effective = Vec3::ZERO;
         let mut grounded = false;
         let mut is_sliding_down_slope = false;
         let mut raw_collisions: Vec<CharacterCollision> = Vec::new();
@@ -740,7 +797,119 @@ impl PhysicsWorld {
             raw_collisions.extend(step_raw_collisions);
         }
 
-        // 4. 推动沿途撞击到的动态刚体。
+        // 4. 零输入静止站立兜底检测：避免 desired_translation == 0 时丢失脚下支撑体与着地状态。
+        let offset_abs = match config.offset {
+            CharacterLength::Absolute(v) => v.max(0.0),
+            CharacterLength::Relative(r) => (local_extents.y * r).max(0.0),
+        };
+        let support_probe_dist = offset_abs + 0.06;
+        let min_walkable_cos = det_cos(config.max_slope_climb_angle).max(0.5);
+
+        let mut probed_support: Option<Entity> = None;
+        if !jumped
+            && state.suppress_snap_ticks == 0
+            && !grounded
+            && desired_translation.length_squared() <= 1.0e-12
+            && was_grounded
+            && let Some((ent, normal)) = self.probe_support_below(
+                &character_shape,
+                &current_pose,
+                up,
+                support_probe_dist,
+                filter,
+            )
+            && normal.dot(up) >= min_walkable_cos
+        {
+            grounded = true;
+            probed_support = Some(ent);
+        }
+
+        // 5. 触地即跳：落地当 Tick 若仍处于跳跃缓冲窗口内，立即消费并抑制贴地吸附。
+        if !jumped && !was_grounded && grounded && had_jump_buffer_this_tick {
+            state.trigger_buffered_landing_jump(config);
+            jumped = true;
+            grounded = false;
+        }
+
+        // 起跳后连续 suppress_snap_on_jump_ticks 个 Tick 保持 grounded == false。
+        let final_grounded = if jumped || state.suppress_snap_ticks > 0 {
+            false
+        } else {
+            grounded
+        };
+
+        // 6. 识别脚下支撑体（优先取最近一次朝上碰撞，若无则执行短距向下扫掠探针）。
+        let support = if final_grounded {
+            public_collisions
+                .iter()
+                .rev()
+                .find(|c| c.normal.dot(up) > 0.5)
+                .map(|c| c.hit_entity)
+                .or(probed_support)
+                .or_else(|| {
+                    self.probe_support_below(
+                        &character_shape,
+                        &current_pose,
+                        up,
+                        support_probe_dist,
+                        filter,
+                    )
+                    .filter(|(_, normal)| normal.dot(up) > 0.5)
+                    .map(|(ent, _)| ent)
+                })
+        } else {
+            None
+        };
+
+        // 7. 若脚下支撑体为本 Tick 即将随 step() 推进的运动学平台（next_position != position），
+        //    在角色相对平台完成位移后再以排除支撑体过滤单次施加 curr_pose -> next_pose 增量，
+        //    确保本 Tick 结束后角色与平台零滞后对齐且绝无双重累加。
+        if final_grounded
+            && !jumped
+            && let Some(support_ent) = support
+            && let (Some(curr_support), Some(next_support)) = (
+                self.body_transform(support_ent),
+                self.body_next_transform(support_ent),
+            )
+            && (next_support.translation != curr_support.translation
+                || next_support.rotation != curr_support.rotation)
+        {
+            let char_pos = from_rapier_vec(current_pose.translation);
+            let (raw_delta, raw_yaw) = compute_platform_carry(
+                char_pos,
+                curr_support.translation,
+                curr_support.rotation,
+                next_support.translation,
+                next_support.rotation,
+                up,
+            );
+            let (applied_delta, carry_steps) = self.sweep_platform_carry(
+                config,
+                &character_shape,
+                &mut current_pose,
+                raw_delta,
+                dt,
+                up,
+                approx_radius,
+                max_substeps,
+                body_handle,
+                collider_handle,
+                support_ent,
+            );
+            total_effective += applied_delta;
+            platform_delta += applied_delta;
+            platform_yaw_delta += raw_yaw;
+            substeps_executed = substeps_executed.max(carry_steps);
+        }
+
+        // 8. 施加平台偏航增量至角色朝向（同时回传给 KccState / KccMoveResult 供锁定旋转场景使用）。
+        if platform_yaw_delta.abs() > 1.0e-7 {
+            let yaw_quat = det_quat_from_axis_angle(up, platform_yaw_delta);
+            let next_rot = det_normalize_quat(yaw_quat * from_rapier_rot(current_pose.rotation));
+            current_pose.rotation = to_rapier_rot(next_rot);
+        }
+
+        // 9. 推动沿途撞击到的动态刚体。
         if config.apply_impulses_to_dynamic_bodies && !raw_collisions.is_empty() {
             let mut query_pipeline_mut = self.state.broad_phase.as_query_pipeline_mut(
                 self.state.narrow_phase.query_dispatcher(),
@@ -757,31 +926,28 @@ impl PhysicsWorld {
             );
         }
 
-        // 5. 更新运动学刚体目标位置与 KCC 接地/支撑体状态。
+        // 10. 更新运动学刚体目标位姿与 KCC 接地/支撑体 prev_iso 状态。
         if let Some(body) = self.state.bodies.get_mut(body_handle) {
             body.set_next_kinematic_position(current_pose);
         }
 
-        state.grounded = if jumped { false } else { grounded };
+        state.grounded = final_grounded;
         state.is_sliding_down_slope = is_sliding_down_slope;
         state.last_effective_translation = total_effective;
-
-        // 记录支撑体（取最近一次法线朝上的命中实体）。
-        let support = public_collisions
-            .iter()
-            .rev()
-            .find(|c| c.normal.dot(up) > 0.5)
-            .map(|c| c.hit_entity);
-        state.set_support_entity(if state.grounded { support } else { None });
-        state.last_support_pose = state
-            .support_entity()
-            .and_then(|ent| self.body_transform(ent))
+        state.last_platform_delta = platform_delta;
+        state.last_platform_yaw_delta = platform_yaw_delta;
+        state.set_support_entity(support);
+        state.last_support_pose = support
+            .and_then(|ent| self.body_next_transform(ent))
             .map(|t| (t.translation, t.rotation));
 
         state.finish_tick();
 
         Ok(KccMoveResult {
             effective_translation: total_effective,
+            platform_delta,
+            platform_yaw_delta,
+            substeps_executed: substeps_executed.max(1),
             grounded: state.grounded,
             is_sliding_down_slope,
             jumped,
@@ -799,8 +965,8 @@ impl PhysicsWorld {
         solid: bool,
         filter: &QueryFilterConfig,
     ) -> Option<RaycastHit> {
-        let dir = direction.try_normalize()?;
-        if !max_distance.is_finite() || max_distance <= 0.0 {
+        let dir = det_normalize_vec3(direction)?;
+        if !origin.is_finite() || !max_distance.is_finite() || max_distance <= 0.0 {
             return None;
         }
         let ray = Ray::new(to_rapier_vec(origin), to_rapier_vec(dir));
@@ -832,10 +998,10 @@ impl PhysicsWorld {
         solid: bool,
         filter: &QueryFilterConfig,
     ) -> Vec<RaycastHit> {
-        let Some(dir) = direction.try_normalize() else {
+        let Some(dir) = det_normalize_vec3(direction) else {
             return Vec::new();
         };
-        if !max_distance.is_finite() || max_distance <= 0.0 {
+        if !origin.is_finite() || !max_distance.is_finite() || max_distance <= 0.0 {
             return Vec::new();
         }
         let ray = Ray::new(to_rapier_vec(origin), to_rapier_vec(dir));
@@ -875,7 +1041,7 @@ impl PhysicsWorld {
         max_toi: f32,
         filter: &QueryFilterConfig,
     ) -> Option<ShapecastHit> {
-        if !max_toi.is_finite() || max_toi <= 0.0 {
+        if !origin.is_finite() || !velocity.is_finite() || !max_toi.is_finite() || max_toi <= 0.0 {
             return None;
         }
         let shared = build_shared_shape(shape).ok()?;
@@ -906,6 +1072,71 @@ impl PhysicsWorld {
             witness_local: from_rapier_vec(hit.witness2),
             normal: from_rapier_vec(hit.normal1),
         })
+    }
+
+    /// 纯 CPU 无头球体扫掠查询原语（`SphereCast`）：从 `origin` 沿单位方向 `direction`
+    /// 扫掠半径为 `radius` 的球体至多 `max_distance` 米，返回首个命中的实体与精确接触距离。
+    ///
+    /// 若起点已与阻挡体发生穿透，立即返回 `distance = 0.0` 以防近裁剪面穿模。
+    #[must_use]
+    pub fn sphere_cast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        radius: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<SphereCastHit> {
+        let dir = det_normalize_vec3(direction)?;
+        if !origin.is_finite()
+            || !max_distance.is_finite()
+            || max_distance <= 0.0
+            || !radius.is_finite()
+            || radius <= 0.0
+        {
+            return None;
+        }
+        let hit = self.shapecast(
+            &ColliderShape::Ball { radius },
+            origin,
+            Quat::IDENTITY,
+            dir,
+            max_distance,
+            filter,
+        )?;
+        Some(SphereCastHit {
+            entity: hit.entity,
+            distance: hit.distance.clamp(0.0, max_distance),
+            point: hit.witness_world,
+            normal: hit.normal,
+        })
+    }
+
+    /// 使用结构化 [`SphereCastQuery`] 执行球体扫掠查询。
+    #[must_use]
+    pub fn sphere_cast_query(&self, query: &SphereCastQuery) -> Option<SphereCastHit> {
+        self.sphere_cast(
+            query.origin,
+            query.direction,
+            query.max_distance,
+            query.radius,
+            &query.filter,
+        )
+    }
+
+    /// 面向 `render::CameraObstacleQuery` 的相机遮挡球体扫掠便捷桥接：
+    /// 若在 `max_distance` 内命中阻挡体，直接返回球心首次接触距离（米）。
+    #[must_use]
+    pub fn camera_sphere_cast_distance(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        probe_radius: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<f32> {
+        self.sphere_cast(origin, direction, max_distance, probe_radius, filter)
+            .map(|hit| hit.distance)
     }
 
     /// 形状重叠查询：返回与给定形状相交的所有实体（按 `Entity` 升序排列）。
@@ -964,17 +1195,65 @@ impl PhysicsWorld {
             .map_err(|err| PhysicsError::SnapshotSerialize(err.to_string()))
     }
 
-    /// 从快照字节流重建完全隔离的物理世界，可直接继续确定性步进。
+    /// 从快照字节流重建完全隔离的物理世界，校验内部句柄表一致性后可直接继续确定性步进。
     pub fn from_snapshot_bytes(bytes: &[u8]) -> Result<Self, PhysicsError> {
         let state: PhysicsWorldState = rmp_serde::from_slice(bytes)
             .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
+        validate_state_integrity(&state)?;
         Ok(Self {
             pipeline: PhysicsPipeline::new(),
             state,
         })
     }
 
-    /// 克隆一份完全隔离的物理世界副本（用于 M3 快照 PIE 试玩隔离）。
+    /// 将快照字节流原地恢复至当前 `PhysicsWorld` 实例，同时重置临时求解管线（支撑 PIE 零泄漏回滚）。
+    pub fn restore_from_snapshot_bytes(&mut self, bytes: &[u8]) -> Result<(), PhysicsError> {
+        let restored = Self::from_snapshot_bytes(bytes)?;
+        *self = restored;
+        Ok(())
+    }
+
+    /// 将物理世界与 ECS 中全部 `KccState` 组件打包序列化为单一确定性二进制快照。
+    pub fn to_snapshot_with_kcc_bytes(&self, world: &World) -> Result<Vec<u8>, PhysicsError> {
+        let mut kcc_states = BTreeMap::new();
+        for entity in world.query_entities_sorted::<&KccState>() {
+            if let Ok(state) = world.get::<KccState>(entity) {
+                kcc_states.insert(entity.to_bits().get(), (*state).clone());
+            }
+        }
+        let payload = FullPhysicsSnapshotRef {
+            world: &self.state,
+            kcc_states: &kcc_states,
+        };
+        rmp_serde::to_vec(&payload).map_err(|err| PhysicsError::SnapshotSerialize(err.to_string()))
+    }
+
+    /// 从组合快照字节流原地无损恢复物理世界、全部 `KccState` 组件，并单向回写 ECS 位姿与速度。
+    pub fn restore_snapshot_with_kcc_bytes(
+        &mut self,
+        world: &mut World,
+        dirty: &mut DirtySet,
+        bytes: &[u8],
+    ) -> Result<(), PhysicsError> {
+        let snapshot: FullPhysicsSnapshot = rmp_serde::from_slice(bytes)
+            .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
+        validate_state_integrity(&snapshot.world)?;
+
+        self.pipeline = PhysicsPipeline::new();
+        self.state = snapshot.world;
+
+        for (bits, kcc_state) in snapshot.kcc_states {
+            if let Some(entity) = Entity::from_bits(bits)
+                && let Ok(mut world_state) = world.get_mut::<KccState>(entity)
+            {
+                *world_state = kcc_state;
+            }
+        }
+        self.sync_to_ecs(world, dirty);
+        Ok(())
+    }
+
+    /// 克隆一份完全隔离的物理世界副本（用于快照 PIE 试玩隔离）。
     pub fn clone_for_pie(&self) -> Result<Self, PhysicsError> {
         let bytes = self.to_snapshot_bytes()?;
         Self::from_snapshot_bytes(&bytes)
@@ -984,6 +1263,107 @@ impl PhysicsWorld {
     pub fn state_hash(&self) -> Result<[u8; 32], PhysicsError> {
         let bytes = self.to_snapshot_bytes()?;
         Ok(*blake3::hash(&bytes).as_bytes())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "platform carry sweep requires explicit character pose, shape, delta, and support exclusion handles"
+    )]
+    fn sweep_platform_carry(
+        &self,
+        config: &KccConfig,
+        character_shape: &SharedShape,
+        current_pose: &mut Pose,
+        carry_delta: Vec3,
+        dt: f32,
+        up: Vec3,
+        approx_radius: f32,
+        max_substeps: usize,
+        body_handle: RigidBodyHandle,
+        collider_handle: ColliderHandle,
+        support_entity: Entity,
+    ) -> (Vec3, u8) {
+        if carry_delta.length_squared() <= 1.0e-12 {
+            return (Vec3::ZERO, 0);
+        }
+
+        let support_bits = support_entity.to_bits().get();
+        let support_body = self.state.entity_to_body.get(&support_bits).copied();
+        let support_collider = self.state.entity_to_collider.get(&support_bits).copied();
+        let predicate = |handle: ColliderHandle, collider: &rapier3d::geometry::Collider| -> bool {
+            if handle == collider_handle || Some(handle) == support_collider {
+                return false;
+            }
+            if let Some(parent) = collider.parent()
+                && (parent == body_handle || Some(parent) == support_body)
+            {
+                return false;
+            }
+            true
+        };
+        let carry_filter = QueryFilter::default()
+            .exclude_sensors()
+            .predicate(&predicate);
+        let carry_controller = config.to_rapier_controller(true);
+
+        let substeps = compute_substeps(carry_delta, up, approx_radius, max_substeps);
+        let sub_dt = dt / (substeps as f32);
+        let sub_delta = carry_delta / (substeps as f32);
+        let mut applied = Vec3::ZERO;
+
+        for _ in 0..substeps {
+            let query_pipeline = self.state.broad_phase.as_query_pipeline(
+                self.state.narrow_phase.query_dispatcher(),
+                &self.state.bodies,
+                &self.state.colliders,
+                carry_filter,
+            );
+            let movement = carry_controller.move_shape(
+                sub_dt,
+                &query_pipeline,
+                character_shape.as_ref(),
+                current_pose,
+                to_rapier_vec(sub_delta),
+                |_| {},
+            );
+            current_pose.translation += movement.translation;
+            applied += from_rapier_vec(movement.translation);
+        }
+
+        (applied, substeps as u8)
+    }
+
+    fn probe_support_below(
+        &self,
+        character_shape: &SharedShape,
+        current_pose: &Pose,
+        up: Vec3,
+        probe_distance: f32,
+        filter: QueryFilter<'_>,
+    ) -> Option<(Entity, Vec3)> {
+        if !probe_distance.is_finite() || probe_distance <= 0.0 {
+            return None;
+        }
+        let options = ShapeCastOptions {
+            max_time_of_impact: probe_distance,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            filter,
+        );
+        let (handle, hit) = query_pipeline.cast_shape(
+            current_pose,
+            to_rapier_vec(-up),
+            character_shape.as_ref(),
+            options,
+        )?;
+        let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
+        Some((entity, from_rapier_vec(hit.normal1)))
     }
 
     fn remove_body_by_bits(&mut self, bits: u64) {
@@ -1057,6 +1437,93 @@ impl PhysicsWorld {
     }
 }
 
+fn validate_state_integrity(state: &PhysicsWorldState) -> Result<(), PhysicsError> {
+    if state.entity_to_body.len() != state.body_to_entity.len() {
+        return Err(PhysicsError::SnapshotDeserialize(
+            "mismatched entity_to_body and body_to_entity table sizes".to_owned(),
+        ));
+    }
+    for (&bits, &handle) in &state.entity_to_body {
+        if state.bodies.get(handle).is_none()
+            || state.body_to_entity.get(&handle.into_raw_parts()) != Some(&bits)
+        {
+            return Err(PhysicsError::SnapshotDeserialize(
+                "dangling or inconsistent rigid body handle in snapshot".to_owned(),
+            ));
+        }
+    }
+    if state.entity_to_collider.len() != state.collider_to_entity.len() {
+        return Err(PhysicsError::SnapshotDeserialize(
+            "mismatched entity_to_collider and collider_to_entity table sizes".to_owned(),
+        ));
+    }
+    for (&bits, &handle) in &state.entity_to_collider {
+        if state.colliders.get(handle).is_none()
+            || state.collider_to_entity.get(&handle.into_raw_parts()) != Some(&bits)
+        {
+            return Err(PhysicsError::SnapshotDeserialize(
+                "dangling or inconsistent collider handle in snapshot".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn compute_substeps(
+    displacement: Vec3,
+    up: Vec3,
+    approx_radius: f32,
+    max_substeps: usize,
+) -> usize {
+    let horiz = displacement - up * displacement.dot(up);
+    let horiz_dist = det_sqrt(horiz.length_squared());
+    let threshold = 0.5 * approx_radius;
+    if horiz_dist > threshold {
+        let needed = (horiz_dist / threshold).ceil() as usize;
+        needed.clamp(1, max_substeps.max(1))
+    } else {
+        1
+    }
+}
+
+fn compute_platform_carry(
+    char_pos: Vec3,
+    prev_pos: Vec3,
+    prev_rot: Quat,
+    curr_pos: Vec3,
+    curr_rot: Quat,
+    up: Vec3,
+) -> (Vec3, f32) {
+    let rel = char_pos - prev_pos;
+    let rot_delta = det_normalize_quat(curr_rot * prev_rot.inverse());
+    let target_pos = curr_pos + rot_delta * rel;
+    let delta = target_pos - char_pos;
+    let yaw_delta = det_extract_twist_angle(rot_delta, up);
+    (delta, yaw_delta)
+}
+
+fn det_normalize_vec3(v: Vec3) -> Option<Vec3> {
+    if !v.is_finite() {
+        return None;
+    }
+    let len_sq = v.length_squared();
+    if !len_sq.is_finite() || len_sq <= 1.0e-12 {
+        return None;
+    }
+    let inv = 1.0 / det_sqrt(len_sq);
+    Some(v * inv)
+}
+
+fn det_normalize_quat(q: Quat) -> Quat {
+    let len_sq = q.length_squared();
+    if !len_sq.is_finite() || len_sq <= 1.0e-12 {
+        Quat::IDENTITY
+    } else {
+        let inv = 1.0 / det_sqrt(len_sq);
+        Quat::from_xyzw(q.x * inv, q.y * inv, q.z * inv, q.w * inv)
+    }
+}
+
 fn to_rapier_vec(v: Vec3) -> Vector {
     Vector::new(v.x, v.y, v.z)
 }
@@ -1066,11 +1533,7 @@ fn from_rapier_vec(v: Vector) -> Vec3 {
 }
 
 fn to_rapier_rot(q: Quat) -> Rotation {
-    let unit = if q.length_squared() > 1.0e-12 {
-        q.normalize()
-    } else {
-        Quat::IDENTITY
-    };
+    let unit = det_normalize_quat(q);
     Rotation::from_xyzw(unit.x, unit.y, unit.z, unit.w)
 }
 

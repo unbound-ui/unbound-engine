@@ -1,7 +1,7 @@
 //! `unbound-engine-physics`：基于 `rapier3d 0.36.x` 的单轨 3D 确定性物理子系统。
 //!
 //! 职责边界：
-//! - 精确 3D 刚体、碰撞体、触发器（Sensor）、射线/形状投射与 3D 运动学角色控制器（KCC）归本 crate；
+//! - 精确 3D 刚体、碰撞体、触发器（Sensor）、射线/形状/球体扫掠查询与 3D 运动学角色控制器（KCC）归本 crate；
 //! - 大规模轻量群体分离与空间网格索引归 `unbound-engine-core::spatial`；
 //! - 本 crate 严禁引入任何游戏玩法耦合、窗口/GPU 依赖或与其他 L1 子系统的横向依赖。
 
@@ -12,8 +12,9 @@ pub mod types;
 pub mod world;
 
 pub use determinism::{
-    DeterminismGuardError, det_acos, det_cos, det_quat_from_axis_angle, det_sin, det_sqrt,
-    is_enhanced_determinism_enabled, verify_feature_combination,
+    DeterminismGuardError, det_acos, det_atan2, det_cos, det_extract_twist_angle,
+    det_quat_from_axis_angle, det_sin, det_sqrt, is_enhanced_determinism_enabled,
+    verify_feature_combination,
 };
 pub use kcc::{
     AutostepConfig, CharacterLength, KccCollision, KccConfig, KccInput, KccMoveResult, KccState,
@@ -22,7 +23,7 @@ pub use plugin::{PhysicsPlugin, physics_fixed_step};
 pub use types::{
     Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups, ExternalForce,
     PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType,
-    SensorEvent, ShapecastHit,
+    SensorEvent, ShapecastHit, SphereCastHit, SphereCastQuery,
 };
 pub use world::{PhysicsWorld, StepEvents};
 
@@ -34,9 +35,11 @@ pub struct PhysicsSubsystem;
 mod tests {
     use super::PhysicsSubsystem;
     use crate::determinism::{
-        DeterminismGuardError, is_enhanced_determinism_enabled, verify_feature_combination,
+        DeterminismGuardError, det_extract_twist_angle, det_quat_from_axis_angle,
+        is_enhanced_determinism_enabled, verify_feature_combination,
     };
     use crate::kcc::{KccConfig, KccState};
+    use glam::Vec3;
     use unbound_engine_core::FixedTimestepClock;
 
     #[test]
@@ -61,6 +64,17 @@ mod tests {
             verify_feature_combination(&["serde-serialize"]),
             Err(DeterminismGuardError::MissingEnhancedDeterminism)
         );
+    }
+
+    #[test]
+    fn det_extract_twist_angle_handles_positive_negative_and_antipodal() {
+        let q_pos = det_quat_from_axis_angle(Vec3::Y, 0.42);
+        let q_neg = det_quat_from_axis_angle(Vec3::Y, -0.75);
+        let q_anti = -q_pos;
+
+        assert!((det_extract_twist_angle(q_pos, Vec3::Y) - 0.42).abs() < 1.0e-5);
+        assert!((det_extract_twist_angle(q_neg, Vec3::Y) + 0.75).abs() < 1.0e-5);
+        assert!((det_extract_twist_angle(q_anti, Vec3::Y) - 0.42).abs() < 1.0e-5);
     }
 
     #[test]

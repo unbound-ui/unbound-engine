@@ -551,11 +551,39 @@ impl QueryFilterConfig {
         self
     }
 
+    /// 排除静态刚体。
+    #[must_use]
+    pub const fn exclude_fixed(mut self) -> Self {
+        self.exclude_fixed = true;
+        self
+    }
+
+    /// 排除运动学刚体。
+    #[must_use]
+    pub const fn exclude_kinematic(mut self) -> Self {
+        self.exclude_kinematic = true;
+        self
+    }
+
     /// 设置碰撞分组过滤。
     #[must_use]
     pub const fn with_collision_groups(mut self, groups: CollisionGroups) -> Self {
         self.collision_groups = Some(groups);
         self
+    }
+
+    /// 构造面向相机弹簧臂遮挡检测的默认过滤器：
+    /// 排除触发器（Sensor）、动态刚体以及可选的目标角色实体，仅检测静态/运动学场景阻挡体。
+    #[must_use]
+    pub const fn camera_obstacles(exclude_character: Option<Entity>) -> Self {
+        Self {
+            exclude_entity: exclude_character,
+            exclude_dynamic: true,
+            exclude_fixed: false,
+            exclude_kinematic: false,
+            exclude_sensors: true,
+            collision_groups: None,
+        }
     }
 }
 
@@ -584,5 +612,79 @@ pub struct ShapecastHit {
     /// 命中点在投射形状局部空间中的坐标。
     pub witness_local: Vec3,
     /// 被击中碰撞体在命中点的世界外法线。
+    pub normal: Vec3,
+}
+
+/// 球体扫掠查询描述（纯 CPU 无头原语，供上层组合层桥接至 `render::CameraObstacleQuery`）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SphereCastQuery {
+    /// 扫掠起点（世界空间，通常为相机注视锚点）。
+    pub origin: Vec3,
+    /// 扫掠方向（内部自动确定性单位化；零向量或非有限值返回 `None`）。
+    pub direction: Vec3,
+    /// 最大扫掠距离（单位：米，须为正有限值）。
+    pub max_distance: f32,
+    /// 球体探针半径（单位：米，须为正有限值；相机弹簧臂推荐 `(near * 1.5).max(0.20)`）。
+    pub radius: f32,
+    /// 空间查询过滤器。
+    pub filter: QueryFilterConfig,
+}
+
+impl SphereCastQuery {
+    /// 构造默认过滤器的球体扫掠查询。
+    #[must_use]
+    pub const fn new(origin: Vec3, direction: Vec3, max_distance: f32, radius: f32) -> Self {
+        Self {
+            origin,
+            direction,
+            max_distance,
+            radius,
+            filter: QueryFilterConfig {
+                exclude_entity: None,
+                exclude_dynamic: false,
+                exclude_fixed: false,
+                exclude_kinematic: false,
+                exclude_sensors: true,
+                collision_groups: None,
+            },
+        }
+    }
+
+    /// 构造相机遮挡探针球体扫掠查询（自动过滤 Sensor、动态刚体与目标角色自身）。
+    #[must_use]
+    pub const fn for_camera(
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        probe_radius: f32,
+        exclude_character: Option<Entity>,
+    ) -> Self {
+        Self {
+            origin,
+            direction,
+            max_distance,
+            radius: probe_radius,
+            filter: QueryFilterConfig::camera_obstacles(exclude_character),
+        }
+    }
+
+    /// 覆盖空间查询过滤器。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: QueryFilterConfig) -> Self {
+        self.filter = filter;
+        self
+    }
+}
+
+/// 球体扫掠命中结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SphereCastHit {
+    /// 命中的 ECS 实体。
+    pub entity: Entity,
+    /// 球心沿单位扫掠方向前进的首次接触距离（单位：米，`0.0 <= distance <= max_distance`）。
+    pub distance: f32,
+    /// 命中点在被击中表面上的世界坐标。
+    pub point: Vec3,
+    /// 被击中表面在命中点的世界空间外法线。
     pub normal: Vec3,
 }

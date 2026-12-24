@@ -1,14 +1,21 @@
 //! `unbound-engine-physics` 纯 CPU 无头集成测试套件。
 //!
 //! 覆盖 300 步逐字节确定性、快照恢复与 PIE 隔离、碰撞/触发器事件、
-//! 射线/形状投射查询，以及 KCC 平地、斜坡、台阶、墙角防卡死、推箱与高速防穿。
+//! 射线/形状/球体扫掠查询，以及 `AC-KCC-01..04`（土狼时间/跳跃缓冲、斜坡滞后与台阶、
+//! 动态平台单权威位移与偏航、推箱重叠边界、高速 4 子步防穿墙）。
 
 use glam::{Quat, Vec3};
-use unbound_engine_core::{DirtySet, EngineApp, Entity, SpatialHashGrid3D, Transform, World};
+use std::fs;
+use std::path::Path;
+use unbound_engine_core::{
+    DirtyDomain, DirtySet, EngineApp, Entity, SpatialHashGrid3D, Transform, World,
+};
 use unbound_engine_physics::{
     AutostepConfig, CharacterLength, Collider, ColliderShape, CollisionEvent, CollisionEventKind,
-    ExternalForce, KccConfig, KccInput, KccState, PhysicsConfig, PhysicsPlugin, PhysicsWorld,
-    QueryFilterConfig, RigidBody, SensorEvent, det_quat_from_axis_angle,
+    DeterminismGuardError, ExternalForce, KccConfig, KccInput, KccState, PhysicsConfig,
+    PhysicsError, PhysicsPlugin, PhysicsWorld, QueryFilterConfig, RigidBody, SensorEvent,
+    SphereCastQuery, det_cos, det_quat_from_axis_angle, det_sin, is_enhanced_determinism_enabled,
+    verify_feature_combination,
 };
 
 /// 构造确定性 300 步场景并运行指定步数，返回实体位姿位模式与完整快照字节。
@@ -603,6 +610,7 @@ fn kcc_pushes_dynamic_body_with_callback() {
     let _ = physics.step(1.0 / 60.0);
 
     let mut push_callbacks = 0usize;
+    let mut max_overlap = 0.0_f32;
     for _ in 0..60 {
         let _ = physics
             .move_character_with_callback(
@@ -621,6 +629,21 @@ fn kcc_pushes_dynamic_body_with_callback() {
             .expect("kcc move should succeed");
         let _ = physics.step(1.0 / 60.0);
         physics.sync_to_ecs(&mut world, &mut dirty);
+
+        let player_x = world
+            .get::<Transform>(player)
+            .expect("player must exist")
+            .translation
+            .x;
+        let crate_x = world
+            .get::<Transform>(crate_entity)
+            .expect("crate must exist")
+            .translation
+            .x;
+        let overlap = (player_x + 0.35) - (crate_x - 0.45);
+        if overlap > max_overlap {
+            max_overlap = overlap;
+        }
     }
 
     let crate_pos = world
@@ -636,51 +659,1073 @@ fn kcc_pushes_dynamic_body_with_callback() {
         "dynamic crate must be pushed forward by >0.5m, got x={}",
         crate_pos.x
     );
+    assert!(
+        max_overlap <= 0.03,
+        "AC-KCC-04 overlap must remain <= offset(0.02) + 0.01m, got max_overlap={max_overlap}"
+    );
 }
 
 #[test]
 fn kcc_high_speed_substeps_prevent_thin_wall_tunneling() {
-    let mut app = EngineApp::new();
-    app.add_plugin(PhysicsPlugin::default());
+    let mut world = World::new();
+    let mut dirty = DirtySet::new();
+    let mut physics = PhysicsWorld::default();
 
-    app.world_mut().spawn((
+    world.spawn((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(30.0, 0.5, 30.0),
     ));
 
     // 0.15m 厚薄墙，中心位于 x = 2.0。
-    app.world_mut().spawn((
+    world.spawn((
         Transform::from_xyz(2.0, 1.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(0.075, 1.5, 5.0),
     ));
 
-    let player = spawn_kcc_character(
-        app.world_mut(),
-        Vec3::new(1.0, 0.92, 0.0),
-        KccConfig::default(),
-    );
-    app.initialize();
+    let player = spawn_kcc_character(&mut world, Vec3::new(1.0, 0.92, 0.0), KccConfig::default());
+    let config = KccConfig::default();
+    let mut state = KccState::default();
 
-    // 18 m/s 冲刺（每 Tick 0.30m > 0.5 * 0.35m，自动拆分确定性子步）。
+    physics.sync_from_ecs(&mut world, &mut dirty);
+    let _ = physics.step(1.0 / 60.0);
+
+    // 18 m/s 冲刺（每 Tick 0.30m > 0.5 * 0.35m，自动拆分确定性子步，上限 4 子步）。
+    let mut max_substeps_used = 0_u8;
     for _ in 0..20 {
-        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
-            input.desired_translation = Vec3::new(0.30, -0.04, 0.0);
-        }
-        app.step_fixed_ticks(1);
+        let res = physics
+            .move_character(
+                player,
+                &config,
+                &mut state,
+                Vec3::new(0.30, -0.04, 0.0),
+                false,
+                1.0 / 60.0,
+            )
+            .expect("high-speed kcc move should succeed");
+        max_substeps_used = max_substeps_used.max(res.substeps_executed);
+        let _ = physics.step(1.0 / 60.0);
+        physics.sync_to_ecs(&mut world, &mut dirty);
     }
 
-    let pos = app
-        .world()
+    let pos = world
         .get::<Transform>(player)
         .expect("player must exist")
         .translation;
+    assert!(
+        max_substeps_used >= 2 && max_substeps_used <= config.max_horizontal_substeps,
+        "18 m/s sprint must engage deterministic substeps in 2..=4, got {max_substeps_used}"
+    );
     assert!(
         pos.x < 1.9,
         "18 m/s sprint must not tunnel through 0.15m thin wall at x=2.0, got x={}",
         pos.x
     );
+}
+
+#[test]
+fn ac_kcc_01_determinism_features_and_static_source_guard() {
+    assert!(
+        is_enhanced_determinism_enabled(),
+        "AC-KCC-01: enhanced-determinism must be enabled"
+    );
+    assert_eq!(
+        verify_feature_combination(&["enhanced-determinism", "serde-serialize"]),
+        Ok(())
+    );
+    assert_eq!(
+        verify_feature_combination(&["enhanced-determinism", "simd8"]),
+        Err(DeterminismGuardError::ConflictingSimd8AndDeterminism)
+    );
+
+    // 校验工作区根 Cargo.toml 锁定 enhanced-determinism + serde-serialize 且不含 simd8。
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root_cargo = manifest_dir.join("..").join("..").join("Cargo.toml");
+    let cargo_text = fs::read_to_string(&root_cargo).expect("workspace Cargo.toml must exist");
+    let rapier_line = cargo_text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .find(|l| l.starts_with("rapier3d"))
+        .expect("workspace Cargo.toml must declare rapier3d");
+    assert!(
+        rapier_line.contains("\"enhanced-determinism\"")
+            && rapier_line.contains("\"serde-serialize\"")
+            && !rapier_line.contains("\"simd8\""),
+        "AC-KCC-01: unexpected rapier3d feature line: {rapier_line}"
+    );
+
+    // 源码静态检查：src/ 下非注释代码严禁包含 Instant::now / SystemTime / HashMap / HashSet。
+    let src_dir = manifest_dir.join("src");
+    let forbidden = ["Instant::now", "SystemTime", "HashMap", "HashSet"];
+    for entry in fs::read_dir(&src_dir).expect("src directory must be readable") {
+        let path = entry.expect("dir entry must be valid").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let content = fs::read_to_string(&path).expect("source file must be readable");
+        for (line_idx, raw_line) in content.lines().enumerate() {
+            let code = raw_line.split("//").next().unwrap_or("");
+            for token in forbidden {
+                assert!(
+                    !code.contains(token),
+                    "AC-KCC-01 violation in {}:{} contains forbidden `{token}`",
+                    path.display(),
+                    line_idx + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
+    // 1. 连续 6 级台阶（高 0.25m、宽 0.40m）恒速前进：Y 单调升至 1.50m ± 0.03m 且全程 grounded。
+    {
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+        app.world_mut().spawn((
+            Transform::from_xyz(0.0, -0.5, 0.0),
+            RigidBody::fixed(),
+            Collider::cuboid(30.0, 0.5, 10.0),
+        ));
+        for i in 0..6 {
+            let step_top = (i as f32 + 1.0) * 0.25;
+            let center_x = 1.5 + (i as f32) * 0.40 + 0.20;
+            app.world_mut().spawn((
+                Transform::from_xyz(center_x, step_top * 0.5, 0.0),
+                RigidBody::fixed(),
+                Collider::cuboid(0.20, step_top * 0.5, 2.0),
+            ));
+        }
+        // 台阶顶部平坦落地台（顶面 y = 1.50m）。
+        app.world_mut().spawn((
+            Transform::from_xyz(5.9, 0.75, 0.0),
+            RigidBody::fixed(),
+            Collider::cuboid(2.0, 0.75, 2.0),
+        ));
+
+        let walker = spawn_kcc_character(
+            app.world_mut(),
+            Vec3::new(0.5, 0.92, 0.0),
+            KccConfig::default(),
+        );
+        app.initialize();
+
+        // 首 Tick 零位移完成宽相构建，再落地稳定 2 Tick。
+        app.step_fixed_ticks(1);
+        for _ in 0..2 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(walker) {
+                input.desired_translation = Vec3::new(0.0, -0.05, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+        let y_start = app
+            .world()
+            .get::<Transform>(walker)
+            .expect("walker must exist")
+            .translation
+            .y;
+        let mut max_y = y_start;
+
+        for tick in 0..120 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(walker) {
+                input.desired_translation = Vec3::new(0.05, 0.0, 0.0);
+            }
+            app.step_fixed_ticks(1);
+            let y = app
+                .world()
+                .get::<Transform>(walker)
+                .expect("walker must exist")
+                .translation
+                .y;
+            let grounded = app
+                .world()
+                .get::<KccState>(walker)
+                .expect("walker state must exist")
+                .grounded;
+            assert!(grounded, "AC-KCC-02: lost ground on stair tick {tick}");
+            assert!(
+                y >= max_y - 0.02,
+                "AC-KCC-02: Y regressed from {max_y} to {y} on tick {tick}"
+            );
+            if y > max_y {
+                max_y = y;
+            }
+        }
+        let y_end = app
+            .world()
+            .get::<Transform>(walker)
+            .expect("walker must exist")
+            .translation
+            .y;
+        let climb = y_end - y_start;
+        assert!(
+            (climb - 1.50).abs() <= 0.03,
+            "AC-KCC-02: 6x0.25m stairs climb expected 1.50m +- 0.03m, got {climb}"
+        );
+    }
+
+    // 2. 0.50m 高墙推进 60 Tick：水平与垂直位移均 < 0.01m。
+    {
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+        app.world_mut().spawn((
+            Transform::from_xyz(0.0, -0.5, 0.0),
+            RigidBody::fixed(),
+            Collider::cuboid(20.0, 0.5, 10.0),
+        ));
+        // 0.50m 高墙，前表面位于 x = 1.0。
+        app.world_mut().spawn((
+            Transform::from_xyz(1.25, 0.25, 0.0),
+            RigidBody::fixed(),
+            Collider::cuboid(0.25, 0.25, 2.0),
+        ));
+        let blocker = spawn_kcc_character(
+            app.world_mut(),
+            Vec3::new(0.60, 0.92, 0.0),
+            KccConfig::default(),
+        );
+        app.initialize();
+
+        // 先贴墙稳定 10 Tick，再测 60 Tick 持续推进位移。
+        for _ in 0..10 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(blocker) {
+                input.desired_translation = Vec3::new(0.05, -0.05, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+        let pos0 = app
+            .world()
+            .get::<Transform>(blocker)
+            .expect("blocker must exist")
+            .translation;
+        for _ in 0..60 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(blocker) {
+                input.desired_translation = Vec3::new(0.05, -0.05, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+        let pos1 = app
+            .world()
+            .get::<Transform>(blocker)
+            .expect("blocker must exist")
+            .translation;
+        assert!(
+            (pos1.x - pos0.x).abs() < 0.01 && (pos1.y - pos0.y).abs() < 0.01,
+            "AC-KCC-02: 0.50m wall must block movement (<0.01m), delta={:?}",
+            pos1 - pos0
+        );
+    }
+
+    // 3. 35° 坡不滑、55° 坡滑落不穿模、30° 下坡 6m/s 贴地占比 >= 98%。
+    {
+        // 35° 缓坡静立不滑。
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+        let a35 = 35.0_f32.to_radians();
+        app.world_mut().spawn((
+            Transform {
+                translation: Vec3::new(0.0, 2.0, 0.0),
+                rotation: det_quat_from_axis_angle(Vec3::Z, a35),
+                scale: Vec3::ONE,
+            },
+            RigidBody::fixed(),
+            Collider::cuboid(6.0, 0.2, 2.0),
+        ));
+        let stander = spawn_kcc_character(
+            app.world_mut(),
+            Vec3::new(0.0, 3.6, 0.0),
+            KccConfig::default(),
+        );
+        app.initialize();
+        for _ in 0..15 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(stander) {
+                input.desired_translation = Vec3::new(0.0, -0.08, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+        let p0 = app
+            .world()
+            .get::<Transform>(stander)
+            .expect("stander must exist")
+            .translation;
+        for _ in 0..60 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(stander) {
+                input.desired_translation = Vec3::new(0.0, -0.05, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+        let p1 = app
+            .world()
+            .get::<Transform>(stander)
+            .expect("stander must exist")
+            .translation;
+        let st = app
+            .world()
+            .get::<KccState>(stander)
+            .expect("stander state must exist");
+        assert!(
+            (p1.x - p0.x).abs() < 0.05 && !st.is_sliding_down_slope,
+            "AC-KCC-02: 35-degree slope must not slide, delta_x={}, sliding={}",
+            p1.x - p0.x,
+            st.is_sliding_down_slope
+        );
+    }
+
+    {
+        // 55° 陡坡滑落且不穿模。
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+        let a55 = 55.0_f32.to_radians();
+        let slope_center = Vec3::new(0.0, 4.0, 0.0);
+        let slope_normal = Vec3::new(-det_sin(a55), det_cos(a55), 0.0);
+        app.world_mut().spawn((
+            Transform {
+                translation: slope_center,
+                rotation: det_quat_from_axis_angle(Vec3::Z, a55),
+                scale: Vec3::ONE,
+            },
+            RigidBody::fixed(),
+            Collider::cuboid(8.0, 0.2, 2.0),
+        ));
+        let slider = spawn_kcc_character(
+            app.world_mut(),
+            Vec3::new(0.0, 5.8, 0.0),
+            KccConfig::default(),
+        );
+        app.initialize();
+        let mut saw_sliding = false;
+        for _ in 0..80 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(slider) {
+                input.desired_translation = Vec3::new(0.0, -0.06, 0.0);
+            }
+            app.step_fixed_ticks(1);
+            if app
+                .world()
+                .get::<KccState>(slider)
+                .is_ok_and(|s| s.is_sliding_down_slope)
+            {
+                saw_sliding = true;
+            }
+            let pos = app
+                .world()
+                .get::<Transform>(slider)
+                .expect("slider must exist")
+                .translation;
+            let signed_dist = (pos - slope_center).dot(slope_normal);
+            assert!(
+                signed_dist > 0.2,
+                "AC-KCC-02: 55-degree slope must not tunnel, signed_dist={signed_dist}"
+            );
+        }
+        let end_pos = app
+            .world()
+            .get::<Transform>(slider)
+            .expect("slider must exist")
+            .translation;
+        assert!(
+            saw_sliding && end_pos.x < -0.5,
+            "AC-KCC-02: character must slide down 55-degree slope, saw_sliding={saw_sliding}, end_x={}",
+            end_pos.x
+        );
+    }
+
+    {
+        // 30° 下坡 6 m/s（0.10 m/tick）贴地占比 >= 98%。
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+        let a30 = -30.0_f32.to_radians();
+        app.world_mut().spawn((
+            Transform {
+                translation: Vec3::new(6.0, 4.0, 0.0),
+                rotation: det_quat_from_axis_angle(Vec3::Z, a30),
+                scale: Vec3::ONE,
+            },
+            RigidBody::fixed(),
+            Collider::cuboid(12.0, 0.2, 2.0),
+        ));
+        let runner = spawn_kcc_character(
+            app.world_mut(),
+            Vec3::new(0.0, 8.8, 0.0),
+            KccConfig::default(),
+        );
+        app.initialize();
+        for _ in 0..15 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(runner) {
+                input.desired_translation = Vec3::new(0.0, -0.10, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+        let total_ticks = 60_u32;
+        let mut grounded_ticks = 0_u32;
+        for _ in 0..total_ticks {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(runner) {
+                input.desired_translation = Vec3::new(0.10, -0.05, 0.0);
+            }
+            app.step_fixed_ticks(1);
+            if app
+                .world()
+                .get::<KccState>(runner)
+                .is_ok_and(|s| s.grounded)
+            {
+                grounded_ticks += 1;
+            }
+        }
+        let ratio = (grounded_ticks as f32) / (total_ticks as f32);
+        assert!(
+            ratio >= 0.98,
+            "AC-KCC-02: 30-degree downhill at 6 m/s grounded ratio must be >= 0.98, got {ratio}"
+        );
+    }
+}
+
+#[test]
+fn ac_kcc_03_coyote_time_and_jump_buffer_in_physics_world() {
+    let dt = 1.0 / 60.0;
+    let config = KccConfig::default();
+
+    // 1. 土狼时间：离地第 6 Tick 按跳可起跳且连续 2 Tick grounded == false；第 7 Tick 不可起跳。
+    let run_coyote_case = |press_on_off_ledge_tick: usize| -> (bool, bool, bool) {
+        let mut world = World::new();
+        let mut dirty = DirtySet::new();
+        let mut physics = PhysicsWorld::default();
+        world.spawn((
+            Transform::from_xyz(-2.5, 2.5, 0.0),
+            RigidBody::fixed(),
+            Collider::cuboid(2.5, 0.5, 2.0),
+        ));
+        let player = spawn_kcc_character(&mut world, Vec3::new(-0.2, 3.92, 0.0), config.clone());
+        let mut state = KccState::default();
+        physics.sync_from_ecs(&mut world, &mut dirty);
+        let _ = physics.step(dt);
+
+        // 先落地确认着地态。
+        for _ in 0..3 {
+            let _ = physics
+                .move_character(
+                    player,
+                    &config,
+                    &mut state,
+                    Vec3::new(0.0, -0.05, 0.0),
+                    false,
+                    dt,
+                )
+                .expect("settle move must succeed");
+            let _ = physics.step(dt);
+        }
+        assert!(state.grounded, "character must start grounded on ledge");
+
+        // 走下悬崖直到首次离地。
+        let mut left_ledge = false;
+        for _ in 0..20 {
+            let _ = physics
+                .move_character(
+                    player,
+                    &config,
+                    &mut state,
+                    Vec3::new(0.18, -0.05, 0.0),
+                    false,
+                    dt,
+                )
+                .expect("walk off ledge must succeed");
+            let _ = physics.step(dt);
+            if !state.grounded {
+                left_ledge = true;
+                break;
+            }
+        }
+        assert!(left_ledge, "character must walk off ledge");
+
+        // 离地后第 1..=press_on_off_ledge_tick 步：在目标 Tick 按跳。
+        let mut jumped_on_target = false;
+        let mut grounded_tick_1 = true;
+        let mut grounded_tick_2 = true;
+        for off_tick in 1..=press_on_off_ledge_tick {
+            let press = off_tick == press_on_off_ledge_tick;
+            let res = physics
+                .move_character(
+                    player,
+                    &config,
+                    &mut state,
+                    Vec3::new(0.0, if press { 0.08 } else { -0.02 }, 0.0),
+                    press,
+                    dt,
+                )
+                .expect("airborne move must succeed");
+            let _ = physics.step(dt);
+            if press {
+                jumped_on_target = res.jumped;
+                grounded_tick_1 = res.grounded;
+                let next = physics
+                    .move_character(
+                        player,
+                        &config,
+                        &mut state,
+                        Vec3::new(0.0, 0.04, 0.0),
+                        false,
+                        dt,
+                    )
+                    .expect("post-jump move must succeed");
+                let _ = physics.step(dt);
+                grounded_tick_2 = next.grounded;
+            }
+        }
+        (jumped_on_target, grounded_tick_1, grounded_tick_2)
+    };
+
+    let (jumped_6, g6_1, g6_2) = run_coyote_case(6);
+    assert!(
+        jumped_6 && !g6_1 && !g6_2,
+        "AC-KCC-03: coyote jump on 6th off-ledge tick must succeed with 2 ungrounded ticks, got ({jumped_6}, {g6_1}, {g6_2})"
+    );
+    let (jumped_7, _, _) = run_coyote_case(7);
+    assert!(
+        !jumped_7,
+        "AC-KCC-03: coyote jump on 7th off-ledge tick must be rejected"
+    );
+
+    // 2. 跳跃缓冲：落地前第 8 Tick 按跳触地即跳、第 9 Tick 过期不跳。
+    let measure_landing_tick = || -> usize {
+        let mut world = World::new();
+        let mut dirty = DirtySet::new();
+        let mut physics = PhysicsWorld::default();
+        world.spawn((
+            Transform::from_xyz(0.0, -0.5, 0.0),
+            RigidBody::fixed(),
+            Collider::cuboid(10.0, 0.5, 10.0),
+        ));
+        let player = spawn_kcc_character(&mut world, Vec3::new(0.0, 2.50, 0.0), config.clone());
+        let mut state = KccState::default();
+        physics.sync_from_ecs(&mut world, &mut dirty);
+        let _ = physics.step(dt);
+        for tick in 1..=40 {
+            let res = physics
+                .move_character(
+                    player,
+                    &config,
+                    &mut state,
+                    Vec3::new(0.0, -0.10, 0.0),
+                    false,
+                    dt,
+                )
+                .expect("probe fall must succeed");
+            let _ = physics.step(dt);
+            if res.grounded {
+                return tick;
+            }
+        }
+        panic!("character must land within 40 ticks");
+    };
+
+    let landing_tick = measure_landing_tick();
+    assert!(
+        landing_tick >= 10,
+        "probe landing tick must leave room for 9-tick buffer test, got {landing_tick}"
+    );
+
+    let run_buffer_case = |press_ticks_before_landing: usize| -> (bool, bool) {
+        let mut world = World::new();
+        let mut dirty = DirtySet::new();
+        let mut physics = PhysicsWorld::default();
+        world.spawn((
+            Transform::from_xyz(0.0, -0.5, 0.0),
+            RigidBody::fixed(),
+            Collider::cuboid(10.0, 0.5, 10.0),
+        ));
+        let player = spawn_kcc_character(&mut world, Vec3::new(0.0, 2.50, 0.0), config.clone());
+        let mut state = KccState::default();
+        physics.sync_from_ecs(&mut world, &mut dirty);
+        let _ = physics.step(dt);
+
+        let press_tick = landing_tick + 1 - press_ticks_before_landing;
+        let mut landed_jumped = false;
+        let mut landed_grounded = false;
+        for tick in 1..=landing_tick {
+            let press = tick == press_tick;
+            let res = physics
+                .move_character(
+                    player,
+                    &config,
+                    &mut state,
+                    Vec3::new(0.0, -0.10, 0.0),
+                    press,
+                    dt,
+                )
+                .expect("buffer fall move must succeed");
+            let _ = physics.step(dt);
+            if tick == landing_tick {
+                landed_jumped = res.jumped;
+                landed_grounded = res.grounded;
+            }
+        }
+        (landed_jumped, landed_grounded)
+    };
+
+    let (buf8_jumped, buf8_grounded) = run_buffer_case(8);
+    assert!(
+        buf8_jumped && !buf8_grounded,
+        "AC-KCC-03: jump pressed 8 ticks before landing must jump immediately on touchdown"
+    );
+    let (buf9_jumped, buf9_grounded) = run_buffer_case(9);
+    assert!(
+        !buf9_jumped && buf9_grounded,
+        "AC-KCC-03: jump pressed 9 ticks before landing must expire and remain grounded"
+    );
+}
+
+#[test]
+fn ac_kcc_04_dynamic_platform_oscillation_and_rotation() {
+    // 1. 往返移动平台 3 周期（180 Tick）无输入站立，局部漂移 <= 0.03m 且全程着地。
+    {
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+
+        let platform = app.world_mut().spawn((
+            Transform::from_xyz(0.0, 0.0, 0.0),
+            RigidBody::kinematic_position(),
+            Collider::cuboid(2.0, 0.2, 2.0),
+        ));
+        // 平台顶面 y = 0.20，角色胶囊半高 0.90 + offset 0.02 = 1.12。
+        let player = spawn_kcc_character(
+            app.world_mut(),
+            Vec3::new(0.0, 1.12, 0.0),
+            KccConfig::default(),
+        );
+        app.initialize();
+
+        // 首 Tick 零位移完成宽相构建，再静立 2 Tick 建立脚下支撑体与 prev_iso。
+        app.step_fixed_ticks(1);
+        for _ in 0..2 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
+                input.desired_translation = Vec3::new(0.0, -0.05, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+        // 切为零输入站立，记录初始相对偏移。
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
+            input.desired_translation = Vec3::ZERO;
+        }
+        let plat_0 = app
+            .world()
+            .get::<Transform>(platform)
+            .expect("platform must exist")
+            .translation;
+        let char_0 = app
+            .world()
+            .get::<Transform>(player)
+            .expect("player must exist")
+            .translation;
+        let initial_rel = char_0 - plat_0;
+
+        let period_ticks = 60.0_f32;
+        let total_ticks = 180_u32;
+        let mut max_drift = 0.0_f32;
+
+        for tick in 1..=total_ticks {
+            let phase = std::f32::consts::TAU * (tick as f32) / period_ticks;
+            let target_x = 2.0 * det_sin(phase);
+            if let Ok(mut pt) = app.world_mut().get_mut::<Transform>(platform) {
+                pt.translation.x = target_x;
+            }
+            app.dirty_mut().mark(DirtyDomain::Transform, platform);
+            app.step_fixed_ticks(1);
+
+            let pt = app
+                .world()
+                .get::<Transform>(platform)
+                .expect("platform must exist")
+                .translation;
+            let ct = app
+                .world()
+                .get::<Transform>(player)
+                .expect("player must exist")
+                .translation;
+            let st = app
+                .world()
+                .get::<KccState>(player)
+                .expect("player state must exist");
+            let drift = ((ct - pt) - initial_rel).length();
+            if drift > max_drift {
+                max_drift = drift;
+            }
+            assert!(
+                st.grounded,
+                "AC-KCC-04: character fell off oscillating platform on tick {tick}"
+            );
+        }
+        assert!(
+            max_drift <= 0.03,
+            "AC-KCC-04: 3-cycle oscillating platform drift must be <= 0.03m, got {max_drift}"
+        );
+    }
+
+    // 2. 旋转平台偏心站立：无输入随动公转且偏航增量单权威累计精确无双重叠加。
+    {
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+
+        let turntable = app.world_mut().spawn((
+            Transform::from_xyz(0.0, 0.0, 0.0),
+            RigidBody::kinematic_position(),
+            Collider::cuboid(3.0, 0.2, 3.0),
+        ));
+        let player = spawn_kcc_character(
+            app.world_mut(),
+            Vec3::new(1.0, 1.12, 0.0),
+            KccConfig::default(),
+        );
+        app.initialize();
+
+        app.step_fixed_ticks(1);
+        for _ in 0..2 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
+                input.desired_translation = Vec3::new(0.0, -0.05, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
+            input.desired_translation = Vec3::ZERO;
+        }
+        let initial_local = app
+            .world()
+            .get::<Transform>(player)
+            .expect("player must exist")
+            .translation
+            - app
+                .world()
+                .get::<Transform>(turntable)
+                .expect("turntable must exist")
+                .translation;
+
+        let step_yaw = 0.03_f32;
+        let ticks = 60_u32;
+        let mut accumulated_yaw = 0.0_f32;
+        let mut max_local_drift = 0.0_f32;
+
+        for tick in 1..=ticks {
+            let angle = step_yaw * (tick as f32);
+            if let Ok(mut pt) = app.world_mut().get_mut::<Transform>(turntable) {
+                pt.rotation = det_quat_from_axis_angle(Vec3::Y, angle);
+            }
+            app.dirty_mut().mark(DirtyDomain::Transform, turntable);
+            app.step_fixed_ticks(1);
+
+            let pt = *app
+                .world()
+                .get::<Transform>(turntable)
+                .expect("turntable must exist");
+            let ct = *app
+                .world()
+                .get::<Transform>(player)
+                .expect("player must exist");
+            let st = app
+                .world()
+                .get::<KccState>(player)
+                .expect("player state must exist");
+            accumulated_yaw += st.last_platform_yaw_delta;
+
+            let local_pos = pt.rotation.inverse() * (ct.translation - pt.translation);
+            let drift = (local_pos - initial_local).length();
+            if drift > max_local_drift {
+                max_local_drift = drift;
+            }
+            assert!(st.grounded, "character must stay grounded on turntable");
+        }
+
+        let expected_yaw = step_yaw * (ticks as f32);
+        assert!(
+            max_local_drift <= 0.03,
+            "rotating platform local drift must be <= 0.03m, got {max_local_drift}"
+        );
+        assert!(
+            (accumulated_yaw - expected_yaw).abs() <= 0.01,
+            "rotating platform yaw delta must match single-authority total {expected_yaw}, got {accumulated_yaw}"
+        );
+    }
+}
+
+#[test]
+fn sphere_cast_camera_obstacle_precision_and_filtering() {
+    let mut world = World::new();
+    let mut dirty = DirtySet::new();
+    let mut physics = PhysicsWorld::default();
+
+    // 静态墙体：中心 z = -5.0，半厚 0.5，前表面位于 z = -4.5。
+    let wall = world.spawn((
+        Transform::from_xyz(0.0, 1.0, -5.0),
+        RigidBody::fixed(),
+        Collider::cuboid(4.0, 3.0, 0.5),
+    ));
+    // 触发器：位于 z = -2.0（相机扫掠必须忽略）。
+    let _sensor = world.spawn((
+        Transform::from_xyz(0.0, 1.0, -2.0),
+        Collider::cuboid(2.0, 2.0, 0.25).with_sensor(true),
+    ));
+    // 动态箱体：中心 z = -3.0，半厚 0.5，前表面位于 z = -2.5。
+    let dynamic_box = world.spawn((
+        Transform::from_xyz(0.0, 1.0, -3.0),
+        RigidBody::dynamic().with_gravity_scale(0.0),
+        Collider::cuboid(0.8, 0.8, 0.5),
+    ));
+    // 主角自身：位于原点。
+    let character = spawn_kcc_character(&mut world, Vec3::new(0.0, 1.0, 0.0), KccConfig::default());
+
+    physics.sync_from_ecs(&mut world, &mut dirty);
+    let _ = physics.step(1.0 / 60.0);
+
+    // 1. 相机遮挡默认查询（排除角色自身、Sensor、动态刚体）：应命中静态墙，球心距离 4.5 - 0.25 = 4.25m。
+    let cam_query = SphereCastQuery::for_camera(
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::NEG_Z,
+        10.0,
+        0.25,
+        Some(character),
+    );
+    let wall_hit = physics
+        .sphere_cast_query(&cam_query)
+        .expect("camera sphere cast should hit static wall");
+    assert_eq!(wall_hit.entity, wall);
+    assert!(
+        (wall_hit.distance - 4.25).abs() <= 0.01,
+        "expected sphere cast distance 4.25m, got {}",
+        wall_hit.distance
+    );
+    assert!(wall_hit.normal.z > 0.99);
+    assert!((wall_hit.point.z - (-4.5)).abs() <= 0.02);
+
+    // 2. 便捷距离桥接（对齐 render::CameraObstacleQuery::sphere_cast）。
+    let bridge_dist = physics
+        .camera_sphere_cast_distance(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::NEG_Z,
+            10.0,
+            0.25,
+            &QueryFilterConfig::camera_obstacles(Some(character)),
+        )
+        .expect("camera bridge must return hit distance");
+    assert!((bridge_dist - 4.25).abs() <= 0.01);
+
+    // 3. 包含动态刚体时应先命中动态箱，球心距离 2.5 - 0.25 = 2.25m。
+    let dyn_hit = physics
+        .sphere_cast(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::NEG_Z,
+            10.0,
+            0.25,
+            &QueryFilterConfig::default()
+                .exclude_sensors()
+                .exclude_entity(character),
+        )
+        .expect("sphere cast including dynamics should hit dynamic box");
+    assert_eq!(dyn_hit.entity, dynamic_box);
+    assert!((dyn_hit.distance - 2.25).abs() <= 0.01);
+
+    // 4. 起点已穿透墙体时立即返回 distance = 0.0（零近裁剪面穿模）。
+    let pen_hit = physics
+        .sphere_cast(
+            Vec3::new(0.0, 1.0, -4.4),
+            Vec3::NEG_Z,
+            5.0,
+            0.25,
+            &QueryFilterConfig::camera_obstacles(Some(character)),
+        )
+        .expect("penetrating sphere cast must report immediate contact");
+    assert_eq!(pen_hit.entity, wall);
+    assert_eq!(pen_hit.distance, 0.0);
+
+    // 5. 非法输入安全返回 None。
+    assert!(
+        physics
+            .sphere_cast(
+                Vec3::ZERO,
+                Vec3::ZERO,
+                10.0,
+                0.25,
+                &QueryFilterConfig::default()
+            )
+            .is_none()
+    );
+    assert!(
+        physics
+            .sphere_cast(
+                Vec3::ZERO,
+                Vec3::NEG_Z,
+                10.0,
+                0.0,
+                &QueryFilterConfig::default()
+            )
+            .is_none()
+    );
+    assert!(
+        physics
+            .sphere_cast(
+                Vec3::ZERO,
+                Vec3::NEG_Z,
+                -1.0,
+                0.25,
+                &QueryFilterConfig::default()
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn snapshot_roundtrip_restores_world_and_kcc_state_bit_exact() {
+    let dt = 1.0 / 60.0;
+    let config = KccConfig::default();
+
+    let mut world = World::new();
+    let mut dirty = DirtySet::new();
+    let mut physics = PhysicsWorld::default();
+
+    world.spawn((
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        RigidBody::fixed(),
+        Collider::cuboid(25.0, 0.5, 25.0),
+    ));
+    let ball = world.spawn((
+        Transform::from_xyz(2.0, 4.0, 0.0),
+        RigidBody::dynamic().with_linear_velocity(Vec3::new(-0.8, 0.0, 0.4)),
+        Collider::ball(0.45).with_restitution(0.3),
+    ));
+    let player = spawn_kcc_character(&mut world, Vec3::new(0.0, 0.92, 0.0), config.clone());
+
+    physics.sync_from_ecs(&mut world, &mut dirty);
+    for _ in 0..20 {
+        let mut state = (*world.get::<KccState>(player).expect("kcc state")).clone();
+        let _ = physics
+            .move_character(
+                player,
+                &config,
+                &mut state,
+                Vec3::new(0.05, -0.04, 0.0),
+                false,
+                dt,
+            )
+            .expect("pre-snapshot kcc move");
+        *world.get_mut::<KccState>(player).expect("kcc state mut") = state;
+        let _ = physics.step(dt);
+        physics.sync_to_ecs(&mut world, &mut dirty);
+    }
+
+    // 采集 tick=20 快照（物理世界 + KCC 状态）。
+    let snap_world_only = physics
+        .to_snapshot_bytes()
+        .expect("world snapshot must serialize");
+    let snap_full = physics
+        .to_snapshot_with_kcc_bytes(&world)
+        .expect("full snapshot with KCC must serialize");
+    let kcc_before = (*world.get::<KccState>(player).expect("kcc state")).clone();
+    let kcc_bytes = kcc_before
+        .to_snapshot_bytes()
+        .expect("kcc state must serialize");
+    assert_eq!(
+        KccState::from_snapshot_bytes(&kcc_bytes).expect("kcc state must deserialize"),
+        kcc_before
+    );
+    let hash_before = physics.state_hash().expect("hash before PIE");
+
+    // 独立克隆作为基准参考线，继续推进 40 Tick。
+    let mut ref_physics =
+        PhysicsWorld::from_snapshot_bytes(&snap_world_only).expect("ref physics must deserialize");
+    let mut ref_kcc = kcc_before.clone();
+    for _ in 0..40 {
+        let _ = ref_physics
+            .move_character(
+                player,
+                &config,
+                &mut ref_kcc,
+                Vec3::new(0.04, -0.04, 0.02),
+                false,
+                dt,
+            )
+            .expect("ref kcc move");
+        let _ = ref_physics.step(dt);
+    }
+    let ref_hash_after = ref_physics.state_hash().expect("ref hash after 40 ticks");
+    let ref_ball_pose = ref_physics
+        .body_transform(ball)
+        .expect("ref ball transform");
+
+    // 主世界模拟 PIE 脏推进 50 Tick（带跳跃与不同输入）。
+    for tick in 0..50 {
+        let mut state = (*world.get::<KccState>(player).expect("kcc state")).clone();
+        let _ = physics
+            .move_character(
+                player,
+                &config,
+                &mut state,
+                Vec3::new(-0.12, -0.04, 0.08),
+                tick == 5,
+                dt,
+            )
+            .expect("PIE kcc move");
+        *world.get_mut::<KccState>(player).expect("kcc state mut") = state;
+        let _ = physics.step(dt);
+        physics.sync_to_ecs(&mut world, &mut dirty);
+    }
+    assert_ne!(
+        physics.state_hash().expect("PIE mutated hash"),
+        hash_before,
+        "PIE stepping must mutate physics state"
+    );
+
+    // 退出 PIE：使用 restore_snapshot_with_kcc_bytes 原地无损回滚。
+    physics
+        .restore_snapshot_with_kcc_bytes(&mut world, &mut dirty, &snap_full)
+        .expect("full snapshot restore must succeed");
+    assert_eq!(
+        physics.state_hash().expect("restored hash"),
+        hash_before,
+        "restored physics hash must be bit-exact with pre-PIE snapshot"
+    );
+    assert_eq!(
+        *world.get::<KccState>(player).expect("restored kcc state"),
+        kcc_before,
+        "restored KccState must be bit-exact with pre-PIE snapshot"
+    );
+
+    // 从回滚态继续推进相同 40 Tick，必须与基准参考线逐字节一致。
+    for _ in 0..40 {
+        let mut state = (*world.get::<KccState>(player).expect("kcc state")).clone();
+        let _ = physics
+            .move_character(
+                player,
+                &config,
+                &mut state,
+                Vec3::new(0.04, -0.04, 0.02),
+                false,
+                dt,
+            )
+            .expect("post-restore kcc move");
+        *world.get_mut::<KccState>(player).expect("kcc state mut") = state;
+        let _ = physics.step(dt);
+        physics.sync_to_ecs(&mut world, &mut dirty);
+    }
+    assert_eq!(
+        physics.state_hash().expect("post-restore hash"),
+        ref_hash_after,
+        "post-restore simulation must match reference line bit-for-bit"
+    );
+    assert_eq!(
+        *world.get::<KccState>(player).expect("post-restore kcc"),
+        ref_kcc
+    );
+    assert_eq!(
+        physics.body_transform(ball).expect("restored ball pose"),
+        ref_ball_pose
+    );
+
+    // 损坏快照字节必须返回 SnapshotDeserialize 错误而不 panic。
+    assert!(matches!(
+        PhysicsWorld::from_snapshot_bytes(&[0xDE, 0xAD, 0xBE]),
+        Err(PhysicsError::SnapshotDeserialize(_))
+    ));
+    assert!(matches!(
+        KccState::from_snapshot_bytes(&[0xFF, 0x00]),
+        Err(PhysicsError::SnapshotDeserialize(_))
+    ));
 }
 
 #[test]
