@@ -2503,12 +2503,34 @@ dependencies = [
  "unbound-3d-host",
  "unbound-3d-ui",
  "unbound-app",
+ "unbound-engine-animation",
+ "unbound-engine-assets",
  "unbound-engine-audio",
  "unbound-engine-core",
+ "unbound-engine-input",
+ "unbound-engine-inspector",
+ "unbound-engine-macros",
+ "unbound-engine-nav",
+ "unbound-engine-persist",
+ "unbound-engine-physics",
  "unbound-engine-render",
  "unbound-engine-ui",
  "unbound-gpu",
  "unbound-i18n",
+]
+
+[[package]]
+name = "unbound-engine-animation"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
+]
+
+[[package]]
+name = "unbound-engine-assets"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
 ]
 
 [[package]]
@@ -2521,6 +2543,52 @@ dependencies = [
 [[package]]
 name = "unbound-engine-core"
 version = "0.1.0"
+
+[[package]]
+name = "unbound-engine-hub"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
+]
+
+[[package]]
+name = "unbound-engine-input"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
+]
+
+[[package]]
+name = "unbound-engine-inspector"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
+]
+
+[[package]]
+name = "unbound-engine-macros"
+version = "0.1.0"
+
+[[package]]
+name = "unbound-engine-nav"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
+]
+
+[[package]]
+name = "unbound-engine-persist"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
+]
+
+[[package]]
+name = "unbound-engine-physics"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
+]
 
 [[package]]
 name = "unbound-engine-render"

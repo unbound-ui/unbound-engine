@@ -1,0 +1,10 @@
+[package]
+name = "unbound-engine-nav"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+unbound-engine-core = { workspace = true }
+
+[lints]
+workspace = true

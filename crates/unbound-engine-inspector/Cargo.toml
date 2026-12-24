@@ -1,0 +1,15 @@
+[package]
+name = "unbound-engine-inspector"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = []
+debug-overlay = []
+editor = ["debug-overlay"]
+
+[dependencies]
+unbound-engine-core = { workspace = true }
+
+[lints]
+workspace = true

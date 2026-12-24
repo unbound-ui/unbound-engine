@@ -1,11 +1,20 @@
-//! `unbound-engine`：统一聚合门面 crate，重导出引擎核心、渲染、音频、UI 基础设施、国际化与窗口/3D 视口宿主接口。
+//! `unbound-engine`：统一聚合门面 crate，重导出引擎核心、L1 子系统、可选调试编辑层、国际化与窗口/3D 视口宿主接口。
 
 pub use unbound_3d_host as host_3d;
 pub use unbound_3d_ui as ui_3d;
 pub use unbound_app as app;
 pub use unbound_app::crash;
+pub use unbound_engine_animation as animation;
+pub use unbound_engine_assets as assets;
 pub use unbound_engine_audio as audio;
 pub use unbound_engine_core as core;
+pub use unbound_engine_input as input;
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub use unbound_engine_inspector as inspector;
+pub use unbound_engine_macros as macros;
+pub use unbound_engine_nav as nav;
+pub use unbound_engine_persist as persist;
+pub use unbound_engine_physics as physics;
 pub use unbound_engine_render as render;
 pub use unbound_engine_ui as ui;
 pub use unbound_gpu as gpu;
@@ -43,7 +52,22 @@ pub mod prelude {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio, core, crash, i18n, prelude, render, ui};
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        animation, assets, audio, core, crash, i18n, input, nav, persist, physics, prelude, render,
+        ui,
+    };
+
+    fn workspace_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root directory must exist")
+            .to_path_buf()
+    }
 
     #[test]
     fn facade_reexports_all_engine_layers() {
@@ -53,10 +77,185 @@ mod tests {
         let _rig = render::FollowCameraRig::with_config(render::FollowCameraConfig::default());
         let _audio = audio::AudioEngine::<()>::default();
         let _mapper = ui::InputMapper::new();
+        let _assets = assets::AssetsSubsystem;
+        let _physics = physics::PhysicsSubsystem;
+        let _animation = animation::AnimationSubsystem;
+        let _input = input::InputSubsystem;
+        let _nav = nav::NavSubsystem;
+        let _persist = persist::PersistSubsystem;
         assert_eq!(i18n::Locale::ALL.len(), 7);
         let _preset: crash::CrashPreset = prelude::CrashPreset::DesktopApp;
         let _builder: prelude::CrashRuntimeBuilder =
             prelude::CrashRuntime::builder("unbound-engine-test", std::env::temp_dir())
                 .preset(_preset);
+    }
+
+    #[test]
+    fn workspace_contains_exact_four_layer_fourteen_crates() {
+        let crates_dir = workspace_root().join("crates");
+        let mut actual = BTreeSet::new();
+        let entries = fs::read_dir(&crates_dir).expect("crates directory must be readable");
+        for entry in entries {
+            let entry = entry.expect("directory entry must be readable");
+            if entry.path().is_dir() {
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .expect("crate directory name must be valid utf-8");
+                actual.insert(name);
+            }
+        }
+
+        let expected: BTreeSet<String> = [
+            "unbound-engine-macros",
+            "unbound-engine-core",
+            "unbound-engine-assets",
+            "unbound-engine-render",
+            "unbound-engine-physics",
+            "unbound-engine-animation",
+            "unbound-engine-audio",
+            "unbound-engine-input",
+            "unbound-engine-ui",
+            "unbound-engine-nav",
+            "unbound-engine-persist",
+            "unbound-engine-inspector",
+            "unbound-engine",
+            "unbound-engine-hub",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        assert_eq!(actual.len(), 14);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn l1_subsystems_have_no_cross_or_upward_dependencies() {
+        let l1_crates = [
+            "unbound-engine-assets",
+            "unbound-engine-render",
+            "unbound-engine-physics",
+            "unbound-engine-animation",
+            "unbound-engine-audio",
+            "unbound-engine-input",
+            "unbound-engine-ui",
+            "unbound-engine-nav",
+            "unbound-engine-persist",
+        ];
+        let upper_crates = [
+            "unbound-engine-inspector",
+            "unbound-engine",
+            "unbound-engine-hub",
+        ];
+
+        for crate_name in l1_crates {
+            let manifest_path = workspace_root()
+                .join("crates")
+                .join(crate_name)
+                .join("Cargo.toml");
+            let content =
+                fs::read_to_string(&manifest_path).expect("l1 crate Cargo.toml must be readable");
+
+            for forbidden in l1_crates
+                .iter()
+                .filter(|other| **other != crate_name)
+                .chain(upper_crates.iter())
+            {
+                let eq_dep = format!("{forbidden} =");
+                let dot_dep = format!("{forbidden}.");
+                assert!(
+                    !content.contains(&eq_dep) && !content.contains(&dot_dep),
+                    "crate {crate_name} must not depend on {forbidden}"
+                );
+            }
+
+            if crate_name == "unbound-engine-ui" {
+                assert!(
+                    !content.contains("gilrs"),
+                    "unbound-engine-ui must not depend on gilrs"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_locks_glam_and_m0_dependencies_with_guardrails() {
+        let root_manifest = fs::read_to_string(workspace_root().join("Cargo.toml"))
+            .expect("root Cargo.toml must be readable");
+
+        for required in [
+            r#"glam = "0.33""#,
+            r#"hecs = "0.11""#,
+            r#"rapier3d = { version = "0.36","#,
+            r#"features = ["enhanced-determinism", "serde-serialize"]"#,
+            r#"gltf = { version = "1.4.1", features = ["extras", "names"] }"#,
+            r#"kira = "=0.12.5""#,
+            r#"gilrs = "0.11.2""#,
+            r#"rerecast = "1.0.0""#,
+            r#"landmass = "0.9.3""#,
+            r#"ron = "0.12.3""#,
+            r#"rmp-serde = "1.3""#,
+            r#"tempfile = "3.27.0""#,
+            r#"directories = "6.0.0""#,
+            r#"crc32fast = "1.5""#,
+            r#"blake3 = "1.8""#,
+        ] {
+            assert!(
+                root_manifest.contains(required),
+                "root Cargo.toml missing locked dependency: {required}"
+            );
+        }
+
+        let has_simd8_config = root_manifest
+            .lines()
+            .map(|line| line.split('#').next().unwrap_or(""))
+            .any(|line| line.contains("simd8"));
+        assert!(
+            !has_simd8_config,
+            "rapier3d must not enable simd8 alongside enhanced-determinism"
+        );
+
+        let lockfile = fs::read_to_string(workspace_root().join("Cargo.lock"))
+            .expect("Cargo.lock must be readable");
+        assert!(
+            !lockfile.contains("name = \"rkyv\"\nversion = \"0.7."),
+            "Cargo.lock must not contain rkyv 0.7.x"
+        );
+
+        let glam_count = lockfile.matches("name = \"glam\"\n").count();
+        assert!(
+            glam_count <= 1,
+            "Cargo.lock must contain at most one glam version, found {glam_count}"
+        );
+    }
+
+    #[test]
+    fn inspector_feature_gating_prevents_default_release_leakage() {
+        let facade_manifest = fs::read_to_string(
+            workspace_root()
+                .join("crates")
+                .join("unbound-engine")
+                .join("Cargo.toml"),
+        )
+        .expect("facade Cargo.toml must be readable");
+        assert!(facade_manifest.contains("default = []"));
+        assert!(facade_manifest.contains("debug-overlay = ["));
+        assert!(facade_manifest.contains("editor = ["));
+        assert!(
+            facade_manifest
+                .contains("unbound-engine-inspector = { workspace = true, optional = true }")
+        );
+
+        let inspector_manifest = fs::read_to_string(
+            workspace_root()
+                .join("crates")
+                .join("unbound-engine-inspector")
+                .join("Cargo.toml"),
+        )
+        .expect("inspector Cargo.toml must be readable");
+        assert!(inspector_manifest.contains("default = []"));
+        assert!(inspector_manifest.contains("debug-overlay = []"));
+        assert!(inspector_manifest.contains(r#"editor = ["debug-overlay"]"#));
     }
 }

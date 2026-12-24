@@ -3,16 +3,32 @@ name = "unbound-engine"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+debug-overlay = [
+    "dep:unbound-engine-inspector",
+    "unbound-engine-inspector/debug-overlay",
+]
+editor = ["debug-overlay", "unbound-engine-inspector/editor"]
+
 [dependencies]
-unbound-engine-core.workspace = true
-unbound-engine-render.workspace = true
-unbound-engine-audio.workspace = true
-unbound-engine-ui.workspace = true
-unbound-app.workspace = true
-unbound-i18n.workspace = true
-unbound-3d-host.workspace = true
-unbound-3d-ui.workspace = true
-unbound-gpu.workspace = true
+unbound-engine-macros = { workspace = true }
+unbound-engine-core = { workspace = true }
+unbound-engine-assets = { workspace = true }
+unbound-engine-render = { workspace = true }
+unbound-engine-physics = { workspace = true }
+unbound-engine-animation = { workspace = true }
+unbound-engine-audio = { workspace = true }
+unbound-engine-input = { workspace = true }
+unbound-engine-ui = { workspace = true }
+unbound-engine-nav = { workspace = true }
+unbound-engine-persist = { workspace = true }
+unbound-engine-inspector = { workspace = true, optional = true }
+unbound-app = { workspace = true }
+unbound-i18n = { workspace = true }
+unbound-3d-host = { workspace = true }
+unbound-3d-ui = { workspace = true }
+unbound-gpu = { workspace = true }
 
 [lints]
 workspace = true
