@@ -81,6 +81,13 @@ pub enum AnimationError {
         /// 实际提供的值类型名称。
         actual: &'static str,
     },
+    /// 全局 SSBO 骨骼矩阵池索引或数量超出 `u32` 可寻址上限。
+    PaletteOverflow {
+        /// 当前池起始偏移。
+        offset: usize,
+        /// 本次待追加的关节数量。
+        count: usize,
+    },
 }
 
 impl fmt::Display for AnimationError {
@@ -140,6 +147,12 @@ impl fmt::Display for AnimationError {
                 write!(
                     f,
                     "tween value type mismatch: expected {expected}, got {actual}"
+                )
+            }
+            Self::PaletteOverflow { offset, count } => {
+                write!(
+                    f,
+                    "skinning palette overflow at offset {offset} with {count} joints"
                 )
             }
         }

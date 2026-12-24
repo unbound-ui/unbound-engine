@@ -283,6 +283,148 @@ fn normal_matrix_handles_degenerate_matrix_without_nan_or_panic() {
     assert_eq!(nmat, glam::Mat3::IDENTITY);
 }
 
+#[cfg(feature = "gpu-skinning")]
+#[test]
+fn gpu_skinning_bridge_ecs_pipeline_matches_mat4_and_syncs_per_joint_bounds() {
+    use unbound_engine_animation::{
+        MAT3X4_BYTE_SIZE, RecordingSkinningSink, SkinAabb, SkinBoundsConfig, SkinVertex,
+        SkinningBatch, Unbound3dBoundsMode, resolve_world_culling_bounds, skin_vertex_mat3x4,
+    };
+
+    let run_pipeline = || -> (Vec<u8>, SkinAabb, SkinAabb) {
+        let skeleton = make_character_skeleton();
+        let mut channels = BTreeMap::new();
+        let mut hand_ch = JointChannel::new(3);
+        hand_ch.translation = Some(
+            Vec3Track::new_linear_or_step(
+                vec![0.0, 0.5],
+                vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(3.5, 0.0, 0.0)],
+                Interpolation::Linear,
+            )
+            .expect("hand stretch track"),
+        );
+        channels.insert(3, hand_ch);
+        let stretch_clip = AnimationClip::new("stretch", 0.5, channels).expect("stretch clip");
+
+        let mut hero_player = AnimationPlayer::new(vec![stretch_clip]);
+        hero_player
+            .play(0, 0, PlaybackMode::OnceClamp, 1.0)
+            .expect("play stretch");
+        let mut hero = AnimatedSkeleton::new(skeleton.clone(), hero_player);
+        hero.bounds_mode = BoundsMode::PerJointUnion;
+
+        let mut mob = AnimatedSkeleton::new(skeleton.clone(), AnimationPlayer::new(Vec::new()));
+        mob.bounds_mode = BoundsMode::ConservativeStatic;
+
+        let mut fx_rig = AnimatedSkeleton::new(skeleton, AnimationPlayer::new(Vec::new()));
+        fx_rig.bounds_mode = BoundsMode::Disabled;
+
+        let mut app = EngineApp::with_clock(FixedTimestepClock::new(0.1, 0.5));
+        app.add_plugin(AnimationPlugin);
+        let hero_entity = app.world_mut().spawn((
+            Transform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+            SkinBoundsConfig::new().with_joint_padding(0.1),
+            hero,
+        ));
+        let mob_entity = app.world_mut().spawn((Transform::IDENTITY, mob));
+        let fx_entity = app.world_mut().spawn((Transform::IDENTITY, fx_rig));
+        app.initialize();
+
+        let default_cfg = SkinBoundsConfig::new().with_conservative_padding(0.4);
+        let local_aabb = SkinAabb::new([-0.2, -0.2, -0.2], [0.2, 0.2, 0.2]);
+        let mut batch = SkinningBatch::with_capacity(16, 3);
+        let mut sink = RecordingSkinningSink::new();
+
+        // 初始姿态提取：记录伸展前的 PerJointUnion 包围盒。
+        app.step_frame(0.0);
+        let count_0 = batch
+            .extract_from_world(app.world(), &default_cfg)
+            .expect("extract initial");
+        assert_eq!(count_0, 3);
+        let hero_sub_0 = batch
+            .submission_for(hero_entity)
+            .expect("hero initial submission");
+        let aabb_before = resolve_world_culling_bounds(
+            hero_sub_0.bounds_mode,
+            local_aabb,
+            Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+        )
+        .expect("hero initial aabb");
+
+        // 推进 0.5s 完成大幅伸展，再追加半帧插值（alpha = 0.5）。
+        for _ in 0..5 {
+            app.step_frame(0.1);
+        }
+        app.step_frame(0.05);
+
+        let count_1 = batch
+            .extract_from_world(app.world(), &default_cfg)
+            .expect("extract stretched");
+        assert_eq!(count_1, 3);
+        assert_eq!(batch.joint_count(), 12);
+        assert_eq!(batch.byte_len(), 12 * MAT3X4_BYTE_SIZE);
+        batch.submit_to(&mut sink);
+        assert_eq!(sink.submit_count(), 1);
+        assert_eq!(sink.last_bytes().len(), 12 * 48);
+
+        let hero_sub_1 = batch
+            .submission_for(hero_entity)
+            .expect("hero stretched submission");
+        let mob_sub_1 = batch.submission_for(mob_entity).expect("mob submission");
+        let fx_sub_1 = batch.submission_for(fx_entity).expect("fx submission");
+
+        assert_eq!(
+            mob_sub_1.bounds_mode,
+            Unbound3dBoundsMode::ConservativeStatic { padding: 0.4 }
+        );
+        assert_eq!(fx_sub_1.bounds_mode, Unbound3dBoundsMode::Disabled);
+        assert!(
+            resolve_world_culling_bounds(fx_sub_1.bounds_mode, local_aabb, Mat4::IDENTITY)
+                .is_none()
+        );
+
+        let aabb_after = resolve_world_culling_bounds(
+            hero_sub_1.bounds_mode,
+            local_aabb,
+            Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+        )
+        .expect("hero stretched aabb");
+        assert!(
+            aabb_after.max[0] > aabb_before.max[0] + 2.5,
+            "PerJointUnion AABB should expand synchronously after bone stretch: before={aabb_before:?}, after={aabb_after:?}"
+        );
+
+        // 校验打包后的 48B Mat3x4 SSBO 缓冲与 Mat4 CPU 蒙皮结果逐顶点数值等价（误差 < 1e-5）。
+        let hero_comp = app
+            .world()
+            .get::<AnimatedSkeleton>(hero_entity)
+            .expect("hero animated component");
+        let test_pos = Vec3::new(0.45, 1.55, 0.15);
+        let test_norm = Vec3::new(0.2, 0.9, -0.35).normalize();
+        let (mat4_pos, mat4_norm) =
+            hero_comp
+                .pose
+                .skin_vertex(test_pos, test_norm, [2, 3, 0, 0], [0.4, 0.6, 0.0, 0.0]);
+        let (m34_pos, m34_norm) = skin_vertex_mat3x4(
+            sink.last_matrices(),
+            hero_sub_1.palette.offset,
+            test_pos,
+            test_norm,
+            SkinVertex::new([2, 3, 0, 0], [0.4, 0.6, 0.0, 0.0]).normalized(),
+        );
+        assert!((mat4_pos - m34_pos).length() < 1e-5);
+        assert!((mat4_norm - m34_norm).length() < 1e-5);
+
+        (sink.last_bytes().to_vec(), aabb_before, aabb_after)
+    };
+
+    let (bytes_a, before_a, after_a) = run_pipeline();
+    let (bytes_b, before_b, after_b) = run_pipeline();
+    assert_eq!(bytes_a, bytes_b);
+    assert_eq!(before_a, before_b);
+    assert_eq!(after_a, after_b);
+}
+
 #[test]
 fn animation_sources_enforce_determinism_and_zero_panic_guardrails() {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -292,7 +434,10 @@ fn animation_sources_enforce_determinism_and_zero_panic_guardrails() {
         "RandomState",
         "std::time::Instant",
         "std::time::SystemTime",
-        "unbound_3d",
+        "unbound_3d_render",
+        "unbound_3d_host",
+        "unbound_gpu",
+        "ash::",
         "wgpu",
         "winit",
         "gilrs",
@@ -305,6 +450,7 @@ fn animation_sources_enforce_determinism_and_zero_panic_guardrails() {
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let content = fs::read_to_string(&path).expect("read source file");
         // 仅扫描非 #[cfg(test)] 之前的库代码区域。
         let lib_part = content.split("#[cfg(test)]").next().unwrap_or(&content);
@@ -313,6 +459,14 @@ fn animation_sources_enforce_determinism_and_zero_panic_guardrails() {
             assert!(
                 !content.contains(token),
                 "forbidden non-deterministic or hardware token `{token}` found in {}",
+                path.display()
+            );
+        }
+        // 纯 CPU 核心模块严禁直接引用 unbound_3d，仅允许独立桥接模块 gpu_bridge.rs 访问纯 CPU 数据契约。
+        if file_name != "gpu_bridge.rs" {
+            assert!(
+                !content.contains("unbound_3d"),
+                "core CPU animation module must remain decoupled from unbound_3d: {}",
                 path.display()
             );
         }
