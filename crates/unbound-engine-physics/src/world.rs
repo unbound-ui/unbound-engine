@@ -1,0 +1,1269 @@
+//! 物理世界单轨封装（`rapier3d 0.36.x`）：负责刚体/碰撞体句柄私有托管、
+//! 四步确定性单向同步管线、场景查询、KCC 驱动与快照序列化。
+
+use crate::determinism::det_sqrt;
+use crate::kcc::{KccCollision, KccConfig, KccMoveResult, KccState};
+use crate::types::{
+    Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups, ExternalForce,
+    PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType,
+    SensorEvent, ShapecastHit,
+};
+use glam::{Quat, Vec3};
+use rapier3d::control::CharacterCollision;
+use rapier3d::dynamics::{
+    CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet,
+    RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SoftBodySet, SoftBodyTearEvent,
+};
+use rapier3d::geometry::{
+    BroadPhaseBvh, ColliderBuilder, ColliderHandle, ColliderSet,
+    CollisionEvent as RapierCollisionEvent, CollisionEventFlags, ContactPair, Group,
+    InteractionGroups, InteractionTestMode, NarrowPhase, Ray, SharedShape,
+};
+use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::query::ShapeCastOptions;
+use rapier3d::pipeline::{
+    ActiveEvents, EventHandler, PhysicsPipeline, QueryFilter, QueryFilterFlags,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+use unbound_engine_core::{DirtyDomain, DirtySet, Entity, EventRegistry, Transform, World};
+
+/// 单步物理推进收集到的有序碰撞与触发器事件。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StepEvents {
+    /// 普通刚体碰撞进入/离开事件（已按确定性顺序排列）。
+    pub collisions: Vec<CollisionEvent>,
+    /// 触发器（Sensor）进入/离开事件（已按确定性顺序排列）。
+    pub sensors: Vec<SensorEvent>,
+}
+
+/// 内部事件采集器：在 `PhysicsPipeline::step` 期间收集原始碰撞句柄对。
+struct RawEventCollector {
+    events: Mutex<Vec<RawCollisionRecord>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RawCollisionRecord {
+    h1: (u32, u32),
+    h2: (u32, u32),
+    started: bool,
+    is_sensor: bool,
+}
+
+impl RawEventCollector {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn take_all(&self) -> Vec<RawCollisionRecord> {
+        match self.events.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
+    }
+}
+
+impl EventHandler for RawEventCollector {
+    fn handle_collision_event(
+        &self,
+        _bodies: &RigidBodySet,
+        _colliders: &ColliderSet,
+        event: RapierCollisionEvent,
+        _contact_pair: Option<&ContactPair>,
+    ) {
+        let (h1, h2, flags, started) = match event {
+            RapierCollisionEvent::Started(a, b, flags) => (a, b, flags, true),
+            RapierCollisionEvent::Stopped(a, b, flags) => (a, b, flags, false),
+        };
+        let record = RawCollisionRecord {
+            h1: h1.into_raw_parts(),
+            h2: h2.into_raw_parts(),
+            started,
+            is_sensor: flags.contains(CollisionEventFlags::SENSOR),
+        };
+        if let Ok(mut guard) = self.events.lock() {
+            guard.push(record);
+        }
+    }
+
+    fn handle_contact_force_event(
+        &self,
+        _dt: f32,
+        _bodies: &RigidBodySet,
+        _colliders: &ColliderSet,
+        _contact_pair: &ContactPair,
+        _total_force_magnitude: f32,
+    ) {
+        // 接触力阈值事件按需扩展，M1 聚焦碰撞与传感器进入/离开事件。
+    }
+
+    fn handle_soft_body_tear_event(&self, _soft_bodies: &SoftBodySet, _event: &SoftBodyTearEvent) {
+        // M1 不启用柔体撕裂事件。
+    }
+}
+
+/// 可完整序列化的物理世界状态（用于确定性快照与 M3 快照 PIE）。
+#[derive(Serialize, Deserialize)]
+struct PhysicsWorldState {
+    gravity: Vector,
+    integration_parameters: IntegrationParameters,
+    islands: IslandManager,
+    broad_phase: BroadPhaseBvh,
+    narrow_phase: NarrowPhase,
+    bodies: RigidBodySet,
+    colliders: ColliderSet,
+    impulse_joints: ImpulseJointSet,
+    multibody_joints: MultibodyJointSet,
+    soft_bodies: SoftBodySet,
+    ccd_solver: CCDSolver,
+    entity_to_body: BTreeMap<u64, RigidBodyHandle>,
+    body_to_entity: BTreeMap<(u32, u32), u64>,
+    entity_to_collider: BTreeMap<u64, ColliderHandle>,
+    collider_to_entity: BTreeMap<(u32, u32), u64>,
+    step_count: u64,
+}
+
+/// 单轨 `rapier3d 0.36.x` 物理世界资源。
+///
+/// 私有托管全部刚体与碰撞体句柄，严禁句柄泄漏至玩法组件；
+/// 所有 ECS 对账、外力推入、回写与事件派发均严格按有序 `Entity` 顺序执行。
+pub struct PhysicsWorld {
+    pipeline: PhysicsPipeline,
+    state: PhysicsWorldState,
+}
+
+impl Default for PhysicsWorld {
+    fn default() -> Self {
+        Self::new(PhysicsConfig::default())
+    }
+}
+
+impl PhysicsWorld {
+    /// 根据给定配置创建全新的无头确定性物理世界。
+    #[must_use]
+    pub fn new(config: PhysicsConfig) -> Self {
+        let mut integration_parameters = IntegrationParameters::default();
+        if config.fixed_dt.is_finite() && config.fixed_dt > 0.0 {
+            integration_parameters.dt = config.fixed_dt;
+        }
+        integration_parameters.max_ccd_substeps = config.max_ccd_substeps.max(1);
+        integration_parameters.num_solver_iterations = config.num_solver_iterations.max(1);
+
+        Self {
+            pipeline: PhysicsPipeline::new(),
+            state: PhysicsWorldState {
+                gravity: to_rapier_vec(config.gravity),
+                integration_parameters,
+                islands: IslandManager::new(),
+                broad_phase: BroadPhaseBvh::new(),
+                narrow_phase: NarrowPhase::new(),
+                bodies: RigidBodySet::new(),
+                colliders: ColliderSet::new(),
+                impulse_joints: ImpulseJointSet::new(),
+                multibody_joints: MultibodyJointSet::new(),
+                soft_bodies: SoftBodySet::new(),
+                ccd_solver: CCDSolver::new(),
+                entity_to_body: BTreeMap::new(),
+                body_to_entity: BTreeMap::new(),
+                entity_to_collider: BTreeMap::new(),
+                collider_to_entity: BTreeMap::new(),
+                step_count: 0,
+            },
+        }
+    }
+
+    /// 返回当前重力向量。
+    #[must_use]
+    pub fn gravity(&self) -> Vec3 {
+        from_rapier_vec(self.state.gravity)
+    }
+
+    /// 设置全局重力向量。
+    pub fn set_gravity(&mut self, gravity: Vec3) {
+        self.state.gravity = to_rapier_vec(gravity);
+    }
+
+    /// 返回已执行的固定物理步进次数。
+    #[must_use]
+    pub const fn step_count(&self) -> u64 {
+        self.state.step_count
+    }
+
+    /// 返回当前注册的刚体数量。
+    #[must_use]
+    pub fn body_count(&self) -> usize {
+        self.state.entity_to_body.len()
+    }
+
+    /// 返回当前注册的碰撞体数量。
+    #[must_use]
+    pub fn collider_count(&self) -> usize {
+        self.state.entity_to_collider.len()
+    }
+
+    /// 查询指定实体当前在物理世界中的位姿（缩放恒为 `Vec3::ONE`）。
+    #[must_use]
+    pub fn body_transform(&self, entity: Entity) -> Option<Transform> {
+        let bits = entity.to_bits().get();
+        let handle = self.state.entity_to_body.get(&bits)?;
+        let body = self.state.bodies.get(*handle)?;
+        Some(from_rapier_pose(body.position(), Vec3::ONE))
+    }
+
+    /// 查询指定实体刚体的当前线速度。
+    #[must_use]
+    pub fn body_linear_velocity(&self, entity: Entity) -> Option<Vec3> {
+        let bits = entity.to_bits().get();
+        let handle = self.state.entity_to_body.get(&bits)?;
+        let body = self.state.bodies.get(*handle)?;
+        Some(from_rapier_vec(body.linvel()))
+    }
+
+    /// 设置指定实体刚体的线速度。
+    pub fn set_linear_velocity(
+        &mut self,
+        entity: Entity,
+        velocity: Vec3,
+    ) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let body = self
+            .state
+            .bodies
+            .get_mut(handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        body.set_linvel(to_rapier_vec(velocity), true);
+        Ok(())
+    }
+
+    /// 对指定实体刚体施加瞬时线性冲量。
+    pub fn apply_impulse(&mut self, entity: Entity, impulse: Vec3) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let body = self
+            .state
+            .bodies
+            .get_mut(handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        body.apply_impulse(to_rapier_vec(impulse), true);
+        Ok(())
+    }
+
+    /// 对指定实体刚体施加外力。
+    pub fn apply_force(&mut self, entity: Entity, force: Vec3) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let body = self
+            .state
+            .bodies
+            .get_mut(handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        body.add_force(to_rapier_vec(force), true);
+        Ok(())
+    }
+
+    /// 第 1 步：按确定性 `Entity` 顺序对账 ECS 增删改并清理孤儿句柄，再推入运动学/外力命令。
+    pub fn sync_from_ecs(&mut self, world: &mut World, dirty: &mut DirtySet) {
+        let alive_entities = world.entities_sorted();
+        let mut active_body_bits = BTreeSet::new();
+        let mut active_collider_bits = BTreeSet::new();
+
+        for &entity in &alive_entities {
+            let bits = entity.to_bits().get();
+            if world.get::<RigidBody>(entity).is_ok() {
+                active_body_bits.insert(bits);
+            }
+            if world.get::<Collider>(entity).is_ok() {
+                active_collider_bits.insert(bits);
+            }
+        }
+
+        // 先清理孤儿碰撞体句柄。
+        let stale_colliders: Vec<u64> = self
+            .state
+            .entity_to_collider
+            .keys()
+            .copied()
+            .filter(|bits| !active_collider_bits.contains(bits))
+            .collect();
+        for bits in stale_colliders {
+            self.remove_collider_by_bits(bits);
+        }
+
+        // 再清理孤儿刚体句柄（若该实体仍保留 Collider，会同步清除旧挂载映射并在下方重建为独立碰撞体）。
+        let stale_bodies: Vec<u64> = self
+            .state
+            .entity_to_body
+            .keys()
+            .copied()
+            .filter(|bits| !active_body_bits.contains(bits))
+            .collect();
+        for bits in stale_bodies {
+            self.remove_body_by_bits(bits);
+        }
+
+        // 消费本步待同步的脏集合。
+        let dirty_transforms: BTreeSet<u64> = dirty
+            .take(DirtyDomain::Transform)
+            .into_iter()
+            .map(|e| e.to_bits().get())
+            .collect();
+        let dirty_physics: BTreeSet<u64> = dirty
+            .take(DirtyDomain::Physics)
+            .into_iter()
+            .map(|e| e.to_bits().get())
+            .collect();
+
+        // 按有序实体顺序同步刚体新增与变更。
+        for &entity in &alive_entities {
+            let bits = entity.to_bits().get();
+            let body_comp = match world.get::<RigidBody>(entity) {
+                Ok(comp) => (*comp).clone(),
+                Err(_) => continue,
+            };
+            let transform = world
+                .get::<Transform>(entity)
+                .map(|t| *t)
+                .unwrap_or(Transform::IDENTITY);
+
+            if let Some(&handle) = self.state.entity_to_body.get(&bits) {
+                let is_transform_dirty = dirty_transforms.contains(&bits);
+                let is_physics_dirty = dirty_physics.contains(&bits);
+                if let Some(body) = self.state.bodies.get_mut(handle) {
+                    if is_transform_dirty {
+                        let pose = to_rapier_pose(&transform);
+                        match body_comp.body_type {
+                            RigidBodyType::KinematicPositionBased => {
+                                body.set_next_kinematic_position(pose);
+                            }
+                            RigidBodyType::Fixed | RigidBodyType::KinematicVelocityBased => {
+                                body.set_position(pose, true);
+                            }
+                            RigidBodyType::Dynamic => {
+                                // 动态刚体遵循单向回写原则，仅在显式标记 Physics 脏位时传送。
+                                if is_physics_dirty {
+                                    body.set_position(pose, true);
+                                }
+                            }
+                        }
+                    }
+                    if is_physics_dirty {
+                        body.set_linear_damping(body_comp.linear_damping);
+                        body.set_angular_damping(body_comp.angular_damping);
+                        body.set_gravity_scale(body_comp.gravity_scale, true);
+                        body.set_linvel(to_rapier_vec(body_comp.linear_velocity), true);
+                        body.set_angvel(to_rapier_vec(body_comp.angular_velocity), true);
+                    }
+                }
+            } else {
+                let rb = build_rapier_body(&body_comp, &transform);
+                let handle = self.state.bodies.insert(rb);
+                self.state.entity_to_body.insert(bits, handle);
+                self.state
+                    .body_to_entity
+                    .insert(handle.into_raw_parts(), bits);
+            }
+        }
+
+        // 按有序实体顺序同步碰撞体新增与独立碰撞体位姿更新。
+        for &entity in &alive_entities {
+            let bits = entity.to_bits().get();
+            let collider_comp = match world.get::<Collider>(entity) {
+                Ok(comp) => (*comp).clone(),
+                Err(_) => continue,
+            };
+            let transform = world
+                .get::<Transform>(entity)
+                .map(|t| *t)
+                .unwrap_or(Transform::IDENTITY);
+            let parent_body = self.state.entity_to_body.get(&bits).copied();
+
+            if let Some(&handle) = self.state.entity_to_collider.get(&bits) {
+                if parent_body.is_none()
+                    && dirty_transforms.contains(&bits)
+                    && let Some(collider) = self.state.colliders.get_mut(handle)
+                {
+                    let world_pose = to_rapier_pose(&Transform {
+                        translation: transform.translation
+                            + transform.rotation * collider_comp.local_offset,
+                        rotation: transform.rotation * collider_comp.local_rotation,
+                        scale: Vec3::ONE,
+                    });
+                    collider.set_position(world_pose);
+                }
+            } else if let Ok(built) =
+                build_rapier_collider(&collider_comp, &transform, parent_body.is_some())
+            {
+                let handle = if let Some(body_handle) = parent_body {
+                    self.state.colliders.insert_with_parent(
+                        built,
+                        body_handle,
+                        &mut self.state.bodies,
+                    )
+                } else {
+                    self.state.colliders.insert(built)
+                };
+                self.state.entity_to_collider.insert(bits, handle);
+                self.state
+                    .collider_to_entity
+                    .insert(handle.into_raw_parts(), bits);
+            }
+        }
+
+        // 按有序实体顺序刷新动态刚体外力并消费一次性冲量（组件被移除时同步清零残留力）。
+        for &entity in &alive_entities {
+            let bits = entity.to_bits().get();
+            let Some(&handle) = self.state.entity_to_body.get(&bits) else {
+                continue;
+            };
+            let Some(body) = self.state.bodies.get_mut(handle) else {
+                continue;
+            };
+            if body.is_dynamic() {
+                body.reset_forces(false);
+                body.reset_torques(false);
+            }
+            let Ok(mut ext) = world.get_mut::<ExternalForce>(entity) else {
+                continue;
+            };
+            if ext.force != Vec3::ZERO {
+                body.add_force(to_rapier_vec(ext.force), true);
+            }
+            if ext.torque != Vec3::ZERO {
+                body.add_torque(to_rapier_vec(ext.torque), true);
+            }
+            if ext.impulse != Vec3::ZERO {
+                body.apply_impulse(to_rapier_vec(ext.impulse), true);
+                ext.impulse = Vec3::ZERO;
+            }
+            if ext.angular_impulse != Vec3::ZERO {
+                body.apply_torque_impulse(to_rapier_vec(ext.angular_impulse), true);
+                ext.angular_impulse = Vec3::ZERO;
+            }
+        }
+    }
+
+    /// 第 2 步：以固定步长推进一次物理求解并返回有序碰撞/传感器事件。
+    pub fn step(&mut self, dt: f32) -> StepEvents {
+        if dt.is_finite() && dt > 0.0 {
+            self.state.integration_parameters.dt = dt;
+        }
+
+        let collector = RawEventCollector::new();
+        self.pipeline.step(
+            self.state.gravity,
+            &self.state.integration_parameters,
+            &mut self.state.islands,
+            &mut self.state.broad_phase,
+            &mut self.state.narrow_phase,
+            &mut self.state.bodies,
+            &mut self.state.colliders,
+            &mut self.state.impulse_joints,
+            &mut self.state.multibody_joints,
+            &mut self.state.soft_bodies,
+            &mut self.state.ccd_solver,
+            &(),
+            &collector,
+        );
+        self.state.step_count = self.state.step_count.saturating_add(1);
+
+        let raw_events = collector.take_all();
+        let mut step_events = StepEvents::default();
+
+        for raw in raw_events {
+            let Some(entity_1) = self.entity_from_collider_parts(raw.h1) else {
+                continue;
+            };
+            let Some(entity_2) = self.entity_from_collider_parts(raw.h2) else {
+                continue;
+            };
+            let kind = if raw.started {
+                CollisionEventKind::Started
+            } else {
+                CollisionEventKind::Stopped
+            };
+
+            if raw.is_sensor {
+                let c1_is_sensor = self
+                    .state
+                    .colliders
+                    .get(ColliderHandle::from_raw_parts(raw.h1.0, raw.h1.1))
+                    .is_some_and(rapier3d::geometry::Collider::is_sensor);
+                let (sensor_entity, other_entity) = if c1_is_sensor {
+                    (entity_1, entity_2)
+                } else {
+                    (entity_2, entity_1)
+                };
+                step_events.sensors.push(SensorEvent {
+                    sensor_entity,
+                    other_entity,
+                    kind,
+                });
+            } else {
+                let (entity_a, entity_b) = if entity_1 <= entity_2 {
+                    (entity_1, entity_2)
+                } else {
+                    (entity_2, entity_1)
+                };
+                step_events.collisions.push(CollisionEvent {
+                    entity_a,
+                    entity_b,
+                    kind,
+                });
+            }
+        }
+
+        // 对事件列表按确定性全序排列并去重，确保跨运行事件序列 100% 一致。
+        step_events.collisions.sort();
+        step_events.collisions.dedup();
+        step_events.sensors.sort();
+        step_events.sensors.dedup();
+
+        step_events
+    }
+
+    /// 第 3 步：单向回写动态与运动学刚体的最新位姿到 ECS `Transform` 组件。
+    pub fn sync_to_ecs(&self, world: &mut World, dirty: &mut DirtySet) {
+        for (&bits, &handle) in &self.state.entity_to_body {
+            let Some(entity) = Entity::from_bits(bits) else {
+                continue;
+            };
+            let Some(body) = self.state.bodies.get(handle) else {
+                continue;
+            };
+            if !body.is_dynamic() && !body.is_kinematic() {
+                continue;
+            }
+            let pose = body.position();
+            if let Ok(mut transform) = world.get_mut::<Transform>(entity) {
+                let new_pos = from_rapier_vec(pose.translation);
+                let new_rot = from_rapier_rot(pose.rotation);
+                if transform.translation != new_pos || transform.rotation != new_rot {
+                    transform.translation = new_pos;
+                    transform.rotation = new_rot;
+                    dirty.mark(DirtyDomain::Transform, entity);
+                }
+            }
+            if let Ok(mut rb) = world.get_mut::<RigidBody>(entity) {
+                rb.linear_velocity = from_rapier_vec(body.linvel());
+                rb.angular_velocity = from_rapier_vec(body.angvel());
+            }
+        }
+    }
+
+    /// 第 4 步：将有序物理事件派发至 `EventRegistry` 中的对应 `EventBus`。
+    pub fn dispatch_events(events: StepEvents, registry: &mut EventRegistry) {
+        for event in events.collisions {
+            registry.send(event);
+        }
+        for event in events.sensors {
+            registry.send(event);
+        }
+    }
+
+    /// 移动指定的 3D 运动学角色实体（无外部推箱回调的便捷入口）。
+    pub fn move_character(
+        &mut self,
+        entity: Entity,
+        config: &KccConfig,
+        state: &mut KccState,
+        desired_translation: Vec3,
+        jump_pressed: bool,
+        dt: f32,
+    ) -> Result<KccMoveResult, PhysicsError> {
+        self.move_character_with_callback(
+            entity,
+            config,
+            state,
+            desired_translation,
+            jump_pressed,
+            dt,
+            |_| {},
+        )
+    }
+
+    /// 移动指定的 3D 运动学角色实体，支持斜坡攀爬/滑落、自动上台阶、贴地吸附、
+    /// 高速防穿子步、动态平台跟随与推动动态刚体回调。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "KCC movement entry requires explicit entity, config, state, input, dt, and push callback"
+    )]
+    pub fn move_character_with_callback(
+        &mut self,
+        entity: Entity,
+        config: &KccConfig,
+        state: &mut KccState,
+        desired_translation: Vec3,
+        jump_pressed: bool,
+        dt: f32,
+        mut on_push_dynamic: impl FnMut(&KccCollision),
+    ) -> Result<KccMoveResult, PhysicsError> {
+        let bits = entity.to_bits().get();
+        let body_handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let collider_handle = *self
+            .state
+            .entity_to_collider
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+
+        let character_shape = self
+            .state
+            .colliders
+            .get(collider_handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?
+            .shared_shape()
+            .clone();
+
+        let mut current_pose = *self
+            .state
+            .bodies
+            .get(body_handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?
+            .position();
+
+        // 1. 整数 Tick 土狼时间与跳跃缓冲窗口判定。
+        let jumped = state.tick_jump_window(config, jump_pressed);
+        let up = config.up.try_normalize().unwrap_or(Vec3::Y);
+
+        // 2. 若着地且未起跳，叠加脚下动态平台上一 Tick 的位姿增量（单权威位移）。
+        let mut platform_delta = Vec3::ZERO;
+        if state.grounded
+            && !jumped
+            && let (Some(support_ent), Some((prev_pos, prev_rot))) =
+                (state.support_entity(), state.last_support_pose)
+            && let Some(curr_support) = self.body_transform(support_ent)
+        {
+            let char_pos = from_rapier_vec(current_pose.translation);
+            let rel = char_pos - prev_pos;
+            let rot_delta = curr_support.rotation * prev_rot.inverse();
+            let target_pos = curr_support.translation + rot_delta * rel;
+            platform_delta = target_pos - char_pos;
+        }
+
+        let total_desired = desired_translation + platform_delta;
+        let suppress_snap = jumped || state.should_suppress_snap(total_desired, up);
+        let controller = config.to_rapier_controller(suppress_snap);
+
+        // 3. 高速水平位移自动拆分为最多 max_horizontal_substeps 次确定性子步，防止穿薄墙。
+        let horiz = total_desired - up * total_desired.dot(up);
+        let horiz_dist = det_sqrt(horiz.length_squared());
+        let local_extents = character_shape.compute_local_aabb().extents();
+        let approx_radius = (local_extents.x.min(local_extents.z) * 0.5).max(0.1);
+        let max_substeps = usize::from(config.max_horizontal_substeps.max(1));
+        let substeps = if horiz_dist > 0.5 * approx_radius {
+            let needed = (horiz_dist / (0.5 * approx_radius)).ceil() as usize;
+            needed.clamp(1, max_substeps)
+        } else {
+            1
+        };
+
+        let sub_dt = dt / (substeps as f32);
+        let sub_desired = total_desired / (substeps as f32);
+        let filter = QueryFilter::default()
+            .exclude_rigid_body(body_handle)
+            .exclude_collider(collider_handle)
+            .exclude_sensors();
+
+        let mut total_effective = Vec3::ZERO;
+        let mut grounded = false;
+        let mut is_sliding_down_slope = false;
+        let mut raw_collisions: Vec<CharacterCollision> = Vec::new();
+        let mut public_collisions: Vec<KccCollision> = Vec::new();
+
+        for _ in 0..substeps {
+            let mut step_raw_collisions: Vec<CharacterCollision> = Vec::new();
+            let movement = {
+                let query_pipeline = self.state.broad_phase.as_query_pipeline(
+                    self.state.narrow_phase.query_dispatcher(),
+                    &self.state.bodies,
+                    &self.state.colliders,
+                    filter,
+                );
+                controller.move_shape(
+                    sub_dt,
+                    &query_pipeline,
+                    character_shape.as_ref(),
+                    &current_pose,
+                    to_rapier_vec(sub_desired),
+                    |collision| step_raw_collisions.push(collision),
+                )
+            };
+
+            let step_trans = from_rapier_vec(movement.translation);
+            current_pose.translation += movement.translation;
+            total_effective += step_trans;
+            grounded = movement.grounded;
+            is_sliding_down_slope = movement.is_sliding_down_slope;
+
+            for c in &step_raw_collisions {
+                if let Some(hit_entity) = self.entity_from_collider_parts(c.handle.into_raw_parts())
+                {
+                    let is_dynamic = self
+                        .state
+                        .colliders
+                        .get(c.handle)
+                        .and_then(rapier3d::geometry::Collider::parent)
+                        .and_then(|p| self.state.bodies.get(p))
+                        .is_some_and(rapier3d::dynamics::RigidBody::is_dynamic);
+
+                    let info = KccCollision {
+                        hit_entity,
+                        point: from_rapier_vec(c.hit.witness1),
+                        normal: from_rapier_vec(c.hit.normal1),
+                        is_dynamic,
+                    };
+                    if is_dynamic {
+                        on_push_dynamic(&info);
+                    }
+                    public_collisions.push(info);
+                }
+            }
+            raw_collisions.extend(step_raw_collisions);
+        }
+
+        // 4. 推动沿途撞击到的动态刚体。
+        if config.apply_impulses_to_dynamic_bodies && !raw_collisions.is_empty() {
+            let mut query_pipeline_mut = self.state.broad_phase.as_query_pipeline_mut(
+                self.state.narrow_phase.query_dispatcher(),
+                &mut self.state.bodies,
+                &mut self.state.colliders,
+                filter,
+            );
+            controller.solve_character_collision_impulses(
+                dt,
+                &mut query_pipeline_mut,
+                character_shape.as_ref(),
+                config.character_mass.max(1.0),
+                &raw_collisions,
+            );
+        }
+
+        // 5. 更新运动学刚体目标位置与 KCC 接地/支撑体状态。
+        if let Some(body) = self.state.bodies.get_mut(body_handle) {
+            body.set_next_kinematic_position(current_pose);
+        }
+
+        state.grounded = if jumped { false } else { grounded };
+        state.is_sliding_down_slope = is_sliding_down_slope;
+        state.last_effective_translation = total_effective;
+
+        // 记录支撑体（取最近一次法线朝上的命中实体）。
+        let support = public_collisions
+            .iter()
+            .rev()
+            .find(|c| c.normal.dot(up) > 0.5)
+            .map(|c| c.hit_entity);
+        state.set_support_entity(if state.grounded { support } else { None });
+        state.last_support_pose = state
+            .support_entity()
+            .and_then(|ent| self.body_transform(ent))
+            .map(|t| (t.translation, t.rotation));
+
+        state.finish_tick();
+
+        Ok(KccMoveResult {
+            effective_translation: total_effective,
+            grounded: state.grounded,
+            is_sliding_down_slope,
+            jumped,
+            collisions: public_collisions,
+        })
+    }
+
+    /// 射线检测：返回最近命中的碰撞体实体、距离、命中点与表面法线。
+    #[must_use]
+    pub fn raycast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        solid: bool,
+        filter: &QueryFilterConfig,
+    ) -> Option<RaycastHit> {
+        let dir = direction.try_normalize()?;
+        if !max_distance.is_finite() || max_distance <= 0.0 {
+            return None;
+        }
+        let ray = Ray::new(to_rapier_vec(origin), to_rapier_vec(dir));
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let (handle, intersection) =
+            query_pipeline.cast_ray_and_get_normal(&ray, max_distance, solid)?;
+        let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
+        let point = from_rapier_vec(ray.point_at(intersection.time_of_impact));
+        Some(RaycastHit {
+            entity,
+            distance: intersection.time_of_impact,
+            point,
+            normal: from_rapier_vec(intersection.normal),
+        })
+    }
+
+    /// 射线穿透检测：返回射线路径上命中的所有实体，按 `(distance, entity)` 确定性排序。
+    #[must_use]
+    pub fn raycast_all(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        solid: bool,
+        filter: &QueryFilterConfig,
+    ) -> Vec<RaycastHit> {
+        let Some(dir) = direction.try_normalize() else {
+            return Vec::new();
+        };
+        if !max_distance.is_finite() || max_distance <= 0.0 {
+            return Vec::new();
+        }
+        let ray = Ray::new(to_rapier_vec(origin), to_rapier_vec(dir));
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let mut hits = Vec::new();
+        for (handle, _, intersection) in query_pipeline.intersect_ray(ray, max_distance, solid) {
+            if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
+                hits.push(RaycastHit {
+                    entity,
+                    distance: intersection.time_of_impact,
+                    point: from_rapier_vec(ray.point_at(intersection.time_of_impact)),
+                    normal: from_rapier_vec(intersection.normal),
+                });
+            }
+        }
+        hits.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then_with(|| a.entity.cmp(&b.entity))
+        });
+        hits
+    }
+
+    /// 形状投射（Shapecast / 扫掠检测）：返回首个命中的碰撞体实体与接触几何。
+    #[must_use]
+    pub fn shapecast(
+        &self,
+        shape: &ColliderShape,
+        origin: Vec3,
+        rotation: Quat,
+        velocity: Vec3,
+        max_toi: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<ShapecastHit> {
+        if !max_toi.is_finite() || max_toi <= 0.0 {
+            return None;
+        }
+        let shared = build_shared_shape(shape).ok()?;
+        let pose = to_rapier_pose(&Transform {
+            translation: origin,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let options = ShapeCastOptions {
+            max_time_of_impact: max_toi,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let (handle, hit) =
+            query_pipeline.cast_shape(&pose, to_rapier_vec(velocity), shared.as_ref(), options)?;
+        let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
+        Some(ShapecastHit {
+            entity,
+            distance: hit.time_of_impact,
+            witness_world: from_rapier_vec(hit.witness1),
+            witness_local: from_rapier_vec(hit.witness2),
+            normal: from_rapier_vec(hit.normal1),
+        })
+    }
+
+    /// 形状重叠查询：返回与给定形状相交的所有实体（按 `Entity` 升序排列）。
+    #[must_use]
+    pub fn intersect_shape(
+        &self,
+        shape: &ColliderShape,
+        position: Vec3,
+        rotation: Quat,
+        filter: &QueryFilterConfig,
+    ) -> Vec<Entity> {
+        let Ok(shared) = build_shared_shape(shape) else {
+            return Vec::new();
+        };
+        let pose = to_rapier_pose(&Transform {
+            translation: position,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let mut entities = BTreeSet::new();
+        for (handle, _) in query_pipeline.intersect_shape(pose, shared.as_ref()) {
+            if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
+                entities.insert(entity);
+            }
+        }
+        entities.into_iter().collect()
+    }
+
+    /// 点包含查询：返回包含给定世界空间点的所有碰撞体实体（按 `Entity` 升序排列）。
+    #[must_use]
+    pub fn intersect_point(&self, point: Vec3, filter: &QueryFilterConfig) -> Vec<Entity> {
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let mut entities = BTreeSet::new();
+        for (handle, _) in query_pipeline.intersect_point(to_rapier_vec(point)) {
+            if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
+                entities.insert(entity);
+            }
+        }
+        entities.into_iter().collect()
+    }
+
+    /// 将当前物理世界完整状态序列化为紧凑的确定性二进制快照（MessagePack）。
+    pub fn to_snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsError> {
+        rmp_serde::to_vec(&self.state)
+            .map_err(|err| PhysicsError::SnapshotSerialize(err.to_string()))
+    }
+
+    /// 从快照字节流重建完全隔离的物理世界，可直接继续确定性步进。
+    pub fn from_snapshot_bytes(bytes: &[u8]) -> Result<Self, PhysicsError> {
+        let state: PhysicsWorldState = rmp_serde::from_slice(bytes)
+            .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
+        Ok(Self {
+            pipeline: PhysicsPipeline::new(),
+            state,
+        })
+    }
+
+    /// 克隆一份完全隔离的物理世界副本（用于 M3 快照 PIE 试玩隔离）。
+    pub fn clone_for_pie(&self) -> Result<Self, PhysicsError> {
+        let bytes = self.to_snapshot_bytes()?;
+        Self::from_snapshot_bytes(&bytes)
+    }
+
+    /// 计算物理世界完整快照的 `blake3` 摘要哈希（对齐分层世界哈希 `physics_hash`）。
+    pub fn state_hash(&self) -> Result<[u8; 32], PhysicsError> {
+        let bytes = self.to_snapshot_bytes()?;
+        Ok(*blake3::hash(&bytes).as_bytes())
+    }
+
+    fn remove_body_by_bits(&mut self, bits: u64) {
+        // 移除刚体时 Rapier 会连带移除附属碰撞体，因此需同步清理映射表避免残留悬空句柄。
+        if let Some(collider_handle) = self.state.entity_to_collider.remove(&bits) {
+            self.state
+                .collider_to_entity
+                .remove(&collider_handle.into_raw_parts());
+        }
+        if let Some(handle) = self.state.entity_to_body.remove(&bits) {
+            self.state.body_to_entity.remove(&handle.into_raw_parts());
+            self.state.bodies.remove(
+                handle,
+                &mut self.state.islands,
+                &mut self.state.colliders,
+                &mut self.state.impulse_joints,
+                &mut self.state.multibody_joints,
+                &mut self.state.soft_bodies,
+                true,
+            );
+        }
+    }
+
+    fn remove_collider_by_bits(&mut self, bits: u64) {
+        if let Some(handle) = self.state.entity_to_collider.remove(&bits) {
+            self.state
+                .collider_to_entity
+                .remove(&handle.into_raw_parts());
+            self.state.colliders.remove(
+                handle,
+                &mut self.state.islands,
+                &mut self.state.bodies,
+                &mut self.state.soft_bodies,
+                true,
+            );
+        }
+    }
+
+    fn entity_from_collider_parts(&self, parts: (u32, u32)) -> Option<Entity> {
+        let bits = *self.state.collider_to_entity.get(&parts)?;
+        Entity::from_bits(bits)
+    }
+
+    fn build_query_filter(&self, cfg: &QueryFilterConfig) -> QueryFilter<'_> {
+        let mut filter = QueryFilter::default();
+        if cfg.exclude_dynamic {
+            filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
+        }
+        if cfg.exclude_fixed {
+            filter.flags |= QueryFilterFlags::EXCLUDE_FIXED;
+        }
+        if cfg.exclude_kinematic {
+            filter.flags |= QueryFilterFlags::EXCLUDE_KINEMATIC;
+        }
+        if cfg.exclude_sensors {
+            filter.flags |= QueryFilterFlags::EXCLUDE_SENSORS;
+        }
+        if let Some(groups) = cfg.collision_groups {
+            filter = filter.groups(to_rapier_groups(groups));
+        }
+        if let Some(entity) = cfg.exclude_entity {
+            let bits = entity.to_bits().get();
+            if let Some(&body_handle) = self.state.entity_to_body.get(&bits) {
+                filter = filter.exclude_rigid_body(body_handle);
+            }
+            if let Some(&collider_handle) = self.state.entity_to_collider.get(&bits) {
+                filter = filter.exclude_collider(collider_handle);
+            }
+        }
+        filter
+    }
+}
+
+fn to_rapier_vec(v: Vec3) -> Vector {
+    Vector::new(v.x, v.y, v.z)
+}
+
+fn from_rapier_vec(v: Vector) -> Vec3 {
+    Vec3::new(v.x, v.y, v.z)
+}
+
+fn to_rapier_rot(q: Quat) -> Rotation {
+    let unit = if q.length_squared() > 1.0e-12 {
+        q.normalize()
+    } else {
+        Quat::IDENTITY
+    };
+    Rotation::from_xyzw(unit.x, unit.y, unit.z, unit.w)
+}
+
+fn from_rapier_rot(r: Rotation) -> Quat {
+    Quat::from_xyzw(r.x, r.y, r.z, r.w)
+}
+
+fn to_rapier_pose(transform: &Transform) -> Pose {
+    Pose::from_parts(
+        to_rapier_vec(transform.translation),
+        to_rapier_rot(transform.rotation),
+    )
+}
+
+fn from_rapier_pose(pose: &Pose, scale: Vec3) -> Transform {
+    Transform {
+        translation: from_rapier_vec(pose.translation),
+        rotation: from_rapier_rot(pose.rotation),
+        scale,
+    }
+}
+
+fn to_rapier_groups(groups: CollisionGroups) -> InteractionGroups {
+    InteractionGroups::new(
+        Group::from_bits_truncate(groups.memberships),
+        Group::from_bits_truncate(groups.filters),
+        InteractionTestMode::And,
+    )
+}
+
+fn build_rapier_body(comp: &RigidBody, transform: &Transform) -> rapier3d::dynamics::RigidBody {
+    let mut builder = match comp.body_type {
+        RigidBodyType::Fixed => RigidBodyBuilder::fixed(),
+        RigidBodyType::Dynamic => RigidBodyBuilder::dynamic(),
+        RigidBodyType::KinematicPositionBased => RigidBodyBuilder::kinematic_position_based(),
+        RigidBodyType::KinematicVelocityBased => RigidBodyBuilder::kinematic_velocity_based(),
+    };
+    builder = builder
+        .pose(to_rapier_pose(transform))
+        .linear_damping(comp.linear_damping)
+        .angular_damping(comp.angular_damping)
+        .gravity_scale(comp.gravity_scale)
+        .linvel(to_rapier_vec(comp.linear_velocity))
+        .angvel(to_rapier_vec(comp.angular_velocity))
+        .ccd_enabled(comp.ccd_enabled)
+        .can_sleep(comp.can_sleep);
+
+    if comp.additional_mass > 0.0 {
+        builder = builder.additional_mass(comp.additional_mass);
+    }
+    if comp.lock_rotations {
+        builder = builder.lock_rotations();
+    }
+    if comp.lock_translations {
+        builder = builder.lock_translations();
+    }
+    builder.build()
+}
+
+fn build_shared_shape(shape: &ColliderShape) -> Result<SharedShape, PhysicsError> {
+    match shape {
+        ColliderShape::Ball { radius } => {
+            if !radius.is_finite() || *radius <= 0.0 {
+                return Err(PhysicsError::InvalidShape("ball radius must be positive"));
+            }
+            Ok(SharedShape::ball(*radius))
+        }
+        ColliderShape::Cuboid { half_extents } => {
+            if !half_extents.is_finite()
+                || half_extents.x <= 0.0
+                || half_extents.y <= 0.0
+                || half_extents.z <= 0.0
+            {
+                return Err(PhysicsError::InvalidShape(
+                    "cuboid half_extents must be positive",
+                ));
+            }
+            Ok(SharedShape::cuboid(
+                half_extents.x,
+                half_extents.y,
+                half_extents.z,
+            ))
+        }
+        ColliderShape::CapsuleY {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height < 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return Err(PhysicsError::InvalidShape("capsule_y parameters invalid"));
+            }
+            Ok(SharedShape::capsule_y(*half_height, *radius))
+        }
+        ColliderShape::CapsuleX {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height < 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return Err(PhysicsError::InvalidShape("capsule_x parameters invalid"));
+            }
+            Ok(SharedShape::capsule_x(*half_height, *radius))
+        }
+        ColliderShape::CapsuleZ {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height < 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return Err(PhysicsError::InvalidShape("capsule_z parameters invalid"));
+            }
+            Ok(SharedShape::capsule_z(*half_height, *radius))
+        }
+        ColliderShape::Cylinder {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height <= 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return Err(PhysicsError::InvalidShape("cylinder parameters invalid"));
+            }
+            Ok(SharedShape::cylinder(*half_height, *radius))
+        }
+        ColliderShape::Cone {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height <= 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return Err(PhysicsError::InvalidShape("cone parameters invalid"));
+            }
+            Ok(SharedShape::cone(*half_height, *radius))
+        }
+        ColliderShape::TriMesh { vertices, indices } => {
+            let rapier_verts: Vec<Vector> = vertices.iter().copied().map(to_rapier_vec).collect();
+            SharedShape::trimesh(rapier_verts, indices.clone())
+                .map_err(|_| PhysicsError::InvalidShape("trimesh construction failed"))
+        }
+        ColliderShape::ConvexHull { points } => {
+            let rapier_pts: Vec<Vector> = points.iter().copied().map(to_rapier_vec).collect();
+            SharedShape::convex_hull(&rapier_pts).ok_or(PhysicsError::InvalidShape(
+                "convex_hull requires valid points",
+            ))
+        }
+    }
+}
+
+fn build_rapier_collider(
+    comp: &Collider,
+    transform: &Transform,
+    has_parent: bool,
+) -> Result<rapier3d::geometry::Collider, PhysicsError> {
+    let shared = build_shared_shape(&comp.shape)?;
+    let mut builder = ColliderBuilder::new(shared)
+        .density(comp.density)
+        .friction(comp.friction)
+        .restitution(comp.restitution)
+        .sensor(comp.is_sensor)
+        .collision_groups(to_rapier_groups(comp.collision_groups));
+
+    if comp.active_events {
+        builder = builder.active_events(ActiveEvents::COLLISION_EVENTS);
+    }
+
+    if has_parent {
+        let local_pose = Pose::from_parts(
+            to_rapier_vec(comp.local_offset),
+            to_rapier_rot(comp.local_rotation),
+        );
+        builder = builder.position(local_pose);
+    } else {
+        let world_pose = to_rapier_pose(&Transform {
+            translation: transform.translation + transform.rotation * comp.local_offset,
+            rotation: transform.rotation * comp.local_rotation,
+            scale: Vec3::ONE,
+        });
+        builder = builder.position(world_pose);
+    }
+
+    Ok(builder.build())
+}
