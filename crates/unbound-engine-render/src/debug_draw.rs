@@ -98,13 +98,7 @@ impl DebugWireframeQueue {
     }
 
     /// 在指定渲染层提交一条世界空间线段（自动过滤非有限坐标）。
-    pub fn line_on_layer(
-        &mut self,
-        layer: RenderLayer,
-        start: Vec3,
-        end: Vec3,
-        color: [f32; 4],
-    ) {
+    pub fn line_on_layer(&mut self, layer: RenderLayer, start: Vec3, end: Vec3, color: [f32; 4]) {
         if !self.accepts(layer) || !start.is_finite() || !end.is_finite() {
             return;
         }

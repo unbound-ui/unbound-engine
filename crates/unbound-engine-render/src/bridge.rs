@@ -149,8 +149,7 @@ impl ViewportBridge {
 
     /// 开关世界地面参考网格叠加。
     pub fn set_ground_grid(&self, visible: bool, up_axis: UpAxis, elevation: f32) {
-        self.controller
-            .set_ground_grid(visible, up_axis, elevation);
+        self.controller.set_ground_grid(visible, up_axis, elevation);
     }
 
     /// 开关模型 AABB 包围盒框线叠加。

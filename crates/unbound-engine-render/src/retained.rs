@@ -83,21 +83,12 @@ impl RenderMaterialOverride {
 }
 
 /// 挂载在蒙皮实体上的 GPU 骨骼调色板索引与三态包围盒剔除模式组件。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct RenderSkinning {
     /// 全局 SSBO 48B [`Mat3x4`] 骨骼矩阵池中的起始矩阵偏移。
     pub skin_palette_offset: Option<u32>,
     /// 透传给 `unbound-3d` 视锥/阴影剔除管线的三态包围盒模式。
     pub bounds_mode: BoundsMode,
-}
-
-impl Default for RenderSkinning {
-    fn default() -> Self {
-        Self {
-            skin_palette_offset: None,
-            bounds_mode: BoundsMode::default(),
-        }
-    }
 }
 
 impl RenderSkinning {
@@ -446,8 +437,7 @@ impl RetainedRenderWorld {
         if policy.revision() != self.last_policy_revision {
             stats.policy_resync_triggered = true;
             for entry in self.entries.values_mut() {
-                let effective =
-                    policy.evaluate(entry.local_visible, entry.layers, entry.group_id);
+                let effective = policy.evaluate(entry.local_visible, entry.layers, entry.group_id);
                 if entry.instance.visible != effective {
                     entry.instance.visible = effective;
                     mutated_instances = true;

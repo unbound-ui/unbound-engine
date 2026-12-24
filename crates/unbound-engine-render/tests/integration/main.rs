@@ -299,10 +299,7 @@ fn instancing_and_gpu_skinning_bridge_forwards_bounds_mode_and_palette_offsets()
 
     let crowd_inst = retained.instance_of(crowd).expect("crowd instance");
     assert_eq!(crowd_inst.skin_palette_offset, Some(2));
-    assert_eq!(
-        crowd_inst.bounds_mode,
-        BoundsMode::conservative_static(0.5)
-    );
+    assert_eq!(crowd_inst.bounds_mode, BoundsMode::conservative_static(0.5));
 
     let sky_inst = retained.instance_of(sky).expect("sky instance");
     assert_eq!(sky_inst.bounds_mode, BoundsMode::disabled());
@@ -355,8 +352,16 @@ fn diagnostics_resource_bridges_snapshot_and_strips_timings_deterministically() 
 
     let mut res_a = RenderDiagnosticsResource::new();
     let mut res_b = RenderDiagnosticsResource::new();
-    res_a.update_snapshot(snap_a, HostDiagnosticsSnapshot::default(), Default::default());
-    res_b.update_snapshot(snap_b, HostDiagnosticsSnapshot::default(), Default::default());
+    res_a.update_snapshot(
+        snap_a,
+        HostDiagnosticsSnapshot::default(),
+        Default::default(),
+    );
+    res_b.update_snapshot(
+        snap_b,
+        HostDiagnosticsSnapshot::default(),
+        Default::default(),
+    );
 
     assert_ne!(res_a.snapshot(), res_b.snapshot());
     assert!(res_a.eq_deterministic(&res_b));
@@ -502,7 +507,10 @@ fn debug_wireframe_queue_respects_toggle_layers_and_sanitizes_inputs() {
     queue.line(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::Y, [1.0; 4]);
     assert_eq!(queue.line_count(), 1);
 
-    queue.aabb(Aabb::new([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]), [0.0, 1.0, 0.0, 1.0]);
+    queue.aabb(
+        Aabb::new([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]),
+        [0.0, 1.0, 0.0, 1.0],
+    );
     assert_eq!(queue.line_count(), 13);
 
     queue.axes(Vec3::ZERO, 2.0);
@@ -546,9 +554,7 @@ fn engine_app_four_stage_loop_integrates_dirty_sync_and_interpolation() {
 
     app.add_system(Stage::FixedUpdate, "move_entity", move |ctx| {
         let cur = *ctx.world.get::<Transform>(mover).expect("transform");
-        *ctx.world
-            .get_mut::<PreviousTransform>(mover)
-            .expect("prev") = PreviousTransform(cur);
+        *ctx.world.get_mut::<PreviousTransform>(mover).expect("prev") = PreviousTransform(cur);
         *ctx.world.get_mut::<Transform>(mover).expect("transform") =
             Transform::from_translation(cur.translation + Vec3::new(2.0, 0.0, 0.0));
         ctx.dirty.mark(DirtyDomain::Transform, mover);
