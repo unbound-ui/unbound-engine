@@ -277,9 +277,8 @@ impl AssetServer {
                     Ok(record) => (record.uid, record.path.clone()),
                     Err(_) => {
                         let desc = reference.describe();
-                        let fallback_uid = reference
-                            .uid
-                            .unwrap_or_else(|| AssetUid::from_path(&desc));
+                        let fallback_uid =
+                            reference.uid.unwrap_or_else(|| AssetUid::from_path(&desc));
                         (fallback_uid, desc)
                     }
                 };
@@ -426,8 +425,11 @@ impl AssetServer {
                     {
                         report.retries_scheduled += 1;
                     } else if let Some(storage) = self.storages.get_mut(&type_id) {
-                        let kept_version =
-                            storage.record_reload_failure(uid, resolved_path.clone(), error.clone());
+                        let kept_version = storage.record_reload_failure(
+                            uid,
+                            resolved_path.clone(),
+                            error.clone(),
+                        );
                         let failed = AssetReloadFailed {
                             uid,
                             path: resolved_path,
