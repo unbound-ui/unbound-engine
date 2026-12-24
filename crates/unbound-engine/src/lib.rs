@@ -3,6 +3,7 @@
 pub use unbound_3d_host as host_3d;
 pub use unbound_3d_ui as ui_3d;
 pub use unbound_app as app;
+pub use unbound_app::crash;
 pub use unbound_engine_audio as audio;
 pub use unbound_engine_core as core;
 pub use unbound_engine_render as render;
@@ -14,6 +15,7 @@ pub use unbound_i18n as i18n;
 pub mod prelude {
     pub use unbound_3d_host::Viewport3DHostController;
     pub use unbound_3d_ui::{Viewport3DDesc, mount_viewport_3d_with_overlay};
+    pub use unbound_app::crash::{CrashPreset, CrashRuntime, CrashRuntimeBuilder};
     pub use unbound_app::prelude::{
         AppContext, AppEvent, AppKey, Application, Dim, DirtyFlags, EventOutcome, Modifiers,
         RawNodeDesc, ViewBuilder, WindowConfig, run_windowed,
@@ -38,7 +40,7 @@ pub mod prelude {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio, core, i18n, render, ui};
+    use super::{audio, core, crash, i18n, prelude, render, ui};
 
     #[test]
     fn facade_reexports_all_engine_layers() {
@@ -49,5 +51,9 @@ mod tests {
         let _audio = audio::AudioEngine::default();
         let _ui = ui::SurvivorUiController::default();
         assert_eq!(i18n::Locale::ALL.len(), 7);
+        let _preset: crash::CrashPreset = prelude::CrashPreset::DesktopApp;
+        let _builder: prelude::CrashRuntimeBuilder =
+            prelude::CrashRuntime::builder("unbound-engine-test", std::env::temp_dir())
+                .preset(_preset);
     }
 }
