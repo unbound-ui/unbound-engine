@@ -2,13 +2,16 @@
 //!
 //! 严格按 Cargo Feature 裁剪（发布构建零编辑器/UI 残留）：
 //! - **第一层（默认，零 UI / 零 GPU）**：[`HeadlessInspector`]、[`InspectorComponentRegistry`]、
-//!   [`SceneUndoManager`] 与 [`PieSession`]，提供基于 `#[derive(Inspectable)]` 的纯 CPU 无头观测/控制协议、
-//!   确定性 JSON/RON 世界摘要、按场景隔离 Undo/Redo（含拖拽合并）及双 `World` 快照 PIE（含 `catch_unwind` 兜底）。
+//!   [`SceneUndoManager`]、[`PieSession`] 与 [`ReplayBisector`]，提供基于 `#[derive(Inspectable)]`
+//!   的纯 CPU 无头观测/控制协议、携带 6 子层 [`LayeredWorldHash`] 与帧预算摘要的确定性 JSON/RON
+//!   世界摘要、`.replay` `O(log N)` 失步二分诊断、按场景隔离 Undo/Redo（含拖拽合并）及统一复用
+//!   L0 [`PieParticipant`] 的双 `World` 快照 PIE（含 `catch_unwind` 兜底）。
 //! - **第二层（`debug-overlay` Feature）**：[`DebugOverlayState`] 消费 `RenderDiagnosticsSnapshot`
 //!   与主循环帧报告，提供 FPS/帧时间、DrawCall/三角形/剔除统计与轻量只读实体检查面板。
 //! - **第三层（`editor` Feature）**：[`EditorShell`] 接入 `unbound-ui` 编辑器控件（场景树多选与行尾显隐/锁定图标、
 //!   多轴 `PropertyGrid`、`DockTree` 序列化、`ShortcutScope` 快捷键隔离与视口输入穿透仲裁）。
 
+pub mod bisect;
 pub mod error;
 pub mod pie;
 pub mod protocol;
@@ -21,16 +24,19 @@ pub mod overlay;
 #[cfg(feature = "editor")]
 pub mod editor;
 
+pub use bisect::{DivergenceReport, LayerDivergence, ReplayBisector, ReplayCheckpoint};
 pub use error::InspectorError;
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
-    EntityQuery, HeadlessCommand, HeadlessInspector, HeadlessResponse, SnapshotFormat,
-    StepExecutionReport, WorldSummary, compute_app_world_hash,
+    EntityQuery, FrameBudgetSummary, HeadlessCommand, HeadlessInspector, HeadlessResponse,
+    SerializedLayeredWorldHash, SnapshotFormat, StepExecutionReport, SubsystemHashes, WorldSummary,
+    compute_app_ecs_hash, compute_app_layered_world_hash, compute_app_world_hash,
 };
 pub use registry::{
     ComponentSnapshot, EntityName, EntitySnapshot, FieldSnapshot, InspectorComponentRegistry,
     SnapshotFieldKind, find_entity_by_bits,
 };
+pub use unbound_engine_core::{HashLayer, LayerHashDiff, LayeredWorldHash};
 pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
 
 #[cfg(feature = "debug-overlay")]

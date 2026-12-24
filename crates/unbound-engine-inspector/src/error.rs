@@ -5,7 +5,7 @@ use std::fmt;
 use unbound_engine_assets::AssetError;
 use unbound_engine_core::InspectError;
 
-/// 检视器观测、属性读写、撤销重做、PIE 生命周期与序列化错误。
+/// 检视器观测、属性读写、撤销重做、PIE 生命周期、失步二分与序列化错误。
 #[derive(Debug, Clone, PartialEq)]
 pub enum InspectorError {
     /// 目标实体句柄无效或已销毁。
@@ -48,6 +48,11 @@ pub enum InspectorError {
         /// 校验失败详情。
         message: String,
     },
+    /// `.replay` 失步二分输入或分层哈希校验失败。
+    BisectValidation {
+        /// 校验失败详情。
+        message: String,
+    },
 }
 
 impl fmt::Display for InspectorError {
@@ -76,6 +81,9 @@ impl fmt::Display for InspectorError {
             }
             Self::LayoutValidation { message } => {
                 write!(f, "dock layout validation error: {message}")
+            }
+            Self::BisectValidation { message } => {
+                write!(f, "replay bisect validation error: {message}")
             }
         }
     }
