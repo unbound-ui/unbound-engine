@@ -3,7 +3,16 @@ name = "unbound-engine-physics"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["enhanced-determinism"]
+enhanced-determinism = ["rapier3d/enhanced-determinism"]
+
 [dependencies]
+blake3 = { workspace = true }
+glam = { workspace = true }
+rapier3d = { workspace = true }
+rmp-serde = { workspace = true }
+serde = { version = "1", features = ["derive"] }
 unbound-engine-core = { workspace = true }
 
 [lints]

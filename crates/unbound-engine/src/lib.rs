@@ -223,11 +223,35 @@ mod tests {
             "Cargo.lock must not contain rkyv 0.7.x"
         );
 
-        let glam_count = lockfile.matches("name = \"glam\"\n").count();
+        // rapier3d 0.36 引入的 nalgebra 0.35 在上游声明了未启用的 optional convert-glam030..032 特性，
+        // Cargo 仍会将可选依赖写入 Cargo.lock；此处精确验证存在唯一 glam 0.33.x，且除 nalgebra 外
+        // 没有任何包引用其他次版本的 glam。
+        let glam_033_count = lockfile
+            .matches("name = \"glam\"\nversion = \"0.33.")
+            .count();
         assert!(
-            glam_count <= 1,
-            "Cargo.lock must contain at most one glam version, found {glam_count}"
+            glam_033_count <= 1,
+            "Cargo.lock must contain at most one glam 0.33.x version, found {glam_033_count}"
         );
+        for pkg in lockfile.split("[[package]]").skip(1) {
+            let pkg_name = pkg
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \""))
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or("");
+            if pkg_name == "nalgebra" {
+                continue;
+            }
+            for line in pkg.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("\"glam ") {
+                    assert!(
+                        rest.starts_with("0.33."),
+                        "package `{pkg_name}` must only depend on glam 0.33.x, found {trimmed}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,588 @@
+//! 物理子系统对外公开的数据类型、ECS 组件、事件与空间查询结构。
+//!
+//! 本模块所有公开 API 均严格使用 `unbound-engine-core` 与 `glam` 类型，
+//! 不向调用方或玩法层泄漏任何 `rapier3d` 内部类型或句柄。
+
+use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use unbound_engine_core::Entity;
+
+/// 物理子系统运行时错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhysicsError {
+    /// 碰撞体几何形状参数非法（例如半径非正或三角网格无效）。
+    InvalidShape(&'static str),
+    /// 物理世界快照序列化失败。
+    SnapshotSerialize(String),
+    /// 物理世界快照反序列化失败。
+    SnapshotDeserialize(String),
+    /// 目标实体尚未注册到物理世界。
+    EntityNotRegistered(Entity),
+}
+
+impl fmt::Display for PhysicsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidShape(reason) => write!(f, "invalid collider shape: {reason}"),
+            Self::SnapshotSerialize(msg) => {
+                write!(f, "failed to serialize physics snapshot: {msg}")
+            }
+            Self::SnapshotDeserialize(msg) => {
+                write!(f, "failed to deserialize physics snapshot: {msg}")
+            }
+            Self::EntityNotRegistered(entity) => {
+                write!(f, "entity {entity:?} is not registered in physics world")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PhysicsError {}
+
+/// 物理世界全局配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhysicsConfig {
+    /// 重力加速度向量（单位：m/s^2，默认 Y 轴向下 `-9.81`）。
+    pub gravity: Vec3,
+    /// 固定物理步长（单位：秒，默认 `1.0 / 60.0`）。
+    pub fixed_dt: f32,
+    /// 连续碰撞检测（CCD）最大子步数。
+    pub max_ccd_substeps: usize,
+    /// 约束求解器迭代次数。
+    pub num_solver_iterations: usize,
+}
+
+impl Default for PhysicsConfig {
+    fn default() -> Self {
+        Self {
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            fixed_dt: 1.0 / 60.0,
+            max_ccd_substeps: 1,
+            num_solver_iterations: 4,
+        }
+    }
+}
+
+/// 刚体动力学类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RigidBodyType {
+    /// 静态刚体：永不移动，用于地面、墙体等场景几何。
+    Fixed,
+    /// 动态刚体：受重力、外力、冲量与碰撞求解驱动。
+    Dynamic,
+    /// 基于目标位置的运动学刚体：适合角色控制器（KCC）与移动平台。
+    KinematicPositionBased,
+    /// 基于速度的运动学刚体。
+    KinematicVelocityBased,
+}
+
+/// ECS 刚体组件。
+///
+/// 底层 `RigidBodyHandle` 由 `PhysicsWorld` 私有托管，严禁散存进玩法组件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RigidBody {
+    /// 刚体动力学类型。
+    pub body_type: RigidBodyType,
+    /// 线性阻尼系数。
+    pub linear_damping: f32,
+    /// 角速度阻尼系数。
+    pub angular_damping: f32,
+    /// 重力缩放倍率。
+    pub gravity_scale: f32,
+    /// 附加质量（千克；仅在 `> 0.0` 时附加到碰撞体密度质量之上）。
+    pub additional_mass: f32,
+    /// 是否锁定全部旋转自由度。
+    pub lock_rotations: bool,
+    /// 是否锁定全部平移自由度。
+    pub lock_translations: bool,
+    /// 是否启用连续碰撞检测（CCD）。
+    pub ccd_enabled: bool,
+    /// 是否允许刚体休眠。
+    pub can_sleep: bool,
+    /// 初始或当前同步的线速度。
+    pub linear_velocity: Vec3,
+    /// 初始或当前同步的角速度。
+    pub angular_velocity: Vec3,
+}
+
+impl RigidBody {
+    /// 创建动态刚体组件。
+    #[must_use]
+    pub fn dynamic() -> Self {
+        Self {
+            body_type: RigidBodyType::Dynamic,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity_scale: 1.0,
+            additional_mass: 0.0,
+            lock_rotations: false,
+            lock_translations: false,
+            ccd_enabled: false,
+            can_sleep: true,
+            linear_velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+        }
+    }
+
+    /// 创建静态刚体组件。
+    #[must_use]
+    pub fn fixed() -> Self {
+        Self {
+            body_type: RigidBodyType::Fixed,
+            ..Self::dynamic()
+        }
+    }
+
+    /// 创建基于目标位置的运动学刚体组件（KCC 默认推荐类型）。
+    #[must_use]
+    pub fn kinematic_position() -> Self {
+        Self {
+            body_type: RigidBodyType::KinematicPositionBased,
+            can_sleep: false,
+            ..Self::dynamic()
+        }
+    }
+
+    /// 创建基于速度的运动学刚体组件。
+    #[must_use]
+    pub fn kinematic_velocity() -> Self {
+        Self {
+            body_type: RigidBodyType::KinematicVelocityBased,
+            can_sleep: false,
+            ..Self::dynamic()
+        }
+    }
+
+    /// 设置附加质量（千克）。
+    #[must_use]
+    pub const fn with_additional_mass(mut self, mass: f32) -> Self {
+        self.additional_mass = mass;
+        self
+    }
+
+    /// 设置线速度。
+    #[must_use]
+    pub const fn with_linear_velocity(mut self, velocity: Vec3) -> Self {
+        self.linear_velocity = velocity;
+        self
+    }
+
+    /// 设置角速度。
+    #[must_use]
+    pub const fn with_angular_velocity(mut self, velocity: Vec3) -> Self {
+        self.angular_velocity = velocity;
+        self
+    }
+
+    /// 设置线性阻尼。
+    #[must_use]
+    pub const fn with_linear_damping(mut self, damping: f32) -> Self {
+        self.linear_damping = damping;
+        self
+    }
+
+    /// 设置重力缩放倍率。
+    #[must_use]
+    pub const fn with_gravity_scale(mut self, scale: f32) -> Self {
+        self.gravity_scale = scale;
+        self
+    }
+
+    /// 设置是否锁定旋转。
+    #[must_use]
+    pub const fn with_lock_rotations(mut self, lock: bool) -> Self {
+        self.lock_rotations = lock;
+        self
+    }
+
+    /// 设置是否启用 CCD。
+    #[must_use]
+    pub const fn with_ccd(mut self, enabled: bool) -> Self {
+        self.ccd_enabled = enabled;
+        self
+    }
+
+    /// 设置是否允许休眠。
+    #[must_use]
+    pub const fn with_can_sleep(mut self, can_sleep: bool) -> Self {
+        self.can_sleep = can_sleep;
+        self
+    }
+}
+
+/// 3D 碰撞体几何形状描述。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ColliderShape {
+    /// 球体（半径）。
+    Ball {
+        /// 球半径（米）。
+        radius: f32,
+    },
+    /// 长方体（半尺寸）。
+    Cuboid {
+        /// 沿 X/Y/Z 轴的半长（米）。
+        half_extents: Vec3,
+    },
+    /// 沿 Y 轴竖直的胶囊体（半圆柱高与半径）。
+    CapsuleY {
+        /// 圆柱段半高（米）。
+        half_height: f32,
+        /// 半球半径（米）。
+        radius: f32,
+    },
+    /// 沿 X 轴的胶囊体。
+    CapsuleX {
+        /// 圆柱段半高（米）。
+        half_height: f32,
+        /// 半球半径（米）。
+        radius: f32,
+    },
+    /// 沿 Z 轴的胶囊体。
+    CapsuleZ {
+        /// 圆柱段半高（米）。
+        half_height: f32,
+        /// 半球半径（米）。
+        radius: f32,
+    },
+    /// 沿 Y 轴的圆柱体。
+    Cylinder {
+        /// 圆柱半高（米）。
+        half_height: f32,
+        /// 半径（米）。
+        radius: f32,
+    },
+    /// 沿 Y 轴的圆锥体。
+    Cone {
+        /// 圆锥半高（米）。
+        half_height: f32,
+        /// 底面半径（米）。
+        radius: f32,
+    },
+    /// 静态三角网格。
+    TriMesh {
+        /// 顶点数组。
+        vertices: Vec<Vec3>,
+        /// 三角形索引数组。
+        indices: Vec<[u32; 3]>,
+    },
+    /// 凸包点集。
+    ConvexHull {
+        /// 用于生成凸包的顶点集合。
+        points: Vec<Vec3>,
+    },
+}
+
+impl ColliderShape {
+    /// 返回用于高速防穿子步计算的典型水平特征半径。
+    #[must_use]
+    pub fn horizontal_radius(&self) -> f32 {
+        match self {
+            Self::Ball { radius }
+            | Self::CapsuleY { radius, .. }
+            | Self::Cylinder { radius, .. }
+            | Self::Cone { radius, .. } => *radius,
+            Self::CapsuleX {
+                half_height,
+                radius,
+            }
+            | Self::CapsuleZ {
+                half_height,
+                radius,
+            } => half_height + radius,
+            Self::Cuboid { half_extents } => half_extents.x.min(half_extents.z),
+            Self::TriMesh { .. } | Self::ConvexHull { .. } => 0.35,
+        }
+    }
+}
+
+/// 碰撞分组掩码（32 位成员位 + 32 位过滤位）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CollisionGroups {
+    /// 本碰撞体所属分组位掩码。
+    pub memberships: u32,
+    /// 允许与之交互的分组位掩码。
+    pub filters: u32,
+}
+
+impl CollisionGroups {
+    /// 全部分组均可交互。
+    pub const ALL: Self = Self {
+        memberships: u32::MAX,
+        filters: u32::MAX,
+    };
+
+    /// 构造自定义碰撞分组。
+    #[must_use]
+    pub const fn new(memberships: u32, filters: u32) -> Self {
+        Self {
+            memberships,
+            filters,
+        }
+    }
+}
+
+impl Default for CollisionGroups {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// ECS 碰撞体组件（可挂载于刚体实体，或作为独立静态碰撞体/触发器实体存在）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Collider {
+    /// 碰撞几何形状。
+    pub shape: ColliderShape,
+    /// 相对所属刚体的局部平移偏移。
+    pub local_offset: Vec3,
+    /// 相对所属刚体的局部旋转偏移。
+    pub local_rotation: Quat,
+    /// 密度（kg/m^3）。
+    pub density: f32,
+    /// 摩擦系数。
+    pub friction: f32,
+    /// 弹性恢复系数。
+    pub restitution: f32,
+    /// 是否为触发器（Sensor，仅检测重叠而不产生接触力）。
+    pub is_sensor: bool,
+    /// 是否启用碰撞/触发器进入与离开事件采集。
+    pub active_events: bool,
+    /// 碰撞分组过滤掩码。
+    pub collision_groups: CollisionGroups,
+}
+
+impl Collider {
+    /// 根据指定几何形状创建默认碰撞体。
+    #[must_use]
+    pub fn new(shape: ColliderShape) -> Self {
+        Self {
+            shape,
+            local_offset: Vec3::ZERO,
+            local_rotation: Quat::IDENTITY,
+            density: 1.0,
+            friction: 0.5,
+            restitution: 0.0,
+            is_sensor: false,
+            active_events: true,
+            collision_groups: CollisionGroups::ALL,
+        }
+    }
+
+    /// 创建球形碰撞体。
+    #[must_use]
+    pub fn ball(radius: f32) -> Self {
+        Self::new(ColliderShape::Ball { radius })
+    }
+
+    /// 创建长方体碰撞体（传入半长）。
+    #[must_use]
+    pub fn cuboid(hx: f32, hy: f32, hz: f32) -> Self {
+        Self::new(ColliderShape::Cuboid {
+            half_extents: Vec3::new(hx, hy, hz),
+        })
+    }
+
+    /// 创建沿 Y 轴竖直的胶囊体碰撞体（传入圆柱段半高与半径）。
+    #[must_use]
+    pub fn capsule_y(half_height: f32, radius: f32) -> Self {
+        Self::new(ColliderShape::CapsuleY {
+            half_height,
+            radius,
+        })
+    }
+
+    /// 设置是否为触发器（Sensor）。
+    #[must_use]
+    pub const fn with_sensor(mut self, is_sensor: bool) -> Self {
+        self.is_sensor = is_sensor;
+        self
+    }
+
+    /// 设置摩擦系数。
+    #[must_use]
+    pub const fn with_friction(mut self, friction: f32) -> Self {
+        self.friction = friction;
+        self
+    }
+
+    /// 设置弹性恢复系数。
+    #[must_use]
+    pub const fn with_restitution(mut self, restitution: f32) -> Self {
+        self.restitution = restitution;
+        self
+    }
+
+    /// 设置密度。
+    #[must_use]
+    pub const fn with_density(mut self, density: f32) -> Self {
+        self.density = density;
+        self
+    }
+
+    /// 设置是否开启事件派发。
+    #[must_use]
+    pub const fn with_active_events(mut self, active_events: bool) -> Self {
+        self.active_events = active_events;
+        self
+    }
+
+    /// 设置碰撞分组。
+    #[must_use]
+    pub const fn with_collision_groups(mut self, groups: CollisionGroups) -> Self {
+        self.collision_groups = groups;
+        self
+    }
+
+    /// 设置局部偏移。
+    #[must_use]
+    pub const fn with_local_offset(mut self, offset: Vec3) -> Self {
+        self.local_offset = offset;
+        self
+    }
+}
+
+/// ECS 外力与冲量输入组件。
+///
+/// 每次 `FixedUpdate` 步进前被推入物理管线；其中 `impulse` 与 `angular_impulse`
+/// 会在消费后自动清零，持续外力 `force` / `torque` 保留直至调用方清零。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ExternalForce {
+    /// 持续作用在质心上的线性外力（牛顿）。
+    pub force: Vec3,
+    /// 持续作用在刚体上的外力矩。
+    pub torque: Vec3,
+    /// 单次生效的线性冲量（消费后清零）。
+    pub impulse: Vec3,
+    /// 单次生效的角冲量（消费后清零）。
+    pub angular_impulse: Vec3,
+}
+
+impl ExternalForce {
+    /// 构造仅含持续线性外力的组件。
+    #[must_use]
+    pub const fn from_force(force: Vec3) -> Self {
+        Self {
+            force,
+            torque: Vec3::ZERO,
+            impulse: Vec3::ZERO,
+            angular_impulse: Vec3::ZERO,
+        }
+    }
+
+    /// 构造仅含单次线性冲量的组件。
+    #[must_use]
+    pub const fn from_impulse(impulse: Vec3) -> Self {
+        Self {
+            force: Vec3::ZERO,
+            torque: Vec3::ZERO,
+            impulse,
+            angular_impulse: Vec3::ZERO,
+        }
+    }
+}
+
+/// 碰撞或触发器事件阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CollisionEventKind {
+    /// 两个碰撞体开始接触或进入触发区。
+    Started,
+    /// 两个碰撞体结束接触或离开触发区。
+    Stopped,
+}
+
+/// 刚体碰撞进入/离开事件（通过 `EventBus<CollisionEvent>` 派发）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CollisionEvent {
+    /// 规范化排序后的第一个实体（保证 `entity_a <= entity_b`）。
+    pub entity_a: Entity,
+    /// 规范化排序后的第二个实体。
+    pub entity_b: Entity,
+    /// 碰撞开始或结束。
+    pub kind: CollisionEventKind,
+}
+
+/// 触发器（Sensor）进入/离开事件（通过 `EventBus<SensorEvent>` 派发）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SensorEvent {
+    /// 触发器所属实体。
+    pub sensor_entity: Entity,
+    /// 进入或离开触发器的另一方实体。
+    pub other_entity: Entity,
+    /// 触发器进入或离开。
+    pub kind: CollisionEventKind,
+}
+
+/// 场景空间查询过滤器。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct QueryFilterConfig {
+    /// 排除指定实体的刚体与碰撞体（例如射线发射者自身或角色自身）。
+    pub exclude_entity: Option<Entity>,
+    /// 是否排除动态刚体。
+    pub exclude_dynamic: bool,
+    /// 是否排除静态刚体。
+    pub exclude_fixed: bool,
+    /// 是否排除运动学刚体。
+    pub exclude_kinematic: bool,
+    /// 是否排除触发器（Sensor）。
+    pub exclude_sensors: bool,
+    /// 可选碰撞分组过滤。
+    pub collision_groups: Option<CollisionGroups>,
+}
+
+impl QueryFilterConfig {
+    /// 排除指定实体。
+    #[must_use]
+    pub const fn exclude_entity(mut self, entity: Entity) -> Self {
+        self.exclude_entity = Some(entity);
+        self
+    }
+
+    /// 排除触发器（Sensor）。
+    #[must_use]
+    pub const fn exclude_sensors(mut self) -> Self {
+        self.exclude_sensors = true;
+        self
+    }
+
+    /// 排除动态刚体。
+    #[must_use]
+    pub const fn exclude_dynamic(mut self) -> Self {
+        self.exclude_dynamic = true;
+        self
+    }
+
+    /// 设置碰撞分组过滤。
+    #[must_use]
+    pub const fn with_collision_groups(mut self, groups: CollisionGroups) -> Self {
+        self.collision_groups = Some(groups);
+        self
+    }
+}
+
+/// 射线检测命中结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RaycastHit {
+    /// 命中的 ECS 实体。
+    pub entity: Entity,
+    /// 命中距离（沿射线方向参数 `toi`）。
+    pub distance: f32,
+    /// 世界空间命中点。
+    pub point: Vec3,
+    /// 世界空间表面外法线。
+    pub normal: Vec3,
+}
+
+/// 形状投射（Shapecast）命中结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapecastHit {
+    /// 命中的 ECS 实体。
+    pub entity: Entity,
+    /// 首次接触的 `time_of_impact`。
+    pub distance: f32,
+    /// 命中点在被击中碰撞体上的世界坐标。
+    pub witness_world: Vec3,
+    /// 命中点在投射形状局部空间中的坐标。
+    pub witness_local: Vec3,
+    /// 被击中碰撞体在命中点的世界外法线。
+    pub normal: Vec3,
+}
