@@ -207,8 +207,12 @@ mod tests {
             );
         }
 
+        let has_simd8_config = root_manifest
+            .lines()
+            .map(|line| line.split('#').next().unwrap_or(""))
+            .any(|line| line.contains("simd8"));
         assert!(
-            !root_manifest.contains("simd8"),
+            !has_simd8_config,
             "rapier3d must not enable simd8 alongside enhanced-determinism"
         );
 
