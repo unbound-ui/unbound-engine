@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use unbound_engine_assets::SerializedFieldValue;
-use unbound_engine_core::{Entity, FieldValue, Parent, Quat, Vec2 as CoreVec2, Vec3 as CoreVec3, World};
+use unbound_engine_core::{
+    Entity, FieldValue, Parent, Quat, Vec2 as CoreVec2, Vec3 as CoreVec3, World,
+};
 use unbound_ui::icons::FluentIcon;
 use unbound_ui::input::{CommandId, InputChord, TriggerPhase};
 use unbound_ui::math::{Rect, Vec2 as UiVec2};
@@ -62,7 +64,7 @@ impl Default for EntityEditorFlags {
 }
 
 /// 场景层级树面板（封装 `unbound-ui` [`TreeViewState`] 的多选与行尾显隐/锁定图标列）。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SceneHierarchyPanel {
     tree_state: TreeViewState,
     roots: Vec<TreeRow>,
@@ -110,7 +112,8 @@ impl SceneHierarchyPanel {
             }
         }
 
-        self.entity_flags.retain(|bits, _| alive_bits.contains_key(bits));
+        self.entity_flags
+            .retain(|bits, _| alive_bits.contains_key(bits));
         for bits in alive_bits.keys() {
             self.entity_flags.entry(*bits).or_default();
         }
@@ -159,7 +162,8 @@ impl SceneHierarchyPanel {
 
     /// 按修饰键（单选 / `Ctrl` 反选加选 / `Shift` 区间多选 / `Ctrl+Shift` 追加区间）选择实体。
     pub fn select_entity(&mut self, entity_bits: u64, modifiers: TreeSelectionModifiers) -> bool {
-        self.tree_state.select_with_modifiers(entity_bits, modifiers)
+        self.tree_state
+            .select_with_modifiers(entity_bits, modifiers)
     }
 
     /// 返回按树显示顺序排列的当前已选中实体编码位列表。
@@ -352,9 +356,9 @@ impl InspectorPropertyPanel {
         start_x: f32,
         sensitivity: f64,
     ) -> bool {
-        let started = self
-            .grid_state
-            .begin_scrub(section, row, axis, initial_value, start_x, sensitivity);
+        let started =
+            self.grid_state
+                .begin_scrub(section, row, axis, initial_value, start_x, sensitivity);
         if started {
             self.next_drag_session_id = self.next_drag_session_id.saturating_add(1);
             self.active_drag_session_id = Some(self.next_drag_session_id);
@@ -707,7 +711,7 @@ impl EditorDockLayout {
             weights: vec![0.22, 0.54, 0.24],
         });
         Self {
-            dock_tree: DockTree::from_layout_node(&root),
+            dock_tree: DockTree::new(root),
         }
     }
 
@@ -780,7 +784,11 @@ impl EditorDockLayout {
     }
 
     /// 判断两份停靠布局在给定权重容差下是否拓扑等价。
-    pub fn is_topology_equivalent(&self, other: &Self, epsilon: f64) -> Result<bool, InspectorError> {
+    pub fn is_topology_equivalent(
+        &self,
+        other: &Self,
+        epsilon: f64,
+    ) -> Result<bool, InspectorError> {
         let a = self.to_layout_node()?;
         let b = other.to_layout_node()?;
         Ok(DockTree::topology_equivalent(&a, &b, epsilon))
@@ -964,7 +972,7 @@ impl EditorViewportShell {
 }
 
 /// 第三层一体化轻量场景微调器完整骨架外壳。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct EditorShell {
     /// 当前活跃场景标识（用于按场景隔离 Undo/Redo）。
     pub active_scene_id: String,

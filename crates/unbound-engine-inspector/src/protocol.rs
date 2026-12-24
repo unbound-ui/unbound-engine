@@ -125,6 +125,8 @@ pub enum HeadlessResponse {
         /// 组件名。
         component: String,
         /// 字段名。
+        field: String,
+        /// 更新前的值。
         previous: SerializedFieldValue,
         /// 更新后的值。
         current: SerializedFieldValue,
@@ -319,10 +321,7 @@ impl HeadlessInspector {
 
 /// 计算任意 [`EngineApp`] 的确定性 `blake3` 世界状态哈希。
 #[must_use]
-pub fn compute_app_world_hash(
-    app: &EngineApp,
-    registry: &InspectorComponentRegistry,
-) -> String {
+pub fn compute_app_world_hash(app: &EngineApp, registry: &InspectorComponentRegistry) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&app.tick().to_le_bytes());
     hasher.update(&app.frame_count().to_le_bytes());
@@ -405,14 +404,30 @@ fn hash_kind(hasher: &mut blake3::Hasher, kind: SnapshotFieldKind) {
 
 fn hash_field_value(hasher: &mut blake3::Hasher, value: &SerializedFieldValue) {
     match value {
-        SerializedFieldValue::Bool(v) => hasher.update(&[u8::from(*v)]),
-        SerializedFieldValue::I32(v) => hasher.update(&v.to_le_bytes()),
-        SerializedFieldValue::I64(v) => hasher.update(&v.to_le_bytes()),
-        SerializedFieldValue::U32(v) => hasher.update(&v.to_le_bytes()),
-        SerializedFieldValue::U64(v) => hasher.update(&v.to_le_bytes()),
-        SerializedFieldValue::Usize(v) => hasher.update(&(*v as u64).to_le_bytes()),
-        SerializedFieldValue::F32(v) => hasher.update(&canonical_f32_bits(*v).to_le_bytes()),
-        SerializedFieldValue::F64(v) => hasher.update(&canonical_f64_bits(*v).to_le_bytes()),
+        SerializedFieldValue::Bool(v) => {
+            hasher.update(&[u8::from(*v)]);
+        }
+        SerializedFieldValue::I32(v) => {
+            hasher.update(&v.to_le_bytes());
+        }
+        SerializedFieldValue::I64(v) => {
+            hasher.update(&v.to_le_bytes());
+        }
+        SerializedFieldValue::U32(v) => {
+            hasher.update(&v.to_le_bytes());
+        }
+        SerializedFieldValue::U64(v) => {
+            hasher.update(&v.to_le_bytes());
+        }
+        SerializedFieldValue::Usize(v) => {
+            hasher.update(&(*v as u64).to_le_bytes());
+        }
+        SerializedFieldValue::F32(v) => {
+            hasher.update(&canonical_f32_bits(*v).to_le_bytes());
+        }
+        SerializedFieldValue::F64(v) => {
+            hasher.update(&canonical_f64_bits(*v).to_le_bytes());
+        }
         SerializedFieldValue::String(v) => {
             hasher.update(&(v.len() as u64).to_le_bytes());
             hasher.update(v.as_bytes());

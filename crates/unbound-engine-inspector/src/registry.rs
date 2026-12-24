@@ -8,9 +8,7 @@ use unbound_engine_assets::{
     ComponentData, ComponentRegistry, EntityBlueprint, LocalId, PrefabAsset, PrefabResolver,
     SceneAsset, SerializedFieldValue, ValidationMode, resolve_scene,
 };
-use unbound_engine_core::{
-    Entity, FieldKind, FieldMeta, FieldValue, Inspectable, Parent, World,
-};
+use unbound_engine_core::{Entity, FieldKind, FieldMeta, FieldValue, Inspectable, Parent, World};
 
 use crate::error::InspectorError;
 
@@ -181,85 +179,85 @@ impl InspectorComponentRegistry {
         let comp_name_for_set = comp_name.clone();
         let comp_name_for_apply = comp_name.clone();
 
-        let entry = RegisteredInspectorComponent {
-            metas: T::fields(),
-            inspect: Box::new(move |world, entity| {
-                let comp = world.get::<T>(entity).ok()?;
-                let mut fields = Vec::with_capacity(T::fields().len());
-                for meta in T::fields() {
-                    if let Ok(value) = comp.get_field(meta.name) {
-                        fields.push(FieldSnapshot {
-                            name: meta.name.to_owned(),
-                            type_name: meta.type_name.to_owned(),
-                            kind: SnapshotFieldKind::from(meta.kind),
-                            value: SerializedFieldValue::from(value),
-                            read_only: meta.read_only,
-                            min: meta.range.and_then(|r| r.min),
-                            max: meta.range.and_then(|r| r.max),
-                            step: meta.range.and_then(|r| r.step),
+        let entry =
+            RegisteredInspectorComponent {
+                metas: T::fields(),
+                inspect: Box::new(move |world, entity| {
+                    let comp = world.get::<T>(entity).ok()?;
+                    let mut fields = Vec::with_capacity(T::fields().len());
+                    for meta in T::fields() {
+                        if let Ok(value) = comp.get_field(meta.name) {
+                            fields.push(FieldSnapshot {
+                                name: meta.name.to_owned(),
+                                type_name: meta.type_name.to_owned(),
+                                kind: SnapshotFieldKind::from(meta.kind),
+                                value: SerializedFieldValue::from(value),
+                                read_only: meta.read_only,
+                                min: meta.range.and_then(|r| r.min),
+                                max: meta.range.and_then(|r| r.max),
+                                step: meta.range.and_then(|r| r.step),
+                            });
+                        }
+                    }
+                    Some(ComponentSnapshot {
+                        name: comp_name_for_inspect.clone(),
+                        fields,
+                    })
+                }),
+                get_field: Box::new(move |world, entity, field| {
+                    if !world.is_alive(entity) {
+                        return Err(InspectorError::EntityNotFound {
+                            entity_bits: entity.to_bits().get(),
                         });
                     }
-                }
-                Some(ComponentSnapshot {
-                    name: comp_name_for_inspect.clone(),
-                    fields,
-                })
-            }),
-            get_field: Box::new(move |world, entity, field| {
-                if !world.is_alive(entity) {
-                    return Err(InspectorError::EntityNotFound {
-                        entity_bits: entity.to_bits().get(),
-                    });
-                }
-                let comp = world
-                    .get::<T>(entity)
-                    .map_err(|_| InspectorError::MissingComponent {
-                        entity_bits: entity.to_bits().get(),
-                        component: comp_name_for_get.clone(),
-                    })?;
-                Ok(comp.get_field(field)?)
-            }),
-            set_field: Box::new(move |world, entity, field, value| {
-                if !world.is_alive(entity) {
-                    return Err(InspectorError::EntityNotFound {
-                        entity_bits: entity.to_bits().get(),
-                    });
-                }
-                let mut comp =
-                    world
-                        .get_mut::<T>(entity)
-                        .map_err(|_| InspectorError::MissingComponent {
+                    let comp =
+                        world
+                            .get::<T>(entity)
+                            .map_err(|_| InspectorError::MissingComponent {
+                                entity_bits: entity.to_bits().get(),
+                                component: comp_name_for_get.clone(),
+                            })?;
+                    Ok(comp.get_field(field)?)
+                }),
+                set_field: Box::new(move |world, entity, field, value| {
+                    if !world.is_alive(entity) {
+                        return Err(InspectorError::EntityNotFound {
+                            entity_bits: entity.to_bits().get(),
+                        });
+                    }
+                    let mut comp = world.get_mut::<T>(entity).map_err(|_| {
+                        InspectorError::MissingComponent {
                             entity_bits: entity.to_bits().get(),
                             component: comp_name_for_set.clone(),
-                        })?;
-                let previous = comp.get_field(field)?;
-                comp.set_field(field, value)?;
-                Ok(previous)
-            }),
-            export_data: Box::new(move |world, entity| {
-                let Ok(comp) = world.get::<T>(entity) else {
-                    return Ok(None);
-                };
-                let data = ComponentData::from_inspectable(&*comp)?;
-                Ok(Some(data))
-            }),
-            apply_data: Box::new(move |world, entity, data| {
-                if !world.is_alive(entity) {
-                    return Err(InspectorError::EntityNotFound {
-                        entity_bits: entity.to_bits().get(),
-                    });
-                }
-                let mut comp =
-                    world
-                        .get_mut::<T>(entity)
-                        .map_err(|_| InspectorError::MissingComponent {
+                        }
+                    })?;
+                    let previous = comp.get_field(field)?;
+                    comp.set_field(field, value)?;
+                    Ok(previous)
+                }),
+                export_data: Box::new(move |world, entity| {
+                    let Ok(comp) = world.get::<T>(entity) else {
+                        return Ok(None);
+                    };
+                    let data = ComponentData::from_inspectable(&*comp)?;
+                    Ok(Some(data))
+                }),
+                apply_data: Box::new(move |world, entity, data| {
+                    if !world.is_alive(entity) {
+                        return Err(InspectorError::EntityNotFound {
+                            entity_bits: entity.to_bits().get(),
+                        });
+                    }
+                    let mut comp = world.get_mut::<T>(entity).map_err(|_| {
+                        InspectorError::MissingComponent {
                             entity_bits: entity.to_bits().get(),
                             component: comp_name_for_apply.clone(),
-                        })?;
-                data.apply_to_inspectable(&mut *comp)?;
-                Ok(())
-            }),
-        };
+                        }
+                    })?;
+                    data.apply_to_inspectable(&mut *comp)?;
+                    Ok(())
+                }),
+            };
 
         self.entries.insert(comp_name, entry);
     }
@@ -314,12 +312,12 @@ impl InspectorComponentRegistry {
         component: &str,
         field: &str,
     ) -> Result<FieldValue, InspectorError> {
-        let entry = self
-            .entries
-            .get(component)
-            .ok_or_else(|| InspectorError::UnregisteredComponent {
-                component: component.to_owned(),
-            })?;
+        let entry =
+            self.entries
+                .get(component)
+                .ok_or_else(|| InspectorError::UnregisteredComponent {
+                    component: component.to_owned(),
+                })?;
         (entry.get_field)(world, entity, field)
     }
 
@@ -332,12 +330,12 @@ impl InspectorComponentRegistry {
         field: &str,
         value: FieldValue,
     ) -> Result<FieldValue, InspectorError> {
-        let entry = self
-            .entries
-            .get(component)
-            .ok_or_else(|| InspectorError::UnregisteredComponent {
-                component: component.to_owned(),
-            })?;
+        let entry =
+            self.entries
+                .get(component)
+                .ok_or_else(|| InspectorError::UnregisteredComponent {
+                    component: component.to_owned(),
+                })?;
         (entry.set_field)(world, entity, field, value)
     }
 
@@ -348,12 +346,12 @@ impl InspectorComponentRegistry {
         entity: Entity,
         component: &str,
     ) -> Result<ComponentData, InspectorError> {
-        let entry = self
-            .entries
-            .get(component)
-            .ok_or_else(|| InspectorError::UnregisteredComponent {
-                component: component.to_owned(),
-            })?;
+        let entry =
+            self.entries
+                .get(component)
+                .ok_or_else(|| InspectorError::UnregisteredComponent {
+                    component: component.to_owned(),
+                })?;
         if !world.is_alive(entity) {
             return Err(InspectorError::EntityNotFound {
                 entity_bits: entity.to_bits().get(),
@@ -373,12 +371,12 @@ impl InspectorComponentRegistry {
         component: &str,
         data: &ComponentData,
     ) -> Result<(), InspectorError> {
-        let entry = self
-            .entries
-            .get(component)
-            .ok_or_else(|| InspectorError::UnregisteredComponent {
-                component: component.to_owned(),
-            })?;
+        let entry =
+            self.entries
+                .get(component)
+                .ok_or_else(|| InspectorError::UnregisteredComponent {
+                    component: component.to_owned(),
+                })?;
         (entry.apply_data)(world, entity, data)
     }
 
@@ -440,10 +438,12 @@ impl InspectorComponentRegistry {
             fn resolve_prefab(
                 &mut self,
                 reference: &unbound_engine_assets::AssetRef,
-            ) -> Result<(unbound_engine_assets::AssetUid, String, PrefabAsset), unbound_engine_assets::AssetError>
-            {
+            ) -> Result<
+                (unbound_engine_assets::AssetUid, String, PrefabAsset),
+                unbound_engine_assets::AssetError,
+            > {
                 Err(unbound_engine_assets::AssetError::NotFound {
-                    query: reference.fallback_path.clone(),
+                    reference: reference.describe(),
                 })
             }
         }

@@ -83,10 +83,7 @@ impl FrameTimingStats {
     /// 返回滑动窗口最大帧耗时（毫秒）。
     #[must_use]
     pub fn max_frame_ms(&self) -> f32 {
-        self.samples_ms
-            .iter()
-            .copied()
-            .fold(0.0_f32, f32::max)
+        self.samples_ms.iter().copied().fold(0.0_f32, f32::max)
     }
 
     /// 基于滑动窗口平均帧耗时推算的 FPS。

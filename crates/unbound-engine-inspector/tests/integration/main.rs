@@ -447,12 +447,7 @@ fn layer1_pie_normal_exit_and_catch_unwind_panic_recovery_guarantee_zero_leak() 
     let restored_ent = editing_app.world().entities_sorted()[0];
     assert_eq!(
         inspector_reg
-            .get_field(
-                editing_app.world(),
-                restored_ent,
-                "TransformProxy",
-                "scale"
-            )
+            .get_field(editing_app.world(), restored_ent, "TransformProxy", "scale")
             .expect("restored scale"),
         FieldValue::F32(1.5)
     );
@@ -662,18 +657,33 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
     ));
     let _ = shell
         .property_panel
-        .update_axis_scrub("main_scene", 104.0, app.world_mut(), &registry, &mut shell.undo)
+        .update_axis_scrub(
+            "main_scene",
+            104.0,
+            app.world_mut(),
+            &registry,
+            &mut shell.undo,
+        )
         .expect("scrub step 1");
     let _ = shell
         .property_panel
-        .update_axis_scrub("main_scene", 110.0, app.world_mut(), &registry, &mut shell.undo)
+        .update_axis_scrub(
+            "main_scene",
+            110.0,
+            app.world_mut(),
+            &registry,
+            &mut shell.undo,
+        )
         .expect("scrub step 2");
     let _ = shell
         .property_panel
         .commit_axis_scrub("main_scene", app.world_mut(), &registry, &mut shell.undo)
         .expect("commit scrub");
 
-    assert_eq!(shell.undo.stack("main_scene").map(|s| s.undo_len()), Some(1));
+    assert_eq!(
+        shell.undo.stack("main_scene").map(|s| s.undo_len()),
+        Some(1)
+    );
     assert_eq!(
         registry
             .get_field(app.world(), e1, "TransformProxy", "position")
@@ -712,7 +722,9 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
     );
 
     // 4. ShortcutScope 快捷键分层仲裁与文本输入裸键隔离。
-    shell.shortcuts.push_scope(ShortcutScope::viewport(Some(10)));
+    shell
+        .shortcuts
+        .push_scope(ShortcutScope::viewport(Some(10)));
     assert_eq!(
         shell
             .shortcuts

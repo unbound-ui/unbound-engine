@@ -273,7 +273,8 @@ impl PieSession {
         let mut reloaded_from_auto_snapshot = false;
 
         if post_exit_world_hash != snapshot.pre_enter_world_hash {
-            let parsed = SceneAsset::from_ron_str("pie_auto_snapshot.scene.ron", &snapshot.scene_ron)?;
+            let parsed =
+                SceneAsset::from_ron_str("pie_auto_snapshot.scene.ron", &snapshot.scene_ron)?;
             let _ = inspector.restore_world_scene(editing_app.world_mut(), &parsed, spawner)?;
             reloaded_from_auto_snapshot = true;
             post_exit_world_hash = compute_app_world_hash(editing_app, inspector);

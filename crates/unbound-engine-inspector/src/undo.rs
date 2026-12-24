@@ -144,11 +144,10 @@ impl SceneUndoStack {
         let Some(cmd) = self.undo_stack.pop() else {
             return Ok(None);
         };
-        let entity = find_entity_by_bits(world, cmd.entity_bits).ok_or(
-            InspectorError::EntityNotFound {
+        let entity =
+            find_entity_by_bits(world, cmd.entity_bits).ok_or(InspectorError::EntityNotFound {
                 entity_bits: cmd.entity_bits,
-            },
-        )?;
+            })?;
         if let Err(err) = registry.set_field(
             world,
             entity,
@@ -172,11 +171,10 @@ impl SceneUndoStack {
         let Some(cmd) = self.redo_stack.pop() else {
             return Ok(None);
         };
-        let entity = find_entity_by_bits(world, cmd.entity_bits).ok_or(
-            InspectorError::EntityNotFound {
+        let entity =
+            find_entity_by_bits(world, cmd.entity_bits).ok_or(InspectorError::EntityNotFound {
                 entity_bits: cmd.entity_bits,
-            },
-        )?;
+            })?;
         if let Err(err) = registry.set_field(
             world,
             entity,
