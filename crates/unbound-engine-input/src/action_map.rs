@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use unbound_engine_core::Blake3Hasher;
+
 use crate::error::InputError;
 use crate::types::{ActionId, DeadzoneConfig, GamepadAxis, GamepadButton, KeyCode, MouseButton};
 
@@ -365,6 +367,30 @@ impl ActionMap {
         }
         BindingPatch { overrides }
     }
+
+    /// Feeds this `ActionMap` into a `Blake3Hasher` in canonical deterministic order.
+    pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
+        hasher.write_u64(self.contexts.len() as u64);
+        for (ctx_id, ctx) in &self.contexts {
+            hasher.write_u32(ctx_id.0);
+            hasher.write_str(&ctx.name);
+            hasher.write_i32(ctx.priority);
+            hasher.write_bool(ctx.blocks_lower_contexts);
+            hasher.write_u64(ctx.bindings.len() as u64);
+            for binding in &ctx.bindings {
+                hasher.write_u32(binding.action.0);
+                let kind_tag = match binding.kind {
+                    ActionKind::Digital => 0,
+                    ActionKind::Axis1D => 1,
+                    ActionKind::Axis2D => 2,
+                };
+                hasher.write_bytes(&[kind_tag]);
+                write_binding_source_blake3(binding.source, hasher);
+                hasher.write_f32(binding.deadzone.inner);
+                hasher.write_f32(binding.deadzone.outer);
+            }
+        }
+    }
 }
 
 /// Active context priority stack with `swallowed_until_released` protection against input leak.
@@ -433,6 +459,24 @@ impl InputContextStack {
     /// Clears all swallow locks (used on PIE exit/reset).
     pub fn clear_swallowed(&mut self) {
         self.swallowed_until_released.clear();
+    }
+
+    /// Replaces the active context stack with the provided IDs (used on PIE snapshot restore).
+    pub fn replace_active_ids(&mut self, ids: &[InputContextId]) {
+        self.active_ids.clear();
+        self.active_ids.extend_from_slice(ids);
+    }
+
+    /// Feeds the active context stack and swallowed bindings into a `Blake3Hasher`.
+    pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
+        hasher.write_u64(self.active_ids.len() as u64);
+        for id in &self.active_ids {
+            hasher.write_u32(id.0);
+        }
+        hasher.write_u64(self.swallowed_until_released.len() as u64);
+        for &binding in &self.swallowed_until_released {
+            write_digital_binding_blake3(binding, hasher);
+        }
     }
 
     /// Returns active contexts ordered from highest priority to lowest priority.
@@ -839,5 +883,65 @@ fn parse_gamepad_axis(val: &str, line: usize) -> Result<GamepadAxis, InputError>
             line,
             reason: format!("unknown GamepadAxis `{val}`"),
         }),
+    }
+}
+
+fn write_digital_binding_blake3(binding: DigitalBinding, hasher: &mut Blake3Hasher) {
+    match binding {
+        DigitalBinding::Key(code) => {
+            hasher.write_bytes(&[0]);
+            hasher.write_u32(code as u32);
+        }
+        DigitalBinding::Mouse(btn) => {
+            hasher.write_bytes(&[1]);
+            hasher.write_u32(btn as u32);
+        }
+        DigitalBinding::GamepadButton(btn) => {
+            hasher.write_bytes(&[2]);
+            hasher.write_u32(btn as u32);
+        }
+    }
+}
+
+fn write_binding_source_blake3(source: BindingSource, hasher: &mut Blake3Hasher) {
+    match source {
+        BindingSource::Digital(d) => {
+            hasher.write_bytes(&[0]);
+            write_digital_binding_blake3(d, hasher);
+        }
+        BindingSource::GamepadAxis { axis, invert } => {
+            hasher.write_bytes(&[1]);
+            hasher.write_u32(axis as u32);
+            hasher.write_bool(invert);
+        }
+        BindingSource::CompositeAxis1D { negative, positive } => {
+            hasher.write_bytes(&[2]);
+            write_digital_binding_blake3(negative, hasher);
+            write_digital_binding_blake3(positive, hasher);
+        }
+        BindingSource::CompositeAxis2D {
+            up,
+            down,
+            left,
+            right,
+        } => {
+            hasher.write_bytes(&[3]);
+            write_digital_binding_blake3(up, hasher);
+            write_digital_binding_blake3(down, hasher);
+            write_digital_binding_blake3(left, hasher);
+            write_digital_binding_blake3(right, hasher);
+        }
+        BindingSource::GamepadStick2D {
+            x_axis,
+            y_axis,
+            invert_x,
+            invert_y,
+        } => {
+            hasher.write_bytes(&[4]);
+            hasher.write_u32(x_axis as u32);
+            hasher.write_u32(y_axis as u32);
+            hasher.write_bool(invert_x);
+            hasher.write_bool(invert_y);
+        }
     }
 }

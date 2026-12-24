@@ -1,5 +1,6 @@
 //! `unbound-engine-input`: L1 Action Map, optional `gilrs 0.11.2` gamepad backend,
-//! frame-rate-independent `PendingInputQueue`, integer-tick `ActionBuffer`, and sparse `.replay`.
+//! frame-rate-independent `PendingInputQueue`, integer-tick `ActionBuffer`, sparse `.replay`
+//! with 6-layer `LayeredWorldHash` checkpoints, and `PieParticipant` zero-leak lifecycle.
 
 pub mod action_map;
 pub mod error;
@@ -21,8 +22,10 @@ pub use queue::{
     ScriptedInputSource,
 };
 pub use replay::{
-    REPLAY_FORMAT_VERSION, REPLAY_MAGIC, ReplayCheckpoint, ReplayDeltaFrame, ReplayFile,
-    ReplayHeader, ReplayPlayer, ReplayRecorder,
+    DivergenceBracket, ExactTickDivergence, REPLAY_FORMAT_VERSION, REPLAY_FORMAT_VERSION_V1,
+    REPLAY_FORMAT_VERSION_V2, REPLAY_MAGIC, ReplayCheckpoint, ReplayDeltaFrame,
+    ReplayDivergenceTracker, ReplayFile, ReplayHeader, ReplayPlayer, ReplayRecorder,
+    bisect_divergent_tick, fold_blake3_to_u64, locate_divergence_bracket,
 };
 pub use types::{
     ActionId, ActionSnapshot, ActionValue, DeadzoneConfig, DigitalState, GamepadAxis,
@@ -30,7 +33,9 @@ pub use types::{
     apply_radial_deadzone_and_normalize, canonical_f32,
 };
 
-use unbound_engine_core::{DeterministicHasher, EngineApp, Plugin, Stage};
+use unbound_engine_core::{
+    Blake3Hasher, DeterministicHasher, EngineApp, PieParticipant, Plugin, Stage,
+};
 
 /// Default execution order for the input sampling system inside `Stage::FixedUpdate`.
 pub const INPUT_SYSTEM_ORDER: i32 = -1000;
@@ -38,6 +43,14 @@ pub const INPUT_SYSTEM_ORDER: i32 = -1000;
 /// Marker type for the L1 input subsystem (preserved for facade compatibility).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InputSubsystem;
+
+/// Captured editor-mode input configuration restored when exiting PIE.
+#[derive(Debug, Clone)]
+struct InputPieSnapshot {
+    action_map: ActionMap,
+    active_context_ids: Vec<InputContextId>,
+    active_source: InputSourceKind,
+}
 
 /// Primary L1 input resource stored inside `EngineApp::resources()`.
 #[derive(Debug, Clone, Default)]
@@ -47,6 +60,7 @@ pub struct InputRuntime {
     pub queue: PendingInputQueue,
     pub buffer: ActionBuffer,
     pub current_snapshot: ActionSnapshot,
+    pie_snapshot: Option<InputPieSnapshot>,
 }
 
 impl InputRuntime {
@@ -59,6 +73,7 @@ impl InputRuntime {
             queue: PendingInputQueue::new(),
             buffer: ActionBuffer::new(),
             current_snapshot: ActionSnapshot::default(),
+            pie_snapshot: None,
         }
     }
 
@@ -92,12 +107,18 @@ impl InputRuntime {
         &self.current_snapshot
     }
 
-    /// Clears transient queues, buffers, and swallowed keys (used on PIE enter/exit).
+    /// Clears transient queues, buffers, edge states, and swallowed keys (used on PIE exit/reset).
+    ///
+    /// When a PIE snapshot was captured beforehand via [`PieParticipant::capture_pie_snapshot`],
+    /// any temporary contexts pushed onto `context_stack` during PIE are also stripped immediately.
     pub fn reset_pie_state(&mut self) {
         self.queue.reset_pie_state();
         self.buffer.clear();
         self.context_stack.clear_swallowed();
         self.current_snapshot = ActionSnapshot::default();
+        if let Some(ref snapshot) = self.pie_snapshot {
+            self.context_stack.replace_active_ids(&snapshot.active_context_ids);
+        }
     }
 
     /// Returns the number of unconsumed raw input events in `PendingInputQueue`.
@@ -114,6 +135,49 @@ impl InputRuntime {
         hasher.write_u64(self.buffer.state_hash());
         hasher.write_u64(self.current_snapshot.canonical_hash());
         hasher.finish()
+    }
+
+    /// Computes the deterministic 32-byte `BLAKE3` hash for the `HashLayer::Input` layer.
+    #[must_use]
+    pub fn input_layer_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        self.action_map.write_blake3(&mut hasher);
+        self.context_stack.write_blake3(&mut hasher);
+        self.queue.write_blake3(&mut hasher);
+        self.buffer.write_blake3(&mut hasher);
+        self.current_snapshot.write_blake3(&mut hasher);
+        hasher.finalize()
+    }
+}
+
+impl PieParticipant for InputRuntime {
+    fn participant_name(&self) -> &'static str {
+        "input"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(InputPieSnapshot {
+            action_map: self.action_map.clone(),
+            active_context_ids: self.context_stack.active_ids().to_vec(),
+            active_source: self.queue.active_source(),
+        });
+    }
+
+    fn reset_pie_state(&mut self) {
+        InputRuntime::reset_pie_state(self);
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(snapshot) = self.pie_snapshot.take() {
+            self.action_map = snapshot.action_map;
+            self.context_stack.replace_active_ids(&snapshot.active_context_ids);
+            self.context_stack.clear_swallowed();
+            self.queue.set_active_source(snapshot.active_source);
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        self.input_layer_hash()
     }
 }
 

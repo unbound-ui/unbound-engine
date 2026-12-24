@@ -1,13 +1,18 @@
 //! Consolidated headless integration tests for `unbound-engine-input`.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use unbound_engine_core::{
-    DeterministicHasher, DeterministicRng, EngineApp, FixedTimestepClock, Vec2,
+    Blake3Hasher, DeterministicHasher, DeterministicRng, EngineApp, FixedTimestepClock, HashLayer,
+    LayeredWorldHash, PieParticipant, Vec2,
 };
 use unbound_engine_input::{
-    ActionBinding, ActionId, ActionMap, ActionSnapshot, DeadzoneConfig, DigitalBinding,
-    GamepadAxis, GamepadButton, GamepadId, InputContext, InputContextId, InputContextStack,
-    InputError, InputPlugin, InputRuntime, InputSource, KeyCode, LiveInputSource,
-    NullGamepadBackend, RawInputEvent, ReplayFile, ReplayHeader, ReplayPlayer, ReplayRecorder,
+    ActionBinding, ActionId, ActionMap, ActionSnapshot, BindingSource, DeadzoneConfig,
+    DigitalBinding, GamepadAxis, GamepadButton, GamepadId, InputContext, InputContextId,
+    InputContextStack, InputError, InputPlugin, InputRuntime, InputSource, KeyCode,
+    LiveInputSource, NullGamepadBackend, REPLAY_FORMAT_VERSION_V1, REPLAY_FORMAT_VERSION_V2,
+    RawInputEvent, ReplayCheckpoint, ReplayDivergenceTracker, ReplayFile, ReplayHeader,
+    ReplayPlayer, ReplayRecorder, bisect_divergent_tick,
 };
 
 #[derive(Debug, Clone)]
@@ -297,4 +302,394 @@ fn engine_app_plugin_multi_fixed_step_and_pie_reset() {
     } else {
         panic!("InputRuntime resource missing");
     }
+}
+
+fn make_layered_hash_for_tick(
+    tick: u64,
+    sim: &HeadlessSimState,
+    input_snap: &ActionSnapshot,
+    physics_perturb: f32,
+    nav_perturb: u64,
+    anim_perturb: u64,
+) -> LayeredWorldHash {
+    let mut ecs = Blake3Hasher::new();
+    ecs.write_u64(tick);
+    ecs.write_u32(sim.jumps);
+
+    let mut physics = Blake3Hasher::new();
+    physics.write_vec2(sim.pos + Vec2::new(physics_perturb, 0.0));
+    physics.write_vec2(sim.vel);
+
+    let mut nav = Blake3Hasher::new();
+    nav.write_u64(tick.wrapping_mul(31).wrapping_add(nav_perturb));
+
+    let mut input = Blake3Hasher::new();
+    input_snap.write_blake3(&mut input);
+
+    let mut rng_clock = Blake3Hasher::new();
+    rng_clock.write_u64(sim.rng.state());
+    rng_clock.write_u64(tick);
+
+    let mut animation = Blake3Hasher::new();
+    animation.write_u64(tick.wrapping_mul(17).wrapping_add(anim_perturb));
+
+    LayeredWorldHash::from_layers(
+        ecs.finalize(),
+        physics.finalize(),
+        nav.finalize(),
+        input.finalize(),
+        rng_clock.finalize(),
+        animation.finalize(),
+    )
+}
+
+#[test]
+fn layered_replay_checkpoint_roundtrip_and_v1_backward_compat() {
+    let move_id = ActionId::from_name("move");
+    let jump_id = ActionId::from_name("jump");
+    let seed = 0xDEAD_BEEF_0000_0009;
+    let total_ticks: u64 = 240;
+    let checkpoint_interval: u64 = 60;
+    let dt = 1.0_f32 / 60.0_f32;
+
+    let (map, stack) = build_standard_map(move_id, jump_id);
+    let mut live = LiveInputSource::new(map, stack);
+    let mut sim = HeadlessSimState::new(seed);
+    let initial_snap = ActionSnapshot::default();
+    let initial_layered = make_layered_hash_for_tick(0, &sim, &initial_snap, 0.0, 0, 0);
+
+    let header = ReplayHeader::new_layered(
+        seed,
+        "0.1.0",
+        "diorama_layered_01",
+        60,
+        initial_layered,
+        checkpoint_interval,
+    );
+    let mut recorder = ReplayRecorder::new(header);
+
+    let mut last_layered = initial_layered;
+    for tick in 0..total_ticks {
+        live.begin_frame();
+        if tick == 10 {
+            live.push_raw(RawInputEvent::Key {
+                code: KeyCode::KeyW,
+                pressed: true,
+            });
+        } else if tick == 40 {
+            live.push_raw(RawInputEvent::Key {
+                code: KeyCode::Space,
+                pressed: true,
+            });
+        } else if tick == 41 {
+            live.push_raw(RawInputEvent::Key {
+                code: KeyCode::Space,
+                pressed: false,
+            });
+        }
+
+        let snap = live.sample_tick(tick);
+        assert!(recorder.record_tick(&snap).is_ok());
+        sim.step(dt, &snap, move_id, jump_id);
+
+        let layered = make_layered_hash_for_tick(tick, &sim, &snap, 0.0, 0, 0);
+        last_layered = layered;
+        if (tick + 1) % checkpoint_interval == 0 {
+            assert!(recorder.record_layered_checkpoint(tick, layered).is_ok());
+        }
+    }
+
+    // Tampered world_hash inside LayeredWorldHash must be rejected by recorder.
+    let mut tampered = last_layered;
+    tampered.world_hash[0] ^= 0x01;
+    assert!(matches!(
+        recorder.record_layered_checkpoint(total_ticks, tampered),
+        Err(InputError::InvalidLayeredWorldHash { tick: Some(240) })
+    ));
+
+    let replay = recorder
+        .finish_layered(total_ticks - 1, last_layered)
+        .unwrap_or_else(|err| panic!("finish_layered failed: {err}"));
+    assert_eq!(replay.header.format_version, REPLAY_FORMAT_VERSION_V2);
+    assert_eq!(replay.header.initial_layered_hash, Some(initial_layered));
+    assert_eq!(replay.final_layered_hash, Some(last_layered));
+    assert_eq!(replay.checkpoints.len(), 4);
+
+    // Binary v2 roundtrip must preserve all 6-layer hashes bit-for-bit.
+    let bytes = replay.to_bytes();
+    let decoded = ReplayFile::from_bytes(&bytes);
+    assert_eq!(decoded, Ok(replay.clone()));
+
+    // Verify replaying reproduces every layered checkpoint and final hash.
+    let mut player = ReplayPlayer::new(replay);
+    let mut sim_replay = HeadlessSimState::new(player.header().seed);
+    let mut final_actual = initial_layered;
+    for tick in 0..total_ticks {
+        let snap = player.sample_tick(tick);
+        sim_replay.step(dt, &snap, move_id, jump_id);
+        let layered = make_layered_hash_for_tick(tick, &sim_replay, &snap, 0.0, 0, 0);
+        final_actual = layered;
+        if (tick + 1) % checkpoint_interval == 0 {
+            assert_eq!(player.verify_layered_checkpoint(tick, &layered), Ok(Some(())));
+        }
+    }
+    assert_eq!(player.verify_final_layered(&final_actual), Ok(()));
+
+    // Verify legacy v1 binary format remains decodable and roundtrips cleanly.
+    let mut legacy_header = ReplayHeader::new(seed, "0.1.0", "legacy_map", 60, 0x1234, 60);
+    legacy_header.format_version = REPLAY_FORMAT_VERSION_V1;
+    let mut legacy_rec = ReplayRecorder::new(legacy_header);
+    assert!(legacy_rec.record_checkpoint(59, 0xABCD).is_ok());
+    let legacy_file = legacy_rec.finish(59, 0xABCD);
+    let legacy_bytes = legacy_file.to_bytes();
+    let legacy_decoded = ReplayFile::from_bytes(&legacy_bytes);
+    assert_eq!(legacy_decoded, Ok(legacy_file));
+}
+
+#[test]
+fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
+    let move_id = ActionId::from_name("move");
+    let jump_id = ActionId::from_name("jump");
+    let seed = 0x5151_1234_5678_9ABC;
+    let total_ticks: u64 = 240;
+    let checkpoint_interval: u64 = 60;
+    let dt = 1.0_f32 / 60.0_f32;
+    let inject_tick: u64 = 143;
+
+    let (map, stack) = build_standard_map(move_id, jump_id);
+    let mut live = LiveInputSource::new(map, stack);
+    let mut sim_ref = HeadlessSimState::new(seed);
+    let initial_layered =
+        make_layered_hash_for_tick(0, &sim_ref, &ActionSnapshot::default(), 0.0, 0, 0);
+
+    let header = ReplayHeader::new_layered(
+        seed,
+        "0.1.0",
+        "bisect_arena",
+        60,
+        initial_layered,
+        checkpoint_interval,
+    );
+    let mut recorder = ReplayRecorder::new(header);
+
+    let mut ref_hashes_by_tick = Vec::with_capacity(total_ticks as usize);
+    for tick in 0..total_ticks {
+        live.begin_frame();
+        if tick == 15 {
+            live.push_raw(RawInputEvent::Key {
+                code: KeyCode::KeyD,
+                pressed: true,
+            });
+        } else if tick == 100 {
+            live.push_raw(RawInputEvent::Key {
+                code: KeyCode::Space,
+                pressed: true,
+            });
+        } else if tick == 101 {
+            live.push_raw(RawInputEvent::Key {
+                code: KeyCode::Space,
+                pressed: false,
+            });
+        }
+        let snap = live.sample_tick(tick);
+        assert!(recorder.record_tick(&snap).is_ok());
+        sim_ref.step(dt, &snap, move_id, jump_id);
+        let layered = make_layered_hash_for_tick(tick, &sim_ref, &snap, 0.0, 0, 0);
+        ref_hashes_by_tick.push(layered);
+        if (tick + 1) % checkpoint_interval == 0 {
+            assert!(recorder.record_layered_checkpoint(tick, layered).is_ok());
+        }
+    }
+    let replay = recorder
+        .finish_layered(total_ticks - 1, ref_hashes_by_tick[total_ticks as usize - 1])
+        .unwrap_or_else(|err| panic!("finish_layered failed: {err}"));
+
+    // Run a second simulation injecting a 1e-4 Physics-only perturbation starting at tick 143.
+    let mut player = ReplayPlayer::new(replay.clone());
+    let mut tracker = ReplayDivergenceTracker::from_replay(&replay)
+        .unwrap_or_else(|err| panic!("tracker init failed: {err}"));
+    let mut sim_act = HeadlessSimState::new(seed);
+    let mut actual_hashes_by_tick = Vec::with_capacity(total_ticks as usize);
+    let mut actual_checkpoints = Vec::new();
+
+    for tick in 0..total_ticks {
+        let snap = player.sample_tick(tick);
+        sim_act.step(dt, &snap, move_id, jump_id);
+        let perturb = if tick >= inject_tick { 1e-4_f32 } else { 0.0_f32 };
+        let layered = make_layered_hash_for_tick(tick, &sim_act, &snap, perturb, 0, 0);
+        actual_hashes_by_tick.push(layered);
+
+        if (tick + 1) % checkpoint_interval == 0 {
+            actual_checkpoints.push(ReplayCheckpoint::layered(tick, layered));
+            let observed = tracker
+                .observe_layered(tick, layered)
+                .unwrap_or_else(|err| panic!("observe_layered failed: {err}"));
+            if tick < inject_tick {
+                assert!(observed.is_none());
+                assert_eq!(player.verify_layered_checkpoint(tick, &layered), Ok(Some(())));
+            } else {
+                let bracket = observed.unwrap_or_else(|| panic!("expected divergence bracket"));
+                assert_eq!(bracket.bracket(), (119, 179));
+                assert_eq!(bracket.divergent_layers, vec![HashLayer::Physics]);
+                assert_eq!(bracket.first_divergent_layer(), Some(HashLayer::Physics));
+                if tick == 179 {
+                    let verify_err = player.verify_layered_checkpoint(tick, &layered);
+                    assert!(matches!(
+                        verify_err,
+                        Err(InputError::LayeredCheckpointMismatch {
+                            tick: 179,
+                            ref divergent_layers,
+                            ..
+                        }) if divergent_layers == &[HashLayer::Physics]
+                    ));
+                }
+            }
+        }
+    }
+
+    // Sequence-level localization primitive returns the exact same [119, 179] Physics bracket.
+    let seq_bracket = replay
+        .locate_divergence_against(&actual_checkpoints)
+        .unwrap_or_else(|err| panic!("locate_divergence_against failed: {err}"))
+        .unwrap_or_else(|| panic!("expected sequence divergence bracket"));
+    assert_eq!(seq_bracket.lo_tick, 119);
+    assert_eq!(seq_bracket.hi_tick, 179);
+    assert_eq!(seq_bracket.checkpoint_index, 2);
+    assert_eq!(seq_bracket.tick_span(), 60);
+    assert_eq!(seq_bracket.divergent_layers, vec![HashLayer::Physics]);
+    assert_eq!(seq_bracket.layer_diffs.len(), 1);
+    assert_eq!(seq_bracket.layer_diffs[0].layer, HashLayer::Physics);
+
+    // Binary search inside [lo_tick, hi_tick] pinpoints exact tick 143 in O(log N) probes.
+    let mut probe_count = 0usize;
+    let exact = bisect_divergent_tick(seq_bracket.lo_tick, seq_bracket.hi_tick, |t| {
+        probe_count += 1;
+        (
+            ref_hashes_by_tick[t as usize],
+            actual_hashes_by_tick[t as usize],
+        )
+    })
+    .unwrap_or_else(|| panic!("bisect_divergent_tick should find tick 143"));
+    assert_eq!(exact.tick, inject_tick);
+    assert_eq!(exact.divergent_layers, vec![HashLayer::Physics]);
+    assert_eq!(exact.first_divergent_layer(), Some(HashLayer::Physics));
+    assert!(
+        probe_count <= 7,
+        "binary search over 60 ticks should take <= 7 probes, took {probe_count}"
+    );
+
+    // Multi-layer perturbation before the first checkpoint reports lo_tick == 0 and canonical order.
+    let mut early_cps = replay.checkpoints.clone();
+    let perturbed_early = make_layered_hash_for_tick(
+        59,
+        &sim_ref,
+        &ActionSnapshot::default(),
+        0.0,
+        77,
+        99,
+    );
+    let mut base_cp0 = early_cps[0]
+        .layered_hash
+        .unwrap_or_else(|| panic!("missing layered hash"));
+    base_cp0 = LayeredWorldHash::from_layers(
+        base_cp0.ecs_hash,
+        base_cp0.physics_hash,
+        perturbed_early.nav_hash,
+        base_cp0.input_hash,
+        base_cp0.rng_clock_hash,
+        perturbed_early.animation_hash,
+    );
+    early_cps[0] = ReplayCheckpoint::layered(59, base_cp0);
+    let early_bracket = replay
+        .locate_divergence_against(&early_cps)
+        .unwrap_or_else(|err| panic!("early locate failed: {err}"))
+        .unwrap_or_else(|| panic!("expected early bracket"));
+    assert_eq!(early_bracket.bracket(), (0, 59));
+    assert_eq!(early_bracket.divergent_layers, vec![HashLayer::Nav, HashLayer::Animation]);
+    assert_eq!(early_bracket.first_divergent_layer(), Some(HashLayer::Nav));
+}
+
+#[test]
+fn pie_participant_zero_leak_normal_and_panic_rollback() {
+    let move_id = ActionId::from_name("move");
+    let jump_id = ActionId::from_name("jump");
+    let ui_confirm = ActionId::from_name("ui_confirm");
+
+    let editor_ctx_id = InputContextId(1);
+    let pie_modal_id = InputContextId(2);
+
+    let (mut map, stack) = build_standard_map(move_id, jump_id);
+    let mut modal_ctx = InputContext::new(pie_modal_id, "pie_modal", 100, true);
+    modal_ctx.add_binding(ActionBinding::key(ui_confirm, KeyCode::Escape));
+    map.insert_context(modal_ctx);
+
+    let mut runtime = InputRuntime::new(map, stack);
+    assert_eq!(runtime.participant_name(), "input");
+
+    let pre_enter_hash = runtime.state_hash();
+    let run_pie_mutations = |rt: &mut InputRuntime| {
+        rt.context_stack.push(pie_modal_id);
+        rt.context_stack.swallow_until_released(DigitalBinding::Key(KeyCode::Space));
+        rt.push_raw(RawInputEvent::GamepadButton {
+            id: GamepadId(0),
+            button: GamepadButton::South,
+            pressed: true,
+        });
+        rt.push_raw(RawInputEvent::Key {
+            code: KeyCode::Escape,
+            pressed: true,
+        });
+        let _ = rt.step_fixed_tick(10, true);
+        // Leave trailing unconsumed events in PendingInputQueue and buffered presses in ActionBuffer.
+        rt.push_raw(RawInputEvent::Key {
+            code: KeyCode::KeyW,
+            pressed: true,
+        });
+        rt.buffer.record_press(jump_id, 10);
+        if let Some(ctx) = rt.action_map.context_mut(editor_ctx_id) {
+            ctx.bindings[0].source = BindingSource::Digital(DigitalBinding::Key(KeyCode::KeyK));
+        }
+    };
+
+    // Case 1: Normal PIE enter -> mutate -> exit via dyn PieParticipant trait object.
+    {
+        let participant: &mut dyn PieParticipant = &mut runtime;
+        participant.capture_pie_snapshot();
+    }
+    run_pie_mutations(&mut runtime);
+    assert_ne!(runtime.state_hash(), pre_enter_hash);
+    assert!(runtime.pending_queue_len() > 0);
+    assert!(!runtime.buffer.is_empty());
+    assert!(runtime.context_stack.is_active(pie_modal_id));
+    assert!(runtime.context_stack.is_swallowed(DigitalBinding::Key(KeyCode::Space)));
+
+    {
+        let participant: &mut dyn PieParticipant = &mut runtime;
+        participant.reset_pie_state();
+        participant.restore_pie_snapshot();
+    }
+
+    assert_eq!(runtime.pending_queue_len(), 0);
+    assert!(runtime.buffer.is_empty());
+    assert_eq!(runtime.context_stack.active_ids(), &[editor_ctx_id]);
+    assert!(!runtime.context_stack.is_swallowed(DigitalBinding::Key(KeyCode::Space)));
+    assert_eq!(runtime.current_snapshot, ActionSnapshot::default());
+    assert_eq!(runtime.state_hash(), pre_enter_hash);
+
+    // Case 2: Panic mid-PIE caught by catch_unwind still rolls back to exact pre-enter hash.
+    runtime.capture_pie_snapshot();
+    let panic_result = catch_unwind(AssertUnwindSafe(|| {
+        run_pie_mutations(&mut runtime);
+        panic!("simulated gameplay panic during PIE");
+    }));
+    assert!(panic_result.is_err());
+
+    <InputRuntime as PieParticipant>::reset_pie_state(&mut runtime);
+    runtime.restore_pie_snapshot();
+
+    assert_eq!(runtime.pending_queue_len(), 0);
+    assert!(runtime.buffer.is_empty());
+    assert_eq!(runtime.context_stack.active_ids(), &[editor_ctx_id]);
+    assert_eq!(runtime.current_snapshot, ActionSnapshot::default());
+    assert_eq!(runtime.state_hash(), pre_enter_hash);
 }

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use unbound_engine_core::{DeterministicHasher, Vec2};
+use unbound_engine_core::{Blake3Hasher, DeterministicHasher, Vec2};
 
 use crate::action_map::{ActionKind, ActionMap, BindingSource, DigitalBinding, InputContextStack};
 use crate::types::{
@@ -93,6 +93,11 @@ impl PendingInputQueue {
         self.active_source
     }
 
+    /// Restores the active input source modality (used on PIE snapshot restore).
+    pub fn set_active_source(&mut self, source: InputSourceKind) {
+        self.active_source = source;
+    }
+
     /// Clears all pending events, held states, and analog axes (used on PIE exit/reset).
     pub fn reset_pie_state(&mut self) {
         self.pending.clear();
@@ -101,6 +106,7 @@ impl PendingInputQueue {
         self.held_gamepad_buttons.clear();
         self.gamepad_axes.clear();
         self.mouse_delta_accum = Vec2::ZERO;
+        self.active_source = InputSourceKind::default();
     }
 
     /// Consumes pending events (if `is_first_fixed_tick_in_frame`) and evaluates `ActionSnapshot`.
@@ -414,6 +420,72 @@ impl PendingInputQueue {
         hasher.write_vec2(self.mouse_delta_accum);
         hasher.finish()
     }
+
+    /// Feeds the queue and held physical states into a `Blake3Hasher`.
+    pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
+        hasher.write_u64(self.pending.len() as u64);
+        for ev in &self.pending {
+            match *ev {
+                RawInputEvent::Key { code, pressed } => {
+                    hasher.write_bytes(&[0, u8::from(pressed)]);
+                    hasher.write_u32(code as u32);
+                }
+                RawInputEvent::MouseButton { button, pressed } => {
+                    hasher.write_bytes(&[1, u8::from(pressed)]);
+                    hasher.write_u32(button as u32);
+                }
+                RawInputEvent::MouseDelta { delta } => {
+                    hasher.write_bytes(&[2]);
+                    hasher.write_vec2(Vec2::new(canonical_f32(delta.x), canonical_f32(delta.y)));
+                }
+                RawInputEvent::GamepadConnected { id } => {
+                    hasher.write_bytes(&[3]);
+                    hasher.write_u32(id.0);
+                }
+                RawInputEvent::GamepadDisconnected { id } => {
+                    hasher.write_bytes(&[4]);
+                    hasher.write_u32(id.0);
+                }
+                RawInputEvent::GamepadButton {
+                    id,
+                    button,
+                    pressed,
+                } => {
+                    hasher.write_bytes(&[5, u8::from(pressed)]);
+                    hasher.write_u32(id.0);
+                    hasher.write_u32(button as u32);
+                }
+                RawInputEvent::GamepadAxis { id, axis, value } => {
+                    hasher.write_bytes(&[6]);
+                    hasher.write_u32(id.0);
+                    hasher.write_u32(axis as u32);
+                    hasher.write_f32(canonical_f32(value));
+                }
+            }
+        }
+        hasher.write_bytes(&[self.active_source.to_u8()]);
+        hasher.write_u64(self.held_keys.len() as u64);
+        for key in &self.held_keys {
+            hasher.write_u32(*key as u32);
+        }
+        hasher.write_u64(self.held_mouse.len() as u64);
+        for btn in &self.held_mouse {
+            hasher.write_u32(*btn as u32);
+        }
+        hasher.write_u64(self.held_gamepad_buttons.len() as u64);
+        for ((gid, btn), pressed) in &self.held_gamepad_buttons {
+            hasher.write_u32(gid.0);
+            hasher.write_u32(*btn as u32);
+            hasher.write_bytes(&[u8::from(*pressed)]);
+        }
+        hasher.write_u64(self.gamepad_axes.len() as u64);
+        for ((gid, axis), val) in &self.gamepad_axes {
+            hasher.write_u32(gid.0);
+            hasher.write_u32(*axis as u32);
+            hasher.write_f32(*val);
+        }
+        hasher.write_vec2(self.mouse_delta_accum);
+    }
 }
 
 /// Integer-tick indexed input buffer for responsive action-game mechanics (e.g. jump/attack buffer).
@@ -508,6 +580,15 @@ impl ActionBuffer {
             hasher.write_u64(*tick);
         }
         hasher.finish()
+    }
+
+    /// Feeds the buffer state into a `Blake3Hasher`.
+    pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
+        hasher.write_u64(self.buffered_press_ticks.len() as u64);
+        for (action, tick) in &self.buffered_press_ticks {
+            hasher.write_u32(action.0);
+            hasher.write_u64(*tick);
+        }
     }
 }
 
