@@ -1,0 +1,426 @@
+name: 手动发版流水线
+
+# 负责构建 Unbound Survivor Windows x64 正式安装包、便携包与增量更新清单：
+# 1. 拉取并 SHA-256 校验固定版本的 `unbound-installer` 预编译二进制（零源码耦合）；
+# 2. 构建 `survivor-demo --release` 并封装 `survivor-demo-setup-windows-x64.exe` 与便携包；
+# 3. 通过 `unbound-updater pack-manifest` 生成含 `--min-launcher-version` 与近 3 版本差分补丁的 `update-manifest-windows-x64.json`；
+# 4. 在 Windows 真机运行端到端静默安装 -> 离线快检 -> 本地模拟热更新 + 回执同步 -> 静默卸载硬门禁；
+# 5. 上传全部产物与 `SHA256SUMS.txt` 至 GitHub Release。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "目标发布标签（如 v0.1.0；填 auto 自动计算下一个补丁版本）"
+        required: false
+        type: string
+        default: "auto"
+      target_ref:
+        description: "可选目标分支或提交（留空默认当前触发分支）"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "是否标记为预发布版本"
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: "是否以草稿（Draft）发布"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "演练模式（仅构建校验与上传 Artifact，不创建 Tag/Release）"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    name: 解析发版参数与创建 Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag_name: ${{ steps.resolve.outputs.tag_name }}
+      version: ${{ steps.resolve.outputs.version }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+      is_draft: ${{ steps.resolve.outputs.is_draft }}
+      is_dry_run: ${{ steps.resolve.outputs.is_dry_run }}
+      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
+      artifact_name: ${{ steps.resolve.outputs.artifact_name }}
+    steps:
+      - name: 解析并校验发版参数
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_TARGET_REF: ${{ inputs.target_ref }}
+          FORCE_PRERELEASE: ${{ inputs.prerelease || false }}
+          IS_DRAFT: ${{ inputs.draft || false }}
+          IS_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            RAW_TAG="$REF_NAME"
+          else
+            RAW_TAG="${INPUT_TAG:-auto}"
+          fi
+
+          if [ "$RAW_TAG" = "auto" ] || [ -z "$RAW_TAG" ]; then
+            LATEST_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false) | .tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0] // ""' 2>/dev/null || true)"
+            if [ -z "$LATEST_TAG" ]; then
+              TAG="v0.1.0"
+            else
+              TAG="$(python3 - "$LATEST_TAG" << 'PYEOF'
+          import re, sys
+          m = re.match(r'^v(\d+)\.(\d+)\.(\d+)$', sys.argv[1].strip())
+          if not m:
+              print("v0.1.0")
+          else:
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+              print(f"v{major}.{minor}.{patch + 1}")
+          PYEOF
+          )"
+            fi
+          else
+            case "$RAW_TAG" in
+              v*) TAG="$RAW_TAG" ;;
+              *)  TAG="v$RAW_TAG" ;;
+            esac
+          fi
+
+          if ! printf '%s' "$TAG" | grep -qE '^v[0-9A-Za-z._-]+$'; then
+            echo "::error::tag_name 包含非法字符：$TAG"
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          IS_PRE="false"
+          if [ "$FORCE_PRERELEASE" = "true" ] || printf '%s' "$TAG" | grep -q '-'; then
+            IS_PRE="true"
+          fi
+
+          if [ "$IS_DRY_RUN" = "true" ] || [ "$IS_DRAFT" = "true" ]; then
+            CHECKOUT_REF="${INPUT_TARGET_REF:-$GITHUB_SHA}"
+          else
+            CHECKOUT_REF="$TAG"
+          fi
+
+          SAFE_TAG="$(printf '%s' "$TAG" | tr '/:' '--')"
+          ARTIFACT_NAME="survivor-demo-${SAFE_TAG}-windows-x64"
+
+          {
+            echo "tag_name=$TAG"
+            echo "version=$VERSION"
+            echo "is_prerelease=$IS_PRE"
+            echo "is_draft=$IS_DRAFT"
+            echo "is_dry_run=$IS_DRY_RUN"
+            echo "checkout_ref=$CHECKOUT_REF"
+            echo "artifact_name=$ARTIFACT_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "发版决策: tag_name=$TAG version=$VERSION is_prerelease=$IS_PRE is_draft=$IS_DRAFT is_dry_run=$IS_DRY_RUN checkout_ref=$CHECKOUT_REF"
+
+      - name: 确保目标 GitHub Release 已存在（非演练模式）
+        if: steps.resolve.outputs.is_dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.resolve.outputs.tag_name }}
+          TARGET_REF: ${{ inputs.target_ref || github.ref_name }}
+          IS_PRE: ${{ steps.resolve.outputs.is_prerelease }}
+          IS_DRAFT: ${{ steps.resolve.outputs.is_draft }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            EXTRA_ARGS=()
+            if [ "$IS_PRE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            if [ "$IS_DRAFT" = "true" ]; then
+              EXTRA_ARGS+=(--draft)
+            fi
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$TARGET_REF" \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
+          fi
+
+  build-windows:
+    name: 构建与打包 Windows x64 安装包及增量更新清单
+    needs: prepare-release
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      RUST_TARGET: x86_64-pc-windows-msvc
+      UNBOUND_INSTALLER_TAG: "v0.6.1"
+      UNBOUND_INSTALLER_CLI_SHA256: "3fdaf8cd7906f634153d8c9243f754426ceaa4304131b7ba1acc44d95a9f34a5"
+      UNBOUND_INSTALLER_STUB_SHA256: "39219982566aed3dfead2307f32a6f6c3401d064bb6c13c34a017bc8396b1772"
+      UNBOUND_LAUNCHER_SHA256: "c60735ead9d1897a59edc4c12d1c1cc07ea9ab5ed2a0866547e4148d26814bf4"
+      UNBOUND_UPDATER_HELPER_SHA256: "14171a80d520e1c8eb037cd6d4cf07162745788ef6b73b06c89ab70ad260b2fd"
+      UNBOUND_UPDATER_REV: "e34a3bf2c9c57d80bdb638088e067d5b8c963a75"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare-release.outputs.checkout_ref }}
+
+      - name: 安装 Rust nightly 工具链与 Windows 目标
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: 复用 Rust 发版编译缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-engine-release-windows-x64
+          cache-on-failure: true
+
+      - name: 下载并校验固定版本 unbound-installer 预编译工具链
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOL_DIR="tools/installer"
+          rm -rf "$TOOL_DIR"
+          mkdir -p "$TOOL_DIR"
+          BASE_URL="https://github.com/unbound-ui/unbound-installer/releases/download/${UNBOUND_INSTALLER_TAG}"
+
+          for bin in unbound-installer-cli.exe unbound-installer.exe unbound-launcher.exe unbound-updater-helper.exe; do
+            curl -fsSL "${BASE_URL}/${bin}" -o "${TOOL_DIR}/${bin}"
+          done
+
+          cat > "${TOOL_DIR}/EXPECTED.sha256" << EOF
+          ${UNBOUND_INSTALLER_CLI_SHA256}  unbound-installer-cli.exe
+          ${UNBOUND_INSTALLER_STUB_SHA256}  unbound-installer.exe
+          ${UNBOUND_LAUNCHER_SHA256}  unbound-launcher.exe
+          ${UNBOUND_UPDATER_HELPER_SHA256}  unbound-updater-helper.exe
+          EOF
+
+          (cd "$TOOL_DIR" && sha256sum -c EXPECTED.sha256)
+          "${TOOL_DIR}/unbound-installer-cli.exe" --version
+          "${TOOL_DIR}/unbound-launcher.exe" --version
+
+      - name: 缓存并准备 unbound-updater CLI
+        id: updater-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/unbound-updater.exe
+          key: windows-unbound-updater-cli-${{ env.UNBOUND_UPDATER_REV }}
+
+      - name: 安装固定版本 unbound-updater CLI（缓存未命中时）
+        if: steps.updater-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install --locked \
+            --git https://github.com/unbound-ui/unbound-updater \
+            --rev "$UNBOUND_UPDATER_REV" \
+            unbound-updater-cli
+          unbound-updater --version
+
+      - name: 构建 survivor-demo Release 可执行文件
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -p survivor-demo --target "$RUST_TARGET"
+
+      - name: 封装安装包、便携包与增量更新清单
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          IS_PRE: ${{ needs.prepare-release.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          REL_BIN="target/${RUST_TARGET}/release/survivor-demo.exe"
+          TOOL_DIR="tools/installer"
+          STAGE_DIR="stage-root"
+          DIST_DIR="release-dist"
+          UPDATER_OUT="updater-out"
+          PREV_ROOT="prev-releases"
+
+          rm -rf "$STAGE_DIR" "$DIST_DIR" "$UPDATER_OUT" "$PREV_ROOT"
+          mkdir -p "${STAGE_DIR}/game" "$DIST_DIR" "$UPDATER_OUT" "$PREV_ROOT"
+
+          # 1. 组装安装根目录（根放薄启动器 + 外部更新器 + launcher.toml，game/ 放纯净游戏本体）
+          cp "${TOOL_DIR}/unbound-launcher.exe" "${STAGE_DIR}/unbound-launcher.exe"
+          cp "${TOOL_DIR}/unbound-updater-helper.exe" "${STAGE_DIR}/unbound-updater-helper.exe"
+          cp "$REL_BIN" "${STAGE_DIR}/game/survivor-demo.exe"
+
+          python3 - "$VERSION" << 'PYEOF'
+          import re, sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+          launcher_toml = Path("packaging/launcher.toml").read_text(encoding="utf-8")
+          launcher_toml = re.sub(
+              r'(?m)^fallback_version\s*=\s*"[^"]*"',
+              f'fallback_version = "{version}"',
+              launcher_toml,
+              count=1,
+          )
+          Path("stage-root/launcher.toml").write_text(launcher_toml, encoding="utf-8")
+
+          installer_toml = Path("packaging/installer.toml").read_text(encoding="utf-8")
+          installer_toml = re.sub(
+              r'(?m)^version\s*=\s*"[^"]*"',
+              f'version = "{version}"',
+              installer_toml,
+              count=1,
+          )
+          Path("stage-installer.toml").write_text(installer_toml, encoding="utf-8")
+          PYEOF
+
+          # 2. 打包 Win11 Fluent 自解压安装包并验签
+          "${TOOL_DIR}/unbound-installer-cli.exe" validate stage-installer.toml
+          "${TOOL_DIR}/unbound-installer-cli.exe" pack \
+            --manifest stage-installer.toml \
+            --source "$STAGE_DIR" \
+            --stub "${TOOL_DIR}/unbound-installer.exe" \
+            --output "${DIST_DIR}/survivor-demo-setup-windows-x64.exe"
+          "${TOOL_DIR}/unbound-installer-cli.exe" verify "${DIST_DIR}/survivor-demo-setup-windows-x64.exe"
+
+          # 3. 打包便携版 ZIP（包含启动器与 game/survivor-demo.exe）
+          pwsh -NoProfile -Command "Compress-Archive -Path '${STAGE_DIR}/*' -DestinationPath '${DIST_DIR}/survivor-demo-portable-windows-x64.zip' -Force"
+          PORTABLE_SHA256="$(sha256sum "${DIST_DIR}/survivor-demo-portable-windows-x64.zip" | awk '{print $1}')"
+          PORTABLE_SIZE="$(wc -c < "${DIST_DIR}/survivor-demo-portable-windows-x64.zip" | tr -d '[:space:]')"
+
+          # 4. 拉取近 3 个历史稳定版便携包与清单，用于生成窗口=3 的二进制差分补丁
+          PREV_ARGS=()
+          PREV_TAGS="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 10 --json tagName,isDraft,isPrerelease --jq "[.[] | select(.isDraft == false and .isPrerelease == false and .tagName != \"${TAG}\") | .tagName][0:3][]" 2>/dev/null || true)"
+          for ptag in $PREV_TAGS; do
+            pdir="${PREV_ROOT}/${ptag}"
+            mkdir -p "$pdir"
+            if gh release download "$ptag" --repo "$GITHUB_REPOSITORY" \
+                -p "update-manifest-windows-x64.json" \
+                -p "survivor-demo-portable-windows-x64.zip" \
+                -D "$pdir" 2>/dev/null; then
+              if [ -f "${pdir}/update-manifest-windows-x64.json" ] && [ -f "${pdir}/survivor-demo-portable-windows-x64.zip" ]; then
+                pwsh -NoProfile -Command "Expand-Archive -Path '${pdir}/survivor-demo-portable-windows-x64.zip' -DestinationPath '${pdir}/unpacked' -Force"
+                if [ -d "${pdir}/unpacked/game" ]; then
+                  PREV_ARGS+=(--prev-manifest "${pdir}/update-manifest-windows-x64.json" --prev-dir "${pdir}/unpacked/game")
+                fi
+              fi
+            fi
+          done
+
+          # 5. 生成游戏更新清单（window=3、lz 压缩、0.70 阈值、min_launcher_version 门槛）
+          CHANNEL="stable"
+          if [ "$IS_PRE" = "true" ]; then
+            CHANNEL="preview"
+          fi
+          MIN_LAUNCHER_VER="${UNBOUND_INSTALLER_TAG#v}"
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+          unbound-updater pack-manifest \
+            --root "${STAGE_DIR}/game" \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --platform windows-x64 \
+            --asset-base-url "$BASE_URL" \
+            --compression lz \
+            --patch-threshold 0.70 \
+            --min-launcher-version "$MIN_LAUNCHER_VER" \
+            --full-package-url "${BASE_URL}/survivor-demo-portable-windows-x64.zip" \
+            --full-package-sha256 "$PORTABLE_SHA256" \
+            --full-package-size "$PORTABLE_SIZE" \
+            --full-package-compression zip \
+            --out-dir "$UPDATER_OUT" \
+            --out-manifest "${DIST_DIR}/update-manifest-windows-x64.json" \
+            "${PREV_ARGS[@]}"
+
+          # 将 pack-manifest 产出的单文件压缩资产与差分补丁复制到 release-dist 并校验清单完整性
+          find "$UPDATER_OUT" -maxdepth 1 -type f ! -name 'update-manifest*.json' -exec cp {} "$DIST_DIR/" \;
+          unbound-updater verify-manifest \
+            --manifest "${DIST_DIR}/update-manifest-windows-x64.json" \
+            --assets-dir "$DIST_DIR"
+
+          # 6. 生成标准 SHA256SUMS.txt 并回读校验
+          (
+            cd "$DIST_DIR"
+            rm -f SHA256SUMS.txt
+            sha256sum * | LC_ALL=C sort -k2 > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          echo "=== release-dist 产物列表 ==="
+          ls -lh "$DIST_DIR"
+          echo "=== SHA256SUMS.txt ==="
+          cat "${DIST_DIR}/SHA256SUMS.txt"
+
+      - name: 执行 Windows 真机安装与热更新端到端硬门禁
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-installer-windows.ps1 `
+            -SetupExe release-dist/survivor-demo-setup-windows-x64.exe `
+            -CliExe tools/installer/unbound-installer-cli.exe `
+            -ExpectedVersion $env:VERSION
+
+      - name: 上传全部发版产物至 GitHub Release（非演练模式）
+        if: needs.prepare-release.outputs.is_dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" release-dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+      - name: 上传 Workflow Artifact（演练与正式发版均留档）
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.prepare-release.outputs.artifact_name }}
+          path: release-dist/*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 输出发版摘要
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+          IS_DRY_RUN: ${{ needs.prepare-release.outputs.is_dry_run }}
+          IS_DRAFT: ${{ needs.prepare-release.outputs.is_draft }}
+          IS_PRE: ${{ needs.prepare-release.outputs.is_prerelease }}
+          ARTIFACT_NAME: ${{ needs.prepare-release.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          MODE="published"
+          if [ "$IS_DRY_RUN" = "true" ]; then
+            MODE="dry-run（仅 Workflow Artifact，未创建 Tag/Release）"
+          elif [ "$IS_DRAFT" = "true" ]; then
+            MODE="draft（草稿 Release）"
+          fi
+          {
+            echo "## Unbound Survivor 发版结果"
+            echo ""
+            echo "- **Tag**: \`${TAG}\`"
+            echo "- **模式**: ${MODE}"
+            echo "- **Prerelease**: \`${IS_PRE}\`"
+            echo "- **Workflow Artifact**: \`${ARTIFACT_NAME}\`"
+            echo "- **安装包直链**: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/survivor-demo-setup-windows-x64.exe\`"
+            echo ""
+            echo "### SHA256SUMS.txt"
+            echo ""
+            echo '```text'
+            cat release-dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

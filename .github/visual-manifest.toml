@@ -1,0 +1,84 @@
+# PENGJ_TEMPLATE_START
+# .github/visual-manifest.toml —— 声明式视觉交付契约（v2）
+# PENGJ_TEMPLATE_END
+
+schema_version = 2
+
+platforms = ["windows"]
+themes = ["default"]
+
+ui_paths = [
+  "apps/survivor-demo/src/**",
+  "crates/unbound-engine-ui/src/**",
+  "crates/unbound-engine-render/src/**",
+]
+
+[capture]
+artifact_source = "release"
+artifact_pattern = "survivor-demo-portable-windows-x64.zip"
+driver = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/capture-survivor-visuals.ps1"
+settle_timeout_ms = 8000
+
+[release.asset_patterns]
+windows = "survivor-demo-portable-windows-x64.zip"
+
+[defaults]
+viewport = "1280x720"
+launch_cmd = "cargo run -p survivor-demo"
+settle_timeout_ms = 8000
+
+[overlay]
+bridge_input_trace = false
+app_debug_env = ""
+
+[visual_status]
+issue_title = "[Visual Status]"
+mode = "hub-and-boards"
+label = "visual-board"
+regression_issue_title = "[Visual Regression]"
+regression_label = "visual-regression"
+
+[[visual_boards]]
+id = "survivor-demo"
+name = "Survivor Demo 核心玩法场景"
+watch_paths = [
+  "apps/survivor-demo/src/**",
+  "crates/unbound-engine-ui/src/**",
+  "crates/unbound-engine-render/src/**",
+]
+
+[[surfaces]]
+id = "title-menu"
+board = "survivor-demo"
+name = "主菜单标题页（Title Menu）"
+description = "展示 3D 背景视口与开局主菜单覆层"
+viewport = "1280x720"
+overlay = false
+states = [
+  { id = "default", description = "主菜单初始画面", media = "webp", script = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/capture-survivor-visuals.ps1" },
+]
+flows = []
+
+[[surfaces]]
+id = "combat-hud"
+board = "survivor-demo"
+name = "局内战斗 HUD（Combat HUD）"
+description = "展示 3D 第三人称战斗画面、血条、经验条、计时与冲刺指示"
+viewport = "1280x720"
+overlay = false
+states = [
+  { id = "default", description = "进入战斗后的 HUD 画面", media = "webp", script = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/capture-survivor-visuals.ps1" },
+]
+flows = []
+
+[[surfaces]]
+id = "pause-overlay"
+board = "survivor-demo"
+name = "暂停覆层（Pause Overlay）"
+description = "局内按 Esc 触发的暂停菜单覆层"
+viewport = "1280x720"
+overlay = false
+states = [
+  { id = "default", description = "暂停菜单覆层画面", media = "webp", script = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/capture-survivor-visuals.ps1" },
+]
+flows = []
