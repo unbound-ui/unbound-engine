@@ -1,17 +1,17 @@
 name: 手动发版流水线
 
-# 负责构建 Unbound Survivor Windows x64 正式安装包、便携包与增量更新清单：
-# 1. 拉取并 SHA-256 校验固定版本的 `unbound-installer` 预编译二进制（零源码耦合）；
-# 2. 构建 `survivor-demo --release` 并封装 `survivor-demo-setup-windows-x64.exe` 与便携包；
-# 3. 通过 `unbound-updater pack-manifest` 生成含 `--min-launcher-version` 与近 3 版本差分补丁的 `update-manifest-windows-x64.json`；
-# 4. 在 Windows 真机运行端到端静默安装 -> 离线快检 -> 本地模拟热更新 + 回执同步 -> 静默卸载硬门禁；
+# 负责构建 Unbound Survivor Windows x64 纯净游戏运行时资产、便携包与增量更新清单：
+# 1. 拉取并 SHA-256 校验固定版本的 `unbound-launcher.exe`（仅用于在线交付 E2E 门禁，不再将游戏与启动器捆绑）；
+# 2. 构建 `survivor-demo --release` 并打包纯净运行时 `survivor-demo-portable-windows-x64.zip`；
+# 3. 通过 `unbound-updater pack-manifest` 生成含 `--release-notes`、`--min-launcher-version` 与近 3 版本差分补丁的 `update-manifest-windows-x64.json`；
+# 4. 在 Windows 真机运行端到端在线拉取 -> 隔离目录安装 -> 最新态校验 -> 模拟增量热更新硬门禁；
 # 5. 上传全部产物与 `SHA256SUMS.txt` 至 GitHub Release。
 
 on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "目标发布标签（如 v0.1.0；填 auto 自动计算下一个补丁版本）"
+        description: "目标发布标签（如 v0.1.1；填 auto 自动计算下一个补丁版本）"
         required: false
         type: string
         default: "auto"
@@ -160,7 +160,7 @@ jobs:
           fi
 
   build-windows:
-    name: 构建与打包 Windows x64 安装包及增量更新清单
+    name: 构建与发布 Windows x64 纯净游戏资产及增量更新清单
     needs: prepare-release
     runs-on: windows-2025
     timeout-minutes: 60
@@ -168,12 +168,9 @@ jobs:
       contents: write
     env:
       RUST_TARGET: x86_64-pc-windows-msvc
-      UNBOUND_INSTALLER_TAG: "v0.6.1"
-      UNBOUND_INSTALLER_CLI_SHA256: "3fdaf8cd7906f634153d8c9243f754426ceaa4304131b7ba1acc44d95a9f34a5"
-      UNBOUND_INSTALLER_STUB_SHA256: "39219982566aed3dfead2307f32a6f6c3401d064bb6c13c34a017bc8396b1772"
-      UNBOUND_LAUNCHER_SHA256: "c60735ead9d1897a59edc4c12d1c1cc07ea9ab5ed2a0866547e4148d26814bf4"
-      UNBOUND_UPDATER_HELPER_SHA256: "14171a80d520e1c8eb037cd6d4cf07162745788ef6b73b06c89ab70ad260b2fd"
-      UNBOUND_UPDATER_REV: "e34a3bf2c9c57d80bdb638088e067d5b8c963a75"
+      UNBOUND_INSTALLER_TAG: "v0.6.2"
+      UNBOUND_LAUNCHER_SHA256: "cc41f5866bbb63f4b4cf514a12eae91389a6c65046382691400ce16a5e795bb3"
+      UNBOUND_UPDATER_REV: "29948eef06c7917e2a224afb2d5f2f21ae24ac9e"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -190,7 +187,7 @@ jobs:
           shared-key: unbound-engine-release-windows-x64
           cache-on-failure: true
 
-      - name: 下载并校验固定版本 unbound-installer 预编译工具链
+      - name: 下载并校验固定版本独立启动器（用于在线交付 E2E 验证）
         shell: bash
         run: |
           set -euo pipefail
@@ -199,19 +196,13 @@ jobs:
           mkdir -p "$TOOL_DIR"
           BASE_URL="https://github.com/unbound-ui/unbound-installer/releases/download/${UNBOUND_INSTALLER_TAG}"
 
-          for bin in unbound-installer-cli.exe unbound-installer.exe unbound-launcher.exe unbound-updater-helper.exe; do
-            curl -fsSL "${BASE_URL}/${bin}" -o "${TOOL_DIR}/${bin}"
-          done
+          curl -fsSL "${BASE_URL}/unbound-launcher.exe" -o "${TOOL_DIR}/unbound-launcher.exe"
 
           cat > "${TOOL_DIR}/EXPECTED.sha256" << EOF
-          ${UNBOUND_INSTALLER_CLI_SHA256}  unbound-installer-cli.exe
-          ${UNBOUND_INSTALLER_STUB_SHA256}  unbound-installer.exe
           ${UNBOUND_LAUNCHER_SHA256}  unbound-launcher.exe
-          ${UNBOUND_UPDATER_HELPER_SHA256}  unbound-updater-helper.exe
           EOF
 
           (cd "$TOOL_DIR" && sha256sum -c EXPECTED.sha256)
-          "${TOOL_DIR}/unbound-installer-cli.exe" --version
           "${TOOL_DIR}/unbound-launcher.exe" --version
 
       - name: 缓存并准备 unbound-updater CLI
@@ -238,69 +229,35 @@ jobs:
           set -euo pipefail
           cargo build --release -p survivor-demo --target "$RUST_TARGET"
 
-      - name: 封装安装包、便携包与增量更新清单
+      - name: 封装纯净游戏便携包与增量更新清单
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare-release.outputs.tag_name }}
           VERSION: ${{ needs.prepare-release.outputs.version }}
           IS_PRE: ${{ needs.prepare-release.outputs.is_prerelease }}
+          IS_DRY_RUN: ${{ needs.prepare-release.outputs.is_dry_run }}
         run: |
           set -euo pipefail
           REL_BIN="target/${RUST_TARGET}/release/survivor-demo.exe"
-          TOOL_DIR="tools/installer"
-          STAGE_DIR="stage-root"
+          STAGE_GAME="stage-game"
           DIST_DIR="release-dist"
           UPDATER_OUT="updater-out"
           PREV_ROOT="prev-releases"
 
-          rm -rf "$STAGE_DIR" "$DIST_DIR" "$UPDATER_OUT" "$PREV_ROOT"
-          mkdir -p "${STAGE_DIR}/game" "$DIST_DIR" "$UPDATER_OUT" "$PREV_ROOT"
+          rm -rf "$STAGE_GAME" "$DIST_DIR" "$UPDATER_OUT" "$PREV_ROOT"
+          mkdir -p "$STAGE_GAME" "$DIST_DIR" "$UPDATER_OUT" "$PREV_ROOT"
 
-          # 1. 组装安装根目录（根放薄启动器 + 外部更新器 + launcher.toml，game/ 放纯净游戏本体）
-          cp "${TOOL_DIR}/unbound-launcher.exe" "${STAGE_DIR}/unbound-launcher.exe"
-          cp "${TOOL_DIR}/unbound-updater-helper.exe" "${STAGE_DIR}/unbound-updater-helper.exe"
-          cp "$REL_BIN" "${STAGE_DIR}/game/survivor-demo.exe"
+          # 1. 组装纯净游戏运行时目录（零启动器/安装器文件，彻底进程与目录隔离）
+          cp "$REL_BIN" "${STAGE_GAME}/survivor-demo.exe"
 
-          python3 - "$VERSION" << 'PYEOF'
-          import re, sys
-          from pathlib import Path
-
-          version = sys.argv[1]
-          launcher_toml = Path("packaging/launcher.toml").read_text(encoding="utf-8")
-          launcher_toml = re.sub(
-              r'(?m)^fallback_version\s*=\s*"[^"]*"',
-              f'fallback_version = "{version}"',
-              launcher_toml,
-              count=1,
-          )
-          Path("stage-root/launcher.toml").write_text(launcher_toml, encoding="utf-8")
-
-          installer_toml = Path("packaging/installer.toml").read_text(encoding="utf-8")
-          installer_toml = re.sub(
-              r'(?m)^version\s*=\s*"[^"]*"',
-              f'version = "{version}"',
-              installer_toml,
-              count=1,
-          )
-          Path("stage-installer.toml").write_text(installer_toml, encoding="utf-8")
-          PYEOF
-
-          # 2. 打包 Win11 Fluent 自解压安装包并验签
-          "${TOOL_DIR}/unbound-installer-cli.exe" validate stage-installer.toml
-          "${TOOL_DIR}/unbound-installer-cli.exe" pack \
-            --manifest stage-installer.toml \
-            --source "$STAGE_DIR" \
-            --stub "${TOOL_DIR}/unbound-installer.exe" \
-            --output "${DIST_DIR}/survivor-demo-setup-windows-x64.exe"
-          "${TOOL_DIR}/unbound-installer-cli.exe" verify "${DIST_DIR}/survivor-demo-setup-windows-x64.exe"
-
-          # 3. 打包便携版 ZIP（包含启动器与 game/survivor-demo.exe）
-          pwsh -NoProfile -Command "Compress-Archive -Path '${STAGE_DIR}/*' -DestinationPath '${DIST_DIR}/survivor-demo-portable-windows-x64.zip' -Force"
+          # 2. 打包纯净游戏便携版 ZIP（供独立启动器首次下载或便携游玩）
+          pwsh -NoProfile -Command "Compress-Archive -Path '${STAGE_GAME}/*' -DestinationPath '${DIST_DIR}/survivor-demo-portable-windows-x64.zip' -Force"
           PORTABLE_SHA256="$(sha256sum "${DIST_DIR}/survivor-demo-portable-windows-x64.zip" | awk '{print $1}')"
           PORTABLE_SIZE="$(wc -c < "${DIST_DIR}/survivor-demo-portable-windows-x64.zip" | tr -d '[:space:]')"
 
-          # 4. 拉取近 3 个历史稳定版便携包与清单，用于生成窗口=3 的二进制差分补丁
+          # 3. 拉取近 3 个历史稳定版便携包与清单，用于生成窗口=3 的二进制差分补丁
+          # 兼容早期 v0.1.0（unpacked/game/）与新版纯净目录（unpacked/）
           PREV_ARGS=()
           PREV_TAGS="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 10 --json tagName,isDraft,isPrerelease --jq "[.[] | select(.isDraft == false and .isPrerelease == false and .tagName != \"${TAG}\") | .tagName][0:3][]" 2>/dev/null || true)"
           for ptag in $PREV_TAGS; do
@@ -314,12 +271,27 @@ jobs:
                 pwsh -NoProfile -Command "Expand-Archive -Path '${pdir}/survivor-demo-portable-windows-x64.zip' -DestinationPath '${pdir}/unpacked' -Force"
                 if [ -d "${pdir}/unpacked/game" ]; then
                   PREV_ARGS+=(--prev-manifest "${pdir}/update-manifest-windows-x64.json" --prev-dir "${pdir}/unpacked/game")
+                elif [ -f "${pdir}/unpacked/survivor-demo.exe" ]; then
+                  PREV_ARGS+=(--prev-manifest "${pdir}/update-manifest-windows-x64.json" --prev-dir "${pdir}/unpacked")
                 fi
               fi
             fi
           done
 
-          # 5. 生成游戏更新清单（window=3、lz 压缩、0.70 阈值、min_launcher_version 门槛）
+          # 4. 读取本次 GitHub Release 更新说明，写入 update-manifest 供启动器页面与托盘通知展示
+          RELEASE_NOTES=""
+          if [ "$IS_DRY_RUN" != "true" ]; then
+            RELEASE_NOTES="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' 2>/dev/null || true)"
+          fi
+          if [ -z "$RELEASE_NOTES" ]; then
+            RELEASE_NOTES="$(git log -n 8 --pretty=format:'- %s' 2>/dev/null || echo "Unbound Survivor ${TAG}")"
+          fi
+          NOTES_ARGS=()
+          if [ -n "$RELEASE_NOTES" ]; then
+            NOTES_ARGS+=(--release-notes "$RELEASE_NOTES")
+          fi
+
+          # 5. 生成游戏更新清单（window=3、lz 压缩、0.70 阈值、min_launcher_version 与 release_notes）
           CHANNEL="stable"
           if [ "$IS_PRE" = "true" ]; then
             CHANNEL="preview"
@@ -328,7 +300,7 @@ jobs:
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
 
           unbound-updater pack-manifest \
-            --root "${STAGE_DIR}/game" \
+            --root "$STAGE_GAME" \
             --version "$VERSION" \
             --channel "$CHANNEL" \
             --platform windows-x64 \
@@ -342,6 +314,7 @@ jobs:
             --full-package-compression zip \
             --out-dir "$UPDATER_OUT" \
             --out-manifest "${DIST_DIR}/update-manifest-windows-x64.json" \
+            "${NOTES_ARGS[@]}" \
             "${PREV_ARGS[@]}"
 
           # 将 pack-manifest 产出的单文件压缩资产与差分补丁复制到 release-dist 并校验清单完整性
@@ -363,14 +336,14 @@ jobs:
           echo "=== SHA256SUMS.txt ==="
           cat "${DIST_DIR}/SHA256SUMS.txt"
 
-      - name: 执行 Windows 真机安装与热更新端到端硬门禁
+      - name: 执行 Windows 真机独立启动器在线下载与增量热更新 E2E 硬门禁
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-installer-windows.ps1 `
-            -SetupExe release-dist/survivor-demo-setup-windows-x64.exe `
-            -CliExe tools/installer/unbound-installer-cli.exe `
+            -LauncherExe tools/installer/unbound-launcher.exe `
+            -DistDir release-dist `
             -ExpectedVersion $env:VERSION
 
       - name: 上传全部发版产物至 GitHub Release（非演练模式）
@@ -401,6 +374,7 @@ jobs:
           IS_DRAFT: ${{ needs.prepare-release.outputs.is_draft }}
           IS_PRE: ${{ needs.prepare-release.outputs.is_prerelease }}
           ARTIFACT_NAME: ${{ needs.prepare-release.outputs.artifact_name }}
+          LAUNCHER_TAG: ${{ env.UNBOUND_INSTALLER_TAG }}
         run: |
           set -euo pipefail
           MODE="published"
@@ -410,13 +384,15 @@ jobs:
             MODE="draft（草稿 Release）"
           fi
           {
-            echo "## Unbound Survivor 发版结果"
+            echo "## Unbound Survivor 在线交付发版结果"
             echo ""
             echo "- **Tag**: \`${TAG}\`"
             echo "- **模式**: ${MODE}"
             echo "- **Prerelease**: \`${IS_PRE}\`"
             echo "- **Workflow Artifact**: \`${ARTIFACT_NAME}\`"
-            echo "- **安装包直链**: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/survivor-demo-setup-windows-x64.exe\`"
+            echo "- **独立启动器安装包**: \`https://github.com/unbound-ui/unbound-installer/releases/download/${LAUNCHER_TAG}/unbound-launcher-setup-windows-x64.exe\`"
+            echo "- **游戏更新清单**: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/update-manifest-windows-x64.json\`"
+            echo "- **纯净便携包**: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/survivor-demo-portable-windows-x64.zip\`"
             echo ""
             echo "### SHA256SUMS.txt"
             echo ""
