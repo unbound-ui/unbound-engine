@@ -188,7 +188,7 @@ fn at_least_two_weapon_evolutions_appear_and_activate_on_level_up() {
         ),
     ];
 
-    for (weapon, passive, evo) in pairs {
+    for (weapon, passive, _evo) in pairs {
         let mut sim = started_sim(303);
         sim.set_weapon_level(weapon, MAX_BASE_WEAPON_LEVEL);
         sim.set_passive_level(passive, 1);
@@ -208,7 +208,7 @@ fn at_least_two_weapon_evolutions_appear_and_activate_on_level_up() {
             .position(|card| {
                 card.choice == UpgradeChoice::Weapon(weapon)
                     && card.next_level == EVOLVED_WEAPON_LEVEL
-                    && card.title == evo.title()
+                    && card.is_evolution
             })
             .expect("evolution card must be offered when base weapon is max and passive owned");
 

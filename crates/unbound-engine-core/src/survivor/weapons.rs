@@ -207,12 +207,11 @@ pub fn generate_upgrade_cards(
     let mut regular_pool = Vec::new();
 
     for &weapon in &ALL_WEAPONS {
-        if let Some(evo) = can_evolve_weapon(weapon, weapons, passives) {
+        if can_evolve_weapon(weapon, weapons, passives).is_some() {
             evolutions.push(UpgradeCard {
                 choice: UpgradeChoice::Weapon(weapon),
-                title: evo.title().to_owned(),
-                description: evo.description().to_owned(),
                 next_level: EVOLVED_WEAPON_LEVEL,
+                is_evolution: true,
             });
             continue;
         }
@@ -221,7 +220,11 @@ pub fn generate_upgrade_cards(
             .find(|w| w.kind == weapon)
             .map_or(0, |w| w.level);
         if current_level < MAX_BASE_WEAPON_LEVEL {
-            regular_pool.push(build_weapon_card(weapon, current_level + 1));
+            regular_pool.push(UpgradeCard {
+                choice: UpgradeChoice::Weapon(weapon),
+                next_level: current_level + 1,
+                is_evolution: false,
+            });
         }
     }
 
@@ -231,7 +234,11 @@ pub fn generate_upgrade_cards(
             .find(|p| p.kind == passive)
             .map_or(0, |p| p.level);
         if current_level < MAX_PASSIVE_LEVEL {
-            regular_pool.push(build_passive_card(passive, current_level + 1));
+            regular_pool.push(UpgradeCard {
+                choice: UpgradeChoice::Passive(passive),
+                next_level: current_level + 1,
+                is_evolution: false,
+            });
         }
     }
 
@@ -252,73 +259,12 @@ pub fn generate_upgrade_cards(
     while cards.len() < 3 {
         cards.push(UpgradeCard {
             choice: UpgradeChoice::Heal,
-            title: "Field Medkit".to_owned(),
-            description: "Restore 35% of max HP and trigger a cleansing pulse".to_owned(),
             next_level: 0,
+            is_evolution: false,
         });
     }
 
     cards
-}
-
-fn build_weapon_card(kind: WeaponKind, next_level: u8) -> UpgradeCard {
-    let (title, description) = match kind {
-        WeaponKind::ArcBolt => (
-            "Arc Bolt",
-            "Homing energy missiles that lock onto the nearest enemies",
-        ),
-        WeaponKind::OrbitBlade => (
-            "Orbit Blade",
-            "Spinning blades orbiting around you, knocking foes back",
-        ),
-        WeaponKind::MeteorOrb => (
-            "Meteor Orb",
-            "Calls down telegraphed explosive meteors over enemy clusters",
-        ),
-        WeaponKind::PiercingLance => (
-            "Piercing Lance",
-            "Boomerang energy lance that pierces enemies out and back",
-        ),
-        WeaponKind::PulseNova => (
-            "Pulse Nova",
-            "Close-range shockwave aura that damages and pushes crowds",
-        ),
-    };
-    UpgradeCard {
-        choice: UpgradeChoice::Weapon(kind),
-        title: title.to_owned(),
-        description: description.to_owned(),
-        next_level,
-    }
-}
-
-fn build_passive_card(kind: PassiveKind, next_level: u8) -> UpgradeCard {
-    let (title, description) = match kind {
-        PassiveKind::Haste => ("Haste Core", "Reduce all weapon cooldowns by 10%"),
-        PassiveKind::Might => (
-            "Might Gauntlet",
-            "Increase global damage by 18% and crit chance",
-        ),
-        PassiveKind::Magnet => (
-            "Magnet Field",
-            "Expand XP magnet radius by 28% and weapon area by 11%",
-        ),
-        PassiveKind::Swiftness => (
-            "Swift Boots",
-            "Increase move speed by 9% and reduce dash cooldown",
-        ),
-        PassiveKind::Vitality => ("Vitality Heart", "Increase max HP by 28 and heal the bonus"),
-        PassiveKind::Armor => (
-            "Aegis Plating",
-            "Add flat and percentage damage reduction against hits",
-        ),
-    };
-    UpgradeCard {
-        choice: UpgradeChoice::Passive(kind),
-        title: title.to_owned(),
-        description: description.to_owned(),
-        next_level,
-    }
 }
 
 /// 返回升级到下一级所需经验值（平滑递增曲线，适配 5 分钟紧凑单局）。

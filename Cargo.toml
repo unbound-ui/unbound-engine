@@ -33,6 +33,8 @@ unbound-gpu = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52f
 unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
 unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1", default-features = false }
 unbound-text = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
+unbound-i18n = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
+unbound-i18n-codegen = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
 
 # 轻量基础依赖（与 unbound-3d 保持一致）
 bytemuck = { version = "1.25", features = ["derive"] }

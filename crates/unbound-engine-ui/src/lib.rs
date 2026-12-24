@@ -1,27 +1,38 @@
-//! 局内外 UI 状态控制器、输入映射器、视图模型与 `unbound-ui` 覆层构建器。
+//! 局内外 UI 状态控制器、多语言词典、输入映射器、视图模型与 `unbound-ui` 覆层构建器。
 
 pub mod controller;
+pub mod i18n;
 pub mod input;
 pub mod overlay;
 pub mod viewmodel;
 
 pub use controller::{SurvivorUiController, UiScreen};
+pub use i18n::{
+    LocalePreference, SurvivorStrings, default_preferences_path, load_default_locale_preference,
+    load_locale_preference_from_path, save_default_locale_preference,
+    save_locale_preference_to_path,
+};
 pub use input::{DEFAULT_DASH_COOLDOWN_SECS, DashCooldownHud, DashCooldownTracker, InputMapper};
 pub use overlay::{SurvivorOverlayBuilder, UiOverlayBuilder, resolve_widget_action, widget_keys};
 pub use viewmodel::{
     BossBarView, ControlHintItem, EVOLUTION_LEVEL_THRESHOLD, HudViewModel, LevelUpViewModel,
     PassiveSlotView, PauseMenuViewModel, SURVIVAL_TARGET_SECS, SummaryViewModel,
     TitleMenuViewModel, UpgradeCardCategory, UpgradeCardView, WeaponSlotView, build_hud_view_model,
-    build_level_up_view_model, build_pause_view_model, build_summary_view_model, format_countdown,
-    format_mm_ss, is_evolution_card, passive_display_name, passive_icon_code, weapon_display_name,
-    weapon_icon_code,
+    build_hud_view_model_for_locale, build_level_up_view_model,
+    build_level_up_view_model_for_locale, build_pause_view_model,
+    build_pause_view_model_for_locale, build_summary_view_model,
+    build_summary_view_model_for_locale, format_countdown, format_mm_ss, is_evolution_card,
+    passive_display_name, passive_display_name_for_locale, passive_icon_code, weapon_display_name,
+    weapon_display_name_for_locale, weapon_icon_code,
 };
 
 #[cfg(test)]
 mod tests {
     use super::{
-        InputMapper, SurvivorOverlayBuilder, SurvivorUiController, UiOverlayBuilder, UiScreen,
-        UpgradeCardCategory, format_countdown, resolve_widget_action, widget_keys,
+        InputMapper, LocalePreference, SurvivorOverlayBuilder, SurvivorStrings,
+        SurvivorUiController, UiOverlayBuilder, UiScreen, UpgradeCardCategory, format_countdown,
+        load_locale_preference_from_path, resolve_widget_action, save_locale_preference_to_path,
+        widget_keys,
     };
     use unbound_app::prelude::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome};
     use unbound_app::testing::HeadlessTestHarness;
@@ -30,6 +41,7 @@ mod tests {
         GamePhase, HudSnapshot, PassiveKind, PassiveSlotHud, UiAction, UpgradeCard, UpgradeChoice,
         WeaponKind, WeaponSlotHud,
     };
+    use unbound_i18n::{Locale, global_locale};
 
     #[test]
     fn input_mapper_handles_wasd_arrows_dash_pause_and_card_hotkeys() {
@@ -123,15 +135,13 @@ mod tests {
             upgrade_cards: vec![
                 UpgradeCard {
                     choice: UpgradeChoice::Weapon(WeaponKind::ArcBolt),
-                    title: String::from("Arc Bolt"),
-                    description: String::from("Adds +1 lightning bolt."),
                     next_level: 2,
+                    is_evolution: false,
                 },
                 UpgradeCard {
                     choice: UpgradeChoice::Weapon(WeaponKind::OrbitBlade),
-                    title: String::from("Evolved Storm Blades"),
-                    description: String::from("Continuous high-speed orbit."),
                     next_level: 6,
+                    is_evolution: true,
                 },
             ],
             ..HudSnapshot::default()
@@ -163,6 +173,7 @@ mod tests {
             resolve_widget_action(widget_keys::BTN_RETURN_TITLE),
             Some(UiAction::ReturnToTitle)
         );
+        assert_eq!(resolve_widget_action(widget_keys::BTN_CYCLE_LANGUAGE), None);
     }
 
     #[test]
@@ -200,27 +211,25 @@ mod tests {
             upgrade_cards: vec![
                 UpgradeCard {
                     choice: UpgradeChoice::Weapon(WeaponKind::ArcBolt),
-                    title: String::from("Arc Overdrive"),
-                    description: String::from("Evolved chain lightning."),
                     next_level: 6,
+                    is_evolution: true,
                 },
                 UpgradeCard {
                     choice: UpgradeChoice::Passive(PassiveKind::Might),
-                    title: String::from("Might"),
-                    description: String::from("+15% global damage."),
                     next_level: 2,
+                    is_evolution: false,
                 },
                 UpgradeCard {
                     choice: UpgradeChoice::Heal,
-                    title: String::from("Field Repair"),
-                    description: String::from("Restore 30 HP."),
                     next_level: 0,
+                    is_evolution: false,
                 },
             ],
             boss_hp_ratio: Some(0.64),
         };
 
-        let controller = SurvivorUiController::default();
+        let mut controller = SurvivorUiController::default();
+        controller.set_locale_preference(LocalePreference::Fixed(Locale::EnUs));
         let hud_vm = controller.build_hud_view_model(&hud);
         assert_eq!(hud_vm.countdown_text, "01:55");
         assert_eq!(hud_vm.kills, 312);
@@ -248,6 +257,83 @@ mod tests {
         assert_eq!(summary_vm.survival_time_text, "03:05");
         assert_eq!(summary_vm.final_weapons.len(), 2);
         assert_eq!(summary_vm.final_passives.len(), 1);
+    }
+
+    #[test]
+    fn locale_preference_cycles_all_seven_locales_and_persists_roundtrip() {
+        let mut pref = LocalePreference::Auto;
+        assert_eq!(pref.as_tag(), "auto");
+
+        let mut visited = Vec::new();
+        for _ in 0..Locale::ALL.len() {
+            pref = pref.next();
+            if let LocalePreference::Fixed(locale) = pref {
+                visited.push(locale);
+            }
+        }
+        assert_eq!(visited, Locale::ALL);
+        assert_eq!(pref.next(), LocalePreference::Auto);
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("unbound-engine-i18n-test-{}", std::process::id()));
+        let pref_path = temp_dir.join("preferences.toml");
+        save_locale_preference_to_path(&pref_path, LocalePreference::Fixed(Locale::ZhCn))
+            .expect("save locale preference");
+        assert_eq!(
+            load_locale_preference_from_path(&pref_path),
+            LocalePreference::Fixed(Locale::ZhCn)
+        );
+        save_locale_preference_to_path(&pref_path, LocalePreference::Auto)
+            .expect("save auto preference");
+        assert_eq!(
+            load_locale_preference_from_path(&pref_path),
+            LocalePreference::Auto
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        // 解析未知标签与缺失文件安全回退至 Auto
+        assert_eq!(LocalePreference::from_tag("xx-ZZ"), LocalePreference::Auto);
+        assert_eq!(
+            LocalePreference::from_tag("ja-JP"),
+            LocalePreference::Fixed(Locale::JaJp)
+        );
+        let missing = std::env::temp_dir().join("unbound-engine-nonexistent-pref.toml");
+        assert_eq!(
+            load_locale_preference_from_path(&missing),
+            LocalePreference::Auto
+        );
+    }
+
+    #[test]
+    fn controller_switches_locales_and_syncs_global_locale_across_all_seven() {
+        let mut controller = SurvivorUiController::default();
+        let hud = HudSnapshot {
+            phase: GamePhase::LevelUp,
+            upgrade_cards: vec![UpgradeCard {
+                choice: UpgradeChoice::Weapon(WeaponKind::ArcBolt),
+                next_level: 6,
+                is_evolution: true,
+            }],
+            ..HudSnapshot::default()
+        };
+
+        for locale in Locale::ALL {
+            let active = controller.set_locale_preference(LocalePreference::Fixed(locale));
+            assert_eq!(active, locale);
+            assert_eq!(global_locale(), locale);
+
+            let strings = SurvivorStrings::for_locale(locale);
+            let title_vm = controller.build_title_view_model();
+            assert_eq!(title_vm.title, strings.title_heading);
+            assert!(title_vm.language_button_text.contains(locale.native_name()));
+
+            let level_vm = controller.build_level_up_view_model(&hud);
+            assert_eq!(level_vm.header, strings.level_up_header);
+            assert_eq!(level_vm.cards[0].title, strings.evo_storm_tempest);
+
+            let pause_vm = controller.build_pause_view_model(&hud);
+            assert_eq!(pause_vm.title, strings.pause_title);
+        }
     }
 
     struct OverlaySmokeApp {
@@ -309,21 +395,18 @@ mod tests {
                 upgrade_cards: vec![
                     UpgradeCard {
                         choice: UpgradeChoice::Weapon(WeaponKind::ArcBolt),
-                        title: String::from("Arc Bolt"),
-                        description: String::from("Fires an extra bolt."),
                         next_level: 4,
+                        is_evolution: false,
                     },
                     UpgradeCard {
                         choice: UpgradeChoice::Passive(PassiveKind::Swiftness),
-                        title: String::from("Swiftness"),
-                        description: String::from("+10% move speed."),
                         next_level: 1,
+                        is_evolution: false,
                     },
                     UpgradeCard {
                         choice: UpgradeChoice::Heal,
-                        title: String::from("Field Repair"),
-                        description: String::from("Heal 25 HP."),
                         next_level: 0,
+                        is_evolution: false,
                     },
                 ],
                 boss_hp_ratio: if phase == GamePhase::Playing {

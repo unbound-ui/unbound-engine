@@ -81,17 +81,15 @@ pub enum UpgradeChoice {
     Heal,
 }
 
-/// 面向 UI 展示的单张升级卡片快照。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 面向 UI 展示的单张升级卡片语义快照（纯数据契约，文案由 UI 层按当前语种渲染）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UpgradeCard {
     /// 选项载荷（提交 [`UiAction::SelectUpgrade`] 时回传对应索引）。
     pub choice: UpgradeChoice,
-    /// 英文标题标识（UI 层可按需映射本地化文案）。
-    pub title: String,
-    /// 英文简短效果描述。
-    pub description: String,
     /// 升级后的等级（恢复卡为 `0`）。
     pub next_level: u8,
+    /// 是否为超武进化卡片。
+    pub is_evolution: bool,
 }
 
 /// 每帧从 UI / 输入层送入仿真的输入状态快照。
