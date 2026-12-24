@@ -344,6 +344,37 @@ struct StackEntry {
     return_focus: ReturnFocusRecord,
 }
 
+/// Captured PIE snapshot of [`UiScreenStack`] including layers, focus traps, active focus,
+/// input source, and visual policy.
+#[derive(Debug, Clone)]
+pub struct UiScreenStackSnapshot {
+    entries: Vec<StackEntry>,
+    active_focus: Option<FocusId>,
+    input_source: UiInputSourceKind,
+    visual_policy: FocusVisualPolicy,
+    focus_ring_visible: bool,
+}
+
+impl UiScreenStackSnapshot {
+    /// Returns the number of layers captured in this snapshot.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when the captured screen stack was empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Returns the active focus target captured in this snapshot, if any.
+    #[must_use]
+    pub const fn active_focus(&self) -> Option<FocusId> {
+        self.active_focus
+    }
+}
+
 /// Declarative Screen / Popup / Modal UI stack manager.
 ///
 /// Guarantees:
@@ -537,6 +568,32 @@ impl UiScreenStack {
         self.focus_ring_visible = false;
     }
 
+    /// Captures a deterministic PIE snapshot of the current stack, focus traps, and focus state.
+    #[must_use]
+    pub fn capture_pie_snapshot(&self) -> UiScreenStackSnapshot {
+        UiScreenStackSnapshot {
+            entries: self.entries.clone(),
+            active_focus: self.active_focus,
+            input_source: self.input_source,
+            visual_policy: self.visual_policy,
+            focus_ring_visible: self.focus_ring_visible,
+        }
+    }
+
+    /// Zeroes all active screens, popups, nested focus traps, and focus state for PIE enter/exit.
+    pub fn reset_pie_state(&mut self) {
+        self.clear();
+    }
+
+    /// Restores the screen stack, nested focus traps, and focus state from a PIE snapshot.
+    pub fn restore_pie_snapshot(&mut self, snapshot: &UiScreenStackSnapshot) {
+        self.entries.clone_from(&snapshot.entries);
+        self.active_focus = snapshot.active_focus;
+        self.input_source = snapshot.input_source;
+        self.visual_policy = snapshot.visual_policy;
+        self.focus_ring_visible = snapshot.focus_ring_visible;
+    }
+
     /// Requests moving focus to `target`, strictly enforcing the topmost active `FocusTrap`.
     ///
     /// Returns `true` if `target` belongs to the active layer's scope and was accepted.
@@ -581,7 +638,7 @@ impl UiScreenStack {
         Some(next)
     }
 
-    /// Computes a deterministic 64-bit state hash for headless replay verification.
+    /// Computes a deterministic 64-bit state hash for headless replay and PIE verification.
     #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -589,6 +646,8 @@ impl UiScreenStack {
         for entry in &self.entries {
             hasher.write_u64(entry.descriptor.id.raw());
             hasher.write_u64(entry.descriptor.focus_trap.scope.raw());
+            hasher.write_u64(entry.return_focus.prior_focus.map_or(0, FocusId::raw));
+            hasher.write_u64(u64::from(entry.return_focus.prior_visual_active));
         }
         hasher.write_u64(self.active_focus.map_or(0, FocusId::raw));
         hasher.write_u64(match self.input_source {
@@ -596,6 +655,11 @@ impl UiScreenStack {
             UiInputSourceKind::Mouse => 2,
             UiInputSourceKind::Gamepad => 3,
             UiInputSourceKind::Touch => 4,
+        });
+        hasher.write_u64(match self.visual_policy {
+            FocusVisualPolicy::Auto => 1,
+            FocusVisualPolicy::Always => 2,
+            FocusVisualPolicy::Never => 3,
         });
         hasher.write_u64(u64::from(self.focus_ring_visible()));
         hasher.finish()

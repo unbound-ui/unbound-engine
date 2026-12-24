@@ -4,7 +4,7 @@
 //! L1 zero-cross-dependency architecture invariant) and 100% free of hardware or `gilrs` deps.
 
 use unbound_app::{FocusId, NavAction};
-use unbound_engine_core::Vec2;
+use unbound_engine_core::{DeterministicHasher, Vec2};
 
 use crate::stack::{UiInputSourceKind, UiScreenStack};
 
@@ -388,6 +388,17 @@ fn explicit_neighbor_for_dir(neighbors: SpatialFocusNeighbors, dir: Vec2) -> Opt
     }
 }
 
+/// Captured PIE snapshot of [`UiNavBridge`] configuration.
+///
+/// Restoring this snapshot unconditionally clears `stick_engaged` so held stick state never
+/// leaks across PIE boundaries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiNavBridgeSnapshot {
+    pub stick_deadzone: f32,
+    pub scroll_deadzone: f32,
+    pub spatial: Spatial2DNavigator,
+}
+
 /// Stateful bridge translating abstract engine input frames into pure semantic UI navigation events.
 #[derive(Debug, Clone)]
 pub struct UiNavBridge {
@@ -416,6 +427,60 @@ impl UiNavBridge {
             spatial: Spatial2DNavigator::default(),
             stick_engaged: false,
         }
+    }
+
+    /// Returns `true` while the navigation stick is currently latched past `stick_deadzone`.
+    #[must_use]
+    pub const fn is_stick_engaged(&self) -> bool {
+        self.stick_engaged
+    }
+
+    /// Captures a deterministic PIE snapshot of the navigation bridge configuration.
+    #[must_use]
+    pub const fn capture_pie_snapshot(&self) -> UiNavBridgeSnapshot {
+        UiNavBridgeSnapshot {
+            stick_deadzone: self.stick_deadzone,
+            scroll_deadzone: self.scroll_deadzone,
+            spatial: self.spatial,
+        }
+    }
+
+    /// Clears transient stick latch state for PIE enter/exit.
+    pub fn reset_pie_state(&mut self) {
+        self.stick_engaged = false;
+    }
+
+    /// Restores configuration from a PIE snapshot and unconditionally clears stick latch state.
+    pub fn restore_pie_snapshot(&mut self, snapshot: &UiNavBridgeSnapshot) {
+        self.stick_deadzone = snapshot.stick_deadzone;
+        self.scroll_deadzone = snapshot.scroll_deadzone;
+        self.spatial = snapshot.spatial;
+        self.stick_engaged = false;
+    }
+
+    /// Computes a deterministic 64-bit state hash for headless replay and PIE verification.
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_u64(u64::from(canonical_f32_bits(self.stick_deadzone)));
+        hasher.write_u64(u64::from(canonical_f32_bits(self.scroll_deadzone)));
+        hasher.write_u64(u64::from(canonical_f32_bits(
+            self.spatial.config.min_direction_cos,
+        )));
+        hasher.write_u64(u64::from(canonical_f32_bits(
+            self.spatial.config.cross_gap_weight,
+        )));
+        hasher.write_u64(u64::from(canonical_f32_bits(
+            self.spatial.config.cross_center_weight,
+        )));
+        hasher.write_u64(u64::from(canonical_f32_bits(
+            self.spatial.config.angle_weight,
+        )));
+        hasher.write_u64(u64::from(canonical_f32_bits(
+            self.spatial.config.primary_center_weight,
+        )));
+        hasher.write_u64(u64::from(self.stick_engaged));
+        hasher.finish()
     }
 
     /// Translates an abstract [`UiActionFrame`] into semantic [`UiSemanticNavEvent`] values
@@ -483,5 +548,15 @@ impl UiNavBridge {
         } else {
             None
         }
+    }
+}
+
+fn canonical_f32_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0.0_f32.to_bits()
+    } else if v.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        v.to_bits()
     }
 }

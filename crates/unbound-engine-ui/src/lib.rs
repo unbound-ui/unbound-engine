@@ -10,10 +10,12 @@ pub mod projection;
 pub mod runtime;
 pub mod stack;
 
-pub use arbiter::{HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter};
+pub use arbiter::{
+    HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter, UiInputArbiterSnapshot,
+};
 pub use hud::{
     CooldownSlotEntry, FloatingTextEntry, HudAnimClockKind, HudBarEntry, HudDirtyState,
-    HudFastPath, HudSpring, HudTimeDelta, RenderTransform2D,
+    HudFastPath, HudFastPathSnapshot, HudSpring, HudTimeDelta, RenderTransform2D,
 };
 pub use i18n::{
     LocalePreference, default_preferences_path, load_default_locale_preference,
@@ -23,20 +25,23 @@ pub use i18n::{
 pub use input::InputMapper;
 pub use nav_bridge::{
     Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode,
-    UI_SCROLL_AXIS_SCALE, UiAbstractAction, UiActionFrame, UiNavBridge, UiScrollAxis,
-    UiSemanticNavEvent,
+    UI_SCROLL_AXIS_SCALE, UiAbstractAction, UiActionFrame, UiNavBridge, UiNavBridgeSnapshot,
+    UiScrollAxis, UiSemanticNavEvent,
 };
 pub use projection::{
     BEHIND_CAMERA_W_EPSILON, CanvasScaler, ProjectedAnchor2D, REFERENCE_RESOLUTION, SafeAreaInsets,
-    ScalePolicy, ScreenLayoutMetrics, UiPassOrder, UiRenderPassContract, WorldAnchor3D,
-    extract_ecs_world_anchors, interpolate_world_position, project_world_to_screen,
+    SafeAreaProjectedAnchor, ScalePolicy, ScreenLayoutMetrics, UiPassOrder, UiRenderPassContract,
+    WorldAnchor3D, extract_ecs_world_anchors, extract_ecs_world_anchors_with_metrics,
+    interpolate_world_position, map_anchors_to_safe_area, project_world_anchors_batch,
+    project_world_anchors_batch_visible, project_world_to_screen,
 };
 pub use runtime::{
-    UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime, UiSubsystem,
+    UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime,
+    UiRuntimePieSnapshot, UiSubsystem,
 };
 pub use stack::{
     FocusTrapSpec, InputConfig, ScreenDescriptor, ScreenId, ScreenLayerKind, UiInputMode,
-    UiInputSourceKind, UiScreenStack,
+    UiInputSourceKind, UiScreenStack, UiScreenStackSnapshot,
 };
 
 #[cfg(test)]

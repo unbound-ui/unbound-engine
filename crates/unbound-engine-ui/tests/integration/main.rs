@@ -8,21 +8,26 @@
 //!    `Expand` / `Integer` scaling, Safe Area offsets, and post-tonemap UI pass contract.
 //! 4. Headless `unbound-headless` (`TestClock`) virtual-clock pause-state unscaled UI animation
 //!    convergence, pooled `Volatile` HUD widgets, and pure Vulkan 1.3 SPIR-V shader validation.
+//! 5. Repeated PIE enter/exit snapshot rollback (including panic-abort recovery), locked-key
+//!    teardown, and batch 3D anchor + multi-resolution safe-area integration APIs.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_app::{
     AppKey, ClockMode, FocusCause, FocusId, FocusTrapLevel, NavAction, PointerButton, ScopeId,
     TestClock,
 };
 use unbound_engine_core::{
-    EngineApp, FixedTimestepClock, Mat4, PreviousTransform, Transform, Vec2, Vec3, Vec4,
+    EngineApp, FixedTimestepClock, Mat4, PreviousTransform, Transform, Vec2, Vec3, Vec4, World,
 };
 use unbound_engine_ui::{
     CanvasScaler, HudAnimClockKind, HudFastPath, HudRootContainer, HudTimeDelta, InputRouteTarget,
-    LocalePreference, REFERENCE_RESOLUTION, RenderTransform2D, SafeAreaInsets, ScalePolicy,
-    ScreenDescriptor, ScreenId, SpatialFocusNeighbors, SpatialFocusNode, SwallowKey,
-    UiAbstractAction, UiActionFrame, UiInputArbiter, UiInputMode, UiInputSourceKind, UiNavBridge,
-    UiPassOrder, UiPlugin, UiRenderPassContract, UiRuntime, UiScreenStack, UiSemanticNavEvent,
-    WorldAnchor3D, project_world_to_screen,
+    LocalePreference, REFERENCE_RESOLUTION, RenderTransform2D, SafeAreaInsets,
+    SafeAreaProjectedAnchor, ScalePolicy, ScreenDescriptor, ScreenId, SpatialFocusNeighbors,
+    SpatialFocusNode, SwallowKey, UiAbstractAction, UiActionFrame, UiInputArbiter, UiInputMode,
+    UiInputSourceKind, UiNavBridge, UiPassOrder, UiPlugin, UiRenderPassContract, UiRuntime,
+    UiScreenStack, UiSemanticNavEvent, WorldAnchor3D, map_anchors_to_safe_area,
+    project_world_anchors_batch, project_world_anchors_batch_visible, project_world_to_screen,
 };
 use unbound_ui::gpu::NineSliceInsets;
 use unbound_ui::math::Rect;
@@ -49,6 +54,16 @@ fn test_view_proj(eye: Vec3, target: Vec3, up: Vec3, fov_y: f32, aspect: f32) ->
         Vec4::new(0.0, 0.0, r * near, 0.0),
     );
     proj * view
+}
+
+fn minimal_valid_spirv() -> Vec<u8> {
+    let mut valid_spirv = Vec::with_capacity(20);
+    valid_spirv.extend_from_slice(&0x0723_0203u32.to_le_bytes());
+    valid_spirv.extend_from_slice(&0x0001_0300u32.to_le_bytes());
+    valid_spirv.extend_from_slice(&0u32.to_le_bytes());
+    valid_spirv.extend_from_slice(&1u32.to_le_bytes());
+    valid_spirv.extend_from_slice(&0u32.to_le_bytes());
+    valid_spirv
 }
 
 #[test]
@@ -413,12 +428,7 @@ fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extrac
 
     // Pure Vulkan 1.3 SPIR-V shader validation contract (rejects invalid bytes, accepts valid header).
     assert!(hud.register_spirv_shader("bad", &[0u8; 8]).is_err());
-    let mut valid_spirv = Vec::with_capacity(20);
-    valid_spirv.extend_from_slice(&0x0723_0203u32.to_le_bytes());
-    valid_spirv.extend_from_slice(&0x0001_0300u32.to_le_bytes());
-    valid_spirv.extend_from_slice(&0u32.to_le_bytes());
-    valid_spirv.extend_from_slice(&1u32.to_le_bytes());
-    valid_spirv.extend_from_slice(&0u32.to_le_bytes());
+    let valid_spirv = minimal_valid_spirv();
     let shader_id = hud
         .register_spirv_shader("cooldown_mask", &valid_spirv)
         .expect("valid SPIR-V header should register");
@@ -466,4 +476,351 @@ fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extrac
     assert!(anchor.visible);
     assert!((anchor.screen_position.x - 960.0).abs() < 15.0);
     assert!(ui.hud.pause_menu_spring().value > 0.0);
+}
+
+#[test]
+fn pie_repeated_enter_exit_cycles_leave_zero_residual_state_and_preserve_hash() {
+    let mut ui = UiRuntime::new();
+    ui.hud = HudFastPath::with_floating_capacity(8);
+    ui.scaler = CanvasScaler::new(
+        REFERENCE_RESOLUTION,
+        ScalePolicy::Expand,
+        SafeAreaInsets::new(32.0, 16.0, 32.0, 16.0),
+    );
+    let _ = ui.set_viewport(Vec2::new(2560.0, 1080.0));
+    let shader_id = ui
+        .hud
+        .register_spirv_shader("pie_surviving_shader", &minimal_valid_spirv())
+        .expect("valid SPIR-V shader registers");
+
+    let pre_enter_hash = ui.state_hash();
+    let view_proj = test_view_proj(
+        Vec3::new(0.0, 4.0, 10.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        std::f32::consts::FRAC_PI_2,
+        16.0 / 9.0,
+    );
+
+    // Repeat 3 normal PIE sessions plus 1 panic-aborted PIE session.
+    for cycle in 0..4u64 {
+        let snapshot = ui.enter_pie();
+        assert!(snapshot.stack().is_empty());
+        assert_eq!(snapshot.hud().floating_capacity(), 8);
+        assert_eq!(snapshot.hud().active_floating_text_count(), 0);
+
+        let pie_result = catch_unwind(AssertUnwindSafe(|| {
+            // Push nested Screen -> Popup -> Modal focus traps.
+            let f_resume = FocusId::new(10 + cycle * 10);
+            let f_pop = FocusId::new(11 + cycle * 10);
+            let f_modal = FocusId::new(12 + cycle * 10);
+            ui.stack.push(ScreenDescriptor::screen(
+                ScreenId::from_name("pie_pause"),
+                ScopeId::from_raw(100),
+                true,
+                Some(f_resume),
+                vec![f_resume],
+            ));
+            ui.stack.push(ScreenDescriptor::popup(
+                ScreenId::from_name("pie_popup"),
+                ScopeId::from_raw(200),
+                Some(f_pop),
+                vec![f_pop],
+            ));
+            ui.stack.push(ScreenDescriptor::modal(
+                ScreenId::from_name("pie_modal"),
+                ScopeId::from_raw(300),
+                true,
+                Some(f_modal),
+                vec![f_modal],
+            ));
+            assert_eq!(ui.stack.trap_depth(), 3);
+            assert_eq!(ui.stack.active_input_mode(), UiInputMode::UiOnly);
+
+            // Engage navigation stick and lock multiple keys in swallowed_until_released.
+            let frame = UiActionFrame {
+                source: UiInputSourceKind::Gamepad,
+                triggered_actions: vec![UiAbstractAction::Confirm],
+                nav_stick: Vec2::new(0.9, 0.0),
+                scroll_stick: Vec2::ZERO,
+            };
+            let _ = ui.nav_bridge.translate_frame(&frame, &mut ui.stack);
+            assert!(ui.nav_bridge.is_stick_engaged());
+
+            ui.arbiter
+                .swallow_until_released(SwallowKey::from_app_key(AppKey::Escape));
+            ui.arbiter
+                .swallow_until_released(SwallowKey::from_pointer_button(PointerButton::Left));
+            ui.arbiter
+                .swallow_until_released(SwallowKey::GamepadButton(1));
+            assert_eq!(ui.arbiter.swallowed_count(), 3);
+
+            // Overflow floating text pool and dirty bars, cooldowns, pause spring, and anchors.
+            ui.hud
+                .upsert_bar(1, 0.4, [128.0, 16.0], NineSliceInsets::uniform(4.0));
+            ui.hud.upsert_cooldown_slot(0, None).trigger(3.0);
+            ui.hud.pause_menu_spring_mut().set_target(1.0);
+            let _ = ui.step_animations(1.0 / 60.0, 1.0 / 60.0);
+            for i in 0..16u32 {
+                ui.hud.spawn_floating_text(
+                    format!("-{}", 10 + i),
+                    Vec2::new(100.0 + i as f32 * 4.0, 200.0),
+                    Vec2::new(0.0, -30.0),
+                    0.8,
+                    HudAnimClockKind::Scaled,
+                );
+            }
+            assert_eq!(ui.hud.active_floating_text_count(), 8);
+
+            let mut world = World::new();
+            let _ = world.spawn((
+                Transform::from_translation(Vec3::ZERO),
+                WorldAnchor3D::new(99, Vec3::new(0.0, 1.5, 0.0)),
+            ));
+            let extracted = ui.extract_world_anchors(&world, view_proj, 1.0);
+            assert_eq!(extracted.len(), 1);
+
+            if cycle == 3 {
+                panic!("simulated PIE gameplay panic");
+            }
+        }));
+
+        if cycle == 3 {
+            assert!(pie_result.is_err());
+        } else {
+            assert!(pie_result.is_ok());
+        }
+
+        // Unconditional PIE rollback (both normal exit and panic recovery).
+        ui.exit_pie(&snapshot);
+
+        assert_eq!(ui.state_hash(), pre_enter_hash);
+        assert!(ui.stack.is_empty());
+        assert_eq!(ui.stack.trap_depth(), 0);
+        assert!(ui.stack.active_focus().is_none());
+        assert!(!ui.stack.focus_ring_visible());
+        assert_eq!(ui.stack.active_input_mode(), UiInputMode::Game);
+        assert!(!ui.stack.simulation_paused());
+        assert!(!ui.nav_bridge.is_stick_engaged());
+        assert_eq!(ui.arbiter.swallowed_count(), 0);
+        assert_eq!(ui.hud.active_floating_text_count(), 0);
+        assert_eq!(ui.hud.floating_capacity(), 8);
+        assert!(ui.hud.bars().is_empty());
+        assert!(ui.hud.cooldown_slots().is_empty());
+        assert_eq!(ui.hud.pause_menu_spring().value, 0.0);
+        assert!(ui.projected_anchors.is_empty());
+        assert!(ui.active_view_proj.is_none());
+        assert!(ui.hud.shader_registry().get(shader_id).is_some());
+    }
+
+    // Verify restoring a non-empty pre-PIE editor stack while still clearing swallowed keys.
+    let editor_btn = FocusId::new(501);
+    ui.stack.push(ScreenDescriptor::screen(
+        ScreenId::from_name("editor_shell"),
+        ScopeId::from_raw(500),
+        false,
+        Some(editor_btn),
+        vec![editor_btn],
+    ));
+    let editor_hash = ui.state_hash();
+    let editor_snapshot = ui.enter_pie();
+    assert!(ui.stack.is_empty());
+    ui.arbiter
+        .swallow_until_released(SwallowKey::LogicalAction(7));
+    ui.exit_pie(&editor_snapshot);
+    assert_eq!(ui.state_hash(), editor_hash);
+    assert_eq!(ui.stack.len(), 1);
+    assert_eq!(ui.stack.active_focus(), Some(editor_btn));
+    assert_eq!(ui.arbiter.swallowed_count(), 0);
+}
+
+#[test]
+fn pie_exit_clears_swallowed_keys_and_prevents_stuck_input_locks() {
+    let mut ui = UiRuntime::new();
+    let snapshot = ui.enter_pie();
+
+    let esc = SwallowKey::from_app_key(AppKey::Escape);
+    let left_click = SwallowKey::from_pointer_button(PointerButton::Left);
+    let pad_b = SwallowKey::GamepadButton(2);
+    let cancel_action = SwallowKey::LogicalAction(42);
+
+    ui.arbiter.swallow_until_released(esc);
+    ui.arbiter.swallow_until_released(left_click);
+    ui.arbiter.swallow_until_released(pad_b);
+    ui.arbiter.swallow_until_released(cancel_action);
+    assert_eq!(ui.arbiter.swallowed_count(), 4);
+
+    // Before PIE exit, every locked key/button is suppressed even when stack is empty.
+    assert_eq!(
+        ui.arbiter.route_digital(esc, true, false, &ui.stack),
+        InputRouteTarget::Swallowed
+    );
+    assert_eq!(
+        ui.arbiter.route_digital(pad_b, true, true, &ui.stack),
+        InputRouteTarget::Swallowed
+    );
+    assert_eq!(
+        ui.arbiter.route_pointer(
+            Vec2::new(400.0, 300.0),
+            Some(PointerButton::Left),
+            true,
+            &ui.stack,
+            &[],
+        ),
+        InputRouteTarget::Swallowed
+    );
+
+    // Exit PIE without ever receiving physical release events: locks must be completely cleared.
+    ui.exit_pie(&snapshot);
+    assert_eq!(ui.arbiter.swallowed_count(), 0);
+    assert!(!ui.arbiter.is_swallowed(esc));
+    assert!(!ui.arbiter.is_swallowed(left_click));
+    assert!(!ui.arbiter.is_swallowed(pad_b));
+    assert!(!ui.arbiter.is_swallowed(cancel_action));
+
+    // Fresh presses immediately route to Game without requiring phantom release edges.
+    assert_eq!(
+        ui.arbiter.route_digital(esc, true, false, &ui.stack),
+        InputRouteTarget::Game
+    );
+    assert_eq!(
+        ui.arbiter.route_digital(pad_b, true, true, &ui.stack),
+        InputRouteTarget::Game
+    );
+    assert_eq!(
+        ui.arbiter.route_pointer(
+            Vec2::new(400.0, 300.0),
+            Some(PointerButton::Left),
+            true,
+            &ui.stack,
+            &[],
+        ),
+        InputRouteTarget::Game
+    );
+}
+
+#[test]
+fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
+    let view_proj = test_view_proj(
+        Vec3::new(0.0, 2.0, 10.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        std::f32::consts::FRAC_PI_2,
+        16.0 / 9.0,
+    );
+
+    // Unsorted standalone anchors: center visible, far-right off-safe-area, and behind camera.
+    let anchors = [
+        WorldAnchor3D::at_world_pos(30, Vec3::new(0.0, 2.0, 25.0), Vec3::ZERO),
+        WorldAnchor3D::at_world_pos(10, Vec3::ZERO, Vec3::ZERO),
+        WorldAnchor3D::at_world_pos(20, Vec3::new(22.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+    ];
+
+    let safe = SafeAreaInsets::new(64.0, 36.0, 64.0, 36.0);
+    let mut ui = UiRuntime::new();
+    ui.scaler = CanvasScaler::new(REFERENCE_RESOLUTION, ScalePolicy::Expand, safe);
+
+    // 1. 21:9 ultrawide Expand mode: batch projection sorts deterministically by id.
+    let ultrawide = ui.set_viewport(Vec2::new(2560.0, 1080.0));
+    let mut all_projected = Vec::new();
+    project_world_anchors_batch(&anchors, view_proj, &ultrawide, &mut all_projected);
+    assert_eq!(
+        all_projected.iter().map(|a| a.id).collect::<Vec<_>>(),
+        vec![10, 20, 30]
+    );
+    assert!(all_projected[0].is_on_screen());
+    assert!(all_projected[0].is_in_safe_area(&ultrawide));
+    assert!(!all_projected[2].visible);
+    assert!(all_projected[2].behind_camera);
+
+    // Visible-only batch drops behind-camera entry cleanly.
+    let mut visible_only = Vec::new();
+    project_world_anchors_batch_visible(&anchors, view_proj, &ultrawide, &mut visible_only);
+    assert_eq!(
+        visible_only.iter().map(|a| a.id).collect::<Vec<_>>(),
+        vec![10, 20]
+    );
+
+    // Safe-area mapping clamps out-of-bounds prompt into [safe_min + pad, safe_max - pad].
+    let pad = Vec2::new(40.0, 20.0);
+    let mut mapped: Vec<SafeAreaProjectedAnchor> = Vec::new();
+    map_anchors_to_safe_area(&visible_only, &ultrawide, pad, &mut mapped);
+    assert_eq!(mapped.len(), 2);
+    assert!(mapped[0].in_safe_area);
+    assert!(!mapped[1].in_safe_area);
+    assert!(
+        (mapped[1].safe_position.x - (ultrawide.safe_area_max().x - pad.x)).abs() < 1e-3,
+        "off-right anchor should clamp to right safe-area bound minus padding"
+    );
+
+    // 2. 2560x1440 Integer mode: verify logical <-> physical pixel roundtrip & normalized anchors.
+    ui.scaler.policy = ScalePolicy::Integer;
+    let qhd = ui.set_viewport(Vec2::new(2560.0, 1440.0));
+    let top_left_hud = qhd.map_normalized_to_safe_area(Vec2::new(0.0, 0.0));
+    let bottom_right_hud = qhd.map_normalized_to_safe_area(Vec2::new(1.0, 1.0));
+    assert_eq!(top_left_hud, Vec2::new(64.0, 36.0));
+    assert_eq!(bottom_right_hud, Vec2::new(1856.0, 1044.0));
+    let physical = qhd.logical_to_physical(top_left_hud);
+    assert_eq!(physical, Vec2::new(384.0, 216.0));
+    assert_eq!(qhd.physical_to_logical(physical), top_left_hud);
+
+    // 3. UiRuntime integration helpers: safe batch + ECS binary-search lookup + world floating text.
+    let mut runtime_safe = Vec::new();
+    ui.project_world_anchors_safe(&anchors, view_proj, pad, &mut runtime_safe);
+    assert_eq!(
+        runtime_safe
+            .iter()
+            .map(|a| a.projected.id)
+            .collect::<Vec<_>>(),
+        vec![10, 20, 30]
+    );
+
+    let mut world = World::new();
+    let _ = world.spawn((
+        Transform::from_translation(Vec3::ZERO),
+        WorldAnchor3D::new(500, Vec3::ZERO),
+    ));
+    let _ = world.spawn((
+        Transform::from_translation(Vec3::new(0.0, 2.0, 25.0)),
+        WorldAnchor3D::new(250, Vec3::ZERO),
+    ));
+    let extracted = ui.extract_world_anchors(&world, view_proj, 1.0);
+    assert_eq!(extracted.len(), 2);
+    assert!(ui.projected_anchor(500).is_some_and(|a| a.visible));
+    assert!(ui.projected_anchor(250).is_some_and(|a| a.behind_camera));
+    assert!(ui.projected_anchor(999).is_none());
+
+    // Behind-camera floating text is culled (returns None); front anchor spawns clamped floating text.
+    let culled = ui.spawn_world_floating_text(
+        anchors[0],
+        view_proj,
+        "hidden",
+        Vec2::new(0.0, -20.0),
+        0.5,
+        HudAnimClockKind::Scaled,
+        true,
+        pad,
+    );
+    assert!(culled.is_none());
+    assert_eq!(ui.hud.active_floating_text_count(), 0);
+
+    let spawned = ui.spawn_world_floating_text(
+        anchors[2],
+        view_proj,
+        "-128",
+        Vec2::new(0.0, -40.0),
+        0.6,
+        HudAnimClockKind::Scaled,
+        true,
+        pad,
+    );
+    assert!(spawned.is_some());
+    assert_eq!(ui.hud.active_floating_text_count(), 1);
+    let active_entry = ui
+        .hud
+        .floating_texts()
+        .iter()
+        .find(|entry| entry.active)
+        .expect("active floating text entry");
+    assert!(qhd.contains_in_safe_area(active_entry.transform.translation));
 }
