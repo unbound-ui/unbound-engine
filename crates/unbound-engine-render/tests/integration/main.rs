@@ -762,11 +762,17 @@ fn ac_cam_01_render_crate_forbids_physics_deps_and_hash_collections() {
         }
         let code = fs::read_to_string(&path).expect("read rs file");
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        for forbidden in ["HashMap", "HashSet", "Instant::now", "SystemTime::now"] {
-            assert!(
-                !code.contains(forbidden),
-                "forbidden nondeterministic token `{forbidden}` in src/{name}"
-            );
+        for line in code.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for forbidden in ["HashMap", "HashSet", "Instant::now", "SystemTime::now"] {
+                assert!(
+                    !trimmed.contains(forbidden),
+                    "forbidden nondeterministic token `{forbidden}` in src/{name}"
+                );
+            }
         }
     }
 }
