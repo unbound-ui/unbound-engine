@@ -223,35 +223,84 @@ mod tests {
             "Cargo.lock must not contain rkyv 0.7.x"
         );
 
-        // rapier3d 0.36 引入的 nalgebra 0.35 在上游声明了未启用的 optional convert-glam030..032 特性，
-        // Cargo 仍会将可选依赖写入 Cargo.lock；此处精确验证存在唯一 glam 0.33.x，且除 nalgebra 外
-        // 没有任何包引用其他次版本的 glam。
-        let glam_033_count = lockfile
-            .matches("name = \"glam\"\nversion = \"0.33.")
-            .count();
-        assert!(
-            glam_033_count <= 1,
-            "Cargo.lock must contain at most one glam 0.33.x version, found {glam_033_count}"
-        );
-        for pkg in lockfile.split("[[package]]").skip(1) {
-            let pkg_name = pkg
-                .lines()
-                .find_map(|line| line.strip_prefix("name = \""))
-                .and_then(|rest| rest.strip_suffix('"'))
-                .unwrap_or("");
-            if pkg_name == "nalgebra" {
-                continue;
+        // 校验所有 workspace 成员 crate（unbound-engine*、unbound-3d*）仅直接依赖单一 glam 0.33.x 版本，
+        // 同时允许 M0 锁定第三方依赖（如 nalgebra / landmass / dodgy_2d）在 Cargo.lock 中保留私有传递 glam 版本。
+        let mut all_glam_versions = std::collections::BTreeSet::new();
+        let mut workspace_glam_versions = std::collections::BTreeSet::new();
+        for block in lockfile.split("[[package]]").skip(1) {
+            let mut pkg_name = None;
+            let mut pkg_version = None;
+            let mut in_deps = false;
+            let mut direct_glam_deps = Vec::new();
+            for raw_line in block.lines() {
+                let line = raw_line.trim();
+                if let Some(rest) = line.strip_prefix("name = \"")
+                    && let Some(name) = rest.strip_suffix('"')
+                {
+                    pkg_name = Some(name);
+                } else if let Some(rest) = line.strip_prefix("version = \"")
+                    && let Some(ver) = rest.strip_suffix('"')
+                {
+                    pkg_version = Some(ver);
+                } else if line == "dependencies = [" {
+                    in_deps = true;
+                } else if in_deps {
+                    if line == "]" {
+                        in_deps = false;
+                    } else {
+                        let dep = line.trim_end_matches(',').trim_matches('"');
+                        if dep == "glam" {
+                            direct_glam_deps.push(None);
+                        } else if let Some(ver_part) = dep.strip_prefix("glam ") {
+                            let ver = ver_part.split_whitespace().next().unwrap_or(ver_part);
+                            direct_glam_deps.push(Some(ver.to_string()));
+                        }
+                    }
+                }
             }
-            for line in pkg.lines() {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("\"glam ") {
-                    assert!(
-                        rest.starts_with("0.33."),
-                        "package `{pkg_name}` must only depend on glam 0.33.x, found {trimmed}"
-                    );
+            if pkg_name == Some("glam")
+                && let Some(ver) = pkg_version
+            {
+                all_glam_versions.insert(ver.to_string());
+            }
+            if let Some(name) = pkg_name
+                && (name.starts_with("unbound-engine") || name.starts_with("unbound-3d"))
+            {
+                for dep_ver in direct_glam_deps {
+                    match dep_ver {
+                        Some(ver) => {
+                            assert!(
+                                ver.starts_with("0.33."),
+                                "workspace crate {name} must depend on glam 0.33.x, found {ver}"
+                            );
+                            workspace_glam_versions.insert(ver);
+                        }
+                        None => {
+                            workspace_glam_versions.insert("SINGLE".to_string());
+                        }
+                    }
                 }
             }
         }
+        if workspace_glam_versions.remove("SINGLE") {
+            assert_eq!(
+                all_glam_versions.len(),
+                1,
+                "unversioned glam dependency requires a single glam package in Cargo.lock"
+            );
+            if let Some(only_ver) = all_glam_versions.iter().next() {
+                assert!(
+                    only_ver.starts_with("0.33."),
+                    "single glam version in Cargo.lock must be 0.33.x, found {only_ver}"
+                );
+                workspace_glam_versions.insert(only_ver.clone());
+            }
+        }
+        assert_eq!(
+            workspace_glam_versions.len(),
+            1,
+            "all unbound-engine* and unbound-3d* crates must share a single glam 0.33.x version, found {workspace_glam_versions:?}"
+        );
     }
 
     #[test]

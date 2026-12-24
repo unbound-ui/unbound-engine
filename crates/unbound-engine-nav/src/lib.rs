@@ -1,17 +1,84 @@
-//! `unbound-engine-nav`：L1 大群整数 Flow Field 与 3D NavMesh（`rerecast` + `landmass`）导航子系统空壳。
+//! 导航子系统（L1 独立子系统）。
+//!
+//! 提供双轨确定性导航与轻量 AI 分帧调度原语：
+//! 1. **全整数二维 Flow Field**：零浮点漂移多目标积分场与无切角流向场，可与 `core::spatial` 分离力协同。
+//! 2. **3D NavMesh**：基于 `rerecast 1.0.0`（`libm` 确定性）离线烘焙 `.navmesh` 资产，
+//!    并集成 `landmass 0.9.3` 多 Agent 寻路、`dodgy_2d` ORCA 局部避障与 `AnimationLink` 四态状态机。
+//! 3. **分帧降频原语**：确定性 `(tick + entity_slot) % stride == 0` 调度器与平票优先级兜底。
 
-/// L1 子系统骨架占位标记类型。
+pub mod flow_field;
+pub mod navmesh;
+pub mod scheduler;
+
+pub use flow_field::{
+    CARDINAL_COST, DEFAULT_WALKABLE_COST, DIAGONAL_COST, FlowDir, FlowFieldError, FlowFieldGrid,
+    GridCoord, IMPASSABLE_CELL, UNREACHABLE_COST, combine_flow_and_separation,
+    compute_crowd_velocities,
+};
+pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};
+pub use navmesh::{
+    AnimationLinkPhase, NAVMESH_FORMAT_VERSION, NAVMESH_MAGIC, NavAgentConfig, NavMeshAsset,
+    NavMeshBakeConfig, NavMeshError, NavMeshHeightAsset, NavMeshHeightPolygon,
+    NavMeshInputGeometry, NavPathStep, NavRuntime, YUpCoordinateSystem, bake_navmesh,
+};
+pub use scheduler::{ScheduledEntity, SchedulerError, StaggeredScheduler, is_due_on_tick};
+
+use unbound_engine_core::{EngineApp, Plugin, Stage};
+
+/// 导航子系统占位标识类型。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct NavSubsystem;
 
+/// 导航子系统引擎插件，将 3D `NavRuntime` 接入 `EngineApp` 的 `FixedUpdate` 阶段。
+#[derive(Debug, Clone, Copy)]
+pub struct NavPlugin {
+    /// 默认代理半径（米），用于初始化 `NavRuntime` 的 `ArchipelagoOptions`。
+    pub default_agent_radius: f32,
+}
+
+impl Default for NavPlugin {
+    fn default() -> Self {
+        Self {
+            default_agent_radius: 0.4,
+        }
+    }
+}
+
+impl Plugin for NavPlugin {
+    fn name(&self) -> &'static str {
+        "unbound_engine_nav"
+    }
+
+    fn build(&self, app: &mut EngineApp) {
+        if !app.resources().contains::<NavRuntime>() {
+            app.insert_resource(NavRuntime::new(self.default_agent_radius));
+        }
+        app.add_system(Stage::FixedUpdate, "nav_runtime_step", |ctx| {
+            let dt = ctx.time.fixed_dt;
+            if let Some(runtime) = ctx.resources.get_mut::<NavRuntime>() {
+                runtime.step(dt);
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::NavSubsystem;
+    use super::*;
 
     #[test]
     fn subsystem_skeleton_compiles_headless() {
-        let _subsystem = NavSubsystem;
-        let clock = unbound_engine_core::FixedTimestepClock::default();
-        assert!(clock.fixed_dt() > 0.0);
+        let subsystem = NavSubsystem;
+        assert_eq!(subsystem, NavSubsystem);
+    }
+
+    #[test]
+    fn nav_plugin_registers_runtime_and_steps_in_fixed_update() {
+        let mut app = EngineApp::new();
+        app.add_plugin(NavPlugin::default());
+        app.initialize();
+        app.step_fixed_ticks(3);
+        let runtime = app.resources().get::<NavRuntime>();
+        assert!(runtime.is_some());
     }
 }
