@@ -18,13 +18,15 @@ use unbound_3d_core::{CameraState, LightingConfig, MeshData};
 pub use bridge::{ViewportBridge, ViewportBridgeConfig};
 pub use camera::{
     CameraObstacleQuery, CameraRole, ExtractedCamera, ExtractedCameras, FollowCameraConfig,
-    FollowCameraRig, NoObstacleQuery, RenderCamera, ShakePreset, SpringArmConfig, SpringArmState,
-    extract_cameras, interpolate_camera_target,
+    FollowCameraRig, LOCK_ON_MAX_PITCH_DEG, LOCK_ON_MAX_PITCH_RAD, LOCK_ON_MIN_PITCH_DEG,
+    LOCK_ON_MIN_PITCH_RAD, NoObstacleQuery, RenderCamera, ShakePreset, SpringArmConfig,
+    SpringArmState, TargetLockCameraRig, TargetLockConfig, apply_camera_deadzone,
+    clamp_lock_on_pitch, extract_cameras, interpolate_camera_target,
 };
 pub use debug_draw::DebugWireframeQueue;
 pub use diagnostics::RenderDiagnosticsResource;
 pub use materials::{linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color};
-pub use plugin::{RenderExtractPlugin, render_extract_system};
+pub use plugin::{RenderExtractPlugin, render_extract_system, reset_render_resources_for_pie};
 pub use retained::{
     RenderExtractStats, RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedRenderWorld,
     SkinMatrixPalette,

@@ -92,6 +92,13 @@ impl DebugWireframeQueue {
         std::mem::take(&mut self.vertices)
     }
 
+    /// PIE 退出或场景重建时重置调试线框队列至默认初态（清空顶点并恢复开关与全层掩码）。
+    pub fn reset_for_pie(&mut self) {
+        self.enabled = true;
+        self.enabled_layers = RenderLayer::ALL;
+        self.vertices.clear();
+    }
+
     /// 在默认调试层（[`RenderLayer::DEBUG`]）提交一条世界空间线段。
     pub fn line(&mut self, start: Vec3, end: Vec3, color: [f32; 4]) {
         self.line_on_layer(RenderLayer::DEBUG, start, end, color);
