@@ -205,14 +205,27 @@ impl SpatialAudioParams {
         }
     }
 
-    /// 评估相对听众位置的衰减增益；超过 `max_distance` 时返回 `None` 触发早剔除。
+    /// 计算声源到听众的欧氏距离（任一坐标非有限时返回 `None`）。
     #[must_use]
-    pub fn evaluate_gain(&self, listener_position: Vec3) -> Option<f32> {
+    pub fn distance_to(&self, listener_position: Vec3) -> Option<f32> {
         if !self.position.is_finite() || !listener_position.is_finite() {
             return None;
         }
         let distance = self.position.distance(listener_position);
-        if !distance.is_finite() || distance >= self.max_distance {
+        distance.is_finite().then_some(distance)
+    }
+
+    /// 返回声源是否处于最大可听距离内（不触发调度层超距早剔除）。
+    #[must_use]
+    pub fn is_within_range(&self, listener_position: Vec3) -> bool {
+        self.evaluate_gain(listener_position).is_some()
+    }
+
+    /// 评估相对听众位置的衰减增益；超过或等于 `max_distance` 时返回 `None` 触发早剔除。
+    #[must_use]
+    pub fn evaluate_gain(&self, listener_position: Vec3) -> Option<f32> {
+        let distance = self.distance_to(listener_position)?;
+        if !self.max_distance.is_finite() || distance >= self.max_distance {
             return None;
         }
         let gain = self
