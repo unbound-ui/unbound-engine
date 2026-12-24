@@ -445,7 +445,9 @@ fn ac_aud_01_four_bus_priority_anti_starvation_and_polyphony_isolation() {
             AudioBus::WorldSfx,
             sample_patch("burst", 2.0),
         );
-        let out = service.play(req, 6).expect("distinct world sfx should play");
+        let out = service
+            .play(req, 6)
+            .expect("distinct world sfx should play");
         assert!(out.handle().is_some());
     }
 
@@ -604,7 +606,10 @@ fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
                 10,
             )
             .expect("culled sound should not error");
-        assert_eq!(out.rejection(), Some(AudioRejectionReason::CulledByDistance));
+        assert_eq!(
+            out.rejection(),
+            Some(AudioRejectionReason::CulledByDistance)
+        );
     }
 
     assert_eq!(service.telemetry().culled_by_distance, 20);
@@ -663,7 +668,10 @@ fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
     service.restore_pie_snapshot(&pre_pie_snapshot);
 
     // 断言退出后 stop_all_count 递增、全表归零、下一 tick 零活跃声部、编辑态参数原样还原。
-    assert_eq!(service.telemetry().stop_all_count, stop_count_before_exit + 1);
+    assert_eq!(
+        service.telemetry().stop_all_count,
+        stop_count_before_exit + 1
+    );
     assert_eq!(service.active_voices(), 0);
     assert_eq!(service.cooldown_entry_count(), 0);
     assert_eq!(service.processed_event_key_count(), 0);

@@ -222,10 +222,10 @@ impl AudioMixEngine {
             .min_by_key(|(idx, voice)| (voice.priority, *idx))
             && priority >= victim.priority
         {
-            let fade_out_frames =
-                ((self.device_sample_rate_hz as f32) * (fade_out_ms.clamp(10.0, 20.0) * 0.001))
-                    .round()
-                    .max(1.0) as usize;
+            let fade_out_frames = ((self.device_sample_rate_hz as f32)
+                * (fade_out_ms.clamp(10.0, 20.0) * 0.001))
+                .round()
+                .max(1.0) as usize;
             let fade_in_frames = ((self.device_sample_rate_hz as f32) * (STEAL_FADE_IN_MS * 0.001))
                 .round()
                 .max(1.0) as usize;
