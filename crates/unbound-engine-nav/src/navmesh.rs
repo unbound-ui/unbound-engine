@@ -36,10 +36,10 @@ pub const DEADLOCK_STALL_TICKS: u32 = 30;
 const STALL_DISTANCE_EPSILON: f32 = 0.05;
 
 /// 窄门破死锁触发后的让行窗口（Tick）。
-const DEADLOCK_YIELD_TICKS: u32 = 40;
+const DEADLOCK_YIELD_TICKS: u32 = 24;
 
 /// 窄门破死锁触发后的优先通行窗口（Tick）。
-const DEADLOCK_PROCEED_TICKS: u32 = 40;
+const DEADLOCK_PROCEED_TICKS: u32 = 36;
 
 /// 无对向代理时的切向微偏置恢复窗口（Tick）。
 const DEADLOCK_NUDGE_TICKS: u32 = 24;
@@ -963,18 +963,33 @@ struct AgentPieSnapshot {
     desired_velocity_override: Option<Vec3>,
 }
 
+/// 进入 PIE 前捕获的单个 `Island` 快照。
+#[derive(Clone)]
+struct IslandPieSnapshot {
+    handle: u64,
+    mesh: Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
+    translation: Vec3,
+    rotation: f32,
+}
+
+/// 进入 PIE 前捕获的单个 `AnimationLink` 快照。
+#[derive(Debug, Clone, Copy)]
+struct LinkPieSnapshot {
+    handle: u64,
+    start_edge: (Vec3, Vec3),
+    end_edge: (Vec3, Vec3),
+    kind: usize,
+    cost: f32,
+    bidirectional: bool,
+}
+
 /// 进入 PIE 前捕获的 `NavRuntime` 完整编辑态快照。
 #[derive(Clone)]
 struct NavRuntimePieSnapshot {
     next_handle: u64,
     deadlock_break_count: u64,
-    islands: Vec<(
-        u64,
-        Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
-        Vec3,
-        f32,
-    )>,
-    links: Vec<(u64, (Vec3, Vec3), (Vec3, Vec3), usize, f32, bool)>,
+    islands: Vec<IslandPieSnapshot>,
+    links: Vec<LinkPieSnapshot>,
     agents: Vec<AgentPieSnapshot>,
 }
 
@@ -1510,9 +1525,10 @@ impl NavRuntime {
                                 0.0,
                                 other.position.z - agent.position.z,
                             );
-                            let passed = remaining_ticks <= DEADLOCK_YIELD_TICKS.saturating_sub(15)
-                                && to_target.length_squared() > 1e-6
-                                && delta.dot(to_target) < -0.25;
+                            let passed = other.state == AgentState::ReachedTarget
+                                || (remaining_ticks <= DEADLOCK_YIELD_TICKS.saturating_sub(10)
+                                    && to_target.length_squared() > 1e-6
+                                    && delta.dot(to_target) < -0.1);
                             sep > safe_dist || passed
                         });
 
@@ -1924,20 +1940,23 @@ impl PieParticipant for NavRuntime {
         let islands = self
             .islands
             .iter()
-            .map(|(&handle, rec)| (handle, Arc::clone(&rec.mesh), rec.translation, rec.rotation))
+            .map(|(&handle, rec)| IslandPieSnapshot {
+                handle,
+                mesh: Arc::clone(&rec.mesh),
+                translation: rec.translation,
+                rotation: rec.rotation,
+            })
             .collect();
         let links = self
             .links
             .iter()
-            .map(|(&handle, rec)| {
-                (
-                    handle,
-                    rec.start_edge,
-                    rec.end_edge,
-                    rec.kind,
-                    rec.cost,
-                    rec.bidirectional,
-                )
+            .map(|(&handle, rec)| LinkPieSnapshot {
+                handle,
+                start_edge: rec.start_edge,
+                end_edge: rec.end_edge,
+                kind: rec.kind,
+                cost: rec.cost,
+                bidirectional: rec.bidirectional,
             })
             .collect();
         let agents = self
@@ -1993,45 +2012,45 @@ impl PieParticipant for NavRuntime {
         self.next_handle = saved.next_handle;
         self.deadlock_break_count = saved.deadlock_break_count;
 
-        for (handle, mesh, translation, rotation) in saved.islands {
+        for snap in saved.islands {
             let id = self.archipelago.add_island(Island::new(
                 LandmassTransform {
-                    translation,
-                    rotation,
+                    translation: snap.translation,
+                    rotation: snap.rotation,
                 },
-                Arc::clone(&mesh),
+                Arc::clone(&snap.mesh),
             ));
             self.islands.insert(
-                handle,
+                snap.handle,
                 IslandRecord {
                     id,
-                    mesh,
-                    translation,
-                    rotation,
+                    mesh: snap.mesh,
+                    translation: snap.translation,
+                    rotation: snap.rotation,
                 },
             );
         }
 
-        for (handle, start_edge, end_edge, kind, cost, bidirectional) in saved.links {
+        for snap in saved.links {
             let id = self.archipelago.add_animation_link(AnimationLink {
-                start_edge,
-                end_edge,
-                kind,
-                cost,
-                bidirectional,
+                start_edge: snap.start_edge,
+                end_edge: snap.end_edge,
+                kind: snap.kind,
+                cost: snap.cost,
+                bidirectional: snap.bidirectional,
             });
             self.links.insert(
-                handle,
+                snap.handle,
                 AnimationLinkRecord {
                     id,
-                    start_edge,
-                    end_edge,
-                    kind,
-                    cost,
-                    bidirectional,
+                    start_edge: snap.start_edge,
+                    end_edge: snap.end_edge,
+                    kind: snap.kind,
+                    cost: snap.cost,
+                    bidirectional: snap.bidirectional,
                 },
             );
-            self.link_id_to_handle.insert(id, handle);
+            self.link_id_to_handle.insert(id, snap.handle);
         }
 
         for snap in saved.agents {
