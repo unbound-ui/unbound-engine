@@ -1,6 +1,33 @@
-//! `unbound-engine-persist`：L1 数值配置表校验加载与版本化原子存档子系统空壳。
+//! `unbound-engine-persist`：L1 数值配置表双阶段校验加载与版本化原子存档子系统。
+//!
+//! 本 crate 严格遵循四层架构边界，仅依赖 L0 `unbound-engine-core` 与锁定持久化依赖，
+//! 100% 纯 CPU 无头确定性可测，严禁引入 `rkyv`、`HashMap` 无序遍历或具体游戏玩法耦合。
 
-/// L1 子系统骨架占位标记类型。
+pub mod config;
+pub mod envelope;
+pub mod error;
+pub mod id;
+pub mod save;
+pub mod storage;
+
+pub use config::{
+    DefId, DenseTable, ValidatableDb, ValidationError, ValidationErrorKind, ValidationReport,
+    load_config_db, load_preferences_toml, parse_ron_strict, save_preferences_toml,
+};
+pub use envelope::{
+    ChecksumKind, CompressionKind, ENVELOPE_FIXED_HEADER_LEN, ENVELOPE_MAGIC, ENVELOPE_VERSION,
+    EnvelopeHeader, PayloadEncoding, SlotPreview, decode_envelope, decode_payload, encode_envelope,
+    encode_payload, peek_header,
+};
+pub use error::{PersistError, PersistResult};
+pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
+pub use save::{LoadedSave, MigrationRegistry, SaveCodec, SaveData};
+pub use storage::{
+    AppStoragePaths, BACKUP_FILE_SUFFIX, ReadSource, SAVE_FILE_EXTENSION, SaveSlotStore,
+    SlotPeekOutcome, SlotReadOutcome,
+};
+
+/// L1 持久化子系统标记类型。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PersistSubsystem;
 
