@@ -138,11 +138,12 @@ try {
   "channel": "stable",
   "platform": "windows-x64",
   "published_at": "$publishedAt",
-  "components": {
-    "core": {
-      "mutable": true
+  "components": [
+    {
+      "id": "core",
+      "immutable": false
     }
-  },
+  ],
   "files": [
     {
       "path": "survivor-demo.exe",
@@ -150,7 +151,10 @@ try {
       "size": $mockSize,
       "sha256": "$mockSha",
       "executable": true,
-      "url": "$baseUrl/survivor-demo.exe"
+      "archive_url": "$baseUrl/survivor-demo.exe",
+      "archive_sha256": "$mockSha",
+      "archive_size": $mockSize,
+      "compression": "none"
     }
   ],
   "deltas": [],
