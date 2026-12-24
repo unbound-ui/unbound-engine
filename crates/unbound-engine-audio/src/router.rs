@@ -1,9 +1,13 @@
 //! 冻结契约 [`AudioEvent`] 到程序化音效配方的路由与无头混音后端。
 
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
 use unbound_engine_core::{AudioEvent, EnemyKind, GamePhase, WeaponKind};
 
 use crate::AudioBackend;
 use crate::AudioMixerState;
+use crate::output::AudioOutputHandle;
 use crate::synth::{Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform};
 
 /// 音效逻辑分组声道。
@@ -434,7 +438,7 @@ pub struct SynthesizedCue {
     pub pcm_samples: Vec<f32>,
 }
 
-/// 纯 CPU 程序化音效后端，支持按需合成 PCM 或无头静默降级。
+/// 纯 CPU 程序化音效后端，支持按需合成 PCM、接入实时音频输出流或无头静默降级。
 #[derive(Debug)]
 pub struct ProceduralAudioBackend {
     synth: ProceduralSynth,
@@ -442,6 +446,8 @@ pub struct ProceduralAudioBackend {
     max_rendered_cues: usize,
     rendered_cues: Vec<SynthesizedCue>,
     dropped_events: u64,
+    output: AudioOutputHandle,
+    last_output_played_at: HashMap<&'static str, Instant>,
 }
 
 impl Default for ProceduralAudioBackend {
@@ -453,25 +459,47 @@ impl Default for ProceduralAudioBackend {
 impl ProceduralAudioBackend {
     /// 创建默认静默降级实例（无头 CI 零音频设备依赖，仅记录路由元数据不合成大缓冲）。
     #[must_use]
-    pub const fn new_headless_silent() -> Self {
+    pub fn new_headless_silent() -> Self {
         Self {
             synth: ProceduralSynth::new(crate::synth::DEFAULT_SAMPLE_RATE_HZ),
             silent_degraded: true,
             max_rendered_cues: 64,
             rendered_cues: Vec::new(),
             dropped_events: 0,
+            output: AudioOutputHandle::none(),
+            last_output_played_at: HashMap::new(),
         }
     }
 
-    /// 创建主动执行纯 CPU 波形合成的实例（用于离屏波形检验或接入外部 PCM 播放流）。
+    /// 创建主动执行纯 CPU 波形合成的实例（用于离屏波形检验，不打开物理声卡设备）。
     #[must_use]
-    pub const fn new_synthesizing(sample_rate_hz: u32) -> Self {
+    pub fn new_synthesizing(sample_rate_hz: u32) -> Self {
         Self {
             synth: ProceduralSynth::new(sample_rate_hz),
             silent_degraded: false,
             max_rendered_cues: 64,
             rendered_cues: Vec::new(),
             dropped_events: 0,
+            output: AudioOutputHandle::none(),
+            last_output_played_at: HashMap::new(),
+        }
+    }
+
+    /// 创建接入实时操作系统音频输出流的程序化合成后端；若无可用声卡则优雅降级为仅合成不崩溃。
+    #[must_use]
+    pub fn new_live_output(fallback_sample_rate_hz: u32) -> Self {
+        let output = AudioOutputHandle::try_open_default();
+        let sample_rate_hz = output
+            .device_sample_rate_hz()
+            .unwrap_or(fallback_sample_rate_hz);
+        Self {
+            synth: ProceduralSynth::new(sample_rate_hz),
+            silent_degraded: false,
+            max_rendered_cues: 64,
+            rendered_cues: Vec::new(),
+            dropped_events: 0,
+            output,
+            last_output_played_at: HashMap::new(),
         }
     }
 
@@ -479,6 +507,12 @@ impl ProceduralAudioBackend {
     #[must_use]
     pub const fn is_silent_degraded(&self) -> bool {
         self.silent_degraded
+    }
+
+    /// 返回当前是否已成功挂载真实操作系统音频输出流。
+    #[must_use]
+    pub fn has_live_output(&self) -> bool {
+        self.output.is_active()
     }
 
     /// 返回合成器当前采样率（Hz）。
@@ -510,6 +544,8 @@ impl ProceduralAudioBackend {
 impl AudioBackend for ProceduralAudioBackend {
     fn play_events(&mut self, events: &[AudioEvent], mixer: &AudioMixerState) {
         let gain = mixer.effective_sfx_gain();
+        let now = Instant::now();
+        let sample_rate_hz = self.synth.sample_rate_hz();
         for &event in events {
             let routed = AudioEventRouter::route(event);
             let pcm_samples = if self.silent_degraded || gain <= 0.0 {
@@ -517,6 +553,20 @@ impl AudioBackend for ProceduralAudioBackend {
             } else {
                 self.synth.render_patch(&routed.patch, gain)
             };
+
+            // 若挂载了实时输出流，按 routed.min_interval_secs 去抖后推入声部混音队列。
+            if self.output.is_active() && !pcm_samples.is_empty() {
+                let min_interval = Duration::from_secs_f32(routed.min_interval_secs.max(0.0));
+                let should_emit = self
+                    .last_output_played_at
+                    .get(routed.patch.name)
+                    .is_none_or(|prev| now.saturating_duration_since(*prev) >= min_interval);
+                if should_emit {
+                    self.last_output_played_at.insert(routed.patch.name, now);
+                    self.output
+                        .push_pcm(pcm_samples.clone(), sample_rate_hz, routed.priority);
+                }
+            }
 
             if self.rendered_cues.len() >= self.max_rendered_cues {
                 self.rendered_cues.remove(0);

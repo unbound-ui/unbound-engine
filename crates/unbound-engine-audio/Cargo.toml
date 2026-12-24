@@ -3,8 +3,15 @@ name = "unbound-engine-audio"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["audio-output"]
+audio-output = ["dep:cpal"]
+
 [dependencies]
 unbound-engine-core.workspace = true
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+cpal = { version = "0.15", optional = true }
 
 [lints]
 workspace = true

@@ -2,20 +2,21 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-基于纯 Rust（Edition 2024）构建的轻量级 3D 动作游戏引擎原型与 3D 第三人称幸存者演示项目（`survivor-demo`），严格单向依赖 [`unbound-3d`](https://github.com/unbound-ui/unbound-3d)（原生 Vulkan 1.3 PBR 渲染）与 [`unbound-ui`](https://github.com/unbound-ui/unbound-ui)（声明式桌面宿主与 UI 覆层框架）。
+基于纯 Rust（Edition 2024）构建的轻量级 3D 动作游戏引擎框架，严格单向依赖 [`unbound-3d`](https://github.com/unbound-ui/unbound-3d)（原生 Vulkan 1.3 PBR 渲染）与 [`unbound-ui`](https://github.com/unbound-ui/unbound-ui)（声明式桌面宿主与 UI 覆层框架）。
+
+> **演示游戏与统一启动器**：
+> - 3D 吸血鬼幸存者演示项目已独立迁移至 [`unbound-ui/unbound-engine-demo-vampire-survivor`](https://github.com/unbound-ui/unbound-engine-demo-vampire-survivor)
+> - 引擎生态统一启动器与演示库中心见 [`unbound-ui/unbound-engine-hub`](https://github.com/unbound-ui/unbound-engine-hub)
 
 ## 架构分层与单向依赖
 
 工作区采用严格单向无环依赖设计，核心仿真层零 GPU/窗口/音频硬依赖，支持无头 Linux CI 极速确定性回归：
 
 ```text
-apps/survivor-demo                  # 3D 幸存者整机应用与端到端集成测试
-        │
-        ▼
 crates/unbound-engine               # 统一 Facade 聚合导出（prelude）
    ├── crates/unbound-engine-render ──► unbound-3d-core, unbound-3d-host, unbound-gpu
    ├── crates/unbound-engine-ui     ──► unbound-app, unbound-ui, unbound-widgets, unbound-3d-ui
-   └── crates/unbound-engine-audio  ──► 零系统音频硬依赖（默认无头静默降级）
+   └── crates/unbound-engine-audio  ──► 跨平台实时声部混音（Windows WASAPI / macOS CoreAudio，无头自动静默降级）
         │
         ▼
 crates/unbound-engine-core          # 纯 CPU 确定性仿真、ECS、空间网格与冻结跨 Crate 契约
@@ -30,7 +31,7 @@ crates/unbound-engine-core          # 纯 CPU 确定性仿真、ECS、空间网�
 | **`unbound-engine-core`** | 固定时间步时钟（`FixedTimestepClock`，60Hz 子步 + 插值 `alpha`）、可复现随机源（`DeterministicRng`）、轻量槽位 ECS、均匀空间哈希网格（`SpatialHashGrid`）、内存事件总线（`EventBus`），以及完整的 5 分钟幸存者玩法仿真内核（`SurvivorSimulation`）。 |
 | **`unbound-engine-render`** | 面向单 `MeshData` + 多 `Submesh` 渲染架构的 CPU 跨帧复桶合批器（`ProceduralSceneBatcher`）、11 槽位语义高对比 PBR 材质板（`MaterialPalette` / sRGB 线性转换 / 独立受击闪白与猩红预警槽）、平滑斜俯视跟随与多频谐波震屏相机（`FollowCameraRig`），以及 `unbound-3d-host` 视口桥接（`ViewportBridge`）。 |
 | **`unbound-engine-ui`** | 基于 `unbound-ui` / `unbound-app` 的声明式 5 大界面覆层（标题主菜单、局内实时 HUD、升级三选一弹卡、暂停菜单、胜负结算页）、`InputMapper` 键鼠输入与冲刺冷却追踪器、以及 `HudSnapshot` 驱动的纯 CPU 视图模型与界面状态机（`SurvivorUiController`）。 |
-| **`unbound-engine-audio`** | 冻结契约 `AudioEvent` 到 5 声道程序化合成配方路由器（`AudioEventRouter`）、纯 CPU 波形合成器（正弦/方波/三角/锯齿/噪声 + ADSR 包络），默认提供无头静默降级后端（`ProceduralAudioBackend`），确保 CI 与无声卡环境 100% 稳定。 |
+| **`unbound-engine-audio`** | 冻结契约 `AudioEvent` 到 5 声道程序化合成配方路由器（`AudioEventRouter`）、纯 CPU 波形合成器（正弦/方波/三角/锯齿/噪声 + ADSR 包络）、多声部软件混音与 `tanh` 软削波（`AudioMixEngine`），在 Windows / macOS 桌面环境通过 `cpal` 实时播放，无头 CI 与无声卡环境自动静默降级。 |
 
 ## `survivor-demo` 玩法亮点
 
@@ -110,5 +111,5 @@ just gate-check
 ### 已知限制
 
 1. **CPU 动态合批上限**：受上游 `unbound-3d-render` 当前单 `MeshData` + 多 `Submesh` 模型约束，动态场景采用 CPU 端分桶重建合批。千级实体内裕量充足；若未来扩展至万级同屏单位，建议向上游 `unbound-3d` 演进 GPU Instancing。
-2. **音频硬件输出**：`unbound-engine-audio` 当前提供纯 CPU 程序化波形合成与无头静默降级后端，不强绑定平台声卡驱动（ALSA/WASAPI/CoreAudio），以便保持跨平台与无头 CI 零依赖；后续可通过可选 feature 接入平台 PCM 输出流。
+2. **音频硬件输出**：`unbound-engine-audio` 在 Windows（WASAPI）与 macOS（CoreAudio）默认通过 `cpal` 启用实时多声部混音输出，无声卡或无头 Linux CI 自动静默降级以保持零系统 C 库依赖。
 3. **无头环境像素渲染**：本仓 CI 无头回归覆盖纯 CPU 确定性仿真、全网格顶点/材质/相机断言与 `HeadlessTestHarness` UI 覆层栈不变量；真实 Vulkan 帧像素显示依赖支持 Vulkan 1.3 的桌面或软光栅（Mesa Lavapipe）环境。
