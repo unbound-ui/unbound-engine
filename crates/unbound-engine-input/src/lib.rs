@@ -1,17 +1,369 @@
-//! `unbound-engine-input`：L1 Action Map、可选 `gilrs` 采集、固定步长输入与 `.replay` 子系统空壳。
+//! `unbound-engine-input`: L1 Action Map, optional `gilrs 0.11.2` gamepad backend,
+//! frame-rate-independent `PendingInputQueue`, integer-tick `ActionBuffer`, and sparse `.replay`.
 
-/// L1 子系统骨架占位标记类型。
+pub mod action_map;
+pub mod error;
+pub mod gamepad;
+pub mod queue;
+pub mod replay;
+pub mod types;
+
+pub use action_map::{
+    ActionBinding, ActionKind, ActionMap, BindingOverride, BindingPatch, BindingSource,
+    DigitalBinding, InputContext, InputContextId, InputContextStack,
+};
+pub use error::InputError;
+#[cfg(feature = "gamepad")]
+pub use gamepad::GilrsBackend;
+pub use gamepad::{GamepadBackend, NullGamepadBackend, RumbleHandle, RumbleSpec};
+pub use queue::{
+    ActionBuffer, InputSource, LiveInputSource, PendingInputQueue, RawInputEvent,
+    ScriptedInputSource,
+};
+pub use replay::{
+    REPLAY_FORMAT_VERSION, REPLAY_MAGIC, ReplayCheckpoint, ReplayDeltaFrame, ReplayFile,
+    ReplayHeader, ReplayPlayer, ReplayRecorder,
+};
+pub use types::{
+    ActionId, ActionSnapshot, ActionValue, DeadzoneConfig, DigitalState, GamepadAxis,
+    GamepadButton, GamepadId, InputSourceKind, KeyCode, MouseButton, apply_axis1d_deadzone,
+    apply_radial_deadzone_and_normalize, canonical_f32,
+};
+
+use unbound_engine_core::{DeterministicHasher, EngineApp, Plugin, Stage};
+
+/// Default execution order for the input sampling system inside `Stage::FixedUpdate`.
+pub const INPUT_SYSTEM_ORDER: i32 = -1000;
+
+/// Marker type for the L1 input subsystem (preserved for facade compatibility).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InputSubsystem;
 
+/// Primary L1 input resource stored inside `EngineApp::resources()`.
+#[derive(Debug, Clone, Default)]
+pub struct InputRuntime {
+    pub action_map: ActionMap,
+    pub context_stack: InputContextStack,
+    pub queue: PendingInputQueue,
+    pub buffer: ActionBuffer,
+    pub current_snapshot: ActionSnapshot,
+}
+
+impl InputRuntime {
+    /// Creates a new `InputRuntime` with the provided `ActionMap` and `InputContextStack`.
+    #[must_use]
+    pub fn new(action_map: ActionMap, context_stack: InputContextStack) -> Self {
+        Self {
+            action_map,
+            context_stack,
+            queue: PendingInputQueue::new(),
+            buffer: ActionBuffer::new(),
+            current_snapshot: ActionSnapshot::default(),
+        }
+    }
+
+    /// Appends a raw event to the `PendingInputQueue`.
+    pub fn push_raw(&mut self, event: RawInputEvent) {
+        self.queue.push(event);
+    }
+
+    /// Polls all queued events from a `GamepadBackend` into the `PendingInputQueue`.
+    pub fn poll_gamepad_backend(&mut self, backend: &mut dyn GamepadBackend) -> usize {
+        let mut events = Vec::new();
+        let count = backend.poll_events(&mut events);
+        self.queue.extend(events);
+        count
+    }
+
+    /// Consumes the queue for a single fixed simulation tick and updates `ActionBuffer`.
+    pub fn step_fixed_tick(
+        &mut self,
+        tick: u64,
+        is_first_fixed_tick_in_frame: bool,
+    ) -> &ActionSnapshot {
+        let snapshot = self.queue.consume_for_tick(
+            tick,
+            is_first_fixed_tick_in_frame,
+            &self.action_map,
+            &mut self.context_stack,
+        );
+        self.buffer.record_snapshot(&snapshot);
+        self.current_snapshot = snapshot;
+        &self.current_snapshot
+    }
+
+    /// Clears transient queues, buffers, and swallowed keys (used on PIE enter/exit).
+    pub fn reset_pie_state(&mut self) {
+        self.queue.reset_pie_state();
+        self.buffer.clear();
+        self.context_stack.clear_swallowed();
+        self.current_snapshot = ActionSnapshot::default();
+    }
+
+    /// Returns the number of unconsumed raw input events in `PendingInputQueue`.
+    #[must_use]
+    pub fn pending_queue_len(&self) -> usize {
+        self.queue.pending_queue_len()
+    }
+
+    /// Computes a deterministic 64-bit hash covering queue, buffer, and current snapshot state.
+    #[must_use]
+    pub fn runtime_hash(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_u64(self.queue.state_hash());
+        hasher.write_u64(self.buffer.state_hash());
+        hasher.write_u64(self.current_snapshot.canonical_hash());
+        hasher.finish()
+    }
+}
+
+/// Registers `InputRuntime` and its `FixedUpdate` sampling system into an `EngineApp`.
+#[derive(Debug, Default)]
+pub struct InputPlugin {
+    initial_runtime: Option<InputRuntime>,
+}
+
+impl InputPlugin {
+    /// Creates an `InputPlugin` with a default empty `InputRuntime`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an `InputPlugin` pre-populated with a configured `InputRuntime`.
+    #[must_use]
+    pub fn with_runtime(runtime: InputRuntime) -> Self {
+        Self {
+            initial_runtime: Some(runtime),
+        }
+    }
+}
+
+impl Plugin for InputPlugin {
+    fn name(&self) -> &'static str {
+        "unbound-engine-input"
+    }
+
+    fn build(&self, app: &mut EngineApp) {
+        let runtime = self.initial_runtime.clone().unwrap_or_default();
+        app.insert_resource(runtime);
+        app.add_system_with_order(
+            Stage::FixedUpdate,
+            INPUT_SYSTEM_ORDER,
+            "input_consume_pending_queue",
+            |ctx| {
+                if let Some(input) = ctx.resources.get_mut::<InputRuntime>() {
+                    input.step_fixed_tick(ctx.time.tick, ctx.time.is_first_fixed_tick_in_frame);
+                }
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::InputSubsystem;
+    use super::*;
+    use unbound_engine_core::Vec2;
 
     #[test]
-    fn subsystem_skeleton_compiles_headless() {
-        let _subsystem = InputSubsystem;
-        let clock = unbound_engine_core::FixedTimestepClock::default();
-        assert!(clock.fixed_dt() > 0.0);
+    fn axis2d_radial_deadzone_and_diagonal_normalization() {
+        let dz = DeadzoneConfig::new(0.2, 0.9);
+
+        // Inside radial deadzone -> exact zero.
+        let inside = apply_radial_deadzone_and_normalize(Vec2::new(0.1, 0.1), dz);
+        assert_eq!(inside, Vec2::ZERO);
+
+        // Diagonal keyboard input (1.0, 1.0) has raw length sqrt(2) > 1.0; must normalize to <= 1.0.
+        let diag = apply_radial_deadzone_and_normalize(Vec2::new(1.0, 1.0), DeadzoneConfig::none());
+        assert!((diag.length() - 1.0).abs() < 1e-5);
+        assert!((diag.x - diag.y).abs() < 1e-5);
+
+        // Mid-range radial stick scales smoothly between inner and outer.
+        let mid = apply_radial_deadzone_and_normalize(Vec2::new(0.55, 0.0), dz);
+        assert!((mid.x - 0.5).abs() < 1e-5);
+        assert_eq!(mid.y, 0.0);
+
+        // Non-finite input produces safe zero without panic.
+        let nan_vec = apply_radial_deadzone_and_normalize(Vec2::new(f32::NAN, 1.0), dz);
+        assert_eq!(nan_vec, Vec2::ZERO);
+    }
+
+    #[test]
+    fn action_buffer_integer_tick_window_consumption() {
+        let jump = ActionId::from_name("jump");
+        let mut buf = ActionBuffer::new();
+        buf.record_press(jump, 100);
+
+        // Within 6-tick buffer window -> buffered and consumable once.
+        assert!(buf.is_buffered(jump, 104, 6));
+        assert!(buf.consume(jump, 106, 6));
+        // Second consume on same tick must return false.
+        assert!(!buf.consume(jump, 106, 6));
+
+        // Expired outside window -> returns false and prunes entry.
+        buf.record_press(jump, 200);
+        assert!(!buf.is_buffered(jump, 207, 6));
+        assert!(!buf.consume(jump, 207, 6));
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn pending_input_queue_prevents_dropped_taps_and_double_edges() {
+        let jump = ActionId::from_name("jump");
+        let ctx_id = InputContextId(1);
+        let mut ctx = InputContext::new(ctx_id, "gameplay", 0, false);
+        ctx.add_binding(ActionBinding::key(jump, KeyCode::Space));
+
+        let mut map = ActionMap::new();
+        map.insert_context(ctx);
+        let mut stack = InputContextStack::new();
+        stack.push(ctx_id);
+
+        let mut queue = PendingInputQueue::new();
+
+        // Case 1: Fast tap (press + release within one render frame) is NOT dropped on tick 0.
+        queue.push(RawInputEvent::Key {
+            code: KeyCode::Space,
+            pressed: true,
+        });
+        queue.push(RawInputEvent::Key {
+            code: KeyCode::Space,
+            pressed: false,
+        });
+        let snap0 = queue.consume_for_tick(0, true, &map, &mut stack);
+        assert!(snap0.just_pressed(jump));
+        assert!(snap0.just_released(jump));
+        assert!(!snap0.is_pressed(jump));
+        assert_eq!(queue.pending_queue_len(), 0);
+
+        // Case 2: Slow render frame with 3 catch-up FixedUpdate ticks -> edge fires ONLY on first tick.
+        queue.push(RawInputEvent::Key {
+            code: KeyCode::Space,
+            pressed: true,
+        });
+        let t1 = queue.consume_for_tick(1, true, &map, &mut stack);
+        let t2 = queue.consume_for_tick(2, false, &map, &mut stack);
+        let t3 = queue.consume_for_tick(3, false, &map, &mut stack);
+        assert!(t1.just_pressed(jump) && t1.is_pressed(jump));
+        assert!(!t2.just_pressed(jump) && t2.is_pressed(jump));
+        assert!(!t3.just_pressed(jump) && t3.is_pressed(jump));
+    }
+
+    #[test]
+    fn context_stack_priority_and_swallowed_until_released() {
+        let confirm = ActionId::from_name("ui_confirm");
+        let attack = ActionId::from_name("gameplay_attack");
+
+        let gameplay_id = InputContextId(1);
+        let mut gameplay = InputContext::new(gameplay_id, "gameplay", 0, false);
+        gameplay.add_binding(ActionBinding::key(attack, KeyCode::Space));
+
+        let modal_id = InputContextId(2);
+        let mut modal = InputContext::new(modal_id, "modal_ui", 100, true);
+        modal.add_binding(ActionBinding::key(confirm, KeyCode::Space));
+
+        let mut map = ActionMap::new();
+        map.insert_context(gameplay);
+        map.insert_context(modal);
+
+        let mut stack = InputContextStack::new();
+        stack.push(gameplay_id);
+        stack.push(modal_id);
+
+        let mut queue = PendingInputQueue::new();
+        queue.push(RawInputEvent::Key {
+            code: KeyCode::Space,
+            pressed: true,
+        });
+
+        // Tick 0: modal blocks gameplay; Space triggers ui_confirm.
+        let s0 = queue.consume_for_tick(0, true, &map, &mut stack);
+        assert!(s0.just_pressed(confirm));
+        assert!(!s0.is_pressed(attack));
+
+        // Modal closes on Space press and swallows Space until released.
+        stack.pop();
+        stack.swallow_until_released(DigitalBinding::Key(KeyCode::Space));
+
+        // Tick 1: Space is still physically held, must NOT leak into gameplay_attack.
+        let s1 = queue.consume_for_tick(1, true, &map, &mut stack);
+        assert!(!s1.is_pressed(attack));
+        assert!(!s1.just_pressed(attack));
+
+        // Tick 2: Space released -> clears swallow lock.
+        queue.push(RawInputEvent::Key {
+            code: KeyCode::Space,
+            pressed: false,
+        });
+        let _ = queue.consume_for_tick(2, true, &map, &mut stack);
+        assert!(!stack.is_swallowed(DigitalBinding::Key(KeyCode::Space)));
+
+        // Tick 3: fresh press now reaches gameplay_attack cleanly.
+        queue.push(RawInputEvent::Key {
+            code: KeyCode::Space,
+            pressed: true,
+        });
+        let s3 = queue.consume_for_tick(3, true, &map, &mut stack);
+        assert!(s3.just_pressed(attack));
+    }
+
+    #[test]
+    fn differential_binding_patch_roundtrip() {
+        let jump = ActionId::from_name("jump");
+        let ctx_id = InputContextId(1);
+        let mut base_ctx = InputContext::new(ctx_id, "gameplay", 0, false);
+        base_ctx.add_binding(ActionBinding::key(jump, KeyCode::Space));
+
+        let mut base = ActionMap::new();
+        base.insert_context(base_ctx);
+
+        let mut customized = base.clone();
+        if let Some(ctx) = customized.context_mut(ctx_id) {
+            ctx.bindings[0].source = BindingSource::Digital(DigitalBinding::Key(KeyCode::KeyK));
+        }
+
+        let patch = customized.diff_against(&base);
+        assert_eq!(patch.overrides.len(), 1);
+
+        let serialized = patch.to_text();
+        let parsed = BindingPatch::from_text(&serialized);
+        assert_eq!(parsed, Ok(patch.clone()));
+
+        let mut reconstructed = base.clone();
+        reconstructed.apply_patch(&patch);
+        assert_eq!(reconstructed, customized);
+    }
+
+    #[test]
+    fn null_gamepad_backend_and_optional_gilrs_filter_contract() {
+        let mut backend = NullGamepadBackend::new();
+        assert_eq!(backend.backend_name(), "null");
+        assert!(backend.default_filters_disabled());
+
+        backend.inject_event(RawInputEvent::GamepadButton {
+            id: GamepadId(0),
+            button: GamepadButton::South,
+            pressed: true,
+        });
+        let mut drained = Vec::new();
+        assert_eq!(backend.poll_events(&mut drained), 1);
+        assert_eq!(drained.len(), 1);
+        // Drained completely.
+        assert_eq!(backend.poll_events(&mut drained), 0);
+
+        let handle = backend.play_rumble(GamepadId(0), RumbleSpec::new(0.8, 0.4, 250));
+        assert!(handle.is_ok());
+        assert_eq!(backend.active_rumble_count(), 1);
+        if let Ok(h) = handle {
+            backend.stop_rumble(h);
+        }
+        assert_eq!(backend.active_rumble_count(), 0);
+
+        #[cfg(feature = "gamepad")]
+        {
+            const { assert!(!GilrsBackend::WITH_DEFAULT_FILTERS) };
+            let fallback = GilrsBackend::try_new_or_null();
+            assert!(fallback.default_filters_disabled());
+        }
     }
 }
