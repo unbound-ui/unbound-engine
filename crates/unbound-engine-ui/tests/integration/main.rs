@@ -14,7 +14,7 @@ use unbound_app::{
     TestClock,
 };
 use unbound_engine_core::{
-    EngineApp, FixedTimestepClock, Mat4, PreviousTransform, Transform, Vec2, Vec3,
+    EngineApp, FixedTimestepClock, Mat4, PreviousTransform, Transform, Vec2, Vec3, Vec4,
 };
 use unbound_engine_ui::{
     CanvasScaler, HudAnimClockKind, HudFastPath, HudRootContainer, HudTimeDelta, InputRouteTarget,
@@ -27,6 +27,29 @@ use unbound_engine_ui::{
 use unbound_ui::gpu::NineSliceInsets;
 use unbound_ui::math::Rect;
 use unbound_widgets::{HitTest, ViewportOverlayRegion};
+
+fn test_view_proj(eye: Vec3, target: Vec3, up: Vec3, fov_y: f32, aspect: f32) -> Mat4 {
+    let f = (target - eye).normalize();
+    let s = f.cross(up).normalize();
+    let u = s.cross(f);
+    let view = Mat4::from_cols(
+        Vec4::new(s.x, u.x, -f.x, 0.0),
+        Vec4::new(s.y, u.y, -f.y, 0.0),
+        Vec4::new(s.z, u.z, -f.z, 0.0),
+        Vec4::new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
+    );
+    let near = 0.1_f32;
+    let far = 100.0_f32;
+    let focal = 1.0 / (fov_y * 0.5).tan();
+    let r = far / (near - far);
+    let proj = Mat4::from_cols(
+        Vec4::new(focal / aspect, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, focal, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, r, -1.0),
+        Vec4::new(0.0, 0.0, r * near, 0.0),
+    );
+    proj * view
+}
 
 #[test]
 fn screen_popup_modal_stack_enforces_nested_focus_traps_and_game_fallback() {
@@ -261,9 +284,13 @@ fn transparent_hud_passthrough_and_swallowed_until_released_prevent_input_bleed(
 
 #[test]
 fn world_to_screen_projection_culls_behind_camera_and_adapts_resolutions_and_safe_area() {
-    let view = Mat4::look_at_rh(Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO, Vec3::Y);
-    let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 16.0 / 9.0, 0.1, 100.0);
-    let view_proj = proj * view;
+    let view_proj = test_view_proj(
+        Vec3::new(0.0, 2.0, 10.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        std::f32::consts::FRAC_PI_2,
+        16.0 / 9.0,
+    );
 
     // Point directly at camera look-at target maps to viewport center (960, 540).
     let front = project_world_to_screen(1, Vec3::ZERO, Vec3::ZERO, view_proj, REFERENCE_RESOLUTION);
@@ -401,15 +428,20 @@ fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extrac
     let mut app = EngineApp::with_clock(FixedTimestepClock::default());
     app.add_plugin(UiPlugin::new());
 
-    let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, Vec3::Y);
-    let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 16.0 / 9.0, 0.1, 100.0);
+    let view_proj = test_view_proj(
+        Vec3::new(0.0, 0.0, 10.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        std::f32::consts::FRAC_PI_2,
+        16.0 / 9.0,
+    );
     {
         let ui = app
             .resources_mut()
             .get_mut::<UiRuntime>()
             .expect("UiRuntime inserted by UiPlugin");
         assert_eq!(ui.locale_preference, LocalePreference::Auto);
-        ui.active_view_proj = Some(proj * view);
+        ui.active_view_proj = Some(view_proj);
         ui.hud.pause_menu_spring_mut().set_target(1.0);
     }
 

@@ -270,11 +270,11 @@ impl HudSpring {
 
     /// Advances the spring using the channel selected by `self.clock`.
     ///
-    /// Returns `true` while still moving, `false` once settled.
+    /// Returns `true` while actively moving, `false` once settled or frozen (`dt <= 0.0`).
     pub fn step_delta(&mut self, delta: HudTimeDelta) -> bool {
         let dt = delta.dt_for(self.clock);
         if dt <= 0.0 {
-            return !self.is_settled();
+            return false;
         }
         let mut val = f64::from(self.value);
         let mut vel = f64::from(self.velocity);
