@@ -24,6 +24,7 @@ pub struct SpatialHashGrid {
     cell_size: f32,
     inv_cell_size: f32,
     buckets: BTreeMap<(i32, i32), Vec<u64>>,
+    separation_offsets: Vec<Vec2>,
 }
 
 impl SpatialHashGrid {
@@ -39,6 +40,7 @@ impl SpatialHashGrid {
             cell_size: safe_size,
             inv_cell_size: safe_size.recip(),
             buckets: BTreeMap::new(),
+            separation_offsets: Vec::new(),
         }
     }
 
@@ -48,11 +50,30 @@ impl SpatialHashGrid {
         self.cell_size
     }
 
-    /// 清空全部桶数据但保留桶容量，避免每帧重复堆分配。
+    /// 返回当前已分配的网格桶数量（供内存膨胀监控与测试断言使用）。
+    #[must_use]
+    pub fn bucket_count(&self) -> usize {
+        self.buckets.len()
+    }
+
+    /// 清空当前帧全部桶数据并回收上一帧已空闲的空桶。
+    ///
+    /// 采用两代保留策略：本帧活跃过的桶会被原地清空并保留容量（维持稳态热路径零分配），
+    /// 连续一帧未被重新填充的空桶会在下次 `clear()` 时被自动裁剪释放，防止长局大范围游走导致内存膨胀。
     pub fn clear(&mut self) {
-        for bucket in self.buckets.values_mut() {
-            bucket.clear();
-        }
+        self.buckets.retain(|_, bucket| {
+            if bucket.is_empty() {
+                false
+            } else {
+                bucket.clear();
+                true
+            }
+        });
+    }
+
+    /// 立即裁剪当前全部空桶（适用于场景切换或 PIE 退出后的彻底内存回收）。
+    pub fn prune_empty_buckets(&mut self) {
+        self.buckets.retain(|_, bucket| !bucket.is_empty());
     }
 
     /// 插入一个实体到其中心所在网格单元。
@@ -114,11 +135,27 @@ impl SpatialHashGrid3D {
         self.cell_size
     }
 
-    /// 清空全部桶数据并保留容量。
+    /// 返回当前已分配的三维体素桶数量。
+    #[must_use]
+    pub fn bucket_count(&self) -> usize {
+        self.buckets.len()
+    }
+
+    /// 清空当前帧全部桶数据并回收上一帧已空闲的空桶，避免长期运行内存膨胀。
     pub fn clear(&mut self) {
-        for bucket in self.buckets.values_mut() {
-            bucket.clear();
-        }
+        self.buckets.retain(|_, bucket| {
+            if bucket.is_empty() {
+                false
+            } else {
+                bucket.clear();
+                true
+            }
+        });
+    }
+
+    /// 立即裁剪当前全部空桶。
+    pub fn prune_empty_buckets(&mut self) {
+        self.buckets.retain(|_, bucket| !bucket.is_empty());
     }
 
     /// 插入一个三维实体到其中心所在体素单元。
@@ -209,17 +246,20 @@ pub fn segment_circle_hit(
     }
 }
 
-/// 借助二维空间索引对一组圆刚体执行一轮确定性批量分离推挤求解。
+/// 借助二维空间索引与调用方显式提供的可复用缓冲执行一轮确定性批量分离推挤求解。
 ///
-/// `grid` 与 `scratch` 由调用方复用以实现零热路径分配；`max_radius` 为最大实体半径。
-pub fn solve_circle_separations(
+/// `query_scratch` 与 `offsets_scratch` 均由调用方跨帧复用，稳态热路径零堆分配；
+/// `max_radius` 为最大实体半径。
+pub fn solve_circle_separations_with_scratch(
     bodies: &mut [CircleBody],
     grid: &mut SpatialHashGrid,
-    scratch: &mut Vec<u64>,
+    query_scratch: &mut Vec<u64>,
+    offsets_scratch: &mut Vec<Vec2>,
     max_radius: f32,
     relaxation: f32,
 ) {
     if bodies.len() < 2 {
+        offsets_scratch.clear();
         return;
     }
 
@@ -230,34 +270,58 @@ pub fn solve_circle_separations(
 
     let factor = relaxation.clamp(0.05, 1.0);
     let query_pad = max_radius.max(0.1);
-    let mut offsets = vec![Vec2::ZERO; bodies.len()];
+    offsets_scratch.clear();
+    offsets_scratch.resize(bodies.len(), Vec2::ZERO);
 
     for i in 0..bodies.len() {
         let a = bodies[i];
-        grid.query_radius(a.position, a.radius + query_pad, scratch);
-        for &raw_j in scratch.iter() {
+        grid.query_radius(a.position, a.radius + query_pad, query_scratch);
+        for &raw_j in query_scratch.iter() {
             let j = raw_j as usize;
             if j <= i || j >= bodies.len() {
                 continue;
             }
             if let Some(push) = resolve_circle_overlap(a, bodies[j]) {
                 let scaled = push * factor;
-                offsets[i] += scaled;
-                offsets[j] -= scaled;
+                offsets_scratch[i] += scaled;
+                offsets_scratch[j] -= scaled;
             }
         }
     }
 
-    for (body, offset) in bodies.iter_mut().zip(offsets) {
+    for (body, &offset) in bodies.iter_mut().zip(offsets_scratch.iter()) {
         body.position += offset;
     }
+}
+
+/// 借助二维空间索引对一组圆刚体执行一轮确定性批量分离推挤求解。
+///
+/// 内部复用 `grid` 持有的偏移缓冲与调用方传入的 `scratch`，稳态热路径零堆分配；
+/// `max_radius` 为最大实体半径。
+pub fn solve_circle_separations(
+    bodies: &mut [CircleBody],
+    grid: &mut SpatialHashGrid,
+    scratch: &mut Vec<u64>,
+    max_radius: f32,
+    relaxation: f32,
+) {
+    let mut offsets = std::mem::take(&mut grid.separation_offsets);
+    solve_circle_separations_with_scratch(
+        bodies,
+        grid,
+        scratch,
+        &mut offsets,
+        max_radius,
+        relaxation,
+    );
+    grid.separation_offsets = offsets;
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         CircleBody, SpatialHashGrid, SpatialHashGrid3D, resolve_circle_overlap, segment_circle_hit,
-        solve_circle_separations,
+        solve_circle_separations, solve_circle_separations_with_scratch,
     };
     use crate::math::{Vec2, Vec3};
 
@@ -287,6 +351,29 @@ mod tests {
         assert!(hits.contains(&10));
         assert!(hits.contains(&20));
         assert!(!hits.contains(&30));
+    }
+
+    #[test]
+    fn spatial_grids_reclaim_empty_buckets_across_frames() {
+        let mut grid2d = SpatialHashGrid::new(2.0);
+        for step in 0..50_i32 {
+            grid2d.clear();
+            grid2d.insert(step as u64, Vec2::new(step as f32 * 10.0, 0.0));
+            assert!(grid2d.bucket_count() <= 2);
+        }
+        grid2d.clear();
+        grid2d.clear();
+        assert_eq!(grid2d.bucket_count(), 0);
+
+        let mut grid3d = SpatialHashGrid3D::new(2.0);
+        for step in 0..50_i32 {
+            grid3d.clear();
+            grid3d.insert(step as u64, Vec3::new(step as f32 * 10.0, 0.0, 0.0));
+            assert!(grid3d.bucket_count() <= 2);
+        }
+        grid3d.clear();
+        grid3d.prune_empty_buckets();
+        assert_eq!(grid3d.bucket_count(), 0);
     }
 
     #[test]
@@ -340,11 +427,25 @@ mod tests {
                 radius: 0.45,
             })
             .collect();
+        let mut bodies_b = bodies.clone();
         let mut grid = SpatialHashGrid::new(2.0);
         let mut scratch = Vec::new();
         let initial_min_dist = bodies[0].position.distance(bodies[1].position);
         solve_circle_separations(&mut bodies, &mut grid, &mut scratch, 0.5, 0.8);
         let after_dist = bodies[0].position.distance(bodies[1].position);
         assert!(after_dist > initial_min_dist);
+
+        let mut grid_b = SpatialHashGrid::new(2.0);
+        let mut scratch_b = Vec::new();
+        let mut offsets_b = Vec::new();
+        solve_circle_separations_with_scratch(
+            &mut bodies_b,
+            &mut grid_b,
+            &mut scratch_b,
+            &mut offsets_b,
+            0.5,
+            0.8,
+        );
+        assert_eq!(bodies, bodies_b);
     }
 }

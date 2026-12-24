@@ -2,7 +2,8 @@
 //!
 //! 提供 `hecs 0.11` 确定性 ECS 运行时、四阶段固定步长主循环（`Init -> FixedUpdate -> Update -> RenderExtract`）、
 //! 父子层级变换传播、显式 `DirtySet`、位标志状态组件、可选局部并行入口、双缓冲事件总线、
-//! 确定性伪随机源、空间索引与 `#[derive(Inspectable)]` 静态元数据契约。
+//! 确定性伪随机源、空间索引、PIE 零泄漏子系统契约、6 子层 `BLAKE3` 世界状态哈希
+//! 与 `#[derive(Inspectable)]` 静态元数据契约。
 
 pub mod app;
 pub mod contracts;
@@ -15,6 +16,7 @@ pub mod hierarchy;
 pub mod inspect;
 pub mod math;
 pub mod parallel;
+pub mod pie;
 pub mod resources;
 pub mod rng;
 pub mod spatial;
@@ -30,7 +32,10 @@ pub use ecs::{
 };
 pub use events::{EventBus, EventRegistry};
 pub use flags::EntityFlags;
-pub use hash::DeterministicHasher;
+pub use hash::{
+    Blake3Hasher, DeterministicHasher, HashLayer, LayerHashDiff, LayeredWorldHash, blake3_hash,
+    canonical_f32_bits, canonical_f64_bits, hash_rng_clock, hash_to_hex,
+};
 pub use hierarchy::{
     Children, HierarchyError, Parent, despawn_recursive, propagate_transforms, remove_parent,
     set_parent,
@@ -43,11 +48,12 @@ pub use math::{
     lerp_angle,
 };
 pub use parallel::{DEFAULT_PARALLEL_THRESHOLD, par_for_each_mut, par_map_deterministic};
+pub use pie::PieParticipant;
 pub use resources::Resources;
 pub use rng::DeterministicRng;
 pub use spatial::{
     CircleBody, SpatialHashGrid, SpatialHashGrid3D, resolve_circle_overlap, segment_circle_hit,
-    solve_circle_separations,
+    solve_circle_separations, solve_circle_separations_with_scratch,
 };
 pub use time::{FixedTimestepClock, TimeContext};
 pub use unbound_engine_macros::Inspectable;
