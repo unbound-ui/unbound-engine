@@ -40,28 +40,6 @@ impl WeaponEvolutionKind {
             Self::CataclysmBarrage => PassiveKind::Might,
         }
     }
-
-    /// 返回面向 UI 的英文超武标题。
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::StormTempest => "EVOLVED: Storm Tempest",
-            Self::PhantomSawstorm => "EVOLVED: Phantom Sawstorm",
-            Self::CataclysmBarrage => "EVOLVED: Cataclysm Barrage",
-        }
-    }
-
-    /// 返回面向 UI 的英文超武效果描述。
-    #[must_use]
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::StormTempest => "Rapid homing lightning bolts with chain splash explosions",
-            Self::PhantomSawstorm => "Twin-ring high-speed phantom blades that shred nearby foes",
-            Self::CataclysmBarrage => {
-                "Rains multiple amplified meteors across dense enemy clusters"
-            }
-        }
-    }
 }
 
 /// 根据基础武器查找其对应的超武进化配置（若支持进化）。

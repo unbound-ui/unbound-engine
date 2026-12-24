@@ -1,4 +1,4 @@
-//! `unbound-engine`：统一聚合门面 crate，重导出核心仿真、渲染、音频、UI 层与窗口/3D 视口宿主接口。
+//! `unbound-engine`：统一聚合门面 crate，重导出核心仿真、渲染、音频、UI、国际化与窗口/3D 视口宿主接口。
 
 pub use unbound_3d_host as host_3d;
 pub use unbound_3d_ui as ui_3d;
@@ -8,8 +8,9 @@ pub use unbound_engine_core as core;
 pub use unbound_engine_render as render;
 pub use unbound_engine_ui as ui;
 pub use unbound_gpu as gpu;
+pub use unbound_i18n as i18n;
 
-/// 常用集成预导入集合，便于应用层一站式引入核心契约与 3D 视口宿主接口。
+/// 常用集成预导入集合，便于应用层一站式引入核心契约、国际化与 3D 视口宿主接口。
 pub mod prelude {
     pub use unbound_3d_host::Viewport3DHostController;
     pub use unbound_3d_ui::{Viewport3DDesc, mount_viewport_3d_with_overlay};
@@ -26,14 +27,18 @@ pub mod prelude {
         ProceduralSceneBatcher, SceneRenderer, ViewportBridge, ViewportBridgeConfig,
     };
     pub use unbound_engine_ui::{
-        InputMapper, SurvivorOverlayBuilder, SurvivorUiController, UiOverlayBuilder, UiScreen,
+        InputMapper, LocalePreference, SurvivorOverlayBuilder, SurvivorStrings,
+        SurvivorUiController, UiOverlayBuilder, UiScreen,
     };
     pub use unbound_gpu::ViewportId;
+    pub use unbound_i18n::{
+        AUTO_LOCALE_TAG, LayoutDirection, Locale, LocalizedText, global_locale, set_global_locale,
+    };
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{audio, core, render, ui};
+    use super::{audio, core, i18n, render, ui};
 
     #[test]
     fn facade_reexports_all_engine_layers() {
@@ -43,5 +48,6 @@ mod tests {
         let _batcher = render::ProceduralSceneBatcher::new();
         let _audio = audio::AudioEngine::default();
         let _ui = ui::SurvivorUiController::default();
+        assert_eq!(i18n::Locale::ALL.len(), 7);
     }
 }

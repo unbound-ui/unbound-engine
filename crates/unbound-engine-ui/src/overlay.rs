@@ -1,4 +1,4 @@
-//! 基于 `unbound-ui` / `unbound-app` 的声明式 Survivor-like 局内外覆层构建器。
+//! 基于 `unbound-ui` / `unbound-app` 的声明式 Survivor-like 多语言局内外覆层构建器。
 
 use unbound_app::prelude::{
     Align, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, Dim, DividerDesc,
@@ -8,6 +8,7 @@ use unbound_app::{Edges, ViewBuilder};
 use unbound_engine_core::{HudSnapshot, UiAction};
 
 use crate::controller::{SurvivorUiController, UiScreen};
+use crate::i18n::SurvivorStrings;
 use crate::input::DashCooldownHud;
 use crate::viewmodel::{
     HudViewModel, LevelUpViewModel, PauseMenuViewModel, SummaryViewModel, TitleMenuViewModel,
@@ -31,6 +32,8 @@ pub mod widget_keys {
     pub const BTN_QUIT_APP: u64 = 0x5355_5256_0006;
     /// 局内 HUD：暂停按钮。
     pub const BTN_HUD_PAUSE: u64 = 0x5355_5256_0007;
+    /// 标题页/暂停菜单：循环切换语言按钮。
+    pub const BTN_CYCLE_LANGUAGE: u64 = 0x5355_5256_0008;
     /// 升级三选一：第 1 张卡片选择按钮。
     pub const BTN_UPGRADE_CARD_0: u64 = 0x5355_5256_0100;
     /// 升级三选一：第 2 张卡片选择按钮。
@@ -77,7 +80,7 @@ impl SurvivorOverlayBuilder {
         Self
     }
 
-    /// 结合 [`SurvivorUiController`] 的冲刺冷却与音量状态构建当前界面覆层。
+    /// 结合 [`SurvivorUiController`] 的语言、冲刺冷却与音量状态构建当前界面覆层。
     pub fn build_for_controller(
         &self,
         controller: &SurvivorUiController,
@@ -86,7 +89,10 @@ impl SurvivorOverlayBuilder {
     ) {
         let screen = controller.active_screen();
         match screen {
-            UiScreen::TitleMenu => build_title_menu(&TitleMenuViewModel::default(), view),
+            UiScreen::TitleMenu => {
+                let vm = controller.build_title_view_model();
+                build_title_menu(&vm, view);
+            }
             UiScreen::ActiveHud => {
                 let vm = controller.build_hud_view_model(hud);
                 build_active_hud(&vm, view);
@@ -169,7 +175,7 @@ fn build_title_menu(vm: &TitleMenuViewModel, view: &mut ViewBuilder<'_>) {
 
         v.divider(base + 12, DividerDesc::horizontal(Rect::ZERO));
 
-        v.text_primary(base + 20, "Controls", 15.0, 600);
+        v.text_primary(base + 20, vm.controls_heading, 15.0, 600);
         v.column(base + 21, |col| {
             for (idx, item) in vm.controls.iter().enumerate() {
                 let row_key = base + 30 + (idx as u64) * 4;
@@ -185,7 +191,7 @@ fn build_title_menu(vm: &TitleMenuViewModel, view: &mut ViewBuilder<'_>) {
 
         v.divider(base + 60, DividerDesc::horizontal(Rect::ZERO));
 
-        v.text_primary(base + 61, "Core Loop", 15.0, 600);
+        v.text_primary(base + 61, vm.mechanics_heading, 15.0, 600);
         v.column(base + 62, |col| {
             for (idx, line) in vm.mechanics.iter().enumerate() {
                 col.text_muted(base + 70 + idx as u64, format!("- {line}"), 13.0);
@@ -195,10 +201,15 @@ fn build_title_menu(vm: &TitleMenuViewModel, view: &mut ViewBuilder<'_>) {
         v.divider(base + 90, DividerDesc::horizontal(Rect::ZERO));
 
         v.row_center(base + 91, 12.0, |row| {
-            let start_btn = ButtonDesc::new(Rect::ZERO, "Start Run [Enter / Space]")
+            let start_btn = ButtonDesc::new(Rect::ZERO, vm.start_button_text)
                 .with_variant(ButtonVariant::Primary)
                 .with_size(ButtonSize::Lg);
             row.button_action(widget_keys::BTN_START_GAME, start_btn, UiAction::StartGame);
+
+            let lang_btn = ButtonDesc::new(Rect::ZERO, vm.language_button_text.as_str())
+                .with_variant(ButtonVariant::Secondary)
+                .with_size(ButtonSize::Md);
+            row.button(widget_keys::BTN_CYCLE_LANGUAGE, lang_btn);
         });
     });
 }
@@ -206,6 +217,7 @@ fn build_title_menu(vm: &TitleMenuViewModel, view: &mut ViewBuilder<'_>) {
 /// 构建局内实时 HUD 覆层（非交互区域穿透指针，确保 3D 视口可接收操作）。
 fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
     let base = widget_keys::LAYOUT_BASE + 300;
+    let s = SurvivorStrings::for_locale(vm.locale);
     let root_desc = RawNodeDesc::container()
         .column()
         .width(Dim::percent(100.0))
@@ -232,21 +244,22 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
                     r.text_primary(base + 12, vm.hp_text.as_str(), 13.0, 600);
                     r.badge(
                         base + 13,
-                        BadgeDesc::tag(format!("LV {}", vm.level)).variant(BadgeVariant::Primary),
+                        BadgeDesc::tag(s.fmt_hud_level_badge(vm.level))
+                            .variant(BadgeVariant::Primary),
                     );
                 });
                 vitals.progress(
                     base + 14,
                     ProgressDesc::new(Rect::new(0.0, 0.0, 252.0, 8.0))
                         .value(vm.hp_ratio)
-                        .with_label("Player Health"),
+                        .with_label(s.a11y_player_health),
                 );
                 vitals.text_muted(base + 15, vm.xp_text.as_str(), 12.0);
                 vitals.progress(
                     base + 16,
                     ProgressDesc::new(Rect::new(0.0, 0.0, 252.0, 6.0))
                         .value(vm.xp_ratio)
-                        .with_label("Experience Progress"),
+                        .with_label(s.a11y_xp_progress),
                 );
             });
 
@@ -264,7 +277,7 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
                 timer.text_accent(base + 21, vm.countdown_text.as_str(), 24.0, 700);
                 timer.badge(
                     base + 22,
-                    BadgeDesc::tag(format!("WAVE {}", vm.wave)).variant(BadgeVariant::Neutral),
+                    BadgeDesc::tag(s.fmt_hud_wave_badge(vm.wave)).variant(BadgeVariant::Neutral),
                 );
             });
 
@@ -279,8 +292,8 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
                 .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
             top.container(base + 30, right_desc, |stats| {
                 stats.row_between(base + 31, |r| {
-                    r.text_primary(base + 32, format!("Kills: {}", vm.kills), 13.0, 600);
-                    let pause_btn = ButtonDesc::new(Rect::ZERO, "Pause [Esc]")
+                    r.text_primary(base + 32, s.fmt_hud_kills(vm.kills), 13.0, 600);
+                    let pause_btn = ButtonDesc::new(Rect::ZERO, s.btn_hud_pause)
                         .with_variant(ButtonVariant::Secondary)
                         .with_size(ButtonSize::Sm);
                     r.button_action(widget_keys::BTN_HUD_PAUSE, pause_btn, UiAction::PauseGame);
@@ -298,7 +311,7 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
                     base + 34,
                     ProgressDesc::new(Rect::new(0.0, 0.0, 212.0, 6.0))
                         .value(vm.dash.readiness_ratio)
-                        .with_label("Dash Cooldown"),
+                        .with_label(s.a11y_dash_cooldown),
                 );
             });
         });
@@ -332,7 +345,7 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
                         base + 55,
                         ProgressDesc::new(Rect::new(0.0, 0.0, 444.0, 10.0))
                             .value(boss.hp_ratio)
-                            .with_label("Boss Health"),
+                            .with_label(s.a11y_boss_health),
                     );
                 });
             });
@@ -352,18 +365,15 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
             .flags(NodeFlags::POINTER_THROUGH);
         v.container(base + 70, loadout_desc, |loadout| {
             loadout.row_wrap(base + 71, 8.0, |row| {
-                row.text_muted(base + 72, "Weapons:", 12.0);
+                row.text_muted(base + 72, s.hud_weapons_label, 12.0);
                 if vm.weapons.is_empty() {
-                    row.text_muted(base + 73, "None", 12.0);
+                    row.text_muted(base + 73, s.hud_none, 12.0);
                 } else {
                     for (idx, weapon) in vm.weapons.iter().enumerate() {
                         let label = if weapon.evolved {
-                            format!(
-                                "[{}] {} EVO {}",
-                                weapon.icon_code, weapon.name, weapon.level
-                            )
+                            s.fmt_hud_weapon_evo_badge(weapon.icon_code, weapon.level, weapon.name)
                         } else {
-                            format!("[{}] {} LV {}", weapon.icon_code, weapon.name, weapon.level)
+                            s.fmt_hud_weapon_badge(weapon.icon_code, weapon.level, weapon.name)
                         };
                         let variant = if weapon.evolved {
                             BadgeVariant::Warning
@@ -379,15 +389,13 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
             });
 
             loadout.row_wrap(base + 110, 8.0, |row| {
-                row.text_muted(base + 111, "Passives:", 12.0);
+                row.text_muted(base + 111, s.hud_passives_label, 12.0);
                 if vm.passives.is_empty() {
-                    row.text_muted(base + 112, "None", 12.0);
+                    row.text_muted(base + 112, s.hud_none, 12.0);
                 } else {
                     for (idx, passive) in vm.passives.iter().enumerate() {
-                        let label = format!(
-                            "[{}] {} LV {}",
-                            passive.icon_code, passive.name, passive.level
-                        );
+                        let label =
+                            s.fmt_hud_passive_badge(passive.icon_code, passive.level, passive.name);
                         row.badge(
                             base + 120 + idx as u64,
                             BadgeDesc::tag(label).variant(BadgeVariant::Neutral),
@@ -402,6 +410,7 @@ fn build_active_hud(vm: &HudViewModel, view: &mut ViewBuilder<'_>) {
 /// 构建升级三选一弹卡界面（支持鼠标点击与 `1`/`2`/`3` 快捷键）。
 fn build_level_up_modal(vm: &LevelUpViewModel, view: &mut ViewBuilder<'_>) {
     let base = widget_keys::LAYOUT_BASE + 600;
+    let s = SurvivorStrings::for_locale(vm.locale);
     const CARD_KEYS: [u64; 3] = [
         widget_keys::BTN_UPGRADE_CARD_0,
         widget_keys::BTN_UPGRADE_CARD_1,
@@ -413,14 +422,10 @@ fn build_level_up_modal(vm: &LevelUpViewModel, view: &mut ViewBuilder<'_>) {
             hdr.text_accent(base + 11, vm.header, 22.0, 700);
             hdr.badge(
                 base + 12,
-                BadgeDesc::tag(format!("LEVEL {}", vm.level)).variant(BadgeVariant::Primary),
+                BadgeDesc::tag(s.fmt_level_up_level_badge(vm.level)).variant(BadgeVariant::Primary),
             );
         });
-        v.text_muted(
-            base + 13,
-            "Click a card or press keys 1, 2, or 3 to apply an upgrade.",
-            13.0,
-        );
+        v.text_muted(base + 13, s.level_up_hint, 13.0);
 
         v.row_start(base + 20, 12.0, |cards_row| {
             for card in &vm.cards {
@@ -444,7 +449,8 @@ fn build_level_up_modal(vm: &LevelUpViewModel, view: &mut ViewBuilder<'_>) {
                     c.row_between(card_base + 1, |top| {
                         top.badge(
                             card_base + 2,
-                            BadgeDesc::tag(card.category.badge_label()).variant(badge_variant),
+                            BadgeDesc::tag(card.category.badge_label_for_locale(vm.locale))
+                                .variant(badge_variant),
                         );
                         top.badge(
                             card_base + 3,
@@ -466,7 +472,7 @@ fn build_level_up_modal(vm: &LevelUpViewModel, view: &mut ViewBuilder<'_>) {
                     } else {
                         ButtonVariant::Secondary
                     };
-                    let btn = ButtonDesc::new(Rect::ZERO, format!("Select {}", card.hotkey_label))
+                    let btn = ButtonDesc::new(Rect::ZERO, s.fmt_btn_select_card(card.hotkey_label))
                         .with_variant(btn_variant)
                         .with_size(ButtonSize::Md);
                     c.button_action(
@@ -483,11 +489,12 @@ fn build_level_up_modal(vm: &LevelUpViewModel, view: &mut ViewBuilder<'_>) {
 /// 构建暂停菜单界面。
 fn build_pause_menu(vm: &PauseMenuViewModel, view: &mut ViewBuilder<'_>) {
     let base = widget_keys::LAYOUT_BASE + 800;
+    let s = SurvivorStrings::for_locale(vm.locale);
     centered_modal_shell(view, base, 420.0, |v| {
         v.text_accent(base + 10, vm.title, 24.0, 700);
         v.text_muted(
             base + 11,
-            format!("{} · Elapsed {}", vm.stats_summary, vm.elapsed_text),
+            s.fmt_pause_stats_elapsed(&vm.elapsed_text, &vm.stats_summary),
             13.0,
         );
         v.badge(
@@ -498,7 +505,7 @@ fn build_pause_menu(vm: &PauseMenuViewModel, view: &mut ViewBuilder<'_>) {
         v.divider(base + 13, DividerDesc::horizontal(Rect::ZERO));
 
         v.column(base + 20, |col| {
-            let resume_btn = ButtonDesc::new(Rect::ZERO, "Resume [Esc]")
+            let resume_btn = ButtonDesc::new(Rect::ZERO, s.btn_resume)
                 .with_variant(ButtonVariant::Primary)
                 .with_size(ButtonSize::Lg);
             col.button_action(
@@ -512,7 +519,12 @@ fn build_pause_menu(vm: &PauseMenuViewModel, view: &mut ViewBuilder<'_>) {
                 .with_size(ButtonSize::Md);
             col.button_action(widget_keys::BTN_TOGGLE_MUTE, mute_btn, UiAction::ToggleMute);
 
-            let restart_btn = ButtonDesc::new(Rect::ZERO, "Restart Run")
+            let lang_btn = ButtonDesc::new(Rect::ZERO, vm.language_button_text.as_str())
+                .with_variant(ButtonVariant::Secondary)
+                .with_size(ButtonSize::Md);
+            col.button(widget_keys::BTN_CYCLE_LANGUAGE, lang_btn);
+
+            let restart_btn = ButtonDesc::new(Rect::ZERO, s.btn_restart)
                 .with_variant(ButtonVariant::Secondary)
                 .with_size(ButtonSize::Md);
             col.button_action(
@@ -521,7 +533,7 @@ fn build_pause_menu(vm: &PauseMenuViewModel, view: &mut ViewBuilder<'_>) {
                 UiAction::RestartGame,
             );
 
-            let title_btn = ButtonDesc::new(Rect::ZERO, "Return to Main Menu")
+            let title_btn = ButtonDesc::new(Rect::ZERO, s.btn_return_title)
                 .with_variant(ButtonVariant::Subtle)
                 .with_size(ButtonSize::Md);
             col.button_action(
@@ -530,7 +542,7 @@ fn build_pause_menu(vm: &PauseMenuViewModel, view: &mut ViewBuilder<'_>) {
                 UiAction::ReturnToTitle,
             );
 
-            let quit_btn = ButtonDesc::new(Rect::ZERO, "Quit Game")
+            let quit_btn = ButtonDesc::new(Rect::ZERO, s.btn_quit)
                 .with_variant(ButtonVariant::Danger)
                 .with_size(ButtonSize::Sm);
             col.button_action(widget_keys::BTN_QUIT_APP, quit_btn, UiAction::QuitApp);
@@ -541,6 +553,7 @@ fn build_pause_menu(vm: &PauseMenuViewModel, view: &mut ViewBuilder<'_>) {
 /// 构建胜利或死亡结算页。
 fn build_summary_screen(vm: &SummaryViewModel, view: &mut ViewBuilder<'_>) {
     let base = widget_keys::LAYOUT_BASE + 950;
+    let s = SurvivorStrings::for_locale(vm.locale);
     centered_modal_shell(view, base, 540.0, |v| {
         let title_badge_variant = if vm.victory {
             BadgeVariant::Success
@@ -551,7 +564,7 @@ fn build_summary_screen(vm: &SummaryViewModel, view: &mut ViewBuilder<'_>) {
             hdr.text_accent(base + 11, vm.title, 26.0, 700);
             hdr.badge(
                 base + 12,
-                BadgeDesc::tag(format!("WAVE {}", vm.wave)).variant(title_badge_variant),
+                BadgeDesc::tag(s.fmt_hud_wave_badge(vm.wave)).variant(title_badge_variant),
             );
         });
         v.text_muted(base + 13, vm.subtitle, 13.0);
@@ -561,20 +574,20 @@ fn build_summary_screen(vm: &SummaryViewModel, view: &mut ViewBuilder<'_>) {
         v.row_between(base + 20, |stats| {
             stats.text_primary(
                 base + 21,
-                format!("Survival: {}", vm.survival_time_text),
+                s.fmt_summary_survival(&vm.survival_time_text),
                 14.0,
                 600,
             );
-            stats.text_primary(base + 22, format!("Kills: {}", vm.kills), 14.0, 600);
-            stats.text_primary(base + 23, format!("Level: {}", vm.level), 14.0, 600);
+            stats.text_primary(base + 22, s.fmt_summary_kills(vm.kills), 14.0, 600);
+            stats.text_primary(base + 23, s.fmt_summary_level(vm.level), 14.0, 600);
         });
 
         v.divider(base + 24, DividerDesc::horizontal(Rect::ZERO));
 
-        v.text_primary(base + 30, "Final Build", 15.0, 600);
+        v.text_primary(base + 30, s.summary_final_build, 15.0, 600);
         v.row_wrap(base + 31, 6.0, |row| {
             if vm.final_weapons.is_empty() {
-                row.text_muted(base + 32, "No weapons equipped", 12.0);
+                row.text_muted(base + 32, s.summary_no_weapons, 12.0);
             } else {
                 for (idx, weapon) in vm.final_weapons.iter().enumerate() {
                     row.badge(
@@ -586,7 +599,7 @@ fn build_summary_screen(vm: &SummaryViewModel, view: &mut ViewBuilder<'_>) {
         });
         v.row_wrap(base + 60, 6.0, |row| {
             if vm.final_passives.is_empty() {
-                row.text_muted(base + 61, "No passives collected", 12.0);
+                row.text_muted(base + 61, s.summary_no_passives, 12.0);
             } else {
                 for (idx, passive) in vm.final_passives.iter().enumerate() {
                     row.badge(
@@ -600,7 +613,7 @@ fn build_summary_screen(vm: &SummaryViewModel, view: &mut ViewBuilder<'_>) {
         v.divider(base + 90, DividerDesc::horizontal(Rect::ZERO));
 
         v.row_center(base + 91, 12.0, |actions| {
-            let restart_btn = ButtonDesc::new(Rect::ZERO, "Play Again [Enter]")
+            let restart_btn = ButtonDesc::new(Rect::ZERO, s.btn_play_again)
                 .with_variant(ButtonVariant::Primary)
                 .with_size(ButtonSize::Lg);
             actions.button_action(
@@ -609,7 +622,7 @@ fn build_summary_screen(vm: &SummaryViewModel, view: &mut ViewBuilder<'_>) {
                 UiAction::RestartGame,
             );
 
-            let menu_btn = ButtonDesc::new(Rect::ZERO, "Main Menu")
+            let menu_btn = ButtonDesc::new(Rect::ZERO, s.btn_main_menu)
                 .with_variant(ButtonVariant::Secondary)
                 .with_size(ButtonSize::Lg);
             actions.button_action(

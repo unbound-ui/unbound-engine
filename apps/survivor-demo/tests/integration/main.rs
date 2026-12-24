@@ -12,7 +12,9 @@ use unbound_engine::app::testing::HeadlessTestHarness;
 use unbound_engine::core::{
     EnemyKind, GamePhase, RenderEntityKind, SurvivorConfig, Vec2, WeaponKind,
 };
-use unbound_engine::prelude::{AppEvent, AppKey, Modifiers};
+use unbound_engine::prelude::{
+    AppEvent, AppKey, Locale, LocalePreference, Modifiers, SurvivorStrings, global_locale,
+};
 use unbound_engine::ui::widget_keys;
 
 fn headless_harness(config: SurvivorConfig) -> HeadlessTestHarness<SurvivorApp> {
@@ -371,6 +373,74 @@ fn stress_220_entities_batching_and_scene_snapshot_stability() {
         state.last_batch_stats.submesh_count
     );
     assert!(state.total_audio_events_routed > 0);
+}
+
+#[test]
+fn language_switcher_cycles_locales_in_title_and_pause_menus_and_syncs_global_locale() {
+    let mut harness = headless_harness(SurvivorConfig::default());
+    assert_eq!(harness.runtime().state().phase(), GamePhase::Title);
+    assert_eq!(
+        harness.runtime().state().ui_controller.locale_preference(),
+        LocalePreference::Auto
+    );
+    assert_eq!(
+        harness.runtime().state().ui_controller.active_locale(),
+        global_locale()
+    );
+
+    // 标题页点击语言切换按钮：Auto -> en-US -> zh-CN
+    dispatch_click_node(&mut harness, widget_keys::BTN_CYCLE_LANGUAGE);
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert_eq!(
+        harness.runtime().state().ui_controller.locale_preference(),
+        LocalePreference::Fixed(Locale::EnUs)
+    );
+    assert_eq!(global_locale(), Locale::EnUs);
+
+    dispatch_click_node(&mut harness, widget_keys::BTN_CYCLE_LANGUAGE);
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert_eq!(
+        harness.runtime().state().ui_controller.locale_preference(),
+        LocalePreference::Fixed(Locale::ZhCn)
+    );
+    assert_eq!(global_locale(), Locale::ZhCn);
+    let title_vm = harness
+        .runtime()
+        .state()
+        .ui_controller
+        .build_title_view_model();
+    assert_eq!(
+        title_vm.title,
+        SurvivorStrings::for_locale(Locale::ZhCn).title_heading
+    );
+    assert!(harness.runtime().state().total_audio_events_routed >= 2);
+
+    // 开局并暂停后，在暂停菜单内继续切换语言：zh-CN -> zh-TW，且保持物理冻结
+    dispatch_click_node(&mut harness, widget_keys::BTN_START_GAME);
+    let _ = harness.step_frame(1.0 / 60.0);
+    dispatch_key(&mut harness, AppKey::Escape, true);
+    dispatch_key(&mut harness, AppKey::Escape, false);
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert_eq!(harness.runtime().state().phase(), GamePhase::Paused);
+
+    dispatch_click_node(&mut harness, widget_keys::BTN_CYCLE_LANGUAGE);
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert_eq!(harness.runtime().state().phase(), GamePhase::Paused);
+    assert_eq!(harness.runtime().state().last_steps_executed, 0);
+    assert_eq!(
+        harness.runtime().state().ui_controller.locale_preference(),
+        LocalePreference::Fixed(Locale::ZhTw)
+    );
+    assert_eq!(global_locale(), Locale::ZhTw);
+    let pause_vm = harness
+        .runtime()
+        .state()
+        .ui_controller
+        .build_pause_view_model(&harness.runtime().state().last_hud);
+    assert_eq!(
+        pause_vm.title,
+        SurvivorStrings::for_locale(Locale::ZhTw).pause_title
+    );
 }
 
 mod qa_wave4;

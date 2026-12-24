@@ -1,7 +1,7 @@
 //! `survivor-demo` 整机集成应用控制器。
 //!
 //! 通过 `unbound_app::prelude::Application`、`Viewport3DHostController` 与
-//! `mount_viewport_3d_with_overlay` 将仿真内核、3D 批次渲染、声明式 UI 覆层与
+//! `mount_viewport_3d_with_overlay` 将仿真内核、3D 批次渲染、多语言声明式 UI 覆层与
 //! 程序化无头降级音频引擎完整串联为闭环可玩的 3D 第三人称幸存者 Demo。
 
 use unbound_engine::audio::{AudioEngine, ProceduralAudioBackend};
@@ -11,11 +11,15 @@ use unbound_engine::core::{
 };
 use unbound_engine::gpu::ViewportId;
 use unbound_engine::prelude::{
-    AppContext, AppEvent, Application, Dim, DirtyFlags, EventOutcome, RawNodeDesc, ViewBuilder,
-    Viewport3DDesc, ViewportBridge, ViewportBridgeConfig, mount_viewport_3d_with_overlay,
+    AppContext, AppEvent, Application, Dim, DirtyFlags, EventOutcome, LocalePreference,
+    RawNodeDesc, SurvivorStrings, ViewBuilder, Viewport3DDesc, ViewportBridge,
+    ViewportBridgeConfig, mount_viewport_3d_with_overlay,
 };
 use unbound_engine::render::{BatchStats, ProceduralSceneBatcher, SceneRenderer};
-use unbound_engine::ui::{InputMapper, SurvivorOverlayBuilder, SurvivorUiController};
+use unbound_engine::ui::{
+    InputMapper, SurvivorOverlayBuilder, SurvivorUiController, save_default_locale_preference,
+    widget_keys,
+};
 
 /// 主窗口根容器稳定节点键。
 pub const NODE_ROOT: u64 = 0x5355_5256_9000;
@@ -38,7 +42,7 @@ pub struct SurvivorAppState {
     pub renderer: ProceduralSceneBatcher,
     /// `unbound-3d-host` 离屏 3D 视口桥接对象。
     pub bridge: ViewportBridge,
-    /// 局内外 UI 控制器（界面状态机、冲刺指示与音量状态）。
+    /// 局内外 UI 控制器（界面状态机、语言偏好、冲刺指示与音量状态）。
     pub ui_controller: SurvivorUiController,
     /// 键鼠输入映射器。
     pub input_mapper: InputMapper,
@@ -87,6 +91,8 @@ pub struct SurvivorApp {
     config: SurvivorConfig,
     bridge_config: ViewportBridgeConfig,
     force_headless_audio: bool,
+    locale_preference: LocalePreference,
+    persist_preferences: bool,
 }
 
 impl Default for SurvivorApp {
@@ -96,23 +102,27 @@ impl Default for SurvivorApp {
 }
 
 impl SurvivorApp {
-    /// 以指定玩法配置创建桌面/无头自适应应用实例。
+    /// 以指定玩法配置创建桌面/无头自适应应用实例（默认跟随操作系统语言并启用本地偏好持久化）。
     #[must_use]
     pub fn new(config: SurvivorConfig) -> Self {
         Self {
             config,
             bridge_config: ViewportBridgeConfig::default(),
             force_headless_audio: false,
+            locale_preference: LocalePreference::Auto,
+            persist_preferences: true,
         }
     }
 
-    /// 创建显式启用无头静默降级音频的测试/离线应用实例。
+    /// 创建显式启用无头静默降级音频的测试/离线应用实例（禁用磁盘偏好写入，避免污染宿主机配置）。
     #[must_use]
     pub fn new_headless(config: SurvivorConfig) -> Self {
         Self {
             config,
             bridge_config: ViewportBridgeConfig::default(),
             force_headless_audio: true,
+            locale_preference: LocalePreference::Auto,
+            persist_preferences: false,
         }
     }
 
@@ -120,6 +130,13 @@ impl SurvivorApp {
     #[must_use]
     pub fn with_bridge_config(mut self, bridge_config: ViewportBridgeConfig) -> Self {
         self.bridge_config = bridge_config;
+        self
+    }
+
+    /// 显式指定初始语言偏好（如由启动入口从本地偏好文件恢复）。
+    #[must_use]
+    pub fn with_locale_preference(mut self, preference: LocalePreference) -> Self {
+        self.locale_preference = preference;
         self
     }
 
@@ -277,7 +294,8 @@ impl Application for SurvivorApp {
 
         let simulation = SurvivorSimulation::new(self.config);
         let mut renderer = ProceduralSceneBatcher::new();
-        let mut ui_controller = SurvivorUiController::new(viewport_id);
+        let mut ui_controller =
+            SurvivorUiController::with_locale_preference(viewport_id, self.locale_preference);
         let audio = if self.force_headless_audio {
             AudioEngine::headless_procedural()
         } else {
@@ -349,6 +367,14 @@ impl Application for SurvivorApp {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             AppEvent::Click { node, .. } => {
+                if node == widget_keys::BTN_CYCLE_LANGUAGE {
+                    let (next_pref, _resolved) = state.ui_controller.cycle_locale_preference();
+                    if self.persist_preferences {
+                        let _ = save_default_locale_preference(next_pref);
+                    }
+                    Self::route_audio_events(state, &[AudioEvent::UiConfirm]);
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
                 if let Some(action) = ctx.action::<UiAction>(node) {
                     state.ui_controller.enqueue_action(action);
                 } else {
@@ -408,7 +434,8 @@ impl Application for SurvivorApp {
             .height(Dim::percent(100.0));
 
         let viewport_id = state.ui_controller.viewport_id();
-        let vp_desc = Viewport3DDesc::new(viewport_id).with_alt("Survivor 3D Arena Viewport");
+        let strings = SurvivorStrings::for_locale(state.ui_controller.active_locale());
+        let vp_desc = Viewport3DDesc::new(viewport_id).with_alt(strings.viewport_alt);
         let vp_node_desc = RawNodeDesc::container()
             .width(Dim::percent(100.0))
             .height(Dim::percent(100.0));

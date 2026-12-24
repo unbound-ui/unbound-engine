@@ -9,6 +9,7 @@ unbound-engine-render.workspace = true
 unbound-engine-audio.workspace = true
 unbound-engine-ui.workspace = true
 unbound-app.workspace = true
+unbound-i18n.workspace = true
 unbound-3d-host.workspace = true
 unbound-3d-ui.workspace = true
 unbound-gpu.workspace = true

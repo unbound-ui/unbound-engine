@@ -6,9 +6,13 @@ edition.workspace = true
 [dependencies]
 unbound-engine-core.workspace = true
 unbound-app.workspace = true
+unbound-i18n.workspace = true
 unbound-ui.workspace = true
 unbound-widgets.workspace = true
 unbound-3d-ui.workspace = true
+
+[build-dependencies]
+unbound-i18n-codegen.workspace = true
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 unbound-text = { workspace = true, features = ["backend-swash"] }

@@ -1,13 +1,16 @@
-//! Survivor-like 局内外 UI 状态机与 [`UiAction`] 动作控制器。
+//! Survivor-like 局内外 UI 状态机、多语言状态与 [`UiAction`] 动作控制器。
 
 use unbound_3d_ui::ViewportId;
 use unbound_engine_core::{GamePhase, HudSnapshot, InputState, UiAction};
+use unbound_i18n::Locale;
 
+use crate::i18n::LocalePreference;
 use crate::input::{DashCooldownHud, DashCooldownTracker};
 use crate::overlay::resolve_widget_action;
 use crate::viewmodel::{
-    HudViewModel, LevelUpViewModel, PauseMenuViewModel, SummaryViewModel, build_hud_view_model,
-    build_level_up_view_model, build_pause_view_model, build_summary_view_model,
+    HudViewModel, LevelUpViewModel, PauseMenuViewModel, SummaryViewModel, TitleMenuViewModel,
+    build_hud_view_model_for_locale, build_level_up_view_model_for_locale,
+    build_pause_view_model_for_locale, build_summary_view_model_for_locale,
 };
 
 /// 根据 [`GamePhase`] 映射的 UI 界面标识。
@@ -43,11 +46,13 @@ impl UiScreen {
     }
 }
 
-/// Survivor-like 局内外 UI 控制器，维护当前界面、冲刺冷却与待提交的 [`UiAction`] 队列。
+/// Survivor-like 局内外 UI 控制器，维护当前界面、语言偏好、冲刺冷却与待提交的 [`UiAction`] 队列。
 #[derive(Debug)]
 pub struct SurvivorUiController {
     viewport_id: ViewportId,
     screen: UiScreen,
+    locale_preference: LocalePreference,
+    active_locale: Locale,
     master_volume: f32,
     muted: bool,
     available_upgrade_cards: usize,
@@ -62,12 +67,21 @@ impl Default for SurvivorUiController {
 }
 
 impl SurvivorUiController {
-    /// 为指定 3D 视口 ID 创建 UI 控制器。
+    /// 为指定 3D 视口 ID 创建 UI 控制器（默认自动跟随操作系统语言）。
     #[must_use]
-    pub const fn new(viewport_id: ViewportId) -> Self {
+    pub fn new(viewport_id: ViewportId) -> Self {
+        Self::with_locale_preference(viewport_id, LocalePreference::Auto)
+    }
+
+    /// 为指定 3D 视口 ID 与语言偏好创建 UI 控制器，并立即同步 `unbound-i18n` 全局语种。
+    #[must_use]
+    pub fn with_locale_preference(viewport_id: ViewportId, preference: LocalePreference) -> Self {
+        let active_locale = preference.apply_global();
         Self {
             viewport_id,
             screen: UiScreen::TitleMenu,
+            locale_preference: preference,
+            active_locale,
             master_volume: 0.8,
             muted: false,
             available_upgrade_cards: 3,
@@ -86,6 +100,32 @@ impl SurvivorUiController {
     #[must_use]
     pub const fn active_screen(&self) -> UiScreen {
         self.screen
+    }
+
+    /// 返回当前语言偏好设置（`Auto` 或显式语种）。
+    #[must_use]
+    pub const fn locale_preference(&self) -> LocalePreference {
+        self.locale_preference
+    }
+
+    /// 返回当前实际生效的内置语种。
+    #[must_use]
+    pub const fn active_locale(&self) -> Locale {
+        self.active_locale
+    }
+
+    /// 更新语言偏好并立即同步 `unbound-i18n` 全局语种，返回新激活语种。
+    pub fn set_locale_preference(&mut self, preference: LocalePreference) -> Locale {
+        self.locale_preference = preference;
+        self.active_locale = preference.apply_global();
+        self.active_locale
+    }
+
+    /// 顺次循环切换语言偏好（`Auto -> en-US -> ... -> fr-FR -> Auto`），返回新偏好与生效语种。
+    pub fn cycle_locale_preference(&mut self) -> (LocalePreference, Locale) {
+        let next_pref = self.locale_preference.next();
+        let resolved = self.set_locale_preference(next_pref);
+        (next_pref, resolved)
     }
 
     /// 返回当前记录的主音量。
@@ -201,27 +241,39 @@ impl SurvivorUiController {
         out
     }
 
+    /// 构造标题主菜单视图模型。
+    #[must_use]
+    pub fn build_title_view_model(&self) -> TitleMenuViewModel {
+        TitleMenuViewModel::for_locale(self.active_locale, self.locale_preference)
+    }
+
     /// 构造局内 HUD 视图模型。
     #[must_use]
     pub fn build_hud_view_model(&self, hud: &HudSnapshot) -> HudViewModel {
-        build_hud_view_model(hud, self.dash_hud())
+        build_hud_view_model_for_locale(hud, self.dash_hud(), self.active_locale)
     }
 
     /// 构造升级三选一弹卡视图模型。
     #[must_use]
     pub fn build_level_up_view_model(&self, hud: &HudSnapshot) -> LevelUpViewModel {
-        build_level_up_view_model(hud)
+        build_level_up_view_model_for_locale(hud, self.active_locale)
     }
 
     /// 构造暂停菜单视图模型。
     #[must_use]
     pub fn build_pause_view_model(&self, hud: &HudSnapshot) -> PauseMenuViewModel {
-        build_pause_view_model(hud, self.master_volume, self.muted)
+        build_pause_view_model_for_locale(
+            hud,
+            self.master_volume,
+            self.muted,
+            self.active_locale,
+            self.locale_preference,
+        )
     }
 
     /// 构造胜利或死亡结算页视图模型。
     #[must_use]
     pub fn build_summary_view_model(&self, hud: &HudSnapshot) -> SummaryViewModel {
-        build_summary_view_model(hud)
+        build_summary_view_model_for_locale(hud, self.active_locale)
     }
 }
