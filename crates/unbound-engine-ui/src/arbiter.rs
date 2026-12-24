@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use unbound_app::{AppKey, PointerButton};
-use unbound_engine_core::Vec2;
+use unbound_engine_core::{DeterministicHasher, Vec2};
 use unbound_widgets::{HitTest, ViewportOverlayRegion};
 
 use crate::stack::UiScreenStack;
@@ -111,6 +111,23 @@ impl HudRootContainer {
     }
 }
 
+/// Captured PIE snapshot of [`UiInputArbiter`].
+///
+/// Restoring this snapshot restores the HUD root contract and unconditionally clears
+/// `swallowed_until_released` so no locked key can leak across PIE exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UiInputArbiterSnapshot {
+    hud_root: HudRootContainer,
+}
+
+impl UiInputArbiterSnapshot {
+    /// Returns the captured HUD root container contract.
+    #[must_use]
+    pub const fn hud_root(&self) -> HudRootContainer {
+        self.hud_root
+    }
+}
+
 /// Deterministic UI vs. gameplay input pass-through arbiter with `swallowed_until_released`.
 #[derive(Debug, Clone)]
 pub struct UiInputArbiter {
@@ -168,6 +185,56 @@ impl UiInputArbiter {
     /// Clears all swallowed key locks (e.g. on PIE reset or window focus loss).
     pub fn clear_swallowed(&mut self) {
         self.swallowed_until_released.clear();
+    }
+
+    /// Captures a deterministic PIE snapshot of the arbiter configuration.
+    #[must_use]
+    pub const fn capture_pie_snapshot(&self) -> UiInputArbiterSnapshot {
+        UiInputArbiterSnapshot {
+            hud_root: self.hud_root,
+        }
+    }
+
+    /// Clears all transient `swallowed_until_released` locks for PIE enter/exit.
+    pub fn reset_pie_state(&mut self) {
+        self.clear_swallowed();
+    }
+
+    /// Restores the HUD root contract from a PIE snapshot and unconditionally clears
+    /// `swallowed_until_released` so no held-key lock survives PIE exit.
+    pub fn restore_pie_snapshot(&mut self, snapshot: &UiInputArbiterSnapshot) {
+        self.hud_root = snapshot.hud_root;
+        self.clear_swallowed();
+    }
+
+    /// Computes a deterministic 64-bit state hash for headless replay and PIE verification.
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_u64(self.hud_root.node_id);
+        hasher.write_u64(u64::from(self.hud_root.hit_test == HitTest::Hit));
+        hasher.write_u64(self.swallowed_until_released.len() as u64);
+        for key in &self.swallowed_until_released {
+            match *key {
+                SwallowKey::Key(code) => {
+                    hasher.write_u64(1);
+                    hasher.write_u64(code);
+                }
+                SwallowKey::Pointer(code) => {
+                    hasher.write_u64(2);
+                    hasher.write_u64(u64::from(code));
+                }
+                SwallowKey::GamepadButton(code) => {
+                    hasher.write_u64(3);
+                    hasher.write_u64(u64::from(code));
+                }
+                SwallowKey::LogicalAction(code) => {
+                    hasher.write_u64(4);
+                    hasher.write_u64(code);
+                }
+            }
+        }
+        hasher.finish()
     }
 
     /// Arbitrates a pointer event at `pos` against overlay hit regions and the UI stack.

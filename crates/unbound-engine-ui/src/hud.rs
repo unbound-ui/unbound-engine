@@ -439,6 +439,34 @@ impl CooldownSlotEntry {
     }
 }
 
+/// Captured PIE snapshot of [`HudFastPath`] transient state (bars, floating text pool,
+/// cooldown slots, pause-menu spring, and floating ID allocator).
+///
+/// Static registered SPIR-V shaders in `shader_registry` are shared engine resources and remain
+/// intact across PIE enter/exit cycles.
+#[derive(Debug, Clone)]
+pub struct HudFastPathSnapshot {
+    bars: Vec<HudBarEntry>,
+    floating_texts: Vec<FloatingTextEntry>,
+    cooldown_slots: Vec<CooldownSlotEntry>,
+    pause_menu_spring: HudSpring,
+    next_floating_id: u64,
+}
+
+impl HudFastPathSnapshot {
+    /// Returns the floating text pool slot capacity captured in this snapshot.
+    #[must_use]
+    pub fn floating_capacity(&self) -> usize {
+        self.floating_texts.len()
+    }
+
+    /// Returns the number of active floating text entries captured in this snapshot.
+    #[must_use]
+    pub fn active_floating_text_count(&self) -> usize {
+        self.floating_texts.iter().filter(|e| e.active).count()
+    }
+}
+
 /// High-frequency HUD fast-path pool manager and SPIR-V custom UI shader registry.
 #[derive(Debug)]
 pub struct HudFastPath {
@@ -547,6 +575,12 @@ impl HudFastPath {
         id
     }
 
+    /// Returns the total pre-allocated floating text pool capacity.
+    #[must_use]
+    pub fn floating_capacity(&self) -> usize {
+        self.floating_texts.len()
+    }
+
     /// Returns the count of currently active pooled floating text entries.
     #[must_use]
     pub fn active_floating_text_count(&self) -> usize {
@@ -557,6 +591,44 @@ impl HudFastPath {
     #[must_use]
     pub fn floating_texts(&self) -> &[FloatingTextEntry] {
         &self.floating_texts
+    }
+
+    /// Resets all floating text pool slots to inactive while preserving pool capacity.
+    pub fn clear_floating_texts(&mut self) {
+        for entry in &mut self.floating_texts {
+            *entry = FloatingTextEntry::reset_inactive();
+        }
+        self.next_floating_id = 1;
+    }
+
+    /// Captures a deterministic PIE snapshot of transient HUD state.
+    #[must_use]
+    pub fn capture_pie_snapshot(&self) -> HudFastPathSnapshot {
+        HudFastPathSnapshot {
+            bars: self.bars.clone(),
+            floating_texts: self.floating_texts.clone(),
+            cooldown_slots: self.cooldown_slots.clone(),
+            pause_menu_spring: self.pause_menu_spring,
+            next_floating_id: self.next_floating_id,
+        }
+    }
+
+    /// Zeroes all transient HUD state (bars, floating text pool, cooldown slots, and pause-menu
+    /// spring) while preserving pre-allocated pool capacity and registered SPIR-V shaders.
+    pub fn reset_pie_state(&mut self) {
+        self.bars.clear();
+        self.clear_floating_texts();
+        self.cooldown_slots.clear();
+        self.pause_menu_spring.snap_to(0.0);
+    }
+
+    /// Restores transient HUD state from a pre-PIE [`HudFastPathSnapshot`].
+    pub fn restore_pie_snapshot(&mut self, snapshot: &HudFastPathSnapshot) {
+        self.bars.clone_from(&snapshot.bars);
+        self.floating_texts.clone_from(&snapshot.floating_texts);
+        self.cooldown_slots.clone_from(&snapshot.cooldown_slots);
+        self.pause_menu_spring = snapshot.pause_menu_spring;
+        self.next_floating_id = snapshot.next_floating_id;
     }
 
     /// Registers or updates a generic cooldown slot.
@@ -676,17 +748,53 @@ impl HudFastPath {
         any_active
     }
 
-    /// Computes a deterministic 64-bit hash over HUD state for headless regression checks.
+    /// Computes a deterministic 64-bit hash over HUD state for headless regression and PIE checks.
     #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
         hasher.write_u64(self.bars.len() as u64);
         for bar in &self.bars {
             hasher.write_u64(bar.id);
-            hasher.write_u64(u64::from(bar.fill_spring.value.to_bits()));
+            hasher.write_u64(u64::from(bar.active));
+            hasher.write_u64(u64::from(canonical_f32_bits(bar.fill_spring.value)));
+            hasher.write_u64(u64::from(canonical_f32_bits(bar.fill_spring.target)));
+            hasher.write_u64(u64::from(canonical_f32_bits(bar.fill_spring.velocity)));
         }
+        hasher.write_u64(self.floating_texts.len() as u64);
         hasher.write_u64(self.active_floating_text_count() as u64);
-        hasher.write_u64(u64::from(self.pause_menu_spring.value.to_bits()));
+        for entry in &self.floating_texts {
+            if !entry.active {
+                continue;
+            }
+            hasher.write_u64(entry.id);
+            hasher.write_bytes(entry.text.as_bytes());
+            hasher.write_u64(u64::from(canonical_f32_bits(entry.elapsed_secs)));
+            hasher.write_u64(u64::from(canonical_f32_bits(entry.transform.translation.x)));
+            hasher.write_u64(u64::from(canonical_f32_bits(entry.transform.translation.y)));
+        }
+        hasher.write_u64(self.cooldown_slots.len() as u64);
+        for slot in &self.cooldown_slots {
+            hasher.write_u64(u64::from(slot.slot_id));
+            hasher.write_u64(u64::from(slot.active));
+            hasher.write_u64(u64::from(canonical_f32_bits(slot.duration_secs)));
+            hasher.write_u64(u64::from(canonical_f32_bits(slot.remaining_secs)));
+        }
+        hasher.write_u64(u64::from(canonical_f32_bits(self.pause_menu_spring.value)));
+        hasher.write_u64(u64::from(canonical_f32_bits(self.pause_menu_spring.target)));
+        hasher.write_u64(u64::from(canonical_f32_bits(
+            self.pause_menu_spring.velocity,
+        )));
+        hasher.write_u64(self.next_floating_id);
         hasher.finish()
+    }
+}
+
+fn canonical_f32_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0.0_f32.to_bits()
+    } else if v.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        v.to_bits()
     }
 }

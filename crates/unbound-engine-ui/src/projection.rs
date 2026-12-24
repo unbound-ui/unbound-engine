@@ -91,6 +91,95 @@ impl ScreenLayoutMetrics {
         };
         (physical_pos - self.canvas_offset_px) * inv_scale
     }
+
+    /// Converts a logical UI canvas coordinate into physical viewport pixel coordinates.
+    #[must_use]
+    pub fn logical_to_physical(&self, logical_pos: Vec2) -> Vec2 {
+        let scale = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
+        };
+        logical_pos * scale + self.canvas_offset_px
+    }
+
+    /// Returns the top-left corner of the usable safe area in logical canvas coordinates.
+    #[must_use]
+    pub const fn safe_area_min(&self) -> Vec2 {
+        Vec2::new(self.safe_area_rect[0], self.safe_area_rect[1])
+    }
+
+    /// Returns the bottom-right corner of the usable safe area in logical canvas coordinates.
+    #[must_use]
+    pub fn safe_area_max(&self) -> Vec2 {
+        Vec2::new(
+            self.safe_area_rect[0] + self.safe_area_rect[2],
+            self.safe_area_rect[1] + self.safe_area_rect[3],
+        )
+    }
+
+    /// Returns `true` when `logical_pos` is finite and lies inside the usable safe area.
+    #[must_use]
+    pub fn contains_in_safe_area(&self, logical_pos: Vec2) -> bool {
+        if !logical_pos.is_finite() {
+            return false;
+        }
+        let min = self.safe_area_min();
+        let max = self.safe_area_max();
+        logical_pos.x >= min.x
+            && logical_pos.x <= max.x
+            && logical_pos.y >= min.y
+            && logical_pos.y <= max.y
+    }
+
+    /// Clamps a logical UI coordinate inside the usable safe area with optional per-axis
+    /// `padding` (e.g. half-width / half-height of an interaction prompt or floating label).
+    ///
+    /// If `padding` exceeds half of the safe-area span on an axis, centers cleanly on that axis.
+    #[must_use]
+    pub fn clamp_to_safe_area(&self, logical_pos: Vec2, padding: Vec2) -> Vec2 {
+        let min = self.safe_area_min();
+        let max = self.safe_area_max();
+        let pad_x = sanitize_non_neg(padding.x);
+        let pad_y = sanitize_non_neg(padding.y);
+
+        let min_x = min.x + pad_x;
+        let max_x = max.x - pad_x;
+        let min_y = min.y + pad_y;
+        let max_y = max.y - pad_y;
+
+        let x = if !logical_pos.x.is_finite() || min_x >= max_x {
+            (min.x + max.x) * 0.5
+        } else {
+            logical_pos.x.clamp(min_x, max_x)
+        };
+        let y = if !logical_pos.y.is_finite() || min_y >= max_y {
+            (min.y + max.y) * 0.5
+        } else {
+            logical_pos.y.clamp(min_y, max_y)
+        };
+        Vec2::new(x, y)
+    }
+
+    /// Maps normalized `[0.0, 1.0]` anchor coordinates into logical canvas coordinates inside the
+    /// usable safe area (e.g. `(0.0, 0.0)` top-left, `(0.5, 1.0)` bottom-center).
+    #[must_use]
+    pub fn map_normalized_to_safe_area(&self, normalized: Vec2) -> Vec2 {
+        let nx = if normalized.x.is_finite() {
+            normalized.x.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let ny = if normalized.y.is_finite() {
+            normalized.y.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        Vec2::new(
+            self.safe_area_rect[0] + self.safe_area_rect[2] * nx,
+            self.safe_area_rect[1] + self.safe_area_rect[3] * ny,
+        )
+    }
 }
 
 /// Screen adaptation solver supporting `1920x1080` reference resolution, Safe Area, and
@@ -285,6 +374,45 @@ pub struct ProjectedAnchor2D {
     pub in_viewport: bool,
 }
 
+impl ProjectedAnchor2D {
+    /// Returns `true` when the anchor is both in front of the camera and inside the viewport NDC.
+    #[must_use]
+    pub const fn is_on_screen(&self) -> bool {
+        self.visible && self.in_viewport
+    }
+
+    /// Returns `true` when the anchor is visible and falls inside the resolved safe area.
+    #[must_use]
+    pub fn is_in_safe_area(&self, metrics: &ScreenLayoutMetrics) -> bool {
+        self.visible && metrics.contains_in_safe_area(self.screen_position)
+    }
+
+    /// Returns the logical position clamped inside `metrics`'s safe area with `padding`.
+    #[must_use]
+    pub fn clamped_to_safe_area(&self, metrics: &ScreenLayoutMetrics, padding: Vec2) -> Vec2 {
+        metrics.clamp_to_safe_area(self.screen_position, padding)
+    }
+
+    /// Returns the projected position converted into physical viewport pixel coordinates.
+    #[must_use]
+    pub fn physical_position(&self, metrics: &ScreenLayoutMetrics) -> Vec2 {
+        metrics.logical_to_physical(self.screen_position)
+    }
+}
+
+/// Projected 3D anchor paired with safe-area clamped logical coordinates and physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SafeAreaProjectedAnchor {
+    /// Raw 3D-to-2D projection result in logical canvas space.
+    pub projected: ProjectedAnchor2D,
+    /// Logical UI coordinates clamped inside the resolved safe-area rectangle.
+    pub safe_position: Vec2,
+    /// Physical viewport pixel coordinates corresponding to `projected.screen_position`.
+    pub physical_position: Vec2,
+    /// `true` when `projected.visible` and `projected.screen_position` is inside the safe area.
+    pub in_safe_area: bool,
+}
+
 /// Interpolates a 3D world position between `prev` and `current` using `RenderExtract` `alpha`.
 #[must_use]
 pub fn interpolate_world_position(prev: Vec3, current: Vec3, alpha: f32) -> Vec3 {
@@ -351,6 +479,75 @@ pub fn project_world_to_screen(
     }
 }
 
+/// Batch-projects a slice of standalone [`WorldAnchor3D`] descriptors using `metrics`, reusing
+/// caller buffer `out` and sorting deterministically by `anchor.id`.
+pub fn project_world_anchors_batch(
+    anchors: &[WorldAnchor3D],
+    view_proj: Mat4,
+    metrics: &ScreenLayoutMetrics,
+    out: &mut Vec<ProjectedAnchor2D>,
+) {
+    out.clear();
+    out.reserve(anchors.len());
+    for anchor in anchors {
+        out.push(project_world_to_screen(
+            anchor.id,
+            anchor.fallback_world_pos,
+            anchor.world_offset,
+            view_proj,
+            metrics.logical_canvas_size,
+        ));
+    }
+    out.sort_by_key(|item| item.id);
+}
+
+/// Batch-projects standalone [`WorldAnchor3D`] descriptors and keeps only entries in front of the
+/// camera (`visible == true`), reusing caller buffer `out` and sorting deterministically by `id`.
+pub fn project_world_anchors_batch_visible(
+    anchors: &[WorldAnchor3D],
+    view_proj: Mat4,
+    metrics: &ScreenLayoutMetrics,
+    out: &mut Vec<ProjectedAnchor2D>,
+) {
+    out.clear();
+    for anchor in anchors {
+        let projected = project_world_to_screen(
+            anchor.id,
+            anchor.fallback_world_pos,
+            anchor.world_offset,
+            view_proj,
+            metrics.logical_canvas_size,
+        );
+        if projected.visible {
+            out.push(projected);
+        }
+    }
+    out.sort_by_key(|item| item.id);
+}
+
+/// Maps a slice of [`ProjectedAnchor2D`] entries onto multi-resolution safe-area coordinates and
+/// physical pixels, reusing caller buffer `out` in deterministic order.
+pub fn map_anchors_to_safe_area(
+    projected: &[ProjectedAnchor2D],
+    metrics: &ScreenLayoutMetrics,
+    padding: Vec2,
+    out: &mut Vec<SafeAreaProjectedAnchor>,
+) {
+    out.clear();
+    out.reserve(projected.len());
+    for &item in projected {
+        let safe_position = item.clamped_to_safe_area(metrics, padding);
+        let physical_position = item.physical_position(metrics);
+        let in_safe_area = item.is_in_safe_area(metrics);
+        out.push(SafeAreaProjectedAnchor {
+            projected: item,
+            safe_position,
+            physical_position,
+            in_safe_area,
+        });
+    }
+}
+
 /// Extracts and projects all ECS entities carrying [`WorldAnchor3D`] and [`Transform`]
 /// (optionally interpolated with [`PreviousTransform`] using `alpha`) during `RenderExtract`.
 pub fn extract_ecs_world_anchors(
@@ -380,6 +577,17 @@ pub fn extract_ecs_world_anchors(
         ));
     }
     out.sort_by_key(|item| item.id);
+}
+
+/// Convenience wrapper around [`extract_ecs_world_anchors`] accepting [`ScreenLayoutMetrics`].
+pub fn extract_ecs_world_anchors_with_metrics(
+    world: &World,
+    view_proj: Mat4,
+    alpha: f32,
+    metrics: &ScreenLayoutMetrics,
+    out: &mut Vec<ProjectedAnchor2D>,
+) {
+    extract_ecs_world_anchors(world, view_proj, alpha, metrics.logical_canvas_size, out);
 }
 
 fn sanitize_non_neg(v: f32) -> f32 {
