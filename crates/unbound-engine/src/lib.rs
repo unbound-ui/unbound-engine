@@ -41,9 +41,7 @@ pub mod prelude {
         FollowCameraConfig, FollowCameraRig, SceneRenderer, ShakePreset, ViewportBridge,
         ViewportBridgeConfig,
     };
-    pub use unbound_engine_ui::{
-        DashCooldownHud, DashCooldownTracker, InputMapper, LocalePreference,
-    };
+    pub use unbound_engine_ui::{InputMapper, LocalePreference};
     pub use unbound_gpu::ViewportId;
     pub use unbound_i18n::{
         AUTO_LOCALE_TAG, LayoutDirection, Locale, LocalizedText, global_locale, set_global_locale,
@@ -185,7 +183,9 @@ mod tests {
             .expect("root Cargo.toml must be readable");
 
         for required in [
-            r#"glam = "0.33""#,
+            r#"bytemuck = { version = "1.25", features = ["derive"] }"#,
+            r#"serde = { version = "1", features = ["derive"] }"#,
+            r#"glam = { version = "0.33", features = ["bytemuck", "serde"] }"#,
             r#"hecs = "0.11""#,
             r#"rapier3d = { version = "0.36","#,
             r#"features = ["enhanced-determinism", "serde-serialize"]"#,
@@ -300,6 +300,98 @@ mod tests {
             workspace_glam_versions.len(),
             1,
             "all unbound-engine* and unbound-3d* crates must share a single glam 0.33.x version, found {workspace_glam_versions:?}"
+        );
+    }
+
+    #[test]
+    fn workspace_upstream_git_revs_are_consistent_per_repository() {
+        let root_manifest = fs::read_to_string(workspace_root().join("Cargo.toml"))
+            .expect("root Cargo.toml must be readable");
+
+        let collect_revs = |repo_url: &str| -> (usize, BTreeSet<String>) {
+            let mut count = 0usize;
+            let mut revs = BTreeSet::new();
+            for line in root_manifest.lines() {
+                let code = line.split('#').next().unwrap_or("");
+                if !code.contains(repo_url) {
+                    continue;
+                }
+                count += 1;
+                if let Some(after_rev) = code.split("rev = \"").nth(1)
+                    && let Some(rev) = after_rev.split('"').next()
+                {
+                    revs.insert(rev.to_string());
+                }
+            }
+            (count, revs)
+        };
+
+        let (ui_count, ui_revs) = collect_revs("https://github.com/unbound-ui/unbound-ui.git");
+        assert!(
+            ui_count >= 6,
+            "expected at least 6 unbound-ui workspace dependencies"
+        );
+        assert_eq!(
+            ui_revs.len(),
+            1,
+            "all unbound-ui dependencies must pin a single shared rev: {ui_revs:?}"
+        );
+
+        let (three_d_count, three_d_revs) =
+            collect_revs("https://github.com/unbound-ui/unbound-3d.git");
+        assert!(
+            three_d_count >= 4,
+            "expected at least 4 unbound-3d workspace dependencies"
+        );
+        assert_eq!(
+            three_d_revs.len(),
+            1,
+            "all unbound-3d dependencies must pin a single shared rev: {three_d_revs:?}"
+        );
+    }
+
+    #[test]
+    fn workspace_contains_no_residual_gameplay_coupling_symbols() {
+        let forbidden_symbols = [
+            concat!("select_card_", "hotkey"),
+            concat!("DashCooldown", "Hud"),
+            concat!("DashCooldown", "Tracker"),
+            concat!("DEFAULT_DASH_", "COOLDOWN_SECS"),
+            concat!("pending_", "dash"),
+            concat!("pending_card_", "hotkey"),
+            concat!("dash_edge_", "pending"),
+        ];
+        let guarded_files = [
+            "crates/unbound-engine-core/src/contracts.rs",
+            "crates/unbound-engine-core/tests/integration/main.rs",
+            "crates/unbound-engine-ui/src/input.rs",
+            "crates/unbound-engine-ui/src/lib.rs",
+            "crates/unbound-engine/src/lib.rs",
+        ];
+
+        for rel_path in guarded_files {
+            let content = fs::read_to_string(workspace_root().join(rel_path))
+                .expect("guarded source file must be readable");
+            for symbol in forbidden_symbols {
+                assert!(
+                    !content.contains(symbol),
+                    "forbidden gameplay-coupled symbol `{symbol}` found in {rel_path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn architecture_spec_declares_spirv_ui_shader_contract() {
+        let spec = fs::read_to_string(workspace_root().join("docs/architecture-spec.md"))
+            .expect("architecture spec must be readable");
+        assert!(
+            spec.contains("SPIR-V"),
+            "architecture spec must specify the Vulkan 1.3 SPIR-V runtime UI shader contract"
+        );
+        assert!(
+            !spec.contains("WGSL UI Shader"),
+            "architecture spec must not claim a runtime WGSL UI shader hook"
         );
     }
 
