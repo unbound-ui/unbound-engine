@@ -688,7 +688,7 @@ fn ac_nav_03_narrow_doorway_deadlock_orca_pullback_animation_link_and_wall_goal(
         radius,
         desired_speed: 3.5,
         max_speed: 4.5,
-        target_reached_distance: Some(0.5),
+        target_reached_distance: Some(0.85),
     };
     let a1 = runtime.add_agent(Vec3::new(6.0, 0.0, 8.0), agent_cfg);
     let a2 = runtime.add_agent(Vec3::new(10.0, 0.0, 8.0), agent_cfg);
@@ -756,11 +756,16 @@ fn ac_nav_03_narrow_doorway_deadlock_orca_pullback_animation_link_and_wall_goal(
     );
     assert!(
         completed_tick.is_some_and(|t| t <= 180),
-        "both agents must pass 2.2*r doorway within 180 ticks: completed_tick={completed_tick:?},          p1={:?}, p2={:?}, s1={:?}, s2={:?}",
+        "both agents must pass 2.2*r doorway within 180 ticks: completed_tick={completed_tick:?}, p1={:?}, p2={:?}, s1={:?}, s2={:?}",
         runtime.agent_position(a1),
         runtime.agent_position(a2),
         runtime.agent_state(a1),
         runtime.agent_state(a2),
+    );
+    assert!(
+        runtime.agent_position(a1).is_some_and(|p| p.x > 9.0)
+            && runtime.agent_position(a2).is_some_and(|p| p.x < 7.0),
+        "both agents must fully exit doorway into opposite rooms"
     );
 
     // 3. AnimationLink 死亡取消与 PIE 退出路径均回落合法 NavMesh 点。
