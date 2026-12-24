@@ -1,17 +1,48 @@
-//! 渲染层核心抽象、相机跟随震屏、通用程序化 PBR 几何原语、色彩工具与宿主视口桥接。
+//! `unbound-engine-render`：L1 保留式增量渲染桥接、业务粗粒度显隐、相机提取与诊断快照资源层。
+//!
+//! 遵循架构总纲 §4.1 / §4.3：所有通用 3D 渲染、BVH/视锥剔除与 Render Graph 均下沉至
+//! 上游 `unbound-3d`，本 crate 专注基于 `DirtySet` 的纯 CPU 无头可测保留式同步桥接。
 
 pub mod bridge;
 pub mod camera;
+pub mod debug_draw;
+pub mod diagnostics;
 pub mod geometry;
 pub mod materials;
+pub mod plugin;
+pub mod retained;
+pub mod visibility;
 
 use unbound_3d_core::{CameraState, LightingConfig, MeshData};
 
 pub use bridge::{ViewportBridge, ViewportBridgeConfig};
-pub use camera::{FollowCameraConfig, FollowCameraRig, ShakePreset};
+pub use camera::{
+    CameraObstacleQuery, CameraRole, ExtractedCamera, ExtractedCameras, FollowCameraConfig,
+    FollowCameraRig, NoObstacleQuery, RenderCamera, ShakePreset, SpringArmConfig, SpringArmState,
+    extract_cameras, interpolate_camera_target,
+};
+pub use debug_draw::DebugWireframeQueue;
+pub use diagnostics::RenderDiagnosticsResource;
 pub use materials::{linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color};
+pub use plugin::{RenderExtractPlugin, render_extract_system};
+pub use retained::{
+    RenderExtractStats, RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedRenderWorld,
+    SkinMatrixPalette,
+};
+pub use unbound_3d_core::{Aabb, BoundsMode, CameraProjection, Mat3x4, SkinVertex, UpAxis};
+pub use unbound_3d_host::HostDiagnosticsSnapshot;
+pub use unbound_3d_render::{
+    CullingDiagnostics, GroundGridConfig, ImageBarrierDesc, LineVertex, Mat4Array, MeshId,
+    RenderDiagnosticsSnapshot, RenderPassDiagnostics, RenderPassStatus, RenderResourceDiagnostics,
+    SceneInstance,
+};
+pub use visibility::{RenderLayer, RenderVisibility, VisibilityPolicy};
 
-/// 面向任意场景快照类型 `S` 的统一渲染器抽象。
+/// L1 渲染子系统标记类型。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RenderSubsystem;
+
+/// 面向任意场景快照类型 `S` 的统一渲染器抽象（向后兼容单网格路径）。
 pub trait SceneRenderer<S> {
     /// 准备本帧相机与场景状态。
     fn prepare_frame(&mut self, scene: &S, delta_seconds: f32);
