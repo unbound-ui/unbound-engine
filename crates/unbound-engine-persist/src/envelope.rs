@@ -194,7 +194,7 @@ pub fn decode_payload<T: DeserializeOwned>(
                 .from_bytes(bytes)
                 .map_err(|source| PersistError::RonDecode {
                     context: String::from("save payload"),
-                    source,
+                    source: Box::new(source),
                 })
         }
         PayloadEncoding::MsgPackNamed => {

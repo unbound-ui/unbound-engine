@@ -433,7 +433,7 @@ pub fn parse_ron_strict<T: DeserializeOwned>(input: &str, context: &str) -> Pers
         .from_str(input)
         .map_err(|source| PersistError::RonDecode {
             context: context.to_owned(),
-            source,
+            source: Box::new(source),
         })
 }
 

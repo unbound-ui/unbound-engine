@@ -17,7 +17,7 @@ pub enum PersistError {
         /// 触发反序列化的上下文标识。
         context: String,
         /// 底层 RON 语法或字段错误。
-        source: ron::error::SpannedError,
+        source: Box<ron::error::SpannedError>,
     },
     /// RON 序列化失败。
     RonEncode(String),
@@ -250,7 +250,7 @@ impl fmt::Display for PersistError {
 impl std::error::Error for PersistError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::RonDecode { source, .. } => Some(source),
+            Self::RonDecode { source, .. } => Some(source.as_ref()),
             Self::Io { source, .. } => Some(source),
             _ => None,
         }
