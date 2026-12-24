@@ -129,30 +129,36 @@ try {
     $listener.Stop()
 
     $baseUrl = "http://127.0.0.1:$port"
-    $manifestObj = @{
-        schema_version = 1
-        version        = "9.9.9"
-        channel        = "stable"
-        platform       = "windows-x64"
-        published_at   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        components     = @{
-            core = @{ mutable = $true }
-        }
-        files          = @(
-            @{
-                path       = "survivor-demo.exe"
-                component  = "core"
-                size       = $mockPayloadBytes.Length
-                sha256     = $mockSha
-                executable = $true
-                url        = "$baseUrl/survivor-demo.exe"
-            }
-        )
-        deltas         = @()
-        removed_files  = @()
+    $publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $mockSize = $mockPayloadBytes.Length
+    $manifestJson = @"
+{
+  "schema_version": 1,
+  "version": "9.9.9",
+  "channel": "stable",
+  "platform": "windows-x64",
+  "published_at": "$publishedAt",
+  "components": {
+    "core": {
+      "mutable": true
     }
+  },
+  "files": [
+    {
+      "path": "survivor-demo.exe",
+      "component": "core",
+      "size": $mockSize,
+      "sha256": "$mockSha",
+      "executable": true,
+      "url": "$baseUrl/survivor-demo.exe"
+    }
+  ],
+  "deltas": [],
+  "removed_files": []
+}
+"@
     $manifestPath = Join-Path $mockDir 'update-manifest-windows-x64.json'
-    [System.IO.File]::WriteAllText($manifestPath, ($manifestObj | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
 
     $serverProc = Start-Process -FilePath 'python' `
         -ArgumentList @('-m', 'http.server', "$port", '--bind', '127.0.0.1', '--directory', $mockDir) `
