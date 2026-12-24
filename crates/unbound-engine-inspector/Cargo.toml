@@ -10,6 +10,16 @@ editor = ["debug-overlay"]
 
 [dependencies]
 unbound-engine-core = { workspace = true }
+unbound-engine-assets = { workspace = true }
+unbound-3d-render = { workspace = true }
+unbound-ui = { workspace = true }
+serde = { workspace = true }
+serde_json = "1"
+ron = { workspace = true }
+blake3 = { workspace = true }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+unbound-text = { workspace = true, features = ["backend-swash"] }
 
 [lints]
 workspace = true

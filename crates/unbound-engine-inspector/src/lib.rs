@@ -1,4 +1,50 @@
-//! `unbound-engine-inspector`：L2 调试与编辑层空壳，按 `debug-overlay` / `editor` Feature 裁剪，发布期零残留。
+//! `unbound-engine-inspector`：AI-First 三层同心圆可观测与轻量编辑基础框架。
+//!
+//! 严格按 Cargo Feature 裁剪（发布构建零编辑器/UI 残留）：
+//! - **第一层（默认，零 UI / 零 GPU）**：[`HeadlessInspector`]、[`InspectorComponentRegistry`]、
+//!   [`SceneUndoManager`] 与 [`PieSession`]，提供基于 `#[derive(Inspectable)]` 的纯 CPU 无头观测/控制协议、
+//!   确定性 JSON/RON 世界摘要、按场景隔离 Undo/Redo（含拖拽合并）及双 `World` 快照 PIE（含 `catch_unwind` 兜底）。
+//! - **第二层（`debug-overlay` Feature）**：[`DebugOverlayState`] 消费 `RenderDiagnosticsSnapshot`
+//!   与主循环帧报告，提供 FPS/帧时间、DrawCall/三角形/剔除统计与轻量只读实体检查面板。
+//! - **第三层（`editor` Feature）**：[`EditorShell`] 接入 `unbound-ui` 编辑器控件（场景树多选与行尾显隐/锁定图标、
+//!   多轴 `PropertyGrid`、`DockTree` 序列化、`ShortcutScope` 快捷键隔离与视口输入穿透仲裁）。
+
+pub mod error;
+pub mod pie;
+pub mod protocol;
+pub mod registry;
+pub mod undo;
+
+#[cfg(feature = "debug-overlay")]
+pub mod overlay;
+
+#[cfg(feature = "editor")]
+pub mod editor;
+
+pub use error::InspectorError;
+pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
+pub use protocol::{
+    EntityQuery, HeadlessCommand, HeadlessInspector, HeadlessResponse, SnapshotFormat,
+    StepExecutionReport, WorldSummary, compute_app_world_hash,
+};
+pub use registry::{
+    ComponentSnapshot, EntityName, EntitySnapshot, FieldSnapshot, InspectorComponentRegistry,
+    SnapshotFieldKind, find_entity_by_bits,
+};
+pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
+
+#[cfg(feature = "debug-overlay")]
+pub use overlay::{
+    DEFAULT_TIMING_WINDOW, DebugOverlayState, DebugOverlaySummary, FrameTimingStats,
+};
+
+#[cfg(feature = "editor")]
+pub use editor::{
+    DOCK_CONTENT_DIAGNOSTICS, DOCK_CONTENT_HIERARCHY, DOCK_CONTENT_INSPECTOR,
+    DOCK_CONTENT_VIEWPORT, EditorDockLayout, EditorShell, EditorShortcutRouter,
+    EditorViewportShell, EntityEditorFlags, HIERARCHY_ACTION_LOCK, HIERARCHY_ACTION_VISIBILITY,
+    InspectorPropertyPanel, PropertyRowBinding, SceneHierarchyPanel,
+};
 
 /// 返回当前构建是否启用了 `debug-overlay` 调试覆盖层 Feature。
 #[must_use]
