@@ -6,14 +6,112 @@
 //! - `landmass 0.9.3` 路径规划、`dodgy_2d` ORCA 避障与 `AnimationLink` 跨层及打断恢复
 //! - 分帧降频原语在 100+ 实体下的负载均衡与确定性平票排序
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use unbound_engine_core::PieParticipant;
 use unbound_engine_core::math::{Vec2, Vec3};
 use unbound_engine_core::spatial::{CircleBody, SpatialHashGrid};
 use unbound_engine_nav::{
-    AgentState, AnimationLinkPhase, FlowDir, FlowFieldGrid, GridCoord, NavAgentConfig,
+    AgentState, AnimationLinkPhase, CrowdFlowScratch, DEADLOCK_STALL_TICKS,
+    DEFAULT_REBUILD_INTERVAL_TICKS, FlowDir, FlowFieldGrid, GridCoord, NavAgentConfig,
     NavMeshAsset, NavMeshBakeConfig, NavMeshInputGeometry, NavPathStep, NavRuntime,
     ScheduledEntity, StaggeredScheduler, UNREACHABLE_COST, bake_navmesh, compute_crowd_velocities,
-    is_due_on_tick,
+    compute_crowd_velocities_into, is_due_on_tick,
 };
+
+thread_local! {
+    static COUNT_ALLOCS: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+struct CountingAllocator;
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNT_ALLOCS.try_with(|enabled| {
+            if enabled.get() {
+                let _ = ALLOC_COUNT.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = COUNT_ALLOCS.try_with(|enabled| {
+            if enabled.get() {
+                let _ = ALLOC_COUNT.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
+
+fn measure_thread_allocations<F: FnOnce()>(f: F) -> usize {
+    ALLOC_COUNT.with(|c| c.set(0));
+    COUNT_ALLOCS.with(|e| e.set(true));
+    f();
+    COUNT_ALLOCS.with(|e| e.set(false));
+    ALLOC_COUNT.with(Cell::get)
+}
+
+/// 构造包含左右双房间与精确 `2.2 * agent_radius` 窄门走廊的合法 `NavMeshAsset`。
+fn build_narrow_doorway_navmesh_asset(agent_radius: f32) -> NavMeshAsset {
+    let half_door = 1.1 * agent_radius;
+    let xs = [0.0_f32, 7.0, 9.0, 16.0];
+    let zs = [4.0_f32, 8.0 - half_door, 8.0 + half_door, 12.0];
+
+    let mut vertices = Vec::with_capacity(16);
+    for &z in &zs {
+        for &x in &xs {
+            vertices.push(Vec3::new(x, 0.0, z));
+        }
+    }
+
+    let vid = |col: u32, row: u32| -> u32 { row * 4 + col };
+    let quad = |col: u32, row: u32| -> Vec<u32> {
+        // 在 `landmass` XY（即 `(x, -z)`）平面保持严格 CCW 绕序。
+        vec![
+            vid(col, row + 1),
+            vid(col + 1, row + 1),
+            vid(col + 1, row),
+            vid(col, row),
+        ]
+    };
+
+    let polygons = vec![
+        // 左房间（3 块拼接）
+        quad(0, 0),
+        quad(0, 1),
+        quad(0, 2),
+        // 窄门走廊（宽度严格等于 `2.2 * agent_radius`）
+        quad(1, 1),
+        // 右房间（3 块拼接）
+        quad(2, 0),
+        quad(2, 1),
+        quad(2, 2),
+    ];
+
+    NavMeshAsset {
+        agent_radius,
+        agent_height: 1.8,
+        vertices,
+        polygon_type_indices: vec![0; polygons.len()],
+        polygons,
+        height_mesh: None,
+    }
+}
 
 /// 构造简单 3D 庭院白盒几何：主庭院地面、中央立柱障碍与独立二层高台。
 fn build_courtyard_whitebox_geometry() -> NavMeshInputGeometry {
@@ -411,4 +509,442 @@ fn staggered_scheduler_balances_load_and_orders_deterministically_for_hundred_pl
 
     // 一个完整 stride 周期内，每个实体恰好被调度 1 次。
     assert!(triggered_counts.iter().all(|&count| count == 1));
+}
+
+#[test]
+fn ac_nav_01_dual_run_determinism_flow_field_and_navmesh_trajectories() {
+    let geom = build_courtyard_whitebox_geometry();
+    let cfg = courtyard_bake_config();
+    let asset =
+        bake_navmesh(&geom, &cfg).unwrap_or_else(|err| panic!("navmesh bake failed: {err}"));
+
+    let run_once = || -> ([u8; 32], [u8; 32]) {
+        let mut grid = FlowFieldGrid::new(32, 32, Vec2::ZERO, 1.0)
+            .unwrap_or_else(|err| panic!("failed to create grid: {err}"));
+        grid.fill_rect_blocked(GridCoord::new(14, 4), GridCoord::new(16, 26), true);
+        grid.set_min_rebuild_interval_ticks(DEFAULT_REBUILD_INTERVAL_TICKS);
+
+        let mut runtime = NavRuntime::new(cfg.agent_radius);
+        let _island = runtime
+            .add_island(&asset, Vec3::ZERO, 0.0)
+            .unwrap_or_else(|err| panic!("add island failed: {err}"));
+        runtime.step(1.0 / 60.0);
+
+        let agent_cfg = NavAgentConfig {
+            radius: 0.4,
+            desired_speed: 3.2,
+            max_speed: 4.5,
+            target_reached_distance: Some(0.5),
+        };
+        let a1 = runtime.add_agent(Vec3::new(2.0, 0.0, 4.0), agent_cfg);
+        let a2 = runtime.add_agent(Vec3::new(14.0, 0.0, 12.0), agent_cfg);
+        runtime
+            .set_agent_target(a1, Some(Vec3::new(14.0, 0.0, 12.0)))
+            .unwrap_or_else(|err| panic!("set target a1 failed: {err}"));
+        runtime
+            .set_agent_target(a2, Some(Vec3::new(2.0, 0.0, 4.0)))
+            .unwrap_or_else(|err| panic!("set target a2 failed: {err}"));
+
+        let dt = 1.0 / 60.0;
+        for tick in 0_u64..200 {
+            let goal_x = 4 + ((tick / 20) % 24) as u32;
+            let goal_y = 26 - ((tick / 25) % 20) as u32;
+            grid.set_goals(&[GridCoord::new(goal_x, goal_y)]);
+            let _ = grid.rebuild_if_needed(tick);
+
+            runtime.step(dt);
+            let _ = runtime.integrate_agent_motion(a1, dt);
+            let _ = runtime.integrate_agent_motion(a2, dt);
+        }
+
+        (grid.deterministic_hash(), runtime.deterministic_hash())
+    };
+
+    let (flow_a, nav_a) = run_once();
+    let (flow_b, nav_b) = run_once();
+    assert_eq!(flow_a, flow_b, "flow field hash must be byte-exact across runs");
+    assert_eq!(nav_a, nav_b, "navmesh trajectory hash must be byte-exact across runs");
+}
+
+#[test]
+fn ac_nav_02_flow_field_refresh_budget_and_zero_alloc_crowd_separation() {
+    let mut grid = FlowFieldGrid::new(128, 128, Vec2::ZERO, 1.0)
+        .unwrap_or_else(|err| panic!("failed to create 128x128 grid: {err}"));
+    grid.fill_rect_blocked(GridCoord::new(60, 10), GridCoord::new(64, 110), true);
+    grid.set_min_rebuild_interval_ticks(DEFAULT_REBUILD_INTERVAL_TICKS);
+
+    // 预热角落目标，使内部堆与队列达到稳态容量。
+    grid.set_goals(&[GridCoord::new(1, 1)]);
+    assert!(grid.rebuild_if_needed(0));
+    assert_eq!(grid.rebuild_count(), 1);
+
+    // 预算冷却期内（tick 1..7）变更目标仅标脏而不触发重建。
+    grid.set_goals(&[GridCoord::new(126, 126)]);
+    for tick in 1..DEFAULT_REBUILD_INTERVAL_TICKS {
+        assert!(
+            !grid.rebuild_if_needed(tick),
+            "should throttle rebuild within budget interval at tick {tick}"
+        );
+    }
+    assert_eq!(grid.rebuild_count(), 1);
+
+    // 到达预算边界时允许重建。
+    assert!(grid.rebuild_if_needed(DEFAULT_REBUILD_INTERVAL_TICKS));
+    assert_eq!(grid.rebuild_count(), 2);
+
+    // 构造 1,024 个大群实体并预热空间网格与零分配 scratch 缓冲。
+    let mut bodies = Vec::with_capacity(1024);
+    for i in 0_u32..1024 {
+        let row = i / 32;
+        let col = i % 32;
+        bodies.push(CircleBody {
+            id: u64::from(i + 1),
+            position: Vec2::new(8.0 + col as f32 * 0.75, 8.0 + row as f32 * 0.75),
+            radius: 0.45,
+        });
+    }
+
+    let mut spatial_grid = SpatialHashGrid::new(2.0);
+    let mut scratch = CrowdFlowScratch::with_capacity(bodies.len());
+    let mut velocities = Vec::with_capacity(bodies.len());
+
+    // 两次预热确保空间网格桶与分离缓冲达到稳态容量。
+    for _ in 0..2 {
+        compute_crowd_velocities_into(
+            &grid,
+            &mut spatial_grid,
+            &bodies,
+            4.0,
+            2.0,
+            &mut scratch,
+            &mut velocities,
+        );
+    }
+
+    // 稳态热路径（Flow Field 目标更新 + 预算重建 + 1,024 实体分离与流场合成）严格零堆分配。
+    let allocs = measure_thread_allocations(|| {
+        grid.set_goals(&[GridCoord::new(96, 96)]);
+        assert!(grid.rebuild_if_needed(DEFAULT_REBUILD_INTERVAL_TICKS * 2));
+        compute_crowd_velocities_into(
+            &grid,
+            &mut spatial_grid,
+            &bodies,
+            4.0,
+            2.0,
+            &mut scratch,
+            &mut velocities,
+        );
+    });
+    assert_eq!(
+        allocs, 0,
+        "steady-state FlowField rebuild + 1024-body separation must perform 0 heap allocations"
+    );
+    assert_eq!(velocities.len(), 1024);
+    assert!(velocities.iter().any(|v| v.length_squared() > 0.1));
+}
+
+#[test]
+fn ac_nav_03_narrow_doorway_deadlock_orca_pullback_animation_link_and_wall_goal() {
+    let radius = 0.4_f32;
+    let doorway_asset = build_narrow_doorway_navmesh_asset(radius);
+    assert!(doorway_asset.to_landmass_mesh().is_ok());
+
+    let mut runtime = NavRuntime::new(radius);
+    let _island = runtime
+        .add_island(&doorway_asset, Vec3::ZERO, 0.0)
+        .unwrap_or_else(|err| panic!("add doorway island failed: {err}"));
+    runtime.step(1.0 / 60.0);
+
+    // 1. ORCA `sample_point` 边界回拉：将越界与穿墙候选点确定性拉回合法多边形边界。
+    let safe_anchor = Vec3::new(6.8, 0.0, 5.5);
+    let outside_room = Vec3::new(-4.0, 0.0, 5.5);
+    let clamped_outer = runtime.clamp_position_to_navmesh(outside_room, safe_anchor);
+    assert!(
+        runtime.sample_point(clamped_outer).is_ok(),
+        "outer clamped point must lie on valid navmesh"
+    );
+    assert!(clamped_outer.x >= 0.0 - 1e-3);
+
+    // 尝试跨过 X in [7, 9], Z = 5.5 的实心墙缝（非门洞区域）应被阻拦在左侧房间，禁止穿墙。
+    let across_wall = Vec3::new(10.5, 0.0, 5.5);
+    let clamped_wall = runtime.clamp_position_to_navmesh(across_wall, safe_anchor);
+    assert!(
+        runtime.sample_point(clamped_wall).is_ok(),
+        "wall-clamped point must lie on valid navmesh"
+    );
+    assert!(
+        clamped_wall.x <= 7.05,
+        "agent must not tunnel across solid wall gap: clamped_wall={clamped_wall:?}"
+    );
+
+    // 2. 双 Agent 对向穿越 `2.2 * agent_radius` 窄门：触发 30-tick 破死锁并在 <= 180 tick 内双双通行且零越界。
+    let agent_cfg = NavAgentConfig {
+        radius,
+        desired_speed: 3.5,
+        max_speed: 4.5,
+        target_reached_distance: Some(0.5),
+    };
+    let a1 = runtime.add_agent(Vec3::new(6.0, 0.0, 8.0), agent_cfg);
+    let a2 = runtime.add_agent(Vec3::new(10.0, 0.0, 8.0), agent_cfg);
+    runtime
+        .set_agent_target(a1, Some(Vec3::new(10.0, 0.0, 8.0)))
+        .unwrap_or_else(|err| panic!("set target a1 failed: {err}"));
+    runtime
+        .set_agent_target(a2, Some(Vec3::new(6.0, 0.0, 8.0)))
+        .unwrap_or_else(|err| panic!("set target a2 failed: {err}"));
+
+    let dt = 1.0 / 60.0;
+    let min_body_dist = radius * 2.0;
+    let mut completed_tick = None;
+
+    for tick in 1_u32..=180 {
+        runtime.step(dt);
+        let mut p1 = runtime
+            .integrate_agent_motion(a1, dt)
+            .unwrap_or_else(|err| panic!("integrate a1 failed: {err}"));
+        let mut p2 = runtime
+            .integrate_agent_motion(a2, dt)
+            .unwrap_or_else(|err| panic!("integrate a2 failed: {err}"));
+
+        // 模拟 KCC 刚体互碰（窄门内禁止穿透重叠），迫使双方触发 30-tick 破死锁让行。
+        let delta = Vec3::new(p2.x - p1.x, 0.0, p2.z - p1.z);
+        let dist = delta.length();
+        if dist < min_body_dist {
+            let push_dir = if dist > 1e-5 {
+                delta / dist
+            } else {
+                Vec3::new(1.0, 0.0, 0.0)
+            };
+            let half_overlap = (min_body_dist - dist) * 0.5;
+            let v1 = runtime.desired_velocity(a1).unwrap_or(Vec3::ZERO);
+            let v2 = runtime.desired_velocity(a2).unwrap_or(Vec3::ZERO);
+            p1 = runtime
+                .sync_agent_state_clamped(a1, p1 - push_dir * half_overlap, v1)
+                .unwrap_or_else(|err| panic!("clamp a1 failed: {err}"));
+            p2 = runtime
+                .sync_agent_state_clamped(a2, p2 + push_dir * half_overlap, v2)
+                .unwrap_or_else(|err| panic!("clamp a2 failed: {err}"));
+        }
+
+        assert!(
+            runtime.sample_point(p1).is_ok(),
+            "a1 escaped navmesh at tick {tick}: pos={p1:?}"
+        );
+        assert!(
+            runtime.sample_point(p2).is_ok(),
+            "a2 escaped navmesh at tick {tick}: pos={p2:?}"
+        );
+
+        if runtime.agent_state(a1) == Some(AgentState::ReachedTarget)
+            && runtime.agent_state(a2) == Some(AgentState::ReachedTarget)
+        {
+            completed_tick = Some(tick);
+            break;
+        }
+    }
+
+    assert_eq!(DEADLOCK_STALL_TICKS, 30);
+    assert!(
+        runtime.deadlock_break_count() > 0,
+        "expected narrow doorway head-on agents to trigger 30-tick deadlock breaker"
+    );
+    assert!(
+        completed_tick.is_some_and(|t| t <= 180),
+        "both agents must pass 2.2*r doorway within 180 ticks: completed_tick={completed_tick:?},          p1={:?}, p2={:?}, s1={:?}, s2={:?}",
+        runtime.agent_position(a1),
+        runtime.agent_position(a2),
+        runtime.agent_state(a1),
+        runtime.agent_state(a2),
+    );
+
+    // 3. AnimationLink 死亡取消与 PIE 退出路径均回落合法 NavMesh 点。
+    let geom = build_courtyard_whitebox_geometry();
+    let cfg = courtyard_bake_config();
+    let courtyard_asset =
+        bake_navmesh(&geom, &cfg).unwrap_or_else(|err| panic!("courtyard bake failed: {err}"));
+    let mut link_rt = NavRuntime::new(cfg.agent_radius);
+    let _island2 = link_rt
+        .add_island(&courtyard_asset, Vec3::ZERO, 0.0)
+        .unwrap_or_else(|err| panic!("add island2 failed: {err}"));
+    let _link = link_rt.add_animation_link(
+        (Vec3::new(14.8, 0.0, 6.0), Vec3::new(14.8, 0.0, 10.0)),
+        (Vec3::new(19.2, 2.5, 6.0), Vec3::new(19.2, 2.5, 10.0)),
+        1,
+        1.0,
+        true,
+    );
+    link_rt.step(dt);
+
+    let edit_agent = link_rt.add_agent(Vec3::new(12.5, 0.0, 8.0), agent_cfg);
+    link_rt
+        .set_agent_target(edit_agent, Some(Vec3::new(22.0, 2.5, 8.0)))
+        .unwrap_or_else(|err| panic!("set target failed: {err}"));
+    let before_pie_hash = link_rt.state_hash();
+    link_rt.capture_pie_snapshot();
+
+    let mut entered_traversing = false;
+    for _ in 0..240 {
+        link_rt.step(dt);
+        if matches!(
+            link_rt.agent_link_phase(edit_agent),
+            Some(AnimationLinkPhase::Approaching { .. })
+        ) {
+            link_rt
+                .begin_animation_link_traversal(edit_agent)
+                .unwrap_or_else(|err| panic!("begin link failed: {err}"));
+            let _ = link_rt
+                .advance_animation_link_traversal(edit_agent, 0.4)
+                .unwrap_or_else(|err| panic!("advance link failed: {err}"));
+            entered_traversing = true;
+            break;
+        }
+        let _ = link_rt.integrate_agent_motion(edit_agent, dt);
+    }
+    assert!(entered_traversing, "agent should enter AnimationLink traversal");
+
+    // 死亡取消路径：安全回落合法 NavMesh 且目标清零。
+    let death_pos = link_rt
+        .cancel_agent_for_death(edit_agent)
+        .unwrap_or_else(|err| panic!("cancel for death failed: {err}"));
+    assert!(
+        link_rt.sample_point(death_pos).is_ok(),
+        "death-canceled point must be valid on navmesh"
+    );
+
+    // PIE 退出路径：彻底清零并精确还原至进入 PIE 前的合法编辑态。
+    link_rt.reset_pie_state();
+    assert_eq!(link_rt.agent_count(), 0);
+    link_rt.restore_pie_snapshot();
+    assert_eq!(link_rt.state_hash(), before_pie_hash);
+    link_rt.step(dt);
+    let restored_pos = link_rt.agent_position(edit_agent).unwrap_or(Vec3::ZERO);
+    assert!(
+        link_rt.sample_point(restored_pos).is_ok(),
+        "PIE-restored agent position must be valid on navmesh"
+    );
+
+    // 4. 目标置闭合墙内零 panic、BFS 代理格可达且轨迹方向翻转率 <= 2%。
+    let mut ff = FlowFieldGrid::new(32, 32, Vec2::ZERO, 1.0)
+        .unwrap_or_else(|err| panic!("failed to create grid: {err}"));
+    ff.fill_rect_blocked(GridCoord::new(14, 14), GridCoord::new(18, 18), true);
+    ff.set_goals(&[GridCoord::new(16, 16)]);
+    ff.rebuild();
+    assert!(
+        !ff.resolved_goals().is_empty(),
+        "goal inside wall must resolve to a walkable proxy cell via BFS"
+    );
+    let proxy = ff.resolved_goals()[0];
+    assert!(ff.is_walkable(proxy));
+
+    let mut cur = GridCoord::new(2, 2);
+    let mut prev_dir: Option<FlowDir> = None;
+    let mut total_steps = 0_u32;
+    let mut reversals = 0_u32;
+    while cur != proxy && total_steps < 100 {
+        let dir = ff.flow_dir(cur).unwrap_or(FlowDir::ZERO);
+        assert!(!dir.is_zero());
+        if let Some(prev) = prev_dir {
+            let dot = i32::from(prev.dx) * i32::from(dir.dx)
+                + i32::from(prev.dy) * i32::from(dir.dy);
+            if dot < 0 {
+                reversals += 1;
+            }
+        }
+        prev_dir = Some(dir);
+        cur = GridCoord::new(
+            (i64::from(cur.x) + i64::from(dir.dx)) as u32,
+            (i64::from(cur.y) + i64::from(dir.dy)) as u32,
+        );
+        total_steps += 1;
+    }
+    assert_eq!(cur, proxy);
+    let reversal_rate = f64::from(reversals) / f64::from(total_steps.max(1));
+    assert!(
+        reversal_rate <= 0.02,
+        "direction reversal rate exceeded 2%: {reversal_rate:.4}"
+    );
+}
+
+#[test]
+fn pie_participant_roundtrip_resets_runtime_flow_field_and_scheduler() {
+    // 1. NavRuntime PieParticipant
+    let geom = build_courtyard_whitebox_geometry();
+    let cfg = courtyard_bake_config();
+    let asset =
+        bake_navmesh(&geom, &cfg).unwrap_or_else(|err| panic!("navmesh bake failed: {err}"));
+    let mut runtime = NavRuntime::new(cfg.agent_radius);
+    let _island = runtime
+        .add_island(&asset, Vec3::ZERO, 0.0)
+        .unwrap_or_else(|err| panic!("add island failed: {err}"));
+    let edit_agent = runtime.add_agent(Vec3::new(3.0, 0.0, 3.0), NavAgentConfig::default());
+
+    // 2. FlowFieldGrid PieParticipant
+    let mut flow_field = FlowFieldGrid::new(16, 16, Vec2::ZERO, 1.0)
+        .unwrap_or_else(|err| panic!("create flow field failed: {err}"));
+    flow_field.set_goals(&[GridCoord::new(10, 10)]);
+    flow_field.rebuild();
+
+    // 3. StaggeredScheduler PieParticipant
+    let mut scheduler = StaggeredScheduler::with_budget(8, 16)
+        .unwrap_or_else(|err| panic!("create scheduler failed: {err}"));
+    let candidates = [
+        ScheduledEntity::new(0, 1),
+        ScheduledEntity::new(1, 2),
+        ScheduledEntity::new(2, 3),
+    ];
+
+    let before_hashes = [
+        runtime.state_hash(),
+        flow_field.state_hash(),
+        scheduler.state_hash(),
+    ];
+
+    {
+        let participants: &mut [&mut dyn PieParticipant] =
+            &mut [&mut runtime, &mut flow_field, &mut scheduler];
+        for participant in participants.iter_mut() {
+            assert!(!participant.participant_name().is_empty());
+            participant.capture_pie_snapshot();
+        }
+    }
+
+    // 模拟 PIE 试玩期间的状态修改。
+    let _pie_agent = runtime.add_agent(Vec3::new(12.0, 0.0, 12.0), NavAgentConfig::default());
+    let _ = runtime.set_agent_target(edit_agent, Some(Vec3::new(13.0, 0.0, 13.0)));
+    runtime.step(1.0 / 60.0);
+    let _ = runtime.integrate_agent_motion(edit_agent, 1.0 / 60.0);
+
+    flow_field.set_goals(&[GridCoord::new(2, 2)]);
+    flow_field.rebuild();
+
+    let _ = scheduler.select_next_due_entities(&candidates);
+    let _ = scheduler.select_next_due_entities(&candidates);
+    assert_eq!(scheduler.rotation_cursor(), 2);
+
+    assert_ne!(runtime.state_hash(), before_hashes[0]);
+    assert_ne!(flow_field.state_hash(), before_hashes[1]);
+    assert_ne!(scheduler.state_hash(), before_hashes[2]);
+
+    // 退出 PIE：先清零瞬态状态，验证全部彻底归零。
+    runtime.reset_pie_state();
+    flow_field.reset_pie_state();
+    scheduler.reset_pie_state();
+
+    assert_eq!(runtime.agent_count(), 0);
+    assert_eq!(runtime.deadlock_break_count(), 0);
+    assert!(flow_field.goals().is_empty());
+    assert_eq!(flow_field.rebuild_count(), 0);
+    assert!(flow_field.is_dirty());
+    assert_eq!(scheduler.rotation_cursor(), 0);
+
+    // 再逐项还原进入 PIE 前的编辑态快照，验证状态哈希 100% 字节一致。
+    runtime.restore_pie_snapshot();
+    flow_field.restore_pie_snapshot();
+    scheduler.restore_pie_snapshot();
+
+    assert_eq!(runtime.state_hash(), before_hashes[0]);
+    assert_eq!(flow_field.state_hash(), before_hashes[1]);
+    assert_eq!(scheduler.state_hash(), before_hashes[2]);
+    assert_eq!(runtime.agent_count(), 1);
+    assert_eq!(scheduler.rotation_cursor(), 0);
 }

@@ -1,25 +1,30 @@
 //! 导航子系统（L1 独立子系统）。
 //!
 //! 提供双轨确定性导航与轻量 AI 分帧调度原语：
-//! 1. **全整数二维 Flow Field**：零浮点漂移多目标积分场与无切角流向场，可与 `core::spatial` 分离力协同。
+//! 1. **全整数二维 Flow Field**：零浮点漂移多目标积分场与无切角流向场，支持固定帧刷新预算、
+//!    不可达目标 BFS 代理格回退及与 `core::spatial` 零分配分离缓冲协同。
 //! 2. **3D NavMesh**：基于 `rerecast 1.0.0`（`libm` 确定性）离线烘焙 `.navmesh` 资产，
-//!    并集成 `landmass 0.9.3` 多 Agent 寻路、`dodgy_2d` ORCA 局部避障与 `AnimationLink` 四态状态机。
-//! 3. **分帧降频原语**：确定性 `(tick + entity_slot) % stride == 0` 调度器与平票优先级兜底。
+//!    并集成 `landmass 0.9.3` 多 Agent 寻路、`dodgy_2d` ORCA 边界回拉、窄门 30-tick 破死锁
+//!    与 `AnimationLink` 四态状态机。
+//! 3. **分帧降频原语**：确定性 `(tick + entity_slot) % stride == 0` 调度器、平票优先级兜底
+//!    与 `core::PieParticipant` 零泄漏生命周期管理。
 
 pub mod flow_field;
 pub mod navmesh;
 pub mod scheduler;
 
 pub use flow_field::{
-    CARDINAL_COST, DEFAULT_WALKABLE_COST, DIAGONAL_COST, FlowDir, FlowFieldError, FlowFieldGrid,
-    GridCoord, IMPASSABLE_CELL, UNREACHABLE_COST, combine_flow_and_separation,
-    compute_crowd_velocities,
+    CARDINAL_COST, CrowdFlowScratch, DEFAULT_REBUILD_INTERVAL_TICKS, DEFAULT_WALKABLE_COST,
+    DIAGONAL_COST, FlowDir, FlowFieldError, FlowFieldGrid, GridCoord, IMPASSABLE_CELL,
+    UNREACHABLE_COST, combine_flow_and_separation, compute_crowd_velocities,
+    compute_crowd_velocities_into,
 };
 pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};
 pub use navmesh::{
-    AnimationLinkPhase, NAVMESH_FORMAT_VERSION, NAVMESH_MAGIC, NavAgentConfig, NavMeshAsset,
-    NavMeshBakeConfig, NavMeshError, NavMeshHeightAsset, NavMeshHeightPolygon,
-    NavMeshInputGeometry, NavPathStep, NavRuntime, YUpCoordinateSystem, bake_navmesh,
+    AnimationLinkPhase, DEADLOCK_STALL_TICKS, NAVMESH_FORMAT_VERSION, NAVMESH_MAGIC,
+    NavAgentConfig, NavMeshAsset, NavMeshBakeConfig, NavMeshError, NavMeshHeightAsset,
+    NavMeshHeightPolygon, NavMeshInputGeometry, NavPathStep, NavRuntime, YUpCoordinateSystem,
+    bake_navmesh,
 };
 pub use scheduler::{ScheduledEntity, SchedulerError, StaggeredScheduler, is_due_on_tick};
 
