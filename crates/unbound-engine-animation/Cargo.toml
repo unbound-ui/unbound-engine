@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+glam = { workspace = true }
+gltf = { workspace = true }
 unbound-engine-core = { workspace = true }
 
 [lints]
