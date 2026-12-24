@@ -1,14 +1,52 @@
-//! `unbound-engine-core` 无头确定性 600 Tick 回归、宏集成与静态红线验收测试。
+//! `unbound-engine-core` 无头确定性 600 Tick 回归、宏集成、PIE 契约、分层世界哈希、
+//! 空间网格零分配/空桶回收与静态红线验收测试。
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 
 use unbound_engine_core::{
-    CircleBody, DeterministicHasher, DeterministicRng, DirtyDomain, EngineApp, Entity, EntityFlags,
-    FieldKind, FieldValue, GlobalTransform, InputState, InspectError, Inspectable, NumericRange,
-    Plugin, PreviousTransform, Quat, SpatialHashGrid, Stage, Transform, Vec2, Vec3,
-    par_map_deterministic, propagate_transforms, set_parent, solve_circle_separations,
+    Blake3Hasher, CircleBody, DeterministicHasher, DeterministicRng, DirtyDomain, EngineApp,
+    Entity, EntityFlags, FieldKind, FieldValue, FixedTimestepClock, GlobalTransform, HashLayer,
+    InputState, InspectError, Inspectable, LayeredWorldHash, NumericRange, PieParticipant, Plugin,
+    PreviousTransform, Quat, SpatialHashGrid, SpatialHashGrid3D, Stage, Transform, Vec2, Vec3,
+    blake3_hash, hash_rng_clock, hash_to_hex, par_map_deterministic, propagate_transforms,
+    set_parent, solve_circle_separations, solve_circle_separations_with_scratch,
 };
+
+struct ThreadCountingAllocator;
+
+thread_local! {
+    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static THREAD_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for ThreadCountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+            }
+        });
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
+
+fn measure_thread_allocations<F: FnOnce()>(f: F) -> usize {
+    THREAD_ALLOCATIONS.with(|count| count.set(0));
+    COUNTING_ENABLED.with(|enabled| enabled.set(true));
+    f();
+    COUNTING_ENABLED.with(|enabled| enabled.set(false));
+    THREAD_ALLOCATIONS.with(Cell::get)
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Velocity(Vec3);
@@ -316,6 +354,231 @@ fn derive_inspectable_integration_works_across_crate_boundary() {
         Err(InspectError::ReadOnly(_))
     ));
     assert_eq!(cfg.secret_nonce, 99);
+}
+
+struct MockPieSubsystem {
+    name: &'static str,
+    committed_value: u64,
+    transient_buffer: Vec<u64>,
+    saved_value: Option<u64>,
+}
+
+impl PieParticipant for MockPieSubsystem {
+    fn participant_name(&self) -> &'static str {
+        self.name
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.saved_value = Some(self.committed_value);
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.transient_buffer.clear();
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(value) = self.saved_value.take() {
+            self.committed_value = value;
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_str(self.name);
+        hasher.write_u64(self.committed_value);
+        hasher.write_u64(self.transient_buffer.len() as u64);
+        for &item in &self.transient_buffer {
+            hasher.write_u64(item);
+        }
+        hasher.finalize()
+    }
+}
+
+#[test]
+fn pie_participant_contract_supports_dynamic_dispatch_and_zero_leak_rollback() {
+    let mut nav = MockPieSubsystem {
+        name: "nav",
+        committed_value: 101,
+        transient_buffer: Vec::new(),
+        saved_value: None,
+    };
+    let mut input = MockPieSubsystem {
+        name: "input",
+        committed_value: 202,
+        transient_buffer: Vec::new(),
+        saved_value: None,
+    };
+
+    let pre_hashes = [nav.state_hash(), input.state_hash()];
+    {
+        let participants: &mut [&mut dyn PieParticipant] = &mut [&mut nav, &mut input];
+        for participant in participants.iter_mut() {
+            participant.capture_pie_snapshot();
+        }
+    }
+
+    nav.committed_value = 9001;
+    nav.transient_buffer.extend_from_slice(&[7, 8, 9]);
+    input.committed_value = 9002;
+    input.transient_buffer.push(42);
+    assert_ne!(nav.state_hash(), pre_hashes[0]);
+    assert_ne!(input.state_hash(), pre_hashes[1]);
+
+    {
+        let participants: &mut [&mut dyn PieParticipant] = &mut [&mut nav, &mut input];
+        assert_eq!(participants[0].participant_name(), "nav");
+        assert_eq!(participants[1].participant_name(), "input");
+        for participant in participants.iter_mut() {
+            participant.reset_pie_state();
+            participant.restore_pie_snapshot();
+        }
+    }
+
+    assert_eq!(nav.state_hash(), pre_hashes[0]);
+    assert_eq!(input.state_hash(), pre_hashes[1]);
+    assert!(nav.transient_buffer.is_empty());
+    assert!(input.transient_buffer.is_empty());
+}
+
+#[test]
+fn layered_world_hash_normalizes_floats_and_isolates_all_six_sublayers() {
+    let rng = DeterministicRng::new(0xDEAD_BEEF);
+    let mut clock = FixedTimestepClock::default();
+    let _ = clock.advance(1.0 / 60.0);
+
+    let mut ecs_a = Blake3Hasher::new();
+    ecs_a.write_transform(&Transform::from_xyz(0.0, -0.0, f32::NAN));
+    let mut ecs_b = Blake3Hasher::new();
+    ecs_b.write_transform(&Transform::from_xyz(-0.0, 0.0, f32::from_bits(0xFFC0_7777)));
+    assert_eq!(ecs_a.finalize(), ecs_b.finalize());
+
+    let baseline = LayeredWorldHash::from_layers(
+        ecs_a.finalize(),
+        blake3_hash(b"physics:v1"),
+        blake3_hash(b"nav:v1"),
+        blake3_hash(b"input:v1"),
+        hash_rng_clock(&rng, &clock),
+        blake3_hash(b"animation:v1"),
+    );
+    assert!(baseline.verify_world_hash());
+    assert_eq!(baseline.world_hash_hex().len(), 64);
+    assert_eq!(baseline.world_hash_hex(), hash_to_hex(&baseline.world_hash));
+
+    for layer in HashLayer::ALL {
+        let mut candidate = baseline;
+        let mutated = blake3_hash(format!("mutated:{}", layer.as_str()).as_bytes());
+        match layer {
+            HashLayer::Ecs => candidate.ecs_hash = mutated,
+            HashLayer::Physics => candidate.physics_hash = mutated,
+            HashLayer::Nav => candidate.nav_hash = mutated,
+            HashLayer::Input => candidate.input_hash = mutated,
+            HashLayer::RngClock => candidate.rng_clock_hash = mutated,
+            HashLayer::Animation => candidate.animation_hash = mutated,
+        }
+        candidate.world_hash = candidate.compute_world_hash();
+
+        assert!(candidate.verify_world_hash());
+        assert_ne!(candidate.world_hash, baseline.world_hash);
+        assert_eq!(baseline.first_divergent_layer(&candidate), Some(layer));
+        let diffs = baseline.diff_layers(&candidate);
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].layer, layer);
+        assert_eq!(diffs[0].expected, baseline.layer_hash(layer));
+        assert_eq!(diffs[0].actual, mutated);
+    }
+}
+
+#[test]
+fn spatial_separation_is_zero_allocation_in_steady_state() {
+    let mut bodies: Vec<CircleBody> = (0..128)
+        .map(|i| CircleBody {
+            id: i as u64,
+            position: Vec2::new((i % 16) as f32 * 0.45, (i / 16) as f32 * 0.45),
+            radius: 0.4,
+        })
+        .collect();
+    let mut grid = SpatialHashGrid::new(2.0);
+    let mut query_scratch = Vec::with_capacity(64);
+    let mut offsets_scratch = Vec::with_capacity(bodies.len());
+
+    // 保存初始稳态快照并先预热一次，确保目标网格桶与 scratch 容量全部就绪。
+    let snapshot = bodies.clone();
+    solve_circle_separations_with_scratch(
+        &mut bodies,
+        &mut grid,
+        &mut query_scratch,
+        &mut offsets_scratch,
+        0.5,
+        0.2,
+    );
+    let allocs_with_scratch = measure_thread_allocations(|| {
+        for _ in 0..8 {
+            bodies.copy_from_slice(&snapshot);
+            solve_circle_separations_with_scratch(
+                &mut bodies,
+                &mut grid,
+                &mut query_scratch,
+                &mut offsets_scratch,
+                0.5,
+                0.2,
+            );
+        }
+    });
+    assert_eq!(
+        allocs_with_scratch, 0,
+        "solve_circle_separations_with_scratch must not allocate in steady state"
+    );
+
+    // 默认 5 参入口同样复用内部偏移缓冲，预热后保持零堆分配。
+    bodies.copy_from_slice(&snapshot);
+    solve_circle_separations(&mut bodies, &mut grid, &mut query_scratch, 0.5, 0.2);
+    let allocs_default = measure_thread_allocations(|| {
+        for _ in 0..8 {
+            bodies.copy_from_slice(&snapshot);
+            solve_circle_separations(&mut bodies, &mut grid, &mut query_scratch, 0.5, 0.2);
+        }
+    });
+    assert_eq!(
+        allocs_default, 0,
+        "solve_circle_separations must not allocate in steady state"
+    );
+}
+
+#[test]
+fn spatial_hash_grids_reclaim_empty_buckets_during_long_range_roaming() {
+    let mut grid2d = SpatialHashGrid::new(2.0);
+    for frame in 0..100_i32 {
+        grid2d.clear();
+        let origin = Vec2::new(frame as f32 * 25.0, (frame % 7) as f32 * 25.0);
+        for k in 0..4_u64 {
+            grid2d.insert(k, origin + Vec2::new(k as f32 * 0.2, 0.0));
+        }
+        assert!(
+            grid2d.bucket_count() <= 4,
+            "2D grid leaked empty buckets: {}",
+            grid2d.bucket_count()
+        );
+    }
+    grid2d.clear();
+    grid2d.clear();
+    assert_eq!(grid2d.bucket_count(), 0);
+
+    let mut grid3d = SpatialHashGrid3D::new(2.0);
+    for frame in 0..100_i32 {
+        grid3d.clear();
+        let origin = Vec3::new(frame as f32 * 25.0, 0.0, (frame % 5) as f32 * 25.0);
+        for k in 0..4_u64 {
+            grid3d.insert(k, origin + Vec3::new(k as f32 * 0.2, 0.0, 0.0));
+        }
+        assert!(
+            grid3d.bucket_count() <= 4,
+            "3D grid leaked empty buckets: {}",
+            grid3d.bucket_count()
+        );
+    }
+    grid3d.clear();
+    grid3d.prune_empty_buckets();
+    assert_eq!(grid3d.bucket_count(), 0);
 }
 
 #[test]
