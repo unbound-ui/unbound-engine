@@ -5,12 +5,14 @@ edition.workspace = true
 
 [features]
 default = ["audio-output"]
-audio-output = ["dep:cpal"]
+audio-output = ["dep:kira"]
 
 [dependencies]
+unbound-engine-core = { workspace = true }
+kira = { workspace = true, default-features = false, features = ["ogg", "vorbis", "wav", "pcm"], optional = true }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-cpal = { version = "0.15", optional = true }
+kira = { workspace = true, default-features = false, features = ["cpal", "ogg", "vorbis", "wav", "pcm"], optional = true }
 
 [lints]
 workspace = true
