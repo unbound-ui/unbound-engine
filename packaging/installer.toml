@@ -1,0 +1,60 @@
+schema_version = 2
+
+[app]
+id = "dev.unbound.survivor-demo"
+name = "Unbound Survivor"
+version = "0.1.0"
+publisher = "Unbound UI"
+description = "3D third-person survivor demo built with Unbound Engine"
+executable = "unbound-launcher.exe"
+
+[install]
+scope = "per_user"
+default_scope = "per_user"
+allow_dir_change = true
+allow_scope_change = false
+register_uninstaller = true
+running_processes = ["unbound-launcher.exe", "survivor-demo.exe"]
+install_dir_cleanup_globs = ["*.old", "*.bak", "*.new", "*.tmp"]
+
+[[components]]
+id = "core"
+name = "Unbound Survivor"
+description = "Game launcher, updater helper, and Survivor Demo runtime"
+required = true
+default_selected = true
+size_bytes = 0
+payload_prefix = ""
+
+[[storage_paths]]
+path = "%LOCALAPPDATA%\\unbound-engine-survivor-demo"
+category = "user_data"
+cleanup_policy = "keep_by_default"
+
+[[storage_paths]]
+path = "%LOCALAPPDATA%\\dev.unbound.survivor-demo\\updates"
+category = "cache"
+cleanup_policy = "remove_by_default"
+prune_empty_parent = true
+
+[[shortcuts]]
+name = "Unbound Survivor"
+target = "unbound-launcher.exe"
+description = "Launch Unbound Survivor"
+icon = "unbound-launcher.exe"
+working_dir = "{install_dir}"
+location = "start_menu_program_folder"
+component = "core"
+default_enabled = true
+optional = true
+
+[[shortcuts]]
+name = "Unbound Survivor"
+target = "unbound-launcher.exe"
+description = "Launch Unbound Survivor"
+icon = "unbound-launcher.exe"
+working_dir = "{install_dir}"
+location = "desktop"
+component = "core"
+default_enabled = true
+optional = true

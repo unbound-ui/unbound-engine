@@ -1,0 +1,27 @@
+schema_version = 1
+
+[app]
+id = "dev.unbound.survivor-demo"
+name = "Unbound Survivor"
+executable = "game/survivor-demo.exe"
+working_dir = "game"
+game_dir = "game"
+fallback_version = "0.1.0"
+
+[game_update]
+enabled = true
+github_repo = "unbound-ui/unbound-engine"
+channel = "stable"
+target_platform = "windows-x64"
+fast_check_timeout_ms = 3000
+auto_launch_when_up_to_date = true
+
+[launcher_update]
+enabled = true
+github_repo = "unbound-ui/unbound-installer"
+channel = "stable"
+target_platform = "launcher-windows-x64"
+updater_helper = "unbound-updater-helper.exe"
+
+[ui]
+theme = "system"
