@@ -966,7 +966,11 @@ fn ac_cam_04_60hz_sim_144hz_render_interpolation_has_near_zero_jitter() {
             .expect("hero prev")
             .0
             .translation;
-        let hero_cur = app.world().get::<Transform>(hero).expect("hero").translation;
+        let hero_cur = app
+            .world()
+            .get::<Transform>(hero)
+            .expect("hero")
+            .translation;
         let interp_target =
             interpolate_camera_target(hero_prev, hero_cur, cam_offset, 0.0, report.alpha);
 
@@ -1057,7 +1061,12 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
             .resources_mut()
             .get_mut::<SpringArmState>()
             .expect("arm");
-        let _ = arm.resolve(Vec3::ZERO, Vec3::Z, 1.0 / 60.0, &FixedHitObstacle(Some(1.5)));
+        let _ = arm.resolve(
+            Vec3::ZERO,
+            Vec3::Z,
+            1.0 / 60.0,
+            &FixedHitObstacle(Some(1.5)),
+        );
     }
     {
         let lock_rig = app
@@ -1106,10 +1115,7 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
     assert_eq!(retained.instances_revision(), 0);
     assert_eq!(retained.last_stats(), &RenderExtractStats::default());
 
-    let palette = app
-        .resources()
-        .get::<SkinMatrixPalette>()
-        .expect("palette");
+    let palette = app.resources().get::<SkinMatrixPalette>().expect("palette");
     assert!(palette.is_empty());
     assert_eq!(palette.revision(), 0);
 
@@ -1117,18 +1123,12 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
     assert!(cams.primary.is_none());
     assert!(cams.secondary.is_empty());
 
-    let debug = app
-        .resources()
-        .get::<DebugWireframeQueue>()
-        .expect("debug");
+    let debug = app.resources().get::<DebugWireframeQueue>().expect("debug");
     assert!(debug.is_empty());
     assert!(debug.is_enabled());
     assert_eq!(debug.enabled_layers(), RenderLayer::ALL);
 
-    let policy = app
-        .resources()
-        .get::<VisibilityPolicy>()
-        .expect("policy");
+    let policy = app.resources().get::<VisibilityPolicy>().expect("policy");
     assert_eq!(policy, &VisibilityPolicy::new());
     assert_eq!(policy.revision(), 0);
     assert!(policy.global_visible());

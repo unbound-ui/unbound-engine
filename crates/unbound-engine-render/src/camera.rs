@@ -595,7 +595,8 @@ impl TargetLockCameraRig {
         let max_p = clamp_lock_on_pitch(config.max_pitch_rad);
         config.min_pitch_rad = min_p.min(max_p);
         config.max_pitch_rad = min_p.max(max_p);
-        let initial_pitch = (15.0_f32 * PI / 180.0).clamp(config.min_pitch_rad, config.max_pitch_rad);
+        let initial_pitch =
+            (15.0_f32 * PI / 180.0).clamp(config.min_pitch_rad, config.max_pitch_rad);
         Self {
             focus: Vec3::ZERO,
             yaw_rad: 0.0,
@@ -774,8 +775,7 @@ impl TargetLockCameraRig {
                 let desired_pitch = self.clamp_pitch(desired_arm.y.clamp(-1.0, 1.0).asin());
                 let pitch_diff = desired_pitch - self.pitch_rad;
                 let max_pitch_step = sanitize_positive(self.config.max_pitch_speed_rad, 5.0) * dt;
-                let next_pitch =
-                    self.pitch_rad + pitch_diff.clamp(-max_pitch_step, max_pitch_step);
+                let next_pitch = self.pitch_rad + pitch_diff.clamp(-max_pitch_step, max_pitch_step);
                 self.pitch_rad = self.clamp_pitch(next_pitch);
             }
         }
