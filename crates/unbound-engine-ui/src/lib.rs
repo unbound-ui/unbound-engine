@@ -1,14 +1,43 @@
-//! 引擎通用输入映射与多语言偏好持久化基础设施。
+//! `unbound-engine-ui`: Game UI stack, input pass-through arbitration, high-frequency HUD
+//! fast-path, 3D-to-2D world anchor projection, screen adaptation, and locale preferences.
 
+pub mod arbiter;
+pub mod hud;
 pub mod i18n;
 pub mod input;
+pub mod nav_bridge;
+pub mod projection;
+pub mod runtime;
+pub mod stack;
 
+pub use arbiter::{HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter};
+pub use hud::{
+    CooldownSlotEntry, FloatingTextEntry, HudAnimClockKind, HudBarEntry, HudDirtyState,
+    HudFastPath, HudSpring, HudTimeDelta, RenderTransform2D,
+};
 pub use i18n::{
     LocalePreference, default_preferences_path, load_default_locale_preference,
     load_locale_preference_from_path, save_default_locale_preference,
     save_locale_preference_to_path,
 };
 pub use input::InputMapper;
+pub use nav_bridge::{
+    Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode,
+    UI_SCROLL_AXIS_SCALE, UiAbstractAction, UiActionFrame, UiNavBridge, UiScrollAxis,
+    UiSemanticNavEvent,
+};
+pub use projection::{
+    BEHIND_CAMERA_W_EPSILON, CanvasScaler, ProjectedAnchor2D, REFERENCE_RESOLUTION, SafeAreaInsets,
+    ScalePolicy, ScreenLayoutMetrics, UiPassOrder, UiRenderPassContract, WorldAnchor3D,
+    extract_ecs_world_anchors, interpolate_world_position, project_world_to_screen,
+};
+pub use runtime::{
+    UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime, UiSubsystem,
+};
+pub use stack::{
+    FocusTrapSpec, InputConfig, ScreenDescriptor, ScreenId, ScreenLayerKind, UiInputMode,
+    UiInputSourceKind, UiScreenStack,
+};
 
 #[cfg(test)]
 mod tests {

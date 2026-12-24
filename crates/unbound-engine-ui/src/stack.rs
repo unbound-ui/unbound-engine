@@ -1,0 +1,639 @@
+//! Declarative Screen / Popup / Modal UI stack with nested focus traps,
+//! deterministic focus restoration, input-mode fallback, and input-source tracking.
+
+use unbound_app::{FocusCause, FocusId, FocusTrapLevel, FocusVisualPolicy, ScopeId};
+use unbound_engine_core::DeterministicHasher;
+
+/// High-level input routing mode derived from the top of the UI screen stack.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UiInputMode {
+    /// Gameplay receives all input; no interactive modal or menu owns focus.
+    #[default]
+    Game,
+    /// Gameplay and interactive UI overlays share input (subject to hit-test arbitration).
+    GameAndUi,
+    /// UI exclusively consumes input; gameplay input is blocked.
+    UiOnly,
+}
+
+/// Active input device family driving UI focus rings, cursor visibility, and prompt icons.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UiInputSourceKind {
+    /// Keyboard navigation (shows focus ring, keyboard prompts).
+    #[default]
+    Keyboard,
+    /// Mouse / pointer interaction (hides focus ring under auto policy).
+    Mouse,
+    /// Gamepad navigation (shows focus ring, gamepad glyph prompts).
+    Gamepad,
+    /// Direct touch input (hides focus ring under auto policy).
+    Touch,
+}
+
+impl UiInputSourceKind {
+    /// Returns `true` when focus rings should be visible under [`FocusVisualPolicy::Auto`].
+    #[must_use]
+    pub const fn shows_focus_ring(self) -> bool {
+        matches!(self, Self::Keyboard | Self::Gamepad)
+    }
+
+    /// Returns `true` when the active input source is a gamepad.
+    #[must_use]
+    pub const fn is_gamepad(self) -> bool {
+        matches!(self, Self::Gamepad)
+    }
+
+    /// Returns `true` when the active input source is pointer- or touch-based.
+    #[must_use]
+    pub const fn is_pointer(self) -> bool {
+        matches!(self, Self::Mouse | Self::Touch)
+    }
+
+    /// Converts this source kind into the corresponding `unbound-ui` [`FocusCause`].
+    #[must_use]
+    pub const fn to_focus_cause(self) -> FocusCause {
+        match self {
+            Self::Keyboard => FocusCause::Keyboard,
+            Self::Gamepad => FocusCause::Gamepad,
+            Self::Mouse | Self::Touch => FocusCause::Pointer,
+        }
+    }
+}
+
+/// Semantic layer category inside [`UiScreenStack`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScreenLayerKind {
+    /// Full-screen or primary menu layer (e.g., title screen, pause menu, inventory).
+    Screen,
+    /// Lightweight contextual popup or popover (typically light-dismissible).
+    Popup,
+    /// Blocking modal dialog that traps focus and blocks underlying layers.
+    Modal,
+}
+
+/// Stable deterministic identifier for a UI screen layer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScreenId(pub u64);
+
+impl ScreenId {
+    /// Creates a [`ScreenId`] from a raw `u64`.
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Deterministically derives a [`ScreenId`] from a stable screen name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_bytes(name.as_bytes());
+        Self(hasher.finish())
+    }
+
+    /// Returns the underlying `u64` value.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// Per-layer input blocking and gameplay pause declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InputConfig {
+    /// Resulting input mode while this layer is active.
+    pub input_mode: UiInputMode,
+    /// Whether pointer events not consumed by a widget are still blocked from gameplay.
+    pub block_pointer_to_game: bool,
+    /// Whether keyboard events are blocked from gameplay.
+    pub block_keyboard_to_game: bool,
+    /// Whether gamepad events are blocked from gameplay.
+    pub block_gamepad_to_game: bool,
+    /// Whether this layer requests pausing scaled simulation time (`time_scale = 0`).
+    pub pauses_simulation: bool,
+    /// Whether `Cancel` or outside click may dismiss this layer automatically.
+    pub light_dismiss: bool,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self::game()
+    }
+}
+
+impl InputConfig {
+    /// Pure gameplay mode: no UI input blocking.
+    #[must_use]
+    pub const fn game() -> Self {
+        Self {
+            input_mode: UiInputMode::Game,
+            block_pointer_to_game: false,
+            block_keyboard_to_game: false,
+            block_gamepad_to_game: false,
+            pauses_simulation: false,
+            light_dismiss: false,
+        }
+    }
+
+    /// Hybrid HUD / overlay mode: interactive UI controls capture hits while empty areas pass through.
+    #[must_use]
+    pub const fn game_and_ui() -> Self {
+        Self {
+            input_mode: UiInputMode::GameAndUi,
+            block_pointer_to_game: false,
+            block_keyboard_to_game: false,
+            block_gamepad_to_game: false,
+            pauses_simulation: false,
+            light_dismiss: false,
+        }
+    }
+
+    /// Light-dismissible popup configuration: traps UI navigation and allows quick dismissal.
+    #[must_use]
+    pub const fn popup() -> Self {
+        Self {
+            input_mode: UiInputMode::UiOnly,
+            block_pointer_to_game: true,
+            block_keyboard_to_game: true,
+            block_gamepad_to_game: true,
+            pauses_simulation: false,
+            light_dismiss: true,
+        }
+    }
+
+    /// Fullscreen menu screen configuration: blocks gameplay input and pauses simulation.
+    #[must_use]
+    pub const fn screen_menu(pauses_simulation: bool) -> Self {
+        Self {
+            input_mode: UiInputMode::UiOnly,
+            block_pointer_to_game: true,
+            block_keyboard_to_game: true,
+            block_gamepad_to_game: true,
+            pauses_simulation,
+            light_dismiss: false,
+        }
+    }
+
+    /// Blocking modal dialog configuration: strictly traps focus and blocks all gameplay input.
+    #[must_use]
+    pub const fn modal(pauses_simulation: bool) -> Self {
+        Self {
+            input_mode: UiInputMode::UiOnly,
+            block_pointer_to_game: true,
+            block_keyboard_to_game: true,
+            block_gamepad_to_game: true,
+            pauses_simulation,
+            light_dismiss: false,
+        }
+    }
+}
+
+/// Focus trap contract attached to a screen, popup, or modal layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FocusTrapSpec {
+    /// Scope owned by the layer.
+    pub scope: ScopeId,
+    /// Upstream `unbound-ui` trap enforcement level (`Modal` or `LightDismiss`).
+    pub level: FocusTrapLevel,
+    /// Preferred initial focus target when the layer becomes active.
+    pub desired_focus_target: Option<FocusId>,
+}
+
+impl FocusTrapSpec {
+    /// Constructs a modal focus trap specification.
+    #[must_use]
+    pub const fn modal(scope: ScopeId, desired_focus_target: Option<FocusId>) -> Self {
+        Self {
+            scope,
+            level: FocusTrapLevel::Modal,
+            desired_focus_target,
+        }
+    }
+
+    /// Constructs a light-dismiss focus trap specification.
+    #[must_use]
+    pub const fn light_dismiss(scope: ScopeId, desired_focus_target: Option<FocusId>) -> Self {
+        Self {
+            scope,
+            level: FocusTrapLevel::LightDismiss,
+            desired_focus_target,
+        }
+    }
+}
+
+/// Declarative descriptor for a single layer pushed onto [`UiScreenStack`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenDescriptor {
+    /// Unique identifier for this layer.
+    pub id: ScreenId,
+    /// Layer category (`Screen`, `Popup`, or `Modal`).
+    pub kind: ScreenLayerKind,
+    /// Input routing and blocking policy for this layer.
+    pub input_config: InputConfig,
+    /// Focus trap and desired focus target declaration.
+    pub focus_trap: FocusTrapSpec,
+    /// Ordered focusable targets owned by this layer's scope.
+    pub focusable_targets: Vec<FocusId>,
+}
+
+impl ScreenDescriptor {
+    /// Creates a new declarative [`ScreenDescriptor`].
+    #[must_use]
+    pub fn new(
+        id: ScreenId,
+        kind: ScreenLayerKind,
+        input_config: InputConfig,
+        focus_trap: FocusTrapSpec,
+        focusable_targets: Vec<FocusId>,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            input_config,
+            focus_trap,
+            focusable_targets,
+        }
+    }
+
+    /// Convenience builder for a `Screen` layer.
+    #[must_use]
+    pub fn screen(
+        id: ScreenId,
+        scope: ScopeId,
+        pauses_simulation: bool,
+        desired_focus_target: Option<FocusId>,
+        focusable_targets: Vec<FocusId>,
+    ) -> Self {
+        Self::new(
+            id,
+            ScreenLayerKind::Screen,
+            InputConfig::screen_menu(pauses_simulation),
+            FocusTrapSpec::modal(scope, desired_focus_target),
+            focusable_targets,
+        )
+    }
+
+    /// Convenience builder for a `Popup` layer with `LightDismiss` trap semantics.
+    #[must_use]
+    pub fn popup(
+        id: ScreenId,
+        scope: ScopeId,
+        desired_focus_target: Option<FocusId>,
+        focusable_targets: Vec<FocusId>,
+    ) -> Self {
+        Self::new(
+            id,
+            ScreenLayerKind::Popup,
+            InputConfig::popup(),
+            FocusTrapSpec::light_dismiss(scope, desired_focus_target),
+            focusable_targets,
+        )
+    }
+
+    /// Convenience builder for a blocking `Modal` layer with `Modal` trap semantics.
+    #[must_use]
+    pub fn modal(
+        id: ScreenId,
+        scope: ScopeId,
+        pauses_simulation: bool,
+        desired_focus_target: Option<FocusId>,
+        focusable_targets: Vec<FocusId>,
+    ) -> Self {
+        Self::new(
+            id,
+            ScreenLayerKind::Modal,
+            InputConfig::modal(pauses_simulation),
+            FocusTrapSpec::modal(scope, desired_focus_target),
+            focusable_targets,
+        )
+    }
+
+    /// Returns the preferred focus target declared by this layer, falling back
+    /// to its first registered focusable target if the explicit target is absent
+    /// or not present in `focusable_targets`.
+    #[must_use]
+    pub fn desired_focus_target(&self) -> Option<FocusId> {
+        if let Some(target) = self.focus_trap.desired_focus_target
+            && (self.focusable_targets.is_empty() || self.focusable_targets.contains(&target))
+        {
+            return Some(target);
+        }
+        self.focusable_targets.first().copied()
+    }
+
+    /// Returns `true` when `target` is permitted inside this layer's focus scope.
+    #[must_use]
+    pub fn contains_focus_target(&self, target: FocusId) -> bool {
+        if self.focusable_targets.is_empty() {
+            self.focus_trap.desired_focus_target == Some(target)
+        } else {
+            self.focusable_targets.contains(&target)
+        }
+    }
+}
+
+/// Saved focus restoration snapshot captured before pushing a higher layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReturnFocusRecord {
+    prior_focus: Option<FocusId>,
+    prior_visual_active: bool,
+}
+
+#[derive(Debug, Clone)]
+struct StackEntry {
+    descriptor: ScreenDescriptor,
+    return_focus: ReturnFocusRecord,
+}
+
+/// Declarative Screen / Popup / Modal UI stack manager.
+///
+/// Guarantees:
+/// - Nested `FocusTrap` enforcement: focus cannot escape the top layer's scope.
+/// - Deterministic focus restoration when popping nested layers.
+/// - Automatic fallback to [`UiInputMode::Game`] with cleared focus whenever the stack becomes empty,
+///   preventing UI soft-locks.
+#[derive(Debug, Clone)]
+pub struct UiScreenStack {
+    entries: Vec<StackEntry>,
+    active_focus: Option<FocusId>,
+    input_source: UiInputSourceKind,
+    visual_policy: FocusVisualPolicy,
+    focus_ring_visible: bool,
+}
+
+impl Default for UiScreenStack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UiScreenStack {
+    /// Creates an empty [`UiScreenStack`] in [`UiInputMode::Game`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            active_focus: None,
+            input_source: UiInputSourceKind::Keyboard,
+            visual_policy: FocusVisualPolicy::Auto,
+            focus_ring_visible: false,
+        }
+    }
+
+    /// Configures the [`FocusVisualPolicy`] governing focus ring visibility.
+    pub fn set_visual_policy(&mut self, policy: FocusVisualPolicy) {
+        self.visual_policy = policy;
+        self.refresh_focus_ring();
+    }
+
+    /// Returns the number of active layers on the stack.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when no Screen, Popup, or Modal is active.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Returns the active nested `FocusTrap` depth (one per active layer).
+    #[must_use]
+    pub fn trap_depth(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns the top layer descriptor, if any.
+    #[must_use]
+    pub fn top(&self) -> Option<&ScreenDescriptor> {
+        self.entries.last().map(|entry| &entry.descriptor)
+    }
+
+    /// Returns the active [`FocusTrapSpec`] from the topmost layer, if any.
+    #[must_use]
+    pub fn active_focus_trap(&self) -> Option<FocusTrapSpec> {
+        self.top().map(|desc| desc.focus_trap)
+    }
+
+    /// Returns the effective [`InputConfig`], automatically falling back to [`InputConfig::game`]
+    /// when the stack is empty.
+    #[must_use]
+    pub fn active_input_config(&self) -> InputConfig {
+        self.top()
+            .map_or_else(InputConfig::game, |desc| desc.input_config)
+    }
+
+    /// Returns the effective [`UiInputMode`], automatically falling back to [`UiInputMode::Game`]
+    /// when the stack is empty.
+    #[must_use]
+    pub fn active_input_mode(&self) -> UiInputMode {
+        self.active_input_config().input_mode
+    }
+
+    /// Returns `true` if any active layer on the stack requests pausing scaled simulation.
+    #[must_use]
+    pub fn simulation_paused(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.descriptor.input_config.pauses_simulation)
+    }
+
+    /// Returns the currently focused UI node inside the active layer, if any.
+    #[must_use]
+    pub const fn active_focus(&self) -> Option<FocusId> {
+        self.active_focus
+    }
+
+    /// Returns the active [`UiInputSourceKind`].
+    #[must_use]
+    pub const fn input_source(&self) -> UiInputSourceKind {
+        self.input_source
+    }
+
+    /// Switches the active [`UiInputSourceKind`] and updates focus ring visibility accordingly.
+    pub fn set_input_source(&mut self, source: UiInputSourceKind) {
+        self.input_source = source;
+        self.refresh_focus_ring();
+    }
+
+    /// Returns `true` when the focus ring should currently be rendered.
+    #[must_use]
+    pub const fn focus_ring_visible(&self) -> bool {
+        self.focus_ring_visible && self.active_focus.is_some()
+    }
+
+    /// Pushes a new Screen, Popup, or Modal onto the stack.
+    ///
+    /// Captures the prior focus for deterministic restoration and immediately focuses
+    /// `descriptor.desired_focus_target()`. Returns the newly focused [`FocusId`].
+    pub fn push(&mut self, descriptor: ScreenDescriptor) -> Option<FocusId> {
+        let return_focus = ReturnFocusRecord {
+            prior_focus: self.active_focus,
+            prior_visual_active: self.focus_ring_visible,
+        };
+        let next_focus = descriptor.desired_focus_target();
+        self.entries.push(StackEntry {
+            descriptor,
+            return_focus,
+        });
+        self.active_focus = next_focus;
+        self.refresh_focus_ring();
+        self.active_focus
+    }
+
+    /// Pops the topmost layer from the stack.
+    ///
+    /// Restores the saved focus onto the newly exposed layer (falling back to that layer's
+    /// `desired_focus_target()` if the saved target is no longer valid). When the stack becomes
+    /// empty, clears focus and falls back to [`UiInputMode::Game`].
+    pub fn pop(&mut self) -> Option<ScreenDescriptor> {
+        let popped = self.entries.pop()?;
+        self.restore_focus_after_pop(popped.return_focus);
+        Some(popped.descriptor)
+    }
+
+    /// Removes a specific layer by [`ScreenId`].
+    ///
+    /// If the removed layer was topmost, restores focus to the underlying layer or falls back
+    /// to [`UiInputMode::Game`] when empty.
+    pub fn pop_by_id(&mut self, id: ScreenId) -> Option<ScreenDescriptor> {
+        let idx = self
+            .entries
+            .iter()
+            .rposition(|entry| entry.descriptor.id == id)?;
+        let was_top = idx + 1 == self.entries.len();
+        let removed = self.entries.remove(idx);
+        if was_top {
+            self.restore_focus_after_pop(removed.return_focus);
+        } else if self.entries.is_empty() {
+            self.active_focus = None;
+            self.focus_ring_visible = false;
+        }
+        Some(removed.descriptor)
+    }
+
+    /// Pops all contiguous topmost layers marked as `light_dismiss` (or [`FocusTrapLevel::LightDismiss`]).
+    ///
+    /// Returns the number of dismissed layers.
+    pub fn dismiss_light_popups(&mut self) -> usize {
+        let mut dismissed = 0usize;
+        while let Some(top) = self.top() {
+            if top.input_config.light_dismiss
+                || top.focus_trap.level == FocusTrapLevel::LightDismiss
+            {
+                let _ = self.pop();
+                dismissed += 1;
+            } else {
+                break;
+            }
+        }
+        dismissed
+    }
+
+    /// Clears all layers from the stack and resets focus and input mode to [`UiInputMode::Game`].
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.active_focus = None;
+        self.focus_ring_visible = false;
+    }
+
+    /// Requests moving focus to `target`, strictly enforcing the topmost active `FocusTrap`.
+    ///
+    /// Returns `true` if `target` belongs to the active layer's scope and was accepted.
+    pub fn set_focus(&mut self, target: FocusId, cause: FocusCause) -> bool {
+        let Some(top) = self.top() else {
+            return false;
+        };
+        if !top.contains_focus_target(target) {
+            return false;
+        }
+        self.active_focus = Some(target);
+        match cause {
+            FocusCause::Keyboard => self.input_source = UiInputSourceKind::Keyboard,
+            FocusCause::Gamepad => self.input_source = UiInputSourceKind::Gamepad,
+            FocusCause::Pointer => self.input_source = UiInputSourceKind::Mouse,
+            FocusCause::Programmatic | FocusCause::Restoration { .. } => {}
+        }
+        self.refresh_focus_ring();
+        true
+    }
+
+    /// Cycles focus forward or backward strictly within the topmost active `FocusTrap`.
+    ///
+    /// Wraps deterministically across `focusable_targets` and never leaks into underlying layers.
+    pub fn cycle_focus(&mut self, forward: bool) -> Option<FocusId> {
+        let top = self.top()?;
+        if top.focusable_targets.is_empty() {
+            return self.active_focus;
+        }
+        let len = top.focusable_targets.len();
+        let next = match self
+            .active_focus
+            .and_then(|cur| top.focusable_targets.iter().position(|&id| id == cur))
+        {
+            Some(idx) if forward => top.focusable_targets[(idx + 1) % len],
+            Some(idx) => top.focusable_targets[(idx + len - 1) % len],
+            None if forward => top.focusable_targets[0],
+            None => top.focusable_targets[len - 1],
+        };
+        self.active_focus = Some(next);
+        self.refresh_focus_ring();
+        Some(next)
+    }
+
+    /// Computes a deterministic 64-bit state hash for headless replay verification.
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_u64(self.entries.len() as u64);
+        for entry in &self.entries {
+            hasher.write_u64(entry.descriptor.id.raw());
+            hasher.write_u64(entry.descriptor.focus_trap.scope.raw());
+        }
+        hasher.write_u64(self.active_focus.map_or(0, FocusId::raw));
+        hasher.write_u64(match self.input_source {
+            UiInputSourceKind::Keyboard => 1,
+            UiInputSourceKind::Mouse => 2,
+            UiInputSourceKind::Gamepad => 3,
+            UiInputSourceKind::Touch => 4,
+        });
+        hasher.write_u64(u64::from(self.focus_ring_visible()));
+        hasher.finish()
+    }
+
+    fn restore_focus_after_pop(&mut self, record: ReturnFocusRecord) {
+        let Some(top) = self.top() else {
+            // Stack is empty: clear UI focus and fall back cleanly to Game mode.
+            self.active_focus = None;
+            self.focus_ring_visible = false;
+            return;
+        };
+        if let Some(prior) = record.prior_focus
+            && top.contains_focus_target(prior)
+        {
+            self.active_focus = Some(prior);
+            self.focus_ring_visible = match self.visual_policy {
+                FocusVisualPolicy::Always => true,
+                FocusVisualPolicy::Never => false,
+                FocusVisualPolicy::Auto => {
+                    record.prior_visual_active || self.input_source.shows_focus_ring()
+                }
+            };
+            return;
+        }
+        self.active_focus = top.desired_focus_target();
+        self.refresh_focus_ring();
+    }
+
+    fn refresh_focus_ring(&mut self) {
+        if self.active_focus.is_none() {
+            self.focus_ring_visible = false;
+            return;
+        }
+        self.focus_ring_visible = match self.visual_policy {
+            FocusVisualPolicy::Always => true,
+            FocusVisualPolicy::Never => false,
+            FocusVisualPolicy::Auto => self.input_source.shows_focus_ring(),
+        };
+    }
+}

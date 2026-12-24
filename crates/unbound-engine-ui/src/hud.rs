@@ -1,0 +1,682 @@
+//! High-frequency pooled HUD fast-path reusing `RenderTransform`, `Volatile` paint-only bypass,
+//! `NineSlice`, atlas sprite handles, unscaled animation clocks, and pure Vulkan 1.3 SPIR-V
+//! custom UI shader contracts (zero `wgpu`/`naga` dependency).
+
+use unbound_engine_core::{DeterministicHasher, Vec2};
+use unbound_ui::gpu::{
+    NineSlice, NineSliceInsets, UiShaderDesc, UiShaderError, UiShaderId, UiShaderRegistry,
+    UiShaderSpirv, UiSpriteHandle, validate_spirv_bytes,
+};
+
+/// Maximum spring integration substep (4 ms) ensuring semi-implicit Euler stability.
+const MAX_SPRING_SUBSTEP: f64 = 0.004;
+
+/// Pure visual 2D transform decoupled from Flexbox layout.
+///
+/// Mutating a [`RenderTransform2D`] only dirties the paint/transform channel and never triggers
+/// layout recomputation across the UI tree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderTransform2D {
+    /// Visual translation offset in logical UI pixels.
+    pub translation: Vec2,
+    /// Visual X/Y scale factors (default `(1.0, 1.0)`).
+    pub scale: Vec2,
+    /// Visual rotation in radians around `anchor`.
+    pub rotation: f32,
+    /// Visual opacity multiplier clamped to `[0.0, 1.0]`.
+    pub opacity: f32,
+    /// Normalized anchor point inside the widget bounds (default `(0.5, 0.5)`).
+    pub anchor: Vec2,
+}
+
+impl Default for RenderTransform2D {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl RenderTransform2D {
+    /// Identity visual transform (no offset, unit scale, zero rotation, opaque, centered anchor).
+    pub const IDENTITY: Self = Self {
+        translation: Vec2::ZERO,
+        scale: Vec2::ONE,
+        rotation: 0.0,
+        opacity: 1.0,
+        anchor: Vec2::new(0.5, 0.5),
+    };
+
+    /// Creates a translation-only visual transform.
+    #[must_use]
+    pub const fn from_translation(translation: Vec2) -> Self {
+        Self {
+            translation,
+            ..Self::IDENTITY
+        }
+    }
+
+    /// Sets the visual translation offset.
+    #[must_use]
+    pub const fn with_translation(mut self, translation: Vec2) -> Self {
+        self.translation = translation;
+        self
+    }
+
+    /// Sets the visual scale factors.
+    #[must_use]
+    pub const fn with_scale(mut self, scale: Vec2) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Sets the visual rotation in radians.
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: f32) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// Sets the visual opacity, clamped to `[0.0, 1.0]`.
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+}
+
+/// Three-level HUD dirty state with a `Volatile` paint-only fast-path bypass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct HudDirtyState {
+    /// Paint or visual transform changed (cheap GPU instance update, no relayout).
+    pub paint: bool,
+    /// Intrinsic layout geometry changed.
+    pub layout: bool,
+    /// A descendant node is dirty.
+    pub child: bool,
+    /// Marks a high-frequency widget whose visual updates bypass layout propagation.
+    pub volatile: bool,
+}
+
+impl HudDirtyState {
+    /// Creates a clean non-volatile dirty state.
+    #[must_use]
+    pub const fn clean() -> Self {
+        Self {
+            paint: false,
+            layout: false,
+            child: false,
+            volatile: false,
+        }
+    }
+
+    /// Creates a `Volatile` HUD state that routes high-frequency mutations strictly to `paint`.
+    #[must_use]
+    pub const fn volatile_clean() -> Self {
+        Self {
+            paint: false,
+            layout: false,
+            child: false,
+            volatile: true,
+        }
+    }
+
+    /// Marks a visual/transform mutation; never touches `layout` or ancestor invalidation.
+    pub fn mark_paint(&mut self) {
+        self.paint = true;
+    }
+
+    /// Marks a layout mutation unless `volatile` bypass is active.
+    pub fn mark_layout(&mut self) {
+        self.paint = true;
+        if !self.volatile {
+            self.layout = true;
+        }
+    }
+
+    /// Clears all dirty flags after frame extraction.
+    pub fn clear(&mut self) {
+        self.paint = false;
+        self.layout = false;
+        self.child = false;
+    }
+
+    /// Returns `true` if a full layout pass is required.
+    #[must_use]
+    pub const fn needs_layout(&self) -> bool {
+        self.layout && !self.volatile
+    }
+}
+
+/// Selects whether a UI animation follows scaled game time or unscaled real/headless time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum HudAnimClockKind {
+    /// Follows `scaled_dt` (freezes when gameplay is paused with `time_scale = 0.0`).
+    Scaled,
+    /// Follows `unscaled_dt` (continues smoothly during pause menus and slow motion).
+    #[default]
+    Unscaled,
+}
+
+/// Dual-clock per-frame delta passed to UI animations and HUD pools.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HudTimeDelta {
+    /// Time delta scaled by simulation `time_scale` (`0.0` while paused).
+    pub scaled_dt: f32,
+    /// Unscaled frame delta (continues advancing while simulation is paused).
+    pub unscaled_dt: f32,
+}
+
+impl HudTimeDelta {
+    /// Constructs a sanitized dual-clock delta (non-finite or negative values clamp to `0.0`).
+    #[must_use]
+    pub fn new(scaled_dt: f32, unscaled_dt: f32) -> Self {
+        Self {
+            scaled_dt: if scaled_dt.is_finite() && scaled_dt > 0.0 {
+                scaled_dt
+            } else {
+                0.0
+            },
+            unscaled_dt: if unscaled_dt.is_finite() && unscaled_dt > 0.0 {
+                unscaled_dt
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// Derives a dual-clock delta from `unscaled_dt` and simulation `time_scale`.
+    #[must_use]
+    pub fn from_time_scale(unscaled_dt: f32, time_scale: f32) -> Self {
+        let u = if unscaled_dt.is_finite() && unscaled_dt > 0.0 {
+            unscaled_dt
+        } else {
+            0.0
+        };
+        let s = if time_scale.is_finite() && time_scale > 0.0 {
+            time_scale
+        } else {
+            0.0
+        };
+        Self::new(u * s, u)
+    }
+
+    /// Constructs a paused simulation delta (`scaled_dt = 0.0`, `unscaled_dt` active).
+    #[must_use]
+    pub fn paused(unscaled_dt: f32) -> Self {
+        Self::new(0.0, unscaled_dt)
+    }
+
+    /// Returns the effective `dt` for the given [`HudAnimClockKind`].
+    #[must_use]
+    pub const fn dt_for(self, clock: HudAnimClockKind) -> f32 {
+        match clock {
+            HudAnimClockKind::Scaled => self.scaled_dt,
+            HudAnimClockKind::Unscaled => self.unscaled_dt,
+        }
+    }
+}
+
+/// Deterministic 1D damped spring for smooth HUD bars, pause menus, and overlay transitions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudSpring {
+    pub stiffness: f32,
+    pub damping: f32,
+    pub value: f32,
+    pub target: f32,
+    pub velocity: f32,
+    pub rest_threshold: f32,
+    pub clock: HudAnimClockKind,
+}
+
+impl HudSpring {
+    /// Creates a snappy UI spring initialized at `initial`.
+    #[must_use]
+    pub const fn snappy(initial: f32, clock: HudAnimClockKind) -> Self {
+        Self {
+            stiffness: 420.0,
+            damping: 36.0,
+            value: initial,
+            target: initial,
+            velocity: 0.0,
+            rest_threshold: 0.001,
+            clock,
+        }
+    }
+
+    /// Updates the spring target value.
+    pub fn set_target(&mut self, target: f32) {
+        if target.is_finite() {
+            self.target = target;
+        }
+    }
+
+    /// Immediately snaps the spring to `value` with zero velocity.
+    pub fn snap_to(&mut self, value: f32) {
+        let clean = if value.is_finite() { value } else { 0.0 };
+        self.value = clean;
+        self.target = clean;
+        self.velocity = 0.0;
+    }
+
+    /// Returns `true` when the spring has converged within `rest_threshold`.
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
+        (self.target - self.value).abs() <= self.rest_threshold
+            && self.velocity.abs() <= self.rest_threshold
+    }
+
+    /// Advances the spring using the channel selected by `self.clock`.
+    ///
+    /// Returns `true` while still moving, `false` once settled.
+    pub fn step_delta(&mut self, delta: HudTimeDelta) -> bool {
+        let dt = delta.dt_for(self.clock);
+        if dt <= 0.0 {
+            return !self.is_settled();
+        }
+        let mut val = f64::from(self.value);
+        let mut vel = f64::from(self.velocity);
+        let target = f64::from(self.target);
+        let stiffness = f64::from(self.stiffness.max(1.0));
+        let damping = f64::from(self.damping.max(0.0));
+        let mut remaining = f64::from(dt.min(0.25));
+        while remaining > 0.0 {
+            let h = remaining.min(MAX_SPRING_SUBSTEP);
+            let accel = -stiffness * (val - target) - damping * vel;
+            vel += accel * h;
+            val += vel * h;
+            remaining -= h;
+        }
+        self.value = val as f32;
+        self.velocity = vel as f32;
+        if self.is_settled() {
+            self.value = self.target;
+            self.velocity = 0.0;
+            false
+        } else {
+            true
+        }
+    }
+}
+
+/// High-frequency pooled progress/resource bar (e.g., health, shield, stamina).
+#[derive(Debug, Clone)]
+pub struct HudBarEntry {
+    pub id: u64,
+    pub active: bool,
+    pub fill_spring: HudSpring,
+    pub nine_slice: NineSlice,
+    pub atlas_sprite: Option<UiSpriteHandle>,
+    pub shader_id: Option<UiShaderId>,
+    pub transform: RenderTransform2D,
+    pub dirty: HudDirtyState,
+}
+
+impl HudBarEntry {
+    /// Creates a `Volatile` pooled HUD bar backed by a `NineSlice` frame.
+    #[must_use]
+    pub fn new(id: u64, initial_ratio: f32, nine_slice: NineSlice) -> Self {
+        let ratio = initial_ratio.clamp(0.0, 1.0);
+        Self {
+            id,
+            active: true,
+            fill_spring: HudSpring::snappy(ratio, HudAnimClockKind::Scaled),
+            nine_slice,
+            atlas_sprite: None,
+            shader_id: None,
+            transform: RenderTransform2D::IDENTITY,
+            dirty: HudDirtyState::volatile_clean(),
+        }
+    }
+
+    /// Sets the target normalized ratio in `[0.0, 1.0]` and marks paint-only dirty.
+    pub fn set_ratio(&mut self, ratio: f32) {
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.fill_spring.set_target(clamped);
+        self.dirty.mark_paint();
+    }
+
+    /// Updates visual transform without triggering layout invalidation.
+    pub fn set_transform(&mut self, transform: RenderTransform2D) {
+        self.transform = transform;
+        self.dirty.mark_paint();
+    }
+}
+
+/// High-frequency pooled floating number/label popup (e.g., damage, healing, status).
+#[derive(Debug, Clone)]
+pub struct FloatingTextEntry {
+    pub id: u64,
+    pub active: bool,
+    pub text: String,
+    pub velocity: Vec2,
+    pub elapsed_secs: f32,
+    pub lifetime_secs: f32,
+    pub clock: HudAnimClockKind,
+    pub transform: RenderTransform2D,
+    pub dirty: HudDirtyState,
+}
+
+impl FloatingTextEntry {
+    fn reset_inactive() -> Self {
+        Self {
+            id: 0,
+            active: false,
+            text: String::new(),
+            velocity: Vec2::ZERO,
+            elapsed_secs: 0.0,
+            lifetime_secs: 1.0,
+            clock: HudAnimClockKind::Scaled,
+            transform: RenderTransform2D::IDENTITY,
+            dirty: HudDirtyState::volatile_clean(),
+        }
+    }
+}
+
+/// High-frequency pooled generic cooldown icon slot (zero gameplay-coupled naming).
+#[derive(Debug, Clone)]
+pub struct CooldownSlotEntry {
+    pub slot_id: u32,
+    pub active: bool,
+    pub duration_secs: f32,
+    pub remaining_secs: f32,
+    pub atlas_sprite: Option<UiSpriteHandle>,
+    pub shader_id: Option<UiShaderId>,
+    pub clock: HudAnimClockKind,
+    pub transform: RenderTransform2D,
+    pub dirty: HudDirtyState,
+}
+
+impl CooldownSlotEntry {
+    /// Creates a `Volatile` generic cooldown slot.
+    #[must_use]
+    pub fn new(slot_id: u32, atlas_sprite: Option<UiSpriteHandle>) -> Self {
+        Self {
+            slot_id,
+            active: true,
+            duration_secs: 0.0,
+            remaining_secs: 0.0,
+            atlas_sprite,
+            shader_id: None,
+            clock: HudAnimClockKind::Scaled,
+            transform: RenderTransform2D::IDENTITY,
+            dirty: HudDirtyState::volatile_clean(),
+        }
+    }
+
+    /// Triggers a cooldown countdown of `duration_secs`.
+    pub fn trigger(&mut self, duration_secs: f32) {
+        let d = if duration_secs.is_finite() && duration_secs > 0.0 {
+            duration_secs
+        } else {
+            0.0
+        };
+        self.duration_secs = d;
+        self.remaining_secs = d;
+        self.dirty.mark_paint();
+    }
+
+    /// Returns normalized remaining cooldown fraction in `[0.0, 1.0]` (`0.0` means ready).
+    #[must_use]
+    pub fn remaining_fraction(&self) -> f32 {
+        if self.duration_secs <= 0.0 || self.remaining_secs <= 0.0 {
+            0.0
+        } else {
+            (self.remaining_secs / self.duration_secs).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Returns `true` when the cooldown slot is ready (`remaining_secs <= 0.0`).
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.remaining_secs <= 0.0
+    }
+}
+
+/// High-frequency HUD fast-path pool manager and SPIR-V custom UI shader registry.
+#[derive(Debug)]
+pub struct HudFastPath {
+    bars: Vec<HudBarEntry>,
+    floating_texts: Vec<FloatingTextEntry>,
+    cooldown_slots: Vec<CooldownSlotEntry>,
+    pause_menu_spring: HudSpring,
+    shader_registry: UiShaderRegistry,
+    next_floating_id: u64,
+}
+
+impl Default for HudFastPath {
+    fn default() -> Self {
+        Self::with_floating_capacity(64)
+    }
+}
+
+impl HudFastPath {
+    /// Creates a [`HudFastPath`] with pre-allocated floating text pool slots.
+    #[must_use]
+    pub fn with_floating_capacity(floating_capacity: usize) -> Self {
+        let mut floating_texts = Vec::with_capacity(floating_capacity);
+        for _ in 0..floating_capacity {
+            floating_texts.push(FloatingTextEntry::reset_inactive());
+        }
+        Self {
+            bars: Vec::new(),
+            floating_texts,
+            cooldown_slots: Vec::new(),
+            pause_menu_spring: HudSpring::snappy(0.0, HudAnimClockKind::Unscaled),
+            shader_registry: UiShaderRegistry::new(),
+            next_floating_id: 1,
+        }
+    }
+
+    /// Registers or updates a pooled `Volatile` HUD bar.
+    pub fn upsert_bar(&mut self, id: u64, ratio: f32, source_size: [f32; 2], insets: NineSliceInsets) {
+        if let Some(bar) = self.bars.iter_mut().find(|b| b.id == id) {
+            bar.active = true;
+            bar.set_ratio(ratio);
+            return;
+        }
+        let nine_slice = NineSlice::new(source_size, insets);
+        self.bars.push(HudBarEntry::new(id, ratio, nine_slice));
+    }
+
+    /// Returns a read-only slice of pooled HUD bars.
+    #[must_use]
+    pub fn bars(&self) -> &[HudBarEntry] {
+        &self.bars
+    }
+
+    /// Returns a mutable reference to a HUD bar by `id`.
+    pub fn bar_mut(&mut self, id: u64) -> Option<&mut HudBarEntry> {
+        self.bars.iter_mut().find(|b| b.id == id)
+    }
+
+    /// Spawns a floating text entry by recycling an inactive pool slot (or oldest slot if full).
+    pub fn spawn_floating_text(
+        &mut self,
+        text: impl Into<String>,
+        origin: Vec2,
+        velocity: Vec2,
+        lifetime_secs: f32,
+        clock: HudAnimClockKind,
+    ) -> u64 {
+        let id = self.next_floating_id;
+        self.next_floating_id = self.next_floating_id.saturating_add(1);
+        let safe_lifetime = if lifetime_secs.is_finite() && lifetime_secs > 0.01 {
+            lifetime_secs
+        } else {
+            0.5
+        };
+
+        let slot_idx = self
+            .floating_texts
+            .iter()
+            .position(|entry| !entry.active)
+            .or_else(|| {
+                self.floating_texts
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| a.elapsed_secs.total_cmp(&b.elapsed_secs))
+                    .map(|(idx, _)| idx)
+            });
+
+        if let Some(idx) = slot_idx {
+            let entry = &mut self.floating_texts[idx];
+            entry.id = id;
+            entry.active = true;
+            entry.text = text.into();
+            entry.velocity = velocity;
+            entry.elapsed_secs = 0.0;
+            entry.lifetime_secs = safe_lifetime;
+            entry.clock = clock;
+            entry.transform = RenderTransform2D::from_translation(origin);
+            entry.dirty = HudDirtyState::volatile_clean();
+            entry.dirty.mark_paint();
+        }
+        id
+    }
+
+    /// Returns the count of currently active pooled floating text entries.
+    #[must_use]
+    pub fn active_floating_text_count(&self) -> usize {
+        self.floating_texts.iter().filter(|e| e.active).count()
+    }
+
+    /// Returns all floating text pool slots (inspect `entry.active`).
+    #[must_use]
+    pub fn floating_texts(&self) -> &[FloatingTextEntry] {
+        &self.floating_texts
+    }
+
+    /// Registers or updates a generic cooldown slot.
+    pub fn upsert_cooldown_slot(
+        &mut self,
+        slot_id: u32,
+        atlas_sprite: Option<UiSpriteHandle>,
+    ) -> &mut CooldownSlotEntry {
+        if let Some(pos) = self.cooldown_slots.iter().position(|s| s.slot_id == slot_id) {
+            let slot = &mut self.cooldown_slots[pos];
+            slot.active = true;
+            if atlas_sprite.is_some() {
+                slot.atlas_sprite = atlas_sprite;
+            }
+            return &mut self.cooldown_slots[pos];
+        }
+        self.cooldown_slots
+            .push(CooldownSlotEntry::new(slot_id, atlas_sprite));
+        self.cooldown_slots
+            .last_mut()
+            .expect("cooldown slot was just pushed")
+    }
+
+    /// Returns a read-only slice of generic cooldown slots.
+    #[must_use]
+    pub fn cooldown_slots(&self) -> &[CooldownSlotEntry] {
+        &self.cooldown_slots
+    }
+
+    /// Returns a mutable reference to the unscaled pause-menu transition spring (`[0.0, 1.0]`).
+    pub fn pause_menu_spring_mut(&mut self) -> &mut HudSpring {
+        &mut self.pause_menu_spring
+    }
+
+    /// Returns the current unscaled pause-menu transition spring state.
+    #[must_use]
+    pub const fn pause_menu_spring(&self) -> &HudSpring {
+        &self.pause_menu_spring
+    }
+
+    /// Registers a pure Vulkan 1.3 SPIR-V custom UI shader after header/alignment validation.
+    ///
+    /// # Errors
+    /// Returns [`UiShaderError`] if the SPIR-V bytes or descriptor layout are invalid.
+    pub fn register_spirv_shader(
+        &mut self,
+        name: impl Into<String>,
+        fragment_spirv_bytes: &[u8],
+    ) -> Result<UiShaderId, UiShaderError> {
+        let _ = validate_spirv_bytes(fragment_spirv_bytes)?;
+        let spirv = UiShaderSpirv::from_bytes(fragment_spirv_bytes)?;
+        let desc = UiShaderDesc::new(name, spirv);
+        self.shader_registry.register(desc)
+    }
+
+    /// Provides read-only access to the Vulkan 1.3 SPIR-V [`UiShaderRegistry`].
+    #[must_use]
+    pub const fn shader_registry(&self) -> &UiShaderRegistry {
+        &self.shader_registry
+    }
+
+    /// Advances all pooled HUD widgets and the unscaled pause-menu spring using dual-clock delta.
+    ///
+    /// Returns `true` if any animation or active HUD element is still in motion.
+    pub fn step(&mut self, delta: HudTimeDelta) -> bool {
+        let mut any_active = self.pause_menu_spring.step_delta(delta);
+
+        for bar in &mut self.bars {
+            if !bar.active {
+                continue;
+            }
+            if bar.fill_spring.step_delta(delta) {
+                bar.dirty.mark_paint();
+                any_active = true;
+            }
+        }
+
+        for entry in &mut self.floating_texts {
+            if !entry.active {
+                continue;
+            }
+            let dt = delta.dt_for(entry.clock);
+            if dt > 0.0 {
+                entry.elapsed_secs += dt;
+                entry.transform.translation += entry.velocity * dt;
+                let t = (entry.elapsed_secs / entry.lifetime_secs).clamp(0.0, 1.0);
+                entry.transform.opacity = 1.0 - t;
+                entry.dirty.mark_paint();
+                if entry.elapsed_secs >= entry.lifetime_secs {
+                    entry.active = false;
+                } else {
+                    any_active = true;
+                }
+            } else {
+                // Still active (frozen while paused under Scaled clock), does not count as moving.
+            }
+        }
+
+        for slot in &mut self.cooldown_slots {
+            if !slot.active || slot.remaining_secs <= 0.0 {
+                continue;
+            }
+            let dt = delta.dt_for(slot.clock);
+            if dt > 0.0 {
+                slot.remaining_secs = (slot.remaining_secs - dt).max(0.0);
+                slot.dirty.mark_paint();
+                if slot.remaining_secs > 0.0 {
+                    any_active = true;
+                }
+            }
+        }
+
+        any_active
+    }
+
+    /// Computes a deterministic 64-bit hash over HUD state for headless regression checks.
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_u64(self.bars.len() as u64);
+        for bar in &self.bars {
+            hasher.write_u64(bar.id);
+            hasher.write_u64(u64::from(bar.fill_spring.value.to_bits()));
+        }
+        hasher.write_u64(self.active_floating_text_count() as u64);
+        hasher.write_u64(u64::from(self.pause_menu_spring.value.to_bits()));
+        hasher.finish()
+    }
+}
