@@ -166,7 +166,7 @@ impl InputMapper {
 
     /// 更新当前指针推导出的归一化瞄准方向。
     pub fn set_aim_dir(&mut self, dir: Option<Vec2>) {
-        self.aim_dir = dir.map(Vec2::normalized_or_zero);
+        self.aim_dir = dir.map(Vec2::normalize_or_zero);
     }
 
     /// 根据视口内指针位置与视口宽高推导相对中心的归一化瞄准方向。
@@ -189,8 +189,8 @@ impl InputMapper {
         }
         let dx = cursor_x - width * 0.5;
         let dy = cursor_y - height * 0.5;
-        let dir = Vec2::new(dx, dy).normalized_or_zero();
-        if dir.length_sq() > 1e-6 {
+        let dir = Vec2::new(dx, dy).normalize_or_zero();
+        if dir.length_squared() > 1e-6 {
             self.aim_dir = Some(dir);
         } else {
             self.aim_dir = None;
@@ -215,7 +215,7 @@ impl InputMapper {
     pub fn sample_and_clear_edges(&mut self) -> InputState {
         let x = (i8::from(self.move_right) - i8::from(self.move_left)) as f32;
         let y = (i8::from(self.move_down) - i8::from(self.move_up)) as f32;
-        let move_axis = Vec2::new(x, y).normalized_or_zero();
+        let move_axis = Vec2::new(x, y).normalize_or_zero();
 
         let state = InputState {
             move_axis,

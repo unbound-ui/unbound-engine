@@ -1,6 +1,6 @@
-//! 二维/三维空间哈希网格、批量圆碰撞分离与轻量投射物命中检测。
+//! 二维/三维确定性空间哈希网格、批量圆碰撞分离与轻量投射物命中检测。
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::math::{Vec2, Vec3};
 
@@ -15,19 +15,19 @@ pub struct CircleBody {
     pub radius: f32,
 }
 
-/// 二维均匀网格空间哈希索引（面向同屏 200+ 实体优化）。
+/// 二维均匀网格空间索引（零 `HashMap`，面向同屏大群实体确定性近邻查询优化）。
 ///
-/// 内部按固定格子边长分桶；查询按 `(gx, gy)` 坐标有序遍历，
+/// 内部使用有序 `BTreeMap` 按固定格子边长分桶；查询按 `(gx, gy)` 坐标有序遍历，
 /// 当插入顺序确定时，查询结果顺序也保持 100% 确定性。
 #[derive(Debug)]
 pub struct SpatialHashGrid {
     cell_size: f32,
     inv_cell_size: f32,
-    buckets: HashMap<(i32, i32), Vec<u64>>,
+    buckets: BTreeMap<(i32, i32), Vec<u64>>,
 }
 
 impl SpatialHashGrid {
-    /// 创建指定网格单元边长的空间哈希索引。
+    /// 创建指定网格单元边长的空间索引。
     #[must_use]
     pub fn new(cell_size: f32) -> Self {
         let safe_size = if cell_size.is_finite() && cell_size > 0.0 {
@@ -38,7 +38,7 @@ impl SpatialHashGrid {
         Self {
             cell_size: safe_size,
             inv_cell_size: safe_size.recip(),
-            buckets: HashMap::new(),
+            buckets: BTreeMap::new(),
         }
     }
 
@@ -48,7 +48,7 @@ impl SpatialHashGrid {
         self.cell_size
     }
 
-    /// 清空全部桶数据但保留哈希表与桶容量，避免每帧重复堆分配。
+    /// 清空全部桶数据但保留桶容量，避免每帧重复堆分配。
     pub fn clear(&mut self) {
         for bucket in self.buckets.values_mut() {
             bucket.clear();
@@ -84,16 +84,16 @@ impl SpatialHashGrid {
     }
 }
 
-/// 三维均匀网格空间哈希索引（适用于带高度差的投射物、空中粒子或 3D 体积查询）。
+/// 三维均匀网格空间索引（零 `HashMap`，适用于带高度差的投射物、空中粒子或 3D 体积查询）。
 #[derive(Debug)]
 pub struct SpatialHashGrid3D {
     cell_size: f32,
     inv_cell_size: f32,
-    buckets: HashMap<(i32, i32, i32), Vec<u64>>,
+    buckets: BTreeMap<(i32, i32, i32), Vec<u64>>,
 }
 
 impl SpatialHashGrid3D {
-    /// 创建指定网格单元边长的三维空间哈希索引。
+    /// 创建指定网格单元边长的三维空间索引。
     #[must_use]
     pub fn new(cell_size: f32) -> Self {
         let safe_size = if cell_size.is_finite() && cell_size > 0.0 {
@@ -104,7 +104,7 @@ impl SpatialHashGrid3D {
         Self {
             cell_size: safe_size,
             inv_cell_size: safe_size.recip(),
-            buckets: HashMap::new(),
+            buckets: BTreeMap::new(),
         }
     }
 
@@ -168,7 +168,7 @@ impl SpatialHashGrid3D {
 pub fn resolve_circle_overlap(a: CircleBody, b: CircleBody) -> Option<Vec2> {
     let min_dist = a.radius.max(0.0) + b.radius.max(0.0);
     let delta = a.position - b.position;
-    let dist_sq = delta.length_sq();
+    let dist_sq = delta.length_squared();
     if dist_sq >= min_dist * min_dist {
         return None;
     }
@@ -179,7 +179,7 @@ pub fn resolve_circle_overlap(a: CircleBody, b: CircleBody) -> Option<Vec2> {
 
     let dist = dist_sq.sqrt();
     let overlap = (min_dist - dist) * 0.5;
-    Some(delta.scale(overlap / dist))
+    Some(delta * (overlap / dist))
 }
 
 /// 轻量投射物扫掠线段与目标圆的命中检测（防高速投射物隧穿）。
@@ -195,21 +195,21 @@ pub fn segment_circle_hit(
 ) -> Option<f32> {
     let safe_radius = combined_radius.max(0.0);
     let seg = end - start;
-    let seg_len_sq = seg.length_sq();
+    let seg_len_sq = seg.length_squared();
     let t = if seg_len_sq <= 1e-10 {
         0.0
     } else {
         ((target_center - start).dot(seg) / seg_len_sq).clamp(0.0, 1.0)
     };
-    let closest = start + seg.scale(t);
-    if closest.distance_sq(target_center) <= safe_radius * safe_radius {
+    let closest = start + seg * t;
+    if closest.distance_squared(target_center) <= safe_radius * safe_radius {
         Some(t)
     } else {
         None
     }
 }
 
-/// 借助二维空间哈希对一组圆刚体执行一轮确定性批量分离推挤求解。
+/// 借助二维空间索引对一组圆刚体执行一轮确定性批量分离推挤求解。
 ///
 /// `grid` 与 `scratch` 由调用方复用以实现零热路径分配；`max_radius` 为最大实体半径。
 pub fn solve_circle_separations(
@@ -241,15 +241,15 @@ pub fn solve_circle_separations(
                 continue;
             }
             if let Some(push) = resolve_circle_overlap(a, bodies[j]) {
-                let scaled = push.scale(factor);
-                offsets[i] = offsets[i] + scaled;
-                offsets[j] = offsets[j] - scaled;
+                let scaled = push * factor;
+                offsets[i] += scaled;
+                offsets[j] -= scaled;
             }
         }
     }
 
     for (body, offset) in bodies.iter_mut().zip(offsets) {
-        body.position = body.position + offset;
+        body.position += offset;
     }
 }
 

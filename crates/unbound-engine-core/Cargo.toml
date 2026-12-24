@@ -3,5 +3,15 @@ name = "unbound-engine-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+parallel = ["dep:rayon"]
+
+[dependencies]
+glam = { workspace = true }
+hecs = { workspace = true }
+rayon = { version = "1.10", optional = true }
+unbound-engine-macros = { workspace = true }
+
 [lints]
 workspace = true
