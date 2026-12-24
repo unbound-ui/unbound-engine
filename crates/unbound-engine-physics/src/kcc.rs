@@ -3,6 +3,7 @@
 //! 严格使用整数 Tick 窗口（土狼时间与跳跃缓冲）而非浮点或墙钟计时，
 //! 并内置斜坡攀爬/滑落滞后死区、自动上台阶、贴地吸附、防穿墙滑动与动态刚体推力配置。
 
+use crate::types::PhysicsError;
 use glam::{Quat, Vec3};
 use rapier3d::control::{
     CharacterAutostep as RapierCharacterAutostep, CharacterLength as RapierCharacterLength,
@@ -181,8 +182,14 @@ pub struct KccState {
     pub last_effective_translation: Vec3,
     /// 最近一次记录的脚下支撑实体位编码（`Entity::to_bits().get()`，保证零额外 `hecs/serde` 依赖）。
     pub support_entity_bits: Option<u64>,
-    /// 最近一次记录的脚下支撑实体位姿（位置与旋转）。
+    /// 最近一次记录的脚下支撑实体位姿（`prev_iso`：位置与旋转），用于动态平台单权威增量。
     pub last_support_pose: Option<(Vec3, Quat)>,
+    /// 最近一次步进施加的动态平台单权威平移增量（世界空间，单位：米）。
+    #[serde(default)]
+    pub last_platform_delta: Vec3,
+    /// 最近一次步进施加的动态平台单权威偏航增量（绕 `up` 轴，单位：弧度）。
+    #[serde(default)]
+    pub last_platform_yaw_delta: f32,
 }
 
 impl KccState {
@@ -195,6 +202,17 @@ impl KccState {
     /// 设置当前脚下支撑实体句柄。
     pub fn set_support_entity(&mut self, entity: Option<Entity>) {
         self.support_entity_bits = entity.map(|e| e.to_bits().get());
+    }
+
+    /// 获取上一 Tick 支撑体位姿（`prev_iso`）。
+    #[must_use]
+    pub const fn prev_support_iso(&self) -> Option<(Vec3, Quat)> {
+        self.last_support_pose
+    }
+
+    /// 设置上一 Tick 支撑体位姿（`prev_iso`）。
+    pub const fn set_prev_support_iso(&mut self, iso: Option<(Vec3, Quat)>) {
+        self.last_support_pose = iso;
     }
 
     /// 在单个 `FixedUpdate` Tick 中推进土狼时间与跳跃缓冲整数窗口。
@@ -225,6 +243,14 @@ impl KccState {
         false
     }
 
+    /// 在落地当 Tick 消费仍在有效窗口内的跳跃缓冲（实现“触地即跳”并双清零窗口）。
+    pub fn trigger_buffered_landing_jump(&mut self, config: &KccConfig) {
+        self.coyote_ticks_remaining = 0;
+        self.jump_buffer_ticks_remaining = 0;
+        self.suppress_snap_ticks = config.suppress_snap_on_jump_ticks;
+        self.grounded = false;
+    }
+
     /// 在本 Tick 移动结算结束后递减贴地吸附抑制计数。
     pub fn finish_tick(&mut self) {
         self.suppress_snap_ticks = self.suppress_snap_ticks.saturating_sub(1);
@@ -234,6 +260,17 @@ impl KccState {
     #[must_use]
     pub fn should_suppress_snap(&self, desired_translation: Vec3, up: Vec3) -> bool {
         self.suppress_snap_ticks > 0 || desired_translation.dot(up) > 0.0
+    }
+
+    /// 将当前 KCC 状态序列化为确定性二进制快照（MessagePack）。
+    pub fn to_snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsError> {
+        rmp_serde::to_vec(self).map_err(|err| PhysicsError::SnapshotSerialize(err.to_string()))
+    }
+
+    /// 从二进制快照字节级无损恢复 KCC 状态。
+    pub fn from_snapshot_bytes(bytes: &[u8]) -> Result<Self, PhysicsError> {
+        rmp_serde::from_slice(bytes)
+            .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))
     }
 }
 
@@ -253,8 +290,14 @@ pub struct KccCollision {
 /// 角色控制器单次移动结算结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct KccMoveResult {
-    /// 实际应用到角色的防穿墙有效位移。
+    /// 实际应用到角色的防穿墙有效位移（含动态平台随动位移）。
     pub effective_translation: Vec3,
+    /// 本 Tick 应用的动态平台单权威位移增量（未站在动态平台或起跳时为零向量）。
+    pub platform_delta: Vec3,
+    /// 本 Tick 应用的动态平台单权威偏航增量（绕 `up` 轴，单位：弧度）。
+    pub platform_yaw_delta: f32,
+    /// 本 Tick 实际执行的确定性扫掠子步数（`1..=max_horizontal_substeps`）。
+    pub substeps_executed: u8,
     /// 移动后是否着地。
     pub grounded: bool,
     /// 移动后是否处于陡坡滑落状态。

@@ -1,10 +1,10 @@
 //! 物理子系统确定性护栏与跨平台确定性数学封装。
 //!
 //! 严禁同时开启 `enhanced-determinism` 与 `simd8`，并通过 `rapier3d::na::ComplexField`
-//! 执行三角函数与平方根运算，避免不同平台 libm 实现差异破坏逐字节确定性。
+//! 与 `RealField` 执行三角函数与平方根运算，避免不同平台 libm 实现差异破坏逐字节确定性。
 
 use glam::{Quat, Vec3};
-use rapier3d::na::ComplexField;
+use rapier3d::na::{ComplexField, RealField};
 use std::fmt;
 
 // 编译期静态断言：严禁同时开启 enhanced-determinism 与 simd8。
@@ -94,6 +94,12 @@ pub fn det_acos(value: f32) -> f32 {
     ComplexField::acos(value.clamp(-1.0, 1.0))
 }
 
+/// 跨平台确定性双参数反正切计算（基于 `rapier3d::na::RealField` / `libm`）。
+#[must_use]
+pub fn det_atan2(y: f32, x: f32) -> f32 {
+    RealField::atan2(y, x)
+}
+
 /// 跨平台确定性轴角转四元数。
 #[must_use]
 pub fn det_quat_from_axis_angle(axis: Vec3, radians: f32) -> Quat {
@@ -107,4 +113,24 @@ pub fn det_quat_from_axis_angle(axis: Vec3, radians: f32) -> Quat {
     let s = det_sin(half);
     let c = det_cos(half);
     Quat::from_xyzw(unit_axis.x * s, unit_axis.y * s, unit_axis.z * s, c)
+}
+
+/// 从旋转四元数中提取绕指定单位轴 `up` 的有符号扭转/偏航角增量（弧度，范围 `[-PI, PI]`）。
+///
+/// 采用 Swing-Twist 分解并规避对跖四元数符号翻转，全程仅使用确定性数学原语。
+#[must_use]
+pub fn det_extract_twist_angle(rot: Quat, up: Vec3) -> f32 {
+    let axis = Vec3::new(rot.x, rot.y, rot.z);
+    let proj_len = axis.dot(up);
+    let w = rot.w;
+    let twist_norm_sq = proj_len * proj_len + w * w;
+    if twist_norm_sq <= 1.0e-12 {
+        return 0.0;
+    }
+    let (sin_half, cos_half) = if w < 0.0 {
+        (-proj_len, -w)
+    } else {
+        (proj_len, w)
+    };
+    2.0 * det_atan2(sin_half, cos_half)
 }
