@@ -239,7 +239,15 @@ impl InspectorComponentRegistry {
                     let Ok(comp) = world.get::<T>(entity) else {
                         return Ok(None);
                     };
-                    let data = ComponentData::from_inspectable(&*comp)?;
+                    let mut data = ComponentData::new();
+                    for meta in T::fields() {
+                        if meta.read_only {
+                            continue;
+                        }
+                        let value = comp.get_field(meta.name)?;
+                        let serialized = SerializedFieldValue::from(value);
+                        data.fields.insert(meta.name.to_owned(), serialized);
+                    }
                     Ok(Some(data))
                 }),
                 apply_data: Box::new(move |world, entity, data| {
@@ -450,7 +458,7 @@ impl InspectorComponentRegistry {
 
         let mut resolver = NoopPrefabResolver;
         let resolved = resolve_scene(scene, &mut resolver, ValidationMode::Dev)?;
-        world.clear();
+        *world = World::new();
         let spawned = spawner.spawn_scene(world, &resolved)?;
         for (entity, entity_data) in spawned.iter().zip(resolved.entities.iter()) {
             let _ = world.insert_one(*entity, EntityName::new(entity_data.name.clone()));
