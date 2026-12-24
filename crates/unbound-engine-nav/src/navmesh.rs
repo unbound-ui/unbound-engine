@@ -36,7 +36,7 @@ pub const DEADLOCK_STALL_TICKS: u32 = 30;
 const STALL_DISTANCE_EPSILON: f32 = 0.05;
 
 /// 窄门破死锁触发后的让行窗口（Tick）。
-const DEADLOCK_YIELD_TICKS: u32 = 24;
+const DEADLOCK_YIELD_TICKS: u32 = 18;
 
 /// 窄门破死锁触发后的优先通行窗口（Tick）。
 const DEADLOCK_PROCEED_TICKS: u32 = 36;
@@ -1526,7 +1526,7 @@ impl NavRuntime {
                                 other.position.z - agent.position.z,
                             );
                             let passed = other.state == AgentState::ReachedTarget
-                                || (remaining_ticks <= DEADLOCK_YIELD_TICKS.saturating_sub(10)
+                                || (remaining_ticks <= DEADLOCK_YIELD_TICKS.saturating_sub(8)
                                     && to_target.length_squared() > 1e-6
                                     && delta.dot(to_target) < -0.1);
                             sep > safe_dist || passed
