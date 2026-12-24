@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use unbound_engine_core::{Entity, FieldValue, Inspectable, Quat, Vec2, Vec3, World, set_parent};
 
 use crate::error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
-use crate::handle::Asset;
+use crate::handle::{Asset, FallbackAsset};
 use crate::loader::AssetLoader;
 use crate::meta::AssetMeta;
 use crate::uid::{AssetKind, AssetRef, AssetUid};
@@ -225,6 +225,12 @@ impl Asset for PrefabAsset {
     const KIND: AssetKind = AssetKind::Prefab;
 }
 
+impl FallbackAsset for PrefabAsset {
+    fn fallback() -> Self {
+        Self::new("<fallback>")
+    }
+}
+
 impl PrefabAsset {
     /// 构造带默认 Schema 版本号的新预制体。
     #[must_use]
@@ -298,6 +304,12 @@ pub struct SceneAsset {
 impl Asset for SceneAsset {
     const TYPE_NAME: &'static str = "SceneAsset";
     const KIND: AssetKind = AssetKind::Scene;
+}
+
+impl FallbackAsset for SceneAsset {
+    fn fallback() -> Self {
+        Self::new("<fallback>")
+    }
 }
 
 impl SceneAsset {

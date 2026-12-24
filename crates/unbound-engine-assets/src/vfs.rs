@@ -1,4 +1,4 @@
-//! Dev / Ship 双模资产源抽象、离线 Cook 打包器与只读 VFS 实现。
+//! Dev / Ship 双模资产源抽象、离线 Cook 打包器、统一校验器与只读 VFS 实现。
 //!
 //! - **Dev 模式**（[`DevFsSource`]）：直读源目录，基于 `BLAKE3` 确定性快照检测文件变更。
 //! - **Ship 模式**（[`ShipVfsSource`]）：读取离线 [`cook_directory`] 产出的 `.ubpk` 只读包，
@@ -8,11 +8,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{AssetError, ValidationMode};
+use crate::error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
+use crate::loader::{
+    AssetLoader, AudioAssetLoader, GltfAssetLoader, ImageAssetLoader, TextAssetLoader,
+};
 use crate::meta::{AssetIndex, AssetMeta, AssetRecord, META_SCHEMA_VERSION, ScanOptions};
-use crate::uid::{AssetKind, AssetUid, normalize_asset_path};
+use crate::scene::{
+    PrefabAsset, PrefabAssetLoader, PrefabResolver, SceneAsset, SceneAssetLoader, resolve_scene,
+};
+use crate::uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
 
 /// Ship Cook 二进制包魔数头。
 pub const COOK_PACK_MAGIC: &[u8; 4] = b"UBPK";
@@ -169,6 +176,155 @@ struct CookEntry {
     import_settings: BTreeMap<String, String>,
 }
 
+struct DirectoryPrefabResolver<'a> {
+    root: &'a Path,
+    index: &'a AssetIndex,
+}
+
+impl PrefabResolver for DirectoryPrefabResolver<'_> {
+    fn resolve_prefab(
+        &mut self,
+        reference: &AssetRef,
+    ) -> Result<(AssetUid, String, PrefabAsset), AssetError> {
+        let record = self.index.resolve(reference)?;
+        let full = self.root.join(&record.path);
+        let bytes = fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
+        let prefab = PrefabAssetLoader.load(&bytes, &record.meta)?;
+        Ok((record.uid, record.path.clone(), prefab))
+    }
+}
+
+fn validate_record_payload(record: &AssetRecord, bytes: &[u8]) -> Result<(), AssetError> {
+    match record.kind {
+        AssetKind::Scene => {
+            SceneAssetLoader.load(bytes, &record.meta)?;
+        }
+        AssetKind::Prefab => {
+            PrefabAssetLoader.load(bytes, &record.meta)?;
+        }
+        AssetKind::Texture => {
+            ImageAssetLoader.load(bytes, &record.meta)?;
+        }
+        AssetKind::Audio => {
+            AudioAssetLoader.load(bytes, &record.meta)?;
+        }
+        AssetKind::Gltf => {
+            GltfAssetLoader.load(bytes, &record.meta)?;
+        }
+        AssetKind::RonData => {
+            let text = TextAssetLoader.load(bytes, &record.meta)?;
+            ron::from_str::<IgnoredAny>(&text.text).map_err(|err| AssetError::Deserialize {
+                path: record.path.clone(),
+                message: err.to_string(),
+            })?;
+        }
+        AssetKind::Binary => {}
+    }
+    Ok(())
+}
+
+fn validate_indexed_assets(
+    root: &Path,
+    index: &AssetIndex,
+    mode: ValidationMode,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let mut parsed_scenes: Vec<(&AssetRecord, SceneAsset)> = Vec::new();
+
+    for record in index.iter() {
+        let full = root.join(&record.path);
+        let bytes = match fs::read(&full) {
+            Ok(data) => data,
+            Err(err) => {
+                issues.push(ValidationIssue {
+                    severity: ValidationSeverity::Error,
+                    uid: Some(record.uid),
+                    path: record.path.clone(),
+                    message: AssetError::io(&record.path, &err).to_string(),
+                });
+                continue;
+            }
+        };
+
+        if record.kind == AssetKind::Scene {
+            match SceneAssetLoader.load(&bytes, &record.meta) {
+                Ok(scene) => parsed_scenes.push((record, scene)),
+                Err(err) => issues.push(ValidationIssue {
+                    severity: ValidationSeverity::Error,
+                    uid: Some(record.uid),
+                    path: record.path.clone(),
+                    message: err.to_string(),
+                }),
+            }
+        } else if let Err(err) = validate_record_payload(record, &bytes) {
+            issues.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                uid: Some(record.uid),
+                path: record.path.clone(),
+                message: err.to_string(),
+            });
+        }
+    }
+
+    for (record, scene) in parsed_scenes {
+        let mut resolver = DirectoryPrefabResolver { root, index };
+        match resolve_scene(&scene, &mut resolver, mode) {
+            Ok(resolved) => issues.extend(resolved.warnings),
+            Err(err) => issues.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                uid: Some(record.uid),
+                path: record.path.clone(),
+                message: err.to_string(),
+            }),
+        }
+    }
+}
+
+/// 对源资产目录执行一次性全量静态与引用校验（收集全部错误，不在首个问题处提前中止）。
+///
+/// - [`ValidationMode::Dev`]：返回全部告警与错误列表，不阻塞开发态运行；
+/// - [`ValidationMode::ShipCook`]：将缺失/损坏 `.meta`、重复 `AssetUid`、损坏载荷、非法 UTF-8、
+///   循环 Prefab、缺失引用及孤儿 `LocalId` 覆写全部汇总为 [`AssetError::ValidationFailed`]。
+pub fn validate_asset_directory(
+    root: &Path,
+    mode: ValidationMode,
+) -> Result<Vec<ValidationIssue>, AssetError> {
+    let index = AssetIndex::scan_directory(
+        root,
+        ScanOptions {
+            generate_missing_meta: false,
+            validation_mode: ValidationMode::Dev,
+        },
+    )?;
+
+    let mut issues: Vec<ValidationIssue> = index
+        .diagnostics()
+        .iter()
+        .cloned()
+        .map(|mut issue| {
+            if mode == ValidationMode::ShipCook {
+                issue.severity = ValidationSeverity::Error;
+            }
+            issue
+        })
+        .collect();
+
+    validate_indexed_assets(root, &index, mode, &mut issues);
+
+    if mode == ValidationMode::ShipCook {
+        let errors: Vec<ValidationIssue> = issues
+            .into_iter()
+            .filter(|issue| issue.severity == ValidationSeverity::Error)
+            .collect();
+        if !errors.is_empty() {
+            return Err(AssetError::ValidationFailed { issues: errors });
+        }
+        return Ok(Vec::new());
+    }
+
+    Ok(issues)
+}
+
 /// 将源资产目录离线 Cook 打包为确定性只读 `.ubpk` 归档文件。
 pub fn cook_directory(
     source_root: &Path,
@@ -198,15 +354,28 @@ pub fn cook_directory_to_bytes(
     source_root: &Path,
     options: CookOptions,
 ) -> Result<Vec<u8>, AssetError> {
+    let validation_mode = if options.allow_missing_meta {
+        ValidationMode::Dev
+    } else {
+        ValidationMode::ShipCook
+    };
     let scan_options = ScanOptions {
         generate_missing_meta: false,
-        validation_mode: if options.allow_missing_meta {
-            ValidationMode::Dev
-        } else {
-            ValidationMode::ShipCook
-        },
+        validation_mode,
     };
     let index = AssetIndex::scan_directory(source_root, scan_options)?;
+
+    if validation_mode == ValidationMode::ShipCook {
+        let mut issues = Vec::new();
+        validate_indexed_assets(source_root, &index, ValidationMode::ShipCook, &mut issues);
+        let errors: Vec<ValidationIssue> = issues
+            .into_iter()
+            .filter(|issue| issue.severity == ValidationSeverity::Error)
+            .collect();
+        if !errors.is_empty() {
+            return Err(AssetError::ValidationFailed { issues: errors });
+        }
+    }
 
     // 按稳定 UID 升序收集所有资产，确保打包结果 100% 确定性。
     let mut entries = Vec::with_capacity(index.len());

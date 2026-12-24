@@ -2,7 +2,7 @@
 //!
 //! 对上层提供完全一致的 `AssetServer` / `Handle<T>` 接口，底层无缝切换
 //! [`crate::vfs::DevFsSource`] 与 [`crate::vfs::ShipVfsSource`]，并内置热重载防抖、
-//! `BLAKE3` 空保存跳过与坏资产保旧机制。
+//! `50/100/200ms` 半写退避重试、`BLAKE3` 空保存跳过与坏资产保旧机制。
 
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use std::path::Path;
 use unbound_engine_core::{EngineApp, EventRegistry, Plugin};
 
 use crate::error::{AssetError, ValidationMode};
-use crate::handle::{Asset, AssetStorage, Handle, LoadState};
+use crate::handle::{Asset, AssetStorage, FallbackAsset, Handle, LoadState};
 use crate::loader::{
     AssetLoader, AudioAssetLoader, BinaryAssetLoader, GltfAssetLoader, ImageAssetLoader,
     TextAssetLoader,
@@ -27,11 +27,11 @@ use crate::scene::{
 use crate::uid::{AssetRef, AssetUid};
 use crate::vfs::{AssetSource, DevFsSource, PipelineMode, ShipVfsSource};
 
-enum ReloadOutcome {
+enum ReloadAttempt {
     NotLoaded,
     SkippedUnchanged,
     Reloaded(AssetReloaded),
-    Failed(AssetReloadFailed),
+    DecodeFailed(AssetError),
 }
 
 trait AnyAssetStorage: Send + Sync {
@@ -45,7 +45,8 @@ trait AnyAssetStorage: Send + Sync {
         bytes: &[u8],
         content_hash: [u8; 32],
         meta: &AssetMeta,
-    ) -> ReloadOutcome;
+    ) -> ReloadAttempt;
+    fn record_reload_failure(&mut self, uid: AssetUid, path: String, error: AssetError) -> u64;
 }
 
 impl<T: Asset> AnyAssetStorage for AssetStorage<T> {
@@ -65,37 +66,33 @@ impl<T: Asset> AnyAssetStorage for AssetStorage<T> {
         bytes: &[u8],
         content_hash: [u8; 32],
         meta: &AssetMeta,
-    ) -> ReloadOutcome {
+    ) -> ReloadAttempt {
         let Some(slot) = self.slot_by_uid(uid) else {
-            return ReloadOutcome::NotLoaded;
+            return ReloadAttempt::NotLoaded;
         };
-        if slot.content_hash == content_hash && slot.value.is_some() {
-            return ReloadOutcome::SkippedUnchanged;
+        if slot.content_hash == content_hash && slot.value.is_some() && slot.version > 0 {
+            return ReloadAttempt::SkippedUnchanged;
         }
         let Some(typed_loader) = loader.downcast_ref::<Box<dyn AssetLoader<T>>>() else {
-            return ReloadOutcome::NotLoaded;
+            return ReloadAttempt::NotLoaded;
         };
         match typed_loader.load(bytes, meta) {
             Ok(asset) => {
                 let (_handle, new_version) =
                     self.insert_loaded(uid, path.to_owned(), content_hash, asset);
-                ReloadOutcome::Reloaded(AssetReloaded {
+                ReloadAttempt::Reloaded(AssetReloaded {
                     uid,
                     kind: T::KIND,
                     path: path.to_owned(),
                     new_version,
                 })
             }
-            Err(error) => {
-                let kept_version = self.record_failure(uid, path.to_owned(), error.clone());
-                ReloadOutcome::Failed(AssetReloadFailed {
-                    uid,
-                    path: path.to_owned(),
-                    kept_version,
-                    error,
-                })
-            }
+            Err(error) => ReloadAttempt::DecodeFailed(error),
         }
+    }
+
+    fn record_reload_failure(&mut self, uid: AssetUid, path: String, error: AssetError) -> u64 {
+        self.record_failure(uid, path, error)
     }
 }
 
@@ -105,6 +102,7 @@ pub struct AssetServer {
     storages: BTreeMap<TypeId, Box<dyn AnyAssetStorage>>,
     loaders: BTreeMap<TypeId, Box<dyn Any + Send + Sync>>,
     uid_types: BTreeMap<AssetUid, TypeId>,
+    path_to_uid: BTreeMap<String, AssetUid>,
     reload_queue: ReloadDebounceQueue,
     validation_mode: ValidationMode,
 }
@@ -116,6 +114,7 @@ impl std::fmt::Debug for AssetServer {
             .field("indexed_assets", &self.source.index().len())
             .field("loaded_storages", &self.storages.len())
             .field("pending_reloads", &self.reload_queue.pending_len())
+            .field("pending_retries", &self.reload_queue.pending_retry_len())
             .finish()
     }
 }
@@ -133,6 +132,7 @@ impl AssetServer {
             storages: BTreeMap::new(),
             loaders: BTreeMap::new(),
             uid_types: BTreeMap::new(),
+            path_to_uid: BTreeMap::new(),
             reload_queue: ReloadDebounceQueue::new(DEFAULT_RELOAD_DEBOUNCE_MS),
             validation_mode,
         };
@@ -177,9 +177,14 @@ impl AssetServer {
         self.loaders.insert(TypeId::of::<T>(), Box::new(boxed));
     }
 
-    /// 设置热重载防抖窗口时长（毫秒）。
+    /// 设置热重载防抖窗口时长（毫秒），保留当前半写重试退避配置。
     pub fn set_reload_debounce_ms(&mut self, debounce_ms: u64) {
-        self.reload_queue = ReloadDebounceQueue::new(debounce_ms);
+        self.reload_queue.set_debounce_ms(debounce_ms);
+    }
+
+    /// 设置热重载半写退避重试间隔序列（毫秒），默认 `[50, 100, 200]`。
+    pub fn set_reload_retry_backoff_ms(&mut self, backoff_ms: Vec<u64>) {
+        self.reload_queue.set_retry_backoff_ms(backoff_ms);
     }
 
     /// 返回当前运行模式（`Dev` 或 `Ship`）。
@@ -200,6 +205,18 @@ impl AssetServer {
         self.validation_mode
     }
 
+    /// 返回当前待处理热重载队列（含防抖与退避重试）总条目数。
+    #[must_use]
+    pub fn pending_reload_count(&self) -> usize {
+        self.reload_queue.pending_len()
+    }
+
+    /// 返回当前处于半写退避重试等待中的路径数。
+    #[must_use]
+    pub fn pending_retry_count(&self) -> usize {
+        self.reload_queue.pending_retry_len()
+    }
+
     /// 通过稳定 [`AssetUid`] 加载资产（推荐用于运行时零路径硬编码）。
     pub fn load_by_uid<T: Asset>(&mut self, uid: AssetUid) -> Result<Handle<T>, AssetError> {
         self.load(&AssetRef::by_uid(uid))
@@ -218,6 +235,7 @@ impl AssetServer {
         if let Some(storage) = self.storage_ref::<T>()
             && let Some(slot) = storage.slot_by_uid(record.uid)
             && slot.value.is_some()
+            && slot.version > 0
         {
             return Ok(Handle::new(record.uid, slot.generation));
         }
@@ -226,18 +244,55 @@ impl AssetServer {
         let content_hash = *blake3::hash(&bytes).as_bytes();
         let loaded = self.decode_with_loader::<T>(&bytes, &record.meta);
 
+        let path = record.path.clone();
         let storage = self.storage_mut::<T>();
         match loaded {
             Ok(asset) => {
                 let (handle, _version) =
                     storage.insert_loaded(record.uid, record.path, content_hash, asset);
                 self.uid_types.insert(record.uid, type_id);
+                self.path_to_uid.insert(path, record.uid);
                 Ok(handle)
             }
             Err(err) => {
                 storage.record_failure(record.uid, record.path, err.clone());
                 self.uid_types.insert(record.uid, type_id);
+                self.path_to_uid.insert(path, record.uid);
                 Err(err)
+            }
+        }
+    }
+
+    /// 加载资产；失败时不 panic，返回内置占位资产对应的有效 [`Handle<T>`] 与结构化错误。
+    ///
+    /// 适用于开发态零崩溃降级：上层仍可通过返回句柄读取只读占位数据，并在后续修复保存后无缝热重载。
+    pub fn load_or_fallback<T: FallbackAsset>(
+        &mut self,
+        reference: &AssetRef,
+    ) -> (Handle<T>, Option<AssetError>) {
+        match self.load::<T>(reference) {
+            Ok(handle) => (handle, None),
+            Err(err) => {
+                let (uid, path) = match self.source.index().resolve(reference) {
+                    Ok(record) => (record.uid, record.path.clone()),
+                    Err(_) => {
+                        let desc = reference.describe();
+                        let fallback_uid = reference
+                            .uid
+                            .unwrap_or_else(|| AssetUid::from_path(&desc));
+                        (fallback_uid, desc)
+                    }
+                };
+                let type_id = TypeId::of::<T>();
+                let handle = self.storage_mut::<T>().record_failure_with_fallback(
+                    uid,
+                    path.clone(),
+                    err.clone(),
+                    T::fallback(),
+                );
+                self.uid_types.insert(uid, type_id);
+                self.path_to_uid.insert(path, uid);
+                (handle, Some(err))
             }
         }
     }
@@ -288,11 +343,12 @@ impl AssetServer {
         Ok(changed)
     }
 
-    /// 执行到期防抖路径的原子热重载，并可选向 [`EventRegistry`] 广播事件。
+    /// 执行到期防抖与退避重试路径的原子热重载，并可选向 [`EventRegistry`] 广播事件。
     ///
     /// - 字节 `BLAKE3` 未变化时跳过，不递增版本号；
+    /// - 解析或读取失败时按逻辑时钟阶梯退避（默认 `50/100/200ms`）调度重试，重试期间保留旧有效资产；
     /// - 解析成功时原子替换资产并递增版本号、发送 [`AssetReloaded`]；
-    /// - 解析失败时**保留旧有效资产且不递增版本号**，发送 [`AssetReloadFailed`]。
+    /// - 重试耗尽仍失败时**保留旧有效资产且不递增版本号**，发送 [`AssetReloadFailed`]。
     pub fn process_reloads(
         &mut self,
         now_ms: u64,
@@ -303,67 +359,86 @@ impl AssetServer {
             return report;
         }
 
-        let ready_paths = self.reload_queue.drain_ready(now_ms);
-        if ready_paths.is_empty() {
+        let ready_entries = self.reload_queue.drain_ready_with_attempts(now_ms);
+        if ready_entries.is_empty() {
             return report;
         }
         let _ = self.source.refresh_changed_paths();
 
-        for path in ready_paths {
-            let Some(record) = self.source.index().get_by_path(&path).cloned() else {
-                continue;
-            };
-            let Some(&type_id) = self.uid_types.get(&record.uid) else {
-                continue;
-            };
-            let bytes = match self.source.read_bytes_by_uid(record.uid) {
-                Ok(data) => data,
-                Err(error) => {
-                    let failed = AssetReloadFailed {
-                        uid: record.uid,
-                        path: record.path.clone(),
-                        kept_version: 0,
-                        error,
-                    };
-                    if let Some(bus) = events.as_deref_mut() {
-                        bus.send(failed.clone());
-                    }
-                    report.failed.push(failed);
+        for (path, retry_count) in ready_entries {
+            let (uid, resolved_path, meta_opt) =
+                if let Some(record) = self.source.index().get_by_path(&path).cloned() {
+                    self.path_to_uid.insert(record.path.clone(), record.uid);
+                    (record.uid, record.path, Some(record.meta))
+                } else if let Some(&uid) = self.path_to_uid.get(&path) {
+                    (uid, path, None)
+                } else {
                     continue;
+                };
+
+            let Some(&type_id) = self.uid_types.get(&uid) else {
+                continue;
+            };
+
+            let attempt = if let Some(meta) = meta_opt {
+                match self.source.read_bytes_by_uid(uid) {
+                    Ok(bytes) => {
+                        let content_hash = *blake3::hash(&bytes).as_bytes();
+                        let Some(loader) = self.loaders.get(&type_id) else {
+                            continue;
+                        };
+                        let Some(storage) = self.storages.get_mut(&type_id) else {
+                            continue;
+                        };
+                        storage.try_reload_with_loader(
+                            loader.as_ref(),
+                            uid,
+                            &resolved_path,
+                            &bytes,
+                            content_hash,
+                            &meta,
+                        )
+                    }
+                    Err(error) => ReloadAttempt::DecodeFailed(error),
                 }
-            };
-            let content_hash = *blake3::hash(&bytes).as_bytes();
-
-            let Some(loader) = self.loaders.get(&type_id) else {
-                continue;
-            };
-            let Some(storage) = self.storages.get_mut(&type_id) else {
-                continue;
+            } else {
+                ReloadAttempt::DecodeFailed(AssetError::NotFound {
+                    reference: resolved_path.clone(),
+                })
             };
 
-            match storage.try_reload_with_loader(
-                loader.as_ref(),
-                record.uid,
-                &record.path,
-                &bytes,
-                content_hash,
-                &record.meta,
-            ) {
-                ReloadOutcome::NotLoaded => {}
-                ReloadOutcome::SkippedUnchanged => {
+            match attempt {
+                ReloadAttempt::NotLoaded => {}
+                ReloadAttempt::SkippedUnchanged => {
                     report.skipped_unchanged += 1;
                 }
-                ReloadOutcome::Reloaded(ev) => {
+                ReloadAttempt::Reloaded(ev) => {
                     if let Some(bus) = events.as_deref_mut() {
                         bus.send(ev.clone());
                     }
                     report.reloaded.push(ev);
                 }
-                ReloadOutcome::Failed(ev) => {
-                    if let Some(bus) = events.as_deref_mut() {
-                        bus.send(ev.clone());
+                ReloadAttempt::DecodeFailed(error) => {
+                    if self
+                        .reload_queue
+                        .schedule_retry(&resolved_path, now_ms, retry_count)
+                        .is_some()
+                    {
+                        report.retries_scheduled += 1;
+                    } else if let Some(storage) = self.storages.get_mut(&type_id) {
+                        let kept_version =
+                            storage.record_reload_failure(uid, resolved_path.clone(), error.clone());
+                        let failed = AssetReloadFailed {
+                            uid,
+                            path: resolved_path,
+                            kept_version,
+                            error,
+                        };
+                        if let Some(bus) = events.as_deref_mut() {
+                            bus.send(failed.clone());
+                        }
+                        report.failed.push(failed);
                     }
-                    report.failed.push(ev);
                 }
             }
         }
@@ -371,7 +446,7 @@ impl AssetServer {
         report
     }
 
-    /// 清空全部尚未处理的防抖热重载队列（供 PIE 退出清理）。
+    /// 清空全部尚未处理的防抖与退避重试热重载队列（供 PIE 退出清理）。
     pub fn clear_pending_reloads(&mut self) {
         self.reload_queue.clear();
     }
