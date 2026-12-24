@@ -55,7 +55,7 @@ description = "展示 3D 背景视口与开局主菜单覆层"
 viewport = "1280x720"
 overlay = false
 states = [
-  { id = "default", description = "主菜单初始画面", media = "webp", script = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/capture-survivor-visuals.ps1" },
+  { id = "default", description = "主菜单初始画面", media = "webp", script = "scripts/capture-survivor-visuals.ps1" },
 ]
 flows = []
 
@@ -67,7 +67,7 @@ description = "展示 3D 第三人称战斗画面、血条、经验条、计时�
 viewport = "1280x720"
 overlay = false
 states = [
-  { id = "default", description = "进入战斗后的 HUD 画面", media = "webp", script = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/capture-survivor-visuals.ps1" },
+  { id = "default", description = "进入战斗后的 HUD 画面", media = "webp", script = "scripts/capture-survivor-visuals.ps1" },
 ]
 flows = []
 
@@ -79,6 +79,6 @@ description = "局内按 Esc 触发的暂停菜单覆层"
 viewport = "1280x720"
 overlay = false
 states = [
-  { id = "default", description = "暂停菜单覆层画面", media = "webp", script = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/capture-survivor-visuals.ps1" },
+  { id = "default", description = "暂停菜单覆层画面", media = "webp", script = "scripts/capture-survivor-visuals.ps1" },
 ]
 flows = []
