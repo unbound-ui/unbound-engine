@@ -371,6 +371,37 @@ impl AnimationClip {
         }
     }
 
+    /// 按钳制时间 `time ∈ [0.0, duration]` 采样单个关节局部 TRS（不执行循环回绕，
+    /// 供 Root Motion 跨越末帧 `duration` 时准确读取末帧位姿）。
+    #[must_use]
+    pub fn sample_joint_clamped(
+        &self,
+        skeleton: &Skeleton,
+        joint_index: usize,
+        time: f32,
+    ) -> JointTransform {
+        let mut target = skeleton
+            .joint(joint_index)
+            .map_or(JointTransform::IDENTITY, |joint| joint.default_local);
+        let sample_t = if self.duration <= 0.0 || !time.is_finite() {
+            0.0
+        } else {
+            time.clamp(0.0, self.duration)
+        };
+        if let Some(channel) = self.channels.get(&joint_index) {
+            if let Some(ref t_track) = channel.translation {
+                target.translation = t_track.sample(sample_t);
+            }
+            if let Some(ref r_track) = channel.rotation {
+                target.rotation = r_track.sample(sample_t);
+            }
+            if let Some(ref s_track) = channel.scale {
+                target.scale = s_track.sample(sample_t);
+            }
+        }
+        target
+    }
+
     /// 采样整个骨骼的局部姿态。
     ///
     /// 封死经典坑四：所有未提供轨道的关节及其缺失的 T/R/S 分量均严格回退至

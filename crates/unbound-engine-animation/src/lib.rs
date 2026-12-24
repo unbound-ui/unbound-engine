@@ -1,4 +1,4 @@
-//! `unbound-engine-animation`：L1 glTF 1.4.1 纯 Rust CPU 骨骼采样、分层混合、`BoneSocket`、强类型 Tween 与 `unbound-3d` GPU 蒙皮桥接子系统。
+//! `unbound-engine-animation`：L1 glTF 1.4.1 纯 Rust CPU 骨骼采样、分层混合、Root Motion、`BoneSocket`、强类型 Tween 与 `unbound-3d` GPU 蒙皮桥接子系统。
 
 pub mod clip;
 pub mod error;
@@ -8,6 +8,7 @@ pub mod gpu_bridge;
 pub mod mixer;
 pub mod plugin;
 pub mod pose;
+pub mod root_motion;
 pub mod skeleton;
 pub mod tween;
 
@@ -30,9 +31,13 @@ pub use mixer::{
 };
 pub use plugin::{
     AnimatedSkeleton, AnimationPlugin, EntityAnimationEvent, animation_fixed_step_system,
-    animation_update_interpolate_system,
+    animation_runtime_state_hash, animation_update_interpolate_system, reset_animation_pie_state,
 };
 pub use pose::{BoneSocket, BoneSocketSet, SkeletonPose, normal_matrix_from_mat4};
+pub use root_motion::{
+    RootMotionConfig, RootMotionDelta, extract_clip_root_motion, extract_yaw_radians,
+    strip_root_motion_from_pose, wrap_angle_radians,
+};
 pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,
 };
