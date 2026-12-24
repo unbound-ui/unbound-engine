@@ -3631,7 +3631,15 @@ dependencies = [
 name = "unbound-engine-inspector"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "ron",
+ "serde",
+ "serde_json",
+ "unbound-3d-render",
+ "unbound-engine-assets",
  "unbound-engine-core",
+ "unbound-text",
+ "unbound-ui",
 ]
 
 [[package]]
