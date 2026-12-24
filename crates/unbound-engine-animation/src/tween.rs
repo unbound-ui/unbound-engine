@@ -457,6 +457,18 @@ impl TweenPlayer {
         changed
     }
 
+    /// 重置队列内全部补间任务进度（保留任务定义，供 PIE 退出复位使用）。
+    pub fn reset_all(&mut self) {
+        for tween in &mut self.tweens {
+            tween.reset();
+        }
+    }
+
+    /// 清空全部补间任务。
+    pub fn clear(&mut self) {
+        self.tweens.clear();
+    }
+
     /// 清理已完成的补间任务。
     pub fn prune_finished(&mut self) {
         self.tweens.retain(|t| !t.is_finished());

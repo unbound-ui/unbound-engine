@@ -1,10 +1,13 @@
-//! 分层动画播放器：多槽衰减 Crossfade、Bone Mask 上下半身融合与确定性事件触发。
+//! 分层动画播放器：多槽衰减 Crossfade、非循环 `auto_fade_out` 回落基础槽、Bone Mask 融合、Root Motion 与确定性事件触发。
 
 use glam::Mat4;
 
 use crate::clip::AnimationClip;
 use crate::error::AnimationError;
 use crate::pose::SkeletonPose;
+use crate::root_motion::{
+    RootMotionConfig, RootMotionDelta, extract_clip_root_motion, strip_root_motion_from_pose,
+};
 use crate::skeleton::{JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc};
 
 /// 动画播放模式。
@@ -110,6 +113,14 @@ pub struct FiredAnimationEvent {
     pub event_id: String,
 }
 
+/// 非循环自动淡出完成后自动回落的基础槽位描述。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FallbackClip {
+    clip_index: usize,
+    mode: PlaybackMode,
+    speed: f32,
+}
+
 /// 动画层内部的单个播放槽位（支持多槽并行 Crossfade 淡入/淡出）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipPlayback {
@@ -165,6 +176,12 @@ impl ClipPlayback {
         }
     }
 
+    /// 返回该槽位是否正处于淡出阶段。
+    #[must_use]
+    pub const fn is_fading_out(&self) -> bool {
+        self.fading_out
+    }
+
     /// 启动淡出过程。
     fn start_fade_out(&mut self, duration: f32) {
         self.fading_out = true;
@@ -179,7 +196,34 @@ impl ClipPlayback {
     }
 }
 
-/// 单个动画层，内部支持多槽衰减 Crossfade 与可选 `BoneMask`。
+/// 确定性推进单槽播放时间，并在循环边界消除 `f32` 累加微小漂移（确保 `1/60s` 与 `0.1s` 均零漏零重）。
+fn advance_playback_time(prev_t: f32, dt: f32, speed: f32, duration: f32, looping: bool) -> f32 {
+    if duration <= 0.0 || !prev_t.is_finite() {
+        return 0.0;
+    }
+    let step = dt * speed;
+    let raw_next = prev_t + step;
+    if !looping {
+        return raw_next.clamp(0.0, duration);
+    }
+    if speed > 0.0 {
+        let snap_eps = 1e-5_f32 * duration.max(1.0);
+        if raw_next >= duration {
+            let rem = raw_next.rem_euclid(duration);
+            if step > snap_eps * 2.0 && (rem <= snap_eps || (duration - rem) <= snap_eps) {
+                return 0.0;
+            }
+            return rem;
+        }
+        if step > snap_eps * 2.0 && (duration - raw_next) <= snap_eps {
+            return 0.0;
+        }
+        return raw_next;
+    }
+    raw_next.rem_euclid(duration)
+}
+
+/// 单个动画层，内部支持多槽衰减 Crossfade、基础槽回落与可选 `BoneMask`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationLayer {
     /// 层名称。
@@ -190,6 +234,8 @@ pub struct AnimationLayer {
     pub mask: Option<BoneMask>,
     /// 当前层活跃与淡出中的播放槽位列表。
     slots: Vec<ClipPlayback>,
+    /// 非循环自动淡出结束时自动回落的基础槽位配置。
+    fallback_clip: Option<FallbackClip>,
 }
 
 impl AnimationLayer {
@@ -201,20 +247,64 @@ impl AnimationLayer {
             weight: weight.clamp(0.0, 1.0),
             mask,
             slots: Vec::new(),
+            fallback_clip: None,
         }
+    }
+
+    /// 显式配置该层在 `OnceAutoFadeOut` 播完后自动淡入回落的基础剪辑。
+    pub fn set_fallback_clip(&mut self, clip_index: usize, mode: PlaybackMode, speed: f32) {
+        self.fallback_clip = Some(FallbackClip {
+            clip_index,
+            mode,
+            speed,
+        });
+    }
+
+    /// 清除该层的自动回落基础剪辑配置。
+    pub fn clear_fallback_clip(&mut self) {
+        self.fallback_clip = None;
+    }
+
+    /// 清空层内全部运行态播放槽位与回落缓存（用于 PIE 退出复位，保留层配置）。
+    pub fn reset_runtime(&mut self) {
+        self.slots.clear();
+        self.fallback_clip = None;
     }
 
     /// 立即切换播放指定剪辑（清空旧槽位）。
     pub fn play(&mut self, clip_index: usize, mode: PlaybackMode, speed: f32) {
         self.slots.clear();
+        self.fallback_clip = None;
         self.slots
             .push(ClipPlayback::new_immediate(clip_index, mode, speed));
     }
 
     /// 启动平滑 Crossfade：所有现有槽位按当前权重淡出，新剪辑同时淡入。
+    ///
+    /// 若新剪辑模式为 `PlaybackMode::OnceAutoFadeOut` 且层内尚未显式指定回落剪辑，
+    /// 将自动捕获当前活跃的 `PlaybackMode::Loop` 基础槽位，待非循环剪辑播完后自动平滑回落。
     pub fn crossfade(&mut self, clip_index: usize, duration: f32, mode: PlaybackMode, speed: f32) {
+        if matches!(mode, PlaybackMode::OnceAutoFadeOut { .. }) && self.fallback_clip.is_none() {
+            if let Some(base_slot) = self
+                .slots
+                .iter()
+                .rev()
+                .find(|slot| !slot.fading_out && matches!(slot.mode, PlaybackMode::Loop))
+            {
+                self.fallback_clip = Some(FallbackClip {
+                    clip_index: base_slot.clip_index,
+                    mode: base_slot.mode,
+                    speed: base_slot.speed,
+                });
+            }
+        } else if matches!(mode, PlaybackMode::Loop) {
+            self.fallback_clip = None;
+        }
+
         if self.slots.is_empty() || duration <= 1e-6 || !duration.is_finite() {
-            self.play(clip_index, mode, speed);
+            self.slots.clear();
+            self.slots
+                .push(ClipPlayback::new_immediate(clip_index, mode, speed));
             return;
         }
         for slot in &mut self.slots {
@@ -237,26 +327,48 @@ impl AnimationLayer {
         dt: f32,
         clips: &[AnimationClip],
     ) -> Vec<FiredAnimationEvent> {
+        let (events, _) = self.advance_internal(layer_index, dt, clips, None);
+        events
+    }
+
+    /// 按固定步长 `dt` 推进层内槽位，同时提取按多槽归一化权重混合的局部 Root Motion 增量。
+    pub fn advance_with_root_motion(
+        &mut self,
+        layer_index: usize,
+        dt: f32,
+        clips: &[AnimationClip],
+        skeleton: &Skeleton,
+        root_motion: RootMotionConfig,
+    ) -> (Vec<FiredAnimationEvent>, RootMotionDelta) {
+        self.advance_internal(layer_index, dt, clips, Some((skeleton, root_motion)))
+    }
+
+    /// 内部统一推进实现：同步完成事件扫描、Root Motion 提取、`auto_fade_out` 回落与权重衰减。
+    fn advance_internal(
+        &mut self,
+        layer_index: usize,
+        dt: f32,
+        clips: &[AnimationClip],
+        root_motion: Option<(&Skeleton, RootMotionConfig)>,
+    ) -> (Vec<FiredAnimationEvent>, RootMotionDelta) {
         let mut events = Vec::new();
         if !dt.is_finite() || dt <= 0.0 {
-            return events;
+            return (events, RootMotionDelta::ZERO);
         }
+
+        let mut rm_contributions: Vec<(f32, RootMotionDelta)> = Vec::new();
+        let mut rm_weight_sum = 0.0_f32;
+        let mut auto_fallback_fade: Option<f32> = None;
 
         for slot in &mut self.slots {
             let Some(clip) = clips.get(slot.clip_index) else {
                 continue;
             };
             let prev_t = slot.time;
-            let raw_next = prev_t + dt * slot.speed;
+            let prev_w = slot.weight;
             let looping = matches!(slot.mode, PlaybackMode::Loop);
 
-            let next_t = if clip.duration <= 0.0 {
-                0.0
-            } else if looping {
-                raw_next.rem_euclid(clip.duration)
-            } else {
-                raw_next.clamp(0.0, clip.duration)
-            };
+            let next_t = advance_playback_time(prev_t, dt, slot.speed, clip.duration, looping);
 
             // 仅在正向推进时扫描半开区间 [prev_t, next_t) 事件。
             if slot.speed > 0.0 {
@@ -270,15 +382,20 @@ impl AnimationLayer {
                 }
             }
 
+            let slot_rm = root_motion.map(|(skeleton, cfg)| {
+                extract_clip_root_motion(clip, skeleton, cfg, prev_t, dt, slot.speed, looping)
+            });
+
             slot.time = next_t;
 
-            // 非循环自动淡出模式到达末帧后自动开始淡出。
+            // 非循环自动淡出模式到达末帧后自动开始淡出，并标记触发基础槽回落。
             if let PlaybackMode::OnceAutoFadeOut { fade_out_duration } = slot.mode
                 && !slot.fading_out
                 && clip.duration > 0.0
                 && slot.time >= clip.duration
             {
                 slot.start_fade_out(fade_out_duration);
+                auto_fallback_fade = Some(fade_out_duration);
             }
 
             // 确定性推进淡入/淡出权重。
@@ -289,21 +406,57 @@ impl AnimationLayer {
                     slot.weight = (slot.weight - slot.fade_rate * dt).max(slot.target_weight);
                 }
             }
+
+            if let Some(delta) = slot_rm {
+                let rm_w = if prev_w > 1e-6 { prev_w } else { slot.weight };
+                if rm_w > 1e-6 {
+                    rm_weight_sum += rm_w;
+                    rm_contributions.push((rm_w, delta));
+                }
+            }
+        }
+
+        // 若非循环剪辑触发了 auto_fade_out 且层内已无非淡出槽位，自动淡入回落基础槽位。
+        if let Some(fade_dur) = auto_fallback_fade
+            && self.slots.iter().all(|slot| slot.fading_out)
+            && let Some(fallback) = self.fallback_clip
+        {
+            let mut fb_slot = ClipPlayback::new_fade_in(
+                fallback.clip_index,
+                fallback.mode,
+                fallback.speed,
+                fade_dur,
+            );
+            if fb_slot.fade_rate > 0.0 {
+                fb_slot.weight =
+                    (fb_slot.weight + fb_slot.fade_rate * dt).min(fb_slot.target_weight);
+            }
+            self.slots.push(fb_slot);
         }
 
         self.slots
             .retain(|slot| !(slot.fading_out && slot.weight <= 1e-6));
 
-        events
+        let mut blended_rm = RootMotionDelta::ZERO;
+        if rm_weight_sum > 1e-6 {
+            for (w, delta) in rm_contributions {
+                blended_rm.accumulate(delta.scaled(w / rm_weight_sum));
+            }
+        }
+
+        (events, blended_rm)
     }
 
-    /// 采样并归一化混合当前层的所有活跃槽位。
+    /// 采样并归一化混合当前层的所有活跃槽位，同时返回层内槽位有效覆盖度 `coverage ∈ [0, 1]`。
+    ///
+    /// 当层内仅剩淡出中的单槽（例如叠加层 `OnceAutoFadeOut` 正在归零）时，`coverage` 随权重
+    /// 平滑衰减至 `0.0`，避免归一化后权重保持 `1.0` 导致末帧突跳。
     #[must_use]
-    pub fn sample(
+    pub fn sample_with_coverage(
         &self,
         skeleton: &Skeleton,
         clips: &[AnimationClip],
-    ) -> Option<Vec<JointTransform>> {
+    ) -> Option<(Vec<JointTransform>, f32)> {
         if self.slots.is_empty() || self.weight <= 1e-6 {
             return None;
         }
@@ -354,7 +507,18 @@ impl AnimationLayer {
             blended.push(JointTransform::from_trs(acc_t, acc_r, acc_s));
         }
 
-        Some(blended)
+        Some((blended, total_weight.clamp(0.0, 1.0)))
+    }
+
+    /// 采样并归一化混合当前层的所有活跃槽位。
+    #[must_use]
+    pub fn sample(
+        &self,
+        skeleton: &Skeleton,
+        clips: &[AnimationClip],
+    ) -> Option<Vec<JointTransform>> {
+        self.sample_with_coverage(skeleton, clips)
+            .map(|(pose, _)| pose)
     }
 }
 
@@ -401,6 +565,19 @@ impl AnimationPlayer {
         &self.layers
     }
 
+    /// 返回全部动画层当前活跃槽位总数（用于 PIE 清零与状态诊断）。
+    #[must_use]
+    pub fn active_slot_count(&self) -> usize {
+        self.layers.iter().map(|layer| layer.slots.len()).sum()
+    }
+
+    /// 清空全部动画层的运行态播放槽位与自动回落缓存（保留剪辑库与层结构，供 PIE 退出复位）。
+    pub fn reset_runtime(&mut self) {
+        for layer in &mut self.layers {
+            layer.reset_runtime();
+        }
+    }
+
     /// 修改指定层的整体权重。
     pub fn set_layer_weight(
         &mut self,
@@ -416,6 +593,33 @@ impl AnimationPlayer {
                 layer_count,
             })?;
         layer.weight = weight.clamp(0.0, 1.0);
+        Ok(())
+    }
+
+    /// 为指定层显式设置非循环 `OnceAutoFadeOut` 播完后的自动回落基础剪辑。
+    pub fn set_layer_fallback(
+        &mut self,
+        layer_index: usize,
+        clip_index: usize,
+        mode: PlaybackMode,
+        speed: f32,
+    ) -> Result<(), AnimationError> {
+        let clip_count = self.clips.len();
+        if clip_index >= clip_count {
+            return Err(AnimationError::InvalidClipIndex {
+                index: clip_index,
+                clip_count,
+            });
+        }
+        let layer_count = self.layers.len();
+        let layer = self
+            .layers
+            .get_mut(layer_index)
+            .ok_or(AnimationError::InvalidLayerIndex {
+                index: layer_index,
+                layer_count,
+            })?;
+        layer.set_fallback_clip(clip_index, mode, speed);
         Ok(())
     }
 
@@ -480,10 +684,11 @@ impl AnimationPlayer {
         let mut result = skeleton.default_local_poses();
 
         for layer in &self.layers {
-            let Some(layer_pose) = layer.sample(skeleton, &self.clips) else {
+            let Some((layer_pose, coverage)) = layer.sample_with_coverage(skeleton, &self.clips)
+            else {
                 continue;
             };
-            let layer_w = layer.weight.clamp(0.0, 1.0);
+            let layer_w = (layer.weight.clamp(0.0, 1.0) * coverage).clamp(0.0, 1.0);
             for (joint_idx, (dst, src)) in result.iter_mut().zip(layer_pose.iter()).enumerate() {
                 let mask_w = layer
                     .mask
@@ -509,14 +714,52 @@ impl AnimationPlayer {
         pose: &mut SkeletonPose,
         root_world: Mat4,
     ) -> Result<Vec<FiredAnimationEvent>, AnimationError> {
+        let (fired, _) = self.step_fixed_with_root_motion(dt, skeleton, pose, root_world, None)?;
+        Ok(fired)
+    }
+
+    /// `FixedUpdate` 阶段调用：推进全部层时间、收集确定性事件、提取可选 Root Motion 增量并更新 `SkeletonPose`。
+    ///
+    /// 当 `root_motion` 为 `Some(cfg)` 时，按各层对 `cfg.root_joint_index` 的有效遮罩权重混合
+    /// 单帧局部增量，并在提交 `SkeletonPose` 前将已提取的根位移/偏航归零。
+    pub fn step_fixed_with_root_motion(
+        &mut self,
+        dt: f32,
+        skeleton: &Skeleton,
+        pose: &mut SkeletonPose,
+        root_world: Mat4,
+        root_motion: Option<RootMotionConfig>,
+    ) -> Result<(Vec<FiredAnimationEvent>, RootMotionDelta), AnimationError> {
         let mut fired = Vec::new();
+        let mut blended_rm = RootMotionDelta::ZERO;
+
         for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
-            fired.extend(layer.advance(layer_idx, dt, &self.clips));
+            if let Some(cfg) = root_motion {
+                let (layer_events, layer_rm) =
+                    layer.advance_with_root_motion(layer_idx, dt, &self.clips, skeleton, cfg);
+                fired.extend(layer_events);
+                let mask_w = layer
+                    .mask
+                    .as_ref()
+                    .map_or(1.0, |mask| mask.weight(cfg.root_joint_index));
+                let effective_w = (layer.weight.clamp(0.0, 1.0) * mask_w).clamp(0.0, 1.0);
+                if effective_w >= 1.0 - 1e-6 {
+                    blended_rm = layer_rm;
+                } else if effective_w > 1e-6 {
+                    blended_rm = blended_rm.lerp(layer_rm, effective_w);
+                }
+            } else {
+                fired.extend(layer.advance(layer_idx, dt, &self.clips));
+            }
         }
-        let local_poses = self.evaluate_local_poses(skeleton);
+
+        let mut local_poses = self.evaluate_local_poses(skeleton);
+        if let Some(cfg) = root_motion {
+            strip_root_motion_from_pose(&mut local_poses, skeleton, cfg);
+        }
         pose.commit_fixed_local_poses(skeleton, &local_poses)?;
         pose.evaluate(skeleton, root_world);
-        Ok(fired)
+        Ok((fired, blended_rm))
     }
 
     /// `Update` / `RenderExtract` 阶段调用：按 `alpha` 插值前后两帧局部姿态并刷新矩阵。
@@ -699,5 +942,61 @@ mod tests {
         assert!((pose.local_poses()[3].translation - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-5);
         // 确保旋转仍保持单位四元数。
         assert!((pose.local_poses()[3].rotation.dot(Quat::IDENTITY).abs() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn once_auto_fade_out_returns_smoothly_to_base_slot_on_base_and_overlay() {
+        let skeleton = build_upper_lower_skeleton();
+        let idle = const_translation_clip("idle", 1.0, &[(0, Vec3::new(0.0, 0.0, 0.0))]);
+        let attack = const_translation_clip("attack", 0.2, &[(0, Vec3::new(10.0, 0.0, 0.0))]);
+
+        let mut player = AnimationPlayer::new(vec![idle, attack]);
+        let mut pose = SkeletonPose::from_skeleton(&skeleton);
+        assert!(player.play(0, 0, PlaybackMode::Loop, 1.0).is_ok());
+        assert!(
+            player
+                .step_fixed(0.05, &skeleton, &mut pose, Mat4::IDENTITY)
+                .is_ok()
+        );
+
+        // 从 idle 切入非循环自动淡出 attack（立即切入，播完后 0.2s 自动淡出回落 idle）。
+        assert!(
+            player
+                .crossfade(
+                    0,
+                    1,
+                    0.0,
+                    PlaybackMode::OnceAutoFadeOut {
+                        fade_out_duration: 0.2,
+                    },
+                    1.0,
+                )
+                .is_ok()
+        );
+        // 0.1s 仍在 attack 播放中。
+        assert!(
+            player
+                .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+                .is_ok()
+        );
+        assert!((pose.local_poses()[0].translation.x - 10.0).abs() < 1e-4);
+
+        // 再推 0.1s 到达末帧 0.2s 并触发 0.2s 自动淡出：本 tick 已推进半程 0.1s，应混合到约 5.0。
+        assert!(
+            player
+                .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+                .is_ok()
+        );
+        assert!((pose.local_poses()[0].translation.x - 5.0).abs() < 1e-3);
+
+        // 再推 0.1s 完成淡出，应完全回到 idle (0.0) 且仅剩 1 个活跃基础槽位。
+        assert!(
+            player
+                .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+                .is_ok()
+        );
+        assert!(pose.local_poses()[0].translation.x.abs() < 1e-4);
+        assert_eq!(player.layers()[0].slots().len(), 1);
+        assert_eq!(player.layers()[0].slots()[0].clip_index, 0);
     }
 }

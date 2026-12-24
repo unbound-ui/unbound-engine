@@ -105,6 +105,15 @@ impl SkeletonPose {
         Ok(())
     }
 
+    /// 将前后两帧局部姿态与全部派生矩阵重置为骨骼默认 bind pose（供 PIE 退出复位使用）。
+    pub fn reset_to_bind_pose(&mut self, skeleton: &Skeleton, root_world: Mat4) {
+        let default_poses = skeleton.default_local_poses();
+        self.prev_local.clone_from(&default_poses);
+        self.cur_local.clone_from(&default_poses);
+        self.local = default_poses;
+        self.evaluate(skeleton, root_world);
+    }
+
     /// 使用当前 `local` 姿态执行一次确定性正向运动学（FK），更新模型/世界/蒙皮/法线矩阵。
     pub fn evaluate(&mut self, skeleton: &Skeleton, root_world: Mat4) {
         let count = skeleton.joint_count();
@@ -354,6 +363,12 @@ impl BoneSocket {
         }
     }
 
+    /// 清空挂点运行态缓存矩阵与索引（保留名称、绑定骨骼名与局部偏移，供 PIE 退出复位使用）。
+    pub fn reset_runtime(&mut self) {
+        self.bone_index = None;
+        self.world_matrix = Mat4::IDENTITY;
+    }
+
     /// 解析并缓存挂点对应的骨骼索引。
     pub fn resolve(&mut self, skeleton: &Skeleton) -> Result<usize, AnimationError> {
         if let Some(idx) = self.bone_index
@@ -438,6 +453,12 @@ impl BoneSocketSet {
         self.sockets.get(name)
     }
 
+    /// 查询全部挂点的确定性有序映射。
+    #[must_use]
+    pub fn sockets(&self) -> &BTreeMap<String, BoneSocket> {
+        &self.sockets
+    }
+
     /// 查询指定挂点的最新世界矩阵。
     #[must_use]
     pub fn world_matrix(&self, name: &str) -> Option<Mat4> {
@@ -454,6 +475,13 @@ impl BoneSocketSet {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sockets.is_empty()
+    }
+
+    /// 重置集合内全部挂点的运行态缓存（保留挂点配置，供 PIE 退出复位使用）。
+    pub fn reset_runtime(&mut self) {
+        for socket in self.sockets.values_mut() {
+            socket.reset_runtime();
+        }
     }
 
     /// 按确定性顺序更新集合内全部挂点的世界矩阵。

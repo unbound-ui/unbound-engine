@@ -1,6 +1,7 @@
 //! `unbound-engine-animation` 端到端纯 CPU 无头集成测试与确定性护栏校验。
 
 use std::collections::BTreeMap;
+use std::f32::consts::FRAC_PI_2;
 use std::fs;
 use std::path::Path;
 
@@ -8,9 +9,10 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use unbound_engine_animation::{
     AnimatedSkeleton, AnimationClip, AnimationEventMarker, AnimationPlayer, AnimationPlugin,
     BoneMask, BoneSocket, BoundsMode, CubicVec3Keyframe, Ease, EntityAnimationEvent, Interpolation,
-    Joint, JointChannel, JointTransform, MaterialTweenParams, PlaybackMode, Skeleton, SkeletonPose,
-    Tween, TweenLoopMode, TweenPlayer, TweenTarget, TweenValue, Vec3Track, load_gltf_bytes,
-    normal_matrix_from_mat4,
+    Joint, JointChannel, JointTransform, MaterialTweenParams, PlaybackMode, QuatTrack,
+    RootMotionConfig, RootMotionDelta, Skeleton, SkeletonPose, Tween, TweenLoopMode, TweenPlayer,
+    TweenTarget, TweenValue, Vec3Track, animation_runtime_state_hash, load_gltf_bytes,
+    normal_matrix_from_mat4, reset_animation_pie_state,
 };
 use unbound_engine_core::{EngineApp, FixedTimestepClock, Transform};
 
@@ -33,6 +35,15 @@ fn make_character_skeleton() -> Skeleton {
         Joint::new("right_hand", Some(2), hand_local, hand_bind.inverse()),
     ])
     .expect("character skeleton should be valid")
+}
+
+/// 计算两个 4x4 矩阵的逐元素最大绝对误差。
+fn mat4_max_abs_diff(a: Mat4, b: Mat4) -> f32 {
+    (a - b)
+        .to_cols_array()
+        .into_iter()
+        .map(f32::abs)
+        .fold(0.0_f32, f32::max)
 }
 
 /// 打包内存 GLB 用于验证完整 `gltf 1.4.1` 加载链路。
@@ -281,6 +292,565 @@ fn normal_matrix_handles_degenerate_matrix_without_nan_or_panic() {
     let nmat = normal_matrix_from_mat4(singular);
     assert!(nmat.is_finite());
     assert_eq!(nmat, glam::Mat3::IDENTITY);
+}
+
+#[test]
+fn ac_anim_01_gltf_five_pitfalls_fixture_guardrails() {
+    // 1. CUBICSPLINE 非单位 dt = 2.5 中点误差 <= 1e-3。
+    let dt = 2.5_f32;
+    let cubic_track = Vec3Track::new_cubic_spline(
+        vec![0.0, dt],
+        vec![
+            CubicVec3Keyframe {
+                in_tangent: Vec3::ZERO,
+                value: Vec3::ZERO,
+                out_tangent: Vec3::new(0.0, 4.0, 0.0),
+            },
+            CubicVec3Keyframe {
+                in_tangent: Vec3::new(0.0, -4.0, 0.0),
+                value: Vec3::new(10.0, 0.0, 0.0),
+                out_tangent: Vec3::ZERO,
+            },
+        ],
+    )
+    .expect("cubic track");
+    let mid = cubic_track.sample(dt * 0.5);
+    assert!((mid - Vec3::new(5.0, 2.5, 0.0)).length() <= 1e-3);
+
+    // 2. 负点积四元数插值严格走最短弧。
+    let q0 = Quat::from_rotation_y(0.2);
+    let q1_neg = -Quat::from_rotation_y(0.6);
+    assert!(q0.dot(q1_neg) < 0.0);
+    let q_track =
+        QuatTrack::new_linear_or_step(vec![0.0, 1.0], vec![q0, q1_neg], Interpolation::Linear)
+            .expect("quat track");
+    let q_mid = q_track.sample(0.5);
+    let q_expected = Quat::from_rotation_y(0.4);
+    assert!((q_mid.dot(q_expected).abs() - 1.0).abs() <= 1e-5);
+
+    // 3. 静止 bind pose 蒙皮矩阵最大元素偏差 <= 1e-5，且缺失通道回退节点默认 TRS。
+    let skeleton = make_character_skeleton();
+    let bind_pose = SkeletonPose::from_skeleton(&skeleton);
+    for (idx, skin_mat) in bind_pose.skin_matrices().iter().enumerate() {
+        let diff = mat4_max_abs_diff(*skin_mat, Mat4::IDENTITY);
+        assert!(
+            diff <= 1e-5,
+            "joint {idx} bind pose skin matrix deviated by {diff}"
+        );
+    }
+
+    let mut partial_channels = BTreeMap::new();
+    let mut hand_ch = JointChannel::new(3);
+    hand_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
+            Interpolation::Linear,
+        )
+        .expect("hand track"),
+    );
+    partial_channels.insert(3, hand_ch);
+    let partial_clip = AnimationClip::new("partial", 1.0, partial_channels).expect("partial clip");
+    let sampled = partial_clip.sample(&skeleton, 0.5, false);
+    assert!((sampled[0].translation - Vec3::new(0.0, 1.0, 0.0)).length() <= 1e-5);
+    assert!((sampled[1].translation - Vec3::new(0.0, -0.5, 0.0)).length() <= 1e-5);
+}
+
+#[test]
+fn ac_anim_02_multi_slot_crossfade_interrupts_and_auto_fade_out_fallback() {
+    let skeleton = make_character_skeleton();
+    let make_pose_clip = |name: &str, hand_pos: Vec3, hand_yaw: f32, duration: f32| {
+        let mut channels = BTreeMap::new();
+        let mut ch = JointChannel::new(3);
+        ch.translation = Some(
+            Vec3Track::new_linear_or_step(
+                vec![0.0, duration],
+                vec![hand_pos, hand_pos],
+                Interpolation::Linear,
+            )
+            .expect("pos track"),
+        );
+        ch.rotation = Some(
+            QuatTrack::new_linear_or_step(
+                vec![0.0, duration],
+                vec![
+                    Quat::from_rotation_y(hand_yaw),
+                    Quat::from_rotation_y(hand_yaw),
+                ],
+                Interpolation::Linear,
+            )
+            .expect("rot track"),
+        );
+        channels.insert(3, ch);
+        AnimationClip::new(name, duration, channels).expect("pose clip")
+    };
+
+    let clip_0 = make_pose_clip("idle", Vec3::new(0.50, 0.00, 0.00), 0.0, 1.0);
+    let clip_1 = make_pose_clip("pose_1", Vec3::new(0.65, 0.05, 0.00), 0.35, 1.0);
+    let clip_2 = make_pose_clip("pose_2", Vec3::new(0.55, -0.05, 0.10), -0.25, 1.0);
+    let clip_3 = make_pose_clip("pose_3", Vec3::new(0.70, 0.00, -0.05), 0.55, 1.0);
+    let clip_once = {
+        let mut channels = BTreeMap::new();
+        let mut ch = JointChannel::new(3);
+        ch.translation = Some(
+            Vec3Track::new_linear_or_step(
+                vec![0.0, 0.2],
+                vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.5, 0.0, 0.0)],
+                Interpolation::Linear,
+            )
+            .expect("once track"),
+        );
+        channels.insert(3, ch);
+        AnimationClip::new("once_clamp", 0.2, channels).expect("once clip")
+    };
+
+    let mut player = AnimationPlayer::new(vec![clip_0, clip_1, clip_2, clip_3, clip_once]);
+    let mut pose = SkeletonPose::from_skeleton(&skeleton);
+    let dt = 1.0_f32 / 60.0_f32;
+    let fade_dur = 0.25_f32;
+    let max_rot_jump = 5.0_f32.to_radians();
+
+    player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play 0");
+    for _ in 0..6 {
+        player
+            .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+            .expect("step idle");
+    }
+
+    // 间隔 0.1s / 0.15s / 0.2s 连续打断切换 4 次动作，验证首 Tick 位置跳变 <= 0.02m、旋转跳变 <= 5°。
+    let interrupt_plan = [(1usize, 6usize), (2, 9), (3, 12), (0, 6)];
+    for (next_clip, ticks_after) in interrupt_plan {
+        let prev_locals = pose.local_poses().to_vec();
+        player
+            .crossfade(0, next_clip, fade_dur, PlaybackMode::Loop, 1.0)
+            .expect("crossfade interrupt");
+        player
+            .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+            .expect("first tick after interrupt");
+        for (j, (prev, cur)) in prev_locals
+            .iter()
+            .zip(pose.local_poses().iter())
+            .enumerate()
+        {
+            let pos_jump = (cur.translation - prev.translation).length();
+            let rot_jump = prev.rotation.angle_between(cur.rotation);
+            assert!(
+                pos_jump <= 0.02,
+                "joint {j} jumped {pos_jump}m > 0.02m on interrupt to clip {next_clip}"
+            );
+            assert!(
+                rot_jump <= max_rot_jump,
+                "joint {j} rotated {}deg > 5deg on interrupt to clip {next_clip}",
+                rot_jump.to_degrees()
+            );
+        }
+        for _ in 1..ticks_after {
+            player
+                .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+                .expect("step between interrupts");
+        }
+    }
+
+    // 非循环 OnceClamp 剪辑完播后停留 30 Tick 零回绕。
+    player
+        .play(0, 4, PlaybackMode::OnceClamp, 1.0)
+        .expect("play once_clamp");
+    for _ in 0..12 {
+        player
+            .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+            .expect("step once_clamp");
+    }
+    let clamped_x = pose.local_poses()[3].translation.x;
+    assert!((clamped_x - 1.5).abs() < 1e-4);
+    for _ in 0..30 {
+        player
+            .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+            .expect("hold once_clamp");
+        assert!((pose.local_poses()[3].translation.x - 1.5).abs() < 1e-4);
+    }
+
+    // 非循环 OnceAutoFadeOut：基础层播完自动淡出回落基础槽；叠加层播完平滑归零不突跳。
+    player
+        .play(0, 0, PlaybackMode::Loop, 1.0)
+        .expect("play base idle");
+    player
+        .step_fixed(0.05, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("step base");
+    player
+        .crossfade(
+            0,
+            4,
+            0.0,
+            PlaybackMode::OnceAutoFadeOut {
+                fade_out_duration: 0.2,
+            },
+            1.0,
+        )
+        .expect("start base auto fade out");
+    player
+        .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("mid attack");
+    assert!((pose.local_poses()[3].translation.x - 1.0).abs() < 1e-4);
+    // 到达 0.2s 触发 0.2s 自动淡出，本 tick 推进半程 0.1s，应从 1.5 平滑回落至 1.0（(1.5 + 0.5) / 2）。
+    player
+        .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("start fade out back to base");
+    assert!((pose.local_poses()[3].translation.x - 1.0).abs() < 1e-3);
+    // 再推进 0.1s 完成淡出，仅剩基础槽 clip 0。
+    player
+        .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("complete fade out");
+    assert!((pose.local_poses()[3].translation.x - 0.5).abs() < 1e-4);
+    assert_eq!(player.layers()[0].slots().len(), 1);
+    assert_eq!(player.layers()[0].slots()[0].clip_index, 0);
+
+    // 叠加层（带上半身 BoneMask）使用 OnceAutoFadeOut 淡出时，层覆盖度随权重平滑衰减至 0。
+    let upper_mask = BoneMask::from_subtree(&skeleton, "spine_upper").expect("upper mask");
+    let upper_layer = player.add_layer("upper_overlay", 1.0, Some(upper_mask));
+    player
+        .play(
+            upper_layer,
+            4,
+            PlaybackMode::OnceAutoFadeOut {
+                fade_out_duration: 0.2,
+            },
+            1.0,
+        )
+        .expect("play overlay auto fade out");
+    player
+        .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("overlay mid clip");
+    player
+        .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("overlay hits end and starts fading");
+    // 叠加层半程淡出（coverage = 0.5），hand.x 应处于 base(0.5) 与 overlay(1.5) 之间约 1.0，而非突跳。
+    let overlay_mid_x = pose.local_poses()[3].translation.x;
+    assert!(
+        (overlay_mid_x - 1.0).abs() < 1e-3,
+        "overlay auto_fade_out should blend smoothly via coverage, got {overlay_mid_x}"
+    );
+    player
+        .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("overlay completes fade");
+    assert!(player.layers()[upper_layer].slots().is_empty());
+    assert!((pose.local_poses()[3].translation.x - 0.5).abs() < 1e-4);
+}
+
+#[test]
+fn ac_anim_03_half_open_animation_events_10_cycles_at_60hz_and_10hz() {
+    let skeleton = make_character_skeleton();
+    let mut clip = AnimationClip::new("loop_events_ac03", 1.0, BTreeMap::new()).expect("clip");
+    clip.add_event(AnimationEventMarker::new(0.0, "ev_start"));
+    clip.add_event(AnimationEventMarker::new(0.5, "ev_mid"));
+    clip.add_event(AnimationEventMarker::new(0.99, "ev_end"));
+
+    for (dt, total_ticks) in [(1.0_f32 / 60.0_f32, 600usize), (0.1_f32, 100usize)] {
+        let mut player = AnimationPlayer::new(vec![clip.clone()]);
+        let mut pose = SkeletonPose::from_skeleton(&skeleton);
+        player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play");
+
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for _ in 0..total_ticks {
+            let fired = player
+                .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+                .expect("step");
+            for ev in fired {
+                *counts.entry(ev.event_id).or_insert(0) += 1;
+            }
+        }
+        assert_eq!(counts.get("ev_start"), Some(&10), "dt={dt} ev_start");
+        assert_eq!(counts.get("ev_mid"), Some(&10), "dt={dt} ev_mid");
+        assert_eq!(counts.get("ev_end"), Some(&10), "dt={dt} ev_end");
+    }
+}
+
+#[test]
+fn ac_anim_04_bone_socket_same_tick_zero_lag_and_gpu_ssbo_equivalence() {
+    let skeleton = make_character_skeleton();
+    let mut channels = BTreeMap::new();
+    let mut hand_ch = JointChannel::new(3);
+    hand_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 0.5],
+            vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(2.5, 0.0, 0.0)],
+            Interpolation::Linear,
+        )
+        .expect("hand track"),
+    );
+    hand_ch.rotation = Some(
+        QuatTrack::new_linear_or_step(
+            vec![0.0, 0.5],
+            vec![Quat::IDENTITY, Quat::from_rotation_y(FRAC_PI_2)],
+            Interpolation::Linear,
+        )
+        .expect("hand rot track"),
+    );
+    channels.insert(3, hand_ch);
+    let swing_clip = AnimationClip::new("swing", 0.5, channels).expect("swing clip");
+
+    let mut player = AnimationPlayer::new(vec![swing_clip]);
+    player
+        .play(0, 0, PlaybackMode::OnceClamp, 1.0)
+        .expect("play swing");
+
+    let socket_offset = JointTransform::from_trs(
+        Vec3::new(0.0, 0.25, 0.1),
+        Quat::from_rotation_z(0.2),
+        Vec3::ONE,
+    );
+    let mut animated = AnimatedSkeleton::new(skeleton.clone(), player);
+    animated
+        .sockets
+        .attach(BoneSocket::new("weapon_grip", "right_hand", socket_offset));
+
+    let entity_transform = Transform::from_translation(Vec3::new(3.0, 0.5, -2.0))
+        .with_rotation(Quat::from_rotation_y(0.4));
+    let root_world = entity_transform.to_matrix();
+
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(0.1, 0.5));
+    app.add_plugin(AnimationPlugin);
+    let entity = app.world_mut().spawn((entity_transform, animated));
+    app.initialize();
+
+    // 1. FixedUpdate 同一 tick 姿势求值后，BoneSocket 世界变换必须立即同步（零 1-frame lag）。
+    for _ in 0..5 {
+        app.step_frame(0.1);
+        let anim = app
+            .world()
+            .get::<AnimatedSkeleton>(entity)
+            .expect("animated");
+        let hand_world = anim.pose.joint_world_matrix(3).expect("hand world");
+        let expected_socket = hand_world * socket_offset.to_matrix();
+        let actual_socket = anim
+            .sockets
+            .world_matrix("weapon_grip")
+            .expect("weapon_grip");
+        assert!(
+            mat4_max_abs_diff(actual_socket, expected_socket) <= 1e-5,
+            "BoneSocket lagged behind pose in FixedUpdate"
+        );
+    }
+
+    // 2. RenderExtract 任意 alpha ∈ [0, 1] 下，BoneSocket 世界矩阵与 GPU SSBO Mat3x4 蒙皮骨骼世界变换误差 <= 1e-5。
+    let anim = app
+        .world()
+        .get::<AnimatedSkeleton>(entity)
+        .expect("animated");
+    let mut pose = anim.pose.clone();
+    let mut sockets = anim.sockets.clone();
+    let hand_bind_model = skeleton
+        .joint(3)
+        .expect("hand joint")
+        .inverse_bind_matrix
+        .inverse();
+
+    for alpha in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+        anim.player
+            .update_interpolated(&skeleton, &mut pose, alpha, root_world);
+        sockets
+            .update_all(&skeleton, &pose)
+            .expect("sync sockets at alpha");
+
+        let packed_rows = pose.pack_skin_matrices_mat3x4();
+        let r = packed_rows[3];
+        let ssbo_skin_mat = Mat4::from_cols(
+            Vec4::new(r[0][0], r[1][0], r[2][0], 0.0),
+            Vec4::new(r[0][1], r[1][1], r[2][1], 0.0),
+            Vec4::new(r[0][2], r[1][2], r[2][2], 0.0),
+            Vec4::new(r[0][3], r[1][3], r[2][3], 1.0),
+        );
+        let gpu_bone_world = root_world * ssbo_skin_mat * hand_bind_model;
+        let expected_from_ssbo = gpu_bone_world * socket_offset.to_matrix();
+        let actual_socket = sockets.world_matrix("weapon_grip").expect("socket");
+        let max_err = mat4_max_abs_diff(actual_socket, expected_from_ssbo);
+        assert!(
+            max_err <= 1e-5,
+            "alpha={alpha}: BoneSocket vs GPU SSBO Mat3x4 max element error {max_err} > 1e-5"
+        );
+    }
+}
+
+#[test]
+fn root_motion_deterministic_wrap_around_and_kcc_world_translation() {
+    let run_simulation = || -> (Vec3, f32, u64) {
+        let skeleton = make_character_skeleton();
+        let mut channels = BTreeMap::new();
+        let mut root_ch = JointChannel::new(0);
+        // 1.0s 周期：hips 从 (0, 1.0, 0) 匀速前进至 (0, 1.2, 2.0)，同时绕 Y 轴匀速偏航 1.0 rad。
+        root_ch.translation = Some(
+            Vec3Track::new_linear_or_step(
+                vec![0.0, 1.0],
+                vec![Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.2, 2.0)],
+                Interpolation::Linear,
+            )
+            .expect("root translation"),
+        );
+        root_ch.rotation = Some(
+            QuatTrack::new_linear_or_step(
+                vec![0.0, 0.5, 1.0],
+                vec![
+                    Quat::from_rotation_y(0.0),
+                    Quat::from_rotation_y(0.5),
+                    Quat::from_rotation_y(1.0),
+                ],
+                Interpolation::Linear,
+            )
+            .expect("root rotation"),
+        );
+        channels.insert(0, root_ch);
+        let walk_clip = AnimationClip::new("walk_rm", 1.0, channels).expect("walk clip");
+
+        let mut player = AnimationPlayer::new(vec![walk_clip]);
+        player
+            .play(0, 0, PlaybackMode::Loop, 1.0)
+            .expect("play walk");
+
+        let animated =
+            AnimatedSkeleton::new(skeleton, player).with_root_motion(RootMotionConfig::new(0));
+        let entity_rot = Quat::from_rotation_y(FRAC_PI_2);
+
+        let mut app = EngineApp::with_clock(FixedTimestepClock::new(0.1, 0.5));
+        app.add_plugin(AnimationPlugin);
+        let entity = app
+            .world_mut()
+            .spawn((Transform::IDENTITY.with_rotation(entity_rot), animated));
+        app.initialize();
+
+        let mut total_world_disp = Vec3::ZERO;
+        let mut total_yaw = 0.0_f32;
+        // 推进 25 tick（2.5 个周期，跨越 2 次循环回绕接缝），每帧增量必须严格恒定且无首尾跳变。
+        for tick in 0..25 {
+            app.step_frame(0.1);
+            let mut anim = app
+                .world_mut()
+                .get_mut::<AnimatedSkeleton>(entity)
+                .expect("animated");
+            let rm = anim.take_root_motion();
+            assert!(
+                (rm.delta_translation - Vec3::new(0.0, 0.0, 0.2)).length() < 1e-4,
+                "tick {tick} local root motion jumped: {:?}",
+                rm.delta_translation
+            );
+            assert!(
+                (rm.delta_yaw - 0.1).abs() < 1e-4,
+                "tick {tick} root yaw jumped: {}",
+                rm.delta_yaw
+            );
+            // 根骨骼水平 XZ 位移已归零，避免与 KCC 世界位移双重叠加。
+            assert!(anim.pose.local_poses()[0].translation.x.abs() < 1e-5);
+            assert!(anim.pose.local_poses()[0].translation.z.abs() < 1e-5);
+
+            let world_step = rm.to_world_horizontal_translation(entity_rot);
+            assert!((world_step - Vec3::new(0.2, 0.0, 0.0)).length() < 1e-4);
+            total_world_disp += world_step;
+            total_yaw += rm.delta_yaw;
+        }
+
+        let final_hash = animation_runtime_state_hash(app.world());
+        (total_world_disp, total_yaw, final_hash)
+    };
+
+    let (disp_a, yaw_a, hash_a) = run_simulation();
+    let (disp_b, yaw_b, hash_b) = run_simulation();
+    assert!((disp_a - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-3);
+    assert!((yaw_a - 2.5).abs() < 1e-3);
+    assert_eq!(disp_a, disp_b);
+    assert_eq!(yaw_a, yaw_b);
+    assert_eq!(hash_a, hash_b);
+}
+
+#[test]
+fn animation_pie_reset_clears_runtime_state_and_restores_initial_hash() {
+    let skeleton = make_character_skeleton();
+    let mut channels = BTreeMap::new();
+    let mut root_ch = JointChannel::new(0);
+    root_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 4.0)],
+            Interpolation::Linear,
+        )
+        .expect("root track"),
+    );
+    channels.insert(0, root_ch);
+    let move_clip = AnimationClip::new("move", 1.0, channels).expect("move clip");
+
+    let player = AnimationPlayer::new(vec![move_clip]);
+    let mut animated =
+        AnimatedSkeleton::new(skeleton.clone(), player).with_root_motion(RootMotionConfig::new(0));
+    animated.sockets.attach(BoneSocket::new(
+        "weapon_grip",
+        "right_hand",
+        JointTransform::IDENTITY,
+    ));
+    animated
+        .sockets
+        .update_all(&skeleton, &animated.pose)
+        .expect("initial socket sync");
+
+    let mut tween_player = TweenPlayer::new();
+    tween_player.add(
+        Tween::new(
+            TweenTarget::MaterialOpacity,
+            TweenValue::Scalar(1.0),
+            TweenValue::Scalar(0.2),
+            1.0,
+            Ease::Linear,
+            TweenLoopMode::Once,
+        )
+        .expect("opacity tween"),
+    );
+
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(0.1, 0.5));
+    app.add_plugin(AnimationPlugin);
+    let entity = app
+        .world_mut()
+        .spawn((Transform::IDENTITY, tween_player, animated));
+    app.initialize();
+
+    let pre_pie_hash = animation_runtime_state_hash(app.world());
+
+    // 模拟进入 PIE 试玩态：播放动画并推进 5 个固定步长。
+    {
+        let mut anim = app
+            .world_mut()
+            .get_mut::<AnimatedSkeleton>(entity)
+            .expect("animated");
+        anim.player
+            .play(0, 0, PlaybackMode::Loop, 1.0)
+            .expect("play in PIE");
+    }
+    for _ in 0..5 {
+        app.step_frame(0.1);
+    }
+
+    let mid_pie_hash = animation_runtime_state_hash(app.world());
+    assert_ne!(mid_pie_hash, pre_pie_hash);
+    {
+        let anim = app
+            .world()
+            .get::<AnimatedSkeleton>(entity)
+            .expect("animated");
+        assert!(anim.player.active_slot_count() > 0);
+        assert!(!anim.last_root_motion.is_zero());
+    }
+
+    // 退出 PIE：执行动画子系统运行态清零，断言全部状态与初始编辑态哈希逐比特一致。
+    reset_animation_pie_state(app.world_mut());
+
+    let anim = app
+        .world()
+        .get::<AnimatedSkeleton>(entity)
+        .expect("animated");
+    assert_eq!(anim.player.active_slot_count(), 0);
+    assert_eq!(anim.last_root_motion, RootMotionDelta::ZERO);
+
+    let tween = app.world().get::<TweenPlayer>(entity).expect("tween");
+    assert!((tween.tweens()[0].progress() - 0.0).abs() < 1e-6);
+    assert!(!tween.tweens()[0].is_finished());
+
+    let post_pie_hash = animation_runtime_state_hash(app.world());
+    assert_eq!(post_pie_hash, pre_pie_hash);
 }
 
 #[cfg(feature = "gpu-skinning")]
