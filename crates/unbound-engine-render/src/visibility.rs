@@ -303,6 +303,14 @@ impl VisibilityPolicy {
         self.hidden_groups.contains(&group_id)
     }
 
+    /// PIE 退出或场景重建时重置全部显隐策略至默认初态（零分组、层掩码与修订号残留）。
+    pub fn reset_for_pie(&mut self) {
+        self.global_visible = true;
+        self.enabled_layers = RenderLayer::ALL;
+        self.hidden_groups.clear();
+        self.revision = 0;
+    }
+
     /// 综合实体自身显隐、层掩码与分组策略，计算最终提交给 `unbound-3d` 的粗粒度可见性。
     #[must_use]
     pub fn evaluate(

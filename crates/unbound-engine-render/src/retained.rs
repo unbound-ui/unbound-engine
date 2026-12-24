@@ -158,6 +158,12 @@ impl SkinMatrixPalette {
         }
     }
 
+    /// PIE 退出或场景重建时彻底清空骨骼矩阵池并归零修订号（零残留）。
+    pub fn reset_for_pie(&mut self) {
+        self.matrices.clear();
+        self.revision = 0;
+    }
+
     /// 整体替换骨骼矩阵池并递增修订号。
     pub fn set_matrices(&mut self, matrices: Vec<Mat3x4>) {
         self.matrices = matrices;
@@ -318,6 +324,19 @@ impl RetainedRenderWorld {
             self.entries.clear();
             self.instances_revision = self.instances_revision.wrapping_add(1);
         }
+    }
+
+    /// PIE 退出或场景重建时彻底清空保留表、实例计数与同步游标（零残留）。
+    pub fn reset_for_pie(&mut self) {
+        *self = Self::new();
+    }
+
+    /// PIE 退出时同步清空本地保留表与宿主视口控制器的实例、骨骼池及相机状态。
+    pub fn reset_for_pie_with_host(&mut self, controller: &Viewport3DHostController) {
+        self.reset_for_pie();
+        controller.clear_instances();
+        controller.clear_skin_matrices();
+        controller.set_camera(None);
     }
 
     /// 消费 `DirtySet` 中的 `Transform` 与 `Render` 脏域，按需增量同步至保留表。

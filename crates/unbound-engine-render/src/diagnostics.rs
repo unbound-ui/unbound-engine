@@ -90,6 +90,11 @@ impl RenderDiagnosticsResource {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// PIE 退出或场景重建时重置诊断资源至默认初态（零快照与修订号残留）。
+    pub fn reset_for_pie(&mut self) {
+        *self = Self::new();
+    }
+
     /// 忽略 `cpu_record_time_us` 墙钟耗时，判断两份诊断资源的确定性内容是否完全一致。
     #[must_use]
     pub fn eq_deterministic(&self, other: &Self) -> bool {

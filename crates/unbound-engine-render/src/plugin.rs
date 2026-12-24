@@ -1,9 +1,11 @@
-//! `RenderExtractPlugin`：将保留式增量同步、主/辅相机提取与诊断快照桥接接入 `EngineApp`。
+//! `RenderExtractPlugin`：将保留式增量同步、主/辅相机提取、PIE 重置与诊断快照桥接接入 `EngineApp`。
 
-use unbound_engine_core::{EngineApp, Plugin, Stage, SystemContext};
+use unbound_engine_core::{EngineApp, Plugin, Resources, Stage, SystemContext};
 
 use crate::bridge::ViewportBridge;
-use crate::camera::{ExtractedCameras, extract_cameras};
+use crate::camera::{
+    ExtractedCameras, FollowCameraRig, SpringArmState, TargetLockCameraRig, extract_cameras,
+};
 use crate::debug_draw::DebugWireframeQueue;
 use crate::diagnostics::RenderDiagnosticsResource;
 use crate::retained::{RetainedRenderWorld, SkinMatrixPalette};
@@ -32,6 +34,51 @@ impl Plugin for RenderExtractPlugin {
             "render_extract_dirty_sync",
             render_extract_system,
         );
+    }
+}
+
+/// PIE 进入/退出或场景硬切换时，统一重置 `Resources` 内全部渲染与相机运行时状态（零残留）。
+///
+/// 覆盖：[`RetainedRenderWorld`]、[`SkinMatrixPalette`]、[`ExtractedCameras`]、
+/// [`DebugWireframeQueue`]、[`VisibilityPolicy`]、[`RenderDiagnosticsResource`]、
+/// [`FollowCameraRig`]、[`SpringArmState`]、[`TargetLockCameraRig`] 以及可选 [`ViewportBridge`]。
+pub fn reset_render_resources_for_pie(resources: &mut Resources) {
+    let bridge = resources.get::<ViewportBridge>().cloned();
+    if let Some(retained) = resources.get_mut::<RetainedRenderWorld>() {
+        if let Some(ref vb) = bridge {
+            retained.reset_for_pie_with_host(vb.controller());
+        } else {
+            retained.reset_for_pie();
+        }
+    } else if let Some(ref vb) = bridge {
+        vb.clear_instances();
+        vb.clear_skin_matrices();
+        vb.set_camera(None);
+    }
+
+    if let Some(palette) = resources.get_mut::<SkinMatrixPalette>() {
+        palette.reset_for_pie();
+    }
+    if let Some(cameras) = resources.get_mut::<ExtractedCameras>() {
+        cameras.reset_for_pie();
+    }
+    if let Some(debug_queue) = resources.get_mut::<DebugWireframeQueue>() {
+        debug_queue.reset_for_pie();
+    }
+    if let Some(policy) = resources.get_mut::<VisibilityPolicy>() {
+        policy.reset_for_pie();
+    }
+    if let Some(diag) = resources.get_mut::<RenderDiagnosticsResource>() {
+        diag.reset_for_pie();
+    }
+    if let Some(rig) = resources.get_mut::<FollowCameraRig>() {
+        rig.reset_for_pie();
+    }
+    if let Some(arm) = resources.get_mut::<SpringArmState>() {
+        arm.reset_for_pie();
+    }
+    if let Some(lock_rig) = resources.get_mut::<TargetLockCameraRig>() {
+        lock_rig.reset_for_pie();
     }
 }
 

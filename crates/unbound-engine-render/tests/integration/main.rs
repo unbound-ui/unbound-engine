@@ -4,17 +4,20 @@ use std::fs;
 use std::path::Path;
 
 use unbound_engine_core::{
-    DirtyDomain, EngineApp, Entity, EntityFlags, GlobalTransform, Mat4, PreviousTransform, Stage,
-    Transform, Vec3,
+    CameraTarget, DirtyDomain, EngineApp, Entity, EntityFlags, GlobalTransform, Mat4,
+    PreviousTransform, Stage, Transform, Vec3,
 };
 use unbound_engine_render::{
     Aabb, BoundsMode, CameraObstacleQuery, CameraProjection, CameraRole, CullingDiagnostics,
-    DebugWireframeQueue, ExtractedCameras, GroundGridConfig, HostDiagnosticsSnapshot, Mat3x4,
-    MeshId, NoObstacleQuery, RenderCamera, RenderDiagnosticsResource, RenderDiagnosticsSnapshot,
-    RenderExtractPlugin, RenderLayer, RenderMaterialOverride, RenderMesh, RenderPassDiagnostics,
-    RenderPassStatus, RenderResourceDiagnostics, RenderSkinning, RenderVisibility,
-    RetainedRenderWorld, SkinMatrixPalette, SpringArmConfig, SpringArmState, ViewportBridge,
-    ViewportBridgeConfig, VisibilityPolicy, extract_cameras, interpolate_camera_target,
+    DebugWireframeQueue, ExtractedCameras, FollowCameraConfig, FollowCameraRig, GroundGridConfig,
+    HostDiagnosticsSnapshot, LOCK_ON_MAX_PITCH_RAD, LOCK_ON_MIN_PITCH_RAD, Mat3x4, MeshId,
+    NoObstacleQuery, RenderCamera, RenderDiagnosticsResource, RenderDiagnosticsSnapshot,
+    RenderExtractPlugin, RenderExtractStats, RenderLayer, RenderMaterialOverride, RenderMesh,
+    RenderPassDiagnostics, RenderPassStatus, RenderResourceDiagnostics, RenderSkinning,
+    RenderVisibility, RetainedRenderWorld, ShakePreset, SkinMatrixPalette, SpringArmConfig,
+    SpringArmState, TargetLockCameraRig, TargetLockConfig, ViewportBridge, ViewportBridgeConfig,
+    VisibilityPolicy, apply_camera_deadzone, clamp_lock_on_pitch, extract_cameras,
+    interpolate_camera_target, reset_render_resources_for_pie,
 };
 
 #[test]
@@ -623,4 +626,538 @@ fn static_architecture_guardrails_forbid_physics_duplicate_culling_and_nondeterm
             );
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StaticBoxObstacle {
+    min: Vec3,
+    max: Vec3,
+}
+
+impl StaticBoxObstacle {
+    fn new(min: Vec3, max: Vec3) -> Self {
+        Self { min, max }
+    }
+
+    fn signed_distance(&self, point: Vec3) -> f32 {
+        let clamped = Vec3::new(
+            point.x.clamp(self.min.x, self.max.x),
+            point.y.clamp(self.min.y, self.max.y),
+            point.z.clamp(self.min.z, self.max.z),
+        );
+        let outside = (point - clamped).length();
+        if outside > 0.0 {
+            outside
+        } else {
+            let dx = (point.x - self.min.x).min(self.max.x - point.x);
+            let dy = (point.y - self.min.y).min(self.max.y - point.y);
+            let dz = (point.z - self.min.z).min(self.max.z - point.z);
+            -dx.min(dy).min(dz)
+        }
+    }
+
+    fn sphere_cast(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+        probe_radius: f32,
+    ) -> Option<f32> {
+        let pad = Vec3::splat(probe_radius);
+        let bmin = self.min - pad;
+        let bmax = self.max + pad;
+
+        let mut t_min = 0.0_f32;
+        let mut t_max = max_distance;
+        let orig = origin.to_array();
+        let d = dir.to_array();
+        let mn = bmin.to_array();
+        let mx = bmax.to_array();
+
+        for i in 0..3 {
+            if d[i].abs() < 1e-8 {
+                if orig[i] < mn[i] || orig[i] > mx[i] {
+                    return None;
+                }
+            } else {
+                let inv = 1.0 / d[i];
+                let mut t0 = (mn[i] - orig[i]) * inv;
+                let mut t1 = (mx[i] - orig[i]) * inv;
+                if t0 > t1 {
+                    std::mem::swap(&mut t0, &mut t1);
+                }
+                t_min = t_min.max(t0);
+                t_max = t_max.min(t1);
+                if t_min > t_max {
+                    return None;
+                }
+            }
+        }
+        Some(t_min)
+    }
+}
+
+struct WhiteboxCourtyardObstacle {
+    boxes: Vec<StaticBoxObstacle>,
+}
+
+impl WhiteboxCourtyardObstacle {
+    fn standard() -> Self {
+        Self {
+            boxes: vec![
+                // 地面（防止低俯仰角穿地）
+                StaticBoxObstacle::new(Vec3::new(-20.0, -1.0, -20.0), Vec3::new(20.0, 0.0, 20.0)),
+                // 东侧直墙
+                StaticBoxObstacle::new(Vec3::new(3.0, 0.0, -10.0), Vec3::new(3.5, 6.0, 10.0)),
+                // 西北 90° 内角（西墙 + 北墙）
+                StaticBoxObstacle::new(Vec3::new(-3.5, 0.0, -10.0), Vec3::new(-3.0, 6.0, 10.0)),
+                StaticBoxObstacle::new(Vec3::new(-10.0, 0.0, -3.5), Vec3::new(10.0, 6.0, -3.0)),
+                // 南侧窄门廊（宽 1.8m 门洞）
+                StaticBoxObstacle::new(Vec3::new(-10.0, 0.0, 3.0), Vec3::new(-0.9, 6.0, 3.6)),
+                StaticBoxObstacle::new(Vec3::new(0.9, 0.0, 3.0), Vec3::new(10.0, 6.0, 3.6)),
+                // 庭院立柱
+                StaticBoxObstacle::new(Vec3::new(0.9, 0.0, 0.9), Vec3::new(1.5, 6.0, 1.5)),
+            ],
+        }
+    }
+
+    fn min_signed_distance(&self, point: Vec3) -> f32 {
+        self.boxes
+            .iter()
+            .map(|b| b.signed_distance(point))
+            .fold(f32::INFINITY, f32::min)
+    }
+}
+
+impl CameraObstacleQuery for WhiteboxCourtyardObstacle {
+    fn sphere_cast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        probe_radius: f32,
+    ) -> Option<f32> {
+        let mut nearest: Option<f32> = None;
+        for b in &self.boxes {
+            if let Some(hit) = b.sphere_cast(origin, direction, max_distance, probe_radius) {
+                nearest = Some(nearest.map_or(hit, |prev| prev.min(hit)));
+            }
+        }
+        nearest
+    }
+}
+
+#[test]
+fn ac_cam_01_render_crate_forbids_physics_deps_and_hash_collections() {
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = fs::read_to_string(crate_root.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(!manifest.contains("unbound-engine-physics"));
+    assert!(!manifest.contains("rapier3d"));
+
+    let src_dir = crate_root.join("src");
+    for entry in fs::read_dir(&src_dir).expect("read src dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let code = fs::read_to_string(&path).expect("read rs file");
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        for forbidden in ["HashMap", "HashSet", "Instant::now", "SystemTime::now"] {
+            assert!(
+                !code.contains(forbidden),
+                "forbidden nondeterministic token `{forbidden}` in src/{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ac_cam_02_whitebox_courtyard_1440_samples_never_clip_near_plane() {
+    let courtyard = WhiteboxCourtyardObstacle::standard();
+    let near = 0.1_f32;
+    let probe_radius = SpringArmConfig::probe_radius_for_near(near);
+    assert!(probe_radius >= near * 1.5);
+
+    let arm_cfg = SpringArmConfig {
+        desired_arm_len: 5.0,
+        min_arm_len: 0.6,
+        return_speed: 6.0,
+        probe_radius,
+    };
+
+    // 4 处典型白盒锚点：东直墙旁、西北 90° 内角旁、南窄门廊口、立柱旁
+    let anchors = [
+        Vec3::new(2.0, 1.5, 0.0),
+        Vec3::new(-2.0, 1.5, -2.0),
+        Vec3::new(0.0, 1.5, 2.1),
+        Vec3::new(0.0, 1.5, 0.0),
+    ];
+    let pitches_deg = [-20.0_f32, 0.0, 25.0, 55.0];
+    let mut sample_count = 0usize;
+
+    for &anchor in &anchors {
+        assert!(
+            courtyard.min_signed_distance(anchor) >= arm_cfg.min_arm_len + probe_radius,
+            "anchor {anchor:?} too close to wall"
+        );
+        for yaw_step in 0..90_u32 {
+            let yaw = (yaw_step as f32 * 4.0).to_radians();
+            let (sin_y, cos_y) = yaw.sin_cos();
+            let right = Vec3::new(cos_y, 0.0, -sin_y);
+            for &pitch_deg in &pitches_deg {
+                let pitch = pitch_deg.to_radians();
+                let (sin_p, cos_p) = pitch.sin_cos();
+                let arm_dir = Vec3::new(sin_y * cos_p, sin_p, cos_y * cos_p);
+
+                let mut arm = SpringArmState::new(arm_cfg);
+                let (cam_pos, _shoulder) =
+                    arm.resolve_with_shoulder(anchor, arm_dir, right, 0.45, 1.0 / 60.0, &courtyard);
+                let signed_dist = courtyard.min_signed_distance(cam_pos);
+                assert!(
+                    signed_dist >= near * 1.1 - 1e-4,
+                    "near-plane clipping at anchor={anchor:?} yaw={yaw_step}*4 pitch={pitch_deg}: dist={signed_dist}"
+                );
+                sample_count += 1;
+            }
+        }
+    }
+    assert_eq!(sample_count, 1440);
+}
+
+#[test]
+fn ac_cam_03_deadzone_shoulder_ratio_and_target_lock_pitch_clamp() {
+    // 1. 3D 死区（deadzone_xz / deadzone_y）抑制微抖，超出边界连续平滑追随。
+    let deadzoned = apply_camera_deadzone(Vec3::ZERO, Vec3::new(0.3, 0.2, 0.3), 0.5, 0.25);
+    assert_eq!(deadzoned, Vec3::ZERO);
+
+    let outside = apply_camera_deadzone(Vec3::ZERO, Vec3::new(1.5, 0.75, 0.0), 0.5, 0.25);
+    assert!((outside.x - 1.0).abs() < 1e-5);
+    assert!((outside.y - 0.5).abs() < 1e-5);
+    assert!(outside.z.abs() < 1e-5);
+
+    let mut follow_rig =
+        FollowCameraRig::with_config(FollowCameraConfig::default().with_deadzone(0.5, 0.3));
+    for _ in 0..10 {
+        follow_rig.update(
+            CameraTarget {
+                focus: Vec3::new(0.25, 0.15, -0.25),
+                offset: Vec3::new(0.0, 18.0, 14.0),
+                shake_intensity: 0.0,
+            },
+            1.0 / 60.0,
+        );
+    }
+    assert_eq!(follow_rig.focus(), Vec3::ZERO);
+
+    follow_rig.update(
+        CameraTarget {
+            focus: Vec3::new(2.0, 1.0, 0.0),
+            offset: Vec3::new(0.0, 18.0, 14.0),
+            shake_intensity: 0.0,
+        },
+        0.1,
+    );
+    assert!(follow_rig.focus().x > 0.0);
+    assert!(follow_rig.focus().y > 0.0);
+
+    // 2. 越肩偏移随 arm_ratio 自适应收拢，防近墙穿模。
+    let mut arm = SpringArmState::new(SpringArmConfig {
+        desired_arm_len: 5.0,
+        min_arm_len: 0.6,
+        return_speed: 6.0,
+        probe_radius: 0.2,
+    });
+    let full_offset = arm.scaled_shoulder_offset(Vec3::new(0.5, 0.0, 0.0));
+    assert!((full_offset.x - 0.5).abs() < 1e-5);
+
+    let wall_40 = FixedHitObstacle(Some(2.0));
+    let (_cam_pos, applied_shoulder) =
+        arm.resolve_with_shoulder(Vec3::ZERO, Vec3::Z, Vec3::X, 0.5, 1.0 / 60.0, &wall_40);
+    assert!((arm.arm_ratio() - 0.4).abs() < 1e-4);
+    assert!((applied_shoulder.x - 0.2).abs() < 1e-4);
+    assert!((arm.scaled_shoulder_offset(Vec3::new(0.5, 0.0, 0.0)).x - 0.2).abs() < 1e-4);
+
+    // 3. 目标锁定俯仰角严格钳位至 [-55°, +75°]，并受最大偏航角速度限制。
+    assert!((clamp_lock_on_pitch(-2.0) - LOCK_ON_MIN_PITCH_RAD).abs() < 1e-6);
+    assert!((clamp_lock_on_pitch(2.0) - LOCK_ON_MAX_PITCH_RAD).abs() < 1e-6);
+    assert_eq!(clamp_lock_on_pitch(f32::NAN), 0.0);
+
+    let mut lock_rig = TargetLockCameraRig::new(
+        SpringArmConfig::default(),
+        TargetLockConfig {
+            max_yaw_speed_rad: 3.0,
+            max_pitch_speed_rad: 10.0,
+            shoulder_offset: 0.5,
+            deadzone_xz: 0.2,
+            deadzone_y: 0.2,
+            ..TargetLockConfig::default()
+        },
+    );
+
+    // 锁定高空目标（期望仰角约 -88°）-> 钳位至 -55°
+    lock_rig.set_locked_target(Some(Vec3::new(0.0, 50.0, -1.0)));
+    for _ in 0..120 {
+        let state = lock_rig.update(Vec3::ZERO, 1.0 / 60.0, &NoObstacleQuery);
+        assert!(state.position.iter().all(|v| v.is_finite()));
+        assert!(state.target.iter().all(|v| v.is_finite()));
+        assert!(lock_rig.pitch_rad() >= LOCK_ON_MIN_PITCH_RAD - 1e-5);
+        assert!(lock_rig.pitch_rad() <= LOCK_ON_MAX_PITCH_RAD + 1e-5);
+    }
+    assert!((lock_rig.pitch_rad() - LOCK_ON_MIN_PITCH_RAD).abs() < 1e-3);
+
+    // 锁定深谷目标（期望俯角约 +88°）-> 钳位至 +75°
+    lock_rig.set_locked_target(Some(Vec3::new(0.0, -50.0, -1.0)));
+    for _ in 0..120 {
+        let state = lock_rig.update(Vec3::ZERO, 1.0 / 60.0, &NoObstacleQuery);
+        assert!(state.position.iter().all(|v| v.is_finite()));
+        assert!(lock_rig.pitch_rad() >= LOCK_ON_MIN_PITCH_RAD - 1e-5);
+        assert!(lock_rig.pitch_rad() <= LOCK_ON_MAX_PITCH_RAD + 1e-5);
+    }
+    assert!((lock_rig.pitch_rad() - LOCK_ON_MAX_PITCH_RAD).abs() < 1e-3);
+
+    // 背后目标瞬切：单帧偏航步进严格受 max_yaw_speed_rad * dt 限制
+    lock_rig.snap_to(Vec3::ZERO, 0.0, 0.0);
+    lock_rig.set_locked_target(Some(Vec3::new(0.0, 0.0, 10.0)));
+    let dt = 1.0 / 60.0;
+    let _ = lock_rig.update(Vec3::ZERO, dt, &NoObstacleQuery);
+    assert!(lock_rig.yaw_rad().abs() <= 3.0 * dt + 1e-4);
+}
+
+#[test]
+fn ac_cam_04_60hz_sim_144hz_render_interpolation_has_near_zero_jitter() {
+    let mut app = EngineApp::new();
+    app.add_plugin(RenderExtractPlugin);
+
+    let cam_offset = Vec3::new(0.0, 3.0, 6.0);
+    let velocity = Vec3::new(5.0, 0.0, 0.0);
+
+    let hero = app
+        .world_mut()
+        .spawn((Transform::IDENTITY, PreviousTransform(Transform::IDENTITY)));
+    let cam = app.world_mut().spawn((
+        Transform::from_translation(cam_offset),
+        PreviousTransform(Transform::from_translation(cam_offset)),
+        RenderCamera::primary(),
+    ));
+
+    app.add_system(Stage::FixedUpdate, "move_hero_and_cam", move |ctx| {
+        let step_delta = velocity * ctx.time.fixed_dt;
+        let prev_hero = *ctx.world.get::<Transform>(hero).expect("hero");
+        let next_hero = Transform::from_translation(prev_hero.translation + step_delta);
+        *ctx.world.get_mut::<PreviousTransform>(hero).expect("prev") = PreviousTransform(prev_hero);
+        *ctx.world.get_mut::<Transform>(hero).expect("hero") = next_hero;
+
+        let prev_cam = *ctx.world.get::<Transform>(cam).expect("cam");
+        let next_cam = Transform::from_translation(next_hero.translation + cam_offset);
+        *ctx.world.get_mut::<PreviousTransform>(cam).expect("prev") = PreviousTransform(prev_cam);
+        *ctx.world.get_mut::<Transform>(cam).expect("cam") = next_cam;
+    });
+
+    let render_dt = 1.0 / 144.0;
+    let total_frames = 288usize; // 2.0s @ 144Hz
+    let mut prev_rel: Option<Vec3> = None;
+    let mut deltas = Vec::with_capacity(total_frames);
+
+    for _ in 0..total_frames {
+        let report = app.step_frame(render_dt);
+        let hero_prev = app
+            .world()
+            .get::<PreviousTransform>(hero)
+            .expect("hero prev")
+            .0
+            .translation;
+        let hero_cur = app.world().get::<Transform>(hero).expect("hero").translation;
+        let interp_target =
+            interpolate_camera_target(hero_prev, hero_cur, cam_offset, 0.0, report.alpha);
+
+        let extracted = app
+            .resources()
+            .get::<ExtractedCameras>()
+            .expect("extracted cameras");
+        let cam_state = extracted.primary_state().expect("primary camera");
+        let cam_pos = Vec3::from_array(cam_state.position);
+        let rel = cam_pos - interp_target.focus;
+
+        if let Some(prev) = prev_rel {
+            deltas.push((rel - prev).length());
+        }
+        prev_rel = Some(rel);
+    }
+
+    let n = deltas.len() as f32;
+    let mean = deltas.iter().sum::<f32>() / n;
+    let variance = deltas.iter().map(|d| (d - mean).powi(2)).sum::<f32>() / n;
+    let std_dev = variance.sqrt();
+    assert!(
+        std_dev <= 0.005,
+        "144Hz camera relative jitter std_dev={std_dev} exceeded 0.005m"
+    );
+}
+
+#[test]
+fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy() {
+    let mut app = EngineApp::new();
+    app.add_plugin(RenderExtractPlugin);
+    app.insert_resource(ViewportBridge::new(ViewportBridgeConfig::default()));
+    app.insert_resource(FollowCameraRig::default());
+    app.insert_resource(SpringArmState::default());
+    app.insert_resource(TargetLockCameraRig::default());
+
+    // 制造完整试玩态脏数据
+    let e = app.world_mut().spawn((
+        Transform::from_xyz(3.0, 1.0, -2.0),
+        RenderMesh::new(MeshId::new(9)),
+        RenderVisibility::new().with_group(42),
+    ));
+    let _cam = app.world_mut().spawn((
+        Transform::from_xyz(0.0, 4.0, 8.0),
+        RenderCamera::primary().with_look_at(Vec3::ZERO),
+    ));
+    app.dirty_mut().mark(DirtyDomain::Render, e);
+
+    app.resources_mut()
+        .get_mut::<SkinMatrixPalette>()
+        .expect("palette")
+        .push_palette(&[Mat3x4::IDENTITY]);
+    {
+        let policy = app
+            .resources_mut()
+            .get_mut::<VisibilityPolicy>()
+            .expect("policy");
+        policy.hide_group(42);
+        policy.set_layer_enabled(RenderLayer::EFFECTS, false);
+        policy.set_global_visible(false);
+    }
+    {
+        let debug = app
+            .resources_mut()
+            .get_mut::<DebugWireframeQueue>()
+            .expect("debug");
+        debug.line(Vec3::ZERO, Vec3::X, [1.0, 0.0, 0.0, 1.0]);
+        debug.set_enabled_layers(RenderLayer::EDITOR);
+        debug.set_enabled(false);
+    }
+    {
+        let rig = app
+            .resources_mut()
+            .get_mut::<FollowCameraRig>()
+            .expect("follow rig");
+        rig.trigger_shake_preset(ShakePreset::Ultimate);
+        rig.update(
+            CameraTarget {
+                focus: Vec3::new(12.0, 3.0, -4.0),
+                offset: Vec3::new(1.0, 10.0, 10.0),
+                shake_intensity: 1.0,
+            },
+            0.1,
+        );
+    }
+    {
+        let arm = app
+            .resources_mut()
+            .get_mut::<SpringArmState>()
+            .expect("arm");
+        let _ = arm.resolve(Vec3::ZERO, Vec3::Z, 1.0 / 60.0, &FixedHitObstacle(Some(1.5)));
+    }
+    {
+        let lock_rig = app
+            .resources_mut()
+            .get_mut::<TargetLockCameraRig>()
+            .expect("lock rig");
+        lock_rig.set_locked_target(Some(Vec3::new(5.0, 8.0, -5.0)));
+        lock_rig.add_shake(1.2);
+        let _ = lock_rig.update(Vec3::new(4.0, 1.0, 2.0), 0.1, &FixedHitObstacle(Some(1.8)));
+    }
+
+    app.step_fixed_ticks(1);
+
+    // 确认退出 PIE 前存在试玩态残留
+    assert_eq!(
+        app.resources()
+            .get::<RetainedRenderWorld>()
+            .expect("retained")
+            .len(),
+        1
+    );
+    assert!(
+        app.resources()
+            .get::<ExtractedCameras>()
+            .expect("cams")
+            .primary
+            .is_some()
+    );
+    assert_eq!(
+        app.resources()
+            .get::<DebugWireframeQueue>()
+            .expect("debug")
+            .line_count(),
+        1
+    );
+
+    // 执行 PIE 重置
+    reset_render_resources_for_pie(app.resources_mut());
+
+    // 断言全量零残留
+    let retained = app
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained");
+    assert!(retained.is_empty());
+    assert_eq!(retained.instances_revision(), 0);
+    assert_eq!(retained.last_stats(), &RenderExtractStats::default());
+
+    let palette = app
+        .resources()
+        .get::<SkinMatrixPalette>()
+        .expect("palette");
+    assert!(palette.is_empty());
+    assert_eq!(palette.revision(), 0);
+
+    let cams = app.resources().get::<ExtractedCameras>().expect("cams");
+    assert!(cams.primary.is_none());
+    assert!(cams.secondary.is_empty());
+
+    let debug = app
+        .resources()
+        .get::<DebugWireframeQueue>()
+        .expect("debug");
+    assert!(debug.is_empty());
+    assert!(debug.is_enabled());
+    assert_eq!(debug.enabled_layers(), RenderLayer::ALL);
+
+    let policy = app
+        .resources()
+        .get::<VisibilityPolicy>()
+        .expect("policy");
+    assert_eq!(policy, &VisibilityPolicy::new());
+    assert_eq!(policy.revision(), 0);
+    assert!(policy.global_visible());
+    assert_eq!(policy.enabled_layers(), RenderLayer::ALL);
+    assert!(!policy.is_group_hidden(42));
+
+    let diag = app
+        .resources()
+        .get::<RenderDiagnosticsResource>()
+        .expect("diag");
+    assert_eq!(diag.revision(), 0);
+
+    let rig = app
+        .resources()
+        .get::<FollowCameraRig>()
+        .expect("follow rig");
+    assert_eq!(rig.focus(), Vec3::ZERO);
+    assert_eq!(rig.offset(), rig.config().default_offset);
+    assert_eq!(rig.shake_intensity(), 0.0);
+
+    let arm = app.resources().get::<SpringArmState>().expect("arm");
+    assert!((arm.arm_ratio() - 1.0).abs() < 1e-6);
+
+    let lock_rig = app
+        .resources()
+        .get::<TargetLockCameraRig>()
+        .expect("lock rig");
+    assert_eq!(lock_rig.focus(), Vec3::ZERO);
+    assert!(lock_rig.locked_target().is_none());
+    assert_eq!(lock_rig.shake_intensity(), 0.0);
+    assert!((lock_rig.arm_ratio() - 1.0).abs() < 1e-6);
 }
