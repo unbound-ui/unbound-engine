@@ -1,14 +1,35 @@
-//! 音频混音状态、纯 CPU 程序化波形合成、实时多声部混音输出与无头 CI 自动静默降级抽象。
+//! `unbound-engine-audio`：统一 `AudioService` 门面、`kira 0.12.x` 防爆音混音护栏、`NullAudioBackend` 无头遥测与 `synth.rs` 占位波形合成器。
 
+pub mod backend;
+pub mod bus;
+pub mod command;
 pub mod output;
+pub mod service;
 pub mod synth;
+pub mod telemetry;
 
 use std::marker::PhantomData;
 
+pub use backend::{AudioBackendKind, AudioError};
+pub use bus::{
+    AudioBus, AudioBusPolicy, DEFAULT_MAX_COOLDOWN_MS, DEFAULT_MAX_FADE_OUT_MS,
+    DEFAULT_MIN_COOLDOWN_MS, DEFAULT_MIN_FADE_OUT_MS, HARD_LIMITER_CEILING_DBFS,
+    HARD_LIMITER_CEILING_LINEAR, MasterDynamicsConfig, MasterDynamicsProcessor, linear_gain_to_db,
+};
+pub use command::{
+    AttenuationCurve, AudioCommand, AudioCommandEvent, AudioFormat, AudioListenerState,
+    AudioPlayRequest, AudioRouting, AudioSource, LoopConfig, STATIC_SFX_MAX_SECS,
+    STREAMING_BGM_MIN_SECS, SpatialAudioParams,
+};
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
+pub use service::{
+    AudioConsumeSystem, AudioDriver, AudioPlayOutcome, AudioPlaybackHandle, AudioPlugin,
+    AudioService, AudioServiceConfig, DEFAULT_AUDIO_RNG_SEED,
+};
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
 };
+pub use telemetry::{AudioRejectionReason, AudioTelemetry, PlayedAudioRecord};
 
 /// 全局混音音量与静音状态。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,7 +91,7 @@ pub trait AudioBackend<E> {
 
 /// 无头 CI 与无声卡环境使用的静默降级后端，可记录已消费事件供单元测试断言。
 #[derive(Debug)]
-pub struct NullAudioBackend<E> {
+pub struct NullAudioBackend<E = ()> {
     recorded_events: Vec<E>,
     last_gain: f32,
 }
