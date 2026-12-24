@@ -475,7 +475,13 @@ impl HudFastPath {
     }
 
     /// Registers or updates a pooled `Volatile` HUD bar.
-    pub fn upsert_bar(&mut self, id: u64, ratio: f32, source_size: [f32; 2], insets: NineSliceInsets) {
+    pub fn upsert_bar(
+        &mut self,
+        id: u64,
+        ratio: f32,
+        source_size: [f32; 2],
+        insets: NineSliceInsets,
+    ) {
         if let Some(bar) = self.bars.iter_mut().find(|b| b.id == id) {
             bar.active = true;
             bar.set_ratio(ratio);
@@ -559,7 +565,11 @@ impl HudFastPath {
         slot_id: u32,
         atlas_sprite: Option<UiSpriteHandle>,
     ) -> &mut CooldownSlotEntry {
-        if let Some(pos) = self.cooldown_slots.iter().position(|s| s.slot_id == slot_id) {
+        if let Some(pos) = self
+            .cooldown_slots
+            .iter()
+            .position(|s| s.slot_id == slot_id)
+        {
             let slot = &mut self.cooldown_slots[pos];
             slot.active = true;
             if atlas_sprite.is_some() {

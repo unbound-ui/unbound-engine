@@ -328,8 +328,7 @@ impl Spatial2DNavigator {
                     tier < best_tier
                         || (tier == best_tier
                             && (cost < best_cost - 1e-5
-                                || ((cost - best_cost).abs() <= 1e-5
-                                    && cand.id.raw() < best_raw)))
+                                || ((cost - best_cost).abs() <= 1e-5 && cand.id.raw() < best_raw)))
                 }
             };
             if replace {
@@ -342,7 +341,12 @@ impl Spatial2DNavigator {
 }
 
 fn is_valid_rect(r: [f32; 4]) -> bool {
-    r[0].is_finite() && r[1].is_finite() && r[2].is_finite() && r[3].is_finite() && r[2] > 0.0 && r[3] > 0.0
+    r[0].is_finite()
+        && r[1].is_finite()
+        && r[2].is_finite()
+        && r[3].is_finite()
+        && r[2] > 0.0
+        && r[3] > 0.0
 }
 
 fn rect_center(r: [f32; 4]) -> Vec2 {

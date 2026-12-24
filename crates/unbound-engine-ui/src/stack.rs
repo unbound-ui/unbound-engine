@@ -552,7 +552,7 @@ impl UiScreenStack {
             FocusCause::Keyboard => self.input_source = UiInputSourceKind::Keyboard,
             FocusCause::Gamepad => self.input_source = UiInputSourceKind::Gamepad,
             FocusCause::Pointer => self.input_source = UiInputSourceKind::Mouse,
-            FocusCause::Programmatic | FocusCause::Restoration { .. } => {}
+            FocusCause::Programmatic | FocusCause::Restoration { .. } | FocusCause::Fallback => {}
         }
         self.refresh_focus_ring();
         true

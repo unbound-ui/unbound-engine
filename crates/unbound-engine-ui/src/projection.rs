@@ -107,7 +107,11 @@ pub struct CanvasScaler {
 
 impl Default for CanvasScaler {
     fn default() -> Self {
-        Self::new(REFERENCE_RESOLUTION, ScalePolicy::Expand, SafeAreaInsets::ZERO)
+        Self::new(
+            REFERENCE_RESOLUTION,
+            ScalePolicy::Expand,
+            SafeAreaInsets::ZERO,
+        )
     }
 }
 
@@ -357,8 +361,9 @@ pub fn extract_ecs_world_anchors(
     out: &mut Vec<ProjectedAnchor2D>,
 ) {
     out.clear();
-    for (_entity, (anchor, transform, prev)) in
-        world.query::<(&WorldAnchor3D, &Transform, Option<&PreviousTransform>)>().iter()
+    for (anchor, transform, prev) in world
+        .query::<(&WorldAnchor3D, &Transform, Option<&PreviousTransform>)>()
+        .iter()
     {
         let world_pos = match prev {
             Some(prev_tf) => {

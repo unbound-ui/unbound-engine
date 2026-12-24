@@ -198,7 +198,8 @@ impl UiInputArbiter {
             };
         }
 
-        if stack.active_input_config().block_pointer_to_game || self.hud_root.hit_test == HitTest::Hit
+        if stack.active_input_config().block_pointer_to_game
+            || self.hud_root.hit_test == HitTest::Hit
         {
             return InputRouteTarget::Ui { node_id: None };
         }

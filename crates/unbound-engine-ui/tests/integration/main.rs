@@ -188,7 +188,8 @@ fn nav_bridge_translates_abstract_actions_to_semantic_nav_scroll_and_spatial_2d(
     ];
 
     // Move right via Spatial2D from f_tl -> f_tr.
-    let moved = bridge.apply_spatial_2d(spatial_dir.expect("spatial direction"), &nodes, &mut stack);
+    let moved =
+        bridge.apply_spatial_2d(spatial_dir.expect("spatial direction"), &nodes, &mut stack);
     assert_eq!(moved, Some(f_tr));
     assert_eq!(stack.active_focus(), Some(f_tr));
 
