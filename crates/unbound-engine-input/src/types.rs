@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use unbound_engine_core::{DeterministicHasher, Vec2};
+use unbound_engine_core::{Blake3Hasher, DeterministicHasher, Vec2};
 
 /// Deterministic identifier for a logical gameplay or UI action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -348,6 +348,26 @@ impl ActionValue {
             }
         }
     }
+
+    /// Feeds this value into a `Blake3Hasher`.
+    pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
+        match self.canonical() {
+            Self::Digital(d) => {
+                let bits = u8::from(d.pressed)
+                    | (u8::from(d.just_pressed) << 1)
+                    | (u8::from(d.just_released) << 2);
+                hasher.write_bytes(&[0, bits]);
+            }
+            Self::Axis1D(v) => {
+                hasher.write_bytes(&[1]);
+                hasher.write_f32(v);
+            }
+            Self::Axis2D(v) => {
+                hasher.write_bytes(&[2]);
+                hasher.write_vec2(v);
+            }
+        }
+    }
 }
 
 /// Complete deterministic input snapshot for a single fixed simulation tick.
@@ -437,5 +457,16 @@ impl ActionSnapshot {
             value.write_hash(&mut hasher);
         }
         hasher.finish()
+    }
+
+    /// Feeds this snapshot into a `Blake3Hasher` in canonical sorted order.
+    pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
+        hasher.write_u64(self.tick);
+        hasher.write_bytes(&[self.active_source.to_u8()]);
+        hasher.write_u64(self.actions.len() as u64);
+        for (id, value) in &self.actions {
+            hasher.write_u32(id.0);
+            value.write_blake3(hasher);
+        }
     }
 }

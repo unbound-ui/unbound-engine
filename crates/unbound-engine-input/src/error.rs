@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use unbound_engine_core::{HashLayer, LayeredWorldHash};
+
 /// Errors returned by input configuration, backend initialization, and `.replay` codecs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
@@ -15,6 +17,15 @@ pub enum InputError {
     InvalidUtf8,
     /// A `.replay` payload or checkpoint hash did not match the expected deterministic hash.
     ChecksumMismatch { expected: u64, actual: u64 },
+    /// A `LayeredWorldHash` inside a `.replay` failed its internal `world_hash` integrity check.
+    InvalidLayeredWorldHash { tick: Option<u64> },
+    /// A 6-layer `.replay` checkpoint diverged from the recorded reference hash.
+    LayeredCheckpointMismatch {
+        tick: u64,
+        expected: Box<LayeredWorldHash>,
+        actual: Box<LayeredWorldHash>,
+        divergent_layers: Vec<HashLayer>,
+    },
     /// A recorded `.replay` frame or checkpoint violated strictly monotonic tick order.
     NonMonotonicTick { previous: u64, current: u64 },
     /// A differential keybinding patch could not be parsed.
@@ -41,6 +52,22 @@ impl fmt::Display for InputError {
                 write!(
                     f,
                     "deterministic checksum mismatch: expected 0x{expected:016x}, got 0x{actual:016x}"
+                )
+            }
+            Self::InvalidLayeredWorldHash { tick } => match tick {
+                Some(t) => write!(f, "layered world hash integrity check failed at tick {t}"),
+                None => write!(f, "layered world hash integrity check failed"),
+            },
+            Self::LayeredCheckpointMismatch {
+                tick,
+                divergent_layers,
+                ..
+            } => {
+                let layers: Vec<&str> = divergent_layers.iter().map(|l| l.as_str()).collect();
+                write!(
+                    f,
+                    "layered checkpoint mismatch at tick {tick} (divergent layers: {})",
+                    layers.join(", ")
                 )
             }
             Self::NonMonotonicTick { previous, current } => {

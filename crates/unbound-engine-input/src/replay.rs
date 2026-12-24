@@ -1,8 +1,9 @@
-//! Sparse deterministic `.replay` binary codec, recorder, and `InputSource` player.
+//! Sparse deterministic `.replay` binary codec, 6-layer `LayeredWorldHash` checkpoints,
+//! divergence bracket localization primitives, recorder, and `InputSource` player.
 
 use std::collections::BTreeMap;
 
-use unbound_engine_core::{DeterministicHasher, Vec2};
+use unbound_engine_core::{DeterministicHasher, HashLayer, LayerHashDiff, LayeredWorldHash, Vec2};
 
 use crate::error::InputError;
 use crate::queue::InputSource;
@@ -13,8 +14,22 @@ use crate::types::{
 /// 8-byte magic header for `.replay` files.
 pub const REPLAY_MAGIC: &[u8; 8] = b"UBRPLY01";
 
-/// Current binary format version for `.replay` files.
-pub const REPLAY_FORMAT_VERSION: u16 = 1;
+/// Legacy v1 binary format version (64-bit `u64` world-hash checkpoints only).
+pub const REPLAY_FORMAT_VERSION_V1: u16 = 1;
+
+/// Current v2 binary format version supporting 6-layer `BLAKE3` `LayeredWorldHash` checkpoints.
+pub const REPLAY_FORMAT_VERSION_V2: u16 = 2;
+
+/// Default binary format version written by newly created `ReplayHeader`s.
+pub const REPLAY_FORMAT_VERSION: u16 = REPLAY_FORMAT_VERSION_V2;
+
+/// Derives a deterministic 64-bit summary from a 32-byte `BLAKE3` digest.
+#[must_use]
+pub const fn fold_blake3_to_u64(hash: &[u8; 32]) -> u64 {
+    u64::from_le_bytes([
+        hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7],
+    ])
+}
 
 /// Metadata stored at the head of every `.replay` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,11 +40,12 @@ pub struct ReplayHeader {
     pub map_id: String,
     pub tick_hz: u32,
     pub initial_world_hash: u64,
+    pub initial_layered_hash: Option<LayeredWorldHash>,
     pub checkpoint_interval_ticks: u64,
 }
 
 impl ReplayHeader {
-    /// Creates a v1 replay header with the given deterministic parameters.
+    /// Creates a replay header with the given deterministic parameters.
     #[must_use]
     pub fn new(
         seed: u64,
@@ -46,8 +62,40 @@ impl ReplayHeader {
             map_id: map_id.into(),
             tick_hz,
             initial_world_hash,
+            initial_layered_hash: None,
             checkpoint_interval_ticks,
         }
+    }
+
+    /// Creates a v2 replay header initialized with a 6-layer `LayeredWorldHash`.
+    #[must_use]
+    pub fn new_layered(
+        seed: u64,
+        engine_version: impl Into<String>,
+        map_id: impl Into<String>,
+        tick_hz: u32,
+        initial_layered_hash: LayeredWorldHash,
+        checkpoint_interval_ticks: u64,
+    ) -> Self {
+        Self {
+            format_version: REPLAY_FORMAT_VERSION_V2,
+            seed,
+            engine_version: engine_version.into(),
+            map_id: map_id.into(),
+            tick_hz,
+            initial_world_hash: fold_blake3_to_u64(&initial_layered_hash.world_hash),
+            initial_layered_hash: Some(initial_layered_hash),
+            checkpoint_interval_ticks,
+        }
+    }
+
+    /// Attaches an initial 6-layer `LayeredWorldHash` to this header and upgrades to v2.
+    #[must_use]
+    pub fn with_initial_layered_hash(mut self, layered_hash: LayeredWorldHash) -> Self {
+        self.format_version = REPLAY_FORMAT_VERSION_V2;
+        self.initial_world_hash = fold_blake3_to_u64(&layered_hash.world_hash);
+        self.initial_layered_hash = Some(layered_hash);
+        self
     }
 }
 
@@ -64,6 +112,287 @@ pub struct ReplayDeltaFrame {
 pub struct ReplayCheckpoint {
     pub tick: u64,
     pub world_hash: u64,
+    pub layered_hash: Option<LayeredWorldHash>,
+}
+
+impl ReplayCheckpoint {
+    /// Creates a legacy 64-bit world-hash checkpoint without layered sub-hashes.
+    #[must_use]
+    pub const fn legacy(tick: u64, world_hash: u64) -> Self {
+        Self {
+            tick,
+            world_hash,
+            layered_hash: None,
+        }
+    }
+
+    /// Creates a 6-layer `LayeredWorldHash` checkpoint and derives its 64-bit summary hash.
+    #[must_use]
+    pub const fn layered(tick: u64, layered_hash: LayeredWorldHash) -> Self {
+        Self {
+            tick,
+            world_hash: fold_blake3_to_u64(&layered_hash.world_hash),
+            layered_hash: Some(layered_hash),
+        }
+    }
+
+    /// Creates a checkpoint carrying both an explicit 64-bit world hash and a 6-layer hash.
+    #[must_use]
+    pub const fn with_both(tick: u64, world_hash: u64, layered_hash: LayeredWorldHash) -> Self {
+        Self {
+            tick,
+            world_hash,
+            layered_hash: Some(layered_hash),
+        }
+    }
+}
+
+/// First divergent checkpoint bracket `[lo_tick, hi_tick]` and divergent layer breakdown.
+///
+/// The first divergence occurred after `lo_tick` (the last matching checkpoint tick, or `0`
+/// if the earliest compared checkpoint already diverged) and at or before `hi_tick`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DivergenceBracket {
+    pub lo_tick: u64,
+    pub hi_tick: u64,
+    pub checkpoint_index: usize,
+    pub expected_world_hash: u64,
+    pub actual_world_hash: u64,
+    pub expected_layered: Option<LayeredWorldHash>,
+    pub actual_layered: Option<LayeredWorldHash>,
+    pub divergent_layers: Vec<HashLayer>,
+    pub layer_diffs: Vec<LayerHashDiff>,
+}
+
+impl DivergenceBracket {
+    /// Returns the first divergent subsystem layer in canonical `HashLayer::ALL` order.
+    #[must_use]
+    pub fn first_divergent_layer(&self) -> Option<HashLayer> {
+        self.divergent_layers.first().copied()
+    }
+
+    /// Returns the `[lo_tick, hi_tick]` bracket tuple.
+    #[must_use]
+    pub const fn bracket(&self) -> (u64, u64) {
+        (self.lo_tick, self.hi_tick)
+    }
+
+    /// Returns the width of the bracket (`hi_tick - lo_tick`).
+    #[must_use]
+    pub const fn tick_span(&self) -> u64 {
+        self.hi_tick.saturating_sub(self.lo_tick)
+    }
+}
+
+/// Exact first divergent tick and layer diff returned by [`bisect_divergent_tick`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExactTickDivergence {
+    pub tick: u64,
+    pub expected: LayeredWorldHash,
+    pub actual: LayeredWorldHash,
+    pub divergent_layers: Vec<HashLayer>,
+    pub layer_diffs: Vec<LayerHashDiff>,
+}
+
+impl ExactTickDivergence {
+    /// Returns the first divergent subsystem layer in canonical `HashLayer::ALL` order.
+    #[must_use]
+    pub fn first_divergent_layer(&self) -> Option<HashLayer> {
+        self.divergent_layers.first().copied()
+    }
+}
+
+/// Compares a reference checkpoint sequence against an actual checkpoint sequence and locates
+/// the earliest divergent bracket `[lo_tick, hi_tick]` along with all mismatched `HashLayer`s.
+///
+/// Both sequences must be sorted in strictly ascending tick order. Only overlapping ticks are
+/// compared, allowing sparse live probes to be checked against a full recording.
+pub fn locate_divergence_bracket(
+    expected: &[ReplayCheckpoint],
+    actual: &[ReplayCheckpoint],
+) -> Result<Option<DivergenceBracket>, InputError> {
+    validate_monotonic_checkpoints(expected)?;
+    validate_monotonic_checkpoints(actual)?;
+
+    let mut last_matched_tick: u64 = 0;
+    for (idx, exp) in expected.iter().enumerate() {
+        let Ok(act_idx) = actual.binary_search_by_key(&exp.tick, |cp| cp.tick) else {
+            continue;
+        };
+        let act = &actual[act_idx];
+        if let Some(bracket) = compare_checkpoints(last_matched_tick, idx, exp, act) {
+            return Ok(Some(bracket));
+        }
+        last_matched_tick = exp.tick;
+    }
+
+    Ok(None)
+}
+
+/// Binary-searches `[lo_tick, hi_tick]` to pinpoint the exact earliest tick where `evaluate_tick`
+/// observes a mismatch between `(expected, actual)` layered world hashes.
+///
+/// Assumes monotonic divergence (once state diverges at `T*`, all ticks `>= T*` remain diverged).
+/// Performs at most `ceil(log2(hi_tick - lo_tick + 1))` evaluations.
+pub fn bisect_divergent_tick<F>(
+    lo_tick: u64,
+    hi_tick: u64,
+    mut evaluate_tick: F,
+) -> Option<ExactTickDivergence>
+where
+    F: FnMut(u64) -> (LayeredWorldHash, LayeredWorldHash),
+{
+    if lo_tick > hi_tick {
+        return None;
+    }
+
+    let mut left = lo_tick;
+    let mut right = hi_tick;
+    let mut earliest: Option<ExactTickDivergence> = None;
+
+    while left <= right {
+        let mid = left + (right - left) / 2;
+        let (expected, actual) = evaluate_tick(mid);
+        if expected == actual {
+            if mid == u64::MAX {
+                break;
+            }
+            left = mid + 1;
+        } else {
+            let layer_diffs = expected.diff_layers(&actual);
+            let divergent_layers = layer_diffs.iter().map(|d| d.layer).collect();
+            earliest = Some(ExactTickDivergence {
+                tick: mid,
+                expected,
+                actual,
+                divergent_layers,
+                layer_diffs,
+            });
+            if mid == 0 {
+                break;
+            }
+            right = mid - 1;
+        }
+    }
+
+    earliest
+}
+
+/// Streaming divergence tracker comparing live replay hashes against recorded checkpoints.
+///
+/// Feed each live checkpoint tick via [`observe_layered`](Self::observe_layered) or
+/// [`observe_legacy`](Self::observe_legacy). The tracker tracks the last matching checkpoint tick
+/// and latches the first [`DivergenceBracket`] as soon as any layer or world hash diverges.
+#[derive(Debug, Clone)]
+pub struct ReplayDivergenceTracker {
+    expected_by_tick: BTreeMap<u64, (usize, ReplayCheckpoint)>,
+    last_matched_tick: u64,
+    last_observed_tick: Option<u64>,
+    first_divergence: Option<DivergenceBracket>,
+}
+
+impl ReplayDivergenceTracker {
+    /// Creates a streaming tracker from a slice of reference checkpoints.
+    pub fn new(checkpoints: &[ReplayCheckpoint]) -> Result<Self, InputError> {
+        validate_monotonic_checkpoints(checkpoints)?;
+        let mut expected_by_tick = BTreeMap::new();
+        for (idx, cp) in checkpoints.iter().enumerate() {
+            expected_by_tick.insert(cp.tick, (idx, *cp));
+        }
+        Ok(Self {
+            expected_by_tick,
+            last_matched_tick: 0,
+            last_observed_tick: None,
+            first_divergence: None,
+        })
+    }
+
+    /// Creates a streaming tracker from a decoded [`ReplayFile`].
+    pub fn from_replay(replay: &ReplayFile) -> Result<Self, InputError> {
+        Self::new(&replay.checkpoints)
+    }
+
+    /// Observes a live 6-layer `LayeredWorldHash` at `tick` and returns the latched
+    /// [`DivergenceBracket`] if divergence has occurred.
+    pub fn observe_layered(
+        &mut self,
+        tick: u64,
+        actual: LayeredWorldHash,
+    ) -> Result<Option<&DivergenceBracket>, InputError> {
+        if !actual.verify_world_hash() {
+            return Err(InputError::InvalidLayeredWorldHash { tick: Some(tick) });
+        }
+        self.record_observed_tick(tick)?;
+        if self.first_divergence.is_some() {
+            return Ok(self.first_divergence.as_ref());
+        }
+        if let Some(&(idx, expected)) = self.expected_by_tick.get(&tick) {
+            let actual_cp = ReplayCheckpoint::layered(tick, actual);
+            if let Some(bracket) =
+                compare_checkpoints(self.last_matched_tick, idx, &expected, &actual_cp)
+            {
+                self.first_divergence = Some(bracket);
+                return Ok(self.first_divergence.as_ref());
+            }
+            self.last_matched_tick = tick;
+        }
+        Ok(None)
+    }
+
+    /// Observes a live 64-bit world hash at `tick` and returns the latched [`DivergenceBracket`]
+    /// if divergence has occurred.
+    pub fn observe_legacy(
+        &mut self,
+        tick: u64,
+        actual_world_hash: u64,
+    ) -> Result<Option<&DivergenceBracket>, InputError> {
+        self.record_observed_tick(tick)?;
+        if self.first_divergence.is_some() {
+            return Ok(self.first_divergence.as_ref());
+        }
+        if let Some(&(idx, expected)) = self.expected_by_tick.get(&tick) {
+            let actual_cp = ReplayCheckpoint::legacy(tick, actual_world_hash);
+            if let Some(bracket) =
+                compare_checkpoints(self.last_matched_tick, idx, &expected, &actual_cp)
+            {
+                self.first_divergence = Some(bracket);
+                return Ok(self.first_divergence.as_ref());
+            }
+            self.last_matched_tick = tick;
+        }
+        Ok(None)
+    }
+
+    /// Returns the first detected divergence bracket, if any.
+    #[must_use]
+    pub fn first_divergence(&self) -> Option<&DivergenceBracket> {
+        self.first_divergence.as_ref()
+    }
+
+    /// Returns the last checkpoint tick that matched the reference stream (`0` if none yet).
+    #[must_use]
+    pub const fn last_matched_tick(&self) -> u64 {
+        self.last_matched_tick
+    }
+
+    /// Returns `true` if a divergence has been observed.
+    #[must_use]
+    pub const fn has_diverged(&self) -> bool {
+        self.first_divergence.is_some()
+    }
+
+    fn record_observed_tick(&mut self, tick: u64) -> Result<(), InputError> {
+        if let Some(prev) = self.last_observed_tick
+            && tick <= prev
+        {
+            return Err(InputError::NonMonotonicTick {
+                previous: prev,
+                current: tick,
+            });
+        }
+        self.last_observed_tick = Some(tick);
+        Ok(())
+    }
 }
 
 /// Complete sparse `.replay` recording with header, delta frames, and world-hash checkpoints.
@@ -74,6 +403,7 @@ pub struct ReplayFile {
     pub checkpoints: Vec<ReplayCheckpoint>,
     pub final_tick: u64,
     pub final_world_hash: u64,
+    pub final_layered_hash: Option<LayeredWorldHash>,
 }
 
 impl ReplayFile {
@@ -92,6 +422,12 @@ impl ReplayFile {
         write_u64(&mut buf, self.final_tick);
         write_u64(&mut buf, self.final_world_hash);
 
+        let is_v2 = self.header.format_version >= REPLAY_FORMAT_VERSION_V2;
+        if is_v2 {
+            write_opt_layered_hash(&mut buf, self.header.initial_layered_hash.as_ref());
+            write_opt_layered_hash(&mut buf, self.final_layered_hash.as_ref());
+        }
+
         write_u32(&mut buf, self.frames.len() as u32);
         for frame in &self.frames {
             write_u64(&mut buf, frame.tick);
@@ -107,6 +443,9 @@ impl ReplayFile {
         for cp in &self.checkpoints {
             write_u64(&mut buf, cp.tick);
             write_u64(&mut buf, cp.world_hash);
+            if is_v2 {
+                write_opt_layered_hash(&mut buf, cp.layered_hash.as_ref());
+            }
         }
 
         let mut hasher = DeterministicHasher::new();
@@ -116,7 +455,7 @@ impl ReplayFile {
         buf
     }
 
-    /// Decodes and integrity-checks a `.replay` byte stream produced by `ReplayFile::to_bytes`.
+    /// Decodes and integrity-checks a `.replay` byte stream (v1 or v2) produced by `to_bytes`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, InputError> {
         if bytes.len() < REPLAY_MAGIC.len() + 8 {
             return Err(InputError::UnexpectedEof);
@@ -142,12 +481,14 @@ impl ReplayFile {
             return Err(InputError::InvalidReplayHeader("magic mismatch"));
         }
         let format_version = reader.read_u16()?;
-        if format_version != REPLAY_FORMAT_VERSION {
+        if format_version != REPLAY_FORMAT_VERSION_V1 && format_version != REPLAY_FORMAT_VERSION_V2
+        {
             return Err(InputError::UnsupportedReplayVersion {
                 found: format_version,
                 expected: REPLAY_FORMAT_VERSION,
             });
         }
+        let is_v2 = format_version >= REPLAY_FORMAT_VERSION_V2;
 
         let seed = reader.read_u64()?;
         let engine_version = reader.read_string()?;
@@ -157,6 +498,17 @@ impl ReplayFile {
         let checkpoint_interval_ticks = reader.read_u64()?;
         let final_tick = reader.read_u64()?;
         let final_world_hash = reader.read_u64()?;
+
+        let initial_layered_hash = if is_v2 {
+            reader.read_opt_layered_hash(None)?
+        } else {
+            None
+        };
+        let final_layered_hash = if is_v2 {
+            reader.read_opt_layered_hash(Some(final_tick))?
+        } else {
+            None
+        };
 
         let frame_count = reader.read_u32()? as usize;
         let mut frames = Vec::with_capacity(frame_count.min(4096));
@@ -206,7 +558,16 @@ impl ReplayFile {
             }
             prev_cp_tick = Some(tick);
             let world_hash = reader.read_u64()?;
-            checkpoints.push(ReplayCheckpoint { tick, world_hash });
+            let layered_hash = if is_v2 {
+                reader.read_opt_layered_hash(Some(tick))?
+            } else {
+                None
+            };
+            checkpoints.push(ReplayCheckpoint {
+                tick,
+                world_hash,
+                layered_hash,
+            });
         }
 
         if reader.offset != payload.len() {
@@ -223,13 +584,31 @@ impl ReplayFile {
                 map_id,
                 tick_hz,
                 initial_world_hash,
+                initial_layered_hash,
                 checkpoint_interval_ticks,
             },
             frames,
             checkpoints,
             final_tick,
             final_world_hash,
+            final_layered_hash,
         })
+    }
+
+    /// Locates the first divergent checkpoint bracket between this recording and `actual`.
+    pub fn locate_divergence_against(
+        &self,
+        actual: &[ReplayCheckpoint],
+    ) -> Result<Option<DivergenceBracket>, InputError> {
+        locate_divergence_bracket(&self.checkpoints, actual)
+    }
+
+    /// Locates the first divergent checkpoint bracket between two recorded `ReplayFile`s.
+    pub fn locate_divergence_files(
+        &self,
+        other: &Self,
+    ) -> Result<Option<DivergenceBracket>, InputError> {
+        locate_divergence_bracket(&self.checkpoints, &other.checkpoints)
     }
 }
 
@@ -319,7 +698,7 @@ impl ReplayRecorder {
         Ok(())
     }
 
-    /// Records a periodic deterministic world state hash checkpoint.
+    /// Records a periodic 64-bit deterministic world state hash checkpoint.
     pub fn record_checkpoint(&mut self, tick: u64, world_hash: u64) -> Result<(), InputError> {
         if let Some(prev) = self.last_checkpoint_tick
             && tick <= prev
@@ -330,7 +709,32 @@ impl ReplayRecorder {
             });
         }
         self.last_checkpoint_tick = Some(tick);
-        self.checkpoints.push(ReplayCheckpoint { tick, world_hash });
+        self.checkpoints
+            .push(ReplayCheckpoint::legacy(tick, world_hash));
+        Ok(())
+    }
+
+    /// Records a periodic 6-layer `LayeredWorldHash` checkpoint after verifying its integrity.
+    pub fn record_layered_checkpoint(
+        &mut self,
+        tick: u64,
+        layered_hash: LayeredWorldHash,
+    ) -> Result<(), InputError> {
+        if !layered_hash.verify_world_hash() {
+            return Err(InputError::InvalidLayeredWorldHash { tick: Some(tick) });
+        }
+        if let Some(prev) = self.last_checkpoint_tick
+            && tick <= prev
+        {
+            return Err(InputError::NonMonotonicTick {
+                previous: prev,
+                current: tick,
+            });
+        }
+        self.last_checkpoint_tick = Some(tick);
+        self.header.format_version = REPLAY_FORMAT_VERSION_V2;
+        self.checkpoints
+            .push(ReplayCheckpoint::layered(tick, layered_hash));
         Ok(())
     }
 
@@ -340,7 +744,13 @@ impl ReplayRecorder {
         self.frames.len()
     }
 
-    /// Finalizes the recording into a `ReplayFile`.
+    /// Returns the number of checkpoints recorded so far.
+    #[must_use]
+    pub fn checkpoint_count(&self) -> usize {
+        self.checkpoints.len()
+    }
+
+    /// Finalizes the recording into a `ReplayFile` using a 64-bit final world hash.
     #[must_use]
     pub fn finish(self, final_tick: u64, final_world_hash: u64) -> ReplayFile {
         ReplayFile {
@@ -349,7 +759,30 @@ impl ReplayRecorder {
             checkpoints: self.checkpoints,
             final_tick,
             final_world_hash,
+            final_layered_hash: None,
         }
+    }
+
+    /// Finalizes the recording into a v2 `ReplayFile` carrying a 6-layer final `LayeredWorldHash`.
+    pub fn finish_layered(
+        mut self,
+        final_tick: u64,
+        final_layered_hash: LayeredWorldHash,
+    ) -> Result<ReplayFile, InputError> {
+        if !final_layered_hash.verify_world_hash() {
+            return Err(InputError::InvalidLayeredWorldHash {
+                tick: Some(final_tick),
+            });
+        }
+        self.header.format_version = REPLAY_FORMAT_VERSION_V2;
+        Ok(ReplayFile {
+            header: self.header,
+            frames: self.frames,
+            checkpoints: self.checkpoints,
+            final_tick,
+            final_world_hash: fold_blake3_to_u64(&final_layered_hash.world_hash),
+            final_layered_hash: Some(final_layered_hash),
+        })
     }
 }
 
@@ -360,7 +793,7 @@ pub struct ReplayPlayer {
     cursor: usize,
     active_source: InputSourceKind,
     current_actions: BTreeMap<ActionId, ActionValue>,
-    checkpoint_map: BTreeMap<u64, u64>,
+    checkpoint_map: BTreeMap<u64, ReplayCheckpoint>,
 }
 
 impl ReplayPlayer {
@@ -369,7 +802,7 @@ impl ReplayPlayer {
     pub fn new(replay: ReplayFile) -> Self {
         let mut checkpoint_map = BTreeMap::new();
         for cp in &replay.checkpoints {
-            checkpoint_map.insert(cp.tick, cp.world_hash);
+            checkpoint_map.insert(cp.tick, *cp);
         }
         Self {
             replay,
@@ -392,26 +825,78 @@ impl ReplayPlayer {
         &self.replay
     }
 
-    /// Verifies an actual world hash against the recorded checkpoint at `tick`, if one exists.
+    /// Returns all recorded checkpoints in monotonic tick order.
+    #[must_use]
+    pub fn checkpoints(&self) -> &[ReplayCheckpoint] {
+        &self.replay.checkpoints
+    }
+
+    /// Returns the recorded checkpoint at `tick`, if one exists.
+    #[must_use]
+    pub fn checkpoint_at(&self, tick: u64) -> Option<&ReplayCheckpoint> {
+        self.checkpoint_map.get(&tick)
+    }
+
+    /// Creates a streaming [`ReplayDivergenceTracker`] initialized from this replay's checkpoints.
+    pub fn divergence_tracker(&self) -> Result<ReplayDivergenceTracker, InputError> {
+        ReplayDivergenceTracker::from_replay(&self.replay)
+    }
+
+    /// Verifies an actual 64-bit world hash against the recorded checkpoint at `tick`.
     pub fn verify_checkpoint(
         &self,
         tick: u64,
         actual_world_hash: u64,
     ) -> Result<Option<()>, InputError> {
-        let Some(&expected) = self.checkpoint_map.get(&tick) else {
+        let Some(cp) = self.checkpoint_map.get(&tick) else {
             return Ok(None);
         };
-        if actual_world_hash == expected {
+        if actual_world_hash == cp.world_hash {
             Ok(Some(()))
         } else {
             Err(InputError::ChecksumMismatch {
-                expected,
+                expected: cp.world_hash,
                 actual: actual_world_hash,
             })
         }
     }
 
-    /// Verifies the final simulation world hash against `replay.final_world_hash`.
+    /// Verifies an actual 6-layer `LayeredWorldHash` against the recorded checkpoint at `tick`.
+    ///
+    /// Falls back to comparing the folded 64-bit world hash if the checkpoint is legacy v1.
+    pub fn verify_layered_checkpoint(
+        &self,
+        tick: u64,
+        actual: &LayeredWorldHash,
+    ) -> Result<Option<()>, InputError> {
+        if !actual.verify_world_hash() {
+            return Err(InputError::InvalidLayeredWorldHash { tick: Some(tick) });
+        }
+        let Some(cp) = self.checkpoint_map.get(&tick) else {
+            return Ok(None);
+        };
+        if let Some(expected) = cp.layered_hash {
+            if expected == *actual {
+                Ok(Some(()))
+            } else {
+                let divergent_layers = expected
+                    .diff_layers(actual)
+                    .into_iter()
+                    .map(|d| d.layer)
+                    .collect();
+                Err(InputError::LayeredCheckpointMismatch {
+                    tick,
+                    expected: Box::new(expected),
+                    actual: Box::new(*actual),
+                    divergent_layers,
+                })
+            }
+        } else {
+            self.verify_checkpoint(tick, fold_blake3_to_u64(&actual.world_hash))
+        }
+    }
+
+    /// Verifies the final simulation 64-bit world hash against `replay.final_world_hash`.
     pub fn verify_final(&self, actual_final_hash: u64) -> Result<(), InputError> {
         if actual_final_hash == self.replay.final_world_hash {
             Ok(())
@@ -420,6 +905,34 @@ impl ReplayPlayer {
                 expected: self.replay.final_world_hash,
                 actual: actual_final_hash,
             })
+        }
+    }
+
+    /// Verifies the final 6-layer `LayeredWorldHash` against `replay.final_layered_hash`.
+    pub fn verify_final_layered(&self, actual: &LayeredWorldHash) -> Result<(), InputError> {
+        if !actual.verify_world_hash() {
+            return Err(InputError::InvalidLayeredWorldHash {
+                tick: Some(self.replay.final_tick),
+            });
+        }
+        if let Some(expected) = self.replay.final_layered_hash {
+            if expected == *actual {
+                Ok(())
+            } else {
+                let divergent_layers = expected
+                    .diff_layers(actual)
+                    .into_iter()
+                    .map(|d| d.layer)
+                    .collect();
+                Err(InputError::LayeredCheckpointMismatch {
+                    tick: self.replay.final_tick,
+                    expected: Box::new(expected),
+                    actual: Box::new(*actual),
+                    divergent_layers,
+                })
+            }
+        } else {
+            self.verify_final(fold_blake3_to_u64(&actual.world_hash))
         }
     }
 }
@@ -456,6 +969,64 @@ impl InputSource for ReplayPlayer {
     }
 }
 
+fn validate_monotonic_checkpoints(checkpoints: &[ReplayCheckpoint]) -> Result<(), InputError> {
+    let mut prev_tick: Option<u64> = None;
+    for cp in checkpoints {
+        if let Some(prev) = prev_tick
+            && cp.tick <= prev
+        {
+            return Err(InputError::NonMonotonicTick {
+                previous: prev,
+                current: cp.tick,
+            });
+        }
+        prev_tick = Some(cp.tick);
+    }
+    Ok(())
+}
+
+fn compare_checkpoints(
+    lo_tick: u64,
+    checkpoint_index: usize,
+    expected: &ReplayCheckpoint,
+    actual: &ReplayCheckpoint,
+) -> Option<DivergenceBracket> {
+    if let (Some(exp_layered), Some(act_layered)) = (expected.layered_hash, actual.layered_hash) {
+        if exp_layered == act_layered {
+            return None;
+        }
+        let layer_diffs = exp_layered.diff_layers(&act_layered);
+        let divergent_layers = layer_diffs.iter().map(|d| d.layer).collect();
+        return Some(DivergenceBracket {
+            lo_tick,
+            hi_tick: expected.tick,
+            checkpoint_index,
+            expected_world_hash: expected.world_hash,
+            actual_world_hash: actual.world_hash,
+            expected_layered: Some(exp_layered),
+            actual_layered: Some(act_layered),
+            divergent_layers,
+            layer_diffs,
+        });
+    }
+
+    if expected.world_hash == actual.world_hash {
+        None
+    } else {
+        Some(DivergenceBracket {
+            lo_tick,
+            hi_tick: expected.tick,
+            checkpoint_index,
+            expected_world_hash: expected.world_hash,
+            actual_world_hash: actual.world_hash,
+            expected_layered: expected.layered_hash,
+            actual_layered: actual.layered_hash,
+            divergent_layers: Vec::new(),
+            layer_diffs: Vec::new(),
+        })
+    }
+}
+
 fn write_u16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_le_bytes());
 }
@@ -476,6 +1047,22 @@ fn write_str(out: &mut Vec<u8>, s: &str) {
     let bytes = s.as_bytes();
     write_u32(out, bytes.len() as u32);
     out.extend_from_slice(bytes);
+}
+
+fn write_opt_layered_hash(out: &mut Vec<u8>, hash: Option<&LayeredWorldHash>) {
+    match hash {
+        None => out.push(0),
+        Some(layered) => {
+            out.push(1);
+            out.extend_from_slice(&layered.ecs_hash);
+            out.extend_from_slice(&layered.physics_hash);
+            out.extend_from_slice(&layered.nav_hash);
+            out.extend_from_slice(&layered.input_hash);
+            out.extend_from_slice(&layered.rng_clock_hash);
+            out.extend_from_slice(&layered.animation_hash);
+            out.extend_from_slice(&layered.world_hash);
+        }
+    }
 }
 
 fn write_action_value(out: &mut Vec<u8>, val: ActionValue) {
@@ -547,6 +1134,47 @@ impl<'a> ByteReader<'a> {
     fn read_f32(&mut self) -> Result<f32, InputError> {
         let bits = self.read_u32()?;
         Ok(canonical_f32(f32::from_bits(bits)))
+    }
+
+    fn read_hash_32(&mut self) -> Result<[u8; 32], InputError> {
+        let slice = self.read_exact(32)?;
+        let mut out = [0_u8; 32];
+        out.copy_from_slice(slice);
+        Ok(out)
+    }
+
+    fn read_opt_layered_hash(
+        &mut self,
+        tick: Option<u64>,
+    ) -> Result<Option<LayeredWorldHash>, InputError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => {
+                let ecs_hash = self.read_hash_32()?;
+                let physics_hash = self.read_hash_32()?;
+                let nav_hash = self.read_hash_32()?;
+                let input_hash = self.read_hash_32()?;
+                let rng_clock_hash = self.read_hash_32()?;
+                let animation_hash = self.read_hash_32()?;
+                let world_hash = self.read_hash_32()?;
+                let layered = LayeredWorldHash {
+                    ecs_hash,
+                    physics_hash,
+                    nav_hash,
+                    input_hash,
+                    rng_clock_hash,
+                    animation_hash,
+                    world_hash,
+                };
+                if !layered.verify_world_hash() {
+                    return Err(InputError::InvalidLayeredWorldHash { tick });
+                }
+                Ok(Some(layered))
+            }
+            _ => Err(InputError::InvalidReplayHeader(
+                "invalid layered hash presence flag",
+            )),
+        }
     }
 
     fn read_string(&mut self) -> Result<String, InputError> {
