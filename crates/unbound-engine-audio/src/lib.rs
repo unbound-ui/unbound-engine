@@ -1,10 +1,12 @@
 //! 音频混音状态、程序化波形路由与无头 CI 自动静默降级后端。
 
+pub mod output;
 pub mod router;
 pub mod synth;
 
 use unbound_engine_core::AudioEvent;
 
+pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
 pub use router::{AudioEventRouter, ProceduralAudioBackend, RoutedSfx, SfxChannel, SynthesizedCue};
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
@@ -145,13 +147,13 @@ impl Default for AudioEngine<NullAudioBackend> {
 }
 
 impl AudioEngine<ProceduralAudioBackend> {
-    /// 按运行环境自动构造程序化音频引擎：无头 CI 自动静默降级，桌面环境启用波形合成。
+    /// 按运行环境自动构造程序化音频引擎：无头 CI 自动静默降级，桌面环境启用波形合成并挂载系统音频输出。
     #[must_use]
     pub fn auto_detect_procedural() -> Self {
         if is_headless_ci_environment() {
             Self::new(ProceduralAudioBackend::new_headless_silent())
         } else {
-            Self::new(ProceduralAudioBackend::new_synthesizing(
+            Self::new(ProceduralAudioBackend::new_live_output(
                 DEFAULT_SAMPLE_RATE_HZ,
             ))
         }

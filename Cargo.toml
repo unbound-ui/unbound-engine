@@ -2,8 +2,7 @@
 resolver = "3"
 members = [
     "crates/*",
-    "apps/*",
-]
+  ]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,7 +18,6 @@ unbound-engine-core = { path = "crates/unbound-engine-core" }
 unbound-engine-render = { path = "crates/unbound-engine-render" }
 unbound-engine-audio = { path = "crates/unbound-engine-audio" }
 unbound-engine-ui = { path = "crates/unbound-engine-ui" }
-unbound-engine = { path = "crates/unbound-engine" }
 
 # 上游 unbound-3d（锁定 origin/main = e7aeb21075fb22e650e16133266c8e1a14292c99）
 unbound-3d-core = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "e7aeb21075fb22e650e16133266c8e1a14292c99" }
