@@ -31,5 +31,6 @@ jobs:
       project_slug: unbound-engine
       rust_toolchain: ""
       submodules: false
+      extra_apt_packages: libudev-dev
       jobs: ${{ inputs.jobs || '' }}
       test_filter: ${{ inputs.test_filter || '' }}

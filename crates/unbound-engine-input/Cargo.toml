@@ -3,7 +3,12 @@ name = "unbound-engine-input"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+gamepad = ["dep:gilrs"]
+
 [dependencies]
+gilrs = { workspace = true, optional = true }
 unbound-engine-core = { workspace = true }
 
 [lints]
