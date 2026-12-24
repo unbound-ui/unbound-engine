@@ -29,7 +29,7 @@ use unbound_engine_ui::{UiRuntime, UiRuntimePieSnapshot};
 
 use crate::assembly::compute_ecs_layer_hash;
 
-const ALL_DIRTY_DOMAINS: [DirtyDomain; 8] = [
+const ALL_DIRTY_DOMAINS: [DirtyDomain; 7] = [
     DirtyDomain::Transform,
     DirtyDomain::Hierarchy,
     DirtyDomain::Render,
@@ -37,7 +37,6 @@ const ALL_DIRTY_DOMAINS: [DirtyDomain; 8] = [
     DirtyDomain::Animation,
     DirtyDomain::Audio,
     DirtyDomain::Ui,
-    DirtyDomain::Custom,
 ];
 
 // ============================================================================
@@ -296,7 +295,7 @@ impl NavPieParticipant {
         Self {
             runtime: NavRuntime::new(default_agent_radius),
             flow_field: None,
-            scheduler: StaggeredScheduler::new(),
+            scheduler: StaggeredScheduler::new(1).expect("staggered scheduler stride 1 is valid"),
         }
     }
 

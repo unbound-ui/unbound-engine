@@ -214,8 +214,10 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
         if let Ok(kcc) = world.get::<KccState>(entity) {
             hasher.write_bool(true);
             hasher.write_bool(kcc.grounded);
-            hasher.write_bool(kcc.sliding_down_slope);
-            hasher.write_vec3(kcc.velocity);
+            hasher.write_bool(kcc.is_sliding_down_slope);
+            hasher.write_vec3(kcc.last_effective_translation);
+            hasher.write_vec3(kcc.last_platform_delta);
+            hasher.write_f32(kcc.last_platform_yaw_delta);
             hasher.write_u32(u32::from(kcc.coyote_ticks_remaining));
             hasher.write_u32(u32::from(kcc.jump_buffer_ticks_remaining));
             hasher.write_u32(u32::from(kcc.suppress_snap_ticks));

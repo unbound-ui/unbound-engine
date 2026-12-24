@@ -26,14 +26,14 @@ pub use unbound_engine_ui as ui;
 pub use unbound_gpu as gpu;
 pub use unbound_i18n as i18n;
 
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
-pub use assembly::{collect_inspector_subsystem_hashes, compute_inspector_layered_world_hash};
 pub use assembly::{
     DEFAULT_ENGINE_RNG_SEED, StandardEngineConfig, StandardEnginePlugins, assemble_headless_app,
     assemble_standard_app, compute_animation_layer_hash, compute_ecs_layer_hash,
     compute_input_layer_hash, compute_layered_world_hash, compute_layered_world_hash_with_ecs,
     compute_nav_layer_hash, compute_physics_layer_hash, compute_rng_clock_layer_hash,
 };
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub use assembly::{collect_inspector_subsystem_hashes, compute_inspector_layered_world_hash};
 pub use bridge::{
     PhysicsCameraObstacleAdapter, camera_state_view_proj, resolve_spring_arm_with_physics,
     sync_camera_state_to_ui,

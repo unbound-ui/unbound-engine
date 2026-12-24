@@ -432,119 +432,120 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
     let mut session = PieSession::new();
 
     // 辅助闭包：在试玩期间同时重度污染全部 9 类子系统状态。
-    let dirty_all_nine_subsystems = |parts: &mut EnginePieParticipants,
-                                     round: u64,
-                                     actor_entity: unbound_engine::core::Entity| {
-        // 1. Core runtime (RNG, Clock, SpatialHashGrid, DirtySet)
-        let _ = parts.core_runtime.rng_mut().next_u64();
-        parts.core_runtime.clock_mut().advance_one_fixed_step();
-        parts
-            .core_runtime
-            .spatial_2d_mut()
-            .insert(round + 10, Vec2::new(3.0, 4.0));
-        parts
-            .core_runtime
-            .dirty_mut()
-            .mark(DirtyDomain::Transform, actor_entity);
+    let dirty_all_nine_subsystems =
+        |parts: &mut EnginePieParticipants,
+         round: u64,
+         actor_entity: unbound_engine::core::Entity| {
+            // 1. Core runtime (RNG, Clock, SpatialHashGrid, DirtySet)
+            let _ = parts.core_runtime.rng_mut().next_u64();
+            parts.core_runtime.clock_mut().advance_one_fixed_step();
+            parts
+                .core_runtime
+                .spatial_2d_mut()
+                .insert(round + 10, Vec2::new(3.0, 4.0));
+            parts
+                .core_runtime
+                .dirty_mut()
+                .mark(DirtyDomain::Transform, actor_entity);
 
-        // 2. Physics
-        let mut temp_world = unbound_engine::core::World::new();
-        let mut temp_dirty = unbound_engine::core::DirtySet::new();
-        let dyn_ent = temp_world.spawn((
-            Transform::from_translation(Vec3::new(0.0, 5.0 + round as f32, 0.0)),
-            RigidBody::dynamic(),
-            Collider::ball(0.5),
-        ));
-        temp_dirty.mark(DirtyDomain::Physics, dyn_ent);
-        parts
-            .physics
-            .world_mut()
-            .sync_from_ecs(&mut temp_world, &mut temp_dirty);
-        let _ = parts.physics.world_mut().step(1.0 / 60.0);
+            // 2. Physics
+            let mut temp_world = unbound_engine::core::World::new();
+            let mut temp_dirty = unbound_engine::core::DirtySet::new();
+            let dyn_ent = temp_world.spawn((
+                Transform::from_translation(Vec3::new(0.0, 5.0 + round as f32, 0.0)),
+                RigidBody::dynamic(),
+                Collider::ball(0.5),
+            ));
+            temp_dirty.mark(DirtyDomain::Physics, dyn_ent);
+            parts
+                .physics
+                .world_mut()
+                .sync_from_ecs(&mut temp_world, &mut temp_dirty);
+            let _ = parts.physics.world_mut().step(1.0 / 60.0);
 
-        // 3. Nav
-        if let Some(grid) = parts.nav.flow_field_mut() {
-            grid.set_goals(&[GridCoord::new(5, 5)]);
-            grid.rebuild();
-        }
-        parts.nav.runtime_mut().step(1.0 / 60.0);
+            // 3. Nav
+            if let Some(grid) = parts.nav.flow_field_mut() {
+                grid.set_goals(&[GridCoord::new(5, 5)]);
+                grid.rebuild();
+            }
+            parts.nav.runtime_mut().step(1.0 / 60.0);
 
-        // 4. Animation
-        if let Some(anim) = parts.animation.skeletons_mut().first_mut() {
-            let _ = anim.player.step_fixed_with_root_motion(
-                1.0 / 60.0,
-                &anim.skeleton,
-                &mut anim.pose,
-                Mat4::IDENTITY,
-                anim.root_motion_config,
+            // 4. Animation
+            if let Some(anim) = parts.animation.skeletons_mut().first_mut() {
+                let _ = anim.player.step_fixed_with_root_motion(
+                    1.0 / 60.0,
+                    &anim.skeleton,
+                    &mut anim.pose,
+                    Mat4::IDENTITY,
+                    anim.root_motion_config,
+                );
+            }
+
+            // 5. Audio
+            parts.audio.service_mut().set_listener(AudioListenerState {
+                position: Vec3::new(10.0, 2.0, -3.0),
+                forward: Vec3::NEG_Z,
+                up: Vec3::Y,
+            });
+            let req = AudioPlayRequest::procedural(
+                "pie_test_boom",
+                AudioBus::WorldSfx,
+                build_test_sfx_patch("boom"),
             );
-        }
+            let _ = parts.audio.service_mut().play(round + 1, req);
 
-        // 5. Audio
-        parts.audio.service_mut().set_listener(AudioListenerState {
-            position: Vec3::new(10.0, 2.0, -3.0),
-            forward: Vec3::NEG_Z,
-            up: Vec3::Y,
-        });
-        let req = AudioPlayRequest::procedural(
-            "pie_test_boom",
-            AudioBus::WorldSfx,
-            build_test_sfx_patch("boom"),
-        );
-        let _ = parts.audio.service_mut().play(round + 1, req);
+            // 6. Assets ReloadQueue
+            parts
+                .assets_reload
+                .queue_mut()
+                .enqueue("scenes/temp_pie.scene.ron", 100 + round * 10);
 
-        // 6. Assets ReloadQueue
-        parts
-            .assets_reload
-            .queue_mut()
-            .enqueue("scenes/temp_pie.scene.ron", 100 + round * 10);
+            // 7. Input
+            parts.input.push_raw(RawInputEvent::Key {
+                code: KeyCode::KeyW,
+                pressed: true,
+            });
+            let _ = parts.input.step_fixed_tick(round + 1, true);
+            parts.input.push_raw(RawInputEvent::Key {
+                code: KeyCode::Space,
+                pressed: true,
+            });
 
-        // 7. Input
-        parts.input.push_raw(RawInputEvent::Key {
-            code: KeyCode::KeyW,
-            pressed: true,
-        });
-        let _ = parts.input.step_fixed_tick(round + 1, true);
-        parts.input.push_raw(RawInputEvent::Key {
-            code: KeyCode::Space,
-            pressed: true,
-        });
+            // 8. UI
+            parts
+                .ui
+                .runtime_mut()
+                .stack
+                .set_input_source(UiInputSourceKind::Gamepad);
+            parts
+                .ui
+                .runtime_mut()
+                .arbiter
+                .swallow_until_released(SwallowKey::LogicalAction(1));
+            parts.ui.runtime_mut().active_view_proj = Some(Mat4::IDENTITY);
+            parts.ui.runtime_mut().hud.spawn_floating_text(
+                "999",
+                Vec2::new(640.0, 360.0),
+                Vec2::new(0.0, -20.0),
+                1.0,
+                HudAnimClockKind::Unscaled,
+            );
 
-        // 8. UI
-        parts
-            .ui
-            .runtime_mut()
-            .stack
-            .set_input_source(UiInputSourceKind::Gamepad);
-        parts
-            .ui
-            .runtime_mut()
-            .arbiter
-            .swallow_until_released(SwallowKey::LogicalAction(1));
-        parts.ui.runtime_mut().active_view_proj = Some(Mat4::IDENTITY);
-        parts.ui.runtime_mut().hud.spawn_floating_text(
-            "999",
-            Vec2::new(640.0, 360.0),
-            Vec2::new(0.0, -20.0),
-            1.0,
-            HudAnimClockKind::Unscaled,
-        );
-
-        // 9. Render / Camera
-        parts.render_camera.debug_queue.line(
-            Vec3::ZERO,
-            Vec3::new(1.0, 2.0, 3.0),
-            [1.0, 0.0, 0.0, 1.0],
-        );
-        parts
-            .render_camera
-            .follow_rig
-            .trigger_shake_preset(ShakePreset::HeavyHit);
-        parts
-            .render_camera
-            .lock_rig
-            .set_locked_target(Some(Vec3::new(4.0, 1.0, 4.0)));
-    };
+            // 9. Render / Camera
+            parts.render_camera.debug_queue.line(
+                Vec3::ZERO,
+                Vec3::new(1.0, 2.0, 3.0),
+                [1.0, 0.0, 0.0, 1.0],
+            );
+            parts
+                .render_camera
+                .follow_rig
+                .trigger_shake_preset(ShakePreset::HeavyHit);
+            parts
+                .render_camera
+                .lock_rig
+                .set_locked_target(Some(Vec3::new(4.0, 1.0, 4.0)));
+        };
 
     // 连续执行 3 轮正常 PIE 进出。
     for round in 0..3_u64 {
