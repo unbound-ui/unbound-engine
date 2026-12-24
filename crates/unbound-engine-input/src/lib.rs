@@ -117,7 +117,8 @@ impl InputRuntime {
         self.context_stack.clear_swallowed();
         self.current_snapshot = ActionSnapshot::default();
         if let Some(ref snapshot) = self.pie_snapshot {
-            self.context_stack.replace_active_ids(&snapshot.active_context_ids);
+            self.context_stack
+                .replace_active_ids(&snapshot.active_context_ids);
         }
     }
 
@@ -170,7 +171,8 @@ impl PieParticipant for InputRuntime {
     fn restore_pie_snapshot(&mut self) {
         if let Some(snapshot) = self.pie_snapshot.take() {
             self.action_map = snapshot.action_map;
-            self.context_stack.replace_active_ids(&snapshot.active_context_ids);
+            self.context_stack
+                .replace_active_ids(&snapshot.active_context_ids);
             self.context_stack.clear_swallowed();
             self.queue.set_active_source(snapshot.active_source);
         }

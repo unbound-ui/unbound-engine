@@ -430,7 +430,10 @@ fn layered_replay_checkpoint_roundtrip_and_v1_backward_compat() {
         let layered = make_layered_hash_for_tick(tick, &sim_replay, &snap, 0.0, 0, 0);
         final_actual = layered;
         if (tick + 1) % checkpoint_interval == 0 {
-            assert_eq!(player.verify_layered_checkpoint(tick, &layered), Ok(Some(())));
+            assert_eq!(
+                player.verify_layered_checkpoint(tick, &layered),
+                Ok(Some(()))
+            );
         }
     }
     assert_eq!(player.verify_final_layered(&final_actual), Ok(()));
@@ -501,7 +504,10 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
         }
     }
     let replay = recorder
-        .finish_layered(total_ticks - 1, ref_hashes_by_tick[total_ticks as usize - 1])
+        .finish_layered(
+            total_ticks - 1,
+            ref_hashes_by_tick[total_ticks as usize - 1],
+        )
         .unwrap_or_else(|err| panic!("finish_layered failed: {err}"));
 
     // Run a second simulation injecting a 1e-4 Physics-only perturbation starting at tick 143.
@@ -515,7 +521,11 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
     for tick in 0..total_ticks {
         let snap = player.sample_tick(tick);
         sim_act.step(dt, &snap, move_id, jump_id);
-        let perturb = if tick >= inject_tick { 1e-4_f32 } else { 0.0_f32 };
+        let perturb = if tick >= inject_tick {
+            1e-4_f32
+        } else {
+            0.0_f32
+        };
         let layered = make_layered_hash_for_tick(tick, &sim_act, &snap, perturb, 0, 0);
         actual_hashes_by_tick.push(layered);
 
@@ -526,7 +536,10 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
                 .unwrap_or_else(|err| panic!("observe_layered failed: {err}"));
             if tick < inject_tick {
                 assert!(observed.is_none());
-                assert_eq!(player.verify_layered_checkpoint(tick, &layered), Ok(Some(())));
+                assert_eq!(
+                    player.verify_layered_checkpoint(tick, &layered),
+                    Ok(Some(()))
+                );
             } else {
                 let bracket = observed.unwrap_or_else(|| panic!("expected divergence bracket"));
                 assert_eq!(bracket.bracket(), (119, 179));
@@ -580,14 +593,8 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
 
     // Multi-layer perturbation before the first checkpoint reports lo_tick == 0 and canonical order.
     let mut early_cps = replay.checkpoints.clone();
-    let perturbed_early = make_layered_hash_for_tick(
-        59,
-        &sim_ref,
-        &ActionSnapshot::default(),
-        0.0,
-        77,
-        99,
-    );
+    let perturbed_early =
+        make_layered_hash_for_tick(59, &sim_ref, &ActionSnapshot::default(), 0.0, 77, 99);
     let mut base_cp0 = early_cps[0]
         .layered_hash
         .unwrap_or_else(|| panic!("missing layered hash"));
@@ -605,7 +612,10 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
         .unwrap_or_else(|err| panic!("early locate failed: {err}"))
         .unwrap_or_else(|| panic!("expected early bracket"));
     assert_eq!(early_bracket.bracket(), (0, 59));
-    assert_eq!(early_bracket.divergent_layers, vec![HashLayer::Nav, HashLayer::Animation]);
+    assert_eq!(
+        early_bracket.divergent_layers,
+        vec![HashLayer::Nav, HashLayer::Animation]
+    );
     assert_eq!(early_bracket.first_divergent_layer(), Some(HashLayer::Nav));
 }
 
@@ -629,7 +639,8 @@ fn pie_participant_zero_leak_normal_and_panic_rollback() {
     let pre_enter_hash = runtime.state_hash();
     let run_pie_mutations = |rt: &mut InputRuntime| {
         rt.context_stack.push(pie_modal_id);
-        rt.context_stack.swallow_until_released(DigitalBinding::Key(KeyCode::Space));
+        rt.context_stack
+            .swallow_until_released(DigitalBinding::Key(KeyCode::Space));
         rt.push_raw(RawInputEvent::GamepadButton {
             id: GamepadId(0),
             button: GamepadButton::South,
@@ -661,7 +672,11 @@ fn pie_participant_zero_leak_normal_and_panic_rollback() {
     assert!(runtime.pending_queue_len() > 0);
     assert!(!runtime.buffer.is_empty());
     assert!(runtime.context_stack.is_active(pie_modal_id));
-    assert!(runtime.context_stack.is_swallowed(DigitalBinding::Key(KeyCode::Space)));
+    assert!(
+        runtime
+            .context_stack
+            .is_swallowed(DigitalBinding::Key(KeyCode::Space))
+    );
 
     {
         let participant: &mut dyn PieParticipant = &mut runtime;
@@ -672,7 +687,11 @@ fn pie_participant_zero_leak_normal_and_panic_rollback() {
     assert_eq!(runtime.pending_queue_len(), 0);
     assert!(runtime.buffer.is_empty());
     assert_eq!(runtime.context_stack.active_ids(), &[editor_ctx_id]);
-    assert!(!runtime.context_stack.is_swallowed(DigitalBinding::Key(KeyCode::Space)));
+    assert!(
+        !runtime
+            .context_stack
+            .is_swallowed(DigitalBinding::Key(KeyCode::Space))
+    );
     assert_eq!(runtime.current_snapshot, ActionSnapshot::default());
     assert_eq!(runtime.state_hash(), pre_enter_hash);
 

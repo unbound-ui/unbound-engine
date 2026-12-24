@@ -709,7 +709,8 @@ impl ReplayRecorder {
             });
         }
         self.last_checkpoint_tick = Some(tick);
-        self.checkpoints.push(ReplayCheckpoint::legacy(tick, world_hash));
+        self.checkpoints
+            .push(ReplayCheckpoint::legacy(tick, world_hash));
         Ok(())
     }
 
@@ -732,7 +733,8 @@ impl ReplayRecorder {
         }
         self.last_checkpoint_tick = Some(tick);
         self.header.format_version = REPLAY_FORMAT_VERSION_V2;
-        self.checkpoints.push(ReplayCheckpoint::layered(tick, layered_hash));
+        self.checkpoints
+            .push(ReplayCheckpoint::layered(tick, layered_hash));
         Ok(())
     }
 
