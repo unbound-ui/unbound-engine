@@ -690,13 +690,13 @@ fn ac_nav_03_narrow_doorway_deadlock_orca_pullback_animation_link_and_wall_goal(
         max_speed: 4.5,
         target_reached_distance: Some(0.5),
     };
-    let a1 = runtime.add_agent(Vec3::new(6.2, 0.0, 8.0), agent_cfg);
-    let a2 = runtime.add_agent(Vec3::new(9.8, 0.0, 8.0), agent_cfg);
+    let a1 = runtime.add_agent(Vec3::new(6.0, 0.0, 8.0), agent_cfg);
+    let a2 = runtime.add_agent(Vec3::new(10.0, 0.0, 8.0), agent_cfg);
     runtime
-        .set_agent_target(a1, Some(Vec3::new(9.8, 0.0, 8.0)))
+        .set_agent_target(a1, Some(Vec3::new(10.0, 0.0, 8.0)))
         .unwrap_or_else(|err| panic!("set target a1 failed: {err}"));
     runtime
-        .set_agent_target(a2, Some(Vec3::new(6.2, 0.0, 8.0)))
+        .set_agent_target(a2, Some(Vec3::new(6.0, 0.0, 8.0)))
         .unwrap_or_else(|err| panic!("set target a2 failed: {err}"));
 
     let dt = 1.0 / 60.0;
