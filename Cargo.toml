@@ -13,11 +13,23 @@ edition = "2024"
 unused_dependencies = "allow"
 
 [workspace.dependencies]
-# 工作区内部成员
+# 工作区内部成员（L0 基础层）
+unbound-engine-macros = { path = "crates/unbound-engine-macros" }
 unbound-engine-core = { path = "crates/unbound-engine-core" }
+
+# 工作区内部成员（L1 平级独立子系统层，严禁 L1 间相互依赖）
+unbound-engine-assets = { path = "crates/unbound-engine-assets" }
 unbound-engine-render = { path = "crates/unbound-engine-render" }
+unbound-engine-physics = { path = "crates/unbound-engine-physics" }
+unbound-engine-animation = { path = "crates/unbound-engine-animation" }
 unbound-engine-audio = { path = "crates/unbound-engine-audio" }
+unbound-engine-input = { path = "crates/unbound-engine-input" }
 unbound-engine-ui = { path = "crates/unbound-engine-ui" }
+unbound-engine-nav = { path = "crates/unbound-engine-nav" }
+unbound-engine-persist = { path = "crates/unbound-engine-persist" }
+
+# 工作区内部成员（L2 调试与编辑层，按 Feature 零残留裁剪）
+unbound-engine-inspector = { path = "crates/unbound-engine-inspector" }
 
 # 上游 unbound-3d（锁定 origin/main = 5b2033d24132d30a85505650a2d5ebf09737d442）
 unbound-3d-core = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "5b2033d24132d30a85505650a2d5ebf09737d442" }
@@ -35,6 +47,24 @@ unbound-i18n = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b
 
 # 轻量基础依赖（与 unbound-3d 保持一致）
 bytemuck = { version = "1.25", features = ["derive"] }
+
+# M0 锁定共享数学与子系统依赖（统一锁死单一 glam 0.33 次版本，对齐 rapier3d 0.36.x / rerecast 1.0.0 / kira 0.12.5）
+glam = "0.33"
+hecs = "0.11"
+# 物理单轨封装：启用 enhanced-determinism 与 serde-serialize，严禁同时开启 simd8。
+rapier3d = { version = "0.36", features = ["enhanced-determinism", "serde-serialize"] }
+gltf = { version = "1.4.1", features = ["extras", "names"] }
+# 锁定 kira 0.12.5 以保持 glam 0.33 单一次版本，避免 0.12.6 拉入 glam 0.34。
+kira = "=0.12.5"
+gilrs = "0.11.2"
+rerecast = "1.0.0"
+landmass = "0.9.3"
+ron = "0.12.3"
+rmp-serde = "1.3"
+tempfile = "3.27.0"
+directories = "6.0.0"
+crc32fast = "1.5"
+blake3 = "1.8"
 
 # 对齐 dev/test 编译档：工作区 crate 保持 opt-level = 0 与行号表（兼顾极速增量编译与完整 panic 堆栈）；第三方依赖在 dev 与 test 下统一采用 opt-level = 2、debug = 0，确保 Cargo 100% 复用同一份已编译依赖且消除巨型 PDB。
 [profile.dev]
