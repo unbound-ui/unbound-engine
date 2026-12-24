@@ -51,11 +51,8 @@ fn cooldown_deduplication_and_bus_priority_prevent_starvation() {
 
     // 同 sim_tick 注入 100 个同类 WorldSfx + 1 个 Ui + 1 个 PlayerCritical。
     for _ in 0..100 {
-        let req = AudioPlayRequest::procedural(
-            "hit_metal",
-            AudioBus::WorldSfx,
-            sample_patch("hit", 0.2),
-        );
+        let req =
+            AudioPlayRequest::procedural("hit_metal", AudioBus::WorldSfx, sample_patch("hit", 0.2));
         let _ = service
             .play(req, 10)
             .expect("world sfx play should not error");
@@ -96,7 +93,10 @@ fn cooldown_deduplication_and_bus_priority_prevent_starvation() {
             12,
         )
         .expect("cooldown check should not error");
-    assert_eq!(still_cooled.rejection(), Some(AudioRejectionReason::Cooldown));
+    assert_eq!(
+        still_cooled.rejection(),
+        Some(AudioRejectionReason::Cooldown)
+    );
 
     // 推进 3 刻（50ms >= 45ms 冷却）应恢复允许播放。
     let allowed = service
@@ -172,20 +172,8 @@ fn pitch_jitter_is_deterministic_under_same_rng_seed() {
                 idx,
             )
             .expect("service b play");
-        pitches_a.push(
-            out_a
-                .handle()
-                .expect("handle a")
-                .effective_pitch
-                .to_bits(),
-        );
-        pitches_b.push(
-            out_b
-                .handle()
-                .expect("handle b")
-                .effective_pitch
-                .to_bits(),
-        );
+        pitches_a.push(out_a.handle().expect("handle a").effective_pitch.to_bits());
+        pitches_b.push(out_b.handle().expect("handle b").effective_pitch.to_bits());
     }
 
     assert_eq!(pitches_a, pitches_b);
@@ -263,7 +251,8 @@ fn fixed_update_sim_tick_idempotency_and_pie_stop_all_cleanup() {
                 sample_patch("laser", 2.0),
             );
             // 故意在同一 sim_tick 发射两条相同 (sim_tick, event_seq = 0) 的幂等事件。
-            ctx.events.send(AudioCommandEvent::play(tick, 0, req.clone()));
+            ctx.events
+                .send(AudioCommandEvent::play(tick, 0, req.clone()));
             ctx.events.send(AudioCommandEvent::play(tick, 0, req));
         }
     }
@@ -329,7 +318,10 @@ fn spatial_3d_attenuation_monotonic_and_early_culling() {
         let mut prev = 1.0_f32;
         for step in 2..=30 {
             let g = curve.compute_gain(step as f32, 2.0, 30.0);
-            assert!(g <= prev + 1e-6, "curve must be monotonically non-increasing");
+            assert!(
+                g <= prev + 1e-6,
+                "curve must be monotonically non-increasing"
+            );
             prev = g;
         }
     }

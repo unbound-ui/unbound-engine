@@ -295,8 +295,7 @@ impl AudioSource {
                 let sr = (*sample_rate_hz).max(8_000) as f32;
                 Some((samples.len() as f32 / sr).max(0.01))
             }
-            Self::File { duration_secs, .. } => duration_secs
-                .filter(|d| d.is_finite() && *d > 0.0),
+            Self::File { duration_secs, .. } => duration_secs.filter(|d| d.is_finite() && *d > 0.0),
         }
     }
 
@@ -381,7 +380,11 @@ impl AudioPlayRequest {
         path: impl Into<PathBuf>,
         duration_secs: Option<f32>,
     ) -> Self {
-        Self::new(cue_id, AudioBus::WorldSfx, AudioSource::file(path, duration_secs))
+        Self::new(
+            cue_id,
+            AudioBus::WorldSfx,
+            AudioSource::file(path, duration_secs),
+        )
     }
 
     /// 创建 BGM 文件播放请求（默认路由至 [`AudioBus::BgmAmbience`] 并启用无缝循环）。

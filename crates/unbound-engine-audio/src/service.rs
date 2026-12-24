@@ -508,7 +508,9 @@ impl AudioService {
 
         // 4. 30-60ms 同类音效确定性冷却去重。
         if policy.cooldown_ms > 0
-            && let Some(&last_ms) = self.cooldown_last_played_ms.get(&(request.bus, request.cue_id.clone()))
+            && let Some(&last_ms) = self
+                .cooldown_last_played_ms
+                .get(&(request.bus, request.cue_id.clone()))
             && now_ms.saturating_sub(last_ms) < u64::from(policy.cooldown_ms)
         {
             self.telemetry.dropped_by_cooldown =
@@ -543,7 +545,12 @@ impl AudioService {
                     return Ok(AudioPlayOutcome::Skipped(AudioRejectionReason::InvalidGain));
                 }
                 let len = rendered.len();
-                (Some((rendered, self.synth.sample_rate_hz())), None, true, len)
+                (
+                    Some((rendered, self.synth.sample_rate_hz())),
+                    None,
+                    true,
+                    len,
+                )
             }
             AudioSource::PcmBuffer {
                 samples,
@@ -640,10 +647,8 @@ impl AudioService {
     ) -> Result<Option<AudioPlayOutcome>, AudioError> {
         let key = (event.sim_tick, event.event_seq);
         if self.processed_event_keys.contains(&key) {
-            self.telemetry.dropped_by_sim_tick_dedup = self
-                .telemetry
-                .dropped_by_sim_tick_dedup
-                .saturating_add(1);
+            self.telemetry.dropped_by_sim_tick_dedup =
+                self.telemetry.dropped_by_sim_tick_dedup.saturating_add(1);
             return Ok(Some(AudioPlayOutcome::Skipped(
                 AudioRejectionReason::DuplicateSimTick,
             )));
@@ -745,13 +750,19 @@ impl AudioService {
     }
 
     fn reap_expired_voices(&mut self, now_ms: u64) {
-        self.active_voices.retain(|_, entry| match entry.expires_at_ms {
-            Some(end_ms) => now_ms < end_ms,
-            None => true,
-        });
+        self.active_voices
+            .retain(|_, entry| match entry.expires_at_ms {
+                Some(end_ms) => now_ms < end_ms,
+                None => true,
+            });
     }
 
-    fn enforce_polyphony_guardrails(&mut self, bus: AudioBus, cue_id: &str, policy: AudioBusPolicy) {
+    fn enforce_polyphony_guardrails(
+        &mut self,
+        bus: AudioBus,
+        cue_id: &str,
+        policy: AudioBusPolicy,
+    ) {
         // 先检查同 Cue 并发上限，超限时淡出抢占最旧的同 Cue 声部。
         while self.active_same_cue_count(bus, cue_id) >= policy.max_same_cue {
             let Some(victim_id) = self.oldest_voice_id_matching(bus, Some(cue_id)) else {

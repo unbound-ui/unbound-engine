@@ -121,7 +121,8 @@ impl AudioServiceBackend for NullServiceBackend {
     }
 
     fn stop_bus(&mut self, bus: AudioBus, _fade_out_ms: u32) {
-        self.active_voices.retain(|_, active_bus| *active_bus != bus);
+        self.active_voices
+            .retain(|_, active_bus| *active_bus != bus);
     }
 
     fn stop_all(&mut self, _fade_out_ms: u32) {
@@ -282,7 +283,7 @@ mod kira_backend {
     impl<B: Backend> KiraBackend<B>
     where
         B::Settings: Default,
-        B::Error: std::fmt::Display,
+        B::Error: std::fmt::Debug,
     {
         pub(super) fn try_new(
             dynamics: &MasterDynamicsConfig,
@@ -310,7 +311,7 @@ mod kira_backend {
             };
             let mut manager =
                 AudioManager::<B>::new(settings).map_err(|err| AudioError::BackendInitFailed {
-                    reason: err.to_string(),
+                    reason: format!("{err:?}"),
                 })?;
 
             let mut bus_tracks = BTreeMap::new();
@@ -374,12 +375,12 @@ mod kira_backend {
             let db = Decibels(linear_gain_to_db(params.gain));
             let rate = PlaybackRate(f64::from(params.pitch.clamp(0.25, 4.0)));
 
-            let track = self
-                .bus_tracks
-                .get_mut(&params.bus)
-                .ok_or_else(|| AudioError::PlaybackFailed {
-                    reason: String::from("target audio bus track missing"),
-                })?;
+            let track =
+                self.bus_tracks
+                    .get_mut(&params.bus)
+                    .ok_or_else(|| AudioError::PlaybackFailed {
+                        reason: String::from("target audio bus track missing"),
+                    })?;
 
             if let Some((samples, sample_rate_hz)) = params.pcm {
                 if samples.is_empty() {
@@ -418,18 +419,16 @@ mod kira_backend {
 
             match params.routing {
                 AudioRouting::StaticSound => {
-                    let mut data =
-                        StaticSoundData::from_file(&path).map_err(|err| {
-                            AudioError::PlaybackFailed {
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let mut data = StaticSoundData::from_file(&path).map_err(|err| {
+                        AudioError::PlaybackFailed {
+                            reason: err.to_string(),
+                        }
+                    })?;
                     data = data.volume(db).playback_rate(rate);
                     data = apply_static_loop(data, params.loop_config);
-                    let handle =
-                        track.play(data).map_err(|err| AudioError::PlaybackFailed {
-                            reason: err.to_string(),
-                        })?;
+                    let handle = track.play(data).map_err(|err| AudioError::PlaybackFailed {
+                        reason: err.to_string(),
+                    })?;
                     self.active_voices.insert(
                         params.voice_id,
                         ActiveKiraVoice::Static {
@@ -439,18 +438,16 @@ mod kira_backend {
                     );
                 }
                 AudioRouting::StreamingSound => {
-                    let mut data =
-                        StreamingSoundData::from_file(&path).map_err(|err| {
-                            AudioError::PlaybackFailed {
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let mut data = StreamingSoundData::from_file(&path).map_err(|err| {
+                        AudioError::PlaybackFailed {
+                            reason: err.to_string(),
+                        }
+                    })?;
                     data = data.volume(db).playback_rate(rate);
                     data = apply_streaming_loop(data, params.loop_config);
-                    let handle =
-                        track.play(data).map_err(|err| AudioError::PlaybackFailed {
-                            reason: err.to_string(),
-                        })?;
+                    let handle = track.play(data).map_err(|err| AudioError::PlaybackFailed {
+                        reason: err.to_string(),
+                    })?;
                     self.active_voices.insert(
                         params.voice_id,
                         ActiveKiraVoice::Streaming {
