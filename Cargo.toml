@@ -21,20 +21,20 @@ unbound-engine-audio = { path = "crates/unbound-engine-audio" }
 unbound-engine-ui = { path = "crates/unbound-engine-ui" }
 unbound-engine = { path = "crates/unbound-engine" }
 
-# 上游 unbound-3d（锁定 origin/main = 932105439c8a9f2d3b9e380355fe5eb5c5ce2d2f）
-unbound-3d-core = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "932105439c8a9f2d3b9e380355fe5eb5c5ce2d2f" }
-unbound-3d-render = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "932105439c8a9f2d3b9e380355fe5eb5c5ce2d2f" }
-unbound-3d-host = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "932105439c8a9f2d3b9e380355fe5eb5c5ce2d2f" }
-unbound-3d-ui = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "932105439c8a9f2d3b9e380355fe5eb5c5ce2d2f", features = ["host-bridge"] }
+# 上游 unbound-3d（锁定 origin/main = f3f075801ff94a921774dc2b3e0d1e1ef159db19）
+unbound-3d-core = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "f3f075801ff94a921774dc2b3e0d1e1ef159db19" }
+unbound-3d-render = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "f3f075801ff94a921774dc2b3e0d1e1ef159db19" }
+unbound-3d-host = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "f3f075801ff94a921774dc2b3e0d1e1ef159db19" }
+unbound-3d-ui = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "f3f075801ff94a921774dc2b3e0d1e1ef159db19", features = ["host-bridge"] }
 
 # 上游 unbound-ui（与 unbound-3d 严格锁在同一 rev 避免 Cargo 依赖分裂）
-unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
-unbound-gpu = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
-unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
-unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1", default-features = false }
-unbound-text = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
-unbound-i18n = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
-unbound-i18n-codegen = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "52fc9837ffea8fc23481a60defee6e8dbae3cfe1" }
+unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8eaf93fccfe7d2cdb3a071e9b122e6b8b667ec57" }
+unbound-gpu = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8eaf93fccfe7d2cdb3a071e9b122e6b8b667ec57" }
+unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8eaf93fccfe7d2cdb3a071e9b122e6b8b667ec57" }
+unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8eaf93fccfe7d2cdb3a071e9b122e6b8b667ec57", default-features = false }
+unbound-text = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8eaf93fccfe7d2cdb3a071e9b122e6b8b667ec57" }
+unbound-i18n = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8eaf93fccfe7d2cdb3a071e9b122e6b8b667ec57" }
+unbound-i18n-codegen = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8eaf93fccfe7d2cdb3a071e9b122e6b8b667ec57" }
 
 # 轻量基础依赖（与 unbound-3d 保持一致）
 bytemuck = { version = "1.25", features = ["derive"] }

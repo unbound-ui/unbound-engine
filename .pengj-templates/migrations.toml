@@ -57,3 +57,21 @@
 # last_migrated_ref = "v0.1.0"
 # applied_ids = []
 # dismissed_ids = []
+
+[[upstream]]
+name = "unbound-ui"
+repo = "unbound-ui/unbound-ui"
+kind = "cargo-git"
+manifest_path = "Cargo.toml"
+last_migrated_ref = "8eaf93fccfe7d2cdb3a071e9b122e6b8b667ec57"
+applied_ids = ["2026-12-24-font-unification-and-system-font-settings"]
+dismissed_ids = ["2026-12-23-checkbox-with-description-disabled-tone", "2026-12-24-ux-overlays-progress-crash"]
+
+[[upstream]]
+name = "unbound-3d"
+repo = "unbound-ui/unbound-3d"
+kind = "cargo-git"
+manifest_path = "Cargo.toml"
+last_migrated_ref = "f3f075801ff94a921774dc2b3e0d1e1ef159db19"
+applied_ids = []
+dismissed_ids = []
