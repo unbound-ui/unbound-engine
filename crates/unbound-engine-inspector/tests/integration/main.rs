@@ -1042,7 +1042,10 @@ fn layer1_unified_core_pie_participant_multi_subsystem_zero_leak_and_leak_detect
     assert_eq!(leak_report.participant_count, 2);
     assert!(!leak_report.participants_clean);
     assert!(!leak_report.is_zero_leak());
-    assert_eq!(leak_report.leaked_participants, vec!["leaky_audio".to_owned()]);
+    assert_eq!(
+        leak_report.leaked_participants,
+        vec!["leaky_audio".to_owned()]
+    );
 }
 
 #[test]

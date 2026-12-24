@@ -749,7 +749,8 @@ fn decode_hex_32(field: &str, hex: &str) -> Result<[u8; 32], InspectorError> {
         let hi = hex_nibble(bytes[idx * 2]).ok_or_else(|| InspectorError::BisectValidation {
             message: format!("invalid hex character in `{field}` at offset {}", idx * 2),
         })?;
-        let lo = hex_nibble(bytes[idx * 2 + 1]).ok_or_else(|| InspectorError::BisectValidation {
+        let lo =
+            hex_nibble(bytes[idx * 2 + 1]).ok_or_else(|| InspectorError::BisectValidation {
                 message: format!(
                     "invalid hex character in `{field}` at offset {}",
                     idx * 2 + 1
