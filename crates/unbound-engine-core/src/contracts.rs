@@ -13,8 +13,6 @@ pub struct InputState {
     pub pause_pressed: bool,
     /// 本帧是否触发确认边沿。
     pub confirm_pressed: bool,
-    /// 本帧是否触发数字快捷键槽位选择（`Some(0..=2)`）。
-    pub select_card_hotkey: Option<u8>,
 }
 
 /// 跟随相机目标描述。
@@ -49,7 +47,6 @@ mod tests {
         assert!(input.aim_dir.is_none());
         assert!(!input.pause_pressed);
         assert!(!input.confirm_pressed);
-        assert_eq!(input.select_card_hotkey, None);
 
         let cam = CameraTarget::default();
         assert_eq!(cam.shake_intensity, 0.0);

@@ -1,4 +1,4 @@
-//! 引擎通用输入映射、冷却追踪器与多语言偏好持久化基础设施。
+//! 引擎通用输入映射与多语言偏好持久化基础设施。
 
 pub mod i18n;
 pub mod input;
@@ -8,19 +8,19 @@ pub use i18n::{
     load_locale_preference_from_path, save_default_locale_preference,
     save_locale_preference_to_path,
 };
-pub use input::{DEFAULT_DASH_COOLDOWN_SECS, DashCooldownHud, DashCooldownTracker, InputMapper};
+pub use input::InputMapper;
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DashCooldownTracker, InputMapper, LocalePreference, load_locale_preference_from_path,
+        InputMapper, LocalePreference, load_locale_preference_from_path,
         save_locale_preference_to_path,
     };
     use unbound_app::{AppKey, Modifiers};
     use unbound_i18n::Locale;
 
     #[test]
-    fn input_mapper_handles_wasd_arrows_dash_pause_and_slot_hotkeys() {
+    fn input_mapper_handles_wasd_arrows_pause_confirm_and_aim() {
         let mut mapper = InputMapper::new();
         let mods = Modifiers::default();
 
@@ -28,42 +28,36 @@ mod tests {
         mapper.on_key(AppKey::Character('d'), true, mods);
         mapper.on_key(AppKey::Space, true, mods);
         mapper.on_key(AppKey::Escape, true, mods);
-        mapper.on_key(AppKey::Character('2'), true, mods);
-        assert!(mapper.dash_edge_pending());
 
         let first = mapper.sample_and_clear_edges();
         assert!((first.move_axis.length() - 1.0).abs() < 1e-5);
         assert!(first.move_axis.x > 0.0 && first.move_axis.y < 0.0);
         assert!(first.pause_pressed);
         assert!(first.confirm_pressed);
-        assert_eq!(first.select_card_hotkey, Some(1));
-        assert!(!mapper.dash_edge_pending());
 
         let second = mapper.sample_and_clear_edges();
         assert!(!second.pause_pressed);
         assert!(!second.confirm_pressed);
-        assert_eq!(second.select_card_hotkey, None);
         assert!((second.move_axis.length() - 1.0).abs() < 1e-5);
 
         mapper.clear_held_keys();
+        mapper.on_key(AppKey::Character('2'), true, mods);
+        let ignored_digit = mapper.sample_and_clear_edges();
+        assert_eq!(ignored_digit.move_axis.length_squared(), 0.0);
+        assert!(!ignored_digit.pause_pressed);
+        assert!(!ignored_digit.confirm_pressed);
+
         mapper.on_key(AppKey::Left, true, mods);
+        mapper.on_key(AppKey::Enter, true, mods);
         mapper.set_aim_from_viewport_cursor(960.0, 540.0, 1280.0, 720.0);
         let third = mapper.sample_and_clear_edges();
         assert!((third.move_axis.x + 1.0).abs() < 1e-5);
+        assert!(third.confirm_pressed);
         assert!(third.aim_dir.is_some());
-    }
 
-    #[test]
-    fn dash_cooldown_tracker_ticks_and_resets() {
-        let mut tracker = DashCooldownTracker::new(2.0);
-        assert!(tracker.snapshot().ready);
-        assert!(tracker.try_trigger());
-        assert!(!tracker.try_trigger());
-        assert!(!tracker.snapshot().ready);
-        tracker.tick(1.0);
-        assert!((tracker.snapshot().readiness_ratio - 0.5).abs() < 1e-5);
-        tracker.tick(1.5);
-        assert!(tracker.snapshot().ready);
+        mapper.set_aim_from_viewport_cursor(f32::NAN, 100.0, 1280.0, 720.0);
+        let fourth = mapper.sample_and_clear_edges();
+        assert!(fourth.aim_dir.is_none());
     }
 
     #[test]

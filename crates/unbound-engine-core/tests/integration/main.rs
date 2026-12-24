@@ -225,11 +225,6 @@ fn build_input_tape(ticks: usize) -> Vec<InputState> {
                 aim_dir: Some(Vec2::new(1.0, 0.0)),
                 pause_pressed: i % 120 == 0,
                 confirm_pressed: i % 45 == 0,
-                select_card_hotkey: if i % 90 == 0 {
-                    Some((i % 3) as u8)
-                } else {
-                    None
-                },
             }
         })
         .collect()

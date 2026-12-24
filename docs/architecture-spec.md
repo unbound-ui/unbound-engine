@@ -57,7 +57,7 @@
 
 ### 4.2 `unbound-ui` 上游契约
 - 保持 `unbound-input` **100% 纯 Rust、零硬件/C 库依赖**（绝不内嵌 `gilrs`），在既有 `NavTopology`/`NavAction` 上补齐纯语义手柄导航：`Cancel`、`TabPrev`/`TabNext`、`ScrollAxis`、`InputSourceKind`（键鼠/手柄切换焦点框、光标与图标提示）、2D 空间焦点寻路（几何评分 + 显式邻居覆写）、`FocusTrap` 与焦点记忆恢复。
-- M0 必补游戏级渲染与布局契约：纯视觉 `RenderTransform`（位移/缩放/旋转/透明度）与 Flexbox 布局解耦、3 级脏标记（`Paint` / `Layout` / `Child`）+ `Volatile` 标记、非缩放动画时钟（暂停 `time_scale=0` 时菜单照常播动画）+ `unbound-headless` 模拟时钟、9-slice / 图集 / 自定义 WGSL UI Shader 钩子。
+- M0 必补游戏级渲染与布局契约：纯视觉 `RenderTransform`（位移/缩放/旋转/透明度）与 Flexbox 布局解耦、3 级脏标记（`Paint` / `Layout` / `Child`）+ `Volatile` 标记、非缩放动画时钟（暂停 `time_scale=0` 时菜单照常播动画）+ `unbound-headless` 模拟时钟、9-slice / 图集 / 自定义 UI Shader 钩子（运行时为纯 Vulkan 1.3 SPIR-V 契约，基于 `ash 0.38` 且不引入 `wgpu`/`naga`；如需 WGSL 则由资产管线离线编译为 SPIR-V）。
 - 编辑器侧补齐可写多轴 PropertyGrid、视口穿透仲裁、`ShortcutScope` 快捷键分层仲裁、`DockTree` 布局序列化/恢复协议，以及 `TreeView` 多选与行尾图标列（隐藏/锁定）。
 
 ### 4.3 `unbound-engine` 引擎层职责

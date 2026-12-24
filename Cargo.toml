@@ -47,9 +47,10 @@ unbound-i18n = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b
 
 # 轻量基础依赖（与 unbound-3d 保持一致）
 bytemuck = { version = "1.25", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
 
 # M0 锁定共享数学与子系统依赖（统一锁死单一 glam 0.33 次版本，对齐 rapier3d 0.36.x / rerecast 1.0.0 / kira 0.12.5）
-glam = "0.33"
+glam = { version = "0.33", features = ["bytemuck", "serde"] }
 hecs = "0.11"
 # 物理单轨封装：启用 enhanced-determinism 与 serde-serialize，严禁同时开启 simd8。
 rapier3d = { version = "0.36", features = ["enhanced-determinism", "serde-serialize"] }
