@@ -4,7 +4,7 @@
 //! 多 Agent 寻路、`dodgy_2d` ORCA 局部避障、窄门确定性破死锁，以及 `AnimationLink`
 //! 四态状态机与打断恢复。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -20,6 +20,7 @@ use landmass::{
 use rerecast::{
     AreaType, ConfigBuilder, DetailNavmesh, HeightfieldBuilder, PolygonNavmesh, TriMesh,
 };
+use unbound_engine_core::PieParticipant;
 use unbound_engine_core::math::Vec3;
 
 /// `.navmesh` 二进制资产魔数头部。
@@ -29,10 +30,22 @@ pub const NAVMESH_MAGIC: [u8; 4] = *b"UBNM";
 pub const NAVMESH_FORMAT_VERSION: u32 = 1;
 
 /// 窄门对称死锁判定的连续停滞 Tick 阈值（60 Hz 下约 `0.5s`）。
-const STALL_TICK_THRESHOLD: u32 = 30;
+pub const DEADLOCK_STALL_TICKS: u32 = 30;
 
 /// 窄门停滞判定的净位移阈值（米）。
 const STALL_DISTANCE_EPSILON: f32 = 0.05;
+
+/// 窄门破死锁触发后的让行窗口（Tick）。
+const DEADLOCK_YIELD_TICKS: u32 = 12;
+
+/// 窄门破死锁触发后的优先通行窗口（Tick）。
+const DEADLOCK_PROCEED_TICKS: u32 = 36;
+
+/// 无对向代理时的切向微偏置恢复窗口（Tick）。
+const DEADLOCK_NUDGE_TICKS: u32 = 24;
+
+/// 二分回拉至合法 NavMesh 边界的最大迭代次数。
+const BOUNDARY_CLAMP_BISECT_STEPS: usize = 8;
 
 /// 引擎 Y-up 右手坐标系到 `landmass` Z-up 坐标系的零开销桥接类型。
 ///
@@ -871,24 +884,127 @@ impl Default for NavAgentConfig {
     }
 }
 
+/// 窄门双向对冲破死锁状态机。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DeadlockMode {
+    /// 正常寻路与 ORCA 避障。
+    None,
+    /// 低优先级代理确定性让行（退让并侧移出窄门）。
+    Yielding {
+        remaining_ticks: u32,
+        other_handle: u64,
+        retreat_dir: Vec3,
+    },
+    /// 高优先级代理保持稳定前进速度穿过窄门。
+    Proceeding {
+        remaining_ticks: u32,
+        other_handle: u64,
+    },
+    /// 无对向代理时的切向微偏置破卡死。
+    TangentialNudge { remaining_ticks: u32 },
+}
+
 /// 单个代理的内部运行时跟踪记录。
 #[derive(Debug, Clone)]
 struct NavAgentEntry {
     id: AgentId,
+    config: NavAgentConfig,
     link_phase: AnimationLinkPhase,
     last_anchor_pos: Vec3,
     stall_ticks: u32,
+    deadlock_mode: DeadlockMode,
     desired_velocity_override: Option<Vec3>,
 }
 
-/// 基于 `landmass 0.9.3` 的 3D 导航运行时（含多 Agent、ORCA 避障与 `AnimationLink` 状态机）。
+/// 已挂载 `Island` 的元数据（支持 PIE 退出时零拷贝还原共享只读 `.navmesh`）。
+#[derive(Clone)]
+struct IslandRecord {
+    id: IslandId,
+    mesh: Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
+    translation: Vec3,
+    rotation: f32,
+}
+
+/// 已注册 `AnimationLink` 的元数据（支持 PIE 退出时确定性还原）。
+#[derive(Debug, Clone, Copy)]
+struct AnimationLinkRecord {
+    id: AnimationLinkId,
+    start_edge: (Vec3, Vec3),
+    end_edge: (Vec3, Vec3),
+    kind: usize,
+    cost: f32,
+    bidirectional: bool,
+}
+
+/// 单帧步进期间按 `BTreeMap` 有序采集的代理只读快照（跨帧复用缓冲）。
+#[derive(Debug, Clone, Copy)]
+struct AgentStepSnapshot {
+    handle: u64,
+    position: Vec3,
+    desired_velocity: Vec3,
+    target: Option<Vec3>,
+    radius: f32,
+    state: AgentState,
+    is_traversing: bool,
+}
+
+/// 进入 PIE 前捕获的单个代理只读快照。
+#[derive(Debug, Clone)]
+struct AgentPieSnapshot {
+    handle: u64,
+    position: Vec3,
+    velocity: Vec3,
+    target: Option<Vec3>,
+    config: NavAgentConfig,
+    link_phase: AnimationLinkPhase,
+    last_anchor_pos: Vec3,
+    stall_ticks: u32,
+    deadlock_mode: DeadlockMode,
+    desired_velocity_override: Option<Vec3>,
+}
+
+/// 进入 PIE 前捕获的单个 `Island` 快照。
+#[derive(Clone)]
+struct IslandPieSnapshot {
+    handle: u64,
+    mesh: Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
+    translation: Vec3,
+    rotation: f32,
+}
+
+/// 进入 PIE 前捕获的单个 `AnimationLink` 快照。
+#[derive(Debug, Clone, Copy)]
+struct LinkPieSnapshot {
+    handle: u64,
+    start_edge: (Vec3, Vec3),
+    end_edge: (Vec3, Vec3),
+    kind: usize,
+    cost: f32,
+    bidirectional: bool,
+}
+
+/// 进入 PIE 前捕获的 `NavRuntime` 完整编辑态快照。
+#[derive(Clone)]
+struct NavRuntimePieSnapshot {
+    next_handle: u64,
+    deadlock_break_count: u64,
+    islands: Vec<IslandPieSnapshot>,
+    links: Vec<LinkPieSnapshot>,
+    agents: Vec<AgentPieSnapshot>,
+}
+
+/// 基于 `landmass 0.9.3` 的 3D 导航运行时（含多 Agent、ORCA 边界回拉、窄门 30-tick 破死锁、
+/// `AnimationLink` 四态状态机与 `PieParticipant` 零泄漏清理）。
 pub struct NavRuntime {
     archipelago: Archipelago<YUpCoordinateSystem>,
     next_handle: u64,
-    islands: BTreeMap<u64, IslandId>,
-    links: BTreeMap<u64, AnimationLinkId>,
+    deadlock_break_count: u64,
+    islands: BTreeMap<u64, IslandRecord>,
+    links: BTreeMap<u64, AnimationLinkRecord>,
     link_id_to_handle: BTreeMap<AnimationLinkId, u64>,
     agents: BTreeMap<u64, NavAgentEntry>,
+    step_snapshots: Vec<AgentStepSnapshot>,
+    pie_snapshot: Option<NavRuntimePieSnapshot>,
 }
 
 impl NavRuntime {
@@ -916,10 +1032,13 @@ impl NavRuntime {
         Self {
             archipelago: Archipelago::new(options),
             next_handle: 1,
+            deadlock_break_count: 0,
             islands: BTreeMap::new(),
             links: BTreeMap::new(),
             link_id_to_handle: BTreeMap::new(),
             agents: BTreeMap::new(),
+            step_snapshots: Vec::new(),
+            pie_snapshot: None,
         }
     }
 
@@ -953,17 +1072,25 @@ impl NavRuntime {
                 translation,
                 rotation,
             },
-            mesh,
+            Arc::clone(&mesh),
         ));
         let handle = self.alloc_handle();
-        self.islands.insert(handle, island_id);
+        self.islands.insert(
+            handle,
+            IslandRecord {
+                id: island_id,
+                mesh,
+                translation,
+                rotation,
+            },
+        );
         handle
     }
 
     /// 移除已挂载的 `Island`。
     pub fn remove_island(&mut self, island_handle: u64) -> bool {
-        if let Some(island_id) = self.islands.remove(&island_handle) {
-            self.archipelago.remove_island(island_id);
+        if let Some(record) = self.islands.remove(&island_handle) {
+            self.archipelago.remove_island(record.id);
             true
         } else {
             false
@@ -987,16 +1114,26 @@ impl NavRuntime {
             bidirectional,
         });
         let handle = self.alloc_handle();
-        self.links.insert(handle, link_id);
+        self.links.insert(
+            handle,
+            AnimationLinkRecord {
+                id: link_id,
+                start_edge,
+                end_edge,
+                kind,
+                cost,
+                bidirectional,
+            },
+        );
         self.link_id_to_handle.insert(link_id, handle);
         handle
     }
 
     /// 移除已注册的 `AnimationLink`。
     pub fn remove_animation_link(&mut self, link_handle: u64) -> bool {
-        if let Some(link_id) = self.links.remove(&link_handle) {
-            self.link_id_to_handle.remove(&link_id);
-            self.archipelago.remove_animation_link(link_id);
+        if let Some(record) = self.links.remove(&link_handle) {
+            self.link_id_to_handle.remove(&record.id);
+            self.archipelago.remove_animation_link(record.id);
             true
         } else {
             false
@@ -1020,9 +1157,11 @@ impl NavRuntime {
             handle,
             NavAgentEntry {
                 id,
+                config,
                 link_phase: AnimationLinkPhase::Idle,
                 last_anchor_pos: position,
                 stall_ticks: 0,
+                deadlock_mode: DeadlockMode::None,
                 desired_velocity_override: None,
             },
         );
@@ -1055,6 +1194,8 @@ impl NavRuntime {
             .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
         agent.current_target = target;
         entry.stall_ticks = 0;
+        entry.deadlock_mode = DeadlockMode::None;
+        entry.desired_velocity_override = None;
         Ok(())
     }
 
@@ -1076,6 +1217,174 @@ impl NavRuntime {
         agent.position = position;
         agent.velocity = velocity;
         Ok(())
+    }
+
+    /// 将候选位置按 `sample_point` 确定性回拉至合法 NavMesh 边界内（防止 ORCA 挤出或穿墙）。
+    #[must_use]
+    pub fn clamp_position_to_navmesh(&self, candidate: Vec3, fallback: Vec3) -> Vec3 {
+        let dist = &self.archipelago.archipelago_options.point_sample_distance;
+        if let Ok(sampled) = self.archipelago.sample_point(candidate, dist) {
+            let snapped = sampled.point();
+            let midpoint = fallback.lerp(snapped, 0.5);
+            if self.archipelago.sample_point(midpoint, dist).is_ok() {
+                return snapped;
+            }
+        }
+
+        // 候选点已越出常规采样容差或跨过墙体缝隙，沿 `fallback -> candidate` 确定性二分回拉。
+        let mut lo = 0.0_f32;
+        let mut hi = 1.0_f32;
+        let mut best = self
+            .archipelago
+            .sample_point(fallback, dist)
+            .map_or(fallback, |p| p.point());
+        for _ in 0..BOUNDARY_CLAMP_BISECT_STEPS {
+            let mid_t = (lo + hi) * 0.5;
+            let probe = fallback.lerp(candidate, mid_t);
+            if let Ok(sampled) = self.archipelago.sample_point(probe, dist) {
+                best = sampled.point();
+                lo = mid_t;
+            } else {
+                hi = mid_t;
+            }
+        }
+        best
+    }
+
+    /// 同步代理状态并将越界位置按 `sample_point` 确定性回拉至合法 NavMesh 边界。
+    pub fn sync_agent_state_clamped(
+        &mut self,
+        agent_handle: u64,
+        position: Vec3,
+        velocity: Vec3,
+    ) -> Result<Vec3, NavMeshError> {
+        let (agent_id, prev_pos, is_traversing) = {
+            let entry = self
+                .agents
+                .get(&agent_handle)
+                .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+            let prev = self
+                .archipelago
+                .get_agent(entry.id)
+                .map_or(entry.last_anchor_pos, |a| a.position);
+            (
+                entry.id,
+                prev,
+                matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. }),
+            )
+        };
+
+        let clamped = if is_traversing || self.islands.is_empty() {
+            position
+        } else {
+            self.clamp_position_to_navmesh(position, prev_pos)
+        };
+
+        let agent = self
+            .archipelago
+            .get_agent_mut(agent_id)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        agent.position = clamped;
+        agent.velocity = velocity;
+        Ok(clamped)
+    }
+
+    /// 按当前期望速度积分单帧位移并执行 `sample_point` 边界回拉，返回合法 NavMesh 坐标。
+    pub fn integrate_agent_motion(
+        &mut self,
+        agent_handle: u64,
+        delta_time: f32,
+    ) -> Result<Vec3, NavMeshError> {
+        let dt = if delta_time.is_finite() && delta_time > 0.0 {
+            delta_time
+        } else {
+            1.0 / 60.0
+        };
+        let (agent_id, current_pos, desired_vel, is_traversing) = {
+            let entry = self
+                .agents
+                .get(&agent_handle)
+                .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+            let agent = self
+                .archipelago
+                .get_agent(entry.id)
+                .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+            let vel = entry
+                .desired_velocity_override
+                .unwrap_or_else(|| *agent.get_desired_velocity());
+            (
+                entry.id,
+                agent.position,
+                vel,
+                matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. }),
+            )
+        };
+
+        if is_traversing {
+            return Ok(current_pos);
+        }
+
+        let candidate = current_pos + desired_vel * dt;
+        let clamped = if self.islands.is_empty() {
+            candidate
+        } else {
+            self.clamp_position_to_navmesh(candidate, current_pos)
+        };
+        let effective_vel = (clamped - current_pos) / dt;
+
+        let agent = self
+            .archipelago
+            .get_agent_mut(agent_id)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        agent.position = clamped;
+        agent.velocity = effective_vel;
+        Ok(clamped)
+    }
+
+    /// 死亡或受控取消导航：若正在穿越 `AnimationLink` 则安全回落，并清空目标与速度。
+    pub fn cancel_agent_for_death(&mut self, agent_handle: u64) -> Result<Vec3, NavMeshError> {
+        let is_traversing = matches!(
+            self.agents.get(&agent_handle).map(|e| e.link_phase),
+            Some(AnimationLinkPhase::Traversing { .. })
+        );
+        let recovered = if is_traversing {
+            self.abort_animation_link_traversal(agent_handle)?
+        } else {
+            let (agent_id, pos) = {
+                let entry = self
+                    .agents
+                    .get(&agent_handle)
+                    .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+                let agent = self
+                    .archipelago
+                    .get_agent(entry.id)
+                    .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+                (entry.id, agent.position)
+            };
+            let clamped = if self.islands.is_empty() {
+                pos
+            } else {
+                self.clamp_position_to_navmesh(pos, pos)
+            };
+            if let Some(agent) = self.archipelago.get_agent_mut(agent_id) {
+                agent.position = clamped;
+            }
+            clamped
+        };
+
+        let entry = self
+            .agents
+            .get_mut(&agent_handle)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        entry.stall_ticks = 0;
+        entry.deadlock_mode = DeadlockMode::None;
+        entry.desired_velocity_override = None;
+        entry.last_anchor_pos = recovered;
+        if let Some(agent) = self.archipelago.get_agent_mut(entry.id) {
+            agent.current_target = None;
+            agent.velocity = Vec3::ZERO;
+        }
+        Ok(recovered)
     }
 
     /// 在 NavMesh 上采样最近合法点。
@@ -1101,7 +1410,8 @@ impl NavRuntime {
             .archipelago
             .sample_point(end, dist)
             .map_err(|err| NavMeshError::SamplePointFailed(err.to_string()))?;
-        let empty_overrides = HashMap::new();
+        // `landmass::Archipelago::find_path` 签名要求传入只读覆写映射，此处仅传空映射且不遍历。
+        let empty_overrides = std::collections::HashMap::new();
         let steps = self
             .archipelago
             .find_path(
@@ -1129,7 +1439,7 @@ impl NavRuntime {
             .collect())
     }
 
-    /// 推进一帧 `landmass` 寻路、ORCA 避障与 `AnimationLink` 状态同步。
+    /// 推进一帧 `landmass` 寻路、ORCA 避障、窄门 30-tick 破死锁与 `AnimationLink` 状态同步。
     pub fn step(&mut self, delta_time: f32) {
         let dt = if delta_time.is_finite() && delta_time > 0.0 {
             delta_time
@@ -1138,7 +1448,26 @@ impl NavRuntime {
         };
         self.archipelago.update(dt);
 
-        // 按 `BTreeMap` 有序遍历代理，同步链接态与窄门对称死锁偏置。
+        // 先按 `BTreeMap` 顺序采样只读代理快照，避免二次借用并保持 100% 确定性。
+        self.step_snapshots.clear();
+        for (&handle, entry) in &self.agents {
+            if let Some(agent) = self.archipelago.get_agent(entry.id) {
+                self.step_snapshots.push(AgentStepSnapshot {
+                    handle,
+                    position: agent.position,
+                    desired_velocity: *agent.get_desired_velocity(),
+                    target: agent.current_target,
+                    radius: agent.radius,
+                    state: agent.state(),
+                    is_traversing: matches!(
+                        entry.link_phase,
+                        AnimationLinkPhase::Traversing { .. }
+                    ),
+                });
+            }
+        }
+
+        // 按 `BTreeMap` 有序遍历代理，同步链接态与窄门 30-tick 破死锁状态机。
         for (&handle, entry) in &mut self.agents {
             entry.desired_velocity_override = None;
             let Some(agent) = self.archipelago.get_agent(entry.id) else {
@@ -1148,6 +1477,7 @@ impl NavRuntime {
             match entry.link_phase {
                 AnimationLinkPhase::Traversing { .. } => {
                     entry.stall_ticks = 0;
+                    entry.deadlock_mode = DeadlockMode::None;
                     continue;
                 }
                 AnimationLinkPhase::Recovering { .. } => {
@@ -1166,42 +1496,176 @@ impl NavRuntime {
                 entry.link_phase = AnimationLinkPhase::Idle;
             }
 
-            if agent.state() == AgentState::Moving {
-                let moved = agent.position.distance(entry.last_anchor_pos);
-                if moved < STALL_DISTANCE_EPSILON {
-                    entry.stall_ticks = entry.stall_ticks.saturating_add(1);
-                } else {
-                    entry.stall_ticks = 0;
-                    entry.last_anchor_pos = agent.position;
-                }
+            if agent.state() != AgentState::Moving {
+                entry.stall_ticks = 0;
+                entry.deadlock_mode = DeadlockMode::None;
+                entry.last_anchor_pos = agent.position;
+                continue;
+            }
 
-                // 连续停滞超过阈值时，按 `handle` 奇偶施加确定性切向微偏置打破窄门对称死锁。
-                if entry.stall_ticks >= STALL_TICK_THRESHOLD {
-                    let base = *agent.get_desired_velocity();
-                    let forward = Vec3::new(base.x, 0.0, base.z);
-                    let speed = forward.length().max(agent.desired_speed * 0.5);
-                    let dir = if forward.length_squared() > 1e-6 {
-                        forward.normalize()
-                    } else if let Some(target) = agent.current_target {
-                        let delta = Vec3::new(
-                            target.x - agent.position.x,
-                            0.0,
-                            target.z - agent.position.z,
-                        );
-                        delta.normalize_or_zero()
+            let base = *agent.get_desired_velocity();
+            let to_target = horizontal_intent_dir(agent.position, base, agent.current_target);
+            let active_mode = entry.deadlock_mode;
+
+            match active_mode {
+                DeadlockMode::Yielding {
+                    remaining_ticks,
+                    other_handle,
+                    retreat_dir,
+                } => {
+                    let cleared = self
+                        .step_snapshots
+                        .iter()
+                        .find(|s| s.handle == other_handle)
+                        .is_none_or(|other| {
+                            let sep = agent.position.distance(other.position);
+                            let safe_dist = (agent.radius + other.radius) * 3.5;
+                            let delta = Vec3::new(
+                                other.position.x - agent.position.x,
+                                0.0,
+                                other.position.z - agent.position.z,
+                            );
+                            let passed = other.state == AgentState::ReachedTarget
+                                || (remaining_ticks <= DEADLOCK_YIELD_TICKS.saturating_sub(8)
+                                    && to_target.length_squared() > 1e-6
+                                    && delta.dot(to_target) < -0.1);
+                            sep > safe_dist || passed
+                        });
+
+                    if cleared || remaining_ticks <= 1 {
+                        entry.deadlock_mode = DeadlockMode::None;
+                        entry.stall_ticks = 0;
+                        entry.last_anchor_pos = agent.position;
                     } else {
-                        Vec3::ZERO
-                    };
-                    if dir.length_squared() > 1e-6 {
-                        let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                        let tangent = Vec3::new(-dir.z * sign, 0.0, dir.x * sign);
-                        let nudged = (dir * 0.8 + tangent * 0.6).normalize_or_zero() * speed;
-                        entry.desired_velocity_override = Some(nudged);
+                        entry.deadlock_mode = DeadlockMode::Yielding {
+                            remaining_ticks: remaining_ticks - 1,
+                            other_handle,
+                            retreat_dir,
+                        };
+                        entry.desired_velocity_override =
+                            Some(retreat_dir * (agent.desired_speed * 0.95));
                     }
+                    continue;
                 }
+                DeadlockMode::Proceeding {
+                    remaining_ticks,
+                    other_handle,
+                } => {
+                    if remaining_ticks <= 1 {
+                        entry.deadlock_mode = DeadlockMode::None;
+                        entry.stall_ticks = 0;
+                        entry.last_anchor_pos = agent.position;
+                    } else {
+                        entry.deadlock_mode = DeadlockMode::Proceeding {
+                            remaining_ticks: remaining_ticks - 1,
+                            other_handle,
+                        };
+                        if to_target.length_squared() > 1e-6 {
+                            let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                            let side = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
+                            let drive = (to_target * 0.96 + side * 0.28).normalize_or_zero()
+                                * agent.desired_speed;
+                            entry.desired_velocity_override = Some(drive);
+                        }
+                    }
+                    continue;
+                }
+                DeadlockMode::TangentialNudge { remaining_ticks } => {
+                    if remaining_ticks <= 1 {
+                        entry.deadlock_mode = DeadlockMode::None;
+                        entry.stall_ticks = 0;
+                        entry.last_anchor_pos = agent.position;
+                    } else {
+                        entry.deadlock_mode = DeadlockMode::TangentialNudge {
+                            remaining_ticks: remaining_ticks - 1,
+                        };
+                        if to_target.length_squared() > 1e-6 {
+                            let speed = Vec3::new(base.x, 0.0, base.z)
+                                .length()
+                                .max(agent.desired_speed * 0.6);
+                            let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                            let tangent = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
+                            let nudged =
+                                (to_target * 0.8 + tangent * 0.6).normalize_or_zero() * speed;
+                            entry.desired_velocity_override = Some(nudged);
+                        }
+                    }
+                    continue;
+                }
+                DeadlockMode::None => {}
+            }
+
+            let opposing = find_opposing_blocker(
+                &self.step_snapshots,
+                handle,
+                agent.position,
+                agent.radius,
+                to_target,
+            );
+            let moved = agent.position.distance(entry.last_anchor_pos);
+            let effective_eps = if opposing.is_some() {
+                STALL_DISTANCE_EPSILON * 2.5
+            } else {
+                STALL_DISTANCE_EPSILON
+            };
+            if moved < effective_eps {
+                entry.stall_ticks = entry.stall_ticks.saturating_add(1);
             } else {
                 entry.stall_ticks = 0;
                 entry.last_anchor_pos = agent.position;
+            }
+
+            // 连续 30 Tick 有效前进不足时，确定性判定让行 / 优先通行 / 切向偏置破死锁。
+            if entry.stall_ticks >= DEADLOCK_STALL_TICKS {
+                self.deadlock_break_count = self.deadlock_break_count.saturating_add(1);
+                if let Some(other) = opposing {
+                    if handle > other.handle {
+                        let away = Vec3::new(
+                            agent.position.x - other.position.x,
+                            0.0,
+                            agent.position.z - other.position.z,
+                        )
+                        .normalize_or_zero();
+                        let back = if away.length_squared() > 1e-6 {
+                            away
+                        } else {
+                            -to_target
+                        };
+                        let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                        let side = Vec3::new(-back.z * sign, 0.0, back.x * sign);
+                        let retreat_dir = (back * 0.85 + side * 0.52).normalize_or_zero();
+                        entry.deadlock_mode = DeadlockMode::Yielding {
+                            remaining_ticks: DEADLOCK_YIELD_TICKS,
+                            other_handle: other.handle,
+                            retreat_dir,
+                        };
+                        entry.desired_velocity_override =
+                            Some(retreat_dir * (agent.desired_speed * 0.95));
+                    } else {
+                        entry.deadlock_mode = DeadlockMode::Proceeding {
+                            remaining_ticks: DEADLOCK_PROCEED_TICKS,
+                            other_handle: other.handle,
+                        };
+                        if to_target.length_squared() > 1e-6 {
+                            let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                            let side = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
+                            let drive = (to_target * 0.96 + side * 0.28).normalize_or_zero()
+                                * agent.desired_speed;
+                            entry.desired_velocity_override = Some(drive);
+                        }
+                    }
+                } else if to_target.length_squared() > 1e-6 {
+                    let speed = Vec3::new(base.x, 0.0, base.z)
+                        .length()
+                        .max(agent.desired_speed * 0.6);
+                    let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                    let tangent = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
+                    let nudged = (to_target * 0.8 + tangent * 0.6).normalize_or_zero() * speed;
+                    entry.deadlock_mode = DeadlockMode::TangentialNudge {
+                        remaining_ticks: DEADLOCK_NUDGE_TICKS,
+                    };
+                    entry.desired_velocity_override = Some(nudged);
+                }
             }
         }
     }
@@ -1249,6 +1713,9 @@ impl NavRuntime {
             safe_entry_point,
             progress: 0.0,
         };
+        entry.stall_ticks = 0;
+        entry.deadlock_mode = DeadlockMode::None;
+        entry.desired_velocity_override = None;
         Ok(())
     }
 
@@ -1366,6 +1833,8 @@ impl NavRuntime {
         };
         entry.last_anchor_pos = recovered;
         entry.stall_ticks = 0;
+        entry.deadlock_mode = DeadlockMode::None;
+        entry.desired_velocity_override = None;
         Ok(recovered)
     }
 
@@ -1403,6 +1872,28 @@ impl NavRuntime {
         self.agents.get(&agent_handle).map(|entry| entry.link_phase)
     }
 
+    /// 读取代理当前的连续停滞 Tick 计数。
+    #[must_use]
+    pub fn agent_stall_ticks(&self, agent_handle: u64) -> Option<u32> {
+        self.agents
+            .get(&agent_handle)
+            .map(|entry| entry.stall_ticks)
+    }
+
+    /// 判断代理当前是否处于窄门破死锁让行或通行窗口内。
+    #[must_use]
+    pub fn agent_deadlock_active(&self, agent_handle: u64) -> Option<bool> {
+        self.agents
+            .get(&agent_handle)
+            .map(|entry| !matches!(entry.deadlock_mode, DeadlockMode::None))
+    }
+
+    /// 返回累计触发的窄门破死锁次数。
+    #[must_use]
+    pub const fn deadlock_break_count(&self) -> u64 {
+        self.deadlock_break_count
+    }
+
     /// 返回当前活跃导航代理总数。
     #[must_use]
     pub fn agent_count(&self) -> usize {
@@ -1437,6 +1928,344 @@ impl NavRuntime {
             }
         }
         *hasher.finalize().as_bytes()
+    }
+}
+
+impl PieParticipant for NavRuntime {
+    fn participant_name(&self) -> &'static str {
+        "unbound_engine_nav::runtime"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        let islands = self
+            .islands
+            .iter()
+            .map(|(&handle, rec)| IslandPieSnapshot {
+                handle,
+                mesh: Arc::clone(&rec.mesh),
+                translation: rec.translation,
+                rotation: rec.rotation,
+            })
+            .collect();
+        let links = self
+            .links
+            .iter()
+            .map(|(&handle, rec)| LinkPieSnapshot {
+                handle,
+                start_edge: rec.start_edge,
+                end_edge: rec.end_edge,
+                kind: rec.kind,
+                cost: rec.cost,
+                bidirectional: rec.bidirectional,
+            })
+            .collect();
+        let agents = self
+            .agents
+            .iter()
+            .filter_map(|(&handle, entry)| {
+                let agent = self.archipelago.get_agent(entry.id)?;
+                Some(AgentPieSnapshot {
+                    handle,
+                    position: agent.position,
+                    velocity: agent.velocity,
+                    target: agent.current_target,
+                    config: entry.config,
+                    link_phase: entry.link_phase,
+                    last_anchor_pos: entry.last_anchor_pos,
+                    stall_ticks: entry.stall_ticks,
+                    deadlock_mode: entry.deadlock_mode,
+                    desired_velocity_override: entry.desired_velocity_override,
+                })
+            })
+            .collect();
+
+        self.pie_snapshot = Some(NavRuntimePieSnapshot {
+            next_handle: self.next_handle,
+            deadlock_break_count: self.deadlock_break_count,
+            islands,
+            links,
+            agents,
+        });
+    }
+
+    fn reset_pie_state(&mut self) {
+        for (_, entry) in std::mem::take(&mut self.agents) {
+            self.archipelago.remove_agent(entry.id);
+        }
+        for (_, link) in std::mem::take(&mut self.links) {
+            self.archipelago.remove_animation_link(link.id);
+        }
+        self.link_id_to_handle.clear();
+        for (_, island) in std::mem::take(&mut self.islands) {
+            self.archipelago.remove_island(island.id);
+        }
+        self.next_handle = 1;
+        self.deadlock_break_count = 0;
+        self.step_snapshots.clear();
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        let Some(saved) = self.pie_snapshot.take() else {
+            return;
+        };
+        self.reset_pie_state();
+        self.next_handle = saved.next_handle;
+        self.deadlock_break_count = saved.deadlock_break_count;
+
+        for snap in saved.islands {
+            let id = self.archipelago.add_island(Island::new(
+                LandmassTransform {
+                    translation: snap.translation,
+                    rotation: snap.rotation,
+                },
+                Arc::clone(&snap.mesh),
+            ));
+            self.islands.insert(
+                snap.handle,
+                IslandRecord {
+                    id,
+                    mesh: snap.mesh,
+                    translation: snap.translation,
+                    rotation: snap.rotation,
+                },
+            );
+        }
+
+        for snap in saved.links {
+            let id = self.archipelago.add_animation_link(AnimationLink {
+                start_edge: snap.start_edge,
+                end_edge: snap.end_edge,
+                kind: snap.kind,
+                cost: snap.cost,
+                bidirectional: snap.bidirectional,
+            });
+            self.links.insert(
+                snap.handle,
+                AnimationLinkRecord {
+                    id,
+                    start_edge: snap.start_edge,
+                    end_edge: snap.end_edge,
+                    kind: snap.kind,
+                    cost: snap.cost,
+                    bidirectional: snap.bidirectional,
+                },
+            );
+            self.link_id_to_handle.insert(id, snap.handle);
+        }
+
+        for snap in saved.agents {
+            let mut agent = Agent::create(
+                snap.position,
+                snap.velocity,
+                snap.config.radius,
+                snap.config.desired_speed,
+                snap.config.max_speed,
+            );
+            agent.current_target = snap.target;
+            agent.target_reached_condition =
+                TargetReachedCondition::Distance(snap.config.target_reached_distance);
+            let id = self.archipelago.add_agent(agent);
+            self.agents.insert(
+                snap.handle,
+                NavAgentEntry {
+                    id,
+                    config: snap.config,
+                    link_phase: snap.link_phase,
+                    last_anchor_pos: snap.last_anchor_pos,
+                    stall_ticks: snap.stall_ticks,
+                    deadlock_mode: snap.deadlock_mode,
+                    desired_velocity_override: snap.desired_velocity_override,
+                },
+            );
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.next_handle.to_le_bytes());
+        hasher.update(&self.deadlock_break_count.to_le_bytes());
+
+        hasher.update(&(self.islands.len() as u64).to_le_bytes());
+        for (&handle, island) in &self.islands {
+            hasher.update(&handle.to_le_bytes());
+            hash_vec3(&mut hasher, island.translation);
+            hasher.update(&normalize_f32_bits(island.rotation).to_le_bytes());
+        }
+
+        hasher.update(&(self.links.len() as u64).to_le_bytes());
+        for (&handle, link) in &self.links {
+            hasher.update(&handle.to_le_bytes());
+            hash_vec3(&mut hasher, link.start_edge.0);
+            hash_vec3(&mut hasher, link.start_edge.1);
+            hash_vec3(&mut hasher, link.end_edge.0);
+            hash_vec3(&mut hasher, link.end_edge.1);
+            hasher.update(&(link.kind as u64).to_le_bytes());
+            hasher.update(&normalize_f32_bits(link.cost).to_le_bytes());
+            hasher.update(&[u8::from(link.bidirectional)]);
+        }
+
+        hasher.update(&(self.agents.len() as u64).to_le_bytes());
+        for (&handle, entry) in &self.agents {
+            hasher.update(&handle.to_le_bytes());
+            if let Some(agent) = self.archipelago.get_agent(entry.id) {
+                hash_vec3(&mut hasher, agent.position);
+                hash_vec3(&mut hasher, agent.velocity);
+                match agent.current_target {
+                    Some(target) => {
+                        hasher.update(&[1]);
+                        hash_vec3(&mut hasher, target);
+                    }
+                    None => {
+                        hasher.update(&[0]);
+                    }
+                }
+            }
+            hasher.update(&normalize_f32_bits(entry.config.radius).to_le_bytes());
+            hasher.update(&normalize_f32_bits(entry.config.desired_speed).to_le_bytes());
+            hasher.update(&normalize_f32_bits(entry.config.max_speed).to_le_bytes());
+            hash_vec3(&mut hasher, entry.last_anchor_pos);
+            hasher.update(&entry.stall_ticks.to_le_bytes());
+            hash_link_phase(&mut hasher, entry.link_phase);
+            hash_deadlock_mode(&mut hasher, entry.deadlock_mode);
+            match entry.desired_velocity_override {
+                Some(vel) => {
+                    hasher.update(&[1]);
+                    hash_vec3(&mut hasher, vel);
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+        }
+        *hasher.finalize().as_bytes()
+    }
+}
+
+/// 提取代理在水平面上的单位前进意图方向（优先使用当前目标方向，回退至期望速度）。
+fn horizontal_intent_dir(position: Vec3, desired_velocity: Vec3, target: Option<Vec3>) -> Vec3 {
+    if let Some(target_pos) = target {
+        let delta = Vec3::new(target_pos.x - position.x, 0.0, target_pos.z - position.z);
+        if delta.length_squared() > 1e-6 {
+            return delta.normalize();
+        }
+    }
+    let forward = Vec3::new(desired_velocity.x, 0.0, desired_velocity.z);
+    forward.normalize_or_zero()
+}
+
+/// 查找与当前代理近距离对冲的确定性阻挡代理（按最近距离、次按句柄升序决胜）。
+fn find_opposing_blocker(
+    snapshots: &[AgentStepSnapshot],
+    self_handle: u64,
+    self_pos: Vec3,
+    self_radius: f32,
+    self_dir: Vec3,
+) -> Option<AgentStepSnapshot> {
+    if self_dir.length_squared() <= 1e-6 {
+        return None;
+    }
+    let mut best: Option<(f32, AgentStepSnapshot)> = None;
+    for &other in snapshots {
+        if other.handle == self_handle || other.is_traversing || other.state != AgentState::Moving {
+            continue;
+        }
+        let max_dist = (self_radius + other.radius) * 3.5;
+        let delta = Vec3::new(
+            other.position.x - self_pos.x,
+            0.0,
+            other.position.z - self_pos.z,
+        );
+        let dist_sq = delta.length_squared();
+        if dist_sq > max_dist * max_dist {
+            continue;
+        }
+        let other_dir = horizontal_intent_dir(other.position, other.desired_velocity, other.target);
+        if other_dir.length_squared() <= 1e-6 {
+            continue;
+        }
+        // 判定双方意图相向，且对方位于当前代理前方半空间或几乎重合。
+        let opposing_intent = self_dir.dot(other_dir) < -0.25;
+        let ahead_or_touching = dist_sq <= 1e-4 || delta.normalize().dot(self_dir) > -0.15;
+        if !opposing_intent || !ahead_or_touching {
+            continue;
+        }
+        match best {
+            None => best = Some((dist_sq, other)),
+            Some((best_dist_sq, best_other)) => {
+                if dist_sq < best_dist_sq - 1e-6
+                    || ((dist_sq - best_dist_sq).abs() <= 1e-6 && other.handle < best_other.handle)
+                {
+                    best = Some((dist_sq, other));
+                }
+            }
+        }
+    }
+    best.map(|(_, other)| other)
+}
+
+fn hash_link_phase(hasher: &mut blake3::Hasher, phase: AnimationLinkPhase) {
+    match phase {
+        AnimationLinkPhase::Idle => {
+            hasher.update(&[0]);
+        }
+        AnimationLinkPhase::Approaching {
+            link_handle,
+            start_point,
+            end_point,
+        } => {
+            hasher.update(&[1]);
+            hasher.update(&link_handle.unwrap_or(0).to_le_bytes());
+            hash_vec3(hasher, start_point);
+            hash_vec3(hasher, end_point);
+        }
+        AnimationLinkPhase::Traversing {
+            link_handle,
+            start_point,
+            end_point,
+            safe_entry_point,
+            progress,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&link_handle.unwrap_or(0).to_le_bytes());
+            hash_vec3(hasher, start_point);
+            hash_vec3(hasher, end_point);
+            hash_vec3(hasher, safe_entry_point);
+            hasher.update(&normalize_f32_bits(progress).to_le_bytes());
+        }
+        AnimationLinkPhase::Recovering { target_point } => {
+            hasher.update(&[3]);
+            hash_vec3(hasher, target_point);
+        }
+    }
+}
+
+fn hash_deadlock_mode(hasher: &mut blake3::Hasher, mode: DeadlockMode) {
+    match mode {
+        DeadlockMode::None => {
+            hasher.update(&[0]);
+        }
+        DeadlockMode::Yielding {
+            remaining_ticks,
+            other_handle,
+            retreat_dir,
+        } => {
+            hasher.update(&[1]);
+            hasher.update(&remaining_ticks.to_le_bytes());
+            hasher.update(&other_handle.to_le_bytes());
+            hash_vec3(hasher, retreat_dir);
+        }
+        DeadlockMode::Proceeding {
+            remaining_ticks,
+            other_handle,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&remaining_ticks.to_le_bytes());
+            hasher.update(&other_handle.to_le_bytes());
+        }
+        DeadlockMode::TangentialNudge { remaining_ticks } => {
+            hasher.update(&[3]);
+            hasher.update(&remaining_ticks.to_le_bytes());
+        }
     }
 }
 

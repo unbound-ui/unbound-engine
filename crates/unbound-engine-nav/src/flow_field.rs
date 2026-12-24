@@ -1,14 +1,18 @@
 //! 全整数二维 Flow Field 导航场实现。
 //!
 //! 面向千级大群同屏追击场景，代价场、积分场与流向场全程采用整数运算与确定性平票规则，
-//! 零浮点非确定性漂移，并支持与 `unbound_engine_core::spatial` 分离力协同。
+//! 零浮点非确定性漂移，支持固定帧刷新预算、不可达目标 BFS 代理格回退、
+//! `unbound_engine_core::spatial` 零分配分离缓冲协同，以及 `PieParticipant` 零泄漏清理。
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::fmt;
 
+use unbound_engine_core::PieParticipant;
 use unbound_engine_core::math::Vec2;
-use unbound_engine_core::spatial::{CircleBody, SpatialHashGrid, solve_circle_separations};
+use unbound_engine_core::spatial::{
+    CircleBody, SpatialHashGrid, solve_circle_separations_with_scratch,
+};
 
 /// 正交四邻域基础移动代价。
 pub const CARDINAL_COST: u32 = 10;
@@ -24,6 +28,9 @@ pub const IMPASSABLE_CELL: u8 = u8::MAX;
 
 /// 默认可行走网格单元的地形代价倍率。
 pub const DEFAULT_WALKABLE_COST: u8 = 1;
+
+/// 大群场景推荐的默认最小重建间隔 Tick（60 Hz 下约 `133ms`，落在 `6–10` Tick 预算区间内）。
+pub const DEFAULT_REBUILD_INTERVAL_TICKS: u64 = 8;
 
 /// 允许的最大网格单元总数，防止异常配置导致内存溢出。
 const MAX_GRID_CELLS: usize = 1_048_576;
@@ -135,9 +142,24 @@ impl fmt::Display for FlowFieldError {
 
 impl std::error::Error for FlowFieldError {}
 
+/// 进入 PIE 前保存的 Flow Field 只读编辑态快照。
+#[derive(Debug, Clone)]
+struct FlowFieldPieSnapshot {
+    cost_field: Vec<u8>,
+    integration_field: Vec<u32>,
+    flow_field: Vec<FlowDir>,
+    goals: Vec<GridCoord>,
+    resolved_goals: Vec<GridCoord>,
+    dirty: bool,
+    last_rebuild_tick: Option<u64>,
+    min_rebuild_interval_ticks: u64,
+    rebuild_count: u64,
+}
+
 /// 全整数二维 Flow Field 网格。
 ///
-/// 维护代价场、积分场与离散流向场，并复用求解缓存以降低热路径堆分配。
+/// 维护代价场、积分场与离散流向场，并预留求解与目标规范化工作缓冲，
+/// 保证稳态刷新路径零堆分配。
 #[derive(Debug, Clone)]
 pub struct FlowFieldGrid {
     width: u32,
@@ -148,12 +170,16 @@ pub struct FlowFieldGrid {
     integration_field: Vec<u32>,
     flow_field: Vec<FlowDir>,
     goals: Vec<GridCoord>,
+    resolved_goals: Vec<GridCoord>,
+    goals_scratch: Vec<GridCoord>,
     dirty: bool,
     last_rebuild_tick: Option<u64>,
     min_rebuild_interval_ticks: u64,
+    rebuild_count: u64,
     open_heap: BinaryHeap<Reverse<(u32, usize)>>,
     bfs_queue: VecDeque<usize>,
     bfs_visited: Vec<u8>,
+    pie_snapshot: Option<FlowFieldPieSnapshot>,
 }
 
 impl FlowFieldGrid {
@@ -177,6 +203,7 @@ impl FlowFieldGrid {
             return Err(FlowFieldError::GridTooLarge { width, height });
         }
 
+        let scratch_cap = cell_count.min(16_384);
         Ok(Self {
             width,
             height,
@@ -185,13 +212,17 @@ impl FlowFieldGrid {
             cost_field: vec![DEFAULT_WALKABLE_COST; cell_count],
             integration_field: vec![UNREACHABLE_COST; cell_count],
             flow_field: vec![FlowDir::ZERO; cell_count],
-            goals: Vec::new(),
+            goals: Vec::with_capacity(8),
+            resolved_goals: Vec::with_capacity(8),
+            goals_scratch: Vec::with_capacity(8),
             dirty: true,
             last_rebuild_tick: None,
             min_rebuild_interval_ticks: 0,
-            open_heap: BinaryHeap::new(),
-            bfs_queue: VecDeque::new(),
+            rebuild_count: 0,
+            open_heap: BinaryHeap::with_capacity(scratch_cap),
+            bfs_queue: VecDeque::with_capacity(scratch_cap),
             bfs_visited: vec![0; cell_count],
+            pie_snapshot: None,
         })
     }
 
@@ -225,9 +256,27 @@ impl FlowFieldGrid {
         self.dirty
     }
 
-    /// 设置最小重建间隔 Tick（用于大群场景刷新预算控制）。
+    /// 设置最小重建间隔 Tick（用于大群场景固定帧刷新预算控制）。
     pub fn set_min_rebuild_interval_ticks(&mut self, ticks: u64) {
         self.min_rebuild_interval_ticks = ticks;
+    }
+
+    /// 返回当前配置的最小重建间隔 Tick。
+    #[must_use]
+    pub const fn min_rebuild_interval_ticks(&self) -> u64 {
+        self.min_rebuild_interval_ticks
+    }
+
+    /// 返回最近一次执行重建的逻辑 Tick。
+    #[must_use]
+    pub const fn last_rebuild_tick(&self) -> Option<u64> {
+        self.last_rebuild_tick
+    }
+
+    /// 返回累计执行重建的次数（用于预算节流诊断与测试）。
+    #[must_use]
+    pub const fn rebuild_count(&self) -> u64 {
+        self.rebuild_count
     }
 
     /// 判断网格坐标是否在有效边界内。
@@ -339,17 +388,19 @@ impl FlowFieldGrid {
         self.cost(coord).is_some_and(|cost| cost != IMPASSABLE_CELL)
     }
 
-    /// 设置单目标或多目标集合（自动去重并排序，仅在目标变更时标脏）。
+    /// 设置单目标或多目标集合（复用内部 scratch 缓冲去重排序，稳态零堆分配，仅在目标变更时标脏）。
     pub fn set_goals(&mut self, goals: &[GridCoord]) {
-        let mut normalized: Vec<GridCoord> = goals
-            .iter()
-            .copied()
-            .filter(|coord| self.in_bounds(*coord))
-            .collect();
-        normalized.sort_unstable();
-        normalized.dedup();
-        if self.goals != normalized {
-            self.goals = normalized;
+        self.goals_scratch.clear();
+        for &coord in goals {
+            if self.in_bounds(coord) {
+                self.goals_scratch.push(coord);
+            }
+        }
+        self.goals_scratch.sort_unstable();
+        self.goals_scratch.dedup();
+        if self.goals != self.goals_scratch {
+            self.goals.clear();
+            self.goals.extend_from_slice(&self.goals_scratch);
             self.dirty = true;
         }
     }
@@ -360,7 +411,13 @@ impl FlowFieldGrid {
         &self.goals
     }
 
-    /// 按冷却预算条件重建积分场与流向场；实际执行重建时返回 `true`。
+    /// 返回最近一次重建实际解析后的有效目标格列表（含不可达目标的 BFS 代理格）。
+    #[must_use]
+    pub fn resolved_goals(&self) -> &[GridCoord] {
+        &self.resolved_goals
+    }
+
+    /// 按固定冷却帧预算条件重建积分场与流向场；实际执行重建时返回 `true`。
     pub fn rebuild_if_needed(&mut self, current_tick: u64) -> bool {
         if !self.dirty {
             return false;
@@ -375,7 +432,7 @@ impl FlowFieldGrid {
         true
     }
 
-    /// 立即执行全整数多源 Dijkstra 积分场求解与 8 方向无切角流向场生成。
+    /// 立即执行全整数多源 Dijkstra 积分场求解与 8 方向无切角流向场生成（稳态零堆分配）。
     ///
     /// 若某目标格落在障碍物内，会通过确定性 BFS 选取最近的可行走代理格作为汇聚点，
     /// 避免目标置墙内导致全图失效或崩溃。
@@ -383,40 +440,66 @@ impl FlowFieldGrid {
         self.integration_field.fill(UNREACHABLE_COST);
         self.flow_field.fill(FlowDir::ZERO);
         self.open_heap.clear();
+        self.resolved_goals.clear();
 
-        let goals_snapshot = self.goals.clone();
-        for goal in goals_snapshot {
+        for goal_pos in 0..self.goals.len() {
+            let goal = self.goals[goal_pos];
             let resolved_idx = match self.cell_index(goal) {
                 Some(idx) if self.cost_field[idx] != IMPASSABLE_CELL => Some(idx),
                 Some(idx) => self.find_nearest_walkable_bfs(idx),
                 None => None,
             };
-            if let Some(idx) = resolved_idx
-                && self.integration_field[idx] != 0
-            {
-                self.integration_field[idx] = 0;
-                self.open_heap.push(Reverse((0, idx)));
+            if let Some(idx) = resolved_idx {
+                let resolved_coord = self.coord_from_index(idx);
+                if !self.resolved_goals.contains(&resolved_coord) {
+                    self.resolved_goals.push(resolved_coord);
+                }
+                if self.integration_field[idx] != 0 {
+                    self.integration_field[idx] = 0;
+                    self.open_heap.push(Reverse((0, idx)));
+                }
             }
         }
+
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let w_isize = w as isize;
+        let h_isize = h as isize;
 
         // 全整数多源 Dijkstra，按 `(cost, cell_index)` 字典序出队确保 100% 确定性。
         while let Some(Reverse((current_cost, current_idx))) = self.open_heap.pop() {
             if current_cost > self.integration_field[current_idx] {
                 continue;
             }
-            let coord = self.coord_from_index(current_idx);
+            let cx = current_idx % w;
+            let cy = current_idx / w;
+            let cx_isize = cx as isize;
+            let cy_isize = cy as isize;
+
             for &(dx, dy, step_cost) in &NEIGHBOR_OFFSETS {
-                let Some(next_coord) = self.step_neighbor(coord, dx, dy) else {
-                    continue;
-                };
-                if !self.can_traverse_step(coord, dx, dy) {
+                let nx_i = cx_isize + isize::from(dx);
+                let ny_i = cy_isize + isize::from(dy);
+                if nx_i < 0 || ny_i < 0 || nx_i >= w_isize || ny_i >= h_isize {
                     continue;
                 }
-                let Some(next_idx) = self.cell_index(next_coord) else {
+                let nx = nx_i as usize;
+                let ny = ny_i as usize;
+                let next_idx = ny * w + nx;
+                let raw_cost = self.cost_field[next_idx];
+                if raw_cost == IMPASSABLE_CELL {
                     continue;
-                };
-                let cell_cost = u32::from(self.cost_field[next_idx]);
-                let candidate = current_cost.saturating_add(step_cost.saturating_mul(cell_cost));
+                }
+                if dx != 0 && dy != 0 {
+                    let ortho_x_idx = cy * w + nx;
+                    let ortho_y_idx = ny * w + cx;
+                    if self.cost_field[ortho_x_idx] == IMPASSABLE_CELL
+                        || self.cost_field[ortho_y_idx] == IMPASSABLE_CELL
+                    {
+                        continue;
+                    }
+                }
+                let candidate =
+                    current_cost.saturating_add(step_cost.saturating_mul(u32::from(raw_cost)));
                 if candidate < self.integration_field[next_idx] {
                     self.integration_field[next_idx] = candidate;
                     self.open_heap.push(Reverse((candidate, next_idx)));
@@ -436,20 +519,34 @@ impl FlowFieldGrid {
                 continue;
             }
 
-            let coord = self.coord_from_index(idx);
+            let cx = idx % w;
+            let cy = idx / w;
+            let cx_isize = cx as isize;
+            let cy_isize = cy as isize;
             let mut best_cost = current_cost;
             let mut best_dir = FlowDir::ZERO;
 
             for &(dx, dy, _) in &NEIGHBOR_OFFSETS {
-                let Some(next_coord) = self.step_neighbor(coord, dx, dy) else {
-                    continue;
-                };
-                if !self.can_traverse_step(coord, dx, dy) {
+                let nx_i = cx_isize + isize::from(dx);
+                let ny_i = cy_isize + isize::from(dy);
+                if nx_i < 0 || ny_i < 0 || nx_i >= w_isize || ny_i >= h_isize {
                     continue;
                 }
-                let Some(next_idx) = self.cell_index(next_coord) else {
+                let nx = nx_i as usize;
+                let ny = ny_i as usize;
+                let next_idx = ny * w + nx;
+                if self.cost_field[next_idx] == IMPASSABLE_CELL {
                     continue;
-                };
+                }
+                if dx != 0 && dy != 0 {
+                    let ortho_x_idx = cy * w + nx;
+                    let ortho_y_idx = ny * w + cx;
+                    if self.cost_field[ortho_x_idx] == IMPASSABLE_CELL
+                        || self.cost_field[ortho_y_idx] == IMPASSABLE_CELL
+                    {
+                        continue;
+                    }
+                }
                 let neighbor_cost = self.integration_field[next_idx];
                 if neighbor_cost < best_cost {
                     best_cost = neighbor_cost;
@@ -461,6 +558,7 @@ impl FlowFieldGrid {
         }
 
         self.dirty = false;
+        self.rebuild_count = self.rebuild_count.saturating_add(1);
     }
 
     /// 查询指定网格坐标的积分场代价；不可达返回 `UNREACHABLE_COST`。
@@ -518,6 +616,7 @@ impl FlowFieldGrid {
     }
 
     /// 检查从 `coord` 沿 `(dx, dy)` 移动是否合法，并严格禁止对角拐角切角。
+    #[cfg(test)]
     fn can_traverse_step(&self, coord: GridCoord, dx: i8, dy: i8) -> bool {
         let Some(target) = self.step_neighbor(coord, dx, dy) else {
             return false;
@@ -563,6 +662,119 @@ impl FlowFieldGrid {
     }
 }
 
+impl PieParticipant for FlowFieldGrid {
+    fn participant_name(&self) -> &'static str {
+        "unbound_engine_nav::flow_field"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(FlowFieldPieSnapshot {
+            cost_field: self.cost_field.clone(),
+            integration_field: self.integration_field.clone(),
+            flow_field: self.flow_field.clone(),
+            goals: self.goals.clone(),
+            resolved_goals: self.resolved_goals.clone(),
+            dirty: self.dirty,
+            last_rebuild_tick: self.last_rebuild_tick,
+            min_rebuild_interval_ticks: self.min_rebuild_interval_ticks,
+            rebuild_count: self.rebuild_count,
+        });
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.integration_field.fill(UNREACHABLE_COST);
+        self.flow_field.fill(FlowDir::ZERO);
+        self.goals.clear();
+        self.resolved_goals.clear();
+        self.goals_scratch.clear();
+        self.open_heap.clear();
+        self.bfs_queue.clear();
+        self.bfs_visited.fill(0);
+        self.dirty = true;
+        self.last_rebuild_tick = None;
+        self.rebuild_count = 0;
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(saved) = self.pie_snapshot.take() {
+            self.cost_field = saved.cost_field;
+            self.integration_field = saved.integration_field;
+            self.flow_field = saved.flow_field;
+            self.goals = saved.goals;
+            self.resolved_goals = saved.resolved_goals;
+            self.dirty = saved.dirty;
+            self.last_rebuild_tick = saved.last_rebuild_tick;
+            self.min_rebuild_interval_ticks = saved.min_rebuild_interval_ticks;
+            self.rebuild_count = saved.rebuild_count;
+            self.goals_scratch.clear();
+            self.open_heap.clear();
+            self.bfs_queue.clear();
+            self.bfs_visited.fill(0);
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.deterministic_hash());
+        hasher.update(&(self.goals.len() as u64).to_le_bytes());
+        for goal in &self.goals {
+            hasher.update(&goal.x.to_le_bytes());
+            hasher.update(&goal.y.to_le_bytes());
+        }
+        hasher.update(&(self.resolved_goals.len() as u64).to_le_bytes());
+        for goal in &self.resolved_goals {
+            hasher.update(&goal.x.to_le_bytes());
+            hasher.update(&goal.y.to_le_bytes());
+        }
+        hasher.update(&[u8::from(self.dirty)]);
+        match self.last_rebuild_tick {
+            Some(tick) => {
+                hasher.update(&[1]);
+                hasher.update(&tick.to_le_bytes());
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+        hasher.update(&self.min_rebuild_interval_ticks.to_le_bytes());
+        hasher.update(&self.rebuild_count.to_le_bytes());
+        *hasher.finalize().as_bytes()
+    }
+}
+
+/// 大群 Flow Field 与 `core::spatial` 确定性分离力协同的可复用零分配工作缓冲。
+#[derive(Debug, Clone, Default)]
+pub struct CrowdFlowScratch {
+    separated_bodies: Vec<CircleBody>,
+    query_scratch: Vec<u64>,
+    offsets_scratch: Vec<Vec2>,
+}
+
+impl CrowdFlowScratch {
+    /// 创建空的工作缓冲。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 按预期大群实体数量预分配容量，确保稳态热路径零堆分配。
+    #[must_use]
+    pub fn with_capacity(entity_capacity: usize) -> Self {
+        Self {
+            separated_bodies: Vec::with_capacity(entity_capacity),
+            query_scratch: Vec::with_capacity(64),
+            offsets_scratch: Vec::with_capacity(entity_capacity),
+        }
+    }
+
+    /// 清空全部临时缓冲内容并保留容量。
+    pub fn clear(&mut self) {
+        self.separated_bodies.clear();
+        self.query_scratch.clear();
+        self.offsets_scratch.clear();
+    }
+}
+
 /// 将 Flow Field 采样方向与 `core::spatial` 确定性分离力合成最终大群速度。
 ///
 /// 非有限输入（NaN/Inf）会被安全归零；当 `move_speed <= 0.0` 时允许保留分离力以推开重叠单位。
@@ -602,18 +814,22 @@ pub fn combine_flow_and_separation(
     }
 }
 
-/// 批量计算大群实体速度：先使用 `SpatialHashGrid` 求解确定性圆碰撞分离力，再叠加 Flow Field。
-#[must_use]
-pub fn compute_crowd_velocities(
+/// 零分配批量计算大群实体速度：直接复用 `core::spatial` scratch 分离缓冲与调用方输出缓冲。
+pub fn compute_crowd_velocities_into(
     grid: &FlowFieldGrid,
     spatial_grid: &mut SpatialHashGrid,
     bodies: &[CircleBody],
     move_speed: f32,
     separation_weight: f32,
-) -> Vec<Vec2> {
+    scratch: &mut CrowdFlowScratch,
+    out_velocities: &mut Vec<Vec2>,
+) {
+    out_velocities.clear();
     if bodies.is_empty() {
-        return Vec::new();
+        scratch.clear();
+        return;
     }
+
     let max_radius = bodies
         .iter()
         .map(|body| {
@@ -624,17 +840,52 @@ pub fn compute_crowd_velocities(
             }
         })
         .fold(0.0_f32, f32::max);
-    let mut separated = bodies.to_vec();
-    let mut scratch = Vec::new();
-    solve_circle_separations(&mut separated, spatial_grid, &mut scratch, max_radius, 0.5);
-    bodies
-        .iter()
-        .zip(separated.iter())
-        .map(|(body, resolved)| {
-            let sep = resolved.position - body.position;
-            combine_flow_and_separation(grid, body.position, move_speed, sep, separation_weight)
-        })
-        .collect()
+
+    scratch.separated_bodies.clear();
+    scratch.separated_bodies.extend_from_slice(bodies);
+
+    solve_circle_separations_with_scratch(
+        &mut scratch.separated_bodies,
+        spatial_grid,
+        &mut scratch.query_scratch,
+        &mut scratch.offsets_scratch,
+        max_radius,
+        0.5,
+    );
+
+    for (body, resolved) in bodies.iter().zip(scratch.separated_bodies.iter()) {
+        let sep = resolved.position - body.position;
+        out_velocities.push(combine_flow_and_separation(
+            grid,
+            body.position,
+            move_speed,
+            sep,
+            separation_weight,
+        ));
+    }
+}
+
+/// 批量计算大群实体速度：先使用 `SpatialHashGrid` 求解确定性圆碰撞分离力，再叠加 Flow Field。
+#[must_use]
+pub fn compute_crowd_velocities(
+    grid: &FlowFieldGrid,
+    spatial_grid: &mut SpatialHashGrid,
+    bodies: &[CircleBody],
+    move_speed: f32,
+    separation_weight: f32,
+) -> Vec<Vec2> {
+    let mut scratch = CrowdFlowScratch::with_capacity(bodies.len());
+    let mut out = Vec::with_capacity(bodies.len());
+    compute_crowd_velocities_into(
+        grid,
+        spatial_grid,
+        bodies,
+        move_speed,
+        separation_weight,
+        &mut scratch,
+        &mut out,
+    );
+    out
 }
 
 #[cfg(test)]
