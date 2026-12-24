@@ -39,7 +39,14 @@ function Invoke-Checked {
     $stdoutFile = [System.IO.Path]::GetTempFileName()
     $stderrFile = [System.IO.Path]::GetTempFileName()
     try {
-        $proc = Start-Process -FilePath $FilePath -ArgumentList $Arguments `
+        $quotedArgs = $Arguments | ForEach-Object {
+            if ($_ -match '[\s"]') {
+                '"' + ($_ -replace '"', '\"') + '"'
+            } else {
+                $_
+            }
+        }
+        $proc = Start-Process -FilePath $FilePath -ArgumentList $quotedArgs `
             -NoNewWindow -Wait -PassThru `
             -RedirectStandardOutput $stdoutFile `
             -RedirectStandardError $stderrFile
