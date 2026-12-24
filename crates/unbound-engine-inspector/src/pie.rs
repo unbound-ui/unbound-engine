@@ -1,14 +1,17 @@
 //! 同进程双 `World` 快照 PIE（Play-In-Editor）基础生命周期钩子与 `catch_unwind` 崩溃兜底。
 //!
-//! 遵循 PIE 零泄漏原则：进入试玩时捕获编辑态 `.scene.ron` 自动快照与全部 [`PieParticipant`]
-//! 状态，在隔离的试玩 [`EngineApp`] 中步进并通过 [`std::panic::catch_unwind`] 捕获试玩异常；
-//! 退出（无论正常退出还是异常中止）均无条件回滚并校验编辑态世界哈希零污染。
+//! 遵循 PIE 零泄漏原则：统一复用 L0 [`unbound_engine_core::PieParticipant`] 契约；
+//! 进入试玩时捕获编辑态 `.scene.ron` 自动快照与全部 [`PieParticipant`] 状态，
+//! 在隔离的试玩 [`EngineApp`] 中步进并通过 [`std::panic::catch_unwind`] 捕获试玩异常；
+//! 退出（无论正常退出还是异常中止）均无条件回滚全部已注册参与者并校验编辑态世界哈希零污染。
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde::{Deserialize, Serialize};
 use unbound_engine_assets::{ComponentRegistry, SceneAsset};
 use unbound_engine_core::{EngineApp, FixedTimestepClock};
+
+pub use unbound_engine_core::PieParticipant;
 
 use crate::error::InspectorError;
 use crate::protocol::compute_app_world_hash;
@@ -36,24 +39,6 @@ impl PieState {
             Self::Aborted { .. } => "Aborted",
         }
     }
-}
-
-/// 参与 PIE 零泄漏生命周期管理的子系统最小契约。
-pub trait PieParticipant {
-    /// 返回参与者名称（用于诊断报告）。
-    fn participant_name(&self) -> &'static str;
-
-    /// 进入 PIE 前捕获编辑态只读快照。
-    fn capture_pie_snapshot(&mut self);
-
-    /// 退出 PIE（含 panic 回滚）时彻底清空试玩期间残留的瞬态缓冲与句柄。
-    fn reset_pie_state(&mut self);
-
-    /// 退出 PIE 时逐项还原进入前捕获的编辑态快照。
-    fn restore_pie_snapshot(&mut self);
-
-    /// 返回当前子系统确定性状态哈希，用于验证 PIE 退出前后零泄漏。
-    fn state_hash(&self) -> [u8; 32];
 }
 
 /// 单步试玩受保护执行结果。
@@ -87,6 +72,20 @@ pub struct PieExitReport {
     pub undo_stack_unpolluted: bool,
     /// 所有 [`PieParticipant`] 状态哈希是否全部严格还原。
     pub participants_clean: bool,
+    /// 本次 PIE 退出时完成回滚校验的 [`PieParticipant`] 总数。
+    #[serde(default)]
+    pub participant_count: usize,
+    /// 若存在未归零、哈希失配或退出列表不一致的参与者，记录其诊断名称列表。
+    #[serde(default)]
+    pub leaked_participants: Vec<String>,
+}
+
+impl PieExitReport {
+    /// 判断本次 PIE 退出是否同时满足世界哈希、Undo 栈与全部参与者零泄漏。
+    #[must_use]
+    pub const fn is_zero_leak(&self) -> bool {
+        self.world_hash_matched && self.undo_stack_unpolluted && self.participants_clean
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -262,7 +261,7 @@ impl PieSession {
                 actual: "missing snapshot",
             })?;
 
-        // 逐字节还原编辑态时钟与全部参与子系统。
+        // 逐字节还原编辑态时钟与全部已注册参与子系统。
         *editing_app.clock_mut() = snapshot.pre_enter_clock;
         for participant in participants.iter_mut() {
             participant.reset_pie_state();
@@ -280,10 +279,41 @@ impl PieSession {
             post_exit_world_hash = compute_app_world_hash(editing_app, inspector);
         }
 
-        let participants_clean = participants
-            .iter()
-            .zip(snapshot.participant_hashes.iter())
-            .all(|(p, (_, before_hash))| p.state_hash() == *before_hash);
+        let mut leaked_participants = Vec::new();
+        if participants.len() != snapshot.participant_hashes.len() {
+            for &(expected_name, _) in &snapshot.participant_hashes {
+                if !participants
+                    .iter()
+                    .any(|p| p.participant_name() == expected_name)
+                {
+                    leaked_participants.push(format!("{expected_name}:missing_on_exit"));
+                }
+            }
+            for participant in participants.iter() {
+                let actual_name = participant.participant_name();
+                if !snapshot
+                    .participant_hashes
+                    .iter()
+                    .any(|(expected_name, _)| *expected_name == actual_name)
+                {
+                    leaked_participants.push(format!("{actual_name}:unexpected_on_exit"));
+                }
+            }
+        }
+
+        for (participant, &(expected_name, before_hash)) in
+            participants.iter().zip(snapshot.participant_hashes.iter())
+        {
+            let actual_name = participant.participant_name();
+            if actual_name != expected_name {
+                leaked_participants.push(format!("{expected_name}:order_mismatch({actual_name})"));
+            } else if participant.state_hash() != before_hash {
+                leaked_participants.push(actual_name.to_owned());
+            }
+        }
+
+        let participants_clean = participants.len() == snapshot.participant_hashes.len()
+            && leaked_participants.is_empty();
 
         let report = PieExitReport {
             recovered_from_panic,
@@ -294,6 +324,8 @@ impl PieSession {
             reloaded_from_auto_snapshot,
             undo_stack_unpolluted: current_undo_len == snapshot.pre_enter_undo_len,
             participants_clean,
+            participant_count: participants.len(),
+            leaked_participants,
         };
 
         self.reset();

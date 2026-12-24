@@ -814,3 +814,481 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
     assert!(shell.hierarchy.selected_entities().is_empty());
     assert!(!shell.viewport.is_swallowed_until_released());
 }
+
+struct TrackedCoreParticipant {
+    name: &'static str,
+    editing_value: u64,
+    transient_count: u32,
+    snapshot: Option<u64>,
+    capture_calls: u32,
+    reset_calls: u32,
+    restore_calls: u32,
+    simulate_leak: bool,
+}
+
+impl TrackedCoreParticipant {
+    fn new(name: &'static str, editing_value: u64) -> Self {
+        Self {
+            name,
+            editing_value,
+            transient_count: 0,
+            snapshot: None,
+            capture_calls: 0,
+            reset_calls: 0,
+            restore_calls: 0,
+            simulate_leak: false,
+        }
+    }
+}
+
+impl unbound_engine_core::PieParticipant for TrackedCoreParticipant {
+    fn participant_name(&self) -> &'static str {
+        self.name
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.capture_calls += 1;
+        self.snapshot = Some(self.editing_value);
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.reset_calls += 1;
+        if !self.simulate_leak {
+            self.transient_count = 0;
+        }
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        self.restore_calls += 1;
+        if let Some(saved) = self.snapshot.take() {
+            self.editing_value = saved;
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = unbound_engine_core::Blake3Hasher::new();
+        hasher.write_str(self.name);
+        hasher.write_u64(self.editing_value);
+        hasher.write_u32(self.transient_count);
+        hasher.finalize()
+    }
+}
+
+#[test]
+fn layer1_unified_core_pie_participant_multi_subsystem_zero_leak_and_leak_detection() {
+    let (inspector_reg, asset_reg) = build_registries();
+    let mut editing_app = EngineApp::new();
+    let _ = editing_app.world_mut().spawn((
+        EntityName::new("PlayerRig"),
+        TransformProxy {
+            position: Vec3::new(1.0, 2.0, 3.0),
+            scale: 1.0,
+            id_tag: 10,
+            enabled: true,
+        },
+    ));
+
+    let mut physics = TrackedCoreParticipant::new("physics", 101);
+    let mut audio = TrackedCoreParticipant::new("audio", 202);
+    let mut input = TrackedCoreParticipant::new("input", 303);
+    let mut nav = TrackedCoreParticipant::new("nav", 404);
+
+    let mut pie = PieSession::new();
+    let undo_len = 2;
+
+    // 1. 正常退出路径：验证统一 L0 core::PieParticipant 多参与者全部回滚且零泄漏。
+    let mut play_app = pie
+        .enter(
+            &editing_app,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut audio, &mut input, &mut nav],
+            undo_len,
+        )
+        .expect("enter pie with core participants");
+
+    physics.editing_value = 999;
+    physics.transient_count = 16;
+    audio.transient_count = 8;
+    input.transient_count = 4;
+    nav.editing_value = 888;
+    nav.transient_count = 12;
+
+    let step = pie
+        .step_play_guarded(&mut play_app, |app| {
+            app.step_fixed_ticks(2);
+        })
+        .expect("normal guarded step");
+    assert_eq!(step, PieStepOutcome::Completed);
+
+    let report = pie
+        .exit(
+            &mut editing_app,
+            play_app,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut audio, &mut input, &mut nav],
+            undo_len,
+        )
+        .expect("normal exit pie");
+    assert!(!report.recovered_from_panic);
+    assert_eq!(report.participant_count, 4);
+    assert!(report.participants_clean);
+    assert!(report.leaked_participants.is_empty());
+    assert!(report.is_zero_leak());
+    assert_eq!((physics.editing_value, physics.transient_count), (101, 0));
+    assert_eq!((audio.editing_value, audio.transient_count), (202, 0));
+    assert_eq!((input.editing_value, input.transient_count), (303, 0));
+    assert_eq!((nav.editing_value, nav.transient_count), (404, 0));
+    assert_eq!(
+        (
+            physics.reset_calls,
+            audio.reset_calls,
+            input.reset_calls,
+            nav.reset_calls,
+        ),
+        (1, 1, 1, 1)
+    );
+    assert_eq!(
+        (
+            physics.restore_calls,
+            audio.restore_calls,
+            input.restore_calls,
+            nav.restore_calls,
+        ),
+        (1, 1, 1, 1)
+    );
+
+    // 2. catch_unwind 崩溃路径：同样完整触发全部已注册参与者回滚并断言零泄漏。
+    let mut play_app_panic = pie
+        .enter(
+            &editing_app,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut audio, &mut input, &mut nav],
+            undo_len,
+        )
+        .expect("re-enter pie for panic test");
+    physics.transient_count = 32;
+    audio.transient_count = 6;
+    input.transient_count = 9;
+    nav.transient_count = 20;
+
+    let panicked = pie
+        .step_play_guarded(&mut play_app_panic, |_app| {
+            panic!("multi-participant panic recovery test");
+        })
+        .expect("catch_unwind intercepts panic");
+    assert!(matches!(panicked, PieStepOutcome::Panicked { .. }));
+
+    let panic_report = pie
+        .exit(
+            &mut editing_app,
+            play_app_panic,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut audio, &mut input, &mut nav],
+            undo_len,
+        )
+        .expect("exit after panic");
+    assert!(panic_report.recovered_from_panic);
+    assert_eq!(panic_report.participant_count, 4);
+    assert!(panic_report.participants_clean);
+    assert!(panic_report.leaked_participants.is_empty());
+    assert!(panic_report.is_zero_leak());
+    assert_eq!(
+        (
+            physics.reset_calls,
+            audio.reset_calls,
+            input.reset_calls,
+            nav.reset_calls,
+        ),
+        (2, 2, 2, 2)
+    );
+    assert_eq!(
+        (
+            physics.restore_calls,
+            audio.restore_calls,
+            input.restore_calls,
+            nav.restore_calls,
+        ),
+        (2, 2, 2, 2)
+    );
+
+    // 3. 泄漏检测：模拟某个参与者未清零瞬态状态，退出报告必须准确标出泄漏子系统。
+    let mut leaky = TrackedCoreParticipant::new("leaky_audio", 55);
+    leaky.simulate_leak = true;
+    let play_app_leak = pie
+        .enter(
+            &editing_app,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut leaky],
+            undo_len,
+        )
+        .expect("enter pie for leak detection");
+    leaky.transient_count = 3;
+
+    let leak_report = pie
+        .exit(
+            &mut editing_app,
+            play_app_leak,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut leaky],
+            undo_len,
+        )
+        .expect("exit pie with leak");
+    assert_eq!(leak_report.participant_count, 2);
+    assert!(!leak_report.participants_clean);
+    assert!(!leak_report.is_zero_leak());
+    assert_eq!(
+        leak_report.leaked_participants,
+        vec!["leaky_audio".to_owned()]
+    );
+}
+
+#[test]
+fn layer1_world_summary_and_step_report_layered_hash_budget_roundtrip() {
+    use unbound_engine_core::{DeterministicRng, blake3_hash};
+    use unbound_engine_inspector::{StepExecutionReport, SubsystemHashes, WorldSummary};
+
+    let (registry, _) = build_registries();
+    let inspector = HeadlessInspector::with_registry(registry);
+
+    let mut app = EngineApp::new();
+    app.insert_resource(DeterministicRng::new(2026));
+    app.add_system(Stage::FixedUpdate, "step_motion", |ctx| {
+        if let Some(rng) = ctx.resources.get_mut::<DeterministicRng>() {
+            let _ = rng.next_u64();
+        }
+        ctx.world
+            .for_each_deterministic_mut::<TransformProxy>(|_entity, tf| {
+                tf.position.x += 0.25;
+            });
+    });
+
+    let _ = app.world_mut().spawn((
+        EntityName::new("Alpha"),
+        TransformProxy {
+            position: Vec3::new(0.0, 1.0, 0.0),
+            scale: 1.0,
+            id_tag: 1,
+            enabled: true,
+        },
+    ));
+    let _ = app.world_mut().spawn((
+        EntityName::new("Beta"),
+        TransformProxy {
+            position: Vec3::new(2.0, 0.0, -1.0),
+            scale: 2.0,
+            id_tag: 2,
+            enabled: true,
+        },
+    ));
+
+    let subsystems = SubsystemHashes::new()
+        .with_physics(blake3_hash(b"physics_v1"))
+        .with_nav(blake3_hash(b"nav_v1"))
+        .with_input(blake3_hash(b"input_v1"))
+        .with_animation(blake3_hash(b"anim_v1"));
+
+    let summary =
+        inspector.snapshot_world_with_subsystems(&app, &EntityQuery::default(), &subsystems);
+    assert_eq!(summary.total_entity_count, 2);
+    assert_eq!(summary.matched_entity_count, 2);
+    assert_eq!(summary.world_hash, summary.layered_hash.world_hash);
+    assert!(
+        summary
+            .layered_hash
+            .to_layered()
+            .expect("decode world summary layered hash")
+            .verify_world_hash()
+    );
+    assert!((summary.frame_budget.fixed_dt_ms - (1000.0 / 60.0)).abs() < 0.05);
+    assert_eq!(summary.frame_budget.max_fixed_steps_per_frame, 6);
+    assert!(!summary.frame_budget.clamped);
+
+    let summary_json_a = summary.to_json().expect("summary json a");
+    let summary_json_b = summary.to_json().expect("summary json b");
+    assert_eq!(summary_json_a, summary_json_b);
+    let summary_from_json = WorldSummary::from_json(&summary_json_a).expect("summary from json");
+    assert_eq!(summary_from_json, summary);
+
+    let summary_ron_a = summary.to_ron().expect("summary ron a");
+    let summary_ron_b = summary.to_ron().expect("summary ron b");
+    assert_eq!(summary_ron_a, summary_ron_b);
+    let summary_from_ron = WorldSummary::from_ron(&summary_ron_a).expect("summary from ron");
+    assert_eq!(summary_from_ron, summary);
+
+    // 注入超过 max_frame_dt (0.1s) 的 delta_seconds=0.25s，验证帧预算钳制与分层哈希更新。
+    let step_resp = inspector
+        .execute_with_subsystems(
+            &mut app,
+            HeadlessCommand::StepFrame {
+                delta_seconds: 0.25,
+            },
+            &subsystems,
+        )
+        .expect("step frame with subsystems");
+    let step_report = match step_resp {
+        HeadlessResponse::Stepped(report) => report,
+        other => panic!("unexpected response: {other:?}"),
+    };
+    assert_eq!(step_report.entity_count, 2);
+    assert_eq!(step_report.fixed_steps, 6);
+    assert_eq!(step_report.world_hash, step_report.layered_hash.world_hash);
+    assert_ne!(step_report.world_hash, summary.world_hash);
+    assert!(step_report.frame_budget.clamped);
+    assert!(step_report.frame_budget.budget_utilization > 10.0);
+    assert!(
+        step_report
+            .layered_hash
+            .to_layered()
+            .expect("decode step layered hash")
+            .verify_world_hash()
+    );
+
+    let step_json = step_report.to_json().expect("step report json");
+    let step_from_json = StepExecutionReport::from_json(&step_json).expect("step report from json");
+    assert_eq!(step_from_json, step_report);
+
+    let step_ron = step_report.to_ron().expect("step report ron");
+    let step_from_ron = StepExecutionReport::from_ron(&step_ron).expect("step report from ron");
+    assert_eq!(step_from_ron, step_report);
+}
+
+#[test]
+fn layer1_replay_bisect_pinpoints_single_tick_perturbation_in_256_ticks() {
+    use unbound_engine_core::{Blake3Hasher, LayeredWorldHash};
+    use unbound_engine_inspector::{DivergenceReport, ReplayBisector, ReplayCheckpoint};
+
+    fn simulate_tick_hash(target_tick: u64, perturb_tick: Option<u64>) -> LayeredWorldHash {
+        let mut ecs_pos = 0.0_f32;
+        let mut phys_vel = 1.5_f32;
+        let mut nav_step = 0_u64;
+        let mut input_acc = 0_u64;
+        let mut rng_state = 0x1234_5678_9ABC_DEF0_u64;
+        let mut anim_phase = 0.0_f32;
+
+        for tick in 0..=target_tick {
+            ecs_pos += 0.125;
+            phys_vel += 0.01;
+            if perturb_tick == Some(tick) {
+                phys_vel += 1e-4;
+            }
+            nav_step = nav_step.wrapping_add(tick + 1);
+            input_acc = input_acc.wrapping_mul(31).wrapping_add(tick ^ 0x55);
+            rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            anim_phase = (anim_phase + 0.05) % 1.0;
+        }
+
+        let hash_f32 = |tag: &str, v: f32| {
+            let mut h = Blake3Hasher::new();
+            h.write_str(tag);
+            h.write_f32(v);
+            h.finalize()
+        };
+        let hash_u64 = |tag: &str, v: u64| {
+            let mut h = Blake3Hasher::new();
+            h.write_str(tag);
+            h.write_u64(v);
+            h.finalize()
+        };
+
+        LayeredWorldHash::from_layers(
+            hash_f32("ecs", ecs_pos),
+            hash_f32("physics", phys_vel),
+            hash_u64("nav", nav_step),
+            hash_u64("input", input_acc),
+            hash_u64("rng_clock", rng_state),
+            hash_f32("animation", anim_phase),
+        )
+    }
+
+    let checkpoints: Vec<ReplayCheckpoint> = (0..256_u64)
+        .map(|tick| ReplayCheckpoint::new(tick, simulate_tick_hash(tick, None)))
+        .collect();
+
+    // 1. 无扰动双跑：仅 1 次末帧校验即确认零失步。
+    let mut clean_calls = 0_usize;
+    let clean_res = ReplayBisector::bisect_against_checkpoints(&checkpoints, |tick| {
+        clean_calls += 1;
+        simulate_tick_hash(tick, None)
+    })
+    .expect("clean bisect");
+    assert!(clean_res.is_none());
+    assert_eq!(clean_calls, 1);
+
+    // 2. 在 256-tick 回放中仅向第 173 tick 注入物理单 tick 扰动，O(log N) 精确锁定。
+    let injected_tick = 173_u64;
+    let report = ReplayBisector::bisect_against_checkpoints(&checkpoints, |tick| {
+        simulate_tick_hash(tick, Some(injected_tick))
+    })
+    .expect("perturbed bisect")
+    .expect("must detect divergence");
+
+    assert_eq!(report.search_start_tick, 0);
+    assert_eq!(report.search_end_tick, 255);
+    assert_eq!(report.first_divergent_tick, injected_tick);
+    assert_eq!(report.first_divergent_subsystem, "physics");
+    assert!(
+        report.replay_evaluations <= 9,
+        "expected O(log2 256) + 1 <= 9 evaluations, got {}",
+        report.replay_evaluations
+    );
+    assert_eq!(report.divergent_layers.len(), 1);
+    assert_eq!(report.divergent_layers[0].layer, "physics");
+    assert_ne!(
+        report.divergent_layers[0].expected_hash,
+        report.divergent_layers[0].actual_hash
+    );
+    assert!(
+        report
+            .expected
+            .to_layered()
+            .expect("expected layered hash")
+            .verify_world_hash()
+    );
+    assert!(
+        report
+            .actual
+            .to_layered()
+            .expect("actual layered hash")
+            .verify_world_hash()
+    );
+
+    // 稳定 JSON / RON 往返校验。
+    let json = report.to_json().expect("divergence json");
+    assert_eq!(
+        DivergenceReport::from_json(&json).expect("divergence from json"),
+        report
+    );
+    let ron = report.to_ron().expect("divergence ron");
+    assert_eq!(
+        DivergenceReport::from_ron(&ron).expect("divergence from ron"),
+        report
+    );
+
+    // 3. 双回调区间模式与边界 tick（0 与 255）同样精准锁定。
+    let range_report = ReplayBisector::bisect_tick_range(
+        0,
+        255,
+        |tick| simulate_tick_hash(tick, None),
+        |tick| simulate_tick_hash(tick, Some(injected_tick)),
+    )
+    .expect("tick range bisect")
+    .expect("must detect tick range divergence");
+    assert_eq!(range_report, report);
+
+    for boundary_tick in [0_u64, 255_u64] {
+        let boundary_report = ReplayBisector::bisect_against_checkpoints(&checkpoints, |tick| {
+            simulate_tick_hash(tick, Some(boundary_tick))
+        })
+        .expect("boundary bisect")
+        .expect("must detect boundary divergence");
+        assert_eq!(boundary_report.first_divergent_tick, boundary_tick);
+        assert_eq!(boundary_report.first_divergent_subsystem, "physics");
+        assert!(boundary_report.replay_evaluations <= 9);
+    }
+}
