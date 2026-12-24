@@ -562,8 +562,14 @@ fn ac_nav_01_dual_run_determinism_flow_field_and_navmesh_trajectories() {
 
     let (flow_a, nav_a) = run_once();
     let (flow_b, nav_b) = run_once();
-    assert_eq!(flow_a, flow_b, "flow field hash must be byte-exact across runs");
-    assert_eq!(nav_a, nav_b, "navmesh trajectory hash must be byte-exact across runs");
+    assert_eq!(
+        flow_a, flow_b,
+        "flow field hash must be byte-exact across runs"
+    );
+    assert_eq!(
+        nav_a, nav_b,
+        "navmesh trajectory hash must be byte-exact across runs"
+    );
 }
 
 #[test]
@@ -800,7 +806,10 @@ fn ac_nav_03_narrow_doorway_deadlock_orca_pullback_animation_link_and_wall_goal(
         }
         let _ = link_rt.integrate_agent_motion(edit_agent, dt);
     }
-    assert!(entered_traversing, "agent should enter AnimationLink traversal");
+    assert!(
+        entered_traversing,
+        "agent should enter AnimationLink traversal"
+    );
 
     // 死亡取消路径：安全回落合法 NavMesh 且目标清零。
     let death_pos = link_rt
@@ -844,8 +853,8 @@ fn ac_nav_03_narrow_doorway_deadlock_orca_pullback_animation_link_and_wall_goal(
         let dir = ff.flow_dir(cur).unwrap_or(FlowDir::ZERO);
         assert!(!dir.is_zero());
         if let Some(prev) = prev_dir {
-            let dot = i32::from(prev.dx) * i32::from(dir.dx)
-                + i32::from(prev.dy) * i32::from(dir.dy);
+            let dot =
+                i32::from(prev.dx) * i32::from(dir.dx) + i32::from(prev.dy) * i32::from(dir.dy);
             if dot < 0 {
                 reversals += 1;
             }

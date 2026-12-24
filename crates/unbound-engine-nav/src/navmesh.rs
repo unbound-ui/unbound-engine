@@ -968,7 +968,12 @@ struct AgentPieSnapshot {
 struct NavRuntimePieSnapshot {
     next_handle: u64,
     deadlock_break_count: u64,
-    islands: Vec<(u64, Arc<ValidNavigationMesh<YUpCoordinateSystem>>, Vec3, f32)>,
+    islands: Vec<(
+        u64,
+        Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
+        Vec3,
+        f32,
+    )>,
     links: Vec<(u64, (Vec3, Vec3), (Vec3, Vec3), usize, f32, bool)>,
     agents: Vec<AgentPieSnapshot>,
 }
@@ -976,7 +981,6 @@ struct NavRuntimePieSnapshot {
 /// 基于 `landmass 0.9.3` 的 3D 导航运行时（含多 Agent、ORCA 边界回拉、窄门 30-tick 破死锁、
 /// `AnimationLink` 四态状态机与 `PieParticipant` 零泄漏清理）。
 pub struct NavRuntime {
-    options: ArchipelagoOptions<YUpCoordinateSystem>,
     archipelago: Archipelago<YUpCoordinateSystem>,
     next_handle: u64,
     deadlock_break_count: u64,
@@ -1010,10 +1014,8 @@ impl NavRuntime {
     /// 使用自定义 `ArchipelagoOptions` 创建 3D 导航运行时。
     #[must_use]
     pub fn with_options(options: ArchipelagoOptions<YUpCoordinateSystem>) -> Self {
-        let archipelago = Archipelago::new(options.clone());
         Self {
-            options,
-            archipelago,
+            archipelago: Archipelago::new(options),
             next_handle: 1,
             deadlock_break_count: 0,
             islands: BTreeMap::new(),
@@ -1566,8 +1568,7 @@ impl NavRuntime {
                                 .length()
                                 .max(agent.desired_speed * 0.6);
                             let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                            let tangent =
-                                Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
+                            let tangent = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
                             let nudged =
                                 (to_target * 0.8 + tangent * 0.6).normalize_or_zero() * speed;
                             entry.desired_velocity_override = Some(nudged);
@@ -1858,7 +1859,9 @@ impl NavRuntime {
     /// 读取代理当前的连续停滞 Tick 计数。
     #[must_use]
     pub fn agent_stall_ticks(&self, agent_handle: u64) -> Option<u32> {
-        self.agents.get(&agent_handle).map(|entry| entry.stall_ticks)
+        self.agents
+            .get(&agent_handle)
+            .map(|entry| entry.stall_ticks)
     }
 
     /// 判断代理当前是否处于窄门破死锁让行或通行窗口内。
@@ -1921,9 +1924,7 @@ impl PieParticipant for NavRuntime {
         let islands = self
             .islands
             .iter()
-            .map(|(&handle, rec)| {
-                (handle, Arc::clone(&rec.mesh), rec.translation, rec.rotation)
-            })
+            .map(|(&handle, rec)| (handle, Arc::clone(&rec.mesh), rec.translation, rec.rotation))
             .collect();
         let links = self
             .links
@@ -1969,13 +1970,18 @@ impl PieParticipant for NavRuntime {
     }
 
     fn reset_pie_state(&mut self) {
-        self.archipelago = Archipelago::new(self.options.clone());
+        for (_, entry) in std::mem::take(&mut self.agents) {
+            self.archipelago.remove_agent(entry.id);
+        }
+        for (_, link) in std::mem::take(&mut self.links) {
+            self.archipelago.remove_animation_link(link.id);
+        }
+        self.link_id_to_handle.clear();
+        for (_, island) in std::mem::take(&mut self.islands) {
+            self.archipelago.remove_island(island.id);
+        }
         self.next_handle = 1;
         self.deadlock_break_count = 0;
-        self.islands.clear();
-        self.links.clear();
-        self.link_id_to_handle.clear();
-        self.agents.clear();
         self.step_snapshots.clear();
     }
 
@@ -2090,7 +2096,9 @@ impl PieParticipant for NavRuntime {
                         hasher.update(&[1]);
                         hash_vec3(&mut hasher, target);
                     }
-                    None => hasher.update(&[0]),
+                    None => {
+                        hasher.update(&[0]);
+                    }
                 }
             }
             hasher.update(&normalize_f32_bits(entry.config.radius).to_le_bytes());
@@ -2105,7 +2113,9 @@ impl PieParticipant for NavRuntime {
                     hasher.update(&[1]);
                     hash_vec3(&mut hasher, vel);
                 }
-                None => hasher.update(&[0]),
+                None => {
+                    hasher.update(&[0]);
+                }
             }
         }
         *hasher.finalize().as_bytes()
@@ -2137,10 +2147,7 @@ fn find_opposing_blocker(
     }
     let mut best: Option<(f32, AgentStepSnapshot)> = None;
     for &other in snapshots {
-        if other.handle == self_handle
-            || other.is_traversing
-            || other.state != AgentState::Moving
-        {
+        if other.handle == self_handle || other.is_traversing || other.state != AgentState::Moving {
             continue;
         }
         let max_dist = (self_radius + other.radius) * 3.5;
@@ -2179,7 +2186,9 @@ fn find_opposing_blocker(
 
 fn hash_link_phase(hasher: &mut blake3::Hasher, phase: AnimationLinkPhase) {
     match phase {
-        AnimationLinkPhase::Idle => hasher.update(&[0]),
+        AnimationLinkPhase::Idle => {
+            hasher.update(&[0]);
+        }
         AnimationLinkPhase::Approaching {
             link_handle,
             start_point,
@@ -2213,7 +2222,9 @@ fn hash_link_phase(hasher: &mut blake3::Hasher, phase: AnimationLinkPhase) {
 
 fn hash_deadlock_mode(hasher: &mut blake3::Hasher, mode: DeadlockMode) {
     match mode {
-        DeadlockMode::None => hasher.update(&[0]),
+        DeadlockMode::None => {
+            hasher.update(&[0]);
+        }
         DeadlockMode::Yielding {
             remaining_ticks,
             other_handle,
