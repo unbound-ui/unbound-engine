@@ -45,7 +45,7 @@ mod tests {
     #[test]
     fn contracts_have_consistent_defaults() {
         let input = InputState::default();
-        assert_eq!(input.move_axis.length_sq(), 0.0);
+        assert_eq!(input.move_axis.length_squared(), 0.0);
         assert!(input.aim_dir.is_none());
         assert!(!input.pause_pressed);
         assert!(!input.confirm_pressed);

@@ -1,301 +1,294 @@
-//! 轻量代际实体标识、稀疏集组件存储与世界容器。
+//! 基于 `hecs 0.11.x` 的薄型确定性 ECS 运行时封装。
 
-/// 带有槽位索引与代际号的实体句柄，防止悬垂引用误命中复用槽位。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct EntityId {
-    /// 槽位索引。
-    pub index: u32,
-    /// 代际计数，每次槽位回收复用时递增。
-    pub generation: u32,
+use std::fmt;
+
+pub use hecs::{
+    Bundle, CommandBuffer, Component, ComponentError, DynamicBundle, Entity, NoSuchEntity, Query,
+    QueryBorrow, QueryMut, QueryOne, QueryOneError, Ref, RefMut, With, Without,
+};
+
+/// ECS 操作错误类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EcsError {
+    /// 目标实体不存在或已销毁。
+    NoSuchEntity(Entity),
+    /// 目标实体缺少所请求的组件。
+    MissingComponent {
+        /// 目标实体句柄。
+        entity: Entity,
+        /// 缺失组件的类型名称。
+        component: String,
+    },
 }
 
-impl EntityId {
-    /// 打包为单个 `u64`（高 32 位为代际，低 32 位为索引），便于放入跨 crate 快照。
-    #[must_use]
-    pub const fn to_u64(self) -> u64 {
-        ((self.generation as u64) << 32) | (self.index as u64)
-    }
-
-    /// 从打包后的 `u64` 还原实体句柄。
-    #[must_use]
-    pub const fn from_u64(raw: u64) -> Self {
-        Self {
-            index: raw as u32,
-            generation: (raw >> 32) as u32,
+impl fmt::Display for EcsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSuchEntity(entity) => {
+                write!(f, "entity {:?} does not exist", entity)
+            }
+            Self::MissingComponent { entity, component } => {
+                write!(f, "entity {:?} is missing component `{component}`", entity)
+            }
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct EntitySlot {
-    generation: u32,
-    alive: bool,
+impl std::error::Error for EcsError {}
+
+impl EcsError {
+    fn from_component_error(entity: Entity, err: ComponentError) -> Self {
+        match err {
+            ComponentError::NoSuchEntity => Self::NoSuchEntity(entity),
+            ComponentError::MissingComponent(missing) => Self::MissingComponent {
+                entity,
+                component: missing.to_string(),
+            },
+        }
+    }
 }
 
-/// 轻量实体生命周期管理世界。
+/// 围绕 `hecs::World` 构建的薄型纯 Rust 确定性 ECS 世界。
 ///
-/// 配合 [`ComponentStorage`] 组成纯 CPU、零反射、零 `unsafe` 的轻量 ECS 容器。
-#[derive(Debug, Default)]
+/// 保持 `hecs` 零反射高性能存储的同时，提供按 `Entity::to_bits()` 升序排列的确定性遍历原语、
+/// 延迟命令提交以及统一错误处理，确保纯 CPU 无头仿真跨平台逐字节可复现。
+#[derive(Default)]
 pub struct World {
-    slots: Vec<EntitySlot>,
-    free_list: Vec<u32>,
-    alive_count: usize,
+    inner: hecs::World,
+}
+
+impl fmt::Debug for World {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("World")
+            .field("alive_count", &self.inner.len())
+            .finish()
+    }
 }
 
 impl World {
-    /// 创建空世界。
+    /// 创建空 ECS 世界。
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 分配一个新实体并标记为存活。
-    pub fn spawn(&mut self) -> EntityId {
-        if let Some(index) = self.free_list.pop() {
-            let slot = &mut self.slots[index as usize];
-            slot.alive = true;
-            self.alive_count = self.alive_count.saturating_add(1);
-            return EntityId {
-                index,
-                generation: slot.generation,
-            };
-        }
-
-        let index = self.slots.len() as u32;
-        self.slots.push(EntitySlot {
-            generation: 0,
-            alive: true,
-        });
-        self.alive_count = self.alive_count.saturating_add(1);
-        EntityId {
-            index,
-            generation: 0,
+        Self {
+            inner: hecs::World::new(),
         }
     }
 
-    /// 回收指定实体；若句柄已失效则返回 `false`。
-    pub fn despawn(&mut self, id: EntityId) -> bool {
-        let Some(slot) = self.slots.get_mut(id.index as usize) else {
-            return false;
-        };
-        if !slot.alive || slot.generation != id.generation {
-            return false;
-        }
-        slot.alive = false;
-        slot.generation = slot.generation.wrapping_add(1);
-        self.free_list.push(id.index);
-        self.alive_count = self.alive_count.saturating_sub(1);
-        true
-    }
-
-    /// 判断实体句柄当前是否仍指向存活实体。
+    /// 返回底层 `hecs::World` 只读引用（便于高级查询互操作）。
     #[must_use]
-    pub fn is_alive(&self, id: EntityId) -> bool {
-        self.slots
-            .get(id.index as usize)
-            .is_some_and(|slot| slot.alive && slot.generation == id.generation)
+    pub const fn raw(&self) -> &hecs::World {
+        &self.inner
+    }
+
+    /// 返回底层 `hecs::World` 可变引用。
+    #[must_use]
+    pub fn raw_mut(&mut self) -> &mut hecs::World {
+        &mut self.inner
+    }
+
+    /// 生成携带初始组件束的新实体。
+    pub fn spawn(&mut self, components: impl DynamicBundle) -> Entity {
+        self.inner.spawn(components)
+    }
+
+    /// 生成不携带任何组件的空实体。
+    pub fn spawn_empty(&mut self) -> Entity {
+        self.inner.spawn(())
+    }
+
+    /// 销毁指定实体及其全部组件。
+    pub fn despawn(&mut self, entity: Entity) -> Result<(), EcsError> {
+        self.inner
+            .despawn(entity)
+            .map_err(|_| EcsError::NoSuchEntity(entity))
+    }
+
+    /// 判断实体当前是否仍存活。
+    #[must_use]
+    pub fn is_alive(&self, entity: Entity) -> bool {
+        self.inner.contains(entity)
+    }
+
+    /// 判断实体当前是否存在于世界中（[`Self::is_alive`] 的语义别名）。
+    #[must_use]
+    pub fn contains(&self, entity: Entity) -> bool {
+        self.inner.contains(entity)
     }
 
     /// 返回当前存活实体总数。
     #[must_use]
-    pub const fn alive_count(&self) -> usize {
-        self.alive_count
+    pub fn alive_count(&self) -> usize {
+        self.inner.len() as usize
     }
 
-    /// 清空全部实体并重置槽位。
-    pub fn clear(&mut self) {
-        self.slots.clear();
-        self.free_list.clear();
-        self.alive_count = 0;
-    }
-}
-
-/// 基于稀疏索引 + 稠密数组的纯 CPU 组件存储。
-///
-/// 保证 O(1) 随机访问、O(1) 交换删除与连续内存迭代，适配同屏数百实体的高频仿真循环。
-#[derive(Debug, Clone)]
-pub struct ComponentStorage<T> {
-    sparse: Vec<Option<usize>>,
-    entities: Vec<EntityId>,
-    values: Vec<T>,
-}
-
-impl<T> Default for ComponentStorage<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T> ComponentStorage<T> {
-    /// 创建空组件存储。
+    /// 返回当前存活实体总数（`u32`）。
     #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            sparse: Vec::new(),
-            entities: Vec::new(),
-            values: Vec::new(),
-        }
+    pub fn len(&self) -> u32 {
+        self.inner.len()
     }
 
-    /// 为指定实体写入或替换组件，返回旧值（若有）。
-    pub fn insert(&mut self, id: EntityId, component: T) -> Option<T> {
-        let slot = id.index as usize;
-        if slot >= self.sparse.len() {
-            self.sparse.resize(slot + 1, None);
-        }
-        if let Some(dense_idx) = self.sparse[slot] {
-            self.entities[dense_idx] = id;
-            return Some(std::mem::replace(&mut self.values[dense_idx], component));
-        }
-
-        let dense_idx = self.values.len();
-        self.sparse[slot] = Some(dense_idx);
-        self.entities.push(id);
-        self.values.push(component);
-        None
-    }
-
-    /// 读取指定实体的组件只读引用；代际不匹配时返回 `None`。
-    #[must_use]
-    pub fn get(&self, id: EntityId) -> Option<&T> {
-        let dense_idx = (*self.sparse.get(id.index as usize)?)?;
-        if self.entities.get(dense_idx).copied() != Some(id) {
-            return None;
-        }
-        self.values.get(dense_idx)
-    }
-
-    /// 读取指定实体的组件可变引用；代际不匹配时返回 `None`。
-    #[must_use]
-    pub fn get_mut(&mut self, id: EntityId) -> Option<&mut T> {
-        let dense_idx = (*self.sparse.get(id.index as usize)?)?;
-        if self.entities.get(dense_idx).copied() != Some(id) {
-            return None;
-        }
-        self.values.get_mut(dense_idx)
-    }
-
-    /// 判断指定实体是否持有该组件。
-    #[must_use]
-    pub fn contains(&self, id: EntityId) -> bool {
-        self.get(id).is_some()
-    }
-
-    /// 移除并返回指定实体的组件；若不存在或代际不匹配则返回 `None`。
-    pub fn remove(&mut self, id: EntityId) -> Option<T> {
-        let slot = id.index as usize;
-        let dense_idx = (*self.sparse.get(slot)?)?;
-        if self.entities.get(dense_idx).copied() != Some(id) {
-            return None;
-        }
-
-        self.sparse[slot] = None;
-        let last_idx = self.values.len() - 1;
-        let removed = self.values.swap_remove(dense_idx);
-        self.entities.swap_remove(dense_idx);
-
-        if dense_idx < last_idx {
-            let moved_entity = self.entities[dense_idx];
-            self.sparse[moved_entity.index as usize] = Some(dense_idx);
-        }
-        Some(removed)
-    }
-
-    /// 返回当前已存储的组件数量。
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.values.len()
-    }
-
-    /// 判断存储是否为空。
+    /// 判断世界是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
+        self.inner.is_empty()
     }
 
-    /// 按稠密顺序迭代全部 `(EntityId, &T)`。
-    pub fn iter(&self) -> impl Iterator<Item = (EntityId, &T)> {
-        self.entities.iter().copied().zip(self.values.iter())
-    }
-
-    /// 按稠密顺序可变迭代全部 `(EntityId, &mut T)`。
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (EntityId, &mut T)> {
-        self.entities.iter().copied().zip(self.values.iter_mut())
-    }
-
-    /// 清理所有已不在 [`World`] 中存活的残留组件。
-    pub fn retain_alive(&mut self, world: &World) {
-        let mut idx = 0;
-        while idx < self.entities.len() {
-            let entity = self.entities[idx];
-            if world.is_alive(entity) {
-                idx += 1;
-            } else {
-                let _ = self.remove(entity);
-            }
-        }
-    }
-
-    /// 清空全部组件但保留内部分配容量。
+    /// 清空全部实体与组件。
     pub fn clear(&mut self) {
-        for entity in self.entities.drain(..) {
-            if let Some(entry) = self.sparse.get_mut(entity.index as usize) {
-                *entry = None;
+        self.inner.clear();
+    }
+
+    /// 为已存在实体批量写入组件束。
+    pub fn insert(
+        &mut self,
+        entity: Entity,
+        components: impl DynamicBundle,
+    ) -> Result<(), EcsError> {
+        self.inner
+            .insert(entity, components)
+            .map_err(|_| EcsError::NoSuchEntity(entity))
+    }
+
+    /// 为已存在实体写入单个组件。
+    pub fn insert_one<T: Component>(
+        &mut self,
+        entity: Entity,
+        component: T,
+    ) -> Result<(), EcsError> {
+        self.inner
+            .insert_one(entity, component)
+            .map_err(|_| EcsError::NoSuchEntity(entity))
+    }
+
+    /// 从实体移除并返回一个组件束。
+    pub fn remove<T: Bundle + 'static>(&mut self, entity: Entity) -> Result<T, EcsError> {
+        self.inner
+            .remove::<T>(entity)
+            .map_err(|err| EcsError::from_component_error(entity, err))
+    }
+
+    /// 从实体移除并返回单个组件。
+    pub fn remove_one<T: Component>(&mut self, entity: Entity) -> Result<T, EcsError> {
+        self.inner
+            .remove_one::<T>(entity)
+            .map_err(|err| EcsError::from_component_error(entity, err))
+    }
+
+    /// 只读借用指定实体的单个组件。
+    pub fn get<T: Component>(&self, entity: Entity) -> Result<Ref<'_, T>, EcsError> {
+        self.inner
+            .get::<&T>(entity)
+            .map_err(|err| EcsError::from_component_error(entity, err))
+    }
+
+    /// 可变借用指定实体的单个组件。
+    pub fn get_mut<T: Component>(&self, entity: Entity) -> Result<RefMut<'_, T>, EcsError> {
+        self.inner
+            .get::<&mut T>(entity)
+            .map_err(|err| EcsError::from_component_error(entity, err))
+    }
+
+    /// 发起只读组件查询。
+    #[must_use]
+    pub fn query<Q: Query>(&self) -> QueryBorrow<'_, Q> {
+        self.inner.query::<Q>()
+    }
+
+    /// 发起独占可变组件查询（免运行时借用检查）。
+    #[must_use]
+    pub fn query_mut<Q: Query>(&mut self) -> QueryMut<'_, Q> {
+        self.inner.query_mut::<Q>()
+    }
+
+    /// 查询单个实体的组件组合。
+    #[must_use]
+    pub fn query_one<Q: Query>(&self, entity: Entity) -> QueryOne<'_, Q> {
+        self.inner.query_one::<Q>(entity)
+    }
+
+    /// 独占可变查询单个实体的组件组合。
+    pub fn query_one_mut<Q: Query>(
+        &mut self,
+        entity: Entity,
+    ) -> Result<Q::Item<'_>, QueryOneError> {
+        self.inner.query_one_mut::<Q>(entity)
+    }
+
+    /// 执行延迟命令缓冲区中的所有结构变更（生成/销毁/增删组件）。
+    pub fn apply_commands(&mut self, commands: &mut CommandBuffer) {
+        commands.run_on(&mut self.inner);
+    }
+
+    /// 按 `Entity::to_bits()` 升序返回全部存活实体，彻底消除 Archetype 存储顺序差异。
+    #[must_use]
+    pub fn entities_sorted(&self) -> Vec<Entity> {
+        let mut list: Vec<Entity> = self.inner.iter().map(|entry| entry.entity()).collect();
+        list.sort_unstable_by_key(|e| e.to_bits().get());
+        list
+    }
+
+    /// 按 `Entity::to_bits()` 升序返回满足查询 `Q` 的全部实体列表。
+    #[must_use]
+    pub fn query_entities_sorted<Q: Query>(&self) -> Vec<Entity> {
+        let mut list: Vec<Entity> = self
+            .inner
+            .query::<(Entity, Q)>()
+            .iter()
+            .map(|(e, _)| e)
+            .collect();
+        list.sort_unstable_by_key(|e| e.to_bits().get());
+        list
+    }
+
+    /// 按确定性实体升序只读遍历持有组件 `T` 的实体。
+    pub fn for_each_deterministic<T: Component>(&self, mut f: impl FnMut(Entity, &T)) {
+        let entities = self.query_entities_sorted::<&T>();
+        for entity in entities {
+            if let Ok(comp) = self.inner.get::<&T>(entity) {
+                f(entity, &comp);
             }
         }
-        self.values.clear();
+    }
+
+    /// 按确定性实体升序可变遍历持有组件 `T` 的实体。
+    pub fn for_each_deterministic_mut<T: Component>(&mut self, mut f: impl FnMut(Entity, &mut T)) {
+        let entities = self.query_entities_sorted::<&T>();
+        for entity in entities {
+            if let Ok(mut comp) = self.inner.get::<&mut T>(entity) {
+                f(entity, &mut comp);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ComponentStorage, EntityId, World};
+    use super::{CommandBuffer, World};
 
     #[test]
-    fn world_reuses_slots_with_incremented_generation() {
+    fn world_supports_hecs_lifecycle_and_deterministic_iteration() {
         let mut world = World::new();
-        let e1 = world.spawn();
+        let e1 = world.spawn((10_u32, "a"));
+        let e2 = world.spawn((20_u32, "b"));
+        let e3 = world.spawn((30_u32,));
+
+        assert_eq!(world.alive_count(), 3);
         assert!(world.is_alive(e1));
-        assert_eq!(EntityId::from_u64(e1.to_u64()), e1);
+        assert_eq!(*world.get::<u32>(e2).expect("e2 u32"), 20);
 
-        assert!(world.despawn(e1));
-        assert!(!world.is_alive(e1));
-        assert!(!world.despawn(e1));
+        let mut cmd = CommandBuffer::new();
+        cmd.despawn(e2);
+        cmd.insert_one(e3, "c");
+        world.apply_commands(&mut cmd);
 
-        let e2 = world.spawn();
-        assert_eq!(e2.index, e1.index);
-        assert_ne!(e2.generation, e1.generation);
-        assert!(world.is_alive(e2));
-        assert!(!world.is_alive(e1));
-        assert_eq!(world.alive_count(), 1);
-    }
+        assert!(!world.is_alive(e2));
+        assert_eq!(world.alive_count(), 2);
+        assert_eq!(*world.get::<&str>(e3).expect("e3 str"), "c");
 
-    #[test]
-    fn component_storage_handles_swap_remove_and_generations() {
-        let mut world = World::new();
-        let mut storage = ComponentStorage::new();
-
-        let e1 = world.spawn();
-        let e2 = world.spawn();
-        let e3 = world.spawn();
-
-        storage.insert(e1, 10_u32);
-        storage.insert(e2, 20_u32);
-        storage.insert(e3, 30_u32);
-        assert_eq!(storage.len(), 3);
-
-        assert_eq!(storage.remove(e1), Some(10));
-        assert_eq!(storage.get(e1), None);
-        assert_eq!(storage.get(e2), Some(&20));
-        assert_eq!(storage.get(e3), Some(&30));
-
-        world.despawn(e2);
-        let e2_reborn = world.spawn();
-        assert_eq!(e2_reborn.index, e2.index);
-        assert_eq!(storage.get(e2_reborn), None);
-
-        storage.retain_alive(&world);
-        assert_eq!(storage.len(), 1);
-        assert_eq!(storage.get(e3), Some(&30));
+        let mut visited = Vec::new();
+        world.for_each_deterministic::<u32>(|entity, val| {
+            visited.push((entity, *val));
+        });
+        assert_eq!(visited, vec![(e1, 10), (e3, 30)]);
     }
 }

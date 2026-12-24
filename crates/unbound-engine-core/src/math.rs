@@ -1,126 +1,8 @@
-//! 纯 CPU 轻量向量与变换类型（零外部数学库依赖）。
+//! 基于 `glam` 的统一三维数学重导出、变换组件与角度插值工具。
 
 use std::f32::consts::{PI, TAU};
-use std::ops::{Add, Sub};
 
-/// 二维单精度向量（常用于水平面 XZ 移动、空间哈希与圆碰撞）。
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Vec2 {
-    /// X 分量。
-    pub x: f32,
-    /// Y 分量。
-    pub y: f32,
-}
-
-impl Vec2 {
-    /// 零向量常量。
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
-
-    /// 构造二维向量。
-    #[must_use]
-    pub const fn new(x: f32, y: f32) -> Self {
-        Self { x, y }
-    }
-
-    /// 根据弧度角构造单位方向向量（`0` 弧度指向 `+X`）。
-    #[must_use]
-    pub fn from_angle(angle_rad: f32) -> Self {
-        let (sin, cos) = angle_rad.sin_cos();
-        Self::new(cos, sin)
-    }
-
-    /// 标量乘法。
-    #[must_use]
-    pub fn scale(self, factor: f32) -> Self {
-        Self::new(self.x * factor, self.y * factor)
-    }
-
-    /// 点积。
-    #[must_use]
-    pub fn dot(self, other: Self) -> f32 {
-        self.x * other.x + self.y * other.y
-    }
-
-    /// 平方长度。
-    #[must_use]
-    pub fn length_sq(self) -> f32 {
-        self.dot(self)
-    }
-
-    /// 欧氏长度。
-    #[must_use]
-    pub fn length(self) -> f32 {
-        self.length_sq().sqrt()
-    }
-
-    /// 到另一点的平方距离。
-    #[must_use]
-    pub fn distance_sq(self, other: Self) -> f32 {
-        (self - other).length_sq()
-    }
-
-    /// 到另一点的欧氏距离。
-    #[must_use]
-    pub fn distance(self, other: Self) -> f32 {
-        self.distance_sq(other).sqrt()
-    }
-
-    /// 归一化；零向量或非有限值时返回 [`Self::ZERO`]。
-    #[must_use]
-    pub fn normalized_or_zero(self) -> Self {
-        let len_sq = self.length_sq();
-        if !len_sq.is_finite() || len_sq <= 1e-12 {
-            return Self::ZERO;
-        }
-        let inv = len_sq.sqrt().recip();
-        self.scale(inv)
-    }
-
-    /// 将向量长度钳制到不超过 `max_length`。
-    #[must_use]
-    pub fn clamp_length(self, max_length: f32) -> Self {
-        if !max_length.is_finite() || max_length <= 0.0 {
-            return Self::ZERO;
-        }
-        let len_sq = self.length_sq();
-        if len_sq > max_length * max_length {
-            self.scale(max_length / len_sq.sqrt())
-        } else {
-            self
-        }
-    }
-
-    /// 返回向量的极角（弧度，`atan2(y, x)`）。
-    #[must_use]
-    pub fn angle_rad(self) -> f32 {
-        self.y.atan2(self.x)
-    }
-
-    /// 线性插值。
-    #[must_use]
-    pub fn lerp(self, target: Self, t: f32) -> Self {
-        Self::new(
-            self.x + (target.x - self.x) * t,
-            self.y + (target.y - self.y) * t,
-        )
-    }
-}
-
-impl Add for Vec2 {
-    type Output = Self;
-
-    fn add(self, other: Self) -> Self {
-        Self::new(self.x + other.x, self.y + other.y)
-    }
-}
-
-impl Sub for Vec2 {
-    type Output = Self;
-
-    fn sub(self, other: Self) -> Self {
-        Self::new(self.x - other.x, self.y - other.y)
-    }
-}
+pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 
 /// 沿最短角差在两个偏航角（弧度）之间做线性插值。
 #[must_use]
@@ -134,179 +16,215 @@ pub fn lerp_angle(current: f32, target: f32, t: f32) -> f32 {
     current + diff * t.clamp(0.0, 1.0)
 }
 
-/// 三维单精度向量（Y-up 右手坐标系，可无损转为 `[f32; 3]` 传给 `unbound-3d-core`）。
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Vec3 {
-    /// X 分量。
-    pub x: f32,
-    /// Y 分量（默认向上轴）。
-    pub y: f32,
-    /// Z 分量。
-    pub z: f32,
-}
-
-impl Vec3 {
-    /// 零向量常量。
-    pub const ZERO: Self = Self {
-        x: 0.0,
-        y: 0.0,
-        z: 0.0,
-    };
-
-    /// 世界向上单位向量。
-    pub const UP: Self = Self {
-        x: 0.0,
-        y: 1.0,
-        z: 0.0,
-    };
-
-    /// 构造三维向量。
-    #[must_use]
-    pub const fn new(x: f32, y: f32, z: f32) -> Self {
-        Self { x, y, z }
-    }
-
-    /// 由水平 XZ 坐标与高度 Y 构造三维向量。
-    #[must_use]
-    pub const fn from_xz(xz: Vec2, y: f32) -> Self {
-        Self {
-            x: xz.x,
-            y,
-            z: xz.y,
-        }
-    }
-
-    /// 提取水平面 XZ 分量。
-    #[must_use]
-    pub const fn xz(self) -> Vec2 {
-        Vec2::new(self.x, self.z)
-    }
-
-    /// 转换为定长数组 `[x, y, z]`。
-    #[must_use]
-    pub const fn to_array(self) -> [f32; 3] {
-        [self.x, self.y, self.z]
-    }
-
-    /// 从定长数组 `[x, y, z]` 构造。
-    #[must_use]
-    pub const fn from_array(v: [f32; 3]) -> Self {
-        Self {
-            x: v[0],
-            y: v[1],
-            z: v[2],
-        }
-    }
-
-    /// 标量乘法。
-    #[must_use]
-    pub fn scale(self, factor: f32) -> Self {
-        Self::new(self.x * factor, self.y * factor, self.z * factor)
-    }
-
-    /// 点积。
-    #[must_use]
-    pub fn dot(self, other: Self) -> f32 {
-        self.x * other.x + self.y * other.y + self.z * other.z
-    }
-
-    /// 平方长度。
-    #[must_use]
-    pub fn length_sq(self) -> f32 {
-        self.dot(self)
-    }
-
-    /// 到另一点的平方距离。
-    #[must_use]
-    pub fn distance_sq(self, other: Self) -> f32 {
-        (self - other).length_sq()
-    }
-
-    /// 归一化；零向量或非有限值时返回 [`Self::ZERO`]。
-    #[must_use]
-    pub fn normalized_or_zero(self) -> Self {
-        let len_sq = self.length_sq();
-        if !len_sq.is_finite() || len_sq <= 1e-12 {
-            return Self::ZERO;
-        }
-        self.scale(len_sq.sqrt().recip())
-    }
-
-    /// 线性插值。
-    #[must_use]
-    pub fn lerp(self, target: Self, t: f32) -> Self {
-        Self::new(
-            self.x + (target.x - self.x) * t,
-            self.y + (target.y - self.y) * t,
-            self.z + (target.z - self.z) * t,
-        )
-    }
-}
-
-impl Add for Vec3 {
-    type Output = Self;
-
-    fn add(self, other: Self) -> Self {
-        Self::new(self.x + other.x, self.y + other.y, self.z + other.z)
-    }
-}
-
-impl Sub for Vec3 {
-    type Output = Self;
-
-    fn sub(self, other: Self) -> Self {
-        Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
-    }
-}
-
-/// 轻量三维变换（位置、偏航角与统一/非统一缩放）。
+/// 局部三维仿射变换（平移、四元数旋转与缩放）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
-    /// 世界空间位置。
-    pub position: Vec3,
-    /// 绕 Y 轴的偏航角（弧度）。
-    pub yaw_rad: f32,
-    /// 局部缩放。
+    /// 局部空间平移坐标。
+    pub translation: Vec3,
+    /// 局部空间旋转单位四元数。
+    pub rotation: Quat,
+    /// 局部空间缩放系数。
     pub scale: Vec3,
 }
 
 impl Default for Transform {
     fn default() -> Self {
-        Self {
-            position: Vec3::ZERO,
-            yaw_rad: 0.0,
-            scale: Vec3::new(1.0, 1.0, 1.0),
-        }
+        Self::IDENTITY
     }
 }
 
 impl Transform {
-    /// 从水平面位置与高度创建变换。
+    /// 单位变换（零平移、单位旋转、一倍缩放）。
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    /// 以指定平移向量构造变换。
     #[must_use]
-    pub const fn from_position(position: Vec3) -> Self {
+    pub const fn from_translation(translation: Vec3) -> Self {
         Self {
-            position,
-            yaw_rad: 0.0,
-            scale: Vec3::new(1.0, 1.0, 1.0),
+            translation,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
         }
     }
 
-    /// 在两个变换之间按插值因子 `t` 做位置、最短角差偏航与缩放插值。
+    /// 以指定位置构造变换（[`Self::from_translation`] 的语义别名）。
+    #[must_use]
+    pub const fn from_position(position: Vec3) -> Self {
+        Self::from_translation(position)
+    }
+
+    /// 以指定分量构造纯平移变换。
+    #[must_use]
+    pub const fn from_xyz(x: f32, y: f32, z: f32) -> Self {
+        Self::from_translation(Vec3::new(x, y, z))
+    }
+
+    /// 以指定四元数构造纯旋转变换。
+    #[must_use]
+    pub const fn from_rotation(rotation: Quat) -> Self {
+        Self {
+            translation: Vec3::ZERO,
+            rotation,
+            scale: Vec3::ONE,
+        }
+    }
+
+    /// 以指定缩放向量构造纯缩放变换。
+    #[must_use]
+    pub const fn from_scale(scale: Vec3) -> Self {
+        Self {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale,
+        }
+    }
+
+    /// 返回更新平移后的变换副本。
+    #[must_use]
+    pub const fn with_translation(mut self, translation: Vec3) -> Self {
+        self.translation = translation;
+        self
+    }
+
+    /// 返回更新旋转四元数后的变换副本。
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: Quat) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// 返回按绕 Y 轴偏航角（弧度）设置旋转后的变换副本。
+    #[must_use]
+    pub fn with_yaw(mut self, yaw_rad: f32) -> Self {
+        self.rotation = Quat::from_rotation_y(yaw_rad);
+        self
+    }
+
+    /// 返回更新缩放向量后的变换副本。
+    #[must_use]
+    pub const fn with_scale(mut self, scale: Vec3) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// 转换为 4x4 仿射变换矩阵。
+    #[must_use]
+    pub fn to_matrix(self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
+    }
+
+    /// 组合父级与子级局部变换（`parent * child`）。
+    #[must_use]
+    pub fn mul_transform(self, child: Self) -> Self {
+        let translation = self.translation + self.rotation * (self.scale * child.translation);
+        let rotation = (self.rotation * child.rotation).normalize();
+        let scale = self.scale * child.scale;
+        Self {
+            translation,
+            rotation,
+            scale,
+        }
+    }
+
+    /// 使用当前变换将局部空间点映射至父/世界空间。
+    #[must_use]
+    pub fn transform_point(self, point: Vec3) -> Vec3 {
+        self.translation + self.rotation * (self.scale * point)
+    }
+
+    /// 在两个变换之间按插值因子 `t` 做平移线性插值、四元数球面插值与缩放线性插值。
     #[must_use]
     pub fn lerp(self, target: Self, t: f32) -> Self {
+        let factor = t.clamp(0.0, 1.0);
         Self {
-            position: self.position.lerp(target.position, t),
-            yaw_rad: lerp_angle(self.yaw_rad, target.yaw_rad, t),
-            scale: self.scale.lerp(target.scale, t),
+            translation: self.translation.lerp(target.translation, factor),
+            rotation: self.rotation.slerp(target.rotation, factor),
+            scale: self.scale.lerp(target.scale, factor),
         }
     }
 }
 
+/// 由父子层级传播计算得到的世界空间变换组件。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlobalTransform {
+    /// 世界空间仿射变换（平移/旋转/缩放）。
+    transform: Transform,
+    /// 缓存的世界空间 4x4 变换矩阵。
+    matrix: Mat4,
+}
+
+impl Default for GlobalTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl GlobalTransform {
+    /// 世界原点单位全局变换。
+    pub const IDENTITY: Self = Self {
+        transform: Transform::IDENTITY,
+        matrix: Mat4::IDENTITY,
+    };
+
+    /// 从世界空间 [`Transform`] 构造全局变换。
+    #[must_use]
+    pub fn from_transform(transform: Transform) -> Self {
+        Self {
+            transform,
+            matrix: transform.to_matrix(),
+        }
+    }
+
+    /// 返回世界空间平移位置。
+    #[must_use]
+    pub const fn translation(&self) -> Vec3 {
+        self.transform.translation
+    }
+
+    /// 返回世界空间旋转四元数。
+    #[must_use]
+    pub const fn rotation(&self) -> Quat {
+        self.transform.rotation
+    }
+
+    /// 返回世界空间缩放向量。
+    #[must_use]
+    pub const fn scale(&self) -> Vec3 {
+        self.transform.scale
+    }
+
+    /// 返回对应的 [`Transform`]。
+    #[must_use]
+    pub const fn to_transform(&self) -> Transform {
+        self.transform
+    }
+
+    /// 返回缓存的 4x4 世界变换矩阵。
+    #[must_use]
+    pub const fn matrix(&self) -> Mat4 {
+        self.matrix
+    }
+
+    /// 基于父级全局变换与子级局部变换合成子级全局变换。
+    #[must_use]
+    pub fn mul_transform(&self, local: Transform) -> Self {
+        Self::from_transform(self.transform.mul_transform(local))
+    }
+}
+
+/// 上一个固定仿真步的局部变换快照，供 `RenderExtract` 按插值因子 `alpha` 平滑渲染。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PreviousTransform(pub Transform);
+
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::PI;
+    use std::f32::consts::{FRAC_PI_2, PI};
 
-    use super::{Transform, Vec2, Vec3, lerp_angle};
+    use super::{GlobalTransform, Quat, Transform, Vec2, Vec3, lerp_angle};
 
     #[test]
     fn lerp_angle_wraps_across_pi_boundary() {
@@ -317,14 +235,18 @@ mod tests {
     }
 
     #[test]
-    fn vec_and_transform_helpers_work() {
-        let v = Vec2::new(3.0, 4.0).clamp_length(2.5);
+    fn glam_vectors_and_transform_composition_work() {
+        let v = Vec2::new(3.0, 4.0).clamp_length_max(2.5);
         assert!((v.length() - 2.5).abs() < 1e-5);
-        let p = Vec3::from_xz(Vec2::new(1.0, 2.0), 3.0);
-        assert_eq!(p.xz(), Vec2::new(1.0, 2.0));
+
+        let parent =
+            Transform::from_xyz(10.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(FRAC_PI_2));
+        let child = Transform::from_xyz(0.0, 0.0, 2.0);
+        let global = GlobalTransform::from_transform(parent).mul_transform(child);
+        assert!((global.translation() - Vec3::new(12.0, 0.0, 0.0)).length() < 1e-4);
 
         let t0 = Transform::from_position(Vec3::ZERO);
         let t1 = Transform::from_position(Vec3::new(10.0, 0.0, 0.0));
-        assert_eq!(t0.lerp(t1, 0.5).position, Vec3::new(5.0, 0.0, 0.0));
+        assert_eq!(t0.lerp(t1, 0.5).translation, Vec3::new(5.0, 0.0, 0.0));
     }
 }
