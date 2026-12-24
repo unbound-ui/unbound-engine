@@ -173,6 +173,19 @@ impl AudioServiceConfig {
     }
 }
 
+/// PIE 进入前捕获的音频服务可恢复状态快照（供 Wave-2c 装配 9 类 PIE 零泄漏验证）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioPieSnapshot {
+    /// 编辑态全局混音状态。
+    pub mixer: AudioMixerState,
+    /// 编辑态 3D 听众状态。
+    pub listener: AudioListenerState,
+    /// 编辑态受控 RNG 内部状态。
+    pub rng_state: u64,
+    /// 编辑态各语义总线策略。
+    pub bus_policies: BTreeMap<AudioBus, AudioBusPolicy>,
+}
+
 /// 单次成功播放返回的逻辑句柄（零 `kira` 类型泄漏）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioPlaybackHandle {
@@ -366,9 +379,10 @@ impl AudioService {
         self.listener
     }
 
-    /// 更新 3D 听众状态。
+    /// 更新 3D 听众状态（过滤非有限坐标与朝向向量）。
     pub fn set_listener(&mut self, listener: AudioListenerState) {
-        if listener.position.is_finite() {
+        if listener.position.is_finite() && listener.forward.is_finite() && listener.up.is_finite()
+        {
             self.listener = listener;
         }
     }
@@ -422,6 +436,74 @@ impl AudioService {
             .values()
             .filter(|entry| entry.bus == bus)
             .count()
+    }
+
+    /// 返回当前冷却节流表中的条目数（供 PIE 零残留验证断言）。
+    #[must_use]
+    pub fn cooldown_entry_count(&self) -> usize {
+        self.cooldown_last_played_ms.len()
+    }
+
+    /// 返回当前 `sim_tick` 幂等去重表中的条目数（供 PIE 零残留验证断言）。
+    #[must_use]
+    pub fn processed_event_key_count(&self) -> usize {
+        self.processed_event_keys.len()
+    }
+
+    /// 独立清零冷却节流表（不影响正在播放的声部）。
+    pub fn clear_cooldowns(&mut self) {
+        self.cooldown_last_played_ms.clear();
+    }
+
+    /// 独立清零 `sim_tick` 幂等事件去重表。
+    pub fn clear_processed_event_keys(&mut self) {
+        self.processed_event_keys.clear();
+    }
+
+    /// 返回音频运行时是否处于 PIE 零残留洁净态（零活跃声部、零冷却表残留、零去重键残留）。
+    #[must_use]
+    pub fn is_pie_clean(&self) -> bool {
+        self.active_voices.is_empty()
+            && self.cooldown_last_played_ms.is_empty()
+            && self.processed_event_keys.is_empty()
+    }
+
+    /// 捕获进入 PIE 前的可恢复音频服务快照（供 Wave-2c 装配 PIE 零泄漏回滚）。
+    #[must_use]
+    pub fn capture_pie_snapshot(&self) -> AudioPieSnapshot {
+        AudioPieSnapshot {
+            mixer: self.mixer,
+            listener: self.listener,
+            rng_state: self.rng.state(),
+            bus_policies: self.config.bus_policies.clone(),
+        }
+    }
+
+    /// 执行 PIE 退出零残留清场：`stop_all`（清声部/冷却表/去重表并递增 `stop_all_count`）+ 清空播放记录缓冲。
+    pub fn reset_pie_runtime(&mut self) {
+        self.stop_all();
+        self.clear_played_records();
+    }
+
+    /// 退出 PIE 并无损还原编辑态音频快照（含混音音量、听众位姿、受控 RNG 与总线策略）。
+    pub fn restore_pie_snapshot(&mut self, snapshot: &AudioPieSnapshot) {
+        self.reset_pie_runtime();
+        self.mixer = snapshot.mixer;
+        self.listener = snapshot.listener;
+        self.rng = DeterministicRng::new(snapshot.rng_state);
+        self.config.bus_policies = snapshot.bus_policies.clone();
+
+        let effective_master = if self.mixer.muted {
+            0.0
+        } else {
+            self.mixer.master_volume.clamp(0.0, 1.0)
+        };
+        if let Ok(mut guard) = self.backend.lock() {
+            guard.set_master_volume(effective_master);
+            for (&bus, policy) in &self.config.bus_policies {
+                guard.set_bus_volume(bus, policy.volume);
+            }
+        }
     }
 
     /// 返回内部 `synth.rs` 占位合成器只读引用。
@@ -484,7 +566,7 @@ impl AudioService {
             return Ok(AudioPlayOutcome::Skipped(AudioRejectionReason::Muted));
         }
 
-        // 3. 3D 空间衰减与早剔除（不占声部槽位，不写入冷却表）。
+        // 3. 3D 空间衰减与早剔除（不占声部槽位，不抢占已有声部，不写入冷却表）。
         let spatial_gain = match request.spatial {
             Some(spatial) => match spatial.evaluate_gain(self.listener.position) {
                 Some(gain) => gain,

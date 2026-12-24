@@ -23,8 +23,8 @@ pub use command::{
 };
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
 pub use service::{
-    AudioConsumeSystem, AudioDriver, AudioPlayOutcome, AudioPlaybackHandle, AudioPlugin,
-    AudioService, AudioServiceConfig, DEFAULT_AUDIO_RNG_SEED,
+    AudioConsumeSystem, AudioDriver, AudioPieSnapshot, AudioPlayOutcome, AudioPlaybackHandle,
+    AudioPlugin, AudioService, AudioServiceConfig, DEFAULT_AUDIO_RNG_SEED,
 };
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,

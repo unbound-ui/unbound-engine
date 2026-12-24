@@ -3,8 +3,8 @@
 /// 主总线硬限幅天花板（`-1.0 dBFS`）。
 pub const HARD_LIMITER_CEILING_DBFS: f32 = -1.0;
 
-/// `-1.0 dBFS` 对应的线性幅度上限（`10^(-1 / 20) ≈ 0.8912509`）。
-pub const HARD_LIMITER_CEILING_LINEAR: f32 = 0.891_250_9;
+/// `-1.0 dBFS` 对应的保守线性幅度上限（严格满足 `|sample| <= 0.891`）。
+pub const HARD_LIMITER_CEILING_LINEAR: f32 = 0.891;
 
 /// 默认同类音效最小冷却下限（毫秒）。
 pub const DEFAULT_MIN_COOLDOWN_MS: u32 = 30;
@@ -182,13 +182,16 @@ impl Default for MasterDynamicsConfig {
 }
 
 impl MasterDynamicsConfig {
-    /// 计算硬限幅天花板对应的线性幅值上限（钳制至 `(0.0, 1.0]`）。
+    /// 计算硬限幅天花板对应的线性幅值上限（钳制至 `(0.0, 1.0]`，默认 `-1.0 dBFS` 精确收敛为 `0.891`）。
     #[must_use]
     pub fn ceiling_linear(&self) -> f32 {
         if !self.hard_limiter_ceiling_dbfs.is_finite() {
             return HARD_LIMITER_CEILING_LINEAR;
         }
         let db = self.hard_limiter_ceiling_dbfs.clamp(-60.0, 0.0);
+        if (db - HARD_LIMITER_CEILING_DBFS).abs() <= 1e-5 {
+            return HARD_LIMITER_CEILING_LINEAR;
+        }
         10.0_f32.powf(db / 20.0).clamp(0.001, 1.0)
     }
 
@@ -226,6 +229,12 @@ impl MasterDynamicsProcessor {
     #[must_use]
     pub const fn config(&self) -> &MasterDynamicsConfig {
         &self.config
+    }
+
+    /// 返回当前生效的硬限幅线性幅值上限。
+    #[must_use]
+    pub fn ceiling_linear(&self) -> f32 {
+        self.config.ceiling_linear()
     }
 
     /// 重置包络状态（用于清场或重新开始处理）。
@@ -273,6 +282,13 @@ impl MasterDynamicsProcessor {
             0.0
         } else {
             processed.clamp(-ceiling, ceiling)
+        }
+    }
+
+    /// 原地对采样切片执行压缩与末级硬限幅处理。
+    pub fn process_slice(&mut self, samples: &mut [f32]) {
+        for sample in samples {
+            *sample = self.process_sample(*sample);
         }
     }
 }

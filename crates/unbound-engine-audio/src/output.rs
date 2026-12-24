@@ -1,14 +1,20 @@
-//! 纯 CPU 多声部软件混音引擎（含淡出抢占与 `-1.0 dBFS` 主总线防削波）与兼容音频输出句柄。
+//! 纯 CPU 多声部软件混音引擎（含 4 语义总线叠加、淡出/淡入无咔哒抢占与 `-1.0 dBFS` 主总线防削波）与兼容音频输出句柄。
 
 use std::fmt;
 
-use crate::bus::{MasterDynamicsConfig, MasterDynamicsProcessor};
+use crate::bus::{AudioBus, MasterDynamicsConfig, MasterDynamicsProcessor};
 
 /// 同时叠加播放的最大声部上限，防止高频战斗事件引发过载或爆音。
 pub const MAX_CONCURRENT_VOICES: usize = 16;
 
-/// 默认淡出抢占时长（毫秒，消除硬截断咔哒声）。
+/// 默认淡出抢占时长（毫秒，消除被抢占声部硬截断咔哒声）。
 const STEAL_FADE_OUT_MS: f32 = 15.0;
+
+/// 触发抢占时新入队声部的微淡入时长（毫秒，消除反相满幅替换引起的阶跃跳变）。
+const STEAL_FADE_IN_MS: f32 = 4.0;
+
+/// 淡出尾音队列上限（允许连续抢占而不提前硬切断刚入队的淡出声部）。
+const MAX_FADING_VOICES: usize = MAX_CONCURRENT_VOICES * 2;
 
 /// 单个正在播放的音频声部。
 #[derive(Debug, Clone)]
@@ -17,6 +23,8 @@ struct ActiveVoice {
     cursor: f64,
     step: f64,
     priority: u8,
+    fade_in_elapsed_frames: usize,
+    fade_in_total_frames: usize,
     fade_out_remaining_frames: Option<usize>,
     fade_out_total_frames: usize,
 }
@@ -24,6 +32,11 @@ struct ActiveVoice {
 impl ActiveVoice {
     fn is_fading_out(&self) -> bool {
         self.fade_out_remaining_frames.is_some()
+    }
+
+    fn begin_fade_in(&mut self, fade_frames: usize) {
+        self.fade_in_elapsed_frames = 0;
+        self.fade_in_total_frames = fade_frames.max(1);
     }
 
     fn begin_fade_out(&mut self, fade_frames: usize) {
@@ -45,6 +58,13 @@ impl ActiveVoice {
         let mut sample = s0 + (s1 - s0) * frac;
         self.cursor += self.step;
 
+        if self.fade_in_total_frames > 0 && self.fade_in_elapsed_frames < self.fade_in_total_frames
+        {
+            let gain = self.fade_in_elapsed_frames as f32 / self.fade_in_total_frames as f32;
+            sample *= gain;
+            self.fade_in_elapsed_frames += 1;
+        }
+
         if let Some(remaining) = self.fade_out_remaining_frames {
             if remaining == 0 {
                 return None;
@@ -63,25 +83,35 @@ impl ActiveVoice {
     }
 }
 
-/// 纯软件多声部重采样混音器，负责声部并发控制、无咔哒淡出抢占、线性重采样与 `-1.0 dBFS` 动态防削波。
+/// 纯软件多声部重采样混音器，负责声部并发控制、无咔哒交叉淡变抢占、线性重采样与 `-1.0 dBFS` 动态防削波。
 #[derive(Debug)]
 pub struct AudioMixEngine {
     device_sample_rate_hz: u32,
     active_voices: Vec<ActiveVoice>,
     fading_voices: Vec<ActiveVoice>,
     dynamics: MasterDynamicsProcessor,
+    stolen_voices: u64,
+    peak_abs_sample: f32,
 }
 
 impl AudioMixEngine {
-    /// 按目标设备采样率构造混音器。
+    /// 按目标设备采样率构造混音器（使用默认 `-6 dBFS` 压缩器 + `-1.0 dBFS` 硬限幅配置）。
     #[must_use]
     pub fn new(device_sample_rate_hz: u32) -> Self {
+        Self::with_dynamics(device_sample_rate_hz, MasterDynamicsConfig::default())
+    }
+
+    /// 按目标设备采样率与自定义主总线动态配置构造混音器。
+    #[must_use]
+    pub fn with_dynamics(device_sample_rate_hz: u32, dynamics: MasterDynamicsConfig) -> Self {
         let sr = device_sample_rate_hz.max(8_000);
         Self {
             device_sample_rate_hz: sr,
             active_voices: Vec::with_capacity(MAX_CONCURRENT_VOICES),
-            fading_voices: Vec::with_capacity(MAX_CONCURRENT_VOICES),
-            dynamics: MasterDynamicsProcessor::new(sr, MasterDynamicsConfig::default()),
+            fading_voices: Vec::with_capacity(MAX_FADING_VOICES),
+            dynamics: MasterDynamicsProcessor::new(sr, dynamics),
+            stolen_voices: 0,
+            peak_abs_sample: 0.0,
         }
     }
 
@@ -97,19 +127,84 @@ impl AudioMixEngine {
         self.active_voices.len()
     }
 
-    /// 将一段单声道 PCM 波形推入活跃播放队列；超出上限时按优先级淡出抢占最旧的低优先级声部。
+    /// 返回当前正在执行平滑淡出尾音的被抢占声部数量。
+    #[must_use]
+    pub fn fading_voice_count(&self) -> usize {
+        self.fading_voices.len()
+    }
+
+    /// 返回累计触发平滑淡出抢占的次数。
+    #[must_use]
+    pub const fn stolen_voice_count(&self) -> u64 {
+        self.stolen_voices
+    }
+
+    /// 返回自上次清场以来观测到的最大绝对采样峰值。
+    #[must_use]
+    pub const fn peak_abs_sample(&self) -> f32 {
+        self.peak_abs_sample
+    }
+
+    /// 返回当前生效的主总线硬限幅线性天花板。
+    #[must_use]
+    pub fn ceiling_linear(&self) -> f32 {
+        self.dynamics.ceiling_linear()
+    }
+
+    /// 将一段单声道 PCM 波形推入活跃播放队列；超出上限时按优先级平滑淡出抢占最旧的低优先级声部。
     pub fn push_pcm(&mut self, samples: Vec<f32>, source_sample_rate_hz: u32, priority: u8) {
+        self.push_pcm_with_fade(samples, source_sample_rate_hz, priority, STEAL_FADE_OUT_MS);
+    }
+
+    /// 按语义总线优先级、默认总线音量与淡出时长推入单声道 PCM 波形（供 4 总线叠加防爆音验证）。
+    pub fn push_pcm_on_bus(
+        &mut self,
+        bus: AudioBus,
+        mut samples: Vec<f32>,
+        source_sample_rate_hz: u32,
+        gain: f32,
+    ) {
+        if samples.is_empty() || !gain.is_finite() || gain <= 0.0 {
+            return;
+        }
+        let policy = bus.default_policy();
+        let scale = (policy.volume * gain.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        if scale <= 0.0 {
+            return;
+        }
+        if (scale - 1.0).abs() > 1e-6 {
+            for sample in &mut samples {
+                *sample *= scale;
+            }
+        }
+        self.push_pcm_with_fade(
+            samples,
+            source_sample_rate_hz,
+            bus.priority(),
+            policy.fade_out_ms as f32,
+        );
+    }
+
+    fn push_pcm_with_fade(
+        &mut self,
+        samples: Vec<f32>,
+        source_sample_rate_hz: u32,
+        priority: u8,
+        fade_out_ms: f32,
+    ) {
         if samples.is_empty() {
             return;
         }
 
         let step =
             f64::from(source_sample_rate_hz.max(8_000)) / f64::from(self.device_sample_rate_hz);
-        let new_voice = ActiveVoice {
+        let mut new_voice = ActiveVoice {
             samples,
             cursor: 0.0,
             step,
             priority,
+            fade_in_elapsed_frames: 0,
+            fade_in_total_frames: 0,
             fade_out_remaining_frames: None,
             fade_out_total_frames: 0,
         };
@@ -119,7 +214,7 @@ impl AudioMixEngine {
             return;
         }
 
-        // 查找优先级最低且最早入队的声部，仅当新声部优先级不低于它时触发无咔哒淡出抢占。
+        // 查找优先级最低且最早入队的声部，仅当新声部优先级不低于它时触发无咔哒交叉淡变抢占。
         if let Some((victim_idx, victim)) = self
             .active_voices
             .iter()
@@ -127,24 +222,41 @@ impl AudioMixEngine {
             .min_by_key(|(idx, voice)| (voice.priority, *idx))
             && priority >= victim.priority
         {
-            let fade_frames = ((self.device_sample_rate_hz as f32) * (STEAL_FADE_OUT_MS * 0.001))
+            let fade_out_frames =
+                ((self.device_sample_rate_hz as f32) * (fade_out_ms.clamp(10.0, 20.0) * 0.001))
+                    .round()
+                    .max(1.0) as usize;
+            let fade_in_frames = ((self.device_sample_rate_hz as f32) * (STEAL_FADE_IN_MS * 0.001))
                 .round()
                 .max(1.0) as usize;
+            new_voice.begin_fade_in(fade_in_frames);
+
             let mut stolen = std::mem::replace(&mut self.active_voices[victim_idx], new_voice);
             if !stolen.is_fading_out() {
-                stolen.begin_fade_out(fade_frames);
+                stolen.begin_fade_out(fade_out_frames);
             }
-            if self.fading_voices.len() < MAX_CONCURRENT_VOICES {
-                self.fading_voices.push(stolen);
+            if self.fading_voices.len() >= MAX_FADING_VOICES {
+                let oldest_fading = self
+                    .fading_voices
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, voice)| voice.fade_out_remaining_frames.unwrap_or(0))
+                    .map(|(idx, _)| idx);
+                if let Some(evict_idx) = oldest_fading {
+                    self.fading_voices.swap_remove(evict_idx);
+                }
             }
+            self.fading_voices.push(stolen);
+            self.stolen_voices = self.stolen_voices.saturating_add(1);
         }
     }
 
-    /// 立即清空所有活跃与淡出声部并重置主总线动态状态。
+    /// 立即清空所有活跃与淡出声部并重置主总线动态状态与峰值统计。
     pub fn stop_all(&mut self) {
         self.active_voices.clear();
         self.fading_voices.clear();
         self.dynamics.reset();
+        self.peak_abs_sample = 0.0;
     }
 
     /// 将所有活跃与淡出尾音声部混合并写入交错多声道浮点输出缓冲，经过压缩器与 `-1.0 dBFS` 硬限幅保护。
@@ -168,6 +280,10 @@ impl AudioMixEngine {
                 }
             }
             let sample = self.dynamics.process_sample(sum);
+            let abs_sample = sample.abs();
+            if abs_sample > self.peak_abs_sample {
+                self.peak_abs_sample = abs_sample;
+            }
             for slot in frame {
                 *slot = sample;
             }
@@ -244,7 +360,7 @@ mod tests {
         for frame in buf.as_chunks::<2>().0 {
             assert!((frame[0] - frame[1]).abs() < 1e-6);
             assert!(frame[0].is_finite());
-            assert!(frame[0].abs() <= HARD_LIMITER_CEILING_LINEAR + 1e-4);
+            assert!(frame[0].abs() <= HARD_LIMITER_CEILING_LINEAR);
             assert!(frame[0] > 0.5);
         }
 
@@ -264,15 +380,18 @@ mod tests {
         // 低优先级不得抢占，高优先级触发无咔哒淡出抢占。
         engine.push_pcm(vec![0.5; 2048], 44_100, 0);
         assert_eq!(engine.active_voice_count(), MAX_CONCURRENT_VOICES);
+        assert_eq!(engine.stolen_voice_count(), 0);
 
         engine.push_pcm(vec![0.8; 2048], 44_100, 5);
         assert_eq!(engine.active_voice_count(), MAX_CONCURRENT_VOICES);
+        assert_eq!(engine.stolen_voice_count(), 1);
+        assert_eq!(engine.fading_voice_count(), 1);
 
         let mut buf = vec![0.0_f32; 512];
         engine.fill_interleaved(&mut buf, 1);
         assert!(
             buf.iter()
-                .all(|&s| s.is_finite() && s.abs() <= HARD_LIMITER_CEILING_LINEAR + 1e-4)
+                .all(|&s| s.is_finite() && s.abs() <= HARD_LIMITER_CEILING_LINEAR)
         );
         for pair in buf.windows(2) {
             assert!((pair[1] - pair[0]).abs() < 0.5);
