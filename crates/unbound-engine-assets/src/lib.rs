@@ -15,7 +15,7 @@ pub mod uid;
 pub mod vfs;
 
 pub use error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
-pub use handle::{Asset, Handle, LoadState, UntypedHandle};
+pub use handle::{Asset, FallbackAsset, Handle, LoadState, UntypedHandle};
 pub use loader::{
     AssetLoader, AudioAssetLoader, AudioFormat, AudioSourceAsset, BinaryAsset, BinaryAssetLoader,
     GltfAssetLoader, GltfSourceAsset, ImageAssetLoader, ImageFormat, ImageSourceAsset,
@@ -26,7 +26,8 @@ pub use meta::{
     is_meta_path, meta_path_for,
 };
 pub use reload::{
-    AssetReloadFailed, AssetReloaded, DEFAULT_RELOAD_DEBOUNCE_MS, ReloadDebounceQueue, ReloadReport,
+    AssetReloadFailed, AssetReloaded, DEFAULT_RELOAD_DEBOUNCE_MS, DEFAULT_RELOAD_RETRY_BACKOFF_MS,
+    ReloadDebounceQueue, ReloadReport,
 };
 pub use scene::{
     ComponentData, ComponentRegistry, EntityBlueprint, FieldOverride, LocalId,
@@ -38,7 +39,7 @@ pub use server::{AssetServer, AssetsPlugin};
 pub use uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
 pub use vfs::{
     AssetSource, COOK_PACK_MAGIC, COOK_PACK_VERSION, CookOptions, CookReport, DevFsSource,
-    PipelineMode, ShipVfsSource, cook_directory, cook_directory_to_bytes,
+    PipelineMode, ShipVfsSource, cook_directory, cook_directory_to_bytes, validate_asset_directory,
 };
 
 /// L1 资产子系统标识标记类型。

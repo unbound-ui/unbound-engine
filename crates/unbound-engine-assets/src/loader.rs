@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use serde::de::DeserializeOwned;
 
 use crate::error::AssetError;
-use crate::handle::Asset;
+use crate::handle::{Asset, FallbackAsset};
 use crate::meta::AssetMeta;
 use crate::uid::AssetKind;
 
@@ -30,6 +30,15 @@ pub struct BinaryAsset {
 impl Asset for BinaryAsset {
     const TYPE_NAME: &'static str = "BinaryAsset";
     const KIND: AssetKind = AssetKind::Binary;
+}
+
+impl FallbackAsset for BinaryAsset {
+    fn fallback() -> Self {
+        Self {
+            bytes: Vec::new(),
+            blake3_hash: *blake3::hash(&[]).as_bytes(),
+        }
+    }
 }
 
 /// 原始二进制字节加载器。
@@ -55,6 +64,14 @@ pub struct TextAsset {
 impl Asset for TextAsset {
     const TYPE_NAME: &'static str = "TextAsset";
     const KIND: AssetKind = AssetKind::RonData;
+}
+
+impl FallbackAsset for TextAsset {
+    fn fallback() -> Self {
+        Self {
+            text: String::new(),
+        }
+    }
 }
 
 /// UTF-8 文本加载器。
@@ -85,6 +102,15 @@ pub struct GltfSourceAsset {
 impl Asset for GltfSourceAsset {
     const TYPE_NAME: &'static str = "GltfSourceAsset";
     const KIND: AssetKind = AssetKind::Gltf;
+}
+
+impl FallbackAsset for GltfSourceAsset {
+    fn fallback() -> Self {
+        Self {
+            is_binary_glb: false,
+            raw_bytes: br#"{"asset":{"version":"2.0"}}"#.to_vec(),
+        }
+    }
 }
 
 /// glTF 2.0 纯 CPU 源资产加载器（校验 `.glb` 魔数或 `.gltf` UTF-8 JSON 对象头）。
@@ -151,6 +177,23 @@ impl Asset for ImageSourceAsset {
     const KIND: AssetKind = AssetKind::Texture;
 }
 
+impl FallbackAsset for ImageSourceAsset {
+    fn fallback() -> Self {
+        let mut raw_bytes = Vec::with_capacity(24);
+        raw_bytes.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        raw_bytes.extend_from_slice(&13_u32.to_be_bytes());
+        raw_bytes.extend_from_slice(b"IHDR");
+        raw_bytes.extend_from_slice(&2_u32.to_be_bytes());
+        raw_bytes.extend_from_slice(&2_u32.to_be_bytes());
+        Self {
+            format: ImageFormat::Png,
+            width: 2,
+            height: 2,
+            raw_bytes,
+        }
+    }
+}
+
 /// PNG 头部与 IHDR 尺寸校验加载器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ImageAssetLoader;
@@ -202,6 +245,19 @@ pub struct AudioSourceAsset {
 impl Asset for AudioSourceAsset {
     const TYPE_NAME: &'static str = "AudioSourceAsset";
     const KIND: AssetKind = AssetKind::Audio;
+}
+
+impl FallbackAsset for AudioSourceAsset {
+    fn fallback() -> Self {
+        let mut raw_bytes = Vec::with_capacity(12);
+        raw_bytes.extend_from_slice(b"RIFF");
+        raw_bytes.extend_from_slice(&4_u32.to_le_bytes());
+        raw_bytes.extend_from_slice(b"WAVE");
+        Self {
+            format: AudioFormat::Wav,
+            raw_bytes,
+        }
+    }
 }
 
 /// WAV / OGG 纯 CPU 源音频加载器。

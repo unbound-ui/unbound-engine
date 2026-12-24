@@ -19,6 +19,13 @@ pub trait Asset: Send + Sync + 'static {
     const KIND: AssetKind;
 }
 
+/// 支持在开发态加载失败时提供内置只读占位资产的扩展 Trait（零 panic 降级）。
+pub trait FallbackAsset: Asset {
+    /// 构造确定性纯 CPU 只读占位资产实例。
+    #[must_use]
+    fn fallback() -> Self;
+}
+
 /// 轻量强类型代际资产句柄。
 ///
 /// 句柄仅携带 [`AssetUid`] 与卸载代际 `generation`，不直接持有资产内存所有权，
@@ -225,6 +232,40 @@ impl<T: Asset> AssetStorage<T> {
         };
         self.slots.insert(uid, slot);
         0
+    }
+
+    pub(crate) fn record_failure_with_fallback(
+        &mut self,
+        uid: AssetUid,
+        path: String,
+        error: AssetError,
+        fallback: T,
+    ) -> Handle<T> {
+        if let Some(slot) = self.slots.get_mut(&uid) {
+            let kept = slot.version;
+            if slot.value.is_none() {
+                slot.value = Some(fallback);
+            }
+            slot.state = LoadState::Failed {
+                kept_version: kept,
+                error,
+            };
+            return Handle::new(uid, slot.generation);
+        }
+
+        let slot = AssetSlot {
+            generation: 1,
+            version: 0,
+            content_hash: [0_u8; 32],
+            path,
+            state: LoadState::Failed {
+                kept_version: 0,
+                error,
+            },
+            value: Some(fallback),
+        };
+        self.slots.insert(uid, slot);
+        Handle::new(uid, 1)
     }
 
     pub(crate) fn get(&self, handle: Handle<T>) -> Option<&T> {
