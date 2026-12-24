@@ -63,15 +63,15 @@ name = "unbound-ui"
 repo = "unbound-ui/unbound-ui"
 kind = "cargo-git"
 manifest_path = "Cargo.toml"
-last_migrated_ref = "7b6f5e01ce605d924cfaf967682ac3ce3800191e"
+last_migrated_ref = "cd9f05c6e2863bc6357e4e5c84a6d048eed24a8b"
 applied_ids = ["2026-12-24-font-unification-and-system-font-settings", "2026-12-24-unified-crash-runtime-and-linux-signals"]
-dismissed_ids = ["2026-12-23-checkbox-with-description-disabled-tone", "2026-12-24-ux-overlays-progress-crash"]
+dismissed_ids = ["2026-12-23-checkbox-with-description-disabled-tone", "2026-12-24-ux-overlays-progress-crash", "2026-12-24-unbound-input-gamepad-spatial2d-and-focus-guards"]
 
 [[upstream]]
 name = "unbound-3d"
 repo = "unbound-ui/unbound-3d"
 kind = "cargo-git"
 manifest_path = "Cargo.toml"
-last_migrated_ref = "5b2033d24132d30a85505650a2d5ebf09737d442"
+last_migrated_ref = "321862a96cca80fec4e7e21073179e0287a95282"
 applied_ids = []
-dismissed_ids = []
+dismissed_ids = ["2026-12-25-gpu-skinning-and-bounds-mode", "2026-12-25-render-graph-contract-and-migrations"]
