@@ -58,8 +58,8 @@ pub use pie::PieParticipant;
 pub use resources::Resources;
 pub use rng::DeterministicRng;
 pub use spatial::{
-    CircleBody, SpatialHashGrid, SpatialHashGrid3D, resolve_circle_overlap, segment_circle_hit,
-    solve_circle_separations, solve_circle_separations_with_scratch,
+    CircleBody, SpatialHashGrid, SpatialHashGrid2D, SpatialHashGrid3D, resolve_circle_overlap,
+    segment_circle_hit, solve_circle_separations, solve_circle_separations_with_scratch,
 };
 pub use time::{FixedTimestepClock, TimeContext};
 pub use unbound_engine_macros::Inspectable;

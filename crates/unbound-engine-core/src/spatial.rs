@@ -4,6 +4,21 @@ use std::collections::BTreeMap;
 
 use crate::math::{Vec2, Vec3};
 
+#[inline]
+fn aabb_contains_2d(pos: Vec2, min: Vec2, max: Vec2) -> bool {
+    pos.x >= min.x && pos.x <= max.x && pos.y >= min.y && pos.y <= max.y
+}
+
+#[inline]
+fn aabb_contains_3d(pos: Vec3, min: Vec3, max: Vec3) -> bool {
+    pos.x >= min.x
+        && pos.x <= max.x
+        && pos.y >= min.y
+        && pos.y <= max.y
+        && pos.z >= min.z
+        && pos.z <= max.z
+}
+
 /// 参与二维空间查询与圆碰撞分离的轻量实体条目。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CircleBody {
@@ -23,9 +38,12 @@ pub struct CircleBody {
 pub struct SpatialHashGrid {
     cell_size: f32,
     inv_cell_size: f32,
-    buckets: BTreeMap<(i32, i32), Vec<u64>>,
+    buckets: BTreeMap<(i32, i32), Vec<(u64, Vec2)>>,
     separation_offsets: Vec<Vec2>,
 }
+
+/// Semantic 2D alias for [`SpatialHashGrid`].
+pub type SpatialHashGrid2D = SpatialHashGrid;
 
 impl SpatialHashGrid {
     /// 创建指定网格单元边长的空间索引。
@@ -79,7 +97,7 @@ impl SpatialHashGrid {
     /// 插入一个实体到其中心所在网格单元。
     pub fn insert(&mut self, id: u64, position: Vec2) {
         let key = self.cell_key(position);
-        self.buckets.entry(key).or_default().push(id);
+        self.buckets.entry(key).or_default().push((id, position));
     }
 
     /// 查询覆盖指定圆形区域的候选实体 ID 列表（粗筛结果，调用方需再做精确距离判断）。
@@ -92,10 +110,98 @@ impl SpatialHashGrid {
         for gx in min_key.0..=max_key.0 {
             for gy in min_key.1..=max_key.1 {
                 if let Some(bucket) = self.buckets.get(&(gx, gy)) {
-                    out.extend_from_slice(bucket);
+                    out.extend(bucket.iter().map(|&(id, _)| id));
                 }
             }
         }
+    }
+
+    /// Queries all entity IDs within `radius` of `center`, writing sorted,
+    /// deduplicated IDs into `out` with zero extra heap allocations in steady state.
+    pub fn query_radius_into(&self, center: Vec2, radius: f32, out: &mut Vec<u64>) {
+        out.clear();
+        if self.buckets.is_empty() || !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return;
+        }
+        let radius_sq = radius * radius;
+        let min_key = self.cell_key(Vec2::new(
+            (center.x - radius).next_down(),
+            (center.y - radius).next_down(),
+        ));
+        let max_key = self.cell_key(Vec2::new(
+            (center.x + radius).next_up(),
+            (center.y + radius).next_up(),
+        ));
+
+        let span_x = i64::from(max_key.0) - i64::from(min_key.0) + 1;
+        let span_y = i64::from(max_key.1) - i64::from(min_key.1) + 1;
+        if span_x.saturating_mul(span_y) > self.buckets.len() as i64 {
+            for bucket in self.buckets.values() {
+                for &(id, pos) in bucket {
+                    if pos.distance_squared(center) <= radius_sq {
+                        out.push(id);
+                    }
+                }
+            }
+        } else {
+            for gx in min_key.0..=max_key.0 {
+                for gy in min_key.1..=max_key.1 {
+                    if let Some(bucket) = self.buckets.get(&(gx, gy)) {
+                        for &(id, pos) in bucket {
+                            if pos.distance_squared(center) <= radius_sq {
+                                out.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    /// Queries all entity IDs within the inclusive 2D AABB `[min, max]`, writing
+    /// sorted, deduplicated IDs into `out` with zero extra heap allocations in steady state.
+    pub fn query_aabb_into(&self, min: Vec2, max: Vec2, out: &mut Vec<u64>) {
+        out.clear();
+        if self.buckets.is_empty()
+            || !min.is_finite()
+            || !max.is_finite()
+            || min.x > max.x
+            || min.y > max.y
+        {
+            return;
+        }
+        let min_key = self.cell_key(min);
+        let max_key = self.cell_key(max);
+
+        let span_x = i64::from(max_key.0) - i64::from(min_key.0) + 1;
+        let span_y = i64::from(max_key.1) - i64::from(min_key.1) + 1;
+        if span_x.saturating_mul(span_y) > self.buckets.len() as i64 {
+            for bucket in self.buckets.values() {
+                for &(id, pos) in bucket {
+                    if aabb_contains_2d(pos, min, max) {
+                        out.push(id);
+                    }
+                }
+            }
+        } else {
+            for gx in min_key.0..=max_key.0 {
+                for gy in min_key.1..=max_key.1 {
+                    if let Some(bucket) = self.buckets.get(&(gx, gy)) {
+                        for &(id, pos) in bucket {
+                            if aabb_contains_2d(pos, min, max) {
+                                out.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        out.sort_unstable();
+        out.dedup();
     }
 
     fn cell_key(&self, pos: Vec2) -> (i32, i32) {
@@ -110,7 +216,7 @@ impl SpatialHashGrid {
 pub struct SpatialHashGrid3D {
     cell_size: f32,
     inv_cell_size: f32,
-    buckets: BTreeMap<(i32, i32, i32), Vec<u64>>,
+    buckets: BTreeMap<(i32, i32, i32), Vec<(u64, Vec3)>>,
 }
 
 impl SpatialHashGrid3D {
@@ -161,7 +267,7 @@ impl SpatialHashGrid3D {
     /// 插入一个三维实体到其中心所在体素单元。
     pub fn insert(&mut self, id: u64, position: Vec3) {
         let key = self.cell_key(position);
-        self.buckets.entry(key).or_default().push(id);
+        self.buckets.entry(key).or_default().push((id, position));
     }
 
     /// 查询覆盖指定球形区域的候选实体 ID 列表（按体素坐标有序输出，保持确定性）。
@@ -183,11 +289,108 @@ impl SpatialHashGrid3D {
             for gy in min_key.1..=max_key.1 {
                 for gz in min_key.2..=max_key.2 {
                     if let Some(bucket) = self.buckets.get(&(gx, gy, gz)) {
-                        out.extend_from_slice(bucket);
+                        out.extend(bucket.iter().map(|&(id, _)| id));
                     }
                 }
             }
         }
+    }
+
+    /// Queries all entity IDs within `radius` of `center`, writing sorted,
+    /// deduplicated IDs into `out` with zero extra heap allocations in steady state.
+    pub fn query_radius_into(&self, center: Vec3, radius: f32, out: &mut Vec<u64>) {
+        out.clear();
+        if self.buckets.is_empty() || !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return;
+        }
+        let radius_sq = radius * radius;
+        let min_key = self.cell_key(Vec3::new(
+            (center.x - radius).next_down(),
+            (center.y - radius).next_down(),
+            (center.z - radius).next_down(),
+        ));
+        let max_key = self.cell_key(Vec3::new(
+            (center.x + radius).next_up(),
+            (center.y + radius).next_up(),
+            (center.z + radius).next_up(),
+        ));
+
+        let span_x = i64::from(max_key.0) - i64::from(min_key.0) + 1;
+        let span_y = i64::from(max_key.1) - i64::from(min_key.1) + 1;
+        let span_z = i64::from(max_key.2) - i64::from(min_key.2) + 1;
+        if span_x.saturating_mul(span_y).saturating_mul(span_z) > self.buckets.len() as i64 {
+            for bucket in self.buckets.values() {
+                for &(id, pos) in bucket {
+                    if pos.distance_squared(center) <= radius_sq {
+                        out.push(id);
+                    }
+                }
+            }
+        } else {
+            for gx in min_key.0..=max_key.0 {
+                for gy in min_key.1..=max_key.1 {
+                    for gz in min_key.2..=max_key.2 {
+                        if let Some(bucket) = self.buckets.get(&(gx, gy, gz)) {
+                            for &(id, pos) in bucket {
+                                if pos.distance_squared(center) <= radius_sq {
+                                    out.push(id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    /// Queries all entity IDs within the inclusive 3D AABB `[min, max]`, writing
+    /// sorted, deduplicated IDs into `out` with zero extra heap allocations in steady state.
+    pub fn query_aabb_into(&self, min: Vec3, max: Vec3, out: &mut Vec<u64>) {
+        out.clear();
+        if self.buckets.is_empty()
+            || !min.is_finite()
+            || !max.is_finite()
+            || min.x > max.x
+            || min.y > max.y
+            || min.z > max.z
+        {
+            return;
+        }
+        let min_key = self.cell_key(min);
+        let max_key = self.cell_key(max);
+
+        let span_x = i64::from(max_key.0) - i64::from(min_key.0) + 1;
+        let span_y = i64::from(max_key.1) - i64::from(min_key.1) + 1;
+        let span_z = i64::from(max_key.2) - i64::from(min_key.2) + 1;
+        if span_x.saturating_mul(span_y).saturating_mul(span_z) > self.buckets.len() as i64 {
+            for bucket in self.buckets.values() {
+                for &(id, pos) in bucket {
+                    if aabb_contains_3d(pos, min, max) {
+                        out.push(id);
+                    }
+                }
+            }
+        } else {
+            for gx in min_key.0..=max_key.0 {
+                for gy in min_key.1..=max_key.1 {
+                    for gz in min_key.2..=max_key.2 {
+                        if let Some(bucket) = self.buckets.get(&(gx, gy, gz)) {
+                            for &(id, pos) in bucket {
+                                if aabb_contains_3d(pos, min, max) {
+                                    out.push(id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        out.sort_unstable();
+        out.dedup();
     }
 
     fn cell_key(&self, pos: Vec3) -> (i32, i32, i32) {
@@ -320,8 +523,8 @@ pub fn solve_circle_separations(
 #[cfg(test)]
 mod tests {
     use super::{
-        CircleBody, SpatialHashGrid, SpatialHashGrid3D, resolve_circle_overlap, segment_circle_hit,
-        solve_circle_separations, solve_circle_separations_with_scratch,
+        CircleBody, SpatialHashGrid, SpatialHashGrid2D, SpatialHashGrid3D, resolve_circle_overlap,
+        segment_circle_hit, solve_circle_separations, solve_circle_separations_with_scratch,
     };
     use crate::math::{Vec2, Vec3};
 
@@ -351,6 +554,34 @@ mod tests {
         assert!(hits.contains(&10));
         assert!(hits.contains(&20));
         assert!(!hits.contains(&30));
+    }
+
+    #[test]
+    fn spatial_hash_grids_query_into_sorts_and_deduplicates_exact_hits() {
+        let mut grid2d = SpatialHashGrid2D::new(2.0);
+        grid2d.insert(30, Vec2::new(0.0, 0.0));
+        grid2d.insert(10, Vec2::new(1.0, 0.0));
+        grid2d.insert(10, Vec2::new(0.5, 0.5));
+        grid2d.insert(20, Vec2::new(1.9, 1.9));
+
+        let mut out = Vec::new();
+        grid2d.query_radius_into(Vec2::ZERO, 1.2, &mut out);
+        assert_eq!(out, vec![10, 30]);
+
+        grid2d.query_aabb_into(Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0), &mut out);
+        assert_eq!(out, vec![10, 30]);
+
+        let mut grid3d = SpatialHashGrid3D::new(2.0);
+        grid3d.insert(9, Vec3::new(0.0, 0.0, 0.0));
+        grid3d.insert(3, Vec3::new(0.5, 0.5, 0.5));
+        grid3d.insert(3, Vec3::new(-0.5, 0.0, 0.0));
+        grid3d.insert(7, Vec3::new(1.9, 1.9, 1.9));
+
+        grid3d.query_radius_into(Vec3::ZERO, 1.0, &mut out);
+        assert_eq!(out, vec![3, 9]);
+
+        grid3d.query_aabb_into(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0), &mut out);
+        assert_eq!(out, vec![3, 9]);
     }
 
     #[test]

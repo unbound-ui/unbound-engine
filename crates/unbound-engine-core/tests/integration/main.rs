@@ -11,9 +11,9 @@ use unbound_engine_core::{
     DeterministicRng, DirtyDomain, EngineApp, Entity, EntityFlags, FieldKind, FieldValue,
     FixedTimestepClock, GlobalTransform, HashLayer, InputState, InspectError, Inspectable,
     LayeredWorldHash, NumericRange, PerfBudgetBaseline, PerfPercentiles, PieParticipant, Plugin,
-    PreviousTransform, Quat, SimPerfRecorder, SpatialHashGrid, SpatialHashGrid3D, Stage, Transform,
-    Vec2, Vec3, blake3_hash, evaluate_budget, hash_rng_clock, hash_to_hex, par_map_deterministic,
-    propagate_transforms, set_parent, solve_circle_separations,
+    PreviousTransform, Quat, SimPerfRecorder, SpatialHashGrid, SpatialHashGrid2D,
+    SpatialHashGrid3D, Stage, Transform, Vec2, Vec3, blake3_hash, evaluate_budget, hash_rng_clock,
+    hash_to_hex, par_map_deterministic, propagate_transforms, set_parent, solve_circle_separations,
     solve_circle_separations_with_scratch,
 };
 
@@ -770,4 +770,274 @@ fn alloc_budget_report_and_snapshot_delta_enforce_zero_allocation_budget() {
 
     let direct_over = AllocBudgetReport::new("zero_alloc_hot_path", 1, 64, 0);
     assert!(!direct_over.is_within_budget());
+}
+
+#[test]
+fn rng_fork_stream_isolates_parent_is_bit_deterministic_and_statistically_independent() {
+    const ROOT_SEED: u64 = 0xC0DE_CAFE_1234_5678;
+
+    let mut parent_a = DeterministicRng::new(ROOT_SEED);
+    let mut parent_b = DeterministicRng::new(ROOT_SEED);
+
+    // Forking must be zero-allocation and must not advance the parent stream.
+    let mut child_tag_101 = DeterministicRng::new(1);
+    let fork_allocs = measure_thread_allocations(|| {
+        child_tag_101 = parent_a.fork_stream(101);
+        let _ = parent_a.fork_stream(202);
+        let _ = parent_a.fork_stream(303);
+    });
+    assert_eq!(fork_allocs, 0, "fork_stream must not allocate on the heap");
+    assert_eq!(parent_a.state(), parent_b.state());
+
+    // Advance child stream heavily and confirm parent sequence remains identical.
+    for _ in 0..128 {
+        let _ = child_tag_101.next_u64();
+    }
+    for _ in 0..64 {
+        assert_eq!(parent_a.next_u64(), parent_b.next_u64());
+    }
+
+    // Same seed + same tag across independent runs must match bit-for-bit.
+    let mut run_a = DeterministicRng::new(ROOT_SEED).fork_stream(0x55AA_0001);
+    let mut run_b = DeterministicRng::new(ROOT_SEED).fork_stream(0x55AA_0001);
+    for _ in 0..128 {
+        assert_eq!(run_a.next_u64(), run_b.next_u64());
+        let ra = run_a.next_range_f32(-50.0, 50.0);
+        let rb = run_b.next_range_f32(-50.0, 50.0);
+        assert_eq!(ra.to_bits(), rb.to_bits());
+        assert!((-50.0..=50.0).contains(&ra));
+
+        let va = run_a.next_unit_vec2();
+        let vb = run_b.next_unit_vec2();
+        assert_eq!(va.x.to_bits(), vb.x.to_bits());
+        assert_eq!(va.y.to_bits(), vb.y.to_bits());
+        assert!((va.length() - 1.0).abs() < 1e-5);
+    }
+
+    // Distinct tags from the same parent must produce statistically independent streams.
+    let root = DeterministicRng::new(ROOT_SEED);
+    let mut stream_a = root.fork_stream(1);
+    let mut stream_b = root.fork_stream(2);
+    assert_ne!(stream_a.state(), stream_b.state());
+
+    const N: usize = 4096;
+    let mut sum_x = 0.0_f64;
+    let mut sum_y = 0.0_f64;
+    let mut sum_xx = 0.0_f64;
+    let mut sum_yy = 0.0_f64;
+    let mut sum_xy = 0.0_f64;
+    let mut total_hamming = 0_u64;
+    let mut exact_u64_matches = 0_usize;
+
+    for _ in 0..N {
+        let ua = stream_a.next_u64();
+        let ub = stream_b.next_u64();
+        if ua == ub {
+            exact_u64_matches += 1;
+        }
+        total_hamming += u64::from((ua ^ ub).count_ones());
+
+        let x = f64::from(stream_a.next_f32());
+        let y = f64::from(stream_b.next_f32());
+        sum_x += x;
+        sum_y += y;
+        sum_xx += x * x;
+        sum_yy += y * y;
+        sum_xy += x * y;
+    }
+
+    let n = N as f64;
+    let mean_x = sum_x / n;
+    let mean_y = sum_y / n;
+    let var_x = sum_xx / n - mean_x * mean_x;
+    let var_y = sum_yy / n - mean_y * mean_y;
+    let cov_xy = sum_xy / n - mean_x * mean_y;
+    let corr = cov_xy / (var_x.sqrt() * var_y.sqrt());
+    let avg_hamming = (total_hamming as f64) / n;
+
+    assert_eq!(exact_u64_matches, 0);
+    assert!((0.45..=0.55).contains(&mean_x), "unexpected mean_x={mean_x}");
+    assert!((0.45..=0.55).contains(&mean_y), "unexpected mean_y={mean_y}");
+    assert!(corr.abs() < 0.08, "distinct forked streams must be uncorrelated, got r={corr}");
+    assert!(
+        (28.0..=36.0).contains(&avg_hamming),
+        "expected ~32 differing bits per u64, got {avg_hamming}"
+    );
+}
+
+#[test]
+fn spatial_grid_2d_and_3d_range_queries_match_brute_force_with_zero_steady_state_allocs() {
+    let mut rng = DeterministicRng::new(0x5A17_2026);
+
+    let mut entries_2d = Vec::with_capacity(256);
+    let mut grid_2d = SpatialHashGrid2D::new(2.5);
+    for idx in 0..256_u64 {
+        // Intentionally repeat some IDs to verify deterministic deduplication.
+        let id = if idx % 16 == 0 { idx / 2 } else { idx };
+        let pos = Vec2::new(rng.next_range_f32(-20.0, 20.0), rng.next_range_f32(-20.0, 20.0));
+        entries_2d.push((id, pos));
+        grid_2d.insert(id, pos);
+    }
+
+    let mut entries_3d = Vec::with_capacity(256);
+    let mut grid_3d = SpatialHashGrid3D::new(2.5);
+    for idx in 0..256_u64 {
+        let id = if idx % 16 == 0 { idx / 2 } else { idx };
+        let pos = Vec3::new(
+            rng.next_range_f32(-20.0, 20.0),
+            rng.next_range_f32(-20.0, 20.0),
+            rng.next_range_f32(-20.0, 20.0),
+        );
+        entries_3d.push((id, pos));
+        grid_3d.insert(id, pos);
+    }
+
+    let mut radius_queries_2d = Vec::with_capacity(500);
+    let mut aabb_queries_2d = Vec::with_capacity(500);
+    let mut radius_queries_3d = Vec::with_capacity(500);
+    let mut aabb_queries_3d = Vec::with_capacity(500);
+
+    for step in 0..500_usize {
+        let c2 = Vec2::new(rng.next_range_f32(-18.0, 18.0), rng.next_range_f32(-18.0, 18.0));
+        let r2 = if step == 0 {
+            0.0
+        } else if step == 1 {
+            -1.0
+        } else {
+            rng.next_range_f32(0.5, 9.0)
+        };
+        radius_queries_2d.push((c2, r2));
+
+        let half2 = Vec2::new(rng.next_range_f32(0.5, 8.0), rng.next_range_f32(0.5, 8.0));
+        if step == 2 {
+            aabb_queries_2d.push((c2 + half2, c2 - half2));
+        } else {
+            aabb_queries_2d.push((c2 - half2, c2 + half2));
+        }
+
+        let c3 = Vec3::new(
+            rng.next_range_f32(-18.0, 18.0),
+            rng.next_range_f32(-18.0, 18.0),
+            rng.next_range_f32(-18.0, 18.0),
+        );
+        let r3 = if step == 0 {
+            0.0
+        } else if step == 1 {
+            -1.0
+        } else {
+            rng.next_range_f32(0.5, 9.0)
+        };
+        radius_queries_3d.push((c3, r3));
+
+        let half3 = Vec3::new(
+            rng.next_range_f32(0.5, 8.0),
+            rng.next_range_f32(0.5, 8.0),
+            rng.next_range_f32(0.5, 8.0),
+        );
+        if step == 2 {
+            aabb_queries_3d.push((c3 + half3, c3 - half3));
+        } else {
+            aabb_queries_3d.push((c3 - half3, c3 + half3));
+        }
+    }
+
+    let mut out_2d = Vec::with_capacity(512);
+    let mut out_3d = Vec::with_capacity(512);
+    grid_2d.query_radius_into(Vec2::ZERO, 5.0, &mut out_2d);
+    grid_3d.query_radius_into(Vec3::ZERO, 5.0, &mut out_3d);
+
+    let allocs_2d = measure_thread_allocations(|| {
+        for &(center, radius) in &radius_queries_2d {
+            grid_2d.query_radius_into(center, radius, &mut out_2d);
+        }
+        for &(min, max) in &aabb_queries_2d {
+            grid_2d.query_aabb_into(min, max, &mut out_2d);
+        }
+    });
+    assert_eq!(
+        allocs_2d, 0,
+        "500 consecutive 2D query_radius_into + query_aabb_into calls must not allocate"
+    );
+
+    let allocs_3d = measure_thread_allocations(|| {
+        for &(center, radius) in &radius_queries_3d {
+            grid_3d.query_radius_into(center, radius, &mut out_3d);
+        }
+        for &(min, max) in &aabb_queries_3d {
+            grid_3d.query_aabb_into(min, max, &mut out_3d);
+        }
+    });
+    assert_eq!(
+        allocs_3d, 0,
+        "500 consecutive 3D query_radius_into + query_aabb_into calls must not allocate"
+    );
+
+    let mut expected = Vec::with_capacity(512);
+    for &(center, radius) in &radius_queries_2d {
+        grid_2d.query_radius_into(center, radius, &mut out_2d);
+        expected.clear();
+        if radius >= 0.0 {
+            let r_sq = radius * radius;
+            for &(id, pos) in &entries_2d {
+                if pos.distance_squared(center) <= r_sq {
+                    expected.push(id);
+                }
+            }
+            expected.sort_unstable();
+            expected.dedup();
+        }
+        assert_eq!(out_2d, expected);
+    }
+
+    for &(min, max) in &aabb_queries_2d {
+        grid_2d.query_aabb_into(min, max, &mut out_2d);
+        expected.clear();
+        if min.x <= max.x && min.y <= max.y {
+            for &(id, pos) in &entries_2d {
+                if pos.x >= min.x && pos.x <= max.x && pos.y >= min.y && pos.y <= max.y {
+                    expected.push(id);
+                }
+            }
+            expected.sort_unstable();
+            expected.dedup();
+        }
+        assert_eq!(out_2d, expected);
+    }
+
+    for &(center, radius) in &radius_queries_3d {
+        grid_3d.query_radius_into(center, radius, &mut out_3d);
+        expected.clear();
+        if radius >= 0.0 {
+            let r_sq = radius * radius;
+            for &(id, pos) in &entries_3d {
+                if pos.distance_squared(center) <= r_sq {
+                    expected.push(id);
+                }
+            }
+            expected.sort_unstable();
+            expected.dedup();
+        }
+        assert_eq!(out_3d, expected);
+    }
+
+    for &(min, max) in &aabb_queries_3d {
+        grid_3d.query_aabb_into(min, max, &mut out_3d);
+        expected.clear();
+        if min.x <= max.x && min.y <= max.y && min.z <= max.z {
+            for &(id, pos) in &entries_3d {
+                if pos.x >= min.x
+                    && pos.x <= max.x
+                    && pos.y >= min.y
+                    && pos.y <= max.y
+                    && pos.z >= min.z
+                    && pos.z <= max.z
+                {
+                    expected.push(id);
+                }
+            }
+            expected.sort_unstable();
+            expected.dedup();
+        }
+        assert_eq!(out_3d, expected);
+    }
 }
