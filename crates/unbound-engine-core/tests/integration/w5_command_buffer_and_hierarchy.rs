@@ -154,7 +154,10 @@ fn run_five_thousand_plus_command_pipeline() -> BatchRunSummary {
     // 验证新代际复用实体完全不受旧代际命令影响。
     for &fresh in &report3.spawned_entities {
         assert!(world.is_alive(fresh));
-        assert_eq!(*world.get::<Health>(fresh).expect("fresh health"), Health(777));
+        assert_eq!(
+            *world.get::<Health>(fresh).expect("fresh health"),
+            Health(777)
+        );
     }
 
     let stats = queue.stats();
@@ -388,9 +391,8 @@ fn pie_normal_exit_and_mid_pie_panic_rollback_zero_residual() {
     let mut hierarchy = EntityHierarchy::new();
 
     // 建立编辑态基线状态。
-    let _ = queue.spawn_batch(
-        (0..6_u32).map(|i| (UnitTag(i), Transform::from_xyz(i as f32, 0.0, 0.0))),
-    );
+    let _ = queue
+        .spawn_batch((0..6_u32).map(|i| (UnitTag(i), Transform::from_xyz(i as f32, 0.0, 0.0))));
     let base_report = queue.flush(&mut world);
     let base_entities = base_report.spawned_entities;
     hierarchy
@@ -431,7 +433,10 @@ fn pie_normal_exit_and_mid_pie_panic_rollback_zero_residual() {
     {
         let participants: &mut [&mut dyn PieParticipant] =
             &mut [&mut queue, &mut hierarchy, &mut dirty];
-        assert_eq!(participants[0].participant_name(), "core_world_command_queue");
+        assert_eq!(
+            participants[0].participant_name(),
+            "core_world_command_queue"
+        );
         assert_eq!(participants[1].participant_name(), "core_entity_hierarchy");
         assert_eq!(participants[2].participant_name(), "core_dirty_set");
         for participant in participants.iter_mut() {
@@ -457,10 +462,8 @@ fn pie_normal_exit_and_mid_pie_panic_rollback_zero_residual() {
         hierarchy
             .set_parent(base_entities[4], base_entities[3])
             .expect("e4 -> e3");
-        let _ = hierarchy.on_entity_despawned(
-            base_entities[0],
-            HierarchyCleanupPolicy::CascadeDescendants,
-        );
+        let _ = hierarchy
+            .on_entity_despawned(base_entities[0], HierarchyCleanupPolicy::CascadeDescendants);
         dirty.mark(DirtyDomain::Physics, base_entities[4]);
         panic!("simulated mid-PIE gameplay panic");
     }));
@@ -491,5 +494,4 @@ fn pie_normal_exit_and_mid_pie_panic_rollback_zero_residual() {
         hierarchy.set_parent_checked(&world, base_entities[0], dead),
         Err(HierarchyError::NoSuchEntity(dead))
     );
-
 }
