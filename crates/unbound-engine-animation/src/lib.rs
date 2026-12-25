@@ -18,7 +18,8 @@ pub mod state_machine;
 pub mod tween;
 
 pub use blend_tree::{
-    BlendSample1D, BlendSample2D, BlendSampleWeight, BlendTree1D, BlendTree2D, blend_clips_weighted,
+    BlendSample1D, BlendSample2D, BlendSampleWeight, BlendSpace1D, BlendTree1D, BlendTree2D,
+    blend_clips_weighted,
 };
 pub use clip::{
     AnimationClip, AnimationEventMarker, CubicQuatKeyframe, CubicVec3Keyframe, Interpolation,
@@ -57,8 +58,9 @@ pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,
 };
 pub use state_machine::{
-    AnimParamValue, AnimationState, AnimationStateMachine, CompareOp, StateMotion, StateTransition,
-    StateTransitionRecord, TransitionCondition,
+    AnimParamValue, AnimStateId, AnimStateMachine, AnimStateNode, AnimTransitionRule,
+    AnimationState, AnimationStateMachine, CompareOp, CrossFadeTransition, StateMotion,
+    StateTransition, StateTransitionRecord, TransitionCondition,
 };
 pub use tween::{
     Ease, MaterialTweenParams, Tween, TweenLoopMode, TweenPlayer, TweenTarget, TweenValue,

@@ -1,7 +1,10 @@
 //! 确定性 1D / 2D 混合树（`BlendTree1D` / `BlendTree2D`）：基于有序采样点计算归一化混合权重，
 //! 提供空树/单点/重合点/越界/`NaN`/`±Inf` 零 panic 守卫，并可与 `AnimationPlayer` 协同输出确定性姿态。
 
+use std::collections::BTreeMap;
+
 use glam::{Mat4, Quat, Vec2, Vec3};
+use unbound_engine_core::Blake3Hasher;
 
 use crate::clip::AnimationClip;
 use crate::error::AnimationError;
@@ -244,6 +247,404 @@ impl BlendTree1D {
         pose.commit_fixed_local_poses(skeleton, &local)?;
         pose.evaluate(skeleton, root_world);
         Ok(())
+    }
+}
+
+/// 确定性 1D 混合空间（`BlendSpace1D`）：
+///
+/// 相比 `BlendTree1D`，`BlendSpace1D` 在维护采样点时严格执行：
+/// - 按 `(threshold, clip_index)` 全序确定性排序；
+/// - 相同阈值（容差 `<= 1e-6`）自动去重（保留确定性排序后的首个采样点，与插入顺序无关）；
+/// - 查询参数支持越界钳制与 `NaN`/`±Inf` 零 panic 清洗；
+/// - 输出严格归一化且总和精确为 `1.0_f32` 的确定性混合权重表。
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct BlendSpace1D {
+    /// 严格递增且无重复阈值的有序采样点列表。
+    samples: Vec<BlendSample1D>,
+}
+
+impl BlendSpace1D {
+    /// 创建空的 1D 混合空间。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            samples: Vec::new(),
+        }
+    }
+
+    /// 从采样点列表构造 1D 混合空间，自动清洗非有限值并执行确定性排序与阈值去重。
+    #[must_use]
+    pub fn from_samples(samples: Vec<BlendSample1D>) -> Self {
+        let mut space = Self {
+            samples: samples
+                .into_iter()
+                .map(|s| BlendSample1D::with_speed(s.clip_index, s.threshold, s.speed))
+                .collect(),
+        };
+        space.sort_and_dedup();
+        space
+    }
+
+    /// 添加默认倍速（`1.0`）的采样点，并维持严格有序与阈值去重不变量。
+    pub fn add_sample(&mut self, clip_index: usize, threshold: f32) -> &mut Self {
+        self.add_sample_with_speed(clip_index, threshold, 1.0)
+    }
+
+    /// 添加指定倍速的采样点，并维持严格有序与阈值去重不变量。
+    pub fn add_sample_with_speed(
+        &mut self,
+        clip_index: usize,
+        threshold: f32,
+        speed: f32,
+    ) -> &mut Self {
+        self.samples
+            .push(BlendSample1D::with_speed(clip_index, threshold, speed));
+        self.sort_and_dedup();
+        self
+    }
+
+    /// 返回当前有序且去重后的采样点切片。
+    #[must_use]
+    pub fn samples(&self) -> &[BlendSample1D] {
+        &self.samples
+    }
+
+    /// 返回混合空间是否为空。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    /// 返回去重后的采样点数量。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    /// 返回最小阈值（空空间返回 `None`）。
+    #[must_use]
+    pub fn min_threshold(&self) -> Option<f32> {
+        self.samples.first().map(|s| s.threshold)
+    }
+
+    /// 返回最大阈值（空空间返回 `None`）。
+    #[must_use]
+    pub fn max_threshold(&self) -> Option<f32> {
+        self.samples.last().map(|s| s.threshold)
+    }
+
+    /// 按 `(threshold, clip_index)` 升序排序并按阈值容差 `1e-6` 确定性去重。
+    fn sort_and_dedup(&mut self) {
+        self.samples.sort_by(|a, b| {
+            a.threshold
+                .total_cmp(&b.threshold)
+                .then_with(|| a.clip_index.cmp(&b.clip_index))
+        });
+        self.samples
+            .dedup_by(|later, earlier| (later.threshold - earlier.threshold).abs() <= 1e-6);
+    }
+
+    /// 根据输入标量参数 `param` 计算归一化且总和精确为 `1.0_f32` 的确定性混合权重表。
+    ///
+    /// - 空空间返回空列表；
+    /// - 单点直接返回权重 `1.0`；
+    /// - `NaN` 清洗为 `0.0` 后钳制至 `[min_threshold, max_threshold]`；
+    /// - `-Inf`/`+Inf` 与越界值确定性钳制至首尾采样点；
+    /// - 非空空间输出的全部权重均有限、严格位于 `(0.0, 1.0]` 且总和精确等于 `1.0_f32`。
+    #[must_use]
+    pub fn evaluate_weights(&self, param: f32) -> Vec<BlendSampleWeight> {
+        let Some(first) = self.samples.first() else {
+            return Vec::new();
+        };
+        if self.samples.len() == 1 {
+            return vec![BlendSampleWeight {
+                clip_index: first.clip_index,
+                weight: 1.0,
+                speed: first.speed,
+            }];
+        }
+
+        let Some(last) = self.samples.last() else {
+            return Vec::new();
+        };
+
+        let clamped = sanitize_query_axis(param, first.threshold, last.threshold)
+            .clamp(first.threshold, last.threshold);
+
+        if clamped <= first.threshold || (clamped - first.threshold).abs() <= 1e-6 {
+            return vec![BlendSampleWeight {
+                clip_index: first.clip_index,
+                weight: 1.0,
+                speed: first.speed,
+            }];
+        }
+        if clamped >= last.threshold || (last.threshold - clamped).abs() <= 1e-6 {
+            return vec![BlendSampleWeight {
+                clip_index: last.clip_index,
+                weight: 1.0,
+                speed: last.speed,
+            }];
+        }
+
+        let mut right_idx = self.samples.len() - 1;
+        for (idx, sample) in self.samples.iter().enumerate() {
+            if sample.threshold >= clamped {
+                right_idx = idx;
+                break;
+            }
+        }
+
+        let right = self.samples[right_idx];
+        if (right.threshold - clamped).abs() <= 1e-6 {
+            return vec![BlendSampleWeight {
+                clip_index: right.clip_index,
+                weight: 1.0,
+                speed: right.speed,
+            }];
+        }
+
+        let left = self.samples[right_idx.saturating_sub(1)];
+        if (clamped - left.threshold).abs() <= 1e-6 {
+            return vec![BlendSampleWeight {
+                clip_index: left.clip_index,
+                weight: 1.0,
+                speed: left.speed,
+            }];
+        }
+
+        let span = f64::from(right.threshold) - f64::from(left.threshold);
+        if !span.is_finite() || span <= 1e-12 {
+            return vec![BlendSampleWeight {
+                clip_index: left.clip_index,
+                weight: 1.0,
+                speed: left.speed,
+            }];
+        }
+
+        let t = ((f64::from(clamped) - f64::from(left.threshold)) / span).clamp(0.0, 1.0);
+        let (w_left, w_right) = exact_unit_pair(1.0 - t, t);
+
+        if w_left <= 1e-6 {
+            return vec![BlendSampleWeight {
+                clip_index: right.clip_index,
+                weight: 1.0,
+                speed: right.speed,
+            }];
+        }
+        if w_right <= 1e-6 {
+            return vec![BlendSampleWeight {
+                clip_index: left.clip_index,
+                weight: 1.0,
+                speed: left.speed,
+            }];
+        }
+
+        vec![
+            BlendSampleWeight {
+                clip_index: left.clip_index,
+                weight: w_left,
+                speed: left.speed,
+            },
+            BlendSampleWeight {
+                clip_index: right.clip_index,
+                weight: w_right,
+                speed: right.speed,
+            },
+        ]
+    }
+
+    /// 以有序 `BTreeMap<clip_index, weight>` 形式返回归一化混合权重表（总和精确为 `1.0_f32`）。
+    #[must_use]
+    pub fn evaluate_weight_map(&self, param: f32) -> BTreeMap<usize, f32> {
+        let mut map = BTreeMap::new();
+        for entry in self.evaluate_weights(param) {
+            *map.entry(entry.clip_index).or_insert(0.0) += entry.weight;
+        }
+        map
+    }
+
+    /// 对外部传入的任意混合权重列表执行非有限/负值零 panic 清洗、按 `clip_index` 确定性归并，
+    /// 并归一化至总和精确为 `1.0_f32`（全无效时返回空表）。
+    #[must_use]
+    pub fn sanitize_and_normalize_weights(
+        entries: &[BlendSampleWeight],
+    ) -> Vec<BlendSampleWeight> {
+        let mut merged: BTreeMap<usize, (f64, f32)> = BTreeMap::new();
+        for entry in entries {
+            let clean_w = if entry.weight.is_finite() && entry.weight > 0.0 {
+                f64::from(entry.weight)
+            } else {
+                0.0
+            };
+            if clean_w <= 1e-12 {
+                continue;
+            }
+            let clean_speed = sanitize_speed(entry.speed);
+            merged
+                .entry(entry.clip_index)
+                .and_modify(|(w_acc, _)| *w_acc += clean_w)
+                .or_insert((clean_w, clean_speed));
+        }
+
+        if merged.is_empty() {
+            return Vec::new();
+        }
+
+        let total: f64 = merged.values().map(|(w, _)| *w).sum();
+        if !total.is_finite() || total <= 1e-12 {
+            return Vec::new();
+        }
+
+        let items: Vec<(usize, f64, f32)> = merged
+            .into_iter()
+            .map(|(clip_index, (w, speed))| (clip_index, (w / total).clamp(0.0, 1.0), speed))
+            .collect();
+
+        if items.len() == 1 {
+            let (clip_index, _, speed) = items[0];
+            return vec![BlendSampleWeight {
+                clip_index,
+                weight: 1.0,
+                speed,
+            }];
+        }
+
+        if items.len() == 2 {
+            let (w0, w1) = exact_unit_pair(items[0].1, items[1].1);
+            let mut out = Vec::with_capacity(2);
+            if w0 > 0.0 {
+                out.push(BlendSampleWeight {
+                    clip_index: items[0].0,
+                    weight: w0,
+                    speed: items[0].2,
+                });
+            }
+            if w1 > 0.0 {
+                out.push(BlendSampleWeight {
+                    clip_index: items[1].0,
+                    weight: w1,
+                    speed: items[1].2,
+                });
+            }
+            if out.len() == 1 {
+                out[0].weight = 1.0;
+            }
+            return out;
+        }
+
+        // 多条目归一化：将最大项作为残差吸收项，保证 f32 求和精确等于 1.0。
+        let mut max_idx = 0usize;
+        for (idx, item) in items.iter().enumerate().skip(1) {
+            if item.1 > items[max_idx].1 {
+                max_idx = idx;
+            }
+        }
+
+        let mut weights_f32 = vec![0.0_f32; items.len()];
+        let mut other_sum = 0.0_f32;
+        for (idx, item) in items.iter().enumerate() {
+            if idx != max_idx {
+                let w = (item.1 as f32).clamp(0.0, 1.0);
+                weights_f32[idx] = w;
+                other_sum += w;
+            }
+        }
+        weights_f32[max_idx] = (1.0_f32 - other_sum).clamp(0.0, 1.0);
+
+        let mut out = Vec::with_capacity(items.len());
+        for ((clip_index, _, speed), weight) in items.into_iter().zip(weights_f32) {
+            if weight > 0.0 {
+                out.push(BlendSampleWeight {
+                    clip_index,
+                    weight,
+                    speed,
+                });
+            }
+        }
+        if out.len() == 1 {
+            out[0].weight = 1.0;
+        }
+        out
+    }
+
+    /// 结合剪辑切片直接求值确定性局部骨骼姿态。
+    #[must_use]
+    pub fn evaluate_local_poses(
+        &self,
+        param: f32,
+        time: f32,
+        looping: bool,
+        skeleton: &Skeleton,
+        clips: &[AnimationClip],
+    ) -> Vec<JointTransform> {
+        let weights = self.evaluate_weights(param);
+        blend_clips_weighted(&weights, time, looping, skeleton, clips)
+    }
+
+    /// 与既有 `AnimationPlayer` 剪辑库协同求值确定性局部姿态。
+    #[must_use]
+    pub fn evaluate_with_player(
+        &self,
+        param: f32,
+        time: f32,
+        looping: bool,
+        skeleton: &Skeleton,
+        player: &AnimationPlayer,
+    ) -> Vec<JointTransform> {
+        self.evaluate_local_poses(param, time, looping, skeleton, player.clips())
+    }
+
+    /// 求值 1D 混合空间并提交写入 `SkeletonPose`（同步刷新世界与蒙皮矩阵）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn evaluate_into_pose(
+        &self,
+        param: f32,
+        time: f32,
+        looping: bool,
+        skeleton: &Skeleton,
+        player: &AnimationPlayer,
+        pose: &mut SkeletonPose,
+        root_world: Mat4,
+    ) -> Result<(), AnimationError> {
+        let local = self.evaluate_with_player(param, time, looping, skeleton, player);
+        pose.commit_fixed_local_poses(skeleton, &local)?;
+        pose.evaluate(skeleton, root_world);
+        Ok(())
+    }
+
+    /// 计算当前 1D 混合空间配置的确定性 `BLAKE3` 哈希。
+    #[must_use]
+    pub fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_u64(self.samples.len() as u64);
+        for sample in &self.samples {
+            hasher.write_u64(sample.clip_index as u64);
+            hasher.write_f32(sample.threshold);
+            hasher.write_f32(sample.speed);
+        }
+        hasher.finalize()
+    }
+}
+
+/// 将一对非负权重 `(a, b)` 归约为满足 `w_a + w_b == 1.0_f32`（Sterbenz 引理保证零舍入误差）的 `f32` 对。
+#[inline]
+fn exact_unit_pair(a: f64, b: f64) -> (f32, f32) {
+    let ca = if a.is_finite() && a > 0.0 { a } else { 0.0 };
+    let cb = if b.is_finite() && b > 0.0 { b } else { 0.0 };
+    let sum = ca + cb;
+    if !sum.is_finite() || sum <= 1e-12 {
+        return (1.0, 0.0);
+    }
+    let na = (ca / sum).clamp(0.0, 1.0);
+    let nb = (cb / sum).clamp(0.0, 1.0);
+    if na >= nb {
+        let big = na.clamp(0.5, 1.0) as f32;
+        let small = 1.0_f32 - big;
+        (big, if small == 0.0 { 0.0 } else { small })
+    } else {
+        let big = nb.clamp(0.5, 1.0) as f32;
+        let small = 1.0_f32 - big;
+        (if small == 0.0 { 0.0 } else { small }, big)
     }
 }
 
@@ -719,7 +1120,7 @@ fn normalize_weight_entries(mut entries: Vec<BlendSampleWeight>) -> Vec<BlendSam
 mod tests {
     use glam::Vec2;
 
-    use super::{BlendTree1D, BlendTree2D};
+    use super::{BlendSample1D, BlendSampleWeight, BlendSpace1D, BlendTree1D, BlendTree2D};
 
     #[test]
     fn blend_tree_1d_guards_empty_single_oob_and_nan() {
@@ -794,5 +1195,68 @@ mod tests {
                 assert!(w.weight.is_finite() && w.weight >= 0.0 && w.weight <= 1.0);
             }
         }
+    }
+
+    #[test]
+    fn blend_space_1d_sorts_dedups_clamps_and_sums_exact_one() {
+        let space = BlendSpace1D::from_samples(vec![
+            BlendSample1D::new(3, 2.0),
+            BlendSample1D::new(2, 1.0),
+            BlendSample1D::new(1, 1.0),
+            BlendSample1D::new(0, 0.0),
+            BlendSample1D::new(9, f32::NAN),
+        ]);
+        // 阈值 0.0 (clip 0, 9) 去重保留 clip 0；阈值 1.0 (clip 1, 2) 去重保留 clip 1。
+        assert_eq!(space.len(), 3);
+        assert_eq!(space.samples()[0].clip_index, 0);
+        assert_eq!(space.samples()[1].clip_index, 1);
+        assert_eq!(space.samples()[2].clip_index, 3);
+
+        for &p in &[
+            f32::NEG_INFINITY,
+            -10.0,
+            0.0,
+            0.13,
+            0.333_333_34,
+            0.5,
+            1.27,
+            2.0,
+            99.0,
+            f32::INFINITY,
+            f32::NAN,
+        ] {
+            let weights = space.evaluate_weights(p);
+            assert!(!weights.is_empty());
+            let sum: f32 = weights.iter().map(|w| w.weight).sum();
+            assert_eq!(sum, 1.0_f32, "exact unit sum failed for param={p}");
+        }
+
+        let cleaned = BlendSpace1D::sanitize_and_normalize_weights(&[
+            BlendSampleWeight {
+                clip_index: 0,
+                weight: f32::NAN,
+                speed: f32::INFINITY,
+            },
+            BlendSampleWeight {
+                clip_index: 1,
+                weight: 2.0,
+                speed: 1.0,
+            },
+            BlendSampleWeight {
+                clip_index: 2,
+                weight: f32::INFINITY,
+                speed: 1.0,
+            },
+            BlendSampleWeight {
+                clip_index: 3,
+                weight: 6.0,
+                speed: 1.5,
+            },
+        ]);
+        assert_eq!(cleaned.len(), 2);
+        assert_eq!(cleaned[0].clip_index, 1);
+        assert_eq!(cleaned[1].clip_index, 3);
+        let sum: f32 = cleaned.iter().map(|w| w.weight).sum();
+        assert_eq!(sum, 1.0_f32);
     }
 }

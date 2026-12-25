@@ -2,6 +2,7 @@
 
 mod events_and_curves;
 mod state_machine_blend_tree;
+mod w5_state_machine_and_blend_tree;
 
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
