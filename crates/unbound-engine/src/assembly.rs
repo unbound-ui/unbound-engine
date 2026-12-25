@@ -163,7 +163,7 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     let entities = world.entities_sorted();
     hasher.write_u64(entities.len() as u64);
 
-    for entity in entities {
+    for &entity in &entities {
         hasher.write_u64(entity.to_bits().get());
 
         if let Ok(transform) = world.get::<Transform>(entity) {
@@ -226,27 +226,49 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
         } else {
             hasher.write_bool(false);
         }
-
-        if let Ok(layer_mask) = world.get::<RenderLayerMask>(entity) {
-            hasher.write_bool(true);
-            hasher.write_u64(layer_mask.raw());
-        } else {
-            hasher.write_bool(false);
-        }
-
-        if let Ok(material_handle) = world.get::<MaterialHandle>(entity) {
-            hasher.write_bool(true);
-            hasher.write_u32(material_handle.raw());
-        } else {
-            hasher.write_bool(false);
-        }
     }
 
-    if let Some(retained) = app.resources().get::<RetainedRenderWorld>() {
-        hasher.write_bool(true);
-        hasher.write_bytes(&retained.state_hash());
-    } else {
-        hasher.write_bool(false);
+    // 稀疏尾部扩展：仅当存在渲染分层/材质句柄或保留式渲染世界非空时写入域分离段，
+    // 既保证新状态完整纳入确定性哈希，又与既有无渲染组件 `.replay` 黄金样本逐字节兼容。
+    let retained_state = app
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .filter(|retained| !retained.is_empty())
+        .map(RetainedRenderWorld::state_hash);
+    let has_render_metadata = retained_state.is_some()
+        || entities.iter().any(|&entity| {
+            world.get::<RenderLayerMask>(entity).is_ok()
+                || world.get::<MaterialHandle>(entity).is_ok()
+        });
+
+    if has_render_metadata {
+        hasher.write_bytes(b"unbound-engine:render-layer-material:v1");
+        for &entity in &entities {
+            let layer_mask = world.get::<RenderLayerMask>(entity).ok();
+            let material_handle = world.get::<MaterialHandle>(entity).ok();
+            if layer_mask.is_none() && material_handle.is_none() {
+                continue;
+            }
+            hasher.write_u64(entity.to_bits().get());
+            if let Some(mask) = layer_mask {
+                hasher.write_bool(true);
+                hasher.write_u64(mask.raw());
+            } else {
+                hasher.write_bool(false);
+            }
+            if let Some(material) = material_handle {
+                hasher.write_bool(true);
+                hasher.write_u32(material.raw());
+            } else {
+                hasher.write_bool(false);
+            }
+        }
+        if let Some(state_hash) = retained_state {
+            hasher.write_bool(true);
+            hasher.write_bytes(&state_hash);
+        } else {
+            hasher.write_bool(false);
+        }
     }
 
     hasher.finalize()
