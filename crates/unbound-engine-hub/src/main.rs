@@ -2,10 +2,32 @@
 
 use std::process::ExitCode;
 
-use unbound_engine_hub::HubError;
+use unbound_engine_hub::{EXIT_INVALID_ARGS, HubError};
 
 fn main() -> ExitCode {
-    match unbound_engine_hub::run_hub_args(std::env::args().skip(1)) {
+    let raw_os_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let wants_json = raw_os_args
+        .iter()
+        .any(|arg| arg.to_str().is_some_and(|s| s == "--json"));
+
+    let mut utf8_args = Vec::with_capacity(raw_os_args.len());
+    for os_arg in raw_os_args {
+        match os_arg.into_string() {
+            Ok(arg) => utf8_args.push(arg),
+            Err(_) => {
+                if wants_json {
+                    println!(
+                        "{{\n  \"command\": \"hub\",\n  \"error_code\": \"NON_UTF8_ARGUMENT\",\n  \"exit_code\": {EXIT_INVALID_ARGS},\n  \"message\": \"CLI arguments must be valid UTF-8\",\n  \"status\": \"failed\"\n}}"
+                    );
+                } else {
+                    eprintln!("error: CLI arguments must be valid UTF-8");
+                }
+                return ExitCode::from(EXIT_INVALID_ARGS);
+            }
+        }
+    }
+
+    match unbound_engine_hub::run_hub_args(utf8_args) {
         Ok(output) => {
             println!("{output}");
             ExitCode::SUCCESS
@@ -27,6 +49,7 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         HubError::DoctorFailed { report, .. }
         | HubError::ValidationFailed { report, .. }
         | HubError::ScaffoldFailed { report, .. }
+        | HubError::ReplayFailed { report, .. }
         | HubError::ReplayDiverged { report, .. }
         | HubError::BundleFailed { report, .. }
         | HubError::BundleChanged { report, .. }

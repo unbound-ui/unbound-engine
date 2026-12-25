@@ -21,6 +21,9 @@ pub const PROJECT_MANIFEST_FILE: &str = "unbound-project.toml";
 /// Supported `schema_version` inside `unbound-project.toml`.
 pub const PROJECT_MANIFEST_SCHEMA_VERSION: u32 = 1;
 
+/// Maximum directory recursion depth when walking workspace or asset trees.
+const MAX_WALK_DEPTH: usize = 64;
+
 /// Expected filesystem entry type for a static health check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryKind {
@@ -590,6 +593,8 @@ fn run_workspace_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
     let mut missing_paths = Vec::new();
     let mut diagnostics = Vec::new();
 
+    check_root_directory(root, "workspace", &mut diagnostics);
+
     evaluate_check_specs(
         root,
         REQUIRED_CHECKS,
@@ -641,6 +646,8 @@ fn run_project_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
     let mut checks = Vec::with_capacity(PROJECT_REQUIRED_CHECKS.len());
     let mut missing_paths = Vec::new();
     let mut diagnostics = Vec::new();
+
+    check_root_directory(root, "config", &mut diagnostics);
 
     evaluate_check_specs(
         root,
@@ -726,6 +733,32 @@ fn finalize_report(
         invariants,
         discovered_crates,
         discovered_examples,
+    }
+}
+
+fn check_root_directory(
+    root: &Path,
+    category: &'static str,
+    diagnostics: &mut Vec<DoctorDiagnostic>,
+) {
+    match fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => diagnostics.push(DoctorDiagnostic {
+            category,
+            code: "ROOT_NOT_DIRECTORY",
+            severity: "error",
+            path: normalize_display_path(root),
+            uid: None,
+            message: String::from("target root path exists but is not a directory"),
+        }),
+        Err(_) => diagnostics.push(DoctorDiagnostic {
+            category,
+            code: "ROOT_NOT_FOUND",
+            severity: "error",
+            path: normalize_display_path(root),
+            uid: None,
+            message: String::from("target root directory does not exist"),
+        }),
     }
 }
 
@@ -1206,6 +1239,18 @@ fn classify_validation_issue(issue: &ValidationIssue) -> DoctorDiagnostic {
 }
 
 fn collect_files_deterministic(root: &Path, current: &Path, out: &mut BTreeSet<String>) {
+    collect_files_deterministic_bounded(root, current, 0, out);
+}
+
+fn collect_files_deterministic_bounded(
+    root: &Path,
+    current: &Path,
+    depth: usize,
+    out: &mut BTreeSet<String>,
+) {
+    if depth > MAX_WALK_DEPTH {
+        return;
+    }
     let Ok(read_dir) = fs::read_dir(current) else {
         return;
     };
@@ -1219,9 +1264,15 @@ fn collect_files_deterministic(root: &Path, current: &Path, out: &mut BTreeSet<S
         if name.starts_with('.') {
             continue;
         }
-        if path.is_dir() {
-            collect_files_deterministic(root, &path, out);
-        } else if path.is_file()
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_files_deterministic_bounded(root, &path, depth + 1, out);
+        } else if meta.is_file()
             && let Ok(rel) = path.strip_prefix(root)
         {
             out.insert(normalize_display_path(rel));
@@ -1674,8 +1725,7 @@ fn extract_version_from_dep_value(val: &str) -> Option<String> {
     if let Some(quoted) = parse_toml_string(val) {
         return Some(quoted.to_owned());
     }
-    if val.starts_with('{') && val.ends_with('}') {
-        let inner = &val[1..val.len() - 1];
+    if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
         for segment in inner.split(',') {
             if let Some((k, v)) = segment.split_once('=')
                 && k.trim() == "version"
