@@ -854,7 +854,11 @@ impl PhysicsWorld {
                 let cos_up = sanitize_finite_vec3(from_rapier_vec(c.hit.normal1)).dot(up);
                 cos_up > 0.05 && cos_up < min_slide_cos
             });
-            if !jumped && hit_steep_slope && sub_desired.dot(up) <= 0.0 && step_trans.dot(up) > 0.01
+            if !jumped
+                && hit_steep_slope
+                && (!step_grounded || step_sliding || state.is_sliding_down_slope)
+                && sub_desired.dot(up) <= 0.0
+                && step_trans.dot(up) > 0.01
             {
                 let slide_only = config.to_rapier_slide_only_controller();
                 let mut retry_collisions: Vec<CharacterCollision> = Vec::new();
