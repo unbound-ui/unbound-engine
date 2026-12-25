@@ -5,13 +5,14 @@ use std::path::Path;
 
 use unbound_engine_core::{
     CameraTarget, DirtyDomain, EngineApp, Entity, EntityFlags, GlobalTransform, Mat4,
-    PreviousTransform, Stage, Transform, Vec3,
+    PreviousTransform, Stage, Transform, Vec3, Vec4,
 };
 use unbound_engine_render::{
-    Aabb, BoundsMode, CameraObstacleQuery, CameraProjection, CameraRole, CullingDiagnostics,
-    DebugWireframeQueue, ExtractedCameras, FollowCameraConfig, FollowCameraRig, FrameDiffConfig,
+    Aabb, BoundsMode, CameraObstacleQuery, CameraProjection, CameraRole, CameraShakeSample,
+    CameraTraumaShake, CameraTraumaShakeConfig, CullingDiagnostics, DebugWireframeQueue,
+    ExtractedCameras, FollowCameraConfig, FollowCameraRig, FrameDiffConfig, FrustumPlanes,
     GroundGridConfig, HostDiagnosticsSnapshot, KeyframeSampleContract, LOCK_ON_MAX_PITCH_RAD,
-    LOCK_ON_MIN_PITCH_RAD, Mat3x4, MeshId, NoObstacleQuery, RenderCamera,
+    LOCK_ON_MIN_PITCH_RAD, LodHysteresisSelector, Mat3x4, MeshId, NoObstacleQuery, RenderCamera,
     RenderDiagnosticsResource, RenderDiagnosticsSnapshot, RenderError, RenderExtractPlugin,
     RenderExtractStats, RenderLayer, RenderMaterialOverride, RenderMesh, RenderPassDiagnostics,
     RenderPassStatus, RenderResourceDiagnostics, RenderSkinning, RenderVisibility,
@@ -1351,4 +1352,235 @@ fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
         .expect("synth strict diff");
     assert!(synth_report.passed);
     assert_eq!(synth_report.diff_pixels, 0);
+}
+
+#[test]
+fn frustum_planes_cull_spheres_and_aabbs_accurately_and_guard_non_finite_inputs() {
+    // Right-handed [0, 1] depth perspective looking down -Z from origin.
+    // With 90 deg vertical FOV and aspect 1.0, at depth d along -Z the frustum spans [-d, +d].
+    let view = Mat4::IDENTITY;
+    let near = 1.0_f32;
+    let far = 100.0_f32;
+    let r = far / (near - far);
+    let proj = Mat4::from_cols(
+        Vec4::new(1.0, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 1.0, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, r, -1.0),
+        Vec4::new(0.0, 0.0, r * near, 0.0),
+    );
+    let frustum = FrustumPlanes::from_view_proj(proj * view);
+    assert!(frustum.is_valid());
+
+    // Every extracted plane normal must be unit-normalized.
+    for plane in frustum.planes() {
+        let normal_len = (plane.x * plane.x + plane.y * plane.y + plane.z * plane.z).sqrt();
+        assert!((normal_len - 1.0).abs() < 1e-5, "normal_len = {normal_len}");
+    }
+
+    // Center point and sphere well inside frustum.
+    assert!(frustum.contains_point(Vec3::new(0.0, 0.0, -10.0)));
+    assert!(frustum.intersects_sphere(Vec3::new(0.0, 0.0, -10.0), 1.0));
+
+    // Spheres outside each of the 6 clip planes.
+    assert!(!frustum.intersects_sphere(Vec3::new(-12.0, 0.0, -10.0), 0.5)); // Left
+    assert!(!frustum.intersects_sphere(Vec3::new(12.0, 0.0, -10.0), 0.5)); // Right
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, -12.0, -10.0), 0.5)); // Bottom
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 12.0, -10.0), 0.5)); // Top
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -0.2), 0.5)); // Near
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -102.0), 1.0)); // Far
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, 5.0), 1.0)); // Behind camera
+
+    // Boundary-straddling sphere at right plane (at z = -10, right edge is x = +10).
+    assert!(frustum.intersects_sphere(Vec3::new(10.5, 0.0, -10.0), 1.0));
+    assert!(frustum.intersects_sphere(Vec3::new(0.0, 0.0, -0.8), 0.5)); // Straddling near
+    assert!(frustum.intersects_sphere(Vec3::new(0.0, 0.0, -100.4), 0.6)); // Straddling far
+
+    // AABB inside, straddling boundary, and outside.
+    assert!(frustum.intersects_aabb(Aabb::new([-1.0, -1.0, -12.0], [1.0, 1.0, -8.0])));
+    assert!(frustum.intersects_aabb(Aabb::new([9.5, -1.0, -10.5], [15.0, 1.0, -9.5])));
+    assert!(!frustum.intersects_aabb(Aabb::new([12.0, -1.0, -10.5], [15.0, 1.0, -9.5])));
+    assert!(!frustum.intersects_aabb(Aabb::new([-1.0, -1.0, -0.5], [1.0, 1.0, -0.1])));
+    assert!(!frustum.intersects_aabb(Aabb::new([-1.0, -1.0, -105.0], [1.0, 1.0, -101.0])));
+
+    // Orthographic right-handed [0, 1] depth frustum check.
+    let ortho_near = 1.0_f32;
+    let ortho_far = 50.0_f32;
+    let rcp_z = 1.0 / (ortho_near - ortho_far);
+    let ortho = Mat4::from_cols(
+        Vec4::new(1.0 / 5.0, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 1.0 / 5.0, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, rcp_z, 0.0),
+        Vec4::new(0.0, 0.0, ortho_near * rcp_z, 1.0),
+    );
+    let ortho_frustum = FrustumPlanes::from_view_proj(ortho * view);
+    assert!(ortho_frustum.is_valid());
+    assert!(ortho_frustum.intersects_aabb(Aabb::new([-4.0, -4.0, -25.0], [4.0, 4.0, -20.0])));
+    assert!(!ortho_frustum.intersects_aabb(Aabb::new([6.0, -1.0, -25.0], [8.0, 1.0, -20.0])));
+
+    // Non-finite inputs and degenerate matrices must be safely rejected.
+    assert!(!frustum.intersects_sphere(Vec3::new(f32::NAN, 0.0, -10.0), 1.0));
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -10.0), -0.5));
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -10.0), f32::INFINITY));
+    assert!(!frustum.intersects_aabb(Aabb::new([f32::NAN, -1.0, -10.0], [1.0, 1.0, -8.0])));
+
+    let invalid_zero = FrustumPlanes::from_view_proj(Mat4::ZERO);
+    assert!(!invalid_zero.is_valid());
+    assert!(!invalid_zero.intersects_sphere(Vec3::new(0.0, 0.0, -10.0), 1.0));
+    assert!(!invalid_zero.intersects_aabb(Aabb::new([-1.0, -1.0, -12.0], [1.0, 1.0, -8.0])));
+
+    let invalid_nan = FrustumPlanes::from_view_proj(Mat4::from_cols_array(&[f32::NAN; 16]));
+    assert!(!invalid_nan.is_valid());
+    assert!(!invalid_nan.contains_point(Vec3::new(0.0, 0.0, -10.0)));
+}
+
+#[test]
+fn camera_trauma_shake_is_bit_exact_decays_to_zero_and_resets_cleanly_for_pie() {
+    let config = CameraTraumaShakeConfig {
+        decay_per_sec: 2.0,
+        max_offset: Vec3::new(0.5, 0.4, 0.25),
+        max_roll_rad: 0.1,
+        base_frequency_hz: 12.0,
+    };
+
+    let run_trace = |shake: &mut CameraTraumaShake| -> Vec<CameraShakeSample> {
+        shake.add_trauma(0.8);
+        let mut samples = Vec::new();
+        for _ in 0..40 {
+            samples.push(shake.step(1.0 / 60.0));
+        }
+        samples
+    };
+
+    // Dual-run bit-exact determinism without any wall-clock dependency.
+    let mut run_a = CameraTraumaShake::new(config);
+    let mut run_b = CameraTraumaShake::new(config);
+    let trace_a = run_trace(&mut run_a);
+    let trace_b = run_trace(&mut run_b);
+
+    assert_eq!(trace_a.len(), trace_b.len());
+    for (a, b) in trace_a.iter().zip(trace_b.iter()) {
+        assert_eq!(a.offset.x.to_bits(), b.offset.x.to_bits());
+        assert_eq!(a.offset.y.to_bits(), b.offset.y.to_bits());
+        assert_eq!(a.offset.z.to_bits(), b.offset.z.to_bits());
+        assert_eq!(a.roll_rad.to_bits(), b.roll_rad.to_bits());
+    }
+
+    // First active samples must produce bounded non-zero displacement and roll.
+    assert!(
+        trace_a
+            .iter()
+            .take(10)
+            .any(|s| s.offset.length_squared() > 0.0)
+    );
+    assert!(trace_a.iter().take(10).any(|s| s.roll_rad.abs() > 0.0));
+    for s in &trace_a {
+        assert!(s.offset.x.abs() <= config.max_offset.x + 1e-6);
+        assert!(s.offset.y.abs() <= config.max_offset.y + 1e-6);
+        assert!(s.offset.z.abs() <= config.max_offset.z + 1e-6);
+        assert!(s.roll_rad.abs() <= config.max_roll_rad + 1e-6);
+    }
+
+    // Trauma 0.8 decays at 2.0/s -> reaches exact 0.0 after 0.4s (24 ticks at 60 Hz).
+    assert_eq!(run_a.trauma(), 0.0);
+    assert!(!run_a.is_active());
+    assert_eq!(run_a.offset(), Vec3::ZERO);
+    assert_eq!(run_a.roll_rad(), 0.0);
+    assert_eq!(trace_a.last().copied(), Some(CameraShakeSample::default()));
+
+    // Non-finite inputs must never corrupt state.
+    run_a.add_trauma(f32::NAN);
+    run_a.add_trauma(f32::INFINITY);
+    run_a.add_trauma(-0.5);
+    assert_eq!(run_a.trauma(), 0.0);
+    let bad_dt = run_a.step(f32::NAN);
+    assert_eq!(bad_dt, CameraShakeSample::default());
+
+    // PIE reset must clear trauma, phase, and cached sample so a replay matches bit-for-bit.
+    run_a.add_trauma(0.95);
+    let _ = run_a.step(1.0 / 60.0);
+    assert!(run_a.is_active());
+    assert!(run_a.phase() > 0.0);
+
+    run_a.reset_for_pie();
+    assert_eq!(run_a.trauma(), 0.0);
+    assert_eq!(run_a.phase(), 0.0);
+    assert_eq!(run_a.last_sample(), CameraShakeSample::default());
+
+    let replay_after_pie = run_trace(&mut run_a);
+    for (orig, replay) in trace_b.iter().zip(replay_after_pie.iter()) {
+        assert_eq!(orig.offset.x.to_bits(), replay.offset.x.to_bits());
+        assert_eq!(orig.offset.y.to_bits(), replay.offset.y.to_bits());
+        assert_eq!(orig.offset.z.to_bits(), replay.offset.z.to_bits());
+        assert_eq!(orig.roll_rad.to_bits(), replay.roll_rad.to_bits());
+    }
+
+    // EngineApp PIE resource reset integration must also zero CameraTraumaShake.
+    let mut app = EngineApp::new();
+    let mut res_shake = CameraTraumaShake::new(config);
+    res_shake.add_trauma(0.75);
+    let _ = res_shake.step(1.0 / 60.0);
+    app.insert_resource(res_shake);
+    reset_render_resources_for_pie(app.resources_mut());
+    let cleared = app
+        .resources()
+        .get::<CameraTraumaShake>()
+        .expect("trauma shake resource");
+    assert_eq!(cleared.trauma(), 0.0);
+    assert_eq!(cleared.phase(), 0.0);
+    assert_eq!(cleared.last_sample(), CameraShakeSample::default());
+}
+
+#[test]
+fn lod_hysteresis_selector_prevents_boundary_flicker_and_handles_jumps() {
+    // Thresholds: 10m, 25m, 60m with 10% symmetric hysteresis band.
+    // Boundary 0<->1: coarsen at >= 11.0m, refine at < 9.0m.
+    // Boundary 1<->2: coarsen at >= 27.5m, refine at < 22.5m.
+    // Boundary 2<->3: coarsen at >= 66.0m, refine at < 54.0m.
+    let selector = LodHysteresisSelector::new(vec![60.0, 10.0, -5.0, f32::NAN, 25.0, 10.0], 0.10);
+    assert_eq!(selector.thresholds(), &[10.0, 25.0, 60.0]);
+    assert_eq!(selector.lod_count(), 4);
+    assert_eq!(selector.max_lod(), 3);
+
+    // Initial selection without hysteresis.
+    assert_eq!(selector.select_initial(5.0), 0);
+    assert_eq!(selector.select_initial(10.0), 1);
+    assert_eq!(selector.select_initial(30.0), 2);
+    assert_eq!(selector.select_initial(80.0), 3);
+
+    // Start at LOD 0 and oscillate around the 10.0m boundary within [9.0, 11.0): zero switches.
+    let mut lod = 0;
+    let boundary_jitter = [9.5, 10.2, 9.8, 10.9, 9.1, 10.5, 10.0, 9.05, 10.95];
+    for &dist in &boundary_jitter {
+        lod = selector.select(lod, dist);
+        assert_eq!(lod, 0, "unexpected flicker at dist={dist}");
+    }
+
+    // Cross the upper hysteresis edge (>= 11.0m) -> transitions once to LOD 1.
+    lod = selector.select(lod, 11.0);
+    assert_eq!(lod, 1);
+
+    // Oscillating back and forth across 10.0m within [9.0, 11.0) must stay stably at LOD 1.
+    for &dist in &boundary_jitter {
+        lod = selector.select(lod, dist);
+        assert_eq!(lod, 1, "unexpected flicker after coarsen at dist={dist}");
+    }
+
+    // Cross the lower hysteresis edge (< 9.0m) -> transitions cleanly back to LOD 0.
+    lod = selector.select(lod, 8.99);
+    assert_eq!(lod, 0);
+
+    // Single-call multi-level jump (camera cut / teleport) from LOD 0 -> LOD 3 and back.
+    assert_eq!(selector.select(0, 70.0), 3);
+    assert_eq!(selector.select(3, 5.0), 0);
+
+    // Non-finite distances safely preserve current LOD; out-of-range LOD clamps cleanly.
+    assert_eq!(selector.select(2, f32::NAN), 2);
+    assert_eq!(selector.select(2, f32::INFINITY), 2);
+    assert_eq!(selector.select(99, 100.0), 3);
+
+    // Empty thresholds always yield LOD 0.
+    let single_lod = LodHysteresisSelector::new(Vec::new(), 0.15);
+    assert_eq!(single_lod.lod_count(), 1);
+    assert_eq!(single_lod.select_or_init(None, 50.0), 0);
+    assert_eq!(single_lod.select(0, 500.0), 0);
 }

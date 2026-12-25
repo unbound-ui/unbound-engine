@@ -9,6 +9,7 @@ use crate::camera::{
 use crate::debug_draw::DebugWireframeQueue;
 use crate::diagnostics::RenderDiagnosticsResource;
 use crate::retained::{RetainedRenderWorld, SkinMatrixPalette};
+use crate::shake::CameraTraumaShake;
 use crate::visibility::VisibilityPolicy;
 
 /// 渲染桥接插件：向 [`EngineApp`] 注册全部保留式渲染资源与 `Stage::RenderExtract` 提取系统。
@@ -79,6 +80,9 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     }
     if let Some(lock_rig) = resources.get_mut::<TargetLockCameraRig>() {
         lock_rig.reset_for_pie();
+    }
+    if let Some(trauma_shake) = resources.get_mut::<CameraTraumaShake>() {
+        trauma_shake.reset_for_pie();
     }
 }
 
