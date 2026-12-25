@@ -306,6 +306,12 @@ fn modal_ui_swallowed_until_released_blocks_combo_and_chord_leakage() {
             .is_swallowed(DigitalBinding::Key(KeyCode::Space))
     );
 
+    // Tick 3: `guard` pressed at tick 1 clears its 2-tick chord grace window and dispatches once
+    // as a single action (never completing `parry_chord` because `Space` was swallowed).
+    let d3 = runtime.step_fixed_tick_with_dispatch(3, true);
+    assert!(d3.chords.is_empty());
+    assert_eq!(d3.single_actions, vec![guard]);
+
     // Tick 5: fresh Space + J press triggers `parry_chord` cleanly with zero single-key misfire.
     runtime.push_raw(RawInputEvent::Key {
         code: KeyCode::Space,
