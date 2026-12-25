@@ -22,10 +22,11 @@ pub use queue::{
     ScriptedInputSource,
 };
 pub use replay::{
+    DEFAULT_INPUT_WINDOW_PRE_TICKS, DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS,
     DivergenceBracket, ExactTickDivergence, REPLAY_FORMAT_VERSION, REPLAY_FORMAT_VERSION_V1,
     REPLAY_FORMAT_VERSION_V2, REPLAY_MAGIC, ReplayCheckpoint, ReplayDeltaFrame,
-    ReplayDivergenceTracker, ReplayFile, ReplayHeader, ReplayPlayer, ReplayRecorder,
-    bisect_divergent_tick, fold_blake3_to_u64, locate_divergence_bracket,
+    ReplayDivergenceTracker, ReplayFile, ReplayHeader, ReplayInputWindowEntry, ReplayPlayer,
+    ReplayRecorder, bisect_divergent_tick, fold_blake3_to_u64, locate_divergence_bracket,
 };
 pub use types::{
     ActionId, ActionSnapshot, ActionValue, DeadzoneConfig, DigitalState, GamepadAxis,

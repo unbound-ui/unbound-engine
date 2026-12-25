@@ -7,12 +7,12 @@ use unbound_engine_core::{
     LayeredWorldHash, PieParticipant, Vec2,
 };
 use unbound_engine_input::{
-    ActionBinding, ActionId, ActionMap, ActionSnapshot, BindingSource, DeadzoneConfig,
-    DigitalBinding, GamepadAxis, GamepadButton, GamepadId, InputContext, InputContextId,
-    InputContextStack, InputError, InputPlugin, InputRuntime, InputSource, KeyCode,
-    LiveInputSource, NullGamepadBackend, REPLAY_FORMAT_VERSION_V1, REPLAY_FORMAT_VERSION_V2,
-    RawInputEvent, ReplayCheckpoint, ReplayDivergenceTracker, ReplayFile, ReplayHeader,
-    ReplayPlayer, ReplayRecorder, bisect_divergent_tick,
+    ActionBinding, ActionId, ActionMap, ActionSnapshot, ActionValue, BindingSource, DeadzoneConfig,
+    DigitalBinding, DigitalState, GamepadAxis, GamepadButton, GamepadId, InputContext,
+    InputContextId, InputContextStack, InputError, InputPlugin, InputRuntime, InputSource,
+    InputSourceKind, KeyCode, LiveInputSource, NullGamepadBackend, REPLAY_FORMAT_VERSION_V1,
+    REPLAY_FORMAT_VERSION_V2, RawInputEvent, ReplayCheckpoint, ReplayDivergenceTracker, ReplayFile,
+    ReplayHeader, ReplayInputWindowEntry, ReplayPlayer, ReplayRecorder, bisect_divergent_tick,
 };
 
 #[derive(Debug, Clone)]
@@ -711,4 +711,246 @@ fn pie_participant_zero_leak_normal_and_panic_rollback() {
     assert_eq!(runtime.context_stack.active_ids(), &[editor_ctx_id]);
     assert_eq!(runtime.current_snapshot, ActionSnapshot::default());
     assert_eq!(runtime.state_hash(), pre_enter_hash);
+}
+
+#[test]
+fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
+    let move_id = ActionId::from_name("move");
+    let jump_id = ActionId::from_name("jump");
+    let seed = 0xA301_0000_0000_0360;
+    let total_ticks: u64 = 360;
+    let checkpoint_interval: u64 = 60;
+    let dt = 1.0_f32 / 60.0_f32;
+
+    let (map, stack) = build_standard_map(move_id, jump_id);
+    let mut live = LiveInputSource::new(map, stack);
+    let mut sim = HeadlessSimState::new(seed);
+    let initial_layered =
+        make_layered_hash_for_tick(0, &sim, &ActionSnapshot::default(), 0.0, 0, 0);
+
+    let header = ReplayHeader::new_layered(
+        seed,
+        "0.1.0",
+        "repro_window_arena",
+        60,
+        initial_layered,
+        checkpoint_interval,
+    );
+    let mut recorder = ReplayRecorder::new(header);
+
+    let mut last_layered = initial_layered;
+    for tick in 0..total_ticks {
+        live.begin_frame();
+        match tick {
+            10 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::KeyW,
+                    pressed: true,
+                });
+            }
+            40 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: true,
+                });
+            }
+            41 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: false,
+                });
+            }
+            125 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::KeyD,
+                    pressed: true,
+                });
+            }
+            175 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: true,
+                });
+            }
+            176 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: false,
+                });
+            }
+            178 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::KeyD,
+                    pressed: false,
+                });
+            }
+            180 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: true,
+                });
+            }
+            181 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: false,
+                });
+            }
+            250 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::KeyW,
+                    pressed: false,
+                });
+            }
+            _ => {}
+        }
+
+        let snap = live.sample_tick(tick);
+        assert!(recorder.record_tick(&snap).is_ok());
+        sim.step(dt, &snap, move_id, jump_id);
+
+        let layered = make_layered_hash_for_tick(tick, &sim, &snap, 0.0, 0, 0);
+        last_layered = layered;
+        if (tick + 1) % checkpoint_interval == 0 {
+            assert!(recorder.record_layered_checkpoint(tick, layered).is_ok());
+        }
+    }
+
+    let replay = recorder
+        .finish_layered(total_ticks - 1, last_layered)
+        .unwrap_or_else(|err| panic!("finish_layered failed: {err}"));
+    assert_eq!(replay.final_tick, 359);
+    assert_eq!(replay.checkpoints.len(), 6);
+
+    // 1. Slice [120, 190] around T* = 180 and verify byte-exact v2 roundtrip & completeness.
+    let sliced = replay
+        .slice_repro_window(180, 60, 10)
+        .unwrap_or_else(|err| panic!("slice_repro_window(180, 60, 10) failed: {err}"));
+    assert_eq!(replay.slice_default_repro_window(180), Ok(sliced.clone()));
+    assert_eq!(sliced.header.format_version, REPLAY_FORMAT_VERSION_V2);
+    assert_eq!(sliced.final_tick, 190);
+    // Baseline checkpoint at tick 119 is preserved as the window initial hash.
+    assert_eq!(
+        sliced.header.initial_world_hash,
+        replay.checkpoints[1].world_hash
+    );
+    assert_eq!(
+        sliced.header.initial_layered_hash,
+        replay.checkpoints[1].layered_hash
+    );
+    // Checkpoints inside [120, 190] contain tick 179.
+    assert_eq!(sliced.checkpoints.len(), 1);
+    assert_eq!(sliced.checkpoints[0], replay.checkpoints[2]);
+    assert_eq!(sliced.checkpoints[0].tick, 179);
+    // Frames contain the carried baseline at tick 120 plus every delta frame in [120, 190].
+    let frame_ticks: Vec<u64> = sliced.frames.iter().map(|f| f.tick).collect();
+    assert_eq!(frame_ticks, vec![120, 125, 175, 176, 178, 180, 181]);
+
+    let sliced_bytes = sliced.to_bytes();
+    let decoded = ReplayFile::from_bytes(&sliced_bytes)
+        .unwrap_or_else(|err| panic!("from_bytes on sliced replay failed: {err}"));
+    assert_eq!(decoded, sliced);
+    assert_eq!(decoded.to_bytes(), sliced_bytes);
+
+    // Replaying the sliced window yields identical ActionSnapshots to the full recording.
+    let mut full_player = ReplayPlayer::new(replay.clone());
+    let mut sliced_player = ReplayPlayer::new(decoded);
+    for tick in 0..=190 {
+        let full_snap = full_player.sample_tick(tick);
+        if tick >= 120 {
+            let sliced_snap = sliced_player.sample_tick(tick);
+            assert_eq!(sliced_snap, full_snap, "snapshot mismatch at tick {tick}");
+        }
+    }
+
+    // 2. Boundary clamping: T* < 60 clamps start to 0.
+    let head_slice = replay
+        .slice_repro_window(25, 60, 10)
+        .unwrap_or_else(|err| panic!("head clamp slice failed: {err}"));
+    assert_eq!(head_slice.final_tick, 35);
+    assert_eq!(
+        head_slice.header.initial_world_hash,
+        replay.header.initial_world_hash
+    );
+    assert_eq!(
+        head_slice.header.initial_layered_hash,
+        replay.header.initial_layered_hash
+    );
+    let head_ticks: Vec<u64> = head_slice.frames.iter().map(|f| f.tick).collect();
+    assert_eq!(head_ticks, vec![0, 10]);
+    let head_bytes = head_slice.to_bytes();
+    assert_eq!(ReplayFile::from_bytes(&head_bytes), Ok(head_slice));
+
+    // Boundary clamping: T* + 10 > final_tick clamps end to final_tick (359).
+    let tail_slice = replay
+        .slice_repro_window(355, 60, 10)
+        .unwrap_or_else(|err| panic!("tail clamp slice failed: {err}"));
+    assert_eq!(tail_slice.final_tick, replay.final_tick);
+    assert_eq!(tail_slice.final_world_hash, replay.final_world_hash);
+    assert_eq!(tail_slice.final_layered_hash, replay.final_layered_hash);
+    let tail_cp_ticks: Vec<u64> = tail_slice.checkpoints.iter().map(|c| c.tick).collect();
+    assert_eq!(tail_cp_ticks, vec![299, 359]);
+    let tail_bytes = tail_slice.to_bytes();
+    assert_eq!(ReplayFile::from_bytes(&tail_bytes), Ok(tail_slice));
+
+    // Out-of-bounds divergent_tick > final_tick returns structured InputError.
+    let oob_err = replay.slice_repro_window(total_ticks, 60, 10);
+    assert!(matches!(oob_err, Err(InputError::InvalidReplayHeader(_))));
+
+    // 3. Deterministic input window extraction on [175, 180].
+    let window_a = replay.extract_input_window(175, 180);
+    let window_b = replay.extract_input_window(175, 180);
+    let window_default = replay.extract_divergence_input_window(180);
+    assert_eq!(window_a, window_b);
+    assert_eq!(window_a, window_default);
+    assert_eq!(window_a.len(), 4);
+
+    // Verify stable ascending (tick, action_id) order and exact edge values.
+    for pair in window_a.windows(2) {
+        assert!(
+            (pair[0].tick, pair[0].action_id) <= (pair[1].tick, pair[1].action_id),
+            "entries not sorted in ascending (tick, action_id) order"
+        );
+    }
+
+    let expected_entries = vec![
+        ReplayInputWindowEntry {
+            tick: 175,
+            active_source: InputSourceKind::KeyboardMouse,
+            action_id: jump_id,
+            value: ActionValue::Digital(DigitalState {
+                pressed: true,
+                just_pressed: true,
+                just_released: false,
+            }),
+        },
+        ReplayInputWindowEntry {
+            tick: 176,
+            active_source: InputSourceKind::KeyboardMouse,
+            action_id: jump_id,
+            value: ActionValue::Digital(DigitalState {
+                pressed: false,
+                just_pressed: false,
+                just_released: true,
+            }),
+        },
+        ReplayInputWindowEntry {
+            tick: 178,
+            active_source: InputSourceKind::KeyboardMouse,
+            action_id: move_id,
+            value: ActionValue::Axis2D(Vec2::new(0.0, 1.0)),
+        },
+        ReplayInputWindowEntry {
+            tick: 180,
+            active_source: InputSourceKind::KeyboardMouse,
+            action_id: jump_id,
+            value: ActionValue::Digital(DigitalState {
+                pressed: true,
+                just_pressed: true,
+                just_released: false,
+            }),
+        },
+    ];
+    assert_eq!(window_a, expected_entries);
+    assert!(replay.extract_input_window(185, 180).is_empty());
 }

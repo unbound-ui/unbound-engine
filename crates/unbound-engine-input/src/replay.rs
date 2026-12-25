@@ -23,6 +23,15 @@ pub const REPLAY_FORMAT_VERSION_V2: u16 = 2;
 /// Default binary format version written by newly created `ReplayHeader`s.
 pub const REPLAY_FORMAT_VERSION: u16 = REPLAY_FORMAT_VERSION_V2;
 
+/// Default number of ticks retained before the divergent tick when slicing a repro window.
+pub const DEFAULT_REPRO_PRE_TICKS: u64 = 60;
+
+/// Default number of ticks retained after the divergent tick when slicing a repro window.
+pub const DEFAULT_REPRO_POST_TICKS: u64 = 10;
+
+/// Default number of ticks extracted before the divergent tick for input window diagnostics.
+pub const DEFAULT_INPUT_WINDOW_PRE_TICKS: u64 = 5;
+
 /// Derives a deterministic 64-bit summary from a 32-byte `BLAKE3` digest.
 #[must_use]
 pub const fn fold_blake3_to_u64(hash: &[u8; 32]) -> u64 {
@@ -395,6 +404,29 @@ impl ReplayDivergenceTracker {
     }
 }
 
+/// Single deterministic input change entry extracted from a replay tick window.
+///
+/// Entries are canonically ordered by ascending `(tick, action_id)` and use bit-exact
+/// canonical float comparison so repeated extractions are strictly identical.
+#[derive(Debug, Clone)]
+pub struct ReplayInputWindowEntry {
+    pub tick: u64,
+    pub active_source: InputSourceKind,
+    pub action_id: ActionId,
+    pub value: ActionValue,
+}
+
+impl PartialEq for ReplayInputWindowEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.tick == other.tick
+            && self.active_source == other.active_source
+            && self.action_id == other.action_id
+            && self.value.bit_eq(&other.value)
+    }
+}
+
+impl Eq for ReplayInputWindowEntry {}
+
 /// Complete sparse `.replay` recording with header, delta frames, and world-hash checkpoints.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplayFile {
@@ -609,6 +641,149 @@ impl ReplayFile {
         other: &Self,
     ) -> Result<Option<DivergenceBracket>, InputError> {
         locate_divergence_bracket(&self.checkpoints, &other.checkpoints)
+    }
+
+    /// Slices a minimal reproducible `.replay` window `[T* - pre_ticks, T* + post_ticks]`
+    /// clamped to `[0, self.final_tick]`.
+    ///
+    /// Preserves the baseline checkpoint (or initial world hash) at or before the window start,
+    /// reconstructs carried input state at the window start tick, and retains only the sparse
+    /// delta frames and checkpoints within the clamped window as a standard v2 `.replay`.
+    pub fn slice_repro_window(
+        &self,
+        divergent_tick: u64,
+        pre_ticks: u64,
+        post_ticks: u64,
+    ) -> Result<Self, InputError> {
+        let total_ticks = self.final_tick;
+        if divergent_tick > total_ticks {
+            return Err(InputError::InvalidReplayHeader(
+                "divergent tick exceeds replay final tick",
+            ));
+        }
+
+        let window_start = divergent_tick.saturating_sub(pre_ticks);
+        let window_end = divergent_tick.saturating_add(post_ticks).min(total_ticks);
+
+        let mut header = self.header.clone();
+        header.format_version = REPLAY_FORMAT_VERSION_V2;
+        if window_start > 0
+            && let Some(baseline_cp) = self
+                .checkpoints
+                .iter()
+                .rev()
+                .find(|cp| cp.tick <= window_start)
+        {
+            header.initial_world_hash = baseline_cp.world_hash;
+            header.initial_layered_hash = baseline_cp.layered_hash;
+        }
+
+        let mut carried_source = InputSourceKind::default();
+        let mut carried_actions: BTreeMap<ActionId, ActionValue> = BTreeMap::new();
+        let mut window_frames = Vec::new();
+        for frame in &self.frames {
+            if frame.tick < window_start {
+                carried_source = frame.active_source;
+                for (action_id, value) in &frame.changed_actions {
+                    carried_actions.insert(*action_id, value.without_edges());
+                }
+            } else if frame.tick <= window_end {
+                window_frames.push(frame.clone());
+            }
+        }
+
+        let mut frames = Vec::with_capacity(window_frames.len() + 1);
+        if window_start > 0
+            && (!carried_actions.is_empty() || carried_source != InputSourceKind::default())
+        {
+            if let Some(first) = window_frames.first_mut()
+                && first.tick == window_start
+            {
+                for (action_id, value) in carried_actions {
+                    first.changed_actions.entry(action_id).or_insert(value);
+                }
+            } else {
+                frames.push(ReplayDeltaFrame {
+                    tick: window_start,
+                    active_source: carried_source,
+                    changed_actions: carried_actions,
+                });
+            }
+        }
+        frames.extend(window_frames);
+
+        let checkpoints: Vec<ReplayCheckpoint> = self
+            .checkpoints
+            .iter()
+            .copied()
+            .filter(|cp| cp.tick >= window_start && cp.tick <= window_end)
+            .collect();
+
+        let (final_world_hash, final_layered_hash) = if window_end == self.final_tick {
+            (self.final_world_hash, self.final_layered_hash)
+        } else if let Some(last_cp) = checkpoints.last() {
+            (last_cp.world_hash, last_cp.layered_hash)
+        } else {
+            (header.initial_world_hash, header.initial_layered_hash)
+        };
+
+        Ok(Self {
+            header,
+            frames,
+            checkpoints,
+            final_tick: window_end,
+            final_world_hash,
+            final_layered_hash,
+        })
+    }
+
+    /// Slices a minimal reproducible `.replay` window using the default `[T* - 60, T* + 10]`
+    /// tick range.
+    pub fn slice_default_repro_window(&self, divergent_tick: u64) -> Result<Self, InputError> {
+        self.slice_repro_window(
+            divergent_tick,
+            DEFAULT_REPRO_PRE_TICKS,
+            DEFAULT_REPRO_POST_TICKS,
+        )
+    }
+
+    /// Extracts all recorded input delta entries within `[start_tick, end_tick]`, sorted in
+    /// stable ascending `(tick, action_id)` order.
+    #[must_use]
+    pub fn extract_input_window(
+        &self,
+        start_tick: u64,
+        end_tick: u64,
+    ) -> Vec<ReplayInputWindowEntry> {
+        if start_tick > end_tick {
+            return Vec::new();
+        }
+        let mut entries = Vec::new();
+        for frame in &self.frames {
+            if frame.tick < start_tick || frame.tick > end_tick {
+                continue;
+            }
+            for (&action_id, &value) in &frame.changed_actions {
+                entries.push(ReplayInputWindowEntry {
+                    tick: frame.tick,
+                    active_source: frame.active_source,
+                    action_id,
+                    value: value.canonical(),
+                });
+            }
+        }
+        entries.sort_by_key(|entry| (entry.tick, entry.action_id));
+        entries
+    }
+
+    /// Extracts the default `[T* - 5, T*]` input event window leading up to `divergent_tick`.
+    #[must_use]
+    pub fn extract_divergence_input_window(
+        &self,
+        divergent_tick: u64,
+    ) -> Vec<ReplayInputWindowEntry> {
+        let start_tick = divergent_tick.saturating_sub(DEFAULT_INPUT_WINDOW_PRE_TICKS);
+        self.extract_input_window(start_tick, divergent_tick)
     }
 }
 
