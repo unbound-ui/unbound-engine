@@ -204,10 +204,7 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
         .load_and_resolve_scene(&AssetRef::by_path(scene_rel))
         .expect("resolve 16-level scene v1");
     assert_eq!(resolved_v1.entities.len(), DEPTH);
-    let leaf_entity_desc = resolved_v1
-        .entities
-        .last()
-        .expect("leaf entity must exist");
+    let leaf_entity_desc = resolved_v1.entities.last().expect("leaf entity must exist");
     assert_eq!(leaf_entity_desc.id_path.len(), DEPTH + 1);
 
     let mut world_v1 = World::new();

@@ -56,8 +56,15 @@ impl AssetDependencyGraph {
     pub fn add_dependency(&mut self, dependent: AssetUid, dependency: AssetUid) -> bool {
         self.nodes.insert(dependent);
         self.nodes.insert(dependency);
-        let inserted = self.forward.entry(dependent).or_default().insert(dependency);
-        self.reverse.entry(dependency).or_default().insert(dependent);
+        let inserted = self
+            .forward
+            .entry(dependent)
+            .or_default()
+            .insert(dependency);
+        self.reverse
+            .entry(dependency)
+            .or_default()
+            .insert(dependent);
         inserted
     }
 
@@ -275,7 +282,8 @@ impl AssetDependencyGraph {
             match record.kind {
                 AssetKind::Scene => {
                     let full = root.join(&record.path);
-                    let bytes = fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
+                    let bytes =
+                        fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
                     let scene = SceneAssetLoader.load(&bytes, &record.meta)?;
                     for instance in &scene.prefab_instances {
                         let target = index.resolve(&instance.prefab)?;
@@ -284,7 +292,8 @@ impl AssetDependencyGraph {
                 }
                 AssetKind::Prefab => {
                     let full = root.join(&record.path);
-                    let bytes = fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
+                    let bytes =
+                        fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
                     let prefab = PrefabAssetLoader.load(&bytes, &record.meta)?;
                     for nested in &prefab.nested_prefabs {
                         let target = index.resolve(&nested.prefab)?;
