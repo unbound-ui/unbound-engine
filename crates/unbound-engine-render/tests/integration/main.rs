@@ -1,5 +1,7 @@
 //! `unbound-engine-render` 纯 CPU 无头集成测试与架构红线验收。
 
+mod w5_lights_and_frame_graph;
+
 use std::fs;
 use std::path::Path;
 
