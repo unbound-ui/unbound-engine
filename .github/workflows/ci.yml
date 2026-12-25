@@ -1,8 +1,10 @@
-# 【分层 CI】日常 PR 走轻量受影响 crate 增量测试（复用 main 基线缓存、仅默认分支写回）；手动 workflow_dispatch 保留全量工作区验证与双品类切片回归（供里程碑终验使用）。
+# 【分层 CI】日常 PR 走轻量受影响 crate 增量测试（复用 main 基线缓存、仅默认分支写回）；涉及核心门禁路径、默认分支推送或手动 workflow_dispatch 时执行 M3 跨子系统硬门禁与全量工作区验证。
 name: Rust 工作区 CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       jobs:
@@ -43,6 +45,7 @@ jobs:
       package_args: ${{ steps.plan.outputs.package_args }}
       package_names: ${{ steps.plan.outputs.package_names }}
       changed_count: ${{ steps.plan.outputs.changed_count }}
+      run_m3_gate: ${{ steps.plan.outputs.run_m3_gate }}
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v7
@@ -59,6 +62,21 @@ jobs:
             --base "${{ github.event.pull_request.base.sha }}" \
             --head "${{ github.sha }}" \
             --github-output "$GITHUB_OUTPUT"
+
+          changed_files=$(git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.sha }}" 2>/dev/null || git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}")
+          run_m3_gate="false"
+          while IFS= read -r path; do
+            case "$path" in
+              .github/workflows/ci.yml|crates/unbound-engine/*|examples/*)
+                run_m3_gate="true"
+                break
+                ;;
+            esac
+          done <<EOF
+          $changed_files
+          EOF
+          echo "run_m3_gate=${run_m3_gate}" >> "$GITHUB_OUTPUT"
+          echo "M3 跨子系统硬门禁触发状态：run_m3_gate=${run_m3_gate}"
 
   pr-incremental-test:
     name: PR 受影响包增量测试
@@ -145,49 +163,19 @@ jobs:
         shell: bash
         run: sccache --show-stats || true
 
-  pr-ci-summary:
-    name: PR 增量验证汇总
-    needs: [pr-plan, pr-incremental-test]
-    if: ${{ always() && github.event_name == 'pull_request' }}
+  m3-acceptance-gate:
+    name: M3 跨子系统硬门禁验收
+    needs: [pr-plan]
+    if: >-
+      ${{
+        !cancelled() && (
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && (inputs.jobs == '' || contains(inputs.jobs, 'm3-acceptance-gate'))) ||
+          (github.event_name == 'pull_request' && needs.pr-plan.result == 'success' && needs.pr-plan.outputs.run_m3_gate == 'true')
+        )
+      }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - name: 校验 PR 增量测试结果
-        shell: bash
-        env:
-          PLAN_MODE: ${{ needs.pr-plan.outputs.mode }}
-          TEST_RESULT: ${{ needs.pr-incremental-test.result }}
-          PACKAGE_NAMES: ${{ needs.pr-plan.outputs.package_names }}
-        run: |
-          set -euo pipefail
-          if [ "$PLAN_MODE" = "none" ]; then
-            echo "本次 PR 未涉及 Rust 工作区代码变更，已快速跳过编译测试。"
-            exit 0
-          fi
-          if [ "$TEST_RESULT" != "success" ]; then
-            echo "PR 增量测试未通过（result=${TEST_RESULT}, packages=${PACKAGE_NAMES}）。"
-            exit 1
-          fi
-          echo "PR 增量测试通过（mode=${PLAN_MODE}, packages=${PACKAGE_NAMES:-workspace}）。"
-
-  rust-ci:
-    name: 手动全量工作区验证
-    if: ${{ github.event_name == 'workflow_dispatch' }}
-    uses: pengjiaxusz/pengj-templates/.github/workflows/rust-ci-reusable.yml@main
-    with:
-      project_slug: unbound-engine
-      rust_toolchain: ""
-      submodules: false
-      extra_apt_packages: libudev-dev
-      jobs: ${{ inputs.jobs || '' }}
-      test_filter: ${{ inputs.test_filter || '' }}
-      partition_timeouts: ${{ inputs.partition_timeouts || '' }}
-
-  m2-dual-genre-slices:
-    name: M2 双品类无头垂直切片回归
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == '' || contains(inputs.jobs, 'm2-dual-genre-slices')) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -229,24 +217,145 @@ jobs:
       - name: 复用第三方依赖 Cargo 缓存（仅默认分支写回）
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: unbound-engine-linux-slices
+          shared-key: unbound-engine-linux-m3-gate
           add-job-id-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
-      - name: 运行品类 A 无头垂直切片（大群割草）
-        env:
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
-        run: cargo run -p unbound-engine --example swarm_slice
+      - name: 编译裁剪与依赖红线静态检查
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== 1. 检查 unbound-engine --no-default-features 正常依赖裁剪 ==="
+          tree_out=$(cargo tree -p unbound-engine --no-default-features --edges normal)
+          for forbidden in unbound-engine-inspector gilrs wgpu naga; do
+            if printf '%s\n' "$tree_out" | grep -Eq "(^|[[:space:]])${forbidden} v"; then
+              echo "FAIL: unbound-engine --no-default-features 意外引入禁用依赖: ${forbidden}" >&2
+              printf '%s\n' "$tree_out" | grep -E "(^|[[:space:]])${forbidden} v" >&2
+              exit 1
+            fi
+          done
+          echo "OK: unbound-engine --no-default-features 零 unbound-engine-inspector / gilrs / wgpu / naga 残留"
 
-      - name: 运行品类 B 无头垂直切片（3D 箱庭）
+          echo "=== 2. 检查工作区核心依赖 glam 单一 0.33.x 版本（保留 M0 第三方传递白名单） ==="
+          python3 - << 'PY'
+          import tomllib
+
+          with open("Cargo.lock", "rb") as fh:
+              lock = tomllib.load(fh)
+
+          all_glam_versions = sorted({
+              pkg["version"]
+              for pkg in lock.get("package", [])
+              if pkg.get("name") == "glam"
+          })
+          workspace_glam_versions = set()
+          for pkg in lock.get("package", []):
+              name = pkg.get("name", "")
+              if not (name.startswith("unbound-engine") or name.startswith("unbound-3d")):
+                  continue
+              for dep in pkg.get("dependencies", []):
+                  if dep == "glam":
+                      assert len(all_glam_versions) == 1, f"unversioned glam requires single lockfile version, got {all_glam_versions}"
+                      ver = all_glam_versions[0]
+                  elif dep.startswith("glam "):
+                      ver = dep.split()[1]
+                  else:
+                      continue
+                  assert ver.startswith("0.33."), f"workspace crate {name} depends on non-0.33 glam: {ver}"
+                  workspace_glam_versions.add(ver)
+
+          assert len(workspace_glam_versions) == 1, f"expected single workspace glam 0.33.x, got {sorted(workspace_glam_versions)}"
+          print(f"OK: workspace glam={next(iter(workspace_glam_versions))} | lockfile_transitive_glam={all_glam_versions}")
+          PY
+
+          echo "=== 3. 检查 rapier3d 确定性特性（enhanced-determinism + serde-serialize，零 simd8） ==="
+          rapier_lines=$(cargo tree -p unbound-engine --no-default-features --edges normal -f "{p} [{f}]" | grep -E '(^|[[:space:]])rapier3d v' || true)
+          if [ -z "$rapier_lines" ]; then
+            echo "FAIL: 未在依赖树中找到 rapier3d" >&2
+            exit 1
+          fi
+          printf '%s\n' "$rapier_lines"
+          if ! printf '%s\n' "$rapier_lines" | grep -q "enhanced-determinism"; then
+            echo "FAIL: rapier3d 未启用 enhanced-determinism" >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "$rapier_lines" | grep -q "serde-serialize"; then
+            echo "FAIL: rapier3d 未启用 serde-serialize" >&2
+            exit 1
+          fi
+          if printf '%s\n' "$rapier_lines" | grep -q "simd8"; then
+            echo "FAIL: rapier3d 违规启用 simd8" >&2
+            exit 1
+          fi
+          if grep -E '^[^#]*simd8' Cargo.toml >/dev/null; then
+            echo "FAIL: 根 Cargo.toml 含 simd8 配置" >&2
+            exit 1
+          fi
+          echo "OK: rapier3d 仅启用 enhanced-determinism + serde-serialize 且零 simd8"
+
+      - name: 运行品类 A 黄金回放、性能预算与关键帧门禁（大群割草）
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
-        run: cargo run -p unbound-engine --example diorama_slice
+        run: cargo run --release -p unbound-engine --example swarm_slice -- --headless --verify-golden --perf-check --keyframe-check
+
+      - name: 运行品类 B 黄金回放、性能预算与关键帧门禁（3D 箱庭与编辑器 PIE）
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo run --release -p unbound-engine --features editor --example diorama_slice -- --headless --verify-golden --perf-check --keyframe-check
+
+      - name: 运行资产 Ship Cook 与 Hub 集成测试硬门禁
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          set -euo pipefail
+          cargo run --release -p unbound-engine-hub -- examples
+          cargo test --release -p unbound-engine-hub --test integration
 
       - name: 输出 sccache 命中统计
         if: always()
         shell: bash
         run: sccache --show-stats || true
+
+  pr-ci-summary:
+    name: PR 增量验证汇总
+    needs: [pr-plan, pr-incremental-test, m3-acceptance-gate]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: 校验 PR 增量测试与 M3 门禁结果
+        shell: bash
+        env:
+          PLAN_MODE: ${{ needs.pr-plan.outputs.mode }}
+          RUN_M3_GATE: ${{ needs.pr-plan.outputs.run_m3_gate }}
+          TEST_RESULT: ${{ needs.pr-incremental-test.result }}
+          M3_GATE_RESULT: ${{ needs.m3-acceptance-gate.result }}
+          PACKAGE_NAMES: ${{ needs.pr-plan.outputs.package_names }}
+        run: |
+          set -euo pipefail
+          if [ "$PLAN_MODE" != "none" ] && [ "$TEST_RESULT" != "success" ]; then
+            echo "PR 增量测试未通过（result=${TEST_RESULT}, packages=${PACKAGE_NAMES}）。"
+            exit 1
+          fi
+          if [ "$RUN_M3_GATE" = "true" ] && [ "$M3_GATE_RESULT" != "success" ]; then
+            echo "M3 跨子系统硬门禁未通过（result=${M3_GATE_RESULT}）。"
+            exit 1
+          fi
+          echo "PR 验证通过（mode=${PLAN_MODE}, packages=${PACKAGE_NAMES:-none}, run_m3_gate=${RUN_M3_GATE}, m3_gate=${M3_GATE_RESULT}）。"
+
+  rust-ci:
+    name: 手动全量工作区验证
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: pengjiaxusz/pengj-templates/.github/workflows/rust-ci-reusable.yml@main
+    with:
+      project_slug: unbound-engine
+      rust_toolchain: ""
+      submodules: false
+      extra_apt_packages: libudev-dev
+      jobs: ${{ inputs.jobs || '' }}
+      test_filter: ${{ inputs.test_filter || '' }}
+      partition_timeouts: ${{ inputs.partition_timeouts || '' }}
