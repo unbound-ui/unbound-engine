@@ -258,8 +258,7 @@ impl KeyframeSampleContract {
     /// Validates that dimensions are positive and `interpolation_alpha` lies in `[0.0, 1.0]`.
     pub fn validate(&self) -> Result<(), RenderError> {
         let _ = checked_rgba_byte_len(self.width, self.height)?;
-        if !self.interpolation_alpha.is_finite()
-            || !(0.0..=1.0).contains(&self.interpolation_alpha)
+        if !self.interpolation_alpha.is_finite() || !(0.0..=1.0).contains(&self.interpolation_alpha)
         {
             return Err(RenderError::InvalidKeyframeContract);
         }

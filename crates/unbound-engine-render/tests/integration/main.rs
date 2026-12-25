@@ -11,14 +11,15 @@ use unbound_engine_render::{
     Aabb, BoundsMode, CameraObstacleQuery, CameraProjection, CameraRole, CullingDiagnostics,
     DebugWireframeQueue, ExtractedCameras, FollowCameraConfig, FollowCameraRig, FrameDiffConfig,
     GroundGridConfig, HostDiagnosticsSnapshot, KeyframeSampleContract, LOCK_ON_MAX_PITCH_RAD,
-    LOCK_ON_MIN_PITCH_RAD, Mat3x4, MeshId, NoObstacleQuery, RenderCamera, RenderDiagnosticsResource,
-    RenderDiagnosticsSnapshot, RenderError, RenderExtractPlugin, RenderExtractStats, RenderLayer,
-    RenderMaterialOverride, RenderMesh, RenderPassDiagnostics, RenderPassStatus,
-    RenderResourceDiagnostics, RenderSkinning, RenderVisibility, RetainedRenderWorld,
-    RgbaFrameBuffer, ShakePreset, SkinMatrixPalette, SpringArmConfig, SpringArmState,
-    TargetLockCameraRig, TargetLockConfig, ViewportBridge, ViewportBridgeConfig, VisibilityPolicy,
-    apply_camera_deadzone, clamp_lock_on_pitch, compare_rgba_frames, extract_cameras,
-    interpolate_camera_target, render_debug_queue_reference_frame, reset_render_resources_for_pie,
+    LOCK_ON_MIN_PITCH_RAD, Mat3x4, MeshId, NoObstacleQuery, RenderCamera,
+    RenderDiagnosticsResource, RenderDiagnosticsSnapshot, RenderError, RenderExtractPlugin,
+    RenderExtractStats, RenderLayer, RenderMaterialOverride, RenderMesh, RenderPassDiagnostics,
+    RenderPassStatus, RenderResourceDiagnostics, RenderSkinning, RenderVisibility,
+    RetainedRenderWorld, RgbaFrameBuffer, ShakePreset, SkinMatrixPalette, SpringArmConfig,
+    SpringArmState, TargetLockCameraRig, TargetLockConfig, ViewportBridge, ViewportBridgeConfig,
+    VisibilityPolicy, apply_camera_deadzone, clamp_lock_on_pitch, compare_rgba_frames,
+    extract_cameras, interpolate_camera_target, render_debug_queue_reference_frame,
+    reset_render_resources_for_pie,
 };
 
 #[test]
@@ -1229,7 +1230,12 @@ fn m3_debug_wireframe_capsule_arrow_polygon_primitives_and_pie_reset() {
     queue.capsule_wireframe(Vec3::ZERO, -0.1, 0.3, [1.0; 4]);
     queue.capsule_wireframe(Vec3::ZERO, 0.5, 0.0, [1.0; 4]);
     queue.arrow(Vec3::ZERO, Vec3::ZERO, 0.3, [1.0; 4]);
-    queue.arrow(Vec3::ZERO, Vec3::new(f32::INFINITY, 0.0, 0.0), 0.3, [1.0; 4]);
+    queue.arrow(
+        Vec3::ZERO,
+        Vec3::new(f32::INFINITY, 0.0, 0.0),
+        0.3,
+        [1.0; 4],
+    );
     queue.polygon_outline(&[Vec3::ZERO], [1.0; 4]);
     queue.polygon_outline(&[Vec3::ZERO, Vec3::new(0.0, f32::NAN, 0.0)], [1.0; 4]);
     assert_eq!(queue.vertices().len(), valid_count);
@@ -1313,7 +1319,12 @@ fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
     // Deterministic software wireframe reference synthesis must produce non-empty repeatable frames.
     let mut queue = DebugWireframeQueue::new();
     queue.capsule_wireframe(Vec3::new(0.0, 1.0, 0.0), 0.6, 0.4, [0.2, 1.0, 0.4, 1.0]);
-    queue.arrow(Vec3::ZERO, Vec3::new(2.0, 1.0, 0.0), 0.4, [1.0, 0.7, 0.1, 1.0]);
+    queue.arrow(
+        Vec3::ZERO,
+        Vec3::new(2.0, 1.0, 0.0),
+        0.4,
+        [1.0, 0.7, 0.1, 1.0],
+    );
     queue.polygon_outline(
         &[
             Vec3::new(-2.0, 0.0, -2.0),
@@ -1327,10 +1338,10 @@ fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
     let rig = FollowCameraRig::default();
     let cam = rig.camera_state();
     let contract = KeyframeSampleContract::new(120, 160, 90);
-    let frame_a = render_debug_queue_reference_frame(contract, &cam, &queue, bg)
-        .expect("reference frame a");
-    let frame_b = render_debug_queue_reference_frame(contract, &cam, &queue, bg)
-        .expect("reference frame b");
+    let frame_a =
+        render_debug_queue_reference_frame(contract, &cam, &queue, bg).expect("reference frame a");
+    let frame_b =
+        render_debug_queue_reference_frame(contract, &cam, &queue, bg).expect("reference frame b");
 
     assert!(frame_a.is_non_empty(bg));
     assert!(frame_a.non_empty_pixel_ratio(bg) > 0.0);
