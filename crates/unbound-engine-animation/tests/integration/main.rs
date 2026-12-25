@@ -11,8 +11,9 @@ use unbound_engine_animation::{
     BoneMask, BoneSocket, BoundsMode, CubicVec3Keyframe, Ease, EntityAnimationEvent, Interpolation,
     Joint, JointChannel, JointTransform, MaterialTweenParams, PlaybackMode, QuatTrack,
     RootMotionConfig, RootMotionDelta, Skeleton, SkeletonPose, Tween, TweenLoopMode, TweenPlayer,
-    TweenTarget, TweenValue, Vec3Track, animation_runtime_state_hash, load_gltf_bytes,
-    normal_matrix_from_mat4, reset_animation_pie_state,
+    TweenTarget, TweenValue, TwoBoneIkInput, Vec3Track, animation_runtime_state_hash,
+    blend_poses_masked, load_gltf_bytes, normal_matrix_from_mat4, reset_animation_pie_state,
+    solve_two_bone_ik,
 };
 use unbound_engine_core::{EngineApp, FixedTimestepClock, Transform};
 
@@ -1047,5 +1048,230 @@ fn animation_sources_enforce_determinism_and_zero_panic_guardrails() {
                 path.display()
             );
         }
+    }
+}
+
+#[test]
+fn bone_mask_blending_preserves_lower_body_and_sanitizes_invalid_weights() {
+    let run_once = || -> Vec<JointTransform> {
+        let base = vec![
+            // 0: hips (lower body)
+            JointTransform::from_trs(
+                Vec3::new(0.0, 1.0, 0.25),
+                Quat::from_rotation_y(0.15),
+                Vec3::ONE,
+            ),
+            // 1: left_leg (lower body)
+            JointTransform::from_trs(
+                Vec3::new(0.0, -0.5, 0.4),
+                Quat::from_rotation_x(0.6),
+                Vec3::ONE,
+            ),
+            // 2: spine_upper (upper body)
+            JointTransform::from_trs(
+                Vec3::new(0.0, 0.6, 0.0),
+                Quat::from_rotation_y(0.2),
+                Vec3::ONE,
+            ),
+            // 3: right_hand (upper body)
+            JointTransform::from_trs(
+                Vec3::new(0.5, 0.0, 0.0),
+                Quat::from_rotation_z(0.1),
+                Vec3::new(1.0, 1.0, 1.0),
+            ),
+        ];
+
+        // Opposite-hemisphere quaternion on spine_upper verifies shortest-arc SLERP.
+        let opposite_spine_rot = -Quat::from_rotation_y(0.6);
+        assert!(base[2].rotation.dot(opposite_spine_rot) < 0.0);
+
+        let overlay = vec![
+            JointTransform::from_trs(
+                Vec3::new(9.0, 9.0, 9.0),
+                Quat::from_rotation_y(1.5),
+                Vec3::splat(2.0),
+            ),
+            JointTransform::from_trs(
+                Vec3::new(-3.0, -3.0, -3.0),
+                Quat::from_rotation_x(-1.2),
+                Vec3::splat(2.0),
+            ),
+            JointTransform::from_trs(
+                Vec3::new(0.0, 0.8, 0.2),
+                opposite_spine_rot,
+                Vec3::new(1.2, 1.2, 1.2),
+            ),
+            JointTransform::from_trs(
+                Vec3::new(1.5, 0.4, 0.6),
+                Quat::from_rotation_z(0.9),
+                Vec3::new(1.0, 1.5, 1.0),
+            ),
+        ];
+
+        // Upper-body mask leaves lower-body indices (0, 1) at 0.0.
+        let mask = BoneMask::none(4).with_weight(2, 0.5).with_weight(3, 1.0);
+        let blended = blend_poses_masked(&base, &overlay, &mask, 1.0);
+        assert_eq!(blended.len(), 4);
+
+        // Lower-body bones remain strictly unaffected.
+        assert_eq!(blended[0], base[0]);
+        assert_eq!(blended[1], base[1]);
+
+        // Upper-body spine blends halfway along shortest arc and linearly on T/S.
+        let expected_spine_rot = Quat::from_rotation_y(0.4);
+        assert!((blended[2].translation - Vec3::new(0.0, 0.7, 0.1)).length() <= 1e-5);
+        assert!((blended[2].scale - Vec3::splat(1.1)).length() <= 1e-5);
+        assert!((blended[2].rotation.dot(expected_spine_rot).abs() - 1.0).abs() <= 1e-5);
+
+        // Full-weight upper-body hand takes overlay pose.
+        assert!((blended[3].translation - overlay[3].translation).length() <= 1e-5);
+        assert!((blended[3].scale - overlay[3].scale).length() <= 1e-5);
+        assert!((blended[3].rotation.dot(overlay[3].rotation).abs() - 1.0).abs() <= 1e-5);
+
+        // Invalid / NaN weights are safely clamped and never produce NaN or unnormalized quats.
+        let dirty_mask = BoneMask::from_weights(vec![f32::NAN, -2.5, 3.5, f32::INFINITY]);
+        assert_eq!(dirty_mask.weights(), &[0.0, 0.0, 1.0, 1.0]);
+
+        let nan_layer = blend_poses_masked(&base, &overlay, &dirty_mask, f32::NAN);
+        let inf_layer = blend_poses_masked(&base, &overlay, &dirty_mask, f32::INFINITY);
+        for pose in nan_layer.iter().chain(inf_layer.iter()).chain(&blended) {
+            assert!(pose.translation.is_finite());
+            assert!(pose.scale.is_finite());
+            assert!(pose.rotation.is_finite());
+            assert!((pose.rotation.length() - 1.0).abs() <= 1e-5);
+        }
+        assert_eq!(nan_layer[0], base[0]);
+        assert_eq!(nan_layer[2], base[2]);
+        assert_eq!(inf_layer[0], base[0]);
+        assert_eq!(inf_layer[1], base[1]);
+
+        blended
+    };
+
+    let run_a = run_once();
+    let run_b = run_once();
+    for (a, b) in run_a.iter().zip(run_b.iter()) {
+        assert_eq!(a.translation.x.to_bits(), b.translation.x.to_bits());
+        assert_eq!(a.translation.y.to_bits(), b.translation.y.to_bits());
+        assert_eq!(a.translation.z.to_bits(), b.translation.z.to_bits());
+        assert_eq!(a.rotation.x.to_bits(), b.rotation.x.to_bits());
+        assert_eq!(a.rotation.y.to_bits(), b.rotation.y.to_bits());
+        assert_eq!(a.rotation.z.to_bits(), b.rotation.z.to_bits());
+        assert_eq!(a.rotation.w.to_bits(), b.rotation.w.to_bits());
+        assert_eq!(a.scale.x.to_bits(), b.scale.x.to_bits());
+        assert_eq!(a.scale.y.to_bits(), b.scale.y.to_bits());
+        assert_eq!(a.scale.z.to_bits(), b.scale.z.to_bits());
+    }
+}
+
+#[test]
+fn two_bone_ik_reachable_clamped_degenerate_and_pole_constraints() {
+    let root = Vec3::new(0.0, 2.0, 0.0);
+    let mid = Vec3::new(0.0, 1.0, 0.0);
+    let tip = Vec3::new(0.0, 0.0, 0.0);
+    let upper_len = (mid - root).length();
+    let lower_len = (tip - mid).length();
+
+    let run_suite = || {
+        // 1. Reachable target with forward (+Z) pole constraint.
+        let reachable = TwoBoneIkInput::new(
+            root,
+            mid,
+            tip,
+            Vec3::new(0.25, 0.55, 0.35),
+            Vec3::new(0.0, 1.2, 2.5),
+            0.01,
+        );
+        let sol_reach = solve_two_bone_ik(reachable);
+        assert!(sol_reach.is_finite());
+        assert!(!sol_reach.clamped);
+        assert!((sol_reach.solved_tip_pos - reachable.target_pos).length() <= 1e-4);
+
+        let rot_mid = root + sol_reach.upper_rotation * (mid - root);
+        let rot_tip = rot_mid + sol_reach.lower_rotation * (tip - mid);
+        assert!((rot_mid - sol_reach.solved_mid_pos).length() <= 1e-4);
+        assert!((rot_tip - sol_reach.solved_tip_pos).length() <= 1e-4);
+        assert!(((sol_reach.solved_mid_pos - root).length() - upper_len).abs() <= 1e-4);
+        assert!(
+            ((sol_reach.solved_tip_pos - sol_reach.solved_mid_pos).length() - lower_len).abs()
+                <= 1e-4
+        );
+        assert!(sol_reach.solved_mid_pos.z > reachable.target_pos.z);
+
+        // Flipping pole target to -Z must flip the knee bend direction to -Z.
+        let flipped_pole = TwoBoneIkInput::new(
+            root,
+            mid,
+            tip,
+            reachable.target_pos,
+            Vec3::new(0.0, 1.2, -2.5),
+            0.01,
+        );
+        let sol_flip = solve_two_bone_ik(flipped_pole);
+        assert!(sol_flip.is_finite());
+        assert!((sol_flip.solved_tip_pos - reachable.target_pos).length() <= 1e-4);
+        assert!(sol_flip.solved_mid_pos.z < reachable.target_pos.z);
+
+        // 2. Over-extended target clamps cleanly to (upper_len + lower_len - margin).
+        let margin = 0.02_f32;
+        let over = TwoBoneIkInput::new(
+            root,
+            mid,
+            tip,
+            Vec3::new(4.0, 2.0, 0.0),
+            Vec3::new(0.0, 3.0, 1.0),
+            margin,
+        );
+        let sol_over = solve_two_bone_ik(over);
+        assert!(sol_over.is_finite());
+        assert!(sol_over.clamped);
+        let expected_max = upper_len + lower_len - margin;
+        assert!(((sol_over.solved_tip_pos - root).length() - expected_max).abs() <= 1e-4);
+        assert!((sol_over.upper_rotation.length() - 1.0).abs() <= 1e-5);
+        assert!((sol_over.lower_rotation.length() - 1.0).abs() <= 1e-5);
+
+        // 3. Coincident target (zero distance) and collinear pole vector remain finite.
+        let zero_target = TwoBoneIkInput::new(root, mid, tip, root, root, 0.01);
+        let sol_zero = solve_two_bone_ik(zero_target);
+        assert!(sol_zero.is_finite());
+        assert!(sol_zero.clamped);
+        assert!((sol_zero.upper_rotation.length() - 1.0).abs() <= 1e-5);
+        assert!((sol_zero.lower_rotation.length() - 1.0).abs() <= 1e-5);
+
+        let collinear_pole = TwoBoneIkInput::new(
+            root,
+            mid,
+            tip,
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(0.0, -3.0, 0.0),
+            0.01,
+        );
+        let sol_collinear = solve_two_bone_ik(collinear_pole);
+        assert!(sol_collinear.is_finite());
+        assert!((sol_collinear.solved_tip_pos - collinear_pole.target_pos).length() <= 1e-4);
+        assert!((sol_collinear.upper_rotation.length() - 1.0).abs() <= 1e-5);
+        assert!((sol_collinear.lower_rotation.length() - 1.0).abs() <= 1e-5);
+
+        [sol_reach, sol_flip, sol_over, sol_zero, sol_collinear]
+    };
+
+    let run_a = run_suite();
+    let run_b = run_suite();
+    for (a, b) in run_a.iter().zip(run_b.iter()) {
+        assert_eq!(a.clamped, b.clamped);
+        assert_eq!(a.solved_mid_pos.x.to_bits(), b.solved_mid_pos.x.to_bits());
+        assert_eq!(a.solved_mid_pos.y.to_bits(), b.solved_mid_pos.y.to_bits());
+        assert_eq!(a.solved_mid_pos.z.to_bits(), b.solved_mid_pos.z.to_bits());
+        assert_eq!(a.solved_tip_pos.x.to_bits(), b.solved_tip_pos.x.to_bits());
+        assert_eq!(a.solved_tip_pos.y.to_bits(), b.solved_tip_pos.y.to_bits());
+        assert_eq!(a.solved_tip_pos.z.to_bits(), b.solved_tip_pos.z.to_bits());
+        assert_eq!(a.upper_rotation.x.to_bits(), b.upper_rotation.x.to_bits());
+        assert_eq!(a.upper_rotation.y.to_bits(), b.upper_rotation.y.to_bits());
+        assert_eq!(a.upper_rotation.z.to_bits(), b.upper_rotation.z.to_bits());
+        assert_eq!(a.upper_rotation.w.to_bits(), b.upper_rotation.w.to_bits());
+        assert_eq!(a.lower_rotation.x.to_bits(), b.lower_rotation.x.to_bits());
+        assert_eq!(a.lower_rotation.y.to_bits(), b.lower_rotation.y.to_bits());
+        assert_eq!(a.lower_rotation.z.to_bits(), b.lower_rotation.z.to_bits());
+        assert_eq!(a.lower_rotation.w.to_bits(), b.lower_rotation.w.to_bits());
     }
 }

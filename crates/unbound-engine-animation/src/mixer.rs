@@ -52,7 +52,7 @@ impl BoneMask {
     #[must_use]
     pub fn from_weights(weights: Vec<f32>) -> Self {
         Self {
-            weights: weights.into_iter().map(|w| w.clamp(0.0, 1.0)).collect(),
+            weights: weights.into_iter().map(sanitize_weight).collect(),
         }
     }
 
@@ -85,8 +85,27 @@ impl BoneMask {
     /// 设置单个关节权重（越界时静默忽略）。
     pub fn set_weight(&mut self, joint_index: usize, weight: f32) {
         if let Some(slot) = self.weights.get_mut(joint_index) {
-            *slot = weight.clamp(0.0, 1.0);
+            *slot = sanitize_weight(weight);
         }
+    }
+
+    /// Builder-style helper that sets a single joint weight and returns `self`.
+    #[must_use]
+    pub fn with_weight(mut self, joint_index: usize, weight: f32) -> Self {
+        self.set_weight(joint_index, weight);
+        self
+    }
+
+    /// Returns the number of joint slots in this mask.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.weights.len()
+    }
+
+    /// Returns `true` when this mask contains no joint slots.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.weights.is_empty()
     }
 
     /// 查询单个关节权重（越界时返回 `0.0`）。
@@ -100,6 +119,86 @@ impl BoneMask {
     pub fn weights(&self) -> &[f32] {
         &self.weights
     }
+}
+
+/// Sanitizes a blend or mask weight into `[0.0, 1.0]`, mapping `NaN` to `0.0`.
+#[inline]
+fn sanitize_weight(weight: f32) -> f32 {
+    if weight.is_nan() {
+        0.0
+    } else {
+        weight.clamp(0.0, 1.0)
+    }
+}
+
+/// Replaces non-finite vector components with the corresponding fallback component.
+#[inline]
+fn sanitize_vec3(v: glam::Vec3, fallback: glam::Vec3) -> glam::Vec3 {
+    glam::Vec3::new(
+        if v.x.is_finite() { v.x } else { fallback.x },
+        if v.y.is_finite() { v.y } else { fallback.y },
+        if v.z.is_finite() { v.z } else { fallback.z },
+    )
+}
+
+/// Blends `base` and `overlay` joint poses per bone using `mask` and `layer_weight`.
+///
+/// Invalid or `NaN` weights are sanitized into `[0.0, 1.0]`. Translations and scales use
+/// linear interpolation, rotations use shortest-arc spherical linear interpolation, and
+/// all output transforms are guaranteed finite with normalized unit quaternions.
+#[must_use]
+pub fn blend_poses_masked(
+    base: &[JointTransform],
+    overlay: &[JointTransform],
+    mask: &BoneMask,
+    layer_weight: f32,
+) -> Vec<JointTransform> {
+    let global_w = sanitize_weight(layer_weight);
+    let mut out = Vec::with_capacity(base.len());
+    for (idx, base_pose) in base.iter().enumerate() {
+        let base_t = sanitize_vec3(base_pose.translation, glam::Vec3::ZERO);
+        let base_r = normalize_quat_safe(base_pose.rotation);
+        let base_s = sanitize_vec3(base_pose.scale, glam::Vec3::ONE);
+
+        let mask_w = sanitize_weight(mask.weight(idx));
+        let effective_w = sanitize_weight(global_w * mask_w);
+        let Some(overlay_pose) = overlay.get(idx) else {
+            out.push(JointTransform {
+                translation: base_t,
+                rotation: base_r,
+                scale: base_s,
+            });
+            continue;
+        };
+
+        if effective_w <= 0.0 {
+            out.push(JointTransform {
+                translation: base_t,
+                rotation: base_r,
+                scale: base_s,
+            });
+            continue;
+        }
+
+        let over_t = sanitize_vec3(overlay_pose.translation, glam::Vec3::ZERO);
+        let over_r = normalize_quat_safe(overlay_pose.rotation);
+        let over_s = sanitize_vec3(overlay_pose.scale, glam::Vec3::ONE);
+
+        if effective_w >= 1.0 {
+            out.push(JointTransform {
+                translation: over_t,
+                rotation: over_r,
+                scale: over_s,
+            });
+        } else {
+            out.push(JointTransform {
+                translation: base_t.lerp(over_t, effective_w),
+                rotation: slerp_shortest_arc(base_r, over_r, effective_w),
+                scale: base_s.lerp(over_s, effective_w),
+            });
+        }
+    }
+    out
 }
 
 /// 在 `FixedUpdate` 阶段确定性触发的动画事件载荷。
@@ -688,13 +787,14 @@ impl AnimationPlayer {
             else {
                 continue;
             };
-            let layer_w = (layer.weight.clamp(0.0, 1.0) * coverage).clamp(0.0, 1.0);
+            let layer_w = sanitize_weight(layer.weight) * sanitize_weight(coverage);
+            let layer_w = sanitize_weight(layer_w);
             for (joint_idx, (dst, src)) in result.iter_mut().zip(layer_pose.iter()).enumerate() {
                 let mask_w = layer
                     .mask
                     .as_ref()
-                    .map_or(1.0, |mask| mask.weight(joint_idx));
-                let effective_w = (layer_w * mask_w).clamp(0.0, 1.0);
+                    .map_or(1.0, |mask| sanitize_weight(mask.weight(joint_idx)));
+                let effective_w = sanitize_weight(layer_w * mask_w);
                 if effective_w >= 1.0 - 1e-6 {
                     *dst = *src;
                 } else if effective_w > 1e-6 {
