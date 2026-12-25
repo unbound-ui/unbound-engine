@@ -220,9 +220,7 @@ impl FrameTimelineRing {
     ///
     /// Guarantees PIE zero-leak cleanup without heap reallocation.
     pub fn reset(&mut self) {
-        for slot in &mut self.slots {
-            *slot = None;
-        }
+        self.slots.fill(None);
         self.write_cursor = 0;
         self.len = 0;
         self.total_recorded = 0;
