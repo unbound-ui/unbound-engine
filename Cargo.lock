@@ -3715,6 +3715,7 @@ dependencies = [
  "bytemuck",
  "unbound-3d-core",
  "unbound-3d-host",
+ "unbound-3d-pipelines",
  "unbound-3d-render",
  "unbound-engine-core",
  "unbound-gpu",

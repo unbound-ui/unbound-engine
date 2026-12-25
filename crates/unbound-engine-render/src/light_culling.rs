@@ -9,6 +9,8 @@
 use std::cmp::Ordering;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
+use unbound_3d_core::LightingConfig;
+use unbound_3d_pipelines::passes::CsmShadowConfig;
 use unbound_engine_core::{Vec3, canonical_f32_bits};
 
 use crate::culling::ViewFrustumPlanes;
@@ -276,6 +278,23 @@ pub struct CulledLight {
     pub cast_shadows: bool,
 }
 
+impl CulledLight {
+    /// 将方向光裁剪结果同步至上游 [`LightingConfig`] 主光字段。
+    ///
+    /// 方向约定对齐：`CulledLight::direction` 为光线传播方向（从光源指向场景），
+    /// 而上游 `LightingConfig::key_light_direction` 为指向光源的方向向量，因此取反映射。
+    /// 非方向光调用时保持 `base` 不变。
+    #[must_use]
+    pub fn apply_to_lighting_config(&self, mut base: LightingConfig) -> LightingConfig {
+        if self.kind == LightKind::Directional {
+            base.key_light_direction = (-self.direction).to_array();
+            base.key_light_color = self.color;
+            base.key_light_intensity = self.intensity;
+        }
+        base
+    }
+}
+
 /// Per-frame diagnostic counters produced by [`LightCullingPipeline::cull_and_sort`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LightCullingStats {
@@ -359,6 +378,38 @@ impl LightCullingPipeline {
         self.active_lights
             .iter()
             .filter(|light| light.kind != LightKind::Directional)
+    }
+
+    /// 返回按确定性优先级排序后的主方向光（若存在）。
+    #[must_use]
+    pub fn primary_directional_light(&self) -> Option<&CulledLight> {
+        self.directional_lights().next()
+    }
+
+    /// 返回按确定性优先级排序后且开启阴影投射的主方向光（若存在）。
+    #[must_use]
+    pub fn primary_shadow_caster(&self) -> Option<&CulledLight> {
+        self.directional_lights().find(|light| light.cast_shadows)
+    }
+
+    /// 将当前帧裁剪排序后的主方向光接通至上游 [`LightingConfig`]。
+    ///
+    /// 若本帧无保留方向光，则原样返回 `base`。
+    #[must_use]
+    pub fn to_lighting_config(&self, base: LightingConfig) -> LightingConfig {
+        self.primary_directional_light()
+            .map_or(base, |light| light.apply_to_lighting_config(base))
+    }
+
+    /// 将当前帧开启阴影投射的主方向光方向同步至上游 `unbound-3d-pipelines` 的 [`CsmShadowConfig`]。
+    ///
+    /// 方向约定对齐：`CulledLight::direction` 与 `CsmShadowConfig::light_direction` 均为从光源指向场景。
+    /// 若本帧无投射阴影的方向光，返回 `None`。
+    #[must_use]
+    pub fn to_csm_shadow_config(&self, mut base: CsmShadowConfig) -> Option<CsmShadowConfig> {
+        let caster = self.primary_shadow_caster()?;
+        base.light_direction = caster.direction.to_array();
+        Some(base)
     }
 
     /// Returns the statistics from the most recent [`Self::cull_and_sort`] call.

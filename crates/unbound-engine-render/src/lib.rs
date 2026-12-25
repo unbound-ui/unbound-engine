@@ -21,12 +21,13 @@ pub mod shake;
 pub mod visibility;
 
 use unbound_3d_core::{CameraState, LightingConfig, MeshData};
+use unbound_gpu::ViewportId;
 
 pub use batching::{
     BatchPipelineStats, DrawSortKey, InstancedDrawBatch, MAX_LOD_LEVELS, RenderBatchPipeline,
     RenderPassBucket, RenderableInstanceInput, SortedDrawItem,
 };
-pub use bridge::{ViewportBridge, ViewportBridgeConfig};
+pub use bridge::{ViewportBridge, ViewportBridgeConfig, ViewportFrameCommit, ViewportSyncReport};
 pub use camera::{
     CameraObstacleQuery, CameraRole, ExtractedCamera, ExtractedCameras, FollowCameraConfig,
     FollowCameraRig, LOCK_ON_MAX_PITCH_DEG, LOCK_ON_MAX_PITCH_RAD, LOCK_ON_MIN_PITCH_DEG,
@@ -61,11 +62,21 @@ pub use shake::{CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig};
 pub use unbound_3d_core::{
     Aabb, BoundsMode, CameraProjection, Mat3x4, MaterialHandle, RenderLayerMask, SkinVertex, UpAxis,
 };
-pub use unbound_3d_host::HostDiagnosticsSnapshot;
+pub use unbound_3d_host::{
+    DEFAULT_PBR_STRATEGY_NAME, DefaultPbrStrategy, HostDiagnosticsSnapshot, HostSceneSnapshot,
+    SharedAssetDiagnostics, SharedHostAssetPool, Viewport3DHostController,
+};
+pub use unbound_3d_pipelines::{
+    BloomTonemapConfig, BloomTonemapOutputs, BloomTonemapPart, CsmCascadeInfo, CsmCascadePlan,
+    CsmShadowConfig, CsmShadowOutputs, CsmShadowPart, DefaultPbrConfig, DepthNormalPrepassConfig,
+    DepthNormalPrepassOutputs, DepthNormalPrepassPart, compute_csm_cascades,
+};
 pub use unbound_3d_render::{
+    BindlessBufferHandle, BindlessResourcePool, BindlessSamplerHandle, BindlessTextureHandle,
     CullingDiagnostics, GroundGridConfig, ImageBarrierDesc, LineVertex, Mat4Array, MeshId,
-    RenderDiagnosticsSnapshot, RenderPassDiagnostics, RenderPassStatus, RenderResourceDiagnostics,
-    SceneInstance,
+    OutputColorContract, RenderDiagnosticsSnapshot, RenderPassDiagnostics, RenderPassStatus,
+    RenderResourceDiagnostics, RenderStrategy, SceneInstance, StrategyFrameInput,
+    StrategyFramePlan, TextureRgba8,
 };
 pub use visibility::{RenderLayer, RenderVisibility, VisibilityPolicy};
 
@@ -73,7 +84,10 @@ pub use visibility::{RenderLayer, RenderVisibility, VisibilityPolicy};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RenderSubsystem;
 
-/// 面向任意场景快照类型 `S` 的统一渲染器抽象（向后兼容单网格路径）。
+/// 面向任意场景快照类型 `S` 的统一渲染器抽象。
+///
+/// 同时支持向后兼容的单网格路径与按视口独立挂载 [`RenderStrategy`]、
+/// 消费 [`ViewportFrameCommit`] 增量提交契约的多视口路径。
 pub trait SceneRenderer<S> {
     /// 准备本帧相机与场景状态。
     fn prepare_frame(&mut self, scene: &S, delta_seconds: f32);
@@ -86,6 +100,22 @@ pub trait SceneRenderer<S> {
 
     /// 返回当前帧生效的光照与曝光配置。
     fn lighting_config(&self) -> LightingConfig;
+
+    /// 为指定 [`ViewportId`] 创建按视口挂载的自定义 [`RenderStrategy`]。
+    ///
+    /// 返回 `None` 时，对应视口回落使用上游默认的 [`DefaultPbrStrategy`]。
+    fn create_viewport_strategy(
+        &self,
+        _viewport_id: ViewportId,
+    ) -> Option<Box<dyn RenderStrategy>> {
+        None
+    }
+
+    /// 接收 [`ViewportBridge::sync_renderer_incremental`] 按视口路由后的增量提交包。
+    ///
+    /// 默认空实现保持向后兼容；记录型测试替身或自定义多视口协调器可覆写此钩子
+    /// 观测各视口独立的 [`RenderStrategy`] 路由、修订号增量与色彩空间契约。
+    fn submit_viewport_frame(&mut self, _commit: &ViewportFrameCommit<'_>) {}
 }
 
 #[cfg(test)]
