@@ -1,5 +1,7 @@
 //! `unbound-engine-inspector` 无头集成测试套件（覆盖三层同心圆、Feature 裁剪、Undo/Redo 与 PIE 兜底）。
 
+mod repro_and_filtering;
+
 use unbound_engine_assets::{ComponentRegistry, SerializedFieldValue};
 use unbound_engine_core::{
     EngineApp, FieldValue, InspectError, Inspectable, Stage, Vec2, Vec3, set_parent,

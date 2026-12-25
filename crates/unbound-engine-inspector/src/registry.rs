@@ -8,7 +8,10 @@ use unbound_engine_assets::{
     ComponentData, ComponentRegistry, EntityBlueprint, LocalId, PrefabAsset, PrefabResolver,
     SceneAsset, SerializedFieldValue, ValidationMode, resolve_scene,
 };
-use unbound_engine_core::{Entity, FieldKind, FieldMeta, FieldValue, Inspectable, Parent, World};
+use unbound_engine_core::{
+    Entity, FieldKind, FieldMeta, FieldValue, GlobalTransform, Inspectable, Parent, Transform,
+    World,
+};
 
 use crate::error::InspectorError;
 
@@ -21,6 +24,30 @@ impl EntityName {
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self(name.into())
+    }
+}
+
+/// 可选的实体持久化稳定标识组件（L2 轻量标签，零 L1 运行时耦合）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct EntityPersistentId(pub String);
+
+impl EntityPersistentId {
+    /// 使用字符串创建持久化实体标识标签。
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// 从无符号 64 位原始持久化编号构造稳定十进制文本标识。
+    #[must_use]
+    pub fn from_raw_u64(id: u64) -> Self {
+        Self(id.to_string())
+    }
+
+    /// 返回持久化标识字符串切片。
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -276,6 +303,40 @@ impl InspectorComponentRegistry {
         self.entries.keys().map(String::as_str).collect()
     }
 
+    /// 返回指定已注册组件在确定性升序注册表中的类型位掩码（`1 << idx`，支持前 64 个组件）。
+    #[must_use]
+    pub fn component_bit(&self, component: &str) -> Option<u64> {
+        self.entries
+            .keys()
+            .enumerate()
+            .find(|(_, name)| name.as_str() == component)
+            .and_then(|(idx, _)| if idx < 64 { Some(1_u64 << idx) } else { None })
+    }
+
+    /// 将一组组件名称合并为确定性 `u64` 类型位掩码（忽略未注册或超出 64 位的组件）。
+    #[must_use]
+    pub fn component_mask(&self, components: &[&str]) -> u64 {
+        let mut mask = 0_u64;
+        for name in components {
+            if let Some(bit) = self.component_bit(name) {
+                mask |= bit;
+            }
+        }
+        mask
+    }
+
+    /// 计算实体快照上已挂载组件对应的确定性 `u64` 类型位掩码。
+    #[must_use]
+    pub fn entity_component_mask(&self, snapshot: &EntitySnapshot) -> u64 {
+        let mut mask = 0_u64;
+        for comp in &snapshot.components {
+            if let Some(bit) = self.component_bit(&comp.name) {
+                mask |= bit;
+            }
+        }
+        mask
+    }
+
     /// 查询指定已注册组件的静态字段元数据切片。
     #[must_use]
     pub fn field_metas(&self, component: &str) -> Option<&'static [FieldMeta]> {
@@ -474,4 +535,78 @@ pub fn find_entity_by_bits(world: &World, entity_bits: u64) -> Option<Entity> {
         .entities_sorted()
         .into_iter()
         .find(|e| e.to_bits().get() == entity_bits)
+}
+
+/// 从实体上提取确定性持久化标识字符串（优先读取 [`EntityPersistentId`] 组件，
+/// 其次回退扫描已注册可检视组件中名为 `"persistent_id"` 的字段）。
+#[must_use]
+pub(crate) fn extract_entity_persistent_id(
+    world: &World,
+    entity: Entity,
+    snapshot: &EntitySnapshot,
+) -> Option<String> {
+    if let Ok(pid) = world.get::<EntityPersistentId>(entity) {
+        return Some(pid.0.clone());
+    }
+    for comp in &snapshot.components {
+        for field in &comp.fields {
+            if field.name == "persistent_id" {
+                match &field.value {
+                    SerializedFieldValue::String(s) => return Some(s.clone()),
+                    SerializedFieldValue::U64(v) => return Some(v.to_string()),
+                    SerializedFieldValue::U32(v) => return Some(v.to_string()),
+                    SerializedFieldValue::I64(v) => return Some(v.to_string()),
+                    SerializedFieldValue::I32(v) => return Some(v.to_string()),
+                    SerializedFieldValue::Usize(v) => return Some(v.to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从实体上提取确定性世界空间位置 `[x, y, z]`（优先读取 [`GlobalTransform`]，
+/// 其次 [`Transform`]，最后回退扫描 `"position"` / `"translation"` 的 `Vec3` 字段）。
+#[must_use]
+pub(crate) fn extract_entity_world_position(
+    world: &World,
+    entity: Entity,
+    snapshot: &EntitySnapshot,
+) -> Option<[f32; 3]> {
+    if let Ok(global_tf) = world.get::<GlobalTransform>(entity) {
+        let t = global_tf.translation();
+        return Some([
+            normalize_zero_f32(t.x),
+            normalize_zero_f32(t.y),
+            normalize_zero_f32(t.z),
+        ]);
+    }
+    if let Ok(local_tf) = world.get::<Transform>(entity) {
+        let t = local_tf.translation;
+        return Some([
+            normalize_zero_f32(t.x),
+            normalize_zero_f32(t.y),
+            normalize_zero_f32(t.z),
+        ]);
+    }
+    for comp in &snapshot.components {
+        for field in &comp.fields {
+            if (field.name == "position" || field.name == "translation")
+                && let SerializedFieldValue::Vec3([x, y, z]) = field.value
+            {
+                return Some([
+                    normalize_zero_f32(x),
+                    normalize_zero_f32(y),
+                    normalize_zero_f32(z),
+                ]);
+            }
+        }
+    }
+    None
+}
+
+#[inline]
+pub(crate) fn normalize_zero_f32(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
 }
