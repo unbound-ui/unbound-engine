@@ -1094,6 +1094,44 @@ fn flow_field_traversal_cost_zones_detour_clear_zero_alloc_and_pie_reset() {
 }
 
 #[test]
+fn flow_field_state_hash_all_zero_extra_cost_backward_compat() {
+    let mut default_grid = FlowFieldGrid::new(10, 10, Vec2::ZERO, 1.0)
+        .unwrap_or_else(|err| panic!("failed to create default grid: {err}"));
+    default_grid.set_goals(&[GridCoord::new(9, 9)]);
+    default_grid.rebuild();
+
+    // Setting a non-zero extra cost and clearing it before rebuild yields the exact same
+    // state_hash and deterministic_hash as an untouched default grid.
+    let mut cleared_grid = FlowFieldGrid::new(10, 10, Vec2::ZERO, 1.0)
+        .unwrap_or_else(|err| panic!("failed to create cleared grid: {err}"));
+    cleared_grid.set_goals(&[GridCoord::new(9, 9)]);
+    assert!(cleared_grid.set_cell_traversal_cost(4, 4, 80));
+    assert_ne!(cleared_grid.state_hash(), default_grid.state_hash());
+    cleared_grid.clear_extra_costs();
+    cleared_grid.rebuild();
+    assert_eq!(
+        cleared_grid.deterministic_hash(),
+        default_grid.deterministic_hash()
+    );
+    assert_eq!(cleared_grid.state_hash(), default_grid.state_hash());
+
+    // Writing a non-zero extra cost on a fresh grid changes state_hash; zeroing it back
+    // via set_cell_traversal_cost(..., 0) restores the original state_hash.
+    let mut live_grid = FlowFieldGrid::new(10, 10, Vec2::ZERO, 1.0)
+        .unwrap_or_else(|err| panic!("failed to create live grid: {err}"));
+    let initial_state_hash = live_grid.state_hash();
+    let initial_det_hash = live_grid.deterministic_hash();
+
+    assert!(live_grid.set_cell_traversal_cost(5, 5, 120));
+    assert_ne!(live_grid.deterministic_hash(), initial_det_hash);
+    assert_ne!(live_grid.state_hash(), initial_state_hash);
+
+    assert!(live_grid.set_cell_traversal_cost(5, 5, 0));
+    assert_eq!(live_grid.deterministic_hash(), initial_det_hash);
+    assert_eq!(live_grid.state_hash(), initial_state_hash);
+}
+
+#[test]
 fn sample_link_arc_endpoints_symmetry_monotonic_apex_and_nan_safety() {
     let start = Vec3::new(0.0, 1.0, 0.0);
     let end = Vec3::new(10.0, 1.0, 0.0);
