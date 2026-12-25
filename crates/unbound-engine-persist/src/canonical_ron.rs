@@ -493,7 +493,12 @@ mod tests {
             nanosecond: 100,
             ratio: 1.5,
         )"#;
-        assert!(parse_ron_strict_bytes::<SafeNames>(valid.as_bytes(), "safe.ron").is_ok());
+        let Ok(parsed) = parse_ron_strict_bytes::<SafeNames>(valid.as_bytes(), "safe.ron") else {
+            panic!("valid RON with safe names failed to parse");
+        };
+        assert_eq!(parsed.info, "NaN infinity -inf");
+        assert_eq!(parsed.nanosecond, 100);
+        assert!((parsed.ratio - 1.5).abs() < f32::EPSILON);
 
         let with_nan = "(info: \"ok\", nanosecond: 1, ratio: NaN)";
         let err = parse_ron_strict_bytes::<SafeNames>(with_nan.as_bytes(), "bad_nan.ron");
