@@ -1491,9 +1491,10 @@ impl PhysicsWorld {
             let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) else {
                 continue;
             };
-            let projection = collider
-                .shape()
-                .project_point(collider.position(), query_center, true);
+            let projection =
+                collider
+                    .shape()
+                    .project_point(collider.position(), query_center, true);
             let closest_point = sanitize_finite_vec3(from_rapier_vec(projection.point));
             let distance = if projection.is_inside {
                 0.0
@@ -1529,7 +1530,12 @@ impl PhysicsWorld {
         radius: f32,
         filter: &QueryFilterConfig,
     ) -> Vec<OverlapHit> {
-        self.overlap_shape(&ColliderShape::Ball { radius }, center, Quat::IDENTITY, filter)
+        self.overlap_shape(
+            &ColliderShape::Ball { radius },
+            center,
+            Quat::IDENTITY,
+            filter,
+        )
     }
 
     /// 确定性胶囊体重叠查询（沿局部 Y 轴竖直胶囊经 `rotation` 旋转，按 `(distance.to_bits(), entity_id)` 排序）。
@@ -1636,9 +1642,8 @@ impl PhysicsWorld {
             let Some(entity) = Entity::from_bits(entity_bits) else {
                 continue;
             };
-            let predicate = |handle: ColliderHandle, _: &rapier3d::geometry::Collider| {
-                handle == target_handle
-            };
+            let predicate =
+                |handle: ColliderHandle, _: &rapier3d::geometry::Collider| handle == target_handle;
             let target_pipeline = self.state.broad_phase.as_query_pipeline(
                 self.state.narrow_phase.query_dispatcher(),
                 &self.state.bodies,
@@ -2509,7 +2514,10 @@ fn canonical_distance(distance: f32) -> f32 {
 
 #[inline]
 fn deterministic_hit_key(distance: f32, entity: Entity) -> (u32, u64) {
-    (canonical_distance(distance).to_bits(), entity.to_bits().get())
+    (
+        canonical_distance(distance).to_bits(),
+        entity.to_bits().get(),
+    )
 }
 
 fn aabb_center_and_half_extents(min: Vec3, max: Vec3) -> Option<(Vec3, Vec3)> {

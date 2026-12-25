@@ -271,17 +271,36 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
     );
     assert!(
         physics
-            .sweep_sphere(Vec3::ZERO, 0.5, Vec3::NAN, 5.0, &QueryFilterConfig::default())
+            .sweep_sphere(
+                Vec3::ZERO,
+                0.5,
+                Vec3::NAN,
+                5.0,
+                &QueryFilterConfig::default()
+            )
             .is_none()
     );
     assert!(
         physics
-            .sweep_aabb(Vec3::ZERO, Vec3::ONE, Vec3::NEG_Z, f32::NAN, &QueryFilterConfig::default())
+            .sweep_aabb(
+                Vec3::ZERO,
+                Vec3::ONE,
+                Vec3::NEG_Z,
+                f32::NAN,
+                &QueryFilterConfig::default()
+            )
             .is_none()
     );
     assert!(
         physics
-            .probe_ground(Vec3::NAN, 0.2, 2.0, Vec3::Y, 0.7, &QueryFilterConfig::default())
+            .probe_ground(
+                Vec3::NAN,
+                0.2,
+                2.0,
+                Vec3::Y,
+                0.7,
+                &QueryFilterConfig::default()
+            )
             .is_none()
     );
     assert!(
@@ -345,7 +364,10 @@ fn kcc_low_ceiling_bonk_zeroes_vertical_velocity_without_sticking() {
             .get::<Transform>(player)
             .expect("player transform must exist")
             .translation;
-        assert!(pos.is_finite(), "position must remain finite on tick {tick}");
+        assert!(
+            pos.is_finite(),
+            "position must remain finite on tick {tick}"
+        );
         assert!(
             pos.y + 0.90 <= 2.17,
             "character must not penetrate ceiling underside at y=2.15, got top={}",
@@ -643,11 +665,7 @@ fn stress_500_plus_bodies_and_multi_kcc_dual_run_bit_exact_hash() {
         for i in 0..16_u32 {
             let x = -28.0 + (i as f32) * 3.8;
             let z = -6.0 + ((i % 4) as f32) * 4.0;
-            let kcc = spawn_kcc(
-                app.world_mut(),
-                Vec3::new(x, 0.92, z),
-                KccConfig::default(),
-            );
+            let kcc = spawn_kcc(app.world_mut(), Vec3::new(x, 0.92, z), KccConfig::default());
             kcc_entities.push(kcc);
         }
 
@@ -657,7 +675,11 @@ fn stress_500_plus_bodies_and_multi_kcc_dual_run_bit_exact_hash() {
         for tick in 0..30_u32 {
             for (i, &kcc) in kcc_entities.iter().enumerate() {
                 if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(kcc) {
-                    let sign_x = if (i + tick as usize) % 2 == 0 { 1.0 } else { -0.5 };
+                    let sign_x = if (i + tick as usize) % 2 == 0 {
+                        1.0
+                    } else {
+                        -0.5
+                    };
                     let sign_z = if i % 2 == 0 { 1.0 } else { -1.0 };
                     input.desired_translation = Vec3::new(0.06 * sign_x, -0.04, 0.05 * sign_z);
                     input.jump_pressed = tick == 10 && i % 4 == 0;
@@ -698,7 +720,7 @@ fn stress_500_plus_bodies_and_multi_kcc_dual_run_bit_exact_hash() {
             .collect();
 
         let mut tracked_poses = Vec::new();
-        for entity in sample_dynamic.into_iter().chain(kcc_entities.into_iter()) {
+        for entity in sample_dynamic.into_iter().chain(kcc_entities) {
             let t = app
                 .world()
                 .get::<Transform>(entity)
