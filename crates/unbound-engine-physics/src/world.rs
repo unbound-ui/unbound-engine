@@ -1573,10 +1573,16 @@ impl PhysicsWorld {
             return Some(ent);
         }
 
-        self.probe_support_below(character_shape, current_pose, up, support_probe_dist, filter)
-            .filter(|(_, normal, _)| normal.dot(up) >= min_walkable_cos)
-            .map(|(ent, _, _)| ent)
-            .or(last_walkable)
+        self.probe_support_below(
+            character_shape,
+            current_pose,
+            up,
+            support_probe_dist,
+            filter,
+        )
+        .filter(|(_, normal, _)| normal.dot(up) >= min_walkable_cos)
+        .map(|(ent, _, _)| ent)
+        .or(last_walkable)
     }
 
     fn probe_support_below(
