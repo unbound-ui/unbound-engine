@@ -10,7 +10,7 @@ use std::time::Duration;
 use directories::ProjectDirs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
+use tempfile::{Builder, NamedTempFile};
 
 use crate::envelope::{
     EnvelopeHeader, SlotPreview, peek_header, verify_content_digest, verify_envelope_integrity,
@@ -26,6 +26,9 @@ const PRIMARY_FILE_SUFFIX: &str = ".ubnd";
 
 /// 滚动备份文件后缀。
 pub const BACKUP_FILE_SUFFIX: &str = ".ubnd.bak";
+
+/// 同目录原子落盘临时文件后缀。
+pub const TEMP_FILE_SUFFIX: &str = ".tmp";
 
 /// Windows 杀软短时锁定文件句柄时的有界退避重试次数。
 const ATOMIC_PERSIST_MAX_ATTEMPTS: usize = 5;
@@ -177,6 +180,55 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// 计算任意存档文件路径对应的同目录半写临时文件路径（在原文件名后追加 `.tmp`）。
+#[must_use]
+pub fn temp_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(TEMP_FILE_SUFFIX);
+    PathBuf::from(os)
+}
+
+/// 确定性清理指定目录中残留的 `.tmp` 半写临时文件（仅清理常规文件，按路径字典序执行）。
+///
+/// 当目录不存在时直接返回空列表；绝不触碰 `.ubnd` 主档、`.ubnd.bak` 滚动备份或其他子目录。
+///
+/// # Errors
+///
+/// 当目录读取或删除残留临时文件失败时返回 [`PersistError::Io`]。
+pub fn cleanup_stale_temp_files(dir: &Path) -> PersistResult<Vec<PathBuf>> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(dir).map_err(|err| PersistError::io("read_dir", dir, err))?;
+    let mut stale_paths = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| PersistError::io("read_dir_entry", dir, err))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|err| PersistError::io("read_dir_file_type", entry.path(), err))?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if name_str.ends_with(TEMP_FILE_SUFFIX) {
+            stale_paths.insert(entry.path());
+        }
+    }
+
+    let mut removed = Vec::with_capacity(stale_paths.len());
+    for stale in stale_paths {
+        remove_if_exists(&stale)?;
+        removed.push(stale);
+    }
+    if !removed.is_empty() {
+        sync_dir_best_effort(dir);
+    }
+    Ok(removed)
+}
+
 /// 执行工业级原子落盘并维护 `.bak` 滚动备份：
 /// 1. 落盘前先完整校验待写二进制信封并计算 `BLAKE3` 摘要，拒绝坏数据覆盖磁盘；
 /// 2. 若现有主档存在且自身通过完整信封校验，先以“写临时文件 -> 核验摘要 -> 原子替换”晋升为 `.bak`
@@ -222,6 +274,8 @@ pub fn atomic_write_with_backup(
         envelope_bytes,
         &incoming_report.content_digest,
     )?;
+    remove_if_exists(&temp_path_for(&backup_path))?;
+    remove_if_exists(&temp_path_for(path))?;
     sync_dir_best_effort(parent);
 
     Ok(AtomicWriteReport {
@@ -507,7 +561,18 @@ impl SaveSlotStore {
         let backup = self.backup_path(slot)?;
         remove_if_exists(&primary)?;
         remove_if_exists(&backup)?;
+        remove_if_exists(&temp_path_for(&primary))?;
+        remove_if_exists(&temp_path_for(&backup))?;
         Ok(())
+    }
+
+    /// 确定性清理存档根目录中残留的 `.tmp` 半写临时文件，返回已删除路径列表（按字典序排列）。
+    ///
+    /// # Errors
+    ///
+    /// 当目录扫描或删除文件失败时返回 [`PersistError::Io`]。
+    pub fn cleanup_stale_temp_files(&self) -> PersistResult<Vec<PathBuf>> {
+        cleanup_stale_temp_files(&self.root)
     }
 }
 
@@ -609,8 +674,11 @@ fn write_file_atomic_verified_in_dir(
     data: &[u8],
     expected_digest: &[u8; 32],
 ) -> PersistResult<()> {
-    let mut temp =
-        NamedTempFile::new_in(dir).map_err(|err| PersistError::io("create_temp_file", dir, err))?;
+    let mut temp = Builder::new()
+        .prefix(".ubnd-")
+        .suffix(TEMP_FILE_SUFFIX)
+        .tempfile_in(dir)
+        .map_err(|err| PersistError::io("create_temp_file", dir, err))?;
     temp.write_all(data)
         .map_err(|err| PersistError::io("write_temp_file", target, err))?;
     temp.flush()
