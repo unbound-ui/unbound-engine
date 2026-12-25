@@ -394,48 +394,44 @@ fn build_hundred_node_fixture() -> HundredNodeFixture {
     // Partition into two disjoint domains so we can verify zero false-positives across branches:
     // Domain A: leaves[0..20], materials[0..15], child_prefabs[0..12], parent_prefabs[0..7], scenes[0..4]
     // Domain B: leaves[20..40], materials[15..30], child_prefabs[12..25], parent_prefabs[7..15], scenes[4..8]
-    for i in 0..15 {
-        edges.push((materials[i], leaves[i % 20]));
-        edges.push((materials[i], leaves[(i + 5) % 20]));
+    for (local, &mat) in materials[0..15].iter().enumerate() {
+        edges.push((mat, leaves[local % 20]));
+        edges.push((mat, leaves[(local + 5) % 20]));
     }
-    for i in 15..30 {
-        let local = i - 15;
-        edges.push((materials[i], leaves[20 + (local % 20)]));
-        edges.push((materials[i], leaves[20 + ((local + 5) % 20)]));
-    }
-
-    for i in 0..12 {
-        edges.push((child_prefabs[i], materials[i % 15]));
-        edges.push((child_prefabs[i], materials[(i + 3) % 15]));
-        edges.push((child_prefabs[i], leaves[i % 20]));
-    }
-    for i in 12..25 {
-        let local = i - 12;
-        edges.push((child_prefabs[i], materials[15 + (local % 15)]));
-        edges.push((child_prefabs[i], materials[15 + ((local + 3) % 15)]));
-        edges.push((child_prefabs[i], leaves[20 + (local % 20)]));
+    for (local, &mat) in materials[15..30].iter().enumerate() {
+        edges.push((mat, leaves[20 + (local % 20)]));
+        edges.push((mat, leaves[20 + ((local + 5) % 20)]));
     }
 
-    for i in 0..7 {
-        edges.push((parent_prefabs[i], child_prefabs[i % 12]));
-        edges.push((parent_prefabs[i], child_prefabs[(i + 5) % 12]));
+    for (local, &cp) in child_prefabs[0..12].iter().enumerate() {
+        edges.push((cp, materials[local % 15]));
+        edges.push((cp, materials[(local + 3) % 15]));
+        edges.push((cp, leaves[local % 20]));
     }
-    for i in 7..15 {
-        let local = i - 7;
-        edges.push((parent_prefabs[i], child_prefabs[12 + (local % 13)]));
-        edges.push((parent_prefabs[i], child_prefabs[12 + ((local + 5) % 13)]));
+    for (local, &cp) in child_prefabs[12..25].iter().enumerate() {
+        edges.push((cp, materials[15 + (local % 15)]));
+        edges.push((cp, materials[15 + ((local + 3) % 15)]));
+        edges.push((cp, leaves[20 + (local % 20)]));
     }
 
-    for i in 0..4 {
-        edges.push((scenes[i], parent_prefabs[i % 7]));
-        edges.push((scenes[i], parent_prefabs[(i + 3) % 7]));
-        edges.push((scenes[i], child_prefabs[(i * 3) % 12]));
+    for (local, &pp) in parent_prefabs[0..7].iter().enumerate() {
+        edges.push((pp, child_prefabs[local % 12]));
+        edges.push((pp, child_prefabs[(local + 5) % 12]));
     }
-    for i in 4..8 {
-        let local = i - 4;
-        edges.push((scenes[i], parent_prefabs[7 + (local % 8)]));
-        edges.push((scenes[i], parent_prefabs[7 + ((local + 4) % 8)]));
-        edges.push((scenes[i], child_prefabs[12 + ((local * 3) % 13)]));
+    for (local, &pp) in parent_prefabs[7..15].iter().enumerate() {
+        edges.push((pp, child_prefabs[12 + (local % 13)]));
+        edges.push((pp, child_prefabs[12 + ((local + 5) % 13)]));
+    }
+
+    for (local, &scene) in scenes[0..4].iter().enumerate() {
+        edges.push((scene, parent_prefabs[local % 7]));
+        edges.push((scene, parent_prefabs[(local + 3) % 7]));
+        edges.push((scene, child_prefabs[(local * 3) % 12]));
+    }
+    for (local, &scene) in scenes[4..8].iter().enumerate() {
+        edges.push((scene, parent_prefabs[7 + (local % 8)]));
+        edges.push((scene, parent_prefabs[7 + ((local + 4) % 8)]));
+        edges.push((scene, child_prefabs[12 + ((local * 3) % 13)]));
     }
 
     for &(dp, dc) in &dangling_subgraphs {
