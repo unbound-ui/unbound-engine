@@ -70,9 +70,9 @@ use unbound_engine::{
 };
 #[cfg(feature = "editor")]
 use unbound_engine_inspector::{EditorController, EditorHealth, PlayStepGateOutcome};
+use unbound_engine_inspector::{EntityName, InspectorComponentRegistry, PieState};
 #[cfg(not(feature = "editor"))]
 use unbound_engine_inspector::{PieSession, PieStepOutcome};
-use unbound_engine_inspector::{EntityName, InspectorComponentRegistry, PieState};
 
 const DIORAMA_SEED: u64 = 0xD10A_2026_0012;
 const DEFAULT_TICKS: u64 = 360;
@@ -1610,8 +1610,7 @@ fn main() {
 
     // 4. Assert hard diorama acceptance criteria (M2 + M3 AC-KCC-02/04).
     assert!(
-        run_a.puzzle.stair_monotonic_ok
-            && (run_a.puzzle.stair_climb_height - 1.50).abs() <= 0.03,
+        run_a.puzzle.stair_monotonic_ok && (run_a.puzzle.stair_climb_height - 1.50).abs() <= 0.03,
         "AC-KCC-02 failed: stair climb expected 1.50m +- 0.03m monotonic, got {:.3}m (monotonic={})",
         run_a.puzzle.stair_climb_height,
         run_a.puzzle.stair_monotonic_ok
