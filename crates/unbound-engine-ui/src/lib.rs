@@ -3,9 +3,11 @@
 
 pub mod anchor_layout;
 pub mod arbiter;
+pub mod floating_text;
 pub mod hud;
 pub mod i18n;
 pub mod input;
+pub mod minimap;
 pub mod nav_bridge;
 pub mod projection;
 pub mod runtime;
@@ -21,6 +23,12 @@ pub use arbiter::{
     FrameInputSignals, HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter,
     UiInputArbiterSnapshot,
 };
+pub use floating_text::{
+    DEFAULT_FLOATING_TEXT_CAPACITY, DEFAULT_FLOATING_TEXT_LIFETIME_SECS,
+    FloatingTextBackpressurePolicy, FloatingTextFlushReport, FloatingTextInstance,
+    FloatingTextKind, FloatingTextQueue, FloatingTextQueueConfig, FloatingTextQueueTelemetry,
+    FloatingTextSpawnRequest,
+};
 pub use hud::{
     CooldownSlotEntry, FLOATING_HUD_LABEL_CAPACITY, FloatingHudItem, FloatingHudPool,
     FloatingHudPoolSnapshot, FloatingHudSpawnDesc, FloatingTextEntry, HudAnimClockKind,
@@ -33,6 +41,12 @@ pub use i18n::{
     save_locale_preference_to_path,
 };
 pub use input::InputMapper;
+pub use minimap::{
+    DEFAULT_MINIMAP_WORLD_RADIUS, MAX_MINIMAP_ZOOM, MIN_MINIMAP_ZOOM, MinimapClampPolicy,
+    MinimapConfig, MinimapMarkerInput, MinimapObserver, MinimapProjector, MinimapRotationMode,
+    MinimapShape, MinimapViewport, ProjectedMinimapMarker, minimap_projection_hash,
+    minimap_projection_hash_hex,
+};
 pub use nav_bridge::{
     Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode,
     UI_SCROLL_AXIS_SCALE, UiAbstractAction, UiActionFrame, UiNavBridge, UiNavBridgeSnapshot,
