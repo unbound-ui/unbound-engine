@@ -320,7 +320,7 @@ impl EditorController {
             &key.component,
             &key.field,
             new_value,
-            Some(key),
+            Some(key.clone()),
             label,
         )
     }

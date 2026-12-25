@@ -51,11 +51,7 @@ impl DebugVizToggles {
     /// Returns `true` if any debug visualization flag is currently enabled.
     #[must_use]
     pub const fn any_enabled(&self) -> bool {
-        self.physics_kcc
-            || self.camera_arm
-            || self.navmesh
-            || self.flow_field
-            || self.skin_bounds
+        self.physics_kcc || self.camera_arm || self.navmesh || self.flow_field || self.skin_bounds
     }
 
     /// Resets all debug visualization toggles back to `false` (PIE zero-leak guarantee).
