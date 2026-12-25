@@ -700,12 +700,11 @@ fn parse_ubpk_archive(bytes: &[u8]) -> Result<ParsedUbpk, AssetError> {
         })?;
     let manifest_crc = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
 
-    let manifest_end =
-        COOK_PACK_HEADER_LEN
-            .checked_add(manifest_len)
-            .ok_or_else(|| AssetError::InvalidCookArchive {
-                message: String::from("manifest end offset overflow"),
-            })?;
+    let manifest_end = COOK_PACK_HEADER_LEN
+        .checked_add(manifest_len)
+        .ok_or_else(|| AssetError::InvalidCookArchive {
+            message: String::from("manifest end offset overflow"),
+        })?;
     if manifest_end > bytes.len() {
         return Err(AssetError::InvalidCookArchive {
             message: String::from("manifest extends beyond archive bounds"),
@@ -924,12 +923,11 @@ impl ShipVfsSource {
             .ok_or_else(|| AssetError::NotFound {
                 reference: format!("uid:{uid}"),
             })?;
-        let end = slice
-            .offset
-            .checked_add(slice.length)
-            .ok_or_else(|| AssetError::InvalidCookArchive {
+        let end = slice.offset.checked_add(slice.length).ok_or_else(|| {
+            AssetError::InvalidCookArchive {
                 message: format!("corrupt slice bounds for `{path}`"),
-            })?;
+            }
+        })?;
         let data =
             self.blob
                 .get(slice.offset..end)
