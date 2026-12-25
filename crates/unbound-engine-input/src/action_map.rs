@@ -368,10 +368,11 @@ impl ActionMap {
             *slot_entry += 1;
 
             for phys in binding.source.physical_inputs() {
-                per_input
-                    .entry(phys)
-                    .or_default()
-                    .push((binding.action, current_slot, binding.source));
+                per_input.entry(phys).or_default().push((
+                    binding.action,
+                    current_slot,
+                    binding.source,
+                ));
             }
         }
 
@@ -1385,10 +1386,9 @@ impl<'a> RonParser<'a> {
                     Some(b'r') => out.push('\r'),
                     Some(b't') => out.push('\t'),
                     Some(other) => {
-                        return Err(self.err(format!(
-                            "unsupported escape sequence `\\{}`",
-                            other as char
-                        )));
+                        return Err(
+                            self.err(format!("unsupported escape sequence `\\{}`", other as char))
+                        );
                     }
                     None => return Err(self.err("unterminated escape sequence in string")),
                 },
@@ -1548,9 +1548,7 @@ impl<'a> RonParser<'a> {
                         "axis" => axis = Some(self.parse_gamepad_axis_ident()?),
                         "invert" => invert = Some(self.parse_bool()?),
                         other => {
-                            return Err(
-                                self.err(format!("unknown GamepadAxis field `{other}`"))
-                            );
+                            return Err(self.err(format!("unknown GamepadAxis field `{other}`")));
                         }
                     }
                     self.consume_optional_comma();
@@ -1640,9 +1638,7 @@ impl<'a> RonParser<'a> {
                         "invert_x" => invert_x = Some(self.parse_bool()?),
                         "invert_y" => invert_y = Some(self.parse_bool()?),
                         other => {
-                            return Err(
-                                self.err(format!("unknown GamepadStick2D field `{other}`"))
-                            );
+                            return Err(self.err(format!("unknown GamepadStick2D field `{other}`")));
                         }
                     }
                     self.consume_optional_comma();

@@ -673,8 +673,7 @@ impl ChordComboRecognizer {
             for pair in suffix_indices.windows(2) {
                 let prev_tick = self.history[pair[0]].sim_tick;
                 let curr_tick = self.history[pair[1]].sim_tick;
-                if curr_tick < prev_tick
-                    || curr_tick.saturating_sub(prev_tick) > rule.max_gap_ticks
+                if curr_tick < prev_tick || curr_tick.saturating_sub(prev_tick) > rule.max_gap_ticks
                 {
                     timing_ok = false;
                     break;
@@ -738,12 +737,7 @@ impl ChordComboRecognizer {
     /// Returns `true` if an unconsumed press of `action` exists within `window_ticks` of
     /// `sim_tick` and is not currently held back waiting for a higher-priority chord.
     #[must_use]
-    pub fn is_action_buffered(
-        &self,
-        action: ActionId,
-        sim_tick: u64,
-        window_ticks: u64,
-    ) -> bool {
+    pub fn is_action_buffered(&self, action: ActionId, sim_tick: u64, window_ticks: u64) -> bool {
         let hold_window = if self.chord_holdback_enabled {
             self.max_chord_window_for(action)
         } else {
@@ -830,7 +824,7 @@ impl ChordComboRecognizer {
         for (id, chord) in &self.chords {
             hasher.write_u32(id.0);
             hasher.write_u64(chord.window_ticks);
-            hasher.write_i32(chord.priority);
+            hasher.write_bytes(&chord.priority.to_le_bytes());
             hasher.write_bytes(&[u8::from(chord.consume_inputs)]);
             hasher.write_u64(chord.actions.len() as u64);
             for a in &chord.actions {
@@ -848,7 +842,7 @@ impl ChordComboRecognizer {
                 }
                 None => hasher.write_bytes(&[0]),
             }
-            hasher.write_i32(rule.priority);
+            hasher.write_bytes(&rule.priority.to_le_bytes());
             hasher.write_bytes(&[u8::from(rule.consume_inputs)]);
             hasher.write_u64(rule.steps.len() as u64);
             for step in &rule.steps {

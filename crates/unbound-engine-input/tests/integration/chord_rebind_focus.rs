@@ -137,9 +137,7 @@ fn chord_combo_priority_consumption_holdback_and_anti_duplicate() {
     let mut rec = ChordComboRecognizer::with_buffer_window(8);
     rec.register_chord(ChordDefinition::new(chord_abc, vec![a, b, c], 2, 200));
     rec.register_chord(ChordDefinition::new(chord_ab, vec![a, b], 2, 100));
-    rec.register_combo(
-        ComboRule::new(combo_acd, vec![a, c, d], 5, 50).with_max_total_ticks(8),
-    );
+    rec.register_combo(ComboRule::new(combo_acd, vec![a, c, d], 5, 50).with_max_total_ticks(8));
 
     // 1. Higher-priority 3-key chord beats 2-key chord on same tick and suppresses single keys.
     rec.push_action(a, 10);
@@ -256,9 +254,12 @@ fn modal_ui_swallowed_until_released_blocks_combo_and_chord_leakage() {
     stack.push(modal_id);
 
     let mut runtime = InputRuntime::new(map, stack);
-    runtime
-        .chord_combo
-        .register_chord(ChordDefinition::new(parry_chord, vec![attack, guard], 2, 100));
+    runtime.chord_combo.register_chord(ChordDefinition::new(
+        parry_chord,
+        vec![attack, guard],
+        2,
+        100,
+    ));
 
     // Tick 0: modal active; Space confirms dialog and is NOT seen by gameplay or chord buffer.
     runtime.push_raw(RawInputEvent::Key {
@@ -427,8 +428,8 @@ fn runtime_action_rebind_context_scoped_conflicts_restore_defaults_and_ron_round
 
     // 4. Deterministic RON roundtrip for full ActionMap and differential BindingPatch.
     let map_ron = profile.to_ron();
-    let parsed_map = ActionMap::from_ron(&map_ron)
-        .unwrap_or_else(|e| panic!("ActionMap::from_ron failed: {e}"));
+    let parsed_map =
+        ActionMap::from_ron(&map_ron).unwrap_or_else(|e| panic!("ActionMap::from_ron failed: {e}"));
     assert_eq!(&parsed_map, profile.active());
     assert_eq!(parsed_map.to_ron(), map_ron);
 
