@@ -520,7 +520,10 @@ fn generic_lifetime_const_and_macro_expanded_structs_work_cleanly() {
         count: 1,
         marker: PhantomData,
     };
-    assert_eq!(GenericHolder::<f32, NonInspectable>::type_name(), "GenericHolder");
+    assert_eq!(
+        GenericHolder::<f32, NonInspectable>::type_name(),
+        "GenericHolder"
+    );
     assert_eq!(
         GenericHolder::<f32, NonInspectable>::fields()[0].kind,
         FieldKind::F32
