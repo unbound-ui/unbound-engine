@@ -41,6 +41,13 @@ pub enum RawInputEvent {
         axis: GamepadAxis,
         value: f32,
     },
+    /// Host window focus transition. When `focused == false`, the queue deterministically
+    /// synthesizes release edges for all currently held keys, mouse buttons, and gamepad buttons,
+    /// releases any swallow locks on those bindings, and zeroes analog axes to prevent sticky
+    /// inputs across alt-tab or OS focus loss.
+    WindowFocusChanged {
+        focused: bool,
+    },
 }
 
 /// Append-only input queue drained exclusively on the first `FixedUpdate` tick of each frame.
@@ -68,6 +75,18 @@ impl PendingInputQueue {
     /// Appends a single raw input event (never overwrites queued events).
     pub fn push(&mut self, event: RawInputEvent) {
         self.pending.push(event);
+    }
+
+    /// Appends a window focus-loss event that synthesizes release edges for all held inputs.
+    pub fn push_focus_lost(&mut self) {
+        self.pending
+            .push(RawInputEvent::WindowFocusChanged { focused: false });
+    }
+
+    /// Appends a window focus-gained event.
+    pub fn push_focus_gained(&mut self) {
+        self.pending
+            .push(RawInputEvent::WindowFocusChanged { focused: true });
     }
 
     /// Appends a batch of raw input events in order.
@@ -198,6 +217,40 @@ impl PendingInputQueue {
                         }
                         self.gamepad_axes.insert((id, axis), clean);
                     }
+                    RawInputEvent::WindowFocusChanged { focused: false } => {
+                        let released_keys = std::mem::take(&mut self.held_keys);
+                        for code in released_keys {
+                            let binding = DigitalBinding::Key(code);
+                            if !context_stack.is_swallowed(binding) {
+                                just_released.insert(binding);
+                            }
+                            context_stack.release_swallow(binding);
+                        }
+
+                        let released_mouse = std::mem::take(&mut self.held_mouse);
+                        for button in released_mouse {
+                            let binding = DigitalBinding::Mouse(button);
+                            if !context_stack.is_swallowed(binding) {
+                                just_released.insert(binding);
+                            }
+                            context_stack.release_swallow(binding);
+                        }
+
+                        let released_pad = std::mem::take(&mut self.held_gamepad_buttons);
+                        for ((_, button), was_pressed) in released_pad {
+                            if was_pressed {
+                                let binding = DigitalBinding::GamepadButton(button);
+                                if !context_stack.is_swallowed(binding) {
+                                    just_released.insert(binding);
+                                }
+                                context_stack.release_swallow(binding);
+                            }
+                        }
+
+                        self.gamepad_axes.clear();
+                        self.mouse_delta_accum = Vec2::ZERO;
+                    }
+                    RawInputEvent::WindowFocusChanged { focused: true } => {}
                 }
             }
         }
@@ -394,6 +447,9 @@ impl PendingInputQueue {
                     hasher.write_u32(axis as u32);
                     hasher.write_f32(canonical_f32(value));
                 }
+                RawInputEvent::WindowFocusChanged { focused } => {
+                    hasher.write_bytes(&[7, u8::from(focused)]);
+                }
             }
         }
         hasher.write_bytes(&[self.active_source.to_u8()]);
@@ -460,6 +516,9 @@ impl PendingInputQueue {
                     hasher.write_u32(id.0);
                     hasher.write_u32(axis as u32);
                     hasher.write_f32(canonical_f32(value));
+                }
+                RawInputEvent::WindowFocusChanged { focused } => {
+                    hasher.write_bytes(&[7, u8::from(focused)]);
                 }
             }
         }

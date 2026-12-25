@@ -1,11 +1,14 @@
-//! Action Map, context priority stack, swallowed-until-released protection, and differential remapping.
+//! Action Map, context priority stack, swallowed-until-released protection,
+//! scoped rebinding conflict detection, and deterministic text/RON serialization.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use unbound_engine_core::Blake3Hasher;
 
 use crate::error::InputError;
-use crate::types::{ActionId, DeadzoneConfig, GamepadAxis, GamepadButton, KeyCode, MouseButton};
+use crate::types::{
+    ActionId, DeadzoneConfig, GamepadAxis, GamepadButton, KeyCode, MouseButton, canonical_f32,
+};
 
 /// Logical kind of an action binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -21,6 +24,13 @@ pub enum DigitalBinding {
     Key(KeyCode),
     Mouse(MouseButton),
     GamepadButton(GamepadButton),
+}
+
+/// Physical input channel used for scoped binding conflict detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PhysicalInput {
+    Digital(DigitalBinding),
+    GamepadAxis(GamepadAxis),
 }
 
 /// Physical source mapped to a semantic action.
@@ -47,6 +57,51 @@ pub enum BindingSource {
         invert_x: bool,
         invert_y: bool,
     },
+}
+
+impl BindingSource {
+    /// Returns all physical input channels referenced by this binding source in canonical
+    /// sorted, deduplicated order.
+    #[must_use]
+    pub fn physical_inputs(&self) -> Vec<PhysicalInput> {
+        let mut inputs = match *self {
+            Self::Digital(d) => vec![PhysicalInput::Digital(d)],
+            Self::GamepadAxis { axis, .. } => vec![PhysicalInput::GamepadAxis(axis)],
+            Self::CompositeAxis1D { negative, positive } => vec![
+                PhysicalInput::Digital(negative),
+                PhysicalInput::Digital(positive),
+            ],
+            Self::CompositeAxis2D {
+                up,
+                down,
+                left,
+                right,
+            } => vec![
+                PhysicalInput::Digital(up),
+                PhysicalInput::Digital(down),
+                PhysicalInput::Digital(left),
+                PhysicalInput::Digital(right),
+            ],
+            Self::GamepadStick2D { x_axis, y_axis, .. } => vec![
+                PhysicalInput::GamepadAxis(x_axis),
+                PhysicalInput::GamepadAxis(y_axis),
+            ],
+        };
+        inputs.sort();
+        inputs.dedup();
+        inputs
+    }
+}
+
+/// Structured conflict entry emitted when two bindings in the same `InputContext` share a
+/// physical input channel.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BindingConflict {
+    pub context_id: InputContextId,
+    pub existing_action: ActionId,
+    pub existing_slot: usize,
+    pub existing_source: BindingSource,
+    pub conflicting_input: PhysicalInput,
 }
 
 /// One concrete binding entry inside an `InputContext`.
@@ -238,9 +293,237 @@ impl ActionMap {
         self.contexts.get_mut(&id)
     }
 
+    /// Returns all registered contexts in canonical `InputContextId` order.
+    #[must_use]
+    pub const fn contexts(&self) -> &BTreeMap<InputContextId, InputContext> {
+        &self.contexts
+    }
+
     /// Removes a context by ID.
     pub fn remove_context(&mut self, id: InputContextId) -> Option<InputContext> {
         self.contexts.remove(&id)
+    }
+
+    /// Detects physical input conflicts within `context_id` if `(target_action, target_slot)`
+    /// were bound to `new_source`.
+    ///
+    /// Scoped strictly to `context_id`: bindings in other `InputContext`s never conflict.
+    /// Returns conflicts in deterministic sorted order.
+    #[must_use]
+    pub fn detect_rebind_conflicts(
+        &self,
+        context_id: InputContextId,
+        target_action: ActionId,
+        target_slot: usize,
+        new_source: BindingSource,
+    ) -> Vec<BindingConflict> {
+        let Some(ctx) = self.contexts.get(&context_id) else {
+            return Vec::new();
+        };
+        let candidate_inputs = new_source.physical_inputs();
+        let mut slot_counts: BTreeMap<ActionId, usize> = BTreeMap::new();
+        let mut conflicts = Vec::new();
+
+        for binding in &ctx.bindings {
+            let slot_entry = slot_counts.entry(binding.action).or_insert(0);
+            let current_slot = *slot_entry;
+            *slot_entry += 1;
+
+            if binding.action == target_action && current_slot == target_slot {
+                continue;
+            }
+
+            for phys in binding.source.physical_inputs() {
+                if candidate_inputs.binary_search(&phys).is_ok() {
+                    conflicts.push(BindingConflict {
+                        context_id,
+                        existing_action: binding.action,
+                        existing_slot: current_slot,
+                        existing_source: binding.source,
+                        conflicting_input: phys,
+                    });
+                }
+            }
+        }
+
+        conflicts.sort();
+        conflicts.dedup();
+        conflicts
+    }
+
+    /// Audits an entire `InputContext` for any overlapping physical inputs across bindings.
+    #[must_use]
+    pub fn detect_context_conflicts(&self, context_id: InputContextId) -> Vec<BindingConflict> {
+        let Some(ctx) = self.contexts.get(&context_id) else {
+            return Vec::new();
+        };
+
+        let mut per_input: BTreeMap<PhysicalInput, Vec<(ActionId, usize, BindingSource)>> =
+            BTreeMap::new();
+        let mut slot_counts: BTreeMap<ActionId, usize> = BTreeMap::new();
+
+        for binding in &ctx.bindings {
+            let slot_entry = slot_counts.entry(binding.action).or_insert(0);
+            let current_slot = *slot_entry;
+            *slot_entry += 1;
+
+            for phys in binding.source.physical_inputs() {
+                per_input.entry(phys).or_default().push((
+                    binding.action,
+                    current_slot,
+                    binding.source,
+                ));
+            }
+        }
+
+        let mut conflicts = Vec::new();
+        for (phys, owners) in per_input {
+            if owners.len() > 1 {
+                for (action, slot, source) in owners {
+                    conflicts.push(BindingConflict {
+                        context_id,
+                        existing_action: action,
+                        existing_slot: slot,
+                        existing_source: source,
+                        conflicting_input: phys,
+                    });
+                }
+            }
+        }
+
+        conflicts.sort();
+        conflicts.dedup();
+        conflicts
+    }
+
+    /// Rebinds `(action, slot)` inside `context_id` to `new_source` with strict scoped conflict
+    /// detection.
+    ///
+    /// If any other binding in `context_id` already uses an overlapping physical input, this
+    /// method returns `Err(InputError::BindingConflict { conflicts })` without modifying the map.
+    pub fn rebind_action(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Result<(), InputError> {
+        if !self.contexts.contains_key(&context_id) {
+            return Err(InputError::ContextNotFound(context_id));
+        }
+        let conflicts = self.detect_rebind_conflicts(context_id, action, slot, new_source);
+        if !conflicts.is_empty() {
+            return Err(InputError::BindingConflict { conflicts });
+        }
+        self.apply_rebind_unchecked(context_id, action, kind, slot, new_source);
+        Ok(())
+    }
+
+    /// Rebinds `(action, slot)` inside `context_id` even if conflicts exist, returning the
+    /// structured list of conflicts that were bypassed.
+    pub fn rebind_action_force(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Result<Vec<BindingConflict>, InputError> {
+        if !self.contexts.contains_key(&context_id) {
+            return Err(InputError::ContextNotFound(context_id));
+        }
+        let conflicts = self.detect_rebind_conflicts(context_id, action, slot, new_source);
+        self.apply_rebind_unchecked(context_id, action, kind, slot, new_source);
+        Ok(conflicts)
+    }
+
+    /// Removes binding `(action, slot)` from `context_id`, returning `true` if a binding existed.
+    pub fn unbind_action(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        slot: usize,
+    ) -> Result<bool, InputError> {
+        let Some(ctx) = self.contexts.get_mut(&context_id) else {
+            return Err(InputError::ContextNotFound(context_id));
+        };
+        let mut slot_counter = 0usize;
+        let mut target_index = None;
+        for (idx, binding) in ctx.bindings.iter().enumerate() {
+            if binding.action == action {
+                if slot_counter == slot {
+                    target_index = Some(idx);
+                    break;
+                }
+                slot_counter += 1;
+            }
+        }
+        if let Some(idx) = target_index {
+            ctx.bindings.remove(idx);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Restores all contexts and bindings from a default `ActionMap` snapshot.
+    pub fn restore_defaults(&mut self, defaults: &Self) {
+        self.contexts = defaults.contexts.clone();
+    }
+
+    /// Restores a single `InputContext` from `defaults`, returning `true` if it existed in
+    /// `defaults`.
+    pub fn restore_context_defaults(
+        &mut self,
+        context_id: InputContextId,
+        defaults: &Self,
+    ) -> bool {
+        if let Some(def_ctx) = defaults.contexts.get(&context_id) {
+            self.contexts.insert(context_id, def_ctx.clone());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_rebind_unchecked(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) {
+        let Some(ctx) = self.contexts.get_mut(&context_id) else {
+            return;
+        };
+        let mut slot_counter = 0usize;
+        let mut target_index = None;
+        for (idx, binding) in ctx.bindings.iter().enumerate() {
+            if binding.action == action {
+                if slot_counter == slot {
+                    target_index = Some(idx);
+                    break;
+                }
+                slot_counter += 1;
+            }
+        }
+        if let Some(idx) = target_index {
+            ctx.bindings[idx].kind = kind;
+            ctx.bindings[idx].source = new_source;
+        } else {
+            let default_dz = match kind {
+                ActionKind::Digital => DeadzoneConfig::none(),
+                ActionKind::Axis1D | ActionKind::Axis2D => DeadzoneConfig::default(),
+            };
+            ctx.bindings.push(ActionBinding {
+                action,
+                kind,
+                source: new_source,
+                deadzone: default_dz,
+            });
+        }
     }
 
     /// Applies a differential `BindingPatch` onto this `ActionMap`.
@@ -368,6 +651,64 @@ impl ActionMap {
         BindingPatch { overrides }
     }
 
+    /// Serializes this `ActionMap` into canonical, deterministic RON format.
+    #[must_use]
+    pub fn to_ron(&self) -> String {
+        let mut out = String::from("ActionMap(\n    contexts: [\n");
+        for ctx in self.contexts.values() {
+            out.push_str("        InputContext(\n");
+            out.push_str(&format!("            id: InputContextId({}),\n", ctx.id.0));
+            out.push_str(&format!(
+                "            name: \"{}\",\n",
+                escape_ron_string(&ctx.name)
+            ));
+            out.push_str(&format!("            priority: {},\n", ctx.priority));
+            out.push_str(&format!(
+                "            blocks_lower_contexts: {},\n",
+                ctx.blocks_lower_contexts
+            ));
+            out.push_str("            bindings: [\n");
+            for binding in &ctx.bindings {
+                out.push_str("                ActionBinding(\n");
+                out.push_str(&format!(
+                    "                    action: ActionId({}),\n",
+                    binding.action.0
+                ));
+                out.push_str(&format!(
+                    "                    kind: {},\n",
+                    fmt_action_kind(binding.kind)
+                ));
+                out.push_str(&format!(
+                    "                    source: {},\n",
+                    fmt_binding_source_ron(binding.source)
+                ));
+                out.push_str("                    deadzone: DeadzoneConfig(\n");
+                out.push_str(&format!(
+                    "                        inner: {},\n",
+                    fmt_ron_f32(binding.deadzone.inner)
+                ));
+                out.push_str(&format!(
+                    "                        outer: {},\n",
+                    fmt_ron_f32(binding.deadzone.outer)
+                ));
+                out.push_str("                    ),\n");
+                out.push_str("                ),\n");
+            }
+            out.push_str("            ],\n");
+            out.push_str("        ),\n");
+        }
+        out.push_str("    ],\n)\n");
+        out
+    }
+
+    /// Parses an `ActionMap` from canonical RON produced by [`ActionMap::to_ron`].
+    pub fn from_ron(input: &str) -> Result<Self, InputError> {
+        let mut parser = RonParser::new(input);
+        let map = parser.parse_action_map()?;
+        parser.expect_eof()?;
+        Ok(map)
+    }
+
     /// Feeds this `ActionMap` into a `Blake3Hasher` in canonical deterministic order.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.contexts.len() as u64);
@@ -390,6 +731,136 @@ impl ActionMap {
                 hasher.write_f32(binding.deadzone.outer);
             }
         }
+    }
+}
+
+/// Manages a default `ActionMap` alongside an active runtime-rebound `ActionMap`, providing
+/// conflict-checked rebinding, one-click default restoration, and deterministic RON roundtrips.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ActionRebindProfile {
+    defaults: ActionMap,
+    active: ActionMap,
+}
+
+impl ActionRebindProfile {
+    /// Creates a new profile initialized from `defaults`.
+    #[must_use]
+    pub fn new(defaults: ActionMap) -> Self {
+        Self {
+            active: defaults.clone(),
+            defaults,
+        }
+    }
+
+    /// Returns the immutable baseline default `ActionMap`.
+    #[must_use]
+    pub const fn defaults(&self) -> &ActionMap {
+        &self.defaults
+    }
+
+    /// Returns the currently active (potentially customized) `ActionMap`.
+    #[must_use]
+    pub const fn active(&self) -> &ActionMap {
+        &self.active
+    }
+
+    /// Checks whether binding `(action, slot)` to `new_source` in `context_id` would conflict.
+    #[must_use]
+    pub fn detect_conflicts(
+        &self,
+        context_id: InputContextId,
+        action: ActionId,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Vec<BindingConflict> {
+        self.active
+            .detect_rebind_conflicts(context_id, action, slot, new_source)
+    }
+
+    /// Attempts to rebind `(action, slot)` in `context_id`, rejecting conflicts cleanly.
+    pub fn rebind(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Result<(), InputError> {
+        self.active
+            .rebind_action(context_id, action, kind, slot, new_source)
+    }
+
+    /// Rebinds `(action, slot)` in `context_id` even when conflicts exist, returning the bypassed
+    /// conflicts.
+    pub fn rebind_force(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Result<Vec<BindingConflict>, InputError> {
+        self.active
+            .rebind_action_force(context_id, action, kind, slot, new_source)
+    }
+
+    /// Unbinds `(action, slot)` from `context_id`.
+    pub fn unbind(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        slot: usize,
+    ) -> Result<bool, InputError> {
+        self.active.unbind_action(context_id, action, slot)
+    }
+
+    /// One-click restoration of all contexts and bindings back to `defaults`.
+    pub fn restore_defaults(&mut self) {
+        self.active.restore_defaults(&self.defaults);
+    }
+
+    /// Restores a single `InputContext` back to its default bindings.
+    pub fn restore_context_defaults(&mut self, context_id: InputContextId) -> bool {
+        self.active
+            .restore_context_defaults(context_id, &self.defaults)
+    }
+
+    /// Computes the minimal differential `BindingPatch` from `defaults` to `active`.
+    #[must_use]
+    pub fn diff_patch(&self) -> BindingPatch {
+        self.active.diff_against(&self.defaults)
+    }
+
+    /// Resets `active` to `defaults` and applies `patch`.
+    pub fn apply_patch(&mut self, patch: &BindingPatch) {
+        self.active = self.defaults.clone();
+        self.active.apply_patch(patch);
+    }
+
+    /// Serializes the active `ActionMap` to canonical RON.
+    #[must_use]
+    pub fn to_ron(&self) -> String {
+        self.active.to_ron()
+    }
+
+    /// Reconstructs a profile from `defaults` and a serialized active `ActionMap` RON string.
+    pub fn from_ron(defaults: ActionMap, input: &str) -> Result<Self, InputError> {
+        let active = ActionMap::from_ron(input)?;
+        Ok(Self { defaults, active })
+    }
+
+    /// Serializes only the differential overrides (`BindingPatch`) to canonical RON.
+    #[must_use]
+    pub fn to_ron_patch(&self) -> String {
+        self.diff_patch().to_ron()
+    }
+
+    /// Reconstructs a profile by applying a RON `BindingPatch` onto `defaults`.
+    pub fn from_ron_patch(defaults: ActionMap, input: &str) -> Result<Self, InputError> {
+        let patch = BindingPatch::from_ron(input)?;
+        let mut profile = Self::new(defaults);
+        profile.apply_patch(&patch);
+        Ok(profile)
     }
 }
 
@@ -514,7 +985,7 @@ pub struct BindingOverride {
     pub new_source: Option<BindingSource>,
 }
 
-/// Sparse differential remapping patch serializable in a deterministic line-based text format.
+/// Sparse differential remapping patch serializable in deterministic line-based text or RON.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BindingPatch {
     pub overrides: Vec<BindingOverride>,
@@ -526,11 +997,7 @@ impl BindingPatch {
     pub fn to_text(&self) -> String {
         let mut out = String::from("# unbound-engine-input binding patch v1\n");
         for ov in &self.overrides {
-            let kind_str = match ov.kind {
-                ActionKind::Digital => "Digital",
-                ActionKind::Axis1D => "Axis1D",
-                ActionKind::Axis2D => "Axis2D",
-            };
+            let kind_str = fmt_action_kind(ov.kind);
             let src_str = match ov.new_source {
                 None => String::from("Unbound"),
                 Some(BindingSource::Digital(d)) => format!("Digital({})", fmt_digital(d)),
@@ -617,17 +1084,7 @@ impl BindingPatch {
                         action_id = Some(ActionId(parsed));
                     }
                     "kind" => {
-                        kind = Some(match v {
-                            "Digital" => ActionKind::Digital,
-                            "Axis1D" => ActionKind::Axis1D,
-                            "Axis2D" => ActionKind::Axis2D,
-                            _ => {
-                                return Err(InputError::InvalidBindingPatch {
-                                    line: line_no,
-                                    reason: format!("unknown action kind `{v}`"),
-                                });
-                            }
-                        });
+                        kind = Some(parse_action_kind(v, line_no)?);
                     }
                     "slot" => {
                         let parsed =
@@ -668,6 +1125,62 @@ impl BindingPatch {
         }
         Ok(Self { overrides })
     }
+
+    /// Serializes this differential `BindingPatch` into canonical, deterministic RON format.
+    #[must_use]
+    pub fn to_ron(&self) -> String {
+        let mut out = String::from("BindingPatch(\n    overrides: [\n");
+        for ov in &self.overrides {
+            out.push_str("        BindingOverride(\n");
+            out.push_str(&format!(
+                "            context_id: InputContextId({}),\n",
+                ov.context_id.0
+            ));
+            out.push_str(&format!("            action: ActionId({}),\n", ov.action.0));
+            out.push_str(&format!(
+                "            kind: {},\n",
+                fmt_action_kind(ov.kind)
+            ));
+            out.push_str(&format!("            slot: {},\n", ov.slot));
+            let source_ron = match ov.new_source {
+                None => String::from("None"),
+                Some(src) => format!("Some({})", fmt_binding_source_ron(src)),
+            };
+            out.push_str(&format!("            new_source: {source_ron},\n"));
+            out.push_str("        ),\n");
+        }
+        out.push_str("    ],\n)\n");
+        out
+    }
+
+    /// Parses a differential `BindingPatch` from canonical RON produced by
+    /// [`BindingPatch::to_ron`].
+    pub fn from_ron(input: &str) -> Result<Self, InputError> {
+        let mut parser = RonParser::new(input);
+        let patch = parser.parse_binding_patch()?;
+        parser.expect_eof()?;
+        Ok(patch)
+    }
+}
+
+fn fmt_action_kind(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Digital => "Digital",
+        ActionKind::Axis1D => "Axis1D",
+        ActionKind::Axis2D => "Axis2D",
+    }
+}
+
+fn parse_action_kind(v: &str, line: usize) -> Result<ActionKind, InputError> {
+    match v {
+        "Digital" => Ok(ActionKind::Digital),
+        "Axis1D" => Ok(ActionKind::Axis1D),
+        "Axis2D" => Ok(ActionKind::Axis2D),
+        _ => Err(InputError::InvalidBindingPatch {
+            line,
+            reason: format!("unknown action kind `{v}`"),
+        }),
+    }
 }
 
 fn fmt_digital(d: DigitalBinding) -> String {
@@ -675,6 +1188,726 @@ fn fmt_digital(d: DigitalBinding) -> String {
         DigitalBinding::Key(k) => format!("Key:{k:?}"),
         DigitalBinding::Mouse(m) => format!("Mouse:{m:?}"),
         DigitalBinding::GamepadButton(b) => format!("Pad:{b:?}"),
+    }
+}
+
+fn fmt_digital_ron(d: DigitalBinding) -> String {
+    match d {
+        DigitalBinding::Key(k) => format!("Key({k:?})"),
+        DigitalBinding::Mouse(m) => format!("Mouse({m:?})"),
+        DigitalBinding::GamepadButton(b) => format!("GamepadButton({b:?})"),
+    }
+}
+
+fn fmt_binding_source_ron(source: BindingSource) -> String {
+    match source {
+        BindingSource::Digital(d) => format!("Digital({})", fmt_digital_ron(d)),
+        BindingSource::GamepadAxis { axis, invert } => {
+            format!("GamepadAxis(axis: {axis:?}, invert: {invert})")
+        }
+        BindingSource::CompositeAxis1D { negative, positive } => format!(
+            "CompositeAxis1D(negative: {}, positive: {})",
+            fmt_digital_ron(negative),
+            fmt_digital_ron(positive)
+        ),
+        BindingSource::CompositeAxis2D {
+            up,
+            down,
+            left,
+            right,
+        } => format!(
+            "CompositeAxis2D(up: {}, down: {}, left: {}, right: {})",
+            fmt_digital_ron(up),
+            fmt_digital_ron(down),
+            fmt_digital_ron(left),
+            fmt_digital_ron(right)
+        ),
+        BindingSource::GamepadStick2D {
+            x_axis,
+            y_axis,
+            invert_x,
+            invert_y,
+        } => format!(
+            "GamepadStick2D(x_axis: {x_axis:?}, y_axis: {y_axis:?}, invert_x: {invert_x}, invert_y: {invert_y})"
+        ),
+    }
+}
+
+fn fmt_ron_f32(value: f32) -> String {
+    let clean = canonical_f32(value);
+    let mut s = clean.to_string();
+    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        s.push_str(".0");
+    }
+    s
+}
+
+fn escape_ron_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Zero-dependency deterministic recursive-descent RON parser for `ActionMap` and `BindingPatch`.
+struct RonParser<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    line: usize,
+}
+
+impl<'a> RonParser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+            line: 1,
+        }
+    }
+
+    fn err(&self, reason: impl Into<String>) -> InputError {
+        InputError::InvalidRonConfig {
+            line: self.line,
+            reason: reason.into(),
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        let b = self.bytes.get(self.pos).copied()?;
+        self.pos += 1;
+        if b == b'\n' {
+            self.line += 1;
+        }
+        Some(b)
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        loop {
+            while let Some(b) = self.peek() {
+                if b.is_ascii_whitespace() {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            if self.pos + 1 < self.bytes.len()
+                && self.bytes[self.pos] == b'/'
+                && self.bytes[self.pos + 1] == b'/'
+            {
+                while let Some(b) = self.bump() {
+                    if b == b'\n' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn expect_eof(&mut self) -> Result<(), InputError> {
+        self.skip_ws_and_comments();
+        if self.pos < self.bytes.len() {
+            return Err(self.err("unexpected trailing tokens in RON input"));
+        }
+        Ok(())
+    }
+
+    fn expect_char(&mut self, expected: u8) -> Result<(), InputError> {
+        self.skip_ws_and_comments();
+        match self.bump() {
+            Some(b) if b == expected => Ok(()),
+            Some(other) => Err(self.err(format!(
+                "expected `{}`, found `{}`",
+                expected as char, other as char
+            ))),
+            None => Err(self.err(format!(
+                "unexpected end of input while expecting `{}`",
+                expected as char
+            ))),
+        }
+    }
+
+    fn consume_optional_comma(&mut self) {
+        self.skip_ws_and_comments();
+        if self.peek() == Some(b',') {
+            self.bump();
+        }
+    }
+
+    fn parse_ident(&mut self) -> Result<&'a str, InputError> {
+        self.skip_ws_and_comments();
+        let start = self.pos;
+        while let Some(b) = self.peek() {
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        if self.pos == start {
+            return Err(self.err("expected identifier"));
+        }
+        Ok(&self.src[start..self.pos])
+    }
+
+    fn expect_ident(&mut self, expected: &str) -> Result<(), InputError> {
+        let got = self.parse_ident()?;
+        if got != expected {
+            return Err(self.err(format!("expected `{expected}`, found `{got}`")));
+        }
+        Ok(())
+    }
+
+    fn parse_string(&mut self) -> Result<String, InputError> {
+        self.expect_char(b'"')?;
+        let mut out = String::new();
+        while let Some(b) = self.bump() {
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => match self.bump() {
+                    Some(b'\\') => out.push('\\'),
+                    Some(b'"') => out.push('"'),
+                    Some(b'n') => out.push('\n'),
+                    Some(b'r') => out.push('\r'),
+                    Some(b't') => out.push('\t'),
+                    Some(other) => {
+                        return Err(
+                            self.err(format!("unsupported escape sequence `\\{}`", other as char))
+                        );
+                    }
+                    None => return Err(self.err("unterminated escape sequence in string")),
+                },
+                other => {
+                    if other.is_ascii() {
+                        out.push(other as char);
+                    } else {
+                        // Decode multi-byte UTF-8 character starting at `self.pos - 1`.
+                        let start = self.pos - 1;
+                        let tail = &self.src[start..];
+                        let ch = tail
+                            .chars()
+                            .next()
+                            .ok_or_else(|| self.err("invalid UTF-8 in RON string"))?;
+                        out.push(ch);
+                        self.pos = start + ch.len_utf8();
+                    }
+                }
+            }
+        }
+        Err(self.err("unterminated RON string literal"))
+    }
+
+    fn parse_number_token(&mut self) -> Result<&'a str, InputError> {
+        self.skip_ws_and_comments();
+        let start = self.pos;
+        if matches!(self.peek(), Some(b'+' | b'-')) {
+            self.bump();
+        }
+        while let Some(b) = self.peek() {
+            if b.is_ascii_alphanumeric() || b == b'.' || b == b'+' || b == b'-' {
+                if (b == b'+' || b == b'-') && self.pos > start {
+                    let prev = self.bytes[self.pos - 1];
+                    if prev != b'e' && prev != b'E' {
+                        break;
+                    }
+                }
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        if self.pos == start {
+            return Err(self.err("expected numeric literal"));
+        }
+        Ok(&self.src[start..self.pos])
+    }
+
+    fn parse_u32(&mut self) -> Result<u32, InputError> {
+        let tok = self.parse_number_token()?;
+        tok.parse::<u32>()
+            .map_err(|_| self.err(format!("invalid u32 `{tok}`")))
+    }
+
+    fn parse_i32(&mut self) -> Result<i32, InputError> {
+        let tok = self.parse_number_token()?;
+        tok.parse::<i32>()
+            .map_err(|_| self.err(format!("invalid i32 `{tok}`")))
+    }
+
+    fn parse_usize(&mut self) -> Result<usize, InputError> {
+        let tok = self.parse_number_token()?;
+        tok.parse::<usize>()
+            .map_err(|_| self.err(format!("invalid usize `{tok}`")))
+    }
+
+    fn parse_f32(&mut self) -> Result<f32, InputError> {
+        let tok = self.parse_number_token()?;
+        let val = tok
+            .parse::<f32>()
+            .map_err(|_| self.err(format!("invalid f32 `{tok}`")))?;
+        if !val.is_finite() {
+            return Err(self.err(format!("non-finite f32 `{tok}`")));
+        }
+        Ok(canonical_f32(val))
+    }
+
+    fn parse_bool(&mut self) -> Result<bool, InputError> {
+        let ident = self.parse_ident()?;
+        match ident {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(self.err(format!("expected bool, found `{other}`"))),
+        }
+    }
+
+    fn parse_context_id(&mut self) -> Result<InputContextId, InputError> {
+        self.expect_ident("InputContextId")?;
+        self.expect_char(b'(')?;
+        let id = self.parse_u32()?;
+        self.expect_char(b')')?;
+        Ok(InputContextId(id))
+    }
+
+    fn parse_action_id(&mut self) -> Result<ActionId, InputError> {
+        self.expect_ident("ActionId")?;
+        self.expect_char(b'(')?;
+        let id = self.parse_u32()?;
+        self.expect_char(b')')?;
+        Ok(ActionId(id))
+    }
+
+    fn parse_action_kind(&mut self) -> Result<ActionKind, InputError> {
+        let ident = self.parse_ident()?;
+        match ident {
+            "Digital" => Ok(ActionKind::Digital),
+            "Axis1D" => Ok(ActionKind::Axis1D),
+            "Axis2D" => Ok(ActionKind::Axis2D),
+            other => Err(self.err(format!("unknown ActionKind `{other}`"))),
+        }
+    }
+
+    fn parse_digital_binding(&mut self) -> Result<DigitalBinding, InputError> {
+        let tag = self.parse_ident()?;
+        self.expect_char(b'(')?;
+        let val = self.parse_ident()?;
+        self.expect_char(b')')?;
+        match tag {
+            "Key" => parse_key_code(val, self.line)
+                .map(DigitalBinding::Key)
+                .map_err(|_| self.err(format!("unknown KeyCode `{val}`"))),
+            "Mouse" => parse_mouse_button(val, self.line)
+                .map(DigitalBinding::Mouse)
+                .map_err(|_| self.err(format!("unknown MouseButton `{val}`"))),
+            "GamepadButton" => parse_gamepad_button(val, self.line)
+                .map(DigitalBinding::GamepadButton)
+                .map_err(|_| self.err(format!("unknown GamepadButton `{val}`"))),
+            other => Err(self.err(format!("unknown DigitalBinding variant `{other}`"))),
+        }
+    }
+
+    fn parse_gamepad_axis_ident(&mut self) -> Result<GamepadAxis, InputError> {
+        let val = self.parse_ident()?;
+        parse_gamepad_axis(val, self.line)
+            .map_err(|_| self.err(format!("unknown GamepadAxis `{val}`")))
+    }
+
+    fn parse_binding_source(&mut self) -> Result<BindingSource, InputError> {
+        let tag = self.parse_ident()?;
+        self.expect_char(b'(')?;
+        let source = match tag {
+            "Digital" => {
+                let d = self.parse_digital_binding()?;
+                BindingSource::Digital(d)
+            }
+            "GamepadAxis" => {
+                let mut axis = None;
+                let mut invert = None;
+                loop {
+                    self.skip_ws_and_comments();
+                    if self.peek() == Some(b')') {
+                        break;
+                    }
+                    let field = self.parse_ident()?;
+                    self.expect_char(b':')?;
+                    match field {
+                        "axis" => axis = Some(self.parse_gamepad_axis_ident()?),
+                        "invert" => invert = Some(self.parse_bool()?),
+                        other => {
+                            return Err(self.err(format!("unknown GamepadAxis field `{other}`")));
+                        }
+                    }
+                    self.consume_optional_comma();
+                }
+                let (Some(axis), Some(invert)) = (axis, invert) else {
+                    return Err(self.err("missing required GamepadAxis field(s)"));
+                };
+                BindingSource::GamepadAxis { axis, invert }
+            }
+            "CompositeAxis1D" => {
+                let mut negative = None;
+                let mut positive = None;
+                loop {
+                    self.skip_ws_and_comments();
+                    if self.peek() == Some(b')') {
+                        break;
+                    }
+                    let field = self.parse_ident()?;
+                    self.expect_char(b':')?;
+                    match field {
+                        "negative" => negative = Some(self.parse_digital_binding()?),
+                        "positive" => positive = Some(self.parse_digital_binding()?),
+                        other => {
+                            return Err(
+                                self.err(format!("unknown CompositeAxis1D field `{other}`"))
+                            );
+                        }
+                    }
+                    self.consume_optional_comma();
+                }
+                let (Some(negative), Some(positive)) = (negative, positive) else {
+                    return Err(self.err("missing required CompositeAxis1D field(s)"));
+                };
+                BindingSource::CompositeAxis1D { negative, positive }
+            }
+            "CompositeAxis2D" => {
+                let mut up = None;
+                let mut down = None;
+                let mut left = None;
+                let mut right = None;
+                loop {
+                    self.skip_ws_and_comments();
+                    if self.peek() == Some(b')') {
+                        break;
+                    }
+                    let field = self.parse_ident()?;
+                    self.expect_char(b':')?;
+                    match field {
+                        "up" => up = Some(self.parse_digital_binding()?),
+                        "down" => down = Some(self.parse_digital_binding()?),
+                        "left" => left = Some(self.parse_digital_binding()?),
+                        "right" => right = Some(self.parse_digital_binding()?),
+                        other => {
+                            return Err(
+                                self.err(format!("unknown CompositeAxis2D field `{other}`"))
+                            );
+                        }
+                    }
+                    self.consume_optional_comma();
+                }
+                let (Some(up), Some(down), Some(left), Some(right)) = (up, down, left, right)
+                else {
+                    return Err(self.err("missing required CompositeAxis2D field(s)"));
+                };
+                BindingSource::CompositeAxis2D {
+                    up,
+                    down,
+                    left,
+                    right,
+                }
+            }
+            "GamepadStick2D" => {
+                let mut x_axis = None;
+                let mut y_axis = None;
+                let mut invert_x = None;
+                let mut invert_y = None;
+                loop {
+                    self.skip_ws_and_comments();
+                    if self.peek() == Some(b')') {
+                        break;
+                    }
+                    let field = self.parse_ident()?;
+                    self.expect_char(b':')?;
+                    match field {
+                        "x_axis" => x_axis = Some(self.parse_gamepad_axis_ident()?),
+                        "y_axis" => y_axis = Some(self.parse_gamepad_axis_ident()?),
+                        "invert_x" => invert_x = Some(self.parse_bool()?),
+                        "invert_y" => invert_y = Some(self.parse_bool()?),
+                        other => {
+                            return Err(self.err(format!("unknown GamepadStick2D field `{other}`")));
+                        }
+                    }
+                    self.consume_optional_comma();
+                }
+                let (Some(x_axis), Some(y_axis), Some(invert_x), Some(invert_y)) =
+                    (x_axis, y_axis, invert_x, invert_y)
+                else {
+                    return Err(self.err("missing required GamepadStick2D field(s)"));
+                };
+                BindingSource::GamepadStick2D {
+                    x_axis,
+                    y_axis,
+                    invert_x,
+                    invert_y,
+                }
+            }
+            other => {
+                return Err(self.err(format!("unknown BindingSource variant `{other}`")));
+            }
+        };
+        self.expect_char(b')')?;
+        Ok(source)
+    }
+
+    fn parse_deadzone(&mut self) -> Result<DeadzoneConfig, InputError> {
+        self.expect_ident("DeadzoneConfig")?;
+        self.expect_char(b'(')?;
+        let mut inner = None;
+        let mut outer = None;
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(b')') {
+                break;
+            }
+            let field = self.parse_ident()?;
+            self.expect_char(b':')?;
+            match field {
+                "inner" => inner = Some(self.parse_f32()?),
+                "outer" => outer = Some(self.parse_f32()?),
+                other => return Err(self.err(format!("unknown DeadzoneConfig field `{other}`"))),
+            }
+            self.consume_optional_comma();
+        }
+        self.expect_char(b')')?;
+        let (Some(inner), Some(outer)) = (inner, outer) else {
+            return Err(self.err("missing required DeadzoneConfig field(s)"));
+        };
+        Ok(DeadzoneConfig::new(inner, outer))
+    }
+
+    fn parse_action_binding(&mut self) -> Result<ActionBinding, InputError> {
+        self.expect_ident("ActionBinding")?;
+        self.expect_char(b'(')?;
+        let mut action = None;
+        let mut kind = None;
+        let mut source = None;
+        let mut deadzone = None;
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(b')') {
+                break;
+            }
+            let field = self.parse_ident()?;
+            self.expect_char(b':')?;
+            match field {
+                "action" => action = Some(self.parse_action_id()?),
+                "kind" => kind = Some(self.parse_action_kind()?),
+                "source" => source = Some(self.parse_binding_source()?),
+                "deadzone" => deadzone = Some(self.parse_deadzone()?),
+                other => return Err(self.err(format!("unknown ActionBinding field `{other}`"))),
+            }
+            self.consume_optional_comma();
+        }
+        self.expect_char(b')')?;
+        let (Some(action), Some(kind), Some(source), Some(deadzone)) =
+            (action, kind, source, deadzone)
+        else {
+            return Err(self.err("missing required ActionBinding field(s)"));
+        };
+        Ok(ActionBinding {
+            action,
+            kind,
+            source,
+            deadzone,
+        })
+    }
+
+    fn parse_input_context(&mut self) -> Result<InputContext, InputError> {
+        self.expect_ident("InputContext")?;
+        self.expect_char(b'(')?;
+        let mut id = None;
+        let mut name = None;
+        let mut priority = None;
+        let mut blocks_lower_contexts = None;
+        let mut bindings = None;
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(b')') {
+                break;
+            }
+            let field = self.parse_ident()?;
+            self.expect_char(b':')?;
+            match field {
+                "id" => id = Some(self.parse_context_id()?),
+                "name" => name = Some(self.parse_string()?),
+                "priority" => priority = Some(self.parse_i32()?),
+                "blocks_lower_contexts" => blocks_lower_contexts = Some(self.parse_bool()?),
+                "bindings" => {
+                    self.expect_char(b'[')?;
+                    let mut list = Vec::new();
+                    loop {
+                        self.skip_ws_and_comments();
+                        if self.peek() == Some(b']') {
+                            break;
+                        }
+                        list.push(self.parse_action_binding()?);
+                        self.consume_optional_comma();
+                    }
+                    self.expect_char(b']')?;
+                    bindings = Some(list);
+                }
+                other => return Err(self.err(format!("unknown InputContext field `{other}`"))),
+            }
+            self.consume_optional_comma();
+        }
+        self.expect_char(b')')?;
+        let (Some(id), Some(name), Some(priority), Some(blocks_lower_contexts), Some(bindings)) =
+            (id, name, priority, blocks_lower_contexts, bindings)
+        else {
+            return Err(self.err("missing required InputContext field(s)"));
+        };
+        Ok(InputContext {
+            id,
+            name,
+            priority,
+            blocks_lower_contexts,
+            bindings,
+        })
+    }
+
+    fn parse_action_map(&mut self) -> Result<ActionMap, InputError> {
+        self.expect_ident("ActionMap")?;
+        self.expect_char(b'(')?;
+        let mut map = ActionMap::new();
+        let mut saw_contexts = false;
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(b')') {
+                break;
+            }
+            let field = self.parse_ident()?;
+            self.expect_char(b':')?;
+            match field {
+                "contexts" => {
+                    self.expect_char(b'[')?;
+                    loop {
+                        self.skip_ws_and_comments();
+                        if self.peek() == Some(b']') {
+                            break;
+                        }
+                        let ctx = self.parse_input_context()?;
+                        map.insert_context(ctx);
+                        self.consume_optional_comma();
+                    }
+                    self.expect_char(b']')?;
+                    saw_contexts = true;
+                }
+                other => return Err(self.err(format!("unknown ActionMap field `{other}`"))),
+            }
+            self.consume_optional_comma();
+        }
+        self.expect_char(b')')?;
+        if !saw_contexts {
+            return Err(self.err("missing required `contexts` field in ActionMap"));
+        }
+        Ok(map)
+    }
+
+    fn parse_binding_override(&mut self) -> Result<BindingOverride, InputError> {
+        self.expect_ident("BindingOverride")?;
+        self.expect_char(b'(')?;
+        let mut context_id = None;
+        let mut action = None;
+        let mut kind = None;
+        let mut slot = None;
+        let mut new_source = None;
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(b')') {
+                break;
+            }
+            let field = self.parse_ident()?;
+            self.expect_char(b':')?;
+            match field {
+                "context_id" => context_id = Some(self.parse_context_id()?),
+                "action" => action = Some(self.parse_action_id()?),
+                "kind" => kind = Some(self.parse_action_kind()?),
+                "slot" => slot = Some(self.parse_usize()?),
+                "new_source" => {
+                    let opt = self.parse_ident()?;
+                    match opt {
+                        "None" => new_source = Some(None),
+                        "Some" => {
+                            self.expect_char(b'(')?;
+                            let src = self.parse_binding_source()?;
+                            self.expect_char(b')')?;
+                            new_source = Some(Some(src));
+                        }
+                        other => {
+                            return Err(
+                                self.err(format!("expected `Some` or `None`, found `{other}`"))
+                            );
+                        }
+                    }
+                }
+                other => return Err(self.err(format!("unknown BindingOverride field `{other}`"))),
+            }
+            self.consume_optional_comma();
+        }
+        self.expect_char(b')')?;
+        let (Some(context_id), Some(action), Some(kind), Some(slot), Some(new_source)) =
+            (context_id, action, kind, slot, new_source)
+        else {
+            return Err(self.err("missing required BindingOverride field(s)"));
+        };
+        Ok(BindingOverride {
+            context_id,
+            action,
+            kind,
+            slot,
+            new_source,
+        })
+    }
+
+    fn parse_binding_patch(&mut self) -> Result<BindingPatch, InputError> {
+        self.expect_ident("BindingPatch")?;
+        self.expect_char(b'(')?;
+        let mut overrides = None;
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(b')') {
+                break;
+            }
+            let field = self.parse_ident()?;
+            self.expect_char(b':')?;
+            match field {
+                "overrides" => {
+                    self.expect_char(b'[')?;
+                    let mut list = Vec::new();
+                    loop {
+                        self.skip_ws_and_comments();
+                        if self.peek() == Some(b']') {
+                            break;
+                        }
+                        list.push(self.parse_binding_override()?);
+                        self.consume_optional_comma();
+                    }
+                    self.expect_char(b']')?;
+                    overrides = Some(list);
+                }
+                other => return Err(self.err(format!("unknown BindingPatch field `{other}`"))),
+            }
+            self.consume_optional_comma();
+        }
+        self.expect_char(b')')?;
+        let Some(overrides) = overrides else {
+            return Err(self.err("missing required `overrides` field in BindingPatch"));
+        };
+        Ok(BindingPatch { overrides })
     }
 }
 

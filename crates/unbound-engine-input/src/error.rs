@@ -4,6 +4,8 @@ use std::fmt;
 
 use unbound_engine_core::{HashLayer, LayeredWorldHash};
 
+use crate::action_map::{BindingConflict, InputContextId};
+
 /// Errors returned by input configuration, backend initialization, and `.replay` codecs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
@@ -30,6 +32,12 @@ pub enum InputError {
     NonMonotonicTick { previous: u64, current: u64 },
     /// A differential keybinding patch could not be parsed.
     InvalidBindingPatch { line: usize, reason: String },
+    /// A RON input configuration document could not be parsed.
+    InvalidRonConfig { line: usize, reason: String },
+    /// The requested `InputContextId` does not exist inside the target `ActionMap`.
+    ContextNotFound(InputContextId),
+    /// Rebinding was rejected because one or more physical inputs conflict within the context.
+    BindingConflict { conflicts: Vec<BindingConflict> },
     /// Initializing the optional hardware gamepad backend failed.
     BackendInit(String),
     /// Triggering force-feedback rumble on a gamepad failed.
@@ -78,6 +86,17 @@ impl fmt::Display for InputError {
             }
             Self::InvalidBindingPatch { line, reason } => {
                 write!(f, "invalid binding patch at line {line}: {reason}")
+            }
+            Self::InvalidRonConfig { line, reason } => {
+                write!(f, "invalid RON input config at line {line}: {reason}")
+            }
+            Self::ContextNotFound(id) => write!(f, "input context {} not found", id.0),
+            Self::BindingConflict { conflicts } => {
+                write!(
+                    f,
+                    "binding conflict detected ({} conflicting entry/entries)",
+                    conflicts.len()
+                )
             }
             Self::BackendInit(msg) => write!(f, "gamepad backend initialization failed: {msg}"),
             Self::RumbleFailed(msg) => write!(f, "gamepad rumble failed: {msg}"),
