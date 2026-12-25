@@ -6,6 +6,7 @@
 
 mod adversarial_assets;
 mod streaming_and_bundle_verify;
+mod w5_virtual_mounts_and_impact;
 
 use std::collections::BTreeMap;
 use std::fs;

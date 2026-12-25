@@ -10,6 +10,9 @@
 //!   dependents) with diamond dependency deduplication.
 //! - Built-in deterministic three-color iterative DFS provides `O(V + E)` cycle detection and
 //!   returns the closed cycle chain on error.
+//! - Supports minimal reverse impact closure (`impact_closure`), minimal forward topological load
+//!   ordering (`topological_load_order`), and unreachable orphan asset discovery
+//!   (`find_orphan_assets`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -24,6 +27,39 @@ use crate::uid::{AssetKind, AssetUid};
 const COLOR_UNVISITED: u8 = 0;
 const COLOR_VISITING: u8 = 1;
 const COLOR_VISITED: u8 = 2;
+
+/// Deterministic reverse impact analysis closure for a set of changed assets.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ImpactClosure {
+    /// Changed root assets present in the graph, deduplicated and sorted ascending by [`AssetUid`].
+    pub direct_roots: Vec<AssetUid>,
+    /// Downstream assets transitively affected via reverse dependency edges (excluding
+    /// `direct_roots`), ordered topologically (dependencies before dependents).
+    pub transitive_dependents: Vec<AssetUid>,
+    /// Minimal closed reverse impact set (`direct_roots` ∪ `transitive_dependents`), ordered
+    /// topologically (dependencies before dependents).
+    pub ordered_closure: Vec<AssetUid>,
+}
+
+impl ImpactClosure {
+    /// Returns the total number of assets in the minimal impact closure.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.ordered_closure.len()
+    }
+
+    /// Returns `true` when no registered assets are impacted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ordered_closure.is_empty()
+    }
+
+    /// Returns `true` if `uid` belongs to this impact closure.
+    #[must_use]
+    pub fn contains(&self, uid: AssetUid) -> bool {
+        self.ordered_closure.contains(&uid)
+    }
+}
 
 /// Deterministic asset dependency graph with reverse invalidation index.
 ///
@@ -129,6 +165,12 @@ impl AssetDependencyGraph {
         self.nodes.contains(&uid)
     }
 
+    /// Returns all registered asset nodes in ascending [`AssetUid`] order.
+    #[must_use]
+    pub fn all_nodes(&self) -> Vec<AssetUid> {
+        self.nodes.iter().copied().collect()
+    }
+
     /// Returns the total number of registered asset nodes.
     #[must_use]
     pub fn node_count(&self) -> usize {
@@ -181,6 +223,111 @@ impl AssetDependencyGraph {
     /// Returns [`AssetError::DependencyCycle`] if the graph contains a cycle.
     pub fn topological_order(&self) -> Result<Vec<AssetUid>, AssetError> {
         self.topological_sort_subset(&self.nodes)
+    }
+
+    /// Computes the minimal deterministic reverse impact closure for `changed` assets.
+    ///
+    /// - Unknown [`AssetUid`]s not registered in the graph are ignored without panicking.
+    /// - Duplicate inputs and diamond dependency paths are deduplicated deterministically.
+    /// - Returns [`AssetError::DependencyCycle`] if the impacted closure contains a cycle.
+    pub fn impact_closure(&self, changed: &[AssetUid]) -> Result<ImpactClosure, AssetError> {
+        let mut direct_roots_set = BTreeSet::new();
+        for &uid in changed {
+            if self.nodes.contains(&uid) {
+                direct_roots_set.insert(uid);
+            }
+        }
+        if direct_roots_set.is_empty() {
+            return Ok(ImpactClosure::default());
+        }
+
+        let mut closure = direct_roots_set.clone();
+        let mut queue: VecDeque<AssetUid> = direct_roots_set.iter().copied().collect();
+        while let Some(curr) = queue.pop_front() {
+            if let Some(dependents) = self.reverse.get(&curr) {
+                for &dep in dependents {
+                    if closure.insert(dep) {
+                        queue.push_back(dep);
+                    }
+                }
+            }
+        }
+
+        let ordered_closure = self.topological_sort_subset(&closure)?;
+        let transitive_dependents = ordered_closure
+            .iter()
+            .copied()
+            .filter(|uid| !direct_roots_set.contains(uid))
+            .collect();
+
+        Ok(ImpactClosure {
+            direct_roots: direct_roots_set.into_iter().collect(),
+            transitive_dependents,
+            ordered_closure,
+        })
+    }
+
+    /// Computes a deterministic forward topological load order for `targets` and all of their
+    /// transitive dependencies (dependencies before dependents).
+    ///
+    /// - Only nodes reachable forward from `targets` are included (minimal required load closure).
+    /// - Unknown [`AssetUid`]s not registered in the graph are ignored without panicking.
+    /// - Returns [`AssetError::DependencyCycle`] if the required forward closure contains a cycle.
+    pub fn topological_load_order(
+        &self,
+        targets: &[AssetUid],
+    ) -> Result<Vec<AssetUid>, AssetError> {
+        let mut required = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        for &uid in targets {
+            if self.nodes.contains(&uid) && required.insert(uid) {
+                queue.push_back(uid);
+            }
+        }
+        if required.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        while let Some(curr) = queue.pop_front() {
+            if let Some(deps) = self.forward.get(&curr) {
+                for &dep in deps {
+                    if required.insert(dep) {
+                        queue.push_back(dep);
+                    }
+                }
+            }
+        }
+
+        self.topological_sort_subset(&required)
+    }
+
+    /// Finds all registered assets unreachable via forward dependency traversal from `entry_points`.
+    ///
+    /// - Returned [`AssetUid`]s are sorted in strict ascending order.
+    /// - Safely terminates in `O(V + E)` even when the graph contains cycles (including cyclic
+    ///   orphan islands).
+    /// - Unknown [`AssetUid`]s in `entry_points` are ignored without panicking.
+    #[must_use]
+    pub fn find_orphan_assets(&self, entry_points: &[AssetUid]) -> Vec<AssetUid> {
+        let mut reachable = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        for &entry in entry_points {
+            if self.nodes.contains(&entry) && reachable.insert(entry) {
+                queue.push_back(entry);
+            }
+        }
+
+        while let Some(curr) = queue.pop_front() {
+            if let Some(deps) = self.forward.get(&curr) {
+                for &dep in deps {
+                    if reachable.insert(dep) {
+                        queue.push_back(dep);
+                    }
+                }
+            }
+        }
+
+        self.nodes.difference(&reachable).copied().collect()
     }
 
     /// Computes all transitively affected downstream dependents when `changed` is modified.
@@ -459,6 +606,22 @@ mod tests {
             .invalidation_order(&[leaf])
             .expect("invalidation order should succeed");
         assert_eq!(invalidation, vec![leaf, mid_a, mid_b, scene]);
+
+        let closure = graph
+            .impact_closure(&[leaf])
+            .expect("impact closure should succeed");
+        assert_eq!(closure.direct_roots, vec![leaf]);
+        assert_eq!(closure.transitive_dependents, vec![mid_a, mid_b, scene]);
+        assert_eq!(closure.ordered_closure, vec![leaf, mid_a, mid_b, scene]);
+        assert!(!closure.contains(unrelated));
+
+        let load_order = graph
+            .topological_load_order(&[scene])
+            .expect("load order should succeed");
+        assert_eq!(load_order, vec![leaf, mid_a, mid_b, scene]);
+
+        let orphans = graph.find_orphan_assets(&[scene]);
+        assert_eq!(orphans, vec![unrelated]);
     }
 
     #[test]
@@ -484,6 +647,14 @@ mod tests {
         assert_eq!(cycle.len(), 4);
         assert!(matches!(
             tri_cycle.topological_order(),
+            Err(AssetError::DependencyCycle { .. })
+        ));
+        assert!(matches!(
+            tri_cycle.impact_closure(&[a]),
+            Err(AssetError::DependencyCycle { .. })
+        ));
+        assert!(matches!(
+            tri_cycle.topological_load_order(&[a]),
             Err(AssetError::DependencyCycle { .. })
         ));
     }
