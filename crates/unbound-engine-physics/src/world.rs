@@ -1817,10 +1817,6 @@ impl PhysicsWorld {
     /// 确定性地面法线探测：沿 `-up` 执行球体扫掠（`probe_radius == 0.0` 时退化为射线），
     /// 返回最近且坡度角 `<= max_slope_angle` 的可行走地面信息。
     #[must_use]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "ground probe requires explicit origin, radius, distance, up axis, max slope, and filter"
-    )]
     pub fn probe_ground(
         &self,
         origin: Vec3,

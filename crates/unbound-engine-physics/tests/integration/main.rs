@@ -4,6 +4,8 @@
 //! 射线/形状/球体扫掠查询，以及 `AC-KCC-01..04`（土狼时间/跳跃缓冲、斜坡滞后与台阶、
 //! 动态平台单权威位移与偏航、推箱重叠边界、高速 4 子步防穿墙）。
 
+mod spatial_kcc_stress;
+
 use glam::{Quat, Vec3};
 use std::fs;
 use std::path::Path;
