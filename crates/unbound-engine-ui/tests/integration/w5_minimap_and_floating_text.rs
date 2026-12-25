@@ -298,15 +298,17 @@ fn minimap_and_floating_text_extreme_non_finite_and_degenerate_inputs_zero_panic
         MinimapMarkerInput::new(2, Vec2::new(f32::NEG_INFINITY, -0.0))
             .with_heading(f32::NEG_INFINITY),
     ];
-    let extreme_observer =
-        MinimapObserver::new(Vec2::new(f32::MIN, f32::NAN), f32::INFINITY);
+    let extreme_observer = MinimapObserver::new(Vec2::new(f32::MIN, f32::NAN), f32::INFINITY);
 
     for config in degenerate_configs {
         let projector = MinimapProjector::new(config);
         let mut out = Vec::new();
         let hash = projector.project_batch_with_hash(extreme_observer, &extreme_markers, &mut out);
         assert_eq!(out.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1, 2, 3]);
-        assert!(out.iter().all(unbound_engine_ui::ProjectedMinimapMarker::is_finite));
+        assert!(
+            out.iter()
+                .all(unbound_engine_ui::ProjectedMinimapMarker::is_finite)
+        );
         assert_eq!(hash, minimap_projection_hash(&out));
     }
 
@@ -358,7 +360,10 @@ fn minimap_and_floating_text_extreme_non_finite_and_degenerate_inputs_zero_panic
     assert_eq!(report.active_count, 1);
 
     // 非有限与负 dt 零 panic，且活跃实例所有字段保持有限。
-    assert_eq!(dirty_queue.step(HudTimeDelta::new(f32::NAN, f32::INFINITY)), 1);
+    assert_eq!(
+        dirty_queue.step(HudTimeDelta::new(f32::NAN, f32::INFINITY)),
+        1
+    );
     assert_eq!(dirty_queue.step(HudTimeDelta::new(-1.0, -2.0)), 1);
     let only = dirty_queue.active_instances().next().expect("active item");
     assert_eq!(only.amount, i64::MAX);
@@ -437,7 +442,10 @@ fn pie_multi_round_normal_and_panic_rollback_zero_residual() {
                 );
                 minimap_inputs.push(MinimapMarkerInput::new(
                     (i as u64) + 1,
-                    Vec2::new((i % 25) as f32 * 12.0 - 150.0, (i / 25) as f32 * 12.0 - 120.0),
+                    Vec2::new(
+                        (i % 25) as f32 * 12.0 - 150.0,
+                        (i / 25) as f32 * 12.0 - 120.0,
+                    ),
                 ));
             }
             let report = queue.step_frame(HudTimeDelta::new(0.1, 0.1));

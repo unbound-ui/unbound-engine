@@ -148,13 +148,12 @@ impl FloatingTextQueueConfig {
 
     #[must_use]
     fn sanitized(self) -> Self {
-        let default_life = if self.default_lifetime_secs.is_finite()
-            && self.default_lifetime_secs > 1e-4
-        {
-            self.default_lifetime_secs
-        } else {
-            DEFAULT_FLOATING_TEXT_LIFETIME_SECS
-        };
+        let default_life =
+            if self.default_lifetime_secs.is_finite() && self.default_lifetime_secs > 1e-4 {
+                self.default_lifetime_secs
+            } else {
+                DEFAULT_FLOATING_TEXT_LIFETIME_SECS
+            };
         let fade_start = if self.fade_out_start_ratio.is_finite() {
             self.fade_out_start_ratio.clamp(0.0, 1.0)
         } else {
@@ -576,14 +575,7 @@ impl FloatingTextQueue {
         }
 
         // 按 (priority 降序, source_key 升序, kind 升序, seq 升序) 稳定落位。
-        batches.sort_by_key(|b| {
-            (
-                Reverse(b.priority),
-                b.source_key,
-                b.kind.sort_key(),
-                b.seq,
-            )
-        });
+        batches.sort_by_key(|b| (Reverse(b.priority), b.source_key, b.kind.sort_key(), b.seq));
 
         // 2. 容量上限背压 + 3. 确定性偏移避让。
         for batch in batches {
