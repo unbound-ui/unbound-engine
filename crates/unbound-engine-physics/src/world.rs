@@ -2,7 +2,7 @@
 //! 四步确定性单向同步管线、场景查询、球体扫掠、KCC 驱动与字节级无损快照恢复。
 
 use crate::determinism::{det_cos, det_extract_twist_angle, det_quat_from_axis_angle, det_sqrt};
-use crate::kcc::{CharacterLength, KccCollision, KccConfig, KccMoveResult, KccState};
+use crate::kcc::{KccCollision, KccConfig, KccMoveResult, KccState};
 use crate::types::{
     Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups, ExternalForce,
     PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType,
@@ -12,7 +12,8 @@ use glam::{Quat, Vec3};
 use rapier3d::control::CharacterCollision;
 use rapier3d::dynamics::{
     CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet,
-    RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SoftBodySet, SoftBodyTearEvent,
+    RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType as RapierBodyType, SoftBodySet,
+    SoftBodyTearEvent,
 };
 use rapier3d::geometry::{
     BroadPhaseBvh, ColliderBuilder, ColliderHandle, ColliderSet,
@@ -676,12 +677,19 @@ impl PhysicsWorld {
             .ok_or(PhysicsError::EntityNotRegistered(entity))?
             .position();
 
+        let desired_translation = sanitize_finite_vec3(desired_translation);
+        let dt = sanitize_dt(dt, self.state.integration_parameters.dt);
+
         let local_extents = character_shape.compute_local_aabb().extents();
         let approx_radius = (local_extents.x.min(local_extents.z) * 0.5).max(0.1);
         let max_substeps = usize::from(config.max_horizontal_substeps.max(1));
         let up = det_normalize_vec3(config.up).unwrap_or(Vec3::Y);
+        let offset_abs = config.offset.resolve(local_extents.y);
+        let support_probe_dist = offset_abs + 0.06;
+        let min_walkable_cos = det_cos(config.max_slope_climb_angle).max(0.5);
+        let min_slide_cos = det_cos(config.min_slope_slide_angle).clamp(0.05, min_walkable_cos);
 
-        // 1. 整数 Tick 土狼时间与跳跃缓冲窗口判定（记录步前缓冲态以支持“触地即跳”）。
+        // 1. Evaluate integer-tick coyote time and jump buffer windows.
         let was_grounded = state.grounded;
         let had_jump_buffer_this_tick = state.jump_buffer_ticks_remaining > 0 || jump_pressed;
         let mut jumped = state.tick_jump_window(config, jump_pressed);
@@ -691,8 +699,7 @@ impl PhysicsWorld {
         let mut platform_yaw_delta = 0.0_f32;
         let mut substeps_executed: u8 = 0;
 
-        // 2. 若支撑体已在上一物理步完成位移（如动态刚体或已步进的运动学平台），
-        //    先以排除支撑体碰撞过滤单次施加 prev_iso -> curr_pose 增量，避免双重挤压。
+        // 2. Apply single-authority prev_iso -> curr_pose carry if the support already moved.
         if state.grounded
             && !jumped
             && let (Some(support_ent), Some((prev_pos, prev_rot))) =
@@ -728,7 +735,7 @@ impl PhysicsWorld {
             substeps_executed = substeps_executed.max(carry_steps);
         }
 
-        // 3. 角色自身期望位移：超出 0.5 * radius 自动拆分为最多 max_horizontal_substeps 次确定性子步。
+        // 3. Character desired translation with deterministic horizontal substeps.
         let suppress_snap = jumped || state.should_suppress_snap(desired_translation, up);
         let controller = config.to_rapier_controller(suppress_snap);
         let substeps = compute_substeps(desired_translation, up, approx_radius, max_substeps);
@@ -740,6 +747,30 @@ impl PhysicsWorld {
             .exclude_rigid_body(body_handle)
             .exclude_collider(collider_handle)
             .exclude_sensors();
+
+        // Temporarily zero velocity on KinematicPositionBased bodies during Step 3 so Rapier's
+        // move_shape neither stalls on moving platforms nor double-applies our prev_iso carry.
+        // Rapier ignores set_linvel/set_angvel on KinematicPositionBased bodies, so we briefly
+        // toggle to KinematicVelocityBased while zeroing and restoring.
+        let mut saved_kinematic_vels: Vec<(RigidBodyHandle, Pose, Vector, Vector)> = Vec::new();
+        for &handle in self.state.entity_to_body.values() {
+            if handle == body_handle {
+                continue;
+            }
+            if let Some(body) = self.state.bodies.get_mut(handle)
+                && body.body_type() == RapierBodyType::KinematicPositionBased
+            {
+                let linvel = body.linvel();
+                let angvel = body.angvel();
+                if linvel != Vector::ZERO || angvel != Vector::ZERO {
+                    let next_pos = *body.next_position();
+                    saved_kinematic_vels.push((handle, next_pos, linvel, angvel));
+                    body.set_body_type(RapierBodyType::KinematicVelocityBased, false);
+                    body.set_linvel(Vector::ZERO, false);
+                    body.set_angvel(Vector::ZERO, false);
+                }
+            }
+        }
 
         let mut grounded = false;
         let mut is_sliding_down_slope = false;
@@ -765,11 +796,86 @@ impl PhysicsWorld {
                 )
             };
 
-            let step_trans = from_rapier_vec(movement.translation);
-            current_pose.translation += movement.translation;
+            let mut step_trans = sanitize_finite_vec3(from_rapier_vec(movement.translation));
+            let mut step_grounded = movement.grounded;
+            let mut step_sliding = movement.is_sliding_down_slope;
+
+            // Recover from Rapier floor-snag when the capsule rests slightly inside `offset`
+            // of a walkable surface and `move_shape` stalls with zero horizontal progress.
+            let horiz_desired = sub_desired - up * sub_desired.dot(up);
+            let horiz_applied = step_trans - up * step_trans.dot(up);
+            let floor_only_hits = !step_raw_collisions.is_empty()
+                && step_raw_collisions.iter().all(|c| {
+                    sanitize_finite_vec3(from_rapier_vec(c.hit.normal1)).dot(up) >= min_walkable_cos
+                });
+            if step_grounded
+                && floor_only_hits
+                && horiz_desired.length_squared() > 1.0e-8
+                && horiz_applied.length_squared() <= horiz_desired.length_squared() * 0.01
+            {
+                let lift = (offset_abs * 0.15).clamp(0.001, 0.005);
+                let query_pipeline = self.state.broad_phase.as_query_pipeline(
+                    self.state.narrow_phase.query_dispatcher(),
+                    &self.state.bodies,
+                    &self.state.colliders,
+                    filter,
+                );
+                let ceiling_blocked = query_pipeline
+                    .cast_shape(
+                        &current_pose,
+                        to_rapier_vec(up),
+                        character_shape.as_ref(),
+                        ShapeCastOptions {
+                            max_time_of_impact: lift + 1.0e-4,
+                            target_distance: 0.0,
+                            stop_at_penetration: true,
+                            compute_impact_geometry_on_penetration: true,
+                        },
+                    )
+                    .is_some();
+                if !ceiling_blocked {
+                    let mut lifted_pose = current_pose;
+                    lifted_pose.translation += to_rapier_vec(up * lift);
+                    let mut retry_collisions: Vec<CharacterCollision> = Vec::new();
+                    let retry = controller.move_shape(
+                        sub_dt,
+                        &query_pipeline,
+                        character_shape.as_ref(),
+                        &lifted_pose,
+                        to_rapier_vec(sub_desired),
+                        |collision| retry_collisions.push(collision),
+                    );
+                    let retry_trans = sanitize_finite_vec3(from_rapier_vec(retry.translation));
+                    let retry_horiz = retry_trans - up * retry_trans.dot(up);
+                    if retry_horiz.length_squared() > horiz_applied.length_squared() {
+                        step_trans = up * lift + retry_trans;
+                        step_grounded = retry.grounded;
+                        step_sliding = retry.is_sliding_down_slope;
+                        step_raw_collisions = retry_collisions;
+                    }
+                }
+            }
+
+            current_pose.translation += to_rapier_vec(step_trans);
             total_effective += step_trans;
-            grounded = movement.grounded;
-            is_sliding_down_slope = movement.is_sliding_down_slope;
+            grounded = step_grounded;
+            is_sliding_down_slope = step_sliding || (is_sliding_down_slope && !step_grounded);
+
+            if config.slide && step_raw_collisions.len() >= 2 {
+                let corner_delta = self.resolve_narrow_corner_residual(
+                    config,
+                    &character_shape,
+                    &mut current_pose,
+                    sub_desired,
+                    step_trans,
+                    sub_dt,
+                    up,
+                    min_walkable_cos,
+                    filter,
+                    &step_raw_collisions,
+                );
+                total_effective += corner_delta;
+            }
 
             for c in &step_raw_collisions {
                 if let Some(hit_entity) = self.entity_from_collider_parts(c.handle.into_raw_parts())
@@ -784,8 +890,8 @@ impl PhysicsWorld {
 
                     let info = KccCollision {
                         hit_entity,
-                        point: from_rapier_vec(c.hit.witness1),
-                        normal: from_rapier_vec(c.hit.normal1),
+                        point: sanitize_finite_vec3(from_rapier_vec(c.hit.witness1)),
+                        normal: sanitize_finite_vec3(from_rapier_vec(c.hit.normal1)),
                         is_dynamic,
                     };
                     if is_dynamic {
@@ -797,66 +903,99 @@ impl PhysicsWorld {
             raw_collisions.extend(step_raw_collisions);
         }
 
-        // 4. 零输入静止站立兜底检测：避免 desired_translation == 0 时丢失脚下支撑体与着地状态。
-        let offset_abs = match config.offset {
-            CharacterLength::Absolute(v) => v.max(0.0),
-            CharacterLength::Relative(r) => (local_extents.y * r).max(0.0),
-        };
-        let support_probe_dist = offset_abs + 0.06;
-        let min_walkable_cos = det_cos(config.max_slope_climb_angle).max(0.5);
-
-        let mut probed_support: Option<Entity> = None;
-        if !jumped
-            && state.suppress_snap_ticks == 0
-            && !grounded
-            && desired_translation.length_squared() <= 1.0e-12
-            && was_grounded
-            && let Some((ent, normal)) = self.probe_support_below(
+        // 3b. Deterministic steep-slope sliding pass: guarantees smooth downhill slide without
+        //     jitter or climbing when pushing into slopes steeper than min_slope_slide_angle.
+        if !jumped && (!grounded || is_sliding_down_slope) && desired_translation.dot(up) <= 0.0 {
+            let (slide_delta, slid) = self.apply_steep_slope_slide(
+                config,
                 &character_shape,
-                &current_pose,
+                &mut current_pose,
+                desired_translation,
+                total_effective,
+                dt,
                 up,
-                support_probe_dist,
+                min_slide_cos,
                 filter,
-            )
-            && normal.dot(up) >= min_walkable_cos
-        {
-            grounded = true;
-            probed_support = Some(ent);
+                &public_collisions,
+            );
+            total_effective += slide_delta;
+            if slid {
+                is_sliding_down_slope = true;
+            }
         }
 
-        // 5. 触地即跳：落地当 Tick 若仍处于跳跃缓冲窗口内，立即消费并抑制贴地吸附。
+        for (handle, next_pos, linvel, angvel) in saved_kinematic_vels {
+            if let Some(body) = self.state.bodies.get_mut(handle) {
+                body.set_linvel(linvel, false);
+                body.set_angvel(angvel, false);
+                body.set_body_type(RapierBodyType::KinematicPositionBased, false);
+                body.set_next_kinematic_position(next_pos);
+            }
+        }
+
+        // 4. Deterministic step-down snap for downhill transitions and stationary grounding.
+        let mut probed_support: Option<Entity> = None;
+        if was_grounded && !jumped && !suppress_snap && !grounded && !is_sliding_down_slope {
+            if let Some(snap_dist) = config.step_down_snap_distance(local_extents.y)
+                && let Some((ent, normal, toi)) = self.probe_support_below(
+                    &character_shape,
+                    &current_pose,
+                    up,
+                    snap_dist + offset_abs,
+                    filter,
+                )
+                && normal.dot(up) >= min_walkable_cos
+            {
+                let drop = (toi - offset_abs).max(0.0);
+                if drop.is_finite() && drop <= snap_dist {
+                    let snap_delta = -up * drop;
+                    current_pose.translation += to_rapier_vec(snap_delta);
+                    total_effective += snap_delta;
+                    grounded = true;
+                    probed_support = Some(ent);
+                }
+            } else if desired_translation.length_squared() <= 1.0e-12
+                && let Some((ent, normal, _)) = self.probe_support_below(
+                    &character_shape,
+                    &current_pose,
+                    up,
+                    support_probe_dist,
+                    filter,
+                )
+                && normal.dot(up) >= min_walkable_cos
+            {
+                grounded = true;
+                probed_support = Some(ent);
+            }
+        }
+
+        // 5. Consume buffered jump immediately on landing tick.
         if !jumped && !was_grounded && grounded && had_jump_buffer_this_tick {
             state.trigger_buffered_landing_jump(config);
             jumped = true;
             grounded = false;
         }
 
-        // 起跳后连续 suppress_snap_on_jump_ticks 个 Tick 保持 grounded == false。
+        // Keep grounded == false during post-jump snap suppression window.
         let final_grounded = if jumped || state.suppress_snap_ticks > 0 {
             false
         } else {
             grounded
         };
 
-        // 6. 识别脚下支撑体（优先取最近一次朝上碰撞，若无则执行短距向下扫掠探针）。
+        // 6. Identify authoritative ground support entity (handles multi-platform handoffs).
         let support = if final_grounded {
-            public_collisions
-                .iter()
-                .rev()
-                .find(|c| c.normal.dot(up) > 0.5)
-                .map(|c| c.hit_entity)
-                .or(probed_support)
-                .or_else(|| {
-                    self.probe_support_below(
-                        &character_shape,
-                        &current_pose,
-                        up,
-                        support_probe_dist,
-                        filter,
-                    )
-                    .filter(|(_, normal)| normal.dot(up) > 0.5)
-                    .map(|(ent, _)| ent)
-                })
+            self.resolve_ground_support(
+                &character_shape,
+                &current_pose,
+                up,
+                local_extents.y * 0.5 + support_probe_dist,
+                support_probe_dist,
+                min_walkable_cos,
+                filter,
+                &public_collisions,
+                probed_support,
+            )
         } else {
             None
         };
@@ -1326,11 +1465,248 @@ impl PhysicsWorld {
                 to_rapier_vec(sub_delta),
                 |_| {},
             );
-            current_pose.translation += movement.translation;
-            applied += from_rapier_vec(movement.translation);
+            let step_applied = sanitize_finite_vec3(from_rapier_vec(movement.translation));
+            current_pose.translation += to_rapier_vec(step_applied);
+            applied += step_applied;
         }
 
         (applied, substeps as u8)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "narrow corner resolution requires pose, displacement, and collision context"
+    )]
+    fn resolve_narrow_corner_residual(
+        &self,
+        config: &KccConfig,
+        character_shape: &SharedShape,
+        current_pose: &mut Pose,
+        sub_desired: Vec3,
+        step_trans: Vec3,
+        sub_dt: f32,
+        up: Vec3,
+        min_walkable_cos: f32,
+        filter: QueryFilter<'_>,
+        step_collisions: &[CharacterCollision],
+    ) -> Vec3 {
+        let mut wall_pair: Option<(Vec3, Vec3)> = None;
+        let mut first_wall: Option<Vec3> = None;
+
+        for collision in step_collisions {
+            let normal = sanitize_finite_vec3(from_rapier_vec(collision.hit.normal1));
+            if normal.dot(up).abs() >= min_walkable_cos {
+                continue;
+            }
+            let horiz = normal - up * normal.dot(up);
+            let Some(h_normal) = det_normalize_vec3(horiz) else {
+                continue;
+            };
+            if let Some(n1) = first_wall {
+                if n1.dot(h_normal) < 0.85 {
+                    wall_pair = Some((n1, h_normal));
+                    break;
+                }
+            } else {
+                first_wall = Some(h_normal);
+            }
+        }
+
+        let Some((n1, n2)) = wall_pair else {
+            return Vec3::ZERO;
+        };
+
+        let desired_horiz = sub_desired - up * sub_desired.dot(up);
+        let applied_horiz = step_trans - up * step_trans.dot(up);
+        let remaining_horiz = desired_horiz - applied_horiz;
+        if remaining_horiz.length_squared() <= 1.0e-8 {
+            return Vec3::ZERO;
+        }
+
+        let slide_vec = compute_corner_slide_vector(remaining_horiz, n1, n2);
+        if !slide_vec.is_finite() || slide_vec.length_squared() <= 1.0e-8 {
+            return Vec3::ZERO;
+        }
+
+        let slide_controller = config.to_rapier_slide_only_controller();
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            filter,
+        );
+        let movement = slide_controller.move_shape(
+            sub_dt,
+            &query_pipeline,
+            character_shape.as_ref(),
+            current_pose,
+            to_rapier_vec(slide_vec),
+            |_| {},
+        );
+        let delta = sanitize_finite_vec3(from_rapier_vec(movement.translation));
+        current_pose.translation += to_rapier_vec(delta);
+        delta
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "steep slope slide pass requires character pose, displacement, and collisions"
+    )]
+    fn apply_steep_slope_slide(
+        &self,
+        config: &KccConfig,
+        character_shape: &SharedShape,
+        current_pose: &mut Pose,
+        desired_translation: Vec3,
+        total_effective: Vec3,
+        dt: f32,
+        up: Vec3,
+        min_slide_cos: f32,
+        filter: QueryFilter<'_>,
+        collisions: &[KccCollision],
+    ) -> (Vec3, bool) {
+        let mut steepest_normal: Option<(Vec3, f32)> = None;
+        for col in collisions {
+            let cos_angle = col.normal.dot(up);
+            if cos_angle > 0.05 && cos_angle < min_slide_cos {
+                match steepest_normal {
+                    Some((_, best_cos)) if cos_angle >= best_cos => {}
+                    _ => steepest_normal = Some((col.normal, cos_angle)),
+                }
+            }
+        }
+
+        let Some((slope_normal, cos_angle)) = steepest_normal else {
+            return (Vec3::ZERO, false);
+        };
+
+        let Some(down_tangent) = det_normalize_vec3(-up + slope_normal * cos_angle) else {
+            return (Vec3::ZERO, false);
+        };
+
+        let desired_down = (-desired_translation.dot(up)).max(0.0);
+        if desired_down <= 1.0e-5 {
+            return (Vec3::ZERO, true);
+        }
+
+        let sin_angle = det_sqrt((1.0 - cos_angle * cos_angle).max(0.0));
+        let expected_slide = desired_down * sin_angle;
+        let actual_slide = total_effective.dot(down_tangent).max(0.0);
+        if actual_slide >= expected_slide * 0.5 {
+            return (Vec3::ZERO, true);
+        }
+
+        let extra_slide = down_tangent * (expected_slide - actual_slide);
+        if !extra_slide.is_finite() || extra_slide.length_squared() <= 1.0e-8 {
+            return (Vec3::ZERO, true);
+        }
+
+        let slide_controller = config.to_rapier_slide_only_controller();
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            filter,
+        );
+        let movement = slide_controller.move_shape(
+            dt,
+            &query_pipeline,
+            character_shape.as_ref(),
+            current_pose,
+            to_rapier_vec(extra_slide),
+            |_| {},
+        );
+        let delta = sanitize_finite_vec3(from_rapier_vec(movement.translation));
+        current_pose.translation += to_rapier_vec(delta);
+        (delta, true)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "authoritative support resolution requires pose, collisions, and probe fallback"
+    )]
+    fn resolve_ground_support(
+        &self,
+        character_shape: &SharedShape,
+        current_pose: &Pose,
+        up: Vec3,
+        center_ray_dist: f32,
+        support_probe_dist: f32,
+        min_walkable_cos: f32,
+        filter: QueryFilter<'_>,
+        public_collisions: &[KccCollision],
+        probed_support: Option<Entity>,
+    ) -> Option<Entity> {
+        let mut first_walkable: Option<Entity> = None;
+        let mut last_walkable: Option<Entity> = None;
+        let mut has_multiple_walkables = false;
+
+        for col in public_collisions {
+            if col.normal.dot(up) >= min_walkable_cos {
+                if let Some(first) = first_walkable {
+                    if first != col.hit_entity {
+                        has_multiple_walkables = true;
+                    }
+                } else {
+                    first_walkable = Some(col.hit_entity);
+                }
+                last_walkable = Some(col.hit_entity);
+            }
+        }
+
+        // Probe straight down from the final character center first so moving-platform
+        // handoffs switch single-authority support on the exact tick the center crosses a seam.
+        if let Some((ent, normal)) =
+            self.probe_center_ray_below(current_pose, up, center_ray_dist, filter)
+            && normal.dot(up) >= min_walkable_cos
+        {
+            return Some(ent);
+        }
+
+        if let Some(single) = first_walkable
+            && !has_multiple_walkables
+        {
+            return Some(single);
+        }
+
+        if let Some(ent) = probed_support {
+            return Some(ent);
+        }
+
+        self.probe_support_below(
+            character_shape,
+            current_pose,
+            up,
+            support_probe_dist,
+            filter,
+        )
+        .filter(|(_, normal, _)| normal.dot(up) >= min_walkable_cos)
+        .map(|(ent, _, _)| ent)
+        .or(last_walkable)
+    }
+
+    fn probe_center_ray_below(
+        &self,
+        current_pose: &Pose,
+        up: Vec3,
+        max_distance: f32,
+        filter: QueryFilter<'_>,
+    ) -> Option<(Entity, Vec3)> {
+        if !max_distance.is_finite() || max_distance <= 0.0 {
+            return None;
+        }
+        let ray = Ray::new(current_pose.translation, to_rapier_vec(-up));
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            filter,
+        );
+        let (handle, intersection) =
+            query_pipeline.cast_ray_and_get_normal(&ray, max_distance, true)?;
+        let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
+        let normal = sanitize_finite_vec3(from_rapier_vec(intersection.normal));
+        Some((entity, normal))
     }
 
     fn probe_support_below(
@@ -1340,7 +1716,7 @@ impl PhysicsWorld {
         up: Vec3,
         probe_distance: f32,
         filter: QueryFilter<'_>,
-    ) -> Option<(Entity, Vec3)> {
+    ) -> Option<(Entity, Vec3, f32)> {
         if !probe_distance.is_finite() || probe_distance <= 0.0 {
             return None;
         }
@@ -1363,7 +1739,8 @@ impl PhysicsWorld {
             options,
         )?;
         let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
-        Some((entity, from_rapier_vec(hit.normal1)))
+        let normal = sanitize_finite_vec3(from_rapier_vec(hit.normal1));
+        Some((entity, normal, hit.time_of_impact))
     }
 
     fn remove_body_by_bits(&mut self, bits: u64) {
@@ -1467,6 +1844,52 @@ fn validate_state_integrity(state: &PhysicsWorldState) -> Result<(), PhysicsErro
         }
     }
     Ok(())
+}
+
+fn sanitize_finite_vec3(v: Vec3) -> Vec3 {
+    if v.is_finite() { v } else { Vec3::ZERO }
+}
+
+fn sanitize_dt(dt: f32, fallback_dt: f32) -> f32 {
+    if dt.is_finite() && dt > 0.0 {
+        dt
+    } else if fallback_dt.is_finite() && fallback_dt > 0.0 {
+        fallback_dt
+    } else {
+        1.0 / 60.0
+    }
+}
+
+/// Decomposes remaining horizontal displacement at a two-wall corner (acute or right angle)
+/// without pushing into either wall plane or producing NaN.
+fn compute_corner_slide_vector(remaining_horiz: Vec3, n1: Vec3, n2: Vec3) -> Vec3 {
+    if !remaining_horiz.is_finite() || !n1.is_finite() || !n2.is_finite() {
+        return Vec3::ZERO;
+    }
+
+    if n1.dot(n2) <= -0.995 {
+        let parallel_slide = remaining_horiz - n1 * remaining_horiz.dot(n1);
+        return sanitize_finite_vec3(parallel_slide);
+    }
+
+    let cand1 = remaining_horiz - n1 * remaining_horiz.dot(n1);
+    let cand1_valid = cand1.dot(n2) >= -1.0e-4;
+
+    let cand2 = remaining_horiz - n2 * remaining_horiz.dot(n2);
+    let cand2_valid = cand2.dot(n1) >= -1.0e-4;
+
+    match (cand1_valid, cand2_valid) {
+        (true, true) => {
+            if cand1.length_squared() >= cand2.length_squared() {
+                sanitize_finite_vec3(cand1)
+            } else {
+                sanitize_finite_vec3(cand2)
+            }
+        }
+        (true, false) => sanitize_finite_vec3(cand1),
+        (false, true) => sanitize_finite_vec3(cand2),
+        (false, false) => Vec3::ZERO,
+    }
 }
 
 fn compute_substeps(
