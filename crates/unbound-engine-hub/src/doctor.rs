@@ -160,11 +160,7 @@ impl DoctorReport {
             })
             .collect();
 
-        let missing_json = self
-            .missing_paths
-            .iter()
-            .map(JsonValue::string)
-            .collect();
+        let missing_json = self.missing_paths.iter().map(JsonValue::string).collect();
 
         let crates_json = self
             .discovered_crates

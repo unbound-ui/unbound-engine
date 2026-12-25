@@ -339,7 +339,10 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
 
         let checkpoint_interval = replay.header.checkpoint_interval_ticks;
         let payload = JsonValue::object([
-            ("checkpoint_interval_ticks", JsonValue::U64(checkpoint_interval)),
+            (
+                "checkpoint_interval_ticks",
+                JsonValue::U64(checkpoint_interval),
+            ),
             ("checkpoints", JsonValue::usize(replay.checkpoints.len())),
             ("command", JsonValue::string("replay-inspect")),
             ("delta_frames", JsonValue::usize(replay.frames.len())),
