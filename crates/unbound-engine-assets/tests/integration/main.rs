@@ -1182,11 +1182,20 @@ fn ubpk_diff_reports_empty_changes_for_identical_cooks() {
         vec!["audio/hit.wav", "config/notes.ron", "textures/albedo.png"]
     );
     assert_eq!(diff.unchanged[0].byte_len, wav_bytes.len() as u64);
-    assert_eq!(diff.unchanged[0].blake3, *blake3::hash(&wav_bytes).as_bytes());
+    assert_eq!(
+        diff.unchanged[0].blake3,
+        *blake3::hash(&wav_bytes).as_bytes()
+    );
     assert_eq!(diff.unchanged[1].byte_len, ron_bytes.len() as u64);
-    assert_eq!(diff.unchanged[1].blake3, *blake3::hash(ron_bytes).as_bytes());
+    assert_eq!(
+        diff.unchanged[1].blake3,
+        *blake3::hash(ron_bytes).as_bytes()
+    );
     assert_eq!(diff.unchanged[2].byte_len, png_bytes.len() as u64);
-    assert_eq!(diff.unchanged[2].blake3, *blake3::hash(&png_bytes).as_bytes());
+    assert_eq!(
+        diff.unchanged[2].blake3,
+        *blake3::hash(&png_bytes).as_bytes()
+    );
 
     let vfs_a = ShipVfsSource::from_bytes(bytes_a).expect("vfs a");
     let vfs_b = ShipVfsSource::from_bytes(bytes_b).expect("vfs b");
@@ -1333,7 +1342,10 @@ fn ubpk_corrupt_archives_return_structured_errors_without_panic() {
     ));
 
     let huge_entry_len = rewrite_ubpk_manifest(&valid, |manifest| {
-        assert!(manifest.contains("length:20"), "unexpected manifest: {manifest}");
+        assert!(
+            manifest.contains("length:20"),
+            "unexpected manifest: {manifest}"
+        );
         manifest.replacen("length:20", &format!("length:{}", u64::MAX), 1)
     });
     assert!(matches!(
@@ -1347,7 +1359,10 @@ fn ubpk_corrupt_archives_return_structured_errors_without_panic() {
 
     // 4. Out-of-bounds entry offset.
     let oob_offset = rewrite_ubpk_manifest(&valid, |manifest| {
-        assert!(manifest.contains("offset:0"), "unexpected manifest: {manifest}");
+        assert!(
+            manifest.contains("offset:0"),
+            "unexpected manifest: {manifest}"
+        );
         manifest.replacen("offset:0", "offset:99999999", 1)
     });
     assert!(matches!(
