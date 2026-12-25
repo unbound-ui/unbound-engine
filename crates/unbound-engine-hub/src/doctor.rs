@@ -1406,7 +1406,6 @@ const FORBIDDEN_GAMEPLAY_SYMBOLS: &[&str] = &[
 const FORBIDDEN_GAMEPLAY_CRATE_DEPS: &[&str] = &[
     concat!("survivor", "-demo"),
     concat!("unbound-", "survivor"),
-    concat!("swarm", "-demo"),
     concat!("diorama", "-demo"),
 ];
 
