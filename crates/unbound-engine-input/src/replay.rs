@@ -427,6 +427,33 @@ impl PartialEq for ReplayInputWindowEntry {
 
 impl Eq for ReplayInputWindowEntry {}
 
+/// Deterministic summary statistics extracted from a [`ReplayFile`] for QA auditing and analysis.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayStats {
+    /// Total simulated tick count covered by this replay (`final_tick + 1` for non-empty replays,
+    /// `0` for an empty replay at tick 0 with no frames or checkpoints).
+    pub total_ticks: u64,
+    /// Number of sparse delta frames recorded in the replay.
+    pub sparse_frame_count: usize,
+    /// Number of periodic world-hash checkpoints recorded in the replay.
+    pub checkpoint_count: usize,
+    /// Total number of non-zero action changes or digital edge transitions across all frames.
+    pub total_nonzero_edge_changes: u64,
+    /// Per-action trigger count in deterministic `ActionId` order.
+    pub action_trigger_counts: BTreeMap<ActionId, u64>,
+}
+
+impl ReplayStats {
+    /// Returns the recorded trigger count for `action`, or `0` if it was never triggered.
+    #[must_use]
+    pub fn trigger_count(&self, action: ActionId) -> u64 {
+        self.action_trigger_counts
+            .get(&action)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
 /// Complete sparse `.replay` recording with header, delta frames, and world-hash checkpoints.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplayFile {
@@ -784,6 +811,56 @@ impl ReplayFile {
     ) -> Vec<ReplayInputWindowEntry> {
         let start_tick = divergent_tick.saturating_sub(DEFAULT_INPUT_WINDOW_PRE_TICKS);
         self.extract_input_window(start_tick, divergent_tick)
+    }
+
+    /// Computes a deterministic [`ReplayStats`] summary over ticks, sparse frames, checkpoints,
+    /// non-zero edge changes, and per-action trigger counts.
+    #[must_use]
+    pub fn compute_stats(&self) -> ReplayStats {
+        let total_ticks =
+            if self.frames.is_empty() && self.checkpoints.is_empty() && self.final_tick == 0 {
+                0
+            } else {
+                self.final_tick.saturating_add(1)
+            };
+
+        let mut total_nonzero_edge_changes: u64 = 0;
+        let mut action_trigger_counts: BTreeMap<ActionId, u64> = BTreeMap::new();
+
+        for frame in &self.frames {
+            for (&action_id, &value) in &frame.changed_actions {
+                let (is_nonzero_edge, is_trigger) = match value.canonical() {
+                    ActionValue::Digital(state) => (
+                        state.just_pressed || state.just_released,
+                        state.just_pressed,
+                    ),
+                    ActionValue::Axis1D(v) => {
+                        let active = canonical_f32(v) != 0.0;
+                        (active, active)
+                    }
+                    ActionValue::Axis2D(v) => {
+                        let active = canonical_f32(v.x) != 0.0 || canonical_f32(v.y) != 0.0;
+                        (active, active)
+                    }
+                };
+
+                if is_nonzero_edge {
+                    total_nonzero_edge_changes = total_nonzero_edge_changes.saturating_add(1);
+                }
+                if is_trigger {
+                    let count = action_trigger_counts.entry(action_id).or_insert(0);
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
+
+        ReplayStats {
+            total_ticks,
+            sparse_frame_count: self.frames.len(),
+            checkpoint_count: self.checkpoints.len(),
+            total_nonzero_edge_changes,
+            action_trigger_counts,
+        }
     }
 }
 

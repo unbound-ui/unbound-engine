@@ -210,6 +210,108 @@ impl DeadzoneConfig {
     }
 }
 
+/// Radial deadzone and power-curve response configuration for 2D analog sticks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnalogDeadzoneConfig {
+    /// Magnitudes at or below `inner_deadzone` snap to `Vec2::ZERO`.
+    pub inner_deadzone: f32,
+    /// Magnitudes at or above `outer_deadzone` saturate to unit length `1.0`.
+    pub outer_deadzone: f32,
+    /// Power-curve exponent applied to normalized radial magnitude (`1.0` = linear, `> 1.0` =
+    /// finer low-end precision with smooth acceleration toward full deflection).
+    pub response_exponent: f32,
+}
+
+impl Default for AnalogDeadzoneConfig {
+    fn default() -> Self {
+        Self {
+            inner_deadzone: 0.15,
+            outer_deadzone: 0.95,
+            response_exponent: 1.0,
+        }
+    }
+}
+
+impl From<DeadzoneConfig> for AnalogDeadzoneConfig {
+    fn from(cfg: DeadzoneConfig) -> Self {
+        Self::new(cfg.inner, cfg.outer, 1.0)
+    }
+}
+
+impl AnalogDeadzoneConfig {
+    /// Creates a validated radial deadzone and response-curve configuration.
+    #[must_use]
+    pub fn new(inner_deadzone: f32, outer_deadzone: f32, response_exponent: f32) -> Self {
+        let safe_inner = if inner_deadzone.is_finite() {
+            inner_deadzone.clamp(0.0, 0.99)
+        } else {
+            0.0
+        };
+        let safe_outer = if outer_deadzone.is_finite() {
+            outer_deadzone.clamp(safe_inner + 0.01, 1.0)
+        } else {
+            1.0
+        };
+        let safe_exponent = if response_exponent.is_finite() && response_exponent > 0.0 {
+            response_exponent.clamp(0.1, 10.0)
+        } else {
+            1.0
+        };
+        Self {
+            inner_deadzone: safe_inner,
+            outer_deadzone: safe_outer,
+            response_exponent: safe_exponent,
+        }
+    }
+
+    /// Remaps a raw 2D stick vector using radial inner/outer deadzones and a power response curve.
+    ///
+    /// Guarantees unit-circle clamping (`length <= 1.0`), canonical `-0.0` normalization, and
+    /// 100% immunity to `NaN`, infinite, or zero-length inputs.
+    #[must_use]
+    pub fn remap_stick(&self, raw: Vec2) -> Vec2 {
+        if !raw.x.is_finite() || !raw.y.is_finite() {
+            return Vec2::ZERO;
+        }
+        let len = raw.length();
+        if !len.is_finite() || len <= f32::EPSILON {
+            return Vec2::ZERO;
+        }
+        let cfg = Self::new(
+            self.inner_deadzone,
+            self.outer_deadzone,
+            self.response_exponent,
+        );
+        if len <= cfg.inner_deadzone {
+            return Vec2::ZERO;
+        }
+        let span = cfg.outer_deadzone - cfg.inner_deadzone;
+        let linear = if span <= f32::EPSILON {
+            1.0
+        } else {
+            ((len - cfg.inner_deadzone) / span).clamp(0.0, 1.0)
+        };
+        let curved = linear.powf(cfg.response_exponent).clamp(0.0, 1.0);
+        if !curved.is_finite() {
+            return Vec2::ZERO;
+        }
+        let dir = raw / len;
+        let mut out = Vec2::new(canonical_f32(dir.x * curved), canonical_f32(dir.y * curved));
+        let out_len_sq = out.length_squared();
+        if !out_len_sq.is_finite() {
+            return Vec2::ZERO;
+        }
+        if out_len_sq > 1.0 {
+            let out_len = out_len_sq.sqrt();
+            out = Vec2::new(
+                canonical_f32(out.x / out_len),
+                canonical_f32(out.y / out_len),
+            );
+        }
+        out
+    }
+}
+
 /// Normalizes `-0.0` to `+0.0` and non-finite values to `0.0` for bit-exact determinism.
 #[must_use]
 pub fn canonical_f32(value: f32) -> f32 {

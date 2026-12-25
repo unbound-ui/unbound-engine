@@ -3,6 +3,7 @@
 //! with 6-layer `LayeredWorldHash` checkpoints, and `PieParticipant` zero-leak lifecycle.
 
 pub mod action_map;
+pub mod combo;
 pub mod error;
 pub mod gamepad;
 pub mod queue;
@@ -12,6 +13,9 @@ pub mod types;
 pub use action_map::{
     ActionBinding, ActionKind, ActionMap, BindingOverride, BindingPatch, BindingSource,
     DigitalBinding, InputContext, InputContextId, InputContextStack,
+};
+pub use combo::{
+    ComboId, ComboMatch, ComboRecognizer, ComboSequence, DEFAULT_COMBO_HISTORY_CAPACITY,
 };
 pub use error::InputError;
 #[cfg(feature = "gamepad")]
@@ -26,12 +30,13 @@ pub use replay::{
     DivergenceBracket, ExactTickDivergence, REPLAY_FORMAT_VERSION, REPLAY_FORMAT_VERSION_V1,
     REPLAY_FORMAT_VERSION_V2, REPLAY_MAGIC, ReplayCheckpoint, ReplayDeltaFrame,
     ReplayDivergenceTracker, ReplayFile, ReplayHeader, ReplayInputWindowEntry, ReplayPlayer,
-    ReplayRecorder, bisect_divergent_tick, fold_blake3_to_u64, locate_divergence_bracket,
+    ReplayRecorder, ReplayStats, bisect_divergent_tick, fold_blake3_to_u64,
+    locate_divergence_bracket,
 };
 pub use types::{
-    ActionId, ActionSnapshot, ActionValue, DeadzoneConfig, DigitalState, GamepadAxis,
-    GamepadButton, GamepadId, InputSourceKind, KeyCode, MouseButton, apply_axis1d_deadzone,
-    apply_radial_deadzone_and_normalize, canonical_f32,
+    ActionId, ActionSnapshot, ActionValue, AnalogDeadzoneConfig, DeadzoneConfig, DigitalState,
+    GamepadAxis, GamepadButton, GamepadId, InputSourceKind, KeyCode, MouseButton,
+    apply_axis1d_deadzone, apply_radial_deadzone_and_normalize, canonical_f32,
 };
 
 use unbound_engine_core::{
