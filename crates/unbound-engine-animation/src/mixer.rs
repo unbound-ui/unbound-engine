@@ -418,7 +418,12 @@ pub fn blend_poses_additive(
             .get(idx)
             .copied()
             .unwrap_or(JointTransform::IDENTITY);
-        out.push(blend_joint_additive(base_pose, add_pose, ref_pose, effective_w));
+        out.push(blend_joint_additive(
+            base_pose,
+            add_pose,
+            ref_pose,
+            effective_w,
+        ));
     }
     out
 }

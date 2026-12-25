@@ -346,7 +346,10 @@ pub fn extract_clip_root_motion(
     }
 
     let joint_idx = config.root_joint_index;
-    let sample = |t: f32| clip.sample_joint_clamped(skeleton, joint_idx, t).sanitized();
+    let sample = |t: f32| {
+        clip.sample_joint_clamped(skeleton, joint_idx, t)
+            .sanitized()
+    };
     let snap_eps = 1e-5_f32 * duration.max(1.0);
 
     if looping && speed > 0.0 && raw_next >= duration {
@@ -437,10 +440,10 @@ pub fn extract_clip_root_motion(
     // 与 `advance_playback_time` 的循环末帧吸附保持同步，防止单周期微漂移累计。
     let next_t =
         if looping && speed > 0.0 && step > snap_eps * 2.0 && (duration - raw_next) <= snap_eps {
-        duration
-    } else {
-        raw_next.clamp(0.0, duration)
-    };
+            duration
+        } else {
+            raw_next.clamp(0.0, duration)
+        };
     let p_prev = sample(clamped_prev);
     let p_next = sample(next_t);
     let delta_t = p_next.translation - p_prev.translation;
@@ -463,7 +466,9 @@ pub fn strip_root_motion_from_pose(
     *root_pose = root_pose.sanitized();
     let default_local = skeleton
         .joint(config.root_joint_index)
-        .map_or(JointTransform::IDENTITY, |joint| joint.default_local.sanitized());
+        .map_or(JointTransform::IDENTITY, |joint| {
+            joint.default_local.sanitized()
+        });
 
     if config.extract_translation_xz {
         root_pose.translation.x = default_local.translation.x;

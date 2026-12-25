@@ -126,11 +126,7 @@ pub fn normalize_quat_safe(q: Quat) -> Quat {
     if len_sq.is_finite() && len_sq > 1e-12 {
         let inv = 1.0 / len_sq.sqrt();
         let out = q * inv;
-        if out.is_finite() {
-            out
-        } else {
-            Quat::IDENTITY
-        }
+        if out.is_finite() { out } else { Quat::IDENTITY }
     } else {
         Quat::IDENTITY
     }

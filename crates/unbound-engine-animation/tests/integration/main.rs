@@ -1995,8 +1995,13 @@ fn w4_additive_pose_layering_mask_normalization_and_two_bone_ik() {
 
     let mut player = AnimationPlayer::new(vec![base_clip, recoil_clip]);
     let add_layer = player.add_additive_layer("upper_recoil", 0.5, Some(upper_mask));
-    assert_eq!(player.layers()[add_layer].blend_mode, LayerBlendMode::Additive);
-    player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play base");
+    assert_eq!(
+        player.layers()[add_layer].blend_mode,
+        LayerBlendMode::Additive
+    );
+    player
+        .play(0, 0, PlaybackMode::Loop, 1.0)
+        .expect("play base");
     player
         .play(add_layer, 1, PlaybackMode::Loop, 1.0)
         .expect("play additive");
@@ -2021,7 +2026,10 @@ fn w4_additive_pose_layering_mask_normalization_and_two_bone_ik() {
     assert_eq!(norm_stack.len(), 3);
     for j in 0..4 {
         let sum: f32 = norm_stack.iter().map(|m| m.weight(j)).sum();
-        assert!(sum <= 1.0 + 1e-6, "joint {j} combined weight exceeded 1.0: {sum}");
+        assert!(
+            sum <= 1.0 + 1e-6,
+            "joint {j} combined weight exceeded 1.0: {sum}"
+        );
     }
     // 关节 0 原权重 0.8 + 0.8 + 0.4 = 2.0 -> 归一化为 0.4, 0.4, 0.2。
     assert!((norm_stack[0].weight(0) - 0.4).abs() <= 1e-5);
@@ -2130,7 +2138,9 @@ fn w4_batch_200_skeletons_dual_run_bit_exact_determinism() {
                 Some(upper_mask.clone()),
             );
             let speed = 0.75 + ((i % 5) as f32) * 0.15;
-            player.play(0, 0, PlaybackMode::Loop, speed).expect("play 0");
+            player
+                .play(0, 0, PlaybackMode::Loop, speed)
+                .expect("play 0");
             player
                 .play(add_layer, 1, PlaybackMode::Loop, 1.0)
                 .expect("play add");

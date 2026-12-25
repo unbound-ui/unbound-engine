@@ -134,7 +134,6 @@ pub fn solve_two_bone_ik(input: TwoBoneIkInput) -> TwoBoneIkSolution {
     }
 
     let len_a = len_a_d as f32;
-    let len_b = len_b_d as f32;
     let orig_upper_dir = safe_unit_from_dvec3(v_upper_d, Vec3::Y);
     let orig_lower_dir = safe_unit_from_dvec3(v_lower_d, orig_upper_dir);
     let total_len_d = len_a_d + len_b_d;
@@ -169,8 +168,8 @@ pub fn solve_two_bone_ik(input: TwoBoneIkInput) -> TwoBoneIkSolution {
 
     let denom_d = 2.0 * len_a_d * clamped_dist_d;
     let cos_alpha_d = if denom_d.is_finite() && denom_d > f64::from(IK_EPSILON) {
-        let raw_cos = (len_a_d * len_a_d + clamped_dist_d * clamped_dist_d - len_b_d * len_b_d)
-            / denom_d;
+        let raw_cos =
+            (len_a_d * len_a_d + clamped_dist_d * clamped_dist_d - len_b_d * len_b_d) / denom_d;
         if raw_cos.is_finite() {
             raw_cos.clamp(-1.0, 1.0)
         } else {
