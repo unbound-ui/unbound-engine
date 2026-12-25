@@ -310,8 +310,9 @@ impl AnimationEventMarker {
     /// 构造动画事件标记。
     #[must_use]
     pub fn new(time: f32, event_id: impl Into<String>) -> Self {
+        let sanitized_time = if time.is_finite() { time.max(0.0) } else { 0.0 };
         Self {
-            time: time.max(0.0),
+            time: sanitized_time,
             event_id: event_id.into(),
         }
     }
@@ -439,7 +440,12 @@ impl AnimationClip {
         cur_time: f32,
         looping: bool,
     ) -> Vec<&AnimationEventMarker> {
-        if self.events.is_empty() || self.duration <= 0.0 {
+        if self.events.is_empty()
+            || !self.duration.is_finite()
+            || self.duration <= 0.0
+            || !prev_time.is_finite()
+            || !cur_time.is_finite()
+        {
             return Vec::new();
         }
         let mut fired = Vec::new();
@@ -459,6 +465,65 @@ impl AnimationClip {
                 if marker.time >= prev_time && marker.time < cur_time {
                     fired.push(marker);
                 }
+            }
+        }
+        fired
+    }
+
+    /// Deterministically collects animation events fired while advancing by positive `step`
+    /// from `prev_time` to `cur_time` over half-open intervals `[prev_time, cur_time)`.
+    ///
+    /// For looping clips, handles both single-boundary wraps and large steps spanning one
+    /// or more full clip cycles without dropping or duplicating boundary markers.
+    #[must_use]
+    pub fn collect_events_for_step(
+        &self,
+        prev_time: f32,
+        step: f32,
+        cur_time: f32,
+        looping: bool,
+    ) -> Vec<&AnimationEventMarker> {
+        if self.events.is_empty()
+            || !self.duration.is_finite()
+            || self.duration <= 0.0
+            || !prev_time.is_finite()
+            || !cur_time.is_finite()
+            || !step.is_finite()
+            || step <= 0.0
+        {
+            return Vec::new();
+        }
+        if !looping {
+            return self.collect_events(prev_time, cur_time, false);
+        }
+
+        let raw_wraps = ((prev_time + step - cur_time) / self.duration).round();
+        let total_wraps = if raw_wraps.is_finite() && raw_wraps > 0.0 {
+            raw_wraps as usize
+        } else {
+            0
+        };
+
+        if total_wraps == 0 {
+            return self.collect_events(prev_time, cur_time, false);
+        }
+
+        let mut fired = Vec::new();
+        for marker in &self.events {
+            if marker.time >= prev_time && marker.time < self.duration {
+                fired.push(marker);
+            }
+        }
+        for _ in 1..total_wraps {
+            for marker in &self.events {
+                if marker.time >= 0.0 && marker.time < self.duration {
+                    fired.push(marker);
+                }
+            }
+        }
+        for marker in &self.events {
+            if marker.time >= 0.0 && marker.time < cur_time {
+                fired.push(marker);
             }
         }
         fired

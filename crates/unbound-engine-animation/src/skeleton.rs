@@ -77,7 +77,7 @@ impl JointTransform {
     /// 确定性混合两个局部 TRS（旋转强制最短弧四元数并归一化，防坑二）。
     #[must_use]
     pub fn blend(self, other: Self, weight: f32) -> Self {
-        let t = weight.clamp(0.0, 1.0);
+        let t = sanitize_unit_factor(weight);
         Self {
             translation: self.translation.lerp(other.translation, t),
             rotation: slerp_shortest_arc(self.rotation, other.rotation, t),
@@ -108,13 +108,23 @@ pub fn normalize_quat_safe(q: Quat) -> Quat {
 
 /// 最短弧四元数球面线性插值（`dot < 0` 时取反并归一化，封死经典四元数翻滚坑）。
 #[must_use]
+/// Sanitizes an interpolation factor into `[0.0, 1.0]`, mapping `NaN` to `0.0`.
+#[inline]
+fn sanitize_unit_factor(value: f32) -> f32 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
 pub fn slerp_shortest_arc(a: Quat, b: Quat, t: f32) -> Quat {
     let qa = normalize_quat_safe(a);
     let mut qb = normalize_quat_safe(b);
     if qa.dot(qb) < 0.0 {
         qb = -qb;
     }
-    normalize_quat_safe(qa.slerp(qb, t.clamp(0.0, 1.0)))
+    normalize_quat_safe(qa.slerp(qb, sanitize_unit_factor(t)))
 }
 
 /// 单个骨骼关节定义。

@@ -157,7 +157,11 @@ impl SkeletonPose {
     pub fn evaluate_interpolated(&mut self, skeleton: &Skeleton, alpha: f32, root_world: Mat4) {
         let count = skeleton.joint_count();
         self.ensure_capacity(count);
-        let t = alpha.clamp(0.0, 1.0);
+        let t = if alpha.is_nan() {
+            0.0
+        } else {
+            alpha.clamp(0.0, 1.0)
+        };
         for idx in 0..count {
             let prev = self.prev_local.get(idx).copied().unwrap_or_default();
             let cur = self.cur_local.get(idx).copied().unwrap_or_default();
