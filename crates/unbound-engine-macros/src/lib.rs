@@ -50,9 +50,9 @@ impl Default for ContainerConfig {
 /// Field-level `#[inspect(...)]` configuration.
 #[derive(Default)]
 struct FieldConfig {
-    min: Option<(f64, Span)>,
-    max: Option<(f64, Span)>,
-    step: Option<(f64, Span)>,
+    min: Option<(f64, Span, Span)>,
+    max: Option<(f64, Span, Span)>,
+    step: Option<(f64, Span, Span)>,
     read_only: Option<Span>,
     skip: Option<Span>,
 }
@@ -243,6 +243,13 @@ impl Parse for ContainerAttrItem {
                 let _: Token![,] = input.parse()?;
             }
             if !input.is_empty() {
+                if input.peek(Token![crate]) {
+                    let dup_kw: Token![crate] = input.parse()?;
+                    return Err(Error::new(
+                        dup_kw.span(),
+                        "duplicate container #[inspect(crate = \"...\")] attribute",
+                    ));
+                }
                 return Err(Error::new(
                     input.span(),
                     "unexpected trailing tokens in container #[inspect(...)]",
@@ -376,7 +383,7 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
                     if !value.is_finite() {
                         return Err(Error::new(val_span, "`min` must be a finite number"));
                     }
-                    cfg.min = Some((value, val_span));
+                    cfg.min = Some((value, key_span, val_span));
                 }
                 FieldAttrItem::Max {
                     value,
@@ -389,7 +396,7 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
                     if !value.is_finite() {
                         return Err(Error::new(val_span, "`max` must be a finite number"));
                     }
-                    cfg.max = Some((value, val_span));
+                    cfg.max = Some((value, key_span, val_span));
                 }
                 FieldAttrItem::Step {
                     value,
@@ -405,7 +412,7 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
                             "`step` must be a finite positive number",
                         ));
                     }
-                    cfg.step = Some((value, val_span));
+                    cfg.step = Some((value, key_span, val_span));
                 }
                 FieldAttrItem::ReadOnly(span) => {
                     if cfg.read_only.is_some() {
@@ -423,13 +430,28 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
         }
     }
 
-    if let (Some((min, min_span)), Some((max, _))) = (cfg.min, cfg.max)
+    if let (Some((min, _, min_span)), Some((max, _, _))) = (cfg.min, cfg.max)
         && min > max
     {
         return Err(Error::new(
             min_span,
             format!("`min` ({min}) must not exceed `max` ({max})"),
         ));
+    }
+
+    if cfg.skip.is_some() {
+        let conflict = cfg
+            .min
+            .map(|(_, key_span, _)| ("min", key_span))
+            .or_else(|| cfg.max.map(|(_, key_span, _)| ("max", key_span)))
+            .or_else(|| cfg.step.map(|(_, key_span, _)| ("step", key_span)))
+            .or_else(|| cfg.read_only.map(|span| ("read_only", span)));
+        if let Some((attr_name, span)) = conflict {
+            return Err(Error::new(
+                span,
+                format!("`skip` cannot be combined with `{attr_name}` in #[inspect(...)]"),
+            ));
+        }
     }
 
     Ok(cfg)
@@ -605,15 +627,15 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
         let range_tokens = if cfg.min.is_some() || cfg.max.is_some() || cfg.step.is_some() {
             let min_tok = match cfg.min {
-                Some((v, _)) => quote!(::core::option::Option::Some(#v)),
+                Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
                 None => quote!(::core::option::Option::None),
             };
             let max_tok = match cfg.max {
-                Some((v, _)) => quote!(::core::option::Option::Some(#v)),
+                Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
                 None => quote!(::core::option::Option::None),
             };
             let step_tok = match cfg.step {
-                Some((v, _)) => quote!(::core::option::Option::Some(#v)),
+                Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
                 None => quote!(::core::option::Option::None),
             };
             quote! {
@@ -659,11 +681,11 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
             let range_check = if cfg.min.is_some() || cfg.max.is_some() {
                 let min_tok = match cfg.min {
-                    Some((v, _)) => quote!(::core::option::Option::Some(#v)),
+                    Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
                     None => quote!(::core::option::Option::None),
                 };
                 let max_tok = match cfg.max {
-                    Some((v, _)) => quote!(::core::option::Option::Some(#v)),
+                    Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
                     None => quote!(::core::option::Option::None),
                 };
                 quote! {
@@ -1293,5 +1315,254 @@ mod tests {
             }
         };
         assert!(expand_err(&invalid_on_skipped).contains("must not exceed"));
+    }
+
+    fn fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
+    }
+
+    #[test]
+    fn mutually_exclusive_skip_combinations_return_clear_errors() {
+        let cases: [(&str, DeriveInput, &str); 7] = [
+            (
+                "skip + read_only",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip, read_only)]
+                        x: i32,
+                    }
+                },
+                "`skip` cannot be combined with `read_only`",
+            ),
+            (
+                "skip + readonly",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip, readonly)]
+                        x: i32,
+                    }
+                },
+                "`skip` cannot be combined with `read_only`",
+            ),
+            (
+                "skip + min",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip, min = 0.0)]
+                        x: f32,
+                    }
+                },
+                "`skip` cannot be combined with `min`",
+            ),
+            (
+                "skip + max",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip, max = 10.0)]
+                        x: f32,
+                    }
+                },
+                "`skip` cannot be combined with `max`",
+            ),
+            (
+                "skip + step",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip, step = 0.5)]
+                        x: f32,
+                    }
+                },
+                "`skip` cannot be combined with `step`",
+            ),
+            (
+                "split skip + min",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip)]
+                        #[inspect(min = 1.0)]
+                        x: f32,
+                    }
+                },
+                "`skip` cannot be combined with `min`",
+            ),
+            (
+                "split read_only + skip",
+                parse_quote! {
+                    struct S {
+                        #[inspect(read_only)]
+                        #[inspect(skip)]
+                        x: i32,
+                    }
+                },
+                "`skip` cannot be combined with `read_only`",
+            ),
+        ];
+
+        for (label, input, expected) in cases {
+            let err = expand_err(&input);
+            assert!(
+                err.contains(expected),
+                "case `{label}` expected `{expected}`, got `{err}`"
+            );
+        }
+    }
+
+    #[test]
+    fn extended_diagnostics_matrix_covers_delimiters_unknown_groups_and_non_finite_values() {
+        let duplicate_inline_crate: DeriveInput = parse_quote! {
+            #[inspect(crate = "crate::a", crate = "crate::b")]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&duplicate_inline_crate).contains("duplicate container"));
+
+        let brace_container: DeriveInput = parse_quote! {
+            #[inspect{crate = "crate"}]
+            struct S { x: i32 }
+        };
+        assert!(
+            expand_err(&brace_container).contains("expected parenthesized container attribute")
+        );
+
+        let non_ident_container: DeriveInput = parse_quote! {
+            #[inspect(123)]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&non_ident_container).contains("unknown container #[inspect(...)]"));
+
+        let empty_group_key: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(group = "")]
+                x: i32,
+            }
+        };
+        assert!(
+            expand_err(&empty_group_key)
+                .contains("unknown #[inspect(...)] field attribute `group`")
+        );
+
+        let long_group_key: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(group = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+                x: i32,
+            }
+        };
+        assert!(
+            expand_err(&long_group_key).contains("unknown #[inspect(...)] field attribute `group`")
+        );
+
+        let brace_field: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect{read_only}]
+                x: i32,
+            }
+        };
+        assert!(expand_err(&brace_field).contains("expected parenthesized field attribute"));
+
+        let nan_ident_min: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min = NaN)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&nan_ident_min).contains("expected numeric literal"));
+
+        let inf_path_max: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(max = f64::INFINITY)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&inf_path_max).contains("expected numeric literal"));
+
+        let expr_min: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min = 1.0 + 2.0)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&expr_min).contains("expected numeric literal"));
+
+        let underflow_step: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(step = 1e-400)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&underflow_step).contains("finite positive number"));
+
+        let neg_grouped_step: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(step = -(0.25))]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&neg_grouped_step).contains("finite positive number"));
+
+        let inverted_negative_range: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min = (-1.0), max = (-5.0))]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&inverted_negative_range).contains("must not exceed"));
+
+        let generic_tuple: DeriveInput = parse_quote! {
+            struct GenericTuple<T>(T, i32);
+        };
+        assert!(
+            expand_err(&generic_tuple)
+                .contains("only supports structs with named fields or unit structs")
+        );
+
+        let struct_enum: DeriveInput = parse_quote! {
+            enum RichEnum {
+                Named { value: i32 },
+            }
+        };
+        assert!(expand_err(&struct_enum).contains("does not support enums"));
+    }
+
+    #[test]
+    fn expanded_tokens_use_absolute_paths_and_produce_identical_hashes() {
+        let input: DeriveInput = parse_quote! {
+            struct ComplexDeterministic<'a, T, const N: usize>
+            where
+                T: ::core::clone::Clone,
+            {
+                #[inspect(min = -100.0, max = 100.0, step = 0.25)]
+                scalar: f32,
+                #[inspect(read_only)]
+                tag: u64,
+                payload: T,
+                #[cfg(feature = "extra")]
+                extra: i32,
+                #[inspect(skip)]
+                borrow: &'a ::core::primitive::str,
+            }
+        };
+
+        let baseline = expand_ok(&input);
+        let baseline_hash = fnv1a_64(baseline.as_bytes());
+        for _ in 0..8 {
+            let current = expand_ok(&input);
+            assert_eq!(current, baseline);
+            assert_eq!(fnv1a_64(current.as_bytes()), baseline_hash);
+        }
+
+        assert!(baseline.contains(":: core :: option :: Option :: Some"));
+        assert!(baseline.contains(":: core :: option :: Option :: None"));
+        assert!(baseline.contains(":: core :: result :: Result :: Ok"));
+        assert!(baseline.contains(":: core :: result :: Result :: Err"));
+        assert!(baseline.contains(":: core :: primitive :: str"));
+        assert!(baseline.contains(":: std :: string :: ToString :: to_string"));
+        assert!(baseline.contains(":: unbound_engine_core :: inspect :: Inspectable"));
+        assert!(baseline.contains(":: unbound_engine_core :: inspect :: FieldMeta"));
+        assert!(!baseline.contains("HashMap"));
+        assert!(!baseline.contains("HashSet"));
     }
 }

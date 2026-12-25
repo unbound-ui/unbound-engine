@@ -4,7 +4,9 @@ use std::marker::PhantomData;
 
 use unbound_engine_macros::Inspectable;
 
+mod determinism_and_nesting;
 mod edge_cases;
+mod hygiene_no_prelude;
 
 #[allow(dead_code)]
 mod mock_core {
