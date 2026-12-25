@@ -46,10 +46,7 @@ fn build_extended_registry() -> InspectorComponentRegistry {
     reg
 }
 
-fn simulate_multi_subsystem_tick(
-    target_tick: u64,
-    perturb_tick: Option<u64>,
-) -> LayeredWorldHash {
+fn simulate_multi_subsystem_tick(target_tick: u64, perturb_tick: Option<u64>) -> LayeredWorldHash {
     let mut ecs_acc = 0.0_f32;
     let mut phys_vel = 2.0_f32;
     let mut nav_cost = 10_u64;
@@ -111,7 +108,11 @@ fn multi_subsystem_bisect_minimal_repro_slice_export_integrity_and_replay_verifi
     .expect("bisect must succeed")
     .expect("must detect multi-subsystem divergence")
     .with_input_window(format_input_window(injected_tick, |tick| {
-        format!("steer={:.2},fire={}", (tick % 5) as f32 * 0.25, tick % 3 == 0)
+        format!(
+            "steer={:.2},fire={}",
+            (tick % 5) as f32 * 0.25,
+            tick % 3 == 0
+        )
     }));
 
     assert_eq!(report.first_divergent_tick, injected_tick);
@@ -169,7 +170,10 @@ fn multi_subsystem_bisect_minimal_repro_slice_export_integrity_and_replay_verifi
     let tamper_err = tampered
         .verify_integrity()
         .expect_err("tampered slice must fail integrity check");
-    assert!(matches!(tamper_err, InspectorError::BisectValidation { .. }));
+    assert!(matches!(
+        tamper_err,
+        InspectorError::BisectValidation { .. }
+    ));
 
     // Replay verification against perturbed simulation must reproduce exact T* and subsystem.
     let reproduced = slice
@@ -488,9 +492,16 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
     assert_eq!(full.page_size, 5);
     assert!(!full.has_more);
     assert!(full.next_cursor.is_none());
-    let full_bits: Vec<u64> = full.entities.iter().map(|e| e.snapshot.entity_bits).collect();
+    let full_bits: Vec<u64> = full
+        .entities
+        .iter()
+        .map(|e| e.snapshot.entity_bits)
+        .collect();
     for pair in full_bits.windows(2) {
-        assert!(pair[0] < pair[1], "entities must be strictly sorted by entity_bits");
+        assert!(
+            pair[0] < pair[1],
+            "entities must be strictly sorted by entity_bits"
+        );
     }
 
     // 2. Include SensorTag entities too (without exclusion) to verify dual-channel persistent_id
@@ -576,7 +587,10 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
 
     // 4. Cursor validation: malformed cursor and mismatched query fingerprint must be rejected.
     let bad_cursor_err = inspector
-        .query_world(&app, &dual_channel_query.clone().with_cursor("invalid_token"))
+        .query_world(
+            &app,
+            &dual_channel_query.clone().with_cursor("invalid_token"),
+        )
         .expect_err("malformed cursor must fail");
     assert!(matches!(
         bad_cursor_err,

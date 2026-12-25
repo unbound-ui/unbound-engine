@@ -179,11 +179,7 @@ impl DivergenceReport {
     /// Computes a `[T*-pre_ticks, T*+post_ticks]` minimal reproduction tick window,
     /// clamped to `[search_start_tick, search_end_tick]`.
     #[must_use]
-    pub fn repro_window_with_padding(
-        &self,
-        pre_ticks: u64,
-        post_ticks: u64,
-    ) -> ReproSliceWindow {
+    pub fn repro_window_with_padding(&self, pre_ticks: u64, post_ticks: u64) -> ReproSliceWindow {
         let start_tick = self
             .first_divergent_tick
             .saturating_sub(pre_ticks)
@@ -220,8 +216,8 @@ impl DivergenceReport {
         let mut anchor_checkpoint_hash = None;
 
         for tick in window.start_tick..=window.end_tick {
-            let expected_hash = expected_hash_at(tick)
-                .map(|h| SerializedLayeredWorldHash::from_layered(&h));
+            let expected_hash =
+                expected_hash_at(tick).map(|h| SerializedLayeredWorldHash::from_layered(&h));
             let actual_hash =
                 actual_hash_at(tick).map(|h| SerializedLayeredWorldHash::from_layered(&h));
             if tick == window.start_tick {
@@ -983,8 +979,9 @@ impl MinimalReproSlice {
         }
         if checkpoints.is_empty() {
             return Err(InspectorError::BisectValidation {
-                message: "repro slice contains no expected_hash checkpoints for replay verification"
-                    .to_owned(),
+                message:
+                    "repro slice contains no expected_hash checkpoints for replay verification"
+                        .to_owned(),
             });
         }
 
@@ -1183,7 +1180,11 @@ fn render_divergence_markdown(
         let exp = report.expected.layer_hex(layer);
         let act = report.actual.layer_hex(layer);
         let status = if exp == act { "MATCH" } else { "DIVERGED" };
-        let _ = writeln!(out, "| `{}` | {status} | `{exp}` | `{act}` |", layer.as_str());
+        let _ = writeln!(
+            out,
+            "| `{}` | {status} | `{exp}` | `{act}` |",
+            layer.as_str()
+        );
     }
     let world_status = if report.expected.world_hash == report.actual.world_hash {
         "MATCH"
@@ -1223,7 +1224,10 @@ fn render_divergence_markdown(
     if diffs_to_render.is_empty() {
         let _ = writeln!(out, "_No entity-level component diffs captured._");
     } else {
-        let _ = writeln!(out, "| Entity Bits | Component | Field | Expected | Actual |");
+        let _ = writeln!(
+            out,
+            "| Entity Bits | Component | Field | Expected | Actual |"
+        );
         let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
         for diff in diffs_to_render {
             let _ = writeln!(

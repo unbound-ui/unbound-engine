@@ -446,7 +446,10 @@ impl SnapshotCursor {
     /// 将游标编码为确定性 ASCII 字符串令牌。
     #[must_use]
     pub fn encode(&self) -> String {
-        format!("v1:{:016x}:{}", self.after_entity_bits, self.query_fingerprint)
+        format!(
+            "v1:{:016x}:{}",
+            self.after_entity_bits, self.query_fingerprint
+        )
     }
 
     /// 从字符串令牌解码稳定分页游标并校验格式完整性。
