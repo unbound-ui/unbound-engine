@@ -1,6 +1,8 @@
 //! `unbound-engine-core` 无头确定性 600 Tick 回归、宏集成、PIE 契约、分层世界哈希、
 //! 空间网格零分配/空桶回收与静态红线验收测试。
 
+mod w4_core_stress;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::fs;

@@ -31,11 +31,12 @@ pub use ecs::{
     NoSuchEntity, Query, QueryBorrow, QueryMut, QueryOne, QueryOneError, Ref, RefMut, With,
     Without, World,
 };
-pub use events::{EventBus, EventRegistry};
+pub use events::{EventBus, EventBusTelemetry, EventOverflowPolicy, EventRegistry};
 pub use flags::EntityFlags;
 pub use hash::{
-    Blake3Hasher, DeterministicHasher, HashLayer, LayerHashDiff, LayeredWorldHash, blake3_hash,
-    canonical_f32_bits, canonical_f64_bits, hash_rng_clock, hash_to_hex,
+    Blake3Hasher, DeterministicHasher, HashLayer, LayerHashDiff, LayeredWorldHash,
+    WorldHashDiagnostic, blake3_hash, canonical_f32_bits, canonical_f64_bits, hash_rng_clock,
+    hash_to_hex, hex_to_hash,
 };
 pub use hierarchy::{
     Children, HierarchyError, Parent, despawn_recursive, propagate_transforms, remove_parent,
