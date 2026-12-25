@@ -146,7 +146,7 @@ impl AudioServiceBackend for NullServiceBackend {
 
 #[cfg(all(
     feature = "audio-output",
-    any(target_os = "windows", target_os = "macos")
+    any(target_os = "windows", target_os = "macos", target_os = "linux")
 ))]
 pub(crate) fn try_create_kira_hardware_backend(
     dynamics: &MasterDynamicsConfig,
@@ -160,7 +160,7 @@ pub(crate) fn try_create_kira_hardware_backend(
 
 #[cfg(not(all(
     feature = "audio-output",
-    any(target_os = "windows", target_os = "macos")
+    any(target_os = "windows", target_os = "macos", target_os = "linux")
 )))]
 pub(crate) fn try_create_kira_hardware_backend(
     _dynamics: &MasterDynamicsConfig,
@@ -201,6 +201,7 @@ mod kira_backend {
     use kira::effect::{Effect, EffectBuilder};
     use kira::info::Info;
     use kira::sound::FromFileError;
+    use kira::sound::PlaybackState;
     use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
     use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
     use kira::track::{MainTrackBuilder, TrackBuilder, TrackHandle};
@@ -273,6 +274,13 @@ mod kira_backend {
             match self {
                 Self::Static { handle, .. } => handle.stop(tween),
                 Self::Streaming { handle, .. } => handle.stop(tween),
+            }
+        }
+
+        fn is_stopped(&self) -> bool {
+            match self {
+                Self::Static { handle, .. } => matches!(handle.state(), PlaybackState::Stopped),
+                Self::Streaming { handle, .. } => matches!(handle.state(), PlaybackState::Stopped),
             }
         }
     }
@@ -370,12 +378,19 @@ mod kira_backend {
         }
     }
 
+    impl<B: Backend + Send> KiraBackend<B> {
+        fn prune_stopped_voices(&mut self) {
+            self.active_voices.retain(|_, voice| !voice.is_stopped());
+        }
+    }
+
     impl<B: Backend + Send> AudioServiceBackend for KiraBackend<B> {
         fn kind(&self) -> AudioBackendKind {
             self.kind
         }
 
         fn play(&mut self, params: BackendPlayParams) -> Result<(), AudioError> {
+            self.prune_stopped_voices();
             let db = Decibels(linear_gain_to_db(params.gain));
             let rate = PlaybackRate(f64::from(params.pitch.clamp(0.25, 4.0)));
 
@@ -507,6 +522,172 @@ mod kira_backend {
                 let db = Decibels(linear_gain_to_db(linear_gain));
                 track.set_volume(db, make_fade_tween(10));
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::{Arc, Mutex};
+
+        use kira::backend::{Backend, Renderer};
+
+        use super::*;
+        use crate::bus::HARD_LIMITER_CEILING_LINEAR;
+        use crate::command::DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ;
+
+        struct CapturingBackend {
+            sample_rate: u32,
+            renderer: Option<Renderer>,
+            captured: Arc<Mutex<Vec<f32>>>,
+        }
+
+        #[derive(Clone, Default)]
+        struct CapturingSettings {
+            sample_rate: u32,
+            captured: Arc<Mutex<Vec<f32>>>,
+        }
+
+        impl Backend for CapturingBackend {
+            type Settings = CapturingSettings;
+            type Error = ();
+
+            fn setup(
+                settings: Self::Settings,
+                _internal_buffer_size: usize,
+            ) -> Result<(Self, u32), Self::Error> {
+                let sr = settings.sample_rate.max(44_100);
+                Ok((
+                    Self {
+                        sample_rate: sr,
+                        renderer: None,
+                        captured: settings.captured,
+                    },
+                    sr,
+                ))
+            }
+
+            fn start(&mut self, renderer: Renderer) -> Result<(), Self::Error> {
+                self.renderer = Some(renderer);
+                Ok(())
+            }
+        }
+
+        impl CapturingBackend {
+            fn render_frames(&mut self, num_frames: usize) {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.on_start_processing();
+                    let mut buf = vec![0.0_f32; num_frames * 2];
+                    renderer.process(&mut buf, 2);
+                    if let Ok(mut out) = self.captured.lock() {
+                        out.extend_from_slice(&buf);
+                    }
+                }
+            }
+
+            fn sample_rate(&self) -> u32 {
+                self.sample_rate
+            }
+        }
+
+        #[test]
+        fn kira_backend_renders_audible_non_zero_pcm_through_dsp_chain() {
+            let dynamics = MasterDynamicsConfig::default();
+            let mut backend =
+                KiraBackend::<CapturingBackend>::try_new(&dynamics, AudioBackendKind::KiraMock)
+                    .expect("capturing kira backend should initialize");
+            assert_eq!(backend.manager.backend_mut().sample_rate(), 44_100);
+
+            let sample_rate_hz = 44_100_u32;
+            let pcm: Vec<f32> = (0..4_410)
+                .map(|i| {
+                    let t = i as f32 / sample_rate_hz as f32;
+                    (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.6
+                })
+                .collect();
+
+            backend
+                .play(BackendPlayParams {
+                    voice_id: 1,
+                    bus: AudioBus::Ui,
+                    routing: AudioRouting::StaticSound,
+                    gain: 1.0,
+                    pitch: 1.0,
+                    loop_config: LoopConfig::default(),
+                    pcm: Some((pcm, sample_rate_hz)),
+                    file_path: None,
+                    occlusion_factor: 0.0,
+                    suggested_lpf_cutoff_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                })
+                .expect("kira backend should accept mono pcm");
+
+            let captured = Arc::clone(&backend.manager.backend_mut().captured);
+            backend.manager.backend_mut().render_frames(1_024);
+
+            let samples = captured.lock().expect("captured lock").clone();
+            let peak = samples
+                .iter()
+                .copied()
+                .map(f32::abs)
+                .fold(0.0_f32, f32::max);
+            assert!(
+                peak > 0.1,
+                "expected audible non-zero output from kira DSP chain, got peak={peak}"
+            );
+            assert!(
+                samples
+                    .iter()
+                    .all(|&s| s.is_finite() && s.abs() <= HARD_LIMITER_CEILING_LINEAR + 1e-4),
+                "output samples must stay finite and within -1.0 dBFS ceiling"
+            );
+        }
+
+        #[test]
+        fn kira_backend_prunes_finished_voices_on_subsequent_play() {
+            let dynamics = MasterDynamicsConfig::default();
+            let mut backend =
+                KiraBackend::<CapturingBackend>::try_new(&dynamics, AudioBackendKind::KiraMock)
+                    .expect("capturing kira backend should initialize");
+
+            let short_pcm = vec![0.4_f32; 64];
+            backend
+                .play(BackendPlayParams {
+                    voice_id: 1,
+                    bus: AudioBus::WorldSfx,
+                    routing: AudioRouting::StaticSound,
+                    gain: 1.0,
+                    pitch: 1.0,
+                    loop_config: LoopConfig::default(),
+                    pcm: Some((short_pcm.clone(), 44_100)),
+                    file_path: None,
+                    occlusion_factor: 0.0,
+                    suggested_lpf_cutoff_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                })
+                .expect("first short sound should play");
+            assert_eq!(backend.active_voices.len(), 1);
+
+            backend.manager.backend_mut().render_frames(1_024);
+
+            backend
+                .play(BackendPlayParams {
+                    voice_id: 2,
+                    bus: AudioBus::WorldSfx,
+                    routing: AudioRouting::StaticSound,
+                    gain: 1.0,
+                    pitch: 1.0,
+                    loop_config: LoopConfig::default(),
+                    pcm: Some((short_pcm, 44_100)),
+                    file_path: None,
+                    occlusion_factor: 0.0,
+                    suggested_lpf_cutoff_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                })
+                .expect("second short sound should play");
+
+            assert_eq!(
+                backend.active_voices.len(),
+                1,
+                "finished voice handle should be pruned when subsequent sounds play"
+            );
+            assert!(backend.active_voices.contains_key(&2));
         }
     }
 }

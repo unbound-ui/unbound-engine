@@ -1,9 +1,18 @@
 use std::fmt;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::backend::{
+    AudioServiceBackend, BackendPlayParams, try_create_kira_hardware_backend,
+    try_create_kira_mock_backend,
+};
 use crate::bus::{AudioBus, MasterDynamicsConfig, MasterDynamicsProcessor};
-use crate::command::DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ;
+use crate::command::{AudioRouting, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, LoopConfig};
 use crate::dsp::{OnePoleLowPass, SoftLimiter};
+use crate::is_headless_ci_environment;
+use crate::service::AudioDriver;
 use crate::snapshot::AudioBusBlendedState;
+use crate::synth::DEFAULT_SAMPLE_RATE_HZ;
 
 pub const MAX_CONCURRENT_VOICES: usize = 16;
 
@@ -435,6 +444,10 @@ impl AudioMixEngine {
 pub struct AudioOutputHandle {
     active: bool,
     device_sample_rate_hz: Option<u32>,
+    init_error: Option<String>,
+    backend: Option<Mutex<Box<dyn AudioServiceBackend>>>,
+    next_voice_id: AtomicU64,
+    pushed_voice_count: AtomicU64,
 }
 
 impl fmt::Debug for AudioOutputHandle {
@@ -442,6 +455,11 @@ impl fmt::Debug for AudioOutputHandle {
         f.debug_struct("AudioOutputHandle")
             .field("active", &self.active)
             .field("device_sample_rate_hz", &self.device_sample_rate_hz)
+            .field("init_error", &self.init_error)
+            .field(
+                "pushed_voice_count",
+                &self.pushed_voice_count.load(Ordering::Relaxed),
+            )
             .finish()
     }
 }
@@ -452,12 +470,73 @@ impl AudioOutputHandle {
         Self {
             active: false,
             device_sample_rate_hz: None,
+            init_error: None,
+            backend: None,
+            next_voice_id: AtomicU64::new(1),
+            pushed_voice_count: AtomicU64::new(0),
         }
     }
 
     #[must_use]
-    pub const fn try_open_default() -> Self {
-        Self::none()
+    pub fn try_open_default() -> Self {
+        let driver = AudioDriver::from_env_and_args(std::iter::empty::<&str>());
+        if driver == AudioDriver::Null
+            || (driver == AudioDriver::Auto && is_headless_ci_environment())
+        {
+            return Self::none();
+        }
+        if driver == AudioDriver::KiraMock {
+            return Self::try_open_mock();
+        }
+
+        let dynamics = MasterDynamicsConfig::default();
+        match try_create_kira_hardware_backend(&dynamics) {
+            Ok(backend) => Self {
+                active: true,
+                device_sample_rate_hz: Some(DEFAULT_SAMPLE_RATE_HZ),
+                init_error: None,
+                backend: Some(Mutex::new(backend)),
+                next_voice_id: AtomicU64::new(1),
+                pushed_voice_count: AtomicU64::new(0),
+            },
+            Err(err) => {
+                let reason = err.to_string();
+                eprintln!(
+                    "[unbound-engine-audio] hardware audio output unavailable, falling back to silent mode: {reason}"
+                );
+                Self {
+                    active: false,
+                    device_sample_rate_hz: None,
+                    init_error: Some(reason),
+                    backend: None,
+                    next_voice_id: AtomicU64::new(1),
+                    pushed_voice_count: AtomicU64::new(0),
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn try_open_mock() -> Self {
+        let dynamics = MasterDynamicsConfig::default();
+        match try_create_kira_mock_backend(&dynamics) {
+            Ok(backend) => Self {
+                active: true,
+                device_sample_rate_hz: Some(DEFAULT_SAMPLE_RATE_HZ),
+                init_error: None,
+                backend: Some(Mutex::new(backend)),
+                next_voice_id: AtomicU64::new(1),
+                pushed_voice_count: AtomicU64::new(0),
+            },
+            Err(err) => Self {
+                active: false,
+                device_sample_rate_hz: None,
+                init_error: Some(err.to_string()),
+                backend: None,
+                next_voice_id: AtomicU64::new(1),
+                pushed_voice_count: AtomicU64::new(0),
+            },
+        }
     }
 
     #[must_use]
@@ -470,8 +549,52 @@ impl AudioOutputHandle {
         self.device_sample_rate_hz
     }
 
-    pub fn push_pcm(&self, samples: Vec<f32>, source_sample_rate_hz: u32, priority: u8) {
-        let _ = (samples, source_sample_rate_hz, priority);
+    #[must_use]
+    pub fn last_init_error(&self) -> Option<&str> {
+        self.init_error.as_deref()
+    }
+
+    #[must_use]
+    pub fn pushed_voice_count(&self) -> u64 {
+        self.pushed_voice_count.load(Ordering::Relaxed)
+    }
+
+    pub fn push_pcm(&self, mut samples: Vec<f32>, source_sample_rate_hz: u32, priority: u8) {
+        if !self.active || samples.is_empty() {
+            return;
+        }
+        let Some(backend_mutex) = &self.backend else {
+            return;
+        };
+        for sample in &mut samples {
+            if !sample.is_finite() {
+                *sample = 0.0;
+            }
+        }
+        let bus = match priority {
+            0 => AudioBus::BgmAmbience,
+            1 => AudioBus::WorldSfx,
+            2 => AudioBus::PlayerCritical,
+            _ => AudioBus::Ui,
+        };
+        let voice_id = self.next_voice_id.fetch_add(1, Ordering::Relaxed);
+        let params = BackendPlayParams {
+            voice_id,
+            bus,
+            routing: AudioRouting::StaticSound,
+            gain: 1.0,
+            pitch: 1.0,
+            loop_config: LoopConfig::default(),
+            pcm: Some((samples, source_sample_rate_hz.max(8_000))),
+            file_path: None,
+            occlusion_factor: 0.0,
+            suggested_lpf_cutoff_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+        };
+        if let Ok(mut guard) = backend_mutex.lock()
+            && guard.play(params).is_ok()
+        {
+            self.pushed_voice_count.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -527,5 +650,57 @@ mod tests {
         for pair in buf.windows(2) {
             assert!((pair[1] - pair[0]).abs() < 0.5);
         }
+    }
+
+    #[test]
+    fn output_handle_none_is_inactive_and_ignores_pcm() {
+        let handle = super::AudioOutputHandle::none();
+        assert!(!handle.is_active());
+        assert_eq!(handle.device_sample_rate_hz(), None);
+        assert_eq!(handle.last_init_error(), None);
+        handle.push_pcm(vec![0.5; 64], 44_100, 3);
+        assert_eq!(handle.pushed_voice_count(), 0);
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn output_handle_mock_is_active_and_routes_pcm_to_kira_backend() {
+        let handle = super::AudioOutputHandle::try_open_mock();
+        assert!(
+            handle.is_active(),
+            "mock audio output handle must be active when audio-output feature is enabled"
+        );
+        assert_eq!(
+            handle.device_sample_rate_hz(),
+            Some(crate::synth::DEFAULT_SAMPLE_RATE_HZ)
+        );
+        assert_eq!(handle.last_init_error(), None);
+
+        handle.push_pcm(Vec::new(), 44_100, 2);
+        assert_eq!(handle.pushed_voice_count(), 0);
+
+        handle.push_pcm(vec![0.25, f32::NAN, -0.25, f32::INFINITY], 44_100, 3);
+        assert_eq!(handle.pushed_voice_count(), 1);
+
+        for (idx, priority) in [0_u8, 1, 2].into_iter().enumerate() {
+            handle.push_pcm(vec![0.15; 32], 44_100, priority);
+            assert_eq!(handle.pushed_voice_count(), (idx + 2) as u64);
+        }
+    }
+
+    #[cfg(not(feature = "audio-output"))]
+    #[test]
+    fn output_handle_mock_reports_init_error_when_audio_output_disabled() {
+        let handle = super::AudioOutputHandle::try_open_mock();
+        assert!(!handle.is_active());
+        assert_eq!(handle.device_sample_rate_hz(), None);
+        assert!(
+            handle
+                .last_init_error()
+                .is_some_and(|msg| !msg.trim().is_empty()),
+            "disabled audio-output feature must expose diagnostic init error"
+        );
+        handle.push_pcm(vec![0.25; 32], 44_100, 3);
+        assert_eq!(handle.pushed_voice_count(), 0);
     }
 }

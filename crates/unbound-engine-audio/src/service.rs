@@ -255,6 +255,7 @@ pub struct AudioService {
     synth: ProceduralSynth,
     rng: DeterministicRng,
     backend_kind: AudioBackendKind,
+    backend_init_error: Option<String>,
     backend: Mutex<Box<dyn AudioServiceBackend>>,
     next_voice_id: u64,
     active_voices: BTreeMap<u64, ActiveVoiceEntry>,
@@ -301,7 +302,7 @@ impl AudioService {
         config.dynamics = config.dynamics.sanitized();
         config.stop_all_fade_out_ms = config.stop_all_fade_out_ms.clamp(1, 500);
 
-        let backend = select_backend(&config);
+        let (backend, backend_init_error) = select_backend(&config);
         let backend_kind = backend.kind();
         let mut snapshot_blender = AudioSnapshotBlender::new();
         for bus in AudioBus::ALL {
@@ -339,6 +340,7 @@ impl AudioService {
             priority_groups: VoicePriorityGroupController::new(),
             pie_snapshot: None,
             backend_kind,
+            backend_init_error,
             backend: Mutex::new(backend),
             next_voice_id: 1,
             active_voices: BTreeMap::new(),
@@ -368,6 +370,11 @@ impl AudioService {
     #[must_use]
     pub const fn backend_kind(&self) -> AudioBackendKind {
         self.backend_kind
+    }
+
+    #[must_use]
+    pub fn backend_init_error(&self) -> Option<&str> {
+        self.backend_init_error.as_deref()
     }
 
     #[must_use]
@@ -1847,20 +1854,37 @@ impl PieParticipant for AudioService {
     }
 }
 
-fn select_backend(config: &AudioServiceConfig) -> Box<dyn AudioServiceBackend> {
+fn select_backend(config: &AudioServiceConfig) -> (Box<dyn AudioServiceBackend>, Option<String>) {
     match config.driver {
-        AudioDriver::Null => Box::new(NullServiceBackend::new()),
-        AudioDriver::KiraMock => try_create_kira_mock_backend(&config.dynamics)
-            .unwrap_or_else(|_| Box::new(NullServiceBackend::new())),
-        AudioDriver::Kira => try_create_kira_hardware_backend(&config.dynamics)
-            .or_else(|_| try_create_kira_mock_backend(&config.dynamics))
-            .unwrap_or_else(|_| Box::new(NullServiceBackend::new())),
+        AudioDriver::Null => (Box::new(NullServiceBackend::new()), None),
+        AudioDriver::KiraMock => match try_create_kira_mock_backend(&config.dynamics) {
+            Ok(backend) => (backend, None),
+            Err(err) => (Box::new(NullServiceBackend::new()), Some(err.to_string())),
+        },
+        AudioDriver::Kira => match try_create_kira_hardware_backend(&config.dynamics) {
+            Ok(backend) => (backend, None),
+            Err(hw_err) => {
+                let reason = hw_err.to_string();
+                match try_create_kira_mock_backend(&config.dynamics) {
+                    Ok(mock) => (mock, Some(reason)),
+                    Err(_) => (Box::new(NullServiceBackend::new()), Some(reason)),
+                }
+            }
+        },
         AudioDriver::Auto => {
             if is_headless_ci_environment() {
-                Box::new(NullServiceBackend::new())
+                (Box::new(NullServiceBackend::new()), None)
             } else {
-                try_create_kira_hardware_backend(&config.dynamics)
-                    .unwrap_or_else(|_| Box::new(NullServiceBackend::new()))
+                match try_create_kira_hardware_backend(&config.dynamics) {
+                    Ok(backend) => (backend, None),
+                    Err(err) => {
+                        let reason = err.to_string();
+                        eprintln!(
+                            "[unbound-engine-audio] hardware audio output unavailable, falling back to null backend: {reason}"
+                        );
+                        (Box::new(NullServiceBackend::new()), Some(reason))
+                    }
+                }
             }
         }
     }

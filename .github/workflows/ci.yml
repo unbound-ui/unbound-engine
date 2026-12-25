@@ -32,7 +32,7 @@ permissions:
   contents: read
 
 env:
-  EXTRA_APT_PACKAGES: libudev-dev
+  EXTRA_APT_PACKAGES: libudev-dev libasound2-dev
 
 jobs:
   pr-plan:

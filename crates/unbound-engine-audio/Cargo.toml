@@ -11,7 +11,7 @@ audio-output = ["dep:kira"]
 unbound-engine-core = { workspace = true }
 kira = { workspace = true, default-features = false, features = ["ogg", "vorbis", "wav", "pcm"], optional = true }
 
-[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 kira = { workspace = true, default-features = false, features = ["cpal", "ogg", "vorbis", "wav", "pcm"], optional = true }
 
 [lints]

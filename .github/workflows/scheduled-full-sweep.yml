@@ -24,7 +24,7 @@ permissions:
   actions: write
 
 env:
-  EXTRA_APT_PACKAGES: libudev-dev
+  EXTRA_APT_PACKAGES: libudev-dev libasound2-dev
 
 jobs:
   watermark-check:
