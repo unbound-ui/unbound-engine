@@ -13,6 +13,7 @@
 
 mod w4_focus_and_projection;
 mod w5_hud_pool_and_anchors;
+mod w5_minimap_and_floating_text;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
