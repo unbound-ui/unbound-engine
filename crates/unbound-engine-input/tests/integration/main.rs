@@ -877,7 +877,7 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
         replay.header.initial_layered_hash
     );
     let head_ticks: Vec<u64> = head_slice.frames.iter().map(|f| f.tick).collect();
-    assert_eq!(head_ticks, vec![10]);
+    assert_eq!(head_ticks, vec![0, 10]);
     let head_bytes = head_slice.to_bytes();
     assert_eq!(ReplayFile::from_bytes(&head_bytes), Ok(head_slice));
 
