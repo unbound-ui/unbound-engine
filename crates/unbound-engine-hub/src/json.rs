@@ -10,6 +10,8 @@ pub(crate) enum JsonValue {
     Null,
     /// JSON boolean.
     Bool(bool),
+    /// Signed integer value.
+    I64(i64),
     /// Unsigned integer value.
     U64(u64),
     /// UTF-8 string value.
@@ -58,6 +60,9 @@ fn write_pretty(value: &JsonValue, indent: usize, out: &mut String) {
         JsonValue::Null => out.push_str("null"),
         JsonValue::Bool(true) => out.push_str("true"),
         JsonValue::Bool(false) => out.push_str("false"),
+        JsonValue::I64(num) => {
+            let _ = write!(out, "{num}");
+        }
         JsonValue::U64(num) => {
             let _ = write!(out, "{num}");
         }

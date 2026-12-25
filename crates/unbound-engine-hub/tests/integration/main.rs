@@ -1,5 +1,6 @@
 //! Consolidated headless integration tests for `unbound-engine-hub`.
 
+mod bundle_cli;
 mod doctor_scaffold;
 mod invariants_replay_diff;
 
@@ -89,6 +90,13 @@ impl ParsedJson {
     fn as_u64(&self) -> u64 {
         match self {
             Self::Number(raw) => raw.parse::<u64>().expect("valid u64 JSON number"),
+            other => panic!("expected JSON number, got {other:?}"),
+        }
+    }
+
+    fn as_i64(&self) -> i64 {
+        match self {
+            Self::Number(raw) => raw.parse::<i64>().expect("valid i64 JSON number"),
             other => panic!("expected JSON number, got {other:?}"),
         }
     }

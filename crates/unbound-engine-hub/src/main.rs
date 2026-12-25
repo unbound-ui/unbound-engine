@@ -28,6 +28,8 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ValidationFailed { report, .. }
         | HubError::ScaffoldFailed { report, .. }
         | HubError::ReplayDiverged { report, .. }
+        | HubError::BundleFailed { report, .. }
+        | HubError::BundleChanged { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
