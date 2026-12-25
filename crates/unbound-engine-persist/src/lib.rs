@@ -4,6 +4,7 @@
 //! 100% 纯 CPU 无头确定性可测，严禁引入 `rkyv`、`HashMap` 无序遍历或具体游戏玩法耦合。
 
 pub mod config;
+pub mod diff;
 pub mod envelope;
 pub mod error;
 pub mod id;
@@ -14,10 +15,15 @@ pub use config::{
     DefId, DenseTable, ValidatableDb, ValidationError, ValidationErrorKind, ValidationReport,
     load_config_db, load_preferences_toml, parse_ron_strict, save_preferences_toml,
 };
+pub use diff::{SnapshotDiff, SnapshotEntryDiff};
 pub use envelope::{
-    ChecksumKind, CompressionKind, ENVELOPE_FIXED_HEADER_LEN, ENVELOPE_MAGIC, ENVELOPE_VERSION,
-    EnvelopeHeader, PayloadEncoding, SlotPreview, decode_envelope, decode_payload, encode_envelope,
-    encode_payload, peek_header,
+    ChecksumKind, CompressionKind, DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES,
+    ENVELOPE_FIXED_HEADER_LEN, ENVELOPE_MAGIC, ENVELOPE_VERSION, EnvelopeHeader,
+    EnvelopeIntegrityReport, PayloadEncoding, SlotPreview, compute_content_digest,
+    compute_content_digest_hex, decode_envelope, decode_envelope_with_limit, decode_payload,
+    decode_payload_with_depth, encode_envelope, encode_payload, peek_header,
+    peek_header_with_limit, validate_payload_structure, verify_content_digest,
+    verify_envelope_integrity, verify_envelope_integrity_with_limit,
 };
 pub use error::{PersistError, PersistResult};
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};

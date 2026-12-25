@@ -30,6 +30,12 @@ pub const ENVELOPE_VERSION: u16 = 1;
 /// 固定二进制信封头字节长度。
 pub const ENVELOPE_FIXED_HEADER_LEN: usize = 24;
 
+/// Default upper bound (64 MiB) on declared payload bytes to prevent OOM pre-allocation.
+pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default maximum container nesting depth for RON and MessagePack payloads.
+pub const DEFAULT_MAX_NESTING_DEPTH: usize = 64;
+
 /// 载荷编码模式：Dev 选用可读 `RON`，Ship 选用自描述 `rmp-serde` named 模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -124,6 +130,24 @@ impl ChecksumKind {
             Self::Blake3 => blake3::hash(data).as_bytes().to_vec(),
         }
     }
+
+    /// Verifies that `data` matches `expected_digest` under this checksum algorithm.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PersistError::ChecksumMismatch`] when the computed digest differs.
+    pub fn verify(self, data: &[u8], expected_digest: &[u8]) -> PersistResult<()> {
+        let computed = self.compute(data);
+        if computed.as_slice() == expected_digest {
+            Ok(())
+        } else {
+            Err(PersistError::ChecksumMismatch {
+                kind: self,
+                expected: encode_hex(expected_digest),
+                actual: encode_hex(&computed),
+            })
+        }
+    }
 }
 
 /// 槽位预览元数据，存储在信封头之后，无需反序列化完整业务载荷即可展示存档列表信息。
@@ -159,6 +183,40 @@ pub struct EnvelopeHeader {
     pub preview: SlotPreview,
 }
 
+/// Deterministic integrity verification report for a binary save envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvelopeIntegrityReport {
+    /// Validated envelope header and slot preview metadata.
+    pub header: EnvelopeHeader,
+    /// Lowercase hexadecimal string of the envelope's trailing checksum.
+    pub checksum_hex: String,
+    /// Deterministic 32-byte BLAKE3 content digest over the entire envelope byte stream.
+    pub content_digest: [u8; 32],
+    /// Total verified byte length of the envelope.
+    pub total_bytes: usize,
+}
+
+/// Computes a deterministic 32-byte BLAKE3 content digest over arbitrary bytes.
+#[must_use]
+pub fn compute_content_digest(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// Computes a lowercase hexadecimal BLAKE3 content digest over arbitrary bytes.
+#[must_use]
+pub fn compute_content_digest_hex(bytes: &[u8]) -> String {
+    encode_hex(&compute_content_digest(bytes))
+}
+
+/// Verifies that `bytes` matches an expected 32-byte BLAKE3 content digest.
+///
+/// # Errors
+///
+/// Returns [`PersistError::ChecksumMismatch`] when the computed digest does not match.
+pub fn verify_content_digest(bytes: &[u8], expected_digest: &[u8; 32]) -> PersistResult<()> {
+    ChecksumKind::Blake3.verify(bytes, expected_digest)
+}
+
 /// 按指定编码模式将任意可序列化载荷编码为字节数组。
 ///
 /// # Errors
@@ -188,6 +246,21 @@ pub fn decode_payload<T: DeserializeOwned>(
     bytes: &[u8],
     encoding: PayloadEncoding,
 ) -> PersistResult<T> {
+    decode_payload_with_depth(bytes, encoding, DEFAULT_MAX_NESTING_DEPTH)
+}
+
+/// Decodes a payload with an explicit maximum container nesting depth limit.
+///
+/// # Errors
+///
+/// Returns [`PersistError::NestingDepthExceeded`], [`PersistError::MalformedPayload`],
+/// [`PersistError::RonDecode`], or [`PersistError::MsgPackDecode`] on invalid input.
+pub fn decode_payload_with_depth<T: DeserializeOwned>(
+    bytes: &[u8],
+    encoding: PayloadEncoding,
+    max_depth: usize,
+) -> PersistResult<T> {
+    validate_payload_structure(bytes, encoding, max_depth)?;
     match encoding {
         PayloadEncoding::Ron => {
             ron::Options::default()
@@ -200,6 +273,23 @@ pub fn decode_payload<T: DeserializeOwned>(
         PayloadEncoding::MsgPackNamed => {
             rmp_serde::from_slice(bytes).map_err(|err| PersistError::MsgPackDecode(err.to_string()))
         }
+    }
+}
+
+/// Validates raw payload bytes for nesting depth and structural safety without recursion.
+///
+/// # Errors
+///
+/// Returns [`PersistError::NestingDepthExceeded`] or [`PersistError::MalformedPayload`]
+/// when the input is over-nested, truncated, or contains impossible container lengths.
+pub fn validate_payload_structure(
+    bytes: &[u8],
+    encoding: PayloadEncoding,
+    max_depth: usize,
+) -> PersistResult<()> {
+    match encoding {
+        PayloadEncoding::Ron => validate_ron_structure(bytes, max_depth),
+        PayloadEncoding::MsgPackNamed => validate_msgpack_structure(bytes, max_depth),
     }
 }
 
@@ -258,7 +348,20 @@ pub fn encode_envelope(
 ///
 /// 返回具体的信封结构或校验和错误变体。
 pub fn decode_envelope(bytes: &[u8]) -> PersistResult<(EnvelopeHeader, Vec<u8>)> {
-    let (header, payload_slice) = verify_and_split_envelope(bytes)?;
+    decode_envelope_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
+}
+
+/// Decodes and validates a binary envelope with an explicit maximum payload size limit.
+///
+/// # Errors
+///
+/// Returns a structured [`PersistError`] if header fields, payload size, checksum, or
+/// preview metadata fail validation.
+pub fn decode_envelope_with_limit(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<(EnvelopeHeader, Vec<u8>)> {
+    let (header, payload_slice, _) = verify_and_split_envelope(bytes, max_payload_bytes)?;
     Ok((header, payload_slice.to_vec()))
 }
 
@@ -268,11 +371,57 @@ pub fn decode_envelope(bytes: &[u8]) -> PersistResult<(EnvelopeHeader, Vec<u8>)>
 ///
 /// 当信封损坏、截断或校验和失败时返回错误。
 pub fn peek_header(bytes: &[u8]) -> PersistResult<EnvelopeHeader> {
-    let (header, _) = verify_and_split_envelope(bytes)?;
+    peek_header_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
+}
+
+/// Validates and reads an envelope header with an explicit maximum payload size limit.
+///
+/// # Errors
+///
+/// Returns a structured [`PersistError`] if the envelope is corrupted, oversized, or truncated.
+pub fn peek_header_with_limit(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<EnvelopeHeader> {
+    let (header, _, _) = verify_and_split_envelope(bytes, max_payload_bytes)?;
     Ok(header)
 }
 
-fn verify_and_split_envelope(bytes: &[u8]) -> PersistResult<(EnvelopeHeader, &[u8])> {
+/// Performs full envelope integrity, checksum, preview, and payload structural verification.
+///
+/// # Errors
+///
+/// Returns a structured [`PersistError`] when any header, size, checksum, or structural
+/// check fails.
+pub fn verify_envelope_integrity(bytes: &[u8]) -> PersistResult<EnvelopeIntegrityReport> {
+    verify_envelope_integrity_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
+}
+
+/// Performs full envelope integrity verification with an explicit maximum payload byte limit.
+///
+/// # Errors
+///
+/// Returns a structured [`PersistError`] when any header, size, checksum, or structural
+/// check fails.
+pub fn verify_envelope_integrity_with_limit(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<EnvelopeIntegrityReport> {
+    let (header, payload_slice, stored_digest) =
+        verify_and_split_envelope(bytes, max_payload_bytes)?;
+    validate_payload_structure(payload_slice, header.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
+    Ok(EnvelopeIntegrityReport {
+        header,
+        checksum_hex: encode_hex(stored_digest),
+        content_digest: compute_content_digest(bytes),
+        total_bytes: bytes.len(),
+    })
+}
+
+fn verify_and_split_envelope(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<(EnvelopeHeader, &[u8], &[u8])> {
     if bytes.len() < ENVELOPE_FIXED_HEADER_LEN {
         return Err(PersistError::TruncatedEnvelope {
             expected: ENVELOPE_FIXED_HEADER_LEN,
@@ -306,6 +455,13 @@ fn verify_and_split_envelope(bytes: &[u8]) -> PersistResult<(EnvelopeHeader, &[u
     let payload_len_u64 = u64::from_le_bytes([
         bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
     ]);
+    let max_payload_u64 = u64::try_from(max_payload_bytes).unwrap_or(u64::MAX);
+    if payload_len_u64 > max_payload_u64 {
+        return Err(PersistError::PayloadTooLarge {
+            declared: payload_len_u64,
+            max_allowed: max_payload_bytes,
+        });
+    }
     let payload_len =
         usize::try_from(payload_len_u64).map_err(|_| PersistError::PayloadLengthMismatch {
             declared: payload_len_u64,
@@ -353,16 +509,10 @@ fn verify_and_split_envelope(bytes: &[u8]) -> PersistResult<(EnvelopeHeader, &[u
 
     let signed_region = &bytes[..payload_end];
     let stored_digest = &bytes[payload_end..];
-    let computed_digest = checksum_kind.compute(signed_region);
-    if stored_digest != computed_digest.as_slice() {
-        return Err(PersistError::ChecksumMismatch {
-            kind: checksum_kind,
-            expected: encode_hex(stored_digest),
-            actual: encode_hex(&computed_digest),
-        });
-    }
+    checksum_kind.verify(signed_region, stored_digest)?;
 
     let preview_bytes = &bytes[ENVELOPE_FIXED_HEADER_LEN..preview_end];
+    validate_msgpack_structure(preview_bytes, DEFAULT_MAX_NESTING_DEPTH)?;
     let preview: SlotPreview = rmp_serde::from_slice(preview_bytes)
         .map_err(|err| PersistError::PreviewDecodeFailed(err.to_string()))?;
 
@@ -376,7 +526,336 @@ fn verify_and_split_envelope(bytes: &[u8]) -> PersistResult<(EnvelopeHeader, &[u
         preview,
     };
     let payload_slice = &bytes[preview_end..payload_end];
-    Ok((header, payload_slice))
+    Ok((header, payload_slice, stored_digest))
+}
+
+fn validate_ron_structure(bytes: &[u8], max_depth: usize) -> PersistResult<()> {
+    let text = std::str::from_utf8(bytes).map_err(|err| {
+        PersistError::MalformedPayload(format!("invalid UTF-8 in RON payload: {err}"))
+    })?;
+    let raw = text.as_bytes();
+    let mut i = 0_usize;
+    let mut depth = 0_usize;
+
+    while i < raw.len() {
+        let b = raw[i];
+        if b == b'/' && i + 1 < raw.len() {
+            if raw[i + 1] == b'/' {
+                i += 2;
+                while i < raw.len() && raw[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if raw[i + 1] == b'*' {
+                i += 2;
+                let mut comment_depth = 1_usize;
+                while i < raw.len() && comment_depth > 0 {
+                    if i + 1 < raw.len() && raw[i] == b'/' && raw[i + 1] == b'*' {
+                        comment_depth += 1;
+                        i += 2;
+                    } else if i + 1 < raw.len() && raw[i] == b'*' && raw[i + 1] == b'/' {
+                        comment_depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+        }
+
+        if b == b'"' {
+            i += 1;
+            while i < raw.len() {
+                if raw[i] == b'\\' {
+                    i = i.saturating_add(2);
+                } else if raw[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        if b == b'r' {
+            let mut j = i + 1;
+            let mut hashes = 0_usize;
+            while j < raw.len() && raw[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < raw.len() && raw[j] == b'"' {
+                i = j + 1;
+                while i < raw.len() {
+                    if raw[i] == b'"' {
+                        let mut matched = 0_usize;
+                        while matched < hashes && i + 1 + matched < raw.len() {
+                            if raw[i + 1 + matched] == b'#' {
+                                matched += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if matched == hashes {
+                            i += 1 + hashes;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+
+        if b == b'\'' {
+            i += 1;
+            while i < raw.len() {
+                if raw[i] == b'\\' {
+                    i = i.saturating_add(2);
+                } else if raw[i] == b'\'' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        match b {
+            b'(' | b'[' | b'{' => {
+                depth = depth.saturating_add(1);
+                if depth > max_depth {
+                    return Err(PersistError::NestingDepthExceeded { depth, max_depth });
+                }
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Ok(())
+}
+
+fn validate_msgpack_structure(bytes: &[u8], max_depth: usize) -> PersistResult<()> {
+    if bytes.is_empty() {
+        return Err(PersistError::MalformedPayload(String::from(
+            "empty MessagePack payload",
+        )));
+    }
+
+    let mut pos = 0_usize;
+    let mut stack = vec![1_usize];
+    let mut pending_items = 1_usize;
+
+    while let Some(top) = stack.last_mut() {
+        if *top == 0 {
+            stack.pop();
+            continue;
+        }
+        *top -= 1;
+        pending_items -= 1;
+
+        let marker = read_mp_u8(bytes, &mut pos)?;
+        let container_items = match marker {
+            0x00..=0x7f | 0xc0 | 0xc2 | 0xc3 | 0xe0..=0xff => None,
+            0xc1 => {
+                return Err(PersistError::MalformedPayload(String::from(
+                    "invalid reserved MessagePack marker 0xc1",
+                )));
+            }
+            0x80..=0x8f => Some(usize::from(marker & 0x0f).saturating_mul(2)),
+            0x90..=0x9f => Some(usize::from(marker & 0x0f)),
+            0xa0..=0xbf => {
+                skip_mp_bytes(bytes, &mut pos, usize::from(marker & 0x1f))?;
+                None
+            }
+            0xc4 | 0xd9 => {
+                let len = usize::from(read_mp_u8(bytes, &mut pos)?);
+                skip_mp_bytes(bytes, &mut pos, len)?;
+                None
+            }
+            0xc5 | 0xda => {
+                let len = usize::from(read_mp_u16(bytes, &mut pos)?);
+                skip_mp_bytes(bytes, &mut pos, len)?;
+                None
+            }
+            0xc6 | 0xdb => {
+                let len = mp_u32_to_usize(read_mp_u32(bytes, &mut pos)?)?;
+                skip_mp_bytes(bytes, &mut pos, len)?;
+                None
+            }
+            0xc7 => {
+                let len = usize::from(read_mp_u8(bytes, &mut pos)?);
+                let total = len.checked_add(1).ok_or_else(|| {
+                    PersistError::MalformedPayload(String::from("MessagePack ext8 length overflow"))
+                })?;
+                skip_mp_bytes(bytes, &mut pos, total)?;
+                None
+            }
+            0xc8 => {
+                let len = usize::from(read_mp_u16(bytes, &mut pos)?);
+                let total = len.checked_add(1).ok_or_else(|| {
+                    PersistError::MalformedPayload(String::from(
+                        "MessagePack ext16 length overflow",
+                    ))
+                })?;
+                skip_mp_bytes(bytes, &mut pos, total)?;
+                None
+            }
+            0xc9 => {
+                let len = mp_u32_to_usize(read_mp_u32(bytes, &mut pos)?)?;
+                let total = len.checked_add(1).ok_or_else(|| {
+                    PersistError::MalformedPayload(String::from(
+                        "MessagePack ext32 length overflow",
+                    ))
+                })?;
+                skip_mp_bytes(bytes, &mut pos, total)?;
+                None
+            }
+            0xca | 0xce | 0xd2 => {
+                skip_mp_bytes(bytes, &mut pos, 4)?;
+                None
+            }
+            0xcb | 0xcf | 0xd3 => {
+                skip_mp_bytes(bytes, &mut pos, 8)?;
+                None
+            }
+            0xcc | 0xd0 => {
+                skip_mp_bytes(bytes, &mut pos, 1)?;
+                None
+            }
+            0xcd | 0xd1 | 0xd4 => {
+                skip_mp_bytes(bytes, &mut pos, 2)?;
+                None
+            }
+            0xd5 => {
+                skip_mp_bytes(bytes, &mut pos, 3)?;
+                None
+            }
+            0xd6 => {
+                skip_mp_bytes(bytes, &mut pos, 5)?;
+                None
+            }
+            0xd7 => {
+                skip_mp_bytes(bytes, &mut pos, 9)?;
+                None
+            }
+            0xd8 => {
+                skip_mp_bytes(bytes, &mut pos, 17)?;
+                None
+            }
+            0xdc => Some(usize::from(read_mp_u16(bytes, &mut pos)?)),
+            0xdd => Some(mp_u32_to_usize(read_mp_u32(bytes, &mut pos)?)?),
+            0xde => {
+                let pairs = usize::from(read_mp_u16(bytes, &mut pos)?);
+                Some(pairs.checked_mul(2).ok_or_else(|| {
+                    PersistError::MalformedPayload(String::from(
+                        "MessagePack map16 length overflow",
+                    ))
+                })?)
+            }
+            0xdf => {
+                let pairs = mp_u32_to_usize(read_mp_u32(bytes, &mut pos)?)?;
+                Some(pairs.checked_mul(2).ok_or_else(|| {
+                    PersistError::MalformedPayload(String::from(
+                        "MessagePack map32 length overflow",
+                    ))
+                })?)
+            }
+        };
+
+        if let Some(items) = container_items {
+            let next_depth = stack.len();
+            if next_depth > max_depth {
+                return Err(PersistError::NestingDepthExceeded {
+                    depth: next_depth,
+                    max_depth,
+                });
+            }
+            let remaining = bytes.len().saturating_sub(pos);
+            let new_pending = pending_items.checked_add(items).ok_or_else(|| {
+                PersistError::MalformedPayload(String::from(
+                    "MessagePack declared container length overflow",
+                ))
+            })?;
+            if new_pending > remaining {
+                return Err(PersistError::MalformedPayload(format!(
+                    "MessagePack declared {new_pending} pending element(s) with only {remaining} byte(s) remaining"
+                )));
+            }
+            if items > 0 {
+                stack.push(items);
+                pending_items = new_pending;
+                continue;
+            }
+        }
+
+        while matches!(stack.last(), Some(0)) {
+            stack.pop();
+        }
+    }
+
+    if pos != bytes.len() {
+        return Err(PersistError::MalformedPayload(format!(
+            "trailing {trailing} byte(s) after MessagePack root value",
+            trailing = bytes.len().saturating_sub(pos)
+        )));
+    }
+
+    Ok(())
+}
+
+fn read_mp_u8(bytes: &[u8], pos: &mut usize) -> PersistResult<u8> {
+    let Some(&byte) = bytes.get(*pos) else {
+        return Err(PersistError::MalformedPayload(String::from(
+            "unexpected end of MessagePack input",
+        )));
+    };
+    *pos += 1;
+    Ok(byte)
+}
+
+fn read_mp_u16(bytes: &[u8], pos: &mut usize) -> PersistResult<u16> {
+    let b0 = read_mp_u8(bytes, pos)?;
+    let b1 = read_mp_u8(bytes, pos)?;
+    Ok(u16::from_be_bytes([b0, b1]))
+}
+
+fn read_mp_u32(bytes: &[u8], pos: &mut usize) -> PersistResult<u32> {
+    let b0 = read_mp_u8(bytes, pos)?;
+    let b1 = read_mp_u8(bytes, pos)?;
+    let b2 = read_mp_u8(bytes, pos)?;
+    let b3 = read_mp_u8(bytes, pos)?;
+    Ok(u32::from_be_bytes([b0, b1, b2, b3]))
+}
+
+fn mp_u32_to_usize(len: u32) -> PersistResult<usize> {
+    usize::try_from(len).map_err(|_| {
+        PersistError::MalformedPayload(format!(
+            "MessagePack declared length {len} exceeds platform usize"
+        ))
+    })
+}
+
+fn skip_mp_bytes(bytes: &[u8], pos: &mut usize, count: usize) -> PersistResult<()> {
+    let end = pos.checked_add(count).ok_or_else(|| {
+        PersistError::MalformedPayload(String::from("MessagePack byte length overflow"))
+    })?;
+    if end > bytes.len() {
+        return Err(PersistError::MalformedPayload(format!(
+            "MessagePack truncated: needed {count} byte(s), only {} remaining",
+            bytes.len().saturating_sub(*pos)
+        )));
+    }
+    *pos = end;
+    Ok(())
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -397,7 +876,9 @@ mod tests {
 
     use super::{
         ChecksumKind, ENVELOPE_MAGIC, ENVELOPE_VERSION, PayloadEncoding, SlotPreview,
-        decode_envelope, decode_payload, encode_envelope, encode_payload, peek_header,
+        compute_content_digest, decode_envelope, decode_envelope_with_limit, decode_payload,
+        encode_envelope, encode_payload, peek_header, validate_payload_structure,
+        verify_content_digest, verify_envelope_integrity,
     };
     use crate::error::PersistError;
 
@@ -512,5 +993,65 @@ mod tests {
         wrong_magic[0..4].copy_from_slice(b"NOPE");
         let err = decode_envelope(&wrong_magic);
         assert!(matches!(err, Err(PersistError::InvalidMagic { .. })));
+    }
+
+    #[test]
+    fn integrity_report_content_digest_and_hardening_guards_work() {
+        let payload = sample_payload();
+        let preview = sample_preview();
+        let Ok(raw_bytes) = encode_payload(&payload, PayloadEncoding::MsgPackNamed) else {
+            panic!("encode_payload failed");
+        };
+        let Ok(envelope_bytes) = encode_envelope(
+            2,
+            PayloadEncoding::MsgPackNamed,
+            ChecksumKind::Blake3,
+            &preview,
+            &raw_bytes,
+        ) else {
+            panic!("encode_envelope failed");
+        };
+
+        let Ok(report) = verify_envelope_integrity(&envelope_bytes) else {
+            panic!("verify_envelope_integrity failed");
+        };
+        assert_eq!(report.total_bytes, envelope_bytes.len());
+        assert_eq!(
+            report.content_digest,
+            compute_content_digest(&envelope_bytes)
+        );
+        assert!(verify_content_digest(&envelope_bytes, &report.content_digest).is_ok());
+
+        let mut wrong_digest = report.content_digest;
+        wrong_digest[0] ^= 0xff;
+        assert!(matches!(
+            verify_content_digest(&envelope_bytes, &wrong_digest),
+            Err(PersistError::ChecksumMismatch { .. })
+        ));
+
+        let oversize = decode_envelope_with_limit(&envelope_bytes, 4);
+        assert!(matches!(
+            oversize,
+            Err(PersistError::PayloadTooLarge { .. })
+        ));
+
+        let deep_ron = format!("{}{}", "(".repeat(100), ")".repeat(100));
+        assert!(matches!(
+            validate_payload_structure(deep_ron.as_bytes(), PayloadEncoding::Ron, 64),
+            Err(PersistError::NestingDepthExceeded { .. })
+        ));
+
+        let mut deep_mp = vec![0x91_u8; 80];
+        deep_mp.push(0x01);
+        assert!(matches!(
+            validate_payload_structure(&deep_mp, PayloadEncoding::MsgPackNamed, 64),
+            Err(PersistError::NestingDepthExceeded { .. })
+        ));
+
+        let oom_mp = [0xdd_u8, 0xff, 0xff, 0xff, 0xff];
+        assert!(matches!(
+            validate_payload_structure(&oom_mp, PayloadEncoding::MsgPackNamed, 64),
+            Err(PersistError::MalformedPayload(_))
+        ));
     }
 }

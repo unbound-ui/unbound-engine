@@ -3,15 +3,15 @@
 //! 通过显式 `SaveData<T>` DTO 与 `PersistentId` 解耦运行时 `hecs::World` 布局；
 //! 支持历史版本按 `v -> v + 1` 顺序链路升级迁移，同时拒绝加载高于当前运行版本的未来存档。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::envelope::{
-    ChecksumKind, EnvelopeHeader, PayloadEncoding, SlotPreview, decode_envelope, decode_payload,
-    encode_envelope, encode_payload,
+    ChecksumKind, DEFAULT_MAX_PAYLOAD_BYTES, EnvelopeHeader, PayloadEncoding, SlotPreview,
+    decode_envelope_with_limit, decode_payload, encode_envelope, encode_payload,
 };
 use crate::error::{PersistError, PersistResult};
 use crate::id::PersistentIdGenerator;
@@ -50,14 +50,20 @@ impl<T> SaveData<T> {
     }
 }
 
-/// 单个版本步进迁移闭包类型：将 `from_version` 的编码载荷字节转换为 `from_version + 1` 的编码载荷字节。
+/// Single migration step closure converting encoded bytes from `from_version` to its next version.
 type MigrationFn =
     Box<dyn Fn(PayloadEncoding, &[u8]) -> PersistResult<Vec<u8>> + Send + Sync + 'static>;
+
+struct MigrationStep {
+    to_version: u32,
+    func: MigrationFn,
+}
 
 /// 顺序版本迁移注册表（基于 `BTreeMap`，无 `HashMap`）。
 #[derive(Default)]
 pub struct MigrationRegistry {
-    steps: BTreeMap<u32, MigrationFn>,
+    steps: BTreeMap<u32, MigrationStep>,
+    duplicate_registrations: Vec<u32>,
 }
 
 impl MigrationRegistry {
@@ -67,17 +73,21 @@ impl MigrationRegistry {
         Self::default()
     }
 
-    /// 注册一条强类型版本步进迁移钩子（`from_version -> from_version + 1`）。
-    ///
-    /// 钩子自动适配当前信封所使用的 `PayloadEncoding`（Dev `RON` 或 Ship `rmp-serde` named）。
-    pub fn register_typed<From, To, F>(&mut self, from_version: u32, migrate: F) -> &mut Self
+    fn insert_step(&mut self, from_version: u32, to_version: u32, func: MigrationFn) {
+        if self.steps.contains_key(&from_version) {
+            self.duplicate_registrations.push(from_version);
+        }
+        self.steps
+            .insert(from_version, MigrationStep { to_version, func });
+    }
+
+    fn build_typed_step<From, To, F>(from_version: u32, to_version: u32, migrate: F) -> MigrationFn
     where
         From: DeserializeOwned,
         To: Serialize,
         F: Fn(From) -> PersistResult<To> + Send + Sync + 'static,
     {
-        let to_version = from_version.saturating_add(1);
-        let step: MigrationFn = Box::new(move |encoding, raw_bytes| {
+        Box::new(move |encoding, raw_bytes| {
             let old_val: From = decode_payload(raw_bytes, encoding).map_err(|err| {
                 PersistError::MigrationFailed {
                     from: from_version,
@@ -91,9 +101,52 @@ impl MigrationRegistry {
                 to: to_version,
                 message: err.to_string(),
             })
-        });
-        self.steps.insert(from_version, step);
+        })
+    }
+
+    /// Registers a typed single-step migration hook (`from_version -> from_version + 1`).
+    ///
+    /// Automatically adapts to the envelope's `PayloadEncoding` (Dev RON or Ship MessagePack).
+    pub fn register_typed<From, To, F>(&mut self, from_version: u32, migrate: F) -> &mut Self
+    where
+        From: DeserializeOwned,
+        To: Serialize,
+        F: Fn(From) -> PersistResult<To> + Send + Sync + 'static,
+    {
+        let to_version = from_version.saturating_add(1);
+        let step = Self::build_typed_step(from_version, to_version, migrate);
+        self.insert_step(from_version, to_version, step);
         self
+    }
+
+    /// Registers a typed migration edge (`from_version -> to_version`), rejecting duplicates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PersistError::DuplicateMigration`] if `from_version` is already registered.
+    pub fn try_register_typed<From, To, F>(
+        &mut self,
+        from_version: u32,
+        to_version: u32,
+        migrate: F,
+    ) -> PersistResult<&mut Self>
+    where
+        From: DeserializeOwned,
+        To: Serialize,
+        F: Fn(From) -> PersistResult<To> + Send + Sync + 'static,
+    {
+        if self.steps.contains_key(&from_version) {
+            return Err(PersistError::DuplicateMigration { from: from_version });
+        }
+        let step = Self::build_typed_step(from_version, to_version, migrate);
+        self.steps.insert(
+            from_version,
+            MigrationStep {
+                to_version,
+                func: step,
+            },
+        );
+        Ok(self)
     }
 
     /// 注册一条原始字节级迁移钩子（`from_version -> from_version + 1`）。
@@ -101,8 +154,50 @@ impl MigrationRegistry {
     where
         F: Fn(PayloadEncoding, &[u8]) -> PersistResult<Vec<u8>> + Send + Sync + 'static,
     {
-        self.steps.insert(from_version, Box::new(migrate));
+        let to_version = from_version.saturating_add(1);
+        self.insert_step(from_version, to_version, Box::new(migrate));
         self
+    }
+
+    /// Registers a raw byte migration edge (`from_version -> to_version`) for version jumps.
+    pub fn register_jump_raw<F>(
+        &mut self,
+        from_version: u32,
+        to_version: u32,
+        migrate: F,
+    ) -> &mut Self
+    where
+        F: Fn(PayloadEncoding, &[u8]) -> PersistResult<Vec<u8>> + Send + Sync + 'static,
+    {
+        self.insert_step(from_version, to_version, Box::new(migrate));
+        self
+    }
+
+    /// Registers a raw byte migration edge (`from_version -> to_version`), rejecting duplicates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PersistError::DuplicateMigration`] if `from_version` is already registered.
+    pub fn try_register_raw<F>(
+        &mut self,
+        from_version: u32,
+        to_version: u32,
+        migrate: F,
+    ) -> PersistResult<&mut Self>
+    where
+        F: Fn(PayloadEncoding, &[u8]) -> PersistResult<Vec<u8>> + Send + Sync + 'static,
+    {
+        if self.steps.contains_key(&from_version) {
+            return Err(PersistError::DuplicateMigration { from: from_version });
+        }
+        self.steps.insert(
+            from_version,
+            MigrationStep {
+                to_version,
+                func: Box::new(migrate),
+            },
+        );
+        Ok(self)
     }
 
     /// 判断是否已注册从 `from_version` 出发的步进迁移钩子。
@@ -111,11 +206,116 @@ impl MigrationRegistry {
         self.steps.contains_key(&from_version)
     }
 
+    /// Returns the registered target schema version for `from_version`, if any.
+    #[must_use]
+    pub fn target_of(&self, from_version: u32) -> Option<u32> {
+        self.steps.get(&from_version).map(|step| step.to_version)
+    }
+
+    fn detect_any_cycle(&self) -> PersistResult<()> {
+        for &start in self.steps.keys() {
+            let mut visited = BTreeSet::new();
+            let mut cur = start;
+            while let Some(step) = self.steps.get(&cur) {
+                if !visited.insert(cur) {
+                    return Err(PersistError::MigrationCycle { version: cur });
+                }
+                cur = step.to_version;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates that an acyclic migration path exists from `from_version` to `target_version`.
+    ///
+    /// Returns the ordered sequence of visited schema versions starting with `from_version`
+    /// and ending with `target_version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PersistError::DuplicateMigration`], [`PersistError::MigrationCycle`],
+    /// [`PersistError::VersionTooNew`], or [`PersistError::MissingMigration`].
+    pub fn validate_chain(
+        &self,
+        from_version: u32,
+        target_version: u32,
+    ) -> PersistResult<Vec<u32>> {
+        if let Some(&dup) = self.duplicate_registrations.first() {
+            return Err(PersistError::DuplicateMigration { from: dup });
+        }
+        self.detect_any_cycle()?;
+
+        if from_version > target_version {
+            return Err(PersistError::VersionTooNew {
+                found: from_version,
+                current: target_version,
+            });
+        }
+
+        let mut path = vec![from_version];
+        let mut visited = BTreeSet::new();
+        let mut version = from_version;
+
+        while version != target_version {
+            if !visited.insert(version) {
+                return Err(PersistError::MigrationCycle { version });
+            }
+            let step = self
+                .steps
+                .get(&version)
+                .ok_or(PersistError::MissingMigration {
+                    from: version,
+                    to: version.saturating_add(1),
+                })?;
+            if step.to_version > target_version {
+                return Err(PersistError::VersionTooNew {
+                    found: step.to_version,
+                    current: target_version,
+                });
+            }
+            version = step.to_version;
+            path.push(version);
+        }
+
+        Ok(path)
+    }
+
+    /// Validates that every schema version in `min_version..target_version` has a complete,
+    /// acyclic, duplicate-free migration path to `target_version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PersistError::DuplicateMigration`], [`PersistError::MigrationCycle`],
+    /// [`PersistError::VersionTooNew`], or [`PersistError::MissingMigration`].
+    pub fn validate_contiguous_range(
+        &self,
+        min_version: u32,
+        target_version: u32,
+    ) -> PersistResult<()> {
+        if let Some(&dup) = self.duplicate_registrations.first() {
+            return Err(PersistError::DuplicateMigration { from: dup });
+        }
+        self.detect_any_cycle()?;
+
+        if min_version > target_version {
+            return Err(PersistError::VersionTooNew {
+                found: min_version,
+                current: target_version,
+            });
+        }
+
+        for version in min_version..target_version {
+            let _ = self.validate_chain(version, target_version)?;
+        }
+        Ok(())
+    }
+
     /// 将载荷字节从 `from_version` 顺序推进迁移至 `target_version`。
     ///
     /// # Errors
     ///
     /// 若 `from_version > target_version` 返回 [`PersistError::VersionTooNew`]；
+    /// Returns [`PersistError::MigrationCycle`] if a cycle is detected.
     /// 若中间任一版本缺失迁移钩子返回 [`PersistError::MissingMigration`]。
     pub fn migrate_bytes(
         &self,
@@ -133,17 +333,27 @@ impl MigrationRegistry {
 
         let mut version = from_version;
         let mut current_bytes = initial_bytes;
-        while version < target_version {
-            let next_version = version.saturating_add(1);
+        let mut visited = BTreeSet::new();
+
+        while version != target_version {
+            if !visited.insert(version) {
+                return Err(PersistError::MigrationCycle { version });
+            }
             let step = self
                 .steps
                 .get(&version)
                 .ok_or(PersistError::MissingMigration {
                     from: version,
-                    to: next_version,
+                    to: version.saturating_add(1),
                 })?;
-            current_bytes = step(encoding, &current_bytes)?;
-            version = next_version;
+            if step.to_version > target_version {
+                return Err(PersistError::VersionTooNew {
+                    found: step.to_version,
+                    current: target_version,
+                });
+            }
+            current_bytes = (step.func)(encoding, &current_bytes)?;
+            version = step.to_version;
         }
         Ok(current_bytes)
     }
@@ -195,9 +405,26 @@ where
         self.current_version
     }
 
+    /// Returns a read-only reference to the migration registry.
+    #[must_use]
+    pub fn migrations(&self) -> &MigrationRegistry {
+        &self.migrations
+    }
+
     /// 获取可变迁移注册表引用，用于挂接历史版本迁移钩子。
     pub fn migrations_mut(&mut self) -> &mut MigrationRegistry {
         &mut self.migrations
+    }
+
+    /// Validates that every schema version from `min_supported_version` up to `current_version`
+    /// has a complete, acyclic, duplicate-free migration path.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first migration chain validation error encountered.
+    pub fn validate_migrations(&self, min_supported_version: u32) -> PersistResult<()> {
+        self.migrations
+            .validate_contiguous_range(min_supported_version, self.current_version)
     }
 
     /// 使用默认编码模式与默认校验和算法打包存档为二进制信封。
@@ -237,7 +464,21 @@ where
     ///
     /// 当信封损坏、校验和不匹配、版本高于当前版本、缺少迁移步骤或解码失败时返回错误。
     pub fn decode(&self, bytes: &[u8]) -> PersistResult<LoadedSave<T>> {
-        let (header, payload_bytes) = decode_envelope(bytes)?;
+        self.decode_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
+    }
+
+    /// Validates, unpacks, migrates, and decodes a save envelope with an explicit payload limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured [`PersistError`] if envelope integrity, size limits, schema migration,
+    /// or payload decoding fails.
+    pub fn decode_with_limit(
+        &self,
+        bytes: &[u8],
+        max_payload_bytes: usize,
+    ) -> PersistResult<LoadedSave<T>> {
+        let (header, payload_bytes) = decode_envelope_with_limit(bytes, max_payload_bytes)?;
         let original_version = header.schema_version;
 
         if original_version > self.current_version {
@@ -272,7 +513,7 @@ where
 mod tests {
     use serde::{Deserialize, Serialize};
 
-    use super::{SaveCodec, SaveData};
+    use super::{MigrationRegistry, SaveCodec, SaveData};
     use crate::envelope::{ChecksumKind, PayloadEncoding, SlotPreview};
     use crate::error::PersistError;
     use crate::id::{PersistentId, PersistentIdGenerator};
@@ -353,6 +594,8 @@ mod tests {
                     },
                 })
             });
+
+        assert!(v3_codec.validate_migrations(1).is_ok());
 
         for encoding in [PayloadEncoding::Ron, PayloadEncoding::MsgPackNamed] {
             let v1_codec = SaveCodec::<SaveData<SnapshotV1>>::new(1, encoding, ChecksumKind::Crc32);
@@ -435,6 +678,40 @@ mod tests {
         assert!(matches!(
             v3_codec.decode(&v1_bytes),
             Err(PersistError::MissingMigration { from: 1, to: 2 })
+        ));
+    }
+
+    #[test]
+    fn migration_chain_validation_detects_cycles_gaps_and_duplicates() {
+        let mut cycle_reg = MigrationRegistry::new();
+        cycle_reg
+            .register_jump_raw(1, 2, |_, bytes| Ok(bytes.to_vec()))
+            .register_jump_raw(2, 1, |_, bytes| Ok(bytes.to_vec()));
+        assert!(matches!(
+            cycle_reg.validate_chain(1, 3),
+            Err(PersistError::MigrationCycle { .. })
+        ));
+        assert!(matches!(
+            cycle_reg.migrate_bytes(1, 3, PayloadEncoding::MsgPackNamed, Vec::new()),
+            Err(PersistError::MigrationCycle { .. })
+        ));
+
+        let mut dup_reg = MigrationRegistry::new();
+        assert!(
+            dup_reg
+                .try_register_raw(1, 2, |_, bytes| Ok(bytes.to_vec()))
+                .is_ok()
+        );
+        assert!(matches!(
+            dup_reg.try_register_raw(1, 3, |_, bytes| Ok(bytes.to_vec())),
+            Err(PersistError::DuplicateMigration { from: 1 })
+        ));
+
+        let mut gap_reg = MigrationRegistry::new();
+        gap_reg.register_raw(1, |_, bytes| Ok(bytes.to_vec()));
+        assert!(matches!(
+            gap_reg.validate_contiguous_range(1, 3),
+            Err(PersistError::MissingMigration { from: 2, to: 3 })
         ));
     }
 }
