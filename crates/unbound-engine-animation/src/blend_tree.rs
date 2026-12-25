@@ -530,33 +530,39 @@ impl BlendSpace1D {
             return out;
         }
 
-        // 多条目归一化：将最大项作为残差吸收项，保证 f32 求和精确等于 1.0。
-        let mut max_idx = 0usize;
-        for (idx, item) in items.iter().enumerate().skip(1) {
-            if item.1 > items[max_idx].1 {
-                max_idx = idx;
-            }
-        }
-
-        let mut weights_f32 = vec![0.0_f32; items.len()];
-        let mut other_sum = 0.0_f32;
-        for (idx, item) in items.iter().enumerate() {
-            if idx != max_idx {
-                let w = (item.1 as f32).clamp(0.0, 1.0);
-                weights_f32[idx] = w;
-                other_sum += w;
-            }
-        }
-        weights_f32[max_idx] = (1.0_f32 - other_sum).clamp(0.0, 1.0);
-
+        // 多条目归一化：先按左到右 f32 累加前缀项，再由末项精确吸收残差，
+        // 保证 `out.iter().map(|w| w.weight).sum::<f32>() == 1.0_f32` 逐比特成立。
         let mut out = Vec::with_capacity(items.len());
-        for ((clip_index, _, speed), weight) in items.into_iter().zip(weights_f32) {
-            if weight > 0.0 {
-                out.push(BlendSampleWeight {
-                    clip_index,
-                    weight,
-                    speed,
-                });
+        let last_idx = items.len() - 1;
+        let mut prefix_sum = 0.0_f32;
+
+        for (idx, (clip_index, norm_w, speed)) in items.into_iter().enumerate() {
+            if idx == last_idx {
+                if prefix_sum < 1.0_f32 {
+                    let mut rem = (1.0_f32 - prefix_sum).clamp(0.0, 1.0);
+                    if prefix_sum + rem < 1.0_f32 {
+                        rem = rem.next_up();
+                    } else if prefix_sum + rem > 1.0_f32 {
+                        rem = rem.next_down();
+                    }
+                    if rem > 0.0 {
+                        out.push(BlendSampleWeight {
+                            clip_index,
+                            weight: rem,
+                            speed,
+                        });
+                    }
+                }
+            } else {
+                let w = (norm_w as f32).clamp(0.0, 1.0);
+                if w > 0.0 && prefix_sum + w < 1.0_f32 {
+                    prefix_sum += w;
+                    out.push(BlendSampleWeight {
+                        clip_index,
+                        weight: w,
+                        speed,
+                    });
+                }
             }
         }
         if out.len() == 1 {
