@@ -88,6 +88,13 @@ pub enum AnimationError {
         /// 本次待追加的关节数量。
         count: usize,
     },
+    /// Bone mask length does not match the target skeleton joint count.
+    InvalidBoneMaskLength {
+        /// Number of weights in the bone mask.
+        mask_len: usize,
+        /// Number of joints in the target skeleton.
+        joint_count: usize,
+    },
 }
 
 impl fmt::Display for AnimationError {
@@ -153,6 +160,15 @@ impl fmt::Display for AnimationError {
                 write!(
                     f,
                     "skinning palette overflow at offset {offset} with {count} joints"
+                )
+            }
+            Self::InvalidBoneMaskLength {
+                mask_len,
+                joint_count,
+            } => {
+                write!(
+                    f,
+                    "bone mask length {mask_len} does not match skeleton joint count {joint_count}"
                 )
             }
         }

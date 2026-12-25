@@ -119,6 +119,99 @@ impl BoneMask {
     pub fn weights(&self) -> &[f32] {
         &self.weights
     }
+
+    /// Sets a single joint weight with explicit bounds validation.
+    pub fn try_set_weight(
+        &mut self,
+        joint_index: usize,
+        weight: f32,
+    ) -> Result<(), AnimationError> {
+        let joint_count = self.weights.len();
+        let slot = self
+            .weights
+            .get_mut(joint_index)
+            .ok_or(AnimationError::InvalidJointIndex {
+                index: joint_index,
+                joint_count,
+            })?;
+        *slot = sanitize_weight(weight);
+        Ok(())
+    }
+
+    /// Returns `true` when the mask is empty or every joint weight is effectively zero.
+    #[must_use]
+    pub fn is_all_zero(&self) -> bool {
+        self.weights
+            .iter()
+            .all(|&weight| sanitize_weight(weight) <= 1e-6)
+    }
+
+    /// Returns the maximum sanitized joint weight, or `0.0` when empty.
+    #[must_use]
+    pub fn max_weight(&self) -> f32 {
+        self.weights
+            .iter()
+            .map(|&weight| sanitize_weight(weight))
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// Returns the sum of all sanitized joint weights, or `0.0` when empty.
+    #[must_use]
+    pub fn total_weight(&self) -> f32 {
+        self.weights
+            .iter()
+            .map(|&weight| sanitize_weight(weight))
+            .sum()
+    }
+
+    /// Deterministically validates that this mask length matches `skeleton.joint_count()`.
+    pub fn validate_for_skeleton(&self, skeleton: &Skeleton) -> Result<(), AnimationError> {
+        let joint_count = skeleton.joint_count();
+        if self.weights.len() != joint_count {
+            return Err(AnimationError::InvalidBoneMaskLength {
+                mask_len: self.weights.len(),
+                joint_count,
+            });
+        }
+        Ok(())
+    }
+
+    /// Returns a sanitized copy of this mask fitted to `skeleton.joint_count()`.
+    ///
+    /// Out-of-bounds trailing entries are truncated, and missing entries (including an empty
+    /// mask) are deterministically padded with `0.0`.
+    #[must_use]
+    pub fn fit_to_skeleton(&self, skeleton: &Skeleton) -> Self {
+        let joint_count = skeleton.joint_count();
+        let mut weights = Vec::with_capacity(joint_count);
+        for idx in 0..joint_count {
+            weights.push(sanitize_weight(self.weight(idx)));
+        }
+        Self { weights }
+    }
+
+    /// Returns a safely peak-normalized copy of this mask so the highest active joint reaches
+    /// `1.0`, or an all-zero mask of the same length when empty or all-zero.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        let peak = self.max_weight();
+        if !peak.is_finite() || peak <= 1e-6 {
+            return Self::none(self.weights.len());
+        }
+        let inv_peak = 1.0 / peak;
+        let weights = self
+            .weights
+            .iter()
+            .map(|&weight| sanitize_weight(sanitize_weight(weight) * inv_peak))
+            .collect();
+        Self { weights }
+    }
+}
+
+/// Sanitizes playback speed, mapping non-finite values to `0.0`.
+#[inline]
+fn sanitize_speed(speed: f32) -> f32 {
+    if speed.is_finite() { speed } else { 0.0 }
 }
 
 /// Sanitizes a blend or mask weight into `[0.0, 1.0]`, mapping `NaN` to `0.0`.
@@ -248,7 +341,7 @@ impl ClipPlayback {
         Self {
             clip_index,
             time: 0.0,
-            speed,
+            speed: sanitize_speed(speed),
             mode,
             weight: 1.0,
             target_weight: 1.0,
@@ -260,13 +353,14 @@ impl ClipPlayback {
     /// 构造淡入槽位。
     #[must_use]
     fn new_fade_in(clip_index: usize, mode: PlaybackMode, speed: f32, duration: f32) -> Self {
+        let clean_speed = sanitize_speed(speed);
         if duration <= 1e-6 || !duration.is_finite() {
-            return Self::new_immediate(clip_index, mode, speed);
+            return Self::new_immediate(clip_index, mode, clean_speed);
         }
         Self {
             clip_index,
             time: 0.0,
-            speed,
+            speed: clean_speed,
             mode,
             weight: 0.0,
             target_weight: 1.0,
@@ -285,11 +379,12 @@ impl ClipPlayback {
     fn start_fade_out(&mut self, duration: f32) {
         self.fading_out = true;
         self.target_weight = 0.0;
-        if duration <= 1e-6 || !duration.is_finite() {
+        let current = sanitize_weight(self.weight);
+        self.weight = current;
+        if duration <= 1e-6 || !duration.is_finite() || current <= 1e-6 {
             self.weight = 0.0;
             self.fade_rate = 0.0;
         } else {
-            let current = self.weight.max(1e-6);
             self.fade_rate = current / duration;
         }
     }
@@ -297,10 +392,18 @@ impl ClipPlayback {
 
 /// 确定性推进单槽播放时间，并在循环边界消除 `f32` 累加微小漂移（确保 `1/60s` 与 `0.1s` 均零漏零重）。
 fn advance_playback_time(prev_t: f32, dt: f32, speed: f32, duration: f32, looping: bool) -> f32 {
-    if duration <= 0.0 || !prev_t.is_finite() {
+    if !duration.is_finite() || duration <= 0.0 || !prev_t.is_finite() {
         return 0.0;
     }
-    let step = dt * speed;
+    let clean_speed = sanitize_speed(speed);
+    if !dt.is_finite() || dt <= 0.0 || clean_speed == 0.0 {
+        return if looping {
+            prev_t.rem_euclid(duration)
+        } else {
+            prev_t.clamp(0.0, duration)
+        };
+    }
+    let step = dt * clean_speed;
     let raw_next = prev_t + step;
     if !looping {
         return raw_next.clamp(0.0, duration);
@@ -343,7 +446,7 @@ impl AnimationLayer {
     pub fn new(name: impl Into<String>, weight: f32, mask: Option<BoneMask>) -> Self {
         Self {
             name: name.into(),
-            weight: weight.clamp(0.0, 1.0),
+            weight: sanitize_weight(weight),
             mask,
             slots: Vec::new(),
             fallback_clip: None,
@@ -355,7 +458,7 @@ impl AnimationLayer {
         self.fallback_clip = Some(FallbackClip {
             clip_index,
             mode,
-            speed,
+            speed: sanitize_speed(speed),
         });
     }
 
@@ -410,7 +513,14 @@ impl AnimationLayer {
             slot.start_fade_out(duration);
         }
         self.slots
-            .push(ClipPlayback::new_fade_in(clip_index, mode, speed, duration));
+            .retain(|slot| !(slot.fading_out && sanitize_weight(slot.weight) <= 1e-6));
+        if self.slots.is_empty() {
+            self.slots
+                .push(ClipPlayback::new_immediate(clip_index, mode, speed));
+        } else {
+            self.slots
+                .push(ClipPlayback::new_fade_in(clip_index, mode, speed, duration));
+        }
     }
 
     /// 返回当前层内活跃槽位切片。
@@ -463,15 +573,23 @@ impl AnimationLayer {
             let Some(clip) = clips.get(slot.clip_index) else {
                 continue;
             };
-            let prev_t = slot.time;
-            let prev_w = slot.weight;
+            let prev_t = if slot.time.is_finite() {
+                slot.time.max(0.0)
+            } else {
+                0.0
+            };
+            let prev_w = sanitize_weight(slot.weight);
+            slot.weight = prev_w;
+            let clean_speed = sanitize_speed(slot.speed);
+            slot.speed = clean_speed;
             let looping = matches!(slot.mode, PlaybackMode::Loop);
 
-            let next_t = advance_playback_time(prev_t, dt, slot.speed, clip.duration, looping);
+            let next_t = advance_playback_time(prev_t, dt, clean_speed, clip.duration, looping);
 
-            // 仅在正向推进时扫描半开区间 [prev_t, next_t) 事件。
-            if slot.speed > 0.0 {
-                let collected = clip.collect_events(prev_t, next_t, looping);
+            // Scan half-open [prev_t, next_t) markers on forward advancement, including full wraps.
+            if clean_speed > 0.0 {
+                let collected =
+                    clip.collect_events_for_step(prev_t, dt * clean_speed, next_t, looping);
                 for marker in collected {
                     events.push(FiredAnimationEvent {
                         layer_index,
@@ -482,29 +600,30 @@ impl AnimationLayer {
             }
 
             let slot_rm = root_motion.map(|(skeleton, cfg)| {
-                extract_clip_root_motion(clip, skeleton, cfg, prev_t, dt, slot.speed, looping)
+                extract_clip_root_motion(clip, skeleton, cfg, prev_t, dt, clean_speed, looping)
             });
 
             slot.time = next_t;
 
-            // 非循环自动淡出模式到达末帧后自动开始淡出，并标记触发基础槽回落。
+            // Trigger auto fade-out once a non-looping clip reaches its end (including 0-duration).
             if let PlaybackMode::OnceAutoFadeOut { fade_out_duration } = slot.mode
                 && !slot.fading_out
-                && clip.duration > 0.0
-                && slot.time >= clip.duration
+                && (clip.duration <= 0.0 || slot.time >= clip.duration)
             {
                 slot.start_fade_out(fade_out_duration);
                 auto_fallback_fade = Some(fade_out_duration);
             }
 
-            // 确定性推进淡入/淡出权重。
-            if slot.fade_rate > 0.0 {
-                if slot.weight < slot.target_weight {
-                    slot.weight = (slot.weight + slot.fade_rate * dt).min(slot.target_weight);
-                } else if slot.weight > slot.target_weight {
-                    slot.weight = (slot.weight - slot.fade_rate * dt).max(slot.target_weight);
+            // Deterministically advance fade-in / fade-out weights with NaN/negative guards.
+            if slot.fade_rate.is_finite() && slot.fade_rate > 0.0 {
+                let target = sanitize_weight(slot.target_weight);
+                if slot.weight < target {
+                    slot.weight = (slot.weight + slot.fade_rate * dt).min(target);
+                } else if slot.weight > target {
+                    slot.weight = (slot.weight - slot.fade_rate * dt).max(target);
                 }
             }
+            slot.weight = sanitize_weight(slot.weight);
 
             if let Some(delta) = slot_rm {
                 let rm_w = if prev_w > 1e-6 { prev_w } else { slot.weight };
@@ -534,7 +653,7 @@ impl AnimationLayer {
         }
 
         self.slots
-            .retain(|slot| !(slot.fading_out && slot.weight <= 1e-6));
+            .retain(|slot| !(slot.fading_out && sanitize_weight(slot.weight) <= 1e-6));
 
         let mut blended_rm = RootMotionDelta::ZERO;
         if rm_weight_sum > 1e-6 {
@@ -556,14 +675,15 @@ impl AnimationLayer {
         skeleton: &Skeleton,
         clips: &[AnimationClip],
     ) -> Option<(Vec<JointTransform>, f32)> {
-        if self.slots.is_empty() || self.weight <= 1e-6 {
+        if self.slots.is_empty() || sanitize_weight(self.weight) <= 1e-6 {
             return None;
         }
 
         let mut active: Vec<(f32, Vec<JointTransform>)> = Vec::new();
         let mut total_weight = 0.0_f32;
         for slot in &self.slots {
-            if slot.weight <= 1e-6 {
+            let slot_w = sanitize_weight(slot.weight);
+            if slot_w <= 1e-6 {
                 continue;
             }
             let Some(clip) = clips.get(slot.clip_index) else {
@@ -571,11 +691,11 @@ impl AnimationLayer {
             };
             let looping = matches!(slot.mode, PlaybackMode::Loop);
             let sampled = clip.sample(skeleton, slot.time, looping);
-            total_weight += slot.weight;
-            active.push((slot.weight, sampled));
+            total_weight += slot_w;
+            active.push((slot_w, sampled));
         }
 
-        if active.is_empty() || total_weight <= 1e-6 {
+        if active.is_empty() || !total_weight.is_finite() || total_weight <= 1e-6 {
             return None;
         }
 
@@ -588,25 +708,28 @@ impl AnimationLayer {
             let mut running_w = 0.0_f32;
 
             for (slot_w, pose) in &active {
-                let norm_w = *slot_w / total_weight;
+                let norm_w = sanitize_weight(*slot_w / total_weight);
                 let trs = pose[j];
-                acc_t += trs.translation * norm_w;
-                acc_s += trs.scale * norm_w;
+                let clean_t = sanitize_vec3(trs.translation, glam::Vec3::ZERO);
+                let clean_s = sanitize_vec3(trs.scale, glam::Vec3::ONE);
+                let clean_r = normalize_quat_safe(trs.rotation);
+                acc_t += clean_t * norm_w;
+                acc_s += clean_s * norm_w;
 
                 if running_w <= 1e-6 {
-                    acc_r = normalize_quat_safe(trs.rotation);
+                    acc_r = clean_r;
                     running_w = norm_w;
                 } else {
                     running_w += norm_w;
-                    let blend_factor = (norm_w / running_w).clamp(0.0, 1.0);
-                    acc_r = slerp_shortest_arc(acc_r, trs.rotation, blend_factor);
+                    let blend_factor = sanitize_weight(norm_w / running_w);
+                    acc_r = slerp_shortest_arc(acc_r, clean_r, blend_factor);
                 }
             }
 
             blended.push(JointTransform::from_trs(acc_t, acc_r, acc_s));
         }
 
-        Some((blended, total_weight.clamp(0.0, 1.0)))
+        Some((blended, sanitize_weight(total_weight)))
     }
 
     /// 采样并归一化混合当前层的所有活跃槽位。
@@ -691,7 +814,7 @@ impl AnimationPlayer {
                 index: layer_index,
                 layer_count,
             })?;
-        layer.weight = weight.clamp(0.0, 1.0);
+        layer.weight = sanitize_weight(weight);
         Ok(())
     }
 
@@ -783,6 +906,9 @@ impl AnimationPlayer {
         let mut result = skeleton.default_local_poses();
 
         for layer in &self.layers {
+            if layer.mask.as_ref().is_some_and(BoneMask::is_all_zero) {
+                continue;
+            }
             let Some((layer_pose, coverage)) = layer.sample_with_coverage(skeleton, &self.clips)
             else {
                 continue;
@@ -841,8 +967,8 @@ impl AnimationPlayer {
                 let mask_w = layer
                     .mask
                     .as_ref()
-                    .map_or(1.0, |mask| mask.weight(cfg.root_joint_index));
-                let effective_w = (layer.weight.clamp(0.0, 1.0) * mask_w).clamp(0.0, 1.0);
+                    .map_or(1.0, |mask| sanitize_weight(mask.weight(cfg.root_joint_index)));
+                let effective_w = sanitize_weight(sanitize_weight(layer.weight) * mask_w);
                 if effective_w >= 1.0 - 1e-6 {
                     blended_rm = layer_rm;
                 } else if effective_w > 1e-6 {

@@ -1275,3 +1275,480 @@ fn two_bone_ik_reachable_clamped_degenerate_and_pole_constraints() {
         assert_eq!(a.lower_rotation.w.to_bits(), b.lower_rotation.w.to_bits());
     }
 }
+
+#[test]
+fn ac_anim_02_high_frequency_interrupts_determinism_and_degenerate_guards() {
+    use unbound_engine_animation::slerp_shortest_arc;
+
+    let skeleton = make_character_skeleton();
+    let make_pose_clip = |name: &str, hand_pos: Vec3, hand_rot: Quat, duration: f32| {
+        let mut channels = BTreeMap::new();
+        let mut ch = JointChannel::new(3);
+        ch.translation = Some(
+            Vec3Track::new_linear_or_step(
+                vec![0.0, duration],
+                vec![hand_pos, hand_pos],
+                Interpolation::Linear,
+            )
+            .expect("pos track"),
+        );
+        ch.rotation = Some(
+            QuatTrack::new_linear_or_step(
+                vec![0.0, duration],
+                vec![hand_rot, hand_rot],
+                Interpolation::Linear,
+            )
+            .expect("rot track"),
+        );
+        channels.insert(3, ch);
+        AnimationClip::new(name, duration, channels).expect("pose clip")
+    };
+
+    // Alternate quaternion hemisphere signs to stress shortest-arc SLERP during blending.
+    let q0 = Quat::from_rotation_y(0.0);
+    let q1 = -Quat::from_rotation_y(0.30);
+    let q2 = Quat::from_rotation_y(-0.20);
+    let q3 = -Quat::from_rotation_y(0.45);
+    let q4 = Quat::from_rotation_y(-0.10);
+    assert!(q0.dot(q1) < 0.0);
+    assert!(q2.dot(q3) < 0.0);
+
+    let run_interrupt_sequence = || -> (u64, Vec<JointTransform>) {
+        let clips = vec![
+            make_pose_clip("c0", Vec3::new(0.50, 0.00, 0.00), q0, 1.0),
+            make_pose_clip("c1", Vec3::new(0.62, 0.04, 0.02), q1, 1.0),
+            make_pose_clip("c2", Vec3::new(0.54, -0.04, 0.08), q2, 1.0),
+            make_pose_clip("c3", Vec3::new(0.68, 0.02, -0.04), q3, 1.0),
+            make_pose_clip("c4", Vec3::new(0.58, 0.01, 0.03), q4, 1.0),
+        ];
+
+        let mut player = AnimationPlayer::new(clips);
+        let mut pose = SkeletonPose::from_skeleton(&skeleton);
+        let dt = 1.0_f32 / 60.0_f32;
+        let fade_dur = 0.25_f32;
+        let max_rot_jump = 5.0_f32.to_radians();
+
+        player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play 0");
+        for _ in 0..4 {
+            player
+                .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+                .expect("warmup step");
+        }
+
+        // Five interleaved interrupts (0.05s, 0.10s, 0.15s, 0.20s, 0.08s) overlap slots.
+        let plan = [(1usize, 3usize), (2, 6), (3, 9), (4, 12), (0, 5)];
+        let mut saw_multi_slot = false;
+        for (next_clip, ticks_after) in plan {
+            let prev_locals = pose.local_poses().to_vec();
+            player
+                .crossfade(0, next_clip, fade_dur, PlaybackMode::Loop, 1.0)
+                .expect("crossfade interrupt");
+            if player.layers()[0].slots().len() >= 3 {
+                saw_multi_slot = true;
+            }
+            player
+                .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+                .expect("first tick after interrupt");
+
+            for (j, (prev, cur)) in prev_locals
+                .iter()
+                .zip(pose.local_poses().iter())
+                .enumerate()
+            {
+                assert!(cur.translation.is_finite());
+                assert!(cur.scale.is_finite());
+                assert!(cur.rotation.is_finite());
+                assert!((cur.rotation.length() - 1.0).abs() <= 1e-5);
+
+                let pos_jump = (cur.translation - prev.translation).length();
+                let rot_jump = prev.rotation.angle_between(cur.rotation);
+                assert!(
+                    pos_jump <= 0.02,
+                    "joint {j} jumped {pos_jump}m > 0.02m on interrupt to clip {next_clip}"
+                );
+                assert!(
+                    rot_jump <= max_rot_jump,
+                    "joint {j} rotated {}deg > 5deg on interrupt to clip {next_clip}",
+                    rot_jump.to_degrees()
+                );
+            }
+
+            for _ in 1..ticks_after {
+                player
+                    .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+                    .expect("intermediate step");
+            }
+        }
+        assert!(saw_multi_slot, "expected >= 3 concurrent fading slots");
+
+        // Let all fading slots converge cleanly down to a single active slot.
+        for _ in 0..30 {
+            player
+                .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+                .expect("settle step");
+        }
+        assert_eq!(player.layers()[0].slots().len(), 1);
+        (pose.state_hash(), pose.local_poses().to_vec())
+    };
+
+    let (hash_a, locals_a) = run_interrupt_sequence();
+    let (hash_b, locals_b) = run_interrupt_sequence();
+    assert_eq!(hash_a, hash_b);
+    for (a, b) in locals_a.iter().zip(locals_b.iter()) {
+        assert_eq!(a.translation.x.to_bits(), b.translation.x.to_bits());
+        assert_eq!(a.translation.y.to_bits(), b.translation.y.to_bits());
+        assert_eq!(a.translation.z.to_bits(), b.translation.z.to_bits());
+        assert_eq!(a.rotation.x.to_bits(), b.rotation.x.to_bits());
+        assert_eq!(a.rotation.y.to_bits(), b.rotation.y.to_bits());
+        assert_eq!(a.rotation.z.to_bits(), b.rotation.z.to_bits());
+        assert_eq!(a.rotation.w.to_bits(), b.rotation.w.to_bits());
+    }
+
+    // Degenerate parameter guards: NaN/negative weights, zero/negative/NaN crossfade duration,
+    // NaN speed, NaN slerp factor, and zero-duration OnceAutoFadeOut clip convergence.
+    let nan_slerp = slerp_shortest_arc(q0, q1, f32::NAN);
+    assert!(nan_slerp.is_finite());
+    assert!((nan_slerp.dot(q0).abs() - 1.0).abs() <= 1e-5);
+
+    let base_clip = make_pose_clip("base", Vec3::new(0.5, 0.0, 0.0), q0, 1.0);
+    let zero_dur_clip = make_pose_clip("zero_dur", Vec3::new(1.5, 0.0, 0.0), q1, 0.0);
+    let mut player = AnimationPlayer::new(vec![base_clip, zero_dur_clip]);
+    let mut pose = SkeletonPose::from_skeleton(&skeleton);
+
+    player
+        .set_layer_weight(0, f32::NAN)
+        .expect("nan layer weight");
+    assert_eq!(player.layers()[0].weight, 0.0);
+    player
+        .set_layer_weight(0, -3.0)
+        .expect("negative layer weight");
+    assert_eq!(player.layers()[0].weight, 0.0);
+    player.set_layer_weight(0, 1.0).expect("restore weight");
+
+    player
+        .play(0, 0, PlaybackMode::Loop, f32::NAN)
+        .expect("play nan speed");
+    player
+        .crossfade(0, 0, f32::NAN, PlaybackMode::Loop, 1.0)
+        .expect("nan duration crossfade");
+    player
+        .crossfade(0, 0, -0.5, PlaybackMode::Loop, 1.0)
+        .expect("negative duration crossfade");
+    player
+        .step_fixed(1.0 / 60.0, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("step after degenerate crossfades");
+
+    // Zero-duration OnceAutoFadeOut clip must trigger auto fade-out and converge back to clip 0.
+    player
+        .crossfade(
+            0,
+            1,
+            0.0,
+            PlaybackMode::OnceAutoFadeOut {
+                fade_out_duration: 0.1,
+            },
+            1.0,
+        )
+        .expect("zero-duration auto fade out");
+    for _ in 0..10 {
+        player
+            .step_fixed(0.05, &skeleton, &mut pose, Mat4::IDENTITY)
+            .expect("converge zero-duration auto fade out");
+    }
+    assert_eq!(player.layers()[0].slots().len(), 1);
+    assert_eq!(player.layers()[0].slots()[0].clip_index, 0);
+    for jt in pose.local_poses() {
+        assert!(jt.translation.is_finite());
+        assert!(jt.rotation.is_finite());
+        assert!(jt.scale.is_finite());
+        assert!((jt.rotation.length() - 1.0).abs() <= 1e-5);
+    }
+}
+
+#[test]
+fn bone_mask_bounds_empty_all_zero_and_safe_normalization() {
+    use unbound_engine_animation::AnimationError;
+
+    let skeleton = make_character_skeleton();
+    assert_eq!(skeleton.joint_count(), 4);
+
+    // Exact-size mask validates cleanly; empty and oversized masks fail deterministically.
+    let valid_mask = BoneMask::from_weights(vec![0.0, 0.25, 0.5, 0.25]);
+    assert!(valid_mask.validate_for_skeleton(&skeleton).is_ok());
+    assert!(!valid_mask.is_all_zero());
+    assert!((valid_mask.max_weight() - 0.5).abs() <= 1e-6);
+    assert!((valid_mask.total_weight() - 1.0).abs() <= 1e-6);
+
+    let normalized = valid_mask.normalized();
+    assert_eq!(normalized.weights(), &[0.0, 0.5, 1.0, 0.5]);
+
+    let empty_mask = BoneMask::from_weights(Vec::new());
+    assert!(empty_mask.is_empty());
+    assert!(empty_mask.is_all_zero());
+    assert_eq!(empty_mask.max_weight(), 0.0);
+    assert_eq!(empty_mask.total_weight(), 0.0);
+    assert!(empty_mask.normalized().is_empty());
+    assert_eq!(
+        empty_mask.validate_for_skeleton(&skeleton),
+        Err(AnimationError::InvalidBoneMaskLength {
+            mask_len: 0,
+            joint_count: 4,
+        })
+    );
+
+    let zero_mask = BoneMask::none(4);
+    assert!(zero_mask.is_all_zero());
+    assert_eq!(zero_mask.normalized().weights(), &[0.0, 0.0, 0.0, 0.0]);
+
+    let oversized = BoneMask::from_weights(vec![f32::NAN, -1.0, 0.4, 2.5, 1.0, 0.8]);
+    assert_eq!(
+        oversized.validate_for_skeleton(&skeleton),
+        Err(AnimationError::InvalidBoneMaskLength {
+            mask_len: 6,
+            joint_count: 4,
+        })
+    );
+    let fitted_over = oversized.fit_to_skeleton(&skeleton);
+    assert!(fitted_over.validate_for_skeleton(&skeleton).is_ok());
+    assert_eq!(fitted_over.weights(), &[0.0, 0.0, 0.4, 1.0]);
+
+    let fitted_empty = empty_mask.fit_to_skeleton(&skeleton);
+    assert!(fitted_empty.validate_for_skeleton(&skeleton).is_ok());
+    assert!(fitted_empty.is_all_zero());
+
+    let mut checked_mask = BoneMask::none(4);
+    assert!(checked_mask.try_set_weight(2, 0.75).is_ok());
+    assert_eq!(checked_mask.weight(2), 0.75);
+    assert_eq!(
+        checked_mask.try_set_weight(4, 1.0),
+        Err(AnimationError::InvalidJointIndex {
+            index: 4,
+            joint_count: 4,
+        })
+    );
+
+    // Empty and all-zero overlay masks must leave the base layer pose completely untouched.
+    let mut base_ch = BTreeMap::new();
+    let mut hand_base = JointChannel::new(3);
+    hand_base.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)],
+            Interpolation::Linear,
+        )
+        .expect("base hand"),
+    );
+    base_ch.insert(3, hand_base);
+    let base_clip = AnimationClip::new("base", 1.0, base_ch).expect("base clip");
+
+    let mut over_ch = BTreeMap::new();
+    let mut hand_over = JointChannel::new(3);
+    hand_over.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Vec3::new(9.0, 9.0, 9.0), Vec3::new(9.0, 9.0, 9.0)],
+            Interpolation::Linear,
+        )
+        .expect("over hand"),
+    );
+    over_ch.insert(3, hand_over);
+    let over_clip = AnimationClip::new("over", 1.0, over_ch).expect("over clip");
+
+    let mut player = AnimationPlayer::new(vec![base_clip, over_clip]);
+    let empty_layer = player.add_layer("empty_mask_layer", 1.0, Some(empty_mask));
+    let zero_layer = player.add_layer("zero_mask_layer", 1.0, Some(zero_mask));
+    player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play 0");
+    player
+        .play(empty_layer, 1, PlaybackMode::Loop, 1.0)
+        .expect("play empty layer");
+    player
+        .play(zero_layer, 1, PlaybackMode::Loop, 1.0)
+        .expect("play zero layer");
+
+    let mut pose = SkeletonPose::from_skeleton(&skeleton);
+    player
+        .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("step masked");
+    assert!((pose.local_poses()[3].translation - Vec3::new(0.5, 0.0, 0.0)).length() <= 1e-5);
+}
+
+#[test]
+fn ac_anim_03_loop_events_multi_step_and_full_cycle_zero_drop_zero_dup() {
+    let skeleton = make_character_skeleton();
+    let mut clip = AnimationClip::new("loop_events_multi_dt", 1.0, BTreeMap::new()).expect("clip");
+    clip.add_event(AnimationEventMarker::new(0.0, "ev_start"));
+    clip.add_event(AnimationEventMarker::new(0.5, "ev_mid"));
+    clip.add_event(AnimationEventMarker::new(0.99, "ev_end"));
+
+    // Verify 10 exact cycles across 60Hz, 120Hz, 30Hz, 10Hz, 50Hz, 4Hz, and full-cycle 1Hz steps.
+    let step_configs = [
+        (1.0_f32 / 60.0_f32, 600usize),
+        (1.0_f32 / 120.0_f32, 1200usize),
+        (1.0_f32 / 30.0_f32, 300usize),
+        (0.1_f32, 100usize),
+        (0.02_f32, 500usize),
+        (0.25_f32, 40usize),
+        (1.0_f32, 10usize),
+    ];
+
+    for (dt, total_ticks) in step_configs {
+        let mut player = AnimationPlayer::new(vec![clip.clone()]);
+        let mut pose = SkeletonPose::from_skeleton(&skeleton);
+        player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play");
+
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for _ in 0..total_ticks {
+            let fired = player
+                .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
+                .expect("step");
+            for ev in fired {
+                *counts.entry(ev.event_id).or_insert(0) += 1;
+            }
+        }
+        assert_eq!(counts.get("ev_start"), Some(&10), "dt={dt} ev_start");
+        assert_eq!(counts.get("ev_mid"), Some(&10), "dt={dt} ev_mid");
+        assert_eq!(counts.get("ev_end"), Some(&10), "dt={dt} ev_end");
+    }
+
+    // Non-looping OnceClamp fires each event exactly once and zero times during 30 post-end ticks.
+    let mut player = AnimationPlayer::new(vec![clip]);
+    let mut pose = SkeletonPose::from_skeleton(&skeleton);
+    player
+        .play(0, 0, PlaybackMode::OnceClamp, 1.0)
+        .expect("play once");
+    let mut once_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for _ in 0..90 {
+        let fired = player
+            .step_fixed(1.0 / 60.0, &skeleton, &mut pose, Mat4::IDENTITY)
+            .expect("step once");
+        for ev in fired {
+            *once_counts.entry(ev.event_id).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(once_counts.get("ev_start"), Some(&1));
+    assert_eq!(once_counts.get("ev_mid"), Some(&1));
+    assert_eq!(once_counts.get("ev_end"), Some(&1));
+}
+
+#[test]
+fn ac_anim_04_bone_socket_alpha_sweep_zero_lag_and_pie_reset() {
+    let skeleton = make_character_skeleton();
+    let mut channels = BTreeMap::new();
+    let mut hand_ch = JointChannel::new(3);
+    hand_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 0.4],
+            vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(2.1, 0.4, -0.3)],
+            Interpolation::Linear,
+        )
+        .expect("hand pos"),
+    );
+    hand_ch.rotation = Some(
+        QuatTrack::new_linear_or_step(
+            vec![0.0, 0.4],
+            vec![Quat::IDENTITY, -Quat::from_rotation_y(FRAC_PI_2)],
+            Interpolation::Linear,
+        )
+        .expect("hand rot"),
+    );
+    channels.insert(3, hand_ch);
+    let swing_clip = AnimationClip::new("swing_sweep", 0.4, channels).expect("swing clip");
+
+    let socket_offset = JointTransform::from_trs(
+        Vec3::new(0.15, 0.3, -0.05),
+        Quat::from_rotation_x(0.35),
+        Vec3::ONE,
+    );
+    let entity_transform = Transform::from_translation(Vec3::new(-2.0, 1.25, 4.0))
+        .with_rotation(Quat::from_rotation_y(0.75));
+    let root_world = entity_transform.to_matrix();
+    let hand_bind_model = skeleton
+        .joint(3)
+        .expect("hand joint")
+        .inverse_bind_matrix
+        .inverse();
+
+    let mut animated =
+        AnimatedSkeleton::new(skeleton.clone(), AnimationPlayer::new(vec![swing_clip]));
+    animated
+        .sockets
+        .attach(BoneSocket::new("weapon_grip", "right_hand", socket_offset));
+    animated
+        .sockets
+        .update_all(&skeleton, &animated.pose)
+        .expect("initial socket sync");
+
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(0.1, 0.5));
+    app.add_plugin(AnimationPlugin);
+    let entity = app.world_mut().spawn((entity_transform, animated));
+    app.initialize();
+
+    let pre_pie_hash = animation_runtime_state_hash(app.world());
+
+    {
+        let mut anim = app
+            .world_mut()
+            .get_mut::<AnimatedSkeleton>(entity)
+            .expect("animated");
+        anim.player
+            .play(0, 0, PlaybackMode::OnceClamp, 1.0)
+            .expect("play swing");
+    }
+
+    // Advance 3 ticks so prev_local and cur_local differ significantly.
+    for _ in 0..3 {
+        app.step_frame(0.1);
+    }
+
+    let anim = app
+        .world()
+        .get::<AnimatedSkeleton>(entity)
+        .expect("animated");
+    let mut pose = anim.pose.clone();
+    let mut sockets = anim.sockets.clone();
+
+    // Sweep alpha across [0.0, 1.0] plus out-of-range / NaN guards.
+    for step in 0..=10 {
+        let alpha = step as f32 * 0.1;
+        anim.player
+            .update_interpolated(&skeleton, &mut pose, alpha, root_world);
+        sockets
+            .update_all(&skeleton, &pose)
+            .expect("update sockets");
+
+        let packed_rows = pose.pack_skin_matrices_mat3x4();
+        let r = packed_rows[3];
+        let ssbo_skin_mat = Mat4::from_cols(
+            Vec4::new(r[0][0], r[1][0], r[2][0], 0.0),
+            Vec4::new(r[0][1], r[1][1], r[2][1], 0.0),
+            Vec4::new(r[0][2], r[1][2], r[2][2], 0.0),
+            Vec4::new(r[0][3], r[1][3], r[2][3], 1.0),
+        );
+        let gpu_bone_world = root_world * ssbo_skin_mat * hand_bind_model;
+        let expected_socket = gpu_bone_world * socket_offset.to_matrix();
+        let actual_socket = sockets.world_matrix("weapon_grip").expect("socket");
+        let max_err = mat4_max_abs_diff(actual_socket, expected_socket);
+        assert!(
+            max_err <= 1e-5,
+            "alpha={alpha}: BoneSocket vs GPU SSBO max error {max_err} > 1e-5"
+        );
+    }
+
+    // NaN alpha must clamp safely to 0.0 without producing non-finite matrices.
+    anim.player
+        .update_interpolated(&skeleton, &mut pose, f32::NAN, root_world);
+    sockets
+        .update_all(&skeleton, &pose)
+        .expect("update sockets nan alpha");
+    let nan_socket = sockets.world_matrix("weapon_grip").expect("socket");
+    assert!(nan_socket.is_finite());
+
+    // PIE reset must clear active slots and restore exact pre-PIE hash.
+    reset_animation_pie_state(app.world_mut());
+    assert_eq!(animation_runtime_state_hash(app.world()), pre_pie_hash);
+    let anim_after = app
+        .world()
+        .get::<AnimatedSkeleton>(entity)
+        .expect("animated after reset");
+    assert_eq!(anim_after.player.active_slot_count(), 0);
+}
