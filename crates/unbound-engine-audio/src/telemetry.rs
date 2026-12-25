@@ -78,6 +78,13 @@ pub struct AudioTelemetry {
     pub stop_all_count: u64,
     /// 非法增益或静音参数被拦截的次数。
     pub invalid_gain_count: u64,
+    /// Cumulative count of malformed or non-finite inputs sanitized or safely rejected.
+    pub sanitized_input_count: u64,
+    /// Cumulative count of spatial requests or listener updates with non-finite coordinates
+    /// or invalid `min_distance >= max_distance` / `max_distance <= 0.0` bounds.
+    pub malformed_spatial_count: u64,
+    /// Cumulative count of non-finite PCM samples replaced with `0.0` before playback.
+    pub sanitized_pcm_sample_count: u64,
     /// 非 OGG/WAV 无缝循环被拒绝的次数。
     pub unsupported_loop_format_count: u64,
     /// 走 `StaticSound` 路由的累计次数。
@@ -113,6 +120,9 @@ impl Default for AudioTelemetry {
             last_lpf_cutoff_hz: None,
             stop_all_count: 0,
             invalid_gain_count: 0,
+            sanitized_input_count: 0,
+            malformed_spatial_count: 0,
+            sanitized_pcm_sample_count: 0,
             unsupported_loop_format_count: 0,
             static_routed_count: 0,
             streaming_routed_count: 0,
@@ -145,6 +155,25 @@ impl AudioTelemetry {
     #[must_use]
     pub fn stolen_on(&self, bus: AudioBus) -> u64 {
         self.stolen_by_bus.get(&bus).copied().unwrap_or(0)
+    }
+
+    /// Records a sanitized or safely rejected malformed input event.
+    pub(crate) fn record_sanitized_input(&mut self) {
+        self.sanitized_input_count = self.sanitized_input_count.saturating_add(1);
+    }
+
+    /// Records a malformed spatial parameter or listener update event.
+    pub(crate) fn record_malformed_spatial(&mut self) {
+        self.malformed_spatial_count = self.malformed_spatial_count.saturating_add(1);
+        self.record_sanitized_input();
+    }
+
+    /// Records non-finite PCM samples sanitized to `0.0` before playback.
+    pub(crate) fn record_sanitized_pcm_samples(&mut self, count: u64) {
+        if count > 0 {
+            self.sanitized_pcm_sample_count = self.sanitized_pcm_sample_count.saturating_add(count);
+            self.record_sanitized_input();
+        }
     }
 
     /// Records a fade-out steal on the specified bus.

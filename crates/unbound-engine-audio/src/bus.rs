@@ -182,6 +182,50 @@ impl Default for MasterDynamicsConfig {
 }
 
 impl MasterDynamicsConfig {
+    /// Returns a sanitized copy with all fields finite and clamped to safe DSP bounds.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let defaults = Self::default();
+        let compressor_threshold_db = if self.compressor_threshold_db.is_finite() {
+            self.compressor_threshold_db.clamp(-60.0, 0.0)
+        } else {
+            defaults.compressor_threshold_db
+        };
+        let compressor_ratio = if self.compressor_ratio.is_finite() {
+            self.compressor_ratio.clamp(1.0, 20.0)
+        } else {
+            defaults.compressor_ratio
+        };
+        let compressor_attack_ms = if self.compressor_attack_ms.is_finite() {
+            self.compressor_attack_ms.clamp(0.1, 1_000.0)
+        } else {
+            defaults.compressor_attack_ms
+        };
+        let compressor_release_ms = if self.compressor_release_ms.is_finite() {
+            self.compressor_release_ms.clamp(1.0, 5_000.0)
+        } else {
+            defaults.compressor_release_ms
+        };
+        let compressor_makeup_gain_db = if self.compressor_makeup_gain_db.is_finite() {
+            self.compressor_makeup_gain_db.clamp(-24.0, 24.0)
+        } else {
+            defaults.compressor_makeup_gain_db
+        };
+        let hard_limiter_ceiling_dbfs = if self.hard_limiter_ceiling_dbfs.is_finite() {
+            self.hard_limiter_ceiling_dbfs.clamp(-60.0, 0.0)
+        } else {
+            defaults.hard_limiter_ceiling_dbfs
+        };
+        Self {
+            compressor_threshold_db,
+            compressor_ratio,
+            compressor_attack_ms,
+            compressor_release_ms,
+            compressor_makeup_gain_db,
+            hard_limiter_ceiling_dbfs,
+        }
+    }
+
     /// 计算硬限幅天花板对应的线性幅值上限（钳制至 `(0.0, 1.0]`，默认 `-1.0 dBFS` 精确收敛为 `0.891`）。
     #[must_use]
     pub fn ceiling_linear(&self) -> f32 {
@@ -219,7 +263,7 @@ impl MasterDynamicsProcessor {
     #[must_use]
     pub fn new(sample_rate_hz: u32, config: MasterDynamicsConfig) -> Self {
         Self {
-            config,
+            config: config.sanitized(),
             sample_rate_hz: sample_rate_hz.max(8_000),
             envelope: 0.0,
         }
@@ -259,6 +303,9 @@ impl MasterDynamicsProcessor {
             (-1.0 / (release_secs * sr)).exp()
         };
         self.envelope = level + coeff * (self.envelope - level);
+        if !self.envelope.is_finite() {
+            self.envelope = 0.0;
+        }
 
         let threshold = self.config.threshold_linear().max(1e-4);
         let ratio = if self.config.compressor_ratio.is_finite() {

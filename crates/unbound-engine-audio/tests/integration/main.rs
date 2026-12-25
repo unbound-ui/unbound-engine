@@ -6,8 +6,8 @@ use unbound_engine_audio::{
     AudioPlayOutcome, AudioPlayRequest, AudioPlugin, AudioRejectionReason, AudioRouting,
     AudioService, AudioServiceConfig, AudioSource, DEFAULT_OCCLUDED_LPF_CUTOFF_HZ,
     DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, Envelope, HARD_LIMITER_CEILING_LINEAR, LoopConfig,
-    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, SfxPatch, SfxVoiceSpec, SpatialAudioParams, Waveform,
-    evaluate_spatial_gain,
+    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, MasterDynamicsConfig, SfxPatch, SfxVoiceSpec,
+    SpatialAudioParams, Waveform, evaluate_spatial_gain,
 };
 use unbound_engine_core::{EngineApp, Stage, System, SystemContext, Vec3};
 
@@ -1112,4 +1112,452 @@ fn pie_exit_clears_all_active_voices_and_occlusion_state_after_256_burst() {
     assert!(service.is_pie_clean());
     assert_eq!(service.mixer(), &snapshot.mixer);
     assert_eq!(service.listener(), snapshot.listener);
+}
+#[test]
+fn ac_aud_01_world_sfx_flood_cooldown_and_high_priority_bus_isolation() {
+    let mut service = AudioService::headless();
+
+    // Pre-populate Ui, PlayerCritical, and BgmAmbience voices before the flood.
+    for idx in 0..2 {
+        let ui = service
+            .play(
+                AudioPlayRequest::procedural(
+                    format!("ui_pre_{idx}"),
+                    AudioBus::Ui,
+                    sample_patch("ui_pre", 3.0),
+                ),
+                10,
+            )
+            .expect("pre-flood ui voice should succeed");
+        assert!(ui.handle().is_some());
+    }
+    for idx in 0..3 {
+        let crit = service
+            .play(
+                AudioPlayRequest::procedural(
+                    format!("crit_pre_{idx}"),
+                    AudioBus::PlayerCritical,
+                    sample_patch("crit_pre", 3.0),
+                ),
+                10,
+            )
+            .expect("pre-flood player critical voice should succeed");
+        assert!(crit.handle().is_some());
+    }
+    let bgm = service
+        .play(
+            AudioPlayRequest::bgm_file("stage_loop", "assets/bgm/arena.ogg", Some(90.0)),
+            10,
+        )
+        .expect("pre-flood bgm voice should succeed");
+    assert!(bgm.handle().is_some());
+
+    // Inject 100 WorldSfx requests on the same sim_tick: 60 identical cues (cooldown flood)
+    // and 40 distinct cues (polyphony quota saturation).
+    for idx in 0..100 {
+        let cue = if idx < 60 {
+            String::from("shared_impact")
+        } else {
+            format!("world_flood_{idx}")
+        };
+        let _ = service
+            .play(
+                AudioPlayRequest::procedural(cue, AudioBus::WorldSfx, sample_patch("flood", 2.0)),
+                10,
+            )
+            .expect("world sfx flood should never error");
+    }
+
+    // Even with the identical cue name "shared_impact", Ui and PlayerCritical must not be
+    // blocked by WorldSfx cooldowns or starved by WorldSfx polyphony saturation.
+    let ui_after = service
+        .play(
+            AudioPlayRequest::procedural("shared_impact", AudioBus::Ui, sample_patch("ui", 1.0)),
+            10,
+        )
+        .expect("ui voice after world flood should succeed");
+    let crit_after = service
+        .play(
+            AudioPlayRequest::procedural(
+                "shared_impact",
+                AudioBus::PlayerCritical,
+                sample_patch("crit", 1.0),
+            ),
+            10,
+        )
+        .expect("player critical voice after world flood should succeed");
+
+    assert!(ui_after.handle().is_some());
+    assert!(crit_after.handle().is_some());
+    assert_eq!(service.active_voices_on(AudioBus::Ui), 3);
+    assert_eq!(service.active_voices_on(AudioBus::PlayerCritical), 4);
+    assert_eq!(service.active_voices_on(AudioBus::BgmAmbience), 1);
+    assert_eq!(service.telemetry().stolen_on(AudioBus::Ui), 0);
+    assert_eq!(service.telemetry().stolen_on(AudioBus::PlayerCritical), 0);
+    assert_eq!(service.telemetry().stolen_on(AudioBus::BgmAmbience), 0);
+    assert!(service.telemetry().dropped_by_cooldown >= 59);
+    assert!(service.telemetry().stolen_on(AudioBus::WorldSfx) >= 25);
+    assert_eq!(
+        service.active_voices_on(AudioBus::WorldSfx),
+        service.bus_policy(AudioBus::WorldSfx).max_polyphony
+    );
+}
+
+#[test]
+fn ac_aud_02_sixteen_full_scale_preemption_limiter_and_nan_pcm_sanitization() {
+    fn render_hardened_mix() -> (Vec<f32>, f32, u64, u64, u64) {
+        let malformed_dynamics = MasterDynamicsConfig {
+            compressor_threshold_db: f32::NAN,
+            compressor_ratio: f32::INFINITY,
+            compressor_attack_ms: f32::INFINITY,
+            compressor_release_ms: f32::NAN,
+            compressor_makeup_gain_db: f32::NAN,
+            hard_limiter_ceiling_dbfs: f32::NAN,
+        };
+        let mut mix = AudioMixEngine::with_dynamics(44_100, malformed_dynamics);
+        assert!(mix.ceiling_linear() <= 0.8913);
+
+        // Reject malformed bus gains without panicking or polluting voices.
+        mix.push_pcm_on_bus(AudioBus::WorldSfx, vec![1.0; 256], 44_100, f32::NAN);
+        mix.push_pcm_on_bus(AudioBus::WorldSfx, vec![1.0; 256], 44_100, f32::INFINITY);
+        mix.push_pcm_on_bus(
+            AudioBus::WorldSfx,
+            vec![1.0; 256],
+            44_100,
+            f32::NEG_INFINITY,
+        );
+        assert_eq!(mix.active_voice_count(), 0);
+
+        // Fill all 16 concurrent voice slots with full-scale signals (including one buffer
+        // containing NaN / +/-Inf samples that must be sanitized to 0.0 on ingestion).
+        for idx in 0..16 {
+            let mut pcm = vec![1.0_f32; 4096];
+            if idx == 0 {
+                pcm[16] = f32::NAN;
+                pcm[32] = f32::INFINITY;
+                pcm[48] = f32::NEG_INFINITY;
+            }
+            let bus = match idx % 4 {
+                0 => AudioBus::BgmAmbience,
+                1 => AudioBus::WorldSfx,
+                2 => AudioBus::PlayerCritical,
+                _ => AudioBus::Ui,
+            };
+            mix.push_pcm_on_bus(bus, pcm, 44_100, 1.0);
+        }
+        assert_eq!(mix.active_voice_count(), 16);
+
+        let mut stream = Vec::with_capacity(2048);
+        let mut chunk = vec![0.0_f32; 256];
+        mix.fill_interleaved(&mut chunk, 1);
+        stream.extend_from_slice(&chunk);
+
+        // Trigger continuous opposite-polarity preemptions across 6 blocks.
+        for step in 0..6 {
+            let polarity = if step % 2 == 0 { -1.0_f32 } else { 1.0_f32 };
+            let bus = if step % 2 == 0 {
+                AudioBus::Ui
+            } else {
+                AudioBus::PlayerCritical
+            };
+            mix.push_pcm_on_bus(bus, vec![polarity; 4096], 44_100, 1.0);
+            mix.fill_interleaved(&mut chunk, 1);
+            stream.extend_from_slice(&chunk);
+        }
+
+        (
+            stream,
+            mix.peak_abs_sample(),
+            mix.stolen_voice_count(),
+            mix.sanitized_input_count(),
+            mix.sanitized_sample_count(),
+        )
+    }
+
+    let (stream_a, peak_a, stolen_a, sanitized_in_a, sanitized_samples_a) = render_hardened_mix();
+    let (stream_b, peak_b, stolen_b, sanitized_in_b, sanitized_samples_b) = render_hardened_mix();
+
+    assert_eq!(stream_a.len(), stream_b.len());
+    for (a, b) in stream_a.iter().zip(stream_b.iter()) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+    assert_eq!(peak_a.to_bits(), peak_b.to_bits());
+    assert_eq!(stolen_a, stolen_b);
+    assert_eq!(sanitized_in_a, sanitized_in_b);
+    assert_eq!(sanitized_samples_a, sanitized_samples_b);
+
+    assert_eq!(stolen_a, 6);
+    assert_eq!(sanitized_samples_a, 3);
+    assert!(sanitized_in_a >= 4);
+    assert!(peak_a.is_finite() && peak_a <= 0.8913);
+    assert!(peak_a <= HARD_LIMITER_CEILING_LINEAR);
+
+    for &sample in &stream_a {
+        assert!(sample.is_finite());
+        assert!(
+            sample.abs() <= 0.8913 && sample.abs() <= HARD_LIMITER_CEILING_LINEAR,
+            "sample {sample} exceeded -1.0 dBFS ceiling"
+        );
+    }
+    for (idx, pair) in stream_a.windows(2).enumerate() {
+        let jump = (pair[1] - pair[0]).abs();
+        assert!(
+            jump < 0.5,
+            "adjacent sample jump {jump} at index {idx} indicates click artifact"
+        );
+    }
+}
+
+#[test]
+fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() {
+    // 1. Verify all 3 attenuation curves for near plateau, far cutoff, monotonicity,
+    // smooth final-10% tail taper, and invalid min_distance >= max_distance sanitization.
+    for curve in [
+        AttenuationCurve::Linear,
+        AttenuationCurve::InverseDistance,
+        AttenuationCurve::LogarithmicCutoff,
+    ] {
+        assert!((curve.compute_gain(0.0, 2.0, 30.0) - 1.0).abs() < 1e-6);
+        assert!((curve.compute_gain(2.0, 2.0, 30.0) - 1.0).abs() < 1e-6);
+        assert_eq!(curve.compute_gain(30.0, 2.0, 30.0), 0.0);
+        assert_eq!(curve.compute_gain(45.0, 2.0, 30.0), 0.0);
+
+        let mut prev = 1.0_f32;
+        for step in 0..=300 {
+            let d = step as f32 * 0.1;
+            let g = curve.compute_gain(d, 2.0, 30.0);
+            assert!(g.is_finite() && (0.0..=1.0).contains(&g));
+            assert!(
+                g <= prev + 1e-6,
+                "curve {curve:?} was not monotonically non-increasing at d={d}"
+            );
+            prev = g;
+        }
+        // Smooth tail taper: near max_distance, gain approaches 0.0 without a cliff.
+        let near_cutoff = curve.compute_gain(29.9, 2.0, 30.0);
+        assert!(near_cutoff > 0.0 && near_cutoff < 0.05);
+
+        // Non-finite inputs must always evaluate to 0.0 without panicking.
+        assert_eq!(curve.compute_gain(f32::NAN, 2.0, 30.0), 0.0);
+        assert_eq!(curve.compute_gain(f32::INFINITY, 2.0, 30.0), 0.0);
+        assert_eq!(curve.compute_gain(f32::NEG_INFINITY, 2.0, 30.0), 0.0);
+        assert_eq!(curve.compute_gain(5.0, f32::NAN, 30.0), 0.0);
+        assert_eq!(curve.compute_gain(5.0, 2.0, f32::NAN), 0.0);
+        assert_eq!(curve.compute_gain(5.0, 2.0, f32::INFINITY), 0.0);
+
+        // Invalid min_distance >= max_distance must still honor d >= max_distance => 0.0
+        // and produce finite monotonic gain in [0.0, 1.0] for d < max_distance.
+        assert_eq!(curve.compute_gain(10.0, 20.0, 10.0), 0.0);
+        assert_eq!(curve.compute_gain(15.0, 20.0, 10.0), 0.0);
+        assert_eq!(curve.compute_gain(10.0, 10.0, 10.0), 0.0);
+        assert_eq!(curve.compute_gain(0.0, 5.0, 0.0), 0.0);
+        assert_eq!(curve.compute_gain(0.0, 5.0, -5.0), 0.0);
+        let inverted_mid = curve.compute_gain(5.0, 20.0, 10.0);
+        assert!(inverted_mid.is_finite() && (0.0..=1.0).contains(&inverted_mid));
+    }
+
+    // 2. Service-level malformed input sanitization and structured telemetry counting.
+    let mut service = AudioService::headless();
+
+    // Non-finite master/sfx volume and listener vectors are safely ignored and counted.
+    let initial_mixer = *service.mixer();
+    let initial_listener = service.listener();
+    service.set_master_volume(f32::NAN);
+    service.set_sfx_volume(f32::INFINITY);
+    service.set_listener(AudioListenerState {
+        position: Vec3::new(f32::NAN, 0.0, 0.0),
+        forward: Vec3::NEG_Z,
+        up: Vec3::Y,
+    });
+    assert_eq!(service.mixer(), &initial_mixer);
+    assert_eq!(service.listener(), initial_listener);
+    assert_eq!(service.telemetry().malformed_spatial_count, 1);
+    assert_eq!(service.telemetry().sanitized_input_count, 3);
+
+    // Non-finite gain and pitch requests are safely rejected and counted.
+    for (vol, pitch) in [
+        (f32::NAN, 1.0),
+        (f32::INFINITY, 1.0),
+        (f32::NEG_INFINITY, 1.0),
+        (1.0, f32::NAN),
+        (1.0, f32::INFINITY),
+        (1.0, f32::NEG_INFINITY),
+    ] {
+        let out = service
+            .play(
+                AudioPlayRequest::procedural(
+                    "bad_gain",
+                    AudioBus::WorldSfx,
+                    sample_patch("b", 0.1),
+                )
+                .with_volume(vol)
+                .with_pitch(pitch),
+                1,
+            )
+            .expect("malformed gain/pitch should not error");
+        assert_eq!(out.rejection(), Some(AudioRejectionReason::InvalidGain));
+    }
+    assert_eq!(service.telemetry().invalid_gain_count, 6);
+
+    // Non-finite 3D coordinates and max_distance <= 0.0 early-cull and increment spatial counters.
+    for bad_spatial in [
+        SpatialAudioParams::new(
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            1.0,
+            20.0,
+            AttenuationCurve::Linear,
+        ),
+        SpatialAudioParams::new(
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            1.0,
+            20.0,
+            AttenuationCurve::InverseDistance,
+        ),
+        SpatialAudioParams::new(
+            Vec3::new(5.0, 0.0, 0.0),
+            1.0,
+            f32::NAN,
+            AttenuationCurve::LogarithmicCutoff,
+        ),
+        SpatialAudioParams::new(Vec3::new(5.0, 0.0, 0.0), 1.0, 0.0, AttenuationCurve::Linear),
+    ] {
+        let out = service
+            .play(
+                AudioPlayRequest::procedural(
+                    "bad_spatial",
+                    AudioBus::WorldSfx,
+                    sample_patch("sp", 0.2),
+                )
+                .with_spatial(bad_spatial),
+                2,
+            )
+            .expect("malformed spatial request should not error");
+        assert_eq!(
+            out.rejection(),
+            Some(AudioRejectionReason::CulledByDistance)
+        );
+    }
+    assert_eq!(service.telemetry().culled_by_distance, 4);
+    assert_eq!(service.telemetry().malformed_spatial_count, 5);
+
+    // Illegal min_distance >= max_distance with finite positive max_distance:
+    // sanitized safely when in range, and early-culled when d >= max_distance.
+    let inverted_in_range = service
+        .play(
+            AudioPlayRequest::procedural(
+                "inverted_near",
+                AudioBus::WorldSfx,
+                sample_patch("inv", 0.2),
+            )
+            .with_spatial(SpatialAudioParams::new(
+                Vec3::new(4.0, 0.0, 0.0),
+                20.0,
+                10.0,
+                AttenuationCurve::InverseDistance,
+            )),
+            3,
+        )
+        .expect("inverted bounds in-range request should sanitize cleanly");
+    let inv_handle = inverted_in_range
+        .handle()
+        .expect("in-range sanitized spatial request should play");
+    assert!(inv_handle.effective_gain.is_finite() && inv_handle.effective_gain > 0.0);
+    assert!(inv_handle.effective_gain <= 1.0);
+    assert_eq!(service.telemetry().malformed_spatial_count, 6);
+
+    let inverted_out_of_range = service
+        .play(
+            AudioPlayRequest::procedural(
+                "inverted_far",
+                AudioBus::WorldSfx,
+                sample_patch("inv_far", 0.2),
+            )
+            .with_spatial(SpatialAudioParams::new(
+                Vec3::new(10.0, 0.0, 0.0),
+                20.0,
+                10.0,
+                AttenuationCurve::InverseDistance,
+            )),
+            3,
+        )
+        .expect("inverted bounds out-of-range request should not error");
+    assert_eq!(
+        inverted_out_of_range.rejection(),
+        Some(AudioRejectionReason::CulledByDistance)
+    );
+    assert_eq!(service.telemetry().malformed_spatial_count, 7);
+
+    // PcmBuffer with NaN / +/-Inf samples must be sanitized cleanly with zero NaN propagation.
+    let pcm_out = service
+        .play(
+            AudioPlayRequest::new(
+                "pcm_nan_probe",
+                AudioBus::Ui,
+                AudioSource::PcmBuffer {
+                    samples: vec![0.25, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5],
+                    sample_rate_hz: 44_100,
+                },
+            ),
+            4,
+        )
+        .expect("pcm buffer with non-finite samples should sanitize cleanly");
+    assert!(pcm_out.handle().is_some());
+    assert_eq!(service.telemetry().sanitized_pcm_sample_count, 3);
+    assert!(service.telemetry().sanitized_input_count >= 16);
+}
+
+#[test]
+fn ac_aud_03_pie_stop_all_clears_active_voices_and_cooldown_table() {
+    let mut service = AudioService::headless();
+
+    // Populate active voices across all 4 buses, cooldown entries, and sim_tick dedup keys.
+    for (seq, (bus, cue)) in [
+        (AudioBus::Ui, "pie_ui"),
+        (AudioBus::PlayerCritical, "pie_crit"),
+        (AudioBus::WorldSfx, "pie_world"),
+        (AudioBus::BgmAmbience, "pie_bgm"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let req = AudioPlayRequest::procedural(cue, bus, sample_patch("pie", 4.0))
+            .with_occlusion(AudioOcclusionParams::with_factor(0.5));
+        let out = service
+            .consume_command_event(AudioCommandEvent::play(50, seq as u32, req))
+            .expect("pie play event should succeed")
+            .expect("play command should yield outcome");
+        assert!(out.handle().is_some());
+    }
+
+    // Verify cooldown is active for WorldSfx on the same tick before stop_all.
+    let cooled = service
+        .play(
+            AudioPlayRequest::procedural("pie_world", AudioBus::WorldSfx, sample_patch("pie", 1.0)),
+            50,
+        )
+        .expect("cooldown check should succeed");
+    assert_eq!(cooled.rejection(), Some(AudioRejectionReason::Cooldown));
+    assert_eq!(service.active_voices(), 4);
+    assert!(service.cooldown_entry_count() >= 4);
+    assert!(service.processed_event_key_count() >= 4);
+    assert_eq!(service.active_occlusion_count(), 4);
+    assert!(!service.is_pie_clean());
+
+    // Trigger PIE stop_all exit and assert complete cleanup.
+    service.stop_all();
+    assert_eq!(service.active_voices(), 0);
+    assert_eq!(service.cooldown_entry_count(), 0);
+    assert_eq!(service.processed_event_key_count(), 0);
+    assert_eq!(service.active_occlusion_count(), 0);
+    assert!(service.is_pie_clean());
+    assert_eq!(service.telemetry().stop_all_count, 1);
+
+    // Same cue on the same sim_tick must play immediately because the cooldown table is empty.
+    let replayed = service
+        .play(
+            AudioPlayRequest::procedural("pie_world", AudioBus::WorldSfx, sample_patch("pie", 0.2)),
+            50,
+        )
+        .expect("post-stop_all replay should succeed");
+    assert!(replayed.handle().is_some());
 }
