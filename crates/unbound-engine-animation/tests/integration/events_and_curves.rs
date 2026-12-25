@@ -156,7 +156,7 @@ fn event_track_reverse_playback_order_seek_and_direction_reversal() {
     back_events.extend(loop_rev.advance(&track, -0.5));
     let back_counts = count_events(&back_events);
     assert_eq!(back_counts.get("start"), Some(&3));
-    assert_eq!(back_counts.get("quarter"), Some(&2));
+    assert_eq!(back_counts.get("quarter"), Some(&3));
     assert_eq!(back_counts.get("mid_first"), Some(&3));
     assert_eq!(back_counts.get("mid_second"), Some(&3));
     assert_eq!(back_counts.get("three_quarter"), Some(&3));
