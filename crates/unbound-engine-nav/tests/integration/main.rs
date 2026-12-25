@@ -986,12 +986,18 @@ fn flow_field_traversal_cost_zones_detour_clear_zero_alloc_and_pie_reset() {
                 break;
             }
             let dir = grid.flow_dir(cur).unwrap_or(FlowDir::ZERO);
-            assert!(!dir.is_zero(), "expected non-zero flow direction at {cur:?}");
+            assert!(
+                !dir.is_zero(),
+                "expected non-zero flow direction at {cur:?}"
+            );
             cur = GridCoord::new(
                 (i64::from(cur.x) + i64::from(dir.dx)) as u32,
                 (i64::from(cur.y) + i64::from(dir.dy)) as u32,
             );
-            assert!(grid.is_walkable(cur), "flow stepped onto blocked cell {cur:?}");
+            assert!(
+                grid.is_walkable(cur),
+                "flow stepped onto blocked cell {cur:?}"
+            );
             path.push(cur);
         }
         assert_eq!(cur, goal, "flow path must converge to goal {goal:?}");
@@ -1113,7 +1119,10 @@ fn sample_link_arc_endpoints_symmetry_monotonic_apex_and_nan_safety() {
         let sample = sample_link_arc(start, end, arc_height, t);
         let mirror = sample_link_arc(start, end, arc_height, 1.0 - t);
         assert!(sample.position.is_finite() && sample.tangent.is_finite());
-        assert!(sample.position.y > prev_y, "arc must ascend monotonically before apex at t={t}");
+        assert!(
+            sample.position.y > prev_y,
+            "arc must ascend monotonically before apex at t={t}"
+        );
         assert!(
             (sample.position.y - mirror.position.y).abs() <= 1e-5,
             "arc height must be symmetric around t=0.5: t={t}"
@@ -1128,7 +1137,10 @@ fn sample_link_arc_endpoints_symmetry_monotonic_apex_and_nan_safety() {
     for i in 11..=steps {
         let t = i as f32 / steps as f32;
         let sample = sample_link_arc(start, end, arc_height, t);
-        assert!(sample.position.y < prev_y, "arc must descend monotonically after apex at t={t}");
+        assert!(
+            sample.position.y < prev_y,
+            "arc must descend monotonically after apex at t={t}"
+        );
         prev_y = sample.position.y;
     }
 
@@ -1171,9 +1183,21 @@ fn sample_link_arc_endpoints_symmetry_monotonic_apex_and_nan_safety() {
             "sampled tangent must never contain NaN/Inf: {sample:?}"
         );
     }
-    assert_eq!(sample_link_arc(start, end, arc_height, -2.5).position, start);
+    assert_eq!(
+        sample_link_arc(start, end, arc_height, -2.5).position,
+        start
+    );
     assert_eq!(sample_link_arc(start, end, arc_height, 2.5).position, end);
-    assert_eq!(sample_link_arc(start, end, arc_height, f32::NAN).position, start);
-    assert_eq!(sample_link_arc(start, end, arc_height, f32::INFINITY).position, end);
-    assert_eq!(sample_link_arc(start, end, arc_height, f32::NEG_INFINITY).position, start);
+    assert_eq!(
+        sample_link_arc(start, end, arc_height, f32::NAN).position,
+        start
+    );
+    assert_eq!(
+        sample_link_arc(start, end, arc_height, f32::INFINITY).position,
+        end
+    );
+    assert_eq!(
+        sample_link_arc(start, end, arc_height, f32::NEG_INFINITY).position,
+        start
+    );
 }
