@@ -747,6 +747,27 @@ impl PhysicsWorld {
             .exclude_collider(collider_handle)
             .exclude_sensors();
 
+        // Temporarily zero velocity on KinematicPositionBased bodies during Step 3 so Rapier's
+        // move_shape neither stalls on moving platforms nor double-applies our prev_iso carry.
+        let mut saved_kinematic_vels: Vec<(RigidBodyHandle, Vector, Vector)> = Vec::new();
+        for &handle in self.state.entity_to_body.values() {
+            if handle == body_handle {
+                continue;
+            }
+            if let Some(body) = self.state.bodies.get_mut(handle)
+                && body.is_kinematic()
+                && body.body_type() == rapier3d::dynamics::RigidBodyType::KinematicPositionBased
+            {
+                let linvel = body.linvel();
+                let angvel = body.angvel();
+                if linvel != Vector::ZERO || angvel != Vector::ZERO {
+                    saved_kinematic_vels.push((handle, linvel, angvel));
+                    body.set_linvel(Vector::ZERO, false);
+                    body.set_angvel(Vector::ZERO, false);
+                }
+            }
+        }
+
         let mut grounded = false;
         let mut is_sliding_down_slope = false;
         let mut raw_collisions: Vec<CharacterCollision> = Vec::new();
@@ -818,6 +839,13 @@ impl PhysicsWorld {
                 }
             }
             raw_collisions.extend(step_raw_collisions);
+        }
+
+        for (handle, linvel, angvel) in saved_kinematic_vels {
+            if let Some(body) = self.state.bodies.get_mut(handle) {
+                body.set_linvel(linvel, false);
+                body.set_angvel(angvel, false);
+            }
         }
 
         // 3b. Deterministic steep-slope sliding pass: guarantees smooth downhill slide without
