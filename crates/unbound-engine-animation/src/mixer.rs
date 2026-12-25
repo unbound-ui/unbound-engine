@@ -964,10 +964,9 @@ impl AnimationPlayer {
                 let (layer_events, layer_rm) =
                     layer.advance_with_root_motion(layer_idx, dt, &self.clips, skeleton, cfg);
                 fired.extend(layer_events);
-                let mask_w = layer
-                    .mask
-                    .as_ref()
-                    .map_or(1.0, |mask| sanitize_weight(mask.weight(cfg.root_joint_index)));
+                let mask_w = layer.mask.as_ref().map_or(1.0, |mask| {
+                    sanitize_weight(mask.weight(cfg.root_joint_index))
+                });
                 let effective_w = sanitize_weight(sanitize_weight(layer.weight) * mask_w);
                 if effective_w >= 1.0 - 1e-6 {
                     blended_rm = layer_rm;

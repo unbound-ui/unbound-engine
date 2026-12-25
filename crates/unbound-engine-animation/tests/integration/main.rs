@@ -1742,6 +1742,7 @@ fn ac_anim_04_bone_socket_alpha_sweep_zero_lag_and_pie_reset() {
         .expect("update sockets nan alpha");
     let nan_socket = sockets.world_matrix("weapon_grip").expect("socket");
     assert!(nan_socket.is_finite());
+    drop(anim);
 
     // PIE reset must clear active slots and restore exact pre-PIE hash.
     reset_animation_pie_state(app.world_mut());

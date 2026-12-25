@@ -310,11 +310,7 @@ impl AnimationEventMarker {
     /// 构造动画事件标记。
     #[must_use]
     pub fn new(time: f32, event_id: impl Into<String>) -> Self {
-        let sanitized_time = if time.is_finite() {
-            time.max(0.0)
-        } else {
-            0.0
-        };
+        let sanitized_time = if time.is_finite() { time.max(0.0) } else { 0.0 };
         Self {
             time: sanitized_time,
             event_id: event_id.into(),
