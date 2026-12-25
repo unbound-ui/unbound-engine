@@ -27,15 +27,26 @@ pub use crate::doctor::{
     DoctorReport, DoctorScope, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
     WorkspaceInvariantsReport, run_doctor_with_options, run_project_doctor, run_workspace_doctor,
 };
+use crate::doctor::normalize_display_path;
 use crate::json::JsonValue;
 pub use crate::replay_diff::{
-    DivergenceKind, REPLAY_DIFF_JSON_SCHEMA_VERSION, ReplayDiffReport, ReplayLayerDiffEntry,
-    ReplayLayeredDiff, ReplayMetadata, ReplaySourceKind, ReplayTickEntry, ReplayTimeline,
-    diff_replay_files, diff_replay_paths, diff_replay_timelines, format_hash_log_line,
+    DivergenceKind, MAX_REPLAY_FILE_BYTES, REPLAY_DIFF_JSON_SCHEMA_VERSION, ReplayBatchDiffReport,
+    ReplayBatchEntryReport, ReplayDiffReport, ReplayLayerDiffEntry, ReplayLayeredDiff,
+    ReplayMetadata, ReplaySourceKind, ReplayTickEntry, ReplayTimeline, classify_input_error,
+    classify_replay_hub_error, diff_replay_directories, diff_replay_files, diff_replay_paths,
+    diff_replay_timelines, format_hash_log_line,
 };
 pub use crate::scaffold::{
-    ScaffoldFailure, ScaffoldOptions, ScaffoldReport, ScaffoldTemplate, scaffold_project,
+    MAX_TARGET_PATH_BYTES, ScaffoldFailure, ScaffoldOptions, ScaffoldReport, ScaffoldTemplate,
+    sanitize_project_name, scaffold_project,
 };
+
+/// Stable JSON schema version for machine-readable `replay-inspect` reports.
+pub const REPLAY_INSPECT_JSON_SCHEMA_VERSION: u64 = 1;
+/// Maximum number of CLI arguments accepted by [`run_hub_args`].
+pub const MAX_CLI_ARGS: usize = 64;
+/// Maximum byte length of a single CLI argument accepted by [`run_hub_args`].
+pub const MAX_CLI_ARG_BYTES: usize = 4096;
 
 /// Standardized exit code for successful CLI execution.
 pub const EXIT_OK: u8 = 0;
@@ -106,6 +117,16 @@ pub enum HubError {
         /// Deterministic parse error description.
         message: String,
     },
+    /// Structured replay inspection or diff failure (I/O, corrupt header, truncated file,
+    /// empty directory, or limit violation) with pre-formatted JSON or plain-text report.
+    ReplayFailed {
+        /// Stable uppercase failure code (`IO_ERROR`, `INVALID_REPLAY_HEADER`, `TRUNCATED_REPLAY`, etc.).
+        code: &'static str,
+        /// Pre-formatted diagnostic report (plain text or JSON).
+        report: String,
+        /// Whether this failure originated from a filesystem I/O error (`EXIT_IO`).
+        is_io: bool,
+    },
     /// `replay-diff` detected a divergence between two valid replays or hash logs.
     ReplayDiverged {
         /// Pre-formatted diff report (plain text or JSON).
@@ -142,6 +163,8 @@ impl HubError {
             Self::DoctorFailed { .. } => EXIT_DOCTOR_FAILED,
             Self::ScaffoldFailed { .. } => EXIT_SCAFFOLD_FAILED,
             Self::Replay(_) | Self::ReplayLogInvalid { .. } => EXIT_REPLAY_FAILED,
+            Self::ReplayFailed { is_io: true, .. } => EXIT_IO,
+            Self::ReplayFailed { is_io: false, .. } => EXIT_REPLAY_FAILED,
             Self::ReplayDiverged { .. } => EXIT_REPLAY_DIVERGED,
             Self::BundleFailed { is_io: true, .. } => EXIT_IO,
             Self::BundleFailed { is_io: false, .. } => EXIT_BUNDLE_FAILED,
@@ -158,6 +181,7 @@ impl fmt::Display for HubError {
             Self::ValidationFailed { report, .. }
             | Self::DoctorFailed { report, .. }
             | Self::ScaffoldFailed { report, .. }
+            | Self::ReplayFailed { report, .. }
             | Self::ReplayDiverged { report, .. }
             | Self::BundleFailed { report, .. }
             | Self::BundleChanged { report, .. } => {
@@ -199,10 +223,21 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let raw_args: Vec<String> = args
-        .into_iter()
-        .map(|arg| arg.as_ref().to_owned())
-        .collect();
+    let mut raw_args: Vec<String> = Vec::new();
+    for arg in args {
+        let owned = arg.as_ref().to_owned();
+        if raw_args.len() >= MAX_CLI_ARGS {
+            return Err(HubError::InvalidArguments(format!(
+                "too many CLI arguments (maximum supported is {MAX_CLI_ARGS})"
+            )));
+        }
+        if owned.len() > MAX_CLI_ARG_BYTES {
+            return Err(HubError::InvalidArguments(format!(
+                "CLI argument exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes"
+            )));
+        }
+        raw_args.push(owned);
+    }
     let Some(command) = raw_args.first().map(String::as_str) else {
         return Err(HubError::InvalidArguments(format!(
             "missing subcommand\n\n{}",
@@ -246,7 +281,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
-        "  unbound-engine-hub scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--json]",
+        "  unbound-engine-hub scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--dry-run] [--json]",
     ]
     .join("\n")
 }
@@ -418,11 +453,127 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
         )));
     };
 
-    let bytes = fs::read(replay_path).map_err(|err| HubError::Io {
-        path: replay_path.to_owned(),
-        message: err.to_string(),
-    })?;
-    let replay = ReplayFile::from_bytes(&bytes)?;
+    if replay_path.trim().is_empty() || replay_path.contains('\0') {
+        return Err(HubError::InvalidArguments(String::from(
+            "replay path must not be empty or contain NUL bytes",
+        )));
+    }
+
+    let path = Path::new(replay_path);
+    let display_path = normalize_display_path(path);
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) => {
+            if json_output {
+                let message = err.to_string();
+                return Err(HubError::ReplayFailed {
+                    code: "IO_ERROR",
+                    report: format_replay_inspect_failure_json(
+                        &display_path,
+                        "IO_ERROR",
+                        EXIT_IO,
+                        &message,
+                    ),
+                    is_io: true,
+                });
+            }
+            return Err(HubError::Io {
+                path: display_path,
+                message: err.to_string(),
+            });
+        }
+    };
+
+    if meta.is_dir() {
+        let message = "path is a directory, expected a `.replay` file";
+        if json_output {
+            return Err(HubError::ReplayFailed {
+                code: "TARGET_IS_DIRECTORY",
+                report: format_replay_inspect_failure_json(
+                    &display_path,
+                    "TARGET_IS_DIRECTORY",
+                    EXIT_IO,
+                    message,
+                ),
+                is_io: true,
+            });
+        }
+        return Err(HubError::Io {
+            path: display_path,
+            message: String::from(message),
+        });
+    }
+
+    if meta.len() > MAX_REPLAY_FILE_BYTES {
+        let message = format!(
+            "replay file size {} exceeds maximum allowed size of {MAX_REPLAY_FILE_BYTES} bytes",
+            meta.len()
+        );
+        if json_output {
+            return Err(HubError::ReplayFailed {
+                code: "FILE_TOO_LARGE",
+                report: format_replay_inspect_failure_json(
+                    &display_path,
+                    "FILE_TOO_LARGE",
+                    EXIT_REPLAY_FAILED,
+                    &message,
+                ),
+                is_io: false,
+            });
+        }
+        return Err(HubError::ReplayLogInvalid {
+            path: display_path,
+            message,
+        });
+    }
+
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            if json_output {
+                let message = err.to_string();
+                return Err(HubError::ReplayFailed {
+                    code: "IO_ERROR",
+                    report: format_replay_inspect_failure_json(
+                        &display_path,
+                        "IO_ERROR",
+                        EXIT_IO,
+                        &message,
+                    ),
+                    is_io: true,
+                });
+            }
+            return Err(HubError::Io {
+                path: display_path,
+                message: err.to_string(),
+            });
+        }
+    };
+
+    let replay = match ReplayFile::from_bytes(&bytes) {
+        Ok(replay) => replay,
+        Err(err) => {
+            if json_output {
+                let code = if bytes.is_empty() {
+                    "EMPTY_REPLAY"
+                } else {
+                    classify_input_error(&err)
+                };
+                let message = err.to_string();
+                return Err(HubError::ReplayFailed {
+                    code,
+                    report: format_replay_inspect_failure_json(
+                        &display_path,
+                        code,
+                        EXIT_REPLAY_FAILED,
+                        &message,
+                    ),
+                    is_io: false,
+                });
+            }
+            return Err(HubError::Replay(err));
+        }
+    };
 
     let total_ticks = replay.final_tick.saturating_add(1);
     if json_output {
@@ -557,7 +708,146 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
         )));
     }
 
-    let report = diff_replay_paths(Path::new(positional[0]), Path::new(positional[1]))?;
+    if positional[0].trim().is_empty()
+        || positional[0].contains('\0')
+        || positional[1].trim().is_empty()
+        || positional[1].contains('\0')
+    {
+        return Err(HubError::InvalidArguments(String::from(
+            "replay-diff paths must not be empty or contain NUL bytes",
+        )));
+    }
+
+    let expected_path = Path::new(positional[0]);
+    let actual_path = Path::new(positional[1]);
+    let exp_display = normalize_display_path(expected_path);
+    let act_display = normalize_display_path(actual_path);
+
+    let exp_is_dir = fs::metadata(expected_path).is_ok_and(|meta| meta.is_dir());
+    let act_is_dir = fs::metadata(actual_path).is_ok_and(|meta| meta.is_dir());
+
+    if exp_is_dir && act_is_dir {
+        match diff_replay_directories(expected_path, actual_path) {
+            Ok(batch) => {
+                let rendered = if json_output {
+                    batch.to_json_string()
+                } else {
+                    batch.to_plain_text()
+                };
+                if batch.exit_code == EXIT_OK {
+                    return Ok(rendered);
+                } else if batch.exit_code == EXIT_REPLAY_DIVERGED {
+                    return Err(HubError::ReplayDiverged {
+                        report: rendered,
+                        first_divergent_tick: batch.first_divergent_tick(),
+                    });
+                }
+                return Err(HubError::ReplayFailed {
+                    code: "BATCH_REPLAY_FAILED",
+                    report: rendered,
+                    is_io: false,
+                });
+            }
+            Err(err) => {
+                let (code, is_io) = classify_replay_hub_error(&err);
+                let exit_code = if is_io { EXIT_IO } else { EXIT_REPLAY_FAILED };
+                let message = err.to_string();
+                let report = if json_output {
+                    format_replay_diff_failure_json(
+                        &exp_display,
+                        &act_display,
+                        "batch",
+                        code,
+                        exit_code,
+                        &message,
+                    )
+                } else {
+                    format!(
+                        "replay-diff: status=failed code={code} exit_code={exit_code} expected={exp_display} actual={act_display} message={message}"
+                    )
+                };
+                return Err(HubError::ReplayFailed {
+                    code,
+                    report,
+                    is_io,
+                });
+            }
+        }
+    }
+
+    if exp_is_dir != act_is_dir {
+        let message =
+            "cannot diff a directory against a regular file; pass two files or two directories";
+        let report = if json_output {
+            format_replay_diff_failure_json(
+                &exp_display,
+                &act_display,
+                if exp_is_dir { "expected" } else { "actual" },
+                "OPERAND_KIND_MISMATCH",
+                EXIT_REPLAY_FAILED,
+                message,
+            )
+        } else {
+            format!(
+                "replay-diff: status=failed code=OPERAND_KIND_MISMATCH exit_code={EXIT_REPLAY_FAILED} expected={exp_display} actual={act_display} message={message}"
+            )
+        };
+        return Err(HubError::ReplayFailed {
+            code: "OPERAND_KIND_MISMATCH",
+            report,
+            is_io: false,
+        });
+    }
+
+    let expected = match ReplayTimeline::load_from_path(expected_path) {
+        Ok(timeline) => timeline,
+        Err(err) => {
+            if json_output {
+                let (code, is_io) = classify_replay_hub_error(&err);
+                let exit_code = if is_io { EXIT_IO } else { EXIT_REPLAY_FAILED };
+                let message = err.to_string();
+                return Err(HubError::ReplayFailed {
+                    code,
+                    report: format_replay_diff_failure_json(
+                        &exp_display,
+                        &act_display,
+                        "expected",
+                        code,
+                        exit_code,
+                        &message,
+                    ),
+                    is_io,
+                });
+            }
+            return Err(err);
+        }
+    };
+
+    let actual = match ReplayTimeline::load_from_path(actual_path) {
+        Ok(timeline) => timeline,
+        Err(err) => {
+            if json_output {
+                let (code, is_io) = classify_replay_hub_error(&err);
+                let exit_code = if is_io { EXIT_IO } else { EXIT_REPLAY_FAILED };
+                let message = err.to_string();
+                return Err(HubError::ReplayFailed {
+                    code,
+                    report: format_replay_diff_failure_json(
+                        &exp_display,
+                        &act_display,
+                        "actual",
+                        code,
+                        exit_code,
+                        &message,
+                    ),
+                    is_io,
+                });
+            }
+            return Err(err);
+        }
+    };
+
+    let report = diff_replay_timelines(&expected, &actual, &exp_display, &act_display);
     let rendered = if json_output {
         report.to_json_string()
     } else {
@@ -572,6 +862,52 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
             first_divergent_tick: report.first_divergent_tick,
         })
     }
+}
+
+fn format_replay_inspect_failure_json(
+    file: &str,
+    code: &'static str,
+    exit_code: u8,
+    message: &str,
+) -> String {
+    JsonValue::object([
+        ("command", JsonValue::string("replay-inspect")),
+        ("error_code", JsonValue::string(code)),
+        ("exit_code", JsonValue::U64(u64::from(exit_code))),
+        ("file", JsonValue::string(file)),
+        ("message", JsonValue::string(message)),
+        (
+            "schema_version",
+            JsonValue::U64(REPLAY_INSPECT_JSON_SCHEMA_VERSION),
+        ),
+        ("status", JsonValue::string("failed")),
+    ])
+    .to_pretty_string()
+}
+
+fn format_replay_diff_failure_json(
+    expected_file: &str,
+    actual_file: &str,
+    operand: &'static str,
+    code: &'static str,
+    exit_code: u8,
+    message: &str,
+) -> String {
+    JsonValue::object([
+        ("actual_file", JsonValue::string(actual_file)),
+        ("command", JsonValue::string("replay-diff")),
+        ("error_code", JsonValue::string(code)),
+        ("exit_code", JsonValue::U64(u64::from(exit_code))),
+        ("expected_file", JsonValue::string(expected_file)),
+        ("message", JsonValue::string(message)),
+        ("operand", JsonValue::string(operand)),
+        (
+            "schema_version",
+            JsonValue::U64(REPLAY_DIFF_JSON_SCHEMA_VERSION),
+        ),
+        ("status", JsonValue::string("failed")),
+    ])
+    .to_pretty_string()
 }
 
 fn run_examples(args: &[String]) -> Result<String, HubError> {
@@ -727,6 +1063,7 @@ fn run_scaffold(args: &[String]) -> Result<String, HubError> {
     let mut target_dir: Option<&str> = None;
     let mut project_name: Option<String> = None;
     let mut template = ScaffoldTemplate::Minimal;
+    let mut dry_run = false;
     let mut json_output = false;
     let mut idx = 0;
 
@@ -734,6 +1071,9 @@ fn run_scaffold(args: &[String]) -> Result<String, HubError> {
         let arg = args[idx].as_str();
         if arg == "--json" {
             json_output = true;
+            idx += 1;
+        } else if arg == "--dry-run" {
+            dry_run = true;
             idx += 1;
         } else if arg == "--name" {
             let Some(value) = args.get(idx + 1).map(String::as_str) else {
@@ -773,13 +1113,14 @@ fn run_scaffold(args: &[String]) -> Result<String, HubError> {
 
     let Some(target) = target_dir else {
         return Err(HubError::InvalidArguments(String::from(
-            "usage: unbound-engine-hub scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--json]",
+            "usage: unbound-engine-hub scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--dry-run] [--json]",
         )));
     };
 
     let options = ScaffoldOptions {
         project_name,
         template,
+        dry_run,
     };
 
     match scaffold_project(Path::new(target), &options) {

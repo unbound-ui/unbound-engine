@@ -3,19 +3,28 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use unbound_engine_core::{
     HashLayer, LayeredWorldHash, WorldHashDiagnostic, hash_to_hex, hex_to_hash,
 };
-use unbound_engine_input::{REPLAY_MAGIC, ReplayFile, fold_blake3_to_u64};
+use unbound_engine_input::{InputError, REPLAY_MAGIC, ReplayFile, fold_blake3_to_u64};
 
 use crate::doctor::normalize_display_path;
 use crate::json::JsonValue;
-use crate::{EXIT_OK, EXIT_REPLAY_DIVERGED, HubError};
+use crate::{EXIT_OK, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, HubError};
 
 /// Stable JSON schema version for machine-readable `replay-diff` reports.
 pub const REPLAY_DIFF_JSON_SCHEMA_VERSION: u64 = 1;
+
+/// Maximum single replay or hash-log file size accepted by `replay-inspect` and `replay-diff` (64 MiB).
+pub const MAX_REPLAY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maximum number of files scanned per directory in batch `replay-diff`.
+const MAX_BATCH_REPLAY_FILES: usize = 4096;
+
+/// Maximum directory recursion depth in batch `replay-diff`.
+const MAX_BATCH_DIR_DEPTH: usize = 32;
 
 /// Input artifact format detected for a replay diff operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,8 +175,29 @@ impl ReplayTimeline {
 
     /// Loads a `.replay` binary recording or text hash log from disk.
     pub fn load_from_path(path: &Path) -> Result<Self, HubError> {
+        let display = normalize_display_path(path);
+        let meta = fs::metadata(path).map_err(|err| HubError::Io {
+            path: display.clone(),
+            message: err.to_string(),
+        })?;
+        if meta.is_dir() {
+            return Err(HubError::Io {
+                path: display,
+                message: String::from("path is a directory, expected a replay file or hash log"),
+            });
+        }
+        if meta.len() > MAX_REPLAY_FILE_BYTES {
+            return Err(HubError::ReplayLogInvalid {
+                path: display,
+                message: format!(
+                    "replay input size {} exceeds maximum allowed size of {MAX_REPLAY_FILE_BYTES} bytes",
+                    meta.len()
+                ),
+            });
+        }
+
         let bytes = fs::read(path).map_err(|err| HubError::Io {
-            path: normalize_display_path(path),
+            path: display,
             message: err.to_string(),
         })?;
 
@@ -1030,4 +1060,423 @@ pub fn format_hash_log_line(tick: u64, layered: &LayeredWorldHash) -> String {
         hash_to_hex(&layered.rng_clock_hash),
         hash_to_hex(&layered.animation_hash),
     )
+}
+
+/// Maps an [`InputError`] to a stable uppercase machine-readable error code.
+#[must_use]
+pub const fn classify_input_error(err: &InputError) -> &'static str {
+    match err {
+        InputError::InvalidReplayHeader(_) => "INVALID_REPLAY_HEADER",
+        InputError::UnsupportedReplayVersion { .. } => "UNSUPPORTED_REPLAY_VERSION",
+        InputError::UnexpectedEof => "TRUNCATED_REPLAY",
+        InputError::InvalidUtf8 => "INVALID_UTF8",
+        InputError::ChecksumMismatch { .. } => "CHECKSUM_MISMATCH",
+        InputError::InvalidLayeredWorldHash { .. } => "INVALID_LAYERED_HASH",
+        InputError::LayeredCheckpointMismatch { .. } => "CHECKPOINT_MISMATCH",
+        InputError::NonMonotonicTick { .. } => "NON_MONOTONIC_TICK",
+        _ => "REPLAY_ERROR",
+    }
+}
+
+/// Classifies a replay-loading [`HubError`] into `(error_code, is_io)`.
+#[must_use]
+pub fn classify_replay_hub_error(err: &HubError) -> (&'static str, bool) {
+    match err {
+        HubError::Io { message, .. } => {
+            if message.contains("is a directory") {
+                ("TARGET_IS_DIRECTORY", true)
+            } else {
+                ("IO_ERROR", true)
+            }
+        }
+        HubError::Replay(input_err) => (classify_input_error(input_err), false),
+        HubError::ReplayLogInvalid { message, .. } => {
+            if message.contains("exceeds maximum allowed size") {
+                ("FILE_TOO_LARGE", false)
+            } else if message.contains("invalid UTF-8") {
+                ("INVALID_UTF8", false)
+            } else if message.contains("no tick records") {
+                ("EMPTY_HASH_LOG", false)
+            } else if message.contains("non-monotonic") {
+                ("NON_MONOTONIC_TICK", false)
+            } else {
+                ("INVALID_HASH_LOG", false)
+            }
+        }
+        HubError::ReplayFailed { code, is_io, .. } => (code, *is_io),
+        _ => ("REPLAY_ERROR", false),
+    }
+}
+
+/// Per-file outcome entry inside a deterministic [`ReplayBatchDiffReport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayBatchEntryReport {
+    /// Lexicographically sorted POSIX relative path within the compared directories.
+    pub relative_path: String,
+    /// Entry outcome status (`"ok"`, `"diverged"`, `"failed"`, `"missing_in_actual"`, `"missing_in_expected"`).
+    pub status: &'static str,
+    /// Optional stable uppercase error code when an entry failed or was missing.
+    pub error_code: Option<&'static str>,
+    /// Optional divergence kind when an entry diverged.
+    pub divergence_kind: Option<&'static str>,
+    /// Earliest divergent tick observed for this entry, if any.
+    pub first_divergent_tick: Option<u64>,
+    /// Deterministic human-readable detail for this entry.
+    pub detail: String,
+}
+
+/// Complete deterministic report produced by batch directory `replay-diff`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayBatchDiffReport {
+    /// Normalized display path of the expected replay directory.
+    pub expected_dir: String,
+    /// Normalized display path of the actual replay directory.
+    pub actual_dir: String,
+    /// `true` when every compared file matched with zero divergences or load failures.
+    pub matched: bool,
+    /// Standardized semantic exit code (`EXIT_OK`, `EXIT_REPLAY_DIVERGED`, or `EXIT_REPLAY_FAILED`).
+    pub exit_code: u8,
+    /// Total distinct relative paths evaluated across both directories.
+    pub total_files: usize,
+    /// Count of matched files.
+    pub matched_count: usize,
+    /// Count of diverged or missing files.
+    pub diverged_count: usize,
+    /// Count of corrupt/unreadable files.
+    pub failed_count: usize,
+    /// Count of non-UTF-8 directory entries safely skipped without panicking.
+    pub non_utf8_skipped: usize,
+    /// Deterministically sorted per-file comparison entries.
+    pub entries: Vec<ReplayBatchEntryReport>,
+}
+
+impl ReplayBatchDiffReport {
+    /// Returns `true` when all entries matched cleanly.
+    #[must_use]
+    pub const fn is_match(&self) -> bool {
+        self.matched
+    }
+
+    /// Returns the earliest divergent tick across all entries, if any.
+    #[must_use]
+    pub fn first_divergent_tick(&self) -> Option<u64> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.first_divergent_tick)
+            .min()
+    }
+
+    /// Renders this batch report as deterministic plain text.
+    #[must_use]
+    pub fn to_plain_text(&self) -> String {
+        let status = if self.matched {
+            "ok"
+        } else if self.failed_count > 0 {
+            "failed"
+        } else {
+            "diverged"
+        };
+        let mut lines = Vec::with_capacity(self.entries.len() + 4);
+        lines.push(format!(
+            "replay-diff: status={status} mode=batch total={} matched={} diverged={} failed={} non_utf8_skipped={}",
+            self.total_files,
+            self.matched_count,
+            self.diverged_count,
+            self.failed_count,
+            self.non_utf8_skipped
+        ));
+        lines.push(format!("expected_dir: {}", self.expected_dir));
+        lines.push(format!("actual_dir: {}", self.actual_dir));
+        for entry in &self.entries {
+            lines.push(format!(
+                "  - [{}] path={} detail={}",
+                entry.status, entry.relative_path, entry.detail
+            ));
+        }
+        lines.join("\n")
+    }
+
+    /// Renders this batch report as byte-deterministic RFC 8259 JSON.
+    #[must_use]
+    pub fn to_json_string(&self) -> String {
+        let status = if self.matched {
+            "ok"
+        } else if self.failed_count > 0 {
+            "failed"
+        } else {
+            "diverged"
+        };
+        let entries_json = self
+            .entries
+            .iter()
+            .map(|entry| {
+                JsonValue::object([
+                    ("detail", JsonValue::string(&entry.detail)),
+                    (
+                        "divergence_kind",
+                        match entry.divergence_kind {
+                            Some(kind) => JsonValue::string(kind),
+                            None => JsonValue::Null,
+                        },
+                    ),
+                    (
+                        "error_code",
+                        match entry.error_code {
+                            Some(code) => JsonValue::string(code),
+                            None => JsonValue::Null,
+                        },
+                    ),
+                    (
+                        "first_divergent_tick",
+                        match entry.first_divergent_tick {
+                            Some(tick) => JsonValue::U64(tick),
+                            None => JsonValue::Null,
+                        },
+                    ),
+                    ("relative_path", JsonValue::string(&entry.relative_path)),
+                    ("status", JsonValue::string(entry.status)),
+                ])
+            })
+            .collect();
+
+        JsonValue::object([
+            ("actual_dir", JsonValue::string(&self.actual_dir)),
+            ("command", JsonValue::string("replay-diff")),
+            ("diverged_count", JsonValue::usize(self.diverged_count)),
+            ("entries", JsonValue::Array(entries_json)),
+            ("exit_code", JsonValue::U64(u64::from(self.exit_code))),
+            ("expected_dir", JsonValue::string(&self.expected_dir)),
+            ("failed_count", JsonValue::usize(self.failed_count)),
+            ("matched", JsonValue::Bool(self.matched)),
+            ("matched_count", JsonValue::usize(self.matched_count)),
+            ("mode", JsonValue::string("batch")),
+            ("non_utf8_skipped", JsonValue::usize(self.non_utf8_skipped)),
+            (
+                "schema_version",
+                JsonValue::U64(REPLAY_DIFF_JSON_SCHEMA_VERSION),
+            ),
+            ("status", JsonValue::string(status)),
+            ("total_files", JsonValue::usize(self.total_files)),
+        ])
+        .to_pretty_string()
+    }
+}
+
+/// Deterministically compares two directories of `.replay` / hash-log files in lexicographical order.
+///
+/// Handles empty directories, non-UTF-8 filenames, symlink boundaries, missing/extra files,
+/// and corrupt/truncated replay entries without panicking.
+pub fn diff_replay_directories(
+    expected_dir: &Path,
+    actual_dir: &Path,
+) -> Result<ReplayBatchDiffReport, HubError> {
+    let expected_display = normalize_display_path(expected_dir);
+    let actual_display = normalize_display_path(actual_dir);
+
+    let mut exp_files = BTreeSet::new();
+    let mut act_files = BTreeSet::new();
+    let mut non_utf8_skipped = 0_usize;
+
+    collect_replay_dir_files(
+        expected_dir,
+        expected_dir,
+        0,
+        &mut exp_files,
+        &mut non_utf8_skipped,
+    )?;
+    collect_replay_dir_files(
+        actual_dir,
+        actual_dir,
+        0,
+        &mut act_files,
+        &mut non_utf8_skipped,
+    )?;
+
+    if exp_files.is_empty() && act_files.is_empty() {
+        return Err(HubError::ReplayFailed {
+            code: "EMPTY_REPLAY_DIR",
+            report: format!(
+                "replay directories `{expected_display}` and `{actual_display}` contain no replay or hash log files"
+            ),
+            is_io: false,
+        });
+    }
+
+    let mut all_rel_paths = BTreeSet::new();
+    for rel in &exp_files {
+        all_rel_paths.insert(rel.clone());
+    }
+    for rel in &act_files {
+        all_rel_paths.insert(rel.clone());
+    }
+
+    let mut entries = Vec::with_capacity(all_rel_paths.len());
+    let mut matched_count = 0_usize;
+    let mut diverged_count = 0_usize;
+    let mut failed_count = 0_usize;
+
+    for rel in all_rel_paths {
+        let in_exp = exp_files.contains(&rel);
+        let in_act = act_files.contains(&rel);
+        match (in_exp, in_act) {
+            (true, false) => {
+                diverged_count += 1;
+                entries.push(ReplayBatchEntryReport {
+                    relative_path: rel,
+                    status: "missing_in_actual",
+                    error_code: Some("MISSING_IN_ACTUAL"),
+                    divergence_kind: None,
+                    first_divergent_tick: None,
+                    detail: String::from(
+                        "file present in expected directory but missing in actual directory",
+                    ),
+                });
+            }
+            (false, true) => {
+                diverged_count += 1;
+                entries.push(ReplayBatchEntryReport {
+                    relative_path: rel,
+                    status: "missing_in_expected",
+                    error_code: Some("MISSING_IN_EXPECTED"),
+                    divergence_kind: None,
+                    first_divergent_tick: None,
+                    detail: String::from(
+                        "file present in actual directory but missing in expected directory",
+                    ),
+                });
+            }
+            (true, true) => {
+                let exp_path = expected_dir.join(&rel);
+                let act_path = actual_dir.join(&rel);
+                match diff_replay_paths(&exp_path, &act_path) {
+                    Ok(report) if report.is_match() => {
+                        matched_count += 1;
+                        entries.push(ReplayBatchEntryReport {
+                            relative_path: rel,
+                            status: "ok",
+                            error_code: None,
+                            divergence_kind: Some(report.divergence_kind.as_str()),
+                            first_divergent_tick: None,
+                            detail: report.detail,
+                        });
+                    }
+                    Ok(report) => {
+                        diverged_count += 1;
+                        entries.push(ReplayBatchEntryReport {
+                            relative_path: rel,
+                            status: "diverged",
+                            error_code: None,
+                            divergence_kind: Some(report.divergence_kind.as_str()),
+                            first_divergent_tick: report.first_divergent_tick,
+                            detail: report.detail,
+                        });
+                    }
+                    Err(err) => {
+                        failed_count += 1;
+                        let (code, _) = classify_replay_hub_error(&err);
+                        entries.push(ReplayBatchEntryReport {
+                            relative_path: rel,
+                            status: "failed",
+                            error_code: Some(code),
+                            divergence_kind: None,
+                            first_divergent_tick: None,
+                            detail: err.to_string(),
+                        });
+                    }
+                }
+            }
+            (false, false) => {}
+        }
+    }
+
+    let total_files = entries.len();
+    let matched = failed_count == 0 && diverged_count == 0;
+    let exit_code = if failed_count > 0 {
+        EXIT_REPLAY_FAILED
+    } else if diverged_count > 0 {
+        EXIT_REPLAY_DIVERGED
+    } else {
+        EXIT_OK
+    };
+
+    Ok(ReplayBatchDiffReport {
+        expected_dir: expected_display,
+        actual_dir: actual_display,
+        matched,
+        exit_code,
+        total_files,
+        matched_count,
+        diverged_count,
+        failed_count,
+        non_utf8_skipped,
+        entries,
+    })
+}
+
+fn collect_replay_dir_files(
+    root: &Path,
+    current: &Path,
+    depth: usize,
+    out: &mut BTreeSet<String>,
+    non_utf8_skipped: &mut usize,
+) -> Result<(), HubError> {
+    if depth > MAX_BATCH_DIR_DEPTH {
+        return Err(HubError::ReplayFailed {
+            code: "DIRECTORY_DEPTH_EXCEEDED",
+            report: format!(
+                "replay directory `{}` exceeds maximum recursion depth of {MAX_BATCH_DIR_DEPTH}",
+                normalize_display_path(root)
+            ),
+            is_io: false,
+        });
+    }
+
+    let read_dir = fs::read_dir(current).map_err(|err| HubError::Io {
+        path: normalize_display_path(current),
+        message: err.to_string(),
+    })?;
+
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in read_dir {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        entries.push(entry.path());
+    }
+    entries.sort();
+
+    for path in entries {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            *non_utf8_skipped += 1;
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_replay_dir_files(root, &path, depth + 1, out, non_utf8_skipped)?;
+        } else if meta.is_file() {
+            if out.len() >= MAX_BATCH_REPLAY_FILES {
+                return Err(HubError::ReplayFailed {
+                    code: "BATCH_LIMIT_EXCEEDED",
+                    report: format!(
+                        "replay directory `{}` exceeds maximum file count of {MAX_BATCH_REPLAY_FILES}",
+                        normalize_display_path(root)
+                    ),
+                    is_io: false,
+                });
+            }
+            if let Ok(rel) = path.strip_prefix(root) {
+                out.insert(normalize_display_path(rel));
+            }
+        }
+    }
+
+    Ok(())
 }
