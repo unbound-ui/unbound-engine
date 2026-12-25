@@ -15,7 +15,9 @@ use unbound_engine_core::{
 use unbound_engine_input::{InputPlugin, InputRuntime};
 use unbound_engine_nav::{FlowFieldGrid, NavPlugin, NavRuntime, StaggeredScheduler};
 use unbound_engine_physics::{KccState, PhysicsConfig, PhysicsPlugin, PhysicsWorld};
-use unbound_engine_render::RenderExtractPlugin;
+use unbound_engine_render::{
+    MaterialHandle, RenderExtractPlugin, RenderLayerMask, RetainedRenderWorld,
+};
 use unbound_engine_ui::UiPlugin;
 
 /// 默认固定步长时钟种子（用于未显式指定随机种子的标准装配）。
@@ -150,7 +152,7 @@ pub fn assemble_headless_app(rng_seed: u64) -> EngineApp {
 /// 计算 [`EngineApp`] 中核心 ECS 实体与基础组件的 32 字节确定性 `BLAKE3` 哈希（`ecs_hash`）。
 ///
 /// 严格按实体 ID 升序遍历，规范化 `-0.0` 与 `NaN`，覆盖实体数量、核心位姿、层级关系、
-/// 实体状态位标志与运动学角色控制器运行态。
+/// 实体状态位标志、渲染层掩码与通用材质句柄、运动学角色控制器运行态以及保留式渲染世界状态。
 #[must_use]
 pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     let mut hasher = Blake3Hasher::new();
@@ -224,6 +226,27 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
         } else {
             hasher.write_bool(false);
         }
+
+        if let Ok(layer_mask) = world.get::<RenderLayerMask>(entity) {
+            hasher.write_bool(true);
+            hasher.write_u64(layer_mask.raw());
+        } else {
+            hasher.write_bool(false);
+        }
+
+        if let Ok(material_handle) = world.get::<MaterialHandle>(entity) {
+            hasher.write_bool(true);
+            hasher.write_u32(material_handle.raw());
+        } else {
+            hasher.write_bool(false);
+        }
+    }
+
+    if let Some(retained) = app.resources().get::<RetainedRenderWorld>() {
+        hasher.write_bool(true);
+        hasher.write_bytes(&retained.state_hash());
+    } else {
+        hasher.write_bool(false);
     }
 
     hasher.finalize()

@@ -58,7 +58,9 @@ pub use shadow_cascades::{
     compute_practical_splits,
 };
 pub use shake::{CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig};
-pub use unbound_3d_core::{Aabb, BoundsMode, CameraProjection, Mat3x4, SkinVertex, UpAxis};
+pub use unbound_3d_core::{
+    Aabb, BoundsMode, CameraProjection, Mat3x4, MaterialHandle, RenderLayerMask, SkinVertex, UpAxis,
+};
 pub use unbound_3d_host::HostDiagnosticsSnapshot;
 pub use unbound_3d_render::{
     CullingDiagnostics, GroundGridConfig, ImageBarrierDesc, LineVertex, Mat4Array, MeshId,

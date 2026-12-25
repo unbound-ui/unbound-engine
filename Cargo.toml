@@ -31,11 +31,11 @@ unbound-engine-persist = { path = "crates/unbound-engine-persist" }
 # 工作区内部成员（L2 调试与编辑层，按 Feature 零残留裁剪）
 unbound-engine-inspector = { path = "crates/unbound-engine-inspector" }
 
-# 上游 unbound-3d（锁定 origin/main = 321862a96cca80fec4e7e21073179e0287a95282）
-unbound-3d-core = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "321862a96cca80fec4e7e21073179e0287a95282" }
-unbound-3d-render = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "321862a96cca80fec4e7e21073179e0287a95282" }
-unbound-3d-host = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "321862a96cca80fec4e7e21073179e0287a95282" }
-unbound-3d-ui = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "321862a96cca80fec4e7e21073179e0287a95282", features = ["host-bridge"] }
+# 上游 unbound-3d（锁定 origin/main = 306cffc11cd9cc8a1875511fbc9c45269a468a9f）
+unbound-3d-core = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "306cffc11cd9cc8a1875511fbc9c45269a468a9f" }
+unbound-3d-render = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "306cffc11cd9cc8a1875511fbc9c45269a468a9f" }
+unbound-3d-host = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "306cffc11cd9cc8a1875511fbc9c45269a468a9f" }
+unbound-3d-ui = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "306cffc11cd9cc8a1875511fbc9c45269a468a9f", features = ["host-bridge"] }
 
 # 上游 unbound-ui（与 unbound-3d 严格锁在同一 rev 避免 Cargo 依赖分裂）
 unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "cd9f05c6e2863bc6357e4e5c84a6d048eed24a8b" }

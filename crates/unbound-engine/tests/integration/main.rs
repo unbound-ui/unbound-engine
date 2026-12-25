@@ -1572,3 +1572,107 @@ fn m3_replay_bisector_repro_window_and_input_window_roundtrip() {
         HashLayer::Physics.as_str()
     );
 }
+
+#[test]
+fn layered_world_hash_and_pie_participant_cover_layer_mask_and_material_handle() {
+    use unbound_engine::core::PieParticipant;
+    use unbound_engine::render::{
+        MaterialHandle, MeshId, RenderLayerMask, RenderMesh, RetainedRenderWorld, VisibilityPolicy,
+    };
+
+    let mut app = assemble_headless_app(0x2026_0203);
+    let initial_mask = RenderLayerMask::layer(0) | RenderLayerMask::layer(48);
+    let initial_mat = MaterialHandle::new(11);
+    let entity = app.world_mut().spawn((
+        Transform::from_xyz(1.0, 0.0, 2.0),
+        RenderMesh::new(MeshId::new(3)),
+        initial_mask,
+        initial_mat,
+    ));
+    app.dirty_mut().mark(DirtyDomain::Render, entity);
+    app.step_fixed_ticks(1);
+
+    let hash_baseline = compute_layered_world_hash(&app);
+    assert!(hash_baseline.verify_world_hash());
+
+    // 1. 仅修改 RenderLayerMask：ecs_hash 与 world_hash 必须灵敏变化。
+    *app.world_mut()
+        .get_mut::<RenderLayerMask>(entity)
+        .expect("layer mask") = RenderLayerMask::layer(55);
+    app.dirty_mut().mark(DirtyDomain::Render, entity);
+    app.step_fixed_ticks(1);
+    let hash_after_layer = compute_layered_world_hash(&app);
+    assert_ne!(hash_after_layer.ecs_hash, hash_baseline.ecs_hash);
+    assert_ne!(hash_after_layer.world_hash, hash_baseline.world_hash);
+
+    // 2. 仅修改 MaterialHandle：ecs_hash 与 world_hash 必须再次变化。
+    *app.world_mut()
+        .get_mut::<MaterialHandle>(entity)
+        .expect("material handle") = MaterialHandle::new(77);
+    app.dirty_mut().mark(DirtyDomain::Render, entity);
+    app.step_fixed_ticks(1);
+    let hash_after_mat = compute_layered_world_hash(&app);
+    assert_ne!(hash_after_mat.ecs_hash, hash_after_layer.ecs_hash);
+    assert_ne!(hash_after_mat.world_hash, hash_after_layer.world_hash);
+
+    // 3. 验证 RenderCameraPieParticipant 完整覆盖 RetainedRenderWorld 中的层掩码与材质句柄回滚。
+    let mut pie_render = unbound_engine::RenderCameraPieParticipant::new();
+    let mut dirty = unbound_engine::core::DirtySet::new();
+    dirty.mark(DirtyDomain::Render, entity);
+    let policy = VisibilityPolicy::new();
+    let _ = pie_render
+        .retained
+        .extract_dirty(app.world(), &mut dirty, &policy, 1.0);
+    let pre_pie_hash = pie_render.state_hash();
+    assert_eq!(
+        pie_render.retained.layer_mask_of(entity),
+        Some(RenderLayerMask::layer(55))
+    );
+    assert_eq!(
+        pie_render.retained.material_handle_of(entity),
+        Some(MaterialHandle::new(77))
+    );
+
+    pie_render.capture_pie_snapshot();
+
+    // PIE 期间仅在原位修改实体层掩码与材质句柄（保持实例总数不变，检验 state_hash 深度覆盖）。
+    *app.world_mut()
+        .get_mut::<RenderLayerMask>(entity)
+        .expect("layer mask") = RenderLayerMask::layer(62);
+    *app.world_mut()
+        .get_mut::<MaterialHandle>(entity)
+        .expect("material handle") = MaterialHandle::new(303);
+    dirty.mark(DirtyDomain::Render, entity);
+    let _ = pie_render
+        .retained
+        .extract_dirty(app.world(), &mut dirty, &policy, 1.0);
+    assert_eq!(pie_render.retained.len(), 1);
+    assert_ne!(
+        pie_render.state_hash(),
+        pre_pie_hash,
+        "in-place RenderLayerMask/MaterialHandle mutation must change RenderCameraPieParticipant::state_hash"
+    );
+
+    pie_render.reset_pie_state();
+    assert!(pie_render.retained.is_empty());
+
+    pie_render.restore_pie_snapshot();
+    assert_eq!(pie_render.state_hash(), pre_pie_hash);
+    assert_eq!(
+        pie_render.retained.layer_mask_of(entity),
+        Some(RenderLayerMask::layer(55))
+    );
+    assert_eq!(
+        pie_render.retained.material_handle_of(entity),
+        Some(MaterialHandle::new(77))
+    );
+
+    // 验证 RetainedRenderWorld 资源本身也被 compute_ecs_layer_hash 纳入（清空保留世界后 ecs_hash 变化）。
+    let hash_before_clear = compute_layered_world_hash(&app);
+    app.resources_mut()
+        .get_mut::<RetainedRenderWorld>()
+        .expect("retained resource")
+        .clear();
+    let hash_after_clear = compute_layered_world_hash(&app);
+    assert_ne!(hash_before_clear.ecs_hash, hash_after_clear.ecs_hash);
+}

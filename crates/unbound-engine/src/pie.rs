@@ -852,7 +852,7 @@ impl PieParticipant for RenderCameraPieParticipant {
 
     fn state_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
-        hasher.write_u64(self.retained.len() as u64);
+        hasher.write_bytes(&self.retained.state_hash());
         hasher.write_u64(self.skin_palette.len() as u64);
         hasher.write_u64(self.cameras.total_count() as u64);
         hasher.write_u64(self.debug_queue.line_count() as u64);
