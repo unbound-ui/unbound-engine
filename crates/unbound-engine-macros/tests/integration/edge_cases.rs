@@ -128,7 +128,7 @@ impl InspectField for ConstSlot<4> {
     }
 }
 
-#[derive(Debug, Inspectable)]
+#[derive(Inspectable)]
 #[inspect(crate = "crate::mock_core")]
 struct ComplexGeneric<'a, 'b: 'a, P: ValueProvider, T = f32, U = (), const N: usize = 4>
 where
@@ -147,23 +147,23 @@ where
 #[derive(Debug, Inspectable)]
 #[inspect(crate = "crate::mock_core")]
 struct CfgCombination {
-    #[cfg(all())]
+    #[cfg(test)]
     #[inspect(min = 0.0, max = 10.0, step = 1.0)]
     active_cfg: f32,
-    #[cfg(any())]
+    #[cfg(not(test))]
     inactive_cfg: f32,
-    #[cfg_attr(all(), inspect(read_only))]
+    #[cfg_attr(test, inspect(read_only))]
     cfg_read_only: u64,
-    #[cfg_attr(any(), inspect(skip))]
+    #[cfg_attr(not(test), inspect(skip))]
     not_skipped: bool,
-    #[cfg_attr(all(), inspect(skip))]
+    #[cfg_attr(test, inspect(skip))]
     cfg_skipped: i32,
 }
 
 #[derive(Debug, Inspectable)]
 #[inspect(crate = "crate::mock_core")]
 struct AllWritableCfgDisabled {
-    #[cfg(any())]
+    #[cfg(not(test))]
     disabled_writable: f32,
     #[inspect(read_only)]
     id: u64,
