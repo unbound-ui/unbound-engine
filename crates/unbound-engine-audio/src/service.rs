@@ -25,6 +25,9 @@ use crate::reverb::{
     DEFAULT_REVERB_SMOOTHING_SECS, OcclusionSmoother, ReverbBlendResult, ReverbPresetParams,
     ReverbZone, ReverbZoneShape, ReverbZoneSmoother, aggregate_obstacles, evaluate_reverb_zones,
 };
+use crate::snapshot::{
+    AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
+};
 use crate::synth::{DEFAULT_SAMPLE_RATE_HZ, ProceduralSynth, SfxPatch};
 use crate::telemetry::{AudioRejectionReason, AudioTelemetry, PlayedAudioRecord};
 
@@ -212,6 +215,8 @@ pub struct AudioPieSnapshot {
     pub last_sim_tick: Option<u64>,
     /// 编辑态主听众瞬时速度向量。
     pub listener_velocity: Vec3,
+    /// 编辑态多总线动态快照与平滑过渡器状态。
+    pub snapshot_blender: AudioSnapshotBlender,
 }
 
 /// Active per-voice occlusion state tracked for headless telemetry and PIE cleanup.
@@ -295,6 +300,7 @@ pub struct AudioService {
     reverb_zones: BTreeMap<u64, ReverbZone>,
     reverb_fallback: ReverbPresetParams,
     reverb_smoother: ReverbZoneSmoother,
+    snapshot_blender: AudioSnapshotBlender,
     synth: ProceduralSynth,
     rng: DeterministicRng,
     backend_kind: AudioBackendKind,
@@ -347,6 +353,19 @@ impl AudioService {
 
         let backend = select_backend(&config);
         let backend_kind = backend.kind();
+        let mut snapshot_blender = AudioSnapshotBlender::new();
+        for bus in AudioBus::ALL {
+            if let Some(policy) = config.bus_policies.get(&bus) {
+                snapshot_blender.set_baseline_bus_state(
+                    bus,
+                    AudioBusSnapshotState::new(
+                        policy.volume,
+                        false,
+                        DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                    ),
+                );
+            }
+        }
 
         Self {
             synth: ProceduralSynth::new(config.sample_rate_hz),
@@ -365,6 +384,7 @@ impl AudioService {
                 ReverbPresetParams::dry(),
                 DEFAULT_REVERB_SMOOTHING_SECS,
             ),
+            snapshot_blender,
             backend_kind,
             backend: Mutex::new(backend),
             next_voice_id: 1,
@@ -600,6 +620,97 @@ impl AudioService {
         evaluate_reverb_zones(self.reverb_zones.values(), position, self.reverb_fallback)
     }
 
+    /// 注册或覆盖命名多总线动态快照（畸形参数零 panic 清洗并计入遥测）。
+    pub fn register_bus_snapshot(&mut self, snapshot: AudioBusSnapshot) -> bool {
+        if snapshot.has_malformed_params() {
+            self.telemetry.record_sanitized_input();
+        }
+        let ok = self.snapshot_blender.register_snapshot(snapshot);
+        if ok && !self.snapshot_blender.is_transitioning() {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
+        ok
+    }
+
+    /// 注销命名多总线动态快照。
+    pub fn remove_bus_snapshot(&mut self, name: &str) -> bool {
+        let removed = self.snapshot_blender.remove_snapshot(name);
+        if removed {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
+        removed
+    }
+
+    /// 激活命名多总线动态快照并启动固定步长平滑过渡（高优先级自动覆盖低优先级）。
+    pub fn activate_bus_snapshot(&mut self, name: &str, transition_secs: f32) -> bool {
+        if !transition_secs.is_finite() || transition_secs < 0.0 {
+            self.telemetry.record_sanitized_input();
+        }
+        let activated = self
+            .snapshot_blender
+            .activate_snapshot(name, transition_secs);
+        if activated && !self.snapshot_blender.is_transitioning() {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
+        activated
+    }
+
+    /// 停用命名多总线动态快照并向次高优先级快照或默认基线平滑过渡。
+    pub fn deactivate_bus_snapshot(&mut self, name: &str, transition_secs: f32) -> bool {
+        if !transition_secs.is_finite() || transition_secs < 0.0 {
+            self.telemetry.record_sanitized_input();
+        }
+        let deactivated = self
+            .snapshot_blender
+            .deactivate_snapshot(name, transition_secs);
+        if deactivated && !self.snapshot_blender.is_transitioning() {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
+        deactivated
+    }
+
+    /// 停用所有激活快照并平滑淡回默认基线状态。
+    pub fn clear_bus_snapshots(&mut self, transition_secs: f32) {
+        if !transition_secs.is_finite() || transition_secs < 0.0 {
+            self.telemetry.record_sanitized_input();
+        }
+        self.snapshot_blender
+            .clear_active_snapshots(transition_secs);
+        if !self.snapshot_blender.is_transitioning() {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
+    }
+
+    /// 返回当前占主导地位的多总线快照名称。
+    #[must_use]
+    pub fn active_bus_snapshot_name(&self) -> Option<&str> {
+        self.snapshot_blender.active_snapshot_name()
+    }
+
+    /// 返回当前多总线快照是否处于平滑过渡中。
+    #[must_use]
+    pub const fn is_bus_snapshot_transitioning(&self) -> bool {
+        self.snapshot_blender.is_transitioning()
+    }
+
+    /// 查询指定语义总线经快照平滑插值后的当前生效状态。
+    #[must_use]
+    pub fn bus_snapshot_state(&self, bus: AudioBus) -> AudioBusBlendedState {
+        self.snapshot_blender.current_bus_state(bus)
+    }
+
+    /// 返回多总线快照过渡器只读引用。
+    #[must_use]
+    pub const fn snapshot_blender(&self) -> &AudioSnapshotBlender {
+        &self.snapshot_blender
+    }
+
+    /// 返回多总线快照与平滑过渡状态的 64 位 FNV-1a 确定性哈希。
+    #[must_use]
+    pub fn snapshot_state_hash(&self) -> u64 {
+        self.snapshot_blender.state_hash()
+    }
+
     /// 查询指定语义总线的当前策略。
     #[must_use]
     pub fn bus_policy(&self, bus: AudioBus) -> AudioBusPolicy {
@@ -620,6 +731,14 @@ impl AudioService {
         }
         let clean = policy.sanitized();
         self.config.bus_policies.insert(bus, clean);
+        self.snapshot_blender.set_baseline_bus_state(
+            bus,
+            AudioBusSnapshotState::new(
+                clean.volume,
+                self.muted_buses.contains(&bus),
+                DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+            ),
+        );
         let backend_gain = if self.muted_buses.contains(&bus) {
             0.0
         } else {
@@ -807,6 +926,7 @@ impl AudioService {
             && self.active_occlusion_smoothers.is_empty()
             && self.cooldown_last_played_ms.is_empty()
             && self.processed_event_keys.is_empty()
+            && !self.snapshot_blender.is_transitioning()
     }
 
     /// 计算 `AudioService` 全部确定性状态（混音、听众、总线、混响、声部、遮挡、冷却与去重表）的 64 位 FNV-1a 哈希。
@@ -884,6 +1004,8 @@ impl AudioService {
             hash_u32(&mut h, seq);
         }
 
+        hash_u64(&mut h, self.snapshot_blender.state_hash());
+
         h
     }
 
@@ -905,6 +1027,7 @@ impl AudioService {
             next_voice_id: self.next_voice_id,
             last_sim_tick: self.last_sim_tick,
             listener_velocity: self.listener_velocity,
+            snapshot_blender: self.snapshot_blender.clone(),
         }
     }
 
@@ -977,6 +1100,7 @@ impl AudioService {
             ReverbZoneSmoother::new(snapshot.reverb_state, snapshot.reverb_smoothing_time_secs);
         self.reverb_smoother
             .reset(snapshot.reverb_state, snapshot.dominant_reverb_zone_id);
+        self.snapshot_blender = snapshot.snapshot_blender.clone();
 
         let effective_master = if self.mixer.muted {
             0.0
@@ -994,6 +1118,7 @@ impl AudioService {
                 guard.set_bus_volume(bus, effective_bus);
             }
         }
+        self.sync_snapshot_bus_volumes_to_backend();
     }
 
     /// 返回内部 `synth.rs` 占位合成器只读引用。
@@ -1023,6 +1148,11 @@ impl AudioService {
         self.last_sim_tick = Some(sim_tick);
 
         if dt_secs > 0.0 {
+            if self.snapshot_blender.is_transitioning() {
+                let _ = self.snapshot_blender.step(dt_secs);
+                self.sync_snapshot_bus_volumes_to_backend();
+            }
+
             if !self.reverb_zones.is_empty()
                 || self.reverb_smoother.current() != self.reverb_fallback
                 || self.reverb_smoother.dominant_zone_id().is_some()
@@ -1180,9 +1310,18 @@ impl AudioService {
             },
         };
         let occlusion_factor = occlusion_state.map_or(0.0, |state| state.occlusion_factor);
-        let suggested_lpf_cutoff_hz = match occlusion_state {
+        let base_lpf_cutoff_hz = match occlusion_state {
             Some(state) => state.suggested_lpf_cutoff_hz,
             None => DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+        };
+        let suggested_lpf_cutoff_hz = if self.snapshot_blender.is_active_or_transitioning() {
+            base_lpf_cutoff_hz.min(
+                self.snapshot_blender
+                    .current_bus_state(request.bus)
+                    .lowpass_cutoff_hz,
+            )
+        } else {
+            base_lpf_cutoff_hz
         };
         let effective_gain = (base_gain * spatial_gain).clamp(0.0, 1.0);
         if effective_gain <= 0.0 {
@@ -1417,6 +1556,20 @@ impl AudioService {
                 let _ = self.remove_reverb_zone(zone_id);
                 Ok(None)
             }
+            AudioCommand::ActivateBusSnapshot {
+                name,
+                transition_secs,
+            } => {
+                let _ = self.activate_bus_snapshot(&name, transition_secs);
+                Ok(None)
+            }
+            AudioCommand::DeactivateBusSnapshot {
+                name,
+                transition_secs,
+            } => {
+                let _ = self.deactivate_bus_snapshot(&name, transition_secs);
+                Ok(None)
+            }
         }
     }
 
@@ -1469,12 +1622,29 @@ impl AudioService {
         self.processed_event_keys.clear();
         self.listener_velocity = Vec3::ZERO;
         self.reverb_smoother.reset(self.reverb_fallback, None);
+        self.snapshot_blender.clear_active_and_transitions();
         self.telemetry.stop_all_count = self.telemetry.stop_all_count.saturating_add(1);
         self.telemetry.last_fade_out_ms = Some(fade_ms);
         self.telemetry.clear_occlusion_probe();
         self.telemetry.clear_reverb_probe();
         if let Ok(mut guard) = self.backend.lock() {
             guard.stop_all(fade_ms);
+        }
+    }
+
+    fn sync_snapshot_bus_volumes_to_backend(&mut self) {
+        if let Ok(mut guard) = self.backend.lock() {
+            for bus in AudioBus::ALL {
+                let target_gain = if self.muted_buses.contains(&bus) {
+                    0.0
+                } else if self.snapshot_blender.is_active_or_transitioning() {
+                    let state = self.snapshot_blender.current_bus_state(bus);
+                    if state.muted { 0.0 } else { state.gain }
+                } else {
+                    self.bus_policy(bus).volume
+                };
+                guard.set_bus_volume(bus, target_gain);
+            }
         }
     }
 
@@ -1507,7 +1677,14 @@ impl AudioService {
                 }
             }
         };
-        let policy_vol = if policy.volume.is_finite() {
+        let policy_vol = if self.snapshot_blender.is_active_or_transitioning() {
+            let snap_state = self.snapshot_blender.current_bus_state(bus);
+            if snap_state.muted || !snap_state.gain.is_finite() {
+                0.0
+            } else {
+                snap_state.gain.clamp(0.0, 1.0)
+            }
+        } else if policy.volume.is_finite() {
             policy.volume.clamp(0.0, 1.0)
         } else {
             0.0

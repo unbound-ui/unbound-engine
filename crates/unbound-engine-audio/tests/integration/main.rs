@@ -1,5 +1,7 @@
 //! `unbound-engine-audio` 纯 CPU 无头集成测试：覆盖 `AC-AUD-01..03`、`AudioService`、防爆音护栏、3D 衰减、占位合成器路由、PIE 零残留清理与 `kira 0.12.x` 混音图。
 
+mod w5_dsp_and_snapshots;
+
 use unbound_engine_audio::{
     AttenuationCurve, AudioBackendKind, AudioBus, AudioBusPolicy, AudioCommand, AudioCommandEvent,
     AudioDriver, AudioError, AudioListenerState, AudioMixEngine, AudioObstacleSample,
