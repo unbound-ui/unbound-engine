@@ -18,7 +18,7 @@ use unbound_engine::audio::{
     AudioService, Envelope, SfxPatch, SfxVoiceSpec, SpatialAudioParams, Waveform,
 };
 use unbound_engine::core::{
-    DeterministicRng, DirtyDomain, EngineApp, FieldValue, InspectError, Inspectable,
+    DeterministicRng, DirtyDomain, EngineApp, FieldValue, Inspectable,
     LayeredWorldHash, Mat4, PreviousTransform, Quat, Transform, Vec2, Vec3,
 };
 use unbound_engine::input::{
@@ -73,9 +73,9 @@ fn build_demo_animated_skeleton() -> AnimatedSkeleton {
     let skeleton = Skeleton::new(vec![root, hand]).expect("valid 2-joint skeleton");
 
     let root_track = Vec3Track::new_linear_or_step(
-        Interpolation::Linear,
         vec![0.0, 1.0],
         vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 1.2)],
+        Interpolation::Linear,
     )
     .expect("valid root motion track");
 
@@ -83,6 +83,7 @@ fn build_demo_animated_skeleton() -> AnimatedSkeleton {
     channels.insert(
         0,
         JointChannel {
+            joint_index: 0,
             translation: Some(root_track),
             rotation: None,
             scale: None,
@@ -93,7 +94,7 @@ fn build_demo_animated_skeleton() -> AnimatedSkeleton {
     let mut player = AnimationPlayer::new(vec![clip]);
     let base_layer = player.add_layer("base", 1.0, None);
     player
-        .play(base_layer, 0, PlaybackMode::Looping, 1.0)
+        .play(base_layer, 0, PlaybackMode::Loop, 1.0)
         .expect("play stride clip");
 
     let mut animated =
@@ -229,7 +230,7 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
                 AttenuationCurve::InverseDistance,
             ));
             app.events_mut()
-                .write(AudioCommandEvent::play(step + 1, 1, req));
+                .send(AudioCommandEvent::play(step + 1, 1, req));
         }
 
         app.step_fixed_ticks(1);
@@ -401,7 +402,13 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
             "ActorMarker",
             "speed",
             FieldValue::F32(6.5),
-            Some(MergeKey::new("speed_edit", 1)),
+            Some(MergeKey::new(
+                actor_entity.to_bits().get(),
+                "DemoActorConfig",
+                "move_speed",
+                1,
+            )),
+            "Edit move_speed",
         )
         .expect("record baseline editor undo");
     let baseline_undo_len = undo_manager
@@ -492,7 +499,7 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
                 AudioBus::WorldSfx,
                 build_test_sfx_patch("boom"),
             );
-            let _ = parts.audio.service_mut().play(round + 1, req);
+            let _ = parts.audio.service_mut().play(req, round + 1);
 
             // 6. Assets ReloadQueue
             parts
@@ -821,7 +828,7 @@ fn replay_recording_dual_run_bit_exact_and_single_tick_bisect_divergence() {
     let replay_file = recorder.finish_layered(TOTAL_TICKS, final_layered);
 
     // 验证 .replay 二进制序列化与反序列化往返无损。
-    let bytes = replay_file.to_bytes();
+    let bytes = replay_file.expect("finish replay recording").to_bytes();
     let decoded = ReplayFile::from_bytes(&bytes).expect("decode replay binary");
     assert_eq!(decoded.header.seed, SEED);
     assert_eq!(decoded.checkpoints.len(), 6);

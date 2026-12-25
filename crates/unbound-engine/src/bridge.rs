@@ -128,7 +128,12 @@ fn orthographic_rh_zero_to_one_mat4(
         Vec4::new(2.0 * rct, 0.0, 0.0, 0.0),
         Vec4::new(0.0, 2.0 * tcb, 0.0, 0.0),
         Vec4::new(0.0, 0.0, ncf, 0.0),
-        Vec4::new(-(right + left) * rct, -(top + bottom) * tcb, near * ncf, 1.0),
+        Vec4::new(
+            -(right + left) * rct,
+            -(top + bottom) * tcb,
+            near * ncf,
+            1.0,
+        ),
     )
 }
 
