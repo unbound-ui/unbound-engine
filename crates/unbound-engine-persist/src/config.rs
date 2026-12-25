@@ -429,12 +429,11 @@ pub trait ValidatableDb: Sized {
 ///
 /// 当 RON 语法非法、字段类型不匹配或存在未知字段时返回 [`PersistError::RonDecode`]。
 pub fn parse_ron_strict<T: DeserializeOwned>(input: &str, context: &str) -> PersistResult<T> {
-    ron::Options::default()
-        .from_str(input)
-        .map_err(|source| PersistError::RonDecode {
-            context: context.to_owned(),
-            source: Box::new(source),
-        })
+    crate::canonical_ron::parse_ron_strict_with_depth(
+        input,
+        context,
+        crate::envelope::DEFAULT_MAX_NESTING_DEPTH,
+    )
 }
 
 /// 完整执行 RON 配置表双阶段加载流水线：

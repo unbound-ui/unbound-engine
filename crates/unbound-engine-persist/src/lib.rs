@@ -3,6 +3,7 @@
 //! 本 crate 严格遵循四层架构边界，仅依赖 L0 `unbound-engine-core` 与锁定持久化依赖，
 //! 100% 纯 CPU 无头确定性可测，严禁引入 `rkyv`、`HashMap` 无序遍历或具体游戏玩法耦合。
 
+pub mod canonical_ron;
 pub mod config;
 pub mod diff;
 pub mod envelope;
@@ -11,6 +12,12 @@ pub mod id;
 pub mod save;
 pub mod storage;
 
+pub use canonical_ron::{
+    CANONICAL_RON_INDENT, CANONICAL_RON_NEWLINE, CanonicalRonDocument, canonical_pretty_config,
+    canonicalize_ron_typed, parse_ron_strict_bytes, parse_ron_strict_bytes_with_depth,
+    parse_ron_strict_with_depth, to_canonical_ron, to_canonical_ron_string,
+    verify_ron_roundtrip_stability,
+};
 pub use config::{
     DefId, DenseTable, ValidatableDb, ValidationError, ValidationErrorKind, ValidationReport,
     load_config_db, load_preferences_toml, parse_ron_strict, save_preferences_toml,
@@ -27,7 +34,10 @@ pub use envelope::{
 };
 pub use error::{PersistError, PersistResult};
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
-pub use save::{LoadedSave, MigrationRegistry, SaveCodec, SaveData};
+pub use save::{
+    LoadedSave, MigrationOutcome, MigrationPlan, MigrationRegistry, MigrationReport,
+    MigrationStepReport, SaveCodec, SaveData, SchemaMigrator,
+};
 pub use storage::{
     AppStoragePaths, BACKUP_FILE_SUFFIX, ReadSource, SAVE_FILE_EXTENSION, SaveSlotStore,
     SlotPeekOutcome, SlotReadOutcome,

@@ -6,6 +6,8 @@
 //! 3. 损坏存档/任意字节篡改/截断/版本不匹配原子拒绝且零 panic；
 //! 4. 跨平台目录定位 + 同目录临时文件原子落盘 + `.bak` 滚动备份与主档损坏回退。
 
+mod adversarial_and_migration;
+
 use std::collections::BTreeMap;
 use std::fs;
 

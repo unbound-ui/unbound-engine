@@ -126,6 +126,44 @@ pub enum PersistError {
         /// Schema version where the cycle was detected.
         version: u32,
     },
+    /// Migration edge attempts to downgrade from a higher version to a lower version.
+    MigrationDowngrade {
+        /// Source schema version.
+        from: u32,
+        /// Lower target schema version.
+        to: u32,
+    },
+    /// Input byte stream is not valid UTF-8.
+    InvalidUtf8 {
+        /// Context identifying the input being parsed.
+        context: String,
+        /// Byte offset up to which the input was valid UTF-8.
+        valid_up_to: usize,
+        /// Underlying UTF-8 validation error message.
+        message: String,
+    },
+    /// Non-finite floating-point literal (`NaN` / `inf` / `-inf`) encountered in RON input or output.
+    NonFiniteFloat {
+        /// Context identifying the RON document or payload.
+        context: String,
+        /// Nearest enclosing field name if determinable.
+        field: Option<String>,
+        /// Raw non-finite literal token encountered.
+        literal: String,
+        /// 1-based line number of the offending token.
+        line: usize,
+        /// 1-based column number of the offending token.
+        col: usize,
+    },
+    /// Canonical RON round-trip stability check detected byte or digest divergence.
+    NonCanonicalOutput {
+        /// Context identifying the document under verification.
+        context: String,
+        /// BLAKE3 hex digest from the first canonical encode.
+        first_digest: String,
+        /// BLAKE3 hex digest from the second canonical encode.
+        second_digest: String,
+    },
     /// 版本迁移钩子执行失败。
     MigrationFailed {
         /// 源版本号。
@@ -272,6 +310,51 @@ impl fmt::Display for PersistError {
             }
             Self::MigrationCycle { version } => {
                 write!(f, "migration cycle detected at schema version v{version}")
+            }
+            Self::MigrationDowngrade { from, to } => {
+                write!(
+                    f,
+                    "save migration edge from v{from} to v{to} is a version downgrade"
+                )
+            }
+            Self::InvalidUtf8 {
+                context,
+                valid_up_to,
+                message,
+            } => {
+                write!(
+                    f,
+                    "invalid UTF-8 in {context} at byte {valid_up_to}: {message}"
+                )
+            }
+            Self::NonFiniteFloat {
+                context,
+                field,
+                literal,
+                line,
+                col,
+            } => {
+                if let Some(field_name) = field {
+                    write!(
+                        f,
+                        "non-finite float literal '{literal}' in {context} (field '{field_name}' at {line}:{col})"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "non-finite float literal '{literal}' in {context} (at {line}:{col})"
+                    )
+                }
+            }
+            Self::NonCanonicalOutput {
+                context,
+                first_digest,
+                second_digest,
+            } => {
+                write!(
+                    f,
+                    "canonical RON round-trip divergence in {context}: first={first_digest}, second={second_digest}"
+                )
             }
             Self::MigrationFailed { from, to, message } => {
                 write!(f, "save migration from v{from} to v{to} failed: {message}")
