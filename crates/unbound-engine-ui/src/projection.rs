@@ -9,6 +9,25 @@ pub const REFERENCE_RESOLUTION: Vec2 = Vec2::new(1920.0, 1080.0);
 /// Clip-space `w` threshold below which a projected world point is treated as behind the camera.
 pub const BEHIND_CAMERA_W_EPSILON: f32 = 1e-6;
 
+/// Minimum supported HiDPI display scale factor after deterministic sanitization.
+pub const MIN_HIDPI_SCALE: f32 = 0.25;
+
+/// Maximum supported HiDPI display scale factor after deterministic sanitization.
+pub const MAX_HIDPI_SCALE: f32 = 16.0;
+
+/// Sanitizes an arbitrary HiDPI display scale factor into a deterministic finite range.
+///
+/// Non-finite or non-positive values fall back to `1.0`; positive finite values clamp to
+/// `[MIN_HIDPI_SCALE, MAX_HIDPI_SCALE]`.
+#[must_use]
+pub fn sanitize_hidpi_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale.clamp(MIN_HIDPI_SCALE, MAX_HIDPI_SCALE)
+    } else {
+        1.0
+    }
+}
+
 /// Resolution scaling policy relative to [`REFERENCE_RESOLUTION`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ScalePolicy {
@@ -82,25 +101,45 @@ pub struct ScreenLayoutMetrics {
 
 impl ScreenLayoutMetrics {
     /// Converts a physical viewport pixel coordinate into logical UI canvas coordinates.
+    ///
+    /// Non-finite inputs or overflowing scale factors deterministically return `Vec2::ZERO`.
     #[must_use]
     pub fn physical_to_logical(&self, physical_pos: Vec2) -> Vec2 {
-        let inv_scale = if self.scale_factor > 0.0 {
+        if !physical_pos.is_finite() || !self.canvas_offset_px.is_finite() {
+            return Vec2::ZERO;
+        }
+        let inv_scale = if self.scale_factor.is_finite() && self.scale_factor > 1e-6 {
             1.0 / self.scale_factor
         } else {
             1.0
         };
-        (physical_pos - self.canvas_offset_px) * inv_scale
+        let result = (physical_pos - self.canvas_offset_px) * inv_scale;
+        if result.is_finite() {
+            result
+        } else {
+            Vec2::ZERO
+        }
     }
 
     /// Converts a logical UI canvas coordinate into physical viewport pixel coordinates.
+    ///
+    /// Non-finite inputs or overflowing scale factors deterministically return `Vec2::ZERO`.
     #[must_use]
     pub fn logical_to_physical(&self, logical_pos: Vec2) -> Vec2 {
-        let scale = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+        if !logical_pos.is_finite() || !self.canvas_offset_px.is_finite() {
+            return Vec2::ZERO;
+        }
+        let scale = if self.scale_factor.is_finite() && self.scale_factor > 1e-6 {
             self.scale_factor
         } else {
             1.0
         };
-        logical_pos * scale + self.canvas_offset_px
+        let result = logical_pos * scale + self.canvas_offset_px;
+        if result.is_finite() {
+            result
+        } else {
+            Vec2::ZERO
+        }
     }
 
     /// Returns the top-left corner of the usable safe area in logical canvas coordinates.
@@ -138,8 +177,7 @@ impl ScreenLayoutMetrics {
     /// If `padding` exceeds half of the safe-area span on an axis, centers cleanly on that axis.
     #[must_use]
     pub fn clamp_to_safe_area(&self, logical_pos: Vec2, padding: Vec2) -> Vec2 {
-        let min = self.safe_area_min();
-        let max = self.safe_area_max();
+        let (min, max) = sanitized_safe_bounds(self.safe_area_rect);
         let pad_x = sanitize_non_neg(padding.x);
         let pad_y = sanitize_non_neg(padding.y);
 
@@ -159,6 +197,15 @@ impl ScreenLayoutMetrics {
             logical_pos.y.clamp(min_y, max_y)
         };
         Vec2::new(x, y)
+    }
+
+    /// Clamps a logical UI coordinate inside the logical viewport inset by `margin`.
+    ///
+    /// Degenerate zero-size viewports, oversized margins, or non-finite inputs deterministically
+    /// center on each affected axis with strictly finite output.
+    #[must_use]
+    pub fn clamp_to_viewport_margin(&self, logical_pos: Vec2, margin: Vec2) -> Vec2 {
+        clamp_to_viewport_margin(logical_pos, self.logical_canvas_size, margin)
     }
 
     /// Maps normalized `[0.0, 1.0]` anchor coordinates into logical canvas coordinates inside the
@@ -283,6 +330,33 @@ impl CanvasScaler {
             safe_area_rect: [left, top, safe_w, safe_h],
         }
     }
+
+    /// Resolves layout metrics from a logical window size and an arbitrary HiDPI scale factor
+    /// (such as `1.25`, `1.5`, `1.75`, `2.25`, or malformed values).
+    ///
+    /// Non-finite or non-positive HiDPI scales fall back to `1.0`, and degenerate/overflowing
+    /// window sizes safely fall back to `self.reference_resolution`.
+    #[must_use]
+    pub fn resolve_with_hidpi(
+        &self,
+        logical_window_size: Vec2,
+        hidpi_scale: f32,
+    ) -> ScreenLayoutMetrics {
+        let clean_dpi = sanitize_hidpi_scale(hidpi_scale);
+        let physical = if logical_window_size.x.is_finite()
+            && logical_window_size.y.is_finite()
+            && logical_window_size.x > 0.0
+            && logical_window_size.y > 0.0
+        {
+            Vec2::new(
+                logical_window_size.x * clean_dpi,
+                logical_window_size.y * clean_dpi,
+            )
+        } else {
+            Vec2::ZERO
+        };
+        self.resolve(physical)
+    }
 }
 
 /// Render-graph ordering guarantee for the UI overlay pass.
@@ -393,6 +467,12 @@ impl ProjectedAnchor2D {
         metrics.clamp_to_safe_area(self.screen_position, padding)
     }
 
+    /// Returns the logical position clamped inside `metrics`'s viewport inset by `margin`.
+    #[must_use]
+    pub fn clamp_to_viewport_margin(&self, metrics: &ScreenLayoutMetrics, margin: Vec2) -> Vec2 {
+        metrics.clamp_to_viewport_margin(self.screen_position, margin)
+    }
+
     /// Returns the projected position converted into physical viewport pixel coordinates.
     #[must_use]
     pub fn physical_position(&self, metrics: &ScreenLayoutMetrics) -> Vec2 {
@@ -413,6 +493,35 @@ pub struct SafeAreaProjectedAnchor {
     pub in_safe_area: bool,
 }
 
+/// Clamps a 2D UI coordinate inside `[margin, viewport_size - margin]` with strictly finite output.
+///
+/// Handles degenerate zero-size viewports, oversized margins, and non-finite coordinates without
+/// producing `NaN` or panicking.
+#[must_use]
+pub fn clamp_to_viewport_margin(pos: Vec2, viewport_size: Vec2, margin: Vec2) -> Vec2 {
+    let vw = sanitize_non_neg(viewport_size.x);
+    let vh = sanitize_non_neg(viewport_size.y);
+    let mx = sanitize_non_neg(margin.x);
+    let my = sanitize_non_neg(margin.y);
+
+    let min_x = mx;
+    let max_x = vw - mx;
+    let min_y = my;
+    let max_y = vh - my;
+
+    let x = if !pos.x.is_finite() || min_x >= max_x {
+        vw * 0.5
+    } else {
+        pos.x.clamp(min_x, max_x)
+    };
+    let y = if !pos.y.is_finite() || min_y >= max_y {
+        vh * 0.5
+    } else {
+        pos.y.clamp(min_y, max_y)
+    };
+    Vec2::new(x, y)
+}
+
 /// Interpolates a 3D world position between `prev` and `current` using `RenderExtract` `alpha`.
 #[must_use]
 pub fn interpolate_world_position(prev: Vec3, current: Vec3, alpha: f32) -> Vec3 {
@@ -421,14 +530,24 @@ pub fn interpolate_world_position(prev: Vec3, current: Vec3, alpha: f32) -> Vec3
     } else {
         1.0
     };
+    if t <= 0.0 {
+        return prev;
+    }
+    if t >= 1.0 || !prev.is_finite() {
+        return current;
+    }
+    if !current.is_finite() {
+        return prev;
+    }
     prev.lerp(current, t)
 }
 
 /// Projects a 3D world coordinate into 2D logical UI coordinates using a right-handed Vulkan
 /// `view_proj` matrix (`glam::Mat4::perspective_rh` with `[0, 1]` depth).
 ///
-/// Explicitly culls and hides points behind the camera (`clip.w <= 0.0`) or with non-finite
-/// clip coordinates to prevent inverted ghost markers.
+/// Explicitly culls and hides points behind the camera (`clip.w <= BEHIND_CAMERA_W_EPSILON`),
+/// degenerate zero-size viewports, non-finite world coordinates, or near-plane overflow cases so
+/// all returned fields remain strictly finite with zero `NaN`.
 #[must_use]
 pub fn project_world_to_screen(
     id: u64,
@@ -437,22 +556,46 @@ pub fn project_world_to_screen(
     view_proj: Mat4,
     logical_canvas_size: Vec2,
 ) -> ProjectedAnchor2D {
-    let target = world_pos + world_offset;
-    let clip = view_proj * Vec4::new(target.x, target.y, target.z, 1.0);
-
-    if !clip.is_finite()
-        || !logical_canvas_size.is_finite()
-        || logical_canvas_size.x <= 0.0
-        || logical_canvas_size.y <= 0.0
-        || clip.w <= BEHIND_CAMERA_W_EPSILON
-    {
+    if !world_pos.is_finite() || !world_offset.is_finite() {
         return ProjectedAnchor2D {
             id,
             screen_position: Vec2::ZERO,
             ndc: Vec3::ZERO,
-            clip_w: clip.w,
+            clip_w: 0.0,
             visible: false,
             behind_camera: true,
+            in_viewport: false,
+        };
+    }
+
+    let target = world_pos + world_offset;
+    if !target.is_finite() {
+        return ProjectedAnchor2D {
+            id,
+            screen_position: Vec2::ZERO,
+            ndc: Vec3::ZERO,
+            clip_w: 0.0,
+            visible: false,
+            behind_camera: true,
+            in_viewport: false,
+        };
+    }
+
+    let clip = view_proj * Vec4::new(target.x, target.y, target.z, 1.0);
+    let safe_clip_w = if clip.w.is_finite() { clip.w } else { 0.0 };
+    let behind_or_invalid_clip = !clip.is_finite() || clip.w <= BEHIND_CAMERA_W_EPSILON;
+    let invalid_viewport = !logical_canvas_size.is_finite()
+        || logical_canvas_size.x <= 0.0
+        || logical_canvas_size.y <= 0.0;
+
+    if behind_or_invalid_clip || invalid_viewport {
+        return ProjectedAnchor2D {
+            id,
+            screen_position: Vec2::ZERO,
+            ndc: Vec3::ZERO,
+            clip_w: safe_clip_w,
+            visible: false,
+            behind_camera: behind_or_invalid_clip,
             in_viewport: false,
         };
     }
@@ -461,6 +604,18 @@ pub fn project_world_to_screen(
     let ndc = Vec3::new(clip.x * inv_w, clip.y * inv_w, clip.z * inv_w);
     let screen_x = (ndc.x * 0.5 + 0.5) * logical_canvas_size.x;
     let screen_y = (0.5 - ndc.y * 0.5) * logical_canvas_size.y;
+    if !inv_w.is_finite() || !ndc.is_finite() || !screen_x.is_finite() || !screen_y.is_finite() {
+        return ProjectedAnchor2D {
+            id,
+            screen_position: Vec2::ZERO,
+            ndc: Vec3::ZERO,
+            clip_w: safe_clip_w,
+            visible: false,
+            behind_camera: true,
+            in_viewport: false,
+        };
+    }
+
     let in_viewport = ndc.x >= -1.0
         && ndc.x <= 1.0
         && ndc.y >= -1.0
@@ -472,7 +627,7 @@ pub fn project_world_to_screen(
         id,
         screen_position: Vec2::new(screen_x, screen_y),
         ndc,
-        clip_w: clip.w,
+        clip_w: safe_clip_w,
         visible: true,
         behind_camera: false,
         in_viewport,
@@ -594,6 +749,20 @@ fn sanitize_non_neg(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }
 
+fn sanitized_safe_bounds(rect: [f32; 4]) -> (Vec2, Vec2) {
+    let min_x = if rect[0].is_finite() { rect[0] } else { 0.0 };
+    let min_y = if rect[1].is_finite() { rect[1] } else { 0.0 };
+    let width = sanitize_non_neg(rect[2]);
+    let height = sanitize_non_neg(rect[3]);
+    let max_x = min_x + width;
+    let max_y = min_y + height;
+    if max_x.is_finite() && max_y.is_finite() {
+        (Vec2::new(min_x, min_y), Vec2::new(max_x, max_y))
+    } else {
+        (Vec2::ZERO, Vec2::ZERO)
+    }
+}
+
 /// Result of projecting a 3D world anchor into safe-area coordinates with deterministic
 /// off-screen edge clamping and a directional indicator angle.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -634,8 +803,7 @@ pub fn project_world_anchor_with_edge_indicator(
         metrics.logical_canvas_size,
     );
 
-    let safe_min = metrics.safe_area_min();
-    let safe_max = metrics.safe_area_max();
+    let (safe_min, safe_max) = sanitized_safe_bounds(metrics.safe_area_rect);
     let pad_x = sanitize_non_neg(padding.x);
     let pad_y = sanitize_non_neg(padding.y);
 
@@ -670,26 +838,32 @@ pub fn project_world_anchor_with_edge_indicator(
 
     let raw_dir = if projected.visible {
         projected.screen_position - center
-    } else {
+    } else if anchor.fallback_world_pos.is_finite() && anchor.world_offset.is_finite() {
         let target = anchor.fallback_world_pos + anchor.world_offset;
-        let clip = view_proj * Vec4::new(target.x, target.y, target.z, 1.0);
-        if clip.x.is_finite()
-            && clip.y.is_finite()
+        if target.is_finite()
             && metrics.logical_canvas_size.is_finite()
             && metrics.logical_canvas_size.x > 0.0
             && metrics.logical_canvas_size.y > 0.0
         {
-            Vec2::new(
-                clip.x * metrics.logical_canvas_size.x * 0.5,
-                -clip.y * metrics.logical_canvas_size.y * 0.5,
-            )
+            let clip = view_proj * Vec4::new(target.x, target.y, target.z, 1.0);
+            if clip.x.is_finite() && clip.y.is_finite() {
+                Vec2::new(
+                    clip.x * metrics.logical_canvas_size.x * 0.5,
+                    -clip.y * metrics.logical_canvas_size.y * 0.5,
+                )
+            } else {
+                Vec2::ZERO
+            }
         } else {
             Vec2::ZERO
         }
+    } else {
+        Vec2::ZERO
     };
 
-    let dir = if raw_dir.is_finite() && raw_dir.length_squared() > 1e-12 {
-        raw_dir
+    let max_comp = raw_dir.x.abs().max(raw_dir.y.abs());
+    let dir = if raw_dir.is_finite() && max_comp.is_finite() && max_comp > 1e-6 {
+        Vec2::new(raw_dir.x / max_comp, raw_dir.y / max_comp)
     } else if projected.behind_camera {
         Vec2::new(0.0, 1.0)
     } else {

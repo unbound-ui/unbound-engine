@@ -880,6 +880,28 @@ impl FloatingHudItem {
     }
 }
 
+/// Captured PIE snapshot of [`FloatingHudPool`] enabling deterministic zero-leak rollback.
+#[derive(Debug, Clone)]
+pub struct FloatingHudPoolSnapshot {
+    slots: Vec<FloatingHudItem>,
+    active_count: usize,
+    next_id: u64,
+}
+
+impl FloatingHudPoolSnapshot {
+    /// Returns the fixed pool capacity captured in this snapshot.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Returns the active item count captured in this snapshot.
+    #[must_use]
+    pub const fn active_count(&self) -> usize {
+        self.active_count
+    }
+}
+
 /// Fixed-capacity, steady-state zero-allocation object pool for high-frequency floating HUD items.
 #[derive(Debug, Clone)]
 pub struct FloatingHudPool {
@@ -1048,6 +1070,16 @@ impl FloatingHudPool {
         self.slots.iter().filter(|slot| slot.active)
     }
 
+    /// Captures a deterministic PIE snapshot of all slots and counters.
+    #[must_use]
+    pub fn capture_pie_snapshot(&self) -> FloatingHudPoolSnapshot {
+        FloatingHudPoolSnapshot {
+            slots: self.slots.clone(),
+            active_count: self.active_count,
+            next_id: self.next_id,
+        }
+    }
+
     /// Zeroes all slots and counters for PIE teardown while preserving pre-allocated capacity.
     pub fn reset_for_pie(&mut self) {
         for slot in &mut self.slots {
@@ -1055,6 +1087,13 @@ impl FloatingHudPool {
         }
         self.active_count = 0;
         self.next_id = 1;
+    }
+
+    /// Restores the floating HUD pool from a pre-PIE [`FloatingHudPoolSnapshot`].
+    pub fn restore_pie_snapshot(&mut self, snapshot: &FloatingHudPoolSnapshot) {
+        self.slots.clone_from(&snapshot.slots);
+        self.active_count = snapshot.active_count;
+        self.next_id = snapshot.next_id;
     }
 
     /// Computes a deterministic 64-bit hash over pool state for headless regression checks.
