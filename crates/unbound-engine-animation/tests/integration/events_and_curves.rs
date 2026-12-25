@@ -266,7 +266,10 @@ fn curve_interpolation_continuity_and_pre_post_extrapolation_boundaries() {
         Keyframe::step(1.0, 20.0),
         Keyframe::step(2.0, 30.0),
     ]);
-    assert_eq!(step_curve.keyframes()[0].interpolation, CurveInterpolation::Step);
+    assert_eq!(
+        step_curve.keyframes()[0].interpolation,
+        CurveInterpolation::Step
+    );
     assert_eq!(step_curve.sample(0.0), 10.0);
     assert_eq!(step_curve.sample(0.999), 10.0);
     assert_eq!(step_curve.sample(1.0), 20.0);
@@ -338,12 +341,7 @@ fn curve_interpolation_continuity_and_pre_post_extrapolation_boundaries() {
 
     // 5. 向量曲线（Vec2 / Vec3 / Vec4）三次样条与外推采样。
     let v3_curve = Vec3Curve::from_keyframes([
-        Keyframe::cubic_hermite(
-            0.0,
-            Vec3::ZERO,
-            Vec3::ZERO,
-            Vec3::new(0.0, 4.0, 0.0),
-        ),
+        Keyframe::cubic_hermite(0.0, Vec3::ZERO, Vec3::ZERO, Vec3::new(0.0, 4.0, 0.0)),
         Keyframe::cubic_hermite(
             2.0,
             Vec3::new(10.0, 0.0, 0.0),

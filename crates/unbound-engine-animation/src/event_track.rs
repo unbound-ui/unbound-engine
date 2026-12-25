@@ -478,7 +478,9 @@ impl EventTriggerCursor {
 
     /// 记录最近一次步进触发事件与统计计数。
     fn record_fired(&mut self, fired: &[AnimationEvent]) {
-        self.total_triggered_count = self.total_triggered_count.saturating_add(fired.len() as u64);
+        self.total_triggered_count = self
+            .total_triggered_count
+            .saturating_add(fired.len() as u64);
         self.last_fired.clear();
         self.last_fired.extend(fired.iter().cloned());
     }

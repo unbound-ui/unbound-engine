@@ -570,11 +570,7 @@ fn wrap_loop_time(time: f32, first_time: f32, last_time: f32, span: f64) -> f32 
 fn wrap_ping_pong_time(time: f32, first_time: f32, last_time: f32, span: f64) -> f32 {
     let period = 2.0 * span;
     let phase = (f64::from(time) - f64::from(first_time)).rem_euclid(period);
-    let offset = if phase <= span {
-        phase
-    } else {
-        period - phase
-    };
+    let offset = if phase <= span { phase } else { period - phase };
     sanitize_f32((f64::from(first_time) + offset) as f32).clamp(first_time, last_time)
 }
 
