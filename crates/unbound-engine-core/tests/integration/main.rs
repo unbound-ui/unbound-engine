@@ -7,12 +7,14 @@ use std::fs;
 use std::path::Path;
 
 use unbound_engine_core::{
-    Blake3Hasher, CircleBody, DeterministicHasher, DeterministicRng, DirtyDomain, EngineApp,
-    Entity, EntityFlags, FieldKind, FieldValue, FixedTimestepClock, GlobalTransform, HashLayer,
-    InputState, InspectError, Inspectable, LayeredWorldHash, NumericRange, PieParticipant, Plugin,
-    PreviousTransform, Quat, SpatialHashGrid, SpatialHashGrid3D, Stage, Transform, Vec2, Vec3,
-    blake3_hash, hash_rng_clock, hash_to_hex, par_map_deterministic, propagate_transforms,
-    set_parent, solve_circle_separations, solve_circle_separations_with_scratch,
+    AllocBudgetReport, AllocSnapshot, Blake3Hasher, BudgetVerdict, CircleBody, DeterministicHasher,
+    DeterministicRng, DirtyDomain, EngineApp, Entity, EntityFlags, FieldKind, FieldValue,
+    FixedTimestepClock, GlobalTransform, HashLayer, InputState, InspectError, Inspectable,
+    LayeredWorldHash, NumericRange, PerfBudgetBaseline, PerfPercentiles, PieParticipant, Plugin,
+    PreviousTransform, Quat, SimPerfRecorder, SpatialHashGrid, SpatialHashGrid3D, Stage, Transform,
+    Vec2, Vec3, blake3_hash, evaluate_budget, hash_rng_clock, hash_to_hex, par_map_deterministic,
+    propagate_transforms, set_parent, solve_circle_separations,
+    solve_circle_separations_with_scratch,
 };
 
 struct ThreadCountingAllocator;
@@ -621,4 +623,148 @@ fn core_sources_have_zero_hashmap_wallclock_or_gpu_dependencies() {
         checked += 1;
     }
     assert!(checked >= 10, "expected core source files to be audited");
+}
+
+#[test]
+fn perf_recorder_computes_exact_percentiles_for_empty_single_and_100_samples() {
+    let mut recorder = SimPerfRecorder::new();
+    assert_eq!(recorder.sample_count(), 0);
+    assert_eq!(
+        recorder.percentiles(),
+        PerfPercentiles {
+            sample_count: 0,
+            p50_us: 0,
+            p95_us: 0,
+            p99_us: 0,
+            max_us: 0,
+        }
+    );
+
+    recorder.record_sample_us(777);
+    assert_eq!(recorder.sample_count(), 1);
+    assert_eq!(
+        recorder.percentiles(),
+        PerfPercentiles {
+            sample_count: 1,
+            p50_us: 777,
+            p95_us: 777,
+            p99_us: 777,
+            max_us: 777,
+        }
+    );
+
+    recorder.clear();
+    assert_eq!(recorder.sample_count(), 0);
+
+    // Insert 1..=100 in reverse order to confirm deterministic sorting.
+    for sample in (1_u64..=100).rev() {
+        recorder.record_sample_us(sample);
+    }
+    assert_eq!(recorder.sample_count(), 100);
+    assert_eq!(
+        recorder.percentiles(),
+        PerfPercentiles {
+            sample_count: 100,
+            p50_us: 50,
+            p95_us: 95,
+            p99_us: 99,
+            max_us: 100,
+        }
+    );
+}
+
+#[test]
+fn perf_budget_evaluator_enforces_pass_warn_fail_and_hard_max_thresholds() {
+    let baseline = PerfBudgetBaseline::new("swarm_1024_step", 1_000, 1_800);
+    assert_eq!(baseline.warn_regression_pct, 25);
+    assert_eq!(baseline.fail_regression_pct, 50);
+
+    let pass_sample = PerfPercentiles {
+        sample_count: 100,
+        p50_us: 900,
+        p95_us: 1_200,
+        p99_us: 1_300,
+        max_us: 1_400,
+    };
+    assert_eq!(evaluate_budget(&pass_sample, &baseline), BudgetVerdict::Pass);
+
+    let warn_sample = PerfPercentiles {
+        sample_count: 100,
+        p50_us: 1_000,
+        p95_us: 1_300,
+        p99_us: 1_400,
+        max_us: 1_500,
+    };
+    match evaluate_budget(&warn_sample, &baseline) {
+        BudgetVerdict::Warn { regression_pct } => {
+            assert!((regression_pct - 30.0).abs() < 1e-9);
+        }
+        other => panic!("expected Warn verdict for +30% regression, got {other:?}"),
+    }
+
+    let fail_regression = PerfPercentiles {
+        sample_count: 100,
+        p50_us: 1_200,
+        p95_us: 1_550,
+        p99_us: 1_650,
+        max_us: 1_700,
+    };
+    assert!(evaluate_budget(&fail_regression, &baseline).is_fail());
+
+    let fail_hard_max = PerfPercentiles {
+        sample_count: 100,
+        p50_us: 1_000,
+        p95_us: 1_801,
+        p99_us: 1_900,
+        max_us: 2_000,
+    };
+    match evaluate_budget(&fail_hard_max, &baseline) {
+        BudgetVerdict::Fail { reason } => {
+            assert!(reason.contains("hard_max_p95_us"));
+        }
+        other => panic!("expected hard_max Fail verdict, got {other:?}"),
+    }
+}
+
+#[test]
+fn perf_budget_baseline_ron_roundtrip_is_byte_for_byte_deterministic() {
+    let baseline = PerfBudgetBaseline {
+        metric_name: "core/fixed_update_1024".to_string(),
+        baseline_p95_us: 2_400,
+        hard_max_p95_us: 4_500,
+        warn_regression_pct: 25,
+        fail_regression_pct: 50,
+    };
+
+    let ron_a = baseline.to_ron_string();
+    let ron_b = baseline.to_ron_string();
+    assert_eq!(ron_a.as_bytes(), ron_b.as_bytes());
+
+    let roundtrip = PerfBudgetBaseline::from_ron_str(&ron_a).expect("valid RON baseline");
+    assert_eq!(roundtrip, baseline);
+    assert_eq!(roundtrip.to_ron_string().as_bytes(), ron_a.as_bytes());
+}
+
+#[test]
+fn alloc_budget_report_and_snapshot_delta_enforce_zero_allocation_budget() {
+    let before = AllocSnapshot::new(12, 4_096);
+    let after_clean = AllocSnapshot::new(12, 4_096);
+    let clean_report =
+        AllocBudgetReport::from_snapshots("spatial_step_steady_state", before, after_clean, 0);
+    assert_eq!(clean_report.alloc_count, 0);
+    assert_eq!(clean_report.alloc_bytes, 0);
+    assert!(clean_report.is_within_budget());
+
+    let after_dirty = AllocSnapshot::new(15, 4_352);
+    let dirty_report =
+        AllocBudgetReport::from_snapshots("spatial_step_steady_state", before, after_dirty, 0);
+    assert_eq!(dirty_report.alloc_count, 3);
+    assert_eq!(dirty_report.alloc_bytes, 256);
+    assert!(!dirty_report.is_within_budget());
+
+    let direct_zero = AllocBudgetReport::new("zero_alloc_hot_path", 0, 0, 0);
+    assert!(direct_zero.is_within_budget());
+
+    let direct_over = AllocBudgetReport::new("zero_alloc_hot_path", 1, 64, 0);
+    assert!(!direct_over.is_within_budget());
 }
