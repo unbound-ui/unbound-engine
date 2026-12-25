@@ -463,7 +463,7 @@ fn kcc_steep_slope_and_stair_junction_prevents_vertical_jitter() {
             pos.is_finite() && state.last_effective_translation.is_finite(),
             "junction produced non-finite value on tick {tick}"
         );
-        if state.is_sliding_down_slope {
+        if state.is_sliding_down_slope && !state.grounded {
             entered_steep = true;
         }
         if entered_steep && pos.y - prev_y > 0.03 {

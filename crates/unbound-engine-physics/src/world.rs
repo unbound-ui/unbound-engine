@@ -780,7 +780,7 @@ impl PhysicsWorld {
 
         // 3. Character desired translation with deterministic horizontal substeps.
         let suppress_snap = jumped || state.should_suppress_snap(desired_translation, up);
-        let suppress_autostep = state.is_sliding_down_slope && !jumped;
+        let suppress_autostep = state.is_sliding_down_slope && !was_grounded && !jumped;
         let controller = config.to_rapier_controller_with_options(suppress_snap, suppress_autostep);
         let substeps = compute_substeps(desired_translation, up, approx_radius, max_substeps);
         substeps_executed = substeps_executed.max(substeps as u8);
@@ -847,16 +847,18 @@ impl PhysicsWorld {
             let mut step_grounded = movement.grounded;
             let mut step_sliding = movement.is_sliding_down_slope;
 
-            // Steep-slope + stair junction anti-jitter: if autostep tries to hop upward while
-            // contacting a steep slope (> min_slope_slide_angle) and the character is not jumping,
-            // re-solve this substep with a slide-only controller (autostep & snap disabled).
+            // Steep-slope + stair junction anti-jitter: if an ungrounded character sliding on a
+            // steep slope (> min_slope_slide_angle) gets kicked upward without jumping, re-solve
+            // this substep with a slide-only controller (autostep & snap disabled). Grounded stair
+            // climbs keep `step_grounded == true` and are never interrupted.
             let hit_steep_slope = step_raw_collisions.iter().any(|c| {
                 let cos_up = sanitize_finite_vec3(from_rapier_vec(c.hit.normal1)).dot(up);
                 cos_up > 0.05 && cos_up < min_slide_cos
             });
             if !jumped
+                && !step_grounded
                 && hit_steep_slope
-                && (!step_grounded || step_sliding || state.is_sliding_down_slope)
+                && (step_sliding || state.is_sliding_down_slope)
                 && sub_desired.dot(up) <= 0.0
                 && step_trans.dot(up) > 0.01
             {
