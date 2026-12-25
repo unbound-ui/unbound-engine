@@ -734,3 +734,182 @@ pub struct SurfaceProbeHit {
     /// 表面法线与参考上方向 `up` 的夹角（弧度，`0.0..=PI`）。
     pub slope_angle_radians: f32,
 }
+
+/// 确定性批量射线查询条目（携带稳定业务键 `query_id`，保证输出与输入顺序无关）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatchRaycastQuery {
+    /// 调用方指定的确定性查询键（结果按 `query_id` 升序排列）。
+    pub query_id: u64,
+    /// 射线起点（世界空间）。
+    pub origin: Vec3,
+    /// 射线方向（内部自动确定性单位化；零向量或非有限值返回 `None`）。
+    pub direction: Vec3,
+    /// 最大检测距离（单位：米，须为正有限值）。
+    pub max_distance: f32,
+    /// 当起点位于实体内部时是否视为立即命中（`distance = 0.0`）。
+    pub solid: bool,
+    /// 空间查询过滤器。
+    pub filter: QueryFilterConfig,
+}
+
+impl BatchRaycastQuery {
+    /// 构造批量射线查询条目（默认 `solid = true`，默认全通查询过滤器）。
+    #[must_use]
+    pub const fn new(query_id: u64, origin: Vec3, direction: Vec3, max_distance: f32) -> Self {
+        Self {
+            query_id,
+            origin,
+            direction,
+            max_distance,
+            solid: true,
+            filter: QueryFilterConfig {
+                exclude_entity: None,
+                exclude_dynamic: false,
+                exclude_fixed: false,
+                exclude_kinematic: false,
+                exclude_sensors: false,
+                collision_groups: None,
+            },
+        }
+    }
+
+    /// 设置起点位于实体内部时是否立即命中。
+    #[must_use]
+    pub const fn with_solid(mut self, solid: bool) -> Self {
+        self.solid = solid;
+        self
+    }
+
+    /// 覆盖空间查询过滤器。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: QueryFilterConfig) -> Self {
+        self.filter = filter;
+        self
+    }
+}
+
+/// 确定性批量射线查询单条结果（按 `query_id` 升序排列，输入顺序无关）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatchRaycastResult {
+    /// 对应输入条目的确定性查询键。
+    pub query_id: u64,
+    /// 最近命中结果（同距按 `entity_id` 确定性决胜；未命中或输入非法时为 `None`）。
+    pub hit: Option<RaycastHit>,
+}
+
+/// 确定性批量球体扫掠查询条目（携带稳定业务键 `query_id`，保证输出与输入顺序无关）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatchSphereSweepQuery {
+    /// 调用方指定的确定性查询键（结果按 `query_id` 升序排列）。
+    pub query_id: u64,
+    /// 扫掠起点（世界空间）。
+    pub origin: Vec3,
+    /// 球体半径（单位：米，须为正有限值）。
+    pub radius: f32,
+    /// 扫掠方向（内部自动确定性单位化；零向量或非有限值返回 `None`）。
+    pub direction: Vec3,
+    /// 最大扫掠距离（单位：米，须为正有限值）。
+    pub max_distance: f32,
+    /// 空间查询过滤器。
+    pub filter: QueryFilterConfig,
+}
+
+impl BatchSphereSweepQuery {
+    /// 构造批量球体扫掠查询条目（默认全通查询过滤器）。
+    #[must_use]
+    pub const fn new(
+        query_id: u64,
+        origin: Vec3,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+    ) -> Self {
+        Self {
+            query_id,
+            origin,
+            radius,
+            direction,
+            max_distance,
+            filter: QueryFilterConfig {
+                exclude_entity: None,
+                exclude_dynamic: false,
+                exclude_fixed: false,
+                exclude_kinematic: false,
+                exclude_sensors: false,
+                collision_groups: None,
+            },
+        }
+    }
+
+    /// 覆盖空间查询过滤器。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: QueryFilterConfig) -> Self {
+        self.filter = filter;
+        self
+    }
+}
+
+/// 确定性批量通用形状投射（Shapecast）查询条目（携带稳定业务键 `query_id`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchShapecastQuery {
+    /// 调用方指定的确定性查询键（结果按 `query_id` 升序排列）。
+    pub query_id: u64,
+    /// 待投射碰撞几何形状。
+    pub shape: ColliderShape,
+    /// 投射起点（世界空间）。
+    pub origin: Vec3,
+    /// 投射形状初始旋转（非有限四元数将导致该条查询安全返回 `None`）。
+    pub rotation: Quat,
+    /// 投射方向（内部自动确定性单位化；零向量或非有限值返回 `None`）。
+    pub direction: Vec3,
+    /// 最大投射距离（单位：米，须为正有限值）。
+    pub max_distance: f32,
+    /// 空间查询过滤器。
+    pub filter: QueryFilterConfig,
+}
+
+impl BatchShapecastQuery {
+    /// 构造批量通用形状投射查询条目（默认全通查询过滤器）。
+    #[must_use]
+    pub const fn new(
+        query_id: u64,
+        shape: ColliderShape,
+        origin: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+    ) -> Self {
+        Self {
+            query_id,
+            shape,
+            origin,
+            rotation,
+            direction,
+            max_distance,
+            filter: QueryFilterConfig {
+                exclude_entity: None,
+                exclude_dynamic: false,
+                exclude_fixed: false,
+                exclude_kinematic: false,
+                exclude_sensors: false,
+                collision_groups: None,
+            },
+        }
+    }
+
+    /// 覆盖空间查询过滤器。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: QueryFilterConfig) -> Self {
+        self.filter = filter;
+        self
+    }
+}
+
+/// 确定性批量形状/球体扫掠查询单条结果（按 `query_id` 升序排列，输入顺序无关）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatchSweepResult {
+    /// 对应输入条目的确定性查询键。
+    pub query_id: u64,
+    /// 最近命中结果（同距按 `entity_id` 确定性决胜；未命中或输入非法时为 `None`）。
+    pub hit: Option<SweepHit>,
+}
