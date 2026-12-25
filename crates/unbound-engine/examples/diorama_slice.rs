@@ -1,17 +1,27 @@
-//! 品类 B 纯 CPU 无头垂直切片：3D 箱庭动作/解谜（3D Diorama Action-Puzzle Vertical Slice）。
+//! Genre B pure-CPU headless vertical slice: 3D Diorama Action-Puzzle.
 //!
-//! 严格遵守引擎零玩法耦合红线：箱庭庭院压力板机关、石门开关与遗物收集逻辑仅存在于
-//! 本示例文件内，通过 `unbound-engine` L3 门面装配以下引擎子系统：
-//! - 3D 物理 `KCC`（含往返动态平台携带、整数 Tick 土狼时间与跳跃缓冲）
-//! - `PhysicsCameraObstacleAdapter` 球体扫掠弹簧臂相机防穿模
-//! - `Animation` Root Motion 提取 + `BoneSocket` 实时挂点同步
-//! - 3D `NavMesh` 离线烘焙 + `AnimationLink` 跨层穿越（低庭院 -> 二层高台）
-//! - `SceneAsset` RON 场景往返与 `SaveCodec`/`SaveData` RON+BLAKE3 存档往返
-//! - `UiScreenStack` 界面栈与全 9 类 `EnginePieParticipants` + `PieSession` 零泄漏校验
-//! - 稀疏 `.replay` 录制/二进制往返与双跑 `LayeredWorldHash` 逐比特一致性校验
+//! Strictly obeys the engine zero-gameplay-coupling guardrail: courtyard puzzle
+//! triggers, pressure plates, stone gates, stair-climbing validation, and push-box
+//! mechanics live exclusively in this example, assembling engine subsystems via the
+//! `unbound-engine` L3 facade:
+//! - 3D physics KCC (6-step 0.25m x 0.40m stair climb, 70kg vs 20kg dynamic push-box,
+//!   reciprocating moving platform carry, integer-tick coyote time and jump buffer)
+//! - `PhysicsCameraObstacleAdapter` sphere-swept spring arm anti-clipping
+//! - Skeletal animation root motion extraction + `BoneSocket` world sync
+//! - Offline 3D `NavMesh` bake + `AnimationLink` cross-level traversal
+//! - 3D spatial `kira` audio attenuation + out-of-range early culling
+//! - Gamepad semantic action bindings via `NullGamepadBackend`
+//! - `ShipVfsSource` read-only `.ubpk` archive loading + `SceneAsset` RON + `SaveCodec` BLAKE3
+//! - `DebugWireframeQueue` KCC/spring-arm/NavMesh wireframe submission & PIE zero-leak reset
+//! - Full 9-participant PIE zero-leak verification (normal exit + tick-k `panic!` rollback),
+//!   using `EditorController` under `--features editor`
+//! - CLI acceptance flags: `--headless`, `--verify-golden`, `--perf-check`, `--keyframe-check`
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use unbound_engine::animation::{
     AnimatedSkeleton, AnimationClip, AnimationPlayer, BoneSocket, Interpolation, Joint,
@@ -19,19 +29,24 @@ use unbound_engine::animation::{
 };
 use unbound_engine::app::{FocusId, ScopeId};
 use unbound_engine::assets::{
-    ComponentData, ComponentRegistry, EntityBlueprint, LocalId, SceneAsset, SerializedFieldValue,
+    AssetSource, ComponentData, ComponentRegistry, CookOptions, EntityBlueprint, LocalId,
+    PipelineMode, SceneAsset, SerializedFieldValue, ShipVfsSource, cook_directory_to_bytes,
 };
 use unbound_engine::audio::{
-    AudioBus, AudioCommandEvent, AudioPlayRequest, Envelope, SfxPatch, SfxVoiceSpec, Waveform,
+    AttenuationCurve, AudioBus, AudioCommand, AudioCommandEvent, AudioListenerState,
+    AudioPlayRequest, AudioService, Envelope, SfxPatch, SfxVoiceSpec, SpatialAudioParams, Waveform,
+};
+use unbound_engine::core::perf::{
+    BudgetVerdict, PerfBudgetBaseline, SimPerfRecorder, evaluate_budget,
 };
 use unbound_engine::core::{
-    Blake3Hasher, DirtyDomain, EngineApp, Inspectable, LayeredWorldHash, Mat4, PreviousTransform,
-    Quat, Transform, Vec2, Vec3,
+    Blake3Hasher, CameraTarget, DirtyDomain, EngineApp, Inspectable, LayeredWorldHash, Mat4,
+    PreviousTransform, Quat, Transform, Vec2, Vec3,
 };
 use unbound_engine::input::{
-    ActionBinding, ActionId, ActionMap, InputContext, InputContextId, InputContextStack,
-    InputRuntime, InputSource, KeyCode, RawInputEvent, ReplayFile, ReplayHeader, ReplayPlayer,
-    ReplayRecorder,
+    ActionBinding, ActionId, ActionMap, GamepadBackend, GamepadButton, GamepadId, InputContext,
+    InputContextId, InputContextStack, InputRuntime, InputSource, KeyCode, NullGamepadBackend,
+    RawInputEvent, ReplayFile, ReplayHeader, ReplayPlayer, ReplayRecorder,
 };
 use unbound_engine::nav::{
     AgentState, AnimationLinkPhase, NavAgentConfig, NavMeshAsset, NavMeshBakeConfig,
@@ -41,26 +56,47 @@ use unbound_engine::persist::{
     ChecksumKind, PayloadEncoding, PersistentIdGenerator, SaveCodec, SaveData, SlotPreview,
 };
 use unbound_engine::physics::{Collider, KccConfig, KccInput, KccState, PhysicsWorld, RigidBody};
-use unbound_engine::render::{CameraProjection, SpringArmConfig, SpringArmState};
+use unbound_engine::render::offscreen_qa::{
+    FrameDiffConfig, KeyframeSampleContract, RgbaFrameBuffer, compare_rgba_frames,
+    render_debug_queue_reference_frame,
+};
+use unbound_engine::render::{
+    CameraProjection, DebugWireframeQueue, FollowCameraRig, SpringArmConfig, SpringArmState,
+};
 use unbound_engine::ui::{ScreenDescriptor, ScreenId, UiRuntime, WorldAnchor3D};
 use unbound_engine::{
     EnginePieParticipants, assemble_headless_app, compute_layered_world_hash,
     resolve_spring_arm_with_physics, sync_camera_state_to_ui,
 };
-use unbound_engine_inspector::{
-    EntityName, InspectorComponentRegistry, PieSession, PieState, PieStepOutcome,
-};
+#[cfg(feature = "editor")]
+use unbound_engine_inspector::{EditorController, EditorHealth, PlayStepGateOutcome};
+#[cfg(not(feature = "editor"))]
+use unbound_engine_inspector::{PieSession, PieStepOutcome};
+use unbound_engine_inspector::{EntityName, InspectorComponentRegistry, PieState};
 
 const DIORAMA_SEED: u64 = 0xD10A_2026_0012;
 const DEFAULT_TICKS: u64 = 360;
 const CHECKPOINT_INTERVAL: u64 = 60;
 const FIXED_DT: f32 = 1.0 / 60.0;
 const HERO_ANCHOR_ID: u64 = 2001;
+const KEYFRAME_TICKS: [u64; 3] = [60, 180, 360];
+const KEYFRAME_WIDTH: u32 = 320;
+const KEYFRAME_HEIGHT: u32 = 180;
+const KEYFRAME_BG: [u8; 4] = [12, 16, 24, 255];
 
 #[derive(Debug, Default, Clone, PartialEq, Inspectable)]
 struct DioramaPropMarker {
     position: Vec3,
     activated: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CliOptions {
+    total_ticks: u64,
+    verify_golden: bool,
+    perf_check: bool,
+    keyframe_check: bool,
+    write_golden: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -71,11 +107,18 @@ struct DioramaPuzzleState {
     platform_carry_ticks: u32,
     coyote_or_buffer_observed: bool,
     jump_triggered_count: u32,
+    gamepad_jump_triggered: bool,
     camera_occluded_ticks: u32,
     nav_link_traversed: bool,
     nav_climber_final_y: f32,
     socket_synced_ticks: u32,
     ui_stack_roundtrips: u32,
+    stair_climb_height: f32,
+    stair_monotonic_ok: bool,
+    push_box_displacement: f32,
+    push_box_max_overlap: f32,
+    audio_culled_by_distance: u64,
+    debug_wireframe_max_lines: usize,
 }
 
 impl DioramaPuzzleState {
@@ -87,11 +130,18 @@ impl DioramaPuzzleState {
             platform_carry_ticks: 0,
             coyote_or_buffer_observed: false,
             jump_triggered_count: 0,
+            gamepad_jump_triggered: false,
             camera_occluded_ticks: 0,
             nav_link_traversed: false,
             nav_climber_final_y: 0.0,
             socket_synced_ticks: 0,
             ui_stack_roundtrips: 0,
+            stair_climb_height: 0.0,
+            stair_monotonic_ok: true,
+            push_box_displacement: 0.0,
+            push_box_max_overlap: 0.0,
+            audio_culled_by_distance: 0,
+            debug_wireframe_max_lines: 0,
         }
     }
 }
@@ -104,6 +154,9 @@ struct DioramaRunResult {
     hero_pos: Vec3,
     scene_ron_len: usize,
     save_envelope_len: usize,
+    ubpk_bytes_len: usize,
+    perf_recorder: SimPerfRecorder,
+    keyframes: Vec<(u64, RgbaFrameBuffer)>,
 }
 
 struct DioramaActions {
@@ -113,23 +166,39 @@ struct DioramaActions {
     toggle_menu: ActionId,
 }
 
-fn parse_total_ticks() -> u64 {
+fn parse_cli_options() -> CliOptions {
     let mut args = env::args().skip(1);
-    let mut ticks = DEFAULT_TICKS;
+    let mut opts = CliOptions {
+        total_ticks: DEFAULT_TICKS,
+        verify_golden: false,
+        perf_check: false,
+        keyframe_check: false,
+        write_golden: false,
+    };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => {}
+            "--verify-golden" => opts.verify_golden = true,
+            "--perf-check" => opts.perf_check = true,
+            "--keyframe-check" => opts.keyframe_check = true,
+            "--write-golden" => opts.write_golden = true,
             "--ticks" => {
                 if let Some(raw) = args.next() {
                     let parsed = raw.parse::<u64>().expect("valid u64 for --ticks");
-                    assert!(parsed >= 300, "--ticks must be >= 300 for M2 verification");
-                    ticks = parsed;
+                    assert!(parsed >= 300, "--ticks must be >= 300 for verification");
+                    opts.total_ticks = parsed;
                 }
             }
             _ => {}
         }
     }
-    ticks
+    opts
+}
+
+fn fixture_path(file_name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(file_name)
 }
 
 fn build_diorama_input_runtime() -> (InputRuntime, DioramaActions) {
@@ -144,6 +213,10 @@ fn build_diorama_input_runtime() -> (InputRuntime, DioramaActions) {
     ctx.add_binding(ActionBinding::key(actions.move_forward, KeyCode::KeyW));
     ctx.add_binding(ActionBinding::key(actions.move_right, KeyCode::KeyD));
     ctx.add_binding(ActionBinding::key(actions.jump, KeyCode::Space));
+    ctx.add_binding(ActionBinding::gamepad_button(
+        actions.jump,
+        GamepadButton::South,
+    ));
     ctx.add_binding(ActionBinding::key(actions.toggle_menu, KeyCode::Escape));
 
     let mut map = ActionMap::new();
@@ -217,11 +290,11 @@ fn build_diorama_sfx(name: &'static str, start_hz: f32, end_hz: f32) -> SfxPatch
 
 fn build_diorama_navmesh() -> NavMeshAsset {
     let mut geom = NavMeshInputGeometry::new();
-    // 主庭院地面：X in [0, 16], Z in [0, 16], Y = 0.0。
+    // Main courtyard floor: X in [0, 16], Z in [0, 16], Y = 0.0.
     geom.add_horizontal_plate(0.0, 16.0, 0.0, 16.0, 0.0);
-    // 中央机关立柱：X in [7, 9], Z in [6, 10], Y in [0, 3]。
+    // Central courtyard pillar: X in [7, 9], Z in [6, 10], Y in [0, 3].
     geom.add_box(Vec3::new(7.0, 0.0, 6.0), Vec3::new(9.0, 3.0, 10.0));
-    // 独立二层高台：X in [18, 26], Z in [4, 12], Y = 2.5。
+    // Upper terrace platform: X in [18, 26], Z in [4, 12], Y = 2.5.
     geom.add_horizontal_plate(18.0, 26.0, 4.0, 12.0, 2.5);
 
     let cfg = NavMeshBakeConfig {
@@ -244,7 +317,8 @@ fn build_diorama_navmesh() -> NavMeshAsset {
     decoded
 }
 
-/// 纯算术确定性往返位移（零超越函数漂移）：周期 120 Tick，在 `[0.0, 2.4]` 之间线性折返。
+/// Pure arithmetic reciprocating offset with zero transcendental drift.
+/// Period is 120 ticks, sweeping linearly across `[0.0, 2.4]`.
 fn deterministic_platform_x(tick: u64) -> f32 {
     let phase = tick % 120;
     let frac = if phase <= 60 {
@@ -255,14 +329,18 @@ fn deterministic_platform_x(tick: u64) -> f32 {
     2.4 * frac
 }
 
-fn push_scripted_diorama_input(input: &mut InputRuntime, tick: u64) {
+fn push_scripted_diorama_input(
+    input: &mut InputRuntime,
+    gamepad: &mut NullGamepadBackend,
+    tick: u64,
+) {
     match tick {
-        // 前 80 Tick 站立在往返移动平台上验证动态平台携带，第 81 Tick 起向 +Z 离开平台。
+        // Stand on the moving platform for 80 ticks, then walk +Z off the platform.
         81 => input.push_raw(RawInputEvent::Key {
             code: KeyCode::KeyW,
             pressed: true,
         }),
-        // 离开平台后利用跳跃缓冲与土狼时间窗口触发起跳。
+        // Trigger jump using coyote time and jump buffer after leaving the platform.
         108 => input.push_raw(RawInputEvent::Key {
             code: KeyCode::Space,
             pressed: true,
@@ -271,7 +349,7 @@ fn push_scripted_diorama_input(input: &mut InputRuntime, tick: u64) {
             code: KeyCode::Space,
             pressed: false,
         }),
-        // 第 180 Tick 切换一次暂停/机关日志界面栈。
+        // Toggle the UI journal screen stack open and closed.
         180 => input.push_raw(RawInputEvent::Key {
             code: KeyCode::Escape,
             pressed: true,
@@ -288,10 +366,21 @@ fn push_scripted_diorama_input(input: &mut InputRuntime, tick: u64) {
             code: KeyCode::Escape,
             pressed: false,
         }),
-        // 第 220 Tick 起右移接近庭院侧墙与遗物机关区域。
+        // Strafe +X toward the relic alcove.
         220 => input.push_raw(RawInputEvent::Key {
             code: KeyCode::KeyD,
             pressed: true,
+        }),
+        // Inject a semantic gamepad South jump through NullGamepadBackend.
+        250 => gamepad.inject_event(RawInputEvent::GamepadButton {
+            id: GamepadId(0),
+            button: GamepadButton::South,
+            pressed: true,
+        }),
+        254 => gamepad.inject_event(RawInputEvent::GamepadButton {
+            id: GamepadId(0),
+            button: GamepadButton::South,
+            pressed: false,
         }),
         300 => {
             input.push_raw(RawInputEvent::Key {
@@ -305,14 +394,17 @@ fn push_scripted_diorama_input(input: &mut InputRuntime, tick: u64) {
         }
         _ => {}
     }
+
+    let mut pad_events = Vec::new();
+    let drained = gamepad.poll_events(&mut pad_events);
+    if drained > 0 {
+        for ev in pad_events {
+            input.push_raw(ev);
+        }
+    }
 }
 
-fn verify_ron_scene_and_save_roundtrip(
-    hero_pos: Vec3,
-    puzzle: &DioramaPuzzleState,
-    total_ticks: u64,
-) -> (usize, usize) {
-    // 1. SceneAsset RON 往返验证。
+fn build_diorama_scene_asset(hero_pos: Vec3, puzzle: &DioramaPuzzleState) -> SceneAsset {
     let mut scene = SceneAsset::new("diorama_courtyard");
     let mut prop_components = BTreeMap::new();
     prop_components.insert(
@@ -333,12 +425,75 @@ fn verify_ron_scene_and_save_roundtrip(
         parent: None,
         components: prop_components,
     });
+    scene
+}
+
+fn verify_ship_vfs_ubpk_roundtrip(scene: &SceneAsset, scene_ron: &str) -> usize {
+    let staging_root =
+        env::temp_dir().join(format!("unbound_diorama_ship_vfs_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging_root);
+    let scenes_dir = staging_root.join("scenes");
+    fs::create_dir_all(&scenes_dir).expect("create staging scenes dir");
+    fs::write(scenes_dir.join("diorama_courtyard.scene.ron"), scene_ron)
+        .expect("write staging diorama scene ron");
+
+    let cook_opts = CookOptions {
+        allow_missing_meta: true,
+    };
+    let ubpk_a = cook_directory_to_bytes(&staging_root, cook_opts).expect("cook ubpk pass A");
+    let ubpk_b = cook_directory_to_bytes(&staging_root, cook_opts).expect("cook ubpk pass B");
+    let _ = fs::remove_dir_all(&staging_root);
+
+    assert_eq!(
+        ubpk_a, ubpk_b,
+        "deterministic .ubpk cook must be byte-for-byte identical"
+    );
+    let ubpk_len = ubpk_a.len();
+
+    let mut vfs = ShipVfsSource::from_bytes(ubpk_a).expect("mount read-only ShipVfsSource");
+    assert_eq!(vfs.mode(), PipelineMode::Ship);
+    assert!(
+        vfs.refresh_changed_paths()
+            .expect("ship vfs refresh")
+            .is_empty(),
+        "ShipVfsSource must never report hot-reload changes"
+    );
+
+    let asset_path = "scenes/diorama_courtyard.scene.ron";
+    let by_path = vfs
+        .read_bytes(asset_path)
+        .expect("read scene ron by path from ShipVfsSource");
+    let record = vfs
+        .index()
+        .get_by_path(asset_path)
+        .expect("indexed diorama scene record");
+    let by_uid = vfs
+        .read_bytes_by_uid(record.uid)
+        .expect("read scene ron by AssetUid from ShipVfsSource");
+    assert_eq!(by_path, scene_ron.as_bytes());
+    assert_eq!(by_uid, scene_ron.as_bytes());
+
+    let loaded_ron = std::str::from_utf8(&by_uid).expect("valid utf8 scene ron from ShipVfsSource");
+    let decoded =
+        SceneAsset::from_ron_str(asset_path, loaded_ron).expect("parse scene from ShipVfsSource");
+    assert_eq!(&decoded, scene);
+    ubpk_len
+}
+
+fn verify_ron_scene_and_save_roundtrip(
+    hero_pos: Vec3,
+    puzzle: &DioramaPuzzleState,
+    total_ticks: u64,
+) -> (usize, usize, usize) {
+    // 1. SceneAsset RON roundtrip + deterministic ShipVfsSource .ubpk verification.
+    let scene = build_diorama_scene_asset(hero_pos, puzzle);
     let ron_text = scene.to_ron_pretty().expect("serialize diorama scene ron");
     let decoded_scene = SceneAsset::from_ron_str("scenes/diorama_courtyard.scene.ron", &ron_text)
         .expect("deserialize diorama scene ron");
     assert_eq!(scene, decoded_scene);
+    let ubpk_len = verify_ship_vfs_ubpk_roundtrip(&scene, &ron_text);
 
-    // 2. SaveCodec + SaveData（RON + BLAKE3 信封）往返验证。
+    // 2. SaveCodec + SaveData (RON + BLAKE3 envelope) roundtrip.
     let mut id_gen = PersistentIdGenerator::new();
     let gate_pid = id_gen.next_id().expect("allocate gate persistent id");
     let mut payload = BTreeMap::new();
@@ -378,59 +533,50 @@ fn verify_ron_scene_and_save_roundtrip(
     assert_eq!(loaded.header.preview.playtime_ticks, total_ticks);
     assert_eq!(loaded.migrated_from, None);
 
-    (ron_text.len(), encoded.len())
+    (ron_text.len(), encoded.len(), ubpk_len)
 }
 
-fn verify_diorama_pie_zero_leak() {
-    let mut inspector_reg = InspectorComponentRegistry::new();
-    inspector_reg.register::<DioramaPropMarker>();
-    let mut asset_reg = ComponentRegistry::new();
-    asset_reg.register::<DioramaPropMarker>();
+fn populate_diorama_debug_wireframes(
+    queue: &mut DebugWireframeQueue,
+    hero_pos: Vec3,
+    stair_pos: Vec3,
+    anchor: Vec3,
+    cam_pos: Vec3,
+    navmesh: &NavMeshAsset,
+) -> usize {
+    queue.clear();
+    queue.set_enabled(true);
+    queue.capsule_wireframe(hero_pos, 0.5, 0.35, [0.2, 0.95, 0.35, 1.0]);
+    queue.capsule_wireframe(stair_pos, 0.5, 0.35, [0.95, 0.85, 0.2, 1.0]);
+    queue.arrow(anchor, cam_pos, 0.25, [0.95, 0.45, 0.15, 1.0]);
 
-    let mut editing_app = EngineApp::new();
-    let prop_entity = editing_app.world_mut().spawn((
-        EntityName::new("CourtyardGate"),
-        DioramaPropMarker {
-            position: Vec3::new(0.0, 1.0, 6.0),
-            activated: false,
-        },
-    ));
+    for poly in navmesh.polygons.iter().take(16) {
+        let verts: Vec<Vec3> = poly
+            .iter()
+            .filter_map(|&idx| navmesh.vertices.get(idx as usize).copied())
+            .collect();
+        if verts.len() >= 3 {
+            queue.polygon_outline(&verts, [0.25, 0.65, 1.0, 1.0]);
+        }
+    }
 
-    let mut pie_parts = EnginePieParticipants::new_headless(DIORAMA_SEED);
-    pie_parts.animation.push_skeleton(build_diorama_skeleton());
-    let (input_rt, _) = build_diorama_input_runtime();
-    pie_parts.input = input_rt;
-    pie_parts
-        .ui
-        .runtime_mut()
-        .set_viewport(Vec2::new(1280.0, 720.0));
+    assert!(
+        !queue.is_empty() && queue.line_count() > 0,
+        "enabled DebugWireframeQueue must contain KCC/spring-arm/NavMesh lines"
+    );
+    for v in queue.vertices() {
+        assert!(
+            v.position.iter().all(|c| c.is_finite()) && v.color.iter().all(|c| c.is_finite()),
+            "DebugWireframeQueue emitted non-finite vertex: {v:?}"
+        );
+    }
+    queue.line_count()
+}
 
-    let pre_hash = pie_parts.layered_world_hash(&editing_app);
-    assert!(pie_parts.all_transient_states_clean());
-
-    let mut session = PieSession::new();
-    let mut play_app = {
-        let mut participants = pie_parts.participants_mut();
-        session
-            .enter(
-                &editing_app,
-                &inspector_reg,
-                &asset_reg,
-                &mut participants,
-                0,
-            )
-            .expect("enter diorama PIE")
-    };
-    assert_eq!(session.state(), &PieState::Playing);
-
-    let step_outcome = session
-        .step_play_guarded(&mut play_app, |app| {
-            app.step_fixed_ticks(3);
-        })
-        .expect("step diorama PIE");
-    assert_eq!(step_outcome, PieStepOutcome::Completed);
-
-    // 试玩态污染 UI 界面栈、音频与脏实体标记，验证退出后全部零泄漏还原。
+fn pollute_pie_transient_state(
+    pie_parts: &mut EnginePieParticipants,
+    prop_entity: unbound_engine::core::Entity,
+) {
     pie_parts
         .ui
         .runtime_mut()
@@ -454,6 +600,205 @@ fn verify_diorama_pie_zero_leak() {
         .core_runtime
         .dirty_mut()
         .mark(DirtyDomain::Transform, prop_entity);
+    pie_parts.render_camera.debug_queue.capsule_wireframe(
+        Vec3::new(0.0, 1.0, 0.0),
+        0.5,
+        0.35,
+        [0.2, 0.9, 0.3, 1.0],
+    );
+    pie_parts.render_camera.debug_queue.arrow(
+        Vec3::new(0.0, 1.2, 0.0),
+        Vec3::new(0.0, 1.2, -2.5),
+        0.2,
+        [1.0, 0.6, 0.1, 1.0],
+    );
+    pie_parts.render_camera.debug_queue.polygon_outline(
+        &[
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 2.0),
+        ],
+        [0.2, 0.6, 1.0, 1.0],
+    );
+    assert!(!pie_parts.render_camera.debug_queue.is_empty());
+}
+
+fn prepare_pie_fixture() -> (
+    InspectorComponentRegistry,
+    ComponentRegistry,
+    EngineApp,
+    unbound_engine::core::Entity,
+    EnginePieParticipants,
+) {
+    let mut inspector_reg = InspectorComponentRegistry::new();
+    inspector_reg.register::<DioramaPropMarker>();
+    let mut asset_reg = ComponentRegistry::new();
+    asset_reg.register::<DioramaPropMarker>();
+
+    let mut editing_app = EngineApp::new();
+    let prop_entity = editing_app.world_mut().spawn((
+        EntityName::new("CourtyardGate"),
+        DioramaPropMarker {
+            position: Vec3::new(0.0, 1.0, 6.0),
+            activated: false,
+        },
+    ));
+
+    let mut pie_parts = EnginePieParticipants::new_headless(DIORAMA_SEED);
+    pie_parts.animation.push_skeleton(build_diorama_skeleton());
+    let (input_rt, _) = build_diorama_input_runtime();
+    pie_parts.input = input_rt;
+    pie_parts
+        .ui
+        .runtime_mut()
+        .set_viewport(Vec2::new(1280.0, 720.0));
+    (
+        inspector_reg,
+        asset_reg,
+        editing_app,
+        prop_entity,
+        pie_parts,
+    )
+}
+
+#[cfg(feature = "editor")]
+fn verify_diorama_pie_zero_leak() -> &'static str {
+    let (inspector_reg, asset_reg, mut editing_app, prop_entity, mut pie_parts) =
+        prepare_pie_fixture();
+    let pre_hash = pie_parts.layered_world_hash(&editing_app);
+    assert!(pie_parts.all_transient_states_clean());
+
+    let mut controller = EditorController::new("diorama_courtyard");
+    controller.sync_hierarchy(editing_app.world());
+
+    // 1. Normal PIE enter -> play pollution -> exit zero-leak check.
+    let mut play_app = {
+        let mut participants = pie_parts.participants_mut();
+        controller
+            .enter_pie(&editing_app, &inspector_reg, &asset_reg, &mut participants)
+            .expect("editor enter diorama PIE")
+    };
+    assert_eq!(controller.pie_state(), &PieState::Playing);
+
+    let step_outcome = controller
+        .step_play_guarded(&mut play_app, |app| {
+            app.step_fixed_ticks(3);
+        })
+        .expect("editor step diorama PIE");
+    assert_eq!(step_outcome, PlayStepGateOutcome::Stepped);
+    pollute_pie_transient_state(&mut pie_parts, prop_entity);
+
+    let normal_summary = {
+        let mut participants = pie_parts.participants_mut();
+        controller
+            .exit_pie(
+                &mut editing_app,
+                play_app,
+                &inspector_reg,
+                &asset_reg,
+                &mut participants,
+            )
+            .expect("editor exit diorama PIE")
+    };
+    assert!(
+        normal_summary.report.is_zero_leak(),
+        "editor normal PIE leaked: {:?}",
+        normal_summary.report
+    );
+    assert_eq!(normal_summary.report.participant_count, 9);
+    assert_eq!(normal_summary.health, EditorHealth::Healthy);
+    assert!(!normal_summary.forced_taint_reload);
+    assert!(pie_parts.all_transient_states_clean());
+    assert!(pie_parts.ui.runtime().stack.is_empty());
+    assert_eq!(pie_parts.audio.service().active_voices(), 0);
+    assert!(pie_parts.render_camera.debug_queue.is_empty());
+    assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_hash);
+
+    // 2. Tick-k panic! rollback zero-leak check via EditorController.
+    let mut panic_play_app = {
+        let mut participants = pie_parts.participants_mut();
+        controller
+            .enter_pie(&editing_app, &inspector_reg, &asset_reg, &mut participants)
+            .expect("editor re-enter diorama PIE for panic rollback")
+    };
+    assert_eq!(controller.pie_state(), &PieState::Playing);
+
+    let pre_panic = controller
+        .step_play_guarded(&mut panic_play_app, |app| {
+            app.step_fixed_ticks(2);
+        })
+        .expect("editor step before simulated panic");
+    assert_eq!(pre_panic, PlayStepGateOutcome::Stepped);
+    pollute_pie_transient_state(&mut pie_parts, prop_entity);
+
+    let panic_outcome = controller
+        .step_play_guarded(&mut panic_play_app, |_app| {
+            panic!("simulated diorama gameplay panic at tick 3");
+        })
+        .expect("editor catch_unwind during PIE step");
+    assert!(
+        matches!(panic_outcome, PlayStepGateOutcome::Panicked { .. }),
+        "expected Panicked outcome, got {panic_outcome:?}"
+    );
+    assert!(matches!(controller.pie_state(), PieState::Aborted { .. }));
+
+    let panic_summary = {
+        let mut participants = pie_parts.participants_mut();
+        controller
+            .exit_pie(
+                &mut editing_app,
+                panic_play_app,
+                &inspector_reg,
+                &asset_reg,
+                &mut participants,
+            )
+            .expect("editor exit diorama PIE after panic")
+    };
+    assert!(
+        panic_summary.report.is_zero_leak(),
+        "editor post-panic PIE leaked: {:?}",
+        panic_summary.report
+    );
+    assert_eq!(panic_summary.report.participant_count, 9);
+    assert_eq!(panic_summary.health, EditorHealth::Healthy);
+    assert!(pie_parts.all_transient_states_clean());
+    assert!(pie_parts.render_camera.debug_queue.is_empty());
+    assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_hash);
+
+    "editor_controller"
+}
+
+#[cfg(not(feature = "editor"))]
+fn verify_diorama_pie_zero_leak() -> &'static str {
+    let (inspector_reg, asset_reg, mut editing_app, prop_entity, mut pie_parts) =
+        prepare_pie_fixture();
+    let pre_hash = pie_parts.layered_world_hash(&editing_app);
+    assert!(pie_parts.all_transient_states_clean());
+
+    let mut session = PieSession::new();
+
+    // 1. Normal PIE enter -> play pollution -> exit zero-leak check.
+    let mut play_app = {
+        let mut participants = pie_parts.participants_mut();
+        session
+            .enter(
+                &editing_app,
+                &inspector_reg,
+                &asset_reg,
+                &mut participants,
+                0,
+            )
+            .expect("enter diorama PIE")
+    };
+    assert_eq!(session.state(), &PieState::Playing);
+
+    let step_outcome = session
+        .step_play_guarded(&mut play_app, |app| {
+            app.step_fixed_ticks(3);
+        })
+        .expect("step diorama PIE");
+    assert_eq!(step_outcome, PieStepOutcome::Completed);
+    pollute_pie_transient_state(&mut pie_parts, prop_entity);
 
     let report = {
         let mut participants = pie_parts.participants_mut();
@@ -473,7 +818,64 @@ fn verify_diorama_pie_zero_leak() {
     assert!(pie_parts.all_transient_states_clean());
     assert!(pie_parts.ui.runtime().stack.is_empty());
     assert_eq!(pie_parts.audio.service().active_voices(), 0);
+    assert!(pie_parts.render_camera.debug_queue.is_empty());
     assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_hash);
+
+    // 2. Tick-k panic! rollback zero-leak check.
+    let mut panic_play_app = {
+        let mut participants = pie_parts.participants_mut();
+        session
+            .enter(
+                &editing_app,
+                &inspector_reg,
+                &asset_reg,
+                &mut participants,
+                0,
+            )
+            .expect("re-enter diorama PIE for panic rollback")
+    };
+    let pre_panic = session
+        .step_play_guarded(&mut panic_play_app, |app| {
+            app.step_fixed_ticks(2);
+        })
+        .expect("step before simulated panic");
+    assert_eq!(pre_panic, PieStepOutcome::Completed);
+    pollute_pie_transient_state(&mut pie_parts, prop_entity);
+
+    let panic_outcome = session
+        .step_play_guarded(&mut panic_play_app, |_app| {
+            panic!("simulated diorama gameplay panic at tick 3");
+        })
+        .expect("catch_unwind during PIE step");
+    assert!(
+        matches!(panic_outcome, PieStepOutcome::Panicked { .. }),
+        "expected Panicked outcome, got {panic_outcome:?}"
+    );
+    assert!(matches!(session.state(), PieState::Aborted { .. }));
+
+    let panic_report = {
+        let mut participants = pie_parts.participants_mut();
+        session
+            .exit(
+                &mut editing_app,
+                panic_play_app,
+                &inspector_reg,
+                &asset_reg,
+                &mut participants,
+                0,
+            )
+            .expect("exit diorama PIE after panic")
+    };
+    assert!(
+        panic_report.is_zero_leak(),
+        "diorama post-panic PIE leaked: {panic_report:?}"
+    );
+    assert_eq!(panic_report.participant_count, 9);
+    assert!(pie_parts.all_transient_states_clean());
+    assert!(pie_parts.render_camera.debug_queue.is_empty());
+    assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_hash);
+
+    "pie_session"
 }
 
 fn compute_puzzle_hash(hero_pos: Vec3, puzzle: &DioramaPuzzleState) -> [u8; 32] {
@@ -485,20 +887,32 @@ fn compute_puzzle_hash(hero_pos: Vec3, puzzle: &DioramaPuzzleState) -> [u8; 32] 
     hasher.write_u64(u64::from(puzzle.platform_carry_ticks));
     hasher.write_bool(puzzle.coyote_or_buffer_observed);
     hasher.write_u64(u64::from(puzzle.jump_triggered_count));
+    hasher.write_bool(puzzle.gamepad_jump_triggered);
     hasher.write_u64(u64::from(puzzle.camera_occluded_ticks));
     hasher.write_bool(puzzle.nav_link_traversed);
     hasher.write_f32(puzzle.nav_climber_final_y);
     hasher.write_u64(u64::from(puzzle.socket_synced_ticks));
     hasher.write_u64(u64::from(puzzle.ui_stack_roundtrips));
+    hasher.write_f32(puzzle.stair_climb_height);
+    hasher.write_bool(puzzle.stair_monotonic_ok);
+    hasher.write_f32(puzzle.push_box_displacement);
+    hasher.write_u64(puzzle.audio_culled_by_distance);
+    hasher.write_u64(puzzle.debug_wireframe_max_lines as u64);
     hasher.finalize()
 }
 
-fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> DioramaRunResult {
+fn run_diorama_slice(
+    seed: u64,
+    total_ticks: u64,
+    record_replay: bool,
+    capture_keyframes: bool,
+) -> DioramaRunResult {
     let mut app = assemble_headless_app(seed);
     let (input_runtime, actions) = build_diorama_input_runtime();
     app.insert_resource(input_runtime);
+    let mut gamepad = NullGamepadBackend::new();
 
-    // 1. 离线烘焙 3D NavMesh 并挂载跨层 AnimationLink 与箱庭巡逻/攀爬代理。
+    // 1. Bake 3D NavMesh offline and mount cross-level AnimationLink + patrol climber.
     let navmesh_asset = build_diorama_navmesh();
     let nav_climber = {
         let nav = app
@@ -529,28 +943,29 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
         climber
     };
 
-    // 2. 构建 3D 箱庭白盒物理场景：地面、往返悬浮平台、相机遮挡石墙与主角 KCC。
+    // 2. Build 3D courtyard greybox physics scene: floor, rear occlusion wall,
+    //    reciprocating platform, 6-step staircase (0.25m x 0.40m), and 20kg push-box lane.
     let _floor = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, -0.5, 0.0)),
         RigidBody::fixed(),
         Collider::cuboid(25.0, 0.5, 25.0),
     ));
 
-    // 后方遮挡石墙位于 z = -2.0，弹簧臂向 -Z 探测时将命中石墙并瞬间拉近防穿模。
+    // Rear occlusion wall at z = -2.0 triggers spring-arm sphere sweep pull-in.
     let _rear_wall = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, 2.0, -2.0)),
         RigidBody::fixed(),
         Collider::cuboid(12.0, 3.0, 0.25),
     ));
 
-    // 往返悬浮平台：顶面高度 y = 0.20。
+    // Reciprocating moving platform with top surface at y = 0.20.
     let moving_platform = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
         RigidBody::kinematic_position(),
         Collider::cuboid(2.2, 0.2, 2.2),
     ));
 
-    // 主角胶囊半高 0.5 + 半径 0.35 = 0.85，初始站在平台顶面（0.20 + 0.85 + 0.02 = 1.07）。
+    // Hero KCC capsule (half_height 0.5 + radius 0.35 = 0.85), standing on platform top.
     let hero = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, 1.07, 0.0)),
         PreviousTransform(Transform::from_translation(Vec3::new(0.0, 1.07, 0.0))),
@@ -561,6 +976,54 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
         KccState::default(),
         build_diorama_skeleton(),
         WorldAnchor3D::new(HERO_ANCHOR_ID, Vec3::new(0.0, 2.0, 0.0)),
+    ));
+
+    // AC-KCC-02: 6 continuous steps (height 0.25m, width 0.40m) along +X at z = 10.0.
+    for i in 0..6 {
+        let step_top = (i as f32 + 1.0) * 0.25;
+        let center_x = 1.5 + (i as f32) * 0.40 + 0.20;
+        app.world_mut().spawn((
+            Transform::from_translation(Vec3::new(center_x, step_top * 0.5, 10.0)),
+            RigidBody::fixed(),
+            Collider::cuboid(0.20, step_top * 0.5, 2.0),
+        ));
+    }
+    // Flat landing terrace at y = 1.50m behind the 6th step.
+    app.world_mut().spawn((
+        Transform::from_translation(Vec3::new(5.9, 0.75, 10.0)),
+        RigidBody::fixed(),
+        Collider::cuboid(2.0, 0.75, 2.0),
+    ));
+    let stair_climber = app.world_mut().spawn((
+        Transform::from_translation(Vec3::new(0.5, 0.92, 10.0)),
+        PreviousTransform(Transform::from_translation(Vec3::new(0.5, 0.92, 10.0))),
+        RigidBody::kinematic_position(),
+        Collider::capsule_y(0.5, 0.35),
+        KccConfig::default(),
+        KccInput::default(),
+        KccState::default(),
+    ));
+
+    // AC-KCC-04: 70kg KCC pushing a 20kg dynamic crate along +X at z = -10.0.
+    let push_crate_start_x = 1.2_f32;
+    let push_crate = app.world_mut().spawn((
+        Transform::from_translation(Vec3::new(push_crate_start_x, 0.5, -10.0)),
+        PreviousTransform(Transform::from_translation(Vec3::new(
+            push_crate_start_x,
+            0.5,
+            -10.0,
+        ))),
+        RigidBody::dynamic().with_additional_mass(20.0),
+        Collider::cuboid(0.45, 0.45, 0.45).with_friction(0.2),
+    ));
+    let box_pusher = app.world_mut().spawn((
+        Transform::from_translation(Vec3::new(0.0, 0.92, -10.0)),
+        PreviousTransform(Transform::from_translation(Vec3::new(0.0, 0.92, -10.0))),
+        RigidBody::kinematic_position(),
+        Collider::capsule_y(0.5, 0.35),
+        KccConfig::default(),
+        KccInput::default(),
+        KccState::default(),
     ));
 
     let mut spring_arm = SpringArmState::new(SpringArmConfig {
@@ -585,15 +1048,19 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
 
     let mut puzzle = DioramaPuzzleState::new();
     let mut hashes = Vec::with_capacity(total_ticks as usize);
+    let mut perf_recorder = SimPerfRecorder::with_capacity(total_ticks as usize);
+    let mut keyframes = Vec::new();
     let mut vertical_vel = 0.0_f32;
     let mut audio_seq = 1_u32;
+    let mut stair_y_start = 0.0_f32;
+    let mut stair_max_y = 0.0_f32;
 
     for tick in 1..=total_ticks {
         if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
-            push_scripted_diorama_input(input, tick);
+            push_scripted_diorama_input(input, &mut gamepad, tick);
         }
 
-        // 驱动动态悬浮平台沿 X 轴确定性往返移动。
+        // Drive reciprocating platform along X.
         let plat_x = deterministic_platform_x(tick);
         if let Ok(mut pt) = app.world_mut().get_mut::<Transform>(moving_platform) {
             pt.translation.x = plat_x;
@@ -601,7 +1068,7 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
         app.dirty_mut()
             .mark(DirtyDomain::Transform, moving_platform);
 
-        // 读取上一帧动画 Root Motion 与当前输入状态。
+        // Read animation root motion and current input snapshot.
         let root_motion = app
             .world_mut()
             .get_mut::<AnimatedSkeleton>(hero)
@@ -622,7 +1089,6 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             })
             .unwrap_or((false, false, false, false));
 
-        // 切换 UI 界面栈（暂停/机关日志界面进出）。
         if menu_edge && let Some(ui) = app.resources_mut().get_mut::<UiRuntime>() {
             if ui.stack.is_empty() {
                 ui.stack.push(ScreenDescriptor::screen(
@@ -652,13 +1118,15 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
         if jump_edge && (kcc_grounded || kcc_coyote > 0) {
             vertical_vel = 5.4;
             puzzle.jump_triggered_count = puzzle.jump_triggered_count.saturating_add(1);
+            if tick >= 250 {
+                puzzle.gamepad_jump_triggered = true;
+            }
         } else if kcc_grounded && vertical_vel < 0.0 {
             vertical_vel = -0.3;
         } else {
             vertical_vel = (vertical_vel - 18.0 * FIXED_DT).max(-12.0);
         }
 
-        // 合成输入移动、Root Motion 与重力写入 KccInput。
         let mut horiz = Vec3::ZERO;
         if forward {
             horiz.z += 0.07;
@@ -683,10 +1151,77 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             kcc_in.jump_velocity = 5.4;
         }
 
-        // 推进 1 个 60Hz 固定步。
-        app.step_fixed_ticks(1);
+        // Drive AC-KCC-02 stair climber: tick 1 broadphase, ticks 2..=3 settle, ticks 4..=123 climb.
+        if let Ok(mut stair_in) = app.world_mut().get_mut::<KccInput>(stair_climber) {
+            stair_in.desired_translation = match tick {
+                2..=3 => Vec3::new(0.0, -0.05, 0.0),
+                4..=123 => Vec3::new(0.05, 0.0, 0.0),
+                _ => Vec3::ZERO,
+            };
+        }
 
-        // 统计动态平台携带、土狼时间/跳跃缓冲状态观测。
+        // Drive AC-KCC-04 70kg KCC pushing 20kg dynamic crate over ticks 2..=61.
+        if let Ok(mut push_in) = app.world_mut().get_mut::<KccInput>(box_pusher) {
+            push_in.desired_translation = if (2..=61).contains(&tick) {
+                Vec3::new(0.08, -0.04, 0.0)
+            } else {
+                Vec3::ZERO
+            };
+        }
+
+        // Advance one fixed 60Hz simulation tick and measure latency for SimPerfRecorder.
+        let step_start = Instant::now();
+        app.step_fixed_ticks(1);
+        perf_recorder.record_sample_us(step_start.elapsed().as_micros() as u64);
+
+        // Observe stair climb monotonicity and final climb height.
+        let stair_pos = app
+            .world()
+            .get::<Transform>(stair_climber)
+            .expect("stair climber transform")
+            .translation;
+        if tick == 3 {
+            stair_y_start = stair_pos.y;
+            stair_max_y = stair_y_start;
+        } else if (4..=123).contains(&tick) {
+            let grounded = app
+                .world()
+                .get::<KccState>(stair_climber)
+                .map(|s| s.grounded)
+                .unwrap_or(false);
+            if !grounded || stair_pos.y < stair_max_y - 0.02 {
+                puzzle.stair_monotonic_ok = false;
+            }
+            if stair_pos.y > stair_max_y {
+                stair_max_y = stair_pos.y;
+            }
+            if tick == 123 {
+                puzzle.stair_climb_height = stair_pos.y - stair_y_start;
+            }
+        }
+
+        // Observe 70kg vs 20kg dynamic box displacement and overlap bound.
+        if (2..=61).contains(&tick) {
+            let pusher_x = app
+                .world()
+                .get::<Transform>(box_pusher)
+                .expect("box pusher transform")
+                .translation
+                .x;
+            let crate_x = app
+                .world()
+                .get::<Transform>(push_crate)
+                .expect("push crate transform")
+                .translation
+                .x;
+            let overlap = (pusher_x + 0.35) - (crate_x - 0.45);
+            if overlap > puzzle.push_box_max_overlap {
+                puzzle.push_box_max_overlap = overlap;
+            }
+            puzzle.push_box_displacement = crate_x - push_crate_start_x;
+        }
+
+        // Observe platform carry and coyote/jump-buffer windows.
         if let Ok(kcc_state) = app.world().get::<KccState>(hero) {
             if kcc_state.last_platform_delta.length_squared() > 1e-6 {
                 puzzle.platform_carry_ticks = puzzle.platform_carry_ticks.saturating_add(1);
@@ -696,7 +1231,7 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             }
         }
 
-        // 验证 BoneSocket 世界坐标与主角实时同步。
+        // Verify BoneSocket world sync every tick.
         let hero_pos = app
             .world()
             .get::<Transform>(hero)
@@ -709,7 +1244,7 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             puzzle.socket_synced_ticks = puzzle.socket_synced_ticks.saturating_add(1);
         }
 
-        // 驱动 NavMesh 守卫代理自动沿 AnimationLink 跨越至二层高台。
+        // Step NavMesh patrol agent across AnimationLink onto the upper terrace.
         if let Some(nav) = app.resources_mut().get_mut::<NavRuntime>() {
             if nav.agent_state(nav_climber) != Some(AgentState::ReachedTarget) {
                 match nav.agent_link_phase(nav_climber) {
@@ -740,17 +1275,49 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             }
         }
 
-        // 箱庭机关逻辑：主角前进至 z >= 3.0 踩下压力板开门，右移至 x >= 2.0 拾取遗物。
+        // Courtyard puzzle triggers + 3D spatial audio attenuation and early culling.
         if !puzzle.plate_activated && hero_pos.z >= 3.0 {
             puzzle.plate_activated = true;
             puzzle.gate_opened = true;
-            let req = AudioPlayRequest::procedural(
+            app.events_mut().send(AudioCommandEvent {
+                sim_tick: tick,
+                event_seq: audio_seq,
+                command: AudioCommand::SetListener(AudioListenerState {
+                    position: hero_pos,
+                    forward: Vec3::Z,
+                    up: Vec3::Y,
+                }),
+            });
+            audio_seq = audio_seq.saturating_add(1);
+
+            let near_gate = AudioPlayRequest::procedural(
                 "diorama_gate_open",
                 AudioBus::PlayerCritical,
                 build_diorama_sfx("gate_open", 220.0, 440.0),
-            );
+            )
+            .with_spatial(SpatialAudioParams::new(
+                hero_pos + Vec3::new(0.0, 0.0, 2.0),
+                1.0,
+                12.0,
+                AttenuationCurve::InverseDistance,
+            ));
             app.events_mut()
-                .send(AudioCommandEvent::play(tick, audio_seq, req));
+                .send(AudioCommandEvent::play(tick, audio_seq, near_gate));
+            audio_seq = audio_seq.saturating_add(1);
+
+            let distant_bell = AudioPlayRequest::procedural(
+                "diorama_distant_bell",
+                AudioBus::WorldSfx,
+                build_diorama_sfx("distant_bell", 320.0, 260.0),
+            )
+            .with_spatial(SpatialAudioParams::new(
+                hero_pos + Vec3::new(40.0, 0.0, 40.0),
+                1.0,
+                10.0,
+                AttenuationCurve::InverseDistance,
+            ));
+            app.events_mut()
+                .send(AudioCommandEvent::play(tick, audio_seq, distant_bell));
             audio_seq = audio_seq.saturating_add(1);
         }
         if puzzle.gate_opened && puzzle.relics_collected == 0 && hero_pos.x >= 2.0 {
@@ -765,7 +1332,7 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             audio_seq = audio_seq.saturating_add(1);
         }
 
-        // PhysicsCameraObstacleAdapter 弹簧臂防穿模 + 同步同源 view_proj 给 UI。
+        // PhysicsCameraObstacleAdapter spring arm pull-in + UI view_proj sync.
         let anchor = hero_pos + Vec3::new(0.0, 1.2, 0.0);
         let cam_pos = {
             let physics = app
@@ -799,6 +1366,44 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             );
         }
 
+        // Submit KCC / spring-arm / NavMesh debug wireframes and capture alpha=0.0 keyframes.
+        if let Some(debug_queue) = app.resources_mut().get_mut::<DebugWireframeQueue>() {
+            let lines = populate_diorama_debug_wireframes(
+                debug_queue,
+                hero_pos,
+                stair_pos,
+                anchor,
+                cam_pos,
+                &navmesh_asset,
+            );
+            if lines > puzzle.debug_wireframe_max_lines {
+                puzzle.debug_wireframe_max_lines = lines;
+            }
+            if capture_keyframes && KEYFRAME_TICKS.contains(&tick) {
+                let mut rig = FollowCameraRig::default();
+                rig.snap_to(CameraTarget {
+                    focus: anchor,
+                    offset: (cam_pos + Vec3::new(0.0, 0.6, 0.0)) - anchor,
+                    shake_intensity: 0.0,
+                });
+                let cam_state = rig.camera_state();
+                let contract = KeyframeSampleContract::new(tick, KEYFRAME_WIDTH, KEYFRAME_HEIGHT);
+                assert_eq!(contract.interpolation_alpha, 0.0);
+                let frame = render_debug_queue_reference_frame(
+                    contract,
+                    &cam_state,
+                    debug_queue,
+                    KEYFRAME_BG,
+                )
+                .expect("render diorama keyframe");
+                assert!(
+                    frame.is_non_empty(KEYFRAME_BG),
+                    "diorama keyframe at tick {tick} must be non-empty"
+                );
+                keyframes.push((tick, frame));
+            }
+        }
+
         let layered = compute_layered_world_hash(&app);
         assert!(
             layered.verify_world_hash(),
@@ -821,6 +1426,10 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
         hashes.push(layered);
     }
 
+    if let Some(audio) = app.resources().get::<AudioService>() {
+        puzzle.audio_culled_by_distance = audio.telemetry().culled_by_distance;
+    }
+
     let hero_pos = app
         .world()
         .get::<Transform>(hero)
@@ -832,7 +1441,7 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             .expect("finish diorama replay recording")
             .to_bytes()
     });
-    let (scene_ron_len, save_envelope_len) =
+    let (scene_ron_len, save_envelope_len, ubpk_bytes_len) =
         verify_ron_scene_and_save_roundtrip(hero_pos, &puzzle, total_ticks);
     let puzzle_hash = compute_puzzle_hash(hero_pos, &puzzle);
 
@@ -844,7 +1453,100 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
         hero_pos,
         scene_ron_len,
         save_envelope_len,
+        ubpk_bytes_len,
+        perf_recorder,
+        keyframes,
     }
+}
+
+fn verify_golden_replay(hashes: &[LayeredWorldHash], total_ticks: u64) -> usize {
+    let path = fixture_path("diorama_golden.replay");
+    let raw = fs::read(&path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read golden replay fixture `{}`: {err}",
+            path.display()
+        )
+    });
+    let decoded = ReplayFile::from_bytes(&raw).expect("decode golden diorama replay");
+    assert_eq!(decoded.header.seed, DIORAMA_SEED);
+    assert_eq!(
+        decoded.checkpoints.len() as u64,
+        total_ticks / CHECKPOINT_INTERVAL
+    );
+
+    let mut player = ReplayPlayer::new(decoded);
+    for tick in 1..=total_ticks {
+        let _ = player.sample_tick(tick);
+        if tick % CHECKPOINT_INTERVAL == 0 {
+            let actual = &hashes[(tick - 1) as usize];
+            player
+                .verify_layered_checkpoint(tick, actual)
+                .unwrap_or_else(|err| {
+                    panic!("golden replay checkpoint mismatch at tick {tick}: {err}")
+                });
+        }
+    }
+    let final_hash = hashes.last().expect("final diorama hash");
+    player
+        .verify_final_layered(final_hash)
+        .expect("golden replay final LayeredWorldHash must match bit-for-bit");
+    raw.len()
+}
+
+fn verify_perf_budget(recorder: &SimPerfRecorder) -> (u64, u64, &'static str) {
+    let percentiles = recorder.percentiles();
+    let path = fixture_path("diorama_perf_baseline.ron");
+    let raw = fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read perf baseline fixture `{}`: {err}",
+            path.display()
+        )
+    });
+    let baseline = PerfBudgetBaseline::from_ron_str(&raw).expect("parse diorama perf baseline ron");
+    let verdict = evaluate_budget(&percentiles, &baseline);
+    let label = match &verdict {
+        BudgetVerdict::Pass => "pass",
+        BudgetVerdict::Warn { .. } => "warn",
+        BudgetVerdict::Fail { reason } => {
+            panic!("diorama_slice perf budget failed: {reason} (measured={percentiles:?})")
+        }
+    };
+    (percentiles.p50_us, percentiles.p95_us, label)
+}
+
+fn verify_keyframes_match(
+    frames_a: &[(u64, RgbaFrameBuffer)],
+    frames_b: &[(u64, RgbaFrameBuffer)],
+) -> usize {
+    assert_eq!(frames_a.len(), KEYFRAME_TICKS.len());
+    assert_eq!(frames_a.len(), frames_b.len());
+    for ((tick_a, fa), (tick_b, fb)) in frames_a.iter().zip(frames_b.iter()) {
+        assert_eq!(tick_a, tick_b);
+        assert!(fa.is_non_empty(KEYFRAME_BG));
+        let report = compare_rgba_frames(fa, fb, FrameDiffConfig::strict())
+            .expect("strict keyframe pixel comparison");
+        assert!(
+            report.passed && report.diff_pixels == 0,
+            "keyframe at tick {tick_a} diverged: {report:?}"
+        );
+    }
+    frames_a.len()
+}
+
+fn write_golden_fixtures(replay_bytes: &[u8], recorder: &SimPerfRecorder) {
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    fs::create_dir_all(&fixtures_dir).expect("create fixtures directory");
+    fs::write(fixtures_dir.join("diorama_golden.replay"), replay_bytes)
+        .expect("write diorama_golden.replay");
+
+    let percentiles = recorder.percentiles();
+    let baseline_p95 = percentiles.p95_us.saturating_mul(2).clamp(2_000, 10_000);
+    let baseline = PerfBudgetBaseline::new("diorama_slice_fixed_tick", baseline_p95, 16_600);
+    fs::write(
+        fixtures_dir.join("diorama_perf_baseline.ron"),
+        baseline.to_ron_string(),
+    )
+    .expect("write diorama_perf_baseline.ron");
 }
 
 fn format_hash_prefix(hash: &[u8; 32]) -> String {
@@ -857,14 +1559,15 @@ fn format_hash_prefix(hash: &[u8; 32]) -> String {
 }
 
 fn main() {
-    let total_ticks = parse_total_ticks();
+    let opts = parse_cli_options();
+    let total_ticks = opts.total_ticks;
 
-    // 1. 验证全 9 类隐式状态 PIE 进入/试玩污染/退出零泄漏。
-    verify_diorama_pie_zero_leak();
+    // 1. Verify all 9 PIE participants zero-leak across normal exit and tick-k panic rollback.
+    let pie_mode = verify_diorama_pie_zero_leak();
 
-    // 2. 双次独立无头运行 300+ Tick，断言 LayeredWorldHash 与玩法状态逐比特一致。
-    let run_a = run_diorama_slice(DIORAMA_SEED, total_ticks, true);
-    let run_b = run_diorama_slice(DIORAMA_SEED, total_ticks, false);
+    // 2. Run dual independent headless simulations and assert bit-exact LayeredWorldHash.
+    let run_a = run_diorama_slice(DIORAMA_SEED, total_ticks, true, opts.keyframe_check);
+    let run_b = run_diorama_slice(DIORAMA_SEED, total_ticks, false, opts.keyframe_check);
 
     assert_eq!(run_a.hashes.len(), total_ticks as usize);
     assert_eq!(run_b.hashes.len(), total_ticks as usize);
@@ -881,7 +1584,7 @@ fn main() {
         "diorama_slice puzzle state hash diverged across dual runs"
     );
 
-    // 3. 验证 .replay 二进制往返、检查点与终态哈希零失步。
+    // 3. Verify in-memory .replay binary roundtrip, 60-tick checkpoints, and final hash.
     let raw_bytes = run_a.replay_bytes.expect("run A recorded replay bytes");
     let decoded = ReplayFile::from_bytes(&raw_bytes).expect("decode diorama replay bytes");
     assert_eq!(decoded.header.seed, DIORAMA_SEED);
@@ -905,7 +1608,20 @@ fn main() {
         .verify_final_layered(final_hash)
         .expect("diorama replay final layered hash must match bit-for-bit");
 
-    // 4. 校验箱庭各子系统硬验收指标。
+    // 4. Assert hard diorama acceptance criteria (M2 + M3 AC-KCC-02/04).
+    assert!(
+        run_a.puzzle.stair_monotonic_ok
+            && (run_a.puzzle.stair_climb_height - 1.50).abs() <= 0.03,
+        "AC-KCC-02 failed: stair climb expected 1.50m +- 0.03m monotonic, got {:.3}m (monotonic={})",
+        run_a.puzzle.stair_climb_height,
+        run_a.puzzle.stair_monotonic_ok
+    );
+    assert!(
+        run_a.puzzle.push_box_displacement > 0.5 && run_a.puzzle.push_box_max_overlap <= 0.03,
+        "AC-KCC-04 failed: push-box displacement expected > 0.5m (overlap <= 0.03m), got {:.3}m (overlap={:.4}m)",
+        run_a.puzzle.push_box_displacement,
+        run_a.puzzle.push_box_max_overlap
+    );
     assert!(
         run_a.puzzle.platform_carry_ticks >= 20,
         "expected KCC dynamic platform carry ticks >= 20, got {}",
@@ -914,6 +1630,10 @@ fn main() {
     assert!(
         run_a.puzzle.coyote_or_buffer_observed,
         "expected KCC coyote/jump-buffer window to engage"
+    );
+    assert!(
+        run_a.puzzle.gamepad_jump_triggered,
+        "expected gamepad semantic jump action via NullGamepadBackend"
     );
     assert!(
         run_a.puzzle.camera_occluded_ticks >= 10,
@@ -936,21 +1656,62 @@ fn main() {
         run_a.puzzle.ui_stack_roundtrips >= 1,
         "expected UI screen stack push/pop roundtrip"
     );
+    assert!(
+        run_a.puzzle.audio_culled_by_distance >= 1,
+        "expected 3D audio out-of-range early culling >= 1, got {}",
+        run_a.puzzle.audio_culled_by_distance
+    );
+    assert!(
+        run_a.puzzle.debug_wireframe_max_lines > 0,
+        "expected non-empty DebugWireframeQueue submission"
+    );
+
+    if opts.write_golden {
+        write_golden_fixtures(&raw_bytes, &run_a.perf_recorder);
+    }
+
+    let golden_bytes = if opts.verify_golden {
+        verify_golden_replay(&run_a.hashes, total_ticks)
+    } else {
+        0
+    };
+
+    let (p50_us, p95_us, perf_label) = if opts.perf_check {
+        verify_perf_budget(&run_a.perf_recorder)
+    } else {
+        let p = run_a.perf_recorder.percentiles();
+        (p.p50_us, p.p95_us, "skip")
+    };
+
+    let keyframes_verified = if opts.keyframe_check {
+        verify_keyframes_match(&run_a.keyframes, &run_b.keyframes)
+    } else {
+        0
+    };
 
     println!(
-        "diorama_slice OK | ticks={} | hero=({:.2},{:.2},{:.2}) | carry_ticks={} | cam_occluded={} | nav_y={:.2} | gate={} | relics={} | ron_bytes={} | save_bytes={} | replay_bytes={} | world_hash={}.. | puzzle_hash={}..",
+        "diorama_slice OK | ticks={} | pie={} | hero=({:.2},{:.2},{:.2}) | stair_h={:.3}m | push_dx={:.3}m | carry_ticks={} | cam_occluded={} | nav_y={:.2} | audio_cull={} | wf_lines={} | ubpk_bytes={} | ron_bytes={} | save_bytes={} | replay_bytes={} | golden_bytes={} | perf_p50_p95={}us/{}us({}) | keyframes={} | world_hash={}.. | puzzle_hash={}..",
         total_ticks,
+        pie_mode,
         run_a.hero_pos.x,
         run_a.hero_pos.y,
         run_a.hero_pos.z,
+        run_a.puzzle.stair_climb_height,
+        run_a.puzzle.push_box_displacement,
         run_a.puzzle.platform_carry_ticks,
         run_a.puzzle.camera_occluded_ticks,
         run_a.puzzle.nav_climber_final_y,
-        run_a.puzzle.gate_opened,
-        run_a.puzzle.relics_collected,
+        run_a.puzzle.audio_culled_by_distance,
+        run_a.puzzle.debug_wireframe_max_lines,
+        run_a.ubpk_bytes_len,
         run_a.scene_ron_len,
         run_a.save_envelope_len,
         raw_bytes.len(),
+        golden_bytes,
+        p50_us,
+        p95_us,
+        perf_label,
+        keyframes_verified,
         format_hash_prefix(&final_hash.world_hash),
         format_hash_prefix(&run_a.puzzle_hash),
     );
