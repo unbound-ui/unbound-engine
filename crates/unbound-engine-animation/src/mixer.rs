@@ -24,6 +24,16 @@ pub enum PlaybackMode {
     },
 }
 
+/// 动画层混合模式（覆盖融合或相对参考姿态的叠加分层）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LayerBlendMode {
+    /// 标准覆盖混合：按层权重与骨骼遮罩执行平移/缩放线性插值与旋转最短弧球面插值。
+    #[default]
+    Override,
+    /// 叠加姿态分层：提取相对参考姿态（默认骨骼 bind pose）的局部增量并按权重叠加。
+    Additive,
+}
+
 /// 骨骼遮罩，为每个关节指定 `[0.0, 1.0]` 的混合权重（用于上半身/下半身独立融合）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoneMask {
@@ -206,6 +216,48 @@ impl BoneMask {
             .collect();
         Self { weights }
     }
+
+    /// Returns an L1 sum-normalized copy of this mask whose sanitized weights sum to `1.0`,
+    /// or an all-zero mask of the same length when empty or all-zero.
+    #[must_use]
+    pub fn normalized_sum(&self) -> Self {
+        let total = self.total_weight();
+        if !total.is_finite() || total <= 1e-6 {
+            return Self::none(self.weights.len());
+        }
+        let inv_total = 1.0 / total;
+        let weights = self
+            .weights
+            .iter()
+            .map(|&weight| sanitize_weight(sanitize_weight(weight) * inv_total))
+            .collect();
+        Self { weights }
+    }
+
+    /// Deterministically normalizes a stack of layer masks per joint so the combined weight
+    /// on any joint never exceeds `1.0` (preserving relative ratios when sum > `1.0`).
+    #[must_use]
+    pub fn normalize_layer_weights(masks: &[Self], joint_count: usize) -> Vec<Self> {
+        if masks.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<Vec<f32>> = vec![vec![0.0; joint_count]; masks.len()];
+        for joint_idx in 0..joint_count {
+            let mut sum = 0.0_f32;
+            for (layer_idx, mask) in masks.iter().enumerate() {
+                let w = sanitize_weight(mask.weight(joint_idx));
+                out[layer_idx][joint_idx] = w;
+                sum += w;
+            }
+            if sum.is_finite() && sum > 1.0 {
+                let inv_sum = 1.0 / sum;
+                for layer_weights in &mut out {
+                    layer_weights[joint_idx] = sanitize_weight(layer_weights[joint_idx] * inv_sum);
+                }
+            }
+        }
+        out.into_iter().map(|weights| Self { weights }).collect()
+    }
 }
 
 /// Sanitizes playback speed, mapping non-finite values to `0.0`.
@@ -290,6 +342,83 @@ pub fn blend_poses_masked(
                 scale: base_s.lerp(over_s, effective_w),
             });
         }
+    }
+    out
+}
+
+/// Applies a single joint's additive delta (relative to `reference`) onto `base` with `weight ∈ [0, 1]`.
+#[inline]
+fn blend_joint_additive(
+    base: JointTransform,
+    additive: JointTransform,
+    reference: JointTransform,
+    weight: f32,
+) -> JointTransform {
+    let w = sanitize_weight(weight);
+    let base_t = sanitize_vec3(base.translation, glam::Vec3::ZERO);
+    let base_r = normalize_quat_safe(base.rotation);
+    let base_s = sanitize_vec3(base.scale, glam::Vec3::ONE);
+    if w <= 1e-6 {
+        return JointTransform {
+            translation: base_t,
+            rotation: base_r,
+            scale: base_s,
+        };
+    }
+
+    let add_t = sanitize_vec3(additive.translation, glam::Vec3::ZERO);
+    let add_r = normalize_quat_safe(additive.rotation);
+    let add_s = sanitize_vec3(additive.scale, glam::Vec3::ONE);
+
+    let ref_t = sanitize_vec3(reference.translation, glam::Vec3::ZERO);
+    let ref_r = normalize_quat_safe(reference.rotation);
+    let ref_s = sanitize_vec3(reference.scale, glam::Vec3::ONE);
+
+    let delta_t = sanitize_vec3(add_t - ref_t, glam::Vec3::ZERO);
+    let out_t = sanitize_vec3(base_t + delta_t * w, base_t);
+
+    let delta_r = normalize_quat_safe(ref_r.conjugate() * add_r);
+    let scaled_r = slerp_shortest_arc(glam::Quat::IDENTITY, delta_r, w);
+    let out_r = normalize_quat_safe(base_r * scaled_r);
+
+    let delta_s = sanitize_vec3(add_s - ref_s, glam::Vec3::ZERO);
+    let out_s = sanitize_vec3(base_s + delta_s * w, base_s);
+
+    JointTransform {
+        translation: out_t,
+        rotation: out_r,
+        scale: out_s,
+    }
+}
+
+/// Applies an additive pose layer (`additive - reference`) onto `base` per bone using `mask`
+/// and `layer_weight`.
+///
+/// When `additive == reference` (identity additive pose) or effective weight is `0.0`, the
+/// sanitized `base` pose is preserved unchanged. All outputs are guaranteed finite with
+/// shortest-arc normalized unit quaternions.
+#[must_use]
+pub fn blend_poses_additive(
+    base: &[JointTransform],
+    additive: &[JointTransform],
+    reference: &[JointTransform],
+    mask: &BoneMask,
+    layer_weight: f32,
+) -> Vec<JointTransform> {
+    let global_w = sanitize_weight(layer_weight);
+    let mut out = Vec::with_capacity(base.len());
+    for (idx, &base_pose) in base.iter().enumerate() {
+        let mask_w = sanitize_weight(mask.weight(idx));
+        let effective_w = sanitize_weight(global_w * mask_w);
+        let Some(&add_pose) = additive.get(idx) else {
+            out.push(base_pose.sanitized());
+            continue;
+        };
+        let ref_pose = reference
+            .get(idx)
+            .copied()
+            .unwrap_or(JointTransform::IDENTITY);
+        out.push(blend_joint_additive(base_pose, add_pose, ref_pose, effective_w));
     }
     out
 }
@@ -432,6 +561,8 @@ pub struct AnimationLayer {
     pub name: String,
     /// 层整体混合权重 `[0.0, 1.0]`。
     pub weight: f32,
+    /// 层混合模式（覆盖或叠加）。
+    pub blend_mode: LayerBlendMode,
     /// 可选骨骼遮罩；为 `None` 时覆盖全部骨骼。
     pub mask: Option<BoneMask>,
     /// 当前层活跃与淡出中的播放槽位列表。
@@ -441,16 +572,37 @@ pub struct AnimationLayer {
 }
 
 impl AnimationLayer {
-    /// 创建空动画层。
+    /// 创建空覆盖动画层。
     #[must_use]
     pub fn new(name: impl Into<String>, weight: f32, mask: Option<BoneMask>) -> Self {
         Self {
             name: name.into(),
             weight: sanitize_weight(weight),
+            blend_mode: LayerBlendMode::Override,
             mask,
             slots: Vec::new(),
             fallback_clip: None,
         }
+    }
+
+    /// 创建空叠加姿态动画层（相对骨骼默认 bind pose 计算局部增量）。
+    #[must_use]
+    pub fn new_additive(name: impl Into<String>, weight: f32, mask: Option<BoneMask>) -> Self {
+        Self {
+            name: name.into(),
+            weight: sanitize_weight(weight),
+            blend_mode: LayerBlendMode::Additive,
+            mask,
+            slots: Vec::new(),
+            fallback_clip: None,
+        }
+    }
+
+    /// 设置层混合模式并返回自身。
+    #[must_use]
+    pub const fn with_blend_mode(mut self, blend_mode: LayerBlendMode) -> Self {
+        self.blend_mode = blend_mode;
+        self
     }
 
     /// 显式配置该层在 `OnceAutoFadeOut` 播完后自动淡入回落的基础剪辑。
@@ -536,7 +688,7 @@ impl AnimationLayer {
         dt: f32,
         clips: &[AnimationClip],
     ) -> Vec<FiredAnimationEvent> {
-        let (events, _) = self.advance_internal(layer_index, dt, clips, None);
+        let (events, _, _) = self.advance_internal(layer_index, dt, clips, None);
         events
     }
 
@@ -549,20 +701,22 @@ impl AnimationLayer {
         skeleton: &Skeleton,
         root_motion: RootMotionConfig,
     ) -> (Vec<FiredAnimationEvent>, RootMotionDelta) {
-        self.advance_internal(layer_index, dt, clips, Some((skeleton, root_motion)))
+        let (events, delta, _) =
+            self.advance_internal(layer_index, dt, clips, Some((skeleton, root_motion)));
+        (events, delta)
     }
 
-    /// 内部统一推进实现：同步完成事件扫描、Root Motion 提取、`auto_fade_out` 回落与权重衰减。
+    /// 内部统一推进实现：同步完成事件扫描、Root Motion 提取与覆盖度、`auto_fade_out` 回落与权重衰减。
     fn advance_internal(
         &mut self,
         layer_index: usize,
         dt: f32,
         clips: &[AnimationClip],
         root_motion: Option<(&Skeleton, RootMotionConfig)>,
-    ) -> (Vec<FiredAnimationEvent>, RootMotionDelta) {
+    ) -> (Vec<FiredAnimationEvent>, RootMotionDelta, f32) {
         let mut events = Vec::new();
         if !dt.is_finite() || dt <= 0.0 {
-            return (events, RootMotionDelta::ZERO);
+            return (events, RootMotionDelta::ZERO, 0.0);
         }
 
         let mut rm_contributions: Vec<(f32, RootMotionDelta)> = Vec::new();
@@ -656,13 +810,13 @@ impl AnimationLayer {
             .retain(|slot| !(slot.fading_out && sanitize_weight(slot.weight) <= 1e-6));
 
         let mut blended_rm = RootMotionDelta::ZERO;
-        if rm_weight_sum > 1e-6 {
+        if rm_weight_sum.is_finite() && rm_weight_sum > 1e-6 {
             for (w, delta) in rm_contributions {
                 blended_rm.accumulate(delta.scaled(w / rm_weight_sum));
             }
         }
 
-        (events, blended_rm)
+        (events, blended_rm, sanitize_weight(rm_weight_sum))
     }
 
     /// 采样并归一化混合当前层的所有活跃槽位，同时返回层内槽位有效覆盖度 `coverage ∈ [0, 1]`。
@@ -763,7 +917,7 @@ impl AnimationPlayer {
         }
     }
 
-    /// 新增一个叠加动画层并返回其层索引。
+    /// 新增一个覆盖动画层并返回其层索引。
     pub fn add_layer(
         &mut self,
         name: impl Into<String>,
@@ -773,6 +927,37 @@ impl AnimationPlayer {
         let idx = self.layers.len();
         self.layers.push(AnimationLayer::new(name, weight, mask));
         idx
+    }
+
+    /// 新增一个叠加姿态动画层（`LayerBlendMode::Additive`）并返回其层索引。
+    pub fn add_additive_layer(
+        &mut self,
+        name: impl Into<String>,
+        weight: f32,
+        mask: Option<BoneMask>,
+    ) -> usize {
+        let idx = self.layers.len();
+        self.layers
+            .push(AnimationLayer::new_additive(name, weight, mask));
+        idx
+    }
+
+    /// 修改指定层的混合模式（覆盖或叠加）。
+    pub fn set_layer_blend_mode(
+        &mut self,
+        layer_index: usize,
+        blend_mode: LayerBlendMode,
+    ) -> Result<(), AnimationError> {
+        let layer_count = self.layers.len();
+        let layer = self
+            .layers
+            .get_mut(layer_index)
+            .ok_or(AnimationError::InvalidLayerIndex {
+                index: layer_index,
+                layer_count,
+            })?;
+        layer.blend_mode = blend_mode;
+        Ok(())
     }
 
     /// 查询剪辑切片。
@@ -900,10 +1085,11 @@ impl AnimationPlayer {
         Ok(())
     }
 
-    /// 计算所有层的 Bone Mask 融合结果，产出最终局部姿态数组。
+    /// 计算所有层的覆盖/叠加与 Bone Mask 融合结果，产出最终局部姿态数组。
     #[must_use]
     pub fn evaluate_local_poses(&self, skeleton: &Skeleton) -> Vec<JointTransform> {
-        let mut result = skeleton.default_local_poses();
+        let reference = skeleton.default_local_poses();
+        let mut result = reference.clone();
 
         for layer in &self.layers {
             if layer.mask.as_ref().is_some_and(BoneMask::is_all_zero) {
@@ -913,18 +1099,35 @@ impl AnimationPlayer {
             else {
                 continue;
             };
-            let layer_w = sanitize_weight(layer.weight) * sanitize_weight(coverage);
-            let layer_w = sanitize_weight(layer_w);
-            for (joint_idx, (dst, src)) in result.iter_mut().zip(layer_pose.iter()).enumerate() {
+            let layer_w =
+                sanitize_weight(sanitize_weight(layer.weight) * sanitize_weight(coverage));
+            if layer_w <= 1e-6 {
+                continue;
+            }
+            for (joint_idx, (dst, &src)) in result.iter_mut().zip(layer_pose.iter()).enumerate() {
                 let mask_w = layer
                     .mask
                     .as_ref()
                     .map_or(1.0, |mask| sanitize_weight(mask.weight(joint_idx)));
                 let effective_w = sanitize_weight(layer_w * mask_w);
-                if effective_w >= 1.0 - 1e-6 {
-                    *dst = *src;
-                } else if effective_w > 1e-6 {
-                    *dst = dst.blend(*src, effective_w);
+                if effective_w <= 1e-6 {
+                    continue;
+                }
+                match layer.blend_mode {
+                    LayerBlendMode::Override => {
+                        if effective_w >= 1.0 - 1e-6 {
+                            *dst = src.sanitized();
+                        } else {
+                            *dst = dst.blend(src, effective_w);
+                        }
+                    }
+                    LayerBlendMode::Additive => {
+                        let ref_pose = reference
+                            .get(joint_idx)
+                            .copied()
+                            .unwrap_or(JointTransform::IDENTITY);
+                        *dst = blend_joint_additive(*dst, src, ref_pose, effective_w);
+                    }
                 }
             }
         }
@@ -961,17 +1164,32 @@ impl AnimationPlayer {
 
         for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
             if let Some(cfg) = root_motion {
-                let (layer_events, layer_rm) =
-                    layer.advance_with_root_motion(layer_idx, dt, &self.clips, skeleton, cfg);
+                let (layer_events, layer_rm, rm_coverage) =
+                    layer.advance_internal(layer_idx, dt, &self.clips, Some((skeleton, cfg)));
                 fired.extend(layer_events);
+                if rm_coverage <= 1e-6 {
+                    continue;
+                }
                 let mask_w = layer.mask.as_ref().map_or(1.0, |mask| {
                     sanitize_weight(mask.weight(cfg.root_joint_index))
                 });
-                let effective_w = sanitize_weight(sanitize_weight(layer.weight) * mask_w);
-                if effective_w >= 1.0 - 1e-6 {
-                    blended_rm = layer_rm;
-                } else if effective_w > 1e-6 {
-                    blended_rm = blended_rm.lerp(layer_rm, effective_w);
+                let effective_w = sanitize_weight(
+                    sanitize_weight(layer.weight) * mask_w * sanitize_weight(rm_coverage),
+                );
+                if effective_w <= 1e-6 {
+                    continue;
+                }
+                match layer.blend_mode {
+                    LayerBlendMode::Override => {
+                        if effective_w >= 1.0 - 1e-6 {
+                            blended_rm = layer_rm;
+                        } else {
+                            blended_rm = blended_rm.lerp(layer_rm, effective_w);
+                        }
+                    }
+                    LayerBlendMode::Additive => {
+                        blended_rm.accumulate(layer_rm.scaled(effective_w));
+                    }
                 }
             } else {
                 fired.extend(layer.advance(layer_idx, dt, &self.clips));

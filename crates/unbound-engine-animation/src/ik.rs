@@ -2,7 +2,7 @@
 
 use std::f32::consts::PI;
 
-use glam::{Quat, Vec3};
+use glam::{DVec3, Quat, Vec3};
 
 use crate::skeleton::normalize_quat_safe;
 
@@ -10,7 +10,7 @@ use crate::skeleton::normalize_quat_safe;
 const IK_EPSILON: f32 = 1e-6;
 
 /// Squared-length epsilon for pole vector and axis orthogonality checks.
-const AXIS_EPSILON_SQ: f32 = 1e-10;
+const AXIS_EPSILON_SQ: f32 = 1e-12;
 
 /// Input specification for the analytic two-bone IK solver.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,9 +93,11 @@ impl TwoBoneIkSolution {
 /// Solves two-bone inverse kinematics analytically using the Law of Cosines.
 ///
 /// Handles degenerate inputs deterministically without `NaN` or division by zero:
-/// - Over-extended targets are clamped to `(upper_len + lower_len - margin)`.
+/// - Over-extended targets (including huge finite coordinates) are clamped to
+///   `(upper_len + lower_len - margin)` along the target direction.
 /// - Targets coinciding with `root_pos` clamp to minimum reach along a deterministic axis.
-/// - Collinear or zero-length pole vectors fall back to the input limb plane or a fixed axis.
+/// - Collinear, zero-length, or overflowed pole vectors fall back to the input limb plane
+///   or a deterministic orthogonal axis.
 #[must_use]
 pub fn solve_two_bone_ik(input: TwoBoneIkInput) -> TwoBoneIkSolution {
     let root_pos = sanitize_vec3(input.root_pos, Vec3::ZERO);
@@ -104,12 +106,24 @@ pub fn solve_two_bone_ik(input: TwoBoneIkInput) -> TwoBoneIkSolution {
     let target_pos = sanitize_vec3(input.target_pos, tip_pos);
     let pole_target = sanitize_vec3(input.pole_target, mid_pos);
 
-    let v_upper = mid_pos - root_pos;
-    let v_lower = tip_pos - mid_pos;
-    let len_a = v_upper.length();
-    let len_b = v_lower.length();
+    let root_d = root_pos.as_dvec3();
+    let mid_d = mid_pos.as_dvec3();
+    let tip_d = tip_pos.as_dvec3();
+    let target_d = target_pos.as_dvec3();
+    let pole_d = pole_target.as_dvec3();
 
-    if !len_a.is_finite() || !len_b.is_finite() || len_a <= IK_EPSILON || len_b <= IK_EPSILON {
+    let v_upper_d = mid_d - root_d;
+    let v_lower_d = tip_d - mid_d;
+    let len_a_d = v_upper_d.length();
+    let len_b_d = v_lower_d.length();
+
+    if !len_a_d.is_finite()
+        || !len_b_d.is_finite()
+        || len_a_d <= f64::from(IK_EPSILON)
+        || len_b_d <= f64::from(IK_EPSILON)
+        || len_a_d > f64::from(f32::MAX) * 0.25
+        || len_b_d > f64::from(f32::MAX) * 0.25
+    {
         return TwoBoneIkSolution {
             upper_rotation: Quat::IDENTITY,
             lower_rotation: Quat::IDENTITY,
@@ -119,53 +133,65 @@ pub fn solve_two_bone_ik(input: TwoBoneIkInput) -> TwoBoneIkSolution {
         };
     }
 
-    let orig_upper_dir = v_upper / len_a;
-    let orig_lower_dir = v_lower / len_b;
-    let total_len = len_a + len_b;
+    let len_a = len_a_d as f32;
+    let len_b = len_b_d as f32;
+    let orig_upper_dir = safe_unit_from_dvec3(v_upper_d, Vec3::Y);
+    let orig_lower_dir = safe_unit_from_dvec3(v_lower_d, orig_upper_dir);
+    let total_len_d = len_a_d + len_b_d;
 
-    let margin = if input.max_extension_margin.is_finite() && input.max_extension_margin > 0.0 {
-        input.max_extension_margin.min(total_len * 0.5)
+    let margin_d = if input.max_extension_margin.is_finite() && input.max_extension_margin > 0.0 {
+        f64::from(input.max_extension_margin).min(total_len_d * 0.5)
     } else {
         0.0
     };
 
-    let min_reach = (len_a - len_b).abs() + IK_EPSILON;
-    let max_reach = (total_len - margin).max(min_reach);
+    let min_reach_d = (len_a_d - len_b_d).abs() + f64::from(IK_EPSILON);
+    let max_reach_d = (total_len_d - margin_d).max(min_reach_d);
 
-    let to_target = target_pos - root_pos;
-    let raw_dist = to_target.length();
+    let to_target_d = target_d - root_d;
+    let raw_dist_d = to_target_d.length();
 
-    let (target_dir, clamped_dist, clamped) = if !raw_dist.is_finite() || raw_dist <= IK_EPSILON {
-        let fallback_to_tip = tip_pos - root_pos;
-        let fallback_dir = if fallback_to_tip.length_squared() > AXIS_EPSILON_SQ {
-            fallback_to_tip.normalize()
+    let (target_dir, clamped_dist_d, clamped) =
+        if !raw_dist_d.is_finite() || raw_dist_d <= f64::from(IK_EPSILON) {
+            let fallback_to_tip_d = tip_d - root_d;
+            let fallback_dir = safe_unit_from_dvec3(fallback_to_tip_d, orig_upper_dir);
+            (fallback_dir, min_reach_d, true)
         } else {
-            orig_upper_dir
+            let dir = safe_unit_from_dvec3(to_target_d, orig_upper_dir);
+            let dist = raw_dist_d.clamp(min_reach_d, max_reach_d);
+            let was_clamped = (dist - raw_dist_d).abs() > f64::from(IK_EPSILON);
+            (dir, dist, was_clamped)
         };
-        (fallback_dir, min_reach, true)
-    } else {
-        let dir = to_target / raw_dist;
-        let dist = raw_dist.clamp(min_reach, max_reach);
-        let was_clamped = (dist - raw_dist).abs() > IK_EPSILON;
-        (dir, dist, was_clamped)
-    };
 
-    let bend_dir = resolve_bend_direction(target_dir, pole_target - root_pos, v_upper);
+    let to_pole_unit = safe_unit_from_dvec3(pole_d - root_d, Vec3::ZERO);
+    let bend_dir = resolve_bend_direction(target_dir, to_pole_unit, orig_upper_dir);
     let plane_normal = safe_unit_or(target_dir.cross(bend_dir), orthogonal_axis(target_dir));
 
-    let denom = 2.0 * len_a * clamped_dist;
-    let cos_alpha = if denom > IK_EPSILON {
-        ((len_a * len_a + clamped_dist * clamped_dist - len_b * len_b) / denom).clamp(-1.0, 1.0)
+    let denom_d = 2.0 * len_a_d * clamped_dist_d;
+    let cos_alpha_d = if denom_d.is_finite() && denom_d > f64::from(IK_EPSILON) {
+        let raw_cos = (len_a_d * len_a_d + clamped_dist_d * clamped_dist_d - len_b_d * len_b_d)
+            / denom_d;
+        if raw_cos.is_finite() {
+            raw_cos.clamp(-1.0, 1.0)
+        } else {
+            1.0
+        }
     } else {
         1.0
     };
-    let sin_alpha = (1.0 - cos_alpha * cos_alpha).max(0.0).sqrt();
+    let sin_alpha_d = (1.0 - cos_alpha_d * cos_alpha_d).max(0.0).sqrt();
 
-    let upper_dir = safe_unit_or(target_dir * cos_alpha + bend_dir * sin_alpha, target_dir);
-    let solved_mid_pos = root_pos + upper_dir * len_a;
-    let solved_tip_pos = root_pos + target_dir * clamped_dist;
+    let upper_dir = safe_unit_or(
+        target_dir * (cos_alpha_d as f32) + bend_dir * (sin_alpha_d as f32),
+        target_dir,
+    );
+    let solved_mid_pos = sanitize_vec3(root_pos + upper_dir * len_a, mid_pos);
+    let solved_tip_pos = sanitize_vec3(root_pos + target_dir * (clamped_dist_d as f32), tip_pos);
 
-    let lower_dir = safe_unit_or(solved_tip_pos - solved_mid_pos, target_dir);
+    let lower_dir = safe_unit_from_dvec3(
+        solved_tip_pos.as_dvec3() - solved_mid_pos.as_dvec3(),
+        target_dir,
+    );
 
     let upper_rotation = rotation_between_unit_vecs(orig_upper_dir, upper_dir, plane_normal);
     let lower_rotation = rotation_between_unit_vecs(orig_lower_dir, lower_dir, plane_normal);
@@ -188,14 +214,28 @@ fn sanitize_vec3(v: Vec3, fallback: Vec3) -> Vec3 {
     )
 }
 
+/// Safely normalizes a `DVec3` into a unit `Vec3`, returning `fallback` when degenerate.
+fn safe_unit_from_dvec3(v: DVec3, fallback: Vec3) -> Vec3 {
+    let len = v.length();
+    if len.is_finite() && len > 1e-12 {
+        let unit = (v / len).as_vec3();
+        if unit.is_finite() && unit.length_squared() > AXIS_EPSILON_SQ {
+            return unit / unit.length();
+        }
+    }
+    fallback
+}
+
 /// Normalizes a vector safely, returning `fallback` if length is degenerate or non-finite.
 fn safe_unit_or(v: Vec3, fallback: Vec3) -> Vec3 {
     let len_sq = v.length_squared();
     if len_sq.is_finite() && len_sq > AXIS_EPSILON_SQ {
-        v / len_sq.sqrt()
-    } else {
-        fallback
+        let unit = v / len_sq.sqrt();
+        if unit.is_finite() {
+            return unit;
+        }
     }
+    fallback
 }
 
 /// Returns a deterministic unit vector orthogonal to `dir`.
@@ -207,13 +247,15 @@ fn orthogonal_axis(dir: Vec3) -> Vec3 {
 /// Computes a unit bend direction perpendicular to `target_dir`, oriented toward `to_pole`.
 fn resolve_bend_direction(target_dir: Vec3, to_pole: Vec3, fallback_upper: Vec3) -> Vec3 {
     let pole_proj = to_pole - target_dir * to_pole.dot(target_dir);
-    if pole_proj.length_squared() > AXIS_EPSILON_SQ {
-        return pole_proj.normalize();
+    let pole_len_sq = pole_proj.length_squared();
+    if pole_len_sq.is_finite() && pole_len_sq > AXIS_EPSILON_SQ {
+        return pole_proj / pole_len_sq.sqrt();
     }
 
     let mid_proj = fallback_upper - target_dir * fallback_upper.dot(target_dir);
-    if mid_proj.length_squared() > AXIS_EPSILON_SQ {
-        return mid_proj.normalize();
+    let mid_len_sq = mid_proj.length_squared();
+    if mid_len_sq.is_finite() && mid_len_sq > AXIS_EPSILON_SQ {
+        return mid_proj / mid_len_sq.sqrt();
     }
 
     orthogonal_axis(target_dir)
@@ -222,7 +264,7 @@ fn resolve_bend_direction(target_dir: Vec3, to_pole: Vec3, fallback_upper: Vec3)
 /// Computes the deterministic shortest-arc unit quaternion rotating `from` to `to`.
 fn rotation_between_unit_vecs(from: Vec3, to: Vec3, fallback_axis: Vec3) -> Quat {
     let dot = from.dot(to).clamp(-1.0, 1.0);
-    if dot >= 1.0 - IK_EPSILON {
+    if !dot.is_finite() || dot >= 1.0 - IK_EPSILON {
         return Quat::IDENTITY;
     }
     if dot <= -1.0 + IK_EPSILON {

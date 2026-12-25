@@ -29,8 +29,8 @@ pub use gpu_bridge::{
 };
 pub use ik::{TwoBoneIkInput, TwoBoneIkSolution, solve_two_bone_ik};
 pub use mixer::{
-    AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, PlaybackMode,
-    blend_poses_masked,
+    AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, LayerBlendMode,
+    PlaybackMode, blend_poses_additive, blend_poses_masked,
 };
 pub use plugin::{
     AnimatedSkeleton, AnimationPlugin, EntityAnimationEvent, animation_fixed_step_system,
@@ -38,8 +38,8 @@ pub use plugin::{
 };
 pub use pose::{BoneSocket, BoneSocketSet, SkeletonPose, normal_matrix_from_mat4};
 pub use root_motion::{
-    RootMotionConfig, RootMotionDelta, extract_clip_root_motion, extract_yaw_radians,
-    strip_root_motion_from_pose, wrap_angle_radians,
+    RootMotionConfig, RootMotionDelta, RootMotionKccHandoff, extract_clip_root_motion,
+    extract_yaw_radians, strip_root_motion_from_pose, wrap_angle_radians,
 };
 pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,

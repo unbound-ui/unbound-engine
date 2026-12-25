@@ -1,4 +1,4 @@
-//! Root Motion 确定性局部增量提取（含循环回绕差分）与根骨骼位移/偏航归零。
+//! Root Motion 确定性局部增量提取（含循环回绕差分）、根骨骼位移/偏航归零与 KCC 无状态交接契约。
 
 use std::f32::consts::{PI, TAU};
 
@@ -6,6 +6,82 @@ use glam::{EulerRot, Quat, Vec3};
 
 use crate::clip::AnimationClip;
 use crate::skeleton::{JointTransform, Skeleton, normalize_quat_safe};
+
+/// 将 `Vec3` 中的非有限分量清洗为 `0.0`。
+#[inline]
+fn sanitize_delta_vec3(v: Vec3) -> Vec3 {
+    Vec3::new(
+        if v.x.is_finite() { v.x } else { 0.0 },
+        if v.y.is_finite() { v.y } else { 0.0 },
+        if v.z.is_finite() { v.z } else { 0.0 },
+    )
+}
+
+/// 将 `f32` 中的非有限值清洗为 `0.0`。
+#[inline]
+fn sanitize_scalar(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// 将插值权重安全钳制到 `[0.0, 1.0]`，`NaN` 映射为 `0.0`。
+#[inline]
+fn sanitize_unit_weight(weight: f32) -> f32 {
+    if weight.is_nan() {
+        0.0
+    } else {
+        weight.clamp(0.0, 1.0)
+    }
+}
+
+/// 面向运动学角色控制器（KCC）的无状态单帧交接载荷。
+///
+/// 不依赖物理或玩法 crate，全部字段严格保证有限值与单位四元数，可直接用于 KCC
+/// `desired_translation` 与朝向更新。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RootMotionKccHandoff {
+    /// 世界空间三维期望位移（米）。
+    pub world_translation: Vec3,
+    /// 世界空间水平面（XZ）期望位移（米，Y 分量恒为 `0.0`）。
+    pub world_horizontal_translation: Vec3,
+    /// 本帧提取的绕 Y 轴偏航角增量（弧度）。
+    pub delta_yaw: f32,
+    /// 施加本帧偏航增量后的规范化世界朝向四元数。
+    pub next_rotation: Quat,
+}
+
+impl RootMotionKccHandoff {
+    /// 零位移、零偏航、单位朝向的默认交接载荷。
+    pub const ZERO: Self = Self {
+        world_translation: Vec3::ZERO,
+        world_horizontal_translation: Vec3::ZERO,
+        delta_yaw: 0.0,
+        next_rotation: Quat::IDENTITY,
+    };
+
+    /// 判断所有交接分量是否全部有限。
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.world_translation.is_finite()
+            && self.world_horizontal_translation.is_finite()
+            && self.delta_yaw.is_finite()
+            && self.next_rotation.is_finite()
+    }
+
+    /// 判断世界位移与偏航增量是否均近似为零。
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.world_translation.is_finite()
+            && self.delta_yaw.is_finite()
+            && self.world_translation.length_squared() <= 1e-12
+            && self.delta_yaw.abs() <= 1e-6
+    }
+}
+
+impl Default for RootMotionKccHandoff {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
 
 /// 单固定步长提取出的局部空间 Root Motion 增量（可直接旋至世界系喂给 KCC）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,16 +105,8 @@ impl RootMotionDelta {
     /// 由局部平移增量与偏航角增量构造确定性 Root Motion 载荷。
     #[must_use]
     pub fn new(delta_translation: Vec3, delta_yaw: f32) -> Self {
-        let safe_translation = if delta_translation.is_finite() {
-            delta_translation
-        } else {
-            Vec3::ZERO
-        };
-        let safe_yaw = if delta_yaw.is_finite() {
-            delta_yaw
-        } else {
-            0.0
-        };
+        let safe_translation = sanitize_delta_vec3(delta_translation);
+        let safe_yaw = sanitize_scalar(delta_yaw);
         Self {
             delta_translation: safe_translation,
             delta_yaw: safe_yaw,
@@ -46,10 +114,25 @@ impl RootMotionDelta {
         }
     }
 
-    /// 判断位移与偏航增量是否均近似为零。
+    /// 判断平移、偏航与四元数分量是否全部有限。
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.delta_translation.is_finite()
+            && self.delta_yaw.is_finite()
+            && self.delta_rotation.is_finite()
+    }
+
+    /// 返回清洗后的 Root Motion 增量（非有限分量归零，旋转强制单位化）。
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        Self::new(self.delta_translation, self.delta_yaw)
+    }
+
+    /// 判断位移与偏航增量是否均近似为零（非有限值经清洗后判定）。
     #[must_use]
     pub fn is_zero(&self) -> bool {
-        self.delta_translation.length_squared() <= 1e-12 && self.delta_yaw.abs() <= 1e-6
+        let clean = self.sanitized();
+        clean.delta_translation.length_squared() <= 1e-12 && clean.delta_yaw.abs() <= 1e-6
     }
 
     /// 按归一化权重缩放局部增量（用于多槽交叉淡入淡出融合）。
@@ -58,30 +141,37 @@ impl RootMotionDelta {
         if !weight.is_finite() || weight <= 0.0 {
             return Self::ZERO;
         }
-        Self::new(self.delta_translation * weight, self.delta_yaw * weight)
+        let clean = self.sanitized();
+        Self::new(clean.delta_translation * weight, clean.delta_yaw * weight)
     }
 
     /// 累加另一段 Root Motion 增量。
     pub fn accumulate(&mut self, other: Self) {
-        let next_translation = self.delta_translation + other.delta_translation;
-        let next_yaw = self.delta_yaw + other.delta_yaw;
+        let lhs = self.sanitized();
+        let rhs = other.sanitized();
+        let next_translation = lhs.delta_translation + rhs.delta_translation;
+        let next_yaw = lhs.delta_yaw + rhs.delta_yaw;
         *self = Self::new(next_translation, next_yaw);
     }
 
-    /// 在两份 Root Motion 增量间按系数 `weight ∈ [0, 1]` 线性融合。
+    /// 在两份 Root Motion 增量间按系数 `weight ∈ [0, 1]` 线性融合（`NaN` 权重安全回退为 `0.0`）。
     #[must_use]
     pub fn lerp(self, other: Self, weight: f32) -> Self {
-        let t = weight.clamp(0.0, 1.0);
+        let t = sanitize_unit_weight(weight);
+        let lhs = self.sanitized();
+        let rhs = other.sanitized();
         Self::new(
-            self.delta_translation.lerp(other.delta_translation, t),
-            self.delta_yaw + (other.delta_yaw - self.delta_yaw) * t,
+            lhs.delta_translation.lerp(rhs.delta_translation, t),
+            lhs.delta_yaw + (rhs.delta_yaw - lhs.delta_yaw) * t,
         )
     }
 
     /// 将局部平移增量按实体世界旋转转换为世界空间位移（可直接作为 KCC `desired_translation`）。
     #[must_use]
     pub fn to_world_translation(&self, entity_rotation: Quat) -> Vec3 {
-        normalize_quat_safe(entity_rotation) * self.delta_translation
+        let clean = self.sanitized();
+        let world = normalize_quat_safe(entity_rotation) * clean.delta_translation;
+        sanitize_delta_vec3(world)
     }
 
     /// 将局部平移增量转换为世界空间水平面（XZ）位移，垂直分量清零。
@@ -89,6 +179,30 @@ impl RootMotionDelta {
     pub fn to_world_horizontal_translation(&self, entity_rotation: Quat) -> Vec3 {
         let world = self.to_world_translation(entity_rotation);
         Vec3::new(world.x, 0.0, world.z)
+    }
+
+    /// 将本帧偏航增量无状态叠加到实体当前世界旋转四元数上。
+    #[must_use]
+    pub fn apply_yaw_to_rotation(&self, entity_rotation: Quat) -> Quat {
+        let clean = self.sanitized();
+        let base_rot = normalize_quat_safe(entity_rotation);
+        normalize_quat_safe(base_rot * clean.delta_rotation)
+    }
+
+    /// 构造面向 KCC 的无状态单帧交接载荷（一次计算世界位移、水平位移与更新后的朝向）。
+    #[must_use]
+    pub fn to_kcc_handoff(&self, entity_rotation: Quat) -> RootMotionKccHandoff {
+        let clean = self.sanitized();
+        let base_rot = normalize_quat_safe(entity_rotation);
+        let world_translation = sanitize_delta_vec3(base_rot * clean.delta_translation);
+        let world_horizontal_translation = Vec3::new(world_translation.x, 0.0, world_translation.z);
+        let next_rotation = normalize_quat_safe(base_rot * clean.delta_rotation);
+        RootMotionKccHandoff {
+            world_translation,
+            world_horizontal_translation,
+            delta_yaw: clean.delta_yaw,
+            next_rotation,
+        }
     }
 }
 
@@ -171,31 +285,36 @@ fn apply_config_mask(
     delta_yaw: f32,
     config: RootMotionConfig,
 ) -> RootMotionDelta {
+    let clean_t = sanitize_delta_vec3(delta_translation);
     let filtered_translation = Vec3::new(
         if config.extract_translation_xz {
-            delta_translation.x
+            clean_t.x
         } else {
             0.0
         },
         if config.extract_translation_y {
-            delta_translation.y
+            clean_t.y
         } else {
             0.0
         },
         if config.extract_translation_xz {
-            delta_translation.z
+            clean_t.z
         } else {
             0.0
         },
     );
-    let filtered_yaw = if config.extract_yaw { delta_yaw } else { 0.0 };
+    let filtered_yaw = if config.extract_yaw {
+        sanitize_scalar(delta_yaw)
+    } else {
+        0.0
+    };
     RootMotionDelta::new(filtered_translation, filtered_yaw)
 }
 
 /// 计算单剪辑在时间步 `[prev_time, prev_time + dt * speed]` 内的确定性局部 Root Motion 增量。
 ///
-/// 当处于循环模式并跨越剪辑周期边界时，严格按 `(duration - prev) + cur`（含多周期整圈累加）
-/// 执行分段差分，确保循环回绕瞬间零首尾跳变。
+/// 当处于循环模式并跨越剪辑周期边界时，严格按分段差分（含正/反向多周期整圈累加）执行提取，
+/// 并与播放器循环边界对齐，确保循环回绕瞬间零首尾跳变、零周期漏计/重计。
 #[must_use]
 pub fn extract_clip_root_motion(
     clip: &AnimationClip,
@@ -206,7 +325,8 @@ pub fn extract_clip_root_motion(
     speed: f32,
     looping: bool,
 ) -> RootMotionDelta {
-    if clip.duration <= 0.0
+    if !clip.duration.is_finite()
+        || clip.duration <= 0.0
         || !dt.is_finite()
         || dt <= 0.0
         || !speed.is_finite()
@@ -219,21 +339,31 @@ pub fn extract_clip_root_motion(
 
     let duration = clip.duration;
     let clamped_prev = prev_time.clamp(0.0, duration);
-    let raw_next = clamped_prev + dt * speed;
+    let step = dt * speed;
+    let raw_next = clamped_prev + step;
+    if !step.is_finite() || !raw_next.is_finite() {
+        return RootMotionDelta::ZERO;
+    }
+
     let joint_idx = config.root_joint_index;
+    let sample = |t: f32| clip.sample_joint_clamped(skeleton, joint_idx, t).sanitized();
+    let snap_eps = 1e-5_f32 * duration.max(1.0);
 
-    let sample = |t: f32| clip.sample_joint_clamped(skeleton, joint_idx, t);
-
-    if looping && raw_next >= duration && speed > 0.0 {
-        let full_loops = (raw_next / duration).floor().max(1.0) as u32;
-        let snap_eps = 1e-5_f32 * duration.max(1.0);
+    if looping && speed > 0.0 && raw_next >= duration {
+        let raw_loops = (raw_next / duration).floor().max(1.0);
+        if !raw_loops.is_finite() || raw_loops > (u32::MAX as f32) {
+            return RootMotionDelta::ZERO;
+        }
+        let mut full_loops = raw_loops as u32;
         let rem = raw_next.rem_euclid(duration);
-        let cur_t =
-            if (dt * speed) > snap_eps * 2.0 && (rem <= snap_eps || (duration - rem) <= snap_eps) {
-                0.0
-            } else {
-                rem
-            };
+        let cur_t = if step > snap_eps * 2.0 && rem <= snap_eps {
+            0.0
+        } else if step > snap_eps * 2.0 && (duration - rem) <= snap_eps {
+            full_loops = full_loops.saturating_add(1);
+            0.0
+        } else {
+            rem
+        };
 
         let p_prev = sample(clamped_prev);
         let p_start = sample(0.0);
@@ -259,35 +389,58 @@ pub fn extract_clip_root_motion(
         return apply_config_mask(delta_t, delta_yaw, config);
     }
 
-    if looping && raw_next < 0.0 && speed < 0.0 {
-        let wraps = ((-raw_next) / duration).floor() as u32 + 1;
-        let cur_t = raw_next.rem_euclid(duration);
+    if looping && speed < 0.0 && raw_next < 0.0 {
+        let total_past_zero = -raw_next;
+        let abs_step = -step;
+        let raw_cycles = (total_past_zero / duration).floor().max(0.0);
+        if !raw_cycles.is_finite() || raw_cycles > (u32::MAX as f32) {
+            return RootMotionDelta::ZERO;
+        }
+        let mut full_cycles_past_zero = raw_cycles as u32;
+        let rem_past_zero = (total_past_zero - (full_cycles_past_zero as f32) * duration).max(0.0);
 
         let p_prev = sample(clamped_prev);
         let p_start = sample(0.0);
         let p_end = sample(duration);
-        let p_cur = sample(cur_t);
-
-        let middle_cycles = wraps.saturating_sub(1) as f32;
-        let seg1_t = p_start.translation - p_prev.translation;
-        let cycle_t = p_start.translation - p_end.translation;
-        let seg2_t = p_cur.translation - p_end.translation;
-        let delta_t = seg1_t + cycle_t * middle_cycles + seg2_t;
 
         let yaw_prev = extract_yaw_radians(p_prev.rotation);
         let yaw_start = extract_yaw_radians(p_start.rotation);
         let yaw_end = extract_yaw_radians(p_end.rotation);
-        let yaw_cur = extract_yaw_radians(p_cur.rotation);
 
+        let seg1_t = p_start.translation - p_prev.translation;
+        let cycle_t = p_start.translation - p_end.translation;
         let seg1_yaw = wrap_angle_radians(yaw_start - yaw_prev);
         let cycle_yaw = wrap_angle_radians(yaw_start - yaw_end);
-        let seg2_yaw = wrap_angle_radians(yaw_cur - yaw_end);
+
+        let (seg2_t, seg2_yaw) = if rem_past_zero <= snap_eps {
+            (Vec3::ZERO, 0.0)
+        } else if abs_step > snap_eps * 2.0 && (duration - rem_past_zero) <= snap_eps {
+            full_cycles_past_zero = full_cycles_past_zero.saturating_add(1);
+            (Vec3::ZERO, 0.0)
+        } else {
+            let cur_t = (duration - rem_past_zero).clamp(0.0, duration);
+            let p_cur = sample(cur_t);
+            let yaw_cur = extract_yaw_radians(p_cur.rotation);
+            (
+                p_cur.translation - p_end.translation,
+                wrap_angle_radians(yaw_cur - yaw_end),
+            )
+        };
+
+        let middle_cycles = full_cycles_past_zero as f32;
+        let delta_t = seg1_t + cycle_t * middle_cycles + seg2_t;
         let delta_yaw = seg1_yaw + cycle_yaw * middle_cycles + seg2_yaw;
 
         return apply_config_mask(delta_t, delta_yaw, config);
     }
 
-    let next_t = raw_next.clamp(0.0, duration);
+    // 与 `advance_playback_time` 的循环末帧吸附保持同步，防止单周期微漂移累计。
+    let next_t =
+        if looping && speed > 0.0 && step > snap_eps * 2.0 && (duration - raw_next) <= snap_eps {
+        duration
+    } else {
+        raw_next.clamp(0.0, duration)
+    };
     let p_prev = sample(clamped_prev);
     let p_next = sample(next_t);
     let delta_t = p_next.translation - p_prev.translation;
@@ -307,9 +460,10 @@ pub fn strip_root_motion_from_pose(
     let Some(root_pose) = local_poses.get_mut(config.root_joint_index) else {
         return;
     };
+    *root_pose = root_pose.sanitized();
     let default_local = skeleton
         .joint(config.root_joint_index)
-        .map_or(JointTransform::IDENTITY, |joint| joint.default_local);
+        .map_or(JointTransform::IDENTITY, |joint| joint.default_local.sanitized());
 
     if config.extract_translation_xz {
         root_pose.translation.x = default_local.translation.x;

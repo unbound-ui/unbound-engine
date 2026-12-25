@@ -1753,3 +1753,702 @@ fn ac_anim_04_bone_socket_alpha_sweep_zero_lag_and_pie_reset() {
         .expect("animated after reset");
     assert_eq!(anim_after.player.active_slot_count(), 0);
 }
+
+#[test]
+fn w4_root_motion_multi_step_conservation_and_kcc_handoff() {
+    use std::f32::consts::PI;
+    use unbound_engine_animation::{
+        RootMotionKccHandoff, extract_clip_root_motion, extract_yaw_radians,
+    };
+
+    let skeleton = make_character_skeleton();
+    // 1.0s 周期：沿 +Z 匀速前进 2.4m，绕 Y 轴从 2.8 rad 匀速旋转至 -2.8 rad（跨 ±PI 最短弧共 +0.683185 rad?
+    // 构造精确匀速偏航：0.0 -> 0.4 -> 0.8 rad（每周期 +0.8 rad），便于多步长与反向守恒校验。
+    let mut channels = BTreeMap::new();
+    let mut root_ch = JointChannel::new(0);
+    root_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.3, 2.4)],
+            Interpolation::Linear,
+        )
+        .expect("rm trans track"),
+    );
+    root_ch.rotation = Some(
+        QuatTrack::new_linear_or_step(
+            vec![0.0, 0.5, 1.0],
+            vec![
+                Quat::from_rotation_y(0.0),
+                Quat::from_rotation_y(0.4),
+                Quat::from_rotation_y(0.8),
+            ],
+            Interpolation::Linear,
+        )
+        .expect("rm rot track"),
+    );
+    channels.insert(0, root_ch);
+    let walk_clip = AnimationClip::new("walk_conserve", 1.0, channels).expect("walk clip");
+    let cfg = RootMotionConfig::new(0);
+
+    // 1. 正向多步长（120Hz / 60Hz / 30Hz / 10Hz / 4Hz / 整周期 1Hz）5 周期守恒校验。
+    let forward_configs = [
+        (1.0_f32 / 120.0_f32, 600usize),
+        (1.0_f32 / 60.0_f32, 300usize),
+        (1.0_f32 / 30.0_f32, 150usize),
+        (0.1_f32, 50usize),
+        (0.25_f32, 20usize),
+        (1.0_f32, 5usize),
+    ];
+    let expected_z = 12.0_f32;
+    let expected_yaw = 4.0_f32;
+
+    for (dt, ticks) in forward_configs {
+        let mut player = AnimationPlayer::new(vec![walk_clip.clone()]);
+        // 添加一个无活跃槽位的空覆盖层，验证不会清零基础层 Root Motion。
+        let _empty_overlay = player.add_layer("idle_overlay", 1.0, None);
+        player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play");
+        let mut pose = SkeletonPose::from_skeleton(&skeleton);
+
+        let mut total_t = Vec3::ZERO;
+        let mut total_yaw = 0.0_f32;
+        for _ in 0..ticks {
+            let (_, rm) = player
+                .step_fixed_with_root_motion(dt, &skeleton, &mut pose, Mat4::IDENTITY, Some(cfg))
+                .expect("step rm");
+            assert!(rm.is_finite());
+            total_t += rm.delta_translation;
+            total_yaw += rm.delta_yaw;
+        }
+        assert!(
+            (total_t.z - expected_z).abs() <= 2e-3,
+            "dt={dt}: expected z={expected_z}, got {}",
+            total_t.z
+        );
+        assert!(total_t.y.abs() <= 1e-6);
+        assert!(
+            (total_yaw - expected_yaw).abs() <= 2e-3,
+            "dt={dt}: expected yaw={expected_yaw}, got {total_yaw}"
+        );
+    }
+
+    // 2. 单步跨多周期与临界回绕（含正向 2.35 周期、正向接近 2.0 周期吸附、反向整周期 -1.0 与 -2.35 周期）。
+    let multi_fwd = extract_clip_root_motion(&walk_clip, &skeleton, cfg, 0.15, 2.35, 1.0, true);
+    assert!((multi_fwd.delta_translation.z - 2.35 * 2.4).abs() <= 1e-4);
+    assert!((multi_fwd.delta_yaw - 2.35 * 0.8).abs() <= 1e-4);
+
+    let near_two_loops =
+        extract_clip_root_motion(&walk_clip, &skeleton, cfg, 0.0, 1.999_999, 1.0, true);
+    assert!(
+        (near_two_loops.delta_translation.z - 2.0 * 2.4).abs() <= 1e-3,
+        "near-2-loop snap must not drop a cycle, got {}",
+        near_two_loops.delta_translation.z
+    );
+
+    let exact_back_one = extract_clip_root_motion(&walk_clip, &skeleton, cfg, 0.0, 1.0, -1.0, true);
+    assert!(
+        (exact_back_one.delta_translation.z + 2.4).abs() <= 1e-4,
+        "exact backward single loop must be -2.4, got {}",
+        exact_back_one.delta_translation.z
+    );
+    assert!((exact_back_one.delta_yaw + 0.8).abs() <= 1e-4);
+
+    let multi_back = extract_clip_root_motion(&walk_clip, &skeleton, cfg, 0.2, 2.5, -1.0, true);
+    assert!((multi_back.delta_translation.z + 2.5 * 2.4).abs() <= 1e-4);
+    assert!((multi_back.delta_yaw + 2.5 * 0.8).abs() <= 1e-4);
+
+    // 3. 跨 ±PI 偏航最短弧校验（从 +3.0 rad 到 -3.0 rad 的最短弧为 +(TAU - 6.0) ≈ +0.283185 rad）。
+    let mut pi_channels = BTreeMap::new();
+    let mut pi_ch = JointChannel::new(0);
+    pi_ch.rotation = Some(
+        QuatTrack::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Quat::from_rotation_y(3.0), Quat::from_rotation_y(-3.0)],
+            Interpolation::Linear,
+        )
+        .expect("pi rot track"),
+    );
+    pi_channels.insert(0, pi_ch);
+    let pi_clip = AnimationClip::new("pi_seam", 1.0, pi_channels).expect("pi clip");
+    let pi_delta = extract_clip_root_motion(&pi_clip, &skeleton, cfg, 0.0, 1.0, 1.0, false);
+    let expected_pi_arc = 2.0 * PI - 6.0;
+    assert!((pi_delta.delta_yaw - expected_pi_arc).abs() <= 1e-4);
+
+    // 4. NaN / ±Inf 守卫与面向 KCC 的无状态交接契约。
+    assert_eq!(
+        extract_clip_root_motion(&walk_clip, &skeleton, cfg, f32::NAN, 0.1, 1.0, true),
+        RootMotionDelta::ZERO
+    );
+    assert_eq!(
+        extract_clip_root_motion(&walk_clip, &skeleton, cfg, 0.1, f32::INFINITY, 1.0, true),
+        RootMotionDelta::ZERO
+    );
+    assert_eq!(
+        extract_clip_root_motion(&walk_clip, &skeleton, cfg, 0.1, 1e30, 1e30, true),
+        RootMotionDelta::ZERO
+    );
+
+    let step_rm = RootMotionDelta::new(Vec3::new(0.0, 0.25, 0.5), 0.3);
+    let entity_rot = Quat::from_rotation_y(FRAC_PI_2);
+    let handoff = step_rm.to_kcc_handoff(entity_rot);
+    assert!(handoff.is_finite());
+    assert!(!handoff.is_zero());
+    assert!((handoff.world_translation - Vec3::new(0.5, 0.25, 0.0)).length() <= 1e-5);
+    assert!((handoff.world_horizontal_translation - Vec3::new(0.5, 0.0, 0.0)).length() <= 1e-5);
+    assert!((handoff.delta_yaw - 0.3).abs() <= 1e-6);
+    assert!((extract_yaw_radians(handoff.next_rotation) - (FRAC_PI_2 + 0.3)).abs() <= 1e-5);
+    assert!(RootMotionKccHandoff::ZERO.is_zero());
+
+    // 畸形手动构造的 RootMotionDelta 经交接契约清洗后零 NaN。
+    let dirty_rm = RootMotionDelta {
+        delta_translation: Vec3::new(f32::NAN, f32::INFINITY, 1.0),
+        delta_yaw: f32::NEG_INFINITY,
+        delta_rotation: Quat::from_xyzw(f32::NAN, 0.0, 0.0, 0.0),
+    };
+    let clean_handoff = dirty_rm.to_kcc_handoff(Quat::from_xyzw(f32::NAN, 0.0, 0.0, 0.0));
+    assert!(clean_handoff.is_finite());
+    assert!((clean_handoff.world_translation - Vec3::new(0.0, 0.0, 1.0)).length() <= 1e-5);
+    assert_eq!(clean_handoff.delta_yaw, 0.0);
+}
+
+#[test]
+fn w4_additive_pose_layering_mask_normalization_and_two_bone_ik() {
+    use unbound_engine_animation::{LayerBlendMode, blend_poses_additive};
+
+    let skeleton = make_character_skeleton();
+    let reference = skeleton.default_local_poses();
+
+    // 1. 纯函数 blend_poses_additive：恒等叠加零扰动、非零叠加按遮罩与权重叠加、反半球最短弧。
+    let base = vec![
+        JointTransform::from_trs(
+            Vec3::new(0.0, 1.0, 0.2),
+            Quat::from_rotation_y(0.1),
+            Vec3::ONE,
+        ),
+        JointTransform::from_trs(
+            Vec3::new(0.0, -0.5, 0.3),
+            Quat::from_rotation_x(0.4),
+            Vec3::ONE,
+        ),
+        JointTransform::from_trs(
+            Vec3::new(0.0, 0.6, 0.0),
+            Quat::from_rotation_y(0.2),
+            Vec3::ONE,
+        ),
+        JointTransform::from_trs(
+            Vec3::new(0.5, 0.0, 0.0),
+            Quat::from_rotation_z(0.1),
+            Vec3::ONE,
+        ),
+    ];
+
+    let all_mask = BoneMask::all(4);
+    let identity_added = blend_poses_additive(&base, &reference, &reference, &all_mask, 1.0);
+    for (a, b) in identity_added.iter().zip(base.iter()) {
+        assert!((a.translation - b.translation).length() <= 1e-5);
+        assert!((a.scale - b.scale).length() <= 1e-5);
+        assert!((a.rotation.dot(b.rotation).abs() - 1.0).abs() <= 1e-5);
+    }
+
+    let mut additive_pose = reference.clone();
+    additive_pose[2].translation += Vec3::new(0.0, 0.2, 0.0);
+    // 反半球四元数验证叠加最短弧无翻滚。
+    additive_pose[2].rotation = -Quat::from_rotation_y(0.4);
+    additive_pose[3].translation += Vec3::new(0.4, 0.0, 0.0);
+
+    let upper_mask = BoneMask::from_subtree(&skeleton, "spine_upper").expect("upper mask");
+    let layered = blend_poses_additive(&base, &additive_pose, &reference, &upper_mask, 0.5);
+    // 下半身零扰动。
+    assert_eq!(layered[0], base[0]);
+    assert_eq!(layered[1], base[1]);
+    // 上半身 spine_upper 按 0.5 叠加平移 (+0.1 y) 与旋转 (+0.2 rad -> 总 0.4 rad)。
+    assert!((layered[2].translation - Vec3::new(0.0, 0.7, 0.0)).length() <= 1e-5);
+    let expected_spine_q = Quat::from_rotation_y(0.4);
+    assert!((layered[2].rotation.dot(expected_spine_q).abs() - 1.0).abs() <= 1e-5);
+    assert!((layered[3].translation - Vec3::new(0.7, 0.0, 0.0)).length() <= 1e-5);
+
+    // 2. AnimationPlayer 叠加层集成（LayerBlendMode::Additive）与 BoneMask 归一化。
+    let mut base_ch = BTreeMap::new();
+    let mut leg_ch = JointChannel::new(1);
+    leg_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Vec3::new(0.0, -0.5, 0.8), Vec3::new(0.0, -0.5, 0.8)],
+            Interpolation::Linear,
+        )
+        .expect("leg track"),
+    );
+    base_ch.insert(1, leg_ch);
+    let base_clip = AnimationClip::new("run_base", 1.0, base_ch).expect("base clip");
+
+    let mut recoil_ch = BTreeMap::new();
+    let mut hand_ch = JointChannel::new(3);
+    hand_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Vec3::new(0.9, 0.0, 0.0), Vec3::new(0.9, 0.0, 0.0)],
+            Interpolation::Linear,
+        )
+        .expect("hand recoil track"),
+    );
+    recoil_ch.insert(3, hand_ch);
+    let recoil_clip = AnimationClip::new("recoil_add", 1.0, recoil_ch).expect("recoil clip");
+
+    let mut player = AnimationPlayer::new(vec![base_clip, recoil_clip]);
+    let add_layer = player.add_additive_layer("upper_recoil", 0.5, Some(upper_mask));
+    assert_eq!(player.layers()[add_layer].blend_mode, LayerBlendMode::Additive);
+    player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play base");
+    player
+        .play(add_layer, 1, PlaybackMode::Loop, 1.0)
+        .expect("play additive");
+    let mut pose = SkeletonPose::from_skeleton(&skeleton);
+    player
+        .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
+        .expect("step additive");
+    // 下半身保持 run_base，右手在默认 0.5 基础上叠加 0.5 * (0.9 - 0.5) = +0.2 -> 0.7。
+    assert!((pose.local_poses()[1].translation.z - 0.8).abs() <= 1e-5);
+    assert!((pose.local_poses()[3].translation.x - 0.7).abs() <= 1e-5);
+
+    // 骨骼遮罩 L1 和归一化与多层逐骨骼归一化（任意关节总权重 <= 1.0 且保持相对比例）。
+    let raw_mask = BoneMask::from_weights(vec![0.0, 0.25, 0.5, 0.25]);
+    let sum_norm = raw_mask.normalized_sum();
+    assert!((sum_norm.total_weight() - 1.0).abs() <= 1e-6);
+    assert!((sum_norm.weight(2) - 0.5).abs() <= 1e-6);
+
+    let m0 = BoneMask::from_weights(vec![0.8, 0.6, 0.2, 0.0]);
+    let m1 = BoneMask::from_weights(vec![0.8, 0.6, 0.3, 0.0]);
+    let m2 = BoneMask::from_weights(vec![0.4, 0.0, 0.2, 0.0]);
+    let norm_stack = BoneMask::normalize_layer_weights(&[m0, m1, m2], 4);
+    assert_eq!(norm_stack.len(), 3);
+    for j in 0..4 {
+        let sum: f32 = norm_stack.iter().map(|m| m.weight(j)).sum();
+        assert!(sum <= 1.0 + 1e-6, "joint {j} combined weight exceeded 1.0: {sum}");
+    }
+    // 关节 0 原权重 0.8 + 0.8 + 0.4 = 2.0 -> 归一化为 0.4, 0.4, 0.2。
+    assert!((norm_stack[0].weight(0) - 0.4).abs() <= 1e-5);
+    assert!((norm_stack[1].weight(0) - 0.4).abs() <= 1e-5);
+    assert!((norm_stack[2].weight(0) - 0.2).abs() <= 1e-5);
+    // 关节 2 原权重和 0.7 <= 1.0，保持不变。
+    assert!((norm_stack[0].weight(2) - 0.2).abs() <= 1e-5);
+    assert!((norm_stack[1].weight(2) - 0.3).abs() <= 1e-5);
+
+    // 3. 解析 2-bone IK：180° 反平行目标、超大有限坐标超伸钳制、极向量溢出与全 NaN 守卫。
+    let root = Vec3::new(0.0, 2.0, 0.0);
+    let mid = Vec3::new(0.0, 1.0, 0.0);
+    let tip = Vec3::new(0.0, 0.0, 0.0);
+
+    // 180° 向上反转目标（相对原始 -Y 骨骼方向反平行）。
+    let antiparallel = TwoBoneIkInput::new(
+        root,
+        mid,
+        tip,
+        Vec3::new(0.0, 3.2, 0.0),
+        Vec3::new(0.0, 2.5, 1.0),
+        0.01,
+    );
+    let sol_anti = solve_two_bone_ik(antiparallel);
+    assert!(sol_anti.is_finite());
+    assert!(!sol_anti.clamped);
+    assert!((sol_anti.solved_tip_pos - antiparallel.target_pos).length() <= 1e-4);
+    let rot_mid = root + sol_anti.upper_rotation * (mid - root);
+    let rot_tip = rot_mid + sol_anti.lower_rotation * (tip - mid);
+    assert!((rot_mid - sol_anti.solved_mid_pos).length() <= 1e-4);
+    assert!((rot_tip - sol_anti.solved_tip_pos).length() <= 1e-4);
+
+    // 超大有限目标 (1e25, 2.0, 0.0) 必须沿 +X 方向钳制至最大伸展 (2.0 - 0.05 = 1.95)，绝不塌缩至最小伸展或 NaN。
+    let huge_target = TwoBoneIkInput::new(
+        root,
+        mid,
+        tip,
+        Vec3::new(1e25, 2.0, 0.0),
+        Vec3::new(0.0, 1e25, 1e25),
+        0.05,
+    );
+    let sol_huge = solve_two_bone_ik(huge_target);
+    assert!(sol_huge.is_finite());
+    assert!(sol_huge.clamped);
+    assert!(((sol_huge.solved_tip_pos - root).length() - 1.95).abs() <= 1e-3);
+    assert!(sol_huge.solved_tip_pos.x > root.x + 1.9);
+}
+
+#[test]
+fn w4_batch_200_skeletons_dual_run_bit_exact_determinism() {
+    let run_200 = || -> (u64, Vec<u64>, Vec<u32>, Vec<u8>) {
+        let skeleton = make_character_skeleton();
+        let upper_mask = BoneMask::from_subtree(&skeleton, "spine_upper").expect("upper mask");
+
+        let mut walk_ch = BTreeMap::new();
+        let mut root_ch = JointChannel::new(0);
+        root_ch.translation = Some(
+            Vec3Track::new_linear_or_step(
+                vec![0.0, 1.0],
+                vec![Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.15, 2.0)],
+                Interpolation::Linear,
+            )
+            .expect("root trans"),
+        );
+        root_ch.rotation = Some(
+            QuatTrack::new_linear_or_step(
+                vec![0.0, 0.5, 1.0],
+                vec![
+                    Quat::from_rotation_y(0.0),
+                    Quat::from_rotation_y(0.35),
+                    Quat::from_rotation_y(0.7),
+                ],
+                Interpolation::Linear,
+            )
+            .expect("root rot"),
+        );
+        walk_ch.insert(0, root_ch);
+        let walk_clip = AnimationClip::new("walk_200", 1.0, walk_ch).expect("walk clip");
+
+        let mut add_ch = BTreeMap::new();
+        let mut hand_ch = JointChannel::new(3);
+        hand_ch.translation = Some(
+            Vec3Track::new_linear_or_step(
+                vec![0.0, 0.5, 1.0],
+                vec![
+                    Vec3::new(0.5, 0.0, 0.0),
+                    Vec3::new(0.9, 0.2, 0.1),
+                    Vec3::new(0.5, 0.0, 0.0),
+                ],
+                Interpolation::Linear,
+            )
+            .expect("hand add"),
+        );
+        add_ch.insert(3, hand_ch);
+        let add_clip = AnimationClip::new("add_200", 1.0, add_ch).expect("add clip");
+
+        let mut app = EngineApp::with_clock(FixedTimestepClock::new(1.0 / 60.0, 0.25));
+        app.add_plugin(AnimationPlugin);
+
+        let mut entities = Vec::with_capacity(200);
+        for i in 0..200usize {
+            let mut player = AnimationPlayer::new(vec![walk_clip.clone(), add_clip.clone()]);
+            let add_layer = player.add_additive_layer(
+                "upper_add",
+                0.25 + ((i % 4) as f32) * 0.2,
+                Some(upper_mask.clone()),
+            );
+            let speed = 0.75 + ((i % 5) as f32) * 0.15;
+            player.play(0, 0, PlaybackMode::Loop, speed).expect("play 0");
+            player
+                .play(add_layer, 1, PlaybackMode::Loop, 1.0)
+                .expect("play add");
+
+            let mut anim = AnimatedSkeleton::new(skeleton.clone(), player)
+                .with_root_motion(RootMotionConfig::new(0));
+            anim.sockets.attach(BoneSocket::new(
+                "hand_socket",
+                "right_hand",
+                JointTransform::from_trs(Vec3::new(0.0, 0.2, 0.0), Quat::IDENTITY, Vec3::ONE),
+            ));
+
+            let transform = Transform::from_translation(Vec3::new(
+                (i % 20) as f32 * 1.5,
+                0.0,
+                (i / 20) as f32 * 1.5,
+            ))
+            .with_rotation(Quat::from_rotation_y((i as f32) * 0.03));
+
+            entities.push(app.world_mut().spawn((transform, anim)));
+        }
+        app.initialize();
+
+        let mut rm_bits = Vec::with_capacity(200 * 4);
+        for _ in 0..30 {
+            app.step_frame(1.0 / 60.0);
+        }
+        // 半帧插值验证 Update 阶段确定性。
+        app.step_frame(0.5 / 60.0);
+
+        let mut pose_hashes = Vec::with_capacity(200);
+        for &entity in &entities {
+            let transform = app.world().get::<Transform>(entity).expect("transform");
+            let anim = app
+                .world()
+                .get::<AnimatedSkeleton>(entity)
+                .expect("animated");
+            pose_hashes.push(anim.pose.state_hash());
+
+            let handoff = anim.last_root_motion.to_kcc_handoff(transform.rotation);
+            assert!(handoff.is_finite());
+            rm_bits.push(handoff.world_horizontal_translation.x.to_bits());
+            rm_bits.push(handoff.world_horizontal_translation.z.to_bits());
+            rm_bits.push(handoff.delta_yaw.to_bits());
+            rm_bits.push(handoff.next_rotation.w.to_bits());
+
+            // 同步执行 2-bone IK 验证批量确定性。
+            let ik = solve_two_bone_ik(TwoBoneIkInput::new(
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.2, 0.6, 0.3),
+                Vec3::new(0.0, 1.2, 2.0),
+                0.01,
+            ));
+            assert!(ik.is_finite());
+        }
+
+        let world_hash = animation_runtime_state_hash(app.world());
+
+        #[cfg(feature = "gpu-skinning")]
+        let ssbo_bytes = {
+            use unbound_engine_animation::{SkinBoundsConfig, SkinningBatch};
+            let mut batch = SkinningBatch::with_capacity(200 * 4, 200);
+            let extracted = batch
+                .extract_from_world(app.world(), &SkinBoundsConfig::new())
+                .expect("extract 200 skeletons");
+            assert_eq!(extracted, 200);
+            assert_eq!(batch.joint_count(), 800);
+            batch.as_ssbo_bytes().to_vec()
+        };
+        #[cfg(not(feature = "gpu-skinning"))]
+        let ssbo_bytes = Vec::new();
+
+        (world_hash, pose_hashes, rm_bits, ssbo_bytes)
+    };
+
+    let (hash_a, poses_a, rm_a, ssbo_a) = run_200();
+    let (hash_b, poses_b, rm_b, ssbo_b) = run_200();
+    assert_eq!(hash_a, hash_b);
+    assert_eq!(poses_a, poses_b);
+    assert_eq!(rm_a, rm_b);
+    assert_eq!(ssbo_a, ssbo_b);
+}
+
+#[test]
+fn w4_malformed_matrices_weights_zero_panic_sanitization() {
+    use unbound_engine_animation::{blend_poses_additive, strip_root_motion_from_pose};
+
+    let nan_mat = Mat4::from_cols_array([f32::NAN; 16]);
+    let inf_mat = Mat4::from_cols_array([f32::INFINITY; 16]);
+    let near_singular = Mat4::from_scale(Vec3::new(1e-20, 1e-20, 1e-20));
+    for m in [nan_mat, inf_mat, near_singular, Mat4::ZERO] {
+        let nm = normal_matrix_from_mat4(m);
+        assert!(nm.is_finite());
+    }
+
+    // 畸形 JointTransform 与非有限 IBM 构造骨骼，求值与蒙皮绝不 panic 且零 NaN。
+    let dirty_trs = JointTransform {
+        translation: Vec3::new(f32::NAN, f32::INFINITY, -f32::INFINITY),
+        rotation: Quat::from_xyzw(f32::NAN, 0.0, f32::INFINITY, 0.0),
+        scale: Vec3::new(f32::NAN, f32::INFINITY, 1.0),
+    };
+    assert!(dirty_trs.sanitized().is_finite());
+    assert!(dirty_trs.to_matrix().is_finite());
+
+    let skeleton = Skeleton::new(vec![
+        Joint::new("root", None, dirty_trs, nan_mat),
+        Joint::new("child", Some(0), dirty_trs, inf_mat),
+    ])
+    .expect("sanitized skeleton");
+    let mut pose = SkeletonPose::from_skeleton(&skeleton);
+    pose.commit_fixed_local_poses(&skeleton, &[dirty_trs, dirty_trs])
+        .expect("commit dirty");
+    pose.evaluate(&skeleton, nan_mat);
+    pose.evaluate_interpolated(&skeleton, f32::NAN, inf_mat);
+    for mat in pose
+        .model_matrices()
+        .iter()
+        .chain(pose.world_matrices().iter())
+        .chain(pose.skin_matrices().iter())
+    {
+        assert!(mat.is_finite());
+    }
+    for nmat in pose.normal_matrices() {
+        assert!(nmat.is_finite());
+    }
+    assert!(pose.joint_world_aabb().is_some());
+
+    // 畸形蒙皮权重（NaN / +Inf / -Inf / 负数）与非有限顶点/法线零 panic 清洗。
+    let (sp, sn) = pose.skin_vertex(
+        Vec3::new(f32::NAN, 1.0, 0.0),
+        Vec3::new(0.0, f32::INFINITY, 0.0),
+        [0, 1, 99, 0],
+        [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.0],
+    );
+    assert!(sp.is_finite());
+    assert!(sn.is_finite());
+
+    // RootMotionDelta::lerp 遇到 NaN 权重时必须安全保留左值而非清零或 NaN。
+    let rm_a = RootMotionDelta::new(Vec3::new(1.0, 0.0, 2.0), 0.5);
+    let rm_b = RootMotionDelta::new(Vec3::new(5.0, 0.0, 6.0), 1.5);
+    let rm_nan = rm_a.lerp(rm_b, f32::NAN);
+    assert!(rm_nan.is_finite());
+    assert!((rm_nan.delta_translation - rm_a.delta_translation).length() <= 1e-6);
+    assert!((rm_nan.delta_yaw - rm_a.delta_yaw).abs() <= 1e-6);
+
+    // strip_root_motion_from_pose 清洗畸形根姿态。
+    let mut dirty_locals = vec![dirty_trs, dirty_trs];
+    strip_root_motion_from_pose(&mut dirty_locals, &skeleton, RootMotionConfig::new(0));
+    assert!(dirty_locals[0].is_finite());
+
+    // 畸形遮罩权重与叠加姿态清洗。
+    let dirty_mask = BoneMask::from_weights(vec![f32::NAN, f32::INFINITY, -5.0, f32::NEG_INFINITY]);
+    let norm_stack =
+        BoneMask::normalize_layer_weights(&[dirty_mask.clone(), dirty_mask.clone()], 2);
+    for m in &norm_stack {
+        for &w in m.weights() {
+            assert!(w.is_finite() && (0.0..=1.0).contains(&w));
+        }
+    }
+    let add_out = blend_poses_additive(
+        &[dirty_trs, dirty_trs],
+        &[dirty_trs, dirty_trs],
+        &[dirty_trs, dirty_trs],
+        &dirty_mask,
+        f32::NAN,
+    );
+    for jt in &add_out {
+        assert!(jt.is_finite());
+        assert!((jt.rotation.length() - 1.0).abs() <= 1e-5);
+    }
+
+    // 全 NaN / ±Inf 的 2-bone IK 输入零 panic 且结果有限单位化。
+    let dirty_ik = solve_two_bone_ik(TwoBoneIkInput::new(
+        Vec3::NAN,
+        Vec3::INFINITY,
+        Vec3::NEG_INFINITY,
+        Vec3::NAN,
+        Vec3::INFINITY,
+        f32::NEG_INFINITY,
+    ));
+    assert!(dirty_ik.is_finite());
+    assert!(dirty_ik.clamped);
+    assert!((dirty_ik.upper_rotation.length() - 1.0).abs() <= 1e-5);
+    assert!((dirty_ik.lower_rotation.length() - 1.0).abs() <= 1e-5);
+}
+
+#[test]
+fn w4_pie_reset_zero_residue_and_exact_hash_restoration() {
+    let skeleton = make_character_skeleton();
+    let upper_mask = BoneMask::from_subtree(&skeleton, "spine_upper").expect("upper mask");
+
+    let mut move_ch = BTreeMap::new();
+    let mut root_ch = JointChannel::new(0);
+    root_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 1.0],
+            vec![Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 3.0)],
+            Interpolation::Linear,
+        )
+        .expect("root track"),
+    );
+    move_ch.insert(0, root_ch);
+    let move_clip = AnimationClip::new("move_pie", 1.0, move_ch).expect("move clip");
+
+    let mut wave_ch = BTreeMap::new();
+    let mut hand_ch = JointChannel::new(3);
+    hand_ch.translation = Some(
+        Vec3Track::new_linear_or_step(
+            vec![0.0, 0.4],
+            vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.3, 0.3, 0.0)],
+            Interpolation::Linear,
+        )
+        .expect("hand track"),
+    );
+    wave_ch.insert(3, hand_ch);
+    let wave_clip = AnimationClip::new("wave_pie", 0.4, wave_ch).expect("wave clip");
+
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(0.1, 0.5));
+    app.add_plugin(AnimationPlugin);
+
+    let mut entities = Vec::new();
+    for idx in 0..4usize {
+        let mut player = AnimationPlayer::new(vec![move_clip.clone(), wave_clip.clone()]);
+        let _add_layer = player.add_additive_layer("upper_add", 0.75, Some(upper_mask.clone()));
+        let mut animated = AnimatedSkeleton::new(skeleton.clone(), player)
+            .with_root_motion(RootMotionConfig::new(0));
+        animated.sockets.attach(BoneSocket::new(
+            "grip",
+            "right_hand",
+            JointTransform::from_trs(Vec3::new(0.0, 0.2, 0.0), Quat::IDENTITY, Vec3::ONE),
+        ));
+        animated
+            .sockets
+            .update_all(&skeleton, &animated.pose)
+            .expect("initial socket sync");
+
+        let mut tween_player = TweenPlayer::new();
+        tween_player.add(
+            Tween::new(
+                TweenTarget::LayerWeight(1),
+                TweenValue::Scalar(0.75),
+                TweenValue::Scalar(0.75),
+                0.5,
+                Ease::Linear,
+                TweenLoopMode::Once,
+            )
+            .expect("layer weight tween"),
+        );
+
+        let entity = app.world_mut().spawn((
+            Transform::from_translation(Vec3::new(idx as f32 * 2.0, 0.0, 0.0)),
+            tween_player,
+            animated,
+        ));
+        entities.push(entity);
+    }
+    app.initialize();
+
+    let pre_pie_hash = animation_runtime_state_hash(app.world());
+
+    // 执行两轮完整 PIE 试玩 -> 复位循环，验证零残留与逐比特哈希精确还原（幂等）。
+    for cycle in 0..2 {
+        for &entity in &entities {
+            let mut anim = app
+                .world_mut()
+                .get_mut::<AnimatedSkeleton>(entity)
+                .expect("animated");
+            anim.player
+                .play(0, 0, PlaybackMode::Loop, 1.0)
+                .expect("play base");
+            anim.player
+                .crossfade(
+                    0,
+                    1,
+                    0.25,
+                    PlaybackMode::OnceAutoFadeOut {
+                        fade_out_duration: 0.2,
+                    },
+                    1.0,
+                )
+                .expect("crossfade");
+            anim.player
+                .play(1, 1, PlaybackMode::Loop, 1.0)
+                .expect("play additive");
+        }
+
+        for _ in 0..6 {
+            app.step_frame(0.1);
+        }
+        assert_ne!(
+            animation_runtime_state_hash(app.world()),
+            pre_pie_hash,
+            "cycle {cycle}: PIE state must diverge from initial hash"
+        );
+
+        reset_animation_pie_state(app.world_mut());
+
+        for &entity in &entities {
+            let anim = app
+                .world()
+                .get::<AnimatedSkeleton>(entity)
+                .expect("animated after reset");
+            assert_eq!(anim.player.active_slot_count(), 0);
+            assert_eq!(anim.last_root_motion, RootMotionDelta::ZERO);
+            let tween = app
+                .world()
+                .get::<TweenPlayer>(entity)
+                .expect("tween after reset");
+            assert!((tween.tweens()[0].progress() - 0.0).abs() <= 1e-6);
+            assert!(!tween.tweens()[0].is_finished());
+        }
+
+        assert_eq!(
+            animation_runtime_state_hash(app.world()),
+            pre_pie_hash,
+            "cycle {cycle}: post-PIE hash must match pre-PIE hash bit-for-bit"
+        );
+    }
+}
