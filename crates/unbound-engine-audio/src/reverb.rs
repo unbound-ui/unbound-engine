@@ -414,15 +414,13 @@ pub fn evaluate_reverb_zones<'a>(
 
                 let replace_dominant = match dominant {
                     None => true,
-                    Some((best_w, best_p, best_id)) => {
-                        match effective.total_cmp(&best_w) {
-                            Ordering::Greater => true,
-                            Ordering::Less => false,
-                            Ordering::Equal => {
-                                priority > best_p || (priority == best_p && zone_id < best_id)
-                            }
+                    Some((best_w, best_p, best_id)) => match effective.total_cmp(&best_w) {
+                        Ordering::Greater => true,
+                        Ordering::Less => false,
+                        Ordering::Equal => {
+                            priority > best_p || (priority == best_p && zone_id < best_id)
                         }
-                    }
+                    },
                 };
                 if replace_dominant {
                     dominant = Some((effective, priority, zone_id));
@@ -439,7 +437,8 @@ pub fn evaluate_reverb_zones<'a>(
         decay_secs += f64::from(clean_fallback.decay_secs) * remaining_budget;
         damping += f64::from(clean_fallback.damping) * remaining_budget;
         pre_delay_ms += f64::from(clean_fallback.pre_delay_ms) * remaining_budget;
-        early_reflections_gain += f64::from(clean_fallback.early_reflections_gain) * remaining_budget;
+        early_reflections_gain +=
+            f64::from(clean_fallback.early_reflections_gain) * remaining_budget;
         room_size += f64::from(clean_fallback.room_size) * remaining_budget;
     }
 
@@ -833,7 +832,13 @@ fn sanitize_range(value: f32, min_val: f32, max_val: f32, nan_fallback: f32) -> 
     }
 }
 
-fn smooth_scalar(current: f32, target: f32, dt_secs: f32, attack_secs: f32, release_secs: f32) -> f32 {
+fn smooth_scalar(
+    current: f32,
+    target: f32,
+    dt_secs: f32,
+    attack_secs: f32,
+    release_secs: f32,
+) -> f32 {
     let tau = if target >= current {
         attack_secs
     } else {

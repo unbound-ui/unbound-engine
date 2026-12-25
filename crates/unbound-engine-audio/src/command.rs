@@ -561,7 +561,11 @@ impl AudioListenerState {
             } else {
                 Vec3::X
             };
-            forward.cross(fallback_axis).normalize().cross(forward).normalize()
+            forward
+                .cross(fallback_axis)
+                .normalize()
+                .cross(forward)
+                .normalize()
         };
         Some(Self {
             position: self.position,

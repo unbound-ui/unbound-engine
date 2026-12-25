@@ -19,12 +19,12 @@ use crate::command::{
     AudioRouting, AudioSource, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
     evaluate_multi_listener_spatial_gain,
 };
+use crate::is_headless_ci_environment;
 use crate::reverb::{
     AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
     DEFAULT_REVERB_SMOOTHING_SECS, OcclusionSmoother, ReverbBlendResult, ReverbPresetParams,
     ReverbZone, ReverbZoneShape, ReverbZoneSmoother, aggregate_obstacles, evaluate_reverb_zones,
 };
-use crate::is_headless_ci_environment;
 use crate::synth::{DEFAULT_SAMPLE_RATE_HZ, ProceduralSynth, SfxPatch};
 use crate::telemetry::{AudioRejectionReason, AudioTelemetry, PlayedAudioRecord};
 
@@ -741,7 +741,10 @@ impl AudioService {
         if !self.active_voices.contains_key(&voice_id) {
             return None;
         }
-        if obstacles.iter().any(AudioObstacleSample::has_malformed_params) {
+        if obstacles
+            .iter()
+            .any(AudioObstacleSample::has_malformed_params)
+        {
             self.telemetry.record_sanitized_input();
         }
         if base_params.is_some_and(|p| p.has_malformed_params()) {
