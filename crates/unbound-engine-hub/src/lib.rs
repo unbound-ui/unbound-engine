@@ -2,6 +2,7 @@
 //! deterministic offline `.ubpk` cooking, `.replay` inspection, slice indexing,
 //! project scaffolding, and workspace/project preflight diagnostics.
 
+mod bundle;
 mod doctor;
 mod json;
 mod replay_diff;
@@ -17,6 +18,10 @@ use unbound_engine_assets::{
 };
 use unbound_engine_input::{InputError, ReplayFile};
 
+pub use crate::bundle::{
+    BUNDLE_DIFF_JSON_SCHEMA_VERSION, BUNDLE_VERIFY_JSON_SCHEMA_VERSION, BundleDiffReport,
+    BundleVerifyReport, diff_bundle_paths, verify_bundle_path,
+};
 pub use crate::doctor::{
     AssetInventory, DOCTOR_JSON_SCHEMA_VERSION, DoctorCheck, DoctorDiagnostic, DoctorOptions,
     DoctorReport, DoctorScope, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
@@ -48,6 +53,10 @@ pub const EXIT_SCAFFOLD_FAILED: u8 = 6;
 pub const EXIT_REPLAY_FAILED: u8 = 7;
 /// Standardized exit code when `replay-diff` detects hash or timeline divergence.
 pub const EXIT_REPLAY_DIVERGED: u8 = 8;
+/// Standardized exit code for `.ubpk` bundle integrity, format, or checksum verification failures.
+pub const EXIT_BUNDLE_FAILED: u8 = 9;
+/// Standardized exit code when `bundle-diff --fail-on-changes` detects manifest changes.
+pub const EXIT_BUNDLE_CHANGED: u8 = 10;
 
 /// Marker type for the `unbound-engine-hub` CLI facade.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +113,22 @@ pub enum HubError {
         /// Earliest divergent tick observed, if any.
         first_divergent_tick: Option<u64>,
     },
+    /// `.ubpk` bundle verification or diff failed due to I/O, corruption, or version mismatch.
+    BundleFailed {
+        /// Stable uppercase failure code (`IO_ERROR`, `INVALID_MAGIC`, `CHECKSUM_MISMATCH`, etc.).
+        code: &'static str,
+        /// Pre-formatted diagnostic report (plain text or JSON).
+        report: String,
+        /// Whether this failure originated from a filesystem I/O error (`EXIT_IO`).
+        is_io: bool,
+    },
+    /// `bundle-diff --fail-on-changes` detected added, removed, or modified asset entries.
+    BundleChanged {
+        /// Pre-formatted diff report (plain text or JSON).
+        report: String,
+        /// Total number of added, removed, and modified asset entries.
+        changed_count: usize,
+    },
 }
 
 impl HubError {
@@ -118,6 +143,9 @@ impl HubError {
             Self::ScaffoldFailed { .. } => EXIT_SCAFFOLD_FAILED,
             Self::Replay(_) | Self::ReplayLogInvalid { .. } => EXIT_REPLAY_FAILED,
             Self::ReplayDiverged { .. } => EXIT_REPLAY_DIVERGED,
+            Self::BundleFailed { is_io: true, .. } => EXIT_IO,
+            Self::BundleFailed { is_io: false, .. } => EXIT_BUNDLE_FAILED,
+            Self::BundleChanged { .. } => EXIT_BUNDLE_CHANGED,
         }
     }
 }
@@ -130,7 +158,9 @@ impl fmt::Display for HubError {
             Self::ValidationFailed { report, .. }
             | Self::DoctorFailed { report, .. }
             | Self::ScaffoldFailed { report, .. }
-            | Self::ReplayDiverged { report, .. } => {
+            | Self::ReplayDiverged { report, .. }
+            | Self::BundleFailed { report, .. }
+            | Self::BundleChanged { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -184,6 +214,8 @@ where
     match command {
         "validate" => run_validate(rest),
         "cook" => run_cook(rest),
+        "bundle-verify" => crate::bundle::run_bundle_verify(rest),
+        "bundle-diff" => crate::bundle::run_bundle_diff(rest),
         "replay-inspect" => run_replay_inspect(rest),
         "replay-diff" => run_replay_diff(rest),
         "examples" => run_examples(rest),
@@ -207,6 +239,8 @@ pub fn usage_text() -> String {
         "USAGE:",
         "  unbound-engine-hub validate <asset_dir> [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub cook <asset_dir> <out.ubpk> [--json]",
+        "  unbound-engine-hub bundle-verify <bundle.ubpk> [--json]",
+        "  unbound-engine-hub bundle-diff <old.ubpk> <new.ubpk> [--json] [--fail-on-changes]",
         "  unbound-engine-hub replay-inspect <file.replay> [--json]",
         "  unbound-engine-hub replay-diff <expected> <actual> [--json]",
         "  unbound-engine-hub examples [--json]",
@@ -979,7 +1013,7 @@ fn format_issue_line(issue: &ValidationIssue) -> String {
     )
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
@@ -992,8 +1026,8 @@ fn encode_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_REPLAY_DIVERGED, EXIT_SCAFFOLD_FAILED, HubCli,
-        HubError, run_hub_args,
+        EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_IO,
+        EXIT_REPLAY_DIVERGED, EXIT_SCAFFOLD_FAILED, HubCli, HubError, run_hub_args,
     };
 
     #[test]
@@ -1012,6 +1046,8 @@ mod tests {
         let help = run_hub_args(["--help"]).expect("help flag should succeed");
         assert!(help.contains("validate"));
         assert!(help.contains("cook"));
+        assert!(help.contains("bundle-verify"));
+        assert!(help.contains("bundle-diff"));
         assert!(help.contains("replay-inspect"));
         assert!(help.contains("replay-diff"));
         assert!(help.contains("doctor"));
@@ -1049,6 +1085,22 @@ mod tests {
             run_hub_args(["replay-diff", "--unknown"]),
             Err(HubError::InvalidArguments(_))
         ));
+        assert!(matches!(
+            run_hub_args(["bundle-verify"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            run_hub_args(["bundle-verify", "--unknown"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            run_hub_args(["bundle-diff", "only_one.ubpk"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            run_hub_args(["bundle-diff", "a.ubpk", "b.ubpk", "--unknown"]),
+            Err(HubError::InvalidArguments(_))
+        ));
     }
 
     #[test]
@@ -1071,5 +1123,25 @@ mod tests {
         assert_ne!(doctor_err.exit_code(), scaffold_err.exit_code());
         assert_ne!(doctor_err.exit_code(), diverged_err.exit_code());
         assert_ne!(scaffold_err.exit_code(), diverged_err.exit_code());
+
+        let bundle_io_err = HubError::BundleFailed {
+            code: "IO_ERROR",
+            report: String::new(),
+            is_io: true,
+        };
+        let bundle_failed_err = HubError::BundleFailed {
+            code: "INVALID_MAGIC",
+            report: String::new(),
+            is_io: false,
+        };
+        let bundle_changed_err = HubError::BundleChanged {
+            report: String::new(),
+            changed_count: 2,
+        };
+        assert_eq!(bundle_io_err.exit_code(), EXIT_IO);
+        assert_eq!(bundle_failed_err.exit_code(), EXIT_BUNDLE_FAILED);
+        assert_eq!(bundle_changed_err.exit_code(), EXIT_BUNDLE_CHANGED);
+        assert_ne!(bundle_failed_err.exit_code(), bundle_changed_err.exit_code());
+        assert_ne!(bundle_failed_err.exit_code(), diverged_err.exit_code());
     }
 }
