@@ -18,8 +18,8 @@ use unbound_engine::audio::{
     AudioService, Envelope, SfxPatch, SfxVoiceSpec, SpatialAudioParams, Waveform,
 };
 use unbound_engine::core::{
-    DeterministicRng, DirtyDomain, EngineApp, FieldValue, Inspectable,
-    LayeredWorldHash, Mat4, PreviousTransform, Quat, Transform, Vec2, Vec3,
+    DeterministicRng, DirtyDomain, EngineApp, FieldValue, Inspectable, LayeredWorldHash, Mat4,
+    PreviousTransform, Quat, Transform, Vec2, Vec3,
 };
 use unbound_engine::input::{
     ActionBinding, ActionId, ActionMap, InputContext, InputContextId, InputContextStack,
@@ -403,12 +403,12 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
             "speed",
             FieldValue::F32(6.5),
             Some(MergeKey::new(
-                actor_entity.to_bits().get(),
-                "DemoActorConfig",
-                "move_speed",
+                editor_actor.to_bits().get(),
+                "ActorMarker",
+                "speed",
                 1,
             )),
-            "Edit move_speed",
+            "Edit speed",
         )
         .expect("record baseline editor undo");
     let baseline_undo_len = undo_manager
