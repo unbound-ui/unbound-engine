@@ -389,14 +389,35 @@ def check_replay_references(
     violations: list[ReplayViolation] = []
     seen_entries: set[tuple[str, int, str]] = set()
 
+    fence_re = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+
     for source_path in source_files:
         rel_source = source_path.relative_to(repo_root).as_posix()
+        is_markdown = source_path.suffix.lower() == ".md"
         try:
             content = source_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
 
+        in_fence = False
+        fence_char = ""
+        fence_len = 0
+
         for line_no, line in enumerate(content.splitlines(), start=1):
+            if is_markdown:
+                fence_match = fence_re.match(line)
+                if fence_match:
+                    marker = fence_match.group(1)
+                    if not in_fence:
+                        in_fence = True
+                        fence_char = marker[0]
+                        fence_len = len(marker)
+                    elif marker[0] == fence_char and len(marker) >= fence_len:
+                        in_fence = False
+                        fence_char = ""
+                        fence_len = 0
+                    continue
+
             # Track spans already matched by path-like references on this line.
             matched_spans: list[tuple[int, int]] = []
             for match in PATH_REPLAY_REF_RE.finditer(line):
@@ -404,6 +425,13 @@ def check_replay_references(
                 if "://" in line[max(0, match.start() - 8) : match.start() + 3]:
                     continue
                 matched_spans.append((match.start(1), match.end(1)))
+                normalized_target = target.lstrip("./")
+                # Skip ephemeral build output paths (e.g. target/ci/candidate.replay).
+                if normalized_target.startswith("target/"):
+                    continue
+                # Skip illustrative project-relative './...' CLI examples inside Markdown fences.
+                if is_markdown and in_fence and target.startswith("./"):
+                    continue
                 key = (rel_source, line_no, target)
                 if key in seen_entries:
                     continue
