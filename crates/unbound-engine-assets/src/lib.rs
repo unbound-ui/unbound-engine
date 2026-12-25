@@ -12,6 +12,7 @@ pub mod meta;
 pub mod reload;
 pub mod scene;
 pub mod server;
+pub mod streaming;
 pub mod uid;
 pub mod vfs;
 
@@ -38,13 +39,20 @@ pub use scene::{
     SerializedFieldValue, resolve_scene,
 };
 pub use server::{AssetServer, AssetsPlugin};
+pub use streaming::{
+    AssetStreamingScheduler, DEFAULT_MAX_BYTES_PER_STEP, DEFAULT_MAX_LOADS_PER_STEP,
+    DEFAULT_MAX_RESIDENT_BYTES, ResidentAsset, StreamingBudgetConfig, StreamingPriority,
+    StreamingRequest, StreamingStepReport, StreamingTelemetry,
+};
 pub use uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
 pub use vfs::{
     AssetSource, COOK_PACK_MAGIC, COOK_PACK_VERSION, CookEntryStatus, CookOptions, CookReport,
     CookReportEntry, DevFsSource, IncrementalCookPlan, PipelineMode, ShipVfsSource, UbpkDiffEntry,
-    UbpkManifestDiff, UbpkModifiedEntry, cook_directory, cook_directory_incremental,
+    UbpkEntryChangeKind, UbpkManifestDiff, UbpkModifiedEntry, UbpkVerificationReport,
+    UbpkVerifiedEntry, cook_directory, cook_directory_incremental,
     cook_directory_incremental_to_bytes, cook_directory_to_bytes, diff_ship_vfs, diff_ubpk_bytes,
-    plan_incremental_ship_cook, validate_asset_directory,
+    diff_ubpk_manifests, plan_incremental_ship_cook, validate_asset_directory, verify_ubpk_bundle,
+    verify_ubpk_bundle_file,
 };
 
 /// L1 资产子系统标识标记类型。

@@ -5,6 +5,7 @@
 //! 严苛门禁与 PIE 队列清理回归）。
 
 mod adversarial_assets;
+mod streaming_and_bundle_verify;
 
 use std::collections::BTreeMap;
 use std::fs;
