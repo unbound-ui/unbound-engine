@@ -21,10 +21,10 @@ pub use flow_field::{
 };
 pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};
 pub use navmesh::{
-    AnimationLinkPhase, DEADLOCK_STALL_TICKS, NAVMESH_FORMAT_VERSION, NAVMESH_MAGIC,
-    NavAgentConfig, NavMeshAsset, NavMeshBakeConfig, NavMeshError, NavMeshHeightAsset,
-    NavMeshHeightPolygon, NavMeshInputGeometry, NavPathStep, NavRuntime, YUpCoordinateSystem,
-    bake_navmesh,
+    AnimationLinkArcSample, AnimationLinkPhase, DEADLOCK_STALL_TICKS, NAVMESH_FORMAT_VERSION,
+    NAVMESH_MAGIC, NavAgentConfig, NavMeshAsset, NavMeshBakeConfig, NavMeshError,
+    NavMeshHeightAsset, NavMeshHeightPolygon, NavMeshInputGeometry, NavPathStep, NavRuntime,
+    YUpCoordinateSystem, bake_navmesh, sample_link_arc,
 };
 pub use scheduler::{ScheduledEntity, SchedulerError, StaggeredScheduler, is_due_on_tick};
 

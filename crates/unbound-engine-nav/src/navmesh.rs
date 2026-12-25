@@ -860,6 +860,66 @@ pub enum AnimationLinkPhase {
     },
 }
 
+/// Deterministic world-space position and unit tangent sampled along an `AnimationLink` arc.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnimationLinkArcSample {
+    /// Sampled world-space position (Y-up).
+    pub position: Vec3,
+    /// Unit tangent direction along the arc (`Vec3::ZERO` when degenerate).
+    pub tangent: Vec3,
+}
+
+/// Samples a deterministic parabolic arc between `start` and `end` at normalized progress `t`.
+///
+/// Non-finite endpoint coordinates are sanitized to `0.0`, negative or non-finite `arc_height` is
+/// clamped to `0.0`, and `t` is clamped to `[0.0, 1.0]` (`NaN` maps to `0.0`). Endpoints at
+/// `t <= 0.0` and `t >= 1.0` match the sanitized `start` and `end` positions exactly, and the
+/// vertical lift `4 * arc_height * t * (1 - t)` peaks monotonically and symmetrically at `t = 0.5`.
+#[must_use]
+pub fn sample_link_arc(start: Vec3, end: Vec3, arc_height: f32, t: f32) -> AnimationLinkArcSample {
+    let sanitize = |v: Vec3| -> Vec3 {
+        Vec3::new(
+            if v.x.is_finite() { v.x } else { 0.0 },
+            if v.y.is_finite() { v.y } else { 0.0 },
+            if v.z.is_finite() { v.z } else { 0.0 },
+        )
+    };
+
+    let safe_start = sanitize(start);
+    let safe_end = sanitize(end);
+    let safe_height = if arc_height.is_finite() {
+        arc_height.max(0.0)
+    } else {
+        0.0
+    };
+    let u = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+
+    let delta = safe_end - safe_start;
+    let position = if u <= 0.0 {
+        safe_start
+    } else if u >= 1.0 {
+        safe_end
+    } else {
+        let linear = safe_start + delta * u;
+        let lift = 4.0 * safe_height * u * (1.0 - u);
+        let candidate = Vec3::new(linear.x, linear.y + lift, linear.z);
+        if candidate.is_finite() {
+            candidate
+        } else {
+            safe_start
+        }
+    };
+
+    let raw_tangent = delta + Vec3::new(0.0, 4.0 * safe_height * (1.0 - 2.0 * u), 0.0);
+    let tangent = if raw_tangent.is_finite() {
+        raw_tangent.normalize_or_zero()
+    } else {
+        Vec3::ZERO
+    };
+
+    AnimationLinkArcSample { position, tangent }
+}
+
 /// 运行时导航代理配置。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavAgentConfig {

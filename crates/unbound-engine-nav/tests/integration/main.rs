@@ -17,7 +17,7 @@ use unbound_engine_nav::{
     DEFAULT_REBUILD_INTERVAL_TICKS, FlowDir, FlowFieldGrid, GridCoord, NavAgentConfig,
     NavMeshAsset, NavMeshBakeConfig, NavMeshInputGeometry, NavPathStep, NavRuntime,
     ScheduledEntity, StaggeredScheduler, UNREACHABLE_COST, bake_navmesh, compute_crowd_velocities,
-    compute_crowd_velocities_into, is_due_on_tick,
+    compute_crowd_velocities_into, is_due_on_tick, sample_link_arc,
 };
 
 thread_local! {
@@ -961,4 +961,219 @@ fn pie_participant_roundtrip_resets_runtime_flow_field_and_scheduler() {
     assert_eq!(scheduler.state_hash(), before_hashes[2]);
     assert_eq!(runtime.agent_count(), 1);
     assert_eq!(scheduler.rotation_cursor(), 0);
+}
+
+#[test]
+fn flow_field_traversal_cost_zones_detour_clear_zero_alloc_and_pie_reset() {
+    let build_corridor_grid = || -> FlowFieldGrid {
+        let mut grid = FlowFieldGrid::new(12, 6, Vec2::ZERO, 1.0)
+            .unwrap_or_else(|err| panic!("failed to create corridor grid: {err}"));
+        // Block upper rows so only the direct corridor (y = 3) and side bypass (y = 1) exist.
+        grid.fill_rect_blocked(GridCoord::new(0, 4), GridCoord::new(11, 5), true);
+        grid.fill_rect_blocked(GridCoord::new(0, 0), GridCoord::new(11, 0), true);
+        // Divider wall between the direct lane and the side bypass, with openings at x = 2 and 8.
+        grid.fill_rect_blocked(GridCoord::new(3, 2), GridCoord::new(7, 2), true);
+        grid.set_goals(&[GridCoord::new(10, 3)]);
+        grid.rebuild();
+        grid
+    };
+
+    let trace_path = |grid: &FlowFieldGrid, start: GridCoord, goal: GridCoord| -> Vec<GridCoord> {
+        let mut cur = start;
+        let mut path = vec![cur];
+        for _ in 0..64 {
+            if cur == goal {
+                break;
+            }
+            let dir = grid.flow_dir(cur).unwrap_or(FlowDir::ZERO);
+            assert!(!dir.is_zero(), "expected non-zero flow direction at {cur:?}");
+            cur = GridCoord::new(
+                (i64::from(cur.x) + i64::from(dir.dx)) as u32,
+                (i64::from(cur.y) + i64::from(dir.dy)) as u32,
+            );
+            assert!(grid.is_walkable(cur), "flow stepped onto blocked cell {cur:?}");
+            path.push(cur);
+        }
+        assert_eq!(cur, goal, "flow path must converge to goal {goal:?}");
+        path
+    };
+
+    let start = GridCoord::new(1, 3);
+    let goal = GridCoord::new(10, 3);
+
+    // 1. Baseline without extra traversal costs takes the direct corridor (y = 3).
+    let mut grid = build_corridor_grid();
+    let baseline_path = trace_path(&grid, start, goal);
+    assert!(
+        baseline_path.iter().all(|c| c.y == 3),
+        "baseline flow should follow direct corridor: {baseline_path:?}"
+    );
+    assert!(!grid.set_cell_traversal_cost(99, 99, 100));
+    assert_eq!(grid.cell_traversal_cost(99, 99), None);
+
+    // 2. Inject a high-cost hazard zone along the direct corridor; flow must detour via y = 1.
+    for x in 4..=6 {
+        assert!(grid.set_cell_traversal_cost(x, 3, 200));
+        assert_eq!(grid.cell_traversal_cost(x, 3), Some(200));
+    }
+    grid.rebuild();
+
+    let detour_path = trace_path(&grid, start, goal);
+    assert!(
+        detour_path.iter().any(|c| c.y == 1),
+        "hazard zone should route flow through side bypass: {detour_path:?}"
+    );
+    assert!(
+        detour_path
+            .iter()
+            .all(|c| !(c.y == 3 && (4..=6).contains(&c.x))),
+        "detour path must avoid hazard cells: {detour_path:?}"
+    );
+
+    // Verify deterministic hash matches an independently built grid with identical hazard costs.
+    let mut grid_clone = build_corridor_grid();
+    for x in 4..=6 {
+        assert!(grid_clone.set_cell_traversal_cost(x, 3, 200));
+    }
+    grid_clone.rebuild();
+    assert_eq!(grid.deterministic_hash(), grid_clone.deterministic_hash());
+
+    // 3. Steady-state cost update + rebuild + clear must perform zero heap allocations.
+    let allocs = measure_thread_allocations(|| {
+        assert!(grid.set_cell_traversal_cost(5, 3, 250));
+        grid.rebuild();
+        grid.clear_extra_costs();
+        grid.rebuild();
+    });
+    assert_eq!(
+        allocs, 0,
+        "steady-state extra-cost update, clear, and rebuild must perform 0 heap allocations"
+    );
+
+    // Clearing extra costs restores the direct corridor.
+    for x in 4..=6 {
+        assert_eq!(grid.cell_traversal_cost(x, 3), Some(0));
+    }
+    let restored_path = trace_path(&grid, start, goal);
+    assert!(
+        restored_path.iter().all(|c| c.y == 3),
+        "clearing extra costs should restore direct corridor: {restored_path:?}"
+    );
+
+    // 4. PIE snapshot / reset / restore roundtrip thoroughly clears and restores extra costs.
+    assert!(grid.set_cell_traversal_cost(5, 3, 40));
+    grid.rebuild();
+    let pre_pie_hash = grid.state_hash();
+    grid.capture_pie_snapshot();
+
+    assert!(grid.set_cell_traversal_cost(4, 3, 300));
+    assert!(grid.set_cell_traversal_cost(6, 3, 300));
+    grid.rebuild();
+    assert_ne!(grid.state_hash(), pre_pie_hash);
+
+    grid.reset_pie_state();
+    for x in 4..=6 {
+        assert_eq!(
+            grid.cell_traversal_cost(x, 3),
+            Some(0),
+            "PIE reset must zero all extra traversal costs"
+        );
+    }
+
+    grid.restore_pie_snapshot();
+    assert_eq!(grid.state_hash(), pre_pie_hash);
+    assert_eq!(grid.cell_traversal_cost(5, 3), Some(40));
+    assert_eq!(grid.cell_traversal_cost(4, 3), Some(0));
+    assert_eq!(grid.cell_traversal_cost(6, 3), Some(0));
+}
+
+#[test]
+fn sample_link_arc_endpoints_symmetry_monotonic_apex_and_nan_safety() {
+    let start = Vec3::new(0.0, 1.0, 0.0);
+    let end = Vec3::new(10.0, 1.0, 0.0);
+    let arc_height = 3.0_f32;
+
+    // 1. Exact endpoint matching.
+    let s0 = sample_link_arc(start, end, arc_height, 0.0);
+    let s1 = sample_link_arc(start, end, arc_height, 1.0);
+    assert_eq!(s0.position, start);
+    assert_eq!(s1.position, end);
+    assert!(s0.tangent.is_finite() && s0.tangent.y > 0.0);
+    assert!(s1.tangent.is_finite() && s1.tangent.y < 0.0);
+
+    // 2. Apex at t = 0.5 with strictly monotonic ascent/descent and symmetry around midpoint.
+    let apex = sample_link_arc(start, end, arc_height, 0.5);
+    assert!((apex.position - Vec3::new(5.0, 4.0, 0.0)).length() <= 1e-5);
+    assert!((apex.tangent - Vec3::new(1.0, 0.0, 0.0)).length() <= 1e-5);
+
+    let steps = 20_u32;
+    let mut prev_y = s0.position.y;
+    for i in 1..=10 {
+        let t = i as f32 / steps as f32;
+        let sample = sample_link_arc(start, end, arc_height, t);
+        let mirror = sample_link_arc(start, end, arc_height, 1.0 - t);
+        assert!(sample.position.is_finite() && sample.tangent.is_finite());
+        assert!(sample.position.y > prev_y, "arc must ascend monotonically before apex at t={t}");
+        assert!(
+            (sample.position.y - mirror.position.y).abs() <= 1e-5,
+            "arc height must be symmetric around t=0.5: t={t}"
+        );
+        assert!(
+            (sample.tangent.y + mirror.tangent.y).abs() <= 1e-5,
+            "arc vertical tangent must be antisymmetric around t=0.5: t={t}"
+        );
+        assert!((sample.tangent.length() - 1.0).abs() <= 1e-5);
+        prev_y = sample.position.y;
+    }
+    for i in 11..=steps {
+        let t = i as f32 / steps as f32;
+        let sample = sample_link_arc(start, end, arc_height, t);
+        assert!(sample.position.y < prev_y, "arc must descend monotonically after apex at t={t}");
+        prev_y = sample.position.y;
+    }
+
+    // 3. Cross-level climb/zipline determinism and zero-height straight line.
+    let low = Vec3::new(14.8, 0.0, 8.0);
+    let high = Vec3::new(19.2, 2.5, 8.0);
+    let mid_a = sample_link_arc(low, high, 1.25, 0.5);
+    let mid_b = sample_link_arc(low, high, 1.25, 0.5);
+    assert_eq!(mid_a, mid_b);
+    assert!((mid_a.position.y - 2.5).abs() <= 1e-5);
+    let straight_mid = sample_link_arc(low, high, 0.0, 0.5);
+    assert!((straight_mid.position - low.lerp(high, 0.5)).length() <= 1e-5);
+
+    // 4. Illegal input clamping and zero NaN/Inf across degenerate and non-finite inputs.
+    let illegal_cases = [
+        sample_link_arc(start, end, arc_height, -2.5),
+        sample_link_arc(start, end, arc_height, 2.5),
+        sample_link_arc(start, end, arc_height, f32::NAN),
+        sample_link_arc(start, end, arc_height, f32::INFINITY),
+        sample_link_arc(start, end, arc_height, f32::NEG_INFINITY),
+        sample_link_arc(start, end, -5.0, 0.5),
+        sample_link_arc(start, end, f32::NAN, 0.5),
+        sample_link_arc(start, end, f32::INFINITY, 0.5),
+        sample_link_arc(start, start, 0.0, 0.5),
+        sample_link_arc(start, start, 2.0, 0.5),
+        sample_link_arc(
+            Vec3::new(f32::NAN, f32::INFINITY, 1.0),
+            Vec3::new(2.0, f32::NEG_INFINITY, f32::NAN),
+            1.5,
+            0.3,
+        ),
+    ];
+    for sample in illegal_cases {
+        assert!(
+            sample.position.is_finite(),
+            "sampled position must never contain NaN/Inf: {sample:?}"
+        );
+        assert!(
+            sample.tangent.is_finite(),
+            "sampled tangent must never contain NaN/Inf: {sample:?}"
+        );
+    }
+    assert_eq!(sample_link_arc(start, end, arc_height, -2.5).position, start);
+    assert_eq!(sample_link_arc(start, end, arc_height, 2.5).position, end);
+    assert_eq!(sample_link_arc(start, end, arc_height, f32::NAN).position, start);
+    assert_eq!(sample_link_arc(start, end, arc_height, f32::INFINITY).position, end);
+    assert_eq!(sample_link_arc(start, end, arc_height, f32::NEG_INFINITY).position, start);
 }
