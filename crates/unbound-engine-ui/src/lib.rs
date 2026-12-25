@@ -11,7 +11,8 @@ pub mod runtime;
 pub mod stack;
 
 pub use arbiter::{
-    HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter, UiInputArbiterSnapshot,
+    FrameInputSignals, HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter,
+    UiInputArbiterSnapshot,
 };
 pub use hud::{
     CooldownSlotEntry, FLOATING_HUD_LABEL_CAPACITY, FloatingHudItem, FloatingHudPool,
@@ -37,7 +38,8 @@ pub use projection::{
     WorldAnchor3D, clamp_to_viewport_margin, extract_ecs_world_anchors,
     extract_ecs_world_anchors_with_metrics, interpolate_world_position, map_anchors_to_safe_area,
     project_world_anchor_with_edge_indicator, project_world_anchors_batch,
-    project_world_anchors_batch_visible, project_world_to_screen, sanitize_hidpi_scale,
+    project_world_anchors_batch_visible, project_world_anchors_with_edge_indicator_batch,
+    project_world_to_screen, sanitize_hidpi_scale,
 };
 pub use runtime::{
     UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime,

@@ -49,9 +49,19 @@ impl InputMapper {
         }
     }
 
-    /// 更新当前指针推导出的归一化瞄准方向。
+    /// 更新当前指针推导出的归一化瞄准方向（自动清洗非有限与零向量为 `None`）。
     pub fn set_aim_dir(&mut self, dir: Option<Vec2>) {
-        self.aim_dir = dir.map(Vec2::normalize_or_zero);
+        self.aim_dir = dir.and_then(|v| {
+            if !v.is_finite() {
+                return None;
+            }
+            let normalized = v.normalize_or_zero();
+            if normalized.is_finite() && normalized.length_squared() > 1e-6 {
+                Some(normalized)
+            } else {
+                None
+            }
+        });
     }
 
     /// 根据视口内指针位置与视口宽高推导相对中心的归一化瞄准方向。
@@ -88,6 +98,14 @@ impl InputMapper {
         self.move_right = false;
         self.move_up = false;
         self.move_down = false;
+    }
+
+    /// 彻底清零所有持续键、瞄准方向与一次性边沿触发（用于 PIE 复位防残留）。
+    pub fn reset(&mut self) {
+        self.clear_held_keys();
+        self.aim_dir = None;
+        self.pending_pause = false;
+        self.pending_confirm = false;
     }
 
     /// 采样当前帧输入快照并自动清除一次性边沿触发标记。
