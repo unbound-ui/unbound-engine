@@ -502,7 +502,7 @@ impl HeadlessFrameGraph {
 
         let mut ready: BTreeSet<String> = in_degree
             .iter()
-            .filter(|(_, &deg)| deg == 0)
+            .filter(|&(_, &deg)| deg == 0)
             .map(|(name, _)| name.clone())
             .collect();
 
@@ -524,7 +524,7 @@ impl HeadlessFrameGraph {
         if execution_order.len() < self.passes.len() {
             let remaining: BTreeSet<String> = in_degree
                 .iter()
-                .filter(|(_, &deg)| deg > 0)
+                .filter(|&(_, &deg)| deg > 0)
                 .map(|(name, _)| name.clone())
                 .collect();
             let cycle = extract_deterministic_cycle(&adj, &remaining);
