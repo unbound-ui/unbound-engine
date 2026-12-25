@@ -22,12 +22,12 @@ pub use crate::bundle::{
     BUNDLE_DIFF_JSON_SCHEMA_VERSION, BUNDLE_VERIFY_JSON_SCHEMA_VERSION, BundleDiffReport,
     BundleVerifyReport, diff_bundle_paths, verify_bundle_path,
 };
+use crate::doctor::normalize_display_path;
 pub use crate::doctor::{
     AssetInventory, DOCTOR_JSON_SCHEMA_VERSION, DoctorCheck, DoctorDiagnostic, DoctorOptions,
     DoctorReport, DoctorScope, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
     WorkspaceInvariantsReport, run_doctor_with_options, run_project_doctor, run_workspace_doctor,
 };
-use crate::doctor::normalize_display_path;
 use crate::json::JsonValue;
 pub use crate::replay_diff::{
     DivergenceKind, MAX_REPLAY_FILE_BYTES, REPLAY_DIFF_JSON_SCHEMA_VERSION, ReplayBatchDiffReport,

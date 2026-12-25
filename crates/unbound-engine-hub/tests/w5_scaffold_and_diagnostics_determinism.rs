@@ -97,10 +97,7 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
     );
     assert_eq!(sanitize_project_name("!!!___---"), None);
     let overlong_name = "a".repeat(80);
-    assert_eq!(
-        sanitize_project_name(&overlong_name),
-        Some("a".repeat(64))
-    );
+    assert_eq!(sanitize_project_name(&overlong_name), Some("a".repeat(64)));
 
     let dir = TempDir::new("scaffold_guardrails");
 
@@ -132,7 +129,12 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
     assert!(dry_stdout.contains("\"status\": \"ok\""));
 
     // 3. Explicit invalid `--name` (including path-escape attempts) is rejected cleanly.
-    for bad_name in ["-bad_leading", "../escape", "/etc/passwd", "a".repeat(65).as_str()] {
+    for bad_name in [
+        "-bad_leading",
+        "../escape",
+        "/etc/passwd",
+        "a".repeat(65).as_str(),
+    ] {
         let target = dir.path().join("should_not_create");
         let out = Command::new(hub_bin())
             .args([
@@ -188,7 +190,12 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
     fs::create_dir_all(&dotfile_dir).expect("mkdir hidden_occupied");
     fs::write(dotfile_dir.join(".keep"), b"keep").expect("write .keep");
     let out_dot = Command::new(hub_bin())
-        .args(["scaffold", &dotfile_dir.to_string_lossy(), "--dry-run", "--json"])
+        .args([
+            "scaffold",
+            &dotfile_dir.to_string_lossy(),
+            "--dry-run",
+            "--json",
+        ])
         .output()
         .expect("spawn scaffold on dotfile-occupied dir");
     assert_eq!(out_dot.status.code(), Some(i32::from(EXIT_SCAFFOLD_FAILED)));
@@ -277,8 +284,14 @@ fn doctor_and_replay_inspect_error_paths_are_byte_deterministic_json() {
         .args(["doctor", &empty_str, "--json"])
         .output()
         .expect("spawn doctor on empty dir #2");
-    assert_eq!(doc_empty_1.status.code(), Some(i32::from(EXIT_DOCTOR_FAILED)));
-    assert_eq!(doc_empty_2.status.code(), Some(i32::from(EXIT_DOCTOR_FAILED)));
+    assert_eq!(
+        doc_empty_1.status.code(),
+        Some(i32::from(EXIT_DOCTOR_FAILED))
+    );
+    assert_eq!(
+        doc_empty_2.status.code(),
+        Some(i32::from(EXIT_DOCTOR_FAILED))
+    );
     assert_eq!(
         doc_empty_1.stdout, doc_empty_2.stdout,
         "doctor --json on empty dir must be byte-deterministic"
@@ -294,7 +307,10 @@ fn doctor_and_replay_inspect_error_paths_are_byte_deterministic_json() {
         .args(["doctor", &missing_str, "--json"])
         .output()
         .expect("spawn doctor on nonexistent dir #2");
-    assert_eq!(doc_miss_1.status.code(), Some(i32::from(EXIT_DOCTOR_FAILED)));
+    assert_eq!(
+        doc_miss_1.status.code(),
+        Some(i32::from(EXIT_DOCTOR_FAILED))
+    );
     assert_eq!(doc_miss_1.stdout, doc_miss_2.stdout);
     let doc_miss_stdout = String::from_utf8(doc_miss_1.stdout).expect("utf-8 stdout");
     assert!(doc_miss_stdout.contains("\"code\": \"ROOT_NOT_FOUND\""));
