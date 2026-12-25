@@ -113,11 +113,7 @@ impl InspectField for ConstSlot<4> {
         FieldValue::I32(self.0)
     }
 
-    fn set_from_field_value(
-        &mut self,
-        field: &str,
-        value: FieldValue,
-    ) -> Result<(), InspectError> {
+    fn set_from_field_value(&mut self, field: &str, value: FieldValue) -> Result<(), InspectError> {
         match value {
             FieldValue::I32(v) => {
                 self.0 = v;

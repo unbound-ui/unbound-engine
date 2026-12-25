@@ -506,10 +506,8 @@ fn type_uses_generic_params(ty: &Type, params: &BTreeSet<String>) -> bool {
                                     }
                                 }
                                 GenericArgument::Constraint(constraint) => {
-                                    if token_stream_uses_ident(
-                                        constraint.to_token_stream(),
-                                        params,
-                                    ) {
+                                    if token_stream_uses_ident(constraint.to_token_stream(), params)
+                                    {
                                         return true;
                                     }
                                 }
