@@ -2,20 +2,14 @@
 
 use std::f32::consts::FRAC_PI_4;
 
-use unbound_engine_core::{EngineApp, Mat4, Vec3};
+use unbound_engine_core::{EngineApp, Vec3};
 use unbound_engine_render::{
     FrameGraphError, FramePassDesc, FrameResourceDesc, FrameResourceKind, FrustumPlanes,
     HeadlessFrameGraph, LightCullingConfig, LightCullingPipeline, LightCullingStats, LightInput,
     LightKind, RenderExtractPlugin, reset_render_resources_for_pie,
 };
 
-fn make_rh_zo_perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
-    Mat4::perspective_rh(fov_y_rad, aspect, near, far)
-}
-
-fn make_look_at_rh(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
-    Mat4::look_at_rh(eye, target, up)
-}
+use super::{make_look_at_rh, make_rh_zo_perspective};
 
 #[test]
 fn w5_light_culling_540_lights_shuffled_dual_run_is_bit_exact_and_budgeted() {
