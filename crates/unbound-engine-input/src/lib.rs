@@ -6,8 +6,10 @@
 pub mod accessibility;
 pub mod action_map;
 pub mod combo;
+pub mod conflict_matrix;
 pub mod error;
 pub mod gamepad;
+pub mod macro_injector;
 pub mod queue;
 pub mod replay;
 pub mod replay_codec;
@@ -27,10 +29,15 @@ pub use combo::{
     ComboRule, ComboSequence, DEFAULT_COMBO_HISTORY_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW_TICKS,
     InputDispatchResult,
 };
+pub use conflict_matrix::{
+    BindingConflictEntry, BindingConflictMatrix, BindingRelationKind, ContextBindingRef,
+    analyze_all_context_conflicts, analyze_binding_conflicts,
+};
 pub use error::InputError;
 #[cfg(feature = "gamepad")]
 pub use gamepad::GilrsBackend;
 pub use gamepad::{GamepadBackend, NullGamepadBackend, RumbleHandle, RumbleSpec};
+pub use macro_injector::{InputMacroStep, InputScriptPlayer, sanitize_raw_input_event};
 pub use queue::{
     ActionBuffer, InputSource, LiveInputSource, PendingInputQueue, RawInputEvent,
     ScriptedInputSource,
