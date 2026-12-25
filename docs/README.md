@@ -9,6 +9,7 @@
 - **[确定性与分层哈希规范（`LayeredWorldHash`）](./architecture/determinism-and-hash-layers.md)**：6 子层 `HashLayer` 顺序与位掩码、零依赖 BLAKE3 浮点规范化与黄金回放 v2 校验闭环。
 - **[PIE 生命周期与四阶段确定性调度规范](./architecture/pie-lifecycle-and-tick-order.md)**：`Stage` 四阶段调度模型、内建系统 `order` 清单、`PieState` 状态机与 9 类 `EnginePieParticipants` 契约。
 - **[ADR-0001：次世代架构基线](./adr/0001-next-gen-architecture-baseline.md)**：核心架构演进决策记录。
+- **[ADR-0002：渲染策略解耦、RenderGraph 单一事实源与示例/Demo/资源仓边界](./adr/0002-render-strategy-decoupling-and-demo-boundaries.md)**：画风中立渲染契约、`RenderStrategy`/`RenderLayerMask`/`MaterialHandle` 术语收敛与三层仓库边界。
 
 ## 子系统开发与调优指南（Guides）
 

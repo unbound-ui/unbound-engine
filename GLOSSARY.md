@@ -14,6 +14,11 @@
 - **LocalId & Sparse Override（Prefab 局部标识与稀疏覆写）**：嵌套 `.prefab.ron` / `.scene.ron` 中用于稳定定位子实体的 `LocalId` 及其增量覆写表。
 - **Snapshot PIE（同进程双 World 快照试玩）**：编辑器进入 Play-In-Editor 时克隆/快照编辑态 `World` 供试玩运行，退出时销毁试玩态并恢复原编辑态，附带 `catch_unwind` 与自动快照兜底。
 - **SceneRenderer（场景渲染器抽象）**：`unbound-engine-render` 定义的渲染桥接契约，将 ECS 增量状态提交至上游 `unbound-3d` 驱动主视口、编辑器多视口与无头 Lavapipe 回归。
+- **RenderStrategy（渲染策略）**：定义整帧多 Pass 渲染流程的可替换方案（默认挂载上游 `DefaultPbrStrategy`，游戏可按视口替换为自定义风格化方案）。_避免使用_：裸称 `Pipeline`
+- **ShaderPipeline（着色器管线对象）**：单个 GPU Pass 对应的编译态 Graphics 或 Compute PSO。_避免使用_：与整帧方案 `RenderStrategy` 混称 `Pipeline`
+- **RenderGraph（渲染图）**：唯一归属上游 `unbound-3d` 的声明式帧图系统（统一承担纯 CPU 校验与 GPU 执行），`unbound-engine-render` 不再维护平行的 `HeadlessFrameGraph`。_避免使用_：`HeadlessFrameGraph`
+- **RenderLayerMask（渲染层掩码）**：实例级 64 位（`u64`）场景分组位掩码，由游戏自定义各比特语义供不同渲染 Pass 过滤绘制对象，与显卡 8 位硬件 Stencil 模板缓冲无关。_避免使用_：`RenderMask`、`StencilMask`
+- **MaterialHandle（材质句柄）**：指向全局材质 SSBO 中通用 `#[repr(C)]` 载荷与 Bindless 贴图编号的 `u32` 句柄，支持 PBR 与任意自定义风格化材质平权接入。
 - **Viewport3DHostController（3D 视口宿主控制器）**：上游 `unbound-3d-host` 提供的线程安全桥接句柄，维护 CPU 影子状态并支持 `DeviceLost` 后自动重放。
 - **SkeletonPose & BoneSocket（骨骼姿态与命名挂点）**：`unbound-engine-animation` 产出的紧凑骨骼矩阵数组及按需暴露的命名骨骼挂点，避免将整棵骨骼树展开为海量 ECS 实体。
 - **BoundsMode（包围盒剔除模式）**：`unbound-3d` 渲染对象的三态剔除契约（`ConservativeStatic` 离线保守最大 AABB、`PerJointUnion` 每骨骼局部 AABB 每帧求并集、`Disabled` 逃生舱），防止骨骼大幅位移触发误剔除。
