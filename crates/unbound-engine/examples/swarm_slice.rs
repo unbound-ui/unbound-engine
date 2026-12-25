@@ -1210,9 +1210,7 @@ fn main() {
 
     // Verify golden .replay fixture when --verify-golden is set (or when fixture already exists).
     let golden_path = default_golden_replay_path();
-    if cli.verify_golden {
-        verify_golden_replay_fixture(&golden_path, total_ticks, &run_b.hashes, &raw_bytes);
-    } else if golden_path.is_file() {
+    if cli.verify_golden || golden_path.is_file() {
         verify_golden_replay_fixture(&golden_path, total_ticks, &run_b.hashes, &raw_bytes);
     }
 
