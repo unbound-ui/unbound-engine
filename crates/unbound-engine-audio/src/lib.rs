@@ -4,9 +4,11 @@ pub mod backend;
 pub mod bus;
 pub mod command;
 pub mod dsp;
+pub mod occlusion;
 pub mod output;
 pub mod priority_group;
 pub mod reverb;
+pub mod reverb_zones;
 pub mod service;
 pub mod snapshot;
 pub mod spatial;
@@ -33,6 +35,13 @@ pub use dsp::{
     DEFAULT_DSP_SAMPLE_RATE_HZ, DEFAULT_SOFT_LIMITER_CEILING, DEFAULT_SOFT_LIMITER_THRESHOLD,
     MAX_DSP_SAMPLE_RATE_HZ, MIN_DSP_SAMPLE_RATE_HZ, OnePoleLowPass, SoftLimiter,
 };
+pub use occlusion::{
+    DEFAULT_GRAZING_OCCLUSION_SCALE, DEFAULT_OCCLUSION_EDGE_EPSILON,
+    DEFAULT_OCCLUSION_MIN_TRANSMISSION_GAIN, DEFAULT_OCCLUSION_SOLVER_ATTACK_SECS,
+    DEFAULT_OCCLUSION_SOLVER_RELEASE_SECS, OcclusionEvaluation, OcclusionObstacle,
+    OcclusionObstacleShape, OcclusionRayHit, OcclusionRaySolver, OcclusionSolverConfig,
+    evaluate_occlusion_ray, trace_occlusion_ray,
+};
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
 pub use priority_group::{
     ActiveGroupVoice, DEFAULT_PRIORITY_GROUP_FADE_OUT_MS, PriorityGroupAllocation,
@@ -43,6 +52,10 @@ pub use reverb::{
     DEFAULT_REVERB_SMOOTHING_SECS, MultiObstacleEvaluation, OcclusionSmoother, ReverbBlendResult,
     ReverbPresetParams, ReverbZone, ReverbZoneShape, ReverbZoneSmoother, aggregate_obstacles,
     evaluate_reverb_zones,
+};
+pub use reverb_zones::{
+    DEFAULT_REVERB_ZONE_SMOOTHING_SECS, MAX_REVERB_ZONE_SMOOTHING_SECS, ReverbZoneBounds,
+    ReverbZoneEntry, ReverbZoneMixSample, ReverbZoneMixer,
 };
 pub use service::{
     AudioConsumeSystem, AudioDriver, AudioOcclusionState, AudioPieSnapshot, AudioPlayOutcome,
