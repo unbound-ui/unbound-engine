@@ -12,10 +12,12 @@
 //!   多轴 `PropertyGrid`、`DockTree` 序列化、`ShortcutScope` 快捷键隔离与视口输入穿透仲裁）。
 
 pub mod bisect;
+pub mod diff;
 pub mod error;
 pub mod pie;
 pub mod protocol;
 pub mod registry;
+pub mod timeline;
 pub mod undo;
 
 #[cfg(feature = "debug-overlay")]
@@ -30,6 +32,7 @@ pub use bisect::{
     DivergenceReport, EntityComponentDiff, LayerDivergence, MAX_TOP_ENTITY_DIFFS, ReplayBisector,
     ReplayCheckpoint, compute_top_entity_diffs, format_input_window,
 };
+pub use diff::{WorldLayerDiff, WorldSummaryDiff, diff_world_summaries};
 pub use error::InspectorError;
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
@@ -41,6 +44,7 @@ pub use registry::{
     ComponentSnapshot, EntityName, EntitySnapshot, FieldSnapshot, InspectorComponentRegistry,
     SnapshotFieldKind, find_entity_by_bits,
 };
+pub use timeline::{DEFAULT_TIMELINE_CAPACITY, FrameTimelineRing, FrameTimelineSnapshot};
 pub use unbound_engine_core::{HashLayer, LayerHashDiff, LayeredWorldHash};
 pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
 
