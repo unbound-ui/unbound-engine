@@ -206,6 +206,36 @@ pub struct AssetInventory {
     pub orphan_meta_files: Vec<String>,
 }
 
+/// Deterministic summary of workspace-level architecture and dependency invariants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceInvariantsReport {
+    /// Whether `Cargo.toml` and `Cargo.lock` satisfy the single workspace `glam` constraint.
+    pub glam_single_version_ok: bool,
+    /// Optional `glam` version requirement pinned under `[workspace.dependencies]`.
+    pub workspace_glam_manifest_version: Option<String>,
+    /// Sorted list of distinct `glam` versions resolved for workspace/engine crates in `Cargo.lock`.
+    pub workspace_glam_lock_versions: Vec<String>,
+    /// Whether engine library crate sources are free of forbidden gameplay-coupled symbols/deps.
+    pub zero_gameplay_coupling_ok: bool,
+    /// Sorted list of engine crate directories scanned for gameplay-coupling violations.
+    pub scanned_engine_crates: Vec<String>,
+    /// Total number of Rust source files scanned under `crates/*/src/`.
+    pub scanned_source_files: usize,
+}
+
+impl Default for WorkspaceInvariantsReport {
+    fn default() -> Self {
+        Self {
+            glam_single_version_ok: true,
+            workspace_glam_manifest_version: None,
+            workspace_glam_lock_versions: Vec::new(),
+            zero_gameplay_coupling_ok: true,
+            scanned_engine_crates: Vec::new(),
+            scanned_source_files: 0,
+        }
+    }
+}
+
 /// Complete deterministic report produced by `run_workspace_doctor` and `run_project_doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorReport {
@@ -223,10 +253,12 @@ pub struct DoctorReport {
     pub checks: Vec<DoctorCheck>,
     /// Root-relative paths that failed static checks, in deterministic order.
     pub missing_paths: Vec<String>,
-    /// Sorted structured diagnostics covering workspace, config, `.meta`, and asset references.
+    /// Sorted structured diagnostics covering workspace, invariants, config, `.meta`, and asset references.
     pub diagnostics: Vec<DoctorDiagnostic>,
     /// Deterministic inventory of scanned assets, scenes, prefabs, and configs.
     pub inventory: AssetInventory,
+    /// Deterministic summary of workspace dependency and zero-gameplay-coupling invariants.
+    pub invariants: WorkspaceInvariantsReport,
     /// Sorted list of crate directories discovered under `crates/`.
     pub discovered_crates: Vec<String>,
     /// Sorted list of `.rs` example stems discovered under `crates/unbound-engine/examples/`.
@@ -267,6 +299,15 @@ impl DoctorReport {
             "discovered_examples: {}",
             self.discovered_examples.len()
         ));
+        if self.scope == DoctorScope::Workspace.as_str() {
+            lines.push(format!(
+                "invariants: glam_single_version={} zero_gameplay_coupling={} scanned_crates={} scanned_files={}",
+                self.invariants.glam_single_version_ok,
+                self.invariants.zero_gameplay_coupling_ok,
+                self.invariants.scanned_engine_crates.len(),
+                self.invariants.scanned_source_files,
+            ));
+        }
         if self.inventory.assets_dir.is_some() {
             lines.push(format!(
                 "asset_inventory: assets={} scenes={} prefabs={} configs={} orphan_meta={}",
@@ -427,6 +468,48 @@ impl DoctorReport {
             ),
         ]);
 
+        let invariants_json = JsonValue::object([
+            (
+                "glam_single_version_ok",
+                JsonValue::Bool(self.invariants.glam_single_version_ok),
+            ),
+            (
+                "scanned_engine_crates",
+                JsonValue::Array(
+                    self.invariants
+                        .scanned_engine_crates
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
+            (
+                "scanned_source_files",
+                JsonValue::usize(self.invariants.scanned_source_files),
+            ),
+            (
+                "workspace_glam_lock_versions",
+                JsonValue::Array(
+                    self.invariants
+                        .workspace_glam_lock_versions
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
+            (
+                "workspace_glam_manifest_version",
+                match &self.invariants.workspace_glam_manifest_version {
+                    Some(ver) => JsonValue::string(ver),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "zero_gameplay_coupling_ok",
+                JsonValue::Bool(self.invariants.zero_gameplay_coupling_ok),
+            ),
+        ]);
+
         let root_obj = JsonValue::object([
             ("checks", JsonValue::Array(checks_json)),
             ("command", JsonValue::string(self.command)),
@@ -437,6 +520,7 @@ impl DoctorReport {
             ("exit_code", JsonValue::U64(u64::from(self.exit_code))),
             ("failed_count", JsonValue::usize(failed)),
             ("healthy", JsonValue::Bool(self.healthy)),
+            ("invariants", invariants_json),
             ("inventory", inventory_json),
             ("missing_paths", JsonValue::Array(missing_json)),
             ("passed_count", JsonValue::usize(passed)),
@@ -517,6 +601,7 @@ fn run_workspace_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
 
     let discovered_crates = list_sorted_subdirs(&root.join("crates"));
     let discovered_examples = list_sorted_rs_stems(&root.join("crates/unbound-engine/examples"));
+    let invariants = evaluate_workspace_invariants(root, &discovered_crates, &mut diagnostics);
 
     let mut inventory = AssetInventory::default();
     if let Some(explicit_assets) = &options.assets_dir {
@@ -546,6 +631,7 @@ fn run_workspace_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
         missing_paths,
         diagnostics,
         inventory,
+        invariants,
         discovered_crates,
         discovered_examples,
     )
@@ -603,6 +689,7 @@ fn run_project_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
         missing_paths,
         diagnostics,
         inventory,
+        WorkspaceInvariantsReport::default(),
         Vec::new(),
         Vec::new(),
     )
@@ -617,6 +704,7 @@ fn finalize_report(
     missing_paths: Vec<String>,
     mut diagnostics: Vec<DoctorDiagnostic>,
     inventory: AssetInventory,
+    invariants: WorkspaceInvariantsReport,
     discovered_crates: Vec<String>,
     discovered_examples: Vec<String>,
 ) -> DoctorReport {
@@ -635,6 +723,7 @@ fn finalize_report(
         missing_paths,
         diagnostics,
         inventory,
+        invariants,
         discovered_crates,
         discovered_examples,
     }
@@ -1244,4 +1333,479 @@ fn list_sorted_rs_stems(dir: &Path) -> Vec<String> {
 
 pub(crate) fn normalize_display_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// Forbidden gameplay-coupled symbols that must never leak into engine library crate sources.
+/// Constructed with `concat!` so this diagnostic module never triggers on itself.
+const FORBIDDEN_GAMEPLAY_SYMBOLS: &[&str] = &[
+    concat!("select_card_", "hotkey"),
+    concat!("DashCooldown", "Hud"),
+    concat!("DashCooldown", "Tracker"),
+    concat!("DEFAULT_DASH_", "COOLDOWN_SECS"),
+    concat!("pending_", "dash"),
+    concat!("pending_card_", "hotkey"),
+    concat!("dash_edge_", "pending"),
+    concat!("Swarm", "Unit"),
+    concat!("HeroCombat", "State"),
+    concat!("DioramaPuzzle", "State"),
+    concat!("DioramaProp", "Marker"),
+];
+
+/// Forbidden gameplay-demo crate names that engine library manifests must never depend on.
+const FORBIDDEN_GAMEPLAY_CRATE_DEPS: &[&str] = &[
+    concat!("survivor", "-demo"),
+    concat!("unbound-", "survivor"),
+    concat!("swarm", "-demo"),
+    concat!("diorama", "-demo"),
+];
+
+fn evaluate_workspace_invariants(
+    root: &Path,
+    discovered_crates: &[String],
+    diagnostics: &mut Vec<DoctorDiagnostic>,
+) -> WorkspaceInvariantsReport {
+    let (glam_single_version_ok, workspace_glam_manifest_version, workspace_glam_lock_versions) =
+        check_glam_single_version_invariant(root, discovered_crates, diagnostics);
+    let (zero_gameplay_coupling_ok, scanned_engine_crates, scanned_source_files) =
+        check_zero_gameplay_coupling_boundary(root, discovered_crates, diagnostics);
+
+    WorkspaceInvariantsReport {
+        glam_single_version_ok,
+        workspace_glam_manifest_version,
+        workspace_glam_lock_versions,
+        zero_gameplay_coupling_ok,
+        scanned_engine_crates,
+        scanned_source_files,
+    }
+}
+
+fn check_glam_single_version_invariant(
+    root: &Path,
+    discovered_crates: &[String],
+    diagnostics: &mut Vec<DoctorDiagnostic>,
+) -> (bool, Option<String>, Vec<String>) {
+    let mut glam_ok = true;
+    let mut manifest_glam_version: Option<String> = None;
+
+    let root_manifest_path = root.join("Cargo.toml");
+    if let Ok(root_manifest) = fs::read_to_string(&root_manifest_path) {
+        manifest_glam_version = parse_workspace_glam_version(&root_manifest);
+    }
+
+    let expected_series = manifest_glam_version
+        .as_deref()
+        .and_then(extract_major_minor_series);
+
+    // Check member crate manifests for direct non-workspace `glam` version overrides.
+    let mut explicit_member_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for crate_dir in discovered_crates {
+        let member_manifest_path = root.join("crates").join(crate_dir).join("Cargo.toml");
+        let Ok(content) = fs::read_to_string(&member_manifest_path) else {
+            continue;
+        };
+        let rel_path = format!("crates/{crate_dir}/Cargo.toml");
+        for decl in parse_member_glam_declarations(&content) {
+            if decl.uses_workspace {
+                continue;
+            }
+            if let Some(ref version) = decl.explicit_version {
+                explicit_member_versions
+                    .entry(version.clone())
+                    .or_default()
+                    .push(rel_path.clone());
+
+                if let Some(ref root_ver) = manifest_glam_version {
+                    glam_ok = false;
+                    diagnostics.push(DoctorDiagnostic {
+                        category: "invariant",
+                        code: "GLAM_VERSION_CONFLICT",
+                        severity: "error",
+                        path: rel_path.clone(),
+                        uid: None,
+                        message: format!(
+                            "member crate `{crate_dir}` pins `glam = \"{version}\"` directly instead of inheriting workspace `glam = \"{root_ver}\"` via `workspace = true`"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    if manifest_glam_version.is_none() && explicit_member_versions.len() > 1 {
+        glam_ok = false;
+        let versions: Vec<&str> = explicit_member_versions
+            .keys()
+            .map(String::as_str)
+            .collect();
+        diagnostics.push(DoctorDiagnostic {
+            category: "invariant",
+            code: "GLAM_VERSION_CONFLICT",
+            severity: "error",
+            path: String::from("Cargo.toml"),
+            uid: None,
+            message: format!(
+                "workspace member crates pin conflicting `glam` versions: {}",
+                versions.join(", ")
+            ),
+        });
+    }
+
+    // Check `Cargo.lock` when present to verify all workspace/engine crates share one `glam` version.
+    let mut workspace_glam_versions: BTreeSet<String> = BTreeSet::new();
+    let lockfile_path = root.join("Cargo.lock");
+    if lockfile_path.is_file()
+        && let Ok(lockfile) = fs::read_to_string(&lockfile_path)
+    {
+        let discovered_set: BTreeSet<&str> = discovered_crates.iter().map(String::as_str).collect();
+        let mut all_glam_versions: BTreeSet<String> = BTreeSet::new();
+        let mut unversioned_crates: BTreeSet<String> = BTreeSet::new();
+        let mut version_to_crates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+        for block in lockfile.split("[[package]]").skip(1) {
+            let mut pkg_name: Option<&str> = None;
+            let mut pkg_version: Option<&str> = None;
+            let mut in_deps = false;
+            let mut direct_glam_deps: Vec<Option<String>> = Vec::new();
+
+            for raw_line in block.lines() {
+                let line = raw_line.trim();
+                if let Some(rest) = line.strip_prefix("name = \"")
+                    && let Some(name) = rest.strip_suffix('"')
+                {
+                    pkg_name = Some(name);
+                } else if let Some(rest) = line.strip_prefix("version = \"")
+                    && let Some(ver) = rest.strip_suffix('"')
+                {
+                    pkg_version = Some(ver);
+                } else if line == "dependencies = [" {
+                    in_deps = true;
+                } else if in_deps {
+                    if line == "]" {
+                        in_deps = false;
+                    } else {
+                        let dep = line.trim_end_matches(',').trim_matches('"');
+                        if dep == "glam" {
+                            direct_glam_deps.push(None);
+                        } else if let Some(ver_part) = dep.strip_prefix("glam ") {
+                            let ver = ver_part.split_whitespace().next().unwrap_or(ver_part);
+                            direct_glam_deps.push(Some(ver.to_owned()));
+                        }
+                    }
+                }
+            }
+
+            if pkg_name == Some("glam")
+                && let Some(ver) = pkg_version
+            {
+                all_glam_versions.insert(ver.to_owned());
+            }
+
+            if let Some(name) = pkg_name
+                && (name.starts_with("unbound-engine")
+                    || name.starts_with("unbound-3d")
+                    || discovered_set.contains(name))
+            {
+                for dep_ver in direct_glam_deps {
+                    match dep_ver {
+                        Some(ver) => {
+                            workspace_glam_versions.insert(ver.clone());
+                            version_to_crates
+                                .entry(ver)
+                                .or_default()
+                                .insert(name.to_owned());
+                        }
+                        None => {
+                            unversioned_crates.insert(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+
+        if !unversioned_crates.is_empty() {
+            if all_glam_versions.len() == 1
+                && let Some(only_ver) = all_glam_versions.iter().next()
+            {
+                workspace_glam_versions.insert(only_ver.clone());
+                let entry = version_to_crates.entry(only_ver.clone()).or_default();
+                for crate_name in &unversioned_crates {
+                    entry.insert(crate_name.clone());
+                }
+            } else if all_glam_versions.len() > 1 {
+                glam_ok = false;
+                let crates_list: Vec<&str> =
+                    unversioned_crates.iter().map(String::as_str).collect();
+                let versions_list: Vec<&str> =
+                    all_glam_versions.iter().map(String::as_str).collect();
+                diagnostics.push(DoctorDiagnostic {
+                    category: "invariant",
+                    code: "GLAM_VERSION_CONFLICT",
+                    severity: "error",
+                    path: String::from("Cargo.lock"),
+                    uid: None,
+                    message: format!(
+                        "unversioned `glam` dependency in [{}] is ambiguous across multiple lockfile versions: {}",
+                        crates_list.join(", "),
+                        versions_list.join(", ")
+                    ),
+                });
+            }
+        }
+
+        if workspace_glam_versions.len() > 1 {
+            glam_ok = false;
+            let details: Vec<String> = version_to_crates
+                .iter()
+                .map(|(ver, crates)| {
+                    let names: Vec<&str> = crates.iter().map(String::as_str).collect();
+                    format!("{ver} ({})", names.join(", "))
+                })
+                .collect();
+            diagnostics.push(DoctorDiagnostic {
+                category: "invariant",
+                code: "GLAM_VERSION_CONFLICT",
+                severity: "error",
+                path: String::from("Cargo.lock"),
+                uid: None,
+                message: format!(
+                    "workspace engine crates resolve multiple `glam` versions in Cargo.lock: {}",
+                    details.join("; ")
+                ),
+            });
+        }
+
+        if let Some(ref series) = expected_series {
+            for ver in &workspace_glam_versions {
+                let matches_series = ver == series || ver.starts_with(&format!("{series}."));
+                if !matches_series {
+                    glam_ok = false;
+                    let crates: Vec<&str> = version_to_crates
+                        .get(ver)
+                        .map(|set| set.iter().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    diagnostics.push(DoctorDiagnostic {
+                        category: "invariant",
+                        code: "GLAM_VERSION_MISMATCH",
+                        severity: "error",
+                        path: String::from("Cargo.lock"),
+                        uid: None,
+                        message: format!(
+                            "workspace crate(s) [{}] resolved `glam {ver}`, violating root Cargo.toml `{series}.x` constraint",
+                            crates.join(", ")
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    (
+        glam_ok,
+        manifest_glam_version,
+        workspace_glam_versions.into_iter().collect(),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MemberGlamDecl {
+    uses_workspace: bool,
+    explicit_version: Option<String>,
+}
+
+fn parse_workspace_glam_version(manifest: &str) -> Option<String> {
+    let mut in_workspace_deps = false;
+    for raw_line in manifest.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_workspace_deps = line == "[workspace.dependencies]";
+            continue;
+        }
+        if !in_workspace_deps {
+            continue;
+        }
+        if let Some((raw_key, raw_val)) = line.split_once('=')
+            && raw_key.trim() == "glam"
+        {
+            return extract_version_from_dep_value(raw_val.trim());
+        }
+    }
+    None
+}
+
+fn parse_member_glam_declarations(manifest: &str) -> Vec<MemberGlamDecl> {
+    let mut results = Vec::new();
+    let mut in_dep_section = false;
+    for raw_line in manifest.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_dep_section = matches!(
+                line,
+                "[dependencies]" | "[dev-dependencies]" | "[build-dependencies]"
+            ) || line.ends_with(".dependencies]")
+                || line.ends_with(".dev-dependencies]")
+                || line.ends_with(".build-dependencies]");
+            continue;
+        }
+        if !in_dep_section {
+            continue;
+        }
+        if let Some((raw_key, raw_val)) = line.split_once('=')
+            && raw_key.trim() == "glam"
+        {
+            let val = raw_val.trim();
+            let uses_workspace = val.contains("workspace") && val.contains("true");
+            let explicit_version = extract_version_from_dep_value(val);
+            results.push(MemberGlamDecl {
+                uses_workspace,
+                explicit_version,
+            });
+        }
+    }
+    results
+}
+
+fn extract_version_from_dep_value(val: &str) -> Option<String> {
+    if let Some(quoted) = parse_toml_string(val) {
+        return Some(quoted.to_owned());
+    }
+    if val.starts_with('{') && val.ends_with('}') {
+        let inner = &val[1..val.len() - 1];
+        for segment in inner.split(',') {
+            if let Some((k, v)) = segment.split_once('=')
+                && k.trim() == "version"
+                && let Some(ver) = parse_toml_string(v.trim())
+            {
+                return Some(ver.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn extract_major_minor_series(req: &str) -> Option<String> {
+    let cleaned = req
+        .trim()
+        .trim_start_matches(['=', '^', '~', '>', '<', ' ']);
+    let mut parts = cleaned.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
+    if major.bytes().all(|b| b.is_ascii_digit()) && minor.bytes().all(|b| b.is_ascii_digit()) {
+        Some(format!("{major}.{minor}"))
+    } else {
+        None
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn check_zero_gameplay_coupling_boundary(
+    root: &Path,
+    discovered_crates: &[String],
+    diagnostics: &mut Vec<DoctorDiagnostic>,
+) -> (bool, Vec<String>, usize) {
+    let mut boundary_ok = true;
+    let mut scanned_crates = Vec::new();
+    let mut scanned_files = 0_usize;
+
+    for crate_dir in discovered_crates {
+        scanned_crates.push(crate_dir.clone());
+
+        // 1. Check crate manifest for forbidden gameplay-demo crate dependencies.
+        let manifest_path = root.join("crates").join(crate_dir).join("Cargo.toml");
+        if let Ok(manifest_content) = fs::read_to_string(&manifest_path) {
+            let mut in_dep_section = false;
+            for (idx, raw_line) in manifest_content.lines().enumerate() {
+                let line_no = idx + 1;
+                let line = strip_toml_comment(raw_line).trim();
+                if line.starts_with('[') && line.ends_with(']') {
+                    in_dep_section = matches!(
+                        line,
+                        "[dependencies]" | "[dev-dependencies]" | "[build-dependencies]"
+                    ) || line.ends_with(".dependencies]");
+                    continue;
+                }
+                if !in_dep_section {
+                    continue;
+                }
+                if let Some((raw_key, _)) = line.split_once('=') {
+                    let dep_name = raw_key.trim();
+                    if FORBIDDEN_GAMEPLAY_CRATE_DEPS.contains(&dep_name) {
+                        boundary_ok = false;
+                        diagnostics.push(DoctorDiagnostic {
+                            category: "invariant",
+                            code: "GAMEPLAY_COUPLING_VIOLATION",
+                            severity: "error",
+                            path: format!("crates/{crate_dir}/Cargo.toml"),
+                            uid: None,
+                            message: format!(
+                                "forbidden gameplay dependency `{dep_name}` found at line {line_no}"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Scan `crates/<crate>/src/**/*.rs` (intentionally excluding `examples/`).
+        let src_dir = root.join("crates").join(crate_dir).join("src");
+        if !src_dir.is_dir() {
+            continue;
+        }
+        let mut src_files = BTreeSet::new();
+        collect_files_deterministic(&src_dir, &src_dir, &mut src_files);
+
+        for rel_src in src_files {
+            if !rel_src.ends_with(".rs") {
+                continue;
+            }
+            scanned_files += 1;
+            let full_path = src_dir.join(&rel_src);
+            let Ok(content) = fs::read_to_string(&full_path) else {
+                continue;
+            };
+            let display_rel = format!("crates/{crate_dir}/src/{rel_src}");
+            for (idx, line) in content.lines().enumerate() {
+                let line_no = idx + 1;
+                for &symbol in FORBIDDEN_GAMEPLAY_SYMBOLS {
+                    if line.contains(symbol) {
+                        boundary_ok = false;
+                        diagnostics.push(DoctorDiagnostic {
+                            category: "invariant",
+                            code: "GAMEPLAY_COUPLING_VIOLATION",
+                            severity: "error",
+                            path: display_rel.clone(),
+                            uid: None,
+                            message: format!(
+                                "forbidden gameplay-coupled symbol `{symbol}` found at line {line_no}"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    (boundary_ok, scanned_crates, scanned_files)
 }
