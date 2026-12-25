@@ -132,10 +132,10 @@ gh workflow run adhoc.yml --ref <branch> \
   -f setup_rust=false \
   -f cmd="python3 scripts/check_golden_replays.py --strict --json"
 
-# 4. Crate 边界与 CI 工作流静态卫生审计
+# 4. Crate 边界、黄金范例准入与 CI 工作流静态卫生审计
 gh workflow run adhoc.yml --ref <branch> \
   -f setup_rust=false \
-  -f cmd="python3 scripts/check_crate_boundaries.py --json && python3 scripts/check_ci_workflows.py --json"
+  -f cmd="python3 scripts/check_crate_boundaries.py --json && python3 scripts/check_examples_gate.py --json && python3 scripts/check_ci_workflows.py --json"
 
 # 5. 定向运行核心事件与动画模块单测（复用主干 Rust 只读缓存）
 gh workflow run adhoc.yml --ref <branch> \
@@ -163,5 +163,19 @@ gh run list --workflow=adhoc.yml --branch <branch> --limit 5
 gh run view <run_id> --log
 gh run view <run_id> --log-failed
 ```
+
+## 5. 黄金范例准入与三层仓库边界门禁（`check_examples_gate.py`）
+
+`scripts/check_examples_gate.py` 在 PR 规划与 M3 门禁阶段自动运行，用于守卫主仓黄金范例数量、零重型二进制美术资产与 CI 冒烟覆盖率。常见规则码与修复方式如下：
+
+| 规则码 | 触发原因 | 修复方式 |
+| :--- | :--- | :--- |
+| `golden_examples_max_count` | 主仓范例总数超过硬上限（8 个，目标 5–8 个） | 将持续演进的完整 Demo 迁出至独立 Demo 仓库（一项目一仓），主仓仅保留精简黄金范例。 |
+| `example_outside_facade_crate` | 在仓库根目录 `examples/` 或非 `crates/unbound-engine/examples/` 下新增示例 | 将轻量黄金范例统一收纳至 `crates/unbound-engine/examples/`。 |
+| `forbidden_binary_art_asset` | 主仓检出贴图/3D 模型/音频/字体/`.ubpk` 等重型二进制美术资产 | 移除二进制资产并改由程序化占位数据生成，大体积共享资产统一归口独立共享资源仓。 |
+| `oversized_example_file` | 单个范例文件体积超过 `256 KiB` | 拆离或精简嵌入数据，保持黄金范例极轻量。 |
+| `ci_missing_examples_compile_gate` | `.github/workflows/ci.yml` 缺少 `cargo check --workspace --examples` | 在 CI 门禁作业中恢复全工作区示例编译检查。 |
+| `ci_missing_examples_gate_script` | `.github/workflows/ci.yml` 未调用 `scripts/check_examples_gate.py` | 在 CI 工作流中恢复调用 `python3 scripts/check_examples_gate.py --json`。 |
+| `example_missing_ci_smoke` | 某主仓范例未在 `.github/workflows/ci.yml` 中配置 `--example <name> ... --headless` 冒烟步骤 | 在 `ci.yml` 中补充该范例的无头冒烟命令。 |
 
 更多错误码定义请参阅 [错误码与诊断参考](../reference/error-codes-and-diagnostics.md)。

@@ -67,7 +67,7 @@ jobs:
           run_m3_gate="false"
           while IFS= read -r path; do
             case "$path" in
-              .github/workflows/ci.yml|crates/unbound-engine/*|examples/*)
+              .github/workflows/ci.yml|crates/unbound-engine/*|crates/*/examples/*|examples/*|scripts/check_examples_gate.py|scripts/test_examples_gate.py)
                 run_m3_gate="true"
                 break
                 ;;
@@ -77,6 +77,13 @@ jobs:
           EOF
           echo "run_m3_gate=${run_m3_gate}" >> "$GITHUB_OUTPUT"
           echo "M3 跨子系统硬门禁触发状态：run_m3_gate=${run_m3_gate}"
+
+      - name: 校验黄金范例准入与零重资产门禁
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check_examples_gate.py --json
+          python3 -m unittest scripts/test_examples_gate.py
 
   pr-incremental-test:
     name: PR 受影响包增量测试
@@ -293,6 +300,17 @@ jobs:
             exit 1
           fi
           echo "OK: rapier3d 仅启用 enhanced-determinism + serde-serialize 且零 simd8"
+
+      - name: 校验黄金范例准入与全量示例编译门禁
+        shell: bash
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          set -euo pipefail
+          python3 scripts/check_examples_gate.py --json
+          cargo check --workspace --examples
+          cargo check -p unbound-engine --features editor --examples
 
       - name: 运行品类 A 黄金回放、性能预算与关键帧门禁（大群割草）
         env:

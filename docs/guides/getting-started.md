@@ -248,19 +248,37 @@ impl DesktopSliceApp {
 // }
 ```
 
+### 4.3 主仓黄金范例准入与三层仓库边界
+
+为兼顾主仓 CI 轻量化与 AI Agent / 开发者参考范例的长期可编译性，本仓库对示例、完整 Demo 与二进制美术资产实行三层边界治理：
+
+| 层次 | 归属位置 | 准入与维护约定 |
+| :--- | :--- | :--- |
+| **主仓黄金范例** | `crates/unbound-engine/examples/` | 严格控制在 **5–8 个极轻量范例（硬上限 8 个）**，仅使用程序化几何体或极轻占位数据（单文件 `<= 256 KiB`），**零重型二进制美术资产**；必须接入 CI 全量示例编译（`cargo check --workspace --examples`）与 `--headless` 无头冒烟门禁。 |
+| **独立 Demo 仓库** | 一项目一独立仓库（如 `unbound-ui/unbound-engine-demo-*`） | 所有持续打磨演进的玩法 Demo、风格化渲染 Showcase 或完整桌面游戏原型一律独立建仓，独立演进提交历史、Issue 与引擎 `rev` 升级节奏。 |
+| **独立共享资源仓库** | 独立共享资源仓（Git LFS / Releases） | 大体积 3D 模型、贴图、HDRI 与音频等二进制测试资产不进入代码仓，统一归口独立资源仓按需拉取缓存。 |
+
+新增或调整主仓范例时，必须通过静态准入门禁校验：
+
+```bash
+python3 scripts/check_examples_gate.py --json
+```
+
 ---
 
 ## 5. 日常开发与提交流程速查
 
 ```bash
-# 1. 全仓零告警静态检查（含 editor Feature 矩阵）
+# 1. 全仓零告警静态检查（含 editor Feature 矩阵与全量示例编译）
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p unbound-engine --features editor --all-targets -- -D warnings
+cargo check --workspace --examples
 
 # 2. 全仓无头测试（推荐 cargo-nextest）
 cargo nextest run --workspace
 
-# 3. 代码格式与仓库门禁自检
+# 3. 黄金范例准入、代码格式与仓库门禁自检
+python3 scripts/check_examples_gate.py --json
 cargo fmt --all -- --check
 just gate-check
 ```
