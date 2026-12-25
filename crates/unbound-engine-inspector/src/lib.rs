@@ -22,9 +22,14 @@ pub mod undo;
 pub mod overlay;
 
 #[cfg(feature = "editor")]
+pub mod controller;
+#[cfg(feature = "editor")]
 pub mod editor;
 
-pub use bisect::{DivergenceReport, LayerDivergence, ReplayBisector, ReplayCheckpoint};
+pub use bisect::{
+    DivergenceReport, EntityComponentDiff, LayerDivergence, MAX_TOP_ENTITY_DIFFS, ReplayBisector,
+    ReplayCheckpoint, compute_top_entity_diffs, format_input_window,
+};
 pub use error::InspectorError;
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
@@ -41,7 +46,14 @@ pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
 
 #[cfg(feature = "debug-overlay")]
 pub use overlay::{
-    DEFAULT_TIMING_WINDOW, DebugOverlayState, DebugOverlaySummary, FrameTimingStats,
+    DEFAULT_TIMING_WINDOW, DebugOverlayState, DebugOverlaySummary, DebugVizToggles,
+    FrameTimingStats,
+};
+
+#[cfg(feature = "editor")]
+pub use controller::{
+    EditorController, EditorHealth, EditorPieExitSummary, EntityBounds, PlayStepGateOutcome,
+    ViewportEntityObservation, ViewportObservationSnapshot,
 };
 
 #[cfg(feature = "editor")]

@@ -1292,3 +1292,411 @@ fn layer1_replay_bisect_pinpoints_single_tick_perturbation_in_256_ticks() {
         assert!(boundary_report.replay_evaluations <= 9);
     }
 }
+
+#[cfg(feature = "editor")]
+#[test]
+fn m3_editor_controller_gizmo_drag_coalescing_and_editing_play_gate() {
+    use unbound_engine_inspector::{EditorController, PlayStepGateOutcome};
+
+    let (registry, _) = build_registries();
+    let mut editing_app = EngineApp::new();
+    let initial_pos = Vec3::new(1.5, 2.5, -3.5);
+    let hero = editing_app.world_mut().spawn((
+        EntityName::new("GizmoHero"),
+        TransformProxy {
+            position: initial_pos,
+            scale: 1.0,
+            id_tag: 101,
+            enabled: true,
+        },
+    ));
+
+    let mut controller = EditorController::new("m3_scene");
+    controller.sync_hierarchy(editing_app.world());
+
+    // Editing-mode gameplay halt gate must reject play stepping without invoking the closure.
+    let mut stepped_in_editing = false;
+    let gate_outcome = controller
+        .step_play_guarded(&mut editing_app, |app| {
+            stepped_in_editing = true;
+            app.step_fixed_ticks(1);
+        })
+        .expect("editing play gate must return Halted rather than error");
+    assert_eq!(
+        gate_outcome,
+        PlayStepGateOutcome::Halted {
+            state: PieState::Editing,
+        }
+    );
+    assert!(!stepped_in_editing);
+    assert_eq!(editing_app.tick(), 0);
+
+    // 20 continuous Gizmo drag frames must coalesce into a single Undo entry.
+    let _merge_key = controller
+        .begin_gizmo_drag(hero, "TransformProxy", "position")
+        .expect("begin gizmo drag");
+    for step in 1..=20 {
+        let next_pos = Vec3::new(
+            initial_pos.x + (step as f32) * 0.25,
+            initial_pos.y + (step as f32) * 0.5,
+            initial_pos.z,
+        );
+        controller
+            .update_gizmo_drag(
+                editing_app.world_mut(),
+                &registry,
+                hero,
+                FieldValue::Vec3(next_pos),
+            )
+            .expect("update gizmo drag step");
+    }
+    assert!(controller.end_gizmo_drag().is_some());
+    assert_eq!(controller.undo_len(), 1);
+
+    let expected_final = Vec3::new(6.5, 12.5, -3.5);
+    assert_eq!(
+        registry
+            .get_field(editing_app.world(), hero, "TransformProxy", "position")
+            .expect("final dragged position"),
+        FieldValue::Vec3(expected_final)
+    );
+
+    // Single undo() must restore the exact pre-drag initial position.
+    let undone = controller
+        .undo(editing_app.world_mut(), &registry)
+        .expect("undo gizmo drag");
+    assert!(undone.is_some());
+    assert_eq!(controller.undo_len(), 0);
+    assert_eq!(controller.redo_len(), 1);
+    assert_eq!(
+        registry
+            .get_field(editing_app.world(), hero, "TransformProxy", "position")
+            .expect("restored initial position"),
+        FieldValue::Vec3(initial_pos)
+    );
+
+    // Single redo() must restore the final dragged position.
+    let redone = controller
+        .redo(editing_app.world_mut(), &registry)
+        .expect("redo gizmo drag");
+    assert!(redone.is_some());
+    assert_eq!(
+        registry
+            .get_field(editing_app.world(), hero, "TransformProxy", "position")
+            .expect("redone dragged position"),
+        FieldValue::Vec3(expected_final)
+    );
+}
+
+#[cfg(feature = "editor")]
+#[test]
+fn m3_editor_controller_pie_multiview_observe_panic_recovery_and_tainted_reload() {
+    use unbound_engine_inspector::{EditorController, EditorHealth, PlayStepGateOutcome};
+
+    let (inspector_reg, asset_reg) = build_registries();
+    let mut editing_app = EngineApp::new();
+    let hero = editing_app.world_mut().spawn((
+        EntityName::new("PieHero"),
+        TransformProxy {
+            position: Vec3::new(2.0, 4.0, 6.0),
+            scale: 2.0,
+            id_tag: 7,
+            enabled: true,
+        },
+    ));
+
+    let mut controller = EditorController::new("pie_scene");
+    controller.sync_hierarchy(editing_app.world());
+
+    // Record one editing Undo entry before entering PIE to verify zero Undo pollution.
+    let _ = controller
+        .begin_gizmo_drag(hero, "TransformProxy", "scale")
+        .expect("begin pre-pie edit");
+    controller
+        .update_gizmo_drag(
+            editing_app.world_mut(),
+            &inspector_reg,
+            hero,
+            FieldValue::F32(3.0),
+        )
+        .expect("apply pre-pie edit");
+    let _ = controller.end_gizmo_drag();
+    assert_eq!(controller.undo_len(), 1);
+
+    // Bind two independent read-only observer viewports.
+    controller.bind_observer_viewport(10, "MainPerspective");
+    controller.bind_observer_viewport(20, "TopDownOrthographic");
+    assert_eq!(controller.bound_observer_viewport_ids(), vec![10, 20]);
+
+    let mut physics = TrackedCoreParticipant::new("physics", 42);
+    let mut audio = TrackedCoreParticipant::new("audio", 84);
+
+    // 1. Enter PIE -> step -> multi-viewport observe -> panic at tick k -> zero-leak rollback.
+    let mut play_app = controller
+        .enter_pie(
+            &editing_app,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut audio],
+        )
+        .expect("enter pie via controller");
+    assert!(controller.is_playing());
+
+    physics.transient_count = 5;
+    audio.transient_count = 3;
+
+    let step_ok = controller
+        .step_play_guarded(&mut play_app, |app| {
+            app.step_fixed_ticks(3);
+            app.world_mut()
+                .for_each_deterministic_mut::<TransformProxy>(|_e, tf| {
+                    tf.position.x += 10.0;
+                });
+        })
+        .expect("step play ticks");
+    assert_eq!(step_ok, PlayStepGateOutcome::Stepped);
+
+    let obs_main = controller
+        .observe_play_viewport(10, &play_app, &inspector_reg)
+        .expect("observe main viewport");
+    let obs_top = controller
+        .observe_play_viewport(20, &play_app, &inspector_reg)
+        .expect("observe top viewport");
+    assert_eq!(obs_main.tick, 3);
+    assert_eq!(obs_top.tick, 3);
+    assert_eq!(obs_main.entities.len(), 1);
+    assert_eq!(obs_main.entities[0].bounds, obs_top.entities[0].bounds);
+    // Position moved from (2, 4, 6) to (12, 4, 6) with scale 3.0 -> half-extent 1.5.
+    assert_eq!(obs_main.entities[0].bounds.min, [10.5, 2.5, 4.5]);
+    assert_eq!(obs_main.entities[0].bounds.max, [13.5, 5.5, 7.5]);
+    // Multi-viewport observation must never pollute the editing Undo stack.
+    assert_eq!(controller.undo_len(), 1);
+
+    // Inject panic at tick k.
+    let panic_outcome = controller
+        .step_play_guarded(&mut play_app, |_app| {
+            panic!("injected gameplay panic at tick k");
+        })
+        .expect("catch_unwind must intercept panic");
+    assert!(matches!(
+        panic_outcome,
+        PlayStepGateOutcome::Panicked { ref reason } if reason.contains("injected gameplay panic")
+    ));
+
+    // Additional stepping while Aborted must be rejected by the halt gate.
+    let halted_after_panic = controller
+        .step_play_guarded(&mut play_app, |app| {
+            app.step_fixed_ticks(1);
+        })
+        .expect("aborted state must halt stepping");
+    assert!(matches!(
+        halted_after_panic,
+        PlayStepGateOutcome::Halted {
+            state: PieState::Aborted { .. }
+        }
+    ));
+
+    let exit_summary = controller
+        .exit_pie(
+            &mut editing_app,
+            play_app,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut audio],
+        )
+        .expect("exit pie after panic");
+    assert!(exit_summary.report.recovered_from_panic);
+    assert!(exit_summary.report.is_zero_leak());
+    assert!(!exit_summary.forced_taint_reload);
+    assert_eq!(exit_summary.health, EditorHealth::Healthy);
+    assert!(controller.health().is_healthy());
+    assert_eq!(controller.undo_len(), 1);
+    assert_eq!(*controller.pie_state(), PieState::Editing);
+
+    // 2. Artificial participant leak must mark EditorHealth::Tainted and force .scene.ron reload.
+    let mut leaky = TrackedCoreParticipant::new("leaky_nav", 77);
+    leaky.simulate_leak = true;
+    let play_app_leak = controller
+        .enter_pie(
+            &editing_app,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut leaky],
+        )
+        .expect("enter pie for taint test");
+    leaky.transient_count = 9;
+
+    let taint_summary = controller
+        .exit_pie(
+            &mut editing_app,
+            play_app_leak,
+            &inspector_reg,
+            &asset_reg,
+            &mut [&mut physics, &mut leaky],
+        )
+        .expect("exit pie with artificial leak");
+    assert!(!taint_summary.report.is_zero_leak());
+    assert!(taint_summary.forced_taint_reload);
+    assert!(taint_summary.report.reloaded_from_auto_snapshot);
+    assert!(taint_summary.report.world_hash_matched);
+    assert!(taint_summary.health.is_tainted());
+    assert!(controller.health().is_tainted());
+    assert!(matches!(
+        controller.health(),
+        EditorHealth::Tainted { reason } if reason.contains("leaky_nav")
+    ));
+    assert_eq!(controller.undo_len(), 1);
+}
+
+#[cfg(feature = "debug-overlay")]
+#[test]
+fn m3_debug_viz_toggles_switch_summary_and_reset_zero_leak() {
+    use unbound_engine_inspector::{DebugOverlayState, DebugVizToggles};
+
+    let mut overlay = DebugOverlayState::new();
+    let default_toggles = overlay.viz_toggles();
+    assert_eq!(default_toggles, DebugVizToggles::default());
+    assert!(!default_toggles.physics_kcc);
+    assert!(!default_toggles.camera_arm);
+    assert!(!default_toggles.navmesh);
+    assert!(!default_toggles.flow_field);
+    assert!(!default_toggles.skin_bounds);
+    assert!(!default_toggles.any_enabled());
+
+    {
+        let toggles = overlay.viz_toggles_mut();
+        toggles.physics_kcc = true;
+        toggles.camera_arm = true;
+        toggles.navmesh = true;
+        toggles.flow_field = true;
+        toggles.skin_bounds = true;
+    }
+    assert!(overlay.viz_toggles().any_enabled());
+
+    let summary = overlay.summary();
+    assert!(summary.viz_toggles.physics_kcc);
+    assert!(summary.viz_toggles.camera_arm);
+    assert!(summary.viz_toggles.navmesh);
+    assert!(summary.viz_toggles.flow_field);
+    assert!(summary.viz_toggles.skin_bounds);
+
+    overlay.reset();
+    let cleared = overlay.viz_toggles();
+    assert_eq!(cleared, DebugVizToggles::new());
+    assert!(!cleared.any_enabled());
+    assert_eq!(overlay.summary().viz_toggles, DebugVizToggles::new());
+}
+
+#[test]
+fn m3_divergence_report_input_window_and_top5_entity_diffs_byte_deterministic() {
+    use unbound_engine_core::{LayeredWorldHash, blake3_hash};
+    use unbound_engine_inspector::{
+        DivergenceReport, EntityComponentDiff, MAX_TOP_ENTITY_DIFFS, compute_top_entity_diffs,
+        format_input_window,
+    };
+
+    let (registry, _) = build_registries();
+    let mut expected_app = EngineApp::new();
+    let mut actual_app = EngineApp::new();
+
+    // Spawn 7 entities so more than 5 component diffs occur and truncation + sorting are tested.
+    for idx in 0..7_u32 {
+        let base_pos = Vec3::new(idx as f32, 0.0, 0.0);
+        let _ = expected_app.world_mut().spawn((
+            EntityName::new(format!("Unit_{idx}")),
+            TransformProxy {
+                position: base_pos,
+                scale: 1.0,
+                id_tag: u64::from(idx),
+                enabled: true,
+            },
+        ));
+        let _ = actual_app.world_mut().spawn((
+            EntityName::new(format!("Unit_{idx}")),
+            TransformProxy {
+                position: Vec3::new(base_pos.x + 0.5, 0.0, 0.0),
+                scale: 1.0,
+                id_tag: u64::from(idx),
+                enabled: true,
+            },
+        ));
+    }
+
+    let inspector = HeadlessInspector::with_registry(registry);
+    let expected_summary = inspector.snapshot_world(&expected_app, &EntityQuery::default());
+    let actual_summary = inspector.snapshot_world(&actual_app, &EntityQuery::default());
+
+    let top_diffs = compute_top_entity_diffs(&expected_summary.entities, &actual_summary.entities);
+    assert_eq!(top_diffs.len(), MAX_TOP_ENTITY_DIFFS);
+    for pair in top_diffs.windows(2) {
+        assert!(
+            (pair[0].entity_bits, &pair[0].component, &pair[0].field)
+                <= (pair[1].entity_bits, &pair[1].component, &pair[1].field)
+        );
+    }
+
+    let first_tick = 173_u64;
+    let input_window = format_input_window(first_tick, |t| format!("move_x=1.0,jump={}", t % 2));
+    assert_eq!(input_window.len(), 6);
+    assert_eq!(input_window[0], "tick=168: move_x=1.0,jump=0");
+    assert_eq!(input_window[5], "tick=173: move_x=1.0,jump=1");
+
+    let expected_hash = LayeredWorldHash::from_layers(
+        blake3_hash(b"ecs_expected"),
+        blake3_hash(b"phys_same"),
+        blake3_hash(b"nav_same"),
+        blake3_hash(b"input_same"),
+        blake3_hash(b"rng_same"),
+        blake3_hash(b"anim_same"),
+    );
+    let actual_hash = LayeredWorldHash::from_layers(
+        blake3_hash(b"ecs_actual"),
+        blake3_hash(b"phys_same"),
+        blake3_hash(b"nav_same"),
+        blake3_hash(b"input_same"),
+        blake3_hash(b"rng_same"),
+        blake3_hash(b"anim_same"),
+    );
+
+    let report = DivergenceReport::from_hashes(0, 255, first_tick, 8, &expected_hash, &actual_hash)
+        .with_input_window(input_window)
+        .with_top_entity_diffs(top_diffs);
+
+    assert_eq!(report.input_window.len(), 6);
+    assert_eq!(report.top_entity_diffs.len(), 5);
+    assert!(
+        report
+            .top_entity_diffs
+            .iter()
+            .all(|d: &EntityComponentDiff| d.component == "TransformProxy" && d.field == "position")
+    );
+
+    // Two consecutive JSON and RON exports must be byte-identical and round-trip cleanly.
+    let json_a = report.to_json().expect("divergence report json a");
+    let json_b = report.to_json().expect("divergence report json b");
+    assert_eq!(json_a, json_b);
+    assert_eq!(
+        DivergenceReport::from_json(&json_a).expect("divergence report from json"),
+        report
+    );
+
+    let ron_a = report.to_ron().expect("divergence report ron a");
+    let ron_b = report.to_ron().expect("divergence report ron b");
+    assert_eq!(ron_a, ron_b);
+    assert_eq!(
+        DivergenceReport::from_ron(&ron_a).expect("divergence report from ron"),
+        report
+    );
+
+    // Backward compatibility: legacy JSON without new fields must still parse.
+    let mut legacy_val: serde_json::Value =
+        serde_json::from_str(&json_a).expect("parse report json value");
+    let obj = legacy_val.as_object_mut().expect("json object");
+    let _ = obj.remove("input_window");
+    let _ = obj.remove("top_entity_diffs");
+    let legacy_json = serde_json::to_string(&legacy_val).expect("serialize legacy json");
+    let parsed_legacy =
+        DivergenceReport::from_json(&legacy_json).expect("legacy divergence report must parse");
+    assert!(parsed_legacy.input_window.is_empty());
+    assert!(parsed_legacy.top_entity_diffs.is_empty());
+}
