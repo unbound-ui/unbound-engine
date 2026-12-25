@@ -138,7 +138,10 @@ fn hud_pool_500_dynamic_items_high_frequency_recycle_zero_residual_and_determini
                     tag: wave * 100 + (j % 10),
                     value: (wave as f32) * 10.0 + j as f32,
                     label: if j % 3 == 0 { "W5_HIT" } else { "W5_BUFF" },
-                    origin: Vec2::new(100.0 + (j % 20) as f32 * 40.0, 120.0 + (j / 20) as f32 * 30.0),
+                    origin: Vec2::new(
+                        100.0 + (j % 20) as f32 * 40.0,
+                        120.0 + (j / 20) as f32 * 30.0,
+                    ),
                     velocity: Vec2::new(4.0, -28.0),
                     lifetime_secs: 0.2 + (j % 6) as f32 * 0.08,
                     clock: if j % 4 == 0 {

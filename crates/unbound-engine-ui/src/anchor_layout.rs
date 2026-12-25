@@ -474,9 +474,10 @@ pub fn resolve_floating_anchors_batch(
     out.reserve(ordered.len());
 
     for item in ordered {
-        let request = TooltipAnchorRequest::at_point(item.anchor_position, item.size, item.preferred)
-            .with_gap(item.gap)
-            .with_safe_margin(config.safe_margin);
+        let request =
+            TooltipAnchorRequest::at_point(item.anchor_position, item.size, item.preferred)
+                .with_gap(item.gap)
+                .with_safe_margin(config.safe_margin);
         let base = resolve_tooltip_anchor(request, metrics);
 
         let mut final_rect = base.rect;
@@ -493,12 +494,7 @@ pub fn resolve_floating_anchors_batch(
             let mut resolved_without_overlap = false;
 
             // 先尝试其余三个方向，若翻转到安全区内即可零重叠则优先采用。
-            let anchor = FloatingRect::new(
-                request.anchor_rect.x,
-                request.anchor_rect.y,
-                0.0,
-                0.0,
-            );
+            let anchor = FloatingRect::new(request.anchor_rect.x, request.anchor_rect.y, 0.0, 0.0);
             let gap = sanitize_non_neg(item.gap);
             for alt in item.preferred.fallback_order() {
                 if alt == base.placement {
@@ -727,12 +723,7 @@ fn raw_origin_for_placement(
     Vec2::new(sanitize_coord(x), sanitize_coord(y))
 }
 
-fn clamp_panel_origin(
-    raw: Vec2,
-    panel_w: f32,
-    panel_h: f32,
-    bounds: FloatingRect,
-) -> (Vec2, bool) {
+fn clamp_panel_origin(raw: Vec2, panel_w: f32, panel_h: f32, bounds: FloatingRect) -> (Vec2, bool) {
     let bounds_max = bounds.max();
     let max_x = bounds_max.x - panel_w;
     let max_y = bounds_max.y - panel_h;
