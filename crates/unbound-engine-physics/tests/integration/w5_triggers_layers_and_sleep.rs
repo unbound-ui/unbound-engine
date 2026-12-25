@@ -34,11 +34,10 @@ fn assert_strictly_sorted_unique<T: Ord + std::fmt::Debug>(items: &[T], label: &
 
 #[test]
 fn contact_and_sensor_events_total_order_and_enter_stay_exit_lifecycle() {
-    let run_once = || -> (
-        [u8; 32],
-        Vec<(u32, Vec<CollisionEvent>, Vec<SensorEvent>)>,
-        Vec<(u32, Vec<ActiveContact>, Vec<ActiveSensorOverlap>)>,
-    ) {
+    type EventRecord = (u32, Vec<CollisionEvent>, Vec<SensorEvent>);
+    type ActiveRecord = (u32, Vec<ActiveContact>, Vec<ActiveSensorOverlap>);
+
+    let run_once = || -> ([u8; 32], Vec<EventRecord>, Vec<ActiveRecord>) {
         let dt = 1.0 / 60.0;
         let mut world = World::new();
         let mut dirty = DirtySet::new();
