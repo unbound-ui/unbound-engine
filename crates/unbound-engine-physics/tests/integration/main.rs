@@ -5,6 +5,7 @@
 //! 动态平台单权威位移与偏航、推箱重叠边界、高速 4 子步防穿墙）。
 
 mod spatial_kcc_stress;
+mod w5_ccd_batch_queries;
 
 use glam::{Quat, Vec3};
 use std::fs;
