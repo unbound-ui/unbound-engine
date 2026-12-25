@@ -3,14 +3,20 @@
 //! deterministic `ChordComboRecognizer`, sparse `.replay` with 6-layer
 //! `LayeredWorldHash` checkpoints, and `PieParticipant` zero-leak lifecycle.
 
+pub mod accessibility;
 pub mod action_map;
 pub mod combo;
 pub mod error;
 pub mod gamepad;
 pub mod queue;
 pub mod replay;
+pub mod replay_codec;
 pub mod types;
 
+pub use accessibility::{
+    DeadzonePreset, DeadzoneShape, HoldToToggleRule, InputAccessibilityLayer, ResponseCurve,
+    StickResponseConfig, ToggleFocusPolicy,
+};
 pub use action_map::{
     ActionBinding, ActionKind, ActionMap, ActionRebindProfile, BindingConflict, BindingOverride,
     BindingPatch, BindingSource, DigitalBinding, InputContext, InputContextId, InputContextStack,
@@ -37,6 +43,10 @@ pub use replay::{
     ReplayRecorder, ReplayStats, bisect_divergent_tick, fold_blake3_to_u64,
     locate_divergence_bracket,
 };
+pub use replay_codec::{
+    INPUT_STREAM_MAGIC, INPUT_STREAM_VERSION, InputReplayCodec, InputStreamHeader,
+    MAX_INPUT_STREAM_EVENTS, TickInputEvent,
+};
 pub use types::{
     ActionId, ActionSnapshot, ActionValue, AnalogDeadzoneConfig, DeadzoneConfig, DigitalState,
     GamepadAxis, GamepadButton, GamepadId, InputSourceKind, KeyCode, MouseButton,
@@ -61,6 +71,7 @@ struct InputPieSnapshot {
     active_context_ids: Vec<InputContextId>,
     active_source: InputSourceKind,
     chord_combo: ChordComboRecognizer,
+    accessibility: InputAccessibilityLayer,
 }
 
 /// Primary L1 input resource stored inside `EngineApp::resources()`.
@@ -71,6 +82,7 @@ pub struct InputRuntime {
     pub queue: PendingInputQueue,
     pub buffer: ActionBuffer,
     pub chord_combo: ChordComboRecognizer,
+    pub accessibility: InputAccessibilityLayer,
     pub current_snapshot: ActionSnapshot,
     pie_snapshot: Option<InputPieSnapshot>,
 }
@@ -85,6 +97,7 @@ impl InputRuntime {
             queue: PendingInputQueue::new(),
             buffer: ActionBuffer::new(),
             chord_combo: ChordComboRecognizer::new(),
+            accessibility: InputAccessibilityLayer::new(),
             current_snapshot: ActionSnapshot::default(),
             pie_snapshot: None,
         }
@@ -119,12 +132,16 @@ impl InputRuntime {
         tick: u64,
         is_first_fixed_tick_in_frame: bool,
     ) -> &ActionSnapshot {
-        let snapshot = self.queue.consume_for_tick(
+        let mut snapshot = self.queue.consume_for_tick(
             tick,
             is_first_fixed_tick_in_frame,
             &self.action_map,
             &mut self.context_stack,
         );
+        if !self.accessibility.is_pristine() {
+            let focus_lost = self.queue.last_tick_lost_focus();
+            self.accessibility.apply_snapshot(&mut snapshot, focus_lost);
+        }
         self.buffer.record_snapshot(&snapshot);
         self.current_snapshot = snapshot;
         &self.current_snapshot
@@ -150,6 +167,7 @@ impl InputRuntime {
         self.queue.reset_pie_state();
         self.buffer.clear();
         self.chord_combo.reset_for_pie();
+        self.accessibility.reset_for_pie();
         self.context_stack.clear_swallowed();
         self.current_snapshot = ActionSnapshot::default();
         if let Some(ref snapshot) = self.pie_snapshot {
@@ -174,6 +192,9 @@ impl InputRuntime {
         if !self.chord_combo.is_pristine() {
             hasher.write_u64(self.chord_combo.state_hash_u64());
         }
+        if !self.accessibility.is_pristine() {
+            hasher.write_u64(self.accessibility.state_hash_u64());
+        }
         hasher.finish()
     }
 
@@ -188,6 +209,9 @@ impl InputRuntime {
         self.current_snapshot.write_blake3(&mut hasher);
         if !self.chord_combo.is_pristine() {
             self.chord_combo.write_blake3(&mut hasher);
+        }
+        if !self.accessibility.is_pristine() {
+            self.accessibility.write_blake3(&mut hasher);
         }
         hasher.finalize()
     }
@@ -204,6 +228,7 @@ impl PieParticipant for InputRuntime {
             active_context_ids: self.context_stack.active_ids().to_vec(),
             active_source: self.queue.active_source(),
             chord_combo: self.chord_combo.clone(),
+            accessibility: self.accessibility.clone(),
         });
     }
 
@@ -220,6 +245,8 @@ impl PieParticipant for InputRuntime {
             self.queue.set_active_source(snapshot.active_source);
             self.chord_combo = snapshot.chord_combo;
             self.chord_combo.reset_for_pie();
+            self.accessibility = snapshot.accessibility;
+            self.accessibility.reset_for_pie();
         }
     }
 

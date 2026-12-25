@@ -63,6 +63,7 @@ pub struct PendingInputQueue {
     gamepad_axes: BTreeMap<(GamepadId, GamepadAxis), f32>,
     mouse_delta_accum: Vec2,
     active_source: InputSourceKind,
+    last_tick_lost_focus: bool,
 }
 
 impl PendingInputQueue {
@@ -117,6 +118,12 @@ impl PendingInputQueue {
         self.active_source = source;
     }
 
+    /// 返回最近一次消费 Tick 是否处理了窗口失焦事件（供无障碍 Hold-to-Toggle 联动）。
+    #[must_use]
+    pub const fn last_tick_lost_focus(&self) -> bool {
+        self.last_tick_lost_focus
+    }
+
     /// Clears all pending events, held states, and analog axes (used on PIE exit/reset).
     pub fn reset_pie_state(&mut self) {
         self.pending.clear();
@@ -126,6 +133,7 @@ impl PendingInputQueue {
         self.gamepad_axes.clear();
         self.mouse_delta_accum = Vec2::ZERO;
         self.active_source = InputSourceKind::default();
+        self.last_tick_lost_focus = false;
     }
 
     /// Consumes pending events (if `is_first_fixed_tick_in_frame`) and evaluates `ActionSnapshot`.
@@ -139,6 +147,7 @@ impl PendingInputQueue {
         let mut just_pressed = BTreeSet::<DigitalBinding>::new();
         let mut just_released = BTreeSet::<DigitalBinding>::new();
         self.mouse_delta_accum = Vec2::ZERO;
+        self.last_tick_lost_focus = false;
 
         if is_first_fixed_tick_in_frame {
             let drained = std::mem::take(&mut self.pending);
@@ -218,6 +227,7 @@ impl PendingInputQueue {
                         self.gamepad_axes.insert((id, axis), clean);
                     }
                     RawInputEvent::WindowFocusChanged { focused: false } => {
+                        self.last_tick_lost_focus = true;
                         let released_keys = std::mem::take(&mut self.held_keys);
                         for code in released_keys {
                             let binding = DigitalBinding::Key(code);

@@ -1,5 +1,6 @@
 //! Consolidated headless integration tests for `unbound-engine-input`.
 
+mod accessibility_replay_codec;
 mod chord_rebind_focus;
 
 use std::collections::BTreeMap;
