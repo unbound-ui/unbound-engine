@@ -171,10 +171,17 @@ fn floating_text_500_items_dual_run_bit_exact_backpressure_merge_and_avoidance()
                 } else {
                     2000 + wave * 200 + i
                 };
-                let origin = Vec2::new(
-                    200.0 + ((i % 20) as f32) * 32.0,
-                    180.0 + ((i / 20) as f32) * 28.0,
-                );
+                let origin = if i < 40 {
+                    Vec2::new(
+                        200.0 + ((i % 10) as f32) * 40.0 + ((i / 10) as f32) * 3.0,
+                        180.0 + ((i / 10) as f32) * 2.0,
+                    )
+                } else {
+                    Vec2::new(
+                        200.0 + ((i % 20) as f32) * 32.0,
+                        180.0 + ((i / 20) as f32) * 28.0,
+                    )
+                };
                 let clock = if i % 6 == 0 {
                     HudAnimClockKind::Unscaled
                 } else {
