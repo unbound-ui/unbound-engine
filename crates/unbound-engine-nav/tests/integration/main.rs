@@ -21,6 +21,8 @@ use unbound_engine_nav::{
     compute_crowd_velocities_into, is_due_on_tick, sample_link_arc,
 };
 
+mod w5_hierarchical_formation;
+
 thread_local! {
     static COUNT_ALLOCS: Cell<bool> = const { Cell::new(false) };
     static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };

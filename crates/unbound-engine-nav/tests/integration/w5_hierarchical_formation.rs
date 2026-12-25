@@ -461,7 +461,7 @@ fn formation_march_200_units_deterministic_and_non_overlapping() {
         let dt = 1.0_f32 / 30.0;
         let move_speed = 9.0_f32;
 
-        for _tick in 0..120 {
+        for _tick in 0..180 {
             for (i, body) in bodies.iter_mut().enumerate() {
                 let slot_idx = assignments[i].unwrap_or(0);
                 let target = slots[slot_idx].world_pos;
