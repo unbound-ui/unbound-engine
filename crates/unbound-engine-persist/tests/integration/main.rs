@@ -7,6 +7,7 @@
 //! 4. 跨平台目录定位 + 同目录临时文件原子落盘 + `.bak` 滚动备份与主档损坏回退。
 
 mod adversarial_and_migration;
+mod atomic_saves_and_slots;
 
 use std::collections::BTreeMap;
 use std::fs;
