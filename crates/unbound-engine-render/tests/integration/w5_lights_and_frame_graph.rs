@@ -299,7 +299,12 @@ fn w5_light_culling_sanitizes_or_rejects_malformed_non_finite_inputs_without_pan
         assert!(light.position.is_finite());
         assert!(light.direction.is_finite());
         assert!((light.direction.length() - 1.0).abs() < 1e-4);
-        assert!(light.color.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)));
+        assert!(
+            light
+                .color
+                .iter()
+                .all(|c| c.is_finite() && (0.0..=1.0).contains(c))
+        );
         assert!(light.intensity.is_finite() && light.intensity > 0.0);
         assert!(light.range.is_finite() && light.range >= 0.0);
         assert!(light.inner_cone_angle_rad.is_finite() && light.inner_cone_angle_rad >= 0.0);

@@ -476,7 +476,9 @@ impl HeadlessFrameGraph {
                         .get(reader)
                         .is_some_and(|set| set.contains(writer));
                     if !reader_precedes_writer {
-                        adj.entry(writer.clone()).or_default().insert(reader.clone());
+                        adj.entry(writer.clone())
+                            .or_default()
+                            .insert(reader.clone());
                     }
                 }
             }
