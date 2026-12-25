@@ -1748,8 +1748,9 @@ impl NavRuntime {
             let agent_pos = sanitize_vec3(agent.position);
             let to_target = horizontal_intent_dir(agent_pos, base, agent.current_target);
             let active_mode = entry.deadlock_mode;
+            let active_attempt = entry.deadlock_attempt.saturating_sub(1);
             let side_sign = if handle
-                .wrapping_add(u64::from(entry.deadlock_attempt))
+                .wrapping_add(u64::from(active_attempt))
                 .is_multiple_of(2)
             {
                 1.0_f32

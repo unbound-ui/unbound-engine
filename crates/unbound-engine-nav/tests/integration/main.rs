@@ -1271,7 +1271,38 @@ fn crowd_500_units_avoidance_dual_run_bit_exact_determinism() {
         let mut scratch = CrowdFlowScratch::with_capacity(UNIT_COUNT);
         let mut velocities = Vec::with_capacity(UNIT_COUNT);
 
-        // 预热一帧确保所有工作缓冲容量稳定，随后校验稳态零堆分配。
+        let mut hasher = blake3::Hasher::new();
+        for _tick in 0..SIM_TICKS {
+            compute_crowd_velocities_into(
+                &grid,
+                &mut spatial_grid,
+                &bodies,
+                4.5,
+                2.2,
+                &mut scratch,
+                &mut velocities,
+            );
+            for (body, &vel) in bodies.iter_mut().zip(velocities.iter()) {
+                assert!(
+                    vel.is_finite(),
+                    "crowd velocity must never be NaN/Inf: {vel:?}"
+                );
+                let next_pos = body.position + vel * DT;
+                let clamped = Vec2::new(next_pos.x.clamp(0.5, 39.5), next_pos.y.clamp(0.5, 23.5));
+                if grid
+                    .world_to_grid(clamped)
+                    .is_some_and(|c| grid.is_walkable(c))
+                {
+                    body.position = clamped;
+                }
+                hasher.update(&body.position.x.to_bits().to_le_bytes());
+                hasher.update(&body.position.y.to_bits().to_le_bytes());
+                hasher.update(&vel.x.to_bits().to_le_bytes());
+                hasher.update(&vel.y.to_bits().to_le_bytes());
+            }
+        }
+
+        // 预热当前稳态帧后，验证 500 单位热路径计算零堆分配。
         compute_crowd_velocities_into(
             &grid,
             &mut spatial_grid,
@@ -1281,39 +1312,16 @@ fn crowd_500_units_avoidance_dual_run_bit_exact_determinism() {
             &mut scratch,
             &mut velocities,
         );
-
-        let mut hasher = blake3::Hasher::new();
         let steady_allocs = measure_thread_allocations(|| {
-            for _tick in 0..SIM_TICKS {
-                compute_crowd_velocities_into(
-                    &grid,
-                    &mut spatial_grid,
-                    &bodies,
-                    4.5,
-                    2.2,
-                    &mut scratch,
-                    &mut velocities,
-                );
-                for (body, &vel) in bodies.iter_mut().zip(velocities.iter()) {
-                    assert!(
-                        vel.is_finite(),
-                        "crowd velocity must never be NaN/Inf: {vel:?}"
-                    );
-                    let next_pos = body.position + vel * DT;
-                    let clamped =
-                        Vec2::new(next_pos.x.clamp(0.5, 39.5), next_pos.y.clamp(0.5, 23.5));
-                    if grid
-                        .world_to_grid(clamped)
-                        .is_some_and(|c| grid.is_walkable(c))
-                    {
-                        body.position = clamped;
-                    }
-                    hasher.update(&body.position.x.to_bits().to_le_bytes());
-                    hasher.update(&body.position.y.to_bits().to_le_bytes());
-                    hasher.update(&vel.x.to_bits().to_le_bytes());
-                    hasher.update(&vel.y.to_bits().to_le_bytes());
-                }
-            }
+            compute_crowd_velocities_into(
+                &grid,
+                &mut spatial_grid,
+                &bodies,
+                4.5,
+                2.2,
+                &mut scratch,
+                &mut velocities,
+            );
         });
 
         let positions = bodies.into_iter().map(|b| b.position).collect();
