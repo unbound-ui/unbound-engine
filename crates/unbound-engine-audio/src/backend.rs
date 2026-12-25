@@ -79,6 +79,8 @@ pub(crate) struct BackendPlayParams {
     pub(crate) loop_config: LoopConfig,
     pub(crate) pcm: Option<(Vec<f32>, u32)>,
     pub(crate) file_path: Option<PathBuf>,
+    pub(crate) occlusion_factor: f32,
+    pub(crate) suggested_lpf_cutoff_hz: f32,
 }
 
 /// 内部音频服务后端抽象 trait（由 `AudioService` 持有，不泄漏底层 `kira` 类型）。
@@ -90,12 +92,28 @@ pub(crate) trait AudioServiceBackend: Send {
     fn stop_all(&mut self, fade_out_ms: u32);
     fn set_master_volume(&mut self, linear_gain: f32);
     fn set_bus_volume(&mut self, bus: AudioBus, linear_gain: f32);
+    fn set_voice_occlusion(
+        &mut self,
+        _voice_id: u64,
+        _occlusion_factor: f32,
+        _suggested_lpf_cutoff_hz: f32,
+    ) {
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NullVoiceRecord {
+    bus: AudioBus,
+    #[allow(dead_code)]
+    occlusion_factor: f32,
+    #[allow(dead_code)]
+    suggested_lpf_cutoff_hz: f32,
 }
 
 /// 纯 CPU 无头 `NullServiceBackend`（记录活跃声部状态，零系统音频硬件依赖）。
 #[derive(Debug, Default)]
 pub(crate) struct NullServiceBackend {
-    active_voices: BTreeMap<u64, AudioBus>,
+    active_voices: BTreeMap<u64, NullVoiceRecord>,
 }
 
 impl NullServiceBackend {
@@ -112,7 +130,14 @@ impl AudioServiceBackend for NullServiceBackend {
     }
 
     fn play(&mut self, params: BackendPlayParams) -> Result<(), AudioError> {
-        self.active_voices.insert(params.voice_id, params.bus);
+        self.active_voices.insert(
+            params.voice_id,
+            NullVoiceRecord {
+                bus: params.bus,
+                occlusion_factor: params.occlusion_factor,
+                suggested_lpf_cutoff_hz: params.suggested_lpf_cutoff_hz,
+            },
+        );
         Ok(())
     }
 
@@ -121,8 +146,7 @@ impl AudioServiceBackend for NullServiceBackend {
     }
 
     fn stop_bus(&mut self, bus: AudioBus, _fade_out_ms: u32) {
-        self.active_voices
-            .retain(|_, active_bus| *active_bus != bus);
+        self.active_voices.retain(|_, record| record.bus != bus);
     }
 
     fn stop_all(&mut self, _fade_out_ms: u32) {
@@ -132,6 +156,18 @@ impl AudioServiceBackend for NullServiceBackend {
     fn set_master_volume(&mut self, _linear_gain: f32) {}
 
     fn set_bus_volume(&mut self, _bus: AudioBus, _linear_gain: f32) {}
+
+    fn set_voice_occlusion(
+        &mut self,
+        voice_id: u64,
+        occlusion_factor: f32,
+        suggested_lpf_cutoff_hz: f32,
+    ) {
+        if let Some(record) = self.active_voices.get_mut(&voice_id) {
+            record.occlusion_factor = occlusion_factor;
+            record.suggested_lpf_cutoff_hz = suggested_lpf_cutoff_hz;
+        }
+    }
 }
 
 /// 根据编译特性与运行时驱动策略构造 `kira 0.12.x` 硬件后端（不可用时返回错误以便上层降级）。

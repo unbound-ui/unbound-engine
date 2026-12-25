@@ -39,7 +39,9 @@ pub use server::{AssetServer, AssetsPlugin};
 pub use uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
 pub use vfs::{
     AssetSource, COOK_PACK_MAGIC, COOK_PACK_VERSION, CookOptions, CookReport, DevFsSource,
-    PipelineMode, ShipVfsSource, cook_directory, cook_directory_to_bytes, validate_asset_directory,
+    PipelineMode, ShipVfsSource, UbpkDiffEntry, UbpkManifestDiff, UbpkModifiedEntry,
+    cook_directory, cook_directory_to_bytes, diff_ship_vfs, diff_ubpk_bytes,
+    validate_asset_directory,
 };
 
 /// L1 资产子系统标识标记类型。

@@ -27,6 +27,8 @@ pub const COOK_PACK_MAGIC: &[u8; 4] = b"UBPK";
 /// Ship Cook 二进制包当前格式版本号。
 pub const COOK_PACK_VERSION: u32 = 1;
 
+const COOK_PACK_HEADER_LEN: usize = 20;
+
 /// 资产管线运行模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelineMode {
@@ -423,6 +425,401 @@ pub fn cook_directory_to_bytes(
     Ok(archive)
 }
 
+/// Single entry summary in a `.ubpk` manifest diff (`added`, `removed`, or `unchanged`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UbpkDiffEntry {
+    /// Stable asset unique identifier.
+    pub uid: AssetUid,
+    /// Logical asset category.
+    pub kind: AssetKind,
+    /// Normalized relative asset path.
+    pub path: String,
+    /// Raw 32-byte BLAKE3 digest of the asset payload.
+    pub blake3: [u8; 32],
+    /// Payload size in bytes.
+    pub byte_len: u64,
+}
+
+/// Entry summary for an asset present in both `.ubpk` archives with content, path, or kind changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UbpkModifiedEntry {
+    /// Stable asset unique identifier.
+    pub uid: AssetUid,
+    /// Logical asset category in the new archive.
+    pub kind: AssetKind,
+    /// Normalized relative asset path in the old archive.
+    pub old_path: String,
+    /// Normalized relative asset path in the new archive.
+    pub new_path: String,
+    /// Raw 32-byte BLAKE3 digest of the old payload.
+    pub old_blake3: [u8; 32],
+    /// Raw 32-byte BLAKE3 digest of the new payload.
+    pub new_blake3: [u8; 32],
+    /// Payload size in bytes in the old archive.
+    pub old_byte_len: u64,
+    /// Payload size in bytes in the new archive.
+    pub new_byte_len: u64,
+    /// Signed payload size delta (`new_byte_len - old_byte_len`).
+    pub byte_delta: i64,
+}
+
+/// Deterministic manifest diff between two `.ubpk` archives or [`ShipVfsSource`] instances.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UbpkManifestDiff {
+    /// BLAKE3 digest of the old `.ubpk` archive.
+    pub old_archive_blake3: [u8; 32],
+    /// BLAKE3 digest of the new `.ubpk` archive.
+    pub new_archive_blake3: [u8; 32],
+    /// Total byte length of the old `.ubpk` archive.
+    pub old_total_bytes: u64,
+    /// Total byte length of the new `.ubpk` archive.
+    pub new_total_bytes: u64,
+    /// Signed net archive size delta (`new_total_bytes - old_total_bytes`).
+    pub net_byte_delta: i64,
+    /// Total payload bytes required for an incremental patch (`added` + `modified` new payloads).
+    pub patch_payload_bytes: u64,
+    /// Entries present only in the new archive, sorted by `(path, uid)`.
+    pub added: Vec<UbpkDiffEntry>,
+    /// Entries present only in the old archive, sorted by `(path, uid)`.
+    pub removed: Vec<UbpkDiffEntry>,
+    /// Entries modified between the old and new archives, sorted by `(new_path, uid)`.
+    pub modified: Vec<UbpkModifiedEntry>,
+    /// Entries identical between both archives, sorted by `(path, uid)`.
+    pub unchanged: Vec<UbpkDiffEntry>,
+}
+
+impl UbpkManifestDiff {
+    /// Returns `true` when there are no added, removed, or modified entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.modified.is_empty()
+    }
+
+    /// Returns the total number of added, removed, and modified entries.
+    #[must_use]
+    pub fn changed_count(&self) -> usize {
+        self.added.len() + self.removed.len() + self.modified.len()
+    }
+
+    /// Returns the signed net payload byte delta across all asset entries.
+    #[must_use]
+    pub fn payload_byte_delta(&self) -> i64 {
+        let mut old_sum: u64 = 0;
+        let mut new_sum: u64 = 0;
+        for entry in &self.added {
+            new_sum = new_sum.saturating_add(entry.byte_len);
+        }
+        for entry in &self.removed {
+            old_sum = old_sum.saturating_add(entry.byte_len);
+        }
+        for entry in &self.modified {
+            old_sum = old_sum.saturating_add(entry.old_byte_len);
+            new_sum = new_sum.saturating_add(entry.new_byte_len);
+        }
+        for entry in &self.unchanged {
+            old_sum = old_sum.saturating_add(entry.byte_len);
+            new_sum = new_sum.saturating_add(entry.byte_len);
+        }
+        signed_byte_delta(old_sum, new_sum)
+    }
+}
+
+/// Computes a deterministic manifest diff between two raw `.ubpk` byte streams.
+///
+/// Both archives are fully validated (header, magic, version, manifest CRC32, entry bounds,
+/// and per-entry payload CRC32/BLAKE3) before diffing, returning a structured [`AssetError`]
+/// on any malformed or tampered input without panicking or over-allocating.
+pub fn diff_ubpk_bytes(old_bytes: &[u8], new_bytes: &[u8]) -> Result<UbpkManifestDiff, AssetError> {
+    let old_parsed = parse_ubpk_archive(old_bytes)?;
+    let new_parsed = parse_ubpk_archive(new_bytes)?;
+
+    let old_map = diff_entries_from_parsed(&old_parsed);
+    let new_map = diff_entries_from_parsed(&new_parsed);
+
+    Ok(compute_manifest_diff(
+        old_parsed.archive_blake3,
+        new_parsed.archive_blake3,
+        old_parsed.archive_total_bytes,
+        new_parsed.archive_total_bytes,
+        &old_map,
+        &new_map,
+    ))
+}
+
+/// Computes a deterministic manifest diff between two loaded [`ShipVfsSource`] instances.
+#[must_use]
+pub fn diff_ship_vfs(old: &ShipVfsSource, new: &ShipVfsSource) -> UbpkManifestDiff {
+    let old_map = old.diff_entries();
+    let new_map = new.diff_entries();
+
+    compute_manifest_diff(
+        old.archive_blake3,
+        new.archive_blake3,
+        old.archive_total_bytes,
+        new.archive_total_bytes,
+        &old_map,
+        &new_map,
+    )
+}
+
+fn signed_byte_delta(old_bytes: u64, new_bytes: u64) -> i64 {
+    if new_bytes >= old_bytes {
+        i64::try_from(new_bytes - old_bytes).unwrap_or(i64::MAX)
+    } else {
+        let diff = old_bytes - new_bytes;
+        i64::try_from(diff).map_or(i64::MIN, |value| -value)
+    }
+}
+
+fn diff_entries_from_parsed(parsed: &ParsedUbpk) -> BTreeMap<AssetUid, UbpkDiffEntry> {
+    let mut map = BTreeMap::new();
+    for entry in &parsed.entries {
+        map.insert(
+            entry.uid,
+            UbpkDiffEntry {
+                uid: entry.uid,
+                kind: entry.kind,
+                path: entry.path.clone(),
+                blake3: entry.content_hash,
+                byte_len: entry.length as u64,
+            },
+        );
+    }
+    map
+}
+
+fn compute_manifest_diff(
+    old_archive_blake3: [u8; 32],
+    new_archive_blake3: [u8; 32],
+    old_total_bytes: u64,
+    new_total_bytes: u64,
+    old_entries: &BTreeMap<AssetUid, UbpkDiffEntry>,
+    new_entries: &BTreeMap<AssetUid, UbpkDiffEntry>,
+) -> UbpkManifestDiff {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut modified = Vec::new();
+    let mut unchanged = Vec::new();
+    let mut patch_payload_bytes: u64 = 0;
+
+    for (uid, new_entry) in new_entries {
+        if let Some(old_entry) = old_entries.get(uid) {
+            if old_entry == new_entry {
+                unchanged.push(new_entry.clone());
+            } else {
+                patch_payload_bytes = patch_payload_bytes.saturating_add(new_entry.byte_len);
+                modified.push(UbpkModifiedEntry {
+                    uid: *uid,
+                    kind: new_entry.kind,
+                    old_path: old_entry.path.clone(),
+                    new_path: new_entry.path.clone(),
+                    old_blake3: old_entry.blake3,
+                    new_blake3: new_entry.blake3,
+                    old_byte_len: old_entry.byte_len,
+                    new_byte_len: new_entry.byte_len,
+                    byte_delta: signed_byte_delta(old_entry.byte_len, new_entry.byte_len),
+                });
+            }
+        } else {
+            patch_payload_bytes = patch_payload_bytes.saturating_add(new_entry.byte_len);
+            added.push(new_entry.clone());
+        }
+    }
+
+    for (uid, old_entry) in old_entries {
+        if !new_entries.contains_key(uid) {
+            removed.push(old_entry.clone());
+        }
+    }
+
+    added.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    removed.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    modified.sort_by(|a, b| a.new_path.cmp(&b.new_path).then_with(|| a.uid.cmp(&b.uid)));
+    unchanged.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+
+    UbpkManifestDiff {
+        old_archive_blake3,
+        new_archive_blake3,
+        old_total_bytes,
+        new_total_bytes,
+        net_byte_delta: signed_byte_delta(old_total_bytes, new_total_bytes),
+        patch_payload_bytes,
+        added,
+        removed,
+        modified,
+        unchanged,
+    }
+}
+
+struct ValidatedCookEntry {
+    uid: AssetUid,
+    kind: AssetKind,
+    path: String,
+    source_path: String,
+    offset: usize,
+    length: usize,
+    crc32: u32,
+    content_hash: [u8; 32],
+    import_settings: BTreeMap<String, String>,
+}
+
+struct ParsedUbpk {
+    manifest_end: usize,
+    archive_blake3: [u8; 32],
+    archive_total_bytes: u64,
+    entries: Vec<ValidatedCookEntry>,
+}
+
+fn parse_ubpk_archive(bytes: &[u8]) -> Result<ParsedUbpk, AssetError> {
+    if bytes.len() < COOK_PACK_HEADER_LEN {
+        return Err(AssetError::InvalidCookArchive {
+            message: String::from("archive shorter than 20-byte header"),
+        });
+    }
+    if &bytes[0..4] != COOK_PACK_MAGIC {
+        return Err(AssetError::InvalidCookArchive {
+            message: String::from("invalid archive magic header"),
+        });
+    }
+
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if version != COOK_PACK_VERSION {
+        return Err(AssetError::UnsupportedSchemaVersion {
+            kind: "cook-archive",
+            expected: COOK_PACK_VERSION,
+            found: version,
+        });
+    }
+
+    let manifest_len_u64 = u64::from_le_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    let manifest_len =
+        usize::try_from(manifest_len_u64).map_err(|_| AssetError::InvalidCookArchive {
+            message: String::from("manifest length overflows usize"),
+        })?;
+    let manifest_crc = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+
+    let manifest_end =
+        COOK_PACK_HEADER_LEN
+            .checked_add(manifest_len)
+            .ok_or_else(|| AssetError::InvalidCookArchive {
+                message: String::from("manifest end offset overflow"),
+            })?;
+    if manifest_end > bytes.len() {
+        return Err(AssetError::InvalidCookArchive {
+            message: String::from("manifest extends beyond archive bounds"),
+        });
+    }
+
+    let manifest_bytes = &bytes[COOK_PACK_HEADER_LEN..manifest_end];
+    let actual_manifest_crc = crc32fast::hash(manifest_bytes);
+    if actual_manifest_crc != manifest_crc {
+        return Err(AssetError::ChecksumMismatch {
+            path: String::from("<manifest>"),
+            expected: manifest_crc,
+            actual: actual_manifest_crc,
+        });
+    }
+
+    let manifest_str =
+        std::str::from_utf8(manifest_bytes).map_err(|err| AssetError::InvalidCookArchive {
+            message: format!("manifest is not valid UTF-8: {err}"),
+        })?;
+    let manifest: CookManifest =
+        ron::from_str(manifest_str).map_err(|err| AssetError::InvalidCookArchive {
+            message: format!("failed to parse cook manifest: {err}"),
+        })?;
+    if manifest.version != COOK_PACK_VERSION {
+        return Err(AssetError::UnsupportedSchemaVersion {
+            kind: "cook-manifest",
+            expected: COOK_PACK_VERSION,
+            found: manifest.version,
+        });
+    }
+
+    let blob_slice = &bytes[manifest_end..];
+    let mut seen_uids: BTreeMap<AssetUid, String> = BTreeMap::new();
+    let mut seen_paths: BTreeMap<String, AssetUid> = BTreeMap::new();
+    let mut entries = Vec::new();
+
+    for entry in manifest.entries {
+        if entry.uid.is_nil() {
+            return Err(AssetError::InvalidCookArchive {
+                message: format!("entry `{}` has nil asset uid", entry.path),
+            });
+        }
+        let normalized_path = normalize_asset_path(&entry.path)?;
+        if let Some(first_path) = seen_uids.get(&entry.uid) {
+            return Err(AssetError::DuplicateUid {
+                uid: entry.uid,
+                first_path: first_path.clone(),
+                second_path: normalized_path,
+            });
+        }
+        if seen_paths.contains_key(&normalized_path) {
+            return Err(AssetError::InvalidCookArchive {
+                message: format!("duplicate normalized path `{normalized_path}` in cook manifest"),
+            });
+        }
+
+        let offset = usize::try_from(entry.offset).map_err(|_| AssetError::InvalidCookArchive {
+            message: format!("entry `{normalized_path}` offset overflows usize"),
+        })?;
+        let length = usize::try_from(entry.length).map_err(|_| AssetError::InvalidCookArchive {
+            message: format!("entry `{normalized_path}` length overflows usize"),
+        })?;
+        let end = offset
+            .checked_add(length)
+            .ok_or_else(|| AssetError::InvalidCookArchive {
+                message: format!("entry `{normalized_path}` range overflow"),
+            })?;
+        let payload =
+            blob_slice
+                .get(offset..end)
+                .ok_or_else(|| AssetError::InvalidCookArchive {
+                    message: format!("entry `{normalized_path}` exceeds archive blob length"),
+                })?;
+
+        let content_hash = decode_blake3_hex(&entry.blake3_hex, &normalized_path)?;
+        let actual_crc = crc32fast::hash(payload);
+        if actual_crc != entry.crc32 {
+            return Err(AssetError::ChecksumMismatch {
+                path: normalized_path,
+                expected: entry.crc32,
+                actual: actual_crc,
+            });
+        }
+        let actual_blake3 = *blake3::hash(payload).as_bytes();
+        if actual_blake3 != content_hash {
+            return Err(AssetError::InvalidCookArchive {
+                message: format!("blake3 digest mismatch for `{normalized_path}`"),
+            });
+        }
+
+        seen_uids.insert(entry.uid, normalized_path.clone());
+        seen_paths.insert(normalized_path.clone(), entry.uid);
+        entries.push(ValidatedCookEntry {
+            uid: entry.uid,
+            kind: entry.kind,
+            path: normalized_path,
+            source_path: entry.source_path,
+            offset,
+            length,
+            crc32: entry.crc32,
+            content_hash,
+            import_settings: entry.import_settings,
+        });
+    }
+
+    Ok(ParsedUbpk {
+        manifest_end,
+        archive_blake3: *blake3::hash(bytes).as_bytes(),
+        archive_total_bytes: bytes.len() as u64,
+        entries,
+    })
+}
+
 #[derive(Debug, Clone)]
 struct VfsSlice {
     offset: usize,
@@ -436,6 +833,8 @@ pub struct ShipVfsSource {
     index: AssetIndex,
     slices_by_uid: BTreeMap<AssetUid, VfsSlice>,
     blob: Vec<u8>,
+    archive_blake3: [u8; 32],
+    archive_total_bytes: u64,
 }
 
 impl ShipVfsSource {
@@ -449,98 +848,12 @@ impl ShipVfsSource {
 
     /// 从内存中的 `.ubpk` 字节流加载并校验只读 VFS。
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, AssetError> {
-        if bytes.len() < 20 {
-            return Err(AssetError::InvalidCookArchive {
-                message: String::from("archive shorter than 20-byte header"),
-            });
-        }
-        if &bytes[0..4] != COOK_PACK_MAGIC {
-            return Err(AssetError::InvalidCookArchive {
-                message: String::from("invalid archive magic header"),
-            });
-        }
+        let parsed = parse_ubpk_archive(&bytes)?;
 
-        let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        if version != COOK_PACK_VERSION {
-            return Err(AssetError::UnsupportedSchemaVersion {
-                kind: "cook-archive",
-                expected: COOK_PACK_VERSION,
-                found: version,
-            });
-        }
-
-        let manifest_len_u64 = u64::from_le_bytes([
-            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-        ]);
-        let manifest_len =
-            usize::try_from(manifest_len_u64).map_err(|_| AssetError::InvalidCookArchive {
-                message: String::from("manifest length overflows usize"),
-            })?;
-        let manifest_crc = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-
-        let manifest_end =
-            20_usize
-                .checked_add(manifest_len)
-                .ok_or_else(|| AssetError::InvalidCookArchive {
-                    message: String::from("manifest end offset overflow"),
-                })?;
-        if manifest_end > bytes.len() {
-            return Err(AssetError::InvalidCookArchive {
-                message: String::from("manifest extends beyond archive bounds"),
-            });
-        }
-
-        let manifest_bytes = &bytes[20..manifest_end];
-        let actual_manifest_crc = crc32fast::hash(manifest_bytes);
-        if actual_manifest_crc != manifest_crc {
-            return Err(AssetError::ChecksumMismatch {
-                path: String::from("<manifest>"),
-                expected: manifest_crc,
-                actual: actual_manifest_crc,
-            });
-        }
-
-        let manifest_str =
-            std::str::from_utf8(manifest_bytes).map_err(|err| AssetError::InvalidCookArchive {
-                message: format!("manifest is not valid UTF-8: {err}"),
-            })?;
-        let manifest: CookManifest =
-            ron::from_str(manifest_str).map_err(|err| AssetError::InvalidCookArchive {
-                message: format!("failed to parse cook manifest: {err}"),
-            })?;
-        if manifest.version != COOK_PACK_VERSION {
-            return Err(AssetError::UnsupportedSchemaVersion {
-                kind: "cook-manifest",
-                expected: COOK_PACK_VERSION,
-                found: manifest.version,
-            });
-        }
-
-        let blob = bytes[manifest_end..].to_vec();
         let mut index = AssetIndex::new();
         let mut slices_by_uid = BTreeMap::new();
 
-        for entry in manifest.entries {
-            let offset =
-                usize::try_from(entry.offset).map_err(|_| AssetError::InvalidCookArchive {
-                    message: format!("entry `{}` offset overflows usize", entry.path),
-                })?;
-            let length =
-                usize::try_from(entry.length).map_err(|_| AssetError::InvalidCookArchive {
-                    message: format!("entry `{}` length overflows usize", entry.path),
-                })?;
-            let end = offset
-                .checked_add(length)
-                .ok_or_else(|| AssetError::InvalidCookArchive {
-                    message: format!("entry `{}` range overflow", entry.path),
-                })?;
-            if end > blob.len() {
-                return Err(AssetError::InvalidCookArchive {
-                    message: format!("entry `{}` exceeds archive blob length", entry.path),
-                });
-            }
-
-            let content_hash = decode_blake3_hex(&entry.blake3_hex, &entry.path)?;
+        for entry in parsed.entries {
             let meta = AssetMeta {
                 version: META_SCHEMA_VERSION,
                 uid: entry.uid,
@@ -554,24 +867,54 @@ impl ShipVfsSource {
                 path: entry.path,
                 meta,
                 has_sidecar: true,
-                content_hash,
+                content_hash: entry.content_hash,
             };
             index.insert_record(record, ValidationMode::ShipCook)?;
             slices_by_uid.insert(
                 entry.uid,
                 VfsSlice {
-                    offset,
-                    length,
+                    offset: entry.offset,
+                    length: entry.length,
                     crc32: entry.crc32,
                 },
             );
         }
 
+        let blob = bytes[parsed.manifest_end..].to_vec();
         Ok(Self {
             index,
             slices_by_uid,
             blob,
+            archive_blake3: parsed.archive_blake3,
+            archive_total_bytes: parsed.archive_total_bytes,
         })
+    }
+
+    /// Computes a deterministic manifest diff against a newer [`ShipVfsSource`].
+    #[must_use]
+    pub fn diff(&self, newer: &Self) -> UbpkManifestDiff {
+        diff_ship_vfs(self, newer)
+    }
+
+    fn diff_entries(&self) -> BTreeMap<AssetUid, UbpkDiffEntry> {
+        let mut map = BTreeMap::new();
+        for record in self.index.iter() {
+            let byte_len = self
+                .slices_by_uid
+                .get(&record.uid)
+                .map_or(0, |slice| slice.length as u64);
+            map.insert(
+                record.uid,
+                UbpkDiffEntry {
+                    uid: record.uid,
+                    kind: record.kind,
+                    path: record.path.clone(),
+                    blake3: record.content_hash,
+                    byte_len,
+                },
+            );
+        }
+        map
     }
 
     fn read_slice(&self, uid: AssetUid, path: &str) -> Result<Vec<u8>, AssetError> {
@@ -581,7 +924,12 @@ impl ShipVfsSource {
             .ok_or_else(|| AssetError::NotFound {
                 reference: format!("uid:{uid}"),
             })?;
-        let end = slice.offset + slice.length;
+        let end = slice
+            .offset
+            .checked_add(slice.length)
+            .ok_or_else(|| AssetError::InvalidCookArchive {
+                message: format!("corrupt slice bounds for `{path}`"),
+            })?;
         let data =
             self.blob
                 .get(slice.offset..end)

@@ -13,6 +13,18 @@ pub const STATIC_SFX_MAX_SECS: f32 = 5.0;
 /// 长音频流式解码阈值（大于 `10.0` 秒走 `StreamingSoundData`）。
 pub const STREAMING_BGM_MIN_SECS: f32 = 10.0;
 
+/// Default suggested low-pass cutoff frequency (Hz) when unoccluded.
+pub const DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ: f32 = 20_000.0;
+
+/// Default suggested low-pass cutoff frequency (Hz) when fully occluded.
+pub const DEFAULT_OCCLUDED_LPF_CUTOFF_HZ: f32 = 800.0;
+
+/// Lower safety bound for suggested low-pass cutoff frequency (Hz).
+pub const MIN_LPF_CUTOFF_HZ: f32 = 120.0;
+
+/// Upper safety bound for suggested low-pass cutoff frequency (Hz).
+pub const MAX_LPF_CUTOFF_HZ: f32 = 22_050.0;
+
 /// 音频素材容器/编码格式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AudioFormat {
@@ -233,6 +245,172 @@ impl SpatialAudioParams {
             .compute_gain(distance, self.min_distance, self.max_distance);
         if gain <= 0.0 { None } else { Some(gain) }
     }
+
+    /// Evaluates combined distance and data-driven occlusion attenuation relative to a listener.
+    #[must_use]
+    pub fn evaluate_with_occlusion(
+        &self,
+        listener_position: Vec3,
+        occlusion: Option<AudioOcclusionParams>,
+    ) -> Option<SpatialGainEvaluation> {
+        evaluate_spatial_gain(self, listener_position, occlusion)
+    }
+}
+
+fn sanitize_unit_scalar(value: f32, nan_fallback: f32) -> f32 {
+    if value.is_nan() {
+        nan_fallback.clamp(0.0, 1.0)
+    } else if value == f32::INFINITY {
+        1.0
+    } else if value == f32::NEG_INFINITY {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
+/// Pure data-driven 3D occlusion parameters (non-raytraced acoustic approximation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioOcclusionParams {
+    /// Normalized occlusion factor in `[0.0, 1.0]` (`0.0` = clear, `1.0` = fully occluded).
+    pub occlusion: f32,
+    /// Minimum linear gain retained at full occlusion (`1.0`), clamped to `[0.0, 1.0]`.
+    pub min_gain_scale: f32,
+    /// Suggested low-pass cutoff frequency (Hz) at `occlusion == 0.0`.
+    pub unoccluded_lpf_hz: f32,
+    /// Suggested low-pass cutoff frequency (Hz) at `occlusion == 1.0`.
+    pub occluded_lpf_hz: f32,
+    /// Curve exponent shaping the smooth occlusion rolloff (`0.25..=4.0`, default `1.5`).
+    pub curve_exponent: f32,
+}
+
+impl Default for AudioOcclusionParams {
+    fn default() -> Self {
+        Self::clear()
+    }
+}
+
+impl AudioOcclusionParams {
+    /// Creates default unoccluded parameters (`occlusion == 0.0`).
+    #[must_use]
+    pub const fn clear() -> Self {
+        Self {
+            occlusion: 0.0,
+            min_gain_scale: 0.2,
+            unoccluded_lpf_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+            occluded_lpf_hz: DEFAULT_OCCLUDED_LPF_CUTOFF_HZ,
+            curve_exponent: 1.5,
+        }
+    }
+
+    /// Creates occlusion parameters with the given normalized occlusion factor.
+    #[must_use]
+    pub const fn with_factor(occlusion: f32) -> Self {
+        Self {
+            occlusion,
+            ..Self::clear()
+        }
+    }
+
+    /// Returns sanitized parameters with all fields finite and clamped to valid bounds.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let occlusion = sanitize_unit_scalar(self.occlusion, 0.0);
+        let min_gain_scale = sanitize_unit_scalar(self.min_gain_scale, 0.2);
+        let unoccluded_lpf_hz = if self.unoccluded_lpf_hz.is_finite() {
+            self.unoccluded_lpf_hz
+                .clamp(MIN_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ)
+        } else {
+            DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ
+        };
+        let occluded_lpf_hz = if self.occluded_lpf_hz.is_finite() {
+            self.occluded_lpf_hz
+                .clamp(MIN_LPF_CUTOFF_HZ, unoccluded_lpf_hz)
+        } else {
+            DEFAULT_OCCLUDED_LPF_CUTOFF_HZ.min(unoccluded_lpf_hz)
+        };
+        let curve_exponent = if self.curve_exponent.is_finite() && self.curve_exponent > 0.0 {
+            self.curve_exponent.clamp(0.25, 4.0)
+        } else {
+            1.5
+        };
+        Self {
+            occlusion,
+            min_gain_scale,
+            unoccluded_lpf_hz,
+            occluded_lpf_hz,
+            curve_exponent,
+        }
+    }
+
+    /// Evaluates the smooth monotonic occlusion response in `[0.0, 1.0]`.
+    #[must_use]
+    pub fn smooth_factor(&self) -> f32 {
+        let clean = self.sanitized();
+        let t = clean.occlusion;
+        let smoothstep = (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0);
+        smoothstep.powf(clean.curve_exponent).clamp(0.0, 1.0)
+    }
+
+    /// Evaluates the linear gain multiplier in `[min_gain_scale, 1.0]`.
+    #[must_use]
+    pub fn evaluate_gain_scale(&self) -> f32 {
+        let clean = self.sanitized();
+        let shaped = clean.smooth_factor();
+        (1.0 - (1.0 - clean.min_gain_scale) * shaped).clamp(0.0, 1.0)
+    }
+
+    /// Evaluates the suggested low-pass cutoff frequency (Hz) on a logarithmic perceptual curve.
+    #[must_use]
+    pub fn evaluate_lpf_cutoff_hz(&self) -> f32 {
+        let clean = self.sanitized();
+        let shaped = clean.smooth_factor();
+        let ratio = (clean.occluded_lpf_hz / clean.unoccluded_lpf_hz).clamp(1e-4, 1.0);
+        (clean.unoccluded_lpf_hz * ratio.powf(shaped))
+            .clamp(clean.occluded_lpf_hz, clean.unoccluded_lpf_hz)
+    }
+}
+
+/// Deterministic combined output of 3D distance attenuation and data-driven occlusion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpatialGainEvaluation {
+    /// Distance attenuation factor in `(0.0, 1.0]`.
+    pub distance_gain: f32,
+    /// Occlusion gain multiplier in `[0.0, 1.0]`.
+    pub occlusion_gain: f32,
+    /// Combined spatial linear gain (`distance_gain * occlusion_gain`) in `(0.0, 1.0]`.
+    pub combined_gain: f32,
+    /// Sanitized occlusion factor in `[0.0, 1.0]`.
+    pub occlusion_factor: f32,
+    /// Suggested low-pass cutoff frequency (Hz).
+    pub suggested_lpf_cutoff_hz: f32,
+}
+
+/// Evaluates deterministic 3D distance attenuation combined with optional data-driven occlusion.
+///
+/// Returns `None` when the source exceeds `max_distance`, has non-finite coordinates, or is fully
+/// attenuated to zero gain so the scheduler can early-cull without allocating a voice slot.
+#[must_use]
+pub fn evaluate_spatial_gain(
+    spatial: &SpatialAudioParams,
+    listener_position: Vec3,
+    occlusion: Option<AudioOcclusionParams>,
+) -> Option<SpatialGainEvaluation> {
+    let distance_gain = spatial.evaluate_gain(listener_position)?;
+    let clean_occlusion = occlusion.unwrap_or_default().sanitized();
+    let occlusion_gain = clean_occlusion.evaluate_gain_scale();
+    let suggested_lpf_cutoff_hz = clean_occlusion.evaluate_lpf_cutoff_hz();
+    let combined_gain = (distance_gain * occlusion_gain).clamp(0.0, 1.0);
+    if !combined_gain.is_finite() || combined_gain <= 0.0 {
+        return None;
+    }
+    Some(SpatialGainEvaluation {
+        distance_gain,
+        occlusion_gain,
+        combined_gain,
+        occlusion_factor: clean_occlusion.occlusion,
+        suggested_lpf_cutoff_hz,
+    })
 }
 
 /// 3D 空间听众状态。
@@ -356,6 +534,8 @@ pub struct AudioPlayRequest {
     pub loop_config: LoopConfig,
     /// 可选 3D 空间衰减参数。
     pub spatial: Option<SpatialAudioParams>,
+    /// Optional pure data-driven 3D occlusion parameters.
+    pub occlusion: Option<AudioOcclusionParams>,
     /// 是否应用总线配置的受控 RNG 音高微抖动。
     pub apply_pitch_jitter: bool,
     /// 显式覆盖生命周期估算时长（秒，主要用于无头占位或外部资产）。
@@ -375,6 +555,7 @@ impl AudioPlayRequest {
             pitch: 1.0,
             loop_config: LoopConfig::none(),
             spatial: None,
+            occlusion: None,
             apply_pitch_jitter,
             duration_override_secs: None,
         }
@@ -443,6 +624,13 @@ impl AudioPlayRequest {
         self
     }
 
+    /// Sets optional data-driven 3D occlusion parameters.
+    #[must_use]
+    pub const fn with_occlusion(mut self, occlusion: AudioOcclusionParams) -> Self {
+        self.occlusion = Some(occlusion);
+        self
+    }
+
     /// 设置是否启用音高微抖动。
     #[must_use]
     pub const fn with_pitch_jitter(mut self, enabled: bool) -> Self {
@@ -471,6 +659,13 @@ pub enum AudioCommand {
     StopAll,
     /// 更新 3D 空间听众位置与朝向。
     SetListener(AudioListenerState),
+    /// Updates data-driven occlusion parameters for an active voice.
+    SetVoiceOcclusion {
+        /// Target active voice identifier.
+        voice_id: u64,
+        /// Updated occlusion parameters.
+        occlusion: AudioOcclusionParams,
+    },
 }
 
 /// 在 `FixedUpdate` 阶段发射、在 `Update` 阶段统一消费的带 `sim_tick` 幂等音频事件。

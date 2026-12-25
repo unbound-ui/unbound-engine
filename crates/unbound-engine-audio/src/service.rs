@@ -13,8 +13,8 @@ use crate::backend::{
 };
 use crate::bus::{AudioBus, AudioBusPolicy, MasterDynamicsConfig};
 use crate::command::{
-    AudioCommand, AudioCommandEvent, AudioListenerState, AudioPlayRequest, AudioRouting,
-    AudioSource,
+    AudioCommand, AudioCommandEvent, AudioListenerState, AudioOcclusionParams, AudioPlayRequest,
+    AudioRouting, AudioSource, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, evaluate_spatial_gain,
 };
 use crate::is_headless_ci_environment;
 use crate::synth::{DEFAULT_SAMPLE_RATE_HZ, ProceduralSynth, SfxPatch};
@@ -186,6 +186,17 @@ pub struct AudioPieSnapshot {
     pub bus_policies: BTreeMap<AudioBus, AudioBusPolicy>,
 }
 
+/// Active per-voice occlusion state tracked for headless telemetry and PIE cleanup.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioOcclusionState {
+    /// Sanitized occlusion factor in `[0.0, 1.0]`.
+    pub occlusion_factor: f32,
+    /// Applied occlusion gain multiplier in `[0.0, 1.0]`.
+    pub occlusion_gain: f32,
+    /// Suggested low-pass cutoff frequency (Hz).
+    pub suggested_lpf_cutoff_hz: f32,
+}
+
 /// 单次成功播放返回的逻辑句柄（零 `kira` 类型泄漏）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioPlaybackHandle {
@@ -199,6 +210,10 @@ pub struct AudioPlaybackHandle {
     pub effective_gain: f32,
     /// 最终有效音高倍率。
     pub effective_pitch: f32,
+    /// Sanitized occlusion factor applied to this playback in `[0.0, 1.0]`.
+    pub occlusion_factor: f32,
+    /// Suggested low-pass cutoff frequency (Hz) derived from occlusion parameters.
+    pub suggested_lpf_cutoff_hz: f32,
 }
 
 /// 播放请求执行结果。
@@ -250,6 +265,7 @@ pub struct AudioService {
     backend: Mutex<Box<dyn AudioServiceBackend>>,
     next_voice_id: u64,
     active_voices: BTreeMap<u64, ActiveVoiceEntry>,
+    active_occlusion_states: BTreeMap<u64, AudioOcclusionState>,
     cooldown_last_played_ms: BTreeMap<(AudioBus, String), u64>,
     processed_event_keys: BTreeSet<(u64, u32)>,
     telemetry: AudioTelemetry,
@@ -304,6 +320,7 @@ impl AudioService {
             backend: Mutex::new(backend),
             next_voice_id: 1,
             active_voices: BTreeMap::new(),
+            active_occlusion_states: BTreeMap::new(),
             cooldown_last_played_ms: BTreeMap::new(),
             processed_event_keys: BTreeSet::new(),
             telemetry: AudioTelemetry::default(),
@@ -460,10 +477,51 @@ impl AudioService {
         self.processed_event_keys.clear();
     }
 
-    /// 返回音频运行时是否处于 PIE 零残留洁净态（零活跃声部、零冷却表残留、零去重键残留）。
+    /// Returns the number of active per-voice occlusion entries currently tracked.
+    #[must_use]
+    pub fn active_occlusion_count(&self) -> usize {
+        self.active_occlusion_states.len()
+    }
+
+    /// Queries the active occlusion state for a playing voice, if tracked.
+    #[must_use]
+    pub fn voice_occlusion(&self, voice_id: u64) -> Option<AudioOcclusionState> {
+        self.active_occlusion_states.get(&voice_id).copied()
+    }
+
+    /// Updates data-driven occlusion state for an active voice and mirrors it to telemetry/backend.
+    pub fn set_voice_occlusion(
+        &mut self,
+        voice_id: u64,
+        occlusion: AudioOcclusionParams,
+    ) -> Option<AudioOcclusionState> {
+        if !self.active_voices.contains_key(&voice_id) {
+            return None;
+        }
+        let clean = occlusion.sanitized();
+        let state = AudioOcclusionState {
+            occlusion_factor: clean.occlusion,
+            occlusion_gain: clean.evaluate_gain_scale(),
+            suggested_lpf_cutoff_hz: clean.evaluate_lpf_cutoff_hz(),
+        };
+        self.active_occlusion_states.insert(voice_id, state);
+        self.telemetry
+            .record_occlusion(state.occlusion_factor, state.suggested_lpf_cutoff_hz);
+        if let Ok(mut guard) = self.backend.lock() {
+            guard.set_voice_occlusion(
+                voice_id,
+                state.occlusion_factor,
+                state.suggested_lpf_cutoff_hz,
+            );
+        }
+        Some(state)
+    }
+
+    /// Returns whether runtime state is PIE-clean (zero voices, occlusion, cooldowns, dedup keys).
     #[must_use]
     pub fn is_pie_clean(&self) -> bool {
         self.active_voices.is_empty()
+            && self.active_occlusion_states.is_empty()
             && self.cooldown_last_played_ms.is_empty()
             && self.processed_event_keys.is_empty()
     }
@@ -566,19 +624,46 @@ impl AudioService {
             return Ok(AudioPlayOutcome::Skipped(AudioRejectionReason::Muted));
         }
 
-        // 3. 3D 空间衰减与早剔除（不占声部槽位，不抢占已有声部，不写入冷却表）。
-        let spatial_gain = match request.spatial {
-            Some(spatial) => match spatial.evaluate_gain(self.listener.position) {
-                Some(gain) => gain,
-                None => {
+        // 3. 3D spatial distance and data-driven occlusion attenuation with early culling.
+        let (spatial_gain, occlusion_state) = match request.spatial {
+            Some(spatial) => {
+                let Some(eval) =
+                    evaluate_spatial_gain(&spatial, self.listener.position, request.occlusion)
+                else {
                     self.telemetry.culled_by_distance =
                         self.telemetry.culled_by_distance.saturating_add(1);
                     return Ok(AudioPlayOutcome::Skipped(
                         AudioRejectionReason::CulledByDistance,
                     ));
+                };
+                let state = request.occlusion.map(|_| AudioOcclusionState {
+                    occlusion_factor: eval.occlusion_factor,
+                    occlusion_gain: eval.occlusion_gain,
+                    suggested_lpf_cutoff_hz: eval.suggested_lpf_cutoff_hz,
+                });
+                (eval.combined_gain, state)
+            }
+            None => match request.occlusion {
+                Some(occ) => {
+                    let clean = occ.sanitized();
+                    let occ_gain = clean.evaluate_gain_scale();
+                    let lpf_hz = clean.evaluate_lpf_cutoff_hz();
+                    (
+                        occ_gain,
+                        Some(AudioOcclusionState {
+                            occlusion_factor: clean.occlusion,
+                            occlusion_gain: occ_gain,
+                            suggested_lpf_cutoff_hz: lpf_hz,
+                        }),
+                    )
                 }
+                None => (1.0, None),
             },
-            None => 1.0,
+        };
+        let occlusion_factor = occlusion_state.map_or(0.0, |state| state.occlusion_factor);
+        let suggested_lpf_cutoff_hz = match occlusion_state {
+            Some(state) => state.suggested_lpf_cutoff_hz,
+            None => DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
         };
         let effective_gain = (base_gain * spatial_gain).clamp(0.0, 1.0);
         if effective_gain <= 0.0 {
@@ -661,6 +746,8 @@ impl AudioService {
             loop_config: request.loop_config,
             pcm,
             file_path,
+            occlusion_factor,
+            suggested_lpf_cutoff_hz,
         };
 
         if let Ok(mut guard) = self.backend.lock() {
@@ -687,6 +774,11 @@ impl AudioService {
                 expires_at_ms,
             },
         );
+        if let Some(state) = occlusion_state {
+            self.active_occlusion_states.insert(voice_id, state);
+            self.telemetry
+                .record_occlusion(state.occlusion_factor, state.suggested_lpf_cutoff_hz);
+        }
         self.cooldown_last_played_ms
             .insert((request.bus, request.cue_id.clone()), now_ms);
         while self.cooldown_last_played_ms.len() > MAX_COOLDOWN_ENTRIES {
@@ -711,6 +803,8 @@ impl AudioService {
             sim_tick,
             from_synth,
             rendered_samples,
+            occlusion_factor,
+            suggested_lpf_cutoff_hz,
         });
 
         Ok(AudioPlayOutcome::Played(AudioPlaybackHandle {
@@ -719,6 +813,8 @@ impl AudioService {
             routing,
             effective_gain,
             effective_pitch,
+            occlusion_factor,
+            suggested_lpf_cutoff_hz,
         }))
     }
 
@@ -755,6 +851,13 @@ impl AudioService {
                 self.set_listener(listener);
                 Ok(None)
             }
+            AudioCommand::SetVoiceOcclusion {
+                voice_id,
+                occlusion,
+            } => {
+                let _ = self.set_voice_occlusion(voice_id, occlusion);
+                Ok(None)
+            }
         }
     }
 
@@ -772,6 +875,7 @@ impl AudioService {
 
     /// 淡出并停止单个活跃声部。
     pub fn stop_voice(&mut self, voice_id: u64) {
+        self.active_occlusion_states.remove(&voice_id);
         if let Some(entry) = self.active_voices.remove(&voice_id) {
             let fade_ms = self.bus_policy(entry.bus).fade_out_ms;
             self.telemetry.last_fade_out_ms = Some(fade_ms);
@@ -785,20 +889,24 @@ impl AudioService {
     pub fn stop_bus(&mut self, bus: AudioBus) {
         let fade_ms = self.bus_policy(bus).fade_out_ms;
         self.active_voices.retain(|_, entry| entry.bus != bus);
+        self.active_occlusion_states
+            .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
         self.telemetry.last_fade_out_ms = Some(fade_ms);
         if let Ok(mut guard) = self.backend.lock() {
             guard.stop_bus(bus, fade_ms);
         }
     }
 
-    /// 一键淡出清场所有声部、清空冷却表与幂等去重表（供 PIE 退出或场景切换调用）。
+    /// Stops all voices and clears occlusion states, cooldowns, and dedup keys (for PIE exit).
     pub fn stop_all(&mut self) {
         let fade_ms = self.config.stop_all_fade_out_ms;
         self.active_voices.clear();
+        self.active_occlusion_states.clear();
         self.cooldown_last_played_ms.clear();
         self.processed_event_keys.clear();
         self.telemetry.stop_all_count = self.telemetry.stop_all_count.saturating_add(1);
         self.telemetry.last_fade_out_ms = Some(fade_ms);
+        self.telemetry.clear_occlusion_probe();
         if let Ok(mut guard) = self.backend.lock() {
             guard.stop_all(fade_ms);
         }
@@ -837,6 +945,8 @@ impl AudioService {
                 Some(end_ms) => now_ms < end_ms,
                 None => true,
             });
+        self.active_occlusion_states
+            .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
     }
 
     fn enforce_polyphony_guardrails(
@@ -880,9 +990,9 @@ impl AudioService {
     }
 
     fn steal_voice(&mut self, victim_id: u64, fade_out_ms: u32) {
-        if self.active_voices.remove(&victim_id).is_some() {
-            self.telemetry.stolen_voices = self.telemetry.stolen_voices.saturating_add(1);
-            self.telemetry.last_fade_out_ms = Some(fade_out_ms);
+        self.active_occlusion_states.remove(&victim_id);
+        if let Some(entry) = self.active_voices.remove(&victim_id) {
+            self.telemetry.record_steal(entry.bus, fade_out_ms);
             if let Ok(mut guard) = self.backend.lock() {
                 guard.stop_voice(victim_id, fade_out_ms);
             }

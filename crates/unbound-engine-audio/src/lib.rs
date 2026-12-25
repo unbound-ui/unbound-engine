@@ -18,13 +18,15 @@ pub use bus::{
 };
 pub use command::{
     AttenuationCurve, AudioCommand, AudioCommandEvent, AudioFormat, AudioListenerState,
-    AudioPlayRequest, AudioRouting, AudioSource, LoopConfig, STATIC_SFX_MAX_SECS,
-    STREAMING_BGM_MIN_SECS, SpatialAudioParams,
+    AudioOcclusionParams, AudioPlayRequest, AudioRouting, AudioSource,
+    DEFAULT_OCCLUDED_LPF_CUTOFF_HZ, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, LoopConfig,
+    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, STATIC_SFX_MAX_SECS, STREAMING_BGM_MIN_SECS,
+    SpatialAudioParams, SpatialGainEvaluation, evaluate_spatial_gain,
 };
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
 pub use service::{
-    AudioConsumeSystem, AudioDriver, AudioPieSnapshot, AudioPlayOutcome, AudioPlaybackHandle,
-    AudioPlugin, AudioService, AudioServiceConfig, DEFAULT_AUDIO_RNG_SEED,
+    AudioConsumeSystem, AudioDriver, AudioOcclusionState, AudioPieSnapshot, AudioPlayOutcome,
+    AudioPlaybackHandle, AudioPlugin, AudioService, AudioServiceConfig, DEFAULT_AUDIO_RNG_SEED,
 };
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
