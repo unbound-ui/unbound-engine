@@ -107,7 +107,9 @@ fn ccd_high_speed_projectiles_prevent_thin_wall_tunneling_at_200_to_500_mps() {
                     .with_ccd(true)
                     .with_can_sleep(false)
                     .with_linear_velocity(Vec3::new(speed, 0.0, 0.0)),
-                Collider::ball(0.15).with_restitution(0.75).with_friction(0.1),
+                Collider::ball(0.15)
+                    .with_restitution(0.75)
+                    .with_friction(0.1),
             ));
             projectiles.push((bullet, wall, speed));
         }
@@ -236,7 +238,9 @@ fn ccd_high_speed_multi_obstacle_ricochet_and_determinism() {
                 .with_can_sleep(false)
                 .with_lock_rotations(true)
                 .with_linear_velocity(Vec3::new(300.0, 0.0, 85.0)),
-            Collider::ball(0.16).with_restitution(0.92).with_friction(0.0),
+            Collider::ball(0.16)
+                .with_restitution(0.92)
+                .with_friction(0.0),
         ));
 
         physics.sync_from_ecs(&mut world, &mut dirty);
@@ -324,8 +328,7 @@ fn batch_raycast_and_sweep_order_independent_layer_masked_and_dual_run_bit_exact
     let side_prop = world.spawn((
         Transform::from_xyz(5.0, 1.0, 0.0),
         RigidBody::fixed(),
-        Collider::ball(0.6)
-            .with_collision_groups(CollisionGroups::new(LAYER_PROP, u32::MAX)),
+        Collider::ball(0.6).with_collision_groups(CollisionGroups::new(LAYER_PROP, u32::MAX)),
     ));
 
     physics.sync_from_ecs(&mut world, &mut dirty);
@@ -407,10 +410,7 @@ fn batch_raycast_and_sweep_order_independent_layer_masked_and_dual_run_bit_exact
         ray_base[1].hit.expect("sensor ray must hit").entity,
         sensor_plate
     );
-    assert_eq!(
-        ray_base[2].hit.expect("prop_a ray must hit").entity,
-        prop_a
-    );
+    assert_eq!(ray_base[2].hit.expect("prop_a ray must hit").entity, prop_a);
     assert_eq!(
         ray_base[3].hit.expect("side_prop ray must hit").entity,
         side_prop
@@ -524,7 +524,9 @@ fn batch_raycast_and_sweep_order_independent_layer_masked_and_dual_run_bit_exact
             }));
         }
         for handle in handles {
-            let (r, s, sh) = handle.join().expect("concurrent batch query worker must not panic");
+            let (r, s, sh) = handle
+                .join()
+                .expect("concurrent batch query worker must not panic");
             assert_eq!(r, ray_base_key);
             assert_eq!(s, sweep_base_key);
             assert_eq!(sh, shape_base_key);
@@ -585,7 +587,10 @@ fn batch_queries_non_finite_zero_dir_and_negative_distance_zero_panic() {
         assert_eq!(entry.query_id, (idx as u64) + 1);
         if entry.query_id == 4 {
             assert_eq!(
-                entry.hit.expect("valid sphere sweep must hit target").entity,
+                entry
+                    .hit
+                    .expect("valid sphere sweep must hit target")
+                    .entity,
                 target
             );
         } else {
@@ -638,7 +643,10 @@ fn batch_queries_non_finite_zero_dir_and_negative_distance_zero_panic() {
     assert_eq!(shape_res.len(), 4);
     assert!(shape_res[0].hit.is_none());
     assert!(shape_res[1].hit.is_none());
-    assert_eq!(shape_res[2].hit.expect("valid shapecast must hit").entity, target);
+    assert_eq!(
+        shape_res[2].hit.expect("valid shapecast must hit").entity,
+        target
+    );
     assert!(shape_res[3].hit.is_none());
 }
 
@@ -903,7 +911,10 @@ fn pie_participant_high_frequency_ccd_and_batch_mutations_normal_and_panic_rollb
     assert_eq!(physics.body_count(), baseline_bodies);
     assert_eq!(physics.collider_count(), baseline_colliders);
     assert_eq!(physics.step_count(), baseline_steps);
-    assert_eq!(physics.body_transform(baseline_orb), Some(baseline_orb_pose));
+    assert_eq!(
+        physics.body_transform(baseline_orb),
+        Some(baseline_orb_pose)
+    );
     assert_eq!(
         encode_raycast_batch(&physics.raycast_batch(&probe_rays)),
         baseline_ray_key
