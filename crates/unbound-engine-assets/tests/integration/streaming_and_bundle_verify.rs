@@ -46,7 +46,13 @@ fn write_meta_for(root: &Path, rel_path: &str) {
 
 fn rewrite_ubpk_manifest(archive: &[u8], transform: impl FnOnce(&str) -> String) -> Vec<u8> {
     let manifest_len = u64::from_le_bytes([
-        archive[8], archive[9], archive[10], archive[11], archive[12], archive[13], archive[14],
+        archive[8],
+        archive[9],
+        archive[10],
+        archive[11],
+        archive[12],
+        archive[13],
+        archive[14],
         archive[15],
     ]) as usize;
     let manifest_end = 20 + manifest_len;
@@ -497,11 +503,7 @@ fn ubpk_diff_manifests_cross_revision_classifies_all_changes_and_rejects_corrupt
     );
 
     // Transition to v2: modify balance.ron, remove hit.wav, add boss.glb, keep albedo.png.
-    fs::write(
-        src_dir.join("config/balance.ron"),
-        b"(hp: 250, armor: 15)",
-    )
-    .expect("write ron v2");
+    fs::write(src_dir.join("config/balance.ron"), b"(hp: 250, armor: 15)").expect("write ron v2");
     fs::remove_file(src_dir.join("audio/hit.wav")).expect("remove wav");
     fs::remove_file(meta_path_for(&src_dir.join("audio/hit.wav"))).expect("remove wav meta");
     fs::write(src_dir.join("meshes/boss.glb"), minimal_glb_bytes()).expect("write glb");

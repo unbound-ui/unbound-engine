@@ -505,10 +505,8 @@ impl AssetStreamingScheduler {
                 self.telemetry.peak_resident_bytes = self.resident_bytes;
             }
             self.telemetry.loads_completed = self.telemetry.loads_completed.saturating_add(1);
-            self.telemetry.bytes_loaded = self
-                .telemetry
-                .bytes_loaded
-                .saturating_add(pending.byte_len);
+            self.telemetry.bytes_loaded =
+                self.telemetry.bytes_loaded.saturating_add(pending.byte_len);
 
             report.bytes_loaded = report.bytes_loaded.saturating_add(pending.byte_len);
             report.loaded.push(key.uid);
