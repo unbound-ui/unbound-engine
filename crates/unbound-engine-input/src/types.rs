@@ -277,7 +277,11 @@ impl AnalogDeadzoneConfig {
         if !len.is_finite() || len <= f32::EPSILON {
             return Vec2::ZERO;
         }
-        let cfg = Self::new(self.inner_deadzone, self.outer_deadzone, self.response_exponent);
+        let cfg = Self::new(
+            self.inner_deadzone,
+            self.outer_deadzone,
+            self.response_exponent,
+        );
         if len <= cfg.inner_deadzone {
             return Vec2::ZERO;
         }
@@ -299,7 +303,10 @@ impl AnalogDeadzoneConfig {
         }
         if out_len_sq > 1.0 {
             let out_len = out_len_sq.sqrt();
-            out = Vec2::new(canonical_f32(out.x / out_len), canonical_f32(out.y / out_len));
+            out = Vec2::new(
+                canonical_f32(out.x / out_len),
+                canonical_f32(out.y / out_len),
+            );
         }
         out
     }

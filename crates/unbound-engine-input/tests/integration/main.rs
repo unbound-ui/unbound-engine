@@ -968,7 +968,11 @@ fn combo_recognizer_three_key_window_timeout_and_pie_reset() {
     let double_id = ComboId::from_name("double_tap");
 
     let mut recognizer = ComboRecognizer::new();
-    recognizer.register_combo(ComboSequence::new(triple_id, vec![light, heavy, finisher], 8));
+    recognizer.register_combo(ComboSequence::new(
+        triple_id,
+        vec![light, heavy, finisher],
+        8,
+    ));
     recognizer.register_combo(ComboSequence::new(double_id, vec![light, heavy], 8));
     assert_eq!(recognizer.combo_count(), 2);
 
@@ -1095,7 +1099,10 @@ fn analog_deadzone_curve_zero_saturation_diagonal_monotonic_and_nan_immune() {
 
     // 5. 100% immune to NaN, infinity, and non-finite config parameters.
     assert_eq!(cfg.remap_stick(Vec2::new(f32::NAN, 0.5)), Vec2::ZERO);
-    assert_eq!(cfg.remap_stick(Vec2::new(f32::INFINITY, f32::NEG_INFINITY)), Vec2::ZERO);
+    assert_eq!(
+        cfg.remap_stick(Vec2::new(f32::INFINITY, f32::NEG_INFINITY)),
+        Vec2::ZERO
+    );
     let broken_cfg = AnalogDeadzoneConfig {
         inner_deadzone: f32::NAN,
         outer_deadzone: f32::INFINITY,

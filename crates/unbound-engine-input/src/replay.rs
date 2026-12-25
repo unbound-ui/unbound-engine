@@ -447,7 +447,10 @@ impl ReplayStats {
     /// Returns the recorded trigger count for `action`, or `0` if it was never triggered.
     #[must_use]
     pub fn trigger_count(&self, action: ActionId) -> u64 {
-        self.action_trigger_counts.get(&action).copied().unwrap_or(0)
+        self.action_trigger_counts
+            .get(&action)
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -827,9 +830,10 @@ impl ReplayFile {
         for frame in &self.frames {
             for (&action_id, &value) in &frame.changed_actions {
                 let (is_nonzero_edge, is_trigger) = match value.canonical() {
-                    ActionValue::Digital(state) => {
-                        (state.just_pressed || state.just_released, state.just_pressed)
-                    }
+                    ActionValue::Digital(state) => (
+                        state.just_pressed || state.just_released,
+                        state.just_pressed,
+                    ),
                     ActionValue::Axis1D(v) => {
                         let active = canonical_f32(v) != 0.0;
                         (active, active)
