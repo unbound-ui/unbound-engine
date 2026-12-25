@@ -38,7 +38,7 @@ fn make_snapshot(turn: u64, sector: u32, credits: u64) -> W5Snapshot {
     inventory.insert(String::from("fuel"), sector.saturating_mul(10));
     inventory.insert(
         String::from("medkit"),
-        u32::try_from((turn + u64::from(sector)) % 13).unwrap_or(0),
+        u32::try_from(turn.wrapping_add(u64::from(sector)) % 13).unwrap_or(0),
     );
     W5Snapshot {
         turn,
