@@ -1305,7 +1305,10 @@ fn m3_editor_controller_nine_pie_participants_normal_and_panic_zero_leak() {
             panic!("simulated crash at tick {PANIC_TICK}");
         })
         .expect("catch_unwind intercepts play panic");
-    assert!(matches!(panic_outcome, PlayStepGateOutcome::Panicked { .. }));
+    assert!(matches!(
+        panic_outcome,
+        PlayStepGateOutcome::Panicked { .. }
+    ));
     assert!(matches!(controller.pie_state(), PieState::Aborted { .. }));
 
     let halted_outcome = controller
