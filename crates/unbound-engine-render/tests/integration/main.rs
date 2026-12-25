@@ -9,15 +9,17 @@ use unbound_engine_core::{
 };
 use unbound_engine_render::{
     Aabb, BoundsMode, CameraObstacleQuery, CameraProjection, CameraRole, CullingDiagnostics,
-    DebugWireframeQueue, ExtractedCameras, FollowCameraConfig, FollowCameraRig, GroundGridConfig,
-    HostDiagnosticsSnapshot, LOCK_ON_MAX_PITCH_RAD, LOCK_ON_MIN_PITCH_RAD, Mat3x4, MeshId,
-    NoObstacleQuery, RenderCamera, RenderDiagnosticsResource, RenderDiagnosticsSnapshot,
-    RenderExtractPlugin, RenderExtractStats, RenderLayer, RenderMaterialOverride, RenderMesh,
-    RenderPassDiagnostics, RenderPassStatus, RenderResourceDiagnostics, RenderSkinning,
-    RenderVisibility, RetainedRenderWorld, ShakePreset, SkinMatrixPalette, SpringArmConfig,
+    DebugWireframeQueue, ExtractedCameras, FollowCameraConfig, FollowCameraRig, FrameDiffConfig,
+    GroundGridConfig, HostDiagnosticsSnapshot, KeyframeSampleContract, LOCK_ON_MAX_PITCH_RAD,
+    LOCK_ON_MIN_PITCH_RAD, Mat3x4, MeshId, NoObstacleQuery, RenderCamera,
+    RenderDiagnosticsResource, RenderDiagnosticsSnapshot, RenderError, RenderExtractPlugin,
+    RenderExtractStats, RenderLayer, RenderMaterialOverride, RenderMesh, RenderPassDiagnostics,
+    RenderPassStatus, RenderResourceDiagnostics, RenderSkinning, RenderVisibility,
+    RetainedRenderWorld, RgbaFrameBuffer, ShakePreset, SkinMatrixPalette, SpringArmConfig,
     SpringArmState, TargetLockCameraRig, TargetLockConfig, ViewportBridge, ViewportBridgeConfig,
-    VisibilityPolicy, apply_camera_deadzone, clamp_lock_on_pitch, extract_cameras,
-    interpolate_camera_target, reset_render_resources_for_pie,
+    VisibilityPolicy, apply_camera_deadzone, clamp_lock_on_pitch, compare_rgba_frames,
+    extract_cameras, interpolate_camera_target, render_debug_queue_reference_frame,
+    reset_render_resources_for_pie,
 };
 
 #[test]
@@ -1166,4 +1168,187 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
     assert!(lock_rig.locked_target().is_none());
     assert_eq!(lock_rig.shake_intensity(), 0.0);
     assert!((lock_rig.arm_ratio() - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn m3_render_manifest_forbids_physics_nav_wgpu_and_naga_dependencies() {
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = fs::read_to_string(crate_root.join("Cargo.toml")).expect("read Cargo.toml");
+
+    for forbidden_dep in [
+        "unbound-engine-physics",
+        "rapier3d",
+        "unbound-engine-nav",
+        "wgpu",
+        "naga",
+    ] {
+        assert!(
+            !manifest.contains(forbidden_dep),
+            "unbound-engine-render Cargo.toml must not depend on {forbidden_dep}"
+        );
+    }
+}
+
+#[test]
+fn m3_debug_wireframe_capsule_arrow_polygon_primitives_and_pie_reset() {
+    let mut queue = DebugWireframeQueue::new();
+
+    queue.capsule_wireframe(Vec3::new(0.0, 1.0, 0.0), 0.5, 0.35, [0.2, 0.9, 0.4, 1.0]);
+    let after_capsule = queue.vertices().len();
+    assert!(after_capsule > 0);
+    assert_eq!(after_capsule % 2, 0);
+
+    queue.arrow(
+        Vec3::new(0.0, 0.2, 0.0),
+        Vec3::new(2.0, 0.2, 1.0),
+        0.4,
+        [1.0, 0.8, 0.1, 1.0],
+    );
+    let after_arrow = queue.vertices().len();
+    assert!(after_arrow > after_capsule);
+    assert_eq!(after_arrow % 2, 0);
+
+    let poly = [
+        Vec3::new(-2.0, 0.0, -2.0),
+        Vec3::new(2.0, 0.0, -2.0),
+        Vec3::new(2.0, 0.0, 2.0),
+        Vec3::new(-2.0, 0.0, 2.0),
+    ];
+    queue.polygon_outline(&poly, [0.1, 0.7, 1.0, 1.0]);
+    let after_poly = queue.vertices().len();
+    assert_eq!(after_poly - after_arrow, 8);
+    assert_eq!(after_poly % 2, 0);
+
+    for v in queue.vertices() {
+        assert!(v.position.iter().all(|c| c.is_finite()));
+        assert!(v.color.iter().all(|c| c.is_finite()));
+    }
+
+    // Invalid or non-finite inputs must be ignored without appending vertices.
+    let valid_count = queue.vertices().len();
+    queue.capsule_wireframe(Vec3::new(f32::NAN, 0.0, 0.0), 0.5, 0.3, [1.0; 4]);
+    queue.capsule_wireframe(Vec3::ZERO, -0.1, 0.3, [1.0; 4]);
+    queue.capsule_wireframe(Vec3::ZERO, 0.5, 0.0, [1.0; 4]);
+    queue.arrow(Vec3::ZERO, Vec3::ZERO, 0.3, [1.0; 4]);
+    queue.arrow(
+        Vec3::ZERO,
+        Vec3::new(f32::INFINITY, 0.0, 0.0),
+        0.3,
+        [1.0; 4],
+    );
+    queue.polygon_outline(&[Vec3::ZERO], [1.0; 4]);
+    queue.polygon_outline(&[Vec3::ZERO, Vec3::new(0.0, f32::NAN, 0.0)], [1.0; 4]);
+    assert_eq!(queue.vertices().len(), valid_count);
+
+    // Layer mask excluding RenderLayer::DEBUG must reject all three primitives.
+    queue.set_enabled_layers(RenderLayer::EDITOR);
+    queue.capsule_wireframe(Vec3::ZERO, 0.5, 0.3, [1.0; 4]);
+    queue.arrow(Vec3::ZERO, Vec3::X, 0.2, [1.0; 4]);
+    queue.polygon_outline(&poly, [1.0; 4]);
+    assert_eq!(queue.vertices().len(), valid_count);
+
+    // Disabling the queue must reject all submissions with zero vertices written.
+    queue.set_enabled_layers(RenderLayer::ALL);
+    queue.set_enabled(false);
+    queue.capsule_wireframe(Vec3::ZERO, 0.5, 0.3, [1.0; 4]);
+    queue.arrow(Vec3::ZERO, Vec3::X, 0.2, [1.0; 4]);
+    queue.polygon_outline(&poly, [1.0; 4]);
+    assert_eq!(queue.vertices().len(), valid_count);
+
+    // PIE reset must completely clear vertices and restore enabled state and layers.
+    queue.reset_for_pie();
+    assert!(queue.is_empty());
+    assert_eq!(queue.line_count(), 0);
+    assert!(queue.is_enabled());
+    assert_eq!(queue.enabled_layers(), RenderLayer::ALL);
+}
+
+#[test]
+fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
+    let default_contract = KeyframeSampleContract::default();
+    assert_eq!(default_contract.interpolation_alpha, 0.0);
+    assert!(default_contract.validate().is_ok());
+
+    let bg = [16, 20, 28, 255];
+    let expected = RgbaFrameBuffer::new_filled(10, 10, bg).expect("expected frame");
+    let same = expected.clone();
+
+    let identical_report =
+        compare_rgba_frames(&expected, &same, FrameDiffConfig::strict()).expect("identical diff");
+    assert_eq!(identical_report.total_pixels, 100);
+    assert_eq!(identical_report.diff_pixels, 0);
+    assert_eq!(identical_report.diff_ratio, 0.0);
+    assert_eq!(identical_report.max_channel_delta, 0);
+    assert!(identical_report.passed);
+
+    // Small perturbation within channel_tolerance must pass with zero diff pixels.
+    let mut within_tol = expected.clone();
+    assert!(within_tol.set_pixel(3, 4, [18, 22, 26, 255]));
+    assert_eq!(within_tol.get_pixel(3, 4), Some([18, 22, 26, 255]));
+    let tol_report = compare_rgba_frames(&expected, &within_tol, FrameDiffConfig::new(4, 0.0))
+        .expect("within tolerance diff");
+    assert_eq!(tol_report.diff_pixels, 0);
+    assert_eq!(tol_report.max_channel_delta, 2);
+    assert!(tol_report.passed);
+
+    // Perturbation exceeding channel_tolerance must report exact diff_ratio and fail when above max_diff_ratio.
+    let mut perturbed = expected.clone();
+    for x in 0..5_u32 {
+        assert!(perturbed.set_pixel(x, 0, [100, 20, 28, 255]));
+    }
+    let fail_report = compare_rgba_frames(&expected, &perturbed, FrameDiffConfig::new(4, 0.02))
+        .expect("exceeding tolerance diff");
+    assert_eq!(fail_report.total_pixels, 100);
+    assert_eq!(fail_report.diff_pixels, 5);
+    assert!((fail_report.diff_ratio - 0.05).abs() < 1e-6);
+    assert_eq!(fail_report.max_channel_delta, 84);
+    assert!(!fail_report.passed);
+
+    // Dimension mismatch must return an explicit RenderError.
+    let mismatched = RgbaFrameBuffer::new_filled(8, 10, bg).expect("mismatched frame");
+    let err = compare_rgba_frames(&expected, &mismatched, FrameDiffConfig::default())
+        .expect_err("dimension mismatch must error");
+    assert_eq!(
+        err,
+        RenderError::DimensionMismatch {
+            expected: (10, 10),
+            actual: (8, 10),
+        }
+    );
+
+    // Deterministic software wireframe reference synthesis must produce non-empty repeatable frames.
+    let mut queue = DebugWireframeQueue::new();
+    queue.capsule_wireframe(Vec3::new(0.0, 1.0, 0.0), 0.6, 0.4, [0.2, 1.0, 0.4, 1.0]);
+    queue.arrow(
+        Vec3::ZERO,
+        Vec3::new(2.0, 1.0, 0.0),
+        0.4,
+        [1.0, 0.7, 0.1, 1.0],
+    );
+    queue.polygon_outline(
+        &[
+            Vec3::new(-2.0, 0.0, -2.0),
+            Vec3::new(2.0, 0.0, -2.0),
+            Vec3::new(2.0, 0.0, 2.0),
+            Vec3::new(-2.0, 0.0, 2.0),
+        ],
+        [0.2, 0.7, 1.0, 1.0],
+    );
+
+    let rig = FollowCameraRig::default();
+    let cam = rig.camera_state();
+    let contract = KeyframeSampleContract::new(120, 160, 90);
+    let frame_a =
+        render_debug_queue_reference_frame(contract, &cam, &queue, bg).expect("reference frame a");
+    let frame_b =
+        render_debug_queue_reference_frame(contract, &cam, &queue, bg).expect("reference frame b");
+
+    assert!(frame_a.is_non_empty(bg));
+    assert!(frame_a.non_empty_pixel_ratio(bg) > 0.0);
+    assert_eq!(frame_a.fnv1a_64_hash(), frame_b.fnv1a_64_hash());
+    assert_eq!(frame_a.digest_hex(), frame_b.digest_hex());
+    let synth_report = compare_rgba_frames(&frame_a, &frame_b, FrameDiffConfig::strict())
+        .expect("synth strict diff");
+    assert!(synth_report.passed);
+    assert_eq!(synth_report.diff_pixels, 0);
 }

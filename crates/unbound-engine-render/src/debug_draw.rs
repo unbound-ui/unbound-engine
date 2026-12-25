@@ -1,6 +1,6 @@
 //! 调试线框提交接口（纯 CPU 无头可测，直接输出 `unbound-3d-render::LineVertex`）。
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use unbound_3d_core::Aabb;
 use unbound_3d_render::helpers::{
@@ -186,6 +186,141 @@ impl DebugWireframeQueue {
                 center + Vec3::new(0.0, c1 * radius, s1 * radius),
                 safe_color,
             );
+        }
+    }
+
+    /// Submits a Y-axis upright capsule wireframe on [`RenderLayer::DEBUG`] (for KCC visualization).
+    pub fn capsule_wireframe(
+        &mut self,
+        center: Vec3,
+        half_height: f32,
+        radius: f32,
+        color: [f32; 4],
+    ) {
+        if !self.accepts(RenderLayer::DEBUG) || !center.is_finite() {
+            return;
+        }
+        if !half_height.is_finite() || half_height < 0.0 || !radius.is_finite() || radius <= 1e-5 {
+            return;
+        }
+
+        let safe_color = sanitize_rgba(color);
+        let top_center = center + Vec3::Y * half_height;
+        let bottom_center = center - Vec3::Y * half_height;
+        let segs = 16usize;
+        let half_segs = segs / 2;
+        let ring_step = TAU / (segs as f32);
+
+        for i in 0..segs {
+            let a0 = (i as f32) * ring_step;
+            let a1 = ((i + 1) as f32) * ring_step;
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+            let off0 = Vec3::new(c0 * radius, 0.0, s0 * radius);
+            let off1 = Vec3::new(c1 * radius, 0.0, s1 * radius);
+
+            self.push_segment(top_center + off0, top_center + off1, safe_color);
+            self.push_segment(bottom_center + off0, bottom_center + off1, safe_color);
+        }
+
+        if half_height > 1e-5 {
+            for offset in [
+                Vec3::new(radius, 0.0, 0.0),
+                Vec3::new(-radius, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, radius),
+                Vec3::new(0.0, 0.0, -radius),
+            ] {
+                self.push_segment(bottom_center + offset, top_center + offset, safe_color);
+            }
+        }
+
+        let arc_step = PI / (half_segs as f32);
+        for i in 0..half_segs {
+            let a0 = (i as f32) * arc_step;
+            let a1 = ((i + 1) as f32) * arc_step;
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+
+            // Top hemisphere arcs in XY and YZ planes.
+            self.push_segment(
+                top_center + Vec3::new(c0 * radius, s0 * radius, 0.0),
+                top_center + Vec3::new(c1 * radius, s1 * radius, 0.0),
+                safe_color,
+            );
+            self.push_segment(
+                top_center + Vec3::new(0.0, s0 * radius, c0 * radius),
+                top_center + Vec3::new(0.0, s1 * radius, c1 * radius),
+                safe_color,
+            );
+
+            // Bottom hemisphere arcs in XY and YZ planes.
+            self.push_segment(
+                bottom_center + Vec3::new(c0 * radius, -s0 * radius, 0.0),
+                bottom_center + Vec3::new(c1 * radius, -s1 * radius, 0.0),
+                safe_color,
+            );
+            self.push_segment(
+                bottom_center + Vec3::new(0.0, -s0 * radius, c0 * radius),
+                bottom_center + Vec3::new(0.0, -s1 * radius, c1 * radius),
+                safe_color,
+            );
+        }
+    }
+
+    /// Submits a 3D directional arrow wireframe on [`RenderLayer::DEBUG`] (for FlowField and normals).
+    pub fn arrow(&mut self, start: Vec3, end: Vec3, head_len: f32, color: [f32; 4]) {
+        if !self.accepts(RenderLayer::DEBUG)
+            || !start.is_finite()
+            || !end.is_finite()
+            || !head_len.is_finite()
+        {
+            return;
+        }
+        let delta = end - start;
+        let len = delta.length();
+        if !len.is_finite() || len <= 1e-5 {
+            return;
+        }
+
+        let safe_color = sanitize_rgba(color);
+        self.push_segment(start, end, safe_color);
+
+        let clamped_head = head_len.clamp(0.0, len * 0.5);
+        if clamped_head <= 1e-5 {
+            return;
+        }
+
+        let dir = delta / len;
+        let ref_axis = if dir.y.abs() > 0.92 { Vec3::X } else { Vec3::Y };
+        let side = dir.cross(ref_axis).normalize_or_zero();
+        let up = side.cross(dir).normalize_or_zero();
+        if !side.is_finite() || !up.is_finite() {
+            return;
+        }
+
+        let base = end - dir * clamped_head;
+        let wing = clamped_head * 0.45;
+        self.push_segment(end, base + side * wing, safe_color);
+        self.push_segment(end, base - side * wing, safe_color);
+        self.push_segment(end, base + up * wing, safe_color);
+        self.push_segment(end, base - up * wing, safe_color);
+    }
+
+    /// Submits a closed polygon boundary outline on [`RenderLayer::DEBUG`] (for NavMesh polygons).
+    pub fn polygon_outline(&mut self, vertices: &[Vec3], color: [f32; 4]) {
+        if !self.accepts(RenderLayer::DEBUG) || vertices.len() < 2 {
+            return;
+        }
+        if !vertices.iter().all(|v| v.is_finite()) {
+            return;
+        }
+
+        let safe_color = sanitize_rgba(color);
+        for pair in vertices.windows(2) {
+            self.push_segment(pair[0], pair[1], safe_color);
+        }
+        if vertices.len() >= 3 {
+            self.push_segment(vertices[vertices.len() - 1], vertices[0], safe_color);
         }
     }
 

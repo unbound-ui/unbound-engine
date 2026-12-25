@@ -9,6 +9,7 @@ pub mod debug_draw;
 pub mod diagnostics;
 pub mod geometry;
 pub mod materials;
+pub mod offscreen_qa;
 pub mod plugin;
 pub mod retained;
 pub mod visibility;
@@ -26,6 +27,10 @@ pub use camera::{
 pub use debug_draw::DebugWireframeQueue;
 pub use diagnostics::RenderDiagnosticsResource;
 pub use materials::{linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color};
+pub use offscreen_qa::{
+    FrameDiffConfig, FrameDiffReport, KeyframeSampleContract, RenderError, RgbaFrameBuffer,
+    compare_rgba_frames, render_debug_queue_reference_frame, render_wireframe_reference_frame,
+};
 pub use plugin::{RenderExtractPlugin, render_extract_system, reset_render_resources_for_pie};
 pub use retained::{
     RenderExtractStats, RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedRenderWorld,
