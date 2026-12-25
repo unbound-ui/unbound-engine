@@ -897,3 +897,40 @@ fn replay_recording_dual_run_bit_exact_and_single_tick_bisect_divergence() {
     let from_ron = DivergenceReport::from_ron(&ron_str).expect("deserialize report ron");
     assert_eq!(from_ron, report);
 }
+
+#[test]
+fn dual_genre_vertical_slices_exist_and_keep_gameplay_out_of_engine_crates() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let swarm_example = manifest_dir.join("examples").join("swarm_slice.rs");
+    let diorama_example = manifest_dir.join("examples").join("diorama_slice.rs");
+    assert!(
+        swarm_example.is_file(),
+        "swarm_slice.rs example must exist under crates/unbound-engine/examples/"
+    );
+    assert!(
+        diorama_example.is_file(),
+        "diorama_slice.rs example must exist under crates/unbound-engine/examples/"
+    );
+
+    let forbidden_demo_symbols = [
+        concat!("Swarm", "Unit"),
+        concat!("HeroCombat", "State"),
+        concat!("DioramaPuzzle", "State"),
+        concat!("DioramaProp", "Marker"),
+    ];
+    let facade_src = manifest_dir.join("src");
+    for entry in std::fs::read_dir(&facade_src).expect("read facade src dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&path).expect("read facade source");
+        for symbol in forbidden_demo_symbols {
+            assert!(
+                !content.contains(symbol),
+                "demo gameplay symbol `{symbol}` must not leak into {}",
+                path.display()
+            );
+        }
+    }
+}

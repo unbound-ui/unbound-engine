@@ -34,3 +34,31 @@ jobs:
       extra_apt_packages: libudev-dev
       jobs: ${{ inputs.jobs || '' }}
       test_filter: ${{ inputs.test_filter || '' }}
+
+  m2-dual-genre-slices:
+    name: M2 双品类无头垂直切片回归
+    if: ${{ inputs.jobs == '' || contains(inputs.jobs, 'm2-dual-genre-slices') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: 安装 Linux 系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libudev-dev
+
+      - name: 检查 Rust 工具链版本
+        run: rustc --version && cargo --version
+
+      - name: 启用 Cargo 构建缓存
+        uses: Swatinem/rust-cache@v2
+
+      - name: 运行品类 A 无头垂直切片（大群割草）
+        run: cargo run -p unbound-engine --example swarm_slice
+
+      - name: 运行品类 B 无头垂直切片（3D 箱庭）
+        run: cargo run -p unbound-engine --example diorama_slice
