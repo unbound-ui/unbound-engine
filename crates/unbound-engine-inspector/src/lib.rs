@@ -29,20 +29,26 @@ pub mod controller;
 pub mod editor;
 
 pub use bisect::{
-    DivergenceReport, EntityComponentDiff, LayerDivergence, MAX_TOP_ENTITY_DIFFS, ReplayBisector,
-    ReplayCheckpoint, compute_top_entity_diffs, format_input_window,
+    DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS, DivergenceReport, EntityComponentDiff,
+    EntityDiffSummary, LayerDivergence, MAX_TOP_ENTITY_DIFFS, MinimalReproSlice,
+    REPRO_SLICE_SCHEMA_VERSION, ReplayBisector, ReplayCheckpoint, ReproReplayVerification,
+    ReproSliceConfig, ReproSliceFrame, ReproSliceMetadata, ReproSliceWindow,
+    compute_top_entity_diffs, compute_top_n_entity_diffs, format_input_window,
+    summarize_top_n_entity_diffs,
 };
 pub use diff::{WorldLayerDiff, WorldSummaryDiff, diff_world_summaries};
 pub use error::InspectorError;
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
-    EntityQuery, FrameBudgetSummary, HeadlessCommand, HeadlessInspector, HeadlessResponse,
-    SerializedLayeredWorldHash, SnapshotFormat, StepExecutionReport, SubsystemHashes, WorldSummary,
-    compute_app_ecs_hash, compute_app_layered_world_hash, compute_app_world_hash,
+    ComponentTypeMask, EntityFilterQuery, EntityQuery, FilteredEntityRecord, FilteredWorldSnapshot,
+    FrameBudgetSummary, HeadlessCommand, HeadlessInspector, HeadlessResponse,
+    SerializedLayeredWorldHash, SnapshotCursor, SnapshotFormat, SpatialAabb, StepExecutionReport,
+    SubsystemHashes, WorldSummary, compute_app_ecs_hash, compute_app_layered_world_hash,
+    compute_app_world_hash,
 };
 pub use registry::{
-    ComponentSnapshot, EntityName, EntitySnapshot, FieldSnapshot, InspectorComponentRegistry,
-    SnapshotFieldKind, find_entity_by_bits,
+    ComponentSnapshot, EntityName, EntityPersistentId, EntitySnapshot, FieldSnapshot,
+    InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
 };
 pub use timeline::{DEFAULT_TIMELINE_CAPACITY, FrameTimelineRing, FrameTimelineSnapshot};
 pub use unbound_engine_core::{HashLayer, LayerHashDiff, LayeredWorldHash};

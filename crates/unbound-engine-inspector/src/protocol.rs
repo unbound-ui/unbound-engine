@@ -1,5 +1,7 @@
 //! 第一层：零 UI AI 无头观测与控制协议（纯 CPU 确定性，零 GPU/UI 依赖）。
 
+use std::collections::BTreeSet;
+
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use unbound_engine_assets::SerializedFieldValue;
@@ -10,7 +12,8 @@ use unbound_engine_core::{
 
 use crate::error::InspectorError;
 use crate::registry::{
-    EntitySnapshot, InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
+    EntitySnapshot, InspectorComponentRegistry, SnapshotFieldKind, extract_entity_persistent_id,
+    extract_entity_world_position, find_entity_by_bits, normalize_zero_f32,
 };
 
 /// 无头世界快照导出格式。
@@ -236,6 +239,513 @@ pub struct EntityQuery {
     pub offset: usize,
     /// 可选单页最大实体数。
     pub limit: Option<usize>,
+}
+
+/// 面向无头观测的确定性组件类型掩码过滤器（支持 `u64` 位掩码与有序组件名称集合组合过滤）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentTypeMask {
+    /// 实体必须同时包含的注册表组件位掩码（AND 语义）。
+    #[serde(default)]
+    pub required_bits: u64,
+    /// 实体至少包含其中之一的注册表组件位掩码（OR 语义；`0` 表示不限制）。
+    #[serde(default)]
+    pub any_bits: u64,
+    /// 实体严禁包含的注册表组件位掩码（NOT 语义）。
+    #[serde(default)]
+    pub excluded_bits: u64,
+    /// 实体必须同时包含的已注册组件名称集合（AND 语义）。
+    #[serde(default)]
+    pub required_components: BTreeSet<String>,
+    /// 实体至少包含其中之一的已注册组件名称集合（OR 语义；空集表示不限制）。
+    #[serde(default)]
+    pub any_components: BTreeSet<String>,
+    /// 实体严禁包含的已注册组件名称集合（NOT 语义）。
+    #[serde(default)]
+    pub excluded_components: BTreeSet<String>,
+}
+
+impl ComponentTypeMask {
+    /// 创建空组件类型掩码（匹配所有实体）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 返回当前掩码是否未设置任何过滤条件。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.required_bits == 0
+            && self.any_bits == 0
+            && self.excluded_bits == 0
+            && self.required_components.is_empty()
+            && self.any_components.is_empty()
+            && self.excluded_components.is_empty()
+    }
+
+    /// 追加必须包含的组件位掩码（AND）。
+    #[must_use]
+    pub const fn with_required_bits(mut self, bits: u64) -> Self {
+        self.required_bits |= bits;
+        self
+    }
+
+    /// 追加至少包含其一的组件位掩码（OR）。
+    #[must_use]
+    pub const fn with_any_bits(mut self, bits: u64) -> Self {
+        self.any_bits |= bits;
+        self
+    }
+
+    /// 追加排除的组件位掩码（NOT）。
+    #[must_use]
+    pub const fn with_excluded_bits(mut self, bits: u64) -> Self {
+        self.excluded_bits |= bits;
+        self
+    }
+
+    /// 追加必须包含的组件名称（AND）。
+    #[must_use]
+    pub fn with_required_component(mut self, name: impl Into<String>) -> Self {
+        self.required_components.insert(name.into());
+        self
+    }
+
+    /// 追加至少包含其一的组件名称（OR）。
+    #[must_use]
+    pub fn with_any_component(mut self, name: impl Into<String>) -> Self {
+        self.any_components.insert(name.into());
+        self
+    }
+
+    /// 追加严禁包含的组件名称（NOT）。
+    #[must_use]
+    pub fn with_excluded_component(mut self, name: impl Into<String>) -> Self {
+        self.excluded_components.insert(name.into());
+        self
+    }
+
+    /// 判断实体组件位掩码与快照是否满足当前掩码条件。
+    #[must_use]
+    pub fn matches(&self, entity_mask_bits: u64, snapshot: &EntitySnapshot) -> bool {
+        if (entity_mask_bits & self.required_bits) != self.required_bits {
+            return false;
+        }
+        if self.any_bits != 0 && (entity_mask_bits & self.any_bits) == 0 {
+            return false;
+        }
+        if (entity_mask_bits & self.excluded_bits) != 0 {
+            return false;
+        }
+        for req in &self.required_components {
+            if !snapshot.components.iter().any(|c| c.name == *req) {
+                return false;
+            }
+        }
+        if !self.any_components.is_empty()
+            && !snapshot
+                .components
+                .iter()
+                .any(|c| self.any_components.contains(&c.name))
+        {
+            return false;
+        }
+        if snapshot
+            .components
+            .iter()
+            .any(|c| self.excluded_components.contains(&c.name))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// 确定性 3D 空间轴对齐包围盒（AABB），用于无头实体空间范围过滤。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpatialAabb {
+    /// 最小角点 `[x, y, z]`。
+    pub min: [f32; 3],
+    /// 最大角点 `[x, y, z]`。
+    pub max: [f32; 3],
+}
+
+impl SpatialAabb {
+    /// 构造规范化 3D 空间 AABB（自动确保 `min[i] <= max[i]` 并规范化 `-0.0`）。
+    #[must_use]
+    pub fn new(min: [f32; 3], max: [f32; 3]) -> Self {
+        Self {
+            min: [
+                normalize_zero_f32(min[0].min(max[0])),
+                normalize_zero_f32(min[1].min(max[1])),
+                normalize_zero_f32(min[2].min(max[2])),
+            ],
+            max: [
+                normalize_zero_f32(min[0].max(max[0])),
+                normalize_zero_f32(min[1].max(max[1])),
+                normalize_zero_f32(min[2].max(max[2])),
+            ],
+        }
+    }
+
+    /// 判断三维点是否位于当前 AABB 闭区间内（含边界，非有限浮点返回 `false`）。
+    #[must_use]
+    pub fn contains_point(&self, point: [f32; 3]) -> bool {
+        let min_x = self.min[0].min(self.max[0]);
+        let max_x = self.min[0].max(self.max[0]);
+        let min_y = self.min[1].min(self.max[1]);
+        let max_y = self.min[1].max(self.max[1]);
+        let min_z = self.min[2].min(self.max[2]);
+        let max_z = self.min[2].max(self.max[2]);
+
+        point[0].is_finite()
+            && point[1].is_finite()
+            && point[2].is_finite()
+            && point[0] >= min_x
+            && point[0] <= max_x
+            && point[1] >= min_y
+            && point[1] <= max_y
+            && point[2] >= min_z
+            && point[2] <= max_z
+    }
+
+    /// 判断当前 AABB 与另一包围盒是否相交（闭区间含接触边界）。
+    #[must_use]
+    pub fn intersects(&self, other_min: [f32; 3], other_max: [f32; 3]) -> bool {
+        for axis in 0..3 {
+            let a_min = self.min[axis].min(self.max[axis]);
+            let a_max = self.min[axis].max(self.max[axis]);
+            let b_min = other_min[axis].min(other_max[axis]);
+            let b_max = other_min[axis].max(other_max[axis]);
+            if a_max < b_min || b_max < a_min {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// 确定性稳定分页游标（基于 `entity_bits` 升序键集分页与查询条件指纹校验）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotCursor {
+    /// 上一页最后一条返回实体的 `entity_bits`（下一页严格从大于该值的实体开始）。
+    pub after_entity_bits: u64,
+    /// 生成该游标时的查询条件确定性 BLAKE3 指纹（64 字符小写十六进制）。
+    pub query_fingerprint: String,
+}
+
+impl SnapshotCursor {
+    /// 构造稳定分页游标。
+    #[must_use]
+    pub fn new(after_entity_bits: u64, query_fingerprint: impl Into<String>) -> Self {
+        Self {
+            after_entity_bits,
+            query_fingerprint: query_fingerprint.into(),
+        }
+    }
+
+    /// 将游标编码为确定性 ASCII 字符串令牌。
+    #[must_use]
+    pub fn encode(&self) -> String {
+        format!(
+            "v1:{:016x}:{}",
+            self.after_entity_bits, self.query_fingerprint
+        )
+    }
+
+    /// 从字符串令牌解码稳定分页游标并校验格式完整性。
+    pub fn decode(token: &str) -> Result<Self, InspectorError> {
+        let mut parts = token.split(':');
+        let version = parts.next();
+        let bits_hex = parts.next();
+        let fingerprint = parts.next();
+        let extra = parts.next();
+
+        if version != Some("v1") || extra.is_some() {
+            return Err(InspectorError::Serialization {
+                format: "cursor",
+                message: format!("invalid snapshot cursor format: `{token}`"),
+            });
+        }
+        let bits_hex = bits_hex.ok_or_else(|| InspectorError::Serialization {
+            format: "cursor",
+            message: "missing entity_bits segment in snapshot cursor".to_owned(),
+        })?;
+        let fingerprint = fingerprint.ok_or_else(|| InspectorError::Serialization {
+            format: "cursor",
+            message: "missing query_fingerprint segment in snapshot cursor".to_owned(),
+        })?;
+        if bits_hex.len() != 16 {
+            return Err(InspectorError::Serialization {
+                format: "cursor",
+                message: format!(
+                    "invalid entity_bits hex length in snapshot cursor: expected 16, got {}",
+                    bits_hex.len()
+                ),
+            });
+        }
+        let after_entity_bits =
+            u64::from_str_radix(bits_hex, 16).map_err(|err| InspectorError::Serialization {
+                format: "cursor",
+                message: format!("invalid entity_bits hex in snapshot cursor: {err}"),
+            })?;
+        let _ = decode_hex_32("cursor.query_fingerprint", fingerprint).map_err(|_| {
+            InspectorError::Serialization {
+                format: "cursor",
+                message: "invalid query_fingerprint hex in snapshot cursor".to_owned(),
+            }
+        })?;
+
+        Ok(Self {
+            after_entity_bits,
+            query_fingerprint: fingerprint.to_owned(),
+        })
+    }
+}
+
+/// 增强型无头观测实体过滤与稳定游标分页查询条件。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EntityFilterQuery {
+    /// 组件类型掩码过滤条件（支持 `u64` 位掩码与名称集合组合）。
+    #[serde(default)]
+    pub component_mask: ComponentTypeMask,
+    /// 可选精确实体编码位过滤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_bits: Option<u64>,
+    /// 可选 `PersistentId` 前缀过滤（匹配 [`crate::EntityPersistentId`] 或 `"persistent_id"` 字段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_id_prefix: Option<String>,
+    /// 可选 3D 空间 AABB 范围过滤（闭区间，含边界）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_aabb: Option<SpatialAabb>,
+    /// 可选稳定分页游标令牌（设置后优先于 `offset` 使用键集分页）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// 传统偏移量分页（仅当 `cursor` 为 `None` 时生效）。
+    #[serde(default)]
+    pub offset: usize,
+    /// 可选单页最大实体数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+impl From<EntityQuery> for EntityFilterQuery {
+    fn from(legacy: EntityQuery) -> Self {
+        let mut mask = ComponentTypeMask::new();
+        if let Some(comp) = legacy.component {
+            mask = mask.with_required_component(comp);
+        }
+        Self {
+            component_mask: mask,
+            entity_bits: legacy.entity_bits,
+            persistent_id_prefix: None,
+            spatial_aabb: None,
+            cursor: None,
+            offset: legacy.offset,
+            limit: legacy.limit,
+        }
+    }
+}
+
+impl EntityFilterQuery {
+    /// 创建空过滤查询（匹配所有实体且不分页）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 设置完整组件类型掩码。
+    #[must_use]
+    pub fn with_component_mask(mut self, mask: ComponentTypeMask) -> Self {
+        self.component_mask = mask;
+        self
+    }
+
+    /// 追加必须包含的组件名称（AND）。
+    #[must_use]
+    pub fn with_required_component(mut self, name: impl Into<String>) -> Self {
+        self.component_mask.required_components.insert(name.into());
+        self
+    }
+
+    /// 追加至少包含其一的组件名称（OR）。
+    #[must_use]
+    pub fn with_any_component(mut self, name: impl Into<String>) -> Self {
+        self.component_mask.any_components.insert(name.into());
+        self
+    }
+
+    /// 追加排除的组件名称（NOT）。
+    #[must_use]
+    pub fn with_excluded_component(mut self, name: impl Into<String>) -> Self {
+        self.component_mask.excluded_components.insert(name.into());
+        self
+    }
+
+    /// 追加必须包含的组件位掩码（AND）。
+    #[must_use]
+    pub const fn with_required_bits(mut self, bits: u64) -> Self {
+        self.component_mask.required_bits |= bits;
+        self
+    }
+
+    /// 追加至少包含其一的组件位掩码（OR）。
+    #[must_use]
+    pub const fn with_any_bits(mut self, bits: u64) -> Self {
+        self.component_mask.any_bits |= bits;
+        self
+    }
+
+    /// 追加排除的组件位掩码（NOT）。
+    #[must_use]
+    pub const fn with_excluded_bits(mut self, bits: u64) -> Self {
+        self.component_mask.excluded_bits |= bits;
+        self
+    }
+
+    /// 设置精确实体编码位过滤。
+    #[must_use]
+    pub const fn with_entity_bits(mut self, entity_bits: u64) -> Self {
+        self.entity_bits = Some(entity_bits);
+        self
+    }
+
+    /// 设置 `PersistentId` 前缀过滤条件。
+    #[must_use]
+    pub fn with_persistent_id_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.persistent_id_prefix = Some(prefix.into());
+        self
+    }
+
+    /// 设置 3D 空间 AABB 范围过滤条件。
+    #[must_use]
+    pub const fn with_spatial_aabb(mut self, aabb: SpatialAabb) -> Self {
+        self.spatial_aabb = Some(aabb);
+        self
+    }
+
+    /// 设置稳定分页游标令牌。
+    #[must_use]
+    pub fn with_cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+
+    /// 设置传统偏移量分页起始位置。
+    #[must_use]
+    pub const fn with_offset(mut self, offset: usize) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// 设置单页最大实体数。
+    #[must_use]
+    pub const fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// 计算当前查询过滤条件（不含分页游标/偏移/页大小）的确定性 64 字符 BLAKE3 指纹。
+    #[must_use]
+    pub fn query_fingerprint(&self) -> String {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"unbound-inspector-filter-v1");
+        hasher.update(&self.component_mask.required_bits.to_le_bytes());
+        hasher.update(&self.component_mask.any_bits.to_le_bytes());
+        hasher.update(&self.component_mask.excluded_bits.to_le_bytes());
+        hash_string_set(&mut hasher, &self.component_mask.required_components);
+        hash_string_set(&mut hasher, &self.component_mask.any_components);
+        hash_string_set(&mut hasher, &self.component_mask.excluded_components);
+        if let Some(bits) = self.entity_bits {
+            hasher.update(&[1]);
+            hasher.update(&bits.to_le_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+        if let Some(prefix) = &self.persistent_id_prefix {
+            hasher.update(&[1]);
+            hasher.update(&(prefix.len() as u64).to_le_bytes());
+            hasher.update(prefix.as_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+        if let Some(aabb) = self.spatial_aabb {
+            let norm = SpatialAabb::new(aabb.min, aabb.max);
+            hasher.update(&[1]);
+            for coord in norm.min.iter().chain(norm.max.iter()) {
+                hasher.update(&canonical_f32_bits(*coord).to_le_bytes());
+            }
+        } else {
+            hasher.update(&[0]);
+        }
+        hash_to_hex(hasher.finalize().as_bytes())
+    }
+}
+
+/// 过滤观测返回的单条确定性实体记录（携带基础快照、持久化 ID、组件位掩码与世界位置）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilteredEntityRecord {
+    /// 基础确定性实体快照。
+    pub snapshot: EntitySnapshot,
+    /// 可选持久化实体标识字符串。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_id: Option<String>,
+    /// 该实体在注册表中的确定性组件类型位掩码。
+    pub component_mask_bits: u64,
+    /// 可选世界空间位置 `[x, y, z]`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_position: Option<[f32; 3]>,
+}
+
+/// 增强型无头观测分页过滤结果快照。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilteredWorldSnapshot {
+    /// 当前累计固定仿真 Tick 数。
+    pub tick: u64,
+    /// 当前累计渲染帧计数。
+    pub frame_count: u64,
+    /// 世界当前存活实体总数（未受过滤或分页裁剪）。
+    pub total_entity_count: usize,
+    /// 满足全部过滤条件的实体总数（分页前）。
+    pub matched_entity_count: usize,
+    /// 当前页实际返回的实体数量。
+    pub page_size: usize,
+    /// 是否仍有后续分页数据。
+    pub has_more: bool,
+    /// 若 `has_more` 为 `true` 且当前页非空，返回用于拉取下一页的确定性稳定游标令牌。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// 当前查询条件的确定性 BLAKE3 指纹。
+    pub query_fingerprint: String,
+    /// 6 子层汇总世界总哈希（64 字符小写十六进制）。
+    pub world_hash: String,
+    /// 6 子层分层世界状态哈希摘要。
+    pub layered_hash: SerializedLayeredWorldHash,
+    /// 固定步长时钟与帧预算确定性摘要。
+    pub frame_budget: FrameBudgetSummary,
+    /// 当前页实体记录列表（严格按 `entity_bits` 升序）。
+    pub entities: Vec<FilteredEntityRecord>,
+}
+
+impl FilteredWorldSnapshot {
+    /// 导出为确定性紧凑 JSON 字符串。
+    pub fn to_json(&self) -> Result<String, InspectorError> {
+        serialize_json(self)
+    }
+
+    /// 从 JSON 字符串反序列化过滤观测快照。
+    pub fn from_json(input: &str) -> Result<Self, InspectorError> {
+        deserialize_json(input)
+    }
+
+    /// 导出为确定性可读 RON 字符串。
+    pub fn to_ron(&self) -> Result<String, InspectorError> {
+        serialize_ron(self)
+    }
+
+    /// 从 RON 字符串反序列化过滤观测快照。
+    pub fn from_ron(input: &str) -> Result<Self, InspectorError> {
+        deserialize_ron(input)
+    }
 }
 
 /// 确定性结构化世界观测摘要。
@@ -521,6 +1031,138 @@ impl HeadlessInspector {
         match format {
             SnapshotFormat::Json => summary.to_json(),
             SnapshotFormat::Ron => summary.to_ron(),
+        }
+    }
+
+    /// 按增强过滤条件（组件类型掩码、`PersistentId` 前缀、空间 AABB 与稳定游标分页）
+    /// 采集确定性 [`FilteredWorldSnapshot`]。
+    pub fn query_world(
+        &self,
+        app: &EngineApp,
+        query: &EntityFilterQuery,
+    ) -> Result<FilteredWorldSnapshot, InspectorError> {
+        self.query_world_with_subsystems(app, query, &SubsystemHashes::default())
+    }
+
+    /// 按增强过滤条件并融合外部 L1 子系统哈希采集确定性 [`FilteredWorldSnapshot`]。
+    pub fn query_world_with_subsystems(
+        &self,
+        app: &EngineApp,
+        query: &EntityFilterQuery,
+        subsystems: &SubsystemHashes,
+    ) -> Result<FilteredWorldSnapshot, InspectorError> {
+        let query_fingerprint = query.query_fingerprint();
+        let decoded_cursor = match &query.cursor {
+            Some(token) => {
+                let cursor = SnapshotCursor::decode(token)?;
+                if cursor.query_fingerprint != query_fingerprint {
+                    return Err(InspectorError::Serialization {
+                        format: "cursor",
+                        message: "snapshot cursor query_fingerprint does not match current query"
+                            .to_owned(),
+                    });
+                }
+                Some(cursor)
+            }
+            None => None,
+        };
+
+        let world = app.world();
+        let all_entities = world.entities_sorted();
+        let total_entity_count = all_entities.len();
+
+        let mut matched = Vec::new();
+        for entity in all_entities {
+            let bits = entity.to_bits().get();
+            if let Some(target_bits) = query.entity_bits
+                && bits != target_bits
+            {
+                continue;
+            }
+            let Ok(snapshot) = self.registry.inspect_entity(world, entity) else {
+                continue;
+            };
+            let component_mask_bits = self.registry.entity_component_mask(&snapshot);
+            if !query.component_mask.matches(component_mask_bits, &snapshot) {
+                continue;
+            }
+            let persistent_id = extract_entity_persistent_id(world, entity, &snapshot);
+            if let Some(prefix) = &query.persistent_id_prefix {
+                match persistent_id.as_deref() {
+                    Some(pid) if pid.starts_with(prefix.as_str()) => {}
+                    _ => continue,
+                }
+            }
+            let world_position = extract_entity_world_position(world, entity, &snapshot);
+            if let Some(aabb) = query.spatial_aabb {
+                match world_position {
+                    Some(pos) if aabb.contains_point(pos) => {}
+                    _ => continue,
+                }
+            }
+            matched.push(FilteredEntityRecord {
+                snapshot,
+                persistent_id,
+                component_mask_bits,
+                world_position,
+            });
+        }
+
+        let matched_entity_count = matched.len();
+        let start = if let Some(cursor) = decoded_cursor {
+            matched
+                .iter()
+                .position(|rec| rec.snapshot.entity_bits > cursor.after_entity_bits)
+                .unwrap_or(matched_entity_count)
+        } else {
+            query.offset.min(matched_entity_count)
+        };
+        let end = match query.limit {
+            Some(limit) => start.saturating_add(limit).min(matched_entity_count),
+            None => matched_entity_count,
+        };
+        let page = matched[start..end].to_vec();
+        let page_size = page.len();
+        let has_more = end < matched_entity_count;
+        let next_cursor = if has_more {
+            page.last().map(|last| {
+                SnapshotCursor::new(last.snapshot.entity_bits, query_fingerprint.clone()).encode()
+            })
+        } else {
+            None
+        };
+
+        let layered = self.compute_layered_world_hash_with_subsystems(app, subsystems);
+        let layered_hash = SerializedLayeredWorldHash::from_layered(&layered);
+        let world_hash = layered_hash.world_hash.clone();
+
+        Ok(FilteredWorldSnapshot {
+            tick: app.tick(),
+            frame_count: app.frame_count(),
+            total_entity_count,
+            matched_entity_count,
+            page_size,
+            has_more,
+            next_cursor,
+            query_fingerprint,
+            world_hash,
+            layered_hash,
+            frame_budget: FrameBudgetSummary::from_clock(app.clock(), 0.0),
+            entities: page,
+        })
+    }
+
+    /// 按增强过滤与分页条件将当前世界观测快照导出为确定性 JSON 或 RON 字符串。
+    pub fn export_filtered_world_snapshot(
+        &self,
+        app: &EngineApp,
+        query: &EntityFilterQuery,
+        format: SnapshotFormat,
+    ) -> Result<String, InspectorError> {
+        let snapshot = self.query_world(app, query)?;
+        match format {
+            SnapshotFormat::Json => snapshot.to_json(),
+            SnapshotFormat::Ron => snapshot.to_ron(),
         }
     }
 
@@ -833,5 +1475,13 @@ fn hash_field_value(hasher: &mut blake3::Hasher, value: &SerializedFieldValue) {
                 hasher.update(&canonical_f32_bits(*elem).to_le_bytes());
             }
         }
+    }
+}
+
+fn hash_string_set(hasher: &mut blake3::Hasher, values: &BTreeSet<String>) {
+    hasher.update(&(values.len() as u64).to_le_bytes());
+    for value in values {
+        hasher.update(&(value.len() as u64).to_le_bytes());
+        hasher.update(value.as_bytes());
     }
 }
