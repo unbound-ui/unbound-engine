@@ -440,6 +440,12 @@ impl UiScreenStack {
         self.entries.last().map(|entry| &entry.descriptor)
     }
 
+    /// Returns `true` if a layer with `id` is currently present anywhere on the stack.
+    #[must_use]
+    pub fn contains_screen(&self, id: ScreenId) -> bool {
+        self.entries.iter().any(|entry| entry.descriptor.id == id)
+    }
+
     /// Returns the active [`FocusTrapSpec`] from the topmost layer, if any.
     #[must_use]
     pub fn active_focus_trap(&self) -> Option<FocusTrapSpec> {
@@ -495,9 +501,38 @@ impl UiScreenStack {
 
     /// Pushes a new Screen, Popup, or Modal onto the stack.
     ///
-    /// Captures the prior focus for deterministic restoration and immediately focuses
-    /// `descriptor.desired_focus_target()`. Returns the newly focused [`FocusId`].
+    /// Re-entrancy guard:
+    /// - If `descriptor.id` is already the topmost layer, updates its descriptor in place without
+    ///   duplicating the stack entry or clobbering its saved `return_focus`, preserving the active
+    ///   focus when it remains valid inside the updated layer.
+    /// - If `descriptor.id` exists deeper in the stack, removes the stale lower entry (re-linking
+    ///   the return-focus chain) and promotes the updated descriptor to the top.
+    ///
+    /// Captures the prior focus for deterministic restoration and returns the active [`FocusId`].
     pub fn push(&mut self, descriptor: ScreenDescriptor) -> Option<FocusId> {
+        if let Some(existing_idx) = self
+            .entries
+            .iter()
+            .rposition(|entry| entry.descriptor.id == descriptor.id)
+        {
+            if existing_idx + 1 == self.entries.len() {
+                let entry = &mut self.entries[existing_idx];
+                entry.descriptor = descriptor;
+                let keep_current = self
+                    .active_focus
+                    .is_some_and(|cur| entry.descriptor.contains_focus_target(cur));
+                if !keep_current {
+                    self.active_focus = entry.descriptor.desired_focus_target();
+                }
+                self.refresh_focus_ring();
+                return self.active_focus;
+            }
+            let removed = self.entries.remove(existing_idx);
+            if let Some(above) = self.entries.get_mut(existing_idx) {
+                above.return_focus = removed.return_focus;
+            }
+        }
+
         let return_focus = ReturnFocusRecord {
             prior_focus: self.active_focus,
             prior_visual_active: self.focus_ring_visible,
@@ -515,10 +550,14 @@ impl UiScreenStack {
     /// Pops the topmost layer from the stack.
     ///
     /// Restores the saved focus onto the newly exposed layer (falling back to that layer's
-    /// `desired_focus_target()` if the saved target is no longer valid). When the stack becomes
-    /// empty, clears focus and falls back to [`UiInputMode::Game`].
+    /// `desired_focus_target()` if the saved target is no longer valid). When the stack is or
+    /// becomes empty, clears focus and falls back deterministically to [`UiInputMode::Game`].
     pub fn pop(&mut self) -> Option<ScreenDescriptor> {
-        let popped = self.entries.pop()?;
+        let Some(popped) = self.entries.pop() else {
+            self.active_focus = None;
+            self.focus_ring_visible = false;
+            return None;
+        };
         self.restore_focus_after_pop(popped.return_focus);
         Some(popped.descriptor)
     }
@@ -526,7 +565,9 @@ impl UiScreenStack {
     /// Removes a specific layer by [`ScreenId`].
     ///
     /// If the removed layer was topmost, restores focus to the underlying layer or falls back
-    /// to [`UiInputMode::Game`] when empty.
+    /// to [`UiInputMode::Game`] when empty. If the removed layer was below the top, transfers its
+    /// saved `return_focus` to the layer directly above it so nested focus restoration remains
+    /// intact when higher layers pop.
     pub fn pop_by_id(&mut self, id: ScreenId) -> Option<ScreenDescriptor> {
         let idx = self
             .entries
@@ -536,6 +577,8 @@ impl UiScreenStack {
         let removed = self.entries.remove(idx);
         if was_top {
             self.restore_focus_after_pop(removed.return_focus);
+        } else if let Some(above) = self.entries.get_mut(idx) {
+            above.return_focus = removed.return_focus;
         } else if self.entries.is_empty() {
             self.active_focus = None;
             self.focus_ring_visible = false;

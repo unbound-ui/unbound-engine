@@ -29,8 +29,9 @@ use unbound_engine_ui::{
     ScreenId, SpatialFocusNeighbors, SpatialFocusNode, SwallowKey, UiAbstractAction, UiActionFrame,
     UiInputArbiter, UiInputMode, UiInputSourceKind, UiNavBridge, UiPassOrder, UiPlugin,
     UiRenderPassContract, UiRuntime, UiScreenStack, UiSemanticNavEvent, WorldAnchor3D,
-    map_anchors_to_safe_area, project_world_anchor_with_edge_indicator,
+    clamp_to_viewport_margin, map_anchors_to_safe_area, project_world_anchor_with_edge_indicator,
     project_world_anchors_batch, project_world_anchors_batch_visible, project_world_to_screen,
+    sanitize_hidpi_scale,
 };
 use unbound_ui::gpu::NineSliceInsets;
 use unbound_ui::math::Rect;
@@ -1095,4 +1096,439 @@ fn offscreen_edge_indicator_clamps_front_left_right_and_behind_across_aspect_rat
         assert!(on_plane.position.x >= min_x && on_plane.position.x <= max_x);
         assert!(on_plane.position.y >= min_y && on_plane.position.y <= max_y);
     }
+}
+
+#[test]
+fn world_projection_hardening_boundaries_hidpi_and_dual_run_bit_exact() {
+    let run_projection_suite = || -> Vec<u32> {
+        let mut bits = Vec::new();
+        let mut record_f32 = |v: f32| {
+            assert!(v.is_finite(), "projected value must be strictly finite");
+            bits.push(v.to_bits());
+        };
+
+        let view_proj = test_view_proj(
+            Vec3::new(0.0, 2.0, 10.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::Y,
+            std::f32::consts::FRAC_PI_2,
+            16.0 / 9.0,
+        );
+
+        let safe = SafeAreaInsets::new(40.0, 20.0, 40.0, 20.0);
+        let scaler = CanvasScaler::new(REFERENCE_RESOLUTION, ScalePolicy::Expand, safe);
+        let margin = Vec2::new(32.0, 24.0);
+
+        // Non-standard HiDPI scales plus malformed scales (0, negative, NaN, Inf).
+        let hidpi_cases = [
+            (Vec2::new(1280.0, 720.0), 1.25),
+            (Vec2::new(1280.0, 720.0), 1.5),
+            (Vec2::new(1536.0, 864.0), 1.75),
+            (Vec2::new(1440.0, 900.0), 2.25),
+            (Vec2::new(1920.0, 1080.0), 0.0),
+            (Vec2::new(1920.0, 1080.0), -1.5),
+            (Vec2::new(1920.0, 1080.0), f32::NAN),
+            (Vec2::new(1920.0, 1080.0), f32::INFINITY),
+            (Vec2::ZERO, 1.5),
+        ];
+
+        let probe_anchors = [
+            // Front center
+            WorldAnchor3D::at_world_pos(1, Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO),
+            // Behind camera (clip.w < 0)
+            WorldAnchor3D::at_world_pos(2, Vec3::new(3.0, 2.0, 22.0), Vec3::ZERO),
+            // Exact camera plane (clip.w == 0)
+            WorldAnchor3D::at_world_pos(3, Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO),
+            // Near-plane tiny positive depth (between camera plane and near=0.1)
+            WorldAnchor3D::at_world_pos(4, Vec3::new(1.5, 2.0, 9.999_995), Vec3::ZERO),
+            // Extreme off-axis near-plane coordinate stressing perspective divide overflow
+            WorldAnchor3D::at_world_pos(5, Vec3::new(1.0e35, 2.0, 9.999_99), Vec3::ZERO),
+            // Malformed NaN / +/-Inf world positions and offsets
+            WorldAnchor3D::at_world_pos(6, Vec3::new(f32::NAN, 2.0, 0.0), Vec3::ZERO),
+            WorldAnchor3D::at_world_pos(7, Vec3::new(f32::INFINITY, 0.0, 0.0), Vec3::ZERO),
+            WorldAnchor3D::at_world_pos(8, Vec3::ZERO, Vec3::new(0.0, f32::NEG_INFINITY, 0.0)),
+        ];
+
+        for &(logical_win, dpi) in &hidpi_cases {
+            let clean_dpi = sanitize_hidpi_scale(dpi);
+            assert!(clean_dpi.is_finite() && clean_dpi > 0.0);
+            let metrics = scaler.resolve_with_hidpi(logical_win, dpi);
+            assert!(metrics.scale_factor.is_finite() && metrics.scale_factor > 0.0);
+            assert!(metrics.logical_canvas_size.is_finite());
+
+            for &anchor in &probe_anchors {
+                let edge =
+                    project_world_anchor_with_edge_indicator(anchor, view_proj, &metrics, margin);
+                assert!(edge.projected.screen_position.is_finite());
+                assert!(edge.projected.ndc.is_finite());
+                assert!(edge.projected.clip_w.is_finite());
+                assert!(edge.position.is_finite());
+                assert!(edge.physical_position.is_finite());
+                assert!(edge.edge_angle_rad.is_finite());
+
+                let clamped = edge.projected.clamp_to_viewport_margin(&metrics, margin);
+                assert!(clamped.is_finite());
+                assert!(clamped.x >= margin.x - 1e-3);
+                assert!(clamped.x <= metrics.logical_canvas_size.x - margin.x + 1e-3);
+                assert!(clamped.y >= margin.y - 1e-3);
+                assert!(clamped.y <= metrics.logical_canvas_size.y - margin.y + 1e-3);
+
+                record_f32(edge.position.x);
+                record_f32(edge.position.y);
+                record_f32(edge.physical_position.x);
+                record_f32(edge.physical_position.y);
+                record_f32(edge.edge_angle_rad);
+                record_f32(clamped.x);
+                record_f32(clamped.y);
+            }
+        }
+
+        // Degenerate zero-size viewport passed to project_world_to_screen and clamp helper.
+        let zero_vp_proj = project_world_to_screen(
+            99,
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::ZERO,
+            view_proj,
+            Vec2::ZERO,
+        );
+        assert!(!zero_vp_proj.visible);
+        assert!(!zero_vp_proj.in_viewport);
+        assert!(!zero_vp_proj.behind_camera);
+        assert!(zero_vp_proj.screen_position.is_finite());
+        assert!(zero_vp_proj.clip_w.is_finite());
+
+        let clamped_zero =
+            clamp_to_viewport_margin(Vec2::new(f32::NAN, f32::INFINITY), Vec2::ZERO, margin);
+        assert_eq!(clamped_zero, Vec2::ZERO);
+        let clamped_oversized = clamp_to_viewport_margin(
+            Vec2::new(-500.0, 9999.0),
+            Vec2::new(100.0, 80.0),
+            Vec2::new(80.0, 60.0),
+        );
+        assert_eq!(clamped_oversized, Vec2::new(50.0, 40.0));
+        record_f32(clamped_oversized.x);
+        record_f32(clamped_oversized.y);
+
+        bits
+    };
+
+    let run_a = run_projection_suite();
+    let run_b = run_projection_suite();
+    assert!(!run_a.is_empty());
+    assert_eq!(
+        run_a, run_b,
+        "dual-run 3D-to-2D projection and HiDPI edge clamping must be bit-identical"
+    );
+}
+
+#[test]
+fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
+    let mut stack = UiScreenStack::new();
+
+    // Popping an empty stack repeatedly must remain deterministic and stay in Game mode.
+    for _ in 0..3 {
+        assert!(stack.pop().is_none());
+        assert!(stack.pop_by_id(ScreenId::from_name("missing")).is_none());
+        assert_eq!(stack.dismiss_light_popups(), 0);
+        assert!(stack.is_empty());
+        assert_eq!(stack.active_input_mode(), UiInputMode::Game);
+        assert!(stack.active_focus().is_none());
+        assert!(!stack.focus_ring_visible());
+    }
+
+    let id_pause = ScreenId::from_name("pause_menu");
+    let id_popup = ScreenId::from_name("settings_popup");
+    let id_modal = ScreenId::from_name("confirm_modal");
+    let id_empty_modal = ScreenId::from_name("non_focusable_modal");
+
+    let f_p1 = FocusId::new(1001);
+    let f_p2 = FocusId::new(1002);
+    let f_q1 = FocusId::new(2001);
+    let f_q2 = FocusId::new(2002);
+    let f_m1 = FocusId::new(3001);
+
+    // Push pause menu and move focus to f_p2.
+    assert_eq!(
+        stack.push(ScreenDescriptor::screen(
+            id_pause,
+            ScopeId::from_raw(10),
+            true,
+            Some(f_p1),
+            vec![f_p1, f_p2],
+        )),
+        Some(f_p1)
+    );
+    assert!(stack.set_focus(f_p2, FocusCause::Keyboard));
+    assert_eq!(stack.active_focus(), Some(f_p2));
+
+    // Re-entrant duplicate push of topmost screen must be idempotent and keep f_p2 focused.
+    assert_eq!(
+        stack.push(ScreenDescriptor::screen(
+            id_pause,
+            ScopeId::from_raw(10),
+            true,
+            Some(f_p1),
+            vec![f_p1, f_p2],
+        )),
+        Some(f_p2)
+    );
+    assert_eq!(stack.len(), 1);
+    assert_eq!(stack.trap_depth(), 1);
+
+    // Push popup and modal on top of pause menu.
+    assert_eq!(
+        stack.push(ScreenDescriptor::popup(
+            id_popup,
+            ScopeId::from_raw(20),
+            Some(f_q1),
+            vec![f_q1, f_q2],
+        )),
+        Some(f_q1)
+    );
+    assert!(stack.set_focus(f_q2, FocusCause::Keyboard));
+    assert_eq!(
+        stack.push(ScreenDescriptor::modal(
+            id_modal,
+            ScopeId::from_raw(30),
+            true,
+            Some(f_m1),
+            vec![f_m1],
+        )),
+        Some(f_m1)
+    );
+    assert_eq!(stack.len(), 3);
+
+    // Push a modal with zero focusable targets: traps focus and restores f_m1 on pop.
+    assert_eq!(
+        stack.push(ScreenDescriptor::modal(
+            id_empty_modal,
+            ScopeId::from_raw(40),
+            true,
+            None,
+            Vec::new(),
+        )),
+        None
+    );
+    assert!(!stack.set_focus(f_m1, FocusCause::Keyboard));
+    assert_eq!(stack.cycle_focus(true), None);
+    assert!(stack.pop().is_some());
+    assert_eq!(stack.active_focus(), Some(f_m1));
+
+    // Remove intermediate popup by ID while modal is on top: return_focus chain must relink
+    // so popping modal restores pause menu's exact remembered focus (f_p2).
+    assert!(stack.pop_by_id(id_popup).is_some());
+    assert!(!stack.contains_screen(id_popup));
+    assert_eq!(stack.len(), 2);
+    assert_eq!(stack.active_focus(), Some(f_m1));
+
+    assert!(stack.pop().is_some());
+    assert_eq!(stack.len(), 1);
+    assert_eq!(stack.active_focus(), Some(f_p2));
+
+    // Re-pushing a buried screen promotes it without creating duplicates.
+    assert_eq!(
+        stack.push(ScreenDescriptor::popup(
+            id_popup,
+            ScopeId::from_raw(20),
+            Some(f_q1),
+            vec![f_q1, f_q2],
+        )),
+        Some(f_q1)
+    );
+    assert_eq!(
+        stack.push(ScreenDescriptor::screen(
+            id_pause,
+            ScopeId::from_raw(10),
+            true,
+            Some(f_p1),
+            vec![f_p1, f_p2],
+        )),
+        Some(f_p1)
+    );
+    assert_eq!(stack.len(), 2);
+    assert_eq!(stack.top().map(|d| d.id), Some(id_pause));
+
+    // Popping promoted pause menu restores popup focus (f_q1), then popping popup returns to Game.
+    assert!(stack.pop().is_some());
+    assert_eq!(stack.active_focus(), Some(f_q1));
+    assert!(stack.pop().is_some());
+    assert!(stack.is_empty());
+    assert_eq!(stack.active_input_mode(), UiInputMode::Game);
+    assert!(stack.active_focus().is_none());
+}
+
+#[test]
+fn pie_editor_stack_focus_memory_and_hud_pool_zero_leak_recovery() {
+    let mut ui = UiRuntime::new();
+    ui.hud = HudFastPath::with_floating_capacity(6);
+    ui.scaler = CanvasScaler::new(
+        REFERENCE_RESOLUTION,
+        ScalePolicy::Expand,
+        SafeAreaInsets::new(24.0, 12.0, 24.0, 12.0),
+    );
+    let _ = ui.set_viewport(Vec2::new(1920.0, 1080.0));
+
+    // Pre-PIE editor state: nested editor shell + inspector popup with remembered focus.
+    let editor_shell_id = ScreenId::from_name("editor_shell");
+    let editor_inspector_id = ScreenId::from_name("editor_inspector");
+    let ed_btn_play = FocusId::new(7001);
+    let ed_btn_hierarchy = FocusId::new(7002);
+    let ed_prop_transform = FocusId::new(7101);
+    let ed_prop_material = FocusId::new(7102);
+
+    ui.stack.push(ScreenDescriptor::screen(
+        editor_shell_id,
+        ScopeId::from_raw(70),
+        false,
+        Some(ed_btn_play),
+        vec![ed_btn_play, ed_btn_hierarchy],
+    ));
+    assert!(ui.stack.set_focus(ed_btn_hierarchy, FocusCause::Keyboard));
+    ui.stack.push(ScreenDescriptor::popup(
+        editor_inspector_id,
+        ScopeId::from_raw(71),
+        Some(ed_prop_transform),
+        vec![ed_prop_transform, ed_prop_material],
+    ));
+    assert!(ui.stack.set_focus(ed_prop_material, FocusCause::Keyboard));
+
+    ui.hud
+        .upsert_bar(77, 0.8, [96.0, 12.0], NineSliceInsets::uniform(2.0));
+    ui.hud.spawn_floating_text(
+        "ED",
+        Vec2::new(120.0, 80.0),
+        Vec2::ZERO,
+        2.0,
+        HudAnimClockKind::Unscaled,
+    );
+
+    let mut pool = FloatingHudPool::with_capacity(8);
+    let editor_pool_item_id = pool
+        .spawn(FloatingHudSpawnDesc {
+            tag: 7,
+            value: 1.0,
+            label: "ED_GIZMO",
+            origin: Vec2::new(64.0, 64.0),
+            velocity: Vec2::ZERO,
+            lifetime_secs: 5.0,
+            clock: HudAnimClockKind::Unscaled,
+        })
+        .expect("editor pool slot");
+
+    let pre_ui_hash = ui.state_hash();
+    let pre_pool_hash = pool.state_hash();
+
+    // Run both a normal PIE exit (cycle 0) and a panic-aborted PIE exit (cycle 1).
+    for cycle in 0..2u32 {
+        let ui_snap = ui.enter_pie();
+        let pool_snap = pool.capture_pie_snapshot();
+        pool.reset_for_pie();
+
+        assert!(ui.stack.is_empty());
+        assert!(pool.is_empty());
+
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let play_hud = ScreenId::from_name("play_hud_overlay");
+            let play_pause = ScreenId::from_name("play_pause_menu");
+            let play_confirm = ScreenId::from_name("play_quit_modal");
+            let f_play_1 = FocusId::new(9001);
+            let f_play_2 = FocusId::new(9002);
+            let f_play_3 = FocusId::new(9003);
+
+            ui.stack.push(ScreenDescriptor::screen(
+                play_hud,
+                ScopeId::from_raw(90),
+                false,
+                Some(f_play_1),
+                vec![f_play_1],
+            ));
+            ui.stack.push(ScreenDescriptor::screen(
+                play_pause,
+                ScopeId::from_raw(91),
+                true,
+                Some(f_play_2),
+                vec![f_play_2],
+            ));
+            // Duplicate push during gameplay must not leak extra entries.
+            ui.stack.push(ScreenDescriptor::screen(
+                play_pause,
+                ScopeId::from_raw(91),
+                true,
+                Some(f_play_2),
+                vec![f_play_2],
+            ));
+            ui.stack.push(ScreenDescriptor::modal(
+                play_confirm,
+                ScopeId::from_raw(92),
+                true,
+                Some(f_play_3),
+                vec![f_play_3],
+            ));
+            ui.stack.set_input_source(UiInputSourceKind::Gamepad);
+            ui.arbiter
+                .swallow_until_released(SwallowKey::from_app_key(AppKey::Escape));
+
+            for i in 0..12u32 {
+                ui.hud.spawn_floating_text(
+                    format!("-{}", i + 1),
+                    Vec2::new(300.0 + i as f32, 400.0),
+                    Vec2::new(0.0, -30.0),
+                    0.5,
+                    HudAnimClockKind::Scaled,
+                );
+                let _ = pool.spawn(FloatingHudSpawnDesc {
+                    tag: i,
+                    value: -(i as f32),
+                    label: "HIT",
+                    origin: Vec2::new(200.0, 200.0),
+                    velocity: Vec2::new(0.0, -40.0),
+                    lifetime_secs: 0.4,
+                    clock: HudAnimClockKind::Scaled,
+                });
+            }
+            let _ = pool.tick(0.05);
+            let _ = ui.set_viewport(Vec2::new(1280.0, 720.0));
+            ui.locale_preference = LocalePreference::from_tag("ja-JP");
+
+            if cycle == 1 {
+                panic!("simulated PIE abort");
+            }
+        }));
+
+        if cycle == 1 {
+            assert!(result.is_err());
+        } else {
+            assert!(result.is_ok());
+        }
+
+        ui.exit_pie(&ui_snap);
+        pool.restore_pie_snapshot(&pool_snap);
+
+        assert_eq!(ui.state_hash(), pre_ui_hash);
+        assert_eq!(pool.state_hash(), pre_pool_hash);
+        assert_eq!(ui.stack.len(), 2);
+        assert_eq!(ui.stack.active_focus(), Some(ed_prop_material));
+        assert!(
+            !ui.stack
+                .contains_screen(ScreenId::from_name("play_pause_menu"))
+        );
+        assert!(
+            !ui.stack
+                .contains_screen(ScreenId::from_name("play_quit_modal"))
+        );
+        assert_eq!(ui.arbiter.swallowed_count(), 0);
+        assert_eq!(ui.hud.active_floating_text_count(), 1);
+        assert_eq!(ui.hud.bars().len(), 1);
+        assert_eq!(pool.active_count(), 1);
+        assert_eq!(pool.capacity(), 8);
+        assert!(
+            pool.active_items()
+                .any(|item| item.id == editor_pool_item_id && item.label() == "ED_GIZMO")
+        );
+    }
+
+    // Verify restored editor focus memory actually works: popping editor inspector restores
+    // ed_btn_hierarchy (not the default ed_btn_play).
+    assert_eq!(ui.stack.pop().map(|d| d.id), Some(editor_inspector_id));
+    assert_eq!(ui.stack.active_focus(), Some(ed_btn_hierarchy));
 }
