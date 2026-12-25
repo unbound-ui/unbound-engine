@@ -95,6 +95,8 @@ pub enum AnimationError {
         /// Number of joints in the target skeleton.
         joint_count: usize,
     },
+    /// 动画状态机中未找到指定名称的状态。
+    StateNotFound(String),
 }
 
 impl fmt::Display for AnimationError {
@@ -171,6 +173,7 @@ impl fmt::Display for AnimationError {
                     "bone mask length {mask_len} does not match skeleton joint count {joint_count}"
                 )
             }
+            Self::StateNotFound(name) => write!(f, "animation state not found: {name}"),
         }
     }
 }

@@ -1,5 +1,7 @@
 //! `unbound-engine-animation` 端到端纯 CPU 无头集成测试与确定性护栏校验。
 
+mod state_machine_blend_tree;
+
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::fs;
