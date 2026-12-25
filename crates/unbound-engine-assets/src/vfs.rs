@@ -952,8 +952,72 @@ pub fn cook_directory_to_bytes(
     Ok(archive)
 }
 
+/// Classification of a single asset entry across two `.ubpk` manifests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum UbpkEntryChangeKind {
+    /// Entry exists only in the newer bundle.
+    Added,
+    /// Entry existed in the older bundle and was removed.
+    Removed,
+    /// Entry exists in both bundles with changed content, path, or asset kind.
+    Modified,
+    /// Entry is identical across both bundles.
+    Unchanged,
+}
+
+/// Verified asset entry metadata returned by [`verify_ubpk_bundle`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UbpkVerifiedEntry {
+    /// Stable asset unique identifier.
+    pub uid: AssetUid,
+    /// Logical asset category.
+    pub kind: AssetKind,
+    /// Normalized relative asset path.
+    pub path: String,
+    /// Byte offset within the payload blob section.
+    pub offset: u64,
+    /// Payload length in bytes.
+    pub byte_len: u64,
+    /// Verified `CRC32` checksum of the payload slice.
+    pub crc32: u32,
+    /// Verified 64-character lowercase hexadecimal `BLAKE3` digest of the payload slice.
+    pub blake3_hex: String,
+}
+
+/// Offline integrity verification report produced by [`verify_ubpk_bundle`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UbpkVerificationReport {
+    /// Verified `.ubpk` archive format version.
+    pub version: u32,
+    /// Total verified asset entries in the bundle.
+    pub asset_count: usize,
+    /// Total byte length of the `.ubpk` archive.
+    pub total_bytes: u64,
+    /// Byte length of the serialized RON manifest section.
+    pub manifest_bytes: u64,
+    /// Byte length of the payload blob section.
+    pub payload_bytes: u64,
+    /// Full-archive `BLAKE3` digest.
+    pub archive_blake3: [u8; 32],
+    /// Verified entries sorted deterministically by `(path, uid)`.
+    pub entries: Vec<UbpkVerifiedEntry>,
+}
+
+impl UbpkVerificationReport {
+    /// Serializes the verification report into byte-deterministic pretty RON text.
+    pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
+        let config = PrettyConfig::new()
+            .struct_names(true)
+            .separate_tuple_members(true)
+            .enumerate_arrays(false);
+        ron::ser::to_string_pretty(self, config).map_err(|err| AssetError::Serialize {
+            message: err.to_string(),
+        })
+    }
+}
+
 /// Single entry summary in a `.ubpk` manifest diff (`added`, `removed`, or `unchanged`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UbpkDiffEntry {
     /// Stable asset unique identifier.
     pub uid: AssetUid,
@@ -968,7 +1032,7 @@ pub struct UbpkDiffEntry {
 }
 
 /// Entry summary for an asset present in both `.ubpk` archives with content, path, or kind changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UbpkModifiedEntry {
     /// Stable asset unique identifier.
     pub uid: AssetUid,
@@ -991,7 +1055,7 @@ pub struct UbpkModifiedEntry {
 }
 
 /// Deterministic manifest diff between two `.ubpk` archives or [`ShipVfsSource`] instances.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UbpkManifestDiff {
     /// BLAKE3 digest of the old `.ubpk` archive.
     pub old_archive_blake3: [u8; 32],
@@ -1049,6 +1113,106 @@ impl UbpkManifestDiff {
         }
         signed_byte_delta(old_sum, new_sum)
     }
+
+    /// Looks up the change classification of `uid` (`Added`, `Removed`, `Modified`, or `Unchanged`).
+    #[must_use]
+    pub fn entry_status(&self, uid: AssetUid) -> Option<UbpkEntryChangeKind> {
+        if self.added.iter().any(|entry| entry.uid == uid) {
+            return Some(UbpkEntryChangeKind::Added);
+        }
+        if self.removed.iter().any(|entry| entry.uid == uid) {
+            return Some(UbpkEntryChangeKind::Removed);
+        }
+        if self.modified.iter().any(|entry| entry.uid == uid) {
+            return Some(UbpkEntryChangeKind::Modified);
+        }
+        if self.unchanged.iter().any(|entry| entry.uid == uid) {
+            return Some(UbpkEntryChangeKind::Unchanged);
+        }
+        None
+    }
+
+    /// Serializes the manifest diff into byte-deterministic pretty RON text.
+    pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
+        let config = PrettyConfig::new()
+            .struct_names(true)
+            .separate_tuple_members(true)
+            .enumerate_arrays(false);
+        ron::ser::to_string_pretty(self, config).map_err(|err| AssetError::Serialize {
+            message: err.to_string(),
+        })
+    }
+}
+
+/// Performs full offline integrity verification on a raw `.ubpk` byte stream.
+///
+/// Validates header length, magic bytes, archive & manifest versions, manifest bounds and `CRC32`,
+/// UTF-8 / RON manifest schema, duplicate or nil `AssetUid`, duplicate paths, entry slice bounds,
+/// trailing unreferenced blob bytes, and per-entry `CRC32` + `BLAKE3` content digests.
+pub fn verify_ubpk_bundle(bytes: &[u8]) -> Result<UbpkVerificationReport, AssetError> {
+    let parsed = parse_ubpk_archive(bytes)?;
+    let blob_len = bytes.len().saturating_sub(parsed.manifest_end);
+    let mut covered_end: usize = 0;
+    for entry in &parsed.entries {
+        let end = entry.offset.saturating_add(entry.length);
+        if end > covered_end {
+            covered_end = end;
+        }
+    }
+    if covered_end != blob_len {
+        return Err(AssetError::InvalidCookArchive {
+            message: format!(
+                "archive payload blob length mismatch: expected {covered_end} referenced bytes, found {blob_len}"
+            ),
+        });
+    }
+
+    let mut entries: Vec<UbpkVerifiedEntry> = parsed
+        .entries
+        .iter()
+        .map(|entry| UbpkVerifiedEntry {
+            uid: entry.uid,
+            kind: entry.kind,
+            path: entry.path.clone(),
+            offset: entry.offset as u64,
+            byte_len: entry.length as u64,
+            crc32: entry.crc32,
+            blake3_hex: encode_blake3_hex(&entry.content_hash),
+        })
+        .collect();
+    entries.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+
+    Ok(UbpkVerificationReport {
+        version: parsed.version,
+        asset_count: entries.len(),
+        total_bytes: parsed.archive_total_bytes,
+        manifest_bytes: parsed.manifest_len as u64,
+        payload_bytes: blob_len as u64,
+        archive_blake3: parsed.archive_blake3,
+        entries,
+    })
+}
+
+/// Reads a `.ubpk` bundle file from disk and runs [`verify_ubpk_bundle`].
+pub fn verify_ubpk_bundle_file(
+    pak_path: impl AsRef<Path>,
+) -> Result<UbpkVerificationReport, AssetError> {
+    let path = pak_path.as_ref();
+    let bytes = fs::read(path).map_err(|err| AssetError::io(path.display().to_string(), &err))?;
+    verify_ubpk_bundle(&bytes)
+}
+
+/// Verifies two raw `.ubpk` bundles and computes their deterministic manifest diff.
+///
+/// Classifies every entry into `added`, `removed`, `modified`, or `unchanged` after running
+/// full offline bundle integrity verification on both inputs.
+pub fn diff_ubpk_manifests(
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+) -> Result<UbpkManifestDiff, AssetError> {
+    let _ = verify_ubpk_bundle(old_bytes)?;
+    let _ = verify_ubpk_bundle(new_bytes)?;
+    diff_ubpk_bytes(old_bytes, new_bytes)
 }
 
 /// Computes a deterministic manifest diff between two raw `.ubpk` byte streams.
@@ -1191,6 +1355,8 @@ struct ValidatedCookEntry {
 }
 
 struct ParsedUbpk {
+    version: u32,
+    manifest_len: usize,
     manifest_end: usize,
     archive_blake3: [u8; 32],
     archive_total_bytes: u64,
@@ -1339,6 +1505,8 @@ fn parse_ubpk_archive(bytes: &[u8]) -> Result<ParsedUbpk, AssetError> {
     }
 
     Ok(ParsedUbpk {
+        version,
+        manifest_len,
         manifest_end,
         archive_blake3: *blake3::hash(bytes).as_bytes(),
         archive_total_bytes: bytes.len() as u64,

@@ -25,6 +25,7 @@ use crate::scene::{
     PrefabAsset, PrefabAssetLoader, PrefabResolver, ResolvedScene, SceneAsset, SceneAssetLoader,
     resolve_scene,
 };
+use crate::streaming::{AssetStreamingScheduler, StreamingBudgetConfig};
 use crate::uid::{AssetKind, AssetRef, AssetUid};
 use crate::vfs::{AssetSource, DevFsSource, PipelineMode, ShipVfsSource};
 
@@ -106,6 +107,7 @@ pub struct AssetServer {
     path_to_uid: BTreeMap<String, AssetUid>,
     reload_queue: ReloadDebounceQueue,
     dependency_graph: AssetDependencyGraph,
+    streaming_scheduler: AssetStreamingScheduler,
     validation_mode: ValidationMode,
 }
 
@@ -137,6 +139,7 @@ impl AssetServer {
             path_to_uid: BTreeMap::new(),
             reload_queue: ReloadDebounceQueue::new(DEFAULT_RELOAD_DEBOUNCE_MS),
             dependency_graph: AssetDependencyGraph::new(),
+            streaming_scheduler: AssetStreamingScheduler::new(StreamingBudgetConfig::default()),
             validation_mode,
         };
         server.register_builtin_loaders();
@@ -497,6 +500,24 @@ impl AssetServer {
     /// 清空全部尚未处理的防抖与退避重试热重载队列（供 PIE 退出清理）。
     pub fn clear_pending_reloads(&mut self) {
         self.reload_queue.clear();
+    }
+
+    /// Returns the read-only deterministic asset streaming scheduler.
+    #[must_use]
+    pub fn streaming_scheduler(&self) -> &AssetStreamingScheduler {
+        &self.streaming_scheduler
+    }
+
+    /// Returns a mutable reference to the deterministic asset streaming scheduler.
+    pub fn streaming_scheduler_mut(&mut self) -> &mut AssetStreamingScheduler {
+        &mut self.streaming_scheduler
+    }
+
+    /// Resets transient PIE runtime state (pending hot-reload queue and streaming scheduler)
+    /// with zero residual state across PIE enter/exit cycles.
+    pub fn reset_for_pie(&mut self) {
+        self.reload_queue.clear();
+        self.streaming_scheduler.reset_for_pie();
     }
 
     /// 加载并展开指定 `.scene.ron` 及其全部嵌套 `.prefab.ron`（应用稀疏覆写）。
