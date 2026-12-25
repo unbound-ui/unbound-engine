@@ -1,12 +1,15 @@
 //! 物理世界单轨封装（`rapier3d 0.36.x`）：负责刚体/碰撞体句柄私有托管、
 //! 四步确定性单向同步管线、场景查询、球体扫掠、KCC 驱动与字节级无损快照恢复。
 
-use crate::determinism::{det_cos, det_extract_twist_angle, det_quat_from_axis_angle, det_sqrt};
+use crate::determinism::{
+    det_acos, det_cos, det_extract_twist_angle, det_quat_from_axis_angle, det_sqrt,
+};
 use crate::kcc::{KccCollision, KccConfig, KccMoveResult, KccState};
 use crate::types::{
     Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups, ExternalForce,
-    PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType,
-    SensorEvent, ShapecastHit, SphereCastHit, SphereCastQuery,
+    OverlapHit, PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit, RigidBody,
+    RigidBodyType, SensorEvent, ShapecastHit, SphereCastHit, SphereCastQuery, SurfaceProbeHit,
+    SweepHit,
 };
 use glam::{Quat, Vec3};
 use rapier3d::control::CharacterCollision;
@@ -21,6 +24,7 @@ use rapier3d::geometry::{
     InteractionGroups, InteractionTestMode, NarrowPhase, Ray, SharedShape,
 };
 use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::pipeline::{
     ActiveEvents, EventHandler, PhysicsPipeline, QueryFilter, QueryFilterFlags,
@@ -28,7 +32,9 @@ use rapier3d::pipeline::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
-use unbound_engine_core::{DirtyDomain, DirtySet, Entity, EventRegistry, Transform, World};
+use unbound_engine_core::{
+    DirtyDomain, DirtySet, Entity, EventRegistry, PieParticipant, Transform, World,
+};
 
 /// 单步物理推进收集到的有序碰撞与触发器事件。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -145,9 +151,41 @@ struct FullPhysicsSnapshot {
 ///
 /// 私有托管全部刚体与碰撞体句柄，严禁句柄泄漏至玩法组件；
 /// 所有 ECS 对账、外力推入、回写与事件派发均严格按有序 `Entity` 顺序执行。
+impl PhysicsWorldState {
+    fn from_config(config: &PhysicsConfig) -> Self {
+        let mut integration_parameters = IntegrationParameters::default();
+        if config.fixed_dt.is_finite() && config.fixed_dt > 0.0 {
+            integration_parameters.dt = config.fixed_dt;
+        }
+        integration_parameters.max_ccd_substeps = config.max_ccd_substeps.max(1);
+        integration_parameters.num_solver_iterations = config.num_solver_iterations.max(1);
+
+        Self {
+            gravity: to_rapier_vec(sanitize_finite_vec3(config.gravity)),
+            integration_parameters,
+            islands: IslandManager::new(),
+            broad_phase: BroadPhaseBvh::new(),
+            narrow_phase: NarrowPhase::new(),
+            bodies: RigidBodySet::new(),
+            colliders: ColliderSet::new(),
+            impulse_joints: ImpulseJointSet::new(),
+            multibody_joints: MultibodyJointSet::new(),
+            soft_bodies: SoftBodySet::new(),
+            ccd_solver: CCDSolver::new(),
+            entity_to_body: BTreeMap::new(),
+            body_to_entity: BTreeMap::new(),
+            entity_to_collider: BTreeMap::new(),
+            collider_to_entity: BTreeMap::new(),
+            step_count: 0,
+        }
+    }
+}
+
 pub struct PhysicsWorld {
     pipeline: PhysicsPipeline,
     state: PhysicsWorldState,
+    initial_config: PhysicsConfig,
+    pie_snapshot: Option<Vec<u8>>,
 }
 
 impl Default for PhysicsWorld {
@@ -160,33 +198,12 @@ impl PhysicsWorld {
     /// 根据给定配置创建全新的无头确定性物理世界。
     #[must_use]
     pub fn new(config: PhysicsConfig) -> Self {
-        let mut integration_parameters = IntegrationParameters::default();
-        if config.fixed_dt.is_finite() && config.fixed_dt > 0.0 {
-            integration_parameters.dt = config.fixed_dt;
-        }
-        integration_parameters.max_ccd_substeps = config.max_ccd_substeps.max(1);
-        integration_parameters.num_solver_iterations = config.num_solver_iterations.max(1);
-
+        let state = PhysicsWorldState::from_config(&config);
         Self {
             pipeline: PhysicsPipeline::new(),
-            state: PhysicsWorldState {
-                gravity: to_rapier_vec(config.gravity),
-                integration_parameters,
-                islands: IslandManager::new(),
-                broad_phase: BroadPhaseBvh::new(),
-                narrow_phase: NarrowPhase::new(),
-                bodies: RigidBodySet::new(),
-                colliders: ColliderSet::new(),
-                impulse_joints: ImpulseJointSet::new(),
-                multibody_joints: MultibodyJointSet::new(),
-                soft_bodies: SoftBodySet::new(),
-                ccd_solver: CCDSolver::new(),
-                entity_to_body: BTreeMap::new(),
-                body_to_entity: BTreeMap::new(),
-                entity_to_collider: BTreeMap::new(),
-                collider_to_entity: BTreeMap::new(),
-                step_count: 0,
-            },
+            state,
+            initial_config: config,
+            pie_snapshot: None,
         }
     }
 
@@ -196,9 +213,9 @@ impl PhysicsWorld {
         from_rapier_vec(self.state.gravity)
     }
 
-    /// 设置全局重力向量。
+    /// 设置全局重力向量（非有限输入安全清洗为零向量）。
     pub fn set_gravity(&mut self, gravity: Vec3) {
-        self.state.gravity = to_rapier_vec(gravity);
+        self.state.gravity = to_rapier_vec(sanitize_finite_vec3(gravity));
     }
 
     /// 返回已执行的固定物理步进次数。
@@ -276,7 +293,7 @@ impl PhysicsWorld {
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        body.set_linvel(to_rapier_vec(velocity), true);
+        body.set_linvel(to_rapier_vec(sanitize_finite_vec3(velocity)), true);
         Ok(())
     }
 
@@ -293,7 +310,7 @@ impl PhysicsWorld {
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        body.apply_impulse(to_rapier_vec(impulse), true);
+        body.apply_impulse(to_rapier_vec(sanitize_finite_vec3(impulse)), true);
         Ok(())
     }
 
@@ -310,7 +327,7 @@ impl PhysicsWorld {
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        body.add_force(to_rapier_vec(force), true);
+        body.add_force(to_rapier_vec(sanitize_finite_vec3(force)), true);
         Ok(())
     }
 
@@ -400,11 +417,20 @@ impl PhysicsWorld {
                         }
                     }
                     if is_physics_dirty {
-                        body.set_linear_damping(body_comp.linear_damping);
-                        body.set_angular_damping(body_comp.angular_damping);
-                        body.set_gravity_scale(body_comp.gravity_scale, true);
-                        body.set_linvel(to_rapier_vec(body_comp.linear_velocity), true);
-                        body.set_angvel(to_rapier_vec(body_comp.angular_velocity), true);
+                        body.set_linear_damping(sanitize_non_negative(body_comp.linear_damping));
+                        body.set_angular_damping(sanitize_non_negative(body_comp.angular_damping));
+                        body.set_gravity_scale(
+                            sanitize_finite_f32(body_comp.gravity_scale, 1.0),
+                            true,
+                        );
+                        body.set_linvel(
+                            to_rapier_vec(sanitize_finite_vec3(body_comp.linear_velocity)),
+                            true,
+                        );
+                        body.set_angvel(
+                            to_rapier_vec(sanitize_finite_vec3(body_comp.angular_velocity)),
+                            true,
+                        );
                     }
                 }
             } else {
@@ -478,18 +504,26 @@ impl PhysicsWorld {
             let Ok(mut ext) = world.get_mut::<ExternalForce>(entity) else {
                 continue;
             };
-            if ext.force != Vec3::ZERO {
-                body.add_force(to_rapier_vec(ext.force), true);
+            let force = sanitize_finite_vec3(ext.force);
+            let torque = sanitize_finite_vec3(ext.torque);
+            let impulse = sanitize_finite_vec3(ext.impulse);
+            let angular_impulse = sanitize_finite_vec3(ext.angular_impulse);
+            if force != Vec3::ZERO {
+                body.add_force(to_rapier_vec(force), true);
             }
-            if ext.torque != Vec3::ZERO {
-                body.add_torque(to_rapier_vec(ext.torque), true);
+            if torque != Vec3::ZERO {
+                body.add_torque(to_rapier_vec(torque), true);
             }
-            if ext.impulse != Vec3::ZERO {
-                body.apply_impulse(to_rapier_vec(ext.impulse), true);
+            if impulse != Vec3::ZERO || !ext.impulse.is_finite() {
+                if impulse != Vec3::ZERO {
+                    body.apply_impulse(to_rapier_vec(impulse), true);
+                }
                 ext.impulse = Vec3::ZERO;
             }
-            if ext.angular_impulse != Vec3::ZERO {
-                body.apply_torque_impulse(to_rapier_vec(ext.angular_impulse), true);
+            if angular_impulse != Vec3::ZERO || !ext.angular_impulse.is_finite() {
+                if angular_impulse != Vec3::ZERO {
+                    body.apply_torque_impulse(to_rapier_vec(angular_impulse), true);
+                }
                 ext.angular_impulse = Vec3::ZERO;
             }
         }
@@ -679,6 +713,14 @@ impl PhysicsWorld {
 
         let desired_translation = sanitize_finite_vec3(desired_translation);
         let dt = sanitize_dt(dt, self.state.integration_parameters.dt);
+        if !state.vertical_velocity.is_finite() {
+            state.vertical_velocity = 0.0;
+        }
+        if let Some((prev_pos, prev_rot)) = state.last_support_pose
+            && (!prev_pos.is_finite() || !prev_rot.is_finite())
+        {
+            state.last_support_pose = None;
+        }
 
         let local_extents = character_shape.compute_local_aabb().extents();
         let approx_radius = (local_extents.x.min(local_extents.z) * 0.5).max(0.1);
@@ -686,8 +728,9 @@ impl PhysicsWorld {
         let up = det_normalize_vec3(config.up).unwrap_or(Vec3::Y);
         let offset_abs = config.offset.resolve(local_extents.y);
         let support_probe_dist = offset_abs + 0.06;
-        let min_walkable_cos = det_cos(config.max_slope_climb_angle).max(0.5);
-        let min_slide_cos = det_cos(config.min_slope_slide_angle).clamp(0.05, min_walkable_cos);
+        let (max_slope_climb_angle, min_slope_slide_angle) = config.sanitized_slope_angles();
+        let min_walkable_cos = det_cos(max_slope_climb_angle).max(0.5);
+        let min_slide_cos = det_cos(min_slope_slide_angle).clamp(0.05, min_walkable_cos);
 
         // 1. Evaluate integer-tick coyote time and jump buffer windows.
         let was_grounded = state.grounded;
@@ -737,12 +780,13 @@ impl PhysicsWorld {
 
         // 3. Character desired translation with deterministic horizontal substeps.
         let suppress_snap = jumped || state.should_suppress_snap(desired_translation, up);
-        let controller = config.to_rapier_controller(suppress_snap);
+        let suppress_autostep = state.is_sliding_down_slope && !was_grounded && !jumped;
+        let controller = config.to_rapier_controller_with_options(suppress_snap, suppress_autostep);
         let substeps = compute_substeps(desired_translation, up, approx_radius, max_substeps);
         substeps_executed = substeps_executed.max(substeps as u8);
 
         let sub_dt = dt / (substeps as f32);
-        let sub_desired = desired_translation / (substeps as f32);
+        let mut sub_desired = desired_translation / (substeps as f32);
         let filter = QueryFilter::default()
             .exclude_rigid_body(body_handle)
             .exclude_collider(collider_handle)
@@ -772,8 +816,11 @@ impl PhysicsWorld {
             }
         }
 
+        const CEILING_NORMAL_DOT_THRESHOLD: f32 = -0.5;
         let mut grounded = false;
         let mut is_sliding_down_slope = false;
+        let mut hit_ceiling = false;
+        let mut accumulated_wall_normals: Vec<Vec3> = Vec::new();
         let mut raw_collisions: Vec<CharacterCollision> = Vec::new();
         let mut public_collisions: Vec<KccCollision> = Vec::new();
 
@@ -799,6 +846,45 @@ impl PhysicsWorld {
             let mut step_trans = sanitize_finite_vec3(from_rapier_vec(movement.translation));
             let mut step_grounded = movement.grounded;
             let mut step_sliding = movement.is_sliding_down_slope;
+
+            // Steep-slope + stair junction anti-jitter: if an ungrounded character sliding on a
+            // steep slope (> min_slope_slide_angle) gets kicked upward without jumping, re-solve
+            // this substep with a slide-only controller (autostep & snap disabled). Grounded stair
+            // climbs keep `step_grounded == true` and are never interrupted.
+            let hit_steep_slope = step_raw_collisions.iter().any(|c| {
+                let cos_up = sanitize_finite_vec3(from_rapier_vec(c.hit.normal1)).dot(up);
+                cos_up > 0.05 && cos_up < min_slide_cos
+            });
+            if !jumped
+                && !step_grounded
+                && hit_steep_slope
+                && (step_sliding || state.is_sliding_down_slope)
+                && sub_desired.dot(up) <= 0.0
+                && step_trans.dot(up) > 0.01
+            {
+                let slide_only = config.to_rapier_slide_only_controller();
+                let mut retry_collisions: Vec<CharacterCollision> = Vec::new();
+                let retry = {
+                    let query_pipeline = self.state.broad_phase.as_query_pipeline(
+                        self.state.narrow_phase.query_dispatcher(),
+                        &self.state.bodies,
+                        &self.state.colliders,
+                        filter,
+                    );
+                    slide_only.move_shape(
+                        sub_dt,
+                        &query_pipeline,
+                        character_shape.as_ref(),
+                        &current_pose,
+                        to_rapier_vec(sub_desired),
+                        |collision| retry_collisions.push(collision),
+                    )
+                };
+                step_trans = sanitize_finite_vec3(from_rapier_vec(retry.translation));
+                step_grounded = retry.grounded;
+                step_sliding = true;
+                step_raw_collisions = retry_collisions;
+            }
 
             // Recover from Rapier floor-snag when the capsule rests slightly inside `offset`
             // of a walkable surface and `move_shape` stalls with zero horizontal progress.
@@ -856,12 +942,48 @@ impl PhysicsWorld {
                 }
             }
 
+            // Low ceiling bonk detection: zero positive vertical velocity and strip upward
+            // motion on remaining substeps to prevent ceiling sticking.
+            let desired_up = sub_desired.dot(up);
+            if desired_up > 1.0e-5
+                && step_raw_collisions.iter().any(|c| {
+                    sanitize_finite_vec3(from_rapier_vec(c.hit.normal1)).dot(up)
+                        <= CEILING_NORMAL_DOT_THRESHOLD
+                })
+            {
+                hit_ceiling = true;
+                if state.vertical_velocity > 0.0 {
+                    state.vertical_velocity = 0.0;
+                }
+                state.suppress_snap_ticks = 0;
+                sub_desired -= up * desired_up;
+            }
+
+            // Record distinct horizontal wall normals deterministically across substeps for
+            // inner-corner slide recovery.
+            for collision in &step_raw_collisions {
+                let normal = sanitize_finite_vec3(from_rapier_vec(collision.hit.normal1));
+                if normal.dot(up).abs() < min_walkable_cos {
+                    let horiz = normal - up * normal.dot(up);
+                    if let Some(h_normal) = det_normalize_vec3(horiz)
+                        && accumulated_wall_normals.len() < 4
+                        && accumulated_wall_normals
+                            .iter()
+                            .all(|existing| existing.dot(h_normal) < 0.85)
+                    {
+                        accumulated_wall_normals.push(h_normal);
+                    }
+                }
+            }
+
             current_pose.translation += to_rapier_vec(step_trans);
             total_effective += step_trans;
             grounded = step_grounded;
             is_sliding_down_slope = step_sliding || (is_sliding_down_slope && !step_grounded);
 
-            if config.slide && step_raw_collisions.len() >= 2 {
+            if config.slide
+                && (step_raw_collisions.len() >= 2 || accumulated_wall_normals.len() >= 2)
+            {
                 let corner_delta = self.resolve_narrow_corner_residual(
                     config,
                     &character_shape,
@@ -873,6 +995,7 @@ impl PhysicsWorld {
                     min_walkable_cos,
                     filter,
                     &step_raw_collisions,
+                    &accumulated_wall_normals,
                 );
                 total_effective += corner_delta;
             }
@@ -1056,11 +1179,16 @@ impl PhysicsWorld {
                 &mut self.state.colliders,
                 filter,
             );
+            let safe_mass = if config.character_mass.is_finite() {
+                config.character_mass.max(1.0)
+            } else {
+                70.0
+            };
             controller.solve_character_collision_impulses(
                 dt,
                 &mut query_pipeline_mut,
                 character_shape.as_ref(),
-                config.character_mass.max(1.0),
+                safe_mass,
                 &raw_collisions,
             );
         }
@@ -1072,6 +1200,10 @@ impl PhysicsWorld {
 
         state.grounded = final_grounded;
         state.is_sliding_down_slope = is_sliding_down_slope;
+        state.hit_ceiling = hit_ceiling;
+        if hit_ceiling && state.vertical_velocity > 0.0 {
+            state.vertical_velocity = 0.0;
+        }
         state.last_effective_translation = total_effective;
         state.last_platform_delta = platform_delta;
         state.last_platform_yaw_delta = platform_yaw_delta;
@@ -1090,6 +1222,7 @@ impl PhysicsWorld {
             grounded: state.grounded,
             is_sliding_down_slope,
             jumped,
+            hit_ceiling,
             collisions: public_collisions,
         })
     }
@@ -1153,19 +1286,16 @@ impl PhysicsWorld {
         let mut hits = Vec::new();
         for (handle, _, intersection) in query_pipeline.intersect_ray(ray, max_distance, solid) {
             if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
+                let distance = canonical_distance(intersection.time_of_impact);
                 hits.push(RaycastHit {
                     entity,
-                    distance: intersection.time_of_impact,
-                    point: from_rapier_vec(ray.point_at(intersection.time_of_impact)),
-                    normal: from_rapier_vec(intersection.normal),
+                    distance,
+                    point: sanitize_finite_vec3(from_rapier_vec(ray.point_at(distance))),
+                    normal: sanitize_finite_vec3(from_rapier_vec(intersection.normal)),
                 });
             }
         }
-        hits.sort_by(|a, b| {
-            a.distance
-                .total_cmp(&b.distance)
-                .then_with(|| a.entity.cmp(&b.entity))
-        });
+        hits.sort_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
         hits
     }
 
@@ -1287,6 +1417,9 @@ impl PhysicsWorld {
         rotation: Quat,
         filter: &QueryFilterConfig,
     ) -> Vec<Entity> {
+        if !position.is_finite() || !rotation.is_finite() {
+            return Vec::new();
+        }
         let Ok(shared) = build_shared_shape(shape) else {
             return Vec::new();
         };
@@ -1313,6 +1446,9 @@ impl PhysicsWorld {
     /// 点包含查询：返回包含给定世界空间点的所有碰撞体实体（按 `Entity` 升序排列）。
     #[must_use]
     pub fn intersect_point(&self, point: Vec3, filter: &QueryFilterConfig) -> Vec<Entity> {
+        if !point.is_finite() {
+            return Vec::new();
+        }
         let query_pipeline = self.state.broad_phase.as_query_pipeline(
             self.state.narrow_phase.query_dispatcher(),
             &self.state.bodies,
@@ -1328,6 +1464,485 @@ impl PhysicsWorld {
         entities.into_iter().collect()
     }
 
+    /// 确定性通用形状重叠查询：返回所有相交碰撞体并严格按 `(distance.to_bits(), entity_id)` 升序排列。
+    #[must_use]
+    pub fn overlap_shape(
+        &self,
+        shape: &ColliderShape,
+        position: Vec3,
+        rotation: Quat,
+        filter: &QueryFilterConfig,
+    ) -> Vec<OverlapHit> {
+        if !position.is_finite() || !rotation.is_finite() {
+            return Vec::new();
+        }
+        let Ok(shared) = build_shared_shape(shape) else {
+            return Vec::new();
+        };
+        let pose = to_rapier_pose(&Transform {
+            translation: position,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let query_center = to_rapier_vec(position);
+        let mut best_by_entity: BTreeMap<u64, OverlapHit> = BTreeMap::new();
+
+        for (handle, collider) in query_pipeline.intersect_shape(pose, shared.as_ref()) {
+            let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) else {
+                continue;
+            };
+            let projection =
+                collider
+                    .shape()
+                    .project_point(collider.position(), query_center, true);
+            let closest_point = sanitize_finite_vec3(from_rapier_vec(projection.point));
+            let distance = if projection.is_inside {
+                0.0
+            } else {
+                canonical_distance(det_sqrt((closest_point - position).length_squared()))
+            };
+            let hit = OverlapHit {
+                entity,
+                distance,
+                closest_point,
+            };
+            let bits = entity.to_bits().get();
+            match best_by_entity.get(&bits) {
+                Some(existing)
+                    if deterministic_hit_key(existing.distance, existing.entity)
+                        <= deterministic_hit_key(hit.distance, hit.entity) => {}
+                _ => {
+                    best_by_entity.insert(bits, hit);
+                }
+            }
+        }
+
+        let mut hits: Vec<OverlapHit> = best_by_entity.into_values().collect();
+        hits.sort_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
+        hits
+    }
+
+    /// 确定性球体重叠查询（按 `(distance.to_bits(), entity_id)` 升序排列）。
+    #[must_use]
+    pub fn overlap_sphere(
+        &self,
+        center: Vec3,
+        radius: f32,
+        filter: &QueryFilterConfig,
+    ) -> Vec<OverlapHit> {
+        self.overlap_shape(
+            &ColliderShape::Ball { radius },
+            center,
+            Quat::IDENTITY,
+            filter,
+        )
+    }
+
+    /// 确定性胶囊体重叠查询（沿局部 Y 轴竖直胶囊经 `rotation` 旋转，按 `(distance.to_bits(), entity_id)` 排序）。
+    #[must_use]
+    pub fn overlap_capsule(
+        &self,
+        center: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        filter: &QueryFilterConfig,
+    ) -> Vec<OverlapHit> {
+        self.overlap_shape(
+            &ColliderShape::CapsuleY {
+                half_height,
+                radius,
+            },
+            center,
+            rotation,
+            filter,
+        )
+    }
+
+    /// 确定性 AABB 重叠查询（按 `(distance.to_bits(), entity_id)` 升序排列；非法/倒置包围盒返回空）。
+    #[must_use]
+    pub fn overlap_aabb(
+        &self,
+        min: Vec3,
+        max: Vec3,
+        filter: &QueryFilterConfig,
+    ) -> Vec<OverlapHit> {
+        let Some((center, half_extents)) = aabb_center_and_half_extents(min, max) else {
+            return Vec::new();
+        };
+        self.overlap_shape(
+            &ColliderShape::Cuboid { half_extents },
+            center,
+            Quat::IDENTITY,
+            filter,
+        )
+    }
+
+    /// 确定性通用形状全命中扫掠查询：返回路径上所有命中并严格按 `(distance.to_bits(), entity_id)` 升序排列。
+    #[must_use]
+    pub fn sweep_shape_all(
+        &self,
+        shape: &ColliderShape,
+        origin: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Vec<SweepHit> {
+        let Some(dir) = det_normalize_vec3(direction) else {
+            return Vec::new();
+        };
+        if !origin.is_finite()
+            || !rotation.is_finite()
+            || !max_distance.is_finite()
+            || max_distance <= 0.0
+        {
+            return Vec::new();
+        }
+        let Ok(shared) = build_shared_shape(shape) else {
+            return Vec::new();
+        };
+
+        let start_pose = to_rapier_pose(&Transform {
+            translation: origin,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let end_pose = to_rapier_pose(&Transform {
+            translation: origin + dir * max_distance,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let swept_aabb = shared
+            .compute_aabb(&start_pose)
+            .merged(&shared.compute_aabb(&end_pose));
+
+        let broad_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let mut candidates: BTreeMap<u64, ColliderHandle> = BTreeMap::new();
+        for (handle, _) in broad_pipeline.intersect_aabb_conservative(swept_aabb) {
+            if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
+                candidates.insert(entity.to_bits().get(), handle);
+            }
+        }
+
+        let options = ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let mut hits = Vec::new();
+
+        for (entity_bits, target_handle) in candidates {
+            let Some(entity) = Entity::from_bits(entity_bits) else {
+                continue;
+            };
+            let predicate =
+                |handle: ColliderHandle, _: &rapier3d::geometry::Collider| handle == target_handle;
+            let target_pipeline = self.state.broad_phase.as_query_pipeline(
+                self.state.narrow_phase.query_dispatcher(),
+                &self.state.bodies,
+                &self.state.colliders,
+                QueryFilter::default().predicate(&predicate),
+            );
+            if let Some((_, hit)) = target_pipeline.cast_shape(
+                &start_pose,
+                to_rapier_vec(dir),
+                shared.as_ref(),
+                options,
+            ) {
+                let distance = canonical_distance(hit.time_of_impact.clamp(0.0, max_distance));
+                let point = sanitize_finite_vec3(from_rapier_vec(hit.witness1));
+                let normal = det_normalize_vec3(from_rapier_vec(hit.normal1)).unwrap_or(Vec3::ZERO);
+                hits.push(SweepHit {
+                    entity,
+                    distance,
+                    point,
+                    normal,
+                });
+            }
+        }
+
+        hits.sort_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
+        hits
+    }
+
+    /// 确定性通用形状最近扫掠查询（同距按 `entity_id` 严格确定性决胜）。
+    #[must_use]
+    pub fn sweep_shape(
+        &self,
+        shape: &ColliderShape,
+        origin: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<SweepHit> {
+        self.sweep_shape_all(shape, origin, rotation, direction, max_distance, filter)
+            .into_iter()
+            .next()
+    }
+
+    /// 确定性球体全命中扫掠查询（按 `(distance.to_bits(), entity_id)` 升序排列）。
+    #[must_use]
+    pub fn sweep_sphere_all(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Vec<SweepHit> {
+        self.sweep_shape_all(
+            &ColliderShape::Ball { radius },
+            origin,
+            Quat::IDENTITY,
+            direction,
+            max_distance,
+            filter,
+        )
+    }
+
+    /// 确定性球体最近扫掠查询（同距按 `entity_id` 确定性决胜）。
+    #[must_use]
+    pub fn sweep_sphere(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<SweepHit> {
+        self.sweep_sphere_all(origin, radius, direction, max_distance, filter)
+            .into_iter()
+            .next()
+    }
+
+    /// 确定性胶囊体全命中扫掠查询（按 `(distance.to_bits(), entity_id)` 升序排列）。
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "capsule sweep requires explicit origin, orientation, dimensions, direction, distance, and filter"
+    )]
+    pub fn sweep_capsule_all(
+        &self,
+        origin: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Vec<SweepHit> {
+        self.sweep_shape_all(
+            &ColliderShape::CapsuleY {
+                half_height,
+                radius,
+            },
+            origin,
+            rotation,
+            direction,
+            max_distance,
+            filter,
+        )
+    }
+
+    /// 确定性胶囊体最近扫掠查询（同距按 `entity_id` 确定性决胜）。
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "capsule sweep requires explicit origin, orientation, dimensions, direction, distance, and filter"
+    )]
+    pub fn sweep_capsule(
+        &self,
+        origin: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<SweepHit> {
+        self.sweep_capsule_all(
+            origin,
+            rotation,
+            half_height,
+            radius,
+            direction,
+            max_distance,
+            filter,
+        )
+        .into_iter()
+        .next()
+    }
+
+    /// 确定性 AABB 全命中扫掠查询（按 `(distance.to_bits(), entity_id)` 升序排列）。
+    #[must_use]
+    pub fn sweep_aabb_all(
+        &self,
+        min: Vec3,
+        max: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Vec<SweepHit> {
+        let Some((center, half_extents)) = aabb_center_and_half_extents(min, max) else {
+            return Vec::new();
+        };
+        self.sweep_shape_all(
+            &ColliderShape::Cuboid { half_extents },
+            center,
+            Quat::IDENTITY,
+            direction,
+            max_distance,
+            filter,
+        )
+    }
+
+    /// 确定性 AABB 最近扫掠查询（同距按 `entity_id` 确定性决胜）。
+    #[must_use]
+    pub fn sweep_aabb(
+        &self,
+        min: Vec3,
+        max: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<SweepHit> {
+        self.sweep_aabb_all(min, max, direction, max_distance, filter)
+            .into_iter()
+            .next()
+    }
+
+    /// 确定性地面法线探测：沿 `-up` 执行球体扫掠（`probe_radius == 0.0` 时退化为射线），
+    /// 返回最近且坡度角 `<= max_slope_angle` 的可行走地面信息。
+    #[must_use]
+    pub fn probe_ground(
+        &self,
+        origin: Vec3,
+        probe_radius: f32,
+        max_distance: f32,
+        up: Vec3,
+        max_slope_angle: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<SurfaceProbeHit> {
+        let unit_up = det_normalize_vec3(up)?;
+        if !origin.is_finite()
+            || !probe_radius.is_finite()
+            || probe_radius < 0.0
+            || !max_distance.is_finite()
+            || max_distance <= 0.0
+            || !max_slope_angle.is_finite()
+        {
+            return None;
+        }
+        let min_ground_cos = det_cos(max_slope_angle.clamp(0.0, std::f32::consts::FRAC_PI_2));
+
+        let candidates: Vec<SweepHit> = if probe_radius > 0.0 {
+            self.sweep_sphere_all(origin, probe_radius, -unit_up, max_distance, filter)
+        } else {
+            self.raycast_all(origin, -unit_up, max_distance, true, filter)
+                .into_iter()
+                .map(|hit| SweepHit {
+                    entity: hit.entity,
+                    distance: hit.distance,
+                    point: hit.point,
+                    normal: det_normalize_vec3(hit.normal).unwrap_or(Vec3::ZERO),
+                })
+                .collect()
+        };
+
+        for hit in candidates {
+            let Some(normal) = det_normalize_vec3(hit.normal) else {
+                continue;
+            };
+            let cos_up = normal.dot(unit_up);
+            if cos_up >= min_ground_cos {
+                return Some(SurfaceProbeHit {
+                    entity: hit.entity,
+                    distance: hit.distance,
+                    point: hit.point,
+                    normal,
+                    slope_angle_radians: det_acos(cos_up),
+                });
+            }
+        }
+        None
+    }
+
+    /// 确定性墙面法线探测：沿 `direction` 执行球体扫掠（`probe_radius == 0.0` 时退化为射线），
+    /// 返回最近且相对 `up` 夹角满足 `|normal · up| <= cos(min_wall_angle)` 的墙面信息。
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "wall probe requires explicit origin, direction, radius, distance, up axis, min wall angle, and filter"
+    )]
+    pub fn probe_wall(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        probe_radius: f32,
+        max_distance: f32,
+        up: Vec3,
+        min_wall_angle: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<SurfaceProbeHit> {
+        let unit_dir = det_normalize_vec3(direction)?;
+        let unit_up = det_normalize_vec3(up)?;
+        if !origin.is_finite()
+            || !probe_radius.is_finite()
+            || probe_radius < 0.0
+            || !max_distance.is_finite()
+            || max_distance <= 0.0
+            || !min_wall_angle.is_finite()
+        {
+            return None;
+        }
+        let max_wall_abs_cos = det_cos(min_wall_angle.clamp(0.0, std::f32::consts::FRAC_PI_2));
+
+        let candidates: Vec<SweepHit> = if probe_radius > 0.0 {
+            self.sweep_sphere_all(origin, probe_radius, unit_dir, max_distance, filter)
+        } else {
+            self.raycast_all(origin, unit_dir, max_distance, true, filter)
+                .into_iter()
+                .map(|hit| SweepHit {
+                    entity: hit.entity,
+                    distance: hit.distance,
+                    point: hit.point,
+                    normal: det_normalize_vec3(hit.normal).unwrap_or(Vec3::ZERO),
+                })
+                .collect()
+        };
+
+        for hit in candidates {
+            let Some(normal) = det_normalize_vec3(hit.normal) else {
+                continue;
+            };
+            let cos_up = normal.dot(unit_up);
+            if cos_up.abs() <= max_wall_abs_cos {
+                return Some(SurfaceProbeHit {
+                    entity: hit.entity,
+                    distance: hit.distance,
+                    point: hit.point,
+                    normal,
+                    slope_angle_radians: det_acos(cos_up),
+                });
+            }
+        }
+        None
+    }
+
     /// 将当前物理世界完整状态序列化为紧凑的确定性二进制快照（MessagePack）。
     pub fn to_snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsError> {
         rmp_serde::to_vec(&self.state)
@@ -1339,16 +1954,25 @@ impl PhysicsWorld {
         let state: PhysicsWorldState = rmp_serde::from_slice(bytes)
             .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
         validate_state_integrity(&state)?;
+        let initial_config = PhysicsConfig {
+            gravity: from_rapier_vec(state.gravity),
+            fixed_dt: state.integration_parameters.dt,
+            max_ccd_substeps: state.integration_parameters.max_ccd_substeps,
+            num_solver_iterations: state.integration_parameters.num_solver_iterations,
+        };
         Ok(Self {
             pipeline: PhysicsPipeline::new(),
             state,
+            initial_config,
+            pie_snapshot: None,
         })
     }
 
     /// 将快照字节流原地恢复至当前 `PhysicsWorld` 实例，同时重置临时求解管线（支撑 PIE 零泄漏回滚）。
     pub fn restore_from_snapshot_bytes(&mut self, bytes: &[u8]) -> Result<(), PhysicsError> {
         let restored = Self::from_snapshot_bytes(bytes)?;
-        *self = restored;
+        self.pipeline = restored.pipeline;
+        self.state = restored.state;
         Ok(())
     }
 
@@ -1489,6 +2113,7 @@ impl PhysicsWorld {
         min_walkable_cos: f32,
         filter: QueryFilter<'_>,
         step_collisions: &[CharacterCollision],
+        accumulated_wall_normals: &[Vec3],
     ) -> Vec3 {
         let mut wall_pair: Option<(Vec3, Vec3)> = None;
         let mut first_wall: Option<Vec3> = None;
@@ -1509,6 +2134,19 @@ impl PhysicsWorld {
                 }
             } else {
                 first_wall = Some(h_normal);
+            }
+        }
+
+        if wall_pair.is_none() {
+            for &h_normal in accumulated_wall_normals {
+                if let Some(n1) = first_wall {
+                    if n1.dot(h_normal) < 0.85 {
+                        wall_pair = Some((n1, h_normal));
+                        break;
+                    }
+                } else {
+                    first_wall = Some(h_normal);
+                }
             }
         }
 
@@ -1814,6 +2452,31 @@ impl PhysicsWorld {
     }
 }
 
+impl PieParticipant for PhysicsWorld {
+    fn participant_name(&self) -> &'static str {
+        "physics"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = self.to_snapshot_bytes().ok();
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.pipeline = PhysicsPipeline::new();
+        self.state = PhysicsWorldState::from_config(&self.initial_config);
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(bytes) = self.pie_snapshot.take() {
+            let _ = self.restore_from_snapshot_bytes(&bytes);
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        Self::state_hash(self).unwrap_or([0; 32])
+    }
+}
+
 fn validate_state_integrity(state: &PhysicsWorldState) -> Result<(), PhysicsError> {
     if state.entity_to_body.len() != state.body_to_entity.len() {
         return Err(PhysicsError::SnapshotDeserialize(
@@ -1846,8 +2509,49 @@ fn validate_state_integrity(state: &PhysicsWorldState) -> Result<(), PhysicsErro
     Ok(())
 }
 
+#[inline]
+fn canonical_distance(distance: f32) -> f32 {
+    if !distance.is_finite() || distance <= 0.0 {
+        0.0
+    } else {
+        distance
+    }
+}
+
+#[inline]
+fn deterministic_hit_key(distance: f32, entity: Entity) -> (u32, u64) {
+    (
+        canonical_distance(distance).to_bits(),
+        entity.to_bits().get(),
+    )
+}
+
+fn aabb_center_and_half_extents(min: Vec3, max: Vec3) -> Option<(Vec3, Vec3)> {
+    if !min.is_finite() || !max.is_finite() {
+        return None;
+    }
+    if min.x > max.x || min.y > max.y || min.z > max.z {
+        return None;
+    }
+    let center = (min + max) * 0.5;
+    let raw_half = (max - min) * 0.5;
+    if !center.is_finite() || !raw_half.is_finite() {
+        return None;
+    }
+    let half_extents = raw_half.max(Vec3::splat(1.0e-5));
+    Some((center, half_extents))
+}
+
 fn sanitize_finite_vec3(v: Vec3) -> Vec3 {
     if v.is_finite() { v } else { Vec3::ZERO }
+}
+
+fn sanitize_finite_f32(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
+fn sanitize_non_negative(v: f32) -> f32 {
+    if v.is_finite() && v >= 0.0 { v } else { 0.0 }
 }
 
 fn sanitize_dt(dt: f32, fallback_dt: f32) -> f32 {
@@ -1867,9 +2571,29 @@ fn compute_corner_slide_vector(remaining_horiz: Vec3, n1: Vec3, n2: Vec3) -> Vec
         return Vec3::ZERO;
     }
 
+    let max_len = det_sqrt(remaining_horiz.length_squared());
+    if max_len <= 1.0e-6 {
+        return Vec3::ZERO;
+    }
+
+    let clamp_to_remaining = |v: Vec3| -> Vec3 {
+        let v = sanitize_finite_vec3(v);
+        let len_sq = v.length_squared();
+        if len_sq > max_len * max_len {
+            let len = det_sqrt(len_sq);
+            if len > 1.0e-6 {
+                v * (max_len / len)
+            } else {
+                Vec3::ZERO
+            }
+        } else {
+            v
+        }
+    };
+
     if n1.dot(n2) <= -0.995 {
         let parallel_slide = remaining_horiz - n1 * remaining_horiz.dot(n1);
-        return sanitize_finite_vec3(parallel_slide);
+        return clamp_to_remaining(parallel_slide);
     }
 
     let cand1 = remaining_horiz - n1 * remaining_horiz.dot(n1);
@@ -1881,14 +2605,23 @@ fn compute_corner_slide_vector(remaining_horiz: Vec3, n1: Vec3, n2: Vec3) -> Vec
     match (cand1_valid, cand2_valid) {
         (true, true) => {
             if cand1.length_squared() >= cand2.length_squared() {
-                sanitize_finite_vec3(cand1)
+                clamp_to_remaining(cand1)
             } else {
-                sanitize_finite_vec3(cand2)
+                clamp_to_remaining(cand2)
             }
         }
-        (true, false) => sanitize_finite_vec3(cand1),
-        (false, true) => sanitize_finite_vec3(cand2),
-        (false, false) => Vec3::ZERO,
+        (true, false) => clamp_to_remaining(cand1),
+        (false, true) => clamp_to_remaining(cand2),
+        (false, false) => {
+            // If steering outward along the corner bisector, permit smooth escape without lockup.
+            if let Some(bisector) = det_normalize_vec3(n1 + n2) {
+                let outward = remaining_horiz.dot(bisector);
+                if outward > 1.0e-5 {
+                    return clamp_to_remaining(bisector * outward);
+                }
+            }
+            Vec3::ZERO
+        }
     }
 }
 
@@ -1966,7 +2699,7 @@ fn from_rapier_rot(r: Rotation) -> Quat {
 
 fn to_rapier_pose(transform: &Transform) -> Pose {
     Pose::from_parts(
-        to_rapier_vec(transform.translation),
+        to_rapier_vec(sanitize_finite_vec3(transform.translation)),
         to_rapier_rot(transform.rotation),
     )
 }
@@ -1996,15 +2729,15 @@ fn build_rapier_body(comp: &RigidBody, transform: &Transform) -> rapier3d::dynam
     };
     builder = builder
         .pose(to_rapier_pose(transform))
-        .linear_damping(comp.linear_damping)
-        .angular_damping(comp.angular_damping)
-        .gravity_scale(comp.gravity_scale)
-        .linvel(to_rapier_vec(comp.linear_velocity))
-        .angvel(to_rapier_vec(comp.angular_velocity))
+        .linear_damping(sanitize_non_negative(comp.linear_damping))
+        .angular_damping(sanitize_non_negative(comp.angular_damping))
+        .gravity_scale(sanitize_finite_f32(comp.gravity_scale, 1.0))
+        .linvel(to_rapier_vec(sanitize_finite_vec3(comp.linear_velocity)))
+        .angvel(to_rapier_vec(sanitize_finite_vec3(comp.angular_velocity)))
         .ccd_enabled(comp.ccd_enabled)
         .can_sleep(comp.can_sleep);
 
-    if comp.additional_mass > 0.0 {
+    if comp.additional_mass.is_finite() && comp.additional_mass > 0.0 {
         builder = builder.additional_mass(comp.additional_mass);
     }
     if comp.lock_rotations {
@@ -2106,11 +2839,21 @@ fn build_shared_shape(shape: &ColliderShape) -> Result<SharedShape, PhysicsError
             Ok(SharedShape::cone(*half_height, *radius))
         }
         ColliderShape::TriMesh { vertices, indices } => {
+            if vertices.iter().any(|v| !v.is_finite()) {
+                return Err(PhysicsError::InvalidShape(
+                    "trimesh vertices must be finite",
+                ));
+            }
             let rapier_verts: Vec<Vector> = vertices.iter().copied().map(to_rapier_vec).collect();
             SharedShape::trimesh(rapier_verts, indices.clone())
                 .map_err(|_| PhysicsError::InvalidShape("trimesh construction failed"))
         }
         ColliderShape::ConvexHull { points } => {
+            if points.iter().any(|p| !p.is_finite()) {
+                return Err(PhysicsError::InvalidShape(
+                    "convex_hull points must be finite",
+                ));
+            }
             let rapier_pts: Vec<Vector> = points.iter().copied().map(to_rapier_vec).collect();
             SharedShape::convex_hull(&rapier_pts).ok_or(PhysicsError::InvalidShape(
                 "convex_hull requires valid points",
@@ -2126,9 +2869,9 @@ fn build_rapier_collider(
 ) -> Result<rapier3d::geometry::Collider, PhysicsError> {
     let shared = build_shared_shape(&comp.shape)?;
     let mut builder = ColliderBuilder::new(shared)
-        .density(comp.density)
-        .friction(comp.friction)
-        .restitution(comp.restitution)
+        .density(sanitize_non_negative(comp.density))
+        .friction(sanitize_non_negative(comp.friction))
+        .restitution(sanitize_non_negative(comp.restitution))
         .sensor(comp.is_sensor)
         .collision_groups(to_rapier_groups(comp.collision_groups));
 
@@ -2136,16 +2879,20 @@ fn build_rapier_collider(
         builder = builder.active_events(ActiveEvents::COLLISION_EVENTS);
     }
 
+    let safe_local_offset = sanitize_finite_vec3(comp.local_offset);
+    let safe_local_rot = det_normalize_quat(comp.local_rotation);
     if has_parent {
         let local_pose = Pose::from_parts(
-            to_rapier_vec(comp.local_offset),
-            to_rapier_rot(comp.local_rotation),
+            to_rapier_vec(safe_local_offset),
+            to_rapier_rot(safe_local_rot),
         );
         builder = builder.position(local_pose);
     } else {
+        let safe_pos = sanitize_finite_vec3(transform.translation);
+        let safe_rot = det_normalize_quat(transform.rotation);
         let world_pose = to_rapier_pose(&Transform {
-            translation: transform.translation + transform.rotation * comp.local_offset,
-            rotation: transform.rotation * comp.local_rotation,
+            translation: safe_pos + safe_rot * safe_local_offset,
+            rotation: safe_rot * safe_local_rot,
             scale: Vec3::ONE,
         });
         builder = builder.position(world_pose);

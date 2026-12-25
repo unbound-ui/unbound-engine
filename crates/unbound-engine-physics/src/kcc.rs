@@ -23,12 +23,19 @@ pub enum CharacterLength {
 }
 
 impl CharacterLength {
-    /// 转换为 `rapier3d` 内部长度枚举。
+    /// 转换为 `rapier3d` 内部长度枚举（对非有限值与负值执行零 panic 守卫）。
     #[must_use]
-    pub(crate) const fn to_rapier(self) -> RapierCharacterLength {
+    pub(crate) fn to_rapier(self) -> RapierCharacterLength {
+        let sanitize = |value: f32| {
+            if value.is_finite() && value >= 0.0 {
+                value
+            } else {
+                0.0
+            }
+        };
         match self {
-            Self::Relative(value) => RapierCharacterLength::Relative(value),
-            Self::Absolute(value) => RapierCharacterLength::Absolute(value),
+            Self::Relative(value) => RapierCharacterLength::Relative(sanitize(value)),
+            Self::Absolute(value) => RapierCharacterLength::Absolute(sanitize(value)),
         }
     }
 
@@ -71,7 +78,7 @@ impl Default for AutostepConfig {
 impl AutostepConfig {
     /// 转换为 `rapier3d` 自动上台阶配置。
     #[must_use]
-    pub(crate) const fn to_rapier(self) -> RapierCharacterAutostep {
+    pub(crate) fn to_rapier(self) -> RapierCharacterAutostep {
         RapierCharacterAutostep {
             max_height: self.max_height.to_rapier(),
             min_width: self.min_width.to_rapier(),
@@ -135,23 +142,70 @@ impl Default for KccConfig {
 }
 
 impl KccConfig {
+    /// 返回清洗后的安全攀爬角与滑落角（弧度），防止 NaN/Inf 或倒置角导致求解异常。
+    #[must_use]
+    pub(crate) fn sanitized_slope_angles(&self) -> (f32, f32) {
+        let max_climb = if self.max_slope_climb_angle.is_finite() {
+            self.max_slope_climb_angle
+                .clamp(0.0, std::f32::consts::FRAC_PI_2)
+        } else {
+            45.0_f32.to_radians()
+        };
+        let min_slide = if self.min_slope_slide_angle.is_finite() {
+            self.min_slope_slide_angle
+                .clamp(max_climb, std::f32::consts::FRAC_PI_2)
+        } else {
+            max_climb.max(48.0_f32.to_radians())
+        };
+        (max_climb, min_slide)
+    }
+
+    /// 返回清洗后的安全法线微推因子。
+    #[must_use]
+    pub(crate) fn sanitized_normal_nudge(&self) -> f32 {
+        if self.normal_nudge_factor.is_finite() && self.normal_nudge_factor >= 0.0 {
+            self.normal_nudge_factor.min(0.1)
+        } else {
+            1.0e-4
+        }
+    }
+
     /// 构造内部 `rapier3d` 角色控制器参数；当 `suppress_snap` 为 `true` 时禁用贴地吸附。
     #[must_use]
     pub(crate) fn to_rapier_controller(&self, suppress_snap: bool) -> RapierKcc {
-        let up = self.up.try_normalize().unwrap_or(Vec3::Y);
+        self.to_rapier_controller_with_options(suppress_snap, false)
+    }
+
+    /// 构造内部 `rapier3d` 角色控制器参数，支持按需抑制贴地吸附与自动上台阶（用于陡坡交界防抖）。
+    #[must_use]
+    pub(crate) fn to_rapier_controller_with_options(
+        &self,
+        suppress_snap: bool,
+        suppress_autostep: bool,
+    ) -> RapierKcc {
+        let up = if self.up.is_finite() {
+            self.up.try_normalize().unwrap_or(Vec3::Y)
+        } else {
+            Vec3::Y
+        };
+        let (max_slope_climb_angle, min_slope_slide_angle) = self.sanitized_slope_angles();
         RapierKcc {
             up: Vector::new(up.x, up.y, up.z),
             offset: self.offset.to_rapier(),
             slide: self.slide,
-            autostep: self.autostep.map(AutostepConfig::to_rapier),
-            max_slope_climb_angle: self.max_slope_climb_angle,
-            min_slope_slide_angle: self.min_slope_slide_angle,
+            autostep: if suppress_autostep {
+                None
+            } else {
+                self.autostep.map(AutostepConfig::to_rapier)
+            },
+            max_slope_climb_angle,
+            min_slope_slide_angle,
             snap_to_ground: if suppress_snap {
                 None
             } else {
                 self.snap_to_ground.map(CharacterLength::to_rapier)
             },
-            normal_nudge_factor: self.normal_nudge_factor,
+            normal_nudge_factor: self.sanitized_normal_nudge(),
         }
     }
 
@@ -166,16 +220,21 @@ impl KccConfig {
     /// corner residual resolution and steep-slope sliding sweeps.
     #[must_use]
     pub(crate) fn to_rapier_slide_only_controller(&self) -> RapierKcc {
-        let up = self.up.try_normalize().unwrap_or(Vec3::Y);
+        let up = if self.up.is_finite() {
+            self.up.try_normalize().unwrap_or(Vec3::Y)
+        } else {
+            Vec3::Y
+        };
+        let (max_slope_climb_angle, min_slope_slide_angle) = self.sanitized_slope_angles();
         RapierKcc {
             up: Vector::new(up.x, up.y, up.z),
             offset: self.offset.to_rapier(),
             slide: true,
             autostep: None,
-            max_slope_climb_angle: self.max_slope_climb_angle,
-            min_slope_slide_angle: self.min_slope_slide_angle,
+            max_slope_climb_angle,
+            min_slope_slide_angle,
             snap_to_ground: None,
-            normal_nudge_factor: self.normal_nudge_factor,
+            normal_nudge_factor: self.sanitized_normal_nudge(),
         }
     }
 }
@@ -228,6 +287,12 @@ pub struct KccState {
     /// 最近一次步进施加的动态平台单权威偏航增量（绕 `up` 轴，单位：弧度）。
     #[serde(default)]
     pub last_platform_yaw_delta: f32,
+    /// 最近一次步进是否撞击低矮天花板（ceiling bonk）。
+    #[serde(default)]
+    pub hit_ceiling: bool,
+    /// 可选跟踪的竖直速度（沿 `up` 方向，单位：m/s）；撞顶时正值自动归零以防粘顶。
+    #[serde(default)]
+    pub vertical_velocity: f32,
 }
 
 impl KccState {
@@ -297,7 +362,12 @@ impl KccState {
     /// 判断本 Tick 是否应抑制贴地吸附（上升运动或处于起跳抑制窗口内）。
     #[must_use]
     pub fn should_suppress_snap(&self, desired_translation: Vec3, up: Vec3) -> bool {
-        self.suppress_snap_ticks > 0 || desired_translation.dot(up) > 0.0
+        let up_dot = if desired_translation.is_finite() && up.is_finite() {
+            desired_translation.dot(up)
+        } else {
+            0.0
+        };
+        self.suppress_snap_ticks > 0 || up_dot > 0.0
     }
 
     /// 将当前 KCC 状态序列化为确定性二进制快照（MessagePack）。
@@ -342,6 +412,8 @@ pub struct KccMoveResult {
     pub is_sliding_down_slope: bool,
     /// 本次步进是否通过土狼时间/跳跃缓冲窗口触发了起跳。
     pub jumped: bool,
+    /// 本次步进是否撞击低矮天花板（已触发竖直速度归零防粘顶）。
+    pub hit_ceiling: bool,
     /// 移动路径中按时间顺序收集到的碰撞列表。
     pub collisions: Vec<KccCollision>,
 }
