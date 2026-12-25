@@ -808,7 +808,10 @@ impl FlowFieldGrid {
 
         let cell_count = self.cost_field.len();
         let expanded = DirtyRegion {
-            min: GridCoord::new(region.min.x.saturating_sub(1), region.min.y.saturating_sub(1)),
+            min: GridCoord::new(
+                region.min.x.saturating_sub(1),
+                region.min.y.saturating_sub(1),
+            ),
             max_inclusive: GridCoord::new(
                 region
                     .max_inclusive
@@ -883,10 +886,7 @@ impl FlowFieldGrid {
                 continue;
             }
             let u_cost = self.integration_field[u];
-            if u_cost == 0
-                || u_cost == UNREACHABLE_COST
-                || self.cost_field[u] == IMPASSABLE_CELL
-            {
+            if u_cost == 0 || u_cost == UNREACHABLE_COST || self.cost_field[u] == IMPASSABLE_CELL {
                 continue;
             }
 
@@ -1428,6 +1428,7 @@ pub fn compute_crowd_velocities_into(
         }
         scratch.valid_indices.push(idx);
         scratch.separated_bodies.push(CircleBody {
+            id: body.id,
             position: body.position,
             radius: safe_radius,
         });
@@ -1450,13 +1451,8 @@ pub fn compute_crowd_velocities_into(
     {
         let body = bodies[orig_idx];
         let sep = resolved.position - body.position;
-        out_velocities[orig_idx] = combine_flow_and_separation(
-            grid,
-            body.position,
-            move_speed,
-            sep,
-            separation_weight,
-        );
+        out_velocities[orig_idx] =
+            combine_flow_and_separation(grid, body.position, move_speed, sep, separation_weight);
     }
 }
 

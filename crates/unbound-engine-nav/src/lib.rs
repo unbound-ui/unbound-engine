@@ -15,8 +15,8 @@ pub mod scheduler;
 
 pub use flow_field::{
     CARDINAL_COST, CrowdFlowScratch, DEFAULT_REBUILD_INTERVAL_TICKS, DEFAULT_WALKABLE_COST,
-    DIAGONAL_COST, DirtyRegion, FlowDir, FlowFieldError, FlowFieldGrid, GridCoord,
-    IMPASSABLE_CELL, UNREACHABLE_COST, combine_flow_and_separation, compute_crowd_velocities,
+    DIAGONAL_COST, DirtyRegion, FlowDir, FlowFieldError, FlowFieldGrid, GridCoord, IMPASSABLE_CELL,
+    UNREACHABLE_COST, combine_flow_and_separation, compute_crowd_velocities,
     compute_crowd_velocities_into,
 };
 pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};

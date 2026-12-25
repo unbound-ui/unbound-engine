@@ -14,11 +14,11 @@ use unbound_engine_core::math::{Vec2, Vec3};
 use unbound_engine_core::spatial::{CircleBody, SpatialHashGrid};
 use unbound_engine_nav::{
     AgentState, AnimationLinkPhase, CrowdFlowScratch, DEADLOCK_STALL_TICKS,
-    DEFAULT_REBUILD_INTERVAL_TICKS, DirtyRegion, FlowDir, FlowFieldError, FlowFieldGrid,
-    GridCoord, NavAgentConfig, NavMeshAsset, NavMeshBakeConfig, NavMeshError,
-    NavMeshInputGeometry, NavPathFallbackResult, NavPathStep, NavRuntime, ScheduledEntity,
-    StaggeredScheduler, UNREACHABLE_COST, bake_navmesh, combine_flow_and_separation,
-    compute_crowd_velocities, compute_crowd_velocities_into, is_due_on_tick, sample_link_arc,
+    DEFAULT_REBUILD_INTERVAL_TICKS, DirtyRegion, FlowDir, FlowFieldError, FlowFieldGrid, GridCoord,
+    NavAgentConfig, NavMeshAsset, NavMeshBakeConfig, NavMeshError, NavMeshInputGeometry,
+    NavPathFallbackResult, NavPathStep, NavRuntime, ScheduledEntity, StaggeredScheduler,
+    UNREACHABLE_COST, bake_navmesh, combine_flow_and_separation, compute_crowd_velocities,
+    compute_crowd_velocities_into, is_due_on_tick, sample_link_arc,
 };
 
 thread_local! {
@@ -1261,6 +1261,7 @@ fn crowd_500_units_avoidance_dual_run_bit_exact_determinism() {
             let col = i % 25;
             let row = i / 25;
             bodies.push(CircleBody {
+                id: (i + 1) as u64,
                 position: Vec2::new(1.2 + col as f32 * 0.62, 1.5 + row as f32 * 1.02),
                 radius: 0.35,
             });
@@ -1294,9 +1295,13 @@ fn crowd_500_units_avoidance_dual_run_bit_exact_determinism() {
                     &mut velocities,
                 );
                 for (body, &vel) in bodies.iter_mut().zip(velocities.iter()) {
-                    assert!(vel.is_finite(), "crowd velocity must never be NaN/Inf: {vel:?}");
+                    assert!(
+                        vel.is_finite(),
+                        "crowd velocity must never be NaN/Inf: {vel:?}"
+                    );
                     let next_pos = body.position + vel * DT;
-                    let clamped = Vec2::new(next_pos.x.clamp(0.5, 39.5), next_pos.y.clamp(0.5, 23.5));
+                    let clamped =
+                        Vec2::new(next_pos.x.clamp(0.5, 39.5), next_pos.y.clamp(0.5, 23.5));
                     if grid
                         .world_to_grid(clamped)
                         .is_some_and(|c| grid.is_walkable(c))
@@ -1329,8 +1334,14 @@ fn crowd_500_units_avoidance_dual_run_bit_exact_determinism() {
         hash_a, hash_b,
         "500-unit crowd avoidance dual run must produce bit-exact identical trajectory hash"
     );
-    assert_eq!(allocs_a, 0, "500-unit steady-state crowd loop must allocate 0 bytes");
-    assert_eq!(allocs_b, 0, "500-unit steady-state crowd loop must allocate 0 bytes");
+    assert_eq!(
+        allocs_a, 0,
+        "500-unit steady-state crowd loop must allocate 0 bytes"
+    );
+    assert_eq!(
+        allocs_b, 0,
+        "500-unit steady-state crowd loop must allocate 0 bytes"
+    );
 
     for (i, (&pa, &pb)) in pos_a.iter().zip(pos_b.iter()).enumerate() {
         assert_eq!(pa.x.to_bits(), pb.x.to_bits(), "unit {i} X bits diverged");
@@ -1372,7 +1383,10 @@ fn flow_field_dynamic_obstacle_insert_remove_incremental_rebuild_and_hash_recove
                 (i64::from(cur.x) + i64::from(dir.dx)) as u32,
                 (i64::from(cur.y) + i64::from(dir.dy)) as u32,
             );
-            assert!(grid.is_walkable(cur), "path stepped into obstacle at {cur:?}");
+            assert!(
+                grid.is_walkable(cur),
+                "path stepped into obstacle at {cur:?}"
+            );
             path.push(cur);
         }
         assert_eq!(cur, goal, "flow path must converge to goal");
@@ -1438,19 +1452,14 @@ fn flow_field_dynamic_obstacle_insert_remove_incremental_rebuild_and_hash_recove
     );
 
     // 2. 叠加动态代价区并执行局部增量重烘焙，校验与全图重建一致。
-    assert!(inc_grid.set_rect_traversal_cost(
-        GridCoord::new(10, 2),
-        GridCoord::new(12, 4),
-        180,
-    ));
-    assert!(full_grid.set_rect_traversal_cost(
-        GridCoord::new(10, 2),
-        GridCoord::new(12, 4),
-        180,
-    ));
+    assert!(inc_grid.set_rect_traversal_cost(GridCoord::new(10, 2), GridCoord::new(12, 4), 180));
+    assert!(full_grid.set_rect_traversal_cost(GridCoord::new(10, 2), GridCoord::new(12, 4), 180));
     assert!(inc_grid.rebuild_dirty_region());
     full_grid.rebuild();
-    assert_eq!(inc_grid.deterministic_hash(), full_grid.deterministic_hash());
+    assert_eq!(
+        inc_grid.deterministic_hash(),
+        full_grid.deterministic_hash()
+    );
     assert_eq!(inc_grid.state_hash(), full_grid.state_hash());
 
     // 3. 拔除动态障碍与动态代价区，校验稳态零堆分配且原路径与黄金哈希精确恢复。
@@ -1538,14 +1547,20 @@ fn navmesh_cross_region_path_fallback_and_narrow_corridor_deadlock_guard() {
     let res_b = runtime_b
         .find_path_with_fallback(start, isolated_high_platform)
         .unwrap_or_else(|err| panic!("fallback path query b failed: {err}"));
-    assert_eq!(res_a, res_b, "cross-region fallback path must be deterministic");
+    assert_eq!(
+        res_a, res_b,
+        "cross-region fallback path must be deterministic"
+    );
 
     match res_a {
         NavPathFallbackResult::PartialFallback {
             steps,
             fallback_target,
         } => {
-            assert!(!steps.is_empty(), "fallback path must contain at least one step");
+            assert!(
+                !steps.is_empty(),
+                "fallback path must contain at least one step"
+            );
             assert!(fallback_target.is_finite());
             assert!(
                 fallback_target.x > start.x + 2.0,
@@ -1603,14 +1618,18 @@ fn navmesh_cross_region_path_fallback_and_narrow_corridor_deadlock_guard() {
     for _ in 0..360 {
         doorway_rt.step(1.0 / 60.0);
         for handle in [a, b] {
-            let vel = doorway_rt
-                .desired_velocity(handle)
-                .unwrap_or(Vec3::ZERO);
-            assert!(vel.is_finite(), "agent {handle} desired velocity became non-finite");
+            let vel = doorway_rt.desired_velocity(handle).unwrap_or(Vec3::ZERO);
+            assert!(
+                vel.is_finite(),
+                "agent {handle} desired velocity became non-finite"
+            );
             let pos = doorway_rt
                 .integrate_agent_motion(handle, 1.0 / 60.0)
                 .unwrap_or_else(|err| panic!("integrate failed: {err}"));
-            assert!(pos.is_finite(), "agent {handle} integrated position became non-finite");
+            assert!(
+                pos.is_finite(),
+                "agent {handle} integrated position became non-finite"
+            );
         }
     }
 
@@ -1657,35 +1676,39 @@ fn boundary_malformed_inputs_zero_panic_sanitization() {
         GridCoord::new(100, 100),
         true,
     ));
-    assert!(!grid.set_rect_traversal_cost(
-        GridCoord::new(50, 50),
-        GridCoord::new(100, 100),
-        200,
-    ));
+    assert!(!grid.set_rect_traversal_cost(GridCoord::new(50, 50), GridCoord::new(100, 100), 200));
     assert_eq!(grid.world_to_grid(Vec2::new(f32::NAN, 1.0)), None);
     assert_eq!(grid.world_to_grid(Vec2::new(f32::INFINITY, 1.0)), None);
     assert_eq!(grid.world_to_grid(Vec2::new(1e30, 1e30)), None);
-    assert_eq!(grid.sample_flow_vec2(Vec2::new(f32::NAN, f32::NEG_INFINITY)), Vec2::ZERO);
+    assert_eq!(
+        grid.sample_flow_vec2(Vec2::new(f32::NAN, f32::NEG_INFINITY)),
+        Vec2::ZERO
+    );
 
     // 畸形群集输入：混入 NaN/Inf 位置、负半径、NaN 半径、负/NaN 权重，正常单位不被污染且零 panic。
     let malformed_bodies = [
         CircleBody {
+            id: 1,
             position: Vec2::new(2.5, 2.5),
             radius: 0.4,
         },
         CircleBody {
+            id: 2,
             position: Vec2::new(f32::NAN, 2.5),
             radius: 0.4,
         },
         CircleBody {
+            id: 3,
             position: Vec2::new(2.7, 2.5),
             radius: -1.5,
         },
         CircleBody {
+            id: 4,
             position: Vec2::new(f32::INFINITY, f32::NEG_INFINITY),
             radius: f32::NAN,
         },
         CircleBody {
+            id: 5,
             position: Vec2::new(2.6, 2.5),
             radius: f32::INFINITY,
         },
@@ -1706,21 +1729,24 @@ fn boundary_malformed_inputs_zero_panic_sanitization() {
     for (idx, vel) in out.iter().enumerate() {
         assert!(vel.is_finite(), "crowd vel[{idx}] must be finite: {vel:?}");
     }
-    assert_eq!(out[1], Vec2::ZERO, "NaN-positioned unit must output zero velocity");
-    assert_eq!(out[3], Vec2::ZERO, "Inf-positioned unit must output zero velocity");
+    assert_eq!(
+        out[1],
+        Vec2::ZERO,
+        "NaN-positioned unit must output zero velocity"
+    );
+    assert_eq!(
+        out[3],
+        Vec2::ZERO,
+        "Inf-positioned unit must output zero velocity"
+    );
     assert!(
         out[0].length() > 0.1,
         "valid unit must remain uncontaminated and retain flow velocity"
     );
 
     // 负/非有限 separation_weight 与 move_speed 清洗。
-    let neg_weight_vel = combine_flow_and_separation(
-        &grid,
-        Vec2::new(2.5, 2.5),
-        4.0,
-        Vec2::new(1.0, 0.0),
-        -10.0,
-    );
+    let neg_weight_vel =
+        combine_flow_and_separation(&grid, Vec2::new(2.5, 2.5), 4.0, Vec2::new(1.0, 0.0), -10.0);
     assert!(neg_weight_vel.is_finite());
     assert_eq!(
         combine_flow_and_separation(
@@ -1767,8 +1793,14 @@ fn boundary_malformed_inputs_zero_panic_sanitization() {
         .add_island(&asset, Vec3::new(f32::NAN, f32::INFINITY, 0.0), f32::NAN)
         .unwrap_or_else(|err| panic!("sanitized add_island failed: {err}"));
     let _bad_link = runtime.add_animation_link(
-        (Vec3::new(f32::NAN, 0.0, 1.0), Vec3::new(1.0, f32::INFINITY, 1.0)),
-        (Vec3::new(2.0, 0.0, 1.0), Vec3::new(2.0, 0.0, f32::NEG_INFINITY)),
+        (
+            Vec3::new(f32::NAN, 0.0, 1.0),
+            Vec3::new(1.0, f32::INFINITY, 1.0),
+        ),
+        (
+            Vec3::new(2.0, 0.0, 1.0),
+            Vec3::new(2.0, 0.0, f32::NEG_INFINITY),
+        ),
         0,
         f32::NAN,
         true,
@@ -1836,7 +1868,8 @@ fn boundary_malformed_inputs_zero_panic_sanitization() {
         Err(NavMeshError::SamplePointFailed(_))
     ));
     assert!(matches!(
-        runtime.find_path_with_fallback(Vec3::new(2.0, 0.0, 2.0), Vec3::new(f32::INFINITY, 0.0, 0.0)),
+        runtime
+            .find_path_with_fallback(Vec3::new(2.0, 0.0, 2.0), Vec3::new(f32::INFINITY, 0.0, 0.0)),
         Err(NavMeshError::SamplePointFailed(_))
     ));
 }

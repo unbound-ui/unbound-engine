@@ -1629,11 +1629,8 @@ impl NavRuntime {
                 let (sin_a, cos_a) = angle.sin_cos();
                 let rot_x = horizontal.x * cos_a - horizontal.z * sin_a;
                 let rot_z = horizontal.x * sin_a + horizontal.z * cos_a;
-                let ray_end = Vec3::new(
-                    start_point.x + rot_x,
-                    start_point.y,
-                    start_point.z + rot_z,
-                );
+                let ray_end =
+                    Vec3::new(start_point.x + rot_x, start_point.y, start_point.z + rot_z);
 
                 // 先沿射线做 8 段粗扫描找到最远可达段，再做 8 步二分精炼。
                 let mut lo = 0.0_f32;
@@ -1751,12 +1748,14 @@ impl NavRuntime {
             let agent_pos = sanitize_vec3(agent.position);
             let to_target = horizontal_intent_dir(agent_pos, base, agent.current_target);
             let active_mode = entry.deadlock_mode;
-            let side_sign =
-                if handle.wrapping_add(u64::from(entry.deadlock_attempt)).is_multiple_of(2) {
-                    1.0_f32
-                } else {
-                    -1.0_f32
-                };
+            let side_sign = if handle
+                .wrapping_add(u64::from(entry.deadlock_attempt))
+                .is_multiple_of(2)
+            {
+                1.0_f32
+            } else {
+                -1.0_f32
+            };
 
             match active_mode {
                 DeadlockMode::Yielding {
@@ -1873,12 +1872,14 @@ impl NavRuntime {
             // 连续 30 Tick 有效前进不足时，确定性判定让行 / 优先通行 / 切向偏置破死锁。
             if entry.stall_ticks >= DEADLOCK_STALL_TICKS {
                 self.deadlock_break_count = self.deadlock_break_count.saturating_add(1);
-                let next_sign =
-                    if handle.wrapping_add(u64::from(entry.deadlock_attempt)).is_multiple_of(2) {
-                        1.0_f32
-                    } else {
-                        -1.0_f32
-                    };
+                let next_sign = if handle
+                    .wrapping_add(u64::from(entry.deadlock_attempt))
+                    .is_multiple_of(2)
+                {
+                    1.0_f32
+                } else {
+                    -1.0_f32
+                };
                 entry.deadlock_attempt = entry.deadlock_attempt.saturating_add(1);
                 if let Some(other) = opposing {
                     if handle > other.handle {
@@ -1922,8 +1923,7 @@ impl NavRuntime {
                     let speed = Vec3::new(base.x, 0.0, base.z)
                         .length()
                         .max(agent.desired_speed * 0.6);
-                    let tangent =
-                        Vec3::new(-to_target.z * next_sign, 0.0, to_target.x * next_sign);
+                    let tangent = Vec3::new(-to_target.z * next_sign, 0.0, to_target.x * next_sign);
                     let nudged = sanitize_vec3(
                         (to_target * 0.8 + tangent * 0.6).normalize_or_zero() * speed,
                     );
