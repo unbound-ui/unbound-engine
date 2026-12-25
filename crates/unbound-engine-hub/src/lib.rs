@@ -1,13 +1,14 @@
 //! `unbound-engine-hub`: CLI-first developer tooling for asset validation,
 //! deterministic offline `.ubpk` cooking, `.replay` inspection, slice indexing,
-//! and static workspace health diagnostics.
+//! project scaffolding, and workspace/project preflight diagnostics.
 
 mod doctor;
 mod json;
+mod scaffold;
 
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use unbound_engine_assets::{
     AssetError, CookOptions, ValidationIssue, ValidationMode, ValidationSeverity, cook_directory,
@@ -15,8 +16,30 @@ use unbound_engine_assets::{
 };
 use unbound_engine_input::{InputError, ReplayFile};
 
-pub use crate::doctor::{DoctorCheck, DoctorReport, run_workspace_doctor};
+pub use crate::doctor::{
+    AssetInventory, DOCTOR_JSON_SCHEMA_VERSION, DoctorCheck, DoctorDiagnostic, DoctorOptions,
+    DoctorReport, DoctorScope, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
+    run_doctor_with_options, run_project_doctor, run_workspace_doctor,
+};
 use crate::json::JsonValue;
+pub use crate::scaffold::{
+    ScaffoldFailure, ScaffoldOptions, ScaffoldReport, ScaffoldTemplate, scaffold_project,
+};
+
+/// Standardized exit code for successful CLI execution.
+pub const EXIT_OK: u8 = 0;
+/// Standardized exit code for invalid CLI arguments or unknown flags/subcommands.
+pub const EXIT_INVALID_ARGS: u8 = 2;
+/// Standardized exit code for filesystem I/O failures.
+pub const EXIT_IO: u8 = 3;
+/// Standardized exit code for asset validation or cook failures.
+pub const EXIT_VALIDATION_FAILED: u8 = 4;
+/// Standardized exit code for `doctor` / `preflight` diagnostic failures.
+pub const EXIT_DOCTOR_FAILED: u8 = 5;
+/// Standardized exit code for `scaffold` / `init` precondition or self-check failures.
+pub const EXIT_SCAFFOLD_FAILED: u8 = 6;
+/// Standardized exit code for `.replay` decoding or integrity verification failures.
+pub const EXIT_REPLAY_FAILED: u8 = 7;
 
 /// Marker type for the `unbound-engine-hub` CLI facade.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -41,12 +64,19 @@ pub enum HubError {
         /// Pre-formatted diagnostic report (plain text or JSON).
         report: String,
     },
-    /// Static workspace health check failed due to one or more missing or invalid entries.
+    /// Workspace or project preflight check failed due to missing or invalid entries.
     DoctorFailed {
         /// Pre-formatted diagnostic report (plain text or JSON).
         report: String,
-        /// Deterministically ordered list of missing or invalid workspace-relative paths.
+        /// Deterministically ordered list of missing or invalid root-relative paths.
         missing_paths: Vec<String>,
+    },
+    /// Project scaffold generation failed a precondition guardrail or post-generation self-check.
+    ScaffoldFailed {
+        /// Stable uppercase failure code (`INVALID_TARGET_PATH`, `TARGET_NOT_EMPTY`, etc.).
+        code: &'static str,
+        /// Pre-formatted diagnostic report (plain text or JSON).
+        report: String,
     },
     /// General asset pipeline error returned by `unbound-engine-assets`.
     Asset(AssetError),
@@ -54,12 +84,29 @@ pub enum HubError {
     Replay(InputError),
 }
 
+impl HubError {
+    /// Returns the standardized non-zero process exit code associated with this error variant.
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
+        match self {
+            Self::InvalidArguments(_) => EXIT_INVALID_ARGS,
+            Self::Io { .. } => EXIT_IO,
+            Self::ValidationFailed { .. } | Self::Asset(_) => EXIT_VALIDATION_FAILED,
+            Self::DoctorFailed { .. } => EXIT_DOCTOR_FAILED,
+            Self::ScaffoldFailed { .. } => EXIT_SCAFFOLD_FAILED,
+            Self::Replay(_) => EXIT_REPLAY_FAILED,
+        }
+    }
+}
+
 impl fmt::Display for HubError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidArguments(message) => write!(f, "{message}"),
             Self::Io { path, message } => write!(f, "io error at `{path}`: {message}"),
-            Self::ValidationFailed { report, .. } | Self::DoctorFailed { report, .. } => {
+            Self::ValidationFailed { report, .. }
+            | Self::DoctorFailed { report, .. }
+            | Self::ScaffoldFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -112,7 +159,9 @@ where
         "cook" => run_cook(rest),
         "replay-inspect" => run_replay_inspect(rest),
         "examples" => run_examples(rest),
-        "doctor" => run_doctor(rest),
+        "doctor" => run_doctor(rest, false),
+        "preflight" => run_doctor(rest, true),
+        "scaffold" | "init" => run_scaffold(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -125,14 +174,16 @@ where
 #[must_use]
 pub fn usage_text() -> String {
     [
-        "unbound-engine-hub - deterministic asset, cook, replay, and workspace CLI",
+        "unbound-engine-hub - deterministic asset, cook, replay, scaffold, and preflight CLI",
         "",
         "USAGE:",
         "  unbound-engine-hub validate <asset_dir> [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub cook <asset_dir> <out.ubpk> [--json]",
         "  unbound-engine-hub replay-inspect <file.replay> [--json]",
         "  unbound-engine-hub examples [--json]",
-        "  unbound-engine-hub doctor [<workspace_root>] [--json]",
+        "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
+        "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
+        "  unbound-engine-hub scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--json]",
     ]
     .join("\n")
 }
@@ -458,8 +509,12 @@ fn run_examples(args: &[String]) -> Result<String, HubError> {
     .join("\n"))
 }
 
-fn run_doctor(args: &[String]) -> Result<String, HubError> {
+fn run_doctor(args: &[String], force_project: bool) -> Result<String, HubError> {
+    let command_name = if force_project { "preflight" } else { "doctor" };
     let mut root_dir: Option<&str> = None;
+    let mut assets_dir: Option<PathBuf> = None;
+    let mut scope: Option<DoctorScope> = force_project.then_some(DoctorScope::Project);
+    let mut validation_mode = ValidationMode::ShipCook;
     let mut json_output = false;
     let mut idx = 0;
 
@@ -468,6 +523,22 @@ fn run_doctor(args: &[String]) -> Result<String, HubError> {
         if arg == "--json" {
             json_output = true;
             idx += 1;
+        } else if arg == "--project" {
+            if scope == Some(DoctorScope::Workspace) {
+                return Err(HubError::InvalidArguments(format!(
+                    "cannot combine `--project` and `--workspace` for `{command_name}`"
+                )));
+            }
+            scope = Some(DoctorScope::Project);
+            idx += 1;
+        } else if arg == "--workspace" {
+            if force_project || scope == Some(DoctorScope::Project) {
+                return Err(HubError::InvalidArguments(format!(
+                    "cannot combine `--workspace` with project mode for `{command_name}`"
+                )));
+            }
+            scope = Some(DoctorScope::Workspace);
+            idx += 1;
         } else if arg == "--root" {
             let Some(value) = args.get(idx + 1).map(String::as_str) else {
                 return Err(HubError::InvalidArguments(String::from(
@@ -475,36 +546,64 @@ fn run_doctor(args: &[String]) -> Result<String, HubError> {
                 )));
             };
             if root_dir.is_some() {
-                return Err(HubError::InvalidArguments(String::from(
-                    "duplicate workspace root argument for `doctor`",
+                return Err(HubError::InvalidArguments(format!(
+                    "duplicate workspace root argument for `{command_name}`"
                 )));
             }
             root_dir = Some(value);
             idx += 2;
         } else if let Some(value) = arg.strip_prefix("--root=") {
             if root_dir.is_some() {
-                return Err(HubError::InvalidArguments(String::from(
-                    "duplicate workspace root argument for `doctor`",
+                return Err(HubError::InvalidArguments(format!(
+                    "duplicate workspace root argument for `{command_name}`"
                 )));
             }
             root_dir = Some(value);
             idx += 1;
+        } else if arg == "--assets" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--assets`",
+                )));
+            };
+            assets_dir = Some(PathBuf::from(value));
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--assets=") {
+            assets_dir = Some(PathBuf::from(value));
+            idx += 1;
+        } else if arg == "--mode" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--mode` (expected `dev` or `ship-cook`)",
+                )));
+            };
+            validation_mode = parse_validation_mode(value)?;
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--mode=") {
+            validation_mode = parse_validation_mode(value)?;
+            idx += 1;
         } else if arg.starts_with('-') {
             return Err(HubError::InvalidArguments(format!(
-                "unknown flag `{arg}` for `doctor`"
+                "unknown flag `{arg}` for `{command_name}`"
             )));
         } else if root_dir.is_none() {
             root_dir = Some(arg);
             idx += 1;
         } else {
             return Err(HubError::InvalidArguments(format!(
-                "unexpected positional argument `{arg}` for `doctor`"
+                "unexpected positional argument `{arg}` for `{command_name}`"
             )));
         }
     }
 
     let root = Path::new(root_dir.unwrap_or("."));
-    let report = run_workspace_doctor(root);
+    let options = DoctorOptions {
+        scope,
+        assets_dir,
+        validation_mode,
+        command_name,
+    };
+    let report = run_doctor_with_options(root, &options);
     let rendered = if json_output {
         report.to_json_string()
     } else {
@@ -518,6 +617,85 @@ fn run_doctor(args: &[String]) -> Result<String, HubError> {
             report: rendered,
             missing_paths: report.missing_paths,
         })
+    }
+}
+
+fn run_scaffold(args: &[String]) -> Result<String, HubError> {
+    let mut target_dir: Option<&str> = None;
+    let mut project_name: Option<String> = None;
+    let mut template = ScaffoldTemplate::Minimal;
+    let mut json_output = false;
+    let mut idx = 0;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--json" {
+            json_output = true;
+            idx += 1;
+        } else if arg == "--name" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--name`",
+                )));
+            };
+            project_name = Some(value.to_owned());
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--name=") {
+            project_name = Some(value.to_owned());
+            idx += 1;
+        } else if arg == "--template" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--template` (expected `minimal`, `diorama`, or `swarm`)",
+                )));
+            };
+            template = ScaffoldTemplate::parse(value).map_err(HubError::InvalidArguments)?;
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--template=") {
+            template = ScaffoldTemplate::parse(value).map_err(HubError::InvalidArguments)?;
+            idx += 1;
+        } else if arg.starts_with('-') {
+            return Err(HubError::InvalidArguments(format!(
+                "unknown flag `{arg}` for `scaffold`"
+            )));
+        } else if target_dir.is_none() {
+            target_dir = Some(arg);
+            idx += 1;
+        } else {
+            return Err(HubError::InvalidArguments(format!(
+                "unexpected positional argument `{arg}` for `scaffold`"
+            )));
+        }
+    }
+
+    let Some(target) = target_dir else {
+        return Err(HubError::InvalidArguments(String::from(
+            "usage: unbound-engine-hub scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--json]",
+        )));
+    };
+
+    let options = ScaffoldOptions {
+        project_name,
+        template,
+    };
+
+    match scaffold_project(Path::new(target), &options) {
+        Ok(report) => Ok(if json_output {
+            report.to_json_string()
+        } else {
+            report.to_plain_text()
+        }),
+        Err(failure) => {
+            let report = if json_output {
+                failure.to_json_string()
+            } else {
+                failure.to_plain_text()
+            };
+            Err(HubError::ScaffoldFailed {
+                code: failure.code,
+                report,
+            })
+        }
     }
 }
 
@@ -744,7 +922,10 @@ fn encode_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{HubCli, HubError, run_hub_args};
+    use super::{
+        EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_SCAFFOLD_FAILED, HubCli, HubError,
+        run_hub_args,
+    };
 
     #[test]
     fn hub_skeleton_compiles_headless() {
@@ -764,14 +945,16 @@ mod tests {
         assert!(help.contains("cook"));
         assert!(help.contains("replay-inspect"));
         assert!(help.contains("doctor"));
+        assert!(help.contains("preflight"));
+        assert!(help.contains("scaffold"));
     }
 
     #[test]
     fn rejects_unknown_subcommand_and_invalid_mode() {
-        assert!(matches!(
-            run_hub_args(["nonexistent"]),
-            Err(HubError::InvalidArguments(_))
-        ));
+        let err = run_hub_args(["nonexistent"]).expect_err("unknown subcommand must fail");
+        assert!(matches!(err, HubError::InvalidArguments(_)));
+        assert_eq!(err.exit_code(), EXIT_INVALID_ARGS);
+
         assert!(matches!(
             run_hub_args(["validate", "assets", "--mode", "invalid"]),
             Err(HubError::InvalidArguments(_))
@@ -780,5 +963,28 @@ mod tests {
             run_hub_args(["doctor", "--unknown-flag"]),
             Err(HubError::InvalidArguments(_))
         ));
+        assert!(matches!(
+            run_hub_args(["doctor", "--project", "--workspace"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            run_hub_args(["scaffold", "demo", "--template", "unknown"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+    }
+
+    #[test]
+    fn error_exit_codes_are_distinct_and_nonzero() {
+        let doctor_err = HubError::DoctorFailed {
+            report: String::new(),
+            missing_paths: Vec::new(),
+        };
+        let scaffold_err = HubError::ScaffoldFailed {
+            code: "TARGET_NOT_EMPTY",
+            report: String::new(),
+        };
+        assert_eq!(doctor_err.exit_code(), EXIT_DOCTOR_FAILED);
+        assert_eq!(scaffold_err.exit_code(), EXIT_SCAFFOLD_FAILED);
+        assert_ne!(doctor_err.exit_code(), scaffold_err.exit_code());
     }
 }

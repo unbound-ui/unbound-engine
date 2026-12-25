@@ -1,5 +1,7 @@
 //! Consolidated headless integration tests for `unbound-engine-hub`.
 
+mod doctor_scaffold;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
