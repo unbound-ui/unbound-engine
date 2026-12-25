@@ -286,11 +286,8 @@ fn create_healthy_workspace(root: &Path) {
     fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").expect("write Cargo.toml");
     fs::write(root.join("GLOSSARY.md"), "# Glossary\n").expect("write GLOSSARY.md");
     fs::write(root.join("README.md"), "# unbound-engine\n").expect("write README.md");
-    fs::write(
-        root.join(".github/visual-manifest.toml"),
-        "ui_paths = []\n",
-    )
-    .expect("write visual-manifest.toml");
+    fs::write(root.join(".github/visual-manifest.toml"), "ui_paths = []\n")
+        .expect("write visual-manifest.toml");
     fs::write(
         root.join("docs/architecture-spec.md"),
         "# Architecture Spec\n",
@@ -793,7 +790,10 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
         rep_map.get("seed").expect("seed").as_str(),
         "0xfeedfacecafebeef"
     );
-    assert_eq!(rep_map.get("total_ticks").expect("total_ticks").as_u64(), 60);
+    assert_eq!(
+        rep_map.get("total_ticks").expect("total_ticks").as_u64(),
+        60
+    );
     assert!(
         rep_map
             .get("final_layered_hash")
@@ -813,8 +813,8 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
     assert!(plain.contains("doctor: status=ok"), "plain: {plain}");
     assert!(plain.contains("failed=0"), "plain: {plain}");
 
-    let json_a = run_hub_args(["doctor", &root_str, "--json"])
-        .expect("first doctor --json should pass");
+    let json_a =
+        run_hub_args(["doctor", &root_str, "--json"]).expect("first doctor --json should pass");
     let json_b = run_hub_args(["doctor", "--root", &root_str, "--json"])
         .expect("second doctor --json should pass");
     assert_eq!(
@@ -828,7 +828,12 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
     assert_eq!(map.get("status").expect("status").as_str(), "ok");
     assert!(map.get("healthy").expect("healthy").as_bool());
     assert_eq!(map.get("failed_count").expect("failed_count").as_u64(), 0);
-    assert!(map.get("missing_paths").expect("missing_paths").as_array().is_empty());
+    assert!(
+        map.get("missing_paths")
+            .expect("missing_paths")
+            .as_array()
+            .is_empty()
+    );
 
     let crates: Vec<&str> = map
         .get("discovered_crates")
@@ -862,7 +867,13 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
     );
     let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
     let cli_parsed = parse_json(stdout.trim());
-    assert!(cli_parsed.as_object().get("healthy").expect("healthy").as_bool());
+    assert!(
+        cli_parsed
+            .as_object()
+            .get("healthy")
+            .expect("healthy")
+            .as_bool()
+    );
 
     // Verify the real repository root itself passes `doctor`.
     let real_repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -888,8 +899,11 @@ fn doctor_fails_with_nonzero_exit_and_reports_exact_missing_items() {
     fs::remove_file(dir.path().join("GLOSSARY.md")).expect("remove GLOSSARY.md");
     fs::remove_file(dir.path().join("docs/architecture-spec.md"))
         .expect("remove docs/architecture-spec.md");
-    fs::remove_file(dir.path().join("crates/unbound-engine/examples/swarm_slice.rs"))
-        .expect("remove swarm_slice.rs");
+    fs::remove_file(
+        dir.path()
+            .join("crates/unbound-engine/examples/swarm_slice.rs"),
+    )
+    .expect("remove swarm_slice.rs");
 
     let root_str = dir.path().to_string_lossy().into_owned();
     let expected_missing = vec![
@@ -898,8 +912,8 @@ fn doctor_fails_with_nonzero_exit_and_reports_exact_missing_items() {
         String::from("docs/architecture-spec.md"),
     ];
 
-    let err_plain = run_hub_args(["doctor", &root_str])
-        .expect_err("incomplete workspace must fail doctor");
+    let err_plain =
+        run_hub_args(["doctor", &root_str]).expect_err("incomplete workspace must fail doctor");
     let HubError::DoctorFailed {
         report: plain_report,
         missing_paths,
@@ -921,16 +935,10 @@ fn doctor_fails_with_nonzero_exit_and_reports_exact_missing_items() {
         .expect_err("incomplete workspace must fail doctor --json");
     let err_json_b = run_hub_args(["doctor", &root_str, "--json"])
         .expect_err("second incomplete workspace must fail doctor --json");
-    let HubError::DoctorFailed {
-        report: json_a, ..
-    } = err_json_a
-    else {
+    let HubError::DoctorFailed { report: json_a, .. } = err_json_a else {
         panic!("expected HubError::DoctorFailed");
     };
-    let HubError::DoctorFailed {
-        report: json_b, ..
-    } = err_json_b
-    else {
+    let HubError::DoctorFailed { report: json_b, .. } = err_json_b else {
         panic!("expected HubError::DoctorFailed");
     };
     assert_eq!(

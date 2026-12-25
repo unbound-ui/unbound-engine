@@ -258,7 +258,10 @@ fn run_cook(args: &[String]) -> Result<String, HubError> {
             ("asset_count", JsonValue::usize(report.asset_count)),
             ("blake3", JsonValue::string(blake3_hex)),
             ("command", JsonValue::string("cook")),
-            ("output", JsonValue::string(output_pak.display().to_string())),
+            (
+                "output",
+                JsonValue::string(output_pak.display().to_string()),
+            ),
             ("status", JsonValue::string("ok")),
             ("total_bytes", JsonValue::U64(report.total_bytes)),
         ]);
@@ -311,13 +314,25 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
     if json_output {
         let layered_json = match &replay.final_layered_hash {
             Some(layered) => JsonValue::object([
-                ("animation", JsonValue::string(encode_hex(&layered.animation_hash))),
+                (
+                    "animation",
+                    JsonValue::string(encode_hex(&layered.animation_hash)),
+                ),
                 ("ecs", JsonValue::string(encode_hex(&layered.ecs_hash))),
                 ("input", JsonValue::string(encode_hex(&layered.input_hash))),
                 ("nav", JsonValue::string(encode_hex(&layered.nav_hash))),
-                ("physics", JsonValue::string(encode_hex(&layered.physics_hash))),
-                ("rng_clock", JsonValue::string(encode_hex(&layered.rng_clock_hash))),
-                ("world_hash", JsonValue::string(encode_hex(&layered.world_hash))),
+                (
+                    "physics",
+                    JsonValue::string(encode_hex(&layered.physics_hash)),
+                ),
+                (
+                    "rng_clock",
+                    JsonValue::string(encode_hex(&layered.rng_clock_hash)),
+                ),
+                (
+                    "world_hash",
+                    JsonValue::string(encode_hex(&layered.world_hash)),
+                ),
             ]),
             None => JsonValue::Null,
         };
@@ -600,10 +615,7 @@ fn format_examples_json() -> String {
     ];
 
     JsonValue::object([
-        (
-            "acceptance_commands",
-            JsonValue::Array(acceptance_commands),
-        ),
+        ("acceptance_commands", JsonValue::Array(acceptance_commands)),
         ("command", JsonValue::string("examples")),
         ("slices", JsonValue::Array(slices)),
         ("status", JsonValue::string("ok")),
