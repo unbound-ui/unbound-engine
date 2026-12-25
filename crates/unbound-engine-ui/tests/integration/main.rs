@@ -12,6 +12,7 @@
 //!    teardown, and batch 3D anchor + multi-resolution safe-area integration APIs.
 
 mod w4_focus_and_projection;
+mod w5_hud_pool_and_anchors;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

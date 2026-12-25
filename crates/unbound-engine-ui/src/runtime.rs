@@ -3,6 +3,10 @@
 
 use unbound_engine_core::{DeterministicHasher, EngineApp, Mat4, Plugin, Stage, Vec2, World};
 
+use crate::anchor_layout::{
+    FloatingAnchorItem, FloatingAnchorLayoutConfig, ResolvedFloatingAnchor, TooltipAnchorLayout,
+    TooltipAnchorRequest, resolve_floating_anchors_batch, resolve_tooltip_anchor,
+};
 use crate::arbiter::{UiInputArbiter, UiInputArbiterSnapshot};
 use crate::hud::{HudAnimClockKind, HudFastPath, HudFastPathSnapshot, HudTimeDelta};
 use crate::i18n::LocalePreference;
@@ -285,6 +289,24 @@ impl UiRuntime {
     ) {
         let metrics = self.layout_metrics();
         project_world_anchors_with_edge_indicator_batch(anchors, view_proj, &metrics, padding, out);
+    }
+
+    /// 基于当前视口与安全区求解单个浮动面板 / Tooltip 的防裁切锚点布局。
+    #[must_use]
+    pub fn resolve_tooltip_anchor(&self, request: TooltipAnchorRequest) -> TooltipAnchorLayout {
+        let metrics = self.layout_metrics();
+        resolve_tooltip_anchor(request, &metrics)
+    }
+
+    /// 基于当前视口与安全区批量求解多 HUD 浮标的防裁切与防重叠布局，按 `id` 升序输出。
+    pub fn resolve_floating_anchors(
+        &self,
+        items: &[FloatingAnchorItem],
+        config: FloatingAnchorLayoutConfig,
+        out: &mut Vec<ResolvedFloatingAnchor>,
+    ) {
+        let metrics = self.layout_metrics();
+        resolve_floating_anchors_batch(items, &metrics, config, out);
     }
 
     /// Looks up a projected anchor by `id` from the latest `RenderExtract` batch via binary search.
