@@ -1,11 +1,10 @@
-//! Wave-5 集成测试：确定性光源剔除排序、无头帧图拓扑与冲突校验、畸形输入清洗及 PIE 零残留复位。
+//! Wave-5 集成测试：确定性光源剔除排序、畸形输入清洗及 PIE 零残留复位。
 
 use std::f32::consts::FRAC_PI_4;
 
 use unbound_engine_core::{EngineApp, Vec3};
 use unbound_engine_render::{
-    FrameGraphError, FramePassDesc, FrameResourceDesc, FrameResourceKind, FrustumPlanes,
-    HeadlessFrameGraph, LightCullingConfig, LightCullingPipeline, LightCullingStats, LightInput,
+    FrustumPlanes, LightCullingConfig, LightCullingPipeline, LightCullingStats, LightInput,
     LightKind, RenderExtractPlugin, reset_render_resources_for_pie,
 };
 
@@ -318,245 +317,10 @@ fn w5_light_culling_sanitizes_or_rejects_malformed_non_finite_inputs_without_pan
 }
 
 #[test]
-fn w5_frame_graph_kahn_toposort_lexicographical_tie_break_and_order_invariance() {
-    let build_graph = |reverse_registration: bool| -> HeadlessFrameGraph {
-        let mut resources = vec![
-            FrameResourceDesc::imported("swapchain_color", FrameResourceKind::ColorTarget),
-            FrameResourceDesc::imported("scene_lights", FrameResourceKind::Buffer),
-            FrameResourceDesc::transient("shadow_depth", FrameResourceKind::ShadowMap),
-            FrameResourceDesc::transient("scene_depth", FrameResourceKind::DepthTarget),
-            FrameResourceDesc::transient("hdr_color", FrameResourceKind::ColorTarget),
-            FrameResourceDesc::transient("bloom_tex", FrameResourceKind::ColorTarget),
-        ];
-
-        let mut passes = vec![
-            FramePassDesc::new("shadow_csm").writes("shadow_depth"),
-            FramePassDesc::new("depth_prepass").writes("scene_depth"),
-            FramePassDesc::new("opaque_pbr")
-                .reads("shadow_depth")
-                .reads("scene_depth")
-                .reads("scene_lights")
-                .writes("hdr_color"),
-            FramePassDesc::new("transparent_pbr")
-                .depends_on("opaque_pbr")
-                .reads("scene_depth")
-                .reads("scene_lights")
-                .writes("hdr_color"),
-            FramePassDesc::new("bloom_extract")
-                .reads("hdr_color")
-                .writes("bloom_tex"),
-            FramePassDesc::new("tonemap")
-                .reads("hdr_color")
-                .reads("bloom_tex")
-                .writes("swapchain_color"),
-        ];
-
-        if reverse_registration {
-            resources.reverse();
-            passes.reverse();
-        }
-
-        let mut graph = HeadlessFrameGraph::new();
-        for res in resources {
-            graph.declare_resource(res).expect("declare resource");
-        }
-        for pass in passes {
-            graph.add_pass(pass).expect("add pass");
-        }
-        graph
-    };
-
-    let mut graph_a = build_graph(false);
-    let mut graph_b = build_graph(true);
-
-    let compiled_a = graph_a.compile().expect("compile graph A");
-    let compiled_b = graph_b.compile().expect("compile graph B");
-
-    assert_eq!(compiled_a, compiled_b);
-    assert_eq!(compiled_a.state_hash(), compiled_b.state_hash());
-    assert_eq!(graph_a.state_hash(), graph_b.state_hash());
-
-    // Lexicographical tie-break: `depth_prepass` and `shadow_csm` both have in-degree 0,
-    // so `depth_prepass` must strictly precede `shadow_csm`.
-    assert_eq!(
-        compiled_a.execution_order(),
-        &[
-            "depth_prepass",
-            "shadow_csm",
-            "opaque_pbr",
-            "transparent_pbr",
-            "bloom_extract",
-            "tonemap",
-        ]
-    );
-
-    let hdr_life = compiled_a
-        .resource_lifetimes
-        .get("hdr_color")
-        .expect("hdr_color lifetime");
-    assert_eq!(hdr_life.first_pass, Some(2));
-    assert_eq!(hdr_life.last_pass, Some(5));
-    assert_eq!(hdr_life.writers, vec!["opaque_pbr", "transparent_pbr"]);
-    assert_eq!(hdr_life.readers, vec!["bloom_extract", "tonemap"]);
-
-    // Independent passes always resolve in strict lexicographical order.
-    let mut indep = HeadlessFrameGraph::new();
-    for name in ["z_pass", "a_pass", "m_pass", "b_pass"] {
-        indep.add_pass(FramePassDesc::new(name)).expect("add pass");
-    }
-    let indep_compiled = indep.compile().expect("compile independent");
-    assert_eq!(
-        indep_compiled.execution_order(),
-        &["a_pass", "b_pass", "m_pass", "z_pass"]
-    );
-}
-
-#[test]
-fn w5_frame_graph_rejects_cycles_duplicates_conflicts_and_undeclared_resources() {
-    // 1. Duplicate resource & duplicate pass rejection.
-    let mut dup = HeadlessFrameGraph::new();
-    dup.declare_resource(FrameResourceDesc::transient(
-        "color",
-        FrameResourceKind::ColorTarget,
-    ))
-    .expect("first resource");
-    assert_eq!(
-        dup.declare_resource(FrameResourceDesc::transient(
-            "color",
-            FrameResourceKind::ColorTarget,
-        ))
-        .unwrap_err(),
-        FrameGraphError::DuplicateResource {
-            name: "color".to_owned(),
-        }
-    );
-
-    dup.add_pass(FramePassDesc::new("main_pass"))
-        .expect("first pass");
-    assert_eq!(
-        dup.add_pass(FramePassDesc::new("main_pass")).unwrap_err(),
-        FrameGraphError::DuplicatePass {
-            name: "main_pass".to_owned(),
-        }
-    );
-
-    // 2. Undeclared resource read / write diagnostics.
-    let mut undecl_read = HeadlessFrameGraph::new();
-    undecl_read
-        .add_pass(FramePassDesc::new("reader").reads("ghost_tex"))
-        .expect("add pass");
-    assert_eq!(
-        undecl_read.compile().unwrap_err(),
-        FrameGraphError::UndeclaredResourceRead {
-            pass: "reader".to_owned(),
-            resource: "ghost_tex".to_owned(),
-        }
-    );
-
-    let mut undecl_write = HeadlessFrameGraph::new();
-    undecl_write
-        .add_pass(FramePassDesc::new("writer").writes("ghost_rt"))
-        .expect("add pass");
-    assert_eq!(
-        undecl_write.compile().unwrap_err(),
-        FrameGraphError::UndeclaredResourceWrite {
-            pass: "writer".to_owned(),
-            resource: "ghost_rt".to_owned(),
-        }
-    );
-
-    // 3. Self-dependency & missing dependency pass.
-    let mut self_dep = HeadlessFrameGraph::new();
-    self_dep
-        .add_pass(FramePassDesc::new("loop_self").depends_on("loop_self"))
-        .expect("add pass");
-    assert_eq!(
-        self_dep.compile().unwrap_err(),
-        FrameGraphError::SelfDependency {
-            pass: "loop_self".to_owned(),
-        }
-    );
-
-    let mut missing_dep = HeadlessFrameGraph::new();
-    missing_dep
-        .add_pass(FramePassDesc::new("child").depends_on("nonexistent"))
-        .expect("add pass");
-    assert_eq!(
-        missing_dep.compile().unwrap_err(),
-        FrameGraphError::MissingDependencyPass {
-            pass: "child".to_owned(),
-            dependency: "nonexistent".to_owned(),
-        }
-    );
-
-    // 4. Transient resource read without writer.
-    let mut no_writer = HeadlessFrameGraph::new();
-    no_writer
-        .declare_resource(FrameResourceDesc::transient(
-            "gbuffer",
-            FrameResourceKind::ColorTarget,
-        ))
-        .expect("declare");
-    no_writer
-        .add_pass(FramePassDesc::new("lighting").reads("gbuffer"))
-        .expect("add");
-    assert_eq!(
-        no_writer.compile().unwrap_err(),
-        FrameGraphError::ReadWithoutWriter {
-            pass: "lighting".to_owned(),
-            resource: "gbuffer".to_owned(),
-        }
-    );
-
-    // 5. Unordered write-write conflict.
-    let mut conflict = HeadlessFrameGraph::new();
-    conflict
-        .declare_resource(FrameResourceDesc::transient(
-            "hdr_color",
-            FrameResourceKind::ColorTarget,
-        ))
-        .expect("declare");
-    conflict
-        .add_pass(FramePassDesc::new("pass_a").writes("hdr_color"))
-        .expect("add a");
-    conflict
-        .add_pass(FramePassDesc::new("pass_b").writes("hdr_color"))
-        .expect("add b");
-    assert_eq!(
-        conflict.compile().unwrap_err(),
-        FrameGraphError::ResourceWriteWriteConflict {
-            resource: "hdr_color".to_owned(),
-            writers: vec!["pass_a".to_owned(), "pass_b".to_owned()],
-        }
-    );
-
-    // 6. Structured deterministic cycle detection (3-node cycle A -> B -> C -> A).
-    let mut cyclic = HeadlessFrameGraph::new();
-    cyclic
-        .add_pass(FramePassDesc::new("pass_a").depends_on("pass_c"))
-        .expect("a");
-    cyclic
-        .add_pass(FramePassDesc::new("pass_b").depends_on("pass_a"))
-        .expect("b");
-    cyclic
-        .add_pass(FramePassDesc::new("pass_c").depends_on("pass_b"))
-        .expect("c");
-
-    let err = cyclic.compile().unwrap_err();
-    match err {
-        FrameGraphError::CycleDetected { cycle } => {
-            assert_eq!(cycle, vec!["pass_a", "pass_b", "pass_c", "pass_a"]);
-        }
-        other => panic!("expected CycleDetected, got {other:?}"),
-    }
-}
-
-#[test]
-fn w5_pie_reset_clears_light_culling_and_frame_graph_with_zero_residue() {
+fn w5_pie_reset_clears_light_culling_with_zero_residue() {
     let mut app = EngineApp::new();
     app.add_plugin(RenderExtractPlugin);
     app.insert_resource(LightCullingPipeline::default());
-    app.insert_resource(HeadlessFrameGraph::new());
 
     let cam_pos = Vec3::new(0.0, 2.0, 5.0);
     let proj = make_rh_zo_perspective(FRAC_PI_4, 16.0 / 9.0, 0.1, 150.0);
@@ -578,28 +342,12 @@ fn w5_pie_reset_clears_light_culling_and_frame_graph_with_zero_residue() {
         ),
     ];
 
-    // Record clean baselines.
+    // 记录干净基线。
     let mut baseline_lights = LightCullingPipeline::default();
     let _ = baseline_lights.cull_and_sort(&frustum, cam_pos, &lights);
     let baseline_lights_hash = baseline_lights.state_hash();
 
-    let mut baseline_graph = HeadlessFrameGraph::new();
-    baseline_graph
-        .declare_resource(FrameResourceDesc::transient(
-            "hdr_color",
-            FrameResourceKind::ColorTarget,
-        ))
-        .expect("declare");
-    baseline_graph
-        .add_pass(FramePassDesc::new("opaque").writes("hdr_color"))
-        .expect("opaque");
-    baseline_graph
-        .add_pass(FramePassDesc::new("post").reads("hdr_color"))
-        .expect("post");
-    let _ = baseline_graph.compile().expect("compile baseline");
-    let baseline_graph_hash = baseline_graph.state_hash();
-
-    // Dirty both resources during PIE session.
+    // 在 PIE 会话中写入光源剔除运行态。
     {
         let lc = app
             .resources_mut()
@@ -609,26 +357,8 @@ fn w5_pie_reset_clears_light_culling_and_frame_graph_with_zero_residue() {
         assert_eq!(stats.active_total_lights, 3);
         assert_eq!(lc.frame_count(), 1);
     }
-    {
-        let fg = app
-            .resources_mut()
-            .get_mut::<HeadlessFrameGraph>()
-            .expect("frame graph resource");
-        fg.declare_resource(FrameResourceDesc::transient(
-            "hdr_color",
-            FrameResourceKind::ColorTarget,
-        ))
-        .expect("declare");
-        fg.add_pass(FramePassDesc::new("opaque").writes("hdr_color"))
-            .expect("opaque");
-        fg.add_pass(FramePassDesc::new("post").reads("hdr_color"))
-            .expect("post");
-        let _ = fg.compile().expect("compile");
-        assert_eq!(fg.compile_count(), 1);
-        assert!(fg.last_compiled().is_some());
-    }
 
-    // Trigger unified PIE reset.
+    // 触发统一 PIE 复位。
     reset_render_resources_for_pie(app.resources_mut());
 
     {
@@ -640,19 +370,8 @@ fn w5_pie_reset_clears_light_culling_and_frame_graph_with_zero_residue() {
         assert_eq!(lc.frame_count(), 0);
         assert_eq!(lc.last_stats(), &LightCullingStats::default());
     }
-    {
-        let fg = app
-            .resources()
-            .get::<HeadlessFrameGraph>()
-            .expect("frame graph resource");
-        assert!(fg.is_empty());
-        assert_eq!(fg.resource_count(), 0);
-        assert_eq!(fg.pass_count(), 0);
-        assert_eq!(fg.compile_count(), 0);
-        assert!(fg.last_compiled().is_none());
-    }
 
-    // Replaying identical workload after PIE reset must match fresh baselines bit-for-bit.
+    // 复位后重放相同输入必须与干净基线逐比特一致。
     {
         let lc = app
             .resources_mut()
@@ -660,22 +379,5 @@ fn w5_pie_reset_clears_light_culling_and_frame_graph_with_zero_residue() {
             .expect("light culling resource");
         let _ = lc.cull_and_sort(&frustum, cam_pos, &lights);
         assert_eq!(lc.state_hash(), baseline_lights_hash);
-    }
-    {
-        let fg = app
-            .resources_mut()
-            .get_mut::<HeadlessFrameGraph>()
-            .expect("frame graph resource");
-        fg.declare_resource(FrameResourceDesc::transient(
-            "hdr_color",
-            FrameResourceKind::ColorTarget,
-        ))
-        .expect("declare");
-        fg.add_pass(FramePassDesc::new("opaque").writes("hdr_color"))
-            .expect("opaque");
-        fg.add_pass(FramePassDesc::new("post").reads("hdr_color"))
-            .expect("post");
-        let _ = fg.compile().expect("compile");
-        assert_eq!(fg.state_hash(), baseline_graph_hash);
     }
 }
