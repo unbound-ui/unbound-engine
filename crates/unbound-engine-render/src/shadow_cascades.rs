@@ -373,17 +373,7 @@ pub struct ShadowCascade {
     pub split_far: f32,
     /// Right-handed light-space view matrix.
     pub view: Mat4,
-    /// Right-handed view matrix built directly from an orthonormal `(right, up, forward)` basis.
-fn look_at_rh_basis(eye: Vec3, right: Vec3, up: Vec3, forward: Vec3) -> Mat4 {
-    Mat4::from_cols(
-        Vec4::new(right.x, up.x, -forward.x, 0.0),
-        Vec4::new(right.y, up.y, -forward.y, 0.0),
-        Vec4::new(right.z, up.z, -forward.z, 0.0),
-        Vec4::new(-right.dot(eye), -up.dot(eye), forward.dot(eye), 1.0),
-    )
-}
-
-/// Right-handed `[0, 1]` depth orthographic projection matrix.
+    /// Right-handed `[0, 1]` depth orthographic projection matrix.
     pub proj: Mat4,
     /// Combined light-space view-projection matrix (`proj * view`).
     pub view_proj: Mat4,
@@ -735,6 +725,16 @@ fn build_orthonormal_basis(forward: Vec3, up_hint: Vec3) -> (Vec3, Vec3) {
     let right = normalize_or_fallback(right, Vec3::X);
     let up = normalize_or_fallback(right.cross(forward), Vec3::Y);
     (right, up)
+}
+
+/// Right-handed view matrix built directly from an orthonormal `(right, up, forward)` basis.
+fn look_at_rh_basis(eye: Vec3, right: Vec3, up: Vec3, forward: Vec3) -> Mat4 {
+    Mat4::from_cols(
+        Vec4::new(right.x, up.x, -forward.x, 0.0),
+        Vec4::new(right.y, up.y, -forward.y, 0.0),
+        Vec4::new(right.z, up.z, -forward.z, 0.0),
+        Vec4::new(-right.dot(eye), -up.dot(eye), forward.dot(eye), 1.0),
+    )
 }
 
 /// Right-handed `[0, 1]` depth orthographic projection matrix (Vulkan 1.3 / `unbound-3d`).
