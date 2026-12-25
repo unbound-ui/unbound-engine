@@ -1632,7 +1632,7 @@ fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_d
                 _ => AudioBus::WorldSfx,
             };
             let polarity = if idx % 2 == 0 { 0.9_f32 } else { -0.9_f32 };
-            let pcm = vec![polarity; 2048];
+            let pcm = vec![polarity; 4096];
             mix.push_pcm_on_bus(bus, pcm, 44_100, 1.0);
 
             let req = AudioPlayRequest::procedural(
