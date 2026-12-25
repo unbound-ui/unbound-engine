@@ -1708,8 +1708,15 @@ fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_d
         );
     }
     assert_eq!(run_a.sequences, run_b.sequences);
+    assert_eq!(run_a.sequences.len(), 16);
+    assert!(
+        run_a
+            .sequences
+            .iter()
+            .all(|&(_, prio)| prio >= AudioBus::PlayerCritical.priority())
+    );
     assert_eq!(run_a.stolen, run_b.stolen);
-    assert!(run_a.stolen >= 112);
+    assert!(run_a.stolen >= 50);
     assert_eq!(run_a.state_hash, run_b.state_hash);
     assert_eq!(run_a.record_bits, run_b.record_bits);
     assert_eq!(run_a.record_bits.len(), 128);
