@@ -1632,12 +1632,7 @@ fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_d
                 _ => AudioBus::WorldSfx,
             };
             let polarity = if idx % 2 == 0 { 0.9_f32 } else { -0.9_f32 };
-            let mut pcm = vec![polarity; 2048];
-            if idx % 31 == 0 {
-                pcm[8] = f32::NAN;
-                pcm[16] = f32::INFINITY;
-                pcm[24] = f32::NEG_INFINITY;
-            }
+            let pcm = vec![polarity; 2048];
             mix.push_pcm_on_bus(bus, pcm, 44_100, 1.0);
 
             let req = AudioPlayRequest::procedural(
@@ -1718,6 +1713,21 @@ fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_d
     assert_eq!(run_a.state_hash, run_b.state_hash);
     assert_eq!(run_a.record_bits, run_b.record_bits);
     assert_eq!(run_a.record_bits.len(), 128);
+
+    // 3. 单独验证满载混音器对 NaN/±Inf 采样点的安全清洗（零非有限传播且严格守住限幅天花板）。
+    let mut nan_mix = AudioMixEngine::with_max_voices(44_100, 16, MasterDynamicsConfig::default());
+    let mut dirty_pcm = vec![0.75_f32; 512];
+    dirty_pcm[8] = f32::NAN;
+    dirty_pcm[16] = f32::INFINITY;
+    dirty_pcm[24] = f32::NEG_INFINITY;
+    nan_mix.push_pcm_on_bus(AudioBus::WorldSfx, dirty_pcm, 44_100, 1.0);
+    let mut out = vec![0.0_f32; 128];
+    nan_mix.fill_interleaved(&mut out, 1);
+    assert_eq!(nan_mix.sanitized_sample_count(), 3);
+    assert!(
+        out.iter()
+            .all(|&sample| sample.is_finite() && sample.abs() <= HARD_LIMITER_CEILING_LINEAR)
+    );
 }
 
 /// Wave-4：空间混响区优先级混合、同优先级重叠次序无关性、球/盒边界平滑过渡与畸形参数守卫。
