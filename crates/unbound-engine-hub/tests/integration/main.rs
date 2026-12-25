@@ -1,6 +1,7 @@
 //! Consolidated headless integration tests for `unbound-engine-hub`.
 
 mod doctor_scaffold;
+mod invariants_replay_diff;
 
 use std::collections::BTreeMap;
 use std::fs;
