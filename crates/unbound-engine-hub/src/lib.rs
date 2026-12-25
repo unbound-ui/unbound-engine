@@ -263,7 +263,7 @@ fn run_cook(args: &[String]) -> Result<String, HubError> {
                 JsonValue::string(output_pak.display().to_string()),
             ),
             ("status", JsonValue::string("ok")),
-            ("total_bytes", JsonValue::U64(report.total_bytes)),
+            ("total_bytes", JsonValue::usize(report.total_bytes)),
         ]);
         return Ok(payload.to_pretty_string());
     }
