@@ -66,6 +66,55 @@ impl GridCoord {
     }
 }
 
+/// 轴对齐的二维脏区包围盒（闭区间 `[min, max_inclusive]`），用于追踪动态障碍与代价增量更新范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirtyRegion {
+    /// 脏区最小网格坐标（含）。
+    pub min: GridCoord,
+    /// 脏区最大网格坐标（含）。
+    pub max_inclusive: GridCoord,
+}
+
+impl DirtyRegion {
+    /// 构造单格脏区。
+    #[must_use]
+    pub const fn single(coord: GridCoord) -> Self {
+        Self {
+            min: coord,
+            max_inclusive: coord,
+        }
+    }
+
+    /// 将单个网格坐标并入脏区包围盒。
+    #[must_use]
+    pub fn union_coord(self, coord: GridCoord) -> Self {
+        Self {
+            min: GridCoord::new(self.min.x.min(coord.x), self.min.y.min(coord.y)),
+            max_inclusive: GridCoord::new(
+                self.max_inclusive.x.max(coord.x),
+                self.max_inclusive.y.max(coord.y),
+            ),
+        }
+    }
+
+    /// 判断网格坐标是否位于当前脏区内。
+    #[must_use]
+    pub const fn contains(self, coord: GridCoord) -> bool {
+        coord.x >= self.min.x
+            && coord.x <= self.max_inclusive.x
+            && coord.y >= self.min.y
+            && coord.y <= self.max_inclusive.y
+    }
+
+    /// 返回当前脏区覆盖的单元格总数。
+    #[must_use]
+    pub const fn cell_count(self) -> usize {
+        let w = (self.max_inclusive.x - self.min.x) as usize + 1;
+        let h = (self.max_inclusive.y - self.min.y) as usize + 1;
+        w.saturating_mul(h)
+    }
+}
+
 /// 离散 8 方向整数流向矢量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FlowDir {
@@ -117,6 +166,8 @@ pub enum FlowFieldError {
     InvalidDimensions { width: u32, height: u32 },
     /// 单元格物理尺寸非有限正数。
     InvalidCellSize(f32),
+    /// 网格世界原点包含非有限浮点分量。
+    InvalidOrigin(Vec2),
     /// 网格总单元数超过安全上限。
     GridTooLarge { width: u32, height: u32 },
 }
@@ -129,6 +180,9 @@ impl fmt::Display for FlowFieldError {
             }
             Self::InvalidCellSize(size) => {
                 write!(f, "invalid flow field cell size: {size}")
+            }
+            Self::InvalidOrigin(origin) => {
+                write!(f, "invalid flow field origin: ({}, {})", origin.x, origin.y)
             }
             Self::GridTooLarge { width, height } => {
                 write!(
@@ -152,6 +206,8 @@ struct FlowFieldPieSnapshot {
     goals: Vec<GridCoord>,
     resolved_goals: Vec<GridCoord>,
     dirty: bool,
+    goals_dirty: bool,
+    dirty_region: Option<DirtyRegion>,
     last_rebuild_tick: Option<u64>,
     min_rebuild_interval_ticks: u64,
     rebuild_count: u64,
@@ -175,12 +231,17 @@ pub struct FlowFieldGrid {
     resolved_goals: Vec<GridCoord>,
     goals_scratch: Vec<GridCoord>,
     dirty: bool,
+    goals_dirty: bool,
+    dirty_region: Option<DirtyRegion>,
     last_rebuild_tick: Option<u64>,
     min_rebuild_interval_ticks: u64,
     rebuild_count: u64,
     open_heap: BinaryHeap<Reverse<(u32, usize)>>,
     bfs_queue: VecDeque<usize>,
     bfs_visited: Vec<u8>,
+    dirty_queue: VecDeque<usize>,
+    affected_marks: Vec<u8>,
+    affected_cells: Vec<usize>,
     pie_snapshot: Option<FlowFieldPieSnapshot>,
 }
 
@@ -197,6 +258,9 @@ impl FlowFieldGrid {
         }
         if !cell_size.is_finite() || cell_size <= 0.0 {
             return Err(FlowFieldError::InvalidCellSize(cell_size));
+        }
+        if !origin.is_finite() {
+            return Err(FlowFieldError::InvalidOrigin(origin));
         }
         let cell_count = (width as usize)
             .checked_mul(height as usize)
@@ -219,12 +283,17 @@ impl FlowFieldGrid {
             resolved_goals: Vec::with_capacity(8),
             goals_scratch: Vec::with_capacity(8),
             dirty: true,
+            goals_dirty: true,
+            dirty_region: None,
             last_rebuild_tick: None,
             min_rebuild_interval_ticks: 0,
             rebuild_count: 0,
             open_heap: BinaryHeap::with_capacity(scratch_cap),
             bfs_queue: VecDeque::with_capacity(scratch_cap),
             bfs_visited: vec![0; cell_count],
+            dirty_queue: VecDeque::with_capacity(scratch_cap),
+            affected_marks: vec![0; cell_count],
+            affected_cells: Vec::with_capacity(scratch_cap),
             pie_snapshot: None,
         })
     }
@@ -257,6 +326,21 @@ impl FlowFieldGrid {
     #[must_use]
     pub const fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// 返回当前累积的待重烘焙脏区包围盒（无局部变更或已完成重建时返回 `None`）。
+    #[must_use]
+    pub const fn dirty_region(&self) -> Option<DirtyRegion> {
+        self.dirty_region
+    }
+
+    /// 将单个合法网格坐标并入脏区包围盒。
+    fn mark_dirty_coord(&mut self, coord: GridCoord) {
+        self.dirty = true;
+        self.dirty_region = Some(match self.dirty_region {
+            Some(region) => region.union_coord(coord),
+            None => DirtyRegion::single(coord),
+        });
     }
 
     /// 设置最小重建间隔 Tick（用于大群场景固定帧刷新预算控制）。
@@ -311,8 +395,17 @@ impl FlowFieldGrid {
     /// 将世界坐标映射到网格坐标；超出边界时返回 `None`。
     #[must_use]
     pub fn world_to_grid(&self, world_pos: Vec2) -> Option<GridCoord> {
+        if !world_pos.is_finite() {
+            return None;
+        }
         let rel = (world_pos - self.origin) / self.cell_size;
-        if !rel.x.is_finite() || !rel.y.is_finite() || rel.x < 0.0 || rel.y < 0.0 {
+        if !rel.x.is_finite()
+            || !rel.y.is_finite()
+            || rel.x < 0.0
+            || rel.y < 0.0
+            || rel.x >= self.width as f32
+            || rel.y >= self.height as f32
+        {
             return None;
         }
         let gx = rel.x.floor() as u32;
@@ -348,7 +441,7 @@ impl FlowFieldGrid {
         };
         if self.cost_field[idx] != normalized {
             self.cost_field[idx] = normalized;
-            self.dirty = true;
+            self.mark_dirty_coord(coord);
         }
         true
     }
@@ -365,6 +458,18 @@ impl FlowFieldGrid {
 
     /// 批量将矩形区域标记为障碍或可行走。
     pub fn fill_rect_blocked(&mut self, min: GridCoord, max_inclusive: GridCoord, blocked: bool) {
+        let _ = self.apply_dynamic_obstacle_rect(min, max_inclusive, blocked);
+    }
+
+    /// 动态插入或移除矩形障碍区域并自动并入脏区追踪；仅在实际修改了至少一个网格单元时返回 `true`。
+    ///
+    /// 越界或反转坐标会被安全钳制，绝不 panic，稳态零堆分配。
+    pub fn apply_dynamic_obstacle_rect(
+        &mut self,
+        min: GridCoord,
+        max_inclusive: GridCoord,
+        blocked: bool,
+    ) -> bool {
         let x0 = min.x.min(max_inclusive.x);
         let x1 = min.x.max(max_inclusive.x).min(self.width.saturating_sub(1));
         let y0 = min.y.min(max_inclusive.y);
@@ -372,11 +477,63 @@ impl FlowFieldGrid {
             .y
             .max(max_inclusive.y)
             .min(self.height.saturating_sub(1));
+        if x0 > x1 || y0 > y1 {
+            return false;
+        }
+        let target_cost = if blocked {
+            IMPASSABLE_CELL
+        } else {
+            DEFAULT_WALKABLE_COST
+        };
+        let mut changed = false;
+        let w = self.width as usize;
         for y in y0..=y1 {
+            let row_offset = y as usize * w;
             for x in x0..=x1 {
-                let _ = self.set_blocked(GridCoord::new(x, y), blocked);
+                let idx = row_offset + x as usize;
+                if self.cost_field[idx] != target_cost {
+                    self.cost_field[idx] = target_cost;
+                    self.mark_dirty_coord(GridCoord::new(x, y));
+                    changed = true;
+                }
             }
         }
+        changed
+    }
+
+    /// 批量覆写矩形区域的附加整数通行代价并自动并入脏区追踪；仅在实际发生变化时返回 `true`。
+    ///
+    /// 越界或反转坐标会被安全钳制，绝不 panic，稳态零堆分配。
+    pub fn set_rect_traversal_cost(
+        &mut self,
+        min: GridCoord,
+        max_inclusive: GridCoord,
+        extra_cost: u16,
+    ) -> bool {
+        let x0 = min.x.min(max_inclusive.x);
+        let x1 = min.x.max(max_inclusive.x).min(self.width.saturating_sub(1));
+        let y0 = min.y.min(max_inclusive.y);
+        let y1 = min
+            .y
+            .max(max_inclusive.y)
+            .min(self.height.saturating_sub(1));
+        if x0 > x1 || y0 > y1 {
+            return false;
+        }
+        let mut changed = false;
+        let w = self.width as usize;
+        for y in y0..=y1 {
+            let row_offset = y as usize * w;
+            for x in x0..=x1 {
+                let idx = row_offset + x as usize;
+                if self.extra_cost_field[idx] != extra_cost {
+                    self.extra_cost_field[idx] = extra_cost;
+                    self.mark_dirty_coord(GridCoord::new(x, y));
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Overrides the additive integer traversal penalty for `(x, y)` (such as hazard or mud zones).
@@ -384,12 +541,13 @@ impl FlowFieldGrid {
     /// Returns `false` if the coordinate is out of bounds. Marks the field dirty only when the
     /// stored value changes and performs zero heap allocations.
     pub fn set_cell_traversal_cost(&mut self, x: u32, y: u32, extra_cost: u16) -> bool {
-        let Some(idx) = self.cell_index(GridCoord::new(x, y)) else {
+        let coord = GridCoord::new(x, y);
+        let Some(idx) = self.cell_index(coord) else {
             return false;
         };
         if self.extra_cost_field[idx] != extra_cost {
             self.extra_cost_field[idx] = extra_cost;
-            self.dirty = true;
+            self.mark_dirty_coord(coord);
         }
         true
     }
@@ -403,8 +561,17 @@ impl FlowFieldGrid {
 
     /// Clears all dynamic traversal cost overrides in place without heap allocation.
     pub fn clear_extra_costs(&mut self) {
-        if self.extra_cost_field.iter().any(|&cost| cost != 0) {
-            self.extra_cost_field.fill(0);
+        let w = self.width as usize;
+        let mut any_changed = false;
+        for idx in 0..self.extra_cost_field.len() {
+            if self.extra_cost_field[idx] != 0 {
+                self.extra_cost_field[idx] = 0;
+                let coord = GridCoord::new((idx % w) as u32, (idx / w) as u32);
+                self.mark_dirty_coord(coord);
+                any_changed = true;
+            }
+        }
+        if any_changed {
             self.dirty = true;
         }
     }
@@ -435,6 +602,14 @@ impl FlowFieldGrid {
             self.goals.clear();
             self.goals.extend_from_slice(&self.goals_scratch);
             self.dirty = true;
+            self.goals_dirty = true;
+            self.dirty_region = Some(DirtyRegion {
+                min: GridCoord::new(0, 0),
+                max_inclusive: GridCoord::new(
+                    self.width.saturating_sub(1),
+                    self.height.saturating_sub(1),
+                ),
+            });
         }
     }
 
@@ -594,7 +769,342 @@ impl FlowFieldGrid {
         }
 
         self.dirty = false;
+        self.goals_dirty = false;
+        self.dirty_region = None;
         self.rebuild_count = self.rebuild_count.saturating_add(1);
+    }
+
+    /// 按固定冷却帧预算条件执行局部脏区增量重烘焙；实际执行重烘焙时返回 `true`。
+    pub fn rebuild_dirty_region_if_needed(&mut self, current_tick: u64) -> bool {
+        if !self.dirty {
+            return false;
+        }
+        if let Some(last_tick) = self.last_rebuild_tick
+            && current_tick.saturating_sub(last_tick) < self.min_rebuild_interval_ticks
+        {
+            return false;
+        }
+        let rebuilt = self.rebuild_dirty_region();
+        if rebuilt {
+            self.last_rebuild_tick = Some(current_tick);
+        }
+        rebuilt
+    }
+
+    /// 基于当前累积的 `DirtyRegion` 执行确定性局部增量重烘焙（稳态零堆分配）。
+    ///
+    /// 仅重新求解受动态障碍或附加代价变更影响的波前子图及其邻域流向，
+    /// 保证最终积分场、流向场与全图 [`Self::rebuild`] 100% 逐比特一致；
+    /// 当目标发生变更、首次求解或脏区覆盖面积过大时自动回退至全图 [`Self::rebuild`]。
+    pub fn rebuild_dirty_region(&mut self) -> bool {
+        if !self.dirty {
+            return false;
+        }
+
+        let Some(region) = self.dirty_region else {
+            self.rebuild();
+            return true;
+        };
+
+        let cell_count = self.cost_field.len();
+        let expanded = DirtyRegion {
+            min: GridCoord::new(region.min.x.saturating_sub(1), region.min.y.saturating_sub(1)),
+            max_inclusive: GridCoord::new(
+                region
+                    .max_inclusive
+                    .x
+                    .saturating_add(1)
+                    .min(self.width.saturating_sub(1)),
+                region
+                    .max_inclusive
+                    .y
+                    .saturating_add(1)
+                    .min(self.height.saturating_sub(1)),
+            ),
+        };
+
+        let goal_in_region = self
+            .goals
+            .iter()
+            .chain(self.resolved_goals.iter())
+            .any(|&g| expanded.contains(g));
+
+        if self.rebuild_count == 0
+            || self.goals_dirty
+            || self.resolved_goals != self.goals
+            || goal_in_region
+            || expanded.cell_count().saturating_mul(2) > cell_count
+        {
+            self.rebuild();
+            return true;
+        }
+
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let w_isize = w as isize;
+        let h_isize = h as isize;
+
+        self.open_heap.clear();
+        self.dirty_queue.clear();
+        self.affected_cells.clear();
+        self.affected_marks.fill(0);
+
+        // 1. 将外扩 1 格后的脏区全部标记为失效（2 = invalidated），并把其外围邻居排入检查队列。
+        for y in expanded.min.y..=expanded.max_inclusive.y {
+            let row_offset = y as usize * w;
+            for x in expanded.min.x..=expanded.max_inclusive.x {
+                let idx = row_offset + x as usize;
+                self.affected_marks[idx] = 2;
+                self.affected_cells.push(idx);
+                self.integration_field[idx] = UNREACHABLE_COST;
+            }
+        }
+
+        for &idx in &self.affected_cells {
+            let cx = (idx % w) as isize;
+            let cy = (idx / w) as isize;
+            for &(dx, dy, _) in &NEIGHBOR_OFFSETS {
+                let nx_i = cx + isize::from(dx);
+                let ny_i = cy + isize::from(dy);
+                if nx_i < 0 || ny_i < 0 || nx_i >= w_isize || ny_i >= h_isize {
+                    continue;
+                }
+                let next_idx = ny_i as usize * w + nx_i as usize;
+                if self.affected_marks[next_idx] == 0 {
+                    self.affected_marks[next_idx] = 1;
+                    self.dirty_queue.push_back(next_idx);
+                }
+            }
+        }
+
+        // 2. 确定性失效传播：若某可达格不存在任何未失效且严格更低代价的合法前驱，则级联失效。
+        while let Some(u) = self.dirty_queue.pop_front() {
+            if self.affected_marks[u] == 2 {
+                continue;
+            }
+            let u_cost = self.integration_field[u];
+            if u_cost == 0
+                || u_cost == UNREACHABLE_COST
+                || self.cost_field[u] == IMPASSABLE_CELL
+            {
+                continue;
+            }
+
+            let ux = u % w;
+            let uy = u / w;
+            let ux_i = ux as isize;
+            let uy_i = uy as isize;
+            let u_effective =
+                u32::from(self.cost_field[u]).saturating_add(u32::from(self.extra_cost_field[u]));
+
+            let mut has_valid_parent = false;
+            if u_cost < UNREACHABLE_COST - 1 {
+                for &(dx, dy, step_cost) in &NEIGHBOR_OFFSETS {
+                    let vx_i = ux_i + isize::from(dx);
+                    let vy_i = uy_i + isize::from(dy);
+                    if vx_i < 0 || vy_i < 0 || vx_i >= w_isize || vy_i >= h_isize {
+                        continue;
+                    }
+                    let vx = vx_i as usize;
+                    let vy = vy_i as usize;
+                    let v = vy * w + vx;
+                    if self.affected_marks[v] == 2 || self.cost_field[v] == IMPASSABLE_CELL {
+                        continue;
+                    }
+                    if dx != 0 && dy != 0 {
+                        let ortho_x = uy * w + vx;
+                        let ortho_y = vy * w + ux;
+                        if self.cost_field[ortho_x] == IMPASSABLE_CELL
+                            || self.cost_field[ortho_y] == IMPASSABLE_CELL
+                        {
+                            continue;
+                        }
+                    }
+                    let v_cost = self.integration_field[v];
+                    if v_cost < u_cost {
+                        let expected = v_cost
+                            .saturating_add(step_cost.saturating_mul(u_effective))
+                            .min(UNREACHABLE_COST - 1);
+                        if expected == u_cost {
+                            has_valid_parent = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if !has_valid_parent {
+                self.affected_marks[u] = 2;
+                self.affected_cells.push(u);
+                self.integration_field[u] = UNREACHABLE_COST;
+                for &(dx, dy, _) in &NEIGHBOR_OFFSETS {
+                    let wx_i = ux_i + isize::from(dx);
+                    let wy_i = uy_i + isize::from(dy);
+                    if wx_i < 0 || wy_i < 0 || wx_i >= w_isize || wy_i >= h_isize {
+                        continue;
+                    }
+                    let next_w = wy_i as usize * w + wx_i as usize;
+                    if self.affected_marks[next_w] == 0 {
+                        self.affected_marks[next_w] = 1;
+                        self.dirty_queue.push_back(next_w);
+                    }
+                }
+            }
+        }
+
+        // 3. 将所有与失效子图相邻的未失效可达边界格作为种子压入优先队列（3 = boundary_seed）。
+        for &u in &self.affected_cells {
+            let ux_i = (u % w) as isize;
+            let uy_i = (u / w) as isize;
+            for &(dx, dy, _) in &NEIGHBOR_OFFSETS {
+                let vx_i = ux_i + isize::from(dx);
+                let vy_i = uy_i + isize::from(dy);
+                if vx_i < 0 || vy_i < 0 || vx_i >= w_isize || vy_i >= h_isize {
+                    continue;
+                }
+                let v = vy_i as usize * w + vx_i as usize;
+                if self.affected_marks[v] != 2
+                    && self.affected_marks[v] != 3
+                    && self.cost_field[v] != IMPASSABLE_CELL
+                    && self.integration_field[v] != UNREACHABLE_COST
+                {
+                    self.affected_marks[v] = 3;
+                    self.open_heap.push(Reverse((self.integration_field[v], v)));
+                }
+            }
+        }
+
+        // 4. 局部增量 Dijkstra 波前松弛（与全图 rebuild 使用完全一致的松弛与平票规则）。
+        while let Some(Reverse((current_cost, current_idx))) = self.open_heap.pop() {
+            if current_cost > self.integration_field[current_idx] {
+                continue;
+            }
+            let cx = current_idx % w;
+            let cy = current_idx / w;
+            let cx_isize = cx as isize;
+            let cy_isize = cy as isize;
+
+            for &(dx, dy, step_cost) in &NEIGHBOR_OFFSETS {
+                let nx_i = cx_isize + isize::from(dx);
+                let ny_i = cy_isize + isize::from(dy);
+                if nx_i < 0 || ny_i < 0 || nx_i >= w_isize || ny_i >= h_isize {
+                    continue;
+                }
+                let nx = nx_i as usize;
+                let ny = ny_i as usize;
+                let next_idx = ny * w + nx;
+                let raw_cost = self.cost_field[next_idx];
+                if raw_cost == IMPASSABLE_CELL {
+                    continue;
+                }
+                if dx != 0 && dy != 0 {
+                    let ortho_x_idx = cy * w + nx;
+                    let ortho_y_idx = ny * w + cx;
+                    if self.cost_field[ortho_x_idx] == IMPASSABLE_CELL
+                        || self.cost_field[ortho_y_idx] == IMPASSABLE_CELL
+                    {
+                        continue;
+                    }
+                }
+                let effective_cost =
+                    u32::from(raw_cost).saturating_add(u32::from(self.extra_cost_field[next_idx]));
+                let candidate = current_cost
+                    .saturating_add(step_cost.saturating_mul(effective_cost))
+                    .min(UNREACHABLE_COST - 1);
+                if candidate < self.integration_field[next_idx] {
+                    self.integration_field[next_idx] = candidate;
+                    if self.affected_marks[next_idx] != 2 {
+                        self.affected_marks[next_idx] = 2;
+                        self.affected_cells.push(next_idx);
+                    }
+                    self.open_heap.push(Reverse((candidate, next_idx)));
+                }
+            }
+        }
+
+        // 5. 仅重算受影响单元及其 8 邻域的离散流向矢量。
+        self.affected_marks.fill(0);
+        for i in 0..self.affected_cells.len() {
+            let idx = self.affected_cells[i];
+            if self.affected_marks[idx] == 0 {
+                self.affected_marks[idx] = 1;
+                self.flow_field[idx] = self.compute_cell_flow_dir(idx);
+            }
+            let cx_i = (idx % w) as isize;
+            let cy_i = (idx / w) as isize;
+            for &(dx, dy, _) in &NEIGHBOR_OFFSETS {
+                let nx_i = cx_i + isize::from(dx);
+                let ny_i = cy_i + isize::from(dy);
+                if nx_i < 0 || ny_i < 0 || nx_i >= w_isize || ny_i >= h_isize {
+                    continue;
+                }
+                let nb = ny_i as usize * w + nx_i as usize;
+                if self.affected_marks[nb] == 0 {
+                    self.affected_marks[nb] = 1;
+                    self.flow_field[nb] = self.compute_cell_flow_dir(nb);
+                }
+            }
+        }
+        self.affected_marks.fill(0);
+
+        self.dirty = false;
+        self.goals_dirty = false;
+        self.dirty_region = None;
+        self.rebuild_count = self.rebuild_count.saturating_add(1);
+        true
+    }
+
+    /// 计算单个网格单元的离散整数流向矢量（严格禁止对角切角，按 `NEIGHBOR_OFFSETS` 确定性决胜）。
+    #[must_use]
+    fn compute_cell_flow_dir(&self, idx: usize) -> FlowDir {
+        let current_cost = self.integration_field[idx];
+        if current_cost == 0
+            || current_cost == UNREACHABLE_COST
+            || self.cost_field[idx] == IMPASSABLE_CELL
+        {
+            return FlowDir::ZERO;
+        }
+
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let w_isize = w as isize;
+        let h_isize = h as isize;
+        let cx = idx % w;
+        let cy = idx / w;
+        let cx_isize = cx as isize;
+        let cy_isize = cy as isize;
+        let mut best_cost = current_cost;
+        let mut best_dir = FlowDir::ZERO;
+
+        for &(dx, dy, _) in &NEIGHBOR_OFFSETS {
+            let nx_i = cx_isize + isize::from(dx);
+            let ny_i = cy_isize + isize::from(dy);
+            if nx_i < 0 || ny_i < 0 || nx_i >= w_isize || ny_i >= h_isize {
+                continue;
+            }
+            let nx = nx_i as usize;
+            let ny = ny_i as usize;
+            let next_idx = ny * w + nx;
+            if self.cost_field[next_idx] == IMPASSABLE_CELL {
+                continue;
+            }
+            if dx != 0 && dy != 0 {
+                let ortho_x_idx = cy * w + nx;
+                let ortho_y_idx = ny * w + cx;
+                if self.cost_field[ortho_x_idx] == IMPASSABLE_CELL
+                    || self.cost_field[ortho_y_idx] == IMPASSABLE_CELL
+                {
+                    continue;
+                }
+            }
+            let neighbor_cost = self.integration_field[next_idx];
+            if neighbor_cost < best_cost {
+                best_cost = neighbor_cost;
+                best_dir = FlowDir::new(dx, dy);
+            }
+        }
+
+        best_dir
     }
 
     /// 查询指定网格坐标的积分场代价；不可达返回 `UNREACHABLE_COST`。
@@ -719,6 +1229,8 @@ impl PieParticipant for FlowFieldGrid {
             goals: self.goals.clone(),
             resolved_goals: self.resolved_goals.clone(),
             dirty: self.dirty,
+            goals_dirty: self.goals_dirty,
+            dirty_region: self.dirty_region,
             last_rebuild_tick: self.last_rebuild_tick,
             min_rebuild_interval_ticks: self.min_rebuild_interval_ticks,
             rebuild_count: self.rebuild_count,
@@ -735,7 +1247,12 @@ impl PieParticipant for FlowFieldGrid {
         self.open_heap.clear();
         self.bfs_queue.clear();
         self.bfs_visited.fill(0);
+        self.dirty_queue.clear();
+        self.affected_marks.fill(0);
+        self.affected_cells.clear();
         self.dirty = true;
+        self.goals_dirty = true;
+        self.dirty_region = None;
         self.last_rebuild_tick = None;
         self.rebuild_count = 0;
     }
@@ -749,6 +1266,8 @@ impl PieParticipant for FlowFieldGrid {
             self.goals = saved.goals;
             self.resolved_goals = saved.resolved_goals;
             self.dirty = saved.dirty;
+            self.goals_dirty = saved.goals_dirty;
+            self.dirty_region = saved.dirty_region;
             self.last_rebuild_tick = saved.last_rebuild_tick;
             self.min_rebuild_interval_ticks = saved.min_rebuild_interval_ticks;
             self.rebuild_count = saved.rebuild_count;
@@ -756,6 +1275,9 @@ impl PieParticipant for FlowFieldGrid {
             self.open_heap.clear();
             self.bfs_queue.clear();
             self.bfs_visited.fill(0);
+            self.dirty_queue.clear();
+            self.affected_marks.fill(0);
+            self.affected_cells.clear();
         }
     }
 
@@ -792,6 +1314,7 @@ impl PieParticipant for FlowFieldGrid {
 #[derive(Debug, Clone, Default)]
 pub struct CrowdFlowScratch {
     separated_bodies: Vec<CircleBody>,
+    valid_indices: Vec<usize>,
     query_scratch: Vec<u64>,
     offsets_scratch: Vec<Vec2>,
 }
@@ -808,6 +1331,7 @@ impl CrowdFlowScratch {
     pub fn with_capacity(entity_capacity: usize) -> Self {
         Self {
             separated_bodies: Vec::with_capacity(entity_capacity),
+            valid_indices: Vec::with_capacity(entity_capacity),
             query_scratch: Vec::with_capacity(64),
             offsets_scratch: Vec::with_capacity(entity_capacity),
         }
@@ -816,6 +1340,7 @@ impl CrowdFlowScratch {
     /// 清空全部临时缓冲内容并保留容量。
     pub fn clear(&mut self) {
         self.separated_bodies.clear();
+        self.valid_indices.clear();
         self.query_scratch.clear();
         self.offsets_scratch.clear();
     }
@@ -823,7 +1348,7 @@ impl CrowdFlowScratch {
 
 /// 将 Flow Field 采样方向与 `core::spatial` 确定性分离力合成最终大群速度。
 ///
-/// 非有限输入（NaN/Inf）会被安全归零；当 `move_speed <= 0.0` 时允许保留分离力以推开重叠单位。
+/// 非有限输入（NaN/Inf）或负分离权重会被安全清洗；当 `move_speed <= 0.0` 时允许保留分离力以推开重叠单位。
 #[must_use]
 pub fn combine_flow_and_separation(
     grid: &FlowFieldGrid,
@@ -832,13 +1357,16 @@ pub fn combine_flow_and_separation(
     separation_push: Vec2,
     separation_weight: f32,
 ) -> Vec2 {
+    if !position.is_finite() {
+        return Vec2::ZERO;
+    }
     let safe_speed = if move_speed.is_finite() {
         move_speed.max(0.0)
     } else {
         0.0
     };
     let safe_weight = if separation_weight.is_finite() {
-        separation_weight
+        separation_weight.max(0.0)
     } else {
         0.0
     };
@@ -854,13 +1382,20 @@ pub fn combine_flow_and_separation(
     }
     let len_sq = combined.length_squared();
     if safe_speed > 0.0 && len_sq > safe_speed * safe_speed {
-        combined.normalize_or_zero() * safe_speed
+        let clamped = combined.normalize_or_zero() * safe_speed;
+        if clamped.is_finite() {
+            clamped
+        } else {
+            Vec2::ZERO
+        }
     } else {
         combined
     }
 }
 
 /// 零分配批量计算大群实体速度：直接复用 `core::spatial` scratch 分离缓冲与调用方输出缓冲。
+///
+/// 含非有限坐标的畸形单位会被隔离并输出 `Vec2::ZERO`，绝不向正常邻近单位传播 `NaN`/`Inf` 推力。
 pub fn compute_crowd_velocities_into(
     grid: &FlowFieldGrid,
     spatial_grid: &mut SpatialHashGrid,
@@ -876,19 +1411,27 @@ pub fn compute_crowd_velocities_into(
         return;
     }
 
-    let max_radius = bodies
-        .iter()
-        .map(|body| {
-            if body.radius.is_finite() {
-                body.radius.max(0.0)
-            } else {
-                0.0
-            }
-        })
-        .fold(0.0_f32, f32::max);
-
     scratch.separated_bodies.clear();
-    scratch.separated_bodies.extend_from_slice(bodies);
+    scratch.valid_indices.clear();
+    let mut max_radius = 0.0_f32;
+    for (idx, body) in bodies.iter().enumerate() {
+        if !body.position.is_finite() {
+            continue;
+        }
+        let safe_radius = if body.radius.is_finite() {
+            body.radius.max(0.0)
+        } else {
+            0.0
+        };
+        if safe_radius > max_radius {
+            max_radius = safe_radius;
+        }
+        scratch.valid_indices.push(idx);
+        scratch.separated_bodies.push(CircleBody {
+            position: body.position,
+            radius: safe_radius,
+        });
+    }
 
     solve_circle_separations_with_scratch(
         &mut scratch.separated_bodies,
@@ -899,15 +1442,21 @@ pub fn compute_crowd_velocities_into(
         0.5,
     );
 
-    for (body, resolved) in bodies.iter().zip(scratch.separated_bodies.iter()) {
+    out_velocities.resize(bodies.len(), Vec2::ZERO);
+    for (&orig_idx, resolved) in scratch
+        .valid_indices
+        .iter()
+        .zip(scratch.separated_bodies.iter())
+    {
+        let body = bodies[orig_idx];
         let sep = resolved.position - body.position;
-        out_velocities.push(combine_flow_and_separation(
+        out_velocities[orig_idx] = combine_flow_and_separation(
             grid,
             body.position,
             move_speed,
             sep,
             separation_weight,
-        ));
+        );
     }
 }
 

@@ -14,10 +14,11 @@ use unbound_engine_core::math::{Vec2, Vec3};
 use unbound_engine_core::spatial::{CircleBody, SpatialHashGrid};
 use unbound_engine_nav::{
     AgentState, AnimationLinkPhase, CrowdFlowScratch, DEADLOCK_STALL_TICKS,
-    DEFAULT_REBUILD_INTERVAL_TICKS, FlowDir, FlowFieldGrid, GridCoord, NavAgentConfig,
-    NavMeshAsset, NavMeshBakeConfig, NavMeshInputGeometry, NavPathStep, NavRuntime,
-    ScheduledEntity, StaggeredScheduler, UNREACHABLE_COST, bake_navmesh, compute_crowd_velocities,
-    compute_crowd_velocities_into, is_due_on_tick, sample_link_arc,
+    DEFAULT_REBUILD_INTERVAL_TICKS, DirtyRegion, FlowDir, FlowFieldError, FlowFieldGrid,
+    GridCoord, NavAgentConfig, NavMeshAsset, NavMeshBakeConfig, NavMeshError,
+    NavMeshInputGeometry, NavPathFallbackResult, NavPathStep, NavRuntime, ScheduledEntity,
+    StaggeredScheduler, UNREACHABLE_COST, bake_navmesh, combine_flow_and_separation,
+    compute_crowd_velocities, compute_crowd_velocities_into, is_due_on_tick, sample_link_arc,
 };
 
 thread_local! {
@@ -1238,4 +1239,604 @@ fn sample_link_arc_endpoints_symmetry_monotonic_apex_and_nan_safety() {
         sample_link_arc(start, end, arc_height, f32::NEG_INFINITY).position,
         start
     );
+}
+
+#[test]
+fn crowd_500_units_avoidance_dual_run_bit_exact_determinism() {
+    const UNIT_COUNT: usize = 500;
+    const SIM_TICKS: usize = 60;
+    const DT: f32 = 1.0 / 60.0;
+
+    let run_simulation = || -> (Vec<Vec2>, Vec<Vec2>, [u8; 32], usize) {
+        let mut grid = FlowFieldGrid::new(40, 24, Vec2::ZERO, 1.0)
+            .unwrap_or_else(|err| panic!("failed to create 500-unit crowd grid: {err}"));
+        // 构造中央狭窄通道障碍墙（x = 18..=20，仅留 y = 9..=14 作为瓶颈通道）。
+        grid.apply_dynamic_obstacle_rect(GridCoord::new(18, 0), GridCoord::new(20, 8), true);
+        grid.apply_dynamic_obstacle_rect(GridCoord::new(18, 15), GridCoord::new(20, 23), true);
+        grid.set_goals(&[GridCoord::new(36, 12)]);
+        grid.rebuild();
+
+        let mut bodies = Vec::with_capacity(UNIT_COUNT);
+        for i in 0..UNIT_COUNT {
+            let col = i % 25;
+            let row = i / 25;
+            bodies.push(CircleBody {
+                position: Vec2::new(1.2 + col as f32 * 0.62, 1.5 + row as f32 * 1.02),
+                radius: 0.35,
+            });
+        }
+
+        let mut spatial_grid = SpatialHashGrid::new(1.5);
+        let mut scratch = CrowdFlowScratch::with_capacity(UNIT_COUNT);
+        let mut velocities = Vec::with_capacity(UNIT_COUNT);
+
+        // 预热一帧确保所有工作缓冲容量稳定，随后校验稳态零堆分配。
+        compute_crowd_velocities_into(
+            &grid,
+            &mut spatial_grid,
+            &bodies,
+            4.5,
+            2.2,
+            &mut scratch,
+            &mut velocities,
+        );
+
+        let mut hasher = blake3::Hasher::new();
+        let steady_allocs = measure_thread_allocations(|| {
+            for _tick in 0..SIM_TICKS {
+                compute_crowd_velocities_into(
+                    &grid,
+                    &mut spatial_grid,
+                    &bodies,
+                    4.5,
+                    2.2,
+                    &mut scratch,
+                    &mut velocities,
+                );
+                for (body, &vel) in bodies.iter_mut().zip(velocities.iter()) {
+                    assert!(vel.is_finite(), "crowd velocity must never be NaN/Inf: {vel:?}");
+                    let next_pos = body.position + vel * DT;
+                    let clamped = Vec2::new(next_pos.x.clamp(0.5, 39.5), next_pos.y.clamp(0.5, 23.5));
+                    if grid
+                        .world_to_grid(clamped)
+                        .is_some_and(|c| grid.is_walkable(c))
+                    {
+                        body.position = clamped;
+                    }
+                    hasher.update(&body.position.x.to_bits().to_le_bytes());
+                    hasher.update(&body.position.y.to_bits().to_le_bytes());
+                    hasher.update(&vel.x.to_bits().to_le_bytes());
+                    hasher.update(&vel.y.to_bits().to_le_bytes());
+                }
+            }
+        });
+
+        let positions = bodies.into_iter().map(|b| b.position).collect();
+        (
+            positions,
+            velocities,
+            *hasher.finalize().as_bytes(),
+            steady_allocs,
+        )
+    };
+
+    let (pos_a, vel_a, hash_a, allocs_a) = run_simulation();
+    let (pos_b, vel_b, hash_b, allocs_b) = run_simulation();
+
+    assert_eq!(pos_a.len(), UNIT_COUNT);
+    assert_eq!(vel_a.len(), UNIT_COUNT);
+    assert_eq!(
+        hash_a, hash_b,
+        "500-unit crowd avoidance dual run must produce bit-exact identical trajectory hash"
+    );
+    assert_eq!(allocs_a, 0, "500-unit steady-state crowd loop must allocate 0 bytes");
+    assert_eq!(allocs_b, 0, "500-unit steady-state crowd loop must allocate 0 bytes");
+
+    for (i, (&pa, &pb)) in pos_a.iter().zip(pos_b.iter()).enumerate() {
+        assert_eq!(pa.x.to_bits(), pb.x.to_bits(), "unit {i} X bits diverged");
+        assert_eq!(pa.y.to_bits(), pb.y.to_bits(), "unit {i} Y bits diverged");
+    }
+    for (i, (&va, &vb)) in vel_a.iter().zip(vel_b.iter()).enumerate() {
+        assert_eq!(va.x.to_bits(), vb.x.to_bits(), "unit {i} Vx bits diverged");
+        assert_eq!(va.y.to_bits(), vb.y.to_bits(), "unit {i} Vy bits diverged");
+    }
+
+    // 验证整体群集重心朝目标方向稳定前进（未在瓶颈处集体卡死）。
+    let mean_x: f32 = pos_a.iter().map(|p| p.x).sum::<f32>() / UNIT_COUNT as f32;
+    assert!(
+        mean_x > 10.0,
+        "500-unit crowd centroid should advance toward goal, got mean_x={mean_x}"
+    );
+}
+
+#[test]
+fn flow_field_dynamic_obstacle_insert_remove_incremental_rebuild_and_hash_recovery() {
+    let build_base = || -> FlowFieldGrid {
+        let mut grid = FlowFieldGrid::new(24, 16, Vec2::ZERO, 1.0)
+            .unwrap_or_else(|err| panic!("failed to create dynamic obstacle grid: {err}"));
+        grid.set_goals(&[GridCoord::new(22, 8)]);
+        grid.rebuild();
+        grid
+    };
+
+    let trace_path = |grid: &FlowFieldGrid, start: GridCoord, goal: GridCoord| -> Vec<GridCoord> {
+        let mut cur = start;
+        let mut path = vec![cur];
+        for _ in 0..128 {
+            if cur == goal {
+                break;
+            }
+            let dir = grid.flow_dir(cur).unwrap_or(FlowDir::ZERO);
+            assert!(!dir.is_zero(), "expected non-zero flow dir at {cur:?}");
+            cur = GridCoord::new(
+                (i64::from(cur.x) + i64::from(dir.dx)) as u32,
+                (i64::from(cur.y) + i64::from(dir.dy)) as u32,
+            );
+            assert!(grid.is_walkable(cur), "path stepped into obstacle at {cur:?}");
+            path.push(cur);
+        }
+        assert_eq!(cur, goal, "flow path must converge to goal");
+        path
+    };
+
+    let start = GridCoord::new(2, 8);
+    let goal = GridCoord::new(22, 8);
+
+    let mut inc_grid = build_base();
+    let mut full_grid = build_base();
+    let baseline_path = trace_path(&inc_grid, start, goal);
+    let baseline_det_hash = inc_grid.deterministic_hash();
+    assert_eq!(inc_grid.dirty_region(), None);
+
+    // 1. 动态插入矩形障碍，验证 DirtyRegion 追踪与增量重烘焙与全图重建逐比特一致。
+    assert!(inc_grid.apply_dynamic_obstacle_rect(
+        GridCoord::new(10, 5),
+        GridCoord::new(12, 11),
+        true,
+    ));
+    assert_eq!(
+        inc_grid.dirty_region(),
+        Some(DirtyRegion {
+            min: GridCoord::new(10, 5),
+            max_inclusive: GridCoord::new(12, 11),
+        })
+    );
+    assert!(full_grid.apply_dynamic_obstacle_rect(
+        GridCoord::new(10, 5),
+        GridCoord::new(12, 11),
+        true,
+    ));
+
+    // 幂等重复写入不标脏也不返回 true。
+    assert!(!inc_grid.apply_dynamic_obstacle_rect(
+        GridCoord::new(10, 5),
+        GridCoord::new(12, 11),
+        true,
+    ));
+
+    assert!(inc_grid.rebuild_dirty_region());
+    full_grid.rebuild();
+    assert_eq!(inc_grid.dirty_region(), None);
+    assert_eq!(
+        inc_grid.deterministic_hash(),
+        full_grid.deterministic_hash(),
+        "incremental dirty-region rebuild after obstacle insert must match full rebuild bit-for-bit"
+    );
+    assert_eq!(
+        inc_grid.state_hash(),
+        full_grid.state_hash(),
+        "state_hash must match full rebuild bit-for-bit"
+    );
+
+    let detour_path = trace_path(&inc_grid, start, goal);
+    assert_ne!(detour_path, baseline_path, "obstacle must force detour");
+    assert!(
+        detour_path
+            .iter()
+            .all(|c| !((10..=12).contains(&c.x) && (5..=11).contains(&c.y))),
+        "detour path must stay outside dynamic obstacle rect"
+    );
+
+    // 2. 叠加动态代价区并执行局部增量重烘焙，校验与全图重建一致。
+    assert!(inc_grid.set_rect_traversal_cost(
+        GridCoord::new(10, 2),
+        GridCoord::new(12, 4),
+        180,
+    ));
+    assert!(full_grid.set_rect_traversal_cost(
+        GridCoord::new(10, 2),
+        GridCoord::new(12, 4),
+        180,
+    ));
+    assert!(inc_grid.rebuild_dirty_region());
+    full_grid.rebuild();
+    assert_eq!(inc_grid.deterministic_hash(), full_grid.deterministic_hash());
+    assert_eq!(inc_grid.state_hash(), full_grid.state_hash());
+
+    // 3. 拔除动态障碍与动态代价区，校验稳态零堆分配且原路径与黄金哈希精确恢复。
+    let allocs = measure_thread_allocations(|| {
+        assert!(inc_grid.apply_dynamic_obstacle_rect(
+            GridCoord::new(10, 5),
+            GridCoord::new(12, 11),
+            false,
+        ));
+        inc_grid.clear_extra_costs();
+        assert!(inc_grid.rebuild_dirty_region());
+    });
+    assert_eq!(
+        allocs, 0,
+        "steady-state dynamic obstacle removal + dirty-region rebuild must perform 0 allocations"
+    );
+
+    let recovered_path = trace_path(&inc_grid, start, goal);
+    assert_eq!(
+        recovered_path, baseline_path,
+        "removing dynamic obstacle and extra costs must restore exact original path"
+    );
+    assert_eq!(
+        inc_grid.deterministic_hash(),
+        baseline_det_hash,
+        "removing dynamic obstacle and extra costs must restore exact deterministic_hash"
+    );
+
+    // 4. 验证与 PR #133 兼容性：全零 extra_cost 恢复后的 state_hash 与同等 rebuild_count 的全新网格一致。
+    let mut fresh_grid = build_base();
+    for _ in 1..inc_grid.rebuild_count() {
+        fresh_grid.rebuild();
+    }
+    assert_eq!(inc_grid.state_hash(), fresh_grid.state_hash());
+
+    // 5. PIE 快照/复位/还原：验证 dirty_region 与动态障碍零残留。
+    let pre_pie_hash = inc_grid.state_hash();
+    inc_grid.capture_pie_snapshot();
+    assert!(inc_grid.apply_dynamic_obstacle_rect(
+        GridCoord::new(6, 6),
+        GridCoord::new(8, 10),
+        true,
+    ));
+    assert!(inc_grid.dirty_region().is_some());
+    inc_grid.reset_pie_state();
+    assert_eq!(inc_grid.dirty_region(), None);
+    assert!(inc_grid.is_dirty());
+    inc_grid.restore_pie_snapshot();
+    assert_eq!(inc_grid.dirty_region(), None);
+    assert_eq!(inc_grid.state_hash(), pre_pie_hash);
+}
+
+#[test]
+fn navmesh_cross_region_path_fallback_and_narrow_corridor_deadlock_guard() {
+    // 1. 构造两块彼此断开的 NavMesh 岛（无 AnimationLink 连通），验证跨区域查询失败回退。
+    let geom = build_courtyard_whitebox_geometry();
+    let asset = bake_navmesh(&geom, &courtyard_bake_config())
+        .unwrap_or_else(|err| panic!("bake courtyard failed: {err}"));
+
+    let mut runtime_a = NavRuntime::new(0.4);
+    let mut runtime_b = NavRuntime::new(0.4);
+    let _ = runtime_a
+        .add_island(&asset, Vec3::ZERO, 0.0)
+        .unwrap_or_else(|err| panic!("add island a failed: {err}"));
+    let _ = runtime_b
+        .add_island(&asset, Vec3::ZERO, 0.0)
+        .unwrap_or_else(|err| panic!("add island b failed: {err}"));
+    runtime_a.step(1.0 / 60.0);
+    runtime_b.step(1.0 / 60.0);
+
+    let start = Vec3::new(3.0, 0.0, 8.0);
+    let isolated_high_platform = Vec3::new(22.0, 2.5, 8.0);
+
+    // 严格 find_path 在无 AnimationLink 时应报告 PathNotFound。
+    let strict_err = runtime_a.find_path(start, isolated_high_platform);
+    assert!(
+        matches!(strict_err, Err(NavMeshError::PathNotFound(_))),
+        "expected PathNotFound across disconnected islands, got {strict_err:?}"
+    );
+
+    // 带回退查询必须确定性返回 PartialFallback，且双跑结果逐比特一致、坐标有限、向目标推进。
+    let res_a = runtime_a
+        .find_path_with_fallback(start, isolated_high_platform)
+        .unwrap_or_else(|err| panic!("fallback path query failed: {err}"));
+    let res_b = runtime_b
+        .find_path_with_fallback(start, isolated_high_platform)
+        .unwrap_or_else(|err| panic!("fallback path query b failed: {err}"));
+    assert_eq!(res_a, res_b, "cross-region fallback path must be deterministic");
+
+    match res_a {
+        NavPathFallbackResult::PartialFallback {
+            steps,
+            fallback_target,
+        } => {
+            assert!(!steps.is_empty(), "fallback path must contain at least one step");
+            assert!(fallback_target.is_finite());
+            assert!(
+                fallback_target.x > start.x + 2.0,
+                "fallback target should advance toward isolated island edge, got {fallback_target:?}"
+            );
+            assert!(
+                runtime_a.sample_point(fallback_target).is_ok(),
+                "fallback target must lie on valid NavMesh"
+            );
+        }
+        NavPathFallbackResult::Complete(steps) => {
+            panic!("disconnected region unexpectedly returned Complete path: {steps:?}");
+        }
+    }
+
+    // 注册 AnimationLink 连通两岛后，find_path_with_fallback 应返回 Complete。
+    let _link = runtime_a.add_animation_link(
+        (Vec3::new(15.2, 0.0, 7.0), Vec3::new(15.2, 0.0, 9.0)),
+        (Vec3::new(18.8, 2.5, 7.0), Vec3::new(18.8, 2.5, 9.0)),
+        0,
+        1.5,
+        true,
+    );
+    runtime_a.step(1.0 / 60.0);
+    let connected = runtime_a
+        .find_path_with_fallback(start, isolated_high_platform)
+        .unwrap_or_else(|err| panic!("connected path query failed: {err}"));
+    assert!(
+        matches!(connected, NavPathFallbackResult::Complete(_)),
+        "expected Complete path after adding AnimationLink, got {connected:?}"
+    );
+
+    // 2. 窄门双向对冲破死锁 + PIE 复位零残留验证。
+    let doorway_asset = build_narrow_doorway_navmesh_asset(0.4);
+    let mut doorway_rt = NavRuntime::new(0.4);
+    let _ = doorway_rt
+        .add_island(&doorway_asset, Vec3::ZERO, 0.0)
+        .unwrap_or_else(|err| panic!("add doorway island failed: {err}"));
+    doorway_rt.step(1.0 / 60.0);
+
+    let cfg = NavAgentConfig {
+        radius: 0.4,
+        desired_speed: 3.0,
+        max_speed: 4.0,
+        target_reached_distance: Some(0.5),
+    };
+    let a = doorway_rt.add_agent(Vec3::new(4.0, 0.0, 8.0), cfg);
+    let b = doorway_rt.add_agent(Vec3::new(12.0, 0.0, 8.0), cfg);
+    let _ = doorway_rt.set_agent_target(a, Some(Vec3::new(12.5, 0.0, 8.0)));
+    let _ = doorway_rt.set_agent_target(b, Some(Vec3::new(3.5, 0.0, 8.0)));
+
+    let pre_pie_hash = doorway_rt.state_hash();
+    doorway_rt.capture_pie_snapshot();
+
+    for _ in 0..360 {
+        doorway_rt.step(1.0 / 60.0);
+        for handle in [a, b] {
+            let vel = doorway_rt
+                .desired_velocity(handle)
+                .unwrap_or(Vec3::ZERO);
+            assert!(vel.is_finite(), "agent {handle} desired velocity became non-finite");
+            let pos = doorway_rt
+                .integrate_agent_motion(handle, 1.0 / 60.0)
+                .unwrap_or_else(|err| panic!("integrate failed: {err}"));
+            assert!(pos.is_finite(), "agent {handle} integrated position became non-finite");
+        }
+    }
+
+    assert_eq!(doorway_rt.agent_state(a), Some(AgentState::ReachedTarget));
+    assert_eq!(doorway_rt.agent_state(b), Some(AgentState::ReachedTarget));
+
+    doorway_rt.reset_pie_state();
+    assert_eq!(doorway_rt.agent_count(), 0);
+    assert_eq!(doorway_rt.deadlock_break_count(), 0);
+
+    doorway_rt.restore_pie_snapshot();
+    assert_eq!(doorway_rt.state_hash(), pre_pie_hash);
+    assert_eq!(doorway_rt.agent_count(), 2);
+}
+
+#[test]
+fn boundary_malformed_inputs_zero_panic_sanitization() {
+    // 1. FlowFieldGrid 构造与查询畸形输入清洗。
+    assert!(matches!(
+        FlowFieldGrid::new(0, 8, Vec2::ZERO, 1.0),
+        Err(FlowFieldError::InvalidDimensions { .. })
+    ));
+    assert!(matches!(
+        FlowFieldGrid::new(8, 8, Vec2::ZERO, f32::NAN),
+        Err(FlowFieldError::InvalidCellSize(_))
+    ));
+    assert!(matches!(
+        FlowFieldGrid::new(8, 8, Vec2::new(f32::NAN, 0.0), 1.0),
+        Err(FlowFieldError::InvalidOrigin(_))
+    ));
+    assert!(matches!(
+        FlowFieldGrid::new(8, 8, Vec2::new(0.0, f32::INFINITY), 1.0),
+        Err(FlowFieldError::InvalidOrigin(_))
+    ));
+
+    let mut grid = FlowFieldGrid::new(10, 10, Vec2::ZERO, 1.0)
+        .unwrap_or_else(|err| panic!("create grid failed: {err}"));
+    grid.set_goals(&[GridCoord::new(9, 9), GridCoord::new(999, 999)]);
+    grid.rebuild();
+
+    // 越界、反转与非有限坐标操作零 panic。
+    assert!(!grid.apply_dynamic_obstacle_rect(
+        GridCoord::new(50, 50),
+        GridCoord::new(100, 100),
+        true,
+    ));
+    assert!(!grid.set_rect_traversal_cost(
+        GridCoord::new(50, 50),
+        GridCoord::new(100, 100),
+        200,
+    ));
+    assert_eq!(grid.world_to_grid(Vec2::new(f32::NAN, 1.0)), None);
+    assert_eq!(grid.world_to_grid(Vec2::new(f32::INFINITY, 1.0)), None);
+    assert_eq!(grid.world_to_grid(Vec2::new(1e30, 1e30)), None);
+    assert_eq!(grid.sample_flow_vec2(Vec2::new(f32::NAN, f32::NEG_INFINITY)), Vec2::ZERO);
+
+    // 畸形群集输入：混入 NaN/Inf 位置、负半径、NaN 半径、负/NaN 权重，正常单位不被污染且零 panic。
+    let malformed_bodies = [
+        CircleBody {
+            position: Vec2::new(2.5, 2.5),
+            radius: 0.4,
+        },
+        CircleBody {
+            position: Vec2::new(f32::NAN, 2.5),
+            radius: 0.4,
+        },
+        CircleBody {
+            position: Vec2::new(2.7, 2.5),
+            radius: -1.5,
+        },
+        CircleBody {
+            position: Vec2::new(f32::INFINITY, f32::NEG_INFINITY),
+            radius: f32::NAN,
+        },
+        CircleBody {
+            position: Vec2::new(2.6, 2.5),
+            radius: f32::INFINITY,
+        },
+    ];
+    let mut spatial = SpatialHashGrid::new(1.0);
+    let mut scratch = CrowdFlowScratch::with_capacity(malformed_bodies.len());
+    let mut out = Vec::with_capacity(malformed_bodies.len());
+    compute_crowd_velocities_into(
+        &grid,
+        &mut spatial,
+        &malformed_bodies,
+        4.0,
+        2.0,
+        &mut scratch,
+        &mut out,
+    );
+    assert_eq!(out.len(), malformed_bodies.len());
+    for (idx, vel) in out.iter().enumerate() {
+        assert!(vel.is_finite(), "crowd vel[{idx}] must be finite: {vel:?}");
+    }
+    assert_eq!(out[1], Vec2::ZERO, "NaN-positioned unit must output zero velocity");
+    assert_eq!(out[3], Vec2::ZERO, "Inf-positioned unit must output zero velocity");
+    assert!(
+        out[0].length() > 0.1,
+        "valid unit must remain uncontaminated and retain flow velocity"
+    );
+
+    // 负/非有限 separation_weight 与 move_speed 清洗。
+    let neg_weight_vel = combine_flow_and_separation(
+        &grid,
+        Vec2::new(2.5, 2.5),
+        4.0,
+        Vec2::new(1.0, 0.0),
+        -10.0,
+    );
+    assert!(neg_weight_vel.is_finite());
+    assert_eq!(
+        combine_flow_and_separation(
+            &grid,
+            Vec2::new(f32::NAN, 0.0),
+            f32::INFINITY,
+            Vec2::new(f32::NAN, f32::INFINITY),
+            f32::NAN,
+        ),
+        Vec2::ZERO
+    );
+
+    // 2. NavMesh 烘焙畸形输入拦截（非有限顶点、非法坡度/爬升/细节参数）。
+    let mut bad_geom = NavMeshInputGeometry::new();
+    bad_geom.add_triangle(
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(f32::NAN, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    assert!(matches!(
+        bake_navmesh(&bad_geom, &NavMeshBakeConfig::default()),
+        Err(NavMeshError::InvalidBakeConfig(_))
+    ));
+
+    let good_geom = build_courtyard_whitebox_geometry();
+    let mut bad_cfg = courtyard_bake_config();
+    bad_cfg.walkable_climb = -0.5;
+    assert!(matches!(
+        bake_navmesh(&good_geom, &bad_cfg),
+        Err(NavMeshError::InvalidBakeConfig(_))
+    ));
+    let mut bad_slope = courtyard_bake_config();
+    bad_slope.walkable_slope_angle_rad = f32::NAN;
+    assert!(matches!(
+        bake_navmesh(&good_geom, &bad_slope),
+        Err(NavMeshError::InvalidBakeConfig(_))
+    ));
+
+    // 3. NavRuntime 畸形坐标、非有限成本与非法配置清洗零 panic。
+    let asset = bake_navmesh(&good_geom, &courtyard_bake_config())
+        .unwrap_or_else(|err| panic!("bake good courtyard failed: {err}"));
+    let mut runtime = NavRuntime::new(f32::NAN);
+    let _island = runtime
+        .add_island(&asset, Vec3::new(f32::NAN, f32::INFINITY, 0.0), f32::NAN)
+        .unwrap_or_else(|err| panic!("sanitized add_island failed: {err}"));
+    let _bad_link = runtime.add_animation_link(
+        (Vec3::new(f32::NAN, 0.0, 1.0), Vec3::new(1.0, f32::INFINITY, 1.0)),
+        (Vec3::new(2.0, 0.0, 1.0), Vec3::new(2.0, 0.0, f32::NEG_INFINITY)),
+        0,
+        f32::NAN,
+        true,
+    );
+    let _neg_cost_link = runtime.add_animation_link(
+        (Vec3::new(1.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 2.0)),
+        (Vec3::new(2.0, 0.0, 1.0), Vec3::new(2.0, 0.0, 2.0)),
+        1,
+        -99.0,
+        false,
+    );
+
+    let agent = runtime.add_agent(
+        Vec3::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY),
+        NavAgentConfig {
+            radius: -2.0,
+            desired_speed: f32::NAN,
+            max_speed: f32::NEG_INFINITY,
+            target_reached_distance: Some(f32::NAN),
+        },
+    );
+    assert!(
+        runtime
+            .set_agent_target(agent, Some(Vec3::new(f32::NAN, 0.0, f32::INFINITY)))
+            .is_ok()
+    );
+    assert!(
+        runtime
+            .sync_agent_state(
+                agent,
+                Vec3::new(f32::NAN, 0.0, 0.0),
+                Vec3::new(f32::INFINITY, f32::NAN, 0.0),
+            )
+            .is_ok()
+    );
+    let clamped_pos = runtime
+        .sync_agent_state_clamped(
+            agent,
+            Vec3::new(f32::INFINITY, f32::NAN, 0.0),
+            Vec3::new(f32::NAN, 1.0, 0.0),
+        )
+        .unwrap_or_else(|err| panic!("clamped sync failed: {err}"));
+    assert!(clamped_pos.is_finite());
+
+    runtime.step(f32::NAN);
+    runtime.step(-1.0);
+    let vel = runtime.desired_velocity(agent).unwrap_or(Vec3::ZERO);
+    assert!(vel.is_finite());
+    let integrated = runtime
+        .integrate_agent_motion(agent, f32::NAN)
+        .unwrap_or_else(|err| panic!("integrate with NaN dt failed: {err}"));
+    assert!(integrated.is_finite());
+
+    assert!(
+        runtime
+            .clamp_position_to_navmesh(Vec3::NAN, Vec3::INFINITY)
+            .is_finite()
+    );
+    assert!(matches!(
+        runtime.sample_point(Vec3::new(f32::NAN, 0.0, 0.0)),
+        Err(NavMeshError::SamplePointFailed(_))
+    ));
+    assert!(matches!(
+        runtime.find_path(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::new(2.0, 0.0, 2.0)),
+        Err(NavMeshError::SamplePointFailed(_))
+    ));
+    assert!(matches!(
+        runtime.find_path_with_fallback(Vec3::new(2.0, 0.0, 2.0), Vec3::new(f32::INFINITY, 0.0, 0.0)),
+        Err(NavMeshError::SamplePointFailed(_))
+    ));
 }

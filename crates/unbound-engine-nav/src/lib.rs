@@ -15,16 +15,16 @@ pub mod scheduler;
 
 pub use flow_field::{
     CARDINAL_COST, CrowdFlowScratch, DEFAULT_REBUILD_INTERVAL_TICKS, DEFAULT_WALKABLE_COST,
-    DIAGONAL_COST, FlowDir, FlowFieldError, FlowFieldGrid, GridCoord, IMPASSABLE_CELL,
-    UNREACHABLE_COST, combine_flow_and_separation, compute_crowd_velocities,
+    DIAGONAL_COST, DirtyRegion, FlowDir, FlowFieldError, FlowFieldGrid, GridCoord,
+    IMPASSABLE_CELL, UNREACHABLE_COST, combine_flow_and_separation, compute_crowd_velocities,
     compute_crowd_velocities_into,
 };
 pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};
 pub use navmesh::{
     AnimationLinkArcSample, AnimationLinkPhase, DEADLOCK_STALL_TICKS, NAVMESH_FORMAT_VERSION,
     NAVMESH_MAGIC, NavAgentConfig, NavMeshAsset, NavMeshBakeConfig, NavMeshError,
-    NavMeshHeightAsset, NavMeshHeightPolygon, NavMeshInputGeometry, NavPathStep, NavRuntime,
-    YUpCoordinateSystem, bake_navmesh, sample_link_arc,
+    NavMeshHeightAsset, NavMeshHeightPolygon, NavMeshInputGeometry, NavPathFallbackResult,
+    NavPathStep, NavRuntime, YUpCoordinateSystem, bake_navmesh, sample_link_arc,
 };
 pub use scheduler::{ScheduledEntity, SchedulerError, StaggeredScheduler, is_due_on_tick};
 
