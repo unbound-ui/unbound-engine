@@ -86,8 +86,9 @@ pub mod prelude {
         PieParticipant, SpatialHashGrid, SpatialHashGrid3D, Transform, Vec2, Vec3, World,
     };
     pub use unbound_engine_render::{
-        CameraObstacleQuery, FollowCameraConfig, FollowCameraRig, SceneRenderer, ShakePreset,
-        SpringArmConfig, SpringArmState, ViewportBridge, ViewportBridgeConfig,
+        CameraObstacleQuery, FollowCameraConfig, FollowCameraRig, MaterialHandle, RenderLayerMask,
+        SceneRenderer, ShakePreset, SpringArmConfig, SpringArmState, ViewportBridge,
+        ViewportBridgeConfig,
     };
     pub use unbound_engine_ui::{InputMapper, LocalePreference};
     pub use unbound_gpu::ViewportId;

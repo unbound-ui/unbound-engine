@@ -1,5 +1,6 @@
 //! `unbound-engine-render` 纯 CPU 无头集成测试与架构红线验收。
 
+mod layer_mask_and_material_handle;
 mod w5_lights;
 
 use std::fs;

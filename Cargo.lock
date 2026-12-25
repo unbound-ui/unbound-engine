@@ -3365,7 +3365,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-core"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=321862a96cca80fec4e7e21073179e0287a95282#321862a96cca80fec4e7e21073179e0287a95282"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=306cffc11cd9cc8a1875511fbc9c45269a468a9f#306cffc11cd9cc8a1875511fbc9c45269a468a9f"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
@@ -3375,10 +3375,11 @@ dependencies = [
 [[package]]
 name = "unbound-3d-host"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=321862a96cca80fec4e7e21073179e0287a95282#321862a96cca80fec4e7e21073179e0287a95282"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=306cffc11cd9cc8a1875511fbc9c45269a468a9f#306cffc11cd9cc8a1875511fbc9c45269a468a9f"
 dependencies = [
  "ash",
  "unbound-3d-core",
+ "unbound-3d-pipelines",
  "unbound-3d-render",
  "unbound-app",
  "unbound-gpu",
@@ -3386,21 +3387,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "unbound-3d-render"
+name = "unbound-3d-pipelines"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=321862a96cca80fec4e7e21073179e0287a95282#321862a96cca80fec4e7e21073179e0287a95282"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=306cffc11cd9cc8a1875511fbc9c45269a468a9f#306cffc11cd9cc8a1875511fbc9c45269a468a9f"
 dependencies = [
  "ash",
  "bytemuck",
  "glam 0.33.12",
  "serde",
+ "serde_json",
+ "unbound-3d-core",
+ "unbound-3d-render",
+]
+
+[[package]]
+name = "unbound-3d-render"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=306cffc11cd9cc8a1875511fbc9c45269a468a9f#306cffc11cd9cc8a1875511fbc9c45269a468a9f"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "glam 0.33.12",
+ "serde",
+ "serde_json",
  "unbound-3d-core",
 ]
 
 [[package]]
 name = "unbound-3d-ui"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=321862a96cca80fec4e7e21073179e0287a95282#321862a96cca80fec4e7e21073179e0287a95282"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=306cffc11cd9cc8a1875511fbc9c45269a468a9f#306cffc11cd9cc8a1875511fbc9c45269a468a9f"
 dependencies = [
  "accesskit",
  "unbound-3d-core",

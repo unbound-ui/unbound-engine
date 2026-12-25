@@ -15,7 +15,9 @@ use unbound_engine_core::{
 use unbound_engine_input::{InputPlugin, InputRuntime};
 use unbound_engine_nav::{FlowFieldGrid, NavPlugin, NavRuntime, StaggeredScheduler};
 use unbound_engine_physics::{KccState, PhysicsConfig, PhysicsPlugin, PhysicsWorld};
-use unbound_engine_render::RenderExtractPlugin;
+use unbound_engine_render::{
+    MaterialHandle, RenderExtractPlugin, RenderLayerMask, RetainedRenderWorld,
+};
 use unbound_engine_ui::UiPlugin;
 
 /// 默认固定步长时钟种子（用于未显式指定随机种子的标准装配）。
@@ -150,7 +152,7 @@ pub fn assemble_headless_app(rng_seed: u64) -> EngineApp {
 /// 计算 [`EngineApp`] 中核心 ECS 实体与基础组件的 32 字节确定性 `BLAKE3` 哈希（`ecs_hash`）。
 ///
 /// 严格按实体 ID 升序遍历，规范化 `-0.0` 与 `NaN`，覆盖实体数量、核心位姿、层级关系、
-/// 实体状态位标志与运动学角色控制器运行态。
+/// 实体状态位标志、渲染层掩码与通用材质句柄、运动学角色控制器运行态以及保留式渲染世界状态。
 #[must_use]
 pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     let mut hasher = Blake3Hasher::new();
@@ -161,7 +163,7 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     let entities = world.entities_sorted();
     hasher.write_u64(entities.len() as u64);
 
-    for entity in entities {
+    for &entity in &entities {
         hasher.write_u64(entity.to_bits().get());
 
         if let Ok(transform) = world.get::<Transform>(entity) {
@@ -221,6 +223,49 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
             hasher.write_u32(u32::from(kcc.coyote_ticks_remaining));
             hasher.write_u32(u32::from(kcc.jump_buffer_ticks_remaining));
             hasher.write_u32(u32::from(kcc.suppress_snap_ticks));
+        } else {
+            hasher.write_bool(false);
+        }
+    }
+
+    // 稀疏尾部扩展：仅当存在渲染分层/材质句柄或保留式渲染世界非空时写入域分离段，
+    // 既保证新状态完整纳入确定性哈希，又与既有无渲染组件 `.replay` 黄金样本逐字节兼容。
+    let retained_state = app
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .filter(|retained| !retained.is_empty())
+        .map(RetainedRenderWorld::state_hash);
+    let has_render_metadata = retained_state.is_some()
+        || entities.iter().any(|&entity| {
+            world.get::<RenderLayerMask>(entity).is_ok()
+                || world.get::<MaterialHandle>(entity).is_ok()
+        });
+
+    if has_render_metadata {
+        hasher.write_bytes(b"unbound-engine:render-layer-material:v1");
+        for &entity in &entities {
+            let layer_mask = world.get::<RenderLayerMask>(entity).ok();
+            let material_handle = world.get::<MaterialHandle>(entity).ok();
+            if layer_mask.is_none() && material_handle.is_none() {
+                continue;
+            }
+            hasher.write_u64(entity.to_bits().get());
+            if let Some(mask) = layer_mask {
+                hasher.write_bool(true);
+                hasher.write_u64(mask.raw());
+            } else {
+                hasher.write_bool(false);
+            }
+            if let Some(material) = material_handle {
+                hasher.write_bool(true);
+                hasher.write_u32(material.raw());
+            } else {
+                hasher.write_bool(false);
+            }
+        }
+        if let Some(state_hash) = retained_state {
+            hasher.write_bool(true);
+            hasher.write_bytes(&state_hash);
         } else {
             hasher.write_bool(false);
         }

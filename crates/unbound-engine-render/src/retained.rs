@@ -9,12 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use unbound_3d_core::{BoundsMode, Mat3x4};
+use unbound_3d_core::{BoundsMode, Mat3x4, MaterialHandle, RenderLayerMask};
 use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_render::{MeshId, SceneInstance};
 use unbound_engine_core::{
-    DirtyDomain, DirtySet, Entity, EntityFlags, GlobalTransform, Parent, PreviousTransform,
-    Transform, World,
+    Blake3Hasher, DirtyDomain, DirtySet, Entity, EntityFlags, GlobalTransform, Parent,
+    PieParticipant, PreviousTransform, Transform, World,
 };
 
 use crate::visibility::{RenderLayer, RenderVisibility, VisibilityPolicy};
@@ -217,11 +217,23 @@ struct RetainedEntry {
     instance: SceneInstance,
 }
 
+#[derive(Debug, Clone)]
+struct RetainedPieSnapshot {
+    entries: BTreeMap<Entity, RetainedEntry>,
+    next_instance_id: u32,
+    frame_index: u64,
+    last_policy_revision: u64,
+    instances_revision: u64,
+    last_pushed_instances_revision: u64,
+    last_pushed_skin_revision: u64,
+    last_stats: RenderExtractStats,
+}
+
 /// 基于 `DirtySet` 的保留式 ECS -> `unbound-3d` 实例增量同步世界。
 ///
 /// 内部使用 `BTreeMap<Entity, RetainedEntry>` 按实体位序确定性保留实例状态，
 /// 仅在实体进入 `DirtyDomain::Transform` 或 `DirtyDomain::Render` 时执行 O(1) 单实体组件读取与更新。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RetainedRenderWorld {
     entries: BTreeMap<Entity, RetainedEntry>,
     next_instance_id: u32,
@@ -231,6 +243,24 @@ pub struct RetainedRenderWorld {
     last_pushed_instances_revision: u64,
     last_pushed_skin_revision: u64,
     last_stats: RenderExtractStats,
+    pie_snapshot: Option<Box<RetainedPieSnapshot>>,
+}
+
+impl Clone for RetainedRenderWorld {
+    fn clone(&self) -> Self {
+        // 克隆运行态数据时不携带内部 PIE 快照，避免外层容器快照嵌套冗余内存。
+        Self {
+            entries: self.entries.clone(),
+            next_instance_id: self.next_instance_id,
+            frame_index: self.frame_index,
+            last_policy_revision: self.last_policy_revision,
+            instances_revision: self.instances_revision,
+            last_pushed_instances_revision: self.last_pushed_instances_revision,
+            last_pushed_skin_revision: self.last_pushed_skin_revision,
+            last_stats: self.last_stats,
+            pie_snapshot: None,
+        }
+    }
 }
 
 impl Default for RetainedRenderWorld {
@@ -265,6 +295,7 @@ impl RetainedRenderWorld {
                 policy_resync_triggered: false,
                 host_instances_pushed: false,
             },
+            pie_snapshot: None,
         }
     }
 
@@ -302,6 +333,22 @@ impl RetainedRenderWorld {
         self.entries.get(&entity).map(|entry| &entry.instance)
     }
 
+    /// 查询指定实体当前同步的 64 位 [`RenderLayerMask`]。
+    #[must_use]
+    pub fn layer_mask_of(&self, entity: Entity) -> Option<RenderLayerMask> {
+        self.entries
+            .get(&entity)
+            .map(|entry| entry.instance.layer_mask)
+    }
+
+    /// 查询指定实体当前同步的通用 [`MaterialHandle`]。
+    #[must_use]
+    pub fn material_handle_of(&self, entity: Entity) -> Option<MaterialHandle> {
+        self.entries
+            .get(&entity)
+            .map(|entry| entry.instance.material_handle)
+    }
+
     /// 按确定性 `Entity` 升序导出全部保留的 [`SceneInstance`]（含显隐位）。
     #[must_use]
     pub fn snapshot_instances(&self) -> Vec<SceneInstance> {
@@ -318,6 +365,95 @@ impl RetainedRenderWorld {
             .collect()
     }
 
+    /// 按确定性 `Entity` 升序导出可见且与指定 64 位 [`RenderLayerMask`] 相交的 [`SceneInstance`]。
+    #[must_use]
+    pub fn visible_instances_in_layer(&self, mask: RenderLayerMask) -> Vec<SceneInstance> {
+        self.entries
+            .values()
+            .filter(|entry| entry.instance.visible && entry.instance.layer_mask.intersects(mask))
+            .map(|entry| entry.instance)
+            .collect()
+    }
+
+    /// 计算保留式渲染世界的 32 字节确定性 `BLAKE3` 状态哈希。
+    ///
+    /// 严格按 `Entity` 升序覆盖每个保留实例的网格、变换、材质调制、64 位 [`RenderLayerMask`]、
+    /// 通用 [`MaterialHandle`]、阴影/显隐状态与蒙皮参数，供 `LayeredWorldHash` 与 PIE 零残留校验消费。
+    #[must_use]
+    pub fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_u32(self.next_instance_id);
+        hasher.write_u64(self.instances_revision);
+        hasher.write_u64(self.last_policy_revision);
+        hasher.write_u64(self.entries.len() as u64);
+
+        for (&entity, entry) in &self.entries {
+            hasher.write_u64(entity.to_bits().get());
+            hasher.write_u32(entry.instance_id);
+            hasher.write_u32(entry.layers.bits());
+            match entry.group_id {
+                Some(gid) => {
+                    hasher.write_bool(true);
+                    hasher.write_u32(gid);
+                }
+                None => hasher.write_bool(false),
+            }
+            hasher.write_bool(entry.local_visible);
+
+            let inst = &entry.instance;
+            hasher.write_u32(inst.instance_id);
+            hasher.write_u32(inst.mesh_id.raw());
+            for col in &inst.model_matrix {
+                for &v in col {
+                    hasher.write_f32(v);
+                }
+            }
+            for &v in &inst.base_color_tint {
+                hasher.write_f32(v);
+            }
+            for &v in &inst.material_params {
+                hasher.write_f32(v);
+            }
+            hasher.write_bool(inst.cast_shadow);
+            hasher.write_bool(inst.visible);
+            hasher.write_u64(inst.layer_mask.raw());
+            hasher.write_u32(inst.material_handle.raw());
+            match inst.skin_palette_offset {
+                Some(offset) => {
+                    hasher.write_bool(true);
+                    hasher.write_u32(offset);
+                }
+                None => hasher.write_bool(false),
+            }
+            match inst.bounds_mode {
+                BoundsMode::ConservativeStatic { padding } => {
+                    hasher.write_u32(0);
+                    hasher.write_f32(padding);
+                }
+                BoundsMode::PerJointUnion { world_bounds } => {
+                    hasher.write_u32(1);
+                    match world_bounds {
+                        Some(aabb) => {
+                            hasher.write_bool(true);
+                            for &v in &aabb.min {
+                                hasher.write_f32(v);
+                            }
+                            for &v in &aabb.max {
+                                hasher.write_f32(v);
+                            }
+                        }
+                        None => hasher.write_bool(false),
+                    }
+                }
+                BoundsMode::Disabled => {
+                    hasher.write_u32(2);
+                }
+            }
+        }
+
+        hasher.finalize()
+    }
+
     /// 清空保留表并递增修订号。
     pub fn clear(&mut self) {
         if !self.entries.is_empty() {
@@ -328,7 +464,14 @@ impl RetainedRenderWorld {
 
     /// PIE 退出或场景重建时彻底清空保留表、实例计数与同步游标（零残留）。
     pub fn reset_for_pie(&mut self) {
-        *self = Self::new();
+        self.entries.clear();
+        self.next_instance_id = 1;
+        self.frame_index = 0;
+        self.last_policy_revision = 0;
+        self.instances_revision = 0;
+        self.last_pushed_instances_revision = 0;
+        self.last_pushed_skin_revision = 0;
+        self.last_stats = RenderExtractStats::default();
     }
 
     /// PIE 退出时同步清空本地保留表与宿主视口控制器的实例、骨骼池及相机状态。
@@ -413,6 +556,15 @@ impl RetainedRenderWorld {
                 .get::<RenderSkinning>(entity)
                 .map(|r| *r)
                 .unwrap_or_default();
+            // 优先使用实体显式挂载的 64 位 RenderLayerMask；未挂载时由 RenderVisibility::layers 无损升宽。
+            let layer_mask = world
+                .get::<RenderLayerMask>(entity)
+                .map(|r| *r)
+                .unwrap_or_else(|_| RenderLayerMask::from_raw(u64::from(vis.layers.bits())));
+            let material_handle = world
+                .get::<MaterialHandle>(entity)
+                .map(|r| *r)
+                .unwrap_or(MaterialHandle::INVALID);
 
             let local_visible = vis.visible && flag_visible;
             let effective_visible = policy.evaluate(local_visible, vis.layers, vis.group_id);
@@ -430,6 +582,8 @@ impl RetainedRenderWorld {
                 .with_material_params(mat.roughness_scale, mat.metallic_offset, mat.emissive_scale)
                 .with_cast_shadow(vis.cast_shadow)
                 .with_visible(effective_visible)
+                .with_layer_mask(layer_mask)
+                .with_material_handle(material_handle)
                 .with_skin_palette_offset(skin.skin_palette_offset)
                 .with_bounds_mode(skin.bounds_mode);
 
@@ -513,6 +667,46 @@ impl RetainedRenderWorld {
         }
 
         pushed
+    }
+}
+
+impl PieParticipant for RetainedRenderWorld {
+    fn participant_name(&self) -> &'static str {
+        "retained_render_world"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(Box::new(RetainedPieSnapshot {
+            entries: self.entries.clone(),
+            next_instance_id: self.next_instance_id,
+            frame_index: self.frame_index,
+            last_policy_revision: self.last_policy_revision,
+            instances_revision: self.instances_revision,
+            last_pushed_instances_revision: self.last_pushed_instances_revision,
+            last_pushed_skin_revision: self.last_pushed_skin_revision,
+            last_stats: self.last_stats,
+        }));
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.reset_for_pie();
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(saved) = self.pie_snapshot.take() {
+            self.entries = saved.entries;
+            self.next_instance_id = saved.next_instance_id;
+            self.frame_index = saved.frame_index;
+            self.last_policy_revision = saved.last_policy_revision;
+            self.instances_revision = saved.instances_revision;
+            self.last_pushed_instances_revision = saved.last_pushed_instances_revision;
+            self.last_pushed_skin_revision = saved.last_pushed_skin_revision;
+            self.last_stats = saved.last_stats;
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        RetainedRenderWorld::state_hash(self)
     }
 }
 
