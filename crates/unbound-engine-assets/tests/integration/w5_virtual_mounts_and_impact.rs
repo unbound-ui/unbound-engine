@@ -135,7 +135,8 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
         .expect("mount mod_alpha");
 
     assert_eq!(stack.mount_count(), 4);
-    let mount_order: Vec<&str> = stack.mounts().iter().map(|d| d.mount_id.as_str()).collect();
+    let mounts = stack.mounts();
+    let mount_order: Vec<&str> = mounts.iter().map(|d| d.mount_id.as_str()).collect();
     // Strict descending order by (priority, mount_id).
     assert_eq!(
         mount_order,
