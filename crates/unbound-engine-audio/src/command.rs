@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use unbound_engine_core::Vec3;
 
 use crate::bus::AudioBus;
+use crate::priority_group::PriorityGroupPolicy;
 use crate::reverb::ReverbZone;
+use crate::spatial::sanitize_attenuation_rolloff;
 use crate::synth::SfxPatch;
 
 /// 短音效静态解码阈值（小于 `5.0` 秒走 `StaticSoundData`）。
@@ -165,6 +167,10 @@ pub enum AttenuationCurve {
     Linear,
     /// 反距离衰减（末尾 `10%` 距离平滑归零）。
     InverseDistance,
+    /// 反比钳制衰减（支持可调滚降系数并在 `[min_distance, max_distance]` 内钳制，末尾 `10%` 平滑归零）。
+    InverseClamped,
+    /// 指数衰减曲线（按参考距离与滚降指数平滑衰减，末尾 `10%` 平滑归零）。
+    Exponential,
     /// 对数截断衰减（末尾 `10%` 距离平滑归零）。
     LogarithmicCutoff,
 }
@@ -173,6 +179,20 @@ impl AttenuationCurve {
     /// 在纯 CPU 侧计算给定距离下的衰减增益（单调非增，范围 `0.0..=1.0`）。
     #[must_use]
     pub fn compute_gain(self, distance: f32, min_distance: f32, max_distance: f32) -> f32 {
+        self.compute_gain_with_rolloff(distance, min_distance, max_distance, 1.0)
+    }
+
+    /// 在纯 CPU 侧按可调滚降系数计算给定距离下的衰减增益（单调非增，范围 `0.0..=1.0`）。
+    ///
+    /// 对非有限距离/参考距离/最大距离、负距离、零或负最大距离、倒置区间及畸形滚降系数均执行零 panic 清洗与确定性钳制。
+    #[must_use]
+    pub fn compute_gain_with_rolloff(
+        self,
+        distance: f32,
+        min_distance: f32,
+        max_distance: f32,
+        rolloff: f32,
+    ) -> f32 {
         if !distance.is_finite() || !min_distance.is_finite() || !max_distance.is_finite() {
             return 0.0;
         }
@@ -189,13 +209,24 @@ impl AttenuationCurve {
             return 1.0;
         }
 
+        let clean_rolloff = sanitize_attenuation_rolloff(rolloff);
         let span = max_distance - min_d;
         let normalized = ((clamped_distance - min_d) / span).clamp(0.0, 1.0);
         let raw = match self {
-            Self::Linear => 1.0 - normalized,
+            Self::Linear => (1.0 - normalized).powf(clean_rolloff),
             Self::InverseDistance => {
                 let ref_d = min_d.max(0.25);
                 ref_d / (ref_d + (clamped_distance - min_d))
+            }
+            Self::InverseClamped => {
+                let ref_d = min_d.max(0.25);
+                let excess = (clamped_distance - min_d).clamp(0.0, span);
+                ref_d / (ref_d + clean_rolloff * excess)
+            }
+            Self::Exponential => {
+                let ref_d = min_d.max(0.25);
+                let ratio = (ref_d + (clamped_distance - min_d)) / ref_d;
+                ratio.powf(-clean_rolloff)
             }
             Self::LogarithmicCutoff => {
                 let k = 9.0_f32;
@@ -737,6 +768,12 @@ pub struct AudioPlayRequest {
     pub apply_pitch_jitter: bool,
     /// 显式覆盖生命周期估算时长（秒，主要用于无头占位或外部资产）。
     pub duration_override_secs: Option<f32>,
+    /// 可选 3D 声源瞬时速度（米/秒，用于多普勒频移计算）。
+    pub source_velocity: Option<Vec3>,
+    /// 可选优先级语音组名称（命中已注册组时启用组级并发限流与固定刻冷却）。
+    pub priority_group: Option<String>,
+    /// 可选单声部优先级覆盖值（数值越大优先级越高，覆盖组默认优先级）。
+    pub voice_priority: Option<i32>,
 }
 
 impl AudioPlayRequest {
@@ -755,6 +792,9 @@ impl AudioPlayRequest {
             occlusion: None,
             apply_pitch_jitter,
             duration_override_secs: None,
+            source_velocity: None,
+            priority_group: None,
+            voice_priority: None,
         }
     }
 
@@ -841,6 +881,27 @@ impl AudioPlayRequest {
         self.duration_override_secs = Some(duration_secs);
         self
     }
+
+    /// 设置 3D 声源瞬时速度（米/秒，用于多普勒频移计算）。
+    #[must_use]
+    pub const fn with_source_velocity(mut self, velocity: Vec3) -> Self {
+        self.source_velocity = Some(velocity);
+        self
+    }
+
+    /// 绑定目标优先级语音组名称。
+    #[must_use]
+    pub fn with_priority_group(mut self, group: impl Into<String>) -> Self {
+        self.priority_group = Some(group.into());
+        self
+    }
+
+    /// 设置单声部优先级覆盖值（数值越大优先级越高）。
+    #[must_use]
+    pub const fn with_voice_priority(mut self, priority: i32) -> Self {
+        self.voice_priority = Some(priority);
+        self
+    }
 }
 
 /// 发往音频服务的命令类型。
@@ -897,6 +958,10 @@ pub enum AudioCommand {
         /// 平滑过渡时长（秒）。
         transition_secs: f32,
     },
+    /// 注册或覆盖优先级语音组策略。
+    RegisterPriorityGroup(PriorityGroupPolicy),
+    /// 移除指定优先级语音组。
+    RemovePriorityGroup(String),
 }
 
 /// 在 `FixedUpdate` 阶段发射、在 `Update` 阶段统一消费的带 `sim_tick` 幂等音频事件。

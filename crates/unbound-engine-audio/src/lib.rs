@@ -5,9 +5,11 @@ pub mod bus;
 pub mod command;
 pub mod dsp;
 pub mod output;
+pub mod priority_group;
 pub mod reverb;
 pub mod service;
 pub mod snapshot;
+pub mod spatial;
 pub mod synth;
 pub mod telemetry;
 
@@ -32,6 +34,10 @@ pub use dsp::{
     MAX_DSP_SAMPLE_RATE_HZ, MIN_DSP_SAMPLE_RATE_HZ, OnePoleLowPass, SoftLimiter,
 };
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
+pub use priority_group::{
+    ActiveGroupVoice, DEFAULT_PRIORITY_GROUP_FADE_OUT_MS, PriorityGroupAllocation,
+    PriorityGroupDecision, PriorityGroupPolicy, VoicePriorityGroupController,
+};
 pub use reverb::{
     AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
     DEFAULT_REVERB_SMOOTHING_SECS, MultiObstacleEvaluation, OcclusionSmoother, ReverbBlendResult,
@@ -45,6 +51,13 @@ pub use service::{
 pub use snapshot::{
     AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
     MAX_SNAPSHOT_TRANSITION_SECS,
+};
+pub use spatial::{
+    DEFAULT_ATTENUATION_ROLLOFF, DEFAULT_DOPPLER_FACTOR, DEFAULT_MAX_DOPPLER_PITCH,
+    DEFAULT_MIN_DOPPLER_PITCH, DEFAULT_SPEED_OF_SOUND_MPS, DopplerConfig, DopplerEvaluation,
+    MAX_ALLOWED_DOPPLER_PITCH, MAX_ATTENUATION_ROLLOFF, MAX_DOPPLER_FACTOR,
+    MAX_SPEED_OF_SOUND_MPS, MIN_ALLOWED_DOPPLER_PITCH, MIN_ATTENUATION_ROLLOFF,
+    MIN_SPEED_OF_SOUND_MPS, compute_doppler_pitch, sanitize_attenuation_rolloff,
 };
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
