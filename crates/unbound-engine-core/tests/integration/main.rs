@@ -856,9 +856,18 @@ fn rng_fork_stream_isolates_parent_is_bit_deterministic_and_statistically_indepe
     let avg_hamming = (total_hamming as f64) / n;
 
     assert_eq!(exact_u64_matches, 0);
-    assert!((0.45..=0.55).contains(&mean_x), "unexpected mean_x={mean_x}");
-    assert!((0.45..=0.55).contains(&mean_y), "unexpected mean_y={mean_y}");
-    assert!(corr.abs() < 0.08, "distinct forked streams must be uncorrelated, got r={corr}");
+    assert!(
+        (0.45..=0.55).contains(&mean_x),
+        "unexpected mean_x={mean_x}"
+    );
+    assert!(
+        (0.45..=0.55).contains(&mean_y),
+        "unexpected mean_y={mean_y}"
+    );
+    assert!(
+        corr.abs() < 0.08,
+        "distinct forked streams must be uncorrelated, got r={corr}"
+    );
     assert!(
         (28.0..=36.0).contains(&avg_hamming),
         "expected ~32 differing bits per u64, got {avg_hamming}"
@@ -874,7 +883,10 @@ fn spatial_grid_2d_and_3d_range_queries_match_brute_force_with_zero_steady_state
     for idx in 0..256_u64 {
         // Intentionally repeat some IDs to verify deterministic deduplication.
         let id = if idx % 16 == 0 { idx / 2 } else { idx };
-        let pos = Vec2::new(rng.next_range_f32(-20.0, 20.0), rng.next_range_f32(-20.0, 20.0));
+        let pos = Vec2::new(
+            rng.next_range_f32(-20.0, 20.0),
+            rng.next_range_f32(-20.0, 20.0),
+        );
         entries_2d.push((id, pos));
         grid_2d.insert(id, pos);
     }
@@ -898,7 +910,10 @@ fn spatial_grid_2d_and_3d_range_queries_match_brute_force_with_zero_steady_state
     let mut aabb_queries_3d = Vec::with_capacity(500);
 
     for step in 0..500_usize {
-        let c2 = Vec2::new(rng.next_range_f32(-18.0, 18.0), rng.next_range_f32(-18.0, 18.0));
+        let c2 = Vec2::new(
+            rng.next_range_f32(-18.0, 18.0),
+            rng.next_range_f32(-18.0, 18.0),
+        );
         let r2 = if step == 0 {
             0.0
         } else if step == 1 {

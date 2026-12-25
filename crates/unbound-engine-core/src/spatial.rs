@@ -580,7 +580,11 @@ mod tests {
         grid3d.query_radius_into(Vec3::ZERO, 1.0, &mut out);
         assert_eq!(out, vec![3, 9]);
 
-        grid3d.query_aabb_into(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0), &mut out);
+        grid3d.query_aabb_into(
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+            &mut out,
+        );
         assert_eq!(out, vec![3, 9]);
     }
 
