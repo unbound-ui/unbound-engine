@@ -255,10 +255,10 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
         cfg,
     );
     // 沿面擦过时 penetration=2.0 或切角擦过时 penetration=0.0；
-    // 测试真正零穿透切角/切棱边界：从 (3, 3, 0) 到 (5, 1, 0) 精确切过棱 (4, 2, 0)。
+    // 测试真正零穿透切角/切棱边界：从 (3, 1, 0) 到 (5, 3, 0) 精确切过棱 (4, 2, 0)。
     let (edge_graze, edge_hits) = trace_occlusion_ray(
-        Vec3::new(3.0, 3.0, 0.0),
-        Vec3::new(5.0, 1.0, 0.0),
+        Vec3::new(3.0, 1.0, 0.0),
+        Vec3::new(5.0, 3.0, 0.0),
         &[wall],
         cfg,
     );
