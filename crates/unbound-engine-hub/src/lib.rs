@@ -4,6 +4,7 @@
 
 mod doctor;
 mod json;
+mod replay_diff;
 mod scaffold;
 
 use std::fmt;
@@ -19,9 +20,14 @@ use unbound_engine_input::{InputError, ReplayFile};
 pub use crate::doctor::{
     AssetInventory, DOCTOR_JSON_SCHEMA_VERSION, DoctorCheck, DoctorDiagnostic, DoctorOptions,
     DoctorReport, DoctorScope, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
-    run_doctor_with_options, run_project_doctor, run_workspace_doctor,
+    WorkspaceInvariantsReport, run_doctor_with_options, run_project_doctor, run_workspace_doctor,
 };
 use crate::json::JsonValue;
+pub use crate::replay_diff::{
+    DivergenceKind, REPLAY_DIFF_JSON_SCHEMA_VERSION, ReplayDiffReport, ReplayLayerDiffEntry,
+    ReplayLayeredDiff, ReplayMetadata, ReplaySourceKind, ReplayTickEntry, ReplayTimeline,
+    diff_replay_files, diff_replay_paths, diff_replay_timelines, format_hash_log_line,
+};
 pub use crate::scaffold::{
     ScaffoldFailure, ScaffoldOptions, ScaffoldReport, ScaffoldTemplate, scaffold_project,
 };
@@ -40,6 +46,8 @@ pub const EXIT_DOCTOR_FAILED: u8 = 5;
 pub const EXIT_SCAFFOLD_FAILED: u8 = 6;
 /// Standardized exit code for `.replay` decoding or integrity verification failures.
 pub const EXIT_REPLAY_FAILED: u8 = 7;
+/// Standardized exit code when `replay-diff` detects hash or timeline divergence.
+pub const EXIT_REPLAY_DIVERGED: u8 = 8;
 
 /// Marker type for the `unbound-engine-hub` CLI facade.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +90,20 @@ pub enum HubError {
     Asset(AssetError),
     /// Replay decoding or integrity verification error returned by `unbound-engine-input`.
     Replay(InputError),
+    /// Deterministic hash log parsing error while loading a `replay-diff` input.
+    ReplayLogInvalid {
+        /// Path of the malformed hash log.
+        path: String,
+        /// Deterministic parse error description.
+        message: String,
+    },
+    /// `replay-diff` detected a divergence between two valid replays or hash logs.
+    ReplayDiverged {
+        /// Pre-formatted diff report (plain text or JSON).
+        report: String,
+        /// Earliest divergent tick observed, if any.
+        first_divergent_tick: Option<u64>,
+    },
 }
 
 impl HubError {
@@ -94,7 +116,8 @@ impl HubError {
             Self::ValidationFailed { .. } | Self::Asset(_) => EXIT_VALIDATION_FAILED,
             Self::DoctorFailed { .. } => EXIT_DOCTOR_FAILED,
             Self::ScaffoldFailed { .. } => EXIT_SCAFFOLD_FAILED,
-            Self::Replay(_) => EXIT_REPLAY_FAILED,
+            Self::Replay(_) | Self::ReplayLogInvalid { .. } => EXIT_REPLAY_FAILED,
+            Self::ReplayDiverged { .. } => EXIT_REPLAY_DIVERGED,
         }
     }
 }
@@ -106,11 +129,15 @@ impl fmt::Display for HubError {
             Self::Io { path, message } => write!(f, "io error at `{path}`: {message}"),
             Self::ValidationFailed { report, .. }
             | Self::DoctorFailed { report, .. }
-            | Self::ScaffoldFailed { report, .. } => {
+            | Self::ScaffoldFailed { report, .. }
+            | Self::ReplayDiverged { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
             Self::Replay(err) => write!(f, "{err}"),
+            Self::ReplayLogInvalid { path, message } => {
+                write!(f, "invalid replay hash log `{path}`: {message}")
+            }
         }
     }
 }
@@ -158,6 +185,7 @@ where
         "validate" => run_validate(rest),
         "cook" => run_cook(rest),
         "replay-inspect" => run_replay_inspect(rest),
+        "replay-diff" => run_replay_diff(rest),
         "examples" => run_examples(rest),
         "doctor" => run_doctor(rest, false),
         "preflight" => run_doctor(rest, true),
@@ -180,6 +208,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub validate <asset_dir> [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub cook <asset_dir> <out.ubpk> [--json]",
         "  unbound-engine-hub replay-inspect <file.replay> [--json]",
+        "  unbound-engine-hub replay-diff <expected> <actual> [--json]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
@@ -469,6 +498,46 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
     }
 
     Ok(lines.join("\n"))
+}
+
+fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
+    let mut positional: Vec<&str> = Vec::new();
+    let mut json_output = false;
+
+    for arg in args {
+        let arg = arg.as_str();
+        if arg == "--json" {
+            json_output = true;
+        } else if arg.starts_with('-') {
+            return Err(HubError::InvalidArguments(format!(
+                "unknown flag `{arg}` for `replay-diff`"
+            )));
+        } else {
+            positional.push(arg);
+        }
+    }
+
+    if positional.len() != 2 {
+        return Err(HubError::InvalidArguments(String::from(
+            "usage: unbound-engine-hub replay-diff <expected> <actual> [--json]",
+        )));
+    }
+
+    let report = diff_replay_paths(Path::new(positional[0]), Path::new(positional[1]))?;
+    let rendered = if json_output {
+        report.to_json_string()
+    } else {
+        report.to_plain_text()
+    };
+
+    if report.is_match() {
+        Ok(rendered)
+    } else {
+        Err(HubError::ReplayDiverged {
+            report: rendered,
+            first_divergent_tick: report.first_divergent_tick,
+        })
+    }
 }
 
 fn run_examples(args: &[String]) -> Result<String, HubError> {
@@ -923,7 +992,8 @@ fn encode_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_SCAFFOLD_FAILED, HubCli, HubError, run_hub_args,
+        EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_REPLAY_DIVERGED, EXIT_SCAFFOLD_FAILED, HubCli,
+        HubError, run_hub_args,
     };
 
     #[test]
@@ -943,6 +1013,7 @@ mod tests {
         assert!(help.contains("validate"));
         assert!(help.contains("cook"));
         assert!(help.contains("replay-inspect"));
+        assert!(help.contains("replay-diff"));
         assert!(help.contains("doctor"));
         assert!(help.contains("preflight"));
         assert!(help.contains("scaffold"));
@@ -970,6 +1041,14 @@ mod tests {
             run_hub_args(["scaffold", "demo", "--template", "unknown"]),
             Err(HubError::InvalidArguments(_))
         ));
+        assert!(matches!(
+            run_hub_args(["replay-diff", "only_one.replay"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            run_hub_args(["replay-diff", "--unknown"]),
+            Err(HubError::InvalidArguments(_))
+        ));
     }
 
     #[test]
@@ -982,8 +1061,15 @@ mod tests {
             code: "TARGET_NOT_EMPTY",
             report: String::new(),
         };
+        let diverged_err = HubError::ReplayDiverged {
+            report: String::new(),
+            first_divergent_tick: Some(60),
+        };
         assert_eq!(doctor_err.exit_code(), EXIT_DOCTOR_FAILED);
         assert_eq!(scaffold_err.exit_code(), EXIT_SCAFFOLD_FAILED);
+        assert_eq!(diverged_err.exit_code(), EXIT_REPLAY_DIVERGED);
         assert_ne!(doctor_err.exit_code(), scaffold_err.exit_code());
+        assert_ne!(doctor_err.exit_code(), diverged_err.exit_code());
+        assert_ne!(scaffold_err.exit_code(), diverged_err.exit_code());
     }
 }
