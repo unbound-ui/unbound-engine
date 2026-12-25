@@ -299,11 +299,17 @@ fn replay_inspect_parses_valid_v2_and_rejects_corrupt_magic_or_truncated() {
 
     let summary = run_hub_args(["replay-inspect", &valid_str])
         .expect("valid v2 replay should inspect cleanly");
-    assert!(summary.contains("seed: 0x123456789abcdef0"), "summary: {summary}");
+    assert!(
+        summary.contains("seed: 0x123456789abcdef0"),
+        "summary: {summary}"
+    );
     assert!(summary.contains("tick_hz: 60"), "summary: {summary}");
     assert!(summary.contains("total_ticks: 120"), "summary: {summary}");
     assert!(summary.contains("checkpoints: 1"), "summary: {summary}");
-    assert!(summary.contains("final_layered_world_hash:"), "summary: {summary}");
+    assert!(
+        summary.contains("final_layered_world_hash:"),
+        "summary: {summary}"
+    );
 
     // Corrupt magic bytes.
     let mut bad_magic = valid_bytes.clone();
@@ -338,10 +344,22 @@ fn visual_manifest_exists_with_non_empty_scene_declarations() {
     );
     let content = fs::read_to_string(&manifest_path).expect("read .github/visual-manifest.toml");
     assert!(content.contains("ui_paths"), "manifest missing ui_paths");
-    assert!(content.contains("[[scenes]]"), "manifest missing [[scenes]] declarations");
-    assert!(content.contains("id = \"swarm_slice\""), "manifest missing swarm_slice scene");
-    assert!(content.contains("id = \"diorama_slice\""), "manifest missing diorama_slice scene");
-    assert!(content.contains("id = \"editor\""), "manifest missing editor scene");
+    assert!(
+        content.contains("[[scenes]]"),
+        "manifest missing [[scenes]] declarations"
+    );
+    assert!(
+        content.contains("id = \"swarm_slice\""),
+        "manifest missing swarm_slice scene"
+    );
+    assert!(
+        content.contains("id = \"diorama_slice\""),
+        "manifest missing diorama_slice scene"
+    );
+    assert!(
+        content.contains("id = \"editor\""),
+        "manifest missing editor scene"
+    );
     assert!(
         content.contains("require_glyph_integrity = true"),
         "manifest missing QA gate declarations"

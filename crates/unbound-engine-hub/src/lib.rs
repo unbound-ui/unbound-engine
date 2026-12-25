@@ -79,7 +79,10 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let raw_args: Vec<String> = args.into_iter().map(|arg| arg.as_ref().to_owned()).collect();
+    let raw_args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
     let Some(command) = raw_args.first().map(String::as_str) else {
         return Err(HubError::InvalidArguments(format!(
             "missing subcommand\n\n{}",
@@ -313,7 +316,9 @@ fn format_issue_line(issue: &ValidationIssue) -> String {
         ValidationSeverity::Warning => "warning",
         ValidationSeverity::Error => "error",
     };
-    let uid = issue.uid.map_or_else(|| String::from("none"), |id| id.to_hex());
+    let uid = issue
+        .uid
+        .map_or_else(|| String::from("none"), |id| id.to_hex());
     format!(
         "  - [{severity}] uid={uid} path={} reason={}",
         issue.path, issue.message
