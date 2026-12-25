@@ -4,6 +4,7 @@
 
 pub mod assembly;
 pub mod bridge;
+pub mod debug_viz;
 pub mod pie;
 
 pub use unbound_3d_host as host_3d;
@@ -38,6 +39,11 @@ pub use bridge::{
     PhysicsCameraObstacleAdapter, camera_state_view_proj, resolve_spring_arm_with_physics,
     sync_camera_state_to_ui,
 };
+pub use debug_viz::{
+    DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
+    SpringArmDebugVizParams, emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe,
+    emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
+};
 pub use pie::{
     AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
     CoreRuntimePieParticipant, EnginePieParticipants, NavPieParticipant, PhysicsPieParticipant,
@@ -53,6 +59,11 @@ pub mod prelude {
     pub use crate::bridge::{
         PhysicsCameraObstacleAdapter, camera_state_view_proj, resolve_spring_arm_with_physics,
         sync_camera_state_to_ui,
+    };
+    pub use crate::debug_viz::{
+        DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
+        SpringArmDebugVizParams, emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe,
+        emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
     };
     pub use crate::pie::{
         AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
