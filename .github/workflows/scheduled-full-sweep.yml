@@ -1,4 +1,4 @@
-# 【定时全量巡检】每 30 分钟巡检默认分支：先用 5 秒轻量哨兵比对 HEAD 与绿灯水位线 CI_FULL_GREEN_SHA，无新提交立即零开销退出；有新提交时并行跑完全部分区、分片与重型/GUI/E2E 测试，失败自动维护 ci:main-red 回归追踪 Issue。
+# 【定时全量巡检】每 30 分钟巡检默认分支：先用 5 秒轻量哨兵比对 HEAD 与绿灯水位线 CI_FULL_GREEN_SHA，无新提交立即零开销退出；有新提交时并行跑完全工作区测试、Windows 全量测试、全量 Clippy 与 M2 双品类切片回归，失败自动维护 ci:main-red 回归追踪 Issue。
 name: 定时全量巡检
 
 on:
@@ -21,12 +21,54 @@ permissions:
   issues: write
   actions: write
 
+env:
+  EXTRA_APT_PACKAGES: libudev-dev
+
 jobs:
+  watermark-check:
+    name: 校验绿灯水位线
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.gate.outputs.should_run }}
+    steps:
+      - name: 比对主分支提交与绿灯水位线
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: main
+          FORCE: ${{ inputs.force || false }}
+          VAR_SHA: ${{ vars.CI_FULL_GREEN_SHA }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(gh api "repos/${REPO}/commits/${BRANCH}" --jq '.sha')"
+          LAST_GREEN="${VAR_SHA:-}"
+          if [ -z "$LAST_GREEN" ]; then
+            CACHE_KEY="$(gh api "repos/${REPO}/actions/caches?key=ci-full-green-&sort=last_accessed_at&direction=desc&per_page=1" --jq '.actions_caches[0].key // empty' 2>/dev/null || true)"
+            if [[ "$CACHE_KEY" == ci-full-green-* ]]; then
+              LAST_GREEN="${CACHE_KEY#ci-full-green-}"
+            fi
+          fi
+          EXACT_CACHE_COUNT="$(gh api "repos/${REPO}/actions/caches?key=ci-full-green-${HEAD_SHA}" --jq '.total_count // 0' 2>/dev/null || echo 0)"
+          if [ "$FORCE" != "true" ] && { { [ -n "$LAST_GREEN" ] && [ "$HEAD_SHA" = "$LAST_GREEN" ]; } || [ "$EXACT_CACHE_COUNT" -gt 0 ]; }; then
+            echo "主分支 ${BRANCH} (${HEAD_SHA}) 已处于全绿水位线，跳过附加巡检作业。"
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "检测到主分支新提交（${LAST_GREEN:-<none>} -> ${HEAD_SHA}），执行全量巡检。"
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   sweep:
+    name: 全工作区与跨平台巡检
     uses: pengjiaxusz/pengj-templates/.github/workflows/scheduled-full-sweep-reusable.yml@main
     with:
       project_slug: unbound-engine
+      default_branch: main
       submodules: false
+      extra_apt_packages: libudev-dev
+      run_windows: true
       force: ${{ inputs.force || false }}
     secrets:
       SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
@@ -34,3 +76,131 @@ jobs:
       SCCACHE_REGION: ${{ secrets.SCCACHE_REGION }}
       SCCACHE_RW_ACCESS_KEY_ID: ${{ secrets.SCCACHE_RW_ACCESS_KEY_ID }}
       SCCACHE_RW_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_RW_SECRET_ACCESS_KEY }}
+
+  sweep-clippy:
+    name: 全量 Clippy 门禁巡检
+    needs: watermark-check
+    if: ${{ needs.watermark-check.outputs.should_run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+      CARGO_TERM_QUIET: "true"
+      CARGO_TERM_PROGRESS_WHEN: never
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: 安装 Linux 系统依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ${{ env.EXTRA_APT_PACKAGES }}
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@master
+
+      - name: 配置路径重映射以提升缓存命中率
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMAP_FLAGS="--remap-path-prefix=${HOME}/.cargo=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/ws"
+          if [ -n "${RUSTFLAGS:-}" ]; then
+            echo "RUSTFLAGS=${RUSTFLAGS} ${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          else
+            echo "RUSTFLAGS=${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          fi
+
+      - name: 安装 sccache 加速编译
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: 复用并回写 Clippy 基线缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-engine-linux-clippy
+          add-job-id-key: false
+          save-if: "true"
+          cache-on-failure: true
+
+      - name: 执行全工作区 Clippy 检查
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: 输出 sccache 命中统计
+        if: always()
+        shell: bash
+        run: sccache --show-stats || true
+
+  sweep-dual-genre-slices:
+    name: M2 双品类无头垂直切片巡检
+    needs: watermark-check
+    if: ${{ needs.watermark-check.outputs.should_run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+      CARGO_TERM_QUIET: "true"
+      CARGO_TERM_PROGRESS_WHEN: never
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: 安装 Linux 系统依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ${{ env.EXTRA_APT_PACKAGES }}
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@master
+
+      - name: 配置路径重映射以提升缓存命中率
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMAP_FLAGS="--remap-path-prefix=${HOME}/.cargo=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/ws"
+          if [ -n "${RUSTFLAGS:-}" ]; then
+            echo "RUSTFLAGS=${RUSTFLAGS} ${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          else
+            echo "RUSTFLAGS=${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          fi
+
+      - name: 安装 sccache 加速编译
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: 复用并回写双品类切片基线缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-engine-linux-slices
+          add-job-id-key: false
+          save-if: "true"
+          cache-on-failure: true
+
+      - name: 运行品类 A 无头垂直切片（大群割草）
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo run -p unbound-engine --example swarm_slice
+
+      - name: 运行品类 B 无头垂直切片（3D 箱庭）
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo run -p unbound-engine --example diorama_slice
+
+      - name: 输出 sccache 命中统计
+        if: always()
+        shell: bash
+        run: sccache --show-stats || true
