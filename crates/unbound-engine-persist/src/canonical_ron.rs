@@ -340,7 +340,8 @@ pub(crate) fn validate_ron_text_safety(
             if is_non_finite_keyword(unsigned_part) {
                 return Err(PersistError::NonFiniteFloat {
                     context: context.to_owned(),
-                    field: current_field.or_else(|| field_stack.iter().rev().flatten().next().cloned()),
+                    field: current_field
+                        .or_else(|| field_stack.iter().rev().flatten().next().cloned()),
                     literal: literal.to_owned(),
                     line: token_line,
                     col: token_col,
@@ -370,7 +371,8 @@ pub(crate) fn validate_ron_text_safety(
             } else if is_non_finite_keyword(ident) {
                 return Err(PersistError::NonFiniteFloat {
                     context: context.to_owned(),
-                    field: current_field.or_else(|| field_stack.iter().rev().flatten().next().cloned()),
+                    field: current_field
+                        .or_else(|| field_stack.iter().rev().flatten().next().cloned()),
                     literal: ident.to_owned(),
                     line: token_line,
                     col: token_col,

@@ -336,7 +336,12 @@ fn schema_migrator_multi_hop_dry_run_and_structured_report() {
         assert!(loaded.data.payload.active);
         assert!(loaded.data.payload.tags.contains("migrated"));
         assert_eq!(
-            loaded.data.payload.metadata.get("origin").map(String::as_str),
+            loaded
+                .data
+                .payload
+                .metadata
+                .get("origin")
+                .map(String::as_str),
             Some("v1")
         );
     }
@@ -435,7 +440,10 @@ fn canonical_ron_roundtrip_is_byte_and_blake3_identical() {
         panic!("verify_ron_roundtrip_stability failed");
     };
     assert!(!doc_first.text.contains("\r\n"));
-    assert_eq!(doc_first.digest, compute_content_digest(doc_first.as_bytes()));
+    assert_eq!(
+        doc_first.digest,
+        compute_content_digest(doc_first.as_bytes())
+    );
     assert_eq!(
         doc_first.digest_hex,
         compute_content_digest_hex(doc_first.as_bytes())
@@ -525,7 +533,10 @@ fn canonical_ron_roundtrip_is_byte_and_blake3_identical() {
         panic!("encode scene envelope B failed");
     };
     assert_eq!(env_a, env_b);
-    assert_eq!(compute_content_digest(&env_a), compute_content_digest(&env_b));
+    assert_eq!(
+        compute_content_digest(&env_a),
+        compute_content_digest(&env_b)
+    );
 }
 
 #[test]
@@ -537,15 +548,35 @@ fn adversarial_truncated_files_and_invalid_utf8_zero_panic() {
 
     // 1. Truncated RON slices at multiple character/structure boundaries.
     let raw = doc.as_bytes();
-    for cut in [0_usize, 1, 5, 16, raw.len() / 3, raw.len() / 2, raw.len() - 1] {
+    for cut in [
+        0_usize,
+        1,
+        5,
+        16,
+        raw.len() / 3,
+        raw.len() / 2,
+        raw.len() - 1,
+    ] {
         let res: Result<SceneDocument, _> =
             parse_ron_strict_bytes(&raw[..cut], "truncated.scene.ron");
         assert!(res.is_err(), "truncated RON at {cut} must fail");
     }
 
     // Truncated string literal and unterminated block comment must fail without panic.
-    assert!(parse_ron_strict::<SceneDocument>("(schema_version: 1, scene_name: \"unterminated", "cut.ron").is_err());
-    assert!(parse_ron_strict::<SceneDocument>("/* unterminated comment (schema_version: 1)", "cut_comment.ron").is_err());
+    assert!(
+        parse_ron_strict::<SceneDocument>(
+            "(schema_version: 1, scene_name: \"unterminated",
+            "cut.ron"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_ron_strict::<SceneDocument>(
+            "/* unterminated comment (schema_version: 1)",
+            "cut_comment.ron"
+        )
+        .is_err()
+    );
 
     // 2. Invalid UTF-8 sequences must return structured InvalidUtf8 with exact valid_up_to offset.
     let invalid_utf8_cases: &[(&[u8], usize)] = &[
@@ -571,11 +602,19 @@ fn adversarial_truncated_files_and_invalid_utf8_zero_panic() {
     }
 
     // 3. Truncated binary save envelope at every byte boundary.
-    let codec = SaveCodec::<SceneDocument>::new(1, PayloadEncoding::MsgPackNamed, ChecksumKind::Blake3);
+    let codec =
+        SaveCodec::<SceneDocument>::new(1, PayloadEncoding::MsgPackNamed, ChecksumKind::Blake3);
     let Ok(env) = codec.encode(&scene, &sample_preview()) else {
         panic!("encode envelope failed");
     };
-    for cut in [0_usize, 1, 4, ENVELOPE_FIXED_HEADER_LEN - 1, ENVELOPE_FIXED_HEADER_LEN + 2, env.len() - 1] {
+    for cut in [
+        0_usize,
+        1,
+        4,
+        ENVELOPE_FIXED_HEADER_LEN - 1,
+        ENVELOPE_FIXED_HEADER_LEN + 2,
+        env.len() - 1,
+    ] {
         assert!(matches!(
             decode_envelope(&env[..cut]),
             Err(PersistError::TruncatedEnvelope { .. })
@@ -712,9 +751,8 @@ fn adversarial_oversized_numbers_nan_inf_and_version_incompatibility() {
         ("-infinity", "-infinity"),
     ];
     for (lit, expected_lit) in non_finite_cases {
-        let ron_text = format!(
-            "(\n    translation: (1.0, {lit}, 0.0),\n    scale: (1.0, 1.0, 1.0),\n)"
-        );
+        let ron_text =
+            format!("(\n    translation: (1.0, {lit}, 0.0),\n    scale: (1.0, 1.0, 1.0),\n)");
         let err = parse_ron_strict::<TransformSpec>(&ron_text, "bad_float.prefab.ron");
         assert!(
             matches!(

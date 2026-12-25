@@ -859,7 +859,8 @@ impl<'a> SchemaMigrator<'a> {
     ) -> PersistResult<(Vec<u8>, MigrationReport)> {
         let (header, payload_bytes) =
             decode_envelope_with_limit(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
-        let outcome = self.migrate_payload(header.schema_version, header.encoding, payload_bytes)?;
+        let outcome =
+            self.migrate_payload(header.schema_version, header.encoding, payload_bytes)?;
         let upgraded = encode_envelope(
             self.target_version,
             header.encoding,
@@ -999,7 +1000,10 @@ where
     /// # Errors
     ///
     /// 当信封完整性、大小限制、迁移链或载荷解码失败时返回结构化 [`PersistError`]。
-    pub fn decode_with_report(&self, bytes: &[u8]) -> PersistResult<(LoadedSave<T>, MigrationReport)> {
+    pub fn decode_with_report(
+        &self,
+        bytes: &[u8],
+    ) -> PersistResult<(LoadedSave<T>, MigrationReport)> {
         self.decode_with_limit_and_report(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
     }
 
