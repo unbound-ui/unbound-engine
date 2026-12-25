@@ -375,7 +375,9 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
             assert_eq!(rec_magic.loaded.data, safe_state);
             assert!(matches!(
                 rec_magic.primary_error,
-                Some(PersistError::InvalidMagic { found: [b'N', b'O', b'P', b'E'] })
+                Some(PersistError::InvalidMagic {
+                    found: [b'N', b'O', b'P', b'E']
+                })
             ));
 
             // 4. Deterministic pseudo-random single/multi-bit flips across the entire envelope.
