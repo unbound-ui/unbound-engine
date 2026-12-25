@@ -871,20 +871,6 @@ impl<T> EventReaderCursor<T> {
 
     fn advance_and_ranges(&mut self, bus: &EventBus<T>) -> (usize, usize) {
         let curr_seqs = bus.current_seqs_slice();
-        let oldest_available = bus
-            .previous_seqs
-            .first()
-            .copied()
-            .or_else(|| curr_seqs.first().copied())
-            .unwrap_or(bus.next_sequence);
-
-        if self.next_sequence < oldest_available {
-            self.missed_count = self
-                .missed_count
-                .saturating_add(oldest_available - self.next_sequence);
-            self.next_sequence = oldest_available;
-        }
-
         let prev_start = bus
             .previous_seqs
             .partition_point(|&seq| seq < self.next_sequence);
@@ -892,21 +878,13 @@ impl<T> EventReaderCursor<T> {
 
         let prev_unread = bus.previous_seqs.len() - prev_start;
         let curr_unread = curr_seqs.len() - curr_start;
-        self.read_total = self
-            .read_total
-            .saturating_add((prev_unread + curr_unread) as u64);
+        let unread = (prev_unread + curr_unread) as u64;
+        let span = bus.next_sequence.saturating_sub(self.next_sequence);
+        let missed = span.saturating_sub(unread);
 
-        if curr_start < curr_seqs.len()
-            && let Some(&last) = curr_seqs.last()
-        {
-            self.next_sequence = last.saturating_add(1);
-        } else if prev_start < bus.previous_seqs.len()
-            && let Some(&last) = bus.previous_seqs.last()
-        {
-            self.next_sequence = last.saturating_add(1);
-        } else {
-            self.next_sequence = self.next_sequence.max(bus.next_sequence);
-        }
+        self.missed_count = self.missed_count.saturating_add(missed);
+        self.read_total = self.read_total.saturating_add(unread);
+        self.next_sequence = self.next_sequence.max(bus.next_sequence);
 
         (prev_start, curr_start)
     }
