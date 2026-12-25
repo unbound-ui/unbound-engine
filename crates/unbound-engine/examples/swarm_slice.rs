@@ -1,23 +1,37 @@
-//! 品类 A 纯 CPU 无头垂直切片：大群割草（Swarm Action Vertical Slice）。
+//! Genre A pure-CPU headless vertical slice: 1,024-unit Swarm Action (`swarm_slice`).
 //!
-//! 严格遵守引擎零玩法耦合红线：全部割草玩法状态（群集怪物、受击/击杀、经验球与升级）
-//! 均仅存在于本示例文件内，通过 `unbound-engine` L3 门面装配以下引擎子系统：
-//! - `FixedUpdate` 60Hz 确定性主循环与 `DeterministicRng`
-//! - 全整数 `FlowFieldGrid` + `SpatialHashGrid` + `CrowdFlowScratch` 零分配百级群集驱动
-//! - `AudioService` 4 语义总线（`BgmAmbience`/`WorldSfx`/`PlayerCritical`/`Ui`）冷却去重与限幅
-//! - 高频 `HudFastPath` 飘字池与 `FollowCameraRig` 同源 3D-to-2D 挂点投影
-//! - 稀疏 `.replay` 录制/二进制往返与双跑 `LayeredWorldHash` 逐比特一致性校验
+//! Strictly enforces the zero-gameplay-coupling boundary: all swarm combat rules
+//! (1,024 active enemies, hits, kills, XP, and level-up state) live solely inside
+//! this example, assembling the following `unbound-engine` L3 subsystems:
+//! - 60Hz `FixedUpdate` deterministic main loop and `DeterministicRng`
+//! - 128x128 integer `FlowFieldGrid` + `SpatialHashGrid` + zero-allocation `CrowdFlowScratch`
+//! - Ship `.ubpk` read-only VFS metadata loading via `cook_directory_to_bytes` + `ShipVfsSource`
+//! - 4-bus `AudioService` (`BgmAmbience`/`WorldSfx`/`PlayerCritical`/`Ui`) priority protection
+//! - Pooled `HudFastPath` floating combat text and `FollowCameraRig` 3D-to-2D anchor projection
+//! - Golden `.replay` 6-layer `LayeredWorldHash` verification, P95/zero-alloc budget checks,
+//!   and deterministic software reference `--keyframe-check` via `offscreen_qa`.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use unbound_engine::assets::{
+    AssetServer, AssetSource, CookOptions, PipelineMode, ScanOptions, ShipVfsSource,
+    ValidationMode, cook_directory_to_bytes,
+};
 use unbound_engine::audio::{
     AttenuationCurve, AudioBus, AudioCommandEvent, AudioListenerState, AudioPlayRequest,
     AudioService, Envelope, SfxPatch, SfxVoiceSpec, SpatialAudioParams, Waveform,
 };
-use unbound_engine::core::spatial::CircleBody;
+use unbound_engine::core::spatial::{CircleBody, solve_circle_separations_with_scratch};
 use unbound_engine::core::{
-    Blake3Hasher, CameraTarget, DeterministicRng, LayeredWorldHash, PreviousTransform,
-    SpatialHashGrid, Transform, Vec2, Vec3,
+    AllocBudgetReport, AllocSnapshot, Blake3Hasher, BudgetVerdict, CameraTarget, DeterministicRng,
+    LayeredWorldHash, PerfBudgetBaseline, PerfPercentiles, PreviousTransform, SimPerfRecorder,
+    SpatialHashGrid, Transform, Vec2, Vec3, evaluate_budget,
 };
 use unbound_engine::input::{
     ActionBinding, ActionId, ActionMap, InputContext, InputContextId, InputContextStack,
@@ -27,17 +41,222 @@ use unbound_engine::input::{
 use unbound_engine::nav::{
     CrowdFlowScratch, FlowFieldGrid, GridCoord, IMPASSABLE_CELL, compute_crowd_velocities_into,
 };
-use unbound_engine::render::{CameraProjection, FollowCameraConfig, FollowCameraRig, ShakePreset};
+use unbound_engine::render::offscreen_qa::{
+    FrameDiffConfig, KeyframeSampleContract, RgbaFrameBuffer, compare_rgba_frames,
+    render_debug_queue_reference_frame,
+};
+use unbound_engine::render::{
+    Aabb, CameraProjection, DebugWireframeQueue, FollowCameraConfig, FollowCameraRig, ShakePreset,
+};
 use unbound_engine::ui::{HudAnimClockKind, UiRuntime, WorldAnchor3D};
 use unbound_engine::{assemble_headless_app, compute_layered_world_hash, sync_camera_state_to_ui};
 
 const SWARM_SEED: u64 = 0x5A01_2026_0012;
 const DEFAULT_TICKS: u64 = 360;
 const CHECKPOINT_INTERVAL: u64 = 60;
-const SWARM_UNIT_COUNT: usize = 128;
+const SWARM_UNIT_COUNT: usize = 1024;
+const FLOW_GRID_WIDTH: u32 = 128;
+const FLOW_GRID_HEIGHT: u32 = 128;
+const FLOW_GRID_CELL_SIZE: f32 = 0.5;
 const ARENA_HALF_EXTENT: f32 = 28.0;
 const FIXED_DT: f32 = 1.0 / 60.0;
 const HERO_ANCHOR_ID: u64 = 1001;
+const KEYFRAME_TICKS: [u64; 2] = [120, 300];
+const KEYFRAME_WIDTH: u32 = 320;
+const KEYFRAME_HEIGHT: u32 = 180;
+const KEYFRAME_BG: [u8; 4] = [12, 16, 24, 255];
+
+const SWARM_SHIP_CONFIG_PATH: &str = "config/swarm_slice.ron";
+const SWARM_SHIP_CONFIG_RON: &str = "(scene_id: \"swarm_slice\", unit_count: 1024, grid_width: 128, grid_height: 128, arena_half_extent: 28.0)\n";
+
+struct ThreadCountingAllocator;
+
+thread_local! {
+    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static THREAD_ALLOC_COUNT: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ALLOC_BYTES: Cell<u64> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for ThreadCountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOC_COUNT.try_with(|count| count.set(count.get() + 1));
+                let _ = THREAD_ALLOC_BYTES
+                    .try_with(|bytes| bytes.set(bytes.get() + layout.size() as u64));
+            }
+        });
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
+
+fn measure_thread_alloc_snapshot<F: FnOnce()>(f: F) -> AllocSnapshot {
+    THREAD_ALLOC_COUNT.with(|count| count.set(0));
+    THREAD_ALLOC_BYTES.with(|bytes| bytes.set(0));
+    COUNTING_ENABLED.with(|enabled| enabled.set(true));
+    f();
+    COUNTING_ENABLED.with(|enabled| enabled.set(false));
+    let alloc_count = THREAD_ALLOC_COUNT.with(Cell::get);
+    let alloc_bytes = THREAD_ALLOC_BYTES.with(Cell::get);
+    AllocSnapshot::new(alloc_count, alloc_bytes)
+}
+
+#[derive(Debug, Clone)]
+struct CliConfig {
+    total_ticks: u64,
+    record_golden: Option<PathBuf>,
+    verify_golden: bool,
+    perf_check: bool,
+    keyframe_check: bool,
+}
+
+impl Default for CliConfig {
+    fn default() -> Self {
+        Self {
+            total_ticks: DEFAULT_TICKS,
+            record_golden: None,
+            verify_golden: false,
+            perf_check: false,
+            keyframe_check: false,
+        }
+    }
+}
+
+fn default_golden_replay_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/swarm_golden.replay")
+}
+
+fn default_perf_baseline_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/swarm_perf_baseline.ron")
+}
+
+fn parse_cli() -> CliConfig {
+    let mut cfg = CliConfig::default();
+    let mut args = env::args().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--headless" => {}
+            "--ticks" => {
+                if let Some(raw) = args.next() {
+                    let parsed = raw.parse::<u64>().expect("valid u64 for --ticks");
+                    assert!(parsed >= 300, "--ticks must be >= 300 for verification");
+                    cfg.total_ticks = parsed;
+                }
+            }
+            "--record-golden" => {
+                let path = match args.peek() {
+                    Some(next) if !next.starts_with("--") => PathBuf::from(args.next().unwrap()),
+                    _ => default_golden_replay_path(),
+                };
+                cfg.record_golden = Some(path);
+            }
+            "--verify-golden" => {
+                cfg.verify_golden = true;
+            }
+            "--perf-check" => {
+                cfg.perf_check = true;
+            }
+            "--keyframe-check" => {
+                cfg.keyframe_check = true;
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct ShipVfsMetadata {
+    archive_bytes: usize,
+    asset_count: usize,
+    config_bytes: usize,
+}
+
+fn load_ship_vfs_metadata() -> ShipVfsMetadata {
+    let staging_dir = env::temp_dir().join(format!(
+        "unbound_swarm_slice_ship_vfs_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&staging_dir);
+    let _guard = TempDirGuard {
+        path: staging_dir.clone(),
+    };
+
+    let config_dir = staging_dir.join("config");
+    fs::create_dir_all(&config_dir).expect("create staging config dir for ship vfs");
+    fs::write(
+        staging_dir.join(SWARM_SHIP_CONFIG_PATH),
+        SWARM_SHIP_CONFIG_RON,
+    )
+    .expect("write swarm slice config RON");
+
+    let _dev = AssetServer::from_dev_dir(
+        &staging_dir,
+        ScanOptions {
+            generate_missing_meta: true,
+            validation_mode: ValidationMode::Dev,
+        },
+    )
+    .expect("generate .meta sidecar for swarm slice config");
+
+    let pak_bytes_a = cook_directory_to_bytes(&staging_dir, CookOptions::default())
+        .expect("cook deterministic swarm .ubpk archive (pass A)");
+    let pak_bytes_b = cook_directory_to_bytes(&staging_dir, CookOptions::default())
+        .expect("cook deterministic swarm .ubpk archive (pass B)");
+    assert_eq!(
+        pak_bytes_a, pak_bytes_b,
+        "deterministic ship .ubpk cook output diverged"
+    );
+
+    let archive_bytes = pak_bytes_a.len();
+    let ship_vfs = ShipVfsSource::from_bytes(pak_bytes_a)
+        .expect("mount read-only ShipVfsSource from .ubpk bytes");
+    assert_eq!(ship_vfs.mode(), PipelineMode::Ship);
+
+    let by_path = ship_vfs
+        .read_bytes(SWARM_SHIP_CONFIG_PATH)
+        .expect("read swarm slice metadata by path from ShipVfsSource");
+    assert_eq!(
+        by_path,
+        SWARM_SHIP_CONFIG_RON.as_bytes(),
+        "ShipVfsSource path read bytes mismatch"
+    );
+
+    let record = ship_vfs
+        .index()
+        .get_by_path(SWARM_SHIP_CONFIG_PATH)
+        .expect("swarm slice metadata indexed in ShipVfsSource");
+    let by_uid = ship_vfs
+        .read_bytes_by_uid(record.uid)
+        .expect("read swarm slice metadata by UID from ShipVfsSource");
+    assert_eq!(
+        by_uid,
+        SWARM_SHIP_CONFIG_RON.as_bytes(),
+        "ShipVfsSource UID read bytes mismatch"
+    );
+
+    ShipVfsMetadata {
+        archive_bytes,
+        asset_count: ship_vfs.index().len(),
+        config_bytes: by_path.len(),
+    }
+}
 
 #[derive(Debug, Clone)]
 struct SwarmUnit {
@@ -72,10 +291,20 @@ impl HeroCombatState {
     }
 }
 
+struct SwarmPerfSummary {
+    fixed_update: PerfPercentiles,
+    flow_field: PerfPercentiles,
+    separation: PerfPercentiles,
+}
+
 struct SwarmRunResult {
     hashes: Vec<LayeredWorldHash>,
     gameplay_hash: [u8; 32],
     replay_bytes: Option<Vec<u8>>,
+    keyframes: Vec<(u64, RgbaFrameBuffer)>,
+    perf: Option<SwarmPerfSummary>,
+    final_units: Vec<SwarmUnit>,
+    final_flow_grid: FlowFieldGrid,
     kills: u32,
     level: u32,
     hero_hp: i32,
@@ -94,25 +323,6 @@ struct SwarmActions {
     move_left: ActionId,
     move_right: ActionId,
     nova: ActionId,
-}
-
-fn parse_total_ticks() -> u64 {
-    let mut args = env::args().skip(1);
-    let mut ticks = DEFAULT_TICKS;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--headless" => {}
-            "--ticks" => {
-                if let Some(raw) = args.next() {
-                    let parsed = raw.parse::<u64>().expect("valid u64 for --ticks");
-                    assert!(parsed >= 300, "--ticks must be >= 300 for M2 verification");
-                    ticks = parsed;
-                }
-            }
-            _ => {}
-        }
-    }
-    ticks
 }
 
 fn build_swarm_input_runtime() -> (InputRuntime, SwarmActions) {
@@ -154,14 +364,19 @@ fn build_sfx_patch(name: &'static str, start_hz: f32, end_hz: f32) -> SfxPatch {
 }
 
 fn build_arena_flow_field() -> FlowFieldGrid {
-    let mut grid = FlowFieldGrid::new(32, 32, Vec2::new(-32.0, -32.0), 2.0)
-        .expect("valid 32x32 arena flow field");
-    // 在竞技场四周内侧放置对称障碍柱，验证 FlowField 绕障而不切角。
-    for offset in 10..14_u32 {
-        grid.set_cost(GridCoord::new(offset, 10), IMPASSABLE_CELL);
-        grid.set_cost(GridCoord::new(31 - offset, 21), IMPASSABLE_CELL);
+    let mut grid = FlowFieldGrid::new(
+        FLOW_GRID_WIDTH,
+        FLOW_GRID_HEIGHT,
+        Vec2::new(-32.0, -32.0),
+        FLOW_GRID_CELL_SIZE,
+    )
+    .expect("valid 128x128 arena flow field");
+    // Place symmetric obstacle pillars inside the 128x128 arena to verify corner-safe routing.
+    for offset in 40..56_u32 {
+        grid.set_cost(GridCoord::new(offset, 40), IMPASSABLE_CELL);
+        grid.set_cost(GridCoord::new(127 - offset, 87), IMPASSABLE_CELL);
     }
-    grid.set_goals(&[GridCoord::new(16, 16)]);
+    grid.set_goals(&[GridCoord::new(64, 64)]);
     grid.rebuild();
     grid
 }
@@ -170,7 +385,7 @@ fn spawn_initial_swarm(rng: &mut DeterministicRng) -> Vec<SwarmUnit> {
     let mut units = Vec::with_capacity(SWARM_UNIT_COUNT);
     for idx in 0..SWARM_UNIT_COUNT {
         let angle = (idx as f32) * (std::f32::consts::TAU / SWARM_UNIT_COUNT as f32);
-        let ring = 9.0 + (rng.next_f32() * 14.0);
+        let ring = 7.5 + (rng.next_f32() * 18.5);
         let pos = Vec2::new(angle.cos() * ring, angle.sin() * ring);
         units.push(SwarmUnit {
             id: (idx as u64) + 1,
@@ -251,7 +466,7 @@ fn push_scripted_swarm_input(input: &mut InputRuntime, tick: u64) {
         _ => {}
     }
 
-    // 每 90 Tick 触发一次脉冲爆发技能（Space 按下 1 Tick 后释放）。
+    // Trigger an AoE nova pulse every 90 ticks (Space pressed for 1 tick).
     if tick == 90 || tick == 180 || tick == 270 {
         input.push_raw(RawInputEvent::Key {
             code: KeyCode::Space,
@@ -281,7 +496,44 @@ fn compute_gameplay_state_hash(hero: &HeroCombatState, units: &[SwarmUnit]) -> [
     hasher.finalize()
 }
 
-fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRunResult {
+fn capture_swarm_keyframe(
+    tick: u64,
+    camera_rig: &FollowCameraRig,
+    hero_pos: Vec2,
+    units: &[SwarmUnit],
+) -> RgbaFrameBuffer {
+    let mut queue = DebugWireframeQueue::new();
+    queue.aabb(
+        Aabb::new(
+            [-ARENA_HALF_EXTENT, 0.0, -ARENA_HALF_EXTENT],
+            [ARENA_HALF_EXTENT, 2.0, ARENA_HALF_EXTENT],
+        ),
+        [0.25, 0.55, 0.85, 1.0],
+    );
+    let hero_world = Vec3::new(hero_pos.x, 0.5, hero_pos.y);
+    queue.axes(hero_world, 2.0);
+    queue.sphere_wireframe(hero_world, 1.1, 12, [0.15, 1.0, 0.45, 1.0]);
+
+    for unit in units.iter().step_by(16) {
+        let min = [unit.pos.x - unit.radius, 0.0, unit.pos.y - unit.radius];
+        let max = [unit.pos.x + unit.radius, 1.1, unit.pos.y + unit.radius];
+        queue.aabb(Aabb::new(min, max), [1.0, 0.35, 0.25, 1.0]);
+    }
+
+    let contract = KeyframeSampleContract::new(tick, KEYFRAME_WIDTH, KEYFRAME_HEIGHT);
+    assert_eq!(contract.interpolation_alpha, 0.0);
+    let cam_state = camera_rig.camera_state();
+    render_debug_queue_reference_frame(contract, &cam_state, &queue, KEYFRAME_BG)
+        .expect("render deterministic swarm software reference keyframe")
+}
+
+fn run_swarm_slice(
+    seed: u64,
+    total_ticks: u64,
+    record_replay: bool,
+    capture_keyframes: bool,
+    collect_perf: bool,
+) -> SwarmRunResult {
     let mut app = assemble_headless_app(seed);
     let (input_runtime, actions) = build_swarm_input_runtime();
     app.insert_resource(input_runtime);
@@ -302,7 +554,7 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
         spawn_initial_swarm(rng)
     };
 
-    // 预分配零分配群集空间分离缓冲与速度输出缓冲。
+    // Pre-allocate zero-allocation spatial separation and velocity scratch buffers.
     let mut spatial_grid = SpatialHashGrid::new(2.0);
     let mut crowd_scratch = CrowdFlowScratch::with_capacity(SWARM_UNIT_COUNT);
     let mut circle_bodies = Vec::with_capacity(SWARM_UNIT_COUNT);
@@ -315,7 +567,7 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
         shake_intensity: 0.0,
     });
 
-    // 开场注入 BGM 氛围音轨至 BgmAmbience 总线。
+    // Inject opening BGM ambience onto the BgmAmbience bus.
     let bgm_req = AudioPlayRequest::procedural(
         "swarm_bgm_loop",
         AudioBus::BgmAmbience,
@@ -337,20 +589,27 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
         ReplayRecorder::new(header)
     });
 
+    let mut fixed_perf = collect_perf.then(|| SimPerfRecorder::with_capacity(total_ticks as usize));
+    let mut flow_perf = collect_perf.then(|| SimPerfRecorder::with_capacity(total_ticks as usize));
+    let mut sep_perf = collect_perf.then(|| SimPerfRecorder::with_capacity(total_ticks as usize));
+
     let mut hashes = Vec::with_capacity(total_ticks as usize);
+    let mut keyframes = Vec::with_capacity(KEYFRAME_TICKS.len());
     let mut hud_floating_spawned = 0_u64;
     let mut visible_projection_ticks = 0_u64;
     let mut audio_seq = 2_u32;
 
     for tick in 1..=total_ticks {
+        let tick_start = collect_perf.then(Instant::now);
+
         if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
             push_scripted_swarm_input(input, tick);
         }
 
-        // 推进 1 个 60Hz 固定仿真步（触发 Input -> Nav -> Audio -> UI RenderExtract）。
+        // Advance one 60Hz fixed simulation step (Input -> Nav -> Audio -> UI RenderExtract).
         app.step_fixed_ticks(1);
 
-        // 1. 消费当前 Tick 输入快照驱动英雄水平移动与脉冲爆发。
+        // 1. Consume current-tick input snapshot for hero movement and nova pulse.
         let (move_dir, nova_pressed) = app
             .resources()
             .get::<InputRuntime>()
@@ -385,7 +644,7 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
             hero.pos.y.clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
         );
 
-        // 同步英雄 ECS 位姿供 RenderExtract 3D 挂点投影与 LayeredWorldHash 校验。
+        // Sync hero ECS transform for RenderExtract 3D anchor projection and LayeredWorldHash.
         if let Ok(mut prev) = app.world_mut().get_mut::<PreviousTransform>(hero_entity) {
             prev.0 = Transform::from_translation(Vec3::new(prev_hero_pos.x, 0.5, prev_hero_pos.y));
         }
@@ -393,12 +652,16 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
             tf.translation = Vec3::new(hero.pos.x, 0.5, hero.pos.y);
         }
 
-        // 2. 刷新全整数 FlowField 目标格并按预算重建，随后零分配驱动 128 个群集单位。
+        // 2. Refresh 128x128 integer FlowField on budget and drive 1,024 units zero-alloc.
         if let Some(grid) = app.resources_mut().get_mut::<FlowFieldGrid>() {
+            let flow_start = collect_perf.then(Instant::now);
             if let Some(goal_cell) = grid.world_to_grid(hero.pos) {
                 grid.set_goals(&[goal_cell]);
             }
             let _ = grid.rebuild_if_needed(tick);
+            if let (Some(start), Some(rec)) = (flow_start, flow_perf.as_mut()) {
+                rec.record_sample_us(start.elapsed().as_micros() as u64);
+            }
 
             circle_bodies.clear();
             for unit in &units {
@@ -408,6 +671,8 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
                     radius: unit.radius,
                 });
             }
+
+            let sep_start = collect_perf.then(Instant::now);
             compute_crowd_velocities_into(
                 grid,
                 &mut spatial_grid,
@@ -417,6 +682,9 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
                 &mut crowd_scratch,
                 &mut crowd_velocities,
             );
+            if let (Some(start), Some(rec)) = (sep_start, sep_perf.as_mut()) {
+                rec.record_sample_us(start.elapsed().as_micros() as u64);
+            }
         }
 
         for (unit, vel) in units.iter_mut().zip(crowd_velocities.iter()) {
@@ -427,7 +695,7 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
             );
         }
 
-        // 3. 割草玩法判定：自动范围攻击、脉冲爆发清屏、群集触碰受击与经验升级。
+        // 3. Swarm combat loop: auto AoE attack, nova pulse, contact damage, and XP level-up.
         hero.attack_cooldown_ticks = hero.attack_cooldown_ticks.saturating_sub(1);
         hero.hurt_invuln_ticks = hero.hurt_invuln_ticks.saturating_sub(1);
 
@@ -470,7 +738,7 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
             leveled_up = true;
         }
 
-        // 4. 音频 4 总线限幅与冷却验证：批量注入 WorldSfx，同帧保护 PlayerCritical 与 Ui。
+        // 4. 4-bus audio limiting and cooldown protection for PlayerCritical and Ui buses.
         if let Some(audio) = app.resources_mut().get_mut::<AudioService>() {
             audio.set_listener(AudioListenerState {
                 position: Vec3::new(hero.pos.x, 1.5, hero.pos.y),
@@ -526,7 +794,7 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
             audio_seq = audio_seq.saturating_add(1);
         }
 
-        // 5. 高频 HUD 飘字池写入与同源相机矩阵 3D-to-2D 挂点投影。
+        // 5. Pooled HUD floating combat text and shared-matrix 3D-to-2D anchor projection.
         let hero_world = Vec3::new(hero.pos.x, 0.5, hero.pos.y);
         camera_rig.update(
             CameraTarget {
@@ -583,7 +851,17 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
             }
         }
 
-        // 6. 采集 6 子层 LayeredWorldHash 并写入稀疏 .replay 录制器。
+        // Record outer fixed-tick duration before QA hashing or keyframe rasterization.
+        if let (Some(start), Some(rec)) = (tick_start, fixed_perf.as_mut()) {
+            rec.record_sample_us(start.elapsed().as_micros() as u64);
+        }
+
+        if capture_keyframes && KEYFRAME_TICKS.contains(&tick) {
+            let frame = capture_swarm_keyframe(tick, &camera_rig, hero.pos, &units);
+            keyframes.push((tick, frame));
+        }
+
+        // 6. Compute 6-layer LayeredWorldHash and record sparse .replay checkpoints.
         let layered = compute_layered_world_hash(&app);
         assert!(
             layered.verify_world_hash(),
@@ -619,11 +897,29 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
         .expect("AudioService registered");
     let telemetry = audio.telemetry();
     let gameplay_hash = compute_gameplay_state_hash(&hero, &units);
+    let final_flow_grid = app
+        .resources()
+        .get::<FlowFieldGrid>()
+        .expect("FlowFieldGrid registered")
+        .clone();
+
+    let perf = match (fixed_perf, flow_perf, sep_perf) {
+        (Some(fixed_rec), Some(flow_rec), Some(sep_rec)) => Some(SwarmPerfSummary {
+            fixed_update: fixed_rec.percentiles(),
+            flow_field: flow_rec.percentiles(),
+            separation: sep_rec.percentiles(),
+        }),
+        _ => None,
+    };
 
     SwarmRunResult {
         hashes,
         gameplay_hash,
         replay_bytes,
+        keyframes,
+        perf,
+        final_units: units,
+        final_flow_grid,
         kills: hero.kills,
         level: hero.level,
         hero_hp: hero.hp,
@@ -637,22 +933,208 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
     }
 }
 
+fn verify_steady_state_zero_alloc(
+    grid: &FlowFieldGrid,
+    units: &[SwarmUnit],
+) -> (AllocBudgetReport, AllocBudgetReport) {
+    let mut bodies: Vec<CircleBody> = units
+        .iter()
+        .map(|unit| CircleBody {
+            id: unit.id,
+            position: unit.pos,
+            radius: unit.radius,
+        })
+        .collect();
+    let snapshot = bodies.clone();
+    let mut spatial_grid = SpatialHashGrid::new(2.0);
+    let mut query_scratch = Vec::with_capacity(64);
+    let mut offsets_scratch = Vec::with_capacity(bodies.len());
+
+    // Warm up spatial buckets and scratch buffers before counting steady-state allocations.
+    solve_circle_separations_with_scratch(
+        &mut bodies,
+        &mut spatial_grid,
+        &mut query_scratch,
+        &mut offsets_scratch,
+        0.45,
+        0.5,
+    );
+
+    let sep_after = measure_thread_alloc_snapshot(|| {
+        for _ in 0..8 {
+            bodies.copy_from_slice(&snapshot);
+            solve_circle_separations_with_scratch(
+                &mut bodies,
+                &mut spatial_grid,
+                &mut query_scratch,
+                &mut offsets_scratch,
+                0.45,
+                0.5,
+            );
+        }
+    });
+    let sep_report = AllocBudgetReport::from_snapshots(
+        "swarm_1024_separation_steady_state",
+        AllocSnapshot::default(),
+        sep_after,
+        0,
+    );
+    assert!(
+        sep_report.is_within_budget(),
+        "separation hot path exceeded zero-alloc budget: {} allocs ({} bytes)",
+        sep_report.alloc_count,
+        sep_report.alloc_bytes
+    );
+
+    let mut crowd_scratch = CrowdFlowScratch::with_capacity(bodies.len());
+    let mut crowd_velocities = Vec::with_capacity(bodies.len());
+    compute_crowd_velocities_into(
+        grid,
+        &mut spatial_grid,
+        &snapshot,
+        3.2,
+        1.6,
+        &mut crowd_scratch,
+        &mut crowd_velocities,
+    );
+
+    let crowd_after = measure_thread_alloc_snapshot(|| {
+        for _ in 0..8 {
+            compute_crowd_velocities_into(
+                grid,
+                &mut spatial_grid,
+                &snapshot,
+                3.2,
+                1.6,
+                &mut crowd_scratch,
+                &mut crowd_velocities,
+            );
+        }
+    });
+    let crowd_report = AllocBudgetReport::from_snapshots(
+        "swarm_1024_crowd_flow_steady_state",
+        AllocSnapshot::default(),
+        crowd_after,
+        0,
+    );
+    assert!(
+        crowd_report.is_within_budget(),
+        "crowd flow hot path exceeded zero-alloc budget: {} allocs ({} bytes)",
+        crowd_report.alloc_count,
+        crowd_report.alloc_bytes
+    );
+
+    (sep_report, crowd_report)
+}
+
+fn verify_golden_replay_fixture(
+    golden_path: &Path,
+    total_ticks: u64,
+    actual_hashes: &[LayeredWorldHash],
+    expected_bytes: &[u8],
+) {
+    let golden_bytes = fs::read(golden_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read golden replay fixture `{}`: {err}",
+            golden_path.display()
+        )
+    });
+    assert_eq!(
+        golden_bytes, expected_bytes,
+        "golden replay binary diverged from current deterministic run"
+    );
+
+    let decoded = ReplayFile::from_bytes(&golden_bytes).expect("decode golden swarm replay");
+    assert_eq!(decoded.header.seed, SWARM_SEED);
+    assert_eq!(
+        decoded.checkpoints.len() as u64,
+        total_ticks / CHECKPOINT_INTERVAL
+    );
+
+    let mut player = ReplayPlayer::new(decoded);
+    for tick in 1..=total_ticks {
+        let _sampled = player.sample_tick(tick);
+        if tick % CHECKPOINT_INTERVAL == 0 {
+            let actual = &actual_hashes[(tick - 1) as usize];
+            player
+                .verify_layered_checkpoint(tick, actual)
+                .unwrap_or_else(|err| {
+                    panic!("golden replay checkpoint mismatch at tick {tick}: {err}")
+                });
+        }
+    }
+    let final_hash = actual_hashes.last().expect("final swarm hash");
+    player
+        .verify_final_layered(final_hash)
+        .expect("golden replay final layered hash must match bit-for-bit");
+}
+
+fn verify_keyframes_match(
+    frames_a: &[(u64, RgbaFrameBuffer)],
+    frames_b: &[(u64, RgbaFrameBuffer)],
+) -> String {
+    assert_eq!(
+        frames_a.len(),
+        KEYFRAME_TICKS.len(),
+        "expected all keyframe ticks to be captured in run A"
+    );
+    assert_eq!(
+        frames_b.len(),
+        KEYFRAME_TICKS.len(),
+        "expected all keyframe ticks to be captured in run B"
+    );
+
+    let mut digests = Vec::with_capacity(frames_a.len());
+    for ((tick_a, fb_a), (tick_b, fb_b)) in frames_a.iter().zip(frames_b.iter()) {
+        assert_eq!(tick_a, tick_b, "keyframe tick mismatch");
+        fb_a.validate().expect("valid run A keyframe");
+        fb_b.validate().expect("valid run B keyframe");
+        assert!(
+            fb_a.is_non_empty(KEYFRAME_BG),
+            "keyframe at tick {tick_a} rendered empty background"
+        );
+        let diff = compare_rgba_frames(fb_a, fb_b, FrameDiffConfig::strict())
+            .expect("compare run A and run B keyframes");
+        assert_eq!(
+            diff.diff_pixels, 0,
+            "keyframe pixel divergence at tick {tick_a}: {} differing pixels",
+            diff.diff_pixels
+        );
+        assert!(diff.passed, "strict keyframe diff must pass");
+        assert_eq!(fb_a.fnv1a_64_hash(), fb_b.fnv1a_64_hash());
+        digests.push(format!("t{tick_a}:{}", fb_a.digest_hex()));
+    }
+    digests.join(",")
+}
+
 fn format_hash_prefix(hash: &[u8; 32]) -> String {
     let mut out = String::with_capacity(16);
     for byte in &hash[..8] {
-        use std::fmt::Write as _;
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
 }
 
 fn main() {
-    let total_ticks = parse_total_ticks();
+    let cli = parse_cli();
+    let total_ticks = cli.total_ticks;
 
-    // 首次独立无头运行并录制稀疏 .replay（含每 60 Tick 分层哈希检查点）。
-    let run_a = run_swarm_slice(SWARM_SEED, total_ticks, true);
-    // 第二次完全独立无头运行，验证双跑 6 子层 LayeredWorldHash 与玩法终态逐比特一致。
-    let run_b = run_swarm_slice(SWARM_SEED, total_ticks, false);
+    // Mount deterministic Ship .ubpk VFS and verify read-only metadata bytes.
+    let vfs_meta = load_ship_vfs_metadata();
+
+    let capture_keyframes = cli.keyframe_check || cli.record_golden.is_none();
+    let collect_perf = cli.perf_check || cli.record_golden.is_some();
+
+    // First independent headless run recording sparse .replay with 60-tick layered checkpoints.
+    let run_a = run_swarm_slice(
+        SWARM_SEED,
+        total_ticks,
+        true,
+        capture_keyframes,
+        collect_perf,
+    );
+    // Second independent headless run verifying bit-exact 6-layer hashes and gameplay state.
+    let run_b = run_swarm_slice(SWARM_SEED, total_ticks, false, capture_keyframes, false);
 
     assert_eq!(run_a.hashes.len(), total_ticks as usize);
     assert_eq!(run_b.hashes.len(), total_ticks as usize);
@@ -669,7 +1151,7 @@ fn main() {
         "swarm_slice gameplay state hash diverged across dual runs"
     );
 
-    // 验证 .replay 二进制编解码往返、每 60 Tick 检查点与终态哈希零失步。
+    // Verify .replay binary round-trip, 60-tick checkpoints, and final layered hash.
     let raw_bytes = run_a.replay_bytes.expect("run A recorded replay bytes");
     let decoded = ReplayFile::from_bytes(&raw_bytes).expect("decode swarm replay bytes");
     assert_eq!(decoded.header.seed, SWARM_SEED);
@@ -693,7 +1175,7 @@ fn main() {
         .verify_final_layered(final_hash)
         .expect("swarm replay final layered hash must match bit-for-bit");
 
-    // 校验业务与子系统硬指标：群集击杀、4 总线音频保护、HUD 飘字池与 3D 挂点投影。
+    // Verify gameplay and subsystem invariants.
     assert!(run_a.kills > 0, "expected swarm hero to defeat swarm units");
     assert!(
         run_a.audio_total_played >= 4,
@@ -716,10 +1198,82 @@ fn main() {
         "expected hero 3D anchor to project visibly on screen"
     );
 
+    // Record golden .replay when requested via --record-golden.
+    if let Some(target_path) = cli.record_golden.as_ref() {
+        if let Some(parent) = target_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).expect("create parent directory for golden replay");
+        }
+        fs::write(target_path, &raw_bytes).expect("write golden replay fixture");
+    }
+
+    // Verify golden .replay fixture when --verify-golden is set (or when fixture already exists).
+    let golden_path = default_golden_replay_path();
+    if cli.verify_golden || golden_path.is_file() {
+        verify_golden_replay_fixture(&golden_path, total_ticks, &run_b.hashes, &raw_bytes);
+    }
+
+    // Always verify steady-state zero heap allocations on 1,024-unit separation & crowd flow.
+    let (sep_alloc, crowd_alloc) =
+        verify_steady_state_zero_alloc(&run_a.final_flow_grid, &run_a.final_units);
+
+    // Validate RON perf baseline parsing; enforce P95 budget when --perf-check is enabled.
+    let baseline_path = default_perf_baseline_path();
+    let baseline_raw = fs::read_to_string(&baseline_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read perf baseline fixture `{}`: {err}",
+            baseline_path.display()
+        )
+    });
+    let baseline = PerfBudgetBaseline::from_ron_str(&baseline_raw)
+        .expect("parse swarm_perf_baseline.ron fixture");
+
+    let mut perf_note = String::from("perf=parsed");
+    if cli.perf_check {
+        let perf = run_a
+            .perf
+            .as_ref()
+            .expect("perf samples collected when --perf-check is active");
+        let verdict = evaluate_budget(&perf.fixed_update, &baseline);
+        match &verdict {
+            BudgetVerdict::Pass => {}
+            BudgetVerdict::Warn { regression_pct } => {
+                eprintln!(
+                    "swarm_slice perf warning: fixed_update p95={}us regressed {:.2}% over baseline {}us",
+                    perf.fixed_update.p95_us, regression_pct, baseline.baseline_p95_us
+                );
+            }
+            BudgetVerdict::Fail { reason } => {
+                panic!("swarm_slice perf budget failed: {reason}");
+            }
+        }
+        perf_note = format!(
+            "fixed_p95={}us(budget={}/{}us) flow_p95={}us sep_p95={}us",
+            perf.fixed_update.p95_us,
+            baseline.baseline_p95_us,
+            baseline.hard_max_p95_us,
+            perf.flow_field.p95_us,
+            perf.separation.p95_us
+        );
+    }
+
+    // Verify deterministic offscreen software reference keyframes.
+    let keyframe_digests = if capture_keyframes {
+        verify_keyframes_match(&run_a.keyframes, &run_b.keyframes)
+    } else {
+        String::from("skipped")
+    };
+
     println!(
-        "swarm_slice OK | ticks={} | units={} | kills={} | level={} | hp={} | pos=({:.2},{:.2}) | audio_played={} (ui={}, crit={}, cd_drop={}) | hud_popups={} | replay_bytes={} | world_hash={}.. | gameplay_hash={}..",
+        "swarm_slice OK | ticks={} | units={} | grid={}x{} | vfs_ubpk={}B(assets={},cfg={}B) | kills={} | level={} | hp={} | pos=({:.2},{:.2}) | audio_played={} (ui={}, crit={}, cd_drop={}) | hud_popups={} | allocs=(sep={},crowd={}) | {} | keyframes=[{}] | replay_bytes={} | world_hash={}.. | gameplay_hash={}..",
         total_ticks,
         SWARM_UNIT_COUNT,
+        FLOW_GRID_WIDTH,
+        FLOW_GRID_HEIGHT,
+        vfs_meta.archive_bytes,
+        vfs_meta.asset_count,
+        vfs_meta.config_bytes,
         run_a.kills,
         run_a.level,
         run_a.hero_hp,
@@ -730,6 +1284,10 @@ fn main() {
         run_a.audio_critical_played,
         run_a.audio_cooldown_dropped,
         run_a.hud_floating_spawned,
+        sep_alloc.alloc_count,
+        crowd_alloc.alloc_count,
+        perf_note,
+        keyframe_digests,
         raw_bytes.len(),
         format_hash_prefix(&final_hash.world_hash),
         format_hash_prefix(&run_a.gameplay_hash),

@@ -1,0 +1,7 @@
+(
+    metric_name: "swarm_1024_fixed_update_p95",
+    baseline_p95_us: 8000,
+    hard_max_p95_us: 16000,
+    warn_regression_pct: 25,
+    fail_regression_pct: 50,
+)
