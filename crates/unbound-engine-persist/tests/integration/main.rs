@@ -8,6 +8,7 @@
 
 mod adversarial_and_migration;
 mod atomic_saves_and_slots;
+mod diff_and_batch_audit;
 
 use std::collections::BTreeMap;
 use std::fs;
