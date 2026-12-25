@@ -1562,20 +1562,19 @@ impl PhysicsWorld {
             }
         }
 
+        // Probe straight down from the final character center first so moving-platform
+        // handoffs switch single-authority support on the exact tick the center crosses a seam.
+        if let Some((ent, normal)) =
+            self.probe_center_ray_below(current_pose, up, center_ray_dist, filter)
+            && normal.dot(up) >= min_walkable_cos
+        {
+            return Some(ent);
+        }
+
         if let Some(single) = first_walkable
             && !has_multiple_walkables
         {
             return Some(single);
-        }
-
-        // When straddling a seam between two platforms, raycast straight down from the
-        // character center so single-authority support switches on the exact crossing tick.
-        if has_multiple_walkables
-            && let Some((ent, normal)) =
-                self.probe_center_ray_below(current_pose, up, center_ray_dist, filter)
-            && normal.dot(up) >= min_walkable_cos
-        {
-            return Some(ent);
         }
 
         if let Some(ent) = probed_support {

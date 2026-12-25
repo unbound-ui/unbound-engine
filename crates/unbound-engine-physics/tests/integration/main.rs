@@ -2239,13 +2239,18 @@ fn kcc_counter_moving_platforms_seamless_handoff_and_bit_exact_determinism() {
             );
         }
 
+        let post_cross_pos = app
+            .world()
+            .get::<Transform>(player)
+            .expect("player must exist")
+            .translation;
         assert_eq!(
             app.world()
                 .get::<KccState>(player)
                 .expect("player state must exist")
                 .support_entity(),
             Some(plat_b),
-            "support entity must switch cleanly to Platform B after crossing seam"
+            "support entity must switch to Platform B after seam, pos={post_cross_pos:?}"
         );
 
         // Phase 3: stand still on counter-moving Platform B for 25 ticks and verify -X carry.
