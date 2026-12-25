@@ -1330,7 +1330,10 @@ fn apply_frame_delta(
         if !seen_removed.insert(entity_bits) {
             return Err(codec_err(
                 "corrupt_payload",
-                format!("duplicate removed entity {entity_bits} at tick {}", delta.tick),
+                format!(
+                    "duplicate removed entity {entity_bits} at tick {}",
+                    delta.tick
+                ),
             ));
         }
         if entities_map.remove(&entity_bits).is_none() {

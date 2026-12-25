@@ -320,7 +320,10 @@ fn diagnostic_export_budget_truncation_all_formats_and_empty_timeline() {
                 assert_eq!(parsed.frames.len(), 15);
             }
             DiagnosticExportFormat::Markdown => {
-                assert!(out.payload.contains("# Unbound Engine Timeline Diagnostic Export"));
+                assert!(
+                    out.payload
+                        .contains("# Unbound Engine Timeline Diagnostic Export")
+                );
                 assert!(out.payload.contains("## Frame tick=1 (keyframe)"));
                 assert!(out.payload.contains("## Frame tick=2 (delta)"));
             }
@@ -331,12 +334,9 @@ fn diagnostic_export_budget_truncation_all_formats_and_empty_timeline() {
     let capped_budget = DiagnosticExportBudget::unlimited()
         .with_max_frames(Some(4))
         .with_max_entities_per_frame(Some(3));
-    let capped_json = export_timeline_diagnostic(
-        &compressed,
-        DiagnosticExportFormat::Json,
-        capped_budget,
-    )
-    .expect("capped json export");
+    let capped_json =
+        export_timeline_diagnostic(&compressed, DiagnosticExportFormat::Json, capped_budget)
+            .expect("capped json export");
     assert!(capped_json.metadata.truncated);
     assert!(!capped_json.metadata.byte_budget_exceeded);
     assert_eq!(capped_json.metadata.exported_frames, 4);
