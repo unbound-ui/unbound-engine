@@ -97,7 +97,8 @@ pub(crate) trait AudioServiceBackend: Send {
         _voice_id: u64,
         _occlusion_factor: f32,
         _suggested_lpf_cutoff_hz: f32,
-    ) {}
+    ) {
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

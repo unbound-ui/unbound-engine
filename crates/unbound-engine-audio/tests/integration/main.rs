@@ -762,15 +762,21 @@ fn occlusion_curve_monotonicity_lpf_mapping_and_invalid_input_clamping() {
         prev_lpf = eval.suggested_lpf_cutoff_hz;
     }
 
-    let clear_eval =
-        evaluate_spatial_gain(&spatial, listener, Some(AudioOcclusionParams::with_factor(0.0)))
-            .expect("unoccluded evaluation should succeed");
+    let clear_eval = evaluate_spatial_gain(
+        &spatial,
+        listener,
+        Some(AudioOcclusionParams::with_factor(0.0)),
+    )
+    .expect("unoccluded evaluation should succeed");
     assert!((clear_eval.occlusion_gain - 1.0).abs() < 1e-6);
     assert!((clear_eval.suggested_lpf_cutoff_hz - DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ).abs() < 1e-2);
 
-    let full_eval =
-        evaluate_spatial_gain(&spatial, listener, Some(AudioOcclusionParams::with_factor(1.0)))
-            .expect("full occlusion with default min_gain_scale should remain audible");
+    let full_eval = evaluate_spatial_gain(
+        &spatial,
+        listener,
+        Some(AudioOcclusionParams::with_factor(1.0)),
+    )
+    .expect("full occlusion with default min_gain_scale should remain audible");
     assert!((full_eval.occlusion_gain - 0.2).abs() < 1e-6);
     assert!((full_eval.suggested_lpf_cutoff_hz - DEFAULT_OCCLUDED_LPF_CUTOFF_HZ).abs() < 1e-2);
 
