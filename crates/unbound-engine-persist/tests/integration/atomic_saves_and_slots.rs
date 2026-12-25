@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use unbound_engine_persist::{
-    AutosaveRing, ChecksumKind, MigrationRegistry, PayloadEncoding, PersistError, ReadSource,
+    AutosaveRing, ChecksumKind, PayloadEncoding, PersistError, ReadSource,
     RecoveryStatus, SaveCodec, SaveSlotKind, SaveSlotManager, SlotHealth, SlotPreview,
     atomic_write_with_backup, backup_path_for, compute_content_digest, load_with_backup_fallback,
 };
@@ -32,18 +32,20 @@ struct CampaignV2 {
 }
 
 fn make_v2_codec(encoding: PayloadEncoding) -> SaveCodec<CampaignV2> {
-    let mut registry = MigrationRegistry::new();
-    registry.register_typed::<CampaignV1, CampaignV2, _>(1, |v1| {
-        let mut flags = BTreeMap::new();
-        flags.insert(String::from("migrated_from_v1"), true);
-        Ok(CampaignV2 {
-            chapter: v1.chapter,
-            gold: v1.gold,
-            hero: v1.hero,
-            flags,
-        })
-    });
-    SaveCodec::new(2, encoding, ChecksumKind::Blake3).with_migrations(registry)
+    let mut codec = SaveCodec::new(2, encoding, ChecksumKind::Blake3);
+    codec
+        .migrations_mut()
+        .register_typed::<CampaignV1, CampaignV2, _>(1, |v1| {
+            let mut flags = BTreeMap::new();
+            flags.insert(String::from("migrated_from_v1"), true);
+            Ok(CampaignV2 {
+                chapter: v1.chapter,
+                gold: v1.gold,
+                hero: v1.hero,
+                flags,
+            })
+        });
+    codec
 }
 
 fn make_v1_codec(encoding: PayloadEncoding) -> SaveCodec<CampaignV1> {
@@ -129,7 +131,10 @@ fn atomic_write_verifies_digest_and_promotes_healthy_backup() {
     // Reject malformed incoming bytes before touching primary or backup.
     let corrupted_input = vec![0xde, 0xad, 0xbe, 0xef];
     let bad_write = atomic_write_with_backup(&primary_path, &corrupted_input);
-    assert!(matches!(bad_write, Err(PersistError::TruncatedEnvelope { .. })));
+    assert!(matches!(
+        bad_write,
+        Err(PersistError::TruncatedEnvelope { .. })
+    ));
     assert_eq!(fs::read(&primary_path).expect("primary intact"), bytes_2);
     assert_eq!(fs::read(&backup_path).expect("backup intact"), bytes_1);
 
@@ -260,7 +265,7 @@ fn load_with_backup_fallback_migrates_backup_schema_on_recovery() {
 
     let recovered = load_with_backup_fallback(&primary_path, &v2_codec).expect("migrate fallback");
     assert!(recovered.recovered_from_backup());
-    assert_eq!(recovered.loaded.original_schema_version, 1);
+    assert_eq!(recovered.loaded.migrated_from, Some(1));
     assert_eq!(recovered.loaded.data.chapter, 4);
     assert_eq!(recovered.loaded.data.gold, 999);
     assert_eq!(recovered.loaded.data.hero, "Cael");
@@ -376,7 +381,10 @@ fn slot_manager_blocks_path_traversal_and_illegal_slot_names() {
             "delete_slot should reject {bad:?}"
         );
         assert!(
-            matches!(manager.slot_meta(bad), Err(PersistError::InvalidSlotName(_))),
+            matches!(
+                manager.slot_meta(bad),
+                Err(PersistError::InvalidSlotName(_))
+            ),
             "slot_meta should reject {bad:?}"
         );
         assert!(
@@ -686,7 +694,9 @@ fn autosave_ring_rotates_deterministically_and_enforces_quota() {
     );
 
     // Manual slot remains intact.
-    let manual_meta = manager.slot_meta("manual_hero").expect("manual_hero intact");
+    let manual_meta = manager
+        .slot_meta("manual_hero")
+        .expect("manual_hero intact");
     assert_eq!(manual_meta.kind, SaveSlotKind::Manual);
 
     // Shrink quota to 1 and prune deterministically.
