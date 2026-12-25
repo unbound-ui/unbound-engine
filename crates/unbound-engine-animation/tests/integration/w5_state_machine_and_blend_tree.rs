@@ -386,7 +386,15 @@ fn blend_space_1d_dedup_clamping_and_non_finite_sanitization() {
     ]);
     let mut pose = SkeletonPose::from_skeleton(&skeleton);
     space_a
-        .evaluate_into_pose(0.5, 0.25, true, &skeleton, &player, &mut pose, Mat4::IDENTITY)
+        .evaluate_into_pose(
+            0.5,
+            0.25,
+            true,
+            &skeleton,
+            &player,
+            &mut pose,
+            Mat4::IDENTITY,
+        )
         .expect("evaluate BlendSpace1D into pose");
     assert!((pose.local_poses()[0].translation.x - 1.0).abs() < 1e-4);
 }
@@ -433,7 +441,11 @@ fn anim_state_machine_pie_normal_and_panic_rollback_zero_residual() {
             assert_ne!(guard.get().state_hash(), pre_pie_hash);
         }
 
-        assert_eq!(sm.state_hash(), pre_pie_hash, "cycle {cycle}: hash mismatch");
+        assert_eq!(
+            sm.state_hash(),
+            pre_pie_hash,
+            "cycle {cycle}: hash mismatch"
+        );
         assert_eq!(sm.current_state(), Some(&AnimStateId::new("idle")));
         assert!(sm.active_transition().is_none());
         assert_eq!(sm.transition_count(), 0);

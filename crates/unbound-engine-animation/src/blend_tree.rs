@@ -466,9 +466,7 @@ impl BlendSpace1D {
     /// 对外部传入的任意混合权重列表执行非有限/负值零 panic 清洗、按 `clip_index` 确定性归并，
     /// 并归一化至总和精确为 `1.0_f32`（全无效时返回空表）。
     #[must_use]
-    pub fn sanitize_and_normalize_weights(
-        entries: &[BlendSampleWeight],
-    ) -> Vec<BlendSampleWeight> {
+    pub fn sanitize_and_normalize_weights(entries: &[BlendSampleWeight]) -> Vec<BlendSampleWeight> {
         let mut merged: BTreeMap<usize, (f64, f32)> = BTreeMap::new();
         for entry in entries {
             let clean_w = if entry.weight.is_finite() && entry.weight > 0.0 {
