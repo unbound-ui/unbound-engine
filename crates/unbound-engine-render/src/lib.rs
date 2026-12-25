@@ -9,7 +9,9 @@ pub mod camera;
 pub mod culling;
 pub mod debug_draw;
 pub mod diagnostics;
+pub mod frame_graph;
 pub mod geometry;
+pub mod light_culling;
 pub mod lod;
 pub mod materials;
 pub mod offscreen_qa;
@@ -36,6 +38,15 @@ pub use camera::{
 pub use culling::{FrustumPlanes, ViewFrustumPlanes};
 pub use debug_draw::DebugWireframeQueue;
 pub use diagnostics::RenderDiagnosticsResource;
+pub use frame_graph::{
+    CompiledFrameGraph, FrameGraphError, FramePassDesc, FrameResourceDesc, FrameResourceKind,
+    FrameResourceLifetime, HeadlessFrameGraph,
+};
+pub use light_culling::{
+    CulledLight, DEFAULT_MAX_DIRECTIONAL_LIGHTS, DEFAULT_MAX_LOCAL_LIGHTS,
+    DEFAULT_MAX_TOTAL_LIGHTS, LightCullingConfig, LightCullingPipeline, LightCullingStats,
+    LightInput, LightKind,
+};
 pub use lod::LodHysteresisSelector;
 pub use materials::{linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color};
 pub use offscreen_qa::{
