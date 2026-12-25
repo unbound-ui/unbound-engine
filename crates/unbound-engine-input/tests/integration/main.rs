@@ -1,5 +1,7 @@
 //! Consolidated headless integration tests for `unbound-engine-input`.
 
+mod chord_rebind_focus;
+
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

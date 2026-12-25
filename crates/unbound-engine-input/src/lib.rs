@@ -1,6 +1,7 @@
 //! `unbound-engine-input`: L1 Action Map, optional `gilrs 0.11.2` gamepad backend,
-//! frame-rate-independent `PendingInputQueue`, integer-tick `ActionBuffer`, sparse `.replay`
-//! with 6-layer `LayeredWorldHash` checkpoints, and `PieParticipant` zero-leak lifecycle.
+//! frame-rate-independent `PendingInputQueue`, integer-tick `ActionBuffer`,
+//! deterministic `ChordComboRecognizer`, sparse `.replay` with 6-layer
+//! `LayeredWorldHash` checkpoints, and `PieParticipant` zero-leak lifecycle.
 
 pub mod action_map;
 pub mod combo;
@@ -11,11 +12,14 @@ pub mod replay;
 pub mod types;
 
 pub use action_map::{
-    ActionBinding, ActionKind, ActionMap, BindingOverride, BindingPatch, BindingSource,
-    DigitalBinding, InputContext, InputContextId, InputContextStack,
+    ActionBinding, ActionKind, ActionMap, ActionRebindProfile, BindingConflict, BindingOverride,
+    BindingPatch, BindingSource, DigitalBinding, InputContext, InputContextId, InputContextStack,
+    PhysicalInput,
 };
 pub use combo::{
-    ComboId, ComboMatch, ComboRecognizer, ComboSequence, DEFAULT_COMBO_HISTORY_CAPACITY,
+    ChordComboRecognizer, ChordDefinition, ChordMatch, ComboId, ComboMatch, ComboRecognizer,
+    ComboRule, ComboSequence, DEFAULT_COMBO_HISTORY_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW_TICKS,
+    InputDispatchResult,
 };
 pub use error::InputError;
 #[cfg(feature = "gamepad")]
@@ -56,6 +60,7 @@ struct InputPieSnapshot {
     action_map: ActionMap,
     active_context_ids: Vec<InputContextId>,
     active_source: InputSourceKind,
+    chord_combo: ChordComboRecognizer,
 }
 
 /// Primary L1 input resource stored inside `EngineApp::resources()`.
@@ -65,6 +70,7 @@ pub struct InputRuntime {
     pub context_stack: InputContextStack,
     pub queue: PendingInputQueue,
     pub buffer: ActionBuffer,
+    pub chord_combo: ChordComboRecognizer,
     pub current_snapshot: ActionSnapshot,
     pie_snapshot: Option<InputPieSnapshot>,
 }
@@ -78,6 +84,7 @@ impl InputRuntime {
             context_stack,
             queue: PendingInputQueue::new(),
             buffer: ActionBuffer::new(),
+            chord_combo: ChordComboRecognizer::new(),
             current_snapshot: ActionSnapshot::default(),
             pie_snapshot: None,
         }
@@ -86,6 +93,16 @@ impl InputRuntime {
     /// Appends a raw event to the `PendingInputQueue`.
     pub fn push_raw(&mut self, event: RawInputEvent) {
         self.queue.push(event);
+    }
+
+    /// Appends a window focus-loss event that synthesizes release edges for all held inputs.
+    pub fn on_focus_lost(&mut self) {
+        self.queue.push_focus_lost();
+    }
+
+    /// Appends a window focus-gained event.
+    pub fn on_focus_gained(&mut self) {
+        self.queue.push_focus_gained();
     }
 
     /// Polls all queued events from a `GamepadBackend` into the `PendingInputQueue`.
@@ -113,13 +130,26 @@ impl InputRuntime {
         &self.current_snapshot
     }
 
-    /// Clears transient queues, buffers, edge states, and swallowed keys (used on PIE exit/reset).
+    /// Consumes the queue for a single fixed simulation tick, updates `ActionBuffer`, and
+    /// resolves `chord_combo` chords, combo sequences, and unconsumed single actions.
+    pub fn step_fixed_tick_with_dispatch(
+        &mut self,
+        tick: u64,
+        is_first_fixed_tick_in_frame: bool,
+    ) -> InputDispatchResult {
+        let _ = self.step_fixed_tick(tick, is_first_fixed_tick_in_frame);
+        self.chord_combo.feed_snapshot(&self.current_snapshot)
+    }
+
+    /// Clears transient queues, buffers, chord/combo history, edge states, and swallowed keys
+    /// (used on PIE exit/reset).
     ///
     /// When a PIE snapshot was captured beforehand via [`PieParticipant::capture_pie_snapshot`],
     /// any temporary contexts pushed onto `context_stack` during PIE are also stripped immediately.
     pub fn reset_pie_state(&mut self) {
         self.queue.reset_pie_state();
         self.buffer.clear();
+        self.chord_combo.reset_for_pie();
         self.context_stack.clear_swallowed();
         self.current_snapshot = ActionSnapshot::default();
         if let Some(ref snapshot) = self.pie_snapshot {
@@ -141,6 +171,9 @@ impl InputRuntime {
         hasher.write_u64(self.queue.state_hash());
         hasher.write_u64(self.buffer.state_hash());
         hasher.write_u64(self.current_snapshot.canonical_hash());
+        if !self.chord_combo.is_pristine() {
+            hasher.write_u64(self.chord_combo.state_hash_u64());
+        }
         hasher.finish()
     }
 
@@ -153,6 +186,9 @@ impl InputRuntime {
         self.queue.write_blake3(&mut hasher);
         self.buffer.write_blake3(&mut hasher);
         self.current_snapshot.write_blake3(&mut hasher);
+        if !self.chord_combo.is_pristine() {
+            self.chord_combo.write_blake3(&mut hasher);
+        }
         hasher.finalize()
     }
 }
@@ -167,6 +203,7 @@ impl PieParticipant for InputRuntime {
             action_map: self.action_map.clone(),
             active_context_ids: self.context_stack.active_ids().to_vec(),
             active_source: self.queue.active_source(),
+            chord_combo: self.chord_combo.clone(),
         });
     }
 
@@ -181,6 +218,8 @@ impl PieParticipant for InputRuntime {
                 .replace_active_ids(&snapshot.active_context_ids);
             self.context_stack.clear_swallowed();
             self.queue.set_active_source(snapshot.active_source);
+            self.chord_combo = snapshot.chord_combo;
+            self.chord_combo.reset_for_pie();
         }
     }
 
