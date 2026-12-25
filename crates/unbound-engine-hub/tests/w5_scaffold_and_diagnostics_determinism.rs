@@ -337,7 +337,11 @@ fn doctor_and_replay_inspect_error_paths_are_byte_deterministic_json() {
         (&missing_replay, EXIT_IO, "IO_ERROR"),
         (&empty_dir, EXIT_IO, "TARGET_IS_DIRECTORY"),
         (&empty_replay, EXIT_REPLAY_FAILED, "EMPTY_REPLAY"),
-        (&bad_checksum_replay, EXIT_REPLAY_FAILED, "CHECKSUM_MISMATCH"),
+        (
+            &bad_checksum_replay,
+            EXIT_REPLAY_FAILED,
+            "CHECKSUM_MISMATCH",
+        ),
         (
             &bad_header_replay,
             EXIT_REPLAY_FAILED,
