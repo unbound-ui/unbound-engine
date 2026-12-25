@@ -219,10 +219,7 @@ impl ScreenLayoutMetrics {
             0.5
         };
         let (min, max) = sanitized_safe_bounds(self.safe_area_rect);
-        Vec2::new(
-            min.x + (max.x - min.x) * nx,
-            min.y + (max.y - min.y) * ny,
-        )
+        Vec2::new(min.x + (max.x - min.x) * nx, min.y + (max.y - min.y) * ny)
     }
 }
 

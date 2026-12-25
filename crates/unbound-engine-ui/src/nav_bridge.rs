@@ -635,11 +635,7 @@ impl UiNavBridge {
             .filter(|n| top.contains_focus_target(n.id))
             .collect();
 
-        let is_eligible = |id: FocusId| {
-            scoped_nodes
-                .iter()
-                .any(|n| n.id == id && n.is_focusable())
-        };
+        let is_eligible = |id: FocusId| scoped_nodes.iter().any(|n| n.id == id && n.is_focusable());
 
         let Some(current) = stack.active_focus() else {
             return stack.recover_focus_filtered(is_eligible);
@@ -691,10 +687,7 @@ impl UiNavBridge {
                         .iter()
                         .copied()
                         .find(|&id| is_eligible(id))
-                        .or_else(|| {
-                            top.desired_focus_target()
-                                .filter(|&id| is_eligible(id))
-                        })
+                        .or_else(|| top.desired_focus_target().filter(|&id| is_eligible(id)))
                 })?;
                 let cause = stack.input_source().to_focus_cause();
                 if stack.set_focus(first, cause) {
@@ -710,10 +703,7 @@ impl UiNavBridge {
                         .rev()
                         .copied()
                         .find(|&id| is_eligible(id))
-                        .or_else(|| {
-                            top.desired_focus_target()
-                                .filter(|&id| is_eligible(id))
-                        })
+                        .or_else(|| top.desired_focus_target().filter(|&id| is_eligible(id)))
                 })?;
                 let cause = stack.input_source().to_focus_cause();
                 if stack.set_focus(last, cause) {

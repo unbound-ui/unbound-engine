@@ -7,16 +7,15 @@ use unbound_app::{
 };
 use unbound_engine_core::{Mat4, Transform, Vec2, Vec3, Vec4, World};
 use unbound_engine_ui::{
-    CanvasScaler, EdgeIndicatorProjectedAnchor, FrameInputSignals, HudFastPath,
-    HudRootContainer, InputMapper, InputRouteTarget, LocalePreference, REFERENCE_RESOLUTION,
-    SafeAreaInsets, SafeAreaProjectedAnchor, ScalePolicy, ScreenDescriptor, ScreenId,
-    ScreenLayoutMetrics, Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors,
-    SpatialFocusNode, SwallowKey, UiAbstractAction, UiActionFrame, UiInputArbiter, UiInputMode,
-    UiInputSourceKind, UiNavBridge, UiRuntime, UiScreenStack, UiSemanticNavEvent, WorldAnchor3D,
-    clamp_to_viewport_margin, interpolate_world_position, map_anchors_to_safe_area,
-    project_world_anchor_with_edge_indicator, project_world_anchors_batch,
-    project_world_anchors_batch_visible, project_world_anchors_with_edge_indicator_batch,
-    project_world_to_screen,
+    CanvasScaler, EdgeIndicatorProjectedAnchor, FrameInputSignals, HudFastPath, HudRootContainer,
+    InputMapper, InputRouteTarget, LocalePreference, REFERENCE_RESOLUTION, SafeAreaInsets,
+    SafeAreaProjectedAnchor, ScalePolicy, ScreenDescriptor, ScreenId, ScreenLayoutMetrics,
+    Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode, SwallowKey,
+    UiAbstractAction, UiActionFrame, UiInputArbiter, UiInputMode, UiInputSourceKind, UiNavBridge,
+    UiRuntime, UiScreenStack, UiSemanticNavEvent, WorldAnchor3D, clamp_to_viewport_margin,
+    interpolate_world_position, map_anchors_to_safe_area, project_world_anchor_with_edge_indicator,
+    project_world_anchors_batch, project_world_anchors_batch_visible,
+    project_world_anchors_with_edge_indicator_batch, project_world_to_screen,
 };
 use unbound_ui::gpu::NineSliceInsets;
 use unbound_ui::math::Rect;
@@ -451,13 +450,17 @@ fn batch_hud_anchor_projection_and_edge_indicators_dual_run_bit_exact() {
     let mut reversed = anchors.clone();
     reversed.reverse();
 
+    fn push_f32(bits: &mut Vec<u32>, v: f32) {
+        assert!(v.is_finite(), "batch projected output must remain finite");
+        bits.push(if v == 0.0 {
+            0.0_f32.to_bits()
+        } else {
+            v.to_bits()
+        });
+    }
+
     let run_once = |input: &[WorldAnchor3D]| -> Vec<u32> {
         let mut bits = Vec::new();
-        let mut push_f32 = |v: f32| {
-            assert!(v.is_finite(), "batch projected output must remain finite");
-            bits.push(if v == 0.0 { 0.0_f32.to_bits() } else { v.to_bits() });
-        };
-
         let configs = [
             (ScalePolicy::Expand, Vec2::new(1920.0, 1080.0), 1.0),
             (ScalePolicy::Expand, Vec2::new(2560.0, 1080.0), 1.25),
@@ -493,33 +496,37 @@ fn batch_hud_anchor_projection_and_edge_indicators_dual_run_bit_exact() {
             assert_eq!(raw_buf.len(), input.len());
             assert_eq!(edge_buf.len(), input.len());
             assert!(raw_buf.windows(2).all(|w| w[0].id <= w[1].id));
-            assert!(edge_buf.windows(2).all(|w| w[0].projected.id <= w[1].projected.id));
+            assert!(
+                edge_buf
+                    .windows(2)
+                    .all(|w| w[0].projected.id <= w[1].projected.id)
+            );
 
             for item in &raw_buf {
                 bits.push(item.id as u32);
-                push_f32(item.screen_position.x);
-                push_f32(item.screen_position.y);
-                push_f32(item.ndc.x);
-                push_f32(item.ndc.y);
-                push_f32(item.ndc.z);
-                push_f32(item.clip_w);
+                push_f32(&mut bits, item.screen_position.x);
+                push_f32(&mut bits, item.screen_position.y);
+                push_f32(&mut bits, item.ndc.x);
+                push_f32(&mut bits, item.ndc.y);
+                push_f32(&mut bits, item.ndc.z);
+                push_f32(&mut bits, item.clip_w);
                 bits.push(u32::from(item.visible));
                 bits.push(u32::from(item.in_viewport));
             }
             for item in &safe_buf {
-                push_f32(item.safe_position.x);
-                push_f32(item.safe_position.y);
-                push_f32(item.physical_position.x);
-                push_f32(item.physical_position.y);
+                push_f32(&mut bits, item.safe_position.x);
+                push_f32(&mut bits, item.safe_position.y);
+                push_f32(&mut bits, item.physical_position.x);
+                push_f32(&mut bits, item.physical_position.y);
                 bits.push(u32::from(item.in_safe_area));
             }
             for item in &edge_buf {
                 bits.push(item.projected.id as u32);
-                push_f32(item.position.x);
-                push_f32(item.position.y);
-                push_f32(item.physical_position.x);
-                push_f32(item.physical_position.y);
-                push_f32(item.edge_angle_rad);
+                push_f32(&mut bits, item.position.x);
+                push_f32(&mut bits, item.position.y);
+                push_f32(&mut bits, item.physical_position.x);
+                push_f32(&mut bits, item.physical_position.y);
+                push_f32(&mut bits, item.edge_angle_rad);
                 bits.push(u32::from(item.is_offscreen));
             }
         }
@@ -530,7 +537,10 @@ fn batch_hud_anchor_projection_and_edge_indicators_dual_run_bit_exact() {
     let run_b = run_once(&anchors);
     let run_rev = run_once(&reversed);
     assert!(!run_a.is_empty());
-    assert_eq!(run_a, run_b, "dual-run batch HUD projection must be bit-identical");
+    assert_eq!(
+        run_a, run_b,
+        "dual-run batch HUD projection must be bit-identical"
+    );
     assert_eq!(
         run_a, run_rev,
         "input-order permutation must produce bit-identical sorted batch HUD projection"
@@ -561,8 +571,14 @@ fn nan_inf_and_degenerate_viewport_zero_panic_sanitization() {
             assert!(m.logical_canvas_size.is_finite());
             assert!(m.canvas_offset_px.is_finite());
             assert!(m.safe_area_rect.iter().all(|v| v.is_finite()));
-            assert!(m.physical_to_logical(Vec2::new(f32::NAN, f32::INFINITY)).is_finite());
-            assert!(m.logical_to_physical(Vec2::new(f32::MAX, f32::NEG_INFINITY)).is_finite());
+            assert!(
+                m.physical_to_logical(Vec2::new(f32::NAN, f32::INFINITY))
+                    .is_finite()
+            );
+            assert!(
+                m.logical_to_physical(Vec2::new(f32::MAX, f32::NEG_INFINITY))
+                    .is_finite()
+            );
 
             let m_hi = scaler.resolve_with_hidpi(vp, f32::NAN);
             assert!(m_hi.logical_canvas_size.is_finite());
@@ -646,7 +662,11 @@ fn nan_inf_and_degenerate_viewport_zero_panic_sanitization() {
         Vec3::new(1.0, 2.0, 3.0)
     );
     assert_eq!(
-        interpolate_world_position(Vec3::new(4.0, 5.0, 6.0), Vec3::splat(f32::NEG_INFINITY), 1.0),
+        interpolate_world_position(
+            Vec3::new(4.0, 5.0, 6.0),
+            Vec3::splat(f32::NEG_INFINITY),
+            1.0
+        ),
         Vec3::new(4.0, 5.0, 6.0)
     );
 
