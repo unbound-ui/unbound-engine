@@ -4,6 +4,7 @@
 //! Dev 直读热重载与 Ship 离线 Cook/只读 VFS 双模管线、以及基于 `RON 0.12.3` 与
 //! `#[derive(Inspectable)]` 的 `.scene.ron` / `.prefab.ron` 稀疏覆写序列化能力。
 
+pub mod dep_graph;
 pub mod error;
 pub mod handle;
 pub mod loader;
@@ -14,6 +15,7 @@ pub mod server;
 pub mod uid;
 pub mod vfs;
 
+pub use dep_graph::AssetDependencyGraph;
 pub use error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
 pub use handle::{Asset, FallbackAsset, Handle, LoadState, UntypedHandle};
 pub use loader::{
@@ -38,10 +40,11 @@ pub use scene::{
 pub use server::{AssetServer, AssetsPlugin};
 pub use uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
 pub use vfs::{
-    AssetSource, COOK_PACK_MAGIC, COOK_PACK_VERSION, CookOptions, CookReport, DevFsSource,
-    PipelineMode, ShipVfsSource, UbpkDiffEntry, UbpkManifestDiff, UbpkModifiedEntry,
-    cook_directory, cook_directory_to_bytes, diff_ship_vfs, diff_ubpk_bytes,
-    validate_asset_directory,
+    AssetSource, COOK_PACK_MAGIC, COOK_PACK_VERSION, CookEntryStatus, CookOptions, CookReport,
+    CookReportEntry, DevFsSource, IncrementalCookPlan, PipelineMode, ShipVfsSource, UbpkDiffEntry,
+    UbpkManifestDiff, UbpkModifiedEntry, cook_directory, cook_directory_incremental,
+    cook_directory_incremental_to_bytes, cook_directory_to_bytes, diff_ship_vfs, diff_ubpk_bytes,
+    plan_incremental_ship_cook, validate_asset_directory,
 };
 
 /// L1 资产子系统标识标记类型。

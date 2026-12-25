@@ -147,6 +147,11 @@ pub enum AssetError {
         /// 循环引用链路。
         chain: Vec<String>,
     },
+    /// Cyclic dependency detected in the asset dependency graph (e.g. `A -> B -> A`).
+    DependencyCycle {
+        /// Deterministic closed [`AssetUid`] cycle chain (matching first and last elements).
+        chain: Vec<AssetUid>,
+    },
     /// 稀疏覆写指向不存在的目标 `LocalId` 或组件。
     UnknownOverrideTarget {
         /// 孤儿目标 `LocalId`。
@@ -237,6 +242,14 @@ impl fmt::Display for AssetError {
                     f,
                     "cyclic prefab reference detected: {}",
                     chain.join(" -> ")
+                )
+            }
+            Self::DependencyCycle { chain } => {
+                let rendered: Vec<String> = chain.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "cyclic asset dependency detected: {}",
+                    rendered.join(" -> ")
                 )
             }
             Self::UnknownOverrideTarget {
