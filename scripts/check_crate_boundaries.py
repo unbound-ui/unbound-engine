@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static Cargo.toml boundary checker for unbound-engine workspace crates."""
+"""Static Cargo.toml and Rust source boundary checker for unbound-engine crates."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 
-# 引擎 4 层无环 Crate 拓扑定义（源自 Cargo.toml 与 docs/architecture-spec.md）
+# Engine 4-layer acyclic crate topology (derived from Cargo.toml and docs/architecture-spec.md).
 LAYER_RANK: dict[str, int] = {
     "L0": 0,
     "L1": 1,
@@ -23,10 +23,10 @@ LAYER_RANK: dict[str, int] = {
 }
 
 CRATE_LAYERS: dict[str, str] = {
-    # L0 基础层
+    # L0 foundation layer
     "unbound-engine-macros": "L0",
     "unbound-engine-core": "L0",
-    # L1 平级独立子系统层（严禁 L1 间相互依赖）
+    # L1 peer independent subsystem layer (peer L1 cross-dependencies forbidden)
     "unbound-engine-assets": "L1",
     "unbound-engine-render": "L1",
     "unbound-engine-physics": "L1",
@@ -36,30 +36,105 @@ CRATE_LAYERS: dict[str, str] = {
     "unbound-engine-ui": "L1",
     "unbound-engine-nav": "L1",
     "unbound-engine-persist": "L1",
-    # L2 调试与编辑层（按 Feature 裁剪）
+    # L2 debug and editor layer (feature-gated)
     "unbound-engine-inspector": "L2",
-    # L3 门面与独立工具
+    # L3 facade and standalone tooling
     "unbound-engine": "L3",
     "unbound-engine-hub": "L3",
 }
 
-# L0 内部允许的显式有向依赖边，防止 macros 反向依赖 core
+# Explicit directed edges allowed inside L0 (prevents macros -> core cycles).
 L0_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "unbound-engine-macros": frozenset(),
     "unbound-engine-core": frozenset({"unbound-engine-macros"}),
 }
 
-# 依赖段名称列表，包含常规、开发、构建依赖
+# Dependency sections inspected in Cargo.toml (top-level and target-specific).
 DEP_SECTIONS = ("dependencies", "dev-dependencies", "build-dependencies")
 
-# 玩法与示例 crate 命名匹配模式（引擎库 crate 严禁依赖任何玩法实现）
+# Gameplay and example crate naming patterns forbidden in engine library crates.
 GAMEPLAY_NAME_RE = re.compile(
-    r"(?:^|[-_])(demo|survivor|diorama|gameplay|vampire)(?:$|[-_])",
+    r"(?:^|[-_])(demo|survivor|diorama|gameplay|vampire|example|examples)(?:$|[-_])",
     re.IGNORECASE,
 )
 
-# 解析 semver 主次版本前缀（例如 "^0.33.12" -> "0.33"）
+# Parse semver major.minor prefix (e.g. "^0.33.12" -> "0.33").
 SEMVER_MAJOR_MINOR_RE = re.compile(r"^[~^=<> ]*(\d+\.\d+)(?:\.\d+)?")
+
+# Core shared crates that must inherit `workspace = true` whenever pinned in root [workspace.dependencies].
+CORE_WORKSPACE_SHARED_CRATES: frozenset[str] = frozenset(
+    {
+        "blake3",
+        "bytemuck",
+        "crc32fast",
+        "directories",
+        "gilrs",
+        "glam",
+        "gltf",
+        "hecs",
+        "kira",
+        "landmass",
+        "rapier3d",
+        "rerecast",
+        "rmp-serde",
+        "ron",
+        "tempfile",
+        "unbound-3d-core",
+        "unbound-3d-host",
+        "unbound-3d-render",
+        "unbound-3d-ui",
+        "unbound-app",
+        "unbound-gpu",
+        "unbound-i18n",
+        "unbound-text",
+        "unbound-ui",
+        "unbound-widgets",
+    }
+)
+
+# Platform hardware crates that must be strictly feature-gated (optional = true) in library crates.
+HARDWARE_GATED_CRATES: frozenset[str] = frozenset(
+    {
+        "alsa",
+        "alsa-sys",
+        "coreaudio-rs",
+        "coreaudio-sys",
+        "cpal",
+        "gilrs",
+        "hidapi",
+        "kira",
+        "libudev",
+        "libudev-sys",
+        "udev",
+        "wayland-client",
+        "wayland-sys",
+        "winapi",
+        "windows-sys",
+        "x11",
+        "x11-dl",
+    }
+)
+
+# Crates allowed to declare optional `gilrs` or `kira` dependencies.
+GILRS_OWNER_CRATE = "unbound-engine-input"
+KIRA_OWNER_CRATE = "unbound-engine-audio"
+
+# Source-level Rust patterns.
+CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+CFG_FEATURE_GAMEPAD_RE = re.compile(
+    r'#\s*\[\s*cfg\s*\([^]]*feature\s*=\s*"gamepad"[^]]*\)\s*\]'
+)
+USE_CRATE_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:::\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:::|;|\bas\b)"
+)
+EXTERN_CRATE_RE = re.compile(
+    r"\bextern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+PATH_PREFIX_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*::")
+SOURCE_GAMEPLAY_IDENT_RE = re.compile(
+    r"(?:^|_)(demo|survivor|diorama|gameplay|vampire)(?:$|_)",
+    re.IGNORECASE,
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -130,9 +205,58 @@ def is_workspace_inherited(spec: Any) -> bool:
     return isinstance(spec, dict) and spec.get("workspace") is True
 
 
+def is_optional_dependency(spec: Any) -> bool:
+    """Return True when dependency spec explicitly sets `optional = true`."""
+    return isinstance(spec, dict) and spec.get("optional") is True
+
+
+def extract_features_list(spec: Any) -> list[str]:
+    """Return declared feature names on a dependency spec."""
+    if not isinstance(spec, dict):
+        return []
+    raw = spec.get("features")
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, str)]
+
+
 def is_gameplay_package(name: str) -> bool:
-    """Return True when a crate name matches gameplay/demo coupling patterns."""
+    """Return True when a crate name matches gameplay/demo/example coupling patterns."""
     return bool(GAMEPLAY_NAME_RE.search(name))
+
+
+def is_example_path(spec: Any) -> bool:
+    """Return True when a dependency path points into an examples directory."""
+    if not isinstance(spec, dict):
+        return False
+    raw_path = spec.get("path")
+    if not isinstance(raw_path, str):
+        return False
+    parts = [part.lower() for part in pathlib.PurePosixPath(raw_path.replace("\\", "/")).parts]
+    return "examples" in parts
+
+
+def expand_default_features(features_table: Any) -> set[str]:
+    """Compute transitive closure of tokens activated by `[features].default`."""
+    if not isinstance(features_table, dict):
+        return set()
+    raw_default = features_table.get("default")
+    if not isinstance(raw_default, list):
+        return set()
+
+    visited: set[str] = set()
+    queue: list[str] = [item for item in raw_default if isinstance(item, str)]
+    while queue:
+        token = queue.pop(0)
+        if token in visited:
+            continue
+        visited.add(token)
+        nested = features_table.get(token)
+        if isinstance(nested, list):
+            for child in nested:
+                if isinstance(child, str) and child not in visited:
+                    queue.append(child)
+    return visited
 
 
 def collect_dependencies(manifest_data: dict[str, Any]) -> list[DepEntry]:
@@ -171,15 +295,21 @@ def collect_dependencies(manifest_data: dict[str, Any]) -> list[DepEntry]:
     return entries
 
 
-def load_root_glam_version(repo_root: pathlib.Path) -> tuple[str | None, str | None]:
-    """Read `workspace.dependencies.glam` version from root Cargo.toml."""
+def load_root_workspace_dependencies(repo_root: pathlib.Path) -> dict[str, Any]:
+    """Load `[workspace.dependencies]` table from root Cargo.toml."""
     root_manifest = repo_root / "Cargo.toml"
     if not root_manifest.is_file():
-        return None, None
+        return {}
     with root_manifest.open("rb") as fh:
         data = tomllib.load(fh)
     ws_deps = data.get("workspace", {}).get("dependencies", {})
-    if not isinstance(ws_deps, dict) or "glam" not in ws_deps:
+    return ws_deps if isinstance(ws_deps, dict) else {}
+
+
+def load_root_glam_version(repo_root: pathlib.Path) -> tuple[str | None, str | None]:
+    """Read `workspace.dependencies.glam` version from root Cargo.toml."""
+    ws_deps = load_root_workspace_dependencies(repo_root)
+    if "glam" not in ws_deps:
         return None, None
     raw_version = extract_version_string(ws_deps["glam"])
     if raw_version is None:
@@ -187,20 +317,398 @@ def load_root_glam_version(repo_root: pathlib.Path) -> tuple[str | None, str | N
     return raw_version, normalize_major_minor(raw_version)
 
 
+def _match_raw_string_prefix(source: str, index: int) -> tuple[int, int] | None:
+    """Match Rust raw string opener (r"...", br#"..."#, cr#"..."#) at index."""
+    n = len(source)
+    i = index
+    if source[i] in ("b", "c") and i + 1 < n and source[i + 1] == "r":
+        i += 2
+    elif source[i] == "r":
+        i += 1
+    else:
+        return None
+
+    hashes = 0
+    while i < n and source[i] == "#":
+        hashes += 1
+        i += 1
+    if i < n and source[i] == '"':
+        return (i - index + 1), hashes
+    return None
+
+
+def strip_rust_comments_and_strings(source: str) -> str:
+    """Replace Rust comments and string literals with spaces while preserving line numbers."""
+    out: list[str] = []
+    n = len(source)
+    i = 0
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+
+        # Line comment: // ...
+        if ch == "/" and nxt == "/":
+            out.append("  ")
+            i += 2
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        # Nested block comment: /* ... */
+        if ch == "/" and nxt == "*":
+            depth = 1
+            out.append("  ")
+            i += 2
+            while i < n and depth > 0:
+                c = source[i]
+                c2 = source[i + 1] if i + 1 < n else ""
+                if c == "/" and c2 == "*":
+                    depth += 1
+                    out.append("  ")
+                    i += 2
+                elif c == "*" and c2 == "/":
+                    depth -= 1
+                    out.append("  ")
+                    i += 2
+                elif c == "\n":
+                    out.append("\n")
+                    i += 1
+                else:
+                    out.append(" ")
+                    i += 1
+            continue
+
+        # Raw string literal: r#"..."#
+        raw_match = _match_raw_string_prefix(source, i)
+        if raw_match is not None:
+            prefix_len, hashes = raw_match
+            out.append(" " * prefix_len)
+            i += prefix_len
+            closing = '"' + ("#" * hashes)
+            while i < n:
+                if source.startswith(closing, i):
+                    out.append(" " * len(closing))
+                    i += len(closing)
+                    break
+                if source[i] == "\n":
+                    out.append("\n")
+                else:
+                    out.append(" ")
+                i += 1
+            continue
+
+        # Normal or byte string literal: "..."
+        if ch == '"' or (ch in ("b", "c") and nxt == '"'):
+            if ch != '"':
+                out.append(" ")
+                i += 1
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = source[i]
+                if c == "\\":
+                    out.append(" ")
+                    i += 1
+                    if i < n:
+                        out.append("\n" if source[i] == "\n" else " ")
+                        i += 1
+                    continue
+                if c == '"':
+                    out.append(" ")
+                    i += 1
+                    break
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _find_attr_block_ranges(
+    raw_source: str,
+    stripped_source: str,
+    attr_pattern: re.Pattern[str],
+) -> list[tuple[int, int]]:
+    """Find character ranges of items guarded by an attribute like #[cfg(test)]."""
+    ranges: list[tuple[int, int]] = []
+    n = len(stripped_source)
+    for match in attr_pattern.finditer(raw_source):
+        pos = match.end()
+        # Advance past additional stacked attributes (#[...]) and whitespace.
+        while pos < n:
+            while pos < n and stripped_source[pos].isspace():
+                pos += 1
+            if pos < n and stripped_source[pos] == "#":
+                bracket = stripped_source.find("]", pos)
+                if bracket == -1:
+                    break
+                pos = bracket + 1
+                continue
+            break
+
+        # Find either a brace-delimited item `{ ... }` or a semicolon-terminated item `;`.
+        brace_pos = -1
+        semi_pos = -1
+        scan = pos
+        while scan < n:
+            c = stripped_source[scan]
+            if c == "{":
+                brace_pos = scan
+                break
+            if c == ";":
+                semi_pos = scan
+                break
+            scan += 1
+
+        if semi_pos != -1:
+            ranges.append((match.start(), semi_pos + 1))
+            continue
+
+        if brace_pos != -1:
+            depth = 1
+            scan = brace_pos + 1
+            while scan < n and depth > 0:
+                if stripped_source[scan] == "{":
+                    depth += 1
+                elif stripped_source[scan] == "}":
+                    depth -= 1
+                scan += 1
+            ranges.append((match.start(), scan))
+    return ranges
+
+
+def _offset_in_ranges(offset: int, ranges: list[tuple[int, int]]) -> bool:
+    """Return True when character offset falls inside any [start, end) range."""
+    for start, end in ranges:
+        if start <= offset < end:
+            return True
+    return False
+
+
+def _line_number_at(source: str, offset: int) -> int:
+    """Return 1-based line number for a character offset."""
+    return source.count("\n", 0, offset) + 1
+
+
+def _is_layer_edge_violation(
+    src_crate: str,
+    src_layer: str,
+    dep_crate: str,
+    dep_layer: str,
+) -> tuple[str, str] | None:
+    """Return (rule, message_prefix) if src_crate -> dep_crate violates layer topology."""
+    if src_layer not in LAYER_RANK or dep_layer not in LAYER_RANK:
+        return None
+    src_rank = LAYER_RANK[src_layer]
+    dep_rank = LAYER_RANK[dep_layer]
+    if dep_rank > src_rank:
+        return (
+            "reverse_layer_dependency",
+            f"Reverse layer dependency forbidden: '{src_crate}' ({src_layer}) "
+            f"cannot depend on '{dep_crate}' ({dep_layer})",
+        )
+    if src_layer == "L1" and dep_layer == "L1":
+        return (
+            "l1_cross_dependency",
+            f"Peer L1 subsystem dependency forbidden: '{src_crate}' (L1) "
+            f"cannot depend on '{dep_crate}' (L1)",
+        )
+    if src_layer == "L2" and dep_layer == "L2":
+        return (
+            "l2_cross_dependency",
+            f"Peer L2 dependency forbidden: '{src_crate}' (L2) "
+            f"cannot depend on '{dep_crate}' (L2)",
+        )
+    if src_layer == "L0" and dep_layer == "L0":
+        allowed = L0_ALLOWED_DEPS.get(src_crate, frozenset())
+        if dep_crate not in allowed:
+            return (
+                "l0_internal_dependency",
+                f"Disallowed L0 dependency: '{src_crate}' (L0) "
+                f"cannot depend on '{dep_crate}' (L0)",
+            )
+    return None
+
+
+def scan_crate_sources(
+    repo_root: pathlib.Path,
+    crate_dir: pathlib.Path,
+    pkg_name: str,
+    src_layer: str,
+    workspace_crates: set[str],
+    layer_map: dict[str, str],
+) -> tuple[int, list[Violation]]:
+    """Scan crates/<pkg>/src/**/*.rs for forbidden imports, gameplay coupling, and ungated hardware."""
+    src_dir = crate_dir / "src"
+    if not src_dir.is_dir():
+        return 0, []
+
+    ident_to_crate = {name.replace("-", "_"): name for name in workspace_crates}
+    scanned_files = 0
+    violations: list[Violation] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+
+    for rs_path in sorted(src_dir.rglob("*.rs")):
+        if not rs_path.is_file():
+            continue
+        scanned_files += 1
+        rel_path = rs_path.relative_to(repo_root).as_posix()
+        raw_text = rs_path.read_text(encoding="utf-8")
+        stripped = strip_rust_comments_and_strings(raw_text)
+        test_ranges = _find_attr_block_ranges(raw_text, stripped, CFG_TEST_RE)
+        gamepad_ranges = _find_attr_block_ranges(raw_text, stripped, CFG_FEATURE_GAMEPAD_RE)
+
+        # 1. Inspect `use <ident>` and `extern crate <ident>` statements.
+        for pattern in (USE_CRATE_RE, EXTERN_CRATE_RE):
+            for match in pattern.finditer(stripped):
+                if _offset_in_ranges(match.start(), test_ranges):
+                    continue
+                ident = match.group(1)
+                if ident in ("crate", "self", "super", "std", "core", "alloc"):
+                    continue
+                line_no = _line_number_at(stripped, match.start())
+                section = f"src:{rel_path}:{line_no}"
+
+                # 1a. Gameplay / demo crate import in library source.
+                if SOURCE_GAMEPLAY_IDENT_RE.search(ident):
+                    dedup = ("source_gameplay_coupling", section, ident)
+                    if dedup not in seen_keys:
+                        seen_keys.add(dedup)
+                        violations.append(
+                            Violation(
+                                rule="source_gameplay_coupling",
+                                crate=pkg_name,
+                                layer=src_layer,
+                                section=section,
+                                dependency=ident,
+                                dependency_layer="EXTERNAL",
+                                message=(
+                                    f"Library crate '{pkg_name}' source '{rel_path}:{line_no}' "
+                                    f"imports gameplay/demo module '{ident}'."
+                                ),
+                            )
+                        )
+
+                # 1b. Forbidden workspace crate import in library source.
+                target_crate = ident_to_crate.get(ident)
+                if target_crate is not None and target_crate != pkg_name:
+                    dep_layer = layer_map.get(target_crate, "EXTERNAL")
+                    edge_err = _is_layer_edge_violation(pkg_name, src_layer, target_crate, dep_layer)
+                    if edge_err is not None:
+                        _, err_prefix = edge_err
+                        dedup = ("source_forbidden_crate_import", section, target_crate)
+                        if dedup not in seen_keys:
+                            seen_keys.add(dedup)
+                            violations.append(
+                                Violation(
+                                    rule="source_forbidden_crate_import",
+                                    crate=pkg_name,
+                                    layer=src_layer,
+                                    section=section,
+                                    dependency=target_crate,
+                                    dependency_layer=dep_layer,
+                                    message=f"{err_prefix} (imported at {rel_path}:{line_no}).",
+                                )
+                            )
+
+                # 1c. Ungated `gilrs` import in source.
+                if ident == "gilrs":
+                    allowed_here = pkg_name == GILRS_OWNER_CRATE and _offset_in_ranges(
+                        match.start(), gamepad_ranges
+                    )
+                    if not allowed_here:
+                        dedup = ("source_ungated_hardware_usage", section, "gilrs")
+                        if dedup not in seen_keys:
+                            seen_keys.add(dedup)
+                            violations.append(
+                                Violation(
+                                    rule="source_ungated_hardware_usage",
+                                    crate=pkg_name,
+                                    layer=src_layer,
+                                    section=section,
+                                    dependency="gilrs",
+                                    dependency_layer="EXTERNAL",
+                                    message=(
+                                        f"Ungated `gilrs` import in '{rel_path}:{line_no}'; "
+                                        f"`gilrs` is only permitted inside '{GILRS_OWNER_CRATE}' "
+                                        'guarded by `#[cfg(feature = "gamepad")]`.'
+                                    ),
+                                )
+                            )
+
+        # 2. Inspect qualified path prefixes `<ident>::` for ungated `gilrs::` or gameplay crates.
+        for match in PATH_PREFIX_RE.finditer(stripped):
+            if _offset_in_ranges(match.start(), test_ranges):
+                continue
+            ident = match.group(1)
+            line_no = _line_number_at(stripped, match.start())
+            section = f"src:{rel_path}:{line_no}"
+
+            if ident == "gilrs":
+                allowed_here = pkg_name == GILRS_OWNER_CRATE and _offset_in_ranges(
+                    match.start(), gamepad_ranges
+                )
+                if not allowed_here:
+                    dedup = ("source_ungated_hardware_usage", section, "gilrs")
+                    if dedup not in seen_keys:
+                        seen_keys.add(dedup)
+                        violations.append(
+                            Violation(
+                                rule="source_ungated_hardware_usage",
+                                crate=pkg_name,
+                                layer=src_layer,
+                                section=section,
+                                dependency="gilrs",
+                                dependency_layer="EXTERNAL",
+                                message=(
+                                    f"Ungated `gilrs::` usage in '{rel_path}:{line_no}'; "
+                                    f"`gilrs` is only permitted inside '{GILRS_OWNER_CRATE}' "
+                                    'guarded by `#[cfg(feature = "gamepad")]`.'
+                                ),
+                            )
+                        )
+            elif SOURCE_GAMEPLAY_IDENT_RE.search(ident):
+                dedup = ("source_gameplay_coupling", section, ident)
+                if dedup not in seen_keys:
+                    seen_keys.add(dedup)
+                    violations.append(
+                        Violation(
+                            rule="source_gameplay_coupling",
+                            crate=pkg_name,
+                            layer=src_layer,
+                            section=section,
+                            dependency=ident,
+                            dependency_layer="EXTERNAL",
+                            message=(
+                                f"Library crate '{pkg_name}' source '{rel_path}:{line_no}' "
+                                f"references gameplay/demo path '{ident}::'."
+                            ),
+                        )
+                    )
+
+    return scanned_files, violations
+
+
 def check_workspace_boundaries(
     repo_root: pathlib.Path,
     crate_layers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Scan crates/*/Cargo.toml and return a deterministic diagnostic report."""
+    """Scan crates/*/Cargo.toml and crates/*/src/**/*.rs and return a deterministic report."""
     layer_map = dict(CRATE_LAYERS if crate_layers is None else crate_layers)
     crates_dir = repo_root / "crates"
     if not crates_dir.is_dir():
         raise FileNotFoundError(f"crates directory not found: {crates_dir}")
 
+    ws_deps = load_root_workspace_dependencies(repo_root)
     glam_raw_version, glam_expected_mm = load_root_glam_version(repo_root)
     violations: list[Violation] = []
 
-    # 校验根 Cargo.toml 必须锁定 glam 版本
+    # Root Cargo.toml must pin glam under [workspace.dependencies].
     if glam_raw_version is None or glam_expected_mm is None:
         violations.append(
             Violation(
@@ -214,7 +722,7 @@ def check_workspace_boundaries(
             )
         )
 
-    # 加载全部工作区成员清单
+    # Load all workspace crate manifests.
     manifests: list[tuple[pathlib.Path, str, dict[str, Any]]] = []
     workspace_crates: set[str] = set()
     for manifest_path in sorted(crates_dir.glob("*/Cargo.toml")):
@@ -231,7 +739,9 @@ def check_workspace_boundaries(
     if glam_expected_mm is not None:
         direct_glam_versions.add(glam_expected_mm)
 
-    for _, pkg_name, data in manifests:
+    checked_source_files = 0
+
+    for manifest_path, pkg_name, data in manifests:
         src_layer = layer_map.get(pkg_name)
         if src_layer is None:
             violations.append(
@@ -250,12 +760,38 @@ def check_workspace_boundaries(
             )
             src_layer = "UNKNOWN"
 
+        # Rule A: `gilrs` / `gamepad` must never be enabled by default features.
+        default_feature_closure = expand_default_features(data.get("features"))
+        for token in sorted(default_feature_closure):
+            if (
+                token in ("gilrs", "dep:gilrs", "gamepad")
+                or token.startswith("gilrs/")
+                or token == f"{GILRS_OWNER_CRATE}/gamepad"
+            ):
+                violations.append(
+                    Violation(
+                        rule="gilrs_default_enabled",
+                        crate=pkg_name,
+                        layer=src_layer,
+                        section="features.default",
+                        dependency="gilrs",
+                        dependency_layer="EXTERNAL",
+                        message=(
+                            f"Crate '{pkg_name}' enables '{token}' through [features].default; "
+                            "`gilrs` gamepad hardware support must remain opt-in."
+                        ),
+                    )
+                )
+
         entries = collect_dependencies(data)
         for entry in entries:
             dep_name = entry.package_name
             dep_layer = layer_map.get(dep_name, "EXTERNAL")
+            is_runtime_dep = entry.section == "dependencies" or entry.section.endswith(
+                ".dependencies"
+            )
 
-            # 规则 1：库 crate 零玩法依赖
+            # Rule 1: Engine library crates must have zero gameplay/example dependencies.
             if is_gameplay_package(dep_name):
                 violations.append(
                     Violation(
@@ -272,7 +808,23 @@ def check_workspace_boundaries(
                     )
                 )
 
-            # 规则 2：glam 单一版本约束（统一继承 workspace.dependencies.glam）
+            if is_example_path(entry.spec):
+                violations.append(
+                    Violation(
+                        rule="example_path_dependency",
+                        crate=pkg_name,
+                        layer=src_layer,
+                        section=entry.section,
+                        dependency=dep_name,
+                        dependency_layer=dep_layer,
+                        message=(
+                            f"Engine crate '{pkg_name}' ({src_layer}) must not depend on "
+                            f"example path for '{dep_name}' in [{entry.section}]."
+                        ),
+                    )
+                )
+
+            # Rule 2: Single glam version via workspace inheritance.
             if dep_name == "glam":
                 if not is_workspace_inherited(entry.spec):
                     dep_ver = extract_version_string(entry.spec)
@@ -310,75 +862,127 @@ def check_workspace_boundaries(
                                 ),
                             )
                         )
+            elif dep_name in CORE_WORKSPACE_SHARED_CRATES and dep_name in ws_deps:
+                # Rule 2b: Core shared workspace crates must inherit `workspace = true`.
+                if not is_workspace_inherited(entry.spec):
+                    violations.append(
+                        Violation(
+                            rule="shared_crate_not_workspace_inherited",
+                            crate=pkg_name,
+                            layer=src_layer,
+                            section=entry.section,
+                            dependency=dep_name,
+                            dependency_layer="EXTERNAL",
+                            message=(
+                                f"Crate '{pkg_name}' must inherit core shared dependency "
+                                f"'{dep_name}' via `workspace = true` in [{entry.section}]."
+                            ),
+                        )
+                    )
 
-            # 规则 3：工作区内部引擎分层边界（L0/L1/L2/L3 严禁逆向依赖与 L1 横向依赖）
+            # Rule 3: Platform hardware dependency gating & scope isolation.
+            if is_runtime_dep and dep_name in HARDWARE_GATED_CRATES:
+                if dep_name == "gilrs" and pkg_name != GILRS_OWNER_CRATE:
+                    violations.append(
+                        Violation(
+                            rule="hardware_dependency_scope_leak",
+                            crate=pkg_name,
+                            layer=src_layer,
+                            section=entry.section,
+                            dependency="gilrs",
+                            dependency_layer="EXTERNAL",
+                            message=(
+                                f"Crate '{pkg_name}' must not depend directly on 'gilrs'; "
+                                f"hardware gamepad access belongs exclusively in '{GILRS_OWNER_CRATE}'."
+                            ),
+                        )
+                    )
+                if not is_optional_dependency(entry.spec):
+                    violations.append(
+                        Violation(
+                            rule="ungated_hardware_dependency",
+                            crate=pkg_name,
+                            layer=src_layer,
+                            section=entry.section,
+                            dependency=dep_name,
+                            dependency_layer="EXTERNAL",
+                            message=(
+                                f"Hardware dependency '{dep_name}' in '{pkg_name}' [{entry.section}] "
+                                "must be feature-gated with `optional = true`."
+                            ),
+                        )
+                    )
+                if dep_name == "kira" and entry.section == "dependencies":
+                    kira_features = extract_features_list(entry.spec)
+                    default_features = (
+                        entry.spec.get("default-features")
+                        if isinstance(entry.spec, dict)
+                        else True
+                    )
+                    if "cpal" in kira_features or default_features is not False:
+                        violations.append(
+                            Violation(
+                                rule="ungated_hardware_feature",
+                                crate=pkg_name,
+                                layer=src_layer,
+                                section=entry.section,
+                                dependency="kira",
+                                dependency_layer="EXTERNAL",
+                                message=(
+                                    f"Top-level 'kira' in '{pkg_name}' must set "
+                                    "`default-features = false` and exclude `cpal` to prevent "
+                                    "headless Linux hardware dependency leaks."
+                                ),
+                            )
+                        )
+
+            # Rule 3b: Downstream crates must not enable `gamepad` feature on unbound-engine-input by default.
+            if is_runtime_dep and dep_name == GILRS_OWNER_CRATE:
+                dep_features = extract_features_list(entry.spec)
+                if "gamepad" in dep_features and not is_optional_dependency(entry.spec):
+                    violations.append(
+                        Violation(
+                            rule="gilrs_default_enabled",
+                            crate=pkg_name,
+                            layer=src_layer,
+                            section=entry.section,
+                            dependency=GILRS_OWNER_CRATE,
+                            dependency_layer=dep_layer,
+                            message=(
+                                f"Crate '{pkg_name}' enables '{GILRS_OWNER_CRATE}' feature "
+                                "`gamepad` unconditionally in [{entry.section}], leaking `gilrs`."
+                            ),
+                        )
+                    )
+
+            # Rule 4: Workspace internal 4-layer acyclic boundaries.
             if dep_name in workspace_crates and dep_name != pkg_name:
-                if src_layer in LAYER_RANK and dep_layer in LAYER_RANK:
-                    src_rank = LAYER_RANK[src_layer]
-                    dep_rank = LAYER_RANK[dep_layer]
+                edge_err = _is_layer_edge_violation(pkg_name, src_layer, dep_name, dep_layer)
+                if edge_err is not None:
+                    rule_name, err_prefix = edge_err
+                    violations.append(
+                        Violation(
+                            rule=rule_name,
+                            crate=pkg_name,
+                            layer=src_layer,
+                            section=entry.section,
+                            dependency=dep_name,
+                            dependency_layer=dep_layer,
+                            message=f"{err_prefix} in [{entry.section}].",
+                        )
+                    )
 
-                    if dep_rank > src_rank:
-                        violations.append(
-                            Violation(
-                                rule="reverse_layer_dependency",
-                                crate=pkg_name,
-                                layer=src_layer,
-                                section=entry.section,
-                                dependency=dep_name,
-                                dependency_layer=dep_layer,
-                                message=(
-                                    f"Reverse layer dependency forbidden: '{pkg_name}' ({src_layer}) "
-                                    f"cannot depend on '{dep_name}' ({dep_layer}) in [{entry.section}]."
-                                ),
-                            )
-                        )
-                    elif src_layer == "L1" and dep_layer == "L1":
-                        violations.append(
-                            Violation(
-                                rule="l1_cross_dependency",
-                                crate=pkg_name,
-                                layer=src_layer,
-                                section=entry.section,
-                                dependency=dep_name,
-                                dependency_layer=dep_layer,
-                                message=(
-                                    f"Peer L1 subsystem dependency forbidden: '{pkg_name}' (L1) "
-                                    f"cannot depend on '{dep_name}' (L1) in [{entry.section}]."
-                                ),
-                            )
-                        )
-                    elif src_layer == "L2" and dep_layer == "L2":
-                        violations.append(
-                            Violation(
-                                rule="l2_cross_dependency",
-                                crate=pkg_name,
-                                layer=src_layer,
-                                section=entry.section,
-                                dependency=dep_name,
-                                dependency_layer=dep_layer,
-                                message=(
-                                    f"Peer L2 dependency forbidden: '{pkg_name}' (L2) "
-                                    f"cannot depend on '{dep_name}' (L2) in [{entry.section}]."
-                                ),
-                            )
-                        )
-                    elif src_layer == "L0" and dep_layer == "L0":
-                        allowed = L0_ALLOWED_DEPS.get(pkg_name, frozenset())
-                        if dep_name not in allowed:
-                            violations.append(
-                                Violation(
-                                    rule="l0_internal_dependency",
-                                    crate=pkg_name,
-                                    layer=src_layer,
-                                    section=entry.section,
-                                    dependency=dep_name,
-                                    dependency_layer=dep_layer,
-                                    message=(
-                                        f"Disallowed L0 dependency: '{pkg_name}' (L0) "
-                                        f"cannot depend on '{dep_name}' (L0) in [{entry.section}]."
-                                    ),
-                                )
-                            )
+        # Rule 5: Static source scan under crates/<pkg>/src/**/*.rs.
+        file_count, src_violations = scan_crate_sources(
+            repo_root=repo_root,
+            crate_dir=manifest_path.parent,
+            pkg_name=pkg_name,
+            src_layer=src_layer,
+            workspace_crates=workspace_crates,
+            layer_map=layer_map,
+        )
+        checked_source_files += file_count
+        violations.extend(src_violations)
 
     violations.sort(key=lambda item: item.sort_key())
 
@@ -395,6 +999,7 @@ def check_workspace_boundaries(
         "glam_minor_versions": sorted(direct_glam_versions),
         "summary": {
             "crate_count": len(checked_crates),
+            "source_file_count": checked_source_files,
             "violation_count": len(violations),
             "by_rule": dict(sorted(by_rule.items())),
         },
@@ -408,6 +1013,7 @@ def format_text_report(report: dict[str, Any]) -> str:
         f"Crate boundary check: {report['status'].upper()}",
         (
             f"Checked crates: {report['summary']['crate_count']}, "
+            f"source files: {report['summary']['source_file_count']}, "
             f"glam workspace version: {report['glam_workspace_version'] or '<missing>'}, "
             f"violations: {report['summary']['violation_count']}"
         ),
@@ -429,7 +1035,10 @@ def format_json_report(report: dict[str, Any]) -> str:
 def build_arg_parser() -> argparse.ArgumentParser:
     """Create CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Verify unbound-engine crate layer boundaries and glam version pin."
+        description=(
+            "Verify unbound-engine crate layer boundaries, hardware feature gating, "
+            "workspace shared crate inheritance, and source imports."
+        )
     )
     parser.add_argument(
         "--repo-root",
