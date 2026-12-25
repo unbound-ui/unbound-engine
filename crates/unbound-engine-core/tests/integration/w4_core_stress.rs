@@ -94,7 +94,7 @@ fn ten_thousand_entities_scheduler_and_dirty_set_churn_stays_deterministic() {
                         [DirtyDomain::Render, DirtyDomain::Custom((tick % 4) as u16)],
                     );
                 }
-                if idx % 500 == 0 && rng.next_u32() % 2 == 0 {
+                if idx % 500 == 0 && rng.next_u64().is_multiple_of(2) {
                     to_despawn.push(entity);
                 }
             }
@@ -350,7 +350,7 @@ fn execute_deterministic_dual_run(seed: u64) -> DeterminismRunSnapshot {
             }
             let _ = ctx.dirty.merge_take(&mut local_dirty);
 
-            let burst_count = 40 + (rng.next_u32() % 25);
+            let burst_count = 40 + (rng.next_u64() % 25) as u32;
             ctx.events
                 .bus_mut::<BurstRingEvent>()
                 .extend((0..burst_count).map(|seq| BurstRingEvent { tick, seq }));
