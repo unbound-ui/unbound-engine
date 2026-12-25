@@ -19,7 +19,11 @@ use unbound_engine_nav::{
 };
 
 fn canonical_f32_bits(v: f32) -> u32 {
-    if v == 0.0 { 0.0_f32.to_bits() } else { v.to_bits() }
+    if v == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        v.to_bits()
+    }
 }
 
 fn assert_connectivity_matches_full_flow_field(
@@ -62,11 +66,7 @@ fn large_grid_dynamic_obstacle_split_and_reconnect_matches_flow_field_100_percen
     assert_connectivity_matches_full_flow_field(&mut grid, &graph, q_goals[0]);
 
     // 阶段 1：插入十字动态障碍墙，将 96x96 网格完全割裂为 4 个互不连通的象限。
-    assert!(grid.apply_dynamic_obstacle_rect(
-        GridCoord::new(47, 0),
-        GridCoord::new(47, 95),
-        true
-    ));
+    assert!(grid.apply_dynamic_obstacle_rect(GridCoord::new(47, 0), GridCoord::new(47, 95), true));
     let _ = graph
         .refresh_dirty_region(
             &grid,
@@ -83,11 +83,7 @@ fn large_grid_dynamic_obstacle_split_and_reconnect_matches_flow_field_100_percen
     );
     assert_eq!(graph.component_count(), 2);
 
-    assert!(grid.apply_dynamic_obstacle_rect(
-        GridCoord::new(0, 47),
-        GridCoord::new(95, 47),
-        true
-    ));
+    assert!(grid.apply_dynamic_obstacle_rect(GridCoord::new(0, 47), GridCoord::new(95, 47), true));
     let _ = graph
         .refresh_dirty_region(
             &grid,
@@ -120,7 +116,10 @@ fn large_grid_dynamic_obstacle_split_and_reconnect_matches_flow_field_100_percen
         let refreshed = graph
             .refresh_dirty_region(&grid, DirtyRegion::single(door))
             .unwrap_or_else(|err| panic!("doorway refresh failed: {err}"));
-        assert_eq!(refreshed, 1, "single-cell doorway should refresh only 1 chunk");
+        assert_eq!(
+            refreshed, 1,
+            "single-cell doorway should refresh only 1 chunk"
+        );
         assert_eq!(graph.component_count(), expected_components);
 
         let fresh = HierarchicalRegionGraph::from_grid(&grid, 16)
@@ -223,7 +222,11 @@ fn formation_patterns_non_overlapping_and_wall_safe_projection() {
             enforce_connectivity_to_anchor: true,
         };
         let slots = planner.allocate_slots(&grid, Some(&graph), anchor, Vec2::X, 48, cfg);
-        assert_eq!(slots.len(), 48, "pattern {pattern:?} should allocate all 48 slots");
+        assert_eq!(
+            slots.len(),
+            48,
+            "pattern {pattern:?} should allocate all 48 slots"
+        );
         assert!(
             slots.iter().any(|s| s.projected),
             "pattern {pattern:?} near wall should trigger obstacle projection"
@@ -326,7 +329,11 @@ fn formation_malformed_inputs_zero_panic_sanitization() {
         malformed_cfg,
     );
     assert_eq!(slots.len(), 20);
-    assert!(slots.iter().all(|s| s.world_pos.is_finite() && grid.is_walkable(s.grid_coord)));
+    assert!(
+        slots
+            .iter()
+            .all(|s| s.world_pos.is_finite() && grid.is_walkable(s.grid_coord))
+    );
 
     // 含 NaN/Inf 的单位位置分配槽位不 panic。
     let unit_positions = [

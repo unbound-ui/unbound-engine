@@ -50,7 +50,10 @@ impl fmt::Display for RegionGraphError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::InvalidChunkSize(size) => {
-                write!(f, "region graph chunk size must be greater than zero, got {size}")
+                write!(
+                    f,
+                    "region graph chunk size must be greater than zero, got {size}"
+                )
             }
             Self::DimensionMismatch {
                 expected_width,
@@ -152,7 +155,11 @@ impl HierarchicalRegionGraph {
             portal_edge_count: 0,
             last_refreshed_chunks: 0,
             refresh_count: 0,
-            bfs_queue: VecDeque::with_capacity((chunk_size as usize).saturating_mul(chunk_size as usize).min(4096)),
+            bfs_queue: VecDeque::with_capacity(
+                (chunk_size as usize)
+                    .saturating_mul(chunk_size as usize)
+                    .min(4096),
+            ),
             dsu_parent: Vec::new(),
             root_remap: Vec::new(),
             pie_snapshot: None,
@@ -307,7 +314,10 @@ impl HierarchicalRegionGraph {
     /// 读取 [`FlowFieldGrid::dirty_region`] 自动执行局部刷新；若无脏区但网格标脏则执行全量重建。
     ///
     /// 返回是否执行了刷新操作。
-    pub fn refresh_from_grid_dirty(&mut self, grid: &FlowFieldGrid) -> Result<bool, RegionGraphError> {
+    pub fn refresh_from_grid_dirty(
+        &mut self,
+        grid: &FlowFieldGrid,
+    ) -> Result<bool, RegionGraphError> {
         self.validate_grid_dimensions(grid)?;
         if let Some(region) = grid.dirty_region() {
             let _ = self.refresh_dirty_region(grid, region)?;

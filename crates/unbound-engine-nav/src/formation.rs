@@ -163,7 +163,11 @@ pub fn generate_formation_offsets(
                 let local_right = side * rank * wing_step;
                 let local_forward = -rank * wing_step;
                 let offset = right * local_right + forward * local_forward;
-                offsets.push(if offset.is_finite() { offset } else { Vec2::ZERO });
+                offsets.push(if offset.is_finite() {
+                    offset
+                } else {
+                    Vec2::ZERO
+                });
             }
         }
         FormationPattern::Grid { columns } => {
@@ -180,7 +184,11 @@ pub fn generate_formation_offsets(
                 let local_right = (col as f32 - (row_len as f32 - 1.0) * 0.5) * safe_spacing;
                 let local_forward = -(row as f32) * safe_spacing;
                 let offset = right * local_right + forward * local_forward;
-                offsets.push(if offset.is_finite() { offset } else { Vec2::ZERO });
+                offsets.push(if offset.is_finite() {
+                    offset
+                } else {
+                    Vec2::ZERO
+                });
             }
         }
         FormationPattern::Circle => {
@@ -196,7 +204,11 @@ pub fn generate_formation_offsets(
                     let angle = k as f32 * angle_step;
                     let (sin_a, cos_a) = angle.sin_cos();
                     let offset = forward * (cos_a * radius) + right * (sin_a * radius);
-                    offsets.push(if offset.is_finite() { offset } else { Vec2::ZERO });
+                    offsets.push(if offset.is_finite() {
+                        offset
+                    } else {
+                        Vec2::ZERO
+                    });
                 }
                 placed += count_in_ring;
                 ring += 1;
@@ -253,10 +265,26 @@ fn clamp_point_with_wall_margin(
     let top_blocked =
         coord.y + 1 >= grid.height() || !grid.is_walkable(GridCoord::new(coord.x, coord.y + 1));
 
-    let safe_min_x = if left_blocked { min_x + margin } else { min_x + 1e-4 };
-    let safe_max_x = if right_blocked { max_x - margin } else { max_x - 1e-4 };
-    let safe_min_y = if bottom_blocked { min_y + margin } else { min_y + 1e-4 };
-    let safe_max_y = if top_blocked { max_y - margin } else { max_y - 1e-4 };
+    let safe_min_x = if left_blocked {
+        min_x + margin
+    } else {
+        min_x + 1e-4
+    };
+    let safe_max_x = if right_blocked {
+        max_x - margin
+    } else {
+        max_x - 1e-4
+    };
+    let safe_min_y = if bottom_blocked {
+        min_y + margin
+    } else {
+        min_y + 1e-4
+    };
+    let safe_max_y = if top_blocked {
+        max_y - margin
+    } else {
+        max_y - 1e-4
+    };
 
     let cx = if safe_min_x <= safe_max_x {
         raw_pos.x.clamp(safe_min_x, safe_max_x)
@@ -365,7 +393,8 @@ impl FormationPlanner {
         };
 
         // 2. 生成理想几何偏移并逐一安全投影与防重叠落位。
-        let offsets = generate_formation_offsets(config.pattern, unit_count, safe_spacing, safe_facing);
+        let offsets =
+            generate_formation_offsets(config.pattern, unit_count, safe_spacing, safe_facing);
         let search_radius = config.max_projection_radius_cells.max(1);
         let max_full_radius = grid.width().saturating_add(grid.height());
 
@@ -385,9 +414,7 @@ impl FormationPlanner {
                 let candidate =
                     clamp_point_with_wall_margin(grid, coord, ideal_world_pos, wall_margin);
                 if self.is_non_overlapping(candidate, min_sep_sq) {
-                    if single_slot_per_cell
-                        && let Some(idx) = grid.cell_index(coord)
-                    {
+                    if single_slot_per_cell && let Some(idx) = grid.cell_index(coord) {
                         self.occupied_cells[idx] = self.occupied_epoch;
                     }
                     let projected = (candidate - ideal_world_pos).length_squared() > 1e-6;
@@ -429,9 +456,7 @@ impl FormationPlanner {
                 });
 
             if let Some((coord, world_pos)) = found {
-                if single_slot_per_cell
-                    && let Some(idx) = grid.cell_index(coord)
-                {
+                if single_slot_per_cell && let Some(idx) = grid.cell_index(coord) {
                     self.occupied_cells[idx] = self.occupied_epoch;
                 }
                 self.last_slots.push(FormationSlot {
@@ -539,16 +564,13 @@ impl FormationPlanner {
         ];
 
         while let Some((coord, dist)) = self.bfs_queue.pop_front() {
-            if grid.is_walkable(coord)
-                && component_matches(region_graph, coord, required_component)
+            if grid.is_walkable(coord) && component_matches(region_graph, coord, required_component)
             {
                 let cell_occupied = single_slot_per_cell
                     && grid
                         .cell_index(coord)
                         .is_some_and(|idx| self.occupied_cells[idx] == self.occupied_epoch);
-                if !cell_occupied
-                    && let Some(center) = grid.grid_to_world_center(coord)
-                {
+                if !cell_occupied && let Some(center) = grid.grid_to_world_center(coord) {
                     let candidates: &[Vec2] = if single_slot_per_cell {
                         &sub_offsets[..1]
                     } else {
@@ -652,7 +674,11 @@ impl PieParticipant for FormationPlanner {
 
 #[inline]
 fn canonical_f32_bits(v: f32) -> u32 {
-    if v == 0.0 { 0.0_f32.to_bits() } else { v.to_bits() }
+    if v == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        v.to_bits()
+    }
 }
 
 /// 便捷函数：一次性分配可行走且无重叠的编队目标槽位。
@@ -761,12 +787,8 @@ mod tests {
         }
 
         // 负间距同样清洗为正间距。
-        let neg_offsets = generate_formation_offsets(
-            FormationPattern::Circle,
-            8,
-            -5.0,
-            Vec2::new(f32::NAN, 0.0),
-        );
+        let neg_offsets =
+            generate_formation_offsets(FormationPattern::Circle, 8, -5.0, Vec2::new(f32::NAN, 0.0));
         assert_eq!(neg_offsets.len(), 8);
         assert!(neg_offsets.iter().all(|v| v.is_finite()));
     }
