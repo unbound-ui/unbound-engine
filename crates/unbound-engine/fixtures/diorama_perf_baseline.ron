@@ -1,0 +1,7 @@
+(
+    metric_name: "diorama_slice_fixed_tick",
+    baseline_p95_us: 2000,
+    hard_max_p95_us: 16600,
+    warn_regression_pct: 25,
+    fail_regression_pct: 50,
+)
