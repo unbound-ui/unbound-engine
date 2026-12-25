@@ -593,3 +593,143 @@ pub fn extract_ecs_world_anchors_with_metrics(
 fn sanitize_non_neg(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }
+
+/// Result of projecting a 3D world anchor into safe-area coordinates with deterministic
+/// off-screen edge clamping and a directional indicator angle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeIndicatorProjectedAnchor {
+    /// Raw 3D-to-2D projection result in logical canvas space.
+    pub projected: ProjectedAnchor2D,
+    /// Logical UI coordinates: exact projected position when on-screen inside the padded safe
+    /// area, or deterministically clamped onto the padded safe-area rectangle edge when off-screen.
+    pub position: Vec2,
+    /// Physical viewport pixel coordinates corresponding to `position`.
+    pub physical_position: Vec2,
+    /// Directional angle in radians (`atan2(dy, dx)` in screen space: `0` = right, `+PI/2` = down,
+    /// `-PI/2` = up, `±PI` = left). Equals `0.0` when `is_offscreen == false`.
+    pub edge_angle_rad: f32,
+    /// `true` when the target lies outside the padded safe area, outside depth bounds, or behind
+    /// the camera.
+    pub is_offscreen: bool,
+}
+
+/// Projects a 3D [`WorldAnchor3D`] into logical safe-area coordinates across arbitrary aspect ratios
+/// (`16:9`, `21:9`, `4:3`, etc.).
+///
+/// When the target is outside the padded safe-area rectangle, outside the frustum depth range, or
+/// behind the camera (`clip.w <= BEHIND_CAMERA_W_EPSILON`), deterministically clamps the indicator
+/// onto the padded safe-area rectangle edge and computes a finite `edge_angle_rad` with zero NaN.
+#[must_use]
+pub fn project_world_anchor_with_edge_indicator(
+    anchor: WorldAnchor3D,
+    view_proj: Mat4,
+    metrics: &ScreenLayoutMetrics,
+    padding: Vec2,
+) -> EdgeIndicatorProjectedAnchor {
+    let projected = project_world_to_screen(
+        anchor.id,
+        anchor.fallback_world_pos,
+        anchor.world_offset,
+        view_proj,
+        metrics.logical_canvas_size,
+    );
+
+    let safe_min = metrics.safe_area_min();
+    let safe_max = metrics.safe_area_max();
+    let pad_x = sanitize_non_neg(padding.x);
+    let pad_y = sanitize_non_neg(padding.y);
+
+    let center = Vec2::new(
+        (safe_min.x + safe_max.x) * 0.5,
+        (safe_min.y + safe_max.y) * 0.5,
+    );
+    let min_x = (safe_min.x + pad_x).min(center.x);
+    let max_x = (safe_max.x - pad_x).max(center.x);
+    let min_y = (safe_min.y + pad_y).min(center.y);
+    let max_y = (safe_max.y - pad_y).max(center.y);
+    let half_x = (max_x - min_x) * 0.5;
+    let half_y = (max_y - min_y) * 0.5;
+
+    let in_padded_safe_area = projected.visible
+        && projected.ndc.z >= 0.0
+        && projected.ndc.z <= 1.0
+        && projected.screen_position.x >= min_x
+        && projected.screen_position.x <= max_x
+        && projected.screen_position.y >= min_y
+        && projected.screen_position.y <= max_y;
+
+    if in_padded_safe_area {
+        return EdgeIndicatorProjectedAnchor {
+            projected,
+            position: projected.screen_position,
+            physical_position: metrics.logical_to_physical(projected.screen_position),
+            edge_angle_rad: 0.0,
+            is_offscreen: false,
+        };
+    }
+
+    let raw_dir = if projected.visible {
+        projected.screen_position - center
+    } else {
+        let target = anchor.fallback_world_pos + anchor.world_offset;
+        let clip = view_proj * Vec4::new(target.x, target.y, target.z, 1.0);
+        if clip.x.is_finite()
+            && clip.y.is_finite()
+            && metrics.logical_canvas_size.is_finite()
+            && metrics.logical_canvas_size.x > 0.0
+            && metrics.logical_canvas_size.y > 0.0
+        {
+            Vec2::new(
+                clip.x * metrics.logical_canvas_size.x * 0.5,
+                -clip.y * metrics.logical_canvas_size.y * 0.5,
+            )
+        } else {
+            Vec2::ZERO
+        }
+    };
+
+    let dir = if raw_dir.is_finite() && raw_dir.length_squared() > 1e-12 {
+        raw_dir
+    } else if projected.behind_camera {
+        Vec2::new(0.0, 1.0)
+    } else {
+        Vec2::new(0.0, -1.0)
+    };
+
+    let position = if half_x <= 0.0 && half_y <= 0.0 {
+        center
+    } else {
+        let tx = if dir.x.abs() > 1e-6 {
+            half_x / dir.x.abs()
+        } else {
+            f32::INFINITY
+        };
+        let ty = if dir.y.abs() > 1e-6 {
+            half_y / dir.y.abs()
+        } else {
+            f32::INFINITY
+        };
+        let t = tx.min(ty);
+        if t.is_finite() {
+            Vec2::new(
+                (center.x + dir.x * t).clamp(min_x, max_x),
+                (center.y + dir.y * t).clamp(min_y, max_y),
+            )
+        } else {
+            center
+        }
+    };
+
+    let edge_angle_rad = dir.y.atan2(dir.x);
+    EdgeIndicatorProjectedAnchor {
+        projected,
+        position,
+        physical_position: metrics.logical_to_physical(position),
+        edge_angle_rad: if edge_angle_rad.is_finite() {
+            edge_angle_rad
+        } else {
+            0.0
+        },
+        is_offscreen: true,
+    }
+}

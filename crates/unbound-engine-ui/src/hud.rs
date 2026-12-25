@@ -798,3 +798,300 @@ fn canonical_f32_bits(v: f32) -> u32 {
         v.to_bits()
     }
 }
+
+/// Inline UTF-8 byte capacity for a zero-allocation [`FloatingHudItem`] label.
+pub const FLOATING_HUD_LABEL_CAPACITY: usize = 32;
+
+/// Descriptor passed to [`FloatingHudPool::spawn`] without heap allocation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloatingHudSpawnDesc<'a> {
+    /// Generic caller-defined style or category tag.
+    pub tag: u32,
+    /// Generic numeric payload (e.g., readout or signed delta).
+    pub value: f32,
+    /// Short UTF-8 label copied inline into a fixed buffer (truncated at UTF-8 boundary).
+    pub label: &'a str,
+    /// Initial logical UI position.
+    pub origin: Vec2,
+    /// Linear drift velocity in logical UI units per second.
+    pub velocity: Vec2,
+    /// Total lifetime in seconds before automatic slot reclamation.
+    pub lifetime_secs: f32,
+    /// Animation clock channel (`Scaled` or `Unscaled`).
+    pub clock: HudAnimClockKind,
+}
+
+/// Pre-allocated zero-allocation floating HUD widget slot stored inside [`FloatingHudPool`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloatingHudItem {
+    /// Monotonically increasing deterministic identifier assigned at spawn time.
+    pub id: u64,
+    /// Whether this pool slot is currently active.
+    pub active: bool,
+    /// Generic caller-defined style or category tag.
+    pub tag: u32,
+    /// Generic numeric payload.
+    pub value: f32,
+    label_buf: [u8; FLOATING_HUD_LABEL_CAPACITY],
+    label_len: u8,
+    /// Linear drift velocity in logical UI units per second.
+    pub velocity: Vec2,
+    /// Elapsed age in seconds.
+    pub elapsed_secs: f32,
+    /// Total lifetime in seconds.
+    pub lifetime_secs: f32,
+    /// Animation clock channel (`Scaled` or `Unscaled`).
+    pub clock: HudAnimClockKind,
+    /// Pure visual transform (decoupled from layout).
+    pub transform: RenderTransform2D,
+    /// Volatile paint-only dirty state.
+    pub dirty: HudDirtyState,
+}
+
+impl FloatingHudItem {
+    const fn inactive() -> Self {
+        Self {
+            id: 0,
+            active: false,
+            tag: 0,
+            value: 0.0,
+            label_buf: [0u8; FLOATING_HUD_LABEL_CAPACITY],
+            label_len: 0,
+            velocity: Vec2::ZERO,
+            elapsed_secs: 0.0,
+            lifetime_secs: 1.0,
+            clock: HudAnimClockKind::Scaled,
+            transform: RenderTransform2D::IDENTITY,
+            dirty: HudDirtyState::volatile_clean(),
+        }
+    }
+
+    /// Returns the inline UTF-8 label slice without allocating.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        let len = usize::from(self.label_len).min(FLOATING_HUD_LABEL_CAPACITY);
+        core::str::from_utf8(&self.label_buf[..len]).unwrap_or("")
+    }
+
+    /// Returns the remaining lifetime in seconds, clamped to `>= 0.0`.
+    #[must_use]
+    pub fn remaining_secs(&self) -> f32 {
+        (self.lifetime_secs - self.elapsed_secs).max(0.0)
+    }
+}
+
+/// Fixed-capacity, steady-state zero-allocation object pool for high-frequency floating HUD items.
+#[derive(Debug, Clone)]
+pub struct FloatingHudPool {
+    slots: Vec<FloatingHudItem>,
+    active_count: usize,
+    next_id: u64,
+}
+
+impl Default for FloatingHudPool {
+    fn default() -> Self {
+        Self::with_capacity(64)
+    }
+}
+
+impl FloatingHudPool {
+    /// Allocates a fixed-capacity pool upfront; steady-state operations never allocate.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            slots: vec![FloatingHudItem::inactive(); capacity],
+            active_count: 0,
+            next_id: 1,
+        }
+    }
+
+    /// Returns the fixed pre-allocated slot capacity.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Returns the number of currently active items.
+    #[must_use]
+    pub const fn active_count(&self) -> usize {
+        self.active_count
+    }
+
+    /// Returns `true` when no pool slots are active.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.active_count == 0
+    }
+
+    /// Returns `true` when all pre-allocated slots are active.
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.active_count >= self.slots.len()
+    }
+
+    /// Spawns a floating HUD item into a pre-allocated slot with zero heap allocation.
+    ///
+    /// When the pool is full, deterministically recycles the active slot with the smallest
+    /// remaining lifetime (breaking ties by oldest `id`). Returns `None` if capacity is zero.
+    pub fn spawn(&mut self, desc: FloatingHudSpawnDesc<'_>) -> Option<u64> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+
+        let safe_lifetime = if desc.lifetime_secs.is_finite() && desc.lifetime_secs > 1e-4 {
+            desc.lifetime_secs
+        } else {
+            0.5
+        };
+        let origin = sanitize_vec2(desc.origin);
+        let velocity = sanitize_vec2(desc.velocity);
+        let value = if desc.value.is_finite() {
+            desc.value
+        } else {
+            0.0
+        };
+
+        let (slot_idx, was_inactive) =
+            if let Some(idx) = self.slots.iter().position(|slot| !slot.active) {
+                (idx, true)
+            } else {
+                let idx = self
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        a.remaining_secs()
+                            .total_cmp(&b.remaining_secs())
+                            .then_with(|| a.id.cmp(&b.id))
+                    })
+                    .map(|(idx, _)| idx)?;
+                (idx, false)
+            };
+
+        let slot = &mut self.slots[slot_idx];
+        slot.id = id;
+        slot.active = true;
+        slot.tag = desc.tag;
+        slot.value = value;
+        slot.label_len = write_inline_label(&mut slot.label_buf, desc.label);
+        slot.velocity = velocity;
+        slot.elapsed_secs = 0.0;
+        slot.lifetime_secs = safe_lifetime;
+        slot.clock = desc.clock;
+        slot.transform = RenderTransform2D::from_translation(origin);
+        slot.dirty = HudDirtyState::volatile_clean();
+        slot.dirty.mark_paint();
+
+        if was_inactive {
+            self.active_count += 1;
+        }
+        Some(id)
+    }
+
+    /// Advances all active items by `dt` seconds and reclaims expired slots in place.
+    ///
+    /// Returns the number of remaining active items.
+    pub fn tick(&mut self, dt: f32) -> usize {
+        if !dt.is_finite() || dt <= 0.0 {
+            return self.active_count;
+        }
+        for slot in &mut self.slots {
+            if !slot.active {
+                continue;
+            }
+            slot.elapsed_secs += dt;
+            slot.transform.translation += slot.velocity * dt;
+            let progress = (slot.elapsed_secs / slot.lifetime_secs).clamp(0.0, 1.0);
+            slot.transform.opacity = 1.0 - progress;
+            slot.dirty.mark_paint();
+            if slot.elapsed_secs >= slot.lifetime_secs {
+                slot.active = false;
+                slot.elapsed_secs = slot.lifetime_secs;
+                slot.transform.opacity = 0.0;
+                self.active_count = self.active_count.saturating_sub(1);
+            }
+        }
+        self.active_count
+    }
+
+    /// Advances active items using dual-clock [`HudTimeDelta`] and reclaims expired slots.
+    ///
+    /// Returns the number of remaining active items.
+    pub fn tick_delta(&mut self, delta: HudTimeDelta) -> usize {
+        for slot in &mut self.slots {
+            if !slot.active {
+                continue;
+            }
+            let dt = delta.dt_for(slot.clock);
+            if dt <= 0.0 {
+                continue;
+            }
+            slot.elapsed_secs += dt;
+            slot.transform.translation += slot.velocity * dt;
+            let progress = (slot.elapsed_secs / slot.lifetime_secs).clamp(0.0, 1.0);
+            slot.transform.opacity = 1.0 - progress;
+            slot.dirty.mark_paint();
+            if slot.elapsed_secs >= slot.lifetime_secs {
+                slot.active = false;
+                slot.elapsed_secs = slot.lifetime_secs;
+                slot.transform.opacity = 0.0;
+                self.active_count = self.active_count.saturating_sub(1);
+            }
+        }
+        self.active_count
+    }
+
+    /// Iterates over all currently active items in deterministic slot order with zero allocation.
+    pub fn active_items(&self) -> impl Iterator<Item = &FloatingHudItem> {
+        self.slots.iter().filter(|slot| slot.active)
+    }
+
+    /// Zeroes all slots and counters for PIE teardown while preserving pre-allocated capacity.
+    pub fn reset_for_pie(&mut self) {
+        for slot in &mut self.slots {
+            *slot = FloatingHudItem::inactive();
+        }
+        self.active_count = 0;
+        self.next_id = 1;
+    }
+
+    /// Computes a deterministic 64-bit hash over pool state for headless regression checks.
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_u64(self.slots.len() as u64);
+        hasher.write_u64(self.active_count as u64);
+        hasher.write_u64(self.next_id);
+        for slot in self.active_items() {
+            hasher.write_u64(slot.id);
+            hasher.write_u64(u64::from(slot.tag));
+            hasher.write_u64(u64::from(canonical_f32_bits(slot.value)));
+            hasher.write_bytes(slot.label().as_bytes());
+            hasher.write_u64(u64::from(canonical_f32_bits(slot.elapsed_secs)));
+            hasher.write_u64(u64::from(canonical_f32_bits(slot.lifetime_secs)));
+            hasher.write_u64(u64::from(canonical_f32_bits(slot.transform.translation.x)));
+            hasher.write_u64(u64::from(canonical_f32_bits(slot.transform.translation.y)));
+            hasher.write_u64(u64::from(canonical_f32_bits(slot.transform.opacity)));
+        }
+        hasher.finish()
+    }
+}
+
+fn sanitize_vec2(v: Vec2) -> Vec2 {
+    Vec2::new(
+        if v.x.is_finite() { v.x } else { 0.0 },
+        if v.y.is_finite() { v.y } else { 0.0 },
+    )
+}
+
+fn write_inline_label(buf: &mut [u8; FLOATING_HUD_LABEL_CAPACITY], text: &str) -> u8 {
+    let bytes = text.as_bytes();
+    let mut len = bytes.len().min(FLOATING_HUD_LABEL_CAPACITY);
+    while len > 0 && !text.is_char_boundary(len) {
+        len -= 1;
+    }
+    buf[..len].copy_from_slice(&bytes[..len]);
+    len as u8
+}

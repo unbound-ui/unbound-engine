@@ -8,9 +8,10 @@ use crate::hud::{HudAnimClockKind, HudFastPath, HudFastPathSnapshot, HudTimeDelt
 use crate::i18n::LocalePreference;
 use crate::nav_bridge::{UiNavBridge, UiNavBridgeSnapshot};
 use crate::projection::{
-    CanvasScaler, ProjectedAnchor2D, REFERENCE_RESOLUTION, SafeAreaProjectedAnchor, ScalePolicy,
-    ScreenLayoutMetrics, UiPassOrder, UiRenderPassContract, WorldAnchor3D,
-    extract_ecs_world_anchors, project_world_anchors_batch, project_world_to_screen,
+    CanvasScaler, EdgeIndicatorProjectedAnchor, ProjectedAnchor2D, REFERENCE_RESOLUTION,
+    SafeAreaProjectedAnchor, ScalePolicy, ScreenLayoutMetrics, UiPassOrder, UiRenderPassContract,
+    WorldAnchor3D, extract_ecs_world_anchors, project_world_anchor_with_edge_indicator,
+    project_world_anchors_batch, project_world_to_screen,
 };
 use crate::stack::{UiScreenStack, UiScreenStackSnapshot};
 
@@ -258,6 +259,19 @@ impl UiRuntime {
             });
         }
         out.sort_by_key(|item| item.projected.id);
+    }
+
+    /// Projects a single [`WorldAnchor3D`] into safe-area coordinates with deterministic off-screen
+    /// edge clamping and directional indicator angle using the active [`ScreenLayoutMetrics`].
+    #[must_use]
+    pub fn project_world_anchor_with_edge_indicator(
+        &self,
+        anchor: WorldAnchor3D,
+        view_proj: Mat4,
+        padding: Vec2,
+    ) -> EdgeIndicatorProjectedAnchor {
+        let metrics = self.layout_metrics();
+        project_world_anchor_with_edge_indicator(anchor, view_proj, &metrics, padding)
     }
 
     /// Looks up a projected anchor by `id` from the latest `RenderExtract` batch via binary search.

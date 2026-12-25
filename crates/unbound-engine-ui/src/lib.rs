@@ -14,7 +14,8 @@ pub use arbiter::{
     HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter, UiInputArbiterSnapshot,
 };
 pub use hud::{
-    CooldownSlotEntry, FloatingTextEntry, HudAnimClockKind, HudBarEntry, HudDirtyState,
+    CooldownSlotEntry, FLOATING_HUD_LABEL_CAPACITY, FloatingHudItem, FloatingHudPool,
+    FloatingHudSpawnDesc, FloatingTextEntry, HudAnimClockKind, HudBarEntry, HudDirtyState,
     HudFastPath, HudFastPathSnapshot, HudSpring, HudTimeDelta, RenderTransform2D,
 };
 pub use i18n::{
@@ -29,11 +30,12 @@ pub use nav_bridge::{
     UiScrollAxis, UiSemanticNavEvent,
 };
 pub use projection::{
-    BEHIND_CAMERA_W_EPSILON, CanvasScaler, ProjectedAnchor2D, REFERENCE_RESOLUTION, SafeAreaInsets,
-    SafeAreaProjectedAnchor, ScalePolicy, ScreenLayoutMetrics, UiPassOrder, UiRenderPassContract,
-    WorldAnchor3D, extract_ecs_world_anchors, extract_ecs_world_anchors_with_metrics,
-    interpolate_world_position, map_anchors_to_safe_area, project_world_anchors_batch,
-    project_world_anchors_batch_visible, project_world_to_screen,
+    BEHIND_CAMERA_W_EPSILON, CanvasScaler, EdgeIndicatorProjectedAnchor, ProjectedAnchor2D,
+    REFERENCE_RESOLUTION, SafeAreaInsets, SafeAreaProjectedAnchor, ScalePolicy,
+    ScreenLayoutMetrics, UiPassOrder, UiRenderPassContract, WorldAnchor3D,
+    extract_ecs_world_anchors, extract_ecs_world_anchors_with_metrics, interpolate_world_position,
+    map_anchors_to_safe_area, project_world_anchor_with_edge_indicator,
+    project_world_anchors_batch, project_world_anchors_batch_visible, project_world_to_screen,
 };
 pub use runtime::{
     UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime,

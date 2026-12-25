@@ -11,6 +11,8 @@
 //! 5. Repeated PIE enter/exit snapshot rollback (including panic-abort recovery), locked-key
 //!    teardown, and batch 3D anchor + multi-resolution safe-area integration APIs.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_app::{
@@ -21,12 +23,13 @@ use unbound_engine_core::{
     EngineApp, FixedTimestepClock, Mat4, PreviousTransform, Transform, Vec2, Vec3, Vec4, World,
 };
 use unbound_engine_ui::{
-    CanvasScaler, HudAnimClockKind, HudFastPath, HudRootContainer, HudTimeDelta, InputRouteTarget,
-    LocalePreference, REFERENCE_RESOLUTION, RenderTransform2D, SafeAreaInsets,
-    SafeAreaProjectedAnchor, ScalePolicy, ScreenDescriptor, ScreenId, SpatialFocusNeighbors,
-    SpatialFocusNode, SwallowKey, UiAbstractAction, UiActionFrame, UiInputArbiter, UiInputMode,
-    UiInputSourceKind, UiNavBridge, UiPassOrder, UiPlugin, UiRenderPassContract, UiRuntime,
-    UiScreenStack, UiSemanticNavEvent, WorldAnchor3D, map_anchors_to_safe_area,
+    CanvasScaler, FloatingHudPool, FloatingHudSpawnDesc, HudAnimClockKind, HudFastPath,
+    HudRootContainer, HudTimeDelta, InputRouteTarget, LocalePreference, REFERENCE_RESOLUTION,
+    RenderTransform2D, SafeAreaInsets, SafeAreaProjectedAnchor, ScalePolicy, ScreenDescriptor,
+    ScreenId, SpatialFocusNeighbors, SpatialFocusNode, SwallowKey, UiAbstractAction, UiActionFrame,
+    UiInputArbiter, UiInputMode, UiInputSourceKind, UiNavBridge, UiPassOrder, UiPlugin,
+    UiRenderPassContract, UiRuntime, UiScreenStack, UiSemanticNavEvent, WorldAnchor3D,
+    map_anchors_to_safe_area, project_world_anchor_with_edge_indicator,
     project_world_anchors_batch, project_world_anchors_batch_visible, project_world_to_screen,
 };
 use unbound_ui::gpu::NineSliceInsets;
@@ -823,4 +826,267 @@ fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
         .find(|entry| entry.active)
         .expect("active floating text entry");
     assert!(qhd.contains_in_safe_area(active_entry.transform.translation));
+}
+
+struct CountingAllocator;
+
+thread_local! {
+    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static THREAD_ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOC_COUNT.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOC_COUNT.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOC_COUNT.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOC: CountingAllocator = CountingAllocator;
+
+fn measure_thread_allocations<F: FnOnce()>(f: F) -> usize {
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            let _ = COUNTING_ENABLED.try_with(|enabled| enabled.set(false));
+        }
+    }
+
+    THREAD_ALLOC_COUNT.with(|c| c.set(0));
+    COUNTING_ENABLED.with(|e| e.set(true));
+    let _guard = ResetGuard;
+    f();
+    THREAD_ALLOC_COUNT.with(Cell::get)
+}
+
+#[test]
+fn floating_hud_pool_zero_alloc_steady_state_eviction_and_pie_reset() {
+    let mut pool = FloatingHudPool::with_capacity(16);
+    assert_eq!(pool.capacity(), 16);
+    assert_eq!(pool.active_count(), 0);
+    assert!(pool.is_empty());
+
+    // Fill all 16 slots: slot 0 gets the shortest lifetime so it must be evicted first when full.
+    let mut first_id = 0u64;
+    for i in 0..16u32 {
+        let lifetime = if i == 0 { 0.30 } else { 1.00 };
+        let id = pool
+            .spawn(FloatingHudSpawnDesc {
+                tag: i,
+                value: i as f32,
+                label: "VAL",
+                origin: Vec2::new(100.0 + i as f32, 200.0),
+                velocity: Vec2::new(0.0, -24.0),
+                lifetime_secs: lifetime,
+                clock: HudAnimClockKind::Scaled,
+            })
+            .expect("slot available");
+        if i == 0 {
+            first_id = id;
+        }
+    }
+    assert!(pool.is_full());
+    assert_eq!(pool.active_count(), 16);
+
+    // Advance slightly so slot 0 has the smallest remaining lifetime (0.20s vs 0.90s).
+    assert_eq!(pool.tick(0.10), 16);
+
+    // Spawning a 17th entry deterministically recycles slot 0 (smallest remaining lifetime).
+    let replacement_id = pool
+        .spawn(FloatingHudSpawnDesc {
+            tag: 99,
+            value: 42.0,
+            label: "+42",
+            origin: Vec2::new(500.0, 300.0),
+            velocity: Vec2::new(0.0, -32.0),
+            lifetime_secs: 0.75,
+            clock: HudAnimClockKind::Scaled,
+        })
+        .expect("full pool recycles oldest remaining slot");
+    assert_eq!(pool.active_count(), 16);
+    assert!(pool.active_items().all(|item| item.id != first_id));
+    assert!(pool.active_items().any(|item| item.id == replacement_id && item.label() == "+42"));
+
+    // PIE reset zeroes active count while preserving capacity.
+    pool.reset_for_pie();
+    assert_eq!(pool.active_count(), 0);
+    assert!(pool.is_empty());
+    assert_eq!(pool.capacity(), 16);
+    assert_eq!(pool.active_items().count(), 0);
+
+    // Steady-state loop: 1,000 consecutive spawn + tick + active_items + reset_for_pie = 0 allocs.
+    let labels = ["-12", "+8", "999", "OK"];
+    let mut visited_total = 0usize;
+    let allocs = measure_thread_allocations(|| {
+        for i in 0..1000u32 {
+            let _ = pool.spawn(FloatingHudSpawnDesc {
+                tag: i % 4,
+                value: i as f32,
+                label: labels[(i as usize) % labels.len()],
+                origin: Vec2::new(120.0 + (i % 10) as f32, 240.0),
+                velocity: Vec2::new(0.0, -40.0),
+                lifetime_secs: 0.20 + (i % 5) as f32 * 0.05,
+                clock: HudAnimClockKind::Scaled,
+            });
+            let _ = pool.tick(1.0 / 60.0);
+            for item in pool.active_items() {
+                if item.transform.translation.is_finite() && !item.label().is_empty() {
+                    visited_total += 1;
+                }
+            }
+        }
+        pool.reset_for_pie();
+    });
+
+    assert_eq!(allocs, 0, "steady-state pool loop must perform 0 heap allocs");
+    assert!(visited_total > 0);
+    assert_eq!(pool.active_count(), 0);
+    assert!(pool.is_empty());
+    assert_eq!(pool.capacity(), 16);
+    assert_eq!(pool.active_items().count(), 0);
+}
+
+#[test]
+fn offscreen_edge_indicator_clamps_front_left_right_and_behind_across_aspect_ratios() {
+    let viewports = [
+        ("16:9", Vec2::new(1920.0, 1080.0)),
+        ("21:9", Vec2::new(2560.0, 1080.0)),
+        ("4:3", Vec2::new(1440.0, 1080.0)),
+    ];
+    let safe = SafeAreaInsets::new(64.0, 36.0, 64.0, 36.0);
+    let scaler = CanvasScaler::new(REFERENCE_RESOLUTION, ScalePolicy::Expand, safe);
+    let pad = Vec2::new(24.0, 24.0);
+
+    for (label, viewport) in viewports {
+        let metrics = scaler.resolve(viewport);
+        let view_proj = test_view_proj(
+            Vec3::new(0.0, 2.0, 10.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::Y,
+            std::f32::consts::FRAC_PI_2,
+            viewport.x / viewport.y,
+        );
+
+        let safe_min = metrics.safe_area_min();
+        let safe_max = metrics.safe_area_max();
+        let min_x = safe_min.x + pad.x;
+        let max_x = safe_max.x - pad.x;
+        let min_y = safe_min.y + pad.y;
+        let max_y = safe_max.y - pad.y;
+        let center_x = (safe_min.x + safe_max.x) * 0.5;
+        let center_y = (safe_min.y + safe_max.y) * 0.5;
+
+        // 1. Directly in front of camera: on-screen at safe-area center, zero edge angle.
+        let front = project_world_anchor_with_edge_indicator(
+            WorldAnchor3D::at_world_pos(1, Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO),
+            view_proj,
+            &metrics,
+            pad,
+        );
+        assert!(!front.is_offscreen, "{label} front must be on-screen");
+        assert!(front.projected.visible);
+        assert!(front.position.is_finite());
+        assert!((front.position.x - center_x).abs() < 1e-2);
+        assert!((front.position.y - center_y).abs() < 1e-2);
+        assert_eq!(front.edge_angle_rad, 0.0);
+
+        // 2. Far off-screen right: clamps to right edge, angle ~ 0 rad (+X).
+        let right = project_world_anchor_with_edge_indicator(
+            WorldAnchor3D::at_world_pos(2, Vec3::new(40.0, 2.0, 0.0), Vec3::ZERO),
+            view_proj,
+            &metrics,
+            pad,
+        );
+        assert!(right.is_offscreen, "{label} right must be off-screen");
+        assert!(right.position.is_finite() && right.edge_angle_rad.is_finite());
+        assert!((right.position.x - max_x).abs() < 1e-2);
+        assert!((right.position.y - center_y).abs() < 1e-2);
+        assert!(right.edge_angle_rad.abs() < 1e-3);
+
+        // 3. Far off-screen left: clamps to left edge, angle ~ +/-PI rad (-X).
+        let left = project_world_anchor_with_edge_indicator(
+            WorldAnchor3D::at_world_pos(3, Vec3::new(-40.0, 2.0, 0.0), Vec3::ZERO),
+            view_proj,
+            &metrics,
+            pad,
+        );
+        assert!(left.is_offscreen, "{label} left must be off-screen");
+        assert!(left.position.is_finite() && left.edge_angle_rad.is_finite());
+        assert!((left.position.x - min_x).abs() < 1e-2);
+        assert!((left.position.y - center_y).abs() < 1e-2);
+        assert!((left.edge_angle_rad.abs() - std::f32::consts::PI).abs() < 1e-3);
+
+        // 4. Directly behind camera: deterministically clamps to bottom-center, angle ~ +PI/2.
+        let behind = project_world_anchor_with_edge_indicator(
+            WorldAnchor3D::at_world_pos(4, Vec3::new(0.0, 2.0, 25.0), Vec3::ZERO),
+            view_proj,
+            &metrics,
+            pad,
+        );
+        assert!(behind.is_offscreen, "{label} behind must be off-screen");
+        assert!(behind.projected.behind_camera);
+        assert!(behind.position.is_finite() && behind.edge_angle_rad.is_finite());
+        assert!((behind.position.x - center_x).abs() < 1e-2);
+        assert!((behind.position.y - max_y).abs() < 1e-2);
+        assert!((behind.edge_angle_rad - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+
+        // 5. Behind camera and to the right: preserves right-side direction without inversion.
+        let behind_right = project_world_anchor_with_edge_indicator(
+            WorldAnchor3D::at_world_pos(5, Vec3::new(15.0, 2.0, 25.0), Vec3::ZERO),
+            view_proj,
+            &metrics,
+            pad,
+        );
+        assert!(behind_right.is_offscreen);
+        assert!(behind_right.projected.behind_camera);
+        assert!(behind_right.position.is_finite() && behind_right.edge_angle_rad.is_finite());
+        assert!((behind_right.position.x - max_x).abs() < 1e-2);
+        assert!(behind_right.edge_angle_rad.abs() < 1e-3);
+
+        // 6. Camera plane (w == 0) singularity: finite output with zero NaN.
+        let on_plane = project_world_anchor_with_edge_indicator(
+            WorldAnchor3D::at_world_pos(6, Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO),
+            view_proj,
+            &metrics,
+            pad,
+        );
+        assert!(on_plane.is_offscreen);
+        assert!(on_plane.position.is_finite());
+        assert!(on_plane.edge_angle_rad.is_finite());
+        assert!(on_plane.position.x >= min_x && on_plane.position.x <= max_x);
+        assert!(on_plane.position.y >= min_y && on_plane.position.y <= max_y);
+    }
 }
