@@ -9,13 +9,18 @@
 
 use std::f32::consts::{FRAC_PI_4, PI};
 
-use unbound_3d_core::{CameraProjection, CameraState};
+use unbound_3d_core::{CameraProjection, CameraState, RenderLayerMask};
+use unbound_3d_pipelines::passes::csm_shadow::MAX_CSM_CASCADES;
+use unbound_3d_pipelines::passes::{
+    CsmCascadeInfo, CsmCascadePlan, CsmShadowConfig, CsmShadowPart, compute_csm_cascades,
+};
+use unbound_3d_render::RenderResult;
 use unbound_engine_core::{Mat4, Vec3, Vec4, canonical_f32_bits};
 
 use crate::culling::ViewFrustumPlanes;
 
-/// Maximum supported number of shadow map cascades.
-pub const MAX_SHADOW_CASCADES: usize = 4;
+/// 最大支持的阴影级联数量（与上游 `unbound-3d-pipelines` `MAX_CSM_CASCADES` 单一真值对齐）。
+pub const MAX_SHADOW_CASCADES: usize = MAX_CSM_CASCADES as usize;
 
 const MIN_NEAR_PLANE: f32 = 0.01;
 const MAX_NEAR_PLANE: f32 = 10_000.0;
@@ -134,6 +139,40 @@ impl CsmConfig {
             z_extension_back,
             stabilize_texels: self.stabilize_texels,
         }
+    }
+
+    /// 转换为上游 `unbound-3d-pipelines` 的 [`CsmShadowConfig`]，接通可插拔 CSM 阴影零件库。
+    #[must_use]
+    pub fn to_upstream_shadow_config(
+        &self,
+        camera: &CsmCameraInput,
+        light_direction: Vec3,
+        layer_mask: RenderLayerMask,
+    ) -> CsmShadowConfig {
+        let cfg = self.sanitized();
+        let cam = SanitizedCamera::from_input(*camera, cfg.max_shadow_distance);
+        let dir = normalize_or_fallback(light_direction, DEFAULT_LIGHT_DIR);
+        let mut upstream = CsmShadowConfig::standard(dir.to_array(), layer_mask);
+        upstream.cascade_count = cfg.cascade_count as u32;
+        upstream.resolution = cfg.shadow_map_resolution;
+        upstream.split_lambda = cfg.lambda;
+        upstream.near_plane = cam.near;
+        upstream.far_plane = cam.far;
+        upstream.scene_radius = (cam.far * 0.5).max(1.0);
+        upstream
+    }
+
+    /// 从上游 `unbound-3d-pipelines` 的 [`CsmShadowConfig`] 反向对齐构造引擎侧 [`CsmConfig`]。
+    #[must_use]
+    pub fn from_upstream_shadow_config(config: &CsmShadowConfig) -> Self {
+        Self {
+            cascade_count: config.cascade_count as usize,
+            lambda: config.split_lambda,
+            shadow_map_resolution: config.resolution,
+            max_shadow_distance: config.far_plane,
+            ..Self::default()
+        }
+        .sanitized()
     }
 }
 
@@ -427,6 +466,17 @@ impl ShadowCascade {
         let ndc_y = clip.y * inv_w;
         [(ndc_x * 0.5 + 0.5) * res, (ndc_y * 0.5 + 0.5) * res]
     }
+
+    /// 转换为上游 `unbound-3d-pipelines` 的单级联元数据 [`CsmCascadeInfo`]。
+    #[must_use]
+    pub fn to_upstream_info(&self) -> CsmCascadeInfo {
+        CsmCascadeInfo {
+            index: self.index as u32,
+            split_near: self.split_near,
+            split_far: self.split_far,
+            light_view_proj: self.view_proj.to_cols_array_2d(),
+        }
+    }
 }
 
 /// Complete deterministic Cascaded Shadow Map (CSM) cascade set.
@@ -666,6 +716,38 @@ impl CsmCascadeSet {
             }
         }
         h
+    }
+
+    /// 导出为上游 `unbound-3d-pipelines` 的 [`CsmCascadePlan`]，消除跨层重复建模。
+    #[must_use]
+    pub fn to_upstream_cascade_plan(&self) -> CsmCascadePlan {
+        CsmCascadePlan {
+            cascades: self
+                .cascades
+                .iter()
+                .map(ShadowCascade::to_upstream_info)
+                .collect(),
+        }
+    }
+
+    /// 直接委托上游 `unbound-3d-pipelines` 计算标准 [`CsmCascadePlan`]。
+    pub fn compute_upstream_plan(
+        config: &CsmShadowConfig,
+        camera: &CameraState,
+    ) -> RenderResult<CsmCascadePlan> {
+        compute_csm_cascades(config, camera)
+    }
+
+    /// 基于当前级联配置与方向光构造可直接 `attach` 至任意 `StrategyFramePlan` 的上游 [`CsmShadowPart`]。
+    pub fn build_upstream_shadow_part(
+        &self,
+        camera: &CsmCameraInput,
+        layer_mask: RenderLayerMask,
+    ) -> RenderResult<CsmShadowPart> {
+        let upstream_cfg =
+            self.config
+                .to_upstream_shadow_config(camera, self.light_direction, layer_mask);
+        CsmShadowPart::new(upstream_cfg)
     }
 
     /// Clears all computed cascades and resets revision/state to defaults for PIE isolation.

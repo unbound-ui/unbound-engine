@@ -50,6 +50,9 @@ impl Plugin for RenderExtractPlugin {
 /// 以及可选 [`ViewportBridge`]。
 pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     let bridge = resources.get::<ViewportBridge>().cloned();
+    if let Some(ref vb) = bridge {
+        vb.reset_incremental_cursor();
+    }
     if let Some(retained) = resources.get_mut::<RetainedRenderWorld>() {
         if let Some(ref vb) = bridge {
             retained.reset_for_pie_with_host(vb.controller());
