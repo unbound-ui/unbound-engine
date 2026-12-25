@@ -360,7 +360,13 @@ impl DoctorReport {
         let inventory_json = JsonValue::object([
             (
                 "assets",
-                JsonValue::Array(self.inventory.assets.iter().map(JsonValue::string).collect()),
+                JsonValue::Array(
+                    self.inventory
+                        .assets
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
             ),
             (
                 "assets_dir",
@@ -411,7 +417,13 @@ impl DoctorReport {
             ),
             (
                 "scenes",
-                JsonValue::Array(self.inventory.scenes.iter().map(JsonValue::string).collect()),
+                JsonValue::Array(
+                    self.inventory
+                        .scenes
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
             ),
         ]);
 
@@ -429,10 +441,7 @@ impl DoctorReport {
             ("missing_paths", JsonValue::Array(missing_json)),
             ("passed_count", JsonValue::usize(passed)),
             ("root", JsonValue::string(&self.root)),
-            (
-                "schema_version",
-                JsonValue::U64(DOCTOR_JSON_SCHEMA_VERSION),
-            ),
+            ("schema_version", JsonValue::U64(DOCTOR_JSON_SCHEMA_VERSION)),
             ("scope", JsonValue::string(self.scope)),
             (
                 "status",
@@ -614,11 +623,7 @@ fn finalize_report(
     sort_diagnostics(&mut diagnostics);
     let has_errors = diagnostics.iter().any(|diag| diag.severity == "error");
     let healthy = missing_paths.is_empty() && !has_errors;
-    let exit_code = if healthy {
-        EXIT_OK
-    } else {
-        EXIT_DOCTOR_FAILED
-    };
+    let exit_code = if healthy { EXIT_OK } else { EXIT_DOCTOR_FAILED };
 
     DoctorReport {
         command,
@@ -989,7 +994,9 @@ fn scan_and_validate_assets(
             severity: "error",
             path: normalize_display_path(assets_dir),
             uid: None,
-            message: String::from("configured asset directory does not exist or is not a directory"),
+            message: String::from(
+                "configured asset directory does not exist or is not a directory",
+            ),
         });
         return;
     }
@@ -1027,6 +1034,7 @@ fn scan_and_validate_assets(
         inventory.meta_files.push(meta_rel.clone());
         let source_rel = meta_rel.strip_suffix(".meta").unwrap_or("");
         if !asset_set.contains(source_rel) {
+            let message = format!("orphan .meta sidecar has no source asset `{source_rel}`");
             inventory.orphan_meta_files.push(meta_rel.clone());
             diagnostics.push(DoctorDiagnostic {
                 category: "meta",
@@ -1034,7 +1042,7 @@ fn scan_and_validate_assets(
                 severity: orphan_severity,
                 path: meta_rel,
                 uid: None,
-                message: format!("orphan .meta sidecar has no source asset `{source_rel}`"),
+                message,
             });
         }
     }
@@ -1112,10 +1120,7 @@ fn collect_files_deterministic(root: &Path, current: &Path, out: &mut BTreeSet<S
     let Ok(read_dir) = fs::read_dir(current) else {
         return;
     };
-    let mut entries: Vec<PathBuf> = read_dir
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
+    let mut entries: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).collect();
     entries.sort();
 
     for path in entries {

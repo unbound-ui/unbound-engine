@@ -923,8 +923,7 @@ fn encode_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_SCAFFOLD_FAILED, HubCli, HubError,
-        run_hub_args,
+        EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_SCAFFOLD_FAILED, HubCli, HubError, run_hub_args,
     };
 
     #[test]

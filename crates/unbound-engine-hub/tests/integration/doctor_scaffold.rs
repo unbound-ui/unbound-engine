@@ -103,10 +103,7 @@ fn scaffold_minimal_diorama_and_swarm_pass_self_check_doctor_and_cook() {
         let doc_map = doc_json.as_object();
         assert_eq!(doc_map.get("scope").expect("scope").as_str(), "project");
         assert!(doc_map.get("healthy").expect("healthy").as_bool());
-        assert_eq!(
-            doc_map.get("error_count").expect("error_count").as_u64(),
-            0
-        );
+        assert_eq!(doc_map.get("error_count").expect("error_count").as_u64(), 0);
         assert!(
             doc_map
                 .get("diagnostics")
@@ -196,8 +193,11 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
         out_non_empty.status.code(),
         Some(i32::from(EXIT_SCAFFOLD_FAILED))
     );
-    let parsed_non_empty =
-        parse_json(String::from_utf8(out_non_empty.stdout).expect("utf8").trim());
+    let parsed_non_empty = parse_json(
+        String::from_utf8(out_non_empty.stdout)
+            .expect("utf8")
+            .trim(),
+    );
     let map = parsed_non_empty.as_object();
     assert_eq!(map.get("status").expect("status").as_str(), "failed");
     assert_eq!(map.get("code").expect("code").as_str(), "TARGET_NOT_EMPTY");
@@ -227,7 +227,10 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
         ])
         .output()
         .expect("spawn scaffold on regular file");
-    assert_eq!(out_file.status.code(), Some(i32::from(EXIT_SCAFFOLD_FAILED)));
+    assert_eq!(
+        out_file.status.code(),
+        Some(i32::from(EXIT_SCAFFOLD_FAILED))
+    );
     let parsed_file = parse_json(String::from_utf8(out_file.stdout).expect("utf8").trim());
     assert_eq!(
         parsed_file.as_object().get("code").expect("code").as_str(),
@@ -248,8 +251,11 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
         out_traversal.status.code(),
         Some(i32::from(EXIT_SCAFFOLD_FAILED))
     );
-    let parsed_traversal =
-        parse_json(String::from_utf8(out_traversal.stdout).expect("utf8").trim());
+    let parsed_traversal = parse_json(
+        String::from_utf8(out_traversal.stdout)
+            .expect("utf8")
+            .trim(),
+    );
     assert_eq!(
         parsed_traversal
             .as_object()
@@ -316,8 +322,7 @@ fn project_preflight_detects_missing_meta_orphan_meta_bad_refs_and_config_determ
     let assets_dir = project_dir.join("assets");
 
     // Defect 1: Missing .meta sidecar on existing texture.
-    fs::remove_file(assets_dir.join("textures/placeholder.png.meta"))
-        .expect("remove texture meta");
+    fs::remove_file(assets_dir.join("textures/placeholder.png.meta")).expect("remove texture meta");
 
     // Defect 2: Orphan .meta sidecar with no source asset file.
     fs::write(
@@ -344,7 +349,9 @@ fn project_preflight_detects_missing_meta_orphan_meta_bad_refs_and_config_determ
     });
     fs::write(
         assets_dir.join("scenes/broken_ref.scene.ron"),
-        broken_scene.to_ron_pretty().expect("serialize broken_scene"),
+        broken_scene
+            .to_ron_pretty()
+            .expect("serialize broken_scene"),
     )
     .expect("write broken_ref.scene.ron");
     write_meta_for(&assets_dir, "scenes/broken_ref.scene.ron");

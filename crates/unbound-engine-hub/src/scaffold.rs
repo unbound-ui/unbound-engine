@@ -110,11 +110,7 @@ impl ScaffoldReport {
     /// Formats this scaffold report as deterministic, pretty-printed JSON.
     #[must_use]
     pub fn to_json_string(&self) -> String {
-        let files_json = self
-            .created_files
-            .iter()
-            .map(JsonValue::string)
-            .collect();
+        let files_json = self.created_files.iter().map(JsonValue::string).collect();
         let self_check_json = JsonValue::object([
             ("asset_count", JsonValue::usize(self.asset_count)),
             ("passed", JsonValue::Bool(self.self_check_passed)),
@@ -129,10 +125,7 @@ impl ScaffoldReport {
             ("file_count", JsonValue::usize(self.created_files.len())),
             ("project_name", JsonValue::string(&self.project_name)),
             ("root", JsonValue::string(&self.root)),
-            (
-                "schema_version",
-                JsonValue::U64(DOCTOR_JSON_SCHEMA_VERSION),
-            ),
+            ("schema_version", JsonValue::U64(DOCTOR_JSON_SCHEMA_VERSION)),
             ("self_check", self_check_json),
             ("status", JsonValue::string("ok")),
             ("template", JsonValue::string(self.template)),
@@ -170,10 +163,7 @@ impl ScaffoldFailure {
             ("command", JsonValue::string("scaffold")),
             ("exit_code", JsonValue::U64(u64::from(EXIT_SCAFFOLD_FAILED))),
             ("message", JsonValue::string(&self.message)),
-            (
-                "schema_version",
-                JsonValue::U64(DOCTOR_JSON_SCHEMA_VERSION),
-            ),
+            ("schema_version", JsonValue::U64(DOCTOR_JSON_SCHEMA_VERSION)),
             ("status", JsonValue::string("failed")),
             ("target", JsonValue::string(&self.target)),
         ])
@@ -194,11 +184,13 @@ pub fn scaffold_project(
     let target_display = normalize_display_path(target_dir);
     validate_target_path(target_dir, &target_display)?;
 
-    let project_name = resolve_project_name(target_dir, options.project_name.as_deref())
-        .map_err(|message| ScaffoldFailure {
-            code: "INVALID_PROJECT_NAME",
-            target: target_display.clone(),
-            message,
+    let project_name =
+        resolve_project_name(target_dir, options.project_name.as_deref()).map_err(|message| {
+            ScaffoldFailure {
+                code: "INVALID_PROJECT_NAME",
+                target: target_display.clone(),
+                message,
+            }
         })?;
 
     ensure_target_is_empty_or_absent(target_dir, &target_display)?;
