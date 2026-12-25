@@ -252,9 +252,7 @@ fn sanitize_sample_rate(sample_rate_hz: f32) -> f32 {
 }
 
 fn sanitize_cutoff_hz(cutoff_hz: f32, clean_sample_rate_hz: f32) -> f32 {
-    let nyquist_guard = (clean_sample_rate_hz * 0.45)
-        .min(MAX_LPF_CUTOFF_HZ)
-        .max(MIN_LPF_CUTOFF_HZ);
+    let nyquist_guard = (clean_sample_rate_hz * 0.45).clamp(MIN_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ);
     if cutoff_hz.is_finite() && cutoff_hz > 0.0 {
         cutoff_hz.clamp(MIN_LPF_CUTOFF_HZ, nyquist_guard)
     } else {
@@ -288,7 +286,7 @@ mod tests {
 
         let loud_neg = limiter.process_sample(-64.0);
         assert!(loud_neg.is_finite());
-        assert!(loud_neg < -0.7 && loud_neg >= -1.0);
+        assert!((-1.0..-0.7).contains(&loud_neg));
 
         assert_eq!(limiter.process_sample(f32::NAN), 0.0);
         assert_eq!(limiter.process_sample(f32::INFINITY), 0.0);
