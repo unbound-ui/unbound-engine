@@ -12,8 +12,9 @@ use unbound_engine_assets::{
     AudioFormat, AudioSourceAsset, ComponentData, ComponentRegistry, CookOptions,
     DEFAULT_RELOAD_RETRY_BACKOFF_MS, EntityBlueprint, FieldOverride, GltfSourceAsset, ImageFormat,
     ImageSourceAsset, LoadState, LocalId, PipelineMode, PrefabAsset, PrefabInstance, ScanOptions,
-    SceneAsset, SerializedFieldValue, TextAsset, ValidationMode, ValidationSeverity,
-    cook_directory, cook_directory_to_bytes, meta_path_for, validate_asset_directory,
+    SceneAsset, SerializedFieldValue, ShipVfsSource, TextAsset, ValidationMode, ValidationSeverity,
+    cook_directory, cook_directory_to_bytes, diff_ship_vfs, diff_ubpk_bytes, meta_path_for,
+    validate_asset_directory,
 };
 use unbound_engine_core::{EngineApp, EventRegistry, Inspectable, Vec3, World};
 
@@ -1116,4 +1117,258 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
     assert_eq!(after_pie.skipped_unchanged, 0);
     assert!(events.read::<AssetReloaded>().is_empty());
     assert!(events.read::<AssetReloadFailed>().is_empty());
+}
+
+fn rewrite_ubpk_manifest(valid: &[u8], transform: impl FnOnce(&str) -> String) -> Vec<u8> {
+    assert!(valid.len() >= 20, "valid archive must have 20-byte header");
+    let manifest_len = usize::try_from(u64::from_le_bytes([
+        valid[8], valid[9], valid[10], valid[11], valid[12], valid[13], valid[14], valid[15],
+    ]))
+    .expect("manifest len fits usize");
+    let manifest_end = 20 + manifest_len;
+    let old_manifest = std::str::from_utf8(&valid[20..manifest_end]).expect("utf-8 manifest");
+    let new_manifest = transform(old_manifest);
+    let new_manifest_bytes = new_manifest.as_bytes();
+    let new_crc = crc32fast::hash(new_manifest_bytes);
+
+    let mut out = Vec::with_capacity(20 + new_manifest_bytes.len() + (valid.len() - manifest_end));
+    out.extend_from_slice(&valid[0..8]);
+    out.extend_from_slice(&(new_manifest_bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(&new_crc.to_le_bytes());
+    out.extend_from_slice(new_manifest_bytes);
+    out.extend_from_slice(&valid[manifest_end..]);
+    out
+}
+
+#[test]
+fn ubpk_diff_reports_empty_changes_for_identical_cooks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("assets");
+    fs::create_dir_all(src_dir.join("textures")).expect("mkdir textures");
+    fs::create_dir_all(src_dir.join("audio")).expect("mkdir audio");
+    fs::create_dir_all(src_dir.join("config")).expect("mkdir config");
+
+    let png_bytes = minimal_png_bytes(32, 32);
+    let wav_bytes = minimal_wav_bytes();
+    let ron_bytes = b"(title: \"stable\")";
+
+    fs::write(src_dir.join("textures/albedo.png"), &png_bytes).expect("write png");
+    fs::write(src_dir.join("audio/hit.wav"), &wav_bytes).expect("write wav");
+    fs::write(src_dir.join("config/notes.ron"), ron_bytes).expect("write ron");
+    write_meta_for(&src_dir, "textures/albedo.png");
+    write_meta_for(&src_dir, "audio/hit.wav");
+    write_meta_for(&src_dir, "config/notes.ron");
+
+    let bytes_a = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook a");
+    let bytes_b = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook b");
+    assert_eq!(bytes_a, bytes_b);
+
+    let diff = diff_ubpk_bytes(&bytes_a, &bytes_b).expect("diff identical cooks");
+    assert!(diff.is_empty());
+    assert_eq!(diff.changed_count(), 0);
+    assert!(diff.added.is_empty());
+    assert!(diff.removed.is_empty());
+    assert!(diff.modified.is_empty());
+    assert_eq!(diff.unchanged.len(), 3);
+    assert_eq!(diff.net_byte_delta, 0);
+    assert_eq!(diff.patch_payload_bytes, 0);
+    assert_eq!(diff.payload_byte_delta(), 0);
+    assert_eq!(diff.old_archive_blake3, diff.new_archive_blake3);
+
+    // Entries must be sorted deterministically by normalized path.
+    let unchanged_paths: Vec<&str> = diff.unchanged.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(
+        unchanged_paths,
+        vec!["audio/hit.wav", "config/notes.ron", "textures/albedo.png"]
+    );
+    assert_eq!(diff.unchanged[0].byte_len, wav_bytes.len() as u64);
+    assert_eq!(diff.unchanged[0].blake3, *blake3::hash(&wav_bytes).as_bytes());
+    assert_eq!(diff.unchanged[1].byte_len, ron_bytes.len() as u64);
+    assert_eq!(diff.unchanged[1].blake3, *blake3::hash(ron_bytes).as_bytes());
+    assert_eq!(diff.unchanged[2].byte_len, png_bytes.len() as u64);
+    assert_eq!(diff.unchanged[2].blake3, *blake3::hash(&png_bytes).as_bytes());
+
+    let vfs_a = ShipVfsSource::from_bytes(bytes_a).expect("vfs a");
+    let vfs_b = ShipVfsSource::from_bytes(bytes_b).expect("vfs b");
+    assert_eq!(diff_ship_vfs(&vfs_a, &vfs_b), diff);
+    assert_eq!(vfs_a.diff(&vfs_b), diff);
+}
+
+#[test]
+fn ubpk_diff_identifies_added_removed_modified_and_unchanged_assets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("assets");
+    fs::create_dir_all(src_dir.join("textures")).expect("mkdir textures");
+    fs::create_dir_all(src_dir.join("audio")).expect("mkdir audio");
+    fs::create_dir_all(src_dir.join("config")).expect("mkdir config");
+    fs::create_dir_all(src_dir.join("meshes")).expect("mkdir meshes");
+
+    let png_bytes = minimal_png_bytes(64, 64);
+    let wav_bytes = minimal_wav_bytes();
+    let old_ron = b"(version: 1)";
+    let new_ron = b"(version: 2, notes: \"incremental patch\")";
+    let glb_bytes = minimal_glb_bytes();
+
+    fs::write(src_dir.join("textures/albedo.png"), &png_bytes).expect("write png");
+    fs::write(src_dir.join("audio/hit.wav"), &wav_bytes).expect("write wav");
+    fs::write(src_dir.join("config/notes.ron"), old_ron).expect("write old ron");
+    write_meta_for(&src_dir, "textures/albedo.png");
+    write_meta_for(&src_dir, "audio/hit.wav");
+    write_meta_for(&src_dir, "config/notes.ron");
+
+    let v1_bytes = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook v1");
+
+    // Mutate one asset, remove one asset, add one asset, and keep one untouched.
+    fs::write(src_dir.join("config/notes.ron"), new_ron).expect("write new ron");
+    fs::remove_file(src_dir.join("audio/hit.wav")).expect("remove wav");
+    fs::remove_file(meta_path_for(&src_dir.join("audio/hit.wav"))).expect("remove wav meta");
+    fs::write(src_dir.join("meshes/hero.glb"), &glb_bytes).expect("write glb");
+    write_meta_for(&src_dir, "meshes/hero.glb");
+
+    let v2_bytes = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook v2");
+
+    let diff = diff_ubpk_bytes(&v1_bytes, &v2_bytes).expect("diff v1 -> v2");
+    assert!(!diff.is_empty());
+    assert_eq!(diff.changed_count(), 3);
+    assert_ne!(diff.old_archive_blake3, diff.new_archive_blake3);
+    assert_eq!(diff.old_total_bytes, v1_bytes.len() as u64);
+    assert_eq!(diff.new_total_bytes, v2_bytes.len() as u64);
+    assert_eq!(
+        diff.net_byte_delta,
+        v2_bytes.len() as i64 - v1_bytes.len() as i64
+    );
+
+    assert_eq!(diff.added.len(), 1);
+    assert_eq!(diff.added[0].path, "meshes/hero.glb");
+    assert_eq!(diff.added[0].byte_len, glb_bytes.len() as u64);
+    assert_eq!(diff.added[0].blake3, *blake3::hash(&glb_bytes).as_bytes());
+
+    assert_eq!(diff.removed.len(), 1);
+    assert_eq!(diff.removed[0].path, "audio/hit.wav");
+    assert_eq!(diff.removed[0].byte_len, wav_bytes.len() as u64);
+    assert_eq!(diff.removed[0].blake3, *blake3::hash(&wav_bytes).as_bytes());
+
+    assert_eq!(diff.modified.len(), 1);
+    assert_eq!(diff.modified[0].old_path, "config/notes.ron");
+    assert_eq!(diff.modified[0].new_path, "config/notes.ron");
+    assert_eq!(diff.modified[0].old_byte_len, old_ron.len() as u64);
+    assert_eq!(diff.modified[0].new_byte_len, new_ron.len() as u64);
+    assert_eq!(
+        diff.modified[0].byte_delta,
+        new_ron.len() as i64 - old_ron.len() as i64
+    );
+    assert_eq!(
+        diff.modified[0].old_blake3,
+        *blake3::hash(old_ron).as_bytes()
+    );
+    assert_eq!(
+        diff.modified[0].new_blake3,
+        *blake3::hash(new_ron).as_bytes()
+    );
+
+    assert_eq!(diff.unchanged.len(), 1);
+    assert_eq!(diff.unchanged[0].path, "textures/albedo.png");
+    assert_eq!(diff.unchanged[0].byte_len, png_bytes.len() as u64);
+    assert_eq!(
+        diff.unchanged[0].blake3,
+        *blake3::hash(&png_bytes).as_bytes()
+    );
+
+    assert_eq!(
+        diff.patch_payload_bytes,
+        (glb_bytes.len() + new_ron.len()) as u64
+    );
+    let expected_payload_delta = glb_bytes.len() as i64 - wav_bytes.len() as i64
+        + (new_ron.len() as i64 - old_ron.len() as i64);
+    assert_eq!(diff.payload_byte_delta(), expected_payload_delta);
+
+    let vfs_v1 = ShipVfsSource::from_bytes(v1_bytes).expect("vfs v1");
+    let vfs_v2 = ShipVfsSource::from_bytes(v2_bytes).expect("vfs v2");
+    assert_eq!(diff_ship_vfs(&vfs_v1, &vfs_v2), diff);
+}
+
+#[test]
+fn ubpk_corrupt_archives_return_structured_errors_without_panic() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("assets");
+    fs::create_dir_all(src_dir.join("config")).expect("mkdir config");
+    fs::write(src_dir.join("config/notes.ron"), b"(title: \"integrity\")").expect("write ron");
+    write_meta_for(&src_dir, "config/notes.ron");
+
+    let valid = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook valid");
+
+    // 1. Truncated header (< 20 bytes).
+    let truncated_header = valid[..10].to_vec();
+    assert!(matches!(
+        ShipVfsSource::from_bytes(truncated_header.clone()),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+    assert!(matches!(
+        diff_ubpk_bytes(&truncated_header, &valid),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+
+    // 2. Corrupt magic bytes.
+    let mut bad_magic = valid.clone();
+    bad_magic[0..4].copy_from_slice(b"NOPE");
+    assert!(matches!(
+        ShipVfsSource::from_bytes(bad_magic.clone()),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+    assert!(matches!(
+        diff_ubpk_bytes(&valid, &bad_magic),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+
+    // 3. Maliciously huge manifest length in header and huge entry length in manifest (no OOM).
+    let mut huge_manifest_len = valid.clone();
+    huge_manifest_len[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(matches!(
+        ShipVfsSource::from_bytes(huge_manifest_len.clone()),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+    assert!(matches!(
+        diff_ubpk_bytes(&huge_manifest_len, &valid),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+
+    let huge_entry_len = rewrite_ubpk_manifest(&valid, |manifest| {
+        assert!(manifest.contains("length:20"), "unexpected manifest: {manifest}");
+        manifest.replacen("length:20", &format!("length:{}", u64::MAX), 1)
+    });
+    assert!(matches!(
+        ShipVfsSource::from_bytes(huge_entry_len.clone()),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+    assert!(matches!(
+        diff_ubpk_bytes(&valid, &huge_entry_len),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+
+    // 4. Out-of-bounds entry offset.
+    let oob_offset = rewrite_ubpk_manifest(&valid, |manifest| {
+        assert!(manifest.contains("offset:0"), "unexpected manifest: {manifest}");
+        manifest.replacen("offset:0", "offset:99999999", 1)
+    });
+    assert!(matches!(
+        ShipVfsSource::from_bytes(oob_offset.clone()),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+    assert!(matches!(
+        diff_ubpk_bytes(&oob_offset, &valid),
+        Err(AssetError::InvalidCookArchive { .. })
+    ));
+
+    // 5. Tampered payload byte causing entry CRC32 checksum mismatch.
+    let mut tampered_payload = valid.clone();
+    let last_idx = tampered_payload.len() - 1;
+    tampered_payload[last_idx] ^= 0xff;
+    assert!(matches!(
+        ShipVfsSource::from_bytes(tampered_payload.clone()),
+        Err(AssetError::ChecksumMismatch { .. })
+    ));
+    assert!(matches!(
+        diff_ubpk_bytes(&valid, &tampered_payload),
+        Err(AssetError::ChecksumMismatch { .. })
+    ));
 }
