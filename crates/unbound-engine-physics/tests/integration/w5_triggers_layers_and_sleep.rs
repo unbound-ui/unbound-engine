@@ -175,11 +175,26 @@ fn contact_and_sensor_events_total_order_and_enter_stay_exit_lifecycle() {
             }
         }
 
-        assert!(saw_sensor_enter.iter().all(|&v| v), "all sensors must emit Started");
-        assert!(saw_sensor_stay.iter().all(|&v| v), "all sensors must report active Stay overlap");
-        assert!(saw_sensor_exit.iter().all(|&v| v), "all sensors must emit Stopped on exit");
-        assert!(saw_floor_enter.iter().all(|&v| v), "both balls must collide with floor");
-        assert!(saw_floor_stay.iter().all(|&v| v), "both balls must maintain active floor contact");
+        assert!(
+            saw_sensor_enter.iter().all(|&v| v),
+            "all sensors must emit Started"
+        );
+        assert!(
+            saw_sensor_stay.iter().all(|&v| v),
+            "all sensors must report active Stay overlap"
+        );
+        assert!(
+            saw_sensor_exit.iter().all(|&v| v),
+            "all sensors must emit Stopped on exit"
+        );
+        assert!(
+            saw_floor_enter.iter().all(|&v| v),
+            "both balls must collide with floor"
+        );
+        assert!(
+            saw_floor_stay.iter().all(|&v| v),
+            "both balls must maintain active floor contact"
+        );
 
         let hash = physics.state_hash().expect("state_hash must succeed");
         (hash, event_trace, active_trace)
