@@ -190,7 +190,10 @@ fn contact_and_sensor_events_total_order_and_enter_stay_exit_lifecycle() {
     let (hash_b, events_b, active_b) = run_once();
     assert_eq!(hash_a, hash_b, "dual-run state_hash must be bit-exact");
     assert_eq!(events_a, events_b, "dual-run event stream must match");
-    assert_eq!(active_a, active_b, "dual-run active contact/sensor stay stream must match");
+    assert_eq!(
+        active_a, active_b,
+        "dual-run active contact/sensor stay stream must match"
+    );
 }
 
 #[test]
@@ -319,7 +322,10 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
     let g_zero_mem = CollisionGroups::new(0, u32::MAX);
     let g_zero_flt = CollisionGroups::new(u32::MAX, 0);
 
-    assert!(!g_ab.interacts_with(g_bc), "asymmetric masks must not interact");
+    assert!(
+        !g_ab.interacts_with(g_bc),
+        "asymmetric masks must not interact"
+    );
     assert!(g_ab.interacts_with(g_ba), "reciprocal masks must interact");
     assert!(CollisionGroups::NONE.ignores_all());
     assert!(g_zero_mem.ignores_all());
@@ -409,7 +415,13 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
         let zero_filter = QueryFilterConfig::default().with_layer_mask(0);
         assert!(
             physics
-                .raycast(Vec3::new(2.0, 3.0, 0.0), Vec3::NEG_Y, 10.0, true, &zero_filter)
+                .raycast(
+                    Vec3::new(2.0, 3.0, 0.0),
+                    Vec3::NEG_Y,
+                    10.0,
+                    true,
+                    &zero_filter
+                )
                 .is_none()
         );
         assert!(
@@ -495,7 +507,10 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
         physics
             .set_collision_groups(dyn_box, CollisionGroups::NONE)
             .expect("dynamic collision_groups switch must succeed");
-        assert_eq!(physics.collision_groups(dyn_box), Some(CollisionGroups::NONE));
+        assert_eq!(
+            physics.collision_groups(dyn_box),
+            Some(CollisionGroups::NONE)
+        );
 
         // 通过 ECS 组件 + DirtyDomain::Physics 动态将通道 4 传感器过滤器切换为包含 LAYER_A。
         if let Ok(mut col) = world.get_mut::<Collider>(mix_sensor) {
@@ -639,7 +654,8 @@ fn rigid_body_sleep_stack_and_deterministic_wake_by_force_impulse_and_neighbor_r
                 break;
             }
         }
-        let sleep_tick = all_slept_tick.expect("resting stacks must stably enter sleep within 300 ticks");
+        let sleep_tick =
+            all_slept_tick.expect("resting stacks must stably enter sleep within 300 ticks");
 
         // 零冲量/非有限外力不应误唤醒已休眠刚体且零 panic。
         physics
@@ -768,11 +784,23 @@ fn rigid_body_sleep_stack_and_deterministic_wake_by_force_impulse_and_neighbor_r
     let (hash_a, sleep_tick_a, a_pos_a, f_pos_a, i_pos_a) = run_sleep_wake();
     let (hash_b, sleep_tick_b, a_pos_b, f_pos_b, i_pos_b) = run_sleep_wake();
 
-    assert_eq!(sleep_tick_a, sleep_tick_b, "sleep entry tick must be deterministic");
-    assert_eq!(a_pos_a, a_pos_b, "neighbor-removal wake trajectory must be bit-exact");
+    assert_eq!(
+        sleep_tick_a, sleep_tick_b,
+        "sleep entry tick must be deterministic"
+    );
+    assert_eq!(
+        a_pos_a, a_pos_b,
+        "neighbor-removal wake trajectory must be bit-exact"
+    );
     assert_eq!(f_pos_a, f_pos_b, "force-wake trajectory must be bit-exact");
-    assert_eq!(i_pos_a, i_pos_b, "impulse-wake trajectory must be bit-exact");
-    assert_eq!(hash_a, hash_b, "sleep/wake dual-run state_hash must be bit-exact");
+    assert_eq!(
+        i_pos_a, i_pos_b,
+        "impulse-wake trajectory must be bit-exact"
+    );
+    assert_eq!(
+        hash_a, hash_b,
+        "sleep/wake dual-run state_hash must be bit-exact"
+    );
 }
 
 #[test]
@@ -834,7 +862,9 @@ fn pie_participant_sleep_state_and_event_buffer_zero_residual_normal_and_panic_r
     let baseline_groups = physics.collision_groups(sleeping_box);
 
     // 干净参考副本：用于校验回滚后再步进 30 步零残留事件与逐比特哈希一致。
-    let mut reference = physics.clone_for_pie().expect("reference clone must succeed");
+    let mut reference = physics
+        .clone_for_pie()
+        .expect("reference clone must succeed");
     let mut expected_events = Vec::new();
     for _ in 0..30 {
         expected_events.push(reference.step(dt));

@@ -834,9 +834,8 @@ impl PhysicsWorld {
                 if dirty_physics.contains(&bits) {
                     let neighbors = self.collect_neighbor_dynamic_bodies(handle);
                     let parent = if let Some(collider) = self.state.colliders.get_mut(handle) {
-                        collider.set_collision_groups(to_rapier_groups(
-                            collider_comp.collision_groups,
-                        ));
+                        collider
+                            .set_collision_groups(to_rapier_groups(collider_comp.collision_groups));
                         collider.set_sensor(collider_comp.is_sensor);
                         collider.set_active_collision_types(sensor_active_collision_types(
                             collider_comp.is_sensor,
