@@ -1,11 +1,13 @@
 //! `unbound-engine-audio` 纯 CPU 无头集成测试：覆盖 `AC-AUD-01..03`、`AudioService`、防爆音护栏、3D 衰减、占位合成器路由、PIE 零残留清理与 `kira 0.12.x` 混音图。
 
 use unbound_engine_audio::{
-    AttenuationCurve, AudioBackendKind, AudioBus, AudioBusPolicy, AudioCommandEvent, AudioDriver,
-    AudioError, AudioListenerState, AudioMixEngine, AudioPlayOutcome, AudioPlayRequest,
-    AudioPlugin, AudioRejectionReason, AudioRouting, AudioService, AudioServiceConfig, AudioSource,
-    Envelope, HARD_LIMITER_CEILING_LINEAR, LoopConfig, SfxPatch, SfxVoiceSpec, SpatialAudioParams,
-    Waveform,
+    AttenuationCurve, AudioBackendKind, AudioBus, AudioBusPolicy, AudioCommand, AudioCommandEvent,
+    AudioDriver, AudioError, AudioListenerState, AudioMixEngine, AudioOcclusionParams,
+    AudioPlayOutcome, AudioPlayRequest, AudioPlugin, AudioRejectionReason, AudioRouting,
+    AudioService, AudioServiceConfig, AudioSource, DEFAULT_OCCLUDED_LPF_CUTOFF_HZ,
+    DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, Envelope, HARD_LIMITER_CEILING_LINEAR, LoopConfig,
+    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, SfxPatch, SfxVoiceSpec, SpatialAudioParams, Waveform,
+    evaluate_spatial_gain,
 };
 use unbound_engine_core::{EngineApp, Stage, System, SystemContext, Vec3};
 
@@ -723,4 +725,385 @@ fn kira_mock_backend_routes_synth_patch_and_supports_stop_all() {
     assert_eq!(service.cooldown_entry_count(), 0);
     assert!(service.is_pie_clean());
     assert_eq!(service.telemetry().stop_all_count, 1);
+}
+
+#[test]
+fn occlusion_curve_monotonicity_lpf_mapping_and_invalid_input_clamping() {
+    let spatial = SpatialAudioParams::new(
+        Vec3::new(6.0, 0.0, 0.0),
+        2.0,
+        30.0,
+        AttenuationCurve::InverseDistance,
+    );
+    let listener = Vec3::ZERO;
+
+    let mut prev_gain = 1.0_f32;
+    let mut prev_lpf = MAX_LPF_CUTOFF_HZ;
+    for step in 0..=100 {
+        let factor = step as f32 / 100.0;
+        let occ = AudioOcclusionParams::with_factor(factor);
+        let eval = evaluate_spatial_gain(&spatial, listener, Some(occ))
+            .expect("in-range occluded source should evaluate cleanly");
+
+        assert!(eval.distance_gain.is_finite() && (0.0..=1.0).contains(&eval.distance_gain));
+        assert!(eval.occlusion_gain.is_finite() && (0.0..=1.0).contains(&eval.occlusion_gain));
+        assert!(eval.combined_gain.is_finite() && (0.0..=1.0).contains(&eval.combined_gain));
+        assert!(eval.suggested_lpf_cutoff_hz.is_finite());
+        assert!((MIN_LPF_CUTOFF_HZ..=MAX_LPF_CUTOFF_HZ).contains(&eval.suggested_lpf_cutoff_hz));
+        assert!(
+            eval.occlusion_gain <= prev_gain + 1e-6,
+            "occlusion gain must be monotonically non-increasing at factor {factor}"
+        );
+        assert!(
+            eval.suggested_lpf_cutoff_hz <= prev_lpf + 1e-3,
+            "suggested LPF cutoff must be monotonically non-increasing at factor {factor}"
+        );
+        prev_gain = eval.occlusion_gain;
+        prev_lpf = eval.suggested_lpf_cutoff_hz;
+    }
+
+    let clear_eval =
+        evaluate_spatial_gain(&spatial, listener, Some(AudioOcclusionParams::with_factor(0.0)))
+            .expect("unoccluded evaluation should succeed");
+    assert!((clear_eval.occlusion_gain - 1.0).abs() < 1e-6);
+    assert!((clear_eval.suggested_lpf_cutoff_hz - DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ).abs() < 1e-2);
+
+    let full_eval =
+        evaluate_spatial_gain(&spatial, listener, Some(AudioOcclusionParams::with_factor(1.0)))
+            .expect("full occlusion with default min_gain_scale should remain audible");
+    assert!((full_eval.occlusion_gain - 0.2).abs() < 1e-6);
+    assert!((full_eval.suggested_lpf_cutoff_hz - DEFAULT_OCCLUDED_LPF_CUTOFF_HZ).abs() < 1e-2);
+
+    // Invalid, NaN, infinite, and inverted bounds must clamp safely without NaN propagation.
+    let nan_occ = AudioOcclusionParams {
+        occlusion: f32::NAN,
+        min_gain_scale: f32::NAN,
+        unoccluded_lpf_hz: f32::NAN,
+        occluded_lpf_hz: f32::NAN,
+        curve_exponent: f32::NAN,
+    };
+    let nan_eval = evaluate_spatial_gain(&spatial, listener, Some(nan_occ))
+        .expect("NaN occlusion fields should fall back to safe finite defaults");
+    assert_eq!(nan_eval.occlusion_factor, 0.0);
+    assert!((nan_eval.occlusion_gain - 1.0).abs() < 1e-6);
+    assert!((nan_eval.suggested_lpf_cutoff_hz - DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ).abs() < 1e-2);
+
+    let inf_occ = AudioOcclusionParams {
+        occlusion: f32::INFINITY,
+        min_gain_scale: 2.5,
+        unoccluded_lpf_hz: 500.0,
+        occluded_lpf_hz: 5_000.0,
+        curve_exponent: -3.0,
+    };
+    let inf_clean = inf_occ.sanitized();
+    assert_eq!(inf_clean.occlusion, 1.0);
+    assert_eq!(inf_clean.min_gain_scale, 1.0);
+    assert_eq!(inf_clean.unoccluded_lpf_hz, 500.0);
+    assert_eq!(inf_clean.occluded_lpf_hz, 500.0);
+    assert_eq!(inf_clean.curve_exponent, 1.5);
+
+    let neg_inf_occ = AudioOcclusionParams::with_factor(f32::NEG_INFINITY).sanitized();
+    assert_eq!(neg_inf_occ.occlusion, 0.0);
+
+    // Full occlusion with zero minimum gain early-culls without occupying a voice slot.
+    let silent_occ = AudioOcclusionParams {
+        occlusion: 1.0,
+        min_gain_scale: 0.0,
+        ..AudioOcclusionParams::clear()
+    };
+    assert!(evaluate_spatial_gain(&spatial, listener, Some(silent_occ)).is_none());
+
+    // Non-finite spatial coordinates must early-cull safely.
+    let nan_spatial = SpatialAudioParams::new(
+        Vec3::new(f32::NAN, 0.0, 0.0),
+        2.0,
+        30.0,
+        AttenuationCurve::Linear,
+    );
+    let nan_spatial_eval = evaluate_spatial_gain(
+        &nan_spatial,
+        listener,
+        Some(AudioOcclusionParams::with_factor(0.5)),
+    );
+    assert!(nan_spatial_eval.is_none());
+
+    // Verify headless AudioService telemetry and dynamic voice occlusion updates.
+    let mut service = AudioService::headless();
+    let req = AudioPlayRequest::procedural(
+        "occluded_machinery",
+        AudioBus::WorldSfx,
+        sample_patch("machine", 2.0),
+    )
+    .with_spatial(spatial)
+    .with_occlusion(AudioOcclusionParams::with_factor(0.65));
+
+    let handle = service
+        .play(req, 1)
+        .expect("occluded play should succeed")
+        .handle()
+        .expect("occluded play should produce a handle");
+    assert!((handle.occlusion_factor - 0.65).abs() < 1e-6);
+    assert!(handle.suggested_lpf_cutoff_hz < DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ);
+    assert_eq!(service.active_occlusion_count(), 1);
+    assert_eq!(service.telemetry().occluded_play_count, 1);
+    assert_eq!(service.telemetry().last_occlusion_milli, Some(650));
+    assert!(service.telemetry().last_lpf_cutoff_hz.is_some());
+
+    let updated = service
+        .set_voice_occlusion(handle.voice_id, AudioOcclusionParams::with_factor(0.95))
+        .expect("active voice occlusion update should succeed");
+    assert!((updated.occlusion_factor - 0.95).abs() < 1e-6);
+    assert!(updated.suggested_lpf_cutoff_hz < handle.suggested_lpf_cutoff_hz);
+    assert_eq!(service.telemetry().last_occlusion_milli, Some(950));
+}
+
+#[test]
+fn burst_256_voices_limiter_ceiling_priority_protection_and_cross_frame_stability() {
+    // 1. Service-layer 256-voice same-frame burst across all four semantic buses.
+    let mut service = AudioService::headless();
+    let mut total_submitted = 0usize;
+
+    for idx in 0..4 {
+        let out = service
+            .play(
+                AudioPlayRequest::procedural(
+                    format!("bgm_layer_{idx}"),
+                    AudioBus::BgmAmbience,
+                    sample_patch("bgm", 4.0),
+                ),
+                10,
+            )
+            .expect("bgm burst play should succeed");
+        assert!(out.handle().is_some());
+        total_submitted += 1;
+    }
+
+    for idx in 0..4 {
+        let out = service
+            .play(
+                AudioPlayRequest::procedural(
+                    format!("ui_burst_{idx}"),
+                    AudioBus::Ui,
+                    sample_patch("ui", 3.0),
+                ),
+                10,
+            )
+            .expect("ui burst play should succeed");
+        assert!(out.handle().is_some());
+        total_submitted += 1;
+    }
+
+    for idx in 0..8 {
+        let out = service
+            .play(
+                AudioPlayRequest::procedural(
+                    format!("player_crit_{idx}"),
+                    AudioBus::PlayerCritical,
+                    sample_patch("crit", 3.0),
+                ),
+                10,
+            )
+            .expect("player critical burst play should succeed");
+        assert!(out.handle().is_some());
+        total_submitted += 1;
+    }
+
+    for idx in 0..240 {
+        let factor = match idx % 8 {
+            0 => f32::NAN,
+            1 => f32::INFINITY,
+            2 => -0.25,
+            _ => (idx % 11) as f32 / 10.0,
+        };
+        let req = AudioPlayRequest::procedural(
+            format!("world_burst_{idx}"),
+            AudioBus::WorldSfx,
+            sample_patch("world", 2.0),
+        )
+        .with_spatial(SpatialAudioParams::new(
+            Vec3::new((idx % 18) as f32 + 1.0, 0.0, 0.0),
+            1.0,
+            30.0,
+            AttenuationCurve::InverseDistance,
+        ))
+        .with_occlusion(AudioOcclusionParams::with_factor(factor));
+        let _ = service
+            .play(req, 10)
+            .expect("world burst play should not error");
+        total_submitted += 1;
+    }
+    assert_eq!(total_submitted, 256);
+
+    assert_eq!(service.active_voices_on(AudioBus::Ui), 4);
+    assert_eq!(service.active_voices_on(AudioBus::PlayerCritical), 8);
+    assert_eq!(service.telemetry().played_on(AudioBus::Ui), 4);
+    assert_eq!(service.telemetry().played_on(AudioBus::PlayerCritical), 8);
+    assert_eq!(service.telemetry().stolen_on(AudioBus::Ui), 0);
+    assert_eq!(service.telemetry().stolen_on(AudioBus::PlayerCritical), 0);
+    assert_eq!(
+        service.active_voices_on(AudioBus::WorldSfx),
+        service.bus_policy(AudioBus::WorldSfx).max_polyphony
+    );
+    assert!(service.telemetry().stolen_on(AudioBus::WorldSfx) > 0);
+    assert!(
+        service.active_occlusion_count() <= service.active_voices(),
+        "occlusion tracking must never outlive active voices after stealing"
+    );
+
+    for record in service.played_records() {
+        assert!(record.effective_gain.is_finite() && record.effective_gain > 0.0);
+        assert!(record.effective_gain <= 1.0);
+        assert!(record.effective_pitch.is_finite() && record.effective_pitch >= 0.25);
+        assert!(record.occlusion_factor.is_finite());
+        assert!((0.0..=1.0).contains(&record.occlusion_factor));
+        assert!(record.suggested_lpf_cutoff_hz.is_finite());
+        assert!((MIN_LPF_CUTOFF_HZ..=MAX_LPF_CUTOFF_HZ).contains(&record.suggested_lpf_cutoff_hz));
+    }
+
+    // 2. Mix-engine-layer 256-voice same-frame burst + cross-frame fade preemption stability.
+    fn run_256_burst_mix() -> (Vec<f32>, f32, u64, usize) {
+        let mut mix = AudioMixEngine::new(44_100);
+
+        for _ in 0..4 {
+            mix.push_pcm_on_bus(AudioBus::Ui, vec![1.0_f32; 8192], 44_100, 1.0);
+        }
+        for _ in 0..4 {
+            mix.push_pcm_on_bus(AudioBus::PlayerCritical, vec![1.0_f32; 8192], 44_100, 1.0);
+        }
+        for _ in 0..2 {
+            mix.push_pcm_on_bus(AudioBus::BgmAmbience, vec![0.9_f32; 8192], 44_100, 1.0);
+        }
+        for idx in 0..246 {
+            let occ = AudioOcclusionParams::with_factor((idx % 10) as f32 / 10.0);
+            let gain = occ.evaluate_gain_scale();
+            let polarity = if idx % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+            mix.push_pcm_on_bus(AudioBus::WorldSfx, vec![polarity; 8192], 44_100, gain);
+        }
+
+        let mut output = Vec::with_capacity(4096);
+        let mut frame_buf = vec![0.0_f32; 512];
+        for frame in 0..8 {
+            if frame > 0 {
+                let polarity = if frame % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                for _ in 0..8 {
+                    mix.push_pcm_on_bus(AudioBus::WorldSfx, vec![polarity; 4096], 44_100, 1.0);
+                }
+            }
+            mix.fill_interleaved(&mut frame_buf, 1);
+            output.extend_from_slice(&frame_buf);
+        }
+
+        let min_prio = AudioBus::PlayerCritical.priority();
+        let protected = mix.active_voices_with_priority_at_least(min_prio);
+        (
+            output,
+            mix.peak_abs_sample(),
+            mix.stolen_voice_count(),
+            protected,
+        )
+    }
+
+    let (stream_a, peak_a, stolen_a, protected_a) = run_256_burst_mix();
+    let (stream_b, peak_b, stolen_b, protected_b) = run_256_burst_mix();
+
+    assert_eq!(stream_a.len(), stream_b.len());
+    for (a, b) in stream_a.iter().zip(stream_b.iter()) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+    assert_eq!(peak_a.to_bits(), peak_b.to_bits());
+    assert_eq!(stolen_a, stolen_b);
+    assert!(stolen_a >= 240);
+    assert_eq!(protected_a, 8);
+    assert_eq!(protected_b, 8);
+    assert!(
+        peak_a.is_finite() && peak_a <= HARD_LIMITER_CEILING_LINEAR,
+        "256-voice burst peak {peak_a} exceeded -1.0 dBFS ceiling"
+    );
+
+    for &sample in &stream_a {
+        assert!(sample.is_finite());
+        assert!(sample.abs() <= HARD_LIMITER_CEILING_LINEAR);
+    }
+    for (idx, pair) in stream_a.windows(2).enumerate() {
+        let jump = (pair[1] - pair[0]).abs();
+        assert!(
+            jump < 0.5,
+            "cross-frame fade preemption produced click jump {jump} at sample {idx}"
+        );
+    }
+}
+
+#[test]
+fn pie_exit_clears_all_active_voices_and_occlusion_state_after_256_burst() {
+    let mut service = AudioService::headless();
+    let snapshot = service.capture_pie_snapshot();
+
+    service.set_master_volume(0.45);
+    service.set_listener(AudioListenerState {
+        position: Vec3::new(3.0, 1.5, -4.0),
+        forward: Vec3::NEG_Z,
+        up: Vec3::Y,
+    });
+
+    let mut last_world_voice_id = None;
+    for seq in 0..256_u32 {
+        let (bus, cue) = if seq < 4 {
+            (AudioBus::Ui, format!("pie_ui_{seq}"))
+        } else if seq < 12 {
+            (AudioBus::PlayerCritical, format!("pie_crit_{seq}"))
+        } else {
+            (AudioBus::WorldSfx, format!("pie_world_{seq}"))
+        };
+        let mut req = AudioPlayRequest::procedural(cue, bus, sample_patch("pie", 4.0));
+        if bus == AudioBus::WorldSfx {
+            req = req
+                .with_spatial(SpatialAudioParams::new(
+                    Vec3::new(5.0, 1.5, -4.0),
+                    1.0,
+                    25.0,
+                    AttenuationCurve::Linear,
+                ))
+                .with_occlusion(AudioOcclusionParams::with_factor(0.7));
+        }
+        if let Some(outcome) = service
+            .consume_command_event(AudioCommandEvent::play(30, seq, req))
+            .expect("pie burst event should succeed")
+            && bus == AudioBus::WorldSfx
+            && let Some(handle) = outcome.handle()
+        {
+            last_world_voice_id = Some(handle.voice_id);
+        }
+    }
+
+    if let Some(voice_id) = last_world_voice_id {
+        let _ = service
+            .consume_command_event(AudioCommandEvent {
+                sim_tick: 31,
+                event_seq: 0,
+                command: AudioCommand::SetVoiceOcclusion {
+                    voice_id,
+                    occlusion: AudioOcclusionParams::with_factor(0.9),
+                },
+            })
+            .expect("voice occlusion command should succeed");
+    }
+
+    assert!(service.active_voices() > 0);
+    assert!(service.active_occlusion_count() > 0);
+    assert!(service.telemetry().last_occlusion_milli.is_some());
+    assert!(service.telemetry().last_lpf_cutoff_hz.is_some());
+    assert!(!service.is_pie_clean());
+
+    service.restore_pie_snapshot(&snapshot);
+
+    assert_eq!(service.active_voices(), 0);
+    assert_eq!(service.active_occlusion_count(), 0);
+    assert_eq!(service.cooldown_entry_count(), 0);
+    assert_eq!(service.processed_event_key_count(), 0);
+    assert!(service.played_records().is_empty());
+    assert!(service.telemetry().last_occlusion_milli.is_none());
+    assert!(service.telemetry().last_lpf_cutoff_hz.is_none());
+    assert!(service.is_pie_clean());
+    assert_eq!(service.mixer(), &snapshot.mixer);
+    assert_eq!(service.listener(), snapshot.listener);
 }

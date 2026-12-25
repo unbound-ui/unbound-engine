@@ -45,6 +45,10 @@ pub struct PlayedAudioRecord {
     pub from_synth: bool,
     /// 若经程序化合成，渲染生成的采样点数。
     pub rendered_samples: usize,
+    /// Sanitized occlusion factor applied to this play in `[0.0, 1.0]`.
+    pub occlusion_factor: f32,
+    /// Suggested low-pass cutoff frequency (Hz) derived from occlusion parameters.
+    pub suggested_lpf_cutoff_hz: f32,
 }
 
 /// 结构化音频运行遥测统计（全量使用 `BTreeMap` 保证序列化与遍历确定性）。
@@ -62,6 +66,14 @@ pub struct AudioTelemetry {
     pub culled_by_distance: u64,
     /// 触发淡出抢占的次数。
     pub stolen_voices: u64,
+    /// Cumulative fade-out steals grouped by semantic bus.
+    pub stolen_by_bus: BTreeMap<AudioBus, u64>,
+    /// Cumulative count of played voices with active occlusion parameters.
+    pub occluded_play_count: u64,
+    /// Last applied occlusion factor scaled to `[0, 1000]` (cleared on `stop_all`).
+    pub last_occlusion_milli: Option<u16>,
+    /// Last suggested low-pass cutoff frequency in Hz (cleared on `stop_all`).
+    pub last_lpf_cutoff_hz: Option<u32>,
     /// 调用 `stop_all()` 清场的累计次数。
     pub stop_all_count: u64,
     /// 非法增益或静音参数被拦截的次数。
@@ -82,9 +94,11 @@ impl Default for AudioTelemetry {
     fn default() -> Self {
         let mut played_by_bus = BTreeMap::new();
         let mut peak_voices_by_bus = BTreeMap::new();
+        let mut stolen_by_bus = BTreeMap::new();
         for bus in AudioBus::ALL {
             played_by_bus.insert(bus, 0);
             peak_voices_by_bus.insert(bus, 0);
+            stolen_by_bus.insert(bus, 0);
         }
         Self {
             played_by_bus,
@@ -93,6 +107,10 @@ impl Default for AudioTelemetry {
             dropped_by_sim_tick_dedup: 0,
             culled_by_distance: 0,
             stolen_voices: 0,
+            stolen_by_bus,
+            occluded_play_count: 0,
+            last_occlusion_milli: None,
+            last_lpf_cutoff_hz: None,
             stop_all_count: 0,
             invalid_gain_count: 0,
             unsupported_loop_format_count: 0,
@@ -121,6 +139,45 @@ impl AudioTelemetry {
     #[must_use]
     pub fn total_played(&self) -> u64 {
         self.played_by_bus.values().copied().sum()
+    }
+
+    /// Returns cumulative fade-out steals recorded on the given semantic bus.
+    #[must_use]
+    pub fn stolen_on(&self, bus: AudioBus) -> u64 {
+        self.stolen_by_bus.get(&bus).copied().unwrap_or(0)
+    }
+
+    /// Records a fade-out steal on the specified bus.
+    pub(crate) fn record_steal(&mut self, bus: AudioBus, fade_out_ms: u32) {
+        self.stolen_voices = self.stolen_voices.saturating_add(1);
+        let entry = self.stolen_by_bus.entry(bus).or_insert(0);
+        *entry = entry.saturating_add(1);
+        self.last_fade_out_ms = Some(fade_out_ms);
+    }
+
+    /// Records deterministic occlusion telemetry for a played or updated voice.
+    pub(crate) fn record_occlusion(&mut self, occlusion_factor: f32, suggested_lpf_cutoff_hz: f32) {
+        let clamped_factor = if occlusion_factor.is_finite() {
+            occlusion_factor.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let clamped_lpf = if suggested_lpf_cutoff_hz.is_finite() {
+            suggested_lpf_cutoff_hz.clamp(0.0, 100_000.0)
+        } else {
+            0.0
+        };
+        if clamped_factor > 0.0 {
+            self.occluded_play_count = self.occluded_play_count.saturating_add(1);
+        }
+        self.last_occlusion_milli = Some((clamped_factor * 1000.0).round() as u16);
+        self.last_lpf_cutoff_hz = Some(clamped_lpf.round() as u32);
+    }
+
+    /// Clears transient occlusion probe fields on `stop_all` / PIE exit.
+    pub(crate) fn clear_occlusion_probe(&mut self) {
+        self.last_occlusion_milli = None;
+        self.last_lpf_cutoff_hz = None;
     }
 
     /// 记录一次成功播放并刷新对应总线峰值并发数。

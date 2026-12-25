@@ -55,12 +55,17 @@ impl ActiveVoice {
         let s0 = self.samples[idx];
         let s1 = self.samples.get(idx + 1).copied().unwrap_or(0.0);
         let frac = (self.cursor - (idx as f64)) as f32;
-        let mut sample = s0 + (s1 - s0) * frac;
+        let mut sample = if s0.is_finite() && s1.is_finite() {
+            s0 + (s1 - s0) * frac
+        } else {
+            0.0
+        };
         self.cursor += self.step;
 
         if self.fade_in_total_frames > 0 && self.fade_in_elapsed_frames < self.fade_in_total_frames
         {
-            let gain = self.fade_in_elapsed_frames as f32 / self.fade_in_total_frames as f32;
+            let gain = (self.fade_in_elapsed_frames as f32 / self.fade_in_total_frames as f32)
+                .clamp(0.0, 1.0);
             sample *= gain;
             self.fade_in_elapsed_frames += 1;
         }
@@ -69,12 +74,13 @@ impl ActiveVoice {
             if remaining == 0 {
                 return None;
             }
-            let gain = remaining as f32 / self.fade_out_total_frames.max(1) as f32;
+            let gain =
+                (remaining as f32 / self.fade_out_total_frames.max(1) as f32).clamp(0.0, 1.0);
             sample *= gain;
             self.fade_out_remaining_frames = Some(remaining - 1);
         }
 
-        Some(sample)
+        Some(if sample.is_finite() { sample } else { 0.0 })
     }
 
     fn is_finished(&self) -> bool {
@@ -125,6 +131,15 @@ impl AudioMixEngine {
     #[must_use]
     pub fn active_voice_count(&self) -> usize {
         self.active_voices.len()
+    }
+
+    /// Returns the number of active voices whose priority is at least `min_priority`.
+    #[must_use]
+    pub fn active_voices_with_priority_at_least(&self, min_priority: u8) -> usize {
+        self.active_voices
+            .iter()
+            .filter(|voice| voice.priority >= min_priority)
+            .count()
     }
 
     /// 返回当前正在执行平滑淡出尾音的被抢占声部数量。
@@ -270,12 +285,16 @@ impl AudioMixEngine {
         for frame in output.chunks_exact_mut(ch) {
             let mut sum = 0.0_f32;
             for voice in &mut self.active_voices {
-                if let Some(s) = voice.next_sample() {
+                if let Some(s) = voice.next_sample()
+                    && s.is_finite()
+                {
                     sum += s;
                 }
             }
             for voice in &mut self.fading_voices {
-                if let Some(s) = voice.next_sample() {
+                if let Some(s) = voice.next_sample()
+                    && s.is_finite()
+                {
                     sum += s;
                 }
             }
