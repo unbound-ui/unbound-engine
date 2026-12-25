@@ -366,7 +366,13 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
 
     // 1. Self-diff with `--fail-on-changes` must succeed with EXIT_OK (0).
     let self_out = Command::new(hub_bin())
-        .args(["bundle-diff", &v1_str, &v1_str, "--fail-on-changes", "--json"])
+        .args([
+            "bundle-diff",
+            &v1_str,
+            &v1_str,
+            "--fail-on-changes",
+            "--json",
+        ])
         .output()
         .expect("spawn self bundle-diff");
     assert_eq!(self_out.status.code(), Some(i32::from(EXIT_OK)));
@@ -375,7 +381,10 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
     assert_eq!(self_map.get("status").expect("status").as_str(), "ok");
     assert!(!self_map.get("changed").expect("changed").as_bool());
     assert_eq!(
-        self_map.get("changed_count").expect("changed_count").as_u64(),
+        self_map
+            .get("changed_count")
+            .expect("changed_count")
+            .as_u64(),
         0
     );
     assert_eq!(
@@ -411,7 +420,11 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
     assert_eq!(map.get("command").expect("command").as_str(), "bundle-diff");
     assert_eq!(map.get("status").expect("status").as_str(), "ok");
     assert!(map.get("changed").expect("changed").as_bool());
-    assert!(!map.get("fail_on_changes").expect("fail_on_changes").as_bool());
+    assert!(
+        !map.get("fail_on_changes")
+            .expect("fail_on_changes")
+            .as_bool()
+    );
     assert_eq!(
         map.get("exit_code").expect("exit_code").as_u64(),
         u64::from(EXIT_OK)
@@ -478,11 +491,23 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
 
     // 3. Cross-revision diff WITH `--fail-on-changes` -> EXIT_BUNDLE_CHANGED (10), byte-deterministic JSON.
     let fail_1 = Command::new(hub_bin())
-        .args(["bundle-diff", &v1_str, &v2_str, "--fail-on-changes", "--json"])
+        .args([
+            "bundle-diff",
+            &v1_str,
+            &v2_str,
+            "--fail-on-changes",
+            "--json",
+        ])
         .output()
         .expect("spawn fail-on-changes bundle-diff #1");
     let fail_2 = Command::new(hub_bin())
-        .args(["bundle-diff", &v1_str, &v2_str, "--fail-on-changes", "--json"])
+        .args([
+            "bundle-diff",
+            &v1_str,
+            &v2_str,
+            "--fail-on-changes",
+            "--json",
+        ])
         .output()
         .expect("spawn fail-on-changes bundle-diff #2");
     assert_eq!(fail_1.status.code(), Some(i32::from(EXIT_BUNDLE_CHANGED)));

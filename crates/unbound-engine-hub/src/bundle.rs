@@ -5,9 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use unbound_engine_assets::{
-    AssetError, AssetKind, UbpkDiffEntry, UbpkEntryChangeKind, UbpkManifestDiff,
-    UbpkModifiedEntry, UbpkVerificationReport, UbpkVerifiedEntry, diff_ubpk_manifests,
-    verify_ubpk_bundle,
+    AssetError, AssetKind, UbpkDiffEntry, UbpkEntryChangeKind, UbpkManifestDiff, UbpkModifiedEntry,
+    UbpkVerificationReport, UbpkVerifiedEntry, diff_ubpk_manifests, verify_ubpk_bundle,
 };
 
 use crate::doctor::normalize_display_path;
@@ -211,10 +210,7 @@ impl BundleDiffReport {
             ("added", JsonValue::Array(added_json)),
             ("added_count", JsonValue::usize(self.diff.added.len())),
             ("changed", JsonValue::Bool(self.has_changes())),
-            (
-                "changed_count",
-                JsonValue::usize(self.diff.changed_count()),
-            ),
+            ("changed_count", JsonValue::usize(self.diff.changed_count())),
             ("command", JsonValue::string("bundle-diff")),
             ("exit_code", JsonValue::U64(u64::from(exit_code))),
             ("fail_on_changes", JsonValue::Bool(self.fail_on_changes)),
@@ -226,19 +222,13 @@ impl BundleDiffReport {
                 JsonValue::string(encode_hex(&self.diff.new_archive_blake3)),
             ),
             ("new_file", JsonValue::string(&self.new_file)),
-            (
-                "new_total_bytes",
-                JsonValue::U64(self.diff.new_total_bytes),
-            ),
+            ("new_total_bytes", JsonValue::U64(self.diff.new_total_bytes)),
             (
                 "old_archive_blake3",
                 JsonValue::string(encode_hex(&self.diff.old_archive_blake3)),
             ),
             ("old_file", JsonValue::string(&self.old_file)),
-            (
-                "old_total_bytes",
-                JsonValue::U64(self.diff.old_total_bytes),
-            ),
+            ("old_total_bytes", JsonValue::U64(self.diff.old_total_bytes)),
             (
                 "patch_payload_bytes",
                 JsonValue::U64(self.diff.patch_payload_bytes),

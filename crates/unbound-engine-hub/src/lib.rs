@@ -1141,7 +1141,10 @@ mod tests {
         assert_eq!(bundle_io_err.exit_code(), EXIT_IO);
         assert_eq!(bundle_failed_err.exit_code(), EXIT_BUNDLE_FAILED);
         assert_eq!(bundle_changed_err.exit_code(), EXIT_BUNDLE_CHANGED);
-        assert_ne!(bundle_failed_err.exit_code(), bundle_changed_err.exit_code());
+        assert_ne!(
+            bundle_failed_err.exit_code(),
+            bundle_changed_err.exit_code()
+        );
         assert_ne!(bundle_failed_err.exit_code(), diverged_err.exit_code());
     }
 }
