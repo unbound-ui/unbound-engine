@@ -815,7 +815,7 @@ fn parse_and_validate_manifest(
 
     if let Some(raw_template) = kv.get("template") {
         match parse_toml_string(raw_template) {
-            Some(tpl) if matches!(tpl, "minimal" | "diorama" | "swarm") => {}
+            Some("minimal" | "diorama" | "swarm") => {}
             Some(tpl) => diagnostics.push(DoctorDiagnostic {
                 category: "config",
                 code: "INVALID_PROJECT_CONFIG",
