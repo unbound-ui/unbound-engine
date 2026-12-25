@@ -3,6 +3,7 @@
 mod bundle_cli;
 mod doctor_scaffold;
 mod invariants_replay_diff;
+mod w5_scaffold_and_diagnostics_determinism;
 
 use std::collections::BTreeMap;
 use std::fs;
