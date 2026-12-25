@@ -5,13 +5,16 @@
 
 pub mod bridge;
 pub mod camera;
+pub mod culling;
 pub mod debug_draw;
 pub mod diagnostics;
 pub mod geometry;
+pub mod lod;
 pub mod materials;
 pub mod offscreen_qa;
 pub mod plugin;
 pub mod retained;
+pub mod shake;
 pub mod visibility;
 
 use unbound_3d_core::{CameraState, LightingConfig, MeshData};
@@ -24,8 +27,10 @@ pub use camera::{
     SpringArmState, TargetLockCameraRig, TargetLockConfig, apply_camera_deadzone,
     clamp_lock_on_pitch, extract_cameras, interpolate_camera_target,
 };
+pub use culling::{FrustumPlanes, ViewFrustumPlanes};
 pub use debug_draw::DebugWireframeQueue;
 pub use diagnostics::RenderDiagnosticsResource;
+pub use lod::LodHysteresisSelector;
 pub use materials::{linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color};
 pub use offscreen_qa::{
     FrameDiffConfig, FrameDiffReport, KeyframeSampleContract, RenderError, RgbaFrameBuffer,
@@ -36,6 +41,7 @@ pub use retained::{
     RenderExtractStats, RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedRenderWorld,
     SkinMatrixPalette,
 };
+pub use shake::{CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig};
 pub use unbound_3d_core::{Aabb, BoundsMode, CameraProjection, Mat3x4, SkinVertex, UpAxis};
 pub use unbound_3d_host::HostDiagnosticsSnapshot;
 pub use unbound_3d_render::{
