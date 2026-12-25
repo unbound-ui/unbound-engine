@@ -1,0 +1,494 @@
+//! End-to-end CLI integration tests for enhanced `doctor`/`preflight` JSON diagnostics,
+//! standardized exit codes, and `scaffold` self-check contracts.
+
+use std::fs;
+use std::process::Command;
+
+use unbound_engine_assets::{
+    AssetRef, AssetSource, LocalId, PrefabInstance, SceneAsset, ShipVfsSource,
+};
+use unbound_engine_hub::{
+    DOCTOR_JSON_SCHEMA_VERSION, EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_OK,
+    EXIT_SCAFFOLD_FAILED, PROJECT_MANIFEST_FILE,
+};
+
+use super::{
+    ParsedJson, TempDir, create_healthy_workspace, minimal_png_bytes, parse_json, write_meta_for,
+};
+
+fn hub_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_unbound-engine-hub")
+}
+
+#[test]
+fn scaffold_minimal_diorama_and_swarm_pass_self_check_doctor_and_cook() {
+    let dir = TempDir::new("scaffold_e2e");
+
+    for (template, expected_prefabs) in [("minimal", 1_u64), ("diorama", 2_u64), ("swarm", 2_u64)] {
+        let project_dir = dir.path().join(format!("proj_{template}"));
+        let project_str = project_dir.to_string_lossy().into_owned();
+
+        let subcommand = if template == "minimal" {
+            "init"
+        } else {
+            "scaffold"
+        };
+        let output = Command::new(hub_bin())
+            .args([
+                subcommand,
+                &project_str,
+                "--name",
+                &format!("demo_{template}"),
+                "--template",
+                template,
+                "--json",
+            ])
+            .output()
+            .expect("spawn scaffold cli");
+
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(EXIT_OK)),
+            "scaffold failed for {template}: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout).expect("utf-8 scaffold stdout");
+        let parsed = parse_json(stdout.trim());
+        let map = parsed.as_object();
+        assert_eq!(map.get("command").expect("command").as_str(), "scaffold");
+        assert_eq!(map.get("status").expect("status").as_str(), "ok");
+        assert_eq!(map.get("template").expect("template").as_str(), template);
+        assert_eq!(
+            map.get("schema_version").expect("schema_version").as_u64(),
+            DOCTOR_JSON_SCHEMA_VERSION
+        );
+        assert_eq!(
+            map.get("exit_code").expect("exit_code").as_u64(),
+            u64::from(EXIT_OK)
+        );
+
+        let self_check = map.get("self_check").expect("self_check").as_object();
+        assert!(self_check.get("passed").expect("passed").as_bool());
+        assert_eq!(
+            self_check.get("scene_count").expect("scene_count").as_u64(),
+            1
+        );
+        assert_eq!(
+            self_check
+                .get("prefab_count")
+                .expect("prefab_count")
+                .as_u64(),
+            expected_prefabs
+        );
+
+        // Auto-detected `doctor` and explicit `preflight` must both pass and be byte-deterministic.
+        let doc_a = Command::new(hub_bin())
+            .args(["doctor", &project_str, "--json"])
+            .output()
+            .expect("spawn doctor on scaffolded project");
+        let doc_b = Command::new(hub_bin())
+            .args(["doctor", &project_str, "--json"])
+            .output()
+            .expect("spawn second doctor on scaffolded project");
+        assert_eq!(doc_a.status.code(), Some(i32::from(EXIT_OK)));
+        assert_eq!(doc_b.status.code(), Some(i32::from(EXIT_OK)));
+        assert_eq!(
+            doc_a.stdout, doc_b.stdout,
+            "doctor --json must be byte-for-byte deterministic on healthy project"
+        );
+
+        let doc_stdout = String::from_utf8(doc_a.stdout).expect("utf-8 doctor stdout");
+        let doc_json = parse_json(doc_stdout.trim());
+        let doc_map = doc_json.as_object();
+        assert_eq!(doc_map.get("scope").expect("scope").as_str(), "project");
+        assert!(doc_map.get("healthy").expect("healthy").as_bool());
+        assert_eq!(doc_map.get("error_count").expect("error_count").as_u64(), 0);
+        assert!(
+            doc_map
+                .get("diagnostics")
+                .expect("diagnostics")
+                .as_array()
+                .is_empty()
+        );
+
+        let inv = doc_map.get("inventory").expect("inventory").as_object();
+        let scenes: Vec<&str> = inv
+            .get("scenes")
+            .expect("scenes")
+            .as_array()
+            .iter()
+            .map(ParsedJson::as_str)
+            .collect();
+        assert_eq!(scenes, vec!["scenes/main.scene.ron"]);
+
+        // Freshly scaffolded assets must cook cleanly into a readable ShipVfsSource archive.
+        let assets_str = project_dir.join("assets").to_string_lossy().into_owned();
+        let pak_path = dir.path().join(format!("dist_{template}.ubpk"));
+        let pak_str = pak_path.to_string_lossy().into_owned();
+        let cook_out = Command::new(hub_bin())
+            .args(["cook", &assets_str, &pak_str, "--json"])
+            .output()
+            .expect("spawn cook on scaffolded assets");
+        assert_eq!(
+            cook_out.status.code(),
+            Some(i32::from(EXIT_OK)),
+            "cook failed on scaffolded project: stderr={}",
+            String::from_utf8_lossy(&cook_out.stderr)
+        );
+        let vfs = ShipVfsSource::from_file(&pak_path).expect("load cooked scaffold ubpk");
+        assert!(vfs.index().len() >= 5);
+    }
+
+    // Verify two identical scaffolds into separate directories produce identical file bytes.
+    let copy_a = dir.path().join("det_a");
+    let copy_b = dir.path().join("det_b");
+    for target in [&copy_a, &copy_b] {
+        let out = Command::new(hub_bin())
+            .args([
+                "scaffold",
+                &target.to_string_lossy(),
+                "--name",
+                "det_project",
+                "--template",
+                "minimal",
+                "--json",
+            ])
+            .output()
+            .expect("spawn deterministic scaffold");
+        assert_eq!(out.status.code(), Some(i32::from(EXIT_OK)));
+    }
+    for rel in [
+        PROJECT_MANIFEST_FILE,
+        "assets/config/game.ron",
+        "assets/config/game.ron.meta",
+        "assets/prefabs/player.prefab.ron",
+        "assets/prefabs/player.prefab.ron.meta",
+        "assets/scenes/main.scene.ron",
+        "assets/scenes/main.scene.ron.meta",
+    ] {
+        assert_eq!(
+            fs::read(copy_a.join(rel)).expect("read copy_a file"),
+            fs::read(copy_b.join(rel)).expect("read copy_b file"),
+            "scaffold file `{rel}` must be byte-for-byte deterministic"
+        );
+    }
+}
+
+#[test]
+fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
+    let dir = TempDir::new("scaffold_guardrails");
+
+    // 1. Non-empty target directory must be rejected without modifying existing contents.
+    let occupied = dir.path().join("occupied_proj");
+    fs::create_dir_all(&occupied).expect("mkdir occupied");
+    let sentinel = occupied.join("keep_me.txt");
+    fs::write(&sentinel, b"do not touch").expect("write sentinel");
+
+    let out_non_empty = Command::new(hub_bin())
+        .args(["scaffold", &occupied.to_string_lossy(), "--json"])
+        .output()
+        .expect("spawn scaffold on non-empty dir");
+    assert_eq!(
+        out_non_empty.status.code(),
+        Some(i32::from(EXIT_SCAFFOLD_FAILED))
+    );
+    let parsed_non_empty = parse_json(
+        String::from_utf8(out_non_empty.stdout)
+            .expect("utf8")
+            .trim(),
+    );
+    let map = parsed_non_empty.as_object();
+    assert_eq!(map.get("status").expect("status").as_str(), "failed");
+    assert_eq!(map.get("code").expect("code").as_str(), "TARGET_NOT_EMPTY");
+    assert_eq!(
+        map.get("exit_code").expect("exit_code").as_u64(),
+        u64::from(EXIT_SCAFFOLD_FAILED)
+    );
+    assert_eq!(
+        fs::read(&sentinel).expect("sentinel still readable"),
+        b"do not touch"
+    );
+    assert!(
+        !occupied.join(PROJECT_MANIFEST_FILE).exists(),
+        "failed scaffold must not write manifest into non-empty directory"
+    );
+
+    // 2. Existing regular file at target path must be rejected without modifying it.
+    let existing_file = dir.path().join("existing_file");
+    fs::write(&existing_file, b"file payload").expect("write existing file");
+    let out_file = Command::new(hub_bin())
+        .args([
+            "scaffold",
+            &existing_file.to_string_lossy(),
+            "--name",
+            "valid_name",
+            "--json",
+        ])
+        .output()
+        .expect("spawn scaffold on regular file");
+    assert_eq!(
+        out_file.status.code(),
+        Some(i32::from(EXIT_SCAFFOLD_FAILED))
+    );
+    let parsed_file = parse_json(String::from_utf8(out_file.stdout).expect("utf8").trim());
+    assert_eq!(
+        parsed_file.as_object().get("code").expect("code").as_str(),
+        "TARGET_IS_FILE"
+    );
+    assert_eq!(
+        fs::read(&existing_file).expect("existing file intact"),
+        b"file payload"
+    );
+
+    // 3. Path traversal `..` must be rejected cleanly.
+    let traversal_path = format!("{}/../escape_attempt", dir.path().to_string_lossy());
+    let out_traversal = Command::new(hub_bin())
+        .args(["scaffold", &traversal_path, "--name", "escape", "--json"])
+        .output()
+        .expect("spawn scaffold with traversal path");
+    assert_eq!(
+        out_traversal.status.code(),
+        Some(i32::from(EXIT_SCAFFOLD_FAILED))
+    );
+    let parsed_traversal = parse_json(
+        String::from_utf8(out_traversal.stdout)
+            .expect("utf8")
+            .trim(),
+    );
+    assert_eq!(
+        parsed_traversal
+            .as_object()
+            .get("code")
+            .expect("code")
+            .as_str(),
+        "INVALID_TARGET_PATH"
+    );
+
+    // 4. Invalid project name must be rejected without creating target directory.
+    let bad_name_target = dir.path().join("clean_target_for_bad_name");
+    let out_bad_name = Command::new(hub_bin())
+        .args([
+            "scaffold",
+            &bad_name_target.to_string_lossy(),
+            "--name",
+            "-illegal name!",
+            "--json",
+        ])
+        .output()
+        .expect("spawn scaffold with invalid project name");
+    assert_eq!(
+        out_bad_name.status.code(),
+        Some(i32::from(EXIT_SCAFFOLD_FAILED))
+    );
+    let parsed_bad_name = parse_json(String::from_utf8(out_bad_name.stdout).expect("utf8").trim());
+    assert_eq!(
+        parsed_bad_name
+            .as_object()
+            .get("code")
+            .expect("code")
+            .as_str(),
+        "INVALID_PROJECT_NAME"
+    );
+    assert!(
+        !bad_name_target.exists(),
+        "invalid project name must not create target directory"
+    );
+
+    // 5. Unknown CLI flag returns standardized EXIT_INVALID_ARGS.
+    let out_invalid_arg = Command::new(hub_bin())
+        .args(["scaffold", "--unknown-flag"])
+        .output()
+        .expect("spawn scaffold with unknown flag");
+    assert_eq!(
+        out_invalid_arg.status.code(),
+        Some(i32::from(EXIT_INVALID_ARGS))
+    );
+}
+
+#[test]
+fn project_preflight_detects_missing_meta_orphan_meta_bad_refs_and_config_deterministically() {
+    let dir = TempDir::new("preflight_defects");
+    let project_dir = dir.path().join("broken_game");
+    let project_str = project_dir.to_string_lossy().into_owned();
+
+    // Start from a healthy scaffolded project.
+    let init_out = Command::new(hub_bin())
+        .args(["scaffold", &project_str, "--template", "minimal", "--json"])
+        .output()
+        .expect("scaffold base project");
+    assert_eq!(init_out.status.code(), Some(i32::from(EXIT_OK)));
+
+    let assets_dir = project_dir.join("assets");
+
+    // Defect 1: Missing .meta sidecar on existing texture.
+    fs::remove_file(assets_dir.join("textures/placeholder.png.meta")).expect("remove texture meta");
+
+    // Defect 2: Orphan .meta sidecar with no source asset file.
+    fs::write(
+        assets_dir.join("textures/ghost.png.meta"),
+        "AssetMeta(version: 1)\n",
+    )
+    .expect("write orphan meta");
+
+    // Defect 3: Corrupt RON config file.
+    fs::write(
+        assets_dir.join("config/game.ron"),
+        "(title: \"truncated_config\"",
+    )
+    .expect("corrupt game.ron");
+
+    // Defect 4: Scene with unresolved prefab reference.
+    let mut broken_scene = SceneAsset::new("broken_ref");
+    broken_scene.prefab_instances.push(PrefabInstance {
+        instance_id: LocalId(99),
+        name: String::from("dangling"),
+        parent: None,
+        prefab: AssetRef::by_path("prefabs/does_not_exist.prefab.ron"),
+        overrides: Vec::new(),
+    });
+    fs::write(
+        assets_dir.join("scenes/broken_ref.scene.ron"),
+        broken_scene
+            .to_ron_pretty()
+            .expect("serialize broken_scene"),
+    )
+    .expect("write broken_ref.scene.ron");
+    write_meta_for(&assets_dir, "scenes/broken_ref.scene.ron");
+
+    // Defect 5: Manifest entry_scene pointing to a missing scene.
+    fs::write(
+        project_dir.join(PROJECT_MANIFEST_FILE),
+        "schema_version = 1\nname = \"broken_game\"\ntemplate = \"minimal\"\nassets_dir = \"assets\"\nentry_scene = \"scenes/nonexistent.scene.ron\"\n",
+    )
+    .expect("rewrite manifest with missing entry_scene");
+
+    let run_a = Command::new(hub_bin())
+        .args(["preflight", &project_str, "--json"])
+        .output()
+        .expect("first preflight run");
+    let run_b = Command::new(hub_bin())
+        .args(["preflight", &project_str, "--json"])
+        .output()
+        .expect("second preflight run");
+
+    assert_eq!(run_a.status.code(), Some(i32::from(EXIT_DOCTOR_FAILED)));
+    assert_eq!(run_b.status.code(), Some(i32::from(EXIT_DOCTOR_FAILED)));
+    assert_eq!(
+        run_a.stdout, run_b.stdout,
+        "failing preflight --json output must be byte-for-byte deterministic"
+    );
+
+    let stdout = String::from_utf8(run_a.stdout).expect("utf-8 preflight stdout");
+    let parsed = parse_json(stdout.trim());
+    let map = parsed.as_object();
+    assert_eq!(map.get("command").expect("command").as_str(), "preflight");
+    assert_eq!(map.get("scope").expect("scope").as_str(), "project");
+    assert_eq!(map.get("status").expect("status").as_str(), "failed");
+    assert!(!map.get("healthy").expect("healthy").as_bool());
+    assert_eq!(
+        map.get("exit_code").expect("exit_code").as_u64(),
+        u64::from(EXIT_DOCTOR_FAILED)
+    );
+    assert!(map.get("error_count").expect("error_count").as_u64() >= 5);
+
+    let diag_codes: Vec<&str> = map
+        .get("diagnostics")
+        .expect("diagnostics")
+        .as_array()
+        .iter()
+        .map(|item| item.as_object().get("code").expect("code").as_str())
+        .collect();
+    for expected_code in [
+        "MISSING_META",
+        "ORPHAN_META",
+        "INVALID_CONFIG",
+        "INVALID_REFERENCE",
+        "MISSING_ENTRY_SCENE",
+    ] {
+        assert!(
+            diag_codes.contains(&expected_code),
+            "expected diagnostic code `{expected_code}` in {diag_codes:?}\nfull json:\n{stdout}"
+        );
+    }
+
+    let inv = map.get("inventory").expect("inventory").as_object();
+    let orphan_metas: Vec<&str> = inv
+        .get("orphan_meta_files")
+        .expect("orphan_meta_files")
+        .as_array()
+        .iter()
+        .map(ParsedJson::as_str)
+        .collect();
+    assert_eq!(orphan_metas, vec!["textures/ghost.png.meta"]);
+}
+
+#[test]
+fn workspace_doctor_with_assets_flag_validates_assets_and_respects_mode() {
+    let dir = TempDir::new("workspace_assets_doctor");
+    create_healthy_workspace(dir.path());
+    let assets_dir = dir.path().join("custom_assets");
+    fs::create_dir_all(assets_dir.join("textures")).expect("mkdir textures");
+    fs::write(
+        assets_dir.join("textures/untracked.png"),
+        minimal_png_bytes(8, 8),
+    )
+    .expect("write untracked.png");
+
+    let root_str = dir.path().to_string_lossy().into_owned();
+    let assets_str = assets_dir.to_string_lossy().into_owned();
+
+    // Ship-cook mode must fail on missing .meta with EXIT_DOCTOR_FAILED.
+    let strict_out = Command::new(hub_bin())
+        .args([
+            "doctor",
+            &root_str,
+            "--assets",
+            &assets_str,
+            "--mode",
+            "ship-cook",
+            "--json",
+        ])
+        .output()
+        .expect("spawn strict workspace doctor");
+    assert_eq!(
+        strict_out.status.code(),
+        Some(i32::from(EXIT_DOCTOR_FAILED))
+    );
+    let strict_json = parse_json(String::from_utf8(strict_out.stdout).expect("utf8").trim());
+    let strict_map = strict_json.as_object();
+    assert_eq!(
+        strict_map.get("scope").expect("scope").as_str(),
+        "workspace"
+    );
+    assert!(!strict_map.get("healthy").expect("healthy").as_bool());
+    assert_eq!(
+        strict_map.get("error_count").expect("error_count").as_u64(),
+        1
+    );
+
+    // Dev mode degrades missing .meta to a warning and exits with 0.
+    let dev_out = Command::new(hub_bin())
+        .args([
+            "doctor",
+            &root_str,
+            "--assets",
+            &assets_str,
+            "--mode=dev",
+            "--json",
+        ])
+        .output()
+        .expect("spawn dev workspace doctor");
+    assert_eq!(dev_out.status.code(), Some(i32::from(EXIT_OK)));
+    let dev_json = parse_json(String::from_utf8(dev_out.stdout).expect("utf8").trim());
+    let dev_map = dev_json.as_object();
+    assert!(dev_map.get("healthy").expect("healthy").as_bool());
+    assert_eq!(dev_map.get("error_count").expect("error_count").as_u64(), 0);
+    assert!(
+        dev_map
+            .get("warning_count")
+            .expect("warning_count")
+            .as_u64()
+            >= 1
+    );
+}

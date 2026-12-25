@@ -11,19 +11,22 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(err) => {
+            let code = err.exit_code();
             if let Some(json_report) = structured_json_report(&err) {
                 println!("{json_report}");
             } else {
                 eprintln!("error: {err}");
             }
-            ExitCode::FAILURE
+            ExitCode::from(code)
         }
     }
 }
 
 fn structured_json_report(err: &HubError) -> Option<&str> {
     match err {
-        HubError::DoctorFailed { report, .. } | HubError::ValidationFailed { report, .. }
+        HubError::DoctorFailed { report, .. }
+        | HubError::ValidationFailed { report, .. }
+        | HubError::ScaffoldFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
