@@ -572,6 +572,13 @@ impl QueryFilterConfig {
         self
     }
 
+    /// 设置层级过滤掩码（仅匹配所属分组 `memberships` 与 `layer_mask` 有交集的碰撞体）。
+    #[must_use]
+    pub const fn with_layer_mask(mut self, layer_mask: u32) -> Self {
+        self.collision_groups = Some(CollisionGroups::new(u32::MAX, layer_mask));
+        self
+    }
+
     /// 构造面向相机弹簧臂遮挡检测的默认过滤器：
     /// 排除触发器（Sensor）、动态刚体以及可选的目标角色实体，仅检测静态/运动学场景阻挡体。
     #[must_use]
@@ -687,4 +694,43 @@ pub struct SphereCastHit {
     pub point: Vec3,
     /// 被击中表面在命中点的世界空间外法线。
     pub normal: Vec3,
+}
+
+/// 确定性空间重叠查询命中结果（按 `(distance.to_bits(), entity_id)` 升序排列）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlapHit {
+    /// 命中的 ECS 实体。
+    pub entity: Entity,
+    /// 查询中心到命中碰撞体表面的确定性距离（米，查询中心位于碰撞体内部时为 `0.0`）。
+    pub distance: f32,
+    /// 命中碰撞体上距离查询中心最近的世界空间点。
+    pub closest_point: Vec3,
+}
+
+/// 确定性形状扫掠（Sweep）命中结果（按 `(distance.to_bits(), entity_id)` 升序排列）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SweepHit {
+    /// 命中的 ECS 实体。
+    pub entity: Entity,
+    /// 沿单位扫掠方向前进的首次接触距离（单位：米，`0.0 <= distance <= max_distance`）。
+    pub distance: f32,
+    /// 命中点在被击中表面上的世界坐标。
+    pub point: Vec3,
+    /// 被击中表面在命中点的世界空间外法线。
+    pub normal: Vec3,
+}
+
+/// 地面或墙面法线探测命中结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceProbeHit {
+    /// 命中的 ECS 实体。
+    pub entity: Entity,
+    /// 沿探测方向到接触表面的距离（单位：米）。
+    pub distance: f32,
+    /// 接触表面的世界空间命中点。
+    pub point: Vec3,
+    /// 接触表面的世界空间单位外法线。
+    pub normal: Vec3,
+    /// 表面法线与参考上方向 `up` 的夹角（弧度，`0.0..=PI`）。
+    pub slope_angle_radians: f32,
 }
