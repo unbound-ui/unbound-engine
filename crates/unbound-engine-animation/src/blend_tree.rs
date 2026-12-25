@@ -229,6 +229,7 @@ impl BlendTree1D {
     }
 
     /// 求值 1D 混合树并提交写入 `SkeletonPose`（同步刷新世界与蒙皮矩阵）。
+    #[expect(clippy::too_many_arguments)]
     pub fn evaluate_into_pose(
         &self,
         param: f32,
@@ -523,6 +524,7 @@ impl BlendTree2D {
     }
 
     /// 求值 2D 混合树并提交写入 `SkeletonPose`（同步刷新世界与蒙皮矩阵）。
+    #[expect(clippy::too_many_arguments)]
     pub fn evaluate_into_pose(
         &self,
         param: Vec2,
