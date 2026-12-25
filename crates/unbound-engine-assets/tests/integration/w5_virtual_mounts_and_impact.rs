@@ -98,8 +98,7 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
         "(version: \"mod_alpha\")",
     )
     .expect("mod_alpha game.ron");
-    fs::write(mod_alpha_dir.join("mods/alpha/readme.txt"), b"alpha-only")
-        .expect("mod_alpha extra");
+    fs::write(mod_alpha_dir.join("mods/alpha/readme.txt"), b"alpha-only").expect("mod_alpha extra");
     let mod_alpha_mount = DirectoryMount::open(&mod_alpha_dir).expect("open directory mount");
 
     // Layer 2b (Mod Beta, same priority = 100): MemoryMount to verify deterministic mount_id tie-break.
@@ -136,11 +135,7 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
         .expect("mount mod_alpha");
 
     assert_eq!(stack.mount_count(), 4);
-    let mount_order: Vec<&str> = stack
-        .mounts()
-        .iter()
-        .map(|d| d.mount_id.as_str())
-        .collect();
+    let mount_order: Vec<&str> = stack.mounts().iter().map(|d| d.mount_id.as_str()).collect();
     // Strict descending order by (priority, mount_id).
     assert_eq!(
         mount_order,
@@ -298,7 +293,10 @@ fn w5_strict_path_normalization_blocks_over_ten_malformed_classes() {
             "stack.read_bytes must reject class `{class_name}`"
         );
         assert!(
-            matches!(stack.read_resolved(raw), Err(AssetError::InvalidPath { .. })),
+            matches!(
+                stack.read_resolved(raw),
+                Err(AssetError::InvalidPath { .. })
+            ),
             "stack.read_resolved must reject class `{class_name}`"
         );
 

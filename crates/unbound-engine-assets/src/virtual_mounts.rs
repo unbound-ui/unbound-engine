@@ -379,10 +379,12 @@ fn scan_dir_recursive(
         if path.is_dir() {
             scan_dir_recursive(root, &path, out)?;
         } else if path.is_file() {
-            let rel = path.strip_prefix(root).map_err(|err| AssetError::InvalidPath {
-                path: path.display().to_string(),
-                message: err.to_string(),
-            })?;
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|err| AssetError::InvalidPath {
+                    path: path.display().to_string(),
+                    message: err.to_string(),
+                })?;
             let rel_str = rel.to_str().ok_or_else(|| AssetError::InvalidPath {
                 path: path.display().to_string(),
                 message: String::from("directory mount contains non-UTF-8 relative path"),
@@ -756,7 +758,10 @@ mod tests {
             "textures/trailing/",
         ] {
             assert!(
-                matches!(normalize_virtual_path(bad), Err(AssetError::InvalidPath { .. })),
+                matches!(
+                    normalize_virtual_path(bad),
+                    Err(AssetError::InvalidPath { .. })
+                ),
                 "expected InvalidPath for `{bad:?}`"
             );
         }
@@ -765,8 +770,10 @@ mod tests {
     #[test]
     fn three_layer_override_and_unmount_fallback() {
         let mut base = MemoryMount::new();
-        base.insert("config/game.ron", b"base".to_vec()).expect("base");
-        base.insert("textures/sky.png", b"sky-base".to_vec()).expect("sky");
+        base.insert("config/game.ron", b"base".to_vec())
+            .expect("base");
+        base.insert("textures/sky.png", b"sky-base".to_vec())
+            .expect("sky");
 
         let mut mod_layer = MemoryMount::new();
         mod_layer
