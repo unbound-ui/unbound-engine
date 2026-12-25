@@ -252,7 +252,7 @@ fn hundred_thousand_events_capacity_backpressure_and_ring_overflow_determinism()
 }
 
 #[derive(Debug, Clone, Copy)]
-struct TransientPieEvent(u64);
+struct TransientPieEvent;
 
 #[derive(Default)]
 struct PanicToggle {
@@ -277,7 +277,7 @@ fn pie_normal_exit_and_mid_pie_panic_rollback_leave_zero_residual() {
                     ordinal,
                     payload: tick * 1_000 + u64::from(ordinal),
                 }));
-            ctx.events.send(TransientPieEvent(tick));
+            ctx.events.send(TransientPieEvent);
 
             let toggle = ctx.resources.get_mut::<PanicToggle>().expect("toggle");
             toggle.runs += 1;
