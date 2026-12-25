@@ -77,14 +77,11 @@ impl MigrationRegistry {
         if self.steps.contains_key(&from_version) {
             self.duplicate_registrations.push(from_version);
         }
-        self.steps.insert(from_version, MigrationStep { to_version, func });
+        self.steps
+            .insert(from_version, MigrationStep { to_version, func });
     }
 
-    fn build_typed_step<From, To, F>(
-        from_version: u32,
-        to_version: u32,
-        migrate: F,
-    ) -> MigrationFn
+    fn build_typed_step<From, To, F>(from_version: u32, to_version: u32, migrate: F) -> MigrationFn
     where
         From: DeserializeOwned,
         To: Serialize,
@@ -142,8 +139,13 @@ impl MigrationRegistry {
             return Err(PersistError::DuplicateMigration { from: from_version });
         }
         let step = Self::build_typed_step(from_version, to_version, migrate);
-        self.steps
-            .insert(from_version, MigrationStep { to_version, func: step });
+        self.steps.insert(
+            from_version,
+            MigrationStep {
+                to_version,
+                func: step,
+            },
+        );
         Ok(self)
     }
 

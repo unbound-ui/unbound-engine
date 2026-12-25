@@ -579,11 +579,7 @@ fn multi_hop_and_version_jump_migration_chain_and_idempotent_replay() {
         });
     assert!(matches!(
         store.read_with_fallback("rollback_slot", &failing_v3_codec),
-        Err(PersistError::MigrationFailed {
-            from: 2,
-            to: 3,
-            ..
-        })
+        Err(PersistError::MigrationFailed { from: 2, to: 3, .. })
     ));
 
     let Ok(intact) = store.read_with_fallback("rollback_slot", &v1_codec) else {

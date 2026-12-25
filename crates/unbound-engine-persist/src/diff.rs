@@ -248,6 +248,9 @@ mod tests {
         stale_base.insert(1_u64, String::from("unexpected"));
 
         let err = diff.apply(&stale_base);
-        assert!(matches!(err, Err(PersistError::SnapshotDiffConflict { .. })));
+        assert!(matches!(
+            err,
+            Err(PersistError::SnapshotDiffConflict { .. })
+        ));
     }
 }

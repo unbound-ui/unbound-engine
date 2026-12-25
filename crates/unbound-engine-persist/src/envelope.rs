@@ -1030,7 +1030,10 @@ mod tests {
         ));
 
         let oversize = decode_envelope_with_limit(&envelope_bytes, 4);
-        assert!(matches!(oversize, Err(PersistError::PayloadTooLarge { .. })));
+        assert!(matches!(
+            oversize,
+            Err(PersistError::PayloadTooLarge { .. })
+        ));
 
         let deep_ron = format!("{}{}", "(".repeat(100), ")".repeat(100));
         assert!(matches!(
