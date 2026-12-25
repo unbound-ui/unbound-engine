@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use unbound_engine_core::{
     Blake3Hasher, CommandBuffer, DEFAULT_FIXED_DT, DeterministicRng, DirtyDomain, EngineApp,
-    FixedStepAccumulator, FixedTimestepClock, HashLayer, LayeredWorldHash, LifecycleEventKind,
+    FixedStepAccumulator, FixedTimestepClock, LayeredWorldHash, LifecycleEventKind,
     MAX_ALLOWED_SUBSTEPS, MAX_TIME_SCALE, PieParticipant, QueryCache, Stage, SubstepConfig,
     TimeScale, Vec3, blake3_hash, hash_rng_clock,
 };
@@ -173,7 +173,7 @@ fn run_fifty_thousand_entity_simulation(seed: u64) -> ([u8; 32], LayeredWorldHas
         .resources()
         .get::<DeterministicRng>()
         .expect("rng resource");
-    let layered = LayeredWorldHash::new(
+    let layered = LayeredWorldHash::from_layers(
         ecs_hash,
         blake3_hash(b"w5-physics"),
         blake3_hash(b"w5-nav"),
@@ -216,7 +216,7 @@ fn fifty_thousand_entities_deterministic_iteration_and_dual_run_bitwise_match() 
         layered_a.world_hash, layered_b.world_hash,
         "50k entity LayeredWorldHash must match bit-for-bit"
     );
-    assert_eq!(layered_a.diff_layers(&layered_b), Vec::<HashLayer>::new());
+    assert!(layered_a.diff_layers(&layered_b).is_empty());
     assert_eq!(hits_a, hits_b);
     assert_eq!(misses_a, misses_b);
     assert_eq!(despawns_a, despawns_b);
