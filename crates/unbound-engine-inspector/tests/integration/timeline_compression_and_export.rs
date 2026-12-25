@@ -145,9 +145,7 @@ fn record_headless_timeline(frame_count: usize) -> Vec<WorldSummary> {
         let _ = inspector
             .execute(&mut app, HeadlessCommand::StepFixedTicks { ticks: 1 })
             .expect("step fixed tick must succeed");
-        let summary = inspector
-            .inspect_world(&app, &EntityQuery::default())
-            .expect("inspect world must succeed");
+        let summary = inspector.snapshot_world(&app, &EntityQuery::default());
         frames.push(summary);
     }
 
