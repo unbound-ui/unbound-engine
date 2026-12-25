@@ -2,7 +2,9 @@
 
 pub mod blend_tree;
 pub mod clip;
+pub mod curve;
 pub mod error;
+pub mod event_track;
 pub mod gltf_loader;
 #[cfg(feature = "gpu-skinning")]
 pub mod gpu_bridge;
@@ -22,7 +24,12 @@ pub use clip::{
     AnimationClip, AnimationEventMarker, CubicQuatKeyframe, CubicVec3Keyframe, Interpolation,
     JointChannel, QuatTrack, Vec3Track,
 };
+pub use curve::{
+    AnimationCurve, CurveExtrapolation, CurveInterpolation, CurveValue, Keyframe, ScalarCurve,
+    Vec2Curve, Vec3Curve, Vec4Curve,
+};
 pub use error::AnimationError;
+pub use event_track::{AnimationEvent, AnimationEventTrack, EventTriggerCursor};
 pub use gltf_loader::{GltfAnimationAsset, load_gltf_bytes, load_gltf_with_buffers};
 #[cfg(feature = "gpu-skinning")]
 pub use gpu_bridge::{

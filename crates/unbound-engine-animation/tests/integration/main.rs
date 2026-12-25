@@ -1,5 +1,6 @@
 //! `unbound-engine-animation` 端到端纯 CPU 无头集成测试与确定性护栏校验。
 
+mod events_and_curves;
 mod state_machine_blend_tree;
 
 use std::collections::BTreeMap;
