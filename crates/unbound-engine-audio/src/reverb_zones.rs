@@ -354,7 +354,10 @@ pub struct ReverbZoneMixer {
 
 impl Default for ReverbZoneMixer {
     fn default() -> Self {
-        Self::new(ReverbPresetParams::dry(), DEFAULT_REVERB_ZONE_SMOOTHING_SECS)
+        Self::new(
+            ReverbPresetParams::dry(),
+            DEFAULT_REVERB_ZONE_SMOOTHING_SECS,
+        )
     }
 }
 

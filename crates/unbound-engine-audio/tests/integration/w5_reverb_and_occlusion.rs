@@ -193,12 +193,8 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
     let cfg = OcclusionSolverConfig::default();
 
     // 墙体 AABB：x in [4, 6], y in [-2, 2], z in [-2, 2]
-    let wall = OcclusionObstacle::aabb(
-        1,
-        Vec3::new(4.0, -2.0, -2.0),
-        Vec3::new(6.0, 2.0, 2.0),
-        0.6,
-    );
+    let wall =
+        OcclusionObstacle::aabb(1, Vec3::new(4.0, -2.0, -2.0), Vec3::new(6.0, 2.0, 2.0), 0.6);
     // 球体柱障：中心 (8, 0, 0), 半径 1.0
     let pillar = OcclusionObstacle::sphere(2, Vec3::new(8.0, 0.0, 0.0), 1.0, 0.5);
     // 禁用障碍物不应生效
@@ -290,7 +286,12 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
 
     // 4. 畸形输入清洗：倒置 AABB、负半径球体、NaN/±Inf 坐标与起终点重合零 panic。
     let malformed_obstacles = [
-        OcclusionObstacle::aabb(10, Vec3::new(6.0, 2.0, 2.0), Vec3::new(4.0, -2.0, -2.0), 0.7),
+        OcclusionObstacle::aabb(
+            10,
+            Vec3::new(6.0, 2.0, 2.0),
+            Vec3::new(4.0, -2.0, -2.0),
+            0.7,
+        ),
         OcclusionObstacle::sphere(11, Vec3::new(8.0, 0.0, 0.0), -2.0, 0.9),
         OcclusionObstacle::aabb(
             12,
@@ -336,7 +337,12 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
     let mut solver = OcclusionRaySolver::new(cfg);
     let mut prev_occ = solver.current_occlusion();
     for _ in 0..30 {
-        let out = solver.step_ray(Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), &obstacles, 1.0 / 60.0);
+        let out = solver.step_ray(
+            Vec3::ZERO,
+            Vec3::new(10.0, 0.0, 0.0),
+            &obstacles,
+            1.0 / 60.0,
+        );
         assert!(out.occlusion >= prev_occ - 1e-6);
         assert!(out.lpf_cutoff_hz.is_finite());
         prev_occ = out.occlusion;
@@ -400,7 +406,12 @@ fn w5_reverb_and_occlusion_dual_run_bit_exact_determinism() {
         }
 
         let obstacles = [
-            OcclusionObstacle::aabb(1, Vec3::new(2.0, -2.0, -2.0), Vec3::new(3.5, 2.0, 2.0), 0.55),
+            OcclusionObstacle::aabb(
+                1,
+                Vec3::new(2.0, -2.0, -2.0),
+                Vec3::new(3.5, 2.0, 2.0),
+                0.55,
+            ),
             OcclusionObstacle::sphere(2, Vec3::new(6.5, 0.5, 0.0), 1.25, 0.45),
         ];
         let mut occlusion = OcclusionRaySolver::new(OcclusionSolverConfig::default());
@@ -411,7 +422,11 @@ fn w5_reverb_and_occlusion_dual_run_bit_exact_determinism() {
 
         for frame in 0..120_u32 {
             let t = frame as f32 / 120.0;
-            let listener = Vec3::new(-4.0 + 18.0 * t, (t * 6.0).sin() * 2.2, (t * 3.0).cos() * 1.5);
+            let listener = Vec3::new(
+                -4.0 + 18.0 * t,
+                (t * 6.0).sin() * 2.2,
+                (t * 3.0).cos() * 1.5,
+            );
             let rev = reverb.step(listener, dt);
             let occ = occlusion.step_ray(source, listener, &obstacles, dt);
             trace.push([
@@ -429,9 +444,18 @@ fn w5_reverb_and_occlusion_dual_run_bit_exact_determinism() {
     let (trace_a, rev_hash_a, occ_hash_a) = run_simulation(false);
     let (trace_b, rev_hash_b, occ_hash_b) = run_simulation(true);
 
-    assert_eq!(trace_a, trace_b, "dual run frame traces must match bit-for-bit");
-    assert_eq!(rev_hash_a, rev_hash_b, "reverb BLAKE3 state hash must match");
-    assert_eq!(occ_hash_a, occ_hash_b, "occlusion BLAKE3 state hash must match");
+    assert_eq!(
+        trace_a, trace_b,
+        "dual run frame traces must match bit-for-bit"
+    );
+    assert_eq!(
+        rev_hash_a, rev_hash_b,
+        "reverb BLAKE3 state hash must match"
+    );
+    assert_eq!(
+        occ_hash_a, occ_hash_b,
+        "occlusion BLAKE3 state hash must match"
+    );
 }
 
 #[test]

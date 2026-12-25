@@ -378,7 +378,11 @@ pub fn trace_occlusion_ray(
         );
     }
 
-    let origin = [f64::from(source.x), f64::from(source.y), f64::from(source.z)];
+    let origin = [
+        f64::from(source.x),
+        f64::from(source.y),
+        f64::from(source.z),
+    ];
     let dir = [dx, dy, dz];
     let eps = f64::from(clean_cfg.edge_epsilon);
 
