@@ -9,7 +9,6 @@ use crate::camera::{
 };
 use crate::debug_draw::DebugWireframeQueue;
 use crate::diagnostics::RenderDiagnosticsResource;
-use crate::frame_graph::HeadlessFrameGraph;
 use crate::light_culling::LightCullingPipeline;
 use crate::retained::{RetainedRenderWorld, SkinMatrixPalette};
 use crate::shadow_cascades::CsmCascadeSet;
@@ -47,8 +46,8 @@ impl Plugin for RenderExtractPlugin {
 /// 覆盖：[`RetainedRenderWorld`]、[`SkinMatrixPalette`]、[`ExtractedCameras`]、
 /// [`DebugWireframeQueue`]、[`VisibilityPolicy`]、[`RenderDiagnosticsResource`]、
 /// [`FollowCameraRig`]、[`SpringArmState`]、[`TargetLockCameraRig`]、
-/// [`CameraTraumaShake`]、[`CsmCascadeSet`]、[`RenderBatchPipeline`]、[`LightCullingPipeline`]、
-/// [`HeadlessFrameGraph`] 以及可选 [`ViewportBridge`]。
+/// [`CameraTraumaShake`]、[`CsmCascadeSet`]、[`RenderBatchPipeline`]、[`LightCullingPipeline`]
+/// 以及可选 [`ViewportBridge`]。
 pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     let bridge = resources.get::<ViewportBridge>().cloned();
     if let Some(retained) = resources.get_mut::<RetainedRenderWorld>() {
@@ -98,9 +97,6 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     }
     if let Some(light_culling) = resources.get_mut::<LightCullingPipeline>() {
         light_culling.reset_for_pie();
-    }
-    if let Some(frame_graph) = resources.get_mut::<HeadlessFrameGraph>() {
-        frame_graph.reset_for_pie();
     }
 }
 

@@ -1,6 +1,6 @@
 //! `unbound-engine-render` 纯 CPU 无头集成测试与架构红线验收。
 
-mod w5_lights_and_frame_graph;
+mod w5_lights;
 
 use std::fs;
 use std::path::Path;
@@ -627,6 +627,9 @@ fn static_architecture_guardrails_forbid_physics_duplicate_culling_and_nondeterm
             "struct Frustum",
             "struct Bvh",
             "struct RenderGraph",
+            "HeadlessFrameGraph",
+            "mod frame_graph",
+            "struct FrameGraph",
         ] {
             assert!(
                 !code.contains(forbidden_token),

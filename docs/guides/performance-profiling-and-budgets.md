@@ -46,7 +46,7 @@
 
 ### 2.2 渲染提取、CPU 剔除、合批与阴影预算（含 `unbound-3d` 边界说明）
 
-> **架构边界说明**：底层原生 Vulkan 1.3 渲染管线（如 GPU FrameGraph 编排与 GPU 端集群/分块灯光剔除 Pass）位于独立下游渲染仓 `unbound-3d`；本仓 `unbound-engine-render` 聚焦于 **纯 CPU 可测的保留式增量提取、视锥/阴影剔除、LOD 滞回、合批排序与渲染诊断统计**。
+> **架构边界说明**：底层原生 Vulkan 1.3 渲染管线（如统一承担纯 CPU 构图校验与 GPU 执行的 `RenderGraph` 编排，以及 GPU 端集群/分块灯光剔除 Pass）位于上游渲染仓 `unbound-3d`；本仓 `unbound-engine-render` 聚焦于 **纯 CPU 可测的保留式增量提取、视锥/阴影剔除、LOD 滞回、合批排序与渲染诊断统计**。
 
 在 `crates/unbound-engine-render/src/` 中重点监控与调优以下五类开销：
 
