@@ -159,9 +159,11 @@ impl RgbaFrameBuffer {
         }
         let non_empty = self
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(total)
-            .filter(|px| *px != background)
+            .filter(|px| **px != background)
             .count();
         non_empty as f32 / total as f32
     }
@@ -345,8 +347,10 @@ pub fn compare_rgba_frames(
 
     for (exp_px, act_px) in expected
         .pixels
-        .chunks_exact(4)
-        .zip(actual.pixels.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(actual.pixels.as_chunks::<4>().0.iter())
     {
         let pixel_delta = exp_px[0]
             .abs_diff(act_px[0])
@@ -388,7 +392,7 @@ pub fn render_wireframe_reference_frame(
     let max_x = (contract.width - 1) as f32;
     let max_y = (contract.height - 1) as f32;
 
-    for pair in wireframes.chunks_exact(2) {
+    for pair in wireframes.as_chunks::<2>().0 {
         let p0 = Vec3::from_array(pair[0].position);
         let p1 = Vec3::from_array(pair[1].position);
         if !p0.is_finite() || !p1.is_finite() {
@@ -470,7 +474,15 @@ fn build_view_proj(camera: &CameraState, width: u32, height: u32) -> Mat4 {
         Vec3::Y
     };
 
-    let view = Mat4::look_at_rh(safe_eye, safe_target, safe_up);
+    let f = (safe_target - safe_eye).normalize();
+    let s = f.cross(safe_up).normalize();
+    let u = s.cross(f);
+    let view = Mat4::from_cols(
+        Vec4::new(s.x, u.x, -f.x, 0.0),
+        Vec4::new(s.y, u.y, -f.y, 0.0),
+        Vec4::new(s.z, u.z, -f.z, 0.0),
+        Vec4::new(-s.dot(safe_eye), -u.dot(safe_eye), f.dot(safe_eye), 1.0),
+    );
     let aspect = (width as f32 / height as f32).max(1e-4);
     let near = if camera.near.is_finite() && camera.near > 1e-4 {
         camera.near
@@ -490,7 +502,16 @@ fn build_view_proj(camera: &CameraState, width: u32, height: u32) -> Mat4 {
             } else {
                 std::f32::consts::FRAC_PI_4
             };
-            Mat4::perspective_rh(fov, aspect, near, far)
+            let (sin_fov, cos_fov) = (0.5 * fov).sin_cos();
+            let h = cos_fov / sin_fov;
+            let w = h / aspect;
+            let r = far / (near - far);
+            Mat4::from_cols(
+                Vec4::new(w, 0.0, 0.0, 0.0),
+                Vec4::new(0.0, h, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, r, -1.0),
+                Vec4::new(0.0, 0.0, r * near, 0.0),
+            )
         }
         CameraProjection::Orthographic { half_height } => {
             let hh = if half_height.is_finite() && half_height > 1e-3 {
@@ -499,7 +520,13 @@ fn build_view_proj(camera: &CameraState, width: u32, height: u32) -> Mat4 {
                 10.0
             };
             let hw = hh * aspect;
-            Mat4::orthographic_rh(-hw, hw, -hh, hh, near, far)
+            let rcp_z = 1.0 / (near - far);
+            Mat4::from_cols(
+                Vec4::new(1.0 / hw, 0.0, 0.0, 0.0),
+                Vec4::new(0.0, 1.0 / hh, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, rcp_z, 0.0),
+                Vec4::new(0.0, 0.0, near * rcp_z, 1.0),
+            )
         }
     };
 
