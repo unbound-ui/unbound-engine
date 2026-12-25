@@ -98,6 +98,8 @@ pub struct AudioMixEngine {
     dynamics: MasterDynamicsProcessor,
     stolen_voices: u64,
     peak_abs_sample: f32,
+    sanitized_inputs: u64,
+    sanitized_samples: u64,
 }
 
 impl AudioMixEngine {
@@ -118,6 +120,8 @@ impl AudioMixEngine {
             dynamics: MasterDynamicsProcessor::new(sr, dynamics),
             stolen_voices: 0,
             peak_abs_sample: 0.0,
+            sanitized_inputs: 0,
+            sanitized_samples: 0,
         }
     }
 
@@ -166,6 +170,18 @@ impl AudioMixEngine {
         self.dynamics.ceiling_linear()
     }
 
+    /// Returns the cumulative count of malformed input parameters or buffers sanitized.
+    #[must_use]
+    pub const fn sanitized_input_count(&self) -> u64 {
+        self.sanitized_inputs
+    }
+
+    /// Returns the cumulative count of non-finite PCM samples replaced with `0.0`.
+    #[must_use]
+    pub const fn sanitized_sample_count(&self) -> u64 {
+        self.sanitized_samples
+    }
+
     /// 将一段单声道 PCM 波形推入活跃播放队列；超出上限时按优先级平滑淡出抢占最旧的低优先级声部。
     pub fn push_pcm(&mut self, samples: Vec<f32>, source_sample_rate_hz: u32, priority: u8) {
         self.push_pcm_with_fade(samples, source_sample_rate_hz, priority, STEAL_FADE_OUT_MS);
@@ -179,7 +195,11 @@ impl AudioMixEngine {
         source_sample_rate_hz: u32,
         gain: f32,
     ) {
-        if samples.is_empty() || !gain.is_finite() || gain <= 0.0 {
+        if !gain.is_finite() || gain <= 0.0 {
+            self.sanitized_inputs = self.sanitized_inputs.saturating_add(1);
+            return;
+        }
+        if samples.is_empty() {
             return;
         }
         let policy = bus.default_policy();
@@ -202,7 +222,7 @@ impl AudioMixEngine {
 
     fn push_pcm_with_fade(
         &mut self,
-        samples: Vec<f32>,
+        mut samples: Vec<f32>,
         source_sample_rate_hz: u32,
         priority: u8,
         fade_out_ms: f32,
@@ -210,6 +230,23 @@ impl AudioMixEngine {
         if samples.is_empty() {
             return;
         }
+        let mut non_finite_count = 0_u64;
+        for sample in &mut samples {
+            if !sample.is_finite() {
+                *sample = 0.0;
+                non_finite_count = non_finite_count.saturating_add(1);
+            }
+        }
+        if non_finite_count > 0 {
+            self.sanitized_samples = self.sanitized_samples.saturating_add(non_finite_count);
+            self.sanitized_inputs = self.sanitized_inputs.saturating_add(1);
+        }
+        let safe_fade_out_ms = if fade_out_ms.is_finite() {
+            fade_out_ms.clamp(10.0, 20.0)
+        } else {
+            self.sanitized_inputs = self.sanitized_inputs.saturating_add(1);
+            STEAL_FADE_OUT_MS
+        };
 
         let step =
             f64::from(source_sample_rate_hz.max(8_000)) / f64::from(self.device_sample_rate_hz);
@@ -237,8 +274,7 @@ impl AudioMixEngine {
             .min_by_key(|(idx, voice)| (voice.priority, *idx))
             && priority >= victim.priority
         {
-            let fade_out_frames = ((self.device_sample_rate_hz as f32)
-                * (fade_out_ms.clamp(10.0, 20.0) * 0.001))
+            let fade_out_frames = ((self.device_sample_rate_hz as f32) * (safe_fade_out_ms * 0.001))
                 .round()
                 .max(1.0) as usize;
             let fade_in_frames = ((self.device_sample_rate_hz as f32) * (STEAL_FADE_IN_MS * 0.001))
@@ -282,7 +318,8 @@ impl AudioMixEngine {
             return;
         }
 
-        for frame in output.chunks_exact_mut(ch) {
+        let mut chunks = output.chunks_exact_mut(ch);
+        for frame in &mut chunks {
             let mut sum = 0.0_f32;
             for voice in &mut self.active_voices {
                 if let Some(s) = voice.next_sample()
@@ -307,6 +344,7 @@ impl AudioMixEngine {
                 *slot = sample;
             }
         }
+        chunks.into_remainder().fill(0.0);
 
         self.active_voices.retain(|voice| !voice.is_finished());
         self.fading_voices.retain(|voice| !voice.is_finished());

@@ -305,6 +305,7 @@ impl AudioService {
         if !config.fixed_dt_secs.is_finite() || config.fixed_dt_secs <= 0.0 {
             config.fixed_dt_secs = 1.0 / 60.0;
         }
+        config.dynamics = config.dynamics.sanitized();
         config.stop_all_fade_out_ms = config.stop_all_fade_out_ms.clamp(1, 500);
 
         let backend = select_backend(&config);
@@ -364,6 +365,9 @@ impl AudioService {
 
     /// 设置主音量并同步到底层后端。
     pub fn set_master_volume(&mut self, volume: f32) {
+        if !volume.is_finite() {
+            self.telemetry.record_sanitized_input();
+        }
         self.mixer.set_master_volume(volume);
         let effective = if self.mixer.muted {
             0.0
@@ -377,6 +381,9 @@ impl AudioService {
 
     /// 设置音效音量。
     pub fn set_sfx_volume(&mut self, volume: f32) {
+        if !volume.is_finite() {
+            self.telemetry.record_sanitized_input();
+        }
         self.mixer.set_sfx_volume(volume);
     }
 
@@ -396,11 +403,13 @@ impl AudioService {
         self.listener
     }
 
-    /// 更新 3D 听众状态（过滤非有限坐标与朝向向量）。
+    /// Updates 3D listener state, ignoring and counting non-finite vectors.
     pub fn set_listener(&mut self, listener: AudioListenerState) {
         if listener.position.is_finite() && listener.forward.is_finite() && listener.up.is_finite()
         {
             self.listener = listener;
+        } else {
+            self.telemetry.record_malformed_spatial();
         }
     }
 
@@ -416,6 +425,12 @@ impl AudioService {
 
     /// 更新指定语义总线策略并同步音量到底层后端。
     pub fn set_bus_policy(&mut self, bus: AudioBus, policy: AudioBusPolicy) {
+        if !policy.volume.is_finite()
+            || !policy.pitch_jitter_ratio.is_finite()
+            || policy.max_polyphony == 0
+        {
+            self.telemetry.record_sanitized_input();
+        }
         let clean = policy.sanitized();
         self.config.bus_policies.insert(bus, clean);
         if let Ok(mut guard) = self.backend.lock() {
@@ -497,6 +512,9 @@ impl AudioService {
     ) -> Option<AudioOcclusionState> {
         if !self.active_voices.contains_key(&voice_id) {
             return None;
+        }
+        if occlusion.has_malformed_params() {
+            self.telemetry.record_sanitized_input();
         }
         let clean = occlusion.sanitized();
         let state = AudioOcclusionState {
@@ -608,13 +626,16 @@ impl AudioService {
             });
         }
 
-        // 2. 非法增益或静音拦截。
+        // 2. Reject non-finite or non-positive gain/pitch with structured counting.
         if !request.volume.is_finite()
             || request.volume <= 0.0
             || !request.pitch.is_finite()
             || request.pitch <= 0.0
         {
             self.telemetry.invalid_gain_count = self.telemetry.invalid_gain_count.saturating_add(1);
+            if !request.volume.is_finite() || !request.pitch.is_finite() {
+                self.telemetry.record_sanitized_input();
+            }
             return Ok(AudioPlayOutcome::Skipped(AudioRejectionReason::InvalidGain));
         }
 
@@ -625,11 +646,29 @@ impl AudioService {
         }
 
         // 3. 3D spatial distance and data-driven occlusion attenuation with early culling.
+        if request
+            .occlusion
+            .is_some_and(|occ| occ.has_malformed_params())
+        {
+            self.telemetry.record_sanitized_input();
+        }
         let (spatial_gain, occlusion_state) = match request.spatial {
             Some(spatial) => {
-                let Some(eval) =
-                    evaluate_spatial_gain(&spatial, self.listener.position, request.occlusion)
-                else {
+                if spatial.has_malformed_params() || !self.listener.position.is_finite() {
+                    self.telemetry.record_malformed_spatial();
+                }
+                let Some(clean_spatial) = spatial.sanitized() else {
+                    self.telemetry.culled_by_distance =
+                        self.telemetry.culled_by_distance.saturating_add(1);
+                    return Ok(AudioPlayOutcome::Skipped(
+                        AudioRejectionReason::CulledByDistance,
+                    ));
+                };
+                let Some(eval) = evaluate_spatial_gain(
+                    &clean_spatial,
+                    self.listener.position,
+                    request.occlusion,
+                ) else {
                     self.telemetry.culled_by_distance =
                         self.telemetry.culled_by_distance.saturating_add(1);
                     return Ok(AudioPlayOutcome::Skipped(
@@ -699,6 +738,12 @@ impl AudioService {
 
         // 7. 静态 (<5s) / 流式 (>10s) 路由与 synth.rs 占位合成器统一渲染。
         let routing = request.source.resolve_routing(request.bus);
+        if request
+            .duration_override_secs
+            .is_some_and(|d| !d.is_finite() || d <= 0.0)
+        {
+            self.telemetry.record_sanitized_input();
+        }
         let duration_secs = request
             .duration_override_secs
             .filter(|d| d.is_finite() && *d > 0.0)
@@ -720,7 +765,7 @@ impl AudioService {
                 )
             }
             AudioSource::PcmBuffer {
-                samples,
+                mut samples,
                 sample_rate_hz,
             } => {
                 if samples.is_empty() {
@@ -728,6 +773,17 @@ impl AudioService {
                         self.telemetry.invalid_gain_count.saturating_add(1);
                     return Ok(AudioPlayOutcome::Skipped(AudioRejectionReason::InvalidGain));
                 }
+                let mut non_finite_count = 0_u64;
+                for sample in &mut samples {
+                    if !sample.is_finite() {
+                        *sample = 0.0;
+                        non_finite_count = non_finite_count.saturating_add(1);
+                    } else {
+                        *sample = sample.clamp(-1.0, 1.0);
+                    }
+                }
+                self.telemetry
+                    .record_sanitized_pcm_samples(non_finite_count);
                 let len = samples.len();
                 (Some((samples, sample_rate_hz)), None, false, len)
             }

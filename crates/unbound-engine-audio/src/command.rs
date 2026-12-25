@@ -154,22 +154,26 @@ impl AttenuationCurve {
         if !distance.is_finite() || !min_distance.is_finite() || !max_distance.is_finite() {
             return 0.0;
         }
-        let min_d = min_distance.max(0.0);
-        let max_d = max_distance.max(min_d + 1e-4);
-        if distance <= min_d {
-            return 1.0;
-        }
-        if distance >= max_d {
+        if max_distance <= 0.0 || distance >= max_distance {
             return 0.0;
         }
+        let clamped_distance = distance.max(0.0);
+        let min_d = if min_distance < 0.0 || min_distance >= max_distance {
+            0.0
+        } else {
+            min_distance
+        };
+        if clamped_distance <= min_d {
+            return 1.0;
+        }
 
-        let span = max_d - min_d;
-        let normalized = ((distance - min_d) / span).clamp(0.0, 1.0);
+        let span = max_distance - min_d;
+        let normalized = ((clamped_distance - min_d) / span).clamp(0.0, 1.0);
         let raw = match self {
             Self::Linear => 1.0 - normalized,
             Self::InverseDistance => {
                 let ref_d = min_d.max(0.25);
-                ref_d / (ref_d + (distance - min_d))
+                ref_d / (ref_d + (clamped_distance - min_d))
             }
             Self::LogarithmicCutoff => {
                 let k = 9.0_f32;
@@ -177,13 +181,18 @@ impl AttenuationCurve {
             }
         };
 
-        // 末尾 10% 距离平滑归零，消除截断边界突变。
+        // Smoothly taper to zero over the final 10% of the span to avoid cutoff clicks.
         let tail_factor = if normalized > 0.9 {
             ((1.0 - normalized) / 0.1).clamp(0.0, 1.0)
         } else {
             1.0
         };
-        (raw * tail_factor).clamp(0.0, 1.0)
+        let gain = raw * tail_factor;
+        if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 }
 
@@ -233,17 +242,61 @@ impl SpatialAudioParams {
         self.evaluate_gain(listener_position).is_some()
     }
 
-    /// 评估相对听众位置的衰减增益；超过或等于 `max_distance` 时返回 `None` 触发早剔除。
+    /// Returns `true` if coordinates or distance bounds are non-finite or violate
+    /// `0.0 <= min_distance < max_distance`.
     #[must_use]
-    pub fn evaluate_gain(&self, listener_position: Vec3) -> Option<f32> {
-        let distance = self.distance_to(listener_position)?;
-        if !self.max_distance.is_finite() || distance >= self.max_distance {
+    pub fn has_malformed_params(&self) -> bool {
+        !self.position.is_finite()
+            || !self.min_distance.is_finite()
+            || !self.max_distance.is_finite()
+            || self.min_distance < 0.0
+            || self.max_distance <= 0.0
+            || self.min_distance >= self.max_distance
+    }
+
+    /// Sanitizes distance bounds for safe evaluation.
+    ///
+    /// Returns `None` when the position or `max_distance` is non-finite or `max_distance <= 0.0`.
+    /// When `min_distance` is non-finite, negative, or `>= max_distance`, it is clamped to `0.0`.
+    #[must_use]
+    pub fn sanitized(self) -> Option<Self> {
+        if !self.position.is_finite() || !self.max_distance.is_finite() || self.max_distance <= 0.0
+        {
             return None;
         }
-        let gain = self
+        let min_distance = if !self.min_distance.is_finite()
+            || self.min_distance < 0.0
+            || self.min_distance >= self.max_distance
+        {
+            0.0
+        } else {
+            self.min_distance
+        };
+        Some(Self {
+            position: self.position,
+            min_distance,
+            max_distance: self.max_distance,
+            curve: self.curve,
+        })
+    }
+
+    /// Evaluates distance attenuation relative to the listener; returns `None` to early-cull
+    /// when `distance >= max_distance` or spatial parameters cannot be sanitized.
+    #[must_use]
+    pub fn evaluate_gain(&self, listener_position: Vec3) -> Option<f32> {
+        let clean = self.sanitized()?;
+        let distance = clean.distance_to(listener_position)?;
+        if distance >= clean.max_distance {
+            return None;
+        }
+        let gain = clean
             .curve
-            .compute_gain(distance, self.min_distance, self.max_distance);
-        if gain <= 0.0 { None } else { Some(gain) }
+            .compute_gain(distance, clean.min_distance, clean.max_distance);
+        if !gain.is_finite() || gain <= 0.0 {
+            None
+        } else {
+            Some(gain)
+        }
     }
 
     /// Evaluates combined distance and data-driven occlusion attenuation relative to a listener.
@@ -310,6 +363,21 @@ impl AudioOcclusionParams {
             occlusion,
             ..Self::clear()
         }
+    }
+
+    /// Returns `true` if any occlusion parameter is non-finite or outside its valid range.
+    #[must_use]
+    pub fn has_malformed_params(&self) -> bool {
+        !self.occlusion.is_finite()
+            || !(0.0..=1.0).contains(&self.occlusion)
+            || !self.min_gain_scale.is_finite()
+            || !(0.0..=1.0).contains(&self.min_gain_scale)
+            || !self.unoccluded_lpf_hz.is_finite()
+            || !(MIN_LPF_CUTOFF_HZ..=MAX_LPF_CUTOFF_HZ).contains(&self.unoccluded_lpf_hz)
+            || !self.occluded_lpf_hz.is_finite()
+            || !(MIN_LPF_CUTOFF_HZ..=self.unoccluded_lpf_hz).contains(&self.occluded_lpf_hz)
+            || !self.curve_exponent.is_finite()
+            || !(0.25..=4.0).contains(&self.curve_exponent)
     }
 
     /// Returns sanitized parameters with all fields finite and clamped to valid bounds.

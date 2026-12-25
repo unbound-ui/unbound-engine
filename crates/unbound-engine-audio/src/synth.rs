@@ -69,7 +69,11 @@ impl Envelope {
 
         let attack = self.attack_secs.max(0.0);
         let decay = self.decay_secs.max(0.0);
-        let sustain = self.sustain_level.clamp(0.0, 1.0);
+        let sustain = if self.sustain_level.is_finite() {
+            self.sustain_level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let release = self.release_secs.max(0.0).min(total_secs);
         let release_start = (total_secs - release).max(0.0);
 
