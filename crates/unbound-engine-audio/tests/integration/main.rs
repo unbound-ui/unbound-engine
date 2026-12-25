@@ -2,12 +2,14 @@
 
 use unbound_engine_audio::{
     AttenuationCurve, AudioBackendKind, AudioBus, AudioBusPolicy, AudioCommand, AudioCommandEvent,
-    AudioDriver, AudioError, AudioListenerState, AudioMixEngine, AudioOcclusionParams,
-    AudioPlayOutcome, AudioPlayRequest, AudioPlugin, AudioRejectionReason, AudioRouting,
-    AudioService, AudioServiceConfig, AudioSource, DEFAULT_OCCLUDED_LPF_CUTOFF_HZ,
+    AudioDriver, AudioError, AudioListenerState, AudioMixEngine, AudioObstacleSample,
+    AudioOcclusionParams, AudioPlayOutcome, AudioPlayRequest, AudioPlugin, AudioRejectionReason,
+    AudioRouting, AudioService, AudioServiceConfig, AudioSource, DEFAULT_OCCLUDED_LPF_CUTOFF_HZ,
     DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, Envelope, HARD_LIMITER_CEILING_LINEAR, LoopConfig,
-    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, MasterDynamicsConfig, SfxPatch, SfxVoiceSpec,
-    SpatialAudioParams, Waveform, evaluate_spatial_gain,
+    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, MasterDynamicsConfig, OcclusionSmoother,
+    ReverbPresetParams, ReverbZone, ReverbZoneShape, ReverbZoneSmoother, SfxPatch, SfxVoiceSpec,
+    SpatialAudioParams, Waveform, aggregate_obstacles, evaluate_multi_listener_spatial_gain,
+    evaluate_reverb_zones, evaluate_spatial_gain,
 };
 use unbound_engine_core::{EngineApp, Stage, System, SystemContext, Vec3};
 
@@ -1560,4 +1562,558 @@ fn ac_aud_03_pie_stop_all_clears_active_voices_and_cooldown_table() {
         )
         .expect("post-stop_all replay should succeed");
     assert!(replayed.handle().is_some());
+}
+
+/// Wave-4：128 声部满载抢占确定性淘汰顺序（低优先级优先 + 同优先级严格 FIFO）与双跑逐比特确定性验证。
+#[test]
+fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_double_run() {
+    // 1. 验证 AudioMixEngine 在满载压力下严格按 (priority ASC, sequence_id ASC) 淘汰，杜绝原地替换误杀新声部。
+    let mut order_mix = AudioMixEngine::with_max_voices(44_100, 4, MasterDynamicsConfig::default());
+    // 依次推入 seq 0..3（优先级 1, 2, 1, 3）。
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 1); // seq 0
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 2); // seq 1
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 1); // seq 2
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 3); // seq 3
+
+    // seq 4（prio 1）应淘汰最旧的 prio 1（seq 0）。
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 1);
+    assert_eq!(
+        order_mix.active_voice_sequences(),
+        vec![(1, 2), (2, 1), (3, 3), (4, 1)]
+    );
+    // seq 5（prio 1）应淘汰次旧的 prio 1（seq 2），绝不得误杀刚入队的 seq 4。
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 1);
+    assert_eq!(
+        order_mix.active_voice_sequences(),
+        vec![(1, 2), (3, 3), (4, 1), (5, 1)]
+    );
+    // seq 6（prio 0）低于最低活跃优先级 1，不得抢占。
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 0);
+    assert_eq!(
+        order_mix.active_voice_sequences(),
+        vec![(1, 2), (3, 3), (4, 1), (5, 1)]
+    );
+
+    // 2. 128 声部满载抢占双跑逐比特确定性（覆盖 AudioMixEngine 波形与 AudioService 状态哈希）。
+    fn run_128_voice_stress() -> (Vec<f32>, Vec<(u64, u8)>, u64, u64, Vec<(u32, u32)>) {
+        let mut mix = AudioMixEngine::with_max_voices(44_100, 16, MasterDynamicsConfig::default());
+        let mut service = AudioService::new(
+            AudioServiceConfig::headless()
+                .with_rng_seed(0x0042_CAFE_BEEF_0128)
+                .with_bus_policy(
+                    AudioBus::WorldSfx,
+                    AudioBusPolicy {
+                        max_polyphony: 16,
+                        cooldown_ms: 0,
+                        max_same_cue: 16,
+                        fade_out_ms: 15,
+                        pitch_jitter_ratio: 0.05,
+                        volume: 1.0,
+                    },
+                ),
+        );
+
+        let mut waveform = Vec::with_capacity(2048);
+        let mut chunk = vec![0.0_f32; 128];
+
+        for idx in 0..128_u32 {
+            let bus = match idx % 16 {
+                0 => AudioBus::Ui,
+                1 | 2 => AudioBus::PlayerCritical,
+                3 => AudioBus::BgmAmbience,
+                _ => AudioBus::WorldSfx,
+            };
+            let polarity = if idx % 2 == 0 { 0.9_f32 } else { -0.9_f32 };
+            let mut pcm = vec![polarity; 2048];
+            if idx % 31 == 0 {
+                pcm[8] = f32::NAN;
+                pcm[16] = f32::INFINITY;
+                pcm[24] = f32::NEG_INFINITY;
+            }
+            mix.push_pcm_on_bus(bus, pcm, 44_100, 1.0);
+
+            let req = AudioPlayRequest::procedural(
+                format!("stress_128_{idx}"),
+                bus,
+                sample_patch("stress", 3.0),
+            )
+            .with_spatial(SpatialAudioParams::new(
+                Vec3::new((idx % 20) as f32 + 1.0, 0.0, 0.0),
+                1.0,
+                30.0,
+                AttenuationCurve::InverseDistance,
+            ));
+            let _ = service
+                .play(req, u64::from(idx / 8) + 1)
+                .expect("128 voice stress play should not error");
+
+            if idx % 8 == 7 {
+                mix.fill_interleaved(&mut chunk, 1);
+                waveform.extend_from_slice(&chunk);
+            }
+        }
+
+        // 空采样恶意输入绝不得在满载时误抢占已有活跃声部或推进 RNG。
+        let stolen_before_empty = service.telemetry().stolen_voices;
+        let empty_out = service
+            .play(
+                AudioPlayRequest::new(
+                    "empty_pcm_probe",
+                    AudioBus::WorldSfx,
+                    AudioSource::PcmBuffer {
+                        samples: Vec::new(),
+                        sample_rate_hz: 44_100,
+                    },
+                ),
+                20,
+            )
+            .expect("empty pcm should be rejected cleanly");
+        assert_eq!(empty_out.rejection(), Some(AudioRejectionReason::InvalidGain));
+        assert_eq!(service.telemetry().stolen_voices, stolen_before_empty);
+
+        let record_bits: Vec<(u32, u32)> = service
+            .played_records()
+            .iter()
+            .map(|r| (r.effective_gain.to_bits(), r.effective_pitch.to_bits()))
+            .collect();
+
+        (
+            waveform,
+            mix.active_voice_sequences(),
+            mix.stolen_voice_count(),
+            service.state_hash(),
+            record_bits,
+        )
+    }
+
+    let (wave_a, seqs_a, stolen_a, hash_a, records_a) = run_128_voice_stress();
+    let (wave_b, seqs_b, stolen_b, hash_b, records_b) = run_128_voice_stress();
+
+    assert_eq!(wave_a.len(), wave_b.len());
+    for (a, b) in wave_a.iter().zip(wave_b.iter()) {
+        assert_eq!(a.to_bits(), b.to_bits());
+        assert!(a.is_finite());
+        assert!(a.abs() <= HARD_LIMITER_CEILING_LINEAR);
+    }
+    for (idx, pair) in wave_a.windows(2).enumerate() {
+        assert!(
+            (pair[1] - pair[0]).abs() < 0.5,
+            "128-voice stealing produced click jump at sample {idx}"
+        );
+    }
+    assert_eq!(seqs_a, seqs_b);
+    assert_eq!(stolen_a, stolen_b);
+    assert!(stolen_a >= 112);
+    assert_eq!(hash_a, hash_b);
+    assert_eq!(records_a, records_b);
+    assert_eq!(records_a.len(), 128);
+}
+
+/// Wave-4：空间混响区优先级混合、同优先级重叠次序无关性、球/盒边界平滑过渡与畸形参数守卫。
+#[test]
+fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards() {
+    let low_hall = ReverbZone::new(
+        10,
+        1,
+        ReverbZoneShape::Box {
+            center: Vec3::ZERO,
+            half_extents: Vec3::new(20.0, 10.0, 20.0),
+            fade_distance: 5.0,
+        },
+        ReverbPresetParams::hall(),
+    );
+    let high_room = ReverbZone::new(
+        20,
+        5,
+        ReverbZoneShape::Sphere {
+            center: Vec3::new(0.0, 0.0, 0.0),
+            inner_radius: 4.0,
+            outer_radius: 10.0,
+        },
+        ReverbPresetParams::small_room(),
+    );
+
+    // 1. 高优先级区内部完全覆盖低优先级区；穿越边界时平滑过渡至低优先级区。
+    let inside_high = evaluate_reverb_zones(
+        [&low_hall, &high_room],
+        Vec3::new(2.0, 0.0, 0.0),
+        ReverbPresetParams::dry(),
+    );
+    assert_eq!(inside_high.dominant_zone_id, Some(20));
+    assert!((inside_high.params.wet_mix - ReverbPresetParams::small_room().wet_mix).abs() < 1e-5);
+
+    let mut prev_wet = inside_high.params.wet_mix;
+    for step in 4..=12 {
+        let x = step as f32;
+        let eval = evaluate_reverb_zones(
+            [&low_hall, &high_room],
+            Vec3::new(x, 0.0, 0.0),
+            ReverbPresetParams::dry(),
+        );
+        assert!(eval.params.wet_mix.is_finite());
+        // 从 small_room (0.28) 平滑过渡到 hall (0.52)，wet_mix 应单调非减。
+        assert!(
+            eval.params.wet_mix >= prev_wet - 1e-5,
+            "reverb boundary transition should be monotonic at x={x}"
+        );
+        prev_wet = eval.params.wet_mix;
+    }
+
+    let in_low_only = evaluate_reverb_zones(
+        [&low_hall, &high_room],
+        Vec3::new(15.0, 0.0, 0.0),
+        ReverbPresetParams::dry(),
+    );
+    assert_eq!(in_low_only.dominant_zone_id, Some(10));
+    assert!((in_low_only.params.wet_mix - ReverbPresetParams::hall().wet_mix).abs() < 1e-5);
+
+    // 走出 Box 过渡带后平滑归零回退干声。
+    let outside_all = evaluate_reverb_zones(
+        [&low_hall, &high_room],
+        Vec3::new(30.0, 0.0, 0.0),
+        ReverbPresetParams::dry(),
+    );
+    assert_eq!(outside_all.dominant_zone_id, None);
+    assert_eq!(outside_all.active_zone_count, 0);
+    assert_eq!(outside_all.params.wet_mix, 0.0);
+
+    // 2. 同优先级多区重叠必须与输入顺序完全无关。
+    let zone_a = ReverbZone::new(
+        100,
+        3,
+        ReverbZoneShape::Sphere {
+            center: Vec3::new(-2.0, 0.0, 0.0),
+            inner_radius: 4.0,
+            outer_radius: 8.0,
+        },
+        ReverbPresetParams::small_room(),
+    );
+    let zone_b = ReverbZone::new(
+        200,
+        3,
+        ReverbZoneShape::Sphere {
+            center: Vec3::new(2.0, 0.0, 0.0),
+            inner_radius: 4.0,
+            outer_radius: 8.0,
+        },
+        ReverbPresetParams::cavern(),
+    );
+    let order_ab = evaluate_reverb_zones([&zone_a, &zone_b], Vec3::ZERO, ReverbPresetParams::dry());
+    let order_ba = evaluate_reverb_zones([&zone_b, &zone_a], Vec3::ZERO, ReverbPresetParams::dry());
+    assert_eq!(
+        order_ab.params.wet_mix.to_bits(),
+        order_ba.params.wet_mix.to_bits()
+    );
+    assert_eq!(order_ab.dominant_zone_id, Some(100));
+    assert_eq!(order_ba.dominant_zone_id, Some(100));
+    let expected_mid_wet = 0.5 * (ReverbPresetParams::small_room().wet_mix + ReverbPresetParams::cavern().wet_mix);
+    assert!((order_ab.params.wet_mix - expected_mid_wet).abs() < 1e-5);
+
+    // 3. ReverbZoneSmoother 时间平滑收敛与 AudioService 集成 + 畸形混响区拦截。
+    let mut smoother = ReverbZoneSmoother::new(ReverbPresetParams::dry(), 0.2);
+    let target = evaluate_reverb_zones([&zone_b], Vec3::new(2.0, 0.0, 0.0), ReverbPresetParams::dry());
+    let first = smoother.step(target, 1.0 / 60.0);
+    assert!(first.wet_mix > 0.0 && first.wet_mix < target.params.wet_mix);
+    for _ in 0..120 {
+        let _ = smoother.step(target, 1.0 / 60.0);
+    }
+    assert!((smoother.current().wet_mix - target.params.wet_mix).abs() < 1e-3);
+
+    // 非有限听众坐标与畸形混响区安全兜底零 NaN。
+    let nan_eval = evaluate_reverb_zones(
+        [&zone_b],
+        Vec3::new(f32::NAN, 0.0, 0.0),
+        ReverbPresetParams::dry(),
+    );
+    assert_eq!(nan_eval.params.wet_mix, 0.0);
+    assert_eq!(nan_eval.dominant_zone_id, None);
+
+    let mut service = AudioService::headless();
+    let bad_zone = ReverbZone::new(
+        999,
+        1,
+        ReverbZoneShape::Sphere {
+            center: Vec3::new(f32::NAN, 0.0, 0.0),
+            inner_radius: 1.0,
+            outer_radius: -5.0,
+        },
+        ReverbPresetParams::cavern(),
+    );
+    assert!(!service.upsert_reverb_zone(bad_zone));
+    assert_eq!(service.reverb_zone_count(), 0);
+    assert!(service.telemetry().sanitized_input_count >= 1);
+
+    assert!(service.upsert_reverb_zone(low_hall));
+    assert!(service.upsert_reverb_zone(high_room));
+    service.set_listener(AudioListenerState {
+        position: Vec3::ZERO,
+        forward: Vec3::NEG_Z,
+        up: Vec3::Y,
+    });
+    for tick in 1..=60 {
+        service.advance_sim_tick(tick);
+    }
+    assert_eq!(service.dominant_reverb_zone_id(), Some(20));
+    assert!(service.reverb_state().wet_mix > 0.2);
+    assert!(service.telemetry().reverb_transition_steps >= 60);
+}
+
+/// Wave-4：多障碍物遮挡/阻挡聚合、平滑滤波收敛与多听众/移动听众边界验证。
+#[test]
+fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_boundaries() {
+    // 1. 多障碍物透射乘积：纯阻挡保留混响发送，遮挡同时衰减直达声与混响发送，畸形值零 NaN。
+    let pure_obstruction = aggregate_obstacles(&[
+        AudioObstacleSample::obstruction_only(0.4),
+        AudioObstacleSample::obstruction_only(0.5),
+    ]);
+    assert_eq!(pure_obstruction.occlusion, 0.0);
+    assert!((pure_obstruction.obstruction - 0.7).abs() < 1e-5);
+    assert!((pure_obstruction.direct_attenuation_factor - 0.7).abs() < 1e-5);
+    assert!((pure_obstruction.reverb_send_scale - 1.0).abs() < 1e-6);
+
+    let mixed_obstacles = aggregate_obstacles(&[
+        AudioObstacleSample::new(0.5, 0.2),
+        AudioObstacleSample::new(0.5, 0.0).with_thickness(1.2),
+        AudioObstacleSample::new(f32::NAN, f32::NEG_INFINITY).with_thickness(f32::NAN),
+    ]);
+    assert!(mixed_obstacles.occlusion.is_finite() && (0.0..=1.0).contains(&mixed_obstacles.occlusion));
+    assert!(mixed_obstacles.direct_attenuation_factor >= mixed_obstacles.occlusion);
+    assert!((mixed_obstacles.reverb_send_scale - (1.0 - mixed_obstacles.occlusion)).abs() < 1e-5);
+
+    // 2. OcclusionSmoother 起音/释音独立平滑收敛。
+    let mut occ_smoother = OcclusionSmoother::new(0.0, 0.0, 0.05, 0.15);
+    occ_smoother.set_targets(0.8, 0.4);
+    let (mid_occ, mid_obs) = occ_smoother.step(0.02);
+    assert!(mid_occ > 0.0 && mid_occ < 0.8);
+    assert!(mid_obs > 0.0 && mid_obs < 0.4);
+    for _ in 0..40 {
+        let _ = occ_smoother.step(1.0 / 60.0);
+    }
+    assert!((occ_smoother.current_occlusion() - 0.8).abs() < 1e-2);
+    assert!((occ_smoother.current_obstruction() - 0.4).abs() < 1e-2);
+
+    // 3. 多听众最近听众选取、平票仲裁与移动听众速度/退化朝向守卫。
+    let spatial = SpatialAudioParams::new(
+        Vec3::new(50.0, 0.0, 0.0),
+        2.0,
+        20.0,
+        AttenuationCurve::Linear,
+    );
+    let listeners = [
+        (0_u32, AudioListenerState::default()),
+        (
+            1_u32,
+            AudioListenerState {
+                position: Vec3::new(45.0, 0.0, 0.0),
+                forward: Vec3::NEG_Z,
+                up: Vec3::Y,
+            },
+        ),
+        (
+            2_u32,
+            AudioListenerState {
+                position: Vec3::new(55.0, 0.0, 0.0),
+                forward: Vec3::NEG_Z,
+                up: Vec3::Y,
+            },
+        ),
+    ];
+    // 听众 1 与听众 2 距声源均为 5.0m，确定性平票应选较小 ID（1）。
+    let multi = evaluate_multi_listener_spatial_gain(&spatial, &listeners, None)
+        .expect("secondary listener within range should hear source");
+    assert_eq!(multi.listener_id, 1);
+    assert!((multi.distance - 5.0).abs() < 1e-5);
+
+    let mut service = AudioService::headless();
+    // 退化共线/零向量朝向应被自动正交修复而非产生 NaN。
+    service.set_listener(AudioListenerState {
+        position: Vec3::ZERO,
+        forward: Vec3::ZERO,
+        up: Vec3::ZERO,
+    });
+    assert!(service.listener().is_valid());
+
+    // 主听众在原点超距，但注册次级听众在 x=48.0 后应可成功播放。
+    let culled = service
+        .play(
+            AudioPlayRequest::procedural("far_alarm", AudioBus::WorldSfx, sample_patch("alarm", 4.0))
+                .with_spatial(spatial),
+            1,
+        )
+        .expect("single listener far play should not error");
+    assert_eq!(culled.rejection(), Some(AudioRejectionReason::CulledByDistance));
+
+    service.set_secondary_listener(
+        1,
+        AudioListenerState {
+            position: Vec3::new(48.0, 0.0, 0.0),
+            forward: Vec3::NEG_Z,
+            up: Vec3::Y,
+        },
+    );
+    assert_eq!(service.listener_count(), 2);
+
+    let heard = service
+        .play(
+            AudioPlayRequest::procedural("far_alarm", AudioBus::WorldSfx, sample_patch("alarm", 4.0))
+                .with_spatial(spatial),
+            1,
+        )
+        .expect("multi-listener play should succeed")
+        .handle()
+        .expect("secondary listener should bring source into range");
+
+    // 为活跃声部设置多障碍物并按固定步长推进平滑收敛。
+    let initial_state = service
+        .set_voice_obstacles(
+            heard.voice_id,
+            &[
+                AudioObstacleSample::occlusion_only(0.6),
+                AudioObstacleSample::obstruction_only(0.5),
+            ],
+            None,
+        )
+        .expect("voice obstacles update should succeed");
+    assert_eq!(initial_state.occlusion_factor, 0.0);
+
+    // 模拟主听众移动并推进 30 刻，验证速度有限且遮挡平滑收敛。
+    for tick in 2..=32 {
+        service.set_listener(AudioListenerState {
+            position: Vec3::new(tick as f32 * 0.1, 0.0, 0.0),
+            forward: Vec3::NEG_Z,
+            up: Vec3::Y,
+        });
+        service.advance_sim_tick(tick);
+        assert!(service.listener_velocity().is_finite());
+    }
+    let converged = service
+        .voice_occlusion(heard.voice_id)
+        .expect("active voice should retain smoothed occlusion state");
+    assert!(converged.occlusion_factor > 0.7);
+    assert!(service.voice_reverb_send_scale(heard.voice_id) < 0.5);
+    assert!(service.listener_velocity().x > 0.0);
+}
+
+/// Wave-4：PIE `stop_all()` 复位零残留、静音总线恢复与 `state_hash()` 逐比特精确还原验证。
+#[test]
+fn w4_pie_stop_all_zero_residue_muted_bus_restoration_and_exact_state_hash_restore() {
+    let mut service = AudioService::new(AudioServiceConfig::headless().with_rng_seed(0x1337_5EED));
+    service.set_master_volume(0.75);
+    service.set_sfx_volume(0.9);
+    service.set_bus_muted(AudioBus::BgmAmbience, true);
+    service.set_listener(AudioListenerState {
+        position: Vec3::new(1.0, 2.0, 3.0),
+        forward: Vec3::NEG_Z,
+        up: Vec3::Y,
+    });
+    service.set_secondary_listener(
+        2,
+        AudioListenerState {
+            position: Vec3::new(-4.0, 1.0, 2.0),
+            forward: Vec3::X,
+            up: Vec3::Y,
+        },
+    );
+    assert!(service.upsert_reverb_zone(ReverbZone::new(
+        7,
+        2,
+        ReverbZoneShape::Sphere {
+            center: Vec3::new(1.0, 2.0, 3.0),
+            inner_radius: 5.0,
+            outer_radius: 15.0,
+        },
+        ReverbPresetParams::hall(),
+    )));
+    service.advance_sim_tick(1);
+    assert!(service.is_pie_clean());
+
+    let pre_pie_hash = service.state_hash();
+    let pre_pie_snapshot = service.capture_pie_snapshot();
+
+    // 模拟混乱的 PIE 运行态：修改音量、解除/切换静音、增删混响区与次级听众、128 声部爆发、遮挡平滑与幂等事件。
+    service.set_master_volume(0.2);
+    service.set_bus_muted(AudioBus::BgmAmbience, false);
+    service.set_bus_muted(AudioBus::Ui, true);
+    service.remove_secondary_listener(2);
+    service.set_secondary_listener(
+        9,
+        AudioListenerState {
+            position: Vec3::new(10.0, 0.0, 0.0),
+            forward: Vec3::NEG_Z,
+            up: Vec3::Y,
+        },
+    );
+    assert!(service.upsert_reverb_zone(ReverbZone::new(
+        88,
+        10,
+        ReverbZoneShape::Box {
+            center: Vec3::ZERO,
+            half_extents: Vec3::splat(30.0),
+            fade_distance: 4.0,
+        },
+        ReverbPresetParams::cavern(),
+    )));
+
+    let mut last_world_voice = None;
+    for seq in 0..128_u32 {
+        let req = AudioPlayRequest::procedural(
+            format!("pie_chaos_{seq}"),
+            AudioBus::WorldSfx,
+            sample_patch("chaos", 5.0),
+        )
+        .with_occlusion(AudioOcclusionParams::with_factor(0.5));
+        if let Some(outcome) = service
+            .consume_command_event(AudioCommandEvent::play(10, seq, req))
+            .expect("pie chaos event should succeed")
+            && let Some(handle) = outcome.handle()
+        {
+            last_world_voice = Some(handle.voice_id);
+        }
+    }
+    if let Some(vid) = last_world_voice {
+        let _ = service.set_voice_obstacles(
+            vid,
+            &[AudioObstacleSample::new(0.7, 0.3)],
+            None,
+        );
+    }
+    service.advance_sim_tick(15);
+    assert!(!service.is_pie_clean());
+    assert_ne!(service.state_hash(), pre_pie_hash);
+
+    // PIE 退出：恢复快照并验证零残留、静音总线精确还原与状态哈希逐比特一致。
+    service.restore_pie_snapshot(&pre_pie_snapshot);
+
+    assert!(service.is_pie_clean());
+    assert_eq!(service.active_voices(), 0);
+    assert_eq!(service.active_occlusion_count(), 0);
+    assert_eq!(service.cooldown_entry_count(), 0);
+    assert_eq!(service.processed_event_key_count(), 0);
+    assert!(service.played_records().is_empty());
+    assert!(service.telemetry().last_occlusion_milli.is_none());
+    assert!(service.telemetry().active_reverb_zone_id.is_none());
+    assert_eq!(service.telemetry().reverb_wet_milli, 0);
+
+    assert!(service.is_bus_muted(AudioBus::BgmAmbience));
+    assert!(!service.is_bus_muted(AudioBus::Ui));
+    assert_eq!(service.listener_count(), 2);
+    assert_eq!(service.reverb_zone_count(), 1);
+    assert_eq!(service.state_hash(), pre_pie_hash);
+
+    // 验证静音总线确实拦截播放，而非静音总线立即可正常播放。
+    let muted_bgm = service
+        .play(
+            AudioPlayRequest::procedural("post_pie_bgm", AudioBus::BgmAmbience, sample_patch("b", 1.0)),
+            20,
+        )
+        .expect("muted bgm should not error");
+    assert_eq!(muted_bgm.rejection(), Some(AudioRejectionReason::Muted));
+
+    let restored_ui = service
+        .play(
+            AudioPlayRequest::procedural("post_pie_ui", AudioBus::Ui, sample_patch("u", 0.2)),
+            20,
+        )
+        .expect("restored ui bus should play");
+    assert!(restored_ui.handle().is_some());
 }

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use unbound_engine_core::Vec3;
 
 use crate::bus::AudioBus;
+use crate::reverb::ReverbZone;
 use crate::synth::SfxPatch;
 
 /// 短音效静态解码阈值（小于 `5.0` 秒走 `StaticSoundData`）。
@@ -128,6 +129,27 @@ impl LoopConfig {
     /// 指定时间区间无缝循环。
     #[must_use]
     pub const fn region(start_secs: f64, end_secs: Option<f64>) -> Self {
+        Self {
+            enabled: true,
+            start_secs,
+            end_secs,
+        }
+    }
+
+    /// 清洗非有限或倒置的循环区间参数，保证送入底层解码器前零 NaN/±Inf。
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        if !self.enabled {
+            return Self::none();
+        }
+        let start_secs = if self.start_secs.is_finite() && self.start_secs >= 0.0 {
+            self.start_secs
+        } else {
+            0.0
+        };
+        let end_secs = self
+            .end_secs
+            .filter(|end| end.is_finite() && *end > start_secs);
         Self {
             enabled: true,
             start_secs,
@@ -502,6 +524,109 @@ impl Default for AudioListenerState {
     }
 }
 
+impl AudioListenerState {
+    /// 检查听众位置与正交朝向是否均有限且非退化。
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.position.is_finite()
+            && self.forward.is_finite()
+            && self.up.is_finite()
+            && self.forward.length_squared() > 1e-8
+            && self.up.length_squared() > 1e-8
+            && self.forward.cross(self.up).length_squared() > 1e-8
+    }
+
+    /// 清洗并正交归一化听众朝向；若位置本身非有限则返回 `None`。
+    #[must_use]
+    pub fn sanitized(self) -> Option<Self> {
+        if !self.position.is_finite() {
+            return None;
+        }
+        let forward = if self.forward.is_finite() && self.forward.length_squared() > 1e-8 {
+            self.forward.normalize()
+        } else {
+            Vec3::NEG_Z
+        };
+        let raw_up = if self.up.is_finite() && self.up.length_squared() > 1e-8 {
+            self.up.normalize()
+        } else {
+            Vec3::Y
+        };
+        let right = forward.cross(raw_up);
+        let up = if right.is_finite() && right.length_squared() > 1e-8 {
+            right.normalize().cross(forward).normalize()
+        } else {
+            let fallback_axis = if forward.y.abs() < 0.9 {
+                Vec3::Y
+            } else {
+                Vec3::X
+            };
+            forward.cross(fallback_axis).normalize().cross(forward).normalize()
+        };
+        Some(Self {
+            position: self.position,
+            forward,
+            up,
+        })
+    }
+}
+
+/// 多听众场景下距离最近有效听众的 3D 空间衰减评估结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MultiListenerEvaluation {
+    /// 被选中的最近有效听众标识（`0` 表示主听众，平票时优先较小标识）。
+    pub listener_id: u32,
+    /// 声源到该听众的欧氏距离（米）。
+    pub distance: f32,
+    /// 对应的空间衰减与遮挡评估结果。
+    pub evaluation: SpatialGainEvaluation,
+}
+
+/// 在多个听众（如分屏或多相机）中确定性选取距离声源最近的有效听众并评估 3D 空间衰减。
+///
+/// 忽略非有限坐标听众；若所有听众均超距或非有限，返回 `None` 触发早剔除。
+#[must_use]
+pub fn evaluate_multi_listener_spatial_gain(
+    spatial: &SpatialAudioParams,
+    listeners: &[(u32, AudioListenerState)],
+    occlusion: Option<AudioOcclusionParams>,
+) -> Option<MultiListenerEvaluation> {
+    let clean = spatial.sanitized()?;
+    let mut best: Option<(u32, f32)> = None;
+    for &(listener_id, state) in listeners {
+        let Some(dist) = clean.distance_to(state.position) else {
+            continue;
+        };
+        if dist >= clean.max_distance {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some((best_id, best_dist)) => match dist.total_cmp(&best_dist) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Greater => false,
+                std::cmp::Ordering::Equal => listener_id < best_id,
+            },
+        };
+        if replace {
+            best = Some((listener_id, dist));
+        }
+    }
+
+    let (listener_id, distance) = best?;
+    let listener_pos = listeners
+        .iter()
+        .find(|&&(id, _)| id == listener_id)?
+        .1
+        .position;
+    let evaluation = evaluate_spatial_gain(&clean, listener_pos, occlusion)?;
+    Some(MultiListenerEvaluation {
+        listener_id,
+        distance,
+        evaluation,
+    })
+}
+
 /// 音频播放输入源（统一收敛文件资产、内存 PCM 与 `synth.rs` 占位合成器）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum AudioSource {
@@ -727,13 +852,33 @@ pub enum AudioCommand {
     StopAll,
     /// 更新 3D 空间听众位置与朝向。
     SetListener(AudioListenerState),
-    /// Updates data-driven occlusion parameters for an active voice.
+    /// 更新指定活跃声部的数据驱动遮挡参数。
     SetVoiceOcclusion {
-        /// Target active voice identifier.
+        /// 目标活跃声部标识。
         voice_id: u64,
-        /// Updated occlusion parameters.
+        /// 更新后的遮挡参数。
         occlusion: AudioOcclusionParams,
     },
+    /// 新增或更新次级 3D 听众（用于分屏/多听众空间定位，`listener_id >= 1`）。
+    SetSecondaryListener {
+        /// 次级听众标识。
+        listener_id: u32,
+        /// 听众位姿状态。
+        listener: AudioListenerState,
+    },
+    /// 移除指定次级 3D 听众。
+    RemoveSecondaryListener(u32),
+    /// 单独静音或恢复指定语义总线。
+    SetBusMuted {
+        /// 目标语义总线。
+        bus: AudioBus,
+        /// 是否静音。
+        muted: bool,
+    },
+    /// 新增或更新空间混响区。
+    UpsertReverbZone(ReverbZone),
+    /// 移除指定空间混响区。
+    RemoveReverbZone(u64),
 }
 
 /// 在 `FixedUpdate` 阶段发射、在 `Update` 阶段统一消费的带 `sim_tick` 幂等音频事件。

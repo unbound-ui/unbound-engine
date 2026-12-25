@@ -67,14 +67,26 @@ impl Envelope {
             return 0.0;
         }
 
-        let attack = self.attack_secs.max(0.0);
-        let decay = self.decay_secs.max(0.0);
+        let attack = if self.attack_secs.is_finite() {
+            self.attack_secs.max(0.0)
+        } else {
+            0.0
+        };
+        let decay = if self.decay_secs.is_finite() {
+            self.decay_secs.max(0.0)
+        } else {
+            0.0
+        };
         let sustain = if self.sustain_level.is_finite() {
             self.sustain_level.clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let release = self.release_secs.max(0.0).min(total_secs);
+        let release = if self.release_secs.is_finite() {
+            self.release_secs.max(0.0).min(total_secs)
+        } else {
+            0.0
+        };
         let release_start = (total_secs - release).max(0.0);
 
         let base = if attack > 0.0 && time_secs < attack {
@@ -196,11 +208,17 @@ impl ProceduralSynth {
             if duration <= 0.0 || !duration.is_finite() {
                 continue;
             }
+            if !voice.delay_secs.is_finite() {
+                continue;
+            }
             let start_sample = (voice.delay_secs.max(0.0) * self.sample_rate_hz as f32) as usize;
             let voice_samples = (duration * self.sample_rate_hz as f32).ceil() as usize;
             let end_sample = start_sample
                 .saturating_add(voice_samples)
                 .min(total_samples);
+            if start_sample >= end_sample {
+                continue;
+            }
             let voice_gain = if voice.gain.is_finite() {
                 voice.gain.clamp(0.0, 1.0) * clamped_gain
             } else {

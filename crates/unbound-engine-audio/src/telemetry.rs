@@ -95,6 +95,12 @@ pub struct AudioTelemetry {
     pub synth_routed_count: u64,
     /// 最近一次触发抢占或清场时传递给后端的淡出时长（毫秒）。
     pub last_fade_out_ms: Option<u32>,
+    /// 当前主导空间混响区标识（`stop_all` 时清零）。
+    pub active_reverb_zone_id: Option<u64>,
+    /// 当前平滑混响湿声比例（千分比 `0..=1000`，`stop_all` 时清零）。
+    pub reverb_wet_milli: u16,
+    /// 累计执行的混响平滑步进次数。
+    pub reverb_transition_steps: u64,
 }
 
 impl Default for AudioTelemetry {
@@ -128,6 +134,9 @@ impl Default for AudioTelemetry {
             streaming_routed_count: 0,
             synth_routed_count: 0,
             last_fade_out_ms: None,
+            active_reverb_zone_id: None,
+            reverb_wet_milli: 0,
+            reverb_transition_steps: 0,
         }
     }
 }
@@ -203,10 +212,28 @@ impl AudioTelemetry {
         self.last_lpf_cutoff_hz = Some(clamped_lpf.round() as u32);
     }
 
-    /// Clears transient occlusion probe fields on `stop_all` / PIE exit.
+    /// 在 `stop_all` / PIE 退出时清零瞬态遮挡探针字段。
     pub(crate) fn clear_occlusion_probe(&mut self) {
         self.last_occlusion_milli = None;
         self.last_lpf_cutoff_hz = None;
+    }
+
+    /// 记录一次确定性混响平滑步进遥测。
+    pub(crate) fn record_reverb(&mut self, dominant_zone_id: Option<u64>, wet_mix: f32) {
+        let clamped_wet = if wet_mix.is_finite() {
+            wet_mix.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.active_reverb_zone_id = dominant_zone_id;
+        self.reverb_wet_milli = (clamped_wet * 1000.0).round() as u16;
+        self.reverb_transition_steps = self.reverb_transition_steps.saturating_add(1);
+    }
+
+    /// 在 `stop_all` / PIE 退出时清零瞬态混响探针字段。
+    pub(crate) fn clear_reverb_probe(&mut self) {
+        self.active_reverb_zone_id = None;
+        self.reverb_wet_milli = 0;
     }
 
     /// 记录一次成功播放并刷新对应总线峰值并发数。
