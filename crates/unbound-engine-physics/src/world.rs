@@ -6,10 +6,11 @@ use crate::determinism::{
 };
 use crate::kcc::{KccCollision, KccConfig, KccMoveResult, KccState};
 use crate::types::{
-    Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups, ExternalForce,
-    OverlapHit, PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit, RigidBody,
-    RigidBodyType, SensorEvent, ShapecastHit, SphereCastHit, SphereCastQuery, SurfaceProbeHit,
-    SweepHit,
+    BatchRaycastQuery, BatchRaycastResult, BatchShapecastQuery, BatchSphereSweepQuery,
+    BatchSweepResult, Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups,
+    ExternalForce, OverlapHit, PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit,
+    RigidBody, RigidBodyType, SensorEvent, ShapecastHit, SphereCastHit, SphereCastQuery,
+    SurfaceProbeHit, SweepHit,
 };
 use glam::{Quat, Vec3};
 use rapier3d::control::CharacterCollision;
@@ -35,6 +36,29 @@ use std::sync::Mutex;
 use unbound_engine_core::{
     DirtyDomain, DirtySet, Entity, EventRegistry, PieParticipant, Transform, World,
 };
+
+/// 刚体线速度安全上限（m/s），兼顾高速投射物（如 200..500 m/s）与数值防溢出。
+const MAX_LINEAR_SPEED: f32 = 1.0e4;
+/// 刚体角速度安全上限（rad/s）。
+const MAX_ANGULAR_SPEED: f32 = 1.0e3;
+/// 单步外力/外力矩安全上限（N / N·m）。
+const MAX_FORCE_MAGNITUDE: f32 = 1.0e9;
+/// 单次线性/角冲量安全上限（N·s）。
+const MAX_IMPULSE_MAGNITUDE: f32 = 1.0e8;
+/// 附加质量安全下限/上限（kg），防止极小质量求逆溢出或极大质量导致求解器退化。
+const MIN_SAFE_MASS: f32 = 1.0e-4;
+const MAX_SAFE_MASS: f32 = 1.0e6;
+/// 碰撞体非零密度安全下限/上限（kg/m^3）。
+const MIN_SAFE_DENSITY: f32 = 1.0e-4;
+const MAX_SAFE_DENSITY: f32 = 1.0e6;
+/// 阻尼、重力缩放、摩擦与弹性恢复系数的安全上界。
+const MAX_SAFE_DAMPING: f32 = 1.0e4;
+const MAX_SAFE_GRAVITY_SCALE: f32 = 1.0e3;
+const MAX_SAFE_FRICTION: f32 = 1.0e3;
+const MAX_SAFE_RESTITUTION: f32 = 2.0;
+/// 启用 CCD 的高速刚体自适应子步触发阈值（m/s）。
+const HIGH_SPEED_CCD_THRESHOLD: f32 = 50.0;
+const EXTREME_SPEED_CCD_THRESHOLD: f32 = 100.0;
 
 /// 单步物理推进收集到的有序碰撞与触发器事件。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -276,7 +300,16 @@ impl PhysicsWorld {
         Some(from_rapier_vec(body.linvel()))
     }
 
-    /// 设置指定实体刚体的线速度。
+    /// 查询指定实体刚体的当前角速度。
+    #[must_use]
+    pub fn body_angular_velocity(&self, entity: Entity) -> Option<Vec3> {
+        let bits = entity.to_bits().get();
+        let handle = self.state.entity_to_body.get(&bits)?;
+        let body = self.state.bodies.get(*handle)?;
+        Some(from_rapier_vec(body.angvel()))
+    }
+
+    /// 设置指定实体刚体的线速度（自动清洗非有限值并钳制至安全速度上限）。
     pub fn set_linear_velocity(
         &mut self,
         entity: Entity,
@@ -293,11 +326,34 @@ impl PhysicsWorld {
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        body.set_linvel(to_rapier_vec(sanitize_finite_vec3(velocity)), true);
+        let safe_vel = sanitize_and_clamp_vec3(velocity, MAX_LINEAR_SPEED);
+        body.set_linvel(to_rapier_vec(safe_vel), true);
         Ok(())
     }
 
-    /// 对指定实体刚体施加瞬时线性冲量。
+    /// 设置指定实体刚体的角速度（自动清洗非有限值并钳制至安全角速度上限）。
+    pub fn set_angular_velocity(
+        &mut self,
+        entity: Entity,
+        velocity: Vec3,
+    ) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let body = self
+            .state
+            .bodies
+            .get_mut(handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let safe_vel = sanitize_and_clamp_vec3(velocity, MAX_ANGULAR_SPEED);
+        body.set_angvel(to_rapier_vec(safe_vel), true);
+        Ok(())
+    }
+
+    /// 对指定实体刚体施加瞬时线性冲量（零/非有限冲量安全忽略，极端冲量受上界与速度钳制保护）。
     pub fn apply_impulse(&mut self, entity: Entity, impulse: Vec3) -> Result<(), PhysicsError> {
         let bits = entity.to_bits().get();
         let handle = *self
@@ -310,11 +366,42 @@ impl PhysicsWorld {
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        body.apply_impulse(to_rapier_vec(sanitize_finite_vec3(impulse)), true);
+        let safe_impulse = sanitize_and_clamp_vec3(impulse, MAX_IMPULSE_MAGNITUDE);
+        if safe_impulse == Vec3::ZERO {
+            return Ok(());
+        }
+        body.apply_impulse(to_rapier_vec(safe_impulse), true);
+        clamp_body_velocities(body);
         Ok(())
     }
 
-    /// 对指定实体刚体施加外力。
+    /// 对指定实体刚体施加瞬时角冲量（零/非有限冲量安全忽略，极端冲量受上界与速度钳制保护）。
+    pub fn apply_torque_impulse(
+        &mut self,
+        entity: Entity,
+        impulse: Vec3,
+    ) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let body = self
+            .state
+            .bodies
+            .get_mut(handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let safe_impulse = sanitize_and_clamp_vec3(impulse, MAX_IMPULSE_MAGNITUDE);
+        if safe_impulse == Vec3::ZERO {
+            return Ok(());
+        }
+        body.apply_torque_impulse(to_rapier_vec(safe_impulse), true);
+        clamp_body_velocities(body);
+        Ok(())
+    }
+
+    /// 对指定实体刚体施加外力（零/非有限外力安全忽略，极端外力受上界保护）。
     pub fn apply_force(&mut self, entity: Entity, force: Vec3) -> Result<(), PhysicsError> {
         let bits = entity.to_bits().get();
         let handle = *self
@@ -327,8 +414,40 @@ impl PhysicsWorld {
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        body.add_force(to_rapier_vec(sanitize_finite_vec3(force)), true);
+        let safe_force = sanitize_and_clamp_vec3(force, MAX_FORCE_MAGNITUDE);
+        if safe_force == Vec3::ZERO {
+            return Ok(());
+        }
+        body.add_force(to_rapier_vec(safe_force), true);
         Ok(())
+    }
+
+    /// 切换指定实体刚体的连续碰撞检测（CCD）开关。
+    pub fn set_ccd_enabled(&mut self, entity: Entity, enabled: bool) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let body = self
+            .state
+            .bodies
+            .get_mut(handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        body.enable_ccd(enabled);
+        Ok(())
+    }
+
+    /// 返回当前配置的连续碰撞检测（CCD）最大子步数。
+    #[must_use]
+    pub const fn max_ccd_substeps(&self) -> usize {
+        self.state.integration_parameters.max_ccd_substeps
+    }
+
+    /// 设置连续碰撞检测（CCD）最大子步数（至少为 1）。
+    pub fn set_max_ccd_substeps(&mut self, substeps: usize) {
+        self.state.integration_parameters.max_ccd_substeps = substeps.max(1);
     }
 
     /// 第 1 步：按确定性 `Entity` 顺序对账 ECS 增删改并清理孤儿句柄，再推入运动学/外力命令。
@@ -417,20 +536,27 @@ impl PhysicsWorld {
                         }
                     }
                     if is_physics_dirty {
-                        body.set_linear_damping(sanitize_non_negative(body_comp.linear_damping));
-                        body.set_angular_damping(sanitize_non_negative(body_comp.angular_damping));
+                        body.set_linear_damping(sanitize_damping(body_comp.linear_damping));
+                        body.set_angular_damping(sanitize_damping(body_comp.angular_damping));
                         body.set_gravity_scale(
-                            sanitize_finite_f32(body_comp.gravity_scale, 1.0),
+                            sanitize_gravity_scale(body_comp.gravity_scale),
                             true,
                         );
                         body.set_linvel(
-                            to_rapier_vec(sanitize_finite_vec3(body_comp.linear_velocity)),
+                            to_rapier_vec(sanitize_and_clamp_vec3(
+                                body_comp.linear_velocity,
+                                MAX_LINEAR_SPEED,
+                            )),
                             true,
                         );
                         body.set_angvel(
-                            to_rapier_vec(sanitize_finite_vec3(body_comp.angular_velocity)),
+                            to_rapier_vec(sanitize_and_clamp_vec3(
+                                body_comp.angular_velocity,
+                                MAX_ANGULAR_SPEED,
+                            )),
                             true,
                         );
+                        body.enable_ccd(body_comp.ccd_enabled);
                     }
                 }
             } else {
@@ -504,10 +630,11 @@ impl PhysicsWorld {
             let Ok(mut ext) = world.get_mut::<ExternalForce>(entity) else {
                 continue;
             };
-            let force = sanitize_finite_vec3(ext.force);
-            let torque = sanitize_finite_vec3(ext.torque);
-            let impulse = sanitize_finite_vec3(ext.impulse);
-            let angular_impulse = sanitize_finite_vec3(ext.angular_impulse);
+            let force = sanitize_and_clamp_vec3(ext.force, MAX_FORCE_MAGNITUDE);
+            let torque = sanitize_and_clamp_vec3(ext.torque, MAX_FORCE_MAGNITUDE);
+            let impulse = sanitize_and_clamp_vec3(ext.impulse, MAX_IMPULSE_MAGNITUDE);
+            let angular_impulse =
+                sanitize_and_clamp_vec3(ext.angular_impulse, MAX_IMPULSE_MAGNITUDE);
             if force != Vec3::ZERO {
                 body.add_force(to_rapier_vec(force), true);
             }
@@ -517,12 +644,14 @@ impl PhysicsWorld {
             if impulse != Vec3::ZERO || !ext.impulse.is_finite() {
                 if impulse != Vec3::ZERO {
                     body.apply_impulse(to_rapier_vec(impulse), true);
+                    clamp_body_velocities(body);
                 }
                 ext.impulse = Vec3::ZERO;
             }
             if angular_impulse != Vec3::ZERO || !ext.angular_impulse.is_finite() {
                 if angular_impulse != Vec3::ZERO {
                     body.apply_torque_impulse(to_rapier_vec(angular_impulse), true);
+                    clamp_body_velocities(body);
                 }
                 ext.angular_impulse = Vec3::ZERO;
             }
@@ -532,13 +661,41 @@ impl PhysicsWorld {
     /// 第 2 步：以固定步长推进一次物理求解并返回有序碰撞/传感器事件。
     pub fn step(&mut self, dt: f32) -> StepEvents {
         if dt.is_finite() && dt > 0.0 {
-            self.state.integration_parameters.dt = dt;
+            self.state.integration_parameters.dt = dt.clamp(1.0e-5, 1.0);
+        }
+
+        // 记录动态刚体步进前安全位姿并检测高速 CCD 刚体，确保异常极端碰撞零 NaN 传播
+        // 且高速 CCD 投射物在单步多次反弹下不穿透薄墙（不改写持久化 IntegrationParameters）。
+        let mut prev_dynamic_poses: Vec<(RigidBodyHandle, Pose)> = Vec::new();
+        let mut max_ccd_speed_sq = 0.0_f32;
+        for &handle in self.state.entity_to_body.values() {
+            if let Some(body) = self.state.bodies.get(handle)
+                && body.is_dynamic()
+            {
+                prev_dynamic_poses.push((handle, *body.position()));
+                if body.is_ccd_enabled() {
+                    let v = from_rapier_vec(body.linvel());
+                    if v.is_finite() {
+                        let speed_sq = v.length_squared();
+                        if speed_sq.is_finite() && speed_sq > max_ccd_speed_sq {
+                            max_ccd_speed_sq = speed_sq;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut step_params = self.state.integration_parameters;
+        if max_ccd_speed_sq > EXTREME_SPEED_CCD_THRESHOLD * EXTREME_SPEED_CCD_THRESHOLD {
+            step_params.max_ccd_substeps = step_params.max_ccd_substeps.max(8);
+        } else if max_ccd_speed_sq > HIGH_SPEED_CCD_THRESHOLD * HIGH_SPEED_CCD_THRESHOLD {
+            step_params.max_ccd_substeps = step_params.max_ccd_substeps.max(4);
         }
 
         let collector = RawEventCollector::new();
         self.pipeline.step(
             self.state.gravity,
-            &self.state.integration_parameters,
+            &step_params,
             &mut self.state.islands,
             &mut self.state.broad_phase,
             &mut self.state.narrow_phase,
@@ -551,6 +708,7 @@ impl PhysicsWorld {
             &(),
             &collector,
         );
+        self.sanitize_dynamic_bodies_post_step(&prev_dynamic_poses);
         self.state.step_count = self.state.step_count.saturating_add(1);
 
         let raw_events = collector.take_all();
@@ -1310,7 +1468,12 @@ impl PhysicsWorld {
         max_toi: f32,
         filter: &QueryFilterConfig,
     ) -> Option<ShapecastHit> {
-        if !origin.is_finite() || !velocity.is_finite() || !max_toi.is_finite() || max_toi <= 0.0 {
+        if !origin.is_finite()
+            || !rotation.is_finite()
+            || !velocity.is_finite()
+            || !max_toi.is_finite()
+            || max_toi <= 0.0
+        {
             return None;
         }
         let shared = build_shared_shape(shape).ok()?;
@@ -1823,6 +1986,103 @@ impl PhysicsWorld {
         self.sweep_aabb_all(min, max, direction, max_distance, filter)
             .into_iter()
             .next()
+    }
+
+    /// 确定性批量射线查询：对输入切片按 `(query_id, canonical_query_key)` 排序后执行，
+    /// 输出严格按确定性键升序排列且与输入顺序无关；对非有限坐标/零方向/负距离零 panic 返回 `None`。
+    #[must_use]
+    pub fn raycast_batch(&self, queries: &[BatchRaycastQuery]) -> Vec<BatchRaycastResult> {
+        let mut order: Vec<usize> = (0..queries.len()).collect();
+        order.sort_by_key(|&idx| {
+            let q = &queries[idx];
+            (
+                q.query_id,
+                canonical_vec3_bits(q.origin),
+                canonical_vec3_bits(q.direction),
+                canonical_f32_bits(q.max_distance),
+                q.solid,
+                query_filter_sort_key(&q.filter),
+            )
+        });
+
+        let mut results = Vec::with_capacity(order.len());
+        for idx in order {
+            let q = &queries[idx];
+            let hit = self
+                .raycast_all(q.origin, q.direction, q.max_distance, q.solid, &q.filter)
+                .into_iter()
+                .next();
+            results.push(BatchRaycastResult {
+                query_id: q.query_id,
+                hit,
+            });
+        }
+        results
+    }
+
+    /// 确定性批量球体扫掠查询：对输入切片按 `(query_id, canonical_query_key)` 排序后执行，
+    /// 输出严格按确定性键升序排列且与输入顺序无关；对非有限输入/零方向/非正半径或距离零 panic 返回 `None`。
+    #[must_use]
+    pub fn sweep_sphere_batch(&self, queries: &[BatchSphereSweepQuery]) -> Vec<BatchSweepResult> {
+        let mut order: Vec<usize> = (0..queries.len()).collect();
+        order.sort_by_key(|&idx| {
+            let q = &queries[idx];
+            (
+                q.query_id,
+                canonical_vec3_bits(q.origin),
+                canonical_f32_bits(q.radius),
+                canonical_vec3_bits(q.direction),
+                canonical_f32_bits(q.max_distance),
+                query_filter_sort_key(&q.filter),
+            )
+        });
+
+        let mut results = Vec::with_capacity(order.len());
+        for idx in order {
+            let q = &queries[idx];
+            let hit = self.sweep_sphere(q.origin, q.radius, q.direction, q.max_distance, &q.filter);
+            results.push(BatchSweepResult {
+                query_id: q.query_id,
+                hit,
+            });
+        }
+        results
+    }
+
+    /// 确定性批量通用形状投射（Shapecast）查询：对输入切片按 `(query_id, canonical_query_key)` 排序后执行，
+    /// 输出严格按确定性键升序排列且与输入顺序无关；对非法几何/非有限输入/零方向/负距离零 panic 返回 `None`。
+    #[must_use]
+    pub fn shapecast_batch(&self, queries: &[BatchShapecastQuery]) -> Vec<BatchSweepResult> {
+        let mut order: Vec<usize> = (0..queries.len()).collect();
+        order.sort_by_key(|&idx| {
+            let q = &queries[idx];
+            (
+                q.query_id,
+                canonical_vec3_bits(q.origin),
+                canonical_quat_bits(q.rotation),
+                canonical_vec3_bits(q.direction),
+                canonical_f32_bits(q.max_distance),
+                query_filter_sort_key(&q.filter),
+            )
+        });
+
+        let mut results = Vec::with_capacity(order.len());
+        for idx in order {
+            let q = &queries[idx];
+            let hit = self.sweep_shape(
+                &q.shape,
+                q.origin,
+                q.rotation,
+                q.direction,
+                q.max_distance,
+                &q.filter,
+            );
+            results.push(BatchSweepResult {
+                query_id: q.query_id,
+                hit,
+            });
+        }
+        results
     }
 
     /// 确定性地面法线探测：沿 `-up` 执行球体扫掠（`probe_radius == 0.0` 时退化为射线），
@@ -2422,6 +2682,32 @@ impl PhysicsWorld {
         Entity::from_bits(bits)
     }
 
+    fn sanitize_dynamic_bodies_post_step(&mut self, prev_poses: &[(RigidBodyHandle, Pose)]) {
+        for &(handle, prev_pose) in prev_poses {
+            let Some(body) = self.state.bodies.get_mut(handle) else {
+                continue;
+            };
+            if !body.is_dynamic() {
+                continue;
+            }
+            let pos = body.position();
+            let trans = from_rapier_vec(pos.translation);
+            let rot = from_rapier_rot(pos.rotation);
+            if !trans.is_finite() || !rot.is_finite() {
+                let fallback_trans = sanitize_finite_vec3(from_rapier_vec(prev_pose.translation));
+                let fallback_rot = det_normalize_quat(from_rapier_rot(prev_pose.rotation));
+                body.set_position(
+                    Pose::from_parts(to_rapier_vec(fallback_trans), to_rapier_rot(fallback_rot)),
+                    false,
+                );
+                body.set_linvel(Vector::ZERO, false);
+                body.set_angvel(Vector::ZERO, false);
+                continue;
+            }
+            clamp_body_velocities(body);
+        }
+    }
+
     fn build_query_filter(&self, cfg: &QueryFilterConfig) -> QueryFilter<'_> {
         let mut filter = QueryFilter::default();
         if cfg.exclude_dynamic {
@@ -2542,8 +2828,95 @@ fn aabb_center_and_half_extents(min: Vec3, max: Vec3) -> Option<(Vec3, Vec3)> {
     Some((center, half_extents))
 }
 
+#[inline]
+fn canonical_f32_bits(v: f32) -> u32 {
+    if v.is_nan() {
+        u32::MAX
+    } else if v == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+#[inline]
+fn canonical_vec3_bits(v: Vec3) -> [u32; 3] {
+    [
+        canonical_f32_bits(v.x),
+        canonical_f32_bits(v.y),
+        canonical_f32_bits(v.z),
+    ]
+}
+
+#[inline]
+fn canonical_quat_bits(q: Quat) -> [u32; 4] {
+    [
+        canonical_f32_bits(q.x),
+        canonical_f32_bits(q.y),
+        canonical_f32_bits(q.z),
+        canonical_f32_bits(q.w),
+    ]
+}
+
+#[inline]
+fn query_filter_sort_key(filter: &QueryFilterConfig) -> (u64, u8, u64) {
+    let exclude_bits = filter.exclude_entity.map_or(0, |e| e.to_bits().get());
+    let flags = u8::from(filter.exclude_dynamic)
+        | (u8::from(filter.exclude_fixed) << 1)
+        | (u8::from(filter.exclude_kinematic) << 2)
+        | (u8::from(filter.exclude_sensors) << 3)
+        | (u8::from(filter.collision_groups.is_some()) << 4);
+    let groups_bits = filter.collision_groups.map_or(0, |g| {
+        (u64::from(g.memberships) << 32) | u64::from(g.filters)
+    });
+    (exclude_bits, flags, groups_bits)
+}
+
 fn sanitize_finite_vec3(v: Vec3) -> Vec3 {
     if v.is_finite() { v } else { Vec3::ZERO }
+}
+
+fn sanitize_and_clamp_vec3(v: Vec3, max_magnitude: f32) -> Vec3 {
+    if !v.is_finite() {
+        return Vec3::ZERO;
+    }
+    let len_sq = v.length_squared();
+    if !len_sq.is_finite() {
+        // 分量过大导致平方溢出时先按最大分量缩放再确定性单位化。
+        let max_abs = v.x.abs().max(v.y.abs()).max(v.z.abs());
+        if !max_abs.is_finite() || max_abs <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let scaled = v / max_abs;
+        return det_normalize_vec3(scaled).map_or(Vec3::ZERO, |dir| dir * max_magnitude);
+    }
+    let limit_sq = max_magnitude * max_magnitude;
+    if len_sq <= limit_sq {
+        v
+    } else {
+        let len = det_sqrt(len_sq);
+        if len > 0.0 && len.is_finite() {
+            v * (max_magnitude / len)
+        } else {
+            Vec3::ZERO
+        }
+    }
+}
+
+fn clamp_body_velocities(body: &mut rapier3d::dynamics::RigidBody) {
+    let linvel = from_rapier_vec(body.linvel());
+    let lin_sq = linvel.length_squared();
+    if !linvel.is_finite() || !lin_sq.is_finite() || lin_sq > MAX_LINEAR_SPEED * MAX_LINEAR_SPEED {
+        let clamped = sanitize_and_clamp_vec3(linvel, MAX_LINEAR_SPEED);
+        body.set_linvel(to_rapier_vec(clamped), false);
+    }
+    let angvel = from_rapier_vec(body.angvel());
+    let ang_sq = angvel.length_squared();
+    if !angvel.is_finite() || !ang_sq.is_finite() || ang_sq > MAX_ANGULAR_SPEED * MAX_ANGULAR_SPEED
+    {
+        let clamped = sanitize_and_clamp_vec3(angvel, MAX_ANGULAR_SPEED);
+        body.set_angvel(to_rapier_vec(clamped), false);
+    }
 }
 
 fn sanitize_finite_f32(v: f32, fallback: f32) -> f32 {
@@ -2552,6 +2925,30 @@ fn sanitize_finite_f32(v: f32, fallback: f32) -> f32 {
 
 fn sanitize_non_negative(v: f32) -> f32 {
     if v.is_finite() && v >= 0.0 { v } else { 0.0 }
+}
+
+fn sanitize_damping(v: f32) -> f32 {
+    sanitize_non_negative(v).min(MAX_SAFE_DAMPING)
+}
+
+fn sanitize_gravity_scale(v: f32) -> f32 {
+    sanitize_finite_f32(v, 1.0).clamp(-MAX_SAFE_GRAVITY_SCALE, MAX_SAFE_GRAVITY_SCALE)
+}
+
+fn sanitize_density(v: f32) -> f32 {
+    if !v.is_finite() || v <= 0.0 {
+        0.0
+    } else {
+        v.clamp(MIN_SAFE_DENSITY, MAX_SAFE_DENSITY)
+    }
+}
+
+fn sanitize_friction(v: f32) -> f32 {
+    sanitize_non_negative(v).min(MAX_SAFE_FRICTION)
+}
+
+fn sanitize_restitution(v: f32) -> f32 {
+    sanitize_non_negative(v).min(MAX_SAFE_RESTITUTION)
 }
 
 fn sanitize_dt(dt: f32, fallback_dt: f32) -> f32 {
@@ -2729,16 +3126,22 @@ fn build_rapier_body(comp: &RigidBody, transform: &Transform) -> rapier3d::dynam
     };
     builder = builder
         .pose(to_rapier_pose(transform))
-        .linear_damping(sanitize_non_negative(comp.linear_damping))
-        .angular_damping(sanitize_non_negative(comp.angular_damping))
-        .gravity_scale(sanitize_finite_f32(comp.gravity_scale, 1.0))
-        .linvel(to_rapier_vec(sanitize_finite_vec3(comp.linear_velocity)))
-        .angvel(to_rapier_vec(sanitize_finite_vec3(comp.angular_velocity)))
+        .linear_damping(sanitize_damping(comp.linear_damping))
+        .angular_damping(sanitize_damping(comp.angular_damping))
+        .gravity_scale(sanitize_gravity_scale(comp.gravity_scale))
+        .linvel(to_rapier_vec(sanitize_and_clamp_vec3(
+            comp.linear_velocity,
+            MAX_LINEAR_SPEED,
+        )))
+        .angvel(to_rapier_vec(sanitize_and_clamp_vec3(
+            comp.angular_velocity,
+            MAX_ANGULAR_SPEED,
+        )))
         .ccd_enabled(comp.ccd_enabled)
         .can_sleep(comp.can_sleep);
 
     if comp.additional_mass.is_finite() && comp.additional_mass > 0.0 {
-        builder = builder.additional_mass(comp.additional_mass);
+        builder = builder.additional_mass(comp.additional_mass.clamp(MIN_SAFE_MASS, MAX_SAFE_MASS));
     }
     if comp.lock_rotations {
         builder = builder.lock_rotations();
@@ -2869,9 +3272,9 @@ fn build_rapier_collider(
 ) -> Result<rapier3d::geometry::Collider, PhysicsError> {
     let shared = build_shared_shape(&comp.shape)?;
     let mut builder = ColliderBuilder::new(shared)
-        .density(sanitize_non_negative(comp.density))
-        .friction(sanitize_non_negative(comp.friction))
-        .restitution(sanitize_non_negative(comp.restitution))
+        .density(sanitize_density(comp.density))
+        .friction(sanitize_friction(comp.friction))
+        .restitution(sanitize_restitution(comp.restitution))
         .sensor(comp.is_sensor)
         .collision_groups(to_rapier_groups(comp.collision_groups));
 
