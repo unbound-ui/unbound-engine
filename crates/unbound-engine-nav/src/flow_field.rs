@@ -632,8 +632,12 @@ impl FlowFieldGrid {
         hasher.update(&self.width.to_le_bytes());
         hasher.update(&self.height.to_le_bytes());
         hasher.update(&self.cost_field);
-        for &extra_cost in &self.extra_cost_field {
-            hasher.update(&extra_cost.to_le_bytes());
+        // Mix extra_cost_field only when any non-zero traversal penalty exists so
+        // default all-zero grids stay byte-for-byte hash-compatible with golden replays.
+        if self.extra_cost_field.iter().any(|&c| c != 0) {
+            for &extra_cost in &self.extra_cost_field {
+                hasher.update(&extra_cost.to_le_bytes());
+            }
         }
         for &cost in &self.integration_field {
             hasher.update(&cost.to_le_bytes());
@@ -980,5 +984,56 @@ mod tests {
         );
         assert_eq!(grid.flow_dir(GridCoord::new(1, 1)), Some(FlowDir::ZERO));
         assert!(grid.is_reachable(GridCoord::new(4, 4)));
+    }
+
+    #[test]
+    fn state_hash_preserves_backward_compat_when_extra_cost_field_is_all_zero() {
+        let mut default_grid = FlowFieldGrid::new(6, 6, Vec2::ZERO, 1.0)
+            .unwrap_or_else(|err| panic!("failed to create default grid: {err}"));
+        default_grid.set_goals(&[GridCoord::new(5, 5)]);
+        default_grid.rebuild();
+
+        // Compute the legacy deterministic_hash (before extra_cost_field existed).
+        let mut legacy_hasher = blake3::Hasher::new();
+        legacy_hasher.update(&default_grid.width.to_le_bytes());
+        legacy_hasher.update(&default_grid.height.to_le_bytes());
+        legacy_hasher.update(&default_grid.cost_field);
+        for &cost in &default_grid.integration_field {
+            legacy_hasher.update(&cost.to_le_bytes());
+        }
+        for dir in &default_grid.flow_field {
+            legacy_hasher.update(&[dir.dx as u8, dir.dy as u8]);
+        }
+        let legacy_det_hash = *legacy_hasher.finalize().as_bytes();
+        assert_eq!(default_grid.deterministic_hash(), legacy_det_hash);
+
+        // An un-rebuilt grid with all-zero extra costs matches an untouched default grid,
+        // changes hash when a non-zero cost is written, and restores its hash once cleared.
+        let untouched = FlowFieldGrid::new(6, 6, Vec2::ZERO, 1.0)
+            .unwrap_or_else(|err| panic!("failed to create untouched grid: {err}"));
+        let mut grid = FlowFieldGrid::new(6, 6, Vec2::ZERO, 1.0)
+            .unwrap_or_else(|err| panic!("failed to create grid: {err}"));
+        assert!(grid.set_cell_traversal_cost(2, 2, 0));
+        assert_eq!(grid.deterministic_hash(), untouched.deterministic_hash());
+        assert_eq!(grid.state_hash(), untouched.state_hash());
+
+        let base_det_hash = grid.deterministic_hash();
+        let base_state_hash = grid.state_hash();
+
+        assert!(grid.set_cell_traversal_cost(2, 2, 25));
+        let weighted_det_hash = grid.deterministic_hash();
+        let weighted_state_hash = grid.state_hash();
+        assert_ne!(weighted_det_hash, base_det_hash);
+        assert_ne!(weighted_state_hash, base_state_hash);
+
+        // Distinct non-zero weight layouts must produce distinct hashes.
+        assert!(grid.set_cell_traversal_cost(3, 2, 25));
+        assert_ne!(grid.deterministic_hash(), weighted_det_hash);
+        assert_ne!(grid.state_hash(), weighted_state_hash);
+
+        // Zeroing extra_cost_field restores both deterministic_hash and state_hash.
+        grid.clear_extra_costs();
+        assert_eq!(grid.deterministic_hash(), base_det_hash);
+        assert_eq!(grid.state_hash(), base_state_hash);
     }
 }
