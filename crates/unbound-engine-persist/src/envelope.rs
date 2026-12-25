@@ -228,8 +228,7 @@ pub fn encode_payload<T: Serialize>(
 ) -> PersistResult<Vec<u8>> {
     match encoding {
         PayloadEncoding::Ron => {
-            let text = ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default())
-                .map_err(|err| PersistError::RonEncode(err.to_string()))?;
+            let text = crate::canonical_ron::to_canonical_ron_string(value)?;
             Ok(text.into_bytes())
         }
         PayloadEncoding::MsgPackNamed => rmp_serde::to_vec_named(value)
@@ -530,117 +529,7 @@ fn verify_and_split_envelope(
 }
 
 fn validate_ron_structure(bytes: &[u8], max_depth: usize) -> PersistResult<()> {
-    let text = std::str::from_utf8(bytes).map_err(|err| {
-        PersistError::MalformedPayload(format!("invalid UTF-8 in RON payload: {err}"))
-    })?;
-    let raw = text.as_bytes();
-    let mut i = 0_usize;
-    let mut depth = 0_usize;
-
-    while i < raw.len() {
-        let b = raw[i];
-        if b == b'/' && i + 1 < raw.len() {
-            if raw[i + 1] == b'/' {
-                i += 2;
-                while i < raw.len() && raw[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if raw[i + 1] == b'*' {
-                i += 2;
-                let mut comment_depth = 1_usize;
-                while i < raw.len() && comment_depth > 0 {
-                    if i + 1 < raw.len() && raw[i] == b'/' && raw[i + 1] == b'*' {
-                        comment_depth += 1;
-                        i += 2;
-                    } else if i + 1 < raw.len() && raw[i] == b'*' && raw[i + 1] == b'/' {
-                        comment_depth -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                continue;
-            }
-        }
-
-        if b == b'"' {
-            i += 1;
-            while i < raw.len() {
-                if raw[i] == b'\\' {
-                    i = i.saturating_add(2);
-                } else if raw[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-
-        if b == b'r' {
-            let mut j = i + 1;
-            let mut hashes = 0_usize;
-            while j < raw.len() && raw[j] == b'#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < raw.len() && raw[j] == b'"' {
-                i = j + 1;
-                while i < raw.len() {
-                    if raw[i] == b'"' {
-                        let mut matched = 0_usize;
-                        while matched < hashes && i + 1 + matched < raw.len() {
-                            if raw[i + 1 + matched] == b'#' {
-                                matched += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                        if matched == hashes {
-                            i += 1 + hashes;
-                            break;
-                        }
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-        }
-
-        if b == b'\'' {
-            i += 1;
-            while i < raw.len() {
-                if raw[i] == b'\\' {
-                    i = i.saturating_add(2);
-                } else if raw[i] == b'\'' {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-
-        match b {
-            b'(' | b'[' | b'{' => {
-                depth = depth.saturating_add(1);
-                if depth > max_depth {
-                    return Err(PersistError::NestingDepthExceeded { depth, max_depth });
-                }
-            }
-            b')' | b']' | b'}' => {
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
-    Ok(())
+    crate::canonical_ron::validate_ron_bytes_safety(bytes, "save payload", max_depth)
 }
 
 fn validate_msgpack_structure(bytes: &[u8], max_depth: usize) -> PersistResult<()> {
