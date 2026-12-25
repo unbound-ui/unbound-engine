@@ -27,12 +27,7 @@ fn build_test_skeleton() -> Skeleton {
 }
 
 /// 构造常值平移与旋转测试剪辑，便于精确验证混合权重与 Crossfade 中间态。
-fn make_pose_clip(
-    name: &str,
-    duration: f32,
-    root_pos: Vec3,
-    torso_yaw_rad: f32,
-) -> AnimationClip {
+fn make_pose_clip(name: &str, duration: f32, root_pos: Vec3, torso_yaw_rad: f32) -> AnimationClip {
     let mut channels = BTreeMap::new();
 
     let t_track = Vec3Track::new_linear_or_step(
@@ -46,12 +41,9 @@ fn make_pose_clip(
     channels.insert(0, root_ch);
 
     let rot = Quat::from_rotation_y(torso_yaw_rad);
-    let r_track = QuatTrack::new_linear_or_step(
-        vec![0.0, duration],
-        vec![rot, rot],
-        Interpolation::Linear,
-    )
-    .expect("valid rotation track");
+    let r_track =
+        QuatTrack::new_linear_or_step(vec![0.0, duration], vec![rot, rot], Interpolation::Linear)
+            .expect("valid rotation track");
     let mut torso_ch = JointChannel::new(1);
     torso_ch.rotation = Some(r_track);
     channels.insert(1, torso_ch);
@@ -245,7 +237,19 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
         BlendSample1D::new(0, 0.0),
         BlendSample1D::new(1, 1.0),
     ]);
-    for &p in &[-50.0, -0.0, 0.0, 0.5, 1.0, 1.75, 2.0, 99.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+    for &p in &[
+        -50.0,
+        -0.0,
+        0.0,
+        0.5,
+        1.0,
+        1.75,
+        2.0,
+        99.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
         let weights = tree_1d.evaluate_weights(p);
         assert!(!weights.is_empty());
         let sum: f32 = weights.iter().map(|w| w.weight).sum();
@@ -255,7 +259,15 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
         }
     }
     tree_1d
-        .evaluate_into_pose(0.5, 0.2, true, &skeleton, &player, &mut pose, Mat4::IDENTITY)
+        .evaluate_into_pose(
+            0.5,
+            0.2,
+            true,
+            &skeleton,
+            &player,
+            &mut pose,
+            Mat4::IDENTITY,
+        )
         .expect("1D blend into pose");
     // 0.5 位于 idle(0,0,0) 与 forward(0,0,4) 正中 -> (0,0,2)。
     assert!((pose.local_poses()[0].translation - Vec3::new(0.0, 0.0, 2.0)).length() < 1e-4);
@@ -315,7 +327,10 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
         let weights = tree_2d.evaluate_weights(q);
         assert!(!weights.is_empty());
         let sum: f32 = weights.iter().map(|w| w.weight).sum();
-        assert!((sum - 1.0).abs() <= 1e-5, "2D adversarial sum={sum} at {q:?}");
+        assert!(
+            (sum - 1.0).abs() <= 1e-5,
+            "2D adversarial sum={sum} at {q:?}"
+        );
     }
 
     // 精确命中采样点权重必须为 1.0。
@@ -435,7 +450,11 @@ fn dual_run_bit_for_bit_determinism_across_240_ticks() {
             0.0
         };
         let locked_on = (tick / 40) % 2 == 1;
-        let move_x = if tick == 90 { f32::NEG_INFINITY } else { phase.cos() };
+        let move_x = if tick == 90 {
+            f32::NEG_INFINITY
+        } else {
+            phase.cos()
+        };
         let move_y = phase.sin();
 
         for sm in [&mut sm_a, &mut sm_b] {
@@ -494,11 +513,20 @@ fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
 
         for _ in 0..30 {
             let _ = sm
-                .step_and_evaluate(1.0 / 60.0, &skeleton, &mut player, &mut pose, Mat4::IDENTITY)
+                .step_and_evaluate(
+                    1.0 / 60.0,
+                    &skeleton,
+                    &mut player,
+                    &mut pose,
+                    Mat4::IDENTITY,
+                )
                 .expect("PIE play step");
         }
 
-        assert!(sm.transition_count() > 0, "cycle {cycle}: expected transitions during PIE");
+        assert!(
+            sm.transition_count() > 0,
+            "cycle {cycle}: expected transitions during PIE"
+        );
         assert_ne!(
             sm.state_hash(),
             pre_pie_hash,
@@ -507,7 +535,10 @@ fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
 
         // 退出 PIE 第一步：彻底清零运行态（验证零残留）。
         sm.reset_pie_state();
-        assert!(sm.params().is_empty(), "cycle {cycle}: params must be cleared on reset");
+        assert!(
+            sm.params().is_empty(),
+            "cycle {cycle}: params must be cleared on reset"
+        );
         assert_eq!(sm.current_state(), Some("idle"));
         assert_eq!(sm.transition_count(), 0);
         assert!(sm.last_transition().is_none());

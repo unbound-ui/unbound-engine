@@ -16,8 +16,7 @@ pub mod state_machine;
 pub mod tween;
 
 pub use blend_tree::{
-    BlendSample1D, BlendSample2D, BlendSampleWeight, BlendTree1D, BlendTree2D,
-    blend_clips_weighted,
+    BlendSample1D, BlendSample2D, BlendSampleWeight, BlendTree1D, BlendTree2D, blend_clips_weighted,
 };
 pub use clip::{
     AnimationClip, AnimationEventMarker, CubicQuatKeyframe, CubicVec3Keyframe, Interpolation,

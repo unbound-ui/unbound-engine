@@ -1183,7 +1183,10 @@ fn compare_f32(actual: f32, op: CompareOp, threshold: f32) -> bool {
 mod tests {
     use unbound_engine_core::PieParticipant;
 
-    use super::{AnimParamValue, AnimationState, AnimationStateMachine, CompareOp, StateTransition, TransitionCondition};
+    use super::{
+        AnimParamValue, AnimationState, AnimationStateMachine, CompareOp, StateTransition,
+        TransitionCondition,
+    };
 
     #[test]
     fn float_params_sanitize_nan_and_infinities() {
@@ -1197,7 +1200,9 @@ mod tests {
         assert_eq!(sm.param("pos_inf"), Some(AnimParamValue::Float(0.0)));
         assert_eq!(sm.param("neg_inf"), Some(AnimParamValue::Float(0.0)));
         assert_eq!(
-            sm.param("neg_zero").and_then(AnimParamValue::as_float).map(f32::to_bits),
+            sm.param("neg_zero")
+                .and_then(AnimParamValue::as_float)
+                .map(f32::to_bits),
             Some(0.0_f32.to_bits())
         );
     }

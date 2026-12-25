@@ -733,7 +733,9 @@ mod tests {
         assert!((w[0].weight - 1.0).abs() < 1e-6);
 
         let mut tree = BlendTree1D::new();
-        tree.add_sample(2, 1.0).add_sample(0, 0.0).add_sample(1, 0.5);
+        tree.add_sample(2, 1.0)
+            .add_sample(0, 0.0)
+            .add_sample(1, 0.5);
         assert_eq!(tree.samples()[0].clip_index, 0);
         assert_eq!(tree.samples()[1].clip_index, 1);
         assert_eq!(tree.samples()[2].clip_index, 2);
@@ -759,7 +761,11 @@ mod tests {
     #[test]
     fn blend_tree_2d_guards_and_conserves_weight() {
         let empty = BlendTree2D::new();
-        assert!(empty.evaluate_weights(Vec2::new(f32::NAN, f32::INFINITY)).is_empty());
+        assert!(
+            empty
+                .evaluate_weights(Vec2::new(f32::NAN, f32::INFINITY))
+                .is_empty()
+        );
 
         let mut tree = BlendTree2D::new();
         tree.add_sample(0, Vec2::new(0.0, 0.0))
