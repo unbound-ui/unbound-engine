@@ -553,9 +553,38 @@ pub fn bake_navmesh(
             "cell_height_fraction must be positive and finite",
         ));
     }
+    if !config.walkable_climb.is_finite() || config.walkable_climb < 0.0 {
+        return Err(NavMeshError::InvalidBakeConfig(
+            "walkable_climb must be non-negative and finite",
+        ));
+    }
+    if !config.walkable_slope_angle_rad.is_finite()
+        || config.walkable_slope_angle_rad <= 0.0
+        || config.walkable_slope_angle_rad >= std::f32::consts::FRAC_PI_2
+    {
+        return Err(NavMeshError::InvalidBakeConfig(
+            "walkable_slope_angle_rad must be finite and within (0, PI/2)",
+        ));
+    }
+    if !config.detail_sample_dist.is_finite() || config.detail_sample_dist < 0.0 {
+        return Err(NavMeshError::InvalidBakeConfig(
+            "detail_sample_dist must be non-negative and finite",
+        ));
+    }
+    if !config.detail_sample_max_error.is_finite() || config.detail_sample_max_error < 0.0 {
+        return Err(NavMeshError::InvalidBakeConfig(
+            "detail_sample_max_error must be non-negative and finite",
+        ));
+    }
     if config.max_vertices_per_polygon < 3 {
         return Err(NavMeshError::InvalidBakeConfig(
             "max_vertices_per_polygon must be at least 3",
+        ));
+    }
+
+    if geometry.vertices.iter().any(|v| !v.is_finite()) {
+        return Err(NavMeshError::InvalidBakeConfig(
+            "input geometry contains non-finite vertex coordinates",
         ));
     }
 
@@ -826,6 +855,20 @@ pub enum NavPathStep {
     },
 }
 
+/// 跨区域或越界目标路径查询的确定性回退结果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum NavPathFallbackResult {
+    /// 成功找到直达目标的完整路径。
+    Complete(Vec<NavPathStep>),
+    /// 目标不可达或不在导航网格上，已确定性回退至距离目标最近的可达点。
+    PartialFallback {
+        /// 从起点到回退目标点的合法路径步骤。
+        steps: Vec<NavPathStep>,
+        /// 确定性解析得到的最近可达落点。
+        fallback_target: Vec3,
+    },
+}
+
 /// `AnimationLink` 四态穿越状态机（支持受击/死亡/PIE 退出时安全打断回落）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnimationLinkPhase {
@@ -972,6 +1015,7 @@ struct NavAgentEntry {
     link_phase: AnimationLinkPhase,
     last_anchor_pos: Vec3,
     stall_ticks: u32,
+    deadlock_attempt: u32,
     deadlock_mode: DeadlockMode,
     desired_velocity_override: Option<Vec3>,
 }
@@ -1019,6 +1063,7 @@ struct AgentPieSnapshot {
     link_phase: AnimationLinkPhase,
     last_anchor_pos: Vec3,
     stall_ticks: u32,
+    deadlock_attempt: u32,
     deadlock_mode: DeadlockMode,
     desired_velocity_override: Option<Vec3>,
 }
@@ -1127,10 +1172,12 @@ impl NavRuntime {
         translation: Vec3,
         rotation: f32,
     ) -> u64 {
+        let safe_translation = sanitize_vec3(translation);
+        let safe_rotation = sanitize_f32(rotation, 0.0);
         let island_id = self.archipelago.add_island(Island::new(
             LandmassTransform {
-                translation,
-                rotation,
+                translation: safe_translation,
+                rotation: safe_rotation,
             },
             Arc::clone(&mesh),
         ));
@@ -1140,8 +1187,8 @@ impl NavRuntime {
             IslandRecord {
                 id: island_id,
                 mesh,
-                translation,
-                rotation,
+                translation: safe_translation,
+                rotation: safe_rotation,
             },
         );
         handle
@@ -1157,7 +1204,7 @@ impl NavRuntime {
         }
     }
 
-    /// 注册跨越/攀爬 `AnimationLink`。
+    /// 注册跨越/攀爬 `AnimationLink`（非有限坐标归零，非有限或负成本自动清洗为 `0.0`）。
     pub fn add_animation_link(
         &mut self,
         start_edge: (Vec3, Vec3),
@@ -1166,11 +1213,14 @@ impl NavRuntime {
         cost: f32,
         bidirectional: bool,
     ) -> u64 {
+        let safe_start = (sanitize_vec3(start_edge.0), sanitize_vec3(start_edge.1));
+        let safe_end = (sanitize_vec3(end_edge.0), sanitize_vec3(end_edge.1));
+        let safe_cost = sanitize_non_negative_cost(cost);
         let link_id = self.archipelago.add_animation_link(AnimationLink {
-            start_edge,
-            end_edge,
+            start_edge: safe_start,
+            end_edge: safe_end,
             kind,
-            cost,
+            cost: safe_cost,
             bidirectional,
         });
         let handle = self.alloc_handle();
@@ -1178,10 +1228,10 @@ impl NavRuntime {
             handle,
             AnimationLinkRecord {
                 id: link_id,
-                start_edge,
-                end_edge,
+                start_edge: safe_start,
+                end_edge: safe_end,
                 kind,
-                cost,
+                cost: safe_cost,
                 bidirectional,
             },
         );
@@ -1200,27 +1250,30 @@ impl NavRuntime {
         }
     }
 
-    /// 添加导航代理并返回确定性句柄。
+    /// 添加导航代理并返回确定性句柄（非有限坐标或非法半径/速度会被安全清洗）。
     pub fn add_agent(&mut self, position: Vec3, config: NavAgentConfig) -> u64 {
+        let safe_position = sanitize_vec3(position);
+        let safe_config = sanitize_agent_config(config);
         let mut agent = Agent::create(
-            position,
+            safe_position,
             Vec3::ZERO,
-            config.radius,
-            config.desired_speed,
-            config.max_speed,
+            safe_config.radius,
+            safe_config.desired_speed,
+            safe_config.max_speed,
         );
         agent.target_reached_condition =
-            TargetReachedCondition::Distance(config.target_reached_distance);
+            TargetReachedCondition::Distance(safe_config.target_reached_distance);
         let id = self.archipelago.add_agent(agent);
         let handle = self.alloc_handle();
         self.agents.insert(
             handle,
             NavAgentEntry {
                 id,
-                config,
+                config: safe_config,
                 link_phase: AnimationLinkPhase::Idle,
-                last_anchor_pos: position,
+                last_anchor_pos: safe_position,
                 stall_ticks: 0,
+                deadlock_attempt: 0,
                 deadlock_mode: DeadlockMode::None,
                 desired_velocity_override: None,
             },
@@ -1238,12 +1291,13 @@ impl NavRuntime {
         }
     }
 
-    /// 设置或清空代理的目标坐标。
+    /// 设置或清空代理的目标坐标（非有限目标坐标会被清洗为 `None`，防止向底层寻路注入 `NaN`/`Inf`）。
     pub fn set_agent_target(
         &mut self,
         agent_handle: u64,
         target: Option<Vec3>,
     ) -> Result<(), NavMeshError> {
+        let safe_target = target.filter(|t| t.is_finite());
         let entry = self
             .agents
             .get_mut(&agent_handle)
@@ -1252,14 +1306,15 @@ impl NavRuntime {
             .archipelago
             .get_agent_mut(entry.id)
             .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
-        agent.current_target = target;
+        agent.current_target = safe_target;
         entry.stall_ticks = 0;
+        entry.deadlock_attempt = 0;
         entry.deadlock_mode = DeadlockMode::None;
         entry.desired_velocity_override = None;
         Ok(())
     }
 
-    /// 同步代理当前世界位置与速度（每帧在 `step` 之前由玩法或 KCC 回写）。
+    /// 同步代理当前世界位置与速度（每帧在 `step` 之前由玩法或 KCC 回写；非有限值会被安全清洗）。
     pub fn sync_agent_state(
         &mut self,
         agent_handle: u64,
@@ -1274,8 +1329,12 @@ impl NavRuntime {
             .archipelago
             .get_agent_mut(entry.id)
             .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
-        agent.position = position;
-        agent.velocity = velocity;
+        if position.is_finite() {
+            agent.position = position;
+        } else if !agent.position.is_finite() {
+            agent.position = sanitize_vec3(entry.last_anchor_pos);
+        }
+        agent.velocity = sanitize_vec3(velocity);
         Ok(())
     }
 
@@ -1283,26 +1342,36 @@ impl NavRuntime {
     #[must_use]
     pub fn clamp_position_to_navmesh(&self, candidate: Vec3, fallback: Vec3) -> Vec3 {
         let dist = &self.archipelago.archipelago_options.point_sample_distance;
+        let safe_fallback = sanitize_vec3(fallback);
+        if !candidate.is_finite() {
+            return self
+                .archipelago
+                .sample_point(safe_fallback, dist)
+                .map_or(safe_fallback, |p| sanitize_vec3(p.point()));
+        }
+
         if let Ok(sampled) = self.archipelago.sample_point(candidate, dist) {
-            let snapped = sampled.point();
-            let midpoint = fallback.lerp(snapped, 0.5);
-            if self.archipelago.sample_point(midpoint, dist).is_ok() {
+            let snapped = sanitize_vec3(sampled.point());
+            let midpoint = safe_fallback.lerp(snapped, 0.5);
+            if midpoint.is_finite() && self.archipelago.sample_point(midpoint, dist).is_ok() {
                 return snapped;
             }
         }
 
-        // 候选点已越出常规采样容差或跨过墙体缝隙，沿 `fallback -> candidate` 确定性二分回拉。
+        // 候选点已越出常规采样容差或跨过墙体缝隙，沿 `safe_fallback -> candidate` 确定性二分回拉。
         let mut lo = 0.0_f32;
         let mut hi = 1.0_f32;
         let mut best = self
             .archipelago
-            .sample_point(fallback, dist)
-            .map_or(fallback, |p| p.point());
+            .sample_point(safe_fallback, dist)
+            .map_or(safe_fallback, |p| sanitize_vec3(p.point()));
         for _ in 0..BOUNDARY_CLAMP_BISECT_STEPS {
             let mid_t = (lo + hi) * 0.5;
-            let probe = fallback.lerp(candidate, mid_t);
-            if let Ok(sampled) = self.archipelago.sample_point(probe, dist) {
-                best = sampled.point();
+            let probe = safe_fallback.lerp(candidate, mid_t);
+            if probe.is_finite()
+                && let Ok(sampled) = self.archipelago.sample_point(probe, dist)
+            {
+                best = sanitize_vec3(sampled.point());
                 lo = mid_t;
             } else {
                 hi = mid_t;
@@ -1329,15 +1398,22 @@ impl NavRuntime {
                 .map_or(entry.last_anchor_pos, |a| a.position);
             (
                 entry.id,
-                prev,
+                sanitize_vec3(prev),
                 matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. }),
             )
         };
 
-        let clamped = if is_traversing || self.islands.is_empty() {
+        let safe_position = if position.is_finite() {
             position
         } else {
-            self.clamp_position_to_navmesh(position, prev_pos)
+            prev_pos
+        };
+        let safe_velocity = sanitize_vec3(velocity);
+
+        let clamped = if is_traversing || self.islands.is_empty() {
+            safe_position
+        } else {
+            self.clamp_position_to_navmesh(safe_position, prev_pos)
         };
 
         let agent = self
@@ -1345,7 +1421,7 @@ impl NavRuntime {
             .get_agent_mut(agent_id)
             .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
         agent.position = clamped;
-        agent.velocity = velocity;
+        agent.velocity = safe_velocity;
         Ok(clamped)
     }
 
@@ -1369,12 +1445,14 @@ impl NavRuntime {
                 .archipelago
                 .get_agent(entry.id)
                 .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
-            let vel = entry
-                .desired_velocity_override
-                .unwrap_or_else(|| *agent.get_desired_velocity());
+            let vel = sanitize_vec3(
+                entry
+                    .desired_velocity_override
+                    .unwrap_or_else(|| *agent.get_desired_velocity()),
+            );
             (
                 entry.id,
-                agent.position,
+                sanitize_vec3(agent.position),
                 vel,
                 matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. }),
             )
@@ -1384,13 +1462,13 @@ impl NavRuntime {
             return Ok(current_pos);
         }
 
-        let candidate = current_pos + desired_vel * dt;
+        let candidate = sanitize_vec3(current_pos + desired_vel * dt);
         let clamped = if self.islands.is_empty() {
             candidate
         } else {
             self.clamp_position_to_navmesh(candidate, current_pos)
         };
-        let effective_vel = (clamped - current_pos) / dt;
+        let effective_vel = sanitize_vec3((clamped - current_pos) / dt);
 
         let agent = self
             .archipelago
@@ -1437,6 +1515,7 @@ impl NavRuntime {
             .get_mut(&agent_handle)
             .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
         entry.stall_ticks = 0;
+        entry.deadlock_attempt = 0;
         entry.deadlock_mode = DeadlockMode::None;
         entry.desired_velocity_override = None;
         entry.last_anchor_pos = recovered;
@@ -1447,8 +1526,13 @@ impl NavRuntime {
         Ok(recovered)
     }
 
-    /// 在 NavMesh 上采样最近合法点。
+    /// 在 NavMesh 上采样最近合法点（非有限坐标直接返回 `SamplePointFailed`）。
     pub fn sample_point(&self, point: Vec3) -> Result<Vec3, NavMeshError> {
+        if !point.is_finite() {
+            return Err(NavMeshError::SamplePointFailed(
+                "non-finite sample point".to_string(),
+            ));
+        }
         let sampled = self
             .archipelago
             .sample_point(
@@ -1456,11 +1540,16 @@ impl NavRuntime {
                 &self.archipelago.archipelago_options.point_sample_distance,
             )
             .map_err(|err| NavMeshError::SamplePointFailed(err.to_string()))?;
-        Ok(sampled.point())
+        Ok(sanitize_vec3(sampled.point()))
     }
 
-    /// 执行一次性路径查询（支持跨越 `AnimationLink`）。
+    /// 执行一次性路径查询（支持跨越 `AnimationLink`，前置拦截非有限坐标）。
     pub fn find_path(&self, start: Vec3, end: Vec3) -> Result<Vec<NavPathStep>, NavMeshError> {
+        if !start.is_finite() || !end.is_finite() {
+            return Err(NavMeshError::SamplePointFailed(
+                "non-finite path query coordinate".to_string(),
+            ));
+        }
         let dist = &self.archipelago.archipelago_options.point_sample_distance;
         let start_sampled = self
             .archipelago
@@ -1485,18 +1574,109 @@ impl NavRuntime {
         Ok(steps
             .into_iter()
             .map(|step| match step {
-                PathStep::Waypoint(point) => NavPathStep::Waypoint(point),
+                PathStep::Waypoint(point) => NavPathStep::Waypoint(sanitize_vec3(point)),
                 PathStep::AnimationLink {
                     start_point,
                     end_point,
                     link_id,
                 } => NavPathStep::AnimationLink {
-                    start_point,
-                    end_point,
+                    start_point: sanitize_vec3(start_point),
+                    end_point: sanitize_vec3(end_point),
                     link_handle: self.link_id_to_handle.get(&link_id).copied(),
                 },
             })
             .collect())
+    }
+
+    /// 执行带跨区域失败回退的确定性路径查询。
+    ///
+    /// 若 `start -> end` 直连或跨 `AnimationLink` 可达则返回 [`NavPathFallbackResult::Complete`]；
+    /// 若目标位于断开区域或越出导航网格，则在 `start` 所在连通区域内确定性搜索最接近 `end` 的可达落点，
+    /// 返回 [`NavPathFallbackResult::PartialFallback`]（无任何非有限输出或 panic）。
+    pub fn find_path_with_fallback(
+        &self,
+        start: Vec3,
+        end: Vec3,
+    ) -> Result<NavPathFallbackResult, NavMeshError> {
+        if !start.is_finite() || !end.is_finite() {
+            return Err(NavMeshError::SamplePointFailed(
+                "non-finite path query coordinate".to_string(),
+            ));
+        }
+        if let Ok(steps) = self.find_path(start, end) {
+            return Ok(NavPathFallbackResult::Complete(steps));
+        }
+
+        let start_point = self.sample_point(start)?;
+        let delta = end - start_point;
+        let horizontal = Vec3::new(delta.x, 0.0, delta.z);
+        let horiz_len = horizontal.length();
+
+        let mut best_dist_sq = start_point.distance_squared(end);
+        let mut best_target = start_point;
+        let mut best_steps = vec![NavPathStep::Waypoint(start_point)];
+
+        if horiz_len > 1e-4 {
+            // 1. 沿主射线及确定性对称扇形偏转（0°、±30°、±60°）二分探索最远可达边界点。
+            const RAY_ANGLES_RAD: [f32; 5] = [
+                0.0,
+                std::f32::consts::FRAC_PI_6,
+                -std::f32::consts::FRAC_PI_6,
+                std::f32::consts::FRAC_PI_3,
+                -std::f32::consts::FRAC_PI_3,
+            ];
+            for angle in RAY_ANGLES_RAD {
+                let (sin_a, cos_a) = angle.sin_cos();
+                let rot_x = horizontal.x * cos_a - horizontal.z * sin_a;
+                let rot_z = horizontal.x * sin_a + horizontal.z * cos_a;
+                let ray_end =
+                    Vec3::new(start_point.x + rot_x, start_point.y, start_point.z + rot_z);
+
+                // 先沿射线做 8 段粗扫描找到最远可达段，再做 8 步二分精炼。
+                let mut lo = 0.0_f32;
+                let mut hi = 1.0_f32;
+                for step_idx in (1..=8_u32).rev() {
+                    let t = step_idx as f32 / 8.0;
+                    let probe = start_point.lerp(ray_end, t);
+                    if let Ok(candidate) = self.sample_point(probe)
+                        && let Ok(steps) = self.find_path(start_point, candidate)
+                    {
+                        lo = t;
+                        hi = ((step_idx + 1) as f32 / 8.0).min(1.0);
+                        let d_sq = candidate.distance_squared(end);
+                        if d_sq + 1e-5 < best_dist_sq {
+                            best_dist_sq = d_sq;
+                            best_target = candidate;
+                            best_steps = steps;
+                        }
+                        break;
+                    }
+                }
+
+                for _ in 0..8 {
+                    let mid = (lo + hi) * 0.5;
+                    let probe = start_point.lerp(ray_end, mid);
+                    if let Ok(candidate) = self.sample_point(probe)
+                        && let Ok(steps) = self.find_path(start_point, candidate)
+                    {
+                        lo = mid;
+                        let d_sq = candidate.distance_squared(end);
+                        if d_sq + 1e-5 < best_dist_sq {
+                            best_dist_sq = d_sq;
+                            best_target = candidate;
+                            best_steps = steps;
+                        }
+                    } else {
+                        hi = mid;
+                    }
+                }
+            }
+        }
+
+        Ok(NavPathFallbackResult::PartialFallback {
+            steps: best_steps,
+            fallback_target: best_target,
+        })
     }
 
     /// 推进一帧 `landmass` 寻路、ORCA 避障、窄门 30-tick 破死锁与 `AnimationLink` 状态同步。
@@ -1558,14 +1738,25 @@ impl NavRuntime {
 
             if agent.state() != AgentState::Moving {
                 entry.stall_ticks = 0;
+                entry.deadlock_attempt = 0;
                 entry.deadlock_mode = DeadlockMode::None;
-                entry.last_anchor_pos = agent.position;
+                entry.last_anchor_pos = sanitize_vec3(agent.position);
                 continue;
             }
 
-            let base = *agent.get_desired_velocity();
-            let to_target = horizontal_intent_dir(agent.position, base, agent.current_target);
+            let base = sanitize_vec3(*agent.get_desired_velocity());
+            let agent_pos = sanitize_vec3(agent.position);
+            let to_target = horizontal_intent_dir(agent_pos, base, agent.current_target);
             let active_mode = entry.deadlock_mode;
+            let active_attempt = entry.deadlock_attempt.saturating_sub(1);
+            let side_sign = if handle
+                .wrapping_add(u64::from(active_attempt))
+                .is_multiple_of(2)
+            {
+                1.0_f32
+            } else {
+                -1.0_f32
+            };
 
             match active_mode {
                 DeadlockMode::Yielding {
@@ -1578,12 +1769,12 @@ impl NavRuntime {
                         .iter()
                         .find(|s| s.handle == other_handle)
                         .is_none_or(|other| {
-                            let sep = agent.position.distance(other.position);
+                            let sep = agent_pos.distance(other.position);
                             let safe_dist = (agent.radius + other.radius) * 3.5;
                             let delta = Vec3::new(
-                                other.position.x - agent.position.x,
+                                other.position.x - agent_pos.x,
                                 0.0,
-                                other.position.z - agent.position.z,
+                                other.position.z - agent_pos.z,
                             );
                             let passed = other.state == AgentState::ReachedTarget
                                 || (remaining_ticks <= DEADLOCK_YIELD_TICKS.saturating_sub(8)
@@ -1595,7 +1786,7 @@ impl NavRuntime {
                     if cleared || remaining_ticks <= 1 {
                         entry.deadlock_mode = DeadlockMode::None;
                         entry.stall_ticks = 0;
-                        entry.last_anchor_pos = agent.position;
+                        entry.last_anchor_pos = agent_pos;
                     } else {
                         entry.deadlock_mode = DeadlockMode::Yielding {
                             remaining_ticks: remaining_ticks - 1,
@@ -1603,7 +1794,7 @@ impl NavRuntime {
                             retreat_dir,
                         };
                         entry.desired_velocity_override =
-                            Some(retreat_dir * (agent.desired_speed * 0.95));
+                            Some(sanitize_vec3(retreat_dir * (agent.desired_speed * 0.95)));
                     }
                     continue;
                 }
@@ -1614,17 +1805,19 @@ impl NavRuntime {
                     if remaining_ticks <= 1 {
                         entry.deadlock_mode = DeadlockMode::None;
                         entry.stall_ticks = 0;
-                        entry.last_anchor_pos = agent.position;
+                        entry.last_anchor_pos = agent_pos;
                     } else {
                         entry.deadlock_mode = DeadlockMode::Proceeding {
                             remaining_ticks: remaining_ticks - 1,
                             other_handle,
                         };
                         if to_target.length_squared() > 1e-6 {
-                            let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                            let side = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
-                            let drive = (to_target * 0.96 + side * 0.28).normalize_or_zero()
-                                * agent.desired_speed;
+                            let side =
+                                Vec3::new(-to_target.z * side_sign, 0.0, to_target.x * side_sign);
+                            let drive = sanitize_vec3(
+                                (to_target * 0.96 + side * 0.28).normalize_or_zero()
+                                    * agent.desired_speed,
+                            );
                             entry.desired_velocity_override = Some(drive);
                         }
                     }
@@ -1634,7 +1827,7 @@ impl NavRuntime {
                     if remaining_ticks <= 1 {
                         entry.deadlock_mode = DeadlockMode::None;
                         entry.stall_ticks = 0;
-                        entry.last_anchor_pos = agent.position;
+                        entry.last_anchor_pos = agent_pos;
                     } else {
                         entry.deadlock_mode = DeadlockMode::TangentialNudge {
                             remaining_ticks: remaining_ticks - 1,
@@ -1643,10 +1836,11 @@ impl NavRuntime {
                             let speed = Vec3::new(base.x, 0.0, base.z)
                                 .length()
                                 .max(agent.desired_speed * 0.6);
-                            let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                            let tangent = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
-                            let nudged =
-                                (to_target * 0.8 + tangent * 0.6).normalize_or_zero() * speed;
+                            let tangent =
+                                Vec3::new(-to_target.z * side_sign, 0.0, to_target.x * side_sign);
+                            let nudged = sanitize_vec3(
+                                (to_target * 0.8 + tangent * 0.6).normalize_or_zero() * speed,
+                            );
                             entry.desired_velocity_override = Some(nudged);
                         }
                     }
@@ -1658,11 +1852,11 @@ impl NavRuntime {
             let opposing = find_opposing_blocker(
                 &self.step_snapshots,
                 handle,
-                agent.position,
+                agent_pos,
                 agent.radius,
                 to_target,
             );
-            let moved = agent.position.distance(entry.last_anchor_pos);
+            let moved = agent_pos.distance(entry.last_anchor_pos);
             let effective_eps = if opposing.is_some() {
                 STALL_DISTANCE_EPSILON * 2.5
             } else {
@@ -1672,18 +1866,28 @@ impl NavRuntime {
                 entry.stall_ticks = entry.stall_ticks.saturating_add(1);
             } else {
                 entry.stall_ticks = 0;
-                entry.last_anchor_pos = agent.position;
+                entry.deadlock_attempt = 0;
+                entry.last_anchor_pos = agent_pos;
             }
 
             // 连续 30 Tick 有效前进不足时，确定性判定让行 / 优先通行 / 切向偏置破死锁。
             if entry.stall_ticks >= DEADLOCK_STALL_TICKS {
                 self.deadlock_break_count = self.deadlock_break_count.saturating_add(1);
+                let next_sign = if handle
+                    .wrapping_add(u64::from(entry.deadlock_attempt))
+                    .is_multiple_of(2)
+                {
+                    1.0_f32
+                } else {
+                    -1.0_f32
+                };
+                entry.deadlock_attempt = entry.deadlock_attempt.saturating_add(1);
                 if let Some(other) = opposing {
                     if handle > other.handle {
                         let away = Vec3::new(
-                            agent.position.x - other.position.x,
+                            agent_pos.x - other.position.x,
                             0.0,
-                            agent.position.z - other.position.z,
+                            agent_pos.z - other.position.z,
                         )
                         .normalize_or_zero();
                         let back = if away.length_squared() > 1e-6 {
@@ -1691,26 +1895,28 @@ impl NavRuntime {
                         } else {
                             -to_target
                         };
-                        let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                        let side = Vec3::new(-back.z * sign, 0.0, back.x * sign);
-                        let retreat_dir = (back * 0.85 + side * 0.52).normalize_or_zero();
+                        let side = Vec3::new(-back.z * next_sign, 0.0, back.x * next_sign);
+                        let retreat_dir =
+                            sanitize_vec3((back * 0.85 + side * 0.52).normalize_or_zero());
                         entry.deadlock_mode = DeadlockMode::Yielding {
                             remaining_ticks: DEADLOCK_YIELD_TICKS,
                             other_handle: other.handle,
                             retreat_dir,
                         };
                         entry.desired_velocity_override =
-                            Some(retreat_dir * (agent.desired_speed * 0.95));
+                            Some(sanitize_vec3(retreat_dir * (agent.desired_speed * 0.95)));
                     } else {
                         entry.deadlock_mode = DeadlockMode::Proceeding {
                             remaining_ticks: DEADLOCK_PROCEED_TICKS,
                             other_handle: other.handle,
                         };
                         if to_target.length_squared() > 1e-6 {
-                            let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                            let side = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
-                            let drive = (to_target * 0.96 + side * 0.28).normalize_or_zero()
-                                * agent.desired_speed;
+                            let side =
+                                Vec3::new(-to_target.z * next_sign, 0.0, to_target.x * next_sign);
+                            let drive = sanitize_vec3(
+                                (to_target * 0.96 + side * 0.28).normalize_or_zero()
+                                    * agent.desired_speed,
+                            );
                             entry.desired_velocity_override = Some(drive);
                         }
                     }
@@ -1718,9 +1924,10 @@ impl NavRuntime {
                     let speed = Vec3::new(base.x, 0.0, base.z)
                         .length()
                         .max(agent.desired_speed * 0.6);
-                    let sign = if handle % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                    let tangent = Vec3::new(-to_target.z * sign, 0.0, to_target.x * sign);
-                    let nudged = (to_target * 0.8 + tangent * 0.6).normalize_or_zero() * speed;
+                    let tangent = Vec3::new(-to_target.z * next_sign, 0.0, to_target.x * next_sign);
+                    let nudged = sanitize_vec3(
+                        (to_target * 0.8 + tangent * 0.6).normalize_or_zero() * speed,
+                    );
                     entry.deadlock_mode = DeadlockMode::TangentialNudge {
                         remaining_ticks: DEADLOCK_NUDGE_TICKS,
                     };
@@ -1774,6 +1981,7 @@ impl NavRuntime {
             progress: 0.0,
         };
         entry.stall_ticks = 0;
+        entry.deadlock_attempt = 0;
         entry.deadlock_mode = DeadlockMode::None;
         entry.desired_velocity_override = None;
         Ok(())
@@ -1893,6 +2101,7 @@ impl NavRuntime {
         };
         entry.last_anchor_pos = recovered;
         entry.stall_ticks = 0;
+        entry.deadlock_attempt = 0;
         entry.deadlock_mode = DeadlockMode::None;
         entry.desired_velocity_override = None;
         Ok(recovered)
@@ -1903,11 +2112,11 @@ impl NavRuntime {
     pub fn desired_velocity(&self, agent_handle: u64) -> Option<Vec3> {
         let entry = self.agents.get(&agent_handle)?;
         if let Some(overridden) = entry.desired_velocity_override {
-            return Some(overridden);
+            return Some(sanitize_vec3(overridden));
         }
         self.archipelago
             .get_agent(entry.id)
-            .map(|agent| *agent.get_desired_velocity())
+            .map(|agent| sanitize_vec3(*agent.get_desired_velocity()))
     }
 
     /// 读取代理当前世界位置。
@@ -2033,6 +2242,7 @@ impl PieParticipant for NavRuntime {
                     link_phase: entry.link_phase,
                     last_anchor_pos: entry.last_anchor_pos,
                     stall_ticks: entry.stall_ticks,
+                    deadlock_attempt: entry.deadlock_attempt,
                     deadlock_mode: entry.deadlock_mode,
                     desired_velocity_override: entry.desired_velocity_override,
                 })
@@ -2062,6 +2272,8 @@ impl PieParticipant for NavRuntime {
         self.next_handle = 1;
         self.deadlock_break_count = 0;
         self.step_snapshots.clear();
+        // 冲刷底层 `landmass::Archipelago` 脏状态，确保 PIE 复位零残留。
+        self.archipelago.update(1.0 / 60.0);
     }
 
     fn restore_pie_snapshot(&mut self) {
@@ -2133,6 +2345,7 @@ impl PieParticipant for NavRuntime {
                     link_phase: snap.link_phase,
                     last_anchor_pos: snap.last_anchor_pos,
                     stall_ticks: snap.stall_ticks,
+                    deadlock_attempt: snap.deadlock_attempt,
                     deadlock_mode: snap.deadlock_mode,
                     desired_velocity_override: snap.desired_velocity_override,
                 },
@@ -2185,6 +2398,9 @@ impl PieParticipant for NavRuntime {
             hasher.update(&normalize_f32_bits(entry.config.max_speed).to_le_bytes());
             hash_vec3(&mut hasher, entry.last_anchor_pos);
             hasher.update(&entry.stall_ticks.to_le_bytes());
+            if entry.deadlock_attempt != 0 {
+                hasher.update(&entry.deadlock_attempt.to_le_bytes());
+            }
             hash_link_phase(&mut hasher, entry.link_phase);
             hash_deadlock_mode(&mut hasher, entry.deadlock_mode);
             match entry.desired_velocity_override {
@@ -2198,6 +2414,65 @@ impl PieParticipant for NavRuntime {
             }
         }
         *hasher.finalize().as_bytes()
+    }
+}
+
+/// 将非有限浮点值清洗为默认回退值，并将 `-0.0` 规范化为 `0.0`。
+#[inline]
+fn sanitize_f32(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        if value == 0.0 { 0.0 } else { value }
+    } else {
+        fallback
+    }
+}
+
+/// 清洗三维向量：非有限分量归 `0.0`，`-0.0` 规范化为 `0.0`。
+#[inline]
+fn sanitize_vec3(v: Vec3) -> Vec3 {
+    Vec3::new(
+        sanitize_f32(v.x, 0.0),
+        sanitize_f32(v.y, 0.0),
+        sanitize_f32(v.z, 0.0),
+    )
+}
+
+/// 清洗非负代价：非有限或负值归 `0.0`。
+#[inline]
+fn sanitize_non_negative_cost(cost: f32) -> f32 {
+    if cost.is_finite() && cost > 0.0 {
+        cost
+    } else {
+        0.0
+    }
+}
+
+/// 清洗导航代理配置，避免向 `landmass` 传入零/负/非有限半径或速度。
+fn sanitize_agent_config(config: NavAgentConfig) -> NavAgentConfig {
+    let default = NavAgentConfig::default();
+    let radius = if config.radius.is_finite() && config.radius > 0.0 {
+        config.radius
+    } else {
+        default.radius
+    };
+    let desired_speed = if config.desired_speed.is_finite() && config.desired_speed >= 0.0 {
+        config.desired_speed
+    } else {
+        0.0
+    };
+    let max_speed = if config.max_speed.is_finite() && config.max_speed >= desired_speed {
+        config.max_speed
+    } else {
+        desired_speed
+    };
+    let target_reached_distance = config
+        .target_reached_distance
+        .filter(|d| d.is_finite() && *d >= 0.0);
+    NavAgentConfig {
+        radius,
+        desired_speed,
+        max_speed,
+        target_reached_distance,
     }
 }
 
