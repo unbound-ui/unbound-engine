@@ -87,10 +87,9 @@ impl TickInputEvent {
                     pressed: p2,
                 },
             ) => b1 == b2 && p1 == p2,
-            (
-                RawInputEvent::MouseDelta { delta: d1 },
-                RawInputEvent::MouseDelta { delta: d2 },
-            ) => d1.x.to_bits() == d2.x.to_bits() && d1.y.to_bits() == d2.y.to_bits(),
+            (RawInputEvent::MouseDelta { delta: d1 }, RawInputEvent::MouseDelta { delta: d2 }) => {
+                d1.x.to_bits() == d2.x.to_bits() && d1.y.to_bits() == d2.y.to_bits()
+            }
             (
                 RawInputEvent::GamepadConnected { id: a },
                 RawInputEvent::GamepadConnected { id: b },
@@ -262,11 +261,12 @@ impl InputReplayCodec {
         let mut current_tick = base_tick;
         for _ in 0..event_count_usize {
             let tick_delta = cursor.read_varint_u64()?;
-            current_tick = current_tick
-                .checked_add(tick_delta)
-                .ok_or(InputError::InvalidReplayHeader(
-                    "tick delta overflow in input stream",
-                ))?;
+            current_tick =
+                current_tick
+                    .checked_add(tick_delta)
+                    .ok_or(InputError::InvalidReplayHeader(
+                        "tick delta overflow in input stream",
+                    ))?;
             let event = decode_raw_event(&mut cursor)?;
             events.push(TickInputEvent {
                 tick: current_tick,
@@ -379,8 +379,9 @@ fn decode_raw_event(cursor: &mut StreamCursor<'_>) -> Result<RawInputEvent, Inpu
 
     match tag {
         0 => {
-            let code = key_code_from_u8(cursor.read_u8()?)
-                .ok_or(InputError::InvalidReplayHeader("invalid key code in stream"))?;
+            let code = key_code_from_u8(cursor.read_u8()?).ok_or(
+                InputError::InvalidReplayHeader("invalid key code in stream"),
+            )?;
             Ok(RawInputEvent::Key {
                 code,
                 pressed: flag,
@@ -529,9 +530,8 @@ impl<'a> StreamCursor<'a> {
 
     fn read_varint_u32(&mut self) -> Result<u32, InputError> {
         let val = self.read_varint_u64()?;
-        u32::try_from(val).map_err(|_| {
-            InputError::InvalidReplayHeader("varint u32 overflow in input stream")
-        })
+        u32::try_from(val)
+            .map_err(|_| InputError::InvalidReplayHeader("varint u32 overflow in input stream"))
     }
 }
 
@@ -769,9 +769,7 @@ const fn gamepad_axis_from_u8(raw: u8) -> Option<GamepadAxis> {
 mod tests {
     use unbound_engine_core::Vec2;
 
-    use super::{
-        INPUT_STREAM_VERSION, InputReplayCodec, InputStreamHeader, TickInputEvent,
-    };
+    use super::{INPUT_STREAM_VERSION, InputReplayCodec, InputStreamHeader, TickInputEvent};
     use crate::error::InputError;
     use crate::queue::RawInputEvent;
     use crate::types::{GamepadAxis, GamepadButton, GamepadId, KeyCode, MouseButton};
@@ -861,17 +859,14 @@ mod tests {
                     value: -0.75,
                 },
             ),
-            TickInputEvent::new(
-                106,
-                RawInputEvent::WindowFocusChanged { focused: false },
-            ),
+            TickInputEvent::new(106, RawInputEvent::WindowFocusChanged { focused: false }),
             TickInputEvent::new(107, RawInputEvent::GamepadDisconnected { id: GamepadId(2) }),
         ];
 
-        let encoded = InputReplayCodec::encode(&events)
-            .unwrap_or_else(|err| panic!("encode failed: {err}"));
-        let decoded = InputReplayCodec::decode(&encoded)
-            .unwrap_or_else(|err| panic!("decode failed: {err}"));
+        let encoded =
+            InputReplayCodec::encode(&events).unwrap_or_else(|err| panic!("encode failed: {err}"));
+        let decoded =
+            InputReplayCodec::decode(&encoded).unwrap_or_else(|err| panic!("decode failed: {err}"));
         assert_eq!(decoded.len(), events.len());
         for (a, b) in events.iter().zip(decoded.iter()) {
             assert!(a.bit_eq(b));
