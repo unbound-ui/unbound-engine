@@ -856,6 +856,14 @@ impl World {
         }
     }
 
+    /// 按提交序列号顺序执行确定性延迟命令队列 [`crate::commands::WorldCommandQueue`] 中的全部结构变更。
+    pub fn flush_command_queue(
+        &mut self,
+        queue: &mut crate::commands::WorldCommandQueue,
+    ) -> crate::commands::CommandFlushReport {
+        queue.flush(self)
+    }
+
     /// 按 `Entity::to_bits()` 升序返回全部存活实体，彻底消除 Archetype 存储顺序差异。
     #[must_use]
     pub fn entities_sorted(&self) -> Vec<Entity> {
