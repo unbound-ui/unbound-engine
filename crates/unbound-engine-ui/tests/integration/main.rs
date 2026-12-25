@@ -11,6 +11,8 @@
 //! 5. Repeated PIE enter/exit snapshot rollback (including panic-abort recovery), locked-key
 //!    teardown, and batch 3D anchor + multi-resolution safe-area integration APIs.
 
+mod w4_focus_and_projection;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};

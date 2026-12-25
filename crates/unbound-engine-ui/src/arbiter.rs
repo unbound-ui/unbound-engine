@@ -10,7 +10,7 @@ use unbound_app::{AppKey, PointerButton};
 use unbound_engine_core::{DeterministicHasher, Vec2};
 use unbound_widgets::{HitTest, ViewportOverlayRegion};
 
-use crate::stack::UiScreenStack;
+use crate::stack::{UiInputSourceKind, UiScreenStack};
 
 /// Deterministic key/button token tracked by `swallowed_until_released`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -301,6 +301,103 @@ impl UiInputArbiter {
             InputRouteTarget::Game
         }
     }
+
+    /// 仲裁指针事件并在事件被 UI 消费且未被吞噬时同步 `stack` 的活跃输入源为 [`UiInputSourceKind::Mouse`]。
+    ///
+    /// 优先级契约：`Swallowed` > 顶层交互 HUD 区域 (`HitTest::Hit`) > 阻断模态层 (`block_pointer_to_game`) > `Game`。
+    pub fn route_pointer_and_sync(
+        &mut self,
+        pos: Vec2,
+        button: Option<PointerButton>,
+        pressed: bool,
+        stack: &mut UiScreenStack,
+        overlays: &[ViewportOverlayRegion],
+    ) -> InputRouteTarget {
+        let target = self.route_pointer(pos, button, pressed, stack, overlays);
+        if matches!(target, InputRouteTarget::Ui { .. }) && (button.is_some() && pressed) {
+            stack.set_input_source(UiInputSourceKind::Mouse);
+        }
+        target
+    }
+
+    /// 仲裁数字键/手柄按键事件并在按键按下且未被吞噬、被 UI 消费时同步 `stack` 的活跃输入源。
+    ///
+    /// 优先级契约：`Swallowed` > 阻断模态层 (`block_keyboard_to_game` / `block_gamepad_to_game`) > `Game`。
+    pub fn route_digital_and_sync(
+        &mut self,
+        key: SwallowKey,
+        pressed: bool,
+        is_gamepad: bool,
+        stack: &mut UiScreenStack,
+    ) -> InputRouteTarget {
+        let target = self.route_digital(key, pressed, is_gamepad, stack);
+        if matches!(target, InputRouteTarget::Ui { .. }) && pressed {
+            let source = if is_gamepad {
+                UiInputSourceKind::Gamepad
+            } else {
+                UiInputSourceKind::Keyboard
+            };
+            stack.set_input_source(source);
+        }
+        target
+    }
+
+    /// 在单帧同时存在键鼠、手柄或触摸信号时，按确定性优先级与滞回策略裁决活跃 [`UiInputSourceKind`]。
+    ///
+    /// 优先级契约：
+    /// 1. 显式离散按键/点击（键盘、手柄按键、鼠标点击、触摸）优先于连续摇杆与被动指针移动；
+    ///    若当前活跃输入源本身也在本帧触发了离散输入，则保持当前源不闪烁（滞回），
+    ///    否则按 `Keyboard > Gamepad > Mouse > Touch` 确定性决胜。
+    /// 2. 活跃手柄摇杆（超过死区）优先于被动指针微动，防止手柄导航时鼠标误碰隐藏焦点框。
+    /// 3. 仅存在被动指针移动时切回 `Mouse`；无任何信号时维持 `current`。
+    #[must_use]
+    pub fn resolve_input_source(
+        &self,
+        current: UiInputSourceKind,
+        signals: FrameInputSignals,
+    ) -> UiInputSourceKind {
+        let discrete_sources = [
+            (signals.keyboard_discrete, UiInputSourceKind::Keyboard),
+            (signals.gamepad_discrete, UiInputSourceKind::Gamepad),
+            (signals.pointer_button_pressed, UiInputSourceKind::Mouse),
+            (signals.touch_active, UiInputSourceKind::Touch),
+        ];
+        if discrete_sources
+            .iter()
+            .any(|&(active, kind)| active && kind == current)
+        {
+            return current;
+        }
+        for (active, kind) in discrete_sources {
+            if active {
+                return kind;
+            }
+        }
+        if signals.gamepad_axis_active {
+            return UiInputSourceKind::Gamepad;
+        }
+        if signals.pointer_moved {
+            return UiInputSourceKind::Mouse;
+        }
+        current
+    }
+}
+
+/// 单帧多设备输入活跃信号，供 [`UiInputArbiter::resolve_input_source`] 做确定性优先级裁决。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct FrameInputSignals {
+    /// 本帧是否触发了键盘离散按键。
+    pub keyboard_discrete: bool,
+    /// 本帧是否触发了手柄离散按键。
+    pub gamepad_discrete: bool,
+    /// 本帧是否触发了鼠标/指针按键按下。
+    pub pointer_button_pressed: bool,
+    /// 本帧手柄摇杆是否超过有效死区。
+    pub gamepad_axis_active: bool,
+    /// 本帧是否发生被动鼠标指针移动。
+    pub pointer_moved: bool,
+    /// 本帧是否存在直接触摸输入。
+    pub touch_active: bool,
 }
 
 fn pick_topmost_overlay(pos: Vec2, overlays: &[ViewportOverlayRegion]) -> Option<u64> {
@@ -314,8 +411,22 @@ fn pick_topmost_overlay(pos: Vec2, overlays: &[ViewportOverlayRegion]) -> Option
         }
         let min_x = region.rect.origin.x;
         let min_y = region.rect.origin.y;
-        let max_x = min_x + region.rect.size.x;
-        let max_y = min_y + region.rect.size.y;
+        let width = region.rect.size.x;
+        let height = region.rect.size.y;
+        if !min_x.is_finite()
+            || !min_y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            continue;
+        }
+        let max_x = min_x + width;
+        let max_y = min_y + height;
+        if !max_x.is_finite() || !max_y.is_finite() {
+            continue;
+        }
         if pos.x >= min_x && pos.x <= max_x && pos.y >= min_y && pos.y <= max_y {
             let candidate = (region.z, region.node_id);
             if best.is_none_or(|cur| candidate > cur) {

@@ -11,7 +11,8 @@ use crate::projection::{
     CanvasScaler, EdgeIndicatorProjectedAnchor, ProjectedAnchor2D, REFERENCE_RESOLUTION,
     SafeAreaProjectedAnchor, ScalePolicy, ScreenLayoutMetrics, UiPassOrder, UiRenderPassContract,
     WorldAnchor3D, extract_ecs_world_anchors, project_world_anchor_with_edge_indicator,
-    project_world_anchors_batch, project_world_to_screen,
+    project_world_anchors_batch, project_world_anchors_with_edge_indicator_batch,
+    project_world_to_screen,
 };
 use crate::stack::{UiScreenStack, UiScreenStackSnapshot};
 
@@ -272,6 +273,18 @@ impl UiRuntime {
     ) -> EdgeIndicatorProjectedAnchor {
         let metrics = self.layout_metrics();
         project_world_anchor_with_edge_indicator(anchor, view_proj, &metrics, padding)
+    }
+
+    /// 批量将 3D 世界锚点投影为带离屏边缘钳制与指向角的指示器结果，按 `anchor.id` 确定性排序。
+    pub fn project_world_anchors_with_edge_indicators(
+        &self,
+        anchors: &[WorldAnchor3D],
+        view_proj: Mat4,
+        padding: Vec2,
+        out: &mut Vec<EdgeIndicatorProjectedAnchor>,
+    ) {
+        let metrics = self.layout_metrics();
+        project_world_anchors_with_edge_indicator_batch(anchors, view_proj, &metrics, padding, out);
     }
 
     /// Looks up a projected anchor by `id` from the latest `RenderExtract` batch via binary search.

@@ -151,10 +151,7 @@ impl ScreenLayoutMetrics {
     /// Returns the bottom-right corner of the usable safe area in logical canvas coordinates.
     #[must_use]
     pub fn safe_area_max(&self) -> Vec2 {
-        Vec2::new(
-            self.safe_area_rect[0] + self.safe_area_rect[2],
-            self.safe_area_rect[1] + self.safe_area_rect[3],
-        )
+        sanitized_safe_bounds(self.safe_area_rect).1
     }
 
     /// Returns `true` when `logical_pos` is finite and lies inside the usable safe area.
@@ -163,8 +160,7 @@ impl ScreenLayoutMetrics {
         if !logical_pos.is_finite() {
             return false;
         }
-        let min = self.safe_area_min();
-        let max = self.safe_area_max();
+        let (min, max) = sanitized_safe_bounds(self.safe_area_rect);
         logical_pos.x >= min.x
             && logical_pos.x <= max.x
             && logical_pos.y >= min.y
@@ -222,9 +218,10 @@ impl ScreenLayoutMetrics {
         } else {
             0.5
         };
+        let (min, max) = sanitized_safe_bounds(self.safe_area_rect);
         Vec2::new(
-            self.safe_area_rect[0] + self.safe_area_rect[2] * nx,
-            self.safe_area_rect[1] + self.safe_area_rect[3] * ny,
+            min.x + (max.x - min.x) * nx,
+            min.y + (max.y - min.y) * ny,
         )
     }
 }
@@ -296,7 +293,12 @@ impl CanvasScaler {
                 } else {
                     1.0
                 };
-                (scale, clean_viewport / scale, Vec2::ZERO)
+                let logical = clean_viewport / scale;
+                if logical.is_finite() && logical.x > 0.0 && logical.y > 0.0 {
+                    (scale, logical, Vec2::ZERO)
+                } else {
+                    (1.0, self.reference_resolution, Vec2::ZERO)
+                }
             }
             ScalePolicy::Integer => {
                 let scale = if raw_scale.is_finite() && raw_scale >= 1.0 {
@@ -525,6 +527,17 @@ pub fn clamp_to_viewport_margin(pos: Vec2, viewport_size: Vec2, margin: Vec2) ->
 /// Interpolates a 3D world position between `prev` and `current` using `RenderExtract` `alpha`.
 #[must_use]
 pub fn interpolate_world_position(prev: Vec3, current: Vec3, alpha: f32) -> Vec3 {
+    let prev_ok = prev.is_finite();
+    let curr_ok = current.is_finite();
+    if !prev_ok && !curr_ok {
+        return Vec3::ZERO;
+    }
+    if !prev_ok {
+        return current;
+    }
+    if !curr_ok {
+        return prev;
+    }
     let t = if alpha.is_finite() {
         alpha.clamp(0.0, 1.0)
     } else {
@@ -533,13 +546,11 @@ pub fn interpolate_world_position(prev: Vec3, current: Vec3, alpha: f32) -> Vec3
     if t <= 0.0 {
         return prev;
     }
-    if t >= 1.0 || !prev.is_finite() {
+    if t >= 1.0 {
         return current;
     }
-    if !current.is_finite() {
-        return prev;
-    }
-    prev.lerp(current, t)
+    let lerped = prev.lerp(current, t);
+    if lerped.is_finite() { lerped } else { current }
 }
 
 /// Projects a 3D world coordinate into 2D logical UI coordinates using a right-handed Vulkan
@@ -836,29 +847,39 @@ pub fn project_world_anchor_with_edge_indicator(
         };
     }
 
-    let raw_dir = if projected.visible {
-        projected.screen_position - center
-    } else if anchor.fallback_world_pos.is_finite() && anchor.world_offset.is_finite() {
+    let clip_fallback_dir = || -> Vec2 {
+        if !anchor.fallback_world_pos.is_finite() || !anchor.world_offset.is_finite() {
+            return Vec2::ZERO;
+        }
         let target = anchor.fallback_world_pos + anchor.world_offset;
-        if target.is_finite()
-            && metrics.logical_canvas_size.is_finite()
-            && metrics.logical_canvas_size.x > 0.0
-            && metrics.logical_canvas_size.y > 0.0
+        if !target.is_finite()
+            || !metrics.logical_canvas_size.is_finite()
+            || metrics.logical_canvas_size.x <= 0.0
+            || metrics.logical_canvas_size.y <= 0.0
         {
-            let clip = view_proj * Vec4::new(target.x, target.y, target.z, 1.0);
-            if clip.x.is_finite() && clip.y.is_finite() {
-                Vec2::new(
-                    clip.x * metrics.logical_canvas_size.x * 0.5,
-                    -clip.y * metrics.logical_canvas_size.y * 0.5,
-                )
-            } else {
-                Vec2::ZERO
-            }
+            return Vec2::ZERO;
+        }
+        let clip = view_proj * Vec4::new(target.x, target.y, target.z, 1.0);
+        let clip_max = clip.x.abs().max(clip.y.abs());
+        if clip.x.is_finite() && clip.y.is_finite() && clip_max.is_finite() && clip_max > 1e-6 {
+            Vec2::new(
+                (clip.x / clip_max) * metrics.logical_canvas_size.x * 0.5,
+                (-clip.y / clip_max) * metrics.logical_canvas_size.y * 0.5,
+            )
         } else {
             Vec2::ZERO
         }
+    };
+
+    let raw_dir = if projected.visible {
+        let delta = projected.screen_position - center;
+        if delta.is_finite() {
+            delta
+        } else {
+            clip_fallback_dir()
+        }
     } else {
-        Vec2::ZERO
+        clip_fallback_dir()
     };
 
     let max_comp = raw_dir.x.abs().max(raw_dir.y.abs());
@@ -894,7 +915,10 @@ pub fn project_world_anchor_with_edge_indicator(
         }
     };
 
-    let edge_angle_rad = dir.y.atan2(dir.x);
+    // 规范化 -0.0 避免 atan2 在左右边缘产生 ±PI 符号抖动。
+    let canon_dx = if dir.x == 0.0 { 0.0 } else { dir.x };
+    let canon_dy = if dir.y == 0.0 { 0.0 } else { dir.y };
+    let edge_angle_rad = canon_dy.atan2(canon_dx);
     EdgeIndicatorProjectedAnchor {
         projected,
         position,
@@ -906,4 +930,22 @@ pub fn project_world_anchor_with_edge_indicator(
         },
         is_offscreen: true,
     }
+}
+
+/// 批量将 3D 世界锚点投影至安全区并计算离屏边缘指示器，复用调用方缓冲区并按 `anchor.id` 确定性排序。
+pub fn project_world_anchors_with_edge_indicator_batch(
+    anchors: &[WorldAnchor3D],
+    view_proj: Mat4,
+    metrics: &ScreenLayoutMetrics,
+    padding: Vec2,
+    out: &mut Vec<EdgeIndicatorProjectedAnchor>,
+) {
+    out.clear();
+    out.reserve(anchors.len());
+    for &anchor in anchors {
+        out.push(project_world_anchor_with_edge_indicator(
+            anchor, view_proj, metrics, padding,
+        ));
+    }
+    out.sort_by_key(|item| item.projected.id);
 }

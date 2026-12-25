@@ -658,27 +658,163 @@ impl UiScreenStack {
         true
     }
 
+    /// 检查当前焦点 ID 是否仍有效且位于栈顶 `FocusTrap` 作用域内。
+    #[must_use]
+    pub fn is_focus_valid(&self) -> bool {
+        let Some(top) = self.top() else {
+            return false;
+        };
+        self.active_focus
+            .is_some_and(|cur| top.contains_focus_target(cur))
+    }
+
+    /// 自动修复失效或缺失的焦点 ID，严格限定在栈顶 `FocusTrap` 内。
+    ///
+    /// 若栈空则清空焦点并隐藏焦点框；若当前焦点已失效，则回退至栈顶的 `desired_focus_target()`。
+    pub fn recover_focus(&mut self) -> Option<FocusId> {
+        self.recover_focus_filtered(|_| true)
+    }
+
+    /// 结合外部可用性谓词（如跳过禁用或隐藏节点）自动修复失效焦点 ID。
+    ///
+    /// 恢复优先级：当前焦点（若仍在栈顶作用域且可用）-> 栈顶 `desired_focus_target()`
+    /// -> 栈顶 `focusable_targets` 中首个可用节点 -> `None`。绝不越出栈顶 `FocusTrap`。
+    pub fn recover_focus_filtered(
+        &mut self,
+        is_eligible: impl Fn(FocusId) -> bool,
+    ) -> Option<FocusId> {
+        let Some(top) = self.top() else {
+            self.active_focus = None;
+            self.focus_ring_visible = false;
+            return None;
+        };
+
+        if let Some(cur) = self.active_focus
+            && top.contains_focus_target(cur)
+            && is_eligible(cur)
+        {
+            self.refresh_focus_ring();
+            return Some(cur);
+        }
+
+        let recovered = top
+            .desired_focus_target()
+            .filter(|&id| top.contains_focus_target(id) && is_eligible(id))
+            .or_else(|| {
+                top.focusable_targets
+                    .iter()
+                    .copied()
+                    .find(|&id| is_eligible(id))
+            });
+        self.active_focus = recovered;
+        self.refresh_focus_ring();
+        recovered
+    }
+
+    /// 动态更新指定层的可聚焦节点列表与期望焦点；若该层为栈顶且当前焦点失效，自动恢复焦点。
+    pub fn update_screen_focusables(
+        &mut self,
+        id: ScreenId,
+        focusable_targets: Vec<FocusId>,
+        desired_focus_target: Option<FocusId>,
+    ) -> bool {
+        let Some(idx) = self
+            .entries
+            .iter()
+            .rposition(|entry| entry.descriptor.id == id)
+        else {
+            return false;
+        };
+        let is_top = idx + 1 == self.entries.len();
+        {
+            let entry = &mut self.entries[idx];
+            entry.descriptor.focusable_targets = focusable_targets;
+            entry.descriptor.focus_trap.desired_focus_target = desired_focus_target;
+        }
+        if is_top {
+            let _ = self.recover_focus();
+        }
+        true
+    }
+
     /// Cycles focus forward or backward strictly within the topmost active `FocusTrap`.
     ///
     /// Wraps deterministically across `focusable_targets` and never leaks into underlying layers.
     pub fn cycle_focus(&mut self, forward: bool) -> Option<FocusId> {
+        self.cycle_focus_filtered(forward, |_| true)
+    }
+
+    /// 在栈顶 `FocusTrap` 内按 Tab / Shift+Tab 方向循环切换焦点，并自动跳过禁用或隐藏节点。
+    ///
+    /// 若当前焦点已失效或被禁用，则确定性恢复至首个（前向）或末个（反向）可用目标；
+    /// 若栈顶不存在任何可用目标，则清空 `active_focus` 并返回 `None`，绝不泄露至下层界面。
+    pub fn cycle_focus_filtered(
+        &mut self,
+        forward: bool,
+        is_eligible: impl Fn(FocusId) -> bool,
+    ) -> Option<FocusId> {
         let top = self.top()?;
         if top.focusable_targets.is_empty() {
-            return self.active_focus;
+            if let Some(cur) = self.active_focus
+                && top.contains_focus_target(cur)
+                && is_eligible(cur)
+            {
+                self.refresh_focus_ring();
+                return Some(cur);
+            }
+            if let Some(desired) = top.focus_trap.desired_focus_target
+                && is_eligible(desired)
+            {
+                self.active_focus = Some(desired);
+                self.refresh_focus_ring();
+                return Some(desired);
+            }
+            self.active_focus = None;
+            self.focus_ring_visible = false;
+            return None;
         }
+
         let len = top.focusable_targets.len();
-        let next = match self
+        let cur_idx = self
             .active_focus
-            .and_then(|cur| top.focusable_targets.iter().position(|&id| id == cur))
-        {
-            Some(idx) if forward => top.focusable_targets[(idx + 1) % len],
-            Some(idx) => top.focusable_targets[(idx + len - 1) % len],
-            None if forward => top.focusable_targets[0],
-            None => top.focusable_targets[len - 1],
+            .and_then(|cur| top.focusable_targets.iter().position(|&id| id == cur));
+
+        let next = match cur_idx {
+            Some(start) => {
+                let mut found = None;
+                for step in 1..=len {
+                    let idx = if forward {
+                        (start + step) % len
+                    } else {
+                        (start + len - (step % len)) % len
+                    };
+                    let candidate = top.focusable_targets[idx];
+                    if is_eligible(candidate) {
+                        found = Some(candidate);
+                        break;
+                    }
+                }
+                found
+            }
+            None => {
+                if forward {
+                    top.focusable_targets
+                        .iter()
+                        .copied()
+                        .find(|&id| is_eligible(id))
+                } else {
+                    top.focusable_targets
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&id| is_eligible(id))
+                }
+            }
         };
-        self.active_focus = Some(next);
+
+        self.active_focus = next;
         self.refresh_focus_ring();
-        Some(next)
+        next
     }
 
     /// Computes a deterministic 64-bit state hash for headless replay and PIE verification.

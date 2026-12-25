@@ -180,6 +180,10 @@ pub struct SpatialFocusNode {
     pub rect: [f32; 4],
     /// Optional explicit neighbor overrides taking precedence over geometric scoring.
     pub neighbors: SpatialFocusNeighbors,
+    /// 节点是否处于启用状态（禁用节点在方向导航与 Tab 循环中自动跳过）。
+    pub enabled: bool,
+    /// 节点是否可见（隐藏节点在方向导航与 Tab 循环中自动跳过）。
+    pub visible: bool,
 }
 
 impl SpatialFocusNode {
@@ -195,6 +199,8 @@ impl SpatialFocusNode {
                 left: None,
                 right: None,
             },
+            enabled: true,
+            visible: true,
         }
     }
 
@@ -203,6 +209,26 @@ impl SpatialFocusNode {
     pub const fn with_neighbors(mut self, neighbors: SpatialFocusNeighbors) -> Self {
         self.neighbors = neighbors;
         self
+    }
+
+    /// 设置节点启用状态。
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// 设置节点可见状态。
+    #[must_use]
+    pub const fn with_visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
+
+    /// 判断节点是否启用、可见且拥有有限正面积包围盒。
+    #[must_use]
+    pub fn is_focusable(&self) -> bool {
+        self.enabled && self.visible && is_valid_rect(self.rect)
     }
 }
 
@@ -268,14 +294,28 @@ impl Spatial2DNavigator {
             return None;
         }
 
-        // Check explicit cardinal neighbor override when direction is strongly aligned.
-        if let Some(explicit) = explicit_neighbor_for_dir(origin.neighbors, dir)
-            && candidates
-                .iter()
-                .any(|c| c.id == explicit && is_valid_rect(c.rect))
-        {
+        // 沿显式四向邻居链查找；若直接邻居被禁用或隐藏，则顺链跳过并带环路保护。
+        if let Some(explicit) = resolve_explicit_neighbor_chain(origin, dir, candidates) {
             return Some(explicit);
         }
+
+        let defaults = SpatialFocusConfig::default();
+        let min_direction_cos = if self.config.min_direction_cos.is_finite() {
+            self.config.min_direction_cos.clamp(-1.0, 1.0)
+        } else {
+            defaults.min_direction_cos
+        };
+        let cross_gap_weight =
+            sanitize_non_neg_weight(self.config.cross_gap_weight, defaults.cross_gap_weight);
+        let cross_center_weight = sanitize_non_neg_weight(
+            self.config.cross_center_weight,
+            defaults.cross_center_weight,
+        );
+        let angle_weight = sanitize_non_neg_weight(self.config.angle_weight, defaults.angle_weight);
+        let primary_center_weight = sanitize_non_neg_weight(
+            self.config.primary_center_weight,
+            defaults.primary_center_weight,
+        );
 
         let origin_center = rect_center(origin.rect);
         let perp = Vec2::new(-dir.y, dir.x);
@@ -284,17 +324,17 @@ impl Spatial2DNavigator {
 
         let mut best: Option<(u8, f32, u64, FocusId)> = None;
         for cand in candidates {
-            if cand.id == origin.id || !is_valid_rect(cand.rect) {
+            if cand.id == origin.id || !cand.is_focusable() {
                 continue;
             }
             let cand_center = rect_center(cand.rect);
             let delta = cand_center - origin_center;
             let dist = delta.length();
-            if dist <= 1e-5 {
+            if !dist.is_finite() || dist <= 1e-5 {
                 continue;
             }
             let cos_theta = delta.dot(dir) / dist;
-            if cos_theta < self.config.min_direction_cos {
+            if !cos_theta.is_finite() || cos_theta < min_direction_cos {
                 continue;
             }
 
@@ -317,10 +357,13 @@ impl Spatial2DNavigator {
             let angle_penalty = (1.0 - cos_theta).max(0.0) * dist;
 
             let cost = primary_gap
-                + cross_gap * self.config.cross_gap_weight
-                + cross_center_dist * self.config.cross_center_weight
-                + angle_penalty * self.config.angle_weight
-                + primary_center_dist * self.config.primary_center_weight;
+                + cross_gap * cross_gap_weight
+                + cross_center_dist * cross_center_weight
+                + angle_penalty * angle_weight
+                + primary_center_dist * primary_center_weight;
+            if !cost.is_finite() {
+                continue;
+            }
 
             let replace = match best {
                 None => true,
@@ -385,6 +428,39 @@ fn explicit_neighbor_for_dir(neighbors: SpatialFocusNeighbors, dir: Vec2) -> Opt
         neighbors.up
     } else {
         None
+    }
+}
+
+fn resolve_explicit_neighbor_chain(
+    origin: &SpatialFocusNode,
+    dir: Vec2,
+    candidates: &[SpatialFocusNode],
+) -> Option<FocusId> {
+    let mut current_neighbors = origin.neighbors;
+    let max_hops = candidates.len().max(1);
+    let mut visited = Vec::new();
+    visited.push(origin.id);
+
+    for _ in 0..max_hops {
+        let next_id = explicit_neighbor_for_dir(current_neighbors, dir)?;
+        if visited.contains(&next_id) {
+            return None;
+        }
+        visited.push(next_id);
+        let node = candidates.iter().find(|c| c.id == next_id)?;
+        if node.is_focusable() {
+            return Some(node.id);
+        }
+        current_neighbors = node.neighbors;
+    }
+    None
+}
+
+fn sanitize_non_neg_weight(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() && v >= 0.0 {
+        v
+    } else {
+        fallback
     }
 }
 
@@ -491,9 +567,30 @@ impl UiNavBridge {
         stack: &mut UiScreenStack,
     ) -> Vec<UiSemanticNavEvent> {
         let mut events = Vec::new();
+        let stick_dz = if self.stick_deadzone.is_finite() {
+            self.stick_deadzone.clamp(0.01, 0.99)
+        } else {
+            0.25
+        };
+        let scroll_dz = if self.scroll_deadzone.is_finite() {
+            self.scroll_deadzone.clamp(0.0, 0.99)
+        } else {
+            0.15
+        };
+
+        let nav_mag = if frame.nav_stick.is_finite() {
+            frame.nav_stick.length()
+        } else {
+            0.0
+        };
+        let scroll = UiScrollAxis::from_normalized_stick(
+            frame.scroll_stick.x,
+            frame.scroll_stick.y,
+            scroll_dz,
+        );
         let has_input = !frame.triggered_actions.is_empty()
-            || frame.nav_stick.length_squared() > self.stick_deadzone * self.stick_deadzone
-            || frame.scroll_stick.length_squared() > self.scroll_deadzone * self.scroll_deadzone;
+            || (nav_mag.is_finite() && nav_mag >= stick_dz)
+            || !scroll.is_zero();
 
         if has_input {
             stack.set_input_source(frame.source);
@@ -503,27 +600,16 @@ impl UiNavBridge {
             events.push(UiSemanticNavEvent::Nav(action.to_nav_action()));
         }
 
-        let nav_mag = if frame.nav_stick.is_finite() {
-            frame.nav_stick.length()
-        } else {
-            0.0
-        };
-        if nav_mag >= self.stick_deadzone {
-            if !self.stick_engaged {
+        if nav_mag.is_finite() && nav_mag >= stick_dz {
+            let dir = frame.nav_stick.normalize_or_zero();
+            if dir.is_finite() && dir.length_squared() > 1e-6 && !self.stick_engaged {
                 self.stick_engaged = true;
-                events.push(UiSemanticNavEvent::Spatial2D {
-                    direction: frame.nav_stick.normalize_or_zero(),
-                });
+                events.push(UiSemanticNavEvent::Spatial2D { direction: dir });
             }
         } else {
             self.stick_engaged = false;
         }
 
-        let scroll = UiScrollAxis::from_normalized_stick(
-            frame.scroll_stick.x,
-            frame.scroll_stick.y,
-            self.scroll_deadzone,
-        );
         if !scroll.is_zero() {
             events.push(UiSemanticNavEvent::ScrollAxis(scroll));
         }
@@ -533,20 +619,126 @@ impl UiNavBridge {
 
     /// Applies a [`UiSemanticNavEvent::Spatial2D`] vector to `stack` using `nodes`,
     /// strictly honoring the active `FocusTrap` scope.
+    ///
+    /// 若当前焦点已失效、缺失或对应节点已被禁用/隐藏，则自动在栈顶 `FocusTrap` 内恢复至可用焦点；
+    /// 候选集合严格裁剪到栈顶 `FocusTrap` 作用域，防止下层背景节点截胡或阻断模态框内导航。
     pub fn apply_spatial_2d(
         &self,
         direction: Vec2,
         nodes: &[SpatialFocusNode],
         stack: &mut UiScreenStack,
     ) -> Option<FocusId> {
-        let current = stack.active_focus()?;
-        let origin = nodes.iter().find(|n| n.id == current)?;
-        let next = self.spatial.find_next_by_vector(origin, direction, nodes)?;
+        let top = stack.top()?;
+        let scoped_nodes: Vec<SpatialFocusNode> = nodes
+            .iter()
+            .copied()
+            .filter(|n| top.contains_focus_target(n.id))
+            .collect();
+
+        let is_eligible = |id: FocusId| {
+            scoped_nodes
+                .iter()
+                .any(|n| n.id == id && n.is_focusable())
+        };
+
+        let Some(current) = stack.active_focus() else {
+            return stack.recover_focus_filtered(is_eligible);
+        };
+        let Some(origin) = scoped_nodes
+            .iter()
+            .find(|n| n.id == current && n.is_focusable())
+        else {
+            return stack.recover_focus_filtered(is_eligible);
+        };
+
+        let next = self
+            .spatial
+            .find_next_by_vector(origin, direction, &scoped_nodes)?;
         let cause = stack.input_source().to_focus_cause();
         if stack.set_focus(next, cause) {
             Some(next)
         } else {
             None
+        }
+    }
+
+    /// 将离散语义导航事件（D-pad 方向、Tab / Shift+Tab、Home / End）作用于 `stack`。
+    ///
+    /// 严格遵守栈顶 `FocusTrap` 边界、自动跳过禁用/隐藏节点并在焦点 ID 失效时自动恢复。
+    pub fn apply_nav_action(
+        &self,
+        action: NavAction,
+        nodes: &[SpatialFocusNode],
+        stack: &mut UiScreenStack,
+    ) -> Option<FocusId> {
+        let is_eligible = |id: FocusId| {
+            nodes
+                .iter()
+                .find(|n| n.id == id)
+                .is_none_or(SpatialFocusNode::is_focusable)
+        };
+
+        match action {
+            NavAction::Up => self.apply_spatial_2d(Vec2::new(0.0, -1.0), nodes, stack),
+            NavAction::Down => self.apply_spatial_2d(Vec2::new(0.0, 1.0), nodes, stack),
+            NavAction::Left => self.apply_spatial_2d(Vec2::new(-1.0, 0.0), nodes, stack),
+            NavAction::Right => self.apply_spatial_2d(Vec2::new(1.0, 0.0), nodes, stack),
+            NavAction::TabNext => stack.cycle_focus_filtered(true, is_eligible),
+            NavAction::TabPrev => stack.cycle_focus_filtered(false, is_eligible),
+            NavAction::Home => {
+                let first = stack.top().and_then(|top| {
+                    top.focusable_targets
+                        .iter()
+                        .copied()
+                        .find(|&id| is_eligible(id))
+                        .or_else(|| {
+                            top.desired_focus_target()
+                                .filter(|&id| is_eligible(id))
+                        })
+                })?;
+                let cause = stack.input_source().to_focus_cause();
+                if stack.set_focus(first, cause) {
+                    Some(first)
+                } else {
+                    None
+                }
+            }
+            NavAction::End => {
+                let last = stack.top().and_then(|top| {
+                    top.focusable_targets
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&id| is_eligible(id))
+                        .or_else(|| {
+                            top.desired_focus_target()
+                                .filter(|&id| is_eligible(id))
+                        })
+                })?;
+                let cause = stack.input_source().to_focus_cause();
+                if stack.set_focus(last, cause) {
+                    Some(last)
+                } else {
+                    None
+                }
+            }
+            _ => stack.recover_focus_filtered(is_eligible),
+        }
+    }
+
+    /// 分发单条 [`UiSemanticNavEvent`] 到 `stack` 并返回更新后的焦点 ID。
+    pub fn apply_semantic_event(
+        &self,
+        event: UiSemanticNavEvent,
+        nodes: &[SpatialFocusNode],
+        stack: &mut UiScreenStack,
+    ) -> Option<FocusId> {
+        match event {
+            UiSemanticNavEvent::Nav(action) => self.apply_nav_action(action, nodes, stack),
+            UiSemanticNavEvent::Spatial2D { direction } => {
+                self.apply_spatial_2d(direction, nodes, stack)
+            }
+            UiSemanticNavEvent::ScrollAxis(_) => stack.active_focus(),
         }
     }
 }
