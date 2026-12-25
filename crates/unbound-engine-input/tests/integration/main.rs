@@ -1,5 +1,6 @@
 //! Consolidated headless integration tests for `unbound-engine-input`.
 
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_engine_core::{
@@ -7,12 +8,14 @@ use unbound_engine_core::{
     LayeredWorldHash, PieParticipant, Vec2,
 };
 use unbound_engine_input::{
-    ActionBinding, ActionId, ActionMap, ActionSnapshot, ActionValue, BindingSource, DeadzoneConfig,
+    ActionBinding, ActionId, ActionMap, ActionSnapshot, ActionValue, AnalogDeadzoneConfig,
+    BindingSource, ComboId, ComboMatch, ComboRecognizer, ComboSequence, DeadzoneConfig,
     DigitalBinding, DigitalState, GamepadAxis, GamepadButton, GamepadId, InputContext,
     InputContextId, InputContextStack, InputError, InputPlugin, InputRuntime, InputSource,
     InputSourceKind, KeyCode, LiveInputSource, NullGamepadBackend, REPLAY_FORMAT_VERSION_V1,
     REPLAY_FORMAT_VERSION_V2, RawInputEvent, ReplayCheckpoint, ReplayDivergenceTracker, ReplayFile,
-    ReplayHeader, ReplayInputWindowEntry, ReplayPlayer, ReplayRecorder, bisect_divergent_tick,
+    ReplayHeader, ReplayInputWindowEntry, ReplayPlayer, ReplayRecorder, ReplayStats,
+    bisect_divergent_tick,
 };
 
 #[derive(Debug, Clone)]
@@ -953,4 +956,266 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
     ];
     assert_eq!(window_a, expected_entries);
     assert!(replay.extract_input_window(185, 180).is_empty());
+}
+
+#[test]
+fn combo_recognizer_three_key_window_timeout_and_pie_reset() {
+    let light = ActionId::from_name("attack_light");
+    let heavy = ActionId::from_name("attack_heavy");
+    let finisher = ActionId::from_name("attack_finisher");
+
+    let triple_id = ComboId::from_name("triple_slash");
+    let double_id = ComboId::from_name("double_tap");
+
+    let mut recognizer = ComboRecognizer::new();
+    recognizer.register_combo(ComboSequence::new(triple_id, vec![light, heavy, finisher], 8));
+    recognizer.register_combo(ComboSequence::new(double_id, vec![light, heavy], 8));
+    assert_eq!(recognizer.combo_count(), 2);
+
+    // 1. 3-key combo within 8-tick max_gap_ticks hits on exact final tick.
+    assert!(recognizer.feed_action(light, 10).is_empty());
+    let mid_matches = recognizer.feed_action(heavy, 16);
+    assert_eq!(
+        mid_matches,
+        vec![ComboMatch {
+            combo_id: double_id,
+            start_tick: 10,
+            triggered_tick: 16,
+            step_count: 2,
+        }]
+    );
+    let final_matches = recognizer.feed_action(finisher, 24);
+    assert_eq!(
+        final_matches,
+        vec![ComboMatch {
+            combo_id: triple_id,
+            start_tick: 10,
+            triggered_tick: 24,
+            step_count: 3,
+        }]
+    );
+
+    // 2. Exceeding max_gap_ticks (gap = 9 > 8) fails to trigger both 2-key and 3-key combos.
+    recognizer.reset_for_pie();
+    assert_eq!(recognizer.buffered_event_count(), 0);
+    assert!(recognizer.feed_action(light, 100).is_empty());
+    assert!(recognizer.feed_action(heavy, 109).is_empty());
+    assert!(recognizer.feed_action(finisher, 112).is_empty());
+
+    // 3. PIE reset clears partial combo buffer so subsequent inputs cannot complete stale chains.
+    recognizer.reset_for_pie();
+    assert!(recognizer.feed_action(light, 200).is_empty());
+    assert_eq!(recognizer.feed_action(heavy, 204).len(), 1);
+    assert_eq!(recognizer.buffered_event_count(), 2);
+
+    recognizer.reset_for_pie();
+    assert_eq!(recognizer.buffered_event_count(), 0);
+    assert_eq!(recognizer.combo_count(), 2);
+    assert!(recognizer.feed_action(finisher, 206).is_empty());
+
+    // 4. Snapshot-driven feeding triggers identically at exact tick.
+    let mut snap0 = ActionSnapshot::new(300, InputSourceKind::Gamepad);
+    snap0.set(
+        light,
+        ActionValue::Digital(DigitalState {
+            pressed: true,
+            just_pressed: true,
+            just_released: false,
+        }),
+    );
+    assert!(recognizer.feed_snapshot(&snap0).is_empty());
+
+    let mut snap1 = ActionSnapshot::new(305, InputSourceKind::Gamepad);
+    snap1.set(
+        heavy,
+        ActionValue::Digital(DigitalState {
+            pressed: true,
+            just_pressed: true,
+            just_released: false,
+        }),
+    );
+    assert_eq!(recognizer.feed_snapshot(&snap1).len(), 1);
+
+    let mut snap2 = ActionSnapshot::new(310, InputSourceKind::Gamepad);
+    snap2.set(
+        finisher,
+        ActionValue::Digital(DigitalState {
+            pressed: true,
+            just_pressed: true,
+            just_released: false,
+        }),
+    );
+    assert_eq!(
+        recognizer.feed_snapshot(&snap2),
+        vec![ComboMatch {
+            combo_id: triple_id,
+            start_tick: 300,
+            triggered_tick: 310,
+            step_count: 3,
+        }]
+    );
+}
+
+#[test]
+fn analog_deadzone_curve_zero_saturation_diagonal_monotonic_and_nan_immune() {
+    let cfg = AnalogDeadzoneConfig::new(0.2, 0.9, 2.0);
+
+    // 1. Zero vector and magnitudes inside inner deadzone snap to exact Vec2::ZERO.
+    assert_eq!(cfg.remap_stick(Vec2::ZERO), Vec2::ZERO);
+    assert_eq!(cfg.remap_stick(Vec2::new(0.1, 0.1)), Vec2::ZERO);
+    assert_eq!(cfg.remap_stick(Vec2::new(-0.2, 0.0)), Vec2::ZERO);
+
+    // 2. Outer deadzone and over-unit diagonal vectors saturate strictly onto the unit circle.
+    let outer_x = cfg.remap_stick(Vec2::new(0.95, 0.0));
+    assert!((outer_x.x - 1.0).abs() < 1e-6);
+    assert_eq!(outer_x.y, 0.0);
+
+    let full_diag = cfg.remap_stick(Vec2::new(1.0, 1.0));
+    assert!(full_diag.length() <= 1.0 + 1e-6);
+    assert!((full_diag.length() - 1.0).abs() < 1e-5);
+    assert!((full_diag.x - full_diag.y).abs() < 1e-6);
+
+    // 3. Mid-range power response curve (exponent 2.0): linear 0.5 -> curved 0.25.
+    let mid_x = cfg.remap_stick(Vec2::new(0.55, 0.0));
+    assert!((mid_x.x - 0.25).abs() < 1e-5);
+    assert_eq!(mid_x.y, 0.0);
+
+    // 4. Diagonal sweep across (inner, outer) is strictly monotonic, finite, and unit-clamped.
+    let mut prev_len = 0.0_f32;
+    for step in 1..=8 {
+        let mag = 0.2 + (step as f32) * (0.7 / 8.0);
+        let c = mag * std::f32::consts::FRAC_1_SQRT_2;
+        let remapped = cfg.remap_stick(Vec2::new(c, c));
+        assert!(remapped.x.is_finite() && remapped.y.is_finite());
+        let len = remapped.length();
+        assert!(len > prev_len, "expected monotonic increase at step {step}");
+        assert!(len <= 1.0 + 1e-6);
+        prev_len = len;
+    }
+
+    // 5. 100% immune to NaN, infinity, and non-finite config parameters.
+    assert_eq!(cfg.remap_stick(Vec2::new(f32::NAN, 0.5)), Vec2::ZERO);
+    assert_eq!(cfg.remap_stick(Vec2::new(f32::INFINITY, f32::NEG_INFINITY)), Vec2::ZERO);
+    let broken_cfg = AnalogDeadzoneConfig {
+        inner_deadzone: f32::NAN,
+        outer_deadzone: f32::INFINITY,
+        response_exponent: f32::NAN,
+    };
+    let recovered = broken_cfg.remap_stick(Vec2::new(0.5, 0.0));
+    assert!(recovered.x.is_finite() && recovered.y.is_finite());
+    assert!((recovered.x - 0.5).abs() < 1e-5);
+}
+
+#[test]
+fn replay_file_compute_stats_matches_v2_recording_deterministically() {
+    let move_id = ActionId::from_name("move");
+    let jump_id = ActionId::from_name("jump");
+    let seed = 0x57A7_0000_0000_0120;
+    let total_ticks: u64 = 120;
+    let checkpoint_interval: u64 = 60;
+    let dt = 1.0_f32 / 60.0_f32;
+
+    let (map, stack) = build_standard_map(move_id, jump_id);
+    let mut live = LiveInputSource::new(map, stack);
+    let mut sim = HeadlessSimState::new(seed);
+    let initial_layered =
+        make_layered_hash_for_tick(0, &sim, &ActionSnapshot::default(), 0.0, 0, 0);
+
+    let header = ReplayHeader::new_layered(
+        seed,
+        "0.1.0",
+        "stats_audit_arena",
+        60,
+        initial_layered,
+        checkpoint_interval,
+    );
+    let mut recorder = ReplayRecorder::new(header);
+
+    let mut last_layered = initial_layered;
+    for tick in 0..total_ticks {
+        live.begin_frame();
+        match tick {
+            10 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::KeyW,
+                    pressed: true,
+                });
+            }
+            20 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: true,
+                });
+            }
+            21 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: false,
+                });
+            }
+            50 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::KeyW,
+                    pressed: false,
+                });
+            }
+            80 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: true,
+                });
+            }
+            81 => {
+                live.push_raw(RawInputEvent::Key {
+                    code: KeyCode::Space,
+                    pressed: false,
+                });
+            }
+            _ => {}
+        }
+
+        let snap = live.sample_tick(tick);
+        assert!(recorder.record_tick(&snap).is_ok());
+        sim.step(dt, &snap, move_id, jump_id);
+
+        let layered = make_layered_hash_for_tick(tick, &sim, &snap, 0.0, 0, 0);
+        last_layered = layered;
+        if (tick + 1) % checkpoint_interval == 0 {
+            assert!(recorder.record_layered_checkpoint(tick, layered).is_ok());
+        }
+    }
+
+    let replay = recorder
+        .finish_layered(total_ticks - 1, last_layered)
+        .unwrap_or_else(|err| panic!("finish_layered failed: {err}"));
+    let decoded = ReplayFile::from_bytes(&replay.to_bytes())
+        .unwrap_or_else(|err| panic!("from_bytes failed: {err}"));
+
+    let stats = replay.compute_stats();
+    assert_eq!(stats, decoded.compute_stats());
+
+    // Expected:
+    // - total_ticks = 120 (ticks 0..=119)
+    // - sparse_frame_count = 7 (ticks 0, 10, 20, 21, 50, 80, 81)
+    // - checkpoint_count = 2 (ticks 59, 119)
+    // - non-zero edge changes = 5 (move @10, jump press @20, jump release @21, jump press @80,
+    //   jump release @81; tick 0 zero init and tick 50 move->zero are zero-valued)
+    // - action_trigger_counts: move = 1, jump = 2 (deterministic BTreeMap order)
+    let mut expected_triggers = BTreeMap::new();
+    expected_triggers.insert(move_id, 1);
+    expected_triggers.insert(jump_id, 2);
+
+    assert_eq!(
+        stats,
+        ReplayStats {
+            total_ticks: 120,
+            sparse_frame_count: 7,
+            checkpoint_count: 2,
+            total_nonzero_edge_changes: 5,
+            action_trigger_counts: expected_triggers,
+        }
+    );
+    assert_eq!(stats.trigger_count(move_id), 1);
+    assert_eq!(stats.trigger_count(jump_id), 2);
+    assert_eq!(stats.trigger_count(ActionId::from_name("untriggered")), 0);
 }
