@@ -2,10 +2,11 @@
 //!
 //! 严格按 Cargo Feature 裁剪（发布构建零编辑器/UI 残留）：
 //! - **第一层（默认，零 UI / 零 GPU）**：[`HeadlessInspector`]、[`InspectorComponentRegistry`]、
-//!   [`SceneUndoManager`]、[`PieSession`] 与 [`ReplayBisector`]，提供基于 `#[derive(Inspectable)]`
-//!   的纯 CPU 无头观测/控制协议、携带 6 子层 [`LayeredWorldHash`] 与帧预算摘要的确定性 JSON/RON
-//!   世界摘要、`.replay` `O(log N)` 失步二分诊断、按场景隔离 Undo/Redo（含拖拽合并）及统一复用
-//!   L0 [`PieParticipant`] 的双 `World` 快照 PIE（含 `catch_unwind` 兜底）。
+//!   [`SceneUndoManager`]、[`PieSession`]、[`ReplayBisector`] 与 [`CompressedTimeline`]，提供基于
+//!   `#[derive(Inspectable)]` 的纯 CPU 无头观测/控制协议、携带 6 子层 [`LayeredWorldHash`] 与帧预算摘要的
+//!   确定性 JSON/RON 世界摘要、`.replay` `O(log N)` 失步二分诊断、关键帧 + 增量压缩时间线与预算受控
+//!   AI-First 诊断导出、按场景隔离 Undo/Redo（含拖拽合并）及统一复用 L0 [`PieParticipant`] 的双 `World`
+//!   快照 PIE（含 `catch_unwind` 兜底）。
 //! - **第二层（`debug-overlay` Feature）**：[`DebugOverlayState`] 消费 `RenderDiagnosticsSnapshot`
 //!   与主循环帧报告，提供 FPS/帧时间、DrawCall/三角形/剔除统计与轻量只读实体检查面板。
 //! - **第三层（`editor` Feature）**：[`EditorShell`] 接入 `unbound-ui` 编辑器控件（场景树多选与行尾显隐/锁定图标、
@@ -18,6 +19,7 @@ pub mod pie;
 pub mod protocol;
 pub mod registry;
 pub mod timeline;
+pub mod timeline_codec;
 pub mod undo;
 
 #[cfg(feature = "debug-overlay")]
@@ -51,6 +53,13 @@ pub use registry::{
     InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
 };
 pub use timeline::{DEFAULT_TIMELINE_CAPACITY, FrameTimelineRing, FrameTimelineSnapshot};
+pub use timeline_codec::{
+    CompressedTimeline, CompressedTimelineFrame, DEFAULT_KEYFRAME_INTERVAL, DiagnosticExportBudget,
+    DiagnosticExportBundle, DiagnosticExportFormat, DiagnosticExportFrame,
+    DiagnosticExportMetadata, DiagnosticExportOutput, EntityDelta, KeyframeIndexEntry,
+    TIMELINE_BINARY_MAGIC, TIMELINE_CODEC_SCHEMA_VERSION, TimelineCodecConfig,
+    TimelineCompressionStats, TimelineEncoder, TimelineFrameDelta, export_timeline_diagnostic,
+};
 pub use unbound_engine_core::{HashLayer, LayerHashDiff, LayeredWorldHash};
 pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
 

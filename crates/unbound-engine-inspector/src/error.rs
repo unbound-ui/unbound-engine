@@ -5,7 +5,7 @@ use std::fmt;
 use unbound_engine_assets::AssetError;
 use unbound_engine_core::InspectError;
 
-/// 检视器观测、属性读写、撤销重做、PIE 生命周期、失步二分与序列化错误。
+/// 检视器观测、属性读写、撤销重做、PIE 生命周期、失步二分、时间线编解码与序列化错误。
 #[derive(Debug, Clone, PartialEq)]
 pub enum InspectorError {
     /// 目标实体句柄无效或已销毁。
@@ -53,6 +53,13 @@ pub enum InspectorError {
         /// 校验失败详情。
         message: String,
     },
+    /// 时间线增量压缩编码、解码、随机定位或诊断导出校验失败。
+    TimelineCodec {
+        /// 错误分类标识（如 `"unsupported_version"` / `"corrupt_payload"` / `"truncated_input"` / `"tick_out_of_range"` / `"invalid_timeline"`）。
+        kind: &'static str,
+        /// 错误详情。
+        message: String,
+    },
 }
 
 impl fmt::Display for InspectorError {
@@ -84,6 +91,9 @@ impl fmt::Display for InspectorError {
             }
             Self::BisectValidation { message } => {
                 write!(f, "replay bisect validation error: {message}")
+            }
+            Self::TimelineCodec { kind, message } => {
+                write!(f, "timeline codec error ({kind}): {message}")
             }
         }
     }
