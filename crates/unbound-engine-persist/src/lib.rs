@@ -10,6 +10,7 @@ pub mod envelope;
 pub mod error;
 pub mod id;
 pub mod save;
+pub mod slot_manager;
 pub mod storage;
 
 pub use canonical_ron::{
@@ -38,9 +39,15 @@ pub use save::{
     LoadedSave, MigrationOutcome, MigrationPlan, MigrationRegistry, MigrationReport,
     MigrationStepReport, SaveCodec, SaveData, SchemaMigrator,
 };
+pub use slot_manager::{
+    AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, SLOT_KIND_TAG,
+    SLOT_LOGICAL_VERSION_TAG, SaveSlotKind, SaveSlotManager, SaveSlotMeta, SlotHealth,
+    SlotVerificationEntry, SlotVerificationSummary,
+};
 pub use storage::{
-    AppStoragePaths, BACKUP_FILE_SUFFIX, ReadSource, SAVE_FILE_EXTENSION, SaveSlotStore,
-    SlotPeekOutcome, SlotReadOutcome,
+    AppStoragePaths, AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, ReadSource,
+    RecoveryStatus, SAVE_FILE_EXTENSION, SaveSlotStore, SlotPeekOutcome, SlotReadOutcome,
+    atomic_write_with_backup, backup_path_for, load_with_backup_fallback, validate_slot_name,
 };
 
 /// L1 持久化子系统标记类型。

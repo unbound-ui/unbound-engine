@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -12,7 +12,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tempfile::NamedTempFile;
 
-use crate::envelope::{EnvelopeHeader, SlotPreview, peek_header};
+use crate::envelope::{
+    EnvelopeHeader, SlotPreview, peek_header, verify_content_digest, verify_envelope_integrity,
+};
 use crate::error::{PersistError, PersistResult};
 use crate::save::{LoadedSave, SaveCodec};
 
@@ -98,6 +100,195 @@ pub enum ReadSource {
     BackupFallback,
 }
 
+/// 原子落盘执行摘要，记录内容摘要与 `.bak` 滚动备份晋升状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicWriteReport {
+    /// 目标主存档路径。
+    pub path: PathBuf,
+    /// 对应 `.bak` 滚动备份路径。
+    pub backup_path: PathBuf,
+    /// 本次写入字节流的 32 字节 `BLAKE3` 内容摘要（经临时文件回读核验一致）。
+    pub content_digest: [u8; 32],
+    /// 本次落盘字节总数。
+    pub bytes_written: usize,
+    /// 本次写入前是否已将原有健康主档晋升为 `.bak` 备份。
+    pub backup_updated: bool,
+    /// 若原有健康主档已晋升为 `.bak`，记录其 32 字节 `BLAKE3` 内容摘要。
+    pub previous_primary_digest: Option<[u8; 32]>,
+}
+
+impl AtomicWriteReport {
+    /// 返回本次落盘字节流的小写十六进制 `BLAKE3` 内容摘要。
+    #[must_use]
+    pub fn content_digest_hex(&self) -> String {
+        encode_digest_hex(&self.content_digest)
+    }
+}
+
+/// 原子读档与 `.bak` 回退恢复状态枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryStatus {
+    /// 主存档完整且校验通过，无需回退。
+    PrimaryHealthy,
+    /// 主存档缺失、截断或校验失败，已自动回退至 `.bak` 滚动备份恢复。
+    RecoveredFromBackup,
+}
+
+/// 原子读档与备份回退的结构化恢复报告。
+#[derive(Debug)]
+pub struct LoadRecoveryOutcome<T> {
+    /// 成功解码（含必要 Schema 迁移）后的存档内容与信封头。
+    pub loaded: LoadedSave<T>,
+    /// 本次读取的数据来源（主存档或 `.bak` 回退）。
+    pub source: ReadSource,
+    /// 结构化恢复状态。
+    pub status: RecoveryStatus,
+    /// 实际加载生效的文件路径（主存档或 `.bak`）。
+    pub loaded_path: PathBuf,
+    /// 实际加载字节流的 32 字节 `BLAKE3` 内容摘要。
+    pub content_digest: [u8; 32],
+    /// 实际加载字节长度。
+    pub bytes_read: usize,
+    /// 若发生 `.bak` 回退，保留主存档失败的原始错误供诊断与遥测。
+    pub primary_error: Option<PersistError>,
+    /// 若发生 `.bak` 回退，提供主存档失败原因的稳定可读摘要。
+    pub primary_error_summary: Option<String>,
+}
+
+impl<T> LoadRecoveryOutcome<T> {
+    /// 返回本次读档是否触发了 `.bak` 自动回退恢复。
+    #[must_use]
+    pub const fn recovered_from_backup(&self) -> bool {
+        matches!(self.status, RecoveryStatus::RecoveredFromBackup)
+    }
+
+    /// 返回实际加载字节流的小写十六进制 `BLAKE3` 内容摘要。
+    #[must_use]
+    pub fn content_digest_hex(&self) -> String {
+        encode_digest_hex(&self.content_digest)
+    }
+}
+
+/// 计算任意存档文件路径对应的 `.bak` 滚动备份路径（在原文件名后追加 `.bak`）。
+#[must_use]
+pub fn backup_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".bak");
+    PathBuf::from(os)
+}
+
+/// 执行工业级原子落盘并维护 `.bak` 滚动备份：
+/// 1. 落盘前先完整校验待写二进制信封并计算 `BLAKE3` 摘要，拒绝坏数据覆盖磁盘；
+/// 2. 若现有主档存在且自身通过完整信封校验，先以“写临时文件 -> 核验摘要 -> 原子替换”晋升为 `.bak`
+///    （绝不用损坏主档覆盖完好的 `.bak`）；
+/// 3. 在目标同目录创建临时文件写入并 `sync_all()`，回读临时文件核验 `BLAKE3` 摘要无误后再执行原子替换并尝试同步目录项。
+///
+/// # Errors
+///
+/// 当待写字节不是合法信封、临时文件回读摘要不一致或底层文件系统操作失败时返回 [`PersistError`]。
+pub fn atomic_write_with_backup(
+    path: &Path,
+    envelope_bytes: &[u8],
+) -> PersistResult<AtomicWriteReport> {
+    let incoming_report = verify_envelope_integrity(envelope_bytes)?;
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent).map_err(|err| PersistError::io("create_dir_all", parent, err))?;
+
+    let backup_path = backup_path_for(path);
+    let mut backup_updated = false;
+    let mut previous_primary_digest = None;
+
+    if path.exists()
+        && let Ok(existing_bytes) = fs::read(path)
+        && let Ok(existing_report) = verify_envelope_integrity(&existing_bytes)
+    {
+        write_file_atomic_verified_in_dir(
+            parent,
+            &backup_path,
+            &existing_bytes,
+            &existing_report.content_digest,
+        )?;
+        sync_dir_best_effort(parent);
+        backup_updated = true;
+        previous_primary_digest = Some(existing_report.content_digest);
+    }
+
+    write_file_atomic_verified_in_dir(
+        parent,
+        path,
+        envelope_bytes,
+        &incoming_report.content_digest,
+    )?;
+    sync_dir_best_effort(parent);
+
+    Ok(AtomicWriteReport {
+        path: path.to_path_buf(),
+        backup_path,
+        content_digest: incoming_report.content_digest,
+        bytes_written: envelope_bytes.len(),
+        backup_updated,
+        previous_primary_digest,
+    })
+}
+
+/// 读取并解码指定主存档路径；当主存档缺失、截断、半写或校验失败时自动回退至 `.bak` 并返回结构化 [`LoadRecoveryOutcome`]。
+///
+/// # Errors
+///
+/// - 当主存档失败且不存在 `.bak` 文件时，返回主存档原始 [`PersistError`]；
+/// - 当主存档与 `.bak` 滚动备份均损坏或解码失败时，返回 [`PersistError::BackupFallbackFailed`]，同时保留双侧精准错误。
+pub fn load_with_backup_fallback<T>(
+    path: &Path,
+    codec: &SaveCodec<T>,
+) -> PersistResult<LoadRecoveryOutcome<T>>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let primary_err = match read_verified_and_decode_file(path, codec) {
+        Ok((loaded, content_digest, bytes_read)) => {
+            return Ok(LoadRecoveryOutcome {
+                loaded,
+                source: ReadSource::Primary,
+                status: RecoveryStatus::PrimaryHealthy,
+                loaded_path: path.to_path_buf(),
+                content_digest,
+                bytes_read,
+                primary_error: None,
+                primary_error_summary: None,
+            });
+        }
+        Err(err) => err,
+    };
+
+    let backup = backup_path_for(path);
+    if !backup.exists() {
+        return Err(primary_err);
+    }
+
+    match read_verified_and_decode_file(&backup, codec) {
+        Ok((loaded, content_digest, bytes_read)) => {
+            let summary = primary_err.to_string();
+            Ok(LoadRecoveryOutcome {
+                loaded,
+                source: ReadSource::BackupFallback,
+                status: RecoveryStatus::RecoveredFromBackup,
+                loaded_path: backup,
+                content_digest,
+                bytes_read,
+                primary_error: Some(primary_err),
+                primary_error_summary: Some(summary),
+            })
+        }
+        Err(backup_err) => Err(PersistError::BackupFallbackFailed {
+            primary: Box::new(primary_err),
+            backup: Box::new(backup_err),
+        }),
+    }
+}
+
 /// 带回退诊断信息的读档结果。
 #[derive(Debug)]
 pub struct SlotReadOutcome<T> {
@@ -169,25 +360,7 @@ impl SaveSlotStore {
     /// 当槽位名非法、待写字节不是合法信封或文件系统操作失败时返回错误。
     pub fn write_atomic(&self, slot: &str, envelope_bytes: &[u8]) -> PersistResult<()> {
         let primary = self.primary_path(slot)?;
-        let backup = self.backup_path(slot)?;
-
-        // 写入磁盘前先自检待写信封的完整性，阻断坏数据污染槽位。
-        let _ = peek_header(envelope_bytes)?;
-
-        fs::create_dir_all(&self.root)
-            .map_err(|err| PersistError::io("create_dir_all", &self.root, err))?;
-
-        // 仅当现有主档存在且自身通过完整信封与校验和验证时，才晋升为 `.bak` 滚动备份。
-        if primary.exists()
-            && let Ok(existing_bytes) = fs::read(&primary)
-            && peek_header(&existing_bytes).is_ok()
-        {
-            write_file_atomic_in_dir(&self.root, &backup, &existing_bytes)?;
-            sync_dir_best_effort(&self.root);
-        }
-
-        write_file_atomic_in_dir(&self.root, &primary, envelope_bytes)?;
-        sync_dir_best_effort(&self.root);
+        let _ = atomic_write_with_backup(&primary, envelope_bytes)?;
         Ok(())
     }
 
@@ -338,7 +511,12 @@ impl SaveSlotStore {
     }
 }
 
-fn validate_slot_name(slot: &str) -> PersistResult<()> {
+/// 校验存档槽位名称是否合法，阻断空名、`..`、路径分隔符与 Windows 保留设备名。
+///
+/// # Errors
+///
+/// 当槽位名不满足安全白名单约束时返回 [`PersistError::InvalidSlotName`]。
+pub fn validate_slot_name(slot: &str) -> PersistResult<()> {
     let valid_chars = !slot.is_empty()
         && slot.len() <= 64
         && slot
@@ -388,6 +566,29 @@ where
     codec.decode(&bytes)
 }
 
+fn read_verified_and_decode_file<T>(
+    path: &Path,
+    codec: &SaveCodec<T>,
+) -> PersistResult<(LoadedSave<T>, [u8; 32], usize)>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let bytes = fs::read(path).map_err(|err| PersistError::io("read", path, err))?;
+    let report = verify_envelope_integrity(&bytes)?;
+    let loaded = codec.decode(&bytes)?;
+    Ok((loaded, report.content_digest, bytes.len()))
+}
+
+fn encode_digest_hex(digest: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &byte in digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
 fn read_and_peek_file(path: &Path) -> PersistResult<EnvelopeHeader> {
     let bytes = fs::read(path).map_err(|err| PersistError::io("read", path, err))?;
     peek_header(&bytes)
@@ -401,15 +602,32 @@ fn remove_if_exists(path: &Path) -> PersistResult<()> {
     }
 }
 
-/// 在目标同目录创建临时文件、`write_all` + `sync_all` 落盘后执行带退避重试的原子替换。
-fn write_file_atomic_in_dir(dir: &Path, target: &Path, data: &[u8]) -> PersistResult<()> {
+/// 在目标同目录创建临时文件、`write_all` + `sync_all` 落盘并回读核验 `BLAKE3` 摘要后执行带退避重试的原子替换。
+fn write_file_atomic_verified_in_dir(
+    dir: &Path,
+    target: &Path,
+    data: &[u8],
+    expected_digest: &[u8; 32],
+) -> PersistResult<()> {
     let mut temp =
         NamedTempFile::new_in(dir).map_err(|err| PersistError::io("create_temp_file", dir, err))?;
     temp.write_all(data)
         .map_err(|err| PersistError::io("write_temp_file", target, err))?;
+    temp.flush()
+        .map_err(|err| PersistError::io("flush_temp_file", target, err))?;
     temp.as_file()
         .sync_all()
         .map_err(|err| PersistError::io("fsync_temp_file", target, err))?;
+
+    // 回读临时文件并核验 BLAKE3 摘要，确认磁盘缓冲写入无损后再执行原子替换。
+    let mut verify_buf = Vec::with_capacity(data.len());
+    temp.as_file_mut()
+        .seek(SeekFrom::Start(0))
+        .map_err(|err| PersistError::io("seek_temp_file", target, err))?;
+    temp.as_file_mut()
+        .read_to_end(&mut verify_buf)
+        .map_err(|err| PersistError::io("verify_read_temp_file", target, err))?;
+    verify_content_digest(&verify_buf, expected_digest)?;
 
     persist_with_retry(temp, target)
 }

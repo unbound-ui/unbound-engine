@@ -182,6 +182,11 @@ pub enum PersistError {
     },
     /// 存档槽位名称不合法（防止路径穿越与非法字符）。
     InvalidSlotName(String),
+    /// 自动存档轮转环配额不合法（上限必须至少为 1）。
+    InvalidAutosaveQuota {
+        /// 调用方传入的非法最大自动存档槽位数。
+        max_slots: usize,
+    },
     /// 无法通过平台目录规范解析用户数据目录。
     AppDirUnavailable,
     /// 主存档与 `.bak` 滚动备份均无法通过完整性校验或解码。
@@ -364,6 +369,12 @@ impl fmt::Display for PersistError {
             }
             Self::InvalidSlotName(name) => {
                 write!(f, "invalid save slot name: {name:?}")
+            }
+            Self::InvalidAutosaveQuota { max_slots } => {
+                write!(
+                    f,
+                    "invalid autosave ring quota: {max_slots} (must be at least 1)"
+                )
             }
             Self::AppDirUnavailable => {
                 write!(
