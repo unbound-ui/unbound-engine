@@ -1,8 +1,8 @@
-# 【按需手动 CI】已停用 push / pull_request / merge_group 自动触发：日常迭代验证统一走跨平台云端热机池（`live-desktop.yml` / `devbox`）+ 轻量 `gate.yml`。本工作流保持启用状态，供 Agent 与开发者按需通过 `gh workflow run ci.yml` 发起全量或定向兜底验证。
+# 【分层 CI】日常 PR 走轻量受影响 crate 增量测试（复用 main 基线缓存、仅默认分支写回）；手动 workflow_dispatch 保留全量工作区验证与双品类切片回归（供里程碑终验使用）。
 name: Rust 工作区 CI
 
-# 薄调用壳：将声明式测试分区、双层缓存与定向调试重跑委托给上游可复用工作流统一维护。
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       jobs:
@@ -15,31 +15,67 @@ on:
         required: false
         type: string
         default: ""
+      partition_timeouts:
+        description: "分区作业超时覆盖（`分区名=分钟` 逗号列表；未点名的分区回落模板默认 15 分钟）"
+        required: false
+        type: string
+        default: ""
 
-# 定向调试重跑使用独立并发组，避免打断正在进行的全量手动 CI。
+# 定向调试重跑使用独立并发组，避免打断正在进行的全量手动 CI；PR 推送新提交时自动取消过期运行。
 concurrency:
-  group: ${{ (inputs.jobs != '' || inputs.test_filter != '') && format('{0}-adhoc-{1}', github.workflow, github.run_id) || format('{0}-{1}', github.workflow, github.ref) }}
-  cancel-in-progress: ${{ inputs.jobs == '' && inputs.test_filter == '' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs != '' || inputs.test_filter != '') && format('{0}-adhoc-{1}', github.workflow, github.run_id) || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (inputs.jobs == '' && inputs.test_filter == '') }}
 
 permissions:
   contents: read
 
-jobs:
-  rust-ci:
-    uses: pengjiaxusz/pengj-templates/.github/workflows/rust-ci-reusable.yml@main
-    with:
-      project_slug: unbound-engine
-      rust_toolchain: ""
-      submodules: false
-      extra_apt_packages: libudev-dev
-      jobs: ${{ inputs.jobs || '' }}
-      test_filter: ${{ inputs.test_filter || '' }}
+env:
+  EXTRA_APT_PACKAGES: libudev-dev
 
-  m2-dual-genre-slices:
-    name: M2 双品类无头垂直切片回归
-    if: ${{ inputs.jobs == '' || contains(inputs.jobs, 'm2-dual-genre-slices') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+jobs:
+  pr-plan:
+    name: PR 增量变更范围规划
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      package_args: ${{ steps.plan.outputs.package_args }}
+      package_names: ${{ steps.plan.outputs.package_names }}
+      changed_count: ${{ steps.plan.outputs.changed_count }}
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: 计算受影响工作区包集合
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/affected_crates.py \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.sha }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  pr-incremental-test:
+    name: PR 受影响包增量测试
+    needs: pr-plan
+    if: ${{ github.event_name == 'pull_request' && needs.pr-plan.outputs.mode != 'none' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+      CARGO_TERM_QUIET: "true"
+      CARGO_TERM_PROGRESS_WHEN: never
+      NEXTEST_STATUS_LEVEL: slow
+      NEXTEST_SHOW_PROGRESS: none
+      RUST_BACKTRACE: "1"
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v7
@@ -48,17 +84,165 @@ jobs:
 
       - name: 安装 Linux 系统依赖
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libudev-dev
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ${{ env.EXTRA_APT_PACKAGES }}
 
-      - name: 检查 Rust 工具链版本
-        run: rustc --version && cargo --version
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@master
 
-      - name: 启用 Cargo 构建缓存
+      - name: 配置路径重映射以提升缓存命中率
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMAP_FLAGS="--remap-path-prefix=${HOME}/.cargo=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/ws"
+          if [ -n "${RUSTFLAGS:-}" ]; then
+            echo "RUSTFLAGS=${RUSTFLAGS} ${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          else
+            echo "RUSTFLAGS=${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          fi
+
+      - name: 安装 sccache 加速编译
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: 复用第三方依赖 Cargo 缓存（仅默认分支写回）
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-engine-linux-test-default
+          add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+
+      - name: 安装 cargo-nextest
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+
+      - name: 执行受影响工作区包增量测试
+        shell: bash
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          PLAN_MODE: ${{ needs.pr-plan.outputs.mode }}
+          PACKAGE_ARGS: ${{ needs.pr-plan.outputs.package_args }}
+          PACKAGE_NAMES: ${{ needs.pr-plan.outputs.package_names }}
+        run: |
+          set -euo pipefail
+          if [ "$PLAN_MODE" = "full" ]; then
+            echo "触发全工作区测试（根清单或工具链配置已变更）"
+            cargo nextest run --workspace --profile ci --no-tests=pass
+          else
+            echo "仅测试受影响工作区包：${PACKAGE_NAMES}"
+            # shellcheck disable=SC2086
+            cargo nextest run --profile ci --no-tests=pass ${PACKAGE_ARGS}
+          fi
+
+      - name: 输出 sccache 命中统计
+        if: always()
+        shell: bash
+        run: sccache --show-stats || true
+
+  pr-ci-summary:
+    name: PR 增量验证汇总
+    needs: [pr-plan, pr-incremental-test]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: 校验 PR 增量测试结果
+        shell: bash
+        env:
+          PLAN_MODE: ${{ needs.pr-plan.outputs.mode }}
+          TEST_RESULT: ${{ needs.pr-incremental-test.result }}
+          PACKAGE_NAMES: ${{ needs.pr-plan.outputs.package_names }}
+        run: |
+          set -euo pipefail
+          if [ "$PLAN_MODE" = "none" ]; then
+            echo "本次 PR 未涉及 Rust 工作区代码变更，已快速跳过编译测试。"
+            exit 0
+          fi
+          if [ "$TEST_RESULT" != "success" ]; then
+            echo "PR 增量测试未通过（result=${TEST_RESULT}, packages=${PACKAGE_NAMES}）。"
+            exit 1
+          fi
+          echo "PR 增量测试通过（mode=${PLAN_MODE}, packages=${PACKAGE_NAMES:-workspace}）。"
+
+  rust-ci:
+    name: 手动全量工作区验证
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: pengjiaxusz/pengj-templates/.github/workflows/rust-ci-reusable.yml@main
+    with:
+      project_slug: unbound-engine
+      rust_toolchain: ""
+      submodules: false
+      extra_apt_packages: libudev-dev
+      jobs: ${{ inputs.jobs || '' }}
+      test_filter: ${{ inputs.test_filter || '' }}
+      partition_timeouts: ${{ inputs.partition_timeouts || '' }}
+
+  m2-dual-genre-slices:
+    name: M2 双品类无头垂直切片回归
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == '' || contains(inputs.jobs, 'm2-dual-genre-slices')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+      CARGO_TERM_QUIET: "true"
+      CARGO_TERM_PROGRESS_WHEN: never
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: 安装 Linux 系统依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ${{ env.EXTRA_APT_PACKAGES }}
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@master
+
+      - name: 配置路径重映射以提升缓存命中率
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMAP_FLAGS="--remap-path-prefix=${HOME}/.cargo=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/ws"
+          if [ -n "${RUSTFLAGS:-}" ]; then
+            echo "RUSTFLAGS=${RUSTFLAGS} ${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          else
+            echo "RUSTFLAGS=${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          fi
+
+      - name: 安装 sccache 加速编译
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: 复用第三方依赖 Cargo 缓存（仅默认分支写回）
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-engine-linux-slices
+          add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
 
       - name: 运行品类 A 无头垂直切片（大群割草）
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         run: cargo run -p unbound-engine --example swarm_slice
 
       - name: 运行品类 B 无头垂直切片（3D 箱庭）
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         run: cargo run -p unbound-engine --example diorama_slice
+
+      - name: 输出 sccache 命中统计
+        if: always()
+        shell: bash
+        run: sccache --show-stats || true
