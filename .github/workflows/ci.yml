@@ -90,6 +90,8 @@ jobs:
 
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
 
       - name: 配置路径重映射以提升缓存命中率
         shell: bash
@@ -207,6 +209,8 @@ jobs:
 
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
 
       - name: 配置路径重映射以提升缓存命中率
         shell: bash
