@@ -1,13 +1,17 @@
 //! `unbound-engine-macros`: L0 static metadata proc-macro crate providing `#[derive(Inspectable)]`.
 
+use std::collections::BTreeSet;
+
 use proc_macro::TokenStream;
-use proc_macro2::{Span, TokenStream as TokenStream2};
+use proc_macro2::{Span, TokenStream as TokenStream2, TokenTree};
 use quote::{ToTokens, quote};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
+use syn::spanned::Spanned;
 use syn::{
     Attribute, Data, DeriveInput, Error, Expr, ExprGroup, ExprLit, ExprParen, ExprUnary, Fields,
-    Ident, Lit, Path, Token, UnOp, parse_macro_input,
+    GenericArgument, Ident, Lit, MacroDelimiter, Meta, Path, PathArguments, ReturnType, Token,
+    Type, UnOp, parse_macro_input,
 };
 
 /// Derives `Inspectable` static field metadata and dynamic get/set accessors for named or unit
@@ -54,9 +58,21 @@ struct FieldConfig {
 }
 
 enum FieldAttrItem {
-    Min(f64, Span),
-    Max(f64, Span),
-    Step(f64, Span),
+    Min {
+        value: f64,
+        key_span: Span,
+        val_span: Span,
+    },
+    Max {
+        value: f64,
+        key_span: Span,
+        val_span: Span,
+    },
+    Step {
+        value: f64,
+        key_span: Span,
+        val_span: Span,
+    },
     ReadOnly(Span),
     Skip(Span),
 }
@@ -80,34 +96,84 @@ impl Parse for FieldAttrList {
             let key = ident.to_string();
             match key.as_str() {
                 "min" => {
+                    if !input.peek(Token![=]) {
+                        return Err(Error::new(
+                            ident.span(),
+                            "`min` in #[inspect(...)] requires a value, e.g. `min = 0.0`",
+                        ));
+                    }
                     let _: Token![=] = input.parse()?;
-                    let value = normalize_zero(parse_signed_number(input)?);
-                    items.push(FieldAttrItem::Min(value, ident.span()));
+                    let (value, val_span) = parse_signed_number(input)?;
+                    items.push(FieldAttrItem::Min {
+                        value: normalize_zero(value),
+                        key_span: ident.span(),
+                        val_span,
+                    });
                 }
                 "max" => {
+                    if !input.peek(Token![=]) {
+                        return Err(Error::new(
+                            ident.span(),
+                            "`max` in #[inspect(...)] requires a value, e.g. `max = 100.0`",
+                        ));
+                    }
                     let _: Token![=] = input.parse()?;
-                    let value = normalize_zero(parse_signed_number(input)?);
-                    items.push(FieldAttrItem::Max(value, ident.span()));
+                    let (value, val_span) = parse_signed_number(input)?;
+                    items.push(FieldAttrItem::Max {
+                        value: normalize_zero(value),
+                        key_span: ident.span(),
+                        val_span,
+                    });
                 }
                 "step" => {
+                    if !input.peek(Token![=]) {
+                        return Err(Error::new(
+                            ident.span(),
+                            "`step` in #[inspect(...)] requires a value, e.g. `step = 0.5`",
+                        ));
+                    }
                     let _: Token![=] = input.parse()?;
-                    let value = normalize_zero(parse_signed_number(input)?);
-                    items.push(FieldAttrItem::Step(value, ident.span()));
+                    let (value, val_span) = parse_signed_number(input)?;
+                    items.push(FieldAttrItem::Step {
+                        value: normalize_zero(value),
+                        key_span: ident.span(),
+                        val_span,
+                    });
                 }
                 "read_only" | "readonly" => {
                     if input.peek(Token![=]) {
+                        let eq: Token![=] = input.parse()?;
                         return Err(Error::new(
-                            input.span(),
+                            eq.span(),
                             format!("flag `{key}` in #[inspect(...)] does not take a value"),
+                        ));
+                    }
+                    if input.peek(syn::token::Paren) {
+                        let content;
+                        let paren = syn::parenthesized!(content in input);
+                        let _ = content.parse::<TokenStream2>();
+                        return Err(Error::new(
+                            paren.span.join(),
+                            format!("flag `{key}` in #[inspect(...)] does not take arguments"),
                         ));
                     }
                     items.push(FieldAttrItem::ReadOnly(ident.span()));
                 }
                 "skip" => {
                     if input.peek(Token![=]) {
+                        let eq: Token![=] = input.parse()?;
                         return Err(Error::new(
-                            input.span(),
+                            eq.span(),
                             "flag `skip` in #[inspect(...)] does not take a value",
+                        ));
+                    }
+                    if input.peek(syn::token::Paren) {
+                        let content;
+                        let paren = syn::parenthesized!(content in input);
+                        let _ = content.parse::<TokenStream2>();
+                        return Err(Error::new(
+                            paren.span.join(),
+                            "flag `skip` in #[inspect(...)] does not take arguments",
                         ));
                     }
                     items.push(FieldAttrItem::Skip(ident.span()));
@@ -147,7 +213,13 @@ impl Parse for ContainerAttrItem {
             ));
         }
         if input.peek(Token![crate]) {
-            let _: Token![crate] = input.parse()?;
+            let crate_kw: Token![crate] = input.parse()?;
+            if !input.peek(Token![=]) {
+                return Err(Error::new(
+                    crate_kw.span(),
+                    "container attribute `crate` requires a string path, e.g. `crate = \"path::to::core\"`",
+                ));
+            }
             let _: Token![=] = input.parse()?;
             let lit: syn::LitStr = input.parse()?;
             if lit.value().trim().is_empty() {
@@ -157,6 +229,16 @@ impl Parse for ContainerAttrItem {
                 ));
             }
             let core_path: Path = lit.parse()?;
+            if core_path
+                .segments
+                .iter()
+                .any(|seg| !matches!(seg.arguments, PathArguments::None))
+            {
+                return Err(Error::new_spanned(
+                    &lit,
+                    "container #[inspect(crate = \"...\")] must be a plain module path without generic arguments",
+                ));
+            }
             if input.peek(Token![,]) {
                 let _: Token![,] = input.parse()?;
             }
@@ -167,6 +249,14 @@ impl Parse for ContainerAttrItem {
                 ));
             }
             return Ok(Self { core_path });
+        }
+        if let Ok(ident) = Ident::parse_any(input) {
+            return Err(Error::new(
+                ident.span(),
+                format!(
+                    "unknown container #[inspect(...)] attribute `{ident}`; expected `crate = \"...\"`"
+                ),
+            ));
         }
         Err(Error::new(
             input.span(),
@@ -184,9 +274,11 @@ fn unraw_ident(ident: &Ident) -> String {
     raw.strip_prefix("r#").unwrap_or(&raw).to_string()
 }
 
-fn parse_signed_number(input: ParseStream<'_>) -> syn::Result<f64> {
+fn parse_signed_number(input: ParseStream<'_>) -> syn::Result<(f64, Span)> {
     let expr: Expr = input.parse()?;
-    eval_numeric_expr(&expr)
+    let span = expr.span();
+    let value = eval_numeric_expr(&expr)?;
+    Ok((value, span))
 }
 
 fn eval_numeric_expr(expr: &Expr) -> syn::Result<f64> {
@@ -227,7 +319,22 @@ fn parse_container_config(attrs: &[Attribute]) -> syn::Result<ContainerConfig> {
                 "duplicate container #[inspect(crate = \"...\")] attribute",
             ));
         }
-        let item: ContainerAttrItem = attr.parse_args()?;
+        let list = match &attr.meta {
+            Meta::List(list) if matches!(list.delimiter, MacroDelimiter::Paren(_)) => list,
+            _ => {
+                return Err(Error::new_spanned(
+                    attr,
+                    "expected parenthesized container attribute, e.g. #[inspect(crate = \"path::to::core\")]",
+                ));
+            }
+        };
+        if list.tokens.is_empty() {
+            return Err(Error::new_spanned(
+                attr,
+                "empty container #[inspect()] attribute; expected `crate = \"...\"`",
+            ));
+        }
+        let item: ContainerAttrItem = list.parse_args()?;
         cfg.core_path = item.core_path;
         seen_crate = true;
     }
@@ -240,35 +347,65 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
         if !attr.path().is_ident("inspect") {
             continue;
         }
-        let list: FieldAttrList = attr.parse_args()?;
+        let meta_list = match &attr.meta {
+            Meta::List(list) if matches!(list.delimiter, MacroDelimiter::Paren(_)) => list,
+            _ => {
+                return Err(Error::new_spanned(
+                    attr,
+                    "expected parenthesized field attribute, e.g. #[inspect(min = 0.0, max = 1.0)]",
+                ));
+            }
+        };
+        if meta_list.tokens.is_empty() {
+            return Err(Error::new_spanned(
+                attr,
+                "empty #[inspect()] attribute; expected one of: min, max, step, read_only, readonly, skip",
+            ));
+        }
+        let list: FieldAttrList = meta_list.parse_args()?;
         for item in list.items {
             match item {
-                FieldAttrItem::Min(val, span) => {
+                FieldAttrItem::Min {
+                    value,
+                    key_span,
+                    val_span,
+                } => {
                     if cfg.min.is_some() {
-                        return Err(Error::new(span, "duplicate `min` in #[inspect(...)]"));
+                        return Err(Error::new(key_span, "duplicate `min` in #[inspect(...)]"));
                     }
-                    if !val.is_finite() {
-                        return Err(Error::new(span, "`min` must be a finite number"));
+                    if !value.is_finite() {
+                        return Err(Error::new(val_span, "`min` must be a finite number"));
                     }
-                    cfg.min = Some((val, span));
+                    cfg.min = Some((value, val_span));
                 }
-                FieldAttrItem::Max(val, span) => {
+                FieldAttrItem::Max {
+                    value,
+                    key_span,
+                    val_span,
+                } => {
                     if cfg.max.is_some() {
-                        return Err(Error::new(span, "duplicate `max` in #[inspect(...)]"));
+                        return Err(Error::new(key_span, "duplicate `max` in #[inspect(...)]"));
                     }
-                    if !val.is_finite() {
-                        return Err(Error::new(span, "`max` must be a finite number"));
+                    if !value.is_finite() {
+                        return Err(Error::new(val_span, "`max` must be a finite number"));
                     }
-                    cfg.max = Some((val, span));
+                    cfg.max = Some((value, val_span));
                 }
-                FieldAttrItem::Step(val, span) => {
+                FieldAttrItem::Step {
+                    value,
+                    key_span,
+                    val_span,
+                } => {
                     if cfg.step.is_some() {
-                        return Err(Error::new(span, "duplicate `step` in #[inspect(...)]"));
+                        return Err(Error::new(key_span, "duplicate `step` in #[inspect(...)]"));
                     }
-                    if !val.is_finite() || val <= 0.0 {
-                        return Err(Error::new(span, "`step` must be a finite positive number"));
+                    if !value.is_finite() || value <= 0.0 {
+                        return Err(Error::new(
+                            val_span,
+                            "`step` must be a finite positive number",
+                        ));
                     }
-                    cfg.step = Some((val, span));
+                    cfg.step = Some((value, val_span));
                 }
                 FieldAttrItem::ReadOnly(span) => {
                     if cfg.read_only.is_some() {
@@ -296,6 +433,119 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
     }
 
     Ok(cfg)
+}
+
+fn collect_cfg_attrs(attrs: &[Attribute]) -> Vec<&Attribute> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .collect()
+}
+
+fn token_stream_uses_ident(stream: TokenStream2, params: &BTreeSet<String>) -> bool {
+    for tree in stream {
+        match tree {
+            TokenTree::Ident(ident) => {
+                if params.contains(&ident.to_string()) {
+                    return true;
+                }
+            }
+            TokenTree::Group(group) => {
+                if token_stream_uses_ident(group.stream(), params) {
+                    return true;
+                }
+            }
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+    }
+    false
+}
+
+fn type_uses_generic_params(ty: &Type, params: &BTreeSet<String>) -> bool {
+    match ty {
+        Type::Path(tp) => {
+            if let Some(qself) = &tp.qself
+                && type_uses_generic_params(&qself.ty, params)
+            {
+                return true;
+            }
+            if tp.qself.is_none()
+                && tp.path.leading_colon.is_none()
+                && let Some(first) = tp.path.segments.first()
+                && params.contains(&first.ident.to_string())
+            {
+                return true;
+            }
+            for seg in &tp.path.segments {
+                match &seg.arguments {
+                    PathArguments::None => {}
+                    PathArguments::AngleBracketed(args) => {
+                        for arg in &args.args {
+                            let used = match arg {
+                                GenericArgument::Type(inner) => {
+                                    type_uses_generic_params(inner, params)
+                                }
+                                GenericArgument::Const(expr) => {
+                                    token_stream_uses_ident(expr.to_token_stream(), params)
+                                }
+                                GenericArgument::AssocType(assoc) => {
+                                    type_uses_generic_params(&assoc.ty, params)
+                                }
+                                GenericArgument::AssocConst(assoc) => {
+                                    token_stream_uses_ident(assoc.value.to_token_stream(), params)
+                                }
+                                GenericArgument::Constraint(constraint) => {
+                                    token_stream_uses_ident(constraint.to_token_stream(), params)
+                                }
+                                _ => false,
+                            };
+                            if used {
+                                return true;
+                            }
+                        }
+                    }
+                    PathArguments::Parenthesized(args) => {
+                        if args
+                            .inputs
+                            .iter()
+                            .any(|input| type_uses_generic_params(input, params))
+                        {
+                            return true;
+                        }
+                        if let ReturnType::Type(_, ret_ty) = &args.output
+                            && type_uses_generic_params(ret_ty, params)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        Type::Array(arr) => {
+            type_uses_generic_params(&arr.elem, params)
+                || token_stream_uses_ident(arr.len.to_token_stream(), params)
+        }
+        Type::Reference(r) => type_uses_generic_params(&r.elem, params),
+        Type::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|elem| type_uses_generic_params(elem, params)),
+        Type::Slice(s) => type_uses_generic_params(&s.elem, params),
+        Type::Ptr(p) => type_uses_generic_params(&p.elem, params),
+        Type::Paren(p) => type_uses_generic_params(&p.elem, params),
+        Type::Group(g) => type_uses_generic_params(&g.elem, params),
+        Type::BareFn(f) => {
+            f.inputs
+                .iter()
+                .any(|arg| type_uses_generic_params(&arg.ty, params))
+                || matches!(
+                    &f.output,
+                    ReturnType::Type(_, ret_ty) if type_uses_generic_params(ret_ty, params)
+                )
+        }
+        _ => token_stream_uses_ident(ty.to_token_stream(), params),
+    }
 }
 
 fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
@@ -334,6 +584,7 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut set_arms = Vec::new();
     let mut active_field_types = Vec::new();
     let mut has_writable_field = false;
+    let mut has_unconditional_writable_field = false;
 
     for field in named_fields {
         let cfg = parse_field_config(&field.attrs)?;
@@ -348,6 +599,7 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let field_ty = &field.ty;
         let field_ty_str = field_ty.to_token_stream().to_string();
         let read_only = cfg.read_only.is_some();
+        let cfg_attrs = collect_cfg_attrs(&field.attrs);
 
         active_field_types.push(field_ty);
 
@@ -376,6 +628,7 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
         };
 
         meta_entries.push(quote! {
+            #(#cfg_attrs)*
             #core_path::inspect::FieldMeta {
                 name: #field_name,
                 type_name: #field_ty_str,
@@ -386,6 +639,7 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
         });
 
         get_arms.push(quote! {
+            #(#cfg_attrs)*
             #field_name => ::core::result::Result::Ok(
                 #core_path::inspect::InspectField::to_field_value(&self.#field_ident)
             ),
@@ -393,12 +647,16 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
         if read_only {
             set_arms.push(quote! {
+                #(#cfg_attrs)*
                 #field_name => ::core::result::Result::Err(
                     #core_path::inspect::InspectError::ReadOnly(::std::string::ToString::to_string(#field_name))
                 ),
             });
         } else {
             has_writable_field = true;
+            if cfg_attrs.is_empty() {
+                has_unconditional_writable_field = true;
+            }
             let range_check = if cfg.min.is_some() || cfg.max.is_some() {
                 let min_tok = match cfg.min {
                     Some((v, _)) => quote!(::core::option::Option::Some(#v)),
@@ -416,6 +674,7 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
             };
 
             set_arms.push(quote! {
+                #(#cfg_attrs)*
                 #field_name => {
                     #range_check
                     #core_path::inspect::InspectField::set_from_field_value(
@@ -429,12 +688,33 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
     }
 
     let mut generics = input.generics.clone();
-    if generics.type_params().next().is_some() && !active_field_types.is_empty() {
-        let where_clause = generics.make_where_clause();
+    let mut generic_params = BTreeSet::new();
+    for ty_param in generics.type_params() {
+        generic_params.insert(ty_param.ident.to_string());
+    }
+    for const_param in generics.const_params() {
+        generic_params.insert(const_param.ident.to_string());
+    }
+
+    if !generic_params.is_empty() && !active_field_types.is_empty() {
+        let mut seen_bounds = BTreeSet::new();
+        let mut bounded_types = Vec::new();
         for field_ty in &active_field_types {
-            where_clause
-                .predicates
-                .push(syn::parse_quote!(#field_ty: #core_path::inspect::InspectField));
+            if !type_uses_generic_params(field_ty, &generic_params) {
+                continue;
+            }
+            let key = field_ty.to_token_stream().to_string();
+            if seen_bounds.insert(key) {
+                bounded_types.push(*field_ty);
+            }
+        }
+        if !bounded_types.is_empty() {
+            let where_clause = generics.make_where_clause();
+            for field_ty in bounded_types {
+                where_clause
+                    .predicates
+                    .push(syn::parse_quote!(#field_ty: #core_path::inspect::InspectField));
+            }
         }
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
@@ -444,9 +724,27 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
     } else {
         quote! {
             const {
-                &[
+                let fields: &[#core_path::inspect::FieldMeta] = &[
                     #(#meta_entries,)*
-                ]
+                ];
+                fields
+            }
+        }
+    };
+
+    let get_body = if get_arms.is_empty() {
+        quote! {
+            ::core::result::Result::Err(
+                #core_path::inspect::InspectError::UnknownField(::std::string::ToString::to_string(name))
+            )
+        }
+    } else {
+        quote! {
+            match name {
+                #(#get_arms)*
+                _ => ::core::result::Result::Err(
+                    #core_path::inspect::InspectError::UnknownField(::std::string::ToString::to_string(name))
+                ),
             }
         }
     };
@@ -457,9 +755,35 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
         quote!(_value)
     };
 
+    let suppress_cfg_unused_value = if has_writable_field && !has_unconditional_writable_field {
+        quote!(let _ = &value;)
+    } else {
+        TokenStream2::new()
+    };
+
+    let set_body = if set_arms.is_empty() {
+        quote! {
+            ::core::result::Result::Err(
+                #core_path::inspect::InspectError::UnknownField(::std::string::ToString::to_string(name))
+            )
+        }
+    } else {
+        quote! {
+            #suppress_cfg_unused_value
+            match name {
+                #(#set_arms)*
+                _ => ::core::result::Result::Err(
+                    #core_path::inspect::InspectError::UnknownField(::std::string::ToString::to_string(name))
+                ),
+            }
+        }
+    };
+
     Ok(quote! {
+        #[automatically_derived]
+        #[allow(deprecated)]
         impl #impl_generics #core_path::inspect::Inspectable for #struct_ident #ty_generics #where_clause {
-            fn type_name() -> &'static str {
+            fn type_name() -> &'static ::core::primitive::str {
                 #struct_name_str
             }
 
@@ -473,27 +797,17 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
             fn get_field(
                 &self,
-                name: &str,
+                name: &::core::primitive::str,
             ) -> ::core::result::Result<#core_path::inspect::FieldValue, #core_path::inspect::InspectError> {
-                match name {
-                    #(#get_arms)*
-                    _ => ::core::result::Result::Err(
-                        #core_path::inspect::InspectError::UnknownField(::std::string::ToString::to_string(name))
-                    ),
-                }
+                #get_body
             }
 
             fn set_field(
                 &mut self,
-                name: &str,
+                name: &::core::primitive::str,
                 #value_param: #core_path::inspect::FieldValue,
             ) -> ::core::result::Result<(), #core_path::inspect::InspectError> {
-                match name {
-                    #(#set_arms)*
-                    _ => ::core::result::Result::Err(
-                        #core_path::inspect::InspectError::UnknownField(::std::string::ToString::to_string(name))
-                    ),
-                }
+                #set_body
             }
         }
     })
@@ -512,9 +826,13 @@ mod tests {
     }
 
     fn expand_err(input: &DeriveInput) -> String {
-        expand_inspectable(input)
-            .expect_err("expected macro expansion to fail")
-            .to_string()
+        let err = expand_inspectable(input).expect_err("expected macro expansion to fail");
+        let compile_err = err.to_compile_error().to_string();
+        assert!(
+            compile_err.contains("compile_error"),
+            "error should lower to compile_error!: {compile_err}"
+        );
+        err.to_string()
     }
 
     #[test]
@@ -534,6 +852,8 @@ mod tests {
         let first = expand_ok(&input);
         let second = expand_ok(&input);
         assert_eq!(first, second);
+        assert!(first.contains("# [automatically_derived]"));
+        assert!(first.contains(":: core :: primitive :: str"));
         assert!(first.contains("\"type\""));
         assert!(first.contains("self . r#type"));
         assert!(!first.contains("\"r#type\""));
@@ -541,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn unit_and_empty_braced_structs_expand_without_unused_value_binding() {
+    fn unit_and_empty_braced_structs_expand_without_unused_value_binding_or_degenerate_match() {
         let unit: DeriveInput = parse_quote! {
             struct MarkerUnit;
         };
@@ -552,22 +872,82 @@ mod tests {
         let empty_out = expand_ok(&empty);
         assert!(unit_out.contains("_value :"));
         assert!(empty_out.contains("_value :"));
+        assert!(!unit_out.contains("match name"));
+        assert!(!empty_out.contains("match name"));
         assert!(unit_out.contains("\"MarkerUnit\""));
         assert!(empty_out.contains("\"EmptyBraced\""));
     }
 
     #[test]
-    fn generic_struct_adds_where_bounds_only_for_non_skipped_fields() {
+    fn generic_struct_adds_deduplicated_bounds_only_for_generic_non_skipped_fields() {
         let input: DeriveInput = parse_quote! {
-            struct Holder<T, U> {
-                value: T,
+            struct Holder<T, U, const N: usize> {
+                first: T,
+                second: T,
+                concrete: i32,
+                global_shadow: ::other_mod::T,
+                const_wrapped: FixedBuf<N>,
                 #[inspect(skip)]
                 marker: ::core::marker::PhantomData<U>,
             }
         };
         let out = expand_ok(&input);
-        assert!(out.contains("T : :: unbound_engine_core :: inspect :: InspectField"));
+        let t_bound = "T : :: unbound_engine_core :: inspect :: InspectField";
+        assert_eq!(out.matches(t_bound).count(), 1);
+        assert!(out.contains("FixedBuf < N > : :: unbound_engine_core :: inspect :: InspectField"));
+        assert!(!out.contains("i32 : :: unbound_engine_core :: inspect :: InspectField"));
+        assert!(!out.contains("other_mod :: T : :: unbound_engine_core"));
         assert!(!out.contains("U : :: unbound_engine_core :: inspect :: InspectField"));
+    }
+
+    #[test]
+    fn generic_struct_with_associated_type_and_existing_where_clause_expands_cleanly() {
+        let input: DeriveInput = parse_quote! {
+            pub(crate) struct WithAssoc<'a, 'b: 'a, T: SpecTrait = DefaultSpec, const N: usize = 4>
+            where
+                T: Clone,
+            {
+                assoc: <T as SpecTrait>::Output,
+                #[inspect(skip)]
+                borrows: (&'a str, &'b str),
+            }
+        };
+        let out = expand_ok(&input);
+        assert!(out.contains("T : Clone"));
+        assert!(out.contains(
+            "< T as SpecTrait > :: Output : :: unbound_engine_core :: inspect :: InspectField"
+        ));
+        assert!(out.contains("\"WithAssoc\""));
+    }
+
+    #[test]
+    fn cfg_attributes_on_fields_propagate_to_meta_and_accessors() {
+        let input: DeriveInput = parse_quote! {
+            struct CfgOnlyWritable {
+                #[cfg(feature = "extra")]
+                #[inspect(min = 0.0, max = 10.0)]
+                extra: f32,
+                #[inspect(read_only)]
+                id: u64,
+            }
+        };
+        let out = expand_ok(&input);
+        assert_eq!(out.matches("# [cfg (feature = \"extra\")]").count(), 3);
+        assert!(out.contains("let _ = & value ;"));
+    }
+
+    #[test]
+    fn negative_zero_bounds_are_normalized_to_positive_zero() {
+        let input: DeriveInput = parse_quote! {
+            struct ZeroBounds {
+                #[inspect(min = -0.0, max = -0.0)]
+                value: f32,
+            }
+        };
+        let out = expand_ok(&input);
+        assert!(!out.contains("- 0f64"));
+        assert!(!out.contains("-0f64"));
+        assert!(out.contains("0f64"));
     }
 
     #[test]
@@ -576,6 +956,11 @@ mod tests {
             enum BadEnum { A, B }
         };
         assert!(expand_err(&enum_input).contains("does not support enums"));
+
+        let empty_enum_input: DeriveInput = parse_quote! {
+            enum EmptyEnum {}
+        };
+        assert!(expand_err(&empty_enum_input).contains("does not support enums"));
 
         let union_input: DeriveInput = parse_quote! {
             union BadUnion { a: i32, b: f32 }
@@ -587,6 +972,14 @@ mod tests {
         };
         assert!(
             expand_err(&tuple_input)
+                .contains("only supports structs with named fields or unit structs")
+        );
+
+        let empty_tuple_input: DeriveInput = parse_quote! {
+            struct EmptyTuple();
+        };
+        assert!(
+            expand_err(&empty_tuple_input)
                 .contains("only supports structs with named fields or unit structs")
         );
     }
@@ -603,25 +996,52 @@ mod tests {
             #[inspect]
             struct S { x: i32 }
         };
-        assert!(!expand_err(&bare_attr).is_empty());
+        assert!(expand_err(&bare_attr).contains("expected parenthesized container attribute"));
 
         let name_value_attr: DeriveInput = parse_quote! {
             #[inspect = "crate"]
             struct S { x: i32 }
         };
-        assert!(!expand_err(&name_value_attr).is_empty());
+        assert!(
+            expand_err(&name_value_attr).contains("expected parenthesized container attribute")
+        );
+
+        let bracket_attr: DeriveInput = parse_quote! {
+            #[inspect[crate = "crate"]]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&bracket_attr).contains("expected parenthesized container attribute"));
+
+        let missing_eq: DeriveInput = parse_quote! {
+            #[inspect(crate)]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&missing_eq).contains("requires a string path"));
 
         let unknown_attr: DeriveInput = parse_quote! {
             #[inspect(foo = "bar")]
             struct S { x: i32 }
         };
-        assert!(expand_err(&unknown_attr).contains("unknown container #[inspect(...)] attribute"));
+        let err = expand_err(&unknown_attr);
+        assert!(err.contains("unknown container #[inspect(...)] attribute `foo`"));
 
         let empty_path: DeriveInput = parse_quote! {
             #[inspect(crate = "   ")]
             struct S { x: i32 }
         };
         assert!(expand_err(&empty_path).contains("must not be empty"));
+
+        let generic_path: DeriveInput = parse_quote! {
+            #[inspect(crate = "crate::core<T>")]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&generic_path).contains("without generic arguments"));
+
+        let invalid_path: DeriveInput = parse_quote! {
+            #[inspect(crate = "crate::123")]
+            struct S { x: i32 }
+        };
+        assert!(!expand_err(&invalid_path).is_empty());
 
         let trailing_tokens: DeriveInput = parse_quote! {
             #[inspect(crate = "crate", extra = "x")]
@@ -653,7 +1073,23 @@ mod tests {
                 x: i32,
             }
         };
-        assert!(!expand_err(&bare_attr).is_empty());
+        assert!(expand_err(&bare_attr).contains("expected parenthesized field attribute"));
+
+        let name_value_attr: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect = "skip"]
+                x: i32,
+            }
+        };
+        assert!(expand_err(&name_value_attr).contains("expected parenthesized field attribute"));
+
+        let bracket_attr: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect[skip]]
+                x: i32,
+            }
+        };
+        assert!(expand_err(&bracket_attr).contains("expected parenthesized field attribute"));
 
         let unknown_key: DeriveInput = parse_quote! {
             struct S {
@@ -671,6 +1107,30 @@ mod tests {
         };
         assert!(expand_err(&keyword_key).contains("unknown #[inspect(...)] field attribute"));
 
+        let missing_min_val: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&missing_min_val).contains("requires a value"));
+
+        let missing_max_val: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(max)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&missing_max_val).contains("requires a value"));
+
+        let missing_step_val: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(step)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&missing_step_val).contains("requires a value"));
+
         let missing_comma: DeriveInput = parse_quote! {
             struct S {
                 #[inspect(min = 0.0 max = 1.0)]
@@ -687,6 +1147,14 @@ mod tests {
         };
         assert!(expand_err(&flag_with_value).contains("does not take a value"));
 
+        let flag_with_args: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(read_only(true))]
+                x: i32,
+            }
+        };
+        assert!(expand_err(&flag_with_args).contains("does not take arguments"));
+
         let skip_with_value: DeriveInput = parse_quote! {
             struct S {
                 #[inspect(skip = true)]
@@ -695,6 +1163,14 @@ mod tests {
         };
         assert!(expand_err(&skip_with_value).contains("does not take a value"));
 
+        let skip_with_args: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(skip(true))]
+                x: i32,
+            }
+        };
+        assert!(expand_err(&skip_with_args).contains("does not take arguments"));
+
         let dup_min: DeriveInput = parse_quote! {
             struct S {
                 #[inspect(min = 0.0, min = 1.0)]
@@ -702,6 +1178,23 @@ mod tests {
             }
         };
         assert!(expand_err(&dup_min).contains("duplicate `min`"));
+
+        let dup_max: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(max = 5.0)]
+                #[inspect(max = 6.0)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&dup_max).contains("duplicate `max`"));
+
+        let dup_step: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(step = 0.5, step = 1.0)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&dup_step).contains("duplicate `step`"));
 
         let dup_ro: DeriveInput = parse_quote! {
             struct S {
@@ -728,6 +1221,30 @@ mod tests {
         };
         assert!(expand_err(&bad_literal).contains("expected numeric literal"));
 
+        let overflow_min: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min = 1e400)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&overflow_min).contains("finite number"));
+
+        let overflow_max: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(max = -1e400)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&overflow_max).contains("finite number"));
+
+        let overflow_step: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(step = 1e400)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&overflow_step).contains("finite positive number"));
+
         let zero_step: DeriveInput = parse_quote! {
             struct S {
                 #[inspect(step = 0.0)]
@@ -735,6 +1252,14 @@ mod tests {
             }
         };
         assert!(expand_err(&zero_step).contains("finite positive number"));
+
+        let neg_zero_step: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(step = -0.0)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&neg_zero_step).contains("finite positive number"));
 
         let neg_step: DeriveInput = parse_quote! {
             struct S {
@@ -751,6 +1276,15 @@ mod tests {
             }
         };
         assert!(expand_err(&inverted_range).contains("must not exceed"));
+
+        let inverted_split: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min = 10.0)]
+                #[inspect(max = 5.0)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&inverted_split).contains("must not exceed"));
 
         let invalid_on_skipped: DeriveInput = parse_quote! {
             struct S {

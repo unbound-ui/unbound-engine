@@ -4,6 +4,8 @@ use std::marker::PhantomData;
 
 use unbound_engine_macros::Inspectable;
 
+mod edge_cases;
+
 #[allow(dead_code)]
 mod mock_core {
     pub mod inspect {
