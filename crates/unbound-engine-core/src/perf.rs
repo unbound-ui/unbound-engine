@@ -383,7 +383,9 @@ impl AllocBudgetReport {
         after: AllocSnapshot,
         max_allowed_allocs: u64,
     ) -> Self {
-        after.delta_since(before).into_report(label, max_allowed_allocs)
+        after
+            .delta_since(before)
+            .into_report(label, max_allowed_allocs)
     }
 
     /// Returns `true` when `alloc_count <= max_allowed_allocs`.

@@ -686,7 +686,10 @@ fn perf_budget_evaluator_enforces_pass_warn_fail_and_hard_max_thresholds() {
         p99_us: 1_300,
         max_us: 1_400,
     };
-    assert_eq!(evaluate_budget(&pass_sample, &baseline), BudgetVerdict::Pass);
+    assert_eq!(
+        evaluate_budget(&pass_sample, &baseline),
+        BudgetVerdict::Pass
+    );
 
     let warn_sample = PerfPercentiles {
         sample_count: 100,
