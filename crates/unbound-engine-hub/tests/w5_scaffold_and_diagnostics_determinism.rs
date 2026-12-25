@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use unbound_engine_core::{Blake3Hasher, HashLayer, LayeredWorldHash};
+use unbound_engine_core::{Blake3Hasher, DeterministicHasher, HashLayer, LayeredWorldHash};
 use unbound_engine_hub::{
     EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_IO, EXIT_OK, EXIT_REPLAY_DIVERGED,
     EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED, MAX_CLI_ARG_BYTES, MAX_CLI_ARGS,
@@ -315,21 +315,29 @@ fn doctor_and_replay_inspect_error_paths_are_byte_deterministic_json() {
     let doc_miss_stdout = String::from_utf8(doc_miss_1.stdout).expect("utf-8 stdout");
     assert!(doc_miss_stdout.contains("\"code\": \"ROOT_NOT_FOUND\""));
 
-    // 2. `replay-inspect --json` error paths: missing, directory, empty, bad header, truncated.
+    // 2. `replay-inspect --json` error paths: missing, directory, empty, bad checksum, bad header, truncated.
     let missing_replay = dir.path().join("missing.replay");
     let empty_replay = dir.path().join("empty.replay");
+    let bad_checksum_replay = dir.path().join("bad_checksum.replay");
     let bad_header_replay = dir.path().join("bad_header.replay");
     let truncated_replay = dir.path().join("truncated.replay");
 
     fs::write(&empty_replay, b"").expect("write empty replay");
-    fs::write(&bad_header_replay, b"NOTMAGIC_corrupt_header_bytes").expect("write bad header");
+    fs::write(&bad_checksum_replay, b"NOTMAGIC_corrupt_checksum_bytes")
+        .expect("write bad checksum");
+    let mut bad_header_bytes = b"BADMAGIC_PAYLOAD".to_vec();
+    let mut hasher = DeterministicHasher::new();
+    hasher.write_bytes(&bad_header_bytes);
+    bad_header_bytes.extend_from_slice(&hasher.finish().to_le_bytes());
+    fs::write(&bad_header_replay, &bad_header_bytes).expect("write bad header");
     let valid_bytes = build_sample_replay(0x55aa, false).to_bytes();
     fs::write(&truncated_replay, &valid_bytes[..12]).expect("write truncated replay");
 
-    let cases: [(&Path, u8, &str); 5] = [
+    let cases: [(&Path, u8, &str); 6] = [
         (&missing_replay, EXIT_IO, "IO_ERROR"),
         (&empty_dir, EXIT_IO, "TARGET_IS_DIRECTORY"),
         (&empty_replay, EXIT_REPLAY_FAILED, "EMPTY_REPLAY"),
+        (&bad_checksum_replay, EXIT_REPLAY_FAILED, "CHECKSUM_MISMATCH"),
         (
             &bad_header_replay,
             EXIT_REPLAY_FAILED,
