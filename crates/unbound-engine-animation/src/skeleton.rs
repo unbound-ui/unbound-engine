@@ -42,20 +42,31 @@ impl JointTransform {
     #[must_use]
     pub fn from_trs(translation: Vec3, rotation: Quat, scale: Vec3) -> Self {
         Self {
-            translation,
+            translation: sanitize_vec3(translation, Vec3::ZERO),
             rotation: normalize_quat_safe(rotation),
-            scale,
+            scale: sanitize_vec3(scale, Vec3::ONE),
         }
     }
 
-    /// 转换为 4x4 局部矩阵（`T * R * S`）。
+    /// 判断当前局部变换的平移、旋转与缩放分量是否全部有限。
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.translation.is_finite() && self.rotation.is_finite() && self.scale.is_finite()
+    }
+
+    /// 返回清洗后的局部变换（非有限平移回退零向量、非有限缩放回退单位缩放、旋转强制单位化）。
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        Self::from_trs(self.translation, self.rotation, self.scale)
+    }
+
+    /// 转换为 4x4 局部矩阵（`T * R * S`），自动清洗非有限分量防止 `NaN`/`Inf` 传播。
     #[must_use]
     pub fn to_matrix(self) -> Mat4 {
-        Mat4::from_scale_rotation_translation(
-            self.scale,
-            normalize_quat_safe(self.rotation),
-            self.translation,
-        )
+        let clean = self.sanitized();
+        let mat =
+            Mat4::from_scale_rotation_translation(clean.scale, clean.rotation, clean.translation);
+        if mat.is_finite() { mat } else { Mat4::IDENTITY }
     }
 
     /// 从核心引擎的 `Transform` 转换。
@@ -67,10 +78,11 @@ impl JointTransform {
     /// 转换为核心引擎的 `Transform`。
     #[must_use]
     pub fn to_core_transform(self) -> Transform {
+        let clean = self.sanitized();
         Transform {
-            translation: self.translation,
-            rotation: normalize_quat_safe(self.rotation),
-            scale: self.scale,
+            translation: clean.translation,
+            rotation: clean.rotation,
+            scale: clean.scale,
         }
     }
 
@@ -78,10 +90,12 @@ impl JointTransform {
     #[must_use]
     pub fn blend(self, other: Self, weight: f32) -> Self {
         let t = sanitize_unit_factor(weight);
+        let a = self.sanitized();
+        let b = other.sanitized();
         Self {
-            translation: self.translation.lerp(other.translation, t),
-            rotation: slerp_shortest_arc(self.rotation, other.rotation, t),
-            scale: self.scale.lerp(other.scale, t),
+            translation: sanitize_vec3(a.translation.lerp(b.translation, t), a.translation),
+            rotation: slerp_shortest_arc(a.rotation, b.rotation, t),
+            scale: sanitize_vec3(a.scale.lerp(b.scale, t), a.scale),
         }
     }
 }
@@ -92,6 +106,16 @@ impl Default for JointTransform {
     }
 }
 
+/// 将 `Vec3` 中的非有限分量替换为回退值。
+#[inline]
+fn sanitize_vec3(v: Vec3, fallback: Vec3) -> Vec3 {
+    Vec3::new(
+        if v.x.is_finite() { v.x } else { fallback.x },
+        if v.y.is_finite() { v.y } else { fallback.y },
+        if v.z.is_finite() { v.z } else { fallback.z },
+    )
+}
+
 /// 安全归一化四元数，零长度或非有限值时回退单位四元数。
 #[must_use]
 pub fn normalize_quat_safe(q: Quat) -> Quat {
@@ -99,15 +123,15 @@ pub fn normalize_quat_safe(q: Quat) -> Quat {
         return Quat::IDENTITY;
     }
     let len_sq = q.length_squared();
-    if len_sq > 1e-12 {
-        q / len_sq.sqrt()
+    if len_sq.is_finite() && len_sq > 1e-12 {
+        let inv = 1.0 / len_sq.sqrt();
+        let out = q * inv;
+        if out.is_finite() { out } else { Quat::IDENTITY }
     } else {
         Quat::IDENTITY
     }
 }
 
-/// 最短弧四元数球面线性插值（`dot < 0` 时取反并归一化，封死经典四元数翻滚坑）。
-#[must_use]
 /// Sanitizes an interpolation factor into `[0.0, 1.0]`, mapping `NaN` to `0.0`.
 #[inline]
 fn sanitize_unit_factor(value: f32) -> f32 {
@@ -118,6 +142,8 @@ fn sanitize_unit_factor(value: f32) -> f32 {
     }
 }
 
+/// 最短弧四元数球面线性插值（`dot < 0` 时取反并归一化，封死经典四元数翻滚坑）。
+#[must_use]
 pub fn slerp_shortest_arc(a: Quat, b: Quat, t: f32) -> Quat {
     let qa = normalize_quat_safe(a);
     let mut qb = normalize_quat_safe(b);
@@ -152,8 +178,12 @@ impl Joint {
         Self {
             name: name.into(),
             parent,
-            default_local,
-            inverse_bind_matrix,
+            default_local: default_local.sanitized(),
+            inverse_bind_matrix: if inverse_bind_matrix.is_finite() {
+                inverse_bind_matrix
+            } else {
+                Mat4::IDENTITY
+            },
         }
     }
 }

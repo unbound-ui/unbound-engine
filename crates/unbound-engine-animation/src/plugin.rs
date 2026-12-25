@@ -6,7 +6,7 @@ use unbound_engine_core::{
     SystemContext, Transform, World,
 };
 
-use crate::mixer::{AnimationPlayer, FiredAnimationEvent};
+use crate::mixer::{AnimationPlayer, FiredAnimationEvent, LayerBlendMode};
 use crate::pose::{BoneSocketSet, SkeletonPose};
 use crate::root_motion::{RootMotionConfig, RootMotionDelta};
 use crate::skeleton::{BoundsMode, Skeleton};
@@ -156,6 +156,10 @@ pub fn animation_runtime_state_hash(world: &World) -> u64 {
             hasher.write_u64(anim.player.layers().len() as u64);
             for layer in anim.player.layers() {
                 hasher.write_f32(layer.weight);
+                hasher.write_u32(match layer.blend_mode {
+                    LayerBlendMode::Override => 0,
+                    LayerBlendMode::Additive => 1,
+                });
                 hasher.write_u64(layer.slots().len() as u64);
                 for slot in layer.slots() {
                     hasher.write_u64(slot.clip_index as u64);

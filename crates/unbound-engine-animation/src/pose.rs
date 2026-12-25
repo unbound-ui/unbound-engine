@@ -11,13 +11,18 @@ use crate::skeleton::{JointTransform, Skeleton};
 /// 由 4x4 变换矩阵安全计算法线矩阵（左上 3x3 的逆转置矩阵，封死非均匀缩放法线坑五）。
 #[must_use]
 pub fn normal_matrix_from_mat4(matrix: Mat4) -> Mat3 {
+    if !matrix.is_finite() {
+        return Mat3::IDENTITY;
+    }
     let upper = Mat3::from_mat4(matrix);
     let det = upper.determinant();
     if det.is_finite() && det.abs() > 1e-12 {
-        upper.inverse().transpose()
-    } else {
-        Mat3::IDENTITY
+        let inv_t = upper.inverse().transpose();
+        if inv_t.is_finite() {
+            return inv_t;
+        }
     }
+    Mat3::IDENTITY
 }
 
 /// 紧凑骨骼姿态组件，收口整棵骨骼树的局部 TRS、模型/世界矩阵、蒙皮矩阵与法线矩阵。
@@ -118,6 +123,11 @@ impl SkeletonPose {
     pub fn evaluate(&mut self, skeleton: &Skeleton, root_world: Mat4) {
         let count = skeleton.joint_count();
         self.ensure_capacity(count);
+        let safe_root_world = if root_world.is_finite() {
+            root_world
+        } else {
+            Mat4::IDENTITY
+        };
 
         for &idx in skeleton.eval_order() {
             let Some(joint) = skeleton.joint(idx) else {
@@ -129,7 +139,7 @@ impl SkeletonPose {
                 .copied()
                 .unwrap_or(joint.default_local)
                 .to_matrix();
-            let model_mat = match joint.parent {
+            let raw_model_mat = match joint.parent {
                 Some(parent_idx) => {
                     let parent_mat = self
                         .model_matrices
@@ -140,13 +150,34 @@ impl SkeletonPose {
                 }
                 None => local_mat,
             };
+            let model_mat = if raw_model_mat.is_finite() {
+                raw_model_mat
+            } else {
+                Mat4::IDENTITY
+            };
+            let safe_ibm = if joint.inverse_bind_matrix.is_finite() {
+                joint.inverse_bind_matrix
+            } else {
+                Mat4::IDENTITY
+            };
             // 封死经典坑一：蒙皮矩阵严格为 joint_model_matrix * inverse_bind_matrix，绝不重乘 bind pose。
-            let skin_mat = model_mat * joint.inverse_bind_matrix;
+            let raw_skin_mat = model_mat * safe_ibm;
+            let skin_mat = if raw_skin_mat.is_finite() {
+                raw_skin_mat
+            } else {
+                Mat4::IDENTITY
+            };
+            let raw_world_mat = safe_root_world * model_mat;
+            let world_mat = if raw_world_mat.is_finite() {
+                raw_world_mat
+            } else {
+                Mat4::IDENTITY
+            };
             // 封死经典坑五：法线矩阵取蒙皮矩阵左上 3x3 的逆转置。
             let normal_mat = normal_matrix_from_mat4(skin_mat);
 
             self.model_matrices[idx] = model_mat;
-            self.world_matrices[idx] = root_world * model_mat;
+            self.world_matrices[idx] = world_mat;
             self.skin_matrices[idx] = skin_mat;
             self.normal_matrices[idx] = normal_mat;
         }
@@ -245,26 +276,51 @@ impl SkeletonPose {
         joints: [usize; 4],
         weights: [f32; 4],
     ) -> (Vec3, Vec3) {
+        let safe_pos = if position.is_finite() {
+            position
+        } else {
+            Vec3::ZERO
+        };
+        let safe_norm = if normal.is_finite() {
+            normal
+        } else {
+            Vec3::ZERO
+        };
         let mut blended = Mat4::ZERO;
         let mut weight_sum = 0.0_f32;
         for i in 0..4 {
             let w = weights[i];
-            if w > 0.0 {
-                let mat = self
+            if w.is_finite() && w > 0.0 {
+                let raw_mat = self
                     .skin_matrices
                     .get(joints[i])
                     .copied()
                     .unwrap_or(Mat4::IDENTITY);
+                let mat = if raw_mat.is_finite() {
+                    raw_mat
+                } else {
+                    Mat4::IDENTITY
+                };
                 blended += mat * w;
                 weight_sum += w;
             }
         }
-        if weight_sum <= 1e-12 {
-            return (position, normal.normalize_or_zero());
+        if !weight_sum.is_finite() || weight_sum <= 1e-12 || !blended.is_finite() {
+            return (safe_pos, safe_norm.normalize_or_zero());
         }
-        let skinned_pos = blended.transform_point3(position);
+        let raw_pos = blended.transform_point3(safe_pos);
+        let skinned_pos = if raw_pos.is_finite() {
+            raw_pos
+        } else {
+            safe_pos
+        };
         let normal_mat = normal_matrix_from_mat4(blended);
-        let skinned_normal = (normal_mat * normal).normalize_or_zero();
+        let raw_norm = normal_mat * safe_norm;
+        let skinned_normal = if raw_norm.is_finite() {
+            raw_norm.normalize_or_zero()
+        } else {
+            safe_norm.normalize_or_zero()
+        };
         (skinned_pos, skinned_normal)
     }
 
@@ -285,7 +341,11 @@ impl SkeletonPose {
     /// 计算当前所有关节世界位置的紧致轴对齐包围盒 `(min, max)`（供 `BoundsMode::PerJointUnion`）。
     #[must_use]
     pub fn joint_world_aabb(&self) -> Option<(Vec3, Vec3)> {
-        let mut iter = self.world_matrices.iter().map(|m| m.col(3).truncate());
+        let mut iter = self
+            .world_matrices
+            .iter()
+            .map(|m| m.col(3).truncate())
+            .filter(|pt| pt.is_finite());
         let first = iter.next()?;
         let mut min_pt = first;
         let mut max_pt = first;
