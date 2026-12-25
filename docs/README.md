@@ -15,6 +15,7 @@
 - **[开发者实战上手指南](./guides/getting-started.md)**：从 14 Crate 拓扑、主循环装配、场景/存档、`.replay` 二分定位到编辑器 PIE 开发流的全链路指南。
 - **[性能剖析、预算配置与优化指南](./guides/performance-profiling-and-budgets.md)**：`SimPerfRecorder` / `PerfBudgetBaseline` / `AllocBudgetReport` 性能预算契约、渲染提取/剔除/合批/CSM、物理宽相/CCD、音频语音预算、流式资源预算、无头压测命令与帧时间/内存优化排查清单。
 - **[确定性与黄金回放指南](./guides/determinism-and-golden-replays.md)**：黄金回放基准维护、回归校验与分叉排查流程。
+- **[CI、确定性静态审计与故障排查指南](./guides/troubleshooting-ci-and-determinism.md)**：确定性静态审计 6 类规则修复清单、黄金回放（`diorama_golden.replay` / `swarm_golden.replay`）哈希漂移定位、PIE 退出残留排查与 `adhoc.yml` 常用诊断命令。
 - **[物理引擎与运动学角色控制器指南](./guides/physics-and-kcc.md)**：`rapier3d` 确定性封装、碰撞过滤、空间查询与 3D KCC 配置。
 - **[导航网格与大群流场指南](./guides/nav-and-flow-fields.md)**：大群全整数 `FlowFieldGrid`、分帧调度 `StaggeredScheduler` 与 3D NavMesh 寻路。
 - **[音频总线与骨骼动画指南](./guides/audio-and-animation.md)**：4 语义音频总线策略、无头哑后端、骨骼动画状态机与 `TweenPlayer`。
@@ -24,6 +25,7 @@
 
 ## 实战手册（Cookbook）
 
+- **[ECS 双缓冲事件总线、调度诊断与确定性动画曲线实战](./cookbook/ecs-events-and-animation-curves.md)**：双缓冲 `EventQueue`/`EventReaderCursor` 多消费者游标与背压模式、`EngineApp` 调度诊断、`AnimationEventTrack` 跨循环事件触发、`AnimationCurve` 采样与 `PieParticipant` 回滚实战。
 - **[自定义 `PieParticipant` 接入实战](./cookbook/custom-pie-participant.md)**：为自定义子系统实现零泄漏 PIE 生命周期接入与哈希校验。
 - **[无头回放录制与 `O(log N)` 分叉二分排查](./cookbook/headless-replay-bisect.md)**：端到端录制 `.replay` 并使用 `ReplayBisector` 精准定位首个分叉 tick。
 - **[存档 Schema 迁移升级实战](./cookbook/schema-migration-upgrade.md)**：编写跨版本 `SchemaMigrator` 与批量迁移干跑审计。
