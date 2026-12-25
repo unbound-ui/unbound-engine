@@ -1379,20 +1379,20 @@ impl AudioService {
                 };
                 let doppler_scale =
                     if request.source_velocity.is_some() || listener_vel != Vec3::ZERO {
-                    let doppler = compute_doppler_pitch(
-                        clean_spatial.position,
-                        request.source_velocity.unwrap_or(Vec3::ZERO),
-                        listener_pos,
-                        listener_vel,
-                        self.doppler_config,
-                    );
-                    if doppler.sanitized {
-                        self.telemetry.record_sanitized_input();
-                    }
-                    doppler.pitch_scale
-                } else {
-                    1.0
-                };
+                        let doppler = compute_doppler_pitch(
+                            clean_spatial.position,
+                            request.source_velocity.unwrap_or(Vec3::ZERO),
+                            listener_pos,
+                            listener_vel,
+                            self.doppler_config,
+                        );
+                        if doppler.sanitized {
+                            self.telemetry.record_sanitized_input();
+                        }
+                        doppler.pitch_scale
+                    } else {
+                        1.0
+                    };
                 let eval = multi_eval.evaluation;
                 let state = request.occlusion.map(|_| AudioOcclusionState {
                     occlusion_factor: eval.occlusion_factor,
@@ -1610,8 +1610,8 @@ impl AudioService {
                 let secs = duration_secs.unwrap_or(0.5);
                 let ticks = ((f64::from(secs) / f64::from(effective_pitch))
                     / f64::from(self.config.fixed_dt_secs))
-                    .ceil()
-                    .max(1.0) as u64;
+                .ceil()
+                .max(1.0) as u64;
                 Some(sim_tick.saturating_add(ticks))
             };
             self.priority_groups.commit_voice(

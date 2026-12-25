@@ -94,8 +94,7 @@ impl DopplerConfig {
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         !self.speed_of_sound_mps.is_finite()
-            || !(MIN_SPEED_OF_SOUND_MPS..=MAX_SPEED_OF_SOUND_MPS)
-                .contains(&self.speed_of_sound_mps)
+            || !(MIN_SPEED_OF_SOUND_MPS..=MAX_SPEED_OF_SOUND_MPS).contains(&self.speed_of_sound_mps)
             || !self.doppler_factor.is_finite()
             || !(0.0..=MAX_DOPPLER_FACTOR).contains(&self.doppler_factor)
             || !self.min_pitch.is_finite()
