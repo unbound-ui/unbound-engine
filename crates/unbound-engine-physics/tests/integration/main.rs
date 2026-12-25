@@ -2222,7 +2222,7 @@ fn kcc_counter_moving_platforms_seamless_handoff_and_bit_exact_determinism() {
         }
 
         // Phase 2: walk in +Z across the seam from Platform A onto counter-moving Platform B.
-        for _ in 0..25 {
+        for _ in 0..35 {
             tick_idx += 1;
             advance_platforms(&mut app, tick_idx);
             if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {

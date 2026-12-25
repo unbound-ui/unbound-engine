@@ -775,11 +775,8 @@ impl PhysicsWorld {
             current_pose.translation += to_rapier_vec(step_trans);
             total_effective += step_trans;
             grounded = movement.grounded;
-            is_sliding_down_slope = if movement.grounded {
-                false
-            } else {
-                is_sliding_down_slope || movement.is_sliding_down_slope
-            };
+            is_sliding_down_slope =
+                movement.is_sliding_down_slope || (is_sliding_down_slope && !movement.grounded);
 
             if config.slide && step_raw_collisions.len() >= 2 {
                 let corner_delta = self.resolve_narrow_corner_residual(
@@ -825,7 +822,7 @@ impl PhysicsWorld {
 
         // 3b. Deterministic steep-slope sliding pass: guarantees smooth downhill slide without
         //     jitter or climbing when pushing into slopes steeper than min_slope_slide_angle.
-        if !jumped && !grounded && desired_translation.dot(up) <= 0.0 {
+        if !jumped && (!grounded || is_sliding_down_slope) && desired_translation.dot(up) <= 0.0 {
             let (slide_delta, slid) = self.apply_steep_slope_slide(
                 config,
                 &character_shape,
@@ -900,6 +897,7 @@ impl PhysicsWorld {
                 &character_shape,
                 &current_pose,
                 up,
+                local_extents.y * 0.5 + support_probe_dist,
                 support_probe_dist,
                 min_walkable_cos,
                 filter,
@@ -1540,6 +1538,7 @@ impl PhysicsWorld {
         character_shape: &SharedShape,
         current_pose: &Pose,
         up: Vec3,
+        center_ray_dist: f32,
         support_probe_dist: f32,
         min_walkable_cos: f32,
         filter: QueryFilter<'_>,
@@ -1569,6 +1568,16 @@ impl PhysicsWorld {
             return Some(single);
         }
 
+        // When straddling a seam between two platforms, raycast straight down from the
+        // character center so single-authority support switches on the exact crossing tick.
+        if has_multiple_walkables
+            && let Some((ent, normal)) =
+                self.probe_center_ray_below(current_pose, up, center_ray_dist, filter)
+            && normal.dot(up) >= min_walkable_cos
+        {
+            return Some(ent);
+        }
+
         if let Some(ent) = probed_support {
             return Some(ent);
         }
@@ -1583,6 +1592,30 @@ impl PhysicsWorld {
         .filter(|(_, normal, _)| normal.dot(up) >= min_walkable_cos)
         .map(|(ent, _, _)| ent)
         .or(last_walkable)
+    }
+
+    fn probe_center_ray_below(
+        &self,
+        current_pose: &Pose,
+        up: Vec3,
+        max_distance: f32,
+        filter: QueryFilter<'_>,
+    ) -> Option<(Entity, Vec3)> {
+        if !max_distance.is_finite() || max_distance <= 0.0 {
+            return None;
+        }
+        let ray = Ray::new(current_pose.translation, to_rapier_vec(-up));
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            filter,
+        );
+        let (handle, intersection) =
+            query_pipeline.cast_ray_and_get_normal(&ray, max_distance, true)?;
+        let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
+        let normal = sanitize_finite_vec3(from_rapier_vec(intersection.normal));
+        Some((entity, normal))
     }
 
     fn probe_support_below(
