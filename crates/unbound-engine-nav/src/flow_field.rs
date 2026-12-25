@@ -146,6 +146,7 @@ impl std::error::Error for FlowFieldError {}
 #[derive(Debug, Clone)]
 struct FlowFieldPieSnapshot {
     cost_field: Vec<u8>,
+    extra_cost_field: Vec<u16>,
     integration_field: Vec<u32>,
     flow_field: Vec<FlowDir>,
     goals: Vec<GridCoord>,
@@ -167,6 +168,7 @@ pub struct FlowFieldGrid {
     origin: Vec2,
     cell_size: f32,
     cost_field: Vec<u8>,
+    extra_cost_field: Vec<u16>,
     integration_field: Vec<u32>,
     flow_field: Vec<FlowDir>,
     goals: Vec<GridCoord>,
@@ -210,6 +212,7 @@ impl FlowFieldGrid {
             origin,
             cell_size,
             cost_field: vec![DEFAULT_WALKABLE_COST; cell_count],
+            extra_cost_field: vec![0; cell_count],
             integration_field: vec![UNREACHABLE_COST; cell_count],
             flow_field: vec![FlowDir::ZERO; cell_count],
             goals: Vec::with_capacity(8),
@@ -376,6 +379,36 @@ impl FlowFieldGrid {
         }
     }
 
+    /// Overrides the additive integer traversal penalty for `(x, y)` (such as hazard or mud zones).
+    ///
+    /// Returns `false` if the coordinate is out of bounds. Marks the field dirty only when the
+    /// stored value changes and performs zero heap allocations.
+    pub fn set_cell_traversal_cost(&mut self, x: u32, y: u32, extra_cost: u16) -> bool {
+        let Some(idx) = self.cell_index(GridCoord::new(x, y)) else {
+            return false;
+        };
+        if self.extra_cost_field[idx] != extra_cost {
+            self.extra_cost_field[idx] = extra_cost;
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// Returns the additive integer traversal penalty for `(x, y)`, or `None` if out of bounds.
+    #[must_use]
+    pub fn cell_traversal_cost(&self, x: u32, y: u32) -> Option<u16> {
+        self.cell_index(GridCoord::new(x, y))
+            .map(|idx| self.extra_cost_field[idx])
+    }
+
+    /// Clears all dynamic traversal cost overrides in place without heap allocation.
+    pub fn clear_extra_costs(&mut self) {
+        if self.extra_cost_field.iter().any(|&cost| cost != 0) {
+            self.extra_cost_field.fill(0);
+            self.dirty = true;
+        }
+    }
+
     /// 读取指定单元格的代价。
     #[must_use]
     pub fn cost(&self, coord: GridCoord) -> Option<u8> {
@@ -498,8 +531,11 @@ impl FlowFieldGrid {
                         continue;
                     }
                 }
-                let candidate =
-                    current_cost.saturating_add(step_cost.saturating_mul(u32::from(raw_cost)));
+                let effective_cost =
+                    u32::from(raw_cost).saturating_add(u32::from(self.extra_cost_field[next_idx]));
+                let candidate = current_cost
+                    .saturating_add(step_cost.saturating_mul(effective_cost))
+                    .min(UNREACHABLE_COST - 1);
                 if candidate < self.integration_field[next_idx] {
                     self.integration_field[next_idx] = candidate;
                     self.open_heap.push(Reverse((candidate, next_idx)));
@@ -596,6 +632,9 @@ impl FlowFieldGrid {
         hasher.update(&self.width.to_le_bytes());
         hasher.update(&self.height.to_le_bytes());
         hasher.update(&self.cost_field);
+        for &extra_cost in &self.extra_cost_field {
+            hasher.update(&extra_cost.to_le_bytes());
+        }
         for &cost in &self.integration_field {
             hasher.update(&cost.to_le_bytes());
         }
@@ -670,6 +709,7 @@ impl PieParticipant for FlowFieldGrid {
     fn capture_pie_snapshot(&mut self) {
         self.pie_snapshot = Some(FlowFieldPieSnapshot {
             cost_field: self.cost_field.clone(),
+            extra_cost_field: self.extra_cost_field.clone(),
             integration_field: self.integration_field.clone(),
             flow_field: self.flow_field.clone(),
             goals: self.goals.clone(),
@@ -682,6 +722,7 @@ impl PieParticipant for FlowFieldGrid {
     }
 
     fn reset_pie_state(&mut self) {
+        self.extra_cost_field.fill(0);
         self.integration_field.fill(UNREACHABLE_COST);
         self.flow_field.fill(FlowDir::ZERO);
         self.goals.clear();
@@ -698,6 +739,7 @@ impl PieParticipant for FlowFieldGrid {
     fn restore_pie_snapshot(&mut self) {
         if let Some(saved) = self.pie_snapshot.take() {
             self.cost_field = saved.cost_field;
+            self.extra_cost_field = saved.extra_cost_field;
             self.integration_field = saved.integration_field;
             self.flow_field = saved.flow_field;
             self.goals = saved.goals;
