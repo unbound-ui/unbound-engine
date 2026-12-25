@@ -3,11 +3,11 @@
 use std::fs;
 use std::path::Path;
 
+use unbound_3d_core::CameraState;
 use unbound_engine_core::{
     CameraTarget, DirtyDomain, EngineApp, Entity, EntityFlags, GlobalTransform, Mat4,
     PreviousTransform, Stage, Transform, Vec3, Vec4,
 };
-use unbound_3d_core::CameraState;
 use unbound_engine_render::{
     Aabb, BatchPipelineStats, BoundsMode, CameraObstacleQuery, CameraProjection, CameraRole,
     CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig, CsmCameraInput, CsmCascadeSet,
@@ -1587,6 +1587,18 @@ fn lod_hysteresis_selector_prevents_boundary_flicker_and_handles_jumps() {
     assert_eq!(single_lod.select_or_init(None, 50.0), 0);
     assert_eq!(single_lod.select(0, 500.0), 0);
 }
+fn make_look_at_rh(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let f = (target - eye).normalize();
+    let s = f.cross(up).normalize();
+    let u = s.cross(f);
+    Mat4::from_cols(
+        Vec4::new(s.x, u.x, -f.x, 0.0),
+        Vec4::new(s.y, u.y, -f.y, 0.0),
+        Vec4::new(s.z, u.z, -f.z, 0.0),
+        Vec4::new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
+    )
+}
+
 fn make_rh_zo_perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     let f = 1.0 / (fov_y_rad * 0.5).tan();
     let r = far / (near - far);
@@ -1814,7 +1826,8 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
         DrawSortKey::encode(RenderPassBucket::Opaque, 0, 10, MeshId::new(1), 0, 500);
     let opaque_pipe1 = DrawSortKey::encode(RenderPassBucket::Opaque, 1, 0, MeshId::new(1), 0, 10);
     let alpha_test = DrawSortKey::encode(RenderPassBucket::AlphaTest, 0, 0, MeshId::new(1), 0, 10);
-    let trans_far = DrawSortKey::encode(RenderPassBucket::Transparent, 5, 20, MeshId::new(9), 0, 900);
+    let trans_far =
+        DrawSortKey::encode(RenderPassBucket::Transparent, 5, 20, MeshId::new(9), 0, 900);
     let trans_near =
         DrawSortKey::encode(RenderPassBucket::Transparent, 0, 0, MeshId::new(1), 0, 100);
 
@@ -1876,7 +1889,10 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
             let x = (((i * 37) % 101) as f32 / 50.0 - 1.0) * spread;
             let y = (((i * 53) % 101) as f32 / 50.0 - 1.0) * (spread * 0.5);
             (
-                Aabb::new([x - 0.4, y - 0.4, -depth - 0.4], [x + 0.4, y + 0.4, -depth + 0.4]),
+                Aabb::new(
+                    [x - 0.4, y - 0.4, -depth - 0.4],
+                    [x + 0.4, y + 0.4, -depth + 0.4],
+                ),
                 true,
                 if i % 25 == 0 {
                     RenderLayer::EFFECTS
@@ -1930,7 +1946,7 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
 
     for (frame_idx, &cam_z) in cam_z_steps.iter().enumerate() {
         let cam_pos = Vec3::new(0.0, 0.0, cam_z);
-        let view = Mat4::look_at_rh(cam_pos, cam_pos - Vec3::Z, Vec3::Y);
+        let view = make_look_at_rh(cam_pos, cam_pos - Vec3::Z, Vec3::Y);
         let frustum = FrustumPlanes::from_view_proj(proj * view);
         assert!(frustum.is_valid());
 
@@ -2025,7 +2041,7 @@ fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residu
     let csm_cfg = CsmConfig::default();
 
     let proj = make_rh_zo_perspective(std::f32::consts::FRAC_PI_4, 16.0 / 9.0, 0.1, 200.0);
-    let view = Mat4::look_at_rh(Vec3::new(0.0, 4.0, 10.0), Vec3::ZERO, Vec3::Y);
+    let view = make_look_at_rh(Vec3::new(0.0, 4.0, 10.0), Vec3::ZERO, Vec3::Y);
     let frustum = FrustumPlanes::from_view_proj(proj * view);
 
     let batch_candidates: Vec<RenderableInstanceInput> = (0..64_u32)

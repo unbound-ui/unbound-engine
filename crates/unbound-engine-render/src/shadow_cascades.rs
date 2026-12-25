@@ -373,7 +373,17 @@ pub struct ShadowCascade {
     pub split_far: f32,
     /// Right-handed light-space view matrix.
     pub view: Mat4,
-    /// Right-handed `[0, 1]` depth orthographic projection matrix.
+    /// Right-handed view matrix built directly from an orthonormal `(right, up, forward)` basis.
+fn look_at_rh_basis(eye: Vec3, right: Vec3, up: Vec3, forward: Vec3) -> Mat4 {
+    Mat4::from_cols(
+        Vec4::new(right.x, up.x, -forward.x, 0.0),
+        Vec4::new(right.y, up.y, -forward.y, 0.0),
+        Vec4::new(right.z, up.z, -forward.z, 0.0),
+        Vec4::new(-right.dot(eye), -up.dot(eye), forward.dot(eye), 1.0),
+    )
+}
+
+/// Right-handed `[0, 1]` depth orthographic projection matrix.
     pub proj: Mat4,
     /// Combined light-space view-projection matrix (`proj * view`).
     pub view_proj: Mat4,
@@ -507,9 +517,8 @@ impl CsmCascadeSet {
             }
             // Quantize radius upward to a fixed step so translation never causes
             // floating-point radius drift (keeps texel_world_size strictly invariant).
-            let bounding_radius = ((raw_radius.max(0.25) * RADIUS_QUANTUM_INV).ceil()
-                / RADIUS_QUANTUM_INV)
-                .max(0.25);
+            let bounding_radius =
+                ((raw_radius.max(0.25) * RADIUS_QUANTUM_INV).ceil() / RADIUS_QUANTUM_INV).max(0.25);
 
             let texel_world_size = (2.0 * bounding_radius) / res_f32;
 
@@ -529,7 +538,7 @@ impl CsmCascadeSet {
 
             let back_offset = bounding_radius + cfg.z_extension_back;
             let eye = snapped_center - norm_light_dir * back_offset;
-            let view = Mat4::look_at_rh(eye, snapped_center, light_up);
+            let view = look_at_rh_basis(eye, light_right, light_up, norm_light_dir);
 
             let ortho_near = 0.0_f32;
             let ortho_far = 2.0 * bounding_radius + cfg.z_extension_back;

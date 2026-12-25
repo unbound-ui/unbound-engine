@@ -109,7 +109,10 @@ impl DrawSortKey {
     #[inline]
     #[must_use]
     pub fn quantize_depth_u16(distance: f32, max_distance: f32) -> u16 {
-        if !distance.is_finite() || distance <= 0.0 || !max_distance.is_finite() || max_distance <= 1e-6
+        if !distance.is_finite()
+            || distance <= 0.0
+            || !max_distance.is_finite()
+            || max_distance <= 1e-6
         {
             return 0;
         }
