@@ -4,13 +4,20 @@
 //! 在 `O(log N)` 次区间重放内锁定首个失步精确 `tick`，并输出结构化 [`DivergenceReport`]
 //! （含首个失步子系统归因、差异子层列表与预期/实际 6 子层哈希，支持稳定 JSON/RON 序列化）。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use unbound_engine_assets::SerializedFieldValue;
 use unbound_engine_core::{LayeredWorldHash, hash_to_hex};
 
 use crate::error::InspectorError;
 use crate::protocol::{
     SerializedLayeredWorldHash, deserialize_json, deserialize_ron, serialize_json, serialize_ron,
 };
+use crate::registry::{ComponentSnapshot, EntitySnapshot, FieldSnapshot};
+
+/// Maximum number of per-entity component diffs retained in [`DivergenceReport::top_entity_diffs`].
+pub const MAX_TOP_ENTITY_DIFFS: usize = 5;
 
 /// `.replay` 基准检查点（记录某一确定性 Tick 结束时的 6 子层世界状态哈希）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +47,22 @@ pub struct LayerDivergence {
     pub actual_hash: String,
 }
 
+/// Deterministic per-entity component/field divergence entry captured at `first_divergent_tick`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct EntityComponentDiff {
+    /// Entity bit identifier (`Entity::to_bits().get()`).
+    pub entity_bits: u64,
+    /// Registered component name.
+    pub component: String,
+    /// Field name within the component (or `"<component>"` / `"<entity>"` for presence mismatches).
+    #[serde(default)]
+    pub field: String,
+    /// Deterministic text representation of the expected (baseline) value.
+    pub expected_value: String,
+    /// Deterministic text representation of the actual (divergent) value.
+    pub actual_value: String,
+}
+
 /// `.replay` 失步二分定位诊断报告。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DivergenceReport {
@@ -59,6 +82,12 @@ pub struct DivergenceReport {
     pub expected: SerializedLayeredWorldHash,
     /// 在 `first_divergent_tick` 处的实际 6 子层哈希。
     pub actual: SerializedLayeredWorldHash,
+    /// Deterministic input summaries covering `[T*-5, T*]` leading up to `first_divergent_tick`.
+    #[serde(default)]
+    pub input_window: Vec<String>,
+    /// Up to 5 deterministically sorted entity-component diffs at `first_divergent_tick`.
+    #[serde(default)]
+    pub top_entity_diffs: Vec<EntityComponentDiff>,
 }
 
 impl DivergenceReport {
@@ -96,7 +125,25 @@ impl DivergenceReport {
             divergent_layers,
             expected: SerializedLayeredWorldHash::from_layered(expected),
             actual: SerializedLayeredWorldHash::from_layered(actual),
+            input_window: Vec::new(),
+            top_entity_diffs: Vec::new(),
         }
+    }
+
+    /// Attaches deterministic `[T*-5, T*]` input summaries to the divergence report.
+    #[must_use]
+    pub fn with_input_window(mut self, input_window: Vec<String>) -> Self {
+        self.input_window = input_window;
+        self
+    }
+
+    /// Attaches up to [`MAX_TOP_ENTITY_DIFFS`] deterministically sorted entity-component diffs.
+    #[must_use]
+    pub fn with_top_entity_diffs(mut self, mut diffs: Vec<EntityComponentDiff>) -> Self {
+        diffs.sort();
+        diffs.truncate(MAX_TOP_ENTITY_DIFFS);
+        self.top_entity_diffs = diffs;
+        self
     }
 
     /// 导出为确定性 JSON 字符串。
@@ -117,6 +164,206 @@ impl DivergenceReport {
     /// 从 RON 字符串反序列化失步诊断报告。
     pub fn from_ron(input: &str) -> Result<Self, InspectorError> {
         deserialize_ron(input)
+    }
+}
+
+/// Builds a deterministic `[T*-5, T*]` input window text summary using the supplied tick formatter.
+#[must_use]
+pub fn format_input_window<F>(first_divergent_tick: u64, mut describe_tick: F) -> Vec<String>
+where
+    F: FnMut(u64) -> String,
+{
+    let start_tick = first_divergent_tick.saturating_sub(5);
+    (start_tick..=first_divergent_tick)
+        .map(|tick| format!("tick={tick}: {}", describe_tick(tick)))
+        .collect()
+}
+
+/// Computes up to [`MAX_TOP_ENTITY_DIFFS`] deterministically sorted entity-component diffs
+/// between two sets of [`EntitySnapshot`] records.
+#[must_use]
+pub fn compute_top_entity_diffs(
+    expected: &[EntitySnapshot],
+    actual: &[EntitySnapshot],
+) -> Vec<EntityComponentDiff> {
+    let expected_map: BTreeMap<u64, &EntitySnapshot> =
+        expected.iter().map(|e| (e.entity_bits, e)).collect();
+    let actual_map: BTreeMap<u64, &EntitySnapshot> =
+        actual.iter().map(|e| (e.entity_bits, e)).collect();
+
+    let mut all_entity_bits: BTreeMap<u64, ()> = BTreeMap::new();
+    for &bits in expected_map.keys() {
+        all_entity_bits.insert(bits, ());
+    }
+    for &bits in actual_map.keys() {
+        all_entity_bits.insert(bits, ());
+    }
+
+    let mut diffs = Vec::new();
+    for entity_bits in all_entity_bits.into_keys() {
+        match (expected_map.get(&entity_bits), actual_map.get(&entity_bits)) {
+            (Some(exp_ent), Some(act_ent)) => {
+                collect_component_diffs(entity_bits, exp_ent, act_ent, &mut diffs);
+            }
+            (Some(exp_ent), None) => {
+                diffs.push(EntityComponentDiff {
+                    entity_bits,
+                    component: "<entity>".to_owned(),
+                    field: "presence".to_owned(),
+                    expected_value: format!(
+                        "present({})",
+                        exp_ent.name.as_deref().unwrap_or("unnamed")
+                    ),
+                    actual_value: "missing".to_owned(),
+                });
+            }
+            (None, Some(act_ent)) => {
+                diffs.push(EntityComponentDiff {
+                    entity_bits,
+                    component: "<entity>".to_owned(),
+                    field: "presence".to_owned(),
+                    expected_value: "missing".to_owned(),
+                    actual_value: format!(
+                        "present({})",
+                        act_ent.name.as_deref().unwrap_or("unnamed")
+                    ),
+                });
+            }
+            (None, None) => {}
+        }
+    }
+
+    diffs.sort();
+    diffs.truncate(MAX_TOP_ENTITY_DIFFS);
+    diffs
+}
+
+fn collect_component_diffs(
+    entity_bits: u64,
+    expected: &EntitySnapshot,
+    actual: &EntitySnapshot,
+    out: &mut Vec<EntityComponentDiff>,
+) {
+    let exp_comps: BTreeMap<&str, &ComponentSnapshot> = expected
+        .components
+        .iter()
+        .map(|c| (c.name.as_str(), c))
+        .collect();
+    let act_comps: BTreeMap<&str, &ComponentSnapshot> = actual
+        .components
+        .iter()
+        .map(|c| (c.name.as_str(), c))
+        .collect();
+
+    let mut comp_names: BTreeMap<&str, ()> = BTreeMap::new();
+    for &name in exp_comps.keys() {
+        comp_names.insert(name, ());
+    }
+    for &name in act_comps.keys() {
+        comp_names.insert(name, ());
+    }
+
+    for comp_name in comp_names.into_keys() {
+        match (exp_comps.get(comp_name), act_comps.get(comp_name)) {
+            (Some(exp_comp), Some(act_comp)) => {
+                collect_field_diffs(entity_bits, comp_name, exp_comp, act_comp, out);
+            }
+            (Some(_), None) => {
+                out.push(EntityComponentDiff {
+                    entity_bits,
+                    component: comp_name.to_owned(),
+                    field: "<component>".to_owned(),
+                    expected_value: "present".to_owned(),
+                    actual_value: "missing".to_owned(),
+                });
+            }
+            (None, Some(_)) => {
+                out.push(EntityComponentDiff {
+                    entity_bits,
+                    component: comp_name.to_owned(),
+                    field: "<component>".to_owned(),
+                    expected_value: "missing".to_owned(),
+                    actual_value: "present".to_owned(),
+                });
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+fn collect_field_diffs(
+    entity_bits: u64,
+    comp_name: &str,
+    expected: &ComponentSnapshot,
+    actual: &ComponentSnapshot,
+    out: &mut Vec<EntityComponentDiff>,
+) {
+    let exp_fields: BTreeMap<&str, &FieldSnapshot> = expected
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    let act_fields: BTreeMap<&str, &FieldSnapshot> =
+        actual.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+
+    let mut field_names: BTreeMap<&str, ()> = BTreeMap::new();
+    for &name in exp_fields.keys() {
+        field_names.insert(name, ());
+    }
+    for &name in act_fields.keys() {
+        field_names.insert(name, ());
+    }
+
+    for field_name in field_names.into_keys() {
+        match (exp_fields.get(field_name), act_fields.get(field_name)) {
+            (Some(exp_f), Some(act_f)) if exp_f.value != act_f.value => {
+                out.push(EntityComponentDiff {
+                    entity_bits,
+                    component: comp_name.to_owned(),
+                    field: field_name.to_owned(),
+                    expected_value: format_field_value(&exp_f.value),
+                    actual_value: format_field_value(&act_f.value),
+                });
+            }
+            (Some(exp_f), None) => {
+                out.push(EntityComponentDiff {
+                    entity_bits,
+                    component: comp_name.to_owned(),
+                    field: field_name.to_owned(),
+                    expected_value: format_field_value(&exp_f.value),
+                    actual_value: "missing".to_owned(),
+                });
+            }
+            (None, Some(act_f)) => {
+                out.push(EntityComponentDiff {
+                    entity_bits,
+                    component: comp_name.to_owned(),
+                    field: field_name.to_owned(),
+                    expected_value: "missing".to_owned(),
+                    actual_value: format_field_value(&act_f.value),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn format_field_value(value: &SerializedFieldValue) -> String {
+    match value {
+        SerializedFieldValue::Bool(v) => v.to_string(),
+        SerializedFieldValue::I32(v) => v.to_string(),
+        SerializedFieldValue::I64(v) => v.to_string(),
+        SerializedFieldValue::U32(v) => v.to_string(),
+        SerializedFieldValue::U64(v) => v.to_string(),
+        SerializedFieldValue::Usize(v) => v.to_string(),
+        SerializedFieldValue::F32(v) => format!("{v:.6}"),
+        SerializedFieldValue::F64(v) => format!("{v:.6}"),
+        SerializedFieldValue::String(v) => format!("{v:?}"),
+        SerializedFieldValue::Vec2([x, y]) => format!("[{x:.6}, {y:.6}]"),
+        SerializedFieldValue::Vec3([x, y, z]) => format!("[{x:.6}, {y:.6}, {z:.6}]"),
+        SerializedFieldValue::Quat([x, y, z, w]) => {
+            format!("[{x:.6}, {y:.6}, {z:.6}, {w:.6}]")
+        }
     }
 }
 

@@ -15,6 +15,55 @@ use crate::registry::{EntitySnapshot, InspectorComponentRegistry};
 /// 默认帧时间滑动窗口容量（用于平滑计算平均/峰值帧耗时与 FPS）。
 pub const DEFAULT_TIMING_WINDOW: usize = 60;
 
+/// Pure-data debug visualization toggles for runtime overlay subsystems.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DebugVizToggles {
+    /// Physics colliders and kinematic character controller (KCC) debug visualization.
+    #[serde(default)]
+    pub physics_kcc: bool,
+    /// Camera spring-arm and collision probe debug visualization.
+    #[serde(default)]
+    pub camera_arm: bool,
+    /// Navigation mesh polygon and off-mesh link debug visualization.
+    #[serde(default)]
+    pub navmesh: bool,
+    /// Crowd flow-field vector grid debug visualization.
+    #[serde(default)]
+    pub flow_field: bool,
+    /// Skinned mesh bounding volume debug visualization.
+    #[serde(default)]
+    pub skin_bounds: bool,
+}
+
+impl DebugVizToggles {
+    /// Creates a new toggle set with all debug visualization flags disabled (`false`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            physics_kcc: false,
+            camera_arm: false,
+            navmesh: false,
+            flow_field: false,
+            skin_bounds: false,
+        }
+    }
+
+    /// Returns `true` if any debug visualization flag is currently enabled.
+    #[must_use]
+    pub const fn any_enabled(&self) -> bool {
+        self.physics_kcc
+            || self.camera_arm
+            || self.navmesh
+            || self.flow_field
+            || self.skin_bounds
+    }
+
+    /// Resets all debug visualization toggles back to `false` (PIE zero-leak guarantee).
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
 /// 纯确定性帧计时统计（由主循环显式注入 `frame_dt`，严禁读取系统墙钟）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameTimingStats {
@@ -160,6 +209,9 @@ pub struct DebugOverlaySummary {
     pub vram_bytes: u64,
     /// 当前只读检查面板锁定的实体编码位（若有）。
     pub inspected_entity_bits: Option<u64>,
+    /// Active debug visualization toggles.
+    #[serde(default)]
+    pub viz_toggles: DebugVizToggles,
 }
 
 /// 第二层 F12 调试覆盖层完整运行态。
@@ -169,6 +221,7 @@ pub struct DebugOverlayState {
     timing: FrameTimingStats,
     diagnostics: RenderDiagnosticsSnapshot,
     inspected_entity: Option<EntitySnapshot>,
+    viz_toggles: DebugVizToggles,
 }
 
 impl DebugOverlayState {
@@ -211,6 +264,23 @@ impl DebugOverlayState {
     #[must_use]
     pub const fn inspected_entity(&self) -> Option<&EntitySnapshot> {
         self.inspected_entity.as_ref()
+    }
+
+    /// Returns a copy of the active debug visualization toggles.
+    #[must_use]
+    pub const fn viz_toggles(&self) -> DebugVizToggles {
+        self.viz_toggles
+    }
+
+    /// Returns a mutable reference to the debug visualization toggles.
+    #[must_use]
+    pub fn viz_toggles_mut(&mut self) -> &mut DebugVizToggles {
+        &mut self.viz_toggles
+    }
+
+    /// Replaces the active debug visualization toggles.
+    pub fn set_viz_toggles(&mut self, toggles: DebugVizToggles) {
+        self.viz_toggles = toggles;
     }
 
     /// 注入本帧主循环报告与 `unbound-3d` 渲染诊断快照。
@@ -272,6 +342,7 @@ impl DebugOverlayState {
             culling: self.diagnostics.culling,
             vram_bytes: self.diagnostics.vram_bytes,
             inspected_entity_bits: self.inspected_entity.as_ref().map(|e| e.entity_bits),
+            viz_toggles: self.viz_toggles,
         }
     }
 
@@ -281,5 +352,6 @@ impl DebugOverlayState {
         self.timing.reset();
         self.diagnostics = RenderDiagnosticsSnapshot::default();
         self.inspected_entity = None;
+        self.viz_toggles.reset();
     }
 }
