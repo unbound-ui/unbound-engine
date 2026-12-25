@@ -1,6 +1,9 @@
 //! 跨平台确定性状态哈希原语：FNV-1a 64 位轻量哈希器、零依赖标准 `BLAKE3` 哈希器
 //! 与 6 子层 [`LayeredWorldHash`]（供 `.replay` 失步二分诊断与 PIE 零泄漏校验消费）。
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
 use crate::math::{Quat, Transform, Vec2, Vec3};
 use crate::rng::DeterministicRng;
 use crate::time::FixedTimestepClock;
@@ -45,6 +48,32 @@ pub fn hash_to_hex(hash: &[u8; 32]) -> String {
         out.push(HEX[(byte & 0x0F) as usize] as char);
     }
     out
+}
+
+/// 安全解析 64 字符十六进制字符串为 32 字节摘要；长度或字符非法时返回 `None`（零 panic）。
+#[must_use]
+pub fn hex_to_hash(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0_u8; 32];
+    for (idx, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let hi = decode_hex_nibble(chunk[0])?;
+        let lo = decode_hex_nibble(chunk[1])?;
+        out[idx] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+#[inline]
+const fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// 跨平台逐字节一致的 64 位确定性状态哈希器（FNV-1a）。
@@ -621,6 +650,33 @@ impl HashLayer {
             Self::Animation => "animation",
         }
     }
+
+    /// 返回当前子层在 6-bit 差异掩码中对应的位标志。
+    #[must_use]
+    pub const fn bit_mask(self) -> u8 {
+        match self {
+            Self::Ecs => 1 << 0,
+            Self::Physics => 1 << 1,
+            Self::Nav => 1 << 2,
+            Self::Input => 1 << 3,
+            Self::RngClock => 1 << 4,
+            Self::Animation => 1 << 5,
+        }
+    }
+
+    /// 从规范英文标识名解析子层枚举；未知或畸形输入返回 `None`（零 panic）。
+    #[must_use]
+    pub fn from_str_name(name: &str) -> Option<Self> {
+        match name {
+            "ecs" => Some(Self::Ecs),
+            "physics" => Some(Self::Physics),
+            "nav" => Some(Self::Nav),
+            "input" => Some(Self::Input),
+            "rng_clock" => Some(Self::RngClock),
+            "animation" => Some(Self::Animation),
+            _ => None,
+        }
+    }
 }
 
 /// 单个子层的哈希差异记录（用于 `.replay` 失步二分定位）。
@@ -632,6 +688,106 @@ pub struct LayerHashDiff {
     pub expected: [u8; 32],
     /// 实际（当前）子层哈希。
     pub actual: [u8; 32],
+}
+
+impl LayerHashDiff {
+    /// 返回期望子层哈希的 64 字符十六进制表示。
+    #[must_use]
+    pub fn expected_hex(&self) -> String {
+        hash_to_hex(&self.expected)
+    }
+
+    /// 返回实际子层哈希的 64 字符十六进制表示。
+    #[must_use]
+    pub fn actual_hex(&self) -> String {
+        hash_to_hex(&self.actual)
+    }
+
+    /// 生成单行稳定英文诊断摘要（前 16 个十六进制字符短前缀）。
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        let exp = self.expected_hex();
+        let act = self.actual_hex();
+        format!(
+            "{}: expected={}.. actual={}..",
+            self.layer.as_str(),
+            &exp[..16],
+            &act[..16]
+        )
+    }
+}
+
+/// [`LayeredWorldHash`] 逐层比对产出的结构化子系统差异诊断报告。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldHashDiagnostic {
+    /// 基准快照的 `world_hash` 是否通过内部一致性校验。
+    pub expected_valid: bool,
+    /// 实际快照的 `world_hash` 是否通过内部一致性校验。
+    pub actual_valid: bool,
+    /// 两份快照的汇总 `world_hash` 是否逐字节一致。
+    pub world_hash_matches: bool,
+    /// 按规范子层顺序定位到的首个失步子系统。
+    pub first_divergent: Option<HashLayer>,
+    /// 所有发生差异的子系统明细（按 [`HashLayer::ALL`] 升序排列）。
+    pub divergent_layers: Vec<LayerHashDiff>,
+    /// 所有保持一致的子系统列表（按 [`HashLayer::ALL`] 升序排列）。
+    pub matching_layers: Vec<HashLayer>,
+    /// 6-bit 子层失步掩码（各位定义见 [`HashLayer::bit_mask`]）。
+    pub divergent_mask: u8,
+}
+
+impl WorldHashDiagnostic {
+    /// 仅当双方 `world_hash` 均完整有效、汇总值一致且无任何子层差异时返回 `true`。
+    #[must_use]
+    pub fn is_consistent(&self) -> bool {
+        self.expected_valid
+            && self.actual_valid
+            && self.world_hash_matches
+            && self.divergent_layers.is_empty()
+    }
+
+    /// 当任一侧的 `world_hash` 与其 6 个子层哈希不匹配（疑似篡改或未重算）时返回 `true`。
+    #[must_use]
+    pub const fn has_tampered_world_hash(&self) -> bool {
+        !self.expected_valid || !self.actual_valid
+    }
+
+    /// 返回所有失步子层的稳定英文标识名列表。
+    #[must_use]
+    pub fn divergent_layer_names(&self) -> Vec<&'static str> {
+        self.divergent_layers
+            .iter()
+            .map(|diff| diff.layer.as_str())
+            .collect()
+    }
+
+    /// 渲染确定性英文诊断摘要，便于 `.replay` 失步回归日志直接输出。
+    #[must_use]
+    pub fn format_report(&self) -> String {
+        if self.is_consistent() {
+            return "world_hash=ok divergent_layers=none".to_string();
+        }
+        let mut out = String::new();
+        let _ = write!(
+            out,
+            "world_hash={} expected_valid={} actual_valid={} divergent_mask=0x{:02x}",
+            if self.world_hash_matches {
+                "match"
+            } else {
+                "mismatch"
+            },
+            self.expected_valid,
+            self.actual_valid,
+            self.divergent_mask
+        );
+        if let Some(first) = self.first_divergent {
+            let _ = write!(out, " first_divergent={}", first.as_str());
+        }
+        for diff in &self.divergent_layers {
+            let _ = write!(out, "\n  - {}", diff.summary_line());
+        }
+        out
+    }
 }
 
 /// 基于 `BLAKE3` 的 6 子层确定性世界状态哈希。
@@ -747,6 +903,103 @@ impl LayeredWorldHash {
             .into_iter()
             .find(|&layer| self.layer_hash(layer) != other.layer_hash(layer))
     }
+
+    /// 由有序子层映射表构造 [`LayeredWorldHash`]（缺省子层以全零填充并自动计算 `world_hash`）。
+    #[must_use]
+    pub fn from_layer_map(layers: &BTreeMap<HashLayer, [u8; 32]>) -> Self {
+        Self::from_layers(
+            layers.get(&HashLayer::Ecs).copied().unwrap_or([0; 32]),
+            layers.get(&HashLayer::Physics).copied().unwrap_or([0; 32]),
+            layers.get(&HashLayer::Nav).copied().unwrap_or([0; 32]),
+            layers.get(&HashLayer::Input).copied().unwrap_or([0; 32]),
+            layers.get(&HashLayer::RngClock).copied().unwrap_or([0; 32]),
+            layers
+                .get(&HashLayer::Animation)
+                .copied()
+                .unwrap_or([0; 32]),
+        )
+    }
+
+    /// 原地更新单个子层哈希并同步重算 `world_hash`，避免遗漏刷新导致自检失败。
+    pub fn set_layer(&mut self, layer: HashLayer, hash: [u8; 32]) {
+        match layer {
+            HashLayer::Ecs => self.ecs_hash = hash,
+            HashLayer::Physics => self.physics_hash = hash,
+            HashLayer::Nav => self.nav_hash = hash,
+            HashLayer::Input => self.input_hash = hash,
+            HashLayer::RngClock => self.rng_clock_hash = hash,
+            HashLayer::Animation => self.animation_hash = hash,
+        }
+        self.world_hash = self.compute_world_hash();
+    }
+
+    /// 不可变链式更新单个子层哈希并返回重新汇总后的 [`LayeredWorldHash`]。
+    #[must_use]
+    pub fn with_layer(mut self, layer: HashLayer, hash: [u8; 32]) -> Self {
+        self.set_layer(layer, hash);
+        self
+    }
+
+    /// 返回指定子层的 64 字符小写十六进制摘要。
+    #[must_use]
+    pub fn layer_hash_hex(&self, layer: HashLayer) -> String {
+        hash_to_hex(&self.layer_hash(layer))
+    }
+
+    /// 判断指定子层在两份世界快照中是否逐字节相等。
+    #[must_use]
+    pub fn is_layer_equal(&self, other: &Self, layer: HashLayer) -> bool {
+        self.layer_hash(layer) == other.layer_hash(layer)
+    }
+
+    /// 计算 6-bit 子层失步掩码（各位对应 [`HashLayer::bit_mask`]）。
+    #[must_use]
+    pub fn divergent_mask(&self, other: &Self) -> u8 {
+        let mut mask = 0_u8;
+        for layer in HashLayer::ALL {
+            if self.layer_hash(layer) != other.layer_hash(layer) {
+                mask |= layer.bit_mask();
+            }
+        }
+        mask
+    }
+
+    /// 以 `self` 为基准对比 `actual`，输出包含完整性校验、掩码与逐层明细的结构化诊断报告。
+    #[must_use]
+    pub fn diagnose_against(&self, actual: &Self) -> WorldHashDiagnostic {
+        let expected_valid = self.verify_world_hash();
+        let actual_valid = actual.verify_world_hash();
+        let world_hash_matches = self.world_hash == actual.world_hash;
+        let mut divergent_layers = Vec::new();
+        let mut matching_layers = Vec::new();
+        let mut divergent_mask = 0_u8;
+
+        for layer in HashLayer::ALL {
+            let expected = self.layer_hash(layer);
+            let actual_layer = actual.layer_hash(layer);
+            if expected == actual_layer {
+                matching_layers.push(layer);
+            } else {
+                divergent_mask |= layer.bit_mask();
+                divergent_layers.push(LayerHashDiff {
+                    layer,
+                    expected,
+                    actual: actual_layer,
+                });
+            }
+        }
+
+        let first_divergent = divergent_layers.first().map(|diff| diff.layer);
+        WorldHashDiagnostic {
+            expected_valid,
+            actual_valid,
+            world_hash_matches,
+            first_divergent,
+            divergent_layers,
+            matching_layers,
+            divergent_mask,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -842,5 +1095,61 @@ mod tests {
 
         perturbed.world_hash[0] ^= 0xFF;
         assert!(!perturbed.verify_world_hash());
+    }
+
+    #[test]
+    fn world_hash_diagnostic_reports_tampering_mask_and_hex_roundtrip() {
+        let base = LayeredWorldHash::from_layers(
+            blake3_hash(b"ecs:golden"),
+            blake3_hash(b"physics:golden"),
+            blake3_hash(b"nav:golden"),
+            blake3_hash(b"input:golden"),
+            blake3_hash(b"rng:golden"),
+            blake3_hash(b"anim:golden"),
+        );
+
+        let clean = base.diagnose_against(&base);
+        assert!(clean.is_consistent());
+        assert!(!clean.has_tampered_world_hash());
+        assert_eq!(clean.divergent_mask, 0);
+        assert_eq!(clean.matching_layers.len(), 6);
+        assert_eq!(clean.format_report(), "world_hash=ok divergent_layers=none");
+
+        let drifted = base
+            .with_layer(HashLayer::Nav, blake3_hash(b"nav:drifted"))
+            .with_layer(HashLayer::RngClock, blake3_hash(b"rng:drifted"));
+        let report = base.diagnose_against(&drifted);
+        assert!(!report.is_consistent());
+        assert!(!report.has_tampered_world_hash());
+        assert_eq!(report.first_divergent, Some(HashLayer::Nav));
+        assert_eq!(report.divergent_layer_names(), vec!["nav", "rng_clock"]);
+        assert_eq!(
+            report.divergent_mask,
+            HashLayer::Nav.bit_mask() | HashLayer::RngClock.bit_mask()
+        );
+        let rendered = report.format_report();
+        assert!(rendered.contains("first_divergent=nav"));
+        assert!(rendered.contains("rng_clock: expected="));
+
+        // 校验篡改检测与十六进制安全解析（含非法输入零 panic）。
+        let mut tampered = base;
+        tampered.world_hash[31] ^= 0x01;
+        let tampered_diag = base.diagnose_against(&tampered);
+        assert!(!tampered_diag.is_consistent());
+        assert!(tampered_diag.has_tampered_world_hash());
+
+        let hex = base.world_hash_hex();
+        assert_eq!(super::hex_to_hash(&hex), Some(base.world_hash));
+        assert_eq!(
+            super::hex_to_hash(&hex.to_ascii_uppercase()),
+            Some(base.world_hash)
+        );
+        assert_eq!(super::hex_to_hash(""), None);
+        assert_eq!(super::hex_to_hash("zzzz"), None);
+        assert_eq!(
+            HashLayer::from_str_name("rng_clock"),
+            Some(HashLayer::RngClock)
+        );
+        assert_eq!(HashLayer::from_str_name("unknown_layer"), None);
     }
 }

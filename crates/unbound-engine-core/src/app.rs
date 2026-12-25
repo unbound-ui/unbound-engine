@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::dirty::DirtySet;
 use crate::ecs::World;
-use crate::events::EventRegistry;
+use crate::events::{EventOverflowPolicy, EventRegistry};
 use crate::resources::Resources;
 use crate::time::{FixedTimestepClock, TimeContext};
 
@@ -148,6 +148,22 @@ impl EngineApp {
     pub fn register_event<T: Send + Sync + 'static>(&mut self) -> &mut Self {
         self.events.register::<T>();
         self
+    }
+
+    /// 显式注册或更新指定事件通道的容量上限与背压溢出策略。
+    pub fn register_event_with_policy<T: Send + Sync + 'static>(
+        &mut self,
+        max_capacity: Option<usize>,
+        policy: EventOverflowPolicy,
+    ) -> &mut Self {
+        self.events.register_with_policy::<T>(max_capacity, policy);
+        self
+    }
+
+    /// 统一复位应用外壳中的瞬态事件总线（含遥测）与脏实体集合（供 PIE 退出回滚调用）。
+    pub fn reset_pie_transient_state(&mut self) {
+        self.events.reset_all_pie();
+        self.dirty.clear_all();
     }
 
     /// 以默认优先级（`0`）向指定阶段注册闭包系统。
