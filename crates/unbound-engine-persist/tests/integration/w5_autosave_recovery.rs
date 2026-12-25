@@ -68,7 +68,11 @@ struct DeterministicRng {
 impl DeterministicRng {
     const fn new(seed: u64) -> Self {
         Self {
-            state: if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed },
+            state: if seed == 0 {
+                0x9e37_79b9_7f4a_7c15
+            } else {
+                seed
+            },
         }
     }
 
@@ -345,7 +349,14 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
             ));
 
             // 2. Truncated primary at multiple boundaries -> recover from .bak.
-            for cut in [1_usize, 4, 12, 23, latest_bytes.len() / 2, latest_bytes.len() - 1] {
+            for cut in [
+                1_usize,
+                4,
+                12,
+                23,
+                latest_bytes.len() / 2,
+                latest_bytes.len() - 1,
+            ] {
                 fs::write(&primary_path, &latest_bytes[..cut]).expect("write truncated primary");
                 let rec = load_with_backup_fallback(&primary_path, &codec)
                     .expect("truncated primary must recover from .bak");
