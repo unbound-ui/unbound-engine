@@ -3,6 +3,9 @@
 use std::fmt;
 
 use crate::bus::{AudioBus, MasterDynamicsConfig, MasterDynamicsProcessor};
+use crate::command::DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ;
+use crate::dsp::{OnePoleLowPass, SoftLimiter};
+use crate::snapshot::AudioBusBlendedState;
 
 /// 同时叠加播放的最大声部上限，防止高频战斗事件引发过载或爆音。
 pub const MAX_CONCURRENT_VOICES: usize = 16;
@@ -99,6 +102,8 @@ pub struct AudioMixEngine {
     active_voices: Vec<ActiveVoice>,
     fading_voices: Vec<ActiveVoice>,
     dynamics: MasterDynamicsProcessor,
+    soft_limiter: SoftLimiter,
+    master_lowpass: Option<OnePoleLowPass>,
     stolen_voices: u64,
     peak_abs_sample: f32,
     sanitized_inputs: u64,
@@ -128,13 +133,18 @@ impl AudioMixEngine {
         let sr = device_sample_rate_hz.max(8_000);
         let max_voices = max_concurrent_voices.max(1);
         let max_fading = max_voices.saturating_mul(2).max(MAX_FADING_VOICES);
+        let dynamics_proc = MasterDynamicsProcessor::new(sr, dynamics);
+        let ceiling = dynamics_proc.ceiling_linear();
+        let soft_limiter = SoftLimiter::new(ceiling * 0.85, ceiling);
         Self {
             device_sample_rate_hz: sr,
             max_concurrent_voices: max_voices,
             next_sequence_id: 0,
             active_voices: Vec::with_capacity(max_voices),
             fading_voices: Vec::with_capacity(max_fading),
-            dynamics: MasterDynamicsProcessor::new(sr, dynamics),
+            dynamics: dynamics_proc,
+            soft_limiter,
+            master_lowpass: None,
             stolen_voices: 0,
             peak_abs_sample: 0.0,
             sanitized_inputs: 0,
@@ -199,7 +209,56 @@ impl AudioMixEngine {
     /// 返回当前生效的主总线硬限幅线性天花板。
     #[must_use]
     pub fn ceiling_linear(&self) -> f32 {
-        self.dynamics.ceiling_linear()
+        self.dynamics
+            .ceiling_linear()
+            .min(self.soft_limiter.ceiling())
+    }
+
+    /// 返回当前挂载的主总线软限幅器。
+    #[must_use]
+    pub const fn soft_limiter(&self) -> SoftLimiter {
+        self.soft_limiter
+    }
+
+    /// 覆盖主总线软限幅器配置（天花板严格不超过 `1.0`）。
+    pub fn set_soft_limiter(&mut self, limiter: SoftLimiter) {
+        self.soft_limiter = limiter;
+    }
+
+    /// 启用或关闭主总线单极点低通滤波器（`None` 表示旁路；畸形截止频率自动清洗且计入遥测）。
+    pub fn set_master_lowpass_cutoff_hz(&mut self, cutoff_hz: Option<f32>) {
+        match cutoff_hz {
+            Some(hz) => {
+                if !hz.is_finite() || hz <= 0.0 {
+                    self.sanitized_inputs = self.sanitized_inputs.saturating_add(1);
+                }
+                match &mut self.master_lowpass {
+                    Some(lpf) => lpf.set_cutoff_hz(hz),
+                    None => {
+                        self.master_lowpass =
+                            Some(OnePoleLowPass::new(hz, self.device_sample_rate_hz as f32));
+                    }
+                }
+            }
+            None => {
+                self.master_lowpass = None;
+            }
+        }
+    }
+
+    /// 返回当前主总线低通滤波器的生效截止频率（旁路时返回 `None`）。
+    #[must_use]
+    pub fn master_lowpass_cutoff_hz(&self) -> Option<f32> {
+        self.master_lowpass.map(|lpf| lpf.cutoff_hz())
+    }
+
+    /// 将平滑后的总线快照低通截止频率应用到主混音低通滤波器。
+    pub fn apply_bus_snapshot_state(&mut self, state: AudioBusBlendedState) {
+        if state.lowpass_cutoff_hz < DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ - 1.0 {
+            self.set_master_lowpass_cutoff_hz(Some(state.lowpass_cutoff_hz));
+        } else {
+            self.set_master_lowpass_cutoff_hz(None);
+        }
     }
 
     /// Returns the cumulative count of malformed input parameters or buffers sanitized.
@@ -354,6 +413,9 @@ impl AudioMixEngine {
         self.fading_voices.clear();
         self.next_sequence_id = 0;
         self.dynamics.reset();
+        if let Some(lpf) = &mut self.master_lowpass {
+            lpf.reset();
+        }
         self.peak_abs_sample = 0.0;
     }
 
@@ -382,7 +444,11 @@ impl AudioMixEngine {
                     sum += s;
                 }
             }
-            let sample = self.dynamics.process_sample(sum);
+            if let Some(lpf) = &mut self.master_lowpass {
+                sum = lpf.process_sample(sum);
+            }
+            let compressed = self.dynamics.process_sample(sum);
+            let sample = self.soft_limiter.process_sample(compressed);
             let abs_sample = sample.abs();
             if abs_sample > self.peak_abs_sample {
                 self.peak_abs_sample = abs_sample;

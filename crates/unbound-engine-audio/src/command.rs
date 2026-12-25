@@ -883,6 +883,20 @@ pub enum AudioCommand {
     UpsertReverbZone(ReverbZone),
     /// 移除指定空间混响区。
     RemoveReverbZone(u64),
+    /// 激活命名多总线音频快照并启动平滑过渡。
+    ActivateBusSnapshot {
+        /// 目标快照名称。
+        name: String,
+        /// 平滑过渡时长（秒，非正或非有限值自动清洗为立即生效）。
+        transition_secs: f32,
+    },
+    /// 停用命名多总线音频快照并平滑淡回次高优先级快照或默认基线。
+    DeactivateBusSnapshot {
+        /// 待停用快照名称。
+        name: String,
+        /// 平滑过渡时长（秒）。
+        transition_secs: f32,
+    },
 }
 
 /// 在 `FixedUpdate` 阶段发射、在 `Update` 阶段统一消费的带 `sim_tick` 幂等音频事件。

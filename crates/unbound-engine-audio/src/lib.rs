@@ -3,9 +3,11 @@
 pub mod backend;
 pub mod bus;
 pub mod command;
+pub mod dsp;
 pub mod output;
 pub mod reverb;
 pub mod service;
+pub mod snapshot;
 pub mod synth;
 pub mod telemetry;
 
@@ -25,6 +27,10 @@ pub use command::{
     STREAMING_BGM_MIN_SECS, SpatialAudioParams, SpatialGainEvaluation,
     evaluate_multi_listener_spatial_gain, evaluate_spatial_gain,
 };
+pub use dsp::{
+    DEFAULT_DSP_SAMPLE_RATE_HZ, DEFAULT_SOFT_LIMITER_CEILING, DEFAULT_SOFT_LIMITER_THRESHOLD,
+    MAX_DSP_SAMPLE_RATE_HZ, MIN_DSP_SAMPLE_RATE_HZ, OnePoleLowPass, SoftLimiter,
+};
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
 pub use reverb::{
     AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
@@ -35,6 +41,10 @@ pub use reverb::{
 pub use service::{
     AudioConsumeSystem, AudioDriver, AudioOcclusionState, AudioPieSnapshot, AudioPlayOutcome,
     AudioPlaybackHandle, AudioPlugin, AudioService, AudioServiceConfig, DEFAULT_AUDIO_RNG_SEED,
+};
+pub use snapshot::{
+    AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
+    MAX_SNAPSHOT_TRANSITION_SECS,
 };
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
