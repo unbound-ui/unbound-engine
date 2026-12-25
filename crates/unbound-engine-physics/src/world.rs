@@ -12,7 +12,8 @@ use glam::{Quat, Vec3};
 use rapier3d::control::CharacterCollision;
 use rapier3d::dynamics::{
     CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet,
-    RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SoftBodySet, SoftBodyTearEvent,
+    RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType as RapierBodyType, SoftBodySet,
+    SoftBodyTearEvent,
 };
 use rapier3d::geometry::{
     BroadPhaseBvh, ColliderBuilder, ColliderHandle, ColliderSet,
@@ -749,19 +750,22 @@ impl PhysicsWorld {
 
         // Temporarily zero velocity on KinematicPositionBased bodies during Step 3 so Rapier's
         // move_shape neither stalls on moving platforms nor double-applies our prev_iso carry.
-        let mut saved_kinematic_vels: Vec<(RigidBodyHandle, Vector, Vector)> = Vec::new();
+        // Rapier ignores set_linvel/set_angvel on KinematicPositionBased bodies, so we briefly
+        // toggle to KinematicVelocityBased while zeroing and restoring.
+        let mut saved_kinematic_vels: Vec<(RigidBodyHandle, Pose, Vector, Vector)> = Vec::new();
         for &handle in self.state.entity_to_body.values() {
             if handle == body_handle {
                 continue;
             }
             if let Some(body) = self.state.bodies.get_mut(handle)
-                && body.is_kinematic()
-                && body.body_type() == rapier3d::dynamics::RigidBodyType::KinematicPositionBased
+                && body.body_type() == RapierBodyType::KinematicPositionBased
             {
                 let linvel = body.linvel();
                 let angvel = body.angvel();
                 if linvel != Vector::ZERO || angvel != Vector::ZERO {
-                    saved_kinematic_vels.push((handle, linvel, angvel));
+                    let next_pos = *body.next_position();
+                    saved_kinematic_vels.push((handle, next_pos, linvel, angvel));
+                    body.set_body_type(RapierBodyType::KinematicVelocityBased, false);
                     body.set_linvel(Vector::ZERO, false);
                     body.set_angvel(Vector::ZERO, false);
                 }
@@ -841,13 +845,6 @@ impl PhysicsWorld {
             raw_collisions.extend(step_raw_collisions);
         }
 
-        for (handle, linvel, angvel) in saved_kinematic_vels {
-            if let Some(body) = self.state.bodies.get_mut(handle) {
-                body.set_linvel(linvel, false);
-                body.set_angvel(angvel, false);
-            }
-        }
-
         // 3b. Deterministic steep-slope sliding pass: guarantees smooth downhill slide without
         //     jitter or climbing when pushing into slopes steeper than min_slope_slide_angle.
         if !jumped && (!grounded || is_sliding_down_slope) && desired_translation.dot(up) <= 0.0 {
@@ -866,6 +863,15 @@ impl PhysicsWorld {
             total_effective += slide_delta;
             if slid {
                 is_sliding_down_slope = true;
+            }
+        }
+
+        for (handle, next_pos, linvel, angvel) in saved_kinematic_vels {
+            if let Some(body) = self.state.bodies.get_mut(handle) {
+                body.set_linvel(linvel, false);
+                body.set_angvel(angvel, false);
+                body.set_body_type(RapierBodyType::KinematicPositionBased, false);
+                body.set_next_kinematic_position(next_pos);
             }
         }
 
