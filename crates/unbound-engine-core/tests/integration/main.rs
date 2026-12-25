@@ -3,6 +3,7 @@
 
 mod w4_core_stress;
 mod w5_core_stress;
+mod w5_event_bus_and_schedule;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

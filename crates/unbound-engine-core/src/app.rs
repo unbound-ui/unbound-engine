@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::dirty::DirtySet;
 use crate::ecs::World;
 use crate::events::{EventOverflowPolicy, EventRegistry};
+use crate::hash::Blake3Hasher;
 use crate::resources::Resources;
 use crate::time::{FixedTimestepClock, TimeContext};
 
@@ -19,6 +20,87 @@ pub enum Stage {
     Update,
     /// 渲染提取阶段：读取插值因子 `alpha` 并向渲染层输出只读快照。
     RenderExtract,
+}
+
+impl Stage {
+    /// 按严格执行顺序排列的全部四个调度阶段。
+    pub const ALL: [Self; 4] = [
+        Self::Init,
+        Self::FixedUpdate,
+        Self::Update,
+        Self::RenderExtract,
+    ];
+
+    /// 返回阶段稳定英文标识名（用于调度诊断与哈希计算）。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Init => "Init",
+            Self::FixedUpdate => "FixedUpdate",
+            Self::Update => "Update",
+            Self::RenderExtract => "RenderExtract",
+        }
+    }
+}
+
+/// 调度图中单个已注册系统的只读元数据描述符。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemDescriptor {
+    /// 所属调度阶段。
+    pub stage: Stage,
+    /// 显式排序优先级（升序执行）。
+    pub order: i32,
+    /// 全局注册顺序号（同优先级时按升序确定性打破平局）。
+    pub sequence: usize,
+    /// 系统名称。
+    pub name: &'static str,
+}
+
+/// 同一调度阶段内的重复系统名诊断记录。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DuplicateSystemDiagnostic {
+    /// 出现重复命名的调度阶段。
+    pub stage: Stage,
+    /// 重复的系统名称。
+    pub name: &'static str,
+    /// 该名称在当前阶段中出现的总次数（`>= 2`）。
+    pub count: usize,
+}
+
+/// `EngineApp` 调度图的只读确定性诊断快照（零 `HashMap`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleDiagnostics {
+    /// 全部阶段已注册系统总数。
+    pub total_systems: usize,
+    /// 当前未注册任何系统的空阶段列表（按 [`Stage::ALL`] 升序）。
+    pub empty_stages: Vec<Stage>,
+    /// 同一阶段内存在重复名称的系统诊断明细（按 `(stage, name)` 升序）。
+    pub duplicate_names_in_stage: Vec<DuplicateSystemDiagnostic>,
+    /// 各阶段按实际确定性执行顺序排列的系统描述符表。
+    pub systems_by_stage: BTreeMap<Stage, Vec<SystemDescriptor>>,
+}
+
+impl ScheduleDiagnostics {
+    /// 是否检测到同阶段重复系统名。
+    #[must_use]
+    pub fn has_duplicates(&self) -> bool {
+        !self.duplicate_names_in_stage.is_empty()
+    }
+
+    /// 判断指定阶段当前是否为空阶段。
+    #[must_use]
+    pub fn is_stage_empty(&self, stage: Stage) -> bool {
+        self.empty_stages.contains(&stage)
+    }
+
+    /// 返回指定阶段按确定性执行顺序排列的系统名称列表。
+    #[must_use]
+    pub fn stage_system_names(&self, stage: Stage) -> Vec<&'static str> {
+        self.systems_by_stage
+            .get(&stage)
+            .map(|list| list.iter().map(|desc| desc.name).collect())
+            .unwrap_or_default()
+    }
 }
 
 /// 传递给每个系统的统一可变上下文。
@@ -66,6 +148,22 @@ struct RegisteredSystem {
     order: i32,
     sequence: usize,
     system: Box<dyn System>,
+}
+
+/// RAII 阶段回写守卫：即使系统在执行期间发生 panic（例如 mid-PIE panic），
+/// 也能在栈展开时将已取出的阶段系统列表原样归还至调度表，避免系统丢失。
+struct StageRestoreGuard<'a> {
+    stages: &'a mut BTreeMap<Stage, Vec<RegisteredSystem>>,
+    stage: Stage,
+    systems: Option<Vec<RegisteredSystem>>,
+}
+
+impl Drop for StageRestoreGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(systems) = self.systems.take() {
+            self.stages.insert(self.stage, systems);
+        }
+    }
 }
 
 /// 子系统模块化装配插件契约。
@@ -208,6 +306,98 @@ impl EngineApp {
         self
     }
 
+    /// 返回指定阶段当前已注册的系统数量。
+    #[must_use]
+    pub fn stage_system_count(&self, stage: Stage) -> usize {
+        self.stages.get(&stage).map_or(0, Vec::len)
+    }
+
+    /// 返回全部四个阶段已注册的系统总数。
+    #[must_use]
+    pub fn total_system_count(&self) -> usize {
+        self.stages.values().map(Vec::len).sum()
+    }
+
+    /// 返回指定阶段按确定性执行顺序排列的系统名称列表。
+    #[must_use]
+    pub fn stage_system_names(&self, stage: Stage) -> Vec<&'static str> {
+        self.stages
+            .get(&stage)
+            .map(|list| list.iter().map(|entry| entry.system.name()).collect())
+            .unwrap_or_default()
+    }
+
+    /// 生成当前四阶段调度图的完整确定性诊断快照（含空阶段、执行顺序与同阶段重复命名统计）。
+    #[must_use]
+    pub fn schedule_diagnostics(&self) -> ScheduleDiagnostics {
+        let mut total_systems = 0_usize;
+        let mut empty_stages = Vec::new();
+        let mut duplicate_names_in_stage = Vec::new();
+        let mut systems_by_stage = BTreeMap::new();
+
+        for stage in Stage::ALL {
+            let entries = self.stages.get(&stage).map(Vec::as_slice).unwrap_or(&[]);
+            if entries.is_empty() {
+                empty_stages.push(stage);
+                systems_by_stage.insert(stage, Vec::new());
+                continue;
+            }
+
+            total_systems = total_systems.saturating_add(entries.len());
+            let mut name_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+            let mut descriptors = Vec::with_capacity(entries.len());
+
+            for entry in entries {
+                let name = entry.system.name();
+                *name_counts.entry(name).or_insert(0) += 1;
+                descriptors.push(SystemDescriptor {
+                    stage,
+                    order: entry.order,
+                    sequence: entry.sequence,
+                    name,
+                });
+            }
+
+            for (name, count) in name_counts {
+                if count >= 2 {
+                    duplicate_names_in_stage.push(DuplicateSystemDiagnostic { stage, name, count });
+                }
+            }
+
+            systems_by_stage.insert(stage, descriptors);
+        }
+
+        ScheduleDiagnostics {
+            total_systems,
+            empty_stages,
+            duplicate_names_in_stage,
+            systems_by_stage,
+        }
+    }
+
+    /// 计算当前四阶段调度拓扑与确定性排序的 `BLAKE3` 指纹（供双跑调度一致性回归校验）。
+    #[must_use]
+    pub fn schedule_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        for stage in Stage::ALL {
+            hasher.write_str(stage.as_str());
+            let entries = self.stages.get(&stage).map(Vec::as_slice).unwrap_or(&[]);
+            hasher.write_u64(entries.len() as u64);
+            for entry in entries {
+                hasher.write_i32(entry.order);
+                hasher.write_u64(entry.sequence as u64);
+                hasher.write_str(entry.system.name());
+            }
+        }
+        hasher.finalize()
+    }
+
+    /// 判断 `Init` 阶段是否已执行完毕。
+    #[must_use]
+    pub const fn is_initialized(&self) -> bool {
+        self.initialized
+    }
+
     /// 显式触发一次 `Init` 阶段（若已初始化则幂等跳过）。
     pub fn initialize(&mut self) {
         if self.initialized {
@@ -304,20 +494,26 @@ impl EngineApp {
     }
 
     fn run_stage(&mut self, stage: Stage, time: TimeContext) {
-        let Some(mut systems) = self.stages.remove(&stage) else {
+        let Some(systems) = self.stages.remove(&stage) else {
             return;
         };
-        for entry in &mut systems {
-            let mut ctx = SystemContext {
-                world: &mut self.world,
-                resources: &mut self.resources,
-                events: &mut self.events,
-                dirty: &mut self.dirty,
-                time,
-            };
-            entry.system.run(&mut ctx);
+        let mut guard = StageRestoreGuard {
+            stages: &mut self.stages,
+            stage,
+            systems: Some(systems),
+        };
+        if let Some(entries) = guard.systems.as_mut() {
+            for entry in entries {
+                let mut ctx = SystemContext {
+                    world: &mut self.world,
+                    resources: &mut self.resources,
+                    events: &mut self.events,
+                    dirty: &mut self.dirty,
+                    time,
+                };
+                entry.system.run(&mut ctx);
+            }
         }
-        self.stages.insert(stage, systems);
     }
 
     /// 返回 ECS 世界只读引用。
@@ -395,6 +591,8 @@ impl EngineApp {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
     use super::{EngineApp, Plugin, Stage};
 
     #[derive(Default)]
@@ -485,5 +683,92 @@ mod tests {
                 "render_extract",
             ]
         );
+    }
+
+    #[test]
+    fn schedule_diagnostics_reports_empty_stages_duplicates_and_extreme_order_ties() {
+        let mut app = EngineApp::new();
+        app.insert_resource(StageTrace::default())
+            .add_system_with_order(Stage::FixedUpdate, i32::MAX, "tail", |ctx| {
+                ctx.resources
+                    .get_mut::<StageTrace>()
+                    .expect("trace")
+                    .0
+                    .push("tail");
+            })
+            .add_system_with_order(Stage::FixedUpdate, 0, "dup", |ctx| {
+                ctx.resources
+                    .get_mut::<StageTrace>()
+                    .expect("trace")
+                    .0
+                    .push("dup_1");
+            })
+            .add_system_with_order(Stage::FixedUpdate, 0, "dup", |ctx| {
+                ctx.resources
+                    .get_mut::<StageTrace>()
+                    .expect("trace")
+                    .0
+                    .push("dup_2");
+            })
+            .add_system_with_order(Stage::FixedUpdate, i32::MIN, "head", |ctx| {
+                ctx.resources
+                    .get_mut::<StageTrace>()
+                    .expect("trace")
+                    .0
+                    .push("head");
+            });
+
+        let diag = app.schedule_diagnostics();
+        assert_eq!(diag.total_systems, 4);
+        assert_eq!(
+            diag.empty_stages,
+            vec![Stage::Init, Stage::Update, Stage::RenderExtract]
+        );
+        assert!(diag.is_stage_empty(Stage::Init));
+        assert!(!diag.is_stage_empty(Stage::FixedUpdate));
+        assert!(diag.has_duplicates());
+        assert_eq!(diag.duplicate_names_in_stage.len(), 1);
+        assert_eq!(diag.duplicate_names_in_stage[0].stage, Stage::FixedUpdate);
+        assert_eq!(diag.duplicate_names_in_stage[0].name, "dup");
+        assert_eq!(diag.duplicate_names_in_stage[0].count, 2);
+        assert_eq!(
+            diag.stage_system_names(Stage::FixedUpdate),
+            vec!["head", "dup", "dup", "tail"]
+        );
+
+        app.step_fixed_ticks(1);
+        let trace = &app.resources().get::<StageTrace>().expect("trace").0;
+        assert_eq!(trace.as_slice(), &["head", "dup_1", "dup_2", "tail"]);
+    }
+
+    #[test]
+    fn mid_stage_panic_preserves_registered_systems_via_restore_guard() {
+        let mut app = EngineApp::new();
+        app.insert_resource(0_u32)
+            .add_system_with_order(Stage::FixedUpdate, -1, "inc_and_maybe_panic", |ctx| {
+                let counter = ctx.resources.get_mut::<u32>().expect("counter");
+                *counter += 1;
+                if *counter == 1 {
+                    panic!("simulated mid-stage panic");
+                }
+            })
+            .add_system_with_order(Stage::FixedUpdate, 1, "post_system", |ctx| {
+                let counter = ctx.resources.get_mut::<u32>().expect("counter");
+                *counter += 10;
+            });
+
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            app.step_fixed_ticks(1);
+        }));
+        assert!(res.is_err());
+        assert_eq!(app.stage_system_count(Stage::FixedUpdate), 2);
+        assert_eq!(
+            app.stage_system_names(Stage::FixedUpdate),
+            vec!["inc_and_maybe_panic", "post_system"]
+        );
+
+        // 下一次调度应完整恢复执行两个系统。
+        app.step_fixed_ticks(1);
+        assert_eq!(*app.resources().get::<u32>().expect("counter"), 12);
     }
 }

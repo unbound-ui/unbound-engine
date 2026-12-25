@@ -23,7 +23,10 @@ pub mod rng;
 pub mod spatial;
 pub mod time;
 
-pub use app::{EngineApp, FrameReport, Plugin, Stage, System, SystemContext};
+pub use app::{
+    DuplicateSystemDiagnostic, EngineApp, FrameReport, Plugin, ScheduleDiagnostics, Stage, System,
+    SystemContext, SystemDescriptor,
+};
 pub use contracts::{CameraTarget, InputState};
 pub use dirty::{DirtyDomain, DirtySet};
 pub use ecs::{
@@ -32,7 +35,10 @@ pub use ecs::{
     QueryCache, QueryCacheKey, QueryCacheStats, QueryMut, QueryOne, QueryOneError, Ref, RefMut,
     With, Without, World,
 };
-pub use events::{EventBus, EventBusTelemetry, EventOverflowPolicy, EventRegistry};
+pub use events::{
+    EventBus, EventBusTelemetry, EventCursorIter, EventCursorSeqIter, EventOverflowPolicy,
+    EventQueue, EventReaderCursor, EventRegistry,
+};
 pub use flags::EntityFlags;
 pub use hash::{
     Blake3Hasher, DeterministicHasher, HashLayer, LayerHashDiff, LayeredWorldHash,
