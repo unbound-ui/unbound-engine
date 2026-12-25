@@ -2230,8 +2230,8 @@ fn w4_batch_200_skeletons_dual_run_bit_exact_determinism() {
 fn w4_malformed_matrices_weights_zero_panic_sanitization() {
     use unbound_engine_animation::{blend_poses_additive, strip_root_motion_from_pose};
 
-    let nan_mat = Mat4::from_cols_array([f32::NAN; 16]);
-    let inf_mat = Mat4::from_cols_array([f32::INFINITY; 16]);
+    let nan_mat = Mat4::from_cols_array(&[f32::NAN; 16]);
+    let inf_mat = Mat4::from_cols_array(&[f32::INFINITY; 16]);
     let near_singular = Mat4::from_scale(Vec3::new(1e-20, 1e-20, 1e-20));
     for m in [nan_mat, inf_mat, near_singular, Mat4::ZERO] {
         let nm = normal_matrix_from_mat4(m);
