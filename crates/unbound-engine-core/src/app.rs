@@ -160,10 +160,11 @@ impl EngineApp {
         self
     }
 
-    /// 统一复位应用外壳中的瞬态事件总线（含遥测）与脏实体集合（供 PIE 退出回滚调用）。
+    /// 统一复位应用外壳中的瞬态事件总线（含遥测）、脏实体集合与 ECS 查询缓存/生命周期日志（供 PIE 退出回滚调用）。
     pub fn reset_pie_transient_state(&mut self) {
         self.events.reset_all_pie();
         self.dirty.clear_all();
+        self.world.reset_pie_transient_state();
     }
 
     /// 以默认优先级（`0`）向指定阶段注册闭包系统。
@@ -230,16 +231,12 @@ impl EngineApp {
     pub fn step_frame(&mut self, delta_seconds: f32) -> FrameReport {
         self.initialize();
 
-        let clamped_unscaled = if delta_seconds.is_finite() && delta_seconds > 0.0 {
-            delta_seconds.min(self.clock.max_frame_dt())
-        } else {
-            0.0
-        };
-        let scaled_dt = (clamped_unscaled * self.clock.time_scale()).min(self.clock.max_frame_dt());
-
         let tick_before = self.clock.step_count();
-        let fixed_steps = self.clock.advance(delta_seconds);
-        let alpha = self.clock.alpha();
+        let substep = self.clock.advance_substeps(delta_seconds);
+        let fixed_steps = substep.steps;
+        let alpha = substep.alpha;
+        let clamped_unscaled = substep.unscaled_dt;
+        let scaled_dt = substep.scaled_dt;
 
         for step_idx in 0..fixed_steps {
             let current_tick = tick_before.saturating_add(u64::from(step_idx) + 1);

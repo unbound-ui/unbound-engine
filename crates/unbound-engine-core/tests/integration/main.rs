@@ -2,6 +2,7 @@
 //! 空间网格零分配/空桶回收与静态红线验收测试。
 
 mod w4_core_stress;
+mod w5_core_stress;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

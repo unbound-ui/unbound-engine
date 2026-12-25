@@ -28,8 +28,9 @@ pub use contracts::{CameraTarget, InputState};
 pub use dirty::{DirtyDomain, DirtySet};
 pub use ecs::{
     Bundle, CommandBuffer, Component, ComponentError, DynamicBundle, EcsError, Entity,
-    NoSuchEntity, Query, QueryBorrow, QueryMut, QueryOne, QueryOneError, Ref, RefMut, With,
-    Without, World,
+    LifecycleEvent, LifecycleEventKind, LifecycleHookId, NoSuchEntity, Query, QueryBorrow,
+    QueryCache, QueryCacheKey, QueryCacheStats, QueryMut, QueryOne, QueryOneError, Ref, RefMut,
+    With, Without, World,
 };
 pub use events::{EventBus, EventBusTelemetry, EventOverflowPolicy, EventRegistry};
 pub use flags::EntityFlags;
@@ -62,5 +63,9 @@ pub use spatial::{
     CircleBody, SpatialHashGrid, SpatialHashGrid2D, SpatialHashGrid3D, resolve_circle_overlap,
     segment_circle_hit, solve_circle_separations, solve_circle_separations_with_scratch,
 };
-pub use time::{FixedTimestepClock, TimeContext};
+pub use time::{
+    DEFAULT_FIXED_DT, DEFAULT_MAX_FRAME_DT, DEFAULT_MAX_SUBSTEPS, FixedStepAccumulator,
+    FixedTimestepClock, MAX_ALLOWED_SUBSTEPS, MAX_TIME_SCALE, SubstepConfig, SubstepReport,
+    TimeContext, TimeScale,
+};
 pub use unbound_engine_macros::Inspectable;
