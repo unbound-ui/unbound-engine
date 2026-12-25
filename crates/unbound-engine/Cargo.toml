@@ -30,5 +30,8 @@ unbound-3d-host = { workspace = true }
 unbound-3d-ui = { workspace = true }
 unbound-gpu = { workspace = true }
 
+[dev-dependencies]
+unbound-engine-inspector = { workspace = true }
+
 [lints]
 workspace = true

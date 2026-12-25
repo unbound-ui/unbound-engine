@@ -1,4 +1,10 @@
-//! `unbound-engine`：统一聚合门面 crate，重导出引擎核心、L1 子系统、可选调试编辑层、国际化与窗口/3D 视口宿主接口。
+//! `unbound-engine`：统一聚合门面 crate，重导出引擎核心、L1 子系统、可选调试编辑层、国际化与窗口/3D 视口宿主接口，
+//! 并提供 L3 跨子系统组合桥接、标准 [`EngineApp`](core::EngineApp) 装配器、6 子层 [`LayeredWorldHash`](core::LayeredWorldHash)
+//! 聚合助手与全 9 类隐式状态 PIE 零泄漏装配容器。
+
+pub mod assembly;
+pub mod bridge;
+pub mod pie;
 
 pub use unbound_3d_host as host_3d;
 pub use unbound_3d_ui as ui_3d;
@@ -20,8 +26,39 @@ pub use unbound_engine_ui as ui;
 pub use unbound_gpu as gpu;
 pub use unbound_i18n as i18n;
 
-/// 常用集成预导入集合，便于应用层一站式引入核心引擎层、国际化与 3D 视口宿主接口。
+pub use assembly::{
+    DEFAULT_ENGINE_RNG_SEED, StandardEngineConfig, StandardEnginePlugins, assemble_headless_app,
+    assemble_standard_app, compute_animation_layer_hash, compute_ecs_layer_hash,
+    compute_input_layer_hash, compute_layered_world_hash, compute_layered_world_hash_with_ecs,
+    compute_nav_layer_hash, compute_physics_layer_hash, compute_rng_clock_layer_hash,
+};
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub use assembly::{collect_inspector_subsystem_hashes, compute_inspector_layered_world_hash};
+pub use bridge::{
+    PhysicsCameraObstacleAdapter, camera_state_view_proj, resolve_spring_arm_with_physics,
+    sync_camera_state_to_ui,
+};
+pub use pie::{
+    AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
+    CoreRuntimePieParticipant, EnginePieParticipants, NavPieParticipant, PhysicsPieParticipant,
+    RenderCameraPieParticipant, UiPieParticipant,
+};
+
+/// 常用集成预导入集合，便于应用层一站式引入核心引擎层、跨子系统桥接、国际化与 3D 视口宿主接口。
 pub mod prelude {
+    pub use crate::assembly::{
+        StandardEngineConfig, StandardEnginePlugins, assemble_headless_app, assemble_standard_app,
+        compute_layered_world_hash,
+    };
+    pub use crate::bridge::{
+        PhysicsCameraObstacleAdapter, camera_state_view_proj, resolve_spring_arm_with_physics,
+        sync_camera_state_to_ui,
+    };
+    pub use crate::pie::{
+        AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
+        CoreRuntimePieParticipant, EnginePieParticipants, NavPieParticipant, PhysicsPieParticipant,
+        RenderCameraPieParticipant, UiPieParticipant,
+    };
     pub use unbound_3d_host::Viewport3DHostController;
     pub use unbound_3d_ui::{Viewport3DDesc, mount_viewport_3d_with_overlay};
     pub use unbound_app::crash::{CrashPreset, CrashRuntime, CrashRuntimeBuilder};
@@ -34,12 +71,12 @@ pub mod prelude {
         NullAudioBackend, ProceduralSynth,
     };
     pub use unbound_engine_core::{
-        CameraTarget, DeterministicRng, EventBus, FixedTimestepClock, InputState, SpatialHashGrid,
-        SpatialHashGrid3D, Transform, Vec2, Vec3, World,
+        CameraTarget, DeterministicRng, EventBus, FixedTimestepClock, InputState, LayeredWorldHash,
+        PieParticipant, SpatialHashGrid, SpatialHashGrid3D, Transform, Vec2, Vec3, World,
     };
     pub use unbound_engine_render::{
-        FollowCameraConfig, FollowCameraRig, SceneRenderer, ShakePreset, ViewportBridge,
-        ViewportBridgeConfig,
+        CameraObstacleQuery, FollowCameraConfig, FollowCameraRig, SceneRenderer, ShakePreset,
+        SpringArmConfig, SpringArmState, ViewportBridge, ViewportBridgeConfig,
     };
     pub use unbound_engine_ui::{InputMapper, LocalePreference};
     pub use unbound_gpu::ViewportId;
