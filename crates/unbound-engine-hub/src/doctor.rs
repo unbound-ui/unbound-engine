@@ -163,19 +163,19 @@ impl DoctorReport {
         let missing_json = self
             .missing_paths
             .iter()
-            .map(|path| JsonValue::string(path))
+            .map(JsonValue::string)
             .collect();
 
         let crates_json = self
             .discovered_crates
             .iter()
-            .map(|name| JsonValue::string(name))
+            .map(JsonValue::string)
             .collect();
 
         let examples_json = self
             .discovered_examples
             .iter()
-            .map(|name| JsonValue::string(name))
+            .map(JsonValue::string)
             .collect();
 
         let root_obj = JsonValue::object([
