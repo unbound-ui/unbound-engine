@@ -4,6 +4,8 @@
 //! `50/100/200ms` 半写退避重试、`BLAKE3` 空保存跳过、坏资产原子保旧提交、`ShipCook`
 //! 严苛门禁与 PIE 队列清理回归）。
 
+mod adversarial_assets;
+
 use std::collections::BTreeMap;
 use std::fs;
 

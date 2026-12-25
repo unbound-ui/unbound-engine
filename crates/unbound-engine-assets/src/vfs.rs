@@ -4,13 +4,15 @@
 //! - **Ship 模式**（[`ShipVfsSource`]）：读取离线 [`cook_directory`] 产出的 `.ubpk` 只读包，
 //!   运行时零源路径硬编码，单条目 `CRC32` 完整性校验，且同一目录两次 Cook 逐字节一致。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ron::ser::PrettyConfig;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
+use crate::dep_graph::AssetDependencyGraph;
 use crate::error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
 use crate::loader::{
     AssetLoader, AudioAssetLoader, GltfAssetLoader, ImageAssetLoader, TextAssetLoader,
@@ -145,8 +147,68 @@ pub struct CookOptions {
     pub allow_missing_meta: bool,
 }
 
-/// 离线 Cook 打包结果报告。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Deterministic per-asset decision status during incremental `ShipCook`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CookEntryStatus {
+    /// Newly added asset requiring full validation and packing.
+    Added,
+    /// Asset whose BLAKE3 digest, path, kind, or import settings changed.
+    Rebuilt,
+    /// Asset whose own bytes are unchanged but was transitively invalidated by a dependency.
+    DependencyInvalidated,
+    /// Unchanged asset with matching BLAKE3/metadata and no upstream invalidation.
+    SkippedUnchanged,
+}
+
+/// Deterministic per-asset entry summary in [`CookReport`] and [`IncrementalCookPlan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookReportEntry {
+    /// Stable asset unique identifier.
+    pub uid: AssetUid,
+    /// Logical asset category.
+    pub kind: AssetKind,
+    /// Normalized relative asset path.
+    pub path: String,
+    /// 64-character lowercase hexadecimal BLAKE3 digest of the payload.
+    pub blake3_hex: String,
+    /// Payload size in bytes.
+    pub byte_len: u64,
+    /// Incremental cook status for this asset.
+    pub status: CookEntryStatus,
+}
+
+/// Deterministic incremental `ShipCook` plan backed by BLAKE3 digests and reverse invalidation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncrementalCookPlan {
+    /// Assets that must be validated and repacked, sorted by `(path, uid)`.
+    pub to_cook: Vec<CookReportEntry>,
+    /// Unchanged assets that can be reused directly from the baseline archive, sorted by `(path, uid)`.
+    pub skipped_unchanged: Vec<CookReportEntry>,
+    /// Asset UIDs present in the baseline `.ubpk` that have been removed, sorted ascending.
+    pub removed: Vec<AssetUid>,
+}
+
+impl IncrementalCookPlan {
+    /// Returns `true` when no assets need cooking and none were removed.
+    #[must_use]
+    pub fn is_noop(&self) -> bool {
+        self.to_cook.is_empty() && self.removed.is_empty()
+    }
+
+    /// Serializes the plan into byte-deterministic pretty RON text.
+    pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
+        let config = PrettyConfig::new()
+            .struct_names(true)
+            .separate_tuple_members(true)
+            .enumerate_arrays(false);
+        ron::ser::to_string_pretty(self, config).map_err(|err| AssetError::Serialize {
+            message: err.to_string(),
+        })
+    }
+}
+
+/// Deterministic offline cook report (contains no wall-clock timing fields).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CookReport {
     /// 打包进 `.ubpk` 的资产总数。
     pub asset_count: usize,
@@ -154,6 +216,27 @@ pub struct CookReport {
     pub total_bytes: usize,
     /// 整个 `.ubpk` 文件的 `BLAKE3` 哈希（用于验证确定性构建）。
     pub archive_blake3: [u8; 32],
+    /// Number of assets validated and cooked (`Added` + `Rebuilt` + `DependencyInvalidated`).
+    pub cooked_count: usize,
+    /// Number of unchanged assets skipped via BLAKE3 digest match and reused from baseline.
+    pub skipped_unchanged_count: usize,
+    /// Number of baseline assets removed in this cook.
+    pub removed_count: usize,
+    /// Deterministic per-asset cook status entries sorted by `(path, uid)`.
+    pub entries: Vec<CookReportEntry>,
+}
+
+impl CookReport {
+    /// Serializes the report into byte-deterministic pretty RON text (no wall-clock jitter).
+    pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
+        let config = PrettyConfig::new()
+            .struct_names(true)
+            .separate_tuple_members(true)
+            .enumerate_arrays(false);
+        ron::ser::to_string_pretty(self, config).map_err(|err| AssetError::Serialize {
+            message: err.to_string(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,8 +315,10 @@ fn validate_indexed_assets(
     issues: &mut Vec<ValidationIssue>,
 ) {
     let mut parsed_scenes: Vec<(&AssetRecord, SceneAsset)> = Vec::new();
+    let mut dep_graph = AssetDependencyGraph::new();
 
     for record in index.iter() {
+        dep_graph.register_node(record.uid);
         let full = root.join(&record.path);
         let bytes = match fs::read(&full) {
             Ok(data) => data,
@@ -250,7 +335,30 @@ fn validate_indexed_assets(
 
         if record.kind == AssetKind::Scene {
             match SceneAssetLoader.load(&bytes, &record.meta) {
-                Ok(scene) => parsed_scenes.push((record, scene)),
+                Ok(scene) => {
+                    for inst in &scene.prefab_instances {
+                        if let Ok(target) = index.resolve(&inst.prefab) {
+                            dep_graph.add_dependency(record.uid, target.uid);
+                        }
+                    }
+                    parsed_scenes.push((record, scene));
+                }
+                Err(err) => issues.push(ValidationIssue {
+                    severity: ValidationSeverity::Error,
+                    uid: Some(record.uid),
+                    path: record.path.clone(),
+                    message: err.to_string(),
+                }),
+            }
+        } else if record.kind == AssetKind::Prefab {
+            match PrefabAssetLoader.load(&bytes, &record.meta) {
+                Ok(prefab) => {
+                    for nested in &prefab.nested_prefabs {
+                        if let Ok(target) = index.resolve(&nested.prefab) {
+                            dep_graph.add_dependency(record.uid, target.uid);
+                        }
+                    }
+                }
                 Err(err) => issues.push(ValidationIssue {
                     severity: ValidationSeverity::Error,
                     uid: Some(record.uid),
@@ -268,17 +376,37 @@ fn validate_indexed_assets(
         }
     }
 
+    let mut scene_reported_cycle = false;
     for (record, scene) in parsed_scenes {
         let mut resolver = DirectoryPrefabResolver { root, index };
         match resolve_scene(&scene, &mut resolver, mode) {
             Ok(resolved) => issues.extend(resolved.warnings),
-            Err(err) => issues.push(ValidationIssue {
-                severity: ValidationSeverity::Error,
-                uid: Some(record.uid),
-                path: record.path.clone(),
-                message: err.to_string(),
-            }),
+            Err(err) => {
+                if matches!(err, AssetError::PrefabCycle { .. }) {
+                    scene_reported_cycle = true;
+                }
+                issues.push(ValidationIssue {
+                    severity: ValidationSeverity::Error,
+                    uid: Some(record.uid),
+                    path: record.path.clone(),
+                    message: err.to_string(),
+                });
+            }
         }
+    }
+
+    // Also intercept isolated prefab dependency cycles not referenced by any scene.
+    if !scene_reported_cycle && let Some(chain) = dep_graph.detect_cycle() {
+        let head_uid = chain.first().copied();
+        let head_path = head_uid
+            .and_then(|uid| index.get_by_uid(uid))
+            .map_or_else(|| String::from("<dependency-graph>"), |r| r.path.clone());
+        issues.push(ValidationIssue {
+            severity: ValidationSeverity::Error,
+            uid: head_uid,
+            path: head_path,
+            message: AssetError::DependencyCycle { chain }.to_string(),
+        });
     }
 }
 
@@ -342,13 +470,412 @@ pub fn cook_directory(
     }
     fs::write(output_pak, &bytes)
         .map_err(|err| AssetError::io(output_pak.display().to_string(), &err))?;
-    let archive_blake3 = *blake3::hash(&bytes).as_bytes();
-    let vfs = ShipVfsSource::from_bytes(bytes.clone())?;
+    let parsed = parse_ubpk_archive(&bytes)?;
+    let mut entries: Vec<CookReportEntry> = parsed
+        .entries
+        .iter()
+        .map(|entry| CookReportEntry {
+            uid: entry.uid,
+            kind: entry.kind,
+            path: entry.path.clone(),
+            blake3_hex: encode_blake3_hex(&entry.content_hash),
+            byte_len: entry.length as u64,
+            status: CookEntryStatus::Added,
+        })
+        .collect();
+    entries.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    let asset_count = entries.len();
     Ok(CookReport {
-        asset_count: vfs.index().len(),
+        asset_count,
         total_bytes: bytes.len(),
-        archive_blake3,
+        archive_blake3: parsed.archive_blake3,
+        cooked_count: asset_count,
+        skipped_unchanged_count: 0,
+        removed_count: 0,
+        entries,
     })
+}
+
+/// Computes a deterministic incremental `ShipCook` plan using BLAKE3 digests and reverse invalidation.
+///
+/// - When `previous_ubpk` is provided, the baseline archive is fully validated first.
+/// - Any direct change (added, content BLAKE3, path, kind, or import settings) transitively
+///   invalidates downstream dependents; unaffected assets are marked [`CookEntryStatus::SkippedUnchanged`].
+/// - Missing/corrupt `.meta`, duplicate `AssetUid`, or dependency cycles return a structured [`AssetError`].
+pub fn plan_incremental_ship_cook(
+    source_root: &Path,
+    previous_ubpk: Option<&[u8]>,
+    options: CookOptions,
+) -> Result<IncrementalCookPlan, AssetError> {
+    let prepared = prepare_incremental_cook(source_root, previous_ubpk, options)?;
+    Ok(prepared.plan)
+}
+
+/// Executes an incremental `ShipCook`, reusing unchanged baseline entries and returning deterministic `.ubpk` bytes and [`CookReport`].
+///
+/// - Entries marked [`CookEntryStatus::SkippedUnchanged`] reuse validated baseline payload bytes and CRC32.
+/// - Entries marked `Added`, `Rebuilt`, or `DependencyInvalidated` undergo full `ShipCook` validation.
+/// - Output `.ubpk` bytes are byte-for-byte identical to full [`cook_directory_to_bytes`],
+///   and [`CookReport`] omits wall-clock timing for byte-level determinism.
+pub fn cook_directory_incremental_to_bytes(
+    source_root: &Path,
+    previous_ubpk: Option<&[u8]>,
+    options: CookOptions,
+) -> Result<(Vec<u8>, CookReport), AssetError> {
+    let prepared = prepare_incremental_cook(source_root, previous_ubpk, options)?;
+    let validation_mode = if options.allow_missing_meta {
+        ValidationMode::Dev
+    } else {
+        ValidationMode::ShipCook
+    };
+
+    if validation_mode == ValidationMode::ShipCook {
+        let mut issues = Vec::new();
+        let mut scenes_to_validate: Vec<(&AssetRecord, SceneAsset)> = Vec::new();
+        for record in prepared.index.iter() {
+            let status = prepared
+                .status_by_uid
+                .get(&record.uid)
+                .copied()
+                .unwrap_or(CookEntryStatus::Added);
+            if status == CookEntryStatus::SkippedUnchanged {
+                continue;
+            }
+            let full = source_root.join(&record.path);
+            let bytes = match fs::read(&full) {
+                Ok(data) => data,
+                Err(err) => {
+                    issues.push(ValidationIssue {
+                        severity: ValidationSeverity::Error,
+                        uid: Some(record.uid),
+                        path: record.path.clone(),
+                        message: AssetError::io(&record.path, &err).to_string(),
+                    });
+                    continue;
+                }
+            };
+            if record.kind == AssetKind::Scene {
+                match SceneAssetLoader.load(&bytes, &record.meta) {
+                    Ok(scene) => scenes_to_validate.push((record, scene)),
+                    Err(err) => issues.push(ValidationIssue {
+                        severity: ValidationSeverity::Error,
+                        uid: Some(record.uid),
+                        path: record.path.clone(),
+                        message: err.to_string(),
+                    }),
+                }
+            } else if let Err(err) = validate_record_payload(record, &bytes) {
+                issues.push(ValidationIssue {
+                    severity: ValidationSeverity::Error,
+                    uid: Some(record.uid),
+                    path: record.path.clone(),
+                    message: err.to_string(),
+                });
+            }
+        }
+
+        for (record, scene) in scenes_to_validate {
+            let mut resolver = DirectoryPrefabResolver {
+                root: source_root,
+                index: &prepared.index,
+            };
+            match resolve_scene(&scene, &mut resolver, ValidationMode::ShipCook) {
+                Ok(resolved) => issues.extend(resolved.warnings),
+                Err(err) => issues.push(ValidationIssue {
+                    severity: ValidationSeverity::Error,
+                    uid: Some(record.uid),
+                    path: record.path.clone(),
+                    message: err.to_string(),
+                }),
+            }
+        }
+
+        let errors: Vec<ValidationIssue> = issues
+            .into_iter()
+            .filter(|issue| issue.severity == ValidationSeverity::Error)
+            .collect();
+        if !errors.is_empty() {
+            return Err(AssetError::ValidationFailed { issues: errors });
+        }
+    }
+
+    let prev_blob = prepared
+        .previous
+        .as_ref()
+        .and_then(|parsed| previous_ubpk.map(|raw| &raw[parsed.manifest_end..]));
+
+    let mut prev_entries_by_uid: BTreeMap<AssetUid, &ValidatedCookEntry> = BTreeMap::new();
+    if let Some(prev) = &prepared.previous {
+        for entry in &prev.entries {
+            prev_entries_by_uid.insert(entry.uid, entry);
+        }
+    }
+
+    let mut entries = Vec::with_capacity(prepared.index.len());
+    let mut blob = Vec::new();
+    let mut report_entries = Vec::with_capacity(prepared.index.len());
+
+    for record in prepared.index.iter() {
+        let status = prepared
+            .status_by_uid
+            .get(&record.uid)
+            .copied()
+            .unwrap_or(CookEntryStatus::Added);
+
+        let (payload, crc32, blake3_hex) = if status == CookEntryStatus::SkippedUnchanged
+            && let Some(prev_entry) = prev_entries_by_uid.get(&record.uid)
+            && let Some(prev_blob_slice) = prev_blob
+            && let Some(reused) =
+                prev_blob_slice.get(prev_entry.offset..prev_entry.offset + prev_entry.length)
+        {
+            (
+                reused.to_vec(),
+                prev_entry.crc32,
+                encode_blake3_hex(&prev_entry.content_hash),
+            )
+        } else {
+            let full = source_root.join(&record.path);
+            let data = fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
+            let crc = crc32fast::hash(&data);
+            let digest_hex = blake3::hash(&data).to_hex().to_string();
+            (data, crc, digest_hex)
+        };
+
+        let offset = blob.len() as u64;
+        let length = payload.len() as u64;
+        entries.push(CookEntry {
+            uid: record.uid,
+            kind: record.kind,
+            path: record.path.clone(),
+            source_path: record.meta.source_path.clone(),
+            offset,
+            length,
+            crc32,
+            blake3_hex: blake3_hex.clone(),
+            import_settings: record.meta.import_settings.clone(),
+        });
+        report_entries.push(CookReportEntry {
+            uid: record.uid,
+            kind: record.kind,
+            path: record.path.clone(),
+            blake3_hex,
+            byte_len: length,
+            status,
+        });
+        blob.extend_from_slice(&payload);
+    }
+
+    let archive = encode_ubpk_archive(entries, &blob)?;
+    let archive_blake3 = *blake3::hash(&archive).as_bytes();
+    report_entries.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    let skipped_unchanged_count = report_entries
+        .iter()
+        .filter(|entry| entry.status == CookEntryStatus::SkippedUnchanged)
+        .count();
+    let cooked_count = report_entries.len().saturating_sub(skipped_unchanged_count);
+    let report = CookReport {
+        asset_count: report_entries.len(),
+        total_bytes: archive.len(),
+        archive_blake3,
+        cooked_count,
+        skipped_unchanged_count,
+        removed_count: prepared.plan.removed.len(),
+        entries: report_entries,
+    };
+
+    Ok((archive, report))
+}
+
+/// Executes an incremental `ShipCook` and writes the deterministic `.ubpk` archive to disk.
+pub fn cook_directory_incremental(
+    source_root: &Path,
+    output_pak: &Path,
+    previous_pak: Option<&Path>,
+    options: CookOptions,
+) -> Result<CookReport, AssetError> {
+    let previous_bytes = match previous_pak {
+        Some(path) if path.exists() => {
+            Some(fs::read(path).map_err(|err| AssetError::io(path.display().to_string(), &err))?)
+        }
+        _ => None,
+    };
+    let (bytes, report) =
+        cook_directory_incremental_to_bytes(source_root, previous_bytes.as_deref(), options)?;
+    if let Some(parent) = output_pak.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|err| AssetError::io(parent.display().to_string(), &err))?;
+    }
+    fs::write(output_pak, &bytes)
+        .map_err(|err| AssetError::io(output_pak.display().to_string(), &err))?;
+    Ok(report)
+}
+
+struct PreparedIncrementalCook {
+    index: AssetIndex,
+    previous: Option<ParsedUbpk>,
+    status_by_uid: BTreeMap<AssetUid, CookEntryStatus>,
+    plan: IncrementalCookPlan,
+}
+
+fn prepare_incremental_cook(
+    source_root: &Path,
+    previous_ubpk: Option<&[u8]>,
+    options: CookOptions,
+) -> Result<PreparedIncrementalCook, AssetError> {
+    let validation_mode = if options.allow_missing_meta {
+        ValidationMode::Dev
+    } else {
+        ValidationMode::ShipCook
+    };
+    let index = AssetIndex::scan_directory(
+        source_root,
+        ScanOptions {
+            generate_missing_meta: false,
+            validation_mode,
+        },
+    )?;
+
+    let previous = match previous_ubpk {
+        Some(bytes) => Some(parse_ubpk_archive(bytes)?),
+        None => None,
+    };
+
+    let mut prev_by_uid: BTreeMap<AssetUid, &ValidatedCookEntry> = BTreeMap::new();
+    if let Some(prev) = &previous {
+        for entry in &prev.entries {
+            prev_by_uid.insert(entry.uid, entry);
+        }
+    }
+
+    // Build the dependency graph and enforce O(V + E) acyclicity.
+    let dep_graph = AssetDependencyGraph::from_directory(source_root, &index)?;
+    dep_graph.validate_acyclic()?;
+
+    let mut added_uids = BTreeSet::new();
+    let mut rebuilt_uids = BTreeSet::new();
+    let mut directly_changed = Vec::new();
+    let mut current_uids = BTreeSet::new();
+
+    for record in index.iter() {
+        current_uids.insert(record.uid);
+        match prev_by_uid.get(&record.uid) {
+            None => {
+                added_uids.insert(record.uid);
+                directly_changed.push(record.uid);
+            }
+            Some(prev) => {
+                let unchanged = prev.content_hash == record.content_hash
+                    && prev.kind == record.kind
+                    && prev.path == record.path
+                    && prev.source_path == record.meta.source_path
+                    && prev.import_settings == record.meta.import_settings;
+                if !unchanged {
+                    rebuilt_uids.insert(record.uid);
+                    directly_changed.push(record.uid);
+                }
+            }
+        }
+    }
+
+    let dep_invalidated: BTreeSet<AssetUid> = dep_graph
+        .affected_dependents_batch(&directly_changed)?
+        .into_iter()
+        .collect();
+
+    let mut status_by_uid = BTreeMap::new();
+    let mut to_cook = Vec::new();
+    let mut skipped_unchanged = Vec::new();
+
+    for record in index.iter() {
+        let status = if added_uids.contains(&record.uid) {
+            CookEntryStatus::Added
+        } else if rebuilt_uids.contains(&record.uid) {
+            CookEntryStatus::Rebuilt
+        } else if dep_invalidated.contains(&record.uid) {
+            CookEntryStatus::DependencyInvalidated
+        } else {
+            CookEntryStatus::SkippedUnchanged
+        };
+        status_by_uid.insert(record.uid, status);
+
+        let byte_len = if status == CookEntryStatus::SkippedUnchanged
+            && let Some(prev) = prev_by_uid.get(&record.uid)
+        {
+            prev.length as u64
+        } else {
+            let full = source_root.join(&record.path);
+            fs::metadata(&full)
+                .map_err(|err| AssetError::io(&record.path, &err))?
+                .len()
+        };
+
+        let entry = CookReportEntry {
+            uid: record.uid,
+            kind: record.kind,
+            path: record.path.clone(),
+            blake3_hex: encode_blake3_hex(&record.content_hash),
+            byte_len,
+            status,
+        };
+        if status == CookEntryStatus::SkippedUnchanged {
+            skipped_unchanged.push(entry);
+        } else {
+            to_cook.push(entry);
+        }
+    }
+
+    to_cook.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    skipped_unchanged.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+
+    let removed: Vec<AssetUid> = prev_by_uid
+        .keys()
+        .copied()
+        .filter(|uid| !current_uids.contains(uid))
+        .collect();
+
+    Ok(PreparedIncrementalCook {
+        index,
+        previous,
+        status_by_uid,
+        plan: IncrementalCookPlan {
+            to_cook,
+            skipped_unchanged,
+            removed,
+        },
+    })
+}
+
+fn encode_ubpk_archive(entries: Vec<CookEntry>, blob: &[u8]) -> Result<Vec<u8>, AssetError> {
+    let manifest = CookManifest {
+        version: COOK_PACK_VERSION,
+        entries,
+    };
+    let manifest_ron = ron::to_string(&manifest).map_err(|err| AssetError::Serialize {
+        message: err.to_string(),
+    })?;
+    let manifest_bytes = manifest_ron.as_bytes();
+    let manifest_crc = crc32fast::hash(manifest_bytes);
+
+    let mut archive = Vec::with_capacity(COOK_PACK_HEADER_LEN + manifest_bytes.len() + blob.len());
+    archive.extend_from_slice(COOK_PACK_MAGIC);
+    archive.extend_from_slice(&COOK_PACK_VERSION.to_le_bytes());
+    archive.extend_from_slice(&(manifest_bytes.len() as u64).to_le_bytes());
+    archive.extend_from_slice(&manifest_crc.to_le_bytes());
+    archive.extend_from_slice(manifest_bytes);
+    archive.extend_from_slice(blob);
+    Ok(archive)
+}
+
+fn encode_blake3_hex(bytes: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+
+    let mut hex = String::with_capacity(64);
+    for byte in bytes {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// 将源资产目录离线 Cook 打包为内存中的确定性 `.ubpk` 字节流。

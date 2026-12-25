@@ -10,6 +10,7 @@ use std::path::Path;
 
 use unbound_engine_core::{EngineApp, EventRegistry, Plugin};
 
+use crate::dep_graph::AssetDependencyGraph;
 use crate::error::{AssetError, ValidationMode};
 use crate::handle::{Asset, AssetStorage, FallbackAsset, Handle, LoadState};
 use crate::loader::{
@@ -24,7 +25,7 @@ use crate::scene::{
     PrefabAsset, PrefabAssetLoader, PrefabResolver, ResolvedScene, SceneAsset, SceneAssetLoader,
     resolve_scene,
 };
-use crate::uid::{AssetRef, AssetUid};
+use crate::uid::{AssetKind, AssetRef, AssetUid};
 use crate::vfs::{AssetSource, DevFsSource, PipelineMode, ShipVfsSource};
 
 enum ReloadAttempt {
@@ -104,6 +105,7 @@ pub struct AssetServer {
     uid_types: BTreeMap<AssetUid, TypeId>,
     path_to_uid: BTreeMap<String, AssetUid>,
     reload_queue: ReloadDebounceQueue,
+    dependency_graph: AssetDependencyGraph,
     validation_mode: ValidationMode,
 }
 
@@ -134,6 +136,7 @@ impl AssetServer {
             uid_types: BTreeMap::new(),
             path_to_uid: BTreeMap::new(),
             reload_queue: ReloadDebounceQueue::new(DEFAULT_RELOAD_DEBOUNCE_MS),
+            dependency_graph: AssetDependencyGraph::new(),
             validation_mode,
         };
         server.register_builtin_loaders();
@@ -215,6 +218,49 @@ impl AssetServer {
     #[must_use]
     pub fn pending_retry_count(&self) -> usize {
         self.reload_queue.pending_retry_len()
+    }
+
+    /// Returns the read-only asset dependency graph and reverse invalidation index.
+    #[must_use]
+    pub fn dependency_graph(&self) -> &AssetDependencyGraph {
+        &self.dependency_graph
+    }
+
+    /// Returns a mutable reference to the asset dependency graph.
+    pub fn dependency_graph_mut(&mut self) -> &mut AssetDependencyGraph {
+        &mut self.dependency_graph
+    }
+
+    /// Rebuilds the deterministic dependency graph from all indexed `Scene` and `Prefab` assets.
+    pub fn rebuild_dependency_graph(&mut self) -> Result<&AssetDependencyGraph, AssetError> {
+        let mut graph = AssetDependencyGraph::new();
+        let records: Vec<_> = self.source.index().iter().cloned().collect();
+        for record in &records {
+            graph.register_node(record.uid);
+        }
+        for record in &records {
+            match record.kind {
+                AssetKind::Scene => {
+                    let bytes = self.source.read_bytes_by_uid(record.uid)?;
+                    let scene = SceneAssetLoader.load(&bytes, &record.meta)?;
+                    for instance in &scene.prefab_instances {
+                        let target = self.source.index().resolve(&instance.prefab)?;
+                        graph.add_dependency(record.uid, target.uid);
+                    }
+                }
+                AssetKind::Prefab => {
+                    let bytes = self.source.read_bytes_by_uid(record.uid)?;
+                    let prefab = PrefabAssetLoader.load(&bytes, &record.meta)?;
+                    for nested in &prefab.nested_prefabs {
+                        let target = self.source.index().resolve(&nested.prefab)?;
+                        graph.add_dependency(record.uid, target.uid);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.dependency_graph = graph;
+        Ok(&self.dependency_graph)
     }
 
     /// 通过稳定 [`AssetUid`] 加载资产（推荐用于运行时零路径硬编码）。
