@@ -934,3 +934,641 @@ fn dual_genre_vertical_slices_exist_and_keep_gameplay_out_of_engine_crates() {
         }
     }
 }
+
+#[test]
+fn m3_debug_viz_bridge_toggles_finite_and_pie_reset() {
+    use unbound_engine::nav::{NavMeshBakeConfig, NavMeshInputGeometry, bake_navmesh};
+    use unbound_engine::render::DebugWireframeQueue;
+    use unbound_engine::{
+        DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
+        SpringArmDebugVizParams, emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe,
+        emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
+    };
+
+    let kcc_config = KccConfig::default();
+    let kcc_state = KccState {
+        grounded: true,
+        last_platform_delta: Vec3::new(0.25, 0.0, -0.15),
+        ..KccState::default()
+    };
+    let kcc_params = KccDebugVizParams {
+        center: Vec3::new(0.0, 1.0, 0.0),
+        half_height: 0.5,
+        radius: 0.35,
+        ground_normal: Some(Vec3::new(0.1, 0.99, 0.0)),
+    };
+
+    let spring_arm = SpringArmState::new(SpringArmConfig {
+        desired_arm_len: 5.0,
+        min_arm_len: 0.6,
+        return_speed: 6.0,
+        probe_radius: 0.25,
+    });
+    let spring_params = SpringArmDebugVizParams {
+        anchor: Vec3::new(0.0, 1.6, 0.0),
+        arm_direction: Vec3::NEG_Z,
+        occlusion_hit_distance: Some(2.1),
+    };
+
+    let mut nav_geom = NavMeshInputGeometry::new();
+    nav_geom.add_horizontal_plate(-6.0, 6.0, -6.0, 6.0, 0.0);
+    let navmesh = bake_navmesh(&nav_geom, &NavMeshBakeConfig::default()).expect("bake navmesh");
+    assert!(navmesh.polygon_count() > 0);
+    let links = [NavAnimationLinkViz {
+        start_edge: (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+        end_edge: (Vec3::new(-1.0, 1.5, 2.0), Vec3::new(1.0, 1.5, 2.0)),
+        bidirectional: true,
+    }];
+
+    let mut flow_grid = FlowFieldGrid::new(8, 8, Vec2::ZERO, 1.0).expect("valid 8x8 flow grid");
+    flow_grid.fill_rect_blocked(GridCoord::new(0, 0), GridCoord::new(2, 2), true);
+    flow_grid.set_blocked(GridCoord::new(0, 0), false);
+    flow_grid.set_goals(&[GridCoord::new(6, 6)]);
+    flow_grid.rebuild();
+    let flow_cfg = FlowFieldDebugVizConfig::default();
+
+    let mut queue = DebugWireframeQueue::new();
+    let disabled = DebugVizBridgeToggles::new();
+    assert!(!disabled.any_enabled());
+
+    assert_eq!(
+        emit_kcc_debug_wireframe(&mut queue, &disabled, &kcc_params, &kcc_config, &kcc_state),
+        0
+    );
+    assert_eq!(
+        emit_spring_arm_debug_wireframe(&mut queue, &disabled, &spring_arm, &spring_params),
+        0
+    );
+    assert_eq!(
+        emit_navmesh_debug_wireframe(&mut queue, &disabled, &navmesh, &links, 0.05),
+        0
+    );
+    assert_eq!(
+        emit_flow_field_debug_wireframe(&mut queue, &disabled, &flow_grid, &flow_cfg),
+        0
+    );
+    assert_eq!(queue.vertices().len(), 0);
+
+    #[cfg(any(feature = "debug-overlay", feature = "editor"))]
+    let enabled = {
+        let inspector_toggles = unbound_engine::inspector::DebugVizToggles {
+            physics_kcc: true,
+            camera_arm: true,
+            navmesh: true,
+            flow_field: true,
+            skin_bounds: false,
+        };
+        let converted: DebugVizBridgeToggles = inspector_toggles.into();
+        let roundtrip: unbound_engine::inspector::DebugVizToggles = converted.into();
+        assert_eq!(roundtrip, inspector_toggles);
+        converted
+    };
+    #[cfg(not(any(feature = "debug-overlay", feature = "editor")))]
+    let enabled = DebugVizBridgeToggles::all_enabled();
+
+    assert!(enabled.any_enabled());
+
+    let kcc_verts =
+        emit_kcc_debug_wireframe(&mut queue, &enabled, &kcc_params, &kcc_config, &kcc_state);
+    let arm_verts =
+        emit_spring_arm_debug_wireframe(&mut queue, &enabled, &spring_arm, &spring_params);
+    let nav_verts = emit_navmesh_debug_wireframe(&mut queue, &enabled, &navmesh, &links, 0.05);
+    let flow_verts = emit_flow_field_debug_wireframe(&mut queue, &enabled, &flow_grid, &flow_cfg);
+
+    assert!(kcc_verts > 0, "KCC wireframe must emit vertices");
+    assert!(arm_verts > 0, "spring-arm wireframe must emit vertices");
+    assert!(nav_verts > 0, "navmesh wireframe must emit vertices");
+    assert!(flow_verts > 0, "flow-field wireframe must emit vertices");
+    assert_eq!(
+        queue.vertices().len(),
+        kcc_verts + arm_verts + nav_verts + flow_verts
+    );
+
+    // Non-finite inputs must be safely ignored without injecting NaN/Inf vertices.
+    let bad_kcc = KccDebugVizParams {
+        center: Vec3::new(f32::NAN, 1.0, 0.0),
+        half_height: 0.5,
+        radius: 0.35,
+        ground_normal: None,
+    };
+    assert_eq!(
+        emit_kcc_debug_wireframe(&mut queue, &enabled, &bad_kcc, &kcc_config, &kcc_state),
+        0
+    );
+
+    for vertex in queue.vertices() {
+        assert!(
+            vertex.position.iter().all(|c| c.is_finite()),
+            "vertex position must be finite: {:?}",
+            vertex.position
+        );
+        assert!(
+            vertex.color.iter().all(|c| c.is_finite()),
+            "vertex color must be finite: {:?}",
+            vertex.color
+        );
+    }
+
+    queue.reset_for_pie();
+    assert!(queue.vertices().is_empty());
+    assert_eq!(queue.line_count(), 0);
+    assert!(queue.is_enabled());
+}
+
+#[cfg(feature = "editor")]
+#[test]
+fn m3_editor_controller_nine_pie_participants_normal_and_panic_zero_leak() {
+    use unbound_engine::inspector::{EditorController, EditorHealth, PlayStepGateOutcome};
+
+    let (inspector_reg, asset_reg) = build_test_registries();
+    let mut editing_app = EngineApp::new();
+    let editor_actor = editing_app.world_mut().spawn((
+        EntityName::new("M3EditorHero"),
+        ActorMarker {
+            position: Vec3::new(1.0, 2.0, 3.0),
+            speed: 5.0,
+            active: true,
+        },
+    ));
+
+    let mut controller = EditorController::new("m3_editor_scene");
+    controller.sync_hierarchy(editing_app.world());
+    let _drag_key = controller
+        .begin_gizmo_drag(editor_actor, "ActorMarker", "speed")
+        .expect("begin baseline gizmo drag");
+    controller
+        .update_gizmo_drag(
+            editing_app.world_mut(),
+            &inspector_reg,
+            editor_actor,
+            FieldValue::F32(7.5),
+        )
+        .expect("update baseline gizmo drag");
+    assert!(controller.end_gizmo_drag().is_some());
+    assert_eq!(controller.undo_len(), 1);
+    controller.bind_observer_viewport(1, "main_observer");
+
+    let mut pie_parts = EnginePieParticipants::new_headless(0xE017_0005);
+    let flow = FlowFieldGrid::new(8, 8, Vec2::ZERO, 1.0).expect("valid flow grid");
+    pie_parts.nav = unbound_engine::NavPieParticipant::new(0.4).with_flow_field(flow);
+    pie_parts
+        .animation
+        .push_skeleton(build_demo_animated_skeleton());
+    let (input_rt, _move_action, _jump_action, _ctx_id) = build_gameplay_input_runtime();
+    pie_parts.input = input_rt;
+    pie_parts
+        .ui
+        .runtime_mut()
+        .set_viewport(Vec2::new(1920.0, 1080.0));
+    pie_parts.render_camera.follow_rig =
+        FollowCameraRig::with_config(FollowCameraConfig::default());
+
+    let pre_layered = pie_parts.layered_world_hash(&editing_app);
+    assert!(pie_parts.all_transient_states_clean());
+
+    let dirty_all_nine =
+        |parts: &mut EnginePieParticipants, round: u64, actor: unbound_engine::core::Entity| {
+            let _ = parts.core_runtime.rng_mut().next_u64();
+            parts.core_runtime.clock_mut().advance_one_fixed_step();
+            parts
+                .core_runtime
+                .spatial_2d_mut()
+                .insert(round + 20, Vec2::new(2.0, 5.0));
+            parts
+                .core_runtime
+                .dirty_mut()
+                .mark(DirtyDomain::Transform, actor);
+
+            let mut temp_world = unbound_engine::core::World::new();
+            let mut temp_dirty = unbound_engine::core::DirtySet::new();
+            let dyn_ent = temp_world.spawn((
+                Transform::from_translation(Vec3::new(0.0, 4.0 + round as f32, 0.0)),
+                RigidBody::dynamic(),
+                Collider::ball(0.5),
+            ));
+            temp_dirty.mark(DirtyDomain::Physics, dyn_ent);
+            parts
+                .physics
+                .world_mut()
+                .sync_from_ecs(&mut temp_world, &mut temp_dirty);
+            let _ = parts.physics.world_mut().step(1.0 / 60.0);
+
+            if let Some(grid) = parts.nav.flow_field_mut() {
+                grid.set_goals(&[GridCoord::new(6, 6)]);
+                grid.rebuild();
+            }
+            parts.nav.runtime_mut().step(1.0 / 60.0);
+
+            if let Some(anim) = parts.animation.skeletons_mut().first_mut() {
+                let _ = anim.player.step_fixed_with_root_motion(
+                    1.0 / 60.0,
+                    &anim.skeleton,
+                    &mut anim.pose,
+                    Mat4::IDENTITY,
+                    anim.root_motion_config,
+                );
+            }
+
+            parts.audio.service_mut().set_listener(AudioListenerState {
+                position: Vec3::new(5.0, 1.0, -2.0),
+                forward: Vec3::NEG_Z,
+                up: Vec3::Y,
+            });
+            let req = AudioPlayRequest::procedural(
+                "m3_pie_sfx",
+                AudioBus::WorldSfx,
+                build_test_sfx_patch("m3_boom"),
+            );
+            let _ = parts.audio.service_mut().play(req, round + 1);
+
+            parts
+                .assets_reload
+                .queue_mut()
+                .enqueue("scenes/m3_pie.scene.ron", 200 + round * 10);
+
+            parts.input.push_raw(RawInputEvent::Key {
+                code: KeyCode::KeyW,
+                pressed: true,
+            });
+            let _ = parts.input.step_fixed_tick(round + 1, true);
+            parts.input.push_raw(RawInputEvent::Key {
+                code: KeyCode::Space,
+                pressed: true,
+            });
+
+            parts
+                .ui
+                .runtime_mut()
+                .stack
+                .set_input_source(UiInputSourceKind::Gamepad);
+            parts
+                .ui
+                .runtime_mut()
+                .arbiter
+                .swallow_until_released(SwallowKey::LogicalAction(2));
+            parts.ui.runtime_mut().active_view_proj = Some(Mat4::IDENTITY);
+            parts.ui.runtime_mut().hud.spawn_floating_text(
+                "42",
+                Vec2::new(320.0, 180.0),
+                Vec2::new(0.0, -10.0),
+                0.8,
+                HudAnimClockKind::Unscaled,
+            );
+
+            parts.render_camera.debug_queue.line(
+                Vec3::ZERO,
+                Vec3::new(2.0, 1.0, 0.0),
+                [0.2, 0.9, 0.4, 1.0],
+            );
+            parts
+                .render_camera
+                .follow_rig
+                .trigger_shake_preset(ShakePreset::LightHit);
+            parts
+                .render_camera
+                .lock_rig
+                .set_locked_target(Some(Vec3::new(3.0, 1.0, 2.0)));
+        };
+
+    // Round 1: Normal PIE entry, viewport observation, 9-state mutation, and clean exit.
+    let mut play_app = {
+        let mut participants = pie_parts.participants_mut();
+        controller
+            .enter_pie(&editing_app, &inspector_reg, &asset_reg, &mut participants)
+            .expect("enter normal PIE via EditorController")
+    };
+    assert!(controller.is_playing());
+
+    let step_res = controller
+        .step_play_guarded(&mut play_app, |app| {
+            app.step_fixed_ticks(2);
+        })
+        .expect("step normal play tick");
+    assert_eq!(step_res, PlayStepGateOutcome::Stepped);
+
+    let obs = controller
+        .observe_play_viewport(1, &play_app, &inspector_reg)
+        .expect("observe play viewport");
+    assert_eq!(obs.viewport_id, 1);
+    assert_eq!(obs.entities.len(), 1);
+    assert_eq!(controller.undo_len(), 1);
+
+    dirty_all_nine(&mut pie_parts, 1, editor_actor);
+    assert_ne!(pie_parts.layered_world_hash(&editing_app), pre_layered);
+
+    let normal_exit = {
+        let mut participants = pie_parts.participants_mut();
+        controller
+            .exit_pie(
+                &mut editing_app,
+                play_app,
+                &inspector_reg,
+                &asset_reg,
+                &mut participants,
+            )
+            .expect("exit normal PIE via EditorController")
+    };
+    assert!(
+        normal_exit.report.is_zero_leak(),
+        "normal PIE exit leaked: {:?}",
+        normal_exit.report
+    );
+    assert!(!normal_exit.report.recovered_from_panic);
+    assert_eq!(normal_exit.report.participant_count, 9);
+    assert_eq!(normal_exit.health, EditorHealth::Healthy);
+    assert!(!normal_exit.forced_taint_reload);
+    assert!(pie_parts.all_transient_states_clean());
+    assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_layered);
+
+    // Round 2: Panic at tick k=3 during play; verify catch_unwind halt and zero-leak rollback.
+    let mut play_app_panic = {
+        let mut participants = pie_parts.participants_mut();
+        controller
+            .enter_pie(&editing_app, &inspector_reg, &asset_reg, &mut participants)
+            .expect("enter panic PIE via EditorController")
+    };
+
+    const PANIC_TICK: u64 = 3;
+    for tick in 1..PANIC_TICK {
+        let res = controller
+            .step_play_guarded(&mut play_app_panic, |app| {
+                app.step_fixed_ticks(1);
+            })
+            .expect("step pre-panic tick");
+        assert_eq!(res, PlayStepGateOutcome::Stepped, "tick {tick} must step");
+    }
+
+    dirty_all_nine(&mut pie_parts, PANIC_TICK, editor_actor);
+
+    let panic_outcome = controller
+        .step_play_guarded(&mut play_app_panic, |_app| {
+            panic!("simulated crash at tick {PANIC_TICK}");
+        })
+        .expect("catch_unwind intercepts play panic");
+    assert!(matches!(
+        panic_outcome,
+        PlayStepGateOutcome::Panicked { .. }
+    ));
+    assert!(matches!(controller.pie_state(), PieState::Aborted { .. }));
+
+    let halted_outcome = controller
+        .step_play_guarded(&mut play_app_panic, |_app| {
+            panic!("must not execute while aborted");
+        })
+        .expect("halted gate returns Ok(Halted)");
+    assert!(matches!(halted_outcome, PlayStepGateOutcome::Halted { .. }));
+
+    let panic_exit = {
+        let mut participants = pie_parts.participants_mut();
+        controller
+            .exit_pie(
+                &mut editing_app,
+                play_app_panic,
+                &inspector_reg,
+                &asset_reg,
+                &mut participants,
+            )
+            .expect("exit panicked PIE via EditorController")
+    };
+    assert!(panic_exit.report.recovered_from_panic);
+    assert!(
+        panic_exit.report.is_zero_leak(),
+        "panic PIE exit leaked: {:?}",
+        panic_exit.report
+    );
+    assert_eq!(panic_exit.report.participant_count, 9);
+    assert_eq!(panic_exit.health, EditorHealth::Healthy);
+    assert!(!panic_exit.forced_taint_reload);
+    assert!(pie_parts.all_transient_states_clean());
+    assert_eq!(controller.undo_len(), 1);
+    assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_layered);
+}
+
+fn run_m3_bisect_scenario(
+    seed: u64,
+    total_ticks: u64,
+    perturb_physics_at_tick: Option<u64>,
+    mut replay_player: Option<&mut ReplayPlayer>,
+    mut recorder: Option<&mut ReplayRecorder>,
+) -> Vec<LayeredWorldHash> {
+    let mut app = assemble_headless_app(seed);
+    let (input_runtime, move_forward, _jump, _ctx_id) = build_gameplay_input_runtime();
+    app.insert_resource(input_runtime);
+
+    let mut flow_grid =
+        FlowFieldGrid::new(12, 12, Vec2::new(-6.0, -6.0), 1.0).expect("valid flow grid");
+    flow_grid.set_goals(&[GridCoord::new(10, 10)]);
+    let _ = flow_grid.rebuild_if_needed(0);
+    app.insert_resource(flow_grid);
+
+    let _floor = app.world_mut().spawn((
+        Transform::from_translation(Vec3::new(0.0, -0.5, 0.0)),
+        RigidBody::fixed(),
+        Collider::cuboid(20.0, 0.5, 20.0),
+    ));
+
+    let dynamic_crate = app.world_mut().spawn((
+        Transform::from_translation(Vec3::new(2.0, 3.0, 0.0)),
+        RigidBody::dynamic().with_additional_mass(10.0),
+        Collider::cuboid(0.5, 0.5, 0.5),
+    ));
+
+    let hero = app.world_mut().spawn((
+        Transform::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+        RigidBody::kinematic_position(),
+        Collider::capsule_y(0.5, 0.35),
+        KccConfig::default(),
+        KccInput::default(),
+        KccState::default(),
+        build_demo_animated_skeleton(),
+    ));
+
+    let mut hashes = Vec::with_capacity(total_ticks as usize);
+
+    for tick in 1..=total_ticks {
+        if let Some(player) = replay_player.as_deref_mut() {
+            let snap = player.sample_tick(tick);
+            if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
+                input.current_snapshot = snap;
+            }
+        } else if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
+            match tick {
+                10 | 52 | 71 => input.push_raw(RawInputEvent::Key {
+                    code: KeyCode::KeyW,
+                    pressed: true,
+                }),
+                28 | 74 | 90 => input.push_raw(RawInputEvent::Key {
+                    code: KeyCode::KeyW,
+                    pressed: false,
+                }),
+                _ => {}
+            }
+        }
+
+        let moving = app
+            .resources()
+            .get::<InputRuntime>()
+            .map(|input| input.current_snapshot.is_pressed(move_forward))
+            .unwrap_or(false);
+        if let Ok(mut kcc_in) = app.world_mut().get_mut::<KccInput>(hero) {
+            kcc_in.desired_translation = if moving {
+                Vec3::new(0.0, 0.0, 0.06)
+            } else {
+                Vec3::ZERO
+            };
+        }
+
+        if let Some(rng) = app.resources_mut().get_mut::<DeterministicRng>() {
+            let _ = rng.next_u64();
+        }
+        app.step_fixed_ticks(1);
+
+        if perturb_physics_at_tick == Some(tick)
+            && let Some(physics) = app.resources_mut().get_mut::<PhysicsWorld>()
+        {
+            let cur_vel = physics
+                .body_linear_velocity(dynamic_crate)
+                .unwrap_or(Vec3::ZERO);
+            let _ =
+                physics.set_linear_velocity(dynamic_crate, cur_vel + Vec3::new(1.0e-4, 0.0, 0.0));
+        }
+
+        let layered = compute_layered_world_hash(&app);
+        assert!(layered.verify_world_hash());
+
+        if let Some(rec) = recorder.as_deref_mut() {
+            let snap = app
+                .resources()
+                .get::<InputRuntime>()
+                .map(|input| input.current_snapshot.clone())
+                .unwrap_or_default();
+            rec.record_tick(&snap).expect("record tick into replay");
+            if tick % 10 == 0 {
+                rec.record_layered_checkpoint(tick, layered)
+                    .expect("record layered checkpoint");
+            }
+        }
+
+        hashes.push(layered);
+    }
+
+    hashes
+}
+
+#[test]
+fn m3_replay_bisector_repro_window_and_input_window_roundtrip() {
+    use unbound_engine_inspector::{HashLayer, format_input_window};
+
+    const SEED: u64 = 0xB15E_C720_2605;
+    const TOTAL_TICKS: u64 = 100;
+    const PERTURB_TICK: u64 = 75;
+
+    let initial_app = assemble_headless_app(SEED);
+    let initial_layered = compute_layered_world_hash(&initial_app);
+    let header =
+        ReplayHeader::new_layered(SEED, "0.1.0", "m3_bisect_arena", 60, initial_layered, 10);
+    let mut recorder = ReplayRecorder::new(header);
+
+    let baseline_hashes =
+        run_m3_bisect_scenario(SEED, TOTAL_TICKS, None, None, Some(&mut recorder));
+    let final_layered = *baseline_hashes.last().expect("non-empty baseline hashes");
+    let full_replay = recorder
+        .finish_layered(TOTAL_TICKS, final_layered)
+        .expect("finish full layered replay");
+
+    let perturbed_hashes =
+        run_m3_bisect_scenario(SEED, TOTAL_TICKS, Some(PERTURB_TICK), None, None);
+
+    let report = ReplayBisector::bisect_tick_range(
+        1,
+        TOTAL_TICKS,
+        |tick| baseline_hashes[(tick - 1) as usize],
+        |tick| perturbed_hashes[(tick - 1) as usize],
+    )
+    .expect("bisect must succeed")
+    .expect("must detect 1e-4 physics perturbation");
+
+    assert_eq!(report.first_divergent_tick, PERTURB_TICK);
+    assert_eq!(
+        report.first_divergent_subsystem,
+        HashLayer::Physics.as_str()
+    );
+    let exact_diffs = baseline_hashes[(PERTURB_TICK - 1) as usize]
+        .diff_layers(&perturbed_hashes[(PERTURB_TICK - 1) as usize]);
+    assert_eq!(exact_diffs[0].layer, HashLayer::Physics);
+
+    // Extract [T*-5, T*] input window and attach to DivergenceReport.
+    let window_entries = full_replay.extract_input_window(PERTURB_TICK - 5, PERTURB_TICK);
+    assert!(
+        !window_entries.is_empty(),
+        "expected recorded input events inside [T*-5, T*]"
+    );
+    assert!(
+        window_entries
+            .iter()
+            .all(|entry| entry.tick >= PERTURB_TICK - 5 && entry.tick <= PERTURB_TICK)
+    );
+    let input_summary = format_input_window(PERTURB_TICK, |tick| {
+        let count = window_entries
+            .iter()
+            .filter(|entry| entry.tick == tick)
+            .count();
+        format!("events={count}")
+    });
+    assert_eq!(input_summary.len(), 6);
+    let enriched_report = report.with_input_window(input_summary);
+    let roundtrip_json = enriched_report.to_json().expect("serialize report json");
+    assert_eq!(
+        DivergenceReport::from_json(&roundtrip_json).expect("deserialize report json"),
+        enriched_report
+    );
+
+    // Slice minimal [T*-60, T*+10] repro fixture and verify replay reproduces the exact divergence.
+    let repro_replay = full_replay
+        .slice_repro_window(PERTURB_TICK, 60, 10)
+        .expect("slice [T*-60, T*+10] repro window");
+    assert_eq!(repro_replay.final_tick, PERTURB_TICK + 10);
+    assert!(
+        repro_replay
+            .checkpoints
+            .iter()
+            .all(|cp| cp.tick >= PERTURB_TICK - 60 && cp.tick <= PERTURB_TICK + 10)
+    );
+
+    let repro_bytes = repro_replay.to_bytes();
+    let decoded_repro = ReplayFile::from_bytes(&repro_bytes).expect("decode sliced repro replay");
+    assert_eq!(decoded_repro.final_tick, PERTURB_TICK + 10);
+
+    let mut clean_player = ReplayPlayer::new(decoded_repro.clone());
+    let repro_clean_hashes = run_m3_bisect_scenario(
+        SEED,
+        decoded_repro.final_tick,
+        None,
+        Some(&mut clean_player),
+        None,
+    );
+
+    let mut perturbed_player = ReplayPlayer::new(decoded_repro.clone());
+    let repro_perturbed_hashes = run_m3_bisect_scenario(
+        SEED,
+        decoded_repro.final_tick,
+        Some(PERTURB_TICK),
+        Some(&mut perturbed_player),
+        None,
+    );
+
+    let repro_report = ReplayBisector::bisect_tick_range(
+        1,
+        decoded_repro.final_tick,
+        |tick| repro_clean_hashes[(tick - 1) as usize],
+        |tick| repro_perturbed_hashes[(tick - 1) as usize],
+    )
+    .expect("repro bisect must succeed")
+    .expect("repro fixture must reproduce physics divergence");
+
+    assert_eq!(repro_report.first_divergent_tick, PERTURB_TICK);
+    assert_eq!(
+        repro_report.first_divergent_subsystem,
+        HashLayer::Physics.as_str()
+    );
+}
