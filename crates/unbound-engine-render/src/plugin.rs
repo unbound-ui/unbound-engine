@@ -2,6 +2,7 @@
 
 use unbound_engine_core::{EngineApp, Plugin, Resources, Stage, SystemContext};
 
+use crate::batching::RenderBatchPipeline;
 use crate::bridge::ViewportBridge;
 use crate::camera::{
     ExtractedCameras, FollowCameraRig, SpringArmState, TargetLockCameraRig, extract_cameras,
@@ -9,6 +10,7 @@ use crate::camera::{
 use crate::debug_draw::DebugWireframeQueue;
 use crate::diagnostics::RenderDiagnosticsResource;
 use crate::retained::{RetainedRenderWorld, SkinMatrixPalette};
+use crate::shadow_cascades::CsmCascadeSet;
 use crate::shake::CameraTraumaShake;
 use crate::visibility::VisibilityPolicy;
 
@@ -42,7 +44,8 @@ impl Plugin for RenderExtractPlugin {
 ///
 /// 覆盖：[`RetainedRenderWorld`]、[`SkinMatrixPalette`]、[`ExtractedCameras`]、
 /// [`DebugWireframeQueue`]、[`VisibilityPolicy`]、[`RenderDiagnosticsResource`]、
-/// [`FollowCameraRig`]、[`SpringArmState`]、[`TargetLockCameraRig`] 以及可选 [`ViewportBridge`]。
+/// [`FollowCameraRig`]、[`SpringArmState`]、[`TargetLockCameraRig`]、
+/// [`CameraTraumaShake`]、[`CsmCascadeSet`]、[`RenderBatchPipeline`] 以及可选 [`ViewportBridge`]。
 pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     let bridge = resources.get::<ViewportBridge>().cloned();
     if let Some(retained) = resources.get_mut::<RetainedRenderWorld>() {
@@ -83,6 +86,12 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     }
     if let Some(trauma_shake) = resources.get_mut::<CameraTraumaShake>() {
         trauma_shake.reset_for_pie();
+    }
+    if let Some(csm) = resources.get_mut::<CsmCascadeSet>() {
+        csm.reset_for_pie();
+    }
+    if let Some(batch_pipeline) = resources.get_mut::<RenderBatchPipeline>() {
+        batch_pipeline.reset_for_pie();
     }
 }
 

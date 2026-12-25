@@ -3,6 +3,7 @@
 //! 遵循架构总纲 §4.1 / §4.3：所有通用 3D 渲染、BVH/视锥剔除与 Render Graph 均下沉至
 //! 上游 `unbound-3d`，本 crate 专注基于 `DirtySet` 的纯 CPU 无头可测保留式同步桥接。
 
+pub mod batching;
 pub mod bridge;
 pub mod camera;
 pub mod culling;
@@ -14,11 +15,16 @@ pub mod materials;
 pub mod offscreen_qa;
 pub mod plugin;
 pub mod retained;
+pub mod shadow_cascades;
 pub mod shake;
 pub mod visibility;
 
 use unbound_3d_core::{CameraState, LightingConfig, MeshData};
 
+pub use batching::{
+    BatchPipelineStats, DrawSortKey, InstancedDrawBatch, MAX_LOD_LEVELS, RenderBatchPipeline,
+    RenderPassBucket, RenderableInstanceInput, SortedDrawItem,
+};
 pub use bridge::{ViewportBridge, ViewportBridgeConfig};
 pub use camera::{
     CameraObstacleQuery, CameraRole, ExtractedCamera, ExtractedCameras, FollowCameraConfig,
@@ -40,6 +46,10 @@ pub use plugin::{RenderExtractPlugin, render_extract_system, reset_render_resour
 pub use retained::{
     RenderExtractStats, RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedRenderWorld,
     SkinMatrixPalette,
+};
+pub use shadow_cascades::{
+    CsmCameraInput, CsmCascadeSet, CsmConfig, MAX_SHADOW_CASCADES, ShadowCascade,
+    compute_practical_splits,
 };
 pub use shake::{CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig};
 pub use unbound_3d_core::{Aabb, BoundsMode, CameraProjection, Mat3x4, SkinVertex, UpAxis};

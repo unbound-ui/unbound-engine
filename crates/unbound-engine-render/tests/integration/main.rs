@@ -7,20 +7,23 @@ use unbound_engine_core::{
     CameraTarget, DirtyDomain, EngineApp, Entity, EntityFlags, GlobalTransform, Mat4,
     PreviousTransform, Stage, Transform, Vec3, Vec4,
 };
+use unbound_3d_core::CameraState;
 use unbound_engine_render::{
-    Aabb, BoundsMode, CameraObstacleQuery, CameraProjection, CameraRole, CameraShakeSample,
-    CameraTraumaShake, CameraTraumaShakeConfig, CullingDiagnostics, DebugWireframeQueue,
-    ExtractedCameras, FollowCameraConfig, FollowCameraRig, FrameDiffConfig, FrustumPlanes,
-    GroundGridConfig, HostDiagnosticsSnapshot, KeyframeSampleContract, LOCK_ON_MAX_PITCH_RAD,
-    LOCK_ON_MIN_PITCH_RAD, LodHysteresisSelector, Mat3x4, MeshId, NoObstacleQuery, RenderCamera,
-    RenderDiagnosticsResource, RenderDiagnosticsSnapshot, RenderError, RenderExtractPlugin,
-    RenderExtractStats, RenderLayer, RenderMaterialOverride, RenderMesh, RenderPassDiagnostics,
-    RenderPassStatus, RenderResourceDiagnostics, RenderSkinning, RenderVisibility,
+    Aabb, BatchPipelineStats, BoundsMode, CameraObstacleQuery, CameraProjection, CameraRole,
+    CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig, CsmCameraInput, CsmCascadeSet,
+    CsmConfig, CullingDiagnostics, DebugWireframeQueue, DrawSortKey, ExtractedCameras,
+    FollowCameraConfig, FollowCameraRig, FrameDiffConfig, FrustumPlanes, GroundGridConfig,
+    HostDiagnosticsSnapshot, KeyframeSampleContract, LOCK_ON_MAX_PITCH_RAD, LOCK_ON_MIN_PITCH_RAD,
+    LodHysteresisSelector, MAX_SHADOW_CASCADES, Mat3x4, MeshId, NoObstacleQuery,
+    RenderBatchPipeline, RenderCamera, RenderDiagnosticsResource, RenderDiagnosticsSnapshot,
+    RenderError, RenderExtractPlugin, RenderExtractStats, RenderLayer, RenderMaterialOverride,
+    RenderMesh, RenderPassBucket, RenderPassDiagnostics, RenderPassStatus,
+    RenderResourceDiagnostics, RenderSkinning, RenderVisibility, RenderableInstanceInput,
     RetainedRenderWorld, RgbaFrameBuffer, ShakePreset, SkinMatrixPalette, SpringArmConfig,
     SpringArmState, TargetLockCameraRig, TargetLockConfig, ViewportBridge, ViewportBridgeConfig,
     VisibilityPolicy, apply_camera_deadzone, clamp_lock_on_pitch, compare_rgba_frames,
-    extract_cameras, interpolate_camera_target, render_debug_queue_reference_frame,
-    reset_render_resources_for_pie,
+    compute_practical_splits, extract_cameras, interpolate_camera_target,
+    render_debug_queue_reference_frame, reset_render_resources_for_pie,
 };
 
 #[test]
@@ -1583,4 +1586,568 @@ fn lod_hysteresis_selector_prevents_boundary_flicker_and_handles_jumps() {
     assert_eq!(single_lod.lod_count(), 1);
     assert_eq!(single_lod.select_or_init(None, 50.0), 0);
     assert_eq!(single_lod.select(0, 500.0), 0);
+}
+fn make_rh_zo_perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / (fov_y_rad * 0.5).tan();
+    let r = far / (near - far);
+    Mat4::from_cols(
+        Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, f, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, r, -1.0),
+        Vec4::new(0.0, 0.0, r * near, 0.0),
+    )
+}
+
+#[test]
+fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
+    // 1. Practical Split Scheme monotonicity & lambda interpolation invariants.
+    let splits_uni = compute_practical_splits(0.1, 120.0, 4, 0.0);
+    let splits_prac = compute_practical_splits(0.1, 120.0, 4, 0.75);
+    let splits_log = compute_practical_splits(0.1, 120.0, 4, 1.0);
+
+    for splits in [&splits_uni, &splits_prac, &splits_log] {
+        assert_eq!(splits.len(), 5);
+        assert!((splits[0] - 0.1).abs() < 1e-5);
+        assert!((splits[4] - 120.0).abs() < 1e-4);
+        for w in splits.windows(2) {
+            assert!(w[0].is_finite() && w[1].is_finite());
+            assert!(w[1] > w[0], "splits must strictly increase: {splits:?}");
+        }
+    }
+    for i in 1..4 {
+        assert!(
+            splits_log[i] < splits_prac[i] && splits_prac[i] < splits_uni[i],
+            "expected log < practical < uniform at split {i}: log={}, prac={}, uni={}",
+            splits_log[i],
+            splits_prac[i],
+            splits_uni[i]
+        );
+    }
+
+    // Cascade count clamping [1, MAX_SHADOW_CASCADES].
+    assert_eq!(compute_practical_splits(0.1, 100.0, 0, 0.75).len(), 2);
+    assert_eq!(
+        compute_practical_splits(0.1, 100.0, 99, 0.75).len(),
+        MAX_SHADOW_CASCADES + 1
+    );
+
+    // 2. Texel-snapping anti-swimming stability under arbitrary camera translation.
+    let cfg = CsmConfig::default()
+        .with_cascade_count(4)
+        .with_lambda(0.75)
+        .with_resolution(2048)
+        .with_max_shadow_distance(120.0)
+        .with_stabilize_texels(true);
+    let light_dir = Vec3::new(-0.4, -0.85, -0.35).normalize();
+    let base_cam = CsmCameraInput::perspective(
+        Vec3::new(0.0, 6.0, 12.0),
+        Vec3::new(0.0, -0.25, -1.0).normalize(),
+        Vec3::Y,
+        std::f32::consts::FRAC_PI_4,
+        16.0 / 9.0,
+        0.1,
+        200.0,
+    );
+
+    let baseline = CsmCascadeSet::compute(base_cam, light_dir, cfg);
+    assert_eq!(baseline.cascades().len(), 4);
+    assert!(baseline.all_finite());
+    assert_eq!(baseline.cascade_for_view_depth(0.05), None);
+    assert_eq!(baseline.cascade_for_view_depth(0.5), Some(0));
+    assert_eq!(baseline.cascade_for_view_depth(119.5), Some(3));
+    assert_eq!(baseline.cascade_for_view_depth(150.0), None);
+
+    // Every cascade's frustum must be valid and contain its own bounding center.
+    for cascade in baseline.cascades() {
+        assert!(cascade.frustum.is_valid());
+        assert!(cascade.frustum.contains_point(cascade.bounding_center));
+    }
+
+    let landmarks = [
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(4.25, 1.5, -8.75),
+        Vec3::new(-12.3, 0.5, -24.1),
+        Vec3::new(18.0, 3.0, -60.0),
+    ];
+
+    let base_fracs: Vec<Vec<[f32; 2]>> = baseline
+        .cascades()
+        .iter()
+        .map(|c| {
+            landmarks
+                .iter()
+                .map(|&p| {
+                    let uv = c.project_world_to_texel(p, cfg.shadow_map_resolution);
+                    [uv[0] - uv[0].floor(), uv[1] - uv[1].floor()]
+                })
+                .collect()
+        })
+        .collect();
+
+    // Translate camera across 24 sub-texel and multi-texel offsets without rotating.
+    for step in 1..=24_u32 {
+        let s = step as f32;
+        let offset = Vec3::new(s * 0.137, (s * 0.29).sin() * 0.41, -s * 0.193);
+        let moved_cam = CsmCameraInput {
+            position: base_cam.position + offset,
+            ..base_cam
+        };
+        let moved = CsmCascadeSet::compute(moved_cam, light_dir, cfg);
+        assert!(moved.all_finite());
+
+        for (ci, cascade) in moved.cascades().iter().enumerate() {
+            assert_eq!(
+                cascade.texel_world_size.to_bits(),
+                baseline.cascades()[ci].texel_world_size.to_bits(),
+                "cascade {ci} texel_world_size drifted on translation step {step}"
+            );
+            for (li, &p) in landmarks.iter().enumerate() {
+                let uv = cascade.project_world_to_texel(p, cfg.shadow_map_resolution);
+                let frac_u = uv[0] - uv[0].floor();
+                let frac_v = uv[1] - uv[1].floor();
+                let mut du = (frac_u - base_fracs[ci][li][0]).abs();
+                let mut dv = (frac_v - base_fracs[ci][li][1]).abs();
+                if du > 0.5 {
+                    du = 1.0 - du;
+                }
+                if dv > 0.5 {
+                    dv = 1.0 - dv;
+                }
+                assert!(
+                    du < 1e-3 && dv < 1e-3,
+                    "shadow texel swimming detected at cascade={ci} landmark={li} step={step}: du={du}, dv={dv}"
+                );
+            }
+        }
+    }
+
+    // 3. Dual-run bit-exact determinism.
+    let run_a = CsmCascadeSet::compute(base_cam, light_dir, cfg);
+    let run_b = CsmCascadeSet::compute(base_cam, light_dir, cfg);
+    assert_eq!(run_a.state_hash(), run_b.state_hash());
+    for (ca, cb) in run_a.cascades().iter().zip(run_b.cascades().iter()) {
+        for (ea, eb) in ca
+            .view_proj
+            .to_cols_array()
+            .iter()
+            .zip(cb.view_proj.to_cols_array().iter())
+        {
+            assert_eq!(ea.to_bits(), eb.to_bits());
+        }
+    }
+
+    // 4. Degenerate camera, inverted/zero near-far, collinear up, zero/NaN light, and ortho CameraState guards.
+    let degenerate_cases = [
+        (
+            CsmCameraInput::perspective(
+                Vec3::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                f32::NAN,
+                -2.0,
+                -10.0,
+                -5.0,
+            ),
+            Vec3::ZERO,
+            CsmConfig {
+                cascade_count: 0,
+                lambda: f32::NAN,
+                shadow_map_resolution: 0,
+                max_shadow_distance: f32::NEG_INFINITY,
+                z_extension_back: -50.0,
+                stabilize_texels: true,
+            },
+        ),
+        (
+            // Inverted near > far and looking straight down (forward collinear with Vec3::Y).
+            CsmCameraInput::perspective(
+                Vec3::new(5.0, 20.0, 5.0),
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::Y,
+                0.0,
+                0.0,
+                100.0,
+                1.0,
+            ),
+            Vec3::new(0.0, -1.0, 0.0),
+            CsmConfig::default(),
+        ),
+        (
+            // Orthographic CameraState with coincident position == target.
+            CsmCameraInput::from_camera_state(
+                &CameraState {
+                    position: [1.0, 2.0, 3.0],
+                    target: [1.0, 2.0, 3.0],
+                    up: [0.0, 1.0, 0.0],
+                    near: 0.0,
+                    far: 0.0,
+                    projection: CameraProjection::Orthographic { half_height: 15.0 },
+                },
+                1.5,
+            ),
+            Vec3::new(f32::NAN, -1.0, 0.0),
+            CsmConfig::default().with_cascade_count(3),
+        ),
+    ];
+
+    for (case_idx, (cam, light, csm_cfg)) in degenerate_cases.into_iter().enumerate() {
+        let set = CsmCascadeSet::compute(cam, light, csm_cfg);
+        assert!(
+            set.all_finite(),
+            "degenerate CSM case {case_idx} produced non-finite or invalid cascades"
+        );
+        for c in set.cascades() {
+            assert!(c.view.is_finite());
+            assert!(c.proj.is_finite());
+            assert!(c.view_proj.is_finite());
+            assert!(c.frustum.is_valid());
+        }
+    }
+}
+
+#[test]
+fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism() {
+    // 1. DrawSortKey ordering contract: Opaque < AlphaTest < Transparent.
+    let opaque_pipe0_near =
+        DrawSortKey::encode(RenderPassBucket::Opaque, 0, 10, MeshId::new(1), 0, 100);
+    let opaque_pipe0_far =
+        DrawSortKey::encode(RenderPassBucket::Opaque, 0, 10, MeshId::new(1), 0, 500);
+    let opaque_pipe1 = DrawSortKey::encode(RenderPassBucket::Opaque, 1, 0, MeshId::new(1), 0, 10);
+    let alpha_test = DrawSortKey::encode(RenderPassBucket::AlphaTest, 0, 0, MeshId::new(1), 0, 10);
+    let trans_far = DrawSortKey::encode(RenderPassBucket::Transparent, 5, 20, MeshId::new(9), 0, 900);
+    let trans_near =
+        DrawSortKey::encode(RenderPassBucket::Transparent, 0, 0, MeshId::new(1), 0, 100);
+
+    // Opaque sorts state-first, then front-to-back.
+    assert!(opaque_pipe0_near < opaque_pipe0_far);
+    assert!(opaque_pipe0_far < opaque_pipe1);
+    assert!(opaque_pipe1 < alpha_test);
+    assert!(alpha_test < trans_far);
+    // Transparent sorts strictly back-to-front even if nearer item has lower pipeline/material ID.
+    assert!(trans_far < trans_near);
+    assert_eq!(opaque_pipe0_near.pass_bucket(), RenderPassBucket::Opaque);
+    assert_eq!(alpha_test.pass_bucket(), RenderPassBucket::AlphaTest);
+    assert_eq!(trans_near.pass_bucket(), RenderPassBucket::Transparent);
+    assert_eq!(DrawSortKey::quantize_depth_u16(f32::NAN, 100.0), 0);
+    assert_eq!(DrawSortKey::quantize_depth_u16(-5.0, 100.0), 0);
+    assert_eq!(DrawSortKey::quantize_depth_u16(200.0, 100.0), u16::MAX);
+
+    // 2. Build 1,200-instance scene (mix of visible/culled/hidden/invalid, opaque/alpha-test/transparent).
+    let mut candidates = Vec::with_capacity(1200);
+    for i in 0..1200_u32 {
+        let lod_meshes = [
+            MeshId::new(10 + (i % 4)),
+            MeshId::new(20 + (i % 4)),
+            MeshId::new(30 + (i % 4)),
+            MeshId::new(40 + (i % 4)),
+        ];
+        let bucket = match i % 10 {
+            0..=6 => RenderPassBucket::Opaque,
+            7..=8 => RenderPassBucket::AlphaTest,
+            _ => RenderPassBucket::Transparent,
+        };
+        let pipeline_id = (i % 3) as u16;
+        let material_id = (i % 7) as u16;
+
+        // Place ~850 instances inside the frustum along -Z, ~250 behind/outside, ~50 hidden, ~50 NaN AABB.
+        let (aabb, visible, layer) = if i >= 1150 {
+            (
+                Aabb::new([f32::NAN, 0.0, -10.0], [1.0, 1.0, -9.0]),
+                true,
+                RenderLayer::DEFAULT,
+            )
+        } else if i >= 1100 {
+            (
+                Aabb::new([-0.5, -0.5, -15.0], [0.5, 0.5, -14.0]),
+                false,
+                RenderLayer::DEFAULT,
+            )
+        } else if i >= 850 {
+            // Behind camera (+Z) -> frustum culled.
+            let z = 10.0 + (i - 850) as f32 * 0.5;
+            (
+                Aabb::new([-0.5, -0.5, z - 0.5], [0.5, 0.5, z + 0.5]),
+                true,
+                RenderLayer::DEFAULT,
+            )
+        } else {
+            let depth = 4.0 + (i as f32) * 0.14;
+            let spread = (depth * 0.35).min(30.0);
+            let x = (((i * 37) % 101) as f32 / 50.0 - 1.0) * spread;
+            let y = (((i * 53) % 101) as f32 / 50.0 - 1.0) * (spread * 0.5);
+            (
+                Aabb::new([x - 0.4, y - 0.4, -depth - 0.4], [x + 0.4, y + 0.4, -depth + 0.4]),
+                true,
+                if i % 25 == 0 {
+                    RenderLayer::EFFECTS
+                } else {
+                    RenderLayer::DEFAULT
+                },
+            )
+        };
+
+        candidates.push(
+            RenderableInstanceInput::new(i + 1, lod_meshes[0], aabb)
+                .with_pass_bucket(bucket)
+                .with_pipeline(pipeline_id)
+                .with_material(material_id)
+                .with_lod_meshes(lod_meshes)
+                .with_visible(visible)
+                .with_layers(layer),
+        );
+    }
+
+    // Add a dedicated LOD hysteresis probe at z = -19.5 (near 20.0m threshold with 10% hysteresis -> [18.0, 22.0)).
+    let probe_id = 9999_u32;
+    let probe_lod_meshes = [
+        MeshId::new(100),
+        MeshId::new(101),
+        MeshId::new(102),
+        MeshId::new(103),
+    ];
+    candidates.push(
+        RenderableInstanceInput::new(
+            probe_id,
+            probe_lod_meshes[0],
+            Aabb::new([-0.5, -0.5, -20.0], [0.5, 0.5, -19.0]),
+        )
+        .with_lod_meshes(probe_lod_meshes),
+    );
+
+    let selector = LodHysteresisSelector::new(vec![20.0, 50.0, 95.0], 0.10);
+    let proj = make_rh_zo_perspective(std::f32::consts::FRAC_PI_2, 16.0 / 9.0, 0.5, 250.0);
+
+    // Deterministic reversed/permuted copy of the same candidates for input-order invariance test.
+    let mut permuted = candidates.clone();
+    permuted.reverse();
+
+    let mut pipe_a = RenderBatchPipeline::new(selector.clone(), 250.0);
+    let mut pipe_b = RenderBatchPipeline::new(selector, 250.0);
+
+    // Camera Z trajectory: starts at 0.0 (probe dist = 19.5 -> LOD 0), jitters inside [18.0, 22.0)
+    // (must stay LOD 0), then pulls back to z = 3.5 (probe dist = 23.0 >= 22.0 -> coarsens to LOD 1).
+    let cam_z_steps = [0.0_f32, 1.0, 2.0, 0.5, 2.2, 3.5];
+
+    for (frame_idx, &cam_z) in cam_z_steps.iter().enumerate() {
+        let cam_pos = Vec3::new(0.0, 0.0, cam_z);
+        let view = Mat4::look_at_rh(cam_pos, cam_pos - Vec3::Z, Vec3::Y);
+        let frustum = FrustumPlanes::from_view_proj(proj * view);
+        assert!(frustum.is_valid());
+
+        let stats_a = pipe_a.process_frame(&frustum, cam_pos, RenderLayer::DEFAULT, &candidates);
+        let stats_b = pipe_b.process_frame(&frustum, cam_pos, RenderLayer::DEFAULT, &permuted);
+
+        // Bit-exact dual-run equivalence even under reversed input ordering.
+        assert_eq!(stats_a, stats_b, "stats mismatch at frame {frame_idx}");
+        assert_eq!(
+            pipe_a.state_hash(),
+            pipe_b.state_hash(),
+            "state_hash mismatch at frame {frame_idx}"
+        );
+        assert_eq!(pipe_a.sorted_items(), pipe_b.sorted_items());
+        assert_eq!(pipe_a.batches(), pipe_b.batches());
+
+        // Sanity checks on culling & batching invariants.
+        assert_eq!(stats_a.total_candidates, 1201);
+        assert!(stats_a.visible_instances > 700);
+        assert_eq!(stats_a.culled_by_invalid_bounds, 50);
+        assert!(stats_a.culled_by_visibility >= 50);
+        assert!(stats_a.culled_by_frustum >= 250);
+        assert_eq!(
+            stats_a.total_batches,
+            stats_a.opaque_batches + stats_a.alpha_test_batches + stats_a.transparent_batches
+        );
+
+        // Verify sort order & batch homogeneity.
+        let items = pipe_a.sorted_items();
+        for w in items.windows(2) {
+            assert!(w[0].sort_key <= w[1].sort_key);
+        }
+        let mut covered = 0usize;
+        for batch in pipe_a.batches() {
+            assert_eq!(batch.first_item, covered);
+            assert!(batch.instance_count > 0);
+            for item in &items[batch.first_item..batch.first_item + batch.instance_count] {
+                assert_eq!(item.pass_bucket, batch.pass_bucket);
+                assert_eq!(item.pipeline_id, batch.pipeline_id);
+                assert_eq!(item.material_id, batch.material_id);
+                assert_eq!(item.mesh_id, batch.mesh_id);
+                assert_eq!(item.lod_level, batch.lod_level);
+            }
+            covered += batch.instance_count;
+        }
+        assert_eq!(covered, items.len());
+
+        // Check LOD hysteresis probe stability vs transition.
+        let probe_lod = pipe_a.cached_lod(probe_id).expect("probe tracked");
+        if frame_idx < 5 {
+            assert_eq!(
+                probe_lod, 0,
+                "probe flickered prematurely at frame {frame_idx} (cam_z={cam_z})"
+            );
+        } else {
+            assert_eq!(probe_lod, 1, "probe failed to coarsen at cam_z={cam_z}");
+        }
+    }
+
+    // Non-finite camera position and invalid frustum must safely reject all candidates.
+    let valid_frustum = FrustumPlanes::from_view_proj(proj);
+    let nan_cam_stats = pipe_a.process_frame(
+        &valid_frustum,
+        Vec3::new(f32::NAN, 0.0, 0.0),
+        RenderLayer::ALL,
+        &candidates,
+    );
+    assert_eq!(nan_cam_stats.visible_instances, 0);
+    assert_eq!(nan_cam_stats.culled_by_invalid_bounds, candidates.len());
+
+    let bad_frustum = FrustumPlanes::invalid();
+    let bad_frustum_stats =
+        pipe_a.process_frame(&bad_frustum, Vec3::ZERO, RenderLayer::ALL, &candidates);
+    assert_eq!(bad_frustum_stats.visible_instances, 0);
+    assert_eq!(bad_frustum_stats.culled_by_frustum, candidates.len());
+}
+
+#[test]
+fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residue() {
+    let mut app = EngineApp::new();
+    app.add_plugin(RenderExtractPlugin);
+    app.insert_resource(ViewportBridge::new(ViewportBridgeConfig::default()));
+    app.insert_resource(FollowCameraRig::default());
+    app.insert_resource(SpringArmState::default());
+    app.insert_resource(TargetLockCameraRig::default());
+    app.insert_resource(CameraTraumaShake::default());
+    app.insert_resource(CsmCascadeSet::new());
+    app.insert_resource(RenderBatchPipeline::default());
+
+    let cam_input = CsmCameraInput::default();
+    let light_dir = Vec3::new(-0.3, -0.9, -0.3).normalize();
+    let csm_cfg = CsmConfig::default();
+
+    let proj = make_rh_zo_perspective(std::f32::consts::FRAC_PI_4, 16.0 / 9.0, 0.1, 200.0);
+    let view = Mat4::look_at_rh(Vec3::new(0.0, 4.0, 10.0), Vec3::ZERO, Vec3::Y);
+    let frustum = FrustumPlanes::from_view_proj(proj * view);
+
+    let batch_candidates: Vec<RenderableInstanceInput> = (0..64_u32)
+        .map(|i| {
+            let x = (i % 8) as f32 - 3.5;
+            let z = -((i / 8) as f32) * 2.0 - 2.0;
+            RenderableInstanceInput::new(
+                i + 1,
+                MeshId::new(1 + (i % 3)),
+                Aabb::new([x - 0.3, -0.3, z - 0.3], [x + 0.3, 0.3, z + 0.3]),
+            )
+            .with_material((i % 4) as u16)
+        })
+        .collect();
+
+    // Record clean baseline hashes before PIE dirties state.
+    let baseline_csm_hash = CsmCascadeSet::compute(cam_input, light_dir, csm_cfg).state_hash();
+    let mut baseline_pipe = RenderBatchPipeline::default();
+    let _ = baseline_pipe.process_frame(
+        &frustum,
+        Vec3::new(0.0, 4.0, 10.0),
+        RenderLayer::ALL,
+        &batch_candidates,
+    );
+    let baseline_pipe_hash = baseline_pipe.state_hash();
+
+    // Populate PIE runtime state across all render resources.
+    let e = app.world_mut().spawn((
+        Transform::from_xyz(1.0, 0.0, -5.0),
+        RenderMesh::new(MeshId::new(7)),
+    ));
+    app.dirty_mut().mark(DirtyDomain::Render, e);
+    app.step_fixed_ticks(1);
+
+    {
+        let csm = app
+            .resources_mut()
+            .get_mut::<CsmCascadeSet>()
+            .expect("csm resource");
+        csm.update(cam_input, light_dir, csm_cfg);
+        assert_eq!(csm.cascades().len(), 4);
+        assert_eq!(csm.revision(), 1);
+    }
+    {
+        let pipe = app
+            .resources_mut()
+            .get_mut::<RenderBatchPipeline>()
+            .expect("batch pipeline resource");
+        let stats = pipe.process_frame(
+            &frustum,
+            Vec3::new(0.0, 4.0, 10.0),
+            RenderLayer::ALL,
+            &batch_candidates,
+        );
+        assert!(stats.visible_instances > 0);
+        assert!(pipe.lod_cache_len() > 0);
+        assert_eq!(pipe.frame_count(), 1);
+    }
+    {
+        let shake = app
+            .resources_mut()
+            .get_mut::<CameraTraumaShake>()
+            .expect("trauma shake");
+        shake.add_trauma(0.8);
+        let _ = shake.step(1.0 / 60.0);
+    }
+
+    // Execute PIE reset and verify strict zero residue.
+    reset_render_resources_for_pie(app.resources_mut());
+
+    let csm = app
+        .resources()
+        .get::<CsmCascadeSet>()
+        .expect("csm resource");
+    assert!(csm.is_empty());
+    assert!(csm.split_depths().is_empty());
+    assert_eq!(csm.revision(), 0);
+
+    let pipe = app
+        .resources()
+        .get::<RenderBatchPipeline>()
+        .expect("batch pipeline resource");
+    assert!(pipe.sorted_items().is_empty());
+    assert!(pipe.batches().is_empty());
+    assert_eq!(pipe.lod_cache_len(), 0);
+    assert_eq!(pipe.frame_count(), 0);
+    assert_eq!(pipe.last_stats(), &BatchPipelineStats::default());
+
+    let retained = app
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained");
+    assert!(retained.is_empty());
+    assert_eq!(retained.instances_revision(), 0);
+
+    let shake = app
+        .resources()
+        .get::<CameraTraumaShake>()
+        .expect("trauma shake");
+    assert_eq!(shake.trauma(), 0.0);
+    assert_eq!(shake.phase(), 0.0);
+
+    // Replaying the exact same frame after PIE reset must match the clean baseline bit-for-bit.
+    {
+        let csm_mut = app
+            .resources_mut()
+            .get_mut::<CsmCascadeSet>()
+            .expect("csm resource");
+        csm_mut.update(cam_input, light_dir, csm_cfg);
+        assert_eq!(csm_mut.state_hash(), baseline_csm_hash);
+    }
+    {
+        let pipe_mut = app
+            .resources_mut()
+            .get_mut::<RenderBatchPipeline>()
+            .expect("batch pipeline resource");
+        let _ = pipe_mut.process_frame(
+            &frustum,
+            Vec3::new(0.0, 4.0, 10.0),
+            RenderLayer::ALL,
+            &batch_candidates,
+        );
+        assert_eq!(pipe_mut.state_hash(), baseline_pipe_hash);
+    }
 }
