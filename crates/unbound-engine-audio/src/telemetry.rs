@@ -20,6 +20,10 @@ pub enum AudioRejectionReason {
     DuplicateSimTick,
     /// 资产格式不支持无缝循环（非 OGG / WAV）。
     UnsupportedLoopFormat,
+    /// 命中优先级语音组固定刻冷却窗口。
+    PriorityGroupCooldown,
+    /// 优先级语音组并发已满且新请求优先级低于组内全部活跃声部。
+    PriorityGroupFull,
 }
 
 /// 单次实际送往后端的播放记录（用于无头断言与回放诊断）。
@@ -101,6 +105,12 @@ pub struct AudioTelemetry {
     pub reverb_wet_milli: u16,
     /// 累计执行的混响平滑步进次数。
     pub reverb_transition_steps: u64,
+    /// 命中优先级语音组冷却防抖被拒绝的次数。
+    pub dropped_by_group_cooldown: u64,
+    /// 优先级语音组满载且优先级不足被拒绝的次数。
+    pub dropped_by_group_priority: u64,
+    /// 优先级语音组内触发高优先级抢占淘汰的次数。
+    pub group_stolen_voices: u64,
 }
 
 impl Default for AudioTelemetry {
@@ -137,6 +147,9 @@ impl Default for AudioTelemetry {
             active_reverb_zone_id: None,
             reverb_wet_milli: 0,
             reverb_transition_steps: 0,
+            dropped_by_group_cooldown: 0,
+            dropped_by_group_priority: 0,
+            group_stolen_voices: 0,
         }
     }
 }

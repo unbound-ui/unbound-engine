@@ -5,7 +5,8 @@ use std::fmt;
 use std::sync::Mutex;
 
 use unbound_engine_core::{
-    DeterministicRng, EngineApp, Plugin, Stage, System, SystemContext, Vec3,
+    Blake3Hasher, DeterministicRng, EngineApp, PieParticipant, Plugin, Stage, System,
+    SystemContext, Vec3,
 };
 
 use crate::AudioMixerState;
@@ -20,6 +21,9 @@ use crate::command::{
     evaluate_multi_listener_spatial_gain,
 };
 use crate::is_headless_ci_environment;
+use crate::priority_group::{
+    PriorityGroupDecision, PriorityGroupPolicy, VoicePriorityGroupController,
+};
 use crate::reverb::{
     AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
     DEFAULT_REVERB_SMOOTHING_SECS, OcclusionSmoother, ReverbBlendResult, ReverbPresetParams,
@@ -28,6 +32,7 @@ use crate::reverb::{
 use crate::snapshot::{
     AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
 };
+use crate::spatial::{DopplerConfig, compute_doppler_pitch};
 use crate::synth::{DEFAULT_SAMPLE_RATE_HZ, ProceduralSynth, SfxPatch};
 use crate::telemetry::{AudioRejectionReason, AudioTelemetry, PlayedAudioRecord};
 
@@ -217,6 +222,10 @@ pub struct AudioPieSnapshot {
     pub listener_velocity: Vec3,
     /// 编辑态多总线动态快照与平滑过渡器状态。
     pub snapshot_blender: AudioSnapshotBlender,
+    /// 编辑态多普勒频移配置。
+    pub doppler_config: DopplerConfig,
+    /// 编辑态优先级语音组控制器（含已注册组策略）。
+    pub priority_groups: VoicePriorityGroupController,
 }
 
 /// Active per-voice occlusion state tracked for headless telemetry and PIE cleanup.
@@ -301,6 +310,9 @@ pub struct AudioService {
     reverb_fallback: ReverbPresetParams,
     reverb_smoother: ReverbZoneSmoother,
     snapshot_blender: AudioSnapshotBlender,
+    doppler_config: DopplerConfig,
+    priority_groups: VoicePriorityGroupController,
+    pie_snapshot: Option<AudioPieSnapshot>,
     synth: ProceduralSynth,
     rng: DeterministicRng,
     backend_kind: AudioBackendKind,
@@ -385,6 +397,9 @@ impl AudioService {
                 DEFAULT_REVERB_SMOOTHING_SECS,
             ),
             snapshot_blender,
+            doppler_config: DopplerConfig::default(),
+            priority_groups: VoicePriorityGroupController::new(),
+            pie_snapshot: None,
             backend_kind,
             backend: Mutex::new(backend),
             next_voice_id: 1,
@@ -711,6 +726,57 @@ impl AudioService {
         self.snapshot_blender.state_hash()
     }
 
+    /// 返回当前多普勒频移配置。
+    #[must_use]
+    pub const fn doppler_config(&self) -> DopplerConfig {
+        self.doppler_config
+    }
+
+    /// 更新多普勒频移配置（畸形参数自动零 panic 清洗并计入遥测）。
+    pub fn set_doppler_config(&mut self, config: DopplerConfig) {
+        if config.has_malformed_params() {
+            self.telemetry.record_sanitized_input();
+        }
+        self.doppler_config = config.sanitized();
+    }
+
+    /// 注册或覆盖优先级语音组策略（空组名返回 `false`，畸形参数自动清洗并计入遥测）。
+    pub fn register_priority_group(&mut self, policy: PriorityGroupPolicy) -> bool {
+        if policy.has_malformed_params() {
+            self.telemetry.record_sanitized_input();
+        }
+        self.priority_groups.register_group(policy)
+    }
+
+    /// 移除已注册的优先级语音组。
+    pub fn remove_priority_group(&mut self, name: &str) -> bool {
+        self.priority_groups.remove_group(name)
+    }
+
+    /// 查询指定优先级语音组策略。
+    #[must_use]
+    pub fn priority_group_policy(&self, name: &str) -> Option<&PriorityGroupPolicy> {
+        self.priority_groups.policy(name)
+    }
+
+    /// 返回指定优先级语音组当前的活跃声部数。
+    #[must_use]
+    pub fn active_voices_in_group(&self, name: &str) -> usize {
+        self.priority_groups.active_voices_in_group(name)
+    }
+
+    /// 返回优先级语音组控制器只读引用。
+    #[must_use]
+    pub const fn priority_group_controller(&self) -> &VoicePriorityGroupController {
+        &self.priority_groups
+    }
+
+    /// 返回优先级语音组状态的 64 位 FNV-1a 确定性哈希。
+    #[must_use]
+    pub fn priority_group_state_hash(&self) -> u64 {
+        self.priority_groups.state_hash_u64()
+    }
+
     /// 查询指定语义总线的当前策略。
     #[must_use]
     pub fn bus_policy(&self, bus: AudioBus) -> AudioBusPolicy {
@@ -796,6 +862,7 @@ impl AudioService {
     /// 独立清零冷却节流表（不影响正在播放的声部）。
     pub fn clear_cooldowns(&mut self) {
         self.cooldown_last_played_ms.clear();
+        self.priority_groups.clear_cooldowns();
     }
 
     /// 独立清零 `sim_tick` 幂等事件去重表。
@@ -927,6 +994,7 @@ impl AudioService {
             && self.cooldown_last_played_ms.is_empty()
             && self.processed_event_keys.is_empty()
             && !self.snapshot_blender.is_transitioning()
+            && self.priority_groups.is_pie_clean()
     }
 
     /// 计算 `AudioService` 全部确定性状态（混音、听众、总线、混响、声部、遮挡、冷却与去重表）的 64 位 FNV-1a 哈希。
@@ -1005,6 +1073,12 @@ impl AudioService {
         }
 
         hash_u64(&mut h, self.snapshot_blender.state_hash());
+        hash_u8(&mut h, u8::from(self.doppler_config.enabled));
+        hash_f32(&mut h, self.doppler_config.speed_of_sound_mps);
+        hash_f32(&mut h, self.doppler_config.doppler_factor);
+        hash_f32(&mut h, self.doppler_config.min_pitch);
+        hash_f32(&mut h, self.doppler_config.max_pitch);
+        hash_u64(&mut h, self.priority_groups.state_hash_u64());
 
         h
     }
@@ -1028,6 +1102,8 @@ impl AudioService {
             last_sim_tick: self.last_sim_tick,
             listener_velocity: self.listener_velocity,
             snapshot_blender: self.snapshot_blender.clone(),
+            doppler_config: self.doppler_config,
+            priority_groups: self.priority_groups.clone(),
         }
     }
 
@@ -1101,6 +1177,9 @@ impl AudioService {
         self.reverb_smoother
             .reset(snapshot.reverb_state, snapshot.dominant_reverb_zone_id);
         self.snapshot_blender = snapshot.snapshot_blender.clone();
+        self.doppler_config = snapshot.doppler_config.sanitized();
+        self.priority_groups = snapshot.priority_groups.clone();
+        self.priority_groups.clear_runtime();
 
         let effective_master = if self.mixer.muted {
             0.0
@@ -1131,6 +1210,7 @@ impl AudioService {
     pub fn advance_sim_tick(&mut self, sim_tick: u64) {
         let now_ms = self.sim_tick_to_ms(sim_tick);
         self.reap_expired_voices(now_ms);
+        let _ = self.priority_groups.reap_expired(sim_tick);
 
         let delta_ticks = match self.last_sim_tick {
             Some(prev) => sim_tick.saturating_sub(prev),
@@ -1217,6 +1297,7 @@ impl AudioService {
     ) -> Result<AudioPlayOutcome, AudioError> {
         let now_ms = self.sim_tick_to_ms(sim_tick);
         self.reap_expired_voices(now_ms);
+        let _ = self.priority_groups.reap_expired(sim_tick);
 
         // 1. 无缝循环格式硬护栏（仅允许 OGG / WAV / 程序化波形）。
         let format = request.source.format();
@@ -1256,7 +1337,7 @@ impl AudioService {
         {
             self.telemetry.record_sanitized_input();
         }
-        let (spatial_gain, occlusion_state) = match request.spatial {
+        let (spatial_gain, occlusion_state, doppler_pitch_scale) = match request.spatial {
             Some(spatial) => {
                 if spatial.has_malformed_params() || !self.listener.position.is_finite() {
                     self.telemetry.record_malformed_spatial();
@@ -1284,13 +1365,41 @@ impl AudioService {
                         AudioRejectionReason::CulledByDistance,
                     ));
                 };
+                let listener_pos = if multi_eval.listener_id == 0 {
+                    self.listener.position
+                } else {
+                    self.secondary_listeners
+                        .get(&multi_eval.listener_id)
+                        .map_or(self.listener.position, |s| s.position)
+                };
+                let listener_vel = if multi_eval.listener_id == 0 {
+                    self.listener_velocity
+                } else {
+                    Vec3::ZERO
+                };
+                let doppler_scale =
+                    if request.source_velocity.is_some() || listener_vel != Vec3::ZERO {
+                        let doppler = compute_doppler_pitch(
+                            clean_spatial.position,
+                            request.source_velocity.unwrap_or(Vec3::ZERO),
+                            listener_pos,
+                            listener_vel,
+                            self.doppler_config,
+                        );
+                        if doppler.sanitized {
+                            self.telemetry.record_sanitized_input();
+                        }
+                        doppler.pitch_scale
+                    } else {
+                        1.0
+                    };
                 let eval = multi_eval.evaluation;
                 let state = request.occlusion.map(|_| AudioOcclusionState {
                     occlusion_factor: eval.occlusion_factor,
                     occlusion_gain: eval.occlusion_gain,
                     suggested_lpf_cutoff_hz: eval.suggested_lpf_cutoff_hz,
                 });
-                (eval.combined_gain, state)
+                (eval.combined_gain, state, doppler_scale)
             }
             None => match request.occlusion {
                 Some(occ) => {
@@ -1304,9 +1413,10 @@ impl AudioService {
                             occlusion_gain: occ_gain,
                             suggested_lpf_cutoff_hz: lpf_hz,
                         }),
+                        1.0,
                     )
                 }
-                None => (1.0, None),
+                None => (1.0, None, 1.0),
             },
         };
         let occlusion_factor = occlusion_state.map_or(0.0, |state| state.occlusion_factor);
@@ -1342,6 +1452,42 @@ impl AudioService {
                 self.telemetry.dropped_by_cooldown.saturating_add(1);
             return Ok(AudioPlayOutcome::Skipped(AudioRejectionReason::Cooldown));
         }
+
+        // 4.5 优先级语音组固定刻冷却与并发准入预检查（拒绝时不污染总线槽位或 RNG）。
+        let pending_group_commit = if let Some(ref group_name) = request.priority_group {
+            match self
+                .priority_groups
+                .check_admission(group_name, request.voice_priority, sim_tick)
+            {
+                Some(PriorityGroupDecision::RejectCooldown { .. }) => {
+                    self.telemetry.dropped_by_group_cooldown =
+                        self.telemetry.dropped_by_group_cooldown.saturating_add(1);
+                    return Ok(AudioPlayOutcome::Skipped(
+                        AudioRejectionReason::PriorityGroupCooldown,
+                    ));
+                }
+                Some(PriorityGroupDecision::RejectPriority { .. }) => {
+                    self.telemetry.dropped_by_group_priority =
+                        self.telemetry.dropped_by_group_priority.saturating_add(1);
+                    return Ok(AudioPlayOutcome::Skipped(
+                        AudioRejectionReason::PriorityGroupFull,
+                    ));
+                }
+                Some(PriorityGroupDecision::Allow {
+                    victim_voice_id,
+                    fade_out_ms,
+                    resolved_priority,
+                }) => Some((
+                    group_name.clone(),
+                    resolved_priority,
+                    victim_voice_id,
+                    fade_out_ms,
+                )),
+                None => None,
+            }
+        } else {
+            None
+        };
 
         // 5. 静态 (<5s) / 流式 (>10s) 路由与输入源预校验/渲染（前置校验避免空采样误抢占活跃声部或推进 RNG）。
         let routing = request.source.resolve_routing(request.bus);
@@ -1397,17 +1543,25 @@ impl AudioService {
             AudioSource::File { path, .. } => (None, Some(path), false, 0),
         };
 
-        // 6. 同 Cue 并发上限与同总线 max_polyphony 淡出抢占（严禁低优先级抢占高优先级总线）。
+        // 6. 优先级语音组抢占 + 同 Cue 并发上限与同总线 max_polyphony 淡出抢占（严禁低优先级抢占高优先级总线）。
+        if let Some((_, _, Some(victim_id), group_fade_ms)) = pending_group_commit {
+            self.steal_voice(victim_id, group_fade_ms);
+            self.telemetry.group_stolen_voices =
+                self.telemetry.group_stolen_voices.saturating_add(1);
+        }
         self.enforce_polyphony_guardrails(request.bus, &request.cue_id, policy);
 
-        // 7. 受控 DeterministicRng 音高微抖动。
+        // 7. 受控 DeterministicRng 音高微抖动与多普勒频移合成。
         let jitter = if request.apply_pitch_jitter && policy.pitch_jitter_ratio > 0.0 {
             self.rng
                 .range_f32(-policy.pitch_jitter_ratio, policy.pitch_jitter_ratio)
         } else {
             0.0
         };
-        let effective_pitch = (request.pitch * (1.0 + jitter)).clamp(0.25, 4.0);
+        let min_pitch_clamp = 0.25_f32.min(self.doppler_config.min_pitch);
+        let max_pitch_clamp = 4.0_f32.max(self.doppler_config.max_pitch);
+        let effective_pitch = (request.pitch * doppler_pitch_scale * (1.0 + jitter))
+            .clamp(min_pitch_clamp, max_pitch_clamp);
 
         let voice_id = self.next_voice_id;
         self.next_voice_id = self.next_voice_id.saturating_add(1);
@@ -1449,6 +1603,26 @@ impl AudioService {
                 expires_at_ms,
             },
         );
+        if let Some((group_name, resolved_priority, victim_voice_id, _)) = pending_group_commit {
+            let expires_at_tick = if request.loop_config.enabled {
+                None
+            } else {
+                let secs = duration_secs.unwrap_or(0.5);
+                let ticks = ((f64::from(secs) / f64::from(effective_pitch))
+                    / f64::from(self.config.fixed_dt_secs))
+                .ceil()
+                .max(1.0) as u64;
+                Some(sim_tick.saturating_add(ticks))
+            };
+            self.priority_groups.commit_voice(
+                voice_id,
+                &group_name,
+                resolved_priority,
+                sim_tick,
+                expires_at_tick,
+                victim_voice_id,
+            );
+        }
         if let Some(state) = occlusion_state {
             self.active_occlusion_states.insert(voice_id, state);
             self.telemetry
@@ -1570,6 +1744,14 @@ impl AudioService {
                 let _ = self.deactivate_bus_snapshot(&name, transition_secs);
                 Ok(None)
             }
+            AudioCommand::RegisterPriorityGroup(policy) => {
+                let _ = self.register_priority_group(policy);
+                Ok(None)
+            }
+            AudioCommand::RemovePriorityGroup(name) => {
+                let _ = self.remove_priority_group(&name);
+                Ok(None)
+            }
         }
     }
 
@@ -1589,6 +1771,7 @@ impl AudioService {
     pub fn stop_voice(&mut self, voice_id: u64) {
         self.active_occlusion_states.remove(&voice_id);
         self.active_occlusion_smoothers.remove(&voice_id);
+        self.priority_groups.remove_voice(voice_id);
         if let Some(entry) = self.active_voices.remove(&voice_id) {
             let fade_ms = self.bus_policy(entry.bus).fade_out_ms;
             self.telemetry.last_fade_out_ms = Some(fade_ms);
@@ -1606,6 +1789,8 @@ impl AudioService {
             .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
         self.active_occlusion_smoothers
             .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
+        self.priority_groups
+            .retain_voices(|voice_id| self.active_voices.contains_key(&voice_id));
         self.telemetry.last_fade_out_ms = Some(fade_ms);
         if let Ok(mut guard) = self.backend.lock() {
             guard.stop_bus(bus, fade_ms);
@@ -1623,6 +1808,7 @@ impl AudioService {
         self.listener_velocity = Vec3::ZERO;
         self.reverb_smoother.reset(self.reverb_fallback, None);
         self.snapshot_blender.clear_active_and_transitions();
+        self.priority_groups.clear_runtime();
         self.telemetry.stop_all_count = self.telemetry.stop_all_count.saturating_add(1);
         self.telemetry.last_fade_out_ms = Some(fade_ms);
         self.telemetry.clear_occlusion_probe();
@@ -1712,6 +1898,8 @@ impl AudioService {
             .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
         self.active_occlusion_smoothers
             .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
+        self.priority_groups
+            .retain_voices(|voice_id| self.active_voices.contains_key(&voice_id));
     }
 
     fn enforce_polyphony_guardrails(
@@ -1757,6 +1945,7 @@ impl AudioService {
     fn steal_voice(&mut self, victim_id: u64, fade_out_ms: u32) {
         self.active_occlusion_states.remove(&victim_id);
         self.active_occlusion_smoothers.remove(&victim_id);
+        self.priority_groups.remove_voice(victim_id);
         if let Some(entry) = self.active_voices.remove(&victim_id) {
             self.telemetry.record_steal(entry.bus, fade_out_ms);
             if let Ok(mut guard) = self.backend.lock() {
@@ -1774,6 +1963,33 @@ impl AudioService {
                 break;
             }
         }
+    }
+}
+
+impl PieParticipant for AudioService {
+    fn participant_name(&self) -> &'static str {
+        "audio_service"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(Self::capture_pie_snapshot(self));
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.reset_pie_runtime();
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(saved) = self.pie_snapshot.take() {
+            Self::restore_pie_snapshot(self, &saved);
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_u64(Self::state_hash(self));
+        hasher.write_bytes(&self.priority_groups.state_hash());
+        hasher.finalize()
     }
 }
 
