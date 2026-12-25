@@ -796,12 +796,70 @@ impl PhysicsWorld {
                 )
             };
 
-            let step_trans = sanitize_finite_vec3(from_rapier_vec(movement.translation));
+            let mut step_trans = sanitize_finite_vec3(from_rapier_vec(movement.translation));
+            let mut step_grounded = movement.grounded;
+            let mut step_sliding = movement.is_sliding_down_slope;
+
+            // Recover from Rapier floor-snag when the capsule rests slightly inside `offset`
+            // of a walkable surface and `move_shape` stalls with zero horizontal progress.
+            let horiz_desired = sub_desired - up * sub_desired.dot(up);
+            let horiz_applied = step_trans - up * step_trans.dot(up);
+            let floor_only_hits = !step_raw_collisions.is_empty()
+                && step_raw_collisions.iter().all(|c| {
+                    sanitize_finite_vec3(from_rapier_vec(c.hit.normal1)).dot(up) >= min_walkable_cos
+                });
+            if step_grounded
+                && floor_only_hits
+                && horiz_desired.length_squared() > 1.0e-8
+                && horiz_applied.length_squared() <= horiz_desired.length_squared() * 0.01
+            {
+                let lift = (offset_abs * 0.15).clamp(0.001, 0.005);
+                let query_pipeline = self.state.broad_phase.as_query_pipeline(
+                    self.state.narrow_phase.query_dispatcher(),
+                    &self.state.bodies,
+                    &self.state.colliders,
+                    filter,
+                );
+                let ceiling_blocked = query_pipeline
+                    .cast_shape(
+                        &current_pose,
+                        to_rapier_vec(up),
+                        character_shape.as_ref(),
+                        ShapeCastOptions {
+                            max_time_of_impact: lift + 1.0e-4,
+                            target_distance: 0.0,
+                            stop_at_penetration: true,
+                            compute_impact_geometry_on_penetration: true,
+                        },
+                    )
+                    .is_some();
+                if !ceiling_blocked {
+                    let mut lifted_pose = current_pose;
+                    lifted_pose.translation += to_rapier_vec(up * lift);
+                    let mut retry_collisions: Vec<CharacterCollision> = Vec::new();
+                    let retry = controller.move_shape(
+                        sub_dt,
+                        &query_pipeline,
+                        character_shape.as_ref(),
+                        &lifted_pose,
+                        to_rapier_vec(sub_desired),
+                        |collision| retry_collisions.push(collision),
+                    );
+                    let retry_trans = sanitize_finite_vec3(from_rapier_vec(retry.translation));
+                    let retry_horiz = retry_trans - up * retry_trans.dot(up);
+                    if retry_horiz.length_squared() > horiz_applied.length_squared() {
+                        step_trans = up * lift + retry_trans;
+                        step_grounded = retry.grounded;
+                        step_sliding = retry.is_sliding_down_slope;
+                        step_raw_collisions = retry_collisions;
+                    }
+                }
+            }
+
             current_pose.translation += to_rapier_vec(step_trans);
             total_effective += step_trans;
-            grounded = movement.grounded;
-            is_sliding_down_slope =
-                movement.is_sliding_down_slope || (is_sliding_down_slope && !movement.grounded);
+            grounded = step_grounded;
+            is_sliding_down_slope = step_sliding || (is_sliding_down_slope && !step_grounded);
 
             if config.slide && step_raw_collisions.len() >= 2 {
                 let corner_delta = self.resolve_narrow_corner_residual(
