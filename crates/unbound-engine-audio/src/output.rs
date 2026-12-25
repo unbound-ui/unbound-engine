@@ -209,7 +209,9 @@ impl AudioMixEngine {
     /// 返回当前生效的主总线硬限幅线性天花板。
     #[must_use]
     pub fn ceiling_linear(&self) -> f32 {
-        self.dynamics.ceiling_linear().min(self.soft_limiter.ceiling())
+        self.dynamics
+            .ceiling_linear()
+            .min(self.soft_limiter.ceiling())
     }
 
     /// 返回当前挂载的主总线软限幅器。

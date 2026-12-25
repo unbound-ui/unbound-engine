@@ -286,11 +286,17 @@ fn w5_multi_snapshot_smooth_blending_priority_override_and_bit_exact_determinism
     let g1 = f32::from_bits(trace_a[0].bgm_gain_bits);
     let g5 = f32::from_bits(trace_a[4].bgm_gain_bits);
     let g9 = f32::from_bits(trace_a[8].bgm_gain_bits);
-    assert!(g1 > g5 && g5 > g9, "BGM gain should smoothly decrease during crossfade");
+    assert!(
+        g1 > g5 && g5 > g9,
+        "BGM gain should smoothly decrease during crossfade"
+    );
 
     let lpf1 = f32::from_bits(trace_a[0].bgm_lpf_bits);
     let lpf9 = f32::from_bits(trace_a[8].bgm_lpf_bits);
-    assert!(lpf1 > lpf9, "BGM LPF cutoff should smoothly decrease during crossfade");
+    assert!(
+        lpf1 > lpf9,
+        "BGM LPF cutoff should smoothly decrease during crossfade"
+    );
 }
 
 #[test]
@@ -356,8 +362,12 @@ fn w5_pie_exit_clears_snapshot_transitions_and_restores_exact_hashes() {
     let mut service = AudioService::headless();
 
     // 编辑态基线：注册一个初始快照并记录进入 PIE 前的精确哈希。
-    let editor_base = AudioBusSnapshot::new("editor_default", 0)
-        .with_bus_params(AudioBus::BgmAmbience, 0.85, false, 20_000.0);
+    let editor_base = AudioBusSnapshot::new("editor_default", 0).with_bus_params(
+        AudioBus::BgmAmbience,
+        0.85,
+        false,
+        20_000.0,
+    );
     assert!(service.register_bus_snapshot(editor_base));
     assert!(service.is_pie_clean());
 

@@ -452,9 +452,10 @@ impl AudioSnapshotBlender {
     /// 查询指定语义总线的当前平滑生效状态。
     #[must_use]
     pub fn current_bus_state(&self, bus: AudioBus) -> AudioBusBlendedState {
-        self.current.get(&bus).copied().unwrap_or_else(|| {
-            AudioBusSnapshotState::for_bus_default(bus).to_blended_state()
-        })
+        self.current
+            .get(&bus)
+            .copied()
+            .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus).to_blended_state())
     }
 
     /// 返回全部语义总线当前平滑生效状态的只读映射。
@@ -537,7 +538,11 @@ impl AudioSnapshotBlender {
         self.active_snapshots
             .iter()
             .filter_map(|name| self.snapshots.get(name))
-            .max_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.name.cmp(&b.name)))
+            .max_by(|a, b| {
+                a.priority
+                    .cmp(&b.priority)
+                    .then_with(|| a.name.cmp(&b.name))
+            })
     }
 
     fn retune_to_dominant(&mut self, transition_secs: f32) {
@@ -628,8 +633,8 @@ fn blend_bus_state(
         .lowpass_cutoff_hz
         .clamp(MIN_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ);
     let ratio = (to_lpf / from_lpf).clamp(1e-4, 1e4);
-    let lowpass_cutoff_hz = (from_lpf * ratio.powf(clean_t))
-        .clamp(from_lpf.min(to_lpf), from_lpf.max(to_lpf));
+    let lowpass_cutoff_hz =
+        (from_lpf * ratio.powf(clean_t)).clamp(from_lpf.min(to_lpf), from_lpf.max(to_lpf));
 
     AudioBusBlendedState {
         gain,
