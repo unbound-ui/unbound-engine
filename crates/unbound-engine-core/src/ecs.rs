@@ -960,23 +960,33 @@ mod tests {
         let trace = Arc::new(Mutex::new(Vec::<(&'static str, u64)>::new()));
         let t1 = Arc::clone(&trace);
         let h_late = world.register_on_spawn(10, move |e| {
-            t1.lock().expect("lock").push(("spawn_late", e.to_bits().get()));
+            t1.lock()
+                .expect("lock")
+                .push(("spawn_late", e.to_bits().get()));
         });
         let t2 = Arc::clone(&trace);
         let _h_early = world.register_on_spawn(-5, move |e| {
-            t2.lock().expect("lock").push(("spawn_early", e.to_bits().get()));
+            t2.lock()
+                .expect("lock")
+                .push(("spawn_early", e.to_bits().get()));
         });
         let t3 = Arc::clone(&trace);
         let _h_ins = world.register_on_component_insert::<u32, _>(0, move |e| {
-            t3.lock().expect("lock").push(("insert_u32", e.to_bits().get()));
+            t3.lock()
+                .expect("lock")
+                .push(("insert_u32", e.to_bits().get()));
         });
         let t4 = Arc::clone(&trace);
         let _h_rem = world.register_on_component_remove::<u32, _>(0, move |e| {
-            t4.lock().expect("lock").push(("remove_u32", e.to_bits().get()));
+            t4.lock()
+                .expect("lock")
+                .push(("remove_u32", e.to_bits().get()));
         });
         let t5 = Arc::clone(&trace);
         let _h_despawn = world.register_on_despawn(0, move |e| {
-            t5.lock().expect("lock").push(("despawn", e.to_bits().get()));
+            t5.lock()
+                .expect("lock")
+                .push(("despawn", e.to_bits().get()));
         });
 
         let e1 = world.spawn_empty();

@@ -80,7 +80,10 @@ fn run_fifty_thousand_entity_simulation(seed: u64) -> ([u8; 32], LayeredWorldHas
         let z = (i / 250) as f32 * 0.5;
         let vx = if i % 2 == 0 { 0.25 } else { -0.25 };
         let vz = if i % 3 == 0 { 0.125 } else { -0.125 };
-        (MassPos(Vec3::new(x, 0.0, z)), MassVel(Vec3::new(vx, 0.0, vz)))
+        (
+            MassPos(Vec3::new(x, 0.0, z)),
+            MassVel(Vec3::new(vx, 0.0, vz)),
+        )
     });
     let spawned = app.world_mut().spawn_batch(batch);
     assert_eq!(spawned.len(), ENTITY_COUNT);
@@ -205,7 +208,10 @@ fn fifty_thousand_entities_deterministic_iteration_and_dual_run_bitwise_match() 
     let (ecs_b, layered_b, hits_b, misses_b, despawns_b) =
         run_fifty_thousand_entity_simulation(seed);
 
-    assert_eq!(ecs_a, ecs_b, "50k entity ECS state hash must match bit-for-bit");
+    assert_eq!(
+        ecs_a, ecs_b,
+        "50k entity ECS state hash must match bit-for-bit"
+    );
     assert_eq!(
         layered_a.world_hash, layered_b.world_hash,
         "50k entity LayeredWorldHash must match bit-for-bit"
@@ -334,7 +340,14 @@ fn substep_boundaries_death_spiral_and_malformed_inputs_never_panic() {
     assert_eq!(cfg_huge.max_substeps(), MAX_ALLOWED_SUBSTEPS);
 
     // 2. TimeScale 畸形值清洗与上限钳制。
-    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -100.0, -0.0, 0.0] {
+    for bad in [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -100.0,
+        -0.0,
+        0.0,
+    ] {
         let ts = TimeScale::new(bad);
         assert_eq!(ts.get().to_bits(), 0.0_f32.to_bits());
         assert!(ts.is_paused());
@@ -363,11 +376,8 @@ fn substep_boundaries_death_spiral_and_malformed_inputs_never_panic() {
     assert!(r_keep.alpha >= 0.0 && r_keep.alpha <= 1.0);
 
     // 4. 连续注入畸形 delta（NaN / ±Inf / 负值 / 极小正值 / f32::MAX）零 panic。
-    let mut clock = FixedTimestepClock::with_substep_config(SubstepConfig::new(
-        DEFAULT_FIXED_DT,
-        0.1,
-        4,
-    ));
+    let mut clock =
+        FixedTimestepClock::with_substep_config(SubstepConfig::new(DEFAULT_FIXED_DT, 0.1, 4));
     clock.set_time_scale(8.0);
     for &dt in &[
         f32::NAN,
@@ -394,11 +404,8 @@ fn substep_boundaries_death_spiral_and_malformed_inputs_never_panic() {
 
 #[test]
 fn pie_participant_reset_leaves_zero_residual_across_normal_and_panic_exits() {
-    let mut clock = FixedTimestepClock::with_substep_config(SubstepConfig::new(
-        DEFAULT_FIXED_DT,
-        0.2,
-        6,
-    ));
+    let mut clock =
+        FixedTimestepClock::with_substep_config(SubstepConfig::new(DEFAULT_FIXED_DT, 0.2, 6));
     let _ = clock.advance(0.025);
     let clock_baseline = clock.state_hash();
 
