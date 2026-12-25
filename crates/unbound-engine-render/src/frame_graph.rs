@@ -502,7 +502,8 @@ impl HeadlessFrameGraph {
 
         let mut ready: BTreeSet<String> = in_degree
             .iter()
-            .filter_map(|(name, &deg)| (deg == 0).then(|| name.clone()))
+            .filter(|(_, &deg)| deg == 0)
+            .map(|(name, _)| name.clone())
             .collect();
 
         let mut execution_order = Vec::with_capacity(self.passes.len());
@@ -523,7 +524,8 @@ impl HeadlessFrameGraph {
         if execution_order.len() < self.passes.len() {
             let remaining: BTreeSet<String> = in_degree
                 .iter()
-                .filter_map(|(name, &deg)| (deg > 0).then(|| name.clone()))
+                .filter(|(_, &deg)| deg > 0)
+                .map(|(name, _)| name.clone())
                 .collect();
             let cycle = extract_deterministic_cycle(&adj, &remaining);
             return Err(FrameGraphError::CycleDetected { cycle });
