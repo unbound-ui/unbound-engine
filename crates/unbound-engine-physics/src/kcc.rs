@@ -31,6 +31,20 @@ impl CharacterLength {
             Self::Absolute(value) => RapierCharacterLength::Absolute(value),
         }
     }
+
+    /// Resolves this length metric into a non-negative distance in meters.
+    #[must_use]
+    pub(crate) fn resolve(self, character_height: f32) -> f32 {
+        let raw = match self {
+            Self::Relative(ratio) => character_height * ratio,
+            Self::Absolute(meters) => meters,
+        };
+        if raw.is_finite() && raw > 0.0 {
+            raw
+        } else {
+            0.0
+        }
+    }
 }
 
 /// 自动上台阶配置。
@@ -137,6 +151,30 @@ impl KccConfig {
             } else {
                 self.snap_to_ground.map(CharacterLength::to_rapier)
             },
+            normal_nudge_factor: self.normal_nudge_factor,
+        }
+    }
+
+    /// Returns the resolved downward snap distance in meters for step-down ground following.
+    #[must_use]
+    pub fn step_down_snap_distance(&self, character_height: f32) -> Option<f32> {
+        let distance = self.snap_to_ground?.resolve(character_height);
+        (distance > 0.0).then_some(distance)
+    }
+
+    /// Builds a slide-only Rapier controller (autostep and snap disabled) for deterministic
+    /// corner residual resolution and steep-slope sliding sweeps.
+    #[must_use]
+    pub(crate) fn to_rapier_slide_only_controller(&self) -> RapierKcc {
+        let up = self.up.try_normalize().unwrap_or(Vec3::Y);
+        RapierKcc {
+            up: Vector::new(up.x, up.y, up.z),
+            offset: self.offset.to_rapier(),
+            slide: true,
+            autostep: None,
+            max_slope_climb_angle: self.max_slope_climb_angle,
+            min_slope_slide_angle: self.min_slope_slide_angle,
+            snap_to_ground: None,
             normal_nudge_factor: self.normal_nudge_factor,
         }
     }

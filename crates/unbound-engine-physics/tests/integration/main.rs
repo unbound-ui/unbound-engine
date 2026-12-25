@@ -1797,3 +1797,547 @@ fn spatial_boundary_coexists_without_gameplay_coupling() {
     assert_eq!(physics.body_count(), 0);
     assert_eq!(physics.collider_count(), 0);
 }
+
+#[test]
+fn kcc_steep_slope_slides_deterministically_without_climbing_or_tunneling() {
+    let mut app = EngineApp::new();
+    app.add_plugin(PhysicsPlugin::default());
+
+    let a55 = 55.0_f32.to_radians();
+    let slope_center = Vec3::new(0.0, 4.0, 0.0);
+    let slope_normal = Vec3::new(-det_sin(a55), det_cos(a55), 0.0);
+
+    app.world_mut().spawn((
+        Transform {
+            translation: slope_center,
+            rotation: det_quat_from_axis_angle(Vec3::Z, a55),
+            scale: Vec3::ONE,
+        },
+        RigidBody::fixed(),
+        Collider::cuboid(8.0, 0.2, 2.0),
+    ));
+
+    let start_pos = slope_center + slope_normal * 1.1;
+    let slider = spawn_kcc_character(app.world_mut(), start_pos, KccConfig::default());
+    app.initialize();
+
+    let mut saw_sliding = false;
+    let mut max_y = start_pos.y;
+
+    for tick in 0..80 {
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(slider) {
+            // Push uphill (+X) while gravity pulls downward (-Y) on a 55-degree slope.
+            input.desired_translation = Vec3::new(0.05, -0.06, 0.0);
+        }
+        app.step_fixed_ticks(1);
+
+        let pos = app
+            .world()
+            .get::<Transform>(slider)
+            .expect("slider must exist")
+            .translation;
+        let state = app
+            .world()
+            .get::<KccState>(slider)
+            .expect("slider state must exist");
+
+        assert!(
+            pos.is_finite() && state.last_effective_translation.is_finite(),
+            "steep slope slide produced non-finite value on tick {tick}"
+        );
+        if state.is_sliding_down_slope {
+            saw_sliding = true;
+        }
+        if pos.y > max_y {
+            max_y = pos.y;
+        }
+        let signed_dist = (pos - slope_center).dot(slope_normal);
+        assert!(
+            signed_dist > 0.40,
+            "character penetrated 55-degree slope on tick {tick}: signed_dist={signed_dist}"
+        );
+    }
+
+    let end_pos = app
+        .world()
+        .get::<Transform>(slider)
+        .expect("slider must exist")
+        .translation;
+    assert!(
+        saw_sliding,
+        "character must enter steep-slope sliding state on 55-degree slope"
+    );
+    assert!(
+        max_y <= start_pos.y + 0.05,
+        "character must not climb 55-degree slope: start_y={}, max_y={max_y}",
+        start_pos.y
+    );
+    assert!(
+        end_pos.x < start_pos.x - 0.5 && end_pos.y < start_pos.y - 0.5,
+        "character must slide deterministically downhill: start={start_pos:?}, end={end_pos:?}"
+    );
+}
+
+#[test]
+fn kcc_flat_to_gentle_downhill_step_down_snap_stays_grounded() {
+    let mut app = EngineApp::new();
+    app.add_plugin(PhysicsPlugin::default());
+
+    // Flat upper platform with top surface at y = 4.0 spanning x in [-6.0, 0.0].
+    app.world_mut().spawn((
+        Transform::from_xyz(-3.0, 3.5, 0.0),
+        RigidBody::fixed(),
+        Collider::cuboid(3.0, 0.5, 2.0),
+    ));
+
+    // 25-degree gentle downward slope whose top face meets (0.0, 4.0, 0.0) seamlessly.
+    let angle_rad = 25.0_f32.to_radians();
+    let a25 = -angle_rad;
+    let slope_half_len = 6.0_f32;
+    let slope_half_thick = 0.2_f32;
+    let downhill_tangent = Vec3::new(det_cos(angle_rad), -det_sin(angle_rad), 0.0);
+    let slope_normal = Vec3::new(det_sin(angle_rad), det_cos(angle_rad), 0.0);
+    let slope_center = Vec3::new(0.0, 4.0, 0.0) + downhill_tangent * slope_half_len
+        - slope_normal * slope_half_thick;
+
+    app.world_mut().spawn((
+        Transform {
+            translation: slope_center,
+            rotation: det_quat_from_axis_angle(Vec3::Z, a25),
+            scale: Vec3::ONE,
+        },
+        RigidBody::fixed(),
+        Collider::cuboid(slope_half_len, slope_half_thick, 2.0),
+    ));
+
+    let runner = spawn_kcc_character(
+        app.world_mut(),
+        Vec3::new(-1.5, 4.92, 0.0),
+        KccConfig::default(),
+    );
+    app.initialize();
+
+    // Build broadphase and settle onto the flat platform.
+    app.step_fixed_ticks(1);
+    for _ in 0..3 {
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(runner) {
+            input.desired_translation = Vec3::new(0.0, -0.05, 0.0);
+        }
+        app.step_fixed_ticks(1);
+    }
+
+    let start_y = app
+        .world()
+        .get::<Transform>(runner)
+        .expect("runner must exist")
+        .translation
+        .y;
+
+    // Run horizontally across the crest onto the 25-degree downhill slope with zero Y input.
+    for tick in 0..60 {
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(runner) {
+            input.desired_translation = Vec3::new(0.10, 0.0, 0.0);
+        }
+        app.step_fixed_ticks(1);
+
+        let pos = app
+            .world()
+            .get::<Transform>(runner)
+            .expect("runner must exist")
+            .translation;
+        let state = app
+            .world()
+            .get::<KccState>(runner)
+            .expect("runner state must exist");
+        assert!(
+            pos.is_finite(),
+            "step_down_snap produced non-finite position on tick {tick}"
+        );
+        assert!(
+            state.grounded,
+            "character lost ground during flat-to-downhill transition on tick {tick}, pos={pos:?}"
+        );
+    }
+
+    let end_pos = app
+        .world()
+        .get::<Transform>(runner)
+        .expect("runner must exist")
+        .translation;
+    assert!(
+        end_pos.x > 3.5 && end_pos.y < start_y - 1.5,
+        "character must follow 25-degree downhill slope: start_y={start_y}, end={end_pos:?}"
+    );
+}
+
+#[test]
+fn kcc_narrow_45_and_90_degree_corners_anti_stuck_and_zero_nan() {
+    let mut app = EngineApp::new();
+    app.add_plugin(PhysicsPlugin::default());
+
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        RigidBody::fixed(),
+        Collider::cuboid(30.0, 0.5, 30.0),
+    ));
+
+    // 45-degree acute V-corner with apex at (4.0, 0.0, 0.0) opening toward -X.
+    let apex = Vec3::new(4.0, 1.5, 0.0);
+    let half_angle = 22.5_f32.to_radians();
+    let rot1 = det_quat_from_axis_angle(Vec3::Y, half_angle);
+    let rot2 = det_quat_from_axis_angle(Vec3::Y, -half_angle);
+    let n1 = -(rot1 * Vec3::Z);
+    let n2 = rot2 * Vec3::Z;
+
+    app.world_mut().spawn((
+        Transform {
+            translation: apex - (rot1 * Vec3::X) * 4.0 + (rot1 * Vec3::Z) * 0.2,
+            rotation: rot1,
+            scale: Vec3::ONE,
+        },
+        RigidBody::fixed(),
+        Collider::cuboid(4.5, 1.5, 0.2),
+    ));
+    app.world_mut().spawn((
+        Transform {
+            translation: apex - (rot2 * Vec3::X) * 4.0 - (rot2 * Vec3::Z) * 0.2,
+            rotation: rot2,
+            scale: Vec3::ONE,
+        },
+        RigidBody::fixed(),
+        Collider::cuboid(4.5, 1.5, 0.2),
+    ));
+
+    // 90-degree corner at z = 20.0 lane: walls at x = 2.0 and z = 22.0.
+    app.world_mut().spawn((
+        Transform::from_xyz(2.2, 1.5, 20.0),
+        RigidBody::fixed(),
+        Collider::cuboid(0.2, 1.5, 4.0),
+    ));
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 1.5, 22.2),
+        RigidBody::fixed(),
+        Collider::cuboid(4.0, 1.5, 0.2),
+    ));
+
+    let acute_runner = spawn_kcc_character(
+        app.world_mut(),
+        Vec3::new(1.5, 0.92, 0.0),
+        KccConfig::default(),
+    );
+    let right_runner = spawn_kcc_character(
+        app.world_mut(),
+        Vec3::new(1.0, 0.92, 21.0),
+        KccConfig::default(),
+    );
+    app.initialize();
+
+    // Phase 1: rush obliquely into both corners.
+    for tick in 0..60 {
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(acute_runner) {
+            input.desired_translation = Vec3::new(0.10, -0.04, 0.03);
+        }
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(right_runner) {
+            input.desired_translation = Vec3::new(0.08, -0.04, 0.08);
+        }
+        app.step_fixed_ticks(1);
+
+        let p_acute = app
+            .world()
+            .get::<Transform>(acute_runner)
+            .expect("acute runner must exist")
+            .translation;
+        let s_acute = app
+            .world()
+            .get::<KccState>(acute_runner)
+            .expect("acute state must exist");
+        assert!(
+            p_acute.is_finite() && s_acute.last_effective_translation.is_finite(),
+            "45-degree corner produced NaN/Inf on tick {tick}"
+        );
+        let d1 = (Vec3::new(p_acute.x, 0.0, p_acute.z) - Vec3::new(apex.x, 0.0, apex.z)).dot(n1);
+        let d2 = (Vec3::new(p_acute.x, 0.0, p_acute.z) - Vec3::new(apex.x, 0.0, apex.z)).dot(n2);
+        assert!(
+            d1 >= 0.30 && d2 >= 0.30,
+            "45-degree corner penetrated wall on tick {tick}: d1={d1}, d2={d2}, pos={p_acute:?}"
+        );
+
+        let p_right = app
+            .world()
+            .get::<Transform>(right_runner)
+            .expect("right runner must exist")
+            .translation;
+        let s_right = app
+            .world()
+            .get::<KccState>(right_runner)
+            .expect("right state must exist");
+        assert!(
+            p_right.is_finite() && s_right.last_effective_translation.is_finite(),
+            "90-degree corner produced NaN/Inf on tick {tick}"
+        );
+        assert!(
+            p_right.x <= 1.72 && p_right.z <= 21.72,
+            "90-degree corner penetrated wall on tick {tick}: pos={p_right:?}"
+        );
+    }
+
+    // Inject a NaN input tick and verify KCC sanitizes it without corrupting pose.
+    if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(acute_runner) {
+        input.desired_translation = Vec3::NAN;
+    }
+    app.step_fixed_ticks(1);
+    let wedged_acute = app
+        .world()
+        .get::<Transform>(acute_runner)
+        .expect("acute runner must exist")
+        .translation;
+    assert!(
+        wedged_acute.is_finite(),
+        "NaN input must not corrupt acute runner pose"
+    );
+
+    // Phase 2: steer out of both corners and verify zero lockup.
+    for _ in 0..40 {
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(acute_runner) {
+            input.desired_translation = Vec3::new(-0.08, -0.04, -0.02);
+        }
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(right_runner) {
+            input.desired_translation = Vec3::new(-0.08, -0.04, 0.0);
+        }
+        app.step_fixed_ticks(1);
+    }
+
+    let escaped_acute = app
+        .world()
+        .get::<Transform>(acute_runner)
+        .expect("acute runner must exist")
+        .translation;
+    let escaped_right = app
+        .world()
+        .get::<Transform>(right_runner)
+        .expect("right runner must exist")
+        .translation;
+    assert!(
+        escaped_acute.is_finite() && escaped_acute.x < wedged_acute.x - 1.5,
+        "character stuck in 45-degree corner: wedged={wedged_acute:?}, escaped={escaped_acute:?}"
+    );
+    assert!(
+        escaped_right.is_finite() && escaped_right.x < 0.0,
+        "character must exit 90-degree corner without getting stuck: escaped={escaped_right:?}"
+    );
+}
+
+#[test]
+fn kcc_counter_moving_platforms_seamless_handoff_and_bit_exact_determinism() {
+    type HandoffRunOutput = ([u32; 3], Vec<u8>, [u8; 32]);
+
+    let run_handoff = || -> HandoffRunOutput {
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+
+        // Platform A moves in +X; adjacent Platform B moves in -X (seam at z = 1.5).
+        let plat_a = app.world_mut().spawn((
+            Transform::from_xyz(0.0, 0.0, 0.0),
+            RigidBody::kinematic_position(),
+            Collider::cuboid(3.0, 0.2, 1.5),
+        ));
+        let plat_b = app.world_mut().spawn((
+            Transform::from_xyz(0.0, 0.0, 3.0),
+            RigidBody::kinematic_position(),
+            Collider::cuboid(3.0, 0.2, 1.5),
+        ));
+        let player = spawn_kcc_character(
+            app.world_mut(),
+            Vec3::new(0.0, 1.12, 0.5),
+            KccConfig::default(),
+        );
+        app.initialize();
+
+        // Build broadphase and settle onto Platform A.
+        app.step_fixed_ticks(1);
+        for _ in 0..2 {
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
+                input.desired_translation = Vec3::new(0.0, -0.05, 0.0);
+            }
+            app.step_fixed_ticks(1);
+        }
+
+        let mut tick_idx = 0_u32;
+        let advance_platforms = |app: &mut EngineApp, step: u32| {
+            let offset = 0.03 * (step as f32);
+            if let Ok(mut ta) = app.world_mut().get_mut::<Transform>(plat_a) {
+                ta.translation.x = offset;
+            }
+            if let Ok(mut tb) = app.world_mut().get_mut::<Transform>(plat_b) {
+                tb.translation.x = -offset;
+            }
+            app.dirty_mut().mark(DirtyDomain::Transform, plat_a);
+            app.dirty_mut().mark(DirtyDomain::Transform, plat_b);
+        };
+
+        // Phase 1: stand still on Platform A for 15 ticks and verify +X carry.
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
+            input.desired_translation = Vec3::ZERO;
+        }
+        let rel_a0 = app
+            .world()
+            .get::<Transform>(player)
+            .expect("player must exist")
+            .translation
+            - app
+                .world()
+                .get::<Transform>(plat_a)
+                .expect("plat_a must exist")
+                .translation;
+        for _ in 0..15 {
+            tick_idx += 1;
+            advance_platforms(&mut app, tick_idx);
+            app.step_fixed_ticks(1);
+            let st = app
+                .world()
+                .get::<KccState>(player)
+                .expect("player state must exist");
+            assert!(st.grounded, "must stay grounded on Platform A");
+            assert_eq!(
+                st.support_entity(),
+                Some(plat_a),
+                "support entity must be Platform A during Phase 1"
+            );
+            let drift = ((app
+                .world()
+                .get::<Transform>(player)
+                .expect("player must exist")
+                .translation
+                - app
+                    .world()
+                    .get::<Transform>(plat_a)
+                    .expect("plat_a must exist")
+                    .translation)
+                - rel_a0)
+                .length();
+            assert!(
+                drift <= 0.03,
+                "Platform A carry drift must stay <= 0.03m, got {drift}"
+            );
+        }
+
+        // Phase 2: walk in +Z across the seam from Platform A onto counter-moving Platform B.
+        for _ in 0..25 {
+            tick_idx += 1;
+            advance_platforms(&mut app, tick_idx);
+            if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
+                input.desired_translation = Vec3::new(0.0, -0.04, 0.08);
+            }
+            app.step_fixed_ticks(1);
+            let st = app
+                .world()
+                .get::<KccState>(player)
+                .expect("player state must exist");
+            assert!(
+                st.grounded,
+                "must stay grounded while crossing seam from Platform A to Platform B"
+            );
+        }
+
+        assert_eq!(
+            app.world()
+                .get::<KccState>(player)
+                .expect("player state must exist")
+                .support_entity(),
+            Some(plat_b),
+            "support entity must switch cleanly to Platform B after crossing seam"
+        );
+
+        // Phase 3: stand still on counter-moving Platform B for 25 ticks and verify -X carry.
+        if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
+            input.desired_translation = Vec3::ZERO;
+        }
+        let start_b_x = app
+            .world()
+            .get::<Transform>(player)
+            .expect("player must exist")
+            .translation
+            .x;
+        let rel_b0 = app
+            .world()
+            .get::<Transform>(player)
+            .expect("player must exist")
+            .translation
+            - app
+                .world()
+                .get::<Transform>(plat_b)
+                .expect("plat_b must exist")
+                .translation;
+        for _ in 0..25 {
+            tick_idx += 1;
+            advance_platforms(&mut app, tick_idx);
+            app.step_fixed_ticks(1);
+            let st = app
+                .world()
+                .get::<KccState>(player)
+                .expect("player state must exist");
+            assert!(st.grounded, "must stay grounded on Platform B");
+            assert_eq!(
+                st.support_entity(),
+                Some(plat_b),
+                "support entity must remain Platform B during Phase 3"
+            );
+            let drift = ((app
+                .world()
+                .get::<Transform>(player)
+                .expect("player must exist")
+                .translation
+                - app
+                    .world()
+                    .get::<Transform>(plat_b)
+                    .expect("plat_b must exist")
+                    .translation)
+                - rel_b0)
+                .length();
+            assert!(
+                drift <= 0.03,
+                "Platform B counter-moving carry drift must stay <= 0.03m, got {drift}"
+            );
+        }
+
+        let end_pos = app
+            .world()
+            .get::<Transform>(player)
+            .expect("player must exist")
+            .translation;
+        assert!(
+            end_pos.x < start_b_x - 0.65,
+            "character must move -X on Platform B: start_x={start_b_x}, end_x={}",
+            end_pos.x
+        );
+
+        let kcc_bytes = app
+            .world()
+            .get::<KccState>(player)
+            .expect("player state must exist")
+            .to_snapshot_bytes()
+            .expect("kcc snapshot must serialize");
+        let hash = app
+            .resources()
+            .get::<PhysicsWorld>()
+            .expect("physics world must exist")
+            .state_hash()
+            .expect("physics state hash must compute");
+        (
+            [
+                end_pos.x.to_bits(),
+                end_pos.y.to_bits(),
+                end_pos.z.to_bits(),
+            ],
+            kcc_bytes,
+            hash,
+        )
+    };
+
+    let run_a = run_handoff();
+    let run_b = run_handoff();
+    assert_eq!(
+        run_a, run_b,
+        "counter-moving platform handoff must be bit-identical across runs"
+    );
+}
