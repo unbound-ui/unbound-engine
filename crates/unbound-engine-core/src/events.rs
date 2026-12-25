@@ -527,7 +527,8 @@ impl EventRegistry {
         max_capacity: Option<usize>,
         policy: EventOverflowPolicy,
     ) {
-        self.bus_mut::<T>().set_overflow_policy(max_capacity, policy);
+        self.bus_mut::<T>()
+            .set_overflow_policy(max_capacity, policy);
     }
 
     /// 发送一条类型化事件；若对应通道尚未注册则自动创建。
@@ -630,7 +631,8 @@ impl PieParticipant for EventRegistry {
 
     fn restore_pie_snapshot(&mut self) {
         if let Some(snapshot) = self.pie_snapshot.take() {
-            self.buses.retain(|type_id, _| snapshot.contains_key(type_id));
+            self.buses
+                .retain(|type_id, _| snapshot.contains_key(type_id));
             for (type_id, (max_capacity, policy)) in snapshot {
                 if let Some(bus) = self.buses.get_mut(&type_id) {
                     bus.set_policy_config(max_capacity, policy);

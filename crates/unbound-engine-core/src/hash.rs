@@ -58,7 +58,7 @@ pub fn hex_to_hash(hex: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0_u8; 32];
-    for (idx, chunk) in bytes.chunks_exact(2).enumerate() {
+    for (idx, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
         let hi = decode_hex_nibble(chunk[0])?;
         let lo = decode_hex_nibble(chunk[1])?;
         out[idx] = (hi << 4) | lo;
@@ -784,8 +784,7 @@ impl WorldHashDiagnostic {
             let _ = write!(out, " first_divergent={}", first.as_str());
         }
         for diff in &self.divergent_layers {
-            let _ = write!(out, "
-  - {}", diff.summary_line());
+            let _ = write!(out, "\n  - {}", diff.summary_line());
         }
         out
     }
@@ -1147,7 +1146,10 @@ mod tests {
         );
         assert_eq!(super::hex_to_hash(""), None);
         assert_eq!(super::hex_to_hash("zzzz"), None);
-        assert_eq!(HashLayer::from_str_name("rng_clock"), Some(HashLayer::RngClock));
+        assert_eq!(
+            HashLayer::from_str_name("rng_clock"),
+            Some(HashLayer::RngClock)
+        );
         assert_eq!(HashLayer::from_str_name("unknown_layer"), None);
     }
 }

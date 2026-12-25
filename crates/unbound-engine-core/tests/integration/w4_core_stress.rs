@@ -77,7 +77,9 @@ fn ten_thousand_entities_scheduler_and_dirty_set_churn_stays_deterministic() {
             let mut to_despawn = Vec::new();
             let mut updated_entities = Vec::new();
 
-            let entities = ctx.world.query_entities_sorted::<(&StressPos, &StressVel)>();
+            let entities = ctx
+                .world
+                .query_entities_sorted::<(&StressPos, &StressVel)>();
             for (idx, &entity) in entities.iter().enumerate() {
                 if idx % 20 == (tick as usize % 20) {
                     if let Ok(mut pos) = ctx.world.get_mut::<StressPos>(entity) {
@@ -97,7 +99,8 @@ fn ten_thousand_entities_scheduler_and_dirty_set_churn_stays_deterministic() {
                 }
             }
 
-            ctx.dirty.mark_many(DirtyDomain::Transform, updated_entities);
+            ctx.dirty
+                .mark_many(DirtyDomain::Transform, updated_entities);
             let merged = ctx.dirty.merge_take(&mut worker_dirty);
             assert!(worker_dirty.is_all_empty());
 
@@ -220,10 +223,8 @@ fn event_bus_burst_overflow_ring_backpressure_and_pie_zero_residual() {
     // 3. 多轮 PIE 进出：通过 dyn PieParticipant 验证 EventRegistry + DirtySet 零残留回滚。
     let mut registry = EventRegistry::new();
     registry.register_with_policy::<BurstRingEvent>(Some(CAP), EventOverflowPolicy::DropOldest);
-    registry.register_with_policy::<BurstBackpressureEvent>(
-        Some(CAP),
-        EventOverflowPolicy::DropNewest,
-    );
+    registry
+        .register_with_policy::<BurstBackpressureEvent>(Some(CAP), EventOverflowPolicy::DropNewest);
 
     let mut dirty = DirtySet::new();
     let mut world = unbound_engine_core::World::new();
@@ -256,7 +257,11 @@ fn event_bus_burst_overflow_ring_backpressure_and_pie_zero_residual() {
 
         dirty.mark_domains(
             pie_only_entity,
-            [DirtyDomain::Render, DirtyDomain::Physics, DirtyDomain::Custom(5)],
+            [
+                DirtyDomain::Render,
+                DirtyDomain::Physics,
+                DirtyDomain::Custom(5),
+            ],
         );
 
         assert_ne!(registry.state_hash(), baseline_events_hash);
@@ -282,7 +287,10 @@ fn event_bus_burst_overflow_ring_backpressure_and_pie_zero_residual() {
         assert_eq!(ring_bus.overflow_policy(), EventOverflowPolicy::DropOldest);
 
         assert_eq!(dirty.state_hash(), baseline_dirty_hash);
-        assert_eq!(dirty.entities(DirtyDomain::Transform), vec![baseline_entity]);
+        assert_eq!(
+            dirty.entities(DirtyDomain::Transform),
+            vec![baseline_entity]
+        );
         assert!(dirty.is_empty(DirtyDomain::Custom(5)));
     }
 }
@@ -327,7 +335,9 @@ fn execute_deterministic_dual_run(seed: u64) -> DeterminismRunSnapshot {
                 .get::<DeterministicRng>()
                 .expect("rng resource");
 
-            let entities = ctx.world.query_entities_sorted::<(&StressPos, &StressVel)>();
+            let entities = ctx
+                .world
+                .query_entities_sorted::<(&StressPos, &StressVel)>();
             let mut local_dirty = DirtySet::new();
             for (i, &entity) in entities.iter().enumerate() {
                 if i % 8 == (tick as usize % 8) {
@@ -501,7 +511,11 @@ fn malformed_and_edge_inputs_never_panic_across_core_primitives() {
 
     // 4. LayeredWorldHash / Blake3Hasher / hex_to_hash / HashLayer::from_str_name 畸形输入清洗。
     let mut h1 = Blake3Hasher::new();
-    h1.write_transform(&Transform::from_xyz(-0.0, f32::NAN, f32::from_bits(0x7FA0_0001)));
+    h1.write_transform(&Transform::from_xyz(
+        -0.0,
+        f32::NAN,
+        f32::from_bits(0x7FA0_0001),
+    ));
     let mut h2 = Blake3Hasher::new();
     h2.write_transform(&Transform::from_xyz(
         0.0,
