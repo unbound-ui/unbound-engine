@@ -4,6 +4,7 @@ pub mod backend;
 pub mod bus;
 pub mod command;
 pub mod output;
+pub mod reverb;
 pub mod service;
 pub mod synth;
 pub mod telemetry;
@@ -20,10 +21,17 @@ pub use command::{
     AttenuationCurve, AudioCommand, AudioCommandEvent, AudioFormat, AudioListenerState,
     AudioOcclusionParams, AudioPlayRequest, AudioRouting, AudioSource,
     DEFAULT_OCCLUDED_LPF_CUTOFF_HZ, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, LoopConfig,
-    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, STATIC_SFX_MAX_SECS, STREAMING_BGM_MIN_SECS,
-    SpatialAudioParams, SpatialGainEvaluation, evaluate_spatial_gain,
+    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, MultiListenerEvaluation, STATIC_SFX_MAX_SECS,
+    STREAMING_BGM_MIN_SECS, SpatialAudioParams, SpatialGainEvaluation,
+    evaluate_multi_listener_spatial_gain, evaluate_spatial_gain,
 };
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
+pub use reverb::{
+    AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
+    DEFAULT_REVERB_SMOOTHING_SECS, MultiObstacleEvaluation, OcclusionSmoother, ReverbBlendResult,
+    ReverbPresetParams, ReverbZone, ReverbZoneShape, ReverbZoneSmoother, aggregate_obstacles,
+    evaluate_reverb_zones,
+};
 pub use service::{
     AudioConsumeSystem, AudioDriver, AudioOcclusionState, AudioPieSnapshot, AudioPlayOutcome,
     AudioPlaybackHandle, AudioPlugin, AudioService, AudioServiceConfig, DEFAULT_AUDIO_RNG_SEED,
@@ -61,7 +69,22 @@ impl AudioMixerState {
         if self.muted {
             return 0.0;
         }
-        self.master_volume.clamp(0.0, 1.0) * self.sfx_volume.clamp(0.0, 1.0)
+        let master = if self.master_volume.is_finite() {
+            self.master_volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let sfx = if self.sfx_volume.is_finite() {
+            self.sfx_volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gain = master * sfx;
+        if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 
     /// 安全设置主音量并钳制至 `0.0..=1.0`。

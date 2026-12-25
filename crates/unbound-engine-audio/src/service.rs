@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Mutex;
 
-use unbound_engine_core::{DeterministicRng, EngineApp, Plugin, Stage, System, SystemContext};
+use unbound_engine_core::{
+    DeterministicRng, EngineApp, Plugin, Stage, System, SystemContext, Vec3,
+};
 
 use crate::AudioMixerState;
 use crate::backend::{
@@ -14,9 +16,15 @@ use crate::backend::{
 use crate::bus::{AudioBus, AudioBusPolicy, MasterDynamicsConfig};
 use crate::command::{
     AudioCommand, AudioCommandEvent, AudioListenerState, AudioOcclusionParams, AudioPlayRequest,
-    AudioRouting, AudioSource, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, evaluate_spatial_gain,
+    AudioRouting, AudioSource, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+    evaluate_multi_listener_spatial_gain,
 };
 use crate::is_headless_ci_environment;
+use crate::reverb::{
+    AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
+    DEFAULT_REVERB_SMOOTHING_SECS, OcclusionSmoother, ReverbBlendResult, ReverbPresetParams,
+    ReverbZone, ReverbZoneShape, ReverbZoneSmoother, aggregate_obstacles, evaluate_reverb_zones,
+};
 use crate::synth::{DEFAULT_SAMPLE_RATE_HZ, ProceduralSynth, SfxPatch};
 use crate::telemetry::{AudioRejectionReason, AudioTelemetry, PlayedAudioRecord};
 
@@ -173,17 +181,37 @@ impl AudioServiceConfig {
     }
 }
 
-/// PIE 进入前捕获的音频服务可恢复状态快照（供 Wave-2c 装配 9 类 PIE 零泄漏验证）。
+/// PIE 进入前捕获的音频服务可恢复状态快照（供 PIE 零泄漏清场与哈希精确还原）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioPieSnapshot {
     /// 编辑态全局混音状态。
     pub mixer: AudioMixerState,
-    /// 编辑态 3D 听众状态。
+    /// 编辑态主 3D 听众状态。
     pub listener: AudioListenerState,
+    /// 编辑态次级 3D 听众表。
+    pub secondary_listeners: BTreeMap<u32, AudioListenerState>,
     /// 编辑态受控 RNG 内部状态。
     pub rng_state: u64,
     /// 编辑态各语义总线策略。
     pub bus_policies: BTreeMap<AudioBus, AudioBusPolicy>,
+    /// 编辑态单独静音的语义总线集合。
+    pub muted_buses: BTreeSet<AudioBus>,
+    /// 编辑态空间混响区注册表。
+    pub reverb_zones: BTreeMap<u64, ReverbZone>,
+    /// 编辑态默认回退混响参数。
+    pub reverb_fallback: ReverbPresetParams,
+    /// 编辑态当前平滑混响状态。
+    pub reverb_state: ReverbPresetParams,
+    /// 编辑态当前主导混响区标识。
+    pub dominant_reverb_zone_id: Option<u64>,
+    /// 编辑态混响平滑时间常数（秒）。
+    pub reverb_smoothing_time_secs: f32,
+    /// 编辑态下一个确定性声部编号。
+    pub next_voice_id: u64,
+    /// 编辑态最近一次推进的仿真刻。
+    pub last_sim_tick: Option<u64>,
+    /// 编辑态主听众瞬时速度向量。
+    pub listener_velocity: Vec3,
 }
 
 /// Active per-voice occlusion state tracked for headless telemetry and PIE cleanup.
@@ -259,6 +287,14 @@ pub struct AudioService {
     config: AudioServiceConfig,
     mixer: AudioMixerState,
     listener: AudioListenerState,
+    secondary_listeners: BTreeMap<u32, AudioListenerState>,
+    last_listener_position: Vec3,
+    listener_velocity: Vec3,
+    last_sim_tick: Option<u64>,
+    muted_buses: BTreeSet<AudioBus>,
+    reverb_zones: BTreeMap<u64, ReverbZone>,
+    reverb_fallback: ReverbPresetParams,
+    reverb_smoother: ReverbZoneSmoother,
     synth: ProceduralSynth,
     rng: DeterministicRng,
     backend_kind: AudioBackendKind,
@@ -266,6 +302,7 @@ pub struct AudioService {
     next_voice_id: u64,
     active_voices: BTreeMap<u64, ActiveVoiceEntry>,
     active_occlusion_states: BTreeMap<u64, AudioOcclusionState>,
+    active_occlusion_smoothers: BTreeMap<u64, (OcclusionSmoother, AudioOcclusionParams)>,
     cooldown_last_played_ms: BTreeMap<(AudioBus, String), u64>,
     processed_event_keys: BTreeSet<(u64, u32)>,
     telemetry: AudioTelemetry,
@@ -317,11 +354,23 @@ impl AudioService {
             config,
             mixer: AudioMixerState::default(),
             listener: AudioListenerState::default(),
+            secondary_listeners: BTreeMap::new(),
+            last_listener_position: Vec3::ZERO,
+            listener_velocity: Vec3::ZERO,
+            last_sim_tick: None,
+            muted_buses: BTreeSet::new(),
+            reverb_zones: BTreeMap::new(),
+            reverb_fallback: ReverbPresetParams::dry(),
+            reverb_smoother: ReverbZoneSmoother::new(
+                ReverbPresetParams::dry(),
+                DEFAULT_REVERB_SMOOTHING_SECS,
+            ),
             backend_kind,
             backend: Mutex::new(backend),
             next_voice_id: 1,
             active_voices: BTreeMap::new(),
             active_occlusion_states: BTreeMap::new(),
+            active_occlusion_smoothers: BTreeMap::new(),
             cooldown_last_played_ms: BTreeMap::new(),
             processed_event_keys: BTreeSet::new(),
             telemetry: AudioTelemetry::default(),
@@ -403,14 +452,152 @@ impl AudioService {
         self.listener
     }
 
-    /// Updates 3D listener state, ignoring and counting non-finite vectors.
+    /// 更新主 3D 听众状态；过滤非有限向量并正交修复退化朝向，统计畸形输入。
     pub fn set_listener(&mut self, listener: AudioListenerState) {
-        if listener.position.is_finite() && listener.forward.is_finite() && listener.up.is_finite()
+        if !listener.position.is_finite()
+            || !listener.forward.is_finite()
+            || !listener.up.is_finite()
         {
+            self.telemetry.record_malformed_spatial();
+            return;
+        }
+        if listener.is_valid() {
             self.listener = listener;
+        } else if let Some(clean) = listener.sanitized() {
+            self.telemetry.record_malformed_spatial();
+            self.listener = clean;
         } else {
             self.telemetry.record_malformed_spatial();
         }
+    }
+
+    /// 返回主听众最近一次固定步长推进计算出的确定性移动速度（米/秒，零 NaN/±Inf）。
+    #[must_use]
+    pub const fn listener_velocity(&self) -> Vec3 {
+        self.listener_velocity
+    }
+
+    /// 新增或更新次级 3D 听众（`listener_id == 0` 自动路由至主听众）。
+    pub fn set_secondary_listener(&mut self, listener_id: u32, listener: AudioListenerState) {
+        if listener_id == 0 {
+            self.set_listener(listener);
+            return;
+        }
+        if !listener.position.is_finite()
+            || !listener.forward.is_finite()
+            || !listener.up.is_finite()
+        {
+            self.telemetry.record_malformed_spatial();
+            return;
+        }
+        if listener.is_valid() {
+            self.secondary_listeners.insert(listener_id, listener);
+        } else if let Some(clean) = listener.sanitized() {
+            self.telemetry.record_malformed_spatial();
+            self.secondary_listeners.insert(listener_id, clean);
+        } else {
+            self.telemetry.record_malformed_spatial();
+        }
+    }
+
+    /// 移除指定次级 3D 听众。
+    pub fn remove_secondary_listener(&mut self, listener_id: u32) -> bool {
+        self.secondary_listeners.remove(&listener_id).is_some()
+    }
+
+    /// 清空全部次级 3D 听众（保留主听众）。
+    pub fn clear_secondary_listeners(&mut self) {
+        self.secondary_listeners.clear();
+    }
+
+    /// 返回当前注册的听众总数（含主听众，至少为 `1`）。
+    #[must_use]
+    pub fn listener_count(&self) -> usize {
+        1 + self.secondary_listeners.len()
+    }
+
+    /// 返回次级听众只读映射。
+    #[must_use]
+    pub const fn secondary_listeners(&self) -> &BTreeMap<u32, AudioListenerState> {
+        &self.secondary_listeners
+    }
+
+    /// 单独静音或取消静音指定语义总线并同步到底层后端。
+    pub fn set_bus_muted(&mut self, bus: AudioBus, muted: bool) {
+        if muted {
+            self.muted_buses.insert(bus);
+        } else {
+            self.muted_buses.remove(&bus);
+        }
+        let target_gain = if muted {
+            0.0
+        } else {
+            self.bus_policy(bus).volume
+        };
+        if let Ok(mut guard) = self.backend.lock() {
+            guard.set_bus_volume(bus, target_gain);
+        }
+    }
+
+    /// 查询指定语义总线是否被单独静音。
+    #[must_use]
+    pub fn is_bus_muted(&self, bus: AudioBus) -> bool {
+        self.muted_buses.contains(&bus)
+    }
+
+    /// 新增或更新空间混响区；若参数畸形则记录遥测并在几何体有效时清洗注册。
+    pub fn upsert_reverb_zone(&mut self, mut zone: ReverbZone) -> bool {
+        if zone.has_malformed_params() {
+            self.telemetry.record_sanitized_input();
+        }
+        if zone.shape.has_malformed_params() {
+            return false;
+        }
+        zone.params = zone.params.sanitized();
+        self.reverb_zones.insert(zone.zone_id, zone);
+        true
+    }
+
+    /// 移除指定空间混响区。
+    pub fn remove_reverb_zone(&mut self, zone_id: u64) -> bool {
+        self.reverb_zones.remove(&zone_id).is_some()
+    }
+
+    /// 清空所有空间混响区。
+    pub fn clear_reverb_zones(&mut self) {
+        self.reverb_zones.clear();
+    }
+
+    /// 返回已注册空间混响区数量。
+    #[must_use]
+    pub fn reverb_zone_count(&self) -> usize {
+        self.reverb_zones.len()
+    }
+
+    /// 返回当前平滑后的空间混响声学参数。
+    #[must_use]
+    pub const fn reverb_state(&self) -> ReverbPresetParams {
+        self.reverb_smoother.current()
+    }
+
+    /// 返回当前主导空间混响区标识。
+    #[must_use]
+    pub const fn dominant_reverb_zone_id(&self) -> Option<u64> {
+        self.reverb_smoother.dominant_zone_id()
+    }
+
+    /// 设置混响区时间平滑过渡常数（秒）。
+    pub fn set_reverb_smoothing_time_secs(&mut self, secs: f32) {
+        if !secs.is_finite() || secs < 0.0 {
+            self.telemetry.record_sanitized_input();
+        }
+        self.reverb_smoother.set_smoothing_time_secs(secs);
+    }
+
+    /// 在指定世界坐标处瞬时评估多混响区优先级混合结果（不推进平滑器）。
+    #[must_use]
+    pub fn evaluate_reverb_at(&self, position: Vec3) -> ReverbBlendResult {
+        evaluate_reverb_zones(self.reverb_zones.values(), position, self.reverb_fallback)
     }
 
     /// 查询指定语义总线的当前策略。
@@ -433,8 +620,13 @@ impl AudioService {
         }
         let clean = policy.sanitized();
         self.config.bus_policies.insert(bus, clean);
+        let backend_gain = if self.muted_buses.contains(&bus) {
+            0.0
+        } else {
+            clean.volume
+        };
         if let Ok(mut guard) = self.backend.lock() {
-            guard.set_bus_volume(bus, clean.volume);
+            guard.set_bus_volume(bus, backend_gain);
         }
     }
 
@@ -523,6 +715,10 @@ impl AudioService {
             suggested_lpf_cutoff_hz: clean.evaluate_lpf_cutoff_hz(),
         };
         self.active_occlusion_states.insert(voice_id, state);
+        if let Some((smoother, params)) = self.active_occlusion_smoothers.get_mut(&voice_id) {
+            smoother.snap(clean.occlusion, 0.0);
+            *params = clean;
+        }
         self.telemetry
             .record_occlusion(state.occlusion_factor, state.suggested_lpf_cutoff_hz);
         if let Ok(mut guard) = self.backend.lock() {
@@ -535,23 +731,180 @@ impl AudioService {
         Some(state)
     }
 
-    /// Returns whether runtime state is PIE-clean (zero voices, occlusion, cooldowns, dedup keys).
+    /// 基于多障碍物遮挡/阻挡采样更新活跃声部的平滑滤波目标（在后续 `advance_sim_tick` 期间平滑收敛）。
+    pub fn set_voice_obstacles(
+        &mut self,
+        voice_id: u64,
+        obstacles: &[AudioObstacleSample],
+        base_params: Option<AudioOcclusionParams>,
+    ) -> Option<AudioOcclusionState> {
+        if !self.active_voices.contains_key(&voice_id) {
+            return None;
+        }
+        if obstacles
+            .iter()
+            .any(AudioObstacleSample::has_malformed_params)
+        {
+            self.telemetry.record_sanitized_input();
+        }
+        if base_params.is_some_and(|p| p.has_malformed_params()) {
+            self.telemetry.record_sanitized_input();
+        }
+        let aggregated = aggregate_obstacles(obstacles);
+        let initial_occ = self
+            .active_occlusion_states
+            .get(&voice_id)
+            .map_or(0.0, |s| s.occlusion_factor);
+        let base = base_params.unwrap_or_default().sanitized();
+        let (smoother, stored_params) = self
+            .active_occlusion_smoothers
+            .entry(voice_id)
+            .or_insert_with(|| {
+                (
+                    OcclusionSmoother::new(
+                        initial_occ,
+                        0.0,
+                        DEFAULT_OCCLUSION_ATTACK_SECS,
+                        DEFAULT_OCCLUSION_RELEASE_SECS,
+                    ),
+                    base,
+                )
+            });
+        *stored_params = base;
+        smoother.set_targets(aggregated.occlusion, aggregated.obstruction);
+        let direct = smoother.combined_direct_factor();
+        let eval_params = AudioOcclusionParams {
+            occlusion: direct,
+            ..*stored_params
+        }
+        .sanitized();
+        let state = AudioOcclusionState {
+            occlusion_factor: eval_params.occlusion,
+            occlusion_gain: eval_params.evaluate_gain_scale(),
+            suggested_lpf_cutoff_hz: eval_params.evaluate_lpf_cutoff_hz(),
+        };
+        self.active_occlusion_states.insert(voice_id, state);
+        Some(state)
+    }
+
+    /// 返回指定声部当前的混响发送保留倍率（纯阻挡保留绕射混响，遮挡衰减混响发送）。
+    #[must_use]
+    pub fn voice_reverb_send_scale(&self, voice_id: u64) -> f32 {
+        if let Some((smoother, _)) = self.active_occlusion_smoothers.get(&voice_id) {
+            return smoother.reverb_send_scale();
+        }
+        if let Some(state) = self.active_occlusion_states.get(&voice_id) {
+            return (1.0 - state.occlusion_factor).clamp(0.0, 1.0);
+        }
+        1.0
+    }
+
+    /// 返回当前运行时状态是否已达 PIE 零残留洁净态（零活跃声部、遮挡/平滑态、冷却表与去重键）。
     #[must_use]
     pub fn is_pie_clean(&self) -> bool {
         self.active_voices.is_empty()
             && self.active_occlusion_states.is_empty()
+            && self.active_occlusion_smoothers.is_empty()
             && self.cooldown_last_played_ms.is_empty()
             && self.processed_event_keys.is_empty()
     }
 
-    /// 捕获进入 PIE 前的可恢复音频服务快照（供 Wave-2c 装配 PIE 零泄漏回滚）。
+    /// 计算 `AudioService` 全部确定性状态（混音、听众、总线、混响、声部、遮挡、冷却与去重表）的 64 位 FNV-1a 哈希。
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        hash_f32(&mut h, self.mixer.master_volume);
+        hash_f32(&mut h, self.mixer.sfx_volume);
+        hash_u8(&mut h, u8::from(self.mixer.muted));
+
+        hash_listener(&mut h, self.listener);
+        hash_u64(&mut h, self.secondary_listeners.len() as u64);
+        for (&id, &state) in &self.secondary_listeners {
+            hash_u32(&mut h, id);
+            hash_listener(&mut h, state);
+        }
+        hash_vec3(&mut h, self.listener_velocity);
+        hash_option_u64(&mut h, self.last_sim_tick);
+
+        hash_u64(&mut h, self.rng.state());
+        hash_u64(&mut h, self.next_voice_id);
+
+        for bus in AudioBus::ALL {
+            let p = self.bus_policy(bus);
+            hash_u8(&mut h, bus.priority());
+            hash_u64(&mut h, p.max_polyphony as u64);
+            hash_u32(&mut h, p.cooldown_ms);
+            hash_u64(&mut h, p.max_same_cue as u64);
+            hash_u32(&mut h, p.fade_out_ms);
+            hash_f32(&mut h, p.pitch_jitter_ratio);
+            hash_f32(&mut h, p.volume);
+            hash_u8(&mut h, u8::from(self.muted_buses.contains(&bus)));
+        }
+
+        hash_reverb_params(&mut h, self.reverb_fallback);
+        hash_reverb_params(&mut h, self.reverb_smoother.current());
+        hash_option_u64(&mut h, self.reverb_smoother.dominant_zone_id());
+        hash_f32(&mut h, self.reverb_smoother.smoothing_time_secs());
+        hash_u64(&mut h, self.reverb_zones.len() as u64);
+        for (&zone_id, zone) in &self.reverb_zones {
+            hash_u64(&mut h, zone_id);
+            hash_i32(&mut h, zone.priority);
+            hash_u8(&mut h, u8::from(zone.enabled));
+            hash_reverb_shape(&mut h, zone.shape);
+            hash_reverb_params(&mut h, zone.params);
+        }
+
+        hash_u64(&mut h, self.active_voices.len() as u64);
+        for (&vid, entry) in &self.active_voices {
+            hash_u64(&mut h, vid);
+            hash_bytes(&mut h, entry.cue_id.as_bytes());
+            hash_u8(&mut h, entry.bus.priority());
+            hash_u64(&mut h, entry.started_at_ms);
+            hash_option_u64(&mut h, entry.expires_at_ms);
+        }
+
+        hash_u64(&mut h, self.active_occlusion_states.len() as u64);
+        for (&vid, state) in &self.active_occlusion_states {
+            hash_u64(&mut h, vid);
+            hash_f32(&mut h, state.occlusion_factor);
+            hash_f32(&mut h, state.occlusion_gain);
+            hash_f32(&mut h, state.suggested_lpf_cutoff_hz);
+        }
+
+        hash_u64(&mut h, self.cooldown_last_played_ms.len() as u64);
+        for ((bus, cue), &ts) in &self.cooldown_last_played_ms {
+            hash_u8(&mut h, bus.priority());
+            hash_bytes(&mut h, cue.as_bytes());
+            hash_u64(&mut h, ts);
+        }
+
+        hash_u64(&mut h, self.processed_event_keys.len() as u64);
+        for &(tick, seq) in &self.processed_event_keys {
+            hash_u64(&mut h, tick);
+            hash_u32(&mut h, seq);
+        }
+
+        h
+    }
+
+    /// 捕获进入 PIE 前的可恢复音频服务快照（供 PIE 零泄漏回滚与状态哈希精确还原）。
     #[must_use]
     pub fn capture_pie_snapshot(&self) -> AudioPieSnapshot {
         AudioPieSnapshot {
             mixer: self.mixer,
             listener: self.listener,
+            secondary_listeners: self.secondary_listeners.clone(),
             rng_state: self.rng.state(),
             bus_policies: self.config.bus_policies.clone(),
+            muted_buses: self.muted_buses.clone(),
+            reverb_zones: self.reverb_zones.clone(),
+            reverb_fallback: self.reverb_fallback,
+            reverb_state: self.reverb_smoother.current(),
+            dominant_reverb_zone_id: self.reverb_smoother.dominant_zone_id(),
+            reverb_smoothing_time_secs: self.reverb_smoother.smoothing_time_secs(),
+            next_voice_id: self.next_voice_id,
+            last_sim_tick: self.last_sim_tick,
+            listener_velocity: self.listener_velocity,
         }
     }
 
@@ -561,13 +914,69 @@ impl AudioService {
         self.clear_played_records();
     }
 
-    /// 退出 PIE 并无损还原编辑态音频快照（含混音音量、听众位姿、受控 RNG 与总线策略）。
+    /// 退出 PIE 并无损还原编辑态音频快照（含混音音量、静音总线、多听众位姿、混响区、受控 RNG 与总线策略）。
     pub fn restore_pie_snapshot(&mut self, snapshot: &AudioPieSnapshot) {
         self.reset_pie_runtime();
-        self.mixer = snapshot.mixer;
-        self.listener = snapshot.listener;
+
+        let mut restored_mixer = AudioMixerState::default();
+        restored_mixer.set_master_volume(snapshot.mixer.master_volume);
+        restored_mixer.set_sfx_volume(snapshot.mixer.sfx_volume);
+        restored_mixer.muted = snapshot.mixer.muted;
+        self.mixer = restored_mixer;
+
+        self.listener = if snapshot.listener.is_valid() {
+            snapshot.listener
+        } else {
+            snapshot.listener.sanitized().unwrap_or_default()
+        };
+        self.last_listener_position = self.listener.position;
+        self.listener_velocity = if snapshot.listener_velocity.is_finite() {
+            snapshot.listener_velocity
+        } else {
+            Vec3::ZERO
+        };
+
+        self.secondary_listeners.clear();
+        for (&id, &state) in &snapshot.secondary_listeners {
+            if id == 0 {
+                continue;
+            }
+            if state.is_valid() {
+                self.secondary_listeners.insert(id, state);
+            } else if let Some(clean) = state.sanitized() {
+                self.secondary_listeners.insert(id, clean);
+            }
+        }
+
         self.rng = DeterministicRng::new(snapshot.rng_state);
-        self.config.bus_policies = snapshot.bus_policies.clone();
+        self.next_voice_id = snapshot.next_voice_id.max(1);
+        self.last_sim_tick = snapshot.last_sim_tick;
+
+        self.config.bus_policies.clear();
+        for bus in AudioBus::ALL {
+            let policy = snapshot
+                .bus_policies
+                .get(&bus)
+                .copied()
+                .unwrap_or_else(|| bus.default_policy())
+                .sanitized();
+            self.config.bus_policies.insert(bus, policy);
+        }
+        self.muted_buses = snapshot.muted_buses.clone();
+
+        self.reverb_zones.clear();
+        for (&zone_id, zone) in &snapshot.reverb_zones {
+            if !zone.shape.has_malformed_params() {
+                let mut clean_zone = *zone;
+                clean_zone.params = clean_zone.params.sanitized();
+                self.reverb_zones.insert(zone_id, clean_zone);
+            }
+        }
+        self.reverb_fallback = snapshot.reverb_fallback.sanitized();
+        self.reverb_smoother =
+            ReverbZoneSmoother::new(snapshot.reverb_state, snapshot.reverb_smoothing_time_secs);
+        self.reverb_smoother
+            .reset(snapshot.reverb_state, snapshot.dominant_reverb_zone_id);
 
         let effective_master = if self.mixer.muted {
             0.0
@@ -577,7 +986,12 @@ impl AudioService {
         if let Ok(mut guard) = self.backend.lock() {
             guard.set_master_volume(effective_master);
             for (&bus, policy) in &self.config.bus_policies {
-                guard.set_bus_volume(bus, policy.volume);
+                let effective_bus = if self.muted_buses.contains(&bus) {
+                    0.0
+                } else {
+                    policy.volume
+                };
+                guard.set_bus_volume(bus, effective_bus);
             }
         }
     }
@@ -588,10 +1002,70 @@ impl AudioService {
         &self.synth
     }
 
-    /// 按确定性 `sim_tick` 回收已播放完毕的非循环声部。
+    /// 按确定性 `sim_tick` 回收已播放完毕的非循环声部，并推进混响区与多障碍物遮挡平滑滤波。
     pub fn advance_sim_tick(&mut self, sim_tick: u64) {
         let now_ms = self.sim_tick_to_ms(sim_tick);
         self.reap_expired_voices(now_ms);
+
+        let delta_ticks = match self.last_sim_tick {
+            Some(prev) => sim_tick.saturating_sub(prev),
+            None => u64::from(sim_tick > 0),
+        };
+        let dt_secs = (delta_ticks as f32 * self.config.fixed_dt_secs).clamp(0.0, 1.0);
+        if dt_secs > 1e-6 {
+            let delta_pos = self.listener.position - self.last_listener_position;
+            let vel = delta_pos / dt_secs;
+            self.listener_velocity = if vel.is_finite() { vel } else { Vec3::ZERO };
+        } else {
+            self.listener_velocity = Vec3::ZERO;
+        }
+        self.last_listener_position = self.listener.position;
+        self.last_sim_tick = Some(sim_tick);
+
+        if dt_secs > 0.0 {
+            if !self.reverb_zones.is_empty()
+                || self.reverb_smoother.current() != self.reverb_fallback
+                || self.reverb_smoother.dominant_zone_id().is_some()
+            {
+                let blended = evaluate_reverb_zones(
+                    self.reverb_zones.values(),
+                    self.listener.position,
+                    self.reverb_fallback,
+                );
+                let smoothed = self.reverb_smoother.step(blended, dt_secs);
+                self.telemetry
+                    .record_reverb(self.reverb_smoother.dominant_zone_id(), smoothed.wet_mix);
+            }
+
+            let mut updated_occlusions: Vec<(u64, AudioOcclusionState)> = Vec::new();
+            for (&voice_id, (smoother, base_params)) in &mut self.active_occlusion_smoothers {
+                let _ = smoother.step(dt_secs);
+                let direct = smoother.combined_direct_factor();
+                let eval_params = AudioOcclusionParams {
+                    occlusion: direct,
+                    ..*base_params
+                }
+                .sanitized();
+                let state = AudioOcclusionState {
+                    occlusion_factor: eval_params.occlusion,
+                    occlusion_gain: eval_params.evaluate_gain_scale(),
+                    suggested_lpf_cutoff_hz: eval_params.evaluate_lpf_cutoff_hz(),
+                };
+                updated_occlusions.push((voice_id, state));
+            }
+            for (voice_id, state) in updated_occlusions {
+                self.active_occlusion_states.insert(voice_id, state);
+                self.telemetry
+                    .record_occlusion(state.occlusion_factor, state.suggested_lpf_cutoff_hz);
+                if let Ok(mut guard) = self.backend.lock() {
+                    guard.set_voice_occlusion(
+                        voice_id,
+                        state.occlusion_factor,
+                        state.suggested_lpf_cutoff_hz,
+                    );
+                }
+            }
+        }
     }
 
     /// 通过统一门面播放一段 `synth.rs` 占位合成器配方。
@@ -664,9 +1138,14 @@ impl AudioService {
                         AudioRejectionReason::CulledByDistance,
                     ));
                 };
-                let Some(eval) = evaluate_spatial_gain(
+                let mut listeners = Vec::with_capacity(1 + self.secondary_listeners.len());
+                listeners.push((0_u32, self.listener));
+                for (&id, &state) in &self.secondary_listeners {
+                    listeners.push((id, state));
+                }
+                let Some(multi_eval) = evaluate_multi_listener_spatial_gain(
                     &clean_spatial,
-                    self.listener.position,
+                    &listeners,
                     request.occlusion,
                 ) else {
                     self.telemetry.culled_by_distance =
@@ -675,6 +1154,7 @@ impl AudioService {
                         AudioRejectionReason::CulledByDistance,
                     ));
                 };
+                let eval = multi_eval.evaluation;
                 let state = request.occlusion.map(|_| AudioOcclusionState {
                     occlusion_factor: eval.occlusion_factor,
                     occlusion_gain: eval.occlusion_gain,
@@ -724,19 +1204,7 @@ impl AudioService {
             return Ok(AudioPlayOutcome::Skipped(AudioRejectionReason::Cooldown));
         }
 
-        // 5. 同 Cue 并发上限与同总线 max_polyphony 淡出抢占（严禁低优先级抢占高优先级总线）。
-        self.enforce_polyphony_guardrails(request.bus, &request.cue_id, policy);
-
-        // 6. 受控 DeterministicRng 音高微抖动。
-        let jitter = if request.apply_pitch_jitter && policy.pitch_jitter_ratio > 0.0 {
-            self.rng
-                .range_f32(-policy.pitch_jitter_ratio, policy.pitch_jitter_ratio)
-        } else {
-            0.0
-        };
-        let effective_pitch = (request.pitch * (1.0 + jitter)).clamp(0.25, 4.0);
-
-        // 7. 静态 (<5s) / 流式 (>10s) 路由与 synth.rs 占位合成器统一渲染。
+        // 5. 静态 (<5s) / 流式 (>10s) 路由与输入源预校验/渲染（前置校验避免空采样误抢占活跃声部或推进 RNG）。
         let routing = request.source.resolve_routing(request.bus);
         if request
             .duration_override_secs
@@ -789,6 +1257,18 @@ impl AudioService {
             }
             AudioSource::File { path, .. } => (None, Some(path), false, 0),
         };
+
+        // 6. 同 Cue 并发上限与同总线 max_polyphony 淡出抢占（严禁低优先级抢占高优先级总线）。
+        self.enforce_polyphony_guardrails(request.bus, &request.cue_id, policy);
+
+        // 7. 受控 DeterministicRng 音高微抖动。
+        let jitter = if request.apply_pitch_jitter && policy.pitch_jitter_ratio > 0.0 {
+            self.rng
+                .range_f32(-policy.pitch_jitter_ratio, policy.pitch_jitter_ratio)
+        } else {
+            0.0
+        };
+        let effective_pitch = (request.pitch * (1.0 + jitter)).clamp(0.25, 4.0);
 
         let voice_id = self.next_voice_id;
         self.next_voice_id = self.next_voice_id.saturating_add(1);
@@ -914,6 +1394,29 @@ impl AudioService {
                 let _ = self.set_voice_occlusion(voice_id, occlusion);
                 Ok(None)
             }
+            AudioCommand::SetSecondaryListener {
+                listener_id,
+                listener,
+            } => {
+                self.set_secondary_listener(listener_id, listener);
+                Ok(None)
+            }
+            AudioCommand::RemoveSecondaryListener(listener_id) => {
+                let _ = self.remove_secondary_listener(listener_id);
+                Ok(None)
+            }
+            AudioCommand::SetBusMuted { bus, muted } => {
+                self.set_bus_muted(bus, muted);
+                Ok(None)
+            }
+            AudioCommand::UpsertReverbZone(zone) => {
+                let _ = self.upsert_reverb_zone(zone);
+                Ok(None)
+            }
+            AudioCommand::RemoveReverbZone(zone_id) => {
+                let _ = self.remove_reverb_zone(zone_id);
+                Ok(None)
+            }
         }
     }
 
@@ -932,6 +1435,7 @@ impl AudioService {
     /// 淡出并停止单个活跃声部。
     pub fn stop_voice(&mut self, voice_id: u64) {
         self.active_occlusion_states.remove(&voice_id);
+        self.active_occlusion_smoothers.remove(&voice_id);
         if let Some(entry) = self.active_voices.remove(&voice_id) {
             let fade_ms = self.bus_policy(entry.bus).fade_out_ms;
             self.telemetry.last_fade_out_ms = Some(fade_ms);
@@ -947,22 +1451,28 @@ impl AudioService {
         self.active_voices.retain(|_, entry| entry.bus != bus);
         self.active_occlusion_states
             .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
+        self.active_occlusion_smoothers
+            .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
         self.telemetry.last_fade_out_ms = Some(fade_ms);
         if let Ok(mut guard) = self.backend.lock() {
             guard.stop_bus(bus, fade_ms);
         }
     }
 
-    /// Stops all voices and clears occlusion states, cooldowns, and dedup keys (for PIE exit).
+    /// 一键停止全部活跃声部并清零遮挡状态、平滑器、冷却表与幂等去重键（供 PIE 退出调用）。
     pub fn stop_all(&mut self) {
         let fade_ms = self.config.stop_all_fade_out_ms;
         self.active_voices.clear();
         self.active_occlusion_states.clear();
+        self.active_occlusion_smoothers.clear();
         self.cooldown_last_played_ms.clear();
         self.processed_event_keys.clear();
+        self.listener_velocity = Vec3::ZERO;
+        self.reverb_smoother.reset(self.reverb_fallback, None);
         self.telemetry.stop_all_count = self.telemetry.stop_all_count.saturating_add(1);
         self.telemetry.last_fade_out_ms = Some(fade_ms);
         self.telemetry.clear_occlusion_probe();
+        self.telemetry.clear_reverb_probe();
         if let Ok(mut guard) = self.backend.lock() {
             guard.stop_all(fade_ms);
         }
@@ -979,20 +1489,40 @@ impl AudioService {
         policy: AudioBusPolicy,
         request_volume: f32,
     ) -> f32 {
-        if self.mixer.muted {
+        if self.mixer.muted || self.muted_buses.contains(&bus) {
             return 0.0;
         }
+        let master = if self.mixer.master_volume.is_finite() {
+            self.mixer.master_volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let sfx_scale = match bus {
             AudioBus::BgmAmbience => 1.0,
             AudioBus::WorldSfx | AudioBus::PlayerCritical | AudioBus::Ui => {
-                self.mixer.sfx_volume.clamp(0.0, 1.0)
+                if self.mixer.sfx_volume.is_finite() {
+                    self.mixer.sfx_volume.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
             }
         };
-        (self.mixer.master_volume.clamp(0.0, 1.0)
-            * sfx_scale
-            * policy.volume.clamp(0.0, 1.0)
-            * request_volume.clamp(0.0, 1.0))
-        .clamp(0.0, 1.0)
+        let policy_vol = if policy.volume.is_finite() {
+            policy.volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let req_vol = if request_volume.is_finite() {
+            request_volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gain = master * sfx_scale * policy_vol * req_vol;
+        if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 
     fn reap_expired_voices(&mut self, now_ms: u64) {
@@ -1002,6 +1532,8 @@ impl AudioService {
                 None => true,
             });
         self.active_occlusion_states
+            .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
+        self.active_occlusion_smoothers
             .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
     }
 
@@ -1047,6 +1579,7 @@ impl AudioService {
 
     fn steal_voice(&mut self, victim_id: u64, fade_out_ms: u32) {
         self.active_occlusion_states.remove(&victim_id);
+        self.active_occlusion_smoothers.remove(&victim_id);
         if let Some(entry) = self.active_voices.remove(&victim_id) {
             self.telemetry.record_steal(entry.bus, fade_out_ms);
             if let Ok(mut guard) = self.backend.lock() {
@@ -1148,5 +1681,95 @@ impl Plugin for AudioPlugin {
         app.register_event::<AudioCommandEvent>();
         app.insert_resource(AudioService::new(self.config.clone()));
         app.add_boxed_system(Stage::Update, 0, Box::new(AudioConsumeSystem));
+    }
+}
+
+fn hash_bytes(state: &mut u64, bytes: &[u8]) {
+    for &byte in bytes {
+        *state ^= u64::from(byte);
+        *state = state.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
+fn hash_u8(state: &mut u64, value: u8) {
+    hash_bytes(state, &[value]);
+}
+
+fn hash_u32(state: &mut u64, value: u32) {
+    hash_bytes(state, &value.to_le_bytes());
+}
+
+fn hash_i32(state: &mut u64, value: i32) {
+    hash_bytes(state, &value.to_le_bytes());
+}
+
+fn hash_u64(state: &mut u64, value: u64) {
+    hash_bytes(state, &value.to_le_bytes());
+}
+
+fn hash_option_u64(state: &mut u64, value: Option<u64>) {
+    match value {
+        Some(v) => {
+            hash_u8(state, 1);
+            hash_u64(state, v);
+        }
+        None => hash_u8(state, 0),
+    }
+}
+
+fn hash_f32(state: &mut u64, value: f32) {
+    let bits = if !value.is_finite() {
+        0x7fc0_0000_u32
+    } else if value == 0.0 {
+        0_u32
+    } else {
+        value.to_bits()
+    };
+    hash_u32(state, bits);
+}
+
+fn hash_vec3(state: &mut u64, v: Vec3) {
+    hash_f32(state, v.x);
+    hash_f32(state, v.y);
+    hash_f32(state, v.z);
+}
+
+fn hash_listener(state: &mut u64, listener: AudioListenerState) {
+    hash_vec3(state, listener.position);
+    hash_vec3(state, listener.forward);
+    hash_vec3(state, listener.up);
+}
+
+fn hash_reverb_params(state: &mut u64, params: ReverbPresetParams) {
+    hash_f32(state, params.wet_mix);
+    hash_f32(state, params.decay_secs);
+    hash_f32(state, params.damping);
+    hash_f32(state, params.pre_delay_ms);
+    hash_f32(state, params.early_reflections_gain);
+    hash_f32(state, params.room_size);
+}
+
+fn hash_reverb_shape(state: &mut u64, shape: ReverbZoneShape) {
+    match shape {
+        ReverbZoneShape::Sphere {
+            center,
+            inner_radius,
+            outer_radius,
+        } => {
+            hash_u8(state, 1);
+            hash_vec3(state, center);
+            hash_f32(state, inner_radius);
+            hash_f32(state, outer_radius);
+        }
+        ReverbZoneShape::Box {
+            center,
+            half_extents,
+            fade_distance,
+        } => {
+            hash_u8(state, 2);
+            hash_vec3(state, center);
+            hash_vec3(state, half_extents);
+            hash_f32(state, fade_distance);
+        }
     }
 }

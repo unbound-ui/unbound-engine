@@ -378,13 +378,13 @@ mod kira_backend {
     }
 
     fn apply_static_loop(data: StaticSoundData, loop_config: LoopConfig) -> StaticSoundData {
-        if !loop_config.enabled {
+        let clean = loop_config.sanitized();
+        if !clean.enabled {
             return data;
         }
-        let start = loop_config.start_secs.max(0.0);
-        match loop_config.end_secs {
-            Some(end) if end > start => data.loop_region(start..end),
-            _ => data.loop_region(start..),
+        match clean.end_secs {
+            Some(end) => data.loop_region(clean.start_secs..end),
+            None => data.loop_region(clean.start_secs..),
         }
     }
 
@@ -392,13 +392,13 @@ mod kira_backend {
         data: StreamingSoundData<E>,
         loop_config: LoopConfig,
     ) -> StreamingSoundData<E> {
-        if !loop_config.enabled {
+        let clean = loop_config.sanitized();
+        if !clean.enabled {
             return data;
         }
-        let start = loop_config.start_secs.max(0.0);
-        match loop_config.end_secs {
-            Some(end) if end > start => data.loop_region(start..end),
-            _ => data.loop_region(start..),
+        match clean.end_secs {
+            Some(end) => data.loop_region(clean.start_secs..end),
+            None => data.loop_region(clean.start_secs..),
         }
     }
 

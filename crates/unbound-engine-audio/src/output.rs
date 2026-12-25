@@ -19,6 +19,7 @@ const MAX_FADING_VOICES: usize = MAX_CONCURRENT_VOICES * 2;
 /// 单个正在播放的音频声部。
 #[derive(Debug, Clone)]
 struct ActiveVoice {
+    sequence_id: u64,
     samples: Vec<f32>,
     cursor: f64,
     step: f64,
@@ -93,6 +94,8 @@ impl ActiveVoice {
 #[derive(Debug)]
 pub struct AudioMixEngine {
     device_sample_rate_hz: u32,
+    max_concurrent_voices: usize,
+    next_sequence_id: u64,
     active_voices: Vec<ActiveVoice>,
     fading_voices: Vec<ActiveVoice>,
     dynamics: MasterDynamicsProcessor,
@@ -112,17 +115,46 @@ impl AudioMixEngine {
     /// 按目标设备采样率与自定义主总线动态配置构造混音器。
     #[must_use]
     pub fn with_dynamics(device_sample_rate_hz: u32, dynamics: MasterDynamicsConfig) -> Self {
+        Self::with_max_voices(device_sample_rate_hz, MAX_CONCURRENT_VOICES, dynamics)
+    }
+
+    /// 按目标设备采样率、自定义最大并发声部数与动态配置构造混音器。
+    #[must_use]
+    pub fn with_max_voices(
+        device_sample_rate_hz: u32,
+        max_concurrent_voices: usize,
+        dynamics: MasterDynamicsConfig,
+    ) -> Self {
         let sr = device_sample_rate_hz.max(8_000);
+        let max_voices = max_concurrent_voices.max(1);
+        let max_fading = max_voices.saturating_mul(2).max(MAX_FADING_VOICES);
         Self {
             device_sample_rate_hz: sr,
-            active_voices: Vec::with_capacity(MAX_CONCURRENT_VOICES),
-            fading_voices: Vec::with_capacity(MAX_FADING_VOICES),
+            max_concurrent_voices: max_voices,
+            next_sequence_id: 0,
+            active_voices: Vec::with_capacity(max_voices),
+            fading_voices: Vec::with_capacity(max_fading),
             dynamics: MasterDynamicsProcessor::new(sr, dynamics),
             stolen_voices: 0,
             peak_abs_sample: 0.0,
             sanitized_inputs: 0,
             sanitized_samples: 0,
         }
+    }
+
+    /// 返回混音器配置的最大并发活跃声部上限。
+    #[must_use]
+    pub const fn max_concurrent_voices(&self) -> usize {
+        self.max_concurrent_voices
+    }
+
+    /// 返回当前全部活跃声部的确定性 `(sequence_id, priority)` 顺序快照（供抢占淘汰顺序测试断言）。
+    #[must_use]
+    pub fn active_voice_sequences(&self) -> Vec<(u64, u8)> {
+        self.active_voices
+            .iter()
+            .map(|voice| (voice.sequence_id, voice.priority))
+            .collect()
     }
 
     /// 返回当前混音器目标设备采样率（Hz）。
@@ -250,7 +282,10 @@ impl AudioMixEngine {
 
         let step =
             f64::from(source_sample_rate_hz.max(8_000)) / f64::from(self.device_sample_rate_hz);
+        let sequence_id = self.next_sequence_id;
+        self.next_sequence_id = self.next_sequence_id.saturating_add(1);
         let mut new_voice = ActiveVoice {
+            sequence_id,
             samples,
             cursor: 0.0,
             step,
@@ -261,17 +296,17 @@ impl AudioMixEngine {
             fade_out_total_frames: 0,
         };
 
-        if self.active_voices.len() < MAX_CONCURRENT_VOICES {
+        if self.active_voices.len() < self.max_concurrent_voices {
             self.active_voices.push(new_voice);
             return;
         }
 
-        // 查找优先级最低且最早入队的声部，仅当新声部优先级不低于它时触发无咔哒交叉淡变抢占。
+        // 查找优先级最低且严格最早入队（sequence_id 最小）的声部；仅当新声部优先级不低于它时触发无咔哒交叉淡变抢占。
         if let Some((victim_idx, victim)) = self
             .active_voices
             .iter()
             .enumerate()
-            .min_by_key(|(idx, voice)| (voice.priority, *idx))
+            .min_by_key(|(_, voice)| (voice.priority, voice.sequence_id))
             && priority >= victim.priority
         {
             let fade_out_frames = ((self.device_sample_rate_hz as f32) * (safe_fade_out_ms * 0.001))
@@ -282,19 +317,30 @@ impl AudioMixEngine {
                 .max(1.0) as usize;
             new_voice.begin_fade_in(fade_in_frames);
 
-            let mut stolen = std::mem::replace(&mut self.active_voices[victim_idx], new_voice);
+            let mut stolen = self.active_voices.remove(victim_idx);
+            self.active_voices.push(new_voice);
             if !stolen.is_fading_out() {
                 stolen.begin_fade_out(fade_out_frames);
             }
-            if self.fading_voices.len() >= MAX_FADING_VOICES {
+            let max_fading = self
+                .max_concurrent_voices
+                .saturating_mul(2)
+                .max(MAX_FADING_VOICES);
+            if self.fading_voices.len() >= max_fading {
                 let oldest_fading = self
                     .fading_voices
                     .iter()
                     .enumerate()
-                    .min_by_key(|(_, voice)| voice.fade_out_remaining_frames.unwrap_or(0))
+                    .min_by_key(|(_, voice)| {
+                        (
+                            voice.fade_out_remaining_frames.unwrap_or(0),
+                            voice.priority,
+                            voice.sequence_id,
+                        )
+                    })
                     .map(|(idx, _)| idx);
                 if let Some(evict_idx) = oldest_fading {
-                    self.fading_voices.swap_remove(evict_idx);
+                    self.fading_voices.remove(evict_idx);
                 }
             }
             self.fading_voices.push(stolen);
@@ -306,6 +352,7 @@ impl AudioMixEngine {
     pub fn stop_all(&mut self) {
         self.active_voices.clear();
         self.fading_voices.clear();
+        self.next_sequence_id = 0;
         self.dynamics.reset();
         self.peak_abs_sample = 0.0;
     }
