@@ -1,5 +1,6 @@
 //! `unbound-engine-animation`：L1 glTF 1.4.1 纯 Rust CPU 骨骼采样、分层混合、Root Motion、`BoneSocket`、强类型 Tween 与 `unbound-3d` GPU 蒙皮桥接子系统。
 
+pub mod blend_tree;
 pub mod clip;
 pub mod error;
 pub mod gltf_loader;
@@ -11,8 +12,12 @@ pub mod plugin;
 pub mod pose;
 pub mod root_motion;
 pub mod skeleton;
+pub mod state_machine;
 pub mod tween;
 
+pub use blend_tree::{
+    BlendSample1D, BlendSample2D, BlendSampleWeight, BlendTree1D, BlendTree2D, blend_clips_weighted,
+};
 pub use clip::{
     AnimationClip, AnimationEventMarker, CubicQuatKeyframe, CubicVec3Keyframe, Interpolation,
     JointChannel, QuatTrack, Vec3Track,
@@ -43,6 +48,10 @@ pub use root_motion::{
 };
 pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,
+};
+pub use state_machine::{
+    AnimParamValue, AnimationState, AnimationStateMachine, CompareOp, StateMotion, StateTransition,
+    StateTransitionRecord, TransitionCondition,
 };
 pub use tween::{
     Ease, MaterialTweenParams, Tween, TweenLoopMode, TweenPlayer, TweenTarget, TweenValue,
