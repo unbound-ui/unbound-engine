@@ -1115,7 +1115,6 @@ fn format_hash_prefix(hash: &[u8; 32]) -> String {
     out
 }
 
-
 fn main() {
     let cli = parse_cli();
     let total_ticks = cli.total_ticks;
