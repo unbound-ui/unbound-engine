@@ -468,6 +468,10 @@ fn empty_braced_unit_and_all_skipped_structs_work_cleanly() {
         skipped.get_field("hidden_a"),
         Err(InspectError::UnknownField("hidden_a".to_string()))
     );
+    assert_eq!(
+        skipped.set_field("hidden_a", FieldValue::I32(8)),
+        Err(InspectError::UnknownField("hidden_a".to_string()))
+    );
 
     let mut ro = AllReadOnly { id: 5 };
     assert_eq!(ro.get_field("id"), Ok(FieldValue::U64(5)));
