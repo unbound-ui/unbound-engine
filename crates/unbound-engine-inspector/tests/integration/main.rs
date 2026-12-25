@@ -1700,3 +1700,246 @@ fn m3_divergence_report_input_window_and_top5_entity_diffs_byte_deterministic() 
     assert!(parsed_legacy.input_window.is_empty());
     assert!(parsed_legacy.top_entity_diffs.is_empty());
 }
+
+#[test]
+fn layer1_world_summary_diff_detects_empty_single_layer_and_roundtrips_json_ron() {
+    use std::collections::BTreeSet;
+
+    use unbound_engine_core::blake3_hash;
+    use unbound_engine_inspector::{
+        HashLayer, SubsystemHashes, WorldSummaryDiff, diff_world_summaries,
+    };
+
+    let (registry, _) = build_registries();
+    let inspector = HeadlessInspector::with_registry(registry);
+    let mut app = EngineApp::new();
+    let _ = app.world_mut().spawn((
+        EntityName::new("PhysicsProbe"),
+        TransformProxy {
+            position: Vec3::new(1.0, 2.0, 3.0),
+            scale: 1.0,
+            id_tag: 101,
+            enabled: true,
+        },
+    ));
+
+    let base_subsystems = SubsystemHashes::new()
+        .with_physics(blake3_hash(b"physics_frame_0"))
+        .with_nav(blake3_hash(b"nav_frame_0"))
+        .with_input(blake3_hash(b"input_frame_0"))
+        .with_animation(blake3_hash(b"anim_frame_0"));
+
+    let summary_a =
+        inspector.snapshot_world_with_subsystems(&app, &EntityQuery::default(), &base_subsystems);
+    let summary_a_dup =
+        inspector.snapshot_world_with_subsystems(&app, &EntityQuery::default(), &base_subsystems);
+
+    // 1. Identical summaries must produce an empty diff with zero changed layers.
+    let empty_diff = diff_world_summaries(&summary_a, &summary_a_dup);
+    assert!(empty_diff.is_empty());
+    assert!(!empty_diff.has_hash_changes());
+    assert!(!empty_diff.world_hash_changed);
+    assert_eq!(empty_diff.tick_delta, 0);
+    assert_eq!(empty_diff.frame_delta, 0);
+    assert_eq!(empty_diff.total_entity_delta, 0);
+    assert_eq!(empty_diff.matched_entity_delta, 0);
+    assert!(empty_diff.changed_layers.is_empty());
+    assert!(empty_diff.layer_diffs.is_empty());
+
+    // 2. Mutating only the physics subsystem hash must flag exclusively HashLayer::Physics.
+    let physics_only_subsystems = base_subsystems.with_physics(blake3_hash(b"physics_frame_1"));
+    let summary_phys = inspector.snapshot_world_with_subsystems(
+        &app,
+        &EntityQuery::default(),
+        &physics_only_subsystems,
+    );
+    let phys_diff = diff_world_summaries(&summary_a, &summary_phys);
+    assert!(!phys_diff.is_empty());
+    assert!(phys_diff.has_hash_changes());
+    assert!(phys_diff.world_hash_changed);
+    assert_eq!(phys_diff.tick_delta, 0);
+    assert_eq!(phys_diff.total_entity_delta, 0);
+    assert!(phys_diff.only_layer_changed(HashLayer::Physics));
+    assert!(phys_diff.only_layers_changed(&[HashLayer::Physics]));
+    assert!(phys_diff.layer_changed(HashLayer::Physics));
+    assert!(!phys_diff.layer_changed(HashLayer::Ecs));
+    assert!(!phys_diff.layer_changed(HashLayer::Nav));
+    assert!(!phys_diff.layer_changed(HashLayer::Input));
+    assert!(!phys_diff.layer_changed(HashLayer::RngClock));
+    assert!(!phys_diff.layer_changed(HashLayer::Animation));
+    assert_eq!(
+        phys_diff.changed_layers,
+        BTreeSet::from([HashLayer::Physics])
+    );
+    assert_eq!(phys_diff.layer_diffs.len(), 1);
+    assert_eq!(phys_diff.layer_diffs[0].layer, HashLayer::Physics);
+    assert_ne!(
+        phys_diff.layer_diffs[0].before_hash,
+        phys_diff.layer_diffs[0].after_hash
+    );
+
+    // 3. JSON and RON serialization must be byte-deterministic and round-trip cleanly.
+    let json_a = phys_diff.to_json().expect("world summary diff json a");
+    let json_b = phys_diff.to_json().expect("world summary diff json b");
+    assert_eq!(json_a, json_b);
+    assert_eq!(
+        WorldSummaryDiff::from_json(&json_a).expect("world summary diff from json"),
+        phys_diff
+    );
+
+    let ron_a = phys_diff.to_ron().expect("world summary diff ron a");
+    let ron_b = phys_diff.to_ron().expect("world summary diff ron b");
+    assert_eq!(ron_a, ron_b);
+    assert_eq!(
+        WorldSummaryDiff::from_ron(&ron_a).expect("world summary diff from ron"),
+        phys_diff
+    );
+
+    // 4. Advancing ticks and spawning an entity must report exact signed deltas.
+    let _ = app.world_mut().spawn((
+        EntityName::new("SpawnedUnit"),
+        TransformProxy {
+            position: Vec3::new(9.0, 0.0, 0.0),
+            scale: 2.0,
+            id_tag: 202,
+            enabled: true,
+        },
+    ));
+    app.step_fixed_ticks(5);
+    let summary_after = inspector.snapshot_world_with_subsystems(
+        &app,
+        &EntityQuery::default(),
+        &physics_only_subsystems,
+    );
+    let step_diff = diff_world_summaries(&summary_a, &summary_after);
+    assert_eq!(step_diff.before_tick, 0);
+    assert_eq!(step_diff.after_tick, 5);
+    assert_eq!(step_diff.tick_delta, 5);
+    assert_eq!(step_diff.before_total_entity_count, 1);
+    assert_eq!(step_diff.after_total_entity_count, 2);
+    assert_eq!(step_diff.total_entity_delta, 1);
+    assert_eq!(step_diff.matched_entity_delta, 1);
+    assert!(step_diff.layer_changed(HashLayer::Ecs));
+    assert!(step_diff.layer_changed(HashLayer::Physics));
+    assert!(step_diff.layer_changed(HashLayer::RngClock));
+    assert!(!step_diff.layer_changed(HashLayer::Nav));
+    assert!(!step_diff.layer_changed(HashLayer::Input));
+    assert!(!step_diff.layer_changed(HashLayer::Animation));
+}
+
+#[test]
+fn layer1_frame_timeline_ring_bounds_overflow_queries_ticks_exports_and_resets() {
+    use unbound_engine_inspector::{
+        DEFAULT_TIMELINE_CAPACITY, FrameTimelineRing, FrameTimelineSnapshot,
+    };
+
+    // Default ring buffer pre-allocates 120 slots.
+    let default_ring = FrameTimelineRing::default();
+    assert_eq!(default_ring.capacity(), DEFAULT_TIMELINE_CAPACITY);
+    assert_eq!(default_ring.capacity(), 120);
+    assert!(default_ring.is_empty());
+
+    let (registry, _) = build_registries();
+    let inspector = HeadlessInspector::with_registry(registry);
+    let mut app = EngineApp::new();
+    app.add_system(Stage::FixedUpdate, "timeline_mover", |ctx| {
+        ctx.world
+            .for_each_deterministic_mut::<TransformProxy>(|_entity, tf| {
+                tf.position.x += 1.0;
+            });
+    });
+    let _ = app.world_mut().spawn((
+        EntityName::new("TimelineRunner"),
+        TransformProxy {
+            position: Vec3::new(0.0, 0.0, 0.0),
+            scale: 1.0,
+            id_tag: 1,
+            enabled: true,
+        },
+    ));
+
+    // Fixed capacity of 4 slots; push 7 frames so ticks 1..=3 are evicted in FIFO order.
+    let mut ring = FrameTimelineRing::new(4);
+    assert_eq!(ring.capacity(), 4);
+    assert!(ring.oldest().is_none());
+    assert!(ring.latest().is_none());
+
+    for _ in 0..7 {
+        let response = inspector
+            .execute(&mut app, HeadlessCommand::StepFixedTicks { ticks: 1 })
+            .expect("step single tick");
+        match response {
+            HeadlessResponse::Stepped(report) => ring.push(report),
+            other => panic!("unexpected headless response: {other:?}"),
+        }
+    }
+
+    assert_eq!(ring.capacity(), 4);
+    assert_eq!(ring.len(), 4);
+    assert!(!ring.is_empty());
+    assert_eq!(ring.total_recorded(), 7);
+    assert_eq!(ring.evicted_count(), 3);
+    assert_eq!(ring.oldest().map(|r| r.tick), Some(4));
+    assert_eq!(ring.latest().map(|r| r.tick), Some(7));
+
+    let ordered_ticks: Vec<u64> = ring
+        .entries_chronological()
+        .iter()
+        .map(|entry| entry.tick)
+        .collect();
+    assert_eq!(ordered_ticks, vec![4, 5, 6, 7]);
+
+    // Tick-range slicing preserves chronological order and handles empty/inverted bounds.
+    let sliced = ring.query_tick_range(5, 6);
+    let sliced_ticks: Vec<u64> = sliced.iter().map(|entry| entry.tick).collect();
+    assert_eq!(sliced_ticks, vec![5, 6]);
+    assert!(ring.query_tick_range(7, 5).is_empty());
+    assert!(ring.query_tick_range(1, 3).is_empty());
+
+    let ranged_snapshot = ring.snapshot_tick_range(5, 6);
+    assert_eq!(ranged_snapshot.capacity, 4);
+    assert_eq!(ranged_snapshot.total_recorded, 7);
+    assert_eq!(ranged_snapshot.entries.len(), 2);
+    assert_eq!(ranged_snapshot.entries[0].tick, 5);
+    assert_eq!(ranged_snapshot.entries[1].tick, 6);
+
+    // JSON and RON export must be byte-deterministic and round-trip identically.
+    let json_a = ring.export(SnapshotFormat::Json).expect("timeline json a");
+    let json_b = ring.to_json().expect("timeline json b");
+    assert_eq!(json_a, json_b);
+    let parsed_json =
+        FrameTimelineSnapshot::from_json(&json_a).expect("timeline snapshot from json");
+    assert_eq!(parsed_json, ring.snapshot());
+
+    let ron_a = ring.export(SnapshotFormat::Ron).expect("timeline ron a");
+    let ron_b = ring.to_ron().expect("timeline ron b");
+    assert_eq!(ron_a, ron_b);
+    let parsed_ron = FrameTimelineSnapshot::from_ron(&ron_a).expect("timeline snapshot from ron");
+    assert_eq!(parsed_ron, ring.snapshot());
+
+    // PIE zero-leak reset clears all retained entries and counters while keeping capacity.
+    ring.reset();
+    assert_eq!(ring.capacity(), 4);
+    assert_eq!(ring.len(), 0);
+    assert!(ring.is_empty());
+    assert_eq!(ring.total_recorded(), 0);
+    assert_eq!(ring.evicted_count(), 0);
+    assert!(ring.oldest().is_none());
+    assert!(ring.latest().is_none());
+    assert!(ring.entries_chronological().is_empty());
+    assert!(ring.query_tick_range(0, 100).is_empty());
+
+    // Ring remains cleanly reusable after reset.
+    let after_reset = inspector
+        .execute(&mut app, HeadlessCommand::StepFixedTicks { ticks: 1 })
+        .expect("step after reset");
+    if let HeadlessResponse::Stepped(report) = after_reset {
+        ring.push(report);
+    } else {
+        panic!("expected HeadlessResponse::Stepped");
+    }
+    assert_eq!(ring.len(), 1);
+    assert_eq!(ring.total_recorded(), 1);
+    assert_eq!(ring.oldest().map(|r| r.tick), Some(8));
+    assert_eq!(ring.latest().map(|r| r.tick), Some(8));
+}
