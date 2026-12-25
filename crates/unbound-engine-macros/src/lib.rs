@@ -481,37 +481,26 @@ fn type_uses_generic_params(ty: &Type, params: &BTreeSet<String>) -> bool {
                     PathArguments::None => {}
                     PathArguments::AngleBracketed(args) => {
                         for arg in &args.args {
-                            match arg {
+                            let used = match arg {
                                 GenericArgument::Type(inner) => {
-                                    if type_uses_generic_params(inner, params) {
-                                        return true;
-                                    }
+                                    type_uses_generic_params(inner, params)
                                 }
                                 GenericArgument::Const(expr) => {
-                                    if token_stream_uses_ident(expr.to_token_stream(), params) {
-                                        return true;
-                                    }
+                                    token_stream_uses_ident(expr.to_token_stream(), params)
                                 }
                                 GenericArgument::AssocType(assoc) => {
-                                    if type_uses_generic_params(&assoc.ty, params) {
-                                        return true;
-                                    }
+                                    type_uses_generic_params(&assoc.ty, params)
                                 }
                                 GenericArgument::AssocConst(assoc) => {
-                                    if token_stream_uses_ident(
-                                        assoc.value.to_token_stream(),
-                                        params,
-                                    ) {
-                                        return true;
-                                    }
+                                    token_stream_uses_ident(assoc.value.to_token_stream(), params)
                                 }
                                 GenericArgument::Constraint(constraint) => {
-                                    if token_stream_uses_ident(constraint.to_token_stream(), params)
-                                    {
-                                        return true;
-                                    }
+                                    token_stream_uses_ident(constraint.to_token_stream(), params)
                                 }
-                                _ => {}
+                                _ => false,
+                            };
+                            if used {
+                                return true;
                             }
                         }
                     }
