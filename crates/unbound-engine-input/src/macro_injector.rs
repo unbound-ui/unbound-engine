@@ -248,7 +248,12 @@ impl InputScriptPlayer {
     ///
     /// 若 `hold_ticks == 0`，按下与松开在同一逻辑 Tick 内先后注入（覆盖快按不丢边沿场景）；
     /// 若加法将溢出 `u64::MAX`，释放事件安全跳过且不发生 panic。
-    pub fn push_key_hold(&mut self, press_offset: u64, hold_ticks: u64, code: KeyCode) -> &mut Self {
+    pub fn push_key_hold(
+        &mut self,
+        press_offset: u64,
+        hold_ticks: u64,
+        code: KeyCode,
+    ) -> &mut Self {
         self.push_step(InputMacroStep::key(press_offset, code, true));
         if let Some(release_offset) = press_offset.checked_add(hold_ticks) {
             self.push_step(InputMacroStep::key(release_offset, code, false));

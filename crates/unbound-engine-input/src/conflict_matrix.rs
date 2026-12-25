@@ -302,6 +302,9 @@ impl BindingConflictMatrix {
     }
 }
 
+type IndexedBinding = (ContextBindingRef, Vec<PhysicalInput>);
+type ContextBindings = (InputContextId, Vec<IndexedBinding>);
+
 /// 分析当前 `InputContextStack` 激活上下文在 `ActionMap` 中的全部键位冲突与优先级遮蔽关系。
 ///
 /// 排序规则与 `InputContextStack::resolved_contexts` 严格对齐：
@@ -333,8 +336,7 @@ pub fn analyze_binding_conflicts(
     let mut blocker: Option<InputContextId> = None;
 
     // 预构建每个上下文的绑定引用表与物理通道索引
-    let mut ctx_refs: Vec<(InputContextId, Vec<(ContextBindingRef, Vec<PhysicalInput>)>)> =
-        Vec::with_capacity(ranked.len());
+    let mut ctx_refs: Vec<ContextBindings> = Vec::with_capacity(ranked.len());
 
     for (_, _, ctx_id, ctx) in &ranked {
         matrix.evaluated_context_order.push(*ctx_id);
@@ -393,8 +395,7 @@ pub fn analyze_binding_conflicts(
             .context(*hi_id)
             .is_some_and(|ctx| ctx.blocks_lower_contexts);
 
-        for lo_idx in (hi_idx + 1)..ctx_refs.len() {
-            let (lo_id, lo_refs) = &ctx_refs[lo_idx];
+        for (lo_id, lo_refs) in ctx_refs.iter().skip(hi_idx + 1) {
             let lo_is_active = matrix.active_unblocked_contexts.contains(lo_id);
             let hi_directly_blocks_lo = matrix.blocked_contexts.get(lo_id) == Some(hi_id);
 
@@ -459,23 +460,22 @@ pub fn analyze_all_context_conflicts(action_map: &ActionMap) -> BindingConflictM
     analyze_binding_conflicts(action_map, &stack)
 }
 
-fn build_context_binding_refs(ctx: &InputContext) -> Vec<(ContextBindingRef, Vec<PhysicalInput>)> {
+fn build_context_binding_refs(ctx: &InputContext) -> Vec<IndexedBinding> {
     let mut slot_counts: BTreeMap<ActionId, usize> = BTreeMap::new();
     let mut out = Vec::with_capacity(ctx.bindings.len());
     for binding in &ctx.bindings {
         let slot_entry = slot_counts.entry(binding.action).or_insert(0);
         let slot = *slot_entry;
         *slot_entry += 1;
-        out.push((make_binding_ref(ctx, binding, slot), binding.source.physical_inputs()));
+        out.push((
+            make_binding_ref(ctx, binding, slot),
+            binding.source.physical_inputs(),
+        ));
     }
     out
 }
 
-fn make_binding_ref(
-    ctx: &InputContext,
-    binding: &ActionBinding,
-    slot: usize,
-) -> ContextBindingRef {
+fn make_binding_ref(ctx: &InputContext, binding: &ActionBinding, slot: usize) -> ContextBindingRef {
     ContextBindingRef {
         context_id: ctx.id,
         context_name: ctx.name.clone(),
@@ -649,8 +649,14 @@ mod tests {
     fn empty_or_clean_map_reports_zero_conflicts() {
         let mut map = ActionMap::new();
         let mut gameplay = InputContext::new(InputContextId(1), "gameplay", 0, false);
-        gameplay.add_binding(ActionBinding::key(ActionId::from_name("jump"), KeyCode::Space));
-        gameplay.add_binding(ActionBinding::key(ActionId::from_name("dash"), KeyCode::ShiftLeft));
+        gameplay.add_binding(ActionBinding::key(
+            ActionId::from_name("jump"),
+            KeyCode::Space,
+        ));
+        gameplay.add_binding(ActionBinding::key(
+            ActionId::from_name("dash"),
+            KeyCode::ShiftLeft,
+        ));
         map.insert_context(gameplay);
 
         let mut stack = InputContextStack::new();

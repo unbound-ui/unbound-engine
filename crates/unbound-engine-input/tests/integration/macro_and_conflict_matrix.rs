@@ -304,7 +304,10 @@ fn multi_context_priority_shadowing_and_conflict_matrix_deterministic_order() {
             .len(),
         1
     );
-    assert!(m1.to_diagnostic_report().contains("priority_blocked_shadow"));
+    assert!(
+        m1.to_diagnostic_report()
+            .contains("priority_blocked_shadow")
+    );
 }
 
 #[test]
@@ -324,8 +327,16 @@ fn malformed_overflow_tick_and_nan_axis_zero_panic_sanitization() {
             .push_step(InputMacroStep::key(u64::MAX, KeyCode::KeyW, true))
             .push_axis(1, GamepadId(0), GamepadAxis::LeftStickX, f32::NAN)
             .push_axis(1, GamepadId(0), GamepadAxis::LeftStickY, f32::INFINITY)
-            .push_axis(1, GamepadId(0), GamepadAxis::RightTrigger, f32::NEG_INFINITY)
-            .push_step(InputMacroStep::mouse_delta(1, Vec2::new(f32::NAN, -0.0_f32)));
+            .push_axis(
+                1,
+                GamepadId(0),
+                GamepadAxis::RightTrigger,
+                f32::NEG_INFINITY,
+            )
+            .push_step(InputMacroStep::mouse_delta(
+                1,
+                Vec2::new(f32::NAN, -0.0_f32),
+            ));
 
         // 起始 Tick 之前的调用必须安全返回 0 且不推进游标
         assert_eq!(overflow_player.inject_into_runtime(0, &mut runtime), 0);
