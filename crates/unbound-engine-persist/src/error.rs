@@ -77,6 +77,22 @@ pub enum PersistError {
         /// 实际可用载荷字节数。
         actual: usize,
     },
+    /// Declared envelope payload length exceeds the configured safety limit.
+    PayloadTooLarge {
+        /// Payload byte count declared in the envelope header.
+        declared: u64,
+        /// Maximum permitted payload byte count.
+        max_allowed: usize,
+    },
+    /// Payload or preview container nesting exceeds the configured safety depth.
+    NestingDepthExceeded {
+        /// Observed nesting depth.
+        depth: usize,
+        /// Maximum permitted nesting depth.
+        max_depth: usize,
+    },
+    /// Structural validation failed on a malformed payload before deserialization.
+    MalformedPayload(String),
     /// 信封校验和（CRC32 或 BLAKE3）校验不通过，说明数据已损坏或被篡改。
     ChecksumMismatch {
         /// 使用的校验和算法。
@@ -100,6 +116,16 @@ pub enum PersistError {
         /// 目标版本号。
         to: u32,
     },
+    /// Duplicate migration step registered for the same source schema version.
+    DuplicateMigration {
+        /// Source schema version registered more than once.
+        from: u32,
+    },
+    /// Cycle detected while validating or executing a schema migration chain.
+    MigrationCycle {
+        /// Schema version where the cycle was detected.
+        version: u32,
+    },
     /// 版本迁移钩子执行失败。
     MigrationFailed {
         /// 源版本号。
@@ -108,6 +134,13 @@ pub enum PersistError {
         to: u32,
         /// 迁移失败原因说明。
         message: String,
+    },
+    /// Deterministic incremental snapshot diff could not be applied to base state.
+    SnapshotDiffConflict {
+        /// Conflicting snapshot key.
+        key: String,
+        /// Reason the diff entry could not be applied.
+        reason: String,
     },
     /// 存档槽位名称不合法（防止路径穿越与非法字符）。
     InvalidSlotName(String),
@@ -199,6 +232,22 @@ impl fmt::Display for PersistError {
                     "payload length mismatch: header declared {declared} bytes, actual {actual}"
                 )
             }
+            Self::PayloadTooLarge {
+                declared,
+                max_allowed,
+            } => {
+                write!(
+                    f,
+                    "declared payload length {declared} bytes exceeds maximum allowed {max_allowed} bytes"
+                )
+            }
+            Self::NestingDepthExceeded { depth, max_depth } => {
+                write!(
+                    f,
+                    "payload nesting depth {depth} exceeds maximum allowed depth {max_depth}"
+                )
+            }
+            Self::MalformedPayload(msg) => write!(f, "malformed save payload: {msg}"),
             Self::ChecksumMismatch {
                 kind,
                 expected,
@@ -218,8 +267,17 @@ impl fmt::Display for PersistError {
             Self::MissingMigration { from, to } => {
                 write!(f, "missing save migration step from v{from} to v{to}")
             }
+            Self::DuplicateMigration { from } => {
+                write!(f, "duplicate save migration registration from v{from}")
+            }
+            Self::MigrationCycle { version } => {
+                write!(f, "migration cycle detected at schema version v{version}")
+            }
             Self::MigrationFailed { from, to, message } => {
                 write!(f, "save migration from v{from} to v{to} failed: {message}")
+            }
+            Self::SnapshotDiffConflict { key, reason } => {
+                write!(f, "snapshot diff conflict at key {key}: {reason}")
             }
             Self::InvalidSlotName(name) => {
                 write!(f, "invalid save slot name: {name:?}")
