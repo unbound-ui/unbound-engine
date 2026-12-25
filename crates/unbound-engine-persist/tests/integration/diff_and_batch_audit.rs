@@ -375,7 +375,13 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
     tampered_primary[mid] ^= 0xff;
     let mut oom_bak = tampered_primary.clone();
     oom_bak[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert!(fs::write(saves_dir.join("slot_g_corrupted_both.ubnd"), &tampered_primary).is_ok());
+    assert!(
+        fs::write(
+            saves_dir.join("slot_g_corrupted_both.ubnd"),
+            &tampered_primary
+        )
+        .is_ok()
+    );
     assert!(fs::write(saves_dir.join("slot_g_corrupted_both.ubnd.bak"), &oom_bak).is_ok());
 
     // 8. 空文件 0 字节槽位与杂项非存档文件。

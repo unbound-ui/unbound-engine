@@ -351,7 +351,8 @@ where
         Ok(bytes) => bytes,
         Err(io_err) => {
             let backup_error = PersistError::io("read", bak_path, io_err).to_string();
-            let diagnostic = format!("corrupted primary ({primary_error}); backup ({backup_error})");
+            let diagnostic =
+                format!("corrupted primary ({primary_error}); backup ({backup_error})");
             return SlotAuditEntry {
                 slot_name: slot_name.to_owned(),
                 status: SlotAuditStatus::Corrupted {
@@ -379,7 +380,8 @@ where
         ),
         Err(bak_err) => {
             let backup_error = bak_err.to_string();
-            let diagnostic = format!("corrupted primary ({primary_error}); backup ({backup_error})");
+            let diagnostic =
+                format!("corrupted primary ({primary_error}); backup ({backup_error})");
             SlotAuditEntry {
                 slot_name: slot_name.to_owned(),
                 status: SlotAuditStatus::Corrupted {

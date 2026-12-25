@@ -17,8 +17,8 @@ use crate::canonical_ron::{
     to_canonical_ron, to_canonical_ron_string,
 };
 use crate::envelope::{
-    DEFAULT_MAX_NESTING_DEPTH, PayloadEncoding, compute_content_digest,
-    compute_content_digest_hex, encode_payload,
+    DEFAULT_MAX_NESTING_DEPTH, PayloadEncoding, compute_content_digest, compute_content_digest_hex,
+    encode_payload,
 };
 use crate::error::{PersistError, PersistResult};
 
@@ -424,9 +424,9 @@ where
     let base_raw: ron::Value =
         parse_ron_strict_with_depth(&base_text, "patch base value", DEFAULT_MAX_NESTING_DEPTH)?;
     let patched = apply_patch_to_value(normalize_ron_value(base_raw), report)?;
-    patched
-        .into_rust::<T>()
-        .map_err(|err| PersistError::MalformedPayload(format!("patched value decode failed: {err}")))
+    patched.into_rust::<T>().map_err(|err| {
+        PersistError::MalformedPayload(format!("patched value decode failed: {err}"))
+    })
 }
 
 fn diff_ron_values(
@@ -491,9 +491,7 @@ fn normalize_ron_value(value: ron::Value) -> ron::Value {
             }
             ron::Value::Map(out)
         }
-        ron::Value::Seq(seq) => {
-            ron::Value::Seq(seq.into_iter().map(normalize_ron_value).collect())
-        }
+        ron::Value::Seq(seq) => ron::Value::Seq(seq.into_iter().map(normalize_ron_value).collect()),
         ron::Value::Option(opt) => {
             ron::Value::Option(opt.map(|inner| Box::new(normalize_ron_value(*inner))))
         }
@@ -803,7 +801,13 @@ fn apply_patch_to_value(
             "patch modified value",
             DEFAULT_MAX_NESTING_DEPTH,
         )?);
-        apply_modify(&mut root, &segments, &entry.path, expected_before, after_val)?;
+        apply_modify(
+            &mut root,
+            &segments,
+            &entry.path,
+            expected_before,
+            after_val,
+        )?;
     }
 
     // 阶段 2：新增（按路径段升序排列，确保序列尾部追加严格按 0, 1, ..., N 递增）。
@@ -929,7 +933,9 @@ fn apply_modify(
             if current_text != expected_before {
                 return Err(PersistError::SnapshotDiffConflict {
                     key: full_path.to_owned(),
-                    reason: String::from("base value does not match expected pre-modification value"),
+                    reason: String::from(
+                        "base value does not match expected pre-modification value",
+                    ),
                 });
             }
             *existing = after_val;
@@ -946,7 +952,9 @@ fn apply_modify(
             if current_text != expected_before {
                 return Err(PersistError::SnapshotDiffConflict {
                     key: full_path.to_owned(),
-                    reason: String::from("base value does not match expected pre-modification value"),
+                    reason: String::from(
+                        "base value does not match expected pre-modification value",
+                    ),
                 });
             }
             *existing = after_val;
@@ -1088,9 +1096,7 @@ fn encode_hex_bytes(bytes: &[u8]) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{
-        PersistDiffKind, SnapshotDiff, SnapshotEntryDiff, apply_ron_patch, diff_ron_str,
-    };
+    use super::{PersistDiffKind, SnapshotDiff, SnapshotEntryDiff, apply_ron_patch, diff_ron_str};
     use crate::error::PersistError;
 
     #[test]
