@@ -312,6 +312,12 @@ impl CollisionGroups {
         filters: u32::MAX,
     };
 
+    /// 零掩码：不归属任何分组且过滤全部交互（全忽略）。
+    pub const NONE: Self = Self {
+        memberships: 0,
+        filters: 0,
+    };
+
     /// 构造自定义碰撞分组。
     #[must_use]
     pub const fn new(memberships: u32, filters: u32) -> Self {
@@ -319,6 +325,18 @@ impl CollisionGroups {
             memberships,
             filters,
         }
+    }
+
+    /// 判断两组碰撞掩码在对称双向 `AND` 规则下是否允许产生碰撞或触发器交互。
+    #[must_use]
+    pub const fn interacts_with(self, other: Self) -> bool {
+        (self.memberships & other.filters) != 0 && (other.memberships & self.filters) != 0
+    }
+
+    /// 判断当前碰撞分组是否为零掩码（成员位或过滤位为 0，与任何碰撞体均不交互）。
+    #[must_use]
+    pub const fn ignores_all(self) -> bool {
+        self.memberships == 0 || self.filters == 0
     }
 }
 
@@ -510,6 +528,24 @@ pub struct SensorEvent {
     pub other_entity: Entity,
     /// 触发器进入或离开。
     pub kind: CollisionEventKind,
+}
+
+/// 当前帧持续接触中的规范化刚体接触对（停留态，按 `(entity_a, entity_b)` 全序排列）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ActiveContact {
+    /// 规范化排序后的第一个实体（保证 `entity_a <= entity_b`）。
+    pub entity_a: Entity,
+    /// 规范化排序后的第二个实体。
+    pub entity_b: Entity,
+}
+
+/// 当前帧持续重叠中的规范化触发器（Sensor）交互对（停留态，按 `(sensor_entity, other_entity)` 全序排列）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ActiveSensorOverlap {
+    /// 触发器所属实体（当双方均为触发器时保证 `sensor_entity <= other_entity`）。
+    pub sensor_entity: Entity,
+    /// 与触发器保持重叠的另一方实体。
+    pub other_entity: Entity,
 }
 
 /// 场景空间查询过滤器。

@@ -21,11 +21,11 @@ pub use kcc::{
 };
 pub use plugin::{PhysicsPlugin, physics_fixed_step};
 pub use types::{
-    BatchRaycastQuery, BatchRaycastResult, BatchShapecastQuery, BatchSphereSweepQuery,
-    BatchSweepResult, Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups,
-    ExternalForce, OverlapHit, PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit,
-    RigidBody, RigidBodyType, SensorEvent, ShapecastHit, SphereCastHit, SphereCastQuery,
-    SurfaceProbeHit, SweepHit,
+    ActiveContact, ActiveSensorOverlap, BatchRaycastQuery, BatchRaycastResult, BatchShapecastQuery,
+    BatchSphereSweepQuery, BatchSweepResult, Collider, ColliderShape, CollisionEvent,
+    CollisionEventKind, CollisionGroups, ExternalForce, OverlapHit, PhysicsConfig, PhysicsError,
+    QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType, SensorEvent, ShapecastHit,
+    SphereCastHit, SphereCastQuery, SurfaceProbeHit, SweepHit,
 };
 pub use world::{PhysicsWorld, StepEvents};
 

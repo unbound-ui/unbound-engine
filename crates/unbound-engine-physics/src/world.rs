@@ -6,18 +6,18 @@ use crate::determinism::{
 };
 use crate::kcc::{KccCollision, KccConfig, KccMoveResult, KccState};
 use crate::types::{
-    BatchRaycastQuery, BatchRaycastResult, BatchShapecastQuery, BatchSphereSweepQuery,
-    BatchSweepResult, Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups,
-    ExternalForce, OverlapHit, PhysicsConfig, PhysicsError, QueryFilterConfig, RaycastHit,
-    RigidBody, RigidBodyType, SensorEvent, ShapecastHit, SphereCastHit, SphereCastQuery,
-    SurfaceProbeHit, SweepHit,
+    ActiveContact, ActiveSensorOverlap, BatchRaycastQuery, BatchRaycastResult, BatchShapecastQuery,
+    BatchSphereSweepQuery, BatchSweepResult, Collider, ColliderShape, CollisionEvent,
+    CollisionEventKind, CollisionGroups, ExternalForce, OverlapHit, PhysicsConfig, PhysicsError,
+    QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType, SensorEvent, ShapecastHit,
+    SphereCastHit, SphereCastQuery, SurfaceProbeHit, SweepHit,
 };
 use glam::{Quat, Vec3};
 use rapier3d::control::CharacterCollision;
 use rapier3d::dynamics::{
     CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet,
-    RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType as RapierBodyType, SoftBodySet,
-    SoftBodyTearEvent,
+    RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
+    RigidBodyType as RapierBodyType, SoftBodySet, SoftBodyTearEvent,
 };
 use rapier3d::geometry::{
     BroadPhaseBvh, ColliderBuilder, ColliderHandle, ColliderSet,
@@ -30,6 +30,7 @@ use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::pipeline::{
     ActiveEvents, EventHandler, PhysicsPipeline, QueryFilter, QueryFilterFlags,
 };
+use rapier3d::prelude::ActiveCollisionTypes;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -309,6 +310,212 @@ impl PhysicsWorld {
         Some(from_rapier_vec(body.angvel()))
     }
 
+    /// 查询指定实体刚体当前是否处于休眠状态（未注册返回 `None`）。
+    #[must_use]
+    pub fn is_body_sleeping(&self, entity: Entity) -> Option<bool> {
+        let bits = entity.to_bits().get();
+        let handle = self.state.entity_to_body.get(&bits)?;
+        let body = self.state.bodies.get(*handle)?;
+        Some(body.is_sleeping())
+    }
+
+    /// 确定性唤醒指定实体的动态刚体（同步激活其所属求解岛）。
+    pub fn wake_up_body(&mut self, entity: Entity) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        if self.state.bodies.get(handle).is_none() {
+            return Err(PhysicsError::EntityNotRegistered(entity));
+        }
+        self.state
+            .islands
+            .wake_up(&mut self.state.bodies, handle, true);
+        Ok(())
+    }
+
+    /// 将指定实体的动态刚体显式置为休眠状态。
+    pub fn sleep_body(&mut self, entity: Entity) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_body
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let body = self
+            .state
+            .bodies
+            .get_mut(handle)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        if body.is_dynamic() {
+            body.sleep();
+        }
+        Ok(())
+    }
+
+    /// 查询指定实体当前生效的碰撞分组掩码。
+    #[must_use]
+    pub fn collision_groups(&self, entity: Entity) -> Option<CollisionGroups> {
+        let bits = entity.to_bits().get();
+        let handle = self.state.entity_to_collider.get(&bits)?;
+        let collider = self.state.colliders.get(*handle)?;
+        let groups = collider.collision_groups();
+        Some(CollisionGroups::new(
+            groups.memberships.bits(),
+            groups.filter.bits(),
+        ))
+    }
+
+    /// 动态切换指定实体碰撞体的碰撞分组掩码，并确定性唤醒自身与邻接动态刚体。
+    pub fn set_collision_groups(
+        &mut self,
+        entity: Entity,
+        groups: CollisionGroups,
+    ) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_collider
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let neighbors = self.collect_neighbor_dynamic_bodies(handle);
+        let parent = {
+            let collider = self
+                .state
+                .colliders
+                .get_mut(handle)
+                .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+            collider.set_collision_groups(to_rapier_groups(groups));
+            collider.parent()
+        };
+        self.wake_body_and_neighbors(parent, &neighbors);
+        Ok(())
+    }
+
+    /// 动态切换指定实体碰撞体的触发器（Sensor）标志，并确定性唤醒自身与邻接动态刚体。
+    pub fn set_collider_sensor(
+        &mut self,
+        entity: Entity,
+        is_sensor: bool,
+    ) -> Result<(), PhysicsError> {
+        let bits = entity.to_bits().get();
+        let handle = *self
+            .state
+            .entity_to_collider
+            .get(&bits)
+            .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let neighbors = self.collect_neighbor_dynamic_bodies(handle);
+        let parent = {
+            let collider = self
+                .state
+                .colliders
+                .get_mut(handle)
+                .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+            collider.set_sensor(is_sensor);
+            collider.set_active_collision_types(sensor_active_collision_types(is_sensor));
+            collider.parent()
+        };
+        self.wake_body_and_neighbors(parent, &neighbors);
+        Ok(())
+    }
+
+    /// 返回当前帧所有处于持续接触（停留态）的规范化刚体接触对（按 `(entity_a, entity_b)` 全序排列）。
+    #[must_use]
+    pub fn active_contacts(&self) -> Vec<ActiveContact> {
+        let mut contacts = BTreeSet::new();
+        for pair in self.state.narrow_phase.contact_pairs() {
+            if !pair.has_any_active_contact() {
+                continue;
+            }
+            let Some(entity_1) = self.entity_from_collider_parts(pair.collider1.into_raw_parts())
+            else {
+                continue;
+            };
+            let Some(entity_2) = self.entity_from_collider_parts(pair.collider2.into_raw_parts())
+            else {
+                continue;
+            };
+            if entity_1 == entity_2 {
+                continue;
+            }
+            let (entity_a, entity_b) = canonicalize_entity_pair(entity_1, entity_2);
+            contacts.insert(ActiveContact { entity_a, entity_b });
+        }
+        contacts.into_iter().collect()
+    }
+
+    /// 返回当前帧所有处于持续重叠（停留态）的规范化触发器交互对（按 `(sensor_entity, other_entity)` 全序排列）。
+    #[must_use]
+    pub fn active_sensor_overlaps(&self) -> Vec<ActiveSensorOverlap> {
+        let mut overlaps = BTreeSet::new();
+        for (h1, h2, intersecting) in self.state.narrow_phase.intersection_pairs() {
+            if !intersecting {
+                continue;
+            }
+            let Some(entity_1) = self.entity_from_collider_parts(h1.into_raw_parts()) else {
+                continue;
+            };
+            let Some(entity_2) = self.entity_from_collider_parts(h2.into_raw_parts()) else {
+                continue;
+            };
+            if entity_1 == entity_2 {
+                continue;
+            }
+            let c1_is_sensor = self
+                .state
+                .colliders
+                .get(h1)
+                .is_some_and(rapier3d::geometry::Collider::is_sensor);
+            let c2_is_sensor = self
+                .state
+                .colliders
+                .get(h2)
+                .is_some_and(rapier3d::geometry::Collider::is_sensor);
+            let (sensor_entity, other_entity) =
+                canonicalize_sensor_pair(entity_1, c1_is_sensor, entity_2, c2_is_sensor);
+            overlaps.insert(ActiveSensorOverlap {
+                sensor_entity,
+                other_entity,
+            });
+        }
+        overlaps.into_iter().collect()
+    }
+
+    /// 查询两个实体当前是否处于持续刚体接触（停留态）。
+    #[must_use]
+    pub fn is_in_contact(&self, a: Entity, b: Entity) -> bool {
+        if a == b {
+            return false;
+        }
+        let (Some(&h1), Some(&h2)) = (
+            self.state.entity_to_collider.get(&a.to_bits().get()),
+            self.state.entity_to_collider.get(&b.to_bits().get()),
+        ) else {
+            return false;
+        };
+        self.state
+            .narrow_phase
+            .contact_pair(h1, h2)
+            .is_some_and(ContactPair::has_any_active_contact)
+    }
+
+    /// 查询触发器与另一实体当前是否处于持续重叠（停留态）。
+    #[must_use]
+    pub fn is_sensor_overlapping(&self, sensor: Entity, other: Entity) -> bool {
+        if sensor == other {
+            return false;
+        }
+        let (Some(&h1), Some(&h2)) = (
+            self.state.entity_to_collider.get(&sensor.to_bits().get()),
+            self.state.entity_to_collider.get(&other.to_bits().get()),
+        ) else {
+            return false;
+        };
+        self.state.narrow_phase.intersection_pair(h1, h2) == Some(true)
+    }
+
     /// 设置指定实体刚体的线速度（自动清洗非有限值并钳制至安全速度上限）。
     pub fn set_linear_velocity(
         &mut self,
@@ -321,13 +528,18 @@ impl PhysicsWorld {
             .entity_to_body
             .get(&bits)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let safe_vel = sanitize_and_clamp_vec3(velocity, MAX_LINEAR_SPEED);
         let body = self
             .state
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        let safe_vel = sanitize_and_clamp_vec3(velocity, MAX_LINEAR_SPEED);
         body.set_linvel(to_rapier_vec(safe_vel), true);
+        if safe_vel != Vec3::ZERO {
+            self.state
+                .islands
+                .wake_up(&mut self.state.bodies, handle, true);
+        }
         Ok(())
     }
 
@@ -343,13 +555,18 @@ impl PhysicsWorld {
             .entity_to_body
             .get(&bits)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let safe_vel = sanitize_and_clamp_vec3(velocity, MAX_ANGULAR_SPEED);
         let body = self
             .state
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        let safe_vel = sanitize_and_clamp_vec3(velocity, MAX_ANGULAR_SPEED);
         body.set_angvel(to_rapier_vec(safe_vel), true);
+        if safe_vel != Vec3::ZERO {
+            self.state
+                .islands
+                .wake_up(&mut self.state.bodies, handle, true);
+        }
         Ok(())
     }
 
@@ -361,17 +578,20 @@ impl PhysicsWorld {
             .entity_to_body
             .get(&bits)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let safe_impulse = sanitize_and_clamp_vec3(impulse, MAX_IMPULSE_MAGNITUDE);
+        if safe_impulse == Vec3::ZERO {
+            return Ok(());
+        }
         let body = self
             .state
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        let safe_impulse = sanitize_and_clamp_vec3(impulse, MAX_IMPULSE_MAGNITUDE);
-        if safe_impulse == Vec3::ZERO {
-            return Ok(());
-        }
         body.apply_impulse(to_rapier_vec(safe_impulse), true);
         clamp_body_velocities(body);
+        self.state
+            .islands
+            .wake_up(&mut self.state.bodies, handle, true);
         Ok(())
     }
 
@@ -387,17 +607,20 @@ impl PhysicsWorld {
             .entity_to_body
             .get(&bits)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let safe_impulse = sanitize_and_clamp_vec3(impulse, MAX_IMPULSE_MAGNITUDE);
+        if safe_impulse == Vec3::ZERO {
+            return Ok(());
+        }
         let body = self
             .state
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        let safe_impulse = sanitize_and_clamp_vec3(impulse, MAX_IMPULSE_MAGNITUDE);
-        if safe_impulse == Vec3::ZERO {
-            return Ok(());
-        }
         body.apply_torque_impulse(to_rapier_vec(safe_impulse), true);
         clamp_body_velocities(body);
+        self.state
+            .islands
+            .wake_up(&mut self.state.bodies, handle, true);
         Ok(())
     }
 
@@ -409,16 +632,19 @@ impl PhysicsWorld {
             .entity_to_body
             .get(&bits)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
+        let safe_force = sanitize_and_clamp_vec3(force, MAX_FORCE_MAGNITUDE);
+        if safe_force == Vec3::ZERO {
+            return Ok(());
+        }
         let body = self
             .state
             .bodies
             .get_mut(handle)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        let safe_force = sanitize_and_clamp_vec3(force, MAX_FORCE_MAGNITUDE);
-        if safe_force == Vec3::ZERO {
-            return Ok(());
-        }
         body.add_force(to_rapier_vec(safe_force), true);
+        self.state
+            .islands
+            .wake_up(&mut self.state.bodies, handle, true);
         Ok(())
     }
 
@@ -557,7 +783,17 @@ impl PhysicsWorld {
                             true,
                         );
                         body.enable_ccd(body_comp.ccd_enabled);
+                        if !body_comp.can_sleep {
+                            *body.activation_mut() = RigidBodyActivation::cannot_sleep();
+                        } else if body.activation().normalized_linear_threshold < 0.0 {
+                            *body.activation_mut() = RigidBodyActivation::active();
+                        }
                     }
+                }
+                if is_physics_dirty && !body_comp.can_sleep {
+                    self.state
+                        .islands
+                        .wake_up(&mut self.state.bodies, handle, true);
                 }
             } else {
                 let rb = build_rapier_body(&body_comp, &transform);
@@ -594,6 +830,28 @@ impl PhysicsWorld {
                         scale: Vec3::ONE,
                     });
                     collider.set_position(world_pose);
+                }
+                if dirty_physics.contains(&bits) {
+                    let neighbors = self.collect_neighbor_dynamic_bodies(handle);
+                    let parent = if let Some(collider) = self.state.colliders.get_mut(handle) {
+                        collider
+                            .set_collision_groups(to_rapier_groups(collider_comp.collision_groups));
+                        collider.set_sensor(collider_comp.is_sensor);
+                        collider.set_active_collision_types(sensor_active_collision_types(
+                            collider_comp.is_sensor,
+                        ));
+                        collider.set_active_events(if collider_comp.active_events {
+                            ActiveEvents::COLLISION_EVENTS
+                        } else {
+                            ActiveEvents::empty()
+                        });
+                        collider.set_friction(sanitize_friction(collider_comp.friction));
+                        collider.set_restitution(sanitize_restitution(collider_comp.restitution));
+                        collider.parent()
+                    } else {
+                        None
+                    };
+                    self.wake_body_and_neighbors(parent, &neighbors);
                 }
             } else if let Ok(built) =
                 build_rapier_collider(&collider_comp, &transform, parent_body.is_some())
@@ -635,16 +893,20 @@ impl PhysicsWorld {
             let impulse = sanitize_and_clamp_vec3(ext.impulse, MAX_IMPULSE_MAGNITUDE);
             let angular_impulse =
                 sanitize_and_clamp_vec3(ext.angular_impulse, MAX_IMPULSE_MAGNITUDE);
+            let mut should_wake = false;
             if force != Vec3::ZERO {
                 body.add_force(to_rapier_vec(force), true);
+                should_wake = true;
             }
             if torque != Vec3::ZERO {
                 body.add_torque(to_rapier_vec(torque), true);
+                should_wake = true;
             }
             if impulse != Vec3::ZERO || !ext.impulse.is_finite() {
                 if impulse != Vec3::ZERO {
                     body.apply_impulse(to_rapier_vec(impulse), true);
                     clamp_body_velocities(body);
+                    should_wake = true;
                 }
                 ext.impulse = Vec3::ZERO;
             }
@@ -652,8 +914,14 @@ impl PhysicsWorld {
                 if angular_impulse != Vec3::ZERO {
                     body.apply_torque_impulse(to_rapier_vec(angular_impulse), true);
                     clamp_body_velocities(body);
+                    should_wake = true;
                 }
                 ext.angular_impulse = Vec3::ZERO;
+            }
+            if should_wake {
+                self.state
+                    .islands
+                    .wake_up(&mut self.state.bodies, handle, true);
             }
         }
     }
@@ -721,6 +989,9 @@ impl PhysicsWorld {
             let Some(entity_2) = self.entity_from_collider_parts(raw.h2) else {
                 continue;
             };
+            if entity_1 == entity_2 {
+                continue;
+            }
             let kind = if raw.started {
                 CollisionEventKind::Started
             } else {
@@ -733,22 +1004,20 @@ impl PhysicsWorld {
                     .colliders
                     .get(ColliderHandle::from_raw_parts(raw.h1.0, raw.h1.1))
                     .is_some_and(rapier3d::geometry::Collider::is_sensor);
-                let (sensor_entity, other_entity) = if c1_is_sensor {
-                    (entity_1, entity_2)
-                } else {
-                    (entity_2, entity_1)
-                };
+                let c2_is_sensor = self
+                    .state
+                    .colliders
+                    .get(ColliderHandle::from_raw_parts(raw.h2.0, raw.h2.1))
+                    .is_some_and(rapier3d::geometry::Collider::is_sensor);
+                let (sensor_entity, other_entity) =
+                    canonicalize_sensor_pair(entity_1, c1_is_sensor, entity_2, c2_is_sensor);
                 step_events.sensors.push(SensorEvent {
                     sensor_entity,
                     other_entity,
                     kind,
                 });
             } else {
-                let (entity_a, entity_b) = if entity_1 <= entity_2 {
-                    (entity_1, entity_2)
-                } else {
-                    (entity_2, entity_1)
-                };
+                let (entity_a, entity_b) = canonicalize_entity_pair(entity_1, entity_2);
                 step_events.collisions.push(CollisionEvent {
                     entity_a,
                     entity_b,
@@ -2641,7 +2910,67 @@ impl PhysicsWorld {
         Some((entity, normal, hit.time_of_impact))
     }
 
+    fn collect_neighbor_dynamic_bodies(
+        &self,
+        target_collider: ColliderHandle,
+    ) -> Vec<RigidBodyHandle> {
+        let mut neighbor_bodies: BTreeMap<u64, RigidBodyHandle> = BTreeMap::new();
+        for pair in self.state.narrow_phase.contact_pairs_with(target_collider) {
+            let other_col = if pair.collider1 == target_collider {
+                pair.collider2
+            } else {
+                pair.collider1
+            };
+            if let Some(other_collider) = self.state.colliders.get(other_col)
+                && let Some(other_body_handle) = other_collider.parent()
+                && let Some(other_body) = self.state.bodies.get(other_body_handle)
+                && other_body.is_dynamic()
+                && let Some(&other_bits) = self
+                    .state
+                    .body_to_entity
+                    .get(&other_body_handle.into_raw_parts())
+            {
+                neighbor_bodies.insert(other_bits, other_body_handle);
+            }
+        }
+        neighbor_bodies.into_values().collect()
+    }
+
+    fn wake_body_and_neighbors(
+        &mut self,
+        parent: Option<RigidBodyHandle>,
+        neighbors: &[RigidBodyHandle],
+    ) {
+        if let Some(parent_handle) = parent
+            && self
+                .state
+                .bodies
+                .get(parent_handle)
+                .is_some_and(rapier3d::dynamics::RigidBody::is_dynamic)
+        {
+            self.state
+                .islands
+                .wake_up(&mut self.state.bodies, parent_handle, true);
+        }
+        for &neighbor_handle in neighbors {
+            if self.state.bodies.get(neighbor_handle).is_some() {
+                self.state
+                    .islands
+                    .wake_up(&mut self.state.bodies, neighbor_handle, true);
+            }
+        }
+    }
+
     fn remove_body_by_bits(&mut self, bits: u64) {
+        // 移除前先按确定性 Entity 顺序收集所有接触邻体（含固定支撑体上方的休眠动态刚体）。
+        let neighbors = self
+            .state
+            .entity_to_collider
+            .get(&bits)
+            .copied()
+            .map(|col| self.collect_neighbor_dynamic_bodies(col))
+            .unwrap_or_default();
+
         // 移除刚体时 Rapier 会连带移除附属碰撞体，因此需同步清理映射表避免残留悬空句柄。
         if let Some(collider_handle) = self.state.entity_to_collider.remove(&bits) {
             self.state
@@ -2660,10 +2989,12 @@ impl PhysicsWorld {
                 true,
             );
         }
+        self.wake_body_and_neighbors(None, &neighbors);
     }
 
     fn remove_collider_by_bits(&mut self, bits: u64) {
         if let Some(handle) = self.state.entity_to_collider.remove(&bits) {
+            let neighbors = self.collect_neighbor_dynamic_bodies(handle);
             self.state
                 .collider_to_entity
                 .remove(&handle.into_raw_parts());
@@ -2674,6 +3005,7 @@ impl PhysicsWorld {
                 &mut self.state.soft_bodies,
                 true,
             );
+            self.wake_body_and_neighbors(None, &neighbors);
         }
     }
 
@@ -3109,6 +3441,36 @@ fn from_rapier_pose(pose: &Pose, scale: Vec3) -> Transform {
     }
 }
 
+#[inline]
+fn canonicalize_entity_pair(a: Entity, b: Entity) -> (Entity, Entity) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+#[inline]
+fn canonicalize_sensor_pair(
+    entity_1: Entity,
+    c1_is_sensor: bool,
+    entity_2: Entity,
+    c2_is_sensor: bool,
+) -> (Entity, Entity) {
+    match (c1_is_sensor, c2_is_sensor) {
+        (true, false) => (entity_1, entity_2),
+        (false, true) => (entity_2, entity_1),
+        (true, true) | (false, false) => canonicalize_entity_pair(entity_1, entity_2),
+    }
+}
+
+#[inline]
+fn sensor_active_collision_types(is_sensor: bool) -> ActiveCollisionTypes {
+    if is_sensor {
+        ActiveCollisionTypes::default()
+            | ActiveCollisionTypes::KINEMATIC_FIXED
+            | ActiveCollisionTypes::KINEMATIC_KINEMATIC
+    } else {
+        ActiveCollisionTypes::default()
+    }
+}
+
 fn to_rapier_groups(groups: CollisionGroups) -> InteractionGroups {
     InteractionGroups::new(
         Group::from_bits_truncate(groups.memberships),
@@ -3278,6 +3640,9 @@ fn build_rapier_collider(
         .sensor(comp.is_sensor)
         .collision_groups(to_rapier_groups(comp.collision_groups));
 
+    if comp.is_sensor {
+        builder = builder.active_collision_types(sensor_active_collision_types(true));
+    }
     if comp.active_events {
         builder = builder.active_events(ActiveEvents::COLLISION_EVENTS);
     }
