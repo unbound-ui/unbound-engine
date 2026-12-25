@@ -67,8 +67,7 @@ const KEYFRAME_HEIGHT: u32 = 180;
 const KEYFRAME_BG: [u8; 4] = [12, 16, 24, 255];
 
 const SWARM_SHIP_CONFIG_PATH: &str = "config/swarm_slice.ron";
-const SWARM_SHIP_CONFIG_RON: &str =
-    "(scene_id: \"swarm_slice\", unit_count: 1024, grid_width: 128, grid_height: 128, arena_half_extent: 28.0)\n";
+const SWARM_SHIP_CONFIG_RON: &str = "(scene_id: \"swarm_slice\", unit_count: 1024, grid_width: 128, grid_height: 128, arena_half_extent: 28.0)\n";
 
 struct ThreadCountingAllocator;
 
@@ -190,8 +189,10 @@ struct ShipVfsMetadata {
 }
 
 fn load_ship_vfs_metadata() -> ShipVfsMetadata {
-    let staging_dir =
-        env::temp_dir().join(format!("unbound_swarm_slice_ship_vfs_{}", std::process::id()));
+    let staging_dir = env::temp_dir().join(format!(
+        "unbound_swarm_slice_ship_vfs_{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&staging_dir);
     let _guard = TempDirGuard {
         path: staging_dir.clone(),
@@ -1114,17 +1115,6 @@ fn format_hash_prefix(hash: &[u8; 32]) -> String {
     out
 }
 
-fn print_golden_hex_dump(bytes: &[u8]) {
-    println!("GOLDEN_REPLAY_HEX_BEGIN");
-    for chunk in bytes.chunks(40) {
-        let mut line = String::with_capacity(chunk.len() * 2);
-        for byte in chunk {
-            let _ = write!(&mut line, "{byte:02x}");
-        }
-        println!("{line}");
-    }
-    println!("GOLDEN_REPLAY_HEX_END");
-}
 
 fn main() {
     let cli = parse_cli();
@@ -1137,7 +1127,13 @@ fn main() {
     let collect_perf = cli.perf_check || cli.record_golden.is_some();
 
     // First independent headless run recording sparse .replay with 60-tick layered checkpoints.
-    let run_a = run_swarm_slice(SWARM_SEED, total_ticks, true, capture_keyframes, collect_perf);
+    let run_a = run_swarm_slice(
+        SWARM_SEED,
+        total_ticks,
+        true,
+        capture_keyframes,
+        collect_perf,
+    );
     // Second independent headless run verifying bit-exact 6-layer hashes and gameplay state.
     let run_b = run_swarm_slice(SWARM_SEED, total_ticks, false, capture_keyframes, false);
 
@@ -1219,8 +1215,6 @@ fn main() {
         verify_golden_replay_fixture(&golden_path, total_ticks, &run_b.hashes, &raw_bytes);
     } else if golden_path.is_file() {
         verify_golden_replay_fixture(&golden_path, total_ticks, &run_b.hashes, &raw_bytes);
-    } else if cli.record_golden.is_none() {
-        print_golden_hex_dump(&raw_bytes);
     }
 
     // Always verify steady-state zero heap allocations on 1,024-unit separation & crowd flow.
