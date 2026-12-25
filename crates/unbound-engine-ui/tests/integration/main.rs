@@ -938,7 +938,10 @@ fn floating_hud_pool_zero_alloc_steady_state_eviction_and_pie_reset() {
         .expect("full pool recycles oldest remaining slot");
     assert_eq!(pool.active_count(), 16);
     assert!(pool.active_items().all(|item| item.id != first_id));
-    assert!(pool.active_items().any(|item| item.id == replacement_id && item.label() == "+42"));
+    assert!(
+        pool.active_items()
+            .any(|item| item.id == replacement_id && item.label() == "+42")
+    );
 
     // PIE reset zeroes active count while preserving capacity.
     pool.reset_for_pie();
@@ -971,7 +974,10 @@ fn floating_hud_pool_zero_alloc_steady_state_eviction_and_pie_reset() {
         pool.reset_for_pie();
     });
 
-    assert_eq!(allocs, 0, "steady-state pool loop must perform 0 heap allocs");
+    assert_eq!(
+        allocs, 0,
+        "steady-state pool loop must perform 0 heap allocs"
+    );
     assert!(visited_total > 0);
     assert_eq!(pool.active_count(), 0);
     assert!(pool.is_empty());
