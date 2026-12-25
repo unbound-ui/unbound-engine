@@ -2,6 +2,7 @@
 //! 空间网格零分配/空桶回收与静态红线验收测试。
 
 mod w4_core_stress;
+mod w5_command_buffer_and_hierarchy;
 mod w5_core_stress;
 mod w5_event_bus_and_schedule;
 

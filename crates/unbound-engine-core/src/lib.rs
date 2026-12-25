@@ -1,11 +1,12 @@
 //! `unbound-engine-core`：纯 CPU、零 GPU/窗口依赖的 L0 引擎核心底座。
 //!
 //! 提供 `hecs 0.11` 确定性 ECS 运行时、四阶段固定步长主循环（`Init -> FixedUpdate -> Update -> RenderExtract`）、
-//! 父子层级变换传播、显式 `DirtySet`、位标志状态组件、可选局部并行入口、双缓冲事件总线、
-//! 确定性伪随机源、空间索引、PIE 零泄漏子系统契约、6 子层 `BLAKE3` 世界状态哈希
+//! 确定性延迟命令队列、父子层级防环索引与变换传播、显式 `DirtySet`、位标志状态组件、可选局部并行入口、
+//! 双缓冲事件总线、确定性伪随机源、空间索引、PIE 零泄漏子系统契约、6 子层 `BLAKE3` 世界状态哈希
 //! 与 `#[derive(Inspectable)]` 静态元数据契约。
 
 pub mod app;
+pub mod commands;
 pub mod contracts;
 pub mod dirty;
 pub mod ecs;
@@ -27,6 +28,9 @@ pub use app::{
     DuplicateSystemDiagnostic, EngineApp, FrameReport, Plugin, ScheduleDiagnostics, Stage, System,
     SystemContext, SystemDescriptor,
 };
+pub use commands::{
+    CommandFlushReport, CommandKind, CommandSequence, WorldCommandQueue, WorldCommandStats,
+};
 pub use contracts::{CameraTarget, InputState};
 pub use dirty::{DirtyDomain, DirtySet};
 pub use ecs::{
@@ -46,8 +50,8 @@ pub use hash::{
     hash_to_hex, hex_to_hash,
 };
 pub use hierarchy::{
-    Children, HierarchyError, Parent, despawn_recursive, propagate_transforms, remove_parent,
-    set_parent,
+    Children, EntityHierarchy, HierarchyCleanupPolicy, HierarchyError, Parent, despawn_recursive,
+    propagate_transforms, remove_parent, set_parent,
 };
 pub use inspect::{
     FieldKind, FieldMeta, FieldValue, InspectError, InspectField, Inspectable, NumericRange,
