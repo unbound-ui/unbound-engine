@@ -1400,7 +1400,7 @@ fn m3_editor_controller_pie_multiview_observe_panic_recovery_and_tainted_reload(
         TransformProxy {
             position: Vec3::new(2.0, 4.0, 6.0),
             scale: 2.0,
-            id_tag: 7,
+            id_tag: 0,
             enabled: true,
         },
     ));
