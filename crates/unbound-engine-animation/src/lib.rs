@@ -5,6 +5,7 @@ pub mod error;
 pub mod gltf_loader;
 #[cfg(feature = "gpu-skinning")]
 pub mod gpu_bridge;
+pub mod ik;
 pub mod mixer;
 pub mod plugin;
 pub mod pose;
@@ -26,8 +27,10 @@ pub use gpu_bridge::{
     pose_joint_world_aabb, resolve_unbound3d_bounds_mode, resolve_world_culling_bounds,
     skin_vertex_mat3x4,
 };
+pub use ik::{TwoBoneIkInput, TwoBoneIkSolution, solve_two_bone_ik};
 pub use mixer::{
     AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, PlaybackMode,
+    blend_poses_masked,
 };
 pub use plugin::{
     AnimatedSkeleton, AnimationPlugin, EntityAnimationEvent, animation_fixed_step_system,
