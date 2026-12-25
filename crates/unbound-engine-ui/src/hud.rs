@@ -1029,9 +1029,7 @@ impl FloatingHudPool {
             slot.transform.opacity = 1.0 - progress;
             slot.dirty.mark_paint();
             if slot.elapsed_secs >= slot.lifetime_secs {
-                slot.active = false;
-                slot.elapsed_secs = slot.lifetime_secs;
-                slot.transform.opacity = 0.0;
+                *slot = FloatingHudItem::inactive();
                 self.active_count = self.active_count.saturating_sub(1);
             }
         }
@@ -1056,9 +1054,7 @@ impl FloatingHudPool {
             slot.transform.opacity = 1.0 - progress;
             slot.dirty.mark_paint();
             if slot.elapsed_secs >= slot.lifetime_secs {
-                slot.active = false;
-                slot.elapsed_secs = slot.lifetime_secs;
-                slot.transform.opacity = 0.0;
+                *slot = FloatingHudItem::inactive();
                 self.active_count = self.active_count.saturating_sub(1);
             }
         }
@@ -1068,6 +1064,52 @@ impl FloatingHudPool {
     /// Iterates over all currently active items in deterministic slot order with zero allocation.
     pub fn active_items(&self) -> impl Iterator<Item = &FloatingHudItem> {
         self.slots.iter().filter(|slot| slot.active)
+    }
+
+    /// 按确定性标识 `id` 查找活跃浮标项。
+    #[must_use]
+    pub fn get(&self, id: u64) -> Option<&FloatingHudItem> {
+        self.slots.iter().find(|slot| slot.active && slot.id == id)
+    }
+
+    /// 按确定性标识 `id` 获取活跃浮标项的可变引用。
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut FloatingHudItem> {
+        self.slots
+            .iter_mut()
+            .find(|slot| slot.active && slot.id == id)
+    }
+
+    /// 返回指定活跃 `id` 所占用的槽位索引，便于验证零残留槽位复用。
+    #[must_use]
+    pub fn slot_index_of(&self, id: u64) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|slot| slot.active && slot.id == id)
+    }
+
+    /// 主动回收指定 `id` 的活跃浮标项并彻底清零槽位状态，返回是否命中回收。
+    pub fn despawn(&mut self, id: u64) -> bool {
+        if let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.active && slot.id == id)
+        {
+            *slot = FloatingHudItem::inactive();
+            self.active_count = self.active_count.saturating_sub(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 将当前全部活跃浮标项按稳定 `id` 升序收集至复用缓冲区 `out`。
+    pub fn active_items_sorted_by_id(&self, out: &mut Vec<FloatingHudItem>) {
+        out.clear();
+        out.reserve(self.active_count);
+        for slot in self.active_items() {
+            out.push(*slot);
+        }
+        out.sort_by_key(|item| item.id);
     }
 
     /// Captures a deterministic PIE snapshot of all slots and counters.
@@ -1132,5 +1174,6 @@ fn write_inline_label(buf: &mut [u8; FLOATING_HUD_LABEL_CAPACITY], text: &str) -
         len -= 1;
     }
     buf[..len].copy_from_slice(&bytes[..len]);
+    buf[len..].fill(0);
     len as u8
 }

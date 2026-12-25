@@ -1,6 +1,7 @@
 //! `unbound-engine-ui`: Game UI stack, input pass-through arbitration, high-frequency HUD
 //! fast-path, 3D-to-2D world anchor projection, screen adaptation, and locale preferences.
 
+pub mod anchor_layout;
 pub mod arbiter;
 pub mod hud;
 pub mod i18n;
@@ -10,6 +11,12 @@ pub mod projection;
 pub mod runtime;
 pub mod stack;
 
+pub use anchor_layout::{
+    DEFAULT_FLOATING_MIN_SPACING, DEFAULT_MAX_AVOIDANCE_STEPS, FloatingAnchorItem,
+    FloatingAnchorLayoutConfig, FloatingPlacement, FloatingRect, ResolvedFloatingAnchor,
+    TooltipAnchorLayout, TooltipAnchorRequest, floating_anchor_layout_hash,
+    resolve_floating_anchors_batch, resolve_tooltip_anchor,
+};
 pub use arbiter::{
     FrameInputSignals, HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter,
     UiInputArbiterSnapshot,
