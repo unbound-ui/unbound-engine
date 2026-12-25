@@ -340,7 +340,7 @@ fn verify_ron_scene_and_save_roundtrip(
 
     // 2. SaveCodec + SaveData（RON + BLAKE3 信封）往返验证。
     let mut id_gen = PersistentIdGenerator::new();
-    let gate_pid = id_gen.next_id();
+    let gate_pid = id_gen.next_id().expect("allocate gate persistent id");
     let mut payload = BTreeMap::new();
     payload.insert("gate_id".to_owned(), gate_pid.raw().to_string());
     payload.insert("gate_opened".to_owned(), puzzle.gate_opened.to_string());
@@ -371,7 +371,9 @@ fn verify_ron_scene_and_save_roundtrip(
     let encoded = codec
         .encode(&save_data, &preview)
         .expect("encode diorama save envelope");
-    let loaded = codec.decode(&encoded).expect("decode diorama save envelope");
+    let loaded = codec
+        .decode(&encoded)
+        .expect("decode diorama save envelope");
     assert_eq!(loaded.data, save_data);
     assert_eq!(loaded.header.preview.playtime_ticks, total_ticks);
     assert_eq!(loaded.migrated_from, None);
@@ -410,7 +412,13 @@ fn verify_diorama_pie_zero_leak() {
     let mut play_app = {
         let mut participants = pie_parts.participants_mut();
         session
-            .enter(&editing_app, &inspector_reg, &asset_reg, &mut participants, 0)
+            .enter(
+                &editing_app,
+                &inspector_reg,
+                &asset_reg,
+                &mut participants,
+                0,
+            )
             .expect("enter diorama PIE")
     };
     assert_eq!(session.state(), &PieState::Playing);
@@ -578,7 +586,7 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
     let mut puzzle = DioramaPuzzleState::new();
     let mut hashes = Vec::with_capacity(total_ticks as usize);
     let mut vertical_vel = 0.0_f32;
-    let mut audio_seq = 1_u64;
+    let mut audio_seq = 1_u32;
 
     for tick in 1..=total_ticks {
         if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
@@ -615,9 +623,7 @@ fn run_diorama_slice(seed: u64, total_ticks: u64, record_replay: bool) -> Dioram
             .unwrap_or((false, false, false, false));
 
         // 切换 UI 界面栈（暂停/机关日志界面进出）。
-        if menu_edge
-            && let Some(ui) = app.resources_mut().get_mut::<UiRuntime>()
-        {
+        if menu_edge && let Some(ui) = app.resources_mut().get_mut::<UiRuntime>() {
             if ui.stack.is_empty() {
                 ui.stack.push(ScreenDescriptor::screen(
                     ScreenId::from_name("diorama_journal"),

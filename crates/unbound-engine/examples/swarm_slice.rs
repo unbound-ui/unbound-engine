@@ -309,10 +309,11 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
     let mut crowd_velocities = Vec::with_capacity(SWARM_UNIT_COUNT);
 
     let mut camera_rig = FollowCameraRig::with_config(FollowCameraConfig::default());
-    camera_rig.snap_to(CameraTarget::new(
-        Vec3::new(0.0, 0.5, 0.0),
-        Vec3::new(0.0, 14.0, 14.0),
-    ));
+    camera_rig.snap_to(CameraTarget {
+        focus: Vec3::new(0.0, 0.5, 0.0),
+        offset: Vec3::new(0.0, 14.0, 14.0),
+        shake_intensity: 0.0,
+    });
 
     // 开场注入 BGM 氛围音轨至 BgmAmbience 总线。
     let bgm_req = AudioPlayRequest::procedural(
@@ -320,7 +321,8 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
         AudioBus::BgmAmbience,
         build_sfx_patch("bgm_pad", 110.0, 110.0),
     );
-    app.events_mut().send(AudioCommandEvent::play(0, 1, bgm_req));
+    app.events_mut()
+        .send(AudioCommandEvent::play(0, 1, bgm_req));
 
     let initial_layered = compute_layered_world_hash(&app);
     let mut recorder = record_replay.then(|| {
@@ -338,7 +340,7 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
     let mut hashes = Vec::with_capacity(total_ticks as usize);
     let mut hud_floating_spawned = 0_u64;
     let mut visible_projection_ticks = 0_u64;
-    let mut audio_seq = 2_u64;
+    let mut audio_seq = 2_u32;
 
     for tick in 1..=total_ticks {
         if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
@@ -527,7 +529,11 @@ fn run_swarm_slice(seed: u64, total_ticks: u64, record_replay: bool) -> SwarmRun
         // 5. 高频 HUD 飘字池写入与同源相机矩阵 3D-to-2D 挂点投影。
         let hero_world = Vec3::new(hero.pos.x, 0.5, hero.pos.y);
         camera_rig.update(
-            CameraTarget::new(hero_world, hero_world + Vec3::new(0.0, 14.0, 14.0)),
+            CameraTarget {
+                focus: hero_world,
+                offset: Vec3::new(0.0, 14.0, 14.0),
+                shake_intensity: 0.0,
+            },
             FIXED_DT,
         );
         let cam_state = camera_rig.camera_state();
