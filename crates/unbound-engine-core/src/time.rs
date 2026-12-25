@@ -516,7 +516,7 @@ impl FixedStepAccumulator {
         hasher.write_f32(self.config.fixed_dt);
         hasher.write_f32(self.config.max_frame_dt);
         hasher.write_u32(self.config.max_substeps);
-        hasher.write_u8(u8::from(self.config.discard_excess_accumulator));
+        hasher.write_u32(u32::from(self.config.discard_excess_accumulator));
         hasher.write_f32(self.time_scale.get());
         hasher.write_f32(self.accumulator);
         hasher.write_u64(self.step_count);
