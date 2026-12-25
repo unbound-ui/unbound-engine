@@ -3,6 +3,7 @@
 //! 本 crate 严格遵循四层架构边界，仅依赖 L0 `unbound-engine-core` 与锁定持久化依赖，
 //! 100% 纯 CPU 无头确定性可测，严禁引入 `rkyv`、`HashMap` 无序遍历或具体游戏玩法耦合。
 
+pub mod audit;
 pub mod canonical_ron;
 pub mod config;
 pub mod diff;
@@ -13,6 +14,11 @@ pub mod save;
 pub mod slot_manager;
 pub mod storage;
 
+pub use audit::{
+    BatchMigrationAuditReport, SlotAuditEntry, SlotAuditStatus, SlotDryRunSummary,
+    audit_envelopes_dry_run, audit_slot_directory, audit_slot_directory_as,
+    audit_slot_directory_with_codec,
+};
 pub use canonical_ron::{
     CANONICAL_RON_INDENT, CANONICAL_RON_NEWLINE, CanonicalRonDocument, canonical_pretty_config,
     canonicalize_ron_typed, parse_ron_strict_bytes, parse_ron_strict_bytes_with_depth,
@@ -23,7 +29,10 @@ pub use config::{
     DefId, DenseTable, ValidatableDb, ValidationError, ValidationErrorKind, ValidationReport,
     load_config_db, load_preferences_toml, parse_ron_strict, save_preferences_toml,
 };
-pub use diff::{SnapshotDiff, SnapshotEntryDiff};
+pub use diff::{
+    PersistDiffEntry, PersistDiffKind, PersistDiffReport, SnapshotDiff, SnapshotEntryDiff,
+    apply_ron_patch, apply_serialized_patch, diff_ron_bytes, diff_ron_str, diff_serialized,
+};
 pub use envelope::{
     ChecksumKind, CompressionKind, DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES,
     ENVELOPE_FIXED_HEADER_LEN, ENVELOPE_MAGIC, ENVELOPE_VERSION, EnvelopeHeader,

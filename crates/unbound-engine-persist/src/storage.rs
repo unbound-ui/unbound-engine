@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use directories::ProjectDirs;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::envelope::{
@@ -92,7 +92,7 @@ impl AppStoragePaths {
 }
 
 /// 标记本次读档数据来源于主存档还是 `.bak` 滚动备份自动回退。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadSource {
     /// 直接从主存档 `<slot>.ubnd` 加载成功。
     Primary,
