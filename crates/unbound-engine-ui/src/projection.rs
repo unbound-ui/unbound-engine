@@ -161,6 +161,9 @@ impl ScreenLayoutMetrics {
             return false;
         }
         let (min, max) = sanitized_safe_bounds(self.safe_area_rect);
+        if max.x <= min.x || max.y <= min.y {
+            return false;
+        }
         logical_pos.x >= min.x
             && logical_pos.x <= max.x
             && logical_pos.y >= min.y
