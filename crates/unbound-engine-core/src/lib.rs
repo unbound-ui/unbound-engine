@@ -16,6 +16,7 @@ pub mod hierarchy;
 pub mod inspect;
 pub mod math;
 pub mod parallel;
+pub mod perf;
 pub mod pie;
 pub mod resources;
 pub mod rng;
@@ -48,6 +49,11 @@ pub use math::{
     lerp_angle,
 };
 pub use parallel::{DEFAULT_PARALLEL_THRESHOLD, par_for_each_mut, par_map_deterministic};
+pub use perf::{
+    AllocBudgetReport, AllocSnapshot, BudgetVerdict, DEFAULT_FAIL_REGRESSION_PCT,
+    DEFAULT_WARN_REGRESSION_PCT, PerfBaselineParseError, PerfBudgetBaseline, PerfPercentiles,
+    SimPerfRecorder, evaluate_budget,
+};
 pub use pie::PieParticipant;
 pub use resources::Resources;
 pub use rng::DeterministicRng;
