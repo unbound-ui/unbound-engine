@@ -56,7 +56,8 @@ pub use slot_manager::{
 pub use storage::{
     AppStoragePaths, AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, ReadSource,
     RecoveryStatus, SAVE_FILE_EXTENSION, SaveSlotStore, SlotPeekOutcome, SlotReadOutcome,
-    atomic_write_with_backup, backup_path_for, load_with_backup_fallback, validate_slot_name,
+    TEMP_FILE_SUFFIX, atomic_write_with_backup, backup_path_for, cleanup_stale_temp_files,
+    load_with_backup_fallback, temp_path_for, validate_slot_name,
 };
 
 /// L1 持久化子系统标记类型。

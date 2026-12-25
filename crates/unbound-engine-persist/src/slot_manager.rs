@@ -19,7 +19,8 @@ use crate::error::{PersistError, PersistResult};
 use crate::save::SaveCodec;
 use crate::storage::{
     AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, ReadSource,
-    atomic_write_with_backup, load_with_backup_fallback, validate_slot_name,
+    atomic_write_with_backup, cleanup_stale_temp_files, load_with_backup_fallback, temp_path_for,
+    validate_slot_name,
 };
 
 /// 存储在 `SlotPreview.tags` 中的逻辑版本号元数据键。
@@ -231,6 +232,35 @@ impl SaveSlotManager {
         self.next_logical_version
     }
 
+    /// 重新扫描目录中全部可用槽位，确定性同步单调逻辑版本号水位线（不回退、不溢出回绕）。
+    ///
+    /// # Errors
+    ///
+    /// 当目录读取失败时返回 I/O 错误。
+    pub fn sync_logical_version(&mut self) -> PersistResult<u64> {
+        let summary = self.verify_all_slots()?;
+        let max_version = summary
+            .entries
+            .iter()
+            .filter_map(|entry| entry.meta.as_ref().map(|meta| meta.logical_version))
+            .max()
+            .unwrap_or(0);
+        let candidate = max_version.saturating_add(1).max(1);
+        if candidate > self.next_logical_version {
+            self.next_logical_version = candidate;
+        }
+        Ok(self.next_logical_version)
+    }
+
+    /// 确定性清理存档根目录中残留的 `.tmp` 半写临时文件，返回已删除路径列表（按字典序排列）。
+    ///
+    /// # Errors
+    ///
+    /// 当目录读取或删除残留临时文件失败时返回 [`PersistError::Io`]。
+    pub fn cleanup_stale_temp_files(&self) -> PersistResult<Vec<PathBuf>> {
+        cleanup_stale_temp_files(&self.root)
+    }
+
     /// 计算经过路径穿越防护校验的主存档文件路径 `<root>/<slot>.ubnd`。
     ///
     /// # Errors
@@ -358,6 +388,8 @@ impl SaveSlotManager {
         let backup = self.backup_path(slot)?;
         remove_if_exists(&primary)?;
         remove_if_exists(&backup)?;
+        remove_if_exists(&temp_path_for(&primary))?;
+        remove_if_exists(&temp_path_for(&backup))?;
         Ok(())
     }
 
@@ -705,9 +737,9 @@ impl AutosaveRing {
         T: Serialize + DeserializeOwned,
     {
         self.sync_from_manager(manager)?;
+        let logical_version = manager.sync_logical_version()?;
         let sequence = self.next_sequence;
         let written_slot = self.slot_name_for_sequence(sequence);
-        let logical_version = manager.next_logical_version();
         let write_report = manager.save_slot_with_kind(
             &written_slot,
             SaveSlotKind::Autosave,
@@ -716,9 +748,9 @@ impl AutosaveRing {
             data,
             preview,
         )?;
-        self.next_sequence = sequence.saturating_add(1);
+        self.next_sequence = sequence.saturating_add(1).max(1);
 
-        let evicted_slots = self.prune(manager)?;
+        let evicted_slots = self.prune_preserving(manager, Some(&written_slot))?;
         let retained_slots = self
             .list_ring_slots(manager)?
             .into_iter()
@@ -735,7 +767,9 @@ impl AutosaveRing {
         })
     }
 
-    /// 按“(logical_version 升序, slot_name 字典序升序)”确定性淘汰超出 `max_slots` 的最旧自动存档。
+    /// 按确定性优先级淘汰超出 `max_slots` 的最旧自动存档：
+    /// 1. 优先清理双侧损坏的无效环槽位；
+    /// 2. 其余按 `(logical_version 升序, sequence 数值升序, slot_name 字典序升序)` 淘汰。
     ///
     /// 仅清理归属本轮转环前缀的槽位，返回被删除的槽位名列表（按清理顺序排列）。
     ///
@@ -743,14 +777,24 @@ impl AutosaveRing {
     ///
     /// 当目录扫描或删除文件失败时返回 [`PersistError`]。
     pub fn prune(&self, manager: &SaveSlotManager) -> PersistResult<Vec<String>> {
+        self.prune_preserving(manager, None)
+    }
+
+    fn prune_preserving(
+        &self,
+        manager: &SaveSlotManager,
+        protected_slot: Option<&str>,
+    ) -> PersistResult<Vec<String>> {
         let summary = manager.verify_all_slots()?;
-        let mut ring_candidates: Vec<(u64, String)> = summary
+        let mut ring_candidates: Vec<(bool, bool, u64, u64, String)> = summary
             .entries
             .into_iter()
-            .filter(|entry| self.parse_sequence(&entry.slot_name).is_some())
-            .map(|entry| {
+            .filter_map(|entry| {
+                let seq = self.parse_sequence(&entry.slot_name)?;
+                let is_protected = protected_slot == Some(entry.slot_name.as_str());
+                let is_valid = entry.meta.is_some();
                 let version = entry.meta.map_or(0, |meta| meta.logical_version);
-                (version, entry.slot_name)
+                Some((is_protected, is_valid, version, seq, entry.slot_name))
             })
             .collect();
 
@@ -758,17 +802,23 @@ impl AutosaveRing {
             return Ok(Vec::new());
         }
 
-        ring_candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        ring_candidates.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+                .then_with(|| a.4.cmp(&b.4))
+        });
         let excess = ring_candidates.len() - self.max_slots;
         let mut evicted = Vec::with_capacity(excess);
-        for (_, slot_name) in ring_candidates.into_iter().take(excess) {
+        for (_, _, _, _, slot_name) in ring_candidates.into_iter().take(excess) {
             manager.delete_slot(&slot_name)?;
             evicted.push(slot_name);
         }
         Ok(evicted)
     }
 
-    /// 列出归属当前轮转环的全部可用自动存档元数据（按最新优先全序排列）。
+    /// 列出归属当前轮转环的全部可用自动存档元数据（按 `logical_version` 降序、`sequence` 降序、`slot_name` 升序全序排列）。
     ///
     /// # Errors
     ///
@@ -779,7 +829,14 @@ impl AutosaveRing {
             .into_iter()
             .filter(|meta| self.parse_sequence(&meta.slot_name).is_some())
             .collect();
-        metas.sort_by(SaveSlotMeta::cmp_newest_first);
+        metas.sort_by(|a, b| {
+            let seq_a = self.parse_sequence(&a.slot_name).unwrap_or(0);
+            let seq_b = self.parse_sequence(&b.slot_name).unwrap_or(0);
+            b.logical_version
+                .cmp(&a.logical_version)
+                .then_with(|| seq_b.cmp(&seq_a))
+                .then_with(|| a.slot_name.cmp(&b.slot_name))
+        });
         Ok(metas)
     }
 }
