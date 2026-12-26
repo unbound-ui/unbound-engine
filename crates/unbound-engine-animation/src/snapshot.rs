@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use unbound_engine_core::canonical_f32_bits;
 use unbound_engine_core::time_machine::{TimeMachineError, TimeMachineParticipant};
 use unbound_engine_core::{Blake3Hasher, HashLayer, PieParticipant, World};
 
@@ -8,6 +9,10 @@ use crate::event_track::{
     AnimEventPayload, AnimNotifyPhase, AnimationEvent, EventTriggerCursor,
     EventTriggerCursorRawParts, NotifyEndReason,
 };
+use crate::graph_runtime::{
+    AnimGraphRuntime, CrossFadeRuntime, NodePlaybackRuntime, SampleCursorState, StateMachineRuntime,
+};
+use crate::graph_schema::{AnimParamLiteral, sanitize_non_negative_f32};
 use crate::mixer::{
     AnimationPlayer, ClipPlayback, FallbackClip, FiredAnimationEvent, LayerBlendMode, PlaybackMode,
 };
@@ -29,6 +34,7 @@ const MAGIC_SKELETON: [u8; 4] = *b"ANSK";
 const MAGIC_TWEEN: [u8; 4] = *b"ANTW";
 const MAGIC_RUNTIME: [u8; 4] = *b"ANRT";
 const MAGIC_WORLD: [u8; 4] = *b"ANWD";
+pub const MAGIC_ANIM_GRAPH: [u8; 4] = *b"ANGP";
 
 fn decode_err(participant_name: &str, detail: impl Into<String>) -> TimeMachineError {
     TimeMachineError::ParticipantDecodeFailed {
@@ -1013,6 +1019,421 @@ fn decode_sockets_body(
     Ok(())
 }
 
+fn write_anim_graph_body(writer: &mut BinaryWriter, runtime: &AnimGraphRuntime) {
+    writer
+        .buf
+        .extend_from_slice(&runtime.compiled.structure_hash());
+
+    writer.write_u64(runtime.params.len() as u64);
+    for (name, param) in runtime.compiled.param_names().iter().zip(&runtime.params) {
+        writer.write_str(name);
+        match param.sanitized() {
+            AnimParamLiteral::Bool(v) => {
+                writer.write_u8(0);
+                writer.write_bool(v);
+            }
+            AnimParamLiteral::Int(v) => {
+                writer.write_u8(1);
+                writer.write_i64(v);
+            }
+            AnimParamLiteral::Float(v) => {
+                writer.write_u8(2);
+                writer.write_f32(v);
+            }
+            AnimParamLiteral::Vec2([x, y]) => {
+                writer.write_u8(3);
+                writer.write_f32(x);
+                writer.write_f32(y);
+            }
+            AnimParamLiteral::Trigger(v) => {
+                writer.write_u8(4);
+                writer.write_bool(v);
+            }
+        }
+    }
+
+    writer.write_u64(runtime.machines.len() as u64);
+    for (sm, m) in runtime
+        .compiled
+        .state_machines()
+        .iter()
+        .zip(&runtime.machines)
+    {
+        let active_id = sm
+            .states
+            .get(m.active_state as usize)
+            .map_or("", |s| s.state_id.as_str());
+        writer.write_str(&sm.node_id);
+        writer.write_str(active_id);
+        writer.write_u32(canonical_f32_bits(sanitize_non_negative_f32(
+            m.state_time_sec,
+        )));
+        writer.write_u32(canonical_f32_bits(sanitize_non_negative_f32(
+            m.time_since_last_transition_sec,
+        )));
+        writer.write_u64(m.transition_count);
+        writer.write_u64(m.interrupt_count);
+        writer.write_u32(m.transitions_this_tick);
+        match m.active_crossfade {
+            Some(cf) => {
+                let from_id = sm
+                    .states
+                    .get(cf.from_state as usize)
+                    .map_or("", |s| s.state_id.as_str());
+                let to_id = sm
+                    .states
+                    .get(cf.to_state as usize)
+                    .map_or("", |s| s.state_id.as_str());
+                writer.write_bool(true);
+                writer.write_str(from_id);
+                writer.write_str(to_id);
+                writer.write_f32(cf.elapsed_sec);
+                writer.write_f32(cf.duration_sec);
+                writer.write_bool(cf.interruptible);
+            }
+            None => writer.write_bool(false),
+        }
+    }
+
+    writer.write_u64(runtime.node_playbacks.len() as u64);
+    for (node_id, pb) in runtime
+        .compiled
+        .node_ids()
+        .iter()
+        .zip(&runtime.node_playbacks)
+    {
+        writer.write_str(node_id);
+        match pb {
+            NodePlaybackRuntime::None => writer.write_u8(0),
+            NodePlaybackRuntime::Clip { time_sec, cursor } => {
+                writer.write_u8(1);
+                writer.write_f32(*time_sec);
+                write_cursor_body(writer, cursor);
+            }
+            NodePlaybackRuntime::Blend {
+                normalized_phase,
+                sample_cursors,
+            } => {
+                writer.write_u8(2);
+                writer.write_f32(*normalized_phase);
+                writer.write_u64(sample_cursors.len() as u64);
+                for (&clip_idx, sc) in sample_cursors {
+                    writer.write_u64(clip_idx as u64);
+                    writer.write_f32(sc.time_sec);
+                    write_cursor_body(writer, &sc.cursor);
+                }
+            }
+        }
+    }
+
+    writer.write_u64(runtime.manual_active_notifies.len() as u64);
+    for name in &runtime.manual_active_notifies {
+        writer.write_str(name);
+    }
+    writer.write_u64(runtime.derived_active_notifies.len() as u64);
+    for name in &runtime.derived_active_notifies {
+        writer.write_str(name);
+    }
+
+    write_pose_body(writer, &runtime.pose);
+    writer.write_vec3(runtime.last_root_motion.delta_translation);
+    writer.write_f32(runtime.last_root_motion.delta_yaw);
+    writer.write_quat(runtime.last_root_motion.delta_rotation);
+
+    writer.write_u64(runtime.last_events.len() as u64);
+    for ev in &runtime.last_events {
+        write_fired_event(writer, ev);
+    }
+}
+
+fn decode_anim_graph_body(
+    reader: &mut BinaryReader<'_>,
+    runtime: &mut AnimGraphRuntime,
+) -> Result<(), TimeMachineError> {
+    let blob_hash = reader.read_fixed::<32>()?;
+    let expected_hash = runtime.compiled.structure_hash();
+    if blob_hash != expected_hash {
+        return Err(decode_err(
+            reader.participant_name,
+            "ANGP snapshot graph_structure_hash mismatch with compiled anim graph",
+        ));
+    }
+
+    let param_count = reader.read_count(9)?;
+    if param_count != runtime.compiled.param_defs().len() {
+        return Err(decode_err(
+            reader.participant_name,
+            format!(
+                "ANGP param count mismatch: snapshot has {param_count}, graph has {}",
+                runtime.compiled.param_defs().len()
+            ),
+        ));
+    }
+    let mut decoded_params = Vec::with_capacity(param_count);
+    for idx in 0..param_count {
+        let name = reader.read_str()?;
+        let expected_name = &runtime.compiled.param_names()[idx];
+        if &name != expected_name {
+            return Err(decode_err(
+                reader.participant_name,
+                format!(
+                    "ANGP param name mismatch at {idx}: snapshot has '{name}', expected '{expected_name}'"
+                ),
+            ));
+        }
+        let val = match reader.read_u8()? {
+            0 => AnimParamLiteral::Bool(reader.read_bool()?),
+            1 => AnimParamLiteral::Int(reader.read_i64()?),
+            2 => AnimParamLiteral::Float(reader.read_f32()?),
+            3 => AnimParamLiteral::Vec2([reader.read_f32()?, reader.read_f32()?]),
+            4 => AnimParamLiteral::Trigger(reader.read_bool()?),
+            tag => {
+                return Err(decode_err(
+                    reader.participant_name,
+                    format!("invalid ANGP AnimParamLiteral tag {tag}"),
+                ));
+            }
+        }
+        .sanitized();
+        let expected_kind = runtime.compiled.param_defs()[idx].kind;
+        if val.kind() != expected_kind {
+            return Err(decode_err(
+                reader.participant_name,
+                format!(
+                    "ANGP param '{name}' kind mismatch: snapshot has {:?}, expected {:?}",
+                    val.kind(),
+                    expected_kind
+                ),
+            ));
+        }
+        decoded_params.push(val);
+    }
+
+    let machine_count = reader.read_count(16)?;
+    if machine_count != runtime.compiled.state_machines().len() {
+        return Err(decode_err(
+            reader.participant_name,
+            format!(
+                "ANGP state machine count mismatch: snapshot has {machine_count}, graph has {}",
+                runtime.compiled.state_machines().len()
+            ),
+        ));
+    }
+    let mut decoded_machines = Vec::with_capacity(machine_count);
+    for (idx, sm) in runtime.compiled.state_machines().iter().enumerate() {
+        let node_id = reader.read_str()?;
+        if node_id != sm.node_id {
+            return Err(decode_err(
+                reader.participant_name,
+                format!(
+                    "ANGP state machine node_id mismatch at {idx}: snapshot has '{node_id}', expected '{}'",
+                    sm.node_id
+                ),
+            ));
+        }
+        let active_id = reader.read_str()?;
+        let Some(&active_state) = sm.state_index_by_id.get(&active_id) else {
+            return Err(decode_err(
+                reader.participant_name,
+                format!(
+                    "ANGP unknown active_state '{active_id}' in machine '{}'",
+                    sm.node_id
+                ),
+            ));
+        };
+        let state_time_raw = f32::from_bits(reader.read_u32()?);
+        if !state_time_raw.is_finite() {
+            return Err(decode_err(
+                reader.participant_name,
+                "non-finite state_time in ANGP snapshot",
+            ));
+        }
+        let since_raw = f32::from_bits(reader.read_u32()?);
+        if !since_raw.is_finite() {
+            return Err(decode_err(
+                reader.participant_name,
+                "non-finite time_since_last_transition in ANGP snapshot",
+            ));
+        }
+        let transition_count = reader.read_u64()?;
+        let interrupt_count = reader.read_u64()?;
+        let transitions_this_tick = reader.read_u32()?;
+        let active_crossfade = if reader.read_bool()? {
+            let from_id = reader.read_str()?;
+            let to_id = reader.read_str()?;
+            let Some(&from_state) = sm.state_index_by_id.get(&from_id) else {
+                return Err(decode_err(
+                    reader.participant_name,
+                    format!("ANGP unknown crossfade from_state '{from_id}'"),
+                ));
+            };
+            let Some(&to_state) = sm.state_index_by_id.get(&to_id) else {
+                return Err(decode_err(
+                    reader.participant_name,
+                    format!("ANGP unknown crossfade to_state '{to_id}'"),
+                ));
+            };
+            let elapsed_sec = sanitize_non_negative_f32(reader.read_f32()?);
+            let duration_sec = sanitize_non_negative_f32(reader.read_f32()?);
+            let interruptible = reader.read_bool()?;
+            Some(CrossFadeRuntime {
+                from_state,
+                to_state,
+                elapsed_sec,
+                duration_sec,
+                interruptible,
+            })
+        } else {
+            None
+        };
+        decoded_machines.push(StateMachineRuntime {
+            active_state,
+            state_time_sec: sanitize_non_negative_f32(state_time_raw),
+            time_since_last_transition_sec: sanitize_non_negative_f32(since_raw),
+            active_crossfade,
+            transition_count,
+            interrupt_count,
+            transitions_this_tick,
+        });
+    }
+
+    let playback_count = reader.read_count(9)?;
+    if playback_count != runtime.compiled.nodes().len() {
+        return Err(decode_err(
+            reader.participant_name,
+            format!(
+                "ANGP node playback count mismatch: snapshot has {playback_count}, graph has {}",
+                runtime.compiled.nodes().len()
+            ),
+        ));
+    }
+    let mut decoded_playbacks = Vec::with_capacity(playback_count);
+    for idx in 0..playback_count {
+        let node_id = reader.read_str()?;
+        let expected_id = &runtime.compiled.node_ids()[idx];
+        if &node_id != expected_id {
+            return Err(decode_err(
+                reader.participant_name,
+                format!(
+                    "ANGP node_id mismatch at {idx}: snapshot has '{node_id}', expected '{expected_id}'"
+                ),
+            ));
+        }
+        let pb = match reader.read_u8()? {
+            0 => NodePlaybackRuntime::None,
+            1 => {
+                let time_sec = sanitize_non_negative_f32(reader.read_f32()?);
+                let cursor = read_cursor_body(reader)?;
+                NodePlaybackRuntime::Clip { time_sec, cursor }
+            }
+            2 => {
+                let normalized_phase = sanitize_non_negative_f32(reader.read_f32()?);
+                let sc_count = reader.read_count(12)?;
+                let mut sample_cursors = BTreeMap::new();
+                for _ in 0..sc_count {
+                    let clip_idx = reader.read_usize()?;
+                    let time_sec = sanitize_non_negative_f32(reader.read_f32()?);
+                    let cursor = read_cursor_body(reader)?;
+                    sample_cursors.insert(clip_idx, SampleCursorState { time_sec, cursor });
+                }
+                NodePlaybackRuntime::Blend {
+                    normalized_phase,
+                    sample_cursors,
+                }
+            }
+            tag => {
+                return Err(decode_err(
+                    reader.participant_name,
+                    format!("invalid ANGP NodePlaybackRuntime tag {tag}"),
+                ));
+            }
+        };
+        decoded_playbacks.push(pb);
+    }
+
+    let manual_count = reader.read_count(8)?;
+    let mut manual_active_notifies = BTreeSet::new();
+    for _ in 0..manual_count {
+        manual_active_notifies.insert(reader.read_str()?);
+    }
+    let derived_count = reader.read_count(8)?;
+    let mut derived_active_notifies = BTreeSet::new();
+    for _ in 0..derived_count {
+        derived_active_notifies.insert(reader.read_str()?);
+    }
+
+    let expected_joints = runtime.pose.local_poses().len();
+    let mut decoded_pose = runtime.pose.clone();
+    decode_pose_body(reader, expected_joints, &mut decoded_pose)?;
+
+    let delta_translation = reader.read_vec3()?;
+    let delta_yaw = reader.read_f32()?;
+    let delta_rotation = reader.read_quat()?;
+
+    let event_count = reader.read_count(26)?;
+    let mut decoded_events = Vec::with_capacity(event_count);
+    for _ in 0..event_count {
+        decoded_events.push(read_fired_event(reader)?);
+    }
+
+    runtime.params = decoded_params;
+    runtime.triggers_consumed_this_tick.fill(false);
+    runtime.machines = decoded_machines;
+    runtime.node_playbacks = decoded_playbacks;
+    runtime.manual_active_notifies = manual_active_notifies;
+    runtime.derived_active_notifies = derived_active_notifies;
+    runtime.pose = decoded_pose;
+    runtime.last_root_motion = RootMotionDelta {
+        delta_translation,
+        delta_yaw,
+        delta_rotation,
+    };
+    runtime.last_events = decoded_events;
+    Ok(())
+}
+
+impl PieParticipant for AnimGraphRuntime {
+    fn participant_name(&self) -> &'static str {
+        "anim_graph_runtime"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(self.encode_snapshot_blob());
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.reset_runtime_fields(None);
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(blob) = self.pie_snapshot.take() {
+            let _ = self.decode_snapshot_blob(&blob);
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        self.blake3_state_hash()
+    }
+}
+
+impl TimeMachineParticipant for AnimGraphRuntime {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Animation
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        let mut writer = BinaryWriter::new(MAGIC_ANIM_GRAPH);
+        write_anim_graph_body(&mut writer, self);
+        writer.finish()
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        let mut reader = BinaryReader::new(self.participant_name(), MAGIC_ANIM_GRAPH, bytes)?;
+        decode_anim_graph_body(&mut reader, self)?;
+        reader.ensure_eof()
+    }
+}
+
 fn write_skeleton_body(writer: &mut BinaryWriter, anim: &AnimatedSkeleton) {
     write_player_body(writer, &anim.player);
     write_pose_body(writer, &anim.pose);
@@ -1025,6 +1446,14 @@ fn write_skeleton_body(writer: &mut BinaryWriter, anim: &AnimatedSkeleton) {
         Some(sm) => {
             writer.write_bool(true);
             write_state_machine_body(writer, sm);
+        }
+        None => writer.write_bool(false),
+    }
+    match anim.anim_graph.as_ref() {
+        Some(graph) => {
+            writer.write_bool(true);
+            let blob = graph.encode_snapshot_blob();
+            writer.write_bytes_prefixed(&blob);
         }
         None => writer.write_bool(false),
     }
@@ -1060,6 +1489,26 @@ fn decode_skeleton_body(
             return Err(decode_err(
                 reader.participant_name,
                 "snapshot omits state machine but target skeleton has one",
+            ));
+        }
+    }
+    let has_graph = reader.read_bool()?;
+    match (has_graph, anim.anim_graph.as_mut()) {
+        (true, Some(graph)) => {
+            let blob = reader.read_bytes_prefixed()?;
+            graph.decode_snapshot_blob(blob)?;
+        }
+        (false, None) => {}
+        (true, None) => {
+            return Err(decode_err(
+                reader.participant_name,
+                "snapshot contains anim graph runtime but target skeleton has none",
+            ));
+        }
+        (false, Some(_)) => {
+            return Err(decode_err(
+                reader.participant_name,
+                "snapshot omits anim graph runtime but target skeleton has one",
             ));
         }
     }
@@ -1287,6 +1736,7 @@ impl TweenPlayer {
 pub struct AnimationTimeMachineParticipant {
     pub skeletons: Vec<AnimatedSkeleton>,
     pub tweens: Vec<TweenPlayer>,
+    pub anim_graphs: Vec<AnimGraphRuntime>,
     pie_snapshot: Option<Vec<u8>>,
 }
 
@@ -1296,6 +1746,7 @@ impl AnimationTimeMachineParticipant {
         Self {
             skeletons: Vec::new(),
             tweens: Vec::new(),
+            anim_graphs: Vec::new(),
             pie_snapshot: None,
         }
     }
@@ -1312,6 +1763,12 @@ impl AnimationTimeMachineParticipant {
         self
     }
 
+    #[must_use]
+    pub fn with_anim_graph(mut self, anim_graph: AnimGraphRuntime) -> Self {
+        self.anim_graphs.push(anim_graph);
+        self
+    }
+
     pub fn add_skeleton(&mut self, skeleton: AnimatedSkeleton) -> usize {
         let idx = self.skeletons.len();
         self.skeletons.push(skeleton);
@@ -1321,6 +1778,12 @@ impl AnimationTimeMachineParticipant {
     pub fn add_tween_player(&mut self, tween_player: TweenPlayer) -> usize {
         let idx = self.tweens.len();
         self.tweens.push(tween_player);
+        idx
+    }
+
+    pub fn add_anim_graph(&mut self, anim_graph: AnimGraphRuntime) -> usize {
+        let idx = self.anim_graphs.len();
+        self.anim_graphs.push(anim_graph);
         idx
     }
 }
@@ -1341,6 +1804,9 @@ impl PieParticipant for AnimationTimeMachineParticipant {
         for tween in &mut self.tweens {
             tween.reset_all();
         }
+        for graph in &mut self.anim_graphs {
+            graph.reset_pie_state();
+        }
     }
 
     fn restore_pie_snapshot(&mut self) {
@@ -1358,6 +1824,13 @@ impl PieParticipant for AnimationTimeMachineParticipant {
         hasher.write_u64(self.tweens.len() as u64);
         for tween in &self.tweens {
             hasher.write_bytes(&tween.state_hash());
+        }
+        if !self.anim_graphs.is_empty() {
+            hasher.write_bytes(&MAGIC_ANIM_GRAPH);
+            hasher.write_u64(self.anim_graphs.len() as u64);
+            for graph in &self.anim_graphs {
+                hasher.write_bytes(&graph.blake3_state_hash());
+            }
         }
         hasher.finalize()
     }
@@ -1377,6 +1850,13 @@ impl TimeMachineParticipant for AnimationTimeMachineParticipant {
         writer.write_u64(self.tweens.len() as u64);
         for tween in &self.tweens {
             write_tween_player_body(&mut writer, tween);
+        }
+        if !self.anim_graphs.is_empty() {
+            writer.write_u64(self.anim_graphs.len() as u64);
+            for graph in &self.anim_graphs {
+                let blob = graph.encode_snapshot_blob();
+                writer.write_bytes_prefixed(&blob);
+            }
         }
         writer.finish()
     }
@@ -1408,6 +1888,30 @@ impl TimeMachineParticipant for AnimationTimeMachineParticipant {
         }
         for tween in &mut self.tweens {
             decode_tween_player_body(&mut reader, tween)?;
+        }
+        if reader.remaining() > 0 {
+            let graph_count = reader.read_count(8)?;
+            if graph_count != self.anim_graphs.len() {
+                return Err(decode_err(
+                    self.participant_name(),
+                    format!(
+                        "anim graph count mismatch: snapshot has {graph_count}, participant has {}",
+                        self.anim_graphs.len()
+                    ),
+                ));
+            }
+            for graph in &mut self.anim_graphs {
+                let blob = reader.read_bytes_prefixed()?;
+                graph.decode_snapshot_blob(blob)?;
+            }
+        } else if !self.anim_graphs.is_empty() {
+            return Err(decode_err(
+                self.participant_name(),
+                format!(
+                    "snapshot omits anim graphs but participant has {}",
+                    self.anim_graphs.len()
+                ),
+            ));
         }
         reader.ensure_eof()
     }
