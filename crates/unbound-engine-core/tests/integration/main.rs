@@ -1,3 +1,4 @@
+mod e3_behavior_tree_blackboard;
 mod e3_gameplay_primitives;
 mod e3_scene_stack;
 mod ecs_determinism_stress;
