@@ -1,4 +1,7 @@
-use crate::kcc::{KccConfig, KccInput, KccState};
+use crate::kcc::{
+    CharacterMotorConfig, CharacterMotorInput, CharacterMotorState, KccConfig, KccInput, KccState,
+};
+use crate::layers::TriggerEvent;
 use crate::types::{CollisionEvent, PhysicsConfig, SensorEvent};
 use crate::world::PhysicsWorld;
 use unbound_engine_core::{EngineApp, Plugin, Stage, SystemContext};
@@ -24,6 +27,7 @@ impl Plugin for PhysicsPlugin {
         app.insert_resource(PhysicsWorld::new(self.config.clone()));
         app.register_event::<CollisionEvent>();
         app.register_event::<SensorEvent>();
+        app.register_event::<TriggerEvent>();
         app.add_system_with_order(
             Stage::FixedUpdate,
             0,
@@ -73,6 +77,38 @@ pub fn physics_fixed_step(ctx: &mut SystemContext<'_>) {
                 *world_state = state;
             }
             if let Ok(mut world_input) = ctx.world.get_mut::<KccInput>(entity) {
+                world_input.jump_pressed = false;
+            }
+        }
+    }
+
+    let motor_entities = ctx.world.query_entities_sorted::<(
+        &CharacterMotorConfig,
+        &CharacterMotorInput,
+        &CharacterMotorState,
+    )>();
+    for entity in motor_entities {
+        let config = match ctx.world.get::<CharacterMotorConfig>(entity) {
+            Ok(c) => (*c).clone(),
+            Err(_) => continue,
+        };
+        let input = match ctx.world.get::<CharacterMotorInput>(entity) {
+            Ok(i) => *i,
+            Err(_) => continue,
+        };
+        let mut state = match ctx.world.get::<CharacterMotorState>(entity) {
+            Ok(s) => (*s).clone(),
+            Err(_) => continue,
+        };
+
+        if physics
+            .step_character_motor(entity, &config, &mut state, input, dt)
+            .is_ok()
+        {
+            if let Ok(mut world_state) = ctx.world.get_mut::<CharacterMotorState>(entity) {
+                *world_state = state;
+            }
+            if let Ok(mut world_input) = ctx.world.get_mut::<CharacterMotorInput>(entity) {
                 world_input.jump_pressed = false;
             }
         }
