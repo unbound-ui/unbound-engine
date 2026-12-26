@@ -76,4 +76,4 @@ commit.max_header = 100
 commit.types = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"]
 commit.scopes = ["*"]
 prepush.commands = []
-integration_test_layout.allow = ["crates/unbound-engine-render/tests/r1_ecs_passthrough.rs"]
+integration_test_layout.allow = ["crates/unbound-engine-render/tests/r1_ecs_passthrough.rs", "crates/unbound-engine-render/tests/r2_ecs_passthrough.rs"]

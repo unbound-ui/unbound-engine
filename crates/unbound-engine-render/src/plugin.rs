@@ -54,6 +54,7 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     if let Some(ref vb) = bridge {
         vb.reset_incremental_cursor();
         vb.clear_r1_state();
+        vb.clear_r2_state();
     }
     if let Some(retained) = resources.get_mut::<RetainedRenderWorld>() {
         if let Some(ref vb) = bridge {
@@ -123,6 +124,7 @@ pub fn render_extract_system(ctx: &mut SystemContext<'_>) {
     let alpha = ctx.time.alpha;
     let cameras = extract_cameras(ctx.world, alpha);
     let primary_camera_state = cameras.primary_state();
+    let primary_camera_layer_mask = cameras.primary_layer_mask();
     let _ = ctx.resources.insert(cameras);
 
     let skin_palette = ctx.resources.get::<SkinMatrixPalette>().cloned();
@@ -131,10 +133,15 @@ pub fn render_extract_system(ctx: &mut SystemContext<'_>) {
     let extract_stats = {
         let retained = ctx.resources.get_or_insert_default::<RetainedRenderWorld>();
         let mut stats = retained.extract_dirty(ctx.world, ctx.dirty, &policy, alpha);
+        if let Some(cam_mask) = primary_camera_layer_mask {
+            let _ = retained.sync_primary_camera_layer_mask(cam_mask);
+        }
         if let Some(ref vb) = bridge {
             let _ = retained.sync_to_host(vb.controller(), skin_palette.as_ref());
             let r1_pushed = vb.sync_r1_from_retained(retained);
             retained.set_host_r1_pushed(r1_pushed);
+            let r2_pushed = vb.sync_r2_from_retained(retained);
+            retained.set_host_r2_pushed(r2_pushed);
             stats = *retained.last_stats();
             if let Some(cam_state) = primary_camera_state {
                 vb.set_camera(Some(cam_state));

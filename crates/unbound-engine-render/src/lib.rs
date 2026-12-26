@@ -71,8 +71,10 @@ pub use offscreen_qa::{
 };
 pub use plugin::{RenderExtractPlugin, render_extract_system, reset_render_resources_for_pie};
 pub use retained::{
-    BloomSettingsComponent, DirectionalLightComponent, PointLightComponent, RenderExtractStats,
-    RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedR1RenderState, RetainedRenderWorld,
+    AntiAliasingSettings, AntiAliasingSettingsComponent, BloomSettingsComponent,
+    DirectionalLightComponent, GtaoSettings, GtaoSettingsComponent, HeightFogSettings,
+    HeightFogSettingsComponent, PointLightComponent, RenderExtractStats, RenderMaterialOverride,
+    RenderMesh, RenderSkinning, RetainedR1RenderState, RetainedR2RenderState, RetainedRenderWorld,
     SkinMatrixPalette, SkyAtmosphereComponent, SpotLightComponent,
 };
 pub use shadow_cascades::{
@@ -81,11 +83,12 @@ pub use shadow_cascades::{
 };
 pub use shake::{CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig};
 pub use unbound_3d_core::{
-    Aabb, BoundsMode, CameraProjection, CameraState, CullMode, FrontFace, GpuDirectionalLight,
-    GpuLightBuffer, GpuLightBufferHeader, GpuPointLight, GpuSpotLight, LightValidationError,
-    LightingConfig, MAX_GPU_DIRECTIONAL_LIGHTS, MAX_GPU_POINT_LIGHTS, MAX_GPU_SPOT_LIGHTS, Mat3x4,
-    MaterialHandle, MeshData, PbrMaterial, PbrVertex, PointLightDesc, RenderLayerMask,
-    RenderQualityTier, SkinVertex, SpotLightDesc, Submesh, UpAxis,
+    Aabb, AntiAliasingConfig, AntiAliasingMode, BoundsMode, CameraProjection, CameraState,
+    CullMode, FrontFace, GpuDirectionalLight, GpuLightBuffer, GpuLightBufferHeader, GpuPointLight,
+    GpuSpotLight, GtaoConfig, HeightFogConfig, LightValidationError, LightingConfig,
+    MAX_GPU_DIRECTIONAL_LIGHTS, MAX_GPU_POINT_LIGHTS, MAX_GPU_SPOT_LIGHTS, Mat3x4, MaterialHandle,
+    MeshData, PbrMaterial, PbrVertex, PointLightDesc, RenderLayerMask, RenderQualityTier,
+    SkinVertex, SpotLightDesc, Submesh, UpAxis,
 };
 pub use unbound_3d_host::{
     DEFAULT_PBR_STRATEGY_NAME, DefaultPbrStrategy, HostDiagnosticsSnapshot, HostSceneSnapshot,
@@ -106,9 +109,17 @@ pub use unbound_3d_pipelines::passes::{
     SkyAtmosphereConfig, SkyAtmosphereOutputs, SkyAtmospherePart, evaluate_sky_radiance,
 };
 pub use unbound_3d_pipelines::{
-    BloomTonemapConfig, BloomTonemapOutputs, BloomTonemapPart, CsmCascadeInfo, CsmCascadePlan,
-    CsmShadowConfig, CsmShadowOutputs, CsmShadowPart, DefaultPbrConfig, DepthNormalPrepassConfig,
-    DepthNormalPrepassOutputs, DepthNormalPrepassPart, compute_csm_cascades,
+    AntiAliasingOutputs, AntiAliasingPart, AntiAliasingPassConfig, BloomTonemapConfig,
+    BloomTonemapOutputs, BloomTonemapPart, CsmCascadeInfo, CsmCascadePlan, CsmShadowConfig,
+    CsmShadowOutputs, CsmShadowPart, DefaultPbrConfig, DepthNormalPrepassConfig,
+    DepthNormalPrepassOutputs, DepthNormalPrepassPart, DynamicMotionDraw, GtaoCameraParams,
+    GtaoOutputs, GtaoPart, GtaoPassConfig, HeightFogEvalCpu, HeightFogOutputs, HeightFogPart,
+    HeightFogPassConfig, HeightFogUniform, MotionVectorDynamicInstanceGpu, MotionVectorsConfig,
+    MotionVectorsFrameParams, MotionVectorsOutputs, MotionVectorsPart, SceneSnapshotConfig,
+    SceneSnapshotOutputs, SceneSnapshotPart, TransparentDrawInput, TransparentHeightFogHook,
+    TransparentRefractionConfig, TransparentRefractionMaterialParams, TransparentRefractionOutputs,
+    TransparentRefractionPart, TransparentRefractionPushConstants, compute_csm_cascades,
+    compute_motion_vector_cpu, pack_dynamic_motion_instances,
 };
 pub use unbound_3d_render::{
     BindlessBufferHandle, BindlessResourcePool, BindlessSamplerHandle, BindlessTextureHandle,

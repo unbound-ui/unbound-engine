@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
-use unbound_3d_core::{CameraProjection, CameraState};
+use unbound_3d_core::{CameraProjection, CameraState, RenderLayerMask};
 use unbound_engine_core::{
     CameraTarget, Entity, GlobalTransform, Parent, PreviousTransform, Transform, Vec3, World,
 };
@@ -881,8 +881,10 @@ pub struct RenderCamera {
     pub active: bool,
     /// 优先级（数值越大越优先）。
     pub priority: i32,
-    /// 该相机可见的渲染层掩码。
+    /// 该相机可见的 32 位渲染层掩码（向后兼容旧版 [`RenderLayer`] 写法）。
     pub render_layers: RenderLayer,
+    /// 该相机可见的 64 位 [`RenderLayerMask`] 渲染层掩码（与 `unbound-3d` GTAO/Pass 层掩码契约对齐）。
+    pub layer_mask: RenderLayerMask,
     /// 透视或正交投影参数。
     pub projection: CameraProjection,
     /// 近裁剪面距离。
@@ -912,6 +914,7 @@ impl RenderCamera {
             active: true,
             priority: 0,
             render_layers: RenderLayer::ALL,
+            layer_mask: RenderLayerMask::ALL,
             projection: CameraProjection::default(),
             near: 0.1,
             far: 200.0,
@@ -945,11 +948,33 @@ impl RenderCamera {
         self
     }
 
-    /// 设置相机可见渲染层掩码。
+    /// 设置相机可见 32 位渲染层掩码（同步升宽至 64 位 [`RenderLayerMask`]）。
     #[must_use]
     pub const fn with_render_layers(mut self, layers: RenderLayer) -> Self {
         self.render_layers = layers;
+        self.layer_mask = RenderLayerMask::from_raw(layers.bits() as u64);
         self
+    }
+
+    /// 设置相机可见 64 位 [`RenderLayerMask`] 渲染层掩码（低 32 位同步镜像至 `render_layers`）。
+    #[must_use]
+    pub const fn with_layer_mask(mut self, layer_mask: RenderLayerMask) -> Self {
+        self.layer_mask = layer_mask;
+        self.render_layers = RenderLayer::from_bits(layer_mask.raw() as u32);
+        self
+    }
+
+    /// 解析相机生效的 64 位 [`RenderLayerMask`]（优先保留显式 64 位配置，兼容直接修改 `render_layers`）。
+    #[inline]
+    #[must_use]
+    pub const fn effective_layer_mask(&self) -> RenderLayerMask {
+        if self.layer_mask.raw() != RenderLayerMask::ALL.raw() {
+            self.layer_mask
+        } else if self.render_layers.bits() != RenderLayer::ALL.bits() {
+            RenderLayerMask::from_raw(self.render_layers.bits() as u64)
+        } else {
+            RenderLayerMask::ALL
+        }
     }
 
     /// 设置投影模式。
@@ -977,8 +1002,10 @@ pub struct ExtractedCamera {
     pub role: CameraRole,
     /// 相机优先级。
     pub priority: i32,
-    /// 相机可见渲染层掩码。
+    /// 相机可见 32 位渲染层掩码（向后兼容）。
     pub render_layers: RenderLayer,
+    /// 相机可见 64 位 [`RenderLayerMask`] 渲染层掩码（透传至 `RetainedRenderWorld` 与 `ViewportBridge`）。
+    pub layer_mask: RenderLayerMask,
     /// 直接供 `unbound-3d-core` / `unbound-3d-host` 消费的 [`CameraState`]。
     pub state: CameraState,
 }
@@ -998,6 +1025,13 @@ impl ExtractedCameras {
     #[must_use]
     pub fn primary_state(&self) -> Option<CameraState> {
         self.primary.map(|c| c.state)
+    }
+
+    /// 返回主相机生效的 64 位 [`RenderLayerMask`]（若存在）。
+    #[inline]
+    #[must_use]
+    pub fn primary_layer_mask(&self) -> Option<RenderLayerMask> {
+        self.primary.map(|c| c.layer_mask)
     }
 
     /// 返回本帧提取到的相机总数（主相机 + 辅助相机）。
@@ -1059,11 +1093,13 @@ pub fn extract_cameras(world: &World, alpha: f32) -> ExtractedCameras {
         let near = sanitize_positive(cam.near, 0.1);
         let far = sanitize_positive(cam.far, 200.0).max(near + 0.1);
 
+        let effective_mask = cam.effective_layer_mask();
         let extracted = ExtractedCamera {
             entity: Some(entity),
             role: cam.role,
             priority: cam.priority,
             render_layers: cam.render_layers,
+            layer_mask: effective_mask,
             state: CameraState {
                 position: position.to_array(),
                 target: target.to_array(),
