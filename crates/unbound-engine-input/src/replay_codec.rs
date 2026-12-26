@@ -126,6 +126,13 @@ pub struct InputReplayCodec;
 
 impl InputReplayCodec {
     pub fn encode(events: &[TickInputEvent]) -> Result<Vec<u8>, InputError> {
+        let mut buf = Vec::with_capacity(MIN_STREAM_LEN + events.len().saturating_mul(4));
+        Self::encode_into(events, &mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn encode_into(events: &[TickInputEvent], out: &mut Vec<u8>) -> Result<(), InputError> {
+        out.clear();
         if events.len() > MAX_INPUT_STREAM_EVENTS {
             return Err(InputError::InvalidReplayHeader(
                 "input stream event count exceeds maximum limit",
@@ -136,16 +143,16 @@ impl InputReplayCodec {
         })?;
 
         let base_tick = events.first().map_or(0, |ev| ev.tick);
-        let mut buf = Vec::with_capacity(MIN_STREAM_LEN + events.len().saturating_mul(4));
-        buf.extend_from_slice(INPUT_STREAM_MAGIC);
-        buf.extend_from_slice(&INPUT_STREAM_VERSION.to_le_bytes());
-        buf.extend_from_slice(&0_u16.to_le_bytes());
-        write_varint_u64(&mut buf, base_tick);
-        write_varint_u64(&mut buf, u64::from(event_count));
+        out.extend_from_slice(INPUT_STREAM_MAGIC);
+        out.extend_from_slice(&INPUT_STREAM_VERSION.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        write_varint_u64(out, base_tick);
+        write_varint_u64(out, u64::from(event_count));
 
         let mut prev_tick = base_tick;
         for &raw_ev in events {
             if raw_ev.tick < prev_tick {
+                out.clear();
                 return Err(InputError::NonMonotonicTick {
                     previous: prev_tick,
                     current: raw_ev.tick,
@@ -153,18 +160,50 @@ impl InputReplayCodec {
             }
             let delta = raw_ev.tick - prev_tick;
             prev_tick = raw_ev.tick;
-            write_varint_u64(&mut buf, delta);
-            encode_raw_event(&mut buf, raw_ev.canonical().event);
+            write_varint_u64(out, delta);
+            encode_raw_event(out, raw_ev.canonical().event);
         }
 
-        let checksum = compute_stream_checksum(&buf);
-        buf.extend_from_slice(&checksum.to_le_bytes());
-        Ok(buf)
+        let checksum = compute_stream_checksum(out);
+        out.extend_from_slice(&checksum.to_le_bytes());
+        Ok(())
     }
 
     pub fn decode_with_header(
         bytes: &[u8],
     ) -> Result<(InputStreamHeader, Vec<TickInputEvent>), InputError> {
+        let mut events = Vec::new();
+        let header = Self::decode_with_header_into(bytes, &mut events)?;
+        Ok((header, events))
+    }
+
+    pub fn decode_with_header_into(
+        bytes: &[u8],
+        out: &mut Vec<TickInputEvent>,
+    ) -> Result<InputStreamHeader, InputError> {
+        out.clear();
+        Self::decode_stream_impl(bytes, Some(out))
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Vec<TickInputEvent>, InputError> {
+        let mut events = Vec::new();
+        Self::decode_into(bytes, &mut events)?;
+        Ok(events)
+    }
+
+    pub fn decode_into(bytes: &[u8], out: &mut Vec<TickInputEvent>) -> Result<(), InputError> {
+        let _ = Self::decode_with_header_into(bytes, out)?;
+        Ok(())
+    }
+
+    pub fn peek_header(bytes: &[u8]) -> Result<InputStreamHeader, InputError> {
+        Self::decode_stream_impl(bytes, None)
+    }
+
+    fn decode_stream_impl(
+        bytes: &[u8],
+        mut out: Option<&mut Vec<TickInputEvent>>,
+    ) -> Result<InputStreamHeader, InputError> {
         if bytes.len() >= 4 && &bytes[..4] != INPUT_STREAM_MAGIC {
             return Err(InputError::InvalidReplayHeader(
                 "input stream magic mismatch",
@@ -225,7 +264,13 @@ impl InputReplayCodec {
             InputError::InvalidReplayHeader("input stream event count exceeds u32 range")
         })?;
 
-        let mut events = Vec::with_capacity(event_count_usize.min(4096));
+        if let Some(ref mut events) = out {
+            let reserve_len = event_count_usize.min(4096);
+            if events.capacity() < reserve_len {
+                events.reserve(reserve_len - events.len());
+            }
+        }
+
         let mut current_tick = base_tick;
         for _ in 0..event_count_usize {
             let tick_delta = cursor.read_varint_u64()?;
@@ -236,10 +281,12 @@ impl InputReplayCodec {
                         "tick delta overflow in input stream",
                     ))?;
             let event = decode_raw_event(&mut cursor)?;
-            events.push(TickInputEvent {
-                tick: current_tick,
-                event,
-            });
+            if let Some(ref mut events) = out {
+                events.push(TickInputEvent {
+                    tick: current_tick,
+                    event,
+                });
+            }
         }
 
         if cursor.offset != payload.len() {
@@ -248,23 +295,12 @@ impl InputReplayCodec {
             ));
         }
 
-        let header = InputStreamHeader {
+        Ok(InputStreamHeader {
             version,
             flags,
             base_tick,
             event_count,
-        };
-        Ok((header, events))
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Vec<TickInputEvent>, InputError> {
-        let (_, events) = Self::decode_with_header(bytes)?;
-        Ok(events)
-    }
-
-    pub fn peek_header(bytes: &[u8]) -> Result<InputStreamHeader, InputError> {
-        let (header, _) = Self::decode_with_header(bytes)?;
-        Ok(header)
+        })
     }
 }
 

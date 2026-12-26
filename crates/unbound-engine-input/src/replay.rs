@@ -403,48 +403,53 @@ impl ReplayFile {
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
-        buf.extend_from_slice(REPLAY_MAGIC);
-        write_u16(&mut buf, self.header.format_version);
-        write_u64(&mut buf, self.header.seed);
-        write_str(&mut buf, &self.header.engine_version);
-        write_str(&mut buf, &self.header.map_id);
-        write_u32(&mut buf, self.header.tick_hz);
-        write_u64(&mut buf, self.header.initial_world_hash);
-        write_u64(&mut buf, self.header.checkpoint_interval_ticks);
-        write_u64(&mut buf, self.final_tick);
-        write_u64(&mut buf, self.final_world_hash);
+        self.to_bytes_into(&mut buf);
+        buf
+    }
+
+    pub fn to_bytes_into(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.extend_from_slice(REPLAY_MAGIC);
+        write_u16(out, self.header.format_version);
+        write_u64(out, self.header.seed);
+        write_str(out, &self.header.engine_version);
+        write_str(out, &self.header.map_id);
+        write_u32(out, self.header.tick_hz);
+        write_u64(out, self.header.initial_world_hash);
+        write_u64(out, self.header.checkpoint_interval_ticks);
+        write_u64(out, self.final_tick);
+        write_u64(out, self.final_world_hash);
 
         let is_v2 = self.header.format_version >= REPLAY_FORMAT_VERSION_V2;
         if is_v2 {
-            write_opt_layered_hash(&mut buf, self.header.initial_layered_hash.as_ref());
-            write_opt_layered_hash(&mut buf, self.final_layered_hash.as_ref());
+            write_opt_layered_hash(out, self.header.initial_layered_hash.as_ref());
+            write_opt_layered_hash(out, self.final_layered_hash.as_ref());
         }
 
-        write_u32(&mut buf, self.frames.len() as u32);
+        write_u32(out, self.frames.len() as u32);
         for frame in &self.frames {
-            write_u64(&mut buf, frame.tick);
-            buf.push(frame.active_source.to_u8());
-            write_u32(&mut buf, frame.changed_actions.len() as u32);
+            write_u64(out, frame.tick);
+            out.push(frame.active_source.to_u8());
+            write_u32(out, frame.changed_actions.len() as u32);
             for (action_id, value) in &frame.changed_actions {
-                write_u32(&mut buf, action_id.0);
-                write_action_value(&mut buf, *value);
+                write_u32(out, action_id.0);
+                write_action_value(out, *value);
             }
         }
 
-        write_u32(&mut buf, self.checkpoints.len() as u32);
+        write_u32(out, self.checkpoints.len() as u32);
         for cp in &self.checkpoints {
-            write_u64(&mut buf, cp.tick);
-            write_u64(&mut buf, cp.world_hash);
+            write_u64(out, cp.tick);
+            write_u64(out, cp.world_hash);
             if is_v2 {
-                write_opt_layered_hash(&mut buf, cp.layered_hash.as_ref());
+                write_opt_layered_hash(out, cp.layered_hash.as_ref());
             }
         }
 
         let mut hasher = DeterministicHasher::new();
-        hasher.write_bytes(&buf);
+        hasher.write_bytes(out);
         let checksum = hasher.finish();
-        write_u64(&mut buf, checksum);
-        buf
+        write_u64(out, checksum);
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, InputError> {

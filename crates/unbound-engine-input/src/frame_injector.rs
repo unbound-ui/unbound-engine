@@ -601,12 +601,9 @@ impl InputSnapshotTimeline {
     }
 
     pub fn truncate_after(&mut self, tick: u64) -> usize {
-        let keys_to_remove: Vec<u64> = self.entries.keys().copied().filter(|&k| k > tick).collect();
-        let removed = keys_to_remove.len();
-        for key in keys_to_remove {
-            self.entries.remove(&key);
-        }
-        removed
+        let before = self.entries.len();
+        self.entries.retain(|&k, _| k <= tick);
+        before.saturating_sub(self.entries.len())
     }
 
     #[must_use]

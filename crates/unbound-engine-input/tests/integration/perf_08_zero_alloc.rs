@@ -52,7 +52,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
-fn measure_allocs<F: FnOnce()>(f: F) -> (usize, usize) {
+pub(crate) fn measure_allocs<F: FnOnce()>(f: F) -> (usize, usize) {
     ALLOC_COUNT.with(|c| c.set(0));
     ALLOC_BYTES.with(|b| b.set(0));
     COUNTING_ENABLED.with(|e| e.set(true));

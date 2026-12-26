@@ -60,8 +60,20 @@ pub trait GamepadBackend {
         None
     }
 
+    fn visit_gamepad_info(&self, id: GamepadId, visitor: &mut dyn FnMut(&GamepadInfo)) {
+        if let Some(info) = self.gamepad_info(id) {
+            visitor(&info);
+        }
+    }
+
     fn connected_gamepads(&self) -> Vec<GamepadInfo> {
         Vec::new()
+    }
+
+    fn visit_connected_gamepads(&self, visitor: &mut dyn FnMut(&GamepadInfo)) {
+        for info in self.connected_gamepads() {
+            visitor(&info);
+        }
     }
 
     fn on_gamepad_disconnected(&mut self, _id: GamepadId) {}
@@ -165,12 +177,26 @@ impl GamepadBackend for NullGamepadBackend {
         self.gamepads.get(&id).cloned()
     }
 
+    fn visit_gamepad_info(&self, id: GamepadId, visitor: &mut dyn FnMut(&GamepadInfo)) {
+        if let Some(info) = self.gamepads.get(&id) {
+            visitor(info);
+        }
+    }
+
     fn connected_gamepads(&self) -> Vec<GamepadInfo> {
         self.gamepads
             .values()
             .filter(|info| info.connected)
             .cloned()
             .collect()
+    }
+
+    fn visit_connected_gamepads(&self, visitor: &mut dyn FnMut(&GamepadInfo)) {
+        for info in self.gamepads.values() {
+            if info.connected {
+                visitor(info);
+            }
+        }
     }
 
     fn on_gamepad_disconnected(&mut self, id: GamepadId) {
@@ -341,9 +367,8 @@ impl GamepadBackend for GilrsBackend {
     }
 
     fn stop_all_rumbles(&mut self) {
-        let handles: Vec<RumbleHandle> = self.active_rumbles.keys().copied().collect();
-        for handle in handles {
-            self.stop_rumble(handle);
+        for (_, effect) in std::mem::take(&mut self.active_rumbles).into_values() {
+            let _ = effect.stop();
         }
     }
 
@@ -363,6 +388,12 @@ impl GamepadBackend for GilrsBackend {
         self.gamepad_infos.get(&id).cloned()
     }
 
+    fn visit_gamepad_info(&self, id: GamepadId, visitor: &mut dyn FnMut(&GamepadInfo)) {
+        if let Some(info) = self.gamepad_infos.get(&id) {
+            visitor(info);
+        }
+    }
+
     fn connected_gamepads(&self) -> Vec<GamepadInfo> {
         self.gamepad_infos
             .values()
@@ -371,15 +402,23 @@ impl GamepadBackend for GilrsBackend {
             .collect()
     }
 
-    fn on_gamepad_disconnected(&mut self, id: GamepadId) {
-        let handles: Vec<RumbleHandle> = self
-            .active_rumbles
-            .iter()
-            .filter_map(|(&handle, (gid, _))| (*gid == id).then_some(handle))
-            .collect();
-        for handle in handles {
-            self.stop_rumble(handle);
+    fn visit_connected_gamepads(&self, visitor: &mut dyn FnMut(&GamepadInfo)) {
+        for info in self.gamepad_infos.values() {
+            if info.connected {
+                visitor(info);
+            }
         }
+    }
+
+    fn on_gamepad_disconnected(&mut self, id: GamepadId) {
+        self.active_rumbles.retain(|_, (gid, effect)| {
+            if *gid == id {
+                let _ = effect.stop();
+                false
+            } else {
+                true
+            }
+        });
     }
 }
 

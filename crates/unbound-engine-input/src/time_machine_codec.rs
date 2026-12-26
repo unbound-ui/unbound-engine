@@ -32,7 +32,14 @@ const MAX_COLLECTION_LEN: usize = 1_000_000;
 const MAX_STRING_BYTES: usize = 1_048_576;
 
 pub(crate) fn encode_input_runtime(runtime: &InputRuntime) -> Vec<u8> {
-    let mut w = Encoder::new();
+    let mut buf = Vec::with_capacity(512);
+    encode_input_runtime_into(runtime, &mut buf);
+    buf
+}
+
+pub(crate) fn encode_input_runtime_into(runtime: &InputRuntime, out: &mut Vec<u8>) {
+    out.clear();
+    let mut w = Encoder { buf: out };
     w.write_bytes(SNAPSHOT_MAGIC);
     w.write_u16(SNAPSHOT_VERSION);
 
@@ -45,8 +52,6 @@ pub(crate) fn encode_input_runtime(runtime: &InputRuntime) -> Vec<u8> {
     encode_device_tracker(&mut w, &runtime.device_tracker);
     encode_haptics(&mut w, &runtime.haptics);
     encode_action_snapshot(&mut w, &runtime.current_snapshot);
-
-    w.into_bytes()
 }
 
 pub(crate) fn decode_input_runtime(runtime: &mut InputRuntime, bytes: &[u8]) -> Result<(), String> {
@@ -91,20 +96,11 @@ pub(crate) fn decode_input_runtime(runtime: &mut InputRuntime, bytes: &[u8]) -> 
     Ok(())
 }
 
-struct Encoder {
-    buf: Vec<u8>,
+struct Encoder<'a> {
+    buf: &'a mut Vec<u8>,
 }
 
-impl Encoder {
-    fn new() -> Self {
-        Self {
-            buf: Vec::with_capacity(512),
-        }
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        self.buf
-    }
+impl Encoder<'_> {
 
     fn write_bytes(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
@@ -530,7 +526,7 @@ fn decode_gamepad_axis(raw: u8) -> Result<GamepadAxis, String> {
     }
 }
 
-fn encode_digital_binding(w: &mut Encoder, b: DigitalBinding) {
+fn encode_digital_binding(w: &mut Encoder<'_>, b: DigitalBinding) {
     match b {
         DigitalBinding::Key(k) => {
             w.write_u8(0);
@@ -558,7 +554,7 @@ fn decode_digital_binding(r: &mut Decoder<'_>) -> Result<DigitalBinding, String>
     }
 }
 
-fn encode_binding_source(w: &mut Encoder, src: BindingSource) {
+fn encode_binding_source(w: &mut Encoder<'_>, src: BindingSource) {
     match src {
         BindingSource::Digital(d) => {
             w.write_u8(0);
@@ -628,7 +624,7 @@ fn decode_binding_source(r: &mut Decoder<'_>) -> Result<BindingSource, String> {
     }
 }
 
-fn encode_action_map(w: &mut Encoder, map: &ActionMap) {
+fn encode_action_map(w: &mut Encoder<'_>, map: &ActionMap) {
     w.write_len(map.contexts.len());
     for (id, ctx) in &map.contexts {
         w.write_u32(id.0);
@@ -693,7 +689,7 @@ fn decode_action_map(r: &mut Decoder<'_>) -> Result<ActionMap, String> {
     Ok(ActionMap { contexts })
 }
 
-fn encode_context_stack(w: &mut Encoder, stack: &InputContextStack) {
+fn encode_context_stack(w: &mut Encoder<'_>, stack: &InputContextStack) {
     w.write_len(stack.active_ids.len());
     for id in &stack.active_ids {
         w.write_u32(id.0);
@@ -720,7 +716,7 @@ fn decode_context_stack(r: &mut Decoder<'_>) -> Result<InputContextStack, String
     Ok(stack)
 }
 
-fn encode_raw_input_event(w: &mut Encoder, ev: RawInputEvent) {
+fn encode_raw_input_event(w: &mut Encoder<'_>, ev: RawInputEvent) {
     match ev {
         RawInputEvent::Key { code, pressed } => {
             w.write_u8(0);
@@ -803,7 +799,7 @@ fn decode_raw_input_event(r: &mut Decoder<'_>) -> Result<RawInputEvent, String> 
     }
 }
 
-fn encode_tick_observation(w: &mut Encoder, obs: TickDeviceObservation) {
+fn encode_tick_observation(w: &mut Encoder<'_>, obs: TickDeviceObservation) {
     match obs {
         TickDeviceObservation::KeyboardOrMouseDiscrete => w.write_u8(0),
         TickDeviceObservation::MouseDelta(v) => {
@@ -859,7 +855,7 @@ fn decode_tick_observation(r: &mut Decoder<'_>) -> Result<TickDeviceObservation,
     }
 }
 
-fn encode_queue(w: &mut Encoder, queue: &PendingInputQueue) {
+fn encode_queue(w: &mut Encoder<'_>, queue: &PendingInputQueue) {
     w.write_len(queue.pending.len());
     for &ev in &queue.pending {
         encode_raw_input_event(w, ev);
@@ -961,7 +957,7 @@ fn decode_queue(r: &mut Decoder<'_>) -> Result<PendingInputQueue, String> {
     Ok(queue)
 }
 
-fn encode_buffer(w: &mut Encoder, buf: &ActionBuffer) {
+fn encode_buffer(w: &mut Encoder<'_>, buf: &ActionBuffer) {
     w.write_len(buf.buffered_press_ticks.len());
     for &(action, tick) in &buf.buffered_press_ticks {
         w.write_u32(action.0);
@@ -981,7 +977,7 @@ fn decode_buffer(r: &mut Decoder<'_>) -> Result<ActionBuffer, String> {
     Ok(buf)
 }
 
-fn encode_chord_combo(w: &mut Encoder, cc: &ChordComboRecognizer) {
+fn encode_chord_combo(w: &mut Encoder<'_>, cc: &ChordComboRecognizer) {
     w.write_u64(cc.buffer_window_ticks);
     w.write_len(cc.max_history_len);
     w.write_bool(cc.chord_holdback_enabled);
@@ -1107,7 +1103,7 @@ fn decode_chord_combo(r: &mut Decoder<'_>) -> Result<ChordComboRecognizer, Strin
     Ok(cc)
 }
 
-fn encode_stick_response_config(w: &mut Encoder, cfg: StickResponseConfig) {
+fn encode_stick_response_config(w: &mut Encoder<'_>, cfg: StickResponseConfig) {
     match cfg.deadzone {
         DeadzonePreset::None => w.write_u8(0),
         DeadzonePreset::Precise => w.write_u8(1),
@@ -1184,7 +1180,7 @@ fn decode_stick_response_config(r: &mut Decoder<'_>) -> Result<StickResponseConf
     .sanitized())
 }
 
-fn encode_accessibility(w: &mut Encoder, acc: &InputAccessibilityLayer) {
+fn encode_accessibility(w: &mut Encoder<'_>, acc: &InputAccessibilityLayer) {
     w.write_len(acc.hold_to_toggle.len());
     for (&action, &rule) in &acc.hold_to_toggle {
         w.write_u32(action.0);
@@ -1260,7 +1256,7 @@ fn decode_accessibility(r: &mut Decoder<'_>) -> Result<InputAccessibilityLayer, 
     Ok(acc)
 }
 
-fn encode_active_device(w: &mut Encoder, dev: ActiveInputDevice) {
+fn encode_active_device(w: &mut Encoder<'_>, dev: ActiveInputDevice) {
     match dev {
         ActiveInputDevice::KeyboardMouse => w.write_u8(0),
         ActiveInputDevice::Gamepad { id, family } => {
@@ -1284,7 +1280,7 @@ fn decode_active_device(r: &mut Decoder<'_>) -> Result<ActiveInputDevice, String
     }
 }
 
-fn encode_device_tracker(w: &mut Encoder, dt: &InputDeviceTracker) {
+fn encode_device_tracker(w: &mut Encoder<'_>, dt: &InputDeviceTracker) {
     w.write_f32(dt.config.gamepad_axis_threshold);
     w.write_f32(dt.config.mouse_delta_threshold);
     w.write_u64(dt.config.min_switch_interval_ticks);
@@ -1442,7 +1438,7 @@ fn decode_device_tracker(r: &mut Decoder<'_>) -> Result<InputDeviceTracker, Stri
     })
 }
 
-fn encode_rumble_envelope(w: &mut Encoder, env: RumbleEnvelope) {
+fn encode_rumble_envelope(w: &mut Encoder<'_>, env: RumbleEnvelope) {
     match env {
         RumbleEnvelope::Constant => w.write_u8(0),
         RumbleEnvelope::LinearDecay => w.write_u8(1),
@@ -1471,7 +1467,7 @@ fn decode_rumble_envelope(r: &mut Decoder<'_>) -> Result<RumbleEnvelope, String>
     }
 }
 
-fn encode_haptic_target(w: &mut Encoder, target: HapticTarget) {
+fn encode_haptic_target(w: &mut Encoder<'_>, target: HapticTarget) {
     match target {
         HapticTarget::ActiveGamepad => w.write_u8(0),
         HapticTarget::Gamepad(id) => {
@@ -1491,7 +1487,7 @@ fn decode_haptic_target(r: &mut Decoder<'_>) -> Result<HapticTarget, String> {
     }
 }
 
-fn encode_haptics(w: &mut Encoder, h: &HapticController) {
+fn encode_haptics(w: &mut Encoder<'_>, h: &HapticController) {
     w.write_len(h.max_active_effects);
     w.write_bool(h.enabled);
     w.write_f32(h.intensity_scale);
@@ -1698,7 +1694,7 @@ fn decode_haptics(r: &mut Decoder<'_>) -> Result<HapticController, String> {
     Ok(h)
 }
 
-fn encode_action_snapshot(w: &mut Encoder, snap: &ActionSnapshot) {
+fn encode_action_snapshot(w: &mut Encoder<'_>, snap: &ActionSnapshot) {
     w.write_u64(snap.tick);
     w.write_u8(snap.active_source.to_u8());
     w.write_len(snap.actions.len());
