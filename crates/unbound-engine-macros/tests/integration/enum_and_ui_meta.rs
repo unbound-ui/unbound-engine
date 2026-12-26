@@ -700,7 +700,13 @@ fn generic_enum_with_lifetimes_const_and_skipped_phantom_and_raw_enum_work_clean
             },
         )
         .expect("switch Active -> Locked should succeed");
-    assert_eq!(state, GenericLifecycle::Locked { tag: 0, payload: 77 });
+    assert_eq!(
+        state,
+        GenericLifecycle::Locked {
+            tag: 0,
+            payload: 77
+        }
+    );
     assert_eq!(
         state.set_field("tag", FieldValue::U64(9)),
         Err(InspectError::ReadOnly("tag".to_string()))
