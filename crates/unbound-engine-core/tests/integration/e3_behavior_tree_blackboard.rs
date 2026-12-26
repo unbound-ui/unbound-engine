@@ -112,7 +112,7 @@ fn build_complex_tree() -> (
 ) {
     let mut builder = BehaviorTreeBuilder::<AgentSim>::new();
     let emergency_act = builder.action("emergency_act", action_emergency_handle);
-    let emergency_cd = builder.cooldown("emergency_cd", emergency_act, 0.4, false);
+    let emergency_cd = builder.cooldown("emergency_cd", emergency_act, 0.5, false);
     let emergency_guard = builder.guard("emergency_guard", emergency_cd, guard_emergency, true);
 
     let work_act =
@@ -138,46 +138,49 @@ fn bt_running_interrupt_resume_and_cooldown_preservation() {
     };
 
     assert_eq!(
-        tree.tick(0.1, &mut bb, &mut sim).expect("t1"),
+        tree.tick(0.125, &mut bb, &mut sim).expect("t1"),
         BtStatus::Running
     );
     assert_eq!(bb.get(&key_stage()).expect("get"), Some(1));
 
     sim.emergency = true;
     assert_eq!(
-        tree.tick(0.1, &mut bb, &mut sim).expect("t2"),
+        tree.tick(0.125, &mut bb, &mut sim).expect("t2"),
         BtStatus::Success
     );
     assert_eq!(sim.abort_events, vec!["three_tick_work"]);
     assert_eq!(bb.get(&key_stage()).expect("get"), Some(0));
-    assert_eq!(tree.cooldown_remaining(emergency_cd), Some(0.4));
+    assert_eq!(tree.cooldown_remaining(emergency_cd), Some(0.5));
 
     assert_eq!(
-        tree.tick(0.1, &mut bb, &mut sim).expect("t3"),
+        tree.tick(0.125, &mut bb, &mut sim).expect("t3"),
         BtStatus::Running
     );
-    assert!((tree.cooldown_remaining(emergency_cd).expect("cd") - 0.3).abs() < 1e-12);
+    assert_eq!(tree.cooldown_remaining(emergency_cd), Some(0.375));
 
     let aborted = tree.abort_running(&mut bb, &mut sim);
     assert!(aborted >= 1);
     assert_eq!(sim.abort_events.len(), 2);
-    assert!((tree.cooldown_remaining(emergency_cd).expect("cd") - 0.3).abs() < 1e-12);
+    assert_eq!(tree.cooldown_remaining(emergency_cd), Some(0.375));
 
     sim.emergency = false;
     assert_eq!(
-        tree.tick(0.1, &mut bb, &mut sim).expect("t4"),
+        tree.tick(0.125, &mut bb, &mut sim).expect("t4"),
         BtStatus::Running
     );
     tree.pause();
-    assert_eq!(tree.tick(0.1, &mut bb, &mut sim), Err(BtError::TreePaused));
+    assert_eq!(
+        tree.tick(0.125, &mut bb, &mut sim),
+        Err(BtError::TreePaused)
+    );
     tree.resume();
 
     assert_eq!(
-        tree.tick(0.1, &mut bb, &mut sim).expect("t5"),
+        tree.tick(0.125, &mut bb, &mut sim).expect("t5"),
         BtStatus::Running
     );
     assert_eq!(
-        tree.tick(0.1, &mut bb, &mut sim).expect("t6"),
+        tree.tick(0.125, &mut bb, &mut sim).expect("t6"),
         BtStatus::Success
     );
     assert_eq!(sim.completed_cycles, 1);
