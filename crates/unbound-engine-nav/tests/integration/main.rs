@@ -1788,3 +1788,146 @@ fn boundary_malformed_inputs_zero_panic_sanitization() {
         Err(NavMeshError::SamplePointFailed(_))
     ));
 }
+
+#[test]
+fn perf04_avoidance_solve_into_200_units_zero_alloc_and_bit_exact() {
+    use unbound_engine_nav::{
+        AvoidanceAgent, AvoidanceScratch, DeterministicLocalAvoidanceSolver, LocalAvoidanceConfig,
+    };
+
+    let solver = DeterministicLocalAvoidanceSolver::new(LocalAvoidanceConfig::default());
+    let mut agents = Vec::with_capacity(200);
+    for i in 0..200_u64 {
+        let row = (i / 20) as f32;
+        let col = (i % 20) as f32;
+        let dir = if i % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+        let radius = 0.35 + (i % 4) as f32 * 0.1;
+        agents.push(AvoidanceAgent::new(
+            2000 + ((i * 53) % 200),
+            Vec3::new(col * 1.05 - 10.0, 0.0, row * 1.05 - 5.0),
+            Vec3::new(dir * 2.2, 0.0, ((i % 5) as f32 - 2.0) * 0.3),
+            Vec3::new(dir * 3.0, 0.0, ((i % 7) as f32 - 3.0) * 0.25),
+            radius,
+            3.6 + (i % 3) as f32 * 0.4,
+        ));
+    }
+
+    let baseline = solver.solve(&agents);
+    let mut scratch = AvoidanceScratch::new();
+    let mut out = Vec::new();
+    // Warm up scratch and output buffers once.
+    solver.solve_into(&agents, &mut scratch, &mut out);
+
+    assert_eq!(out.len(), baseline.len());
+    for (&(id, v), (&bid, &bv)) in out.iter().zip(baseline.iter()) {
+        assert_eq!(id, bid);
+        assert_eq!(v.x.to_bits(), bv.x.to_bits());
+        assert_eq!(v.y.to_bits(), bv.y.to_bits());
+        assert_eq!(v.z.to_bits(), bv.z.to_bits());
+    }
+
+    // Steady-state repeated solves must perform zero heap allocations.
+    let allocs = measure_thread_allocations(|| {
+        for _ in 0..10 {
+            solver.solve_into(&agents, &mut scratch, &mut out);
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "steady-state AvoidanceScratch::solve_into should perform zero heap allocations, got {allocs}"
+    );
+
+    // Reversed input must remain zero-alloc and bit-exact identical.
+    let mut reversed = agents.clone();
+    reversed.reverse();
+    let allocs_rev = measure_thread_allocations(|| {
+        solver.solve_into(&reversed, &mut scratch, &mut out);
+    });
+    assert_eq!(
+        allocs_rev, 0,
+        "reversed-order solve_into after warmup should perform zero heap allocations, got {allocs_rev}"
+    );
+    for (&(id, v), (&bid, &bv)) in out.iter().zip(baseline.iter()) {
+        assert_eq!(id, bid);
+        assert_eq!(v.x.to_bits(), bv.x.to_bits());
+        assert_eq!(v.y.to_bits(), bv.y.to_bits());
+        assert_eq!(v.z.to_bits(), bv.z.to_bits());
+    }
+}
+
+#[test]
+fn perf04_nav_runtime_avoidance_and_find_path_into_zero_alloc_and_bit_exact() {
+    use unbound_engine_nav::{AvoidanceScratch, LocalAvoidanceConfig};
+
+    let mut geom = NavMeshInputGeometry::new();
+    geom.add_horizontal_plate(0.0, 24.0, 0.0, 24.0, 0.0);
+    let asset = bake_navmesh(&geom, &NavMeshBakeConfig::default())
+        .unwrap_or_else(|err| panic!("bake_navmesh failed: {err}"));
+
+    let build_runtime = || {
+        let mut rt = NavRuntime::new(0.4);
+        rt.add_island(&asset, Vec3::ZERO, 0.0)
+            .unwrap_or_else(|err| panic!("add_island failed: {err}"));
+        rt.step(1.0 / 60.0);
+        for i in 0..64_u64 {
+            let row = (i / 8) as f32;
+            let col = (i % 8) as f32;
+            let start = Vec3::new(2.0 + col * 2.5, 0.0, 2.0 + row * 2.5);
+            let goal = Vec3::new(22.0 - col * 2.5, 0.0, 22.0 - row * 2.5);
+            let h = rt.add_agent(start, NavAgentConfig::default());
+            rt.set_agent_target(h, Some(goal))
+                .unwrap_or_else(|err| panic!("set_agent_target failed: {err}"));
+        }
+        rt
+    };
+
+    let mut rt_map = build_runtime();
+    let mut rt_into = build_runtime();
+    let cfg = LocalAvoidanceConfig::default();
+    let dt = 1.0 / 60.0;
+
+    // Verify find_path_into matches find_path bit-for-bit and reuses buffer capacity.
+    let expected_path = rt_into
+        .find_path(Vec3::new(2.0, 0.0, 2.0), Vec3::new(22.0, 0.0, 22.0))
+        .unwrap_or_else(|err| panic!("find_path failed: {err}"));
+    let mut reusable_path = Vec::with_capacity(16);
+    let initial_cap = reusable_path.capacity();
+    rt_into
+        .find_path_into(
+            Vec3::new(2.0, 0.0, 2.0),
+            Vec3::new(22.0, 0.0, 22.0),
+            &mut reusable_path,
+        )
+        .unwrap_or_else(|err| panic!("find_path_into failed: {err}"));
+    assert_eq!(reusable_path, expected_path);
+    assert!(reusable_path.capacity() >= initial_cap);
+
+    // Verify step_with_avoidance_into produces bit-exact identical velocities & runtime hash.
+    let mut step_out = Vec::new();
+    for _ in 0..10 {
+        let map_res = rt_map.step_with_avoidance(dt, cfg);
+        rt_into.step_with_avoidance_into(dt, cfg, &mut step_out);
+        assert_eq!(step_out.len(), map_res.len());
+        for (&(id, v), (&mid, &mv)) in step_out.iter().zip(map_res.iter()) {
+            assert_eq!(id, mid);
+            assert_eq!(v.x.to_bits(), mv.x.to_bits());
+            assert_eq!(v.y.to_bits(), mv.y.to_bits());
+            assert_eq!(v.z.to_bits(), mv.z.to_bits());
+        }
+        assert_eq!(rt_map.deterministic_hash(), rt_into.deterministic_hash());
+    }
+
+    // Verify steady-state compute_avoidance_velocities_into performs zero heap allocations.
+    let mut scratch = AvoidanceScratch::new();
+    let mut vel_out = Vec::new();
+    rt_into.compute_avoidance_velocities_into(cfg, &mut scratch, &mut vel_out);
+    let allocs = measure_thread_allocations(|| {
+        for _ in 0..10 {
+            rt_into.compute_avoidance_velocities_into(cfg, &mut scratch, &mut vel_out);
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "steady-state NavRuntime::compute_avoidance_velocities_into should perform zero heap allocations, got {allocs}"
+    );
+}

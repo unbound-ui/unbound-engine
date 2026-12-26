@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 
 use unbound_engine_core::math::{Vec2, Vec3};
 
+const GRID_MIN_AGENTS: usize = 17;
+const GRID_NO_NEXT: u32 = u32::MAX;
+const GRID_MAX_ABS_CELL: f64 = 1.0e9;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalAvoidanceConfig {
     pub time_horizon: f32,
@@ -110,6 +114,122 @@ struct SanitizedAgent {
     max_speed: f32,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct GridSlot {
+    generation: u32,
+    cx: i64,
+    cz: i64,
+    head: u32,
+}
+
+/// Reusable zero-allocation workspace for [`DeterministicLocalAvoidanceSolver::solve_into`].
+#[derive(Debug, Default, Clone)]
+pub struct AvoidanceScratch {
+    sorted_agents: Vec<SanitizedAgent>,
+    sort_staging: Vec<(u64, usize, SanitizedAgent)>,
+    neighbors: Vec<(u32, u64, SanitizedAgent)>,
+    grid_slots: Vec<GridSlot>,
+    grid_generation: u32,
+    agent_next: Vec<u32>,
+    agent_cells: Vec<(i64, i64)>,
+}
+
+impl AvoidanceScratch {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.sorted_agents.clear();
+        self.sort_staging.clear();
+        self.neighbors.clear();
+        self.agent_next.clear();
+        self.agent_cells.clear();
+        self.bump_grid_generation();
+    }
+
+    fn bump_grid_generation(&mut self) {
+        self.grid_generation = self.grid_generation.wrapping_add(1);
+        if self.grid_generation == 0 {
+            for slot in &mut self.grid_slots {
+                slot.generation = 0;
+            }
+            self.grid_generation = 1;
+        }
+    }
+
+    fn build_spatial_grid(&mut self, neighbor_distance: f32) -> bool {
+        let n = self.sorted_agents.len();
+        if n < GRID_MIN_AGENTS || n >= u32::MAX as usize {
+            return false;
+        }
+
+        let mut max_radius = 0.0_f32;
+        for agent in &self.sorted_agents {
+            if agent.radius > max_radius {
+                max_radius = agent.radius;
+            }
+        }
+
+        let cell_size =
+            (f64::from(neighbor_distance) + 2.0 * f64::from(max_radius) + 1.0e-3).max(0.5);
+        if !cell_size.is_finite() || cell_size <= 0.0 {
+            return false;
+        }
+        let inv_cell = 1.0 / cell_size;
+
+        self.agent_cells.clear();
+        for agent in &self.sorted_agents {
+            let fx = (f64::from(agent.pos_xz.x) * inv_cell).floor();
+            let fz = (f64::from(agent.pos_xz.y) * inv_cell).floor();
+            if !fx.is_finite()
+                || !fz.is_finite()
+                || fx.abs() >= GRID_MAX_ABS_CELL
+                || fz.abs() >= GRID_MAX_ABS_CELL
+            {
+                return false;
+            }
+            self.agent_cells.push((fx as i64, fz as i64));
+        }
+
+        let required = n.saturating_mul(2).max(64).next_power_of_two();
+        if self.grid_slots.len() < required {
+            self.grid_slots.resize(required, GridSlot::default());
+        }
+        self.bump_grid_generation();
+        let generation = self.grid_generation;
+        let mask = self.grid_slots.len() - 1;
+
+        self.agent_next.clear();
+        self.agent_next.resize(n, GRID_NO_NEXT);
+
+        for i in 0..n {
+            let (cx, cz) = self.agent_cells[i];
+            let mut idx = (mix_cell_coords(cx, cz) as usize) & mask;
+            loop {
+                let slot = &mut self.grid_slots[idx];
+                if slot.generation != generation {
+                    slot.generation = generation;
+                    slot.cx = cx;
+                    slot.cz = cz;
+                    slot.head = i as u32;
+                    self.agent_next[i] = GRID_NO_NEXT;
+                    break;
+                }
+                if slot.cx == cx && slot.cz == cz {
+                    self.agent_next[i] = slot.head;
+                    slot.head = i as u32;
+                    break;
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+
+        true
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeterministicLocalAvoidanceSolver {
     config: LocalAvoidanceConfig,
@@ -136,57 +256,191 @@ impl DeterministicLocalAvoidanceSolver {
 
     #[must_use]
     pub fn solve(&self, agents: &[AvoidanceAgent]) -> BTreeMap<u64, Vec3> {
-        let mut ordered = BTreeMap::new();
-        for &agent in agents {
-            ordered.insert(agent.entity_id, sanitize_agent(agent));
-        }
-
-        let sorted_agents: Vec<SanitizedAgent> = ordered.values().copied().collect();
-        let mut out = BTreeMap::new();
-        let mut neighbor_scratch: Vec<(u32, u64, SanitizedAgent)> = Vec::new();
-
-        for &agent in &sorted_agents {
-            let resolved = self.solve_single_agent(agent, &sorted_agents, &mut neighbor_scratch);
-            out.insert(agent.entity_id, resolved);
-        }
-
-        out
+        let mut scratch = AvoidanceScratch::new();
+        let mut out_vec = Vec::with_capacity(agents.len());
+        self.solve_into(agents, &mut scratch, &mut out_vec);
+        out_vec.into_iter().collect()
     }
 
     #[must_use]
     pub fn solve_sorted(&self, agents: &[AvoidanceAgent]) -> Vec<(u64, Vec3)> {
-        self.solve(agents).into_iter().collect()
+        let mut scratch = AvoidanceScratch::new();
+        let mut out = Vec::with_capacity(agents.len());
+        self.solve_into(agents, &mut scratch, &mut out);
+        out
     }
 
-    fn solve_single_agent(
+    pub fn solve_into(
+        &self,
+        agents: &[AvoidanceAgent],
+        scratch: &mut AvoidanceScratch,
+        out: &mut Vec<(u64, Vec3)>,
+    ) {
+        self.solve_iter_into(agents.iter().copied(), scratch, out);
+    }
+
+    pub fn solve_iter_into<I>(
+        &self,
+        agents: I,
+        scratch: &mut AvoidanceScratch,
+        out: &mut Vec<(u64, Vec3)>,
+    ) where
+        I: IntoIterator<Item = AvoidanceAgent>,
+    {
+        out.clear();
+        scratch.sorted_agents.clear();
+
+        let mut strictly_sorted = true;
+        let mut prev_id = 0_u64;
+        for (idx, agent) in agents.into_iter().enumerate() {
+            let sanitized = sanitize_agent(agent);
+            if idx > 0 && sanitized.entity_id <= prev_id {
+                strictly_sorted = false;
+            }
+            prev_id = sanitized.entity_id;
+            scratch.sorted_agents.push(sanitized);
+        }
+
+        if scratch.sorted_agents.is_empty() {
+            return;
+        }
+
+        if !strictly_sorted {
+            scratch.sort_staging.clear();
+            for (idx, &sanitized) in scratch.sorted_agents.iter().enumerate() {
+                scratch
+                    .sort_staging
+                    .push((sanitized.entity_id, idx, sanitized));
+            }
+            scratch
+                .sort_staging
+                .sort_unstable_by_key(|&(id, idx, _)| (id, idx));
+            scratch.sorted_agents.clear();
+            let len = scratch.sort_staging.len();
+            for i in 0..len {
+                let is_last_for_id =
+                    i + 1 == len || scratch.sort_staging[i + 1].0 != scratch.sort_staging[i].0;
+                if is_last_for_id {
+                    scratch.sorted_agents.push(scratch.sort_staging[i].2);
+                }
+            }
+        }
+
+        let n = scratch.sorted_agents.len();
+        out.reserve(n);
+
+        let use_grid = self.config.max_neighbors > 0
+            && scratch.build_spatial_grid(self.config.neighbor_distance);
+
+        if use_grid {
+            let mask = scratch.grid_slots.len() - 1;
+            let generation = scratch.grid_generation;
+            for i in 0..n {
+                let agent = scratch.sorted_agents[i];
+                let clamped_pref = clamp_vec2(agent.pref_xz, agent.max_speed);
+                if agent.max_speed <= 0.0 {
+                    out.push((
+                        agent.entity_id,
+                        Vec3::new(clamped_pref.x, agent.pref_y, clamped_pref.y),
+                    ));
+                    continue;
+                }
+
+                scratch.neighbors.clear();
+                let (cx, cz) = scratch.agent_cells[i];
+                for dz in -1_i64..=1_i64 {
+                    let qz = cz + dz;
+                    for dx in -1_i64..=1_i64 {
+                        let qx = cx + dx;
+                        let mut idx = (mix_cell_coords(qx, qz) as usize) & mask;
+                        loop {
+                            let slot = scratch.grid_slots[idx];
+                            if slot.generation != generation {
+                                break;
+                            }
+                            if slot.cx == qx && slot.cz == qz {
+                                let mut cur = slot.head;
+                                while cur != GRID_NO_NEXT {
+                                    let other = scratch.sorted_agents[cur as usize];
+                                    if other.entity_id != agent.entity_id {
+                                        let max_range = self.config.neighbor_distance
+                                            + agent.radius
+                                            + other.radius;
+                                        let rel_pos = other.pos_xz - agent.pos_xz;
+                                        let dist_sq = rel_pos.length_squared();
+                                        if dist_sq <= max_range * max_range {
+                                            scratch.neighbors.push((
+                                                canonical_f32_bits(dist_sq),
+                                                other.entity_id,
+                                                other,
+                                            ));
+                                        }
+                                    }
+                                    cur = scratch.agent_next[cur as usize];
+                                }
+                                break;
+                            }
+                            idx = (idx + 1) & mask;
+                        }
+                    }
+                }
+
+                self.select_and_sort_neighbors(&mut scratch.neighbors);
+                let resolved = self.resolve_from_neighbors(agent, clamped_pref, &scratch.neighbors);
+                out.push((agent.entity_id, resolved));
+            }
+        } else {
+            for i in 0..n {
+                let agent = scratch.sorted_agents[i];
+                let clamped_pref = clamp_vec2(agent.pref_xz, agent.max_speed);
+                if self.config.max_neighbors == 0 || agent.max_speed <= 0.0 {
+                    out.push((
+                        agent.entity_id,
+                        Vec3::new(clamped_pref.x, agent.pref_y, clamped_pref.y),
+                    ));
+                    continue;
+                }
+
+                scratch.neighbors.clear();
+                for &other in &scratch.sorted_agents {
+                    if other.entity_id == agent.entity_id {
+                        continue;
+                    }
+                    let max_range = self.config.neighbor_distance + agent.radius + other.radius;
+                    let rel_pos = other.pos_xz - agent.pos_xz;
+                    let dist_sq = rel_pos.length_squared();
+                    if dist_sq <= max_range * max_range {
+                        scratch.neighbors.push((
+                            canonical_f32_bits(dist_sq),
+                            other.entity_id,
+                            other,
+                        ));
+                    }
+                }
+
+                self.select_and_sort_neighbors(&mut scratch.neighbors);
+                let resolved = self.resolve_from_neighbors(agent, clamped_pref, &scratch.neighbors);
+                out.push((agent.entity_id, resolved));
+            }
+        }
+    }
+
+    #[inline]
+    fn select_and_sort_neighbors(&self, neighbors: &mut Vec<(u32, u64, SanitizedAgent)>) {
+        if neighbors.len() > self.config.max_neighbors {
+            let k = self.config.max_neighbors;
+            neighbors.select_nth_unstable_by_key(k, |&(dist_bits, id, _)| (dist_bits, id));
+            neighbors.truncate(k);
+        }
+        neighbors.sort_unstable_by_key(|&(dist_bits, id, _)| (dist_bits, id));
+    }
+
+    fn resolve_from_neighbors(
         &self,
         agent: SanitizedAgent,
-        all_agents: &[SanitizedAgent],
-        neighbors: &mut Vec<(u32, u64, SanitizedAgent)>,
+        clamped_pref: Vec2,
+        neighbors: &[(u32, u64, SanitizedAgent)],
     ) -> Vec3 {
-        let clamped_pref = clamp_vec2(agent.pref_xz, agent.max_speed);
-        if self.config.max_neighbors == 0 || agent.max_speed <= 0.0 {
-            return Vec3::new(clamped_pref.x, agent.pref_y, clamped_pref.y);
-        }
-
-        neighbors.clear();
-        for &other in all_agents {
-            if other.entity_id == agent.entity_id {
-                continue;
-            }
-            let max_range = self.config.neighbor_distance + agent.radius + other.radius;
-            let rel_pos = other.pos_xz - agent.pos_xz;
-            let dist_sq = rel_pos.length_squared();
-            if dist_sq <= max_range * max_range {
-                neighbors.push((canonical_f32_bits(dist_sq), other.entity_id, other));
-            }
-        }
-
-        neighbors.sort_unstable_by_key(|&(dist_bits, id, _)| (dist_bits, id));
-        if neighbors.len() > self.config.max_neighbors {
-            neighbors.truncate(self.config.max_neighbors);
-        }
-
         let mut avoidance_delta = Vec2::ZERO;
         let pref_speed = clamped_pref.length();
         let pref_dir = if pref_speed > 1e-5 {
@@ -195,7 +449,7 @@ impl DeterministicLocalAvoidanceSolver {
             Vec2::ZERO
         };
 
-        for &(_, _, other) in neighbors.iter() {
+        for &(_, _, other) in neighbors {
             let rel_pos = other.pos_xz - agent.pos_xz;
             let dist_sq = rel_pos.length_squared();
             let dist = dist_sq.sqrt();
@@ -271,6 +525,17 @@ impl DeterministicLocalAvoidanceSolver {
     }
 }
 
+#[inline]
+const fn mix_cell_coords(cx: i64, cz: i64) -> u64 {
+    let mut h = (cx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (cz as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^ (h >> 31)
+}
+
 fn sanitize_agent(agent: AvoidanceAgent) -> SanitizedAgent {
     let radius = if agent.radius.is_finite() && agent.radius > 0.0 {
         agent.radius
@@ -339,6 +604,48 @@ fn canonical_f32_bits(value: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reference_solve_naive(
+        solver: &DeterministicLocalAvoidanceSolver,
+        agents: &[AvoidanceAgent],
+    ) -> Vec<(u64, Vec3)> {
+        let mut ordered = BTreeMap::new();
+        for &agent in agents {
+            ordered.insert(agent.entity_id, sanitize_agent(agent));
+        }
+        let sorted_agents: Vec<SanitizedAgent> = ordered.values().copied().collect();
+        let mut out = Vec::with_capacity(sorted_agents.len());
+        let mut neighbors = Vec::new();
+        for &agent in &sorted_agents {
+            let clamped_pref = clamp_vec2(agent.pref_xz, agent.max_speed);
+            if solver.config.max_neighbors == 0 || agent.max_speed <= 0.0 {
+                out.push((
+                    agent.entity_id,
+                    Vec3::new(clamped_pref.x, agent.pref_y, clamped_pref.y),
+                ));
+                continue;
+            }
+            neighbors.clear();
+            for &other in &sorted_agents {
+                if other.entity_id == agent.entity_id {
+                    continue;
+                }
+                let max_range = solver.config.neighbor_distance + agent.radius + other.radius;
+                let rel_pos = other.pos_xz - agent.pos_xz;
+                let dist_sq = rel_pos.length_squared();
+                if dist_sq <= max_range * max_range {
+                    neighbors.push((canonical_f32_bits(dist_sq), other.entity_id, other));
+                }
+            }
+            neighbors.sort_unstable_by_key(|&(dist_bits, id, _)| (dist_bits, id));
+            if neighbors.len() > solver.config.max_neighbors {
+                neighbors.truncate(solver.config.max_neighbors);
+            }
+            let resolved = solver.resolve_from_neighbors(agent, clamped_pref, &neighbors);
+            out.push((agent.entity_id, resolved));
+        }
+        out
+    }
 
     #[test]
     fn solver_is_invariant_to_input_slice_order() {
@@ -427,5 +734,92 @@ mod tests {
         );
         let out = solver.solve(&[malformed]);
         assert_eq!(out[&7], Vec3::ZERO);
+    }
+
+    #[test]
+    fn spatial_grid_200_agents_matches_naive_bit_for_bit() {
+        let solver = DeterministicLocalAvoidanceSolver::default();
+        let mut agents = Vec::with_capacity(200);
+        for i in 0..200_u64 {
+            let row = (i / 20) as f32;
+            let col = (i % 20) as f32;
+            let dir = if i % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+            let radius = 0.35 + (i % 5) as f32 * 0.12;
+            agents.push(AvoidanceAgent::new(
+                1000 + ((i * 37) % 200),
+                Vec3::new(col * 0.95 - 9.5, 0.0, row * 0.95 - 4.5),
+                Vec3::new(dir * 2.4, 0.0, ((i % 7) as f32 - 3.0) * 0.35),
+                Vec3::new(dir * 3.0, 0.0, ((i % 5) as f32 - 2.0) * 0.4),
+                radius,
+                3.5 + (i % 3) as f32 * 0.5,
+            ));
+        }
+
+        let expected = reference_solve_naive(&solver, &agents);
+        let mut scratch = AvoidanceScratch::new();
+        let mut actual = Vec::new();
+        solver.solve_into(&agents, &mut scratch, &mut actual);
+
+        assert_eq!(actual.len(), expected.len());
+        for ((eid, ev), (aid, av)) in expected.iter().zip(actual.iter()) {
+            assert_eq!(eid, aid);
+            assert_eq!(ev.x.to_bits(), av.x.to_bits());
+            assert_eq!(ev.y.to_bits(), av.y.to_bits());
+            assert_eq!(ev.z.to_bits(), av.z.to_bits());
+        }
+
+        // Re-solve with reversed input reusing the same scratch and output buffer.
+        let mut reversed = agents.clone();
+        reversed.reverse();
+        solver.solve_into(&reversed, &mut scratch, &mut actual);
+        assert_eq!(actual.len(), expected.len());
+        for ((eid, ev), (aid, av)) in expected.iter().zip(actual.iter()) {
+            assert_eq!(eid, aid);
+            assert_eq!(ev.x.to_bits(), av.x.to_bits());
+            assert_eq!(ev.y.to_bits(), av.y.to_bits());
+            assert_eq!(ev.z.to_bits(), av.z.to_bits());
+        }
+    }
+
+    #[test]
+    fn duplicate_entity_id_keeps_last_entry_matching_btreemap() {
+        let solver = DeterministicLocalAvoidanceSolver::default();
+        let agents = vec![
+            AvoidanceAgent::new(
+                5,
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                0.4,
+                3.0,
+            ),
+            AvoidanceAgent::new(
+                2,
+                Vec3::new(1.5, 0.0, 0.0),
+                Vec3::new(-1.0, 0.0, 0.0),
+                Vec3::new(-1.0, 0.0, 0.0),
+                0.4,
+                3.0,
+            ),
+            AvoidanceAgent::new(
+                5,
+                Vec3::new(0.2, 0.0, 0.1),
+                Vec3::new(2.5, 0.0, 0.0),
+                Vec3::new(2.5, 0.0, 0.0),
+                0.4,
+                3.0,
+            ),
+        ];
+        let expected = reference_solve_naive(&solver, &agents);
+        let mut scratch = AvoidanceScratch::new();
+        let mut actual = Vec::new();
+        solver.solve_into(&agents, &mut scratch, &mut actual);
+        assert_eq!(actual.len(), expected.len());
+        for ((eid, ev), (aid, av)) in expected.iter().zip(actual.iter()) {
+            assert_eq!(eid, aid);
+            assert_eq!(ev.x.to_bits(), av.x.to_bits());
+            assert_eq!(ev.y.to_bits(), av.y.to_bits());
+            assert_eq!(ev.z.to_bits(), av.z.to_bits());
+        }
     }
 }

@@ -17,7 +17,9 @@ use rerecast::{
 use unbound_engine_core::math::Vec3;
 use unbound_engine_core::{HashLayer, PieParticipant, TimeMachineError, TimeMachineParticipant};
 
-use crate::avoidance::{AvoidanceAgent, DeterministicLocalAvoidanceSolver, LocalAvoidanceConfig};
+use crate::avoidance::{
+    AvoidanceAgent, AvoidanceScratch, DeterministicLocalAvoidanceSolver, LocalAvoidanceConfig,
+};
 
 pub const NAVMESH_MAGIC: [u8; 4] = *b"UBNM";
 
@@ -1370,6 +1372,9 @@ pub struct NavRuntime {
     link_id_to_handle: BTreeMap<AnimationLinkId, u64>,
     agents: BTreeMap<u64, NavAgentEntry>,
     step_snapshots: Vec<AgentStepSnapshot>,
+    cursor_updates_scratch: Vec<(AgentId, Vec3)>,
+    avoidance_scratch: AvoidanceScratch,
+    avoidance_output_scratch: Vec<(u64, Vec3)>,
     pie_snapshot: Option<NavRuntimePieSnapshot>,
 }
 
@@ -1402,6 +1407,9 @@ impl NavRuntime {
             link_id_to_handle: BTreeMap::new(),
             agents: BTreeMap::new(),
             step_snapshots: Vec::new(),
+            cursor_updates_scratch: Vec::new(),
+            avoidance_scratch: AvoidanceScratch::new(),
+            avoidance_output_scratch: Vec::new(),
             pie_snapshot: None,
         }
     }
@@ -1885,6 +1893,18 @@ impl NavRuntime {
     }
 
     pub fn find_path(&self, start: Vec3, end: Vec3) -> Result<Vec<NavPathStep>, NavMeshError> {
+        let mut out = Vec::new();
+        self.find_path_into(start, end, &mut out)?;
+        Ok(out)
+    }
+
+    pub fn find_path_into(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        out: &mut Vec<NavPathStep>,
+    ) -> Result<(), NavMeshError> {
+        out.clear();
         if !start.is_finite() || !end.is_finite() {
             return Err(NavMeshError::SamplePointFailed(
                 "non-finite path query coordinate".to_string(),
@@ -1910,9 +1930,9 @@ impl NavRuntime {
             )
             .map_err(|err| NavMeshError::PathNotFound(err.to_string()))?;
 
-        Ok(steps
-            .into_iter()
-            .map(|step| match step {
+        out.reserve(steps.len());
+        for step in steps {
+            out.push(match step {
                 PathStep::Waypoint(point) => NavPathStep::Waypoint(sanitize_vec3(point)),
                 PathStep::AnimationLink {
                     start_point,
@@ -1923,8 +1943,9 @@ impl NavRuntime {
                     end_point: sanitize_vec3(end_point),
                     link_handle: self.link_id_to_handle.get(&link_id).copied(),
                 },
-            })
-            .collect())
+            });
+        }
+        Ok(())
     }
 
     pub fn find_path_with_fallback(
@@ -1949,6 +1970,7 @@ impl NavRuntime {
         let mut best_dist_sq = start_point.distance_squared(end);
         let mut best_target = start_point;
         let mut best_steps = vec![NavPathStep::Waypoint(start_point)];
+        let mut probe_steps = Vec::new();
 
         if horiz_len > 1e-4 {
             const RAY_ANGLES_RAD: [f32; 5] = [
@@ -1971,7 +1993,9 @@ impl NavRuntime {
                     let t = step_idx as f32 / 8.0;
                     let probe = start_point.lerp(ray_end, t);
                     if let Ok(candidate) = self.sample_point(probe)
-                        && let Ok(steps) = self.find_path(start_point, candidate)
+                        && self
+                            .find_path_into(start_point, candidate, &mut probe_steps)
+                            .is_ok()
                     {
                         lo = t;
                         hi = ((step_idx + 1) as f32 / 8.0).min(1.0);
@@ -1979,7 +2003,7 @@ impl NavRuntime {
                         if d_sq + 1e-5 < best_dist_sq {
                             best_dist_sq = d_sq;
                             best_target = candidate;
-                            best_steps = steps;
+                            std::mem::swap(&mut best_steps, &mut probe_steps);
                         }
                         break;
                     }
@@ -1989,14 +2013,16 @@ impl NavRuntime {
                     let mid = (lo + hi) * 0.5;
                     let probe = start_point.lerp(ray_end, mid);
                     if let Ok(candidate) = self.sample_point(probe)
-                        && let Ok(steps) = self.find_path(start_point, candidate)
+                        && self
+                            .find_path_into(start_point, candidate, &mut probe_steps)
+                            .is_ok()
                     {
                         lo = mid;
                         let d_sq = candidate.distance_squared(end);
                         if d_sq + 1e-5 < best_dist_sq {
                             best_dist_sq = d_sq;
                             best_target = candidate;
-                            best_steps = steps;
+                            std::mem::swap(&mut best_steps, &mut probe_steps);
                         }
                     } else {
                         hi = mid;
@@ -2011,19 +2037,11 @@ impl NavRuntime {
         })
     }
 
-    #[must_use]
-    pub fn compute_avoidance_velocities(
-        &self,
-        config: LocalAvoidanceConfig,
-    ) -> BTreeMap<u64, Vec3> {
-        let solver = DeterministicLocalAvoidanceSolver::new(config);
-        let mut input = Vec::with_capacity(self.agents.len());
-        for (&handle, entry) in &self.agents {
-            let Some(agent) = self.archipelago.get_agent(entry.id) else {
-                continue;
-            };
+    fn avoidance_agents_iter(&self) -> impl Iterator<Item = AvoidanceAgent> + '_ {
+        self.agents.iter().filter_map(|(&handle, entry)| {
+            let agent = self.archipelago.get_agent(entry.id)?;
             if matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. }) {
-                continue;
+                return None;
             }
             let pref = if agent.state() == AgentState::Moving {
                 sanitize_vec3(
@@ -2034,16 +2052,68 @@ impl NavRuntime {
             } else {
                 Vec3::ZERO
             };
-            input.push(AvoidanceAgent::new(
+            Some(AvoidanceAgent::new(
                 handle,
                 sanitize_vec3(agent.position),
                 sanitize_vec3(agent.velocity),
                 pref,
                 entry.config.radius,
                 entry.config.max_speed,
-            ));
+            ))
+        })
+    }
+
+    pub fn compute_avoidance_velocities_into(
+        &self,
+        config: LocalAvoidanceConfig,
+        scratch: &mut AvoidanceScratch,
+        out: &mut Vec<(u64, Vec3)>,
+    ) {
+        let solver = DeterministicLocalAvoidanceSolver::new(config);
+        solver.solve_iter_into(self.avoidance_agents_iter(), scratch, out);
+    }
+
+    #[must_use]
+    pub fn compute_avoidance_velocities(
+        &self,
+        config: LocalAvoidanceConfig,
+    ) -> BTreeMap<u64, Vec3> {
+        let mut scratch = AvoidanceScratch::new();
+        let mut out = Vec::with_capacity(self.agents.len());
+        self.compute_avoidance_velocities_into(config, &mut scratch, &mut out);
+        out.into_iter().collect()
+    }
+
+    pub fn step_with_avoidance_into(
+        &mut self,
+        delta_time: f32,
+        config: LocalAvoidanceConfig,
+        out: &mut Vec<(u64, Vec3)>,
+    ) {
+        self.step(delta_time);
+        let solver = DeterministicLocalAvoidanceSolver::new(config);
+        let mut scratch = std::mem::take(&mut self.avoidance_scratch);
+        solver.solve_iter_into(self.avoidance_agents_iter(), &mut scratch, out);
+        self.avoidance_scratch = scratch;
+
+        let mut out_idx = 0;
+        for (&handle, entry) in &mut self.agents {
+            while out_idx < out.len() && out[out_idx].0 < handle {
+                out_idx += 1;
+            }
+            if out_idx < out.len() && out[out_idx].0 == handle {
+                let vel = out[out_idx].1;
+                out_idx += 1;
+                if !matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. })
+                    && self
+                        .archipelago
+                        .get_agent(entry.id)
+                        .is_some_and(|a| a.state() == AgentState::Moving)
+                {
+                    entry.desired_velocity_override = Some(sanitize_vec3(vel));
+                }
+            }
         }
-        solver.solve(&input)
     }
 
     pub fn step_with_avoidance(
@@ -2051,19 +2121,10 @@ impl NavRuntime {
         delta_time: f32,
         config: LocalAvoidanceConfig,
     ) -> BTreeMap<u64, Vec3> {
-        self.step(delta_time);
-        let resolved = self.compute_avoidance_velocities(config);
-        for (&handle, &vel) in &resolved {
-            if let Some(entry) = self.agents.get_mut(&handle)
-                && !matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. })
-                && self
-                    .archipelago
-                    .get_agent(entry.id)
-                    .is_some_and(|a| a.state() == AgentState::Moving)
-            {
-                entry.desired_velocity_override = Some(sanitize_vec3(vel));
-            }
-        }
+        let mut out = std::mem::take(&mut self.avoidance_output_scratch);
+        self.step_with_avoidance_into(delta_time, config, &mut out);
+        let resolved: BTreeMap<u64, Vec3> = out.iter().copied().collect();
+        self.avoidance_output_scratch = out;
         resolved
     }
 
@@ -2075,7 +2136,7 @@ impl NavRuntime {
         };
         self.archipelago.update(dt);
 
-        let mut cursor_updates: Vec<(AgentId, Vec3)> = Vec::new();
+        self.cursor_updates_scratch.clear();
         for entry in self.agents.values_mut() {
             let next_cursor = entry.path_cursor.saturating_add(1);
             let Some(&current_wp) = entry.path_waypoints.get(entry.path_cursor) else {
@@ -2101,10 +2162,10 @@ impl NavRuntime {
                 || agent.state() == AgentState::ReachedTarget
             {
                 entry.path_cursor = next_cursor;
-                cursor_updates.push((entry.id, next_wp));
+                self.cursor_updates_scratch.push((entry.id, next_wp));
             }
         }
-        for (agent_id, next_wp) in cursor_updates {
+        for &(agent_id, next_wp) in &self.cursor_updates_scratch {
             if let Some(agent) = self.archipelago.get_agent_mut(agent_id) {
                 agent.current_target = Some(next_wp);
             }
@@ -2712,6 +2773,9 @@ impl PieParticipant for NavRuntime {
         self.next_handle = 1;
         self.deadlock_break_count = 0;
         self.step_snapshots.clear();
+        self.cursor_updates_scratch.clear();
+        self.avoidance_scratch.clear();
+        self.avoidance_output_scratch.clear();
         self.archipelago.update(1.0 / 60.0);
     }
 
