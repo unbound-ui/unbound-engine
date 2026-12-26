@@ -1,3 +1,4 @@
+mod anim_cli;
 mod asset_bundle_validator_cli;
 mod bundle_cli;
 mod cas_cli;
