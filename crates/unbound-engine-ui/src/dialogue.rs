@@ -661,11 +661,7 @@ impl DialogueRuntime {
                             option_id: opt.option_id.clone(),
                             label: loc.format_map(locale, &opt.label_key, placeholders),
                             enabled: false,
-                            disabled_reason: Some(loc.format_map(
-                                locale,
-                                reason_key,
-                                placeholders,
-                            )),
+                            disabled_reason: Some(loc.format_map(locale, reason_key, placeholders)),
                         });
                     }
                 }
@@ -1176,9 +1172,7 @@ impl NarrativeRuntime {
         }
         let version = reader.read_u16()?;
         if version != NARRATIVE_SNAPSHOT_VERSION {
-            return Err(reader.err(format!(
-                "unsupported narrative snapshot version: {version}"
-            )));
+            return Err(reader.err(format!("unsupported narrative snapshot version: {version}")));
         }
         let _reserved = reader.read_u16()?;
 
@@ -1462,9 +1456,6 @@ mod tests {
         rt.decode_time_machine_snapshot(&snap)
             .expect("restore snapshot");
         assert_eq!(PieParticipant::state_hash(&rt), hash);
-        assert_eq!(
-            rt.active_cursor().expect("cursor").node_id,
-            "n_greet"
-        );
+        assert_eq!(rt.active_cursor().expect("cursor").node_id, "n_greet");
     }
 }

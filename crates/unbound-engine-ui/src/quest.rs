@@ -110,10 +110,7 @@ impl fmt::Display for NarrativeError {
                 write!(f, "narrative graph '{graph_id}' has no nodes or stages")
             }
             Self::MissingEntry { graph_id, entry_id } => {
-                write!(
-                    f,
-                    "narrative graph '{graph_id}' missing entry '{entry_id}'"
-                )
+                write!(f, "narrative graph '{graph_id}' missing entry '{entry_id}'")
             }
             Self::DanglingReference {
                 graph_id,
@@ -145,10 +142,7 @@ impl fmt::Display for NarrativeError {
                 write!(f, "action list length exceeds step limit {max_actions}")
             }
             Self::CommandBufferOverflow { capacity } => {
-                write!(
-                    f,
-                    "narrative command buffer overflow (capacity {capacity})"
-                )
+                write!(f, "narrative command buffer overflow (capacity {capacity})")
             }
             Self::TransitionLimitExceeded {
                 quest_id,
@@ -328,10 +322,7 @@ impl QuestStatus {
         }
     }
 
-    pub(crate) fn from_code(
-        code: u8,
-        reader: &BinReader<'_>,
-    ) -> Result<Self, TimeMachineError> {
+    pub(crate) fn from_code(code: u8, reader: &BinReader<'_>) -> Result<Self, TimeMachineError> {
         match code {
             0 => Ok(Self::Inactive),
             1 => Ok(Self::Active),
@@ -504,9 +495,9 @@ impl ConditionExpr {
             Self::VisitedNode {
                 dialogue_id,
                 node_id,
-            } => ctx.visited_nodes.is_some_and(|visited| {
-                visited.contains(&(dialogue_id.clone(), node_id.clone()))
-            }),
+            } => ctx
+                .visited_nodes
+                .is_some_and(|visited| visited.contains(&(dialogue_id.clone(), node_id.clone()))),
             Self::All(items) => {
                 let mut all_ok = true;
                 for item in items {
@@ -1402,7 +1393,10 @@ mod tests {
                 ("quest.forge_blade.title", "锻造铁剑"),
                 ("quest.forge_blade.summary", "为铁匠收集铁矿石"),
                 ("quest.forge_blade.s_collect_ore.title", "收集矿石"),
-                ("quest.forge_blade.obj_iron_ore", "收集铁矿石（{current}/{required}）"),
+                (
+                    "quest.forge_blade.obj_iron_ore",
+                    "收集铁矿石（{current}/{required}）",
+                ),
                 ("quest.forge_blade.s_return_npc.title", "向铁匠交付"),
                 ("quest.forge_blade.s_completed.title", "已完成"),
             ],
@@ -1434,7 +1428,10 @@ mod tests {
         runtime
             .increment_objective("quest.forge_blade", "obj_iron_ore", 5)
             .expect("clamp objective at required");
-        assert_eq!(runtime.objective_count("quest.forge_blade", "obj_iron_ore"), 3);
+        assert_eq!(
+            runtime.objective_count("quest.forge_blade", "obj_iron_ore"),
+            3
+        );
 
         let mut tags = GameplayTagSet::new();
         let vars = BTreeMap::new();
@@ -1443,7 +1440,10 @@ mod tests {
             .expect("evaluate transitions");
         assert_eq!(moved, 1);
         assert_eq!(
-            runtime.state("quest.forge_blade").expect("state").current_stage,
+            runtime
+                .state("quest.forge_blade")
+                .expect("state")
+                .current_stage,
             "s_return_npc"
         );
         assert_eq!(commands.len(), 1);
@@ -1461,9 +1461,15 @@ mod tests {
             .decode_time_machine_snapshot(&snap_before)
             .expect("restore snapshot");
         assert_eq!(PieParticipant::state_hash(&runtime), hash_before);
-        assert_eq!(runtime.objective_count("quest.forge_blade", "obj_iron_ore"), 2);
         assert_eq!(
-            runtime.state("quest.forge_blade").expect("state").current_stage,
+            runtime.objective_count("quest.forge_blade", "obj_iron_ore"),
+            2
+        );
+        assert_eq!(
+            runtime
+                .state("quest.forge_blade")
+                .expect("state")
+                .current_stage,
             "s_collect_ore"
         );
     }

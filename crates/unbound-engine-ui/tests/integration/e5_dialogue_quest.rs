@@ -147,9 +147,7 @@ fn build_blacksmith_dialogue() -> DialogueGraphDef {
                         "dlg.blacksmith.intro.need_strength".to_owned(),
                     ),
                     actions: vec![
-                        ActionExpr::AddTag(
-                            GameplayTag::new("quest.forge.started").expect("tag"),
-                        ),
+                        ActionExpr::AddTag(GameplayTag::new("quest.forge.started").expect("tag")),
                         ActionExpr::StartQuest("quest.forge_blade".to_owned()),
                     ],
                     next: "n_end_accept".to_owned(),
@@ -253,7 +251,10 @@ fn build_localization_table() -> LocalizationTable {
             ("dlg.blacksmith.intro.reminder", "Bring me 3 iron ore."),
             ("dlg.blacksmith.turnin.thanks", "Here is your iron sword!"),
             ("quest.forge_blade.title", "Forge the Blade"),
-            ("quest.forge_blade.summary", "Gather ore for the blacksmith."),
+            (
+                "quest.forge_blade.summary",
+                "Gather ore for the blacksmith.",
+            ),
             ("quest.forge_blade.s_collect_ore.title", "Collect Iron Ore"),
             (
                 "quest.forge_blade.obj_iron_ore",
@@ -271,7 +272,10 @@ fn build_localization_table() -> LocalizationTable {
         [
             ("npc.blacksmith.name", "铁匠"),
             ("dlg.blacksmith.intro.greet", "欢迎，{player_name}。"),
-            ("quest.forge_blade.obj_iron_ore", "收集铁矿石（{current}/{required}）"),
+            (
+                "quest.forge_blade.obj_iron_ore",
+                "收集铁矿石（{current}/{required}）",
+            ),
         ],
     );
     loc
@@ -298,8 +302,18 @@ fn e5_narrative_dialogue_quest_localization_and_time_machine_rewind() {
         .register_quest(build_forge_quest())
         .expect("register forge quest");
 
-    assert!(narrative.dialogue.missing_loc_keys(Locale::EnUs, &loc).is_empty());
-    assert!(narrative.quests.missing_loc_keys(Locale::EnUs, &loc).is_empty());
+    assert!(
+        narrative
+            .dialogue
+            .missing_loc_keys(Locale::EnUs, &loc)
+            .is_empty()
+    );
+    assert!(
+        narrative
+            .quests
+            .missing_loc_keys(Locale::EnUs, &loc)
+            .is_empty()
+    );
 
     let mut stats = StatSet::new();
     let str_id = StatId::new("strength").expect("stat");
@@ -383,7 +397,10 @@ fn e5_narrative_dialogue_quest_localization_and_time_machine_rewind() {
 
     // Accept quest, collect 3 ore, turn in via cross-graph Jump, and complete quest.
     let accepted = narrative
-        .apply_dialogue_input(DialogueInputEvent::SelectChoice { choice_index: 0 }, Some(&stats))
+        .apply_dialogue_input(
+            DialogueInputEvent::SelectChoice { choice_index: 0 },
+            Some(&stats),
+        )
         .expect("accept quest");
     assert_eq!(
         accepted,
@@ -414,7 +431,11 @@ fn e5_narrative_dialogue_quest_localization_and_time_machine_rewind() {
     let _ = narrative
         .flush_commands_and_evaluate_quests(Some(&stats))
         .expect("transition to s_return_npc");
-    assert!(narrative.tags.contains(&GameplayTag::new("quest.forge.ready_turnin").expect("tag")));
+    assert!(
+        narrative
+            .tags
+            .contains(&GameplayTag::new("quest.forge.ready_turnin").expect("tag"))
+    );
 
     // Start intro dialogue again; Branch routes to Jump -> dlg.blacksmith.turnin::n_finish.
     let turnin = narrative
@@ -422,7 +443,11 @@ fn e5_narrative_dialogue_quest_localization_and_time_machine_rewind() {
         .expect("start turnin");
     assert_eq!(turnin, DialogueStepOutcome::WaitingForInput);
     assert_eq!(
-        narrative.dialogue.active_cursor().expect("cursor").dialogue_id,
+        narrative
+            .dialogue
+            .active_cursor()
+            .expect("cursor")
+            .dialogue_id,
         "dlg.blacksmith.turnin"
     );
     let ext_final = narrative
