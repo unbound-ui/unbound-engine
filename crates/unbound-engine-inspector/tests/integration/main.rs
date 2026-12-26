@@ -12,6 +12,7 @@ use unbound_engine_assets::{ComponentRegistry, SerializedFieldValue};
 use unbound_engine_core::{
     EngineApp, FieldValue, InspectError, Inspectable, Stage, Vec2, Vec3, set_parent,
 };
+#[allow(deprecated)]
 use unbound_engine_inspector::{
     EntityName, EntityQuery, HeadlessCommand, HeadlessInspector, HeadlessResponse,
     InspectorComponentRegistry, InspectorError, MergeKey, PieParticipant, PieSession, PieState,
@@ -210,6 +211,7 @@ fn layer1_headless_protocol_inspects_mutates_steps_and_exports_deterministically
 }
 
 #[test]
+#[allow(deprecated)]
 fn layer1_scene_isolated_undo_redo_and_drag_coalescing() {
     let (registry, _) = build_registries();
     let mut world_a = unbound_engine_core::World::new();

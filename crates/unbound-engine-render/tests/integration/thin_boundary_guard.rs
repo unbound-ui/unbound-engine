@@ -341,3 +341,83 @@ fn render_crate_reuses_exact_upstream_unbound_3d_r4_types() {
         TypeId::of::<unbound_3d_host::PassCaptureTarget>()
     );
 }
+
+#[test]
+fn render_crate_reuses_exact_upstream_unbound_3d_r5_types() {
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::R5AssemblyConfig>(),
+        TypeId::of::<unbound_3d_pipelines::strategy::R5AssemblyConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::HiZOcclusionCullConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::HiZOcclusionCullConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::DecalClusterConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::DecalClusterConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::DecalBlendMode>(),
+        TypeId::of::<unbound_3d_pipelines::passes::DecalBlendMode>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::GpuDecalData>(),
+        TypeId::of::<unbound_3d_pipelines::passes::GpuDecalData>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::DdgiPassConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::DdgiPassConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::DdgiCascadeConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::DdgiCascadeConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::SsgiConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::SsgiConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::SsgiTraceMode>(),
+        TypeId::of::<unbound_3d_pipelines::passes::SsgiTraceMode>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::GiBaseSource>(),
+        TypeId::of::<unbound_3d_pipelines::passes::GiBaseSource>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::VolumetricFogConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::VolumetricFogConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::FogMode>(),
+        TypeId::of::<unbound_3d_pipelines::passes::FogMode>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::VolumetricFogTier>(),
+        TypeId::of::<unbound_3d_pipelines::passes::VolumetricFogTier>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::VolumetricCloudConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::VolumetricCloudConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::VolumetricCloudQuality>(),
+        TypeId::of::<unbound_3d_pipelines::passes::VolumetricCloudQuality>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::ComputeVfxConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::ComputeVfxConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::ParticleBlendMode>(),
+        TypeId::of::<unbound_3d_pipelines::passes::ParticleBlendMode>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::ViewportRole>(),
+        TypeId::of::<unbound_3d_host::ViewportRole>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::SharedWorldStatePool>(),
+        TypeId::of::<unbound_3d_host::SharedWorldStatePool>()
+    );
+}

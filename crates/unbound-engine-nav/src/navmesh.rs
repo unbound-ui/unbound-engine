@@ -1650,9 +1650,9 @@ impl NavRuntime {
         if entry.path_waypoints.is_empty() {
             return Ok(agent.current_target);
         }
-        if entry.path_cursor + 1 < entry.path_waypoints.len() {
-            entry.path_cursor += 1;
-            let next_target = entry.path_waypoints[entry.path_cursor];
+        let next_cursor = entry.path_cursor.saturating_add(1);
+        if let Some(&next_target) = entry.path_waypoints.get(next_cursor) {
+            entry.path_cursor = next_cursor;
             agent.current_target = Some(next_target);
             Ok(Some(next_target))
         } else {
@@ -2077,15 +2077,16 @@ impl NavRuntime {
 
         let mut cursor_updates: Vec<(AgentId, Vec3)> = Vec::new();
         for entry in self.agents.values_mut() {
-            if entry.path_waypoints.is_empty()
-                || entry.path_cursor + 1 >= entry.path_waypoints.len()
-            {
+            let next_cursor = entry.path_cursor.saturating_add(1);
+            let Some(&current_wp) = entry.path_waypoints.get(entry.path_cursor) else {
                 continue;
-            }
+            };
+            let Some(&next_wp) = entry.path_waypoints.get(next_cursor) else {
+                continue;
+            };
             let Some(agent) = self.archipelago.get_agent(entry.id) else {
                 continue;
             };
-            let current_wp = entry.path_waypoints[entry.path_cursor];
             let arrival_dist = entry
                 .config
                 .target_reached_distance
@@ -2099,8 +2100,7 @@ impl NavRuntime {
             if horizontal_delta.length_squared() <= arrival_dist * arrival_dist
                 || agent.state() == AgentState::ReachedTarget
             {
-                entry.path_cursor += 1;
-                let next_wp = entry.path_waypoints[entry.path_cursor];
+                entry.path_cursor = next_cursor;
                 cursor_updates.push((entry.id, next_wp));
             }
         }
@@ -3163,7 +3163,13 @@ impl TimeMachineParticipant for NavRuntime {
                 .map_err(|err| map_err(format!("failed reading path_cursor: {err}")))?;
             let path_cursor = usize::try_from(path_cursor_u64)
                 .map_err(|_| map_err("path_cursor overflows usize".to_owned()))?;
-            if !path_waypoints.is_empty() && path_cursor >= path_waypoints.len() {
+            if path_waypoints.is_empty() {
+                if path_cursor != 0 {
+                    return Err(map_err(format!(
+                        "non-zero path_cursor ({path_cursor}) for empty waypoints"
+                    )));
+                }
+            } else if path_cursor >= path_waypoints.len() {
                 return Err(map_err(format!(
                     "path_cursor ({path_cursor}) out of bounds for {} waypoints",
                     path_waypoints.len()
@@ -3824,5 +3830,22 @@ impl<'a> BinaryCursor<'a> {
             self.read_f32()?,
             self.read_f32()?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+
+    #[test]
+    fn decode_snapshot_rejects_nonzero_path_cursor_with_empty_waypoints() {
+        let mut runtime = NavRuntime::new(0.5);
+        let _agent = runtime.add_agent(Vec3::ZERO, NavAgentConfig::default());
+        let mut blob = runtime.encode_snapshot_blob();
+        // The last 8 bytes of a single-agent snapshot with 0 waypoints are path_cursor (u64).
+        let len = blob.len();
+        assert!(len >= 8);
+        blob[len - 8..len].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(runtime.decode_snapshot_blob(&blob).is_err());
     }
 }

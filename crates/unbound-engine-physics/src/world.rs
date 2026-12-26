@@ -53,6 +53,7 @@ const MAX_SAFE_GRAVITY_SCALE: f32 = 1.0e3;
 const MAX_SAFE_FRICTION: f32 = 1.0e3;
 const MAX_SAFE_RESTITUTION: f32 = 2.0;
 const HIGH_SPEED_CCD_THRESHOLD: f32 = 50.0;
+pub const MAX_PHYSICS_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 const EXTREME_SPEED_CCD_THRESHOLD: f32 = 100.0;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -2593,6 +2594,17 @@ impl PhysicsWorld {
     }
 
     pub fn from_snapshot_bytes(bytes: &[u8]) -> Result<Self, PhysicsError> {
+        if bytes.is_empty() {
+            return Err(PhysicsError::SnapshotDeserialize(
+                "empty physics snapshot blob".to_owned(),
+            ));
+        }
+        if bytes.len() > MAX_PHYSICS_SNAPSHOT_BYTES {
+            return Err(PhysicsError::SnapshotDeserialize(format!(
+                "physics snapshot exceeds max size ({} > {MAX_PHYSICS_SNAPSHOT_BYTES} bytes)",
+                bytes.len()
+            )));
+        }
         let state: PhysicsWorldState = rmp_serde::from_slice(bytes)
             .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
         validate_state_integrity(&state)?;
@@ -2637,6 +2649,17 @@ impl PhysicsWorld {
         dirty: &mut DirtySet,
         bytes: &[u8],
     ) -> Result<(), PhysicsError> {
+        if bytes.is_empty() {
+            return Err(PhysicsError::SnapshotDeserialize(
+                "empty physics snapshot blob".to_owned(),
+            ));
+        }
+        if bytes.len() > MAX_PHYSICS_SNAPSHOT_BYTES {
+            return Err(PhysicsError::SnapshotDeserialize(format!(
+                "physics snapshot exceeds max size ({} > {MAX_PHYSICS_SNAPSHOT_BYTES} bytes)",
+                bytes.len()
+            )));
+        }
         let snapshot: FullPhysicsSnapshot = rmp_serde::from_slice(bytes)
             .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
         validate_state_integrity(&snapshot.world)?;
@@ -3200,6 +3223,17 @@ impl PieParticipant for PhysicsWorld {
 }
 
 fn validate_state_integrity(state: &PhysicsWorldState) -> Result<(), PhysicsError> {
+    if !state.gravity.x.is_finite() || !state.gravity.y.is_finite() || !state.gravity.z.is_finite()
+    {
+        return Err(PhysicsError::SnapshotDeserialize(
+            "non-finite gravity vector in physics snapshot".to_owned(),
+        ));
+    }
+    if !state.integration_parameters.dt.is_finite() || state.integration_parameters.dt <= 0.0 {
+        return Err(PhysicsError::SnapshotDeserialize(
+            "invalid integration dt in physics snapshot".to_owned(),
+        ));
+    }
     if state.entity_to_body.len() != state.body_to_entity.len() {
         return Err(PhysicsError::SnapshotDeserialize(
             "mismatched entity_to_body and body_to_entity table sizes".to_owned(),

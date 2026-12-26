@@ -1,6 +1,7 @@
 mod e3_bridge_contract;
 mod e3_l3_default_assembly;
 mod e3_scene_manager;
+mod e4_host_live_ctl_and_time_machine;
 mod e5_blackbox_host_wiring;
 mod r4_integration;
 mod slice_stress_contract;
@@ -38,6 +39,7 @@ use unbound_engine::{
     EnginePieParticipants, PhysicsCameraObstacleAdapter, assemble_headless_app,
     compute_layered_world_hash, resolve_spring_arm_with_physics, sync_camera_state_to_ui,
 };
+#[allow(deprecated)]
 use unbound_engine_inspector::{
     DivergenceReport, EntityName, InspectorComponentRegistry, MergeKey, PieSession, PieState,
     PieStepOutcome, ReplayBisector, SceneUndoManager,
@@ -364,6 +366,7 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
     let (inspector_reg, asset_reg) = build_test_registries();
     let mut editing_app = EngineApp::new();
