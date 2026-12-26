@@ -45,21 +45,11 @@ pub struct CircleBody {
     pub radius: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct BucketSlot2D {
     key: (i32, i32),
     stamp: u32,
     items: Vec<(u64, Vec2)>,
-}
-
-impl Default for BucketSlot2D {
-    fn default() -> Self {
-        Self {
-            key: (0, 0),
-            stamp: 0,
-            items: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -312,21 +302,11 @@ impl SpatialHashGrid {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct BucketSlot3D {
     key: (i32, i32, i32),
     stamp: u32,
     items: Vec<(u64, Vec3)>,
-}
-
-impl Default for BucketSlot3D {
-    fn default() -> Self {
-        Self {
-            key: (0, 0, 0),
-            stamp: 0,
-            items: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug)]
