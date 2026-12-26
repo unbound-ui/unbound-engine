@@ -63,6 +63,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::QaFarmMatrixFailed { report, .. }
         | HubError::QaFarmBisectFailed { report, .. }
         | HubError::QaFarmConfigInvalid { report, .. }
+        | HubError::CasCorrupted { report, .. }
+        | HubError::CasGcFailed { report, .. }
+        | HubError::ReloadPlanFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
