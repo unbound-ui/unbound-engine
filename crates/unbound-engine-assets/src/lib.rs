@@ -29,7 +29,8 @@ pub use meta::{
 };
 pub use reload::{
     AssetReloadFailed, AssetReloaded, DEFAULT_RELOAD_DEBOUNCE_MS, DEFAULT_RELOAD_RETRY_BACKOFF_MS,
-    ReloadDebounceQueue, ReloadReport,
+    PartitionedReadyReloads, ReloadDebounceQueue, ReloadReport, SLANG_SHADER_EXTENSION,
+    is_slang_shader_path,
 };
 pub use scene::{
     ComponentData, ComponentRegistry, EntityBlueprint, FieldOverride, LocalId,

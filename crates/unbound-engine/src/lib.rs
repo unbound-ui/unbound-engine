@@ -528,7 +528,7 @@ mod tests {
         )
         .expect("inspector Cargo.toml must be readable");
         assert!(inspector_manifest.contains("default = []"));
-        assert!(inspector_manifest.contains("debug-overlay = []"));
+        assert!(inspector_manifest.contains("debug-overlay = ["));
         assert!(inspector_manifest.contains(r#"editor = ["debug-overlay"]"#));
     }
 }

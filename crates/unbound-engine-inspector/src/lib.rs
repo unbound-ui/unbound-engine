@@ -56,6 +56,12 @@ pub use overlay::{
     PERF_METRIC_DRAW_CALLS, PERF_METRIC_FIXED_UPDATE, PERF_METRIC_GROUP_3D,
     PERF_METRIC_RENDER_PASSES, PERF_METRIC_TRIANGLES, PERF_METRIC_VRAM,
 };
+#[cfg(feature = "debug-overlay")]
+pub use unbound_3d_ui::{
+    CaptureSnapshotBadge, DEBUG_INSPECTOR_DEFAULT_WIDTH, DebugBufferOption, DebugInspectorAction,
+    DebugInspectorPart, DebugLayerToggle, ShaderReloadBadgeState, Viewport3DDebugInspectorLabels,
+    Viewport3DDebugInspectorPanel,
+};
 
 #[cfg(feature = "editor")]
 pub use controller::{

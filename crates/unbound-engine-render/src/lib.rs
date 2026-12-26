@@ -82,7 +82,11 @@ pub use unbound_3d_core::{
 };
 pub use unbound_3d_host::{
     DEFAULT_PBR_STRATEGY_NAME, DefaultPbrStrategy, HostDiagnosticsSnapshot, HostSceneSnapshot,
-    SharedAssetDiagnostics, SharedHostAssetPool, Viewport3DHostController,
+    InspectablePassEntry, PassCaptureSnapshot, PassCaptureTarget, PassChannelRemap,
+    PassInspectionTarget, ShaderEntryReloadStatus, ShaderHotReloadStatus, ShaderHotReloader,
+    ShaderReloadErrorSummary, ShaderReloadEvent, ShaderReloadPolicy, ShaderToolchainError,
+    ShaderWatchSpec, SharedAssetDiagnostics, SharedHostAssetPool, SlangOptimizationLevel,
+    SlangcToolchain, Viewport3DHostController,
 };
 pub use unbound_3d_pipelines::ibl::{
     ProceduralIblResources, SkyIblParams, SkyIblSummary, evaluate_sky_ibl_radiance,
