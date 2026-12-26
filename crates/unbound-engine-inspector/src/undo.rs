@@ -55,10 +55,7 @@ pub struct FieldEditCommand {
     pub label: String,
 }
 
-#[deprecated(
-    since = "0.2.0",
-    note = "use SceneEditSession SSOT undo/redo instead"
-)]
+#[deprecated(since = "0.2.0", note = "use SceneEditSession SSOT undo/redo instead")]
 #[allow(deprecated)]
 #[derive(Debug, Clone, Default)]
 pub struct SceneUndoStack {
@@ -215,10 +212,7 @@ impl SceneUndoStack {
     }
 }
 
-#[deprecated(
-    since = "0.2.0",
-    note = "use SceneEditSession SSOT undo/redo instead"
-)]
+#[deprecated(since = "0.2.0", note = "use SceneEditSession SSOT undo/redo instead")]
 #[allow(deprecated)]
 #[derive(Debug, Clone, Default)]
 pub struct SceneUndoManager {

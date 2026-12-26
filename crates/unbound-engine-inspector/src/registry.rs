@@ -6,9 +6,10 @@ use unbound_engine_assets::{
     ComponentData, ComponentRegistry, EntityBlueprint, LocalId, PrefabAsset, PrefabResolver,
     SceneAsset, SerializedFieldValue, ValidationMode, resolve_scene,
 };
+use unbound_engine_core::inspect::{FieldUiMeta, VariantMeta};
 use unbound_engine_core::{
-    Entity, FieldKind, FieldMeta, FieldUiMeta, FieldValue, GlobalTransform, Inspectable, Parent,
-    Transform, VariantMeta, World,
+    Entity, FieldKind, FieldMeta, FieldValue, GlobalTransform, Inspectable, Parent, Transform,
+    World,
 };
 
 use crate::error::InspectorError;
@@ -405,8 +406,7 @@ impl InspectorComponentRegistry {
             if let Some(mut snapshot) = (entry.inspect)(world, entity) {
                 for field in &mut snapshot.fields {
                     if let Some(variants) = entry.field_enum_variants.get(&field.name) {
-                        field.enum_variants =
-                            variants.iter().map(|v| v.name.to_owned()).collect();
+                        field.enum_variants = variants.iter().map(|v| v.name.to_owned()).collect();
                     }
                 }
                 components.push(snapshot);

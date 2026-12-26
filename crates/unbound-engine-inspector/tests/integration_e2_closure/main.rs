@@ -72,11 +72,7 @@ struct UnitConfig {
         tooltip = "Maximum horizontal speed in m/s"
     )]
     move_speed: f32,
-    #[inspect(
-        label = "AI Behavior",
-        group = "AI",
-        tooltip = "Current behavior mode"
-    )]
+    #[inspect(label = "AI Behavior", group = "AI", tooltip = "Current behavior mode")]
     behavior: AiBehaviorMode,
     #[inspect(read_only, group = "Identity")]
     unit_id: u64,
@@ -285,7 +281,10 @@ fn p0_2_editor_shell_mounts_asset_browser_timeline_and_extended_dock_layout() {
     assert_eq!(shell.asset_browser.visible_count(), 1);
     assert!(shell.asset_browser.select_uid(Some(uid_scene)));
     assert_eq!(
-        shell.asset_browser.selected_entry().map(|e| e.path.as_str()),
+        shell
+            .asset_browser
+            .selected_entry()
+            .map(|e| e.path.as_str()),
         Some("levels/arena.scene.ron")
     );
 
