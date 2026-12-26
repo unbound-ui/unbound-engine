@@ -156,32 +156,65 @@ fn bundle_verify_succeeds_and_json_output_is_byte_deterministic() {
             .expect("utf-8 json stdout")
             .trim(),
     );
-    let map = parsed.as_object();
+    let map = parsed.as_object().expect("json object");
     assert_eq!(
-        map.get("schema_version").expect("schema_version").as_u64(),
+        map.get("schema_version")
+            .expect("schema_version")
+            .as_u64()
+            .expect("json u64"),
         BUNDLE_VERIFY_JSON_SCHEMA_VERSION
     );
     assert_eq!(
-        map.get("command").expect("command").as_str(),
+        map.get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
         "bundle-verify"
     );
-    assert_eq!(map.get("status").expect("status").as_str(), "ok");
     assert_eq!(
-        map.get("exit_code").expect("exit_code").as_u64(),
+        map.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert_eq!(
+        map.get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_OK)
     );
     assert_eq!(
-        map.get("version").expect("version").as_u64(),
+        map.get("version")
+            .expect("version")
+            .as_u64()
+            .expect("json u64"),
         u64::from(COOK_PACK_VERSION)
     );
-    assert_eq!(map.get("asset_count").expect("asset_count").as_u64(), 4);
+    assert_eq!(
+        map.get("asset_count")
+            .expect("asset_count")
+            .as_u64()
+            .expect("json u64"),
+        4
+    );
 
     let entry_paths: Vec<&str> = map
         .get("entries")
         .expect("entries")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("path").expect("path").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("path")
+                .expect("path")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     assert_eq!(
         entry_paths,
@@ -215,14 +248,29 @@ fn bundle_verify_detects_all_corruption_modes_and_missing_files_deterministicall
     assert_eq!(miss_2.status.code(), Some(i32::from(EXIT_IO)));
     assert_eq!(miss_1.stdout, miss_2.stdout);
     let miss_json = parse_json(String::from_utf8(miss_1.stdout).expect("utf-8").trim());
-    let miss_map = miss_json.as_object();
-    assert_eq!(miss_map.get("status").expect("status").as_str(), "failed");
+    let miss_map = miss_json.as_object().expect("json object");
     assert_eq!(
-        miss_map.get("error_code").expect("error_code").as_str(),
+        miss_map
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "failed"
+    );
+    assert_eq!(
+        miss_map
+            .get("error_code")
+            .expect("error_code")
+            .as_str()
+            .expect("json str"),
         "IO_ERROR"
     );
     assert_eq!(
-        miss_map.get("exit_code").expect("exit_code").as_u64(),
+        miss_map
+            .get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_IO)
     );
 
@@ -306,15 +354,27 @@ fn bundle_verify_detects_all_corruption_modes_and_missing_files_deterministicall
         );
 
         let parsed = parse_json(String::from_utf8(run_a.stdout).expect("utf-8").trim());
-        let map = parsed.as_object();
-        assert_eq!(map.get("status").expect("status").as_str(), "failed");
+        let map = parsed.as_object().expect("json object");
         assert_eq!(
-            map.get("error_code").expect("error_code").as_str(),
+            map.get("status")
+                .expect("status")
+                .as_str()
+                .expect("json str"),
+            "failed"
+        );
+        assert_eq!(
+            map.get("error_code")
+                .expect("error_code")
+                .as_str()
+                .expect("json str"),
             expected_code,
             "unexpected error_code for {filename}"
         );
         assert_eq!(
-            map.get("exit_code").expect("exit_code").as_u64(),
+            map.get("exit_code")
+                .expect("exit_code")
+                .as_u64()
+                .expect("json u64"),
             u64::from(EXIT_BUNDLE_FAILED)
         );
     }
@@ -353,21 +413,36 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
         .expect("spawn self bundle-diff");
     assert_eq!(self_out.status.code(), Some(i32::from(EXIT_OK)));
     let self_json = parse_json(String::from_utf8(self_out.stdout).expect("utf-8").trim());
-    let self_map = self_json.as_object();
-    assert_eq!(self_map.get("status").expect("status").as_str(), "ok");
-    assert!(!self_map.get("changed").expect("changed").as_bool());
+    let self_map = self_json.as_object().expect("json object");
+    assert_eq!(
+        self_map
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert!(
+        !self_map
+            .get("changed")
+            .expect("changed")
+            .as_bool()
+            .expect("json bool")
+    );
     assert_eq!(
         self_map
             .get("changed_count")
             .expect("changed_count")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         0
     );
     assert_eq!(
         self_map
             .get("unchanged_count")
             .expect("unchanged_count")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         4
     );
 
@@ -387,43 +462,98 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
     );
 
     let parsed = parse_json(String::from_utf8(diff_1.stdout).expect("utf-8").trim());
-    let map = parsed.as_object();
+    let map = parsed.as_object().expect("json object");
     assert_eq!(
-        map.get("schema_version").expect("schema_version").as_u64(),
+        map.get("schema_version")
+            .expect("schema_version")
+            .as_u64()
+            .expect("json u64"),
         BUNDLE_DIFF_JSON_SCHEMA_VERSION
     );
-    assert_eq!(map.get("command").expect("command").as_str(), "bundle-diff");
-    assert_eq!(map.get("status").expect("status").as_str(), "ok");
-    assert!(map.get("changed").expect("changed").as_bool());
+    assert_eq!(
+        map.get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
+        "bundle-diff"
+    );
+    assert_eq!(
+        map.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert!(
+        map.get("changed")
+            .expect("changed")
+            .as_bool()
+            .expect("json bool")
+    );
     assert!(
         !map.get("fail_on_changes")
             .expect("fail_on_changes")
             .as_bool()
+            .expect("json bool")
     );
     assert_eq!(
-        map.get("exit_code").expect("exit_code").as_u64(),
+        map.get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_OK)
     );
-    assert_eq!(map.get("added_count").expect("added_count").as_u64(), 1);
-    assert_eq!(map.get("removed_count").expect("removed_count").as_u64(), 1);
     assert_eq!(
-        map.get("modified_count").expect("modified_count").as_u64(),
+        map.get("added_count")
+            .expect("added_count")
+            .as_u64()
+            .expect("json u64"),
+        1
+    );
+    assert_eq!(
+        map.get("removed_count")
+            .expect("removed_count")
+            .as_u64()
+            .expect("json u64"),
+        1
+    );
+    assert_eq!(
+        map.get("modified_count")
+            .expect("modified_count")
+            .as_u64()
+            .expect("json u64"),
         1
     );
     assert_eq!(
         map.get("unchanged_count")
             .expect("unchanged_count")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         2
     );
-    assert_eq!(map.get("changed_count").expect("changed_count").as_u64(), 3);
+    assert_eq!(
+        map.get("changed_count")
+            .expect("changed_count")
+            .as_u64()
+            .expect("json u64"),
+        3
+    );
 
     let added_paths: Vec<&str> = map
         .get("added")
         .expect("added")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("path").expect("path").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("path")
+                .expect("path")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     assert_eq!(added_paths, vec!["meshes/boss.glb"]);
 
@@ -431,24 +561,50 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
         .get("removed")
         .expect("removed")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("path").expect("path").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("path")
+                .expect("path")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     assert_eq!(removed_paths, vec!["audio/hit.wav"]);
 
-    let modified_entries = map.get("modified").expect("modified").as_array();
+    let modified_entries = map
+        .get("modified")
+        .expect("modified")
+        .as_array()
+        .expect("json array");
     assert_eq!(modified_entries.len(), 1);
-    let mod_obj = modified_entries[0].as_object();
+    let mod_obj = modified_entries[0].as_object().expect("json object");
     assert_eq!(
-        mod_obj.get("old_path").expect("old_path").as_str(),
+        mod_obj
+            .get("old_path")
+            .expect("old_path")
+            .as_str()
+            .expect("json str"),
         "config/balance.ron"
     );
     assert_eq!(
-        mod_obj.get("new_path").expect("new_path").as_str(),
+        mod_obj
+            .get("new_path")
+            .expect("new_path")
+            .as_str()
+            .expect("json str"),
         "config/balance.ron"
     );
     assert!(
-        mod_obj.get("byte_delta").expect("byte_delta").as_i64() > 0,
+        mod_obj
+            .get("byte_delta")
+            .expect("byte_delta")
+            .as_i64()
+            .expect("json i64")
+            > 0,
         "v2 balance.ron should be larger than v1"
     );
 
@@ -456,8 +612,17 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
         .get("unchanged")
         .expect("unchanged")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("path").expect("path").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("path")
+                .expect("path")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     assert_eq!(
         unchanged_paths,
@@ -489,17 +654,35 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
     assert_eq!(fail_1.stdout, fail_2.stdout);
 
     let fail_json = parse_json(String::from_utf8(fail_1.stdout).expect("utf-8").trim());
-    let fail_map = fail_json.as_object();
-    assert_eq!(fail_map.get("status").expect("status").as_str(), "changed");
-    assert!(fail_map.get("changed").expect("changed").as_bool());
+    let fail_map = fail_json.as_object().expect("json object");
+    assert_eq!(
+        fail_map
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "changed"
+    );
+    assert!(
+        fail_map
+            .get("changed")
+            .expect("changed")
+            .as_bool()
+            .expect("json bool")
+    );
     assert!(
         fail_map
             .get("fail_on_changes")
             .expect("fail_on_changes")
             .as_bool()
+            .expect("json bool")
     );
     assert_eq!(
-        fail_map.get("exit_code").expect("exit_code").as_u64(),
+        fail_map
+            .get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_BUNDLE_CHANGED)
     );
 
@@ -533,12 +716,23 @@ fn bundle_diff_rejects_missing_corrupt_and_incompatible_version_bundles() {
         .expect("spawn bundle-diff missing file");
     assert_eq!(out_missing.status.code(), Some(i32::from(EXIT_IO)));
     let miss_json = parse_json(String::from_utf8(out_missing.stdout).expect("utf-8").trim());
-    let miss_map = miss_json.as_object();
+    let miss_map = miss_json.as_object().expect("json object");
     assert_eq!(
-        miss_map.get("error_code").expect("error_code").as_str(),
+        miss_map
+            .get("error_code")
+            .expect("error_code")
+            .as_str()
+            .expect("json str"),
         "IO_ERROR"
     );
-    assert_eq!(miss_map.get("operand").expect("operand").as_str(), "new");
+    assert_eq!(
+        miss_map
+            .get("operand")
+            .expect("operand")
+            .as_str()
+            .expect("json str"),
+        "new"
+    );
 
     let mut bad_ver = v2_bytes.clone();
     bad_ver[4..8].copy_from_slice(&42_u32.to_le_bytes());
@@ -555,12 +749,23 @@ fn bundle_diff_rejects_missing_corrupt_and_incompatible_version_bundles() {
         .expect("spawn bundle-diff bad version");
     assert_eq!(out_ver.status.code(), Some(i32::from(EXIT_BUNDLE_FAILED)));
     let ver_json = parse_json(String::from_utf8(out_ver.stdout).expect("utf-8").trim());
-    let ver_map = ver_json.as_object();
+    let ver_map = ver_json.as_object().expect("json object");
     assert_eq!(
-        ver_map.get("error_code").expect("error_code").as_str(),
+        ver_map
+            .get("error_code")
+            .expect("error_code")
+            .as_str()
+            .expect("json str"),
         "UNSUPPORTED_VERSION"
     );
-    assert_eq!(ver_map.get("operand").expect("operand").as_str(), "new");
+    assert_eq!(
+        ver_map
+            .get("operand")
+            .expect("operand")
+            .as_str()
+            .expect("json str"),
+        "new"
+    );
 
     let mut trailing_old = fs::read(&v1_path).expect("read v1 bytes");
     trailing_old.push(0xde);
@@ -584,12 +789,23 @@ fn bundle_diff_rejects_missing_corrupt_and_incompatible_version_bundles() {
             .expect("utf-8")
             .trim(),
     );
-    let tr_map = tr_json.as_object();
+    let tr_map = tr_json.as_object().expect("json object");
     assert_eq!(
-        tr_map.get("error_code").expect("error_code").as_str(),
+        tr_map
+            .get("error_code")
+            .expect("error_code")
+            .as_str()
+            .expect("json str"),
         "TRAILING_BYTES"
     );
-    assert_eq!(tr_map.get("operand").expect("operand").as_str(), "old");
+    assert_eq!(
+        tr_map
+            .get("operand")
+            .expect("operand")
+            .as_str()
+            .expect("json str"),
+        "old"
+    );
 
     let out_args = Command::new(hub_bin())
         .args(["bundle-diff", &v1_str])

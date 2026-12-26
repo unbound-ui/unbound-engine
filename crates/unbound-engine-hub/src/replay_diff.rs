@@ -2,13 +2,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use unbound_engine_core::time_machine::{
+    DesyncDiff, DesyncSearchStrategy, DesyncStatus, diff_timelines,
+};
 use unbound_engine_core::{
     HashLayer, LayeredWorldHash, WorldHashDiagnostic, hash_to_hex, hex_to_hash,
 };
 use unbound_engine_input::{InputError, REPLAY_MAGIC, ReplayFile, fold_blake3_to_u64};
 
 use crate::doctor::normalize_display_path;
-use crate::json::JsonValue;
+use crate::json::{JsonValue, ParsedJson};
 use crate::{EXIT_OK, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, HubError};
 
 pub const REPLAY_DIFF_JSON_SCHEMA_VERSION: u64 = 1;
@@ -19,10 +22,29 @@ const MAX_BATCH_REPLAY_FILES: usize = 4096;
 
 const MAX_BATCH_DIR_DEPTH: usize = 32;
 
+#[must_use]
+pub const fn search_strategy_name(strategy: DesyncSearchStrategy) -> &'static str {
+    match strategy {
+        DesyncSearchStrategy::Binary => "binary",
+        DesyncSearchStrategy::Linear => "linear",
+    }
+}
+
+pub fn parse_search_strategy(raw: &str) -> Result<DesyncSearchStrategy, String> {
+    match raw {
+        "binary" => Ok(DesyncSearchStrategy::Binary),
+        "linear" => Ok(DesyncSearchStrategy::Linear),
+        other => Err(format!(
+            "invalid replay-diff search strategy `{other}` (expected `binary` or `linear`)"
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplaySourceKind {
     BinaryReplay,
     HashLog,
+    TimelineCheckpoint,
 }
 
 impl ReplaySourceKind {
@@ -31,6 +53,7 @@ impl ReplaySourceKind {
         match self {
             Self::BinaryReplay => "replay",
             Self::HashLog => "hash_log",
+            Self::TimelineCheckpoint => "timeline_checkpoint",
         }
     }
 }
@@ -94,6 +117,100 @@ impl ReplayTimeline {
             initial_world_hash: Some(replay.header.initial_world_hash),
             initial_layered_hash: replay.header.initial_layered_hash,
             entries,
+        }
+    }
+
+    pub fn parse_timeline_checkpoint_json(content: &str) -> Result<Self, String> {
+        let parsed = ParsedJson::parse(content)
+            .map_err(|err| format!("invalid timeline checkpoint JSON: {err}"))?;
+        match parsed {
+            ParsedJson::Array(items) => {
+                let entries = parse_checkpoint_items(&items)?;
+                Ok(Self {
+                    source_kind: ReplaySourceKind::TimelineCheckpoint,
+                    metadata: None,
+                    initial_world_hash: None,
+                    initial_layered_hash: None,
+                    entries,
+                })
+            }
+            ParsedJson::Object(map) => {
+                let list_key = ["checkpoints", "timeline", "ticks"]
+                    .into_iter()
+                    .find(|key| map.contains_key(*key))
+                    .ok_or_else(|| {
+                        String::from(
+                            "timeline checkpoint JSON object must contain `checkpoints`, `timeline`, or `ticks` array",
+                        )
+                    })?;
+
+                for key in map.keys() {
+                    if !matches!(
+                        key.as_str(),
+                        "checkpoints"
+                            | "timeline"
+                            | "ticks"
+                            | "initial_world_hash"
+                            | "initial_layered_hash"
+                            | "format_version"
+                            | "engine_version"
+                            | "map_id"
+                            | "seed"
+                            | "tick_hz"
+                            | "final_tick"
+                            | "schema_version"
+                    ) {
+                        return Err(format!("unknown timeline checkpoint field `{key}`"));
+                    }
+                }
+
+                let items = map
+                    .get(list_key)
+                    .ok_or_else(|| format!("missing `{list_key}` field"))?
+                    .as_array()
+                    .map_err(|_| {
+                        format!("timeline checkpoint `{list_key}` must be a JSON array")
+                    })?;
+                let entries = parse_checkpoint_items(items)?;
+
+                let initial_layered_hash = match map.get("initial_layered_hash") {
+                    None | Some(ParsedJson::Null) => None,
+                    Some(value) => {
+                        let layered = parse_layered_hash_json(value, "initial_layered_hash")?;
+                        Some(layered)
+                    }
+                };
+                let initial_world_hash = match map.get("initial_world_hash") {
+                    None | Some(ParsedJson::Null) => initial_layered_hash
+                        .as_ref()
+                        .map(|layered| fold_blake3_to_u64(&layered.world_hash)),
+                    Some(value) => {
+                        let raw = value.as_str().map_err(|_| {
+                            String::from("`initial_world_hash` must be a hex string")
+                        })?;
+                        if raw.len() == 64 {
+                            let digest = hex_to_hash(raw).ok_or_else(|| {
+                                format!("invalid 64-char hex `initial_world_hash`: `{raw}`")
+                            })?;
+                            Some(fold_blake3_to_u64(&digest))
+                        } else {
+                            Some(parse_u64_hex_field("initial_world_hash", raw, 1)?)
+                        }
+                    }
+                };
+
+                let metadata = parse_optional_checkpoint_metadata(&map, &entries)?;
+                Ok(Self {
+                    source_kind: ReplaySourceKind::TimelineCheckpoint,
+                    metadata,
+                    initial_world_hash,
+                    initial_layered_hash,
+                    entries,
+                })
+            }
+            _ => Err(String::from(
+                "timeline checkpoint JSON root must be an object or array",
+            )),
         }
     }
 
@@ -163,7 +280,7 @@ impl ReplayTimeline {
         }
 
         let bytes = fs::read(path).map_err(|err| HubError::Io {
-            path: display,
+            path: display.clone(),
             message: err.to_string(),
         })?;
 
@@ -179,11 +296,67 @@ impl ReplayTimeline {
         }
 
         let text = String::from_utf8(bytes).map_err(|err| HubError::ReplayLogInvalid {
-            path: normalize_display_path(path),
+            path: display.clone(),
             message: format!("invalid UTF-8 in hash log: {err}"),
         })?;
+
+        let trimmed = text.trim();
+        let is_json_ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+
+        if trimmed.starts_with('[') {
+            return Self::parse_timeline_checkpoint_json(trimmed).map_err(|message| {
+                HubError::ReplayLogInvalid {
+                    path: display,
+                    message,
+                }
+            });
+        }
+
+        if trimmed.starts_with('{') {
+            match ParsedJson::parse(trimmed) {
+                Ok(ParsedJson::Object(map))
+                    if map.contains_key("checkpoints")
+                        || map.contains_key("timeline")
+                        || map.contains_key("ticks") =>
+                {
+                    return Self::parse_timeline_checkpoint_json(trimmed).map_err(|message| {
+                        HubError::ReplayLogInvalid {
+                            path: display,
+                            message,
+                        }
+                    });
+                }
+                Ok(ParsedJson::Object(map)) if map.contains_key("tick") => {}
+                Ok(_) if is_json_ext => {
+                    return Self::parse_timeline_checkpoint_json(trimmed).map_err(|message| {
+                        HubError::ReplayLogInvalid {
+                            path: display,
+                            message,
+                        }
+                    });
+                }
+                Err(err) if is_json_ext => {
+                    return Err(HubError::ReplayLogInvalid {
+                        path: display,
+                        message: format!("invalid timeline checkpoint JSON: {err}"),
+                    });
+                }
+                Ok(_) | Err(_) => {}
+            }
+        } else if is_json_ext {
+            return Err(HubError::ReplayLogInvalid {
+                path: display,
+                message: String::from(
+                    "invalid timeline checkpoint JSON: expected JSON object or array",
+                ),
+            });
+        }
+
         Self::parse_hash_log(&text).map_err(|message| HubError::ReplayLogInvalid {
-            path: normalize_display_path(path),
+            path: display,
             message,
         })
     }
@@ -237,6 +410,15 @@ impl ReplayLayeredDiff {
     #[must_use]
     pub fn from_hashes(expected: &LayeredWorldHash, actual: &LayeredWorldHash) -> Self {
         let diag: WorldHashDiagnostic = expected.diagnose_against(actual);
+        Self::from_diagnostic(expected, actual, &diag)
+    }
+
+    #[must_use]
+    pub fn from_diagnostic(
+        expected: &LayeredWorldHash,
+        actual: &LayeredWorldHash,
+        diag: &WorldHashDiagnostic,
+    ) -> Self {
         let divergent_layers = diag
             .divergent_layers
             .iter()
@@ -264,6 +446,16 @@ impl ReplayLayeredDiff {
             matching_layers,
         }
     }
+
+    #[must_use]
+    fn from_desync_diff(diff: &DesyncDiff) -> Option<Self> {
+        let expected = diff.expected_hash.as_ref()?;
+        let actual = diff.actual_hash.as_ref()?;
+        Some(match diff.diagnostic.as_ref() {
+            Some(diag) => Self::from_diagnostic(expected, actual, diag),
+            None => Self::from_hashes(expected, actual),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +464,8 @@ pub struct ReplayDiffReport {
     pub actual_file: String,
     pub expected_format: ReplaySourceKind,
     pub actual_format: ReplaySourceKind,
+    pub search_strategy: DesyncSearchStrategy,
+    pub probes: usize,
     pub matched: bool,
     pub exit_code: u8,
     pub divergence_kind: DivergenceKind,
@@ -298,8 +492,10 @@ impl ReplayDiffReport {
         let status = if self.matched { "ok" } else { "diverged" };
         let mut lines = vec![
             format!(
-                "replay-diff: status={status} divergence={} compared_ticks={} expected_ticks={} actual_ticks={}",
+                "replay-diff: status={status} divergence={} strategy={} probes={} compared_ticks={} expected_ticks={} actual_ticks={}",
                 self.divergence_kind.as_str(),
+                search_strategy_name(self.search_strategy),
+                self.probes,
                 self.compared_ticks,
                 self.expected_tick_count,
                 self.actual_tick_count
@@ -474,9 +670,14 @@ impl ReplayDiffReport {
             ("layered_diff", layered_json),
             ("matched", JsonValue::Bool(self.matched)),
             ("metadata_mismatches", JsonValue::Array(metadata_json)),
+            ("probes", JsonValue::usize(self.probes)),
             (
                 "schema_version",
                 JsonValue::U64(REPLAY_DIFF_JSON_SCHEMA_VERSION),
+            ),
+            (
+                "search_strategy",
+                JsonValue::string(search_strategy_name(self.search_strategy)),
             ),
             (
                 "status",
@@ -490,21 +691,44 @@ impl ReplayDiffReport {
 
 #[must_use]
 pub fn diff_replay_files(expected: &ReplayFile, actual: &ReplayFile) -> ReplayDiffReport {
+    diff_replay_files_with_strategy(expected, actual, DesyncSearchStrategy::Binary)
+}
+
+#[must_use]
+pub fn diff_replay_files_with_strategy(
+    expected: &ReplayFile,
+    actual: &ReplayFile,
+    strategy: DesyncSearchStrategy,
+) -> ReplayDiffReport {
     let exp_timeline = ReplayTimeline::from_replay_file(expected);
     let act_timeline = ReplayTimeline::from_replay_file(actual);
-    diff_replay_timelines(&exp_timeline, &act_timeline, "<expected>", "<actual>")
+    diff_replay_timelines_with_strategy(
+        &exp_timeline,
+        &act_timeline,
+        "<expected>",
+        "<actual>",
+        strategy,
+    )
 }
 
 pub fn diff_replay_paths(
     expected_path: &Path,
     actual_path: &Path,
 ) -> Result<ReplayDiffReport, HubError> {
+    diff_replay_paths_with_strategy(expected_path, actual_path, DesyncSearchStrategy::Binary)
+}
+
+pub fn diff_replay_paths_with_strategy(
+    expected_path: &Path,
+    actual_path: &Path,
+    strategy: DesyncSearchStrategy,
+) -> Result<ReplayDiffReport, HubError> {
     let expected = ReplayTimeline::load_from_path(expected_path)?;
     let actual = ReplayTimeline::load_from_path(actual_path)?;
     let exp_label = normalize_display_path(expected_path);
     let act_label = normalize_display_path(actual_path);
-    Ok(diff_replay_timelines(
-        &expected, &actual, &exp_label, &act_label,
+    Ok(diff_replay_timelines_with_strategy(
+        &expected, &actual, &exp_label, &act_label, strategy,
     ))
 }
 
@@ -514,6 +738,23 @@ pub fn diff_replay_timelines(
     actual: &ReplayTimeline,
     expected_label: &str,
     actual_label: &str,
+) -> ReplayDiffReport {
+    diff_replay_timelines_with_strategy(
+        expected,
+        actual,
+        expected_label,
+        actual_label,
+        DesyncSearchStrategy::Binary,
+    )
+}
+
+#[must_use]
+pub fn diff_replay_timelines_with_strategy(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    strategy: DesyncSearchStrategy,
 ) -> ReplayDiffReport {
     let metadata_mismatches = collect_metadata_mismatches(&expected.metadata, &actual.metadata);
 
@@ -549,6 +790,8 @@ pub fn diff_replay_timelines(
                 actual_file: actual_label.to_owned(),
                 expected_format: expected.source_kind,
                 actual_format: actual.source_kind,
+                search_strategy: strategy,
+                probes: 0,
                 matched: false,
                 exit_code: EXIT_REPLAY_DIVERGED,
                 divergence_kind: DivergenceKind::InitialHashMismatch,
@@ -566,6 +809,240 @@ pub fn diff_replay_timelines(
         }
     }
 
+    let all_layered = expected
+        .entries
+        .values()
+        .all(|entry| entry.layered_hash.is_some())
+        && actual
+            .entries
+            .values()
+            .all(|entry| entry.layered_hash.is_some());
+
+    if all_layered {
+        return diff_layered_timelines_via_time_machine(
+            expected,
+            actual,
+            expected_label,
+            actual_label,
+            strategy,
+            metadata_mismatches,
+        );
+    }
+
+    diff_u64_timelines_linear(
+        expected,
+        actual,
+        expected_label,
+        actual_label,
+        strategy,
+        metadata_mismatches,
+    )
+}
+
+fn diff_layered_timelines_via_time_machine(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    strategy: DesyncSearchStrategy,
+    metadata_mismatches: Vec<String>,
+) -> ReplayDiffReport {
+    let exp_layered: BTreeMap<u64, LayeredWorldHash> = expected
+        .entries
+        .iter()
+        .filter_map(|(&tick, entry)| entry.layered_hash.map(|hash| (tick, hash)))
+        .collect();
+    let act_layered: BTreeMap<u64, LayeredWorldHash> = actual
+        .entries
+        .iter()
+        .filter_map(|(&tick, entry)| entry.layered_hash.map(|hash| (tick, hash)))
+        .collect();
+
+    let tm_diff = diff_timelines(&exp_layered, &act_layered, strategy);
+    let first_missing_in_actual = tm_diff.only_in_expected_ticks.iter().next().copied();
+    let first_missing_in_expected = tm_diff.only_in_actual_ticks.iter().next().copied();
+    let first_hash_div = tm_diff.first_divergent_tick;
+
+    let earliest_event = [
+        first_hash_div,
+        first_missing_in_actual,
+        first_missing_in_expected,
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+
+    if let Some(earliest_tick) = earliest_event {
+        if first_hash_div == Some(earliest_tick) {
+            let exp_world_hash = expected.entries.get(&earliest_tick).map(|e| e.world_hash);
+            let act_world_hash = actual.entries.get(&earliest_tick).map(|e| e.world_hash);
+            let layered_diff = ReplayLayeredDiff::from_desync_diff(&tm_diff);
+            let detail = match &layered_diff {
+                Some(layered) => format!(
+                    "world hash diverged at tick {earliest_tick} (first_divergent_layer={}, divergent_layers={})",
+                    layered.first_divergent_layer.unwrap_or("world_hash"),
+                    layered.divergent_layers.len()
+                ),
+                None => format!("world hash diverged at tick {earliest_tick}"),
+            };
+            return ReplayDiffReport {
+                expected_file: expected_label.to_owned(),
+                actual_file: actual_label.to_owned(),
+                expected_format: expected.source_kind,
+                actual_format: actual.source_kind,
+                search_strategy: tm_diff.strategy,
+                probes: tm_diff.probes,
+                matched: false,
+                exit_code: EXIT_REPLAY_DIVERGED,
+                divergence_kind: DivergenceKind::HashMismatch,
+                compared_ticks: tm_diff.compared_ticks,
+                expected_tick_count: expected.entries.len(),
+                actual_tick_count: actual.entries.len(),
+                first_divergent_tick: Some(earliest_tick),
+                last_matched_tick: tm_diff.last_matching_tick,
+                expected_world_hash: exp_world_hash,
+                actual_world_hash: act_world_hash,
+                layered_diff,
+                metadata_mismatches,
+                detail,
+            };
+        }
+
+        let last_matched_before = expected
+            .entries
+            .keys()
+            .copied()
+            .rfind(|&tick| tick < earliest_tick && actual.entries.contains_key(&tick));
+
+        if first_missing_in_actual == Some(earliest_tick) {
+            let exp_world_hash = expected.entries.get(&earliest_tick).map(|e| e.world_hash);
+            return ReplayDiffReport {
+                expected_file: expected_label.to_owned(),
+                actual_file: actual_label.to_owned(),
+                expected_format: expected.source_kind,
+                actual_format: actual.source_kind,
+                search_strategy: tm_diff.strategy,
+                probes: tm_diff.probes,
+                matched: false,
+                exit_code: EXIT_REPLAY_DIVERGED,
+                divergence_kind: DivergenceKind::MissingTickInActual,
+                compared_ticks: tm_diff.compared_ticks,
+                expected_tick_count: expected.entries.len(),
+                actual_tick_count: actual.entries.len(),
+                first_divergent_tick: Some(earliest_tick),
+                last_matched_tick: last_matched_before,
+                expected_world_hash: exp_world_hash,
+                actual_world_hash: None,
+                layered_diff: None,
+                metadata_mismatches,
+                detail: format!(
+                    "tick {earliest_tick} present in expected timeline but missing in actual"
+                ),
+            };
+        }
+
+        let act_world_hash = actual.entries.get(&earliest_tick).map(|e| e.world_hash);
+        return ReplayDiffReport {
+            expected_file: expected_label.to_owned(),
+            actual_file: actual_label.to_owned(),
+            expected_format: expected.source_kind,
+            actual_format: actual.source_kind,
+            search_strategy: tm_diff.strategy,
+            probes: tm_diff.probes,
+            matched: false,
+            exit_code: EXIT_REPLAY_DIVERGED,
+            divergence_kind: DivergenceKind::MissingTickInExpected,
+            compared_ticks: tm_diff.compared_ticks,
+            expected_tick_count: expected.entries.len(),
+            actual_tick_count: actual.entries.len(),
+            first_divergent_tick: Some(earliest_tick),
+            last_matched_tick: last_matched_before,
+            expected_world_hash: None,
+            actual_world_hash: act_world_hash,
+            layered_diff: None,
+            metadata_mismatches,
+            detail: format!(
+                "tick {earliest_tick} present in actual timeline but missing in expected"
+            ),
+        };
+    }
+
+    if tm_diff.status == DesyncStatus::Synchronized {
+        for (&tick, exp_entry) in &expected.entries {
+            if let Some(act_entry) = actual.entries.get(&tick) {
+                let layered_mismatch = match (&exp_entry.layered_hash, &act_entry.layered_hash) {
+                    (Some(exp_l), Some(act_l)) => {
+                        let diff = ReplayLayeredDiff::from_hashes(exp_l, act_l);
+                        if diff.expected_valid
+                            && diff.actual_valid
+                            && diff.world_hash_matches
+                            && diff.divergent_layers.is_empty()
+                        {
+                            None
+                        } else {
+                            Some(diff)
+                        }
+                    }
+                    _ => None,
+                };
+                if exp_entry.world_hash != act_entry.world_hash || layered_mismatch.is_some() {
+                    let last_matched_before =
+                        expected.entries.keys().copied().rfind(|&prev| prev < tick);
+                    let detail = match &layered_mismatch {
+                        Some(layered) => format!(
+                            "tick {tick} diverged (first_divergent_layer={}, mask=0x{:02x})",
+                            layered.first_divergent_layer.unwrap_or("world_hash"),
+                            layered.divergent_mask
+                        ),
+                        None => format!("64-bit world hash diverged at tick {tick}"),
+                    };
+                    return ReplayDiffReport {
+                        expected_file: expected_label.to_owned(),
+                        actual_file: actual_label.to_owned(),
+                        expected_format: expected.source_kind,
+                        actual_format: actual.source_kind,
+                        search_strategy: tm_diff.strategy,
+                        probes: tm_diff.probes,
+                        matched: false,
+                        exit_code: EXIT_REPLAY_DIVERGED,
+                        divergence_kind: DivergenceKind::HashMismatch,
+                        compared_ticks: tm_diff.compared_ticks,
+                        expected_tick_count: expected.entries.len(),
+                        actual_tick_count: actual.entries.len(),
+                        first_divergent_tick: Some(tick),
+                        last_matched_tick: last_matched_before,
+                        expected_world_hash: Some(exp_entry.world_hash),
+                        actual_world_hash: Some(act_entry.world_hash),
+                        layered_diff: layered_mismatch,
+                        metadata_mismatches,
+                        detail,
+                    };
+                }
+            }
+        }
+    }
+
+    finalize_matched_or_metadata_report(
+        expected,
+        actual,
+        expected_label,
+        actual_label,
+        tm_diff.strategy,
+        tm_diff.probes,
+        tm_diff.compared_ticks,
+        tm_diff.last_matching_tick,
+        metadata_mismatches,
+    )
+}
+
+fn diff_u64_timelines_linear(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    strategy: DesyncSearchStrategy,
+    metadata_mismatches: Vec<String>,
+) -> ReplayDiffReport {
     let mut all_ticks = BTreeSet::new();
     for &tick in expected.entries.keys() {
         all_ticks.insert(tick);
@@ -575,12 +1052,14 @@ pub fn diff_replay_timelines(
     }
 
     let mut compared_ticks = 0_usize;
+    let mut probes = 0_usize;
     let mut last_matched_tick: Option<u64> = None;
 
     for tick in all_ticks {
         compared_ticks += 1;
         match (expected.entries.get(&tick), actual.entries.get(&tick)) {
             (Some(exp_entry), Some(act_entry)) => {
+                probes += 1;
                 let layered_diff = match (exp_entry.layered_hash, act_entry.layered_hash) {
                     (Some(exp_l), Some(act_l)) => {
                         let diff = ReplayLayeredDiff::from_hashes(&exp_l, &act_l);
@@ -614,6 +1093,8 @@ pub fn diff_replay_timelines(
                         actual_file: actual_label.to_owned(),
                         expected_format: expected.source_kind,
                         actual_format: actual.source_kind,
+                        search_strategy: strategy,
+                        probes,
                         matched: false,
                         exit_code: EXIT_REPLAY_DIVERGED,
                         divergence_kind: DivergenceKind::HashMismatch,
@@ -638,6 +1119,8 @@ pub fn diff_replay_timelines(
                     actual_file: actual_label.to_owned(),
                     expected_format: expected.source_kind,
                     actual_format: actual.source_kind,
+                    search_strategy: strategy,
+                    probes,
                     matched: false,
                     exit_code: EXIT_REPLAY_DIVERGED,
                     divergence_kind: DivergenceKind::MissingTickInActual,
@@ -661,6 +1144,8 @@ pub fn diff_replay_timelines(
                     actual_file: actual_label.to_owned(),
                     expected_format: expected.source_kind,
                     actual_format: actual.source_kind,
+                    search_strategy: strategy,
+                    probes,
                     matched: false,
                     exit_code: EXIT_REPLAY_DIVERGED,
                     divergence_kind: DivergenceKind::MissingTickInExpected,
@@ -682,12 +1167,39 @@ pub fn diff_replay_timelines(
         }
     }
 
+    finalize_matched_or_metadata_report(
+        expected,
+        actual,
+        expected_label,
+        actual_label,
+        strategy,
+        probes,
+        compared_ticks,
+        last_matched_tick,
+        metadata_mismatches,
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+fn finalize_matched_or_metadata_report(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    search_strategy: DesyncSearchStrategy,
+    probes: usize,
+    compared_ticks: usize,
+    last_matched_tick: Option<u64>,
+    metadata_mismatches: Vec<String>,
+) -> ReplayDiffReport {
     if !metadata_mismatches.is_empty() {
         return ReplayDiffReport {
             expected_file: expected_label.to_owned(),
             actual_file: actual_label.to_owned(),
             expected_format: expected.source_kind,
             actual_format: actual.source_kind,
+            search_strategy,
+            probes,
             matched: false,
             exit_code: EXIT_REPLAY_DIVERGED,
             divergence_kind: DivergenceKind::MetadataMismatch,
@@ -711,6 +1223,8 @@ pub fn diff_replay_timelines(
         actual_file: actual_label.to_owned(),
         expected_format: expected.source_kind,
         actual_format: actual.source_kind,
+        search_strategy,
+        probes,
         matched: true,
         exit_code: EXIT_OK,
         divergence_kind: DivergenceKind::Matched,
@@ -768,6 +1282,104 @@ fn collect_metadata_mismatches(
     mismatches
 }
 
+fn parse_checkpoint_items(items: &[ParsedJson]) -> Result<BTreeMap<u64, ReplayTickEntry>, String> {
+    if items.is_empty() {
+        return Err(String::from("hash log contains no tick records"));
+    }
+    let mut entries = BTreeMap::new();
+    let mut prev_tick: Option<u64> = None;
+    for (idx, item) in items.iter().enumerate() {
+        let entry_no = idx + 1;
+        let obj = item
+            .as_object()
+            .map_err(|_| format!("checkpoint[{idx}] must be a JSON object"))?;
+        let kv = flatten_tick_json_object(obj, entry_no)?;
+        let entry = build_tick_entry_from_kv(&kv, entry_no)?;
+        if let Some(prev) = prev_tick
+            && entry.tick <= prev
+        {
+            return Err(format!(
+                "checkpoint[{idx}]: non-monotonic tick {} (previous tick was {prev})",
+                entry.tick
+            ));
+        }
+        prev_tick = Some(entry.tick);
+        entries.insert(entry.tick, entry);
+    }
+    Ok(entries)
+}
+
+fn parse_optional_checkpoint_metadata(
+    map: &BTreeMap<String, ParsedJson>,
+    entries: &BTreeMap<u64, ReplayTickEntry>,
+) -> Result<Option<ReplayMetadata>, String> {
+    let has_any = ["seed", "map_id", "tick_hz", "engine_version"]
+        .into_iter()
+        .any(|key| map.get(key).is_some_and(|v| !matches!(v, ParsedJson::Null)));
+    if !has_any {
+        return Ok(None);
+    }
+
+    let seed = match map.get("seed") {
+        None | Some(ParsedJson::Null) => 0,
+        Some(ParsedJson::String(raw)) => parse_u64_hex_field("seed", raw, 1)?,
+        Some(val) => val.as_u64()?,
+    };
+    let map_id = match map.get("map_id") {
+        None | Some(ParsedJson::Null) => String::new(),
+        Some(val) => val.as_str()?.to_owned(),
+    };
+    let tick_hz = match map.get("tick_hz") {
+        None | Some(ParsedJson::Null) => 60,
+        Some(val) => {
+            let raw = val.as_u64()?;
+            u32::try_from(raw).map_err(|_| format!("`tick_hz` out of u32 range: {raw}"))?
+        }
+    };
+    let engine_version = match map.get("engine_version") {
+        None | Some(ParsedJson::Null) => String::new(),
+        Some(val) => val.as_str()?.to_owned(),
+    };
+    let format_version = match map.get("format_version") {
+        None | Some(ParsedJson::Null) => 2,
+        Some(val) => {
+            let raw = val.as_u64()?;
+            u16::try_from(raw).map_err(|_| format!("`format_version` out of u16 range: {raw}"))?
+        }
+    };
+    let final_tick = match map.get("final_tick") {
+        None | Some(ParsedJson::Null) => entries.keys().next_back().copied().unwrap_or(0),
+        Some(val) => val.as_u64()?,
+    };
+
+    Ok(Some(ReplayMetadata {
+        format_version,
+        engine_version,
+        map_id,
+        seed,
+        tick_hz,
+        final_tick,
+    }))
+}
+
+fn parse_layered_hash_json(value: &ParsedJson, field: &str) -> Result<LayeredWorldHash, String> {
+    let map = value
+        .as_object()
+        .map_err(|_| format!("`{field}` must be a JSON object"))?;
+    let mut kv = BTreeMap::new();
+    kv.insert(String::from("tick"), String::from("0"));
+    for (key, val) in map {
+        let text = val
+            .as_str()
+            .map_err(|_| format!("`{field}.{key}` must be a hex string"))?;
+        kv.insert(key.clone(), text.to_owned());
+    }
+    let entry = build_tick_entry_from_kv(&kv, 1)?;
+    entry
+        .layered_hash
+        .ok_or_else(|| format!("`{field}` must contain all 6 layered hash fields"))
+}
+
 fn parse_kv_line(line: &str, line_no: usize) -> Result<BTreeMap<String, String>, String> {
     let mut kv = BTreeMap::new();
     for raw_token in line.split(|ch: char| ch.is_ascii_whitespace() || ch == ',' || ch == ';') {
@@ -796,50 +1408,52 @@ fn parse_kv_line(line: &str, line_no: usize) -> Result<BTreeMap<String, String>,
 }
 
 fn parse_flat_json_line(line: &str, line_no: usize) -> Result<BTreeMap<String, String>, String> {
-    let inner = line
-        .strip_prefix('{')
-        .and_then(|s| s.strip_suffix('}'))
-        .ok_or_else(|| format!("line {line_no}: malformed JSON object line"))?
-        .trim();
-    if inner.is_empty() {
+    let parsed =
+        ParsedJson::parse(line).map_err(|err| format!("line {line_no}: invalid JSON: {err}"))?;
+    let obj = parsed
+        .as_object()
+        .map_err(|_| format!("line {line_no}: expected JSON object"))?;
+    if obj.is_empty() {
         return Err(format!("line {line_no}: empty JSON object"));
     }
+    flatten_tick_json_object(obj, line_no)
+}
 
+fn flatten_tick_json_object(
+    obj: &BTreeMap<String, ParsedJson>,
+    line_no: usize,
+) -> Result<BTreeMap<String, String>, String> {
     let mut kv = BTreeMap::new();
-    for raw_pair in inner.split(',') {
-        let pair = raw_pair.trim();
-        if pair.is_empty() {
-            return Err(format!("line {line_no}: trailing comma in JSON object"));
-        }
-        let Some((raw_key, raw_val)) = pair.split_once(':') else {
-            return Err(format!(
-                "line {line_no}: expected `\"key\": value` in JSON object"
-            ));
-        };
-        let key = raw_key
-            .trim()
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .ok_or_else(|| format!("line {line_no}: JSON key must be double-quoted"))?;
-        let val_trimmed = raw_val.trim();
-        let val = if let Some(quoted) = val_trimmed
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-        {
-            quoted.to_owned()
-        } else if !val_trimmed.is_empty() && val_trimmed.bytes().all(|b| b.is_ascii_digit()) {
-            val_trimmed.to_owned()
-        } else {
-            return Err(format!(
-                "line {line_no}: unsupported JSON value `{val_trimmed}` for key `{key}`"
-            ));
-        };
-
-        if kv.insert(key.to_owned(), val).is_some() {
-            return Err(format!("line {line_no}: duplicate JSON key `{key}`"));
+    for (key, value) in obj {
+        match (key.as_str(), value) {
+            ("layered_hash", ParsedJson::Object(nested)) => {
+                for (sub_key, sub_val) in nested {
+                    let text = sub_val.as_str().map_err(|_| {
+                        format!("line {line_no}: `layered_hash.{sub_key}` must be a JSON string")
+                    })?;
+                    if kv.insert(sub_key.clone(), text.to_owned()).is_some() {
+                        return Err(format!("line {line_no}: duplicate JSON key `{sub_key}`"));
+                    }
+                }
+            }
+            ("layered_hash", ParsedJson::Null) => {}
+            (_, ParsedJson::String(text)) => {
+                if kv.insert(key.clone(), text.clone()).is_some() {
+                    return Err(format!("line {line_no}: duplicate JSON key `{key}`"));
+                }
+            }
+            (_, ParsedJson::Number(raw)) if raw.bytes().all(|b| b.is_ascii_digit()) => {
+                if kv.insert(key.clone(), raw.clone()).is_some() {
+                    return Err(format!("line {line_no}: duplicate JSON key `{key}`"));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "line {line_no}: unsupported JSON value for key `{key}`"
+                ));
+            }
         }
     }
-
     Ok(kv)
 }
 
@@ -1155,6 +1769,14 @@ pub fn diff_replay_directories(
     expected_dir: &Path,
     actual_dir: &Path,
 ) -> Result<ReplayBatchDiffReport, HubError> {
+    diff_replay_directories_with_strategy(expected_dir, actual_dir, DesyncSearchStrategy::Binary)
+}
+
+pub fn diff_replay_directories_with_strategy(
+    expected_dir: &Path,
+    actual_dir: &Path,
+    strategy: DesyncSearchStrategy,
+) -> Result<ReplayBatchDiffReport, HubError> {
     let expected_display = normalize_display_path(expected_dir);
     let actual_display = normalize_display_path(actual_dir);
 
@@ -1233,7 +1855,7 @@ pub fn diff_replay_directories(
             (true, true) => {
                 let exp_path = expected_dir.join(&rel);
                 let act_path = actual_dir.join(&rel);
-                match diff_replay_paths(&exp_path, &act_path) {
+                match diff_replay_paths_with_strategy(&exp_path, &act_path, strategy) {
                     Ok(report) if report.is_match() => {
                         matched_count += 1;
                         entries.push(ReplayBatchEntryReport {

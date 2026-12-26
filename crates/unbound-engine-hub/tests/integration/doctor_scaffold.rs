@@ -9,9 +9,7 @@ use unbound_engine_hub::{
     EXIT_SCAFFOLD_FAILED, PROJECT_MANIFEST_FILE,
 };
 
-use super::{
-    ParsedJson, TempDir, create_healthy_workspace, minimal_png_bytes, parse_json, write_meta_for,
-};
+use super::{TempDir, create_healthy_workspace, minimal_png_bytes, parse_json, write_meta_for};
 
 fn hub_bin() -> &'static str {
     env!("CARGO_BIN_EXE_unbound-engine-hub")
@@ -52,30 +50,69 @@ fn scaffold_minimal_diorama_and_swarm_pass_self_check_doctor_and_cook() {
 
         let stdout = String::from_utf8(output.stdout).expect("utf-8 scaffold stdout");
         let parsed = parse_json(stdout.trim());
-        let map = parsed.as_object();
-        assert_eq!(map.get("command").expect("command").as_str(), "scaffold");
-        assert_eq!(map.get("status").expect("status").as_str(), "ok");
-        assert_eq!(map.get("template").expect("template").as_str(), template);
+        let map = parsed.as_object().expect("json object");
         assert_eq!(
-            map.get("schema_version").expect("schema_version").as_u64(),
+            map.get("command")
+                .expect("command")
+                .as_str()
+                .expect("json str"),
+            "scaffold"
+        );
+        assert_eq!(
+            map.get("status")
+                .expect("status")
+                .as_str()
+                .expect("json str"),
+            "ok"
+        );
+        assert_eq!(
+            map.get("template")
+                .expect("template")
+                .as_str()
+                .expect("json str"),
+            template
+        );
+        assert_eq!(
+            map.get("schema_version")
+                .expect("schema_version")
+                .as_u64()
+                .expect("json u64"),
             DOCTOR_JSON_SCHEMA_VERSION
         );
         assert_eq!(
-            map.get("exit_code").expect("exit_code").as_u64(),
+            map.get("exit_code")
+                .expect("exit_code")
+                .as_u64()
+                .expect("json u64"),
             u64::from(EXIT_OK)
         );
 
-        let self_check = map.get("self_check").expect("self_check").as_object();
-        assert!(self_check.get("passed").expect("passed").as_bool());
+        let self_check = map
+            .get("self_check")
+            .expect("self_check")
+            .as_object()
+            .expect("json object");
+        assert!(
+            self_check
+                .get("passed")
+                .expect("passed")
+                .as_bool()
+                .expect("json bool")
+        );
         assert_eq!(
-            self_check.get("scene_count").expect("scene_count").as_u64(),
+            self_check
+                .get("scene_count")
+                .expect("scene_count")
+                .as_u64()
+                .expect("json u64"),
             1
         );
         assert_eq!(
             self_check
                 .get("prefab_count")
                 .expect("prefab_count")
-                .as_u64(),
+                .as_u64()
+                .expect("json u64"),
             expected_prefabs
         );
 
@@ -96,25 +133,51 @@ fn scaffold_minimal_diorama_and_swarm_pass_self_check_doctor_and_cook() {
 
         let doc_stdout = String::from_utf8(doc_a.stdout).expect("utf-8 doctor stdout");
         let doc_json = parse_json(doc_stdout.trim());
-        let doc_map = doc_json.as_object();
-        assert_eq!(doc_map.get("scope").expect("scope").as_str(), "project");
-        assert!(doc_map.get("healthy").expect("healthy").as_bool());
-        assert_eq!(doc_map.get("error_count").expect("error_count").as_u64(), 0);
+        let doc_map = doc_json.as_object().expect("json object");
+        assert_eq!(
+            doc_map
+                .get("scope")
+                .expect("scope")
+                .as_str()
+                .expect("json str"),
+            "project"
+        );
+        assert!(
+            doc_map
+                .get("healthy")
+                .expect("healthy")
+                .as_bool()
+                .expect("json bool")
+        );
+        assert_eq!(
+            doc_map
+                .get("error_count")
+                .expect("error_count")
+                .as_u64()
+                .expect("json u64"),
+            0
+        );
         assert!(
             doc_map
                 .get("diagnostics")
                 .expect("diagnostics")
                 .as_array()
+                .expect("json array")
                 .is_empty()
         );
 
-        let inv = doc_map.get("inventory").expect("inventory").as_object();
+        let inv = doc_map
+            .get("inventory")
+            .expect("inventory")
+            .as_object()
+            .expect("json object");
         let scenes: Vec<&str> = inv
             .get("scenes")
             .expect("scenes")
             .as_array()
+            .expect("json array")
             .iter()
-            .map(ParsedJson::as_str)
+            .map(|v| v.as_str().expect("json str"))
             .collect();
         assert_eq!(scenes, vec!["scenes/main.scene.ron"]);
 
@@ -191,11 +254,23 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
             .expect("utf8")
             .trim(),
     );
-    let map = parsed_non_empty.as_object();
-    assert_eq!(map.get("status").expect("status").as_str(), "failed");
-    assert_eq!(map.get("code").expect("code").as_str(), "TARGET_NOT_EMPTY");
+    let map = parsed_non_empty.as_object().expect("json object");
     assert_eq!(
-        map.get("exit_code").expect("exit_code").as_u64(),
+        map.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "failed"
+    );
+    assert_eq!(
+        map.get("code").expect("code").as_str().expect("json str"),
+        "TARGET_NOT_EMPTY"
+    );
+    assert_eq!(
+        map.get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_SCAFFOLD_FAILED)
     );
     assert_eq!(
@@ -225,7 +300,13 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
     );
     let parsed_file = parse_json(String::from_utf8(out_file.stdout).expect("utf8").trim());
     assert_eq!(
-        parsed_file.as_object().get("code").expect("code").as_str(),
+        parsed_file
+            .as_object()
+            .expect("json object")
+            .get("code")
+            .expect("code")
+            .as_str()
+            .expect("json str"),
         "TARGET_IS_FILE"
     );
     assert_eq!(
@@ -250,9 +331,11 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
     assert_eq!(
         parsed_traversal
             .as_object()
+            .expect("json object")
             .get("code")
             .expect("code")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "INVALID_TARGET_PATH"
     );
 
@@ -275,9 +358,11 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
     assert_eq!(
         parsed_bad_name
             .as_object()
+            .expect("json object")
             .get("code")
             .expect("code")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "INVALID_PROJECT_NAME"
     );
     assert!(
@@ -364,23 +449,60 @@ fn project_preflight_detects_missing_meta_orphan_meta_bad_refs_and_config_determ
 
     let stdout = String::from_utf8(run_a.stdout).expect("utf-8 preflight stdout");
     let parsed = parse_json(stdout.trim());
-    let map = parsed.as_object();
-    assert_eq!(map.get("command").expect("command").as_str(), "preflight");
-    assert_eq!(map.get("scope").expect("scope").as_str(), "project");
-    assert_eq!(map.get("status").expect("status").as_str(), "failed");
-    assert!(!map.get("healthy").expect("healthy").as_bool());
+    let map = parsed.as_object().expect("json object");
     assert_eq!(
-        map.get("exit_code").expect("exit_code").as_u64(),
+        map.get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
+        "preflight"
+    );
+    assert_eq!(
+        map.get("scope").expect("scope").as_str().expect("json str"),
+        "project"
+    );
+    assert_eq!(
+        map.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "failed"
+    );
+    assert!(
+        !map.get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
+    assert_eq!(
+        map.get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_DOCTOR_FAILED)
     );
-    assert!(map.get("error_count").expect("error_count").as_u64() >= 5);
+    assert!(
+        map.get("error_count")
+            .expect("error_count")
+            .as_u64()
+            .expect("json u64")
+            >= 5
+    );
 
     let diag_codes: Vec<&str> = map
         .get("diagnostics")
         .expect("diagnostics")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|item| item.as_object().get("code").expect("code").as_str())
+        .map(|item| {
+            item.as_object()
+                .expect("json object")
+                .get("code")
+                .expect("code")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     for expected_code in [
         "MISSING_META",
@@ -395,13 +517,18 @@ fn project_preflight_detects_missing_meta_orphan_meta_bad_refs_and_config_determ
         );
     }
 
-    let inv = map.get("inventory").expect("inventory").as_object();
+    let inv = map
+        .get("inventory")
+        .expect("inventory")
+        .as_object()
+        .expect("json object");
     let orphan_metas: Vec<&str> = inv
         .get("orphan_meta_files")
         .expect("orphan_meta_files")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(ParsedJson::as_str)
+        .map(|v| v.as_str().expect("json str"))
         .collect();
     assert_eq!(orphan_metas, vec!["textures/ghost.png.meta"]);
 }
@@ -438,14 +565,28 @@ fn workspace_doctor_with_assets_flag_validates_assets_and_respects_mode() {
         Some(i32::from(EXIT_DOCTOR_FAILED))
     );
     let strict_json = parse_json(String::from_utf8(strict_out.stdout).expect("utf8").trim());
-    let strict_map = strict_json.as_object();
+    let strict_map = strict_json.as_object().expect("json object");
     assert_eq!(
-        strict_map.get("scope").expect("scope").as_str(),
+        strict_map
+            .get("scope")
+            .expect("scope")
+            .as_str()
+            .expect("json str"),
         "workspace"
     );
-    assert!(!strict_map.get("healthy").expect("healthy").as_bool());
+    assert!(
+        !strict_map
+            .get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
     assert_eq!(
-        strict_map.get("error_count").expect("error_count").as_u64(),
+        strict_map
+            .get("error_count")
+            .expect("error_count")
+            .as_u64()
+            .expect("json u64"),
         1
     );
 
@@ -462,14 +603,28 @@ fn workspace_doctor_with_assets_flag_validates_assets_and_respects_mode() {
         .expect("spawn dev workspace doctor");
     assert_eq!(dev_out.status.code(), Some(i32::from(EXIT_OK)));
     let dev_json = parse_json(String::from_utf8(dev_out.stdout).expect("utf8").trim());
-    let dev_map = dev_json.as_object();
-    assert!(dev_map.get("healthy").expect("healthy").as_bool());
-    assert_eq!(dev_map.get("error_count").expect("error_count").as_u64(), 0);
+    let dev_map = dev_json.as_object().expect("json object");
+    assert!(
+        dev_map
+            .get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
+    assert_eq!(
+        dev_map
+            .get("error_count")
+            .expect("error_count")
+            .as_u64()
+            .expect("json u64"),
+        0
+    );
     assert!(
         dev_map
             .get("warning_count")
             .expect("warning_count")
             .as_u64()
+            .expect("json u64")
             >= 1
     );
 }
@@ -533,20 +688,29 @@ fn hub_new_generates_run_game_hot_reload_save_hooks_and_valid_smoke_replay() {
             .expect("utf-8 replay-inspect stdout")
             .trim(),
     );
-    let inspect_map = inspect_json.as_object();
-    assert_eq!(inspect_map.get("status").expect("status").as_str(), "ok");
+    let inspect_map = inspect_json.as_object().expect("json object");
+    assert_eq!(
+        inspect_map
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
     assert_eq!(
         inspect_map
             .get("total_ticks")
             .expect("total_ticks")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         60
     );
     assert_eq!(
         inspect_map
             .get("checkpoints")
             .expect("checkpoints")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         1
     );
     assert!(
@@ -554,6 +718,7 @@ fn hub_new_generates_run_game_hot_reload_save_hooks_and_valid_smoke_replay() {
             .get("final_layered_hash")
             .expect("final_layered_hash")
             .as_object()
+            .expect("json object")
             .contains_key("world_hash")
     );
 }
@@ -582,22 +747,46 @@ fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() 
             .expect("utf-8 stdout")
             .trim(),
     );
-    let bad_audio_map = bad_audio_json.as_object();
-    assert!(!bad_audio_map.get("healthy").expect("healthy").as_bool());
+    let bad_audio_map = bad_audio_json.as_object().expect("json object");
+    assert!(
+        !bad_audio_map
+            .get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
     let audio_check = bad_audio_map
         .get("preflight_checks")
         .expect("preflight_checks")
         .as_array()
+        .expect("json array")
         .iter()
-        .find(|item| item.as_object().get("id").expect("id").as_str() == "audio_backend")
+        .find(|item| {
+            item.as_object()
+                .expect("json object")
+                .get("id")
+                .expect("id")
+                .as_str()
+                .expect("json str")
+                == "audio_backend"
+        })
         .expect("audio_backend preflight check")
-        .as_object();
-    assert_eq!(audio_check.get("status").expect("status").as_str(), "fail");
+        .as_object()
+        .expect("json object");
+    assert_eq!(
+        audio_check
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "fail"
+    );
     assert!(
         audio_check
             .get("fix_hint")
             .expect("fix_hint")
             .as_str()
+            .expect("json str")
             .contains("UNBOUND_AUDIO_DRIVER")
     );
 
@@ -615,26 +804,61 @@ fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() 
     );
     let bad_gpu_checks = bad_gpu_json
         .as_object()
+        .expect("json object")
         .get("preflight_checks")
         .expect("preflight_checks")
-        .as_array();
+        .as_array()
+        .expect("json array");
     let gpu_audio = bad_gpu_checks
         .iter()
-        .find(|item| item.as_object().get("id").expect("id").as_str() == "audio_backend")
+        .find(|item| {
+            item.as_object()
+                .expect("json object")
+                .get("id")
+                .expect("id")
+                .as_str()
+                .expect("json str")
+                == "audio_backend"
+        })
         .expect("audio_backend")
-        .as_object();
-    assert_eq!(gpu_audio.get("status").expect("status").as_str(), "pass");
+        .as_object()
+        .expect("json object");
+    assert_eq!(
+        gpu_audio
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "pass"
+    );
     let gpu_gfx = bad_gpu_checks
         .iter()
-        .find(|item| item.as_object().get("id").expect("id").as_str() == "graphics_window")
+        .find(|item| {
+            item.as_object()
+                .expect("json object")
+                .get("id")
+                .expect("id")
+                .as_str()
+                .expect("json str")
+                == "graphics_window"
+        })
         .expect("graphics_window")
-        .as_object();
-    assert_eq!(gpu_gfx.get("status").expect("status").as_str(), "fail");
+        .as_object()
+        .expect("json object");
+    assert_eq!(
+        gpu_gfx
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "fail"
+    );
     assert!(
         gpu_gfx
             .get("fix_hint")
             .expect("fix_hint")
             .as_str()
+            .expect("json str")
             .contains("WGPU_BACKEND")
     );
 
@@ -653,19 +877,38 @@ fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() 
     );
     let ws_check = warn_json
         .as_object()
+        .expect("json object")
         .get("preflight_checks")
         .expect("preflight_checks")
         .as_array()
+        .expect("json array")
         .iter()
-        .find(|item| item.as_object().get("id").expect("id").as_str() == "workspace_health")
+        .find(|item| {
+            item.as_object()
+                .expect("json object")
+                .get("id")
+                .expect("id")
+                .as_str()
+                .expect("json str")
+                == "workspace_health"
+        })
         .expect("workspace_health")
-        .as_object();
-    assert_eq!(ws_check.get("status").expect("status").as_str(), "warn");
+        .as_object()
+        .expect("json object");
+    assert_eq!(
+        ws_check
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "warn"
+    );
     assert!(
         ws_check
             .get("fix_hint")
             .expect("fix_hint")
             .as_str()
+            .expect("json str")
             .contains("unbound-engine-hub new")
     );
 

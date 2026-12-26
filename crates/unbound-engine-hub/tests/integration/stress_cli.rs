@@ -118,27 +118,65 @@ fn stress_run_merges_seeds_ascending_and_is_byte_deterministic_with_omit_wall_cl
     );
 
     let parsed = parse_json(&json_a);
-    let obj = parsed.as_object();
-    assert_eq!(obj.get("command").expect("command").as_str(), "stress run");
-    assert_eq!(obj.get("status").expect("status").as_str(), "ok");
-    assert!(obj.get("determinism_ok").expect("determinism_ok").as_bool());
+    let obj = parsed.as_object().expect("json object");
+    assert_eq!(
+        obj.get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
+        "stress run"
+    );
+    assert_eq!(
+        obj.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert!(
+        obj.get("determinism_ok")
+            .expect("determinism_ok")
+            .as_bool()
+            .expect("json bool")
+    );
     assert!(
         obj.get("omit_wall_clock")
             .expect("omit_wall_clock")
             .as_bool()
+            .expect("json bool")
     );
 
     let seeds: Vec<u64> = obj
         .get("seeds")
         .expect("seeds")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("seed").expect("seed").as_u64())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("seed")
+                .expect("seed")
+                .as_u64()
+                .expect("json u64")
+        })
         .collect();
     assert_eq!(seeds, vec![1, 3, 7, 12]);
 
-    let summary = obj.get("summary").expect("summary").as_object();
-    assert_eq!(summary.get("total_seeds").expect("total_seeds").as_u64(), 4);
+    let summary = obj
+        .get("summary")
+        .expect("summary")
+        .as_object()
+        .expect("json object");
+    assert_eq!(
+        summary
+            .get("total_seeds")
+            .expect("total_seeds")
+            .as_u64()
+            .expect("json u64"),
+        4
+    );
     assert_eq!(
         summary
             .get("total_wall_elapsed_us")
@@ -163,12 +201,17 @@ fn stress_run_merges_seeds_ascending_and_is_byte_deterministic_with_omit_wall_cl
     .expect("single worker stress run should pass");
     let single_parsed = parse_json(&single_worker);
     assert_eq!(
-        obj.get("matrix_hash").expect("matrix_hash").as_str(),
+        obj.get("matrix_hash")
+            .expect("matrix_hash")
+            .as_str()
+            .expect("json str"),
         single_parsed
             .as_object()
+            .expect("json object")
             .get("matrix_hash")
             .expect("matrix_hash")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "parallel vs single-worker matrix_hash must be identical"
     );
 }
@@ -218,16 +261,26 @@ fn stress_bench_outputs_deterministic_json_when_wall_clock_omitted_and_writes_ou
     assert_eq!(written, bench_a);
 
     let parsed = parse_json(&bench_a);
-    let obj = parsed.as_object();
+    let obj = parsed.as_object().expect("json object");
     assert_eq!(
-        obj.get("command").expect("command").as_str(),
+        obj.get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
         "stress bench"
     );
-    assert_eq!(obj.get("seed_count").expect("seed_count").as_u64(), 4);
+    assert_eq!(
+        obj.get("seed_count")
+            .expect("seed_count")
+            .as_u64()
+            .expect("json u64"),
+        4
+    );
     assert_eq!(
         obj.get("total_ticks_executed")
             .expect("total_ticks_executed")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         480
     );
     assert_eq!(
@@ -291,17 +344,21 @@ fn stress_check_enforces_green_determinism_exit_11_with_replay_dump_and_threshol
     assert_eq!(
         ok_parsed
             .as_object()
+            .expect("json object")
             .get("status")
             .expect("status")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "ok"
     );
     assert_eq!(
         ok_parsed
             .as_object()
+            .expect("json object")
             .get("exit_code")
             .expect("exit_code")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         0
     );
 
@@ -341,27 +398,39 @@ fn stress_check_enforces_green_determinism_exit_11_with_replay_dump_and_threshol
     assert_eq!(
         desync_parsed
             .as_object()
+            .expect("json object")
             .get("exit_code")
             .expect("exit_code")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_STRESS_DETERMINISM_FAILED)
     );
     let dumped = desync_parsed
         .as_object()
+        .expect("json object")
         .get("dumped_replays")
         .expect("dumped_replays")
-        .as_array();
+        .as_array()
+        .expect("json array");
     assert_eq!(dumped.len(), 1);
-    let dumped_path = dumped[0].as_object().get("path").expect("path").as_str();
+    let dumped_path = dumped[0]
+        .as_object()
+        .expect("json object")
+        .get("path")
+        .expect("path")
+        .as_str()
+        .expect("json str");
     let inspect = run_hub_args(["replay-inspect", dumped_path, "--json"])
         .expect("auto-dumped replay must be valid for replay-inspect");
     let inspect_parsed = parse_json(&inspect);
     assert_eq!(
         inspect_parsed
             .as_object()
+            .expect("json object")
             .get("seed")
             .expect("seed")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "0x0000000000000002"
     );
 
@@ -404,9 +473,11 @@ fn stress_check_enforces_green_determinism_exit_11_with_replay_dump_and_threshol
     assert_eq!(
         parse_json(det_stdout.trim())
             .as_object()
+            .expect("json object")
             .get("status")
             .expect("status")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "determinism_failed"
     );
 
