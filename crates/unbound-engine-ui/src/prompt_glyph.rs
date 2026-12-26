@@ -850,12 +850,33 @@ impl ActivePromptGlyphSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct VisibleSlotsCache {
+    revision: Option<u64>,
+    slots: Vec<(String, ResolvedPromptGlyph)>,
+}
+
+impl VisibleSlotsCache {
+    fn invalidate(&mut self) {
+        self.revision = None;
+    }
+}
+
+impl PartialEq for VisibleSlotsCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for VisibleSlotsCache {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivePromptGlyphState {
     active_source: UiInputSourceKind,
     revision: u64,
     style_table: PromptGlyphStyleTable,
     slots: BTreeMap<String, PromptGlyphSlot>,
+    visible_cache: VisibleSlotsCache,
 }
 
 impl Default for ActivePromptGlyphState {
@@ -872,6 +893,7 @@ impl ActivePromptGlyphState {
             revision: 0,
             style_table: PromptGlyphStyleTable::with_standard_ui_defaults(),
             slots: BTreeMap::new(),
+            visible_cache: VisibleSlotsCache::default(),
         }
     }
 
@@ -882,6 +904,7 @@ impl ActivePromptGlyphState {
             revision: 0,
             style_table,
             slots: BTreeMap::new(),
+            visible_cache: VisibleSlotsCache::default(),
         }
     }
 
@@ -915,6 +938,7 @@ impl ActivePromptGlyphState {
 
     pub fn style_table_mut(&mut self) -> &mut PromptGlyphStyleTable {
         self.revision = self.revision.wrapping_add(1);
+        self.visible_cache.invalidate();
         &mut self.style_table
     }
 
@@ -979,9 +1003,12 @@ impl ActivePromptGlyphState {
 
     #[must_use]
     pub fn resolve_visible_slots(&self) -> Vec<(String, ResolvedPromptGlyph)> {
+        if self.visible_cache.revision == Some(self.revision) {
+            return self.visible_cache.slots.clone();
+        }
         let mut visible: Vec<&PromptGlyphSlot> =
             self.slots.values().filter(|slot| slot.visible).collect();
-        visible.sort_by(|a, b| {
+        visible.sort_unstable_by(|a, b| {
             a.order
                 .cmp(&b.order)
                 .then_with(|| a.slot_id.cmp(&b.slot_id))
@@ -990,6 +1017,41 @@ impl ActivePromptGlyphState {
             .into_iter()
             .map(|slot| (slot.slot_id.clone(), slot.resolve(self)))
             .collect()
+    }
+
+    #[must_use]
+    pub fn resolve_visible_slots_cached(&mut self) -> &[(String, ResolvedPromptGlyph)] {
+        if self.visible_cache.revision != Some(self.revision) {
+            self.rebuild_visible_slots_cache();
+        }
+        &self.visible_cache.slots
+    }
+
+    #[must_use]
+    pub fn cached_visible_slots(&self) -> Option<&[(String, ResolvedPromptGlyph)]> {
+        if self.visible_cache.revision == Some(self.revision) {
+            Some(&self.visible_cache.slots)
+        } else {
+            None
+        }
+    }
+
+    fn rebuild_visible_slots_cache(&mut self) {
+        let mut resolved = core::mem::take(&mut self.visible_cache.slots);
+        resolved.clear();
+        let mut visible: Vec<&PromptGlyphSlot> =
+            self.slots.values().filter(|slot| slot.visible).collect();
+        visible.sort_unstable_by(|a, b| {
+            a.order
+                .cmp(&b.order)
+                .then_with(|| a.slot_id.cmp(&b.slot_id))
+        });
+        resolved.reserve(visible.len());
+        for slot in visible {
+            resolved.push((slot.slot_id.clone(), slot.resolve(self)));
+        }
+        self.visible_cache.slots = resolved;
+        self.visible_cache.revision = Some(self.revision);
     }
 
     #[must_use]
@@ -1006,6 +1068,7 @@ impl ActivePromptGlyphState {
         self.slots.clear();
         self.active_source = UiInputSourceKind::KeyboardMouse;
         self.revision = 0;
+        self.visible_cache.invalidate();
     }
 
     pub fn restore_pie_snapshot(&mut self, snapshot: &ActivePromptGlyphSnapshot) {
@@ -1013,6 +1076,7 @@ impl ActivePromptGlyphState {
         self.revision = snapshot.revision;
         self.style_table = snapshot.style_table.clone();
         self.slots = snapshot.slots.clone();
+        self.visible_cache.invalidate();
     }
 
     #[must_use]
@@ -1081,6 +1145,7 @@ impl ActivePromptGlyphState {
             revision,
             style_table,
             slots,
+            visible_cache: VisibleSlotsCache::default(),
         })
     }
 }

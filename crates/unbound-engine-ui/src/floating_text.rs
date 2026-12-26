@@ -288,6 +288,37 @@ struct FloatingTextQueuePieSnapshot {
 }
 
 #[derive(Debug, Clone)]
+struct PendingBatch {
+    source_key: u64,
+    kind: FloatingTextKind,
+    amount: i64,
+    merge_count: u32,
+    custom_label: Option<String>,
+    origin: Vec2,
+    velocity: Vec2,
+    lifetime_secs: f32,
+    priority: i32,
+    clock: HudAnimClockKind,
+    allow_merge: bool,
+    seq: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+struct FlushScratch {
+    indexed: Vec<(usize, FloatingTextSpawnRequest)>,
+    batches: Vec<PendingBatch>,
+    expired_ids: Vec<u64>,
+}
+
+impl FlushScratch {
+    fn clear(&mut self) {
+        self.indexed.clear();
+        self.batches.clear();
+        self.expired_ids.clear();
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct FloatingTextQueue {
     config: FloatingTextQueueConfig,
     pending: Vec<FloatingTextSpawnRequest>,
@@ -295,6 +326,7 @@ pub struct FloatingTextQueue {
     next_id: u64,
     frame_index: u64,
     telemetry: FloatingTextQueueTelemetry,
+    scratch: FlushScratch,
     pie_snapshot: Option<FloatingTextQueuePieSnapshot>,
 }
 
@@ -314,6 +346,7 @@ impl FloatingTextQueue {
             next_id: 1,
             frame_index: 0,
             telemetry: FloatingTextQueueTelemetry::default(),
+            scratch: FlushScratch::default(),
             pie_snapshot: None,
         }
     }
@@ -374,6 +407,7 @@ impl FloatingTextQueue {
     pub fn clear(&mut self) {
         self.pending.clear();
         self.active.clear();
+        self.scratch.clear();
         self.next_id = 1;
         self.frame_index = 0;
         self.telemetry = FloatingTextQueueTelemetry::default();
@@ -387,52 +421,49 @@ impl FloatingTextQueue {
             };
         }
 
-        let pending = core::mem::take(&mut self.pending);
         let mut report = FloatingTextFlushReport::default();
 
-        struct PendingBatch {
-            source_key: u64,
-            kind: FloatingTextKind,
-            amount: i64,
-            merge_count: u32,
-            custom_label: Option<String>,
-            origin: Vec2,
-            velocity: Vec2,
-            lifetime_secs: f32,
-            priority: i32,
-            clock: HudAnimClockKind,
-            seq: usize,
+        let mut indexed = core::mem::take(&mut self.scratch.indexed);
+        indexed.clear();
+        indexed.reserve(self.pending.len());
+        for (seq, req) in self.pending.drain(..).enumerate() {
+            indexed.push((seq, req));
         }
 
-        let mut indexed: Vec<(usize, FloatingTextSpawnRequest)> =
-            pending.into_iter().enumerate().collect();
-        indexed.sort_by_key(|(seq, req)| {
+        indexed.sort_unstable_by_key(|(seq, req)| {
             (
-                Reverse(req.priority),
                 req.source_key,
                 req.kind.sort_key(),
+                Reverse(req.priority),
                 *seq,
             )
         });
 
         let merge_radius_sq =
             f64::from(self.config.merge_radius) * f64::from(self.config.merge_radius);
-        let mut batches: Vec<PendingBatch> = Vec::with_capacity(indexed.len());
-        let mut merge_groups: BTreeMap<(u64, (u8, u16)), Vec<usize>> = BTreeMap::new();
+        let mut batches = core::mem::take(&mut self.scratch.batches);
+        batches.clear();
+        batches.reserve(indexed.len());
 
-        for (seq, req) in indexed {
+        let mut current_group: Option<(u64, (u8, u16))> = None;
+        let mut group_batch_start = 0usize;
+
+        for (seq, req) in indexed.drain(..) {
+            let group_key = (req.source_key, req.kind.sort_key());
+            if current_group != Some(group_key) {
+                current_group = Some(group_key);
+                group_batch_start = batches.len();
+            }
+
             let mut merged_into = None;
             if self.config.merge_same_frame && req.allow_merge {
-                let key = (req.source_key, req.kind.sort_key());
-                if let Some(indices) = merge_groups.get(&key) {
-                    for &batch_idx in indices {
-                        let existing = &batches[batch_idx];
-                        if existing.clock == req.clock
-                            && dist_sq_f64(existing.origin, req.origin) <= merge_radius_sq + 1e-9
-                        {
-                            merged_into = Some(batch_idx);
-                            break;
-                        }
+                for (offset, existing) in batches[group_batch_start..].iter().enumerate() {
+                    if existing.allow_merge
+                        && existing.clock == req.clock
+                        && dist_sq_f64(existing.origin, req.origin) <= merge_radius_sq + 1e-9
+                    {
+                        merged_into = Some(group_batch_start + offset);
+                        break;
                     }
                 }
             }
@@ -449,14 +480,11 @@ impl FloatingTextQueue {
                 report.merged_count += 1;
                 self.telemetry.total_merged = self.telemetry.total_merged.saturating_add(1);
             } else {
-                let batch_idx = batches.len();
                 let custom_label = if req.label.is_empty() {
                     None
                 } else {
                     Some(req.label)
                 };
-                let allow_merge = req.allow_merge;
-                let group_key = (req.source_key, req.kind.sort_key());
                 batches.push(PendingBatch {
                     source_key: req.source_key,
                     kind: req.kind,
@@ -468,17 +496,18 @@ impl FloatingTextQueue {
                     lifetime_secs: req.lifetime_secs,
                     priority: req.priority,
                     clock: req.clock,
+                    allow_merge: req.allow_merge,
                     seq,
                 });
-                if self.config.merge_same_frame && allow_merge {
-                    merge_groups.entry(group_key).or_default().push(batch_idx);
-                }
             }
         }
+        self.scratch.indexed = indexed;
 
-        batches.sort_by_key(|b| (Reverse(b.priority), b.source_key, b.kind.sort_key(), b.seq));
+        batches.sort_unstable_by_key(|b| {
+            (Reverse(b.priority), b.source_key, b.kind.sort_key(), b.seq)
+        });
 
-        for batch in batches {
+        for batch in batches.drain(..) {
             if self.config.capacity == 0 {
                 report.dropped_count += 1;
                 self.telemetry.total_dropped = self.telemetry.total_dropped.saturating_add(1);
@@ -560,6 +589,7 @@ impl FloatingTextQueue {
                 self.telemetry.peak_active = self.active.len();
             }
         }
+        self.scratch.batches = batches;
 
         self.frame_index = self.frame_index.saturating_add(1);
         report.active_count = self.active.len();
@@ -569,7 +599,8 @@ impl FloatingTextQueue {
     pub fn step(&mut self, delta: HudTimeDelta) -> usize {
         let gravity = self.config.gravity;
         let fade_start = self.config.fade_out_start_ratio;
-        let mut expired_ids = Vec::new();
+        let mut expired_ids = core::mem::take(&mut self.scratch.expired_ids);
+        expired_ids.clear();
 
         for (&id, item) in &mut self.active {
             let dt = delta.dt_for(item.clock);
@@ -612,11 +643,12 @@ impl FloatingTextQueue {
             }
         }
 
-        for id in expired_ids {
+        for id in expired_ids.drain(..) {
             if self.active.remove(&id).is_some() {
                 self.telemetry.total_expired = self.telemetry.total_expired.saturating_add(1);
             }
         }
+        self.scratch.expired_ids = expired_ids;
 
         self.active.len()
     }
@@ -831,6 +863,7 @@ impl PieParticipant for FloatingTextQueue {
             self.next_id = snapshot.next_id;
             self.frame_index = snapshot.frame_index;
             self.telemetry = snapshot.telemetry;
+            self.scratch.clear();
         }
     }
 

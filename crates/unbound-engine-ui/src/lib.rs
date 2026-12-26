@@ -21,7 +21,8 @@ pub use anchor_layout::{
     DEFAULT_FLOATING_MIN_SPACING, DEFAULT_MAX_AVOIDANCE_STEPS, FloatingAnchorItem,
     FloatingAnchorLayoutConfig, FloatingPlacement, FloatingRect, ResolvedFloatingAnchor,
     TooltipAnchorLayout, TooltipAnchorRequest, floating_anchor_layout_hash,
-    resolve_floating_anchors_batch, resolve_tooltip_anchor,
+    resolve_floating_anchors_batch, resolve_floating_anchors_batch_with_scratch,
+    resolve_tooltip_anchor,
 };
 pub use arbiter::{
     FrameInputSignals, HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter,

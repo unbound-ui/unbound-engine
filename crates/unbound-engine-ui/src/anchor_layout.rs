@@ -375,19 +375,31 @@ pub fn resolve_floating_anchors_batch(
     config: FloatingAnchorLayoutConfig,
     out: &mut Vec<ResolvedFloatingAnchor>,
 ) {
+    let mut scratch = Vec::new();
+    resolve_floating_anchors_batch_with_scratch(items, metrics, config, &mut scratch, out);
+}
+
+pub fn resolve_floating_anchors_batch_with_scratch(
+    items: &[FloatingAnchorItem],
+    metrics: &ScreenLayoutMetrics,
+    config: FloatingAnchorLayoutConfig,
+    scratch: &mut Vec<FloatingAnchorItem>,
+    out: &mut Vec<ResolvedFloatingAnchor>,
+) {
     out.clear();
     if items.is_empty() {
         return;
     }
 
-    let mut ordered = items.to_vec();
-    ordered.sort_by_key(|item| (Reverse(item.priority), item.id));
+    scratch.clear();
+    scratch.extend_from_slice(items);
+    scratch.sort_unstable_by_key(|item| (Reverse(item.priority), item.id));
 
     let bounds = sanitized_padded_safe_rect(metrics.safe_area_rect, config.safe_margin);
     let min_spacing = sanitize_non_neg(config.min_spacing);
-    out.reserve(ordered.len());
+    out.reserve(scratch.len());
 
-    for item in ordered {
+    for &item in scratch.as_slice() {
         let request =
             TooltipAnchorRequest::at_point(item.anchor_position, item.size, item.preferred)
                 .with_gap(item.gap)
@@ -519,7 +531,7 @@ pub fn resolve_floating_anchors_batch(
         });
     }
 
-    out.sort_by_key(|entry| entry.id);
+    out.sort_unstable_by_key(|entry| entry.id);
 }
 
 #[must_use]

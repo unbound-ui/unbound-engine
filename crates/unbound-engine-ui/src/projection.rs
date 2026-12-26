@@ -561,7 +561,7 @@ pub fn project_world_anchors_batch(
             metrics.logical_canvas_size,
         ));
     }
-    out.sort_by_key(|item| item.id);
+    out.sort_unstable_by_key(|item| item.id);
 }
 
 pub fn project_world_anchors_batch_visible(
@@ -583,7 +583,7 @@ pub fn project_world_anchors_batch_visible(
             out.push(projected);
         }
     }
-    out.sort_by_key(|item| item.id);
+    out.sort_unstable_by_key(|item| item.id);
 }
 
 pub fn map_anchors_to_safe_area(
@@ -633,7 +633,7 @@ pub fn extract_ecs_world_anchors(
             logical_canvas_size,
         ));
     }
-    out.sort_by_key(|item| item.id);
+    out.sort_unstable_by_key(|item| item.id);
 }
 
 pub fn extract_ecs_world_anchors_with_metrics(
@@ -819,5 +819,5 @@ pub fn project_world_anchors_with_edge_indicator_batch(
             anchor, view_proj, metrics, padding,
         ));
     }
-    out.sort_by_key(|item| item.projected.id);
+    out.sort_unstable_by_key(|item| item.projected.id);
 }

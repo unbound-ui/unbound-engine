@@ -499,7 +499,7 @@ impl MinimapProjector {
         for &marker in markers {
             out.push(self.project_marker(observer, marker));
         }
-        out.sort_by_key(|entry| entry.id);
+        out.sort_unstable_by_key(|entry| entry.id);
     }
 
     pub fn project_batch_with_hash(
