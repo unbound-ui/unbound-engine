@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use ron::ser::PrettyConfig;
@@ -16,7 +18,7 @@ use crate::meta::{AssetIndex, AssetMeta, AssetRecord, META_SCHEMA_VERSION, ScanO
 use crate::scene::{
     PrefabAsset, PrefabAssetLoader, PrefabResolver, SceneAsset, SceneAssetLoader, resolve_scene,
 };
-use crate::uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
+use crate::uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path, normalize_asset_path_cow};
 
 pub const COOK_PACK_MAGIC: &[u8; 4] = b"UBPK";
 
@@ -90,12 +92,17 @@ impl AssetSource for DevFsSource {
     }
 
     fn read_bytes(&self, normalized_path: &str) -> Result<Vec<u8>, AssetError> {
-        let clean = normalize_asset_path(normalized_path)?;
-        let full = self.root.join(&clean);
-        if !full.exists() {
-            return Err(AssetError::NotFound { reference: clean });
-        }
-        fs::read(&full).map_err(|err| AssetError::io(&clean, &err))
+        let clean = normalize_asset_path_cow(normalized_path)?;
+        let full = self.root.join(clean.as_ref());
+        fs::read(&full).map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                AssetError::NotFound {
+                    reference: clean.into_owned(),
+                }
+            } else {
+                AssetError::io(clean.as_ref(), &err)
+            }
+        })
     }
 
     fn refresh_changed_paths(&mut self) -> Result<Vec<String>, AssetError> {
@@ -111,7 +118,7 @@ impl AssetSource for DevFsSource {
             }
         }
 
-        changed.sort();
+        changed.sort_unstable();
         changed.dedup();
         self.index = new_index;
         self.file_hashes = new_hashes;
@@ -434,7 +441,7 @@ pub fn cook_directory(
             status: CookEntryStatus::Added,
         })
         .collect();
-    entries.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    entries.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
     let asset_count = entries.len();
     Ok(CookReport {
         asset_count,
@@ -561,24 +568,25 @@ pub fn cook_directory_incremental_to_bytes(
             .copied()
             .unwrap_or(CookEntryStatus::Added);
 
-        let (payload, crc32, blake3_hex) = if status == CookEntryStatus::SkippedUnchanged
-            && let Some(prev_entry) = prev_entries_by_uid.get(&record.uid)
-            && let Some(prev_blob_slice) = prev_blob
-            && let Some(reused) =
-                prev_blob_slice.get(prev_entry.offset..prev_entry.offset + prev_entry.length)
-        {
-            (
-                reused.to_vec(),
-                prev_entry.crc32,
-                encode_blake3_hex(&prev_entry.content_hash),
-            )
-        } else {
-            let full = source_root.join(&record.path);
-            let data = fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
-            let crc = crc32fast::hash(&data);
-            let digest_hex = blake3::hash(&data).to_hex().to_string();
-            (data, crc, digest_hex)
-        };
+        let (payload, crc32, blake3_hex): (Cow<'_, [u8]>, u32, String) =
+            if status == CookEntryStatus::SkippedUnchanged
+                && let Some(prev_entry) = prev_entries_by_uid.get(&record.uid)
+                && let Some(prev_blob_slice) = prev_blob
+                && let Some(reused) =
+                    prev_blob_slice.get(prev_entry.offset..prev_entry.offset + prev_entry.length)
+            {
+                (
+                    Cow::Borrowed(reused),
+                    prev_entry.crc32,
+                    encode_blake3_hex(&prev_entry.content_hash),
+                )
+            } else {
+                let full = source_root.join(&record.path);
+                let data = fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
+                let crc = crc32fast::hash(&data);
+                let digest_hex = blake3::hash(&data).to_hex().to_string();
+                (Cow::Owned(data), crc, digest_hex)
+            };
 
         let offset = blob.len() as u64;
         let length = payload.len() as u64;
@@ -606,7 +614,7 @@ pub fn cook_directory_incremental_to_bytes(
 
     let archive = encode_ubpk_archive(entries, &blob)?;
     let archive_blake3 = *blake3::hash(&archive).as_bytes();
-    report_entries.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    report_entries.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
     let skipped_unchanged_count = report_entries
         .iter()
         .filter(|entry| entry.status == CookEntryStatus::SkippedUnchanged)
@@ -763,8 +771,8 @@ fn prepare_incremental_cook(
         }
     }
 
-    to_cook.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
-    skipped_unchanged.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    to_cook.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    skipped_unchanged.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
 
     let removed: Vec<AssetUid> = prev_by_uid
         .keys()
@@ -867,24 +875,7 @@ pub fn cook_directory_to_bytes(
         blob.extend_from_slice(&payload);
     }
 
-    let manifest = CookManifest {
-        version: COOK_PACK_VERSION,
-        entries,
-    };
-    let manifest_ron = ron::to_string(&manifest).map_err(|err| AssetError::Serialize {
-        message: err.to_string(),
-    })?;
-    let manifest_bytes = manifest_ron.as_bytes();
-    let manifest_crc = crc32fast::hash(manifest_bytes);
-
-    let mut archive = Vec::with_capacity(20 + manifest_bytes.len() + blob.len());
-    archive.extend_from_slice(COOK_PACK_MAGIC);
-    archive.extend_from_slice(&COOK_PACK_VERSION.to_le_bytes());
-    archive.extend_from_slice(&(manifest_bytes.len() as u64).to_le_bytes());
-    archive.extend_from_slice(&manifest_crc.to_le_bytes());
-    archive.extend_from_slice(manifest_bytes);
-    archive.extend_from_slice(&blob);
-    Ok(archive)
+    encode_ubpk_archive(entries, &blob)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1025,9 +1016,8 @@ impl UbpkManifestDiff {
     }
 }
 
-pub fn verify_ubpk_bundle(bytes: &[u8]) -> Result<UbpkVerificationReport, AssetError> {
-    let parsed = parse_ubpk_archive(bytes)?;
-    let blob_len = bytes.len().saturating_sub(parsed.manifest_end);
+fn verify_parsed_blob_coverage(parsed: &ParsedUbpk, total_len: usize) -> Result<usize, AssetError> {
+    let blob_len = total_len.saturating_sub(parsed.manifest_end);
     let mut covered_end: usize = 0;
     for entry in &parsed.entries {
         let end = entry.offset.saturating_add(entry.length);
@@ -1042,6 +1032,12 @@ pub fn verify_ubpk_bundle(bytes: &[u8]) -> Result<UbpkVerificationReport, AssetE
             ),
         });
     }
+    Ok(blob_len)
+}
+
+pub fn verify_ubpk_bundle(bytes: &[u8]) -> Result<UbpkVerificationReport, AssetError> {
+    let parsed = parse_ubpk_archive(bytes)?;
+    let blob_len = verify_parsed_blob_coverage(&parsed, bytes.len())?;
 
     let mut entries: Vec<UbpkVerifiedEntry> = parsed
         .entries
@@ -1056,7 +1052,7 @@ pub fn verify_ubpk_bundle(bytes: &[u8]) -> Result<UbpkVerificationReport, AssetE
             blake3_hex: encode_blake3_hex(&entry.content_hash),
         })
         .collect();
-    entries.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    entries.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
 
     Ok(UbpkVerificationReport {
         version: parsed.version,
@@ -1081,9 +1077,22 @@ pub fn diff_ubpk_manifests(
     old_bytes: &[u8],
     new_bytes: &[u8],
 ) -> Result<UbpkManifestDiff, AssetError> {
-    let _ = verify_ubpk_bundle(old_bytes)?;
-    let _ = verify_ubpk_bundle(new_bytes)?;
-    diff_ubpk_bytes(old_bytes, new_bytes)
+    let old_parsed = parse_ubpk_archive(old_bytes)?;
+    verify_parsed_blob_coverage(&old_parsed, old_bytes.len())?;
+    let new_parsed = parse_ubpk_archive(new_bytes)?;
+    verify_parsed_blob_coverage(&new_parsed, new_bytes.len())?;
+
+    let old_map = diff_entries_from_parsed(&old_parsed);
+    let new_map = diff_entries_from_parsed(&new_parsed);
+
+    Ok(compute_manifest_diff(
+        old_parsed.archive_blake3,
+        new_parsed.archive_blake3,
+        old_parsed.archive_total_bytes,
+        new_parsed.archive_total_bytes,
+        &old_map,
+        &new_map,
+    ))
 }
 
 pub fn diff_ubpk_bytes(old_bytes: &[u8], new_bytes: &[u8]) -> Result<UbpkManifestDiff, AssetError> {
@@ -1188,10 +1197,10 @@ fn compute_manifest_diff(
         }
     }
 
-    added.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
-    removed.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
-    modified.sort_by(|a, b| a.new_path.cmp(&b.new_path).then_with(|| a.uid.cmp(&b.uid)));
-    unchanged.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    added.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    removed.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
+    modified.sort_unstable_by(|a, b| a.new_path.cmp(&b.new_path).then_with(|| a.uid.cmp(&b.uid)));
+    unchanged.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uid.cmp(&b.uid)));
 
     UbpkManifestDiff {
         old_archive_blake3,
@@ -1298,7 +1307,7 @@ fn parse_ubpk_archive(bytes: &[u8]) -> Result<ParsedUbpk, AssetError> {
     let blob_slice = &bytes[manifest_end..];
     let mut seen_uids: BTreeMap<AssetUid, String> = BTreeMap::new();
     let mut seen_paths: BTreeMap<String, AssetUid> = BTreeMap::new();
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(manifest.entries.len());
 
     for entry in manifest.entries {
         if entry.uid.is_nil() {

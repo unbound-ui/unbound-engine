@@ -1,5 +1,6 @@
 mod adr0008_cas_and_hot_reload_tx;
 mod adversarial_assets;
+mod assets_perf_and_fault_injection;
 mod e2_bundle_diagnostics;
 mod e5_mod_manifest_and_stack;
 mod patch_bundle_and_closure;

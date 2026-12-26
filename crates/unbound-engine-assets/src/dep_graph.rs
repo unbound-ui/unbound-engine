@@ -1,6 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::error::AssetError;
 use crate::loader::AssetLoader;
@@ -36,12 +38,22 @@ impl ImpactClosure {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct AssetDependencyGraph {
     nodes: BTreeSet<AssetUid>,
     forward: BTreeMap<AssetUid, BTreeSet<AssetUid>>,
     reverse: BTreeMap<AssetUid, BTreeSet<AssetUid>>,
+    edge_count: usize,
+    cached_topo: OnceLock<Result<Vec<AssetUid>, Vec<AssetUid>>>,
 }
+
+impl PartialEq for AssetDependencyGraph {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes && self.forward == other.forward && self.reverse == other.reverse
+    }
+}
+
+impl Eq for AssetDependencyGraph {}
 
 impl AssetDependencyGraph {
     #[must_use]
@@ -49,13 +61,28 @@ impl AssetDependencyGraph {
         Self::default()
     }
 
+    fn invalidate_cache(&mut self) {
+        self.cached_topo = OnceLock::new();
+    }
+
+    fn cached_topological_result(&self) -> &Result<Vec<AssetUid>, Vec<AssetUid>> {
+        self.cached_topo.get_or_init(|| {
+            self.topological_sort_subset(&self.nodes).map_err(|err| match err {
+                AssetError::DependencyCycle { chain } => chain,
+                _ => Vec::new(),
+            })
+        })
+    }
+
     pub fn register_node(&mut self, uid: AssetUid) {
-        self.nodes.insert(uid);
+        if self.nodes.insert(uid) {
+            self.invalidate_cache();
+        }
     }
 
     pub fn add_dependency(&mut self, dependent: AssetUid, dependency: AssetUid) -> bool {
-        self.nodes.insert(dependent);
-        self.nodes.insert(dependency);
+        let mut changed = self.nodes.insert(dependent);
+        changed |= self.nodes.insert(dependency);
         let inserted = self
             .forward
             .entry(dependent)
@@ -65,6 +92,13 @@ impl AssetDependencyGraph {
             .entry(dependency)
             .or_default()
             .insert(dependent);
+        if inserted {
+            self.edge_count += 1;
+            changed = true;
+        }
+        if changed {
+            self.invalidate_cache();
+        }
         inserted
     }
 
@@ -82,6 +116,10 @@ impl AssetDependencyGraph {
                 self.reverse.remove(&dependency);
             }
         }
+        if removed {
+            self.edge_count = self.edge_count.saturating_sub(1);
+            self.invalidate_cache();
+        }
         removed
     }
 
@@ -90,6 +128,7 @@ impl AssetDependencyGraph {
             return false;
         }
         if let Some(deps) = self.forward.remove(&uid) {
+            self.edge_count = self.edge_count.saturating_sub(deps.len());
             for dep in deps {
                 if let Some(rev) = self.reverse.get_mut(&dep) {
                     rev.remove(&uid);
@@ -102,13 +141,16 @@ impl AssetDependencyGraph {
         if let Some(dependents) = self.reverse.remove(&uid) {
             for dependent in dependents {
                 if let Some(fwd) = self.forward.get_mut(&dependent) {
-                    fwd.remove(&uid);
+                    if fwd.remove(&uid) {
+                        self.edge_count = self.edge_count.saturating_sub(1);
+                    }
                     if fwd.is_empty() {
                         self.forward.remove(&dependent);
                     }
                 }
             }
         }
+        self.invalidate_cache();
         true
     }
 
@@ -116,6 +158,8 @@ impl AssetDependencyGraph {
         self.nodes.clear();
         self.forward.clear();
         self.reverse.clear();
+        self.edge_count = 0;
+        self.invalidate_cache();
     }
 
     #[must_use]
@@ -135,7 +179,12 @@ impl AssetDependencyGraph {
 
     #[must_use]
     pub fn edge_count(&self) -> usize {
-        self.forward.values().map(BTreeSet::len).sum()
+        self.edge_count
+    }
+
+    #[must_use]
+    pub(crate) fn dependencies_set(&self, uid: AssetUid) -> Option<&BTreeSet<AssetUid>> {
+        self.forward.get(&uid)
     }
 
     #[must_use]
@@ -156,6 +205,9 @@ impl AssetDependencyGraph {
 
     #[must_use]
     pub fn detect_cycle(&self) -> Option<Vec<AssetUid>> {
+        if let Some(cached) = self.cached_topo.get() {
+            return cached.as_ref().err().cloned();
+        }
         self.detect_cycle_in_subset(&self.nodes)
     }
 
@@ -172,16 +224,13 @@ impl AssetDependencyGraph {
 
         let ordered_nodes: Vec<AssetUid> = self.nodes.iter().copied().collect();
         let node_count = ordered_nodes.len();
-        let mut uid_to_idx: BTreeMap<AssetUid, usize> = BTreeMap::new();
-        for (idx, &uid) in ordered_nodes.iter().enumerate() {
-            uid_to_idx.insert(uid, idx);
-        }
 
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); node_count];
         for (u_idx, &u_uid) in ordered_nodes.iter().enumerate() {
             if let Some(deps) = self.forward.get(&u_uid) {
+                adj[u_idx].reserve(deps.len());
                 for dep_uid in deps {
-                    if let Some(&v_idx) = uid_to_idx.get(dep_uid) {
+                    if let Ok(v_idx) = ordered_nodes.binary_search(dep_uid) {
                         adj[u_idx].push(v_idx);
                     }
                 }
@@ -189,6 +238,9 @@ impl AssetDependencyGraph {
         }
 
         let mut canonical_cycles: BTreeSet<Vec<AssetUid>> = BTreeSet::new();
+        let mut stack: Vec<(usize, usize)> = Vec::with_capacity(node_count);
+        let mut path: Vec<usize> = Vec::with_capacity(node_count);
+        let mut on_path: Vec<bool> = vec![false; node_count];
 
         for start in 0..node_count {
             if canonical_cycles.len() >= max_cycles {
@@ -201,9 +253,11 @@ impl AssetDependencyGraph {
                 }
             }
 
-            let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
-            let mut path: Vec<usize> = vec![start];
-            let mut on_path: Vec<bool> = vec![false; node_count];
+            stack.clear();
+            path.clear();
+            on_path.fill(false);
+            stack.push((start, 0));
+            path.push(start);
             on_path[start] = true;
 
             while let Some((u, edge_idx)) = stack.last_mut() {
@@ -244,29 +298,36 @@ impl AssetDependencyGraph {
     }
 
     pub fn validate_acyclic(&self) -> Result<(), AssetError> {
-        if let Some(chain) = self.detect_cycle() {
-            return Err(AssetError::DependencyCycle { chain });
+        match self.cached_topological_result() {
+            Ok(_) => Ok(()),
+            Err(chain) => Err(AssetError::DependencyCycle {
+                chain: chain.clone(),
+            }),
         }
-        Ok(())
     }
 
     pub fn topological_order(&self) -> Result<Vec<AssetUid>, AssetError> {
-        self.topological_sort_subset(&self.nodes)
+        match self.cached_topological_result() {
+            Ok(ordered) => Ok(ordered.clone()),
+            Err(chain) => Err(AssetError::DependencyCycle {
+                chain: chain.clone(),
+            }),
+        }
     }
 
     pub fn impact_closure(&self, changed: &[AssetUid]) -> Result<ImpactClosure, AssetError> {
-        let mut direct_roots_set = BTreeSet::new();
+        let mut closure = BTreeSet::new();
         for &uid in changed {
             if self.nodes.contains(&uid) {
-                direct_roots_set.insert(uid);
+                closure.insert(uid);
             }
         }
-        if direct_roots_set.is_empty() {
+        if closure.is_empty() {
             return Ok(ImpactClosure::default());
         }
 
-        let mut closure = direct_roots_set.clone();
-        let mut queue: VecDeque<AssetUid> = direct_roots_set.iter().copied().collect();
+        let direct_roots: Vec<AssetUid> = closure.iter().copied().collect();
+        let mut queue: VecDeque<AssetUid> = direct_roots.iter().copied().collect();
         while let Some(curr) = queue.pop_front() {
             if let Some(dependents) = self.reverse.get(&curr) {
                 for &dep in dependents {
@@ -281,11 +342,11 @@ impl AssetDependencyGraph {
         let transitive_dependents = ordered_closure
             .iter()
             .copied()
-            .filter(|uid| !direct_roots_set.contains(uid))
+            .filter(|uid| direct_roots.binary_search(uid).is_err())
             .collect();
 
         Ok(ImpactClosure {
-            direct_roots: direct_roots_set.into_iter().collect(),
+            direct_roots,
             transitive_dependents,
             ordered_closure,
         })
@@ -458,16 +519,13 @@ impl AssetDependencyGraph {
 
         let ordered_nodes: Vec<AssetUid> = subset.iter().copied().collect();
         let node_count = ordered_nodes.len();
-        let mut uid_to_idx: BTreeMap<AssetUid, usize> = BTreeMap::new();
-        for (idx, &uid) in ordered_nodes.iter().enumerate() {
-            uid_to_idx.insert(uid, idx);
-        }
 
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); node_count];
         for (u_idx, &u_uid) in ordered_nodes.iter().enumerate() {
             if let Some(deps) = self.forward.get(&u_uid) {
+                adj[u_idx].reserve(deps.len());
                 for dep_uid in deps {
-                    if let Some(&v_idx) = uid_to_idx.get(dep_uid) {
+                    if let Ok(v_idx) = ordered_nodes.binary_search(dep_uid) {
                         adj[u_idx].push(v_idx);
                     }
                 }
@@ -527,38 +585,43 @@ impl AssetDependencyGraph {
             return Ok(Vec::new());
         }
 
-        let mut in_degree: BTreeMap<AssetUid, usize> = BTreeMap::new();
-        for &uid in subset {
+        let ordered_nodes: Vec<AssetUid> = subset.iter().copied().collect();
+        let node_count = ordered_nodes.len();
+        let mut in_degree = vec![0_usize; node_count];
+        let mut ready: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
+
+        for (idx, &uid) in ordered_nodes.iter().enumerate() {
             let deg = self.forward.get(&uid).map_or(0, |deps| {
-                deps.iter().filter(|dep| subset.contains(dep)).count()
+                deps.iter()
+                    .filter(|dep| ordered_nodes.binary_search(dep).is_ok())
+                    .count()
             });
-            in_degree.insert(uid, deg);
+            in_degree[idx] = deg;
+            if deg == 0 {
+                ready.push(Reverse(idx));
+            }
         }
 
-        let mut ready: BTreeSet<AssetUid> = in_degree
-            .iter()
-            .filter_map(|(&uid, &deg)| (deg == 0).then_some(uid))
-            .collect();
-
-        let mut ordered = Vec::with_capacity(subset.len());
-        while let Some(u) = ready.pop_first() {
+        let mut ordered = Vec::with_capacity(node_count);
+        while let Some(Reverse(u_idx)) = ready.pop() {
+            let u = ordered_nodes[u_idx];
             ordered.push(u);
             if let Some(dependents) = self.reverse.get(&u) {
-                for &v in dependents {
-                    if let Some(deg) = in_degree.get_mut(&v) {
-                        *deg = deg.saturating_sub(1);
-                        if *deg == 0 {
-                            ready.insert(v);
+                for v in dependents {
+                    if let Ok(v_idx) = ordered_nodes.binary_search(v) {
+                        in_degree[v_idx] = in_degree[v_idx].saturating_sub(1);
+                        if in_degree[v_idx] == 0 {
+                            ready.push(Reverse(v_idx));
                         }
                     }
                 }
             }
         }
 
-        if ordered.len() < subset.len() {
+        if ordered.len() < node_count {
             let chain = self
                 .detect_cycle_in_subset(subset)
-                .unwrap_or_else(|| subset.iter().copied().collect());
+                .unwrap_or(ordered_nodes);
             return Err(AssetError::DependencyCycle { chain });
         }
 
