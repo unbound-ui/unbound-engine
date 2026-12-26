@@ -13,6 +13,8 @@ use crate::navmesh::{
 pub const DEFAULT_TILE_SIZE_CELLS: u16 = 32;
 
 const MIN_TILE_SIZE_CELLS: u16 = 4;
+const MAX_OVERLAPPING_TILES: usize = 65_536;
+const MAX_BAFFLE_LAYERS: usize = 512;
 
 const TILED_NAVMESH_SNAPSHOT_MAGIC: [u8; 4] = *b"UETN";
 const TILED_NAVMESH_SNAPSHOT_VERSION: u32 = 1;
@@ -150,14 +152,21 @@ impl TiledNavMeshConfig {
     #[must_use]
     pub fn tiles_overlapping_bounds(&self, bounds: NavWorldBounds) -> BTreeSet<NavTileCoord> {
         let mut tiles = BTreeSet::new();
-        if !bounds.is_finite() {
+        let tile_world = self.tile_world_size();
+        if !bounds.is_finite() || !tile_world.is_finite() || tile_world <= 0.0 {
             return tiles;
         }
         let expanded = bounds.expanded_xz(self.border_world_size());
+        if !expanded.is_finite() {
+            return tiles;
+        }
         let min_tile = self.tile_coord_for_xz(expanded.min.x, expanded.min.z);
         let max_tile = self.tile_coord_for_xz(expanded.max.x, expanded.max.z);
         for tx in min_tile.x..=max_tile.x {
             for tz in min_tile.z..=max_tile.z {
+                if tiles.len() >= MAX_OVERLAPPING_TILES {
+                    return tiles;
+                }
                 tiles.insert(NavTileCoord::new(tx, tz));
             }
         }
@@ -808,14 +817,20 @@ fn append_non_walkable_box(trimesh: &mut TriMesh, min: Vec3, max: Vec3, baffle_s
 
     if baffle_step.is_finite() && baffle_step > 1e-3 {
         let mut y = y0 + baffle_step;
-        while y < y1 - 1e-3 {
+        let mut layers = 0_usize;
+        while y < y1 - 1e-3 && layers < MAX_BAFFLE_LAYERS {
             add_quad(
                 Vec3::new(x0, y, z0),
                 Vec3::new(x0, y, z1),
                 Vec3::new(x1, y, z1),
                 Vec3::new(x1, y, z0),
             );
-            y += baffle_step;
+            let next_y = y + baffle_step;
+            if !next_y.is_finite() || next_y <= y {
+                break;
+            }
+            y = next_y;
+            layers += 1;
         }
     }
 }
@@ -1172,5 +1187,41 @@ impl<'a> TiledSnapshotReader<'a> {
             return Err(self.err("truncated table in tiled navmesh snapshot"));
         }
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+
+    #[test]
+    fn tiles_overlapping_bounds_is_bounded_on_extreme_extents() {
+        let config = TiledNavMeshConfig::default();
+        let extreme = NavWorldBounds::new(Vec3::splat(-1.0e9), Vec3::splat(1.0e9));
+        let tiles = config.tiles_overlapping_bounds(extreme);
+        assert_eq!(tiles.len(), MAX_OVERLAPPING_TILES);
+    }
+
+    #[test]
+    fn append_non_walkable_box_caps_baffle_layers_and_terminates_at_large_y() {
+        let mut trimesh = TriMesh::default();
+        append_non_walkable_box(
+            &mut trimesh,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 1.0e6, 2.0),
+            0.25,
+        );
+        // 6 outer faces + at most MAX_BAFFLE_LAYERS interior baffles; 4 vertices per quad.
+        assert_eq!(trimesh.vertices.len(), (6 + MAX_BAFFLE_LAYERS) * 4);
+
+        // Large-coordinate f32 precision stagnation: 1e9 + 0.25 == 1e9 must not loop forever.
+        let mut high_trimesh = TriMesh::default();
+        append_non_walkable_box(
+            &mut high_trimesh,
+            Vec3::new(0.0, 1.0e9, 0.0),
+            Vec3::new(2.0, 1.0e9 + 500.0, 2.0),
+            0.25,
+        );
+        assert!(high_trimesh.vertices.len() <= (6 + MAX_BAFFLE_LAYERS) * 4);
     }
 }
