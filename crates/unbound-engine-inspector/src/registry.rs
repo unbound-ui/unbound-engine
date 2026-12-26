@@ -6,6 +6,7 @@ use unbound_engine_assets::{
     ComponentData, ComponentRegistry, EntityBlueprint, LocalId, PrefabAsset, PrefabResolver,
     SceneAsset, SerializedFieldValue, ValidationMode, resolve_scene,
 };
+use unbound_engine_core::inspect::{FieldUiMeta, VariantMeta};
 use unbound_engine_core::{
     Entity, FieldKind, FieldMeta, FieldValue, GlobalTransform, Inspectable, Parent, Transform,
     World,
@@ -89,12 +90,31 @@ pub struct FieldSnapshot {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub step: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_variants: Vec<String>,
+}
+
+impl FieldSnapshot {
+    #[must_use]
+    pub const fn is_enum(&self) -> bool {
+        matches!(self.value, SerializedFieldValue::Enum { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComponentSnapshot {
     pub name: String,
     pub fields: Vec<FieldSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_variants: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +140,9 @@ type ApplyDataFn =
 
 struct RegisteredInspectorComponent {
     metas: &'static [FieldMeta],
+    ui_metas: &'static [FieldUiMeta],
+    enum_variants: &'static [VariantMeta],
+    field_enum_variants: BTreeMap<String, &'static [VariantMeta]>,
     inspect: InspectFn,
     get_field: GetFieldFn,
     set_field: SetFieldFn,
@@ -163,95 +186,145 @@ impl InspectorComponentRegistry {
         let comp_name_for_set = comp_name.clone();
         let comp_name_for_apply = comp_name.clone();
 
-        let entry =
-            RegisteredInspectorComponent {
-                metas: T::fields(),
-                inspect: Box::new(move |world, entity| {
-                    let comp = world.get::<T>(entity).ok()?;
-                    let mut fields = Vec::with_capacity(T::fields().len());
-                    for meta in T::fields() {
-                        if let Ok(value) = comp.get_field(meta.name) {
-                            fields.push(FieldSnapshot {
-                                name: meta.name.to_owned(),
-                                type_name: meta.type_name.to_owned(),
-                                kind: SnapshotFieldKind::from(meta.kind),
-                                value: SerializedFieldValue::from(value),
-                                read_only: meta.read_only,
-                                min: meta.range.and_then(|r| r.min),
-                                max: meta.range.and_then(|r| r.max),
-                                step: meta.range.and_then(|r| r.step),
-                            });
-                        }
-                    }
-                    Some(ComponentSnapshot {
-                        name: comp_name_for_inspect.clone(),
-                        fields,
+        let entry = RegisteredInspectorComponent {
+            metas: T::fields(),
+            ui_metas: T::field_ui_metas(),
+            enum_variants: T::enum_variants(),
+            field_enum_variants: BTreeMap::new(),
+            inspect: Box::new(move |world, entity| {
+                let comp = world.get::<T>(entity).ok()?;
+                let active_variant = comp.active_variant();
+                let active_metas = comp.field_metas();
+                let active_ui_metas: &'static [FieldUiMeta] = active_variant
+                    .and_then(|variant_name| {
+                        T::enum_variants()
+                            .iter()
+                            .find(|v| v.name == variant_name)
+                            .map(|v| v.ui_metas)
                     })
-                }),
-                get_field: Box::new(move |world, entity, field| {
-                    if !world.is_alive(entity) {
-                        return Err(InspectorError::EntityNotFound {
-                            entity_bits: entity.to_bits().get(),
+                    .unwrap_or_else(T::field_ui_metas);
+
+                let mut fields = Vec::with_capacity(active_metas.len());
+                for meta in active_metas {
+                    if let Ok(value) = comp.get_field(meta.name) {
+                        let ui_meta = active_ui_metas.iter().find(|u| u.field_name == meta.name);
+                        fields.push(FieldSnapshot {
+                            name: meta.name.to_owned(),
+                            type_name: meta.type_name.to_owned(),
+                            kind: SnapshotFieldKind::from(meta.kind),
+                            value: SerializedFieldValue::from(value),
+                            read_only: meta.read_only,
+                            min: meta.range.and_then(|r| r.min),
+                            max: meta.range.and_then(|r| r.max),
+                            step: meta.range.and_then(|r| r.step),
+                            label: ui_meta.and_then(|u| u.label).map(str::to_owned),
+                            group: ui_meta.and_then(|u| u.group).map(str::to_owned),
+                            tooltip: ui_meta.and_then(|u| u.tooltip).map(str::to_owned),
+                            enum_variants: Vec::new(),
                         });
                     }
-                    let comp =
-                        world
-                            .get::<T>(entity)
-                            .map_err(|_| InspectorError::MissingComponent {
-                                entity_bits: entity.to_bits().get(),
-                                component: comp_name_for_get.clone(),
-                            })?;
-                    Ok(comp.get_field(field)?)
-                }),
-                set_field: Box::new(move |world, entity, field, value| {
-                    if !world.is_alive(entity) {
-                        return Err(InspectorError::EntityNotFound {
+                }
+                let enum_variants = T::enum_variants()
+                    .iter()
+                    .map(|v| v.name.to_owned())
+                    .collect();
+                Some(ComponentSnapshot {
+                    name: comp_name_for_inspect.clone(),
+                    fields,
+                    active_variant: active_variant.map(str::to_owned),
+                    enum_variants,
+                })
+            }),
+            get_field: Box::new(move |world, entity, field| {
+                if !world.is_alive(entity) {
+                    return Err(InspectorError::EntityNotFound {
+                        entity_bits: entity.to_bits().get(),
+                    });
+                }
+                let comp =
+                    world
+                        .get::<T>(entity)
+                        .map_err(|_| InspectorError::MissingComponent {
                             entity_bits: entity.to_bits().get(),
-                        });
-                    }
-                    let mut comp = world.get_mut::<T>(entity).map_err(|_| {
-                        InspectorError::MissingComponent {
+                            component: comp_name_for_get.clone(),
+                        })?;
+                Ok(comp.get_field(field)?)
+            }),
+            set_field: Box::new(move |world, entity, field, value| {
+                if !world.is_alive(entity) {
+                    return Err(InspectorError::EntityNotFound {
+                        entity_bits: entity.to_bits().get(),
+                    });
+                }
+                let mut comp =
+                    world
+                        .get_mut::<T>(entity)
+                        .map_err(|_| InspectorError::MissingComponent {
                             entity_bits: entity.to_bits().get(),
                             component: comp_name_for_set.clone(),
-                        }
-                    })?;
-                    let previous = comp.get_field(field)?;
-                    comp.set_field(field, value)?;
-                    Ok(previous)
-                }),
-                export_data: Box::new(move |world, entity| {
-                    let Ok(comp) = world.get::<T>(entity) else {
-                        return Ok(None);
-                    };
-                    let mut data = ComponentData::new();
-                    for meta in T::fields() {
-                        if meta.read_only {
-                            continue;
-                        }
-                        let value = comp.get_field(meta.name)?;
-                        let serialized = SerializedFieldValue::from(value);
-                        data.fields.insert(meta.name.to_owned(), serialized);
+                        })?;
+                let previous = comp.get_field(field)?;
+                comp.set_field(field, value)?;
+                Ok(previous)
+            }),
+            export_data: Box::new(move |world, entity| {
+                let Ok(comp) = world.get::<T>(entity) else {
+                    return Ok(None);
+                };
+                let mut data = ComponentData::new();
+                for meta in comp.field_metas() {
+                    if meta.read_only {
+                        continue;
                     }
-                    Ok(Some(data))
-                }),
-                apply_data: Box::new(move |world, entity, data| {
-                    if !world.is_alive(entity) {
-                        return Err(InspectorError::EntityNotFound {
-                            entity_bits: entity.to_bits().get(),
-                        });
-                    }
-                    let mut comp = world.get_mut::<T>(entity).map_err(|_| {
-                        InspectorError::MissingComponent {
+                    let value = comp.get_field(meta.name)?;
+                    let serialized = SerializedFieldValue::from(value);
+                    data.fields.insert(meta.name.to_owned(), serialized);
+                }
+                Ok(Some(data))
+            }),
+            apply_data: Box::new(move |world, entity, data| {
+                if !world.is_alive(entity) {
+                    return Err(InspectorError::EntityNotFound {
+                        entity_bits: entity.to_bits().get(),
+                    });
+                }
+                let mut comp =
+                    world
+                        .get_mut::<T>(entity)
+                        .map_err(|_| InspectorError::MissingComponent {
                             entity_bits: entity.to_bits().get(),
                             component: comp_name_for_apply.clone(),
-                        }
-                    })?;
-                    data.apply_to_inspectable(&mut *comp)?;
-                    Ok(())
-                }),
-            };
+                        })?;
+                data.apply_to_inspectable(&mut *comp)?;
+                Ok(())
+            }),
+        };
 
         self.entries.insert(comp_name, entry);
+    }
+
+    pub fn register_field_enum_variants<E>(
+        &mut self,
+        component: &str,
+        field: impl Into<String>,
+    ) -> bool
+    where
+        E: Inspectable,
+    {
+        self.register_field_enum_variants_slice(component, field, E::enum_variants())
+    }
+
+    pub fn register_field_enum_variants_slice(
+        &mut self,
+        component: &str,
+        field: impl Into<String>,
+        variants: &'static [VariantMeta],
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(component) else {
+            return false;
+        };
+        entry.field_enum_variants.insert(field.into(), variants);
+        true
     }
 
     #[must_use]
@@ -295,6 +368,24 @@ impl InspectorComponentRegistry {
         self.entries.get(component).map(|e| e.metas)
     }
 
+    #[must_use]
+    pub fn field_ui_metas(&self, component: &str) -> Option<&'static [FieldUiMeta]> {
+        self.entries.get(component).map(|e| e.ui_metas)
+    }
+
+    #[must_use]
+    pub fn enum_variants(&self, component: &str) -> Option<&'static [VariantMeta]> {
+        self.entries.get(component).map(|e| e.enum_variants)
+    }
+
+    #[must_use]
+    pub fn field_enum_variants(&self, component: &str, field: &str) -> &'static [VariantMeta] {
+        self.entries
+            .get(component)
+            .and_then(|entry| entry.field_enum_variants.get(field).copied())
+            .unwrap_or(&[])
+    }
+
     pub fn inspect_entity(
         &self,
         world: &World,
@@ -312,7 +403,12 @@ impl InspectorComponentRegistry {
             .map(|p| p.entity().to_bits().get());
         let mut components = Vec::new();
         for entry in self.entries.values() {
-            if let Some(snapshot) = (entry.inspect)(world, entity) {
+            if let Some(mut snapshot) = (entry.inspect)(world, entity) {
+                for field in &mut snapshot.fields {
+                    if let Some(variants) = entry.field_enum_variants.get(&field.name) {
+                        field.enum_variants = variants.iter().map(|v| v.name.to_owned()).collect();
+                    }
+                }
                 components.push(snapshot);
             }
         }

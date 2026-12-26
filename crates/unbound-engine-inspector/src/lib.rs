@@ -16,6 +16,8 @@ pub mod overlay;
 #[cfg(feature = "editor")]
 pub mod asset_browser;
 #[cfg(feature = "editor")]
+pub mod config_table;
+#[cfg(feature = "editor")]
 pub mod controller;
 #[cfg(feature = "editor")]
 pub mod editor;
@@ -63,7 +65,10 @@ pub use registry::{
     ComponentSnapshot, EntityName, EntityPersistentId, EntitySnapshot, FieldSnapshot,
     InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
 };
-pub use timeline::{DEFAULT_TIMELINE_CAPACITY, FrameTimelineRing, FrameTimelineSnapshot};
+pub use timeline::{
+    DEFAULT_TIMELINE_CAPACITY, FrameTimelineRing, FrameTimelineSnapshot, TimelineMarker,
+    TimelinePanel, TimelinePlaybackState,
+};
 pub use timeline_codec::{
     CompressedTimeline, CompressedTimelineFrame, DEFAULT_KEYFRAME_INTERVAL, DiagnosticExportBudget,
     DiagnosticExportBundle, DiagnosticExportFormat, DiagnosticExportFrame,
@@ -74,6 +79,7 @@ pub use timeline_codec::{
 pub use unbound_3d_render::PassCaptureTarget;
 pub use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 pub use unbound_engine_core::{HashLayer, LayerHashDiff, LayeredWorldHash};
+#[allow(deprecated)]
 pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
 pub use value_bridge::{
     ENUM_VARIANT_KEY, MAX_EXACT_F64_INT, MAX_EXACT_F64_UINT, ValueConversionError,
@@ -104,6 +110,9 @@ pub use asset_browser::{
 };
 
 #[cfg(feature = "editor")]
+pub use config_table::{ConfigTableError, ConfigTableSession};
+
+#[cfg(feature = "editor")]
 pub use controller::{
     EditorController, EditorHealth, EditorPieExitSummary, EntityBounds, PlayStepGateOutcome,
     ViewportEntityObservation, ViewportObservationSnapshot,
@@ -111,10 +120,11 @@ pub use controller::{
 
 #[cfg(feature = "editor")]
 pub use editor::{
-    DOCK_CONTENT_DIAGNOSTICS, DOCK_CONTENT_HIERARCHY, DOCK_CONTENT_INSPECTOR,
-    DOCK_CONTENT_VIEWPORT, EditorDockLayout, EditorShell, EditorShortcutRouter,
-    EditorViewportShell, EntityEditorFlags, HIERARCHY_ACTION_LOCK, HIERARCHY_ACTION_VISIBILITY,
-    InspectorPropertyPanel, PropertyRowBinding, SceneHierarchyPanel,
+    DOCK_CONTENT_ASSET_BROWSER, DOCK_CONTENT_DIAGNOSTICS, DOCK_CONTENT_HIERARCHY,
+    DOCK_CONTENT_INSPECTOR, DOCK_CONTENT_TIMELINE, DOCK_CONTENT_VIEWPORT, EditorDockLayout,
+    EditorShell, EditorShortcutRouter, EditorViewportShell, EntityEditorFlags,
+    HIERARCHY_ACTION_LOCK, HIERARCHY_ACTION_VISIBILITY, InspectorPropertyPanel, PropertyRowBinding,
+    SceneHierarchyPanel,
 };
 
 #[cfg(feature = "editor")]
@@ -126,8 +136,8 @@ pub use scene_edit::{
 #[cfg(feature = "editor")]
 pub use value_bridge::{
     field_snapshot_to_property_desc, field_value_to_persist, field_value_to_ui,
-    persist_to_field_value, snapshot_kind_to_field_kind, ui_property_to_snapshot_field_value,
-    ui_to_field_value,
+    persist_to_field_value, snapshot_kind_to_field_kind, ui_property_to_field_value_with_variants,
+    ui_property_to_snapshot_field_value, ui_to_field_value,
 };
 
 #[must_use]

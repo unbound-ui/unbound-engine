@@ -9,6 +9,10 @@ use crate::registry::{InspectorComponentRegistry, find_entity_by_bits};
 #[cfg(feature = "editor")]
 pub use crate::scene_edit::SceneMergeKey;
 
+#[deprecated(
+    since = "0.2.0",
+    note = "use SceneEditSession / SceneMergeKey SSOT undo/redo instead"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct MergeKey {
     pub entity_bits: u64,
@@ -17,6 +21,7 @@ pub struct MergeKey {
     pub drag_session_id: u64,
 }
 
+#[allow(deprecated)]
 impl MergeKey {
     #[must_use]
     pub fn new(
@@ -34,6 +39,11 @@ impl MergeKey {
     }
 }
 
+#[deprecated(
+    since = "0.2.0",
+    note = "use SceneEditSession / SceneEditCommand SSOT undo/redo instead"
+)]
+#[allow(deprecated)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldEditCommand {
     pub entity_bits: u64,
@@ -45,6 +55,8 @@ pub struct FieldEditCommand {
     pub label: String,
 }
 
+#[deprecated(since = "0.2.0", note = "use SceneEditSession SSOT undo/redo instead")]
+#[allow(deprecated)]
 #[derive(Debug, Clone, Default)]
 pub struct SceneUndoStack {
     undo_stack: Vec<FieldEditCommand>,
@@ -52,6 +64,7 @@ pub struct SceneUndoStack {
     max_history: usize,
 }
 
+#[allow(deprecated)]
 impl SceneUndoStack {
     #[must_use]
     pub fn new() -> Self {
@@ -199,12 +212,15 @@ impl SceneUndoStack {
     }
 }
 
+#[deprecated(since = "0.2.0", note = "use SceneEditSession SSOT undo/redo instead")]
+#[allow(deprecated)]
 #[derive(Debug, Clone, Default)]
 pub struct SceneUndoManager {
     stacks: BTreeMap<String, SceneUndoStack>,
     default_capacity: usize,
 }
 
+#[allow(deprecated)]
 impl SceneUndoManager {
     #[must_use]
     pub fn new() -> Self {

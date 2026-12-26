@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::InspectorError;
@@ -186,5 +188,229 @@ impl FrameTimelineRing {
         self.write_cursor = 0;
         self.len = 0;
         self.total_recorded = 0;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimelinePlaybackState {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineMarker {
+    pub tick: u64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelinePanel {
+    ring: FrameTimelineRing,
+    playback_state: TimelinePlaybackState,
+    playhead_tick: u64,
+    start_tick: u64,
+    end_tick: u64,
+    looping: bool,
+    playback_rate: f32,
+    zoom: f32,
+    selected_tick: Option<u64>,
+    markers: BTreeMap<u64, String>,
+}
+
+impl Default for TimelinePanel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TimelinePanel {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_capacity(DEFAULT_TIMELINE_CAPACITY)
+    }
+
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            ring: FrameTimelineRing::new(capacity),
+            playback_state: TimelinePlaybackState::Stopped,
+            playhead_tick: 0,
+            start_tick: 0,
+            end_tick: 0,
+            looping: false,
+            playback_rate: 1.0,
+            zoom: 1.0,
+            selected_tick: None,
+            markers: BTreeMap::new(),
+        }
+    }
+
+    pub fn record_step(&mut self, report: StepExecutionReport) {
+        let tick = report.tick;
+        self.ring.push(report);
+        self.start_tick = self.ring.oldest().map_or(0, |entry| entry.tick);
+        self.end_tick = self.ring.latest().map_or(tick, |entry| entry.tick);
+        if self.playback_state != TimelinePlaybackState::Paused {
+            self.playhead_tick = tick;
+        } else {
+            self.playhead_tick = self.playhead_tick.clamp(self.start_tick, self.end_tick);
+        }
+    }
+
+    pub fn play(&mut self) {
+        self.playback_state = TimelinePlaybackState::Playing;
+    }
+
+    pub fn pause(&mut self) {
+        self.playback_state = TimelinePlaybackState::Paused;
+    }
+
+    pub fn stop(&mut self) {
+        self.playback_state = TimelinePlaybackState::Stopped;
+        self.playhead_tick = self.start_tick;
+    }
+
+    pub fn toggle_play_pause(&mut self) -> TimelinePlaybackState {
+        self.playback_state = match self.playback_state {
+            TimelinePlaybackState::Playing => TimelinePlaybackState::Paused,
+            TimelinePlaybackState::Stopped | TimelinePlaybackState::Paused => {
+                TimelinePlaybackState::Playing
+            }
+        };
+        self.playback_state
+    }
+
+    pub fn scrub_to(&mut self, tick: u64) -> u64 {
+        let clamped = tick.clamp(self.start_tick, self.end_tick);
+        self.playhead_tick = clamped;
+        self.selected_tick = Some(clamped);
+        clamped
+    }
+
+    pub fn step_forward(&mut self) -> u64 {
+        if self.playhead_tick >= self.end_tick {
+            if self.looping {
+                self.playhead_tick = self.start_tick;
+            }
+        } else {
+            self.playhead_tick = self.playhead_tick.saturating_add(1);
+        }
+        self.selected_tick = Some(self.playhead_tick);
+        self.playhead_tick
+    }
+
+    pub fn step_backward(&mut self) -> u64 {
+        if self.playhead_tick <= self.start_tick {
+            if self.looping {
+                self.playhead_tick = self.end_tick;
+            }
+        } else {
+            self.playhead_tick = self.playhead_tick.saturating_sub(1);
+        }
+        self.selected_tick = Some(self.playhead_tick);
+        self.playhead_tick
+    }
+
+    pub fn set_looping(&mut self, looping: bool) {
+        self.looping = looping;
+    }
+
+    #[must_use]
+    pub const fn is_looping(&self) -> bool {
+        self.looping
+    }
+
+    pub fn set_playback_rate(&mut self, rate: f32) {
+        if rate.is_finite() {
+            self.playback_rate = rate.clamp(0.1, 8.0);
+        }
+    }
+
+    #[must_use]
+    pub const fn playback_rate(&self) -> f32 {
+        self.playback_rate
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) {
+        if zoom.is_finite() {
+            self.zoom = zoom.clamp(0.1, 16.0);
+        }
+    }
+
+    #[must_use]
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn add_marker(&mut self, tick: u64, label: impl Into<String>) {
+        self.markers.insert(tick, label.into());
+    }
+
+    pub fn remove_marker(&mut self, tick: u64) -> Option<String> {
+        self.markers.remove(&tick)
+    }
+
+    #[must_use]
+    pub fn markers(&self) -> Vec<TimelineMarker> {
+        self.markers
+            .iter()
+            .map(|(tick, label)| TimelineMarker {
+                tick: *tick,
+                label: label.clone(),
+            })
+            .collect()
+    }
+
+    pub fn select_tick(&mut self, tick: Option<u64>) {
+        self.selected_tick = tick.map(|t| t.clamp(self.start_tick, self.end_tick));
+    }
+
+    #[must_use]
+    pub const fn selected_tick(&self) -> Option<u64> {
+        self.selected_tick
+    }
+
+    #[must_use]
+    pub fn selected_report(&self) -> Option<&StepExecutionReport> {
+        let target = self.selected_tick?;
+        self.ring
+            .entries_chronological()
+            .into_iter()
+            .find(|entry| entry.tick == target)
+    }
+
+    #[must_use]
+    pub const fn ring(&self) -> &FrameTimelineRing {
+        &self.ring
+    }
+
+    #[must_use]
+    pub const fn playback_state(&self) -> TimelinePlaybackState {
+        self.playback_state
+    }
+
+    #[must_use]
+    pub const fn playhead_tick(&self) -> u64 {
+        self.playhead_tick
+    }
+
+    #[must_use]
+    pub const fn tick_range(&self) -> (u64, u64) {
+        (self.start_tick, self.end_tick)
+    }
+
+    pub fn reset(&mut self) {
+        self.ring.reset();
+        self.playback_state = TimelinePlaybackState::Stopped;
+        self.playhead_tick = 0;
+        self.start_tick = 0;
+        self.end_tick = 0;
+        self.looping = false;
+        self.playback_rate = 1.0;
+        self.zoom = 1.0;
+        self.selected_tick = None;
+        self.markers.clear();
     }
 }

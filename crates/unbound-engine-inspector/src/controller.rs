@@ -19,6 +19,7 @@ use crate::error::InspectorError;
 use crate::pie::{PieExitReport, PieParticipant, PieState, PieStepOutcome};
 use crate::protocol::{R4InspectionViewState, R4RenderDiagnosticsSummary, compute_app_world_hash};
 use crate::registry::{EntitySnapshot, InspectorComponentRegistry};
+#[allow(deprecated)]
 use crate::undo::{FieldEditCommand, MergeKey};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +75,7 @@ pub struct ViewportObservationSnapshot {
     pub entities: Vec<ViewportEntityObservation>,
 }
 
+#[allow(deprecated)]
 #[derive(Debug)]
 pub struct EditorController {
     shell: EditorShell,
@@ -333,6 +335,7 @@ impl EditorController {
         self.shell.r4_diagnostics_summary()
     }
 
+    #[allow(deprecated)]
     pub fn begin_gizmo_drag(
         &mut self,
         entity: Entity,
@@ -395,10 +398,12 @@ impl EditorController {
         )
     }
 
+    #[allow(deprecated)]
     pub fn end_gizmo_drag(&mut self) -> Option<MergeKey> {
         self.active_gizmo_drag.take()
     }
 
+    #[allow(deprecated)]
     pub fn undo(
         &mut self,
         world: &mut World,
@@ -415,6 +420,7 @@ impl EditorController {
             .undo(&self.shell.active_scene_id, world, registry)
     }
 
+    #[allow(deprecated)]
     pub fn redo(
         &mut self,
         world: &mut World,
