@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -71,6 +72,14 @@ impl CrashInspectError {
         }
     }
 }
+
+impl fmt::Display for CrashInspectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for CrashInspectError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrashDiagnosticLayeredHash {
@@ -1301,4 +1310,34 @@ fn require_canonical_rel_path(
         }
     }
     Ok(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::CrashInspectError;
+
+    fn propagate(result: Result<(), CrashInspectError>) -> Result<(), Box<dyn Error>> {
+        result?;
+        Ok(())
+    }
+
+    #[test]
+    fn crash_inspect_error_implements_display_and_std_error() {
+        let failed = CrashInspectError::failed("DIAGNOSTIC_INVALID", "missing field");
+        assert_eq!(failed.to_string(), "DIAGNOSTIC_INVALID: missing field");
+        assert!(failed.source().is_none());
+        assert!(propagate(Err(failed)).is_err());
+
+        let io_err = CrashInspectError::io("IO_ERROR", "permission denied");
+        assert_eq!(io_err.to_string(), "IO_ERROR: permission denied");
+        assert!(io_err.source().is_none());
+        assert!(propagate(Err(io_err)).is_err());
+
+        let mismatch = CrashInspectError::mismatch("HASH_MISMATCH", "world hash diverged");
+        assert_eq!(mismatch.to_string(), "HASH_MISMATCH: world hash diverged");
+        assert!(mismatch.source().is_none());
+        assert!(propagate(Err(mismatch)).is_err());
+    }
 }

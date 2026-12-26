@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -548,6 +549,14 @@ impl PackageError {
         }
     }
 }
+
+impl fmt::Display for PackageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for PackageError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageReport {
@@ -2112,4 +2121,29 @@ fn require_blake3_hex(
         ));
     }
     Ok(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::PackageError;
+
+    fn propagate(result: Result<(), PackageError>) -> Result<(), Box<dyn Error>> {
+        result?;
+        Ok(())
+    }
+
+    #[test]
+    fn package_error_implements_display_and_std_error() {
+        let failed = PackageError::failed("MANIFEST_INVALID", "missing version");
+        assert_eq!(failed.to_string(), "MANIFEST_INVALID: missing version");
+        assert!(failed.source().is_none());
+        assert!(propagate(Err(failed)).is_err());
+
+        let tampered = PackageError::tampered("DIGEST_MISMATCH", "archive hash mismatch");
+        assert_eq!(tampered.to_string(), "DIGEST_MISMATCH: archive hash mismatch");
+        assert!(tampered.source().is_none());
+        assert!(propagate(Err(tampered)).is_err());
+    }
 }
