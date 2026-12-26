@@ -6,7 +6,11 @@ use unbound_engine_assets::{
     AssetMeta, AssetRef, AudioSourceAsset, FallbackAsset, ImageSourceAsset, LocalId, PrefabAsset,
     PrefabInstance, SceneAsset, ValidationMode, meta_path_for, validate_asset_directory,
 };
-use unbound_engine_core::{Blake3Hasher, LayeredWorldHash};
+use unbound_engine_core::{
+    Blake3Hasher, Children, DeterministicHasher, DeterministicRng, EngineApp, EntityFlags,
+    FixedTimestepClock, GlobalTransform, LayeredWorldHash, Parent, PreviousTransform, Transform,
+    Vec3, hash_rng_clock,
+};
 use unbound_engine_input::{
     ActionId, ActionSnapshot, ActionValue, DigitalState, InputSourceKind, ReplayHeader,
     ReplayRecorder,
@@ -627,13 +631,19 @@ fn build_starter_lib_rs(project_name: &str, template: ScaffoldTemplate) -> Strin
 use std::fs;
 use std::path::Path;
 
+use unbound_engine::assembly::compute_layered_world_hash;
 use unbound_engine::assets::{{AssetError, AssetServer, ScanOptions}};
-use unbound_engine::core::{{Blake3Hasher, LayeredWorldHash}};
+use unbound_engine::core::{{
+    DeterministicRng, EngineApp, FixedTimestepClock, LayeredWorldHash, Transform, Vec3,
+}};
 use unbound_engine::input::{{
     ActionId, ActionSnapshot, ActionValue, DigitalState, InputError, InputSourceKind, ReplayFile,
     ReplayHeader, ReplayRecorder,
 }};
-use unbound_engine::persist::{{PersistError, SaveSlotStore}};
+use unbound_engine::persist::{{
+    ChecksumKind, PayloadEncoding, PersistError, SaveSlotStore, SlotPreview, decode_envelope,
+    encode_envelope,
+}};
 
 /// Project-relative directory watched for asset hot-reloading in dev builds.
 pub const HOT_RELOAD_ASSETS_DIR: &str = "assets";
@@ -672,6 +682,25 @@ impl Default for GameState {{
     }}
 }}
 
+#[must_use]
+fn starter_player_transform(state: &GameState) -> Transform {{
+    Transform::from_translation(Vec3::new(
+        (state.player_x_mm as f32) * 0.001,
+        (state.player_y_mm as f32) * 0.001,
+        state.score as f32,
+    ))
+}}
+
+#[must_use]
+fn build_starter_engine_app(seed: u64) -> EngineApp {{
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(
+        1.0 / (FIXED_TICK_HZ as f32),
+        0.25,
+    ));
+    app.insert_resource(DeterministicRng::new(seed));
+    app
+}}
+
 impl GameState {{
     /// Advances simulation by one fixed tick under deterministic integer kinematics.
     pub fn step(&mut self, move_right: bool) {{
@@ -682,54 +711,84 @@ impl GameState {{
         }}
     }}
 
-    /// Computes a deterministic 6-layer [`LayeredWorldHash`] for replay verification.
+    /// Computes the engine's canonical 6-layer [`LayeredWorldHash`] via
+    /// [`unbound_engine::assembly::compute_layered_world_hash`].
     #[must_use]
     pub fn layered_world_hash(&self) -> LayeredWorldHash {{
-        let layer = |tag: &[u8]| {{
-            let mut hasher = Blake3Hasher::new();
-            hasher.write_bytes(tag);
-            hasher.write_bytes(TEMPLATE_KIND.as_bytes());
-            hasher.write_u64(self.tick);
-            hasher.write_u64(self.score);
-            hasher.write_i64(self.player_x_mm);
-            hasher.write_i64(self.player_y_mm);
-            hasher.finalize()
-        }};
-        LayeredWorldHash::from_layers(
-            layer(b"starter:ecs"),
-            layer(b"starter:physics"),
-            layer(b"starter:nav"),
-            layer(b"starter:input"),
-            layer(b"starter:rng_clock"),
-            layer(b"starter:animation"),
-        )
+        let mut app = build_starter_engine_app(SMOKE_REPLAY_SEED);
+        let _player = app.world_mut().spawn((starter_player_transform(self),));
+        if self.tick > 0 {{
+            app.step_fixed_ticks(u32::try_from(self.tick).unwrap_or(u32::MAX));
+        }}
+        compute_layered_world_hash(&app)
     }}
 
-    /// Encodes state into a compact deterministic byte payload for save slots.
+    /// Encodes state into a compact deterministic RON byte payload for save slots.
     #[must_use]
     pub fn to_save_bytes(&self) -> Vec<u8> {{
-        let mut out = Vec::with_capacity(32);
-        out.extend_from_slice(&self.tick.to_le_bytes());
-        out.extend_from_slice(&self.player_x_mm.to_le_bytes());
-        out.extend_from_slice(&self.player_y_mm.to_le_bytes());
-        out.extend_from_slice(&self.score.to_le_bytes());
-        out
+        format!(
+            "(tick: {{}}, player_x_mm: {{}}, player_y_mm: {{}}, score: {{}})\n",
+            self.tick, self.player_x_mm, self.player_y_mm, self.score
+        )
+        .into_bytes()
     }}
 
-    /// Decodes state from bytes produced by [`Self::to_save_bytes`].
+    /// Decodes state from RON bytes produced by [`Self::to_save_bytes`].
     pub fn from_save_bytes(bytes: &[u8]) -> Result<Self, String> {{
-        if bytes.len() != 32 {{
-            return Err(format!("invalid save payload length: {{}}", bytes.len()));
+        let text = std::str::from_utf8(bytes)
+            .map_err(|err| format!("save payload is not valid UTF-8: {{err}}"))?;
+        let trimmed = text.trim();
+        let inner = trimmed
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .ok_or_else(|| format!("invalid RON save payload: `{{trimmed}}`"))?;
+        let mut tick = None;
+        let mut player_x_mm = None;
+        let mut player_y_mm = None;
+        let mut score = None;
+        for part in inner.split(',') {{
+            let part = part.trim();
+            if part.is_empty() {{
+                continue;
+            }}
+            let (key, val) = part
+                .split_once(':')
+                .ok_or_else(|| format!("malformed save field: `{{part}}`"))?;
+            let key = key.trim();
+            let val = val.trim();
+            match key {{
+                "tick" => {{
+                    tick = Some(
+                        val.parse::<u64>()
+                            .map_err(|err| format!("invalid tick `{{val}}`: {{err}}"))?,
+                    );
+                }}
+                "player_x_mm" => {{
+                    player_x_mm = Some(
+                        val.parse::<i64>()
+                            .map_err(|err| format!("invalid player_x_mm `{{val}}`: {{err}}"))?,
+                    );
+                }}
+                "player_y_mm" => {{
+                    player_y_mm = Some(
+                        val.parse::<i64>()
+                            .map_err(|err| format!("invalid player_y_mm `{{val}}`: {{err}}"))?,
+                    );
+                }}
+                "score" => {{
+                    score = Some(
+                        val.parse::<u64>()
+                            .map_err(|err| format!("invalid score `{{val}}`: {{err}}"))?,
+                    );
+                }}
+                other => return Err(format!("unknown save field `{{other}}`")),
+            }}
         }}
-        let tick = u64::from_le_bytes(bytes[0..8].try_into().map_err(|_| "tick slice")?);
-        let player_x_mm = i64::from_le_bytes(bytes[8..16].try_into().map_err(|_| "x slice")?);
-        let player_y_mm = i64::from_le_bytes(bytes[16..24].try_into().map_err(|_| "y slice")?);
-        let score = u64::from_le_bytes(bytes[24..32].try_into().map_err(|_| "score slice")?);
         Ok(Self {{
-            tick,
-            player_x_mm,
-            player_y_mm,
-            score,
+            tick: tick.ok_or_else(|| String::from("missing `tick` field"))?,
+            player_x_mm: player_x_mm.ok_or_else(|| String::from("missing `player_x_mm` field"))?,
+            player_y_mm: player_y_mm.ok_or_else(|| String::from("missing `player_y_mm` field"))?,
+            score: score.ok_or_else(|| String::from("missing `score` field"))?,
         }})
     }}
 }}
@@ -746,27 +805,53 @@ pub fn save_checkpoint(
     state: &GameState,
 ) -> Result<(), PersistError> {{
     let store = SaveSlotStore::new(saves_dir);
-    store.write_atomic(slot, &state.to_save_bytes())
+    let preview = SlotPreview {{
+        label: slot.to_owned(),
+        playtime_ticks: state.tick,
+        ..SlotPreview::default()
+    }};
+    let envelope = encode_envelope(
+        1,
+        PayloadEncoding::Ron,
+        ChecksumKind::Blake3,
+        &preview,
+        &state.to_save_bytes(),
+    )?;
+    store.write_atomic(slot, &envelope)
 }}
 
-/// Loads a minimal save checkpoint from `saves_dir`, falling back to `.bak` if primary is absent.
+/// Loads a minimal save checkpoint from `saves_dir`, falling back to `.bak` if primary is absent or corrupt.
 pub fn load_checkpoint(saves_dir: &Path, slot: &str) -> Result<GameState, String> {{
     let store = SaveSlotStore::new(saves_dir);
     let primary = store.primary_path(slot).map_err(|err| err.to_string())?;
-    let bytes = match fs::read(&primary) {{
-        Ok(data) => data,
-        Err(_) => {{
-            let backup = store.backup_path(slot).map_err(|err| err.to_string())?;
-            fs::read(&backup).map_err(|err| format!("failed to read save slot `{{slot}}`: {{err}}"))?
-        }}
+    let primary_err = match fs::read(&primary)
+        .map_err(|err| err.to_string())
+        .and_then(|raw| decode_envelope(&raw).map_err(|err| err.to_string()))
+        .and_then(|(_header, payload)| GameState::from_save_bytes(&payload))
+    {{
+        Ok(state) => return Ok(state),
+        Err(err) => err,
     }};
-    GameState::from_save_bytes(&bytes)
+    let backup = store.backup_path(slot).map_err(|err| err.to_string())?;
+    let raw = fs::read(&backup).map_err(|backup_err| {{
+        format!(
+            "failed to read save slot `{{slot}}` (primary: {{primary_err}}; backup: {{backup_err}})"
+        )
+    }})?;
+    let (_header, payload) = decode_envelope(&raw).map_err(|err| {{
+        format!(
+            "failed to decode backup save slot `{{slot}}` (primary: {{primary_err}}; backup: {{err}})"
+        )
+    }})?;
+    GameState::from_save_bytes(&payload)
 }}
 
 /// Runs a pure-CPU headless simulation and returns a deterministic v2 [`ReplayFile`].
 pub fn run_headless_replay(seed: u64, total_ticks: u64) -> Result<ReplayFile, InputError> {{
     let mut state = GameState::default();
-    let initial_hash = state.layered_world_hash();
+    let mut app = build_starter_engine_app(seed);
+    let player = app.world_mut().spawn((starter_player_transform(&state),));
+    let initial_hash = compute_layered_world_hash(&app);
     let header = ReplayHeader::new_layered(
         seed,
         env!("CARGO_PKG_VERSION"),
@@ -793,14 +878,18 @@ pub fn run_headless_replay(seed: u64, total_ticks: u64) -> Result<ReplayFile, In
             recorder.record_tick(&snap)?;
         }}
         state.step(pressed);
+        if let Ok(mut transform) = app.world_mut().get_mut::<Transform>(player) {{
+            *transform = starter_player_transform(&state);
+        }}
+        app.step_fixed_ticks(1);
         let next_tick = tick + 1;
         if next_tick < total_ticks && next_tick % SMOKE_REPLAY_CHECKPOINT_INTERVAL == 0 {{
-            recorder.record_layered_checkpoint(next_tick, state.layered_world_hash())?;
+            recorder.record_layered_checkpoint(next_tick, compute_layered_world_hash(&app))?;
         }}
     }}
 
     let final_tick = total_ticks.saturating_sub(1);
-    recorder.finish_layered(final_tick, state.layered_world_hash())
+    recorder.finish_layered(final_tick, compute_layered_world_hash(&app))
 }}
 "#
     )
@@ -813,24 +902,34 @@ fn build_starter_main_rs(project_name: &str, crate_ident: &str) -> String {
 use std::path::PathBuf;
 
 use {crate_ident}::{{
-    DEFAULT_SAVE_SLOT, GameState, load_checkpoint, open_hot_reload_assets, save_checkpoint,
+    DEFAULT_SAVE_SLOT, GameState, HOT_RELOAD_ASSETS_DIR, load_checkpoint, open_hot_reload_assets,
+    save_checkpoint,
 }};
+use unbound_engine::assets::AssetServer;
 use unbound_engine::prelude::{{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, GameWindowConfig,
     PlatformError, ViewBuilder, run_game,
 }};
 
 struct StarterGameApp {{
-    assets_ready: bool,
+    assets: Option<AssetServer>,
     saves_dir: PathBuf,
 }}
 
 impl StarterGameApp {{
     fn new() -> Self {{
         let project_root = PathBuf::from(".");
-        let assets_ready = open_hot_reload_assets(&project_root).is_ok();
+        let assets = match open_hot_reload_assets(&project_root) {{
+            Ok(server) => Some(server),
+            Err(err) => {{
+                eprintln!(
+                    "[{project_name}] failed to initialize hot-reload assets (`{{HOT_RELOAD_ASSETS_DIR}}`): {{err}}"
+                );
+                None
+            }}
+        }};
         Self {{
-            assets_ready,
+            assets,
             saves_dir: project_root.join(".saves"),
         }}
     }}
@@ -840,8 +939,20 @@ impl Application for StarterGameApp {{
     type State = GameState;
 
     fn init(&mut self, _ctx: &mut AppContext) -> Self::State {{
-        let _ = self.assets_ready;
-        load_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT).unwrap_or_default()
+        if self.assets.is_none() {{
+            eprintln!(
+                "[{project_name}] continuing without hot-reload asset server; check `{{HOT_RELOAD_ASSETS_DIR}}/` or run `unbound-engine-hub doctor`"
+            );
+        }}
+        match load_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT) {{
+            Ok(loaded) => loaded,
+            Err(err) => {{
+                eprintln!(
+                    "[{project_name}] starting with fresh state (slot `{{DEFAULT_SAVE_SLOT}}` not loaded: {{err}})"
+                );
+                GameState::default()
+            }}
+        }}
     }}
 
     fn reduce(
@@ -850,17 +961,29 @@ impl Application for StarterGameApp {{
         event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {{
-        if let AppEvent::KeyDown {{ key, .. }} = event {{
+        if let AppEvent::Key {{
+            key,
+            pressed: true,
+            ..
+        }} = event
+        {{
             match key {{
-                AppKey::Char('d') | AppKey::ArrowRight => state.step(true),
-                AppKey::F5 => {{
-                    let _ = save_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT, state);
-                }}
-                AppKey::F9 => {{
-                    if let Ok(loaded) = load_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT) {{
-                        *state = loaded;
+                AppKey::Character('d' | 'D') | AppKey::Right => state.step(true),
+                AppKey::F(5) => {{
+                    if let Err(err) = save_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT, state) {{
+                        eprintln!(
+                            "[{project_name}] failed to save slot `{{DEFAULT_SAVE_SLOT}}`: {{err}}"
+                        );
                     }}
                 }}
+                AppKey::F(9) => match load_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT) {{
+                    Ok(loaded) => *state = loaded,
+                    Err(err) => {{
+                        eprintln!(
+                            "[{project_name}] failed to load slot `{{DEFAULT_SAVE_SLOT}}`: {{err}}"
+                        );
+                    }}
+                }},
                 _ => {{}}
             }}
         }}
@@ -934,46 +1057,126 @@ fn minimal_save_and_load_checkpoint_roundtrips_state() {{
     )
 }
 
-fn compute_starter_layered_hash(
-    template: ScaffoldTemplate,
-    tick: u64,
-    score: u64,
-    player_x_mm: i64,
-    player_y_mm: i64,
-) -> LayeredWorldHash {
-    let template_bytes = template.as_str().as_bytes();
-    let layer = |tag: &[u8]| {
-        let mut hasher = Blake3Hasher::new();
-        hasher.write_bytes(tag);
-        hasher.write_bytes(template_bytes);
-        hasher.write_u64(tick);
-        hasher.write_u64(score);
-        hasher.write_i64(player_x_mm);
-        hasher.write_i64(player_y_mm);
-        hasher.finalize()
-    };
+fn starter_player_transform(player_x_mm: i64, player_y_mm: i64, score: u64) -> Transform {
+    Transform::from_translation(Vec3::new(
+        (player_x_mm as f32) * 0.001,
+        (player_y_mm as f32) * 0.001,
+        score as f32,
+    ))
+}
+
+/// Computes the exact same 6-layer [`LayeredWorldHash`] as
+/// `unbound_engine::assembly::compute_layered_world_hash` for a minimal starter [`EngineApp`]
+/// containing only core ECS + `DeterministicRng` + `FixedTimestepClock` (no physics/nav/input/render/animation).
+fn compute_starter_app_layered_hash(app: &EngineApp) -> LayeredWorldHash {
+    let mut ecs_hasher = Blake3Hasher::new();
+    ecs_hasher.write_u64(app.tick());
+    ecs_hasher.write_u64(app.frame_count());
+
+    let world = app.world();
+    let entities = world.entities_sorted();
+    ecs_hasher.write_u64(entities.len() as u64);
+
+    for &entity in &entities {
+        ecs_hasher.write_u64(entity.to_bits().get());
+
+        if let Ok(transform) = world.get::<Transform>(entity) {
+            ecs_hasher.write_bool(true);
+            ecs_hasher.write_transform(&transform);
+        } else {
+            ecs_hasher.write_bool(false);
+        }
+
+        if let Ok(prev) = world.get::<PreviousTransform>(entity) {
+            ecs_hasher.write_bool(true);
+            ecs_hasher.write_transform(&prev.0);
+        } else {
+            ecs_hasher.write_bool(false);
+        }
+
+        if let Ok(global) = world.get::<GlobalTransform>(entity) {
+            ecs_hasher.write_bool(true);
+            for value in global.matrix().to_cols_array() {
+                ecs_hasher.write_f32(value);
+            }
+        } else {
+            ecs_hasher.write_bool(false);
+        }
+
+        if let Ok(flags) = world.get::<EntityFlags>(entity) {
+            ecs_hasher.write_bool(true);
+            ecs_hasher.write_u64(flags.bits());
+        } else {
+            ecs_hasher.write_bool(false);
+        }
+
+        if let Ok(parent) = world.get::<Parent>(entity) {
+            ecs_hasher.write_bool(true);
+            ecs_hasher.write_u64(parent.entity().to_bits().get());
+        } else {
+            ecs_hasher.write_bool(false);
+        }
+
+        if let Ok(children) = world.get::<Children>(entity) {
+            ecs_hasher.write_bool(true);
+            ecs_hasher.write_u64(children.as_slice().len() as u64);
+            for child in children.as_slice() {
+                ecs_hasher.write_u64(child.to_bits().get());
+            }
+        } else {
+            ecs_hasher.write_bool(false);
+        }
+
+        // Starter EngineApp has no KccState component.
+        ecs_hasher.write_bool(false);
+    }
+
+    let ecs_hash = ecs_hasher.finalize();
+
+    let fallback_rng = DeterministicRng::new(0);
+    let rng = app
+        .resources()
+        .get::<DeterministicRng>()
+        .unwrap_or(&fallback_rng);
+    let rng_clock_hash = hash_rng_clock(rng, app.clock());
+
+    // Matches `assembly::compute_animation_layer_hash` when no animation/tween entities exist.
+    let mut anim_det = DeterministicHasher::new();
+    anim_det.write_u64(0);
+    anim_det.write_u64(0);
+    let mut anim_blake = Blake3Hasher::new();
+    anim_blake.write_u64(anim_det.finish());
+    let animation_hash = anim_blake.finalize();
+
     LayeredWorldHash::from_layers(
-        layer(b"starter:ecs"),
-        layer(b"starter:physics"),
-        layer(b"starter:nav"),
-        layer(b"starter:input"),
-        layer(b"starter:rng_clock"),
-        layer(b"starter:animation"),
+        ecs_hash,
+        [0; 32],
+        [0; 32],
+        [0; 32],
+        rng_clock_hash,
+        animation_hash,
     )
 }
 
 fn build_starter_smoke_replay(
     project_name: &str,
-    template: ScaffoldTemplate,
+    _template: ScaffoldTemplate,
     target_display: &str,
 ) -> Result<Vec<u8>, ScaffoldFailure> {
-    let mut tick_count: u64 = 0;
     let mut player_x_mm: i64 = 0;
     let player_y_mm: i64 = 0;
     let mut score: u64 = 0;
 
-    let initial_hash =
-        compute_starter_layered_hash(template, tick_count, score, player_x_mm, player_y_mm);
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(
+        1.0 / (STARTER_TICK_HZ as f32),
+        0.25,
+    ));
+    app.insert_resource(DeterministicRng::new(SMOKE_REPLAY_SEED));
+    let player = app
+        .world_mut()
+        .spawn((starter_player_transform(player_x_mm, player_y_mm, score),));
+
+    let initial_hash = compute_starter_app_layered_hash(&app);
     let header = ReplayHeader::new_layered(
         SMOKE_REPLAY_SEED,
         "0.1.0",
@@ -1001,23 +1204,24 @@ fn build_starter_smoke_replay(
                 .record_tick(&snap)
                 .map_err(|err| serialize_failure(target_display, &err.to_string()))?;
         }
-        tick_count = tick_count.saturating_add(1);
         if pressed {
             player_x_mm = player_x_mm.saturating_add(125);
             score = score.saturating_add(10);
         }
+        if let Ok(mut transform) = app.world_mut().get_mut::<Transform>(player) {
+            *transform = starter_player_transform(player_x_mm, player_y_mm, score);
+        }
+        app.step_fixed_ticks(1);
         let next_tick = tick + 1;
         if next_tick < SMOKE_REPLAY_TICKS && next_tick % SMOKE_REPLAY_CHECKPOINT_INTERVAL == 0 {
-            let cp_hash =
-                compute_starter_layered_hash(template, tick_count, score, player_x_mm, player_y_mm);
+            let cp_hash = compute_starter_app_layered_hash(&app);
             recorder
                 .record_layered_checkpoint(next_tick, cp_hash)
                 .map_err(|err| serialize_failure(target_display, &err.to_string()))?;
         }
     }
 
-    let final_hash =
-        compute_starter_layered_hash(template, tick_count, score, player_x_mm, player_y_mm);
+    let final_hash = compute_starter_app_layered_hash(&app);
     let replay = recorder
         .finish_layered(SMOKE_REPLAY_TICKS.saturating_sub(1), final_hash)
         .map_err(|err| serialize_failure(target_display, &err.to_string()))?;

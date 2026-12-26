@@ -53,6 +53,10 @@ GOLDEN_BASENAME_REF_RE = re.compile(
     r"(?![A-Za-z0-9_.-])"
 )
 
+# Explicit inline/preceding comment opt-out for dynamic/temp-dir replay path literals in tests
+# (requires a non-empty reason, e.g. `// replay-ref-allow: scaffolded temp project fixture`).
+REPLAY_REF_ALLOW_RE = re.compile(r"//[^\n]*replay-ref-allow:\s*\S")
+
 
 @dataclasses.dataclass(frozen=True)
 class ReplayViolation:
@@ -402,8 +406,9 @@ def check_replay_references(
         in_fence = False
         fence_char = ""
         fence_len = 0
+        lines = content.splitlines()
 
-        for line_no, line in enumerate(content.splitlines(), start=1):
+        for line_no, line in enumerate(lines, start=1):
             if is_markdown:
                 fence_match = fence_re.match(line)
                 if fence_match:
@@ -416,6 +421,14 @@ def check_replay_references(
                         in_fence = False
                         fence_char = ""
                         fence_len = 0
+                    continue
+
+            if not is_markdown:
+                prev_line = lines[line_no - 2] if line_no >= 2 else ""
+                if REPLAY_REF_ALLOW_RE.search(line) or (
+                    prev_line.lstrip().startswith("//")
+                    and REPLAY_REF_ALLOW_RE.search(prev_line)
+                ):
                     continue
 
             # Track spans already matched by path-like references on this line.
