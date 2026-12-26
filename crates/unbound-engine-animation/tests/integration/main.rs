@@ -1,3 +1,4 @@
+mod anim_graph_t1;
 mod events_and_curves;
 mod perf_zero_alloc;
 mod state_machine_blend_tree;
