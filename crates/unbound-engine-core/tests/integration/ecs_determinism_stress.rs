@@ -567,7 +567,7 @@ fn multi_stage_fixed_update_schedule_topology_and_dual_run_zero_drift() {
     assert_eq!(hashes_a.len(), hashes_b.len());
 
     let diff_identical = diff_timelines(&hashes_a, &hashes_b, DesyncSearchStrategy::Binary);
-    assert_eq!(diff_identical.status, DesyncStatus::Identical);
+    assert_eq!(diff_identical.status, DesyncStatus::Synchronized);
     assert_eq!(diff_identical.first_divergent_tick, None);
     assert_eq!(diff_identical.first_divergent_layer, None);
 
@@ -1282,7 +1282,7 @@ fn seeded_event_storm_time_machine_replay_and_snapshot_restore_consistency() {
         &clean_replay_timeline,
         DesyncSearchStrategy::Binary,
     );
-    assert_eq!(full_diff.status, DesyncStatus::Identical);
+    assert_eq!(full_diff.status, DesyncStatus::Synchronized);
     assert_eq!(full_diff.first_divergent_tick, None);
 
     let fork_tick = 47_u64;
@@ -1322,7 +1322,7 @@ fn seeded_event_storm_time_machine_replay_and_snapshot_restore_consistency() {
         .collect();
     assert_eq!(
         diff_timelines(&prefix_parent, &prefix_branch, DesyncSearchStrategy::Binary).status,
-        DesyncStatus::Identical
+        DesyncStatus::Synchronized
     );
 
     let branch_vs_parent =
