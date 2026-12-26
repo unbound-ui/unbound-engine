@@ -1230,8 +1230,8 @@ fn loopback_tcp_ndjson_roundtrip_and_nonblocking_pump_work_end_to_end() {
     assert!(step_resp.is_ok());
     let step: StepExecutionReport =
         serde_json::from_value(step_resp.result.expect("step result")).expect("decode step");
-    assert_eq!(step.executed_ticks, 4);
-    assert_eq!(step.final_tick, 4);
+    assert_eq!(step.fixed_steps, 4);
+    assert_eq!(step.tick, 4);
 
     let bad_resp = client
         .send_raw_line("{not valid json")
