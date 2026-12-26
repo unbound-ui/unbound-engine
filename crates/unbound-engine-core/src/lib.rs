@@ -7,6 +7,7 @@ pub mod dirty;
 pub mod ecs;
 pub mod events;
 pub mod flags;
+pub mod flamegraph;
 pub mod fsm;
 pub mod hash;
 pub mod hierarchy;
@@ -17,6 +18,7 @@ pub mod modifier;
 pub mod parallel;
 pub mod perf;
 pub mod pie;
+pub mod profiler;
 pub mod resources;
 pub mod rng;
 pub mod scene;
@@ -53,6 +55,12 @@ pub use events::{
     EventQueue, EventReaderCursor, EventRegistry,
 };
 pub use flags::EntityFlags;
+pub use flamegraph::{
+    DEFAULT_FLAMEGRAPH_LAST_N_FRAMES, DEFAULT_TOP_K_HOTSPOTS, FlameFrameNode, FlameFrameTree,
+    FlamegraphQuery, FlamegraphReport, FoldedStackEntry, HotspotEntry, MetricBudgetEvaluation,
+    build_flamegraph_report, evaluate_report_budgets, export_folded_stacks,
+    format_folded_stacks_text,
+};
 pub use fsm::{
     DEFAULT_FSM_TRACE_CAPACITY, FsmError, FsmEvent, FsmState, GuardFn, StateHookFn, StateMachine,
     TransitionHookFn, TransitionOutcome, TransitionRecord,
@@ -87,6 +95,13 @@ pub use perf::{
     SimPerfRecorder, evaluate_budget,
 };
 pub use pie::PieParticipant;
+pub use profiler::{
+    DEFAULT_FRAME_BUDGET_US, DEFAULT_MAX_INTERNED_NAMES, DEFAULT_MAX_SPANS_PER_FRAME,
+    DEFAULT_MAX_SPIKE_FRAMES, DEFAULT_MAX_TOTAL_SPANS, DEFAULT_TRACE_RING_FRAMES,
+    DeterministicMockClock, FrameRecordMeta, FrameRingConfig, FrameSpanRingBuffer, MAX_SPAN_DEPTH,
+    NoopSpanGuard, ProfilerDiagnostics, SpanCategory, SpanRecord, SpanToken, SpikeDetectionConfig,
+    SpikeFrame, SpikeReason, TelemetryClock, detect_spike_frames, stage_from_id, stage_to_id,
+};
 pub use resources::Resources;
 pub use rng::DeterministicRng;
 pub use scene::{
