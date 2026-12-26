@@ -257,7 +257,11 @@ impl CompiledAnimGraph {
         self.state_machines.get(machine_id as usize)
     }
 
-    fn resolve_bone_mask(&self, mask_id: CompiledMaskId, skeleton: &Skeleton) -> BoneMask {
+    pub(crate) fn resolve_bone_mask(
+        &self,
+        mask_id: CompiledMaskId,
+        skeleton: &Skeleton,
+    ) -> BoneMask {
         let Some((_, mask_def)) = self.mask_defs.get(mask_id as usize) else {
             return BoneMask::all(skeleton.joint_count());
         };
@@ -276,7 +280,11 @@ impl CompiledAnimGraph {
         BoneMask::from_weights(weights)
     }
 
-    fn representative_duration(&self, node_id: CompiledNodeId, clips: &[AnimationClip]) -> f32 {
+    pub(crate) fn representative_duration(
+        &self,
+        node_id: CompiledNodeId,
+        clips: &[AnimationClip],
+    ) -> f32 {
         let Some(node) = self.nodes.get(node_id as usize) else {
             return 1.0;
         };
@@ -1504,7 +1512,7 @@ impl AnimGraphEvalState {
     }
 }
 
-fn resolve_weight(
+pub(crate) fn resolve_weight(
     params: &[AnimParamLiteral],
     weight_param: Option<CompiledParamId>,
     weight_literal: f32,
@@ -1517,7 +1525,7 @@ fn resolve_weight(
     sanitize_unit_weight(weight_literal)
 }
 
-fn blend_pose_pair(
+pub(crate) fn blend_pose_pair(
     from: &[JointTransform],
     to: &[JointTransform],
     alpha: f32,
@@ -1536,7 +1544,7 @@ fn blend_pose_pair(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn apply_two_bone_ik_to_local_pose(
+pub(crate) fn apply_two_bone_ik_to_local_pose(
     skeleton: &Skeleton,
     local_poses: &mut [JointTransform],
     root_bone: &str,
@@ -1596,7 +1604,7 @@ fn apply_two_bone_ik_to_local_pose(
     }
 }
 
-fn eval_compiled_condition(
+pub(crate) fn eval_compiled_condition(
     expr: &CompiledConditionExpr,
     params: &[AnimParamLiteral],
     normalized_time: f32,

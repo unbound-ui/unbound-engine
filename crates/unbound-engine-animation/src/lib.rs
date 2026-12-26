@@ -7,6 +7,7 @@ pub mod gltf_loader;
 #[cfg(feature = "gpu-skinning")]
 pub mod gpu_bridge;
 pub mod graph_compiler;
+pub mod graph_runtime;
 pub mod graph_schema;
 pub mod graph_validator;
 pub mod ik;
@@ -52,6 +53,12 @@ pub use graph_compiler::{
     CompiledState, CompiledStateId, CompiledStateMachine, CompiledTransition, EmittedGraphEvent,
     StateMachineEvalState, compile_anim_graph, compute_structure_hash,
 };
+pub use graph_runtime::{
+    AnimGraphRuntime, AnimGraphRuntimeStepOutput, CrossFadeRuntime, E_AG_HOT_RELOAD_ORPHAN_STATE,
+    GraphHotReloadOrphanPolicy, HotReloadError, HotReloadReport, I_AG_HOT_RELOAD_CROSSFADE_ENDED,
+    I_AG_HOT_RELOAD_PARAM_DROPPED, I_AG_HOT_RELOAD_PARAM_RETYPED, NodePlaybackRuntime,
+    SampleCursorState, StateMachineRuntime, W_AG_HOT_RELOAD_ORPHAN_RESET,
+};
 pub use graph_schema::{
     ANIM_GRAPH_SCHEMA_VERSION, ANIM_GRAPH_STRUCTURE_HASH_DOMAIN, AnimGraphAsset, AnimGraphAssetDef,
     AnimGraphStateDef, AnimParamDef, AnimParamKind, AnimParamLiteral, BlackboardParamBindingDef,
@@ -86,7 +93,7 @@ pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,
 };
 pub use snapshot::{
-    AnimationTimeMachineParticipant, animation_world_state_hash_blake3,
+    AnimationTimeMachineParticipant, MAGIC_ANIM_GRAPH, animation_world_state_hash_blake3,
     capture_animation_world_snapshot_blob, restore_animation_world_snapshot_blob,
 };
 pub use state_machine::{

@@ -5,6 +5,7 @@ use unbound_engine_core::{
 };
 
 use crate::event_track::{AnimEventPayload, AnimNotifyPhase};
+use crate::graph_runtime::AnimGraphRuntime;
 use crate::mixer::{AnimationPlayer, FiredAnimationEvent, LayerBlendMode, PlaybackMode};
 use crate::pose::{BoneSocketSet, SkeletonPose};
 use crate::root_motion::{RootMotionConfig, RootMotionDelta};
@@ -57,6 +58,7 @@ pub struct AnimatedSkeleton {
     pub last_root_motion: RootMotionDelta,
     pub state_machine: Option<AnimStateMachine>,
     pub state_machine_layer: usize,
+    pub anim_graph: Option<AnimGraphRuntime>,
     pie_snapshot: Option<Box<AnimatedSkeletonPieSnapshot>>,
 }
 
@@ -74,6 +76,7 @@ impl AnimatedSkeleton {
             last_root_motion: RootMotionDelta::ZERO,
             state_machine: None,
             state_machine_layer: 0,
+            anim_graph: None,
             pie_snapshot: None,
         }
     }
@@ -124,6 +127,25 @@ impl AnimatedSkeleton {
         self.state_machine_layer = layer_index;
     }
 
+    #[must_use]
+    pub fn with_anim_graph(mut self, anim_graph: AnimGraphRuntime) -> Self {
+        self.anim_graph = Some(anim_graph);
+        self
+    }
+
+    #[must_use]
+    pub const fn anim_graph(&self) -> Option<&AnimGraphRuntime> {
+        self.anim_graph.as_ref()
+    }
+
+    pub const fn anim_graph_mut(&mut self) -> Option<&mut AnimGraphRuntime> {
+        self.anim_graph.as_mut()
+    }
+
+    pub fn set_anim_graph(&mut self, anim_graph: Option<AnimGraphRuntime>) {
+        self.anim_graph = anim_graph;
+    }
+
     pub fn take_root_motion(&mut self) -> RootMotionDelta {
         let delta = self.last_root_motion;
         self.last_root_motion = RootMotionDelta::ZERO;
@@ -140,6 +162,9 @@ impl AnimatedSkeleton {
         if let Some(sm) = self.state_machine.as_mut() {
             sm.capture_pie_snapshot();
         }
+        if let Some(graph) = self.anim_graph.as_mut() {
+            graph.capture_pie_snapshot();
+        }
     }
 
     pub fn restore_pie_snapshot(&mut self) {
@@ -151,6 +176,9 @@ impl AnimatedSkeleton {
         }
         if let Some(sm) = self.state_machine.as_mut() {
             sm.restore_pie_snapshot();
+        }
+        if let Some(graph) = self.anim_graph.as_mut() {
+            graph.restore_pie_snapshot();
         }
     }
 
@@ -166,6 +194,9 @@ impl AnimatedSkeleton {
         self.last_root_motion = RootMotionDelta::ZERO;
         if let Some(sm) = self.state_machine.as_mut() {
             sm.reset_pie_state();
+        }
+        if let Some(graph) = self.anim_graph.as_mut() {
+            ended.extend(graph.reset_pie_state_with_events(self.player.clips(), &self.skeleton));
         }
         ended
     }
@@ -203,6 +234,10 @@ impl AnimatedSkeleton {
                 hasher.write_bytes(&sm.state_hash());
             }
             None => hasher.write_bool(false),
+        }
+        if let Some(graph) = self.anim_graph.as_ref() {
+            hasher.write_bytes(b"ANGP");
+            hasher.write_bytes(&graph.blake3_state_hash());
         }
         hasher.finalize()
     }
@@ -341,6 +376,10 @@ pub fn animation_runtime_state_hash(world: &World) -> u64 {
             if let Some(sm) = anim.state_machine.as_ref().filter(|sm| !sm.is_empty()) {
                 hasher.write_u64(anim.state_machine_layer as u64);
                 hasher.write_bytes(&sm.state_hash());
+            }
+            if let Some(graph) = anim.anim_graph.as_ref() {
+                hasher.write_bytes(b"ANGP");
+                hasher.write_bytes(&graph.blake3_state_hash());
             }
         }
     }
@@ -528,22 +567,37 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
                 last_root_motion,
                 state_machine,
                 state_machine_layer,
+                anim_graph,
                 ..
             } = &mut *anim;
 
-            if let Some(sm) = state_machine.as_mut() {
-                step_state_machine_into_player(sm, *state_machine_layer, dt, player);
-            }
+            if let Some(graph) = anim_graph.as_mut() {
+                let output = graph.step_fixed(
+                    skeleton,
+                    player.clips(),
+                    dt,
+                    root_world,
+                    *root_motion_config,
+                );
+                let _ = pose.commit_fixed_local_poses(skeleton, &output.local_poses);
+                pose.evaluate(skeleton, root_world);
+                *last_root_motion = output.root_motion;
+                scratch.pending_events.extend(output.fired_events);
+            } else {
+                if let Some(sm) = state_machine.as_mut() {
+                    step_state_machine_into_player(sm, *state_machine_layer, dt, player);
+                }
 
-            if let Ok(rm_delta) = player.step_fixed_into(
-                dt,
-                skeleton,
-                pose,
-                root_world,
-                *root_motion_config,
-                &mut scratch.pending_events,
-            ) {
-                *last_root_motion = rm_delta;
+                if let Ok(rm_delta) = player.step_fixed_into(
+                    dt,
+                    skeleton,
+                    pose,
+                    root_world,
+                    *root_motion_config,
+                    &mut scratch.pending_events,
+                ) {
+                    *last_root_motion = rm_delta;
+                }
             }
             let _ = sockets.update_all(skeleton, pose);
         }
