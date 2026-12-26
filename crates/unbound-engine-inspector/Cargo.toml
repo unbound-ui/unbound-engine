@@ -5,12 +5,13 @@ edition.workspace = true
 
 [features]
 default = []
-debug-overlay = ["dep:unbound-3d-host", "dep:unbound-3d-ui"]
+debug-overlay = ["dep:unbound-3d-host", "dep:unbound-3d-ui", "dep:unbound-engine-persist"]
 editor = ["debug-overlay"]
 
 [dependencies]
 unbound-engine-core = { workspace = true }
 unbound-engine-assets = { workspace = true }
+unbound-engine-persist = { workspace = true, optional = true }
 unbound-3d-render = { workspace = true }
 unbound-3d-host = { workspace = true, optional = true }
 unbound-3d-ui = { workspace = true, optional = true }

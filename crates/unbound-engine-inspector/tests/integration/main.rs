@@ -2,6 +2,8 @@
 mod editor_pie_passthrough;
 mod live_ctl;
 mod repro_and_filtering;
+#[cfg(feature = "editor")]
+mod scene_edit_and_asset_browser;
 mod timeline_compression_and_export;
 
 use unbound_engine_assets::{ComponentRegistry, SerializedFieldValue};

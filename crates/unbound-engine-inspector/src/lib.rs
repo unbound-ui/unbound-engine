@@ -13,9 +13,13 @@ pub mod undo;
 pub mod overlay;
 
 #[cfg(feature = "editor")]
+pub mod asset_browser;
+#[cfg(feature = "editor")]
 pub mod controller;
 #[cfg(feature = "editor")]
 pub mod editor;
+#[cfg(feature = "editor")]
+pub mod scene_edit;
 
 pub use bisect::{
     DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS, DivergenceReport, EntityComponentDiff,
@@ -76,6 +80,12 @@ pub use unbound_3d_ui::{
 };
 
 #[cfg(feature = "editor")]
+pub use asset_browser::{
+    AssetBrowserDataSource, AssetBrowserEntry, AssetBrowserFilter, AssetBrowserPanel,
+    InMemoryAssetBrowserDataSource,
+};
+
+#[cfg(feature = "editor")]
 pub use controller::{
     EditorController, EditorHealth, EditorPieExitSummary, EntityBounds, PlayStepGateOutcome,
     ViewportEntityObservation, ViewportObservationSnapshot,
@@ -87,6 +97,12 @@ pub use editor::{
     DOCK_CONTENT_VIEWPORT, EditorDockLayout, EditorShell, EditorShortcutRouter,
     EditorViewportShell, EntityEditorFlags, HIERARCHY_ACTION_LOCK, HIERARCHY_ACTION_VISIBILITY,
     InspectorPropertyPanel, PropertyRowBinding, SceneHierarchyPanel,
+};
+
+#[cfg(feature = "editor")]
+pub use scene_edit::{
+    SceneEditCommand, SceneEditError, SceneEditSession, SceneReloadOutcome,
+    compute_prefab_override_diff,
 };
 
 #[must_use]
