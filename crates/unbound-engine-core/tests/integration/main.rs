@@ -1,3 +1,4 @@
+mod e3_gameplay_primitives;
 mod w4_core_stress;
 mod w5_command_buffer_and_hierarchy;
 mod w5_core_stress;

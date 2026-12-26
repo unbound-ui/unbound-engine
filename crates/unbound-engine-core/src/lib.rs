@@ -5,10 +5,13 @@ pub mod dirty;
 pub mod ecs;
 pub mod events;
 pub mod flags;
+pub mod fsm;
 pub mod hash;
 pub mod hierarchy;
+pub mod hitstop;
 pub mod inspect;
 pub mod math;
+pub mod modifier;
 pub mod parallel;
 pub mod perf;
 pub mod pie;
@@ -16,6 +19,7 @@ pub mod resources;
 pub mod rng;
 pub mod spatial;
 pub mod time;
+pub mod timer;
 
 pub use app::{
     DuplicateSystemDiagnostic, EngineApp, FrameReport, Plugin, ScheduleDiagnostics, Stage, System,
@@ -37,6 +41,10 @@ pub use events::{
     EventQueue, EventReaderCursor, EventRegistry,
 };
 pub use flags::EntityFlags;
+pub use fsm::{
+    DEFAULT_FSM_TRACE_CAPACITY, FsmError, FsmEvent, FsmState, GuardFn, StateHookFn, StateMachine,
+    TransitionHookFn, TransitionOutcome, TransitionRecord,
+};
 pub use hash::{
     Blake3Hasher, DeterministicHasher, HashLayer, LayerHashDiff, LayeredWorldHash,
     WorldHashDiagnostic, blake3_hash, canonical_f32_bits, canonical_f64_bits, hash_rng_clock,
@@ -46,12 +54,19 @@ pub use hierarchy::{
     Children, EntityHierarchy, HierarchyCleanupPolicy, HierarchyError, Parent, despawn_recursive,
     propagate_transforms, remove_parent, set_parent,
 };
+pub use hitstop::{
+    HitstopDecay, HitstopError, HitstopRequest, LayeredTimeScale, TimeGroup, TimeScaleStepReport,
+};
 pub use inspect::{
     FieldKind, FieldMeta, FieldValue, InspectError, InspectField, Inspectable, NumericRange,
 };
 pub use math::{
     EulerRot, GlobalTransform, Mat3, Mat4, PreviousTransform, Quat, Transform, Vec2, Vec3, Vec4,
     lerp_angle,
+};
+pub use modifier::{
+    GameplayTag, GameplayTagSet, ModifierError, ModifierId, ModifierOp, StatId, StatModifier,
+    StatSet,
 };
 pub use parallel::{DEFAULT_PARALLEL_THRESHOLD, par_for_each_mut, par_map_deterministic};
 pub use perf::{
@@ -70,5 +85,9 @@ pub use time::{
     DEFAULT_FIXED_DT, DEFAULT_MAX_FRAME_DT, DEFAULT_MAX_SUBSTEPS, FixedStepAccumulator,
     FixedTimestepClock, MAX_ALLOWED_SUBSTEPS, MAX_TIME_SCALE, SubstepConfig, SubstepReport,
     TimeContext, TimeScale,
+};
+pub use timer::{
+    CooldownEntry, CooldownPool, DeterministicTimer, MAX_TIMER_TRIGGERS_PER_TICK, TimerError,
+    TimerEvent, TimerId, TimerMode, TimerPool,
 };
 pub use unbound_engine_macros::Inspectable;
