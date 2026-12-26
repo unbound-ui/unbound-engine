@@ -1679,6 +1679,13 @@ impl BlueprintCommandBuffer {
         self.sort_deterministic();
         std::mem::take(&mut self.commands)
     }
+
+    /// Sorts deterministically and drains commands in place while preserving
+    /// the underlying buffer capacity across steady-state ticks.
+    pub fn drain_sorted_iter(&mut self) -> std::vec::Drain<'_, BlueprintCommand> {
+        self.sort_deterministic();
+        self.commands.drain(..)
+    }
 }
 
 /// Runtime trigger event fed into Phase 3 blueprint evaluation.
@@ -1739,6 +1746,20 @@ impl BlueprintTriggerInput {
         emitted: &[EmittedGraphEvent],
     ) -> Vec<Self> {
         let mut out = Vec::with_capacity(emitted.len() * 2);
+        Self::push_from_emitted_graph_events(entity, sim_tick, graph, emitted, &mut out);
+        out
+    }
+
+    /// Appends trigger inputs derived from emitted animation graph events into
+    /// a caller-owned buffer so steady-state ticks can reuse capacity.
+    pub fn push_from_emitted_graph_events(
+        entity: Entity,
+        sim_tick: u64,
+        graph: &CompiledAnimGraph,
+        emitted: &[EmittedGraphEvent],
+        out: &mut Vec<Self>,
+    ) {
+        out.reserve(emitted.len() * 2);
         for ev in emitted {
             if let Some(sm) = graph.state_machine(ev.machine_id) {
                 let state_ev = if ev.is_enter {
@@ -1768,7 +1789,6 @@ impl BlueprintTriggerInput {
                 },
             });
         }
-        out
     }
 }
 
@@ -1876,12 +1896,82 @@ pub fn project_blackboard_to_anim_graph(
     applied
 }
 
+#[derive(Debug, Default)]
+struct EventBlueprintScratch {
+    current_round: Vec<(u64, Entity, Vec<BlueprintTriggerEvent>)>,
+    next_round: Vec<(u64, Entity, Vec<BlueprintTriggerEvent>)>,
+    event_vec_pool: Vec<Vec<BlueprintTriggerEvent>>,
+    rules_fired_by_entity: Vec<(u64, usize)>,
+    cmds_emitted_by_entity: Vec<(u64, usize)>,
+    dispatch_audio: Vec<AudioCommandEvent>,
+    dispatch_haptics: Vec<(u64, HapticCommand)>,
+    dispatch_impulses: Vec<(Entity, Vec3)>,
+}
+
+impl Clone for EventBlueprintScratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl EventBlueprintScratch {
+    fn clear_for_tick(&mut self) {
+        Self::recycle_round(&mut self.current_round, &mut self.event_vec_pool);
+        Self::recycle_round(&mut self.next_round, &mut self.event_vec_pool);
+        self.rules_fired_by_entity.clear();
+        self.cmds_emitted_by_entity.clear();
+    }
+
+    fn clear_dispatch(&mut self) {
+        self.dispatch_audio.clear();
+        self.dispatch_haptics.clear();
+        self.dispatch_impulses.clear();
+    }
+
+    fn recycle_round(
+        round: &mut Vec<(u64, Entity, Vec<BlueprintTriggerEvent>)>,
+        pool: &mut Vec<Vec<BlueprintTriggerEvent>>,
+    ) {
+        for (_, _, mut events) in round.drain(..) {
+            events.clear();
+            pool.push(events);
+        }
+    }
+
+    fn push_round_event(
+        round: &mut Vec<(u64, Entity, Vec<BlueprintTriggerEvent>)>,
+        pool: &mut Vec<Vec<BlueprintTriggerEvent>>,
+        entity_bits: u64,
+        entity: Entity,
+        event: BlueprintTriggerEvent,
+    ) {
+        match round.binary_search_by_key(&entity_bits, |(bits, _, _)| *bits) {
+            Ok(idx) => round[idx].2.push(event),
+            Err(idx) => {
+                let mut events = pool.pop().unwrap_or_default();
+                events.push(event);
+                round.insert(idx, (entity_bits, entity, events));
+            }
+        }
+    }
+
+    fn counter_mut(counters: &mut Vec<(u64, usize)>, entity_bits: u64) -> &mut usize {
+        match counters.binary_search_by_key(&entity_bits, |(bits, _)| *bits) {
+            Ok(idx) => &mut counters[idx].1,
+            Err(idx) => {
+                counters.insert(idx, (entity_bits, 0));
+                &mut counters[idx].1
+            }
+        }
+    }
+}
+
 /// Deterministic EventBlueprint runtime with bounded evaluation, `ANBP`
 /// TimeMachine snapshot codec, PIE restoration, and `.replay`-locked hot reload.
 #[derive(Debug, Clone)]
 pub struct EventBlueprintRuntime {
     compiled: CompiledEventBlueprint,
-    last_fired_tick: BTreeMap<(u64, String), u64>,
+    last_fired_tick: BTreeMap<u64, BTreeMap<String, u64>>,
     pending_bt_signals: BTreeMap<u64, Vec<String>>,
     pending_anim_params: BTreeMap<u64, Vec<(String, AnimParamLiteral)>>,
     pending_anim_triggers: BTreeMap<u64, Vec<String>>,
@@ -1900,6 +1990,7 @@ pub struct EventBlueprintRuntime {
     hot_reload_rejected_count: u64,
     hot_reload_deferred_count: u64,
     pie_snapshot: Option<Vec<u8>>,
+    scratch: EventBlueprintScratch,
 }
 
 impl EventBlueprintRuntime {
@@ -1926,6 +2017,7 @@ impl EventBlueprintRuntime {
             hot_reload_rejected_count: 0,
             hot_reload_deferred_count: 0,
             pie_snapshot: None,
+            scratch: EventBlueprintScratch::default(),
         }
     }
 
@@ -2098,13 +2190,18 @@ impl EventBlueprintRuntime {
     ) -> BlueprintHotReloadOutcome {
         let mut preserved = 0_usize;
         let mut dropped = 0_usize;
-        let mut next_cooldowns = BTreeMap::new();
-        for ((entity_bits, rule_id), tick) in &self.last_fired_tick {
-            if compiled_next.contains_rule(rule_id) {
-                next_cooldowns.insert((*entity_bits, rule_id.clone()), *tick);
-                preserved += 1;
-            } else {
-                dropped += 1;
+        let mut next_cooldowns: BTreeMap<u64, BTreeMap<String, u64>> = BTreeMap::new();
+        for (&entity_bits, rules) in &self.last_fired_tick {
+            for (rule_id, &tick) in rules {
+                if compiled_next.contains_rule(rule_id) {
+                    next_cooldowns
+                        .entry(entity_bits)
+                        .or_default()
+                        .insert(rule_id.clone(), tick);
+                    preserved += 1;
+                } else {
+                    dropped += 1;
+                }
             }
         }
         self.compiled = compiled_next;
@@ -2130,6 +2227,8 @@ impl EventBlueprintRuntime {
         self.blackboard_type_errors = 0;
         self.recent_traces.clear();
         self.runtime_diagnostics.clear();
+        self.scratch.clear_for_tick();
+        self.scratch.clear_dispatch();
     }
 
     /// Phase 3 bounded evaluation over a batch of trigger inputs for `sim_tick`.
@@ -2156,40 +2255,43 @@ impl EventBlueprintRuntime {
             ..BlueprintTickReport::default()
         };
 
-        let mut current_round: BTreeMap<u64, (Entity, Vec<BlueprintTriggerEvent>)> =
-            BTreeMap::new();
-        for input in inputs {
-            let bits = input.entity.to_bits().get();
-            current_round
-                .entry(bits)
-                .or_insert_with(|| (input.entity, Vec::new()))
-                .1
-                .push(input.event.clone());
+        if inputs.is_empty() {
+            buffer.sort_deterministic();
+            return report;
         }
 
-        let mut rules_fired_by_entity: BTreeMap<u64, usize> = BTreeMap::new();
-        let mut cmds_emitted_by_entity: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.clear_for_tick();
+
+        for input in inputs {
+            let bits = input.entity.to_bits().get();
+            EventBlueprintScratch::push_round_event(
+                &mut scratch.current_round,
+                &mut scratch.event_vec_pool,
+                bits,
+                input.entity,
+                input.event.clone(),
+            );
+        }
 
         for cascade_depth in 0..BP_MAX_CASCADE_DEPTH {
-            if current_round.is_empty() {
+            if scratch.current_round.is_empty() {
                 break;
             }
             report.cascade_rounds_used = cascade_depth + 1;
 
-            let mut next_round: BTreeMap<u64, (Entity, Vec<BlueprintTriggerEvent>)> =
-                BTreeMap::new();
-
-            for (&entity_bits, (entity, events)) in &current_round {
+            for &(entity_bits, entity, ref events) in &scratch.current_round {
                 for trigger_event in events {
                     for rule in self.compiled.rules() {
                         if !trigger_matches(&rule.trigger, trigger_event) {
                             continue;
                         }
 
-                        if let Some(&prev_tick) = self
-                            .last_fired_tick
-                            .get(&(entity_bits, rule.rule_id.clone()))
-                            && rule.cooldown_ticks > 0
+                        if rule.cooldown_ticks > 0
+                            && let Some(&prev_tick) = self
+                                .last_fired_tick
+                                .get(&entity_bits)
+                                .and_then(|rules| rules.get(rule.rule_id.as_str()))
                             && sim_tick.saturating_sub(prev_tick) < u64::from(rule.cooldown_ticks)
                         {
                             continue;
@@ -2199,7 +2301,7 @@ impl EventBlueprintRuntime {
 
                         let guard_passed = evaluate_condition(
                             &rule.guard,
-                            entities.get(entity),
+                            entities.get(&entity),
                             anim_graph,
                             trigger_event,
                         );
@@ -2220,7 +2322,10 @@ impl EventBlueprintRuntime {
                             continue;
                         }
 
-                        let fired_count = rules_fired_by_entity.entry(entity_bits).or_insert(0);
+                        let fired_count = EventBlueprintScratch::counter_mut(
+                            &mut scratch.rules_fired_by_entity,
+                            entity_bits,
+                        );
                         if *fired_count >= BP_MAX_RULES_FIRED_PER_ENTITY_PER_TICK {
                             report.command_budget_truncated = true;
                             self.truncated_command_count =
@@ -2252,14 +2357,21 @@ impl EventBlueprintRuntime {
                         *fired_count += 1;
                         report.rules_fired = report.rules_fired.saturating_add(1);
                         self.total_rules_fired = self.total_rules_fired.saturating_add(1);
-                        self.last_fired_tick
-                            .insert((entity_bits, rule.rule_id.clone()), sim_tick);
+                        let entity_cooldowns = self.last_fired_tick.entry(entity_bits).or_default();
+                        if let Some(slot) = entity_cooldowns.get_mut(rule.rule_id.as_str()) {
+                            *slot = sim_tick;
+                        } else {
+                            entity_cooldowns.insert(rule.rule_id.clone(), sim_tick);
+                        }
 
                         let mut emitted_for_rule = 0_u32;
                         let mut rule_truncated = false;
 
                         for (action_idx, action) in rule.actions.iter().enumerate() {
-                            let cmd_count = cmds_emitted_by_entity.entry(entity_bits).or_insert(0);
+                            let cmd_count = EventBlueprintScratch::counter_mut(
+                                &mut scratch.cmds_emitted_by_entity,
+                                entity_bits,
+                            );
                             if *cmd_count >= BP_MAX_COMMANDS_PER_ENTITY_PER_TICK {
                                 report.command_budget_truncated = true;
                                 rule_truncated = true;
@@ -2283,17 +2395,19 @@ impl EventBlueprintRuntime {
                             };
 
                             if let Some(cascade_ev) =
-                                apply_intra_tick_cascade_effect(entities, *entity, &cmd_kind)
+                                apply_intra_tick_cascade_effect(entities, entity, &cmd_kind)
                             {
-                                next_round
-                                    .entry(entity_bits)
-                                    .or_insert_with(|| (*entity, Vec::new()))
-                                    .1
-                                    .push(cascade_ev);
+                                EventBlueprintScratch::push_round_event(
+                                    &mut scratch.next_round,
+                                    &mut scratch.event_vec_pool,
+                                    entity_bits,
+                                    entity,
+                                    cascade_ev,
+                                );
                             }
 
                             buffer.push(BlueprintCommand {
-                                entity: *entity,
+                                entity,
                                 sim_tick,
                                 cascade_depth: cascade_depth as u8,
                                 rule_priority: rule.priority,
@@ -2325,10 +2439,10 @@ impl EventBlueprintRuntime {
                 }
             }
 
-            if cascade_depth + 1 == BP_MAX_CASCADE_DEPTH && !next_round.is_empty() {
+            if cascade_depth + 1 == BP_MAX_CASCADE_DEPTH && !scratch.next_round.is_empty() {
                 report.cascade_truncated = true;
                 self.truncated_cascade_count = self.truncated_cascade_count.saturating_add(1);
-                for &entity_bits in next_round.keys() {
+                for &(entity_bits, _, _) in &scratch.next_round {
                     push_cascade_budget_diagnostic(
                         &mut self.runtime_diagnostics,
                         self.compiled.blueprint_id(),
@@ -2342,9 +2456,15 @@ impl EventBlueprintRuntime {
                 break;
             }
 
-            current_round = next_round;
+            EventBlueprintScratch::recycle_round(
+                &mut scratch.current_round,
+                &mut scratch.event_vec_pool,
+            );
+            std::mem::swap(&mut scratch.current_round, &mut scratch.next_round);
         }
 
+        scratch.clear_for_tick();
+        self.scratch = scratch;
         buffer.sort_deterministic();
         report
     }
@@ -2363,11 +2483,14 @@ impl EventBlueprintRuntime {
         hasher.write_u64(self.truncated_command_count);
         hasher.write_u64(self.blackboard_type_errors);
 
-        hasher.write_u64(self.last_fired_tick.len() as u64);
-        for ((entity_bits, rule_id), &tick) in &self.last_fired_tick {
-            hasher.write_u64(*entity_bits);
-            hasher.write_str(rule_id);
-            hasher.write_u64(tick);
+        let cooldown_count: usize = self.last_fired_tick.values().map(BTreeMap::len).sum();
+        hasher.write_u64(cooldown_count as u64);
+        for (&entity_bits, rules) in &self.last_fired_tick {
+            for (rule_id, &tick) in rules {
+                hasher.write_u64(entity_bits);
+                hasher.write_str(rule_id);
+                hasher.write_u64(tick);
+            }
         }
 
         hasher.write_u64(self.pending_bt_signals.len() as u64);
@@ -2410,7 +2533,13 @@ impl EventBlueprintRuntime {
     /// Encodes the runtime state into an `ANBP` binary snapshot blob.
     #[must_use]
     pub fn encode_anbp_snapshot(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(128);
+        self.encode_anbp_snapshot_into(&mut out);
+        out
+    }
+
+    /// Appends the `ANBP` binary snapshot encoding into a caller-owned buffer.
+    pub fn encode_anbp_snapshot_into(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&MAGIC_EVENT_BP);
         out.extend_from_slice(&EVENT_BP_SNAPSHOT_VERSION.to_le_bytes());
         out.extend_from_slice(&self.compiled.structure_hash());
@@ -2421,11 +2550,14 @@ impl EventBlueprintRuntime {
         out.extend_from_slice(&self.truncated_command_count.to_le_bytes());
         out.extend_from_slice(&self.blackboard_type_errors.to_le_bytes());
 
-        out.extend_from_slice(&(self.last_fired_tick.len() as u32).to_le_bytes());
-        for ((entity_bits, rule_id), &tick) in &self.last_fired_tick {
-            out.extend_from_slice(&entity_bits.to_le_bytes());
-            encode_str(&mut out, rule_id);
-            out.extend_from_slice(&tick.to_le_bytes());
+        let cooldown_count: usize = self.last_fired_tick.values().map(BTreeMap::len).sum();
+        out.extend_from_slice(&(cooldown_count as u32).to_le_bytes());
+        for (&entity_bits, rules) in &self.last_fired_tick {
+            for (rule_id, &tick) in rules {
+                out.extend_from_slice(&entity_bits.to_le_bytes());
+                encode_str(out, rule_id);
+                out.extend_from_slice(&tick.to_le_bytes());
+            }
         }
 
         out.extend_from_slice(&(self.pending_bt_signals.len() as u32).to_le_bytes());
@@ -2433,7 +2565,7 @@ impl EventBlueprintRuntime {
             out.extend_from_slice(&entity_bits.to_le_bytes());
             out.extend_from_slice(&(signals.len() as u32).to_le_bytes());
             for sig in signals {
-                encode_str(&mut out, sig);
+                encode_str(out, sig);
             }
         }
 
@@ -2442,8 +2574,8 @@ impl EventBlueprintRuntime {
             out.extend_from_slice(&entity_bits.to_le_bytes());
             out.extend_from_slice(&(params.len() as u32).to_le_bytes());
             for (name, val) in params {
-                encode_str(&mut out, name);
-                encode_anim_param_literal(&mut out, *val);
+                encode_str(out, name);
+                encode_anim_param_literal(out, *val);
             }
         }
 
@@ -2452,17 +2584,15 @@ impl EventBlueprintRuntime {
             out.extend_from_slice(&entity_bits.to_le_bytes());
             out.extend_from_slice(&(triggers.len() as u32).to_le_bytes());
             for trig in triggers {
-                encode_str(&mut out, trig);
+                encode_str(out, trig);
             }
         }
 
         out.extend_from_slice(&(self.telemetry_records.len() as u32).to_le_bytes());
         for (tag, &count) in &self.telemetry_records {
-            encode_str(&mut out, tag);
+            encode_str(out, tag);
             out.extend_from_slice(&count.to_le_bytes());
         }
-
-        out
     }
 
     /// Decodes an `ANBP` binary snapshot blob into this runtime.
@@ -2496,12 +2626,15 @@ impl EventBlueprintRuntime {
         let blackboard_type_errors = reader.read_u64()?;
 
         let cooldown_len = reader.read_u32()? as usize;
-        let mut last_fired_tick = BTreeMap::new();
+        let mut last_fired_tick: BTreeMap<u64, BTreeMap<String, u64>> = BTreeMap::new();
         for _ in 0..cooldown_len {
             let entity_bits = reader.read_u64()?;
             let rule_id = reader.read_str()?;
             let tick = reader.read_u64()?;
-            last_fired_tick.insert((entity_bits, rule_id), tick);
+            last_fired_tick
+                .entry(entity_bits)
+                .or_default()
+                .insert(rule_id, tick);
         }
 
         let bt_map_len = reader.read_u32()? as usize;
@@ -2625,14 +2758,11 @@ pub fn dispatch_blueprint_commands_to_world(
     anim_graph: Option<&CompiledAnimGraph>,
     buffer: &mut BlueprintCommandBuffer,
 ) -> BlueprintDispatchSummary {
-    let commands = buffer.drain_sorted();
     let mut summary = BlueprintDispatchSummary::default();
 
-    let mut pending_audio: Vec<AudioCommandEvent> = Vec::new();
-    let mut pending_haptics: Vec<(u64, HapticCommand)> = Vec::new();
-    let mut pending_impulses: Vec<(Entity, Vec3)> = Vec::new();
+    runtime.scratch.clear_dispatch();
 
-    for cmd in commands {
+    for cmd in buffer.drain_sorted_iter() {
         summary.commands_dispatched = summary.commands_dispatched.saturating_add(1);
         let entity_bits = cmd.entity.to_bits().get();
 
@@ -2660,7 +2790,7 @@ pub fn dispatch_blueprint_commands_to_world(
                 }
                 let seq = runtime.audio_event_seq;
                 runtime.audio_event_seq = runtime.audio_event_seq.saturating_add(1);
-                pending_audio.push(AudioCommandEvent::play(cmd.sim_tick, seq, request));
+                runtime.scratch.dispatch_audio.push(AudioCommandEvent::play(cmd.sim_tick, seq, request));
             }
             BlueprintCommandKind::TriggerHaptic {
                 low_frequency,
@@ -2673,7 +2803,7 @@ pub fn dispatch_blueprint_commands_to_world(
                     high_frequency,
                     duration_ticks,
                 );
-                pending_haptics.push((cmd.sim_tick, haptic));
+                runtime.scratch.dispatch_haptics.push((cmd.sim_tick, haptic));
             }
             BlueprintCommandKind::ApplyImpulse {
                 impulse,
@@ -2687,7 +2817,7 @@ pub fn dispatch_blueprint_commands_to_world(
                 } else {
                     raw
                 };
-                pending_impulses.push((cmd.entity, world_impulse));
+                runtime.scratch.dispatch_impulses.push((cmd.entity, world_impulse));
             }
             BlueprintCommandKind::RecordTelemetry { tag } => {
                 let counter = runtime.telemetry_records.entry(tag).or_insert(0);
@@ -2767,28 +2897,32 @@ pub fn dispatch_blueprint_commands_to_world(
         }
     }
 
-    for audio_ev in pending_audio {
+    for audio_ev in runtime.scratch.dispatch_audio.drain(..) {
         ctx.events.send(audio_ev);
         summary.audio_commands_emitted = summary.audio_commands_emitted.saturating_add(1);
     }
 
-    if !pending_haptics.is_empty()
+    if !runtime.scratch.dispatch_haptics.is_empty()
         && let Some(input) = ctx.resources.get_mut::<InputRuntime>()
     {
-        for (tick, command) in pending_haptics {
+        for (tick, command) in runtime.scratch.dispatch_haptics.drain(..) {
             input.submit_haptic(tick, command);
             summary.haptics_submitted = summary.haptics_submitted.saturating_add(1);
         }
+    } else {
+        runtime.scratch.dispatch_haptics.clear();
     }
 
-    if !pending_impulses.is_empty()
+    if !runtime.scratch.dispatch_impulses.is_empty()
         && let Some(physics) = ctx.resources.get_mut::<PhysicsWorld>()
     {
-        for (entity, impulse) in pending_impulses {
+        for (entity, impulse) in runtime.scratch.dispatch_impulses.drain(..) {
             if physics.apply_impulse(entity, impulse).is_ok() {
                 summary.impulses_applied = summary.impulses_applied.saturating_add(1);
             }
         }
+    } else {
+        runtime.scratch.dispatch_impulses.clear();
     }
 
     summary

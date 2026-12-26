@@ -206,14 +206,24 @@ impl NetFrameInputs {
 
     #[must_use]
     pub fn encode_deterministic(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let estimated = 1 + self
+            .players
+            .values()
+            .map(|input| 2 + input.len())
+            .sum::<usize>();
+        let mut out = Vec::with_capacity(estimated);
+        self.encode_deterministic_into(&mut out);
+        out
+    }
+
+    /// Appends the deterministic wire encoding of frame inputs into `out`.
+    pub fn encode_deterministic_into(&self, out: &mut Vec<u8>) {
         out.push(self.players.len() as u8);
         for (&player, input) in &self.players {
             out.push(player.0);
             out.push(input.len() as u8);
             out.extend_from_slice(input.as_slice());
         }
-        out
     }
 
     pub fn decode_deterministic(bytes: &[u8]) -> Result<Self, NetBridgeError> {
@@ -255,14 +265,69 @@ impl NetFrameInputs {
     pub fn to_action_snapshot(&self, tick: u64) -> ActionSnapshot {
         let mut snapshot = ActionSnapshot::new(tick, InputSourceKind::KeyboardMouse);
         for (&player, input) in &self.players {
-            let len_action = ActionId::from_name(&format!("net_p{}_len", player.0));
-            snapshot.set(len_action, ActionValue::Axis1D(input.len() as f32));
-            for (idx, &byte) in input.as_slice().iter().enumerate() {
-                let byte_action = ActionId::from_name(&format!("net_p{}_b{idx}", player.0));
-                snapshot.set(byte_action, ActionValue::Axis1D(f32::from(byte)));
-            }
+            write_player_input_to_action_snapshot(&mut snapshot, player, input.as_slice());
         }
         snapshot
+    }
+}
+
+fn push_ascii_decimal(buf: &mut [u8], pos: &mut usize, mut value: usize) {
+    let mut digits = [0_u8; 20];
+    let mut len = 0_usize;
+    loop {
+        digits[len] = b'0' + (value % 10) as u8;
+        len += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    while len > 0 {
+        len -= 1;
+        buf[*pos] = digits[len];
+        *pos += 1;
+    }
+}
+
+fn format_player_len_action(player: NetPlayerHandle) -> ActionId {
+    let mut buf = [0_u8; 24];
+    let mut pos = 0_usize;
+    buf[pos..pos + 5].copy_from_slice(b"net_p");
+    pos += 5;
+    push_ascii_decimal(&mut buf, &mut pos, usize::from(player.0));
+    buf[pos..pos + 4].copy_from_slice(b"_len");
+    pos += 4;
+    let name = std::str::from_utf8(&buf[..pos]).unwrap_or("net_p0_len");
+    ActionId::from_name(name)
+}
+
+fn format_player_byte_action(player: NetPlayerHandle, idx: usize) -> ActionId {
+    let mut buf = [0_u8; 32];
+    let mut pos = 0_usize;
+    buf[pos..pos + 5].copy_from_slice(b"net_p");
+    pos += 5;
+    push_ascii_decimal(&mut buf, &mut pos, usize::from(player.0));
+    buf[pos..pos + 2].copy_from_slice(b"_b");
+    pos += 2;
+    push_ascii_decimal(&mut buf, &mut pos, idx);
+    let name = std::str::from_utf8(&buf[..pos]).unwrap_or("net_p0_b0");
+    ActionId::from_name(name)
+}
+
+fn write_player_input_to_action_snapshot(
+    snapshot: &mut ActionSnapshot,
+    player: NetPlayerHandle,
+    bytes: &[u8],
+) {
+    snapshot.set(
+        format_player_len_action(player),
+        ActionValue::Axis1D(bytes.len() as f32),
+    );
+    for (idx, &byte) in bytes.iter().enumerate() {
+        snapshot.set(
+            format_player_byte_action(player, idx),
+            ActionValue::Axis1D(f32::from(byte)),
+        );
     }
 }
 
@@ -523,6 +588,7 @@ pub struct InMemoryBridgeNetSim {
     profile: InMemoryBridgeLinkProfile,
     queue: BTreeMap<(u64, u64), ScheduledBridgePacket>,
     stats: InMemoryBridgeNetStats,
+    ready_keys_scratch: Vec<(u64, u64)>,
 }
 
 impl InMemoryBridgeNetSim {
@@ -535,6 +601,7 @@ impl InMemoryBridgeNetSim {
             profile,
             queue: BTreeMap::new(),
             stats: InMemoryBridgeNetStats::default(),
+            ready_keys_scratch: Vec::new(),
         })
     }
 
@@ -613,16 +680,18 @@ impl NetBridgeTransport for InMemoryBridgeNetSim {
     }
 
     fn poll_recv(&mut self, to: NetPlayerHandle) -> Vec<NetBridgePacket> {
-        let ready_keys: Vec<(u64, u64)> = self
-            .queue
-            .iter()
-            .take_while(|((deliver_tick, _), _)| *deliver_tick <= self.sim_tick)
-            .filter(|(_, item)| item.to == to)
-            .map(|(&key, _)| key)
-            .collect();
+        self.ready_keys_scratch.clear();
+        for (&key, item) in &self.queue {
+            if key.0 > self.sim_tick {
+                break;
+            }
+            if item.to == to {
+                self.ready_keys_scratch.push(key);
+            }
+        }
 
-        let mut delivered = Vec::with_capacity(ready_keys.len());
-        for key in ready_keys {
+        let mut delivered = Vec::with_capacity(self.ready_keys_scratch.len());
+        for &key in &self.ready_keys_scratch {
             if let Some(item) = self.queue.remove(&key) {
                 self.stats.packets_delivered = self.stats.packets_delivered.saturating_add(1);
                 delivered.push(item.packet);
@@ -768,11 +837,11 @@ impl PeerChannelState {
         true
     }
 
-    fn last_confirmed_at_or_before(&self, tick: u64) -> NetBridgeInputBytes {
+    fn last_confirmed_slice_at_or_before(&self, tick: u64) -> &[u8] {
         self.confirmed_inputs
             .range(..=tick)
             .next_back()
-            .map_or_else(NetBridgeInputBytes::empty, |(_, input)| input.clone())
+            .map_or(&[], |(_, input)| input.as_slice())
     }
 
     fn prune_below(&mut self, min_tick: u64) {
@@ -808,6 +877,9 @@ pub struct RollbackTimeMachineBridge {
     outbound: Vec<(NetPlayerHandle, NetBridgePacket)>,
     events: Vec<NetBridgeEvent>,
     stats: NetBridgeStats,
+    encoded_input_scratch: Vec<u8>,
+    redundant_targets_scratch: Vec<(NetPlayerHandle, Option<u64>, u64)>,
+    layered_reconcile_scratch: Vec<((NetPlayerHandle, u64), LayeredWorldHash)>,
 }
 
 impl RollbackTimeMachineBridge {
@@ -864,6 +936,11 @@ impl RollbackTimeMachineBridge {
             outbound: Vec::new(),
             events: Vec::new(),
             stats,
+            encoded_input_scratch: Vec::with_capacity(
+                1 + usize::from(config.player_count) * (2 + MAX_NET_BRIDGE_INPUT_BYTES),
+            ),
+            redundant_targets_scratch: Vec::with_capacity(usize::from(config.player_count)),
+            layered_reconcile_scratch: Vec::new(),
         })
     }
 
@@ -941,10 +1018,9 @@ impl RollbackTimeMachineBridge {
     }
 
     pub fn flush_outbound<T: NetBridgeTransport>(&mut self, transport: &mut T) -> usize {
-        let packets = self.drain_outbound();
-        let count = packets.len();
+        let count = self.outbound.len();
         let from = self.config.local_player;
-        for (to, packet) in packets {
+        for (to, packet) in self.outbound.drain(..) {
             transport.send(from, to, packet);
         }
         count
@@ -1095,9 +1171,8 @@ impl RollbackTimeMachineBridge {
         }
 
         let tick = self.next_tick;
-        let frame_inputs = self.build_frame_inputs(tick, true);
-        let encoded = frame_inputs.encode_deterministic();
-        let world_hash = driver.step_tick(tick, Some(&encoded))?;
+        self.encode_frame_inputs_into_scratch(tick, true);
+        let world_hash = driver.step_tick(tick, Some(&self.encoded_input_scratch))?;
         let snapshot = driver.capture_keyframe(tick)?;
         self.snapshot_window.store(snapshot);
         self.local_world_hashes.insert(tick, world_hash);
@@ -1223,20 +1298,18 @@ impl RollbackTimeMachineBridge {
             return;
         }
         let max_window = u64::from(DEFAULT_NET_BRIDGE_REDUNDANT_WINDOW);
-        let targets: Vec<(NetPlayerHandle, Option<u64>, u64)> = self
-            .peers
-            .iter()
-            .filter(|&(&player, _)| player != local)
-            .map(|(&player, peer)| {
-                (
+        self.redundant_targets_scratch.clear();
+        for (&player, peer) in &self.peers {
+            if player != local {
+                self.redundant_targets_scratch.push((
                     player,
                     peer.last_acked_local_tick,
                     peer.contiguous_confirmed_tick,
-                )
-            })
-            .collect();
+                ));
+            }
+        }
 
-        for (remote, remote_acked_local, remote_contiguous) in targets {
+        for &(remote, remote_acked_local, remote_contiguous) in &self.redundant_targets_scratch {
             let start_tick = match remote_acked_local {
                 Some(acked) => acked.saturating_add(1),
                 None => latest_local_tick
@@ -1250,7 +1323,8 @@ impl RollbackTimeMachineBridge {
                         .max(1),
                 )
                 .min(latest_local_tick);
-            let mut entries = Vec::new();
+            let span = latest_local_tick.saturating_sub(clamped_start) as usize + 1;
+            let mut entries = Vec::with_capacity(span);
             for tick in clamped_start..=latest_local_tick {
                 if let Some(input) = local_peer.confirmed_inputs.get(&tick) {
                     entries.push((tick, input.clone()));
@@ -1304,14 +1378,12 @@ impl RollbackTimeMachineBridge {
         let snapshot = self
             .snapshot_window
             .get(restore_tick)
-            .cloned()
             .ok_or(NetBridgeError::MissingSnapshot { tick: restore_tick })?;
-        driver.restore_keyframe(&snapshot)?;
+        driver.restore_keyframe(snapshot)?;
 
         for tick in mispredicted_tick..=last_simulated {
-            let frame_inputs = self.build_frame_inputs(tick, true);
-            let encoded = frame_inputs.encode_deterministic();
-            let world_hash = driver.step_tick(tick, Some(&encoded))?;
+            self.encode_frame_inputs_into_scratch(tick, true);
+            let world_hash = driver.step_tick(tick, Some(&self.encoded_input_scratch))?;
             let keyframe = driver.capture_keyframe(tick)?;
             self.snapshot_window.store(keyframe);
             self.local_world_hashes.insert(tick, world_hash);
@@ -1365,24 +1437,43 @@ impl RollbackTimeMachineBridge {
         None
     }
 
-    fn build_frame_inputs(&mut self, tick: u64, record_predictions: bool) -> NetFrameInputs {
-        let mut frame = NetFrameInputs::new();
+    fn encode_frame_inputs_into_scratch(&mut self, tick: u64, record_predictions: bool) {
+        self.encoded_input_scratch.clear();
+        self.encoded_input_scratch.push(self.peers.len() as u8);
         let local = self.config.local_player;
         for (&player, peer) in &self.peers {
+            self.encoded_input_scratch.push(player.0);
             if let Some(confirmed) = peer.confirmed_inputs.get(&tick) {
-                frame.insert(player, confirmed.clone());
+                let bytes = confirmed.as_slice();
+                self.encoded_input_scratch.push(bytes.len() as u8);
+                self.encoded_input_scratch.extend_from_slice(bytes);
                 if record_predictions && player != local {
                     self.predicted_inputs.remove(&(player, tick));
                 }
             } else {
-                let predicted = peer.last_confirmed_at_or_before(tick);
-                frame.insert(player, predicted.clone());
+                let bytes = peer.last_confirmed_slice_at_or_before(tick);
+                self.encoded_input_scratch.push(bytes.len() as u8);
+                self.encoded_input_scratch.extend_from_slice(bytes);
                 if record_predictions && player != local {
+                    let predicted = NetBridgeInputBytes {
+                        bytes: bytes.to_vec(),
+                    };
                     self.predicted_inputs.insert((player, tick), predicted);
                 }
             }
         }
-        frame
+    }
+
+    fn build_action_snapshot_for_tick(&self, tick: u64) -> ActionSnapshot {
+        let mut snapshot = ActionSnapshot::new(tick, InputSourceKind::KeyboardMouse);
+        for (&player, peer) in &self.peers {
+            let bytes = peer.confirmed_inputs.get(&tick).map_or_else(
+                || peer.last_confirmed_slice_at_or_before(tick),
+                NetBridgeInputBytes::as_slice,
+            );
+            write_player_input_to_action_snapshot(&mut snapshot, player, bytes);
+        }
+        snapshot
     }
 
     fn commit_confirmed_audit_frames(&mut self) -> Result<(), NetBridgeError> {
@@ -1397,9 +1488,9 @@ impl RollbackTimeMachineBridge {
             let Some(&layered_hash) = self.local_world_hashes.get(&tick) else {
                 break;
             };
-            let frame_inputs = self.build_frame_inputs(tick, false);
-            let encoded_inputs = frame_inputs.encode_deterministic();
-            self.audit_timeline.record_input(tick, encoded_inputs);
+            self.encode_frame_inputs_into_scratch(tick, false);
+            self.audit_timeline
+                .record_input(tick, self.encoded_input_scratch.clone());
             self.audit_timeline.record_tick_hash(tick, layered_hash)?;
 
             if self.audit_timeline.should_capture_keyframe(tick)
@@ -1408,7 +1499,7 @@ impl RollbackTimeMachineBridge {
                 let _ = self.audit_timeline.record_keyframe(snapshot)?;
             }
 
-            let action_snapshot = frame_inputs.to_action_snapshot(tick);
+            let action_snapshot = self.build_action_snapshot_for_tick(tick);
             self.tail_window.record_tick(&action_snapshot)?;
 
             if tick % self.config.checksum_interval_ticks == 0 {
@@ -1431,13 +1522,10 @@ impl RollbackTimeMachineBridge {
         let mut prefix = [0_u8; 8];
         prefix.copy_from_slice(&layered_hash.world_hash[..8]);
         let local = self.config.local_player;
-        let remotes: Vec<NetPlayerHandle> = self
-            .peers
-            .keys()
-            .copied()
-            .filter(|&player| player != local)
-            .collect();
-        for remote in remotes {
+        for &remote in self.peers.keys() {
+            if remote == local {
+                continue;
+            }
             self.outbound.push((
                 remote,
                 NetBridgePacket::ChecksumHeartbeat {
@@ -1452,13 +1540,7 @@ impl RollbackTimeMachineBridge {
 
     fn reconcile_confirmed_checksums(&mut self) -> Result<(), NetBridgeError> {
         let local = self.config.local_player;
-        let heartbeats: Vec<((NetPlayerHandle, u64), (u64, [u8; 8]))> = self
-            .remote_heartbeats
-            .iter()
-            .map(|(&k, &v)| (k, v))
-            .collect();
-
-        for ((remote, tick), (remote_u64, remote_prefix)) in heartbeats {
+        for (&(remote, tick), &(remote_u64, remote_prefix)) in &self.remote_heartbeats {
             if tick > self.committed_audit_tick {
                 continue;
             }
@@ -1493,45 +1575,55 @@ impl RollbackTimeMachineBridge {
             }
         }
 
-        let layered_entries: Vec<((NetPlayerHandle, u64), LayeredWorldHash)> = self
-            .remote_layered_hashes
-            .iter()
-            .map(|(&k, &v)| (k, v))
-            .collect();
-
-        for ((remote, tick), remote_layered) in layered_entries {
-            if tick > self.committed_audit_tick {
-                continue;
-            }
-            if self.reported_desyncs.contains(&(remote, tick)) {
-                continue;
-            }
-            let Some(&local_layered) = self.local_world_hashes.get(&tick) else {
-                continue;
-            };
-            let diagnostic = local_layered.diagnose_against(&remote_layered);
-            if !diagnostic.is_consistent() {
-                self.reported_desyncs.insert((remote, tick));
-                self.stats.desync_count = self.stats.desync_count.saturating_add(1);
-                let details = NetDesyncDetails {
-                    detected_tick: tick,
-                    remote_player: remote,
-                    local_hash: local_layered,
-                    remote_hash: remote_layered,
-                    diagnostic,
-                };
-                self.events
-                    .push(NetBridgeEvent::DesyncDetected(details.clone()));
-                if let Some(output_dir) = self.config.output_dir.clone() {
-                    let artifact = self.export_desync_bundle(&details, &output_dir)?;
-                    self.stats.bundles_exported = self.stats.bundles_exported.saturating_add(1);
-                    self.events
-                        .push(NetBridgeEvent::DesyncBundleExported(artifact));
-                }
-            }
+        if self.remote_layered_hashes.is_empty() {
+            return Ok(());
         }
 
-        Ok(())
+        let mut layered_entries = std::mem::take(&mut self.layered_reconcile_scratch);
+        layered_entries.clear();
+        for (&k, &v) in &self.remote_layered_hashes {
+            layered_entries.push((k, v));
+        }
+
+        let result = (|| -> Result<(), NetBridgeError> {
+            for &((remote, tick), remote_layered) in &layered_entries {
+                if tick > self.committed_audit_tick {
+                    continue;
+                }
+                if self.reported_desyncs.contains(&(remote, tick)) {
+                    continue;
+                }
+                let Some(&local_layered) = self.local_world_hashes.get(&tick) else {
+                    continue;
+                };
+                let diagnostic = local_layered.diagnose_against(&remote_layered);
+                if !diagnostic.is_consistent() {
+                    self.reported_desyncs.insert((remote, tick));
+                    self.stats.desync_count = self.stats.desync_count.saturating_add(1);
+                    let details = NetDesyncDetails {
+                        detected_tick: tick,
+                        remote_player: remote,
+                        local_hash: local_layered,
+                        remote_hash: remote_layered,
+                        diagnostic,
+                    };
+                    self.events
+                        .push(NetBridgeEvent::DesyncDetected(details.clone()));
+                    if let Some(output_dir) = self.config.output_dir.clone() {
+                        let artifact = self.export_desync_bundle(&details, &output_dir)?;
+                        self.stats.bundles_exported =
+                            self.stats.bundles_exported.saturating_add(1);
+                        self.events
+                            .push(NetBridgeEvent::DesyncBundleExported(artifact));
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        layered_entries.clear();
+        self.layered_reconcile_scratch = layered_entries;
+        result
     }
 
     fn collect_remote_checkpoints(&self, desync: &NetDesyncDetails) -> Vec<ReplayCheckpoint> {

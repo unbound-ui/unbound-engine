@@ -181,6 +181,7 @@ impl GameLiveCtlConfig {
 pub struct LiveCtlHostBridge {
     server: unbound_engine_inspector::live_ctl::LoopbackCtlServer,
     dispatcher: unbound_engine_inspector::LiveCtlDispatcher,
+    last_synced_tick: Option<u64>,
 }
 
 #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
@@ -198,7 +199,11 @@ impl LiveCtlHostBridge {
             inspector,
             config.dispatcher_config,
         );
-        Ok(Self { server, dispatcher })
+        Ok(Self {
+            server,
+            dispatcher,
+            last_synced_tick: None,
+        })
     }
 
     pub fn bind_ephemeral(
@@ -231,10 +236,15 @@ impl LiveCtlHostBridge {
         &mut self,
         app: &mut EngineApp,
     ) -> Result<usize, unbound_engine_inspector::CtlError> {
-        crate::assembly::sync_live_ctl_subsystems(app, &mut self.dispatcher);
+        let current_tick = app.tick();
+        if self.last_synced_tick != Some(current_tick) || self.server.active_client_count() > 0 {
+            crate::assembly::sync_live_ctl_subsystems(app, &mut self.dispatcher);
+            self.last_synced_tick = Some(current_tick);
+        }
         let processed = self.server.poll_and_pump(&mut self.dispatcher, app)?;
         if processed > 0 {
             crate::assembly::sync_live_ctl_subsystems(app, &mut self.dispatcher);
+            self.last_synced_tick = Some(app.tick());
         }
         Ok(processed)
     }
@@ -1006,7 +1016,7 @@ impl HoverWindowControlsState {
     }
 
     pub fn step_fade(&mut self, dt_secs: f32) -> (bool, bool) {
-        if !self.mounted || !dt_secs.is_finite() || dt_secs <= 0.0 {
+        if !self.mounted || !dt_secs.is_finite() || dt_secs <= 0.0 || !self.is_animating() {
             return (false, false);
         }
         let was_visible = self.is_visible();
