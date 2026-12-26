@@ -378,6 +378,40 @@ def _resolve_path_reference(
     return None
 
 
+def _find_markdown_inline_code_spans(line: str) -> list[tuple[int, int]]:
+    """Return (start, end) character index ranges of Markdown inline code spans."""
+    spans: list[tuple[int, int]] = []
+    idx = 0
+    length = len(line)
+    while idx < length:
+        if line[idx] != "`":
+            idx += 1
+            continue
+        tick_end = idx
+        while tick_end < length and line[tick_end] == "`":
+            tick_end += 1
+        tick_count = tick_end - idx
+        search_pos = tick_end
+        closing_start = -1
+        while search_pos < length:
+            next_tick = line.find("`", search_pos)
+            if next_tick == -1:
+                break
+            close_end = next_tick
+            while close_end < length and line[close_end] == "`":
+                close_end += 1
+            if close_end - next_tick == tick_count:
+                closing_start = next_tick
+                break
+            search_pos = close_end
+        if closing_start != -1:
+            spans.append((tick_end, closing_start))
+            idx = closing_start + tick_count
+        else:
+            idx = tick_end
+    return spans
+
+
 def check_replay_references(
     repo_root: pathlib.Path,
     discovered_replays: list[pathlib.Path],
@@ -431,6 +465,12 @@ def check_replay_references(
                 ):
                     continue
 
+            inline_code_spans = (
+                _find_markdown_inline_code_spans(line)
+                if (is_markdown and not in_fence)
+                else []
+            )
+
             # Track spans already matched by path-like references on this line.
             matched_spans: list[tuple[int, int]] = []
             for match in PATH_REPLAY_REF_RE.finditer(line):
@@ -442,8 +482,19 @@ def check_replay_references(
                 # Skip ephemeral build output paths (e.g. target/ci/candidate.replay).
                 if normalized_target.startswith("target/"):
                     continue
-                # Skip illustrative project-relative './...' CLI examples inside Markdown fences.
-                if is_markdown and in_fence and target.startswith("./"):
+                # Skip illustrative project-relative './...' CLI examples inside Markdown
+                # fenced code blocks or inline code spans, while still validating
+                # workspace-rooted fixture paths (e.g. './crates/...', './examples/...').
+                in_inline_code = any(
+                    s <= match.start(1) and match.end(1) <= e
+                    for s, e in inline_code_spans
+                )
+                if (
+                    is_markdown
+                    and (in_fence or in_inline_code)
+                    and target.startswith("./")
+                    and not normalized_target.startswith(("crates/", "examples/"))
+                ):
                     continue
                 key = (rel_source, line_no, target)
                 if key in seen_entries:
