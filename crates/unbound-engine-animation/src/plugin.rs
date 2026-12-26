@@ -187,7 +187,7 @@ impl AnimatedSkeleton {
     }
 
     pub fn reset_pie_state_with_events(&mut self) -> Vec<FiredAnimationEvent> {
-        let ended = self.player.reset_runtime_with_events();
+        let mut ended = self.player.reset_runtime_with_events();
         self.pose.reset_to_bind_pose(&self.skeleton, Mat4::IDENTITY);
         self.sockets.reset_runtime();
         let _ = self.sockets.update_all(&self.skeleton, &self.pose);

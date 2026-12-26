@@ -443,7 +443,7 @@ impl AnimGraphRuntime {
                             }
                             if let Some(rm_cfg) = root_motion_config {
                                 node_root_motions[node_idx] = extract_clip_root_motion(
-                                    clip, prev_time, next_time, *looping, rm_cfg,
+                                    clip, skeleton, rm_cfg, prev_time, step_dt, 1.0, *looping,
                                 );
                             }
                         }
@@ -472,6 +472,7 @@ impl AnimGraphRuntime {
                             *sync_mode,
                             *event_mode,
                             dt,
+                            skeleton,
                             clips,
                             root_motion_config,
                             normalized_phase,
@@ -504,6 +505,7 @@ impl AnimGraphRuntime {
                             *sync_mode,
                             *event_mode,
                             dt,
+                            skeleton,
                             clips,
                             root_motion_config,
                             normalized_phase,
@@ -726,7 +728,7 @@ impl AnimGraphRuntime {
                         |clip| clip.sample(skeleton, time, *looping),
                     );
                     if let Some(rm_cfg) = root_motion_config {
-                        strip_root_motion_from_pose(skeleton, &mut sampled, rm_cfg);
+                        strip_root_motion_from_pose(&mut sampled, skeleton, rm_cfg);
                     }
                     sampled
                 }
@@ -746,7 +748,7 @@ impl AnimGraphRuntime {
                         &bind_pose,
                     );
                     if let Some(rm_cfg) = root_motion_config {
-                        strip_root_motion_from_pose(skeleton, &mut blended, rm_cfg);
+                        strip_root_motion_from_pose(&mut blended, skeleton, rm_cfg);
                     }
                     blended
                 }
@@ -1562,6 +1564,7 @@ fn advance_blend_node_playback(
     sync_mode: BlendSyncMode,
     event_mode: BlendEventMode,
     dt: f32,
+    skeleton: &Skeleton,
     clips: &[AnimationClip],
     root_motion_config: Option<RootMotionConfig>,
     normalized_phase: &mut f32,
@@ -1655,7 +1658,8 @@ fn advance_blend_node_playback(
         }
 
         if let Some(rm_cfg) = root_motion_config {
-            let sample_rm = extract_clip_root_motion(clip, prev_time, next_time, true, rm_cfg);
+            let sample_rm =
+                extract_clip_root_motion(clip, skeleton, rm_cfg, prev_time, step_dt, 1.0, true);
             total_rm.accumulate(sample_rm.scaled(sanitize_unit_weight(w.weight)));
         }
     }
