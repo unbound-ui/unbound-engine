@@ -1,6 +1,7 @@
 mod adversarial_and_migration;
 mod atomic_saves_and_slots;
 mod diff_and_batch_audit;
+mod scene_prefab_schema;
 mod w5_autosave_recovery;
 
 use std::collections::BTreeMap;

@@ -1,11 +1,13 @@
 pub mod audit;
 pub mod canonical_ron;
 pub mod config;
+pub mod diagnostics;
 pub mod diff;
 pub mod envelope;
 pub mod error;
 pub mod id;
 pub mod save;
+pub mod scene;
 pub mod slot_manager;
 pub mod storage;
 
@@ -23,6 +25,10 @@ pub use canonical_ron::{
 pub use config::{
     DefId, DenseTable, ValidatableDb, ValidationError, ValidationErrorKind, ValidationReport,
     load_config_db, load_preferences_toml, parse_ron_strict, save_preferences_toml,
+};
+pub use diagnostics::{
+    DiagnosticLocation, DiagnosticSeverity, RonDiagnostic, RonDiagnosticReport, SafeSlotLoadReport,
+    diagnose_persist_error, load_slot_with_diagnostics, locate_token_in_ron, parse_ron_diagnosed,
 };
 pub use diff::{
     PersistDiffEntry, PersistDiffKind, PersistDiffReport, SnapshotDiff, SnapshotEntryDiff,
@@ -42,6 +48,12 @@ pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
 pub use save::{
     LoadedSave, MigrationOutcome, MigrationPlan, MigrationRegistry, MigrationReport,
     MigrationStepReport, SaveCodec, SaveData, SchemaMigrator,
+};
+pub use scene::{
+    ComponentData, ComponentOverride, FieldOverride, MAX_PREFAB_INHERITANCE_DEPTH, NodeOverride,
+    PREFAB_SCHEMA_VERSION, PrefabInstance, PrefabLibrary, PrefabTemplate, PropertyValue,
+    ResolvedNode, ResolvedScene, RonDocumentMigrator, SCENE_SCHEMA_VERSION, SceneDocument,
+    SceneNode, SceneTransform, extract_ron_schema_version,
 };
 pub use slot_manager::{
     AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, SLOT_KIND_TAG,
