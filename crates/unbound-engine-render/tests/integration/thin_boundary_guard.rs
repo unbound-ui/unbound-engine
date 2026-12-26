@@ -421,3 +421,47 @@ fn render_crate_reuses_exact_upstream_unbound_3d_r5_types() {
         TypeId::of::<unbound_3d_host::SharedWorldStatePool>()
     );
 }
+
+#[test]
+fn render_crate_reuses_exact_upstream_unbound_3d_r6_types() {
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::DdgiProbeRelocationConfig>(),
+        TypeId::of::<unbound_3d_pipelines::DdgiProbeRelocationConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::DdgiProbeStateSummary>(),
+        TypeId::of::<unbound_3d_pipelines::DdgiProbeStateSummary>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::DdgiIrradianceVolumeBinding>(),
+        TypeId::of::<unbound_3d_pipelines::DdgiIrradianceVolumeBinding>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::GpuDdgiIrradianceBinding>(),
+        TypeId::of::<unbound_3d_pipelines::GpuDdgiIrradianceBinding>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::SkyAtmosphereCouplingParams>(),
+        TypeId::of::<unbound_3d_pipelines::SkyAtmosphereCouplingParams>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::VolumetricCloudShadowConfig>(),
+        TypeId::of::<unbound_3d_pipelines::VolumetricCloudShadowConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::VolumetricCloudShadowProjection>(),
+        TypeId::of::<unbound_3d_pipelines::VolumetricCloudShadowProjection>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::VolumetricFogDdgiCouplingUniform>(),
+        TypeId::of::<unbound_3d_pipelines::VolumetricFogDdgiCouplingUniform>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::R6HiZMdiRuntime>(),
+        TypeId::of::<unbound_3d_pipelines::R6HiZMdiRuntime>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::R6VolumetricCloudShadowRuntime>(),
+        TypeId::of::<unbound_3d_pipelines::R6VolumetricCloudShadowRuntime>()
+    );
+}

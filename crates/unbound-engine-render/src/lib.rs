@@ -132,19 +132,30 @@ pub use unbound_3d_pipelines::sh9_bake::{
     bake_sh9_volume_cpu, cubemap_face_dir, sample_sh9_volume_cpu, sample_sh9_volumes_multi_cpu,
     sh9_volume_edge_weight_cpu, upload_sh9_volume,
 };
-pub use unbound_3d_pipelines::strategy::R5AssemblyConfig;
+pub use unbound_3d_pipelines::strategy::{
+    R5AssemblyConfig, R6HiZMdiRuntime, R6VolumetricCloudShadowRuntime,
+};
 pub use unbound_3d_pipelines::{
     AntiAliasingOutputs, AntiAliasingPart, AntiAliasingPassConfig, BloomTonemapConfig,
     BloomTonemapOutputs, BloomTonemapPart, CsmCascadeInfo, CsmCascadePlan, CsmShadowConfig,
-    CsmShadowOutputs, CsmShadowPart, DefaultPbrConfig, DepthNormalPrepassConfig,
-    DepthNormalPrepassOutputs, DepthNormalPrepassPart, DynamicMotionDraw, GtaoCameraParams,
-    GtaoOutputs, GtaoPart, GtaoPassConfig, HeightFogEvalCpu, HeightFogOutputs, HeightFogPart,
-    HeightFogPassConfig, HeightFogUniform, MotionVectorDynamicInstanceGpu, MotionVectorsConfig,
-    MotionVectorsFrameParams, MotionVectorsOutputs, MotionVectorsPart, SceneSnapshotConfig,
-    SceneSnapshotOutputs, SceneSnapshotPart, TransparentDrawInput, TransparentHeightFogHook,
-    TransparentRefractionConfig, TransparentRefractionMaterialParams, TransparentRefractionOutputs,
-    TransparentRefractionPart, TransparentRefractionPushConstants, compute_csm_cascades,
-    compute_motion_vector_cpu, pack_dynamic_motion_instances,
+    CsmShadowOutputs, CsmShadowPart, DDGI_IRRADIANCE_BINDING_FLAG_HAS_PROBE_META,
+    DDGI_IRRADIANCE_BINDING_FLAG_PROBE_RELOCATION_ENABLED, DdgiIrradianceVolumeBinding,
+    DdgiProbeRelocationConfig, DdgiProbeStateSummary, DefaultPbrConfig, DepthNormalPrepassConfig,
+    DepthNormalPrepassOutputs, DepthNormalPrepassPart, DynamicMotionDraw, GpuDdgiIrradianceBinding,
+    GtaoCameraParams, GtaoOutputs, GtaoPart, GtaoPassConfig, HeightFogEvalCpu, HeightFogOutputs,
+    HeightFogPart, HeightFogPassConfig, HeightFogUniform, MotionVectorDynamicInstanceGpu,
+    MotionVectorsConfig, MotionVectorsFrameParams, MotionVectorsOutputs, MotionVectorsPart,
+    SceneSnapshotConfig, SceneSnapshotOutputs, SceneSnapshotPart, SkyAtmosphereCouplingParams,
+    TransparentDrawInput, TransparentHeightFogHook, TransparentRefractionConfig,
+    TransparentRefractionMaterialParams, TransparentRefractionOutputs, TransparentRefractionPart,
+    TransparentRefractionPushConstants, VOLUMETRIC_FOG_DEFAULT_GI_INDIRECT_WEIGHT,
+    VOLUMETRIC_FOG_FLAG_USE_DDGI, VOLUMETRIC_FOG_MAX_GI_INDIRECT_WEIGHT,
+    VolumetricCloudShadowBindlessHandles, VolumetricCloudShadowConfig,
+    VolumetricCloudShadowOutputs, VolumetricCloudShadowProjection,
+    VolumetricCloudShadowPushConstants, VolumetricCloudShadowUniform,
+    VolumetricFogDdgiCouplingUniform, compute_csm_cascades, compute_motion_vector_cpu,
+    evaluate_sky_coupling, evaluate_sky_transmittance, pack_dynamic_motion_instances,
+    volumetric_fog_ddgi_inscatter_cpu,
 };
 pub use unbound_3d_render::sh9::{
     GpuSh9Probe, GpuSh9VolumeDesc, MAX_SH9_VOLUME_PROBES, SH_C0, SH_C1, SH_C2_XX, SH_C2_XY,

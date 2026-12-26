@@ -1,12 +1,13 @@
 use unbound_3d_core::{CameraState, LightingConfig, MeshData};
 use unbound_engine_core::{DirtyDomain, EngineApp, PieParticipant};
 use unbound_engine_render::{
-    ComputeVfxSettingsComponent, DdgiCascadeConfig, DecalClusterSettingsComponent,
-    DiffuseGiSettingsComponent, FogMode, GiBaseSource, HiZOcclusionCullSettingsComponent,
-    RenderExtractPlugin, RetainedRenderWorld, SceneRenderer, SsgiSettingsComponent, SsgiTraceMode,
-    ViewportBridge, ViewportBridgeConfig, ViewportFrameCommit, ViewportRole,
-    VolumetricCloudQuality, VolumetricCloudSettingsComponent, VolumetricFogSettingsComponent,
-    VolumetricFogTier, reset_render_resources_for_pie,
+    ComputeVfxSettingsComponent, DdgiCascadeConfig, DdgiProbeRelocationConfig,
+    DecalClusterSettingsComponent, DiffuseGiSettingsComponent, FogMode, GiBaseSource,
+    HiZOcclusionCullSettingsComponent, RenderExtractPlugin, RetainedRenderWorld, SceneRenderer,
+    SsgiSettingsComponent, SsgiTraceMode, ViewportBridge, ViewportBridgeConfig,
+    ViewportFrameCommit, ViewportRole, VolumetricCloudQuality, VolumetricCloudSettingsComponent,
+    VolumetricCloudShadowConfig, VolumetricFogSettingsComponent, VolumetricFogTier,
+    reset_render_resources_for_pie,
 };
 
 #[derive(Debug, Clone)]
@@ -497,5 +498,223 @@ fn r5_state_hash_determinism_and_pie_roundtrip() {
     assert_eq!(
         restored_hash, hash_a,
         "PIE snapshot restore must preserve exact R5 state hash"
+    );
+}
+
+#[test]
+fn r6_thin_bridge_passthrough_assembly_commit_and_pie_zero_residual() {
+    let custom_relocation = DdgiProbeRelocationConfig {
+        enabled: true,
+        min_frontface_distance_fraction: 0.28,
+        max_offset_fraction: 0.35,
+        relocation_lerp: 0.15,
+        backface_sleep_ratio: 0.22,
+    };
+    let custom_cloud_shadow = VolumetricCloudShadowConfig {
+        enabled: true,
+        resolution: 256,
+        coverage_extent_m: 1500.0,
+        shadow_strength: 0.85,
+        ..VolumetricCloudShadowConfig::lavapipe_ci()
+    };
+
+    let build_r6_world = || {
+        let mut app = EngineApp::new();
+        app.add_plugin(RenderExtractPlugin);
+        let bridge = ViewportBridge::new(ViewportBridgeConfig {
+            viewport_id: 601,
+            ..ViewportBridgeConfig::default()
+        });
+        let _ = app.resources_mut().insert(bridge);
+
+        let hiz_e = app
+            .world_mut()
+            .spawn((HiZOcclusionCullSettingsComponent::enabled()
+                .with_priority(20)
+                .with_hiz_mdi_enabled(true),));
+        let ddgi_e = app.world_mut().spawn((DiffuseGiSettingsComponent::enabled()
+            .with_priority(20)
+            .with_relocation(custom_relocation),));
+        let fog_e = app
+            .world_mut()
+            .spawn((
+                VolumetricFogSettingsComponent::for_tier(VolumetricFogTier::Studio)
+                    .with_priority(20)
+                    .with_gi_indirect_weight(1.75),
+            ));
+        let cloud_e =
+            app.world_mut()
+                .spawn((VolumetricCloudSettingsComponent::with_quality_preset(
+                    VolumetricCloudQuality::Studio,
+                )
+                .with_priority(20)
+                .with_sky_cloud_coupling_enabled(true)
+                .with_cloud_shadow(custom_cloud_shadow.clone()),));
+
+        for entity in [hiz_e, ddgi_e, fog_e, cloud_e] {
+            app.dirty_mut().mark(DirtyDomain::Render, entity);
+        }
+        app.step_frame(1.0 / 60.0);
+        app
+    };
+
+    let mut app_a = build_r6_world();
+    let app_b = build_r6_world();
+
+    let hash_a = app_a
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained a")
+        .state_hash();
+    let hash_b = app_b
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained b")
+        .state_hash();
+    assert_eq!(
+        hash_a, hash_b,
+        "identical R6 ECS scenes must produce deterministic identical state hashes"
+    );
+
+    let bridge = app_a
+        .resources()
+        .get::<ViewportBridge>()
+        .expect("bridge a")
+        .clone();
+    let r5 = bridge.r5_state();
+    assert!(r5.hiz_mdi_enabled);
+    assert!(r5.sky_cloud_coupling_enabled);
+    assert_eq!(r5.ddgi_relocation, Some(custom_relocation));
+    assert_eq!(
+        r5.volumetric_cloud_shadow,
+        Some(custom_cloud_shadow.clone())
+    );
+    assert!(
+        (r5.volumetric_fog
+            .as_ref()
+            .expect("volumetric_fog")
+            .gi_indirect_weight
+            - 1.75)
+            .abs()
+            < 1e-6
+    );
+
+    let assembly = bridge.r5_assembly_config();
+    assert!(assembly.hiz_mdi_enabled);
+    assert!(assembly.sky_cloud_coupling_enabled);
+    assert_eq!(
+        assembly.volumetric_cloud_shadow,
+        Some(custom_cloud_shadow.clone())
+    );
+    assert!(
+        (assembly
+            .volumetric_fog
+            .as_ref()
+            .expect("assembly volumetric_fog")
+            .gi_indirect_weight
+            - 1.75)
+            .abs()
+            < 1e-6
+    );
+
+    #[derive(Default)]
+    struct R6CommitProbe {
+        hiz_mdi_enabled: bool,
+        sky_cloud_coupling_enabled: bool,
+        ddgi_relocation: Option<DdgiProbeRelocationConfig>,
+        volumetric_cloud_shadow: Option<VolumetricCloudShadowConfig>,
+        gi_indirect_weight: Option<f32>,
+    }
+
+    impl SceneRenderer<()> for R6CommitProbe {
+        fn prepare_frame(&mut self, _scene: &(), _delta_seconds: f32) {}
+
+        fn build_mesh_data(&self, _scene: &()) -> MeshData {
+            MeshData::new(Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        }
+
+        fn camera_state(&self) -> CameraState {
+            CameraState::default()
+        }
+
+        fn lighting_config(&self) -> LightingConfig {
+            LightingConfig::default()
+        }
+
+        fn submit_viewport_frame(&mut self, commit: &ViewportFrameCommit<'_>) {
+            self.hiz_mdi_enabled = commit.hiz_mdi_enabled;
+            self.sky_cloud_coupling_enabled = commit.sky_cloud_coupling_enabled;
+            self.ddgi_relocation = commit.ddgi_relocation.copied();
+            self.volumetric_cloud_shadow = commit.volumetric_cloud_shadow.cloned();
+            self.gi_indirect_weight = commit.volumetric_fog.map(|cfg| cfg.gi_indirect_weight);
+        }
+    }
+
+    let fresh_bridge = ViewportBridge::new(ViewportBridgeConfig {
+        viewport_id: 602,
+        ..ViewportBridgeConfig::default()
+    });
+    let mut probe = R6CommitProbe::default();
+    {
+        let retained = app_a
+            .resources()
+            .get::<RetainedRenderWorld>()
+            .expect("retained a");
+        let _ = fresh_bridge.sync_renderer_incremental(&mut probe, &(), retained, None, 1.0 / 60.0);
+    }
+    assert!(probe.hiz_mdi_enabled);
+    assert!(probe.sky_cloud_coupling_enabled);
+    assert_eq!(probe.ddgi_relocation, Some(custom_relocation));
+    assert_eq!(probe.volumetric_cloud_shadow, Some(custom_cloud_shadow));
+    assert!((probe.gi_indirect_weight.expect("gi_indirect_weight") - 1.75).abs() < 1e-6);
+
+    {
+        let retained = app_a
+            .resources_mut()
+            .get_mut::<RetainedRenderWorld>()
+            .expect("retained a mut");
+        retained.capture_pie_snapshot();
+    }
+
+    reset_render_resources_for_pie(app_a.resources_mut());
+    {
+        let retained = app_a
+            .resources()
+            .get::<RetainedRenderWorld>()
+            .expect("retained after reset");
+        assert!(retained.is_r5_empty());
+        assert!(!retained.active_hiz_mdi_enabled());
+        assert!(!retained.active_sky_cloud_coupling_enabled());
+        assert!(retained.active_ddgi_relocation().is_none());
+        assert!(retained.active_volumetric_cloud_shadow().is_none());
+
+        let reset_r5 = bridge.r5_state();
+        assert!(reset_r5.is_empty());
+        assert!(!reset_r5.hiz_mdi_enabled);
+        assert!(!reset_r5.sky_cloud_coupling_enabled);
+        assert!(reset_r5.ddgi_relocation.is_none());
+        assert!(reset_r5.volumetric_cloud_shadow.is_none());
+
+        let reset_assembly = bridge.r5_assembly_config();
+        assert!(!reset_assembly.hiz_mdi_enabled);
+        assert!(!reset_assembly.sky_cloud_coupling_enabled);
+        assert!(reset_assembly.volumetric_cloud_shadow.is_none());
+    }
+
+    {
+        let retained = app_a
+            .resources_mut()
+            .get_mut::<RetainedRenderWorld>()
+            .expect("retained a mut restore");
+        retained.restore_pie_snapshot();
+    }
+    let restored_hash = app_a
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained a restored")
+        .state_hash();
+    assert_eq!(
+        restored_hash, hash_a,
+        "PIE snapshot restore must preserve exact R6 state hash with zero residual"
     );
 }
