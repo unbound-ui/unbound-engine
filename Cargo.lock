@@ -3658,6 +3658,7 @@ dependencies = [
  "unbound-3d-ui",
  "unbound-engine-assets",
  "unbound-engine-core",
+ "unbound-engine-persist",
  "unbound-text",
  "unbound-ui",
 ]
