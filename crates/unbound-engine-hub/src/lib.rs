@@ -3,6 +3,7 @@ mod crash_inspect;
 mod ctl;
 mod doctor;
 pub mod json;
+mod mod_cli;
 mod nav_bake;
 mod package;
 mod replay_diff;
@@ -46,6 +47,10 @@ pub use crate::doctor::{
 };
 use crate::json::JsonValue;
 pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
+pub use crate::mod_cli::{
+    MOD_VALIDATE_JSON_SCHEMA_VERSION, MOD_VERIFY_JSON_SCHEMA_VERSION, ModValidateCliReport,
+    ModVerifyCliReport, validate_mod_dir_cli, verify_mod_dir_cli,
+};
 pub use crate::nav_bake::{
     MAX_NAV_INPUT_BYTES, MAX_NAV_MANIFEST_BYTES, NAV_BAKE_COMMAND_JSON_SCHEMA_VERSION,
     NAV_BAKE_MANIFEST_FILE, NAV_BAKE_MANIFEST_SCHEMA_VERSION, NAV_BAKE_TILES_DIR,
@@ -114,6 +119,8 @@ pub const EXIT_CRASH_INSPECT_FAILED: u8 = 18;
 pub const EXIT_CRASH_INSPECT_MISMATCH: u8 = 19;
 pub const EXIT_CTL_FAILED: u8 = 20;
 pub const EXIT_CTL_RPC_ERROR: u8 = 21;
+pub const EXIT_MOD_INVALID: u8 = 22;
+pub const EXIT_MOD_TAMPERED: u8 = 23;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -208,6 +215,14 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModInvalid {
+        code: &'static str,
+        report: String,
+    },
+    ModTampered {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -240,6 +255,8 @@ impl HubError {
             Self::CrashInspectMismatch { .. } => EXIT_CRASH_INSPECT_MISMATCH,
             Self::CtlFailed { .. } => EXIT_CTL_FAILED,
             Self::CtlRpcError { .. } => EXIT_CTL_RPC_ERROR,
+            Self::ModInvalid { .. } => EXIT_MOD_INVALID,
+            Self::ModTampered { .. } => EXIT_MOD_TAMPERED,
         }
     }
 }
@@ -266,7 +283,9 @@ impl fmt::Display for HubError {
             | Self::CrashInspectFailed { report, .. }
             | Self::CrashInspectMismatch { report, .. }
             | Self::CtlFailed { report, .. }
-            | Self::CtlRpcError { report, .. } => {
+            | Self::CtlRpcError { report, .. }
+            | Self::ModInvalid { report, .. }
+            | Self::ModTampered { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -344,6 +363,8 @@ where
         "nav-bake" => crate::nav_bake::run_nav_bake(rest),
         "nav-verify" => crate::nav_bake::run_nav_verify(rest),
         "ctl" => crate::ctl::run_ctl(rest),
+        "mod-validate" => crate::mod_cli::run_mod_validate(rest),
+        "mod-verify" => crate::mod_cli::run_mod_verify(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -375,6 +396,8 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub nav-bake --out <out_dir> [--input <scene.navcfg>] [--tile-size <cells>] [--force] [--verify] [--json]",
         "  unbound-engine-hub nav-verify <out_dir> [--json]",
         "  unbound-engine-hub ctl --addr <host:port> (--method <rpc> [--params <json>] | --stdin) [--timeout-ms <ms>] [--json]",
+        "  unbound-engine-hub mod-validate <mod_dir> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
+        "  unbound-engine-hub mod-verify <mod_dir> [--engine-version <semver>] [--json]",
     ]
     .join("\n")
 }

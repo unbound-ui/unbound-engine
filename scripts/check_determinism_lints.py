@@ -16,19 +16,230 @@ SCHEMA_VERSION = 1
 # 默认跳过的非生产源码目录段（测试、示例与基准）
 SKIPPED_DIR_NAMES: frozenset[str] = frozenset({"tests", "examples", "benches"})
 
+# 单一真相源：允许定义 canonical_f32_bits / canonical_f64_bits 及底层 .to_bits() 的规范文件
+CANONICAL_HASH_SOURCE_PATH = "crates/unbound-engine-core/src/hash.rs"
+
 # 默认白名单路径前缀（宿主 CLI 工具与热重载文件监听模块）
 DEFAULT_ALLOW_PATH_PREFIXES: tuple[str, ...] = (
     "crates/unbound-engine-hub/",
     "crates/unbound-engine-assets/src/reload.rs",
 )
 
-# 经审计确认的外部 API 签名适配白名单：(相对路径, 规则名, 行内容子串, 豁免原因)
+# 经审计确认的外部 API 签名适配及 Issue #228 追踪中的历史遗留白名单：(相对路径, 规则名, 行内容子串, 豁免原因)
 DEFAULT_SCOPED_ALLOWLIST: tuple[tuple[str, str, str, str], ...] = (
     (
         "crates/unbound-engine-nav/src/navmesh.rs",
         "std_hashmap",
         "empty_overrides = std::collections::HashMap::new()",
         "landmass::Archipelago::find_path requires &HashMap; passed empty without iteration",
+    ),
+    # Issue #228 P0-1: EventRegistry::state_hash 迭代 BTreeMap<TypeId, _>
+    (
+        "crates/unbound-engine-core/src/events.rs",
+        "typeid_hash_iteration",
+        "for bus in self.buses.values()",
+        "Issue #228 P0-1 tracked legacy TypeId-keyed BTreeMap iteration in EventRegistry::state_hash",
+    ),
+    # Issue #228 P0-3: 历史 PrettyConfig::new()/default() 遗漏 .new_line("\n")
+    (
+        "crates/unbound-engine-assets/src/diagnostics.rs",
+        "ron_pretty_missing_newline",
+        "PrettyConfig::new()",
+        "Issue #228 P0-3 tracked legacy PrettyConfig without .new_line(\"\\n\")",
+    ),
+    (
+        "crates/unbound-engine-assets/src/meta.rs",
+        "ron_pretty_missing_newline",
+        "PrettyConfig::new()",
+        "Issue #228 P0-3 tracked legacy PrettyConfig without .new_line(\"\\n\")",
+    ),
+    (
+        "crates/unbound-engine-assets/src/scene.rs",
+        "ron_pretty_missing_newline",
+        "PrettyConfig::new()",
+        "Issue #228 P0-3 tracked legacy PrettyConfig without .new_line(\"\\n\")",
+    ),
+    (
+        "crates/unbound-engine-assets/src/vfs.rs",
+        "ron_pretty_missing_newline",
+        "PrettyConfig::new()",
+        "Issue #228 P0-3 tracked legacy PrettyConfig without .new_line(\"\\n\")",
+    ),
+    (
+        "crates/unbound-engine-assets/src/virtual_mounts.rs",
+        "ron_pretty_missing_newline",
+        "PrettyConfig::default()",
+        "Issue #228 P0-3 tracked legacy PrettyConfig without .new_line(\"\\n\")",
+    ),
+    (
+        "crates/unbound-engine-inspector/src/editor.rs",
+        "ron_pretty_missing_newline",
+        "PrettyConfig::new()",
+        "Issue #228 P0-3 tracked legacy PrettyConfig without .new_line(\"\\n\")",
+    ),
+    (
+        "crates/unbound-engine-inspector/src/protocol.rs",
+        "ron_pretty_missing_newline",
+        "PrettyConfig::new()",
+        "Issue #228 P0-3 tracked legacy PrettyConfig without .new_line(\"\\n\")",
+    ),
+    # Issue #228 P1-1 / P2-2: 历史重定义 canonical_f32_bits（待收敛至 unbound_engine_core::hash）
+    (
+        "crates/unbound-engine-animation/src/event_track.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 tracked legacy u32-bit helper; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-nav/src/avoidance.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-nav/src/flow_field.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-nav/src/formation.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 P1-1 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-nav/src/tiled_navmesh.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-physics/src/swept.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-physics/src/world.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 P0-2 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-ui/src/anchor_layout.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 P2-2 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-ui/src/hud.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 P2-2 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-ui/src/nav_bridge.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 P2-2 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-ui/src/runtime.rs",
+        "duplicate_canonical_f32_bits",
+        "fn canonical_f32_bits(",
+        "Issue #228 P2-2 tracked legacy duplicate; converge to unbound_engine_core::hash::canonical_f32_bits",
+    ),
+    # Issue #228 P1-2 / P1-3 与已清洗局部变量的原始 .to_bits() 白名单
+    (
+        "crates/unbound-engine-animation/src/event_track.rs",
+        "raw_float_to_bits",
+        "clean_time.to_bits()",
+        "pre-sanitized via sanitize_non_negative_f32 before .to_bits()",
+    ),
+    (
+        "crates/unbound-engine-animation/src/event_track.rs",
+        "raw_float_to_bits",
+        "clean_start.to_bits()",
+        "pre-sanitized via sanitize_non_negative_f32 before .to_bits()",
+    ),
+    (
+        "crates/unbound-engine-animation/src/event_track.rs",
+        "raw_float_to_bits",
+        "clean_end.to_bits()",
+        "pre-sanitized via sanitize_non_negative_f32 before .to_bits()",
+    ),
+    (
+        "crates/unbound-engine-animation/src/snapshot.rs",
+        "raw_float_to_bits",
+        "clean.to_bits()",
+        "pre-sanitized finite non-negative-zero f32 inside snapshot write_f32",
+    ),
+    (
+        "crates/unbound-engine-audio/src/ducking.rs",
+        "raw_float_to_bits",
+        "value.to_bits()",
+        "Issue #228 P1-2 tracked legacy audio float hash helper; converge to core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-audio/src/priority_group.rs",
+        "raw_float_to_bits",
+        "d.to_bits()",
+        "pre-normalized finite non-negative-zero distance inside canonical distance helper",
+    ),
+    (
+        "crates/unbound-engine-audio/src/service.rs",
+        "raw_float_to_bits",
+        "value.to_bits()",
+        "Issue #228 P1-2 tracked legacy audio float hash helper; converge to core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-audio/src/snapshot.rs",
+        "raw_float_to_bits",
+        "value.to_bits()",
+        "Issue #228 P1-2 tracked legacy audio float hash helper; converge to core::hash::canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-input/src/replay_codec.rs",
+        "raw_float_to_bits",
+        "d1.x.to_bits() == d2.x.to_bits()",
+        "bitwise PartialEq comparison on replay input event (not hashing)",
+    ),
+    (
+        "crates/unbound-engine-input/src/replay_codec.rs",
+        "raw_float_to_bits",
+        "v1.to_bits() == v2.to_bits()",
+        "bitwise PartialEq comparison on replay input event (not hashing)",
+    ),
+    (
+        "crates/unbound-engine-input/src/types.rs",
+        "raw_float_to_bits",
+        "a.to_bits() == b.to_bits()",
+        "bitwise PartialEq comparison on input axis value (not hashing)",
+    ),
+    (
+        "crates/unbound-engine-input/src/types.rs",
+        "raw_float_to_bits",
+        "a.x.to_bits() == b.x.to_bits()",
+        "bitwise PartialEq comparison on input 2D axis value (not hashing)",
+    ),
+    (
+        "crates/unbound-engine-inspector/src/live_ctl/time_machine.rs",
+        "raw_float_to_bits",
+        ".to_bits(),",
+        "Issue #228 P1-3 tracked legacy raw .to_bits() in capture_app_keyframe; replace with canonical_f32_bits",
+    ),
+    (
+        "crates/unbound-engine-nav/src/navmesh.rs",
+        "raw_float_to_bits",
+        "value.to_bits()",
+        "internal f32 bit-normalization helper inside navmesh serialization",
+    ),
+    (
+        "crates/unbound-engine/src/pie.rs",
+        "raw_float_to_bits",
+        ".to_bits().to_le_bytes()",
+        "Issue #228 P1-3 tracked legacy raw .to_bits() in PIE snapshot; replace with canonical_f32_bits",
     ),
 )
 
@@ -67,6 +278,16 @@ RULE_SPECS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         re.compile(r"\brand::random\s*(?:::<|\()"),
         "Use seeded deterministic RNG instead of rand::random",
     ),
+    (
+        "std_default_hasher",
+        re.compile(r"\b(?:std::collections::hash_map::|std::hash::)?DefaultHasher\b"),
+        "Avoid std DefaultHasher; use Blake3Hasher or DeterministicHasher for cross-platform determinism",
+    ),
+    (
+        "std_random_state",
+        re.compile(r"\b(?:std::collections::hash_map::|std::hash::)?RandomState\b"),
+        "Avoid std RandomState (randomized SipHash seed); use deterministic hashing",
+    ),
 )
 
 # 匹配多行或分组形式的 use std::collections::{..., HashMap, HashSet, ...};
@@ -79,6 +300,32 @@ WORD_HASHSET_RE = re.compile(r"\bHashSet\b")
 
 # 匹配 #[cfg(test)] 属性（允许内部空白）
 CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+
+# 新增静态检查正则：
+# 1. 重定义 canonical_f32_bits / canonical_f64_bits
+DUPLICATE_CANONICAL_FLOAT_BITS_RE = re.compile(r"\bfn\s+canonical_f(?:32|64)_bits\b")
+
+# 2. RON PrettyConfig::new() / PrettyConfig::default()
+PRETTY_CONFIG_INIT_RE = re.compile(r"\bPrettyConfig::(?:new|default)\s*\(\s*\)")
+PRETTY_NEWLINE_CALL_RE = re.compile(r"\.\s*new_line\s*\(")
+
+# 3. 原始浮点 .to_bits()（排除 Entity::to_bits().get()、常量与已清洗调用）
+RAW_TO_BITS_RE = re.compile(r"\.to_bits\s*\(\s*\)")
+ENTITY_TO_BITS_GET_RE = re.compile(r"^\s*\.\s*get\s*\(")
+CONST_FLOAT_TO_BITS_RE = re.compile(
+    r"(?:\b0\.0_f(?:32|64)|\bf(?:32|64)::(?:NAN|INFINITY|NEG_INFINITY|MIN|MAX|EPSILON))$"
+)
+SANITIZED_FLOAT_CALL_RE = re.compile(
+    r"\b(?:canonical_f(?:32|64)|canonical_distance|sanitize_[a-zA-Z0-9_]*)\s*\([^;{}]*\)$"
+)
+
+# 4. state_hash / PieParticipant 中对 TypeId 键集合的迭代
+TYPEID_FIELD_RE = re.compile(
+    r"\b(?P<name>[a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(?:Option\s*<\s*)?(?:std::collections::)?BTree(?:Map|Set)\s*<\s*(?:std::any::)?TypeId\b"
+)
+HASH_FN_RE = re.compile(r"\bfn\s+(?:state_hash|[a-zA-Z0-9_]*_hash)\s*\(")
+PIE_PARTICIPANT_IMPL_RE = re.compile(r"\bimpl\b[^{;]*\bPieParticipant\b[^{;]*\{")
+TYPEID_LOCAL_BTREE_RE = re.compile(r"\bBTree(?:Map|Set)\s*<\s*(?:std::any::)?TypeId\b")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -309,6 +556,22 @@ def _skip_balanced_brackets(text: str, start: int) -> int | None:
     return n
 
 
+def _skip_balanced_parens(text: str, open_paren_index: int) -> int:
+    """Return index immediately after matching ')' for '(' at open_paren_index."""
+    n = len(text)
+    depth = 0
+    i = open_paren_index
+    while i < n:
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
 def _find_item_end(text: str, start: int) -> int:
     """Find the end index of a Rust item (either terminating ';' or matching '}')."""
     n = len(text)
@@ -374,6 +637,166 @@ def _check_allowlist(
     return _find_inline_allow(raw_lines, line_no)
 
 
+def _extract_method_chain_end(code_only: str, start: int) -> int:
+    """Advance across chained `.method(...)` calls starting at `start` and return end offset."""
+    n = len(code_only)
+    i = start
+    while i < n:
+        j = i
+        while j < n and code_only[j].isspace():
+            j += 1
+        if j >= n or code_only[j] != ".":
+            break
+        j += 1
+        while j < n and code_only[j].isspace():
+            j += 1
+        ident_start = j
+        while j < n and (code_only[j].isalnum() or code_only[j] == "_"):
+            j += 1
+        if j == ident_start:
+            break
+        while j < n and code_only[j].isspace():
+            j += 1
+        if j < n and code_only[j] == "(":
+            j = _skip_balanced_parens(code_only, j)
+        i = j
+    return i
+
+
+def _scan_pretty_config_newline(
+    code_only: str,
+    raw_source: str,
+    detected: dict[tuple[int, str], str],
+) -> None:
+    """Detect ron::ser::PrettyConfig::new()/default() missing `.new_line(\"\\n\")`."""
+    for match in PRETTY_CONFIG_INIT_RE.finditer(code_only):
+        chain_end = _extract_method_chain_end(code_only, match.end())
+        chain_code = code_only[match.end() : chain_end]
+        nl_match = PRETTY_NEWLINE_CALL_RE.search(chain_code)
+        if nl_match is None:
+            line_no = _line_number_at(code_only, match.start())
+            detected.setdefault(
+                (line_no, "ron_pretty_missing_newline"),
+                'Chain .new_line("\\n") on ron::ser::PrettyConfig to prevent Linux/Windows CRLF divergence',
+            )
+            continue
+
+        # 校验 .new_line(...) 参数未显式传入 CRLF ("\r\n")
+        open_paren = match.end() + nl_match.end() - 1
+        close_after = _skip_balanced_parens(code_only, open_paren)
+        raw_arg = raw_source[open_paren:close_after]
+        if r"\r\n" in raw_arg or "\r\n" in raw_arg:
+            line_no = _line_number_at(code_only, match.start())
+            detected.setdefault(
+                (line_no, "ron_pretty_missing_newline"),
+                'Use LF ("\\n") instead of CRLF in ron::ser::PrettyConfig::new_line(...)',
+            )
+
+
+def _scan_duplicate_canonical_f32_bits(
+    rel_path: str,
+    code_only: str,
+    detected: dict[tuple[int, str], str],
+) -> list[tuple[int, int]]:
+    """Detect redefined canonical_f32_bits/canonical_f64_bits outside core and return their spans."""
+    spans: list[tuple[int, int]] = []
+    if rel_path == CANONICAL_HASH_SOURCE_PATH:
+        return spans
+    for match in DUPLICATE_CANONICAL_FLOAT_BITS_RE.finditer(code_only):
+        fn_end = _find_item_end(code_only, match.start())
+        spans.append((match.start(), fn_end))
+        line_no = _line_number_at(code_only, match.start())
+        detected.setdefault(
+            (line_no, "duplicate_canonical_f32_bits"),
+            "Import unbound_engine_core::hash::canonical_f32_bits instead of redefining it locally",
+        )
+    return spans
+
+
+def _scan_raw_float_to_bits(
+    rel_path: str,
+    code_only: str,
+    excluded_spans: list[tuple[int, int]],
+    detected: dict[tuple[int, str], str],
+) -> None:
+    """Detect raw float `.to_bits()` calls outside canonical_f32_bits/canonical_f64_bits."""
+    if rel_path == CANONICAL_HASH_SOURCE_PATH:
+        return
+    for match in RAW_TO_BITS_RE.finditer(code_only):
+        pos = match.start()
+        if any(start <= pos < end for start, end in excluded_spans):
+            continue
+        after = code_only[match.end() : match.end() + 24]
+        if ENTITY_TO_BITS_GET_RE.match(after):
+            continue
+        before = code_only[max(0, pos - 96) : pos].rstrip()
+        if CONST_FLOAT_TO_BITS_RE.search(before):
+            continue
+        if SANITIZED_FLOAT_CALL_RE.search(before):
+            continue
+        line_no = _line_number_at(code_only, pos)
+        detected.setdefault(
+            (line_no, "raw_float_to_bits"),
+            "Use unbound_engine_core::hash::canonical_f32_bits/canonical_f64_bits instead of raw .to_bits()",
+        )
+
+
+PIE_FN_RE = re.compile(r"\bfn\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\(")
+HASHER_REF_RE = re.compile(r"\b(?:Blake3Hasher|DeterministicHasher|blake3|hasher)\b")
+
+
+def _scan_typeid_hash_iteration(
+    code_only: str,
+    detected: dict[tuple[int, str], str],
+) -> None:
+    """Detect iterating TypeId-keyed collections inside state_hash / *_hash / PieParticipant hashing."""
+    typeid_fields = sorted({m.group("name") for m in TYPEID_FIELD_RE.finditer(code_only)})
+    scopes: list[tuple[int, int]] = []
+
+    for match in HASH_FN_RE.finditer(code_only):
+        end = _find_item_end(code_only, match.start())
+        scopes.append((match.start(), end))
+    for impl_match in PIE_PARTICIPANT_IMPL_RE.finditer(code_only):
+        impl_end = _find_item_end(code_only, impl_match.start())
+        impl_text = code_only[impl_match.start() : impl_end]
+        for fn_match in PIE_FN_RE.finditer(impl_text):
+            fn_start = impl_match.start() + fn_match.start()
+            fn_end = _find_item_end(code_only, fn_start)
+            if HASHER_REF_RE.search(code_only[fn_start:fn_end]):
+                scopes.append((fn_start, fn_end))
+
+    if not scopes:
+        return
+
+    field_iter_patterns: list[re.Pattern[str]] = []
+    for field_name in typeid_fields:
+        escaped = re.escape(field_name)
+        field_iter_patterns.append(
+            re.compile(
+                rf"\bself\s*\.\s*{escaped}\s*\.\s*(?:iter|iter_mut|keys|values|values_mut|into_iter)\s*\("
+            )
+        )
+        field_iter_patterns.append(
+            re.compile(rf"\bfor\b[^;{{}}]*\bin\b[^;{{}}]*\bself\s*\.\s*{escaped}\b")
+        )
+
+    for scope_start, scope_end in scopes:
+        scope_text = code_only[scope_start:scope_end]
+        for pattern in field_iter_patterns:
+            for match in pattern.finditer(scope_text):
+                line_no = _line_number_at(code_only, scope_start + match.start())
+                detected.setdefault(
+                    (line_no, "typeid_hash_iteration"),
+                    "Avoid iterating TypeId-keyed collections in state_hash / PieParticipant; TypeId order is not deterministic across builds",
+                )
+        for match in TYPEID_LOCAL_BTREE_RE.finditer(scope_text):
+            line_no = _line_number_at(code_only, scope_start + match.start())
+            detected.setdefault(
+                (line_no, "typeid_hash_iteration"),
+                "Avoid TypeId-keyed collections inside state_hash / PieParticipant; TypeId order is not deterministic across builds",
+            )
+
+
 def scan_rust_file(
     rel_path: str,
     source: str,
@@ -409,6 +832,12 @@ def scan_rust_file(
                 (line_no, "std_hashset"),
                 "Use BTreeSet instead of std::collections::HashSet for deterministic iteration",
             )
+
+    # 新增专项确定性门禁扫描
+    _scan_pretty_config_newline(code_only, source, detected)
+    dup_fn_spans = _scan_duplicate_canonical_f32_bits(rel_path, code_only, detected)
+    _scan_raw_float_to_bits(rel_path, code_only, dup_fn_spans, detected)
+    _scan_typeid_hash_iteration(code_only, detected)
 
     violations: list[Finding] = []
     allowlisted: list[Finding] = []
@@ -532,7 +961,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Static determinism lint scanner for crates/*/src/**/*.rs. "
-            "Detects HashMap/HashSet, Instant::now, SystemTime::now, and rand::thread_rng/random."
+            "Detects HashMap/HashSet, Instant::now, SystemTime::now, rand::thread_rng/random, "
+            "DefaultHasher/RandomState, TypeId hash iteration, PrettyConfig without .new_line(\"\\n\"), "
+            "raw float .to_bits(), and duplicate canonical_f32_bits."
         )
     )
     parser.add_argument(

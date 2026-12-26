@@ -64,7 +64,7 @@ pub use reverb_zones::{
 pub use service::{
     ActiveVoiceSnapshot, AudioConsumeSystem, AudioDriver, AudioOcclusionState, AudioPieSnapshot,
     AudioPlayOutcome, AudioPlaybackHandle, AudioPlugin, AudioService, AudioServiceConfig,
-    DEFAULT_AUDIO_RNG_SEED,
+    DEFAULT_AUDIO_COMMAND_EVENT_CAPACITY, DEFAULT_AUDIO_RNG_SEED, DEFAULT_MAX_PLAYED_RECORDS,
 };
 pub use snapshot::{
     AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
@@ -146,9 +146,12 @@ pub trait AudioBackend<E> {
     fn play_events(&mut self, events: &[E], mixer: &AudioMixerState);
 }
 
+pub const DEFAULT_MAX_NULL_RECORDED_EVENTS: usize = 4_096;
+
 #[derive(Debug)]
 pub struct NullAudioBackend<E = ()> {
     recorded_events: Vec<E>,
+    max_recorded_events: usize,
     last_gain: f32,
 }
 
@@ -163,8 +166,20 @@ impl<E> NullAudioBackend<E> {
     pub const fn new() -> Self {
         Self {
             recorded_events: Vec::new(),
+            max_recorded_events: DEFAULT_MAX_NULL_RECORDED_EVENTS,
             last_gain: 0.0,
         }
+    }
+
+    #[must_use]
+    pub const fn with_max_recorded_events(mut self, max_recorded_events: usize) -> Self {
+        self.max_recorded_events = max_recorded_events;
+        self
+    }
+
+    #[must_use]
+    pub const fn max_recorded_events(&self) -> usize {
+        self.max_recorded_events
     }
 
     #[must_use]
@@ -185,7 +200,22 @@ impl<E> NullAudioBackend<E> {
 impl<E: Clone> AudioBackend<E> for NullAudioBackend<E> {
     fn play_events(&mut self, events: &[E], mixer: &AudioMixerState) {
         self.last_gain = mixer.effective_sfx_gain();
-        self.recorded_events.extend_from_slice(events);
+        let cap = self.max_recorded_events;
+        if cap == 0 || events.is_empty() {
+            return;
+        }
+        if events.len() >= cap {
+            self.recorded_events.clear();
+            let start = events.len() - cap;
+            self.recorded_events.extend_from_slice(&events[start..]);
+        } else {
+            let new_len = self.recorded_events.len().saturating_add(events.len());
+            if new_len > cap {
+                let excess = new_len - cap;
+                self.recorded_events.drain(..excess);
+            }
+            self.recorded_events.extend_from_slice(events);
+        }
     }
 }
 
@@ -266,8 +296,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioEngine, AudioMixerState, DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch,
-        SfxVoiceSpec, Waveform,
+        AudioBackend, AudioEngine, AudioMixerState, DEFAULT_SAMPLE_RATE_HZ, Envelope,
+        NullAudioBackend, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,5 +355,21 @@ mod tests {
         let low_sr = ProceduralSynth::new(1_000);
         assert_eq!(low_sr.sample_rate_hz(), 8_000);
         assert!(low_sr.render_patch(&patch, 0.0).is_empty());
+    }
+
+    #[test]
+    fn null_audio_backend_bounds_recorded_events() {
+        let mut backend = NullAudioBackend::<u32>::new().with_max_recorded_events(3);
+        let mixer = AudioMixerState::default();
+        backend.play_events(&[1, 2], &mixer);
+        backend.play_events(&[3, 4], &mixer);
+        assert_eq!(backend.recorded_events(), &[2, 3, 4]);
+
+        backend.play_events(&[10, 11, 12, 13], &mixer);
+        assert_eq!(backend.recorded_events(), &[11, 12, 13]);
+
+        let mut disabled = NullAudioBackend::<u32>::new().with_max_recorded_events(0);
+        disabled.play_events(&[1, 2, 3], &mixer);
+        assert!(disabled.recorded_events().is_empty());
     }
 }

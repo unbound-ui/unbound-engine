@@ -660,9 +660,7 @@ impl BtNodeRuntimeState {
     fn reset_execution(&mut self) {
         self.last_status = None;
         self.active_child_index = 0;
-        for slot in &mut self.parallel_statuses {
-            *slot = None;
-        }
+        self.parallel_statuses.fill(None);
         self.repeat_completed = 0;
     }
 

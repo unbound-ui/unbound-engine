@@ -9,12 +9,16 @@ use unbound_3d_pipelines::{
     SceneSnapshotConfig, TransparentRefractionMaterialParams,
     ibl::SkyIblParams,
     passes::{
-        BloomTonemapConfig, CsmShadowConfig, HiZPyramidConfig, SkyAtmosphereConfig, SsrConfig,
-        SsrTraceMode, TaaJitterPeriod, TaaPassConfig,
+        BloomTonemapConfig, ComputeVfxConfig, CsmShadowConfig, DdgiCascadeConfig, DdgiPassConfig,
+        DecalClusterConfig, FogMode, GiBaseSource, HiZOcclusionCullConfig, HiZPyramidConfig,
+        SkyAtmosphereConfig, SsgiConfig, SsgiTraceMode, SsrConfig, SsrTraceMode, TaaJitterPeriod,
+        TaaPassConfig, VolumetricCloudConfig, VolumetricCloudQuality, VolumetricFogConfig,
+        VolumetricFogTier,
     },
+    strategy::R5AssemblyConfig,
 };
 use unbound_3d_render::{
-    CanvasExtent, MeshId, SceneInstance,
+    CanvasExtent, CanvasFormat, MeshId, SceneInstance,
     batching::RenderPassBucket,
     sh9::{
         GpuSh9VolumeDesc, SH9_VOLUME_FLAG_ENABLED, Sh9VolumeDescInput, Sh9VolumeValidationError,
@@ -1123,6 +1127,667 @@ impl RetainedR4RenderState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiZOcclusionCullSettingsComponent {
+    pub priority: i32,
+    pub config: HiZOcclusionCullConfig,
+}
+
+pub type HiZOcclusionCullSettings = HiZOcclusionCullSettingsComponent;
+
+impl Default for HiZOcclusionCullSettingsComponent {
+    fn default() -> Self {
+        Self::new(HiZOcclusionCullConfig::default())
+    }
+}
+
+impl HiZOcclusionCullSettingsComponent {
+    #[must_use]
+    pub const fn new(config: HiZOcclusionCullConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(HiZOcclusionCullConfig::standard())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = HiZOcclusionCullConfig::standard();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecalClusterSettingsComponent {
+    pub priority: i32,
+    pub config: DecalClusterConfig,
+}
+
+pub type DecalClusterSettings = DecalClusterSettingsComponent;
+
+impl Default for DecalClusterSettingsComponent {
+    fn default() -> Self {
+        Self::new(DecalClusterConfig::default())
+    }
+}
+
+impl DecalClusterSettingsComponent {
+    #[must_use]
+    pub const fn new(config: DecalClusterConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(DecalClusterConfig::standard())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = DecalClusterConfig::standard();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_cluster_dim(mut self, cluster_dim: [u32; 3]) -> Self {
+        self.config.cluster_dim = cluster_dim;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_decals_per_cluster(mut self, max_decals_per_cluster: u32) -> Self {
+        self.config.max_decals_per_cluster = max_decals_per_cluster;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_active_decals(mut self, max_active_decals: u32) -> Self {
+        self.config.max_active_decals = max_active_decals;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiffuseGiSettingsComponent {
+    pub priority: i32,
+    pub config: DdgiPassConfig,
+}
+
+pub type DiffuseGiSettings = DiffuseGiSettingsComponent;
+
+impl Default for DiffuseGiSettingsComponent {
+    fn default() -> Self {
+        Self::new(DdgiPassConfig::default())
+    }
+}
+
+impl DiffuseGiSettingsComponent {
+    #[must_use]
+    pub const fn new(config: DdgiPassConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(DdgiPassConfig::default())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = DdgiPassConfig::default();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cascades(mut self, cascades: Vec<DdgiCascadeConfig>) -> Self {
+        self.config.cascades = cascades;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cascade(mut self, cascade: DdgiCascadeConfig) -> Self {
+        self.config.cascades.push(cascade);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SsgiSettingsComponent {
+    pub priority: i32,
+    pub config: SsgiConfig,
+}
+
+pub type SsgiSettings = SsgiSettingsComponent;
+
+impl Default for SsgiSettingsComponent {
+    fn default() -> Self {
+        Self::new(SsgiConfig::default())
+    }
+}
+
+impl SsgiSettingsComponent {
+    #[must_use]
+    pub const fn new(config: SsgiConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(SsgiConfig::standard())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = SsgiConfig::standard();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_trace_mode(mut self, trace_mode: SsgiTraceMode) -> Self {
+        self.config.trace_mode = trace_mode;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_base_source(mut self, base_source: GiBaseSource) -> Self {
+        self.config.base_source = base_source;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_resolution_scale(mut self, resolution_scale: f32) -> Self {
+        self.config.resolution_scale = resolution_scale;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_near_radius_m(mut self, near_radius_m: f32) -> Self {
+        self.config.near_radius_m = near_radius_m;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_thickness_m(mut self, thickness_m: f32) -> Self {
+        self.config.thickness_m = thickness_m;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_ray_count(mut self, ray_count: u32) -> Self {
+        self.config.ray_count = ray_count;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_steps(mut self, max_steps: u32) -> Self {
+        self.config.max_steps = max_steps;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_blend_scale(mut self, blend_scale: f32) -> Self {
+        self.config.blend_scale = blend_scale;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumetricFogSettingsComponent {
+    pub priority: i32,
+    pub config: VolumetricFogConfig,
+}
+
+pub type VolumetricFogSettings = VolumetricFogSettingsComponent;
+
+impl Default for VolumetricFogSettingsComponent {
+    fn default() -> Self {
+        Self::new(VolumetricFogConfig::default())
+    }
+}
+
+impl VolumetricFogSettingsComponent {
+    #[must_use]
+    pub const fn new(config: VolumetricFogConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(VolumetricFogConfig::default())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = VolumetricFogConfig::default();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub fn for_tier(tier: VolumetricFogTier) -> Self {
+        Self::new(VolumetricFogConfig::for_tier(tier))
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_tier(mut self, tier: VolumetricFogTier) -> Self {
+        self.config.tier = tier;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_fog_mode(mut self, fog_mode: FogMode) -> Self {
+        self.config.fog_mode = fog_mode;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_depth_range(mut self, fog_near: f32, fog_far: f32) -> Self {
+        self.config.fog_near = fog_near;
+        self.config.fog_far = fog_far;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_history_weight(mut self, history_weight: f32) -> Self {
+        self.config.history_weight = history_weight;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_phase_g(mut self, phase_g: f32) -> Self {
+        self.config.phase_g = phase_g;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_extinction_scale(mut self, extinction_scale: f32) -> Self {
+        self.config.extinction_scale = extinction_scale;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_use_csm(mut self, use_csm: bool) -> Self {
+        self.config.use_csm = use_csm;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_use_noise(mut self, use_noise: bool) -> Self {
+        self.config.use_noise = use_noise;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_inscatter_tint(mut self, inscatter_tint: [f32; 3]) -> Self {
+        self.config.inscatter_tint = inscatter_tint;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_transmittance_floor(mut self, transmittance_floor: f32) -> Self {
+        self.config.transmittance_floor = transmittance_floor;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumetricCloudSettingsComponent {
+    pub priority: i32,
+    pub config: VolumetricCloudConfig,
+}
+
+pub type VolumetricCloudSettings = VolumetricCloudSettingsComponent;
+
+impl Default for VolumetricCloudSettingsComponent {
+    fn default() -> Self {
+        Self::new(VolumetricCloudConfig::default())
+    }
+}
+
+impl VolumetricCloudSettingsComponent {
+    #[must_use]
+    pub const fn new(config: VolumetricCloudConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(VolumetricCloudConfig::default())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = VolumetricCloudConfig::default();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub fn with_quality_preset(quality: VolumetricCloudQuality) -> Self {
+        Self::new(VolumetricCloudConfig::with_quality(quality))
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_quality(mut self, quality: VolumetricCloudQuality) -> Self {
+        self.config.quality = quality;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_altitude_range(mut self, min_altitude_m: f32, max_altitude_m: f32) -> Self {
+        self.config.shell_min_altitude_m = min_altitude_m;
+        self.config.shell_max_altitude_m = max_altitude_m;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_march_distance_m(mut self, max_march_distance_m: f32) -> Self {
+        self.config.max_march_distance_m = max_march_distance_m;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_global_coverage(mut self, global_coverage: f32) -> Self {
+        self.config.global_coverage = global_coverage;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_global_density(mut self, global_density: f32) -> Self {
+        self.config.global_density = global_density;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_wind_velocity_mps(mut self, wind_velocity_mps: [f32; 3]) -> Self {
+        self.config.wind_velocity_mps = wind_velocity_mps;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_history_blend_weight(mut self, history_blend_weight: f32) -> Self {
+        self.config.history_blend_weight = history_blend_weight;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputeVfxSettingsComponent {
+    pub priority: i32,
+    pub config: ComputeVfxConfig,
+}
+
+pub type ComputeVfxSettings = ComputeVfxSettingsComponent;
+
+impl Default for ComputeVfxSettingsComponent {
+    fn default() -> Self {
+        Self::new(ComputeVfxConfig::default())
+    }
+}
+
+impl ComputeVfxSettingsComponent {
+    #[must_use]
+    pub const fn new(config: ComputeVfxConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(ComputeVfxConfig::standard())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = ComputeVfxConfig::standard();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_particles(mut self, max_particles: u32) -> Self {
+        self.config.max_particles = max_particles;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RetainedR5RenderState {
+    pub hiz_cull: Option<HiZOcclusionCullConfig>,
+    pub decal_cluster: Option<DecalClusterConfig>,
+    pub ddgi: Option<DdgiPassConfig>,
+    pub ssgi: Option<SsgiConfig>,
+    pub volumetric_fog: Option<VolumetricFogConfig>,
+    pub volumetric_cloud: Option<VolumetricCloudConfig>,
+    pub compute_vfx: Option<ComputeVfxConfig>,
+    pub hiz_cull_revision: u64,
+    pub decal_cluster_revision: u64,
+    pub ddgi_revision: u64,
+    pub ssgi_revision: u64,
+    pub volumetric_fog_revision: u64,
+    pub volumetric_cloud_revision: u64,
+    pub compute_vfx_revision: u64,
+}
+
+impl RetainedR5RenderState {
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.hiz_cull.is_none()
+            && self.decal_cluster.is_none()
+            && self.ddgi.is_none()
+            && self.ssgi.is_none()
+            && self.volumetric_fog.is_none()
+            && self.volumetric_cloud.is_none()
+            && self.compute_vfx.is_none()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn effective_fog_mode(&self) -> FogMode {
+        self.volumetric_fog
+            .as_ref()
+            .filter(|cfg| cfg.enabled)
+            .map_or(FogMode::AnalyticOnly, |cfg| cfg.fog_mode)
+    }
+
+    #[must_use]
+    pub fn to_r5_assembly_config(&self) -> R5AssemblyConfig {
+        R5AssemblyConfig {
+            hiz_cull: self.hiz_cull.clone(),
+            decal_cluster: self.decal_cluster.clone(),
+            ddgi: self.ddgi.clone(),
+            ssgi: self.ssgi.clone(),
+            volumetric_fog: self.volumetric_fog.clone(),
+            volumetric_cloud: self.volumetric_cloud.clone(),
+            compute_vfx: self.compute_vfx.clone(),
+            ..R5AssemblyConfig::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkinMatrixPalette {
     matrices: Vec<Mat3x4>,
@@ -1215,6 +1880,14 @@ pub struct RenderExtractStats {
     pub r4_sh9_synced: usize,
     pub r4_scene_snapshot_synced: usize,
     pub host_r4_pushed: bool,
+    pub r5_hiz_cull_synced: usize,
+    pub r5_decal_cluster_synced: usize,
+    pub r5_ddgi_synced: usize,
+    pub r5_ssgi_synced: usize,
+    pub r5_volumetric_fog_synced: usize,
+    pub r5_volumetric_cloud_synced: usize,
+    pub r5_compute_vfx_synced: usize,
+    pub host_r5_pushed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1243,6 +1916,13 @@ struct RetainedPieSnapshot {
     ssr_settings: BTreeMap<Entity, SsrSettingsComponent>,
     sh9_volumes: BTreeMap<Entity, Sh9IrradianceVolumeComponent>,
     scene_snapshot_settings: BTreeMap<Entity, SceneSnapshotSettingsComponent>,
+    hiz_cull_settings: BTreeMap<Entity, HiZOcclusionCullSettingsComponent>,
+    decal_cluster_settings: BTreeMap<Entity, DecalClusterSettingsComponent>,
+    diffuse_gi_settings: BTreeMap<Entity, DiffuseGiSettingsComponent>,
+    ssgi_settings: BTreeMap<Entity, SsgiSettingsComponent>,
+    volumetric_fog_settings: BTreeMap<Entity, VolumetricFogSettingsComponent>,
+    volumetric_cloud_settings: BTreeMap<Entity, VolumetricCloudSettingsComponent>,
+    compute_vfx_settings: BTreeMap<Entity, ComputeVfxSettingsComponent>,
     camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
@@ -1259,6 +1939,13 @@ struct RetainedPieSnapshot {
     ssr_revision: u64,
     sh9_revision: u64,
     scene_snapshot_revision: u64,
+    hiz_cull_revision: u64,
+    decal_cluster_revision: u64,
+    ddgi_revision: u64,
+    ssgi_revision: u64,
+    volumetric_fog_revision: u64,
+    volumetric_cloud_revision: u64,
+    compute_vfx_revision: u64,
     camera_layer_mask_revision: u64,
     last_pushed_instances_revision: u64,
     last_pushed_skin_revision: u64,
@@ -1284,6 +1971,13 @@ pub struct RetainedRenderWorld {
     ssr_settings: BTreeMap<Entity, SsrSettingsComponent>,
     sh9_volumes: BTreeMap<Entity, Sh9IrradianceVolumeComponent>,
     scene_snapshot_settings: BTreeMap<Entity, SceneSnapshotSettingsComponent>,
+    hiz_cull_settings: BTreeMap<Entity, HiZOcclusionCullSettingsComponent>,
+    decal_cluster_settings: BTreeMap<Entity, DecalClusterSettingsComponent>,
+    diffuse_gi_settings: BTreeMap<Entity, DiffuseGiSettingsComponent>,
+    ssgi_settings: BTreeMap<Entity, SsgiSettingsComponent>,
+    volumetric_fog_settings: BTreeMap<Entity, VolumetricFogSettingsComponent>,
+    volumetric_cloud_settings: BTreeMap<Entity, VolumetricCloudSettingsComponent>,
+    compute_vfx_settings: BTreeMap<Entity, ComputeVfxSettingsComponent>,
     camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
@@ -1300,6 +1994,13 @@ pub struct RetainedRenderWorld {
     ssr_revision: u64,
     sh9_revision: u64,
     scene_snapshot_revision: u64,
+    hiz_cull_revision: u64,
+    decal_cluster_revision: u64,
+    ddgi_revision: u64,
+    ssgi_revision: u64,
+    volumetric_fog_revision: u64,
+    volumetric_cloud_revision: u64,
+    compute_vfx_revision: u64,
     camera_layer_mask_revision: u64,
     last_pushed_instances_revision: u64,
     last_pushed_skin_revision: u64,
@@ -1327,6 +2028,13 @@ impl Clone for RetainedRenderWorld {
             ssr_settings: self.ssr_settings.clone(),
             sh9_volumes: self.sh9_volumes.clone(),
             scene_snapshot_settings: self.scene_snapshot_settings.clone(),
+            hiz_cull_settings: self.hiz_cull_settings.clone(),
+            decal_cluster_settings: self.decal_cluster_settings.clone(),
+            diffuse_gi_settings: self.diffuse_gi_settings.clone(),
+            ssgi_settings: self.ssgi_settings.clone(),
+            volumetric_fog_settings: self.volumetric_fog_settings.clone(),
+            volumetric_cloud_settings: self.volumetric_cloud_settings.clone(),
+            compute_vfx_settings: self.compute_vfx_settings.clone(),
             camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
@@ -1343,6 +2051,13 @@ impl Clone for RetainedRenderWorld {
             ssr_revision: self.ssr_revision,
             sh9_revision: self.sh9_revision,
             scene_snapshot_revision: self.scene_snapshot_revision,
+            hiz_cull_revision: self.hiz_cull_revision,
+            decal_cluster_revision: self.decal_cluster_revision,
+            ddgi_revision: self.ddgi_revision,
+            ssgi_revision: self.ssgi_revision,
+            volumetric_fog_revision: self.volumetric_fog_revision,
+            volumetric_cloud_revision: self.volumetric_cloud_revision,
+            compute_vfx_revision: self.compute_vfx_revision,
             camera_layer_mask_revision: self.camera_layer_mask_revision,
             last_pushed_instances_revision: self.last_pushed_instances_revision,
             last_pushed_skin_revision: self.last_pushed_skin_revision,
@@ -1379,6 +2094,13 @@ impl RetainedRenderWorld {
             ssr_settings: BTreeMap::new(),
             sh9_volumes: BTreeMap::new(),
             scene_snapshot_settings: BTreeMap::new(),
+            hiz_cull_settings: BTreeMap::new(),
+            decal_cluster_settings: BTreeMap::new(),
+            diffuse_gi_settings: BTreeMap::new(),
+            ssgi_settings: BTreeMap::new(),
+            volumetric_fog_settings: BTreeMap::new(),
+            volumetric_cloud_settings: BTreeMap::new(),
+            compute_vfx_settings: BTreeMap::new(),
             camera_layer_mask: RenderLayerMask::DEFAULT,
             next_instance_id: 1,
             frame_index: 0,
@@ -1395,6 +2117,13 @@ impl RetainedRenderWorld {
             ssr_revision: 0,
             sh9_revision: 0,
             scene_snapshot_revision: 0,
+            hiz_cull_revision: 0,
+            decal_cluster_revision: 0,
+            ddgi_revision: 0,
+            ssgi_revision: 0,
+            volumetric_fog_revision: 0,
+            volumetric_cloud_revision: 0,
+            compute_vfx_revision: 0,
             camera_layer_mask_revision: 0,
             last_pushed_instances_revision: 0,
             last_pushed_skin_revision: 0,
@@ -1428,6 +2157,14 @@ impl RetainedRenderWorld {
                 r4_sh9_synced: 0,
                 r4_scene_snapshot_synced: 0,
                 host_r4_pushed: false,
+                r5_hiz_cull_synced: 0,
+                r5_decal_cluster_synced: 0,
+                r5_ddgi_synced: 0,
+                r5_ssgi_synced: 0,
+                r5_volumetric_fog_synced: 0,
+                r5_volumetric_cloud_synced: 0,
+                r5_compute_vfx_synced: 0,
+                host_r5_pushed: false,
             },
             pie_snapshot: None,
         }
@@ -1515,6 +2252,48 @@ impl RetainedRenderWorld {
     #[must_use]
     pub const fn scene_snapshot_revision(&self) -> u64 {
         self.scene_snapshot_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn hiz_cull_revision(&self) -> u64 {
+        self.hiz_cull_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn decal_cluster_revision(&self) -> u64 {
+        self.decal_cluster_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn ddgi_revision(&self) -> u64 {
+        self.ddgi_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn ssgi_revision(&self) -> u64 {
+        self.ssgi_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn volumetric_fog_revision(&self) -> u64 {
+        self.volumetric_fog_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn volumetric_cloud_revision(&self) -> u64 {
+        self.volumetric_cloud_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn compute_vfx_revision(&self) -> u64 {
+        self.compute_vfx_revision
     }
 
     #[inline]
@@ -1783,6 +2562,98 @@ impl RetainedRenderWorld {
         self.last_stats.host_r4_pushed = pushed;
     }
 
+    #[inline]
+    #[must_use]
+    pub fn is_r5_empty(&self) -> bool {
+        self.hiz_cull_settings.is_empty()
+            && self.decal_cluster_settings.is_empty()
+            && self.diffuse_gi_settings.is_empty()
+            && self.ssgi_settings.is_empty()
+            && self.volumetric_fog_settings.is_empty()
+            && self.volumetric_cloud_settings.is_empty()
+            && self.compute_vfx_settings.is_empty()
+    }
+
+    #[must_use]
+    pub fn active_hiz_cull(&self) -> Option<&HiZOcclusionCullConfig> {
+        self.hiz_cull_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, cfg)| &cfg.config)
+    }
+
+    #[must_use]
+    pub fn active_decal_cluster(&self) -> Option<&DecalClusterConfig> {
+        self.decal_cluster_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, cfg)| &cfg.config)
+    }
+
+    #[must_use]
+    pub fn active_ddgi(&self) -> Option<&DdgiPassConfig> {
+        self.diffuse_gi_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, cfg)| &cfg.config)
+    }
+
+    #[must_use]
+    pub fn active_ssgi(&self) -> Option<&SsgiConfig> {
+        self.ssgi_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, cfg)| &cfg.config)
+    }
+
+    #[must_use]
+    pub fn active_volumetric_fog(&self) -> Option<&VolumetricFogConfig> {
+        self.volumetric_fog_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, cfg)| &cfg.config)
+    }
+
+    #[must_use]
+    pub fn active_volumetric_cloud(&self) -> Option<&VolumetricCloudConfig> {
+        self.volumetric_cloud_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, cfg)| &cfg.config)
+    }
+
+    #[must_use]
+    pub fn active_compute_vfx(&self) -> Option<&ComputeVfxConfig> {
+        self.compute_vfx_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, cfg)| &cfg.config)
+    }
+
+    #[must_use]
+    pub fn r5_render_state(&self) -> RetainedR5RenderState {
+        RetainedR5RenderState {
+            hiz_cull: self.active_hiz_cull().cloned(),
+            decal_cluster: self.active_decal_cluster().cloned(),
+            ddgi: self.active_ddgi().cloned(),
+            ssgi: self.active_ssgi().cloned(),
+            volumetric_fog: self.active_volumetric_fog().cloned(),
+            volumetric_cloud: self.active_volumetric_cloud().cloned(),
+            compute_vfx: self.active_compute_vfx().cloned(),
+            hiz_cull_revision: self.hiz_cull_revision,
+            decal_cluster_revision: self.decal_cluster_revision,
+            ddgi_revision: self.ddgi_revision,
+            ssgi_revision: self.ssgi_revision,
+            volumetric_fog_revision: self.volumetric_fog_revision,
+            volumetric_cloud_revision: self.volumetric_cloud_revision,
+            compute_vfx_revision: self.compute_vfx_revision,
+        }
+    }
+
+    pub(crate) fn set_host_r5_pushed(&mut self, pushed: bool) {
+        self.last_stats.host_r5_pushed = pushed;
+    }
+
     #[must_use]
     pub fn transparent_material_params_of(
         &self,
@@ -1869,6 +2740,13 @@ impl RetainedRenderWorld {
         hasher.write_u64(self.ssr_revision);
         hasher.write_u64(self.sh9_revision);
         hasher.write_u64(self.scene_snapshot_revision);
+        hasher.write_u64(self.hiz_cull_revision);
+        hasher.write_u64(self.decal_cluster_revision);
+        hasher.write_u64(self.ddgi_revision);
+        hasher.write_u64(self.ssgi_revision);
+        hasher.write_u64(self.volumetric_fog_revision);
+        hasher.write_u64(self.volumetric_cloud_revision);
+        hasher.write_u64(self.compute_vfx_revision);
         hasher.write_u64(self.camera_layer_mask_revision);
         hasher.write_u64(self.camera_layer_mask.raw());
         hasher.write_u64(self.last_policy_revision);
@@ -1978,6 +2856,16 @@ impl RetainedRenderWorld {
             &self.sh9_volumes,
             &self.scene_snapshot_settings,
         );
+        hash_r5_state(
+            &mut hasher,
+            &self.hiz_cull_settings,
+            &self.decal_cluster_settings,
+            &self.diffuse_gi_settings,
+            &self.ssgi_settings,
+            &self.volumetric_fog_settings,
+            &self.volumetric_cloud_settings,
+            &self.compute_vfx_settings,
+        );
 
         hasher.finalize()
     }
@@ -2036,6 +2924,34 @@ impl RetainedRenderWorld {
             self.scene_snapshot_settings.clear();
             self.scene_snapshot_revision = self.scene_snapshot_revision.wrapping_add(1);
         }
+        if !self.hiz_cull_settings.is_empty() {
+            self.hiz_cull_settings.clear();
+            self.hiz_cull_revision = self.hiz_cull_revision.wrapping_add(1);
+        }
+        if !self.decal_cluster_settings.is_empty() {
+            self.decal_cluster_settings.clear();
+            self.decal_cluster_revision = self.decal_cluster_revision.wrapping_add(1);
+        }
+        if !self.diffuse_gi_settings.is_empty() {
+            self.diffuse_gi_settings.clear();
+            self.ddgi_revision = self.ddgi_revision.wrapping_add(1);
+        }
+        if !self.ssgi_settings.is_empty() {
+            self.ssgi_settings.clear();
+            self.ssgi_revision = self.ssgi_revision.wrapping_add(1);
+        }
+        if !self.volumetric_fog_settings.is_empty() {
+            self.volumetric_fog_settings.clear();
+            self.volumetric_fog_revision = self.volumetric_fog_revision.wrapping_add(1);
+        }
+        if !self.volumetric_cloud_settings.is_empty() {
+            self.volumetric_cloud_settings.clear();
+            self.volumetric_cloud_revision = self.volumetric_cloud_revision.wrapping_add(1);
+        }
+        if !self.compute_vfx_settings.is_empty() {
+            self.compute_vfx_settings.clear();
+            self.compute_vfx_revision = self.compute_vfx_revision.wrapping_add(1);
+        }
         if self.camera_layer_mask != RenderLayerMask::DEFAULT {
             self.camera_layer_mask = RenderLayerMask::DEFAULT;
             self.camera_layer_mask_revision = self.camera_layer_mask_revision.wrapping_add(1);
@@ -2057,6 +2973,13 @@ impl RetainedRenderWorld {
         self.ssr_settings.clear();
         self.sh9_volumes.clear();
         self.scene_snapshot_settings.clear();
+        self.hiz_cull_settings.clear();
+        self.decal_cluster_settings.clear();
+        self.diffuse_gi_settings.clear();
+        self.ssgi_settings.clear();
+        self.volumetric_fog_settings.clear();
+        self.volumetric_cloud_settings.clear();
+        self.compute_vfx_settings.clear();
         self.camera_layer_mask = RenderLayerMask::DEFAULT;
         self.next_instance_id = 1;
         self.frame_index = 0;
@@ -2073,6 +2996,13 @@ impl RetainedRenderWorld {
         self.ssr_revision = 0;
         self.sh9_revision = 0;
         self.scene_snapshot_revision = 0;
+        self.hiz_cull_revision = 0;
+        self.decal_cluster_revision = 0;
+        self.ddgi_revision = 0;
+        self.ssgi_revision = 0;
+        self.volumetric_fog_revision = 0;
+        self.volumetric_cloud_revision = 0;
+        self.compute_vfx_revision = 0;
         self.camera_layer_mask_revision = 0;
         self.last_pushed_instances_revision = 0;
         self.last_pushed_skin_revision = 0;
@@ -2126,6 +3056,13 @@ impl RetainedRenderWorld {
         let mut mutated_ssr = false;
         let mut mutated_sh9 = false;
         let mut mutated_scene_snapshot = false;
+        let mut mutated_hiz_cull = false;
+        let mut mutated_decal_cluster = false;
+        let mut mutated_ddgi = false;
+        let mut mutated_ssgi = false;
+        let mut mutated_volumetric_fog = false;
+        let mut mutated_volumetric_cloud = false;
+        let mut mutated_compute_vfx = false;
 
         for entity in dirty_entities {
             if !world.is_alive(entity) {
@@ -2186,6 +3123,36 @@ impl RetainedRenderWorld {
                     stats.r4_scene_snapshot_synced =
                         stats.r4_scene_snapshot_synced.saturating_add(1);
                     mutated_scene_snapshot = true;
+                }
+                if self.hiz_cull_settings.remove(&entity).is_some() {
+                    stats.r5_hiz_cull_synced = stats.r5_hiz_cull_synced.saturating_add(1);
+                    mutated_hiz_cull = true;
+                }
+                if self.decal_cluster_settings.remove(&entity).is_some() {
+                    stats.r5_decal_cluster_synced = stats.r5_decal_cluster_synced.saturating_add(1);
+                    mutated_decal_cluster = true;
+                }
+                if self.diffuse_gi_settings.remove(&entity).is_some() {
+                    stats.r5_ddgi_synced = stats.r5_ddgi_synced.saturating_add(1);
+                    mutated_ddgi = true;
+                }
+                if self.ssgi_settings.remove(&entity).is_some() {
+                    stats.r5_ssgi_synced = stats.r5_ssgi_synced.saturating_add(1);
+                    mutated_ssgi = true;
+                }
+                if self.volumetric_fog_settings.remove(&entity).is_some() {
+                    stats.r5_volumetric_fog_synced =
+                        stats.r5_volumetric_fog_synced.saturating_add(1);
+                    mutated_volumetric_fog = true;
+                }
+                if self.volumetric_cloud_settings.remove(&entity).is_some() {
+                    stats.r5_volumetric_cloud_synced =
+                        stats.r5_volumetric_cloud_synced.saturating_add(1);
+                    mutated_volumetric_cloud = true;
+                }
+                if self.compute_vfx_settings.remove(&entity).is_some() {
+                    stats.r5_compute_vfx_synced = stats.r5_compute_vfx_synced.saturating_add(1);
+                    mutated_compute_vfx = true;
                 }
                 continue;
             }
@@ -2477,6 +3444,100 @@ impl RetainedRenderWorld {
                 stats.r4_scene_snapshot_synced = stats.r4_scene_snapshot_synced.saturating_add(1);
                 mutated_scene_snapshot = true;
             }
+
+            if let Ok(hc_ref) = world.get::<HiZOcclusionCullSettingsComponent>(entity) {
+                let comp = (*hc_ref).clone();
+                drop(hc_ref);
+                if self.hiz_cull_settings.get(&entity) != Some(&comp) {
+                    self.hiz_cull_settings.insert(entity, comp);
+                    stats.r5_hiz_cull_synced = stats.r5_hiz_cull_synced.saturating_add(1);
+                    mutated_hiz_cull = true;
+                }
+            } else if self.hiz_cull_settings.remove(&entity).is_some() {
+                stats.r5_hiz_cull_synced = stats.r5_hiz_cull_synced.saturating_add(1);
+                mutated_hiz_cull = true;
+            }
+
+            if let Ok(dc_ref) = world.get::<DecalClusterSettingsComponent>(entity) {
+                let comp = (*dc_ref).clone();
+                drop(dc_ref);
+                if self.decal_cluster_settings.get(&entity) != Some(&comp) {
+                    self.decal_cluster_settings.insert(entity, comp);
+                    stats.r5_decal_cluster_synced = stats.r5_decal_cluster_synced.saturating_add(1);
+                    mutated_decal_cluster = true;
+                }
+            } else if self.decal_cluster_settings.remove(&entity).is_some() {
+                stats.r5_decal_cluster_synced = stats.r5_decal_cluster_synced.saturating_add(1);
+                mutated_decal_cluster = true;
+            }
+
+            if let Ok(gi_ref) = world.get::<DiffuseGiSettingsComponent>(entity) {
+                let comp = (*gi_ref).clone();
+                drop(gi_ref);
+                if self.diffuse_gi_settings.get(&entity) != Some(&comp) {
+                    self.diffuse_gi_settings.insert(entity, comp);
+                    stats.r5_ddgi_synced = stats.r5_ddgi_synced.saturating_add(1);
+                    mutated_ddgi = true;
+                }
+            } else if self.diffuse_gi_settings.remove(&entity).is_some() {
+                stats.r5_ddgi_synced = stats.r5_ddgi_synced.saturating_add(1);
+                mutated_ddgi = true;
+            }
+
+            if let Ok(ssgi_ref) = world.get::<SsgiSettingsComponent>(entity) {
+                let comp = (*ssgi_ref).clone();
+                drop(ssgi_ref);
+                if self.ssgi_settings.get(&entity) != Some(&comp) {
+                    self.ssgi_settings.insert(entity, comp);
+                    stats.r5_ssgi_synced = stats.r5_ssgi_synced.saturating_add(1);
+                    mutated_ssgi = true;
+                }
+            } else if self.ssgi_settings.remove(&entity).is_some() {
+                stats.r5_ssgi_synced = stats.r5_ssgi_synced.saturating_add(1);
+                mutated_ssgi = true;
+            }
+
+            if let Ok(vf_ref) = world.get::<VolumetricFogSettingsComponent>(entity) {
+                let comp = (*vf_ref).clone();
+                drop(vf_ref);
+                if self.volumetric_fog_settings.get(&entity) != Some(&comp) {
+                    self.volumetric_fog_settings.insert(entity, comp);
+                    stats.r5_volumetric_fog_synced =
+                        stats.r5_volumetric_fog_synced.saturating_add(1);
+                    mutated_volumetric_fog = true;
+                }
+            } else if self.volumetric_fog_settings.remove(&entity).is_some() {
+                stats.r5_volumetric_fog_synced = stats.r5_volumetric_fog_synced.saturating_add(1);
+                mutated_volumetric_fog = true;
+            }
+
+            if let Ok(vc_ref) = world.get::<VolumetricCloudSettingsComponent>(entity) {
+                let comp = (*vc_ref).clone();
+                drop(vc_ref);
+                if self.volumetric_cloud_settings.get(&entity) != Some(&comp) {
+                    self.volumetric_cloud_settings.insert(entity, comp);
+                    stats.r5_volumetric_cloud_synced =
+                        stats.r5_volumetric_cloud_synced.saturating_add(1);
+                    mutated_volumetric_cloud = true;
+                }
+            } else if self.volumetric_cloud_settings.remove(&entity).is_some() {
+                stats.r5_volumetric_cloud_synced =
+                    stats.r5_volumetric_cloud_synced.saturating_add(1);
+                mutated_volumetric_cloud = true;
+            }
+
+            if let Ok(vfx_ref) = world.get::<ComputeVfxSettingsComponent>(entity) {
+                let comp = (*vfx_ref).clone();
+                drop(vfx_ref);
+                if self.compute_vfx_settings.get(&entity) != Some(&comp) {
+                    self.compute_vfx_settings.insert(entity, comp);
+                    stats.r5_compute_vfx_synced = stats.r5_compute_vfx_synced.saturating_add(1);
+                    mutated_compute_vfx = true;
+                }
+            } else if self.compute_vfx_settings.remove(&entity).is_some() {
+                stats.r5_compute_vfx_synced = stats.r5_compute_vfx_synced.saturating_add(1);
+                mutated_compute_vfx = true;
+            }
         }
 
         if policy.revision() != self.last_policy_revision {
@@ -2526,6 +3587,27 @@ impl RetainedRenderWorld {
         }
         if mutated_scene_snapshot {
             self.scene_snapshot_revision = self.scene_snapshot_revision.wrapping_add(1);
+        }
+        if mutated_hiz_cull {
+            self.hiz_cull_revision = self.hiz_cull_revision.wrapping_add(1);
+        }
+        if mutated_decal_cluster {
+            self.decal_cluster_revision = self.decal_cluster_revision.wrapping_add(1);
+        }
+        if mutated_ddgi {
+            self.ddgi_revision = self.ddgi_revision.wrapping_add(1);
+        }
+        if mutated_ssgi {
+            self.ssgi_revision = self.ssgi_revision.wrapping_add(1);
+        }
+        if mutated_volumetric_fog {
+            self.volumetric_fog_revision = self.volumetric_fog_revision.wrapping_add(1);
+        }
+        if mutated_volumetric_cloud {
+            self.volumetric_cloud_revision = self.volumetric_cloud_revision.wrapping_add(1);
+        }
+        if mutated_compute_vfx {
+            self.compute_vfx_revision = self.compute_vfx_revision.wrapping_add(1);
         }
 
         let mut visible_count = 0usize;
@@ -2614,6 +3696,13 @@ impl PieParticipant for RetainedRenderWorld {
             ssr_settings: self.ssr_settings.clone(),
             sh9_volumes: self.sh9_volumes.clone(),
             scene_snapshot_settings: self.scene_snapshot_settings.clone(),
+            hiz_cull_settings: self.hiz_cull_settings.clone(),
+            decal_cluster_settings: self.decal_cluster_settings.clone(),
+            diffuse_gi_settings: self.diffuse_gi_settings.clone(),
+            ssgi_settings: self.ssgi_settings.clone(),
+            volumetric_fog_settings: self.volumetric_fog_settings.clone(),
+            volumetric_cloud_settings: self.volumetric_cloud_settings.clone(),
+            compute_vfx_settings: self.compute_vfx_settings.clone(),
             camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
@@ -2630,6 +3719,13 @@ impl PieParticipant for RetainedRenderWorld {
             ssr_revision: self.ssr_revision,
             sh9_revision: self.sh9_revision,
             scene_snapshot_revision: self.scene_snapshot_revision,
+            hiz_cull_revision: self.hiz_cull_revision,
+            decal_cluster_revision: self.decal_cluster_revision,
+            ddgi_revision: self.ddgi_revision,
+            ssgi_revision: self.ssgi_revision,
+            volumetric_fog_revision: self.volumetric_fog_revision,
+            volumetric_cloud_revision: self.volumetric_cloud_revision,
+            compute_vfx_revision: self.compute_vfx_revision,
             camera_layer_mask_revision: self.camera_layer_mask_revision,
             last_pushed_instances_revision: self.last_pushed_instances_revision,
             last_pushed_skin_revision: self.last_pushed_skin_revision,
@@ -2660,6 +3756,13 @@ impl PieParticipant for RetainedRenderWorld {
             self.ssr_settings = saved.ssr_settings;
             self.sh9_volumes = saved.sh9_volumes;
             self.scene_snapshot_settings = saved.scene_snapshot_settings;
+            self.hiz_cull_settings = saved.hiz_cull_settings;
+            self.decal_cluster_settings = saved.decal_cluster_settings;
+            self.diffuse_gi_settings = saved.diffuse_gi_settings;
+            self.ssgi_settings = saved.ssgi_settings;
+            self.volumetric_fog_settings = saved.volumetric_fog_settings;
+            self.volumetric_cloud_settings = saved.volumetric_cloud_settings;
+            self.compute_vfx_settings = saved.compute_vfx_settings;
             self.camera_layer_mask = saved.camera_layer_mask;
             self.next_instance_id = saved.next_instance_id;
             self.frame_index = saved.frame_index;
@@ -2676,6 +3779,13 @@ impl PieParticipant for RetainedRenderWorld {
             self.ssr_revision = saved.ssr_revision;
             self.sh9_revision = saved.sh9_revision;
             self.scene_snapshot_revision = saved.scene_snapshot_revision;
+            self.hiz_cull_revision = saved.hiz_cull_revision;
+            self.decal_cluster_revision = saved.decal_cluster_revision;
+            self.ddgi_revision = saved.ddgi_revision;
+            self.ssgi_revision = saved.ssgi_revision;
+            self.volumetric_fog_revision = saved.volumetric_fog_revision;
+            self.volumetric_cloud_revision = saved.volumetric_cloud_revision;
+            self.compute_vfx_revision = saved.compute_vfx_revision;
             self.camera_layer_mask_revision = saved.camera_layer_mask_revision;
             self.last_pushed_instances_revision = saved.last_pushed_instances_revision;
             self.last_pushed_skin_revision = saved.last_pushed_skin_revision;
@@ -3057,4 +4167,232 @@ fn resolve_entity_model_matrix(
         return (t.to_matrix(), false);
     }
     (unbound_engine_core::Mat4::IDENTITY, false)
+}
+
+fn hash_canvas_format(hasher: &mut Blake3Hasher, format: CanvasFormat) {
+    let code = match format {
+        CanvasFormat::Rgba8Unorm => 0u32,
+        CanvasFormat::Rgba8Srgb => 1u32,
+        CanvasFormat::Bgra8Unorm => 2u32,
+        CanvasFormat::Bgra8Srgb => 3u32,
+        CanvasFormat::Rgba16Float => 4u32,
+        CanvasFormat::Rgba32Float => 5u32,
+        CanvasFormat::R16Float => 6u32,
+        CanvasFormat::R32Float => 7u32,
+        CanvasFormat::Rg16Float => 8u32,
+        CanvasFormat::Rg32Float => 9u32,
+        CanvasFormat::R8Unorm => 10u32,
+        CanvasFormat::R32Uint => 11u32,
+        CanvasFormat::D32Float => 12u32,
+        CanvasFormat::D24UnormS8Uint => 13u32,
+        CanvasFormat::D32FloatS8Uint => 14u32,
+    };
+    hasher.write_u32(code);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hash_r5_state(
+    hasher: &mut Blake3Hasher,
+    hiz_cull_settings: &BTreeMap<Entity, HiZOcclusionCullSettingsComponent>,
+    decal_cluster_settings: &BTreeMap<Entity, DecalClusterSettingsComponent>,
+    diffuse_gi_settings: &BTreeMap<Entity, DiffuseGiSettingsComponent>,
+    ssgi_settings: &BTreeMap<Entity, SsgiSettingsComponent>,
+    volumetric_fog_settings: &BTreeMap<Entity, VolumetricFogSettingsComponent>,
+    volumetric_cloud_settings: &BTreeMap<Entity, VolumetricCloudSettingsComponent>,
+    compute_vfx_settings: &BTreeMap<Entity, ComputeVfxSettingsComponent>,
+) {
+    hasher.write_u64(hiz_cull_settings.len() as u64);
+    for (&entity, hc) in hiz_cull_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(hc.priority);
+        let cfg = &hc.config;
+        hasher.write_bool(cfg.enabled);
+        hash_str(hasher, &cfg.pass1_name);
+        hash_str(hasher, &cfg.pass2_name);
+        hash_str(hasher, &cfg.prepass1_name);
+        hash_str(hasher, &cfg.prepass2_name);
+        hash_str(hasher, &cfg.mid_hiz_canvas_name);
+        hash_str(hasher, &cfg.final_hiz_canvas_name);
+        hash_str(hasher, &cfg.mid_hiz_pass_prefix);
+        hash_str(hasher, &cfg.final_hiz_pass_prefix);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
+
+    hasher.write_u64(decal_cluster_settings.len() as u64);
+    for (&entity, dc) in decal_cluster_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(dc.priority);
+        let cfg = &dc.config;
+        hasher.write_bool(cfg.enabled);
+        hash_str(hasher, &cfg.pass_name);
+        for &d in &cfg.cluster_dim {
+            hasher.write_u32(d);
+        }
+        hasher.write_u32(cfg.max_decals_per_cluster);
+        hasher.write_u32(cfg.max_active_decals);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
+
+    hasher.write_u64(diffuse_gi_settings.len() as u64);
+    for (&entity, gi) in diffuse_gi_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(gi.priority);
+        let cfg = &gi.config;
+        hasher.write_bool(cfg.enabled);
+        hasher.write_u64(cfg.cascades.len() as u64);
+        for c in &cfg.cascades {
+            for &d in &c.probe_counts {
+                hasher.write_u32(d);
+            }
+            for &v in &c.probe_spacing_ws {
+                hasher.write_f32(v);
+            }
+            for &v in &c.origin_ws {
+                hasher.write_f32(v);
+            }
+            hasher.write_u32(c.rays_per_probe);
+            hasher.write_f32(c.max_ray_distance);
+            hasher.write_f32(c.hysteresis);
+            hasher.write_f32(c.multi_bounce_weight);
+            hasher.write_f32(c.backface_sleep_ratio);
+            hasher.write_u32(c.update_stride);
+        }
+    }
+
+    hasher.write_u64(ssgi_settings.len() as u64);
+    for (&entity, ssgi) in ssgi_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(ssgi.priority);
+        let cfg = &ssgi.config;
+        hasher.write_bool(cfg.enabled);
+        let trace_code = match cfg.trace_mode {
+            SsgiTraceMode::HiZ => 0u32,
+            SsgiTraceMode::LinearFallback => 1u32,
+        };
+        hasher.write_u32(trace_code);
+        let base_code = match cfg.base_source {
+            GiBaseSource::Ddgi => 0u32,
+            GiBaseSource::Sh9Probe => 1u32,
+        };
+        hasher.write_u32(base_code);
+        hasher.write_f32(cfg.resolution_scale);
+        hasher.write_f32(cfg.near_radius_m);
+        hasher.write_f32(cfg.thickness_m);
+        hasher.write_u32(cfg.ray_count);
+        hasher.write_u32(cfg.max_steps);
+        hasher.write_f32(cfg.edge_fade);
+        hasher.write_f32(cfg.max_luma_clamp);
+        hasher.write_f32(cfg.bilateral_depth_sigma);
+        hasher.write_f32(cfg.bilateral_normal_power);
+        hasher.write_f32(cfg.blend_scale);
+        hash_str(hasher, &cfg.trace_pass_name);
+        hash_str(hasher, &cfg.blur_pass_name);
+        hash_str(hasher, &cfg.composite_pass_name);
+        hash_str(hasher, &cfg.raw_canvas_name);
+        hash_str(hasher, &cfg.filtered_canvas_name);
+        hash_str(hasher, &cfg.output_gi_canvas_name);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
+
+    hasher.write_u64(volumetric_fog_settings.len() as u64);
+    for (&entity, vf) in volumetric_fog_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(vf.priority);
+        let cfg = &vf.config;
+        hasher.write_bool(cfg.enabled);
+        let tier_code = match cfg.tier {
+            VolumetricFogTier::LavapipeCi => 0u32,
+            VolumetricFogTier::Preview => 1u32,
+            VolumetricFogTier::Studio => 2u32,
+            VolumetricFogTier::Ultra => 3u32,
+        };
+        hasher.write_u32(tier_code);
+        match cfg.fog_mode {
+            FogMode::AnalyticOnly => hasher.write_u32(0),
+            FogMode::VolumetricOnly => hasher.write_u32(1),
+            FogMode::VolumetricWithDistantHeightFog { fog_far } => {
+                hasher.write_u32(2);
+                hasher.write_f32(fog_far);
+            }
+        }
+        hasher.write_f32(cfg.fog_near);
+        hasher.write_f32(cfg.fog_far);
+        hasher.write_f32(cfg.history_weight);
+        hasher.write_f32(cfg.phase_g);
+        hasher.write_f32(cfg.extinction_scale);
+        hasher.write_bool(cfg.use_csm);
+        hasher.write_bool(cfg.use_noise);
+        for &v in &cfg.inscatter_tint {
+            hasher.write_f32(v);
+        }
+        hasher.write_f32(cfg.transmittance_floor);
+        hash_str(hasher, &cfg.inject_pass_name);
+        hash_str(hasher, &cfg.integrate_pass_name);
+        hash_str(hasher, &cfg.composite_pass_name);
+        hash_str(hasher, &cfg.history_volume_canvas_name);
+        hash_str(hasher, &cfg.scatter_volume_canvas_name);
+        hash_str(hasher, &cfg.output_hdr_canvas_name);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
+
+    hasher.write_u64(volumetric_cloud_settings.len() as u64);
+    for (&entity, vc) in volumetric_cloud_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(vc.priority);
+        let cfg = &vc.config;
+        hasher.write_bool(cfg.enabled);
+        let quality_code = match cfg.quality {
+            VolumetricCloudQuality::LavapipeCi => 0u32,
+            VolumetricCloudQuality::Preview => 1u32,
+            VolumetricCloudQuality::Studio => 2u32,
+            VolumetricCloudQuality::Ultra => 3u32,
+        };
+        hasher.write_u32(quality_code);
+        hasher.write_f32(cfg.planet_radius_m);
+        hasher.write_f32(cfg.shell_min_altitude_m);
+        hasher.write_f32(cfg.shell_max_altitude_m);
+        hasher.write_f32(cfg.max_march_distance_m);
+        hasher.write_f32(cfg.global_coverage);
+        hasher.write_f32(cfg.global_density);
+        for &v in &cfg.wind_velocity_mps {
+            hasher.write_f32(v);
+        }
+        hasher.write_f32(cfg.history_blend_weight);
+        hasher.write_f32(cfg.sky_depth_threshold);
+        hasher.write_f32(cfg.bilateral_depth_sigma);
+        match cfg.bayer_override {
+            Some(v) => {
+                hasher.write_bool(true);
+                hasher.write_u32(v);
+            }
+            None => hasher.write_bool(false),
+        }
+        hash_str(hasher, &cfg.trace_pass_name);
+        hash_str(hasher, &cfg.composite_pass_name);
+        hash_str(hasher, &cfg.history_canvas_name);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
+
+    hasher.write_u64(compute_vfx_settings.len() as u64);
+    for (&entity, vfx) in compute_vfx_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(vfx.priority);
+        let cfg = &vfx.config;
+        hasher.write_bool(cfg.enabled);
+        hasher.write_u32(cfg.max_particles);
+        hash_canvas_format(hasher, cfg.color_format);
+        hash_canvas_format(hasher, cfg.depth_format);
+        hash_str(hasher, &cfg.emit_pass_name);
+        hash_str(hasher, &cfg.prep_sim_pass_name);
+        hash_str(hasher, &cfg.simulate_pass_name);
+        hash_str(hasher, &cfg.prep_draw_pass_name);
+        hash_str(hasher, &cfg.render_pass_name);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
 }

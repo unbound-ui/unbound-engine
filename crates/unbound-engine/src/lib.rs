@@ -37,8 +37,11 @@ pub use assembly::{
     compute_rng_clock_layer_hash, crash_blackbox_record_tick_boundary_system,
     extract_r4_render_state, has_active_r4_render_state, verify_fixed_update_order_contract,
 };
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
-pub use assembly::{collect_inspector_subsystem_hashes, compute_inspector_layered_world_hash};
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
+pub use assembly::{
+    collect_inspector_subsystem_hashes, compute_inspector_layered_world_hash,
+    create_live_ctl_dispatcher, sync_live_ctl_subsystems,
+};
 pub use bridge::{
     ANIM_EVENT_BRIDGE_SYSTEM_ORDER, ActivePromptGlyphState as BridgeActivePromptGlyphState,
     AnimEventBridgeState, AnimEventBridgeTable, AnimEventPhaseFilter, BridgeAction,
@@ -77,6 +80,11 @@ pub use game_host::{
     format_startup_error_diagnostic, install_default_game_crash_runtime, run_game,
     run_game_with_crash_runtime,
 };
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+pub use game_host::{
+    GameLiveCtlConfig, LIVE_CTL_ADDR_ENV, LiveCtlEnvError, LiveCtlHostBridge,
+    parse_live_ctl_addr_env,
+};
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
 pub use game_host::{sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics};
 pub use pie::{
@@ -85,7 +93,7 @@ pub use pie::{
     NavPieParticipant, PhysicsPieParticipant, PieParticipantBundle, PieTimeMachineAdapter,
     RenderCameraPieParticipant, UiPieParticipant,
 };
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
 pub use pie::{enter_pie_session_with_bundle, exit_pie_session_with_bundle};
 pub use scene_manager::{
     CleanupHookInvocation, DeterministicSceneStepper, NAV_SCENE_CLEANUP_HOOK_ID,
@@ -131,6 +139,11 @@ pub mod prelude {
         GameWindowMode, HoverWindowControlsConfig, default_game_crash_dir,
         default_game_crash_runtime_builder, format_startup_error_diagnostic,
         install_default_game_crash_runtime, run_game, run_game_with_crash_runtime,
+    };
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    pub use crate::game_host::{
+        GameLiveCtlConfig, LIVE_CTL_ADDR_ENV, LiveCtlEnvError, LiveCtlHostBridge,
+        parse_live_ctl_addr_env,
     };
     pub use crate::pie::{
         AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,

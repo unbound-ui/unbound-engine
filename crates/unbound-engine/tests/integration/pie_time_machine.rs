@@ -505,9 +505,10 @@ fn pie_module_and_facade_maintain_zero_inspector_leakage_under_default_features(
     let first_inspector_pos = pie_src.find("unbound_engine_inspector");
     if let Some(pos) = first_inspector_pos {
         let prefix = &pie_src[..pos];
+        let expected_cfg = "#[cfg(any(feature = \"debug-overlay\", feature = \"editor\", feature = \"live-ctl\"))]";
         assert!(
-            prefix.contains("#[cfg(any(feature = \"debug-overlay\", feature = \"editor\"))]"),
-            "all unbound_engine_inspector references in pie.rs must be behind debug-overlay/editor cfg"
+            prefix.contains(expected_cfg),
+            "all unbound_engine_inspector references in pie.rs must be behind debug-overlay/editor/live-ctl cfg"
         );
     }
 
