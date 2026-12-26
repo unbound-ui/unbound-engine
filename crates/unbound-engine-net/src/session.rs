@@ -283,7 +283,9 @@ impl RollbackSession {
                 self.reconcile_checksums();
             }
             NetPacket::DesyncProbeRequest { tick } => {
-                if let Some(&layered) = self.local_world_hashes.get(&tick) {
+                if self.clean_confirmed_tick().is_some_and(|c| tick <= c)
+                    && let Some(&layered) = self.local_world_hashes.get(&tick)
+                {
                     self.outbound.push((
                         from,
                         NetPacket::LayeredChecksum(LayeredChecksumExchange { tick, layered }),
@@ -611,8 +613,17 @@ impl RollbackSession {
         }
     }
 
+    fn clean_confirmed_tick(&self) -> Option<u64> {
+        let confirmed = self.confirmed_tick?;
+        match self.earliest_mispredicted_tick {
+            Some(0) => None,
+            Some(dirty) => Some(confirmed.min(dirty - 1)),
+            None => Some(confirmed),
+        }
+    }
+
     fn reconcile_checksums(&mut self) {
-        let Some(confirmed) = self.confirmed_tick else {
+        let Some(confirmed) = self.clean_confirmed_tick() else {
             return;
         };
 
@@ -712,16 +723,18 @@ impl RollbackSession {
             return;
         }
 
+        let min_acked = self
+            .peers
+            .iter()
+            .filter(|&(&p, _)| p != self.config.local_player)
+            .filter_map(|(_, other)| other.last_acked_local_tick)
+            .min()
+            .unwrap_or(0);
+        let local_min_keep = min_keep.min(min_acked);
+
         for (&player, peer) in &mut self.peers {
             if player == self.config.local_player {
-                let min_acked = self
-                    .peers
-                    .iter()
-                    .filter(|&(&p, _)| p != self.config.local_player)
-                    .filter_map(|(_, other)| other.last_acked_local_tick)
-                    .min()
-                    .unwrap_or(0);
-                peer.prune_below(min_keep.min(min_acked));
+                peer.prune_below(local_min_keep);
             } else {
                 peer.prune_below(min_keep);
             }
