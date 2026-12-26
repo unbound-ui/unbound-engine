@@ -17,6 +17,7 @@ pub mod perf;
 pub mod pie;
 pub mod resources;
 pub mod rng;
+pub mod scene;
 pub mod spatial;
 pub mod time;
 pub mod time_machine;
@@ -78,6 +79,10 @@ pub use perf::{
 pub use pie::PieParticipant;
 pub use resources::Resources;
 pub use rng::DeterministicRng;
+pub use scene::{
+    SceneEntry, SceneHandle, SceneLifecycleEvent, SceneLifecyclePhase, SceneLoadMode,
+    SceneMembership, SceneStack, SceneStackError, collect_entities_for_scene,
+};
 pub use spatial::{
     CircleBody, SpatialHashGrid, SpatialHashGrid2D, SpatialHashGrid3D, resolve_circle_overlap,
     segment_circle_hit, solve_circle_separations, solve_circle_separations_with_scratch,

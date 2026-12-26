@@ -10,6 +10,7 @@ pub mod id;
 pub mod save;
 pub mod scene;
 pub mod scene_patch;
+pub mod scene_scope;
 pub mod slot_manager;
 pub mod storage;
 
@@ -66,6 +67,10 @@ pub use scene_patch::{
     ComponentPatch, NodeFieldPatch, PrefabInstancePatch, PrefabPropagationResult, PropertyPatch,
     ResolvedNodeChange, SceneNodePatch, ScenePatch, ScenePatchSummary, ValueChange,
     ValueEntryPatch, extract_prefab_instance_overrides, propagate_prefab_library_update,
+};
+pub use scene_scope::{
+    PersistenceScope, ProtectedDetachEntry, SceneScopeError, SceneScopedPersistentRegistry,
+    SceneUnloadPlan,
 };
 pub use slot_manager::{
     AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, SLOT_KIND_TAG,
