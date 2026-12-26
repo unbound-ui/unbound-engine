@@ -94,10 +94,12 @@ fn time_machine_participant_audio_rewind_is_bit_exact() {
     service.register_standard_mixer_presets();
     service.register_standard_ducking_presets();
     assert!(service.activate_mixer_preset(MixerSnapshotPreset::Combat, 0.4));
-    assert!(service.register_concurrency_policy(
-        VoiceConcurrencyPolicy::new("combat_pool", 4, 0, 10)
-            .with_preemption(VoicePreemptionStrategy::LowestPriorityThenFarthest),
-    ));
+    assert!(
+        service.register_concurrency_policy(
+            VoiceConcurrencyPolicy::new("combat_pool", 4, 0, 10)
+                .with_preemption(VoicePreemptionStrategy::LowestPriorityThenFarthest),
+        )
+    );
     service.set_listener(AudioListenerState::new(
         Vec3::new(1.0, 0.0, 0.0),
         Vec3::NEG_Z,
@@ -126,7 +128,11 @@ fn time_machine_participant_audio_rewind_is_bit_exact() {
         .expect("initial play should succeed")
         .handle()
         .expect("initial voice handle");
-    assert!(service.voice_occlusion_state(first_handle.voice_id).is_some());
+    assert!(
+        service
+            .voice_occlusion_state(first_handle.voice_id)
+            .is_some()
+    );
     assert!(service.trigger_bus_ducking(BusDuckingPreset::DialogueOverBgm.name(), Some(0.5)));
     service.advance_sim_tick(20);
 
@@ -271,10 +277,12 @@ fn high_concurrency_voice_preemption_strategies_are_deterministic() {
         },
     );
     farthest_service.set_listener(AudioListenerState::default());
-    assert!(farthest_service.register_concurrency_policy(
-        VoiceConcurrencyPolicy::new("far_pool", 2, 2, 10)
-            .with_preemption(VoicePreemptionStrategy::Farthest),
-    ));
+    assert!(
+        farthest_service.register_concurrency_policy(
+            VoiceConcurrencyPolicy::new("far_pool", 2, 2, 10)
+                .with_preemption(VoicePreemptionStrategy::Farthest),
+        )
+    );
 
     let v1 = farthest_service
         .play(
@@ -324,9 +332,21 @@ fn high_concurrency_voice_preemption_strategies_are_deterministic() {
         .handle()
         .expect("v3 handle");
 
-    assert!(farthest_service.active_voice_snapshot(v1.voice_id).is_some());
-    assert!(farthest_service.active_voice_snapshot(v2.voice_id).is_none());
-    assert!(farthest_service.active_voice_snapshot(v3.voice_id).is_some());
+    assert!(
+        farthest_service
+            .active_voice_snapshot(v1.voice_id)
+            .is_some()
+    );
+    assert!(
+        farthest_service
+            .active_voice_snapshot(v2.voice_id)
+            .is_none()
+    );
+    assert!(
+        farthest_service
+            .active_voice_snapshot(v3.voice_id)
+            .is_some()
+    );
 }
 
 #[test]

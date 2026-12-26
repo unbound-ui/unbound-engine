@@ -451,13 +451,34 @@ mod tests {
             AttenuationCurve::InverseSquare,
         ];
         for curve in curves {
-            assert_eq!(evaluate_distance_attenuation(0.0, 1.0, 20.0, curve, 1.0), 1.0);
-            assert_eq!(evaluate_distance_attenuation(-5.0, 1.0, 20.0, curve, 1.0), 1.0);
-            assert_eq!(evaluate_distance_attenuation(20.0, 1.0, 20.0, curve, 1.0), 0.0);
-            assert_eq!(evaluate_distance_attenuation(1e30, 1.0, 20.0, curve, 1.0), 0.0);
-            assert_eq!(evaluate_distance_attenuation(f32::NAN, 1.0, 20.0, curve, 1.0), 0.0);
-            assert_eq!(evaluate_distance_attenuation(5.0, f32::NAN, 20.0, curve, 1.0), 0.0);
-            assert_eq!(evaluate_distance_attenuation(5.0, 1.0, f32::INFINITY, curve, 1.0), 0.0);
+            assert_eq!(
+                evaluate_distance_attenuation(0.0, 1.0, 20.0, curve, 1.0),
+                1.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(-5.0, 1.0, 20.0, curve, 1.0),
+                1.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(20.0, 1.0, 20.0, curve, 1.0),
+                0.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(1e30, 1.0, 20.0, curve, 1.0),
+                0.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(f32::NAN, 1.0, 20.0, curve, 1.0),
+                0.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(5.0, f32::NAN, 20.0, curve, 1.0),
+                0.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(5.0, 1.0, f32::INFINITY, curve, 1.0),
+                0.0
+            );
             let mid = evaluate_distance_attenuation(5.0, 1.0, 20.0, curve, f32::NAN);
             assert!(mid.is_finite() && (0.0..=1.0).contains(&mid));
         }

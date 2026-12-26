@@ -294,10 +294,8 @@ impl VoicePriorityGroupController {
             .filter(|voice| voice.group == group);
 
         let victim = match policy.preemption {
-            VoicePreemptionStrategy::LowestPriority => {
-                group_voices
-                    .min_by_key(|voice| (voice.priority, voice.started_tick, voice.voice_id))
-            }
+            VoicePreemptionStrategy::LowestPriority => group_voices
+                .min_by_key(|voice| (voice.priority, voice.started_tick, voice.voice_id)),
             VoicePreemptionStrategy::Oldest => {
                 group_voices.min_by_key(|voice| (voice.started_tick, voice.voice_id))
             }
@@ -766,7 +764,7 @@ impl PieParticipant for VoicePriorityGroupController {
             hasher.write_u64(policy.cooldown_ticks);
             hasher.write_i32(policy.default_priority);
             hasher.write_u32(policy.fade_out_ms);
-            hasher.write_u8(policy.preemption.to_wire());
+            hasher.write_u32(u32::from(policy.preemption.to_wire()));
         }
 
         hasher.write_u64(self.active_voices.len() as u64);
@@ -860,10 +858,12 @@ mod tests {
     #[test]
     fn concurrency_policy_oldest_and_farthest_preemption_are_deterministic() {
         let mut ctrl = VoicePriorityGroupController::new();
-        assert!(ctrl.register_group(
-            VoiceConcurrencyPolicy::new("oldest_group", 2, 0, 10)
-                .with_preemption(VoicePreemptionStrategy::Oldest),
-        ));
+        assert!(
+            ctrl.register_group(
+                VoiceConcurrencyPolicy::new("oldest_group", 2, 0, 10)
+                    .with_preemption(VoicePreemptionStrategy::Oldest),
+            )
+        );
         assert!(matches!(
             ctrl.try_allocate(1, "oldest_group", Some(100), 1, Some(50)),
             Some(PriorityGroupAllocation::Granted {
@@ -886,10 +886,12 @@ mod tests {
             })
         ));
 
-        assert!(ctrl.register_group(
-            VoiceConcurrencyPolicy::new("farthest_group", 2, 0, 10)
-                .with_preemption(VoicePreemptionStrategy::Farthest),
-        ));
+        assert!(
+            ctrl.register_group(
+                VoiceConcurrencyPolicy::new("farthest_group", 2, 0, 10)
+                    .with_preemption(VoicePreemptionStrategy::Farthest),
+            )
+        );
         assert!(matches!(
             ctrl.try_allocate_with_distance(10, "farthest_group", None, Some(5.0), 1, Some(50)),
             Some(PriorityGroupAllocation::Granted {
