@@ -41,6 +41,21 @@ pub fn parse_search_strategy(raw: &str) -> Result<DesyncSearchStrategy, String> 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayDiffOptions {
+    pub strategy: DesyncSearchStrategy,
+    pub window_overlap: bool,
+}
+
+impl Default for ReplayDiffOptions {
+    fn default() -> Self {
+        Self {
+            strategy: DesyncSearchStrategy::Binary,
+            window_overlap: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplaySourceKind {
     BinaryReplay,
     HashLog,
@@ -85,6 +100,46 @@ pub struct ReplayTimeline {
 }
 
 impl ReplayTimeline {
+    #[must_use]
+    pub fn tick_bounds(&self) -> Option<(u64, u64)> {
+        let first = *self.entries.keys().next()?;
+        let last = *self.entries.keys().next_back()?;
+        Some((first, last))
+    }
+
+    #[must_use]
+    pub fn is_evicted_window(&self) -> bool {
+        let Some((&first_tick, first_entry)) = self.entries.iter().next() else {
+            return false;
+        };
+        if first_tick == 0 {
+            return false;
+        }
+        if self.initial_world_hash != Some(first_entry.world_hash) {
+            return false;
+        }
+        match (self.initial_layered_hash, first_entry.layered_hash) {
+            (Some(init_layered), Some(entry_layered)) => init_layered == entry_layered,
+            _ => true,
+        }
+    }
+
+    #[must_use]
+    pub fn slice_window(&self, start_tick: u64, end_tick: u64) -> Self {
+        let entries = self
+            .entries
+            .range(start_tick..=end_tick)
+            .map(|(&tick, &entry)| (tick, entry))
+            .collect();
+        Self {
+            source_kind: self.source_kind,
+            metadata: self.metadata.clone(),
+            initial_world_hash: None,
+            initial_layered_hash: None,
+            entries,
+        }
+    }
+
     #[must_use]
     pub fn from_replay_file(replay: &ReplayFile) -> Self {
         let mut entries = BTreeMap::new();
@@ -370,6 +425,7 @@ pub enum DivergenceKind {
     MissingTickInActual,
     MissingTickInExpected,
     MetadataMismatch,
+    NoOverlappingWindow,
 }
 
 impl DivergenceKind {
@@ -382,6 +438,7 @@ impl DivergenceKind {
             Self::MissingTickInActual => "missing_tick_in_actual",
             Self::MissingTickInExpected => "missing_tick_in_expected",
             Self::MetadataMismatch => "metadata_mismatch",
+            Self::NoOverlappingWindow => "no_overlapping_window",
         }
     }
 }
@@ -478,6 +535,8 @@ pub struct ReplayDiffReport {
     pub actual_world_hash: Option<u64>,
     pub layered_diff: Option<ReplayLayeredDiff>,
     pub metadata_mismatches: Vec<String>,
+    pub window_aligned: bool,
+    pub overlap_window: Option<(u64, u64)>,
     pub detail: String,
 }
 
@@ -512,6 +571,16 @@ impl ReplayDiffReport {
             ),
         ];
 
+        if self.window_aligned {
+            match self.overlap_window {
+                Some((start_tick, end_tick)) => {
+                    lines.push(format!("overlap_window: {start_tick}..={end_tick}"));
+                }
+                None => {
+                    lines.push(String::from("overlap_window: none"));
+                }
+            }
+        }
         if let Some(tick) = self.first_divergent_tick {
             lines.push(format!("first_divergent_tick: {tick}"));
         }
@@ -670,6 +739,16 @@ impl ReplayDiffReport {
             ("layered_diff", layered_json),
             ("matched", JsonValue::Bool(self.matched)),
             ("metadata_mismatches", JsonValue::Array(metadata_json)),
+            (
+                "overlap_window",
+                match self.overlap_window {
+                    Some((start_tick, end_tick)) => JsonValue::object([
+                        ("end_tick", JsonValue::U64(end_tick)),
+                        ("start_tick", JsonValue::U64(start_tick)),
+                    ]),
+                    None => JsonValue::Null,
+                },
+            ),
             ("probes", JsonValue::usize(self.probes)),
             (
                 "schema_version",
@@ -681,8 +760,15 @@ impl ReplayDiffReport {
             ),
             (
                 "status",
-                JsonValue::string(if self.matched { "ok" } else { "diverged" }),
+                JsonValue::string(if self.matched {
+                    "ok"
+                } else if self.exit_code == EXIT_REPLAY_FAILED {
+                    "failed"
+                } else {
+                    "diverged"
+                }),
             ),
+            ("window_aligned", JsonValue::Bool(self.window_aligned)),
         ]);
 
         payload.to_pretty_string()
@@ -700,14 +786,30 @@ pub fn diff_replay_files_with_strategy(
     actual: &ReplayFile,
     strategy: DesyncSearchStrategy,
 ) -> ReplayDiffReport {
+    diff_replay_files_with_options(
+        expected,
+        actual,
+        ReplayDiffOptions {
+            strategy,
+            window_overlap: false,
+        },
+    )
+}
+
+#[must_use]
+pub fn diff_replay_files_with_options(
+    expected: &ReplayFile,
+    actual: &ReplayFile,
+    options: ReplayDiffOptions,
+) -> ReplayDiffReport {
     let exp_timeline = ReplayTimeline::from_replay_file(expected);
     let act_timeline = ReplayTimeline::from_replay_file(actual);
-    diff_replay_timelines_with_strategy(
+    diff_replay_timelines_with_options(
         &exp_timeline,
         &act_timeline,
         "<expected>",
         "<actual>",
-        strategy,
+        options,
     )
 }
 
@@ -723,12 +825,27 @@ pub fn diff_replay_paths_with_strategy(
     actual_path: &Path,
     strategy: DesyncSearchStrategy,
 ) -> Result<ReplayDiffReport, HubError> {
+    diff_replay_paths_with_options(
+        expected_path,
+        actual_path,
+        ReplayDiffOptions {
+            strategy,
+            window_overlap: false,
+        },
+    )
+}
+
+pub fn diff_replay_paths_with_options(
+    expected_path: &Path,
+    actual_path: &Path,
+    options: ReplayDiffOptions,
+) -> Result<ReplayDiffReport, HubError> {
     let expected = ReplayTimeline::load_from_path(expected_path)?;
     let actual = ReplayTimeline::load_from_path(actual_path)?;
     let exp_label = normalize_display_path(expected_path);
     let act_label = normalize_display_path(actual_path);
-    Ok(diff_replay_timelines_with_strategy(
-        &expected, &actual, &exp_label, &act_label, strategy,
+    Ok(diff_replay_timelines_with_options(
+        &expected, &actual, &exp_label, &act_label, options,
     ))
 }
 
@@ -756,7 +873,42 @@ pub fn diff_replay_timelines_with_strategy(
     actual_label: &str,
     strategy: DesyncSearchStrategy,
 ) -> ReplayDiffReport {
-    let metadata_mismatches = collect_metadata_mismatches(&expected.metadata, &actual.metadata);
+    diff_replay_timelines_with_options(
+        expected,
+        actual,
+        expected_label,
+        actual_label,
+        ReplayDiffOptions {
+            strategy,
+            window_overlap: false,
+        },
+    )
+}
+
+#[must_use]
+pub fn diff_replay_timelines_with_options(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    options: ReplayDiffOptions,
+) -> ReplayDiffReport {
+    let strategy = options.strategy;
+    let use_window_overlap =
+        options.window_overlap || expected.is_evicted_window() || actual.is_evicted_window();
+
+    if use_window_overlap {
+        return diff_replay_timelines_window_overlap(
+            expected,
+            actual,
+            expected_label,
+            actual_label,
+            strategy,
+        );
+    }
+
+    let metadata_mismatches =
+        collect_metadata_mismatches(&expected.metadata, &actual.metadata, false);
 
     if let (Some(exp_init), Some(act_init)) =
         (expected.initial_world_hash, actual.initial_world_hash)
@@ -804,11 +956,148 @@ pub fn diff_replay_timelines_with_strategy(
                 actual_world_hash: Some(act_init),
                 layered_diff: init_layered_diff,
                 metadata_mismatches,
+                window_aligned: false,
+                overlap_window: None,
                 detail,
             };
         }
     }
 
+    diff_timelines_body(
+        expected,
+        actual,
+        expected_label,
+        actual_label,
+        strategy,
+        metadata_mismatches,
+    )
+}
+
+fn diff_replay_timelines_window_overlap(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    strategy: DesyncSearchStrategy,
+) -> ReplayDiffReport {
+    let metadata_mismatches =
+        collect_metadata_mismatches(&expected.metadata, &actual.metadata, true);
+
+    let (Some((exp_start, exp_end)), Some((act_start, act_end))) =
+        (expected.tick_bounds(), actual.tick_bounds())
+    else {
+        return ReplayDiffReport {
+            expected_file: expected_label.to_owned(),
+            actual_file: actual_label.to_owned(),
+            expected_format: expected.source_kind,
+            actual_format: actual.source_kind,
+            search_strategy: strategy,
+            probes: 0,
+            matched: false,
+            exit_code: EXIT_REPLAY_FAILED,
+            divergence_kind: DivergenceKind::NoOverlappingWindow,
+            compared_ticks: 0,
+            expected_tick_count: expected.entries.len(),
+            actual_tick_count: actual.entries.len(),
+            first_divergent_tick: None,
+            last_matched_tick: None,
+            expected_world_hash: None,
+            actual_world_hash: None,
+            layered_diff: None,
+            metadata_mismatches,
+            window_aligned: true,
+            overlap_window: None,
+            detail: String::from("cannot compute overlapping tick window on empty timeline"),
+        };
+    };
+
+    let overlap_start = exp_start.max(act_start);
+    let overlap_end = exp_end.min(act_end);
+    if overlap_start > overlap_end {
+        return ReplayDiffReport {
+            expected_file: expected_label.to_owned(),
+            actual_file: actual_label.to_owned(),
+            expected_format: expected.source_kind,
+            actual_format: actual.source_kind,
+            search_strategy: strategy,
+            probes: 0,
+            matched: false,
+            exit_code: EXIT_REPLAY_FAILED,
+            divergence_kind: DivergenceKind::NoOverlappingWindow,
+            compared_ticks: 0,
+            expected_tick_count: expected.entries.len(),
+            actual_tick_count: actual.entries.len(),
+            first_divergent_tick: None,
+            last_matched_tick: None,
+            expected_world_hash: None,
+            actual_world_hash: None,
+            layered_diff: None,
+            metadata_mismatches,
+            window_aligned: true,
+            overlap_window: None,
+            detail: format!(
+                "no overlapping tick window between expected [{exp_start}..={exp_end}] and actual [{act_start}..={act_end}]"
+            ),
+        };
+    }
+
+    let sliced_expected = expected.slice_window(overlap_start, overlap_end);
+    let sliced_actual = actual.slice_window(overlap_start, overlap_end);
+    let has_common_tick = sliced_expected
+        .entries
+        .keys()
+        .any(|tick| sliced_actual.entries.contains_key(tick));
+    if !has_common_tick {
+        return ReplayDiffReport {
+            expected_file: expected_label.to_owned(),
+            actual_file: actual_label.to_owned(),
+            expected_format: expected.source_kind,
+            actual_format: actual.source_kind,
+            search_strategy: strategy,
+            probes: 0,
+            matched: false,
+            exit_code: EXIT_REPLAY_FAILED,
+            divergence_kind: DivergenceKind::NoOverlappingWindow,
+            compared_ticks: 0,
+            expected_tick_count: expected.entries.len(),
+            actual_tick_count: actual.entries.len(),
+            first_divergent_tick: None,
+            last_matched_tick: None,
+            expected_world_hash: None,
+            actual_world_hash: None,
+            layered_diff: None,
+            metadata_mismatches,
+            window_aligned: true,
+            overlap_window: Some((overlap_start, overlap_end)),
+            detail: format!(
+                "overlapping window [{overlap_start}..={overlap_end}] contains no shared checkpoint ticks"
+            ),
+        };
+    }
+
+    let mut report = diff_timelines_body(
+        &sliced_expected,
+        &sliced_actual,
+        expected_label,
+        actual_label,
+        strategy,
+        metadata_mismatches,
+    );
+    report.expected_tick_count = expected.entries.len();
+    report.actual_tick_count = actual.entries.len();
+    report.window_aligned = true;
+    report.overlap_window = Some((overlap_start, overlap_end));
+    report
+}
+
+fn diff_timelines_body(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    strategy: DesyncSearchStrategy,
+    metadata_mismatches: Vec<String>,
+) -> ReplayDiffReport {
     let all_layered = expected
         .entries
         .values()
@@ -904,6 +1193,8 @@ fn diff_layered_timelines_via_time_machine(
                 actual_world_hash: act_world_hash,
                 layered_diff,
                 metadata_mismatches,
+                window_aligned: false,
+                overlap_window: None,
                 detail,
             };
         }
@@ -935,6 +1226,8 @@ fn diff_layered_timelines_via_time_machine(
                 actual_world_hash: None,
                 layered_diff: None,
                 metadata_mismatches,
+                window_aligned: false,
+                overlap_window: None,
                 detail: format!(
                     "tick {earliest_tick} present in expected timeline but missing in actual"
                 ),
@@ -961,6 +1254,8 @@ fn diff_layered_timelines_via_time_machine(
             actual_world_hash: act_world_hash,
             layered_diff: None,
             metadata_mismatches,
+            window_aligned: false,
+            overlap_window: None,
             detail: format!(
                 "tick {earliest_tick} present in actual timeline but missing in expected"
             ),
@@ -1015,6 +1310,8 @@ fn diff_layered_timelines_via_time_machine(
                         actual_world_hash: Some(act_entry.world_hash),
                         layered_diff: layered_mismatch,
                         metadata_mismatches,
+                        window_aligned: false,
+                        overlap_window: None,
                         detail,
                     };
                 }
@@ -1107,6 +1404,8 @@ fn diff_u64_timelines_linear(
                         actual_world_hash: Some(act_entry.world_hash),
                         layered_diff,
                         metadata_mismatches,
+                        window_aligned: false,
+                        overlap_window: None,
                         detail,
                     };
                 }
@@ -1133,6 +1432,8 @@ fn diff_u64_timelines_linear(
                     actual_world_hash: None,
                     layered_diff: None,
                     metadata_mismatches,
+                    window_aligned: false,
+                    overlap_window: None,
                     detail: format!(
                         "tick {tick} present in expected timeline but missing in actual"
                     ),
@@ -1158,6 +1459,8 @@ fn diff_u64_timelines_linear(
                     actual_world_hash: Some(act_entry.world_hash),
                     layered_diff: None,
                     metadata_mismatches,
+                    window_aligned: false,
+                    overlap_window: None,
                     detail: format!(
                         "tick {tick} present in actual timeline but missing in expected"
                     ),
@@ -1212,6 +1515,8 @@ fn finalize_matched_or_metadata_report(
             actual_world_hash: None,
             layered_diff: None,
             metadata_mismatches,
+            window_aligned: false,
+            overlap_window: None,
             detail: String::from(
                 "all compared tick hashes matched, but replay header metadata differed",
             ),
@@ -1237,6 +1542,8 @@ fn finalize_matched_or_metadata_report(
         actual_world_hash: None,
         layered_diff: None,
         metadata_mismatches,
+        window_aligned: false,
+        overlap_window: None,
         detail: format!("all {compared_ticks} tick hashes matched deterministically"),
     }
 }
@@ -1244,6 +1551,7 @@ fn finalize_matched_or_metadata_report(
 fn collect_metadata_mismatches(
     expected: &Option<ReplayMetadata>,
     actual: &Option<ReplayMetadata>,
+    ignore_final_tick: bool,
 ) -> Vec<String> {
     let (Some(exp), Some(act)) = (expected, actual) else {
         return Vec::new();
@@ -1273,7 +1581,7 @@ fn collect_metadata_mismatches(
             exp.engine_version, act.engine_version
         ));
     }
-    if exp.final_tick != act.final_tick {
+    if !ignore_final_tick && exp.final_tick != act.final_tick {
         mismatches.push(format!(
             "final_tick mismatch: expected={} actual={}",
             exp.final_tick, act.final_tick
@@ -1777,6 +2085,21 @@ pub fn diff_replay_directories_with_strategy(
     actual_dir: &Path,
     strategy: DesyncSearchStrategy,
 ) -> Result<ReplayBatchDiffReport, HubError> {
+    diff_replay_directories_with_options(
+        expected_dir,
+        actual_dir,
+        ReplayDiffOptions {
+            strategy,
+            window_overlap: false,
+        },
+    )
+}
+
+pub fn diff_replay_directories_with_options(
+    expected_dir: &Path,
+    actual_dir: &Path,
+    options: ReplayDiffOptions,
+) -> Result<ReplayBatchDiffReport, HubError> {
     let expected_display = normalize_display_path(expected_dir);
     let actual_display = normalize_display_path(actual_dir);
 
@@ -1855,13 +2178,24 @@ pub fn diff_replay_directories_with_strategy(
             (true, true) => {
                 let exp_path = expected_dir.join(&rel);
                 let act_path = actual_dir.join(&rel);
-                match diff_replay_paths_with_strategy(&exp_path, &act_path, strategy) {
+                match diff_replay_paths_with_options(&exp_path, &act_path, options) {
                     Ok(report) if report.is_match() => {
                         matched_count += 1;
                         entries.push(ReplayBatchEntryReport {
                             relative_path: rel,
                             status: "ok",
                             error_code: None,
+                            divergence_kind: Some(report.divergence_kind.as_str()),
+                            first_divergent_tick: None,
+                            detail: report.detail,
+                        });
+                    }
+                    Ok(report) if report.exit_code == EXIT_REPLAY_FAILED => {
+                        failed_count += 1;
+                        entries.push(ReplayBatchEntryReport {
+                            relative_path: rel,
+                            status: "failed",
+                            error_code: Some("NO_OVERLAPPING_WINDOW"),
                             divergence_kind: Some(report.divergence_kind.as_str()),
                             first_divergent_tick: None,
                             detail: report.detail,

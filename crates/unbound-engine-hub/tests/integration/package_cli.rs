@@ -525,7 +525,7 @@ fn package_verify_returns_exit_14_on_tampered_or_unregistered_files() {
 }
 
 #[test]
-fn package_verify_returns_exit_13_on_forbidden_debug_and_editor_artifacts() {
+fn package_verify_returns_package_failed_on_forbidden_debug_and_editor_artifacts() {
     let fixture = PackageFixture::new("pkg_blacklist");
     let out_dir = fixture.root.join("release");
     fixture
@@ -554,11 +554,11 @@ fn package_verify_returns_exit_13_on_forbidden_debug_and_editor_artifacts() {
         fs::write(&full, b"forbidden").expect("write forbidden file");
 
         let err = run_hub_args(["package-verify", &out_str, "--json"])
-            .expect_err("forbidden artifact must fail with EXIT_PACKAGE_FAILED (13)");
+            .expect_err("forbidden artifact must fail with EXIT_PACKAGE_FAILED");
         assert_eq!(
             err.exit_code(),
             EXIT_PACKAGE_FAILED,
-            "expected exit 13 for `{rel}`, got {err:?}"
+            "expected EXIT_PACKAGE_FAILED for `{rel}`, got {err:?}"
         );
         assert!(
             matches!(
@@ -578,7 +578,7 @@ fn package_verify_returns_exit_13_on_forbidden_debug_and_editor_artifacts() {
         assert_eq!(
             cli_out.status.code(),
             Some(i32::from(EXIT_PACKAGE_FAILED)),
-            "binary exit code must be 13 for `{rel}`"
+            "binary exit code must match EXIT_PACKAGE_FAILED for `{rel}`"
         );
 
         fs::remove_file(&full).expect("remove forbidden file");
@@ -594,7 +594,7 @@ fn package_verify_returns_exit_13_on_forbidden_debug_and_editor_artifacts() {
 }
 
 #[test]
-fn package_verify_returns_exit_13_on_manifest_corruption_and_sidecar_triple_mismatch() {
+fn package_verify_returns_package_failed_on_manifest_corruption_and_sidecar_triple_mismatch() {
     let fixture = PackageFixture::new("pkg_contract");
     let out_dir = fixture.root.join("release");
     let sym_dir = fixture.root.join("release-symbols");
