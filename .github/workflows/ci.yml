@@ -332,6 +332,7 @@ jobs:
           set -euo pipefail
           cargo run --release -p unbound-engine --example minimal_pbr_scene -- --headless --ticks 120
           cargo run --release -p unbound-engine --example stylized_render_strategy -- --headless --ticks 120
+          cargo run --release -p unbound-engine --example window_smoke -- --headless
 
       - name: 运行资产 Ship Cook 与 Hub 集成测试硬门禁
         env:
