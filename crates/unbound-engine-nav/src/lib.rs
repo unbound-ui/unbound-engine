@@ -3,6 +3,7 @@ pub mod formation;
 pub mod navmesh;
 pub mod region_graph;
 pub mod scheduler;
+pub mod tiled_navmesh;
 
 pub use flow_field::{
     CARDINAL_COST, CrowdFlowScratch, DEFAULT_REBUILD_INTERVAL_TICKS, DEFAULT_WALKABLE_COST,
@@ -17,15 +18,20 @@ pub use formation::{
 };
 pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};
 pub use navmesh::{
-    AnimationLinkArcSample, AnimationLinkPhase, DEADLOCK_STALL_TICKS, NAVMESH_FORMAT_VERSION,
-    NAVMESH_MAGIC, NavAgentConfig, NavMeshAsset, NavMeshBakeConfig, NavMeshError,
-    NavMeshHeightAsset, NavMeshHeightPolygon, NavMeshInputGeometry, NavPathFallbackResult,
-    NavPathStep, NavRuntime, YUpCoordinateSystem, bake_navmesh, sample_link_arc,
+    AnimationLinkArcSample, AnimationLinkPhase, DEADLOCK_STALL_TICKS, NAVMESH_CHECKSUM_LEN,
+    NAVMESH_FORMAT_VERSION, NAVMESH_HEADER_SIZE, NAVMESH_MAGIC, NavAgentConfig, NavMeshAsset,
+    NavMeshAssetHeader, NavMeshBakeConfig, NavMeshError, NavMeshHeightAsset, NavMeshHeightPolygon,
+    NavMeshInputGeometry, NavPathFallbackResult, NavPathStep, NavRuntime, YUpCoordinateSystem,
+    bake_navmesh, sample_link_arc,
 };
 pub use region_graph::{
     DEFAULT_REGION_CHUNK_SIZE, HierarchicalRegionGraph, NO_REGION, RegionGraphError,
 };
 pub use scheduler::{ScheduledEntity, SchedulerError, StaggeredScheduler, is_due_on_tick};
+pub use tiled_navmesh::{
+    DEFAULT_TILE_SIZE_CELLS, NavTileCoord, NavWorldBounds, TileRebakeReport, TiledNavMesh,
+    TiledNavMeshConfig,
+};
 
 use unbound_engine_core::{EngineApp, Plugin, Stage};
 

@@ -19,7 +19,13 @@ use unbound_engine_core::math::Vec3;
 
 pub const NAVMESH_MAGIC: [u8; 4] = *b"UBNM";
 
-pub const NAVMESH_FORMAT_VERSION: u32 = 1;
+pub const NAVMESH_FORMAT_VERSION: u32 = 2;
+
+pub const NAVMESH_HEADER_SIZE: usize = 48;
+
+pub const NAVMESH_CHECKSUM_LEN: usize = 32;
+
+const NAVMESH_HEADER_FLAGS_NONE: u32 = 0;
 
 pub const DEADLOCK_STALL_TICKS: u32 = 30;
 
@@ -65,11 +71,61 @@ pub enum NavMeshError {
     EmptyBakedMesh,
     MeshValidationFailed(String),
     InvalidAssetFormat(&'static str),
+    InvalidMagic {
+        found: [u8; 4],
+        expected: [u8; 4],
+        remediation: &'static str,
+    },
+    UnsupportedFormatVersion {
+        found: u32,
+        expected: u32,
+        remediation: &'static str,
+    },
+    TruncatedAsset {
+        actual_bytes: usize,
+        expected_min_bytes: usize,
+        stage: &'static str,
+        remediation: &'static str,
+    },
+    ChecksumMismatch {
+        expected: [u8; 32],
+        actual: [u8; 32],
+        remediation: &'static str,
+    },
+    CorruptedAsset {
+        detail: String,
+        remediation: &'static str,
+    },
     IoError(String),
     UnknownAgent(u64),
     SamplePointFailed(String),
     PathNotFound(String),
     InvalidAnimationLinkState(&'static str),
+}
+
+impl NavMeshError {
+    #[must_use]
+    pub const fn remediation(&self) -> Option<&'static str> {
+        match self {
+            Self::InvalidMagic { remediation, .. }
+            | Self::UnsupportedFormatVersion { remediation, .. }
+            | Self::TruncatedAsset { remediation, .. }
+            | Self::ChecksumMismatch { remediation, .. }
+            | Self::CorruptedAsset { remediation, .. } => Some(remediation),
+            Self::EmptyGeometry
+            | Self::InvalidTriangleIndex { .. }
+            | Self::InvalidBakeConfig(_)
+            | Self::BakeFailed(_)
+            | Self::EmptyBakedMesh
+            | Self::MeshValidationFailed(_)
+            | Self::InvalidAssetFormat(_)
+            | Self::IoError(_)
+            | Self::UnknownAgent(_)
+            | Self::SamplePointFailed(_)
+            | Self::PathNotFound(_)
+            | Self::InvalidAnimationLinkState(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for NavMeshError {
@@ -90,6 +146,54 @@ impl fmt::Display for NavMeshError {
                 write!(f, "landmass navmesh validation failed: {msg}")
             }
             Self::InvalidAssetFormat(msg) => write!(f, "invalid .navmesh binary asset: {msg}"),
+            Self::InvalidMagic {
+                found,
+                expected,
+                remediation,
+            } => write!(
+                f,
+                "invalid UBNM magic header: expected {expected:?}, found {found:?}; remediation: {remediation}"
+            ),
+            Self::UnsupportedFormatVersion {
+                found,
+                expected,
+                remediation,
+            } => write!(
+                f,
+                "unsupported UBNM format version: expected v{expected}, found v{found}; remediation: {remediation}"
+            ),
+            Self::TruncatedAsset {
+                actual_bytes,
+                expected_min_bytes,
+                stage,
+                remediation,
+            } => write!(
+                f,
+                "truncated UBNM navmesh asset while reading {stage}: got {actual_bytes} bytes, expected at least {expected_min_bytes} bytes; remediation: {remediation}"
+            ),
+            Self::ChecksumMismatch {
+                expected,
+                actual,
+                remediation,
+            } => write!(
+                f,
+                "UBNM navmesh BLAKE3 checksum mismatch (expected {:02x}{:02x}{:02x}{:02x}.., actual {:02x}{:02x}{:02x}{:02x}..); remediation: {remediation}",
+                expected[0],
+                expected[1],
+                expected[2],
+                expected[3],
+                actual[0],
+                actual[1],
+                actual[2],
+                actual[3],
+            ),
+            Self::CorruptedAsset {
+                detail,
+                remediation,
+            } => write!(
+                f,
+                "corrupted UBNM navmesh asset: {detail}; remediation: {remediation}"
+            ),
             Self::IoError(msg) => write!(f, "navmesh io error: {msg}"),
             Self::UnknownAgent(handle) => write!(f, "unknown nav agent handle: {handle}"),
             Self::SamplePointFailed(msg) => write!(f, "navmesh point sample failed: {msg}"),
@@ -231,6 +335,15 @@ pub struct NavMeshHeightAsset {
     pub triangles: Vec<[u8; 3]>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavMeshAssetHeader {
+    pub magic: [u8; 4],
+    pub version: u32,
+    pub payload_len: u32,
+    pub flags: u32,
+    pub checksum: [u8; NAVMESH_CHECKSUM_LEN],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavMeshAsset {
     pub agent_radius: f32,
@@ -295,63 +408,321 @@ impl NavMeshAsset {
 
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&NAVMESH_MAGIC);
-        buf.extend_from_slice(&NAVMESH_FORMAT_VERSION.to_le_bytes());
-        write_f32_le(&mut buf, self.agent_radius);
-        write_f32_le(&mut buf, self.agent_height);
+        let mut payload = Vec::new();
+        write_f32_le(&mut payload, self.agent_radius);
+        write_f32_le(&mut payload, self.agent_height);
 
-        write_u32_le(&mut buf, self.vertices.len() as u32);
+        write_u32_le(&mut payload, self.vertices.len() as u32);
         for v in &self.vertices {
-            write_vec3_le(&mut buf, *v);
+            write_vec3_le(&mut payload, *v);
         }
 
-        write_u32_le(&mut buf, self.polygons.len() as u32);
+        let poly_count = self.polygons.len().min(self.polygon_type_indices.len());
+        write_u32_le(&mut payload, poly_count as u32);
         for (poly, &type_idx) in self.polygons.iter().zip(self.polygon_type_indices.iter()) {
-            write_u32_le(&mut buf, type_idx);
-            write_u32_le(&mut buf, poly.len() as u32);
+            write_u32_le(&mut payload, type_idx);
+            write_u32_le(&mut payload, poly.len() as u32);
             for &vertex_idx in poly {
-                write_u32_le(&mut buf, vertex_idx);
+                write_u32_le(&mut payload, vertex_idx);
             }
         }
 
         match &self.height_mesh {
-            None => buf.push(0),
+            None => payload.push(0),
             Some(hm) => {
-                buf.push(1);
-                write_u32_le(&mut buf, hm.polygons.len() as u32);
+                payload.push(1);
+                write_u32_le(&mut payload, hm.polygons.len() as u32);
                 for p in &hm.polygons {
-                    write_u32_le(&mut buf, p.base_vertex_index);
-                    write_u32_le(&mut buf, p.vertex_count);
-                    write_u32_le(&mut buf, p.base_triangle_index);
-                    write_u32_le(&mut buf, p.triangle_count);
+                    write_u32_le(&mut payload, p.base_vertex_index);
+                    write_u32_le(&mut payload, p.vertex_count);
+                    write_u32_le(&mut payload, p.base_triangle_index);
+                    write_u32_le(&mut payload, p.triangle_count);
                 }
-                write_u32_le(&mut buf, hm.vertices.len() as u32);
+                write_u32_le(&mut payload, hm.vertices.len() as u32);
                 for v in &hm.vertices {
-                    write_vec3_le(&mut buf, *v);
+                    write_vec3_le(&mut payload, *v);
                 }
-                write_u32_le(&mut buf, hm.triangles.len() as u32);
+                write_u32_le(&mut payload, hm.triangles.len() as u32);
                 for tri in &hm.triangles {
-                    buf.extend_from_slice(tri);
+                    payload.extend_from_slice(tri);
                 }
             }
         }
 
+        let payload_len = payload.len() as u32;
+        let checksum = compute_ubnm_checksum(
+            NAVMESH_MAGIC,
+            NAVMESH_FORMAT_VERSION,
+            payload_len,
+            NAVMESH_HEADER_FLAGS_NONE,
+            &payload,
+        );
+
+        let mut buf = Vec::with_capacity(NAVMESH_HEADER_SIZE + payload.len());
+        buf.extend_from_slice(&NAVMESH_MAGIC);
+        write_u32_le(&mut buf, NAVMESH_FORMAT_VERSION);
+        write_u32_le(&mut buf, payload_len);
+        write_u32_le(&mut buf, NAVMESH_HEADER_FLAGS_NONE);
+        buf.extend_from_slice(&checksum);
+        buf.extend_from_slice(&payload);
         buf
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NavMeshError> {
-        let mut cursor = BinaryCursor::new(bytes);
-        let magic = cursor.read_exact::<4>()?;
+    pub fn inspect_header(bytes: &[u8]) -> Result<NavMeshAssetHeader, NavMeshError> {
+        if bytes.len() < 4 {
+            return Err(NavMeshError::TruncatedAsset {
+                actual_bytes: bytes.len(),
+                expected_min_bytes: 4,
+                stage: "magic header",
+                remediation: "re-bake the navmesh asset; the file is empty or truncated before the UBNM magic header",
+            });
+        }
+        let mut magic = [0_u8; 4];
+        magic.copy_from_slice(&bytes[0..4]);
         if magic != NAVMESH_MAGIC {
-            return Err(NavMeshError::InvalidAssetFormat("magic header mismatch"));
+            return Err(NavMeshError::InvalidMagic {
+                found: magic,
+                expected: NAVMESH_MAGIC,
+                remediation: "verify the file path points to a .navmesh UBNM asset or re-bake from scene geometry",
+            });
         }
-        let version = cursor.read_u32()?;
+
+        if bytes.len() < 8 {
+            return Err(NavMeshError::TruncatedAsset {
+                actual_bytes: bytes.len(),
+                expected_min_bytes: 8,
+                stage: "format version header",
+                remediation: "re-bake the navmesh asset; the file is truncated before the version field",
+            });
+        }
+        let mut version_bytes = [0_u8; 4];
+        version_bytes.copy_from_slice(&bytes[4..8]);
+        let version = u32::from_le_bytes(version_bytes);
         if version != NAVMESH_FORMAT_VERSION {
-            return Err(NavMeshError::InvalidAssetFormat(
-                "unsupported navmesh format version",
-            ));
+            let remediation = if version == 1 {
+                "legacy UBNM v1 file lacks an embedded BLAKE3 checksum; re-bake the navmesh asset with the current engine version"
+            } else if version < NAVMESH_FORMAT_VERSION {
+                "outdated UBNM navmesh format; re-bake the navmesh asset with the current engine version"
+            } else {
+                "navmesh asset was baked by a newer engine version; upgrade unbound-engine-nav or re-bake with the current engine"
+            };
+            return Err(NavMeshError::UnsupportedFormatVersion {
+                found: version,
+                expected: NAVMESH_FORMAT_VERSION,
+                remediation,
+            });
         }
+
+        if bytes.len() < NAVMESH_HEADER_SIZE {
+            return Err(NavMeshError::TruncatedAsset {
+                actual_bytes: bytes.len(),
+                expected_min_bytes: NAVMESH_HEADER_SIZE,
+                stage: "v2 integrity header",
+                remediation: "re-bake the navmesh asset; the 48-byte UBNM v2 header is incomplete",
+            });
+        }
+
+        let mut payload_len_bytes = [0_u8; 4];
+        payload_len_bytes.copy_from_slice(&bytes[8..12]);
+        let payload_len = u32::from_le_bytes(payload_len_bytes);
+
+        let mut flags_bytes = [0_u8; 4];
+        flags_bytes.copy_from_slice(&bytes[12..16]);
+        let flags = u32::from_le_bytes(flags_bytes);
+        if flags != NAVMESH_HEADER_FLAGS_NONE {
+            return Err(NavMeshError::CorruptedAsset {
+                detail: format!("unsupported non-zero UBNM header flags: 0x{flags:08x}"),
+                remediation: "re-bake the navmesh asset with a compatible engine version or inspect for file corruption",
+            });
+        }
+
+        let mut checksum = [0_u8; NAVMESH_CHECKSUM_LEN];
+        checksum.copy_from_slice(&bytes[16..NAVMESH_HEADER_SIZE]);
+
+        Ok(NavMeshAssetHeader {
+            magic,
+            version,
+            payload_len,
+            flags,
+            checksum,
+        })
+    }
+
+    pub fn verify_bytes(bytes: &[u8]) -> Result<NavMeshAssetHeader, NavMeshError> {
+        let header = Self::inspect_header(bytes)?;
+        let expected_total = NAVMESH_HEADER_SIZE
+            .checked_add(header.payload_len as usize)
+            .ok_or_else(|| NavMeshError::CorruptedAsset {
+                detail: "payload length overflow in UBNM header".to_string(),
+                remediation: "re-bake the navmesh asset; header payload length is corrupted",
+            })?;
+
+        if bytes.len() < expected_total {
+            return Err(NavMeshError::TruncatedAsset {
+                actual_bytes: bytes.len(),
+                expected_min_bytes: expected_total,
+                stage: "payload body",
+                remediation: "re-bake or re-copy the navmesh asset; the binary payload is truncated",
+            });
+        }
+        if bytes.len() > expected_total {
+            return Err(NavMeshError::CorruptedAsset {
+                detail: format!(
+                    "unexpected trailing bytes: got {} bytes, header declares {} bytes",
+                    bytes.len(),
+                    expected_total
+                ),
+                remediation: "re-bake the navmesh asset; remove trailing garbage or partial overwrite",
+            });
+        }
+
+        let payload = &bytes[NAVMESH_HEADER_SIZE..];
+        let actual_checksum = compute_ubnm_checksum(
+            header.magic,
+            header.version,
+            header.payload_len,
+            header.flags,
+            payload,
+        );
+        if actual_checksum != header.checksum {
+            return Err(NavMeshError::ChecksumMismatch {
+                expected: header.checksum,
+                actual: actual_checksum,
+                remediation: "navmesh binary failed BLAKE3 integrity verification; re-bake the navmesh asset from source geometry",
+            });
+        }
+
+        Ok(header)
+    }
+
+    pub fn validate_integrity(&self) -> Result<(), NavMeshError> {
+        if !self.agent_radius.is_finite() || self.agent_radius <= 0.0 {
+            return Err(NavMeshError::CorruptedAsset {
+                detail: format!(
+                    "invalid agent_radius in navmesh asset: {}",
+                    self.agent_radius
+                ),
+                remediation: "re-bake the navmesh asset with a positive finite agent_radius",
+            });
+        }
+        if !self.agent_height.is_finite() || self.agent_height <= 0.0 {
+            return Err(NavMeshError::CorruptedAsset {
+                detail: format!(
+                    "invalid agent_height in navmesh asset: {}",
+                    self.agent_height
+                ),
+                remediation: "re-bake the navmesh asset with a positive finite agent_height",
+            });
+        }
+        if self.polygons.is_empty() {
+            return Err(NavMeshError::CorruptedAsset {
+                detail: "navmesh asset contains zero polygons".to_string(),
+                remediation: "re-bake the navmesh asset from walkable scene geometry",
+            });
+        }
+        if self.polygons.len() != self.polygon_type_indices.len() {
+            return Err(NavMeshError::CorruptedAsset {
+                detail: format!(
+                    "polygon count ({}) does not match polygon_type_indices count ({})",
+                    self.polygons.len(),
+                    self.polygon_type_indices.len()
+                ),
+                remediation: "re-bake the navmesh asset; polygon metadata table is inconsistent",
+            });
+        }
+        if self.vertices.iter().any(|v| !v.is_finite()) {
+            return Err(NavMeshError::CorruptedAsset {
+                detail: "navmesh vertex table contains non-finite coordinates".to_string(),
+                remediation: "re-bake the navmesh asset from valid finite geometry",
+            });
+        }
+        let vertex_count = self.vertices.len();
+        for (poly_idx, poly) in self.polygons.iter().enumerate() {
+            if poly.len() < 3 {
+                return Err(NavMeshError::CorruptedAsset {
+                    detail: format!(
+                        "polygon {poly_idx} has fewer than 3 vertices ({})",
+                        poly.len()
+                    ),
+                    remediation: "re-bake the navmesh asset; degenerate polygon found",
+                });
+            }
+            for &vid in poly {
+                if (vid as usize) >= vertex_count {
+                    return Err(NavMeshError::CorruptedAsset {
+                        detail: format!(
+                            "polygon {poly_idx} references out-of-bounds vertex {vid} (vertex_count={vertex_count})"
+                        ),
+                        remediation: "re-bake the navmesh asset; polygon vertex index is corrupted",
+                    });
+                }
+            }
+        }
+        if let Some(hm) = &self.height_mesh {
+            if hm.polygons.len() != self.polygons.len() {
+                return Err(NavMeshError::CorruptedAsset {
+                    detail: format!(
+                        "height mesh polygon count ({}) does not match navmesh polygon count ({})",
+                        hm.polygons.len(),
+                        self.polygons.len()
+                    ),
+                    remediation: "re-bake the navmesh asset; height detail mesh is out of sync",
+                });
+            }
+            if hm.vertices.iter().any(|v| !v.is_finite()) {
+                return Err(NavMeshError::CorruptedAsset {
+                    detail: "height mesh contains non-finite vertex coordinates".to_string(),
+                    remediation: "re-bake the navmesh asset from valid finite geometry",
+                });
+            }
+            for (poly_idx, hp) in hm.polygons.iter().enumerate() {
+                let end_v = (hp.base_vertex_index as usize)
+                    .checked_add(hp.vertex_count as usize)
+                    .ok_or_else(|| NavMeshError::CorruptedAsset {
+                        detail: format!("height polygon {poly_idx} vertex range overflow"),
+                        remediation: "re-bake the navmesh asset; height detail table is corrupted",
+                    })?;
+                let end_t = (hp.base_triangle_index as usize)
+                    .checked_add(hp.triangle_count as usize)
+                    .ok_or_else(|| NavMeshError::CorruptedAsset {
+                        detail: format!("height polygon {poly_idx} triangle range overflow"),
+                        remediation: "re-bake the navmesh asset; height detail table is corrupted",
+                    })?;
+                if end_v > hm.vertices.len() || end_t > hm.triangles.len() {
+                    return Err(NavMeshError::CorruptedAsset {
+                        detail: format!(
+                            "height polygon {poly_idx} references out-of-bounds detail data"
+                        ),
+                        remediation: "re-bake the navmesh asset; height detail indices are corrupted",
+                    });
+                }
+                for tri in &hm.triangles[hp.base_triangle_index as usize..end_t] {
+                    if u32::from(tri[0]) >= hp.vertex_count
+                        || u32::from(tri[1]) >= hp.vertex_count
+                        || u32::from(tri[2]) >= hp.vertex_count
+                    {
+                        return Err(NavMeshError::CorruptedAsset {
+                            detail: format!(
+                                "height polygon {poly_idx} triangle index out of bounds"
+                            ),
+                            remediation: "re-bake the navmesh asset; height detail triangle is corrupted",
+                        });
+                    }
+                }
+            }
+        }
+        let _ = self
+            .to_landmass_mesh()
+            .map_err(|err| NavMeshError::CorruptedAsset {
+                detail: format!("deserialized navmesh failed topology validation: {err}"),
+                remediation: "re-bake the navmesh asset from source geometry; topology is invalid",
+            })?;
+        Ok(())
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NavMeshError> {
+        let _header = Self::verify_bytes(bytes)?;
+        let mut cursor = BinaryCursor::new(&bytes[NAVMESH_HEADER_SIZE..]);
 
         let agent_radius = cursor.read_f32()?;
         let agent_height = cursor.read_f32()?;
@@ -406,27 +777,34 @@ impl NavMeshAsset {
                     triangles: hm_triangles,
                 })
             }
-            _ => {
-                return Err(NavMeshError::InvalidAssetFormat(
-                    "invalid height mesh flag byte",
-                ));
+            other => {
+                return Err(NavMeshError::CorruptedAsset {
+                    detail: format!("invalid height mesh flag byte: {other}"),
+                    remediation: "re-bake the navmesh asset; binary payload is malformed",
+                });
             }
         };
 
         if !cursor.is_eof() {
-            return Err(NavMeshError::InvalidAssetFormat(
-                "unexpected trailing bytes in navmesh asset",
-            ));
+            return Err(NavMeshError::CorruptedAsset {
+                detail: format!(
+                    "unexpected trailing bytes inside payload: {} unread bytes",
+                    cursor.remaining()
+                ),
+                remediation: "re-bake the navmesh asset; binary payload structure is malformed",
+            });
         }
 
-        Ok(Self {
+        let asset = Self {
             agent_radius,
             agent_height,
             vertices,
             polygons,
             polygon_type_indices,
             height_mesh,
-        })
+        };
+        asset.validate_integrity()?;
+        Ok(asset)
     }
 
     pub fn save_to_file(&self, path: &Path) -> Result<(), NavMeshError> {
@@ -445,10 +823,10 @@ impl NavMeshAsset {
     }
 }
 
-pub fn bake_navmesh(
+pub(crate) fn validate_bake_inputs(
     geometry: &NavMeshInputGeometry,
     config: &NavMeshBakeConfig,
-) -> Result<NavMeshAsset, NavMeshError> {
+) -> Result<(), NavMeshError> {
     if geometry.indices.is_empty() || geometry.vertices.is_empty() {
         return Err(NavMeshError::EmptyGeometry);
     }
@@ -519,6 +897,15 @@ pub fn bake_navmesh(
             });
         }
     }
+
+    Ok(())
+}
+
+pub fn bake_navmesh(
+    geometry: &NavMeshInputGeometry,
+    config: &NavMeshBakeConfig,
+) -> Result<NavMeshAsset, NavMeshError> {
+    validate_bake_inputs(geometry, config)?;
 
     let mut trimesh = TriMesh {
         vertices: geometry
@@ -606,7 +993,7 @@ pub fn bake_navmesh(
     convert_recast_to_asset(&poly_mesh, &detail_mesh, config)
 }
 
-fn convert_recast_to_asset(
+pub(crate) fn convert_recast_to_asset(
     poly_mesh: &PolygonNavmesh,
     detail_mesh: &DetailNavmesh,
     config: &NavMeshBakeConfig,
@@ -2415,6 +2802,22 @@ fn hash_deadlock_mode(hasher: &mut blake3::Hasher, mode: DeadlockMode) {
     }
 }
 
+fn compute_ubnm_checksum(
+    magic: [u8; 4],
+    version: u32,
+    payload_len: u32,
+    flags: u32,
+    payload: &[u8],
+) -> [u8; NAVMESH_CHECKSUM_LEN] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&magic);
+    hasher.update(&version.to_le_bytes());
+    hasher.update(&payload_len.to_le_bytes());
+    hasher.update(&flags.to_le_bytes());
+    hasher.update(payload);
+    *hasher.finalize().as_bytes()
+}
+
 #[inline]
 fn normalize_f32_bits(value: f32) -> u32 {
     if value.is_nan() {
@@ -2470,13 +2873,20 @@ impl<'a> BinaryCursor<'a> {
 
     fn read_checked_count(&mut self, min_bytes_per_item: usize) -> Result<usize, NavMeshError> {
         let count = self.read_u32()? as usize;
-        let required = count
-            .checked_mul(min_bytes_per_item)
-            .ok_or(NavMeshError::InvalidAssetFormat("element count overflow"))?;
+        let required =
+            count
+                .checked_mul(min_bytes_per_item)
+                .ok_or_else(|| NavMeshError::CorruptedAsset {
+                    detail: "element count overflow in UBNM payload".to_string(),
+                    remediation: "re-bake the navmesh asset; binary table count is corrupted",
+                })?;
         if required > self.remaining() {
-            return Err(NavMeshError::InvalidAssetFormat(
-                "element count exceeds remaining buffer bytes",
-            ));
+            return Err(NavMeshError::TruncatedAsset {
+                actual_bytes: self.data.len(),
+                expected_min_bytes: self.offset.saturating_add(required),
+                stage: "payload table",
+                remediation: "re-bake the navmesh asset; binary table count exceeds remaining payload bytes",
+            });
         }
         Ok(count)
     }
@@ -2485,11 +2895,19 @@ impl<'a> BinaryCursor<'a> {
         let end = self
             .offset
             .checked_add(N)
-            .ok_or(NavMeshError::InvalidAssetFormat("cursor overflow"))?;
+            .ok_or_else(|| NavMeshError::CorruptedAsset {
+                detail: "cursor offset overflow in UBNM payload".to_string(),
+                remediation: "re-bake the navmesh asset; binary payload is malformed",
+            })?;
         let slice = self
             .data
             .get(self.offset..end)
-            .ok_or(NavMeshError::InvalidAssetFormat("unexpected end of buffer"))?;
+            .ok_or(NavMeshError::TruncatedAsset {
+                actual_bytes: self.data.len(),
+                expected_min_bytes: end,
+                stage: "payload field",
+                remediation: "re-bake the navmesh asset; unexpected end of payload buffer",
+            })?;
         self.offset = end;
         let mut out = [0_u8; N];
         out.copy_from_slice(slice);
@@ -2507,9 +2925,10 @@ impl<'a> BinaryCursor<'a> {
     fn read_f32(&mut self) -> Result<f32, NavMeshError> {
         let value = f32::from_le_bytes(self.read_exact::<4>()?);
         if !value.is_finite() {
-            return Err(NavMeshError::InvalidAssetFormat(
-                "non-finite float in navmesh asset",
-            ));
+            return Err(NavMeshError::CorruptedAsset {
+                detail: "non-finite float in UBNM navmesh payload".to_string(),
+                remediation: "re-bake the navmesh asset from valid finite geometry",
+            });
         }
         Ok(value)
     }
