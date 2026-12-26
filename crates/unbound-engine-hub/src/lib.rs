@@ -1,3 +1,4 @@
+mod anim_cli;
 mod bundle;
 mod cas_cli;
 mod crash_inspect;
@@ -25,6 +26,15 @@ use unbound_engine_assets::{
 use unbound_engine_core::time_machine::DesyncSearchStrategy;
 use unbound_engine_input::{InputError, ReplayFile};
 
+pub use crate::anim_cli::{
+    ANIM_CHECK_JSON_SCHEMA_VERSION, AnimCheckDiagnostic, AnimCheckReport, AnimCheckSeverity,
+    E_AG_DANGLING_REF, E_AG_DEPTH_OR_BUDGET_EXCEEDED, E_AG_NON_FINITE_FLOAT,
+    E_AG_PARAM_TYPE_MISMATCH, E_AG_POSE_DAG_CYCLE, E_AG_SCHEMA_VERSION,
+    E_AG_ZERO_TIME_TRANSITION_CYCLE, E_BP_DEPTH_OR_BUDGET_EXCEEDED, E_BP_DUPLICATE_RULE_ID,
+    E_BP_INVALID_ACTION_TARGET, E_BP_NON_FINITE_FLOAT, E_BP_SCHEMA_VERSION,
+    E_BP_STATIC_FEEDBACK_LOOP, W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE,
+    anim_check_usage_text, check_anim_assets_path,
+};
 pub use crate::bundle::{
     BUNDLE_DIFF_JSON_SCHEMA_VERSION, BUNDLE_VERIFY_JSON_SCHEMA_VERSION, BundleDiffReport,
     BundleVerifyReport, diff_bundle_paths, verify_bundle_path,
@@ -153,6 +163,7 @@ pub const EXIT_QA_FARM_CONFIG_INVALID: u8 = 26;
 pub const EXIT_CAS_CORRUPTED: u8 = 27;
 pub const EXIT_CAS_GC_FAILED: u8 = 28;
 pub const EXIT_RELOAD_PLAN_FAILED: u8 = 29;
+pub const EXIT_ANIM_CHECK_FAILED: u8 = 30;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -281,6 +292,11 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    AnimCheckFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -323,6 +339,8 @@ impl HubError {
             Self::CasGcFailed { is_io: false, .. } => EXIT_CAS_GC_FAILED,
             Self::ReloadPlanFailed { is_io: true, .. } => EXIT_IO,
             Self::ReloadPlanFailed { is_io: false, .. } => EXIT_RELOAD_PLAN_FAILED,
+            Self::AnimCheckFailed { is_io: true, .. } => EXIT_IO,
+            Self::AnimCheckFailed { is_io: false, .. } => EXIT_ANIM_CHECK_FAILED,
         }
     }
 }
@@ -357,7 +375,8 @@ impl fmt::Display for HubError {
             | Self::QaFarmConfigInvalid { report, .. }
             | Self::CasCorrupted { report, .. }
             | Self::CasGcFailed { report, .. }
-            | Self::ReloadPlanFailed { report, .. } => {
+            | Self::ReloadPlanFailed { report, .. }
+            | Self::AnimCheckFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -439,6 +458,7 @@ where
         "mod-verify" => crate::mod_cli::run_mod_verify(rest),
         "qa-farm" => crate::qa_farm::run_qa_farm_subcommand(rest),
         "cas" | "cook-cache" => crate::cas_cli::run_cas_subcommand(rest),
+        "anim-check" => crate::anim_cli::run_anim_check(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -474,6 +494,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-verify <mod_dir> [--engine-version <semver>] [--json]",
         "  unbound-engine-hub qa-farm <run|merge> [OPTIONS]",
         "  unbound-engine-hub cas <inspect|verify|gc|plan-reload> [OPTIONS]",
+        "  unbound-engine-hub anim-check <file_or_dir> [--strict] [--json]",
     ]
     .join("\n")
 }
@@ -1981,7 +2002,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_CAS_CORRUPTED, EXIT_CAS_GC_FAILED,
+        EXIT_ANIM_CHECK_FAILED, EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_CAS_CORRUPTED, EXIT_CAS_GC_FAILED,
         EXIT_CRASH_INSPECT_FAILED, EXIT_CRASH_INSPECT_MISMATCH, EXIT_CTL_FAILED,
         EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_INVALID,
         EXIT_MOD_TAMPERED, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK,
@@ -2204,6 +2225,14 @@ mod tests {
         assert_eq!(cas_gc_err.exit_code(), EXIT_CAS_GC_FAILED);
         assert_eq!(reload_plan_err.exit_code(), EXIT_RELOAD_PLAN_FAILED);
 
+        let anim_check_err = HubError::AnimCheckFailed {
+            code: "ANIM_CHECK_VALIDATION_FAILED",
+            report: String::new(),
+            is_io: false,
+        };
+        assert_eq!(anim_check_err.exit_code(), EXIT_ANIM_CHECK_FAILED);
+        assert_eq!(EXIT_ANIM_CHECK_FAILED, 30);
+
         let all_error_codes = [
             EXIT_INVALID_ARGS,
             EXIT_IO,
@@ -2233,6 +2262,7 @@ mod tests {
             EXIT_CAS_CORRUPTED,
             EXIT_CAS_GC_FAILED,
             EXIT_RELOAD_PLAN_FAILED,
+            EXIT_ANIM_CHECK_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
