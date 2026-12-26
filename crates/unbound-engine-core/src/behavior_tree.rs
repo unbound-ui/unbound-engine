@@ -271,17 +271,27 @@ impl<C> Clone for BtNodeSpec<C> {
 }
 
 impl<C> BtNodeSpec<C> {
-    fn children_slice(&self) -> Vec<BtNodeId> {
+    fn for_each_child(
+        &self,
+        mut f: impl FnMut(BtNodeId) -> Result<(), BtError>,
+    ) -> Result<(), BtError> {
         match &self.kind {
             BtNodeKind::Sequence { children, .. }
             | BtNodeKind::Selector { children, .. }
-            | BtNodeKind::Parallel { children, .. } => children.clone(),
+            | BtNodeKind::Parallel { children, .. } => {
+                for &child in children {
+                    f(child)?;
+                }
+            }
             BtNodeKind::Inverter { child }
             | BtNodeKind::Repeater { child, .. }
             | BtNodeKind::Cooldown { child, .. }
-            | BtNodeKind::Guard { child, .. } => vec![*child],
-            BtNodeKind::Condition { .. } | BtNodeKind::Action { .. } => Vec::new(),
+            | BtNodeKind::Guard { child, .. } => {
+                f(*child)?;
+            }
+            BtNodeKind::Condition { .. } | BtNodeKind::Action { .. } => {}
         }
+        Ok(())
     }
 
     fn parallel_child_count(&self) -> usize {
@@ -519,9 +529,18 @@ impl<C> BehaviorTreeBuilder<C> {
 
         let structure_hash = compute_structure_hash(root, &self.nodes);
         let runtime = BtRuntimeState::new_for_specs(&self.nodes);
+        let cooldown_nodes = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, spec)| {
+                matches!(spec.kind, BtNodeKind::Cooldown { .. }).then_some(idx)
+            })
+            .collect();
 
         Ok(BehaviorTree {
             nodes: self.nodes,
+            cooldown_nodes,
             root,
             structure_hash,
             runtime,
@@ -619,9 +638,7 @@ fn validate_tree_topology<C>(
         _ => {}
     }
     visit_state[idx] = 1;
-    for child in nodes[idx].children_slice() {
-        validate_tree_topology(child, nodes, visit_state)?;
-    }
+    nodes[idx].for_each_child(|child| validate_tree_topology(child, nodes, visit_state))?;
     visit_state[idx] = 2;
     Ok(())
 }
@@ -746,9 +763,9 @@ impl BtRuntimeState {
         out
     }
 
-    fn decode_bytes(
+    fn decode_bytes<C>(
         expected_structure_hash: &[u8; 32],
-        expected_parallel_lens: &[usize],
+        specs: &[BtNodeSpec<C>],
         bytes: &[u8],
     ) -> Result<Self, BtError> {
         let mut cursor = BtByteReader::new(bytes);
@@ -778,15 +795,16 @@ impl BtRuntimeState {
         let node_count = usize::try_from(node_count_u64).map_err(|_| {
             BtError::CorruptSnapshot("node count exceeds platform usize".to_owned())
         })?;
-        if node_count != expected_parallel_lens.len() {
+        if node_count != specs.len() {
             return Err(BtError::CorruptSnapshot(format!(
                 "node count mismatch: expected {}, got {node_count}",
-                expected_parallel_lens.len()
+                specs.len()
             )));
         }
 
         let mut nodes = Vec::with_capacity(node_count);
-        for &expected_parallel_len in expected_parallel_lens {
+        for spec in specs {
+            let expected_parallel_len = spec.parallel_child_count();
             let node_status = cursor.read_opt_status()?;
             let active_child_u64 = cursor.read_u64()?;
             let active_child_index = usize::try_from(active_child_u64).map_err(|_| {
@@ -843,6 +861,7 @@ impl BtRuntimeState {
 
 pub struct BehaviorTree<C = ()> {
     nodes: Vec<BtNodeSpec<C>>,
+    cooldown_nodes: Vec<usize>,
     root: BtNodeId,
     structure_hash: [u8; 32],
     runtime: BtRuntimeState,
@@ -853,6 +872,7 @@ impl<C> Clone for BehaviorTree<C> {
     fn clone(&self) -> Self {
         Self {
             nodes: self.nodes.clone(),
+            cooldown_nodes: self.cooldown_nodes.clone(),
             root: self.root,
             structure_hash: self.structure_hash,
             runtime: self.runtime.clone(),
@@ -952,10 +972,13 @@ impl<C> BehaviorTree<C> {
             return Err(BtError::TreePaused);
         }
 
-        for node_state in &mut self.runtime.nodes {
-            if node_state.cooldown_remaining > 0.0 {
-                let next = (node_state.cooldown_remaining - dt).max(0.0);
-                node_state.cooldown_remaining = if next == 0.0 { 0.0 } else { next };
+        if dt > 0.0 {
+            for &idx in &self.cooldown_nodes {
+                let node_state = &mut self.runtime.nodes[idx];
+                if node_state.cooldown_remaining > 0.0 {
+                    let next = (node_state.cooldown_remaining - dt).max(0.0);
+                    node_state.cooldown_remaining = if next == 0.0 { 0.0 } else { next };
+                }
             }
         }
 
@@ -988,13 +1011,7 @@ impl<C> BehaviorTree<C> {
     }
 
     pub fn decode_snapshot_bytes(&mut self, bytes: &[u8]) -> Result<(), BtError> {
-        let expected_parallel_lens: Vec<usize> = self
-            .nodes
-            .iter()
-            .map(BtNodeSpec::parallel_child_count)
-            .collect();
-        let decoded =
-            BtRuntimeState::decode_bytes(&self.structure_hash, &expected_parallel_lens, bytes)?;
+        let decoded = BtRuntimeState::decode_bytes(&self.structure_hash, &self.nodes, bytes)?;
         self.runtime = decoded;
         Ok(())
     }
@@ -1440,7 +1457,10 @@ fn tick_parallel<C>(
     user: &mut C,
 ) -> BtStatus {
     if runtime.nodes[idx].parallel_statuses.len() != children.len() {
-        runtime.nodes[idx].parallel_statuses = vec![None; children.len()];
+        runtime.nodes[idx].parallel_statuses.clear();
+        runtime.nodes[idx]
+            .parallel_statuses
+            .resize(children.len(), None);
     }
 
     for (child_pos, &child_id) in children.iter().enumerate() {
