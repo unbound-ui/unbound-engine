@@ -485,11 +485,13 @@ fn input_runtime_time_machine_participant_binary_roundtrip_and_rollback() {
         StickResponseConfig::new(DeadzonePreset::Precise, ResponseCurve::Quadratic)
             .with_sensitivity(1.2),
     );
-    runtime.device_tracker.register_gamepad_info(GamepadInfo::with_family(
-        GamepadId(1),
-        "DualSense",
-        GamepadFamily::PlayStation,
-    ));
+    runtime
+        .device_tracker
+        .register_gamepad_info(GamepadInfo::with_family(
+            GamepadId(1),
+            "DualSense",
+            GamepadFamily::PlayStation,
+        ));
 
     runtime.push_raw(RawInputEvent::GamepadConnected { id: GamepadId(1) });
     runtime.push_raw(RawInputEvent::Key {

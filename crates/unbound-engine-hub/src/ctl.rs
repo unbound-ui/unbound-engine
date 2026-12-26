@@ -41,9 +41,13 @@ struct CtlExchange {
 pub(crate) fn run_ctl(args: &[String]) -> Result<String, HubError> {
     let parsed = parse_ctl_args(args)?;
     match parsed.mode {
-        CtlMode::Single { method, params } => {
-            run_ctl_single(&parsed.addr, &method, &params, parsed.timeout, parsed.json_output)
-        }
+        CtlMode::Single { method, params } => run_ctl_single(
+            &parsed.addr,
+            &method,
+            &params,
+            parsed.timeout,
+            parsed.json_output,
+        ),
         CtlMode::StdinBatch => {
             let stdin = io::stdin();
             let reader = BufReader::new(stdin.lock());
@@ -326,9 +330,9 @@ fn parse_ctl_args(args: &[String]) -> Result<ParsedCtlArgs, HubError> {
 }
 
 fn parse_timeout_ms(raw: &str) -> Result<u64, HubError> {
-    let parsed = raw.parse::<u64>().map_err(|_| {
-        HubError::InvalidArguments(format!("invalid `--timeout-ms` value `{raw}`"))
-    })?;
+    let parsed = raw
+        .parse::<u64>()
+        .map_err(|_| HubError::InvalidArguments(format!("invalid `--timeout-ms` value `{raw}`")))?;
     if parsed == 0 || parsed > MAX_CTL_TIMEOUT_MS {
         return Err(HubError::InvalidArguments(format!(
             "`--timeout-ms` must be in 1..={MAX_CTL_TIMEOUT_MS}, got {parsed}"
@@ -575,18 +579,17 @@ fn format_single_text(addr: &str, method: &str, exchange: &CtlExchange) -> Strin
         .join("\n");
     }
     [
-        format!("ctl: status=ok addr={addr} method={method} id={}", exchange.id),
+        format!(
+            "ctl: status=ok addr={addr} method={method} id={}",
+            exchange.id
+        ),
         format!("response: {compact_resp}"),
     ]
     .join("\n")
 }
 
 fn format_single_json(addr: &str, method: &str, exchange: &CtlExchange) -> String {
-    let status = if exchange.is_error {
-        "rpc_error"
-    } else {
-        "ok"
-    };
+    let status = if exchange.is_error { "rpc_error" } else { "ok" };
     let exit_code = if exchange.is_error {
         u64::from(EXIT_CTL_RPC_ERROR)
     } else {
@@ -594,7 +597,10 @@ fn format_single_json(addr: &str, method: &str, exchange: &CtlExchange) -> Strin
     };
     let mut root = std::collections::BTreeMap::new();
     root.insert(String::from("addr"), ParsedJson::String(addr.to_owned()));
-    root.insert(String::from("command"), ParsedJson::String(String::from("ctl")));
+    root.insert(
+        String::from("command"),
+        ParsedJson::String(String::from("ctl")),
+    );
     root.insert(
         String::from("exit_code"),
         ParsedJson::Number(exit_code.to_string()),
@@ -644,7 +650,10 @@ fn format_batch_json(addr: &str, exchanges: &[CtlExchange], had_rpc_error: bool)
     let responses: Vec<ParsedJson> = exchanges.iter().map(|e| e.response.clone()).collect();
     let mut root = std::collections::BTreeMap::new();
     root.insert(String::from("addr"), ParsedJson::String(addr.to_owned()));
-    root.insert(String::from("command"), ParsedJson::String(String::from("ctl")));
+    root.insert(
+        String::from("command"),
+        ParsedJson::String(String::from("ctl")),
+    );
     root.insert(
         String::from("error_count"),
         ParsedJson::Number(error_count.to_string()),
@@ -653,7 +662,10 @@ fn format_batch_json(addr: &str, exchanges: &[CtlExchange], had_rpc_error: bool)
         String::from("exit_code"),
         ParsedJson::Number(exit_code.to_string()),
     );
-    root.insert(String::from("mode"), ParsedJson::String(String::from("stdin")));
+    root.insert(
+        String::from("mode"),
+        ParsedJson::String(String::from("stdin")),
+    );
     root.insert(String::from("responses"), ParsedJson::Array(responses));
     root.insert(
         String::from("schema_version"),

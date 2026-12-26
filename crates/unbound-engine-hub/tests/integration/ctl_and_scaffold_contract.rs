@@ -257,7 +257,10 @@ fn hub_ctl_roundtrips_single_rpc_batch_ndjson_and_error_exit_codes() {
     drop(server);
 
     let dead_listener = TcpListener::bind("127.0.0.1:0").expect("bind temp port");
-    let dead_addr = dead_listener.local_addr().expect("dead local addr").to_string();
+    let dead_addr = dead_listener
+        .local_addr()
+        .expect("dead local addr")
+        .to_string();
     drop(dead_listener);
     let conn_err = run_hub_args([
         "ctl",
