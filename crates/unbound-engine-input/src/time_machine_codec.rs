@@ -711,14 +711,13 @@ fn decode_context_stack(r: &mut Decoder<'_>) -> Result<InputContextStack, String
         active_ids.push(InputContextId(r.read_u32()?));
     }
     let swallowed_len = r.read_len(MAX_COLLECTION_LEN)?;
-    let mut swallowed_until_released = BTreeSet::new();
+    let mut stack = InputContextStack::new();
+    stack.active_ids = active_ids;
+    stack.swallowed_until_released.reserve(swallowed_len);
     for _ in 0..swallowed_len {
-        swallowed_until_released.insert(decode_digital_binding(r)?);
+        stack.swallow_until_released(decode_digital_binding(r)?);
     }
-    Ok(InputContextStack {
-        active_ids,
-        swallowed_until_released,
-    })
+    Ok(stack)
 }
 
 fn encode_raw_input_event(w: &mut Encoder, ev: RawInputEvent) {
@@ -874,13 +873,13 @@ fn encode_queue(w: &mut Encoder, queue: &PendingInputQueue) {
         w.write_u8(encode_mouse_button(m));
     }
     w.write_len(queue.held_gamepad_buttons.len());
-    for (&(gid, btn), &pressed) in &queue.held_gamepad_buttons {
+    for &((gid, btn), pressed) in &queue.held_gamepad_buttons {
         w.write_u32(gid.0);
         w.write_u8(encode_gamepad_button(btn));
         w.write_bool(pressed);
     }
     w.write_len(queue.gamepad_axes.len());
-    for (&(gid, axis), &val) in &queue.gamepad_axes {
+    for &((gid, axis), val) in &queue.gamepad_axes {
         w.write_u32(gid.0);
         w.write_u8(encode_gamepad_axis(axis));
         w.write_f32(val);
@@ -901,30 +900,44 @@ fn decode_queue(r: &mut Decoder<'_>) -> Result<PendingInputQueue, String> {
         pending.push(decode_raw_input_event(r)?);
     }
     let keys_len = r.read_len(MAX_COLLECTION_LEN)?;
-    let mut held_keys = BTreeSet::new();
+    let mut held_keys = Vec::with_capacity(keys_len);
     for _ in 0..keys_len {
-        held_keys.insert(decode_key_code(r.read_u8()?)?);
+        let key = decode_key_code(r.read_u8()?)?;
+        if let Err(idx) = held_keys.binary_search(&key) {
+            held_keys.insert(idx, key);
+        }
     }
     let mouse_len = r.read_len(MAX_COLLECTION_LEN)?;
-    let mut held_mouse = BTreeSet::new();
+    let mut held_mouse = Vec::with_capacity(mouse_len);
     for _ in 0..mouse_len {
-        held_mouse.insert(decode_mouse_button(r.read_u8()?)?);
+        let btn = decode_mouse_button(r.read_u8()?)?;
+        if let Err(idx) = held_mouse.binary_search(&btn) {
+            held_mouse.insert(idx, btn);
+        }
     }
     let pad_btn_len = r.read_len(MAX_COLLECTION_LEN)?;
-    let mut held_gamepad_buttons = BTreeMap::new();
+    let mut held_gamepad_buttons = Vec::with_capacity(pad_btn_len);
     for _ in 0..pad_btn_len {
         let gid = GamepadId(r.read_u32()?);
         let btn = decode_gamepad_button(r.read_u8()?)?;
         let pressed = r.read_bool()?;
-        held_gamepad_buttons.insert((gid, btn), pressed);
+        let key = (gid, btn);
+        match held_gamepad_buttons.binary_search_by_key(&key, |(k, _)| *k) {
+            Ok(idx) => held_gamepad_buttons[idx].1 = pressed,
+            Err(idx) => held_gamepad_buttons.insert(idx, (key, pressed)),
+        }
     }
     let pad_axis_len = r.read_len(MAX_COLLECTION_LEN)?;
-    let mut gamepad_axes = BTreeMap::new();
+    let mut gamepad_axes = Vec::with_capacity(pad_axis_len);
     for _ in 0..pad_axis_len {
         let gid = GamepadId(r.read_u32()?);
         let axis = decode_gamepad_axis(r.read_u8()?)?;
         let val = r.read_f32()?;
-        gamepad_axes.insert((gid, axis), val);
+        let key = (gid, axis);
+        match gamepad_axes.binary_search_by_key(&key, |(k, _)| *k) {
+            Ok(idx) => gamepad_axes[idx].1 = val,
+            Err(idx) => gamepad_axes.insert(idx, (key, val)),
+        }
     }
     let mouse_delta_accum = r.read_vec2()?;
     let active_source = InputSourceKind::from_u8(r.read_u8()?)
@@ -935,22 +948,22 @@ fn decode_queue(r: &mut Decoder<'_>) -> Result<PendingInputQueue, String> {
     for _ in 0..obs_len {
         last_tick_observations.push(decode_tick_observation(r)?);
     }
-    Ok(PendingInputQueue {
-        pending,
-        held_keys,
-        held_mouse,
-        held_gamepad_buttons,
-        gamepad_axes,
-        mouse_delta_accum,
-        active_source,
-        last_tick_lost_focus,
-        last_tick_observations,
-    })
+    let mut queue = PendingInputQueue::new();
+    queue.pending = pending;
+    queue.held_keys = held_keys;
+    queue.held_mouse = held_mouse;
+    queue.held_gamepad_buttons = held_gamepad_buttons;
+    queue.gamepad_axes = gamepad_axes;
+    queue.mouse_delta_accum = mouse_delta_accum;
+    queue.active_source = active_source;
+    queue.last_tick_lost_focus = last_tick_lost_focus;
+    queue.last_tick_observations = last_tick_observations;
+    Ok(queue)
 }
 
 fn encode_buffer(w: &mut Encoder, buf: &ActionBuffer) {
     w.write_len(buf.buffered_press_ticks.len());
-    for (&action, &tick) in &buf.buffered_press_ticks {
+    for &(action, tick) in &buf.buffered_press_ticks {
         w.write_u32(action.0);
         w.write_u64(tick);
     }
@@ -958,15 +971,14 @@ fn encode_buffer(w: &mut Encoder, buf: &ActionBuffer) {
 
 fn decode_buffer(r: &mut Decoder<'_>) -> Result<ActionBuffer, String> {
     let len = r.read_len(MAX_COLLECTION_LEN)?;
-    let mut buffered_press_ticks = BTreeMap::new();
+    let mut buf = ActionBuffer::new();
+    buf.buffered_press_ticks.reserve(len);
     for _ in 0..len {
         let action = ActionId(r.read_u32()?);
         let tick = r.read_u64()?;
-        buffered_press_ticks.insert(action, tick);
+        buf.record_press(action, tick);
     }
-    Ok(ActionBuffer {
-        buffered_press_ticks,
-    })
+    Ok(buf)
 }
 
 fn encode_chord_combo(w: &mut Encoder, cc: &ChordComboRecognizer) {
@@ -1089,7 +1101,7 @@ fn decode_chord_combo(r: &mut Decoder<'_>) -> Result<ChordComboRecognizer, Strin
     for _ in 0..fired_len {
         let id = ComboId(r.read_u32()?);
         let seq = r.read_u64()?;
-        cc.fired_rules.insert((id, seq));
+        let _ = cc.insert_fired_rule(id, seq);
     }
 
     Ok(cc)
@@ -1226,7 +1238,7 @@ fn decode_accessibility(r: &mut Decoder<'_>) -> Result<InputAccessibilityLayer, 
     }
     let latch_len = r.read_len(MAX_COLLECTION_LEN)?;
     for _ in 0..latch_len {
-        acc.latched_toggles.insert(ActionId(r.read_u32()?));
+        acc.insert_latched_toggle(ActionId(r.read_u32()?));
     }
     let c1_len = r.read_len(MAX_COLLECTION_LEN)?;
     for _ in 0..c1_len {

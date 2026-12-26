@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use unbound_engine_core::{Blake3Hasher, DeterministicHasher};
 
@@ -408,6 +408,11 @@ pub struct HapticController {
     pub(crate) trace: HapticTrace,
     backend_handles: BTreeMap<GamepadId, (RumbleHandle, RumbleMotorLevel)>,
     pub(crate) touched: bool,
+    scratch_connected: Vec<GamepadId>,
+    scratch_resolved: Vec<(GamepadId, RumbleMotorLevel)>,
+    scratch_candidates: Vec<GamepadId>,
+    scratch_stale_pads: Vec<GamepadId>,
+    scratch_flush_updates: Vec<(GamepadId, RumbleMotorLevel)>,
 }
 
 impl Default for HapticController {
@@ -431,6 +436,11 @@ impl HapticController {
             trace: HapticTrace::new(),
             backend_handles: BTreeMap::new(),
             touched: false,
+            scratch_connected: Vec::new(),
+            scratch_resolved: Vec::new(),
+            scratch_candidates: Vec::new(),
+            scratch_stale_pads: Vec::new(),
+            scratch_flush_updates: Vec::new(),
         }
     }
 
@@ -652,8 +662,11 @@ impl HapticController {
             tick < end_tick
         });
 
-        let connected_set: BTreeSet<GamepadId> = connected_gamepads.iter().copied().collect();
-        let mut resolved = BTreeMap::<GamepadId, RumbleMotorLevel>::new();
+        self.scratch_connected.clear();
+        self.scratch_connected.extend_from_slice(connected_gamepads);
+        self.scratch_connected.sort_unstable();
+        self.scratch_connected.dedup();
+        self.scratch_resolved.clear();
 
         if self.enabled && self.intensity_scale > 0.0 {
             for eff in &self.active_effects {
@@ -681,39 +694,44 @@ impl HapticController {
                 match eff.command.target {
                     HapticTarget::ActiveGamepad => {
                         if let Some(gid) = active_device.gamepad_id()
-                            && connected_set.contains(&gid)
+                            && self.scratch_connected.binary_search(&gid).is_ok()
                         {
-                            mix_level(&mut resolved, gid, strong, weak);
+                            mix_level_sorted(&mut self.scratch_resolved, gid, strong, weak);
                         }
                     }
                     HapticTarget::Gamepad(gid) => {
-                        if connected_set.contains(&gid) {
-                            mix_level(&mut resolved, gid, strong, weak);
+                        if self.scratch_connected.binary_search(&gid).is_ok() {
+                            mix_level_sorted(&mut self.scratch_resolved, gid, strong, weak);
                         }
                     }
                     HapticTarget::AllConnected => {
-                        for &gid in &connected_set {
-                            mix_level(&mut resolved, gid, strong, weak);
+                        for &gid in &self.scratch_connected {
+                            mix_level_sorted(&mut self.scratch_resolved, gid, strong, weak);
                         }
                     }
                 }
             }
         }
 
-        let mut candidate_pads = BTreeSet::<GamepadId>::new();
-        candidate_pads.extend(self.last_recorded_levels.keys().copied());
-        candidate_pads.extend(resolved.keys().copied());
+        self.scratch_candidates.clear();
+        self.scratch_candidates
+            .extend(self.last_recorded_levels.keys().copied());
+        self.scratch_candidates
+            .extend(self.scratch_resolved.iter().map(|&(gid, _)| gid));
+        self.scratch_candidates.sort_unstable();
+        self.scratch_candidates.dedup();
 
-        for gid in candidate_pads {
+        for i in 0..self.scratch_candidates.len() {
+            let gid = self.scratch_candidates[i];
             let prev = self
                 .last_recorded_levels
                 .get(&gid)
                 .copied()
                 .unwrap_or(RumbleMotorLevel::ZERO);
-            let next = resolved
-                .get(&gid)
-                .copied()
-                .unwrap_or(RumbleMotorLevel::ZERO);
+            let next = self
+                .scratch_resolved
+                .binary_search_by_key(&gid, |(id, _)| *id)
+                .map_or(RumbleMotorLevel::ZERO, |idx| self.scratch_resolved[idx].1);
             if !prev.bit_eq(next) {
                 if self.recording_enabled {
                     self.trace.motor_frames.push(HapticTraceEntry {
@@ -724,39 +742,54 @@ impl HapticController {
                 }
                 if next.is_zero() {
                     self.last_recorded_levels.remove(&gid);
+                } else if let Some(slot) = self.last_recorded_levels.get_mut(&gid) {
+                    *slot = next;
                 } else {
                     self.last_recorded_levels.insert(gid, next);
                 }
             }
         }
 
-        self.current_levels = resolved;
+        for &(gid, level) in &self.scratch_resolved {
+            if let Some(slot) = self.current_levels.get_mut(&gid) {
+                *slot = level;
+            } else {
+                self.current_levels.insert(gid, level);
+            }
+        }
+        if self.current_levels.len() > self.scratch_resolved.len() {
+            let resolved = &self.scratch_resolved;
+            self.current_levels
+                .retain(|gid, _| resolved.binary_search_by_key(gid, |(id, _)| *id).is_ok());
+        }
         &self.current_levels
     }
 
     pub fn flush_to_backend(&mut self, backend: &mut dyn GamepadBackend, step_duration_ms: u32) {
         let duration_ms = step_duration_ms.max(1);
 
-        let stale_pads: Vec<GamepadId> = self
-            .backend_handles
-            .keys()
-            .copied()
-            .filter(|gid| self.level_for(*gid).is_zero())
-            .collect();
-        for gid in stale_pads {
+        self.scratch_stale_pads.clear();
+        for &gid in self.backend_handles.keys() {
+            if self.level_for(gid).is_zero() {
+                self.scratch_stale_pads.push(gid);
+            }
+        }
+        for i in 0..self.scratch_stale_pads.len() {
+            let gid = self.scratch_stale_pads[i];
             if let Some((handle, _)) = self.backend_handles.remove(&gid) {
                 backend.stop_rumble(handle);
             }
         }
 
-        let updates: Vec<(GamepadId, RumbleMotorLevel)> = self
-            .current_levels
-            .iter()
-            .filter(|(_, lvl)| !lvl.is_zero())
-            .map(|(&gid, &lvl)| (gid, lvl))
-            .collect();
+        self.scratch_flush_updates.clear();
+        for (&gid, &lvl) in &self.current_levels {
+            if !lvl.is_zero() {
+                self.scratch_flush_updates.push((gid, lvl));
+            }
+        }
 
-        for (gid, level) in updates {
+        for i in 0..self.scratch_flush_updates.len() {
+            let (gid, level) = self.scratch_flush_updates[i];
             if let Some((old_handle, old_level)) = self.backend_handles.get(&gid).copied() {
                 if old_level.bit_eq(level) {
                     continue;
@@ -822,18 +855,25 @@ fn sanitize_magnitude(raw: f32) -> f32 {
     }
 }
 
-fn mix_level(
-    map: &mut BTreeMap<GamepadId, RumbleMotorLevel>,
+fn mix_level_sorted(
+    entries: &mut Vec<(GamepadId, RumbleMotorLevel)>,
     gid: GamepadId,
     strong: f32,
     weak: f32,
 ) {
-    let entry = map.entry(gid).or_insert(RumbleMotorLevel::ZERO);
-    if strong > entry.strong {
-        entry.strong = strong;
-    }
-    if weak > entry.weak {
-        entry.weak = weak;
+    match entries.binary_search_by_key(&gid, |(id, _)| *id) {
+        Ok(idx) => {
+            let entry = &mut entries[idx].1;
+            if strong > entry.strong {
+                entry.strong = strong;
+            }
+            if weak > entry.weak {
+                entry.weak = weak;
+            }
+        }
+        Err(idx) => {
+            entries.insert(idx, (gid, RumbleMotorLevel { strong, weak }));
+        }
     }
 }
 

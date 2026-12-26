@@ -817,31 +817,27 @@ impl ReplayRecorder {
         }
         self.last_recorded_tick = Some(snapshot.tick);
 
-        let mut expected = BTreeMap::new();
-        for (id, val) in &self.carried_state {
-            expected.insert(*id, val.without_edges());
-        }
-
         let mut changed = BTreeMap::new();
-        for (id, val) in &snapshot.actions {
+        for (&id, val) in &snapshot.actions {
             let clean = val.canonical();
-            let differs = match expected.get(id) {
-                Some(prev_val) => !prev_val.bit_eq(&clean),
+            let differs = match self.carried_state.get(&id) {
+                Some(prev_val) => !prev_val.without_edges().bit_eq(&clean),
                 None => true,
             };
             if differs {
-                changed.insert(*id, clean);
+                changed.insert(id, clean);
             }
         }
-        for (id, prev_val) in &expected {
-            if !snapshot.actions.contains_key(id) {
+        for (&id, raw_prev) in &self.carried_state {
+            if !snapshot.actions.contains_key(&id) {
+                let prev_val = raw_prev.without_edges();
                 let zeroed = match prev_val {
                     ActionValue::Digital(_) => ActionValue::Digital(DigitalState::default()),
                     ActionValue::Axis1D(_) => ActionValue::Axis1D(0.0),
                     ActionValue::Axis2D(_) => ActionValue::Axis2D(Vec2::ZERO),
                 };
                 if !prev_val.bit_eq(&zeroed) {
-                    changed.insert(*id, zeroed);
+                    changed.insert(id, zeroed);
                 }
             }
         }
@@ -856,9 +852,17 @@ impl ReplayRecorder {
             self.last_source = snapshot.active_source;
         }
 
-        self.carried_state.clear();
-        for (id, val) in &snapshot.actions {
-            self.carried_state.insert(*id, val.canonical());
+        for (&id, val) in &snapshot.actions {
+            let clean = val.canonical();
+            if let Some(slot) = self.carried_state.get_mut(&id) {
+                *slot = clean;
+            } else {
+                self.carried_state.insert(id, clean);
+            }
+        }
+        if self.carried_state.len() > snapshot.actions.len() {
+            self.carried_state
+                .retain(|id, _| snapshot.actions.contains_key(id));
         }
         Ok(())
     }
@@ -1028,31 +1032,27 @@ impl ReplayTailWindow {
         }
         self.last_recorded_tick = Some(snapshot.tick);
 
-        let mut expected = BTreeMap::new();
-        for (id, val) in &self.carried_state {
-            expected.insert(*id, val.without_edges());
-        }
-
         let mut changed = BTreeMap::new();
-        for (id, val) in &snapshot.actions {
+        for (&id, val) in &snapshot.actions {
             let clean = val.canonical();
-            let differs = match expected.get(id) {
-                Some(prev_val) => !prev_val.bit_eq(&clean),
+            let differs = match self.carried_state.get(&id) {
+                Some(prev_val) => !prev_val.without_edges().bit_eq(&clean),
                 None => true,
             };
             if differs {
-                changed.insert(*id, clean);
+                changed.insert(id, clean);
             }
         }
-        for (id, prev_val) in &expected {
-            if !snapshot.actions.contains_key(id) {
+        for (&id, raw_prev) in &self.carried_state {
+            if !snapshot.actions.contains_key(&id) {
+                let prev_val = raw_prev.without_edges();
                 let zeroed = match prev_val {
                     ActionValue::Digital(_) => ActionValue::Digital(DigitalState::default()),
                     ActionValue::Axis1D(_) => ActionValue::Axis1D(0.0),
                     ActionValue::Axis2D(_) => ActionValue::Axis2D(Vec2::ZERO),
                 };
                 if !prev_val.bit_eq(&zeroed) {
-                    changed.insert(*id, zeroed);
+                    changed.insert(id, zeroed);
                 }
             }
         }
@@ -1071,9 +1071,17 @@ impl ReplayTailWindow {
             self.last_source = snapshot.active_source;
         }
 
-        self.carried_state.clear();
-        for (id, val) in &snapshot.actions {
-            self.carried_state.insert(*id, val.canonical());
+        for (&id, val) in &snapshot.actions {
+            let clean = val.canonical();
+            if let Some(slot) = self.carried_state.get_mut(&id) {
+                *slot = clean;
+            } else {
+                self.carried_state.insert(id, clean);
+            }
+        }
+        if self.carried_state.len() > snapshot.actions.len() {
+            self.carried_state
+                .retain(|id, _| snapshot.actions.contains_key(id));
         }
 
         self.enforce_limits(snapshot.tick);
@@ -1590,8 +1598,25 @@ impl ReplayPlayer {
     }
 }
 
-impl InputSource for ReplayPlayer {
-    fn sample_tick(&mut self, tick: u64) -> ActionSnapshot {
+impl ReplayPlayer {
+    pub fn sample_tick_into(&mut self, tick: u64, out: &mut ActionSnapshot) {
+        self.advance_to_tick(tick);
+        out.tick = tick;
+        out.active_source = self.active_source;
+        for (&id, &val) in &self.current_actions {
+            if let Some(slot) = out.actions.get_mut(&id) {
+                *slot = val;
+            } else {
+                out.actions.insert(id, val);
+            }
+        }
+        if out.actions.len() > self.current_actions.len() {
+            let current = &self.current_actions;
+            out.actions.retain(|id, _| current.contains_key(id));
+        }
+    }
+
+    fn advance_to_tick(&mut self, tick: u64) {
         for val in self.current_actions.values_mut() {
             *val = val.without_edges();
         }
@@ -1602,17 +1627,32 @@ impl InputSource for ReplayPlayer {
             }
             self.active_source = frame.active_source;
             if frame.tick < tick {
-                for (id, val) in &frame.changed_actions {
-                    self.current_actions.insert(*id, val.without_edges());
+                for (&id, val) in &frame.changed_actions {
+                    let clean = val.without_edges();
+                    if let Some(slot) = self.current_actions.get_mut(&id) {
+                        *slot = clean;
+                    } else {
+                        self.current_actions.insert(id, clean);
+                    }
                 }
             } else {
-                for (id, val) in &frame.changed_actions {
-                    self.current_actions.insert(*id, val.canonical());
+                for (&id, val) in &frame.changed_actions {
+                    let clean = val.canonical();
+                    if let Some(slot) = self.current_actions.get_mut(&id) {
+                        *slot = clean;
+                    } else {
+                        self.current_actions.insert(id, clean);
+                    }
                 }
             }
             self.cursor += 1;
         }
+    }
+}
 
+impl InputSource for ReplayPlayer {
+    fn sample_tick(&mut self, tick: u64) -> ActionSnapshot {
+        self.advance_to_tick(tick);
         ActionSnapshot {
             tick,
             active_source: self.active_source,

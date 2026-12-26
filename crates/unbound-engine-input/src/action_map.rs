@@ -1032,7 +1032,7 @@ impl ActionRebindProfile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputContextStack {
     pub(crate) active_ids: Vec<InputContextId>,
-    pub(crate) swallowed_until_released: BTreeSet<DigitalBinding>,
+    pub(crate) swallowed_until_released: Vec<DigitalBinding>,
 }
 
 impl InputContextStack {
@@ -1067,16 +1067,20 @@ impl InputContextStack {
     }
 
     pub fn swallow_until_released(&mut self, binding: DigitalBinding) {
-        self.swallowed_until_released.insert(binding);
+        if let Err(idx) = self.swallowed_until_released.binary_search(&binding) {
+            self.swallowed_until_released.insert(idx, binding);
+        }
     }
 
     #[must_use]
     pub fn is_swallowed(&self, binding: DigitalBinding) -> bool {
-        self.swallowed_until_released.contains(&binding)
+        self.swallowed_until_released.binary_search(&binding).is_ok()
     }
 
     pub fn release_swallow(&mut self, binding: DigitalBinding) {
-        self.swallowed_until_released.remove(&binding);
+        if let Ok(idx) = self.swallowed_until_released.binary_search(&binding) {
+            self.swallowed_until_released.remove(idx);
+        }
     }
 
     pub fn clear_swallowed(&mut self) {
@@ -1107,7 +1111,7 @@ impl InputContextStack {
             .enumerate()
             .filter_map(|(order, id)| map.context(*id).map(|ctx| (ctx.priority, order, ctx)))
             .collect();
-        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        entries.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
         let mut result = Vec::with_capacity(entries.len());
         for (_, _, ctx) in entries {
@@ -1118,6 +1122,29 @@ impl InputContextStack {
             }
         }
         result
+    }
+
+    pub(crate) fn resolved_context_ids_into(
+        &self,
+        map: &ActionMap,
+        scratch_entries: &mut Vec<(i32, usize, InputContextId, bool)>,
+        out: &mut Vec<InputContextId>,
+    ) {
+        scratch_entries.clear();
+        for (order, &id) in self.active_ids.iter().enumerate() {
+            if let Some(ctx) = map.context(id) {
+                scratch_entries.push((ctx.priority, order, id, ctx.blocks_lower_contexts));
+            }
+        }
+        scratch_entries.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+        out.clear();
+        for &(_, _, id, blocks) in scratch_entries.iter() {
+            out.push(id);
+            if blocks {
+                break;
+            }
+        }
     }
 }
 
