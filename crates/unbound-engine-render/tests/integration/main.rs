@@ -20,8 +20,8 @@ use unbound_engine_render::{
     HostDiagnosticsSnapshot, KeyframeSampleContract, LOCK_ON_MAX_PITCH_RAD, LOCK_ON_MIN_PITCH_RAD,
     LodHysteresisSelector, MAX_SHADOW_CASCADES, Mat3x4, MeshId, NoObstacleQuery,
     RenderBatchPipeline, RenderCamera, RenderDiagnosticsResource, RenderDiagnosticsSnapshot,
-    RenderError, RenderExtractPlugin, RenderExtractStats, RenderLayer, RenderMaterialOverride,
-    RenderMesh, RenderPassBucket, RenderPassDiagnostics, RenderPassStatus,
+    RenderError, RenderExtractPlugin, RenderExtractStats, RenderLayer, RenderLayerMask,
+    RenderMaterialOverride, RenderMesh, RenderPassBucket, RenderPassDiagnostics, RenderPassStatus,
     RenderResourceDiagnostics, RenderSkinning, RenderVisibility, RenderableInstanceInput,
     RetainedRenderWorld, RgbaFrameBuffer, ShakePreset, SkinMatrixPalette, SpringArmConfig,
     SpringArmState, TargetLockCameraRig, TargetLockConfig, ViewportBridge, ViewportBridgeConfig,
@@ -532,14 +532,14 @@ fn debug_wireframe_queue_respects_toggle_layers_and_sanitizes_inputs() {
     queue.sphere_wireframe(Vec3::ZERO, 1.0, 8, [0.2, 0.6, 1.0, 1.0]);
     assert_eq!(queue.line_count(), 16 + 24);
 
-    queue.set_enabled_layers(RenderLayer::EDITOR);
-    queue.line_on_layer(RenderLayer::DEBUG, Vec3::ZERO, Vec3::Y, [1.0; 4]);
+    queue.set_enabled_layers(RenderLayer::EDITOR.into());
+    queue.line_on_layer(RenderLayer::DEBUG.into(), Vec3::ZERO, Vec3::Y, [1.0; 4]);
     assert_eq!(queue.line_count(), 40);
 
-    queue.line_on_layer(RenderLayer::EDITOR, Vec3::ZERO, Vec3::Y, [1.0; 4]);
+    queue.line_on_layer(RenderLayer::EDITOR.into(), Vec3::ZERO, Vec3::Y, [1.0; 4]);
     assert_eq!(queue.line_count(), 41);
 
-    queue.set_enabled_layers(RenderLayer::ALL);
+    queue.set_enabled_layers(RenderLayerMask::ALL);
     queue.ground_grid(&GroundGridConfig::default());
     assert!(queue.line_count() > 41);
 
@@ -1057,7 +1057,7 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
             .get_mut::<DebugWireframeQueue>()
             .expect("debug");
         debug.line(Vec3::ZERO, Vec3::X, [1.0, 0.0, 0.0, 1.0]);
-        debug.set_enabled_layers(RenderLayer::EDITOR);
+        debug.set_enabled_layers(RenderLayer::EDITOR.into());
         debug.set_enabled(false);
     }
     {
@@ -1145,7 +1145,7 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
     let debug = app.resources().get::<DebugWireframeQueue>().expect("debug");
     assert!(debug.is_empty());
     assert!(debug.is_enabled());
-    assert_eq!(debug.enabled_layers(), RenderLayer::ALL);
+    assert_eq!(debug.enabled_layers(), RenderLayerMask::ALL);
 
     let policy = app.resources().get::<VisibilityPolicy>().expect("policy");
     assert_eq!(policy, &VisibilityPolicy::new());
@@ -1252,26 +1252,26 @@ fn m3_debug_wireframe_capsule_arrow_polygon_primitives_and_pie_reset() {
     assert_eq!(queue.vertices().len(), valid_count);
 
     // Layer mask excluding RenderLayer::DEBUG must reject all three primitives.
-    queue.set_enabled_layers(RenderLayer::EDITOR);
+    queue.set_enabled_layers(RenderLayer::EDITOR.into());
     queue.capsule_wireframe(Vec3::ZERO, 0.5, 0.3, [1.0; 4]);
     queue.arrow(Vec3::ZERO, Vec3::X, 0.2, [1.0; 4]);
     queue.polygon_outline(&poly, [1.0; 4]);
     assert_eq!(queue.vertices().len(), valid_count);
 
     // Disabling the queue must reject all submissions with zero vertices written.
-    queue.set_enabled_layers(RenderLayer::ALL);
+    queue.set_enabled_layers(RenderLayerMask::ALL);
     queue.set_enabled(false);
     queue.capsule_wireframe(Vec3::ZERO, 0.5, 0.3, [1.0; 4]);
     queue.arrow(Vec3::ZERO, Vec3::X, 0.2, [1.0; 4]);
     queue.polygon_outline(&poly, [1.0; 4]);
     assert_eq!(queue.vertices().len(), valid_count);
 
-    // PIE reset must completely clear vertices and restore enabled state and layers.
-    queue.reset_for_pie();
+    // Reset must completely clear vertices and restore enabled state and layers.
+    queue.reset();
     assert!(queue.is_empty());
     assert_eq!(queue.line_count(), 0);
     assert!(queue.is_enabled());
-    assert_eq!(queue.enabled_layers(), RenderLayer::ALL);
+    assert_eq!(queue.enabled_layers(), RenderLayerMask::ALL);
 }
 
 #[test]
@@ -1916,7 +1916,7 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
                 .with_material(material_id)
                 .with_lod_meshes(lod_meshes)
                 .with_visible(visible)
-                .with_layers(layer),
+                .with_layers(layer.into()),
         );
     }
 
@@ -1957,8 +1957,10 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
         let frustum = FrustumPlanes::from_view_proj(proj * view);
         assert!(frustum.is_valid());
 
-        let stats_a = pipe_a.process_frame(&frustum, cam_pos, RenderLayer::DEFAULT, &candidates);
-        let stats_b = pipe_b.process_frame(&frustum, cam_pos, RenderLayer::DEFAULT, &permuted);
+        let stats_a =
+            pipe_a.process_frame(&frustum, cam_pos, RenderLayer::DEFAULT.into(), &candidates);
+        let stats_b =
+            pipe_b.process_frame(&frustum, cam_pos, RenderLayer::DEFAULT.into(), &permuted);
 
         // Bit-exact dual-run equivalence even under reversed input ordering.
         assert_eq!(stats_a, stats_b, "stats mismatch at frame {frame_idx}");
@@ -2018,7 +2020,7 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
     let nan_cam_stats = pipe_a.process_frame(
         &valid_frustum,
         Vec3::new(f32::NAN, 0.0, 0.0),
-        RenderLayer::ALL,
+        RenderLayerMask::ALL,
         &candidates,
     );
     assert_eq!(nan_cam_stats.visible_instances, 0);
@@ -2026,7 +2028,7 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
 
     let bad_frustum = FrustumPlanes::invalid();
     let bad_frustum_stats =
-        pipe_a.process_frame(&bad_frustum, Vec3::ZERO, RenderLayer::ALL, &candidates);
+        pipe_a.process_frame(&bad_frustum, Vec3::ZERO, RenderLayerMask::ALL, &candidates);
     assert_eq!(bad_frustum_stats.visible_instances, 0);
     assert_eq!(bad_frustum_stats.culled_by_frustum, candidates.len());
 }
@@ -2070,7 +2072,7 @@ fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residu
     let _ = baseline_pipe.process_frame(
         &frustum,
         Vec3::new(0.0, 4.0, 10.0),
-        RenderLayer::ALL,
+        RenderLayerMask::ALL,
         &batch_candidates,
     );
     let baseline_pipe_hash = baseline_pipe.state_hash();
@@ -2100,7 +2102,7 @@ fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residu
         let stats = pipe.process_frame(
             &frustum,
             Vec3::new(0.0, 4.0, 10.0),
-            RenderLayer::ALL,
+            RenderLayerMask::ALL,
             &batch_candidates,
         );
         assert!(stats.visible_instances > 0);
@@ -2168,7 +2170,7 @@ fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residu
         let _ = pipe_mut.process_frame(
             &frustum,
             Vec3::new(0.0, 4.0, 10.0),
-            RenderLayer::ALL,
+            RenderLayerMask::ALL,
             &batch_candidates,
         );
         assert_eq!(pipe_mut.state_hash(), baseline_pipe_hash);

@@ -1069,7 +1069,7 @@ fn m3_debug_viz_bridge_toggles_finite_and_pie_reset() {
         );
     }
 
-    queue.reset_for_pie();
+    queue.reset();
     assert!(queue.vertices().is_empty());
     assert_eq!(queue.line_count(), 0);
     assert!(queue.is_enabled());
