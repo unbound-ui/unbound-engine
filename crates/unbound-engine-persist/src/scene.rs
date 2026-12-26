@@ -677,6 +677,14 @@ impl PrefabLibrary {
         self.templates.is_empty()
     }
 
+    pub fn iter(&self) -> std::collections::btree_map::Iter<'_, String, PrefabTemplate> {
+        self.templates.iter()
+    }
+
+    pub fn template_ids(&self) -> impl Iterator<Item = &str> {
+        self.templates.keys().map(String::as_str)
+    }
+
     /// 校验库中全部模板及其跨模板引用与嵌套预制体无环性。
     #[must_use]
     pub fn validate(&self, context: &str) -> RonDiagnosticReport {

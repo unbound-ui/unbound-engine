@@ -7,10 +7,13 @@ pub mod envelope;
 pub mod error;
 pub mod hot_reload;
 pub mod id;
+pub mod prefab_guard;
+pub mod prefab_override;
 pub mod save;
 pub mod scene;
 pub mod scene_patch;
 pub mod scene_scope;
+pub mod scene_streaming;
 pub mod slot_manager;
 pub mod storage;
 pub mod value_bridge;
@@ -54,6 +57,13 @@ pub use hot_reload::{
     atomic_write_ron_file, validate_ron_file_atomic,
 };
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
+pub use prefab_guard::{
+    PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
+    PrefabReferenceEdge, analyze_prefab_library, guard_scene_prefab_instantiation,
+};
+pub use prefab_override::{
+    OverrideOperation, OverrideTargetPath, PrefabOverrideEntry, PrefabOverridePatch,
+};
 pub use save::{
     LoadedSave, MigrationChainDiagnostic, MigrationDiagnosticKind, MigrationOutcome, MigrationPlan,
     MigrationRegistry, MigrationReport, MigrationStepReport, MigrationValidationReport, SaveCodec,
@@ -73,6 +83,11 @@ pub use scene_patch::{
 pub use scene_scope::{
     PersistenceScope, ProtectedDetachEntry, SceneScopeError, SceneScopedPersistentRegistry,
     SceneUnloadPlan,
+};
+pub use scene_streaming::{
+    CellCoord, SceneStreamingController, StreamingAnchor, StreamingBudgetPolicy,
+    StreamingCellDescriptor, StreamingCellId, StreamingCellState, StreamingError,
+    StreamingPlanStep, StreamingRegionId, StreamingTransitionEvent, StreamingTransitionReason,
 };
 pub use slot_manager::{
     AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, MIGRATIONS_ARCHIVE_DIR_NAME,
