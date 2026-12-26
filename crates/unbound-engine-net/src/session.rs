@@ -137,8 +137,12 @@ impl PeerState {
     }
 
     fn prune_below(&mut self, min_tick: u64) {
-        let keep = self.confirmed_inputs.split_off(&min_tick);
-        self.confirmed_inputs = keep;
+        while let Some(entry) = self.confirmed_inputs.first_entry() {
+            if *entry.key() >= min_tick {
+                break;
+            }
+            entry.remove();
+        }
     }
 }
 
@@ -149,7 +153,7 @@ pub struct RollbackSession {
     local_step_counter: u64,
     confirmed_tick: Option<u64>,
     earliest_mispredicted_tick: Option<u64>,
-    peers: BTreeMap<PlayerHandle, PeerState>,
+    peers: Vec<PeerState>,
     predicted_inputs: BTreeMap<(PlayerHandle, u64), NetInputBytes>,
     local_world_hashes: BTreeMap<u64, LayeredWorldHash>,
     sent_heartbeats: BTreeSet<u64>,
@@ -160,6 +164,10 @@ pub struct RollbackSession {
     reported_desyncs: BTreeSet<(PlayerHandle, u64)>,
     outbound: Vec<(PlayerHandle, NetPacket)>,
     events: Vec<NetEvent>,
+    scratch_due_local_ticks: Vec<(u64, LayeredWorldHash)>,
+    scratch_candidate_hbs: Vec<(PlayerHandle, u64, ChecksumHeartbeat)>,
+    scratch_candidate_layered: Vec<(PlayerHandle, u64, LayeredWorldHash)>,
+    scratch_recv_buf: Vec<(PlayerHandle, NetPacket)>,
     stats: SessionStats,
 }
 
@@ -167,14 +175,13 @@ impl RollbackSession {
     pub fn new(config: RollbackConfig) -> Result<Self, NetError> {
         config.validate()?;
 
-        let mut peers = BTreeMap::new();
-        for id in 0..config.player_count {
-            let handle = PlayerHandle(id);
+        let mut peers = Vec::with_capacity(usize::from(config.player_count));
+        for _ in 0..config.player_count {
             let mut peer = PeerState::new();
             for delay_tick in 0..u64::from(config.input_delay) {
                 peer.insert_confirmed(delay_tick, NetInputBytes::empty());
             }
-            peers.insert(handle, peer);
+            peers.push(peer);
         }
 
         let confirmed_tick = if config.input_delay > 0 {
@@ -187,6 +194,8 @@ impl RollbackSession {
             confirmed_tick,
             ..SessionStats::default()
         };
+
+        let remote_count = usize::from(config.player_count).saturating_sub(1);
 
         Ok(Self {
             config,
@@ -203,8 +212,12 @@ impl RollbackSession {
             requested_desync_probes: BTreeSet::new(),
             remote_layered_checksums: BTreeMap::new(),
             reported_desyncs: BTreeSet::new(),
-            outbound: Vec::new(),
-            events: Vec::new(),
+            outbound: Vec::with_capacity(remote_count.saturating_mul(2).max(4)),
+            events: Vec::with_capacity(8),
+            scratch_due_local_ticks: Vec::with_capacity(8),
+            scratch_candidate_hbs: Vec::with_capacity(8),
+            scratch_candidate_layered: Vec::with_capacity(4),
+            scratch_recv_buf: Vec::with_capacity(remote_count.saturating_mul(4).max(8)),
             stats,
         })
     }
@@ -233,16 +246,36 @@ impl RollbackSession {
         std::mem::take(&mut self.events)
     }
 
+    pub fn drain_events_into(&mut self, out: &mut Vec<NetEvent>) {
+        out.clear();
+        out.extend(self.events.drain(..));
+    }
+
     pub fn drain_outbound(&mut self) -> Vec<(PlayerHandle, NetPacket)> {
         std::mem::take(&mut self.outbound)
     }
 
+    pub fn drain_outbound_into(&mut self, out: &mut Vec<(PlayerHandle, NetPacket)>) {
+        out.clear();
+        out.extend(self.outbound.drain(..));
+    }
+
     pub fn poll_transport<T: NetTransport>(&mut self, transport: &mut T) -> Result<(), NetError> {
         let local = self.config.local_player;
-        for (from, packet) in transport.poll_recv(local) {
-            self.receive_packet(from, packet)?;
+        let mut recv_buf = std::mem::take(&mut self.scratch_recv_buf);
+        transport.poll_recv_into(local, &mut recv_buf);
+        let mut recv_result = Ok(());
+        for (from, packet) in recv_buf.drain(..) {
+            if let Err(err) = self.receive_packet(from, packet) {
+                recv_result = Err(err);
+                break;
+            }
         }
-        for (to, packet) in self.drain_outbound() {
+        recv_buf.clear();
+        self.scratch_recv_buf = recv_buf;
+        recv_result?;
+
+        for (to, packet) in self.outbound.drain(..) {
             transport.send(local, to, packet);
         }
         Ok(())
@@ -250,7 +283,7 @@ impl RollbackSession {
 
     pub fn flush_outbound<T: NetTransport>(&mut self, transport: &mut T) {
         let local = self.config.local_player;
-        for (to, packet) in self.drain_outbound() {
+        for (to, packet) in self.outbound.drain(..) {
             transport.send(local, to, packet);
         }
     }
@@ -270,7 +303,7 @@ impl RollbackSession {
             return Ok(());
         }
 
-        if let Some(peer) = self.peers.get_mut(&from) {
+        if let Some(peer) = self.peers.get_mut(from.index()) {
             peer.last_heard_step = self.local_step_counter;
         }
 
@@ -321,15 +354,35 @@ impl RollbackSession {
         self.advance_frame_with_predictor(local_input, &predictor)
     }
 
+    pub fn advance_frame_into(
+        &mut self,
+        local_input: NetInputBytes,
+        out_requests: &mut Vec<RollbackRequest>,
+    ) -> Result<(), NetError> {
+        let predictor = RepeatLastConfirmedPredictor;
+        self.advance_frame_with_predictor_into(local_input, &predictor, out_requests)
+    }
+
     pub fn advance_frame_with_predictor<P: InputPredictor>(
         &mut self,
         local_input: NetInputBytes,
         predictor: &P,
     ) -> Result<Vec<RollbackRequest>, NetError> {
+        let mut requests = Vec::with_capacity(2);
+        self.advance_frame_with_predictor_into(local_input, predictor, &mut requests)?;
+        Ok(requests)
+    }
+
+    pub fn advance_frame_with_predictor_into<P: InputPredictor>(
+        &mut self,
+        local_input: NetInputBytes,
+        predictor: &P,
+        out_requests: &mut Vec<RollbackRequest>,
+    ) -> Result<(), NetError> {
+        out_requests.clear();
         self.local_step_counter = self.local_step_counter.saturating_add(1);
         self.check_disconnect_timeouts();
 
-        let mut requests = Vec::new();
         let mut saved_current_slot = false;
 
         if let Some(earliest) = self.earliest_mispredicted_tick.take()
@@ -344,22 +397,26 @@ impl RollbackSession {
                 });
             }
 
-            let stale_hashes = self.local_world_hashes.split_off(&earliest);
-            drop(stale_hashes);
+            while let Some(entry) = self.local_world_hashes.last_entry() {
+                if *entry.key() < earliest {
+                    break;
+                }
+                entry.remove();
+            }
 
-            requests.push(RollbackRequest::LoadGameState {
+            out_requests.push(RollbackRequest::LoadGameState {
                 tick: earliest,
                 slot: self.slot_for_tick(earliest),
             });
 
             for resim_tick in earliest..self.next_tick {
                 let inputs = self.build_frame_inputs(resim_tick, predictor);
-                requests.push(RollbackRequest::AdvanceFrame {
+                out_requests.push(RollbackRequest::AdvanceFrame {
                     tick: resim_tick,
                     inputs,
                     is_resimulation: true,
                 });
-                requests.push(RollbackRequest::SaveGameState {
+                out_requests.push(RollbackRequest::SaveGameState {
                     tick: resim_tick + 1,
                     slot: self.slot_for_tick(resim_tick + 1),
                 });
@@ -384,31 +441,31 @@ impl RollbackSession {
             let blocked_on = self.most_lagging_remote_player();
             self.enqueue_redundant_inputs_to_remotes();
             self.stats.stall_count = self.stats.stall_count.saturating_add(1);
-            requests.push(RollbackRequest::StallFrame {
+            out_requests.push(RollbackRequest::StallFrame {
                 reason: StallReason::PredictionWindowFull {
                     blocked_on,
                     confirmed_tick: self.confirmed_tick,
                 },
             });
-            return Ok(requests);
+            return Ok(());
         }
 
         if let Some(advantage) = self.excessive_frame_advantage() {
             self.enqueue_redundant_inputs_to_remotes();
             self.stats.stall_count = self.stats.stall_count.saturating_add(1);
-            requests.push(RollbackRequest::StallFrame {
+            out_requests.push(RollbackRequest::StallFrame {
                 reason: StallReason::FrameAdvantageThrottle {
                     advantage,
                     limit: self.config.frame_advantage_limit,
                 },
             });
-            return Ok(requests);
+            return Ok(());
         }
 
         let target_tick = self
             .next_tick
             .saturating_add(u64::from(self.config.input_delay));
-        if let Some(local_peer) = self.peers.get_mut(&self.config.local_player) {
+        if let Some(local_peer) = self.peers.get_mut(self.config.local_player.index()) {
             local_peer.insert_confirmed(target_tick, local_input);
         }
         self.recompute_global_confirmed_tick();
@@ -416,13 +473,13 @@ impl RollbackSession {
 
         let live_tick = self.next_tick;
         if !saved_current_slot {
-            requests.push(RollbackRequest::SaveGameState {
+            out_requests.push(RollbackRequest::SaveGameState {
                 tick: live_tick,
                 slot: self.slot_for_tick(live_tick),
             });
         }
         let inputs = self.build_frame_inputs(live_tick, predictor);
-        requests.push(RollbackRequest::AdvanceFrame {
+        out_requests.push(RollbackRequest::AdvanceFrame {
             tick: live_tick,
             inputs,
             is_resimulation: false,
@@ -433,7 +490,7 @@ impl RollbackSession {
         self.reconcile_checksums();
         self.prune_old_history();
 
-        Ok(requests)
+        Ok(())
     }
 
     fn slot_for_tick(&self, tick: u64) -> usize {
@@ -442,7 +499,8 @@ impl RollbackSession {
     }
 
     fn handle_input_packet(&mut self, from: PlayerHandle, packet: RedundantInputPacket) {
-        if let Some(peer) = self.peers.get_mut(&from) {
+        let from_idx = from.index();
+        if let Some(peer) = self.peers.get_mut(from_idx) {
             peer.last_remote_frame_advantage = packet.local_frame_advantage;
             if let Some(ack) = packet.ack_tick {
                 peer.last_acked_local_tick = match peer.last_acked_local_tick {
@@ -453,8 +511,8 @@ impl RollbackSession {
         }
 
         for entry in packet.entries {
-            let inserted = if let Some(peer) = self.peers.get_mut(&from) {
-                peer.insert_confirmed(entry.tick, entry.input.clone())
+            let inserted = if let Some(peer) = self.peers.get_mut(from_idx) {
+                peer.insert_confirmed(entry.tick, entry.input)
             } else {
                 false
             };
@@ -477,7 +535,7 @@ impl RollbackSession {
 
     fn recompute_global_confirmed_tick(&mut self) {
         let mut min_confirmed: Option<u64> = None;
-        for peer in self.peers.values() {
+        for peer in &self.peers {
             let Some(c) = peer.contiguous_confirmed_tick else {
                 self.confirmed_tick = None;
                 self.stats.confirmed_tick = None;
@@ -496,15 +554,14 @@ impl RollbackSession {
         let mut set = FrameInputSet::new();
         for id in 0..self.config.player_count {
             let player = PlayerHandle(id);
-            let input = if let Some(peer) = self.peers.get(&player) {
-                if let Some(confirmed) = peer.confirmed_inputs.get(&tick) {
+            let input = if let Some(peer) = self.peers.get(usize::from(id)) {
+                if let Some(&confirmed) = peer.confirmed_inputs.get(&tick) {
                     self.predicted_inputs.remove(&(player, tick));
-                    confirmed.clone()
+                    confirmed
                 } else {
                     let last = peer.last_confirmed_before(tick);
                     let predicted = predictor.predict(player, tick, last);
-                    self.predicted_inputs
-                        .insert((player, tick), predicted.clone());
+                    self.predicted_inputs.insert((player, tick), predicted);
                     predicted
                 }
             } else {
@@ -517,17 +574,19 @@ impl RollbackSession {
 
     fn enqueue_redundant_inputs_to_remotes(&mut self) {
         let local = self.config.local_player;
+        let local_idx = local.index();
+        if local_idx >= self.peers.len() {
+            return;
+        }
         let window = usize::from(self.config.redundant_input_window);
-        let remotes = self.config.remote_players();
-        let local_inputs = match self.peers.get(&local) {
-            Some(peer) => peer.confirmed_inputs.clone(),
-            None => return,
-        };
+        let player_count = self.config.player_count;
 
-        for remote in remotes {
-            let Some(remote_peer) = self.peers.get(&remote) else {
+        for id in 0..player_count {
+            if id == local.0 {
                 continue;
-            };
+            }
+            let remote = PlayerHandle(id);
+            let remote_peer = &self.peers[usize::from(id)];
             let start_tick = match remote_peer.last_acked_local_tick {
                 Some(ack) => ack.saturating_add(1),
                 None => 0,
@@ -535,14 +594,11 @@ impl RollbackSession {
             let ack_tick = remote_peer.contiguous_confirmed_tick;
             let local_advantage = self.compute_local_frame_advantage(remote_peer);
 
-            let entries: Vec<InputAckEntry> = local_inputs
-                .range(start_tick..)
-                .take(window)
-                .map(|(&tick, input)| InputAckEntry {
-                    tick,
-                    input: input.clone(),
-                })
-                .collect();
+            let local_peer = &self.peers[local_idx];
+            let mut entries = Vec::with_capacity(window.min(local_peer.confirmed_inputs.len()));
+            for (&tick, &input) in local_peer.confirmed_inputs.range(start_tick..).take(window) {
+                entries.push(InputAckEntry { tick, input });
+            }
 
             if !entries.is_empty() || ack_tick.is_some() {
                 self.outbound.push((
@@ -568,8 +624,9 @@ impl RollbackSession {
 
     fn excessive_frame_advantage(&self) -> Option<i32> {
         let limit = i32::from(self.config.frame_advantage_limit);
-        for (&player, peer) in &self.peers {
-            if player == self.config.local_player || peer.disconnected {
+        let local_idx = self.config.local_player.index();
+        for (idx, peer) in self.peers.iter().enumerate() {
+            if idx == local_idx || peer.disconnected {
                 continue;
             }
             let local_adv = i32::from(self.compute_local_frame_advantage(peer));
@@ -583,10 +640,16 @@ impl RollbackSession {
     }
 
     fn most_lagging_remote_player(&self) -> PlayerHandle {
-        let mut best_player = self.config.remote_players()[0];
+        let local_id = self.config.local_player.0;
+        let mut best_player = if local_id == 0 {
+            PlayerHandle(1)
+        } else {
+            PlayerHandle(0)
+        };
         let mut best_tick = u64::MAX;
-        for (&player, peer) in &self.peers {
-            if player == self.config.local_player {
+        for (idx, peer) in self.peers.iter().enumerate() {
+            let player = PlayerHandle(idx as u8);
+            if player.0 == local_id {
                 continue;
             }
             match peer.contiguous_confirmed_tick {
@@ -604,14 +667,15 @@ impl RollbackSession {
     fn check_disconnect_timeouts(&mut self) {
         let timeout = self.config.disconnect_timeout_ticks;
         let current_step = self.local_step_counter;
-        for (&player, peer) in &mut self.peers {
-            if player == self.config.local_player || peer.disconnected {
+        let local_idx = self.config.local_player.index();
+        for (idx, peer) in self.peers.iter_mut().enumerate() {
+            if idx == local_idx || peer.disconnected {
                 continue;
             }
             if current_step.saturating_sub(peer.last_heard_step) >= timeout {
                 peer.disconnected = true;
                 self.events.push(NetEvent::PeerDisconnected {
-                    player,
+                    player: PlayerHandle(idx as u8),
                     last_heard_step: peer.last_heard_step,
                     current_step,
                 });
@@ -634,39 +698,43 @@ impl RollbackSession {
         };
 
         let interval = self.config.checksum_interval_ticks;
-        let remotes = self.config.remote_players();
+        let local_id = self.config.local_player.0;
+        let player_count = self.config.player_count;
 
-        let due_local_ticks: Vec<(u64, LayeredWorldHash)> = self
-            .local_world_hashes
-            .range(..=confirmed)
-            .filter(|&(&tick, _)| {
-                tick.is_multiple_of(interval) && !self.sent_heartbeats.contains(&tick)
-            })
-            .map(|(&tick, &layered)| (tick, layered))
-            .collect();
-
-        for (tick, layered) in due_local_ticks {
-            self.sent_heartbeats.insert(tick);
-            let hb = ChecksumHeartbeat::from_layered(tick, &layered);
-            for &remote in &remotes {
-                self.outbound
-                    .push((remote, NetPacket::ChecksumHeartbeat(hb)));
+        let mut due_local_ticks = std::mem::take(&mut self.scratch_due_local_ticks);
+        due_local_ticks.clear();
+        for (&tick, &layered) in self.local_world_hashes.range(..=confirmed) {
+            if tick.is_multiple_of(interval) && !self.sent_heartbeats.contains(&tick) {
+                due_local_ticks.push((tick, layered));
             }
         }
 
-        let candidate_hbs: Vec<(PlayerHandle, u64, ChecksumHeartbeat)> = self
-            .remote_heartbeats
-            .iter()
-            .filter(|&(&(remote, tick), _)| {
-                tick <= confirmed
-                    && self.local_world_hashes.contains_key(&tick)
-                    && !self.verified_heartbeats.contains(&(remote, tick))
-                    && !self.requested_desync_probes.contains(&(remote, tick))
-            })
-            .map(|(&(remote, tick), &hb)| (remote, tick, hb))
-            .collect();
+        for &(tick, layered) in &due_local_ticks {
+            self.sent_heartbeats.insert(tick);
+            let hb = ChecksumHeartbeat::from_layered(tick, &layered);
+            for id in 0..player_count {
+                if id != local_id {
+                    self.outbound
+                        .push((PlayerHandle(id), NetPacket::ChecksumHeartbeat(hb)));
+                }
+            }
+        }
+        due_local_ticks.clear();
+        self.scratch_due_local_ticks = due_local_ticks;
 
-        for (remote, tick, remote_hb) in candidate_hbs {
+        let mut candidate_hbs = std::mem::take(&mut self.scratch_candidate_hbs);
+        candidate_hbs.clear();
+        for (&(remote, tick), &hb) in &self.remote_heartbeats {
+            if tick <= confirmed
+                && self.local_world_hashes.contains_key(&tick)
+                && !self.verified_heartbeats.contains(&(remote, tick))
+                && !self.requested_desync_probes.contains(&(remote, tick))
+            {
+                candidate_hbs.push((remote, tick, hb));
+            }
+        }
+
+        for &(remote, tick, remote_hb) in &candidate_hbs {
             let local_layered = self.local_world_hashes[&tick];
             let local_hb = ChecksumHeartbeat::from_layered(tick, &local_layered);
             if local_hb.matches(&remote_hb) {
@@ -687,19 +755,21 @@ impl RollbackSession {
                 ));
             }
         }
+        candidate_hbs.clear();
+        self.scratch_candidate_hbs = candidate_hbs;
 
-        let candidate_layered: Vec<(PlayerHandle, u64, LayeredWorldHash)> = self
-            .remote_layered_checksums
-            .iter()
-            .filter(|&(&(remote, tick), _)| {
-                tick <= confirmed
-                    && self.local_world_hashes.contains_key(&tick)
-                    && !self.reported_desyncs.contains(&(remote, tick))
-            })
-            .map(|(&(remote, tick), &layered)| (remote, tick, layered))
-            .collect();
+        let mut candidate_layered = std::mem::take(&mut self.scratch_candidate_layered);
+        candidate_layered.clear();
+        for (&(remote, tick), &layered) in &self.remote_layered_checksums {
+            if tick <= confirmed
+                && self.local_world_hashes.contains_key(&tick)
+                && !self.reported_desyncs.contains(&(remote, tick))
+            {
+                candidate_layered.push((remote, tick, layered));
+            }
+        }
 
-        for (remote, tick, remote_layered) in candidate_layered {
+        for &(remote, tick, remote_layered) in &candidate_layered {
             let local_layered = self.local_world_hashes[&tick];
             let diagnostic = local_layered.diagnose_against(&remote_layered);
             self.reported_desyncs.insert((remote, tick));
@@ -714,6 +784,8 @@ impl RollbackSession {
                 });
             }
         }
+        candidate_layered.clear();
+        self.scratch_candidate_layered = candidate_layered;
     }
 
     fn prune_old_history(&mut self) {
@@ -729,17 +801,19 @@ impl RollbackSession {
             return;
         }
 
+        let local_idx = self.config.local_player.index();
         let min_acked = self
             .peers
             .iter()
-            .filter(|&(&p, _)| p != self.config.local_player)
+            .enumerate()
+            .filter(|&(idx, _)| idx != local_idx)
             .filter_map(|(_, other)| other.last_acked_local_tick)
             .min()
             .unwrap_or(0);
         let local_min_keep = min_keep.min(min_acked);
 
-        for (&player, peer) in &mut self.peers {
-            if player == self.config.local_player {
+        for (idx, peer) in self.peers.iter_mut().enumerate() {
+            if idx == local_idx {
                 peer.prune_below(local_min_keep);
             } else {
                 peer.prune_below(min_keep);
@@ -748,8 +822,18 @@ impl RollbackSession {
 
         self.predicted_inputs
             .retain(|&(_, tick), _| tick >= min_keep);
-        self.local_world_hashes.retain(|&tick, _| tick >= min_keep);
-        self.sent_heartbeats.retain(|&tick| tick >= min_keep);
+        while let Some(entry) = self.local_world_hashes.first_entry() {
+            if *entry.key() >= min_keep {
+                break;
+            }
+            entry.remove();
+        }
+        while let Some(&tick) = self.sent_heartbeats.first() {
+            if tick >= min_keep {
+                break;
+            }
+            self.sent_heartbeats.pop_first();
+        }
         self.remote_heartbeats
             .retain(|&(_, tick), _| tick >= min_keep);
         self.verified_heartbeats

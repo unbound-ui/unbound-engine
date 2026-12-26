@@ -5,10 +5,18 @@ use unbound_engine_core::DeterministicRng;
 use crate::protocol::NetPacket;
 use crate::types::{NetError, PPM_SCALE, PlayerHandle};
 
+const NEAR_SCHEDULE_SLOTS: usize = 64;
+const MAX_FREE_FAR_BATCHES: usize = 64;
+
 pub trait NetTransport {
     fn send(&mut self, from: PlayerHandle, to: PlayerHandle, packet: NetPacket);
 
     fn poll_recv(&mut self, receiver: PlayerHandle) -> Vec<(PlayerHandle, NetPacket)>;
+
+    fn poll_recv_into(&mut self, receiver: PlayerHandle, out: &mut Vec<(PlayerHandle, NetPacket)>) {
+        out.clear();
+        out.extend(self.poll_recv(receiver));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,11 +105,14 @@ struct ScheduledPacket {
 pub struct InMemoryNetSim {
     rng: DeterministicRng,
     current_tick: u64,
+    next_deliver_tick: u64,
     next_seq: u64,
     default_profile: NetLinkProfile,
     link_profiles: BTreeMap<(PlayerHandle, PlayerHandle), NetLinkProfile>,
     burst_remaining: BTreeMap<(PlayerHandle, PlayerHandle), u32>,
-    scheduled: BTreeMap<u64, Vec<ScheduledPacket>>,
+    near_slots: Vec<Vec<ScheduledPacket>>,
+    far_scheduled: BTreeMap<u64, Vec<ScheduledPacket>>,
+    free_far_batches: Vec<Vec<ScheduledPacket>>,
     inboxes: BTreeMap<PlayerHandle, Vec<(PlayerHandle, NetPacket)>>,
     stats: NetSimStats,
 }
@@ -112,11 +123,14 @@ impl InMemoryNetSim {
         Ok(Self {
             rng: DeterministicRng::new(seed),
             current_tick: 0,
+            next_deliver_tick: 0,
             next_seq: 0,
             default_profile,
             link_profiles: BTreeMap::new(),
             burst_remaining: BTreeMap::new(),
-            scheduled: BTreeMap::new(),
+            near_slots: (0..NEAR_SCHEDULE_SLOTS).map(|_| Vec::new()).collect(),
+            far_scheduled: BTreeMap::new(),
+            free_far_batches: Vec::new(),
             inboxes: BTreeMap::new(),
             stats: NetSimStats::default(),
         })
@@ -168,7 +182,9 @@ impl InMemoryNetSim {
 
     #[must_use]
     pub fn pending_packet_count(&self) -> usize {
-        self.scheduled.values().map(Vec::len).sum()
+        let near: usize = self.near_slots.iter().map(Vec::len).sum();
+        let far: usize = self.far_scheduled.values().map(Vec::len).sum();
+        near + far
     }
 
     pub fn flush_current_tick(&mut self) {
@@ -186,31 +202,44 @@ impl InMemoryNetSim {
         }
     }
 
-    fn deliver_due_packets(&mut self) {
-        let due_ticks: Vec<u64> = self
-            .scheduled
-            .range(..=self.current_tick)
-            .map(|(&tick, _)| tick)
-            .collect();
-        for tick in due_ticks {
-            if let Some(mut batch) = self.scheduled.remove(&tick) {
-                batch.sort_by_key(|item| item.seq);
-                for item in batch {
-                    self.inboxes
-                        .entry(item.to)
-                        .or_default()
-                        .push((item.from, item.packet));
-                    self.stats.delivered_packets = self.stats.delivered_packets.saturating_add(1);
-                }
-            }
+    fn push_scheduled(&mut self, delivery_tick: u64, item: ScheduledPacket) {
+        if delivery_tick.saturating_sub(self.current_tick) < NEAR_SCHEDULE_SLOTS as u64 {
+            let slot = (delivery_tick % (NEAR_SCHEDULE_SLOTS as u64)) as usize;
+            self.near_slots[slot].push(item);
+        } else {
+            let free_batches = &mut self.free_far_batches;
+            self.far_scheduled
+                .entry(delivery_tick)
+                .or_insert_with(|| free_batches.pop().unwrap_or_default())
+                .push(item);
         }
     }
 
-    fn profile_for(&self, from: PlayerHandle, to: PlayerHandle) -> NetLinkProfile {
-        self.link_profiles
-            .get(&(from, to))
-            .cloned()
-            .unwrap_or_else(|| self.default_profile.clone())
+    fn deliver_due_packets(&mut self) {
+        for tick in self.next_deliver_tick..=self.current_tick {
+            let slot = (tick % (NEAR_SCHEDULE_SLOTS as u64)) as usize;
+            if let Some(mut far_batch) = self.far_scheduled.remove(&tick) {
+                self.near_slots[slot].extend(far_batch.drain(..));
+                if self.free_far_batches.len() < MAX_FREE_FAR_BATCHES {
+                    self.free_far_batches.push(far_batch);
+                }
+            }
+
+            let batch = &mut self.near_slots[slot];
+            if batch.is_empty() {
+                continue;
+            }
+            // `seq` is strictly unique per packet, so unstable sort is bit-identical and zero-alloc.
+            batch.sort_unstable_by_key(|item| item.seq);
+            for item in batch.drain(..) {
+                self.inboxes
+                    .entry(item.to)
+                    .or_default()
+                    .push((item.from, item.packet));
+                self.stats.delivered_packets = self.stats.delivered_packets.saturating_add(1);
+            }
+        }
+        self.next_deliver_tick = self.current_tick;
     }
 
     fn roll_ppm(&mut self, ppm: u32) -> bool {
@@ -233,9 +262,32 @@ impl InMemoryNetSim {
 impl NetTransport for InMemoryNetSim {
     fn send(&mut self, from: PlayerHandle, to: PlayerHandle, packet: NetPacket) {
         self.stats.sent_packets = self.stats.sent_packets.saturating_add(1);
-        let profile = self.profile_for(from, to);
 
-        if profile.is_in_blackout(self.current_tick) {
+        let (
+            in_blackout,
+            loss_rate_ppm,
+            burst_loss_len,
+            base_latency_ticks,
+            jitter_ticks,
+            reorder_rate_ppm,
+            duplicate_rate_ppm,
+        ) = {
+            let profile = self
+                .link_profiles
+                .get(&(from, to))
+                .unwrap_or(&self.default_profile);
+            (
+                profile.is_in_blackout(self.current_tick),
+                profile.loss_rate_ppm,
+                profile.burst_loss_len,
+                profile.base_latency_ticks,
+                profile.jitter_ticks,
+                profile.reorder_rate_ppm,
+                profile.duplicate_rate_ppm,
+            )
+        };
+
+        if in_blackout {
             self.stats.dropped_blackout_packets =
                 self.stats.dropped_blackout_packets.saturating_add(1);
             return;
@@ -249,25 +301,24 @@ impl NetTransport for InMemoryNetSim {
             return;
         }
 
-        if self.roll_ppm(profile.loss_rate_ppm) {
+        if self.roll_ppm(loss_rate_ppm) {
             self.stats.dropped_loss_packets = self.stats.dropped_loss_packets.saturating_add(1);
-            if profile.burst_loss_len > 1 {
-                self.burst_remaining
-                    .insert((from, to), profile.burst_loss_len - 1);
+            if burst_loss_len > 1 {
+                self.burst_remaining.insert((from, to), burst_loss_len - 1);
             }
             return;
         }
 
-        let mut delay = u64::from(profile.base_latency_ticks);
-        if profile.jitter_ticks > 0 {
-            let jitter = i64::from(profile.jitter_ticks);
+        let mut delay = u64::from(base_latency_ticks);
+        if jitter_ticks > 0 {
+            let jitter = i64::from(jitter_ticks);
             let span = (jitter * 2 + 1) as u64;
             let offset = (self.rng.next_u64() % span) as i64 - jitter;
-            delay = (i64::from(profile.base_latency_ticks) + offset).max(0) as u64;
+            delay = (i64::from(base_latency_ticks) + offset).max(0) as u64;
         }
 
-        if self.roll_ppm(profile.reorder_rate_ppm) {
-            let extra_span = u64::from(profile.jitter_ticks.max(1)) + 2;
+        if self.roll_ppm(reorder_rate_ppm) {
+            let extra_span = u64::from(jitter_ticks.max(1)) + 2;
             let extra_delay = 1 + (self.rng.next_u64() % extra_span);
             delay = delay.saturating_add(extra_delay);
             self.stats.reordered_packets = self.stats.reordered_packets.saturating_add(1);
@@ -275,36 +326,58 @@ impl NetTransport for InMemoryNetSim {
 
         let delivery_tick = self.current_tick.saturating_add(delay);
         let seq = self.alloc_seq();
-        self.scheduled
-            .entry(delivery_tick)
-            .or_default()
-            .push(ScheduledPacket {
-                seq,
-                from,
-                to,
-                packet: packet.clone(),
-            });
 
-        if self.roll_ppm(profile.duplicate_rate_ppm) {
+        if self.roll_ppm(duplicate_rate_ppm) {
             let dup_extra = self.rng.next_u64() % 3;
             let dup_tick = delivery_tick.saturating_add(dup_extra);
             let dup_seq = self.alloc_seq();
-            self.scheduled
-                .entry(dup_tick)
-                .or_default()
-                .push(ScheduledPacket {
-                    seq: dup_seq,
+            let dup_packet = packet.clone();
+            self.push_scheduled(
+                delivery_tick,
+                ScheduledPacket {
+                    seq,
                     from,
                     to,
                     packet,
-                });
+                },
+            );
+            self.push_scheduled(
+                dup_tick,
+                ScheduledPacket {
+                    seq: dup_seq,
+                    from,
+                    to,
+                    packet: dup_packet,
+                },
+            );
             self.stats.duplicated_packets = self.stats.duplicated_packets.saturating_add(1);
+        } else {
+            self.push_scheduled(
+                delivery_tick,
+                ScheduledPacket {
+                    seq,
+                    from,
+                    to,
+                    packet,
+                },
+            );
         }
     }
 
     fn poll_recv(&mut self, receiver: PlayerHandle) -> Vec<(PlayerHandle, NetPacket)> {
         self.deliver_due_packets();
-        self.inboxes.remove(&receiver).unwrap_or_default()
+        match self.inboxes.get_mut(&receiver) {
+            Some(inbox) if !inbox.is_empty() => std::mem::take(inbox),
+            _ => Vec::new(),
+        }
+    }
+
+    fn poll_recv_into(&mut self, receiver: PlayerHandle, out: &mut Vec<(PlayerHandle, NetPacket)>) {
+        out.clear();
+        self.deliver_due_packets();
+        if let Some(inbox) = self.inboxes.get_mut(&receiver) {
+            out.extend(inbox.drain(..));
+        }
     }
 }
 
