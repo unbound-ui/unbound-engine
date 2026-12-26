@@ -7,6 +7,7 @@
 //! - [`RonHotReloader`] 与 [`SceneHotReloader`] 严格执行事务性状态切换：任何坏文件、半写文件、
 //!   语法或语义错误都只会返回 `Rejected` 并保留完整诊断，**绝不覆盖内存中当前有效的状态**。
 
+use std::fmt;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -97,6 +98,30 @@ pub struct RonHotReloadError {
     pub attempts: usize,
     /// 是否高度疑似外部编辑器半写/截断/撕裂读。
     pub suspected_partial_write: bool,
+}
+
+impl fmt::Display for RonHotReloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.suspected_partial_write {
+            write!(
+                f,
+                "RON hot reload failed after {} attempt(s) (suspected partial write): {}",
+                self.attempts, self.diagnostics
+            )
+        } else {
+            write!(
+                f,
+                "RON hot reload failed after {} attempt(s): {}",
+                self.attempts, self.diagnostics
+            )
+        }
+    }
+}
+
+impl std::error::Error for RonHotReloadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.diagnostics)
+    }
 }
 
 /// 单次通用 RON 热重载的执行结果。
@@ -963,5 +988,49 @@ mod tests {
             reloader.reload_from_file(&scene_path, None),
             SceneHotReloadOutcome::Unchanged { .. }
         ));
+    }
+
+    #[test]
+    fn ron_hot_reload_error_implements_display_and_std_error() {
+        use std::error::Error;
+
+        use super::RonHotReloadError;
+        use crate::diagnostics::{RonDiagnostic, RonDiagnosticReport};
+
+        fn propagate(result: Result<(), RonHotReloadError>) -> Result<(), Box<dyn Error>> {
+            result?;
+            Ok(())
+        }
+
+        let report = RonDiagnosticReport::single(RonDiagnostic::error(
+            "RON_SYNTAX_ERROR",
+            "arena.scene.ron",
+            "unexpected EOF",
+            "save the complete RON document",
+        ));
+
+        let err = RonHotReloadError {
+            diagnostics: report.clone(),
+            attempts: 3,
+            suspected_partial_write: false,
+        };
+        let rendered = err.to_string();
+        assert!(rendered.contains("RON hot reload failed after 3 attempt(s):"));
+        assert!(!rendered.contains("suspected partial write"));
+        assert!(rendered.contains("RON_SYNTAX_ERROR"));
+        let Some(source) = err.source() else {
+            panic!("source must expose RonDiagnosticReport");
+        };
+        assert_eq!(source.to_string(), report.to_string());
+        assert!(propagate(Err(err)).is_err());
+
+        let partial = RonHotReloadError {
+            diagnostics: report,
+            attempts: 4,
+            suspected_partial_write: true,
+        };
+        let partial_rendered = partial.to_string();
+        assert!(partial_rendered.contains("after 4 attempt(s) (suspected partial write):"));
+        assert!(partial.source().is_some());
     }
 }

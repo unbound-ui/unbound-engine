@@ -111,6 +111,8 @@ impl fmt::Display for ValidationError {
     }
 }
 
+impl std::error::Error for ValidationError {}
+
 #[derive(Debug, Default, Clone)]
 pub struct ValidationReport {
     errors: Vec<ValidationError>,
@@ -620,5 +622,33 @@ mod tests {
             let decoded: PersistResult<UserPrefs> = load_preferences_toml(&toml_text);
             assert_eq!(decoded.ok(), Some(prefs));
         }
+    }
+
+    #[test]
+    fn validation_error_implements_std_error() {
+        use std::error::Error;
+
+        fn propagate(result: Result<(), super::ValidationError>) -> Result<(), Box<dyn Error>> {
+            result?;
+            Ok(())
+        }
+
+        let err = super::ValidationError {
+            table: String::from("weapons"),
+            entry_key: String::from("sword"),
+            field: String::from("damage"),
+            kind: ValidationErrorKind::OutOfRange {
+                min: String::from("1"),
+                max: String::from("100"),
+                actual: String::from("0"),
+            },
+            message: String::from("damage must be in [1, 100]"),
+        };
+        assert_eq!(
+            err.to_string(),
+            "weapons[sword].damage: damage must be in [1, 100]"
+        );
+        assert!(err.source().is_none());
+        assert!(propagate(Err(err)).is_err());
     }
 }
