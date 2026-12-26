@@ -6,7 +6,9 @@ pub mod region_graph;
 pub mod scheduler;
 pub mod tiled_navmesh;
 
-pub use avoidance::{AvoidanceAgent, DeterministicLocalAvoidanceSolver, LocalAvoidanceConfig};
+pub use avoidance::{
+    AvoidanceAgent, AvoidanceScratch, DeterministicLocalAvoidanceSolver, LocalAvoidanceConfig,
+};
 pub use flow_field::{
     CARDINAL_COST, CrowdFlowScratch, DEFAULT_REBUILD_INTERVAL_TICKS, DEFAULT_WALKABLE_COST,
     DIAGONAL_COST, DirtyRegion, FlowDir, FlowFieldError, FlowFieldGrid, GridCoord, IMPASSABLE_CELL,
