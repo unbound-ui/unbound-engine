@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use unbound_app::{AppKey, FocusScope, PointerButton, ScopeId, ViewBuilder};
 use unbound_engine_core::{DeterministicHasher, TimeMachineError, Vec2};
 use unbound_widgets::{
@@ -107,7 +105,7 @@ impl UiInputArbiterSnapshot {
 #[derive(Debug, Clone)]
 pub struct UiInputArbiter {
     hud_root: HudRootContainer,
-    swallowed_until_released: BTreeSet<SwallowKey>,
+    swallowed_until_released: Vec<SwallowKey>,
 }
 
 impl Default for UiInputArbiter {
@@ -121,7 +119,7 @@ impl UiInputArbiter {
     pub fn new() -> Self {
         Self {
             hud_root: HudRootContainer::default(),
-            swallowed_until_released: BTreeSet::new(),
+            swallowed_until_released: Vec::new(),
         }
     }
 
@@ -135,12 +133,14 @@ impl UiInputArbiter {
     }
 
     pub fn swallow_until_released(&mut self, key: SwallowKey) {
-        self.swallowed_until_released.insert(key);
+        if let Err(idx) = self.swallowed_until_released.binary_search(&key) {
+            self.swallowed_until_released.insert(idx, key);
+        }
     }
 
     #[must_use]
     pub fn is_swallowed(&self, key: SwallowKey) -> bool {
-        self.swallowed_until_released.contains(&key)
+        self.swallowed_until_released.binary_search(&key).is_ok()
     }
 
     #[must_use]
@@ -234,7 +234,7 @@ impl UiInputArbiter {
             other => return Err(reader.err(format!("invalid HitTest tag: {other}"))),
         };
         let count = reader.read_len(MAX_SWALLOWED_KEYS, "swallowed_keys")?;
-        let mut swallowed_until_released = BTreeSet::new();
+        let mut swallowed_until_released = Vec::with_capacity(count);
         for _ in 0..count {
             let key = match reader.read_u8()? {
                 1 => SwallowKey::Key(reader.read_u64()?),
@@ -243,8 +243,10 @@ impl UiInputArbiter {
                 4 => SwallowKey::LogicalAction(reader.read_u64()?),
                 other => return Err(reader.err(format!("invalid SwallowKey tag: {other}"))),
             };
-            swallowed_until_released.insert(key);
+            swallowed_until_released.push(key);
         }
+        swallowed_until_released.sort_unstable();
+        swallowed_until_released.dedup();
         Ok(Self {
             hud_root: HudRootContainer { node_id, hit_test },
             swallowed_until_released,
@@ -261,9 +263,9 @@ impl UiInputArbiter {
     ) -> InputRouteTarget {
         if let Some(btn) = button {
             let key = SwallowKey::from_pointer_button(btn);
-            if self.swallowed_until_released.contains(&key) {
+            if let Ok(idx) = self.swallowed_until_released.binary_search(&key) {
                 if !pressed {
-                    self.swallowed_until_released.remove(&key);
+                    self.swallowed_until_released.remove(idx);
                 }
                 return InputRouteTarget::Swallowed;
             }
@@ -291,9 +293,9 @@ impl UiInputArbiter {
         is_gamepad: bool,
         stack: &UiScreenStack,
     ) -> InputRouteTarget {
-        if self.swallowed_until_released.contains(&key) {
+        if let Ok(idx) = self.swallowed_until_released.binary_search(&key) {
             if !pressed {
-                self.swallowed_until_released.remove(&key);
+                self.swallowed_until_released.remove(idx);
             }
             return InputRouteTarget::Swallowed;
         }

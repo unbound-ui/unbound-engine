@@ -774,6 +774,50 @@ impl UiScreenStack {
         true
     }
 
+    pub fn update_screen_focusables_slice(
+        &mut self,
+        id: ScreenId,
+        focusable_targets: &[FocusId],
+        desired_focus_target: Option<FocusId>,
+    ) -> bool {
+        self.update_screen_focusables_slice_filtered(
+            id,
+            focusable_targets,
+            desired_focus_target,
+            |_| true,
+        )
+    }
+
+    pub fn update_screen_focusables_slice_filtered(
+        &mut self,
+        id: ScreenId,
+        focusable_targets: &[FocusId],
+        desired_focus_target: Option<FocusId>,
+        is_eligible: impl Fn(FocusId) -> bool,
+    ) -> bool {
+        let Some(idx) = self
+            .entries
+            .iter()
+            .rposition(|entry| entry.descriptor.id == id)
+        else {
+            return false;
+        };
+        let is_top = idx + 1 == self.entries.len();
+        {
+            let entry = &mut self.entries[idx];
+            entry.descriptor.focusable_targets.clear();
+            entry
+                .descriptor
+                .focusable_targets
+                .extend_from_slice(focusable_targets);
+            entry.descriptor.focus_trap.desired_focus_target = desired_focus_target;
+        }
+        if is_top {
+            let _ = self.recover_focus_filtered(is_eligible);
+        }
+        true
+    }
+
     pub fn cycle_focus(&mut self, forward: bool) -> Option<FocusId> {
         self.cycle_focus_filtered(forward, |_| true)
     }

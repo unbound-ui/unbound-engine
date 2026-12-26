@@ -231,6 +231,16 @@ impl Spatial2DNavigator {
         direction: Vec2,
         candidates: &[SpatialFocusNode],
     ) -> Option<FocusId> {
+        self.find_next_by_vector_filtered(origin, direction, candidates, |_| true)
+    }
+
+    fn find_next_by_vector_filtered(
+        &self,
+        origin: &SpatialFocusNode,
+        direction: Vec2,
+        candidates: &[SpatialFocusNode],
+        in_scope: impl Fn(FocusId) -> bool,
+    ) -> Option<FocusId> {
         if !is_valid_rect(origin.rect) || !direction.is_finite() {
             return None;
         }
@@ -239,7 +249,9 @@ impl Spatial2DNavigator {
             return None;
         }
 
-        if let Some(explicit) = resolve_explicit_neighbor_chain(origin, dir, candidates) {
+        if let Some(explicit) =
+            resolve_explicit_neighbor_chain_filtered(origin, dir, candidates, &in_scope)
+        {
             return Some(explicit);
         }
 
@@ -268,7 +280,7 @@ impl Spatial2DNavigator {
 
         let mut best: Option<(u8, f32, u64, FocusId)> = None;
         for cand in candidates {
-            if cand.id == origin.id || !cand.is_focusable() {
+            if cand.id == origin.id || !in_scope(cand.id) || !cand.is_focusable() {
                 continue;
             }
             let cand_center = rect_center(cand.rect);
@@ -334,7 +346,26 @@ impl Spatial2DNavigator {
         candidates: &[SpatialFocusNode],
         wrap_around: bool,
     ) -> Option<FocusId> {
-        if let Some(next) = self.find_next_by_vector(origin, direction, candidates) {
+        self.find_next_by_vector_with_wrap_filtered(
+            origin,
+            direction,
+            candidates,
+            wrap_around,
+            |_| true,
+        )
+    }
+
+    fn find_next_by_vector_with_wrap_filtered(
+        &self,
+        origin: &SpatialFocusNode,
+        direction: Vec2,
+        candidates: &[SpatialFocusNode],
+        wrap_around: bool,
+        in_scope: impl Fn(FocusId) -> bool,
+    ) -> Option<FocusId> {
+        if let Some(next) =
+            self.find_next_by_vector_filtered(origin, direction, candidates, &in_scope)
+        {
             return Some(next);
         }
         if !wrap_around || !is_valid_rect(origin.rect) || !direction.is_finite() {
@@ -351,7 +382,7 @@ impl Spatial2DNavigator {
 
         let mut best: Option<(u8, f32, f32, u64, FocusId)> = None;
         for cand in candidates {
-            if cand.id == origin.id || !cand.is_focusable() {
+            if cand.id == origin.id || !in_scope(cand.id) || !cand.is_focusable() {
                 continue;
             }
             let cand_center = rect_center(cand.rect);
@@ -437,23 +468,23 @@ fn explicit_neighbor_for_dir(neighbors: SpatialFocusNeighbors, dir: Vec2) -> Opt
     }
 }
 
-fn resolve_explicit_neighbor_chain(
+fn resolve_explicit_neighbor_chain_filtered(
     origin: &SpatialFocusNode,
     dir: Vec2,
     candidates: &[SpatialFocusNode],
+    in_scope: &impl Fn(FocusId) -> bool,
 ) -> Option<FocusId> {
     let mut current_neighbors = origin.neighbors;
     let max_hops = candidates.len().max(1);
-    let mut visited = Vec::new();
-    visited.push(origin.id);
 
     for _ in 0..max_hops {
         let next_id = explicit_neighbor_for_dir(current_neighbors, dir)?;
-        if visited.contains(&next_id) {
+        if next_id == origin.id {
             return None;
         }
-        visited.push(next_id);
-        let node = candidates.iter().find(|c| c.id == next_id)?;
+        let node = candidates
+            .iter()
+            .find(|c| c.id == next_id && in_scope(c.id))?;
         if node.is_focusable() {
             return Some(node.id);
         }
@@ -633,6 +664,17 @@ impl UiNavBridge {
         stack: &mut UiScreenStack,
     ) -> Vec<UiSemanticNavEvent> {
         let mut events = Vec::new();
+        self.translate_frame_into(frame, stack, &mut events);
+        events
+    }
+
+    pub fn translate_frame_into(
+        &mut self,
+        frame: &UiActionFrame,
+        stack: &mut UiScreenStack,
+        out: &mut Vec<UiSemanticNavEvent>,
+    ) {
+        out.clear();
         let stick_dz = if self.stick_deadzone.is_finite() {
             self.stick_deadzone.clamp(0.01, 0.99)
         } else {
@@ -663,24 +705,22 @@ impl UiNavBridge {
         }
 
         for &action in &frame.triggered_actions {
-            events.push(UiSemanticNavEvent::Nav(action.to_nav_action()));
+            out.push(UiSemanticNavEvent::Nav(action.to_nav_action()));
         }
 
         if nav_mag.is_finite() && nav_mag >= stick_dz {
             let dir = frame.nav_stick.normalize_or_zero();
             if dir.is_finite() && dir.length_squared() > 1e-6 && !self.stick_engaged {
                 self.stick_engaged = true;
-                events.push(UiSemanticNavEvent::Spatial2D { direction: dir });
+                out.push(UiSemanticNavEvent::Spatial2D { direction: dir });
             }
         } else {
             self.stick_engaged = false;
         }
 
         if !scroll.is_zero() {
-            events.push(UiSemanticNavEvent::ScrollAxis(scroll));
+            out.push(UiSemanticNavEvent::ScrollAxis(scroll));
         }
-
-        events
     }
 
     pub fn apply_spatial_2d(
@@ -689,31 +729,33 @@ impl UiNavBridge {
         nodes: &[SpatialFocusNode],
         stack: &mut UiScreenStack,
     ) -> Option<FocusId> {
-        let top = stack.top()?;
-        let scoped_nodes: Vec<SpatialFocusNode> = nodes
-            .iter()
-            .copied()
-            .filter(|n| top.contains_focus_target(n.id))
-            .collect();
-
-        let is_eligible = |id: FocusId| scoped_nodes.iter().any(|n| n.id == id && n.is_focusable());
-
-        let Some(current) = stack.active_focus() else {
-            return stack.recover_focus_filtered(is_eligible);
+        let current = stack.active_focus();
+        let next_candidate = {
+            let top = stack.top()?;
+            let origin = current.and_then(|cur| {
+                nodes
+                    .iter()
+                    .copied()
+                    .find(|n| n.id == cur && top.contains_focus_target(n.id) && n.is_focusable())
+            });
+            origin.map(|origin| {
+                self.spatial.find_next_by_vector_with_wrap_filtered(
+                    &origin,
+                    direction,
+                    nodes,
+                    self.wrap_around,
+                    |id| top.contains_focus_target(id),
+                )
+            })
         };
-        let Some(origin) = scoped_nodes
-            .iter()
-            .find(|n| n.id == current && n.is_focusable())
-        else {
-            return stack.recover_focus_filtered(is_eligible);
+
+        let Some(resolved_next) = next_candidate else {
+            return stack.recover_focus_filtered(|id| {
+                nodes.iter().any(|n| n.id == id && n.is_focusable())
+            });
         };
 
-        let next = self.spatial.find_next_by_vector_with_wrap(
-            origin,
-            direction,
-            &scoped_nodes,
-            self.wrap_around,
-        )?;
+        let next = resolved_next?;
         let cause = stack.input_source().to_focus_cause();
         if stack.set_focus(next, cause) {
             Some(next)

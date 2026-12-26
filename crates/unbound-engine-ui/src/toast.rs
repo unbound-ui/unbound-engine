@@ -281,25 +281,35 @@ impl ToastQueue {
     }
 
     pub fn advance_to_tick(&mut self, tick: u64) -> Vec<u64> {
+        let mut expired = Vec::new();
+        self.advance_to_tick_into(tick, &mut expired);
+        expired
+    }
+
+    pub fn advance_to_tick_into(&mut self, tick: u64, expired_out: &mut Vec<u64>) {
         if tick > self.current_tick {
             self.current_tick = tick;
         }
         let now = self.current_tick;
-        let mut expired = Vec::new();
+        expired_out.clear();
         self.entries.retain(|entry| {
             if entry.is_expired(now) {
-                expired.push(entry.id);
+                expired_out.push(entry.id);
                 false
             } else {
                 true
             }
         });
-        expired
     }
 
     pub fn advance_by(&mut self, delta_ticks: u64) -> Vec<u64> {
         let target = self.current_tick.saturating_add(delta_ticks);
         self.advance_to_tick(target)
+    }
+
+    pub fn advance_by_into(&mut self, delta_ticks: u64, expired_out: &mut Vec<u64>) {
+        let target = self.current_tick.saturating_add(delta_ticks);
+        self.advance_to_tick_into(target, expired_out);
     }
 
     pub fn dismiss(&mut self, id: u64) -> bool {
