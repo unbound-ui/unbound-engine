@@ -78,12 +78,14 @@ pub use crate::scaffold::{
     ScaffoldReport, ScaffoldTemplate, sanitize_project_name, scaffold_project,
 };
 pub use crate::stress::{
-    BaselineEvaluation, DEFAULT_SYNTHETIC_SCENARIO, DumpedReplayRecord, ExternalCommandRunner,
+    BaselineEvaluation, CRASH_BUNDLE_DIR_NAME, CollectedCrashBundle, DEFAULT_SYNTHETIC_SCENARIO,
+    DumpedReplayRecord, ExternalCommandRunner, RUNNER_CONTRACT_V1, RUNNER_CONTRACT_V2,
     RUNNER_CONTRACT_VERSION, STRESS_BASELINE_SCHEMA_VERSION, STRESS_REPORT_JSON_SCHEMA_VERSION,
-    SeedRunRecord, StressBaseline, StressBenchReport, StressCheckReport, StressMatrixConfig,
-    StressMatrixReport, StressRunSpec, StressRunner, StressSeedOutcome, StressSummary,
-    SyntheticCoreRunner, dump_replay_for_seed, parse_contract_v1_outcome,
-    run_stress_matrix_with_runner, stress_usage_text,
+    SeedExecutionContext, SeedExecutionStatus, SeedRunRecord, StressBaseline, StressBenchReport,
+    StressCheckReport, StressMatrixConfig, StressMatrixReport, StressRunSpec, StressRunner,
+    StressSeedExecution, StressSeedOutcome, StressSummary, SyntheticCoreRunner,
+    discover_and_verify_crash_bundles, dump_replay_for_seed, parse_contract_outcome,
+    parse_contract_v1_outcome, run_stress_matrix_with_runner, stress_usage_text,
 };
 pub use unbound_engine_core::time_machine::DesyncSearchStrategy as ReplayDiffSearchStrategy;
 

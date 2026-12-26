@@ -17,8 +17,10 @@ pub use crate::stress::baseline::{
     BaselineEvaluation, STRESS_BASELINE_SCHEMA_VERSION, StressBaseline,
 };
 pub use crate::stress::contract::{
-    ExternalCommandRunner, RUNNER_CONTRACT_VERSION, StressRunSpec, StressRunner, StressSeedOutcome,
-    parse_contract_v1_outcome,
+    CRASH_BUNDLE_DIR_NAME, CollectedCrashBundle, ExternalCommandRunner, RUNNER_CONTRACT_V1,
+    RUNNER_CONTRACT_V2, RUNNER_CONTRACT_VERSION, SeedExecutionContext, SeedExecutionStatus,
+    StressRunSpec, StressRunner, StressSeedExecution, StressSeedOutcome,
+    discover_and_verify_crash_bundles, parse_contract_outcome, parse_contract_v1_outcome,
 };
 pub use crate::stress::runner::{
     DumpedReplayRecord, STRESS_REPORT_JSON_SCHEMA_VERSION, SeedRunRecord, StressBenchReport,
@@ -42,9 +44,9 @@ pub fn stress_usage_text() -> String {
         "unbound-engine-hub stress - headless deterministic stress & balance verification CLI",
         "",
         "USAGE:",
-        "  unbound-engine-hub stress run [--scenario <name>] [--seeds <csv>|--seed-range <a..b>|--seed-count <n>] [--base-seed <s>] [--ticks <n>] [--tick-hz <hz>] [--entities <n>] [--workers <n>] [--checkpoint-interval <n>] [--verify-determinism] [--repro-dir <dir>] [--runner-cmd <cmd>] [--omit-wall-clock] [--out <file>] [--json]",
-        "  unbound-engine-hub stress bench [--scenario <name>] [--seeds <csv>|--seed-range <a..b>|--seed-count <n>] [--base-seed <s>] [--ticks <n>] [--tick-hz <hz>] [--entities <n>] [--workers <n>] [--runner-cmd <cmd>] [--omit-wall-clock] [--out <file>] [--json]",
-        "  unbound-engine-hub stress check --baseline <file> [--scenario <name>] [--seeds <csv>|--seed-range <a..b>|--seed-count <n>] [--base-seed <s>] [--ticks <n>] [--tick-hz <hz>] [--entities <n>] [--workers <n>] [--verify-determinism] [--repro-dir <dir>] [--runner-cmd <cmd>] [--omit-wall-clock] [--out <file>] [--json]",
+        "  unbound-engine-hub stress run [--scenario <name>] [--seeds <csv>|--seed-range <a..b>|--seed-count <n>] [--base-seed <s>] [--ticks <n>] [--tick-hz <hz>] [--entities <n>] [--workers <n>] [--checkpoint-interval <n>] [--verify-determinism] [--repro-dir <dir>] [--crash-dir <dir>] [--seed-timeout-secs <n>] [--runner-cmd <cmd>] [--runner-contract-version <1|2>] [--omit-wall-clock] [--out <file>] [--json]",
+        "  unbound-engine-hub stress bench [--scenario <name>] [--seeds <csv>|--seed-range <a..b>|--seed-count <n>] [--base-seed <s>] [--ticks <n>] [--tick-hz <hz>] [--entities <n>] [--workers <n>] [--seed-timeout-secs <n>] [--runner-cmd <cmd>] [--runner-contract-version <1|2>] [--omit-wall-clock] [--out <file>] [--json]",
+        "  unbound-engine-hub stress check --baseline <file> [--scenario <name>] [--seeds <csv>|--seed-range <a..b>|--seed-count <n>] [--base-seed <s>] [--ticks <n>] [--tick-hz <hz>] [--entities <n>] [--workers <n>] [--verify-determinism] [--repro-dir <dir>] [--crash-dir <dir>] [--seed-timeout-secs <n>] [--runner-cmd <cmd>] [--runner-contract-version <1|2>] [--omit-wall-clock] [--out <file>] [--json]",
     ]
     .join("\n")
 }
@@ -82,7 +84,10 @@ struct ParsedCommonOptions {
     verify_determinism: bool,
     omit_wall_clock: bool,
     repro_dir: Option<PathBuf>,
+    crash_dir: Option<PathBuf>,
+    per_seed_timeout_secs: Option<u64>,
     runner_cmd: Option<String>,
+    runner_contract_version: Option<u64>,
     baseline_path: Option<PathBuf>,
     out_path: Option<PathBuf>,
     json_output: bool,
@@ -107,7 +112,10 @@ fn parse_stress_options(
         verify_determinism: false,
         omit_wall_clock: false,
         repro_dir: None,
+        crash_dir: None,
+        per_seed_timeout_secs: None,
         runner_cmd: None,
+        runner_contract_version: None,
         baseline_path: None,
         out_path: None,
         json_output: false,
@@ -179,8 +187,24 @@ fn parse_stress_options(
                 "--repro-dir" if allow_repro_and_verify => {
                     opts.repro_dir = Some(PathBuf::from(value));
                 }
+                "--crash-dir" if allow_repro_and_verify => {
+                    opts.crash_dir = Some(PathBuf::from(value));
+                }
+                "--seed-timeout-secs" => {
+                    opts.per_seed_timeout_secs =
+                        Some(parse_u64_flag("--seed-timeout-secs", value)?);
+                }
                 "--runner-cmd" => {
                     opts.runner_cmd = Some(value.to_owned());
+                }
+                "--runner-contract-version" => {
+                    let ver = parse_u64_flag("--runner-contract-version", value)?;
+                    if ver != RUNNER_CONTRACT_V1 && ver != RUNNER_CONTRACT_V2 {
+                        return Err(HubError::InvalidArguments(format!(
+                            "`--runner-contract-version` must be {RUNNER_CONTRACT_V1} or {RUNNER_CONTRACT_V2}, got {ver}"
+                        )));
+                    }
+                    opts.runner_contract_version = Some(ver);
                 }
                 "--baseline" if allow_baseline => {
                     opts.baseline_path = Some(PathBuf::from(value));
@@ -224,6 +248,11 @@ fn run_stress_run(args: &[String]) -> Result<String, HubError> {
         verify_determinism: opts.verify_determinism,
         omit_wall_clock: opts.omit_wall_clock,
         repro_dir: opts.repro_dir,
+        crash_dir: opts.crash_dir,
+        per_seed_timeout_secs: opts.per_seed_timeout_secs,
+        runner_contract_version: opts
+            .runner_contract_version
+            .unwrap_or(RUNNER_CONTRACT_VERSION),
     };
 
     let (report, _) = execute_with_configured_runner(
@@ -252,6 +281,14 @@ fn run_stress_run(args: &[String]) -> Result<String, HubError> {
         return Err(HubError::StressDeterminismFailed {
             report: rendered,
             failed_seeds,
+        });
+    }
+
+    if report.has_seed_faults() {
+        return Err(HubError::StressExecutionFailed {
+            code: "SEED_FAULTS",
+            report: rendered,
+            is_io: false,
         });
     }
 
@@ -291,6 +328,11 @@ fn run_stress_bench(args: &[String]) -> Result<String, HubError> {
         verify_determinism: false,
         omit_wall_clock: opts.omit_wall_clock,
         repro_dir: None,
+        crash_dir: None,
+        per_seed_timeout_secs: opts.per_seed_timeout_secs,
+        runner_contract_version: opts
+            .runner_contract_version
+            .unwrap_or(RUNNER_CONTRACT_VERSION),
     };
 
     let (matrix, _) = execute_with_configured_runner(
@@ -380,6 +422,11 @@ fn run_stress_check(args: &[String]) -> Result<String, HubError> {
         verify_determinism: opts.verify_determinism,
         omit_wall_clock: opts.omit_wall_clock,
         repro_dir: opts.repro_dir.clone(),
+        crash_dir: opts.crash_dir,
+        per_seed_timeout_secs: opts.per_seed_timeout_secs,
+        runner_contract_version: opts
+            .runner_contract_version
+            .unwrap_or(RUNNER_CONTRACT_VERSION),
     };
 
     let (matrix_report, replays) = execute_with_configured_runner(
@@ -423,7 +470,15 @@ fn run_stress_check(args: &[String]) -> Result<String, HubError> {
     }
 
     if check_report.exit_code == EXIT_OK {
-        Ok(rendered)
+        if check_report.run.has_seed_faults() {
+            Err(HubError::StressExecutionFailed {
+                code: "SEED_FAULTS",
+                report: rendered,
+                is_io: false,
+            })
+        } else {
+            Ok(rendered)
+        }
     } else if check_report.exit_code == EXIT_STRESS_DETERMINISM_FAILED {
         let failed_seeds = check_report.dumped_replays.iter().map(|d| d.seed).collect();
         Err(HubError::StressDeterminismFailed {
@@ -451,8 +506,9 @@ fn execute_with_configured_runner(
     HubError,
 > {
     let result = if let Some(cmd) = runner_cmd {
-        let external =
-            ExternalCommandRunner::parse_command_line(cmd).map_err(HubError::InvalidArguments)?;
+        let external = ExternalCommandRunner::parse_command_line(cmd)
+            .map_err(HubError::InvalidArguments)?
+            .with_contract_version(config.runner_contract_version);
         run_stress_matrix_with_runner(config, &external)
     } else {
         let builtin = SyntheticCoreRunner;
@@ -687,9 +743,10 @@ mod tests {
     use unbound_engine_input::{ReplayHeader, ReplayRecorder, fold_blake3_to_u64};
 
     use super::{
-        DEFAULT_SYNTHETIC_SCENARIO, StressBaseline, StressMatrixConfig, StressRunSpec,
-        StressRunner, StressSeedOutcome, SyntheticCoreRunner, parse_seed_range,
-        run_stress_matrix_with_runner,
+        CollectedCrashBundle, DEFAULT_SYNTHETIC_SCENARIO, RUNNER_CONTRACT_VERSION,
+        SeedExecutionContext, SeedExecutionStatus, StressBaseline, StressMatrixConfig,
+        StressRunSpec, StressRunner, StressSeedExecution, StressSeedOutcome, SyntheticCoreRunner,
+        parse_seed_range, run_stress_matrix_with_runner,
     };
 
     struct FlakyRunner {
@@ -748,6 +805,69 @@ mod tests {
         }
     }
 
+    struct FaultInjectingRunner;
+
+    impl StressRunner for FaultInjectingRunner {
+        fn name(&self) -> &str {
+            "fault-injecting-unit-runner"
+        }
+
+        fn run_seed(&self, spec: &StressRunSpec) -> Result<StressSeedOutcome, String> {
+            let layered = LayeredWorldHash::from_layers(
+                blake3_hash(format!("ok:{}", spec.seed).as_bytes()),
+                blake3_hash(b"p"),
+                blake3_hash(b"n"),
+                blake3_hash(b"i"),
+                blake3_hash(b"r"),
+                blake3_hash(b"a"),
+            );
+            Ok(StressSeedOutcome {
+                seed: spec.seed,
+                survived_ticks: spec.ticks,
+                total_ticks: spec.ticks,
+                won: true,
+                assertion_failed: None,
+                final_layered_hash: layered,
+                final_world_hash: fold_blake3_to_u64(&layered.world_hash),
+                step_percentiles: PerfPercentiles::default(),
+                wall_elapsed_us: 12,
+                replay: None,
+            })
+        }
+
+        fn run_seed_with_context(
+            &self,
+            spec: &StressRunSpec,
+            _ctx: &SeedExecutionContext,
+        ) -> Result<StressSeedExecution, String> {
+            let mut exec = StressSeedExecution::from_outcome(self.run_seed(spec)?);
+            if spec.seed == 2 {
+                exec.status = SeedExecutionStatus::Crashed;
+                exec.outcome.won = false;
+                exec.outcome.survived_ticks = 15;
+                exec.exit_code = Some(101);
+                exec.failure_detail = Some(String::from("simulated panic"));
+                exec.crash_bundles.push(CollectedCrashBundle {
+                    path: String::from("crashes/seed_0000000000000002/crash-bundle/0001-tick-15"),
+                    verified: true,
+                    panic_summary: Some(String::from("simulated panic")),
+                    last_tick: Some(15),
+                    tail_replay_path: Some(String::from(
+                        "crashes/seed_0000000000000002/crash-bundle/0001-tick-15/tail.replay",
+                    )),
+                    validation_error: None,
+                });
+            } else if spec.seed == 3 {
+                exec.status = SeedExecutionStatus::TimedOut;
+                exec.outcome.won = false;
+                exec.outcome.survived_ticks = 0;
+                exec.exit_code = None;
+                exec.failure_detail = Some(String::from("timed out after 1s"));
+            }
+            Ok(exec)
+        }
+    }
+
     #[test]
     fn seed_range_parsing_supports_exclusive_and_inclusive() {
         assert_eq!(
@@ -775,6 +895,9 @@ mod tests {
             verify_determinism: true,
             omit_wall_clock: true,
             repro_dir: None,
+            crash_dir: None,
+            per_seed_timeout_secs: None,
+            runner_contract_version: RUNNER_CONTRACT_VERSION,
         };
         let config_b = StressMatrixConfig {
             workers: 1,
@@ -794,6 +917,7 @@ mod tests {
         assert_eq!(rep_a.seeds.len(), rep_b.seeds.len());
         for (a, b) in rep_a.seeds.iter().zip(rep_b.seeds.iter()) {
             assert_eq!(a.seed, b.seed);
+            assert_eq!(a.status, SeedExecutionStatus::Ok);
             assert_eq!(a.survived_ticks, b.survived_ticks);
             assert_eq!(a.won, b.won);
             assert_eq!(a.final_layered_world_hash, b.final_layered_world_hash);
@@ -826,12 +950,63 @@ mod tests {
             verify_determinism: true,
             omit_wall_clock: true,
             repro_dir: None,
+            crash_dir: None,
+            per_seed_timeout_secs: None,
+            runner_contract_version: RUNNER_CONTRACT_VERSION,
         };
         let (report, _) = run_stress_matrix_with_runner(&config, &flaky).expect("flaky run");
         assert!(!report.determinism_ok);
         assert_eq!(report.summary.determinism_failures, 1);
         assert!(report.seeds[0].determinism_ok);
+        assert_eq!(report.seeds[0].status, SeedExecutionStatus::Ok);
         assert!(!report.seeds[1].determinism_ok);
+        assert_eq!(report.seeds[1].status, SeedExecutionStatus::Desynced);
         assert!(report.seeds[2].determinism_ok);
+        assert_eq!(report.seeds[2].status, SeedExecutionStatus::Ok);
+    }
+
+    #[test]
+    fn fault_isolation_completes_all_seeds_and_preserves_deterministic_report() {
+        let config = StressMatrixConfig {
+            scenario: String::from("fault-isolation-unit"),
+            seeds: vec![4, 2, 1, 3],
+            ticks: 40,
+            tick_hz: 60,
+            entity_count: 8,
+            workers: 2,
+            checkpoint_interval_ticks: 20,
+            verify_determinism: true,
+            omit_wall_clock: true,
+            repro_dir: None,
+            crash_dir: None,
+            per_seed_timeout_secs: Some(5),
+            runner_contract_version: RUNNER_CONTRACT_VERSION,
+        };
+        let (rep_a, _) =
+            run_stress_matrix_with_runner(&config, &FaultInjectingRunner).expect("run a");
+        let (rep_b, _) = run_stress_matrix_with_runner(
+            &StressMatrixConfig {
+                workers: 1,
+                seeds: vec![1, 2, 3, 4],
+                ..config
+            },
+            &FaultInjectingRunner,
+        )
+        .expect("run b");
+
+        assert_eq!(rep_a.seeds.len(), 4);
+        assert_eq!(rep_a.seeds[0].status, SeedExecutionStatus::Ok);
+        assert_eq!(rep_a.seeds[1].status, SeedExecutionStatus::Crashed);
+        assert_eq!(rep_a.seeds[2].status, SeedExecutionStatus::TimedOut);
+        assert_eq!(rep_a.seeds[3].status, SeedExecutionStatus::Ok);
+        assert_eq!(rep_a.summary.crashed_seeds, 1);
+        assert_eq!(rep_a.summary.timed_out_seeds, 1);
+        assert_eq!(rep_a.summary.status_counts.get("ok"), Some(&2));
+        assert_eq!(rep_a.summary.status_counts.get("crashed"), Some(&1));
+        assert_eq!(rep_a.summary.status_counts.get("timed_out"), Some(&1));
+        assert_eq!(rep_a.crash_bundles.len(), 1);
+        assert!(rep_a.crash_bundles.contains_key(&2));
+        assert_eq!(rep_a.matrix_hash, rep_b.matrix_hash);
+        assert_eq!(rep_a.to_json_string(), rep_b.to_json_string());
     }
 }

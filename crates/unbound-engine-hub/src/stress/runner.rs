@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,7 +11,10 @@ use unbound_engine_input::ReplayFile;
 use crate::doctor::normalize_display_path;
 use crate::json::JsonValue;
 use crate::stress::baseline::BaselineEvaluation;
-use crate::stress::contract::{StressRunSpec, StressRunner, StressSeedOutcome};
+use crate::stress::contract::{
+    CollectedCrashBundle, RUNNER_CONTRACT_V1, RUNNER_CONTRACT_V2, SeedExecutionContext,
+    SeedExecutionStatus, StressRunSpec, StressRunner, StressSeedExecution,
+};
 use crate::{EXIT_OK, EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_THRESHOLD_FAILED, HubError};
 
 pub const STRESS_REPORT_JSON_SCHEMA_VERSION: u64 = 1;
@@ -28,6 +31,9 @@ pub struct StressMatrixConfig {
     pub verify_determinism: bool,
     pub omit_wall_clock: bool,
     pub repro_dir: Option<PathBuf>,
+    pub crash_dir: Option<PathBuf>,
+    pub per_seed_timeout_secs: Option<u64>,
+    pub runner_contract_version: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,11 +46,17 @@ pub struct DumpedReplayRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeedRunRecord {
     pub seed: u64,
+    pub status: SeedExecutionStatus,
     pub survived_ticks: u64,
     pub total_ticks: u64,
     pub won: bool,
     pub assertion_failed: Option<String>,
     pub determinism_ok: bool,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub failure_detail: Option<String>,
+    pub replay_path: Option<String>,
+    pub crash_bundles: Vec<CollectedCrashBundle>,
     pub final_world_hash: u64,
     pub final_layered_world_hash: String,
     pub step_percentiles: PerfPercentiles,
@@ -61,6 +73,9 @@ pub struct StressSummary {
     pub mean_survived_ticks: u64,
     pub failed_assertion_seeds: usize,
     pub determinism_failures: usize,
+    pub crashed_seeds: usize,
+    pub timed_out_seeds: usize,
+    pub status_counts: BTreeMap<String, usize>,
     pub total_ticks_executed: u64,
     pub total_wall_elapsed_us: u64,
     pub ticks_per_second: u64,
@@ -82,6 +97,7 @@ pub struct StressMatrixReport {
     pub matrix_hash: String,
     pub summary: StressSummary,
     pub dumped_replays: Vec<DumpedReplayRecord>,
+    pub crash_bundles: BTreeMap<u64, Vec<CollectedCrashBundle>>,
     pub seeds: Vec<SeedRunRecord>,
 }
 
@@ -157,6 +173,19 @@ pub fn run_stress_matrix_with_runner(
             "stress `--workers` must be greater than 0",
         )));
     }
+    if config.per_seed_timeout_secs == Some(0) {
+        return Err(HubError::InvalidArguments(String::from(
+            "stress `--seed-timeout-secs` must be greater than 0",
+        )));
+    }
+    if config.runner_contract_version != RUNNER_CONTRACT_V1
+        && config.runner_contract_version != RUNNER_CONTRACT_V2
+    {
+        return Err(HubError::InvalidArguments(format!(
+            "stress `--runner-contract-version` must be {RUNNER_CONTRACT_V1} or {RUNNER_CONTRACT_V2}, got {}",
+            config.runner_contract_version
+        )));
+    }
 
     let effective_workers = config.workers.min(unique_seeds.len());
     let record_replay = config.repro_dir.is_some();
@@ -187,6 +216,11 @@ pub fn run_stress_matrix_with_runner(
         }
     });
 
+    if let Some(repro_dir) = &config.repro_dir {
+        let staging_dir = repro_dir.join(".staging");
+        let _ = fs::remove_dir(&staging_dir);
+    }
+
     let total_wall_elapsed_us =
         u64::try_from(matrix_start.elapsed().as_micros()).unwrap_or(u64::MAX);
 
@@ -201,6 +235,7 @@ pub fn run_stress_matrix_with_runner(
     let mut seeds = Vec::with_capacity(unique_seeds.len());
     let mut replays_by_seed = Vec::new();
     let mut dumped_replays = Vec::new();
+    let mut crash_bundles_by_seed: BTreeMap<u64, Vec<CollectedCrashBundle>> = BTreeMap::new();
     let mut matrix_hasher = Blake3Hasher::new();
     matrix_hasher.write_bytes(b"unbound-engine-hub:stress-matrix:v1");
     matrix_hasher.write_str(&config.scenario);
@@ -210,6 +245,15 @@ pub fn run_stress_matrix_with_runner(
     let mut won_seeds = 0_usize;
     let mut failed_assertion_seeds = 0_usize;
     let mut determinism_failures = 0_usize;
+    let mut crashed_seeds = 0_usize;
+    let mut timed_out_seeds = 0_usize;
+    let mut status_counts: BTreeMap<String, usize> = BTreeMap::from([
+        (String::from(SeedExecutionStatus::AssertionFailed.as_str()), 0),
+        (String::from(SeedExecutionStatus::Crashed.as_str()), 0),
+        (String::from(SeedExecutionStatus::Desynced.as_str()), 0),
+        (String::from(SeedExecutionStatus::Ok.as_str()), 0),
+        (String::from(SeedExecutionStatus::TimedOut.as_str()), 0),
+    ]);
     let mut min_survived = u64::MAX;
     let mut max_survived = 0_u64;
     let mut sum_survived = 0_u128;
@@ -223,7 +267,7 @@ pub fn run_stress_matrix_with_runner(
 
     for (idx, maybe_res) in collected.into_iter().enumerate() {
         let seed = unique_seeds[idx];
-        let artifact = match maybe_res {
+        let mut artifact = match maybe_res {
             Some(Ok(art)) => art,
             Some(Err(message)) => {
                 return Err(HubError::StressExecutionFailed {
@@ -253,6 +297,16 @@ pub fn run_stress_matrix_with_runner(
         if !artifact.record.determinism_ok {
             determinism_failures += 1;
         }
+        match artifact.record.status {
+            SeedExecutionStatus::Crashed => crashed_seeds += 1,
+            SeedExecutionStatus::TimedOut => timed_out_seeds += 1,
+            SeedExecutionStatus::Ok
+            | SeedExecutionStatus::AssertionFailed
+            | SeedExecutionStatus::Desynced => {}
+        }
+        *status_counts
+            .entry(String::from(artifact.record.status.as_str()))
+            .or_insert(0) += 1;
 
         min_survived = min_survived.min(artifact.record.survived_ticks);
         max_survived = max_survived.max(artifact.record.survived_ticks);
@@ -267,16 +321,22 @@ pub fn run_stress_matrix_with_runner(
             total_step_samples.saturating_add(artifact.record.step_percentiles.sample_count);
 
         if let Some(dir) = &config.repro_dir {
-            let reason = if !artifact.record.determinism_ok {
-                Some("desync")
-            } else if artifact.record.assertion_failed.is_some() {
-                Some("assertion")
-            } else {
-                None
+            let reason = match artifact.record.status {
+                SeedExecutionStatus::Desynced => Some("desync"),
+                SeedExecutionStatus::Crashed => Some("crash"),
+                SeedExecutionStatus::TimedOut => Some("timeout"),
+                SeedExecutionStatus::AssertionFailed => Some("assertion"),
+                SeedExecutionStatus::Ok => None,
             };
             if let (Some(reason), Some(replay)) = (reason, artifact.replay.as_ref()) {
-                dumped_replays.push(dump_replay_for_seed(dir, seed, reason, replay)?);
+                let dumped = dump_replay_for_seed(dir, seed, reason, replay)?;
+                artifact.record.replay_path = Some(dumped.path.clone());
+                dumped_replays.push(dumped);
             }
+        }
+
+        if !artifact.record.crash_bundles.is_empty() {
+            crash_bundles_by_seed.insert(seed, artifact.record.crash_bundles.clone());
         }
 
         if let Some(replay) = artifact.replay {
@@ -311,6 +371,9 @@ pub fn run_stress_matrix_with_runner(
         mean_survived_ticks,
         failed_assertion_seeds,
         determinism_failures,
+        crashed_seeds,
+        timed_out_seeds,
+        status_counts,
         total_ticks_executed,
         total_wall_elapsed_us,
         ticks_per_second,
@@ -331,6 +394,7 @@ pub fn run_stress_matrix_with_runner(
         matrix_hash: hash_to_hex(&matrix_hasher.finalize()),
         summary,
         dumped_replays,
+        crash_bundles: crash_bundles_by_seed,
         seeds,
     };
 
@@ -376,39 +440,116 @@ fn execute_single_seed(
         record_replay,
         scenario: config.scenario.clone(),
     };
-    let first: StressSeedOutcome = runner.run_seed(&spec)?;
 
-    let determinism_ok = if config.verify_determinism {
+    let staging_replay = if record_replay {
+        config
+            .repro_dir
+            .as_ref()
+            .map(|dir| dir.join(".staging").join(format!("seed_{seed:016x}.replay")))
+    } else {
+        None
+    };
+
+    let seed_crash_dir = if let Some(dir) = &config.crash_dir {
+        Some(dir.join(format!("seed_{seed:016x}")))
+    } else {
+        config
+            .repro_dir
+            .as_ref()
+            .map(|dir| dir.join("crashes").join(format!("seed_{seed:016x}")))
+    };
+
+    let ctx = SeedExecutionContext {
+        replay_out: staging_replay.clone(),
+        crash_dir: seed_crash_dir.clone(),
+        timeout_secs: config.per_seed_timeout_secs,
+        contract_version: Some(config.runner_contract_version),
+    };
+
+    let first: StressSeedExecution = runner.run_seed_with_context(&spec, &ctx)?;
+
+    if let Some(staging_path) = &staging_replay {
+        let _ = fs::remove_file(staging_path);
+    }
+
+    let mut status = first.status;
+    let mut exit_code = first.exit_code;
+    let mut signal = first.signal;
+    let mut failure_detail = first.failure_detail;
+    let mut crash_bundles = first.crash_bundles;
+
+    let determinism_ok = if first.status.is_fault() {
+        true
+    } else if config.verify_determinism {
         let verify_spec = StressRunSpec {
             record_replay: false,
             ..spec
         };
-        let second = runner.run_seed(&verify_spec)?;
-        first.final_layered_hash == second.final_layered_hash
-            && first.survived_ticks == second.survived_ticks
-            && first.won == second.won
-            && first.assertion_failed == second.assertion_failed
+        let verify_crash_dir = seed_crash_dir
+            .as_ref()
+            .map(|dir| dir.with_file_name(format!("seed_{seed:016x}_verify")));
+        let verify_ctx = SeedExecutionContext {
+            replay_out: None,
+            crash_dir: verify_crash_dir.clone(),
+            timeout_secs: config.per_seed_timeout_secs,
+            contract_version: Some(config.runner_contract_version),
+        };
+        let second = runner.run_seed_with_context(&verify_spec, &verify_ctx)?;
+        if let Some(dir) = &verify_crash_dir
+            && second.crash_bundles.is_empty()
+        {
+            let _ = fs::remove_dir(dir);
+        }
+        if second.status.is_fault() {
+            status = second.status;
+            exit_code = second.exit_code;
+            signal = second.signal;
+            failure_detail = second.failure_detail;
+            crash_bundles.extend(second.crash_bundles);
+            true
+        } else {
+            let det = first.outcome.final_layered_hash == second.outcome.final_layered_hash
+                && first.outcome.survived_ticks == second.outcome.survived_ticks
+                && first.outcome.won == second.outcome.won
+                && first.outcome.assertion_failed == second.outcome.assertion_failed;
+            if !det {
+                status = SeedExecutionStatus::Desynced;
+            }
+            det
+        }
     } else {
         true
     };
 
+    if let Some(dir) = &seed_crash_dir
+        && crash_bundles.is_empty()
+    {
+        let _ = fs::remove_dir(dir);
+    }
+
     let record = SeedRunRecord {
-        seed: first.seed,
-        survived_ticks: first.survived_ticks,
-        total_ticks: first.total_ticks,
-        won: first.won,
-        assertion_failed: first.assertion_failed,
+        seed: first.outcome.seed,
+        status,
+        survived_ticks: first.outcome.survived_ticks,
+        total_ticks: first.outcome.total_ticks,
+        won: first.outcome.won,
+        assertion_failed: first.outcome.assertion_failed,
         determinism_ok,
-        final_world_hash: first.final_world_hash,
-        final_layered_world_hash: first.final_layered_hash.world_hash_hex(),
-        step_percentiles: first.step_percentiles,
-        wall_elapsed_us: first.wall_elapsed_us,
+        exit_code,
+        signal,
+        failure_detail,
+        replay_path: None,
+        crash_bundles,
+        final_world_hash: first.outcome.final_world_hash,
+        final_layered_world_hash: first.outcome.final_layered_hash.world_hash_hex(),
+        step_percentiles: first.outcome.step_percentiles,
+        wall_elapsed_us: first.outcome.wall_elapsed_us,
     };
 
     Ok(SeedExecutionArtifact {
         record,
-        final_world_hash_bytes: first.final_layered_hash.world_hash,
-        replay: first.replay,
+        final_world_hash_bytes: first.outcome.final_layered_hash.world_hash,
+        replay: first.outcome.replay,
     })
 }
 
@@ -435,6 +576,26 @@ fn percentile_from_sorted(sorted: &[u64], pct: usize) -> u64 {
 
 impl StressMatrixReport {
     #[must_use]
+    pub const fn has_seed_faults(&self) -> bool {
+        self.summary.crashed_seeds > 0 || self.summary.timed_out_seeds > 0
+    }
+
+    #[must_use]
+    pub fn status_str(&self) -> &'static str {
+        if !self.determinism_ok {
+            "determinism_failed"
+        } else if self.summary.crashed_seeds > 0 {
+            "crashed"
+        } else if self.summary.timed_out_seeds > 0 {
+            "timed_out"
+        } else if self.summary.failed_assertion_seeds > 0 {
+            "assertion_failed"
+        } else {
+            "ok"
+        }
+    }
+
+    #[must_use]
     pub fn to_bench_report(&self) -> StressBenchReport {
         StressBenchReport {
             scenario: self.scenario.clone(),
@@ -456,13 +617,7 @@ impl StressMatrixReport {
 
     #[must_use]
     pub fn to_plain_text(&self) -> String {
-        let status = if !self.determinism_ok {
-            "determinism_failed"
-        } else if self.summary.failed_assertion_seeds > 0 {
-            "assertion_failed"
-        } else {
-            "ok"
-        };
+        let status = self.status_str();
         let win_pct_whole = self.summary.win_rate_bps / 100;
         let win_pct_frac = self.summary.win_rate_bps % 100;
         let mut lines = vec![
@@ -485,8 +640,11 @@ impl StressMatrixReport {
             ),
             format!("matrix_hash: {}", self.matrix_hash),
             format!(
-                "failures: assertions={} determinism={}",
-                self.summary.failed_assertion_seeds, self.summary.determinism_failures
+                "failures: assertions={} determinism={} crashed={} timed_out={}",
+                self.summary.failed_assertion_seeds,
+                self.summary.determinism_failures,
+                self.summary.crashed_seeds,
+                self.summary.timed_out_seeds
             ),
         ];
 
@@ -510,13 +668,15 @@ impl StressMatrixReport {
         for seed in &self.seeds {
             let assertion = seed.assertion_failed.as_deref().unwrap_or("none");
             lines.push(format!(
-                "  - seed={} won={} survived={}/{} det={} assertion={} hash={}..",
+                "  - seed={} status={} won={} survived={}/{} det={} assertion={} crash_bundles={} hash={}..",
                 seed.seed,
+                seed.status.as_str(),
                 seed.won,
                 seed.survived_ticks,
                 seed.total_ticks,
                 seed.determinism_ok,
                 assertion,
+                seed.crash_bundles.len(),
                 &seed.final_layered_world_hash[..16]
             ));
         }
@@ -528,20 +688,30 @@ impl StressMatrixReport {
             ));
         }
 
+        for (seed, bundles) in &self.crash_bundles {
+            for bundle in bundles {
+                lines.push(format!(
+                    "crash_bundle: seed={} verified={} path={}",
+                    seed, bundle.verified, bundle.path
+                ));
+            }
+        }
+
         lines.join("\n")
     }
 
     #[must_use]
     pub(crate) fn to_json_value(&self) -> JsonValue {
-        let status = if !self.determinism_ok {
-            "determinism_failed"
-        } else if self.summary.failed_assertion_seeds > 0 {
-            "assertion_failed"
-        } else {
-            "ok"
-        };
+        let status = self.status_str();
+        let status_counts_json = JsonValue::object(
+            self.summary
+                .status_counts
+                .iter()
+                .map(|(k, v)| (k.clone(), JsonValue::usize(*v))),
+        );
 
         let summary_json = JsonValue::object([
+            ("crashed_seeds", JsonValue::usize(self.summary.crashed_seeds)),
             (
                 "determinism_failures",
                 JsonValue::usize(self.summary.determinism_failures),
@@ -549,6 +719,10 @@ impl StressMatrixReport {
             (
                 "failed_assertion_seeds",
                 JsonValue::usize(self.summary.failed_assertion_seeds),
+            ),
+            (
+                "max_step_us",
+                optional_timing(self.omit_wall_clock, self.summary.step_percentiles.max_us),
             ),
             (
                 "max_survived_ticks",
@@ -575,16 +749,17 @@ impl StressMatrixReport {
                 optional_timing(self.omit_wall_clock, self.summary.step_percentiles.p99_us),
             ),
             (
-                "max_step_us",
-                optional_timing(self.omit_wall_clock, self.summary.step_percentiles.max_us),
-            ),
-            (
                 "speedup_vs_realtime_x100",
                 optional_timing(self.omit_wall_clock, self.summary.speedup_vs_realtime_x100),
             ),
+            ("status_counts", status_counts_json),
             (
                 "ticks_per_second",
                 optional_timing(self.omit_wall_clock, self.summary.ticks_per_second),
+            ),
+            (
+                "timed_out_seeds",
+                JsonValue::usize(self.summary.timed_out_seeds),
             ),
             ("total_seeds", JsonValue::usize(self.summary.total_seeds)),
             (
@@ -603,6 +778,11 @@ impl StressMatrixReport {
             .seeds
             .iter()
             .map(|entry| {
+                let bundles_json = entry
+                    .crash_bundles
+                    .iter()
+                    .map(crash_bundle_to_json)
+                    .collect();
                 JsonValue::object([
                     (
                         "assertion_failed",
@@ -611,7 +791,21 @@ impl StressMatrixReport {
                             .as_ref()
                             .map_or(JsonValue::Null, JsonValue::string),
                     ),
+                    ("crash_bundles", JsonValue::Array(bundles_json)),
                     ("determinism_ok", JsonValue::Bool(entry.determinism_ok)),
+                    (
+                        "exit_code",
+                        entry
+                            .exit_code
+                            .map_or(JsonValue::Null, |code| JsonValue::I64(i64::from(code))),
+                    ),
+                    (
+                        "failure_detail",
+                        entry
+                            .failure_detail
+                            .as_ref()
+                            .map_or(JsonValue::Null, JsonValue::string),
+                    ),
                     (
                         "final_layered_world_hash",
                         JsonValue::string(&entry.final_layered_world_hash),
@@ -624,7 +818,21 @@ impl StressMatrixReport {
                         "p95_step_us",
                         optional_timing(self.omit_wall_clock, entry.step_percentiles.p95_us),
                     ),
+                    (
+                        "replay_path",
+                        entry
+                            .replay_path
+                            .as_ref()
+                            .map_or(JsonValue::Null, JsonValue::string),
+                    ),
                     ("seed", JsonValue::U64(entry.seed)),
+                    (
+                        "signal",
+                        entry
+                            .signal
+                            .map_or(JsonValue::Null, |sig| JsonValue::I64(i64::from(sig))),
+                    ),
+                    ("status", JsonValue::string(entry.status.as_str())),
                     ("survived_ticks", JsonValue::U64(entry.survived_ticks)),
                     ("total_ticks", JsonValue::U64(entry.total_ticks)),
                     (
@@ -637,9 +845,16 @@ impl StressMatrixReport {
             .collect();
 
         let dumped_json = dumped_replays_to_json(&self.dumped_replays);
+        let crash_bundles_json = JsonValue::object(self.crash_bundles.iter().map(|(seed, list)| {
+            (
+                seed.to_string(),
+                JsonValue::Array(list.iter().map(crash_bundle_to_json).collect()),
+            )
+        }));
 
         JsonValue::object([
             ("command", JsonValue::string("stress run")),
+            ("crash_bundles", crash_bundles_json),
             ("determinism_ok", JsonValue::Bool(self.determinism_ok)),
             (
                 "determinism_verified",
@@ -895,4 +1110,36 @@ fn dumped_replays_to_json(replays: &[DumpedReplayRecord]) -> Vec<JsonValue> {
             ])
         })
         .collect()
+}
+
+fn crash_bundle_to_json(bundle: &CollectedCrashBundle) -> JsonValue {
+    JsonValue::object([
+        (
+            "last_tick",
+            bundle.last_tick.map_or(JsonValue::Null, JsonValue::U64),
+        ),
+        (
+            "panic_summary",
+            bundle
+                .panic_summary
+                .as_ref()
+                .map_or(JsonValue::Null, JsonValue::string),
+        ),
+        ("path", JsonValue::string(&bundle.path)),
+        (
+            "tail_replay_path",
+            bundle
+                .tail_replay_path
+                .as_ref()
+                .map_or(JsonValue::Null, JsonValue::string),
+        ),
+        (
+            "validation_error",
+            bundle
+                .validation_error
+                .as_ref()
+                .map_or(JsonValue::Null, JsonValue::string),
+        ),
+        ("verified", JsonValue::Bool(bundle.verified)),
+    ])
 }

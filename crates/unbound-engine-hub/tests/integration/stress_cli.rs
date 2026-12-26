@@ -1,17 +1,23 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use unbound_engine_core::{LayeredWorldHash, PerfPercentiles, blake3_hash};
+use unbound_engine_core::{LayeredWorldHash, PerfPercentiles, blake3_hash, hash_to_hex};
 use unbound_engine_hub::{
-    DEFAULT_SYNTHETIC_SCENARIO, EXIT_INVALID_ARGS, EXIT_STRESS_DETERMINISM_FAILED,
-    EXIT_STRESS_THRESHOLD_FAILED, HubError, RUNNER_CONTRACT_VERSION, StressBaseline,
-    StressMatrixConfig, StressRunSpec, StressRunner, StressSeedOutcome, SyntheticCoreRunner,
+    CRASH_BUNDLE_DIR_NAME, CRASH_DIAGNOSTIC_FILE_NAME, DEFAULT_SYNTHETIC_SCENARIO,
+    EXIT_INVALID_ARGS, EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED,
+    EXIT_STRESS_THRESHOLD_FAILED, ExternalCommandRunner, HubError, RUNNER_CONTRACT_V1,
+    RUNNER_CONTRACT_VERSION, SeedExecutionStatus, StressBaseline, StressMatrixConfig,
+    StressRunSpec, StressRunner, StressSeedOutcome, SyntheticCoreRunner, parse_contract_outcome,
     parse_contract_v1_outcome, run_hub_args, run_stress_matrix_with_runner,
 };
-use unbound_engine_input::{ReplayFile, ReplayHeader, ReplayRecorder, fold_blake3_to_u64};
+use unbound_engine_input::{
+    ActionId, ActionSnapshot, ActionValue, DigitalState, InputSourceKind, ReplayFile, ReplayHeader,
+    ReplayRecorder, ReplayTailWindow, fold_blake3_to_u64,
+};
 
-use crate::{ParsedJson, TempDir, parse_json};
+use crate::{ParsedJson, TempDir, parse_json, sample_layered_hash};
 
 struct FaultyRunner {
     call_count: AtomicU64,
@@ -74,6 +80,235 @@ impl StressRunner for FaultyRunner {
             replay,
         })
     }
+}
+
+fn python_executable() -> &'static str {
+    #[cfg(windows)]
+    {
+        "python"
+    }
+    #[cfg(not(windows))]
+    {
+        "python3"
+    }
+}
+
+fn build_replay_with_frames(seed: u64, scenario: &str, ticks: u64) -> Vec<u8> {
+    let init = sample_layered_hash(0);
+    let header = ReplayHeader::new_layered(seed, "0.2.0", scenario, 60, init, 10);
+    let mut recorder = ReplayRecorder::new(header);
+    let action = ActionId::from_name("mock_action");
+    for tick in 1_u64..=ticks {
+        let mut snap = ActionSnapshot::new(tick, InputSourceKind::KeyboardMouse);
+        snap.actions.insert(
+            action,
+            ActionValue::Digital(DigitalState {
+                pressed: tick % 2 == 0,
+                just_pressed: tick % 2 == 0,
+                just_released: tick % 2 == 1,
+            }),
+        );
+        recorder.record_tick(&snap).expect("record mock tick");
+        if tick % 10 == 0 {
+            recorder
+                .record_layered_checkpoint(tick, sample_layered_hash(tick))
+                .expect("record mock checkpoint");
+        }
+    }
+    recorder
+        .finish_layered(ticks, sample_layered_hash(ticks))
+        .expect("finish mock replay")
+        .to_bytes()
+}
+
+fn write_valid_crash_bundle_template(dir: &Path, last_tick: u64, panic_summary: &str) {
+    fs::create_dir_all(dir).expect("mkdir crash template");
+    let init = sample_layered_hash(0);
+    let header = ReplayHeader::new_layered(2, "0.2.0", "mock-v2-suite", 60, init, 5);
+    let mut tail_win = ReplayTailWindow::new(header, 10, 256 * 1024).expect("create tail window");
+    let action = ActionId::from_name("mock_action");
+    for tick in 1_u64..=last_tick {
+        let mut snap = ActionSnapshot::new(tick, InputSourceKind::KeyboardMouse);
+        snap.actions.insert(
+            action,
+            ActionValue::Digital(DigitalState {
+                pressed: tick % 2 == 0,
+                just_pressed: tick % 2 == 0,
+                just_released: tick % 2 == 1,
+            }),
+        );
+        tail_win.record_tick(&snap).expect("record tail tick");
+        if tick % 5 == 0 {
+            tail_win
+                .record_layered_checkpoint(tick, sample_layered_hash(tick))
+                .expect("record tail checkpoint");
+        }
+    }
+    let final_hash = sample_layered_hash(last_tick);
+    let tail_export = tail_win
+        .export_tail_replay(last_tick, 0, Some(final_hash))
+        .expect("export tail replay");
+    let tail_bytes = tail_export.replay.to_bytes();
+    fs::write(dir.join("tail.replay"), &tail_bytes).expect("write tail.replay");
+
+    let tail_blake3 = hash_to_hex(&blake3_hash(&tail_bytes));
+    let binary_blake3 = hash_to_hex(&blake3_hash(b"mock-v2-runner-bin"));
+    let doc = format!(
+        r#"{{
+  "active_scene": "mock_arena",
+  "build_id": "mock-build-001",
+  "engine_version": "0.2.0",
+  "input_devices": [
+    {{
+      "active": true,
+      "connected": true,
+      "device_id": "keyboard_mouse",
+      "family": "generic",
+      "kind": "keyboard_mouse",
+      "name": "Keyboard & Mouse"
+    }}
+  ],
+  "last_tick": {last_tick},
+  "layered_world_hash": {{
+    "animation_hash": "{}",
+    "ecs_hash": "{}",
+    "input_hash": "{}",
+    "nav_hash": "{}",
+    "physics_hash": "{}",
+    "rng_clock_hash": "{}",
+    "world_hash": "{}"
+  }},
+  "panic_summary": "{panic_summary}",
+  "schema_version": 1,
+  "symbolization_input": {{
+    "binary_blake3": "{binary_blake3}",
+    "build_id": "mock-build-001",
+    "frames": [
+      {{
+        "index": 0,
+        "instruction_addr": "0x0000555555601234",
+        "module_base_addr": "0x0000555555554000",
+        "module_name": "mock_runner",
+        "relative_offset": "0xad234"
+      }}
+    ],
+    "target_triple": "x86_64-unknown-linux-gnu"
+  }},
+  "tail_replay": {{
+    "anchor_tick": {},
+    "blake3": "{tail_blake3}",
+    "bytes": {},
+    "dropped_frames": {},
+    "first_tick": {},
+    "frame_count": {},
+    "last_tick": {last_tick},
+    "path": "tail.replay"
+  }},
+  "target_triple": "x86_64-unknown-linux-gnu"
+}}
+"#,
+        hash_to_hex(&final_hash.animation_hash),
+        hash_to_hex(&final_hash.ecs_hash),
+        hash_to_hex(&final_hash.input_hash),
+        hash_to_hex(&final_hash.nav_hash),
+        hash_to_hex(&final_hash.physics_hash),
+        hash_to_hex(&final_hash.rng_clock_hash),
+        hash_to_hex(&final_hash.world_hash),
+        tail_export.anchor_tick,
+        tail_bytes.len(),
+        tail_export.dropped_frames,
+        tail_export.anchor_tick,
+        tail_export.frame_count,
+    );
+    fs::write(dir.join(CRASH_DIAGNOSTIC_FILE_NAME), doc).expect("write crash-diagnostic.json");
+}
+
+fn write_mock_v2_runner_script(
+    root: &Path,
+    crash_template: &Path,
+    replay_fixture_dir: &Path,
+) -> PathBuf {
+    let script_path = root.join("mock_v2_runner.py");
+    let state_dir = root.join("mock_state");
+    fs::create_dir_all(&state_dir).expect("mkdir mock_state");
+    let script = format!(
+        r#"import json
+import os
+import shutil
+import sys
+import time
+
+args = sys.argv[1:]
+opts = {{}}
+i = 0
+while i < len(args):
+    k = args[i]
+    v = args[i + 1]
+    opts[k] = v
+    i += 2
+
+version = int(opts["--contract-version"])
+seed = int(opts["--seed"])
+ticks = int(opts["--ticks"])
+replay_out = opts.get("--replay-out")
+crash_dir = opts.get("--crash-dir")
+crash_template = r"{crash_template}"
+replay_fixture_dir = r"{replay_fixture_dir}"
+state_dir = r"{state_dir}"
+
+assert version == 2, f"expected v2, got {{version}}"
+
+fixture_replay = os.path.join(replay_fixture_dir, f"seed_{{seed}}.replay")
+if replay_out and os.path.isfile(fixture_replay):
+    os.makedirs(os.path.dirname(replay_out), exist_ok=True)
+    shutil.copyfile(fixture_replay, replay_out)
+
+if seed == 2:
+    if crash_dir:
+        dest = os.path.join(crash_dir, "{bundle_dir}", "0001-tick-15")
+        os.makedirs(dest, exist_ok=True)
+        for name in os.listdir(crash_template):
+            shutil.copyfile(os.path.join(crash_template, name), os.path.join(dest, name))
+    sys.stderr.write("thread 'main' panicked at mock panic in wave spawner\n")
+    sys.exit(101)
+
+if seed == 3:
+    time.sleep(10.0)
+    sys.exit(0)
+
+hash_char = "a"
+if seed == 5:
+    counter_file = os.path.join(state_dir, "seed_5_calls.txt")
+    count = 0
+    if os.path.isfile(counter_file):
+        with open(counter_file, "r", encoding="utf-8") as fh:
+            count = int(fh.read().strip() or "0")
+    with open(counter_file, "w", encoding="utf-8") as fh:
+        fh.write(str(count + 1))
+    hash_char = "b" if count % 2 == 0 else "c"
+
+assertion = "invariant violated on seed 6" if seed == 6 else None
+payload = {{
+    "contract_version": 2,
+    "seed": seed,
+    "total_ticks": ticks,
+    "survived_ticks": ticks,
+    "won": assertion is None,
+    "assertion_failed": assertion,
+    "final_world_hash_hex": hash_char * 64,
+    "p50_us": 10,
+    "p95_us": 20,
+    "wall_elapsed_us": 100,
+}}
+print(json.dumps(payload))
+"#,
+        crash_template = crash_template.display(),
+        replay_fixture_dir = replay_fixture_dir.display(),
+        state_dir = state_dir.display(),
+        bundle_dir = CRASH_BUNDLE_DIR_NAME,
+    );
+    fs::write(&script_path, script).expect("write mock_v2_runner.py");
+    script_path
 }
 
 #[test]
@@ -321,6 +556,9 @@ fn stress_check_enforces_green_determinism_exit_11_with_replay_dump_and_threshol
         verify_determinism: false,
         omit_wall_clock: true,
         repro_dir: None,
+        crash_dir: None,
+        per_seed_timeout_secs: None,
+        runner_contract_version: RUNNER_CONTRACT_VERSION,
     };
     let (golden_report, _) =
         run_stress_matrix_with_runner(&config, &SyntheticCoreRunner).expect("golden run");
@@ -520,6 +758,9 @@ fn auto_dumps_replay_packages_on_runner_desync_and_assertion_failure() {
         verify_determinism: true,
         omit_wall_clock: true,
         repro_dir: Some(repro_dir),
+        crash_dir: None,
+        per_seed_timeout_secs: None,
+        runner_contract_version: RUNNER_CONTRACT_VERSION,
     };
 
     let (report, _) = run_stress_matrix_with_runner(&config, &runner).expect("matrix run");
@@ -554,14 +795,355 @@ fn runner_contract_v1_parser_accepts_valid_payload_and_rejects_wrong_version() {
     let valid_json = format!(
         "{{\"contract_version\":{RUNNER_CONTRACT_VERSION},\"seed\":42,\"total_ticks\":100,\"survived_ticks\":100,\"won\":true,\"final_world_hash_hex\":\"{digest}\",\"p50_us\":12,\"p95_us\":18}}"
     );
-    let outcome = parse_contract_v1_outcome(&valid_json, &spec, 500).expect("valid contract v1");
+    let outcome = parse_contract_v1_outcome(&valid_json, &spec, 500).expect("valid contract");
     assert_eq!(outcome.seed, 42);
     assert!(outcome.won);
     assert_eq!(outcome.step_percentiles.p95_us, 18);
     assert!(outcome.replay.is_some());
 
+    let valid_v1_json = format!(
+        "{{\"contract_version\":{RUNNER_CONTRACT_V1},\"seed\":42,\"total_ticks\":100,\"survived_ticks\":100,\"won\":true,\"final_world_hash_hex\":\"{digest}\"}}"
+    );
+    let v1_outcome = parse_contract_outcome(&valid_v1_json, &spec, 500).expect("valid contract v1");
+    assert_eq!(v1_outcome.seed, 42);
+
     let bad_version = format!(
         "{{\"contract_version\":99,\"seed\":42,\"survived_ticks\":100,\"won\":true,\"final_world_hash_hex\":\"{digest}\"}}"
     );
     assert!(parse_contract_v1_outcome(&bad_version, &spec, 500).is_err());
+}
+
+#[test]
+fn runner_contract_v2_isolates_crash_timeout_desync_and_assertion_while_completing_batch() {
+    let dir = TempDir::new("stress_contract_v2_isolation");
+    let root = dir.path();
+    let crash_template = root.join("crash_template");
+    write_valid_crash_bundle_template(&crash_template, 15, "mock panic in wave spawner");
+
+    let replay_fixture_dir = root.join("replay_fixtures");
+    fs::create_dir_all(&replay_fixture_dir).expect("mkdir replay_fixtures");
+    for seed in [1_u64, 4, 5, 6] {
+        let bytes = build_replay_with_frames(seed, "mock-v2-suite", 20);
+        fs::write(replay_fixture_dir.join(format!("seed_{seed}.replay")), bytes)
+            .expect("write fixture replay");
+    }
+
+    let script_path = write_mock_v2_runner_script(root, &crash_template, &replay_fixture_dir);
+    let runner = ExternalCommandRunner {
+        program: String::from(python_executable()),
+        extra_args: vec![script_path.to_string_lossy().into_owned()],
+        contract_version: RUNNER_CONTRACT_VERSION,
+    };
+
+    let repro_dir = root.join("repros");
+    let crash_dir = root.join("crashes");
+    let config = StressMatrixConfig {
+        scenario: String::from("mock-v2-suite"),
+        seeds: vec![6, 3, 1, 5, 2, 4],
+        ticks: 20,
+        tick_hz: 60,
+        entity_count: 8,
+        workers: 2,
+        checkpoint_interval_ticks: 10,
+        verify_determinism: true,
+        omit_wall_clock: true,
+        repro_dir: Some(repro_dir),
+        crash_dir: Some(crash_dir),
+        per_seed_timeout_secs: Some(1),
+        runner_contract_version: RUNNER_CONTRACT_VERSION,
+    };
+
+    let (report, _) = run_stress_matrix_with_runner(&config, &runner)
+        .expect("single-seed faults must not abort the matrix");
+
+    let ordered_seeds: Vec<u64> = report.seeds.iter().map(|s| s.seed).collect();
+    assert_eq!(ordered_seeds, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(report.seeds[0].status, SeedExecutionStatus::Ok);
+    assert_eq!(report.seeds[1].status, SeedExecutionStatus::Crashed);
+    assert_eq!(report.seeds[2].status, SeedExecutionStatus::TimedOut);
+    assert_eq!(report.seeds[3].status, SeedExecutionStatus::Ok);
+    assert_eq!(report.seeds[4].status, SeedExecutionStatus::Desynced);
+    assert_eq!(report.seeds[5].status, SeedExecutionStatus::AssertionFailed);
+
+    assert_eq!(report.seeds[1].exit_code, Some(101));
+    assert_eq!(report.seeds[1].survived_ticks, 15);
+    assert_eq!(report.seeds[1].crash_bundles.len(), 1);
+    assert!(report.seeds[1].crash_bundles[0].verified);
+    assert_eq!(
+        report.seeds[1].crash_bundles[0].panic_summary.as_deref(),
+        Some("mock panic in wave spawner")
+    );
+    assert_eq!(report.seeds[1].crash_bundles[0].last_tick, Some(15));
+    assert!(report.seeds[1].crash_bundles[0].tail_replay_path.is_some());
+
+    assert_eq!(report.summary.total_seeds, 6);
+    assert_eq!(report.summary.crashed_seeds, 1);
+    assert_eq!(report.summary.timed_out_seeds, 1);
+    assert_eq!(report.summary.determinism_failures, 1);
+    assert_eq!(report.summary.failed_assertion_seeds, 1);
+    assert_eq!(report.summary.status_counts.get("ok"), Some(&2));
+    assert_eq!(report.summary.status_counts.get("crashed"), Some(&1));
+    assert_eq!(report.summary.status_counts.get("timed_out"), Some(&1));
+    assert_eq!(report.summary.status_counts.get("desynced"), Some(&1));
+    assert_eq!(
+        report.summary.status_counts.get("assertion_failed"),
+        Some(&1)
+    );
+    assert!(report.crash_bundles.contains_key(&2));
+
+    let desync_dump = report
+        .dumped_replays
+        .iter()
+        .find(|d| d.seed == 5 && d.reason == "desync")
+        .expect("desync replay dumped");
+    let desync_bytes = fs::read(&desync_dump.path).expect("read desync replay");
+    let desync_replay = ReplayFile::from_bytes(&desync_bytes).expect("parse desync replay");
+    assert!(
+        !desync_replay.frames.is_empty(),
+        "v2 --replay-out should preserve real recorded frames instead of empty v1 minimal header"
+    );
+    assert!(
+        !desync_replay.checkpoints.is_empty(),
+        "v2 --replay-out should preserve recorded checkpoints"
+    );
+
+    let json = report.to_json_string();
+    let parsed = parse_json(&json);
+    let obj = parsed.as_object().expect("report json object");
+    assert_eq!(
+        obj.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "determinism_failed"
+    );
+    let bundles_obj = obj
+        .get("crash_bundles")
+        .expect("crash_bundles")
+        .as_object()
+        .expect("crash_bundles object");
+    assert!(bundles_obj.contains_key("2"));
+}
+
+#[test]
+fn runner_contract_v1_backward_compat_omits_v2_flags() {
+    let dir = TempDir::new("stress_contract_v1_compat");
+    let script_path = dir.path().join("mock_v1_runner.py");
+    let script = r#"import json
+import sys
+
+args = sys.argv[1:]
+if "--replay-out" in args or "--crash-dir" in args:
+    sys.stderr.write("v1 runner must not receive v2 flags\n")
+    sys.exit(2)
+
+opts = {}
+i = 0
+while i < len(args):
+    opts[args[i]] = args[i + 1]
+    i += 2
+
+assert opts["--contract-version"] == "1"
+seed = int(opts["--seed"])
+ticks = int(opts["--ticks"])
+print(json.dumps({
+    "contract_version": 1,
+    "seed": seed,
+    "total_ticks": ticks,
+    "survived_ticks": ticks,
+    "won": True,
+    "final_world_hash_hex": "d" * 64,
+}))
+"#;
+    fs::write(&script_path, script).expect("write mock_v1_runner.py");
+
+    let runner = ExternalCommandRunner {
+        program: String::from(python_executable()),
+        extra_args: vec![script_path.to_string_lossy().into_owned()],
+        contract_version: RUNNER_CONTRACT_V1,
+    };
+    let config = StressMatrixConfig {
+        scenario: String::from("compat-v1"),
+        seeds: vec![1, 2],
+        ticks: 20,
+        tick_hz: 60,
+        entity_count: 8,
+        workers: 2,
+        checkpoint_interval_ticks: 10,
+        verify_determinism: true,
+        omit_wall_clock: true,
+        repro_dir: Some(dir.path().join("repros")),
+        crash_dir: Some(dir.path().join("crashes")),
+        per_seed_timeout_secs: Some(5),
+        runner_contract_version: RUNNER_CONTRACT_V1,
+    };
+
+    let (report, _) =
+        run_stress_matrix_with_runner(&config, &runner).expect("v1 compat run should pass");
+    assert!(report.determinism_ok);
+    assert!(!report.has_seed_faults());
+    assert_eq!(report.seeds.len(), 2);
+    assert_eq!(report.seeds[0].status, SeedExecutionStatus::Ok);
+    assert_eq!(report.seeds[1].status, SeedExecutionStatus::Ok);
+}
+
+#[test]
+fn stress_run_cli_completes_matrix_on_single_seed_crash_and_writes_full_json_report() {
+    let dir = TempDir::new("stress_cli_crash_isolation");
+    let root = dir.path();
+    let crash_template = root.join("crash_template");
+    write_valid_crash_bundle_template(&crash_template, 15, "mock panic in wave spawner");
+
+    let replay_fixture_dir = root.join("replay_fixtures");
+    fs::create_dir_all(&replay_fixture_dir).expect("mkdir replay_fixtures");
+    for seed in [1_u64, 4] {
+        let bytes = build_replay_with_frames(seed, "mock-v2-suite", 20);
+        fs::write(replay_fixture_dir.join(format!("seed_{seed}.replay")), bytes)
+            .expect("write fixture replay");
+    }
+
+    let script_path = write_mock_v2_runner_script(root, &crash_template, &replay_fixture_dir);
+    let runner_cmd = format!("{} {}", python_executable(), script_path.display());
+    let out_path = root.join("report.json");
+    let repro_dir = root.join("repros");
+    let crash_dir = root.join("crashes");
+
+    let err = run_hub_args([
+        "stress",
+        "run",
+        "--scenario",
+        "mock-v2-suite",
+        "--seeds",
+        "1,2,4",
+        "--ticks",
+        "20",
+        "--entities",
+        "8",
+        "--workers",
+        "2",
+        "--repro-dir",
+        &repro_dir.to_string_lossy(),
+        "--crash-dir",
+        &crash_dir.to_string_lossy(),
+        "--seed-timeout-secs",
+        "5",
+        "--runner-cmd",
+        &runner_cmd,
+        "--omit-wall-clock",
+        "--out",
+        &out_path.to_string_lossy(),
+        "--json",
+    ])
+    .expect_err("crashed seed should return non-zero exit code");
+
+    assert_eq!(err.exit_code(), EXIT_STRESS_EXECUTION_FAILED);
+    let written = fs::read_to_string(&out_path).expect("full JSON report written to --out");
+    let parsed = parse_json(&written);
+    let obj = parsed.as_object().expect("json object");
+    assert_eq!(
+        obj.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "crashed"
+    );
+    let seeds = obj
+        .get("seeds")
+        .expect("seeds")
+        .as_array()
+        .expect("seeds array");
+    assert_eq!(seeds.len(), 3);
+    assert_eq!(
+        seeds[0]
+            .as_object()
+            .expect("seed 1")
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("str"),
+        "ok"
+    );
+    assert_eq!(
+        seeds[1]
+            .as_object()
+            .expect("seed 2")
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("str"),
+        "crashed"
+    );
+    assert_eq!(
+        seeds[2]
+            .as_object()
+            .expect("seed 4")
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("str"),
+        "ok"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_contract_v2_captures_signal_termination_as_crashed() {
+    let dir = TempDir::new("stress_contract_v2_signal");
+    let script_path = dir.path().join("mock_signal_runner.py");
+    let script = r#"import json
+import os
+import signal
+import sys
+
+args = sys.argv[1:]
+opts = {}
+i = 0
+while i < len(args):
+    opts[args[i]] = args[i + 1]
+    i += 2
+
+seed = int(opts["--seed"])
+ticks = int(opts["--ticks"])
+if seed == 2:
+    os.kill(os.getpid(), signal.SIGABRT)
+
+print(json.dumps({
+    "contract_version": 2,
+    "seed": seed,
+    "total_ticks": ticks,
+    "survived_ticks": ticks,
+    "won": True,
+    "final_world_hash_hex": "e" * 64,
+}))
+"#;
+    fs::write(&script_path, script).expect("write mock_signal_runner.py");
+
+    let runner = ExternalCommandRunner {
+        program: String::from(python_executable()),
+        extra_args: vec![script_path.to_string_lossy().into_owned()],
+        contract_version: RUNNER_CONTRACT_VERSION,
+    };
+    let config = StressMatrixConfig {
+        scenario: String::from("signal-suite"),
+        seeds: vec![1, 2],
+        ticks: 20,
+        tick_hz: 60,
+        entity_count: 8,
+        workers: 2,
+        checkpoint_interval_ticks: 10,
+        verify_determinism: false,
+        omit_wall_clock: true,
+        repro_dir: None,
+        crash_dir: None,
+        per_seed_timeout_secs: Some(5),
+        runner_contract_version: RUNNER_CONTRACT_VERSION,
+    };
+
+    let (report, _) =
+        run_stress_matrix_with_runner(&config, &runner).expect("signal crash should be isolated");
+    assert_eq!(report.seeds.len(), 2);
+    assert_eq!(report.seeds[0].status, SeedExecutionStatus::Ok);
+    assert_eq!(report.seeds[1].status, SeedExecutionStatus::Crashed);
+    assert_eq!(report.seeds[1].exit_code, None);
+    assert!(report.seeds[1].signal.is_some());
 }
