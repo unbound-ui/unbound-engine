@@ -2,6 +2,7 @@ pub mod assembly;
 pub mod bridge;
 pub mod crash_blackbox;
 pub mod debug_viz;
+pub mod event_blueprint;
 pub mod game_host;
 pub mod net_bridge;
 pub mod pie;
@@ -78,6 +79,22 @@ pub use debug_viz::{
     emit_kcc_debug_wireframe, emit_navmesh_debug_wireframe, emit_r4_state_debug_wireframe,
     emit_r5_state_debug_wireframe, emit_sh9_volume_debug_wireframe,
     emit_spring_arm_debug_wireframe,
+};
+pub use event_blueprint::{
+    BP_MAX_ACTIONS_PER_RULE, BP_MAX_CASCADE_DEPTH, BP_MAX_COMMANDS_PER_ENTITY_PER_TICK,
+    BP_MAX_EXPR_DEPTH, BP_MAX_RETAINED_TRACES, BP_MAX_RULES_FIRED_PER_ENTITY_PER_TICK,
+    BlueprintCommand, BlueprintCommandBuffer, BlueprintCommandKind, BlueprintDispatchSummary,
+    BlueprintEntityState, BlueprintHotReloadOutcome, BlueprintTickReport, BlueprintTraceEntry,
+    BlueprintTriggerEvent, BlueprintTriggerInput, BpActionExpr, BpBlackboardLiteral,
+    BpBlackboardWriteValue, BpConditionExpr, CompiledEventBlueprint, E_BP_DEPTH_OR_BUDGET_EXCEEDED,
+    E_BP_DUPLICATE_RULE_ID, E_BP_INVALID_ACTION_TARGET, E_BP_NON_FINITE_FLOAT, E_BP_SCHEMA_VERSION,
+    E_BP_STATIC_FEEDBACK_LOOP, EVENT_BLUEPRINT_SCHEMA_VERSION,
+    EVENT_BLUEPRINT_STRUCTURE_HASH_DOMAIN, EVENT_BP_SNAPSHOT_VERSION, EventBlueprintAsset,
+    EventBlueprintAssetDef, EventBlueprintError, EventBlueprintRuleDef, EventBlueprintRuntime,
+    EventTriggerDef, GameplayTagChange, GameplayTagOp, MAGIC_EVENT_BP,
+    W_BP_CASCADE_BUDGET_EXCEEDED, compile_event_blueprint, compute_blueprint_structure_hash,
+    dispatch_blueprint_commands_to_world, parse_event_blueprint_ron,
+    project_blackboard_to_anim_graph, validate_event_blueprint,
 };
 pub use game_host::{
     DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, DEFAULT_GAME_WINDOW_HEIGHT,
@@ -162,6 +179,16 @@ pub mod prelude {
         emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe, emit_navmesh_debug_wireframe,
         emit_r4_state_debug_wireframe, emit_r5_state_debug_wireframe,
         emit_sh9_volume_debug_wireframe, emit_spring_arm_debug_wireframe,
+    };
+    pub use crate::event_blueprint::{
+        BlueprintCommand, BlueprintCommandBuffer, BlueprintCommandKind, BlueprintDispatchSummary,
+        BlueprintEntityState, BlueprintHotReloadOutcome, BlueprintTickReport, BlueprintTraceEntry,
+        BlueprintTriggerEvent, BlueprintTriggerInput, BpActionExpr, BpBlackboardLiteral,
+        BpBlackboardWriteValue, BpConditionExpr, CompiledEventBlueprint, EventBlueprintAsset,
+        EventBlueprintAssetDef, EventBlueprintError, EventBlueprintRuleDef, EventBlueprintRuntime,
+        EventTriggerDef, GameplayTagChange, GameplayTagOp, compile_event_blueprint,
+        compute_blueprint_structure_hash, dispatch_blueprint_commands_to_world,
+        parse_event_blueprint_ron, project_blackboard_to_anim_graph, validate_event_blueprint,
     };
     pub use crate::game_host::{
         DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, GameCursorMode, GameWindowConfig,
