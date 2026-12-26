@@ -7,8 +7,9 @@
 use std::sync::{Arc, Mutex};
 
 use unbound_3d_core::{
-    CameraState, LightingConfig, Mat3x4, MaterialHandle, MeshData, PointLightDesc,
-    RenderQualityTier, SpotLightDesc, UpAxis,
+    AntiAliasingConfig, CameraState, GtaoConfig, HeightFogConfig, LightingConfig, Mat3x4,
+    MaterialHandle, MeshData, PointLightDesc, RenderLayerMask, RenderQualityTier, SpotLightDesc,
+    UpAxis,
 };
 use unbound_3d_host::{
     HostDiagnosticsSnapshot, HostSceneSnapshot, SharedAssetDiagnostics, SharedHostAssetPool,
@@ -21,7 +22,10 @@ use unbound_3d_render::{
 };
 use unbound_gpu::ViewportId;
 
-use crate::{RetainedR1RenderState, RetainedRenderWorld, SceneRenderer, SkinMatrixPalette};
+use crate::{
+    RetainedR1RenderState, RetainedR2RenderState, RetainedRenderWorld, SceneRenderer,
+    SkinMatrixPalette,
+};
 
 /// 将动态分发 `Box<dyn RenderStrategy>` 适配为满足 `RenderStrategy` 约束的薄包装类型。
 struct BoxedRenderStrategy(Box<dyn RenderStrategy>);
@@ -56,6 +60,10 @@ struct ViewportIncrementalCursor {
     last_lighting_revision: Option<u64>,
     last_sky_revision: Option<u64>,
     last_bloom_revision: Option<u64>,
+    last_gtao_revision: Option<u64>,
+    last_height_fog_revision: Option<u64>,
+    last_anti_aliasing_revision: Option<u64>,
+    last_camera_layer_mask_revision: Option<u64>,
 }
 
 /// 单视口增量同步提交包（传递给 [`SceneRenderer::submit_viewport_frame`] 供记录型测试与自定义桥接观测）。
@@ -101,6 +109,30 @@ pub struct ViewportFrameCommit<'a> {
     pub bloom_changed: bool,
     /// 当 `bloom_changed == true` 时承载生效的上游 [`BloomTonemapConfig`]。
     pub bloom_tonemap: Option<&'a BloomTonemapConfig>,
+    /// 本次观测到的 R2 GTAO 配置修订号。
+    pub gtao_revision: u64,
+    /// 相对本视口上次提交，R2 GTAO 配置是否发生变化。
+    pub gtao_changed: bool,
+    /// 当 `gtao_changed == true` 时承载生效的上游 [`GtaoConfig`]。
+    pub gtao: Option<&'a GtaoConfig>,
+    /// 本次观测到的 R2 高度雾配置修订号。
+    pub height_fog_revision: u64,
+    /// 相对本视口上次提交，R2 高度雾配置是否发生变化。
+    pub height_fog_changed: bool,
+    /// 当 `height_fog_changed == true` 时承载生效的上游 [`HeightFogConfig`]。
+    pub height_fog: Option<&'a HeightFogConfig>,
+    /// 本次观测到的 R2 抗锯齿配置修订号。
+    pub anti_aliasing_revision: u64,
+    /// 相对本视口上次提交，R2 抗锯齿配置是否发生变化。
+    pub anti_aliasing_changed: bool,
+    /// 当 `anti_aliasing_changed == true` 时承载生效的上游 [`AntiAliasingConfig`]。
+    pub anti_aliasing: Option<&'a AntiAliasingConfig>,
+    /// 本次观测到的主相机 64 位 [`RenderLayerMask`] 修订号。
+    pub camera_layer_mask_revision: u64,
+    /// 相对本视口上次提交，主相机 64 位 [`RenderLayerMask`] 是否发生变化。
+    pub camera_layer_mask_changed: bool,
+    /// 当前主相机 64 位 [`RenderLayerMask`]。
+    pub camera_layer_mask: RenderLayerMask,
     /// 本帧同步的视口相机快照。
     pub camera: Option<CameraState>,
     /// 本帧同步的光照与曝光配置。
@@ -126,6 +158,14 @@ pub struct ViewportSyncReport {
     pub sky_pushed: bool,
     /// 本帧是否增量同步了 R1 Bloom/Tonemap 后处理配置。
     pub bloom_pushed: bool,
+    /// 本帧是否增量同步了 R2 GTAO 环境光遮蔽配置。
+    pub gtao_pushed: bool,
+    /// 本帧是否增量同步了 R2 指数高度雾配置。
+    pub height_fog_pushed: bool,
+    /// 本帧是否增量同步了 R2 屏幕空间抗锯齿配置。
+    pub anti_aliasing_pushed: bool,
+    /// 本帧是否增量同步了主相机 64 位 [`RenderLayerMask`]。
+    pub camera_layer_mask_pushed: bool,
     /// 本帧推送的可见实例数量（未推送时为 `0`）。
     pub pushed_instance_count: usize,
     /// 本帧推送的骨骼矩阵数量（未推送时为 `0`）。
@@ -203,6 +243,7 @@ pub struct ViewportBridge {
     controller: Viewport3DHostController,
     incremental_cursor: Arc<Mutex<ViewportIncrementalCursor>>,
     r1_state: Arc<Mutex<RetainedR1RenderState>>,
+    r2_state: Arc<Mutex<RetainedR2RenderState>>,
 }
 
 fn lock_cursor(
@@ -221,6 +262,14 @@ fn lock_r1_state(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn lock_r2_state(
+    mutex: &Mutex<RetainedR2RenderState>,
+) -> std::sync::MutexGuard<'_, RetainedR2RenderState> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl ViewportBridge {
     /// 按给定配置初始化桥接控制器（默认挂载上游 `DefaultPbrStrategy`）。
     #[must_use]
@@ -231,6 +280,7 @@ impl ViewportBridge {
             controller,
             incremental_cursor: Arc::new(Mutex::new(ViewportIncrementalCursor::default())),
             r1_state: Arc::new(Mutex::new(RetainedR1RenderState::default())),
+            r2_state: Arc::new(Mutex::new(RetainedR2RenderState::default())),
         }
     }
 
@@ -246,6 +296,7 @@ impl ViewportBridge {
             controller,
             incremental_cursor: Arc::new(Mutex::new(ViewportIncrementalCursor::default())),
             r1_state: Arc::new(Mutex::new(RetainedR1RenderState::default())),
+            r2_state: Arc::new(Mutex::new(RetainedR2RenderState::default())),
         }
     }
 
@@ -493,6 +544,44 @@ impl ViewportBridge {
             } else {
                 (0, 0, None)
             };
+
+        let gtao_rev = retained.gtao_revision();
+        let height_fog_rev = retained.height_fog_revision();
+        let anti_aliasing_rev = retained.anti_aliasing_revision();
+        let camera_layer_mask_rev = retained.camera_layer_mask_revision();
+        let gtao_pushed = cursor.last_gtao_revision != Some(gtao_rev)
+            && (gtao_rev > 0 || cursor.last_gtao_revision.is_some());
+        let height_fog_pushed = cursor.last_height_fog_revision != Some(height_fog_rev)
+            && (height_fog_rev > 0 || cursor.last_height_fog_revision.is_some());
+        let anti_aliasing_pushed = cursor.last_anti_aliasing_revision != Some(anti_aliasing_rev)
+            && (anti_aliasing_rev > 0 || cursor.last_anti_aliasing_revision.is_some());
+        let camera_layer_mask_pushed = cursor.last_camera_layer_mask_revision
+            != Some(camera_layer_mask_rev)
+            && (camera_layer_mask_rev > 0 || cursor.last_camera_layer_mask_revision.is_some());
+
+        if gtao_pushed || height_fog_pushed || anti_aliasing_pushed || camera_layer_mask_pushed {
+            let mut r2 = lock_r2_state(&self.r2_state);
+            if gtao_pushed {
+                r2.gtao = retained.active_gtao().copied();
+                r2.gtao_revision = gtao_rev;
+                cursor.last_gtao_revision = Some(gtao_rev);
+            }
+            if height_fog_pushed {
+                r2.height_fog = retained.active_height_fog().copied();
+                r2.height_fog_revision = height_fog_rev;
+                cursor.last_height_fog_revision = Some(height_fog_rev);
+            }
+            if anti_aliasing_pushed {
+                r2.anti_aliasing = retained.active_anti_aliasing().copied();
+                r2.anti_aliasing_revision = anti_aliasing_rev;
+                cursor.last_anti_aliasing_revision = Some(anti_aliasing_rev);
+            }
+            if camera_layer_mask_pushed {
+                r2.camera_layer_mask = retained.camera_layer_mask();
+                r2.camera_layer_mask_revision = camera_layer_mask_rev;
+                cursor.last_camera_layer_mask_revision = Some(camera_layer_mask_rev);
+            }
+        }
         drop(cursor);
 
         if let Some(cam) = camera {
@@ -511,6 +600,10 @@ impl ViewportBridge {
             lighting_pushed,
             sky_pushed,
             bloom_pushed,
+            gtao_pushed,
+            height_fog_pushed,
+            anti_aliasing_pushed,
+            camera_layer_mask_pushed,
             pushed_instance_count,
             pushed_skin_matrix_count,
             pushed_point_light_count,
@@ -612,6 +705,57 @@ impl ViewportBridge {
                 lighting = r1.derive_lighting_config(lighting);
             }
         }
+
+        let gtao_revision = retained.gtao_revision();
+        let height_fog_revision = retained.height_fog_revision();
+        let anti_aliasing_revision = retained.anti_aliasing_revision();
+        let camera_layer_mask_revision = retained.camera_layer_mask_revision();
+        let gtao_changed = cursor.last_gtao_revision != Some(gtao_revision)
+            && (gtao_revision > 0 || cursor.last_gtao_revision.is_some());
+        let height_fog_changed = cursor.last_height_fog_revision != Some(height_fog_revision)
+            && (height_fog_revision > 0 || cursor.last_height_fog_revision.is_some());
+        let anti_aliasing_changed = cursor.last_anti_aliasing_revision
+            != Some(anti_aliasing_revision)
+            && (anti_aliasing_revision > 0 || cursor.last_anti_aliasing_revision.is_some());
+        let camera_layer_mask_changed = cursor.last_camera_layer_mask_revision
+            != Some(camera_layer_mask_revision)
+            && (camera_layer_mask_revision > 0 || cursor.last_camera_layer_mask_revision.is_some());
+
+        let mut commit_gtao = None;
+        let mut commit_height_fog = None;
+        let mut commit_anti_aliasing = None;
+        let commit_camera_layer_mask = retained.camera_layer_mask();
+
+        if gtao_changed || height_fog_changed || anti_aliasing_changed || camera_layer_mask_changed
+        {
+            let mut r2 = lock_r2_state(&self.r2_state);
+            if gtao_changed {
+                let next_gtao = retained.active_gtao().copied();
+                commit_gtao = next_gtao;
+                r2.gtao = next_gtao;
+                r2.gtao_revision = gtao_revision;
+                cursor.last_gtao_revision = Some(gtao_revision);
+            }
+            if height_fog_changed {
+                let next_fog = retained.active_height_fog().copied();
+                commit_height_fog = next_fog;
+                r2.height_fog = next_fog;
+                r2.height_fog_revision = height_fog_revision;
+                cursor.last_height_fog_revision = Some(height_fog_revision);
+            }
+            if anti_aliasing_changed {
+                let next_aa = retained.active_anti_aliasing().copied();
+                commit_anti_aliasing = next_aa;
+                r2.anti_aliasing = next_aa;
+                r2.anti_aliasing_revision = anti_aliasing_revision;
+                cursor.last_anti_aliasing_revision = Some(anti_aliasing_revision);
+            }
+            if camera_layer_mask_changed {
+                r2.camera_layer_mask = commit_camera_layer_mask;
+                r2.camera_layer_mask_revision = camera_layer_mask_revision;
+                cursor.last_camera_layer_mask_revision = Some(camera_layer_mask_revision);
+            }
+        }
         drop(cursor);
 
         self.controller.set_camera(Some(camera));
@@ -640,6 +784,18 @@ impl ViewportBridge {
             bloom_revision,
             bloom_changed,
             bloom_tonemap: commit_bloom.as_ref(),
+            gtao_revision,
+            gtao_changed,
+            gtao: commit_gtao.as_ref(),
+            height_fog_revision,
+            height_fog_changed,
+            height_fog: commit_height_fog.as_ref(),
+            anti_aliasing_revision,
+            anti_aliasing_changed,
+            anti_aliasing: commit_anti_aliasing.as_ref(),
+            camera_layer_mask_revision,
+            camera_layer_mask_changed,
+            camera_layer_mask: commit_camera_layer_mask,
             camera: Some(camera),
             lighting,
         };
@@ -654,6 +810,10 @@ impl ViewportBridge {
             lighting_pushed: lighting_changed,
             sky_pushed: sky_changed,
             bloom_pushed: bloom_changed,
+            gtao_pushed: gtao_changed,
+            height_fog_pushed: height_fog_changed,
+            anti_aliasing_pushed: anti_aliasing_changed,
+            camera_layer_mask_pushed: camera_layer_mask_changed,
             pushed_instance_count: instances_snapshot.len(),
             pushed_skin_matrix_count: if skin_changed { skin_slice.len() } else { 0 },
             pushed_point_light_count: commit_point_lights.len(),
@@ -720,6 +880,76 @@ impl ViewportBridge {
     pub fn clear_r1_state(&self) {
         let mut r1 = lock_r1_state(&self.r1_state);
         *r1 = RetainedR1RenderState::default();
+    }
+
+    /// 仅在 R2 修订号变化时，将 [`RetainedRenderWorld`] 中的 R2 质感配置与 64 位层掩码增量透传至当前视口桥接。
+    ///
+    /// 供 `render_extract_system` 逐帧调用；零变更帧直接返回 `false` 且不触发任何全量重建。
+    pub fn sync_r2_from_retained(&self, retained: &RetainedRenderWorld) -> bool {
+        let mut cursor = lock_cursor(&self.incremental_cursor);
+        let gtao_rev = retained.gtao_revision();
+        let height_fog_rev = retained.height_fog_revision();
+        let anti_aliasing_rev = retained.anti_aliasing_revision();
+        let camera_layer_mask_rev = retained.camera_layer_mask_revision();
+
+        let gtao_changed = cursor.last_gtao_revision != Some(gtao_rev)
+            && (gtao_rev > 0 || cursor.last_gtao_revision.is_some());
+        let height_fog_changed = cursor.last_height_fog_revision != Some(height_fog_rev)
+            && (height_fog_rev > 0 || cursor.last_height_fog_revision.is_some());
+        let anti_aliasing_changed = cursor.last_anti_aliasing_revision != Some(anti_aliasing_rev)
+            && (anti_aliasing_rev > 0 || cursor.last_anti_aliasing_revision.is_some());
+        let camera_layer_mask_changed = cursor.last_camera_layer_mask_revision
+            != Some(camera_layer_mask_rev)
+            && (camera_layer_mask_rev > 0 || cursor.last_camera_layer_mask_revision.is_some());
+
+        if !gtao_changed
+            && !height_fog_changed
+            && !anti_aliasing_changed
+            && !camera_layer_mask_changed
+        {
+            return false;
+        }
+
+        let mut r2 = lock_r2_state(&self.r2_state);
+        if gtao_changed {
+            r2.gtao = retained.active_gtao().copied();
+            r2.gtao_revision = gtao_rev;
+            cursor.last_gtao_revision = Some(gtao_rev);
+        }
+        if height_fog_changed {
+            r2.height_fog = retained.active_height_fog().copied();
+            r2.height_fog_revision = height_fog_rev;
+            cursor.last_height_fog_revision = Some(height_fog_rev);
+        }
+        if anti_aliasing_changed {
+            r2.anti_aliasing = retained.active_anti_aliasing().copied();
+            r2.anti_aliasing_revision = anti_aliasing_rev;
+            cursor.last_anti_aliasing_revision = Some(anti_aliasing_rev);
+        }
+        if camera_layer_mask_changed {
+            r2.camera_layer_mask = retained.camera_layer_mask();
+            r2.camera_layer_mask_revision = camera_layer_mask_rev;
+            cursor.last_camera_layer_mask_revision = Some(camera_layer_mask_rev);
+        }
+        true
+    }
+
+    /// 读取当前视口已增量同步的 R2 质感配置（GTAO/高度雾/抗锯齿）与 64 位主相机层掩码快照。
+    #[must_use]
+    pub fn r2_state(&self) -> RetainedR2RenderState {
+        *lock_r2_state(&self.r2_state)
+    }
+
+    /// 读取当前视口已同步的主相机 64 位 [`RenderLayerMask`]。
+    #[must_use]
+    pub fn camera_layer_mask(&self) -> RenderLayerMask {
+        lock_r2_state(&self.r2_state).camera_layer_mask
+    }
+
+    /// 清空当前视口缓存的 R2 质感配置与 64 位层掩码同步状态（PIE 零残留复位）。
+    pub fn clear_r2_state(&self) {
+        let mut r2 = lock_r2_state(&self.r2_state);
+        *r2 = RetainedR2RenderState::default();
     }
 
     /// 重置当前视口的增量同步游标（PIE 进入/退出零残留隔离）。

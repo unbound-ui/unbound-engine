@@ -10,12 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use unbound_3d_core::{
-    BoundsMode, LightingConfig, Mat3x4, MaterialHandle, PointLightDesc, RenderLayerMask,
-    SpotLightDesc,
+    AntiAliasingConfig, AntiAliasingMode, BoundsMode, GtaoConfig, HeightFogConfig, LightingConfig,
+    Mat3x4, MaterialHandle, PointLightDesc, RenderLayerMask, SpotLightDesc,
 };
 use unbound_3d_host::Viewport3DHostController;
-use unbound_3d_pipelines::passes::{BloomTonemapConfig, CsmShadowConfig, SkyAtmosphereConfig};
-use unbound_3d_render::{MeshId, SceneInstance};
+use unbound_3d_pipelines::{
+    TransparentRefractionMaterialParams,
+    passes::{BloomTonemapConfig, CsmShadowConfig, SkyAtmosphereConfig},
+};
+use unbound_3d_render::{MeshId, SceneInstance, batching::RenderPassBucket};
 use unbound_engine_core::{
     Blake3Hasher, DirtyDomain, DirtySet, Entity, EntityFlags, GlobalTransform, Mat4, Parent,
     PieParticipant, PreviousTransform, Transform, Vec3, World,
@@ -50,6 +53,14 @@ pub struct RenderMaterialOverride {
     pub metallic_offset: f32,
     /// 自发光倍率（默认 `1.0`）。
     pub emissive_scale: f32,
+    /// 渲染通道分桶（透传至 `SceneInstance::pass_bucket`，默认 `RenderPassBucket::Opaque`）。
+    pub pass_bucket: RenderPassBucket,
+    /// 透射率（`0.0..=1.0`，透传至上游半透明折射材质参数）。
+    pub transmission: f32,
+    /// 折射率（默认 `1.5`，透传至上游半透明折射材质参数）。
+    pub ior: f32,
+    /// 折射介质厚度（默认 `0.0`，透传至上游半透明折射材质参数）。
+    pub thickness: f32,
 }
 
 impl Default for RenderMaterialOverride {
@@ -59,6 +70,10 @@ impl Default for RenderMaterialOverride {
             roughness_scale: 1.0,
             metallic_offset: 0.0,
             emissive_scale: 1.0,
+            pass_bucket: RenderPassBucket::Opaque,
+            transmission: 0.0,
+            ior: 1.5,
+            thickness: 0.0,
         }
     }
 }
@@ -83,6 +98,55 @@ impl RenderMaterialOverride {
         self.metallic_offset = metallic_offset;
         self.emissive_scale = emissive_scale;
         self
+    }
+
+    /// 设置渲染通道分桶（不透明 / AlphaTest / 半透明）。
+    #[must_use]
+    pub const fn with_pass_bucket(mut self, pass_bucket: RenderPassBucket) -> Self {
+        self.pass_bucket = pass_bucket;
+        self
+    }
+
+    /// 一次性设置半透明折射参数（`transmission` / `ior` / `thickness`）。
+    #[must_use]
+    pub const fn with_refraction(mut self, transmission: f32, ior: f32, thickness: f32) -> Self {
+        self.transmission = transmission;
+        self.ior = ior;
+        self.thickness = thickness;
+        self
+    }
+
+    /// 设置透射率（`0.0..=1.0`）。
+    #[must_use]
+    pub const fn with_transmission(mut self, transmission: f32) -> Self {
+        self.transmission = transmission;
+        self
+    }
+
+    /// 设置折射率（IOR）。
+    #[must_use]
+    pub const fn with_ior(mut self, ior: f32) -> Self {
+        self.ior = ior;
+        self
+    }
+
+    /// 设置折射介质厚度。
+    #[must_use]
+    pub const fn with_thickness(mut self, thickness: f32) -> Self {
+        self.thickness = thickness;
+        self
+    }
+
+    /// 薄转换为上游 [`TransparentRefractionMaterialParams`]（经上游 `.sanitized()` 消毒）。
+    #[must_use]
+    pub fn to_transparent_refraction_params(&self) -> TransparentRefractionMaterialParams {
+        TransparentRefractionMaterialParams {
+            base_color: self.base_color_tint,
+            transmission: self.transmission,
+            ior: self.ior,
+            thickness: self.thickness,
+        }
+        .sanitized()
     }
 }
 
@@ -521,6 +585,242 @@ impl RetainedR1RenderState {
     }
 }
 
+/// R2 GTAO 环境光遮蔽薄 ECS 组件壳（直接复用上游 [`GtaoConfig`]，零算法重复）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GtaoSettingsComponent {
+    /// 多 GTAO 配置实体并存时的挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
+    pub priority: i32,
+    /// 上游 `unbound-3d-core` GTAO 配置。
+    pub config: GtaoConfig,
+}
+
+/// [`GtaoSettingsComponent`] 的简洁别名。
+pub type GtaoSettings = GtaoSettingsComponent;
+
+impl GtaoSettingsComponent {
+    /// 直接包裹上游 [`GtaoConfig`] 构造 GTAO 薄组件。
+    #[must_use]
+    pub const fn new(config: GtaoConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    /// 构造默认启用的 GTAO 薄组件。
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(GtaoConfig {
+            enabled: true,
+            ..GtaoConfig::default()
+        })
+    }
+
+    /// 构造关闭态 GTAO 薄组件。
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self::new(GtaoConfig {
+            enabled: false,
+            ..GtaoConfig::default()
+        })
+    }
+
+    /// 切换 GTAO 开关。
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    /// 设置 GTAO 作用的 64 位 [`RenderLayerMask`]。
+    #[must_use]
+    pub const fn with_layer_mask(mut self, layer_mask: RenderLayerMask) -> Self {
+        self.config.layer_mask = layer_mask;
+        self
+    }
+
+    /// 设置多配置挑选优先级。
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+}
+
+/// R2 指数高度雾薄 ECS 组件壳（直接复用上游 [`HeightFogConfig`]，零算法重复）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HeightFogSettingsComponent {
+    /// 多高度雾配置实体并存时的挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
+    pub priority: i32,
+    /// 上游 `unbound-3d-core` 高度雾配置。
+    pub config: HeightFogConfig,
+}
+
+/// [`HeightFogSettingsComponent`] 的简洁别名。
+pub type HeightFogSettings = HeightFogSettingsComponent;
+
+impl HeightFogSettingsComponent {
+    /// 直接包裹上游 [`HeightFogConfig`] 构造高度雾薄组件。
+    #[must_use]
+    pub const fn new(config: HeightFogConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    /// 构造默认启用的高度雾薄组件。
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(HeightFogConfig {
+            enabled: true,
+            ..HeightFogConfig::default()
+        })
+    }
+
+    /// 构造关闭态高度雾薄组件。
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self::new(HeightFogConfig {
+            enabled: false,
+            ..HeightFogConfig::default()
+        })
+    }
+
+    /// 切换高度雾开关。
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    /// 设置高度雾作用的 64 位 [`RenderLayerMask`]。
+    #[must_use]
+    pub const fn with_layer_mask(mut self, layer_mask: RenderLayerMask) -> Self {
+        self.config.layer_mask = layer_mask;
+        self
+    }
+
+    /// 设置多配置挑选优先级。
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+}
+
+/// R2 屏幕空间抗锯齿（FXAA/SMAA）薄 ECS 组件壳（直接复用上游 [`AntiAliasingConfig`]，零算法重复）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AntiAliasingSettingsComponent {
+    /// 多抗锯齿配置实体并存时的挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
+    pub priority: i32,
+    /// 上游 `unbound-3d-core` 抗锯齿配置。
+    pub config: AntiAliasingConfig,
+}
+
+/// [`AntiAliasingSettingsComponent`] 的简洁别名。
+pub type AntiAliasingSettings = AntiAliasingSettingsComponent;
+
+impl AntiAliasingSettingsComponent {
+    /// 直接包裹上游 [`AntiAliasingConfig`] 构造抗锯齿薄组件。
+    #[must_use]
+    pub const fn new(config: AntiAliasingConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    /// 构造关闭抗锯齿的薄组件。
+    #[must_use]
+    pub fn off() -> Self {
+        Self::new(AntiAliasingConfig {
+            mode: AntiAliasingMode::Off,
+            ..AntiAliasingConfig::default()
+        })
+    }
+
+    /// 构造 FXAA 模式薄组件。
+    #[must_use]
+    pub fn fxaa() -> Self {
+        Self::new(AntiAliasingConfig {
+            mode: AntiAliasingMode::Fxaa,
+            ..AntiAliasingConfig::default()
+        })
+    }
+
+    /// 构造 SMAA 模式薄组件。
+    #[must_use]
+    pub fn smaa() -> Self {
+        Self::new(AntiAliasingConfig {
+            mode: AntiAliasingMode::Smaa,
+            ..AntiAliasingConfig::default()
+        })
+    }
+
+    /// 切换抗锯齿模式。
+    #[must_use]
+    pub const fn with_mode(mut self, mode: AntiAliasingMode) -> Self {
+        self.config.mode = mode;
+        self
+    }
+
+    /// 设置多配置挑选优先级。
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+}
+
+/// 保留式 R2 质感配置（GTAO、高度雾、抗锯齿）与 64 位主相机渲染层掩码增量同步快照（纯数据，零算法重复）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RetainedR2RenderState {
+    /// 当前生效的上游 [`GtaoConfig`]。
+    pub gtao: Option<GtaoConfig>,
+    /// 当前生效的上游 [`HeightFogConfig`]。
+    pub height_fog: Option<HeightFogConfig>,
+    /// 当前生效的上游 [`AntiAliasingConfig`]。
+    pub anti_aliasing: Option<AntiAliasingConfig>,
+    /// 当前主相机透传的 64 位 [`RenderLayerMask`]。
+    pub camera_layer_mask: RenderLayerMask,
+    /// GTAO 配置修订号。
+    pub gtao_revision: u64,
+    /// 高度雾配置修订号。
+    pub height_fog_revision: u64,
+    /// 抗锯齿配置修订号。
+    pub anti_aliasing_revision: u64,
+    /// 主相机 64 位层掩码修订号。
+    pub camera_layer_mask_revision: u64,
+}
+
+impl Default for RetainedR2RenderState {
+    fn default() -> Self {
+        Self {
+            gtao: None,
+            height_fog: None,
+            anti_aliasing: None,
+            camera_layer_mask: RenderLayerMask::DEFAULT,
+            gtao_revision: 0,
+            height_fog_revision: 0,
+            anti_aliasing_revision: 0,
+            camera_layer_mask_revision: 0,
+        }
+    }
+}
+
+impl RetainedR2RenderState {
+    /// 判断是否未同步任何 R2 渲染配置且主相机层掩码处于默认态。
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.gtao.is_none()
+            && self.height_fog.is_none()
+            && self.anti_aliasing.is_none()
+            && self.camera_layer_mask == RenderLayerMask::DEFAULT
+    }
+}
+
 /// 全局 SSBO 48B [`Mat3x4`] 骨骼矩阵池资源（存放于 `unbound-engine-core::Resources`）。
 ///
 /// 多个实例化角色可共享同一段骨骼偏移以实现大群共享动画矩阵池，
@@ -633,6 +933,14 @@ pub struct RenderExtractStats {
     pub r1_bloom_synced: usize,
     /// 本帧是否向宿主视口桥接推送了 R1 光照/天空盒/后处理增量更新。
     pub host_r1_pushed: bool,
+    /// 本帧增量同步的 R2 GTAO 实体变更次数。
+    pub r2_gtao_synced: usize,
+    /// 本帧增量同步的 R2 高度雾实体变更次数。
+    pub r2_height_fog_synced: usize,
+    /// 本帧增量同步的 R2 抗锯齿实体变更次数。
+    pub r2_anti_aliasing_synced: usize,
+    /// 本帧是否向宿主视口桥接推送了 R2 质感配置或 64 位层掩码增量更新。
+    pub host_r2_pushed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -641,6 +949,7 @@ struct RetainedEntry {
     layers: RenderLayer,
     group_id: Option<u32>,
     local_visible: bool,
+    refraction_params: TransparentRefractionMaterialParams,
     instance: SceneInstance,
 }
 
@@ -652,6 +961,10 @@ struct RetainedPieSnapshot {
     spot_lights: BTreeMap<Entity, SpotLightDesc>,
     sky_atmospheres: BTreeMap<Entity, SkyAtmosphereComponent>,
     bloom_settings: BTreeMap<Entity, BloomSettingsComponent>,
+    gtao_settings: BTreeMap<Entity, GtaoSettingsComponent>,
+    height_fog_settings: BTreeMap<Entity, HeightFogSettingsComponent>,
+    anti_aliasing_settings: BTreeMap<Entity, AntiAliasingSettingsComponent>,
+    camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
     last_policy_revision: u64,
@@ -659,6 +972,10 @@ struct RetainedPieSnapshot {
     lighting_revision: u64,
     sky_revision: u64,
     bloom_revision: u64,
+    gtao_revision: u64,
+    height_fog_revision: u64,
+    anti_aliasing_revision: u64,
+    camera_layer_mask_revision: u64,
     last_pushed_instances_revision: u64,
     last_pushed_skin_revision: u64,
     last_pushed_lighting_revision: u64,
@@ -679,6 +996,10 @@ pub struct RetainedRenderWorld {
     spot_lights: BTreeMap<Entity, SpotLightDesc>,
     sky_atmospheres: BTreeMap<Entity, SkyAtmosphereComponent>,
     bloom_settings: BTreeMap<Entity, BloomSettingsComponent>,
+    gtao_settings: BTreeMap<Entity, GtaoSettingsComponent>,
+    height_fog_settings: BTreeMap<Entity, HeightFogSettingsComponent>,
+    anti_aliasing_settings: BTreeMap<Entity, AntiAliasingSettingsComponent>,
+    camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
     last_policy_revision: u64,
@@ -686,6 +1007,10 @@ pub struct RetainedRenderWorld {
     lighting_revision: u64,
     sky_revision: u64,
     bloom_revision: u64,
+    gtao_revision: u64,
+    height_fog_revision: u64,
+    anti_aliasing_revision: u64,
+    camera_layer_mask_revision: u64,
     last_pushed_instances_revision: u64,
     last_pushed_skin_revision: u64,
     last_pushed_lighting_revision: u64,
@@ -705,6 +1030,10 @@ impl Clone for RetainedRenderWorld {
             spot_lights: self.spot_lights.clone(),
             sky_atmospheres: self.sky_atmospheres.clone(),
             bloom_settings: self.bloom_settings.clone(),
+            gtao_settings: self.gtao_settings.clone(),
+            height_fog_settings: self.height_fog_settings.clone(),
+            anti_aliasing_settings: self.anti_aliasing_settings.clone(),
+            camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
             last_policy_revision: self.last_policy_revision,
@@ -712,6 +1041,10 @@ impl Clone for RetainedRenderWorld {
             lighting_revision: self.lighting_revision,
             sky_revision: self.sky_revision,
             bloom_revision: self.bloom_revision,
+            gtao_revision: self.gtao_revision,
+            height_fog_revision: self.height_fog_revision,
+            anti_aliasing_revision: self.anti_aliasing_revision,
+            camera_layer_mask_revision: self.camera_layer_mask_revision,
             last_pushed_instances_revision: self.last_pushed_instances_revision,
             last_pushed_skin_revision: self.last_pushed_skin_revision,
             last_pushed_lighting_revision: self.last_pushed_lighting_revision,
@@ -740,6 +1073,10 @@ impl RetainedRenderWorld {
             spot_lights: BTreeMap::new(),
             sky_atmospheres: BTreeMap::new(),
             bloom_settings: BTreeMap::new(),
+            gtao_settings: BTreeMap::new(),
+            height_fog_settings: BTreeMap::new(),
+            anti_aliasing_settings: BTreeMap::new(),
+            camera_layer_mask: RenderLayerMask::DEFAULT,
             next_instance_id: 1,
             frame_index: 0,
             last_policy_revision: 0,
@@ -747,6 +1084,10 @@ impl RetainedRenderWorld {
             lighting_revision: 0,
             sky_revision: 0,
             bloom_revision: 0,
+            gtao_revision: 0,
+            height_fog_revision: 0,
+            anti_aliasing_revision: 0,
+            camera_layer_mask_revision: 0,
             last_pushed_instances_revision: 0,
             last_pushed_skin_revision: 0,
             last_pushed_lighting_revision: 0,
@@ -769,6 +1110,10 @@ impl RetainedRenderWorld {
                 r1_sky_synced: 0,
                 r1_bloom_synced: 0,
                 host_r1_pushed: false,
+                r2_gtao_synced: 0,
+                r2_height_fog_synced: 0,
+                r2_anti_aliasing_synced: 0,
+                host_r2_pushed: false,
             },
             pie_snapshot: None,
         }
@@ -814,6 +1159,62 @@ impl RetainedRenderWorld {
     #[must_use]
     pub const fn bloom_revision(&self) -> u64 {
         self.bloom_revision
+    }
+
+    /// 返回当前 R2 GTAO 配置修订号。
+    #[inline]
+    #[must_use]
+    pub const fn gtao_revision(&self) -> u64 {
+        self.gtao_revision
+    }
+
+    /// 返回当前 R2 高度雾配置修订号。
+    #[inline]
+    #[must_use]
+    pub const fn height_fog_revision(&self) -> u64 {
+        self.height_fog_revision
+    }
+
+    /// 返回当前 R2 抗锯齿配置修订号。
+    #[inline]
+    #[must_use]
+    pub const fn anti_aliasing_revision(&self) -> u64 {
+        self.anti_aliasing_revision
+    }
+
+    /// 返回当前主相机 64 位 [`RenderLayerMask`] 修订号。
+    #[inline]
+    #[must_use]
+    pub const fn camera_layer_mask_revision(&self) -> u64 {
+        self.camera_layer_mask_revision
+    }
+
+    /// 返回当前同步的主相机 64 位 [`RenderLayerMask`]。
+    #[inline]
+    #[must_use]
+    pub const fn camera_layer_mask(&self) -> RenderLayerMask {
+        self.camera_layer_mask
+    }
+
+    /// 增量同步主相机 64 位 [`RenderLayerMask`]；仅在掩码值变化时递增修订号并返回 `true`。
+    pub fn sync_primary_camera_layer_mask(&mut self, mask: RenderLayerMask) -> bool {
+        if self.camera_layer_mask != mask {
+            self.camera_layer_mask = mask;
+            self.camera_layer_mask_revision = self.camera_layer_mask_revision.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 判断保留式 R2 配置（GTAO、高度雾、抗锯齿与主相机层掩码）是否全部为空/默认态。
+    #[inline]
+    #[must_use]
+    pub fn is_r2_empty(&self) -> bool {
+        self.gtao_settings.is_empty()
+            && self.height_fog_settings.is_empty()
+            && self.anti_aliasing_settings.is_empty()
+            && self.camera_layer_mask == RenderLayerMask::DEFAULT
     }
 
     /// 返回当前保留的 R1 方向光数量。
@@ -930,6 +1331,84 @@ impl RetainedRenderWorld {
         self.last_stats.host_r1_pushed = pushed;
     }
 
+    /// 按确定性优先级返回当前生效的上游 [`GtaoConfig`]。
+    #[must_use]
+    pub fn active_gtao(&self) -> Option<&GtaoConfig> {
+        self.gtao_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, gtao)| &gtao.config)
+    }
+
+    /// 按确定性优先级返回当前生效的上游 [`HeightFogConfig`]。
+    #[must_use]
+    pub fn active_height_fog(&self) -> Option<&HeightFogConfig> {
+        self.height_fog_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, fog)| &fog.config)
+    }
+
+    /// 按确定性优先级返回当前生效的上游 [`AntiAliasingConfig`]。
+    #[must_use]
+    pub fn active_anti_aliasing(&self) -> Option<&AntiAliasingConfig> {
+        self.anti_aliasing_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, aa)| &aa.config)
+    }
+
+    /// 导出当前帧确定性的 R2 质感配置与 64 位主相机渲染层掩码汇总快照。
+    #[must_use]
+    pub fn r2_render_state(&self) -> RetainedR2RenderState {
+        RetainedR2RenderState {
+            gtao: self.active_gtao().copied(),
+            height_fog: self.active_height_fog().copied(),
+            anti_aliasing: self.active_anti_aliasing().copied(),
+            camera_layer_mask: self.camera_layer_mask,
+            gtao_revision: self.gtao_revision,
+            height_fog_revision: self.height_fog_revision,
+            anti_aliasing_revision: self.anti_aliasing_revision,
+            camera_layer_mask_revision: self.camera_layer_mask_revision,
+        }
+    }
+
+    /// 内部标记最近一帧是否已通过宿主桥接推送 R2 增量状态。
+    pub(crate) fn set_host_r2_pushed(&mut self, pushed: bool) {
+        self.last_stats.host_r2_pushed = pushed;
+    }
+
+    /// 查询指定实体当前透传的上游半透明折射材质参数。
+    #[must_use]
+    pub fn transparent_material_params_of(
+        &self,
+        entity: Entity,
+    ) -> Option<TransparentRefractionMaterialParams> {
+        self.entries
+            .get(&entity)
+            .map(|entry| entry.refraction_params)
+    }
+
+    /// 判断当前保留可见实例中是否存在 `RenderPassBucket::Transparent` 实体。
+    #[must_use]
+    pub fn has_transparent_instances(&self) -> bool {
+        self.entries.values().any(|entry| {
+            entry.instance.visible && entry.instance.pass_bucket == RenderPassBucket::Transparent
+        })
+    }
+
+    /// 统计当前保留可见实例中处于 `RenderPassBucket::Transparent` 分桶的数量。
+    #[must_use]
+    pub fn transparent_instance_count(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| {
+                entry.instance.visible
+                    && entry.instance.pass_bucket == RenderPassBucket::Transparent
+            })
+            .count()
+    }
+
     /// 查询指定实体当前保留的 [`SceneInstance`] 只读引用。
     #[must_use]
     pub fn instance_of(&self, entity: Entity) -> Option<&SceneInstance> {
@@ -990,6 +1469,11 @@ impl RetainedRenderWorld {
         hasher.write_u64(self.lighting_revision);
         hasher.write_u64(self.sky_revision);
         hasher.write_u64(self.bloom_revision);
+        hasher.write_u64(self.gtao_revision);
+        hasher.write_u64(self.height_fog_revision);
+        hasher.write_u64(self.anti_aliasing_revision);
+        hasher.write_u64(self.camera_layer_mask_revision);
+        hasher.write_u64(self.camera_layer_mask.raw());
         hasher.write_u64(self.last_policy_revision);
         hasher.write_u64(self.entries.len() as u64);
 
@@ -1014,6 +1498,24 @@ impl RetainedRenderWorld {
                     hasher.write_f32(v);
                 }
             }
+            match inst.prev_model_matrix {
+                Some(prev_mat) => {
+                    hasher.write_bool(true);
+                    for col in &prev_mat {
+                        for &v in col {
+                            hasher.write_f32(v);
+                        }
+                    }
+                }
+                None => hasher.write_bool(false),
+            }
+            hasher.write_u32(inst.pass_bucket as u32);
+            for &v in &entry.refraction_params.base_color {
+                hasher.write_f32(v);
+            }
+            hasher.write_f32(entry.refraction_params.transmission);
+            hasher.write_f32(entry.refraction_params.ior);
+            hasher.write_f32(entry.refraction_params.thickness);
             for &v in &inst.base_color_tint {
                 hasher.write_f32(v);
             }
@@ -1065,6 +1567,12 @@ impl RetainedRenderWorld {
             &self.sky_atmospheres,
             &self.bloom_settings,
         );
+        hash_r2_state(
+            &mut hasher,
+            &self.gtao_settings,
+            &self.height_fog_settings,
+            &self.anti_aliasing_settings,
+        );
 
         hasher.finalize()
     }
@@ -1092,9 +1600,25 @@ impl RetainedRenderWorld {
             self.bloom_settings.clear();
             self.bloom_revision = self.bloom_revision.wrapping_add(1);
         }
+        if !self.gtao_settings.is_empty() {
+            self.gtao_settings.clear();
+            self.gtao_revision = self.gtao_revision.wrapping_add(1);
+        }
+        if !self.height_fog_settings.is_empty() {
+            self.height_fog_settings.clear();
+            self.height_fog_revision = self.height_fog_revision.wrapping_add(1);
+        }
+        if !self.anti_aliasing_settings.is_empty() {
+            self.anti_aliasing_settings.clear();
+            self.anti_aliasing_revision = self.anti_aliasing_revision.wrapping_add(1);
+        }
+        if self.camera_layer_mask != RenderLayerMask::DEFAULT {
+            self.camera_layer_mask = RenderLayerMask::DEFAULT;
+            self.camera_layer_mask_revision = self.camera_layer_mask_revision.wrapping_add(1);
+        }
     }
 
-    /// PIE 退出或场景重建时彻底清空保留表、R1 光照/天空盒/后处理状态、实例计数与同步游标（零残留）。
+    /// PIE 退出或场景重建时彻底清空保留表、R1/R2 渲染配置、实例计数与同步游标（零残留）。
     pub fn reset_for_pie(&mut self) {
         self.entries.clear();
         self.directional_lights.clear();
@@ -1102,6 +1626,10 @@ impl RetainedRenderWorld {
         self.spot_lights.clear();
         self.sky_atmospheres.clear();
         self.bloom_settings.clear();
+        self.gtao_settings.clear();
+        self.height_fog_settings.clear();
+        self.anti_aliasing_settings.clear();
+        self.camera_layer_mask = RenderLayerMask::DEFAULT;
         self.next_instance_id = 1;
         self.frame_index = 0;
         self.last_policy_revision = 0;
@@ -1109,6 +1637,10 @@ impl RetainedRenderWorld {
         self.lighting_revision = 0;
         self.sky_revision = 0;
         self.bloom_revision = 0;
+        self.gtao_revision = 0;
+        self.height_fog_revision = 0;
+        self.anti_aliasing_revision = 0;
+        self.camera_layer_mask_revision = 0;
         self.last_pushed_instances_revision = 0;
         self.last_pushed_skin_revision = 0;
         self.last_pushed_lighting_revision = 0;
@@ -1159,6 +1691,9 @@ impl RetainedRenderWorld {
         let mut mutated_lighting = false;
         let mut mutated_sky = false;
         let mut mutated_bloom = false;
+        let mut mutated_gtao = false;
+        let mut mutated_height_fog = false;
+        let mut mutated_anti_aliasing = false;
 
         for entity in dirty_entities {
             if !world.is_alive(entity) {
@@ -1186,6 +1721,18 @@ impl RetainedRenderWorld {
                 if self.bloom_settings.remove(&entity).is_some() {
                     stats.r1_bloom_synced = stats.r1_bloom_synced.saturating_add(1);
                     mutated_bloom = true;
+                }
+                if self.gtao_settings.remove(&entity).is_some() {
+                    stats.r2_gtao_synced = stats.r2_gtao_synced.saturating_add(1);
+                    mutated_gtao = true;
+                }
+                if self.height_fog_settings.remove(&entity).is_some() {
+                    stats.r2_height_fog_synced = stats.r2_height_fog_synced.saturating_add(1);
+                    mutated_height_fog = true;
+                }
+                if self.anti_aliasing_settings.remove(&entity).is_some() {
+                    stats.r2_anti_aliasing_synced = stats.r2_anti_aliasing_synced.saturating_add(1);
+                    mutated_anti_aliasing = true;
                 }
                 continue;
             }
@@ -1235,15 +1782,19 @@ impl RetainedRenderWorld {
                 let local_visible = vis.visible && flag_visible;
                 let effective_visible = policy.evaluate(local_visible, vis.layers, vis.group_id);
 
-                let (instance_id, is_insert) = if let Some(existing) = self.entries.get(&entity) {
-                    (existing.instance_id, false)
-                } else {
-                    let id = self.next_instance_id;
-                    self.next_instance_id = self.next_instance_id.wrapping_add(1).max(1);
-                    (id, true)
-                };
+                // 首帧写入时 prev_model_matrix 等于当前矩阵以防 Motion Vectors 飞线；后续更新沿用上一帧矩阵。
+                let (instance_id, is_insert, prev_model_matrix) =
+                    if let Some(existing) = self.entries.get(&entity) {
+                        (existing.instance_id, false, existing.instance.model_matrix)
+                    } else {
+                        let id = self.next_instance_id;
+                        self.next_instance_id = self.next_instance_id.wrapping_add(1).max(1);
+                        (id, true, model_matrix.to_cols_array_2d())
+                    };
 
                 let instance = SceneInstance::new(instance_id, mesh_id, model_matrix)
+                    .with_prev_model_matrix(Some(prev_model_matrix))
+                    .with_pass_bucket(mat.pass_bucket)
                     .with_color_tint(mat.base_color_tint)
                     .with_material_params(
                         mat.roughness_scale,
@@ -1264,6 +1815,7 @@ impl RetainedRenderWorld {
                         layers: vis.layers,
                         group_id: vis.group_id,
                         local_visible,
+                        refraction_params: mat.to_transparent_refraction_params(),
                         instance,
                     },
                 );
@@ -1371,6 +1923,51 @@ impl RetainedRenderWorld {
                 stats.r1_bloom_synced = stats.r1_bloom_synced.saturating_add(1);
                 mutated_bloom = true;
             }
+
+            // R2 GTAO 环境光遮蔽增量同步（薄 ECS 壳直接透传上游 GtaoConfig，经 sanitized 消毒）。
+            if let Ok(gtao_ref) = world.get::<GtaoSettingsComponent>(entity) {
+                let mut comp = *gtao_ref;
+                drop(gtao_ref);
+                comp.config = comp.config.sanitized();
+                if self.gtao_settings.get(&entity) != Some(&comp) {
+                    self.gtao_settings.insert(entity, comp);
+                    stats.r2_gtao_synced = stats.r2_gtao_synced.saturating_add(1);
+                    mutated_gtao = true;
+                }
+            } else if self.gtao_settings.remove(&entity).is_some() {
+                stats.r2_gtao_synced = stats.r2_gtao_synced.saturating_add(1);
+                mutated_gtao = true;
+            }
+
+            // R2 指数高度雾增量同步（薄 ECS 壳直接透传上游 HeightFogConfig，经 sanitized 消毒）。
+            if let Ok(fog_ref) = world.get::<HeightFogSettingsComponent>(entity) {
+                let mut comp = *fog_ref;
+                drop(fog_ref);
+                comp.config = comp.config.sanitized();
+                if self.height_fog_settings.get(&entity) != Some(&comp) {
+                    self.height_fog_settings.insert(entity, comp);
+                    stats.r2_height_fog_synced = stats.r2_height_fog_synced.saturating_add(1);
+                    mutated_height_fog = true;
+                }
+            } else if self.height_fog_settings.remove(&entity).is_some() {
+                stats.r2_height_fog_synced = stats.r2_height_fog_synced.saturating_add(1);
+                mutated_height_fog = true;
+            }
+
+            // R2 屏幕空间抗锯齿增量同步（薄 ECS 壳直接透传上游 AntiAliasingConfig，经 sanitized 消毒）。
+            if let Ok(aa_ref) = world.get::<AntiAliasingSettingsComponent>(entity) {
+                let mut comp = *aa_ref;
+                drop(aa_ref);
+                comp.config = comp.config.sanitized();
+                if self.anti_aliasing_settings.get(&entity) != Some(&comp) {
+                    self.anti_aliasing_settings.insert(entity, comp);
+                    stats.r2_anti_aliasing_synced = stats.r2_anti_aliasing_synced.saturating_add(1);
+                    mutated_anti_aliasing = true;
+                }
+            } else if self.anti_aliasing_settings.remove(&entity).is_some() {
+                stats.r2_anti_aliasing_synced = stats.r2_anti_aliasing_synced.saturating_add(1);
+                mutated_anti_aliasing = true;
+            }
         }
 
         if policy.revision() != self.last_policy_revision {
@@ -1396,6 +1993,15 @@ impl RetainedRenderWorld {
         }
         if mutated_bloom {
             self.bloom_revision = self.bloom_revision.wrapping_add(1);
+        }
+        if mutated_gtao {
+            self.gtao_revision = self.gtao_revision.wrapping_add(1);
+        }
+        if mutated_height_fog {
+            self.height_fog_revision = self.height_fog_revision.wrapping_add(1);
+        }
+        if mutated_anti_aliasing {
+            self.anti_aliasing_revision = self.anti_aliasing_revision.wrapping_add(1);
         }
 
         let mut visible_count = 0usize;
@@ -1479,6 +2085,10 @@ impl PieParticipant for RetainedRenderWorld {
             spot_lights: self.spot_lights.clone(),
             sky_atmospheres: self.sky_atmospheres.clone(),
             bloom_settings: self.bloom_settings.clone(),
+            gtao_settings: self.gtao_settings.clone(),
+            height_fog_settings: self.height_fog_settings.clone(),
+            anti_aliasing_settings: self.anti_aliasing_settings.clone(),
+            camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
             last_policy_revision: self.last_policy_revision,
@@ -1486,6 +2096,10 @@ impl PieParticipant for RetainedRenderWorld {
             lighting_revision: self.lighting_revision,
             sky_revision: self.sky_revision,
             bloom_revision: self.bloom_revision,
+            gtao_revision: self.gtao_revision,
+            height_fog_revision: self.height_fog_revision,
+            anti_aliasing_revision: self.anti_aliasing_revision,
+            camera_layer_mask_revision: self.camera_layer_mask_revision,
             last_pushed_instances_revision: self.last_pushed_instances_revision,
             last_pushed_skin_revision: self.last_pushed_skin_revision,
             last_pushed_lighting_revision: self.last_pushed_lighting_revision,
@@ -1507,6 +2121,10 @@ impl PieParticipant for RetainedRenderWorld {
             self.spot_lights = saved.spot_lights;
             self.sky_atmospheres = saved.sky_atmospheres;
             self.bloom_settings = saved.bloom_settings;
+            self.gtao_settings = saved.gtao_settings;
+            self.height_fog_settings = saved.height_fog_settings;
+            self.anti_aliasing_settings = saved.anti_aliasing_settings;
+            self.camera_layer_mask = saved.camera_layer_mask;
             self.next_instance_id = saved.next_instance_id;
             self.frame_index = saved.frame_index;
             self.last_policy_revision = saved.last_policy_revision;
@@ -1514,6 +2132,10 @@ impl PieParticipant for RetainedRenderWorld {
             self.lighting_revision = saved.lighting_revision;
             self.sky_revision = saved.sky_revision;
             self.bloom_revision = saved.bloom_revision;
+            self.gtao_revision = saved.gtao_revision;
+            self.height_fog_revision = saved.height_fog_revision;
+            self.anti_aliasing_revision = saved.anti_aliasing_revision;
+            self.camera_layer_mask_revision = saved.camera_layer_mask_revision;
             self.last_pushed_instances_revision = saved.last_pushed_instances_revision;
             self.last_pushed_skin_revision = saved.last_pushed_skin_revision;
             self.last_pushed_lighting_revision = saved.last_pushed_lighting_revision;
@@ -1670,6 +2292,66 @@ fn hash_r1_state(
         hash_str(hasher, &cfg.tonemap_pass_name);
         hash_str(hasher, &cfg.bloom_bright_canvas_name);
         hash_str(hasher, &cfg.bloom_blurred_canvas_name);
+    }
+}
+
+fn hash_r2_state(
+    hasher: &mut Blake3Hasher,
+    gtao_settings: &BTreeMap<Entity, GtaoSettingsComponent>,
+    height_fog_settings: &BTreeMap<Entity, HeightFogSettingsComponent>,
+    anti_aliasing_settings: &BTreeMap<Entity, AntiAliasingSettingsComponent>,
+) {
+    hasher.write_u64(gtao_settings.len() as u64);
+    for (&entity, gtao) in gtao_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(gtao.priority);
+        let cfg = &gtao.config;
+        hasher.write_bool(cfg.enabled);
+        hasher.write_u64(cfg.layer_mask.raw());
+        hasher.write_bool(cfg.half_res);
+        hasher.write_f32(cfg.radius);
+        hasher.write_u32(cfg.slice_count);
+        hasher.write_u32(cfg.steps_per_slice);
+        hasher.write_f32(cfg.falloff);
+        hasher.write_f32(cfg.intensity);
+        hasher.write_bool(cfg.bilateral_blur_enabled);
+    }
+
+    hasher.write_u64(height_fog_settings.len() as u64);
+    for (&entity, fog) in height_fog_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(fog.priority);
+        let cfg = &fog.config;
+        hasher.write_bool(cfg.enabled);
+        for &v in &cfg.fog_color {
+            hasher.write_f32(v);
+        }
+        hasher.write_f32(cfg.density);
+        hasher.write_f32(cfg.height_falloff);
+        hasher.write_f32(cfg.base_height);
+        hasher.write_f32(cfg.start_distance);
+        hasher.write_f32(cfg.max_opacity);
+        for &v in &cfg.inscattering_color {
+            hasher.write_f32(v);
+        }
+        hasher.write_f32(cfg.inscattering_exponent);
+        hasher.write_f32(cfg.sky_horizon_blend);
+        hasher.write_u64(cfg.layer_mask.raw());
+    }
+
+    hasher.write_u64(anti_aliasing_settings.len() as u64);
+    for (&entity, aa) in anti_aliasing_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(aa.priority);
+        let cfg = &aa.config;
+        let mode_code = match cfg.mode {
+            AntiAliasingMode::Off => 0u32,
+            AntiAliasingMode::Fxaa => 1u32,
+            AntiAliasingMode::Smaa => 2u32,
+        };
+        hasher.write_u32(mode_code);
+        hasher.write_f32(cfg.fxaa_subpixel_quality);
+        hasher.write_f32(cfg.smaa_edge_threshold);
     }
 }
 
