@@ -2,10 +2,8 @@ use std::collections::BTreeSet;
 
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
-use unbound_3d_render::{
-    PassCaptureTarget, PassChannelRemap, PassInspectionTarget, RenderDiagnosticsSnapshot,
-    RenderPassStatus,
-};
+use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
+use unbound_3d_render::{PassCaptureTarget, RenderDiagnosticsSnapshot, RenderPassStatus};
 use unbound_engine_assets::SerializedFieldValue;
 use unbound_engine_core::{
     DeterministicRng, EngineApp, FixedTimestepClock, HashLayer, LayeredWorldHash,

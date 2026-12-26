@@ -71,7 +71,8 @@ pub use timeline_codec::{
     TIMELINE_BINARY_MAGIC, TIMELINE_CODEC_SCHEMA_VERSION, TimelineCodecConfig,
     TimelineCompressionStats, TimelineEncoder, TimelineFrameDelta, export_timeline_diagnostic,
 };
-pub use unbound_3d_render::{PassCaptureTarget, PassChannelRemap, PassInspectionTarget};
+pub use unbound_3d_render::PassCaptureTarget;
+pub use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 pub use unbound_engine_core::{HashLayer, LayerHashDiff, LayeredWorldHash};
 pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
 pub use value_bridge::{

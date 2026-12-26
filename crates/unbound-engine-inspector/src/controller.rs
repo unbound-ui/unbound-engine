@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
-use unbound_3d_render::{PassChannelRemap, PassInspectionTarget};
+use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 use unbound_3d_ui::DebugInspectorAction;
 use unbound_engine_assets::{ComponentRegistry, SceneAsset, SerializedFieldValue};
 use unbound_engine_core::{EngineApp, Entity, FieldValue, GlobalTransform, Transform, Vec3, World};

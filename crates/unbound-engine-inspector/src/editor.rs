@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
-use unbound_3d_render::{PassChannelRemap, PassInspectionTarget};
+use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 use unbound_3d_ui::{DebugInspectorAction, Viewport3DDebugInspectorPanel};
 use unbound_engine_assets::ComponentRegistry;
 use unbound_engine_core::{EngineApp, Entity, Parent, World};

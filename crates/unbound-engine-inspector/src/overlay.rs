@@ -2,10 +2,8 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
-use unbound_3d_render::{
-    CullingDiagnostics, PassChannelRemap, PassInspectionTarget, RenderDiagnosticsSnapshot,
-    RenderPassStatus,
-};
+use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
+use unbound_3d_render::{CullingDiagnostics, RenderDiagnosticsSnapshot, RenderPassStatus};
 use unbound_3d_ui::{
     DebugInspectorAction, Viewport3DDebugInspectorPanel, apply_debug_panel_action_to_host,
     remap_display_label, sync_debug_panel_from_host,
