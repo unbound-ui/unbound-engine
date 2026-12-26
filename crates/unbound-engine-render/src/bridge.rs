@@ -14,7 +14,7 @@ use unbound_3d_host::{
     Viewport3DHostController, ViewportRole,
 };
 use unbound_3d_pipelines::{
-    SceneSnapshotConfig,
+    DdgiProbeRelocationConfig, SceneSnapshotConfig, VolumetricCloudShadowConfig,
     ibl::SkyIblParams,
     passes::{
         BloomTonemapConfig, ComputeVfxConfig, CsmShadowConfig, DdgiPassConfig, DecalClusterConfig,
@@ -133,12 +133,14 @@ pub struct ViewportFrameCommit<'a> {
     pub hiz_cull_revision: u64,
     pub hiz_cull_changed: bool,
     pub hiz_cull: Option<&'a HiZOcclusionCullConfig>,
+    pub hiz_mdi_enabled: bool,
     pub decal_cluster_revision: u64,
     pub decal_cluster_changed: bool,
     pub decal_cluster: Option<&'a DecalClusterConfig>,
     pub ddgi_revision: u64,
     pub ddgi_changed: bool,
     pub ddgi: Option<&'a DdgiPassConfig>,
+    pub ddgi_relocation: Option<&'a DdgiProbeRelocationConfig>,
     pub ssgi_revision: u64,
     pub ssgi_changed: bool,
     pub ssgi: Option<&'a SsgiConfig>,
@@ -148,6 +150,8 @@ pub struct ViewportFrameCommit<'a> {
     pub volumetric_cloud_revision: u64,
     pub volumetric_cloud_changed: bool,
     pub volumetric_cloud: Option<&'a VolumetricCloudConfig>,
+    pub sky_cloud_coupling_enabled: bool,
+    pub volumetric_cloud_shadow: Option<&'a VolumetricCloudShadowConfig>,
     pub compute_vfx_revision: u64,
     pub compute_vfx_changed: bool,
     pub compute_vfx: Option<&'a ComputeVfxConfig>,
@@ -698,6 +702,7 @@ impl ViewportBridge {
             let mut r5 = lock_r5_state(&self.r5_state);
             if hiz_cull_pushed {
                 r5.hiz_cull = retained.active_hiz_cull().cloned();
+                r5.hiz_mdi_enabled = retained.active_hiz_mdi_enabled();
                 r5.hiz_cull_revision = hiz_cull_rev;
                 cursor.last_hiz_cull_revision = Some(hiz_cull_rev);
             }
@@ -708,6 +713,7 @@ impl ViewportBridge {
             }
             if ddgi_pushed {
                 r5.ddgi = retained.active_ddgi().cloned();
+                r5.ddgi_relocation = retained.active_ddgi_relocation().copied();
                 r5.ddgi_revision = ddgi_rev;
                 cursor.last_ddgi_revision = Some(ddgi_rev);
             }
@@ -723,6 +729,8 @@ impl ViewportBridge {
             }
             if volumetric_cloud_pushed {
                 r5.volumetric_cloud = retained.active_volumetric_cloud().cloned();
+                r5.sky_cloud_coupling_enabled = retained.active_sky_cloud_coupling_enabled();
+                r5.volumetric_cloud_shadow = retained.active_volumetric_cloud_shadow().cloned();
                 r5.volumetric_cloud_revision = volumetric_cloud_rev;
                 cursor.last_volumetric_cloud_revision = Some(volumetric_cloud_rev);
             }
@@ -1020,73 +1028,93 @@ impl ViewportBridge {
         let mut commit_hiz_cull = None;
         let mut commit_decal_cluster = None;
         let mut commit_ddgi = None;
+        let mut commit_ddgi_relocation = None;
         let mut commit_ssgi = None;
         let mut commit_volumetric_fog = None;
         let mut commit_volumetric_cloud = None;
+        let mut commit_volumetric_cloud_shadow = None;
         let mut commit_compute_vfx = None;
 
-        let commit_effective_fog_mode = if hiz_cull_changed
-            || decal_cluster_changed
-            || ddgi_changed
-            || ssgi_changed
-            || volumetric_fog_changed
-            || volumetric_cloud_changed
-            || compute_vfx_changed
-        {
-            let mut r5 = lock_r5_state(&self.r5_state);
-            if hiz_cull_changed {
-                let next = retained.active_hiz_cull().cloned();
-                commit_hiz_cull = next.clone();
-                r5.hiz_cull = next;
-                r5.hiz_cull_revision = hiz_cull_revision;
-                cursor.last_hiz_cull_revision = Some(hiz_cull_revision);
-            }
-            if decal_cluster_changed {
-                let next = retained.active_decal_cluster().cloned();
-                commit_decal_cluster = next.clone();
-                r5.decal_cluster = next;
-                r5.decal_cluster_revision = decal_cluster_revision;
-                cursor.last_decal_cluster_revision = Some(decal_cluster_revision);
-            }
-            if ddgi_changed {
-                let next = retained.active_ddgi().cloned();
-                commit_ddgi = next.clone();
-                r5.ddgi = next;
-                r5.ddgi_revision = ddgi_revision;
-                cursor.last_ddgi_revision = Some(ddgi_revision);
-            }
-            if ssgi_changed {
-                let next = retained.active_ssgi().cloned();
-                commit_ssgi = next.clone();
-                r5.ssgi = next;
-                r5.ssgi_revision = ssgi_revision;
-                cursor.last_ssgi_revision = Some(ssgi_revision);
-            }
-            if volumetric_fog_changed {
-                let next = retained.active_volumetric_fog().cloned();
-                commit_volumetric_fog = next.clone();
-                r5.volumetric_fog = next;
-                r5.volumetric_fog_revision = volumetric_fog_revision;
-                cursor.last_volumetric_fog_revision = Some(volumetric_fog_revision);
-            }
-            if volumetric_cloud_changed {
-                let next = retained.active_volumetric_cloud().cloned();
-                commit_volumetric_cloud = next.clone();
-                r5.volumetric_cloud = next;
-                r5.volumetric_cloud_revision = volumetric_cloud_revision;
-                cursor.last_volumetric_cloud_revision = Some(volumetric_cloud_revision);
-            }
-            if compute_vfx_changed {
-                let next = retained.active_compute_vfx().cloned();
-                commit_compute_vfx = next.clone();
-                r5.compute_vfx = next;
-                r5.compute_vfx_revision = compute_vfx_revision;
-                cursor.last_compute_vfx_revision = Some(compute_vfx_revision);
-            }
-            r5.effective_fog_mode()
-        } else {
-            lock_r5_state(&self.r5_state).effective_fog_mode()
-        };
+        let (commit_effective_fog_mode, commit_hiz_mdi_enabled, commit_sky_cloud_coupling_enabled) =
+            if hiz_cull_changed
+                || decal_cluster_changed
+                || ddgi_changed
+                || ssgi_changed
+                || volumetric_fog_changed
+                || volumetric_cloud_changed
+                || compute_vfx_changed
+            {
+                let mut r5 = lock_r5_state(&self.r5_state);
+                if hiz_cull_changed {
+                    let next = retained.active_hiz_cull().cloned();
+                    commit_hiz_cull = next.clone();
+                    r5.hiz_cull = next;
+                    r5.hiz_mdi_enabled = retained.active_hiz_mdi_enabled();
+                    r5.hiz_cull_revision = hiz_cull_revision;
+                    cursor.last_hiz_cull_revision = Some(hiz_cull_revision);
+                }
+                if decal_cluster_changed {
+                    let next = retained.active_decal_cluster().cloned();
+                    commit_decal_cluster = next.clone();
+                    r5.decal_cluster = next;
+                    r5.decal_cluster_revision = decal_cluster_revision;
+                    cursor.last_decal_cluster_revision = Some(decal_cluster_revision);
+                }
+                if ddgi_changed {
+                    let next = retained.active_ddgi().cloned();
+                    let next_reloc = retained.active_ddgi_relocation().copied();
+                    commit_ddgi = next.clone();
+                    commit_ddgi_relocation = next_reloc;
+                    r5.ddgi = next;
+                    r5.ddgi_relocation = next_reloc;
+                    r5.ddgi_revision = ddgi_revision;
+                    cursor.last_ddgi_revision = Some(ddgi_revision);
+                }
+                if ssgi_changed {
+                    let next = retained.active_ssgi().cloned();
+                    commit_ssgi = next.clone();
+                    r5.ssgi = next;
+                    r5.ssgi_revision = ssgi_revision;
+                    cursor.last_ssgi_revision = Some(ssgi_revision);
+                }
+                if volumetric_fog_changed {
+                    let next = retained.active_volumetric_fog().cloned();
+                    commit_volumetric_fog = next.clone();
+                    r5.volumetric_fog = next;
+                    r5.volumetric_fog_revision = volumetric_fog_revision;
+                    cursor.last_volumetric_fog_revision = Some(volumetric_fog_revision);
+                }
+                if volumetric_cloud_changed {
+                    let next = retained.active_volumetric_cloud().cloned();
+                    let next_shadow = retained.active_volumetric_cloud_shadow().cloned();
+                    commit_volumetric_cloud = next.clone();
+                    commit_volumetric_cloud_shadow = next_shadow.clone();
+                    r5.volumetric_cloud = next;
+                    r5.sky_cloud_coupling_enabled = retained.active_sky_cloud_coupling_enabled();
+                    r5.volumetric_cloud_shadow = next_shadow;
+                    r5.volumetric_cloud_revision = volumetric_cloud_revision;
+                    cursor.last_volumetric_cloud_revision = Some(volumetric_cloud_revision);
+                }
+                if compute_vfx_changed {
+                    let next = retained.active_compute_vfx().cloned();
+                    commit_compute_vfx = next.clone();
+                    r5.compute_vfx = next;
+                    r5.compute_vfx_revision = compute_vfx_revision;
+                    cursor.last_compute_vfx_revision = Some(compute_vfx_revision);
+                }
+                (
+                    r5.effective_fog_mode(),
+                    r5.hiz_mdi_enabled,
+                    r5.sky_cloud_coupling_enabled,
+                )
+            } else {
+                let r5 = lock_r5_state(&self.r5_state);
+                (
+                    r5.effective_fog_mode(),
+                    r5.hiz_mdi_enabled,
+                    r5.sky_cloud_coupling_enabled,
+                )
+            };
         drop(cursor);
 
         self.controller.set_camera(Some(camera));
@@ -1143,12 +1171,14 @@ impl ViewportBridge {
             hiz_cull_revision,
             hiz_cull_changed,
             hiz_cull: commit_hiz_cull.as_ref(),
+            hiz_mdi_enabled: commit_hiz_mdi_enabled,
             decal_cluster_revision,
             decal_cluster_changed,
             decal_cluster: commit_decal_cluster.as_ref(),
             ddgi_revision,
             ddgi_changed,
             ddgi: commit_ddgi.as_ref(),
+            ddgi_relocation: commit_ddgi_relocation.as_ref(),
             ssgi_revision,
             ssgi_changed,
             ssgi: commit_ssgi.as_ref(),
@@ -1158,6 +1188,8 @@ impl ViewportBridge {
             volumetric_cloud_revision,
             volumetric_cloud_changed,
             volumetric_cloud: commit_volumetric_cloud.as_ref(),
+            sky_cloud_coupling_enabled: commit_sky_cloud_coupling_enabled,
+            volumetric_cloud_shadow: commit_volumetric_cloud_shadow.as_ref(),
             compute_vfx_revision,
             compute_vfx_changed,
             compute_vfx: commit_compute_vfx.as_ref(),
@@ -1441,6 +1473,7 @@ impl ViewportBridge {
         let mut r5 = lock_r5_state(&self.r5_state);
         if hiz_cull_changed {
             r5.hiz_cull = retained.active_hiz_cull().cloned();
+            r5.hiz_mdi_enabled = retained.active_hiz_mdi_enabled();
             r5.hiz_cull_revision = hiz_cull_rev;
             cursor.last_hiz_cull_revision = Some(hiz_cull_rev);
         }
@@ -1451,6 +1484,7 @@ impl ViewportBridge {
         }
         if ddgi_changed {
             r5.ddgi = retained.active_ddgi().cloned();
+            r5.ddgi_relocation = retained.active_ddgi_relocation().copied();
             r5.ddgi_revision = ddgi_rev;
             cursor.last_ddgi_revision = Some(ddgi_rev);
         }
@@ -1466,6 +1500,8 @@ impl ViewportBridge {
         }
         if volumetric_cloud_changed {
             r5.volumetric_cloud = retained.active_volumetric_cloud().cloned();
+            r5.sky_cloud_coupling_enabled = retained.active_sky_cloud_coupling_enabled();
+            r5.volumetric_cloud_shadow = retained.active_volumetric_cloud_shadow().cloned();
             r5.volumetric_cloud_revision = volumetric_cloud_rev;
             cursor.last_volumetric_cloud_revision = Some(volumetric_cloud_rev);
         }

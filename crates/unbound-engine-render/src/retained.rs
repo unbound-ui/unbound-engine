@@ -6,7 +6,8 @@ use unbound_3d_core::{
 };
 use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_pipelines::{
-    SceneSnapshotConfig, TransparentRefractionMaterialParams,
+    DdgiProbeRelocationConfig, SceneSnapshotConfig, TransparentRefractionMaterialParams,
+    VolumetricCloudShadowConfig,
     ibl::SkyIblParams,
     passes::{
         BloomTonemapConfig, ComputeVfxConfig, CsmShadowConfig, DdgiCascadeConfig, DdgiPassConfig,
@@ -1131,6 +1132,7 @@ impl RetainedR4RenderState {
 pub struct HiZOcclusionCullSettingsComponent {
     pub priority: i32,
     pub config: HiZOcclusionCullConfig,
+    pub hiz_mdi_enabled: bool,
 }
 
 pub type HiZOcclusionCullSettings = HiZOcclusionCullSettingsComponent;
@@ -1147,6 +1149,7 @@ impl HiZOcclusionCullSettingsComponent {
         Self {
             priority: 0,
             config,
+            hiz_mdi_enabled: false,
         }
     }
 
@@ -1183,6 +1186,12 @@ impl HiZOcclusionCullSettingsComponent {
     #[must_use]
     pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
         self.config.capture_output = capture_output;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_hiz_mdi_enabled(mut self, hiz_mdi_enabled: bool) -> Self {
+        self.hiz_mdi_enabled = hiz_mdi_enabled;
         self
     }
 }
@@ -1269,6 +1278,7 @@ impl DecalClusterSettingsComponent {
 pub struct DiffuseGiSettingsComponent {
     pub priority: i32,
     pub config: DdgiPassConfig,
+    pub relocation: Option<DdgiProbeRelocationConfig>,
 }
 
 pub type DiffuseGiSettings = DiffuseGiSettingsComponent;
@@ -1285,6 +1295,7 @@ impl DiffuseGiSettingsComponent {
         Self {
             priority: 0,
             config,
+            relocation: None,
         }
     }
 
@@ -1295,9 +1306,10 @@ impl DiffuseGiSettingsComponent {
 
     #[must_use]
     pub fn disabled() -> Self {
-        let mut cfg = DdgiPassConfig::default();
-        cfg.enabled = false;
-        Self::new(cfg)
+        Self::new(DdgiPassConfig {
+            enabled: false,
+            ..Default::default()
+        })
     }
 
     #[must_use]
@@ -1321,6 +1333,21 @@ impl DiffuseGiSettingsComponent {
     #[must_use]
     pub fn with_cascade(mut self, cascade: DdgiCascadeConfig) -> Self {
         self.config.cascades.push(cascade);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_relocation(mut self, relocation: DdgiProbeRelocationConfig) -> Self {
+        self.relocation = Some(relocation);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_relocation_opt(
+        mut self,
+        relocation: Option<DdgiProbeRelocationConfig>,
+    ) -> Self {
+        self.relocation = relocation;
         self
     }
 }
@@ -1463,9 +1490,10 @@ impl VolumetricFogSettingsComponent {
 
     #[must_use]
     pub fn disabled() -> Self {
-        let mut cfg = VolumetricFogConfig::default();
-        cfg.enabled = false;
-        Self::new(cfg)
+        Self::new(VolumetricFogConfig {
+            enabled: false,
+            ..Default::default()
+        })
     }
 
     #[must_use]
@@ -1523,6 +1551,12 @@ impl VolumetricFogSettingsComponent {
     }
 
     #[must_use]
+    pub const fn with_gi_indirect_weight(mut self, gi_indirect_weight: f32) -> Self {
+        self.config.gi_indirect_weight = gi_indirect_weight;
+        self
+    }
+
+    #[must_use]
     pub const fn with_use_csm(mut self, use_csm: bool) -> Self {
         self.config.use_csm = use_csm;
         self
@@ -1563,6 +1597,8 @@ impl VolumetricFogSettingsComponent {
 pub struct VolumetricCloudSettingsComponent {
     pub priority: i32,
     pub config: VolumetricCloudConfig,
+    pub sky_cloud_coupling_enabled: bool,
+    pub volumetric_cloud_shadow: Option<VolumetricCloudShadowConfig>,
 }
 
 pub type VolumetricCloudSettings = VolumetricCloudSettingsComponent;
@@ -1579,6 +1615,8 @@ impl VolumetricCloudSettingsComponent {
         Self {
             priority: 0,
             config,
+            sky_cloud_coupling_enabled: false,
+            volumetric_cloud_shadow: None,
         }
     }
 
@@ -1589,9 +1627,10 @@ impl VolumetricCloudSettingsComponent {
 
     #[must_use]
     pub fn disabled() -> Self {
-        let mut cfg = VolumetricCloudConfig::default();
-        cfg.enabled = false;
-        Self::new(cfg)
+        Self::new(VolumetricCloudConfig {
+            enabled: false,
+            ..Default::default()
+        })
     }
 
     #[must_use]
@@ -1665,6 +1704,30 @@ impl VolumetricCloudSettingsComponent {
         self.config.capture_output = capture_output;
         self
     }
+
+    #[must_use]
+    pub const fn with_sky_cloud_coupling_enabled(
+        mut self,
+        sky_cloud_coupling_enabled: bool,
+    ) -> Self {
+        self.sky_cloud_coupling_enabled = sky_cloud_coupling_enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_volumetric_cloud_shadow(
+        mut self,
+        volumetric_cloud_shadow: Option<VolumetricCloudShadowConfig>,
+    ) -> Self {
+        self.volumetric_cloud_shadow = volumetric_cloud_shadow;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cloud_shadow(mut self, shadow: VolumetricCloudShadowConfig) -> Self {
+        self.volumetric_cloud_shadow = Some(shadow);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1736,11 +1799,15 @@ impl ComputeVfxSettingsComponent {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RetainedR5RenderState {
     pub hiz_cull: Option<HiZOcclusionCullConfig>,
+    pub hiz_mdi_enabled: bool,
     pub decal_cluster: Option<DecalClusterConfig>,
     pub ddgi: Option<DdgiPassConfig>,
+    pub ddgi_relocation: Option<DdgiProbeRelocationConfig>,
     pub ssgi: Option<SsgiConfig>,
     pub volumetric_fog: Option<VolumetricFogConfig>,
     pub volumetric_cloud: Option<VolumetricCloudConfig>,
+    pub sky_cloud_coupling_enabled: bool,
+    pub volumetric_cloud_shadow: Option<VolumetricCloudShadowConfig>,
     pub compute_vfx: Option<ComputeVfxConfig>,
     pub hiz_cull_revision: u64,
     pub decal_cluster_revision: u64,
@@ -1756,11 +1823,15 @@ impl RetainedR5RenderState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.hiz_cull.is_none()
+            && !self.hiz_mdi_enabled
             && self.decal_cluster.is_none()
             && self.ddgi.is_none()
+            && self.ddgi_relocation.is_none()
             && self.ssgi.is_none()
             && self.volumetric_fog.is_none()
             && self.volumetric_cloud.is_none()
+            && !self.sky_cloud_coupling_enabled
+            && self.volumetric_cloud_shadow.is_none()
             && self.compute_vfx.is_none()
     }
 
@@ -1783,6 +1854,9 @@ impl RetainedR5RenderState {
             volumetric_fog: self.volumetric_fog.clone(),
             volumetric_cloud: self.volumetric_cloud.clone(),
             compute_vfx: self.compute_vfx.clone(),
+            hiz_mdi_enabled: self.hiz_mdi_enabled,
+            sky_cloud_coupling_enabled: self.sky_cloud_coupling_enabled,
+            volumetric_cloud_shadow: self.volumetric_cloud_shadow.clone(),
             ..R5AssemblyConfig::default()
         }
     }
@@ -2583,6 +2657,14 @@ impl RetainedRenderWorld {
     }
 
     #[must_use]
+    pub fn active_hiz_mdi_enabled(&self) -> bool {
+        self.hiz_cull_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .is_some_and(|(_, cfg)| cfg.hiz_mdi_enabled)
+    }
+
+    #[must_use]
     pub fn active_decal_cluster(&self) -> Option<&DecalClusterConfig> {
         self.decal_cluster_settings
             .iter()
@@ -2596,6 +2678,14 @@ impl RetainedRenderWorld {
             .iter()
             .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
             .map(|(_, cfg)| &cfg.config)
+    }
+
+    #[must_use]
+    pub fn active_ddgi_relocation(&self) -> Option<&DdgiProbeRelocationConfig> {
+        self.diffuse_gi_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .and_then(|(_, cfg)| cfg.relocation.as_ref())
     }
 
     #[must_use]
@@ -2623,6 +2713,22 @@ impl RetainedRenderWorld {
     }
 
     #[must_use]
+    pub fn active_sky_cloud_coupling_enabled(&self) -> bool {
+        self.volumetric_cloud_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .is_some_and(|(_, cfg)| cfg.sky_cloud_coupling_enabled)
+    }
+
+    #[must_use]
+    pub fn active_volumetric_cloud_shadow(&self) -> Option<&VolumetricCloudShadowConfig> {
+        self.volumetric_cloud_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .and_then(|(_, cfg)| cfg.volumetric_cloud_shadow.as_ref())
+    }
+
+    #[must_use]
     pub fn active_compute_vfx(&self) -> Option<&ComputeVfxConfig> {
         self.compute_vfx_settings
             .iter()
@@ -2634,11 +2740,15 @@ impl RetainedRenderWorld {
     pub fn r5_render_state(&self) -> RetainedR5RenderState {
         RetainedR5RenderState {
             hiz_cull: self.active_hiz_cull().cloned(),
+            hiz_mdi_enabled: self.active_hiz_mdi_enabled(),
             decal_cluster: self.active_decal_cluster().cloned(),
             ddgi: self.active_ddgi().cloned(),
+            ddgi_relocation: self.active_ddgi_relocation().copied(),
             ssgi: self.active_ssgi().cloned(),
             volumetric_fog: self.active_volumetric_fog().cloned(),
             volumetric_cloud: self.active_volumetric_cloud().cloned(),
+            sky_cloud_coupling_enabled: self.active_sky_cloud_coupling_enabled(),
+            volumetric_cloud_shadow: self.active_volumetric_cloud_shadow().cloned(),
             compute_vfx: self.active_compute_vfx().cloned(),
             hiz_cull_revision: self.hiz_cull_revision,
             decal_cluster_revision: self.decal_cluster_revision,
@@ -4217,6 +4327,7 @@ fn hash_r5_state(
         hash_str(hasher, &cfg.final_hiz_pass_prefix);
         hasher.write_bool(cfg.side_effect);
         hasher.write_bool(cfg.capture_output);
+        hasher.write_bool(hc.hiz_mdi_enabled);
     }
 
     hasher.write_u64(decal_cluster_settings.len() as u64);
@@ -4258,6 +4369,17 @@ fn hash_r5_state(
             hasher.write_f32(c.multi_bounce_weight);
             hasher.write_f32(c.backface_sleep_ratio);
             hasher.write_u32(c.update_stride);
+        }
+        match gi.relocation {
+            Some(reloc) => {
+                hasher.write_bool(true);
+                hasher.write_bool(reloc.enabled);
+                hasher.write_f32(reloc.min_frontface_distance_fraction);
+                hasher.write_f32(reloc.max_offset_fraction);
+                hasher.write_f32(reloc.relocation_lerp);
+                hasher.write_f32(reloc.backface_sleep_ratio);
+            }
+            None => hasher.write_bool(false),
         }
     }
 
@@ -4323,6 +4445,7 @@ fn hash_r5_state(
         hasher.write_f32(cfg.history_weight);
         hasher.write_f32(cfg.phase_g);
         hasher.write_f32(cfg.extinction_scale);
+        hasher.write_f32(cfg.gi_indirect_weight);
         hasher.write_bool(cfg.use_csm);
         hasher.write_bool(cfg.use_noise);
         for &v in &cfg.inscatter_tint {
@@ -4376,6 +4499,24 @@ fn hash_r5_state(
         hash_str(hasher, &cfg.history_canvas_name);
         hasher.write_bool(cfg.side_effect);
         hasher.write_bool(cfg.capture_output);
+        hasher.write_bool(vc.sky_cloud_coupling_enabled);
+        match &vc.volumetric_cloud_shadow {
+            Some(shadow) => {
+                hasher.write_bool(true);
+                hasher.write_bool(shadow.enabled);
+                hasher.write_u32(shadow.resolution);
+                hasher.write_f32(shadow.coverage_extent_m);
+                hasher.write_f32(shadow.edge_fade_fraction);
+                hasher.write_f32(shadow.shadow_strength);
+                hasher.write_f32(shadow.min_transmittance);
+                hasher.write_u32(shadow.march_steps);
+                hash_str(hasher, &shadow.shadow_pass_name);
+                hash_str(hasher, &shadow.shadow_canvas_name);
+                hasher.write_bool(shadow.side_effect);
+                hasher.write_bool(shadow.capture_output);
+            }
+            None => hasher.write_bool(false),
+        }
     }
 
     hasher.write_u64(compute_vfx_settings.len() as u64);
