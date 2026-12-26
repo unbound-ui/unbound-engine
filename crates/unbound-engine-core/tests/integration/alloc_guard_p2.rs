@@ -1,6 +1,3 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use unbound_engine_core::timer::{CooldownId, TimerTrigger};
 use unbound_engine_core::{
     BehaviorTreeBuilder, BehaviorTreeRunner, Blackboard, BlackboardKey, BtGuardContext,
@@ -9,53 +6,7 @@ use unbound_engine_core::{
     StateMachine, TimerPool, TransitionOutcome,
 };
 
-struct ThreadCountingAllocator;
-
-thread_local! {
-    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
-    static THREAD_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-
-#[inline]
-fn record_alloc() {
-    let _ = COUNTING_ENABLED.try_with(|enabled| {
-        if enabled.get() {
-            let _ = THREAD_ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
-        }
-    });
-}
-
-unsafe impl GlobalAlloc for ThreadCountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_alloc();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_alloc();
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_alloc();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL_ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
-
-fn measure_thread_allocations<F: FnOnce()>(f: F) -> usize {
-    THREAD_ALLOCATIONS.with(|count| count.set(0));
-    COUNTING_ENABLED.with(|enabled| enabled.set(true));
-    f();
-    COUNTING_ENABLED.with(|enabled| enabled.set(false));
-    THREAD_ALLOCATIONS.with(Cell::get)
-}
+use super::measure_thread_allocations;
 
 #[test]
 fn stat_set_tick_into_zero_alloc_and_bitwise_identical() {
