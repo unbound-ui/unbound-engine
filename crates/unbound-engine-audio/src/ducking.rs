@@ -233,6 +233,7 @@ impl Default for BusDuckingBusState {
 pub struct BusDuckingController {
     rules: BTreeMap<String, BusDuckingRule>,
     envelopes: BTreeMap<String, BusDuckingEnvelopeState>,
+    current_by_bus: [BusDuckingBusState; 4],
     current: BTreeMap<AudioBus, BusDuckingBusState>,
 }
 
@@ -252,6 +253,7 @@ impl BusDuckingController {
         Self {
             rules: BTreeMap::new(),
             envelopes: BTreeMap::new(),
+            current_by_bus: [BusDuckingBusState::default(); 4],
             current,
         }
     }
@@ -314,7 +316,11 @@ impl BusDuckingController {
             None => rule.hold_secs,
         };
         let instant_attack = rule.attack_secs <= 1e-6;
-        let env = self.envelopes.entry(name.to_owned()).or_default();
+        let env = if let Some(existing) = self.envelopes.get_mut(name) {
+            existing
+        } else {
+            self.envelopes.entry(name.to_owned()).or_default()
+        };
         env.remaining_hold_secs = env.remaining_hold_secs.max(hold_secs);
         if instant_attack {
             env.amount = 1.0;
@@ -324,26 +330,26 @@ impl BusDuckingController {
     }
 
     pub fn trigger_for_playback(&mut self, bus: AudioBus, cue_id: &str) -> usize {
-        let matched: Vec<(String, f32, bool)> = self
-            .rules
-            .iter()
-            .filter(|(_, rule)| rule.matches_trigger(bus, cue_id))
-            .map(|(name, rule)| (name.clone(), rule.hold_secs, rule.attack_secs <= 1e-6))
-            .collect();
-
-        if matched.is_empty() {
-            return 0;
-        }
-
-        for (name, hold_secs, instant_attack) in &matched {
-            let env = self.envelopes.entry(name.clone()).or_default();
-            env.remaining_hold_secs = env.remaining_hold_secs.max(*hold_secs);
-            if *instant_attack {
+        let mut matched_count = 0usize;
+        for (name, rule) in &self.rules {
+            if !rule.matches_trigger(bus, cue_id) {
+                continue;
+            }
+            matched_count += 1;
+            let env = if let Some(existing) = self.envelopes.get_mut(name.as_str()) {
+                existing
+            } else {
+                self.envelopes.entry(name.clone()).or_default()
+            };
+            env.remaining_hold_secs = env.remaining_hold_secs.max(rule.hold_secs);
+            if rule.attack_secs <= 1e-6 {
                 env.amount = 1.0;
             }
         }
-        self.recompute_bus_states();
-        matched.len()
+        if matched_count > 0 {
+            self.recompute_bus_states();
+        }
+        matched_count
     }
 
     pub fn step(&mut self, dt_secs: f32) -> &BTreeMap<AudioBus, BusDuckingBusState> {
@@ -353,7 +359,11 @@ impl BusDuckingController {
         let clean_dt = dt_secs.clamp(0.0, 10.0);
 
         for (name, rule) in &self.rules {
-            let env = self.envelopes.entry(name.clone()).or_default();
+            let env = if let Some(existing) = self.envelopes.get_mut(name.as_str()) {
+                existing
+            } else {
+                self.envelopes.entry(name.clone()).or_default()
+            };
             if !rule.enabled {
                 env.amount = 0.0;
                 env.remaining_hold_secs = 0.0;
@@ -381,8 +391,13 @@ impl BusDuckingController {
     }
 
     #[must_use]
-    pub fn bus_state(&self, bus: AudioBus) -> BusDuckingBusState {
-        self.current.get(&bus).copied().unwrap_or_default()
+    pub const fn bus_state(&self, bus: AudioBus) -> BusDuckingBusState {
+        self.current_by_bus[bus.priority() as usize]
+    }
+
+    #[must_use]
+    pub const fn bus_states(&self) -> &[BusDuckingBusState; 4] {
+        &self.current_by_bus
     }
 
     #[must_use]
@@ -614,43 +629,40 @@ impl BusDuckingController {
     }
 
     fn recompute_bus_states(&mut self) {
-        for bus in AudioBus::ALL {
-            let mut gain_multiplier = 1.0_f32;
-            let mut lowpass_cutoff_hz = DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ;
-            let mut is_ducked = false;
-
-            for (name, rule) in &self.rules {
-                if !rule.enabled || rule.target_bus != bus {
-                    continue;
-                }
-                let Some(env) = self.envelopes.get(name) else {
-                    continue;
-                };
-                let amt = env.amount.clamp(0.0, 1.0);
-                if amt <= 1e-5 {
-                    continue;
-                }
-                is_ducked = true;
-                let rule_gain = (1.0 - (1.0 - rule.duck_gain) * amt).clamp(0.0, 1.0);
-                gain_multiplier = gain_multiplier.min(rule_gain);
-
-                if let Some(target_lpf) = rule.duck_lowpass_hz {
-                    let clean_target = target_lpf.clamp(MIN_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ);
-                    let ratio = (clean_target / DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ).clamp(1e-4, 1.0);
-                    let blended_lpf = (DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ * ratio.powf(amt))
-                        .clamp(clean_target, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ);
-                    lowpass_cutoff_hz = lowpass_cutoff_hz.min(blended_lpf);
-                }
+        let mut next = [BusDuckingBusState::default(); 4];
+        for (name, rule) in &self.rules {
+            if !rule.enabled {
+                continue;
             }
+            let Some(env) = self.envelopes.get(name.as_str()) else {
+                continue;
+            };
+            let amt = env.amount.clamp(0.0, 1.0);
+            if amt <= 1e-5 {
+                continue;
+            }
+            let state = &mut next[rule.target_bus.priority() as usize];
+            state.is_ducked = true;
+            let rule_gain = (1.0 - (1.0 - rule.duck_gain) * amt).clamp(0.0, 1.0);
+            state.gain_multiplier = state.gain_multiplier.min(rule_gain);
 
-            self.current.insert(
-                bus,
-                BusDuckingBusState {
-                    gain_multiplier,
-                    lowpass_cutoff_hz,
-                    is_ducked,
-                },
-            );
+            if let Some(target_lpf) = rule.duck_lowpass_hz {
+                let clean_target = target_lpf.clamp(MIN_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ);
+                let ratio = (clean_target / DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ).clamp(1e-4, 1.0);
+                let blended_lpf = (DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ * ratio.powf(amt))
+                    .clamp(clean_target, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ);
+                state.lowpass_cutoff_hz = state.lowpass_cutoff_hz.min(blended_lpf);
+            }
+        }
+
+        self.current_by_bus = next;
+        for bus in AudioBus::ALL {
+            let state = next[bus.priority() as usize];
+            if let Some(slot) = self.current.get_mut(&bus) {
+                *slot = state;
+            } else {
+                self.current.insert(bus, state);
+            }
         }
     }
 }

@@ -55,7 +55,7 @@ pub use reverb::{
     AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
     DEFAULT_REVERB_SMOOTHING_SECS, MultiObstacleEvaluation, OcclusionSmoother, ReverbBlendResult,
     ReverbPresetParams, ReverbZone, ReverbZoneShape, ReverbZoneSmoother, aggregate_obstacles,
-    evaluate_reverb_zones,
+    evaluate_reverb_zones, evaluate_reverb_zones_with_scratch,
 };
 pub use reverb_zones::{
     DEFAULT_REVERB_ZONE_SMOOTHING_SECS, MAX_REVERB_ZONE_SMOOTHING_SECS, ReverbZoneBounds,

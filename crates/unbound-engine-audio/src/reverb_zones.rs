@@ -293,7 +293,7 @@ struct ReverbZoneMixerPieSnapshot {
     smoothing_time_secs: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ReverbZoneMixer {
     zones: BTreeMap<u64, ReverbZoneEntry>,
     fallback: ReverbPresetParams,
@@ -304,6 +304,21 @@ pub struct ReverbZoneMixer {
     total_weight: f32,
     smoothing_time_secs: f32,
     pie_snapshot: Option<ReverbZoneMixerPieSnapshot>,
+    eval_scratch: Vec<(i32, u64, f32, ReverbPresetParams)>,
+}
+
+impl PartialEq for ReverbZoneMixer {
+    fn eq(&self, other: &Self) -> bool {
+        self.zones == other.zones
+            && self.fallback == other.fallback
+            && self.current == other.current
+            && self.target == other.target
+            && self.dominant_zone_id == other.dominant_zone_id
+            && self.active_zone_count == other.active_zone_count
+            && self.total_weight == other.total_weight
+            && self.smoothing_time_secs == other.smoothing_time_secs
+            && self.pie_snapshot == other.pie_snapshot
+    }
 }
 
 impl Default for ReverbZoneMixer {
@@ -330,6 +345,7 @@ impl ReverbZoneMixer {
             total_weight: 0.0,
             smoothing_time_secs: clean_tau,
             pie_snapshot: None,
+            eval_scratch: Vec::new(),
         }
     }
 
@@ -413,127 +429,31 @@ impl ReverbZoneMixer {
 
     #[must_use]
     pub fn evaluate_at(&self, listener_position: Vec3) -> ReverbZoneMixSample {
-        let clean_fallback = self.fallback.sanitized();
-        if !listener_position.is_finite() {
-            return ReverbZoneMixSample {
-                wet_mix: clean_fallback.wet_mix,
-                decay_secs: clean_fallback.decay_secs,
-                params: clean_fallback,
-                dominant_zone_id: None,
-                active_zone_count: 0,
-                total_weight: 0.0,
-                sanitized_input: true,
-            };
-        }
+        let mut contributors = Vec::new();
+        self.evaluate_at_with_scratch(listener_position, &mut contributors)
+    }
 
-        let mut contributors: Vec<(i32, u64, f32, ReverbPresetParams)> = Vec::new();
-        for zone in self.zones.values() {
-            let weight = zone.evaluate_weight(listener_position);
-            if weight.is_finite() && weight > 0.0 {
-                contributors.push((zone.priority, zone.zone_id, weight, zone.preset.sanitized()));
-            }
-        }
+    #[must_use]
+    pub fn evaluate_at_mut(&mut self, listener_position: Vec3) -> ReverbZoneMixSample {
+        evaluate_zones_with_scratch(
+            &self.zones,
+            self.fallback,
+            listener_position,
+            &mut self.eval_scratch,
+        )
+    }
 
-        if contributors.is_empty() {
-            return ReverbZoneMixSample {
-                wet_mix: clean_fallback.wet_mix,
-                decay_secs: clean_fallback.decay_secs,
-                params: clean_fallback,
-                dominant_zone_id: None,
-                active_zone_count: 0,
-                total_weight: 0.0,
-                sanitized_input: false,
-            };
-        }
-
-        contributors.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-
-        let mut remaining_budget = 1.0_f64;
-        let mut wet_mix = 0.0_f64;
-        let mut decay_secs = 0.0_f64;
-        let mut damping = 0.0_f64;
-        let mut pre_delay_ms = 0.0_f64;
-        let mut early_reflections_gain = 0.0_f64;
-        let mut room_size = 0.0_f64;
-        let mut dominant: Option<(f64, i32, u64)> = None;
-
-        let mut idx = 0;
-        while idx < contributors.len() && remaining_budget > 1e-6 {
-            let tier_priority = contributors[idx].0;
-            let mut tier_end = idx + 1;
-            while tier_end < contributors.len() && contributors[tier_end].0 == tier_priority {
-                tier_end += 1;
-            }
-
-            let tier_slice = &contributors[idx..tier_end];
-            let tier_weight_sum: f64 = tier_slice.iter().map(|entry| f64::from(entry.2)).sum();
-            if tier_weight_sum > 1e-9 {
-                let tier_coverage = tier_weight_sum.min(1.0);
-                let tier_share = remaining_budget * tier_coverage;
-                remaining_budget = (remaining_budget - tier_share).max(0.0);
-
-                for &(priority, zone_id, raw_weight, preset) in tier_slice {
-                    let effective = tier_share * (f64::from(raw_weight) / tier_weight_sum);
-                    wet_mix += f64::from(preset.wet_mix) * effective;
-                    decay_secs += f64::from(preset.decay_secs) * effective;
-                    damping += f64::from(preset.damping) * effective;
-                    pre_delay_ms += f64::from(preset.pre_delay_ms) * effective;
-                    early_reflections_gain += f64::from(preset.early_reflections_gain) * effective;
-                    room_size += f64::from(preset.room_size) * effective;
-
-                    let replace_dominant = match dominant {
-                        None => true,
-                        Some((best_w, best_p, best_id)) => match effective.total_cmp(&best_w) {
-                            Ordering::Greater => true,
-                            Ordering::Less => false,
-                            Ordering::Equal => {
-                                priority > best_p || (priority == best_p && zone_id < best_id)
-                            }
-                        },
-                    };
-                    if replace_dominant {
-                        dominant = Some((effective, priority, zone_id));
-                    }
-                }
-            }
-
-            idx = tier_end;
-        }
-
-        let total_weight = (1.0 - remaining_budget).clamp(0.0, 1.0) as f32;
-        if remaining_budget > 0.0 {
-            wet_mix += f64::from(clean_fallback.wet_mix) * remaining_budget;
-            decay_secs += f64::from(clean_fallback.decay_secs) * remaining_budget;
-            damping += f64::from(clean_fallback.damping) * remaining_budget;
-            pre_delay_ms += f64::from(clean_fallback.pre_delay_ms) * remaining_budget;
-            early_reflections_gain +=
-                f64::from(clean_fallback.early_reflections_gain) * remaining_budget;
-            room_size += f64::from(clean_fallback.room_size) * remaining_budget;
-        }
-
-        let params = ReverbPresetParams {
-            wet_mix: wet_mix as f32,
-            decay_secs: decay_secs as f32,
-            damping: damping as f32,
-            pre_delay_ms: pre_delay_ms as f32,
-            early_reflections_gain: early_reflections_gain as f32,
-            room_size: room_size as f32,
-        }
-        .sanitized();
-
-        ReverbZoneMixSample {
-            wet_mix: params.wet_mix,
-            decay_secs: params.decay_secs,
-            params,
-            dominant_zone_id: dominant.map(|(_, _, id)| id),
-            active_zone_count: contributors.len(),
-            total_weight,
-            sanitized_input: false,
-        }
+    #[must_use]
+    pub fn evaluate_at_with_scratch(
+        &self,
+        listener_position: Vec3,
+        contributors: &mut Vec<(i32, u64, f32, ReverbPresetParams)>,
+    ) -> ReverbZoneMixSample {
+        evaluate_zones_with_scratch(&self.zones, self.fallback, listener_position, contributors)
     }
 
     pub fn step(&mut self, listener_position: Vec3, dt_secs: f32) -> ReverbZoneMixSample {
-        let evaluated = self.evaluate_at(listener_position);
+        let evaluated = self.evaluate_at_mut(listener_position);
         let dt_bad = !dt_secs.is_finite() || dt_secs < 0.0;
 
         self.target = evaluated.params;
@@ -628,6 +548,131 @@ impl PieParticipant for ReverbZoneMixer {
 
     fn state_hash(&self) -> [u8; 32] {
         self.state_hash_blake3()
+    }
+}
+
+fn evaluate_zones_with_scratch(
+    zones: &BTreeMap<u64, ReverbZoneEntry>,
+    fallback: ReverbPresetParams,
+    listener_position: Vec3,
+    contributors: &mut Vec<(i32, u64, f32, ReverbPresetParams)>,
+) -> ReverbZoneMixSample {
+    contributors.clear();
+    let clean_fallback = fallback.sanitized();
+    if !listener_position.is_finite() {
+        return ReverbZoneMixSample {
+            wet_mix: clean_fallback.wet_mix,
+            decay_secs: clean_fallback.decay_secs,
+            params: clean_fallback,
+            dominant_zone_id: None,
+            active_zone_count: 0,
+            total_weight: 0.0,
+            sanitized_input: true,
+        };
+    }
+
+    for zone in zones.values() {
+        let weight = zone.evaluate_weight(listener_position);
+        if weight.is_finite() && weight > 0.0 {
+            contributors.push((zone.priority, zone.zone_id, weight, zone.preset.sanitized()));
+        }
+    }
+
+    if contributors.is_empty() {
+        return ReverbZoneMixSample {
+            wet_mix: clean_fallback.wet_mix,
+            decay_secs: clean_fallback.decay_secs,
+            params: clean_fallback,
+            dominant_zone_id: None,
+            active_zone_count: 0,
+            total_weight: 0.0,
+            sanitized_input: false,
+        };
+    }
+
+    contributors.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut remaining_budget = 1.0_f64;
+    let mut wet_mix = 0.0_f64;
+    let mut decay_secs = 0.0_f64;
+    let mut damping = 0.0_f64;
+    let mut pre_delay_ms = 0.0_f64;
+    let mut early_reflections_gain = 0.0_f64;
+    let mut room_size = 0.0_f64;
+    let mut dominant: Option<(f64, i32, u64)> = None;
+
+    let mut idx = 0;
+    while idx < contributors.len() && remaining_budget > 1e-6 {
+        let tier_priority = contributors[idx].0;
+        let mut tier_end = idx + 1;
+        while tier_end < contributors.len() && contributors[tier_end].0 == tier_priority {
+            tier_end += 1;
+        }
+
+        let tier_slice = &contributors[idx..tier_end];
+        let tier_weight_sum: f64 = tier_slice.iter().map(|entry| f64::from(entry.2)).sum();
+        if tier_weight_sum > 1e-9 {
+            let tier_coverage = tier_weight_sum.min(1.0);
+            let tier_share = remaining_budget * tier_coverage;
+            remaining_budget = (remaining_budget - tier_share).max(0.0);
+
+            for &(priority, zone_id, raw_weight, preset) in tier_slice {
+                let effective = tier_share * (f64::from(raw_weight) / tier_weight_sum);
+                wet_mix += f64::from(preset.wet_mix) * effective;
+                decay_secs += f64::from(preset.decay_secs) * effective;
+                damping += f64::from(preset.damping) * effective;
+                pre_delay_ms += f64::from(preset.pre_delay_ms) * effective;
+                early_reflections_gain += f64::from(preset.early_reflections_gain) * effective;
+                room_size += f64::from(preset.room_size) * effective;
+
+                let replace_dominant = match dominant {
+                    None => true,
+                    Some((best_w, best_p, best_id)) => match effective.total_cmp(&best_w) {
+                        Ordering::Greater => true,
+                        Ordering::Less => false,
+                        Ordering::Equal => {
+                            priority > best_p || (priority == best_p && zone_id < best_id)
+                        }
+                    },
+                };
+                if replace_dominant {
+                    dominant = Some((effective, priority, zone_id));
+                }
+            }
+        }
+
+        idx = tier_end;
+    }
+
+    let total_weight = (1.0 - remaining_budget).clamp(0.0, 1.0) as f32;
+    if remaining_budget > 0.0 {
+        wet_mix += f64::from(clean_fallback.wet_mix) * remaining_budget;
+        decay_secs += f64::from(clean_fallback.decay_secs) * remaining_budget;
+        damping += f64::from(clean_fallback.damping) * remaining_budget;
+        pre_delay_ms += f64::from(clean_fallback.pre_delay_ms) * remaining_budget;
+        early_reflections_gain +=
+            f64::from(clean_fallback.early_reflections_gain) * remaining_budget;
+        room_size += f64::from(clean_fallback.room_size) * remaining_budget;
+    }
+
+    let params = ReverbPresetParams {
+        wet_mix: wet_mix as f32,
+        decay_secs: decay_secs as f32,
+        damping: damping as f32,
+        pre_delay_ms: pre_delay_ms as f32,
+        early_reflections_gain: early_reflections_gain as f32,
+        room_size: room_size as f32,
+    }
+    .sanitized();
+
+    ReverbZoneMixSample {
+        wet_mix: params.wet_mix,
+        decay_secs: params.decay_secs,
+        params,
+        dominant_zone_id: dominant.map(|(_, _, id)| id),
+        active_zone_count: contributors.len(),
+        total_weight,
+        sanitized_input: false,
     }
 }
 
