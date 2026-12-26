@@ -264,7 +264,12 @@ impl StressRunner for ExternalCommandRunner {
             start,
             ctx.timeout_secs.map(Duration::from_secs),
         )
-        .map_err(|err| format!("failed waiting for external runner `{}`: {err}", self.program))?;
+        .map_err(|err| {
+            format!(
+                "failed waiting for external runner `{}`: {err}",
+                self.program
+            )
+        })?;
 
         let wall_elapsed_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
         let stdout_bytes = join_pipe_reader(stdout_handle);
@@ -326,7 +331,10 @@ impl StressRunner for ExternalCommandRunner {
 
         if !exit_status.success() {
             let mut detail = if let Some(sig) = signal {
-                format!("external runner `{}` terminated by signal {sig}", self.program)
+                format!(
+                    "external runner `{}` terminated by signal {sig}",
+                    self.program
+                )
             } else if let Some(code) = exit_code {
                 format!("external runner `{}` exited with code {code}", self.program)
             } else {

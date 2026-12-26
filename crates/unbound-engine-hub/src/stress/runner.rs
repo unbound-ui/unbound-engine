@@ -248,7 +248,10 @@ pub fn run_stress_matrix_with_runner(
     let mut crashed_seeds = 0_usize;
     let mut timed_out_seeds = 0_usize;
     let mut status_counts: BTreeMap<String, usize> = BTreeMap::from([
-        (String::from(SeedExecutionStatus::AssertionFailed.as_str()), 0),
+        (
+            String::from(SeedExecutionStatus::AssertionFailed.as_str()),
+            0,
+        ),
         (String::from(SeedExecutionStatus::Crashed.as_str()), 0),
         (String::from(SeedExecutionStatus::Desynced.as_str()), 0),
         (String::from(SeedExecutionStatus::Ok.as_str()), 0),
@@ -442,10 +445,10 @@ fn execute_single_seed(
     };
 
     let staging_replay = if record_replay {
-        config
-            .repro_dir
-            .as_ref()
-            .map(|dir| dir.join(".staging").join(format!("seed_{seed:016x}.replay")))
+        config.repro_dir.as_ref().map(|dir| {
+            dir.join(".staging")
+                .join(format!("seed_{seed:016x}.replay"))
+        })
     } else {
         None
     };
@@ -711,7 +714,10 @@ impl StressMatrixReport {
         );
 
         let summary_json = JsonValue::object([
-            ("crashed_seeds", JsonValue::usize(self.summary.crashed_seeds)),
+            (
+                "crashed_seeds",
+                JsonValue::usize(self.summary.crashed_seeds),
+            ),
             (
                 "determinism_failures",
                 JsonValue::usize(self.summary.determinism_failures),
@@ -845,12 +851,13 @@ impl StressMatrixReport {
             .collect();
 
         let dumped_json = dumped_replays_to_json(&self.dumped_replays);
-        let crash_bundles_json = JsonValue::object(self.crash_bundles.iter().map(|(seed, list)| {
-            (
-                seed.to_string(),
-                JsonValue::Array(list.iter().map(crash_bundle_to_json).collect()),
-            )
-        }));
+        let crash_bundles_json =
+            JsonValue::object(self.crash_bundles.iter().map(|(seed, list)| {
+                (
+                    seed.to_string(),
+                    JsonValue::Array(list.iter().map(crash_bundle_to_json).collect()),
+                )
+            }));
 
         JsonValue::object([
             ("command", JsonValue::string("stress run")),

@@ -824,8 +824,11 @@ fn runner_contract_v2_isolates_crash_timeout_desync_and_assertion_while_completi
     fs::create_dir_all(&replay_fixture_dir).expect("mkdir replay_fixtures");
     for seed in [1_u64, 4, 5, 6] {
         let bytes = build_replay_with_frames(seed, "mock-v2-suite", 20);
-        fs::write(replay_fixture_dir.join(format!("seed_{seed}.replay")), bytes)
-            .expect("write fixture replay");
+        fs::write(
+            replay_fixture_dir.join(format!("seed_{seed}.replay")),
+            bytes,
+        )
+        .expect("write fixture replay");
     }
 
     let script_path = write_mock_v2_runner_script(root, &crash_template, &replay_fixture_dir);
@@ -998,8 +1001,11 @@ fn stress_run_cli_completes_matrix_on_single_seed_crash_and_writes_full_json_rep
     fs::create_dir_all(&replay_fixture_dir).expect("mkdir replay_fixtures");
     for seed in [1_u64, 4] {
         let bytes = build_replay_with_frames(seed, "mock-v2-suite", 20);
-        fs::write(replay_fixture_dir.join(format!("seed_{seed}.replay")), bytes)
-            .expect("write fixture replay");
+        fs::write(
+            replay_fixture_dir.join(format!("seed_{seed}.replay")),
+            bytes,
+        )
+        .expect("write fixture replay");
     }
 
     let script_path = write_mock_v2_runner_script(root, &crash_template, &replay_fixture_dir);

@@ -984,6 +984,14 @@ mod tests {
         };
         let (rep_a, _) =
             run_stress_matrix_with_runner(&config, &FaultInjectingRunner).expect("run a");
+        let (rep_a2, _) = run_stress_matrix_with_runner(
+            &StressMatrixConfig {
+                seeds: vec![1, 2, 3, 4],
+                ..config.clone()
+            },
+            &FaultInjectingRunner,
+        )
+        .expect("run a2");
         let (rep_b, _) = run_stress_matrix_with_runner(
             &StressMatrixConfig {
                 workers: 1,
@@ -1007,6 +1015,8 @@ mod tests {
         assert_eq!(rep_a.crash_bundles.len(), 1);
         assert!(rep_a.crash_bundles.contains_key(&2));
         assert_eq!(rep_a.matrix_hash, rep_b.matrix_hash);
-        assert_eq!(rep_a.to_json_string(), rep_b.to_json_string());
+        assert_eq!(rep_a.seeds, rep_b.seeds);
+        assert_eq!(rep_a.crash_bundles, rep_b.crash_bundles);
+        assert_eq!(rep_a.to_json_string(), rep_a2.to_json_string());
     }
 }
