@@ -1,5 +1,6 @@
 mod layer_mask_and_material_handle;
 mod r4_thin_bridge;
+mod r5_thin_bridge;
 mod thin_boundary_guard;
 mod viewport_strategy_and_parts;
 mod w5_lights;

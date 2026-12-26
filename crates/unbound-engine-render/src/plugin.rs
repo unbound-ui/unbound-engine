@@ -46,6 +46,7 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
         vb.clear_r1_state();
         vb.clear_r2_state();
         vb.clear_r4_state();
+        vb.clear_r5_state();
     }
     if let Some(retained) = resources.get_mut::<RetainedRenderWorld>() {
         if let Some(ref vb) = bridge {
@@ -128,6 +129,8 @@ pub fn render_extract_system(ctx: &mut SystemContext<'_>) {
             retained.set_host_r2_pushed(r2_pushed);
             let r4_pushed = vb.sync_r4_from_retained(retained);
             retained.set_host_r4_pushed(r4_pushed);
+            let r5_pushed = vb.sync_r5_from_retained(retained);
+            retained.set_host_r5_pushed(r5_pushed);
             stats = *retained.last_stats();
             if let Some(cam_state) = primary_camera_state {
                 vb.set_camera(Some(cam_state));
