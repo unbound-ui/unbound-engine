@@ -283,6 +283,17 @@ pub fn sanitize_attenuation_rolloff(rolloff: f32) -> f32 {
     }
 }
 
+#[must_use]
+pub fn evaluate_distance_attenuation(
+    distance: f32,
+    min_distance: f32,
+    max_distance: f32,
+    curve: AttenuationCurve,
+    rolloff: f32,
+) -> f32 {
+    curve.compute_gain_with_rolloff(distance, min_distance, max_distance, rolloff)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpatialAttenuationProfile {
     pub min_distance: f32,
@@ -421,5 +432,96 @@ impl SpatialAttenuationPreset {
     #[must_use]
     pub fn to_spatial_params(self, position: Vec3) -> SpatialAudioParams {
         self.profile().to_spatial_params(position)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use unbound_engine_core::Vec3;
+
+    use crate::command::AttenuationCurve;
+
+    use super::{DopplerConfig, compute_doppler_pitch, evaluate_distance_attenuation};
+
+    #[test]
+    fn attenuation_curves_linear_logarithmic_and_inverse_square_guard_boundaries() {
+        let curves = [
+            AttenuationCurve::Linear,
+            AttenuationCurve::Logarithmic,
+            AttenuationCurve::InverseSquare,
+        ];
+        for curve in curves {
+            assert_eq!(
+                evaluate_distance_attenuation(0.0, 1.0, 20.0, curve, 1.0),
+                1.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(-5.0, 1.0, 20.0, curve, 1.0),
+                1.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(20.0, 1.0, 20.0, curve, 1.0),
+                0.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(1e30, 1.0, 20.0, curve, 1.0),
+                0.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(f32::NAN, 1.0, 20.0, curve, 1.0),
+                0.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(5.0, f32::NAN, 20.0, curve, 1.0),
+                0.0
+            );
+            assert_eq!(
+                evaluate_distance_attenuation(5.0, 1.0, f32::INFINITY, curve, 1.0),
+                0.0
+            );
+            let mid = evaluate_distance_attenuation(5.0, 1.0, 20.0, curve, f32::NAN);
+            assert!(mid.is_finite() && (0.0..=1.0).contains(&mid));
+        }
+
+        let inv_sq_mid =
+            evaluate_distance_attenuation(3.0, 1.0, 50.0, AttenuationCurve::InverseSquare, 1.0);
+        let inv_dist_mid =
+            evaluate_distance_attenuation(3.0, 1.0, 50.0, AttenuationCurve::InverseClamped, 1.0);
+        assert!(inv_sq_mid < inv_dist_mid);
+        assert!((inv_sq_mid - inv_dist_mid * inv_dist_mid).abs() < 1e-6);
+    }
+
+    #[test]
+    fn doppler_guards_zero_distance_extreme_distance_and_nan_inputs() {
+        let cfg = DopplerConfig::default();
+        let zero = compute_doppler_pitch(
+            Vec3::new(2.0, 3.0, 4.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(2.0, 3.0, 4.0),
+            Vec3::ZERO,
+            cfg,
+        );
+        assert_eq!(zero.pitch_scale, 1.0);
+        assert!(zero.pitch_scale.is_finite());
+
+        let nan_pos = compute_doppler_pitch(
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            cfg,
+        );
+        assert_eq!(nan_pos.pitch_scale, 1.0);
+        assert!(nan_pos.sanitized);
+
+        let far = compute_doppler_pitch(
+            Vec3::new(1e30, 0.0, 0.0),
+            Vec3::new(-50.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            cfg,
+        );
+        assert!(far.pitch_scale.is_finite());
+        assert!((cfg.min_pitch..=cfg.max_pitch).contains(&far.pitch_scale));
     }
 }

@@ -3,8 +3,8 @@ use std::fmt;
 use std::sync::Mutex;
 
 use unbound_engine_core::{
-    Blake3Hasher, DeterministicRng, EngineApp, PieParticipant, Plugin, Stage, System,
-    SystemContext, Vec3,
+    Blake3Hasher, DeterministicRng, EngineApp, HashLayer, PieParticipant, Plugin, Stage, System,
+    SystemContext, TimeMachineError, TimeMachineParticipant, Vec3,
 };
 
 use crate::AudioMixerState;
@@ -21,7 +21,8 @@ use crate::command::{
 use crate::ducking::{BusDuckingBusState, BusDuckingController, BusDuckingPreset, BusDuckingRule};
 use crate::is_headless_ci_environment;
 use crate::priority_group::{
-    PriorityGroupDecision, PriorityGroupPolicy, VoicePriorityGroupController,
+    PriorityGroupDecision, PriorityGroupPolicy, VoiceConcurrencyPolicy,
+    VoicePriorityGroupController,
 };
 use crate::reverb::{
     AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
@@ -205,7 +206,7 @@ pub struct AudioPieSnapshot {
 }
 
 const PIE_SNAPSHOT_CODEC_MAGIC: [u8; 4] = *b"UATM";
-const PIE_SNAPSHOT_CODEC_VERSION: u16 = 1;
+const PIE_SNAPSHOT_CODEC_VERSION: u16 = 2;
 
 impl AudioPieSnapshot {
     #[must_use]
@@ -1098,6 +1099,10 @@ impl AudioService {
         self.priority_groups.register_group(policy)
     }
 
+    pub fn register_concurrency_policy(&mut self, policy: VoiceConcurrencyPolicy) -> bool {
+        self.register_priority_group(policy)
+    }
+
     pub fn remove_priority_group(&mut self, name: &str) -> bool {
         self.priority_groups.remove_group(name)
     }
@@ -1676,88 +1681,95 @@ impl AudioService {
         {
             self.telemetry.record_sanitized_input();
         }
-        let (spatial_gain, occlusion_state, doppler_pitch_scale) = match request.spatial {
-            Some(spatial) => {
-                if spatial.has_malformed_params() || !self.listener.position.is_finite() {
-                    self.telemetry.record_malformed_spatial();
-                }
-                let Some(clean_spatial) = spatial.sanitized() else {
-                    self.telemetry.culled_by_distance =
-                        self.telemetry.culled_by_distance.saturating_add(1);
-                    return Ok(AudioPlayOutcome::Skipped(
-                        AudioRejectionReason::CulledByDistance,
-                    ));
-                };
-                let mut listeners = Vec::with_capacity(1 + self.secondary_listeners.len());
-                listeners.push((0_u32, self.listener));
-                for (&id, &state) in &self.secondary_listeners {
-                    listeners.push((id, state));
-                }
-                let Some(multi_eval) = evaluate_multi_listener_spatial_gain(
-                    &clean_spatial,
-                    &listeners,
-                    request.occlusion,
-                ) else {
-                    self.telemetry.culled_by_distance =
-                        self.telemetry.culled_by_distance.saturating_add(1);
-                    return Ok(AudioPlayOutcome::Skipped(
-                        AudioRejectionReason::CulledByDistance,
-                    ));
-                };
-                let listener_pos = if multi_eval.listener_id == 0 {
-                    self.listener.position
-                } else {
-                    self.secondary_listeners
-                        .get(&multi_eval.listener_id)
-                        .map_or(self.listener.position, |s| s.position)
-                };
-                let listener_vel = if multi_eval.listener_id == 0 {
-                    self.listener_velocity
-                } else {
-                    Vec3::ZERO
-                };
-                let doppler_scale =
-                    if request.source_velocity.is_some() || listener_vel != Vec3::ZERO {
-                        let doppler = compute_doppler_pitch(
-                            clean_spatial.position,
-                            request.source_velocity.unwrap_or(Vec3::ZERO),
-                            listener_pos,
-                            listener_vel,
-                            self.doppler_config,
-                        );
-                        if doppler.sanitized {
-                            self.telemetry.record_sanitized_input();
-                        }
-                        doppler.pitch_scale
-                    } else {
-                        1.0
+        let (spatial_gain, occlusion_state, doppler_pitch_scale, spatial_distance) =
+            match request.spatial {
+                Some(spatial) => {
+                    if spatial.has_malformed_params() || !self.listener.position.is_finite() {
+                        self.telemetry.record_malformed_spatial();
+                    }
+                    let Some(clean_spatial) = spatial.sanitized() else {
+                        self.telemetry.culled_by_distance =
+                            self.telemetry.culled_by_distance.saturating_add(1);
+                        return Ok(AudioPlayOutcome::Skipped(
+                            AudioRejectionReason::CulledByDistance,
+                        ));
                     };
-                let eval = multi_eval.evaluation;
-                let state = request.occlusion.map(|_| AudioOcclusionState {
-                    occlusion_factor: eval.occlusion_factor,
-                    occlusion_gain: eval.occlusion_gain,
-                    suggested_lpf_cutoff_hz: eval.suggested_lpf_cutoff_hz,
-                });
-                (eval.combined_gain, state, doppler_scale)
-            }
-            None => match request.occlusion {
-                Some(occ) => {
-                    let clean = occ.sanitized();
-                    let occ_gain = clean.evaluate_gain_scale();
-                    let lpf_hz = clean.evaluate_lpf_cutoff_hz();
+                    let mut listeners = Vec::with_capacity(1 + self.secondary_listeners.len());
+                    listeners.push((0_u32, self.listener));
+                    for (&id, &state) in &self.secondary_listeners {
+                        listeners.push((id, state));
+                    }
+                    let Some(multi_eval) = evaluate_multi_listener_spatial_gain(
+                        &clean_spatial,
+                        &listeners,
+                        request.occlusion,
+                    ) else {
+                        self.telemetry.culled_by_distance =
+                            self.telemetry.culled_by_distance.saturating_add(1);
+                        return Ok(AudioPlayOutcome::Skipped(
+                            AudioRejectionReason::CulledByDistance,
+                        ));
+                    };
+                    let listener_pos = if multi_eval.listener_id == 0 {
+                        self.listener.position
+                    } else {
+                        self.secondary_listeners
+                            .get(&multi_eval.listener_id)
+                            .map_or(self.listener.position, |s| s.position)
+                    };
+                    let listener_vel = if multi_eval.listener_id == 0 {
+                        self.listener_velocity
+                    } else {
+                        Vec3::ZERO
+                    };
+                    let doppler_scale =
+                        if request.source_velocity.is_some() || listener_vel != Vec3::ZERO {
+                            let doppler = compute_doppler_pitch(
+                                clean_spatial.position,
+                                request.source_velocity.unwrap_or(Vec3::ZERO),
+                                listener_pos,
+                                listener_vel,
+                                self.doppler_config,
+                            );
+                            if doppler.sanitized {
+                                self.telemetry.record_sanitized_input();
+                            }
+                            doppler.pitch_scale
+                        } else {
+                            1.0
+                        };
+                    let eval = multi_eval.evaluation;
+                    let state = request.occlusion.map(|_| AudioOcclusionState {
+                        occlusion_factor: eval.occlusion_factor,
+                        occlusion_gain: eval.occlusion_gain,
+                        suggested_lpf_cutoff_hz: eval.suggested_lpf_cutoff_hz,
+                    });
                     (
-                        occ_gain,
-                        Some(AudioOcclusionState {
-                            occlusion_factor: clean.occlusion,
-                            occlusion_gain: occ_gain,
-                            suggested_lpf_cutoff_hz: lpf_hz,
-                        }),
-                        1.0,
+                        eval.combined_gain,
+                        state,
+                        doppler_scale,
+                        Some(multi_eval.distance),
                     )
                 }
-                None => (1.0, None, 1.0),
-            },
-        };
+                None => match request.occlusion {
+                    Some(occ) => {
+                        let clean = occ.sanitized();
+                        let occ_gain = clean.evaluate_gain_scale();
+                        let lpf_hz = clean.evaluate_lpf_cutoff_hz();
+                        (
+                            occ_gain,
+                            Some(AudioOcclusionState {
+                                occlusion_factor: clean.occlusion,
+                                occlusion_gain: occ_gain,
+                                suggested_lpf_cutoff_hz: lpf_hz,
+                            }),
+                            1.0,
+                            None,
+                        )
+                    }
+                    None => (1.0, None, 1.0, None),
+                },
+            };
         let occlusion_factor = occlusion_state.map_or(0.0, |state| state.occlusion_factor);
         let base_lpf_cutoff_hz = match occlusion_state {
             Some(state) => state.suggested_lpf_cutoff_hz,
@@ -1794,10 +1806,12 @@ impl AudioService {
         }
 
         let pending_group_commit = if let Some(ref group_name) = request.priority_group {
-            match self
-                .priority_groups
-                .check_admission(group_name, request.voice_priority, sim_tick)
-            {
+            match self.priority_groups.check_admission_with_distance(
+                group_name,
+                request.voice_priority,
+                spatial_distance,
+                sim_tick,
+            ) {
                 Some(PriorityGroupDecision::RejectCooldown { .. }) => {
                     self.telemetry.dropped_by_group_cooldown =
                         self.telemetry.dropped_by_group_cooldown.saturating_add(1);
@@ -1960,10 +1974,11 @@ impl AudioService {
                 .max(1.0) as u64;
                 Some(sim_tick.saturating_add(ticks))
             };
-            self.priority_groups.commit_voice(
+            self.priority_groups.commit_voice_with_distance(
                 voice_id,
                 &group_name,
                 resolved_priority,
+                spatial_distance,
                 sim_tick,
                 expires_at_tick,
                 victim_voice_id,
@@ -2363,6 +2378,25 @@ impl PieParticipant for AudioService {
         hasher.write_bytes(&self.priority_groups.state_hash());
         hasher.write_bytes(&self.ducking.blake3_hash());
         hasher.finalize()
+    }
+}
+
+impl TimeMachineParticipant for AudioService {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Animation
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        self.export_time_machine_bytes()
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        self.import_time_machine_bytes(bytes).map_err(|err| {
+            TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: err.to_string(),
+            }
+        })
     }
 }
 

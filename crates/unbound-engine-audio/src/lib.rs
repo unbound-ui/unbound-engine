@@ -48,7 +48,8 @@ pub use occlusion::{
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
 pub use priority_group::{
     ActiveGroupVoice, DEFAULT_PRIORITY_GROUP_FADE_OUT_MS, PriorityGroupAllocation,
-    PriorityGroupDecision, PriorityGroupPolicy, VoicePriorityGroupController,
+    PriorityGroupDecision, PriorityGroupPolicy, VoiceConcurrencyPolicy, VoicePreemptionStrategy,
+    VoicePriorityGroupController,
 };
 pub use reverb::{
     AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
@@ -75,7 +76,7 @@ pub use spatial::{
     MAX_ALLOWED_DOPPLER_PITCH, MAX_ATTENUATION_ROLLOFF, MAX_DOPPLER_FACTOR, MAX_SPEED_OF_SOUND_MPS,
     MIN_ALLOWED_DOPPLER_PITCH, MIN_ATTENUATION_ROLLOFF, MIN_SPEED_OF_SOUND_MPS,
     SpatialAttenuationPreset, SpatialAttenuationProfile, compute_doppler_pitch,
-    sanitize_attenuation_rolloff,
+    evaluate_distance_attenuation, sanitize_attenuation_rolloff,
 };
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,

@@ -6,6 +6,41 @@ use crate::backend::AudioError;
 
 pub const DEFAULT_PRIORITY_GROUP_FADE_OUT_MS: u32 = 15;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VoicePreemptionStrategy {
+    #[default]
+    LowestPriority,
+    Oldest,
+    Farthest,
+    LowestPriorityThenFarthest,
+}
+
+impl VoicePreemptionStrategy {
+    #[must_use]
+    pub const fn to_wire(self) -> u8 {
+        match self {
+            Self::LowestPriority => 0,
+            Self::Oldest => 1,
+            Self::Farthest => 2,
+            Self::LowestPriorityThenFarthest => 3,
+        }
+    }
+
+    pub fn from_wire(tag: u8) -> Result<Self, AudioError> {
+        match tag {
+            0 => Ok(Self::LowestPriority),
+            1 => Ok(Self::Oldest),
+            2 => Ok(Self::Farthest),
+            3 => Ok(Self::LowestPriorityThenFarthest),
+            other => Err(AudioError::InvalidSnapshot {
+                reason: format!("invalid voice preemption strategy tag {other}"),
+            }),
+        }
+    }
+}
+
+pub type VoiceConcurrencyPolicy = PriorityGroupPolicy;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriorityGroupPolicy {
     pub name: String,
@@ -13,6 +48,7 @@ pub struct PriorityGroupPolicy {
     pub cooldown_ticks: u64,
     pub default_priority: i32,
     pub fade_out_ms: u32,
+    pub preemption: VoicePreemptionStrategy,
 }
 
 impl PriorityGroupPolicy {
@@ -29,12 +65,19 @@ impl PriorityGroupPolicy {
             cooldown_ticks,
             default_priority,
             fade_out_ms: DEFAULT_PRIORITY_GROUP_FADE_OUT_MS,
+            preemption: VoicePreemptionStrategy::LowestPriority,
         }
     }
 
     #[must_use]
     pub const fn with_fade_out_ms(mut self, fade_out_ms: u32) -> Self {
         self.fade_out_ms = fade_out_ms;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_preemption(mut self, preemption: VoicePreemptionStrategy) -> Self {
+        self.preemption = preemption;
         self
     }
 
@@ -57,6 +100,7 @@ impl PriorityGroupPolicy {
             cooldown_ticks: self.cooldown_ticks,
             default_priority: self.default_priority,
             fade_out_ms: self.fade_out_ms.clamp(1, 500),
+            preemption: self.preemption,
         })
     }
 }
@@ -68,6 +112,14 @@ pub struct ActiveGroupVoice {
     pub priority: i32,
     pub started_tick: u64,
     pub expires_at_tick: Option<u64>,
+    pub distance_bits: Option<u32>,
+}
+
+impl ActiveGroupVoice {
+    #[must_use]
+    pub fn distance(&self) -> Option<f32> {
+        self.distance_bits.map(f32::from_bits)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +253,17 @@ impl VoicePriorityGroupController {
         priority_override: Option<i32>,
         current_tick: u64,
     ) -> Option<PriorityGroupDecision> {
+        self.check_admission_with_distance(group, priority_override, None, current_tick)
+    }
+
+    #[must_use]
+    pub fn check_admission_with_distance(
+        &self,
+        group: &str,
+        priority_override: Option<i32>,
+        distance: Option<f32>,
+        current_tick: u64,
+    ) -> Option<PriorityGroupDecision> {
         let policy = self.policies.get(group)?;
         let resolved_priority = priority_override.unwrap_or(policy.default_priority);
 
@@ -224,11 +287,36 @@ impl VoicePriorityGroupController {
             });
         }
 
-        let victim = self
+        let incoming_distance_bits = canonical_distance_bits(distance);
+        let group_voices = self
             .active_voices
             .values()
-            .filter(|voice| voice.group == group)
-            .min_by_key(|voice| (voice.priority, voice.started_tick, voice.voice_id));
+            .filter(|voice| voice.group == group);
+
+        let victim = match policy.preemption {
+            VoicePreemptionStrategy::LowestPriority => group_voices
+                .min_by_key(|voice| (voice.priority, voice.started_tick, voice.voice_id)),
+            VoicePreemptionStrategy::Oldest => {
+                group_voices.min_by_key(|voice| (voice.started_tick, voice.voice_id))
+            }
+            VoicePreemptionStrategy::Farthest => group_voices.min_by_key(|voice| {
+                (
+                    distance_desc_key(voice.distance_bits),
+                    voice.started_tick,
+                    voice.voice_id,
+                )
+            }),
+            VoicePreemptionStrategy::LowestPriorityThenFarthest => {
+                group_voices.min_by_key(|voice| {
+                    (
+                        voice.priority,
+                        distance_desc_key(voice.distance_bits),
+                        voice.started_tick,
+                        voice.voice_id,
+                    )
+                })
+            }
+        };
 
         let Some(victim) = victim else {
             return Some(PriorityGroupDecision::Allow {
@@ -238,10 +326,41 @@ impl VoicePriorityGroupController {
             });
         };
 
-        if resolved_priority < victim.priority {
-            return Some(PriorityGroupDecision::RejectPriority {
-                lowest_active_priority: victim.priority,
-            });
+        match policy.preemption {
+            VoicePreemptionStrategy::LowestPriority => {
+                if resolved_priority < victim.priority {
+                    return Some(PriorityGroupDecision::RejectPriority {
+                        lowest_active_priority: victim.priority,
+                    });
+                }
+            }
+            VoicePreemptionStrategy::Oldest => {}
+            VoicePreemptionStrategy::Farthest => {
+                if let (Some(in_bits), Some(vic_bits)) =
+                    (incoming_distance_bits, victim.distance_bits)
+                    && in_bits > vic_bits
+                {
+                    return Some(PriorityGroupDecision::RejectPriority {
+                        lowest_active_priority: victim.priority,
+                    });
+                }
+            }
+            VoicePreemptionStrategy::LowestPriorityThenFarthest => {
+                if resolved_priority < victim.priority {
+                    return Some(PriorityGroupDecision::RejectPriority {
+                        lowest_active_priority: victim.priority,
+                    });
+                }
+                if resolved_priority == victim.priority
+                    && let (Some(in_bits), Some(vic_bits)) =
+                        (incoming_distance_bits, victim.distance_bits)
+                    && in_bits > vic_bits
+                {
+                    return Some(PriorityGroupDecision::RejectPriority {
+                        lowest_active_priority: victim.priority,
+                    });
+                }
+            }
         }
 
         Some(PriorityGroupDecision::Allow {
@@ -260,6 +379,28 @@ impl VoicePriorityGroupController {
         expires_at_tick: Option<u64>,
         evicted_voice_id: Option<u64>,
     ) {
+        self.commit_voice_with_distance(
+            voice_id,
+            group,
+            priority,
+            None,
+            current_tick,
+            expires_at_tick,
+            evicted_voice_id,
+        );
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub fn commit_voice_with_distance(
+        &mut self,
+        voice_id: u64,
+        group: &str,
+        priority: i32,
+        distance: Option<f32>,
+        current_tick: u64,
+        expires_at_tick: Option<u64>,
+        evicted_voice_id: Option<u64>,
+    ) {
         if let Some(victim_id) = evicted_voice_id {
             self.active_voices.remove(&victim_id);
         }
@@ -271,6 +412,7 @@ impl VoicePriorityGroupController {
                 priority,
                 started_tick: current_tick,
                 expires_at_tick,
+                distance_bits: canonical_distance_bits(distance),
             },
         );
         self.last_triggered_tick
@@ -285,8 +427,28 @@ impl VoicePriorityGroupController {
         current_tick: u64,
         duration_ticks: Option<u64>,
     ) -> Option<PriorityGroupAllocation> {
+        self.try_allocate_with_distance(
+            voice_id,
+            group,
+            priority_override,
+            None,
+            current_tick,
+            duration_ticks,
+        )
+    }
+
+    pub fn try_allocate_with_distance(
+        &mut self,
+        voice_id: u64,
+        group: &str,
+        priority_override: Option<i32>,
+        distance: Option<f32>,
+        current_tick: u64,
+        duration_ticks: Option<u64>,
+    ) -> Option<PriorityGroupAllocation> {
         let _ = self.reap_expired(current_tick);
-        let decision = self.check_admission(group, priority_override, current_tick)?;
+        let decision =
+            self.check_admission_with_distance(group, priority_override, distance, current_tick)?;
         match decision {
             PriorityGroupDecision::Allow {
                 victim_voice_id,
@@ -295,10 +457,11 @@ impl VoicePriorityGroupController {
             } => {
                 let expires_at_tick =
                     duration_ticks.map(|ticks| current_tick.saturating_add(ticks.max(1)));
-                self.commit_voice(
+                self.commit_voice_with_distance(
                     voice_id,
                     group,
                     resolved_priority,
+                    distance,
                     current_tick,
                     expires_at_tick,
                     victim_voice_id,
@@ -349,6 +512,7 @@ impl VoicePriorityGroupController {
             fnv_u64(&mut h, policy.cooldown_ticks);
             fnv_i32(&mut h, policy.default_priority);
             fnv_u32(&mut h, policy.fade_out_ms);
+            fnv_u8(&mut h, policy.preemption.to_wire());
         }
 
         fnv_u64(&mut h, self.active_voices.len() as u64);
@@ -361,6 +525,13 @@ impl VoicePriorityGroupController {
                 Some(end_tick) => {
                     fnv_u8(&mut h, 1);
                     fnv_u64(&mut h, end_tick);
+                }
+                None => fnv_u8(&mut h, 0),
+            }
+            match voice.distance_bits {
+                Some(bits) => {
+                    fnv_u8(&mut h, 1);
+                    fnv_u32(&mut h, bits);
                 }
                 None => fnv_u8(&mut h, 0),
             }
@@ -385,6 +556,7 @@ impl VoicePriorityGroupController {
             buf.extend_from_slice(&policy.cooldown_ticks.to_le_bytes());
             buf.extend_from_slice(&policy.default_priority.to_le_bytes());
             buf.extend_from_slice(&policy.fade_out_ms.to_le_bytes());
+            buf.push(policy.preemption.to_wire());
         }
 
         buf.extend_from_slice(&(self.active_voices.len() as u32).to_le_bytes());
@@ -397,6 +569,13 @@ impl VoicePriorityGroupController {
                 Some(t) => {
                     buf.push(1);
                     buf.extend_from_slice(&t.to_le_bytes());
+                }
+                None => buf.push(0),
+            }
+            match active.distance_bits {
+                Some(bits) => {
+                    buf.push(1);
+                    buf.extend_from_slice(&bits.to_le_bytes());
                 }
                 None => buf.push(0),
             }
@@ -423,12 +602,14 @@ impl VoicePriorityGroupController {
             let cooldown_ticks = pg_read_u64(cursor)?;
             let default_priority = pg_read_i32(cursor)?;
             let fade_out_ms = pg_read_u32(cursor)?;
+            let preemption = VoicePreemptionStrategy::from_wire(pg_read_u8(cursor)?)?;
             if let Some(clean) = (PriorityGroupPolicy {
                 name,
                 max_voices,
                 cooldown_ticks,
                 default_priority,
                 fade_out_ms,
+                preemption,
             })
             .sanitized()
             {
@@ -457,6 +638,15 @@ impl VoicePriorityGroupController {
                     });
                 }
             };
+            let distance_bits = match pg_read_u8(cursor)? {
+                0 => None,
+                1 => canonical_distance_bits(Some(f32::from_bits(pg_read_u32(cursor)?))),
+                other => {
+                    return Err(AudioError::InvalidSnapshot {
+                        reason: format!("invalid priority group distance tag {other}"),
+                    });
+                }
+            };
             if policies.contains_key(&group) {
                 active_voices.insert(
                     voice_id,
@@ -466,6 +656,7 @@ impl VoicePriorityGroupController {
                         priority,
                         started_tick,
                         expires_at_tick,
+                        distance_bits,
                     },
                 );
             }
@@ -573,6 +764,7 @@ impl PieParticipant for VoicePriorityGroupController {
             hasher.write_u64(policy.cooldown_ticks);
             hasher.write_i32(policy.default_priority);
             hasher.write_u32(policy.fade_out_ms);
+            hasher.write_u32(u32::from(policy.preemption.to_wire()));
         }
 
         hasher.write_u64(self.active_voices.len() as u64);
@@ -585,6 +777,13 @@ impl PieParticipant for VoicePriorityGroupController {
                 Some(end_tick) => {
                     hasher.write_bool(true);
                     hasher.write_u64(end_tick);
+                }
+                None => hasher.write_bool(false),
+            }
+            match voice.distance_bits {
+                Some(bits) => {
+                    hasher.write_bool(true);
+                    hasher.write_u32(bits);
                 }
                 None => hasher.write_bool(false),
             }
@@ -626,4 +825,97 @@ fn fnv_u64(state: &mut u64, value: u64) {
 fn fnv_str(state: &mut u64, text: &str) {
     fnv_u64(state, text.len() as u64);
     fnv_bytes(state, text.as_bytes());
+}
+
+fn canonical_distance_bits(distance: Option<f32>) -> Option<u32> {
+    distance.and_then(|d| {
+        if d.is_finite() && d >= 0.0 {
+            Some(if d == 0.0 {
+                0.0_f32.to_bits()
+            } else {
+                d.to_bits()
+            })
+        } else {
+            None
+        }
+    })
+}
+
+fn distance_desc_key(distance_bits: Option<u32>) -> (u8, u32) {
+    match distance_bits {
+        Some(bits) => (0, u32::MAX - bits),
+        None => (1, 0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PriorityGroupAllocation, VoiceConcurrencyPolicy, VoicePreemptionStrategy,
+        VoicePriorityGroupController,
+    };
+
+    #[test]
+    fn concurrency_policy_oldest_and_farthest_preemption_are_deterministic() {
+        let mut ctrl = VoicePriorityGroupController::new();
+        assert!(
+            ctrl.register_group(
+                VoiceConcurrencyPolicy::new("oldest_group", 2, 0, 10)
+                    .with_preemption(VoicePreemptionStrategy::Oldest),
+            )
+        );
+        assert!(matches!(
+            ctrl.try_allocate(1, "oldest_group", Some(100), 1, Some(50)),
+            Some(PriorityGroupAllocation::Granted {
+                evicted_voice_id: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            ctrl.try_allocate(2, "oldest_group", Some(10), 2, Some(50)),
+            Some(PriorityGroupAllocation::Granted {
+                evicted_voice_id: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            ctrl.try_allocate(3, "oldest_group", Some(1), 3, Some(50)),
+            Some(PriorityGroupAllocation::Granted {
+                evicted_voice_id: Some(1),
+                ..
+            })
+        ));
+
+        assert!(
+            ctrl.register_group(
+                VoiceConcurrencyPolicy::new("farthest_group", 2, 0, 10)
+                    .with_preemption(VoicePreemptionStrategy::Farthest),
+            )
+        );
+        assert!(matches!(
+            ctrl.try_allocate_with_distance(10, "farthest_group", None, Some(5.0), 1, Some(50)),
+            Some(PriorityGroupAllocation::Granted {
+                evicted_voice_id: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            ctrl.try_allocate_with_distance(11, "farthest_group", None, Some(25.0), 2, Some(50)),
+            Some(PriorityGroupAllocation::Granted {
+                evicted_voice_id: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            ctrl.try_allocate_with_distance(12, "farthest_group", None, Some(30.0), 3, Some(50)),
+            Some(PriorityGroupAllocation::RejectedPriority { .. })
+        ));
+        assert!(matches!(
+            ctrl.try_allocate_with_distance(13, "farthest_group", None, Some(12.0), 4, Some(50)),
+            Some(PriorityGroupAllocation::Granted {
+                evicted_voice_id: Some(11),
+                ..
+            })
+        ));
+    }
 }
