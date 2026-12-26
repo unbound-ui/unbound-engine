@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use unbound_engine_animation::{AnimationPlugin, animation_runtime_state_hash};
 use unbound_engine_assets::AssetsPlugin;
 use unbound_engine_audio::{AudioPlugin, AudioServiceConfig};
 use unbound_engine_core::{
     Blake3Hasher, Children, DeterministicRng, EngineApp, EntityFlags, FixedTimestepClock,
     GlobalTransform, LayeredWorldHash, Parent, PieParticipant, Plugin, PreviousTransform,
-    SceneLifecycleEvent, Stage, Transform, hash_rng_clock,
+    Resources, SceneLifecycleEvent, Stage, SystemContext, Transform, World, hash_rng_clock,
 };
 use unbound_engine_input::{InputPlugin, InputRuntime};
 use unbound_engine_nav::{FlowFieldGrid, NavPlugin, NavRuntime, StaggeredScheduler};
@@ -21,17 +23,96 @@ use crate::bridge::{
     AnimEventBridgeTable, INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER, dispatch_animation_events_system,
     sync_input_device_to_ui_system,
 };
+use crate::crash_blackbox::{
+    CrashBlackboxRecorder, DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL, summarize_input_devices,
+};
 use crate::scene_manager::{NavEntityAgentRegistry, SceneManager};
 
 pub const DEFAULT_ENGINE_RNG_SEED: u64 = 0x5EED_CAFE_1234_5678;
 pub const FIXED_UPDATE_ANIMATION_SYSTEM_NAME: &str = "animation_fixed_step";
 pub const FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME: &str = "bridge_dispatch_animation_events";
 pub const FIXED_UPDATE_PHYSICS_SYSTEM_NAME: &str = "physics_fixed_step";
+pub const FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_ORDER: i32 = 2000;
+pub const FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_NAME: &str = "crash_blackbox_record_tick_boundary";
 pub const FIXED_UPDATE_CORE_ORDER_CONTRACT: [&str; 3] = [
     FIXED_UPDATE_ANIMATION_SYSTEM_NAME,
     FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME,
     FIXED_UPDATE_PHYSICS_SYSTEM_NAME,
 ];
+
+#[derive(Debug, Clone)]
+pub struct CrashBlackboxHook {
+    recorder: Option<Arc<CrashBlackboxRecorder>>,
+    checkpoint_interval: u64,
+    active_scene_fallback: String,
+    recorded_ticks: u64,
+}
+
+impl Default for CrashBlackboxHook {
+    fn default() -> Self {
+        Self::disabled()
+    }
+}
+
+impl CrashBlackboxHook {
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            recorder: None,
+            checkpoint_interval: DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL,
+            active_scene_fallback: String::new(),
+            recorded_ticks: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn new(recorder: Arc<CrashBlackboxRecorder>) -> Self {
+        Self {
+            recorder: Some(recorder),
+            checkpoint_interval: DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL,
+            active_scene_fallback: String::new(),
+            recorded_ticks: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn with_checkpoint_interval(mut self, interval: u64) -> Self {
+        self.checkpoint_interval = interval.max(1);
+        self
+    }
+
+    #[must_use]
+    pub fn with_active_scene_fallback(mut self, scene: impl Into<String>) -> Self {
+        self.active_scene_fallback = scene.into();
+        self
+    }
+
+    pub fn set_recorder(&mut self, recorder: Option<Arc<CrashBlackboxRecorder>>) {
+        self.recorder = recorder;
+    }
+
+    #[must_use]
+    pub fn recorder(&self) -> Option<&Arc<CrashBlackboxRecorder>> {
+        self.recorder.as_ref()
+    }
+
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.recorder
+            .as_ref()
+            .is_some_and(|rec| rec.config().enabled)
+    }
+
+    #[must_use]
+    pub const fn checkpoint_interval(&self) -> u64 {
+        self.checkpoint_interval
+    }
+
+    #[must_use]
+    pub const fn recorded_ticks(&self) -> u64 {
+        self.recorded_ticks
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct StandardEngineConfig {
@@ -44,6 +125,8 @@ pub struct StandardEngineConfig {
     pub include_render: bool,
     pub include_ui: bool,
     pub include_assets: bool,
+    pub crash_blackbox: Option<Arc<CrashBlackboxRecorder>>,
+    pub crash_blackbox_checkpoint_interval: u64,
 }
 
 impl Default for StandardEngineConfig {
@@ -59,6 +142,8 @@ impl Default for StandardEngineConfig {
             include_render: true,
             include_ui: true,
             include_assets: true,
+            crash_blackbox: None,
+            crash_blackbox_checkpoint_interval: DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL,
         }
     }
 }
@@ -71,6 +156,18 @@ impl StandardEngineConfig {
             audio: AudioServiceConfig::headless(),
             ..Self::default()
         }
+    }
+
+    #[must_use]
+    pub fn with_crash_blackbox(mut self, recorder: Arc<CrashBlackboxRecorder>) -> Self {
+        self.crash_blackbox = Some(recorder);
+        self
+    }
+
+    #[must_use]
+    pub fn with_crash_blackbox_checkpoint_interval(mut self, interval: u64) -> Self {
+        self.crash_blackbox_checkpoint_interval = interval.max(1);
+        self
     }
 }
 
@@ -145,6 +242,104 @@ impl Plugin for StandardEnginePlugins {
             "bridge_sync_input_device_to_ui",
             sync_input_device_to_ui_system,
         );
+
+        let blackbox_hook = match &self.config.crash_blackbox {
+            Some(recorder) => CrashBlackboxHook::new(Arc::clone(recorder))
+                .with_checkpoint_interval(self.config.crash_blackbox_checkpoint_interval),
+            None => CrashBlackboxHook::disabled()
+                .with_checkpoint_interval(self.config.crash_blackbox_checkpoint_interval),
+        };
+        app.insert_resource(blackbox_hook);
+        app.add_system_with_order(
+            Stage::FixedUpdate,
+            FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_ORDER,
+            FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_NAME,
+            crash_blackbox_record_tick_boundary_system,
+        );
+    }
+}
+
+pub fn crash_blackbox_record_tick_boundary_system(ctx: &mut SystemContext<'_>) {
+    let (recorder, checkpoint_interval, active_scene_fallback) = {
+        let Some(hook) = ctx.resources.get::<CrashBlackboxHook>() else {
+            return;
+        };
+        let Some(rec) = hook.recorder() else {
+            return;
+        };
+        if !rec.config().enabled {
+            return;
+        }
+        (
+            Arc::clone(rec),
+            hook.checkpoint_interval().max(1),
+            hook.active_scene_fallback.clone(),
+        )
+    };
+
+    let tick = ctx.time.tick;
+    let ecs_hash = compute_ecs_layer_hash_from_parts(ctx.world, ctx.resources, tick, tick);
+    let physics_hash = compute_physics_layer_hash_from_resources(ctx.resources);
+    let nav_hash = compute_nav_layer_hash_from_resources(ctx.resources);
+    let input_hash = compute_input_layer_hash_from_resources(ctx.resources);
+    let rng_clock_hash = {
+        let fallback_rng = DeterministicRng::new(0);
+        let rng = ctx
+            .resources
+            .get::<DeterministicRng>()
+            .unwrap_or(&fallback_rng);
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_u64(rng.state());
+        hasher.write_u64(tick);
+        hasher.write_f32(ctx.time.fixed_dt);
+        hasher.finalize()
+    };
+    let animation_hash = compute_animation_layer_hash_from_world(ctx.world);
+    let layered = LayeredWorldHash::from_layers(
+        ecs_hash,
+        physics_hash,
+        nav_hash,
+        input_hash,
+        rng_clock_hash,
+        animation_hash,
+    );
+
+    let active_scene = ctx
+        .resources
+        .get::<SceneManager>()
+        .and_then(|manager| {
+            manager
+                .stack()
+                .active_scenes()
+                .last()
+                .map(|entry| entry.scene_id.clone())
+        })
+        .filter(|scene| !scene.is_empty())
+        .unwrap_or(active_scene_fallback);
+
+    let (mut input_snapshot, input_devices) = match ctx.resources.get::<InputRuntime>() {
+        Some(input) => (
+            input.current_snapshot.clone(),
+            summarize_input_devices(&input.device_tracker),
+        ),
+        None => (Default::default(), Vec::new()),
+    };
+    input_snapshot.tick = tick;
+
+    let record_checkpoint = tick % checkpoint_interval == 0;
+    if recorder
+        .record_tick_boundary(
+            tick,
+            layered,
+            active_scene,
+            &input_snapshot,
+            input_devices,
+            record_checkpoint,
+        )
+        .is_ok()
+        && let Some(hook) = ctx.resources.get_mut::<CrashBlackboxHook>()
+    {
+        hook.recorded_ticks = hook.recorded_ticks.saturating_add(1);
     }
 }
 
@@ -194,13 +389,16 @@ pub fn has_active_r4_render_state(app: &EngineApp) -> bool {
         .is_some_and(|retained| !retained.is_r4_empty())
 }
 
-#[must_use]
-pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
+fn compute_ecs_layer_hash_from_parts(
+    world: &World,
+    resources: &Resources,
+    tick: u64,
+    frame_count: u64,
+) -> [u8; 32] {
     let mut hasher = Blake3Hasher::new();
-    hasher.write_u64(app.tick());
-    hasher.write_u64(app.frame_count());
+    hasher.write_u64(tick);
+    hasher.write_u64(frame_count);
 
-    let world = app.world();
     let entities = world.entities_sorted();
     hasher.write_u64(entities.len() as u64);
 
@@ -269,8 +467,7 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
         }
     }
 
-    let retained_state = app
-        .resources()
+    let retained_state = resources
         .get::<RetainedRenderWorld>()
         .filter(|retained| !retained.is_empty() || !retained.is_r4_empty())
         .map(RetainedRenderWorld::state_hash);
@@ -310,14 +507,13 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
         }
     }
 
-    if let Some(scene_manager) = app
-        .resources()
+    if let Some(scene_manager) = resources
         .get::<SceneManager>()
         .filter(|manager| !manager.is_empty())
     {
         hasher.write_bytes(b"unbound-engine:scene-manager:v1");
         hasher.write_bytes(&scene_manager.compute_scene_layer_hash());
-        if let Some(scene_registry) = app.resources().get::<SceneScopedPersistentRegistry>() {
+        if let Some(scene_registry) = resources.get::<SceneScopedPersistentRegistry>() {
             hasher.write_bool(true);
             hasher.write_bytes(&scene_registry.state_hash());
         } else {
@@ -328,19 +524,17 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     hasher.finalize()
 }
 
-#[must_use]
-pub fn compute_physics_layer_hash(app: &EngineApp) -> [u8; 32] {
-    app.resources()
+fn compute_physics_layer_hash_from_resources(resources: &Resources) -> [u8; 32] {
+    resources
         .get::<PhysicsWorld>()
         .and_then(|physics| physics.state_hash().ok())
         .unwrap_or([0; 32])
 }
 
-#[must_use]
-pub fn compute_nav_layer_hash(app: &EngineApp) -> [u8; 32] {
-    let nav = app.resources().get::<NavRuntime>();
-    let flow = app.resources().get::<FlowFieldGrid>();
-    let sched = app.resources().get::<StaggeredScheduler>();
+fn compute_nav_layer_hash_from_resources(resources: &Resources) -> [u8; 32] {
+    let nav = resources.get::<NavRuntime>();
+    let flow = resources.get::<FlowFieldGrid>();
+    let sched = resources.get::<StaggeredScheduler>();
 
     if nav.is_none() && flow.is_none() && sched.is_none() {
         return [0; 32];
@@ -371,11 +565,37 @@ pub fn compute_nav_layer_hash(app: &EngineApp) -> [u8; 32] {
     hasher.finalize()
 }
 
-#[must_use]
-pub fn compute_input_layer_hash(app: &EngineApp) -> [u8; 32] {
-    app.resources()
+fn compute_input_layer_hash_from_resources(resources: &Resources) -> [u8; 32] {
+    resources
         .get::<InputRuntime>()
         .map_or([0; 32], InputRuntime::input_layer_hash)
+}
+
+fn compute_animation_layer_hash_from_world(world: &World) -> [u8; 32] {
+    let raw_u64 = animation_runtime_state_hash(world);
+    let mut hasher = Blake3Hasher::new();
+    hasher.write_u64(raw_u64);
+    hasher.finalize()
+}
+
+#[must_use]
+pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
+    compute_ecs_layer_hash_from_parts(app.world(), app.resources(), app.tick(), app.frame_count())
+}
+
+#[must_use]
+pub fn compute_physics_layer_hash(app: &EngineApp) -> [u8; 32] {
+    compute_physics_layer_hash_from_resources(app.resources())
+}
+
+#[must_use]
+pub fn compute_nav_layer_hash(app: &EngineApp) -> [u8; 32] {
+    compute_nav_layer_hash_from_resources(app.resources())
+}
+
+#[must_use]
+pub fn compute_input_layer_hash(app: &EngineApp) -> [u8; 32] {
+    compute_input_layer_hash_from_resources(app.resources())
 }
 
 #[must_use]
@@ -390,10 +610,7 @@ pub fn compute_rng_clock_layer_hash(app: &EngineApp) -> [u8; 32] {
 
 #[must_use]
 pub fn compute_animation_layer_hash(app: &EngineApp) -> [u8; 32] {
-    let raw_u64 = animation_runtime_state_hash(app.world());
-    let mut hasher = Blake3Hasher::new();
-    hasher.write_u64(raw_u64);
-    hasher.finalize()
+    compute_animation_layer_hash_from_world(app.world())
 }
 
 #[must_use]
