@@ -2,11 +2,150 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use unbound_engine_assets::{
+    ComponentData as AssetComponentData, ComponentRegistry, LocalId, ResolvedEntity,
+    ResolvedScene as AssetResolvedScene,
+};
+use unbound_engine_core::{Entity, FieldValue, Quat, Transform, Vec3, World};
 use unbound_engine_persist::{
     CanonicalRonDocument, ComponentData, ComponentOverride, FieldOverride, PersistError,
     PrefabLibrary, PrefabTemplate, PropertyValue, ResolvedScene, RonDiagnostic,
     RonDiagnosticReport, SceneDocument, SceneNode, SceneTransform, diagnose_persist_error,
 };
+
+use crate::registry::{
+    EntityName, EntityPersistentId, InspectorComponentRegistry, find_entity_by_bits,
+};
+use crate::value_bridge::{
+    field_value_to_persist, field_value_to_serialized, persist_to_field_value,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SceneMergeKey {
+    pub node_id: String,
+    pub component: String,
+    pub field: String,
+    pub drag_session_id: u64,
+}
+
+impl SceneMergeKey {
+    #[must_use]
+    pub fn new(
+        node_id: impl Into<String>,
+        component: impl Into<String>,
+        field: impl Into<String>,
+        drag_session_id: u64,
+    ) -> Self {
+        Self {
+            node_id: node_id.into(),
+            component: component.into(),
+            field: field.into(),
+            drag_session_id,
+        }
+    }
+
+    #[must_use]
+    pub fn to_canonical_key(&self) -> String {
+        format!(
+            "{}::{}::{}::{}",
+            self.node_id, self.component, self.field, self.drag_session_id
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneEntityMap {
+    node_to_bits: BTreeMap<String, u64>,
+    bits_to_node: BTreeMap<u64, String>,
+}
+
+impl SceneEntityMap {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.node_to_bits.clear();
+        self.bits_to_node.clear();
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.node_to_bits.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.node_to_bits.is_empty()
+    }
+
+    pub fn bind(&mut self, node_id: impl Into<String>, entity: Entity) {
+        let node_id = node_id.into();
+        let bits = entity.to_bits().get();
+        if let Some(prev_bits) = self.node_to_bits.insert(node_id.clone(), bits)
+            && prev_bits != bits
+        {
+            self.bits_to_node.remove(&prev_bits);
+        }
+        if let Some(prev_node) = self.bits_to_node.insert(bits, node_id.clone())
+            && prev_node != node_id
+        {
+            self.node_to_bits.remove(&prev_node);
+        }
+    }
+
+    pub fn unbind_node(&mut self, node_id: &str) -> Option<u64> {
+        let bits = self.node_to_bits.remove(node_id)?;
+        self.bits_to_node.remove(&bits);
+        Some(bits)
+    }
+
+    pub fn unbind_entity_bits(&mut self, entity_bits: u64) -> Option<String> {
+        let node_id = self.bits_to_node.remove(&entity_bits)?;
+        self.node_to_bits.remove(&node_id);
+        Some(node_id)
+    }
+
+    #[must_use]
+    pub fn entity_bits(&self, node_id: &str) -> Option<u64> {
+        self.node_to_bits.get(node_id).copied()
+    }
+
+    #[must_use]
+    pub fn node_id(&self, entity_bits: u64) -> Option<&str> {
+        self.bits_to_node.get(&entity_bits).map(String::as_str)
+    }
+
+    #[must_use]
+    pub fn resolve_entity(&self, world: &World, node_id: &str) -> Option<Entity> {
+        let bits = self.entity_bits(node_id)?;
+        find_entity_by_bits(world, bits)
+    }
+
+    #[must_use]
+    pub fn node_ids(&self) -> Vec<&str> {
+        self.node_to_bits.keys().map(String::as_str).collect()
+    }
+
+    #[must_use]
+    pub fn entries(&self) -> &BTreeMap<String, u64> {
+        &self.node_to_bits
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SceneSyncMode {
+    Incremental,
+    Rematerialized,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneSyncOutcome {
+    pub mode: SceneSyncMode,
+    pub canonical: CanonicalRonDocument,
+    pub synced_nodes: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SceneEditError {
@@ -28,6 +167,10 @@ pub enum SceneEditError {
     },
     RonDiagnostics(RonDiagnosticReport),
     Encode(String),
+    WorldSync {
+        message: String,
+    },
+    PieReadOnly,
 }
 
 impl fmt::Display for SceneEditError {
@@ -48,6 +191,11 @@ impl fmt::Display for SceneEditError {
             Self::InvalidArgument { message } => write!(f, "invalid scene edit: {message}"),
             Self::RonDiagnostics(report) => write!(f, "{report}"),
             Self::Encode(message) => write!(f, "canonical RON encode failed: {message}"),
+            Self::WorldSync { message } => write!(f, "scene world sync failed: {message}"),
+            Self::PieReadOnly => write!(
+                f,
+                "cannot mutate Edit Mode SceneEditSession while PIE play session is active"
+            ),
         }
     }
 }
@@ -103,6 +251,36 @@ pub enum SceneEditCommand {
 
 impl SceneEditCommand {
     #[must_use]
+    pub fn set_node_transform(
+        node_id: impl Into<String>,
+        transform: SceneTransform,
+        merge_key: Option<SceneMergeKey>,
+    ) -> Self {
+        Self::SetNodeTransform {
+            node_id: node_id.into(),
+            transform,
+            merge_key: merge_key.map(|k| k.to_canonical_key()),
+        }
+    }
+
+    #[must_use]
+    pub fn set_component_field(
+        node_id: impl Into<String>,
+        component: impl Into<String>,
+        field: impl Into<String>,
+        value: Option<PropertyValue>,
+        merge_key: Option<SceneMergeKey>,
+    ) -> Self {
+        Self::SetComponentField {
+            node_id: node_id.into(),
+            component: component.into(),
+            field: field.into(),
+            value,
+            merge_key: merge_key.map(|k| k.to_canonical_key()),
+        }
+    }
+
+    #[must_use]
     pub fn merge_key(&self) -> Option<&str> {
         match self {
             Self::SetNodeTransform { merge_key, .. }
@@ -113,6 +291,31 @@ impl SceneEditCommand {
             | Self::RemoveNode { .. }
             | Self::ApplyExternalRon { .. } => None,
         }
+    }
+
+    #[must_use]
+    pub fn affected_node_id(&self) -> Option<&str> {
+        match self {
+            Self::SetNodeTransform { node_id, .. }
+            | Self::SetComponentField { node_id, .. }
+            | Self::SetPrefabOverride { node_id, .. }
+            | Self::ResetPrefabOverride { node_id, .. }
+            | Self::RemoveNode { node_id } => Some(node_id.as_str()),
+            Self::InsertNode { node } => Some(node.id.as_str()),
+            Self::ApplyExternalRon { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_structural(&self) -> bool {
+        matches!(
+            self,
+            Self::InsertNode { .. }
+                | Self::RemoveNode { .. }
+                | Self::ApplyExternalRon { .. }
+                | Self::SetPrefabOverride { .. }
+                | Self::ResetPrefabOverride { .. }
+        )
     }
 }
 
@@ -140,6 +343,7 @@ pub struct SceneEditSession {
     last_diagnostics: RonDiagnosticReport,
     undo_stack: Vec<SceneUndoEntry>,
     redo_stack: Vec<SceneUndoEntry>,
+    entity_map: SceneEntityMap,
 }
 
 impl SceneEditSession {
@@ -164,6 +368,7 @@ impl SceneEditSession {
             last_diagnostics: RonDiagnosticReport::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            entity_map: SceneEntityMap::new(),
         })
     }
 
@@ -188,6 +393,7 @@ impl SceneEditSession {
             last_diagnostics: RonDiagnosticReport::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            entity_map: SceneEntityMap::new(),
         })
     }
 
@@ -214,6 +420,16 @@ impl SceneEditSession {
     #[must_use]
     pub const fn baseline_ron(&self) -> &CanonicalRonDocument {
         &self.baseline_ron
+    }
+
+    #[must_use]
+    pub const fn entity_map(&self) -> &SceneEntityMap {
+        &self.entity_map
+    }
+
+    #[must_use]
+    pub fn entity_map_mut(&mut self) -> &mut SceneEntityMap {
+        &mut self.entity_map
     }
 
     #[must_use]
@@ -263,6 +479,34 @@ impl SceneEditSession {
         Ok(canonical)
     }
 
+    pub fn apply(
+        &mut self,
+        command: SceneEditCommand,
+    ) -> Result<CanonicalRonDocument, SceneEditError> {
+        self.apply_command(command)
+    }
+
+    pub fn apply_field_value(
+        &mut self,
+        node_id: &str,
+        component: &str,
+        field: &str,
+        value: &FieldValue,
+        merge_key: Option<SceneMergeKey>,
+    ) -> Result<CanonicalRonDocument, SceneEditError> {
+        let persist_value =
+            field_value_to_persist(value).map_err(|err| SceneEditError::InvalidArgument {
+                message: err.to_string(),
+            })?;
+        self.apply_command(SceneEditCommand::set_component_field(
+            node_id,
+            component,
+            field,
+            Some(persist_value),
+            merge_key,
+        ))
+    }
+
     pub fn apply_command(
         &mut self,
         command: SceneEditCommand,
@@ -303,8 +547,12 @@ impl SceneEditSession {
             && let Some(last) = self.undo_stack.last_mut()
             && last.merge_key.as_deref() == Some(key.as_str())
         {
-            last.command = command;
-            last.after = self.document.clone();
+            if last.before == self.document {
+                let _ = self.undo_stack.pop();
+            } else {
+                last.command = command;
+                last.after = self.document.clone();
+            }
         } else {
             self.undo_stack.push(SceneUndoEntry {
                 command,
@@ -400,6 +648,311 @@ impl SceneEditSession {
             after: self.document.clone(),
         });
         Ok(SceneReloadOutcome::Reloaded { canonical })
+    }
+
+    pub fn materialize_world(
+        &mut self,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<usize, SceneEditError> {
+        let resolved = self
+            .resolve_scene()
+            .map_err(SceneEditError::RonDiagnostics)?;
+
+        let mut node_index_by_id = BTreeMap::new();
+        let ordered_node_ids: Vec<String> = resolved.nodes.keys().cloned().collect();
+        for (idx, node_id) in ordered_node_ids.iter().enumerate() {
+            node_index_by_id.insert(node_id.clone(), idx);
+        }
+
+        let mut asset_entities = Vec::with_capacity(ordered_node_ids.len());
+        for (idx, node_id) in ordered_node_ids.iter().enumerate() {
+            let node = &resolved.nodes[node_id];
+            let parent_index = node
+                .parent
+                .as_ref()
+                .and_then(|parent_id| node_index_by_id.get(parent_id).copied());
+            let mut asset_components = BTreeMap::new();
+            for (comp_name, comp_data) in &node.components {
+                let mut converted = AssetComponentData::new();
+                let Some(metas) = inspector.field_metas(comp_name) else {
+                    continue;
+                };
+                for (field_name, prop_val) in &comp_data.fields {
+                    let Some(meta) = metas.iter().find(|m| m.name == field_name.as_str()) else {
+                        return Err(SceneEditError::WorldSync {
+                            message: format!(
+                                "unknown field `{comp_name}.{field_name}` on node `{node_id}`"
+                            ),
+                        });
+                    };
+                    if meta.read_only {
+                        continue;
+                    }
+                    let field_val = persist_to_field_value(prop_val, &meta.kind, &[])
+                        .map_err(|err| SceneEditError::WorldSync {
+                            message: format!(
+                                "failed to convert `{comp_name}.{field_name}` on node `{node_id}`: {err}"
+                            ),
+                        })?;
+                    let serialized =
+                        field_value_to_serialized(&field_val).map_err(|err| {
+                            SceneEditError::WorldSync {
+                                message: format!(
+                                    "failed to serialize `{comp_name}.{field_name}` on node `{node_id}`: {err}"
+                                ),
+                            }
+                        })?;
+                    converted.fields.insert(field_name.clone(), serialized);
+                }
+                asset_components.insert(comp_name.clone(), converted);
+            }
+
+            asset_entities.push(ResolvedEntity {
+                id_path: vec![LocalId((idx as u64) + 1)],
+                name: node.name.clone(),
+                parent_index,
+                components: asset_components,
+            });
+        }
+
+        let asset_scene = AssetResolvedScene {
+            name: resolved.name.clone(),
+            entities: asset_entities,
+            warnings: Vec::new(),
+        };
+
+        for existing in world.entities_sorted() {
+            let _ = world.despawn(existing);
+        }
+
+        let spawned =
+            spawner
+                .spawn_scene(world, &asset_scene)
+                .map_err(|err| SceneEditError::WorldSync {
+                    message: err.to_string(),
+                })?;
+
+        self.entity_map.clear();
+        for (node_id, entity) in ordered_node_ids.iter().zip(spawned.iter().copied()) {
+            let node = &resolved.nodes[node_id];
+            let _ = world.insert_one(entity, EntityName::new(node.name.clone()));
+            let _ = world.insert_one(entity, EntityPersistentId::new(node_id.clone()));
+            let tf = Transform {
+                translation: Vec3::from_array(node.transform.translation),
+                rotation: Quat::from_array(node.transform.rotation),
+                scale: Vec3::from_array(node.transform.scale),
+            };
+            if world.get::<Transform>(entity).is_err() {
+                let _ = world.insert_one(entity, tf);
+            } else if !node.components.contains_key("Transform")
+                && let Ok(mut existing_tf) = world.get_mut::<Transform>(entity)
+            {
+                *existing_tf = tf;
+            }
+            self.entity_map.bind(node_id.clone(), entity);
+        }
+
+        Ok(spawned.len())
+    }
+
+    pub fn sync_node_to_world(
+        &self,
+        node_id: &str,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+    ) -> Result<bool, SceneEditError> {
+        let Some(entity) = self.entity_map.resolve_entity(world, node_id) else {
+            return Ok(false);
+        };
+        let resolved = self
+            .resolve_scene()
+            .map_err(SceneEditError::RonDiagnostics)?;
+        let Some(node) = resolved.nodes.get(node_id) else {
+            return Ok(false);
+        };
+
+        let tf = Transform {
+            translation: Vec3::from_array(node.transform.translation),
+            rotation: Quat::from_array(node.transform.rotation),
+            scale: Vec3::from_array(node.transform.scale),
+        };
+        if let Ok(mut existing_tf) = world.get_mut::<Transform>(entity) {
+            *existing_tf = tf;
+        } else {
+            let _ = world.insert_one(entity, tf);
+        }
+
+        for (comp_name, comp_data) in &node.components {
+            let Some(metas) = inspector.field_metas(comp_name) else {
+                continue;
+            };
+            for (field_name, prop_val) in &comp_data.fields {
+                let Some(meta) = metas.iter().find(|m| m.name == field_name.as_str()) else {
+                    return Err(SceneEditError::WorldSync {
+                        message: format!(
+                            "unknown field `{comp_name}.{field_name}` on node `{node_id}`"
+                        ),
+                    });
+                };
+                if meta.read_only {
+                    continue;
+                }
+                let field_val = persist_to_field_value(prop_val, &meta.kind, &[])
+                    .map_err(|err| SceneEditError::WorldSync {
+                        message: format!(
+                            "failed to convert `{comp_name}.{field_name}` on node `{node_id}`: {err}"
+                        ),
+                    })?;
+                let _ = inspector
+                    .set_field(world, entity, comp_name, field_name, field_val)
+                    .map_err(|err| SceneEditError::WorldSync {
+                        message: err.to_string(),
+                    })?;
+            }
+        }
+
+        Ok(true)
+    }
+
+    pub fn sync_dirty_nodes_to_world(
+        &mut self,
+        dirty_nodes: &[String],
+        force_rematerialize: bool,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneSyncOutcome, SceneEditError> {
+        let canonical = self.export_canonical_ron()?;
+        if !force_rematerialize && !dirty_nodes.is_empty() {
+            let mut all_present = true;
+            for node_id in dirty_nodes {
+                if self.entity_map.resolve_entity(world, node_id).is_none() {
+                    all_present = false;
+                    break;
+                }
+            }
+            if all_present {
+                let mut synced = Vec::with_capacity(dirty_nodes.len());
+                for node_id in dirty_nodes {
+                    if self.sync_node_to_world(node_id, world, inspector)? {
+                        synced.push(node_id.clone());
+                    }
+                }
+                return Ok(SceneSyncOutcome {
+                    mode: SceneSyncMode::Incremental,
+                    canonical,
+                    synced_nodes: synced,
+                });
+            }
+        }
+
+        let _ = self.materialize_world(world, inspector, spawner)?;
+        let synced_nodes = self
+            .entity_map
+            .node_ids()
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        Ok(SceneSyncOutcome {
+            mode: SceneSyncMode::Rematerialized,
+            canonical,
+            synced_nodes,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_component_field_and_sync(
+        &mut self,
+        node_id: &str,
+        component: &str,
+        field: &str,
+        value: &FieldValue,
+        merge_key: Option<SceneMergeKey>,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneSyncOutcome, SceneEditError> {
+        let _ = self.apply_field_value(node_id, component, field, value, merge_key)?;
+        self.sync_dirty_nodes_to_world(&[node_id.to_owned()], false, world, inspector, spawner)
+    }
+
+    pub fn apply_and_sync(
+        &mut self,
+        command: SceneEditCommand,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneSyncOutcome, SceneEditError> {
+        let is_structural = command.is_structural();
+        let affected = command.affected_node_id().map(ToOwned::to_owned);
+        let _ = self.apply_command(command)?;
+        let dirty_nodes = affected.into_iter().collect::<Vec<_>>();
+        self.sync_dirty_nodes_to_world(&dirty_nodes, is_structural, world, inspector, spawner)
+    }
+
+    pub fn undo_and_sync(
+        &mut self,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<Option<SceneSyncOutcome>, SceneEditError> {
+        let Some(cmd) = self.undo()? else {
+            return Ok(None);
+        };
+        let is_structural = cmd.is_structural();
+        let dirty_nodes = cmd
+            .affected_node_id()
+            .map(ToOwned::to_owned)
+            .into_iter()
+            .collect::<Vec<_>>();
+        let outcome =
+            self.sync_dirty_nodes_to_world(&dirty_nodes, is_structural, world, inspector, spawner)?;
+        Ok(Some(outcome))
+    }
+
+    pub fn redo_and_sync(
+        &mut self,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<Option<SceneSyncOutcome>, SceneEditError> {
+        let Some(cmd) = self.redo()? else {
+            return Ok(None);
+        };
+        let is_structural = cmd.is_structural();
+        let dirty_nodes = cmd
+            .affected_node_id()
+            .map(ToOwned::to_owned)
+            .into_iter()
+            .collect::<Vec<_>>();
+        let outcome =
+            self.sync_dirty_nodes_to_world(&dirty_nodes, is_structural, world, inspector, spawner)?;
+        Ok(Some(outcome))
+    }
+
+    pub fn reload_from_ron_and_sync(
+        &mut self,
+        ron_str: &str,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneReloadOutcome, SceneEditError> {
+        let outcome = self
+            .reload_from_ron(ron_str)
+            .map_err(SceneEditError::RonDiagnostics)?;
+        let _ = self.materialize_world(world, inspector, spawner)?;
+        Ok(outcome)
+    }
+
+    pub fn restore_world_after_pie(
+        &mut self,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneSyncOutcome, SceneEditError> {
+        self.sync_dirty_nodes_to_world(&[], true, world, inspector, spawner)
     }
 
     fn compute_next_document(

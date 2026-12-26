@@ -707,6 +707,11 @@ fn m4_editor_shortcut_router_binds_ctrl_shift_d_not_f12() {
 fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport() {
     use unbound_engine_inspector::{
         EditorDockLayout, EditorShell, HIERARCHY_ACTION_LOCK, HIERARCHY_ACTION_VISIBILITY,
+        SceneEditSession,
+    };
+    use unbound_engine_persist::{
+        ComponentData as PersistComponentData, PrefabLibrary,
+        PropertyValue as PersistPropertyValue, SceneDocument, SceneNode,
     };
     use unbound_ui::input::{CommandId, InputChord, TriggerPhase};
     use unbound_ui::math::{Rect, Vec2 as UiVec2};
@@ -716,39 +721,91 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
         ViewportPointerOutcome,
     };
 
-    let (registry, _) = build_registries();
+    let (registry, spawner) = build_registries();
     let mut app = EngineApp::new();
-    let e1 = app.world_mut().spawn((
-        EntityName::new("Root"),
-        TransformProxy {
-            position: Vec3::new(1.0, 2.0, 3.0),
-            scale: 1.0,
-            id_tag: 1,
-            enabled: true,
-        },
-    ));
-    let e2 = app.world_mut().spawn((
-        EntityName::new("ChildA"),
-        TransformProxy {
-            position: Vec3::new(0.0, 0.0, 0.0),
-            scale: 1.0,
-            id_tag: 2,
-            enabled: true,
-        },
-    ));
-    let e3 = app.world_mut().spawn((
-        EntityName::new("ChildB"),
-        TransformProxy {
-            position: Vec3::new(0.0, 0.0, 0.0),
-            scale: 1.0,
-            id_tag: 3,
-            enabled: true,
-        },
-    ));
-    set_parent(app.world_mut(), e2, e1, None).expect("parent e2");
-    set_parent(app.world_mut(), e3, e1, None).expect("parent e3");
+    let mut doc = SceneDocument::new("main_scene", "MainScene");
+    let mut root_comp = PersistComponentData::new();
+    root_comp.fields.insert(
+        String::from("position"),
+        PersistPropertyValue::Vec3([1.0, 2.0, 3.0]),
+    );
+    root_comp
+        .fields
+        .insert(String::from("scale"), PersistPropertyValue::Float(1.0));
+    root_comp
+        .fields
+        .insert(String::from("id_tag"), PersistPropertyValue::Uint(1));
+    root_comp
+        .fields
+        .insert(String::from("enabled"), PersistPropertyValue::Bool(true));
+    let mut root_node = SceneNode::new("root", "Root");
+    root_node
+        .components
+        .insert(String::from("TransformProxy"), root_comp);
+    doc.insert_node(root_node);
+
+    let mut child_a_comp = PersistComponentData::new();
+    child_a_comp.fields.insert(
+        String::from("position"),
+        PersistPropertyValue::Vec3([0.0, 0.0, 0.0]),
+    );
+    child_a_comp
+        .fields
+        .insert(String::from("scale"), PersistPropertyValue::Float(1.0));
+    child_a_comp
+        .fields
+        .insert(String::from("id_tag"), PersistPropertyValue::Uint(2));
+    child_a_comp
+        .fields
+        .insert(String::from("enabled"), PersistPropertyValue::Bool(true));
+    let mut child_a = SceneNode::new("child_a", "ChildA");
+    child_a.parent = Some(String::from("root"));
+    child_a
+        .components
+        .insert(String::from("TransformProxy"), child_a_comp);
+    doc.insert_node(child_a);
+
+    let mut child_b_comp = PersistComponentData::new();
+    child_b_comp.fields.insert(
+        String::from("position"),
+        PersistPropertyValue::Vec3([0.0, 0.0, 0.0]),
+    );
+    child_b_comp
+        .fields
+        .insert(String::from("scale"), PersistPropertyValue::Float(1.0));
+    child_b_comp
+        .fields
+        .insert(String::from("id_tag"), PersistPropertyValue::Uint(3));
+    child_b_comp
+        .fields
+        .insert(String::from("enabled"), PersistPropertyValue::Bool(true));
+    let mut child_b = SceneNode::new("child_b", "ChildB");
+    child_b.parent = Some(String::from("root"));
+    child_b
+        .components
+        .insert(String::from("TransformProxy"), child_b_comp);
+    doc.insert_node(child_b);
+
+    let mut session =
+        SceneEditSession::new("main_scene.scene.ron", doc, PrefabLibrary::new()).expect("session");
+    let _ = session
+        .materialize_world(app.world_mut(), &registry, &spawner)
+        .expect("materialize world");
+    let e1 = session
+        .entity_map()
+        .resolve_entity(app.world(), "root")
+        .expect("root entity");
+    let e2 = session
+        .entity_map()
+        .resolve_entity(app.world(), "child_a")
+        .expect("child_a entity");
+    let e3 = session
+        .entity_map()
+        .resolve_entity(app.world(), "child_b")
+        .expect("child_b entity");
 
     let mut shell = EditorShell::new("main_scene");
+    shell.set_scene_session(session);
 
     shell.hierarchy.sync_from_world(app.world());
     shell.hierarchy.set_expanded(e1.to_bits().get(), true);
@@ -816,33 +873,24 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
         100.0,
         0.5,
     ));
-    let _ = shell
-        .property_panel
-        .update_axis_scrub(
-            "main_scene",
-            104.0,
-            app.world_mut(),
-            &registry,
-            &mut shell.undo,
-        )
-        .expect("scrub step 1");
-    let _ = shell
-        .property_panel
-        .update_axis_scrub(
-            "main_scene",
-            110.0,
-            app.world_mut(),
-            &registry,
-            &mut shell.undo,
-        )
-        .expect("scrub step 2");
-    let _ = shell
-        .property_panel
-        .commit_axis_scrub("main_scene", app.world_mut(), &registry, &mut shell.undo)
-        .expect("commit scrub");
+    {
+        let session = shell.scene_session.as_mut().expect("bound scene session");
+        let _ = shell
+            .property_panel
+            .update_axis_scrub(104.0, session, app.world_mut(), &registry, &spawner)
+            .expect("scrub step 1");
+        let _ = shell
+            .property_panel
+            .update_axis_scrub(110.0, session, app.world_mut(), &registry, &spawner)
+            .expect("scrub step 2");
+        let _ = shell
+            .property_panel
+            .commit_axis_scrub(session, app.world_mut(), &registry, &spawner)
+            .expect("commit scrub");
+    }
 
     assert_eq!(
-        shell.undo.stack("main_scene").map(|s| s.undo_len()),
+        shell.scene_session().map(SceneEditSession::undo_len),
         Some(1)
     );
     assert_eq!(
@@ -853,8 +901,7 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
     );
 
     let _ = shell
-        .undo
-        .undo("main_scene", app.world_mut(), &registry)
+        .undo_scene_edit(app.world_mut(), &registry, &spawner)
         .expect("undo merged scrub");
     assert_eq!(
         registry

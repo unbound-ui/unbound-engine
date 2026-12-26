@@ -4,7 +4,8 @@ use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_ui::{DebugInspectorAction, Viewport3DDebugInspectorPanel};
-use unbound_engine_core::{Entity, Parent, World};
+use unbound_engine_assets::ComponentRegistry;
+use unbound_engine_core::{EngineApp, Entity, Parent, World};
 use unbound_ui::app::{HostCapabilities, HostProfile, ViewBuilder};
 use unbound_ui::icons::FluentIcon;
 use unbound_ui::input::{CommandId, FocusScope, InputChord, ScopeId, TriggerPhase};
@@ -26,11 +27,15 @@ use crate::error::InspectorError;
 use crate::overlay::{
     DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DebugOverlayState,
 };
-use crate::pie::PieSession;
+use crate::pie::{PieExitReport, PieParticipant, PieSession};
 use crate::registry::{
-    EntityName, InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
+    EntityName, EntityPersistentId, InspectorComponentRegistry, SnapshotFieldKind,
 };
-use crate::undo::{MergeKey, SceneUndoManager};
+use crate::scene_edit::{
+    SceneEditCommand, SceneEditError, SceneEditSession, SceneMergeKey, SceneReloadOutcome,
+    SceneSyncOutcome,
+};
+use crate::undo::SceneUndoManager;
 use crate::value_bridge::{field_snapshot_to_property_desc, ui_property_to_snapshot_field_value};
 
 pub const HIERARCHY_ACTION_VISIBILITY: u32 = 1;
@@ -250,6 +255,7 @@ fn build_trailing_actions(flags: EntityEditorFlags) -> Vec<TreeRowAction> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertyRowBinding {
+    pub node_id: Option<String>,
     pub entity_bits: u64,
     pub component: String,
     pub field: String,
@@ -288,6 +294,39 @@ impl InspectorPropertyPanel {
         entity: Entity,
         registry: &InspectorComponentRegistry,
     ) -> Result<PropertyGridDesc, InspectorError> {
+        let persistent_node_id = world
+            .get::<EntityPersistentId>(entity)
+            .ok()
+            .map(|id| id.0.clone());
+        self.build_descriptor_internal(rect, world, entity, persistent_node_id, registry)
+    }
+
+    pub fn build_descriptor_for_node(
+        &mut self,
+        rect: Rect,
+        world: &World,
+        session: &SceneEditSession,
+        node_id: &str,
+        registry: &InspectorComponentRegistry,
+    ) -> Result<PropertyGridDesc, InspectorError> {
+        let entity = session
+            .entity_map()
+            .resolve_entity(world, node_id)
+            .ok_or_else(|| InspectorError::Serialization {
+                format: "scene_edit",
+                message: format!("scene node `{node_id}` is not mapped to a live entity"),
+            })?;
+        self.build_descriptor_internal(rect, world, entity, Some(node_id.to_owned()), registry)
+    }
+
+    fn build_descriptor_internal(
+        &mut self,
+        rect: Rect,
+        world: &World,
+        entity: Entity,
+        node_id: Option<String>,
+        registry: &InspectorComponentRegistry,
+    ) -> Result<PropertyGridDesc, InspectorError> {
         let snapshot = registry.inspect_entity(world, entity)?;
         let mut sections = Vec::with_capacity(snapshot.components.len());
         self.bindings.clear();
@@ -304,6 +343,7 @@ impl InspectorPropertyPanel {
                 })?;
                 section = section.with_row(prop_desc);
                 row_bindings.push(PropertyRowBinding {
+                    node_id: node_id.clone(),
                     entity_bits: snapshot.entity_bits,
                     component: comp.name.clone(),
                     field: field.name,
@@ -339,51 +379,51 @@ impl InspectorPropertyPanel {
 
     pub fn update_axis_scrub(
         &mut self,
-        scene_id: &str,
         pointer_x: f32,
+        session: &mut SceneEditSession,
         world: &mut World,
         registry: &InspectorComponentRegistry,
-        undo: &mut SceneUndoManager,
+        spawner: &ComponentRegistry,
     ) -> Result<Option<PropertyValue>, InspectorError> {
         let Some(next_value) = self.grid_state.update_scrub(pointer_x) else {
             return Ok(None);
         };
-        self.apply_pending_events(scene_id, world, registry, undo)?;
+        let _ = self.apply_pending_events(session, world, registry, spawner)?;
         Ok(Some(next_value))
     }
 
     pub fn commit_axis_scrub(
         &mut self,
-        scene_id: &str,
+        session: &mut SceneEditSession,
         world: &mut World,
         registry: &InspectorComponentRegistry,
-        undo: &mut SceneUndoManager,
+        spawner: &ComponentRegistry,
     ) -> Result<Option<PropertyValue>, InspectorError> {
         let committed = self.grid_state.commit_scrub();
-        self.apply_pending_events(scene_id, world, registry, undo)?;
+        let _ = self.apply_pending_events(session, world, registry, spawner)?;
         self.active_drag_session_id = None;
         Ok(committed)
     }
 
     pub fn cancel_axis_scrub(
         &mut self,
-        scene_id: &str,
+        session: &mut SceneEditSession,
         world: &mut World,
         registry: &InspectorComponentRegistry,
-        undo: &mut SceneUndoManager,
+        spawner: &ComponentRegistry,
     ) -> Result<Option<PropertyValue>, InspectorError> {
         let restored = self.grid_state.cancel_scrub();
-        self.apply_pending_events(scene_id, world, registry, undo)?;
+        let _ = self.apply_pending_events(session, world, registry, spawner)?;
         self.active_drag_session_id = None;
         Ok(restored)
     }
 
     pub fn apply_pending_events(
         &mut self,
-        scene_id: &str,
+        session: &mut SceneEditSession,
         world: &mut World,
         registry: &InspectorComponentRegistry,
-        undo: &mut SceneUndoManager,
+        spawner: &ComponentRegistry,
     ) -> Result<usize, InspectorError> {
         let events = self.grid_state.drain_events();
         let mut applied = 0usize;
@@ -397,37 +437,11 @@ impl InspectorPropertyPanel {
                     value,
                     ..
                 } => {
-                    if let Some(binding) = self.binding(section, row)
+                    if let Some(binding) = self.binding(section, row).cloned()
                         && !binding.read_only
                     {
-                        let entity = find_entity_by_bits(world, binding.entity_bits).ok_or(
-                            InspectorError::EntityNotFound {
-                                entity_bits: binding.entity_bits,
-                            },
-                        )?;
-                        let field_val = ui_property_to_snapshot_field_value(&value, binding.kind)
-                            .map_err(|err| InspectorError::Serialization {
-                            format: "value_bridge",
-                            message: err.to_string(),
-                        })?;
-                        let merge_key = drag_id.map(|id| {
-                            MergeKey::new(
-                                binding.entity_bits,
-                                binding.component.clone(),
-                                binding.field.clone(),
-                                id,
-                            )
-                        });
-                        undo.apply_and_record(
-                            scene_id,
-                            world,
-                            registry,
-                            entity,
-                            &binding.component,
-                            &binding.field,
-                            field_val,
-                            merge_key,
-                            format!("Edit {}.{}", binding.component, binding.field),
+                        self.apply_binding_value(
+                            &binding, &value, drag_id, session, world, registry, spawner,
                         )?;
                         applied += 1;
                     }
@@ -438,38 +452,17 @@ impl InspectorPropertyPanel {
                     final_value,
                     ..
                 } => {
-                    if let Some(binding) = self.binding(section, row)
+                    if let Some(binding) = self.binding(section, row).cloned()
                         && !binding.read_only
                     {
-                        let entity = find_entity_by_bits(world, binding.entity_bits).ok_or(
-                            InspectorError::EntityNotFound {
-                                entity_bits: binding.entity_bits,
-                            },
-                        )?;
-                        let field_val =
-                            ui_property_to_snapshot_field_value(&final_value, binding.kind)
-                                .map_err(|err| InspectorError::Serialization {
-                                    format: "value_bridge",
-                                    message: err.to_string(),
-                                })?;
-                        let merge_key = drag_id.map(|id| {
-                            MergeKey::new(
-                                binding.entity_bits,
-                                binding.component.clone(),
-                                binding.field.clone(),
-                                id,
-                            )
-                        });
-                        undo.apply_and_record(
-                            scene_id,
+                        self.apply_binding_value(
+                            &binding,
+                            &final_value,
+                            drag_id,
+                            session,
                             world,
                             registry,
-                            entity,
-                            &binding.component,
-                            &binding.field,
-                            field_val,
-                            merge_key,
-                            format!("Commit {}.{}", binding.component, binding.field),
+                            spawner,
                         )?;
                         applied += 1;
                     }
@@ -480,26 +473,17 @@ impl InspectorPropertyPanel {
                     restored_value,
                     ..
                 } => {
-                    if let Some(binding) = self.binding(section, row)
+                    if let Some(binding) = self.binding(section, row).cloned()
                         && !binding.read_only
                     {
-                        let entity = find_entity_by_bits(world, binding.entity_bits).ok_or(
-                            InspectorError::EntityNotFound {
-                                entity_bits: binding.entity_bits,
-                            },
-                        )?;
-                        let field_val =
-                            ui_property_to_snapshot_field_value(&restored_value, binding.kind)
-                                .map_err(|err| InspectorError::Serialization {
-                                    format: "value_bridge",
-                                    message: err.to_string(),
-                                })?;
-                        let _ = registry.set_field(
+                        self.apply_binding_value(
+                            &binding,
+                            &restored_value,
+                            drag_id,
+                            session,
                             world,
-                            entity,
-                            &binding.component,
-                            &binding.field,
-                            field_val,
+                            registry,
+                            spawner,
                         )?;
                         applied += 1;
                     }
@@ -508,6 +492,66 @@ impl InspectorPropertyPanel {
             }
         }
         Ok(applied)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_binding_value(
+        &self,
+        binding: &PropertyRowBinding,
+        ui_value: &PropertyValue,
+        drag_id: Option<u64>,
+        session: &mut SceneEditSession,
+        world: &mut World,
+        registry: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<(), InspectorError> {
+        let node_id = binding
+            .node_id
+            .clone()
+            .or_else(|| {
+                session
+                    .entity_map()
+                    .node_id(binding.entity_bits)
+                    .map(ToOwned::to_owned)
+            })
+            .ok_or_else(|| InspectorError::Serialization {
+                format: "scene_edit",
+                message: format!(
+                    "entity {} has no stable SceneEntityMap node_id binding",
+                    binding.entity_bits
+                ),
+            })?;
+        let field_val =
+            ui_property_to_snapshot_field_value(ui_value, binding.kind).map_err(|err| {
+                InspectorError::Serialization {
+                    format: "value_bridge",
+                    message: err.to_string(),
+                }
+            })?;
+        let merge_key = drag_id.map(|id| {
+            SceneMergeKey::new(
+                node_id.clone(),
+                binding.component.clone(),
+                binding.field.clone(),
+                id,
+            )
+        });
+        let _ = session
+            .apply_component_field_and_sync(
+                &node_id,
+                &binding.component,
+                &binding.field,
+                &field_val,
+                merge_key,
+                world,
+                registry,
+                spawner,
+            )
+            .map_err(|err| InspectorError::Serialization {
+                format: "scene_edit",
+                message: err.to_string(),
+            })?;
+        Ok(())
     }
 
     fn binding(&self, section: usize, row: usize) -> Option<&PropertyRowBinding> {
@@ -924,6 +968,7 @@ pub struct EditorShell {
     pub shortcuts: EditorShortcutRouter,
     pub viewport: EditorViewportShell,
     pub debug_overlay: DebugOverlayState,
+    pub scene_session: Option<SceneEditSession>,
     pub undo: SceneUndoManager,
     pub pie: PieSession,
 }
@@ -940,6 +985,7 @@ impl Default for EditorShell {
             shortcuts: EditorShortcutRouter::default(),
             viewport: EditorViewportShell::default(),
             debug_overlay: DebugOverlayState::default(),
+            scene_session: None,
             undo: SceneUndoManager::default(),
             pie: PieSession::default(),
         }
@@ -959,9 +1005,161 @@ impl EditorShell {
             shortcuts: EditorShortcutRouter::with_default_bindings(),
             viewport: EditorViewportShell::default(),
             debug_overlay: DebugOverlayState::new(),
+            scene_session: None,
             undo: SceneUndoManager::new(),
             pie: PieSession::new(),
         }
+    }
+
+    pub fn set_scene_session(&mut self, session: SceneEditSession) {
+        self.scene_session = Some(session);
+    }
+
+    #[must_use]
+    pub const fn scene_session(&self) -> Option<&SceneEditSession> {
+        self.scene_session.as_ref()
+    }
+
+    #[must_use]
+    pub fn scene_session_mut(&mut self) -> Option<&mut SceneEditSession> {
+        self.scene_session.as_mut()
+    }
+
+    pub fn apply_scene_edit(
+        &mut self,
+        command: SceneEditCommand,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneSyncOutcome, SceneEditError> {
+        if self.pie.is_playing() {
+            return Err(SceneEditError::PieReadOnly);
+        }
+        let session =
+            self.scene_session
+                .as_mut()
+                .ok_or_else(|| SceneEditError::InvalidArgument {
+                    message: String::from("no active SceneEditSession bound to EditorShell"),
+                })?;
+        let outcome = session.apply_and_sync(command, world, inspector, spawner)?;
+        self.hierarchy.sync_from_world(world);
+        Ok(outcome)
+    }
+
+    pub fn undo_scene_edit(
+        &mut self,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<Option<SceneSyncOutcome>, SceneEditError> {
+        if self.pie.is_playing() {
+            return Err(SceneEditError::PieReadOnly);
+        }
+        let session =
+            self.scene_session
+                .as_mut()
+                .ok_or_else(|| SceneEditError::InvalidArgument {
+                    message: String::from("no active SceneEditSession bound to EditorShell"),
+                })?;
+        let outcome = session.undo_and_sync(world, inspector, spawner)?;
+        if outcome.is_some() {
+            self.hierarchy.sync_from_world(world);
+        }
+        Ok(outcome)
+    }
+
+    pub fn redo_scene_edit(
+        &mut self,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<Option<SceneSyncOutcome>, SceneEditError> {
+        if self.pie.is_playing() {
+            return Err(SceneEditError::PieReadOnly);
+        }
+        let session =
+            self.scene_session
+                .as_mut()
+                .ok_or_else(|| SceneEditError::InvalidArgument {
+                    message: String::from("no active SceneEditSession bound to EditorShell"),
+                })?;
+        let outcome = session.redo_and_sync(world, inspector, spawner)?;
+        if outcome.is_some() {
+            self.hierarchy.sync_from_world(world);
+        }
+        Ok(outcome)
+    }
+
+    pub fn reload_scene_ron(
+        &mut self,
+        ron_str: &str,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneReloadOutcome, SceneEditError> {
+        if self.pie.is_playing() {
+            return Err(SceneEditError::PieReadOnly);
+        }
+        let session =
+            self.scene_session
+                .as_mut()
+                .ok_or_else(|| SceneEditError::InvalidArgument {
+                    message: String::from("no active SceneEditSession bound to EditorShell"),
+                })?;
+        let outcome = session.reload_from_ron_and_sync(ron_str, world, inspector, spawner)?;
+        self.hierarchy.sync_from_world(world);
+        Ok(outcome)
+    }
+
+    pub fn enter_pie_session(
+        &mut self,
+        editing_app: &EngineApp,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+        participants: &mut [&mut dyn PieParticipant],
+    ) -> Result<EngineApp, InspectorError> {
+        let undo_len = self
+            .scene_session
+            .as_ref()
+            .map_or(0, SceneEditSession::undo_len);
+        let play_app = self
+            .pie
+            .enter(editing_app, inspector, spawner, participants, undo_len)?;
+        self.viewport.set_pie_passthrough_enabled(true);
+        Ok(play_app)
+    }
+
+    pub fn exit_pie_session(
+        &mut self,
+        editing_app: &mut EngineApp,
+        play_app: EngineApp,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+        participants: &mut [&mut dyn PieParticipant],
+    ) -> Result<PieExitReport, InspectorError> {
+        let undo_len = self
+            .scene_session
+            .as_ref()
+            .map_or(0, SceneEditSession::undo_len);
+        let report = self.pie.exit(
+            editing_app,
+            play_app,
+            inspector,
+            spawner,
+            participants,
+            undo_len,
+        )?;
+        self.viewport.set_pie_passthrough_enabled(false);
+        if let Some(session) = self.scene_session.as_mut() {
+            let _ = session
+                .restore_world_after_pie(editing_app.world_mut(), inspector, spawner)
+                .map_err(|err| InspectorError::Serialization {
+                    format: "scene_edit",
+                    message: err.to_string(),
+                })?;
+            self.hierarchy.sync_from_world(editing_app.world());
+        }
+        Ok(report)
     }
 
     #[must_use]
@@ -1024,6 +1222,7 @@ impl EditorShell {
         self.shortcuts.reset();
         self.viewport.reset();
         self.debug_overlay.reset();
+        self.scene_session = None;
         self.undo.clear_all();
         self.pie.reset();
     }

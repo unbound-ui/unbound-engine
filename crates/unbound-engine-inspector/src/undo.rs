@@ -6,6 +6,8 @@ use unbound_engine_core::{Entity, FieldValue, World};
 
 use crate::error::InspectorError;
 use crate::registry::{InspectorComponentRegistry, find_entity_by_bits};
+#[cfg(feature = "editor")]
+pub use crate::scene_edit::SceneMergeKey;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct MergeKey {
