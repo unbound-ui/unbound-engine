@@ -32,6 +32,7 @@ CRATE_LAYERS: dict[str, str] = {
     "unbound-engine-input": "L1",
     "unbound-engine-ui": "L1",
     "unbound-engine-nav": "L1",
+    "unbound-engine-net": "L1",
     "unbound-engine-persist": "L1",
     "unbound-engine-inspector": "L2",
     "unbound-engine": "L3",

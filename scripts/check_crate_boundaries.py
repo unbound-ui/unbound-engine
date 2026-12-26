@@ -35,6 +35,7 @@ CRATE_LAYERS: dict[str, str] = {
     "unbound-engine-input": "L1",
     "unbound-engine-ui": "L1",
     "unbound-engine-nav": "L1",
+    "unbound-engine-net": "L1",
     "unbound-engine-persist": "L1",
     # L2 debug and editor layer (feature-gated)
     "unbound-engine-inspector": "L2",
