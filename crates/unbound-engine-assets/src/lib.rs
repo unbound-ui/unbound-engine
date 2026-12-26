@@ -4,6 +4,8 @@ pub mod error;
 pub mod handle;
 pub mod loader;
 pub mod meta;
+pub mod mod_manifest;
+pub mod mod_stack;
 pub mod reload;
 pub mod scene;
 pub mod server;
@@ -33,6 +35,19 @@ pub use loader::{
 pub use meta::{
     AssetIndex, AssetMeta, AssetRecord, META_EXTENSION, META_SCHEMA_VERSION, ScanOptions,
     is_meta_path, meta_path_for,
+};
+pub use mod_manifest::{
+    MAX_ACTIVE_MODS, MAX_MOD_ID_LEN, MAX_MOD_MANIFEST_BYTES, MIN_MOD_ID_LEN,
+    MOD_MANIFEST_FILE_NAME, MOD_MANIFEST_SCHEMA_VERSION, ModCapability, ModDependency,
+    ModDiagnostic, ModDiagnosticCode, ModFileDigest, ModGameCompat, ModId, ModIntegrityAlgorithm,
+    ModIntegrityManifest, ModIntegrityReport, ModLoadOrder, ModManifest, ModResolutionResult,
+    ModSemVer, ModValidationOptions, ModValidationReport, ModVersionReq, RESERVED_MOD_EXACT_PATHS,
+    RESERVED_MOD_PREFIXES, ScriptBackendKind, ScriptEntrySpec, ScriptStage, blake3_hex,
+    build_mod_integrity_manifest, is_reserved_mod_path, is_valid_hex_digest, is_valid_mod_id,
+    resolve_mod_load_order, sha256_bytes, sha256_hex, validate_mod_manifest, verify_mod_directory,
+};
+pub use mod_stack::{
+    ActiveModRecord, ModMountInput, ModStackController, ModStackError, ModStackSnapshot,
 };
 pub use reload::{
     AssetReloadFailed, AssetReloaded, DEFAULT_RELOAD_DEBOUNCE_MS, DEFAULT_RELOAD_RETRY_BACKOFF_MS,

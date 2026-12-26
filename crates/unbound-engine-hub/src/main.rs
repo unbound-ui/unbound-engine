@@ -58,6 +58,8 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::PackageTampered { report, .. }
         | HubError::NavBakeFailed { report, .. }
         | HubError::NavVerifyFailed { report, .. }
+        | HubError::ModInvalid { report, .. }
+        | HubError::ModTampered { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
