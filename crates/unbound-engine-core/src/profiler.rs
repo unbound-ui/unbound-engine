@@ -945,7 +945,11 @@ mod tests {
                 physics_us * 1_000,
                 AllocSnapshot::default(),
             );
-            ring.end_frame(start + frame_us * 1_000, if idx == 7 { 2 } else { 1 }, idx == 7);
+            ring.end_frame(
+                start + frame_us * 1_000,
+                if idx == 7 { 2 } else { 1 },
+                idx == 7,
+            );
         }
 
         let frames = ring.completed_frames();

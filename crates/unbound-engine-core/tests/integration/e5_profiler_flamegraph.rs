@@ -1,12 +1,11 @@
 use std::collections::BTreeSet;
 
 use unbound_engine_core::{
-    AllocSnapshot, Blake3Hasher, DeterministicMockClock, DeterministicRng,
-    EngineApp, FlamegraphQuery, FoldedStackEntry, FrameRingConfig, FrameSpanRingBuffer,
-    MAX_SPAN_DEPTH, NoopSpanGuard, PerfBudgetBaseline, SpanCategory, SpikeDetectionConfig,
-    SpikeReason, Stage, TelemetryClock, Transform, Vec3, build_flamegraph_report,
-    detect_spike_frames, evaluate_report_budgets, export_folded_stacks, format_folded_stacks_text,
-    hash_rng_clock,
+    AllocSnapshot, Blake3Hasher, DeterministicMockClock, DeterministicRng, EngineApp, Entity,
+    FlamegraphQuery, FoldedStackEntry, FrameRingConfig, FrameSpanRingBuffer, MAX_SPAN_DEPTH,
+    NoopSpanGuard, PerfBudgetBaseline, SpanCategory, SpikeDetectionConfig, SpikeReason, Stage,
+    TelemetryClock, Transform, Vec3, build_flamegraph_report, detect_spike_frames,
+    evaluate_report_budgets, export_folded_stacks, format_folded_stacks_text, hash_rng_clock,
 };
 
 #[test]
@@ -109,7 +108,7 @@ fn build_determinism_test_app() -> EngineApp {
             .resources
             .get_mut::<DeterministicRng>()
             .map_or(0.0, |rng| (rng.next_u64() % 17) as f32 * 0.01);
-        for (_, transform) in ctx.world.query_mut::<&mut Transform>() {
+        for transform in ctx.world.query_mut::<&mut Transform>() {
             transform.translation.x += delta_x + ctx.time.fixed_dt;
         }
     });
@@ -124,7 +123,7 @@ fn hash_app_state(app: &EngineApp) -> [u8; 32] {
         .get::<DeterministicRng>()
         .expect("DeterministicRng resource");
     hasher.write_bytes(&hash_rng_clock(rng, app.clock()));
-    for (entity, transform) in app.world().query::<&Transform>().iter() {
+    for (entity, transform) in app.world().query::<(Entity, &Transform)>().iter() {
         hasher.write_u64(entity.to_bits().get());
         hasher.write_f32(transform.translation.x);
         hasher.write_f32(transform.translation.y);
