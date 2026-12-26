@@ -2,6 +2,8 @@ use std::any::Any;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fmt;
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,6 +19,8 @@ use unbound_app::{
     CursorKind, Edges, FramePacingConfig, FrameRateCap, NodeCursorIcon, PresentSyncMode,
     run_windowed_with_options,
 };
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+use unbound_engine_core::EngineApp;
 use unbound_engine_core::LayeredWorldHash;
 use unbound_engine_input::ReplayHeader;
 
@@ -65,6 +69,174 @@ pub fn parse_debug_overlay_env(raw: Option<&str>) -> Result<bool, DebugOverlayEn
         Some(other) => Err(DebugOverlayEnvError::InvalidValue {
             raw: other.to_owned(),
         }),
+    }
+}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+pub const LIVE_CTL_ADDR_ENV: &str = "UNBOUND_LIVE_CTL_ADDR";
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveCtlEnvError {
+    InvalidAddr { raw: String },
+    NonLoopbackAddr { addr: SocketAddr },
+    NotUnicode(OsString),
+}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+impl fmt::Display for LiveCtlEnvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidAddr { raw } => write!(
+                f,
+                "invalid {LIVE_CTL_ADDR_ENV} value `{raw}`: expected loopback socket address like `127.0.0.1:0` or `127.0.0.1:9455`"
+            ),
+            Self::NonLoopbackAddr { addr } => write!(
+                f,
+                "refusing non-loopback {LIVE_CTL_ADDR_ENV} address `{addr}`: only loopback addresses are permitted"
+            ),
+            Self::NotUnicode(raw) => write!(
+                f,
+                "non-UTF-8 {LIVE_CTL_ADDR_ENV} value `{}`: expected loopback socket address",
+                raw.to_string_lossy()
+            ),
+        }
+    }
+}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+impl Error for LiveCtlEnvError {}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+pub fn parse_live_ctl_addr_env(raw: Option<&str>) -> Result<Option<SocketAddr>, LiveCtlEnvError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let addr: SocketAddr = raw.parse().map_err(|_| LiveCtlEnvError::InvalidAddr {
+        raw: raw.to_owned(),
+    })?;
+    if !addr.ip().is_loopback() {
+        return Err(LiveCtlEnvError::NonLoopbackAddr { addr });
+    }
+    Ok(Some(addr))
+}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameLiveCtlConfig {
+    pub bind_addr: SocketAddr,
+    pub dispatcher_config: unbound_engine_inspector::LiveCtlConfig,
+    pub max_frame_bytes: usize,
+}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+impl Default for GameLiveCtlConfig {
+    fn default() -> Self {
+        Self::ephemeral()
+    }
+}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+impl GameLiveCtlConfig {
+    #[must_use]
+    pub fn new(bind_addr: SocketAddr) -> Self {
+        Self {
+            bind_addr,
+            dispatcher_config: unbound_engine_inspector::LiveCtlConfig::default(),
+            max_frame_bytes: unbound_engine_inspector::DEFAULT_MAX_FRAME_BYTES,
+        }
+    }
+
+    #[must_use]
+    pub fn ephemeral() -> Self {
+        Self::on_port(0)
+    }
+
+    #[must_use]
+    pub fn on_port(port: u16) -> Self {
+        Self::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port))
+    }
+
+    #[must_use]
+    pub const fn with_dispatcher_config(
+        mut self,
+        dispatcher_config: unbound_engine_inspector::LiveCtlConfig,
+    ) -> Self {
+        self.dispatcher_config = dispatcher_config;
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_frame_bytes(mut self, max_frame_bytes: usize) -> Self {
+        self.max_frame_bytes = max_frame_bytes.max(1);
+        self
+    }
+}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+#[derive(Debug)]
+pub struct LiveCtlHostBridge {
+    server: unbound_engine_inspector::live_ctl::LoopbackCtlServer,
+    dispatcher: unbound_engine_inspector::LiveCtlDispatcher,
+}
+
+#[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+impl LiveCtlHostBridge {
+    pub fn bind(
+        config: &GameLiveCtlConfig,
+        inspector: unbound_engine_inspector::HeadlessInspector,
+    ) -> Result<Self, unbound_engine_inspector::CtlError> {
+        let codec = unbound_engine_inspector::NdjsonCodec::with_max_frame_bytes(
+            config.max_frame_bytes.max(1),
+        );
+        let server = unbound_engine_inspector::live_ctl::LoopbackCtlServer::bind(config.bind_addr)?
+            .with_codec(codec);
+        let dispatcher = unbound_engine_inspector::LiveCtlDispatcher::with_config(
+            inspector,
+            config.dispatcher_config,
+        );
+        Ok(Self { server, dispatcher })
+    }
+
+    pub fn bind_ephemeral(
+        inspector: unbound_engine_inspector::HeadlessInspector,
+    ) -> Result<Self, unbound_engine_inspector::CtlError> {
+        Self::bind(&GameLiveCtlConfig::ephemeral(), inspector)
+    }
+
+    #[must_use]
+    pub const fn local_addr(&self) -> SocketAddr {
+        self.server.local_addr()
+    }
+
+    #[must_use]
+    pub fn active_client_count(&self) -> usize {
+        self.server.active_client_count()
+    }
+
+    #[must_use]
+    pub const fn dispatcher(&self) -> &unbound_engine_inspector::LiveCtlDispatcher {
+        &self.dispatcher
+    }
+
+    #[must_use]
+    pub fn dispatcher_mut(&mut self) -> &mut unbound_engine_inspector::LiveCtlDispatcher {
+        &mut self.dispatcher
+    }
+
+    pub fn poll_and_pump(
+        &mut self,
+        app: &mut EngineApp,
+    ) -> Result<usize, unbound_engine_inspector::CtlError> {
+        crate::assembly::sync_live_ctl_subsystems(app, &mut self.dispatcher);
+        let processed = self.server.poll_and_pump(&mut self.dispatcher, app)?;
+        if processed > 0 {
+            crate::assembly::sync_live_ctl_subsystems(app, &mut self.dispatcher);
+        }
+        Ok(processed)
     }
 }
 
@@ -194,6 +366,8 @@ pub struct GameWindowConfig {
     pub crash_blackbox_enabled: bool,
     pub crash_blackbox: Option<CrashBlackboxConfig>,
     crash_blackbox_recorder: Option<Arc<CrashBlackboxRecorder>>,
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    pub live_ctl: Option<GameLiveCtlConfig>,
     host_capabilities: HostCapabilities,
 }
 
@@ -218,6 +392,8 @@ impl Default for GameWindowConfig {
             crash_blackbox_enabled: true,
             crash_blackbox: None,
             crash_blackbox_recorder: None,
+            #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+            live_ctl: None,
             host_capabilities: HostCapabilities::bare_surface(),
         }
     }
@@ -507,24 +683,102 @@ impl GameWindowConfig {
         self.host_capabilities.apply_to_window_config(raw)
     }
 
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub fn with_live_ctl(mut self, config: GameLiveCtlConfig) -> Self {
+        self.live_ctl = Some(config);
+        self
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub fn with_live_ctl_port(self, port: u16) -> Self {
+        self.with_live_ctl(GameLiveCtlConfig::on_port(port))
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub fn with_live_ctl_ephemeral(self) -> Self {
+        self.with_live_ctl(GameLiveCtlConfig::ephemeral())
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub fn without_live_ctl(mut self) -> Self {
+        self.live_ctl = None;
+        self
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    pub fn with_live_ctl_from_env(mut self) -> Result<Self, LiveCtlEnvError> {
+        let addr = match std::env::var(LIVE_CTL_ADDR_ENV) {
+            Ok(raw) => parse_live_ctl_addr_env(Some(&raw))?,
+            Err(std::env::VarError::NotPresent) => parse_live_ctl_addr_env(None)?,
+            Err(std::env::VarError::NotUnicode(raw)) => {
+                return Err(LiveCtlEnvError::NotUnicode(raw));
+            }
+        };
+        self.live_ctl = addr.map(GameLiveCtlConfig::new);
+        Ok(self)
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub const fn live_ctl_config(&self) -> Option<&GameLiveCtlConfig> {
+        self.live_ctl.as_ref()
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    pub fn create_live_ctl_host(
+        &self,
+        inspector: unbound_engine_inspector::HeadlessInspector,
+    ) -> Result<Option<LiveCtlHostBridge>, unbound_engine_inspector::CtlError> {
+        match &self.live_ctl {
+            Some(cfg) => LiveCtlHostBridge::bind(cfg, inspector).map(Some),
+            None => Ok(None),
+        }
+    }
+
     #[must_use]
     pub fn into_run_options<A: Application>(self, app: A) -> WindowedRunOptions<GameHostApp<A>> {
         let host_capabilities = self.host_capabilities;
         let window_config = self.to_window_config();
         let mount_hover_controls = self.effective_hover_window_controls();
-        let host_app = GameHostApp::new(
+        #[allow(unused_mut)]
+        let mut host_app = GameHostApp::new(
             app,
             self.mode,
             self.initial_cursor_mode,
             self.hover_window_controls,
             mount_hover_controls,
         );
+        #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+        {
+            host_app.live_ctl_config = self.live_ctl;
+        }
         let mut options =
             WindowedRunOptions::with_capabilities(host_capabilities, window_config, host_app);
         if let Some(icon) = self.icon {
             options = options.with_app_icon(icon);
         }
         options
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    pub fn into_run_options_with_live_ctl<A: Application>(
+        self,
+        app: A,
+        inspector: unbound_engine_inspector::HeadlessInspector,
+        engine_accessor: fn(&mut A::State) -> &mut EngineApp,
+    ) -> Result<WindowedRunOptions<GameHostApp<A>>, unbound_engine_inspector::CtlError> {
+        let bridge = self.create_live_ctl_host(inspector)?;
+        let mut options = self.into_run_options(app);
+        if let Some(bridge) = bridge {
+            options
+                .app
+                .attach_live_ctl_bridge(bridge, Some(engine_accessor));
+        }
+        Ok(options)
     }
 }
 
@@ -756,6 +1010,12 @@ pub struct GameHostApp<A: Application> {
     initial_cursor_mode: GameCursorMode,
     hover_controls_config: HoverWindowControlsConfig,
     mount_hover_controls: bool,
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    live_ctl_config: Option<GameLiveCtlConfig>,
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    live_ctl_bridge: Option<LiveCtlHostBridge>,
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    live_ctl_engine_accessor: Option<fn(&mut A::State) -> &mut EngineApp>,
 }
 
 impl<A: Application> GameHostApp<A> {
@@ -773,6 +1033,12 @@ impl<A: Application> GameHostApp<A> {
             initial_cursor_mode,
             hover_controls_config,
             mount_hover_controls,
+            #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+            live_ctl_config: None,
+            #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+            live_ctl_bridge: None,
+            #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+            live_ctl_engine_accessor: None,
         }
     }
 
@@ -784,6 +1050,64 @@ impl<A: Application> GameHostApp<A> {
     #[must_use]
     pub const fn inner(&self) -> &A {
         &self.inner
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub const fn live_ctl_config(&self) -> Option<&GameLiveCtlConfig> {
+        self.live_ctl_config.as_ref()
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub fn live_ctl_addr(&self) -> Option<SocketAddr> {
+        self.live_ctl_bridge
+            .as_ref()
+            .map(LiveCtlHostBridge::local_addr)
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub const fn is_live_ctl_mounted(&self) -> bool {
+        self.live_ctl_bridge.is_some()
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    pub fn mount_live_ctl(
+        &mut self,
+        inspector: unbound_engine_inspector::HeadlessInspector,
+    ) -> Result<Option<SocketAddr>, unbound_engine_inspector::CtlError> {
+        if let Some(bridge) = &self.live_ctl_bridge {
+            return Ok(Some(bridge.local_addr()));
+        }
+        let Some(cfg) = &self.live_ctl_config else {
+            return Ok(None);
+        };
+        let bridge = LiveCtlHostBridge::bind(cfg, inspector)?;
+        let addr = bridge.local_addr();
+        self.live_ctl_bridge = Some(bridge);
+        Ok(Some(addr))
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    pub fn attach_live_ctl_bridge(
+        &mut self,
+        bridge: LiveCtlHostBridge,
+        engine_accessor: Option<fn(&mut A::State) -> &mut EngineApp>,
+    ) {
+        self.live_ctl_bridge = Some(bridge);
+        self.live_ctl_engine_accessor = engine_accessor;
+    }
+
+    #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+    pub fn poll_live_ctl(
+        &mut self,
+        engine_app: &mut EngineApp,
+    ) -> Result<usize, unbound_engine_inspector::CtlError> {
+        match &mut self.live_ctl_bridge {
+            Some(bridge) => bridge.poll_and_pump(engine_app),
+            None => Ok(0),
+        }
     }
 
     fn emit_hover_controls(&self, state: &GameHostState<A::State>, view: &mut ViewBuilder<'_>) {
@@ -911,6 +1235,14 @@ impl<A: Application> Application for GameHostApp<A> {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         state.viewport = ctx.viewport;
+        #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+        if matches!(event, AppEvent::Tick { .. })
+            && let (Some(bridge), Some(accessor)) =
+                (&mut self.live_ctl_bridge, self.live_ctl_engine_accessor)
+        {
+            let engine_app = accessor(&mut state.inner);
+            let _ = bridge.poll_and_pump(engine_app);
+        }
         if !state.controls.is_mounted() {
             return self.inner.reduce(&mut state.inner, event, ctx);
         }
@@ -1015,6 +1347,10 @@ impl<A: Application> Application for GameHostApp<A> {
     }
 
     fn on_app_exit(&mut self, state: &mut Self::State, ctx: &mut AppContext) {
+        #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
+        {
+            self.live_ctl_bridge = None;
+        }
         self.inner.on_app_exit(&mut state.inner, ctx);
     }
 }

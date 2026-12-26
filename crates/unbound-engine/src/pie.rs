@@ -1,15 +1,19 @@
 use std::collections::BTreeMap;
 
-use unbound_engine_animation::{AnimatedSkeleton, TweenPlayer};
+use unbound_engine_animation::{
+    AnimatedSkeleton, TweenPlayer, animation_world_state_hash_blake3,
+    capture_animation_world_snapshot_blob, restore_animation_world_snapshot_blob,
+};
 use unbound_engine_assets::ReloadDebounceQueue;
 use unbound_engine_audio::{AudioError, AudioPieSnapshot, AudioService, AudioServiceConfig};
 use unbound_engine_core::{
     Blake3Hasher, BranchTakeoverOutcome, CooldownPool, DeterministicRng, DirtyDomain, DirtySet,
     EngineApp, EvictionSummary, FixedTimestepClock, FsmEvent, FsmState, GameplayTagSet, HashLayer,
-    LayeredTimeScale, LayeredWorldHash, PieParticipant, SeekOutcome, SnapshotTimeline,
-    SpatialHashGrid, SpatialHashGrid3D, StatSet, StateMachine, SubstepConfig, TimeMachineDriver,
-    TimeMachineError, TimeMachineParticipant, TimeScale, TimelineConfig, TimerPool,
-    capture_keyframe_from_participants, hash_rng_clock, restore_keyframe_to_participants,
+    KeyframeSnapshot, LayerSnapshotBlob, LayeredTimeScale, LayeredWorldHash, PieParticipant,
+    SeekOutcome, SnapshotTimeline, SpatialHashGrid, SpatialHashGrid3D, StatSet, StateMachine,
+    SubstepConfig, TimeMachineDriver, TimeMachineError, TimeMachineParticipant, TimeScale,
+    TimelineConfig, TimerPool, Vec2, canonical_f32_bits, capture_keyframe_from_participants,
+    hash_rng_clock, restore_keyframe_to_participants,
 };
 use unbound_engine_input::InputRuntime;
 use unbound_engine_nav::{FlowFieldGrid, NavRuntime, StaggeredScheduler};
@@ -190,15 +194,15 @@ impl TimeMachineParticipant for CoreRuntimePieParticipant {
         out.extend_from_slice(&CORE_RUNTIME_SNAPSHOT_MAGIC);
         out.extend_from_slice(&CORE_RUNTIME_SNAPSHOT_VERSION.to_le_bytes());
         out.extend_from_slice(&self.rng.state().to_le_bytes());
-        out.extend_from_slice(&cfg.fixed_dt().to_bits().to_le_bytes());
-        out.extend_from_slice(&cfg.max_frame_dt().to_bits().to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(cfg.fixed_dt()).to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(cfg.max_frame_dt()).to_le_bytes());
         out.extend_from_slice(&cfg.max_substeps().to_le_bytes());
         out.push(u8::from(cfg.discard_excess_accumulator()));
-        out.extend_from_slice(&self.clock.time_scale().to_bits().to_le_bytes());
-        out.extend_from_slice(&self.clock.accumulator().to_bits().to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(self.clock.time_scale()).to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(self.clock.accumulator()).to_le_bytes());
         out.extend_from_slice(&self.clock.step_count().to_le_bytes());
-        out.extend_from_slice(&self.spatial_2d.cell_size().to_bits().to_le_bytes());
-        out.extend_from_slice(&self.spatial_3d.cell_size().to_bits().to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(self.spatial_2d.cell_size()).to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(self.spatial_3d.cell_size()).to_le_bytes());
         out
     }
 
@@ -349,19 +353,23 @@ impl PieParticipant for PhysicsPieParticipant {
 
 impl TimeMachineParticipant for PhysicsPieParticipant {
     fn hash_layer(&self) -> HashLayer {
-        HashLayer::Physics
+        <PhysicsWorld as TimeMachineParticipant>::hash_layer(&self.world)
     }
 
     fn encode_snapshot_blob(&self) -> Vec<u8> {
-        self.world.to_snapshot_bytes().unwrap_or_default()
+        <PhysicsWorld as TimeMachineParticipant>::encode_snapshot_blob(&self.world)
     }
 
     fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
-        self.world
-            .restore_from_snapshot_bytes(bytes)
-            .map_err(|err| TimeMachineError::ParticipantDecodeFailed {
-                participant_name: self.participant_name().to_owned(),
-                detail: err.to_string(),
+        <PhysicsWorld as TimeMachineParticipant>::decode_snapshot_blob(&mut self.world, bytes)
+            .map_err(|err| match err {
+                TimeMachineError::ParticipantDecodeFailed { detail, .. } => {
+                    TimeMachineError::ParticipantDecodeFailed {
+                        participant_name: self.participant_name().to_owned(),
+                        detail,
+                    }
+                }
+                other => other,
             })
     }
 }
@@ -463,6 +471,246 @@ impl PieParticipant for NavPieParticipant {
         }
         hasher.write_bytes(&self.scheduler.state_hash());
         hasher.finalize()
+    }
+}
+
+const NAV_PIE_SNAPSHOT_MAGIC: [u8; 4] = *b"UENV";
+const NAV_PIE_SNAPSHOT_VERSION: u32 = 1;
+const MAX_PIE_ENVELOPE_ITEMS: usize = 65_536;
+
+fn read_u32_slice(
+    bytes: &[u8],
+    cursor: &mut usize,
+    participant_name: &str,
+    field: &str,
+) -> Result<u32, TimeMachineError> {
+    let end = cursor
+        .checked_add(4)
+        .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+            participant_name: participant_name.to_owned(),
+            detail: format!("offset overflow reading {field}"),
+        })?;
+    let slice =
+        bytes
+            .get(*cursor..end)
+            .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+                participant_name: participant_name.to_owned(),
+                detail: format!("unexpected EOF reading {field}"),
+            })?;
+    *cursor = end;
+    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn read_u8_slice(
+    bytes: &[u8],
+    cursor: &mut usize,
+    participant_name: &str,
+    field: &str,
+) -> Result<u8, TimeMachineError> {
+    let value = *bytes
+        .get(*cursor)
+        .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+            participant_name: participant_name.to_owned(),
+            detail: format!("unexpected EOF reading {field}"),
+        })?;
+    *cursor += 1;
+    Ok(value)
+}
+
+fn read_len_prefixed_slice<'a>(
+    bytes: &'a [u8],
+    cursor: &mut usize,
+    participant_name: &str,
+    field: &str,
+) -> Result<&'a [u8], TimeMachineError> {
+    let len = read_u32_slice(bytes, cursor, participant_name, field)? as usize;
+    let end = cursor
+        .checked_add(len)
+        .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+            participant_name: participant_name.to_owned(),
+            detail: format!("length overflow reading {field}"),
+        })?;
+    let payload =
+        bytes
+            .get(*cursor..end)
+            .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+                participant_name: participant_name.to_owned(),
+                detail: format!("truncated {field}: expected {len} bytes"),
+            })?;
+    *cursor = end;
+    Ok(payload)
+}
+
+fn encode_nav_parts_blob(
+    runtime: Option<&NavRuntime>,
+    flow_field: Option<&FlowFieldGrid>,
+    scheduler: Option<&StaggeredScheduler>,
+) -> Vec<u8> {
+    let runtime_blob = runtime.map(TimeMachineParticipant::encode_snapshot_blob);
+    let flow_blob = flow_field.map(TimeMachineParticipant::encode_snapshot_blob);
+    let sched_blob = scheduler.map(TimeMachineParticipant::encode_snapshot_blob);
+
+    let mut out = Vec::with_capacity(
+        16 + runtime_blob.as_ref().map_or(0, Vec::len)
+            + flow_blob.as_ref().map_or(0, Vec::len)
+            + sched_blob.as_ref().map_or(0, Vec::len),
+    );
+    out.extend_from_slice(&NAV_PIE_SNAPSHOT_MAGIC);
+    out.extend_from_slice(&NAV_PIE_SNAPSHOT_VERSION.to_le_bytes());
+
+    match &runtime_blob {
+        Some(blob) => {
+            out.push(1);
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(blob);
+        }
+        None => out.push(0),
+    }
+    match &flow_blob {
+        Some(blob) => {
+            out.push(1);
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(blob);
+        }
+        None => out.push(0),
+    }
+    match &sched_blob {
+        Some(blob) => {
+            out.push(1);
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(blob);
+        }
+        None => out.push(0),
+    }
+    out
+}
+
+fn parse_nav_parts_blob<'a>(
+    bytes: &'a [u8],
+    participant_name: &str,
+) -> Result<(Option<&'a [u8]>, Option<&'a [u8]>, Option<&'a [u8]>), TimeMachineError> {
+    if bytes.len() < 8 {
+        return Err(TimeMachineError::ParticipantDecodeFailed {
+            participant_name: participant_name.to_owned(),
+            detail: "nav snapshot envelope too short".to_owned(),
+        });
+    }
+    if bytes[0..4] != NAV_PIE_SNAPSHOT_MAGIC {
+        return Err(TimeMachineError::ParticipantDecodeFailed {
+            participant_name: participant_name.to_owned(),
+            detail: "invalid nav snapshot magic".to_owned(),
+        });
+    }
+    let mut cursor = 4_usize;
+    let version = read_u32_slice(bytes, &mut cursor, participant_name, "version")?;
+    if version != NAV_PIE_SNAPSHOT_VERSION {
+        return Err(TimeMachineError::ParticipantDecodeFailed {
+            participant_name: participant_name.to_owned(),
+            detail: format!("unsupported nav snapshot version {version}"),
+        });
+    }
+
+    let runtime_slice = match read_u8_slice(bytes, &mut cursor, participant_name, "has_runtime")? {
+        0 => None,
+        1 => Some(read_len_prefixed_slice(
+            bytes,
+            &mut cursor,
+            participant_name,
+            "nav_runtime_blob",
+        )?),
+        other => {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: participant_name.to_owned(),
+                detail: format!("invalid has_runtime tag {other}"),
+            });
+        }
+    };
+    let flow_slice = match read_u8_slice(bytes, &mut cursor, participant_name, "has_flow_field")? {
+        0 => None,
+        1 => Some(read_len_prefixed_slice(
+            bytes,
+            &mut cursor,
+            participant_name,
+            "flow_field_blob",
+        )?),
+        other => {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: participant_name.to_owned(),
+                detail: format!("invalid has_flow_field tag {other}"),
+            });
+        }
+    };
+    let sched_slice = match read_u8_slice(bytes, &mut cursor, participant_name, "has_scheduler")? {
+        0 => None,
+        1 => Some(read_len_prefixed_slice(
+            bytes,
+            &mut cursor,
+            participant_name,
+            "scheduler_blob",
+        )?),
+        other => {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: participant_name.to_owned(),
+                detail: format!("invalid has_scheduler tag {other}"),
+            });
+        }
+    };
+
+    if cursor != bytes.len() {
+        return Err(TimeMachineError::ParticipantDecodeFailed {
+            participant_name: participant_name.to_owned(),
+            detail: format!(
+                "trailing {} bytes in nav snapshot envelope",
+                bytes.len() - cursor
+            ),
+        });
+    }
+    Ok((runtime_slice, flow_slice, sched_slice))
+}
+
+impl TimeMachineParticipant for NavPieParticipant {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Nav
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        encode_nav_parts_blob(
+            Some(&self.runtime),
+            self.flow_field.as_ref(),
+            Some(&self.scheduler),
+        )
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        let name = self.participant_name();
+        let (runtime_slice, flow_slice, sched_slice) = parse_nav_parts_blob(bytes, name)?;
+        let runtime_bytes =
+            runtime_slice.ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+                participant_name: name.to_owned(),
+                detail: "nav snapshot missing NavRuntime payload".to_owned(),
+            })?;
+        let sched_bytes = sched_slice.ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+            participant_name: name.to_owned(),
+            detail: "nav snapshot missing StaggeredScheduler payload".to_owned(),
+        })?;
+
+        let restored_flow = match flow_slice {
+            Some(flow_bytes) => {
+                let mut grid = FlowFieldGrid::new(1, 1, Vec2::ZERO, 1.0)
+                    .expect("1x1 flow field seed must be valid");
+                grid.decode_snapshot_blob(flow_bytes)?;
+                Some(grid)
+            }
+            None => None,
+        };
+        let mut restored_sched =
+            StaggeredScheduler::new(1).expect("staggered scheduler stride 1 is valid");
+        restored_sched.decode_snapshot_blob(sched_bytes)?;
+
+        self.runtime.decode_snapshot_blob(runtime_bytes)?;
+        self.flow_field = restored_flow;
+        self.scheduler = restored_sched;
+        Ok(())
     }
 }
 
@@ -587,6 +835,104 @@ impl PieParticipant for AnimationPieParticipant {
     }
 }
 
+const ANIM_PIE_SNAPSHOT_MAGIC: [u8; 4] = *b"UEAN";
+const ANIM_PIE_SNAPSHOT_VERSION: u32 = 1;
+
+impl TimeMachineParticipant for AnimationPieParticipant {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Animation
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&ANIM_PIE_SNAPSHOT_MAGIC);
+        out.extend_from_slice(&ANIM_PIE_SNAPSHOT_VERSION.to_le_bytes());
+        out.extend_from_slice(&(self.skeletons.len() as u32).to_le_bytes());
+        for skeleton in &self.skeletons {
+            let blob = skeleton.encode_snapshot_blob();
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(&blob);
+        }
+        out.extend_from_slice(&(self.tweens.len() as u32).to_le_bytes());
+        for tween in &self.tweens {
+            let blob = tween.encode_snapshot_blob();
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(&blob);
+        }
+        out
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        let name = self.participant_name();
+        if bytes.len() < 8 {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: name.to_owned(),
+                detail: "animation snapshot envelope too short".to_owned(),
+            });
+        }
+        if bytes[0..4] != ANIM_PIE_SNAPSHOT_MAGIC {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: name.to_owned(),
+                detail: "invalid animation snapshot magic".to_owned(),
+            });
+        }
+        let mut cursor = 4_usize;
+        let version = read_u32_slice(bytes, &mut cursor, name, "version")?;
+        if version != ANIM_PIE_SNAPSHOT_VERSION {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: name.to_owned(),
+                detail: format!("unsupported animation snapshot version {version}"),
+            });
+        }
+
+        let skel_count = read_u32_slice(bytes, &mut cursor, name, "skeleton_count")? as usize;
+        if skel_count > MAX_PIE_ENVELOPE_ITEMS || skel_count != self.skeletons.len() {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: name.to_owned(),
+                detail: format!(
+                    "animation skeleton count mismatch: snapshot has {skel_count}, participant has {}",
+                    self.skeletons.len()
+                ),
+            });
+        }
+        let mut restored_skeletons = self.skeletons.clone();
+        for skeleton in &mut restored_skeletons {
+            let blob = read_len_prefixed_slice(bytes, &mut cursor, name, "skeleton_blob")?;
+            skeleton.decode_snapshot_blob(blob)?;
+        }
+
+        let tween_count = read_u32_slice(bytes, &mut cursor, name, "tween_count")? as usize;
+        if tween_count > MAX_PIE_ENVELOPE_ITEMS || tween_count != self.tweens.len() {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: name.to_owned(),
+                detail: format!(
+                    "animation tween player count mismatch: snapshot has {tween_count}, participant has {}",
+                    self.tweens.len()
+                ),
+            });
+        }
+        let mut restored_tweens = self.tweens.clone();
+        for tween in &mut restored_tweens {
+            let blob = read_len_prefixed_slice(bytes, &mut cursor, name, "tween_blob")?;
+            tween.decode_snapshot_blob(blob)?;
+        }
+
+        if cursor != bytes.len() {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: name.to_owned(),
+                detail: format!(
+                    "trailing {} bytes in animation snapshot envelope",
+                    bytes.len() - cursor
+                ),
+            });
+        }
+
+        self.skeletons = restored_skeletons;
+        self.tweens = restored_tweens;
+        Ok(())
+    }
+}
+
 pub struct AudioPieParticipant {
     service: AudioService,
     snapshot: Option<AudioPieSnapshot>,
@@ -655,6 +1001,29 @@ impl PieParticipant for AudioPieParticipant {
 
     fn state_hash(&self) -> [u8; 32] {
         <AudioService as PieParticipant>::state_hash(&self.service)
+    }
+}
+
+impl TimeMachineParticipant for AudioPieParticipant {
+    fn hash_layer(&self) -> HashLayer {
+        <AudioService as TimeMachineParticipant>::hash_layer(&self.service)
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        <AudioService as TimeMachineParticipant>::encode_snapshot_blob(&self.service)
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        <AudioService as TimeMachineParticipant>::decode_snapshot_blob(&mut self.service, bytes)
+            .map_err(|err| match err {
+                TimeMachineError::ParticipantDecodeFailed { detail, .. } => {
+                    TimeMachineError::ParticipantDecodeFailed {
+                        participant_name: self.participant_name().to_owned(),
+                        detail,
+                    }
+                }
+                other => other,
+            })
     }
 }
 
@@ -777,9 +1146,30 @@ impl PieParticipant for UiPieParticipant {
     }
 
     fn state_hash(&self) -> [u8; 32] {
-        let mut hasher = Blake3Hasher::new();
-        hasher.write_u64(self.runtime.state_hash());
-        hasher.finalize()
+        <UiRuntime as PieParticipant>::state_hash(&self.runtime)
+    }
+}
+
+impl TimeMachineParticipant for UiPieParticipant {
+    fn hash_layer(&self) -> HashLayer {
+        <UiRuntime as TimeMachineParticipant>::hash_layer(&self.runtime)
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        <UiRuntime as TimeMachineParticipant>::encode_snapshot_blob(&self.runtime)
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        <UiRuntime as TimeMachineParticipant>::decode_snapshot_blob(&mut self.runtime, bytes)
+            .map_err(|err| match err {
+                TimeMachineError::ParticipantDecodeFailed { detail, .. } => {
+                    TimeMachineError::ParticipantDecodeFailed {
+                        participant_name: self.participant_name().to_owned(),
+                        detail,
+                    }
+                }
+                other => other,
+            })
     }
 }
 
@@ -1112,6 +1502,22 @@ impl EnginePieParticipants {
         hasher.finalize()
     }
 
+    pub fn time_machine_participants_mut(&mut self) -> [&mut dyn TimeMachineParticipant; 5] {
+        [
+            &mut self.core_runtime,
+            &mut self.physics,
+            &mut self.nav,
+            &mut self.input,
+            &mut self.animation,
+        ]
+    }
+
+    pub fn auxiliary_time_machine_participants_mut(
+        &mut self,
+    ) -> [&mut dyn TimeMachineParticipant; 2] {
+        [&mut self.audio, &mut self.ui]
+    }
+
     #[must_use]
     pub fn bundle(&mut self) -> PieParticipantBundle<'_> {
         PieParticipantBundle::from_engine(self)
@@ -1338,6 +1744,7 @@ impl<'a> PieParticipantBundle<'a> {
 pub struct PieTimeMachineAdapter {
     timeline: SnapshotTimeline,
     audio_snapshots: BTreeMap<u64, Vec<u8>>,
+    auxiliary_snapshots: BTreeMap<u64, BTreeMap<String, Vec<u8>>>,
 }
 
 impl PieTimeMachineAdapter {
@@ -1345,6 +1752,7 @@ impl PieTimeMachineAdapter {
         Ok(Self {
             timeline: SnapshotTimeline::new(branch_id, config)?,
             audio_snapshots: BTreeMap::new(),
+            auxiliary_snapshots: BTreeMap::new(),
         })
     }
 
@@ -1367,6 +1775,34 @@ impl PieTimeMachineAdapter {
         self.audio_snapshots.len()
     }
 
+    #[must_use]
+    pub fn ui_snapshot_at(&self, tick: u64) -> Option<&[u8]> {
+        self.auxiliary_snapshot_at(tick, "ui")
+    }
+
+    #[must_use]
+    pub fn ui_snapshot_count(&self) -> usize {
+        self.auxiliary_snapshots
+            .values()
+            .filter(|entries| entries.contains_key("ui"))
+            .count()
+    }
+
+    #[must_use]
+    pub fn auxiliary_snapshot_at(&self, tick: u64, participant_name: &str) -> Option<&[u8]> {
+        self.auxiliary_snapshots
+            .get(&tick)
+            .and_then(|entries| entries.get(participant_name))
+            .map(Vec::as_slice)
+    }
+
+    fn retain_synced_sidecars(&mut self) {
+        self.audio_snapshots
+            .retain(|&stored_tick, _| self.timeline.keyframe_at(stored_tick).is_some());
+        self.auxiliary_snapshots
+            .retain(|&stored_tick, _| self.timeline.keyframe_at(stored_tick).is_some());
+    }
+
     pub fn capture_keyframe(
         &mut self,
         tick: u64,
@@ -1383,9 +1819,398 @@ impl PieTimeMachineAdapter {
                 .insert(tick, audio_pie.export_time_machine_bytes());
         }
         let summary = self.timeline.record_keyframe(snapshot)?;
-        self.audio_snapshots
-            .retain(|&stored_tick, _| self.timeline.keyframe_at(stored_tick).is_some());
+        self.retain_synced_sidecars();
         Ok(summary)
+    }
+
+    pub fn capture_engine_keyframe(
+        &mut self,
+        tick: u64,
+        engine: &mut EnginePieParticipants,
+    ) -> Result<EvictionSummary, TimeMachineError> {
+        let mut snapshot = {
+            let mut primary = engine.time_machine_participants_mut();
+            capture_keyframe_from_participants(tick, &mut primary)?
+        };
+        let audio_name = engine.audio.participant_name().to_owned();
+        let audio_hash = engine.audio.state_hash();
+        let audio_bytes = engine.audio.encode_snapshot_blob();
+        snapshot.participant_hashes.insert(audio_name, audio_hash);
+        self.audio_snapshots.insert(tick, audio_bytes);
+
+        let ui_name = engine.ui.participant_name().to_owned();
+        let ui_hash = engine.ui.state_hash();
+        let ui_bytes = engine.ui.encode_snapshot_blob();
+        snapshot.participant_hashes.insert(ui_name.clone(), ui_hash);
+        self.auxiliary_snapshots
+            .entry(tick)
+            .or_default()
+            .insert(ui_name, ui_bytes);
+
+        let summary = self.timeline.record_keyframe(snapshot)?;
+        self.retain_synced_sidecars();
+        Ok(summary)
+    }
+
+    pub fn record_engine_tick(
+        &mut self,
+        tick: u64,
+        engine: &mut EnginePieParticipants,
+    ) -> Result<Option<EvictionSummary>, TimeMachineError> {
+        if self.timeline.should_capture_keyframe(tick) {
+            return self.capture_engine_keyframe(tick, engine).map(Some);
+        }
+        let mut layer_hashes = BTreeMap::new();
+        layer_hashes.insert(HashLayer::RngClock, engine.core_runtime.state_hash());
+        layer_hashes.insert(HashLayer::Physics, engine.physics.state_hash());
+        layer_hashes.insert(HashLayer::Nav, engine.nav.state_hash());
+        layer_hashes.insert(HashLayer::Input, engine.input.state_hash());
+        layer_hashes.insert(HashLayer::Animation, engine.animation.state_hash());
+        let world_hash = LayeredWorldHash::from_layer_map(&layer_hashes);
+        self.timeline.record_tick_hash(tick, world_hash)?;
+        Ok(None)
+    }
+
+    pub fn restore_engine_keyframe(
+        &self,
+        tick: u64,
+        engine: &mut EnginePieParticipants,
+    ) -> Result<LayeredWorldHash, TimeMachineError> {
+        let Some(snapshot) = self.timeline.keyframe_at(tick) else {
+            return Err(TimeMachineError::NoPrecedingKeyframe {
+                target_tick: tick,
+                earliest_keyframe_tick: self.timeline.earliest_keyframe_tick(),
+            });
+        };
+        let restored_world_hash = {
+            let mut primary = engine.time_machine_participants_mut();
+            restore_keyframe_to_participants(snapshot, &mut primary)?
+        };
+        if let Some(audio_bytes) = self.audio_snapshots.get(&tick) {
+            engine.audio.reset_pie_state();
+            engine.audio.decode_snapshot_blob(audio_bytes)?;
+            if let Some(&expected_audio_hash) = snapshot
+                .participant_hashes
+                .get(engine.audio.participant_name())
+                && engine.audio.state_hash() != expected_audio_hash
+            {
+                return Err(TimeMachineError::DriverError {
+                    tick,
+                    detail: "audio participant state hash mismatch after time machine restore"
+                        .to_owned(),
+                });
+            }
+        }
+        if let Some(ui_bytes) = self.auxiliary_snapshot_at(tick, engine.ui.participant_name()) {
+            engine.ui.reset_pie_state();
+            engine.ui.decode_snapshot_blob(ui_bytes)?;
+            if let Some(&expected_ui_hash) = snapshot
+                .participant_hashes
+                .get(engine.ui.participant_name())
+                && engine.ui.state_hash() != expected_ui_hash
+            {
+                return Err(TimeMachineError::DriverError {
+                    tick,
+                    detail: "ui participant state hash mismatch after time machine restore"
+                        .to_owned(),
+                });
+            }
+        }
+        Ok(restored_world_hash)
+    }
+
+    pub fn capture_standard_app_keyframe(
+        &mut self,
+        app: &EngineApp,
+    ) -> Result<EvictionSummary, TimeMachineError> {
+        let tick = app.tick();
+        let mut layers = BTreeMap::new();
+        let mut layer_hashes = BTreeMap::new();
+        let mut participant_hashes = BTreeMap::new();
+
+        let rng = app
+            .resources()
+            .get::<DeterministicRng>()
+            .copied()
+            .unwrap_or_else(|| DeterministicRng::new(0));
+        let mut rng_clock_blob = Vec::with_capacity(45);
+        let cfg = app.clock().substep_config();
+        rng_clock_blob.extend_from_slice(&CORE_RUNTIME_SNAPSHOT_MAGIC);
+        rng_clock_blob.extend_from_slice(&CORE_RUNTIME_SNAPSHOT_VERSION.to_le_bytes());
+        rng_clock_blob.extend_from_slice(&rng.state().to_le_bytes());
+        rng_clock_blob.extend_from_slice(&canonical_f32_bits(cfg.fixed_dt()).to_le_bytes());
+        rng_clock_blob.extend_from_slice(&canonical_f32_bits(cfg.max_frame_dt()).to_le_bytes());
+        rng_clock_blob.extend_from_slice(&cfg.max_substeps().to_le_bytes());
+        rng_clock_blob.push(u8::from(cfg.discard_excess_accumulator()));
+        rng_clock_blob
+            .extend_from_slice(&canonical_f32_bits(app.clock().time_scale()).to_le_bytes());
+        rng_clock_blob
+            .extend_from_slice(&canonical_f32_bits(app.clock().accumulator()).to_le_bytes());
+        rng_clock_blob.extend_from_slice(&app.clock().step_count().to_le_bytes());
+        let rng_clock_hash = hash_rng_clock(&rng, app.clock());
+        layer_hashes.insert(HashLayer::RngClock, rng_clock_hash);
+        participant_hashes.insert("core_runtime".to_owned(), rng_clock_hash);
+        layers.insert(
+            HashLayer::RngClock,
+            LayerSnapshotBlob::with_explicit_hash(
+                HashLayer::RngClock,
+                "core_runtime",
+                rng_clock_blob,
+                rng_clock_hash,
+            ),
+        );
+
+        if let Some(physics) = app.resources().get::<PhysicsWorld>() {
+            let blob = <PhysicsWorld as TimeMachineParticipant>::encode_snapshot_blob(physics);
+            let hash = <PhysicsWorld as PieParticipant>::state_hash(physics);
+            layer_hashes.insert(HashLayer::Physics, hash);
+            participant_hashes.insert("physics".to_owned(), hash);
+            layers.insert(
+                HashLayer::Physics,
+                LayerSnapshotBlob::with_explicit_hash(HashLayer::Physics, "physics", blob, hash),
+            );
+        }
+
+        let nav_runtime = app.resources().get::<NavRuntime>();
+        let nav_flow = app.resources().get::<FlowFieldGrid>();
+        let nav_sched = app.resources().get::<StaggeredScheduler>();
+        if nav_runtime.is_some() || nav_flow.is_some() || nav_sched.is_some() {
+            let blob = encode_nav_parts_blob(nav_runtime, nav_flow, nav_sched);
+            let hash = crate::assembly::compute_nav_layer_hash(app);
+            layer_hashes.insert(HashLayer::Nav, hash);
+            participant_hashes.insert("nav".to_owned(), hash);
+            layers.insert(
+                HashLayer::Nav,
+                LayerSnapshotBlob::with_explicit_hash(HashLayer::Nav, "nav", blob, hash),
+            );
+        }
+
+        if let Some(input) = app.resources().get::<InputRuntime>() {
+            let blob = <InputRuntime as TimeMachineParticipant>::encode_snapshot_blob(input);
+            let hash = <InputRuntime as PieParticipant>::state_hash(input);
+            layer_hashes.insert(HashLayer::Input, hash);
+            participant_hashes.insert("input".to_owned(), hash);
+            layers.insert(
+                HashLayer::Input,
+                LayerSnapshotBlob::with_explicit_hash(HashLayer::Input, "input", blob, hash),
+            );
+        }
+
+        let anim_blob = capture_animation_world_snapshot_blob(app.world());
+        let anim_hash = animation_world_state_hash_blake3(app.world());
+        layer_hashes.insert(HashLayer::Animation, anim_hash);
+        participant_hashes.insert("animation".to_owned(), anim_hash);
+        layers.insert(
+            HashLayer::Animation,
+            LayerSnapshotBlob::with_explicit_hash(
+                HashLayer::Animation,
+                "animation",
+                anim_blob,
+                anim_hash,
+            ),
+        );
+
+        if let Some(audio) = app.resources().get::<AudioService>() {
+            let audio_hash = <AudioService as PieParticipant>::state_hash(audio);
+            let audio_bytes = <AudioService as TimeMachineParticipant>::encode_snapshot_blob(audio);
+            participant_hashes.insert("audio".to_owned(), audio_hash);
+            self.audio_snapshots.insert(tick, audio_bytes);
+        }
+
+        if let Some(ui) = app.resources().get::<UiRuntime>() {
+            let ui_hash = <UiRuntime as PieParticipant>::state_hash(ui);
+            let ui_bytes = <UiRuntime as TimeMachineParticipant>::encode_snapshot_blob(ui);
+            participant_hashes.insert("ui".to_owned(), ui_hash);
+            self.auxiliary_snapshots
+                .entry(tick)
+                .or_default()
+                .insert("ui".to_owned(), ui_bytes);
+        }
+
+        let world_hash = LayeredWorldHash::from_layer_map(&layer_hashes);
+        let snapshot = KeyframeSnapshot::new(tick, world_hash, layers, participant_hashes);
+        let summary = self.timeline.record_keyframe(snapshot)?;
+        self.retain_synced_sidecars();
+        Ok(summary)
+    }
+
+    pub fn restore_standard_app_keyframe(
+        &self,
+        tick: u64,
+        app: &mut EngineApp,
+    ) -> Result<LayeredWorldHash, TimeMachineError> {
+        let Some(snapshot) = self.timeline.keyframe_at(tick) else {
+            return Err(TimeMachineError::NoPrecedingKeyframe {
+                target_tick: tick,
+                earliest_keyframe_tick: self.timeline.earliest_keyframe_tick(),
+            });
+        };
+        snapshot.verify_integrity(false)?;
+
+        let mut actual_layer_hashes = BTreeMap::new();
+
+        if let Some(blob) = snapshot.layer_blob(HashLayer::RngClock) {
+            let bytes = &blob.payload;
+            if bytes.len() != 45 || bytes[0..4] != CORE_RUNTIME_SNAPSHOT_MAGIC {
+                return Err(TimeMachineError::ParticipantDecodeFailed {
+                    participant_name: "core_runtime".to_owned(),
+                    detail: "invalid standard app RngClock snapshot".to_owned(),
+                });
+            }
+            let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+            if version != CORE_RUNTIME_SNAPSHOT_VERSION {
+                return Err(TimeMachineError::ParticipantDecodeFailed {
+                    participant_name: "core_runtime".to_owned(),
+                    detail: format!("unsupported RngClock snapshot version {version}"),
+                });
+            }
+            let rng_state = u64::from_le_bytes([
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                bytes[15],
+            ]);
+            let fixed_dt = f32::from_bits(u32::from_le_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19],
+            ]));
+            let max_frame_dt = f32::from_bits(u32::from_le_bytes([
+                bytes[20], bytes[21], bytes[22], bytes[23],
+            ]));
+            let max_substeps = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+            let discard_excess = bytes[28] != 0;
+            let time_scale = f32::from_bits(u32::from_le_bytes([
+                bytes[29], bytes[30], bytes[31], bytes[32],
+            ]));
+            let accumulator = f32::from_bits(u32::from_le_bytes([
+                bytes[33], bytes[34], bytes[35], bytes[36],
+            ]));
+            if accumulator != 0.0 {
+                return Err(TimeMachineError::ParticipantDecodeFailed {
+                    participant_name: "core_runtime".to_owned(),
+                    detail: format!(
+                        "non-zero sub-tick accumulator ({accumulator}) cannot be restored"
+                    ),
+                });
+            }
+            let step_count = u64::from_le_bytes([
+                bytes[37], bytes[38], bytes[39], bytes[40], bytes[41], bytes[42], bytes[43],
+                bytes[44],
+            ]);
+            let substep_cfg = SubstepConfig::new(fixed_dt, max_frame_dt, max_substeps)
+                .with_discard_excess(discard_excess);
+            let mut restored_clock = FixedTimestepClock::with_substep_config(substep_cfg);
+            restored_clock
+                .accumulator_state_mut()
+                .set_time_scale(TimeScale::new(time_scale));
+            for _ in 0..step_count {
+                restored_clock
+                    .accumulator_state_mut()
+                    .advance_one_fixed_step();
+            }
+            *app.clock_mut() = restored_clock;
+            let restored_rng = DeterministicRng::new(rng_state);
+            app.insert_resource(restored_rng);
+            actual_layer_hashes.insert(
+                HashLayer::RngClock,
+                hash_rng_clock(&restored_rng, app.clock()),
+            );
+        }
+
+        if let Some(blob) = snapshot.layer_blob(HashLayer::Physics)
+            && let Some(physics) = app.resources_mut().get_mut::<PhysicsWorld>()
+        {
+            physics.reset_pie_state();
+            <PhysicsWorld as TimeMachineParticipant>::decode_snapshot_blob(physics, &blob.payload)?;
+            actual_layer_hashes.insert(
+                HashLayer::Physics,
+                <PhysicsWorld as PieParticipant>::state_hash(physics),
+            );
+        }
+
+        if let Some(blob) = snapshot.layer_blob(HashLayer::Nav) {
+            let (runtime_slice, flow_slice, sched_slice) =
+                parse_nav_parts_blob(&blob.payload, "nav")?;
+            if let (Some(bytes), Some(runtime)) =
+                (runtime_slice, app.resources_mut().get_mut::<NavRuntime>())
+            {
+                runtime.reset_pie_state();
+                runtime.decode_snapshot_blob(bytes)?;
+            }
+            if let (Some(bytes), Some(flow)) =
+                (flow_slice, app.resources_mut().get_mut::<FlowFieldGrid>())
+            {
+                flow.reset_pie_state();
+                flow.decode_snapshot_blob(bytes)?;
+            }
+            if let (Some(bytes), Some(sched)) = (
+                sched_slice,
+                app.resources_mut().get_mut::<StaggeredScheduler>(),
+            ) {
+                sched.reset_pie_state();
+                sched.decode_snapshot_blob(bytes)?;
+            }
+            actual_layer_hashes
+                .insert(HashLayer::Nav, crate::assembly::compute_nav_layer_hash(app));
+        }
+
+        if let Some(blob) = snapshot.layer_blob(HashLayer::Input)
+            && let Some(input) = app.resources_mut().get_mut::<InputRuntime>()
+        {
+            input.reset_pie_state();
+            <InputRuntime as TimeMachineParticipant>::decode_snapshot_blob(input, &blob.payload)?;
+            actual_layer_hashes.insert(
+                HashLayer::Input,
+                <InputRuntime as PieParticipant>::state_hash(input),
+            );
+        }
+
+        if let Some(blob) = snapshot.layer_blob(HashLayer::Animation) {
+            restore_animation_world_snapshot_blob(app.world_mut(), &blob.payload)?;
+            actual_layer_hashes.insert(
+                HashLayer::Animation,
+                animation_world_state_hash_blake3(app.world()),
+            );
+        }
+
+        let actual_world_hash = LayeredWorldHash::from_layer_map(&actual_layer_hashes);
+        let diagnostic = snapshot.world_hash.diagnose_against(&actual_world_hash);
+        if !diagnostic.is_consistent() {
+            return Err(TimeMachineError::RestoreHashMismatch {
+                tick,
+                diagnostic: Box::new(diagnostic),
+            });
+        }
+
+        if let Some(audio_bytes) = self.audio_snapshots.get(&tick)
+            && let Some(audio) = app.resources_mut().get_mut::<AudioService>()
+        {
+            audio.reset_pie_runtime();
+            <AudioService as TimeMachineParticipant>::decode_snapshot_blob(audio, audio_bytes)?;
+            if let Some(&expected) = snapshot.participant_hashes.get("audio")
+                && <AudioService as PieParticipant>::state_hash(audio) != expected
+            {
+                return Err(TimeMachineError::DriverError {
+                    tick,
+                    detail: "audio service state hash mismatch after standard app restore"
+                        .to_owned(),
+                });
+            }
+        }
+
+        if let Some(ui_bytes) = self.auxiliary_snapshot_at(tick, "ui")
+            && let Some(ui) = app.resources_mut().get_mut::<UiRuntime>()
+        {
+            ui.reset_pie_state();
+            <UiRuntime as TimeMachineParticipant>::decode_snapshot_blob(ui, ui_bytes)?;
+            if let Some(&expected) = snapshot.participant_hashes.get("ui")
+                && <UiRuntime as PieParticipant>::state_hash(ui) != expected
+            {
+                return Err(TimeMachineError::DriverError {
+                    tick,
+                    detail: "ui runtime state hash mismatch after standard app restore".to_owned(),
+                });
+            }
+        }
+
+        Ok(actual_world_hash)
     }
 
     pub fn record_tick(
@@ -1486,11 +2311,13 @@ impl PieTimeMachineAdapter {
             .branch_takeover(target_tick, new_branch_id, driver)?;
         self.audio_snapshots
             .retain(|&stored_tick, _| stored_tick <= target_tick);
+        self.auxiliary_snapshots
+            .retain(|&stored_tick, _| stored_tick <= target_tick);
         Ok(outcome)
     }
 }
 
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
 pub fn enter_pie_session_with_bundle(
     session: &mut unbound_engine_inspector::PieSession,
     editing_app: &EngineApp,
@@ -1508,7 +2335,7 @@ pub fn enter_pie_session_with_bundle(
     )
 }
 
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
 pub fn exit_pie_session_with_bundle(
     session: &mut unbound_engine_inspector::PieSession,
     editing_app: &mut EngineApp,

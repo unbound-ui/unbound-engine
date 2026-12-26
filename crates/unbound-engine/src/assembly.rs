@@ -634,7 +634,7 @@ pub fn compute_layered_world_hash(app: &EngineApp) -> LayeredWorldHash {
     compute_layered_world_hash_with_ecs(app, ecs_hash)
 }
 
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
 #[must_use]
 pub fn collect_inspector_subsystem_hashes(
     app: &EngineApp,
@@ -647,7 +647,7 @@ pub fn collect_inspector_subsystem_hashes(
     }
 }
 
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
 #[must_use]
 pub fn compute_inspector_layered_world_hash(
     app: &EngineApp,
@@ -655,4 +655,25 @@ pub fn compute_inspector_layered_world_hash(
 ) -> LayeredWorldHash {
     let subsystems = collect_inspector_subsystem_hashes(app);
     unbound_engine_inspector::compute_app_layered_world_hash(app, registry, &subsystems)
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
+pub fn sync_live_ctl_subsystems(
+    app: &EngineApp,
+    dispatcher: &mut unbound_engine_inspector::LiveCtlDispatcher,
+) {
+    dispatcher.set_subsystems(collect_inspector_subsystem_hashes(app));
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
+#[must_use]
+pub fn create_live_ctl_dispatcher(
+    app: &EngineApp,
+    inspector: unbound_engine_inspector::HeadlessInspector,
+    config: unbound_engine_inspector::LiveCtlConfig,
+) -> unbound_engine_inspector::LiveCtlDispatcher {
+    let mut dispatcher =
+        unbound_engine_inspector::LiveCtlDispatcher::with_config(inspector, config);
+    sync_live_ctl_subsystems(app, &mut dispatcher);
+    dispatcher
 }
