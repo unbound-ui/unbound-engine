@@ -1,5 +1,6 @@
 mod bundle;
 mod crash_inspect;
+mod ctl;
 mod doctor;
 pub mod json;
 mod nav_bake;
@@ -31,6 +32,10 @@ pub use crate::crash_inspect::{
     CrashInputDeviceSummary, CrashInspectError, CrashInspectFailureKind, CrashInspectReport,
     CrashSymbolizationInput, CrashTailReplayInspection, CrashTailReplayMetadata,
     MAX_CRASH_DIAGNOSTIC_BYTES, SymbolizationGuidance, inspect_crash_bundle,
+};
+pub use crate::ctl::{
+    CTL_JSON_SCHEMA_VERSION, CTL_PROTOCOL_VERSION, DEFAULT_CTL_TIMEOUT_MS, MAX_CTL_BATCH_REQUESTS,
+    MAX_CTL_LINE_BYTES, run_ctl_ndjson_batch,
 };
 use crate::doctor::normalize_display_path;
 pub use crate::doctor::{
@@ -105,6 +110,8 @@ pub const EXIT_NAV_VERIFY_FAILED: u8 = 16;
 pub const EXIT_PACKAGE_FAILED: u8 = 17;
 pub const EXIT_CRASH_INSPECT_FAILED: u8 = 18;
 pub const EXIT_CRASH_INSPECT_MISMATCH: u8 = 19;
+pub const EXIT_CTL_FAILED: u8 = 20;
+pub const EXIT_CTL_RPC_ERROR: u8 = 21;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -191,6 +198,14 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    CtlFailed {
+        code: &'static str,
+        report: String,
+    },
+    CtlRpcError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -221,6 +236,8 @@ impl HubError {
             Self::CrashInspectFailed { is_io: true, .. } => EXIT_IO,
             Self::CrashInspectFailed { is_io: false, .. } => EXIT_CRASH_INSPECT_FAILED,
             Self::CrashInspectMismatch { .. } => EXIT_CRASH_INSPECT_MISMATCH,
+            Self::CtlFailed { .. } => EXIT_CTL_FAILED,
+            Self::CtlRpcError { .. } => EXIT_CTL_RPC_ERROR,
         }
     }
 }
@@ -245,7 +262,9 @@ impl fmt::Display for HubError {
             | Self::NavBakeFailed { report, .. }
             | Self::NavVerifyFailed { report, .. }
             | Self::CrashInspectFailed { report, .. }
-            | Self::CrashInspectMismatch { report, .. } => {
+            | Self::CrashInspectMismatch { report, .. }
+            | Self::CtlFailed { report, .. }
+            | Self::CtlRpcError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -322,6 +341,7 @@ where
         "crash-inspect" => crate::crash_inspect::run_crash_inspect(rest),
         "nav-bake" => crate::nav_bake::run_nav_bake(rest),
         "nav-verify" => crate::nav_bake::run_nav_verify(rest),
+        "ctl" => crate::ctl::run_ctl(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -352,6 +372,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub crash-inspect <crash_bundle_dir> [--symbols-dir <dir>] [--json]",
         "  unbound-engine-hub nav-bake --out <out_dir> [--input <scene.navcfg>] [--tile-size <cells>] [--force] [--verify] [--json]",
         "  unbound-engine-hub nav-verify <out_dir> [--json]",
+        "  unbound-engine-hub ctl --addr <host:port> (--method <rpc> [--params <json>] | --stdin) [--timeout-ms <ms>] [--json]",
     ]
     .join("\n")
 }
@@ -1860,11 +1881,11 @@ mod tests {
 
     use super::{
         EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_CRASH_INSPECT_FAILED,
-        EXIT_CRASH_INSPECT_MISMATCH, EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_IO,
-        EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED,
-        EXIT_PACKAGE_TAMPERED, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,
-        EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED,
-        EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
+        EXIT_CRASH_INSPECT_MISMATCH, EXIT_CTL_FAILED, EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED,
+        EXIT_INVALID_ARGS, EXIT_IO, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK,
+        EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED,
+        EXIT_SCAFFOLD_FAILED, EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED,
+        EXIT_STRESS_THRESHOLD_FAILED, EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
     };
 
     #[test]
@@ -1897,6 +1918,7 @@ mod tests {
         assert!(help.contains("--window-overlap"));
         assert!(help.contains("nav-bake"));
         assert!(help.contains("nav-verify"));
+        assert!(help.contains("ctl"));
     }
 
     #[test]
@@ -1947,6 +1969,14 @@ mod tests {
         ));
         assert!(matches!(
             run_hub_args(["bundle-diff", "a.ubpk", "b.ubpk", "--unknown"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            run_hub_args(["ctl"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            run_hub_args(["ctl", "--addr", "192.0.2.1:9000", "--method", "ping"]),
             Err(HubError::InvalidArguments(_))
         ));
     }
@@ -2025,6 +2055,17 @@ mod tests {
         assert_eq!(crash_failed_err.exit_code(), EXIT_CRASH_INSPECT_FAILED);
         assert_eq!(crash_mismatch_err.exit_code(), EXIT_CRASH_INSPECT_MISMATCH);
 
+        let ctl_failed_err = HubError::CtlFailed {
+            code: "CONNECT_FAILED",
+            report: String::new(),
+        };
+        let ctl_rpc_err = HubError::CtlRpcError {
+            code: "RPC_ERROR",
+            report: String::new(),
+        };
+        assert_eq!(ctl_failed_err.exit_code(), EXIT_CTL_FAILED);
+        assert_eq!(ctl_rpc_err.exit_code(), EXIT_CTL_RPC_ERROR);
+
         let all_error_codes = [
             EXIT_INVALID_ARGS,
             EXIT_IO,
@@ -2044,6 +2085,8 @@ mod tests {
             EXIT_NAV_VERIFY_FAILED,
             EXIT_CRASH_INSPECT_FAILED,
             EXIT_CRASH_INSPECT_MISMATCH,
+            EXIT_CTL_FAILED,
+            EXIT_CTL_RPC_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {

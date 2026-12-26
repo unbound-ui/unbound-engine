@@ -1,12 +1,16 @@
-use unbound_engine_core::Vec2;
+use unbound_engine_core::{
+    HashLayer, TimeMachineError, TimeMachineParticipant, Vec2, capture_keyframe_from_participants,
+    restore_keyframe_to_participants,
+};
 use unbound_engine_input::{
     ActionBinding, ActionId, ActionKind, ActionMap, ActionSnapshot, ActionValue, BindingSource,
-    DeadzoneConfig, DigitalBinding, DigitalState, GamepadAxis, GamepadButton, GamepadId,
-    HapticCommand, HapticTarget, InputContext, InputContextId, InputContextStack, InputError,
+    ChordDefinition, ComboId, ComboRule, DeadzoneConfig, DeadzonePreset, DigitalBinding,
+    DigitalState, GamepadAxis, GamepadButton, GamepadFamily, GamepadId, GamepadInfo, HapticCommand,
+    HapticTarget, HoldToToggleRule, InputContext, InputContextId, InputContextStack, InputError,
     InputFrameInjector, InputMacroStep, InputRuntime, InputScriptPlayer, InputSnapshotTimeline,
     InputSource, KeyCode, LiveInputSource, MouseButton, PhysicalInput,
     REMAP_PROFILE_SCHEMA_VERSION, RawInputEvent, RemapProfile, ReplayHeader, ReplayRecorder,
-    SyntheticInputFrame,
+    ResponseCurve, RumbleEnvelope, StickResponseConfig, SyntheticInputFrame, ToggleFocusPolicy,
 };
 
 fn build_multi_context_defaults() -> (
@@ -448,4 +452,151 @@ fn frame_injector_multi_tick_rollback_branching_and_replay_bit_exact() {
             expected_replay_snaps[tick].digital(jump_id)
         );
     }
+}
+
+#[test]
+fn input_runtime_time_machine_participant_binary_roundtrip_and_rollback() {
+    let (defaults, gameplay_id, _menu_id, move_id, jump_id, dash_id, _confirm_id) =
+        build_multi_context_defaults();
+    let mut stack = InputContextStack::new();
+    stack.push(gameplay_id);
+    let mut runtime = InputRuntime::new(defaults, stack);
+
+    assert_eq!(runtime.hash_layer(), HashLayer::Input);
+
+    runtime.chord_combo.register_chord(ChordDefinition::new(
+        ComboId::from_name("jump_dash"),
+        vec![jump_id, dash_id],
+        4,
+        10,
+    ));
+    runtime.chord_combo.register_combo(ComboRule::new(
+        ComboId::from_name("double_jump"),
+        vec![jump_id, jump_id],
+        6,
+        5,
+    ));
+    runtime.accessibility.set_hold_to_toggle(
+        dash_id,
+        HoldToToggleRule::with_focus_policy(ToggleFocusPolicy::PreserveOnFocusLoss),
+    );
+    runtime.accessibility.set_axis_2d_curve(
+        move_id,
+        StickResponseConfig::new(DeadzonePreset::Precise, ResponseCurve::Quadratic)
+            .with_sensitivity(1.2),
+    );
+    runtime
+        .device_tracker
+        .register_gamepad_info(GamepadInfo::with_family(
+            GamepadId(1),
+            "DualSense",
+            GamepadFamily::PlayStation,
+        ));
+
+    runtime.push_raw(RawInputEvent::GamepadConnected { id: GamepadId(1) });
+    runtime.push_raw(RawInputEvent::Key {
+        code: KeyCode::KeyW,
+        pressed: true,
+    });
+    runtime.push_raw(RawInputEvent::Key {
+        code: KeyCode::ShiftLeft,
+        pressed: true,
+    });
+    let _ = runtime.step_fixed_tick_with_dispatch(1, true);
+
+    runtime.submit_haptic(
+        2,
+        HapticCommand::new(HapticTarget::Gamepad(GamepadId(1)), 0.75, 0.35, 8)
+            .with_envelope(RumbleEnvelope::Pulse {
+                on_ticks: 2,
+                off_ticks: 1,
+            })
+            .with_tag(42),
+    );
+    runtime.push_raw(RawInputEvent::Key {
+        code: KeyCode::Space,
+        pressed: true,
+    });
+    runtime.push_raw(RawInputEvent::GamepadAxis {
+        id: GamepadId(1),
+        axis: GamepadAxis::LeftStickX,
+        value: 0.65,
+    });
+    let _ = runtime.step_fixed_tick_with_dispatch(2, true);
+
+    let keyframe = capture_keyframe_from_participants(2, &mut [&mut runtime])
+        .unwrap_or_else(|err| panic!("capture_keyframe_from_participants failed: {err}"));
+    let expected_runtime_hash = runtime.runtime_hash();
+    let expected_layer_hash = runtime.input_layer_hash();
+    let expected_blob = runtime.encode_snapshot_blob();
+    assert!(expected_blob.starts_with(b"UINP"));
+    assert!(expected_blob.len() > 64);
+
+    let mut expected_future = Vec::new();
+    for tick in 3..=6 {
+        if tick == 4 {
+            runtime.push_raw(RawInputEvent::Key {
+                code: KeyCode::Space,
+                pressed: false,
+            });
+        }
+        let dispatch = runtime.step_fixed_tick_with_dispatch(tick, true);
+        expected_future.push((
+            dispatch,
+            runtime.runtime_hash(),
+            runtime.input_layer_hash(),
+            runtime.haptics.level_for(GamepadId(1)),
+        ));
+    }
+
+    assert_ne!(runtime.input_layer_hash(), expected_layer_hash);
+
+    let restored_world_hash = restore_keyframe_to_participants(&keyframe, &mut [&mut runtime])
+        .unwrap_or_else(|err| panic!("restore_keyframe_to_participants failed: {err}"));
+    assert_eq!(restored_world_hash, keyframe.world_hash);
+    assert_eq!(runtime.runtime_hash(), expected_runtime_hash);
+    assert_eq!(runtime.input_layer_hash(), expected_layer_hash);
+    assert_eq!(runtime.encode_snapshot_blob(), expected_blob);
+    assert!(runtime.accessibility.is_toggled(dash_id));
+
+    for (idx, tick) in (3..=6).enumerate() {
+        if tick == 4 {
+            runtime.push_raw(RawInputEvent::Key {
+                code: KeyCode::Space,
+                pressed: false,
+            });
+        }
+        let dispatch = runtime.step_fixed_tick_with_dispatch(tick, true);
+        assert_eq!(
+            (
+                dispatch,
+                runtime.runtime_hash(),
+                runtime.input_layer_hash(),
+                runtime.haptics.level_for(GamepadId(1)),
+            ),
+            expected_future[idx]
+        );
+    }
+
+    let hash_before_corrupt = runtime.input_layer_hash();
+    assert!(matches!(
+        runtime.decode_snapshot_blob(b"BAD!"),
+        Err(TimeMachineError::ParticipantDecodeFailed {
+            ref participant_name,
+            ..
+        }) if participant_name == "input"
+    ));
+    let mut truncated = expected_blob.clone();
+    truncated.truncate(12);
+    assert!(matches!(
+        runtime.decode_snapshot_blob(&truncated),
+        Err(TimeMachineError::ParticipantDecodeFailed { .. })
+    ));
+    let mut trailing = expected_blob;
+    trailing.push(0xAA);
+    assert!(matches!(
+        runtime.decode_snapshot_blob(&trailing),
+        Err(TimeMachineError::ParticipantDecodeFailed { .. })
+    ));
+    assert_eq!(runtime.input_layer_hash(), hash_before_corrupt);
 }

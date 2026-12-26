@@ -431,14 +431,14 @@ pub struct ActiveDeviceChangedEvent {
 
 #[derive(Debug, Clone, Default)]
 pub struct InputDeviceTracker {
-    config: DeviceSwitchConfig,
-    active_device: ActiveInputDevice,
-    last_switch_tick: Option<u64>,
-    gamepads: BTreeMap<GamepadId, GamepadInfo>,
-    disconnected_history: BTreeSet<GamepadId>,
-    lifecycle_events: Vec<GamepadLifecycleEvent>,
-    device_change_events: Vec<ActiveDeviceChangedEvent>,
-    touched: bool,
+    pub(crate) config: DeviceSwitchConfig,
+    pub(crate) active_device: ActiveInputDevice,
+    pub(crate) last_switch_tick: Option<u64>,
+    pub(crate) gamepads: BTreeMap<GamepadId, GamepadInfo>,
+    pub(crate) disconnected_history: BTreeSet<GamepadId>,
+    pub(crate) lifecycle_events: Vec<GamepadLifecycleEvent>,
+    pub(crate) device_change_events: Vec<ActiveDeviceChangedEvent>,
+    pub(crate) touched: bool,
 }
 
 impl InputDeviceTracker {

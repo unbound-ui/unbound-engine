@@ -26,7 +26,10 @@ pub use time_machine::{
     DEFAULT_TM_KEYFRAME_INTERVAL, DEFAULT_TM_MAX_KEYFRAMES, DEFAULT_TM_MAX_MEMORY_BYTES,
     LiveCtlTimeMachine, default_live_ctl_timeline_config,
 };
-pub use transport::{InMemoryCtlTransport, serve_ndjson_stream};
+pub use transport::{
+    DEFAULT_LOOPBACK_IO_TIMEOUT, InMemoryCtlTransport, LoopbackCtlClient, LoopbackCtlServer,
+    serve_ndjson_stream,
+};
 
 #[cfg(test)]
 mod tests {

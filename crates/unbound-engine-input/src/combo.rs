@@ -280,12 +280,12 @@ pub struct InputDispatchResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BufferedPressEntry {
-    seq: u64,
-    sim_tick: u64,
-    action: ActionId,
-    consumed: bool,
-    dispatched_as_single: bool,
+pub(crate) struct BufferedPressEntry {
+    pub(crate) seq: u64,
+    pub(crate) sim_tick: u64,
+    pub(crate) action: ActionId,
+    pub(crate) consumed: bool,
+    pub(crate) dispatched_as_single: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,15 +299,15 @@ struct ChordComboPieSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct ChordComboRecognizer {
-    chords: BTreeMap<ComboId, ChordDefinition>,
-    combos: BTreeMap<ComboId, ComboRule>,
-    history: Vec<BufferedPressEntry>,
-    fired_rules: BTreeSet<(ComboId, u64)>,
-    next_seq: u64,
-    buffer_window_ticks: u64,
-    max_history_len: usize,
-    chord_holdback_enabled: bool,
-    last_resolved_tick: Option<u64>,
+    pub(crate) chords: BTreeMap<ComboId, ChordDefinition>,
+    pub(crate) combos: BTreeMap<ComboId, ComboRule>,
+    pub(crate) history: Vec<BufferedPressEntry>,
+    pub(crate) fired_rules: BTreeSet<(ComboId, u64)>,
+    pub(crate) next_seq: u64,
+    pub(crate) buffer_window_ticks: u64,
+    pub(crate) max_history_len: usize,
+    pub(crate) chord_holdback_enabled: bool,
+    pub(crate) last_resolved_tick: Option<u64>,
     pie_snapshot: Option<ChordComboPieSnapshot>,
 }
 
