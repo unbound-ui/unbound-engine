@@ -324,6 +324,15 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
         run: cargo run --release -p unbound-engine --features editor --example diorama_slice -- --headless --verify-golden --perf-check --keyframe-check
 
+      - name: 运行默认 PBR 与自定义风格化 RenderStrategy 黄金范例无头冒烟
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          set -euo pipefail
+          cargo run --release -p unbound-engine --example minimal_pbr_scene -- --headless --ticks 120
+          cargo run --release -p unbound-engine --example stylized_render_strategy -- --headless --ticks 120
+
       - name: 运行资产 Ship Cook 与 Hub 集成测试硬门禁
         env:
           RUSTC_WRAPPER: sccache
