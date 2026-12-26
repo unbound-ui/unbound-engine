@@ -2805,15 +2805,6 @@ impl PieParticipant for NavRuntime {
             hasher.update(&handle.to_le_bytes());
             hash_vec3(&mut hasher, island.translation);
             hasher.update(&normalize_f32_bits(island.rotation).to_le_bytes());
-            match &island.asset_bytes {
-                Some(bytes) => {
-                    hasher.update(&[1]);
-                    hasher.update(blake3::hash(bytes).as_bytes());
-                }
-                None => {
-                    hasher.update(&[0]);
-                }
-            }
         }
 
         hasher.update(&(self.links.len() as u64).to_le_bytes());
@@ -2847,15 +2838,6 @@ impl PieParticipant for NavRuntime {
             hasher.update(&normalize_f32_bits(entry.config.radius).to_le_bytes());
             hasher.update(&normalize_f32_bits(entry.config.desired_speed).to_le_bytes());
             hasher.update(&normalize_f32_bits(entry.config.max_speed).to_le_bytes());
-            match entry.config.target_reached_distance {
-                Some(dist) => {
-                    hasher.update(&[1]);
-                    hasher.update(&normalize_f32_bits(dist).to_le_bytes());
-                }
-                None => {
-                    hasher.update(&[0]);
-                }
-            }
             hash_vec3(&mut hasher, entry.last_anchor_pos);
             hasher.update(&entry.stall_ticks.to_le_bytes());
             if entry.deadlock_attempt != 0 {
@@ -2872,11 +2854,13 @@ impl PieParticipant for NavRuntime {
                     hasher.update(&[0]);
                 }
             }
-            hasher.update(&(entry.path_waypoints.len() as u64).to_le_bytes());
-            for &wp in &entry.path_waypoints {
-                hash_vec3(&mut hasher, wp);
+            if !entry.path_waypoints.is_empty() || entry.path_cursor != 0 {
+                hasher.update(&(entry.path_waypoints.len() as u64).to_le_bytes());
+                for &wp in &entry.path_waypoints {
+                    hash_vec3(&mut hasher, wp);
+                }
+                hasher.update(&(entry.path_cursor as u64).to_le_bytes());
             }
-            hasher.update(&(entry.path_cursor as u64).to_le_bytes());
         }
         *hasher.finalize().as_bytes()
     }
