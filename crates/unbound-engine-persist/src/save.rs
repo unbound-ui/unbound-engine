@@ -1220,11 +1220,43 @@ pub enum SubSchemaPolicy {
     PreserveOpaque,
 }
 
+mod payload_encoding_serde {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::envelope::PayloadEncoding;
+
+    pub fn serialize<S>(value: &PayloadEncoding, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let tag = match value {
+            PayloadEncoding::Ron => "Ron",
+            PayloadEncoding::MsgPackNamed => "MsgPackNamed",
+        };
+        serializer.serialize_str(tag)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<PayloadEncoding, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        match raw.as_str() {
+            "Ron" => Ok(PayloadEncoding::Ron),
+            "MsgPackNamed" => Ok(PayloadEncoding::MsgPackNamed),
+            other => Err(serde::de::Error::custom(format!(
+                "unknown payload encoding: {other}"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionedSubPayload {
     pub namespace: String,
     pub schema_version: u32,
+    #[serde(with = "payload_encoding_serde")]
     pub encoding: PayloadEncoding,
     pub payload_bytes: Vec<u8>,
     pub blake3_hex: String,
@@ -1269,7 +1301,11 @@ impl VersionedSubPayload {
                 actual: actual_hex,
             });
         }
-        validate_payload_structure(&self.payload_bytes, self.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
+        validate_payload_structure(
+            &self.payload_bytes,
+            self.encoding,
+            DEFAULT_MAX_NESTING_DEPTH,
+        )?;
         Ok(actual_digest)
     }
 
@@ -1311,8 +1347,7 @@ impl SubSchemaBundle {
         value: &T,
     ) -> PersistResult<()> {
         let ns = namespace.into();
-        let entry =
-            VersionedSubPayload::encode_typed(ns.clone(), schema_version, encoding, value)?;
+        let entry = VersionedSubPayload::encode_typed(ns.clone(), schema_version, encoding, value)?;
         self.entries.insert(ns, entry);
         Ok(())
     }

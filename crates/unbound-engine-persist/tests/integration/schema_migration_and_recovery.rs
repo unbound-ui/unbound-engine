@@ -541,7 +541,10 @@ fn load_slot_with_self_heal_emits_structured_events_and_diag_ron_for_bak1_and_ba
         .expect("read-only fallback to bak1");
     assert!(ro_outcome.recovered_from_backup());
     assert!(!ro_outcome.healed_primary());
-    assert_eq!(ro_outcome.event.action, SlotSelfHealAction::RecoveredReadOnly);
+    assert_eq!(
+        ro_outcome.event.action,
+        SlotSelfHealAction::RecoveredReadOnly
+    );
     assert_eq!(ro_outcome.event.source, ReadSource::BackupFallback);
     assert_eq!(ro_outcome.event.backup_generation, Some(1));
     assert!(ro_outcome.event.primary_error.is_some());
@@ -567,7 +570,10 @@ fn load_slot_with_self_heal_emits_structured_events_and_diag_ron_for_bak1_and_ba
     assert_eq!(healed_bak1.event.quarantined_files.len(), 1);
     assert_eq!(healed_bak1.event.diagnostic_files.len(), 1);
     assert_eq!(healed_bak1.loaded.data, s2);
-    assert_eq!(fs::read(&primary).expect("healed primary"), expected_s2_bytes);
+    assert_eq!(
+        fs::read(&primary).expect("healed primary"),
+        expected_s2_bytes
+    );
 
     let diag_bytes = fs::read(&healed_bak1.event.diagnostic_files[0]).expect("read diag.ron");
     let diag_record: QuarantineDiagnosticRecord =
@@ -688,8 +694,7 @@ fn load_slot_with_self_heal_blocks_version_too_new_and_collects_l3_recovery_advi
         b"BAD_P",
     )
     .expect("corrupt primary");
-    fs::write(manager.backup_path("broken_slot").expect("bak1"), b"BAD_B1")
-        .expect("corrupt bak1");
+    fs::write(manager.backup_path("broken_slot").expect("bak1"), b"BAD_B1").expect("corrupt bak1");
     fs::write(
         manager.secondary_backup_path("broken_slot").expect("bak2"),
         b"BAD_B2",
