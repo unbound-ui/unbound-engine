@@ -1831,8 +1831,8 @@ mod tests {
         let leaf = b.action("leaf", act_always_success);
         let shared = b.sequence("root", vec![leaf, leaf], true);
         assert_eq!(
-            b.build(shared),
-            Err(BtError::SharedNodeDetected { node: leaf })
+            b.build(shared).err(),
+            Some(BtError::SharedNodeDetected { node: leaf })
         );
 
         let mut b = BehaviorTreeBuilder::<TestEnv>::new();
