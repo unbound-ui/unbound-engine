@@ -206,10 +206,7 @@ fn validate_blackboard_bindings(asset: &AnimGraphAsset, diagnostics: &mut Vec<Gr
                     loc.clone(),
                     format!(
                         "blackboard binding '{}' targets param '{}' of kind {:?}, expected {:?}",
-                        binding.blackboard_key,
-                        binding.target_param,
-                        param_def.kind,
-                        expected_kind
+                        binding.blackboard_key, binding.target_param, param_def.kind, expected_kind
                     ),
                 );
             }
@@ -236,9 +233,7 @@ fn validate_blackboard_bindings(asset: &AnimGraphAsset, diagnostics: &mut Vec<Gr
                 E_AG_NON_FINITE_FLOAT,
                 asset_id,
                 loc,
-                format!(
-                    "blackboard clamp range [{min}, {max}] must be finite with min <= max"
-                ),
+                format!("blackboard clamp range [{min}, {max}] must be finite with min <= max"),
             );
         }
     }
@@ -320,7 +315,10 @@ fn validate_weight_param(
                 E_AG_PARAM_TYPE_MISMATCH,
                 asset_id,
                 format!("{location}.weight_param"),
-                format!("weight_param '{param_name}' must be Float, got {:?}", def.kind),
+                format!(
+                    "weight_param '{param_name}' must be Float, got {:?}",
+                    def.kind
+                ),
             ),
             Some(_) => {}
         }
@@ -486,29 +484,27 @@ fn validate_nodes(asset: &AnimGraphAsset, diagnostics: &mut Vec<GraphDiagnostic>
             PoseNodeDef::StateMachine(sm) => {
                 validate_state_machine(asset, node_id, sm, diagnostics);
             }
-            PoseNodeDef::SubStateMachine { machine_node } => {
-                match asset.nodes.get(machine_node) {
-                    None => push_diag(
-                        diagnostics,
-                        DiagnosticSeverity::Error,
-                        E_AG_DANGLING_REF,
-                        asset_id,
-                        format!("{loc}.machine_node"),
-                        format!("SubStateMachine references unknown node '{machine_node}'"),
+            PoseNodeDef::SubStateMachine { machine_node } => match asset.nodes.get(machine_node) {
+                None => push_diag(
+                    diagnostics,
+                    DiagnosticSeverity::Error,
+                    E_AG_DANGLING_REF,
+                    asset_id,
+                    format!("{loc}.machine_node"),
+                    format!("SubStateMachine references unknown node '{machine_node}'"),
+                ),
+                Some(PoseNodeDef::StateMachine(_) | PoseNodeDef::SubStateMachine { .. }) => {}
+                Some(_) => push_diag(
+                    diagnostics,
+                    DiagnosticSeverity::Error,
+                    E_AG_PARAM_TYPE_MISMATCH,
+                    asset_id,
+                    format!("{loc}.machine_node"),
+                    format!(
+                        "SubStateMachine target '{machine_node}' must be a StateMachine or SubStateMachine"
                     ),
-                    Some(PoseNodeDef::StateMachine(_) | PoseNodeDef::SubStateMachine { .. }) => {}
-                    Some(_) => push_diag(
-                        diagnostics,
-                        DiagnosticSeverity::Error,
-                        E_AG_PARAM_TYPE_MISMATCH,
-                        asset_id,
-                        format!("{loc}.machine_node"),
-                        format!(
-                            "SubStateMachine target '{machine_node}' must be a StateMachine or SubStateMachine"
-                        ),
-                    ),
-                }
-            }
+                ),
+            },
             PoseNodeDef::LayeredBlendPerBone {
                 base,
                 overlay,
@@ -634,7 +630,10 @@ fn validate_state_machine(
             E_AG_DANGLING_REF,
             asset_id,
             format!("{loc}.entry_state"),
-            format!("entry_state '{}' does not exist in state machine", sm.entry_state),
+            format!(
+                "entry_state '{}' does not exist in state machine",
+                sm.entry_state
+            ),
         );
     }
 
@@ -646,7 +645,10 @@ fn validate_state_machine(
                 E_AG_DANGLING_REF,
                 asset_id,
                 format!("{loc}.states.{state_id}.pose_node"),
-                format!("state '{state_id}' references unknown pose_node '{}'", state.pose_node),
+                format!(
+                    "state '{state_id}' references unknown pose_node '{}'",
+                    state.pose_node
+                ),
             );
         }
         if !state.speed.is_finite() {
@@ -674,7 +676,10 @@ fn validate_state_machine(
                 E_AG_DANGLING_REF,
                 asset_id,
                 format!("{rule_loc}.from"),
-                format!("transition '{}' references unknown from state '{from}'", rule.rule_id),
+                format!(
+                    "transition '{}' references unknown from state '{from}'",
+                    rule.rule_id
+                ),
             );
         }
         if !sm.states.contains_key(&rule.to) {
@@ -684,7 +689,10 @@ fn validate_state_machine(
                 E_AG_DANGLING_REF,
                 asset_id,
                 format!("{rule_loc}.to"),
-                format!("transition '{}' references unknown to state '{}'", rule.rule_id, rule.to),
+                format!(
+                    "transition '{}' references unknown to state '{}'",
+                    rule.rule_id, rule.to
+                ),
             );
         }
         if !rule.crossfade_sec.is_finite() || rule.crossfade_sec < 0.0 {
@@ -771,9 +779,7 @@ fn validate_state_machine(
                     Some(from) => from == current,
                     None => true,
                 };
-                if applies
-                    && sm.states.contains_key(&rule.to)
-                    && reachable.insert(rule.to.as_str())
+                if applies && sm.states.contains_key(&rule.to) && reachable.insert(rule.to.as_str())
                 {
                     queue.push_back(rule.to.as_str());
                 }
@@ -888,7 +894,10 @@ fn validate_condition_expr(
                 E_AG_PARAM_TYPE_MISMATCH,
                 asset_id,
                 format!("{location}.condition"),
-                format!("TriggerFired param '{param}' must be Trigger, got {:?}", def.kind),
+                format!(
+                    "TriggerFired param '{param}' must be Trigger, got {:?}",
+                    def.kind
+                ),
             ),
             Some(_) => {}
         },

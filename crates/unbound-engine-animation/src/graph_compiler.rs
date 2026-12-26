@@ -428,12 +428,8 @@ pub fn compile_anim_graph(
             }
             PoseNodeDef::StateMachine(sm) => {
                 let machine_id = state_machines.len() as CompiledMachineId;
-                let compiled_sm = compile_state_machine(
-                    node_id,
-                    sm,
-                    &node_index_by_id,
-                    &param_index_by_name,
-                );
+                let compiled_sm =
+                    compile_state_machine(node_id, sm, &node_index_by_id, &param_index_by_name);
                 state_machines.push(compiled_sm);
                 CompiledPoseNode::StateMachine { machine_id }
             }
@@ -630,9 +626,9 @@ fn compile_condition_expr(
                 notify_name: notify_name.clone(),
             }
         }
-        TransitionConditionExpr::Not(inner) => CompiledConditionExpr::Not(Box::new(
-            compile_condition_expr(inner, param_index_by_name),
-        )),
+        TransitionConditionExpr::Not(inner) => {
+            CompiledConditionExpr::Not(Box::new(compile_condition_expr(inner, param_index_by_name)))
+        }
         TransitionConditionExpr::And(children) => CompiledConditionExpr::And(
             children
                 .iter()
@@ -1183,9 +1179,8 @@ impl AnimGraphEvalState {
 
             let mut steps_done = 0_usize;
             loop {
-                let in_uninterruptible_crossfade = m_state
-                    .active_crossfade
-                    .is_some_and(|cf| !cf.interruptible);
+                let in_uninterruptible_crossfade =
+                    m_state.active_crossfade.is_some_and(|cf| !cf.interruptible);
                 if in_uninterruptible_crossfade {
                     break;
                 }
@@ -1303,9 +1298,7 @@ impl AnimGraphEvalState {
 
         // Reset consumed triggers at end of fixed tick so parallel state machines saw consistent values.
         for (idx, consumed) in self.triggers_consumed_this_tick.iter().enumerate() {
-            if *consumed
-                && let Some(AnimParamLiteral::Trigger(flag)) = self.params.get_mut(idx)
-            {
+            if *consumed && let Some(AnimParamLiteral::Trigger(flag)) = self.params.get_mut(idx) {
                 *flag = false;
             }
         }
@@ -1320,12 +1313,10 @@ impl AnimGraphEvalState {
                     clip_slot, looping, ..
                 } => {
                     let time = self.clip_times.get(node_idx).copied().unwrap_or(0.0);
-                    clips
-                        .get(*clip_slot as usize)
-                        .map_or_else(
-                            || bind_pose.clone(),
-                            |clip| clip.sample(skeleton, time, *looping),
-                        )
+                    clips.get(*clip_slot as usize).map_or_else(
+                        || bind_pose.clone(),
+                        |clip| clip.sample(skeleton, time, *looping),
+                    )
                 }
                 CompiledPoseNode::Blend1D {
                     param_id, space, ..

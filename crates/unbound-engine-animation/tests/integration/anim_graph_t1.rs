@@ -50,15 +50,13 @@ fn make_const_translation_clip(
     duration: f32,
 ) -> AnimationClip {
     let mut channels = BTreeMap::new();
-    let track = Vec3Track::new_linear_or_step(
-        vec![0.0, duration],
-        vec![pos, pos],
-        Interpolation::Linear,
-    )
-    .expect("valid vec3 track");
+    let track =
+        Vec3Track::new_linear_or_step(vec![0.0, duration], vec![pos, pos], Interpolation::Linear)
+            .expect("valid vec3 track");
     channels.insert(
         joint_index,
         JointChannel {
+            joint_index,
             translation: Some(track),
             rotation: None,
             scale: None,
@@ -69,9 +67,15 @@ fn make_const_translation_clip(
 
 fn build_hero_locomotion_graph() -> AnimGraphAsset {
     let mut asset = AnimGraphAsset::new("hero_locomotion_v1", "skeletons/hero.skel", "final_out");
-    asset.clips.insert("idle".to_string(), "clips/idle.gltf#0".to_string());
-    asset.clips.insert("walk".to_string(), "clips/walk.gltf#0".to_string());
-    asset.clips.insert("run".to_string(), "clips/run.gltf#0".to_string());
+    asset
+        .clips
+        .insert("idle".to_string(), "clips/idle.gltf#0".to_string());
+    asset
+        .clips
+        .insert("walk".to_string(), "clips/walk.gltf#0".to_string());
+    asset
+        .clips
+        .insert("run".to_string(), "clips/run.gltf#0".to_string());
     asset
         .clips
         .insert("attack_slash".to_string(), "clips/slash.gltf#0".to_string());
@@ -253,7 +257,11 @@ fn build_hero_locomotion_graph() -> AnimGraphAsset {
 fn t1_compile_hero_graph_topological_order_and_layout_invariant_hash() {
     let mut asset = build_hero_locomotion_graph();
     let report = validate_anim_graph(&asset);
-    assert!(!report.has_errors(), "unexpected errors: {:?}", report.diagnostics);
+    assert!(
+        !report.has_errors(),
+        "unexpected errors: {:?}",
+        report.diagnostics
+    );
     assert_eq!(report.warning_count(), 0);
 
     let compiled_a = compile_anim_graph(&asset).expect("hero graph compiles");
@@ -827,5 +835,8 @@ fn t1_time_machine_seek_and_replay_bitwise_determinism_and_hash_guard() {
     let compiled_v2 = compile_anim_graph(&mutated_asset).expect("v2 compiles");
     let mut eval_v2 = AnimGraphEvalState::new(&compiled_v2);
     let err = eval_v2.restore_snapshot(&snapshot);
-    assert!(matches!(err, Err(AnimGraphError::StructureHashMismatch { .. })));
+    assert!(matches!(
+        err,
+        Err(AnimGraphError::StructureHashMismatch { .. })
+    ));
 }
