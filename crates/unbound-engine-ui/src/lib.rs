@@ -4,12 +4,16 @@ pub mod floating_text;
 pub mod hud;
 pub mod i18n;
 pub mod input;
+pub mod localization;
 pub mod minimap;
 pub mod nav_bridge;
 pub mod projection;
 pub mod prompt_glyph;
 pub mod runtime;
 pub mod stack;
+pub mod time_machine;
+pub mod toast;
+pub mod virtual_list;
 
 pub use anchor_layout::{
     DEFAULT_FLOATING_MIN_SPACING, DEFAULT_MAX_AVOIDANCE_STEPS, FloatingAnchorItem,
@@ -39,6 +43,7 @@ pub use i18n::{
     save_locale_preference_to_path,
 };
 pub use input::InputMapper;
+pub use localization::{LocalizationStatus, LocalizationTable, LocalizedResolution};
 pub use minimap::{
     DEFAULT_MINIMAP_WORLD_RADIUS, MAX_MINIMAP_ZOOM, MIN_MINIMAP_ZOOM, MinimapClampPolicy,
     MinimapConfig, MinimapMarkerInput, MinimapObserver, MinimapProjector, MinimapRotationMode,
@@ -72,6 +77,16 @@ pub use runtime::{
 pub use stack::{
     FocusTrapSpec, InputConfig, ScreenDescriptor, ScreenId, ScreenLayerKind, UiFocusStateSnapshot,
     UiInputMode, UiInputSourceKind, UiScreenStack, UiScreenStackSnapshot,
+};
+pub use time_machine::{UI_SNAPSHOT_MAGIC, UI_SNAPSHOT_VERSION, UI_TIME_MACHINE_PARTICIPANT_NAME};
+pub use toast::{
+    DEFAULT_TOAST_MAX_CAPACITY, DEFAULT_TOAST_TTL_TICKS, ToastEntry, ToastOverflowPolicy,
+    ToastPriority, ToastPushOutcome, ToastQueue, ToastQueueConfig, ToastRequest,
+};
+pub use virtual_list::{
+    DEFAULT_VIRTUAL_LIST_ITEM_EXTENT, DEFAULT_VIRTUAL_LIST_OVERSCAN,
+    DEFAULT_VIRTUAL_LIST_VIEWPORT_EXTENT, VirtualListConfig, VirtualListModel,
+    VirtualListNavDirection, VirtualListRange,
 };
 
 #[cfg(test)]

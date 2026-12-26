@@ -1,5 +1,10 @@
 use unbound_app::{FocusCause, FocusId, FocusTrapLevel, FocusVisualPolicy, ScopeId};
-use unbound_engine_core::DeterministicHasher;
+use unbound_engine_core::{DeterministicHasher, TimeMachineError};
+
+use crate::time_machine::{BinReader, BinWriter};
+
+const MAX_STACK_ENTRIES: usize = 1024;
+const MAX_FOCUSABLE_TARGETS: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum UiInputMode {
@@ -113,6 +118,21 @@ impl UiInputSourceKind {
             Self::PlayStation => 7,
             Self::Nintendo => 8,
             Self::GenericGamepad => 9,
+        }
+    }
+
+    pub(crate) const fn from_discriminant(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Keyboard),
+            2 => Some(Self::Mouse),
+            3 => Some(Self::Gamepad),
+            4 => Some(Self::Touch),
+            5 => Some(Self::KeyboardMouse),
+            6 => Some(Self::Xbox),
+            7 => Some(Self::PlayStation),
+            8 => Some(Self::Nintendo),
+            9 => Some(Self::GenericGamepad),
+            _ => None,
         }
     }
 }
@@ -882,6 +902,126 @@ impl UiScreenStack {
         });
         hasher.write_u64(u64::from(self.focus_ring_visible()));
         hasher.finish()
+    }
+
+    pub(crate) fn encode_binary(&self, writer: &mut BinWriter) {
+        writer.write_len(self.entries.len());
+        for entry in &self.entries {
+            let desc = &entry.descriptor;
+            writer.write_u64(desc.id.raw());
+            writer.write_u8(match desc.kind {
+                ScreenLayerKind::Screen => 1,
+                ScreenLayerKind::Popup => 2,
+                ScreenLayerKind::Modal => 3,
+            });
+            writer.write_u8(match desc.input_config.input_mode {
+                UiInputMode::Game => 1,
+                UiInputMode::GameAndUi => 2,
+                UiInputMode::UiOnly => 3,
+            });
+            writer.write_bool(desc.input_config.block_pointer_to_game);
+            writer.write_bool(desc.input_config.block_keyboard_to_game);
+            writer.write_bool(desc.input_config.block_gamepad_to_game);
+            writer.write_bool(desc.input_config.pauses_simulation);
+            writer.write_bool(desc.input_config.light_dismiss);
+            writer.write_u64(desc.focus_trap.scope.raw());
+            writer.write_u8(match desc.focus_trap.level {
+                FocusTrapLevel::LightDismiss => 1,
+                FocusTrapLevel::Modal => 2,
+            });
+            writer.write_opt_u64(desc.focus_trap.desired_focus_target.map(FocusId::raw));
+            writer.write_len(desc.focusable_targets.len());
+            for target in &desc.focusable_targets {
+                writer.write_u64(target.raw());
+            }
+            writer.write_opt_u64(entry.return_focus.prior_focus.map(FocusId::raw));
+            writer.write_bool(entry.return_focus.prior_visual_active);
+        }
+        writer.write_opt_u64(self.active_focus.map(FocusId::raw));
+        writer.write_u8(self.input_source.state_hash_discriminant() as u8);
+        writer.write_u8(match self.visual_policy {
+            FocusVisualPolicy::Auto => 1,
+            FocusVisualPolicy::Always => 2,
+            FocusVisualPolicy::Never => 3,
+        });
+        writer.write_bool(self.focus_ring_visible);
+    }
+
+    pub(crate) fn decode_binary(reader: &mut BinReader<'_>) -> Result<Self, TimeMachineError> {
+        let entry_count = reader.read_len(MAX_STACK_ENTRIES, "stack_entries")?;
+        let mut entries = Vec::with_capacity(entry_count);
+        for _ in 0..entry_count {
+            let id = ScreenId::new(reader.read_u64()?);
+            let kind = match reader.read_u8()? {
+                1 => ScreenLayerKind::Screen,
+                2 => ScreenLayerKind::Popup,
+                3 => ScreenLayerKind::Modal,
+                other => return Err(reader.err(format!("invalid ScreenLayerKind tag: {other}"))),
+            };
+            let input_mode = match reader.read_u8()? {
+                1 => UiInputMode::Game,
+                2 => UiInputMode::GameAndUi,
+                3 => UiInputMode::UiOnly,
+                other => return Err(reader.err(format!("invalid UiInputMode tag: {other}"))),
+            };
+            let input_config = InputConfig {
+                input_mode,
+                block_pointer_to_game: reader.read_bool()?,
+                block_keyboard_to_game: reader.read_bool()?,
+                block_gamepad_to_game: reader.read_bool()?,
+                pauses_simulation: reader.read_bool()?,
+                light_dismiss: reader.read_bool()?,
+            };
+            let scope = ScopeId::from_raw(reader.read_u64()?);
+            let level = match reader.read_u8()? {
+                1 => FocusTrapLevel::LightDismiss,
+                2 => FocusTrapLevel::Modal,
+                other => return Err(reader.err(format!("invalid FocusTrapLevel tag: {other}"))),
+            };
+            let desired_focus_target = reader.read_opt_u64()?.map(FocusId::new);
+            let target_count = reader.read_len(MAX_FOCUSABLE_TARGETS, "focusable_targets")?;
+            let mut focusable_targets = Vec::with_capacity(target_count);
+            for _ in 0..target_count {
+                focusable_targets.push(FocusId::new(reader.read_u64()?));
+            }
+            let prior_focus = reader.read_opt_u64()?.map(FocusId::new);
+            let prior_visual_active = reader.read_bool()?;
+            entries.push(StackEntry {
+                descriptor: ScreenDescriptor {
+                    id,
+                    kind,
+                    input_config,
+                    focus_trap: FocusTrapSpec {
+                        scope,
+                        level,
+                        desired_focus_target,
+                    },
+                    focusable_targets,
+                },
+                return_focus: ReturnFocusRecord {
+                    prior_focus,
+                    prior_visual_active,
+                },
+            });
+        }
+        let active_focus = reader.read_opt_u64()?.map(FocusId::new);
+        let raw_source = reader.read_u8()?;
+        let input_source = UiInputSourceKind::from_discriminant(raw_source)
+            .ok_or_else(|| reader.err(format!("invalid UiInputSourceKind tag: {raw_source}")))?;
+        let visual_policy = match reader.read_u8()? {
+            1 => FocusVisualPolicy::Auto,
+            2 => FocusVisualPolicy::Always,
+            3 => FocusVisualPolicy::Never,
+            other => return Err(reader.err(format!("invalid FocusVisualPolicy tag: {other}"))),
+        };
+        let focus_ring_visible = reader.read_bool()?;
+        Ok(Self {
+            entries,
+            active_focus,
+            input_source,
+            visual_policy,
+            focus_ring_visible,
+        })
     }
 
     fn restore_focus_after_pop_filtered(

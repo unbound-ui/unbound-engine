@@ -1,7 +1,8 @@
 use unbound_app::{FocusId, NavAction};
-use unbound_engine_core::{DeterministicHasher, Vec2};
+use unbound_engine_core::{DeterministicHasher, TimeMachineError, Vec2};
 
 use crate::stack::{UiFocusStateSnapshot, UiInputSourceKind, UiScreenStack};
+use crate::time_machine::{BinReader, BinWriter};
 
 pub const UI_SCROLL_AXIS_SCALE: f32 = 1000.0;
 
@@ -591,6 +592,39 @@ impl UiNavBridge {
         hasher.write_u64(u64::from(self.wrap_around));
         hasher.write_u64(u64::from(self.stick_engaged));
         hasher.finish()
+    }
+
+    pub(crate) fn encode_binary(&self, writer: &mut BinWriter) {
+        writer.write_f32(self.stick_deadzone);
+        writer.write_f32(self.scroll_deadzone);
+        writer.write_f32(self.spatial.config.min_direction_cos);
+        writer.write_f32(self.spatial.config.cross_gap_weight);
+        writer.write_f32(self.spatial.config.cross_center_weight);
+        writer.write_f32(self.spatial.config.angle_weight);
+        writer.write_f32(self.spatial.config.primary_center_weight);
+        writer.write_bool(self.wrap_around);
+        writer.write_bool(self.stick_engaged);
+    }
+
+    pub(crate) fn decode_binary(reader: &mut BinReader<'_>) -> Result<Self, TimeMachineError> {
+        let stick_deadzone = reader.read_f32()?;
+        let scroll_deadzone = reader.read_f32()?;
+        let config = SpatialFocusConfig {
+            min_direction_cos: reader.read_f32()?,
+            cross_gap_weight: reader.read_f32()?,
+            cross_center_weight: reader.read_f32()?,
+            angle_weight: reader.read_f32()?,
+            primary_center_weight: reader.read_f32()?,
+        };
+        let wrap_around = reader.read_bool()?;
+        let stick_engaged = reader.read_bool()?;
+        Ok(Self {
+            stick_deadzone,
+            scroll_deadzone,
+            spatial: Spatial2DNavigator::new(config),
+            wrap_around,
+            stick_engaged,
+        })
     }
 
     pub fn translate_frame(

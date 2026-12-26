@@ -75,6 +75,7 @@ pub struct UiRuntime {
     pub active_view_proj: Option<Mat4>,
     pub projected_anchors: Vec<ProjectedAnchor2D>,
     pub locale_preference: LocalePreference,
+    pub(crate) pie_snapshot_slot: Option<UiRuntimePieSnapshot>,
 }
 
 impl Default for UiRuntime {
@@ -98,6 +99,7 @@ impl UiRuntime {
             active_view_proj: None,
             projected_anchors: Vec::new(),
             locale_preference: LocalePreference::Auto,
+            pie_snapshot_slot: None,
         }
     }
 
