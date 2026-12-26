@@ -1,9 +1,26 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
-use unbound_engine_core::{Entity, Mat4, Vec3, Vec4};
+use unbound_engine_animation::{AnimNotifyPhase, EntityAnimationEvent};
+use unbound_engine_audio::{
+    AttenuationCurve, AudioBus, AudioCommandEvent, AudioPlayRequest, AudioSource,
+    SpatialAudioParams,
+};
+use unbound_engine_core::{
+    Entity, EventReaderCursor, GlobalTransform, Mat4, Quat, SystemContext, Transform, Vec3, Vec4,
+};
+use unbound_engine_input::{
+    ActiveInputDevice, GamepadFamily, HapticCommand, InputRuntime, PromptGlyphStyle,
+};
 use unbound_engine_physics::{PhysicsWorld, QueryFilterConfig};
 use unbound_engine_render::{CameraObstacleQuery, CameraProjection, SpringArmState};
-use unbound_engine_ui::UiRuntime;
+use unbound_engine_ui::{UiInputSourceKind, UiRuntime};
+
+pub const ANIM_EVENT_BRIDGE_SYSTEM_ORDER: i32 = 1000;
+pub const INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER: i32 = 1001;
+
+const DEFAULT_SPATIAL_MIN_DISTANCE: f32 = 1.0;
+const DEFAULT_SPATIAL_MAX_DISTANCE: f32 = 30.0;
 
 #[derive(Clone, Copy)]
 pub struct PhysicsCameraObstacleAdapter<'a> {
@@ -197,4 +214,497 @@ pub fn sync_camera_state_to_ui(
     let view_proj = camera_state_view_proj(position, target, up, near, far, projection, aspect);
     ui.active_view_proj = Some(view_proj);
     view_proj
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AnimEventPhaseFilter {
+    #[default]
+    InstantOrBegin,
+    InstantOnly,
+    BeginOnly,
+    TickOnly,
+    EndOnly,
+    Any,
+}
+
+impl AnimEventPhaseFilter {
+    #[must_use]
+    pub const fn matches(self, phase: &AnimNotifyPhase) -> bool {
+        match self {
+            Self::InstantOrBegin => {
+                matches!(
+                    phase,
+                    AnimNotifyPhase::Instant | AnimNotifyPhase::Begin { .. }
+                )
+            }
+            Self::InstantOnly => matches!(phase, AnimNotifyPhase::Instant),
+            Self::BeginOnly => matches!(phase, AnimNotifyPhase::Begin { .. }),
+            Self::TickOnly => matches!(phase, AnimNotifyPhase::Tick { .. }),
+            Self::EndOnly => matches!(phase, AnimNotifyPhase::End { .. }),
+            Self::Any => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BridgeAction {
+    PlayAudio {
+        cue_id: String,
+        bus: AudioBus,
+        spatial_from_entity: bool,
+        volume_scale: f32,
+        pitch: f32,
+    },
+    TriggerHaptic {
+        command: HapticCommand,
+    },
+    ApplyImpulse {
+        impulse: Vec3,
+        use_entity_forward: bool,
+    },
+    RecordTelemetry,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AnimEventBridgeTable {
+    routes: BTreeMap<String, Vec<BridgeAction>>,
+    phase_filters: BTreeMap<String, AnimEventPhaseFilter>,
+}
+
+impl AnimEventBridgeTable {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            routes: BTreeMap::new(),
+            phase_filters: BTreeMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, event_id: impl Into<String>, action: BridgeAction) -> &mut Self {
+        self.routes.entry(event_id.into()).or_default().push(action);
+        self
+    }
+
+    pub fn register_many(
+        &mut self,
+        event_id: impl Into<String>,
+        actions: impl IntoIterator<Item = BridgeAction>,
+    ) -> &mut Self {
+        self.routes
+            .entry(event_id.into())
+            .or_default()
+            .extend(actions);
+        self
+    }
+
+    #[must_use]
+    pub fn with_action(mut self, event_id: impl Into<String>, action: BridgeAction) -> Self {
+        self.register(event_id, action);
+        self
+    }
+
+    #[must_use]
+    pub fn with_phase_filter(
+        mut self,
+        event_id: impl Into<String>,
+        filter: AnimEventPhaseFilter,
+    ) -> Self {
+        self.set_phase_filter(event_id, filter);
+        self
+    }
+
+    pub fn set_phase_filter(
+        &mut self,
+        event_id: impl Into<String>,
+        filter: AnimEventPhaseFilter,
+    ) -> &mut Self {
+        self.phase_filters.insert(event_id.into(), filter);
+        self
+    }
+
+    #[must_use]
+    pub fn phase_filter(&self, event_id: &str) -> AnimEventPhaseFilter {
+        self.phase_filters
+            .get(event_id)
+            .copied()
+            .unwrap_or(AnimEventPhaseFilter::InstantOrBegin)
+    }
+
+    #[must_use]
+    pub fn actions_for(&self, event_id: &str) -> Option<&[BridgeAction]> {
+        self.routes.get(event_id).map(Vec::as_slice)
+    }
+
+    #[must_use]
+    pub const fn routes(&self) -> &BTreeMap<String, Vec<BridgeAction>> {
+        &self.routes
+    }
+
+    pub fn clear(&mut self) {
+        self.routes.clear();
+        self.phase_filters.clear();
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.routes.is_empty()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.routes.len()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnimEventBridgeState {
+    pub events_consumed: u64,
+    pub events_matched: u64,
+    pub audio_commands_emitted: u64,
+    pub haptics_submitted: u64,
+    pub impulses_applied: u64,
+    pub telemetry_records: u64,
+    pub telemetry_by_event: BTreeMap<String, u64>,
+    pub next_audio_event_seq: u32,
+    cursor: EventReaderCursor<EntityAnimationEvent>,
+}
+
+impl AnimEventBridgeState {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            events_consumed: 0,
+            events_matched: 0,
+            audio_commands_emitted: 0,
+            haptics_submitted: 0,
+            impulses_applied: 0,
+            telemetry_records: 0,
+            telemetry_by_event: BTreeMap::new(),
+            next_audio_event_seq: 0,
+            cursor: EventReaderCursor::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.events_consumed = 0;
+        self.events_matched = 0;
+        self.audio_commands_emitted = 0;
+        self.haptics_submitted = 0;
+        self.impulses_applied = 0;
+        self.telemetry_records = 0;
+        self.telemetry_by_event.clear();
+        self.next_audio_event_seq = 0;
+        self.cursor.reset();
+    }
+
+    #[must_use]
+    pub const fn cursor(&self) -> EventReaderCursor<EntityAnimationEvent> {
+        self.cursor
+    }
+
+    #[must_use]
+    pub fn telemetry_count_for(&self, event_id: &str) -> u64 {
+        self.telemetry_by_event.get(event_id).copied().unwrap_or(0)
+    }
+}
+
+fn resolve_entity_world_position(ctx: &SystemContext<'_>, entity: Entity) -> Option<Vec3> {
+    if let Ok(global) = ctx.world.get::<GlobalTransform>(entity) {
+        let pos = global.matrix().w_axis.truncate();
+        if pos.is_finite() {
+            return Some(pos);
+        }
+    }
+    if let Ok(transform) = ctx.world.get::<Transform>(entity)
+        && transform.translation.is_finite()
+    {
+        return Some(transform.translation);
+    }
+    None
+}
+
+fn resolve_entity_world_rotation(ctx: &SystemContext<'_>, entity: Entity) -> Quat {
+    if let Ok(transform) = ctx.world.get::<Transform>(entity)
+        && transform.rotation.is_finite()
+        && transform.rotation.length_squared() > 1e-6
+    {
+        return transform.rotation.normalize();
+    }
+    if let Ok(global) = ctx.world.get::<GlobalTransform>(entity) {
+        let (_, rotation, _) = global.matrix().to_scale_rotation_translation();
+        if rotation.is_finite() && rotation.length_squared() > 1e-6 {
+            return rotation.normalize();
+        }
+    }
+    Quat::IDENTITY
+}
+
+pub fn dispatch_animation_events_system(ctx: &mut SystemContext<'_>) {
+    let events: Vec<EntityAnimationEvent> =
+        if let Some(state) = ctx.resources.get_mut::<AnimEventBridgeState>() {
+            state
+                .cursor
+                .read_from_registry(ctx.events)
+                .cloned()
+                .collect()
+        } else {
+            ctx.events
+                .read::<EntityAnimationEvent>()
+                .into_iter()
+                .cloned()
+                .collect()
+        };
+
+    if events.is_empty() {
+        return;
+    }
+
+    let matched_dispatches: Vec<(EntityAnimationEvent, Vec<BridgeAction>)> = {
+        let Some(table) = ctx.resources.get::<AnimEventBridgeTable>() else {
+            if let Some(state) = ctx.resources.get_mut::<AnimEventBridgeState>() {
+                state.events_consumed = state.events_consumed.saturating_add(events.len() as u64);
+            }
+            return;
+        };
+
+        if table.is_empty() {
+            if let Some(state) = ctx.resources.get_mut::<AnimEventBridgeState>() {
+                state.events_consumed = state.events_consumed.saturating_add(events.len() as u64);
+            }
+            return;
+        }
+
+        let mut list = Vec::new();
+        for ev in &events {
+            if !table.phase_filter(&ev.event_id).matches(&ev.phase) {
+                continue;
+            }
+            if let Some(actions) = table.actions_for(&ev.event_id)
+                && !actions.is_empty()
+            {
+                list.push((ev.clone(), actions.to_vec()));
+            }
+        }
+        list
+    };
+
+    let mut pending_audio: Vec<AudioCommandEvent> = Vec::new();
+    let mut pending_haptics: Vec<(u64, HapticCommand)> = Vec::new();
+    let mut pending_impulses: Vec<(Entity, Vec3)> = Vec::new();
+    let mut telemetry_hits: Vec<String> = Vec::new();
+
+    let mut next_seq = ctx
+        .resources
+        .get::<AnimEventBridgeState>()
+        .map_or(0, |state| state.next_audio_event_seq);
+
+    for (ev, actions) in &matched_dispatches {
+        for action in actions {
+            match action {
+                BridgeAction::PlayAudio {
+                    cue_id,
+                    bus,
+                    spatial_from_entity,
+                    volume_scale,
+                    pitch,
+                } => {
+                    let mut request = AudioPlayRequest::new(
+                        cue_id.clone(),
+                        *bus,
+                        AudioSource::file(cue_id.clone(), None),
+                    )
+                    .with_volume(*volume_scale)
+                    .with_pitch(*pitch);
+                    if *spatial_from_entity
+                        && let Some(position) = resolve_entity_world_position(ctx, ev.entity)
+                    {
+                        request = request.with_spatial(SpatialAudioParams::new(
+                            position,
+                            DEFAULT_SPATIAL_MIN_DISTANCE,
+                            DEFAULT_SPATIAL_MAX_DISTANCE,
+                            AttenuationCurve::InverseDistance,
+                        ));
+                    }
+                    let event_seq = next_seq;
+                    next_seq = next_seq.saturating_add(1);
+                    pending_audio.push(AudioCommandEvent::play(ev.sim_tick, event_seq, request));
+                }
+                BridgeAction::TriggerHaptic { command } => {
+                    pending_haptics.push((ev.sim_tick, *command));
+                }
+                BridgeAction::ApplyImpulse {
+                    impulse,
+                    use_entity_forward,
+                } => {
+                    let world_impulse = if *use_entity_forward {
+                        let rotation = resolve_entity_world_rotation(ctx, ev.entity);
+                        let rotated = rotation * *impulse;
+                        if rotated.is_finite() {
+                            rotated
+                        } else {
+                            *impulse
+                        }
+                    } else {
+                        *impulse
+                    };
+                    pending_impulses.push((ev.entity, world_impulse));
+                }
+                BridgeAction::RecordTelemetry => {
+                    telemetry_hits.push(ev.event_id.clone());
+                }
+            }
+        }
+    }
+
+    let audio_count = pending_audio.len() as u64;
+    for audio_ev in pending_audio {
+        ctx.events.send(audio_ev);
+    }
+
+    let mut haptics_count = 0_u64;
+    if !pending_haptics.is_empty()
+        && let Some(input) = ctx.resources.get_mut::<InputRuntime>()
+    {
+        for (tick, command) in pending_haptics {
+            input.submit_haptic(tick, command);
+            haptics_count = haptics_count.saturating_add(1);
+        }
+    }
+
+    let mut impulses_count = 0_u64;
+    if !pending_impulses.is_empty()
+        && let Some(physics) = ctx.resources.get_mut::<PhysicsWorld>()
+    {
+        for (entity, impulse) in pending_impulses {
+            if physics.apply_impulse(entity, impulse).is_ok() {
+                impulses_count = impulses_count.saturating_add(1);
+            }
+        }
+    }
+
+    if let Some(state) = ctx.resources.get_mut::<AnimEventBridgeState>() {
+        state.events_consumed = state.events_consumed.saturating_add(events.len() as u64);
+        state.events_matched = state
+            .events_matched
+            .saturating_add(matched_dispatches.len() as u64);
+        state.audio_commands_emitted = state.audio_commands_emitted.saturating_add(audio_count);
+        state.haptics_submitted = state.haptics_submitted.saturating_add(haptics_count);
+        state.impulses_applied = state.impulses_applied.saturating_add(impulses_count);
+        state.next_audio_event_seq = next_seq;
+        for event_id in telemetry_hits {
+            state.telemetry_records = state.telemetry_records.saturating_add(1);
+            let counter = state.telemetry_by_event.entry(event_id).or_insert(0);
+            *counter = counter.saturating_add(1);
+        }
+    }
+}
+
+#[must_use]
+pub const fn active_device_to_ui_input_source(device: ActiveInputDevice) -> UiInputSourceKind {
+    match device {
+        ActiveInputDevice::KeyboardMouse => UiInputSourceKind::KeyboardMouse,
+        ActiveInputDevice::Gamepad { .. } => UiInputSourceKind::Gamepad,
+    }
+}
+
+#[must_use]
+pub const fn active_device_to_prompt_glyph_source(device: ActiveInputDevice) -> UiInputSourceKind {
+    match device {
+        ActiveInputDevice::KeyboardMouse => UiInputSourceKind::KeyboardMouse,
+        ActiveInputDevice::Gamepad {
+            family: GamepadFamily::Xbox,
+            ..
+        } => UiInputSourceKind::Xbox,
+        ActiveInputDevice::Gamepad {
+            family: GamepadFamily::PlayStation,
+            ..
+        } => UiInputSourceKind::PlayStation,
+        ActiveInputDevice::Gamepad {
+            family: GamepadFamily::Nintendo,
+            ..
+        } => UiInputSourceKind::Nintendo,
+        ActiveInputDevice::Gamepad {
+            family: GamepadFamily::Generic,
+            ..
+        } => UiInputSourceKind::GenericGamepad,
+    }
+}
+
+#[must_use]
+pub const fn prompt_glyph_family_tag(style: PromptGlyphStyle) -> &'static str {
+    match style {
+        PromptGlyphStyle::KeyboardMouse => "KeyboardMouse",
+        PromptGlyphStyle::Gamepad(GamepadFamily::Xbox) => "Xbox",
+        PromptGlyphStyle::Gamepad(GamepadFamily::PlayStation) => "PlayStation",
+        PromptGlyphStyle::Gamepad(GamepadFamily::Nintendo) => "Nintendo",
+        PromptGlyphStyle::Gamepad(GamepadFamily::Generic) => "Generic",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivePromptGlyphState {
+    pub input_source: UiInputSourceKind,
+    pub style: PromptGlyphStyle,
+    pub family_tag: &'static str,
+}
+
+impl Default for ActivePromptGlyphState {
+    fn default() -> Self {
+        Self::from_device(ActiveInputDevice::KeyboardMouse)
+    }
+}
+
+impl ActivePromptGlyphState {
+    #[must_use]
+    pub const fn from_device(device: ActiveInputDevice) -> Self {
+        let style = PromptGlyphStyle::from_device(device);
+        Self {
+            input_source: active_device_to_ui_input_source(device),
+            style,
+            family_tag: prompt_glyph_family_tag(style),
+        }
+    }
+}
+
+pub fn sync_input_device_to_ui_system(ctx: &mut SystemContext<'_>) {
+    if !ctx.resources.contains::<UiRuntime>() {
+        return;
+    }
+
+    let target_device = {
+        let Some(input) = ctx.resources.get_mut::<InputRuntime>() else {
+            return;
+        };
+        let events = input.device_tracker.drain_device_change_events();
+        if let Some(last) = events.last() {
+            Some(last.current)
+        } else {
+            let active = input.active_device();
+            let expected = ActivePromptGlyphState::from_device(active);
+            let stored = ctx.resources.get::<ActivePromptGlyphState>().copied();
+            if stored != Some(expected) {
+                Some(active)
+            } else {
+                None
+            }
+        }
+    };
+
+    let Some(device) = target_device else {
+        return;
+    };
+
+    let next_state = ActivePromptGlyphState::from_device(device);
+    let glyph_source = active_device_to_prompt_glyph_source(device);
+
+    if let Some(ui) = ctx.resources.get_mut::<UiRuntime>() {
+        ui.stack.set_input_source(next_state.input_source);
+        ui.prompt_glyphs.set_active_source(glyph_source);
+    }
+
+    if let Some(state) = ctx.resources.get_mut::<ActivePromptGlyphState>() {
+        *state = next_state;
+    } else {
+        ctx.resources.insert(next_state);
+    }
 }
