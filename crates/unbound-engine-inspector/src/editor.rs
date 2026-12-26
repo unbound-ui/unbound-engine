@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
 use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 use unbound_3d_ui::{DebugInspectorAction, Viewport3DDebugInspectorPanel};
-use unbound_engine_assets::ComponentRegistry;
+use unbound_engine_assets::{AssetKind, ComponentRegistry};
 use unbound_engine_core::{EngineApp, Entity, Parent, World};
 use unbound_engine_persist::{
-    CanonicalRonDocument, HotReloadPolicy, RonDiagnosticReport, SceneHotReloadOutcome,
-    SceneHotReloader,
+    CanonicalRonDocument, HotReloadPolicy, PrefabInstance, RonDiagnosticReport,
+    SceneHotReloadOutcome, SceneHotReloader, SceneNode, SceneTransform,
 };
 use unbound_ui::app::{HostCapabilities, HostProfile, ViewBuilder};
 use unbound_ui::icons::FluentIcon;
@@ -1276,6 +1276,69 @@ impl EditorShell {
         let outcome = session.apply_and_sync(command, world, inspector, spawner)?;
         self.hierarchy.sync_from_world(world);
         Ok(outcome)
+    }
+
+    pub fn instantiate_selected_prefab(
+        &mut self,
+        node_id: impl Into<String>,
+        parent: Option<String>,
+        transform: SceneTransform,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneSyncOutcome, SceneEditError> {
+        if self.pie.is_playing() {
+            return Err(SceneEditError::PieReadOnly);
+        }
+        let entry = self
+            .asset_browser
+            .selected_entry()
+            .cloned()
+            .ok_or_else(|| SceneEditError::InvalidArgument {
+                message: String::from("no asset selected in AssetBrowserPanel"),
+            })?;
+        if entry.kind != AssetKind::Prefab {
+            return Err(SceneEditError::InvalidArgument {
+                message: format!(
+                    "selected asset `{}` has kind {:?}, expected AssetKind::Prefab",
+                    entry.path, entry.kind
+                ),
+            });
+        }
+        let (template_id, node_name) = {
+            let session =
+                self.scene_session
+                    .as_ref()
+                    .ok_or_else(|| SceneEditError::InvalidArgument {
+                        message: String::from("no active SceneEditSession bound to EditorShell"),
+                    })?;
+            let prefabs = session.prefabs();
+            let resolved_id = [
+                Some(entry.path.as_str()),
+                entry.path.strip_suffix(".prefab.ron"),
+                entry.path.strip_suffix(".ron"),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|candidate| prefabs.contains(candidate))
+            .map(str::to_owned)
+            .ok_or_else(|| SceneEditError::InvalidArgument {
+                message: format!(
+                    "selected prefab asset `{}` is not registered in SceneEditSession PrefabLibrary",
+                    entry.path
+                ),
+            })?;
+            let name = prefabs
+                .get(&resolved_id)
+                .filter(|tpl| !tpl.name.is_empty())
+                .map_or_else(|| entry.display_name.clone(), |tpl| tpl.name.clone());
+            (resolved_id, name)
+        };
+        let mut node = SceneNode::new(node_id, node_name);
+        node.parent = parent;
+        node.transform = transform;
+        node.prefab = Some(PrefabInstance::new(template_id));
+        self.apply_scene_edit(SceneEditCommand::InsertNode { node }, world, inspector, spawner)
     }
 
     pub fn undo_scene_edit(
