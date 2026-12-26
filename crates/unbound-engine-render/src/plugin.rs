@@ -72,7 +72,7 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
         cameras.reset_for_pie();
     }
     if let Some(debug_queue) = resources.get_mut::<DebugWireframeQueue>() {
-        debug_queue.reset_for_pie();
+        debug_queue.reset();
     }
     if let Some(policy) = resources.get_mut::<VisibilityPolicy>() {
         policy.reset_for_pie();
@@ -93,13 +93,13 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
         trauma_shake.reset_for_pie();
     }
     if let Some(csm) = resources.get_mut::<CsmCascadeSet>() {
-        csm.reset_for_pie();
+        csm.reset();
     }
     if let Some(batch_pipeline) = resources.get_mut::<RenderBatchPipeline>() {
-        batch_pipeline.reset_for_pie();
+        batch_pipeline.reset();
     }
     if let Some(light_culling) = resources.get_mut::<LightCullingPipeline>() {
-        light_culling.reset_for_pie();
+        light_culling.reset();
     }
 }
 

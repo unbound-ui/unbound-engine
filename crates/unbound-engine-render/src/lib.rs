@@ -3,22 +3,42 @@
 //! 遵循架构总纲 §4.1 / §4.3：所有通用 3D 渲染、BVH/视锥剔除与 Render Graph 均下沉至
 //! 上游 `unbound-3d`，本 crate 专注基于 `DirtySet` 的纯 CPU 无头可测保留式同步桥接。
 
-pub mod batching;
 pub mod bridge;
 pub mod camera;
-pub mod culling;
-pub mod debug_draw;
 pub mod diagnostics;
-pub mod geometry;
-pub mod light_culling;
-pub mod lod;
-pub mod materials;
-pub mod offscreen_qa;
 pub mod plugin;
 pub mod retained;
-pub mod shadow_cascades;
 pub mod shake;
 pub mod visibility;
+
+// 薄兼容重导出：以下通用 3D 算法、材质色彩、调试线框与离线质检模块已统一下沉至上游 `unbound-3d`，
+// 此处仅保留模块路径别名与重导出，不再维护重复实现。
+pub use unbound_3d_core::culling;
+pub use unbound_3d_core::geometry;
+pub use unbound_3d_core::lod;
+pub use unbound_3d_pipelines::light_culling;
+pub use unbound_3d_pipelines::shadow_cascades;
+pub use unbound_3d_render::batching;
+pub use unbound_3d_render::debug_draw;
+
+/// 材质色彩工具兼容重导出模块（真源位于 [`unbound_3d_core::material`]）。
+pub mod materials {
+    pub use unbound_3d_core::material::{
+        linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color,
+    };
+}
+
+/// 离线关键帧参考渲染与像素比对兼容重导出模块（真源位于 [`unbound_3d_render::offscreen_qa`]）。
+pub mod offscreen_qa {
+    pub use unbound_3d_render::offscreen_qa::{
+        FrameDiffConfig, FrameDiffReport, KeyframeSampleContract, OffscreenQaError,
+        RgbaFrameBuffer, compare_rgba_frames, render_debug_queue_reference_frame,
+        render_wireframe_reference_frame,
+    };
+
+    /// 兼容历史 `RenderError` 命名，直接指向 [`OffscreenQaError`]。
+    pub type RenderError = OffscreenQaError;
+}
 
 use unbound_gpu::ViewportId;
 
@@ -45,8 +65,9 @@ pub use light_culling::{
 pub use lod::LodHysteresisSelector;
 pub use materials::{linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color};
 pub use offscreen_qa::{
-    FrameDiffConfig, FrameDiffReport, KeyframeSampleContract, RenderError, RgbaFrameBuffer,
-    compare_rgba_frames, render_debug_queue_reference_frame, render_wireframe_reference_frame,
+    FrameDiffConfig, FrameDiffReport, KeyframeSampleContract, OffscreenQaError, RenderError,
+    RgbaFrameBuffer, compare_rgba_frames, render_debug_queue_reference_frame,
+    render_wireframe_reference_frame,
 };
 pub use plugin::{RenderExtractPlugin, render_extract_system, reset_render_resources_for_pie};
 pub use retained::{

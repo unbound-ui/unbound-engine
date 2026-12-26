@@ -6,6 +6,8 @@
 use std::collections::BTreeSet;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign};
 
+use unbound_3d_core::RenderLayerMask;
+
 /// 32 位渲染层位掩码，用于按语义分类控制实体与相机的可见性交集。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RenderLayer(u32);
@@ -90,6 +92,20 @@ impl RenderLayer {
     #[must_use]
     pub const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
+    }
+
+    /// 无损扩展为上游 64 位 [`RenderLayerMask`]。
+    #[inline]
+    #[must_use]
+    pub const fn to_layer_mask(self) -> RenderLayerMask {
+        RenderLayerMask::from_raw(self.0 as u64)
+    }
+}
+
+impl From<RenderLayer> for RenderLayerMask {
+    #[inline]
+    fn from(layer: RenderLayer) -> Self {
+        layer.to_layer_mask()
     }
 }
 

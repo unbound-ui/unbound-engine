@@ -828,7 +828,7 @@ impl PieParticipant for RenderCameraPieParticipant {
         self.retained.reset_for_pie();
         self.skin_palette.reset_for_pie();
         self.cameras.reset_for_pie();
-        self.debug_queue.reset_for_pie();
+        self.debug_queue.reset();
         self.visibility_policy.reset_for_pie();
         self.diagnostics.reset_for_pie();
         self.follow_rig.reset_for_pie();
