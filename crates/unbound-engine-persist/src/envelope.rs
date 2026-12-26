@@ -424,17 +424,17 @@ enum MpFrame {
 impl MpFrame {
     const fn remaining(&self) -> usize {
         match self {
-            Self::Root { remaining }
-            | Self::Array { remaining }
-            | Self::Map { remaining, .. } => *remaining,
+            Self::Root { remaining } | Self::Array { remaining } | Self::Map { remaining, .. } => {
+                *remaining
+            }
         }
     }
 
     fn decrement(&mut self) {
         match self {
-            Self::Root { remaining }
-            | Self::Array { remaining }
-            | Self::Map { remaining, .. } => *remaining -= 1,
+            Self::Root { remaining } | Self::Array { remaining } | Self::Map { remaining, .. } => {
+                *remaining -= 1
+            }
         }
     }
 }
@@ -708,9 +708,7 @@ fn inspect_msgpack_structure(
             }
         };
 
-        if is_map_key
-            && let Some(MpFrame::Map { current_key, .. }) = stack.last_mut()
-        {
+        if is_map_key && let Some(MpFrame::Map { current_key, .. }) = stack.last_mut() {
             *current_key = key_name;
         }
 
