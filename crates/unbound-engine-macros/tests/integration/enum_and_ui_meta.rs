@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 
 use unbound_engine_macros::Inspectable;
 
@@ -377,6 +378,34 @@ enum GenericChoice<T> {
     Wrapped(T),
 }
 
+#[derive(Debug, PartialEq, Inspectable)]
+#[inspect(crate = "crate::enum_and_ui_meta::full_mock_core")]
+enum GenericLifecycle<'a, T, U, const N: usize> {
+    Dormant,
+    Active(
+        #[inspect(min = 0.0, max = 10.0, step = 0.5, label = "Weight")] f32,
+        T,
+        #[inspect(skip)] PhantomData<(&'a str, U)>,
+    ),
+    Locked {
+        #[inspect(read_only, group = "Meta")]
+        tag: u64,
+        payload: T,
+    },
+}
+
+#[allow(non_camel_case_types)]
+#[derive(Debug, PartialEq, Inspectable)]
+#[inspect(crate = "crate::enum_and_ui_meta::full_mock_core")]
+enum r#match {
+    r#type,
+    r#loop(#[inspect(min = 0, max = 10)] i32),
+    r#fn {
+        #[inspect(min = 0, max = 10, label = "Ref Value")]
+        r#ref: i32,
+    },
+}
+
 mod no_prelude_enum_hygiene {
     #![no_implicit_prelude]
 
@@ -629,4 +658,75 @@ fn enum_nested_in_struct_and_generic_enum_and_no_prelude_work_deterministically(
         .expect("no-prelude enum switch should succeed");
     assert_eq!(hygiene.active_variant(), Some("Gamma"));
     assert_eq!(hygiene.get_field("enabled"), Ok(FieldValue::Bool(true)));
+}
+
+#[test]
+fn generic_enum_with_lifetimes_const_and_skipped_phantom_and_raw_enum_work_cleanly() {
+    #[derive(Debug, PartialEq)]
+    struct OpaqueMarker;
+
+    let mut state: GenericLifecycle<'_, i32, OpaqueMarker, 4> = GenericLifecycle::Dormant;
+    assert_eq!(
+        GenericLifecycle::<'_, i32, OpaqueMarker, 4>::type_name(),
+        "GenericLifecycle"
+    );
+    assert_eq!(state.active_variant(), Some("Dormant"));
+
+    state
+        .set_field(
+            "",
+            FieldValue::Enum {
+                variant: "Active",
+                fields: BTreeMap::from([
+                    ("0".to_string(), FieldValue::F32(4.5)),
+                    ("1".to_string(), FieldValue::I32(12)),
+                ]),
+            },
+        )
+        .expect("switch Dormant -> Active should succeed");
+    assert_eq!(state, GenericLifecycle::Active(4.5, 12, PhantomData));
+    assert_eq!(state.field_metas().len(), 2);
+    assert!(matches!(
+        state.set_field("0", FieldValue::F32(11.0)),
+        Err(InspectError::OutOfRange { .. })
+    ));
+
+    state
+        .set_field(
+            "",
+            FieldValue::Enum {
+                variant: "Locked",
+                fields: BTreeMap::from([("payload".to_string(), FieldValue::I32(77))]),
+            },
+        )
+        .expect("switch Active -> Locked should succeed");
+    assert_eq!(
+        state,
+        GenericLifecycle::Locked {
+            tag: 0,
+            payload: 77
+        }
+    );
+    assert_eq!(
+        state.set_field("tag", FieldValue::U64(9)),
+        Err(InspectError::ReadOnly("tag".to_string()))
+    );
+
+    assert_eq!(r#match::type_name(), "match");
+    let raw_variants: Vec<&str> = r#match::enum_variants().iter().map(|v| v.name).collect();
+    assert_eq!(raw_variants, ["type", "loop", "fn"]);
+
+    let mut raw_enum = r#match::r#type;
+    assert_eq!(raw_enum.active_variant(), Some("type"));
+    raw_enum
+        .set_field(
+            "",
+            FieldValue::Enum {
+                variant: "fn",
+                fields: BTreeMap::from([("ref".to_string(), FieldValue::I32(6))]),
+            },
+        )
+        .expect("raw identifier enum switch should succeed");
+    assert_eq!(raw_enum, r#match::r#fn { r#ref: 6 });
+    assert_eq!(raw_enum.get_field("ref"), Ok(FieldValue::I32(6)));
 }
