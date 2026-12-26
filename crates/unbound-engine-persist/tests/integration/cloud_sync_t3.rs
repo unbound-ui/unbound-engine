@@ -4,7 +4,7 @@ use std::fs;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use unbound_engine_persist::{
-    CloudSyncAdapter, CloudSyncDecision, ConflictRecommendation, ConflictResolution,
+    ChecksumKind, CloudSyncAdapter, CloudSyncDecision, ConflictRecommendation, ConflictResolution,
     InMemoryCloudSyncAdapter, MAX_LINEAGE_ANCESTORS, PayloadEncoding, PersistError, SaveCodec,
     SaveLineage, SaveSlotManager, SlotPreview, verify_envelope_integrity,
 };
@@ -27,7 +27,7 @@ fn preview(label: &str, playtime_ticks: u64, saved_epoch_secs: u64) -> SlotPrevi
 }
 
 fn make_codec() -> SaveCodec<CampaignSave> {
-    SaveCodec::new(1, PayloadEncoding::Ron)
+    SaveCodec::new(1, PayloadEncoding::Ron, ChecksumKind::Blake3)
 }
 
 #[test]
