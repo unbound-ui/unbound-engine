@@ -1,9 +1,15 @@
+use std::collections::BTreeMap;
+
 use unbound_engine_animation::{AnimatedSkeleton, TweenPlayer};
 use unbound_engine_assets::ReloadDebounceQueue;
-use unbound_engine_audio::{AudioBus, AudioPieSnapshot, AudioService, AudioServiceConfig};
+use unbound_engine_audio::{AudioError, AudioPieSnapshot, AudioService, AudioServiceConfig};
 use unbound_engine_core::{
-    Blake3Hasher, DeterministicRng, DirtyDomain, DirtySet, EngineApp, FixedTimestepClock,
-    LayeredWorldHash, PieParticipant, SpatialHashGrid, SpatialHashGrid3D, hash_rng_clock,
+    Blake3Hasher, BranchTakeoverOutcome, CooldownPool, DeterministicRng, DirtyDomain, DirtySet,
+    EngineApp, EvictionSummary, FixedTimestepClock, FsmEvent, FsmState, GameplayTagSet, HashLayer,
+    LayeredTimeScale, LayeredWorldHash, PieParticipant, SeekOutcome, SnapshotTimeline,
+    SpatialHashGrid, SpatialHashGrid3D, StatSet, StateMachine, SubstepConfig, TimeMachineDriver,
+    TimeMachineError, TimeMachineParticipant, TimeScale, TimelineConfig, TimerPool,
+    capture_keyframe_from_participants, hash_rng_clock, restore_keyframe_to_participants,
 };
 use unbound_engine_input::InputRuntime;
 use unbound_engine_nav::{FlowFieldGrid, NavRuntime, StaggeredScheduler};
@@ -165,6 +171,112 @@ impl PieParticipant for CoreRuntimePieParticipant {
     }
 }
 
+const CORE_RUNTIME_SNAPSHOT_MAGIC: [u8; 4] = *b"UECR";
+const CORE_RUNTIME_SNAPSHOT_VERSION: u32 = 1;
+const CORE_RUNTIME_SNAPSHOT_BYTES: usize = 53;
+
+impl TimeMachineParticipant for CoreRuntimePieParticipant {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::RngClock
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        let cfg = self.clock.substep_config();
+        let mut out = Vec::with_capacity(CORE_RUNTIME_SNAPSHOT_BYTES);
+        out.extend_from_slice(&CORE_RUNTIME_SNAPSHOT_MAGIC);
+        out.extend_from_slice(&CORE_RUNTIME_SNAPSHOT_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.rng.state().to_le_bytes());
+        out.extend_from_slice(&cfg.fixed_dt().to_bits().to_le_bytes());
+        out.extend_from_slice(&cfg.max_frame_dt().to_bits().to_le_bytes());
+        out.extend_from_slice(&cfg.max_substeps().to_le_bytes());
+        out.push(u8::from(cfg.discard_excess_accumulator()));
+        out.extend_from_slice(&self.clock.time_scale().to_bits().to_le_bytes());
+        out.extend_from_slice(&self.clock.accumulator().to_bits().to_le_bytes());
+        out.extend_from_slice(&self.clock.step_count().to_le_bytes());
+        out.extend_from_slice(&self.spatial_2d.cell_size().to_bits().to_le_bytes());
+        out.extend_from_slice(&self.spatial_3d.cell_size().to_bits().to_le_bytes());
+        out
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        if bytes.len() != CORE_RUNTIME_SNAPSHOT_BYTES {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: format!(
+                    "expected {CORE_RUNTIME_SNAPSHOT_BYTES} bytes, got {}",
+                    bytes.len()
+                ),
+            });
+        }
+        if bytes[0..4] != CORE_RUNTIME_SNAPSHOT_MAGIC {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: "invalid core runtime snapshot magic".to_owned(),
+            });
+        }
+        let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if version != CORE_RUNTIME_SNAPSHOT_VERSION {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: format!("unsupported snapshot version {version}"),
+            });
+        }
+        let rng_state = u64::from_le_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        let fixed_dt = f32::from_bits(u32::from_le_bytes([
+            bytes[16], bytes[17], bytes[18], bytes[19],
+        ]));
+        let max_frame_dt = f32::from_bits(u32::from_le_bytes([
+            bytes[20], bytes[21], bytes[22], bytes[23],
+        ]));
+        let max_substeps = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+        let discard_excess = bytes[28] != 0;
+        let time_scale = f32::from_bits(u32::from_le_bytes([
+            bytes[29], bytes[30], bytes[31], bytes[32],
+        ]));
+        let accumulator = f32::from_bits(u32::from_le_bytes([
+            bytes[33], bytes[34], bytes[35], bytes[36],
+        ]));
+        if accumulator != 0.0 {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: format!(
+                    "non-zero sub-tick accumulator ({accumulator}) cannot be restored without fractional accumulator setter"
+                ),
+            });
+        }
+        let step_count = u64::from_le_bytes([
+            bytes[37], bytes[38], bytes[39], bytes[40], bytes[41], bytes[42], bytes[43], bytes[44],
+        ]);
+        let spatial_2d_cell_size = f32::from_bits(u32::from_le_bytes([
+            bytes[45], bytes[46], bytes[47], bytes[48],
+        ]));
+        let spatial_3d_cell_size = f32::from_bits(u32::from_le_bytes([
+            bytes[49], bytes[50], bytes[51], bytes[52],
+        ]));
+
+        let substep_cfg = SubstepConfig::new(fixed_dt, max_frame_dt, max_substeps)
+            .with_discard_excess(discard_excess);
+        let mut restored_clock = FixedTimestepClock::with_substep_config(substep_cfg);
+        restored_clock
+            .accumulator_state_mut()
+            .set_time_scale(TimeScale::new(time_scale));
+        for _ in 0..step_count {
+            restored_clock
+                .accumulator_state_mut()
+                .advance_one_fixed_step();
+        }
+
+        self.rng = DeterministicRng::new(rng_state);
+        self.clock = restored_clock;
+        self.spatial_2d = SpatialHashGrid::new(spatial_2d_cell_size);
+        self.spatial_3d = SpatialHashGrid3D::new(spatial_3d_cell_size);
+        self.dirty.clear_all();
+        Ok(())
+    }
+}
+
 pub struct PhysicsPieParticipant {
     config: PhysicsConfig,
     world: PhysicsWorld,
@@ -228,6 +340,25 @@ impl PieParticipant for PhysicsPieParticipant {
 
     fn state_hash(&self) -> [u8; 32] {
         self.world.state_hash().unwrap_or([0; 32])
+    }
+}
+
+impl TimeMachineParticipant for PhysicsPieParticipant {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Physics
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        self.world.to_snapshot_bytes().unwrap_or_default()
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        self.world
+            .restore_from_snapshot_bytes(bytes)
+            .map_err(|err| TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: err.to_string(),
+            })
     }
 }
 
@@ -488,6 +619,15 @@ impl AudioPieParticipant {
     pub fn service_mut(&mut self) -> &mut AudioService {
         &mut self.service
     }
+
+    #[must_use]
+    pub fn export_time_machine_bytes(&self) -> Vec<u8> {
+        self.service.export_time_machine_bytes()
+    }
+
+    pub fn import_time_machine_bytes(&mut self, bytes: &[u8]) -> Result<(), AudioError> {
+        self.service.import_time_machine_bytes(bytes)
+    }
 }
 
 impl PieParticipant for AudioPieParticipant {
@@ -510,32 +650,7 @@ impl PieParticipant for AudioPieParticipant {
     }
 
     fn state_hash(&self) -> [u8; 32] {
-        let mut hasher = Blake3Hasher::new();
-        let mixer = self.service.mixer();
-        hasher.write_f32(mixer.master_volume);
-        hasher.write_f32(mixer.sfx_volume);
-        hasher.write_bool(mixer.muted);
-
-        let listener = self.service.listener();
-        hasher.write_vec3(listener.position);
-        hasher.write_vec3(listener.forward);
-        hasher.write_vec3(listener.up);
-
-        hasher.write_u64(self.service.active_voices() as u64);
-        hasher.write_u64(self.service.cooldown_entry_count() as u64);
-        hasher.write_u64(self.service.processed_event_key_count() as u64);
-        hasher.write_u64(self.service.played_records().len() as u64);
-
-        for bus in AudioBus::ALL {
-            let policy = self.service.bus_policy(bus);
-            hasher.write_u64(policy.max_polyphony as u64);
-            hasher.write_u32(policy.cooldown_ms);
-            hasher.write_u64(policy.max_same_cue as u64);
-            hasher.write_u32(policy.fade_out_ms);
-            hasher.write_f32(policy.pitch_jitter_ratio);
-            hasher.write_f32(policy.volume);
-        }
-        hasher.finalize()
+        <AudioService as PieParticipant>::state_hash(&self.service)
     }
 }
 
@@ -842,4 +957,475 @@ impl EnginePieParticipants {
             && self.assets_reload.queue().pending_len() == 0
             && self.core_runtime.dirty().total_len() == 0
     }
+
+    #[must_use]
+    pub fn audio_layer_hash(&self) -> [u8; 32] {
+        self.audio.state_hash()
+    }
+
+    #[must_use]
+    pub fn participant_state_hashes(&self) -> BTreeMap<String, [u8; 32]> {
+        let mut map = BTreeMap::new();
+        map.insert(
+            self.core_runtime.participant_name().to_owned(),
+            self.core_runtime.state_hash(),
+        );
+        map.insert(
+            self.physics.participant_name().to_owned(),
+            self.physics.state_hash(),
+        );
+        map.insert(
+            self.nav.participant_name().to_owned(),
+            self.nav.state_hash(),
+        );
+        map.insert(
+            self.animation.participant_name().to_owned(),
+            self.animation.state_hash(),
+        );
+        map.insert(
+            self.audio.participant_name().to_owned(),
+            self.audio.state_hash(),
+        );
+        map.insert(
+            self.assets_reload.participant_name().to_owned(),
+            self.assets_reload.state_hash(),
+        );
+        map.insert(
+            self.input.participant_name().to_owned(),
+            self.input.state_hash(),
+        );
+        map.insert(self.ui.participant_name().to_owned(), self.ui.state_hash());
+        map.insert(
+            self.render_camera.participant_name().to_owned(),
+            self.render_camera.state_hash(),
+        );
+        map
+    }
+
+    #[must_use]
+    pub fn full_pie_state_hash(&self, app: &EngineApp) -> [u8; 32] {
+        let layered = self.layered_world_hash(app);
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_bytes(&layered.world_hash);
+        hasher.write_bytes(&self.audio.state_hash());
+        hasher.write_bytes(&self.assets_reload.state_hash());
+        hasher.write_bytes(&self.ui.state_hash());
+        hasher.write_bytes(&self.render_camera.state_hash());
+        hasher.finalize()
+    }
+
+    #[must_use]
+    pub fn bundle(&mut self) -> PieParticipantBundle<'_> {
+        PieParticipantBundle::from_engine(self)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct GameplayPrimitivesPieParticipant {
+    timers: TimerPool,
+    cooldowns: CooldownPool,
+    time_scale: LayeredTimeScale,
+    tags: GameplayTagSet,
+    stats: StatSet,
+}
+
+impl GameplayPrimitivesPieParticipant {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub const fn timers(&self) -> &TimerPool {
+        &self.timers
+    }
+
+    pub fn timers_mut(&mut self) -> &mut TimerPool {
+        &mut self.timers
+    }
+
+    #[must_use]
+    pub const fn cooldowns(&self) -> &CooldownPool {
+        &self.cooldowns
+    }
+
+    pub fn cooldowns_mut(&mut self) -> &mut CooldownPool {
+        &mut self.cooldowns
+    }
+
+    #[must_use]
+    pub const fn time_scale(&self) -> &LayeredTimeScale {
+        &self.time_scale
+    }
+
+    pub fn time_scale_mut(&mut self) -> &mut LayeredTimeScale {
+        &mut self.time_scale
+    }
+
+    #[must_use]
+    pub const fn tags(&self) -> &GameplayTagSet {
+        &self.tags
+    }
+
+    pub fn tags_mut(&mut self) -> &mut GameplayTagSet {
+        &mut self.tags
+    }
+
+    #[must_use]
+    pub const fn stats(&self) -> &StatSet {
+        &self.stats
+    }
+
+    pub fn stats_mut(&mut self) -> &mut StatSet {
+        &mut self.stats
+    }
+}
+
+impl PieParticipant for GameplayPrimitivesPieParticipant {
+    fn participant_name(&self) -> &'static str {
+        "gameplay_primitives"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.timers.capture_pie_snapshot();
+        self.cooldowns.capture_pie_snapshot();
+        self.time_scale.capture_pie_snapshot();
+        self.tags.capture_pie_snapshot();
+        self.stats.capture_pie_snapshot();
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.timers.reset_pie_state();
+        self.cooldowns.reset_pie_state();
+        self.time_scale.reset_pie_state();
+        self.tags.reset_pie_state();
+        self.stats.reset_pie_state();
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        self.timers.restore_pie_snapshot();
+        self.cooldowns.restore_pie_snapshot();
+        self.time_scale.restore_pie_snapshot();
+        self.tags.restore_pie_snapshot();
+        self.stats.restore_pie_snapshot();
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_bytes(&self.timers.state_hash());
+        hasher.write_bytes(&self.cooldowns.state_hash());
+        hasher.write_bytes(&self.time_scale.state_hash());
+        hasher.write_bytes(&self.tags.state_hash());
+        hasher.write_bytes(&self.stats.state_hash());
+        hasher.finalize()
+    }
+}
+
+pub struct PieParticipantBundle<'a> {
+    participants: Vec<&'a mut dyn PieParticipant>,
+}
+
+impl<'a> PieParticipantBundle<'a> {
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            participants: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_engine(engine: &'a mut EnginePieParticipants) -> Self {
+        Self {
+            participants: engine.participants_mut().into_iter().collect(),
+        }
+    }
+
+    pub fn push_participant(&mut self, participant: &'a mut dyn PieParticipant) {
+        self.participants.push(participant);
+    }
+
+    #[must_use]
+    pub fn with_participant(mut self, participant: &'a mut dyn PieParticipant) -> Self {
+        self.participants.push(participant);
+        self
+    }
+
+    #[must_use]
+    pub fn with_gameplay_primitives(
+        self,
+        gameplay: &'a mut GameplayPrimitivesPieParticipant,
+    ) -> Self {
+        self.with_participant(gameplay)
+    }
+
+    #[must_use]
+    pub fn with_timer_pool(self, pool: &'a mut TimerPool) -> Self {
+        self.with_participant(pool)
+    }
+
+    #[must_use]
+    pub fn with_cooldown_pool(self, pool: &'a mut CooldownPool) -> Self {
+        self.with_participant(pool)
+    }
+
+    #[must_use]
+    pub fn with_layered_time_scale(self, scale: &'a mut LayeredTimeScale) -> Self {
+        self.with_participant(scale)
+    }
+
+    #[must_use]
+    pub fn with_gameplay_tags(self, tags: &'a mut GameplayTagSet) -> Self {
+        self.with_participant(tags)
+    }
+
+    #[must_use]
+    pub fn with_stat_set(self, stats: &'a mut StatSet) -> Self {
+        self.with_participant(stats)
+    }
+
+    #[must_use]
+    pub fn with_state_machine<S: FsmState, E: FsmEvent, C>(
+        self,
+        fsm: &'a mut StateMachine<S, E, C>,
+    ) -> Self {
+        self.with_participant(fsm)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.participants.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.participants.is_empty()
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [&'a mut dyn PieParticipant] {
+        &mut self.participants
+    }
+
+    pub fn capture_all(&mut self) {
+        for participant in &mut self.participants {
+            participant.capture_pie_snapshot();
+        }
+    }
+
+    pub fn reset_all(&mut self) {
+        for participant in &mut self.participants {
+            participant.reset_pie_state();
+        }
+    }
+
+    pub fn restore_all(&mut self) {
+        for participant in &mut self.participants {
+            participant.restore_pie_snapshot();
+        }
+    }
+
+    #[must_use]
+    pub fn participant_hashes(&self) -> BTreeMap<String, [u8; 32]> {
+        let mut hashes = BTreeMap::new();
+        for participant in &self.participants {
+            hashes.insert(
+                participant.participant_name().to_owned(),
+                participant.state_hash(),
+            );
+        }
+        hashes
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PieTimeMachineAdapter {
+    timeline: SnapshotTimeline,
+    audio_snapshots: BTreeMap<u64, Vec<u8>>,
+}
+
+impl PieTimeMachineAdapter {
+    pub fn new(branch_id: u64, config: TimelineConfig) -> Result<Self, TimeMachineError> {
+        Ok(Self {
+            timeline: SnapshotTimeline::new(branch_id, config)?,
+            audio_snapshots: BTreeMap::new(),
+        })
+    }
+
+    #[must_use]
+    pub const fn timeline(&self) -> &SnapshotTimeline {
+        &self.timeline
+    }
+
+    pub fn timeline_mut(&mut self) -> &mut SnapshotTimeline {
+        &mut self.timeline
+    }
+
+    #[must_use]
+    pub fn audio_snapshot_at(&self, tick: u64) -> Option<&[u8]> {
+        self.audio_snapshots.get(&tick).map(Vec::as_slice)
+    }
+
+    #[must_use]
+    pub fn audio_snapshot_count(&self) -> usize {
+        self.audio_snapshots.len()
+    }
+
+    pub fn capture_keyframe(
+        &mut self,
+        tick: u64,
+        participants: &mut [&mut dyn TimeMachineParticipant],
+        audio: Option<&AudioPieParticipant>,
+    ) -> Result<EvictionSummary, TimeMachineError> {
+        let mut snapshot = capture_keyframe_from_participants(tick, participants)?;
+        if let Some(audio_pie) = audio {
+            let audio_hash = audio_pie.state_hash();
+            snapshot
+                .participant_hashes
+                .insert(audio_pie.participant_name().to_owned(), audio_hash);
+            self.audio_snapshots
+                .insert(tick, audio_pie.export_time_machine_bytes());
+        }
+        let summary = self.timeline.record_keyframe(snapshot)?;
+        self.audio_snapshots
+            .retain(|&stored_tick, _| self.timeline.keyframe_at(stored_tick).is_some());
+        Ok(summary)
+    }
+
+    pub fn record_tick(
+        &mut self,
+        tick: u64,
+        participants: &mut [&mut dyn TimeMachineParticipant],
+        audio: Option<&AudioPieParticipant>,
+    ) -> Result<Option<EvictionSummary>, TimeMachineError> {
+        if self.timeline.should_capture_keyframe(tick) {
+            return self.capture_keyframe(tick, participants, audio).map(Some);
+        }
+        let mut layer_hashes = BTreeMap::new();
+        for participant in participants.iter() {
+            let layer = participant.hash_layer();
+            if layer_hashes.contains_key(&layer) {
+                return Err(TimeMachineError::DuplicateParticipantLayer {
+                    layer,
+                    participant_name: participant.participant_name().to_owned(),
+                });
+            }
+            layer_hashes.insert(layer, participant.state_hash());
+        }
+        let world_hash = LayeredWorldHash::from_layer_map(&layer_hashes);
+        self.timeline.record_tick_hash(tick, world_hash)?;
+        Ok(None)
+    }
+
+    pub fn record_app_tick(
+        &mut self,
+        tick: u64,
+        app: &EngineApp,
+        participants: &EnginePieParticipants,
+    ) -> Result<(), TimeMachineError> {
+        let world_hash = participants.layered_world_hash(app);
+        self.timeline.record_tick_hash(tick, world_hash)
+    }
+
+    pub fn restore_keyframe(
+        &self,
+        tick: u64,
+        participants: &mut [&mut dyn TimeMachineParticipant],
+        audio: Option<&mut AudioPieParticipant>,
+    ) -> Result<LayeredWorldHash, TimeMachineError> {
+        let Some(snapshot) = self.timeline.keyframe_at(tick) else {
+            return Err(TimeMachineError::NoPrecedingKeyframe {
+                target_tick: tick,
+                earliest_keyframe_tick: self.timeline.earliest_keyframe_tick(),
+            });
+        };
+        let restored_world_hash = restore_keyframe_to_participants(snapshot, participants)?;
+        if let Some(audio_pie) = audio {
+            let Some(audio_bytes) = self.audio_snapshots.get(&tick) else {
+                return Err(TimeMachineError::DriverError {
+                    tick,
+                    detail: "missing audio snapshot bytes for keyframe".to_owned(),
+                });
+            };
+            audio_pie.reset_pie_state();
+            audio_pie
+                .import_time_machine_bytes(audio_bytes)
+                .map_err(|err| TimeMachineError::ParticipantDecodeFailed {
+                    participant_name: audio_pie.participant_name().to_owned(),
+                    detail: err.to_string(),
+                })?;
+            if let Some(&expected_audio_hash) = snapshot
+                .participant_hashes
+                .get(audio_pie.participant_name())
+            {
+                let actual_audio_hash = audio_pie.state_hash();
+                if actual_audio_hash != expected_audio_hash {
+                    return Err(TimeMachineError::DriverError {
+                        tick,
+                        detail: "audio participant state hash mismatch after time machine restore"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        Ok(restored_world_hash)
+    }
+
+    pub fn seek_to_tick<D: TimeMachineDriver>(
+        &self,
+        target_tick: u64,
+        driver: &mut D,
+    ) -> Result<SeekOutcome, TimeMachineError> {
+        self.timeline.seek_to_tick(target_tick, driver)
+    }
+
+    pub fn branch_takeover<D: TimeMachineDriver>(
+        &mut self,
+        target_tick: u64,
+        new_branch_id: u64,
+        driver: &mut D,
+    ) -> Result<BranchTakeoverOutcome, TimeMachineError> {
+        let outcome = self
+            .timeline
+            .branch_takeover(target_tick, new_branch_id, driver)?;
+        self.audio_snapshots
+            .retain(|&stored_tick, _| stored_tick <= target_tick);
+        Ok(outcome)
+    }
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn enter_pie_session_with_bundle(
+    session: &mut unbound_engine_inspector::PieSession,
+    editing_app: &EngineApp,
+    inspector: &unbound_engine_inspector::InspectorComponentRegistry,
+    spawner: &unbound_engine_assets::ComponentRegistry,
+    bundle: &mut PieParticipantBundle<'_>,
+    current_undo_len: usize,
+) -> Result<EngineApp, unbound_engine_inspector::InspectorError> {
+    session.enter(
+        editing_app,
+        inspector,
+        spawner,
+        bundle.as_mut_slice(),
+        current_undo_len,
+    )
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn exit_pie_session_with_bundle(
+    session: &mut unbound_engine_inspector::PieSession,
+    editing_app: &mut EngineApp,
+    play_app: EngineApp,
+    inspector: &unbound_engine_inspector::InspectorComponentRegistry,
+    spawner: &unbound_engine_assets::ComponentRegistry,
+    bundle: &mut PieParticipantBundle<'_>,
+    current_undo_len: usize,
+) -> Result<unbound_engine_inspector::PieExitReport, unbound_engine_inspector::InspectorError> {
+    session.exit(
+        editing_app,
+        play_app,
+        inspector,
+        spawner,
+        bundle.as_mut_slice(),
+        current_undo_len,
+    )
 }
