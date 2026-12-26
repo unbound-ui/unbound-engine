@@ -2,8 +2,7 @@ use unbound_engine_core::{
     BehaviorTree, BehaviorTreeBuilder, BehaviorTreeRunner, Blackboard, BlackboardError,
     BlackboardKey, BlackboardValueKind, BtError, BtGuardContext, BtParallelPolicy, BtRepeatMode,
     BtStatus, BtTickContext, EvictionPolicy, GameplayTag, PieParticipant, SnapshotTimeline,
-    TimeMachineParticipant,
-    TimelineConfig, Vec2, Vec3, capture_keyframe_from_participants,
+    TimeMachineParticipant, TimelineConfig, Vec2, Vec3, capture_keyframe_from_participants,
     restore_keyframe_to_participants,
 };
 
