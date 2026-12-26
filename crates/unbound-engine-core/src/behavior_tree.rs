@@ -1036,12 +1036,11 @@ impl<C> TimeMachineParticipant for BehaviorTree<C> {
     }
 
     fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
-        self.decode_snapshot_bytes(bytes).map_err(|err| {
-            TimeMachineError::ParticipantDecodeFailed {
+        self.decode_snapshot_bytes(bytes)
+            .map_err(|err| TimeMachineError::ParticipantDecodeFailed {
                 participant_name: self.participant_name().to_owned(),
                 detail: err.to_string(),
-            }
-        })
+            })
     }
 }
 
@@ -1218,15 +1217,15 @@ fn tick_node<C>(
 ) -> BtStatus {
     let idx = node_id.index();
     let status = match &nodes[idx].kind {
-        BtNodeKind::Sequence { children, memory } => {
-            tick_sequence(idx, children, *memory, dt, tick_index, nodes, runtime, blackboard, user)
-        }
-        BtNodeKind::Selector { children, memory } => {
-            tick_selector(idx, children, *memory, dt, tick_index, nodes, runtime, blackboard, user)
-        }
-        BtNodeKind::Parallel { children, policy } => {
-            tick_parallel(idx, children, *policy, dt, tick_index, nodes, runtime, blackboard, user)
-        }
+        BtNodeKind::Sequence { children, memory } => tick_sequence(
+            idx, children, *memory, dt, tick_index, nodes, runtime, blackboard, user,
+        ),
+        BtNodeKind::Selector { children, memory } => tick_selector(
+            idx, children, *memory, dt, tick_index, nodes, runtime, blackboard, user,
+        ),
+        BtNodeKind::Parallel { children, policy } => tick_parallel(
+            idx, children, *policy, dt, tick_index, nodes, runtime, blackboard, user,
+        ),
         BtNodeKind::Inverter { child } => {
             match tick_node(*child, dt, tick_index, nodes, runtime, blackboard, user) {
                 BtStatus::Success => BtStatus::Failure,
@@ -1234,9 +1233,9 @@ fn tick_node<C>(
                 BtStatus::Running => BtStatus::Running,
             }
         }
-        BtNodeKind::Repeater { child, mode } => {
-            tick_repeater(idx, *child, *mode, dt, tick_index, nodes, runtime, blackboard, user)
-        }
+        BtNodeKind::Repeater { child, mode } => tick_repeater(
+            idx, *child, *mode, dt, tick_index, nodes, runtime, blackboard, user,
+        ),
         BtNodeKind::Cooldown {
             child,
             duration,
@@ -1315,11 +1314,7 @@ fn tick_sequence<C>(
     } else {
         None
     };
-    let start_index = if memory {
-        prev_running.unwrap_or(0)
-    } else {
-        0
-    };
+    let start_index = if memory { prev_running.unwrap_or(0) } else { 0 };
 
     for (child_pos, &child_id) in children.iter().enumerate().skip(start_index) {
         let child_status = tick_node(child_id, dt, tick_index, nodes, runtime, blackboard, user);
@@ -1385,11 +1380,7 @@ fn tick_selector<C>(
     } else {
         None
     };
-    let start_index = if memory {
-        prev_running.unwrap_or(0)
-    } else {
-        0
-    };
+    let start_index = if memory { prev_running.unwrap_or(0) } else { 0 };
 
     for (child_pos, &child_id) in children.iter().enumerate().skip(start_index) {
         let child_status = tick_node(child_id, dt, tick_index, nodes, runtime, blackboard, user);
@@ -1781,12 +1772,7 @@ mod tests {
 
     fn act_two_tick_channel(ctx: &mut BtTickContext<'_, TestEnv>) -> BtStatus {
         let progress_key = BlackboardKey::<u64>::new("channel.progress").expect("key");
-        let progress = ctx
-            .blackboard
-            .get(&progress_key)
-            .expect("get")
-            .unwrap_or(0)
-            + 1;
+        let progress = ctx.blackboard.get(&progress_key).expect("get").unwrap_or(0) + 1;
         ctx.blackboard.set(&progress_key, progress).expect("set");
         ctx.user.steps_taken += 1;
         ctx.user.ticks_log.push(format!("channel:{progress}"));
@@ -1844,7 +1830,10 @@ mod tests {
         let mut b = BehaviorTreeBuilder::<TestEnv>::new();
         let leaf = b.action("leaf", act_always_success);
         let shared = b.sequence("root", vec![leaf, leaf], true);
-        assert_eq!(b.build(shared), Err(BtError::SharedNodeDetected { node: leaf }));
+        assert_eq!(
+            b.build(shared),
+            Err(BtError::SharedNodeDetected { node: leaf })
+        );
 
         let mut b = BehaviorTreeBuilder::<TestEnv>::new();
         let leaf = b.action("leaf", act_always_success);
@@ -1887,26 +1876,44 @@ mod tests {
             ..TestEnv::default()
         };
 
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t1"), BtStatus::Running);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t1"),
+            BtStatus::Running
+        );
         assert!(env.aborts.is_empty());
 
         env.urgent_ready = true;
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t2"), BtStatus::Success);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t2"),
+            BtStatus::Success
+        );
         assert_eq!(env.aborts, vec!["channel".to_owned()]);
         assert_eq!(tree.aborted_total(), 2);
 
         env.urgent_ready = false;
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t3"), BtStatus::Running);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t3"),
+            BtStatus::Running
+        );
         env.guard_open = false;
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t4"), BtStatus::Failure);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t4"),
+            BtStatus::Failure
+        );
         assert_eq!(env.aborts.len(), 2);
 
         env.guard_open = true;
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t5"), BtStatus::Running);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t5"),
+            BtStatus::Running
+        );
         tree.pause();
         assert_eq!(tree.tick(0.1, &mut bb, &mut env), Err(BtError::TreePaused));
         tree.resume();
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t6"), BtStatus::Success);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t6"),
+            BtStatus::Success
+        );
     }
 
     #[test]
@@ -1919,19 +1926,31 @@ mod tests {
         let mut bb = Blackboard::new();
         let mut env = TestEnv::default();
 
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t1"), BtStatus::Success);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t1"),
+            BtStatus::Success
+        );
         assert_eq!(tree.cooldown_remaining(cd), Some(0.5));
         assert_eq!(env.steps_taken, 1);
 
-        assert_eq!(tree.tick(0.2, &mut bb, &mut env).expect("t2"), BtStatus::Failure);
+        assert_eq!(
+            tree.tick(0.2, &mut bb, &mut env).expect("t2"),
+            BtStatus::Failure
+        );
         assert!((tree.cooldown_remaining(cd).expect("cd") - 0.3).abs() < 1e-12);
         assert_eq!(env.steps_taken, 1);
 
-        assert_eq!(tree.tick(0.3, &mut bb, &mut env).expect("t3"), BtStatus::Success);
+        assert_eq!(
+            tree.tick(0.3, &mut bb, &mut env).expect("t3"),
+            BtStatus::Success
+        );
         assert_eq!(tree.cooldown_remaining(cd), Some(0.5));
         assert_eq!(env.steps_taken, 2);
 
-        assert_eq!(tree.tick(-0.1, &mut bb, &mut env), Err(BtError::InvalidDelta));
+        assert_eq!(
+            tree.tick(-0.1, &mut bb, &mut env),
+            Err(BtError::InvalidDelta)
+        );
     }
 
     #[test]
@@ -1954,11 +1973,17 @@ mod tests {
         let mut bb = Blackboard::new();
         let mut env = TestEnv::default();
 
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t1"), BtStatus::Running);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t1"),
+            BtStatus::Running
+        );
         assert_eq!(tree.repeat_completed(rep), Some(1));
         assert_eq!(env.aborts, vec!["forever".to_owned()]);
 
-        assert_eq!(tree.tick(0.1, &mut bb, &mut env).expect("t2"), BtStatus::Success);
+        assert_eq!(
+            tree.tick(0.1, &mut bb, &mut env).expect("t2"),
+            BtStatus::Success
+        );
         assert_eq!(tree.repeat_completed(rep), Some(0));
         assert_eq!(env.aborts.len(), 2);
     }

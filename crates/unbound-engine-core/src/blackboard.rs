@@ -782,12 +782,11 @@ impl TimeMachineParticipant for Blackboard {
     }
 
     fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
-        self.decode_snapshot_bytes(bytes).map_err(|err| {
-            TimeMachineError::ParticipantDecodeFailed {
+        self.decode_snapshot_bytes(bytes)
+            .map_err(|err| TimeMachineError::ParticipantDecodeFailed {
                 participant_name: self.participant_name().to_owned(),
                 detail: err.to_string(),
-            }
-        })
+            })
     }
 }
 
