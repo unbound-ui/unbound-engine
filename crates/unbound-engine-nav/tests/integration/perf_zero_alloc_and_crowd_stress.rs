@@ -1,7 +1,6 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 
+use super::measure_thread_allocations;
 use unbound_engine_core::PieParticipant;
 use unbound_engine_core::math::{Vec2, Vec3};
 use unbound_engine_core::spatial::{CircleBody, SpatialHashGrid};
@@ -13,63 +12,6 @@ use unbound_engine_nav::{
     StaggeredScheduler, TiledNavMesh, TiledNavMeshConfig, assign_units_to_slots_deterministic_into,
     bake_navmesh, compute_crowd_velocities_into, generate_formation_offsets_into,
 };
-
-thread_local! {
-    static COUNT_ALLOCS: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-struct CountingAllocator;
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = COUNT_ALLOCS.try_with(|enabled| {
-            if enabled.get() {
-                let _ = ALLOC_COUNT.try_with(|count| {
-                    count.set(count.get().saturating_add(1));
-                });
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let _ = COUNT_ALLOCS.try_with(|enabled| {
-            if enabled.get() {
-                let _ = ALLOC_COUNT.try_with(|count| {
-                    count.set(count.get().saturating_add(1));
-                });
-            }
-        });
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = COUNT_ALLOCS.try_with(|enabled| {
-            if enabled.get() {
-                let _ = ALLOC_COUNT.try_with(|count| {
-                    count.set(count.get().saturating_add(1));
-                });
-            }
-        });
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
-
-fn measure_thread_allocations<F: FnOnce()>(f: F) -> usize {
-    ALLOC_COUNT.with(|c| c.set(0));
-    COUNT_ALLOCS.with(|e| e.set(true));
-    f();
-    COUNT_ALLOCS.with(|e| e.set(false));
-    ALLOC_COUNT.with(Cell::get)
-}
 
 #[inline]
 fn canonical_f32_bits(value: f32) -> u32 {

@@ -15,6 +15,7 @@ use unbound_engine_nav::{
 
 mod e2_nav_bake_integrity;
 mod e4_time_machine_avoidance_carving;
+mod perf_zero_alloc_and_crowd_stress;
 mod w5_hierarchical_formation;
 
 thread_local! {
@@ -38,6 +39,17 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNT_ALLOCS.try_with(|enabled| {
+            if enabled.get() {
+                let _ = ALLOC_COUNT.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
