@@ -1448,7 +1448,6 @@ impl ComboSequenceMatcher {
             });
         }
     }
-
 }
 
 fn match_steps_ending_at_tick_span(

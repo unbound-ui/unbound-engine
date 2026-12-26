@@ -419,9 +419,8 @@ fn replay_codec_snapshot_haptic_trace_and_scripted_source_into_zero_alloc() {
             let hdr = InputReplayCodec::peek_header(&codec_bytes)
                 .unwrap_or_else(|err| panic!("peek_header failed: {err}"));
             assert_eq!(hdr.event_count, 4);
-            let hdr2 =
-                InputReplayCodec::decode_with_header_into(&codec_bytes, &mut decoded_events)
-                    .unwrap_or_else(|err| panic!("decode_with_header_into failed: {err}"));
+            let hdr2 = InputReplayCodec::decode_with_header_into(&codec_bytes, &mut decoded_events)
+                .unwrap_or_else(|err| panic!("decode_with_header_into failed: {err}"));
             assert_eq!(hdr, hdr2);
             assert_eq!(decoded_events.len(), 4);
 

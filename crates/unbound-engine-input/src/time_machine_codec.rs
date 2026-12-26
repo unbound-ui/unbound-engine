@@ -101,7 +101,6 @@ struct Encoder<'a> {
 }
 
 impl Encoder<'_> {
-
     fn write_bytes(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
