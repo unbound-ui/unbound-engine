@@ -65,10 +65,11 @@ impl ContentDigest {
         for (idx, slot) in bytes.iter_mut().enumerate() {
             let start = idx * 2;
             let piece = &trimmed[start..start + 2];
-            *slot =
-                u8::from_str_radix(piece, 16).map_err(|err| PatchBundleError::InvalidDigestHex {
+            *slot = u8::from_str_radix(piece, 16).map_err(|err| {
+                PatchBundleError::InvalidDigestHex {
                     message: format!("invalid hex byte `{piece}` at offset {start}: {err}"),
-                })?;
+                }
+            })?;
         }
         Ok(Self(bytes))
     }
@@ -843,8 +844,9 @@ impl DeltaPatchBundle {
                         continue;
                     }
                     let chunk_size = config.chunk_size_bytes;
-                    let maybe_delta =
-                        if config.enable_chunk_delta && b.import_settings == t.import_settings {
+                    let maybe_delta = if config.enable_chunk_delta
+                        && b.import_settings == t.import_settings
+                    {
                         let mut temp_pool = BTreeMap::new();
                         match plan_chunk_delta(&b.payload, &t.payload, chunk_size, &mut temp_pool) {
                             Some(steps) => {
@@ -1015,8 +1017,7 @@ impl DeltaPatchBundle {
         let manifest_crc32 = crc32fast::hash(manifest_bytes);
         let flags = self.manifest.compute_flags();
 
-        let total_len =
-            DELTA_PACK_HEADER_LEN + manifest_bytes.len() + self.payload_section.len();
+        let total_len = DELTA_PACK_HEADER_LEN + manifest_bytes.len() + self.payload_section.len();
         let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(DELTA_PACK_MAGIC);
         out.extend_from_slice(&DELTA_PACK_VERSION.to_le_bytes());
@@ -1059,11 +1060,11 @@ impl DeltaPatchBundle {
             usize::try_from(manifest_len_u64).map_err(|_| PatchBundleError::InvalidHeader {
                 message: format!("manifest_len {manifest_len_u64} exceeds addressable usize"),
             })?;
-        let manifest_end = DELTA_PACK_HEADER_LEN.checked_add(manifest_len).ok_or_else(|| {
-            PatchBundleError::InvalidHeader {
+        let manifest_end = DELTA_PACK_HEADER_LEN
+            .checked_add(manifest_len)
+            .ok_or_else(|| PatchBundleError::InvalidHeader {
                 message: String::from("manifest length overflow"),
-            }
-        })?;
+            })?;
         if manifest_end > bytes.len() {
             return Err(PatchBundleError::InvalidHeader {
                 message: format!(
@@ -1226,11 +1227,9 @@ impl DeltaPatchBundle {
                     target_crc32,
                     ..
                 } => {
-                    let base_entry =
-                        base.get(path)
-                            .ok_or_else(|| PatchBundleError::MissingBaseAsset {
-                                path: path.clone(),
-                            })?;
+                    let base_entry = base
+                        .get(path)
+                        .ok_or_else(|| PatchBundleError::MissingBaseAsset { path: path.clone() })?;
                     if base_entry.cooked_blake3 != *base_cooked_blake3 {
                         return Err(PatchBundleError::DigestMismatch {
                             path: path.clone(),
@@ -1341,11 +1340,9 @@ impl DeltaPatchBundle {
                     expected_base_cooked_blake3,
                     ..
                 } => {
-                    let base_entry =
-                        base.get(path)
-                            .ok_or_else(|| PatchBundleError::MissingBaseAsset {
-                                path: path.clone(),
-                            })?;
+                    let base_entry = base
+                        .get(path)
+                        .ok_or_else(|| PatchBundleError::MissingBaseAsset { path: path.clone() })?;
                     if base_entry.cooked_blake3 != *expected_base_cooked_blake3 {
                         return Err(PatchBundleError::DigestMismatch {
                             path: path.clone(),
@@ -1370,7 +1367,9 @@ impl DeltaPatchBundle {
 
     pub fn bundle_blake3(&self) -> Result<ContentDigest, PatchBundleError> {
         let encoded = self.encode_bytes()?;
-        Ok(ContentDigest::from_bytes(*blake3::hash(&encoded).as_bytes()))
+        Ok(ContentDigest::from_bytes(
+            *blake3::hash(&encoded).as_bytes(),
+        ))
     }
 
     #[must_use]

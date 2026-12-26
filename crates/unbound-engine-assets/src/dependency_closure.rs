@@ -3,9 +3,7 @@ use std::fmt;
 
 use crate::dep_graph::{AssetDependencyGraph, ImpactClosure};
 use crate::error::AssetError;
-use crate::patch_bundle::{
-    ContentDigest, compute_cooked_payload_hash, compute_deps_merkle_root,
-};
+use crate::patch_bundle::{ContentDigest, compute_cooked_payload_hash, compute_deps_merkle_root};
 use crate::reload::DEFAULT_RELOAD_RETRY_BACKOFF_MS;
 use crate::uid::AssetUid;
 
@@ -178,10 +176,7 @@ pub fn compute_merkle_invalidation_closure(
                 .get(&dep)
                 .copied()
                 .unwrap_or(ContentDigest::ZERO);
-            let next_hash = effective_cooked
-                .get(&dep)
-                .copied()
-                .unwrap_or(prev_hash);
+            let next_hash = effective_cooked.get(&dep).copied().unwrap_or(prev_hash);
             prev_deps_map.insert(dep, prev_hash);
             next_deps_map.insert(dep, next_hash);
         }
@@ -194,7 +189,10 @@ pub fn compute_merkle_invalidation_closure(
             .get(&uid)
             .copied()
             .unwrap_or(ContentDigest::ZERO);
-        let candidate_self = candidate_cooked_hashes.get(&uid).copied().unwrap_or(prev_self);
+        let candidate_self = candidate_cooked_hashes
+            .get(&uid)
+            .copied()
+            .unwrap_or(prev_self);
 
         let self_payload_changed = direct_set.contains(&uid) && candidate_self != prev_self;
         let dep_merkle_changed = next_merkle != prev_merkle;
@@ -489,10 +487,7 @@ impl HotReloadTransaction {
         Ok(outcome)
     }
 
-    pub fn finalize_staging(
-        &mut self,
-        store: &VersionedAssetStore,
-    ) -> Result<(), RollbackReceipt> {
+    pub fn finalize_staging(&mut self, store: &VersionedAssetStore) -> Result<(), RollbackReceipt> {
         if self.state != HotReloadTxState::Staging {
             return Err(self.build_rollback(
                 store,
@@ -692,7 +687,10 @@ mod tests {
         assert_eq!(plan.depth_map.get(&tex), Some(&0));
         assert_eq!(plan.depth_map.get(&prefab), Some(&1));
         assert_eq!(plan.depth_map.get(&scene), Some(&2));
-        assert_eq!(plan.reasons.get(&tex), Some(&ClosureNodeReason::DirectChange));
+        assert_eq!(
+            plan.reasons.get(&tex),
+            Some(&ClosureNodeReason::DirectChange)
+        );
         assert_eq!(
             plan.reasons.get(&prefab),
             Some(&ClosureNodeReason::TransitiveDependent {

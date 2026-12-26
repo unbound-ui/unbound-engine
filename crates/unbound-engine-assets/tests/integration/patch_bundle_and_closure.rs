@@ -41,7 +41,12 @@ fn patch_bundle_serialization_is_bitwise_deterministic_across_insertion_orders()
     let entries_base = vec![
         make_entry("config/a.ron", AssetKind::RonData, b"a-v1".to_vec(), b"a1"),
         make_entry("config/b.ron", AssetKind::RonData, b"b-v1".to_vec(), b"b1"),
-        make_entry("scenes/old.scene.ron", AssetKind::Scene, b"old".to_vec(), b"old"),
+        make_entry(
+            "scenes/old.scene.ron",
+            AssetKind::Scene,
+            b"old".to_vec(),
+            b"old",
+        ),
     ];
     let entries_target = vec![
         make_entry("config/a.ron", AssetKind::RonData, b"a-v2".to_vec(), b"a2"),
@@ -323,7 +328,10 @@ fn diamond_dependency_closure_merkle_cutoff_and_cycle_rejection() {
     // Introducing a cycle must return HotReloadTxError::DependencyCycle.
     graph.add_dependency(tex, scene);
     let cycle_err = compute_impact_plan(&graph, &[tex]).expect_err("must detect cycle");
-    assert!(matches!(cycle_err, HotReloadTxError::DependencyCycle { .. }));
+    assert!(matches!(
+        cycle_err,
+        HotReloadTxError::DependencyCycle { .. }
+    ));
 }
 
 #[test]
@@ -339,9 +347,8 @@ fn hot_reload_state_machine_replay_deferral_retry_backoff_and_explicit_abort() {
     let initial_digest = store.snapshot_blake3();
 
     // 1. Replay lock defers transaction; staging while deferred is rejected.
-    let mut tx =
-        HotReloadTransaction::begin(10, &graph, &[tex], SafepointContext::replay_active())
-            .expect("begin deferred");
+    let mut tx = HotReloadTransaction::begin(10, &graph, &[tex], SafepointContext::replay_active())
+        .expect("begin deferred");
     assert_eq!(tx.state(), HotReloadTxState::DeferredDuringReplay);
     assert!(matches!(
         tx.stage_entry(tex, &store, Ok(b"tex-v2".to_vec()), false),
