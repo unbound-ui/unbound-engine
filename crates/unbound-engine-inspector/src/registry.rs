@@ -74,6 +74,7 @@ impl From<FieldKind> for SnapshotFieldKind {
             FieldKind::Vec2 => Self::Vec2,
             FieldKind::Vec3 => Self::Vec3,
             FieldKind::Quat => Self::Quat,
+            FieldKind::Enum => Self::String,
         }
     }
 }

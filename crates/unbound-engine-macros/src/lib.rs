@@ -2,14 +2,14 @@ use std::collections::BTreeSet;
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2, TokenTree};
-use quote::{ToTokens, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Data, DeriveInput, Error, Expr, ExprGroup, ExprLit, ExprParen, ExprUnary, Fields,
-    GenericArgument, Ident, Lit, MacroDelimiter, Meta, Path, PathArguments, ReturnType, Token,
-    Type, UnOp, parse_macro_input,
+    Attribute, Data, DataEnum, DeriveInput, Error, Expr, ExprGroup, ExprLit, ExprParen, ExprUnary,
+    Fields, GenericArgument, Ident, Lit, LitStr, MacroDelimiter, Meta, Path, PathArguments,
+    ReturnType, Token, Type, UnOp, parse_macro_input,
 };
 
 #[proc_macro_derive(Inspectable, attributes(inspect))]
@@ -40,6 +40,9 @@ struct FieldConfig {
     step: Option<(f64, Span, Span)>,
     read_only: Option<Span>,
     skip: Option<Span>,
+    label: Option<(String, Span)>,
+    group: Option<(String, Span)>,
+    tooltip: Option<(String, Span)>,
 }
 
 enum FieldAttrItem {
@@ -60,10 +63,54 @@ enum FieldAttrItem {
     },
     ReadOnly(Span),
     Skip(Span),
+    Label {
+        value: String,
+        key_span: Span,
+    },
+    Group {
+        value: String,
+        key_span: Span,
+    },
+    Tooltip {
+        value: String,
+        key_span: Span,
+    },
 }
 
 struct FieldAttrList {
     items: Vec<FieldAttrItem>,
+}
+
+const ALLOWED_FIELD_ATTRS: &str =
+    "min, max, step, read_only, readonly, skip, label, group, tooltip";
+
+fn parse_string_attr_value(
+    input: ParseStream<'_>,
+    key: &str,
+    key_span: Span,
+) -> syn::Result<(String, Span)> {
+    if !input.peek(Token![=]) {
+        return Err(Error::new(
+            key_span,
+            format!("`{key}` in #[inspect(...)] requires a string literal, e.g. `{key} = \"...\"`"),
+        ));
+    }
+    let _: Token![=] = input.parse()?;
+    let lit: LitStr = input.parse().map_err(|_| {
+        Error::new(
+            input.span(),
+            format!("expected string literal for `{key}` in #[inspect(...)]"),
+        )
+    })?;
+    let val_span = lit.span();
+    let value = lit.value();
+    if value.trim().is_empty() {
+        return Err(Error::new(
+            val_span,
+            format!("`{key}` in #[inspect(...)] must not be empty"),
+        ));
+    }
+    Ok((value, val_span))
 }
 
 impl Parse for FieldAttrList {
@@ -71,7 +118,7 @@ impl Parse for FieldAttrList {
         if input.is_empty() {
             return Err(Error::new(
                 input.span(),
-                "empty #[inspect()] attribute; expected one of: min, max, step, read_only, readonly, skip",
+                format!("empty #[inspect()] attribute; expected one of: {ALLOWED_FIELD_ATTRS}"),
             ));
         }
 
@@ -125,6 +172,27 @@ impl Parse for FieldAttrList {
                         val_span,
                     });
                 }
+                "label" => {
+                    let (value, _) = parse_string_attr_value(input, "label", ident.span())?;
+                    items.push(FieldAttrItem::Label {
+                        value,
+                        key_span: ident.span(),
+                    });
+                }
+                "group" => {
+                    let (value, _) = parse_string_attr_value(input, "group", ident.span())?;
+                    items.push(FieldAttrItem::Group {
+                        value,
+                        key_span: ident.span(),
+                    });
+                }
+                "tooltip" => {
+                    let (value, _) = parse_string_attr_value(input, "tooltip", ident.span())?;
+                    items.push(FieldAttrItem::Tooltip {
+                        value,
+                        key_span: ident.span(),
+                    });
+                }
                 "read_only" | "readonly" => {
                     if input.peek(Token![=]) {
                         let eq: Token![=] = input.parse()?;
@@ -167,7 +235,7 @@ impl Parse for FieldAttrList {
                     return Err(Error::new(
                         ident.span(),
                         format!(
-                            "unknown #[inspect(...)] field attribute `{key}`; expected one of: min, max, step, read_only, readonly, skip"
+                            "unknown #[inspect(...)] field attribute `{key}`; expected one of: {ALLOWED_FIELD_ATTRS}"
                         ),
                     ));
                 }
@@ -206,7 +274,7 @@ impl Parse for ContainerAttrItem {
                 ));
             }
             let _: Token![=] = input.parse()?;
-            let lit: syn::LitStr = input.parse()?;
+            let lit: LitStr = input.parse()?;
             if lit.value().trim().is_empty() {
                 return Err(Error::new_spanned(
                     &lit,
@@ -351,7 +419,7 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
         if meta_list.tokens.is_empty() {
             return Err(Error::new_spanned(
                 attr,
-                "empty #[inspect()] attribute; expected one of: min, max, step, read_only, readonly, skip",
+                format!("empty #[inspect()] attribute; expected one of: {ALLOWED_FIELD_ATTRS}"),
             ));
         }
         let list: FieldAttrList = meta_list.parse_args()?;
@@ -411,6 +479,27 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
                     }
                     cfg.skip = Some(span);
                 }
+                FieldAttrItem::Label { value, key_span } => {
+                    if cfg.label.is_some() {
+                        return Err(Error::new(key_span, "duplicate `label` in #[inspect(...)]"));
+                    }
+                    cfg.label = Some((value, key_span));
+                }
+                FieldAttrItem::Group { value, key_span } => {
+                    if cfg.group.is_some() {
+                        return Err(Error::new(key_span, "duplicate `group` in #[inspect(...)]"));
+                    }
+                    cfg.group = Some((value, key_span));
+                }
+                FieldAttrItem::Tooltip { value, key_span } => {
+                    if cfg.tooltip.is_some() {
+                        return Err(Error::new(
+                            key_span,
+                            "duplicate `tooltip` in #[inspect(...)]",
+                        ));
+                    }
+                    cfg.tooltip = Some((value, key_span));
+                }
             }
         }
     }
@@ -430,7 +519,10 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
             .map(|(_, key_span, _)| ("min", key_span))
             .or_else(|| cfg.max.map(|(_, key_span, _)| ("max", key_span)))
             .or_else(|| cfg.step.map(|(_, key_span, _)| ("step", key_span)))
-            .or_else(|| cfg.read_only.map(|span| ("read_only", span)));
+            .or_else(|| cfg.read_only.map(|span| ("read_only", span)))
+            .or_else(|| cfg.label.as_ref().map(|(_, span)| ("label", *span)))
+            .or_else(|| cfg.group.as_ref().map(|(_, span)| ("group", *span)))
+            .or_else(|| cfg.tooltip.as_ref().map(|(_, span)| ("tooltip", *span)));
         if let Some((attr_name, span)) = conflict {
             return Err(Error::new(
                 span,
@@ -555,43 +647,184 @@ fn type_uses_generic_params(ty: &Type, params: &BTreeSet<String>) -> bool {
     }
 }
 
+fn build_range_tokens(core_path: &Path, cfg: &FieldConfig) -> TokenStream2 {
+    if cfg.min.is_some() || cfg.max.is_some() || cfg.step.is_some() {
+        let min_tok = match cfg.min {
+            Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
+            None => quote!(::core::option::Option::None),
+        };
+        let max_tok = match cfg.max {
+            Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
+            None => quote!(::core::option::Option::None),
+        };
+        let step_tok = match cfg.step {
+            Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
+            None => quote!(::core::option::Option::None),
+        };
+        quote! {
+            ::core::option::Option::Some(#core_path::inspect::NumericRange {
+                min: #min_tok,
+                max: #max_tok,
+                step: #step_tok,
+            })
+        }
+    } else {
+        quote!(::core::option::Option::None)
+    }
+}
+
+fn build_range_check_tokens(
+    core_path: &Path,
+    field_name: &str,
+    value_ident: &Ident,
+    cfg: &FieldConfig,
+) -> TokenStream2 {
+    if cfg.min.is_some() || cfg.max.is_some() {
+        let min_tok = match cfg.min {
+            Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
+            None => quote!(::core::option::Option::None),
+        };
+        let max_tok = match cfg.max {
+            Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
+            None => quote!(::core::option::Option::None),
+        };
+        quote! {
+            #core_path::inspect::validate_field_range(#field_name, &#value_ident, #min_tok, #max_tok)?;
+        }
+    } else {
+        TokenStream2::new()
+    }
+}
+
+fn build_ui_meta_entry(
+    core_path: &Path,
+    field_name: &str,
+    cfg: &FieldConfig,
+    cfg_attrs: &[&Attribute],
+) -> Option<TokenStream2> {
+    if cfg.label.is_none() && cfg.group.is_none() && cfg.tooltip.is_none() {
+        return None;
+    }
+    let label_tok = match &cfg.label {
+        Some((s, _)) => quote!(::core::option::Option::Some(#s)),
+        None => quote!(::core::option::Option::None),
+    };
+    let group_tok = match &cfg.group {
+        Some((s, _)) => quote!(::core::option::Option::Some(#s)),
+        None => quote!(::core::option::Option::None),
+    };
+    let tooltip_tok = match &cfg.tooltip {
+        Some((s, _)) => quote!(::core::option::Option::Some(#s)),
+        None => quote!(::core::option::Option::None),
+    };
+    Some(quote! {
+        #(#cfg_attrs)*
+        #core_path::inspect::FieldUiMeta {
+            field_name: #field_name,
+            label: #label_tok,
+            group: #group_tok,
+            tooltip: #tooltip_tok,
+        }
+    })
+}
+
+fn add_generic_bounds(
+    generics: &mut syn::Generics,
+    core_path: &Path,
+    inspect_field_types: &[&Type],
+    default_types: &[&Type],
+) {
+    let mut generic_params = BTreeSet::new();
+    for ty_param in generics.type_params() {
+        generic_params.insert(ty_param.ident.to_string());
+    }
+    for const_param in generics.const_params() {
+        generic_params.insert(const_param.ident.to_string());
+    }
+    if generic_params.is_empty() {
+        return;
+    }
+
+    let mut seen_inspect = BTreeSet::new();
+    let mut bounded_inspect = Vec::new();
+    for field_ty in inspect_field_types {
+        if !type_uses_generic_params(field_ty, &generic_params) {
+            continue;
+        }
+        let key = field_ty.to_token_stream().to_string();
+        if seen_inspect.insert(key) {
+            bounded_inspect.push(*field_ty);
+        }
+    }
+
+    let mut seen_default = BTreeSet::new();
+    let mut bounded_default = Vec::new();
+    for field_ty in default_types {
+        if !type_uses_generic_params(field_ty, &generic_params) {
+            continue;
+        }
+        let key = field_ty.to_token_stream().to_string();
+        if seen_default.insert(key) {
+            bounded_default.push(*field_ty);
+        }
+    }
+
+    if !bounded_inspect.is_empty() || !bounded_default.is_empty() {
+        let where_clause = generics.make_where_clause();
+        for field_ty in bounded_inspect {
+            where_clause
+                .predicates
+                .push(syn::parse_quote!(#field_ty: #core_path::inspect::InspectField));
+        }
+        for field_ty in bounded_default {
+            where_clause
+                .predicates
+                .push(syn::parse_quote!(#field_ty: ::core::default::Default));
+        }
+    }
+}
+
 fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let container_cfg = parse_container_config(&input.attrs)?;
     let core_path = &container_cfg.core_path;
+
+    match &input.data {
+        Data::Struct(data_struct) => expand_struct(input, core_path, &data_struct.fields),
+        Data::Enum(data_enum) => expand_enum(input, core_path, data_enum),
+        Data::Union(data_union) => Err(Error::new_spanned(
+            data_union.union_token,
+            "#[derive(Inspectable)] does not support unions",
+        )),
+    }
+}
+
+fn expand_struct(
+    input: &DeriveInput,
+    core_path: &Path,
+    fields: &Fields,
+) -> syn::Result<TokenStream2> {
     let struct_ident = &input.ident;
     let struct_name_str = unraw_ident(struct_ident);
 
-    let named_fields: Vec<&syn::Field> = match &input.data {
-        Data::Struct(data_struct) => match &data_struct.fields {
-            Fields::Named(fields) => fields.named.iter().collect(),
-            Fields::Unit => Vec::new(),
-            Fields::Unnamed(fields) => {
-                return Err(Error::new_spanned(
-                    fields,
-                    "#[derive(Inspectable)] only supports structs with named fields or unit structs",
-                ));
-            }
-        },
-        Data::Enum(data_enum) => {
+    let named_fields: Vec<&syn::Field> = match fields {
+        Fields::Named(fields) => fields.named.iter().collect(),
+        Fields::Unit => Vec::new(),
+        Fields::Unnamed(fields) => {
             return Err(Error::new_spanned(
-                data_enum.enum_token,
-                "#[derive(Inspectable)] does not support enums",
-            ));
-        }
-        Data::Union(data_union) => {
-            return Err(Error::new_spanned(
-                data_union.union_token,
-                "#[derive(Inspectable)] does not support unions",
+                fields,
+                "#[derive(Inspectable)] only supports structs with named fields or unit structs",
             ));
         }
     };
 
     let mut meta_entries = Vec::new();
+    let mut ui_meta_entries = Vec::new();
     let mut get_arms = Vec::new();
     let mut set_arms = Vec::new();
     let mut active_field_types = Vec::new();
     let mut has_writable_field = false;
     let mut has_unconditional_writable_field = false;
+    let value_ident = format_ident!("value");
 
     for field in named_fields {
         let cfg = parse_field_config(&field.attrs)?;
@@ -610,29 +843,7 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
         active_field_types.push(field_ty);
 
-        let range_tokens = if cfg.min.is_some() || cfg.max.is_some() || cfg.step.is_some() {
-            let min_tok = match cfg.min {
-                Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
-                None => quote!(::core::option::Option::None),
-            };
-            let max_tok = match cfg.max {
-                Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
-                None => quote!(::core::option::Option::None),
-            };
-            let step_tok = match cfg.step {
-                Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
-                None => quote!(::core::option::Option::None),
-            };
-            quote! {
-                ::core::option::Option::Some(#core_path::inspect::NumericRange {
-                    min: #min_tok,
-                    max: #max_tok,
-                    step: #step_tok,
-                })
-            }
-        } else {
-            quote!(::core::option::Option::None)
-        };
+        let range_tokens = build_range_tokens(core_path, &cfg);
 
         meta_entries.push(quote! {
             #(#cfg_attrs)*
@@ -644,6 +855,10 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 read_only: #read_only,
             }
         });
+
+        if let Some(ui_entry) = build_ui_meta_entry(core_path, &field_name, &cfg, &cfg_attrs) {
+            ui_meta_entries.push(ui_entry);
+        }
 
         get_arms.push(quote! {
             #(#cfg_attrs)*
@@ -664,21 +879,7 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
             if cfg_attrs.is_empty() {
                 has_unconditional_writable_field = true;
             }
-            let range_check = if cfg.min.is_some() || cfg.max.is_some() {
-                let min_tok = match cfg.min {
-                    Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
-                    None => quote!(::core::option::Option::None),
-                };
-                let max_tok = match cfg.max {
-                    Some((v, _, _)) => quote!(::core::option::Option::Some(#v)),
-                    None => quote!(::core::option::Option::None),
-                };
-                quote! {
-                    #core_path::inspect::validate_field_range(#field_name, &value, #min_tok, #max_tok)?;
-                }
-            } else {
-                TokenStream2::new()
-            };
+            let range_check = build_range_check_tokens(core_path, &field_name, &value_ident, &cfg);
 
             set_arms.push(quote! {
                 #(#cfg_attrs)*
@@ -695,35 +896,7 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
     }
 
     let mut generics = input.generics.clone();
-    let mut generic_params = BTreeSet::new();
-    for ty_param in generics.type_params() {
-        generic_params.insert(ty_param.ident.to_string());
-    }
-    for const_param in generics.const_params() {
-        generic_params.insert(const_param.ident.to_string());
-    }
-
-    if !generic_params.is_empty() && !active_field_types.is_empty() {
-        let mut seen_bounds = BTreeSet::new();
-        let mut bounded_types = Vec::new();
-        for field_ty in &active_field_types {
-            if !type_uses_generic_params(field_ty, &generic_params) {
-                continue;
-            }
-            let key = field_ty.to_token_stream().to_string();
-            if seen_bounds.insert(key) {
-                bounded_types.push(*field_ty);
-            }
-        }
-        if !bounded_types.is_empty() {
-            let where_clause = generics.make_where_clause();
-            for field_ty in bounded_types {
-                where_clause
-                    .predicates
-                    .push(syn::parse_quote!(#field_ty: #core_path::inspect::InspectField));
-            }
-        }
-    }
+    add_generic_bounds(&mut generics, core_path, &active_field_types, &[]);
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
     let fields_body = if meta_entries.is_empty() {
@@ -735,6 +908,21 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     #(#meta_entries,)*
                 ];
                 fields
+            }
+        }
+    };
+
+    let field_ui_metas_method = if ui_meta_entries.is_empty() {
+        TokenStream2::new()
+    } else {
+        quote! {
+            fn field_ui_metas() -> &'static [#core_path::inspect::FieldUiMeta] {
+                const {
+                    let ui_metas: &[#core_path::inspect::FieldUiMeta] = &[
+                        #(#ui_meta_entries,)*
+                    ];
+                    ui_metas
+                }
             }
         }
     };
@@ -802,6 +990,8 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 <Self as #core_path::inspect::Inspectable>::fields()
             }
 
+            #field_ui_metas_method
+
             fn get_field(
                 &self,
                 name: &::core::primitive::str,
@@ -818,6 +1008,722 @@ fn expand_inspectable(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     })
+}
+
+struct ParsedVariantField<'a> {
+    field_name: String,
+    member_ident: Option<&'a Ident>,
+    binding_ident: Ident,
+    field_ty: &'a Type,
+    cfg: FieldConfig,
+    cfg_attrs: Vec<&'a Attribute>,
+    skipped: bool,
+}
+
+fn expand_enum(
+    input: &DeriveInput,
+    core_path: &Path,
+    data_enum: &DataEnum,
+) -> syn::Result<TokenStream2> {
+    let enum_ident = &input.ident;
+    let enum_name_str = unraw_ident(enum_ident);
+
+    let mut variant_meta_entries = Vec::new();
+    let mut active_variant_arms = Vec::new();
+    let mut field_metas_arms = Vec::new();
+    let mut get_field_arms = Vec::new();
+    let mut set_field_arms = Vec::new();
+    let mut to_field_value_arms = Vec::new();
+    let mut same_variant_update_arms = Vec::new();
+    let mut switch_variant_arms = Vec::new();
+    let mut inspect_field_types = Vec::new();
+    let mut default_types = Vec::new();
+
+    let value_ident = format_ident!("value");
+    let field_val_ident = format_ident!("__field_val");
+
+    for variant in &data_enum.variants {
+        let variant_ident = &variant.ident;
+        let variant_name = unraw_ident(variant_ident);
+        let variant_cfg_attrs = collect_cfg_attrs(&variant.attrs);
+
+        let mut parsed_fields = Vec::new();
+        let mut meta_entries = Vec::new();
+        let mut ui_meta_entries = Vec::new();
+
+        match &variant.fields {
+            Fields::Unit => {}
+            Fields::Unnamed(unnamed) => {
+                for (idx, field) in unnamed.unnamed.iter().enumerate() {
+                    let cfg = parse_field_config(&field.attrs)?;
+                    let skipped = cfg.skip.is_some();
+                    let field_name = idx.to_string();
+                    let field_ty = &field.ty;
+                    let cfg_attrs = collect_cfg_attrs(&field.attrs);
+                    default_types.push(field_ty);
+
+                    if !skipped {
+                        inspect_field_types.push(field_ty);
+                        let field_ty_str = field_ty.to_token_stream().to_string();
+                        let read_only = cfg.read_only.is_some();
+                        let range_tokens = build_range_tokens(core_path, &cfg);
+                        meta_entries.push(quote! {
+                            #(#cfg_attrs)*
+                            #core_path::inspect::FieldMeta {
+                                name: #field_name,
+                                type_name: #field_ty_str,
+                                kind: <#field_ty as #core_path::inspect::InspectField>::KIND,
+                                range: #range_tokens,
+                                read_only: #read_only,
+                            }
+                        });
+                        if let Some(ui_entry) =
+                            build_ui_meta_entry(core_path, &field_name, &cfg, &cfg_attrs)
+                        {
+                            ui_meta_entries.push(ui_entry);
+                        }
+                    }
+
+                    parsed_fields.push(ParsedVariantField {
+                        field_name,
+                        member_ident: None,
+                        binding_ident: format_ident!("__field_{idx}"),
+                        field_ty,
+                        cfg,
+                        cfg_attrs,
+                        skipped,
+                    });
+                }
+            }
+            Fields::Named(named) => {
+                for (idx, field) in named.named.iter().enumerate() {
+                    let cfg = parse_field_config(&field.attrs)?;
+                    let skipped = cfg.skip.is_some();
+                    let member_ident = field
+                        .ident
+                        .as_ref()
+                        .ok_or_else(|| Error::new_spanned(field, "expected named field"))?;
+                    let field_name = unraw_ident(member_ident);
+                    let field_ty = &field.ty;
+                    let cfg_attrs = collect_cfg_attrs(&field.attrs);
+                    default_types.push(field_ty);
+
+                    if !skipped {
+                        inspect_field_types.push(field_ty);
+                        let field_ty_str = field_ty.to_token_stream().to_string();
+                        let read_only = cfg.read_only.is_some();
+                        let range_tokens = build_range_tokens(core_path, &cfg);
+                        meta_entries.push(quote! {
+                            #(#cfg_attrs)*
+                            #core_path::inspect::FieldMeta {
+                                name: #field_name,
+                                type_name: #field_ty_str,
+                                kind: <#field_ty as #core_path::inspect::InspectField>::KIND,
+                                range: #range_tokens,
+                                read_only: #read_only,
+                            }
+                        });
+                        if let Some(ui_entry) =
+                            build_ui_meta_entry(core_path, &field_name, &cfg, &cfg_attrs)
+                        {
+                            ui_meta_entries.push(ui_entry);
+                        }
+                    }
+
+                    parsed_fields.push(ParsedVariantField {
+                        field_name,
+                        member_ident: Some(member_ident),
+                        binding_ident: format_ident!("__field_{idx}"),
+                        field_ty,
+                        cfg,
+                        cfg_attrs,
+                        skipped,
+                    });
+                }
+            }
+        }
+
+        let variant_fields_slice = if meta_entries.is_empty() {
+            quote!(&[])
+        } else {
+            quote! {
+                &[#(#meta_entries,)*]
+            }
+        };
+
+        let variant_ui_metas_slice = if ui_meta_entries.is_empty() {
+            quote!(&[])
+        } else {
+            quote! {
+                &[#(#ui_meta_entries,)*]
+            }
+        };
+
+        variant_meta_entries.push(quote! {
+            #(#variant_cfg_attrs)*
+            #core_path::inspect::VariantMeta {
+                name: #variant_name,
+                fields: #variant_fields_slice,
+                ui_metas: #variant_ui_metas_slice,
+            }
+        });
+
+        let wildcard_pat = match &variant.fields {
+            Fields::Unit => quote!(Self::#variant_ident),
+            Fields::Unnamed(_) => quote!(Self::#variant_ident(..)),
+            Fields::Named(_) => quote!(Self::#variant_ident { .. }),
+        };
+
+        active_variant_arms.push(quote! {
+            #(#variant_cfg_attrs)*
+            #wildcard_pat => ::core::option::Option::Some(#variant_name),
+        });
+
+        let field_metas_body = if meta_entries.is_empty() {
+            quote!(&[])
+        } else {
+            quote! {
+                const {
+                    let fields: &[#core_path::inspect::FieldMeta] = &[
+                        #(#meta_entries,)*
+                    ];
+                    fields
+                }
+            }
+        };
+
+        field_metas_arms.push(quote! {
+            #(#variant_cfg_attrs)*
+            #wildcard_pat => #field_metas_body,
+        });
+
+        let ref_pat = build_variant_pattern(variant_ident, &variant.fields, &parsed_fields, false);
+        let mut_pat = build_variant_pattern(variant_ident, &variant.fields, &parsed_fields, true);
+
+        let mut variant_get_arms = Vec::new();
+        let mut variant_set_arms = Vec::new();
+        let mut to_map_inserts = Vec::new();
+        let mut known_key_arms = Vec::new();
+        let mut same_variant_apply_stmts = Vec::new();
+        let mut construct_decls = Vec::new();
+        let mut construct_apply_stmts = Vec::new();
+        let mut has_non_skipped = false;
+        let mut has_writable = false;
+
+        for pf in &parsed_fields {
+            let field_name = &pf.field_name;
+            let binding = &pf.binding_ident;
+            let field_ty = pf.field_ty;
+            let cfg_attrs = &pf.cfg_attrs;
+            let read_only = pf.cfg.read_only.is_some();
+
+            if pf.skipped {
+                construct_decls.push(quote! {
+                    #(#cfg_attrs)*
+                    let #binding: #field_ty = ::core::default::Default::default();
+                });
+                continue;
+            }
+
+            has_non_skipped = true;
+
+            variant_get_arms.push(quote! {
+                #(#cfg_attrs)*
+                #field_name => ::core::result::Result::Ok(
+                    #core_path::inspect::InspectField::to_field_value(#binding)
+                ),
+            });
+
+            to_map_inserts.push(quote! {
+                #(#cfg_attrs)*
+                __fields.insert(
+                    ::std::string::ToString::to_string(#field_name),
+                    #core_path::inspect::InspectField::to_field_value(#binding),
+                );
+            });
+
+            if read_only {
+                variant_set_arms.push(quote! {
+                    #(#cfg_attrs)*
+                    #field_name => ::core::result::Result::Err(
+                        #core_path::inspect::InspectError::ReadOnly(
+                            ::std::string::ToString::to_string(#field_name)
+                        )
+                    ),
+                });
+                known_key_arms.push(quote! {
+                    #(#cfg_attrs)*
+                    #field_name => {
+                        return ::core::result::Result::Err(
+                            #core_path::inspect::InspectError::ReadOnly(
+                                ::std::string::ToString::to_string(#field_name)
+                            )
+                        );
+                    }
+                });
+                construct_decls.push(quote! {
+                    #(#cfg_attrs)*
+                    let #binding: #field_ty = ::core::default::Default::default();
+                });
+            } else {
+                has_writable = true;
+                let direct_range_check =
+                    build_range_check_tokens(core_path, field_name, &value_ident, &pf.cfg);
+                variant_set_arms.push(quote! {
+                    #(#cfg_attrs)*
+                    #field_name => {
+                        #direct_range_check
+                        #core_path::inspect::InspectField::set_from_field_value(
+                            #binding,
+                            #field_name,
+                            value,
+                        )
+                    }
+                });
+
+                known_key_arms.push(quote! {
+                    #(#cfg_attrs)*
+                    #field_name => {}
+                });
+
+                let map_range_check =
+                    build_range_check_tokens(core_path, field_name, &field_val_ident, &pf.cfg);
+                same_variant_apply_stmts.push(quote! {
+                    #(#cfg_attrs)*
+                    if let ::core::option::Option::Some(#field_val_ident) = __fields.remove(#field_name) {
+                        #map_range_check
+                        #core_path::inspect::InspectField::set_from_field_value(
+                            #binding,
+                            #field_name,
+                            #field_val_ident,
+                        )?;
+                    }
+                });
+
+                construct_decls.push(quote! {
+                    #(#cfg_attrs)*
+                    let mut #binding: #field_ty = ::core::default::Default::default();
+                });
+                construct_apply_stmts.push(quote! {
+                    #(#cfg_attrs)*
+                    if let ::core::option::Option::Some(#field_val_ident) = __fields.remove(#field_name) {
+                        #map_range_check
+                        #core_path::inspect::InspectField::set_from_field_value(
+                            &mut #binding,
+                            #field_name,
+                            #field_val_ident,
+                        )?;
+                    }
+                });
+            }
+        }
+
+        let variant_get_body = if variant_get_arms.is_empty() {
+            quote! {
+                ::core::result::Result::Err(
+                    #core_path::inspect::InspectError::UnknownField(
+                        ::std::string::ToString::to_string(name)
+                    )
+                )
+            }
+        } else {
+            quote! {
+                match name {
+                    #(#variant_get_arms)*
+                    _ => ::core::result::Result::Err(
+                        #core_path::inspect::InspectError::UnknownField(
+                            ::std::string::ToString::to_string(name)
+                        )
+                    ),
+                }
+            }
+        };
+
+        get_field_arms.push(quote! {
+            #(#variant_cfg_attrs)*
+            #ref_pat => #variant_get_body,
+        });
+
+        let variant_set_body = if variant_set_arms.is_empty() {
+            quote! {
+                ::core::result::Result::Err(
+                    #core_path::inspect::InspectError::UnknownField(
+                        ::std::string::ToString::to_string(name)
+                    )
+                )
+            }
+        } else {
+            quote! {
+                match name {
+                    #(#variant_set_arms)*
+                    _ => ::core::result::Result::Err(
+                        #core_path::inspect::InspectError::UnknownField(
+                            ::std::string::ToString::to_string(name)
+                        )
+                    ),
+                }
+            }
+        };
+
+        set_field_arms.push(quote! {
+            #(#variant_cfg_attrs)*
+            #mut_pat => #variant_set_body,
+        });
+
+        let to_map_body = if has_non_skipped {
+            quote! {
+                let mut __fields = ::std::collections::BTreeMap::new();
+                #(#to_map_inserts)*
+                #core_path::inspect::FieldValue::Enum {
+                    variant: #variant_name,
+                    fields: __fields,
+                }
+            }
+        } else {
+            quote! {
+                #core_path::inspect::FieldValue::Enum {
+                    variant: #variant_name,
+                    fields: ::std::collections::BTreeMap::new(),
+                }
+            }
+        };
+
+        to_field_value_arms.push(quote! {
+            #(#variant_cfg_attrs)*
+            #ref_pat => {
+                #to_map_body
+            }
+        });
+
+        let key_validation = quote! {
+            for __key in __fields.keys() {
+                match __key.as_str() {
+                    #(#known_key_arms)*
+                    _ => {
+                        return ::core::result::Result::Err(
+                            #core_path::inspect::InspectError::UnknownField(
+                                ::core::clone::Clone::clone(__key)
+                            )
+                        );
+                    }
+                }
+            }
+        };
+
+        let same_variant_fields_binding = if has_writable {
+            quote!(let mut __fields = __fields;)
+        } else {
+            TokenStream2::new()
+        };
+
+        same_variant_update_arms.push(quote! {
+            #(#variant_cfg_attrs)*
+            (#variant_name, #mut_pat) => {
+                #key_validation
+                #same_variant_fields_binding
+                #(#same_variant_apply_stmts)*
+                ::core::result::Result::Ok(())
+            }
+        });
+
+        let construct_expr =
+            build_variant_constructor(variant_ident, &variant.fields, &parsed_fields);
+        let switch_fields_binding = if has_writable {
+            quote!(let mut __fields = __fields;)
+        } else {
+            TokenStream2::new()
+        };
+
+        switch_variant_arms.push(quote! {
+            #(#variant_cfg_attrs)*
+            #variant_name => {
+                #key_validation
+                #switch_fields_binding
+                #(#construct_decls)*
+                #(#construct_apply_stmts)*
+                *self = #construct_expr;
+                ::core::result::Result::Ok(())
+            }
+        });
+    }
+
+    let mut generics = input.generics.clone();
+    add_generic_bounds(
+        &mut generics,
+        core_path,
+        &inspect_field_types,
+        &default_types,
+    );
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+
+    let enum_variants_body = if variant_meta_entries.is_empty() {
+        quote!(&[])
+    } else {
+        quote! {
+            const {
+                let variants: &[#core_path::inspect::VariantMeta] = &[
+                    #(#variant_meta_entries,)*
+                ];
+                variants
+            }
+        }
+    };
+
+    let (
+        field_metas_body,
+        active_variant_body,
+        get_field_body,
+        set_field_body,
+        to_field_value_body,
+        set_from_field_value_body,
+    ) = if data_enum.variants.is_empty() {
+        (
+            quote!(match *self {}),
+            quote!(match *self {}),
+            quote! {
+                let _ = name;
+                match *self {}
+            },
+            quote! {
+                let _ = (name, value);
+                match *self {}
+            },
+            quote!(match *self {}),
+            quote! {
+                match value {
+                    #core_path::inspect::FieldValue::Enum { variant, .. } => {
+                        ::core::result::Result::Err(
+                            #core_path::inspect::InspectError::UnknownField(
+                                ::std::string::ToString::to_string(variant)
+                            )
+                        )
+                    }
+                    other => ::core::result::Result::Err(
+                        #core_path::inspect::InspectError::TypeMismatch {
+                            field: ::std::string::ToString::to_string(field),
+                            expected: <Self as #core_path::inspect::InspectField>::KIND,
+                            actual: other.kind(),
+                        }
+                    ),
+                }
+            },
+        )
+    } else {
+        (
+            quote! {
+                match self {
+                    #(#field_metas_arms)*
+                }
+            },
+            quote! {
+                match self {
+                    #(#active_variant_arms)*
+                }
+            },
+            quote! {
+                if name.is_empty() || name == "self" {
+                    return ::core::result::Result::Ok(
+                        <Self as #core_path::inspect::InspectField>::to_field_value(self)
+                    );
+                }
+                match self {
+                    #(#get_field_arms)*
+                }
+            },
+            quote! {
+                if name.is_empty() || name == "self" {
+                    return <Self as #core_path::inspect::InspectField>::set_from_field_value(
+                        self,
+                        name,
+                        value,
+                    );
+                }
+                match self {
+                    #(#set_field_arms)*
+                }
+            },
+            quote! {
+                match self {
+                    #(#to_field_value_arms)*
+                }
+            },
+            quote! {
+                match value {
+                    #core_path::inspect::FieldValue::Enum { variant, fields: __fields } => {
+                        if <Self as #core_path::inspect::Inspectable>::active_variant(self)
+                            == ::core::option::Option::Some(variant)
+                        {
+                            match (variant, self) {
+                                #(#same_variant_update_arms)*
+                                _ => ::core::result::Result::Err(
+                                    #core_path::inspect::InspectError::UnknownField(
+                                        ::std::string::ToString::to_string(variant)
+                                    )
+                                ),
+                            }
+                        } else {
+                            match variant {
+                                #(#switch_variant_arms)*
+                                _ => ::core::result::Result::Err(
+                                    #core_path::inspect::InspectError::UnknownField(
+                                        ::std::string::ToString::to_string(variant)
+                                    )
+                                ),
+                            }
+                        }
+                    }
+                    other => ::core::result::Result::Err(
+                        #core_path::inspect::InspectError::TypeMismatch {
+                            field: ::std::string::ToString::to_string(field),
+                            expected: <Self as #core_path::inspect::InspectField>::KIND,
+                            actual: other.kind(),
+                        }
+                    ),
+                }
+            },
+        )
+    };
+
+    Ok(quote! {
+        #[automatically_derived]
+        #[allow(deprecated)]
+        impl #impl_generics #core_path::inspect::InspectField for #enum_ident #ty_generics #where_clause {
+            const KIND: #core_path::inspect::FieldKind = #core_path::inspect::FieldKind::Enum;
+
+            fn to_field_value(&self) -> #core_path::inspect::FieldValue {
+                #to_field_value_body
+            }
+
+            fn set_from_field_value(
+                &mut self,
+                field: &::core::primitive::str,
+                value: #core_path::inspect::FieldValue,
+            ) -> ::core::result::Result<(), #core_path::inspect::InspectError> {
+                #set_from_field_value_body
+            }
+        }
+
+        #[automatically_derived]
+        #[allow(deprecated)]
+        impl #impl_generics #core_path::inspect::Inspectable for #enum_ident #ty_generics #where_clause {
+            fn type_name() -> &'static ::core::primitive::str {
+                #enum_name_str
+            }
+
+            fn fields() -> &'static [#core_path::inspect::FieldMeta] {
+                &[]
+            }
+
+            fn field_metas(&self) -> &'static [#core_path::inspect::FieldMeta] {
+                #field_metas_body
+            }
+
+            fn enum_variants() -> &'static [#core_path::inspect::VariantMeta] {
+                #enum_variants_body
+            }
+
+            fn active_variant(&self) -> ::core::option::Option<&'static ::core::primitive::str> {
+                #active_variant_body
+            }
+
+            fn get_field(
+                &self,
+                name: &::core::primitive::str,
+            ) -> ::core::result::Result<#core_path::inspect::FieldValue, #core_path::inspect::InspectError> {
+                #get_field_body
+            }
+
+            fn set_field(
+                &mut self,
+                name: &::core::primitive::str,
+                value: #core_path::inspect::FieldValue,
+            ) -> ::core::result::Result<(), #core_path::inspect::InspectError> {
+                #set_field_body
+            }
+        }
+    })
+}
+
+fn build_variant_pattern(
+    variant_ident: &Ident,
+    fields: &Fields,
+    parsed: &[ParsedVariantField<'_>],
+    is_mut: bool,
+) -> TokenStream2 {
+    match fields {
+        Fields::Unit => quote!(Self::#variant_ident),
+        Fields::Unnamed(_) => {
+            let elems: Vec<TokenStream2> = parsed
+                .iter()
+                .map(|pf| {
+                    let cfg_attrs = &pf.cfg_attrs;
+                    let bind = &pf.binding_ident;
+                    if pf.skipped || (is_mut && pf.cfg.read_only.is_some()) {
+                        quote!(#(#cfg_attrs)* _)
+                    } else {
+                        quote!(#(#cfg_attrs)* #bind)
+                    }
+                })
+                .collect();
+            quote!(Self::#variant_ident(#(#elems),*))
+        }
+        Fields::Named(_) => {
+            let mut has_ignored = false;
+            let mut elems = Vec::new();
+            for pf in parsed {
+                let cfg_attrs = &pf.cfg_attrs;
+                let member = pf.member_ident.expect("named field must have ident");
+                let bind = &pf.binding_ident;
+                if pf.skipped || (is_mut && pf.cfg.read_only.is_some()) {
+                    has_ignored = true;
+                } else {
+                    elems.push(quote!(#(#cfg_attrs)* #member: #bind));
+                }
+            }
+            if has_ignored {
+                if elems.is_empty() {
+                    quote!(Self::#variant_ident { .. })
+                } else {
+                    quote!(Self::#variant_ident { #(#elems,)* .. })
+                }
+            } else {
+                quote!(Self::#variant_ident { #(#elems),* })
+            }
+        }
+    }
+}
+
+fn build_variant_constructor(
+    variant_ident: &Ident,
+    fields: &Fields,
+    parsed: &[ParsedVariantField<'_>],
+) -> TokenStream2 {
+    match fields {
+        Fields::Unit => quote!(Self::#variant_ident),
+        Fields::Unnamed(_) => {
+            let elems: Vec<TokenStream2> = parsed
+                .iter()
+                .map(|pf| {
+                    let cfg_attrs = &pf.cfg_attrs;
+                    let bind = &pf.binding_ident;
+                    quote!(#(#cfg_attrs)* #bind)
+                })
+                .collect();
+            quote!(Self::#variant_ident(#(#elems),*))
+        }
+        Fields::Named(_) => {
+            let elems: Vec<TokenStream2> = parsed
+                .iter()
+                .map(|pf| {
+                    let cfg_attrs = &pf.cfg_attrs;
+                    let member = pf.member_ident.expect("named field must have ident");
+                    let bind = &pf.binding_ident;
+                    quote!(#(#cfg_attrs)* #member: #bind)
+                })
+                .collect();
+            quote!(Self::#variant_ident { #(#elems),* })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -847,7 +1753,7 @@ mod tests {
         let input: DeriveInput = parse_quote! {
             #[inspect(crate = "crate::mock_core",)]
             struct TransformSpec {
-                #[inspect(min = -10.0, max = 10.0, step = 0.25)]
+                #[inspect(min = -10.0, max = 10.0, step = 0.25, label = "Speed", group = "Motion", tooltip = "Linear speed")]
                 speed: f32,
                 #[inspect(read_only)]
                 id: u64,
@@ -865,6 +1771,10 @@ mod tests {
         assert!(first.contains("self . r#type"));
         assert!(!first.contains("\"r#type\""));
         assert!(!first.contains("\"cache\""));
+        assert!(first.contains("field_ui_metas"));
+        assert!(first.contains("\"Speed\""));
+        assert!(first.contains("\"Motion\""));
+        assert!(first.contains("\"Linear speed\""));
     }
 
     #[test]
@@ -958,16 +1868,34 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_items_return_clear_syn_errors() {
-        let enum_input: DeriveInput = parse_quote! {
-            enum BadEnum { A, B }
+    fn enums_expand_deterministically_and_unions_and_tuple_structs_fail() {
+        let rich_enum: DeriveInput = parse_quote! {
+            enum RichEnum {
+                Unit,
+                Tuple(#[inspect(min = 0.0, label = "Amount")] f32, String),
+                Named {
+                    #[inspect(group = "Combat", tooltip = "Hit damage")]
+                    damage: i32,
+                },
+            }
         };
-        assert!(expand_err(&enum_input).contains("does not support enums"));
+        let enum_out = expand_ok(&rich_enum);
+        assert!(enum_out.contains("enum_variants"));
+        assert!(enum_out.contains("active_variant"));
+        assert!(enum_out.contains("\"Unit\""));
+        assert!(enum_out.contains("\"Tuple\""));
+        assert!(enum_out.contains("\"Named\""));
+        assert!(enum_out.contains("\"0\""));
+        assert!(enum_out.contains("\"1\""));
+        assert!(enum_out.contains("BTreeMap"));
+        assert!(!enum_out.contains(concat!("Hash", "Map")));
+        assert!(!enum_out.contains(concat!("Hash", "Set")));
 
         let empty_enum_input: DeriveInput = parse_quote! {
             enum EmptyEnum {}
         };
-        assert!(expand_err(&empty_enum_input).contains("does not support enums"));
+        let empty_enum_out = expand_ok(&empty_enum_input);
+        assert!(empty_enum_out.contains("\"EmptyEnum\""));
 
         let union_input: DeriveInput = parse_quote! {
             union BadUnion { a: i32, b: f32 }
@@ -1137,6 +2065,55 @@ mod tests {
             }
         };
         assert!(expand_err(&missing_step_val).contains("requires a value"));
+
+        let missing_label_val: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(label)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&missing_label_val).contains("requires a string literal"));
+
+        let non_str_group: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(group = 123)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&non_str_group).contains("expected string literal"));
+
+        let empty_tooltip: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(tooltip = "   ")]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&empty_tooltip).contains("must not be empty"));
+
+        let dup_label: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(label = "A", label = "B")]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&dup_label).contains("duplicate `label`"));
+
+        let dup_group: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(group = "A")]
+                #[inspect(group = "B")]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&dup_group).contains("duplicate `group`"));
+
+        let dup_tooltip: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(tooltip = "A", tooltip = "B")]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&dup_tooltip).contains("duplicate `tooltip`"));
 
         let missing_comma: DeriveInput = parse_quote! {
             struct S {
@@ -1313,7 +2290,7 @@ mod tests {
 
     #[test]
     fn mutually_exclusive_skip_combinations_return_clear_errors() {
-        let cases: [(&str, DeriveInput, &str); 7] = [
+        let cases: [(&str, DeriveInput, &str); 10] = [
             (
                 "skip + read_only",
                 parse_quote! {
@@ -1365,6 +2342,36 @@ mod tests {
                 "`skip` cannot be combined with `step`",
             ),
             (
+                "skip + label",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip, label = "X")]
+                        x: f32,
+                    }
+                },
+                "`skip` cannot be combined with `label`",
+            ),
+            (
+                "skip + group",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip, group = "G")]
+                        x: f32,
+                    }
+                },
+                "`skip` cannot be combined with `group`",
+            ),
+            (
+                "skip + tooltip",
+                parse_quote! {
+                    struct S {
+                        #[inspect(skip, tooltip = "T")]
+                        x: f32,
+                    }
+                },
+                "`skip` cannot be combined with `tooltip`",
+            ),
+            (
                 "split skip + min",
                 parse_quote! {
                     struct S {
@@ -1398,7 +2405,7 @@ mod tests {
     }
 
     #[test]
-    fn extended_diagnostics_matrix_covers_delimiters_unknown_groups_and_non_finite_values() {
+    fn extended_diagnostics_matrix_covers_delimiters_ui_meta_and_non_finite_values() {
         let duplicate_inline_crate: DeriveInput = parse_quote! {
             #[inspect(crate = "crate::a", crate = "crate::b")]
             struct S { x: i32 }
@@ -1425,19 +2432,17 @@ mod tests {
                 x: i32,
             }
         };
-        assert!(
-            expand_err(&empty_group_key)
-                .contains("unknown #[inspect(...)] field attribute `group`")
-        );
+        assert!(expand_err(&empty_group_key).contains("must not be empty"));
 
-        let long_group_key: DeriveInput = parse_quote! {
+        let unknown_ui_key: DeriveInput = parse_quote! {
             struct S {
-                #[inspect(group = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+                #[inspect(category = "General")]
                 x: i32,
             }
         };
         assert!(
-            expand_err(&long_group_key).contains("unknown #[inspect(...)] field attribute `group`")
+            expand_err(&unknown_ui_key)
+                .contains("unknown #[inspect(...)] field attribute `category`")
         );
 
         let brace_field: DeriveInput = parse_quote! {
@@ -1503,13 +2508,6 @@ mod tests {
             expand_err(&generic_tuple)
                 .contains("only supports structs with named fields or unit structs")
         );
-
-        let struct_enum: DeriveInput = parse_quote! {
-            enum RichEnum {
-                Named { value: i32 },
-            }
-        };
-        assert!(expand_err(&struct_enum).contains("does not support enums"));
     }
 
     #[test]
@@ -1519,7 +2517,7 @@ mod tests {
             where
                 T: ::core::clone::Clone,
             {
-                #[inspect(min = -100.0, max = 100.0, step = 0.25)]
+                #[inspect(min = -100.0, max = 100.0, step = 0.25, label = "Scalar", group = "Math", tooltip = "Clamped scalar")]
                 scalar: f32,
                 #[inspect(read_only)]
                 tag: u64,
@@ -1547,7 +2545,8 @@ mod tests {
         assert!(baseline.contains(":: std :: string :: ToString :: to_string"));
         assert!(baseline.contains(":: unbound_engine_core :: inspect :: Inspectable"));
         assert!(baseline.contains(":: unbound_engine_core :: inspect :: FieldMeta"));
-        assert!(!baseline.contains("HashMap"));
-        assert!(!baseline.contains("HashSet"));
+        assert!(baseline.contains(":: unbound_engine_core :: inspect :: FieldUiMeta"));
+        assert!(!baseline.contains(concat!("Hash", "Map")));
+        assert!(!baseline.contains(concat!("Hash", "Set")));
     }
 }
