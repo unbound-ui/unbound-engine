@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::time::Instant;
 
 use unbound_engine::animation::{
@@ -18,11 +20,11 @@ use unbound_engine::audio::{
     AudioPlayRequest, AudioService, Envelope, SfxPatch, SfxVoiceSpec, SpatialAudioParams, Waveform,
 };
 use unbound_engine::core::perf::{
-    BudgetVerdict, PerfBudgetBaseline, SimPerfRecorder, evaluate_budget,
+    BudgetVerdict, PerfBudgetBaseline, PerfPercentiles, SimPerfRecorder, evaluate_budget,
 };
 use unbound_engine::core::{
     Blake3Hasher, CameraTarget, DirtyDomain, EngineApp, Inspectable, LayeredWorldHash, Mat4,
-    PreviousTransform, Quat, Transform, Vec2, Vec3,
+    PreviousTransform, Quat, Transform, Vec2, Vec3, hash_to_hex,
 };
 use unbound_engine::input::{
     ActionBinding, ActionId, ActionMap, GamepadBackend, GamepadButton, GamepadId, InputContext,
@@ -71,13 +73,18 @@ struct DioramaPropMarker {
     activated: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct CliOptions {
     total_ticks: u64,
     verify_golden: bool,
     perf_check: bool,
     keyframe_check: bool,
     write_golden: bool,
+    contract_version: Option<u64>,
+    scenario: Option<String>,
+    seed: Option<u64>,
+    tick_hz: Option<u32>,
+    entities: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -147,31 +154,95 @@ struct DioramaActions {
     toggle_menu: ActionId,
 }
 
+fn fail_cli(message: &str) -> ! {
+    eprintln!("diorama_slice error: {message}");
+    process::exit(2);
+}
+
+fn parse_required_arg<T: std::str::FromStr>(
+    args: &mut std::iter::Skip<env::Args>,
+    flag: &str,
+) -> T {
+    let raw = args
+        .next()
+        .unwrap_or_else(|| fail_cli(&format!("missing value for `{flag}`")));
+    raw.parse::<T>()
+        .unwrap_or_else(|_| fail_cli(&format!("invalid value `{raw}` for `{flag}`")))
+}
+
 fn parse_cli_options() -> CliOptions {
     let mut args = env::args().skip(1);
+    let mut explicit_ticks: Option<u64> = None;
     let mut opts = CliOptions {
         total_ticks: DEFAULT_TICKS,
         verify_golden: false,
         perf_check: false,
         keyframe_check: false,
         write_golden: false,
+        contract_version: None,
+        scenario: None,
+        seed: None,
+        tick_hz: None,
+        entities: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => {}
+            "--contract-version" => {
+                opts.contract_version = Some(parse_required_arg(&mut args, "--contract-version"));
+            }
+            "--scenario" => {
+                let raw = args
+                    .next()
+                    .unwrap_or_else(|| fail_cli("missing value for `--scenario`"));
+                if raw.trim().is_empty() {
+                    fail_cli("`--scenario` must not be empty");
+                }
+                opts.scenario = Some(raw);
+            }
+            "--seed" => {
+                opts.seed = Some(parse_required_arg(&mut args, "--seed"));
+            }
+            "--tick-hz" => {
+                let parsed: u32 = parse_required_arg(&mut args, "--tick-hz");
+                if parsed == 0 {
+                    fail_cli("`--tick-hz` must be greater than 0");
+                }
+                opts.tick_hz = Some(parsed);
+            }
+            "--entities" => {
+                let parsed: usize = parse_required_arg(&mut args, "--entities");
+                if parsed == 0 {
+                    fail_cli("`--entities` must be greater than 0");
+                }
+                opts.entities = Some(parsed);
+            }
             "--verify-golden" => opts.verify_golden = true,
             "--perf-check" => opts.perf_check = true,
             "--keyframe-check" => opts.keyframe_check = true,
             "--write-golden" => opts.write_golden = true,
             "--ticks" => {
-                if let Some(raw) = args.next() {
-                    let parsed = raw.parse::<u64>().expect("valid u64 for --ticks");
-                    assert!(parsed >= 300, "--ticks must be >= 300 for verification");
-                    opts.total_ticks = parsed;
-                }
+                explicit_ticks = Some(parse_required_arg(&mut args, "--ticks"));
             }
             _ => {}
         }
+    }
+    if let Some(version) = opts.contract_version
+        && version != 1
+    {
+        fail_cli(&format!(
+            "unsupported `--contract-version` {version} (expected 1)"
+        ));
+    }
+    if let Some(parsed) = explicit_ticks {
+        if opts.contract_version.is_some() {
+            if parsed == 0 {
+                fail_cli("`--ticks` must be greater than 0");
+            }
+        } else {
+            assert!(parsed >= 300, "--ticks must be >= 300 for verification");
+        }
+        opts.total_ticks = parsed;
     }
     opts
 }
@@ -869,9 +940,16 @@ fn compute_puzzle_hash(hero_pos: Vec3, puzzle: &DioramaPuzzleState) -> [u8; 32] 
 fn run_diorama_slice(
     seed: u64,
     total_ticks: u64,
+    tick_hz: u32,
     record_replay: bool,
     capture_keyframes: bool,
+    verify_roundtrip: bool,
 ) -> DioramaRunResult {
+    let fixed_dt = if tick_hz == 60 {
+        FIXED_DT
+    } else {
+        1.0 / (tick_hz as f32)
+    };
     let mut app = assemble_headless_app(seed);
     let (input_runtime, actions) = build_diorama_input_runtime();
     app.insert_resource(input_runtime);
@@ -892,7 +970,7 @@ fn run_diorama_slice(
             1.0,
             true,
         );
-        nav.step(FIXED_DT);
+        nav.step(fixed_dt);
         let climber = nav.add_agent(
             Vec3::new(12.5, 0.0, 8.0),
             NavAgentConfig {
@@ -995,7 +1073,7 @@ fn run_diorama_slice(
             seed,
             "0.1.0",
             "diorama_slice",
-            60,
+            tick_hz,
             initial_layered,
             CHECKPOINT_INTERVAL,
         );
@@ -1078,7 +1156,7 @@ fn run_diorama_slice(
         } else if kcc_grounded && vertical_vel < 0.0 {
             vertical_vel = -0.3;
         } else {
-            vertical_vel = (vertical_vel - 18.0 * FIXED_DT).max(-12.0);
+            vertical_vel = (vertical_vel - 18.0 * fixed_dt).max(-12.0);
         }
 
         let mut horiz = Vec3::ZERO;
@@ -1100,7 +1178,7 @@ fn run_diorama_slice(
 
         if let Ok(mut kcc_in) = app.world_mut().get_mut::<KccInput>(hero) {
             kcc_in.desired_translation =
-                horiz + rm_horiz + Vec3::new(0.0, vertical_vel * FIXED_DT, 0.0);
+                horiz + rm_horiz + Vec3::new(0.0, vertical_vel * fixed_dt, 0.0);
             kcc_in.jump_pressed = jump_edge;
             kcc_in.jump_velocity = 5.4;
         }
@@ -1212,7 +1290,7 @@ fn run_diorama_slice(
                     _ => {
                         let pos = nav.agent_position(nav_climber).unwrap_or(Vec3::ZERO);
                         let vel = nav.desired_velocity(nav_climber).unwrap_or(Vec3::ZERO);
-                        let _ = nav.sync_agent_state(nav_climber, pos + vel * FIXED_DT, vel);
+                        let _ = nav.sync_agent_state(nav_climber, pos + vel * fixed_dt, vel);
                     }
                 }
             }
@@ -1289,7 +1367,7 @@ fn run_diorama_slice(
                 Some(hero),
                 anchor,
                 Vec3::NEG_Z,
-                FIXED_DT,
+                fixed_dt,
             )
         };
         if spring_arm.current_arm_len() < 4.5 {
@@ -1384,8 +1462,11 @@ fn run_diorama_slice(
             .expect("finish diorama replay recording")
             .to_bytes()
     });
-    let (scene_ron_len, save_envelope_len, ubpk_bytes_len) =
-        verify_ron_scene_and_save_roundtrip(hero_pos, &puzzle, total_ticks);
+    let (scene_ron_len, save_envelope_len, ubpk_bytes_len) = if verify_roundtrip {
+        verify_ron_scene_and_save_roundtrip(hero_pos, &puzzle, total_ticks)
+    } else {
+        (0, 0, 0)
+    };
     let puzzle_hash = compute_puzzle_hash(hero_pos, &puzzle);
 
     DioramaRunResult {
@@ -1495,20 +1576,132 @@ fn write_golden_fixtures(replay_bytes: &[u8], recorder: &SimPerfRecorder) {
 fn format_hash_prefix(hash: &[u8; 32]) -> String {
     let mut out = String::with_capacity(16);
     for byte in &hash[..8] {
-        use std::fmt::Write as _;
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
 }
 
+fn json_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(&mut out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+struct ContractV1Report<'a> {
+    seed: u64,
+    survived_ticks: u64,
+    total_ticks: u64,
+    won: bool,
+    assertion_failed: Option<&'a str>,
+    final_layered: &'a LayeredWorldHash,
+    percentiles: PerfPercentiles,
+    wall_elapsed_us: u64,
+}
+
+fn format_contract_v1_json(report: &ContractV1Report<'_>) -> String {
+    let assertion_json = match report.assertion_failed {
+        Some(msg) => format!("\"{}\"", json_escape(msg)),
+        None => String::from("null"),
+    };
+    format!(
+        "{{\"contract_version\":1,\"seed\":{},\"survived_ticks\":{},\"total_ticks\":{},\"won\":{},\"assertion_failed\":{},\"final_layered_hash\":{{\"ecs\":\"{}\",\"physics\":\"{}\",\"nav\":\"{}\",\"input\":\"{}\",\"rng_clock\":\"{}\",\"animation\":\"{}\"}},\"p50_us\":{},\"p95_us\":{},\"p99_us\":{},\"max_us\":{},\"wall_elapsed_us\":{}}}",
+        report.seed,
+        report.survived_ticks,
+        report.total_ticks,
+        report.won,
+        assertion_json,
+        hash_to_hex(&report.final_layered.ecs_hash),
+        hash_to_hex(&report.final_layered.physics_hash),
+        hash_to_hex(&report.final_layered.nav_hash),
+        hash_to_hex(&report.final_layered.input_hash),
+        hash_to_hex(&report.final_layered.rng_clock_hash),
+        hash_to_hex(&report.final_layered.animation_hash),
+        report.percentiles.p50_us,
+        report.percentiles.p95_us,
+        report.percentiles.p99_us,
+        report.percentiles.max_us,
+        report.wall_elapsed_us,
+    )
+}
+
+fn run_contract_v1_mode(opts: &CliOptions) {
+    let seed = opts.seed.unwrap_or(DIORAMA_SEED);
+    let total_ticks = opts.total_ticks;
+    let tick_hz = opts.tick_hz.unwrap_or(60);
+    let _entities = opts.entities.unwrap_or(1);
+    let _scenario = opts.scenario.as_deref().unwrap_or("diorama_slice");
+
+    let wall_start = Instant::now();
+    let run = run_diorama_slice(seed, total_ticks, tick_hz, false, false, false);
+    let wall_elapsed_us = u64::try_from(wall_start.elapsed().as_micros()).unwrap_or(u64::MAX);
+
+    let survived_ticks = run.hashes.len() as u64;
+    let final_layered = *run.hashes.last().expect("non-empty diorama hash list");
+    let percentiles = run.perf_recorder.percentiles();
+
+    let assertion_failed = if !run.hero_pos.x.is_finite()
+        || !run.hero_pos.y.is_finite()
+        || !run.hero_pos.z.is_finite()
+    {
+        Some(String::from("hero position became non-finite"))
+    } else if !final_layered.verify_world_hash() {
+        Some(String::from("final layered world hash verification failed"))
+    } else {
+        None
+    };
+    let won = assertion_failed.is_none();
+
+    let report = ContractV1Report {
+        seed,
+        survived_ticks,
+        total_ticks,
+        won,
+        assertion_failed: assertion_failed.as_deref(),
+        final_layered: &final_layered,
+        percentiles,
+        wall_elapsed_us,
+    };
+    println!("{}", format_contract_v1_json(&report));
+}
+
 fn main() {
     let opts = parse_cli_options();
+    if opts.contract_version.is_some() {
+        run_contract_v1_mode(&opts);
+        return;
+    }
     let total_ticks = opts.total_ticks;
 
     let pie_mode = verify_diorama_pie_zero_leak();
 
-    let run_a = run_diorama_slice(DIORAMA_SEED, total_ticks, true, opts.keyframe_check);
-    let run_b = run_diorama_slice(DIORAMA_SEED, total_ticks, false, opts.keyframe_check);
+    let run_a = run_diorama_slice(
+        DIORAMA_SEED,
+        total_ticks,
+        60,
+        true,
+        opts.keyframe_check,
+        true,
+    );
+    let run_b = run_diorama_slice(
+        DIORAMA_SEED,
+        total_ticks,
+        60,
+        false,
+        opts.keyframe_check,
+        true,
+    );
 
     assert_eq!(run_a.hashes.len(), total_ticks as usize);
     assert_eq!(run_b.hashes.len(), total_ticks as usize);
