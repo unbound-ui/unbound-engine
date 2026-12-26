@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod debug_viz;
 pub mod game_host;
 pub mod pie;
+pub mod scene_manager;
 
 pub use unbound_3d_host as host_3d;
 pub use unbound_3d_ui as ui_3d;

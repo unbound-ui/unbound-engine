@@ -1,3 +1,4 @@
+mod e3_scene_manager;
 mod slice_stress_contract;
 
 use std::collections::BTreeMap;
