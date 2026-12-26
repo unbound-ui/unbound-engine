@@ -1,14 +1,28 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+
 use unbound_engine_core::{
-    EngineApp, InputState, SimPerfRecorder, TimeMachineError, TimelineConfig, Vec2,
-    canonical_f32_bits, hash_to_hex,
+    AllocBudgetReport, BudgetVerdict, EngineApp, FlamegraphQuery, FrameRingConfig,
+    FrameSpanRingBuffer, InputState, MAX_SPAN_DEPTH, PerfBudgetBaseline, SimPerfRecorder,
+    SpikeDetectionConfig, Stage, TimeMachineError, TimelineConfig, Vec2, build_flamegraph_report,
+    canonical_f32_bits, evaluate_report_budgets, hash_to_hex,
 };
 
+use crate::flamegraph_export::{
+    CHROME_TRACE_SCHEMA_VERSION, ChromeTraceExportConfig, ChromeTraceExporter,
+    DEFAULT_TRACE_EXPORT_MAX_INLINE_BYTES, SerializedFlameFrameTree, SerializedFoldedStackEntry,
+    SerializedHotspotEntry, SerializedSpikeFrame, aggregate_flamegraph_nodes, parse_stage_name,
+};
 use crate::live_ctl::codec::NdjsonCodec;
 use crate::live_ctl::protocol::{
     CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError, CtlErrorCode, CtlRequest,
     CtlRequestId, CtlResponse, FieldUpdatedReply, InputInjectParams, InputInjectReply,
     LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS,
-    PerfTelemetryReply, PingReply, SerializedPerfPercentiles, SnapshotHashReply,
+    PerfBudgetMetricEntry, PerfBudgetReportParams, PerfBudgetReportReply, PerfBudgetVerdictKind,
+    PerfFlamegraphParams, PerfFlamegraphReply, PerfProfilerControlParams, PerfProfilerControlReply,
+    PerfTelemetryReply, PerfTraceExportParams, PerfTraceExportReply, PingReply,
+    ProfilerControlAction, SerializedAllocBudgetReport, SerializedPerfPercentiles,
+    SnapshotHashReply, TraceExportMode,
 };
 use crate::live_ctl::time_machine::LiveCtlTimeMachine;
 use crate::protocol::{
@@ -44,6 +58,13 @@ pub struct LiveCtlDispatcher {
     commands_failed: u64,
     last_step_fixed_ticks: u32,
     last_frame_dt_seconds: f32,
+    profiler_enabled: bool,
+    profiler_stage_filter: Option<BTreeSet<Stage>>,
+    profiler_min_duration_us: u64,
+    profiler_max_depth: usize,
+    profiler_baselines: Vec<PerfBudgetBaseline>,
+    profiler_export_dir: Option<PathBuf>,
+    profiler_max_inline_bytes: usize,
 }
 
 impl Default for LiveCtlDispatcher {
@@ -69,6 +90,13 @@ impl LiveCtlDispatcher {
             commands_failed: 0,
             last_step_fixed_ticks: 0,
             last_frame_dt_seconds: 0.0,
+            profiler_enabled: true,
+            profiler_stage_filter: None,
+            profiler_min_duration_us: 0,
+            profiler_max_depth: MAX_SPAN_DEPTH,
+            profiler_baselines: Vec::new(),
+            profiler_export_dir: None,
+            profiler_max_inline_bytes: DEFAULT_TRACE_EXPORT_MAX_INLINE_BYTES,
         }
     }
 
@@ -87,6 +115,13 @@ impl LiveCtlDispatcher {
             commands_failed: 0,
             last_step_fixed_ticks: 0,
             last_frame_dt_seconds: 0.0,
+            profiler_enabled: true,
+            profiler_stage_filter: None,
+            profiler_min_duration_us: 0,
+            profiler_max_depth: MAX_SPAN_DEPTH,
+            profiler_baselines: Vec::new(),
+            profiler_export_dir: None,
+            profiler_max_inline_bytes: DEFAULT_TRACE_EXPORT_MAX_INLINE_BYTES,
         })
     }
 
@@ -131,6 +166,42 @@ impl LiveCtlDispatcher {
     #[must_use]
     pub const fn commands_failed(&self) -> u64 {
         self.commands_failed
+    }
+
+    #[must_use]
+    pub const fn profiler_enabled(&self) -> bool {
+        self.profiler_enabled
+    }
+
+    pub fn set_profiler_enabled(&mut self, enabled: bool) {
+        self.profiler_enabled = enabled;
+    }
+
+    #[must_use]
+    pub fn profiler_export_dir(&self) -> Option<&Path> {
+        self.profiler_export_dir.as_deref()
+    }
+
+    pub fn set_profiler_export_dir(&mut self, dir: Option<PathBuf>) {
+        self.profiler_export_dir = dir;
+    }
+
+    #[must_use]
+    pub const fn profiler_max_inline_bytes(&self) -> usize {
+        self.profiler_max_inline_bytes
+    }
+
+    pub fn set_profiler_max_inline_bytes(&mut self, max_bytes: usize) {
+        self.profiler_max_inline_bytes = max_bytes.max(1);
+    }
+
+    #[must_use]
+    pub fn profiler_baselines(&self) -> &[PerfBudgetBaseline] {
+        &self.profiler_baselines
+    }
+
+    pub fn set_profiler_baselines(&mut self, baselines: Vec<PerfBudgetBaseline>) {
+        self.profiler_baselines = baselines;
     }
 
     pub fn dispatch_ndjson_line(
@@ -359,6 +430,15 @@ impl LiveCtlDispatcher {
                     .map(|recorder| SerializedPerfPercentiles::from(recorder.percentiles()));
                 let frame_budget =
                     FrameBudgetSummary::from_clock(app.clock(), self.last_frame_dt_seconds);
+                let (profiler_enabled, dropped_spans) =
+                    if let Some(ring) = app.resources().get::<FrameSpanRingBuffer>() {
+                        (
+                            Some(self.profiler_enabled),
+                            Some(ring.diagnostics().dropped_spans),
+                        )
+                    } else {
+                        (None, None)
+                    };
                 Ok(CtlCommandResult::PerfTelemetry(PerfTelemetryReply {
                     tick: app.tick(),
                     frame_count: app.frame_count(),
@@ -368,7 +448,25 @@ impl LiveCtlDispatcher {
                     commands_dispatched: self.commands_dispatched,
                     commands_failed: self.commands_failed,
                     last_step_fixed_ticks: self.last_step_fixed_ticks,
+                    profiler_enabled,
+                    dropped_spans,
                 }))
+            }
+            CtlCommand::PerfFlamegraph(params) => {
+                let reply = self.execute_perf_flamegraph(app, params)?;
+                Ok(CtlCommandResult::PerfFlamegraph(reply))
+            }
+            CtlCommand::PerfBudgetReport(params) => {
+                let reply = self.execute_perf_budget_report(app, params)?;
+                Ok(CtlCommandResult::PerfBudgetReport(reply))
+            }
+            CtlCommand::PerfTraceExport(params) => {
+                let reply = self.execute_perf_trace_export(app, params)?;
+                Ok(CtlCommandResult::PerfTraceExport(reply))
+            }
+            CtlCommand::PerfProfilerControl(params) => {
+                let reply = self.execute_perf_profiler_control(app, params)?;
+                Ok(CtlCommandResult::PerfProfilerControl(reply))
             }
             CtlCommand::TimeMachineStatus => Ok(CtlCommandResult::TimeMachineStatus(
                 self.time_machine.status(app),
@@ -503,6 +601,482 @@ impl LiveCtlDispatcher {
             &next_state,
             hash_to_hex(&input_hash_bytes),
         ))
+    }
+
+    fn execute_perf_flamegraph(
+        &self,
+        app: &EngineApp,
+        params: PerfFlamegraphParams,
+    ) -> Result<PerfFlamegraphReply, CtlError> {
+        let stage_filter = match params.stage_filter {
+            Some(names) => Some(parse_stage_filter(&names)?),
+            None => self.profiler_stage_filter.clone(),
+        };
+
+        let frame_budget = FrameBudgetSummary::from_clock(app.clock(), self.last_frame_dt_seconds);
+        let budget_us = ((f64::from(app.clock().fixed_dt()) * 1_000_000.0).round() as u64).max(1);
+
+        let query = FlamegraphQuery {
+            last_n_frames: params.last_n_frames,
+            frame_range: params.frame_range.map(|[a, b]| (a, b)),
+            stage_filter,
+            min_duration_us: params.min_duration_us.max(self.profiler_min_duration_us),
+            max_depth: params
+                .max_depth
+                .min(self.profiler_max_depth)
+                .clamp(1, MAX_SPAN_DEPTH),
+            top_k_hotspots: params.top_k_hotspots,
+            include_folded_stacks: params.include_folded_stacks,
+            include_frame_trees: params.include_frame_trees,
+            spike_config: SpikeDetectionConfig {
+                frame_budget_us: budget_us,
+                ..SpikeDetectionConfig::default()
+            },
+        };
+
+        let mut reply = if let Some(ring) = app.resources().get::<FrameSpanRingBuffer>() {
+            let report = build_flamegraph_report(ring, &query);
+            let node_tree = if params.include_node_tree {
+                aggregate_flamegraph_nodes(ring, &query)
+            } else {
+                Vec::new()
+            };
+            let stage_totals_us: BTreeMap<String, SerializedPerfPercentiles> = report
+                .stage_totals_us
+                .iter()
+                .map(|(stage, pct)| {
+                    (
+                        stage.as_str().to_owned(),
+                        SerializedPerfPercentiles::from(*pct),
+                    )
+                })
+                .collect();
+
+            PerfFlamegraphReply {
+                protocol_schema_version: CHROME_TRACE_SCHEMA_VERSION,
+                tick: app.tick(),
+                frame_count: app.frame_count(),
+                captured_frames: report.captured_frames,
+                frame_index_range: report.frame_index_range.map(|(a, b)| [a, b]),
+                dropped_spans: report.dropped_spans,
+                truncated: report.max_depth_truncated > 0,
+                frame_budget,
+                stage_totals_us,
+                hotspots: report
+                    .hotspots
+                    .iter()
+                    .map(SerializedHotspotEntry::from)
+                    .collect(),
+                folded_stacks: report
+                    .folded_stacks
+                    .iter()
+                    .map(SerializedFoldedStackEntry::from)
+                    .collect(),
+                spike_frames: report
+                    .spike_frames
+                    .iter()
+                    .map(SerializedSpikeFrame::from)
+                    .collect(),
+                node_tree,
+                frames: report
+                    .frames
+                    .iter()
+                    .map(SerializedFlameFrameTree::from)
+                    .collect(),
+            }
+        } else {
+            PerfFlamegraphReply {
+                protocol_schema_version: CHROME_TRACE_SCHEMA_VERSION,
+                tick: app.tick(),
+                frame_count: app.frame_count(),
+                captured_frames: 0,
+                frame_index_range: None,
+                dropped_spans: 0,
+                truncated: false,
+                frame_budget,
+                stage_totals_us: BTreeMap::new(),
+                hotspots: Vec::new(),
+                folded_stacks: Vec::new(),
+                spike_frames: Vec::new(),
+                node_tree: Vec::new(),
+                frames: Vec::new(),
+            }
+        };
+
+        enforce_flamegraph_inline_budget(&mut reply, self.profiler_max_inline_bytes);
+        Ok(reply)
+    }
+
+    fn execute_perf_budget_report(
+        &self,
+        app: &EngineApp,
+        params: PerfBudgetReportParams,
+    ) -> Result<PerfBudgetReportReply, CtlError> {
+        if params.last_n_frames == 0 {
+            return Err(CtlError::new(
+                CtlErrorCode::InvalidParams,
+                "perf.budget_report requires last_n_frames >= 1",
+            ));
+        }
+
+        let baselines: Vec<PerfBudgetBaseline> = match params.baselines {
+            Some(overrides) => overrides.iter().map(|b| b.to_core()).collect(),
+            None => self.profiler_baselines.clone(),
+        };
+
+        let query = FlamegraphQuery {
+            last_n_frames: Some(params.last_n_frames),
+            frame_range: None,
+            stage_filter: None,
+            min_duration_us: 0,
+            max_depth: MAX_SPAN_DEPTH,
+            top_k_hotspots: usize::MAX,
+            include_folded_stacks: false,
+            include_frame_trees: false,
+            spike_config: SpikeDetectionConfig::default(),
+        };
+
+        let (captured_frames, frame_index_range, metrics) =
+            if let Some(ring) = app.resources().get::<FrameSpanRingBuffer>() {
+                let report = build_flamegraph_report(ring, &query);
+                let evals = evaluate_report_budgets(&report, &baselines);
+                let entries = evals
+                    .into_iter()
+                    .zip(baselines.iter())
+                    .map(|(eval, baseline)| {
+                        let (verdict, regression_pct, reason) = match eval.verdict {
+                            BudgetVerdict::Pass => (PerfBudgetVerdictKind::Pass, None, None),
+                            BudgetVerdict::Warn { regression_pct } => (
+                                PerfBudgetVerdictKind::Warn,
+                                Some((regression_pct * 100.0).round() / 100.0),
+                                None,
+                            ),
+                            BudgetVerdict::Fail { reason } => {
+                                let pct = if baseline.baseline_p95_us > 0
+                                    && eval.measured.p95_us > baseline.baseline_p95_us
+                                {
+                                    let delta =
+                                        (eval.measured.p95_us - baseline.baseline_p95_us) as f64;
+                                    let base = baseline.baseline_p95_us as f64;
+                                    Some(((delta * 100.0 / base) * 100.0).round() / 100.0)
+                                } else {
+                                    None
+                                };
+                                (PerfBudgetVerdictKind::Fail, pct, Some(reason))
+                            }
+                        };
+                        PerfBudgetMetricEntry {
+                            metric_name: eval.metric_name,
+                            measured: SerializedPerfPercentiles::from(eval.measured),
+                            baseline_p95_us: baseline.baseline_p95_us,
+                            hard_max_p95_us: baseline.hard_max_p95_us,
+                            warn_regression_pct: baseline.warn_regression_pct,
+                            fail_regression_pct: baseline.fail_regression_pct,
+                            verdict,
+                            regression_pct,
+                            reason,
+                        }
+                    })
+                    .collect();
+                (
+                    report.captured_frames,
+                    report.frame_index_range.map(|(a, b)| [a, b]),
+                    entries,
+                )
+            } else {
+                (0, None, Vec::new())
+            };
+
+        let alloc_budget = app
+            .resources()
+            .get::<AllocBudgetReport>()
+            .map(SerializedAllocBudgetReport::from);
+
+        let mut overall_verdict = metrics
+            .iter()
+            .map(|m| m.verdict)
+            .max()
+            .unwrap_or(PerfBudgetVerdictKind::Pass);
+        if let Some(alloc) = &alloc_budget
+            && !alloc.within_budget
+        {
+            overall_verdict = PerfBudgetVerdictKind::Fail;
+        }
+
+        Ok(PerfBudgetReportReply {
+            protocol_schema_version: CHROME_TRACE_SCHEMA_VERSION,
+            tick: app.tick(),
+            frame_count: app.frame_count(),
+            captured_frames,
+            frame_index_range,
+            overall_verdict,
+            metrics,
+            alloc_budget,
+        })
+    }
+
+    fn execute_perf_trace_export(
+        &self,
+        app: &EngineApp,
+        params: PerfTraceExportParams,
+    ) -> Result<PerfTraceExportReply, CtlError> {
+        let config = ChromeTraceExportConfig {
+            last_n_frames: params.last_n_frames,
+            frame_range: params.frame_range.map(|[a, b]| (a, b)),
+            fixed_dt_ms: f64::from(app.clock().fixed_dt()) * 1_000.0,
+            entity_count: app.world().len() as usize,
+            ..ChromeTraceExportConfig::default()
+        };
+
+        let output = if let Some(ring) = app.resources().get::<FrameSpanRingBuffer>() {
+            ChromeTraceExporter::export(ring, &config)
+        } else {
+            let empty_ring = FrameSpanRingBuffer::new(FrameRingConfig {
+                max_frames: 1,
+                max_spans_per_frame: 1,
+                max_total_spans: 1,
+                max_interned_names: 2,
+            });
+            ChromeTraceExporter::export(&empty_ring, &config)
+        }
+        .map_err(CtlError::from_inspector_error)?;
+
+        match params.mode {
+            TraceExportMode::Inline => {
+                if output.bytes > self.profiler_max_inline_bytes {
+                    return Err(CtlError::new(
+                        CtlErrorCode::FrameTooLarge,
+                        format!(
+                            "chrome trace payload ({} bytes) exceeds inline limit of {} bytes",
+                            output.bytes, self.profiler_max_inline_bytes
+                        ),
+                    )
+                    .with_data(serde_json::json!({
+                        "bytes": output.bytes,
+                        "max_inline_bytes": self.profiler_max_inline_bytes,
+                        "event_count": output.event_count,
+                        "suggestion": "reduce last_n_frames or use mode=\"file\" with an allowed export path",
+                    })));
+                }
+                Ok(PerfTraceExportReply {
+                    protocol_schema_version: CHROME_TRACE_SCHEMA_VERSION,
+                    format: params.format,
+                    mode: params.mode,
+                    captured_frames: output.captured_frames,
+                    frame_index_range: output.frame_index_range,
+                    event_count: output.event_count,
+                    bytes: output.bytes,
+                    sha256: output.sha256,
+                    trace_json: Some(output.json),
+                    output_path: None,
+                })
+            }
+            TraceExportMode::File => {
+                let base_dir = self.profiler_export_dir.as_deref().ok_or_else(|| {
+                    CtlError::new(
+                        CtlErrorCode::InvalidParams,
+                        "perf.trace_export mode=\"file\" requires an authorized profiler_export_dir on LiveCtlDispatcher",
+                    )
+                })?;
+                let rel_raw = params.output_path.as_deref().ok_or_else(|| {
+                    CtlError::new(
+                        CtlErrorCode::InvalidParams,
+                        "perf.trace_export mode=\"file\" requires a non-empty output_path",
+                    )
+                })?;
+                let safe_rel = validate_relative_export_path(rel_raw)?;
+                let target_path = base_dir.join(&safe_rel);
+                if let Some(parent) = target_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| {
+                        CtlError::new(
+                            CtlErrorCode::InternalError,
+                            format!("failed to create trace export directory: {err}"),
+                        )
+                    })?;
+                }
+                std::fs::write(&target_path, output.json.as_bytes()).map_err(|err| {
+                    CtlError::new(
+                        CtlErrorCode::InternalError,
+                        format!("failed to write chrome trace file: {err}"),
+                    )
+                })?;
+
+                Ok(PerfTraceExportReply {
+                    protocol_schema_version: CHROME_TRACE_SCHEMA_VERSION,
+                    format: params.format,
+                    mode: params.mode,
+                    captured_frames: output.captured_frames,
+                    frame_index_range: output.frame_index_range,
+                    event_count: output.event_count,
+                    bytes: output.bytes,
+                    sha256: output.sha256,
+                    trace_json: None,
+                    output_path: Some(target_path.to_string_lossy().into_owned()),
+                })
+            }
+        }
+    }
+
+    fn execute_perf_profiler_control(
+        &mut self,
+        app: &mut EngineApp,
+        params: PerfProfilerControlParams,
+    ) -> Result<PerfProfilerControlReply, CtlError> {
+        match params.action {
+            ProfilerControlAction::Status => {}
+            ProfilerControlAction::Enable => {
+                self.ensure_mutations_allowed("perf.profiler_control")?;
+                self.profiler_enabled = true;
+            }
+            ProfilerControlAction::Disable => {
+                self.ensure_mutations_allowed("perf.profiler_control")?;
+                self.profiler_enabled = false;
+            }
+            ProfilerControlAction::Clear => {
+                self.ensure_mutations_allowed("perf.profiler_control")?;
+                if let Some(ring) = app.resources_mut().get_mut::<FrameSpanRingBuffer>() {
+                    ring.clear();
+                }
+            }
+            ProfilerControlAction::SetFilter => {
+                self.ensure_mutations_allowed("perf.profiler_control")?;
+                if params.clear_filter {
+                    self.profiler_stage_filter = None;
+                    self.profiler_min_duration_us = 0;
+                    self.profiler_max_depth = MAX_SPAN_DEPTH;
+                }
+                if let Some(names) = params.stage_filter {
+                    self.profiler_stage_filter = Some(parse_stage_filter(&names)?);
+                }
+                if let Some(min_us) = params.min_duration_us {
+                    self.profiler_min_duration_us = min_us;
+                }
+                if let Some(depth) = params.max_depth {
+                    if depth == 0 {
+                        return Err(CtlError::new(
+                            CtlErrorCode::InvalidParams,
+                            "perf.profiler_control max_depth must be >= 1",
+                        ));
+                    }
+                    self.profiler_max_depth = depth.min(MAX_SPAN_DEPTH);
+                }
+            }
+        }
+
+        let (ring_attached, diag) = if let Some(ring) = app.resources().get::<FrameSpanRingBuffer>()
+        {
+            (true, ring.diagnostics())
+        } else {
+            (false, unbound_engine_core::ProfilerDiagnostics::default())
+        };
+
+        let stage_filter = self.profiler_stage_filter.as_ref().map(|stages| {
+            stages
+                .iter()
+                .map(|stage| stage.as_str().to_owned())
+                .collect()
+        });
+
+        Ok(PerfProfilerControlReply {
+            enabled: self.profiler_enabled,
+            ring_attached,
+            captured_frames: diag.captured_frames,
+            live_spans: diag.live_spans,
+            evicted_frames: diag.evicted_frames,
+            dropped_spans: diag.dropped_spans,
+            max_depth_truncated: diag.max_depth_truncated,
+            stage_filter,
+            min_duration_us: self.profiler_min_duration_us,
+            max_depth: self.profiler_max_depth,
+        })
+    }
+}
+
+fn parse_stage_filter(names: &[String]) -> Result<BTreeSet<Stage>, CtlError> {
+    let mut set = BTreeSet::new();
+    for name in names {
+        let stage = parse_stage_name(name).ok_or_else(|| {
+            CtlError::new(
+                CtlErrorCode::InvalidParams,
+                format!("unknown stage `{name}` in stage_filter"),
+            )
+            .with_data(serde_json::json!({ "stage": name }))
+        })?;
+        set.insert(stage);
+    }
+    Ok(set)
+}
+
+fn validate_relative_export_path(raw: &str) -> Result<PathBuf, CtlError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CtlError::new(
+            CtlErrorCode::InvalidParams,
+            "trace export output_path must not be empty",
+        ));
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        return Err(CtlError::new(
+            CtlErrorCode::InvalidParams,
+            "trace export output_path must be relative to profiler_export_dir",
+        ));
+    }
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(CtlError::new(
+                    CtlErrorCode::InvalidParams,
+                    format!("trace export output_path `{trimmed}` must not contain path traversal"),
+                ));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(CtlError::new(
+            CtlErrorCode::InvalidParams,
+            "trace export output_path must contain a file name",
+        ));
+    }
+    Ok(clean)
+}
+
+fn enforce_flamegraph_inline_budget(reply: &mut PerfFlamegraphReply, max_bytes: usize) {
+    let encoded_len =
+        |r: &PerfFlamegraphReply| serde_json::to_string(r).map_or(usize::MAX, |s| s.len());
+    if encoded_len(reply) <= max_bytes {
+        return;
+    }
+
+    if !reply.frames.is_empty() {
+        reply.frames.clear();
+        reply.truncated = true;
+        if encoded_len(reply) <= max_bytes {
+            return;
+        }
+    }
+
+    if !reply.node_tree.is_empty() {
+        reply.node_tree.clear();
+        reply.truncated = true;
+        if encoded_len(reply) <= max_bytes {
+            return;
+        }
+    }
+
+    while !reply.folded_stacks.is_empty() && encoded_len(reply) > max_bytes {
+        let next_len = reply.folded_stacks.len() / 2;
+        reply.folded_stacks.truncate(next_len);
+        reply.truncated = true;
+    }
+
+    while !reply.hotspots.is_empty() && encoded_len(reply) > max_bytes {
+        let next_len = reply.hotspots.len() / 2;
+        reply.hotspots.truncate(next_len);
+        reply.truncated = true;
     }
 }
 

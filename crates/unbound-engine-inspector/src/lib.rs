@@ -1,6 +1,7 @@
 pub mod bisect;
 pub mod diff;
 pub mod error;
+pub mod flamegraph_export;
 pub mod live_ctl;
 pub mod pie;
 pub mod protocol;
@@ -34,24 +35,39 @@ pub use bisect::{
 };
 pub use diff::{WorldLayerDiff, WorldSummaryDiff, diff_world_summaries};
 pub use error::InspectorError;
+pub use flamegraph_export::{
+    CHROME_TRACE_DISPLAY_TIME_UNIT, CHROME_TRACE_ENGINE_NAME, CHROME_TRACE_SCHEMA_VERSION,
+    ChromeTraceDocument, ChromeTraceEvent, ChromeTraceExportConfig, ChromeTraceExportOutput,
+    ChromeTraceExporter, ChromeTraceMetadata, DEFAULT_TRACE_EXPORT_LAST_N_FRAMES,
+    DEFAULT_TRACE_EXPORT_MAX_INLINE_BYTES, DEFAULT_TRACE_MAIN_THREAD_ID,
+    DEFAULT_TRACE_MAIN_THREAD_NAME, DEFAULT_TRACE_PROCESS_ID, FlamegraphNodeSummary,
+    FlamegraphSummary, SerializedFlameFrameNode, SerializedFlameFrameTree,
+    SerializedFoldedStackEntry, SerializedHotspotEntry, SerializedSpikeFrame,
+    aggregate_flamegraph_nodes, compute_sha256_hex, parse_stage_name, summarize_flamegraph,
+};
 pub use live_ctl::{
-    CTL_METHOD_CAPABILITIES, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_TELEMETRY, CTL_METHOD_PING,
-    CTL_METHOD_SNAPSHOT_HASH, CTL_METHOD_TIME_MACHINE_BRANCH, CTL_METHOD_TIME_MACHINE_DIFF,
-    CTL_METHOD_TIME_MACHINE_SEEK, CTL_METHOD_TIME_MACHINE_SNAPSHOT, CTL_METHOD_TIME_MACHINE_STATUS,
-    CTL_METHOD_TIME_MACHINE_STEP, CTL_METHOD_WORLD_INSPECT_ENTITY, CTL_METHOD_WORLD_QUERY_ENTITIES,
-    CTL_METHOD_WORLD_SET_FIELD, CTL_METHOD_WORLD_STEP_TICKS, CTL_METHOD_WORLD_SUMMARY,
-    CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError, CtlErrorCode, CtlRequest,
-    CtlRequestId, CtlResponse, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_STEP_TICKS,
-    DEFAULT_TM_KEYFRAME_INTERVAL, DEFAULT_TM_MAX_KEYFRAMES, DEFAULT_TM_MAX_MEMORY_BYTES,
-    FieldUpdatedReply, InMemoryCtlTransport, InputInjectParams, InputInjectReply,
-    InspectEntityParams, LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION,
-    LIVE_CTL_SUPPORTED_METHODS, LiveCtlConfig, LiveCtlDispatcher, LiveCtlTimeMachine, NdjsonCodec,
-    PerfTelemetryReply, PingReply, SerializedPerfPercentiles, SetFieldParams, SnapshotHashReply,
+    CTL_METHOD_CAPABILITIES, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_BUDGET_REPORT,
+    CTL_METHOD_PERF_FLAMEGRAPH, CTL_METHOD_PERF_PROFILER_CONTROL, CTL_METHOD_PERF_TELEMETRY,
+    CTL_METHOD_PERF_TRACE_EXPORT, CTL_METHOD_PING, CTL_METHOD_SNAPSHOT_HASH,
+    CTL_METHOD_TIME_MACHINE_BRANCH, CTL_METHOD_TIME_MACHINE_DIFF, CTL_METHOD_TIME_MACHINE_SEEK,
+    CTL_METHOD_TIME_MACHINE_SNAPSHOT, CTL_METHOD_TIME_MACHINE_STATUS, CTL_METHOD_TIME_MACHINE_STEP,
+    CTL_METHOD_WORLD_INSPECT_ENTITY, CTL_METHOD_WORLD_QUERY_ENTITIES, CTL_METHOD_WORLD_SET_FIELD,
+    CTL_METHOD_WORLD_STEP_TICKS, CTL_METHOD_WORLD_SUMMARY, CapabilitiesReply, CtlCommand,
+    CtlCommandResult, CtlError, CtlErrorCode, CtlRequest, CtlRequestId, CtlResponse,
+    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_STEP_TICKS, DEFAULT_TM_KEYFRAME_INTERVAL,
+    DEFAULT_TM_MAX_KEYFRAMES, DEFAULT_TM_MAX_MEMORY_BYTES, FieldUpdatedReply, InMemoryCtlTransport,
+    InputInjectParams, InputInjectReply, InspectEntityParams, LIVE_CTL_JSONRPC_VERSION,
+    LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS, LiveCtlConfig, LiveCtlDispatcher,
+    LiveCtlTimeMachine, NdjsonCodec, PerfBudgetMetricEntry, PerfBudgetReportParams,
+    PerfBudgetReportReply, PerfBudgetVerdictKind, PerfFlamegraphParams, PerfFlamegraphReply,
+    PerfProfilerControlParams, PerfProfilerControlReply, PerfTelemetryReply, PerfTraceExportParams,
+    PerfTraceExportReply, PingReply, ProfilerControlAction, SerializedAllocBudgetReport,
+    SerializedPerfBudgetBaseline, SerializedPerfPercentiles, SetFieldParams, SnapshotHashReply,
     StepTicksParams, TimeMachineBranchParams, TimeMachineBranchReply, TimeMachineDiffParams,
     TimeMachineDiffReply, TimeMachineDiffStrategy, TimeMachineSeekParams, TimeMachineSeekReply,
     TimeMachineSnapshotParams, TimeMachineSnapshotReply, TimeMachineStatusReply,
-    TimeMachineStepParams, TimeMachineStepReply, WorldSummaryParams,
-    default_live_ctl_timeline_config, serve_ndjson_stream,
+    TimeMachineStepParams, TimeMachineStepReply, TraceExportFormat, TraceExportMode,
+    WorldSummaryParams, default_live_ctl_timeline_config, serve_ndjson_stream,
 };
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
