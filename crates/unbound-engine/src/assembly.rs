@@ -11,7 +11,8 @@ use unbound_engine_nav::{FlowFieldGrid, NavPlugin, NavRuntime, StaggeredSchedule
 use unbound_engine_persist::SceneScopedPersistentRegistry;
 use unbound_engine_physics::{KccState, PhysicsConfig, PhysicsPlugin, PhysicsWorld};
 use unbound_engine_render::{
-    MaterialHandle, RenderExtractPlugin, RenderLayerMask, RetainedRenderWorld,
+    MaterialHandle, RenderExtractPlugin, RenderLayerMask, RetainedR4RenderState,
+    RetainedRenderWorld,
 };
 use unbound_engine_ui::UiPlugin;
 
@@ -179,6 +180,21 @@ pub fn assemble_headless_app(rng_seed: u64) -> EngineApp {
 }
 
 #[must_use]
+pub fn extract_r4_render_state(app: &EngineApp) -> RetainedR4RenderState {
+    app.resources().get::<RetainedRenderWorld>().map_or_else(
+        RetainedR4RenderState::default,
+        RetainedRenderWorld::r4_render_state,
+    )
+}
+
+#[must_use]
+pub fn has_active_r4_render_state(app: &EngineApp) -> bool {
+    app.resources()
+        .get::<RetainedRenderWorld>()
+        .is_some_and(|retained| !retained.is_r4_empty())
+}
+
+#[must_use]
 pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     let mut hasher = Blake3Hasher::new();
     hasher.write_u64(app.tick());
@@ -256,7 +272,7 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     let retained_state = app
         .resources()
         .get::<RetainedRenderWorld>()
-        .filter(|retained| !retained.is_empty())
+        .filter(|retained| !retained.is_empty() || !retained.is_r4_empty())
         .map(RetainedRenderWorld::state_hash);
     let has_render_metadata = retained_state.is_some()
         || entities.iter().any(|&entity| {

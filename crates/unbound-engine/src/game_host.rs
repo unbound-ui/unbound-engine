@@ -379,6 +379,14 @@ impl GameWindowConfig {
         self.host_capabilities
     }
 
+    #[cfg(any(feature = "debug-overlay", feature = "editor"))]
+    #[must_use]
+    pub fn create_debug_overlay_state(&self) -> unbound_engine_inspector::DebugOverlayState {
+        let mut overlay = unbound_engine_inspector::DebugOverlayState::new();
+        overlay.set_visible(self.debug_tools);
+        overlay
+    }
+
     #[must_use]
     pub const fn effective_hover_window_controls(&self) -> bool {
         self.hover_window_controls.enabled && !self.mode.uses_native_decorations()
@@ -513,6 +521,36 @@ pub fn run_game<A: Application + 'static>(
 ) -> Result<(), PlatformError> {
     let crash_runtime = install_default_game_crash_runtime(&config);
     run_game_with_crash_runtime(app, config, crash_runtime)
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn sync_game_host_r4_debug_overlay(
+    config: &GameWindowConfig,
+    viewport: &unbound_engine_render::ViewportBridge,
+    overlay: &mut unbound_engine_inspector::DebugOverlayState,
+) -> Option<unbound_engine_inspector::R4RenderDiagnosticsSummary> {
+    if !config.debug_tools {
+        return None;
+    }
+    overlay.sync_viewport_debug_panel(viewport.controller());
+    Some(overlay.r4_diagnostics_summary())
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn sync_game_host_r4_performance_metrics(
+    config: &GameWindowConfig,
+    overlay: &unbound_engine_inspector::DebugOverlayState,
+    ctx: &mut AppContext,
+) -> usize {
+    if !config.debug_tools {
+        return 0;
+    }
+    let metrics = overlay.r4_performance_custom_metrics();
+    let count = metrics.len();
+    for metric in metrics {
+        ctx.set_custom_perf_metric(metric.label, metric.value, metric.detail);
+    }
+    count
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]

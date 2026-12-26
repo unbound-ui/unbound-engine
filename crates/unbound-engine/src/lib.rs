@@ -33,7 +33,8 @@ pub use assembly::{
     assemble_headless_app, assemble_standard_app, compute_animation_layer_hash,
     compute_ecs_layer_hash, compute_input_layer_hash, compute_layered_world_hash,
     compute_layered_world_hash_with_ecs, compute_nav_layer_hash, compute_physics_layer_hash,
-    compute_rng_clock_layer_hash, verify_fixed_update_order_contract,
+    compute_rng_clock_layer_hash, extract_r4_render_state, has_active_r4_render_state,
+    verify_fixed_update_order_contract,
 };
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
 pub use assembly::{collect_inspector_subsystem_hashes, compute_inspector_layered_world_hash};
@@ -43,12 +44,17 @@ pub use bridge::{
     INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER, PhysicsCameraObstacleAdapter,
     active_device_to_prompt_glyph_source, active_device_to_ui_input_source, camera_state_view_proj,
     dispatch_animation_events_system, prompt_glyph_family_tag, resolve_spring_arm_with_physics,
-    sync_camera_state_to_ui, sync_input_device_to_ui_system,
+    sync_camera_state_to_ui, sync_input_device_to_ui_system, sync_r4_render_state_to_viewport,
+};
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub use bridge::{
+    inspect_viewport_hiz_mip, inspect_viewport_octahedral_normal, sync_viewport_r4_to_debug_overlay,
 };
 pub use debug_viz::{
     DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
-    SpringArmDebugVizParams, emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe,
-    emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
+    R4DebugVizToggles, Sh9DebugVizConfig, SpringArmDebugVizParams, emit_flow_field_debug_wireframe,
+    emit_kcc_debug_wireframe, emit_navmesh_debug_wireframe, emit_r4_state_debug_wireframe,
+    emit_sh9_volume_debug_wireframe, emit_spring_arm_debug_wireframe,
 };
 pub use game_host::{
     DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, DEFAULT_GAME_WINDOW_HEIGHT,
@@ -60,6 +66,8 @@ pub use game_host::{
     format_startup_error_diagnostic, install_default_game_crash_runtime, run_game,
     run_game_with_crash_runtime,
 };
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub use game_host::{sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics};
 pub use pie::{
     AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
     CoreRuntimePieParticipant, EnginePieParticipants, GameplayPrimitivesPieParticipant,
@@ -81,17 +89,20 @@ pub mod prelude {
     pub use crate::assembly::{
         FIXED_UPDATE_CORE_ORDER_CONTRACT, StandardEngineConfig, StandardEnginePlugins,
         assemble_headless_app, assemble_standard_app, compute_layered_world_hash,
-        verify_fixed_update_order_contract,
+        extract_r4_render_state, has_active_r4_render_state, verify_fixed_update_order_contract,
     };
     pub use crate::bridge::{
         ActivePromptGlyphState as BridgeActivePromptGlyphState, AnimEventBridgeState,
         AnimEventBridgeTable, AnimEventPhaseFilter, BridgeAction, PhysicsCameraObstacleAdapter,
         camera_state_view_proj, resolve_spring_arm_with_physics, sync_camera_state_to_ui,
+        sync_r4_render_state_to_viewport,
     };
     pub use crate::debug_viz::{
         DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
-        SpringArmDebugVizParams, emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe,
-        emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
+        R4DebugVizToggles, Sh9DebugVizConfig, SpringArmDebugVizParams,
+        emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe, emit_navmesh_debug_wireframe,
+        emit_r4_state_debug_wireframe, emit_sh9_volume_debug_wireframe,
+        emit_spring_arm_debug_wireframe,
     };
     pub use crate::game_host::{
         DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, GameCursorMode, GameWindowConfig,
@@ -131,10 +142,12 @@ pub mod prelude {
     };
     pub use unbound_engine_render::{
         CameraObstacleQuery, DEFAULT_PBR_STRATEGY_NAME, DefaultPbrConfig, DefaultPbrStrategy,
-        FollowCameraConfig, FollowCameraRig, MaterialHandle, OutputColorContract, RenderLayerMask,
-        RenderStrategy, SceneRenderer, ShakePreset, SharedAssetDiagnostics, SharedHostAssetPool,
-        SpringArmConfig, SpringArmState, StrategyFrameInput, StrategyFramePlan, ViewportBridge,
-        ViewportBridgeConfig, ViewportFrameCommit, ViewportSyncReport,
+        FollowCameraConfig, FollowCameraRig, HiZPyramidSettings, MaterialHandle,
+        OutputColorContract, RenderLayerMask, RenderStrategy, RetainedR4RenderState, SceneRenderer,
+        SceneSnapshotSettings, Sh9IrradianceVolume, ShakePreset, SharedAssetDiagnostics,
+        SharedHostAssetPool, SpringArmConfig, SpringArmState, SsrSettings, StrategyFrameInput,
+        StrategyFramePlan, TaaSettings, ViewportBridge, ViewportBridgeConfig, ViewportFrameCommit,
+        ViewportSyncReport,
     };
     pub use unbound_engine_ui::{InputMapper, LocalePreference};
     pub use unbound_gpu::ViewportId;
