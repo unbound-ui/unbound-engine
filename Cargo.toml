@@ -26,7 +26,6 @@ unbound-engine-audio = { path = "crates/unbound-engine-audio" }
 unbound-engine-input = { path = "crates/unbound-engine-input" }
 unbound-engine-ui = { path = "crates/unbound-engine-ui" }
 unbound-engine-nav = { path = "crates/unbound-engine-nav" }
-unbound-engine-net = { path = "crates/unbound-engine-net" }
 unbound-engine-persist = { path = "crates/unbound-engine-persist" }
 
 # 工作区内部成员（L2 调试与编辑层，按 Feature 零残留裁剪）
