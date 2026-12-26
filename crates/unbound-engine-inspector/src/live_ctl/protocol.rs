@@ -15,6 +15,7 @@ use crate::flamegraph_export::{
     DEFAULT_TRACE_EXPORT_LAST_N_FRAMES, FlamegraphNodeSummary, SerializedFlameFrameTree,
     SerializedFoldedStackEntry, SerializedHotspotEntry, SerializedSpikeFrame,
 };
+use crate::graph_schema::{AnimParamValueDoc, GraphAssetKind, GraphDiagnostic};
 use crate::protocol::{
     EntityFilterQuery, EntityQuery, FilteredWorldSnapshot, FrameBudgetSummary,
     SerializedLayeredWorldHash, StepExecutionReport, WorldSummary,
@@ -44,6 +45,10 @@ pub const CTL_METHOD_TIME_MACHINE_SEEK: &str = "time_machine.seek";
 pub const CTL_METHOD_TIME_MACHINE_STEP: &str = "time_machine.step";
 pub const CTL_METHOD_TIME_MACHINE_BRANCH: &str = "time_machine.branch";
 pub const CTL_METHOD_TIME_MACHINE_DIFF: &str = "time_machine.diff";
+pub const CTL_METHOD_ANIM_GRAPH_INSPECT: &str = "anim_graph.inspect";
+pub const CTL_METHOD_ANIM_GRAPH_SET_PARAM: &str = "anim_graph.set_param";
+pub const CTL_METHOD_ANIM_GRAPH_VALIDATE: &str = "anim_graph.validate";
+pub const CTL_METHOD_EVENT_BP_TRACE_TICK: &str = "event_bp.trace_tick";
 
 pub const LIVE_CTL_SUPPORTED_METHODS: &[&str] = &[
     CTL_METHOD_PING,
@@ -66,6 +71,10 @@ pub const LIVE_CTL_SUPPORTED_METHODS: &[&str] = &[
     CTL_METHOD_TIME_MACHINE_STEP,
     CTL_METHOD_TIME_MACHINE_BRANCH,
     CTL_METHOD_TIME_MACHINE_DIFF,
+    CTL_METHOD_ANIM_GRAPH_INSPECT,
+    CTL_METHOD_ANIM_GRAPH_SET_PARAM,
+    CTL_METHOD_ANIM_GRAPH_VALIDATE,
+    CTL_METHOD_EVENT_BP_TRACE_TICK,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -697,6 +706,10 @@ pub enum CtlCommand {
     TimeMachineStep(TimeMachineStepParams),
     TimeMachineBranch(TimeMachineBranchParams),
     TimeMachineDiff(TimeMachineDiffParams),
+    AnimGraphInspect(AnimGraphInspectParams),
+    AnimGraphSetParam(AnimGraphSetParamParams),
+    AnimGraphValidate(AnimGraphValidateParams),
+    EventBpTraceTick(EventBpTraceTickParams),
 }
 
 impl CtlCommand {
@@ -723,6 +736,10 @@ impl CtlCommand {
             Self::TimeMachineStep(_) => CTL_METHOD_TIME_MACHINE_STEP,
             Self::TimeMachineBranch(_) => CTL_METHOD_TIME_MACHINE_BRANCH,
             Self::TimeMachineDiff(_) => CTL_METHOD_TIME_MACHINE_DIFF,
+            Self::AnimGraphInspect(_) => CTL_METHOD_ANIM_GRAPH_INSPECT,
+            Self::AnimGraphSetParam(_) => CTL_METHOD_ANIM_GRAPH_SET_PARAM,
+            Self::AnimGraphValidate(_) => CTL_METHOD_ANIM_GRAPH_VALIDATE,
+            Self::EventBpTraceTick(_) => CTL_METHOD_EVENT_BP_TRACE_TICK,
         }
     }
 
@@ -748,6 +765,10 @@ impl CtlCommand {
             Self::TimeMachineStep(params) => serde_json::to_value(params),
             Self::TimeMachineBranch(params) => serde_json::to_value(params),
             Self::TimeMachineDiff(params) => serde_json::to_value(params),
+            Self::AnimGraphInspect(params) => serde_json::to_value(params),
+            Self::AnimGraphSetParam(params) => serde_json::to_value(params),
+            Self::AnimGraphValidate(params) => serde_json::to_value(params),
+            Self::EventBpTraceTick(params) => serde_json::to_value(params),
         };
         result.map_err(|err| {
             CtlError::new(
@@ -889,6 +910,26 @@ impl CtlCommand {
                 let params: TimeMachineDiffParams =
                     decode_params(CTL_METHOD_TIME_MACHINE_DIFF, &request.params)?;
                 Ok(Self::TimeMachineDiff(params))
+            }
+            CTL_METHOD_ANIM_GRAPH_INSPECT => {
+                let params: AnimGraphInspectParams =
+                    decode_params(CTL_METHOD_ANIM_GRAPH_INSPECT, &request.params)?;
+                Ok(Self::AnimGraphInspect(params))
+            }
+            CTL_METHOD_ANIM_GRAPH_SET_PARAM => {
+                let params: AnimGraphSetParamParams =
+                    decode_params(CTL_METHOD_ANIM_GRAPH_SET_PARAM, &request.params)?;
+                Ok(Self::AnimGraphSetParam(params))
+            }
+            CTL_METHOD_ANIM_GRAPH_VALIDATE => {
+                let params: AnimGraphValidateParams =
+                    decode_params(CTL_METHOD_ANIM_GRAPH_VALIDATE, &request.params)?;
+                Ok(Self::AnimGraphValidate(params))
+            }
+            CTL_METHOD_EVENT_BP_TRACE_TICK => {
+                let params: EventBpTraceTickParams =
+                    decode_params(CTL_METHOD_EVENT_BP_TRACE_TICK, &request.params)?;
+                Ok(Self::EventBpTraceTick(params))
             }
             unknown => Err(CtlError::new(
                 CtlErrorCode::MethodNotFound,
@@ -1232,6 +1273,115 @@ pub enum CtlCommandResult {
     TimeMachineStep(TimeMachineStepReply),
     TimeMachineBranch(TimeMachineBranchReply),
     TimeMachineDiff(TimeMachineDiffReply),
+    AnimGraphInspect(AnimGraphInspectReply),
+    AnimGraphSetParam(AnimGraphSetParamReply),
+    AnimGraphValidate(AnimGraphValidateReply),
+    EventBpTraceTick(EventBpTraceTickReply),
+}
+
+pub const ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveAnimMachineState {
+    pub machine_id: String,
+    pub active_state_id: String,
+    pub state_time_sec: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade_target: Option<String>,
+    pub crossfade_weight: f32,
+    pub transition_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveAnimGraphState {
+    pub entity_bits: u64,
+    pub graph_id: String,
+    pub structure_hash: String,
+    pub params: BTreeMap<String, AnimParamValueDoc>,
+    pub machines: Vec<LiveAnimMachineState>,
+    pub active_notifies: Vec<String>,
+    pub recent_events: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnimGraphInspectParams {
+    pub entity_bits: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimGraphInspectReply {
+    pub entity_bits: u64,
+    pub graph_id: String,
+    pub structure_hash: String,
+    pub params: BTreeMap<String, AnimParamValueDoc>,
+    pub machines: Vec<LiveAnimMachineState>,
+    pub active_notifies: Vec<String>,
+    pub recent_events: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimGraphSetParamParams {
+    pub entity_bits: u64,
+    pub param_name: String,
+    pub value: AnimParamValueDoc,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimGraphSetParamReply {
+    pub entity_bits: u64,
+    pub param_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_value: Option<AnimParamValueDoc>,
+    pub current_value: AnimParamValueDoc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnimGraphValidateParams {
+    pub ron_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_kind: Option<GraphAssetKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnimGraphValidateReply {
+    pub asset_kind: GraphAssetKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure_hash: Option<String>,
+    pub valid: bool,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub diagnostics: Vec<GraphDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveEventBpTraceEntry {
+    pub sim_tick: u64,
+    pub entity_bits: u64,
+    pub rule_id: String,
+    pub trigger_summary: String,
+    pub guard_passed: bool,
+    pub emitted_commands: Vec<String>,
+    pub cascade_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventBpTraceTickParams {
+    pub sim_tick: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_bits: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventBpTraceTickReply {
+    pub sim_tick: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_bits: Option<u64>,
+    pub entry_count: usize,
+    pub total_commands: usize,
+    pub cascade_truncated: bool,
+    pub entries: Vec<LiveEventBpTraceEntry>,
 }
 
 impl CtlCommandResult {
@@ -1257,6 +1407,10 @@ impl CtlCommandResult {
             Self::TimeMachineStep(v) => serde_json::to_value(v),
             Self::TimeMachineBranch(v) => serde_json::to_value(v),
             Self::TimeMachineDiff(v) => serde_json::to_value(v),
+            Self::AnimGraphInspect(v) => serde_json::to_value(v),
+            Self::AnimGraphSetParam(v) => serde_json::to_value(v),
+            Self::AnimGraphValidate(v) => serde_json::to_value(v),
+            Self::EventBpTraceTick(v) => serde_json::to_value(v),
         };
         encoded.map_err(|err| {
             CtlError::new(
