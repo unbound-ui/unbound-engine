@@ -463,9 +463,7 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
     let scratch = ctx.resources.get_or_insert_default::<AnimationSystemScratch>();
 
     scratch.tween_entities.clear();
-    scratch
-        .tween_entities
-        .extend_from_slice(ctx.world.query_entities_cached::<&TweenPlayer>());
+    scratch.tween_entities.extend_from_slice(ctx.world.query_entities_cached::<&TweenPlayer>());
 
     for &entity in &scratch.tween_entities {
         scratch.layer_weight_updates.clear();
@@ -510,9 +508,7 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
     }
 
     scratch.anim_entities.clear();
-    scratch
-        .anim_entities
-        .extend_from_slice(ctx.world.query_entities_cached::<&AnimatedSkeleton>());
+    scratch.anim_entities.extend_from_slice(ctx.world.query_entities_cached::<&AnimatedSkeleton>());
 
     for &entity in &scratch.anim_entities {
         let root_world = resolve_entity_world_matrix(ctx.world, entity);
@@ -560,9 +556,7 @@ pub fn animation_update_interpolate_system(ctx: &mut SystemContext<'_>) {
     let alpha = ctx.time.alpha;
     let scratch = ctx.resources.get_or_insert_default::<AnimationSystemScratch>();
     scratch.anim_entities.clear();
-    scratch
-        .anim_entities
-        .extend_from_slice(ctx.world.query_entities_cached::<&AnimatedSkeleton>());
+    scratch.anim_entities.extend_from_slice(ctx.world.query_entities_cached::<&AnimatedSkeleton>());
 
     for &entity in &scratch.anim_entities {
         let root_world = resolve_entity_world_matrix(ctx.world, entity);

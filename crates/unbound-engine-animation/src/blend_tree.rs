@@ -848,7 +848,6 @@ impl BlendTree2D {
     }
 }
 
-#[expect(clippy::too_many_arguments)]
 pub fn blend_clips_weighted_into(
     weights: &[BlendSampleWeight],
     time: f32,

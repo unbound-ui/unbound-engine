@@ -1057,10 +1057,7 @@ impl PoseEvalScratch {
             (self.reference.as_ptr() as usize, self.reference.capacity()),
             (self.result.as_ptr() as usize, self.result.capacity()),
             (self.layer_pose.as_ptr() as usize, self.layer_pose.capacity()),
-            (
-                self.slot_scratch.as_ptr() as usize,
-                self.slot_scratch.capacity(),
-            ),
+            (self.slot_scratch.as_ptr() as usize, self.slot_scratch.capacity()),
         ]
     }
 }
@@ -1078,9 +1075,7 @@ fn evaluate_layers_into_scratch(
     scratch: &mut PoseEvalScratch,
 ) {
     scratch.reference.clear();
-    scratch
-        .reference
-        .extend(skeleton.joints().iter().map(|j| j.default_local));
+    scratch.reference.extend(skeleton.joints().iter().map(|j| j.default_local));
     scratch.result.clear();
     scratch.result.extend_from_slice(&scratch.reference);
 
@@ -1096,8 +1091,7 @@ fn evaluate_layers_into_scratch(
         ) else {
             continue;
         };
-        let layer_w =
-            sanitize_weight(sanitize_weight(layer.weight) * sanitize_weight(coverage));
+        let layer_w = sanitize_weight(sanitize_weight(layer.weight) * sanitize_weight(coverage));
         if layer_w <= 1e-6 {
             continue;
         }
@@ -1788,18 +1782,21 @@ mod tests {
         let mut player = AnimationPlayer::new(vec![clip_a, clip_b]);
         let add_layer = player.add_additive_layer("upper_add", 0.5, Some(upper_mask));
         assert!(player.play(0, 0, PlaybackMode::Loop, 1.0).is_ok());
-        assert!(
-            player
-                .crossfade(0, 1, 2.0, PlaybackMode::Loop, 1.0)
-                .is_ok()
-        );
+        assert!(player.crossfade(0, 1, 2.0, PlaybackMode::Loop, 1.0).is_ok());
         assert!(player.play(add_layer, 1, PlaybackMode::Loop, 1.0).is_ok());
 
         let mut pose = SkeletonPose::from_skeleton(&skeleton);
         let mut events = Vec::with_capacity(4);
         assert!(
             player
-                .step_fixed_into(1.0 / 60.0, &skeleton, &mut pose, Mat4::IDENTITY, None, &mut events)
+                .step_fixed_into(
+                    1.0 / 60.0,
+                    &skeleton,
+                    &mut pose,
+                    Mat4::IDENTITY,
+                    None,
+                    &mut events,
+                )
                 .is_ok()
         );
         let warmed = player.scratch.buffer_ptrs_and_caps();

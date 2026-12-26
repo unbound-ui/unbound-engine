@@ -220,7 +220,7 @@ fn state_machine_compiled_index_invalidation_and_bit_exact_hash() {
                 )),
         )
         .add_rule(
-            AnimTransitionRule::any_state("attack")
+            AnimTransitionRule::from_any("attack")
                 .with_priority(50)
                 .with_crossfade(0.08)
                 .with_interruptible(true)
@@ -296,9 +296,7 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
     let upper_mask = BoneMask::from_subtree(&skeleton, "spine").expect("valid mask");
     let _ = player.add_additive_layer("upper_add", 0.35, Some(upper_mask));
     player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play");
-    player
-        .play(1, 1, PlaybackMode::Loop, 1.0)
-        .expect("play additive");
+    player.play(1, 1, PlaybackMode::Loop, 1.0).expect("play additive");
 
     let mut sm = AnimStateMachine::new();
     sm.add_state(AnimStateNode::new("idle", 0).with_duration(1.0))
@@ -325,7 +323,9 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
             TweenValue::Scalar(0.6),
             0.5,
             Ease::Linear,
-            TweenLoopMode::PingPong,
+            TweenLoopMode::PingPong {
+                max_half_cycles: None,
+            },
         )
         .expect("layer weight tween"),
     );
@@ -358,10 +358,7 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
 
     restore_animation_world_snapshot_blob(app.world_mut(), &snapshot).expect("restore snapshot");
     assert_eq!(animation_world_state_hash_blake3(app.world()), hash_at_snap);
-    assert_eq!(
-        animation_runtime_state_hash(app.world()),
-        runtime_hash_at_snap
-    );
+    assert_eq!(animation_runtime_state_hash(app.world()), runtime_hash_at_snap);
 
     for tick in 0..30 {
         if tick == 10
@@ -372,14 +369,8 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
         }
         app.step_frame(dt);
     }
-    assert_eq!(
-        animation_world_state_hash_blake3(app.world()),
-        hash_after_run1
-    );
-    assert_eq!(
-        animation_runtime_state_hash(app.world()),
-        runtime_hash_after_run1
-    );
+    assert_eq!(animation_world_state_hash_blake3(app.world()), hash_after_run1);
+    assert_eq!(animation_runtime_state_hash(app.world()), runtime_hash_after_run1);
 
     let mut events_buf: Vec<FiredAnimationEvent> = Vec::with_capacity(8);
     let ev_ptr = events_buf.as_ptr() as usize;
