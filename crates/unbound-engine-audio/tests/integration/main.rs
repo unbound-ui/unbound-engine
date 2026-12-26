@@ -1,8 +1,45 @@
 mod e3_spatial_mixer_presets;
 mod e4_timemachine_concurrency_doppler;
+mod perf05_zero_alloc;
 mod w5_dsp_and_snapshots;
 mod w5_reverb_and_occlusion;
 mod w5_spatial_doppler_groups;
+
+use std::alloc::{GlobalAlloc, Layout, System as SystemAlloc};
+use std::cell::Cell;
+
+struct ThreadCountingAllocator;
+
+thread_local! {
+    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static THREAD_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for ThreadCountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+            }
+        });
+        unsafe { SystemAlloc.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { SystemAlloc.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
+
+pub(crate) fn measure_thread_allocations<F: FnOnce()>(f: F) -> usize {
+    THREAD_ALLOCATIONS.with(|count| count.set(0));
+    COUNTING_ENABLED.with(|enabled| enabled.set(true));
+    f();
+    COUNTING_ENABLED.with(|enabled| enabled.set(false));
+    THREAD_ALLOCATIONS.with(Cell::get)
+}
 
 use unbound_engine_audio::{
     AttenuationCurve, AudioBackendKind, AudioBus, AudioBusPolicy, AudioCommand, AudioCommandEvent,

@@ -28,6 +28,7 @@ use crate::reverb::{
     AudioObstacleSample, DEFAULT_OCCLUSION_ATTACK_SECS, DEFAULT_OCCLUSION_RELEASE_SECS,
     DEFAULT_REVERB_SMOOTHING_SECS, OcclusionSmoother, ReverbBlendResult, ReverbPresetParams,
     ReverbZone, ReverbZoneShape, ReverbZoneSmoother, aggregate_obstacles, evaluate_reverb_zones,
+    evaluate_reverb_zones_with_scratch,
 };
 use crate::snapshot::{
     AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
@@ -611,6 +612,8 @@ pub struct AudioService {
     active_voices: BTreeMap<u64, ActiveVoiceSnapshot>,
     active_occlusion_states: BTreeMap<u64, AudioOcclusionState>,
     active_occlusion_smoothers: BTreeMap<u64, (OcclusionSmoother, AudioOcclusionParams)>,
+    occlusion_update_scratch: Vec<(u64, AudioOcclusionState)>,
+    reverb_eval_scratch: Vec<(i32, u64, f32, ReverbPresetParams)>,
     cooldown_last_played_ms: BTreeMap<(AudioBus, String), u64>,
     processed_event_keys: BTreeSet<(u64, u32)>,
     telemetry: AudioTelemetry,
@@ -697,6 +700,8 @@ impl AudioService {
             active_voices: BTreeMap::new(),
             active_occlusion_states: BTreeMap::new(),
             active_occlusion_smoothers: BTreeMap::new(),
+            occlusion_update_scratch: Vec::new(),
+            reverb_eval_scratch: Vec::new(),
             cooldown_last_played_ms: BTreeMap::new(),
             processed_event_keys: BTreeSet::new(),
             telemetry: AudioTelemetry::default(),
@@ -1578,7 +1583,7 @@ impl AudioService {
     pub fn advance_sim_tick(&mut self, sim_tick: u64) {
         let now_ms = self.sim_tick_to_ms(sim_tick);
         self.reap_expired_voices(now_ms);
-        let _ = self.priority_groups.reap_expired(sim_tick);
+        let _ = self.priority_groups.reap_expired_discard(sim_tick);
 
         let delta_ticks = match self.last_sim_tick {
             Some(prev) => sim_tick.saturating_sub(prev),
@@ -1613,17 +1618,18 @@ impl AudioService {
                 || self.reverb_smoother.current() != self.reverb_fallback
                 || self.reverb_smoother.dominant_zone_id().is_some()
             {
-                let blended = evaluate_reverb_zones(
+                let blended = evaluate_reverb_zones_with_scratch(
                     self.reverb_zones.values(),
                     self.listener.position,
                     self.reverb_fallback,
+                    &mut self.reverb_eval_scratch,
                 );
                 let smoothed = self.reverb_smoother.step(blended, dt_secs);
                 self.telemetry
                     .record_reverb(self.reverb_smoother.dominant_zone_id(), smoothed.wet_mix);
             }
 
-            let mut updated_occlusions: Vec<(u64, AudioOcclusionState)> = Vec::new();
+            self.occlusion_update_scratch.clear();
             for (&voice_id, (smoother, base_params)) in &mut self.active_occlusion_smoothers {
                 let _ = smoother.step(dt_secs);
                 let direct = smoother.combined_direct_factor();
@@ -1637,18 +1643,21 @@ impl AudioService {
                     occlusion_gain: eval_params.evaluate_gain_scale(),
                     suggested_lpf_cutoff_hz: eval_params.evaluate_lpf_cutoff_hz(),
                 };
-                updated_occlusions.push((voice_id, state));
+                self.occlusion_update_scratch.push((voice_id, state));
             }
-            for (voice_id, state) in updated_occlusions {
-                self.active_occlusion_states.insert(voice_id, state);
-                self.telemetry
-                    .record_occlusion(state.occlusion_factor, state.suggested_lpf_cutoff_hz);
-                if let Ok(mut guard) = self.backend.lock() {
-                    guard.set_voice_occlusion(
-                        voice_id,
-                        state.occlusion_factor,
-                        state.suggested_lpf_cutoff_hz,
-                    );
+            if !self.occlusion_update_scratch.is_empty() {
+                let mut backend_guard = self.backend.lock().ok();
+                for &(voice_id, state) in &self.occlusion_update_scratch {
+                    self.active_occlusion_states.insert(voice_id, state);
+                    self.telemetry
+                        .record_occlusion(state.occlusion_factor, state.suggested_lpf_cutoff_hz);
+                    if let Some(guard) = backend_guard.as_deref_mut() {
+                        guard.set_voice_occlusion(
+                            voice_id,
+                            state.occlusion_factor,
+                            state.suggested_lpf_cutoff_hz,
+                        );
+                    }
                 }
             }
         }
@@ -1671,7 +1680,7 @@ impl AudioService {
     ) -> Result<AudioPlayOutcome, AudioError> {
         let now_ms = self.sim_tick_to_ms(sim_tick);
         self.reap_expired_voices(now_ms);
-        let _ = self.priority_groups.reap_expired(sim_tick);
+        let _ = self.priority_groups.reap_expired_discard(sim_tick);
 
         let format = request.source.format();
         if request.loop_config.enabled && !format.supports_seamless_loop() {
@@ -2312,17 +2321,20 @@ impl AudioService {
     }
 
     fn reap_expired_voices(&mut self, now_ms: u64) {
+        let before = self.active_voices.len();
         self.active_voices
             .retain(|_, entry| match entry.expires_at_ms {
                 Some(end_ms) => now_ms < end_ms,
                 None => true,
             });
-        self.active_occlusion_states
-            .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
-        self.active_occlusion_smoothers
-            .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
-        self.priority_groups
-            .retain_voices(|voice_id| self.active_voices.contains_key(&voice_id));
+        if self.active_voices.len() < before {
+            self.active_occlusion_states
+                .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
+            self.active_occlusion_smoothers
+                .retain(|voice_id, _| self.active_voices.contains_key(voice_id));
+            self.priority_groups
+                .retain_voices(|voice_id| self.active_voices.contains_key(&voice_id));
+        }
     }
 
     fn enforce_polyphony_guardrails(
