@@ -7,8 +7,9 @@
 //!   确定性 JSON/RON 世界摘要、`.replay` `O(log N)` 失步二分诊断、关键帧 + 增量压缩时间线与预算受控
 //!   AI-First 诊断导出、按场景隔离 Undo/Redo（含拖拽合并）及统一复用 L0 [`PieParticipant`] 的双 `World`
 //!   快照 PIE（含 `catch_unwind` 兜底）。
-//! - **第二层（`debug-overlay` Feature）**：[`DebugOverlayState`] 消费 `RenderDiagnosticsSnapshot`
-//!   与主循环帧报告，提供 FPS/帧时间、DrawCall/三角形/剔除统计与轻量只读实体检查面板。
+//! - **第二层（`debug-overlay` Feature）**：[`DebugOverlayState`]（默认热键 `Ctrl+Shift+D`，支持覆写）
+//!   聚焦 3D 专属调试面板（物理/寻路/相机臂/包围盒线框开关与只读 ECS 实体检查），并将 3D 渲染与帧统计指标
+//!   通过统一性能指标契约汇入 `unbound-app` 性能浮层。
 //! - **第三层（`editor` Feature）**：[`EditorShell`] 接入 `unbound-ui` 编辑器控件（场景树多选与行尾显隐/锁定图标、
 //!   多轴 `PropertyGrid`、`DockTree` 序列化、`ShortcutScope` 快捷键隔离与视口输入穿透仲裁）。
 
@@ -65,8 +66,10 @@ pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
 
 #[cfg(feature = "debug-overlay")]
 pub use overlay::{
-    DEFAULT_TIMING_WINDOW, DebugOverlayState, DebugOverlaySummary, DebugVizToggles,
-    FrameTimingStats,
+    DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DEFAULT_TIMING_WINDOW,
+    DebugOverlayState, DebugOverlaySummary, DebugVizToggles, FrameTimingStats, PERF_METRIC_CULLING,
+    PERF_METRIC_DRAW_CALLS, PERF_METRIC_FIXED_UPDATE, PERF_METRIC_GROUP_3D,
+    PERF_METRIC_RENDER_PASSES, PERF_METRIC_TRIANGLES, PERF_METRIC_VRAM,
 };
 
 #[cfg(feature = "editor")]
