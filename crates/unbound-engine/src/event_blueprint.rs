@@ -2205,15 +2205,18 @@ impl EventBlueprintRuntime {
                         );
 
                         if !guard_passed {
-                            self.push_trace(BlueprintTraceEntry {
-                                sim_tick,
-                                entity_bits,
-                                cascade_depth: cascade_depth as u8,
-                                rule_id: rule.rule_id.clone(),
-                                guard_passed: false,
-                                commands_emitted: 0,
-                                truncated: false,
-                            });
+                            push_trace_entry(
+                                &mut self.recent_traces,
+                                BlueprintTraceEntry {
+                                    sim_tick,
+                                    entity_bits,
+                                    cascade_depth: cascade_depth as u8,
+                                    rule_id: rule.rule_id.clone(),
+                                    guard_passed: false,
+                                    commands_emitted: 0,
+                                    truncated: false,
+                                },
+                            );
                             continue;
                         }
 
@@ -2222,22 +2225,27 @@ impl EventBlueprintRuntime {
                             report.command_budget_truncated = true;
                             self.truncated_command_count =
                                 self.truncated_command_count.saturating_add(1);
-                            self.record_cascade_budget_diagnostic(
+                            push_cascade_budget_diagnostic(
+                                &mut self.runtime_diagnostics,
+                                self.compiled.blueprint_id(),
                                 entity_bits,
                                 &rule.rule_id,
                                 format!(
                                     "entity {entity_bits} reached BP_MAX_RULES_FIRED_PER_ENTITY_PER_TICK ({BP_MAX_RULES_FIRED_PER_ENTITY_PER_TICK}) at tick {sim_tick}"
                                 ),
                             );
-                            self.push_trace(BlueprintTraceEntry {
-                                sim_tick,
-                                entity_bits,
-                                cascade_depth: cascade_depth as u8,
-                                rule_id: rule.rule_id.clone(),
-                                guard_passed: true,
-                                commands_emitted: 0,
-                                truncated: true,
-                            });
+                            push_trace_entry(
+                                &mut self.recent_traces,
+                                BlueprintTraceEntry {
+                                    sim_tick,
+                                    entity_bits,
+                                    cascade_depth: cascade_depth as u8,
+                                    rule_id: rule.rule_id.clone(),
+                                    guard_passed: true,
+                                    commands_emitted: 0,
+                                    truncated: true,
+                                },
+                            );
                             break;
                         }
 
@@ -2257,7 +2265,9 @@ impl EventBlueprintRuntime {
                                 rule_truncated = true;
                                 self.truncated_command_count =
                                     self.truncated_command_count.saturating_add(1);
-                                self.record_cascade_budget_diagnostic(
+                                push_cascade_budget_diagnostic(
+                                    &mut self.runtime_diagnostics,
+                                    self.compiled.blueprint_id(),
                                     entity_bits,
                                     &rule.rule_id,
                                     format!(
@@ -2299,15 +2309,18 @@ impl EventBlueprintRuntime {
                                 self.total_commands_emitted.saturating_add(1);
                         }
 
-                        self.push_trace(BlueprintTraceEntry {
-                            sim_tick,
-                            entity_bits,
-                            cascade_depth: cascade_depth as u8,
-                            rule_id: rule.rule_id.clone(),
-                            guard_passed: true,
-                            commands_emitted: emitted_for_rule,
-                            truncated: rule_truncated,
-                        });
+                        push_trace_entry(
+                            &mut self.recent_traces,
+                            BlueprintTraceEntry {
+                                sim_tick,
+                                entity_bits,
+                                cascade_depth: cascade_depth as u8,
+                                rule_id: rule.rule_id.clone(),
+                                guard_passed: true,
+                                commands_emitted: emitted_for_rule,
+                                truncated: rule_truncated,
+                            },
+                        );
                     }
                 }
             }
@@ -2316,7 +2329,9 @@ impl EventBlueprintRuntime {
                 report.cascade_truncated = true;
                 self.truncated_cascade_count = self.truncated_cascade_count.saturating_add(1);
                 for &entity_bits in next_round.keys() {
-                    self.record_cascade_budget_diagnostic(
+                    push_cascade_budget_diagnostic(
+                        &mut self.runtime_diagnostics,
+                        self.compiled.blueprint_id(),
                         entity_bits,
                         "cascade",
                         format!(
@@ -2332,26 +2347,6 @@ impl EventBlueprintRuntime {
 
         buffer.sort_deterministic();
         report
-    }
-
-    fn push_trace(&mut self, entry: BlueprintTraceEntry) {
-        if self.recent_traces.len() >= BP_MAX_RETAINED_TRACES {
-            self.recent_traces.remove(0);
-        }
-        self.recent_traces.push(entry);
-    }
-
-    fn record_cascade_budget_diagnostic(&mut self, entity_bits: u64, rule_id: &str, msg: String) {
-        if self.runtime_diagnostics.len() >= BP_MAX_RETAINED_TRACES {
-            self.runtime_diagnostics.remove(0);
-        }
-        self.runtime_diagnostics.push(GraphDiagnostic {
-            severity: DiagnosticSeverity::Warning,
-            code: W_BP_CASCADE_BUDGET_EXCEEDED.to_owned(),
-            asset_id: self.compiled.blueprint_id().to_owned(),
-            location: format!("entity({entity_bits}).{rule_id}"),
-            message: msg,
-        });
     }
 
     /// Computes a deterministic BLAKE3 hash covering blueprint structure and
@@ -4320,4 +4315,30 @@ impl<'a> RonParser<'a> {
         };
         Ok(action)
     }
+}
+
+fn push_trace_entry(traces: &mut Vec<BlueprintTraceEntry>, entry: BlueprintTraceEntry) {
+    if traces.len() >= BP_MAX_RETAINED_TRACES {
+        traces.remove(0);
+    }
+    traces.push(entry);
+}
+
+fn push_cascade_budget_diagnostic(
+    diagnostics: &mut Vec<GraphDiagnostic>,
+    blueprint_id: &str,
+    entity_bits: u64,
+    rule_id: &str,
+    msg: String,
+) {
+    if diagnostics.len() >= BP_MAX_RETAINED_TRACES {
+        diagnostics.remove(0);
+    }
+    diagnostics.push(GraphDiagnostic {
+        severity: DiagnosticSeverity::Warning,
+        code: W_BP_CASCADE_BUDGET_EXCEEDED.to_owned(),
+        asset_id: blueprint_id.to_owned(),
+        location: format!("entity({entity_bits}).{rule_id}"),
+        message: msg,
+    });
 }
