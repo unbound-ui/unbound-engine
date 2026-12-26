@@ -43,6 +43,23 @@ pub enum RawInputEvent {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TickDeviceObservation {
+    KeyboardOrMouseDiscrete,
+    MouseDelta(Vec2),
+    GamepadConnected(GamepadId),
+    GamepadDisconnected {
+        id: GamepadId,
+        cleared_buttons: u32,
+        cleared_axes: u32,
+    },
+    GamepadButton(GamepadId),
+    GamepadAxis {
+        id: GamepadId,
+        value: f32,
+    },
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PendingInputQueue {
     pending: Vec<RawInputEvent>,
@@ -53,6 +70,7 @@ pub struct PendingInputQueue {
     mouse_delta_accum: Vec2,
     active_source: InputSourceKind,
     last_tick_lost_focus: bool,
+    last_tick_observations: Vec<TickDeviceObservation>,
 }
 
 impl PendingInputQueue {
@@ -103,6 +121,11 @@ impl PendingInputQueue {
         self.last_tick_lost_focus
     }
 
+    #[must_use]
+    pub fn last_tick_observations(&self) -> &[TickDeviceObservation] {
+        &self.last_tick_observations
+    }
+
     pub fn reset_pie_state(&mut self) {
         self.pending.clear();
         self.held_keys.clear();
@@ -112,6 +135,7 @@ impl PendingInputQueue {
         self.mouse_delta_accum = Vec2::ZERO;
         self.active_source = InputSourceKind::default();
         self.last_tick_lost_focus = false;
+        self.last_tick_observations.clear();
     }
 
     pub fn consume_for_tick(
@@ -125,6 +149,7 @@ impl PendingInputQueue {
         let mut just_released = BTreeSet::<DigitalBinding>::new();
         self.mouse_delta_accum = Vec2::ZERO;
         self.last_tick_lost_focus = false;
+        self.last_tick_observations.clear();
 
         if is_first_fixed_tick_in_frame {
             let drained = std::mem::take(&mut self.pending);
@@ -134,6 +159,8 @@ impl PendingInputQueue {
                         self.active_source = InputSourceKind::KeyboardMouse;
                         let binding = DigitalBinding::Key(code);
                         if pressed {
+                            self.last_tick_observations
+                                .push(TickDeviceObservation::KeyboardOrMouseDiscrete);
                             if self.held_keys.insert(code) && !context_stack.is_swallowed(binding) {
                                 just_pressed.insert(binding);
                             }
@@ -149,6 +176,8 @@ impl PendingInputQueue {
                         self.active_source = InputSourceKind::KeyboardMouse;
                         let binding = DigitalBinding::Mouse(button);
                         if pressed {
+                            self.last_tick_observations
+                                .push(TickDeviceObservation::KeyboardOrMouseDiscrete);
                             if self.held_mouse.insert(button)
                                 && !context_stack.is_swallowed(binding)
                             {
@@ -164,15 +193,64 @@ impl PendingInputQueue {
                     }
                     RawInputEvent::MouseDelta { delta } => {
                         self.active_source = InputSourceKind::KeyboardMouse;
-                        self.mouse_delta_accum +=
-                            Vec2::new(canonical_f32(delta.x), canonical_f32(delta.y));
+                        let clean = Vec2::new(canonical_f32(delta.x), canonical_f32(delta.y));
+                        self.mouse_delta_accum += clean;
+                        self.last_tick_observations
+                            .push(TickDeviceObservation::MouseDelta(clean));
                     }
-                    RawInputEvent::GamepadConnected { .. } => {
+                    RawInputEvent::GamepadConnected { id } => {
                         self.active_source = InputSourceKind::Gamepad;
+                        self.last_tick_observations
+                            .push(TickDeviceObservation::GamepadConnected(id));
                     }
                     RawInputEvent::GamepadDisconnected { id } => {
-                        self.held_gamepad_buttons.retain(|(gid, _), _| *gid != id);
-                        self.gamepad_axes.retain(|(gid, _), _| *gid != id);
+                        let mut released_buttons = Vec::<GamepadButton>::new();
+                        self.held_gamepad_buttons
+                            .retain(|&(gid, btn), &mut pressed| {
+                                if gid == id {
+                                    if pressed {
+                                        released_buttons.push(btn);
+                                    }
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                        let cleared_buttons =
+                            u32::try_from(released_buttons.len()).unwrap_or(u32::MAX);
+                        for btn in released_buttons {
+                            let held_elsewhere = self
+                                .held_gamepad_buttons
+                                .iter()
+                                .any(|((_, b), p)| *b == btn && *p);
+                            if !held_elsewhere {
+                                let binding = DigitalBinding::GamepadButton(btn);
+                                if !context_stack.is_swallowed(binding) {
+                                    just_released.insert(binding);
+                                }
+                                context_stack.release_swallow(binding);
+                            }
+                        }
+
+                        let mut cleared_axes: u32 = 0;
+                        self.gamepad_axes.retain(|&(gid, _), &mut val| {
+                            if gid == id {
+                                if val != 0.0 {
+                                    cleared_axes = cleared_axes.saturating_add(1);
+                                }
+                                false
+                            } else {
+                                true
+                            }
+                        });
+
+                        self.last_tick_observations.push(
+                            TickDeviceObservation::GamepadDisconnected {
+                                id,
+                                cleared_buttons,
+                                cleared_axes,
+                            },
+                        );
                     }
                     RawInputEvent::GamepadButton {
                         id,
@@ -186,6 +264,8 @@ impl PendingInputQueue {
                             .insert((id, button), pressed)
                             .unwrap_or(false);
                         if pressed {
+                            self.last_tick_observations
+                                .push(TickDeviceObservation::GamepadButton(id));
                             if !prev && !context_stack.is_swallowed(binding) {
                                 just_pressed.insert(binding);
                             }
@@ -202,6 +282,8 @@ impl PendingInputQueue {
                             self.active_source = InputSourceKind::Gamepad;
                         }
                         self.gamepad_axes.insert((id, axis), clean);
+                        self.last_tick_observations
+                            .push(TickDeviceObservation::GamepadAxis { id, value: clean });
                     }
                     RawInputEvent::WindowFocusChanged { focused: false } => {
                         self.last_tick_lost_focus = true;

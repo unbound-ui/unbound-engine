@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::device::GamepadInfo;
 use crate::error::InputError;
 use crate::queue::RawInputEvent;
 use crate::types::GamepadId;
@@ -54,12 +55,24 @@ pub trait GamepadBackend {
     fn backend_name(&self) -> &'static str;
 
     fn default_filters_disabled(&self) -> bool;
+
+    fn gamepad_info(&self, _id: GamepadId) -> Option<GamepadInfo> {
+        None
+    }
+
+    fn connected_gamepads(&self) -> Vec<GamepadInfo> {
+        Vec::new()
+    }
+
+    fn on_gamepad_disconnected(&mut self, _id: GamepadId) {}
 }
 
 #[derive(Debug, Default)]
 pub struct NullGamepadBackend {
     injected: Vec<RawInputEvent>,
+    gamepads: BTreeMap<GamepadId, GamepadInfo>,
     active_rumbles: BTreeMap<RumbleHandle, (GamepadId, RumbleSpec)>,
+    rumble_history: Vec<(GamepadId, RumbleSpec)>,
     next_handle: u64,
 }
 
@@ -71,6 +84,31 @@ impl NullGamepadBackend {
 
     pub fn inject_event(&mut self, event: RawInputEvent) {
         self.injected.push(event);
+    }
+
+    pub fn connect_gamepad(&mut self, mut info: GamepadInfo) {
+        let id = info.id;
+        info.connected = true;
+        self.gamepads.insert(id, info);
+        self.injected.push(RawInputEvent::GamepadConnected { id });
+    }
+
+    pub fn disconnect_gamepad(&mut self, id: GamepadId) {
+        if let Some(info) = self.gamepads.get_mut(&id) {
+            info.connected = false;
+        }
+        self.on_gamepad_disconnected(id);
+        self.injected
+            .push(RawInputEvent::GamepadDisconnected { id });
+    }
+
+    pub fn set_gamepad_info(&mut self, info: GamepadInfo) {
+        self.gamepads.insert(info.id, info);
+    }
+
+    #[must_use]
+    pub fn rumble_history(&self) -> &[(GamepadId, RumbleSpec)] {
+        &self.rumble_history
     }
 }
 
@@ -86,9 +124,20 @@ impl GamepadBackend for NullGamepadBackend {
         gamepad: GamepadId,
         spec: RumbleSpec,
     ) -> Result<RumbleHandle, InputError> {
+        if self
+            .gamepads
+            .get(&gamepad)
+            .is_some_and(|info| !info.connected)
+        {
+            return Err(InputError::RumbleFailed(format!(
+                "gamepad {} is disconnected",
+                gamepad.0
+            )));
+        }
         self.next_handle = self.next_handle.saturating_add(1);
         let handle = RumbleHandle(self.next_handle);
         self.active_rumbles.insert(handle, (gamepad, spec));
+        self.rumble_history.push((gamepad, spec));
         Ok(handle)
     }
 
@@ -111,12 +160,29 @@ impl GamepadBackend for NullGamepadBackend {
     fn default_filters_disabled(&self) -> bool {
         true
     }
+
+    fn gamepad_info(&self, id: GamepadId) -> Option<GamepadInfo> {
+        self.gamepads.get(&id).cloned()
+    }
+
+    fn connected_gamepads(&self) -> Vec<GamepadInfo> {
+        self.gamepads
+            .values()
+            .filter(|info| info.connected)
+            .cloned()
+            .collect()
+    }
+
+    fn on_gamepad_disconnected(&mut self, id: GamepadId) {
+        self.active_rumbles.retain(|_, (gid, _)| *gid != id);
+    }
 }
 
 #[cfg(feature = "gamepad")]
 pub struct GilrsBackend {
     gilrs: gilrs::Gilrs,
-    active_rumbles: BTreeMap<RumbleHandle, gilrs::ff::Effect>,
+    gamepad_infos: BTreeMap<GamepadId, GamepadInfo>,
+    active_rumbles: BTreeMap<RumbleHandle, (GamepadId, gilrs::ff::Effect)>,
     next_handle: u64,
     default_filters_disabled: bool,
 }
@@ -130,8 +196,16 @@ impl GilrsBackend {
             .with_default_filters(Self::WITH_DEFAULT_FILTERS)
             .build()
             .map_err(|err| InputError::BackendInit(err.to_string()))?;
+        let mut gamepad_infos = BTreeMap::new();
+        for (gid, gp) in gilrs.gamepads() {
+            let id = GamepadId(usize::from(gid) as u32);
+            let mut info = GamepadInfo::new(id, gp.name(), gp.vendor_id(), gp.product_id());
+            info.connected = gp.is_connected();
+            gamepad_infos.insert(id, info);
+        }
         Ok(Self {
             gilrs,
+            gamepad_infos,
             active_rumbles: BTreeMap::new(),
             next_handle: 0,
             default_filters_disabled: !Self::WITH_DEFAULT_FILTERS,
@@ -155,9 +229,16 @@ impl GamepadBackend for GilrsBackend {
             let id = GamepadId(usize::from(ev.id) as u32);
             match ev.event {
                 gilrs::EventType::Connected => {
+                    let gp = self.gilrs.gamepad(ev.id);
+                    let info = GamepadInfo::new(id, gp.name(), gp.vendor_id(), gp.product_id());
+                    self.gamepad_infos.insert(id, info);
                     out.push(RawInputEvent::GamepadConnected { id });
                 }
                 gilrs::EventType::Disconnected => {
+                    if let Some(info) = self.gamepad_infos.get_mut(&id) {
+                        info.connected = false;
+                    }
+                    self.on_gamepad_disconnected(id);
                     out.push(RawInputEvent::GamepadDisconnected { id });
                 }
                 gilrs::EventType::ButtonPressed(button, _) => {
@@ -249,12 +330,12 @@ impl GamepadBackend for GilrsBackend {
 
         self.next_handle = self.next_handle.saturating_add(1);
         let handle = RumbleHandle(self.next_handle);
-        self.active_rumbles.insert(handle, effect);
+        self.active_rumbles.insert(handle, (gamepad, effect));
         Ok(handle)
     }
 
     fn stop_rumble(&mut self, handle: RumbleHandle) {
-        if let Some(effect) = self.active_rumbles.remove(&handle) {
+        if let Some((_, effect)) = self.active_rumbles.remove(&handle) {
             let _ = effect.stop();
         }
     }
@@ -276,6 +357,29 @@ impl GamepadBackend for GilrsBackend {
 
     fn default_filters_disabled(&self) -> bool {
         self.default_filters_disabled
+    }
+
+    fn gamepad_info(&self, id: GamepadId) -> Option<GamepadInfo> {
+        self.gamepad_infos.get(&id).cloned()
+    }
+
+    fn connected_gamepads(&self) -> Vec<GamepadInfo> {
+        self.gamepad_infos
+            .values()
+            .filter(|info| info.connected)
+            .cloned()
+            .collect()
+    }
+
+    fn on_gamepad_disconnected(&mut self, id: GamepadId) {
+        let handles: Vec<RumbleHandle> = self
+            .active_rumbles
+            .iter()
+            .filter_map(|(&handle, (gid, _))| (*gid == id).then_some(handle))
+            .collect();
+        for handle in handles {
+            self.stop_rumble(handle);
+        }
     }
 }
 

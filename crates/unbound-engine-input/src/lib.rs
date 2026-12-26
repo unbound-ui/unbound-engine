@@ -2,8 +2,10 @@ pub mod accessibility;
 pub mod action_map;
 pub mod combo;
 pub mod conflict_matrix;
+pub mod device;
 pub mod error;
 pub mod gamepad;
+pub mod haptics;
 pub mod macro_injector;
 pub mod queue;
 pub mod replay;
@@ -28,14 +30,23 @@ pub use conflict_matrix::{
     BindingConflictEntry, BindingConflictMatrix, BindingRelationKind, ContextBindingRef,
     analyze_all_context_conflicts, analyze_binding_conflicts,
 };
+pub use device::{
+    ActiveDeviceChangedEvent, ActiveInputDevice, DeviceSwitchConfig, GamepadFamily, GamepadInfo,
+    GamepadLifecycleEvent, InputDeviceTracker, PromptGlyphStyle,
+};
 pub use error::InputError;
 #[cfg(feature = "gamepad")]
 pub use gamepad::GilrsBackend;
 pub use gamepad::{GamepadBackend, NullGamepadBackend, RumbleHandle, RumbleSpec};
+pub use haptics::{
+    DEFAULT_MAX_ACTIVE_HAPTIC_EFFECTS, HAPTIC_TRACE_MAGIC, HAPTIC_TRACE_VERSION, HapticCommand,
+    HapticController, HapticTarget, HapticTrace, HapticTraceEntry, HapticTraceEvent,
+    RumbleEnvelope, RumbleMotorLevel,
+};
 pub use macro_injector::{InputMacroStep, InputScriptPlayer, sanitize_raw_input_event};
 pub use queue::{
     ActionBuffer, InputSource, LiveInputSource, PendingInputQueue, RawInputEvent,
-    ScriptedInputSource,
+    ScriptedInputSource, TickDeviceObservation,
 };
 pub use replay::{
     DEFAULT_INPUT_WINDOW_PRE_TICKS, DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS,
@@ -71,6 +82,8 @@ struct InputPieSnapshot {
     active_source: InputSourceKind,
     chord_combo: ChordComboRecognizer,
     accessibility: InputAccessibilityLayer,
+    device_tracker: InputDeviceTracker,
+    haptics: HapticController,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -81,6 +94,8 @@ pub struct InputRuntime {
     pub buffer: ActionBuffer,
     pub chord_combo: ChordComboRecognizer,
     pub accessibility: InputAccessibilityLayer,
+    pub device_tracker: InputDeviceTracker,
+    pub haptics: HapticController,
     pub current_snapshot: ActionSnapshot,
     pie_snapshot: Option<InputPieSnapshot>,
 }
@@ -95,6 +110,8 @@ impl InputRuntime {
             buffer: ActionBuffer::new(),
             chord_combo: ChordComboRecognizer::new(),
             accessibility: InputAccessibilityLayer::new(),
+            device_tracker: InputDeviceTracker::new(),
+            haptics: HapticController::new(),
             current_snapshot: ActionSnapshot::default(),
             pie_snapshot: None,
         }
@@ -113,10 +130,42 @@ impl InputRuntime {
     }
 
     pub fn poll_gamepad_backend(&mut self, backend: &mut dyn GamepadBackend) -> usize {
+        for info in backend.connected_gamepads() {
+            self.device_tracker.register_gamepad_info(info);
+        }
         let mut events = Vec::new();
         let count = backend.poll_events(&mut events);
+        for ev in &events {
+            if let RawInputEvent::GamepadConnected { id } = *ev
+                && let Some(info) = backend.gamepad_info(id)
+            {
+                self.device_tracker.register_gamepad_info(info);
+            }
+        }
         self.queue.extend(events);
         count
+    }
+
+    #[must_use]
+    pub const fn active_device(&self) -> ActiveInputDevice {
+        self.device_tracker.active_device()
+    }
+
+    #[must_use]
+    pub const fn prompt_glyph_style(&self) -> PromptGlyphStyle {
+        self.device_tracker.prompt_glyph_style()
+    }
+
+    pub fn submit_haptic(&mut self, tick: u64, command: HapticCommand) {
+        self.haptics.submit(tick, command);
+    }
+
+    pub fn flush_haptics_to_backend(
+        &mut self,
+        backend: &mut dyn GamepadBackend,
+        step_duration_ms: u32,
+    ) {
+        self.haptics.flush_to_backend(backend, step_duration_ms);
     }
 
     pub fn step_fixed_tick(
@@ -124,12 +173,51 @@ impl InputRuntime {
         tick: u64,
         is_first_fixed_tick_in_frame: bool,
     ) -> &ActionSnapshot {
+        self.device_tracker.begin_tick();
         let mut snapshot = self.queue.consume_for_tick(
             tick,
             is_first_fixed_tick_in_frame,
             &self.action_map,
             &mut self.context_stack,
         );
+        for &obs in self.queue.last_tick_observations() {
+            match obs {
+                TickDeviceObservation::KeyboardOrMouseDiscrete => {
+                    self.device_tracker.observe_keyboard_or_mouse_discrete(tick);
+                }
+                TickDeviceObservation::MouseDelta(delta) => {
+                    self.device_tracker.observe_mouse_delta(tick, delta);
+                }
+                TickDeviceObservation::GamepadConnected(id) => {
+                    self.device_tracker.on_gamepad_connected(tick, id);
+                }
+                TickDeviceObservation::GamepadDisconnected {
+                    id,
+                    cleared_buttons,
+                    cleared_axes,
+                } => {
+                    self.device_tracker.on_gamepad_disconnected(
+                        tick,
+                        id,
+                        cleared_buttons,
+                        cleared_axes,
+                    );
+                    self.haptics.on_gamepad_disconnected(tick, id);
+                }
+                TickDeviceObservation::GamepadButton(id) => {
+                    self.device_tracker.observe_gamepad_button(tick, id);
+                }
+                TickDeviceObservation::GamepadAxis { id, value } => {
+                    self.device_tracker.observe_gamepad_axis(tick, id, value);
+                }
+            }
+        }
+        if !self.haptics.is_pristine() {
+            let connected = self.device_tracker.connected_gamepad_ids();
+            let _ = self
+                .haptics
+                .step_tick(tick, self.device_tracker.active_device(), &connected);
+        }
         if !self.accessibility.is_pristine() {
             let focus_lost = self.queue.last_tick_lost_focus();
             self.accessibility.apply_snapshot(&mut snapshot, focus_lost);
@@ -153,6 +241,8 @@ impl InputRuntime {
         self.buffer.clear();
         self.chord_combo.reset_for_pie();
         self.accessibility.reset_for_pie();
+        self.device_tracker.reset_for_pie();
+        self.haptics.reset_for_pie();
         self.context_stack.clear_swallowed();
         self.current_snapshot = ActionSnapshot::default();
         if let Some(ref snapshot) = self.pie_snapshot {
@@ -178,6 +268,12 @@ impl InputRuntime {
         if !self.accessibility.is_pristine() {
             hasher.write_u64(self.accessibility.state_hash_u64());
         }
+        if !self.device_tracker.is_pristine() {
+            hasher.write_u64(self.device_tracker.state_hash_u64());
+        }
+        if !self.haptics.is_pristine() {
+            hasher.write_u64(self.haptics.state_hash_u64());
+        }
         hasher.finish()
     }
 
@@ -195,6 +291,12 @@ impl InputRuntime {
         if !self.accessibility.is_pristine() {
             self.accessibility.write_blake3(&mut hasher);
         }
+        if !self.device_tracker.is_pristine() {
+            self.device_tracker.write_blake3(&mut hasher);
+        }
+        if !self.haptics.is_pristine() {
+            self.haptics.write_blake3(&mut hasher);
+        }
         hasher.finalize()
     }
 }
@@ -211,6 +313,8 @@ impl PieParticipant for InputRuntime {
             active_source: self.queue.active_source(),
             chord_combo: self.chord_combo.clone(),
             accessibility: self.accessibility.clone(),
+            device_tracker: self.device_tracker.clone(),
+            haptics: self.haptics.clone(),
         });
     }
 
@@ -229,6 +333,9 @@ impl PieParticipant for InputRuntime {
             self.chord_combo.reset_for_pie();
             self.accessibility = snapshot.accessibility;
             self.accessibility.reset_for_pie();
+            self.device_tracker = snapshot.device_tracker;
+            self.haptics = snapshot.haptics;
+            self.haptics.reset_for_pie();
         }
     }
 
