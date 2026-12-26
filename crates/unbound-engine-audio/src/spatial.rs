@@ -1,5 +1,7 @@
 use unbound_engine_core::Vec3;
 
+use crate::command::{AttenuationCurve, SpatialAudioParams};
+
 pub const DEFAULT_SPEED_OF_SOUND_MPS: f32 = 343.0;
 
 pub const MIN_SPEED_OF_SOUND_MPS: f32 = 1.0;
@@ -278,5 +280,146 @@ pub fn sanitize_attenuation_rolloff(rolloff: f32) -> f32 {
         rolloff.clamp(MIN_ATTENUATION_ROLLOFF, MAX_ATTENUATION_ROLLOFF)
     } else {
         DEFAULT_ATTENUATION_ROLLOFF
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpatialAttenuationProfile {
+    pub min_distance: f32,
+    pub max_distance: f32,
+    pub curve: AttenuationCurve,
+    pub rolloff: f32,
+}
+
+impl SpatialAttenuationProfile {
+    #[must_use]
+    pub const fn new(
+        min_distance: f32,
+        max_distance: f32,
+        curve: AttenuationCurve,
+        rolloff: f32,
+    ) -> Self {
+        Self {
+            min_distance,
+            max_distance,
+            curve,
+            rolloff,
+        }
+    }
+
+    #[must_use]
+    pub fn has_malformed_params(&self) -> bool {
+        !self.min_distance.is_finite()
+            || !self.max_distance.is_finite()
+            || self.min_distance < 0.0
+            || self.max_distance <= 0.0
+            || self.min_distance >= self.max_distance
+            || !self.rolloff.is_finite()
+            || !(MIN_ATTENUATION_ROLLOFF..=MAX_ATTENUATION_ROLLOFF).contains(&self.rolloff)
+    }
+
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let max_distance = if self.max_distance.is_finite() && self.max_distance > 0.0 {
+            self.max_distance
+        } else {
+            25.0
+        };
+        let min_distance = if self.min_distance.is_finite()
+            && self.min_distance >= 0.0
+            && self.min_distance < max_distance
+        {
+            self.min_distance
+        } else {
+            0.0
+        };
+        Self {
+            min_distance,
+            max_distance,
+            curve: self.curve,
+            rolloff: sanitize_attenuation_rolloff(self.rolloff),
+        }
+    }
+
+    #[must_use]
+    pub fn evaluate_gain(&self, distance: f32) -> f32 {
+        let clean = self.sanitized();
+        clean.curve.compute_gain_with_rolloff(
+            distance,
+            clean.min_distance,
+            clean.max_distance,
+            clean.rolloff,
+        )
+    }
+
+    #[must_use]
+    pub fn to_spatial_params(&self, position: Vec3) -> SpatialAudioParams {
+        let clean = self.sanitized();
+        SpatialAudioParams::new(
+            position,
+            clean.min_distance,
+            clean.max_distance,
+            clean.curve,
+        )
+        .with_rolloff(clean.rolloff)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpatialAttenuationPreset {
+    LinearClose,
+    LinearMedium,
+    LogarithmicVoice,
+    LogarithmicAmbience,
+    InverseCombatSfx,
+    ExplosionFar,
+    CustomRolloff {
+        curve: AttenuationCurve,
+        min_distance: f32,
+        max_distance: f32,
+        rolloff: f32,
+    },
+}
+
+impl SpatialAttenuationPreset {
+    #[must_use]
+    pub fn profile(self) -> SpatialAttenuationProfile {
+        match self {
+            Self::LinearClose => {
+                SpatialAttenuationProfile::new(1.0, 12.0, AttenuationCurve::Linear, 1.0)
+            }
+            Self::LinearMedium => {
+                SpatialAttenuationProfile::new(2.0, 30.0, AttenuationCurve::Linear, 1.0)
+            }
+            Self::LogarithmicVoice => {
+                SpatialAttenuationProfile::new(1.5, 25.0, AttenuationCurve::LogarithmicCutoff, 1.0)
+            }
+            Self::LogarithmicAmbience => {
+                SpatialAttenuationProfile::new(4.0, 60.0, AttenuationCurve::LogarithmicCutoff, 1.0)
+            }
+            Self::InverseCombatSfx => {
+                SpatialAttenuationProfile::new(2.0, 45.0, AttenuationCurve::InverseClamped, 1.25)
+            }
+            Self::ExplosionFar => {
+                SpatialAttenuationProfile::new(6.0, 120.0, AttenuationCurve::Exponential, 0.75)
+            }
+            Self::CustomRolloff {
+                curve,
+                min_distance,
+                max_distance,
+                rolloff,
+            } => SpatialAttenuationProfile::new(min_distance, max_distance, curve, rolloff)
+                .sanitized(),
+        }
+    }
+
+    #[must_use]
+    pub fn evaluate_gain(self, distance: f32) -> f32 {
+        self.profile().evaluate_gain(distance)
+    }
+
+    #[must_use]
+    pub fn to_spatial_params(self, position: Vec3) -> SpatialAudioParams {
+        self.profile().to_spatial_params(position)
     }
 }

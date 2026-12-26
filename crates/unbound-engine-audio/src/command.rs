@@ -3,9 +3,15 @@ use std::path::{Path, PathBuf};
 use unbound_engine_core::Vec3;
 
 use crate::bus::AudioBus;
+use crate::ducking::BusDuckingRule;
+use crate::occlusion::OcclusionPreset;
 use crate::priority_group::PriorityGroupPolicy;
 use crate::reverb::ReverbZone;
-use crate::spatial::sanitize_attenuation_rolloff;
+use crate::snapshot::MixerSnapshotPreset;
+use crate::spatial::{
+    DEFAULT_ATTENUATION_ROLLOFF, MAX_ATTENUATION_ROLLOFF, MIN_ATTENUATION_ROLLOFF,
+    SpatialAttenuationPreset, sanitize_attenuation_rolloff,
+};
 use crate::synth::SfxPatch;
 
 pub const STATIC_SFX_MAX_SECS: f32 = 5.0;
@@ -190,7 +196,7 @@ impl AttenuationCurve {
                 ratio.powf(-clean_rolloff)
             }
             Self::LogarithmicCutoff => {
-                let k = 9.0_f32;
+                let k = 9.0_f32 * clean_rolloff;
                 1.0 - (1.0 + k * normalized).ln() / (1.0 + k).ln()
             }
         };
@@ -215,6 +221,7 @@ pub struct SpatialAudioParams {
     pub min_distance: f32,
     pub max_distance: f32,
     pub curve: AttenuationCurve,
+    pub rolloff: f32,
 }
 
 impl SpatialAudioParams {
@@ -230,7 +237,19 @@ impl SpatialAudioParams {
             min_distance,
             max_distance,
             curve,
+            rolloff: DEFAULT_ATTENUATION_ROLLOFF,
         }
+    }
+
+    #[must_use]
+    pub const fn with_rolloff(mut self, rolloff: f32) -> Self {
+        self.rolloff = rolloff;
+        self
+    }
+
+    #[must_use]
+    pub fn from_preset(position: Vec3, preset: SpatialAttenuationPreset) -> Self {
+        preset.to_spatial_params(position)
     }
 
     #[must_use]
@@ -255,6 +274,8 @@ impl SpatialAudioParams {
             || self.min_distance < 0.0
             || self.max_distance <= 0.0
             || self.min_distance >= self.max_distance
+            || !self.rolloff.is_finite()
+            || !(MIN_ATTENUATION_ROLLOFF..=MAX_ATTENUATION_ROLLOFF).contains(&self.rolloff)
     }
 
     #[must_use]
@@ -276,6 +297,7 @@ impl SpatialAudioParams {
             min_distance,
             max_distance: self.max_distance,
             curve: self.curve,
+            rolloff: sanitize_attenuation_rolloff(self.rolloff),
         })
     }
 
@@ -286,9 +308,12 @@ impl SpatialAudioParams {
         if distance >= clean.max_distance {
             return None;
         }
-        let gain = clean
-            .curve
-            .compute_gain(distance, clean.min_distance, clean.max_distance);
+        let gain = clean.curve.compute_gain_with_rolloff(
+            distance,
+            clean.min_distance,
+            clean.max_distance,
+            clean.rolloff,
+        );
         if !gain.is_finite() || gain <= 0.0 {
             None
         } else {
@@ -732,8 +757,24 @@ impl AudioPlayRequest {
     }
 
     #[must_use]
+    pub fn with_attenuation_preset(
+        mut self,
+        position: Vec3,
+        preset: SpatialAttenuationPreset,
+    ) -> Self {
+        self.spatial = Some(preset.to_spatial_params(position));
+        self
+    }
+
+    #[must_use]
     pub const fn with_occlusion(mut self, occlusion: AudioOcclusionParams) -> Self {
         self.occlusion = Some(occlusion);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_occlusion_preset(mut self, preset: OcclusionPreset) -> Self {
+        self.occlusion = Some(preset.to_occlusion_params());
         self
     }
 
@@ -797,6 +838,20 @@ pub enum AudioCommand {
     DeactivateBusSnapshot {
         name: String,
         transition_secs: f32,
+    },
+    ActivateMixerPreset {
+        preset: MixerSnapshotPreset,
+        transition_secs: f32,
+    },
+    DeactivateMixerPreset {
+        preset: MixerSnapshotPreset,
+        transition_secs: f32,
+    },
+    RegisterDuckingRule(BusDuckingRule),
+    RemoveDuckingRule(String),
+    TriggerBusDucking {
+        rule_name: String,
+        hold_override_secs: Option<f32>,
     },
     RegisterPriorityGroup(PriorityGroupPolicy),
     RemovePriorityGroup(String),

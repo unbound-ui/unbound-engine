@@ -1,9 +1,117 @@
 use unbound_engine_core::{Blake3Hasher, PieParticipant, Vec3};
 
 use crate::command::{
-    DEFAULT_OCCLUDED_LPF_CUTOFF_HZ, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ,
-    MIN_LPF_CUTOFF_HZ,
+    AudioOcclusionParams, DEFAULT_OCCLUDED_LPF_CUTOFF_HZ, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+    MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OcclusionPreset {
+    Clear,
+    LightFoliage,
+    GlassWindow,
+    WoodDoor,
+    ConcreteWall,
+    HeavyMetal,
+    UnderwaterMuffled,
+}
+
+impl OcclusionPreset {
+    pub const ALL: [Self; 7] = [
+        Self::Clear,
+        Self::LightFoliage,
+        Self::GlassWindow,
+        Self::WoodDoor,
+        Self::ConcreteWall,
+        Self::HeavyMetal,
+        Self::UnderwaterMuffled,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clear => "clear",
+            Self::LightFoliage => "light_foliage",
+            Self::GlassWindow => "glass_window",
+            Self::WoodDoor => "wood_door",
+            Self::ConcreteWall => "concrete_wall",
+            Self::HeavyMetal => "heavy_metal",
+            Self::UnderwaterMuffled => "underwater_muffled",
+        }
+    }
+
+    #[must_use]
+    pub const fn obstacle_occlusion_factor(self) -> f32 {
+        match self {
+            Self::Clear => 0.0,
+            Self::LightFoliage => 0.25,
+            Self::GlassWindow => 0.55,
+            Self::WoodDoor => 0.65,
+            Self::ConcreteWall => 0.85,
+            Self::HeavyMetal => 0.92,
+            Self::UnderwaterMuffled => 0.80,
+        }
+    }
+
+    #[must_use]
+    pub const fn to_occlusion_params(self) -> AudioOcclusionParams {
+        match self {
+            Self::Clear => AudioOcclusionParams::clear(),
+            Self::LightFoliage => AudioOcclusionParams {
+                occlusion: 0.25,
+                min_gain_scale: 0.65,
+                unoccluded_lpf_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                occluded_lpf_hz: 6_500.0,
+                curve_exponent: 1.2,
+            },
+            Self::GlassWindow => AudioOcclusionParams {
+                occlusion: 0.55,
+                min_gain_scale: 0.35,
+                unoccluded_lpf_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                occluded_lpf_hz: 2_200.0,
+                curve_exponent: 1.4,
+            },
+            Self::WoodDoor => AudioOcclusionParams {
+                occlusion: 0.65,
+                min_gain_scale: 0.30,
+                unoccluded_lpf_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                occluded_lpf_hz: 1_500.0,
+                curve_exponent: 1.5,
+            },
+            Self::ConcreteWall => AudioOcclusionParams {
+                occlusion: 0.85,
+                min_gain_scale: 0.15,
+                unoccluded_lpf_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                occluded_lpf_hz: 700.0,
+                curve_exponent: 1.7,
+            },
+            Self::HeavyMetal => AudioOcclusionParams {
+                occlusion: 0.92,
+                min_gain_scale: 0.10,
+                unoccluded_lpf_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                occluded_lpf_hz: 450.0,
+                curve_exponent: 1.8,
+            },
+            Self::UnderwaterMuffled => AudioOcclusionParams {
+                occlusion: 0.80,
+                min_gain_scale: 0.45,
+                unoccluded_lpf_hz: DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                occluded_lpf_hz: 600.0,
+                curve_exponent: 1.3,
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn evaluate_gain_scale(self) -> f32 {
+        self.to_occlusion_params().evaluate_gain_scale()
+    }
+
+    #[must_use]
+    pub fn evaluate_lpf_cutoff_hz(self) -> f32 {
+        self.to_occlusion_params().evaluate_lpf_cutoff_hz()
+    }
+}
 
 pub const DEFAULT_OCCLUSION_SOLVER_ATTACK_SECS: f32 = 0.06;
 
