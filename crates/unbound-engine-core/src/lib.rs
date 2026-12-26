@@ -56,10 +56,12 @@ pub use events::{
 };
 pub use flags::EntityFlags;
 pub use flamegraph::{
-    DEFAULT_FLAMEGRAPH_LAST_N_FRAMES, DEFAULT_TOP_K_HOTSPOTS, FlameFrameNode, FlameFrameTree,
-    FlamegraphQuery, FlamegraphReport, FoldedStackEntry, HotspotEntry, MetricBudgetEvaluation,
-    build_flamegraph_report, evaluate_report_budgets, export_folded_stacks,
-    format_folded_stacks_text,
+    ChromeTraceExportConfig, ChromeTraceExportStats, DEFAULT_CHROME_TRACE_LAST_N_FRAMES,
+    DEFAULT_CHROME_TRACE_MAX_BYTES, DEFAULT_FLAMEGRAPH_LAST_N_FRAMES, DEFAULT_TOP_K_HOTSPOTS,
+    FlameFrameNode, FlameFrameTree, FlamegraphQuery, FlamegraphReport, FoldedStackEntry,
+    HotspotEntry, MetricBudgetEvaluation, build_flamegraph_report, evaluate_report_budgets,
+    export_chrome_trace_json, export_folded_stacks, format_folded_stacks_text,
+    write_chrome_trace_json, write_folded_stacks_text, write_frame_folded_stacks_zero_alloc,
 };
 pub use fsm::{
     DEFAULT_FSM_TRACE_CAPACITY, FsmError, FsmEvent, FsmState, GuardFn, StateHookFn, StateMachine,
@@ -99,8 +101,9 @@ pub use profiler::{
     DEFAULT_FRAME_BUDGET_US, DEFAULT_MAX_INTERNED_NAMES, DEFAULT_MAX_SPANS_PER_FRAME,
     DEFAULT_MAX_SPIKE_FRAMES, DEFAULT_MAX_TOTAL_SPANS, DEFAULT_TRACE_RING_FRAMES,
     DeterministicMockClock, FrameRecordMeta, FrameRingConfig, FrameSpanRingBuffer, MAX_SPAN_DEPTH,
-    NoopSpanGuard, ProfilerDiagnostics, SpanCategory, SpanRecord, SpanToken, SpikeDetectionConfig,
-    SpikeFrame, SpikeReason, TelemetryClock, detect_spike_frames, stage_from_id, stage_to_id,
+    NoopSpanGuard, NoopTelemetrySink, ProfilerDiagnostics, SpanCategory, SpanRecord, SpanToken,
+    SpikeDetectionConfig, SpikeFrame, SpikeReason, TelemetryClock, detect_spike_frames,
+    stage_from_id, stage_to_id,
 };
 pub use resources::Resources;
 pub use rng::DeterministicRng;

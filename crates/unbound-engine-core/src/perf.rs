@@ -643,4 +643,173 @@ mod tests {
         assert_eq!(parsed.warn_regression_pct, 25);
         assert_eq!(parsed.fail_regression_pct, 50);
     }
+
+    #[test]
+    fn evaluate_budget_boundary_thresholds_and_precedence() {
+        let baseline = PerfBudgetBaseline {
+            metric_name: "frame.total".to_owned(),
+            baseline_p95_us: 1_000,
+            hard_max_p95_us: 2_000,
+            warn_regression_pct: 25,
+            fail_regression_pct: 50,
+        };
+
+        let sample = |p95_us| PerfPercentiles {
+            sample_count: 10,
+            p50_us: p95_us,
+            p95_us,
+            p99_us: p95_us,
+            max_us: p95_us,
+        };
+
+        // Faster or equal to baseline -> Pass.
+        assert!(evaluate_budget(&sample(800), &baseline).is_pass());
+        assert!(evaluate_budget(&sample(1_000), &baseline).is_pass());
+
+        // Exactly at warn_regression_pct (25% -> 1250us) -> Pass (strict > comparison).
+        assert!(evaluate_budget(&sample(1_250), &baseline).is_pass());
+
+        // Just above warn threshold (1251us -> 25.1%) -> Warn.
+        match evaluate_budget(&sample(1_251), &baseline) {
+            BudgetVerdict::Warn { regression_pct } => {
+                assert!((regression_pct - 25.1).abs() < 1e-6);
+            }
+            other => panic!("expected Warn, got {other:?}"),
+        }
+
+        // Exactly at fail_regression_pct (50% -> 1500us) -> Warn.
+        match evaluate_budget(&sample(1_500), &baseline) {
+            BudgetVerdict::Warn { regression_pct } => {
+                assert!((regression_pct - 50.0).abs() < 1e-6);
+            }
+            other => panic!("expected Warn at exact fail boundary, got {other:?}"),
+        }
+
+        // Just above fail threshold (1501us -> 50.1%) -> Fail.
+        assert!(evaluate_budget(&sample(1_501), &baseline).is_fail());
+
+        // Hard max takes precedence even when relative regression is within warn/fail limits.
+        let hard_capped = PerfBudgetBaseline {
+            metric_name: "hard_cap".to_owned(),
+            baseline_p95_us: 1_900,
+            hard_max_p95_us: 2_000,
+            warn_regression_pct: 25,
+            fail_regression_pct: 50,
+        };
+        assert!(evaluate_budget(&sample(2_000), &hard_capped).is_pass());
+        assert!(evaluate_budget(&sample(2_001), &hard_capped).is_fail());
+
+        // Zero baseline: 0 passes, any positive value fails.
+        let zero_base = PerfBudgetBaseline::new("zero_base", 0, 100);
+        assert!(evaluate_budget(&sample(0), &zero_base).is_pass());
+        assert!(evaluate_budget(&sample(1), &zero_base).is_fail());
+
+        // Fail takes precedence when warn_regression_pct > fail_regression_pct.
+        let inverted = PerfBudgetBaseline {
+            metric_name: "inverted".to_owned(),
+            baseline_p95_us: 1_000,
+            hard_max_p95_us: 5_000,
+            warn_regression_pct: 40,
+            fail_regression_pct: 20,
+        };
+        assert!(evaluate_budget(&sample(1_201), &inverted).is_fail());
+
+        // Large values do not overflow intermediate u128 arithmetic.
+        let huge = PerfBudgetBaseline {
+            metric_name: "huge".to_owned(),
+            baseline_p95_us: u64::MAX / 2,
+            hard_max_p95_us: u64::MAX,
+            warn_regression_pct: 25,
+            fail_regression_pct: 50,
+        };
+        assert!(evaluate_budget(&sample(u64::MAX), &huge).is_fail());
+    }
+
+    #[test]
+    fn alloc_snapshot_and_budget_report_boundaries() {
+        let before = AllocSnapshot::new(10, 1_024);
+        let after = AllocSnapshot::new(15, 2_048);
+        let delta = after.delta_since(before);
+        assert_eq!(delta, AllocSnapshot::new(5, 1_024));
+
+        // Reversed snapshots saturate cleanly to zero instead of underflowing.
+        assert_eq!(before.delta_since(after), AllocSnapshot::new(0, 0));
+
+        let zero_ok = AllocBudgetReport::new("hot_loop", 0, 0, 0);
+        assert!(zero_ok.is_within_budget());
+
+        let exact_ok = AllocBudgetReport::from_snapshots("step", before, after, 5);
+        assert_eq!(exact_ok.alloc_count, 5);
+        assert_eq!(exact_ok.alloc_bytes, 1_024);
+        assert!(exact_ok.is_within_budget());
+
+        let exceeded = AllocBudgetReport::from_snapshots("step", before, after, 4);
+        assert!(!exceeded.is_within_budget());
+    }
+
+    #[test]
+    fn perf_baseline_ron_roundtrip_and_error_cases() {
+        let original = PerfBudgetBaseline {
+            metric_name: "stage.\"Fixed\"\\path\n\t".to_owned(),
+            baseline_p95_us: 1_234,
+            hard_max_p95_us: 5_678,
+            warn_regression_pct: 15,
+            fail_regression_pct: 35,
+        };
+        let encoded = original.to_ron_string();
+        let decoded = PerfBudgetBaseline::from_ron_str(&encoded).expect("roundtrip ron");
+        assert_eq!(decoded, original);
+
+        // Block comments and trailing commas are supported.
+        let commented = r#"
+            /* header comment */
+            (
+                metric_name: "frame.total", /* inline */
+                baseline_p95_us: 1000,
+                hard_max_p95_us: 2000,
+                warn_regression_pct: 10,
+                fail_regression_pct: 20,
+            )
+        "#;
+        let parsed = PerfBudgetBaseline::from_ron_str(commented).expect("block comments");
+        assert_eq!(parsed.warn_regression_pct, 10);
+        assert_eq!(parsed.fail_regression_pct, 20);
+
+        // Invalid inputs return structured parse errors without panicking.
+        let invalid_cases = [
+            r#"(metric_name: "a", baseline_p95_us: 1)"#,
+            r#"(metric_name: "a", metric_name: "b", baseline_p95_us: 1, hard_max_p95_us: 2)"#,
+            r#"(metric_name: "a", baseline_p95_us: 1, hard_max_p95_us: 2, unknown: 3)"#,
+            r#"(metric_name: "\q", baseline_p95_us: 1, hard_max_p95_us: 2)"#,
+            "/* unterminated",
+            r#"(metric_name: "a", baseline_p95_us: 1, hard_max_p95_us: 2) trailing"#,
+            r#"(metric_name: "a", baseline_p95_us: 1, hard_max_p95_us: 2, warn_regression_pct: 4294967296)"#,
+        ];
+        for raw in invalid_cases {
+            assert!(
+                PerfBudgetBaseline::from_ron_str(raw).is_err(),
+                "expected error for invalid RON: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn sim_perf_recorder_nearest_rank_determinism() {
+        let mut rec_a = SimPerfRecorder::with_capacity(100);
+        let mut rec_b = SimPerfRecorder::with_capacity(100);
+        for v in 1..=100u64 {
+            rec_a.record_sample_us(v * 10);
+        }
+        for v in (1..=100u64).rev() {
+            rec_b.record_sample_us(v * 10);
+        }
+        let pct_a = rec_a.percentiles();
+        let pct_b = rec_b.percentiles();
+        assert_eq!(pct_a, pct_b);
+        assert_eq!(pct_a.sample_count, 100);
+        assert_eq!(pct_a.p50_us, 500);
+        assert_eq!(pct_a.p95_us, 950);
+        assert_eq!(pct_a.p99_us, 990);
+        assert_eq!(pct_a.max_us, 1_000);
+    }
 }

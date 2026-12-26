@@ -1,11 +1,14 @@
 use std::collections::BTreeSet;
 
 use unbound_engine_core::{
-    AllocSnapshot, Blake3Hasher, DeterministicMockClock, DeterministicRng, EngineApp, Entity,
-    FlamegraphQuery, FoldedStackEntry, FrameRingConfig, FrameSpanRingBuffer, MAX_SPAN_DEPTH,
-    NoopSpanGuard, PerfBudgetBaseline, SpanCategory, SpikeDetectionConfig, SpikeReason, Stage,
-    TelemetryClock, Transform, Vec3, build_flamegraph_report, detect_spike_frames,
-    evaluate_report_budgets, export_folded_stacks, format_folded_stacks_text, hash_rng_clock,
+    AllocBudgetReport, AllocSnapshot, Blake3Hasher, ChromeTraceExportConfig,
+    DeterministicMockClock, DeterministicRng, EngineApp, Entity, FlamegraphQuery, FoldedStackEntry,
+    FrameRingConfig, FrameSpanRingBuffer, MAX_SPAN_DEPTH, NoopSpanGuard, NoopTelemetrySink,
+    PerfBudgetBaseline, PerfPercentiles, SpanCategory, SpikeDetectionConfig, SpikeReason, Stage,
+    TelemetryClock, Transform, Vec3, build_flamegraph_report, detect_spike_frames, evaluate_budget,
+    evaluate_report_budgets, export_chrome_trace_json, export_folded_stacks,
+    format_folded_stacks_text, hash_rng_clock, profile_frame_mark, profile_scope,
+    write_chrome_trace_json, write_folded_stacks_text, write_frame_folded_stacks_zero_alloc,
 };
 
 #[test]
@@ -544,4 +547,257 @@ fn ring_buffer_overflow_per_frame_cap_and_total_span_eviction() {
     let frames = ring.completed_frames();
     assert_eq!(frames[0].frame_index, 2);
     assert_eq!(frames[1].frame_index, 3);
+}
+
+#[test]
+fn noop_profiler_zst_and_macros_have_zero_overhead_and_no_arg_eval() {
+    assert_eq!(std::mem::size_of::<NoopSpanGuard>(), 0);
+    assert_eq!(std::mem::align_of::<NoopSpanGuard>(), 1);
+    assert_eq!(std::mem::size_of::<NoopTelemetrySink>(), 0);
+    assert_eq!(std::mem::align_of::<NoopTelemetrySink>(), 1);
+
+    let mut side_effect = 0u32;
+    let allocs = super::measure_thread_allocations(|| {
+        let mut sink = NoopTelemetrySink::NEW;
+        for frame_idx in 1..=64u64 {
+            let fg = sink.begin_frame(frame_idx, frame_idx, frame_idx * 16_000_000);
+            profile_scope!(SpanCategory::Physics, {
+                side_effect += 1;
+                "never_evaluated"
+            });
+            profile_scope!(
+                SpanCategory::System,
+                {
+                    side_effect += 1;
+                    "never_evaluated_with_tick"
+                },
+                tick = {
+                    side_effect += 1;
+                    frame_idx
+                }
+            );
+            let sg = sink.enter_span(
+                "noop_sys",
+                SpanCategory::System,
+                Some(Stage::Update),
+                frame_idx,
+                0,
+                AllocSnapshot::default(),
+            );
+            sg.finish();
+            sink.end_frame(frame_idx * 16_000_000 + 1_000, 1, false);
+            fg.finish();
+            profile_frame_mark!();
+        }
+    });
+
+    assert_eq!(side_effect, 0);
+    assert_eq!(allocs, 0);
+}
+
+#[test]
+fn zero_alloc_folded_stack_and_chrome_trace_export_into_preallocated_buffers() {
+    let mut ring = FrameSpanRingBuffer::new(FrameRingConfig {
+        max_frames: 8,
+        max_spans_per_frame: 32,
+        max_total_spans: 256,
+        max_interned_names: 32,
+    });
+
+    for frame_idx in 1..=4u64 {
+        let base = frame_idx * 16_667_000;
+        ring.begin_frame(frame_idx, frame_idx, base);
+        let stage_tok = ring
+            .enter_span(
+                "FixedUpdate",
+                SpanCategory::Stage,
+                Some(Stage::FixedUpdate),
+                frame_idx,
+                base,
+                AllocSnapshot::default(),
+            )
+            .expect("stage span");
+        let phys_tok = ring
+            .enter_span(
+                "physics_fixed_step",
+                SpanCategory::Physics,
+                Some(Stage::FixedUpdate),
+                frame_idx,
+                base + 50_000,
+                AllocSnapshot::default(),
+            )
+            .expect("physics span");
+        ring.record_span(
+            "rapier_step",
+            SpanCategory::Physics,
+            Some(Stage::FixedUpdate),
+            frame_idx,
+            base + 100_000,
+            1_250_500,
+            AllocSnapshot::new(0, 0),
+        );
+        ring.exit_span(phys_tok, base + 2_000_000, AllocSnapshot::new(0, 0));
+        ring.exit_span(stage_tok, base + 2_100_000, AllocSnapshot::default());
+        ring.end_frame(base + 3_000_000, 1, false);
+    }
+
+    let frames = ring.completed_frames();
+    let entries = export_folded_stacks(&ring, &FlamegraphQuery::default());
+
+    let mut folded_entries_buf = String::with_capacity(4 * 1024);
+    let mut frame_folded_buf = String::with_capacity(4 * 1024);
+    let mut chrome_trace_buf = String::with_capacity(64 * 1024);
+    let trace_cfg = ChromeTraceExportConfig::default();
+
+    let allocs = super::measure_thread_allocations(|| {
+        write_folded_stacks_text(&entries, &mut folded_entries_buf)
+            .expect("write_folded_stacks_text");
+        write_frame_folded_stacks_zero_alloc(
+            &ring,
+            &frames[0],
+            MAX_SPAN_DEPTH,
+            &mut frame_folded_buf,
+        )
+        .expect("write_frame_folded_stacks_zero_alloc");
+        let stats = write_chrome_trace_json(&ring, &trace_cfg, &mut chrome_trace_buf)
+            .expect("write_chrome_trace_json");
+        assert!(!stats.truncated);
+        assert_eq!(stats.exported_frames, 4);
+        assert_eq!(stats.bytes_written, chrome_trace_buf.len());
+    });
+
+    assert_eq!(
+        allocs, 0,
+        "folded-stack and Chrome Trace JSON writers must perform zero heap allocations"
+    );
+    assert!(folded_entries_buf.contains("Frame;FixedUpdate;physics_fixed_step;rapier_step 5002\n"));
+    assert!(frame_folded_buf.contains("Frame;FixedUpdate;physics_fixed_step;rapier_step 1250\n"));
+    assert!(chrome_trace_buf.starts_with("{\"displayTimeUnit\":\"ms\",\"metadata\":{"));
+    assert!(chrome_trace_buf.ends_with("]}"));
+    assert!(chrome_trace_buf.contains("\"dur\":1250.5"));
+}
+
+#[test]
+fn ring_buffer_wraparound_stress_and_depth_limit_determinism() {
+    let run_capture = || {
+        let mut ring = FrameSpanRingBuffer::new(FrameRingConfig {
+            max_frames: 8,
+            max_spans_per_frame: 128,
+            max_total_spans: 512,
+            max_interned_names: 32,
+        });
+        let mut stale_first_frame = None;
+
+        for frame_idx in 1..=120u64 {
+            let base = frame_idx * 16_000_000;
+            ring.begin_frame(frame_idx, frame_idx * 2, base);
+
+            // Every 30th frame exercises deep nesting beyond MAX_SPAN_DEPTH.
+            if frame_idx % 30 == 0 {
+                let mut first_tok = None;
+                for depth in 0..(MAX_SPAN_DEPTH + 3) {
+                    let tok = ring.enter_span(
+                        "deep_chain",
+                        SpanCategory::Custom,
+                        Some(Stage::Update),
+                        frame_idx * 2,
+                        base + (depth as u64) * 1_000,
+                        AllocSnapshot::default(),
+                    );
+                    if first_tok.is_none() {
+                        first_tok = tok;
+                    }
+                }
+                if let Some(tok) = first_tok {
+                    ring.exit_span(tok, base + 500_000, AllocSnapshot::default());
+                }
+            } else {
+                ring.record_span(
+                    "physics_fixed_step",
+                    SpanCategory::Physics,
+                    Some(Stage::FixedUpdate),
+                    frame_idx * 2,
+                    base + 100_000,
+                    1_500_000,
+                    AllocSnapshot::default(),
+                );
+            }
+
+            ring.end_frame(base + 2_000_000, 1, false);
+            if frame_idx == 1 {
+                stale_first_frame = ring.completed_frames().into_iter().next();
+            }
+        }
+
+        let stale = stale_first_frame.expect("frame 1 captured");
+        assert!(!ring.is_frame_live(&stale));
+        assert!(ring.frame_spans(&stale).is_empty());
+
+        let (trace_json, trace_stats) =
+            export_chrome_trace_json(&ring, &ChromeTraceExportConfig::default());
+        let report = build_flamegraph_report(
+            &ring,
+            &FlamegraphQuery {
+                include_frame_trees: true,
+                max_depth: 6,
+                ..FlamegraphQuery::default()
+            },
+        );
+        (ring.diagnostics(), trace_json, trace_stats, report)
+    };
+
+    let (diag_a, trace_a, stats_a, report_a) = run_capture();
+    let (diag_b, trace_b, stats_b, report_b) = run_capture();
+
+    assert_eq!(diag_a, diag_b);
+    assert_eq!(trace_a, trace_b);
+    assert_eq!(stats_a, stats_b);
+    assert_eq!(report_a.folded_stacks, report_b.folded_stacks);
+    assert_eq!(report_a.frames, report_b.frames);
+    assert_eq!(diag_a.captured_frames, 8);
+    assert_eq!(diag_a.evicted_frames, 112);
+    assert_eq!(diag_a.max_depth_truncated, 16); // 4 frames * 4 truncated spans
+    assert_eq!(report_a.frame_index_range, Some((113, 120)));
+}
+
+#[test]
+fn perf_budget_and_alloc_budget_regression_boundaries() {
+    let baseline = PerfBudgetBaseline::from_ron_str(
+        r#"
+        PerfBudgetBaseline(
+            metric_name: "system.physics_fixed_step",
+            baseline_p95_us: 4_000,
+            hard_max_p95_us: 6_500,
+            warn_regression_pct: 25,
+            fail_regression_pct: 50,
+        )
+        "#,
+    )
+    .expect("parse baseline");
+
+    let mk = |p95_us| PerfPercentiles {
+        sample_count: 32,
+        p50_us: p95_us / 2,
+        p95_us,
+        p99_us: p95_us,
+        max_us: p95_us,
+    };
+
+    // Exact boundary transitions: 5000 -> Pass, 5001 -> Warn, 6000 -> Warn, 6001 -> Fail.
+    assert!(evaluate_budget(&mk(5_000), &baseline).is_pass());
+    assert!(evaluate_budget(&mk(5_001), &baseline).is_warn());
+    assert!(evaluate_budget(&mk(6_000), &baseline).is_warn());
+    assert!(evaluate_budget(&mk(6_001), &baseline).is_fail());
+
+    let before = AllocSnapshot::new(100, 8_192);
+    let after_ok = AllocSnapshot::new(100, 8_192);
+    let after_bad = AllocSnapshot::new(101, 8_256);
+
+    assert!(
+        AllocBudgetReport::from_snapshots("ring_hot_path", before, after_ok, 0).is_within_budget()
+    );
+    assert!(
+        !AllocBudgetReport::from_snapshots("ring_hot_path", before, after_bad, 0)
+            .is_within_budget()
+    );
 }
