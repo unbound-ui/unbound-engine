@@ -338,7 +338,8 @@ fn t2_dual_run_bitwise_determinism_and_plugin_integration() {
     let asset = build_combat_locomotion_graph();
 
     let run_simulation = || {
-        let mut app = EngineApp::new(FixedTimestepClock::new(1.0 / 60.0));
+        let fixed_dt = 1.0 / 60.0;
+        let mut app = EngineApp::with_clock(FixedTimestepClock::new(fixed_dt, 0.25));
         app.add_plugin(AnimationPlugin);
 
         let rt = AnimGraphRuntime::from_asset(&asset, &skeleton).expect("valid runtime");
@@ -347,6 +348,7 @@ fn t2_dual_run_bitwise_determinism_and_plugin_integration() {
             .with_root_motion(RootMotionConfig::new(0))
             .with_anim_graph(rt);
         let entity = app.world_mut().spawn((Transform::default(), anim_skel));
+        app.initialize();
 
         let mut all_events: Vec<EntityAnimationEvent> = Vec::new();
         let mut hashes: Vec<[u8; 32]> = Vec::new();
@@ -369,10 +371,11 @@ fn t2_dual_run_bitwise_determinism_and_plugin_integration() {
                     _ => {}
                 }
             }
-            app.step_fixed_update();
+            app.step_frame(fixed_dt);
             let evs: Vec<EntityAnimationEvent> = app
                 .events()
                 .read::<EntityAnimationEvent>()
+                .into_iter()
                 .cloned()
                 .collect();
             all_events.extend(evs);
@@ -705,15 +708,16 @@ fn t2_angp_time_machine_seek_and_step_bitwise_equivalence() {
     assert_eq!(participant.state_hash(), p_hash_before);
 
     // World snapshot roundtrip with AnimatedSkeleton::with_anim_graph.
-    let mut app = EngineApp::new(FixedTimestepClock::new(dt));
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(dt, 0.5));
     app.add_plugin(AnimationPlugin);
     let player = AnimationPlayer::new(clips.clone());
     let anim_skel = AnimatedSkeleton::new(skeleton, player).with_anim_graph(rt);
     app.world_mut().spawn((Transform::default(), anim_skel));
-    app.step_fixed_update();
+    app.initialize();
+    app.step_frame(dt);
     let world_hash_before = animation_world_state_hash_blake3(app.world());
     let world_blob = capture_animation_world_snapshot_blob(app.world());
-    app.step_fixed_update();
+    app.step_frame(dt);
     assert_ne!(
         animation_world_state_hash_blake3(app.world()),
         world_hash_before
