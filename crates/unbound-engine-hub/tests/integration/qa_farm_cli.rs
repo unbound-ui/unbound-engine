@@ -3,8 +3,10 @@ use std::path::Path;
 
 use unbound_engine_core::{LayeredWorldHash, blake3_hash, hash_to_hex};
 use unbound_engine_hub::{
-    CRASH_BUNDLE_DIR_NAME, CRASH_DIAGNOSTIC_FILE_NAME, EXIT_QA_FARM_CONFIG_INVALID,
-    EXIT_QA_FARM_MATRIX_FAILED, HubError, run_hub_args,
+    BISECT_REPORT_JSON_FILE_NAME, BISECT_REPORT_MD_FILE_NAME, CRASH_BUNDLE_DIR_NAME,
+    CRASH_DIAGNOSTIC_FILE_NAME, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID,
+    EXIT_QA_FARM_MATRIX_FAILED, HubError, MINIMAL_REPRO_SLICE_FILE_NAME, MinimalReproSlice,
+    run_hub_args,
 };
 use unbound_engine_input::{
     ActionId, ActionSnapshot, ActionValue, DigitalState, InputSourceKind, ReplayHeader,
@@ -742,4 +744,371 @@ QaFarmManifest(
             .unwrap(),
         "physics"
     );
+    let bisect_summary = desync_entry
+        .get("bisect")
+        .unwrap()
+        .as_object()
+        .expect("desync triage should automatically attach headless bisect summary");
+    assert_eq!(
+        bisect_summary
+            .get("first_divergent_tick")
+            .unwrap()
+            .as_u64()
+            .unwrap(),
+        10
+    );
+    assert_eq!(
+        bisect_summary
+            .get("first_divergent_subsystem")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        "physics"
+    );
+    assert!(
+        bisect_summary
+            .get("verified_repro")
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
+    let slice_digest = bisect_summary
+        .get("slice_digest")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(slice_digest.len(), 64);
+    let slice_path = bisect_summary
+        .get("minimal_repro_slice_path")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let slice_raw = fs::read_to_string(slice_path).expect("read auto-exported minimal repro slice");
+    let slice = MinimalReproSlice::from_json_str(&slice_raw).expect("parse minimal repro slice");
+    slice
+        .verify_integrity()
+        .expect("auto-exported minimal repro slice must pass integrity check");
+}
+
+#[test]
+fn qa_farm_bisect_cli_pinpoints_tick_exports_verified_slice_and_markdown() {
+    let tmp = TempDir::new("qa-farm-bisect-cli");
+    let expected_path = tmp.path().join("baseline.replay");
+    let actual_path = tmp.path().join("diverged.replay");
+    let matched_path = tmp.path().join("matched.replay");
+
+    let expected_bytes = build_replay_bytes(77, "arena_physics", 100, None);
+    let diverged_bytes = build_replay_bytes(77, "arena_physics", 100, Some(40));
+    fs::write(&expected_path, &expected_bytes).expect("write expected");
+    fs::write(&actual_path, &diverged_bytes).expect("write diverged");
+    fs::write(&matched_path, &expected_bytes).expect("write matched");
+
+    let out_dir = tmp.path().join("bisect-out");
+    let out = run_hub_args([
+        "qa-farm",
+        "bisect",
+        "--expected",
+        expected_path.to_str().expect("utf8"),
+        "--actual",
+        actual_path.to_str().expect("utf8"),
+        "--out-dir",
+        out_dir.to_str().expect("utf8"),
+        "--scenario",
+        "arena_physics",
+        "--seed",
+        "77",
+        "--pre-ticks",
+        "20",
+        "--post-ticks",
+        "5",
+        "--json",
+    ])
+    .expect("qa-farm bisect should succeed");
+
+    let parsed = parse_json(&out);
+    let root = parsed.as_object().expect("bisect root object");
+    assert!(root.get("diverged").unwrap().as_bool().unwrap());
+    assert!(root.get("verified_repro").unwrap().as_bool().unwrap());
+    assert!(!root.get("flaky_or_unverified").unwrap().as_bool().unwrap());
+    let slice_digest = root.get("slice_digest").unwrap().as_str().unwrap();
+    assert_eq!(slice_digest.len(), 64);
+
+    let report = root.get("report").unwrap().as_object().unwrap();
+    assert_eq!(
+        report
+            .get("first_divergent_tick")
+            .unwrap()
+            .as_u64()
+            .unwrap(),
+        40
+    );
+    assert_eq!(
+        report
+            .get("first_divergent_subsystem")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        "physics"
+    );
+    let input_window = report.get("input_window").unwrap().as_array().unwrap();
+    assert_eq!(input_window.len(), 6);
+
+    let verification = root.get("verification").unwrap().as_object().unwrap();
+    assert!(verification.get("reproduced").unwrap().as_bool().unwrap());
+    assert!(
+        verification
+            .get("matches_expected_tick")
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        verification
+            .get("matches_expected_subsystem")
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
+
+    assert!(out_dir.join(BISECT_REPORT_JSON_FILE_NAME).is_file());
+    let md = fs::read_to_string(out_dir.join(BISECT_REPORT_MD_FILE_NAME)).expect("read bisect md");
+    assert!(md.contains("First Divergent Tick (`T*`): `40`"));
+    assert!(md.contains("First Divergent Subsystem: `physics`"));
+    assert!(md.contains(slice_digest));
+    assert!(md.contains("## Input Window (`[T*-5, T*]`)"));
+    assert!(md.contains("Verified Repro: `true`"));
+
+    let slice_raw =
+        fs::read_to_string(out_dir.join(MINIMAL_REPRO_SLICE_FILE_NAME)).expect("read slice json");
+    let slice = MinimalReproSlice::from_json_str(&slice_raw).expect("parse slice");
+    assert_eq!(slice.metadata.slice_start_tick, 20);
+    assert_eq!(slice.metadata.slice_end_tick, 45);
+    assert_eq!(slice.frames.len(), 26);
+    assert_eq!(slice.metadata.slice_digest, slice_digest);
+    slice.verify_integrity().expect("slice integrity must pass");
+
+    // Identical replays report diverged = false.
+    let no_div_dir = tmp.path().join("bisect-matched");
+    let no_div_out = run_hub_args([
+        "qa-farm",
+        "bisect",
+        "--expected",
+        expected_path.to_str().expect("utf8"),
+        "--actual",
+        matched_path.to_str().expect("utf8"),
+        "--out-dir",
+        no_div_dir.to_str().expect("utf8"),
+        "--json",
+    ])
+    .expect("matched bisect should succeed");
+    let no_div_json = parse_json(&no_div_out);
+    assert!(
+        !no_div_json
+            .as_object()
+            .unwrap()
+            .get("diverged")
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
+
+    // Missing required flags return EXIT_QA_FARM_CONFIG_INVALID.
+    let cfg_err = run_hub_args(["qa-farm", "bisect", "--json"])
+        .expect_err("missing flags must return config invalid");
+    assert_eq!(cfg_err.exit_code(), EXIT_QA_FARM_CONFIG_INVALID);
+
+    // Missing input file returns EXIT_QA_FARM_BISECT_FAILED.
+    let missing_err = run_hub_args([
+        "qa-farm",
+        "bisect",
+        "--expected",
+        tmp.path()
+            .join("does-not-exist.replay")
+            .to_str()
+            .expect("utf8"),
+        "--actual",
+        actual_path.to_str().expect("utf8"),
+        "--out-dir",
+        tmp.path().join("bisect-err").to_str().expect("utf8"),
+        "--json",
+    ])
+    .expect_err("unreadable replay must fail bisect");
+    assert_eq!(missing_err.exit_code(), EXIT_QA_FARM_BISECT_FAILED);
+}
+
+#[test]
+fn qa_farm_bisect_cli_two_stage_with_external_bisect_cmd_pinpoints_between_checkpoints() {
+    let tmp = TempDir::new("qa-farm-bisect-two-stage");
+
+    // Build sparse replays with checkpoints every 10 ticks (0, 10, ..., 60)
+    // where nav layer diverges at tick 33 (strictly between checkpoints 30 and 40).
+    let make_layered = |tick: u64, diverged: bool| -> LayeredWorldHash {
+        let base = sample_layered_hash(tick);
+        if diverged && tick >= 33 {
+            LayeredWorldHash::from_layers(
+                base.ecs_hash,
+                base.physics_hash,
+                blake3_hash(format!("diverged-nav-{tick}").as_bytes()),
+                base.input_hash,
+                base.rng_clock_hash,
+                base.animation_hash,
+            )
+        } else {
+            base
+        }
+    };
+
+    let build_sparse = |diverged: bool| -> Vec<u8> {
+        let init = make_layered(0, diverged);
+        let header = ReplayHeader::new_layered(9, "0.2.0", "nav_corridor", 60, init, 10);
+        let mut recorder = ReplayRecorder::new(header);
+        for tick in 1_u64..=60 {
+            if tick % 10 == 0 {
+                recorder
+                    .record_layered_checkpoint(tick, make_layered(tick, diverged))
+                    .expect("record checkpoint");
+            }
+        }
+        recorder
+            .finish_layered(60, make_layered(60, diverged))
+            .expect("finish")
+            .to_bytes()
+    };
+
+    let expected_path = tmp.path().join("expected.replay");
+    let actual_path = tmp.path().join("actual.replay");
+    fs::write(&expected_path, build_sparse(false)).expect("write expected");
+    fs::write(&actual_path, build_sparse(true)).expect("write actual");
+
+    // Precompute tick table JSON for the Python external probe script so hashes match Rust BLAKE3 exactly.
+    let mut table_entries = Vec::new();
+    for tick in 0_u64..=60 {
+        let exp = make_layered(tick, false);
+        let act = make_layered(tick, true);
+        let fmt_h = |h: &LayeredWorldHash| {
+            format!(
+                r#"{{"ecs_hash":"{}","physics_hash":"{}","nav_hash":"{}","input_hash":"{}","rng_clock_hash":"{}","animation_hash":"{}","world_hash":"{}"}}"#,
+                hash_to_hex(&h.ecs_hash),
+                hash_to_hex(&h.physics_hash),
+                hash_to_hex(&h.nav_hash),
+                hash_to_hex(&h.input_hash),
+                hash_to_hex(&h.rng_clock_hash),
+                hash_to_hex(&h.animation_hash),
+                hash_to_hex(&h.world_hash),
+            )
+        };
+        table_entries.push(format!(
+            r#""{tick}": {{"expected_hash": {}, "actual_hash": {}}}"#,
+            fmt_h(&exp),
+            fmt_h(&act)
+        ));
+    }
+    let table_path = tmp.path().join("tick_table.json");
+    fs::write(&table_path, format!("{{{}}}", table_entries.join(","))).expect("write table");
+
+    let probe_script = tmp.path().join("bisect_probe.py");
+    let script_body = format!(
+        r#"import json, sys
+args = sys.argv[1:]
+tick = None
+include_diffs = False
+i = 0
+while i < len(args):
+    if args[i] == "--tick":
+        tick = args[i + 1]
+        i += 2
+    elif args[i] == "--entity-diffs":
+        include_diffs = True
+        i += 1
+    else:
+        i += 1
+with open(r"{}", "r", encoding="utf-8") as f:
+    table = json.load(f)
+entry = table[str(tick)]
+resp = {{
+    "tick": int(tick),
+    "expected_hash": entry["expected_hash"],
+    "actual_hash": entry["actual_hash"],
+    "input_summary": f"steer_corridor({{tick}})",
+}}
+if include_diffs:
+    resp["entity_diffs"] = [
+        {{
+            "entity_bits": 1024,
+            "component": "NavAgent",
+            "field": "path_node_idx",
+            "expected_value": "4",
+            "actual_value": "5",
+        }}
+    ]
+print(json.dumps(resp))
+"#,
+        table_path.to_str().expect("utf8")
+    );
+    fs::write(&probe_script, script_body).expect("write probe script");
+
+    let bisect_cmd = format!(
+        "{} {}",
+        python_executable(),
+        probe_script.to_str().expect("utf8")
+    );
+    let out_dir = tmp.path().join("two-stage-out");
+    let out = run_hub_args([
+        "qa-farm",
+        "bisect",
+        "--expected",
+        expected_path.to_str().expect("utf8"),
+        "--actual",
+        actual_path.to_str().expect("utf8"),
+        "--out-dir",
+        out_dir.to_str().expect("utf8"),
+        "--pre-ticks",
+        "10",
+        "--post-ticks",
+        "5",
+        "--bisect-cmd",
+        &bisect_cmd,
+        "--json",
+    ])
+    .expect("two-stage bisect should succeed");
+
+    let parsed = parse_json(&out);
+    let root = parsed.as_object().expect("root obj");
+    assert!(root.get("diverged").unwrap().as_bool().unwrap());
+    assert!(root.get("verified_repro").unwrap().as_bool().unwrap());
+    let report = root.get("report").unwrap().as_object().unwrap();
+    assert_eq!(
+        report
+            .get("first_divergent_tick")
+            .unwrap()
+            .as_u64()
+            .unwrap(),
+        33
+    );
+    assert_eq!(
+        report
+            .get("first_divergent_subsystem")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        "nav"
+    );
+    let top_diffs = report.get("top_entity_diffs").unwrap().as_array().unwrap();
+    assert_eq!(top_diffs.len(), 1);
+    assert_eq!(
+        top_diffs[0]
+            .as_object()
+            .unwrap()
+            .get("component")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        "NavAgent"
+    );
+
+    let md = fs::read_to_string(out_dir.join(BISECT_REPORT_MD_FILE_NAME)).expect("read md");
+    assert!(md.contains("First Divergent Tick (`T*`): `33`"));
+    assert!(md.contains("First Divergent Subsystem: `nav`"));
+    assert!(md.contains("NavAgent"));
+    assert!(md.contains("path_node_idx"));
 }
