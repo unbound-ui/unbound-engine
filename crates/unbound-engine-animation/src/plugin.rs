@@ -1,7 +1,7 @@
 use glam::Mat4;
 use unbound_engine_core::{
-    DeterministicHasher, DirtyDomain, EngineApp, Entity, GlobalTransform, PieParticipant, Plugin,
-    Stage, SystemContext, Transform, World,
+    Blake3Hasher, DeterministicHasher, DirtyDomain, EngineApp, Entity, GlobalTransform,
+    PieParticipant, Plugin, Stage, SystemContext, Transform, World,
 };
 
 use crate::event_track::{AnimEventPayload, AnimNotifyPhase};
@@ -169,6 +169,65 @@ impl AnimatedSkeleton {
         }
         ended
     }
+
+    #[must_use]
+    pub fn blake3_state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_bytes(&self.pose.blake3_hash());
+        hasher.write_bytes(&self.player.state_hash());
+        for v in self.last_root_motion.delta_translation.to_array() {
+            hasher.write_f32(v);
+        }
+        hasher.write_f32(self.last_root_motion.delta_yaw);
+        for v in self.last_root_motion.delta_rotation.to_array() {
+            hasher.write_f32(v);
+        }
+        hasher.write_u64(self.sockets.len() as u64);
+        for (name, socket) in self.sockets.sockets() {
+            hasher.write_str(name);
+            match socket.resolved_bone_index() {
+                Some(idx) => {
+                    hasher.write_bool(true);
+                    hasher.write_u64(idx as u64);
+                }
+                None => hasher.write_bool(false),
+            }
+            for val in socket.world_matrix().to_cols_array() {
+                hasher.write_f32(val);
+            }
+        }
+        hasher.write_u64(self.state_machine_layer as u64);
+        match self.state_machine.as_ref() {
+            Some(sm) => {
+                hasher.write_bool(true);
+                hasher.write_bytes(&sm.state_hash());
+            }
+            None => hasher.write_bool(false),
+        }
+        hasher.finalize()
+    }
+}
+
+impl PieParticipant for AnimatedSkeleton {
+    fn participant_name(&self) -> &'static str {
+        "animated_skeleton"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        Self::capture_pie_snapshot(self);
+    }
+
+    fn reset_pie_state(&mut self) {
+        Self::reset_pie_state(self);
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        Self::restore_pie_snapshot(self);
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        self.blake3_state_hash()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -328,6 +387,26 @@ fn resolve_state_node_playback(
     (node.clip_index, mode, node.speed)
 }
 
+fn emit_state_node_events(
+    player: &mut AnimationPlayer,
+    layer_index: usize,
+    clip_index: usize,
+    events: &[(String, AnimEventPayload)],
+) {
+    for (event_id, payload) in events {
+        player.push_layer_event(
+            layer_index,
+            FiredAnimationEvent {
+                layer_index,
+                clip_index,
+                event_id: event_id.clone(),
+                payload: payload.clone(),
+                phase: AnimNotifyPhase::Instant,
+            },
+        );
+    }
+}
+
 fn step_state_machine_into_player(
     sm: &mut AnimStateMachine,
     layer_index: usize,
@@ -344,13 +423,19 @@ fn step_state_machine_into_player(
     if !layer_has_slots && let Some(current_node) = sm.current_node().cloned() {
         let (clip_index, mode, speed) = resolve_state_node_playback(sm, &current_node);
         let _ = player.play(layer_index, clip_index, mode, speed);
+        emit_state_node_events(player, layer_index, clip_index, &current_node.enter_events);
     }
 
-    if let Some(transition) = sm.step(dt)
-        && let Some(target_node) = sm.node(&transition.to).cloned()
-    {
-        let (clip_index, mode, speed) = resolve_state_node_playback(sm, &target_node);
-        let _ = player.crossfade(layer_index, clip_index, transition.duration, mode, speed);
+    if let Some(transition) = sm.step(dt) {
+        if let Some(from_node) = sm.node(&transition.from).cloned() {
+            let (from_clip, _, _) = resolve_state_node_playback(sm, &from_node);
+            emit_state_node_events(player, layer_index, from_clip, &from_node.exit_events);
+        }
+        if let Some(target_node) = sm.node(&transition.to).cloned() {
+            let (clip_index, mode, speed) = resolve_state_node_playback(sm, &target_node);
+            let _ = player.crossfade(layer_index, clip_index, transition.duration, mode, speed);
+            emit_state_node_events(player, layer_index, clip_index, &target_node.enter_events);
+        }
     }
 }
 

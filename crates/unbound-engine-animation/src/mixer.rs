@@ -1,4 +1,5 @@
 use glam::Mat4;
+use unbound_engine_core::{Blake3Hasher, PieParticipant};
 
 use crate::clip::AnimationClip;
 use crate::error::AnimationError;
@@ -236,6 +237,15 @@ fn sanitize_weight(weight: f32) -> f32 {
 }
 
 #[inline]
+fn sanitize_non_negative(value: f32) -> f32 {
+    if !value.is_finite() || value <= 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+#[inline]
 fn sanitize_vec3(v: glam::Vec3, fallback: glam::Vec3) -> glam::Vec3 {
     glam::Vec3::new(
         if v.x.is_finite() { v.x } else { fallback.x },
@@ -383,11 +393,21 @@ pub struct FiredAnimationEvent {
     pub phase: AnimNotifyPhase,
 }
 
+impl FiredAnimationEvent {
+    pub(crate) fn hash_into(&self, hasher: &mut Blake3Hasher) {
+        hasher.write_u64(self.layer_index as u64);
+        hasher.write_u64(self.clip_index as u64);
+        hasher.write_str(&self.event_id);
+        self.payload.hash_into(hasher);
+        self.phase.hash_into(hasher);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct FallbackClip {
-    clip_index: usize,
-    mode: PlaybackMode,
-    speed: f32,
+pub(crate) struct FallbackClip {
+    pub(crate) clip_index: usize,
+    pub(crate) mode: PlaybackMode,
+    pub(crate) speed: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -436,6 +456,42 @@ impl ClipPlayback {
             fading_out: false,
             event_cursor: EventTriggerCursor::new(matches!(mode, PlaybackMode::Loop)),
         }
+    }
+
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_snapshot_parts(
+        clip_index: usize,
+        time: f32,
+        speed: f32,
+        mode: PlaybackMode,
+        weight: f32,
+        target_weight: f32,
+        fade_rate: f32,
+        fading_out: bool,
+        event_cursor: EventTriggerCursor,
+    ) -> Self {
+        Self {
+            clip_index,
+            time: sanitize_non_negative(time),
+            speed: sanitize_speed(speed),
+            mode,
+            weight: sanitize_weight(weight),
+            target_weight: sanitize_weight(target_weight),
+            fade_rate: sanitize_non_negative(fade_rate),
+            fading_out,
+            event_cursor,
+        }
+    }
+
+    #[must_use]
+    pub const fn target_weight(&self) -> f32 {
+        self.target_weight
+    }
+
+    #[must_use]
+    pub const fn fade_rate(&self) -> f32 {
+        self.fade_rate
     }
 
     #[must_use]
@@ -564,6 +620,33 @@ impl AnimationLayer {
 
     pub fn drain_pending_events(&mut self) -> Vec<FiredAnimationEvent> {
         std::mem::take(&mut self.pending_events)
+    }
+
+    pub(crate) const fn fallback_clip(&self) -> Option<FallbackClip> {
+        self.fallback_clip
+    }
+
+    pub(crate) fn pending_events(&self) -> &[FiredAnimationEvent] {
+        &self.pending_events
+    }
+
+    pub(crate) fn push_pending_event(&mut self, event: FiredAnimationEvent) {
+        self.pending_events.push(event);
+    }
+
+    pub(crate) fn restore_runtime_parts(
+        &mut self,
+        weight: f32,
+        blend_mode: LayerBlendMode,
+        slots: Vec<ClipPlayback>,
+        fallback_clip: Option<FallbackClip>,
+        pending_events: Vec<FiredAnimationEvent>,
+    ) {
+        self.weight = sanitize_weight(weight);
+        self.blend_mode = blend_mode;
+        self.slots = slots;
+        self.fallback_clip = fallback_clip;
+        self.pending_events = pending_events;
     }
 
     fn flush_slots_events(
@@ -960,9 +1043,73 @@ impl AnimationPlayer {
         &self.layers
     }
 
+    pub(crate) fn layers_mut(&mut self) -> &mut [AnimationLayer] {
+        &mut self.layers
+    }
+
+    pub(crate) fn push_layer_event(&mut self, layer_index: usize, event: FiredAnimationEvent) {
+        if let Some(layer) = self.layers.get_mut(layer_index) {
+            layer.push_pending_event(event);
+        }
+    }
+
     #[must_use]
     pub fn active_slot_count(&self) -> usize {
         self.layers.iter().map(|layer| layer.slots.len()).sum()
+    }
+
+    #[must_use]
+    pub fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_u64(self.layers.len() as u64);
+        for layer in &self.layers {
+            hasher.write_str(&layer.name);
+            hasher.write_f32(sanitize_weight(layer.weight));
+            hasher.write_u32(match layer.blend_mode {
+                LayerBlendMode::Override => 0,
+                LayerBlendMode::Additive => 1,
+            });
+            hasher.write_u64(layer.slots.len() as u64);
+            for slot in &layer.slots {
+                hasher.write_u64(slot.clip_index as u64);
+                hasher.write_f32(sanitize_non_negative(slot.time));
+                hasher.write_f32(sanitize_speed(slot.speed));
+                match slot.mode {
+                    PlaybackMode::Loop => hasher.write_u32(0),
+                    PlaybackMode::OnceClamp => hasher.write_u32(1),
+                    PlaybackMode::OnceAutoFadeOut { fade_out_duration } => {
+                        hasher.write_u32(2);
+                        hasher.write_f32(sanitize_non_negative(fade_out_duration));
+                    }
+                }
+                hasher.write_f32(sanitize_weight(slot.weight));
+                hasher.write_f32(sanitize_weight(slot.target_weight));
+                hasher.write_f32(sanitize_non_negative(slot.fade_rate));
+                hasher.write_bool(slot.fading_out);
+                hasher.write_bytes(&slot.event_cursor.state_hash());
+            }
+            match layer.fallback_clip {
+                Some(fb) => {
+                    hasher.write_bool(true);
+                    hasher.write_u64(fb.clip_index as u64);
+                    match fb.mode {
+                        PlaybackMode::Loop => hasher.write_u32(0),
+                        PlaybackMode::OnceClamp => hasher.write_u32(1),
+                        PlaybackMode::OnceAutoFadeOut { fade_out_duration } => {
+                            hasher.write_u32(2);
+                            hasher.write_f32(sanitize_non_negative(fade_out_duration));
+                        }
+                    }
+                    hasher.write_f32(sanitize_speed(fb.speed));
+                }
+                None => hasher.write_bool(false),
+            }
+            hasher.write_u64(layer.pending_events.len() as u64);
+            for ev in &layer.pending_events {
+                ev.hash_into(&mut hasher);
+            }
+        }
+        hasher.finalize()
     }
 
     pub fn reset_runtime(&mut self) {

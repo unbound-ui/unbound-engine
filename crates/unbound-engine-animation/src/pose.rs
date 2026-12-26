@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat3, Mat4, Vec3};
-use unbound_engine_core::DeterministicHasher;
+use unbound_engine_core::{Blake3Hasher, DeterministicHasher};
 
 use crate::error::AnimationError;
 use crate::skeleton::{JointTransform, Skeleton};
@@ -49,6 +49,26 @@ impl SkeletonPose {
         };
         pose.evaluate(skeleton, Mat4::IDENTITY);
         pose
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn restore_snapshot_parts(
+        &mut self,
+        prev_local: Vec<JointTransform>,
+        cur_local: Vec<JointTransform>,
+        local: Vec<JointTransform>,
+        model_matrices: Vec<Mat4>,
+        world_matrices: Vec<Mat4>,
+        skin_matrices: Vec<Mat4>,
+        normal_matrices: Vec<Mat3>,
+    ) {
+        self.prev_local = prev_local;
+        self.cur_local = cur_local;
+        self.local = local;
+        self.model_matrices = model_matrices;
+        self.world_matrices = world_matrices;
+        self.skin_matrices = skin_matrices;
+        self.normal_matrices = normal_matrices;
     }
 
     pub fn commit_fixed_local_poses(
@@ -330,6 +350,44 @@ impl SkeletonPose {
         hasher.finish()
     }
 
+    #[must_use]
+    pub fn blake3_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        for slice in [&self.prev_local, &self.cur_local, &self.local] {
+            hasher.write_u64(slice.len() as u64);
+            for jt in slice {
+                for v in jt.translation.to_array() {
+                    hasher.write_f32(v);
+                }
+                for v in jt.rotation.to_array() {
+                    hasher.write_f32(v);
+                }
+                for v in jt.scale.to_array() {
+                    hasher.write_f32(v);
+                }
+            }
+        }
+        for slice in [
+            &self.model_matrices,
+            &self.world_matrices,
+            &self.skin_matrices,
+        ] {
+            hasher.write_u64(slice.len() as u64);
+            for mat in slice {
+                for v in mat.to_cols_array() {
+                    hasher.write_f32(v);
+                }
+            }
+        }
+        hasher.write_u64(self.normal_matrices.len() as u64);
+        for mat in &self.normal_matrices {
+            for v in mat.to_cols_array() {
+                hasher.write_f32(v);
+            }
+        }
+        hasher.finalize()
+    }
+
     fn ensure_capacity(&mut self, count: usize) {
         if self.local.len() != count {
             self.local.resize(count, JointTransform::IDENTITY);
@@ -383,6 +441,15 @@ impl BoneSocket {
     pub fn reset_runtime(&mut self) {
         self.bone_index = None;
         self.world_matrix = Mat4::IDENTITY;
+    }
+
+    pub(crate) fn restore_runtime_parts(&mut self, bone_index: Option<usize>, world_matrix: Mat4) {
+        self.bone_index = bone_index;
+        self.world_matrix = if world_matrix.is_finite() {
+            world_matrix
+        } else {
+            Mat4::IDENTITY
+        };
     }
 
     pub fn resolve(&mut self, skeleton: &Skeleton) -> Result<usize, AnimationError> {
@@ -461,6 +528,10 @@ impl BoneSocketSet {
     #[must_use]
     pub fn sockets(&self) -> &BTreeMap<String, BoneSocket> {
         &self.sockets
+    }
+
+    pub(crate) fn sockets_mut(&mut self) -> &mut BTreeMap<String, BoneSocket> {
+        &mut self.sockets
     }
 
     #[must_use]

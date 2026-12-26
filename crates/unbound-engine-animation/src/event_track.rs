@@ -266,6 +266,24 @@ impl AnimationEvent {
     }
 
     #[must_use]
+    pub(crate) fn from_raw_parts(
+        timestamp_bits: u32,
+        registration_order: u64,
+        name: String,
+        payload: AnimEventPayload,
+        phase: AnimNotifyPhase,
+    ) -> Self {
+        let clean_time = sanitize_non_negative_f32(f32::from_bits(timestamp_bits));
+        Self {
+            timestamp_bits: clean_time.to_bits(),
+            registration_order,
+            name,
+            payload: payload.canonicalized(),
+            phase: phase.canonicalized(),
+        }
+    }
+
+    #[must_use]
     pub fn with_payload(mut self, payload: AnimEventPayload) -> Self {
         self.payload = payload.canonicalized();
         self
@@ -595,6 +613,19 @@ impl PieParticipant for AnimationEventTrack {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EventTriggerCursorRawParts {
+    pub current_time_bits: u32,
+    pub looping: bool,
+    pub start_boundary_pending: bool,
+    pub end_boundary_pending: bool,
+    pub zero_duration_fired: bool,
+    pub total_triggered_count: u64,
+    pub wrap_count: u64,
+    pub active_notifies: BTreeSet<u64>,
+    pub last_fired: Vec<AnimationEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct EventCursorPieSnapshot {
     current_time_bits: u32,
     looping: bool,
@@ -642,6 +673,33 @@ impl EventTriggerCursor {
             last_fired: Vec::new(),
             pie_snapshot: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn raw_parts(&self) -> EventTriggerCursorRawParts {
+        EventTriggerCursorRawParts {
+            current_time_bits: sanitize_non_negative_f32(self.current_time).to_bits(),
+            looping: self.looping,
+            start_boundary_pending: self.start_boundary_pending,
+            end_boundary_pending: self.end_boundary_pending,
+            zero_duration_fired: self.zero_duration_fired,
+            total_triggered_count: self.total_triggered_count,
+            wrap_count: self.wrap_count,
+            active_notifies: self.active_notifies.clone(),
+            last_fired: self.last_fired.clone(),
+        }
+    }
+
+    pub(crate) fn restore_raw_parts(&mut self, parts: EventTriggerCursorRawParts) {
+        self.current_time = sanitize_non_negative_f32(f32::from_bits(parts.current_time_bits));
+        self.looping = parts.looping;
+        self.start_boundary_pending = parts.start_boundary_pending;
+        self.end_boundary_pending = parts.end_boundary_pending;
+        self.zero_duration_fired = parts.zero_duration_fired;
+        self.total_triggered_count = parts.total_triggered_count;
+        self.wrap_count = parts.wrap_count;
+        self.active_notifies = parts.active_notifies;
+        self.last_fired = parts.last_fired;
     }
 
     #[must_use]

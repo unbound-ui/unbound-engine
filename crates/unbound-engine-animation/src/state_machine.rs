@@ -5,6 +5,7 @@ use unbound_engine_core::{Blake3Hasher, PieParticipant};
 
 use crate::blend_tree::{BlendSampleWeight, BlendSpace1D};
 use crate::error::AnimationError;
+use crate::event_track::AnimEventPayload;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnimParamValue {
@@ -269,6 +270,8 @@ pub struct AnimStateNode {
     pub speed: f32,
     pub duration: f32,
     pub blend_space: Option<(String, BlendSpace1D)>,
+    pub enter_events: Vec<(String, AnimEventPayload)>,
+    pub exit_events: Vec<(String, AnimEventPayload)>,
 }
 
 impl AnimStateNode {
@@ -281,6 +284,8 @@ impl AnimStateNode {
             speed: 1.0,
             duration: 1.0,
             blend_space: None,
+            enter_events: Vec::new(),
+            exit_events: Vec::new(),
         }
     }
 
@@ -301,6 +306,8 @@ impl AnimStateNode {
             speed: 1.0,
             duration: 1.0,
             blend_space: Some((param.into(), blend_space)),
+            enter_events: Vec::new(),
+            exit_events: Vec::new(),
         }
     }
 
@@ -330,6 +337,18 @@ impl AnimStateNode {
         self
     }
 
+    #[must_use]
+    pub fn with_enter_event(mut self, name: impl Into<String>, payload: AnimEventPayload) -> Self {
+        self.enter_events.push((name.into(), payload.canonicalized()));
+        self
+    }
+
+    #[must_use]
+    pub fn with_exit_event(mut self, name: impl Into<String>, payload: AnimEventPayload) -> Self {
+        self.exit_events.push((name.into(), payload.canonicalized()));
+        self
+    }
+
     fn hash_into(&self, hasher: &mut Blake3Hasher) {
         hasher.write_str(self.id.as_str());
         hasher.write_u64(self.clip_index as u64);
@@ -343,6 +362,16 @@ impl AnimStateNode {
                 hasher.write_bytes(&space.state_hash());
             }
             None => hasher.write_bool(false),
+        }
+        hasher.write_u64(self.enter_events.len() as u64);
+        for (name, payload) in &self.enter_events {
+            hasher.write_str(name);
+            payload.hash_into(hasher);
+        }
+        hasher.write_u64(self.exit_events.len() as u64);
+        for (name, payload) in &self.exit_events {
+            hasher.write_str(name);
+            payload.hash_into(hasher);
         }
     }
 }
@@ -557,6 +586,18 @@ impl CrossFadeTransition {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AnimStateMachineRuntimeParts {
+    pub params: BTreeMap<String, AnimParamValue>,
+    pub current_state: Option<AnimStateId>,
+    pub state_time: f32,
+    pub time_since_last_transition: f32,
+    pub min_transition_interval: f32,
+    pub active_transition: Option<CrossFadeTransition>,
+    pub transition_count: u64,
+    pub interrupt_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct AnimStateMachinePieSnapshot {
     params: BTreeMap<String, AnimParamValue>,
     current_state: Option<AnimStateId>,
@@ -608,6 +649,59 @@ impl AnimStateMachine {
             interrupt_count: 0,
             pie_snapshot: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn runtime_parts(&self) -> AnimStateMachineRuntimeParts {
+        AnimStateMachineRuntimeParts {
+            params: self.params.clone(),
+            current_state: self.current_state.clone(),
+            state_time: sanitize_non_negative_f32(self.state_time),
+            time_since_last_transition: sanitize_non_negative_f32(self.time_since_last_transition),
+            min_transition_interval: sanitize_non_negative_f32(self.min_transition_interval),
+            active_transition: self.active_transition.clone(),
+            transition_count: self.transition_count,
+            interrupt_count: self.interrupt_count,
+        }
+    }
+
+    pub(crate) fn restore_runtime_parts(
+        &mut self,
+        parts: AnimStateMachineRuntimeParts,
+    ) -> Result<(), String> {
+        if !self.states.is_empty() {
+            if let Some(ref curr) = parts.current_state
+                && !self.states.contains_key(curr)
+            {
+                return Err(format!("unknown current state `{}`", curr.as_str()));
+            }
+            if let Some(ref cf) = parts.active_transition {
+                if !self.states.contains_key(&cf.from) {
+                    return Err(format!("unknown transition source state `{}`", cf.from.as_str()));
+                }
+                if !self.states.contains_key(&cf.to) {
+                    return Err(format!("unknown transition target state `{}`", cf.to.as_str()));
+                }
+            }
+        }
+        self.params = parts
+            .params
+            .into_iter()
+            .map(|(k, v)| (k, v.sanitized()))
+            .collect();
+        self.current_state = parts.current_state;
+        self.state_time = sanitize_non_negative_f32(parts.state_time);
+        self.time_since_last_transition =
+            sanitize_non_negative_f32(parts.time_since_last_transition);
+        self.min_transition_interval = sanitize_non_negative_f32(parts.min_transition_interval);
+        self.active_transition = parts.active_transition.map(|mut cf| {
+            cf.duration = sanitize_non_negative_f32(cf.duration);
+            cf.elapsed = sanitize_non_negative_f32(cf.elapsed).min(cf.duration);
+            cf
+        });
+        self.transition_count = parts.transition_count;
+        self.interrupt_count = parts.interrupt_count;
+        Ok(())
     }
 
     #[must_use]
