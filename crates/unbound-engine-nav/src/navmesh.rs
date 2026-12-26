@@ -829,6 +829,43 @@ impl NavMeshAsset {
     pub fn deterministic_hash(&self) -> [u8; 32] {
         *blake3::hash(&self.to_bytes()).as_bytes()
     }
+
+    #[must_use]
+    pub(crate) fn bit_eq(&self, other: &Self) -> bool {
+        if normalize_f32_bits(self.agent_radius) != normalize_f32_bits(other.agent_radius)
+            || normalize_f32_bits(self.agent_height) != normalize_f32_bits(other.agent_height)
+            || self.vertices.len() != other.vertices.len()
+            || self.polygons != other.polygons
+            || self.polygon_type_indices != other.polygon_type_indices
+        {
+            return false;
+        }
+        for (a, b) in self.vertices.iter().zip(other.vertices.iter()) {
+            if normalize_f32_bits(a.x) != normalize_f32_bits(b.x)
+                || normalize_f32_bits(a.y) != normalize_f32_bits(b.y)
+                || normalize_f32_bits(a.z) != normalize_f32_bits(b.z)
+            {
+                return false;
+            }
+        }
+        match (&self.height_mesh, &other.height_mesh) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                if a.polygons != b.polygons
+                    || a.triangles != b.triangles
+                    || a.vertices.len() != b.vertices.len()
+                {
+                    return false;
+                }
+                a.vertices.iter().zip(b.vertices.iter()).all(|(va, vb)| {
+                    normalize_f32_bits(va.x) == normalize_f32_bits(vb.x)
+                        && normalize_f32_bits(va.y) == normalize_f32_bits(vb.y)
+                        && normalize_f32_bits(va.z) == normalize_f32_bits(vb.z)
+                })
+            }
+            _ => false,
+        }
+    }
 }
 
 pub(crate) fn validate_bake_inputs(
@@ -1591,13 +1628,12 @@ impl NavRuntime {
     pub fn set_agent_path(
         &mut self,
         agent_handle: u64,
-        waypoints: Vec<Vec3>,
+        mut waypoints: Vec<Vec3>,
     ) -> Result<(), NavMeshError> {
-        let sanitized: Vec<Vec3> = waypoints
-            .into_iter()
-            .filter(|w| w.is_finite())
-            .map(sanitize_vec3)
-            .collect();
+        waypoints.retain(|w| w.is_finite());
+        for w in &mut waypoints {
+            *w = sanitize_vec3(*w);
+        }
         let entry = self
             .agents
             .get_mut(&agent_handle)
@@ -1606,8 +1642,36 @@ impl NavRuntime {
             .archipelago
             .get_agent_mut(entry.id)
             .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
-        agent.current_target = sanitized.first().copied();
-        entry.path_waypoints = sanitized;
+        agent.current_target = waypoints.first().copied();
+        entry.path_waypoints = waypoints;
+        entry.path_cursor = 0;
+        entry.stall_ticks = 0;
+        entry.deadlock_attempt = 0;
+        entry.deadlock_mode = DeadlockMode::None;
+        entry.desired_velocity_override = None;
+        Ok(())
+    }
+
+    pub fn set_agent_path_slice(
+        &mut self,
+        agent_handle: u64,
+        waypoints: &[Vec3],
+    ) -> Result<(), NavMeshError> {
+        let entry = self
+            .agents
+            .get_mut(&agent_handle)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        let agent = self
+            .archipelago
+            .get_agent_mut(entry.id)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        entry.path_waypoints.clear();
+        for &w in waypoints {
+            if w.is_finite() {
+                entry.path_waypoints.push(sanitize_vec3(w));
+            }
+        }
+        agent.current_target = entry.path_waypoints.first().copied();
         entry.path_cursor = 0;
         entry.stall_ticks = 0;
         entry.deadlock_attempt = 0;
@@ -1639,7 +1703,7 @@ impl NavRuntime {
                 }
             }
         }
-        self.set_agent_path(agent_handle, waypoints.clone())?;
+        self.set_agent_path_slice(agent_handle, &waypoints)?;
         Ok(waypoints)
     }
 
@@ -2247,8 +2311,9 @@ impl NavRuntime {
                 } => {
                     let cleared = self
                         .step_snapshots
-                        .iter()
-                        .find(|s| s.handle == other_handle)
+                        .binary_search_by_key(&other_handle, |s| s.handle)
+                        .ok()
+                        .map(|idx| &self.step_snapshots[idx])
                         .is_none_or(|other| {
                             let sep = agent_pos.distance(other.position);
                             let safe_dist = (agent.radius + other.radius) * 3.5;

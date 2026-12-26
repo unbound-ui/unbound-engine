@@ -149,27 +149,44 @@ impl TiledNavMeshConfig {
         (min_x, max_x, min_z, max_z)
     }
 
-    #[must_use]
-    pub fn tiles_overlapping_bounds(&self, bounds: NavWorldBounds) -> BTreeSet<NavTileCoord> {
-        let mut tiles = BTreeSet::new();
+    fn for_each_overlapping_tile(&self, bounds: NavWorldBounds, mut f: impl FnMut(NavTileCoord)) {
         let tile_world = self.tile_world_size();
         if !bounds.is_finite() || !tile_world.is_finite() || tile_world <= 0.0 {
-            return tiles;
+            return;
         }
         let expanded = bounds.expanded_xz(self.border_world_size());
         if !expanded.is_finite() {
-            return tiles;
+            return;
         }
         let min_tile = self.tile_coord_for_xz(expanded.min.x, expanded.min.z);
         let max_tile = self.tile_coord_for_xz(expanded.max.x, expanded.max.z);
+        let mut count = 0_usize;
         for tx in min_tile.x..=max_tile.x {
             for tz in min_tile.z..=max_tile.z {
-                if tiles.len() >= MAX_OVERLAPPING_TILES {
-                    return tiles;
+                if count >= MAX_OVERLAPPING_TILES {
+                    return;
                 }
-                tiles.insert(NavTileCoord::new(tx, tz));
+                f(NavTileCoord::new(tx, tz));
+                count += 1;
             }
         }
+    }
+
+    pub fn tiles_overlapping_bounds_into(
+        &self,
+        bounds: NavWorldBounds,
+        out: &mut Vec<NavTileCoord>,
+    ) {
+        out.clear();
+        self.for_each_overlapping_tile(bounds, |coord| out.push(coord));
+    }
+
+    #[must_use]
+    pub fn tiles_overlapping_bounds(&self, bounds: NavWorldBounds) -> BTreeSet<NavTileCoord> {
+        let mut tiles = BTreeSet::new();
+        self.for_each_overlapping_tile(bounds, |coord| {
+            tiles.insert(coord);
+        });
         tiles
     }
 }
@@ -271,9 +288,9 @@ impl TiledNavMesh {
         let id = self.next_obstacle_id;
         self.next_obstacle_id = self.next_obstacle_id.saturating_add(1);
         self.dynamic_obstacles.insert(id, normalized);
-        for coord in self.config.tiles_overlapping_bounds(normalized) {
+        self.config.for_each_overlapping_tile(normalized, |coord| {
             self.dirty_tiles.insert(coord);
-        }
+        });
         Ok(id)
     }
 
@@ -294,12 +311,12 @@ impl TiledNavMesh {
         if prev_bounds == normalized {
             return Ok(true);
         }
-        for coord in self.config.tiles_overlapping_bounds(prev_bounds) {
+        self.config.for_each_overlapping_tile(prev_bounds, |coord| {
             self.dirty_tiles.insert(coord);
-        }
-        for coord in self.config.tiles_overlapping_bounds(normalized) {
+        });
+        self.config.for_each_overlapping_tile(normalized, |coord| {
             self.dirty_tiles.insert(coord);
-        }
+        });
         self.dynamic_obstacles.insert(obstacle_id, normalized);
         Ok(true)
     }
@@ -308,20 +325,20 @@ impl TiledNavMesh {
         let Some(bounds) = self.dynamic_obstacles.remove(&obstacle_id) else {
             return false;
         };
-        for coord in self.config.tiles_overlapping_bounds(bounds) {
+        self.config.for_each_overlapping_tile(bounds, |coord| {
             self.dirty_tiles.insert(coord);
-        }
+        });
         true
     }
 
     pub fn clear_dynamic_obstacles(&mut self) -> usize {
-        let removed = std::mem::take(&mut self.dynamic_obstacles);
-        let count = removed.len();
-        for bounds in removed.into_values() {
-            for coord in self.config.tiles_overlapping_bounds(bounds) {
+        let count = self.dynamic_obstacles.len();
+        for &bounds in self.dynamic_obstacles.values() {
+            self.config.for_each_overlapping_tile(bounds, |coord| {
                 self.dirty_tiles.insert(coord);
-            }
+            });
         }
+        self.dynamic_obstacles.clear();
         count
     }
 
@@ -331,13 +348,12 @@ impl TiledNavMesh {
                 "dirty region bounds must contain finite coordinates",
             ));
         }
-        let overlapping = self.config.tiles_overlapping_bounds(bounds);
         let mut newly_marked = 0_usize;
-        for coord in overlapping {
+        self.config.for_each_overlapping_tile(bounds, |coord| {
             if self.dirty_tiles.insert(coord) {
                 newly_marked += 1;
             }
-        }
+        });
         Ok(newly_marked)
     }
 
@@ -428,7 +444,7 @@ impl TiledNavMesh {
                     report.added_tiles.insert(coord);
                 }
                 (Some(existing), Some(asset)) => {
-                    if existing.to_bytes() != asset.to_bytes() {
+                    if !existing.bit_eq(&asset) {
                         self.tiles.insert(coord, asset);
                         report.updated_tiles.insert(coord);
                     }

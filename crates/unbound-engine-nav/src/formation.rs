@@ -107,14 +107,27 @@ pub fn generate_formation_offsets(
     spacing: f32,
     facing: Vec2,
 ) -> Vec<Vec2> {
+    let mut offsets = Vec::with_capacity(unit_count);
+    generate_formation_offsets_into(pattern, unit_count, spacing, facing, &mut offsets);
+    offsets
+}
+
+pub fn generate_formation_offsets_into(
+    pattern: FormationPattern,
+    unit_count: usize,
+    spacing: f32,
+    facing: Vec2,
+    offsets: &mut Vec<Vec2>,
+) {
+    offsets.clear();
     if unit_count == 0 {
-        return Vec::new();
+        return;
     }
     let safe_spacing = sanitize_spacing(spacing, 0.05);
     let forward = sanitize_facing(facing);
     let right = Vec2::new(forward.y, -forward.x);
 
-    let mut offsets = Vec::with_capacity(unit_count);
+    offsets.reserve(unit_count);
     match pattern {
         FormationPattern::Wedge => {
             offsets.push(Vec2::ZERO);
@@ -177,7 +190,6 @@ pub fn generate_formation_offsets(
             }
         }
     }
-    offsets
 }
 
 #[must_use]
@@ -270,6 +282,7 @@ pub struct FormationPlanner {
     visit_epoch: u32,
     occupied_cells: Vec<u32>,
     occupied_epoch: u32,
+    offsets_scratch: Vec<Vec2>,
     last_slots: Vec<FormationSlot>,
     allocation_count: u64,
     pie_snapshot: Option<FormationPlannerSnapshot>,
@@ -341,12 +354,18 @@ impl FormationPlanner {
             None
         };
 
-        let offsets =
-            generate_formation_offsets(config.pattern, unit_count, safe_spacing, safe_facing);
+        generate_formation_offsets_into(
+            config.pattern,
+            unit_count,
+            safe_spacing,
+            safe_facing,
+            &mut self.offsets_scratch,
+        );
         let search_radius = config.max_projection_radius_cells.max(1);
         let max_full_radius = grid.width().saturating_add(grid.height());
 
-        for (slot_index, offset) in offsets.into_iter().enumerate() {
+        for slot_index in 0..self.offsets_scratch.len() {
+            let offset = self.offsets_scratch[slot_index];
             let raw_ideal = safe_anchor + offset;
             let ideal_world_pos = if raw_ideal.is_finite() {
                 raw_ideal
@@ -584,6 +603,7 @@ impl PieParticipant for FormationPlanner {
         self.visit_epoch = 0;
         self.occupied_cells.fill(0);
         self.occupied_epoch = 0;
+        self.offsets_scratch.clear();
         self.last_slots.clear();
         self.allocation_count = 0;
     }
@@ -597,6 +617,7 @@ impl PieParticipant for FormationPlanner {
             self.visit_epoch = 0;
             self.occupied_cells.fill(0);
             self.occupied_epoch = 0;
+            self.offsets_scratch.clear();
         }
     }
 
@@ -647,19 +668,38 @@ pub fn assign_units_to_slots_deterministic(
     unit_positions: &[Vec2],
     slots: &[FormationSlot],
 ) -> Vec<Option<usize>> {
-    let mut assignments = vec![None; unit_positions.len()];
+    let mut slot_taken = Vec::with_capacity(slots.len());
+    let mut assignments = Vec::with_capacity(unit_positions.len());
+    assign_units_to_slots_deterministic_into(
+        unit_positions,
+        slots,
+        &mut slot_taken,
+        &mut assignments,
+    );
+    assignments
+}
+
+pub fn assign_units_to_slots_deterministic_into(
+    unit_positions: &[Vec2],
+    slots: &[FormationSlot],
+    slot_taken_scratch: &mut Vec<bool>,
+    out_assignments: &mut Vec<Option<usize>>,
+) {
+    out_assignments.clear();
+    out_assignments.resize(unit_positions.len(), None);
     if unit_positions.is_empty() || slots.is_empty() {
-        return assignments;
+        return;
     }
 
-    let mut slot_taken = vec![false; slots.len()];
+    slot_taken_scratch.clear();
+    slot_taken_scratch.resize(slots.len(), false);
     for (unit_idx, &pos) in unit_positions.iter().enumerate() {
         if !pos.is_finite() {
             continue;
         }
         let mut best: Option<(u32, usize)> = None;
         for (slot_idx, slot) in slots.iter().enumerate() {
-            if slot_taken[slot_idx] || !slot.world_pos.is_finite() {
+            if slot_taken_scratch[slot_idx] || !slot.world_pos.is_finite() {
                 continue;
             }
             let dist_sq = pos.distance_squared(slot.world_pos);
@@ -678,11 +718,10 @@ pub fn assign_units_to_slots_deterministic(
             }
         }
         if let Some((_, chosen_slot)) = best {
-            slot_taken[chosen_slot] = true;
-            assignments[unit_idx] = Some(chosen_slot);
+            slot_taken_scratch[chosen_slot] = true;
+            out_assignments[unit_idx] = Some(chosen_slot);
         }
     }
-    assignments
 }
 
 #[cfg(test)]

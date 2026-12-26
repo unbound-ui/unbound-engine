@@ -139,8 +139,72 @@ impl StaggeredScheduler {
         out
     }
 
+    pub fn select_next_due_with_scratch(
+        &mut self,
+        candidates: &[ScheduledEntity],
+        scratch: &mut Vec<ScheduledEntity>,
+        out: &mut Vec<u64>,
+    ) {
+        let tick = self.rotation_cursor;
+        self.rotation_cursor = self.rotation_cursor.wrapping_add(1);
+        self.select_due_with_scratch(tick, candidates, scratch, out);
+    }
+
+    pub fn select_due_with_scratch(
+        &self,
+        tick: u64,
+        candidates: &[ScheduledEntity],
+        scratch: &mut Vec<ScheduledEntity>,
+        out: &mut Vec<u64>,
+    ) {
+        out.clear();
+        scratch.clear();
+        for &entry in candidates {
+            if self.is_due(tick, entry.entity_slot) {
+                scratch.push(entry);
+            }
+        }
+        scratch.sort_unstable_by_key(|entry| (Reverse(entry.priority), entry.entity_slot));
+        if let Some(limit) = self.max_budget_per_tick {
+            scratch.truncate(limit);
+        }
+        out.reserve(scratch.len());
+        for entry in scratch.iter() {
+            out.push(entry.entity_slot);
+        }
+    }
+
     pub fn select_due_into(&self, tick: u64, candidates: &[ScheduledEntity], out: &mut Vec<u64>) {
         out.clear();
+        let mut first_priority: Option<u32> = None;
+        let mut uniform_priority = true;
+        for &entry in candidates {
+            if self.is_due(tick, entry.entity_slot) {
+                match first_priority {
+                    None => first_priority = Some(entry.priority),
+                    Some(p) if p != entry.priority => {
+                        uniform_priority = false;
+                        break;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        if first_priority.is_none() {
+            return;
+        }
+        if uniform_priority {
+            for &entry in candidates {
+                if self.is_due(tick, entry.entity_slot) {
+                    out.push(entry.entity_slot);
+                }
+            }
+            out.sort_unstable();
+            if let Some(limit) = self.max_budget_per_tick {
+                out.truncate(limit);
+            }
+            return;
+        }
         let mut due: Vec<ScheduledEntity> = candidates
             .iter()
             .copied()
@@ -150,6 +214,7 @@ impl StaggeredScheduler {
         if let Some(limit) = self.max_budget_per_tick {
             due.truncate(limit);
         }
+        out.reserve(due.len());
         out.extend(due.into_iter().map(|entry| entry.entity_slot));
     }
 

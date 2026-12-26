@@ -18,7 +18,8 @@ pub use flow_field::{
 pub use formation::{
     DEFAULT_FORMATION_SPACING, DEFAULT_MAX_PROJECTION_RADIUS_CELLS, FormationConfig,
     FormationPattern, FormationPlanner, FormationSlot, allocate_formation_slots,
-    assign_units_to_slots_deterministic, generate_formation_offsets,
+    assign_units_to_slots_deterministic, assign_units_to_slots_deterministic_into,
+    generate_formation_offsets, generate_formation_offsets_into,
 };
 pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};
 pub use navmesh::{
