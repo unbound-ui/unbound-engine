@@ -1620,3 +1620,5 @@ fn layered_world_hash_and_pie_participant_cover_layer_mask_and_material_handle()
     let hash_after_clear = compute_layered_world_hash(&app);
     assert_ne!(hash_before_clear.ecs_hash, hash_after_clear.ecs_hash);
 }
+
+mod pie_time_machine;
