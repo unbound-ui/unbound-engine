@@ -25,5 +25,5 @@ jobs:
     with:
       project_slug: unbound-engine
       submodules: "false"
-      extra_apt_packages: libudev-dev
+      extra_apt_packages: libudev-dev libasound2-dev
       release_tag: cache-base
