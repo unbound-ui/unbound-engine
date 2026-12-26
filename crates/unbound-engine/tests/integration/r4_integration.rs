@@ -1,5 +1,5 @@
 use unbound_engine::assets::ComponentRegistry;
-use unbound_engine::core::{DirtyDomain, DirtyTracker, EngineApp, Entity, PieParticipant};
+use unbound_engine::core::{DirtyDomain, DirtySet, EngineApp, Entity, PieParticipant};
 use unbound_engine::render::{
     DebugWireframeQueue, HiZPyramidSettings, SH9_VOLUME_FLAG_ENABLED,
     SH9_VOLUME_FLAG_WRAP_FALLBACK_SKY, SceneSnapshotSettings, Sh9IrradianceVolume,
@@ -113,7 +113,7 @@ fn r4_pie_roundtrip_normal_and_panic_rollback_zero_leak_with_viewport_bridge() {
 
     let mut r4_world = EngineApp::new();
     let r4_entities = spawn_r4_scene_components(&mut r4_world);
-    let mut dirty = DirtyTracker::new();
+    let mut dirty = DirtySet::new();
     for entity in r4_entities {
         dirty.mark(DirtyDomain::Render, entity);
     }
@@ -170,7 +170,7 @@ fn r4_pie_roundtrip_normal_and_panic_rollback_zero_leak_with_viewport_bridge() {
                 .spawn((Sh9IrradianceVolume::new(sample_sh9_volume(
                     100 + round as i32,
                 )),));
-        let mut play_dirty = DirtyTracker::new();
+        let mut play_dirty = DirtySet::new();
         play_dirty.mark(DirtyDomain::Render, extra_sh9);
         let _ = pie_parts.render_camera.retained.extract_dirty(
             play_r4_world.world(),
