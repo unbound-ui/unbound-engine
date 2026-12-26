@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
-use unbound_3d_host::Viewport3DHostController;
+use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
+use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 use unbound_3d_ui::{DebugInspectorAction, Viewport3DDebugInspectorPanel};
 use unbound_engine_assets::ComponentRegistry;
 use unbound_engine_core::{EngineApp, Entity, Parent, World};
@@ -28,6 +29,7 @@ use crate::overlay::{
     DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DebugOverlayState,
 };
 use crate::pie::{PieExitReport, PieParticipant, PieSession};
+use crate::protocol::{R4InspectionViewState, R4RenderDiagnosticsSummary};
 use crate::registry::{
     EntityName, EntityPersistentId, InspectorComponentRegistry, SnapshotFieldKind,
 };
@@ -1213,6 +1215,78 @@ impl EditorShell {
     ) -> WidgetOutput {
         self.debug_overlay
             .emit_viewport_debug_panel(node_id, rect, state)
+    }
+
+    #[must_use]
+    pub const fn debug_inspection_mip_level(&self) -> u32 {
+        self.debug_overlay.inspection_mip_level()
+    }
+
+    pub fn set_debug_inspection_mip_level(
+        &mut self,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.debug_overlay.set_inspection_mip_level(mip_level, host)
+    }
+
+    #[must_use]
+    pub const fn debug_inspection_remap_override(&self) -> Option<PassChannelRemap> {
+        self.debug_overlay.inspection_remap_override()
+    }
+
+    pub fn set_debug_inspection_remap_override(
+        &mut self,
+        remap: Option<PassChannelRemap>,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.debug_overlay
+            .set_inspection_remap_override(remap, host)
+    }
+
+    pub fn set_debug_pass_inspection(
+        &mut self,
+        target: Option<PassInspectionTarget>,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.debug_overlay.set_pass_inspection_target(target, host)
+    }
+
+    pub fn inspect_octahedral_normal(
+        &mut self,
+        pass_name: impl Into<String>,
+        canvas_name: impl Into<String>,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.debug_overlay
+            .inspect_octahedral_normal(pass_name, canvas_name, mip_level, host)
+    }
+
+    pub fn inspect_hiz_mip(
+        &mut self,
+        pass_name: impl Into<String>,
+        canvas_name: impl Into<String>,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.debug_overlay
+            .inspect_hiz_mip(pass_name, canvas_name, mip_level, host)
+    }
+
+    #[must_use]
+    pub const fn active_debug_inspection(&self) -> Option<&R4InspectionViewState> {
+        self.debug_overlay.active_inspection()
+    }
+
+    #[must_use]
+    pub const fn debug_host_diagnostics(&self) -> Option<&HostDiagnosticsSnapshot> {
+        self.debug_overlay.host_diagnostics()
+    }
+
+    #[must_use]
+    pub fn r4_diagnostics_summary(&self) -> R4RenderDiagnosticsSummary {
+        self.debug_overlay.r4_diagnostics_summary()
     }
 
     pub fn reset(&mut self) {

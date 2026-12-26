@@ -55,9 +55,9 @@ pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcom
 pub use protocol::{
     ComponentTypeMask, EntityFilterQuery, EntityQuery, FilteredEntityRecord, FilteredWorldSnapshot,
     FrameBudgetSummary, HeadlessCommand, HeadlessInspector, HeadlessResponse,
-    SerializedLayeredWorldHash, SnapshotCursor, SnapshotFormat, SpatialAabb, StepExecutionReport,
-    SubsystemHashes, WorldSummary, compute_app_ecs_hash, compute_app_layered_world_hash,
-    compute_app_world_hash,
+    R4InspectionViewState, R4RenderDiagnosticsSummary, SerializedLayeredWorldHash, SnapshotCursor,
+    SnapshotFormat, SpatialAabb, StepExecutionReport, SubsystemHashes, WorldSummary,
+    compute_app_ecs_hash, compute_app_layered_world_hash, compute_app_world_hash,
 };
 pub use registry::{
     ComponentSnapshot, EntityName, EntityPersistentId, EntitySnapshot, FieldSnapshot,
@@ -71,6 +71,8 @@ pub use timeline_codec::{
     TIMELINE_BINARY_MAGIC, TIMELINE_CODEC_SCHEMA_VERSION, TimelineCodecConfig,
     TimelineCompressionStats, TimelineEncoder, TimelineFrameDelta, export_timeline_diagnostic,
 };
+pub use unbound_3d_render::PassCaptureTarget;
+pub use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 pub use unbound_engine_core::{HashLayer, LayerHashDiff, LayeredWorldHash};
 pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
 pub use value_bridge::{
@@ -85,13 +87,14 @@ pub use overlay::{
     DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DEFAULT_TIMING_WINDOW,
     DebugOverlayState, DebugOverlaySummary, DebugVizToggles, FrameTimingStats, PERF_METRIC_CULLING,
     PERF_METRIC_DRAW_CALLS, PERF_METRIC_FIXED_UPDATE, PERF_METRIC_GROUP_3D,
-    PERF_METRIC_RENDER_PASSES, PERF_METRIC_TRIANGLES, PERF_METRIC_VRAM,
+    PERF_METRIC_R4_INSPECTION, PERF_METRIC_R4_PIPELINE, PERF_METRIC_RENDER_PASSES,
+    PERF_METRIC_TRIANGLES, PERF_METRIC_VRAM,
 };
 #[cfg(feature = "debug-overlay")]
 pub use unbound_3d_ui::{
     CaptureSnapshotBadge, DEBUG_INSPECTOR_DEFAULT_WIDTH, DebugBufferOption, DebugInspectorAction,
     DebugInspectorPart, DebugLayerToggle, ShaderReloadBadgeState, Viewport3DDebugInspectorLabels,
-    Viewport3DDebugInspectorPanel,
+    Viewport3DDebugInspectorPanel, remap_display_label,
 };
 
 #[cfg(feature = "editor")]

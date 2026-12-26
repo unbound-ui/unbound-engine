@@ -1,11 +1,12 @@
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
-use unbound_3d_host::Viewport3DHostController;
+use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
+use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 use unbound_3d_render::{CullingDiagnostics, RenderDiagnosticsSnapshot, RenderPassStatus};
 use unbound_3d_ui::{
     DebugInspectorAction, Viewport3DDebugInspectorPanel, apply_debug_panel_action_to_host,
-    sync_debug_panel_from_host,
+    remap_display_label, sync_debug_panel_from_host,
 };
 use unbound_engine_core::{Entity, FrameReport, World};
 use unbound_ui::app::AppContext;
@@ -14,6 +15,7 @@ use unbound_ui::math::Rect;
 use unbound_ui::widgets::{ControlState, CustomMetric, PerformanceSnapshot, WidgetOutput};
 
 use crate::error::InspectorError;
+use crate::protocol::{R4InspectionViewState, R4RenderDiagnosticsSummary};
 use crate::registry::{EntitySnapshot, InspectorComponentRegistry};
 
 pub const DEFAULT_TIMING_WINDOW: usize = 60;
@@ -36,6 +38,10 @@ pub const PERF_METRIC_RENDER_PASSES: &str = "3D Render Passes";
 pub const PERF_METRIC_CULLING: &str = "3D Culling";
 
 pub const PERF_METRIC_VRAM: &str = "3D VRAM";
+
+pub const PERF_METRIC_R4_PIPELINE: &str = "3D R4 Pipeline";
+
+pub const PERF_METRIC_R4_INSPECTION: &str = "3D Pass Inspect";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DebugVizToggles {
@@ -189,6 +195,10 @@ pub struct DebugOverlaySummary {
     pub inspected_entity_bits: Option<u64>,
     #[serde(default)]
     pub viz_toggles: DebugVizToggles,
+    #[serde(default)]
+    pub active_inspection: Option<R4InspectionViewState>,
+    #[serde(default)]
+    pub r4_diagnostics: R4RenderDiagnosticsSummary,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +210,10 @@ pub struct DebugOverlayState {
     inspected_entity: Option<EntitySnapshot>,
     viz_toggles: DebugVizToggles,
     viewport_debug_panel: Viewport3DDebugInspectorPanel,
+    inspection_mip_level: u32,
+    inspection_remap_override: Option<PassChannelRemap>,
+    active_inspection: Option<R4InspectionViewState>,
+    host_diagnostics: Option<HostDiagnosticsSnapshot>,
 }
 
 impl Default for DebugOverlayState {
@@ -219,6 +233,10 @@ impl DebugOverlayState {
             inspected_entity: None,
             viz_toggles: DebugVizToggles::new(),
             viewport_debug_panel: Viewport3DDebugInspectorPanel::new(),
+            inspection_mip_level: 0,
+            inspection_remap_override: None,
+            active_inspection: None,
+            host_diagnostics: None,
         }
     }
 
@@ -314,6 +332,14 @@ impl DebugOverlayState {
 
     pub fn sync_viewport_debug_panel(&mut self, host: &Viewport3DHostController) {
         sync_debug_panel_from_host(&mut self.viewport_debug_panel, host);
+        self.active_inspection = host
+            .active_pass_inspection()
+            .as_ref()
+            .map(R4InspectionViewState::from_target);
+        if let Some(active) = &self.active_inspection {
+            self.inspection_mip_level = active.mip_level;
+        }
+        self.host_diagnostics = Some(host.diagnostics());
     }
 
     pub fn apply_viewport_debug_action(
@@ -321,7 +347,24 @@ impl DebugOverlayState {
         action: &DebugInspectorAction,
         host: &Viewport3DHostController,
     ) -> Result<(), String> {
-        apply_debug_panel_action_to_host(&mut self.viewport_debug_panel, action, host)
+        apply_debug_panel_action_to_host(&mut self.viewport_debug_panel, action, host)?;
+        if matches!(action, DebugInspectorAction::SelectBuffer { .. })
+            && (self.inspection_mip_level > 0 || self.inspection_remap_override.is_some())
+            && let Some(mut target) = host.active_pass_inspection()
+        {
+            target.mip_level = self.inspection_mip_level;
+            if let Some(remap) = self.inspection_remap_override {
+                target.remap = remap;
+            }
+            host.set_pass_inspection(Some(target))
+                .map_err(|err| err.to_string())?;
+        }
+        self.active_inspection = host
+            .active_pass_inspection()
+            .as_ref()
+            .map(R4InspectionViewState::from_target);
+        self.host_diagnostics = Some(host.diagnostics());
+        Ok(())
     }
 
     pub fn handle_viewport_debug_hit(
@@ -330,8 +373,163 @@ impl DebugOverlayState {
         hit_node_id: u64,
         host: &Viewport3DHostController,
     ) -> Option<DebugInspectorAction> {
-        self.viewport_debug_panel
-            .handle_hit_with_host(base_node_id, hit_node_id, host)
+        let action = self
+            .viewport_debug_panel
+            .handle_hit(base_node_id, hit_node_id)?;
+        let _ = self.apply_viewport_debug_action(&action, host);
+        Some(action)
+    }
+
+    #[must_use]
+    pub const fn inspection_mip_level(&self) -> u32 {
+        self.inspection_mip_level
+    }
+
+    pub fn set_inspection_mip_level(
+        &mut self,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.inspection_mip_level = mip_level;
+        if let Some(mut active) = host.active_pass_inspection() {
+            active.mip_level = mip_level;
+            host.set_pass_inspection(Some(active))
+                .map_err(|err| err.to_string())?;
+        }
+        self.sync_viewport_debug_panel(host);
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn inspection_remap_override(&self) -> Option<PassChannelRemap> {
+        self.inspection_remap_override
+    }
+
+    pub fn set_inspection_remap_override(
+        &mut self,
+        remap: Option<PassChannelRemap>,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.inspection_remap_override = remap;
+        if let Some(mut active) = host.active_pass_inspection() {
+            if let Some(override_remap) = remap {
+                active.remap = override_remap;
+            } else {
+                let entries = host.list_inspectable_passes();
+                if let Some(entry) = entries.iter().find(|entry| {
+                    entry.pass_name == active.capture.pass_name
+                        && active.capture.canvas_name.as_deref() == Some(entry.canvas_name.as_str())
+                }) {
+                    active.remap = entry.default_remap;
+                }
+            }
+            active.mip_level = self.inspection_mip_level;
+            host.set_pass_inspection(Some(active))
+                .map_err(|err| err.to_string())?;
+        }
+        self.sync_viewport_debug_panel(host);
+        Ok(())
+    }
+
+    pub fn set_pass_inspection_target(
+        &mut self,
+        target: Option<PassInspectionTarget>,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        if let Some(ref resolved) = target {
+            self.inspection_mip_level = resolved.mip_level;
+        }
+        host.set_pass_inspection(target)
+            .map_err(|err| err.to_string())?;
+        self.sync_viewport_debug_panel(host);
+        Ok(())
+    }
+
+    pub fn inspect_octahedral_normal(
+        &mut self,
+        pass_name: impl Into<String>,
+        canvas_name: impl Into<String>,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.inspection_remap_override = Some(PassChannelRemap::OctahedralNormal);
+        let target = PassInspectionTarget::pass_canvas(
+            pass_name,
+            canvas_name,
+            PassChannelRemap::OctahedralNormal,
+        )
+        .with_mip_level(mip_level);
+        self.set_pass_inspection_target(Some(target), host)
+    }
+
+    pub fn inspect_hiz_mip(
+        &mut self,
+        pass_name: impl Into<String>,
+        canvas_name: impl Into<String>,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.inspection_remap_override = Some(PassChannelRemap::LinearDepth);
+        let target = PassInspectionTarget::pass_canvas(
+            pass_name,
+            canvas_name,
+            PassChannelRemap::LinearDepth,
+        )
+        .with_mip_level(mip_level);
+        self.set_pass_inspection_target(Some(target), host)
+    }
+
+    #[must_use]
+    pub const fn active_inspection(&self) -> Option<&R4InspectionViewState> {
+        self.active_inspection.as_ref()
+    }
+
+    #[must_use]
+    pub const fn host_diagnostics(&self) -> Option<&HostDiagnosticsSnapshot> {
+        self.host_diagnostics.as_ref()
+    }
+
+    #[must_use]
+    pub fn r4_diagnostics_summary(&self) -> R4RenderDiagnosticsSummary {
+        R4RenderDiagnosticsSummary::from_render_diagnostics(&self.diagnostics)
+    }
+
+    #[must_use]
+    pub fn r4_performance_custom_metrics(&self) -> Vec<CustomMetric> {
+        let r4 = self.r4_diagnostics_summary();
+        let stages = r4.active_r4_stage_labels();
+        let pipeline_value = if stages.is_empty() {
+            "Idle".to_owned()
+        } else {
+            stages.join(" | ")
+        };
+        let mut metrics = vec![
+            CustomMetric::new(PERF_METRIC_R4_PIPELINE, pipeline_value)
+                .with_detail(format!(
+                    "{} exec / {} culled | MSAA {}x",
+                    r4.executed_pass_count, r4.culled_pass_count, r4.msaa_samples
+                ))
+                .with_group(PERF_METRIC_GROUP_3D),
+        ];
+        if let Some(active) = &self.active_inspection {
+            let canvas = active.canvas_name.as_deref().unwrap_or("primary");
+            metrics.push(
+                CustomMetric::new(
+                    PERF_METRIC_R4_INSPECTION,
+                    format!(
+                        "{} (mip {})",
+                        remap_display_label(active.remap),
+                        active.mip_level
+                    ),
+                )
+                .with_detail(format!(
+                    "{}::{} layer {}",
+                    active.pass_name, canvas, active.array_layer
+                ))
+                .with_group(PERF_METRIC_GROUP_3D),
+            );
+        }
+        metrics
     }
 
     #[must_use]
@@ -493,6 +691,8 @@ impl DebugOverlayState {
             vram_bytes: self.diagnostics.vram_bytes,
             inspected_entity_bits: self.inspected_entity.as_ref().map(|e| e.entity_bits),
             viz_toggles: self.viz_toggles,
+            active_inspection: self.active_inspection.clone(),
+            r4_diagnostics: self.r4_diagnostics_summary(),
         }
     }
 
@@ -503,6 +703,10 @@ impl DebugOverlayState {
         self.inspected_entity = None;
         self.viz_toggles.reset();
         self.viewport_debug_panel = Viewport3DDebugInspectorPanel::new();
+        self.inspection_mip_level = 0;
+        self.inspection_remap_override = None;
+        self.active_inspection = None;
+        self.host_diagnostics = None;
     }
 }
 

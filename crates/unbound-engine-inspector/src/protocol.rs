@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
+use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
+use unbound_3d_render::{PassCaptureTarget, RenderDiagnosticsSnapshot, RenderPassStatus};
 use unbound_engine_assets::SerializedFieldValue;
 use unbound_engine_core::{
     DeterministicRng, EngineApp, FixedTimestepClock, HashLayer, LayeredWorldHash,
@@ -1298,5 +1300,206 @@ fn hash_string_set(hasher: &mut blake3::Hasher, values: &BTreeSet<String>) {
     for value in values {
         hasher.update(&(value.len() as u64).to_le_bytes());
         hasher.update(value.as_bytes());
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct R4InspectionViewState {
+    pub pass_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_name: Option<String>,
+    pub remap: PassChannelRemap,
+    #[serde(default)]
+    pub mip_level: u32,
+    #[serde(default)]
+    pub array_layer: u32,
+    pub depth_near: f32,
+    pub depth_far: f32,
+    pub reverse_z: bool,
+    pub hdr_max_luminance: f32,
+}
+
+impl R4InspectionViewState {
+    #[must_use]
+    pub fn from_target(target: &PassInspectionTarget) -> Self {
+        Self {
+            pass_name: target.capture.pass_name.clone(),
+            canvas_name: target.capture.canvas_name.clone(),
+            remap: target.remap,
+            mip_level: target.mip_level,
+            array_layer: target.effective_array_layer(),
+            depth_near: target.depth_near,
+            depth_far: target.depth_far,
+            reverse_z: target.reverse_z,
+            hdr_max_luminance: target.hdr_max_luminance,
+        }
+    }
+
+    #[must_use]
+    pub fn to_target(&self) -> PassInspectionTarget {
+        let capture = match &self.canvas_name {
+            Some(canvas_name) => {
+                PassCaptureTarget::pass_canvas(self.pass_name.clone(), canvas_name.clone())
+            }
+            None => PassCaptureTarget::primary_output(self.pass_name.clone()),
+        };
+        PassInspectionTarget::new(capture, self.remap)
+            .with_array_layer(self.array_layer)
+            .with_depth_range(self.depth_near, self.depth_far)
+            .with_reverse_z(self.reverse_z)
+            .with_hdr_max_luminance(self.hdr_max_luminance)
+            .with_mip_level(self.mip_level)
+    }
+
+    #[must_use]
+    pub fn octahedral_normal(pass_name: impl Into<String>, canvas_name: impl Into<String>) -> Self {
+        let target = PassInspectionTarget::pass_canvas(
+            pass_name,
+            canvas_name,
+            PassChannelRemap::OctahedralNormal,
+        );
+        Self::from_target(&target)
+    }
+
+    #[must_use]
+    pub fn hiz_depth_mip(
+        pass_name: impl Into<String>,
+        canvas_name: impl Into<String>,
+        mip_level: u32,
+    ) -> Self {
+        let target = PassInspectionTarget::pass_canvas(
+            pass_name,
+            canvas_name,
+            PassChannelRemap::LinearDepth,
+        )
+        .with_mip_level(mip_level);
+        Self::from_target(&target)
+    }
+
+    #[must_use]
+    pub const fn with_mip_level(mut self, mip_level: u32) -> Self {
+        self.mip_level = mip_level;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_remap(mut self, remap: PassChannelRemap) -> Self {
+        self.remap = remap;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_array_layer(mut self, array_layer: u32) -> Self {
+        self.array_layer = array_layer;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R4RenderDiagnosticsSummary {
+    pub executed_pass_count: u32,
+    pub culled_pass_count: u32,
+    pub draw_calls: u32,
+    pub triangles: u64,
+    pub vram_bytes: u64,
+    pub hdr_extent: Option<(u32, u32)>,
+    pub target_extent: Option<(u32, u32)>,
+    pub msaa_samples: u32,
+    pub taa_pass_executed: bool,
+    pub hiz_pass_executed: bool,
+    pub ssr_pass_executed: bool,
+    pub sh9_pass_executed: bool,
+    pub sky_pass_executed: bool,
+    pub scene_snapshot_pass_executed: bool,
+    pub prepass_executed: bool,
+    pub active_pass_names: Vec<String>,
+}
+
+impl R4RenderDiagnosticsSummary {
+    #[must_use]
+    pub fn from_render_diagnostics(diag: &RenderDiagnosticsSnapshot) -> Self {
+        let mut active_pass_names = Vec::new();
+        let mut taa_pass_executed = false;
+        let mut hiz_pass_executed = false;
+        let mut ssr_pass_executed = false;
+        let mut sh9_pass_executed = false;
+        let mut sky_pass_executed = false;
+        let mut scene_snapshot_pass_executed = false;
+        let mut prepass_executed = false;
+
+        for pass in &diag.passes {
+            if pass.status != RenderPassStatus::Executed {
+                continue;
+            }
+            active_pass_names.push(pass.name.clone());
+            let lower = pass.name.to_ascii_lowercase();
+            if lower.contains("taa") {
+                taa_pass_executed = true;
+            }
+            if lower.contains("hiz") || lower.contains("hi_z") {
+                hiz_pass_executed = true;
+            }
+            if lower.contains("ssr") {
+                ssr_pass_executed = true;
+            }
+            if lower.contains("sh9") {
+                sh9_pass_executed = true;
+            }
+            if lower.contains("sky") {
+                sky_pass_executed = true;
+            }
+            if lower.contains("snapshot") {
+                scene_snapshot_pass_executed = true;
+            }
+            if lower.contains("prepass") || lower.contains("depth_normal") {
+                prepass_executed = true;
+            }
+        }
+
+        Self {
+            executed_pass_count: diag.executed_pass_count,
+            culled_pass_count: diag.culled_pass_count,
+            draw_calls: diag.draw_calls,
+            triangles: diag.triangles,
+            vram_bytes: diag.vram_bytes,
+            hdr_extent: diag.hdr_extent,
+            target_extent: diag.target_extent,
+            msaa_samples: diag.msaa_samples,
+            taa_pass_executed,
+            hiz_pass_executed,
+            ssr_pass_executed,
+            sh9_pass_executed,
+            sky_pass_executed,
+            scene_snapshot_pass_executed,
+            prepass_executed,
+            active_pass_names,
+        }
+    }
+
+    #[must_use]
+    pub fn active_r4_stage_labels(&self) -> Vec<&'static str> {
+        let mut stages = Vec::new();
+        if self.prepass_executed {
+            stages.push("Prepass");
+        }
+        if self.hiz_pass_executed {
+            stages.push("Hi-Z");
+        }
+        if self.ssr_pass_executed {
+            stages.push("SSR");
+        }
+        if self.taa_pass_executed {
+            stages.push("TAA");
+        }
+        if self.sh9_pass_executed {
+            stages.push("SH9");
+        }
+        if self.sky_pass_executed {
+            stages.push("Sky");
+        }
+        if self.scene_snapshot_pass_executed {
+            stages.push("Snapshot");
+        }
+        stages
     }
 }
