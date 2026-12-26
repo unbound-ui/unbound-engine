@@ -242,7 +242,7 @@ impl InputContext {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ActionMap {
-    contexts: BTreeMap<InputContextId, InputContext>,
+    pub(crate) contexts: BTreeMap<InputContextId, InputContext>,
 }
 
 impl ActionMap {
@@ -795,8 +795,8 @@ impl ActionRebindProfile {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputContextStack {
-    active_ids: Vec<InputContextId>,
-    swallowed_until_released: BTreeSet<DigitalBinding>,
+    pub(crate) active_ids: Vec<InputContextId>,
+    pub(crate) swallowed_until_released: BTreeSet<DigitalBinding>,
 }
 
 impl InputContextStack {

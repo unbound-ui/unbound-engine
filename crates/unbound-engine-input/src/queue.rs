@@ -62,15 +62,15 @@ pub enum TickDeviceObservation {
 
 #[derive(Debug, Clone, Default)]
 pub struct PendingInputQueue {
-    pending: Vec<RawInputEvent>,
-    held_keys: BTreeSet<KeyCode>,
-    held_mouse: BTreeSet<MouseButton>,
-    held_gamepad_buttons: BTreeMap<(GamepadId, GamepadButton), bool>,
-    gamepad_axes: BTreeMap<(GamepadId, GamepadAxis), f32>,
-    mouse_delta_accum: Vec2,
-    active_source: InputSourceKind,
-    last_tick_lost_focus: bool,
-    last_tick_observations: Vec<TickDeviceObservation>,
+    pub(crate) pending: Vec<RawInputEvent>,
+    pub(crate) held_keys: BTreeSet<KeyCode>,
+    pub(crate) held_mouse: BTreeSet<MouseButton>,
+    pub(crate) held_gamepad_buttons: BTreeMap<(GamepadId, GamepadButton), bool>,
+    pub(crate) gamepad_axes: BTreeMap<(GamepadId, GamepadAxis), f32>,
+    pub(crate) mouse_delta_accum: Vec2,
+    pub(crate) active_source: InputSourceKind,
+    pub(crate) last_tick_lost_focus: bool,
+    pub(crate) last_tick_observations: Vec<TickDeviceObservation>,
 }
 
 impl PendingInputQueue {
@@ -616,7 +616,7 @@ impl PendingInputQueue {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionBuffer {
-    buffered_press_ticks: BTreeMap<ActionId, u64>,
+    pub(crate) buffered_press_ticks: BTreeMap<ActionId, u64>,
 }
 
 impl ActionBuffer {

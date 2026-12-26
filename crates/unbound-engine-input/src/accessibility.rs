@@ -331,11 +331,11 @@ struct InputAccessibilityPieSnapshot {
 
 #[derive(Debug, Clone, Default)]
 pub struct InputAccessibilityLayer {
-    hold_to_toggle: BTreeMap<ActionId, HoldToToggleRule>,
-    latched_toggles: BTreeSet<ActionId>,
-    axis_1d_curves: BTreeMap<ActionId, StickResponseConfig>,
-    axis_2d_curves: BTreeMap<ActionId, StickResponseConfig>,
-    default_stick_curve: Option<StickResponseConfig>,
+    pub(crate) hold_to_toggle: BTreeMap<ActionId, HoldToToggleRule>,
+    pub(crate) latched_toggles: BTreeSet<ActionId>,
+    pub(crate) axis_1d_curves: BTreeMap<ActionId, StickResponseConfig>,
+    pub(crate) axis_2d_curves: BTreeMap<ActionId, StickResponseConfig>,
+    pub(crate) default_stick_curve: Option<StickResponseConfig>,
     pie_snapshot: Option<Box<InputAccessibilityPieSnapshot>>,
 }
 

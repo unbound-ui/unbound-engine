@@ -389,25 +389,25 @@ impl HapticTrace {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct ActiveHapticEffect {
-    seq: u64,
-    start_tick: u64,
-    command: HapticCommand,
+pub(crate) struct ActiveHapticEffect {
+    pub(crate) seq: u64,
+    pub(crate) start_tick: u64,
+    pub(crate) command: HapticCommand,
 }
 
 #[derive(Debug, Clone)]
 pub struct HapticController {
-    max_active_effects: usize,
-    enabled: bool,
-    intensity_scale: f32,
-    recording_enabled: bool,
-    next_seq: u64,
-    active_effects: Vec<ActiveHapticEffect>,
-    current_levels: BTreeMap<GamepadId, RumbleMotorLevel>,
-    last_recorded_levels: BTreeMap<GamepadId, RumbleMotorLevel>,
-    trace: HapticTrace,
+    pub(crate) max_active_effects: usize,
+    pub(crate) enabled: bool,
+    pub(crate) intensity_scale: f32,
+    pub(crate) recording_enabled: bool,
+    pub(crate) next_seq: u64,
+    pub(crate) active_effects: Vec<ActiveHapticEffect>,
+    pub(crate) current_levels: BTreeMap<GamepadId, RumbleMotorLevel>,
+    pub(crate) last_recorded_levels: BTreeMap<GamepadId, RumbleMotorLevel>,
+    pub(crate) trace: HapticTrace,
     backend_handles: BTreeMap<GamepadId, (RumbleHandle, RumbleMotorLevel)>,
-    touched: bool,
+    pub(crate) touched: bool,
 }
 
 impl Default for HapticController {

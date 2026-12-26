@@ -12,6 +12,7 @@ pub mod queue;
 pub mod remap_profile;
 pub mod replay;
 pub mod replay_codec;
+mod time_machine_codec;
 pub mod types;
 
 pub use accessibility::{
@@ -74,7 +75,8 @@ pub use types::{
 };
 
 use unbound_engine_core::{
-    Blake3Hasher, DeterministicHasher, EngineApp, PieParticipant, Plugin, Stage,
+    Blake3Hasher, DeterministicHasher, EngineApp, HashLayer, PieParticipant, Plugin, Stage,
+    TimeMachineError, TimeMachineParticipant,
 };
 
 pub const INPUT_SYSTEM_ORDER: i32 = -1000;
@@ -427,6 +429,25 @@ impl PieParticipant for InputRuntime {
 
     fn state_hash(&self) -> [u8; 32] {
         self.input_layer_hash()
+    }
+}
+
+impl TimeMachineParticipant for InputRuntime {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Input
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        time_machine_codec::encode_input_runtime(self)
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        time_machine_codec::decode_input_runtime(self, bytes).map_err(|detail| {
+            TimeMachineError::ParticipantDecodeFailed {
+                participant_name: String::from("input"),
+                detail,
+            }
+        })
     }
 }
 

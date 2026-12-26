@@ -1,4 +1,9 @@
 use std::io::Cursor;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use serde_json::json;
 use unbound_engine_assets::SerializedFieldValue;
@@ -6,6 +11,7 @@ use unbound_engine_core::{
     DeterministicRng, EngineApp, EvictionPolicy, InputState, Inspectable, SimPerfRecorder, Stage,
     TimelineConfig, Vec2, Vec3, blake3_hash,
 };
+use unbound_engine_inspector::live_ctl::{LoopbackCtlClient, LoopbackCtlServer};
 use unbound_engine_inspector::{
     CTL_METHOD_CAPABILITIES, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_TELEMETRY, CTL_METHOD_PING,
     CTL_METHOD_SNAPSHOT_HASH, CTL_METHOD_TIME_MACHINE_BRANCH, CTL_METHOD_TIME_MACHINE_DIFF,
@@ -1168,4 +1174,173 @@ fn live_ctl_time_machine_enforces_eviction_budget_and_ndjson_stream_determinism(
         .collect();
     assert_eq!(responses.len(), requests.len());
     assert!(responses.iter().all(CtlResponse::is_ok));
+}
+
+#[test]
+fn live_ctl_loopback_tcp_roundtrips_core_and_time_machine_rpcs() {
+    let non_loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9000);
+    let bind_err = LoopbackCtlServer::bind(non_loopback)
+        .expect_err("non-loopback bind address must be rejected");
+    assert_eq!(bind_err.kind, CtlErrorCode::InvalidRequest);
+    let connect_err = LoopbackCtlClient::connect(non_loopback)
+        .expect_err("non-loopback connect address must be rejected");
+    assert_eq!(connect_err.kind, CtlErrorCode::InvalidRequest);
+
+    let (mut app, mut dispatcher, _hero_bits, _drone_bits) = build_live_ctl_app();
+    let mut server = LoopbackCtlServer::bind_ephemeral().expect("bind ephemeral loopback server");
+    let addr = server.local_addr();
+    assert!(addr.ip().is_loopback());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let server_thread = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            let processed = server
+                .poll_and_pump(&mut dispatcher, &mut app)
+                .expect("loopback server poll_and_pump");
+            if processed == 0 {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+
+    let mut client = LoopbackCtlClient::connect(addr).expect("connect loopback client");
+    assert_eq!(client.peer_addr(), addr);
+
+    let ping: PingReply = client
+        .send_command(1_u64, &CtlCommand::Ping)
+        .expect("loopback ping")
+        .decode_result()
+        .expect("decode loopback ping");
+    assert!(ping.pong);
+    assert_eq!(ping.tick, 0);
+
+    let status0: TimeMachineStatusReply = client
+        .send_command(2_u64, &CtlCommand::TimeMachineStatus)
+        .expect("loopback tm status")
+        .decode_result()
+        .expect("decode tm status");
+    assert_eq!(status0.active_branch_id, 0);
+
+    let snap0: TimeMachineSnapshotReply = client
+        .send_command(
+            3_u64,
+            &CtlCommand::TimeMachineSnapshot(TimeMachineSnapshotParams::default()),
+        )
+        .expect("loopback tm snapshot")
+        .decode_result()
+        .expect("decode tm snapshot");
+    assert_eq!(snap0.tick, 0);
+    assert_eq!(snap0.remaining_keyframes, 1);
+
+    let _ = client
+        .send_command(
+            4_u64,
+            &CtlCommand::InputInject(InputInjectParams {
+                move_axis: Some([1.0, 0.0]),
+                ..InputInjectParams::default()
+            }),
+        )
+        .expect("loopback input inject");
+
+    let step1: TimeMachineStepReply = client
+        .send_command(
+            5_u64,
+            &CtlCommand::TimeMachineStep(TimeMachineStepParams {
+                ticks: 5,
+                capture_keyframe: false,
+            }),
+        )
+        .expect("loopback tm step 1")
+        .decode_result()
+        .expect("decode tm step 1");
+    assert_eq!(step1.end_tick, 5);
+    let hash_at_5 = step1.world_hash.clone();
+
+    let step2: TimeMachineStepReply = client
+        .send_command(
+            6_u64,
+            &CtlCommand::TimeMachineStep(TimeMachineStepParams {
+                ticks: 5,
+                capture_keyframe: true,
+            }),
+        )
+        .expect("loopback tm step 2")
+        .decode_result()
+        .expect("decode tm step 2");
+    assert_eq!(step2.end_tick, 10);
+
+    let seek5: TimeMachineSeekReply = client
+        .send_command(
+            7_u64,
+            &CtlCommand::TimeMachineSeek(TimeMachineSeekParams {
+                target_tick: 5,
+                branch_id: Some(0),
+            }),
+        )
+        .expect("loopback tm seek 5")
+        .decode_result()
+        .expect("decode tm seek 5");
+    assert_eq!(seek5.world_hash, hash_at_5);
+
+    let branch: TimeMachineBranchReply = client
+        .send_command(
+            8_u64,
+            &CtlCommand::TimeMachineBranch(TimeMachineBranchParams {
+                fork_tick: 5,
+                source_branch_id: Some(0),
+                new_branch_id: None,
+            }),
+        )
+        .expect("loopback tm branch")
+        .decode_result()
+        .expect("decode tm branch");
+    assert_eq!(branch.branch_id, 1);
+
+    let _ = client
+        .send_command(
+            9_u64,
+            &CtlCommand::InputInject(InputInjectParams {
+                move_axis: Some([-1.0, 0.0]),
+                ..InputInjectParams::default()
+            }),
+        )
+        .expect("loopback branch input inject");
+
+    let _ = client
+        .send_command(
+            10_u64,
+            &CtlCommand::TimeMachineStep(TimeMachineStepParams {
+                ticks: 5,
+                capture_keyframe: false,
+            }),
+        )
+        .expect("loopback branch step");
+
+    let diff: TimeMachineDiffReply = client
+        .send_command(
+            11_u64,
+            &CtlCommand::TimeMachineDiff(TimeMachineDiffParams {
+                expected_branch_id: 0,
+                actual_branch_id: 1,
+                strategy: TimeMachineDiffStrategy::Binary,
+            }),
+        )
+        .expect("loopback tm diff")
+        .decode_result()
+        .expect("decode tm diff");
+    assert_eq!(diff.status, "diverged");
+    assert_eq!(diff.first_divergent_tick, Some(6));
+
+    let bad_resp = client
+        .send_raw_line("{malformed_json")
+        .expect("malformed line returns structured response");
+    assert_eq!(
+        bad_resp.error.as_ref().map(|e| e.kind),
+        Some(CtlErrorCode::ParseError)
+    );
+
+    drop(client);
+    stop.store(true, Ordering::Relaxed);
+    server_thread.join().expect("join loopback server thread");
 }

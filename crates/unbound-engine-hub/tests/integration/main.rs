@@ -1,5 +1,6 @@
 mod asset_bundle_validator_cli;
 mod bundle_cli;
+mod ctl_and_scaffold_contract;
 mod doctor_scaffold;
 mod e5_audit_closure;
 mod invariants_replay_diff;
