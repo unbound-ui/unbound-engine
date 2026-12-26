@@ -88,7 +88,10 @@ fn floating_text_queue_adjacent_merge_determinism_and_steady_state_zero_alloc() 
         assert_eq!(report.active_count, 5);
 
         let _ = queue.step(HudTimeDelta::new(0.1, 0.1));
-        (queue.blake3_hash(), queue.active_instances().cloned().collect::<Vec<_>>())
+        (
+            queue.blake3_hash(),
+            queue.active_instances().cloned().collect::<Vec<_>>(),
+        )
     };
 
     let (hash_a, items_a) = run_scenario();
@@ -99,9 +102,7 @@ fn floating_text_queue_adjacent_merge_determinism_and_steady_state_zero_alloc() 
     let merged_damage = items_a
         .iter()
         .find(|item| {
-            item.source_key == 10
-                && item.kind == FloatingTextKind::Damage
-                && item.merge_count == 2
+            item.source_key == 10 && item.kind == FloatingTextKind::Damage && item.merge_count == 2
         })
         .expect("merged damage instance must exist");
     assert_eq!(merged_damage.amount, 65);
@@ -336,7 +337,11 @@ fn projection_minimap_and_hud_sorted_batches_zero_alloc_in_steady_state() {
     );
     assert!(all_out.windows(2).all(|w| w[0].id < w[1].id));
     assert!(visible_out.windows(2).all(|w| w[0].id < w[1].id));
-    assert!(edge_out.windows(2).all(|w| w[0].projected.id < w[1].projected.id));
+    assert!(
+        edge_out
+            .windows(2)
+            .all(|w| w[0].projected.id < w[1].projected.id)
+    );
     assert!(
         runtime_safe_out
             .windows(2)
@@ -423,7 +428,9 @@ fn prompt_glyph_revision_cache_zero_alloc_invalidation_and_pie_safety() {
             assert_eq!(slots.len(), 2);
             assert_eq!(slots[0].0, "a_confirm");
             assert_eq!(slots[1].0, "b_cancel");
-            let readonly = state.cached_visible_slots().expect("cache must remain warm");
+            let readonly = state
+                .cached_visible_slots()
+                .expect("cache must remain warm");
             assert_eq!(readonly.len(), 2);
         }
     });
