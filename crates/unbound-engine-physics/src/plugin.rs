@@ -56,79 +56,85 @@ pub fn physics_fixed_step(ctx: &mut SystemContext<'_>) {
 
     physics.sync_from_ecs(ctx.world, ctx.dirty);
 
-    let kcc_entities = ctx
+    let kcc_cached = ctx
         .world
-        .query_entities_sorted::<(&KccConfig, &KccInput, &KccState)>();
-    for entity in kcc_entities {
-        let config = match ctx.world.get::<KccConfig>(entity) {
-            Ok(c) => (*c).clone(),
-            Err(_) => continue,
-        };
-        let input = match ctx.world.get::<KccInput>(entity) {
-            Ok(i) => *i,
-            Err(_) => continue,
-        };
-        let mut state = match ctx.world.get::<KccState>(entity) {
-            Ok(s) => (*s).clone(),
-            Err(_) => continue,
-        };
+        .query_entities_cached::<(&KccConfig, &KccInput, &KccState)>();
+    if !kcc_cached.is_empty() {
+        let kcc_entities = physics.take_kcc_entities_from(kcc_cached);
+        for &entity in &kcc_entities {
+            let config = match ctx.world.get::<KccConfig>(entity) {
+                Ok(c) => (*c).clone(),
+                Err(_) => continue,
+            };
+            let input = match ctx.world.get::<KccInput>(entity) {
+                Ok(i) => *i,
+                Err(_) => continue,
+            };
+            let mut state = match ctx.world.get::<KccState>(entity) {
+                Ok(s) => (*s).clone(),
+                Err(_) => continue,
+            };
 
-        if physics
-            .move_character(
-                entity,
-                &config,
-                &mut state,
-                input.desired_translation,
-                input.jump_pressed,
-                dt,
-            )
-            .is_ok()
-        {
-            if let Ok(mut world_state) = ctx.world.get_mut::<KccState>(entity) {
-                *world_state = state;
-            }
-            if let Ok(mut world_input) = ctx.world.get_mut::<KccInput>(entity) {
-                world_input.jump_pressed = false;
+            if physics
+                .move_character(
+                    entity,
+                    &config,
+                    &mut state,
+                    input.desired_translation,
+                    input.jump_pressed,
+                    dt,
+                )
+                .is_ok()
+            {
+                if let Ok(mut world_state) = ctx.world.get_mut::<KccState>(entity) {
+                    *world_state = state;
+                }
+                if let Ok(mut world_input) = ctx.world.get_mut::<KccInput>(entity) {
+                    world_input.jump_pressed = false;
+                }
             }
         }
+        physics.restore_kcc_entities(kcc_entities);
     }
 
-    let motor_entities = ctx.world.query_entities_sorted::<(
+    let motor_cached = ctx.world.query_entities_cached::<(
         &CharacterMotorConfig,
         &CharacterMotorInput,
         &CharacterMotorState,
     )>();
-    for entity in motor_entities {
-        let config = match ctx.world.get::<CharacterMotorConfig>(entity) {
-            Ok(c) => (*c).clone(),
-            Err(_) => continue,
-        };
-        let input = match ctx.world.get::<CharacterMotorInput>(entity) {
-            Ok(i) => *i,
-            Err(_) => continue,
-        };
-        let mut state = match ctx.world.get::<CharacterMotorState>(entity) {
-            Ok(s) => (*s).clone(),
-            Err(_) => continue,
-        };
+    if !motor_cached.is_empty() {
+        let motor_entities = physics.take_motor_entities_from(motor_cached);
+        for &entity in &motor_entities {
+            let config = match ctx.world.get::<CharacterMotorConfig>(entity) {
+                Ok(c) => (*c).clone(),
+                Err(_) => continue,
+            };
+            let input = match ctx.world.get::<CharacterMotorInput>(entity) {
+                Ok(i) => *i,
+                Err(_) => continue,
+            };
+            let mut state = match ctx.world.get::<CharacterMotorState>(entity) {
+                Ok(s) => (*s).clone(),
+                Err(_) => continue,
+            };
 
-        if physics
-            .step_character_motor(entity, &config, &mut state, input, dt)
-            .is_ok()
-        {
-            if let Ok(mut world_state) = ctx.world.get_mut::<CharacterMotorState>(entity) {
-                *world_state = state;
-            }
-            if let Ok(mut world_input) = ctx.world.get_mut::<CharacterMotorInput>(entity) {
-                world_input.jump_pressed = false;
+            if physics
+                .step_character_motor(entity, &config, &mut state, input, dt)
+                .is_ok()
+            {
+                if let Ok(mut world_state) = ctx.world.get_mut::<CharacterMotorState>(entity) {
+                    *world_state = state;
+                }
+                if let Ok(mut world_input) = ctx.world.get_mut::<CharacterMotorInput>(entity) {
+                    world_input.jump_pressed = false;
+                }
             }
         }
+        physics.restore_motor_entities(motor_entities);
     }
 
-    let events = physics.step(dt);
-
+    physics.step_and_dispatch(dt, ctx.events);
     physics.sync_to_ecs(ctx.world, ctx.dirty);
-    PhysicsWorld::dispatch_events(events, ctx.events);
 }
 
 #[cfg(test)]
