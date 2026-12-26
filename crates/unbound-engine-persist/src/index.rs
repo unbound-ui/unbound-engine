@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::canonical_ron::{parse_ron_strict_bytes, to_canonical_ron, to_canonical_ron_string};
+use crate::cloud_sync::{SaveLineage, has_pending_conflicts};
 use crate::envelope::{
     EnvelopeIntegrityReport, SlotPreview, compute_content_digest_hex, verify_envelope_integrity,
 };
@@ -47,6 +48,8 @@ pub struct SaveSlotIndexEntry {
     pub backup_generations: u8,
     pub active_source: ReadSource,
     pub health: IndexSlotHealth,
+    pub conflict_pending: bool,
+    pub lineage: SaveLineage,
     pub active_mods_digest: Option<String>,
     pub preview: SlotPreview,
 }
@@ -309,6 +312,7 @@ pub(crate) fn inspect_slot_index_entry_from_disk(
         || (bak1.exists() && inspect_envelope_file(&bak1).is_ok());
     let secondary_backup_healthy = bak2.exists() && inspect_envelope_file(&bak2).is_ok();
     let backup_generations = u8::from(primary_backup_healthy) + u8::from(secondary_backup_healthy);
+    let conflict_pending = has_pending_conflicts(root, slot_name)?;
 
     if let Ok(report) = inspect_envelope_file(&primary) {
         return Ok(Some(index_entry_from_report(
@@ -317,6 +321,7 @@ pub(crate) fn inspect_slot_index_entry_from_disk(
             ReadSource::Primary,
             IndexSlotHealth::Healthy,
             backup_generations,
+            conflict_pending,
         )));
     }
 
@@ -331,6 +336,7 @@ pub(crate) fn inspect_slot_index_entry_from_disk(
                 ReadSource::BackupFallback,
                 IndexSlotHealth::RecoveredViaBackup,
                 backup_generations,
+                conflict_pending,
             )));
         }
     }
@@ -341,11 +347,11 @@ pub(crate) fn inspect_slot_index_entry_from_disk(
 pub(crate) fn apply_incremental_upsert_unlocked(
     root: &Path,
     slot_name: &str,
+    device_id: &str,
     min_next_logical_version: u64,
 ) -> PersistResult<SaveIndexDocument> {
     let Some(entry) = inspect_slot_index_entry_from_disk(root, slot_name)? else {
-        let doc =
-            build_index_document_from_disk(root, DEFAULT_DEVICE_ID, min_next_logical_version)?;
+        let doc = build_index_document_from_disk(root, device_id, min_next_logical_version)?;
         let _ = write_index_atomic(root, &doc)?;
         return Ok(doc);
     };
@@ -360,7 +366,7 @@ pub(crate) fn apply_incremental_upsert_unlocked(
         return Ok(doc);
     }
 
-    let doc = build_index_document_from_disk(root, DEFAULT_DEVICE_ID, min_next_logical_version)?;
+    let doc = build_index_document_from_disk(root, device_id, min_next_logical_version)?;
     let _ = write_index_atomic(root, &doc)?;
     Ok(doc)
 }
@@ -368,6 +374,7 @@ pub(crate) fn apply_incremental_upsert_unlocked(
 pub(crate) fn apply_incremental_remove_unlocked(
     root: &Path,
     slot_name: &str,
+    device_id: &str,
     min_next_logical_version: u64,
 ) -> PersistResult<SaveIndexDocument> {
     if let Ok((mut doc, _)) = read_index_with_backup(root) {
@@ -380,7 +387,7 @@ pub(crate) fn apply_incremental_remove_unlocked(
         return Ok(doc);
     }
 
-    let doc = build_index_document_from_disk(root, DEFAULT_DEVICE_ID, min_next_logical_version)?;
+    let doc = build_index_document_from_disk(root, device_id, min_next_logical_version)?;
     let _ = write_index_atomic(root, &doc)?;
     Ok(doc)
 }
@@ -400,6 +407,9 @@ pub fn is_index_in_sync_with_disk(root: &Path, doc: &SaveIndexDocument) -> Persi
 
         let present_backups = u8::from(bak.exists() || bak1.exists()) + u8::from(bak2.exists());
         if present_backups < entry.backup_generations {
+            return Ok(false);
+        }
+        if has_pending_conflicts(root, slot_name)? != entry.conflict_pending {
             return Ok(false);
         }
 
@@ -445,6 +455,7 @@ fn index_entry_from_report(
     active_source: ReadSource,
     health: IndexSlotHealth,
     backup_generations: u8,
+    conflict_pending: bool,
 ) -> SaveSlotIndexEntry {
     let logical_version = report
         .header
@@ -467,6 +478,10 @@ fn index_entry_from_report(
         .tags
         .get(SLOT_ACTIVE_MODS_DIGEST_TAG)
         .cloned();
+    let lineage = SaveLineage::from_preview(&report.header.preview)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     SaveSlotIndexEntry {
         slot_name: slot_name.to_owned(),
         kind,
@@ -477,6 +492,8 @@ fn index_entry_from_report(
         backup_generations,
         active_source,
         health,
+        conflict_pending,
+        lineage,
         active_mods_digest,
         preview: report.header.preview,
     }
@@ -527,6 +544,7 @@ mod tests {
         SaveSlotIndexEntry, index_backup_path_for, index_path_for, read_index_with_backup,
         write_index_atomic,
     };
+    use crate::cloud_sync::SaveLineage;
     use crate::envelope::SlotPreview;
     use crate::error::PersistError;
     use crate::slot_manager::SaveSlotKind;
@@ -543,6 +561,8 @@ mod tests {
             backup_generations: 1,
             active_source: ReadSource::Primary,
             health: IndexSlotHealth::Healthy,
+            conflict_pending: false,
+            lineage: SaveLineage::default(),
             active_mods_digest: None,
             preview: SlotPreview {
                 label: format!("slot_{name}"),

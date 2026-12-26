@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod canonical_ron;
+pub mod cloud_sync;
 pub mod config;
 pub mod diagnostics;
 pub mod diff;
@@ -30,6 +31,14 @@ pub use canonical_ron::{
     canonicalize_ron_typed, parse_ron_strict_bytes, parse_ron_strict_bytes_with_depth,
     parse_ron_strict_with_depth, to_canonical_ron, to_canonical_ron_string,
     verify_ron_roundtrip_stability,
+};
+pub use cloud_sync::{
+    CONFLICT_FILE_EXTENSION, CONFLICTS_DIR_NAME, CloudSlotSnapshot, CloudSyncAdapter,
+    CloudSyncDecision, CloudSyncSlotOutcome, ConflictComparison, ConflictRecommendation,
+    ConflictResolution, ConflictResolutionReport, ConflictSideSummary, InMemoryCloudSyncAdapter,
+    MAX_LINEAGE_ANCESTORS, SLOT_LINEAGE_TAG, SaveLineage, StagedCloudConflict, conflict_file_name,
+    conflict_file_path, conflicts_dir_for, evaluate_cloud_sync, has_pending_conflicts,
+    list_conflict_files_for_slot, validate_device_id,
 };
 pub use config::{
     DefId, DenseTable, ValidatableDb, ValidationError, ValidationErrorKind, ValidationReport,

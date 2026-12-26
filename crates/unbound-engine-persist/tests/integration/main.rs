@@ -1,5 +1,6 @@
 mod adversarial_and_migration;
 mod atomic_saves_and_slots;
+mod cloud_sync_t3;
 mod diff_and_batch_audit;
 mod e3_scene_scope;
 mod perf_07_zero_alloc_determinism;

@@ -7,8 +7,15 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::canonical_ron::to_canonical_ron;
+use crate::cloud_sync::{
+    CloudSlotSnapshot, CloudSyncAdapter, CloudSyncDecision, CloudSyncSlotOutcome,
+    ConflictComparison, ConflictResolution, ConflictResolutionReport, SaveLineage,
+    StagedCloudConflict, conflict_file_path, conflicts_dir_for, evaluate_cloud_sync,
+    list_conflict_files_for_slot, validate_device_id,
+};
 use crate::envelope::{
-    EnvelopeIntegrityReport, SlotPreview, compute_content_digest, verify_envelope_integrity,
+    EnvelopeIntegrityReport, SlotPreview, compute_content_digest, decode_envelope, encode_envelope,
+    verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
 use crate::index::{
@@ -279,14 +286,25 @@ impl SlotRecoveryAdvice {
 #[derive(Debug, Clone)]
 pub struct SaveSlotManager {
     root: PathBuf,
+    device_id: String,
     next_logical_version: u64,
 }
 
 impl SaveSlotManager {
     pub fn new(root: impl Into<PathBuf>) -> PersistResult<Self> {
+        Self::with_device_id(root, DEFAULT_DEVICE_ID)
+    }
+
+    pub fn with_device_id(
+        root: impl Into<PathBuf>,
+        device_id: impl Into<String>,
+    ) -> PersistResult<Self> {
+        let device_id = device_id.into();
+        validate_device_id(&device_id)?;
         let root = root.into();
         let mut manager = Self {
             root,
+            device_id,
             next_logical_version: 1,
         };
         let summary = manager.verify_all_slots()?;
@@ -303,6 +321,23 @@ impl SaveSlotManager {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    #[must_use]
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub fn set_device_id(&mut self, device_id: impl Into<String>) -> PersistResult<()> {
+        let device_id = device_id.into();
+        validate_device_id(&device_id)?;
+        self.device_id = device_id;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn conflicts_dir(&self) -> PathBuf {
+        conflicts_dir_for(&self.root)
     }
 
     #[must_use]
@@ -494,6 +529,8 @@ impl SaveSlotManager {
         T: Serialize + DeserializeOwned,
     {
         let primary = self.primary_path(slot)?;
+        let _lock = self.acquire_write_lock()?;
+        let next_lineage = self.next_lineage_for_slot_unlocked(&primary)?;
         let mut stamped_preview = preview.clone();
         stamped_preview.tags.insert(
             String::from(SLOT_LOGICAL_VERSION_TAG),
@@ -503,9 +540,9 @@ impl SaveSlotManager {
             String::from(SLOT_KIND_TAG),
             String::from(kind.as_tag_value()),
         );
+        next_lineage.stamp_into_preview(&mut stamped_preview)?;
 
         let envelope_bytes = codec.encode(data, &stamped_preview)?;
-        let _lock = self.acquire_write_lock()?;
         let report = atomic_write_with_backup(&primary, &envelope_bytes)?;
         let candidate_next = logical_version.saturating_add(1).max(1);
         if candidate_next > self.next_logical_version {
@@ -1193,17 +1230,362 @@ impl SaveSlotManager {
         Ok(resolved)
     }
 
+    pub fn slot_cloud_snapshot(&self, slot: &str) -> PersistResult<CloudSlotSnapshot> {
+        let primary = self.primary_path(slot)?;
+        let bytes = fs::read(&primary).map_err(|err| PersistError::io("read", &primary, err))?;
+        CloudSlotSnapshot::from_envelope_bytes(slot, &bytes)
+    }
+
+    pub fn evaluate_slot_cloud_sync(
+        &self,
+        slot: &str,
+        remote_envelope_bytes: &[u8],
+    ) -> PersistResult<(CloudSyncDecision, CloudSlotSnapshot, CloudSlotSnapshot)> {
+        let local = self.slot_cloud_snapshot(slot)?;
+        let remote = CloudSlotSnapshot::from_envelope_bytes(slot, remote_envelope_bytes)?;
+        let decision = evaluate_cloud_sync(&local, &remote);
+        Ok((decision, local, remote))
+    }
+
+    pub fn list_pending_conflicts(&self, slot: &str) -> PersistResult<Vec<PathBuf>> {
+        list_conflict_files_for_slot(&self.root, slot)
+    }
+
+    pub fn stage_cloud_conflict(
+        &mut self,
+        slot: &str,
+        remote_envelope_bytes: &[u8],
+    ) -> PersistResult<StagedCloudConflict> {
+        let (decision, local, remote) =
+            self.evaluate_slot_cloud_sync(slot, remote_envelope_bytes)?;
+        if decision != CloudSyncDecision::TrueConflict {
+            return Err(PersistError::MalformedPayload(format!(
+                "slot {slot:?} is not in TrueConflict state (decision={decision:?})"
+            )));
+        }
+
+        let _lock = self.acquire_write_lock()?;
+        let conflict_path = conflict_file_path(
+            &self.root,
+            slot,
+            &remote.lineage.device_id,
+            remote.lineage.lamport_clock,
+        )?;
+        let _ = write_verified_bytes_atomic(&conflict_path, remote_envelope_bytes)?;
+        self.upsert_slot_index_unlocked(slot)?;
+
+        let comparison = ConflictComparison::from_snapshots(&local, &remote);
+        Ok(StagedCloudConflict {
+            slot_name: slot.to_owned(),
+            conflict_path,
+            remote_snapshot: remote,
+            comparison,
+        })
+    }
+
+    pub fn sync_slot_with_adapter<A: CloudSyncAdapter>(
+        &mut self,
+        slot: &str,
+        adapter: &mut A,
+    ) -> PersistResult<CloudSyncSlotOutcome> {
+        let primary = self.primary_path(slot)?;
+        let remote_opt = adapter.fetch_remote_envelope(slot)?;
+        let local_exists = primary.exists();
+
+        match (local_exists, remote_opt) {
+            (false, None) => Ok(CloudSyncSlotOutcome {
+                slot_name: slot.to_owned(),
+                decision: CloudSyncDecision::AlreadySynced,
+                uploaded_to_remote: false,
+                applied_remote_to_local: false,
+                staged_conflict: None,
+            }),
+            (true, None) => {
+                let local_bytes =
+                    fs::read(&primary).map_err(|err| PersistError::io("read", &primary, err))?;
+                let _ = verify_envelope_integrity(&local_bytes)?;
+                adapter.upload_local_envelope(slot, &local_bytes)?;
+                Ok(CloudSyncSlotOutcome {
+                    slot_name: slot.to_owned(),
+                    decision: CloudSyncDecision::FastForwardLocal,
+                    uploaded_to_remote: true,
+                    applied_remote_to_local: false,
+                    staged_conflict: None,
+                })
+            }
+            (false, Some(remote_bytes)) => {
+                let remote_snap = CloudSlotSnapshot::from_envelope_bytes(slot, &remote_bytes)?;
+                let _lock = self.acquire_write_lock()?;
+                let _ = atomic_write_with_backup(&primary, &remote_bytes)?;
+                let candidate_next = remote_snap.logical_version.saturating_add(1).max(1);
+                if candidate_next > self.next_logical_version {
+                    self.next_logical_version = candidate_next;
+                }
+                self.upsert_slot_index_unlocked(slot)?;
+                Ok(CloudSyncSlotOutcome {
+                    slot_name: slot.to_owned(),
+                    decision: CloudSyncDecision::FastForwardRemote,
+                    uploaded_to_remote: false,
+                    applied_remote_to_local: true,
+                    staged_conflict: None,
+                })
+            }
+            (true, Some(remote_bytes)) => {
+                let local_bytes =
+                    fs::read(&primary).map_err(|err| PersistError::io("read", &primary, err))?;
+                let local_snap = CloudSlotSnapshot::from_envelope_bytes(slot, &local_bytes)?;
+                let remote_snap = CloudSlotSnapshot::from_envelope_bytes(slot, &remote_bytes)?;
+                let decision = evaluate_cloud_sync(&local_snap, &remote_snap);
+                match decision {
+                    CloudSyncDecision::AlreadySynced => Ok(CloudSyncSlotOutcome {
+                        slot_name: slot.to_owned(),
+                        decision,
+                        uploaded_to_remote: false,
+                        applied_remote_to_local: false,
+                        staged_conflict: None,
+                    }),
+                    CloudSyncDecision::FastForwardLocal => {
+                        adapter.upload_local_envelope(slot, &local_bytes)?;
+                        Ok(CloudSyncSlotOutcome {
+                            slot_name: slot.to_owned(),
+                            decision,
+                            uploaded_to_remote: true,
+                            applied_remote_to_local: false,
+                            staged_conflict: None,
+                        })
+                    }
+                    CloudSyncDecision::FastForwardRemote => {
+                        let _lock = self.acquire_write_lock()?;
+                        let _ = atomic_write_with_backup(&primary, &remote_bytes)?;
+                        let candidate_next = remote_snap.logical_version.saturating_add(1).max(1);
+                        if candidate_next > self.next_logical_version {
+                            self.next_logical_version = candidate_next;
+                        }
+                        self.upsert_slot_index_unlocked(slot)?;
+                        Ok(CloudSyncSlotOutcome {
+                            slot_name: slot.to_owned(),
+                            decision,
+                            uploaded_to_remote: false,
+                            applied_remote_to_local: true,
+                            staged_conflict: None,
+                        })
+                    }
+                    CloudSyncDecision::TrueConflict => {
+                        let staged = self.stage_cloud_conflict(slot, &remote_bytes)?;
+                        Ok(CloudSyncSlotOutcome {
+                            slot_name: slot.to_owned(),
+                            decision,
+                            uploaded_to_remote: false,
+                            applied_remote_to_local: false,
+                            staged_conflict: Some(staged),
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn resolve_cloud_conflict(
+        &mut self,
+        slot: &str,
+        resolution: ConflictResolution,
+    ) -> PersistResult<ConflictResolutionReport> {
+        let primary = self.primary_path(slot)?;
+        let pending_files = self.list_pending_conflicts(slot)?;
+        if pending_files.is_empty() {
+            return Err(PersistError::MalformedPayload(format!(
+                "no pending cloud conflict found for slot {slot:?}"
+            )));
+        }
+
+        let local_bytes =
+            fs::read(&primary).map_err(|err| PersistError::io("read", &primary, err))?;
+        let local_snap = CloudSlotSnapshot::from_envelope_bytes(slot, &local_bytes)?;
+
+        let mut selected_remote: Option<(PathBuf, Vec<u8>, CloudSlotSnapshot)> = None;
+        for path in &pending_files {
+            let bytes = fs::read(path).map_err(|err| PersistError::io("read", path, err))?;
+            let snap = CloudSlotSnapshot::from_envelope_bytes(slot, &bytes)?;
+            let replace = match &selected_remote {
+                None => true,
+                Some((prev_path, _, prev_snap)) => {
+                    (snap.lineage.lamport_clock, path.as_os_str())
+                        > (prev_snap.lineage.lamport_clock, prev_path.as_os_str())
+                }
+            };
+            if replace {
+                selected_remote = Some((path.clone(), bytes, snap));
+            }
+        }
+
+        let Some((_, remote_bytes, remote_snap)) = selected_remote else {
+            return Err(PersistError::MalformedPayload(format!(
+                "unable to load pending cloud conflict for slot {slot:?}"
+            )));
+        };
+
+        let _lock = self.acquire_write_lock()?;
+
+        match resolution.clone() {
+            ConflictResolution::KeepLocal => {
+                let merged_lineage = local_snap.lineage.advance_merged(
+                    &self.device_id,
+                    &local_snap.content_digest_hex,
+                    &remote_snap.content_digest_hex,
+                    &remote_snap.lineage,
+                )?;
+                let next_version = self
+                    .next_logical_version
+                    .max(local_snap.logical_version.saturating_add(1))
+                    .max(1);
+                let updated_bytes =
+                    restamp_envelope_lineage(&local_bytes, next_version, &merged_lineage)?;
+                let write_report = atomic_write_with_backup(&primary, &updated_bytes)?;
+                self.next_logical_version = next_version.saturating_add(1).max(1);
+                for path in &pending_files {
+                    remove_if_exists(path)?;
+                }
+                self.upsert_slot_index_unlocked(slot)?;
+                Ok(ConflictResolutionReport {
+                    slot_name: slot.to_owned(),
+                    resolution,
+                    resulting_lineage: merged_lineage,
+                    resulting_digest_hex: encode_digest_hex(&write_report.content_digest),
+                    forked_slot_name: None,
+                    forked_digest_hex: None,
+                    cleared_conflict_files: pending_files,
+                    upload_required: true,
+                })
+            }
+            ConflictResolution::AcceptRemote => {
+                let merged_lineage = remote_snap.lineage.advance_merged(
+                    &self.device_id,
+                    &remote_snap.content_digest_hex,
+                    &local_snap.content_digest_hex,
+                    &local_snap.lineage,
+                )?;
+                let next_version = self
+                    .next_logical_version
+                    .max(
+                        local_snap
+                            .logical_version
+                            .max(remote_snap.logical_version)
+                            .saturating_add(1),
+                    )
+                    .max(1);
+                let updated_bytes =
+                    restamp_envelope_lineage(&remote_bytes, next_version, &merged_lineage)?;
+                let write_report = atomic_write_with_backup(&primary, &updated_bytes)?;
+                self.next_logical_version = next_version.saturating_add(1).max(1);
+                for path in &pending_files {
+                    remove_if_exists(path)?;
+                }
+                self.upsert_slot_index_unlocked(slot)?;
+                Ok(ConflictResolutionReport {
+                    slot_name: slot.to_owned(),
+                    resolution,
+                    resulting_lineage: merged_lineage,
+                    resulting_digest_hex: encode_digest_hex(&write_report.content_digest),
+                    forked_slot_name: None,
+                    forked_digest_hex: None,
+                    cleared_conflict_files: pending_files,
+                    upload_required: true,
+                })
+            }
+            ConflictResolution::KeepBothForkNewSlot { new_slot_name } => {
+                validate_slot_name(&new_slot_name)?;
+                if new_slot_name == slot {
+                    return Err(PersistError::InvalidSlotName(new_slot_name));
+                }
+                let fork_primary = self.primary_path(&new_slot_name)?;
+                if fork_primary.exists() {
+                    return Err(PersistError::MalformedPayload(format!(
+                        "fork target slot {new_slot_name:?} already exists"
+                    )));
+                }
+
+                let local_merged_lineage = local_snap.lineage.advance_merged(
+                    &self.device_id,
+                    &local_snap.content_digest_hex,
+                    &remote_snap.content_digest_hex,
+                    &remote_snap.lineage,
+                )?;
+                let local_version = self
+                    .next_logical_version
+                    .max(local_snap.logical_version.saturating_add(1))
+                    .max(1);
+                let updated_local_bytes =
+                    restamp_envelope_lineage(&local_bytes, local_version, &local_merged_lineage)?;
+                let local_write_report = atomic_write_with_backup(&primary, &updated_local_bytes)?;
+
+                let fork_version = local_version.saturating_add(1).max(1);
+                let mut fork_lineage = remote_snap
+                    .lineage
+                    .advance(&self.device_id, &remote_snap.content_digest_hex)?;
+                fork_lineage.lamport_clock = local_merged_lineage.lamport_clock;
+                let fork_bytes =
+                    restamp_envelope_lineage(&remote_bytes, fork_version, &fork_lineage)?;
+                let fork_write_report = atomic_write_with_backup(&fork_primary, &fork_bytes)?;
+
+                self.next_logical_version = fork_version.saturating_add(1).max(1);
+                for path in &pending_files {
+                    remove_if_exists(path)?;
+                }
+                self.upsert_slot_index_unlocked(slot)?;
+                self.upsert_slot_index_unlocked(&new_slot_name)?;
+
+                Ok(ConflictResolutionReport {
+                    slot_name: slot.to_owned(),
+                    resolution,
+                    resulting_lineage: local_merged_lineage,
+                    resulting_digest_hex: encode_digest_hex(&local_write_report.content_digest),
+                    forked_slot_name: Some(new_slot_name),
+                    forked_digest_hex: Some(encode_digest_hex(&fork_write_report.content_digest)),
+                    cleared_conflict_files: pending_files,
+                    upload_required: true,
+                })
+            }
+        }
+    }
+
+    fn next_lineage_for_slot_unlocked(&self, primary: &Path) -> PersistResult<SaveLineage> {
+        if primary.exists()
+            && let Ok(report) = inspect_envelope_file(primary)
+        {
+            let prev_lineage =
+                SaveLineage::from_preview(&report.header.preview)?.unwrap_or_else(|| SaveLineage {
+                    device_id: self.device_id.clone(),
+                    lamport_clock: 0,
+                    parent_digest_hex: None,
+                    ancestors: Vec::new(),
+                });
+            return prev_lineage
+                .advance(&self.device_id, encode_digest_hex(&report.content_digest));
+        }
+        SaveLineage::genesis(&self.device_id)
+    }
+
     fn build_index_from_disk_unlocked(&self) -> PersistResult<SaveIndexDocument> {
-        build_index_document_from_disk(&self.root, DEFAULT_DEVICE_ID, self.next_logical_version)
+        build_index_document_from_disk(&self.root, &self.device_id, self.next_logical_version)
     }
 
     pub(crate) fn upsert_slot_index_unlocked(&self, slot: &str) -> PersistResult<()> {
-        let _ = apply_incremental_upsert_unlocked(&self.root, slot, self.next_logical_version)?;
+        let _ = apply_incremental_upsert_unlocked(
+            &self.root,
+            slot,
+            &self.device_id,
+            self.next_logical_version,
+        )?;
         Ok(())
     }
 
     fn remove_slot_index_unlocked(&self, slot: &str) -> PersistResult<()> {
-        let _ = apply_incremental_remove_unlocked(&self.root, slot, self.next_logical_version)?;
+        let _ = apply_incremental_remove_unlocked(
+            &self.root,
+            slot,
+            &self.device_id,
+            self.next_logical_version,
+        )?;
         Ok(())
     }
 }
@@ -1472,6 +1854,26 @@ fn remove_if_exists(path: &Path) -> PersistResult<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(PersistError::io("remove_file", path, err)),
     }
+}
+
+fn restamp_envelope_lineage(
+    envelope_bytes: &[u8],
+    logical_version: u64,
+    lineage: &SaveLineage,
+) -> PersistResult<Vec<u8>> {
+    let (mut header, payload_bytes) = decode_envelope(envelope_bytes)?;
+    header.preview.tags.insert(
+        String::from(SLOT_LOGICAL_VERSION_TAG),
+        logical_version.to_string(),
+    );
+    lineage.stamp_into_preview(&mut header.preview)?;
+    encode_envelope(
+        header.schema_version,
+        header.encoding,
+        header.checksum_kind,
+        &header.preview,
+        &payload_bytes,
+    )
 }
 
 fn encode_digest_hex(digest: &[u8; 32]) -> String {
