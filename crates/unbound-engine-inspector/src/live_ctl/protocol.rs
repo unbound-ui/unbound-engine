@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unbound_engine_assets::SerializedFieldValue;
-use unbound_engine_core::{InputState, PerfPercentiles};
+use unbound_engine_core::{DesyncSearchStrategy, InputState, PerfPercentiles, TimeMachineError};
 
 use crate::error::InspectorError;
 use crate::protocol::{
@@ -25,6 +25,12 @@ pub const CTL_METHOD_WORLD_STEP_TICKS: &str = "world.step_ticks";
 pub const CTL_METHOD_INPUT_INJECT: &str = "input.inject";
 pub const CTL_METHOD_SNAPSHOT_HASH: &str = "snapshot.hash";
 pub const CTL_METHOD_PERF_TELEMETRY: &str = "perf.telemetry";
+pub const CTL_METHOD_TIME_MACHINE_STATUS: &str = "time_machine.status";
+pub const CTL_METHOD_TIME_MACHINE_SNAPSHOT: &str = "time_machine.snapshot";
+pub const CTL_METHOD_TIME_MACHINE_SEEK: &str = "time_machine.seek";
+pub const CTL_METHOD_TIME_MACHINE_STEP: &str = "time_machine.step";
+pub const CTL_METHOD_TIME_MACHINE_BRANCH: &str = "time_machine.branch";
+pub const CTL_METHOD_TIME_MACHINE_DIFF: &str = "time_machine.diff";
 
 pub const LIVE_CTL_SUPPORTED_METHODS: &[&str] = &[
     CTL_METHOD_PING,
@@ -37,6 +43,12 @@ pub const LIVE_CTL_SUPPORTED_METHODS: &[&str] = &[
     CTL_METHOD_INPUT_INJECT,
     CTL_METHOD_SNAPSHOT_HASH,
     CTL_METHOD_PERF_TELEMETRY,
+    CTL_METHOD_TIME_MACHINE_STATUS,
+    CTL_METHOD_TIME_MACHINE_SNAPSHOT,
+    CTL_METHOD_TIME_MACHINE_SEEK,
+    CTL_METHOD_TIME_MACHINE_STEP,
+    CTL_METHOD_TIME_MACHINE_BRANCH,
+    CTL_METHOD_TIME_MACHINE_DIFF,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -89,6 +101,7 @@ pub enum CtlErrorCode {
     MutationDisabled,
     TransportClosed,
     FrameTooLarge,
+    TimeMachineError,
 }
 
 impl CtlErrorCode {
@@ -108,6 +121,7 @@ impl CtlErrorCode {
             Self::MutationDisabled => -32006,
             Self::TransportClosed => -32007,
             Self::FrameTooLarge => -32008,
+            Self::TimeMachineError => -32009,
         }
     }
 }
@@ -171,6 +185,61 @@ impl CtlError {
             ),
             other => Self::new(CtlErrorCode::InternalError, other.to_string()),
         }
+    }
+
+    #[must_use]
+    pub fn from_time_machine_error(err: TimeMachineError) -> Self {
+        let detail = err.to_string();
+        let data = match &err {
+            TimeMachineError::NonMonotonicTick {
+                latest_tick,
+                attempted_tick,
+            } => Some(serde_json::json!({
+                "kind": "non_monotonic_tick",
+                "latest_tick": latest_tick,
+                "attempted_tick": attempted_tick,
+            })),
+            TimeMachineError::TargetTickOutOfRange {
+                target_tick,
+                latest_tick,
+            } => Some(serde_json::json!({
+                "kind": "target_tick_out_of_range",
+                "target_tick": target_tick,
+                "latest_tick": latest_tick,
+            })),
+            TimeMachineError::NoPrecedingKeyframe {
+                target_tick,
+                earliest_keyframe_tick,
+            } => Some(serde_json::json!({
+                "kind": "no_preceding_keyframe",
+                "target_tick": target_tick,
+                "earliest_keyframe_tick": earliest_keyframe_tick,
+            })),
+            TimeMachineError::SnapshotExceedsBudget {
+                tick,
+                snapshot_bytes,
+                max_memory_bytes,
+            } => Some(serde_json::json!({
+                "kind": "snapshot_exceeds_budget",
+                "tick": tick,
+                "snapshot_bytes": snapshot_bytes,
+                "max_memory_bytes": max_memory_bytes,
+            })),
+            TimeMachineError::ReplayDivergence { tick, .. } => Some(serde_json::json!({
+                "kind": "replay_divergence",
+                "tick": tick,
+            })),
+            TimeMachineError::RestoreHashMismatch { tick, .. } => Some(serde_json::json!({
+                "kind": "restore_hash_mismatch",
+                "tick": tick,
+            })),
+            _ => None,
+        };
+        let mut ctl_err = Self::new(CtlErrorCode::TimeMachineError, detail);
+        if let Some(payload) = data {
+            ctl_err = ctl_err.with_data(payload);
+        }
+        ctl_err
     }
 }
 
@@ -349,6 +418,57 @@ pub struct InputInjectParams {
     pub reset: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineSnapshotParams {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineStepParams {
+    pub ticks: u32,
+    #[serde(default)]
+    pub capture_keyframe: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineSeekParams {
+    pub target_tick: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineBranchParams {
+    pub fork_tick: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_branch_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_branch_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeMachineDiffStrategy {
+    #[default]
+    Binary,
+    Linear,
+}
+
+impl From<TimeMachineDiffStrategy> for DesyncSearchStrategy {
+    fn from(value: TimeMachineDiffStrategy) -> Self {
+        match value {
+            TimeMachineDiffStrategy::Binary => Self::Binary,
+            TimeMachineDiffStrategy::Linear => Self::Linear,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineDiffParams {
+    pub expected_branch_id: u64,
+    pub actual_branch_id: u64,
+    #[serde(default)]
+    pub strategy: TimeMachineDiffStrategy,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CtlCommand {
     Ping,
@@ -361,6 +481,12 @@ pub enum CtlCommand {
     InputInject(InputInjectParams),
     SnapshotHash,
     PerfTelemetry,
+    TimeMachineStatus,
+    TimeMachineSnapshot(TimeMachineSnapshotParams),
+    TimeMachineSeek(TimeMachineSeekParams),
+    TimeMachineStep(TimeMachineStepParams),
+    TimeMachineBranch(TimeMachineBranchParams),
+    TimeMachineDiff(TimeMachineDiffParams),
 }
 
 impl CtlCommand {
@@ -377,20 +503,33 @@ impl CtlCommand {
             Self::InputInject(_) => CTL_METHOD_INPUT_INJECT,
             Self::SnapshotHash => CTL_METHOD_SNAPSHOT_HASH,
             Self::PerfTelemetry => CTL_METHOD_PERF_TELEMETRY,
+            Self::TimeMachineStatus => CTL_METHOD_TIME_MACHINE_STATUS,
+            Self::TimeMachineSnapshot(_) => CTL_METHOD_TIME_MACHINE_SNAPSHOT,
+            Self::TimeMachineSeek(_) => CTL_METHOD_TIME_MACHINE_SEEK,
+            Self::TimeMachineStep(_) => CTL_METHOD_TIME_MACHINE_STEP,
+            Self::TimeMachineBranch(_) => CTL_METHOD_TIME_MACHINE_BRANCH,
+            Self::TimeMachineDiff(_) => CTL_METHOD_TIME_MACHINE_DIFF,
         }
     }
 
     pub fn to_params_value(&self) -> Result<Value, CtlError> {
         let result = match self {
-            Self::Ping | Self::Capabilities | Self::SnapshotHash | Self::PerfTelemetry => {
-                Ok(Value::Null)
-            }
+            Self::Ping
+            | Self::Capabilities
+            | Self::SnapshotHash
+            | Self::PerfTelemetry
+            | Self::TimeMachineStatus => Ok(Value::Null),
             Self::WorldSummary(params) => serde_json::to_value(params),
             Self::WorldQueryEntities(params) => serde_json::to_value(params),
             Self::WorldInspectEntity(params) => serde_json::to_value(params),
             Self::WorldSetField(params) => serde_json::to_value(params),
             Self::WorldStepTicks(params) => serde_json::to_value(params),
             Self::InputInject(params) => serde_json::to_value(params),
+            Self::TimeMachineSnapshot(params) => serde_json::to_value(params),
+            Self::TimeMachineSeek(params) => serde_json::to_value(params),
+            Self::TimeMachineStep(params) => serde_json::to_value(params),
+            Self::TimeMachineBranch(params) => serde_json::to_value(params),
+            Self::TimeMachineDiff(params) => serde_json::to_value(params),
         };
         result.map_err(|err| {
             CtlError::new(
@@ -459,6 +598,41 @@ impl CtlCommand {
             CTL_METHOD_PERF_TELEMETRY => {
                 ensure_empty_params(CTL_METHOD_PERF_TELEMETRY, &request.params)?;
                 Ok(Self::PerfTelemetry)
+            }
+            CTL_METHOD_TIME_MACHINE_STATUS => {
+                ensure_empty_params(CTL_METHOD_TIME_MACHINE_STATUS, &request.params)?;
+                Ok(Self::TimeMachineStatus)
+            }
+            CTL_METHOD_TIME_MACHINE_SNAPSHOT => {
+                if request.params.is_null() {
+                    Ok(Self::TimeMachineSnapshot(
+                        TimeMachineSnapshotParams::default(),
+                    ))
+                } else {
+                    let params: TimeMachineSnapshotParams =
+                        decode_params(CTL_METHOD_TIME_MACHINE_SNAPSHOT, &request.params)?;
+                    Ok(Self::TimeMachineSnapshot(params))
+                }
+            }
+            CTL_METHOD_TIME_MACHINE_SEEK => {
+                let params: TimeMachineSeekParams =
+                    decode_params(CTL_METHOD_TIME_MACHINE_SEEK, &request.params)?;
+                Ok(Self::TimeMachineSeek(params))
+            }
+            CTL_METHOD_TIME_MACHINE_STEP => {
+                let params: TimeMachineStepParams =
+                    decode_params(CTL_METHOD_TIME_MACHINE_STEP, &request.params)?;
+                Ok(Self::TimeMachineStep(params))
+            }
+            CTL_METHOD_TIME_MACHINE_BRANCH => {
+                let params: TimeMachineBranchParams =
+                    decode_params(CTL_METHOD_TIME_MACHINE_BRANCH, &request.params)?;
+                Ok(Self::TimeMachineBranch(params))
+            }
+            CTL_METHOD_TIME_MACHINE_DIFF => {
+                let params: TimeMachineDiffParams =
+                    decode_params(CTL_METHOD_TIME_MACHINE_DIFF, &request.params)?;
+                Ok(Self::TimeMachineDiff(params))
             }
             unknown => Err(CtlError::new(
                 CtlErrorCode::MethodNotFound,
@@ -566,6 +740,103 @@ pub struct PerfTelemetryReply {
     pub last_step_fixed_ticks: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineStatusReply {
+    pub active_branch_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_branch_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from_tick: Option<u64>,
+    pub branch_ids: Vec<u64>,
+    pub current_tick: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earliest_tick: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_tick: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earliest_keyframe_tick: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_keyframe_tick: Option<u64>,
+    pub keyframe_count: usize,
+    pub recorded_tick_count: usize,
+    pub memory_bytes: usize,
+    pub max_memory_bytes: usize,
+    pub max_keyframes: usize,
+    pub keyframe_interval: u64,
+    pub evicted_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineSnapshotReply {
+    pub branch_id: u64,
+    pub tick: u64,
+    pub world_hash: String,
+    pub layered_hash: SerializedLayeredWorldHash,
+    pub snapshot_bytes: usize,
+    pub evicted_ticks: Vec<u64>,
+    pub reclaimed_bytes: usize,
+    pub remaining_keyframes: usize,
+    pub remaining_memory_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineStepReply {
+    pub branch_id: u64,
+    pub start_tick: u64,
+    pub end_tick: u64,
+    pub stepped_ticks: u32,
+    pub keyframes_captured: Vec<u64>,
+    pub evicted_ticks: Vec<u64>,
+    pub world_hash: String,
+    pub layered_hash: SerializedLayeredWorldHash,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineSeekReply {
+    pub branch_id: u64,
+    pub target_tick: u64,
+    pub restored_from_keyframe_tick: u64,
+    pub replayed_ticks: u64,
+    pub world_hash: String,
+    pub layered_hash: SerializedLayeredWorldHash,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineBranchReply {
+    pub branch_id: u64,
+    pub parent_branch_id: u64,
+    pub forked_from_tick: u64,
+    pub restored_from_keyframe_tick: u64,
+    pub replayed_ticks: u64,
+    pub world_hash: String,
+    pub layered_hash: SerializedLayeredWorldHash,
+    pub keyframe_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeMachineDiffReply {
+    pub expected_branch_id: u64,
+    pub actual_branch_id: u64,
+    pub status: String,
+    pub strategy: TimeMachineDiffStrategy,
+    pub compared_ticks: usize,
+    pub probes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common_tick_range: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_matching_tick: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_divergent_tick: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_divergent_layer: Option<String>,
+    pub divergent_layers: Vec<String>,
+    pub divergent_mask: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_hash: Option<SerializedLayeredWorldHash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_hash: Option<SerializedLayeredWorldHash>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CtlCommandResult {
     Ping(PingReply),
@@ -578,6 +849,12 @@ pub enum CtlCommandResult {
     InputInject(InputInjectReply),
     SnapshotHash(SnapshotHashReply),
     PerfTelemetry(PerfTelemetryReply),
+    TimeMachineStatus(TimeMachineStatusReply),
+    TimeMachineSnapshot(TimeMachineSnapshotReply),
+    TimeMachineSeek(TimeMachineSeekReply),
+    TimeMachineStep(TimeMachineStepReply),
+    TimeMachineBranch(TimeMachineBranchReply),
+    TimeMachineDiff(TimeMachineDiffReply),
 }
 
 impl CtlCommandResult {
@@ -593,6 +870,12 @@ impl CtlCommandResult {
             Self::InputInject(v) => serde_json::to_value(v),
             Self::SnapshotHash(v) => serde_json::to_value(v),
             Self::PerfTelemetry(v) => serde_json::to_value(v),
+            Self::TimeMachineStatus(v) => serde_json::to_value(v),
+            Self::TimeMachineSnapshot(v) => serde_json::to_value(v),
+            Self::TimeMachineSeek(v) => serde_json::to_value(v),
+            Self::TimeMachineStep(v) => serde_json::to_value(v),
+            Self::TimeMachineBranch(v) => serde_json::to_value(v),
+            Self::TimeMachineDiff(v) => serde_json::to_value(v),
         };
         encoded.map_err(|err| {
             CtlError::new(

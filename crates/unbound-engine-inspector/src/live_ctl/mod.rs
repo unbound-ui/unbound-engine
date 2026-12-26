@@ -1,19 +1,30 @@
 pub mod codec;
 pub mod dispatcher;
 pub mod protocol;
+pub mod time_machine;
 pub mod transport;
 
 pub use codec::{DEFAULT_MAX_FRAME_BYTES, NdjsonCodec};
 pub use dispatcher::{DEFAULT_MAX_STEP_TICKS, LiveCtlConfig, LiveCtlDispatcher};
 pub use protocol::{
     CTL_METHOD_CAPABILITIES, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_TELEMETRY, CTL_METHOD_PING,
-    CTL_METHOD_SNAPSHOT_HASH, CTL_METHOD_WORLD_INSPECT_ENTITY, CTL_METHOD_WORLD_QUERY_ENTITIES,
+    CTL_METHOD_SNAPSHOT_HASH, CTL_METHOD_TIME_MACHINE_BRANCH, CTL_METHOD_TIME_MACHINE_DIFF,
+    CTL_METHOD_TIME_MACHINE_SEEK, CTL_METHOD_TIME_MACHINE_SNAPSHOT, CTL_METHOD_TIME_MACHINE_STATUS,
+    CTL_METHOD_TIME_MACHINE_STEP, CTL_METHOD_WORLD_INSPECT_ENTITY, CTL_METHOD_WORLD_QUERY_ENTITIES,
     CTL_METHOD_WORLD_SET_FIELD, CTL_METHOD_WORLD_STEP_TICKS, CTL_METHOD_WORLD_SUMMARY,
     CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError, CtlErrorCode, CtlRequest,
     CtlRequestId, CtlResponse, FieldUpdatedReply, InputInjectParams, InputInjectReply,
     InspectEntityParams, LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION,
     LIVE_CTL_SUPPORTED_METHODS, PerfTelemetryReply, PingReply, SerializedPerfPercentiles,
-    SetFieldParams, SnapshotHashReply, StepTicksParams, WorldSummaryParams,
+    SetFieldParams, SnapshotHashReply, StepTicksParams, TimeMachineBranchParams,
+    TimeMachineBranchReply, TimeMachineDiffParams, TimeMachineDiffReply, TimeMachineDiffStrategy,
+    TimeMachineSeekParams, TimeMachineSeekReply, TimeMachineSnapshotParams,
+    TimeMachineSnapshotReply, TimeMachineStatusReply, TimeMachineStepParams, TimeMachineStepReply,
+    WorldSummaryParams,
+};
+pub use time_machine::{
+    DEFAULT_TM_KEYFRAME_INTERVAL, DEFAULT_TM_MAX_KEYFRAMES, DEFAULT_TM_MAX_MEMORY_BYTES,
+    LiveCtlTimeMachine, default_live_ctl_timeline_config,
 };
 pub use transport::{InMemoryCtlTransport, serve_ndjson_stream};
 
