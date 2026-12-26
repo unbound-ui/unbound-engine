@@ -3,8 +3,10 @@ use std::marker::PhantomData;
 use unbound_engine_macros::Inspectable;
 
 mod determinism_and_nesting;
+mod diagnostic_aggregation;
 mod edge_cases;
 mod enum_and_ui_meta;
+mod extreme_syntax;
 mod hygiene_no_prelude;
 
 #[allow(dead_code)]
