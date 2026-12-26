@@ -1,4 +1,5 @@
 use std::any::{TypeId, type_name};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -130,29 +131,29 @@ pub struct QueryCacheStats {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedQueryEntry {
     epoch: u64,
+    dirty: bool,
     entities: Vec<Entity>,
 }
 
 #[derive(Debug, Clone)]
 struct QueryCacheSnapshot {
     entries: BTreeMap<QueryCacheKey, CachedQueryEntry>,
-    dirty_keys: BTreeSet<QueryCacheKey>,
     stats: QueryCacheStats,
 }
 
 #[derive(Default)]
 pub struct QueryCache {
     entries: BTreeMap<QueryCacheKey, CachedQueryEntry>,
-    dirty_keys: BTreeSet<QueryCacheKey>,
     stats: QueryCacheStats,
     pie_snapshot: Option<QueryCacheSnapshot>,
 }
 
 impl fmt::Debug for QueryCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let dirty_count = self.entries.values().filter(|entry| entry.dirty).count();
         f.debug_struct("QueryCache")
             .field("entry_count", &self.entries.len())
-            .field("dirty_count", &self.dirty_keys.len())
+            .field("dirty_count", &dirty_count)
             .field("stats", &self.stats)
             .finish()
     }
@@ -163,7 +164,6 @@ impl QueryCache {
     pub const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
-            dirty_keys: BTreeSet::new(),
             stats: QueryCacheStats {
                 hits: 0,
                 misses: 0,
@@ -184,38 +184,44 @@ impl QueryCache {
         structural_epoch: u64,
     ) -> &[Entity] {
         let key = QueryCacheKey::of::<Q>();
-        let is_hit = !self.dirty_keys.contains(&key)
-            && self
-                .entries
-                .get(&key)
-                .is_some_and(|entry| entry.epoch == structural_epoch);
-
-        if is_hit {
-            self.stats.hits = self.stats.hits.saturating_add(1);
-        } else {
-            self.stats.misses = self.stats.misses.saturating_add(1);
-            self.dirty_keys.remove(&key);
-            let mut list: Vec<Entity> = raw.query::<(Entity, Q)>().iter().map(|(e, _)| e).collect();
-            list.sort_unstable_by_key(|e| e.to_bits().get());
-            self.entries.insert(
-                key,
-                CachedQueryEntry {
+        match self.entries.entry(key) {
+            Entry::Occupied(entry) => {
+                let cached = entry.into_mut();
+                if !cached.dirty && cached.epoch == structural_epoch {
+                    self.stats.hits = self.stats.hits.saturating_add(1);
+                } else {
+                    self.stats.misses = self.stats.misses.saturating_add(1);
+                    cached.dirty = false;
+                    cached.epoch = structural_epoch;
+                    cached.entities.clear();
+                    cached
+                        .entities
+                        .extend(raw.query::<(Entity, Q)>().iter().map(|(e, _)| e));
+                    cached.entities.sort_unstable_by_key(|e| e.to_bits().get());
+                }
+                cached.entities.as_slice()
+            }
+            Entry::Vacant(slot) => {
+                self.stats.misses = self.stats.misses.saturating_add(1);
+                let mut entities: Vec<Entity> =
+                    raw.query::<(Entity, Q)>().iter().map(|(e, _)| e).collect();
+                entities.sort_unstable_by_key(|e| e.to_bits().get());
+                let cached = slot.insert(CachedQueryEntry {
                     epoch: structural_epoch,
-                    entities: list,
-                },
-            );
-            self.stats.entry_count = self.entries.len();
+                    dirty: false,
+                    entities,
+                });
+                self.stats.entry_count = self.stats.entry_count.saturating_add(1);
+                cached.entities.as_slice()
+            }
         }
-
-        self.entries
-            .get(&key)
-            .map_or(&[], |entry| entry.entities.as_slice())
     }
 
     pub fn invalidate<Q: 'static>(&mut self) -> bool {
         let key = QueryCacheKey::of::<Q>();
-        if self.entries.contains_key(&key) {
-            if self.dirty_keys.insert(key) {
+        if let Some(entry) = self.entries.get_mut(&key) {
+            if !entry.dirty {
+                entry.dirty = true;
                 self.stats.invalidations = self.stats.invalidations.saturating_add(1);
             }
             true
@@ -225,8 +231,9 @@ impl QueryCache {
     }
 
     pub fn invalidate_all(&mut self) {
-        for &key in self.entries.keys() {
-            if self.dirty_keys.insert(key) {
+        for entry in self.entries.values_mut() {
+            if !entry.dirty {
+                entry.dirty = true;
                 self.stats.invalidations = self.stats.invalidations.saturating_add(1);
             }
         }
@@ -234,7 +241,6 @@ impl QueryCache {
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.dirty_keys.clear();
         self.stats.entry_count = 0;
     }
 
@@ -268,10 +274,13 @@ impl QueryCache {
         hasher.write_u64(self.stats.invalidations);
         hasher.write_u64(self.stats.entry_count as u64);
 
-        hasher.write_u64(self.dirty_keys.len() as u64);
-        for key in &self.dirty_keys {
-            hasher.write_u64(key.type_name.len() as u64);
-            hasher.write_bytes(key.type_name.as_bytes());
+        let dirty_count = self.entries.values().filter(|entry| entry.dirty).count() as u64;
+        hasher.write_u64(dirty_count);
+        for (key, entry) in &self.entries {
+            if entry.dirty {
+                hasher.write_u64(key.type_name.len() as u64);
+                hasher.write_bytes(key.type_name.as_bytes());
+            }
         }
 
         hasher.write_u64(self.entries.len() as u64);
@@ -296,21 +305,18 @@ impl PieParticipant for QueryCache {
     fn capture_pie_snapshot(&mut self) {
         self.pie_snapshot = Some(QueryCacheSnapshot {
             entries: self.entries.clone(),
-            dirty_keys: self.dirty_keys.clone(),
             stats: self.stats,
         });
     }
 
     fn reset_pie_state(&mut self) {
         self.entries.clear();
-        self.dirty_keys.clear();
         self.stats = QueryCacheStats::default();
     }
 
     fn restore_pie_snapshot(&mut self) {
         if let Some(saved) = self.pie_snapshot.take() {
             self.entries = saved.entries;
-            self.dirty_keys = saved.dirty_keys;
             self.stats = saved.stats;
         }
     }
@@ -811,6 +817,17 @@ impl World {
         }
     }
 
+    pub fn for_each_cached<T: Component>(&mut self, mut f: impl FnMut(Entity, &T)) {
+        let entities = self
+            .query_cache
+            .query_entities_sorted_raw::<&T>(&self.inner, self.structural_epoch);
+        for &entity in entities {
+            if let Ok(comp) = self.inner.get::<&T>(entity) {
+                f(entity, &comp);
+            }
+        }
+    }
+
     pub fn for_each_cached_mut<T: Component>(&mut self, mut f: impl FnMut(Entity, &mut T)) {
         let entities = self
             .query_cache
@@ -948,5 +965,34 @@ mod tests {
         assert!(cache.is_empty());
         cache.restore_pie_snapshot();
         assert_eq!(cache.state_hash(), baseline);
+    }
+
+    #[test]
+    fn query_cache_reuses_entry_and_for_each_cached_matches_deterministic() {
+        let mut world = World::new();
+        let mut spawned = Vec::new();
+        for i in 0..64_u32 {
+            spawned.push(world.spawn((i,)));
+        }
+
+        let mut cache = QueryCache::new();
+        assert_eq!(cache.query_entities_sorted::<&u32>(&world).len(), 64);
+        assert!(cache.invalidate::<&u32>());
+        // Repeated invalidation on already-dirty entry must be idempotent.
+        assert!(cache.invalidate::<&u32>());
+        assert_eq!(cache.stats().invalidations, 1);
+
+        let extra = world.spawn((64_u32,));
+        spawned.push(extra);
+        assert_eq!(cache.query_entities_sorted::<&u32>(&world).len(), 65);
+        assert_eq!(cache.stats().misses, 2);
+        assert_eq!(cache.query_entities_sorted::<&u32>(&world).len(), 65);
+        assert_eq!(cache.stats().hits, 1);
+
+        let mut det = Vec::new();
+        world.for_each_deterministic::<u32>(|e, &v| det.push((e, v)));
+        let mut cached = Vec::new();
+        world.for_each_cached::<u32>(|e, &v| cached.push((e, v)));
+        assert_eq!(det, cached);
     }
 }
