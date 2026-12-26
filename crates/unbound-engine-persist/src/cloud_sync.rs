@@ -171,8 +171,7 @@ impl SaveLineage {
     }
 
     pub fn from_ron_str(input: &str, context: &str) -> PersistResult<Self> {
-        let lineage: Self =
-            parse_ron_strict_with_depth(input, context, DEFAULT_MAX_NESTING_DEPTH)?;
+        let lineage: Self = parse_ron_strict_with_depth(input, context, DEFAULT_MAX_NESTING_DEPTH)?;
         lineage.validate()?;
         Ok(lineage)
     }
@@ -476,9 +475,8 @@ pub fn conflict_file_name(
 ) -> PersistResult<String> {
     validate_slot_name(slot_name)?;
     validate_device_id(remote_device_id)?;
-    let name = format!(
-        "{slot_name}.conflict.{remote_device_id}.{remote_clock}{CONFLICT_FILE_EXTENSION}"
-    );
+    let name =
+        format!("{slot_name}.conflict.{remote_device_id}.{remote_clock}{CONFLICT_FILE_EXTENSION}");
     let mut components = Path::new(&name).components();
     match (components.next(), components.next()) {
         (Some(Component::Normal(_)), None) => Ok(name),

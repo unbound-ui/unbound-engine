@@ -167,10 +167,7 @@ fn t3_cloud_sync_four_decisions_and_fast_forward_paths() {
     let loaded_a = mgr_a.load_slot("slot_1", &codec).expect("load A");
     assert_eq!(loaded_a.loaded.data, v2_b);
     assert!(
-        mgr_a
-            .backup_path("slot_1")
-            .expect("bak path")
-            .exists()
+        mgr_a.backup_path("slot_1").expect("bak path").exists()
             || mgr_a
                 .primary_backup_alias_path("slot_1")
                 .expect("bak1 path")
@@ -272,10 +269,7 @@ fn t3_true_conflict_never_overwrites_by_mtime_and_resolves_keep_local() {
     let staged = outcome.staged_conflict.expect("staged conflict");
     assert!(staged.conflict_path.exists());
     assert_eq!(
-        staged
-            .conflict_path
-            .file_name()
-            .and_then(|s| s.to_str()),
+        staged.conflict_path.file_name().and_then(|s| s.to_str()),
         Some("slot_1.conflict.dev_remote.2.ubnd")
     );
     let conflict_bytes = fs::read(&staged.conflict_path).expect("read conflict file");
@@ -294,7 +288,12 @@ fn t3_true_conflict_never_overwrites_by_mtime_and_resolves_keep_local() {
         .expect("resolve KeepLocal");
     assert!(report.upload_required);
     assert_eq!(report.resulting_lineage.lamport_clock, 3);
-    assert!(local_mgr.list_pending_conflicts("slot_1").expect("list").is_empty());
+    assert!(
+        local_mgr
+            .list_pending_conflicts("slot_1")
+            .expect("list")
+            .is_empty()
+    );
     assert!(!staged.conflict_path.exists());
 
     let loaded = local_mgr.load_slot("slot_1", &codec).expect("load local");
@@ -325,7 +324,12 @@ fn t3_true_conflict_resolves_accept_remote_and_rotates_local_to_backup() {
         .resolve_cloud_conflict("slot_1", ConflictResolution::AcceptRemote)
         .expect("resolve AcceptRemote");
     assert_eq!(report.resulting_lineage.lamport_clock, 3);
-    assert!(local_mgr.list_pending_conflicts("slot_1").expect("list").is_empty());
+    assert!(
+        local_mgr
+            .list_pending_conflicts("slot_1")
+            .expect("list")
+            .is_empty()
+    );
 
     let loaded = local_mgr.load_slot("slot_1", &codec).expect("load primary");
     assert_eq!(loaded.loaded.data, remote_branch);
@@ -390,7 +394,12 @@ fn t3_true_conflict_resolves_keep_both_fork_new_slot_preserving_both_branches() 
         Some("slot_1_remote_fork")
     );
     assert!(report.forked_digest_hex.is_some());
-    assert!(local_mgr.list_pending_conflicts("slot_1").expect("list").is_empty());
+    assert!(
+        local_mgr
+            .list_pending_conflicts("slot_1")
+            .expect("list")
+            .is_empty()
+    );
 
     let loaded_local = local_mgr.load_slot("slot_1", &codec).expect("load local");
     let loaded_fork = local_mgr
