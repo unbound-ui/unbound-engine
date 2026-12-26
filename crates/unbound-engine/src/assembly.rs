@@ -3,11 +3,12 @@ use unbound_engine_assets::AssetsPlugin;
 use unbound_engine_audio::{AudioPlugin, AudioServiceConfig};
 use unbound_engine_core::{
     Blake3Hasher, Children, DeterministicRng, EngineApp, EntityFlags, FixedTimestepClock,
-    GlobalTransform, LayeredWorldHash, Parent, PieParticipant, Plugin, PreviousTransform, Stage,
-    Transform, hash_rng_clock,
+    GlobalTransform, LayeredWorldHash, Parent, PieParticipant, Plugin, PreviousTransform,
+    SceneLifecycleEvent, Stage, Transform, hash_rng_clock,
 };
 use unbound_engine_input::{InputPlugin, InputRuntime};
 use unbound_engine_nav::{FlowFieldGrid, NavPlugin, NavRuntime, StaggeredScheduler};
+use unbound_engine_persist::SceneScopedPersistentRegistry;
 use unbound_engine_physics::{KccState, PhysicsConfig, PhysicsPlugin, PhysicsWorld};
 use unbound_engine_render::{
     MaterialHandle, RenderExtractPlugin, RenderLayerMask, RetainedRenderWorld,
@@ -19,8 +20,17 @@ use crate::bridge::{
     AnimEventBridgeTable, INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER, dispatch_animation_events_system,
     sync_input_device_to_ui_system,
 };
+use crate::scene_manager::{NavEntityAgentRegistry, SceneManager};
 
 pub const DEFAULT_ENGINE_RNG_SEED: u64 = 0x5EED_CAFE_1234_5678;
+pub const FIXED_UPDATE_ANIMATION_SYSTEM_NAME: &str = "animation_fixed_step";
+pub const FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME: &str = "bridge_dispatch_animation_events";
+pub const FIXED_UPDATE_PHYSICS_SYSTEM_NAME: &str = "physics_fixed_step";
+pub const FIXED_UPDATE_CORE_ORDER_CONTRACT: [&str; 3] = [
+    FIXED_UPDATE_ANIMATION_SYSTEM_NAME,
+    FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME,
+    FIXED_UPDATE_PHYSICS_SYSTEM_NAME,
+];
 
 #[derive(Debug, Clone)]
 pub struct StandardEngineConfig {
@@ -103,8 +113,17 @@ impl Plugin for StandardEnginePlugins {
             app.add_plugin(AssetsPlugin);
         }
         app.add_plugin(InputPlugin::new());
-        app.add_plugin(PhysicsPlugin::new(self.config.physics.clone()));
+        app.insert_resource(AnimEventBridgeTable::default());
+        app.insert_resource(AnimEventBridgeState::default());
+        app.insert_resource(ActivePromptGlyphState::default());
         app.add_plugin(AnimationPlugin);
+        app.add_system_with_order(
+            Stage::FixedUpdate,
+            ANIM_EVENT_BRIDGE_SYSTEM_ORDER,
+            FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME,
+            dispatch_animation_events_system,
+        );
+        app.add_plugin(PhysicsPlugin::new(self.config.physics.clone()));
         app.add_plugin(NavPlugin {
             default_agent_radius: self.config.nav_agent_radius,
         });
@@ -115,15 +134,10 @@ impl Plugin for StandardEnginePlugins {
         if self.config.include_render {
             app.add_plugin(RenderExtractPlugin);
         }
-        app.insert_resource(AnimEventBridgeTable::default());
-        app.insert_resource(AnimEventBridgeState::default());
-        app.insert_resource(ActivePromptGlyphState::default());
-        app.add_system_with_order(
-            Stage::FixedUpdate,
-            ANIM_EVENT_BRIDGE_SYSTEM_ORDER,
-            "bridge_dispatch_animation_events",
-            dispatch_animation_events_system,
-        );
+        app.register_event::<SceneLifecycleEvent>();
+        app.insert_resource(SceneManager::with_default_cleanup_hooks());
+        app.insert_resource(SceneScopedPersistentRegistry::default());
+        app.insert_resource(NavEntityAgentRegistry::default());
         app.add_system_with_order(
             Stage::FixedUpdate,
             INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER,
@@ -131,6 +145,24 @@ impl Plugin for StandardEnginePlugins {
             sync_input_device_to_ui_system,
         );
     }
+}
+
+#[must_use]
+pub fn verify_fixed_update_order_contract(app: &EngineApp) -> bool {
+    let names = app.stage_system_names(Stage::FixedUpdate);
+    let anim_pos = names
+        .iter()
+        .position(|&name| name == FIXED_UPDATE_ANIMATION_SYSTEM_NAME);
+    let bridge_pos = names
+        .iter()
+        .position(|&name| name == FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME);
+    let physics_pos = names
+        .iter()
+        .position(|&name| name == FIXED_UPDATE_PHYSICS_SYSTEM_NAME);
+    matches!(
+        (anim_pos, bridge_pos, physics_pos),
+        (Some(a), Some(b), Some(p)) if a < b && b < p
+    )
 }
 
 #[must_use]
@@ -257,6 +289,21 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
         if let Some(state_hash) = retained_state {
             hasher.write_bool(true);
             hasher.write_bytes(&state_hash);
+        } else {
+            hasher.write_bool(false);
+        }
+    }
+
+    if let Some(scene_manager) = app
+        .resources()
+        .get::<SceneManager>()
+        .filter(|manager| !manager.is_empty())
+    {
+        hasher.write_bytes(b"unbound-engine:scene-manager:v1");
+        hasher.write_bytes(&scene_manager.compute_scene_layer_hash());
+        if let Some(scene_registry) = app.resources().get::<SceneScopedPersistentRegistry>() {
+            hasher.write_bool(true);
+            hasher.write_bytes(&scene_registry.state_hash());
         } else {
             hasher.write_bool(false);
         }

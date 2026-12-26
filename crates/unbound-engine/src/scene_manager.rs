@@ -1,18 +1,23 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use unbound_engine_core::{
-    Blake3Hasher, Entity, EventBus, Parent, PieParticipant, SceneHandle, SceneLifecycleEvent,
-    SceneLifecyclePhase, SceneLoadMode, SceneMembership, SceneStack, SceneStackError, Transform,
-    World, blake3_hash, collect_entities_for_scene, remove_parent, set_parent,
+    Blake3Hasher, DirtySet, EngineApp, Entity, EventBus, Parent, PieParticipant, SceneHandle,
+    SceneLifecycleEvent, SceneLifecyclePhase, SceneLoadMode, SceneMembership, SceneStack,
+    SceneStackError, Transform, World, blake3_hash, collect_entities_for_scene, remove_parent,
+    set_parent,
 };
+use unbound_engine_nav::NavRuntime;
 use unbound_engine_persist::{
     PersistenceScope, PersistentId, PrefabLibrary, ResolvedScene, SceneDocument, SceneScopeError,
     SceneScopedPersistentRegistry,
 };
+use unbound_engine_physics::PhysicsWorld;
+
+pub const PHYSICS_SCENE_CLEANUP_HOOK_ID: &str = "physics";
+pub const NAV_SCENE_CLEANUP_HOOK_ID: &str = "nav";
 
 const SCENE_MANAGER_HASH_DOMAIN: &str = "unbound.engine.scene_manager.v1";
 const STAGED_PLAN_HASH_DOMAIN: &str = "unbound.engine.staged_entity_plan.v1";
@@ -334,9 +339,16 @@ pub struct SceneCommitReport {
     pub lifecycle_events: Vec<SceneLifecycleEvent>,
 }
 
-pub trait SceneEntityCleanupHook {
+pub trait SceneEntityCleanupHook: Send + Sync {
     fn hook_id(&self) -> &'static str;
     fn on_scene_unloading(&mut self, handle: SceneHandle, entities: &[Entity]);
+    fn on_scene_unloaded_in_app(
+        &mut self,
+        _handle: SceneHandle,
+        _entities: &[Entity],
+        _app: &mut EngineApp,
+    ) {
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -349,12 +361,12 @@ pub struct CleanupHookInvocation {
 #[derive(Clone, Debug)]
 pub struct RecordingCleanupHook {
     id: &'static str,
-    log: Rc<RefCell<Vec<CleanupHookInvocation>>>,
+    log: Arc<Mutex<Vec<CleanupHookInvocation>>>,
 }
 
 impl RecordingCleanupHook {
     #[must_use]
-    pub const fn new(id: &'static str, log: Rc<RefCell<Vec<CleanupHookInvocation>>>) -> Self {
+    pub const fn new(id: &'static str, log: Arc<Mutex<Vec<CleanupHookInvocation>>>) -> Self {
         Self { id, log }
     }
 }
@@ -365,11 +377,156 @@ impl SceneEntityCleanupHook for RecordingCleanupHook {
     }
 
     fn on_scene_unloading(&mut self, handle: SceneHandle, entities: &[Entity]) {
-        self.log.borrow_mut().push(CleanupHookInvocation {
-            hook_id: self.id,
-            handle,
-            entities: entities.to_vec(),
-        });
+        if let Ok(mut log) = self.log.lock() {
+            log.push(CleanupHookInvocation {
+                hook_id: self.id,
+                handle,
+                entities: entities.to_vec(),
+            });
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct NavEntityAgentRegistry {
+    entity_to_agent: BTreeMap<u64, u64>,
+    pie_snapshot: Option<BTreeMap<u64, u64>>,
+}
+
+impl NavEntityAgentRegistry {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entity_to_agent: BTreeMap::new(),
+            pie_snapshot: None,
+        }
+    }
+
+    pub fn bind(&mut self, entity: Entity, agent_handle: u64) -> Option<u64> {
+        self.entity_to_agent
+            .insert(entity.to_bits().get(), agent_handle)
+    }
+
+    pub fn unbind(&mut self, entity: Entity) -> Option<u64> {
+        self.entity_to_agent.remove(&entity.to_bits().get())
+    }
+
+    #[must_use]
+    pub fn agent_of(&self, entity: Entity) -> Option<u64> {
+        self.entity_to_agent.get(&entity.to_bits().get()).copied()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entity_to_agent.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entity_to_agent.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entity_to_agent.clear();
+    }
+}
+
+impl PieParticipant for NavEntityAgentRegistry {
+    fn participant_name(&self) -> &'static str {
+        "nav_entity_agent_registry"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(self.entity_to_agent.clone());
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.entity_to_agent.clear();
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(saved) = self.pie_snapshot.take() {
+            self.entity_to_agent = saved;
+        } else {
+            self.entity_to_agent.clear();
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_str("unbound.engine.nav_entity_agent_registry.v1");
+        hasher.write_u64(self.entity_to_agent.len() as u64);
+        for (&entity_bits, &agent_handle) in &self.entity_to_agent {
+            hasher.write_u64(entity_bits);
+            hasher.write_u64(agent_handle);
+        }
+        hasher.finalize()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PhysicsSceneCleanupHook;
+
+impl SceneEntityCleanupHook for PhysicsSceneCleanupHook {
+    fn hook_id(&self) -> &'static str {
+        PHYSICS_SCENE_CLEANUP_HOOK_ID
+    }
+
+    fn on_scene_unloading(&mut self, _handle: SceneHandle, _entities: &[Entity]) {}
+
+    fn on_scene_unloaded_in_app(
+        &mut self,
+        _handle: SceneHandle,
+        entities: &[Entity],
+        app: &mut EngineApp,
+    ) {
+        if entities.is_empty() {
+            return;
+        }
+        let Some(mut physics) = app.resources_mut().remove::<PhysicsWorld>() else {
+            return;
+        };
+        let mut empty_dirty = DirtySet::new();
+        physics.sync_from_ecs(app.world_mut(), &mut empty_dirty);
+        app.insert_resource(physics);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NavSceneCleanupHook;
+
+impl SceneEntityCleanupHook for NavSceneCleanupHook {
+    fn hook_id(&self) -> &'static str {
+        NAV_SCENE_CLEANUP_HOOK_ID
+    }
+
+    fn on_scene_unloading(&mut self, _handle: SceneHandle, _entities: &[Entity]) {}
+
+    fn on_scene_unloaded_in_app(
+        &mut self,
+        _handle: SceneHandle,
+        entities: &[Entity],
+        app: &mut EngineApp,
+    ) {
+        if entities.is_empty() {
+            return;
+        }
+        let mut agents_to_remove = Vec::new();
+        if let Some(binding_registry) = app.resources_mut().get_mut::<NavEntityAgentRegistry>() {
+            for &entity in entities {
+                if let Some(agent_handle) = binding_registry.unbind(entity) {
+                    agents_to_remove.push(agent_handle);
+                }
+            }
+        }
+        if agents_to_remove.is_empty() {
+            return;
+        }
+        if let Some(nav) = app.resources_mut().get_mut::<NavRuntime>() {
+            for agent_handle in agents_to_remove {
+                let _ = nav.remove_agent(agent_handle);
+            }
+        }
     }
 }
 
@@ -485,6 +642,35 @@ impl SceneManager {
     #[must_use]
     pub fn staging_job_count(&self) -> usize {
         self.staging_jobs.len()
+    }
+
+    #[must_use]
+    pub fn with_default_cleanup_hooks() -> Self {
+        let mut manager = Self::new();
+        manager.register_cleanup_hook(Box::new(PhysicsSceneCleanupHook));
+        manager.register_cleanup_hook(Box::new(NavSceneCleanupHook));
+        manager
+    }
+
+    #[must_use]
+    pub fn has_cleanup_hook(&self, hook_id: &str) -> bool {
+        self.cleanup_hooks.contains_key(hook_id)
+    }
+
+    #[must_use]
+    pub fn cleanup_hook_ids(&self) -> Vec<&'static str> {
+        self.cleanup_hooks.keys().copied().collect()
+    }
+
+    pub fn notify_hooks_after_unload_in_app(
+        &mut self,
+        handle: SceneHandle,
+        entities: &[Entity],
+        app: &mut EngineApp,
+    ) {
+        for hook in self.cleanup_hooks.values_mut() {
+            hook.on_scene_unloaded_in_app(handle, entities, app);
+        }
     }
 
     pub fn register_cleanup_hook(
@@ -1376,4 +1562,46 @@ impl PieParticipant for SceneManager {
     fn state_hash(&self) -> [u8; 32] {
         self.compute_scene_layer_hash()
     }
+}
+
+pub fn step_scene_staging_in_app(
+    app: &mut EngineApp,
+    tick: u64,
+    budget: SceneStepBudget,
+    prefabs: &PrefabLibrary,
+) -> Option<SceneStepReport> {
+    let mut manager = app.resources_mut().remove::<SceneManager>()?;
+    let registry = app
+        .resources_mut()
+        .remove::<SceneScopedPersistentRegistry>()
+        .unwrap_or_default();
+    let report = manager.step_staging(tick, budget, prefabs, &registry);
+    app.insert_resource(registry);
+    app.insert_resource(manager);
+    Some(report)
+}
+
+pub fn commit_ready_scenes_in_app(app: &mut EngineApp, tick: u64) -> Option<SceneCommitReport> {
+    let mut manager = app.resources_mut().remove::<SceneManager>()?;
+    let mut registry = app
+        .resources_mut()
+        .remove::<SceneScopedPersistentRegistry>()
+        .unwrap_or_default();
+    let mut events = EventBus::<SceneLifecycleEvent>::new();
+    let report = manager.commit_ready_scenes(tick, app.world_mut(), &mut registry, &mut events);
+    for event in events.read() {
+        app.events_mut().send(event.clone());
+    }
+    if !report.unloaded_scenes.is_empty() && !report.despawned_entities.is_empty() {
+        for &unloaded_handle in &report.unloaded_scenes {
+            manager.notify_hooks_after_unload_in_app(
+                unloaded_handle,
+                &report.despawned_entities,
+                app,
+            );
+        }
+    }
+    app.insert_resource(registry);
+    app.insert_resource(manager);
+    Some(report)
 }
