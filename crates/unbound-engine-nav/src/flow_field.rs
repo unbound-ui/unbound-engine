@@ -2,11 +2,11 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::fmt;
 
-use unbound_engine_core::PieParticipant;
 use unbound_engine_core::math::Vec2;
 use unbound_engine_core::spatial::{
     CircleBody, SpatialHashGrid, solve_circle_separations_with_scratch,
 };
+use unbound_engine_core::{HashLayer, PieParticipant, TimeMachineError, TimeMachineParticipant};
 
 pub const CARDINAL_COST: u32 = 10;
 
@@ -21,6 +21,9 @@ pub const DEFAULT_WALKABLE_COST: u8 = 1;
 pub const DEFAULT_REBUILD_INTERVAL_TICKS: u64 = 8;
 
 const MAX_GRID_CELLS: usize = 1_048_576;
+
+const FLOW_FIELD_SNAPSHOT_MAGIC: [u8; 4] = *b"UEFF";
+const FLOW_FIELD_SNAPSHOT_VERSION: u32 = 1;
 
 const NEIGHBOR_OFFSETS: [(i8, i8, u32); 8] = [
     (0, -1, CARDINAL_COST),
@@ -1196,6 +1199,300 @@ impl PieParticipant for FlowFieldGrid {
         hasher.update(&self.min_rebuild_interval_ticks.to_le_bytes());
         hasher.update(&self.rebuild_count.to_le_bytes());
         *hasher.finalize().as_bytes()
+    }
+}
+
+impl TimeMachineParticipant for FlowFieldGrid {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Nav
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        let cell_count = self.cost_field.len();
+        let mut out = Vec::with_capacity(64 + cell_count * 9);
+        out.extend_from_slice(&FLOW_FIELD_SNAPSHOT_MAGIC);
+        out.extend_from_slice(&FLOW_FIELD_SNAPSHOT_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(self.origin.x).to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(self.origin.y).to_le_bytes());
+        out.extend_from_slice(&canonical_f32_bits(self.cell_size).to_le_bytes());
+
+        out.extend_from_slice(&self.cost_field);
+        for &extra in &self.extra_cost_field {
+            out.extend_from_slice(&extra.to_le_bytes());
+        }
+        for &cost in &self.integration_field {
+            out.extend_from_slice(&cost.to_le_bytes());
+        }
+        for &dir in &self.flow_field {
+            out.push(dir.dx as u8);
+            out.push(dir.dy as u8);
+        }
+
+        out.extend_from_slice(&(self.goals.len() as u32).to_le_bytes());
+        for &goal in &self.goals {
+            out.extend_from_slice(&goal.x.to_le_bytes());
+            out.extend_from_slice(&goal.y.to_le_bytes());
+        }
+
+        out.extend_from_slice(&(self.resolved_goals.len() as u32).to_le_bytes());
+        for &goal in &self.resolved_goals {
+            out.extend_from_slice(&goal.x.to_le_bytes());
+            out.extend_from_slice(&goal.y.to_le_bytes());
+        }
+
+        out.push(u8::from(self.dirty));
+        out.push(u8::from(self.goals_dirty));
+        match self.dirty_region {
+            Some(region) => {
+                out.push(1);
+                out.extend_from_slice(&region.min.x.to_le_bytes());
+                out.extend_from_slice(&region.min.y.to_le_bytes());
+                out.extend_from_slice(&region.max_inclusive.x.to_le_bytes());
+                out.extend_from_slice(&region.max_inclusive.y.to_le_bytes());
+            }
+            None => out.push(0),
+        }
+        match self.last_rebuild_tick {
+            Some(tick) => {
+                out.push(1);
+                out.extend_from_slice(&tick.to_le_bytes());
+            }
+            None => out.push(0),
+        }
+        out.extend_from_slice(&self.min_rebuild_interval_ticks.to_le_bytes());
+        out.extend_from_slice(&self.rebuild_count.to_le_bytes());
+        out
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        let participant_name = self.participant_name();
+        let mut reader = FlowFieldSnapshotReader::new(bytes, participant_name);
+
+        let magic = reader.read_exact::<4>()?;
+        if magic != FLOW_FIELD_SNAPSHOT_MAGIC {
+            return Err(reader.err("invalid flow field snapshot magic"));
+        }
+        let version = reader.read_u32()?;
+        if version != FLOW_FIELD_SNAPSHOT_VERSION {
+            return Err(reader.err(format!("unsupported flow field snapshot version {version}")));
+        }
+
+        let width = reader.read_u32()?;
+        let height = reader.read_u32()?;
+        if width == 0 || height == 0 {
+            return Err(reader.err("flow field snapshot has zero dimension"));
+        }
+        let cell_count = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| reader.err("flow field snapshot cell count overflow"))?;
+        if cell_count > MAX_GRID_CELLS {
+            return Err(reader.err("flow field snapshot exceeds max cell limit"));
+        }
+
+        let origin_x = reader.read_f32()?;
+        let origin_y = reader.read_f32()?;
+        let cell_size = reader.read_f32()?;
+        if cell_size <= 0.0 {
+            return Err(reader.err("flow field snapshot cell_size must be positive"));
+        }
+
+        let cost_field = reader.read_slice(cell_count)?.to_vec();
+        let mut extra_cost_field = Vec::with_capacity(cell_count);
+        for _ in 0..cell_count {
+            extra_cost_field.push(reader.read_u16()?);
+        }
+        let mut integration_field = Vec::with_capacity(cell_count);
+        for _ in 0..cell_count {
+            integration_field.push(reader.read_u32()?);
+        }
+        let mut flow_field = Vec::with_capacity(cell_count);
+        for _ in 0..cell_count {
+            let pair = reader.read_exact::<2>()?;
+            flow_field.push(FlowDir::new(pair[0] as i8, pair[1] as i8));
+        }
+
+        let goals_len = reader.read_checked_count(8)?;
+        let mut goals = Vec::with_capacity(goals_len);
+        for _ in 0..goals_len {
+            let x = reader.read_u32()?;
+            let y = reader.read_u32()?;
+            goals.push(GridCoord::new(x, y));
+        }
+
+        let resolved_len = reader.read_checked_count(8)?;
+        let mut resolved_goals = Vec::with_capacity(resolved_len);
+        for _ in 0..resolved_len {
+            let x = reader.read_u32()?;
+            let y = reader.read_u32()?;
+            resolved_goals.push(GridCoord::new(x, y));
+        }
+
+        let dirty = reader.read_bool()?;
+        let goals_dirty = reader.read_bool()?;
+        let dirty_region = if reader.read_bool()? {
+            let min_x = reader.read_u32()?;
+            let min_y = reader.read_u32()?;
+            let max_x = reader.read_u32()?;
+            let max_y = reader.read_u32()?;
+            Some(DirtyRegion {
+                min: GridCoord::new(min_x, min_y),
+                max_inclusive: GridCoord::new(max_x, max_y),
+            })
+        } else {
+            None
+        };
+        let last_rebuild_tick = if reader.read_bool()? {
+            Some(reader.read_u64()?)
+        } else {
+            None
+        };
+        let min_rebuild_interval_ticks = reader.read_u64()?;
+        let rebuild_count = reader.read_u64()?;
+
+        if !reader.is_eof() {
+            return Err(reader.err("unexpected trailing bytes in flow field snapshot"));
+        }
+
+        self.width = width;
+        self.height = height;
+        self.origin = Vec2::new(origin_x, origin_y);
+        self.cell_size = cell_size;
+        self.cost_field = cost_field;
+        self.extra_cost_field = extra_cost_field;
+        self.integration_field = integration_field;
+        self.flow_field = flow_field;
+        self.goals = goals;
+        self.resolved_goals = resolved_goals;
+        self.dirty = dirty;
+        self.goals_dirty = goals_dirty;
+        self.dirty_region = dirty_region;
+        self.last_rebuild_tick = last_rebuild_tick;
+        self.min_rebuild_interval_ticks = min_rebuild_interval_ticks;
+        self.rebuild_count = rebuild_count;
+        self.goals_scratch.clear();
+        self.open_heap.clear();
+        self.bfs_queue.clear();
+        self.bfs_visited.resize(cell_count, 0);
+        self.bfs_visited.fill(0);
+        self.dirty_queue.clear();
+        self.affected_marks.resize(cell_count, 0);
+        self.affected_marks.fill(0);
+        self.affected_cells.clear();
+        self.pie_snapshot = None;
+        Ok(())
+    }
+}
+
+#[inline]
+fn canonical_f32_bits(value: f32) -> u32 {
+    if value.is_nan() {
+        0x7FC0_0000
+    } else if value == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+struct FlowFieldSnapshotReader<'a> {
+    data: &'a [u8],
+    offset: usize,
+    participant_name: &'static str,
+}
+
+impl<'a> FlowFieldSnapshotReader<'a> {
+    const fn new(data: &'a [u8], participant_name: &'static str) -> Self {
+        Self {
+            data,
+            offset: 0,
+            participant_name,
+        }
+    }
+
+    const fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.offset)
+    }
+
+    const fn is_eof(&self) -> bool {
+        self.offset == self.data.len()
+    }
+
+    fn err(&self, detail: impl Into<String>) -> TimeMachineError {
+        TimeMachineError::ParticipantDecodeFailed {
+            participant_name: self.participant_name.to_owned(),
+            detail: detail.into(),
+        }
+    }
+
+    fn read_exact<const N: usize>(&mut self) -> Result<[u8; N], TimeMachineError> {
+        let end = self
+            .offset
+            .checked_add(N)
+            .ok_or_else(|| self.err("flow field snapshot cursor overflow"))?;
+        let slice = self
+            .data
+            .get(self.offset..end)
+            .ok_or_else(|| self.err("unexpected end of flow field snapshot"))?;
+        self.offset = end;
+        let mut out = [0_u8; N];
+        out.copy_from_slice(slice);
+        Ok(out)
+    }
+
+    fn read_slice(&mut self, len: usize) -> Result<&'a [u8], TimeMachineError> {
+        let end = self
+            .offset
+            .checked_add(len)
+            .ok_or_else(|| self.err("flow field snapshot slice overflow"))?;
+        let slice = self
+            .data
+            .get(self.offset..end)
+            .ok_or_else(|| self.err("truncated slice in flow field snapshot"))?;
+        self.offset = end;
+        Ok(slice)
+    }
+
+    fn read_bool(&mut self) -> Result<bool, TimeMachineError> {
+        match self.read_exact::<1>()?[0] {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(self.err(format!(
+                "invalid boolean byte in flow field snapshot: {other}"
+            ))),
+        }
+    }
+
+    fn read_u16(&mut self) -> Result<u16, TimeMachineError> {
+        Ok(u16::from_le_bytes(self.read_exact::<2>()?))
+    }
+
+    fn read_u32(&mut self) -> Result<u32, TimeMachineError> {
+        Ok(u32::from_le_bytes(self.read_exact::<4>()?))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, TimeMachineError> {
+        Ok(u64::from_le_bytes(self.read_exact::<8>()?))
+    }
+
+    fn read_f32(&mut self) -> Result<f32, TimeMachineError> {
+        let value = f32::from_le_bytes(self.read_exact::<4>()?);
+        if !value.is_finite() {
+            return Err(self.err("non-finite float in flow field snapshot"));
+        }
+        Ok(value)
+    }
+
+    fn read_checked_count(&mut self, min_bytes_per_item: usize) -> Result<usize, TimeMachineError> {
+        let count = self.read_u32()? as usize;
+        let required = count
+            .checked_mul(min_bytes_per_item)
+            .ok_or_else(|| self.err("count overflow in flow field snapshot"))?;
+        if required > self.remaining() {
+            return Err(self.err("truncated table in flow field snapshot"));
+        }
+        Ok(count)
     }
 }
 

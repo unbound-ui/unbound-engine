@@ -1,3 +1,4 @@
+pub mod avoidance;
 pub mod flow_field;
 pub mod formation;
 pub mod navmesh;
@@ -5,6 +6,7 @@ pub mod region_graph;
 pub mod scheduler;
 pub mod tiled_navmesh;
 
+pub use avoidance::{AvoidanceAgent, DeterministicLocalAvoidanceSolver, LocalAvoidanceConfig};
 pub use flow_field::{
     CARDINAL_COST, CrowdFlowScratch, DEFAULT_REBUILD_INTERVAL_TICKS, DEFAULT_WALKABLE_COST,
     DIAGONAL_COST, DirtyRegion, FlowDir, FlowFieldError, FlowFieldGrid, GridCoord, IMPASSABLE_CELL,
@@ -29,8 +31,8 @@ pub use region_graph::{
 };
 pub use scheduler::{ScheduledEntity, SchedulerError, StaggeredScheduler, is_due_on_tick};
 pub use tiled_navmesh::{
-    DEFAULT_TILE_SIZE_CELLS, NavTileCoord, NavWorldBounds, TileRebakeReport, TiledNavMesh,
-    TiledNavMeshConfig,
+    DEFAULT_TILE_SIZE_CELLS, DynamicNavObstacle, NavTileCoord, NavWorldBounds, TileRebakeReport,
+    TiledNavMesh, TiledNavMeshConfig,
 };
 
 use unbound_engine_core::{EngineApp, Plugin, Stage};
