@@ -1,7 +1,12 @@
 use crate::determinism::{
     det_acos, det_cos, det_extract_twist_angle, det_quat_from_axis_angle, det_sqrt,
 };
-use crate::kcc::{KccCollision, KccConfig, KccMoveResult, KccState};
+use crate::kcc::{
+    CharacterMotorConfig, CharacterMotorInput, CharacterMotorState, KccCollision, KccConfig,
+    KccMoveResult, KccState, KccSurfaceTelemetry,
+};
+use crate::layers::{TriggerEvent, TriggerVolumeTracker};
+use crate::queries::SpatialQueryHelper;
 use crate::types::{
     ActiveContact, ActiveSensorOverlap, BatchRaycastQuery, BatchRaycastResult, BatchShapecastQuery,
     BatchSphereSweepQuery, BatchSweepResult, Collider, ColliderShape, CollisionEvent,
@@ -54,6 +59,7 @@ const EXTREME_SPEED_CCD_THRESHOLD: f32 = 100.0;
 pub struct StepEvents {
     pub collisions: Vec<CollisionEvent>,
     pub sensors: Vec<SensorEvent>,
+    pub triggers: Vec<TriggerEvent>,
 }
 
 struct RawEventCollector {
@@ -137,6 +143,8 @@ struct PhysicsWorldState {
     entity_to_collider: BTreeMap<u64, ColliderHandle>,
     collider_to_entity: BTreeMap<(u32, u32), u64>,
     step_count: u64,
+    #[serde(default)]
+    trigger_tracker: TriggerVolumeTracker,
 }
 
 #[derive(Serialize)]
@@ -177,6 +185,7 @@ impl PhysicsWorldState {
             entity_to_collider: BTreeMap::new(),
             collider_to_entity: BTreeMap::new(),
             step_count: 0,
+            trigger_tracker: TriggerVolumeTracker::new(),
         }
     }
 }
@@ -967,6 +976,9 @@ impl PhysicsWorld {
         step_events.sensors.sort();
         step_events.sensors.dedup();
 
+        let active_overlaps = self.active_sensor_overlaps();
+        step_events.triggers = self.state.trigger_tracker.advance(&active_overlaps);
+
         step_events
     }
 
@@ -1005,6 +1017,151 @@ impl PhysicsWorld {
         for event in events.sensors {
             registry.send(event);
         }
+        for event in events.triggers {
+            registry.send(event);
+        }
+    }
+
+    #[must_use]
+    pub const fn queries(&self) -> SpatialQueryHelper<'_> {
+        SpatialQueryHelper::new(self)
+    }
+
+    pub fn step_character_motor(
+        &mut self,
+        entity: Entity,
+        config: &CharacterMotorConfig,
+        state: &mut CharacterMotorState,
+        input: CharacterMotorInput,
+        dt: f32,
+    ) -> Result<KccMoveResult, PhysicsError> {
+        let dt = sanitize_dt(dt, self.state.integration_parameters.dt);
+        let up = det_normalize_vec3(config.kcc.up).unwrap_or(Vec3::Y);
+
+        if !state.horizontal_velocity.is_finite() {
+            state.horizontal_velocity = Vec3::ZERO;
+        }
+        state.horizontal_velocity -= up * state.horizontal_velocity.dot(up);
+        if !state.kcc.vertical_velocity.is_finite() {
+            state.kcc.vertical_velocity = 0.0;
+        }
+
+        let raw_move = sanitize_finite_vec3(input.move_direction);
+        let planar_input = raw_move - up * raw_move.dot(up);
+        let input_len_sq = planar_input.length_squared();
+        let clamped_input = if input_len_sq > 1.0 {
+            planar_input / det_sqrt(input_len_sq)
+        } else {
+            planar_input
+        };
+        let max_speed = if config.max_speed.is_finite() && config.max_speed > 0.0 {
+            config.max_speed
+        } else {
+            0.0
+        };
+        let target_horiz = clamped_input * max_speed;
+
+        let has_move_input = input_len_sq > 1.0e-8;
+        let accel_rate = match (state.kcc.grounded, has_move_input) {
+            (true, true) => config.ground_acceleration,
+            (true, false) => config.ground_deceleration,
+            (false, true) => config.air_acceleration,
+            (false, false) => config.air_deceleration,
+        };
+        let safe_accel = if accel_rate.is_finite() && accel_rate > 0.0 {
+            accel_rate
+        } else {
+            0.0
+        };
+        let delta_v = target_horiz - state.horizontal_velocity;
+        let delta_len_sq = delta_v.length_squared();
+        let max_step = safe_accel * dt;
+        if delta_len_sq <= max_step * max_step || max_step <= 0.0 {
+            if max_step > 0.0 {
+                state.horizontal_velocity = target_horiz;
+            }
+        } else {
+            let delta_len = det_sqrt(delta_len_sq);
+            state.horizontal_velocity += delta_v * (max_step / delta_len);
+        }
+
+        let jump_speed = if config.jump_speed.is_finite() && config.jump_speed > 0.0 {
+            config.jump_speed
+        } else {
+            0.0
+        };
+        let effective_coyote = if state.kcc.grounded {
+            config.kcc.coyote_ticks
+        } else {
+            state.kcc.coyote_ticks_remaining
+        };
+        let effective_buffer = if input.jump_pressed {
+            config.kcc.jump_buffer_ticks
+        } else {
+            state.kcc.jump_buffer_ticks_remaining
+        };
+        let will_jump_now = jump_speed > 0.0 && effective_coyote > 0 && effective_buffer > 0;
+
+        if will_jump_now {
+            state.kcc.vertical_velocity = jump_speed;
+        } else {
+            if !state.kcc.grounded && !input.jump_held && state.kcc.vertical_velocity > 0.0 {
+                let cut = if config.jump_cut_multiplier.is_finite() {
+                    config.jump_cut_multiplier.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                state.kcc.vertical_velocity *= cut;
+            }
+
+            let gravity = if config.gravity.is_finite() && config.gravity > 0.0 {
+                config.gravity
+            } else {
+                0.0
+            };
+            let fall_mult = if config.fall_gravity_multiplier.is_finite()
+                && config.fall_gravity_multiplier >= 1.0
+            {
+                config.fall_gravity_multiplier
+            } else {
+                1.0
+            };
+            let max_fall = if config.max_fall_speed.is_finite() && config.max_fall_speed > 0.0 {
+                config.max_fall_speed
+            } else {
+                32.0
+            };
+
+            if state.kcc.grounded && !state.kcc.is_sliding_down_slope {
+                state.kcc.vertical_velocity = -0.5;
+            } else {
+                let g = if state.kcc.vertical_velocity < 0.0 {
+                    gravity * fall_mult
+                } else {
+                    gravity
+                };
+                state.kcc.vertical_velocity = (state.kcc.vertical_velocity - g * dt).max(-max_fall);
+            }
+        }
+
+        let desired_translation =
+            (state.horizontal_velocity + up * state.kcc.vertical_velocity) * dt;
+        let result = self.move_character(
+            entity,
+            &config.kcc,
+            &mut state.kcc,
+            desired_translation,
+            input.jump_pressed,
+            dt,
+        )?;
+
+        if result.jumped && !will_jump_now && jump_speed > 0.0 {
+            state.kcc.vertical_velocity = jump_speed;
+        } else if result.grounded && !result.jumped && state.kcc.vertical_velocity < 0.0 {
+            state.kcc.vertical_velocity = 0.0;
+        }
+
+        Ok(result)
     }
 
     pub fn move_character(
@@ -1395,6 +1552,7 @@ impl PhysicsWorld {
         }
 
         let mut probed_support: Option<Entity> = None;
+        let mut probed_ground_normal: Option<Vec3> = None;
         if was_grounded && !jumped && !suppress_snap && !grounded && !is_sliding_down_slope {
             if let Some(snap_dist) = config.step_down_snap_distance(local_extents.y)
                 && let Some((ent, normal, toi)) = self.probe_support_below(
@@ -1413,6 +1571,7 @@ impl PhysicsWorld {
                     total_effective += snap_delta;
                     grounded = true;
                     probed_support = Some(ent);
+                    probed_ground_normal = det_normalize_vec3(normal);
                 }
             } else if desired_translation.length_squared() <= 1.0e-12
                 && let Some((ent, normal, _)) = self.probe_support_below(
@@ -1426,6 +1585,7 @@ impl PhysicsWorld {
             {
                 grounded = true;
                 probed_support = Some(ent);
+                probed_ground_normal = det_normalize_vec3(normal);
             }
         }
 
@@ -1526,12 +1686,85 @@ impl PhysicsWorld {
             body.set_next_kinematic_position(current_pose);
         }
 
+        let surface = {
+            let ground_normal = if final_grounded {
+                let mut best_ground: Option<(f32, u64, Vec3)> = None;
+                for c in &public_collisions {
+                    let Some(n) = det_normalize_vec3(c.normal) else {
+                        continue;
+                    };
+                    let cos_up = n.dot(up);
+                    if cos_up >= min_walkable_cos {
+                        let bits = c.hit_entity.to_bits().get();
+                        let replace = match best_ground {
+                            None => true,
+                            Some((best_cos, best_bits, _)) => {
+                                cos_up > best_cos + 1.0e-6
+                                    || ((cos_up - best_cos).abs() <= 1.0e-6 && bits < best_bits)
+                            }
+                        };
+                        if replace {
+                            best_ground = Some((cos_up, bits, n));
+                        }
+                    }
+                }
+                best_ground
+                    .map(|(_, _, n)| n)
+                    .or(probed_ground_normal)
+                    .or_else(|| {
+                        self.probe_support_below(
+                            &character_shape,
+                            &current_pose,
+                            up,
+                            support_probe_dist,
+                            filter,
+                        )
+                        .and_then(|(_, n, _)| det_normalize_vec3(n))
+                        .filter(|n| n.dot(up) >= min_walkable_cos)
+                    })
+                    .or(Some(up))
+            } else {
+                None
+            };
+            let ground_slope_radians = ground_normal.map_or(0.0, |n| det_acos(n.dot(up)));
+
+            let mut best_wall: Option<(f32, u64, Vec3)> = None;
+            for c in &public_collisions {
+                let Some(n) = det_normalize_vec3(c.normal) else {
+                    continue;
+                };
+                let cos_up = n.dot(up);
+                if cos_up.abs() < min_walkable_cos && cos_up > CEILING_NORMAL_DOT_THRESHOLD {
+                    let abs_cos = cos_up.abs();
+                    let bits = c.hit_entity.to_bits().get();
+                    let replace = match best_wall {
+                        None => true,
+                        Some((best_abs, best_bits, _)) => {
+                            abs_cos + 1.0e-6 < best_abs
+                                || ((abs_cos - best_abs).abs() <= 1.0e-6 && bits < best_bits)
+                        }
+                    };
+                    if replace {
+                        best_wall = Some((abs_cos, bits, n));
+                    }
+                }
+            }
+
+            KccSurfaceTelemetry {
+                ground_normal,
+                ground_slope_radians,
+                wall_normal: best_wall.map(|(_, _, n)| n),
+                wall_entity_bits: best_wall.map(|(_, bits, _)| bits),
+            }
+        };
+
         state.grounded = final_grounded;
         state.is_sliding_down_slope = is_sliding_down_slope;
         state.hit_ceiling = hit_ceiling;
         if hit_ceiling && state.vertical_velocity > 0.0 {
             state.vertical_velocity = 0.0;
         }
+        state.surface = surface;
         state.last_effective_translation = total_effective;
         state.last_platform_delta = platform_delta;
         state.last_platform_yaw_delta = platform_yaw_delta;
@@ -1551,6 +1784,7 @@ impl PhysicsWorld {
             is_sliding_down_slope,
             jumped,
             hit_ceiling,
+            surface,
             collisions: public_collisions,
         })
     }

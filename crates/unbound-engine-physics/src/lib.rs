@@ -1,6 +1,8 @@
 pub mod determinism;
 pub mod kcc;
+pub mod layers;
 pub mod plugin;
+pub mod queries;
 pub mod types;
 pub mod world;
 
@@ -10,9 +12,13 @@ pub use determinism::{
     verify_feature_combination,
 };
 pub use kcc::{
-    AutostepConfig, CharacterLength, KccCollision, KccConfig, KccInput, KccMoveResult, KccState,
+    AutostepConfig, CharacterLength, CharacterMotorConfig, CharacterMotorInput,
+    CharacterMotorState, KccCollision, KccConfig, KccInput, KccMoveResult, KccState,
+    KccSurfaceTelemetry,
 };
+pub use layers::{CollisionLayer, TriggerEvent, TriggerPhase, TriggerVolumeTracker};
 pub use plugin::{PhysicsPlugin, physics_fixed_step};
+pub use queries::{LineOfSightResult, SpatialQueryHelper};
 pub use types::{
     ActiveContact, ActiveSensorOverlap, BatchRaycastQuery, BatchRaycastResult, BatchShapecastQuery,
     BatchSphereSweepQuery, BatchSweepResult, Collider, ColliderShape, CollisionEvent,

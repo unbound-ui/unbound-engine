@@ -113,6 +113,89 @@ impl Default for KccConfig {
 
 impl KccConfig {
     #[must_use]
+    pub fn platformer() -> Self {
+        Self {
+            coyote_ticks: 7,
+            jump_buffer_ticks: 8,
+            max_slope_climb_angle: 45.0_f32.to_radians(),
+            min_slope_slide_angle: 48.0_f32.to_radians(),
+            autostep: Some(AutostepConfig {
+                max_height: CharacterLength::Absolute(0.35),
+                min_width: CharacterLength::Absolute(0.25),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(CharacterLength::Absolute(0.35)),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn action_third_person() -> Self {
+        Self {
+            coyote_ticks: 6,
+            jump_buffer_ticks: 6,
+            max_slope_climb_angle: 48.0_f32.to_radians(),
+            min_slope_slide_angle: 52.0_f32.to_radians(),
+            autostep: Some(AutostepConfig {
+                max_height: CharacterLength::Absolute(0.40),
+                min_width: CharacterLength::Absolute(0.25),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(CharacterLength::Absolute(0.40)),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn top_down() -> Self {
+        Self {
+            coyote_ticks: 0,
+            jump_buffer_ticks: 0,
+            suppress_snap_on_jump_ticks: 0,
+            max_slope_climb_angle: 45.0_f32.to_radians(),
+            min_slope_slide_angle: 50.0_f32.to_radians(),
+            autostep: Some(AutostepConfig {
+                max_height: CharacterLength::Absolute(0.25),
+                min_width: CharacterLength::Absolute(0.20),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(CharacterLength::Absolute(0.25)),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub const fn with_coyote_ticks(mut self, ticks: u8) -> Self {
+        self.coyote_ticks = ticks;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_jump_buffer_ticks(mut self, ticks: u8) -> Self {
+        self.jump_buffer_ticks = ticks;
+        self
+    }
+
+    #[must_use]
+    pub fn with_slope_angles_deg(mut self, max_climb_deg: f32, min_slide_deg: f32) -> Self {
+        self.max_slope_climb_angle = max_climb_deg.to_radians();
+        self.min_slope_slide_angle = min_slide_deg.max(max_climb_deg).to_radians();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_autostep(mut self, autostep: Option<AutostepConfig>) -> Self {
+        self.autostep = autostep;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_snap_to_ground(mut self, snap_to_ground: Option<CharacterLength>) -> Self {
+        self.snap_to_ground = snap_to_ground;
+        self
+    }
+
+    #[must_use]
     pub(crate) fn sanitized_slope_angles(&self) -> (f32, f32) {
         let max_climb = if self.max_slope_climb_angle.is_finite() {
             self.max_slope_climb_angle
@@ -238,6 +321,8 @@ pub struct KccState {
     pub hit_ceiling: bool,
     #[serde(default)]
     pub vertical_velocity: f32,
+    #[serde(default)]
+    pub surface: KccSurfaceTelemetry,
 }
 
 impl KccState {
@@ -322,6 +407,31 @@ pub struct KccCollision {
     pub is_dynamic: bool,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct KccSurfaceTelemetry {
+    pub ground_normal: Option<Vec3>,
+    pub ground_slope_radians: f32,
+    pub wall_normal: Option<Vec3>,
+    pub wall_entity_bits: Option<u64>,
+}
+
+impl KccSurfaceTelemetry {
+    #[must_use]
+    pub fn wall_entity(&self) -> Option<Entity> {
+        self.wall_entity_bits.and_then(Entity::from_bits)
+    }
+
+    #[must_use]
+    pub const fn is_touching_wall(&self) -> bool {
+        self.wall_normal.is_some()
+    }
+
+    #[must_use]
+    pub fn ground_slope_degrees(&self) -> f32 {
+        self.ground_slope_radians.to_degrees()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct KccMoveResult {
     pub effective_translation: Vec3,
@@ -332,5 +442,116 @@ pub struct KccMoveResult {
     pub is_sliding_down_slope: bool,
     pub jumped: bool,
     pub hit_ceiling: bool,
+    pub surface: KccSurfaceTelemetry,
     pub collisions: Vec<KccCollision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterMotorConfig {
+    pub kcc: KccConfig,
+    pub max_speed: f32,
+    pub ground_acceleration: f32,
+    pub ground_deceleration: f32,
+    pub air_acceleration: f32,
+    pub air_deceleration: f32,
+    pub gravity: f32,
+    pub fall_gravity_multiplier: f32,
+    pub jump_cut_multiplier: f32,
+    pub jump_speed: f32,
+    pub max_fall_speed: f32,
+}
+
+impl Default for CharacterMotorConfig {
+    fn default() -> Self {
+        Self::platformer()
+    }
+}
+
+impl CharacterMotorConfig {
+    #[must_use]
+    pub fn platformer() -> Self {
+        Self {
+            kcc: KccConfig::platformer(),
+            max_speed: 7.5,
+            ground_acceleration: 55.0,
+            ground_deceleration: 65.0,
+            air_acceleration: 32.0,
+            air_deceleration: 12.0,
+            gravity: 26.0,
+            fall_gravity_multiplier: 1.5,
+            jump_cut_multiplier: 0.5,
+            jump_speed: 10.5,
+            max_fall_speed: 32.0,
+        }
+    }
+
+    #[must_use]
+    pub fn action_third_person() -> Self {
+        Self {
+            kcc: KccConfig::action_third_person(),
+            max_speed: 6.5,
+            ground_acceleration: 42.0,
+            ground_deceleration: 48.0,
+            air_acceleration: 18.0,
+            air_deceleration: 6.0,
+            gravity: 22.0,
+            fall_gravity_multiplier: 1.25,
+            jump_cut_multiplier: 0.65,
+            jump_speed: 8.8,
+            max_fall_speed: 28.0,
+        }
+    }
+
+    #[must_use]
+    pub fn top_down() -> Self {
+        Self {
+            kcc: KccConfig::top_down(),
+            max_speed: 6.0,
+            ground_acceleration: 90.0,
+            ground_deceleration: 110.0,
+            air_acceleration: 45.0,
+            air_deceleration: 45.0,
+            gravity: 20.0,
+            fall_gravity_multiplier: 1.0,
+            jump_cut_multiplier: 1.0,
+            jump_speed: 0.0,
+            max_fall_speed: 25.0,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CharacterMotorInput {
+    pub move_direction: Vec3,
+    pub jump_pressed: bool,
+    pub jump_held: bool,
+}
+
+impl CharacterMotorInput {
+    #[must_use]
+    pub const fn from_move(move_direction: Vec3) -> Self {
+        Self {
+            move_direction,
+            jump_pressed: false,
+            jump_held: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterMotorState {
+    pub kcc: KccState,
+    pub horizontal_velocity: Vec3,
+}
+
+impl CharacterMotorState {
+    #[must_use]
+    pub const fn vertical_velocity(&self) -> f32 {
+        self.kcc.vertical_velocity
+    }
+
+    #[must_use]
+    pub fn velocity(&self, up: Vec3) -> Vec3 {
+        self.horizontal_velocity + up * self.kcc.vertical_velocity
+    }
 }
