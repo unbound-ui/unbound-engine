@@ -1,7 +1,9 @@
 use unbound_engine_core::Vec3;
 use unbound_engine_nav::{FlowFieldGrid, GridCoord, NavMeshAsset};
 use unbound_engine_physics::{KccConfig, KccState};
-use unbound_engine_render::{DebugWireframeQueue, SpringArmState};
+use unbound_engine_render::{
+    DebugWireframeQueue, RetainedR4RenderState, Sh9VolumeDescInput, SpringArmState,
+};
 
 const KCC_GROUNDED_COLOR: [f32; 4] = [0.2, 0.95, 0.35, 1.0];
 const KCC_SLIDING_COLOR: [f32; 4] = [1.0, 0.55, 0.15, 1.0];
@@ -24,6 +26,10 @@ const FLOW_ARROW_COLOR: [f32; 4] = [0.2, 0.85, 1.0, 1.0];
 const FLOW_GOAL_COLOR: [f32; 4] = [0.2, 1.0, 0.35, 1.0];
 const FLOW_BLOCKED_COLOR: [f32; 4] = [1.0, 0.2, 0.2, 1.0];
 const FLOW_UNREACHABLE_COLOR: [f32; 4] = [0.95, 0.55, 0.15, 1.0];
+
+const SH9_VOLUME_BOUNDS_COLOR: [f32; 4] = [0.35, 0.9, 1.0, 1.0];
+const SH9_VOLUME_BLEND_SHELL_COLOR: [f32; 4] = [0.25, 0.6, 0.95, 0.65];
+const SH9_PROBE_MARKER_COLOR: [f32; 4] = [1.0, 0.85, 0.25, 1.0];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct DebugVizBridgeToggles {
@@ -419,4 +425,203 @@ pub fn emit_flow_field_debug_wireframe(
     }
 
     queue.vertices().len().saturating_sub(before)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct R4DebugVizToggles {
+    pub sh9_volumes: bool,
+    pub sh9_probe_grid: bool,
+    pub sh9_blend_shell: bool,
+}
+
+impl R4DebugVizToggles {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            sh9_volumes: false,
+            sh9_probe_grid: false,
+            sh9_blend_shell: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn all_enabled() -> Self {
+        Self {
+            sh9_volumes: true,
+            sh9_probe_grid: true,
+            sh9_blend_shell: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn any_enabled(&self) -> bool {
+        self.sh9_volumes || self.sh9_probe_grid || self.sh9_blend_shell
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sh9DebugVizConfig {
+    pub probe_marker_radius: f32,
+    pub max_probes_per_volume: usize,
+}
+
+impl Default for Sh9DebugVizConfig {
+    fn default() -> Self {
+        Self {
+            probe_marker_radius: 0.12,
+            max_probes_per_volume: 512,
+        }
+    }
+}
+
+fn emit_aabb_wireframe(queue: &mut DebugWireframeQueue, min: Vec3, max: Vec3, color: [f32; 4]) {
+    let corners = [
+        Vec3::new(min.x, min.y, min.z),
+        Vec3::new(max.x, min.y, min.z),
+        Vec3::new(max.x, max.y, min.z),
+        Vec3::new(min.x, max.y, min.z),
+        Vec3::new(min.x, min.y, max.z),
+        Vec3::new(max.x, min.y, max.z),
+        Vec3::new(max.x, max.y, max.z),
+        Vec3::new(min.x, max.y, max.z),
+    ];
+    let edges: [(usize, usize); 12] = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    for (a, b) in edges {
+        queue.line(corners[a], corners[b], color);
+    }
+}
+
+pub fn emit_sh9_volume_debug_wireframe(
+    queue: &mut DebugWireframeQueue,
+    toggles: &R4DebugVizToggles,
+    volume: &Sh9VolumeDescInput,
+    config: &Sh9DebugVizConfig,
+) -> usize {
+    if !toggles.any_enabled() || !queue.is_enabled() {
+        return 0;
+    }
+
+    let min = Vec3::from_array(volume.aabb_min);
+    let max = Vec3::from_array(volume.aabb_max);
+    if !min.is_finite() || !max.is_finite() || min.x >= max.x || min.y >= max.y || min.z >= max.z {
+        return 0;
+    }
+
+    let before = queue.vertices().len();
+    if toggles.sh9_volumes {
+        emit_aabb_wireframe(queue, min, max, SH9_VOLUME_BOUNDS_COLOR);
+    }
+
+    if toggles.sh9_blend_shell && volume.blend_distance.is_finite() && volume.blend_distance > 1e-4
+    {
+        let pad = Vec3::splat(volume.blend_distance);
+        let outer_min = min - pad;
+        let outer_max = max + pad;
+        if outer_min.is_finite() && outer_max.is_finite() {
+            emit_aabb_wireframe(queue, outer_min, outer_max, SH9_VOLUME_BLEND_SHELL_COLOR);
+        }
+    }
+
+    if toggles.sh9_probe_grid && config.max_probes_per_volume > 0 {
+        let nx = volume.grid_dims[0];
+        let ny = volume.grid_dims[1];
+        let nz = volume.grid_dims[2];
+        let marker = if config.probe_marker_radius.is_finite() && config.probe_marker_radius > 1e-4
+        {
+            config.probe_marker_radius
+        } else {
+            0.12
+        };
+        if nx > 0 && ny > 0 && nz > 0 {
+            let total = (nx as usize)
+                .saturating_mul(ny as usize)
+                .saturating_mul(nz as usize);
+            let stride = total.div_ceil(config.max_probes_per_volume).max(1);
+            let extent = max - min;
+            let mut linear_idx = 0usize;
+            for iz in 0..nz {
+                let tz = if nz == 1 {
+                    0.5
+                } else {
+                    iz as f32 / (nz - 1) as f32
+                };
+                for iy in 0..ny {
+                    let ty = if ny == 1 {
+                        0.5
+                    } else {
+                        iy as f32 / (ny - 1) as f32
+                    };
+                    for ix in 0..nx {
+                        if linear_idx.is_multiple_of(stride) {
+                            let tx = if nx == 1 {
+                                0.5
+                            } else {
+                                ix as f32 / (nx - 1) as f32
+                            };
+                            let p = Vec3::new(
+                                min.x + extent.x * tx,
+                                min.y + extent.y * ty,
+                                min.z + extent.z * tz,
+                            );
+                            if p.is_finite() {
+                                queue.line(
+                                    p - Vec3::X * marker,
+                                    p + Vec3::X * marker,
+                                    SH9_PROBE_MARKER_COLOR,
+                                );
+                                queue.line(
+                                    p - Vec3::Y * marker,
+                                    p + Vec3::Y * marker,
+                                    SH9_PROBE_MARKER_COLOR,
+                                );
+                                queue.line(
+                                    p - Vec3::Z * marker,
+                                    p + Vec3::Z * marker,
+                                    SH9_PROBE_MARKER_COLOR,
+                                );
+                            }
+                        }
+                        linear_idx = linear_idx.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+
+    queue.vertices().len().saturating_sub(before)
+}
+
+pub fn emit_r4_state_debug_wireframe(
+    queue: &mut DebugWireframeQueue,
+    toggles: &R4DebugVizToggles,
+    state: &RetainedR4RenderState,
+    config: &Sh9DebugVizConfig,
+) -> usize {
+    if !toggles.any_enabled() || !queue.is_enabled() {
+        return 0;
+    }
+    let mut emitted = 0usize;
+    for volume in &state.sh9_volumes {
+        emitted = emitted.saturating_add(emit_sh9_volume_debug_wireframe(
+            queue, toggles, volume, config,
+        ));
+    }
+    emitted
 }

@@ -17,7 +17,8 @@ use unbound_engine_persist::SceneScopedPersistentRegistry;
 use unbound_engine_physics::{PhysicsConfig, PhysicsWorld};
 use unbound_engine_render::{
     DebugWireframeQueue, ExtractedCameras, FollowCameraRig, RenderDiagnosticsResource,
-    RetainedRenderWorld, SkinMatrixPalette, SpringArmState, TargetLockCameraRig, VisibilityPolicy,
+    RetainedR4RenderState, RetainedRenderWorld, SkinMatrixPalette, SpringArmState,
+    TargetLockCameraRig, ViewportBridge, VisibilityPolicy,
 };
 use unbound_engine_ui::{UiRuntime, UiRuntimePieSnapshot};
 
@@ -814,6 +815,44 @@ impl RenderCameraPieParticipant {
     pub fn new() -> Self {
         Self::default()
     }
+
+    #[must_use]
+    pub fn r4_render_state(&self) -> RetainedR4RenderState {
+        self.retained.r4_render_state()
+    }
+
+    #[must_use]
+    pub fn is_r4_clean(&self) -> bool {
+        self.retained.is_r4_empty()
+            && self.retained.taa_revision() == 0
+            && self.retained.hiz_revision() == 0
+            && self.retained.ssr_revision() == 0
+            && self.retained.sh9_revision() == 0
+            && self.retained.scene_snapshot_revision() == 0
+    }
+
+    pub fn reset_pie_state_with_bridge(&mut self, bridge: &ViewportBridge) {
+        bridge.reset_incremental_cursor();
+        bridge.clear_r1_state();
+        bridge.clear_r2_state();
+        bridge.clear_r4_state();
+        self.retained.reset_for_pie_with_host(bridge.controller());
+        self.skin_palette.reset_for_pie();
+        self.cameras.reset_for_pie();
+        self.debug_queue.reset();
+        self.visibility_policy.reset_for_pie();
+        self.diagnostics.reset_for_pie();
+        self.follow_rig.reset_for_pie();
+        self.spring_arm.reset_for_pie();
+        self.lock_rig.reset_for_pie();
+    }
+
+    pub fn restore_pie_snapshot_with_bridge(&mut self, bridge: &ViewportBridge) -> bool {
+        self.restore_pie_snapshot();
+        bridge.reset_incremental_cursor();
+        bridge.clear_r4_state();
+        bridge.sync_r4_from_retained(&self.retained)
+    }
 }
 
 impl PieParticipant for RenderCameraPieParticipant {
@@ -985,6 +1024,16 @@ impl EnginePieParticipants {
             && self.input.pending_queue_len() == 0
             && self.assets_reload.queue().pending_len() == 0
             && self.core_runtime.dirty().total_len() == 0
+    }
+
+    #[must_use]
+    pub fn r4_render_state(&self) -> RetainedR4RenderState {
+        self.render_camera.r4_render_state()
+    }
+
+    #[must_use]
+    pub fn is_r4_clean(&self) -> bool {
+        self.render_camera.is_r4_clean()
     }
 
     #[must_use]

@@ -7,14 +7,16 @@ use unbound_engine_audio::{
     SpatialAudioParams,
 };
 use unbound_engine_core::{
-    Blake3Hasher, Entity, EventReaderCursor, GlobalTransform, Mat4, PieParticipant, Quat,
-    SystemContext, Transform, Vec3, Vec4,
+    Blake3Hasher, EngineApp, Entity, EventReaderCursor, GlobalTransform, Mat4, PieParticipant,
+    Quat, SystemContext, Transform, Vec3, Vec4,
 };
 use unbound_engine_input::{
     ActiveInputDevice, GamepadFamily, HapticCommand, InputRuntime, PromptGlyphStyle,
 };
 use unbound_engine_physics::{PhysicsWorld, QueryFilterConfig};
-use unbound_engine_render::{CameraObstacleQuery, CameraProjection, SpringArmState};
+use unbound_engine_render::{
+    CameraObstacleQuery, CameraProjection, RetainedRenderWorld, SpringArmState, ViewportBridge,
+};
 use unbound_engine_ui::{UiInputSourceKind, UiRuntime};
 
 pub const ANIM_EVENT_BRIDGE_SYSTEM_ORDER: i32 = 0;
@@ -892,4 +894,42 @@ pub fn sync_input_device_to_ui_system(ctx: &mut SystemContext<'_>) {
     } else {
         ctx.resources.insert(next_state);
     }
+}
+
+pub fn sync_r4_render_state_to_viewport(app: &EngineApp, viewport: &ViewportBridge) -> bool {
+    let Some(retained) = app.resources().get::<RetainedRenderWorld>() else {
+        return false;
+    };
+    viewport.sync_r4_from_retained(retained)
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn sync_viewport_r4_to_debug_overlay(
+    viewport: &ViewportBridge,
+    overlay: &mut unbound_engine_inspector::DebugOverlayState,
+) -> unbound_engine_inspector::R4RenderDiagnosticsSummary {
+    overlay.sync_viewport_debug_panel(viewport.controller());
+    overlay.r4_diagnostics_summary()
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn inspect_viewport_octahedral_normal(
+    viewport: &ViewportBridge,
+    overlay: &mut unbound_engine_inspector::DebugOverlayState,
+    pass_name: impl Into<String>,
+    canvas_name: impl Into<String>,
+    mip_level: u32,
+) -> Result<(), String> {
+    overlay.inspect_octahedral_normal(pass_name, canvas_name, mip_level, viewport.controller())
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn inspect_viewport_hiz_mip(
+    viewport: &ViewportBridge,
+    overlay: &mut unbound_engine_inspector::DebugOverlayState,
+    pass_name: impl Into<String>,
+    canvas_name: impl Into<String>,
+    mip_level: u32,
+) -> Result<(), String> {
+    overlay.inspect_hiz_mip(pass_name, canvas_name, mip_level, viewport.controller())
 }
