@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec2, Vec3};
 use unbound_engine_animation::{
-    AnimParamValue, AnimationClip, AnimationError, AnimationPlayer, AnimationState,
-    AnimationStateMachine, BlendSample1D, BlendSample2D, BlendTree1D, BlendTree2D, CompareOp,
-    Interpolation, Joint, JointChannel, JointTransform, PlaybackMode, QuatTrack, Skeleton,
-    SkeletonPose, StateTransition, TransitionCondition, Vec3Track,
+    AnimParamValue, AnimStateId, AnimStateMachine, AnimStateNode, AnimTransitionRule,
+    AnimationClip, AnimationError, AnimationPlayer, BlendSample1D, BlendSample2D, BlendSpace1D,
+    BlendTree1D, BlendTree2D, CompareOp, Interpolation, Joint, JointChannel, JointTransform,
+    QuatTrack, Skeleton, SkeletonPose, TransitionCondition, Vec3Track, blend_clips_weighted,
 };
 use unbound_engine_core::PieParticipant;
 
@@ -46,29 +46,32 @@ fn make_pose_clip(name: &str, duration: f32, root_pos: Vec3, torso_yaw_rad: f32)
     AnimationClip::new(name, duration, channels).expect("valid clip")
 }
 
-fn build_locomotion_player() -> AnimationPlayer {
-    let clips = vec![
+fn build_locomotion_clips() -> Vec<AnimationClip> {
+    vec![
         make_pose_clip("idle", 1.0, Vec3::new(0.0, 0.0, 0.0), 0.0),
         make_pose_clip("forward", 1.0, Vec3::new(0.0, 0.0, 4.0), 0.25),
         make_pose_clip("right", 1.0, Vec3::new(4.0, 0.0, 0.0), 0.5),
         make_pose_clip("backward", 1.0, Vec3::new(0.0, 0.0, -4.0), -0.25),
         make_pose_clip("left", 1.0, Vec3::new(-4.0, 0.0, 0.0), -0.5),
-    ];
-    AnimationPlayer::new(clips)
+    ]
+}
+
+fn build_locomotion_player() -> AnimationPlayer {
+    AnimationPlayer::new(build_locomotion_clips())
 }
 
 #[test]
 fn state_machine_high_frequency_switch_debounce_and_crossfade() {
     let skeleton = build_test_skeleton();
-    let mut player = build_locomotion_player();
+    let clips = build_locomotion_clips();
     let mut pose = SkeletonPose::from_skeleton(&skeleton);
 
-    let mut sm = AnimationStateMachine::new().with_min_transition_interval(0.25);
-    sm.add_state(AnimationState::from_clip("idle", 0))
-        .add_state(AnimationState::from_clip("run", 1))
-        .add_state(AnimationState::from_clip("strafe", 2))
-        .add_transition(
-            StateTransition::new("idle", "run")
+    let mut sm = AnimStateMachine::new().with_min_transition_interval(0.25);
+    sm.add_state(AnimStateNode::new("idle", 0).with_duration(1.0))
+        .add_state(AnimStateNode::new("run", 1).with_duration(1.0))
+        .add_state(AnimStateNode::new("strafe", 2).with_duration(1.0))
+        .add_rule(
+            AnimTransitionRule::new("idle", "run")
                 .with_priority(10)
                 .with_crossfade(0.2)
                 .with_condition(TransitionCondition::float_compare(
@@ -77,8 +80,8 @@ fn state_machine_high_frequency_switch_debounce_and_crossfade() {
                     0.5,
                 )),
         )
-        .add_transition(
-            StateTransition::new("run", "idle")
+        .add_rule(
+            AnimTransitionRule::new("run", "idle")
                 .with_priority(10)
                 .with_crossfade(0.2)
                 .with_condition(TransitionCondition::float_compare(
@@ -87,14 +90,14 @@ fn state_machine_high_frequency_switch_debounce_and_crossfade() {
                     0.5,
                 )),
         )
-        .add_transition(
-            StateTransition::new("run", "strafe")
+        .add_rule(
+            AnimTransitionRule::new("run", "strafe")
                 .with_priority(20)
                 .with_crossfade(0.2)
                 .with_condition(TransitionCondition::bool_equals("strafe_mode", true)),
         )
-        .add_transition(
-            StateTransition::new("strafe", "run")
+        .add_rule(
+            AnimTransitionRule::new("strafe", "run")
                 .with_priority(20)
                 .with_crossfade(0.2)
                 .with_condition(TransitionCondition::bool_equals("strafe_mode", false)),
@@ -103,44 +106,42 @@ fn state_machine_high_frequency_switch_debounce_and_crossfade() {
     let dt = 1.0 / 60.0;
 
     sm.set_float("speed", 2.0);
-    let first = sm
-        .step_and_evaluate(dt, &skeleton, &mut player, &mut pose, Mat4::IDENTITY)
-        .expect("first transition should succeed");
+    let first = sm.step(dt);
     assert!(first.is_some());
-    assert_eq!(sm.current_state(), Some("run"));
+    assert_eq!(sm.current_state(), Some(&AnimStateId::new("run")));
     assert_eq!(sm.transition_count(), 1);
-    assert_eq!(player.layers()[0].slots().len(), 2);
+    assert!(sm.active_transition().is_some());
 
     for tick in 0..14 {
         sm.set_float("speed", if tick % 2 == 0 { 0.0 } else { 3.0 });
         sm.set_bool("strafe_mode", tick % 2 == 0);
-        let tr = sm
-            .step_and_evaluate(dt, &skeleton, &mut player, &mut pose, Mat4::IDENTITY)
-            .expect("debounced step should succeed");
+        let tr = sm.step(dt);
         assert!(
             tr.is_none(),
             "tick {tick}: transition should be debounced inside min_transition_interval"
         );
-        assert_eq!(sm.current_state(), Some("run"));
+        assert_eq!(sm.current_state(), Some(&AnimStateId::new("run")));
     }
     assert_eq!(sm.transition_count(), 1);
 
     sm.set_bool("strafe_mode", true);
-    let after_cooldown = sm
-        .step_and_evaluate(dt, &skeleton, &mut player, &mut pose, Mat4::IDENTITY)
-        .expect("post-cooldown transition should succeed");
-    let rec = after_cooldown.expect("expected transition to strafe after cooldown");
-    assert_eq!(rec.from, "run");
-    assert_eq!(rec.to, "strafe");
+    let rec = sm
+        .step(dt)
+        .expect("expected transition to strafe after cooldown");
+    assert_eq!(rec.from, AnimStateId::new("run"));
+    assert_eq!(rec.to, AnimStateId::new("strafe"));
     assert_eq!(rec.priority, 20);
-    assert_eq!(sm.current_state(), Some("strafe"));
+    assert_eq!(sm.current_state(), Some(&AnimStateId::new("strafe")));
     assert_eq!(sm.transition_count(), 2);
 
     for _ in 0..5 {
-        let _ = sm
-            .step_and_evaluate(dt, &skeleton, &mut player, &mut pose, Mat4::IDENTITY)
-            .expect("crossfade step");
+        let _ = sm.step(dt);
     }
+    let weights = sm.evaluate_clip_weights();
+    let local = blend_clips_weighted(&weights, sm.state_time(), true, &skeleton, &clips);
+    pose.commit_fixed_local_poses(&skeleton, &local)
+        .expect("commit crossfade pose");
+    pose.evaluate(&skeleton, Mat4::IDENTITY);
     let mid_pos = pose.local_poses()[0].translation;
     assert!(mid_pos.x > 0.5 && mid_pos.x < 3.5, "mid_pos={mid_pos:?}");
     assert!(mid_pos.z > 0.5 && mid_pos.z < 3.5, "mid_pos={mid_pos:?}");
@@ -148,61 +149,60 @@ fn state_machine_high_frequency_switch_debounce_and_crossfade() {
 
 #[test]
 fn state_machine_priority_exit_time_and_any_state_guards() {
-    let mut player = build_locomotion_player();
-    let mut sm = AnimationStateMachine::new();
-    sm.add_state(AnimationState::from_clip("attack", 1).with_mode(PlaybackMode::OnceClamp))
-        .add_state(AnimationState::from_clip("idle", 0))
-        .add_state(AnimationState::from_clip("combo", 2))
-        .add_state(AnimationState::from_clip("stunned", 3))
-        .add_transition(
-            StateTransition::new("attack", "idle")
-                .with_priority(1)
-                .with_exit_time(0.8)
-                .with_crossfade(0.1),
-        )
-        .add_transition(
-            StateTransition::new("attack", "combo")
-                .with_priority(10)
-                .with_exit_time(0.75)
-                .with_crossfade(0.1)
-                .with_condition(TransitionCondition::int_compare(
-                    "combo_step",
-                    CompareOp::GreaterOrEqual,
-                    2,
-                )),
-        )
-        .add_transition(
-            StateTransition::from_any("stunned")
-                .with_priority(100)
-                .with_crossfade(0.05)
-                .with_condition(TransitionCondition::bool_equals("is_stunned", true)),
-        );
+    let mut sm = AnimStateMachine::new();
+    sm.add_state(
+        AnimStateNode::new("attack", 1)
+            .with_looping(false)
+            .with_duration(1.0),
+    )
+    .add_state(AnimStateNode::new("idle", 0).with_duration(1.0))
+    .add_state(AnimStateNode::new("combo", 2).with_duration(1.0))
+    .add_state(AnimStateNode::new("stunned", 3).with_duration(1.0))
+    .add_rule(
+        AnimTransitionRule::new("attack", "idle")
+            .with_priority(1)
+            .with_exit_time(0.8)
+            .with_crossfade(0.1),
+    )
+    .add_rule(
+        AnimTransitionRule::new("attack", "combo")
+            .with_priority(10)
+            .with_exit_time(0.75)
+            .with_crossfade(0.1)
+            .with_condition(TransitionCondition::int_compare(
+                "combo_step",
+                CompareOp::GreaterOrEqual,
+                2,
+            )),
+    )
+    .add_rule(
+        AnimTransitionRule::from_any("stunned")
+            .with_priority(100)
+            .with_crossfade(0.05)
+            .with_condition(TransitionCondition::bool_equals("is_stunned", true)),
+    );
 
     sm.set_int("combo_step", 2);
     sm.set_bool("is_stunned", false);
 
-    let r1 = sm.step(0.5, &mut player).expect("step 0.5s");
+    let r1 = sm.step(0.5);
     assert!(r1.is_none());
-    assert_eq!(sm.current_state(), Some("attack"));
+    assert_eq!(sm.current_state(), Some(&AnimStateId::new("attack")));
 
     let r2 = sm
-        .step(0.3, &mut player)
-        .expect("step 0.3s")
+        .step(0.3)
         .expect("expected high-priority combo transition");
-    assert_eq!(r2.to, "combo");
+    assert_eq!(r2.to, AnimStateId::new("combo"));
     assert_eq!(r2.priority, 10);
 
     sm.set_bool("is_stunned", true);
-    let r3 = sm
-        .step(0.05, &mut player)
-        .expect("any-state transition")
-        .expect("expected transition to stunned");
-    assert_eq!(r3.from, "combo");
-    assert_eq!(r3.to, "stunned");
+    let r3 = sm.step(0.05).expect("expected transition to stunned");
+    assert_eq!(r3.from, AnimStateId::new("combo"));
+    assert_eq!(r3.to, AnimStateId::new("stunned"));
 
-    let r4 = sm.step(0.05, &mut player).expect("no self-transition");
+    let r4 = sm.step(0.05);
     assert!(r4.is_none());
-    assert_eq!(sm.current_state(), Some("stunned"));
+    assert_eq!(sm.current_state(), Some(&AnimStateId::new("stunned")));
 
     assert!(matches!(
         sm.set_initial_state("missing_state"),
@@ -334,42 +334,27 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
     assert!((pose.local_poses()[1].rotation.length() - 1.0).abs() < 1e-5);
 }
 
-fn build_full_state_machine(reverse_registration: bool) -> AnimationStateMachine {
-    let mut tree_1d = BlendTree1D::new();
-    let mut tree_2d = BlendTree2D::new();
-
-    if reverse_registration {
-        tree_1d.add_sample(1, 1.0).add_sample(0, 0.0);
-        tree_2d
-            .add_sample(4, Vec2::new(-1.0, 0.0))
-            .add_sample(3, Vec2::new(0.0, -1.0))
-            .add_sample(2, Vec2::new(1.0, 0.0))
-            .add_sample(1, Vec2::new(0.0, 1.0))
-            .add_sample(0, Vec2::new(0.0, 0.0));
+fn build_full_state_machine(reverse_registration: bool) -> AnimStateMachine {
+    let space_1d = if reverse_registration {
+        BlendSpace1D::from_samples(vec![BlendSample1D::new(1, 1.0), BlendSample1D::new(0, 0.0)])
     } else {
-        tree_1d.add_sample(0, 0.0).add_sample(1, 1.0);
-        tree_2d
-            .add_sample(0, Vec2::new(0.0, 0.0))
-            .add_sample(1, Vec2::new(0.0, 1.0))
-            .add_sample(2, Vec2::new(1.0, 0.0))
-            .add_sample(3, Vec2::new(0.0, -1.0))
-            .add_sample(4, Vec2::new(-1.0, 0.0));
-    }
+        BlendSpace1D::from_samples(vec![BlendSample1D::new(0, 0.0), BlendSample1D::new(1, 1.0)])
+    };
 
-    let mut sm = AnimationStateMachine::new().with_min_transition_interval(0.15);
-    let idle = AnimationState::from_clip("idle", 0);
-    let walk_1d = AnimationState::from_blend_tree_1d("walk_1d", "speed", tree_1d);
-    let strafe_2d = AnimationState::from_blend_tree_2d("strafe_2d", "move_x", "move_y", tree_2d);
+    let mut sm = AnimStateMachine::new().with_min_transition_interval(0.15);
+    let idle = AnimStateNode::new("idle", 0).with_duration(1.0);
+    let walk_1d = AnimStateNode::from_blend_space("walk_1d", "speed", space_1d).with_duration(1.0);
+    let strafe = AnimStateNode::new("strafe", 2).with_duration(1.0);
 
     if reverse_registration {
-        sm.add_state(strafe_2d).add_state(walk_1d).add_state(idle);
+        sm.add_state(strafe).add_state(walk_1d).add_state(idle);
         sm.set_initial_state("idle").expect("set initial idle");
     } else {
-        sm.add_state(idle).add_state(walk_1d).add_state(strafe_2d);
+        sm.add_state(idle).add_state(walk_1d).add_state(strafe);
     }
 
-    sm.add_transition(
-        StateTransition::new("idle", "walk_1d")
+    sm.add_rule(
+        AnimTransitionRule::new("idle", "walk_1d")
             .with_priority(10)
             .with_crossfade(0.15)
             .with_condition(TransitionCondition::float_compare(
@@ -378,14 +363,14 @@ fn build_full_state_machine(reverse_registration: bool) -> AnimationStateMachine
                 0.1,
             )),
     )
-    .add_transition(
-        StateTransition::new("walk_1d", "strafe_2d")
+    .add_rule(
+        AnimTransitionRule::new("walk_1d", "strafe")
             .with_priority(20)
             .with_crossfade(0.15)
             .with_condition(TransitionCondition::bool_equals("locked_on", true)),
     )
-    .add_transition(
-        StateTransition::new("strafe_2d", "idle")
+    .add_rule(
+        AnimTransitionRule::new("strafe", "idle")
             .with_priority(15)
             .with_crossfade(0.15)
             .with_condition(TransitionCondition::bool_equals("locked_on", false))
@@ -403,8 +388,7 @@ fn build_full_state_machine(reverse_registration: bool) -> AnimationStateMachine
 fn dual_run_bit_for_bit_determinism_across_240_ticks() {
     let skeleton_a = build_test_skeleton();
     let skeleton_b = build_test_skeleton();
-    let mut player_a = build_locomotion_player();
-    let mut player_b = build_locomotion_player();
+    let clips = build_locomotion_clips();
     let mut pose_a = SkeletonPose::from_skeleton(&skeleton_a);
     let mut pose_b = SkeletonPose::from_skeleton(&skeleton_b);
 
@@ -426,26 +410,14 @@ fn dual_run_bit_for_bit_determinism_across_240_ticks() {
             0.0
         };
         let locked_on = (tick / 40) % 2 == 1;
-        let move_x = if tick == 90 {
-            f32::NEG_INFINITY
-        } else {
-            phase.cos()
-        };
-        let move_y = phase.sin();
 
         for sm in [&mut sm_a, &mut sm_b] {
             sm.set_float("speed", speed);
             sm.set_bool("locked_on", locked_on);
-            sm.set_float("move_x", move_x);
-            sm.set_float("move_y", move_y);
         }
 
-        let tr_a = sm_a
-            .step_and_evaluate(dt, &skeleton_a, &mut player_a, &mut pose_a, Mat4::IDENTITY)
-            .expect("run A step");
-        let tr_b = sm_b
-            .step_and_evaluate(dt, &skeleton_b, &mut player_b, &mut pose_b, Mat4::IDENTITY)
-            .expect("run B step");
+        let tr_a = sm_a.step(dt);
+        let tr_b = sm_b.step(dt);
 
         assert_eq!(tr_a, tr_b, "tick {tick}: transition mismatch");
         assert_eq!(
@@ -453,6 +425,20 @@ fn dual_run_bit_for_bit_determinism_across_240_ticks() {
             sm_b.state_hash(),
             "tick {tick}: state machine hash diverged"
         );
+
+        let w_a = sm_a.evaluate_clip_weights();
+        let w_b = sm_b.evaluate_clip_weights();
+        let local_a = blend_clips_weighted(&w_a, sm_a.state_time(), true, &skeleton_a, &clips);
+        let local_b = blend_clips_weighted(&w_b, sm_b.state_time(), true, &skeleton_b, &clips);
+        pose_a
+            .commit_fixed_local_poses(&skeleton_a, &local_a)
+            .expect("commit pose A");
+        pose_a.evaluate(&skeleton_a, Mat4::IDENTITY);
+        pose_b
+            .commit_fixed_local_poses(&skeleton_b, &local_b)
+            .expect("commit pose B");
+        pose_b.evaluate(&skeleton_b, Mat4::IDENTITY);
+
         assert_eq!(
             pose_a.state_hash(),
             pose_b.state_hash(),
@@ -465,9 +451,6 @@ fn dual_run_bit_for_bit_determinism_across_240_ticks() {
 
 #[test]
 fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
-    let skeleton = build_test_skeleton();
-    let mut player = build_locomotion_player();
-    let mut pose = SkeletonPose::from_skeleton(&skeleton);
     let mut sm = build_full_state_machine(false);
 
     sm.set_float("speed", 0.0);
@@ -481,20 +464,10 @@ fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
 
         sm.set_float("speed", 1.2);
         sm.set_bool("locked_on", true);
-        sm.set_float("move_x", 0.8);
-        sm.set_float("move_y", -0.4);
         sm.set_int("transient_combo", 99);
 
         for _ in 0..30 {
-            let _ = sm
-                .step_and_evaluate(
-                    1.0 / 60.0,
-                    &skeleton,
-                    &mut player,
-                    &mut pose,
-                    Mat4::IDENTITY,
-                )
-                .expect("PIE play step");
+            let _ = sm.step(1.0 / 60.0);
         }
 
         assert!(
@@ -512,10 +485,11 @@ fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
             sm.params().is_empty(),
             "cycle {cycle}: params must be cleared on reset"
         );
-        assert_eq!(sm.current_state(), Some("idle"));
+        assert_eq!(sm.current_state(), Some(&AnimStateId::new("idle")));
         assert_eq!(sm.transition_count(), 0);
-        assert!(sm.last_transition().is_none());
-        assert_eq!(sm.state_elapsed(), 0.0);
+        assert!(sm.active_transition().is_none());
+        assert_eq!(sm.state_time(), 0.0);
+        assert_eq!(sm.time_since_last_transition(), 0.0);
 
         sm.restore_pie_snapshot();
         assert_eq!(

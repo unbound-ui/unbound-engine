@@ -589,3 +589,35 @@ fn anim_state_machine_and_blend_space_dual_run_bit_determinism() {
 
     assert!(sm_a.transition_count() >= 4);
 }
+
+#[test]
+fn anim_state_machine_min_transition_interval_debounce() {
+    let mut sm = AnimStateMachine::new().with_min_transition_interval(0.2);
+    sm.add_state(AnimStateNode::new("idle", 0).with_duration(1.0))
+        .add_state(AnimStateNode::new("run", 1).with_duration(1.0))
+        .add_rule(
+            AnimTransitionRule::new("idle", "run")
+                .with_priority(10)
+                .with_crossfade(0.05)
+                .with_condition(TransitionCondition::bool_equals("moving", true)),
+        )
+        .add_rule(
+            AnimTransitionRule::new("run", "idle")
+                .with_priority(10)
+                .with_crossfade(0.05)
+                .with_condition(TransitionCondition::bool_equals("moving", false)),
+        );
+
+    sm.set_bool("moving", true);
+    assert!(sm.step(0.05).is_some());
+    assert_eq!(sm.current_state(), Some(&AnimStateId::new("run")));
+
+    sm.set_bool("moving", false);
+    assert!(sm.step(0.05).is_none());
+    assert!(sm.step(0.1).is_none());
+    assert_eq!(sm.current_state(), Some(&AnimStateId::new("run")));
+
+    assert!(sm.step(0.05).is_some());
+    assert_eq!(sm.current_state(), Some(&AnimStateId::new("idle")));
+    assert_eq!(sm.transition_count(), 2);
+}

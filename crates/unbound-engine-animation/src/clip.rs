@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use glam::{Quat, Vec3, Vec4};
 
 use crate::error::AnimationError;
+use crate::event_track::{
+    AnimEventPayload, AnimNotifyPhase, AnimationEvent, AnimationEventTrack, AnimationNotifyState,
+};
 use crate::skeleton::{JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -257,6 +260,8 @@ impl JointChannel {
 pub struct AnimationEventMarker {
     pub time: f32,
     pub event_id: String,
+    pub payload: AnimEventPayload,
+    pub phase: AnimNotifyPhase,
 }
 
 impl AnimationEventMarker {
@@ -266,7 +271,21 @@ impl AnimationEventMarker {
         Self {
             time: sanitized_time,
             event_id: event_id.into(),
+            payload: AnimEventPayload::None,
+            phase: AnimNotifyPhase::Instant,
         }
+    }
+
+    #[must_use]
+    pub fn with_payload(mut self, payload: AnimEventPayload) -> Self {
+        self.payload = payload.canonicalized();
+        self
+    }
+
+    #[must_use]
+    pub fn with_phase(mut self, phase: AnimNotifyPhase) -> Self {
+        self.phase = phase.canonicalized();
+        self
     }
 }
 
@@ -276,6 +295,7 @@ pub struct AnimationClip {
     pub duration: f32,
     pub channels: BTreeMap<usize, JointChannel>,
     pub events: Vec<AnimationEventMarker>,
+    pub event_track: AnimationEventTrack,
 }
 
 impl AnimationClip {
@@ -292,16 +312,34 @@ impl AnimationClip {
             duration,
             channels,
             events: Vec::new(),
+            event_track: AnimationEventTrack::new(duration),
         })
     }
 
     pub fn add_event(&mut self, marker: AnimationEventMarker) {
+        let track_event = AnimationEvent::new(marker.time, marker.event_id.clone())
+            .with_payload(marker.payload.clone())
+            .with_phase(marker.phase);
+        self.event_track.add_event(track_event);
         self.events.push(marker);
         self.events.sort_by(|a, b| {
             a.time
                 .total_cmp(&b.time)
                 .then_with(|| a.event_id.cmp(&b.event_id))
         });
+    }
+
+    pub fn add_notify_state(&mut self, notify: AnimationNotifyState) {
+        self.event_track.add_notify_state(notify);
+    }
+
+    #[must_use]
+    pub const fn event_track(&self) -> &AnimationEventTrack {
+        &self.event_track
+    }
+
+    pub fn event_track_mut(&mut self) -> &mut AnimationEventTrack {
+        &mut self.event_track
     }
 
     #[must_use]

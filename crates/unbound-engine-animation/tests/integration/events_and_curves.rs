@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use glam::{Vec2, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use unbound_engine_animation::{
-    AnimationCurve, AnimationEvent, AnimationEventTrack, CurveExtrapolation, CurveInterpolation,
-    EventTriggerCursor, Keyframe, ScalarCurve, Vec3Curve,
+    AnimEventPayload, AnimNotifyPhase, AnimatedSkeleton, AnimationClip, AnimationCurve,
+    AnimationEvent, AnimationEventMarker, AnimationEventTrack, AnimationNotifyState,
+    AnimationPlayer, AnimationPlugin, CurveExtrapolation, CurveInterpolation, EntityAnimationEvent,
+    EventTriggerCursor, Joint, JointTransform, Keyframe, NotifyEndReason, PlaybackMode,
+    ScalarCurve, Skeleton, Vec3Curve, reset_animation_pie_state_with_events,
 };
-use unbound_engine_core::PieParticipant;
+use unbound_engine_core::{EngineApp, FixedTimestepClock, PieParticipant, Transform};
 
 fn count_events(events: &[AnimationEvent]) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
@@ -168,19 +171,52 @@ fn event_track_reverse_playback_order_seek_and_direction_reversal() {
 fn out_of_order_registration_dual_run_bit_for_bit_determinism() {
     let mut track_a = AnimationEventTrack::new(2.0);
     track_a
-        .add_event(AnimationEvent::new(0.0, "ev_0").with_payload("p0"))
-        .add_event(AnimationEvent::new(0.35, "ev_1").with_payload("p1"))
-        .add_event(AnimationEvent::new(1.1, "ev_2").with_payload("p2"))
-        .add_event(AnimationEvent::new(1.75, "ev_3").with_payload("p3"))
-        .add_event(AnimationEvent::new(2.0, "ev_4").with_payload("p4"));
+        .add_event(AnimationEvent::new(0.0, "ev_0").with_payload(AnimEventPayload::tag("p0")))
+        .add_event(AnimationEvent::new(0.35, "ev_1").with_payload(AnimEventPayload::int(1)))
+        .add_event(AnimationEvent::new(1.1, "ev_2").with_payload(AnimEventPayload::from_f32(-0.0)))
+        .add_event(
+            AnimationEvent::new(1.75, "ev_3").with_payload(AnimEventPayload::from_vec3([
+                1.0,
+                f32::NAN,
+                -0.0,
+            ])),
+        )
+        .add_event(
+            AnimationEvent::new(2.0, "ev_4")
+                .with_payload(AnimEventPayload::pairs([("k2", "v2"), ("k1", "v1")])),
+        )
+        .add_notify_state(
+            AnimationNotifyState::new(2, 0.5, 1.5, "combo_window")
+                .with_payload(AnimEventPayload::pairs([("b", "2"), ("a", "1")])),
+        )
+        .add_notify_state(
+            AnimationNotifyState::new(1, 0.2, 0.9, "hit_box")
+                .with_payload(AnimEventPayload::from_f32(12.5)),
+        );
 
     let mut track_b = AnimationEventTrack::new(2.0);
     track_b
-        .add_event(AnimationEvent::new(2.0, "ev_4").with_payload("p4"))
-        .add_event(AnimationEvent::new(1.1, "ev_2").with_payload("p2"))
-        .add_event(AnimationEvent::new(0.0, "ev_0").with_payload("p0"))
-        .add_event(AnimationEvent::new(1.75, "ev_3").with_payload("p3"))
-        .add_event(AnimationEvent::new(0.35, "ev_1").with_payload("p1"));
+        .add_notify_state(
+            AnimationNotifyState::new(1, 0.2, 0.9, "hit_box")
+                .with_payload(AnimEventPayload::from_f32(12.5)),
+        )
+        .add_notify_state(
+            AnimationNotifyState::new(2, 0.5, 1.5, "combo_window")
+                .with_payload(AnimEventPayload::pairs([("a", "1"), ("b", "2")])),
+        )
+        .add_event(
+            AnimationEvent::new(2.0, "ev_4")
+                .with_payload(AnimEventPayload::pairs([("k1", "v1"), ("k2", "v2")])),
+        )
+        .add_event(
+            AnimationEvent::new(1.1, "ev_2").with_payload(AnimEventPayload::from_f32(f32::NAN)),
+        )
+        .add_event(AnimationEvent::new(0.0, "ev_0").with_payload(AnimEventPayload::tag("p0")))
+        .add_event(
+            AnimationEvent::new(1.75, "ev_3")
+                .with_payload(AnimEventPayload::from_vec3([1.0, 0.0, 0.0])),
+        )
+        .add_event(AnimationEvent::new(0.35, "ev_1").with_payload(AnimEventPayload::int(1)));
 
     assert_eq!(track_a.events(), track_b.events());
     assert_eq!(track_a.blake3_hash(), track_b.blake3_hash());
@@ -411,8 +447,8 @@ fn malformed_nan_inf_negative_zero_and_empty_curves_zero_panic() {
 fn pie_normal_and_panic_exit_zero_residual_hash_verification() {
     let mut track = AnimationEventTrack::new(1.0);
     track
-        .add_event(AnimationEvent::new(0.0, "start").with_payload("init"))
-        .add_event(AnimationEvent::new(0.5, "hit").with_payload("dmg"))
+        .add_event(AnimationEvent::new(0.0, "start").with_payload(AnimEventPayload::tag("init")))
+        .add_event(AnimationEvent::new(0.5, "hit").with_payload(AnimEventPayload::tag("dmg")))
         .add_event(AnimationEvent::new(1.0, "finish"));
 
     let mut cursor = EventTriggerCursor::new(true);
@@ -463,4 +499,241 @@ fn pie_normal_and_panic_exit_zero_residual_hash_verification() {
     assert_eq!(cursor.wrap_count(), 0);
     assert!(cursor.last_fired().is_empty());
     assert!((cursor.current_time() - 0.25).abs() < 1e-6);
+}
+
+fn assert_begin_end_paired(phases: &[AnimNotifyPhase]) {
+    let mut begin_counts: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut end_counts: BTreeMap<u64, usize> = BTreeMap::new();
+    for phase in phases {
+        match *phase {
+            AnimNotifyPhase::Begin { notify_id } => {
+                *begin_counts.entry(notify_id).or_insert(0) += 1;
+            }
+            AnimNotifyPhase::End { notify_id, .. } => {
+                *end_counts.entry(notify_id).or_insert(0) += 1;
+            }
+            AnimNotifyPhase::Instant | AnimNotifyPhase::Tick { .. } => {}
+        }
+    }
+    assert!(!begin_counts.is_empty());
+    assert_eq!(begin_counts, end_counts);
+}
+
+#[test]
+fn notify_state_strict_begin_end_pairing_across_all_interruption_scenarios() {
+    let mut track = AnimationEventTrack::new(1.0);
+    track
+        .add_notify_state(
+            AnimationNotifyState::new(30, 0.2, 0.7, "attack_active")
+                .with_payload(AnimEventPayload::int(42)),
+        )
+        .add_notify_state(
+            AnimationNotifyState::new(10, 0.5, 1.0, "tail_window")
+                .with_payload(AnimEventPayload::tag("tail")),
+        );
+
+    let mut completed_cursor = EventTriggerCursor::new(false);
+    let mut completed_events = Vec::new();
+    for _ in 0..10 {
+        completed_events.extend(completed_cursor.advance(&track, 0.1));
+    }
+    let completed_phases: Vec<AnimNotifyPhase> = completed_events.iter().map(|e| e.phase).collect();
+    assert_begin_end_paired(&completed_phases);
+    assert!(completed_phases.contains(&AnimNotifyPhase::End {
+        notify_id: 30,
+        reason: NotifyEndReason::Completed,
+    }));
+    assert!(completed_phases.contains(&AnimNotifyPhase::End {
+        notify_id: 10,
+        reason: NotifyEndReason::Completed,
+    }));
+    assert!(completed_cursor.active_notifies().is_empty());
+
+    let mut seek_cursor = EventTriggerCursor::new(false);
+    let mut seek_events = seek_cursor.advance(&track, 0.6);
+    assert_eq!(seek_cursor.active_notifies().len(), 2);
+    let seek_ends = seek_cursor.seek(&track, 0.0);
+    assert_eq!(
+        seek_ends.iter().map(|e| e.phase).collect::<Vec<_>>(),
+        vec![
+            AnimNotifyPhase::End {
+                notify_id: 10,
+                reason: NotifyEndReason::Seeked,
+            },
+            AnimNotifyPhase::End {
+                notify_id: 30,
+                reason: NotifyEndReason::Seeked,
+            },
+        ]
+    );
+    seek_events.extend(seek_ends);
+    assert_begin_end_paired(&seek_events.iter().map(|e| e.phase).collect::<Vec<_>>());
+    assert!(seek_cursor.active_notifies().is_empty());
+
+    let mut loop_cursor = EventTriggerCursor::new(true);
+    let mut loop_events = Vec::new();
+    for _ in 0..20 {
+        loop_events.extend(loop_cursor.advance(&track, 0.1));
+    }
+    let loop_phases: Vec<AnimNotifyPhase> = loop_events.iter().map(|e| e.phase).collect();
+    assert_begin_end_paired(&loop_phases);
+    assert!(loop_phases.contains(&AnimNotifyPhase::End {
+        notify_id: 10,
+        reason: NotifyEndReason::LoopWrapped,
+    }));
+    assert!(loop_cursor.active_notifies().is_empty());
+
+    let mut exit_cursor = EventTriggerCursor::new(false);
+    let mut exit_events = exit_cursor.advance(&track, 0.6);
+    let exited = exit_cursor.notify_state_exited(&track);
+    assert_eq!(
+        exited.iter().map(|e| e.phase).collect::<Vec<_>>(),
+        vec![
+            AnimNotifyPhase::End {
+                notify_id: 10,
+                reason: NotifyEndReason::StateExited,
+            },
+            AnimNotifyPhase::End {
+                notify_id: 30,
+                reason: NotifyEndReason::StateExited,
+            },
+        ]
+    );
+    exit_events.extend(exited);
+    assert_begin_end_paired(&exit_events.iter().map(|e| e.phase).collect::<Vec<_>>());
+    assert!(exit_cursor.active_notifies().is_empty());
+
+    let mut pie_cursor = EventTriggerCursor::new(false);
+    let mut pie_events = pie_cursor.advance(&track, 0.6);
+    let pie_ends = pie_cursor.reset_pie_state_collecting(&track);
+    assert_eq!(
+        pie_ends.iter().map(|e| e.phase).collect::<Vec<_>>(),
+        vec![
+            AnimNotifyPhase::End {
+                notify_id: 10,
+                reason: NotifyEndReason::Cancelled,
+            },
+            AnimNotifyPhase::End {
+                notify_id: 30,
+                reason: NotifyEndReason::Cancelled,
+            },
+        ]
+    );
+    pie_events.extend(pie_ends);
+    assert_begin_end_paired(&pie_events.iter().map(|e| e.phase).collect::<Vec<_>>());
+    assert!(pie_cursor.active_notifies().is_empty());
+}
+
+#[test]
+fn animation_plugin_fixed_step_propagates_payload_and_notify_phases_end_to_end() {
+    let skeleton = Skeleton::new(vec![Joint::new(
+        "root",
+        None,
+        JointTransform::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE),
+        Mat4::IDENTITY,
+    )])
+    .expect("valid skeleton");
+
+    let mut attack_clip = AnimationClip::new("attack", 1.0, BTreeMap::new()).expect("attack clip");
+    attack_clip.add_event(AnimationEventMarker::new(0.2, "sfx_swing").with_payload(
+        AnimEventPayload::pairs([("bone", "hand_r"), ("cue", "slash")]),
+    ));
+    attack_clip.add_notify_state(
+        AnimationNotifyState::new(7, 0.1, 0.8, "melee_hitbox")
+            .with_payload(AnimEventPayload::from_vec3([0.0, 1.0, 2.0])),
+    );
+
+    let idle_clip = AnimationClip::new("idle", 1.0, BTreeMap::new()).expect("idle clip");
+
+    let mut player = AnimationPlayer::new(vec![attack_clip, idle_clip]);
+    player
+        .play(0, 0, PlaybackMode::OnceClamp, 1.0)
+        .expect("play attack");
+
+    let animated = AnimatedSkeleton::new(skeleton, player);
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(0.1, 0.5));
+    app.add_plugin(AnimationPlugin);
+    let entity = app.world_mut().spawn((Transform::IDENTITY, animated));
+    app.initialize();
+
+    let mut recorded: Vec<EntityAnimationEvent> = Vec::new();
+    for _ in 0..4 {
+        app.step_frame(0.1);
+        recorded.extend(
+            app.events()
+                .read::<EntityAnimationEvent>()
+                .into_iter()
+                .cloned(),
+        );
+    }
+
+    assert!(recorded.iter().any(|ev| {
+        ev.entity == entity
+            && ev.event_id == "sfx_swing"
+            && ev.phase == AnimNotifyPhase::Instant
+            && ev.payload == AnimEventPayload::pairs([("bone", "hand_r"), ("cue", "slash")])
+    }));
+    assert!(recorded.iter().any(|ev| {
+        ev.entity == entity
+            && ev.event_id == "melee_hitbox"
+            && ev.phase == AnimNotifyPhase::Begin { notify_id: 7 }
+            && ev.payload == AnimEventPayload::from_vec3([0.0, 1.0, 2.0])
+    }));
+    assert!(recorded.iter().any(|ev| {
+        ev.entity == entity
+            && ev.event_id == "melee_hitbox"
+            && matches!(ev.phase, AnimNotifyPhase::Tick { notify_id: 7, .. })
+    }));
+
+    if let Ok(mut anim) = app.world_mut().get_mut::<AnimatedSkeleton>(entity) {
+        anim.player
+            .play(0, 1, PlaybackMode::Loop, 1.0)
+            .expect("switch to idle");
+    }
+    app.step_frame(0.1);
+    recorded.extend(
+        app.events()
+            .read::<EntityAnimationEvent>()
+            .into_iter()
+            .cloned(),
+    );
+
+    assert!(recorded.iter().any(|ev| {
+        ev.entity == entity
+            && ev.event_id == "melee_hitbox"
+            && ev.phase
+                == AnimNotifyPhase::End {
+                    notify_id: 7,
+                    reason: NotifyEndReason::StateExited,
+                }
+            && ev.payload == AnimEventPayload::from_vec3([0.0, 1.0, 2.0])
+    }));
+    assert_begin_end_paired(&recorded.iter().map(|e| e.phase).collect::<Vec<_>>());
+
+    if let Ok(mut anim) = app.world_mut().get_mut::<AnimatedSkeleton>(entity) {
+        anim.player
+            .play(0, 0, PlaybackMode::OnceClamp, 1.0)
+            .expect("replay attack");
+    }
+    let mut pie_recorded: Vec<EntityAnimationEvent> = Vec::new();
+    for _ in 0..3 {
+        app.step_frame(0.1);
+        pie_recorded.extend(
+            app.events()
+                .read::<EntityAnimationEvent>()
+                .into_iter()
+                .cloned(),
+        );
+    }
+    let pie_reset_events = reset_animation_pie_state_with_events(app.world_mut(), 99);
+    assert_eq!(pie_reset_events.len(), 1);
+    assert_eq!(
+        pie_reset_events[0].phase,
+        AnimNotifyPhase::End {
+            notify_id: 7,
+            reason: NotifyEndReason::Cancelled,
+        }
+    );
+    pie_recorded.extend(pie_reset_events);
+    assert_begin_end_paired(&pie_recorded.iter().map(|e| e.phase).collect::<Vec<_>>());
 }

@@ -28,7 +28,10 @@ pub use curve::{
     Vec2Curve, Vec3Curve, Vec4Curve,
 };
 pub use error::AnimationError;
-pub use event_track::{AnimationEvent, AnimationEventTrack, EventTriggerCursor};
+pub use event_track::{
+    AnimEventPayload, AnimNotifyPhase, AnimationEvent, AnimationEventTrack, AnimationNotifyState,
+    EventTriggerCursor, NotifyEndReason,
+};
 pub use gltf_loader::{GltfAnimationAsset, load_gltf_bytes, load_gltf_with_buffers};
 #[cfg(feature = "gpu-skinning")]
 pub use gpu_bridge::{
@@ -46,6 +49,7 @@ pub use mixer::{
 pub use plugin::{
     AnimatedSkeleton, AnimationPlugin, EntityAnimationEvent, animation_fixed_step_system,
     animation_runtime_state_hash, animation_update_interpolate_system, reset_animation_pie_state,
+    reset_animation_pie_state_with_events,
 };
 pub use pose::{BoneSocket, BoneSocketSet, SkeletonPose, normal_matrix_from_mat4};
 pub use root_motion::{
@@ -56,9 +60,8 @@ pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,
 };
 pub use state_machine::{
-    AnimParamValue, AnimStateId, AnimStateMachine, AnimStateNode, AnimTransitionRule,
-    AnimationState, AnimationStateMachine, CompareOp, CrossFadeTransition, StateMotion,
-    StateTransition, StateTransitionRecord, TransitionCondition,
+    AnimParamValue, AnimStateId, AnimStateMachine, AnimStateNode, AnimTransitionRule, CompareOp,
+    CrossFadeTransition, TransitionCondition,
 };
 pub use tween::{
     Ease, MaterialTweenParams, Tween, TweenLoopMode, TweenPlayer, TweenTarget, TweenValue,
