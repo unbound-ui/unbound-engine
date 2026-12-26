@@ -1,5 +1,6 @@
 pub mod assembly;
 pub mod bridge;
+pub mod crash_blackbox;
 pub mod debug_viz;
 pub mod game_host;
 pub mod pie;

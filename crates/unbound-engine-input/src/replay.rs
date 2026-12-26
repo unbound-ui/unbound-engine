@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use unbound_engine_core::{DeterministicHasher, HashLayer, LayerHashDiff, LayeredWorldHash, Vec2};
 
@@ -943,6 +943,513 @@ impl ReplayRecorder {
             final_layered_hash: Some(final_layered_hash),
         })
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayTailExport {
+    pub replay: ReplayFile,
+    pub anchor_tick: u64,
+    pub first_tick: u64,
+    pub last_tick: u64,
+    pub frame_count: usize,
+    pub dropped_frames: u64,
+    pub dropped_before_tick: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplayTailWindow {
+    header: ReplayHeader,
+    max_tail_ticks: usize,
+    max_bytes: usize,
+    anchor_checkpoint: Option<ReplayCheckpoint>,
+    checkpoints: VecDeque<ReplayCheckpoint>,
+    frames: VecDeque<ReplayDeltaFrame>,
+    carried_window_start_source: InputSourceKind,
+    carried_window_start_actions: BTreeMap<ActionId, ActionValue>,
+    last_recorded_tick: Option<u64>,
+    last_checkpoint_tick: Option<u64>,
+    last_source: InputSourceKind,
+    carried_state: BTreeMap<ActionId, ActionValue>,
+    dropped_frames: u64,
+    dropped_before_tick: u64,
+    retained_frame_bytes: usize,
+    retained_checkpoint_bytes: usize,
+}
+
+impl ReplayTailWindow {
+    pub fn new(
+        mut header: ReplayHeader,
+        max_tail_ticks: usize,
+        max_bytes: usize,
+    ) -> Result<Self, InputError> {
+        if max_tail_ticks == 0 || max_bytes == 0 {
+            return Err(InputError::InvalidReplayHeader(
+                "tail window limits must be positive",
+            ));
+        }
+        header.format_version = REPLAY_FORMAT_VERSION_V2;
+        let initial_anchor = match header.initial_layered_hash {
+            Some(layered) => {
+                if !layered.verify_world_hash() {
+                    return Err(InputError::InvalidLayeredWorldHash { tick: Some(0) });
+                }
+                ReplayCheckpoint::layered(0, layered)
+            }
+            None => ReplayCheckpoint::legacy(0, header.initial_world_hash),
+        };
+        Ok(Self {
+            header,
+            max_tail_ticks,
+            max_bytes,
+            anchor_checkpoint: Some(initial_anchor),
+            checkpoints: VecDeque::new(),
+            frames: VecDeque::new(),
+            carried_window_start_source: InputSourceKind::default(),
+            carried_window_start_actions: BTreeMap::new(),
+            last_recorded_tick: None,
+            last_checkpoint_tick: None,
+            last_source: InputSourceKind::default(),
+            carried_state: BTreeMap::new(),
+            dropped_frames: 0,
+            dropped_before_tick: 0,
+            retained_frame_bytes: 0,
+            retained_checkpoint_bytes: 0,
+        })
+    }
+
+    pub fn record_tick(&mut self, snapshot: &ActionSnapshot) -> Result<(), InputError> {
+        if let Some(prev) = self.last_recorded_tick
+            && snapshot.tick <= prev
+        {
+            return Err(InputError::NonMonotonicTick {
+                previous: prev,
+                current: snapshot.tick,
+            });
+        }
+        self.last_recorded_tick = Some(snapshot.tick);
+
+        let mut expected = BTreeMap::new();
+        for (id, val) in &self.carried_state {
+            expected.insert(*id, val.without_edges());
+        }
+
+        let mut changed = BTreeMap::new();
+        for (id, val) in &snapshot.actions {
+            let clean = val.canonical();
+            let differs = match expected.get(id) {
+                Some(prev_val) => !prev_val.bit_eq(&clean),
+                None => true,
+            };
+            if differs {
+                changed.insert(*id, clean);
+            }
+        }
+        for (id, prev_val) in &expected {
+            if !snapshot.actions.contains_key(id) {
+                let zeroed = match prev_val {
+                    ActionValue::Digital(_) => ActionValue::Digital(DigitalState::default()),
+                    ActionValue::Axis1D(_) => ActionValue::Axis1D(0.0),
+                    ActionValue::Axis2D(_) => ActionValue::Axis2D(Vec2::ZERO),
+                };
+                if !prev_val.bit_eq(&zeroed) {
+                    changed.insert(*id, zeroed);
+                }
+            }
+        }
+
+        let source_changed = snapshot.active_source != self.last_source;
+        if !changed.is_empty() || source_changed {
+            let frame = ReplayDeltaFrame {
+                tick: snapshot.tick,
+                active_source: snapshot.active_source,
+                changed_actions: changed,
+            };
+            self.retained_frame_bytes = self
+                .retained_frame_bytes
+                .saturating_add(encoded_delta_frame_bytes(&frame));
+            self.frames.push_back(frame);
+            self.last_source = snapshot.active_source;
+        }
+
+        self.carried_state.clear();
+        for (id, val) in &snapshot.actions {
+            self.carried_state.insert(*id, val.canonical());
+        }
+
+        self.enforce_limits(snapshot.tick);
+        Ok(())
+    }
+
+    pub fn record_checkpoint(&mut self, tick: u64, world_hash: u64) -> Result<(), InputError> {
+        if let Some(prev) = self.last_checkpoint_tick
+            && tick <= prev
+        {
+            return Err(InputError::NonMonotonicTick {
+                previous: prev,
+                current: tick,
+            });
+        }
+        self.last_checkpoint_tick = Some(tick);
+        let cp = ReplayCheckpoint::legacy(tick, world_hash);
+        self.retained_checkpoint_bytes = self
+            .retained_checkpoint_bytes
+            .saturating_add(encoded_checkpoint_bytes(&cp, true));
+        self.checkpoints.push_back(cp);
+        let ref_tick = self.last_recorded_tick.unwrap_or(tick).max(tick);
+        self.enforce_limits(ref_tick);
+        Ok(())
+    }
+
+    pub fn record_layered_checkpoint(
+        &mut self,
+        tick: u64,
+        layered_hash: LayeredWorldHash,
+    ) -> Result<(), InputError> {
+        if !layered_hash.verify_world_hash() {
+            return Err(InputError::InvalidLayeredWorldHash { tick: Some(tick) });
+        }
+        if let Some(prev) = self.last_checkpoint_tick
+            && tick <= prev
+        {
+            return Err(InputError::NonMonotonicTick {
+                previous: prev,
+                current: tick,
+            });
+        }
+        self.last_checkpoint_tick = Some(tick);
+        self.header.format_version = REPLAY_FORMAT_VERSION_V2;
+        let cp = ReplayCheckpoint::layered(tick, layered_hash);
+        self.retained_checkpoint_bytes = self
+            .retained_checkpoint_bytes
+            .saturating_add(encoded_checkpoint_bytes(&cp, true));
+        self.checkpoints.push_back(cp);
+        let ref_tick = self.last_recorded_tick.unwrap_or(tick).max(tick);
+        self.enforce_limits(ref_tick);
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn max_tail_ticks(&self) -> usize {
+        self.max_tail_ticks
+    }
+
+    #[must_use]
+    pub const fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    #[must_use]
+    pub fn retained_frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    #[must_use]
+    pub fn checkpoint_count(&self) -> usize {
+        self.checkpoints.len()
+    }
+
+    #[must_use]
+    pub const fn anchor_checkpoint(&self) -> Option<ReplayCheckpoint> {
+        self.anchor_checkpoint
+    }
+
+    #[must_use]
+    pub const fn dropped_frames(&self) -> u64 {
+        self.dropped_frames
+    }
+
+    #[must_use]
+    pub const fn dropped_before_tick(&self) -> u64 {
+        self.dropped_before_tick
+    }
+
+    #[must_use]
+    pub const fn last_recorded_tick(&self) -> Option<u64> {
+        self.last_recorded_tick
+    }
+
+    #[must_use]
+    pub fn estimated_bytes(&self) -> usize {
+        self.estimated_export_bytes()
+    }
+
+    pub fn export_tail_replay(
+        &self,
+        final_tick: u64,
+        final_world_hash: u64,
+        final_layered_hash: Option<LayeredWorldHash>,
+    ) -> Result<ReplayTailExport, InputError> {
+        if let Some(layered) = final_layered_hash
+            && !layered.verify_world_hash()
+        {
+            return Err(InputError::InvalidLayeredWorldHash {
+                tick: Some(final_tick),
+            });
+        }
+
+        let mut header = self.header.clone();
+        header.format_version = REPLAY_FORMAT_VERSION_V2;
+
+        let anchor = self.anchor_checkpoint.unwrap_or_else(|| {
+            header.initial_layered_hash.map_or_else(
+                || ReplayCheckpoint::legacy(0, header.initial_world_hash),
+                |layered| ReplayCheckpoint::layered(0, layered),
+            )
+        });
+        header.initial_world_hash = anchor.world_hash;
+        header.initial_layered_hash = anchor.layered_hash;
+
+        let mut checkpoints = Vec::with_capacity(self.checkpoints.len() + 1);
+        checkpoints.push(anchor);
+        for cp in &self.checkpoints {
+            if cp.tick > anchor.tick {
+                checkpoints.push(*cp);
+            }
+        }
+
+        let window_start = self
+            .frames
+            .front()
+            .map_or(self.dropped_before_tick.max(anchor.tick), |f| f.tick);
+
+        let mut frames = Vec::with_capacity(self.frames.len() + 1);
+        let has_carried = self.dropped_frames > 0
+            && (!self.carried_window_start_actions.is_empty()
+                || self.carried_window_start_source != InputSourceKind::default());
+
+        if has_carried {
+            let mut carried_iter = self.frames.iter();
+            if let Some(first) = carried_iter.next() {
+                if first.tick == window_start {
+                    let mut merged = first.clone();
+                    for (action_id, value) in &self.carried_window_start_actions {
+                        merged.changed_actions.entry(*action_id).or_insert(*value);
+                    }
+                    frames.push(merged);
+                    frames.extend(carried_iter.cloned());
+                } else {
+                    frames.push(ReplayDeltaFrame {
+                        tick: window_start,
+                        active_source: self.carried_window_start_source,
+                        changed_actions: self.carried_window_start_actions.clone(),
+                    });
+                    frames.push(first.clone());
+                    frames.extend(carried_iter.cloned());
+                }
+            } else {
+                frames.push(ReplayDeltaFrame {
+                    tick: window_start,
+                    active_source: self.carried_window_start_source,
+                    changed_actions: self.carried_window_start_actions.clone(),
+                });
+            }
+        } else {
+            frames.extend(self.frames.iter().cloned());
+        }
+
+        let effective_final_tick = final_tick
+            .max(self.last_recorded_tick.unwrap_or(0))
+            .max(anchor.tick)
+            .max(frames.last().map_or(0, |f| f.tick))
+            .max(checkpoints.last().map_or(0, |c| c.tick));
+
+        let resolved_final_world_hash = final_layered_hash.map_or(final_world_hash, |layered| {
+            fold_blake3_to_u64(&layered.world_hash)
+        });
+
+        let first_tick = frames.first().map_or(anchor.tick, |f| f.tick);
+        let frame_count = frames.len();
+        let replay = ReplayFile {
+            header,
+            frames,
+            checkpoints,
+            final_tick: effective_final_tick,
+            final_world_hash: resolved_final_world_hash,
+            final_layered_hash,
+        };
+
+        Ok(ReplayTailExport {
+            replay,
+            anchor_tick: anchor.tick,
+            first_tick,
+            last_tick: effective_final_tick,
+            frame_count,
+            dropped_frames: self.dropped_frames,
+            dropped_before_tick: self.dropped_before_tick,
+        })
+    }
+
+    #[must_use]
+    pub fn export_replay_file(&self) -> ReplayFile {
+        let last_cp = self.checkpoints.back().copied().or(self.anchor_checkpoint);
+        let final_tick = self
+            .last_recorded_tick
+            .unwrap_or_else(|| last_cp.map_or(0, |c| c.tick));
+        let final_world_hash = last_cp.map_or(self.header.initial_world_hash, |c| c.world_hash);
+        let final_layered_hash = last_cp
+            .and_then(|c| c.layered_hash)
+            .or(self.header.initial_layered_hash);
+        self.export_tail_replay(final_tick, final_world_hash, final_layered_hash)
+            .map(|out| out.replay)
+            .unwrap_or_else(|_| ReplayFile {
+                header: self.header.clone(),
+                frames: Vec::new(),
+                checkpoints: self.anchor_checkpoint.into_iter().collect(),
+                final_tick,
+                final_world_hash,
+                final_layered_hash: None,
+            })
+    }
+
+    fn enforce_limits(&mut self, current_tick: u64) {
+        let span = (self.max_tail_ticks as u64).saturating_sub(1);
+        let min_retained_tick = current_tick.saturating_sub(span);
+
+        while self
+            .frames
+            .front()
+            .is_some_and(|frame| frame.tick < min_retained_tick)
+        {
+            self.evict_oldest_frame();
+        }
+
+        self.advance_anchor_checkpoints(min_retained_tick);
+
+        while !self.frames.is_empty() && self.estimated_export_bytes() > self.max_bytes {
+            self.evict_oldest_frame();
+            let ceiling = self
+                .frames
+                .front()
+                .map_or(self.dropped_before_tick, |f| f.tick)
+                .max(min_retained_tick);
+            self.advance_anchor_checkpoints(ceiling);
+        }
+
+        while self.checkpoints.len() > 1 && self.estimated_export_bytes() > self.max_bytes {
+            if let Some(cp) = self.checkpoints.pop_front() {
+                self.retained_checkpoint_bytes = self
+                    .retained_checkpoint_bytes
+                    .saturating_sub(encoded_checkpoint_bytes(&cp, true));
+                let frame_floor = self.frames.front().map_or(u64::MAX, |f| f.tick);
+                if cp.tick <= frame_floor {
+                    self.anchor_checkpoint = Some(cp);
+                }
+            }
+        }
+    }
+
+    fn evict_oldest_frame(&mut self) {
+        let Some(evicted) = self.frames.pop_front() else {
+            return;
+        };
+        self.retained_frame_bytes = self
+            .retained_frame_bytes
+            .saturating_sub(encoded_delta_frame_bytes(&evicted));
+        self.carried_window_start_source = evicted.active_source;
+        for (action_id, value) in evicted.changed_actions {
+            self.carried_window_start_actions
+                .insert(action_id, value.without_edges());
+        }
+        self.dropped_frames = self.dropped_frames.saturating_add(1);
+        self.dropped_before_tick = self.dropped_before_tick.max(evicted.tick.saturating_add(1));
+    }
+
+    fn advance_anchor_checkpoints(&mut self, min_retained_tick: u64) {
+        let ceiling = match self.frames.front() {
+            Some(first) => first
+                .tick
+                .min(min_retained_tick.max(self.dropped_before_tick)),
+            None => min_retained_tick.max(self.dropped_before_tick),
+        };
+        while self
+            .checkpoints
+            .front()
+            .is_some_and(|cp| cp.tick <= ceiling)
+        {
+            if let Some(cp) = self.checkpoints.pop_front() {
+                self.retained_checkpoint_bytes = self
+                    .retained_checkpoint_bytes
+                    .saturating_sub(encoded_checkpoint_bytes(&cp, true));
+                self.anchor_checkpoint = Some(cp);
+            }
+        }
+    }
+
+    fn estimated_export_bytes(&self) -> usize {
+        let base_header = REPLAY_MAGIC.len()
+            + 2
+            + 8
+            + 4
+            + self.header.engine_version.len()
+            + 4
+            + self.header.map_id.len()
+            + 4
+            + 8
+            + 8
+            + 8
+            + 8;
+        let anchor_layered_bytes = self
+            .anchor_checkpoint
+            .and_then(|cp| cp.layered_hash)
+            .or(self.header.initial_layered_hash)
+            .map_or(1, |_| 1 + 32 * 7);
+        let final_layered_bytes = 1 + 32 * 7;
+        let anchor_cp_bytes = self
+            .anchor_checkpoint
+            .as_ref()
+            .map_or(17, |cp| encoded_checkpoint_bytes(cp, true));
+        let carried_bytes = if self.dropped_frames > 0
+            && (!self.carried_window_start_actions.is_empty()
+                || self.carried_window_start_source != InputSourceKind::default())
+        {
+            8 + 1
+                + 4
+                + self
+                    .carried_window_start_actions
+                    .values()
+                    .map(|val| 4 + encoded_action_value_bytes(*val))
+                    .sum::<usize>()
+        } else {
+            0
+        };
+        let framing_and_checksum = 4 + 4 + 8;
+
+        base_header
+            .saturating_add(anchor_layered_bytes)
+            .saturating_add(final_layered_bytes)
+            .saturating_add(anchor_cp_bytes)
+            .saturating_add(self.retained_checkpoint_bytes)
+            .saturating_add(self.retained_frame_bytes)
+            .saturating_add(carried_bytes)
+            .saturating_add(framing_and_checksum)
+    }
+}
+
+fn encoded_action_value_bytes(val: ActionValue) -> usize {
+    match val {
+        ActionValue::Digital(_) => 2,
+        ActionValue::Axis1D(_) => 5,
+        ActionValue::Axis2D(_) => 9,
+    }
+}
+
+fn encoded_delta_frame_bytes(frame: &ReplayDeltaFrame) -> usize {
+    8 + 1
+        + 4
+        + frame
+            .changed_actions
+            .values()
+            .map(|val| 4 + encoded_action_value_bytes(*val))
+            .sum::<usize>()
+}
+
+fn encoded_checkpoint_bytes(cp: &ReplayCheckpoint, is_v2: bool) -> usize {
+    let layered = if is_v2 {
+        cp.layered_hash.map_or(1, |_| 1 + 32 * 7)
+    } else {
+        0
+    };
+    8 + 8 + layered
 }
 
 #[derive(Debug, Clone)]

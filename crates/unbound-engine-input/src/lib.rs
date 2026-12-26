@@ -60,8 +60,8 @@ pub use replay::{
     DivergenceBracket, ExactTickDivergence, REPLAY_FORMAT_VERSION, REPLAY_FORMAT_VERSION_V1,
     REPLAY_FORMAT_VERSION_V2, REPLAY_MAGIC, ReplayCheckpoint, ReplayDeltaFrame,
     ReplayDivergenceTracker, ReplayFile, ReplayHeader, ReplayInputWindowEntry, ReplayPlayer,
-    ReplayRecorder, ReplayStats, bisect_divergent_tick, fold_blake3_to_u64,
-    locate_divergence_bracket,
+    ReplayRecorder, ReplayStats, ReplayTailExport, ReplayTailWindow, bisect_divergent_tick,
+    fold_blake3_to_u64, locate_divergence_bracket,
 };
 pub use replay_codec::{
     INPUT_STREAM_MAGIC, INPUT_STREAM_VERSION, InputReplayCodec, InputStreamHeader,
