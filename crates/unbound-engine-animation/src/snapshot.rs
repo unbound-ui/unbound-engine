@@ -264,7 +264,10 @@ impl<'a> BinaryReader<'a> {
         std::str::from_utf8(bytes)
             .map(str::to_owned)
             .map_err(|err| {
-                decode_err(self.participant_name, format!("invalid utf-8 string: {err}"))
+                decode_err(
+                    self.participant_name,
+                    format!("invalid utf-8 string: {err}"),
+                )
             })
     }
 
@@ -1529,9 +1532,9 @@ pub fn restore_animation_world_snapshot_blob(
     reader.ensure_eof()?;
 
     for (entity, blob) in anim_blobs {
-        let mut anim = world
-            .get_mut::<AnimatedSkeleton>(entity)
-            .map_err(|err| decode_err(NAME, format!("missing AnimatedSkeleton component: {err}")))?;
+        let mut anim = world.get_mut::<AnimatedSkeleton>(entity).map_err(|err| {
+            decode_err(NAME, format!("missing AnimatedSkeleton component: {err}"))
+        })?;
         anim.reset_pie_state();
         anim.decode_snapshot_blob(blob)?;
     }

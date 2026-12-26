@@ -339,13 +339,15 @@ impl AnimStateNode {
 
     #[must_use]
     pub fn with_enter_event(mut self, name: impl Into<String>, payload: AnimEventPayload) -> Self {
-        self.enter_events.push((name.into(), payload.canonicalized()));
+        self.enter_events
+            .push((name.into(), payload.canonicalized()));
         self
     }
 
     #[must_use]
     pub fn with_exit_event(mut self, name: impl Into<String>, payload: AnimEventPayload) -> Self {
-        self.exit_events.push((name.into(), payload.canonicalized()));
+        self.exit_events
+            .push((name.into(), payload.canonicalized()));
         self
     }
 
@@ -677,10 +679,16 @@ impl AnimStateMachine {
             }
             if let Some(ref cf) = parts.active_transition {
                 if !self.states.contains_key(&cf.from) {
-                    return Err(format!("unknown transition source state `{}`", cf.from.as_str()));
+                    return Err(format!(
+                        "unknown transition source state `{}`",
+                        cf.from.as_str()
+                    ));
                 }
                 if !self.states.contains_key(&cf.to) {
-                    return Err(format!("unknown transition target state `{}`", cf.to.as_str()));
+                    return Err(format!(
+                        "unknown transition target state `{}`",
+                        cf.to.as_str()
+                    ));
                 }
             }
         }

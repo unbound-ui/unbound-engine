@@ -160,9 +160,9 @@ fn step_participant_one_tick(participant: &mut AnimationTimeMachineParticipant, 
                 } else {
                     PlaybackMode::OnceClamp
                 };
-                let _ = anim
-                    .player
-                    .play(anim.state_machine_layer, node.clip_index, mode, node.speed);
+                let _ =
+                    anim.player
+                        .play(anim.state_machine_layer, node.clip_index, mode, node.speed);
             }
             if let Some(tr) = sm.step(dt)
                 && let Some(target) = sm.node(&tr.to).cloned()
@@ -428,8 +428,8 @@ fn state_machine_enter_exit_anim_event_payload_and_notify_state_bridging() {
     sm.set_float("speed", 0.0);
     sm.set_bool("attack", false);
 
-    let animated = AnimatedSkeleton::new(skeleton, AnimationPlayer::new(make_clips()))
-        .with_state_machine(sm);
+    let animated =
+        AnimatedSkeleton::new(skeleton, AnimationPlayer::new(make_clips())).with_state_machine(sm);
 
     let mut app = EngineApp::with_clock(FixedTimestepClock::new(0.1, 0.5));
     app.add_plugin(AnimationPlugin);
@@ -528,8 +528,8 @@ fn state_machine_enter_exit_anim_event_payload_and_notify_state_bridging() {
 fn time_machine_snapshot_rejects_corrupted_truncated_and_trailing_blobs() {
     let skeleton = make_skeleton();
     let sm = make_state_machine_with_events();
-    let mut animated = AnimatedSkeleton::new(skeleton, AnimationPlayer::new(make_clips()))
-        .with_state_machine(sm);
+    let mut animated =
+        AnimatedSkeleton::new(skeleton, AnimationPlayer::new(make_clips())).with_state_machine(sm);
 
     let blob = animated.encode_snapshot_blob();
     assert!(animated.decode_snapshot_blob(&blob).is_ok());
