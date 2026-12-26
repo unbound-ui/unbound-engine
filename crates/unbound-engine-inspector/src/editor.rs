@@ -35,7 +35,10 @@ use crate::overlay::{
     DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DebugOverlayState,
 };
 use crate::pie::{PieExitReport, PieParticipant, PieSession};
-use crate::protocol::{R4InspectionViewState, R4RenderDiagnosticsSummary};
+use crate::protocol::{
+    R4InspectionViewState, R4RenderDiagnosticsSummary, R5FeatureStateSnapshot,
+    R5RenderDiagnosticsSummary,
+};
 use crate::registry::{
     EntityName, EntityPersistentId, FieldSnapshot, InspectorComponentRegistry, SnapshotFieldKind,
 };
@@ -1585,6 +1588,15 @@ impl EditorShell {
     #[must_use]
     pub fn r4_diagnostics_summary(&self) -> R4RenderDiagnosticsSummary {
         self.debug_overlay.r4_diagnostics_summary()
+    }
+
+    pub fn set_r5_feature_state(&mut self, state: R5FeatureStateSnapshot) {
+        self.debug_overlay.set_r5_feature_state(state);
+    }
+
+    #[must_use]
+    pub fn r5_diagnostics_summary(&self) -> R5RenderDiagnosticsSummary {
+        self.debug_overlay.r5_diagnostics_summary()
     }
 
     pub fn reset(&mut self) {

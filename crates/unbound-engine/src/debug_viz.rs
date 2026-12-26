@@ -2,7 +2,8 @@ use unbound_engine_core::Vec3;
 use unbound_engine_nav::{FlowFieldGrid, GridCoord, NavMeshAsset};
 use unbound_engine_physics::{KccConfig, KccState};
 use unbound_engine_render::{
-    DebugWireframeQueue, RetainedR4RenderState, Sh9VolumeDescInput, SpringArmState,
+    DdgiCascadeConfig, DebugWireframeQueue, RetainedR4RenderState, RetainedR5RenderState,
+    Sh9VolumeDescInput, SpringArmState,
 };
 
 const KCC_GROUNDED_COLOR: [f32; 4] = [0.2, 0.95, 0.35, 1.0];
@@ -30,6 +31,9 @@ const FLOW_UNREACHABLE_COLOR: [f32; 4] = [0.95, 0.55, 0.15, 1.0];
 const SH9_VOLUME_BOUNDS_COLOR: [f32; 4] = [0.35, 0.9, 1.0, 1.0];
 const SH9_VOLUME_BLEND_SHELL_COLOR: [f32; 4] = [0.25, 0.6, 0.95, 0.65];
 const SH9_PROBE_MARKER_COLOR: [f32; 4] = [1.0, 0.85, 0.25, 1.0];
+
+const DDGI_CASCADE_BOUNDS_COLOR: [f32; 4] = [0.45, 0.95, 0.55, 1.0];
+const DDGI_PROBE_ORIGIN_COLOR: [f32; 4] = [1.0, 0.75, 0.2, 1.0];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct DebugVizBridgeToggles {
@@ -621,6 +625,142 @@ pub fn emit_r4_state_debug_wireframe(
     for volume in &state.sh9_volumes {
         emitted = emitted.saturating_add(emit_sh9_volume_debug_wireframe(
             queue, toggles, volume, config,
+        ));
+    }
+    emitted
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct R5DebugVizToggles {
+    pub ddgi_cascades: bool,
+    pub ddgi_origins: bool,
+}
+
+impl R5DebugVizToggles {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            ddgi_cascades: false,
+            ddgi_origins: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn all_enabled() -> Self {
+        Self {
+            ddgi_cascades: true,
+            ddgi_origins: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn any_enabled(&self) -> bool {
+        self.ddgi_cascades || self.ddgi_origins
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DdgiDebugVizConfig {
+    pub origin_marker_radius: f32,
+}
+
+impl Default for DdgiDebugVizConfig {
+    fn default() -> Self {
+        Self {
+            origin_marker_radius: 0.2,
+        }
+    }
+}
+
+pub fn emit_ddgi_cascade_debug_wireframe(
+    queue: &mut DebugWireframeQueue,
+    toggles: &R5DebugVizToggles,
+    cascade: &DdgiCascadeConfig,
+    config: &DdgiDebugVizConfig,
+) -> usize {
+    if !toggles.any_enabled() || !queue.is_enabled() {
+        return 0;
+    }
+
+    let origin = Vec3::from_array(cascade.origin_ws);
+    let spacing = Vec3::from_array(cascade.probe_spacing_ws);
+    if !origin.is_finite()
+        || !spacing.is_finite()
+        || spacing.x <= 0.0
+        || spacing.y <= 0.0
+        || spacing.z <= 0.0
+    {
+        return 0;
+    }
+
+    let nx = cascade.probe_counts[0];
+    let ny = cascade.probe_counts[1];
+    let nz = cascade.probe_counts[2];
+    if nx == 0 || ny == 0 || nz == 0 {
+        return 0;
+    }
+
+    let extent = Vec3::new(
+        spacing.x * nx.saturating_sub(1).max(1) as f32,
+        spacing.y * ny.saturating_sub(1).max(1) as f32,
+        spacing.z * nz.saturating_sub(1).max(1) as f32,
+    );
+    let max = origin + extent;
+    if !max.is_finite() {
+        return 0;
+    }
+
+    let before = queue.vertices().len();
+    if toggles.ddgi_cascades {
+        emit_aabb_wireframe(queue, origin, max, DDGI_CASCADE_BOUNDS_COLOR);
+    }
+    if toggles.ddgi_origins {
+        let marker =
+            if config.origin_marker_radius.is_finite() && config.origin_marker_radius > 1e-4 {
+                config.origin_marker_radius
+            } else {
+                0.2
+            };
+        queue.line(
+            origin - Vec3::X * marker,
+            origin + Vec3::X * marker,
+            DDGI_PROBE_ORIGIN_COLOR,
+        );
+        queue.line(
+            origin - Vec3::Y * marker,
+            origin + Vec3::Y * marker,
+            DDGI_PROBE_ORIGIN_COLOR,
+        );
+        queue.line(
+            origin - Vec3::Z * marker,
+            origin + Vec3::Z * marker,
+            DDGI_PROBE_ORIGIN_COLOR,
+        );
+    }
+
+    queue.vertices().len().saturating_sub(before)
+}
+
+pub fn emit_r5_state_debug_wireframe(
+    queue: &mut DebugWireframeQueue,
+    toggles: &R5DebugVizToggles,
+    state: &RetainedR5RenderState,
+    config: &DdgiDebugVizConfig,
+) -> usize {
+    if !toggles.any_enabled() || !queue.is_enabled() {
+        return 0;
+    }
+    let Some(ddgi) = state.ddgi.as_ref().filter(|cfg| cfg.enabled) else {
+        return 0;
+    };
+    let mut emitted = 0usize;
+    for cascade in &ddgi.cascades {
+        emitted = emitted.saturating_add(emit_ddgi_cascade_debug_wireframe(
+            queue, toggles, cascade, config,
         ));
     }
     emitted

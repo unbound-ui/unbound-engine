@@ -641,6 +641,46 @@ pub fn sync_game_host_r4_performance_metrics(
     count
 }
 
+pub fn configure_game_host_viewport_role(
+    viewport: &unbound_engine_render::ViewportBridge,
+    role: unbound_engine_render::ViewportRole,
+    scene_domain_id: u64,
+) {
+    crate::bridge::configure_viewport_role_routing(viewport, role, scene_domain_id);
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn sync_game_host_r5_debug_overlay(
+    config: &GameWindowConfig,
+    viewport: &unbound_engine_render::ViewportBridge,
+    device_raw: u64,
+    overlay: &mut unbound_engine_inspector::DebugOverlayState,
+) -> Option<unbound_engine_inspector::R5RenderDiagnosticsSummary> {
+    if !config.debug_tools {
+        return None;
+    }
+    Some(crate::bridge::sync_viewport_r5_to_debug_overlay(
+        viewport, device_raw, overlay,
+    ))
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn sync_game_host_r5_performance_metrics(
+    config: &GameWindowConfig,
+    overlay: &unbound_engine_inspector::DebugOverlayState,
+    ctx: &mut AppContext,
+) -> usize {
+    if !config.debug_tools {
+        return 0;
+    }
+    let metrics = overlay.r5_performance_custom_metrics();
+    let count = metrics.len();
+    for metric in metrics {
+        ctx.set_custom_perf_metric(metric.label, metric.value, metric.detail);
+    }
+    count
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct HoverWindowControlsState {
     config: HoverWindowControlsConfig,

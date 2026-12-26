@@ -4,17 +4,20 @@ use unbound_engine_animation::{AnimationPlugin, animation_runtime_state_hash};
 use unbound_engine_assets::AssetsPlugin;
 use unbound_engine_audio::{AudioPlugin, AudioServiceConfig};
 use unbound_engine_core::{
-    Blake3Hasher, Children, DeterministicRng, EngineApp, EntityFlags, FixedTimestepClock,
-    GlobalTransform, LayeredWorldHash, Parent, PieParticipant, Plugin, PreviousTransform,
-    Resources, SceneLifecycleEvent, Stage, SystemContext, Transform, World, hash_rng_clock,
+    Blake3Hasher, Children, DeterministicRng, DirtyDomain, EngineApp, EntityFlags,
+    FixedTimestepClock, GlobalTransform, LayeredWorldHash, Parent, PieParticipant, Plugin,
+    PreviousTransform, Resources, SceneLifecycleEvent, Stage, SystemContext, Transform, World,
+    hash_rng_clock,
 };
 use unbound_engine_input::{InputPlugin, InputRuntime};
 use unbound_engine_nav::{FlowFieldGrid, NavPlugin, NavRuntime, StaggeredScheduler};
 use unbound_engine_persist::SceneScopedPersistentRegistry;
 use unbound_engine_physics::{KccState, PhysicsConfig, PhysicsPlugin, PhysicsWorld};
 use unbound_engine_render::{
-    MaterialHandle, RenderExtractPlugin, RenderLayerMask, RetainedR4RenderState,
-    RetainedRenderWorld,
+    ComputeVfxSettingsComponent, DecalClusterSettingsComponent, DiffuseGiSettingsComponent,
+    HiZOcclusionCullSettingsComponent, MaterialHandle, RenderExtractPlugin, RenderLayerMask,
+    RetainedR4RenderState, RetainedR5RenderState, RetainedRenderWorld, SsgiSettingsComponent,
+    VolumetricCloudSettingsComponent, VolumetricFogSettingsComponent,
 };
 use unbound_engine_ui::UiPlugin;
 
@@ -114,6 +117,98 @@ impl CrashBlackboxHook {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct R5DefaultSwitches {
+    pub hiz_cull: bool,
+    pub decal_cluster: bool,
+    pub ddgi: bool,
+    pub ssgi: bool,
+    pub volumetric_fog: bool,
+    pub volumetric_cloud: bool,
+    pub compute_vfx: bool,
+}
+
+impl R5DefaultSwitches {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            hiz_cull: false,
+            decal_cluster: false,
+            ddgi: false,
+            ssgi: false,
+            volumetric_fog: false,
+            volumetric_cloud: false,
+            compute_vfx: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn all_enabled() -> Self {
+        Self {
+            hiz_cull: true,
+            decal_cluster: true,
+            ddgi: true,
+            ssgi: true,
+            volumetric_fog: true,
+            volumetric_cloud: true,
+            compute_vfx: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn any_enabled(&self) -> bool {
+        self.hiz_cull
+            || self.decal_cluster
+            || self.ddgi
+            || self.ssgi
+            || self.volumetric_fog
+            || self.volumetric_cloud
+            || self.compute_vfx
+    }
+
+    #[must_use]
+    pub const fn with_hiz_cull(mut self, enabled: bool) -> Self {
+        self.hiz_cull = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_decal_cluster(mut self, enabled: bool) -> Self {
+        self.decal_cluster = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_ddgi(mut self, enabled: bool) -> Self {
+        self.ddgi = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_ssgi(mut self, enabled: bool) -> Self {
+        self.ssgi = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_volumetric_fog(mut self, enabled: bool) -> Self {
+        self.volumetric_fog = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_volumetric_cloud(mut self, enabled: bool) -> Self {
+        self.volumetric_cloud = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_compute_vfx(mut self, enabled: bool) -> Self {
+        self.compute_vfx = enabled;
+        self
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StandardEngineConfig {
     pub fixed_dt: f32,
@@ -125,6 +220,7 @@ pub struct StandardEngineConfig {
     pub include_render: bool,
     pub include_ui: bool,
     pub include_assets: bool,
+    pub r5_defaults: R5DefaultSwitches,
     pub crash_blackbox: Option<Arc<CrashBlackboxRecorder>>,
     pub crash_blackbox_checkpoint_interval: u64,
 }
@@ -142,6 +238,7 @@ impl Default for StandardEngineConfig {
             include_render: true,
             include_ui: true,
             include_assets: true,
+            r5_defaults: R5DefaultSwitches::default(),
             crash_blackbox: None,
             crash_blackbox_checkpoint_interval: DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL,
         }
@@ -156,6 +253,12 @@ impl StandardEngineConfig {
             audio: AudioServiceConfig::headless(),
             ..Self::default()
         }
+    }
+
+    #[must_use]
+    pub const fn with_r5_defaults(mut self, r5_defaults: R5DefaultSwitches) -> Self {
+        self.r5_defaults = r5_defaults;
+        self
     }
 
     #[must_use]
@@ -231,6 +334,9 @@ impl Plugin for StandardEnginePlugins {
         }
         if self.config.include_render {
             app.add_plugin(RenderExtractPlugin);
+            if self.config.r5_defaults.any_enabled() {
+                spawn_r5_default_settings_entity(app, self.config.r5_defaults);
+            }
         }
         app.register_event::<SceneLifecycleEvent>();
         app.insert_resource(SceneManager::with_default_cleanup_hooks());
@@ -389,6 +495,61 @@ pub fn has_active_r4_render_state(app: &EngineApp) -> bool {
         .is_some_and(|retained| !retained.is_r4_empty())
 }
 
+fn spawn_r5_default_settings_entity(app: &mut EngineApp, switches: R5DefaultSwitches) {
+    let entity = app.world_mut().spawn(());
+    if switches.hiz_cull {
+        let _ = app
+            .world_mut()
+            .insert_one(entity, HiZOcclusionCullSettingsComponent::enabled());
+    }
+    if switches.decal_cluster {
+        let _ = app
+            .world_mut()
+            .insert_one(entity, DecalClusterSettingsComponent::enabled());
+    }
+    if switches.ddgi {
+        let _ = app
+            .world_mut()
+            .insert_one(entity, DiffuseGiSettingsComponent::enabled());
+    }
+    if switches.ssgi {
+        let _ = app
+            .world_mut()
+            .insert_one(entity, SsgiSettingsComponent::enabled());
+    }
+    if switches.volumetric_fog {
+        let _ = app
+            .world_mut()
+            .insert_one(entity, VolumetricFogSettingsComponent::enabled());
+    }
+    if switches.volumetric_cloud {
+        let _ = app
+            .world_mut()
+            .insert_one(entity, VolumetricCloudSettingsComponent::enabled());
+    }
+    if switches.compute_vfx {
+        let _ = app
+            .world_mut()
+            .insert_one(entity, ComputeVfxSettingsComponent::enabled());
+    }
+    app.dirty_mut().mark(DirtyDomain::Render, entity);
+}
+
+#[must_use]
+pub fn extract_r5_render_state(app: &EngineApp) -> RetainedR5RenderState {
+    app.resources().get::<RetainedRenderWorld>().map_or_else(
+        RetainedR5RenderState::default,
+        RetainedRenderWorld::r5_render_state,
+    )
+}
+
+#[must_use]
+pub fn has_active_r5_render_state(app: &EngineApp) -> bool {
+    app.resources()
+        .get::<RetainedRenderWorld>()
+        .is_some_and(|retained| !retained.is_r5_empty())
+}
+
 fn compute_ecs_layer_hash_from_parts(
     world: &World,
     resources: &Resources,
@@ -469,7 +630,9 @@ fn compute_ecs_layer_hash_from_parts(
 
     let retained_state = resources
         .get::<RetainedRenderWorld>()
-        .filter(|retained| !retained.is_empty() || !retained.is_r4_empty())
+        .filter(|retained| {
+            !retained.is_empty() || !retained.is_r4_empty() || !retained.is_r5_empty()
+        })
         .map(RetainedRenderWorld::state_hash);
     let has_render_metadata = retained_state.is_some()
         || entities.iter().any(|&entity| {
