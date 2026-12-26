@@ -410,7 +410,7 @@ impl SaveSlotManager {
         codec: &SaveCodec<T>,
     ) -> PersistResult<TransactionalMigrationReport>
     where
-        T: Serialize + DeserializeOwned,
+        T: Serialize + DeserializeOwned + PartialEq,
     {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
@@ -919,9 +919,7 @@ fn inspect_envelope_file(path: &Path) -> PersistResult<EnvelopeIntegrityReport> 
     verify_envelope_integrity(&bytes)
 }
 
-fn read_and_verify_envelope_file(
-    path: &Path,
-) -> PersistResult<(Vec<u8>, EnvelopeIntegrityReport)> {
+fn read_and_verify_envelope_file(path: &Path) -> PersistResult<(Vec<u8>, EnvelopeIntegrityReport)> {
     let bytes = fs::read(path).map_err(|err| PersistError::io("read", path, err))?;
     let report = verify_envelope_integrity(&bytes)?;
     Ok((bytes, report))

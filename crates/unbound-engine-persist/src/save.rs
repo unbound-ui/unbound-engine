@@ -984,7 +984,7 @@ impl<'a> SchemaMigrator<'a> {
         checksum_kind: ChecksumKind,
     ) -> PersistResult<(Vec<u8>, T, MigrationReport)>
     where
-        T: Serialize + DeserializeOwned,
+        T: Serialize + DeserializeOwned + PartialEq,
     {
         let (header, payload_bytes) =
             decode_envelope_with_limit(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
