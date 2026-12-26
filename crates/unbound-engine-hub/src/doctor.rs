@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use unbound_engine_assets::{
-    AssetError, ValidationIssue, ValidationMode, ValidationSeverity, is_meta_path,
+    AssetBundleValidator, AssetError, AssetValidationOptions, DiagnosticCategory,
+    DiagnosticSeverity, ValidationIssue, ValidationMode, ValidationSeverity, is_meta_path,
     validate_asset_directory,
 };
 
@@ -234,6 +235,10 @@ pub struct AssetInventory {
     pub configs: Vec<String>,
     pub meta_files: Vec<String>,
     pub orphan_meta_files: Vec<String>,
+    pub dependency_edges: usize,
+    pub missing_references: Vec<String>,
+    pub dependency_cycles: Vec<String>,
+    pub orphan_assets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,12 +325,16 @@ impl DoctorReport {
         }
         if self.inventory.assets_dir.is_some() {
             lines.push(format!(
-                "asset_inventory: assets={} scenes={} prefabs={} configs={} orphan_meta={}",
+                "asset_inventory: assets={} scenes={} prefabs={} configs={} orphan_meta={} dep_edges={} missing_refs={} dep_cycles={} orphan_assets={}",
                 self.inventory.assets.len(),
                 self.inventory.scenes.len(),
                 self.inventory.prefabs.len(),
                 self.inventory.configs.len(),
                 self.inventory.orphan_meta_files.len(),
+                self.inventory.dependency_edges,
+                self.inventory.missing_references.len(),
+                self.inventory.dependency_cycles.len(),
+                self.inventory.orphan_assets.len(),
             ));
         }
         for check in &self.checks {
@@ -474,10 +483,44 @@ impl DoctorReport {
                 ),
             ),
             (
+                "dependency_cycles",
+                JsonValue::Array(
+                    self.inventory
+                        .dependency_cycles
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
+            (
+                "dependency_edges",
+                JsonValue::usize(self.inventory.dependency_edges),
+            ),
+            (
                 "meta_files",
                 JsonValue::Array(
                     self.inventory
                         .meta_files
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
+            (
+                "missing_references",
+                JsonValue::Array(
+                    self.inventory
+                        .missing_references
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
+            (
+                "orphan_assets",
+                JsonValue::Array(
+                    self.inventory
+                        .orphan_assets
                         .iter()
                         .map(JsonValue::string)
                         .collect(),
@@ -1678,6 +1721,95 @@ fn scan_and_validate_assets(
             diagnostics.push(DoctorDiagnostic {
                 category: "asset",
                 code: "ASSET_SCAN_ERROR",
+                severity: "error",
+                path: normalize_display_path(assets_dir),
+                uid: None,
+                message: other.to_string(),
+            });
+        }
+    }
+
+    let bundle_options = AssetValidationOptions {
+        mode: validation_mode,
+        explicit_entry_points: BTreeSet::new(),
+        treat_scenes_as_entry_points: true,
+        orphan_severity: ValidationSeverity::Warning,
+    };
+    match AssetBundleValidator::validate_directory(assets_dir, &bundle_options) {
+        Ok((_, bundle_report)) => {
+            inventory.dependency_edges = bundle_report.total_dependencies;
+            inventory.missing_references = bundle_report
+                .missing_references
+                .iter()
+                .map(|item| format!("{} -> {}", item.source_path, item.target.describe()))
+                .collect();
+            inventory.dependency_cycles = bundle_report
+                .dependency_cycles
+                .iter()
+                .map(|cycle| cycle.paths.join(" -> "))
+                .collect();
+            inventory.orphan_assets = bundle_report
+                .orphan_assets
+                .iter()
+                .map(|orphan| orphan.path.clone())
+                .collect();
+
+            for missing in &bundle_report.missing_references {
+                diagnostics.push(DoctorDiagnostic {
+                    category: "reference",
+                    code: "MISSING_DEPENDENCY",
+                    severity: "error",
+                    path: missing.source_path.clone(),
+                    uid: Some(missing.source_uid.to_hex()),
+                    message: format!(
+                        "asset `{}` references missing dependency `{}`",
+                        missing.source_path,
+                        missing.target.describe()
+                    ),
+                });
+            }
+
+            for cycle in &bundle_report.dependency_cycles {
+                let first_path = cycle
+                    .paths
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| normalize_display_path(assets_dir));
+                diagnostics.push(DoctorDiagnostic {
+                    category: "reference",
+                    code: "DEPENDENCY_CYCLE",
+                    severity: "error",
+                    path: first_path,
+                    uid: cycle.uids.first().map(|uid| uid.to_hex()),
+                    message: format!(
+                        "circular asset dependency detected: {}",
+                        cycle.paths.join(" -> ")
+                    ),
+                });
+            }
+
+            for diag in &bundle_report.diagnostics {
+                if diag.category == DiagnosticCategory::ManifestSchema
+                    && diag.severity == DiagnosticSeverity::Error
+                {
+                    diagnostics.push(DoctorDiagnostic {
+                        category: "asset",
+                        code: "INVALID_MANIFEST",
+                        severity: "error",
+                        path: diag
+                            .asset_path
+                            .clone()
+                            .unwrap_or_else(|| normalize_display_path(assets_dir)),
+                        uid: diag.asset_uid.map(|uid| uid.to_hex()),
+                        message: diag.message.clone(),
+                    });
+                }
+            }
+        }
+        Err(other) => {
+            diagnostics.push(DoctorDiagnostic {
+                category: "asset",
+                code: "BUNDLE_VALIDATION_ERROR",
                 severity: "error",
                 path: normalize_display_path(assets_dir),
                 uid: None,

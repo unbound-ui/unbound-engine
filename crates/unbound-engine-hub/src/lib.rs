@@ -8,13 +8,15 @@ mod replay_diff;
 mod scaffold;
 mod stress;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use unbound_engine_assets::{
-    AssetError, CookOptions, ValidationIssue, ValidationMode, ValidationSeverity, cook_directory,
-    validate_asset_directory,
+    AssetBundleValidator, AssetDiagnostic, AssetError, AssetValidationOptions,
+    AssetValidationReport, CookOptions, DiagnosticSeverity, ValidationIssue, ValidationMode,
+    ValidationSeverity, cook_directory, validate_asset_directory,
 };
 use unbound_engine_core::time_machine::DesyncSearchStrategy;
 use unbound_engine_input::{InputError, ReplayFile};
@@ -401,46 +403,50 @@ fn run_validate(args: &[String]) -> Result<String, HubError> {
         ValidationMode::ShipCook => "ship-cook",
     };
 
-    let issues = match validate_asset_directory(Path::new(dir), mode) {
-        Ok(issues) => issues,
-        Err(AssetError::ValidationFailed { issues }) => {
-            if json_output {
-                let sorted = sort_validation_issues(&issues);
-                let report = format_validate_json("failed", mode_label, dir, &sorted);
-                return Err(HubError::ValidationFailed {
-                    issues: sorted,
-                    report,
-                });
-            }
-            let report = format_validation_failure(&issues);
-            return Err(HubError::ValidationFailed { issues, report });
-        }
+    let (base_failed, base_issues) = match validate_asset_directory(Path::new(dir), mode) {
+        Ok(issues) => (false, issues),
+        Err(AssetError::ValidationFailed { issues }) => (true, issues),
         Err(other) => return Err(HubError::Asset(other)),
     };
 
+    let bundle_options = bundle_validation_options(mode);
+    let (_, bundle_report) =
+        AssetBundleValidator::validate_directory(Path::new(dir), &bundle_options)?;
+    let merged_issues = merge_bundle_issues(&base_issues, &bundle_report);
+    let failed = match mode {
+        ValidationMode::ShipCook => base_failed || has_fatal_bundle_errors(&bundle_report),
+        ValidationMode::Dev => false,
+    };
+
+    if failed {
+        let report = if json_output {
+            format_validate_json("failed", mode_label, dir, &merged_issues, &bundle_report)
+        } else {
+            format_validate_text("failed", mode_label, dir, &merged_issues, &bundle_report)
+        };
+        return Err(HubError::ValidationFailed {
+            issues: merged_issues,
+            report,
+        });
+    }
+
     if json_output {
-        let sorted = sort_validation_issues(&issues);
-        return Ok(format_validate_json("ok", mode_label, dir, &sorted));
+        return Ok(format_validate_json(
+            "ok",
+            mode_label,
+            dir,
+            &merged_issues,
+            &bundle_report,
+        ));
     }
 
-    let error_count = issues
-        .iter()
-        .filter(|issue| issue.severity == ValidationSeverity::Error)
-        .count();
-    let warning_count = issues
-        .iter()
-        .filter(|issue| issue.severity == ValidationSeverity::Warning)
-        .count();
-
-    let mut lines = Vec::with_capacity(issues.len() + 2);
-    lines.push(format!(
-        "validate: status=ok mode={mode_label} dir={dir} issues={} warnings={warning_count} errors={error_count}",
-        issues.len()
-    ));
-    for issue in &issues {
-        lines.push(format_issue_line(issue));
-    }
-    Ok(lines.join("\n"))
+    Ok(format_validate_text(
+        "ok",
+        mode_label,
+        dir,
+        &merged_issues,
+        &bundle_report,
+    ))
 }
 
 fn run_cook(args: &[String]) -> Result<String, HubError> {
@@ -467,13 +473,41 @@ fn run_cook(args: &[String]) -> Result<String, HubError> {
     }
     let asset_dir = Path::new(positional[0]);
     let output_pak = Path::new(positional[1]);
-    let report = cook_directory(asset_dir, output_pak, CookOptions::default())?;
+    let bundle_options = bundle_validation_options(ValidationMode::ShipCook);
+    let (_, bundle_report) = AssetBundleValidator::validate_directory(asset_dir, &bundle_options)?;
+    if has_fatal_bundle_errors(&bundle_report) {
+        let issues = bundle_report_error_issues(&bundle_report);
+        let report = if json_output {
+            format_cook_failure_json(positional[0], output_pak, &issues, &bundle_report)
+        } else {
+            format_cook_failure_text(positional[0], output_pak, &bundle_report)
+        };
+        return Err(HubError::ValidationFailed { issues, report });
+    }
+
+    let report = match cook_directory(asset_dir, output_pak, CookOptions::default()) {
+        Ok(report) => report,
+        Err(AssetError::ValidationFailed { issues }) => {
+            let sorted = sort_validation_issues(&issues);
+            let rendered = if json_output {
+                format_cook_failure_json(positional[0], output_pak, &sorted, &bundle_report)
+            } else {
+                format_validation_failure(&sorted)
+            };
+            return Err(HubError::ValidationFailed {
+                issues: sorted,
+                report: rendered,
+            });
+        }
+        Err(other) => return Err(HubError::Asset(other)),
+    };
     let blake3_hex = encode_hex(&report.archive_blake3);
 
     if json_output {
         let payload = JsonValue::object([
             ("asset_count", JsonValue::usize(report.asset_count)),
             ("blake3", JsonValue::string(blake3_hex)),
+            ("bundle_validation", bundle_report_to_json(&bundle_report)),
             ("command", JsonValue::string("cook")),
             (
                 "output",
@@ -490,6 +524,14 @@ fn run_cook(args: &[String]) -> Result<String, HubError> {
         format!("assets: {}", report.asset_count),
         format!("bytes: {}", report.total_bytes),
         format!("blake3: {blake3_hex}"),
+        format!(
+            "bundle_graph: assets={} dependencies={} missing_references={} dependency_cycles={} orphan_assets={}",
+            bundle_report.total_assets,
+            bundle_report.total_dependencies,
+            bundle_report.missing_references.len(),
+            bundle_report.dependency_cycles.len(),
+            bundle_report.orphan_assets.len()
+        ),
     ]
     .join("\n"))
 }
@@ -1388,11 +1430,340 @@ const fn severity_rank(severity: ValidationSeverity) -> u8 {
     }
 }
 
+fn bundle_validation_options(mode: ValidationMode) -> AssetValidationOptions {
+    AssetValidationOptions {
+        mode,
+        explicit_entry_points: BTreeSet::new(),
+        treat_scenes_as_entry_points: true,
+        orphan_severity: ValidationSeverity::Warning,
+    }
+}
+
+fn has_fatal_bundle_errors(report: &AssetValidationReport) -> bool {
+    report.has_errors()
+        || !report.missing_references.is_empty()
+        || !report.dependency_cycles.is_empty()
+}
+
+fn bundle_report_error_issues(report: &AssetValidationReport) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    for diag in &report.diagnostics {
+        if diag.severity != DiagnosticSeverity::Error {
+            continue;
+        }
+        issues.push(ValidationIssue {
+            severity: ValidationSeverity::Error,
+            uid: diag.asset_uid,
+            path: diag
+                .asset_path
+                .clone()
+                .unwrap_or_else(|| String::from("<manifest>")),
+            message: format!("[{}] {}", diag.code, diag.message),
+        });
+    }
+    sort_validation_issues(&issues)
+}
+
+fn merge_bundle_issues(
+    base_issues: &[ValidationIssue],
+    bundle_report: &AssetValidationReport,
+) -> Vec<ValidationIssue> {
+    let mut merged = base_issues.to_vec();
+    for missing in &bundle_report.missing_references {
+        let target_desc = missing.target.describe();
+        let already_present = merged.iter().any(|issue| {
+            issue.path == missing.source_path
+                && (issue.message.contains(&target_desc)
+                    || issue.message.to_ascii_lowercase().contains("not found")
+                    || issue.message.to_ascii_lowercase().contains("missing"))
+        });
+        if !already_present {
+            merged.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                uid: Some(missing.source_uid),
+                path: missing.source_path.clone(),
+                message: format!(
+                    "asset `{}` references missing dependency `{target_desc}`",
+                    missing.source_path
+                ),
+            });
+        }
+    }
+
+    for cycle in &bundle_report.dependency_cycles {
+        let chain = cycle.paths.join(" -> ");
+        let first_path = cycle
+            .paths
+            .first()
+            .cloned()
+            .unwrap_or_else(|| String::from("<dependency-graph>"));
+        let already_present = merged.iter().any(|issue| {
+            let lower = issue.message.to_ascii_lowercase();
+            lower.contains("cycle")
+                && (issue.path == first_path || cycle.paths.contains(&issue.path))
+        });
+        if !already_present {
+            merged.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                uid: cycle.uids.first().copied(),
+                path: first_path,
+                message: format!("circular asset dependency detected: {chain}"),
+            });
+        }
+    }
+
+    sort_validation_issues(&merged)
+}
+
+fn asset_diagnostic_to_json(diag: &AssetDiagnostic) -> JsonValue {
+    JsonValue::object([
+        (
+            "asset_path",
+            match &diag.asset_path {
+                Some(path) => JsonValue::string(path),
+                None => JsonValue::Null,
+            },
+        ),
+        (
+            "asset_uid",
+            match diag.asset_uid {
+                Some(uid) => JsonValue::string(uid.to_hex()),
+                None => JsonValue::Null,
+            },
+        ),
+        ("category", JsonValue::string(diag.category.as_str())),
+        ("code", JsonValue::string(&diag.code)),
+        (
+            "field",
+            match &diag.field {
+                Some(field) => JsonValue::string(field),
+                None => JsonValue::Null,
+            },
+        ),
+        ("hint", JsonValue::string(&diag.hint)),
+        ("message", JsonValue::string(&diag.message)),
+        (
+            "related_assets",
+            JsonValue::Array(diag.related_assets.iter().map(JsonValue::string).collect()),
+        ),
+        ("severity", JsonValue::string(diag.severity.as_str())),
+    ])
+}
+
+fn bundle_report_to_json(report: &AssetValidationReport) -> JsonValue {
+    let mode_label = match report.mode {
+        ValidationMode::Dev => "dev",
+        ValidationMode::ShipCook => "ship-cook",
+    };
+    let entry_points = report
+        .entry_points
+        .iter()
+        .copied()
+        .map(|uid| JsonValue::string(uid.to_hex()))
+        .collect();
+    let missing_references = report
+        .missing_references
+        .iter()
+        .map(|item| {
+            JsonValue::object([
+                ("source_path", JsonValue::string(&item.source_path)),
+                ("source_uid", JsonValue::string(item.source_uid.to_hex())),
+                ("target", JsonValue::string(item.target.describe())),
+            ])
+        })
+        .collect();
+    let dependency_cycles = report
+        .dependency_cycles
+        .iter()
+        .map(|cycle| {
+            JsonValue::object([
+                (
+                    "paths",
+                    JsonValue::Array(cycle.paths.iter().map(JsonValue::string).collect()),
+                ),
+                (
+                    "uids",
+                    JsonValue::Array(
+                        cycle
+                            .uids
+                            .iter()
+                            .copied()
+                            .map(|uid| JsonValue::string(uid.to_hex()))
+                            .collect(),
+                    ),
+                ),
+            ])
+        })
+        .collect();
+    let orphan_assets = report
+        .orphan_assets
+        .iter()
+        .map(|orphan| {
+            JsonValue::object([
+                ("kind", JsonValue::string(format!("{:?}", orphan.kind))),
+                ("path", JsonValue::string(&orphan.path)),
+                ("uid", JsonValue::string(orphan.uid.to_hex())),
+            ])
+        })
+        .collect();
+    let diagnostics = report
+        .diagnostics
+        .iter()
+        .map(asset_diagnostic_to_json)
+        .collect();
+
+    JsonValue::object([
+        ("dependency_cycles", JsonValue::Array(dependency_cycles)),
+        ("diagnostics", JsonValue::Array(diagnostics)),
+        ("entry_points", JsonValue::Array(entry_points)),
+        ("error_count", JsonValue::usize(report.error_count())),
+        ("missing_references", JsonValue::Array(missing_references)),
+        ("mode", JsonValue::string(mode_label)),
+        ("orphan_assets", JsonValue::Array(orphan_assets)),
+        ("total_assets", JsonValue::usize(report.total_assets)),
+        (
+            "total_dependencies",
+            JsonValue::usize(report.total_dependencies),
+        ),
+        ("warning_count", JsonValue::usize(report.warning_count())),
+    ])
+}
+
+fn append_bundle_validation_text(lines: &mut Vec<String>, report: &AssetValidationReport) {
+    lines.push(format!(
+        "bundle_validation: assets={} dependencies={} missing_references={} dependency_cycles={} orphan_assets={} errors={} warnings={}",
+        report.total_assets,
+        report.total_dependencies,
+        report.missing_references.len(),
+        report.dependency_cycles.len(),
+        report.orphan_assets.len(),
+        report.error_count(),
+        report.warning_count()
+    ));
+    for missing in &report.missing_references {
+        lines.push(format!(
+            "  - [error] code=E_MISSING_REF source={} uid={} target={}",
+            missing.source_path,
+            missing.source_uid.to_hex(),
+            missing.target.describe()
+        ));
+    }
+    for cycle in &report.dependency_cycles {
+        lines.push(format!(
+            "  - [error] code=E_DEP_CYCLE chain={}",
+            cycle.paths.join(" -> ")
+        ));
+    }
+    for orphan in &report.orphan_assets {
+        lines.push(format!(
+            "  - [warning] code=W_ORPHAN_ASSET path={} uid={} kind={:?}",
+            orphan.path,
+            orphan.uid.to_hex(),
+            orphan.kind
+        ));
+    }
+}
+
+fn format_validate_text(
+    status: &str,
+    mode_label: &str,
+    dir: &str,
+    issues: &[ValidationIssue],
+    bundle_report: &AssetValidationReport,
+) -> String {
+    let error_count = issues
+        .iter()
+        .filter(|issue| issue.severity == ValidationSeverity::Error)
+        .count();
+    let warning_count = issues
+        .iter()
+        .filter(|issue| issue.severity == ValidationSeverity::Warning)
+        .count();
+
+    let mut lines = Vec::with_capacity(
+        issues.len()
+            + bundle_report.missing_references.len()
+            + bundle_report.dependency_cycles.len()
+            + bundle_report.orphan_assets.len()
+            + 3,
+    );
+    lines.push(format!(
+        "validate: status={status} mode={mode_label} dir={dir} issues={} warnings={warning_count} errors={error_count}",
+        issues.len()
+    ));
+    for issue in issues {
+        lines.push(format_issue_line(issue));
+    }
+    append_bundle_validation_text(&mut lines, bundle_report);
+    lines.join("\n")
+}
+
+fn format_cook_failure_text(
+    dir: &str,
+    output_pak: &Path,
+    bundle_report: &AssetValidationReport,
+) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "cook: status=failed dir={dir} output={} errors={}",
+        output_pak.display(),
+        bundle_report.error_count()
+    ));
+    append_bundle_validation_text(&mut lines, bundle_report);
+    lines.join("\n")
+}
+
+fn format_cook_failure_json(
+    dir: &str,
+    output_pak: &Path,
+    issues: &[ValidationIssue],
+    bundle_report: &AssetValidationReport,
+) -> String {
+    let error_count = issues
+        .iter()
+        .filter(|issue| issue.severity == ValidationSeverity::Error)
+        .count();
+    let issues_json = issues
+        .iter()
+        .map(|issue| {
+            let severity = match issue.severity {
+                ValidationSeverity::Warning => "warning",
+                ValidationSeverity::Error => "error",
+            };
+            let uid = match issue.uid {
+                Some(id) => JsonValue::string(id.to_hex()),
+                None => JsonValue::Null,
+            };
+            JsonValue::object([
+                ("message", JsonValue::string(&issue.message)),
+                ("path", JsonValue::string(&issue.path)),
+                ("severity", JsonValue::string(severity)),
+                ("uid", uid),
+            ])
+        })
+        .collect();
+
+    JsonValue::object([
+        ("bundle_validation", bundle_report_to_json(bundle_report)),
+        ("command", JsonValue::string("cook")),
+        ("dir", JsonValue::string(dir)),
+        ("error_count", JsonValue::usize(error_count)),
+        ("issues", JsonValue::Array(issues_json)),
+        (
+            "output",
+            JsonValue::string(output_pak.display().to_string()),
+        ),
+        ("status", JsonValue::string("failed")),
+    ])
+    .to_pretty_string()
+}
+
 fn format_validate_json(
     status: &str,
     mode_label: &str,
     dir: &str,
     issues: &[ValidationIssue],
+    bundle_report: &AssetValidationReport,
 ) -> String {
     let error_count = issues
         .iter()
@@ -1424,6 +1795,7 @@ fn format_validate_json(
         .collect();
 
     JsonValue::object([
+        ("bundle_validation", bundle_report_to_json(bundle_report)),
         ("command", JsonValue::string("validate")),
         ("dir", JsonValue::string(dir)),
         ("error_count", JsonValue::usize(error_count)),
