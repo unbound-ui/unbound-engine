@@ -237,9 +237,12 @@ impl<'a> ByteCursor<'a> {
     }
 
     fn read_slice(&mut self, len: usize) -> Result<&'a [u8], NetError> {
-        let end = self.offset.checked_add(len).ok_or_else(|| NetError::CodecError {
-            reason: "cursor length overflow".to_string(),
-        })?;
+        let end = self
+            .offset
+            .checked_add(len)
+            .ok_or_else(|| NetError::CodecError {
+                reason: "cursor length overflow".to_string(),
+            })?;
         if end > self.bytes.len() {
             return Err(NetError::CodecError {
                 reason: "unexpected end of packet buffer".to_string(),
@@ -285,9 +288,8 @@ mod tests {
 
     #[test]
     fn all_packet_variants_roundtrip_deterministically() {
-        let layered = LayeredWorldHash::from_layers(
-            [1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32],
-        );
+        let layered =
+            LayeredWorldHash::from_layers([1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32]);
         let packets = vec![
             NetPacket::Input(RedundantInputPacket {
                 sender: PlayerHandle(1),

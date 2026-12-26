@@ -484,11 +484,7 @@ impl RollbackSession {
         self.stats.confirmed_tick = min_confirmed;
     }
 
-    fn build_frame_inputs<P: InputPredictor>(
-        &mut self,
-        tick: u64,
-        predictor: &P,
-    ) -> FrameInputSet {
+    fn build_frame_inputs<P: InputPredictor>(&mut self, tick: u64, predictor: &P) -> FrameInputSet {
         let mut set = FrameInputSet::new();
         for id in 0..self.config.player_count {
             let player = PlayerHandle(id);
@@ -659,7 +655,8 @@ impl RollbackSession {
             if local_hb.matches(&remote_hb) {
                 self.verified_heartbeats.insert((remote, tick));
                 self.stats.checksums_verified = self.stats.checksums_verified.saturating_add(1);
-                self.events.push(NetEvent::ChecksumVerified { tick, remote });
+                self.events
+                    .push(NetEvent::ChecksumVerified { tick, remote });
             } else {
                 self.requested_desync_probes.insert((remote, tick));
                 self.outbound
@@ -730,7 +727,8 @@ impl RollbackSession {
             }
         }
 
-        self.predicted_inputs.retain(|&(_, tick), _| tick >= min_keep);
+        self.predicted_inputs
+            .retain(|&(_, tick), _| tick >= min_keep);
         self.local_world_hashes.retain(|&tick, _| tick >= min_keep);
         self.sent_heartbeats.retain(|&tick| tick >= min_keep);
         self.remote_heartbeats
@@ -741,8 +739,7 @@ impl RollbackSession {
             .retain(|&(_, tick)| tick >= min_keep);
         self.remote_layered_checksums
             .retain(|&(_, tick), _| tick >= min_keep);
-        self.reported_desyncs
-            .retain(|&(_, tick)| tick >= min_keep);
+        self.reported_desyncs.retain(|&(_, tick)| tick >= min_keep);
     }
 }
 
@@ -848,14 +845,16 @@ mod tests {
             let mut offset = 16;
             self.positions.clear();
             for _ in 0..count {
-                self.positions
-                    .push(i64::from_le_bytes(data[offset..offset + 8].try_into().unwrap()));
+                self.positions.push(i64::from_le_bytes(
+                    data[offset..offset + 8].try_into().unwrap(),
+                ));
                 offset += 8;
             }
             self.velocities.clear();
             for _ in 0..count {
-                self.velocities
-                    .push(i64::from_le_bytes(data[offset..offset + 8].try_into().unwrap()));
+                self.velocities.push(i64::from_le_bytes(
+                    data[offset..offset + 8].try_into().unwrap(),
+                ));
                 offset += 8;
             }
         }
@@ -984,56 +983,59 @@ mod tests {
             blackout_windows: vec![(300, 305)],
         };
 
-        let run_match = |seed: u64| -> (LayeredWorldHash, super::SessionStats, super::SessionStats) {
-            let mut sim = InMemoryNetSim::new(seed, profile.clone()).unwrap();
-            let mut p0 = PeerRig::new(base_config(2, 0));
-            let mut p1 = PeerRig::new(base_config(2, 1));
+        let run_match =
+            |seed: u64| -> (LayeredWorldHash, super::SessionStats, super::SessionStats) {
+                let mut sim = InMemoryNetSim::new(seed, profile.clone()).unwrap();
+                let mut p0 = PeerRig::new(base_config(2, 0));
+                let mut p1 = PeerRig::new(base_config(2, 1));
 
-            let mut p0_input_tick = 0_u64;
-            let mut p1_input_tick = 0_u64;
+                let mut p0_input_tick = 0_u64;
+                let mut p1_input_tick = 0_u64;
 
-            for _ in 0..1000_u64 {
-                let r0 = p0.step(&mut sim, p0_input_tick);
-                if !r0
-                    .iter()
-                    .any(|r| matches!(r, RollbackRequest::StallFrame { .. }))
-                {
-                    p0_input_tick += 1;
+                for _ in 0..1000_u64 {
+                    let r0 = p0.step(&mut sim, p0_input_tick);
+                    if !r0
+                        .iter()
+                        .any(|r| matches!(r, RollbackRequest::StallFrame { .. }))
+                    {
+                        p0_input_tick += 1;
+                    }
+                    let r1 = p1.step(&mut sim, p1_input_tick);
+                    if !r1
+                        .iter()
+                        .any(|r| matches!(r, RollbackRequest::StallFrame { .. }))
+                    {
+                        p1_input_tick += 1;
+                    }
+                    sim.advance_tick();
                 }
-                let r1 = p1.step(&mut sim, p1_input_tick);
-                if !r1
-                    .iter()
-                    .any(|r| matches!(r, RollbackRequest::StallFrame { .. }))
-                {
-                    p1_input_tick += 1;
-                }
-                sim.advance_tick();
-            }
 
-            let common_confirmed = p0
-                .session
-                .confirmed_tick()
-                .unwrap()
-                .min(p1.session.confirmed_tick().unwrap());
-            assert!(common_confirmed >= 600);
-            for tick in 0..=common_confirmed {
-                assert_eq!(
-                    p0.confirmed_hashes[&tick], p1.confirmed_hashes[&tick],
-                    "mismatch at confirmed tick {tick}"
+                let common_confirmed = p0
+                    .session
+                    .confirmed_tick()
+                    .unwrap()
+                    .min(p1.session.confirmed_tick().unwrap());
+                assert!(common_confirmed >= 600);
+                for tick in 0..=common_confirmed {
+                    assert_eq!(
+                        p0.confirmed_hashes[&tick], p1.confirmed_hashes[&tick],
+                        "mismatch at confirmed tick {tick}"
+                    );
+                }
+                assert_eq!(p0.session.stats().desync_count, 0);
+                assert_eq!(p1.session.stats().desync_count, 0);
+                assert!(
+                    p0.session.stats().rollback_count > 0 || p1.session.stats().rollback_count > 0
                 );
-            }
-            assert_eq!(p0.session.stats().desync_count, 0);
-            assert_eq!(p1.session.stats().desync_count, 0);
-            assert!(p0.session.stats().rollback_count > 0 || p1.session.stats().rollback_count > 0);
-            assert!(p0.session.stats().max_rollback_depth <= 16);
-            assert!(p1.session.stats().max_rollback_depth <= 16);
+                assert!(p0.session.stats().max_rollback_depth <= 16);
+                assert!(p1.session.stats().max_rollback_depth <= 16);
 
-            (
-                p0.confirmed_hashes[&common_confirmed],
-                p0.session.stats(),
-                p1.session.stats(),
-            )
-        };
+                (
+                    p0.confirmed_hashes[&common_confirmed],
+                    p0.session.stats(),
+                    p1.session.stats(),
+                )
+            };
 
         let (hash_a, stats0_a, stats1_a) = run_match(0x5EED_2940);
         let (hash_b, stats0_b, stats1_b) = run_match(0x5EED_2940);
@@ -1121,9 +1123,7 @@ mod tests {
     #[test]
     fn four_peer_zero_loss_converges_identically() {
         let mut sim = InMemoryNetSim::new(3, NetLinkProfile::ideal()).unwrap();
-        let mut peers: Vec<PeerRig> = (0..4)
-            .map(|id| PeerRig::new(base_config(4, id)))
-            .collect();
+        let mut peers: Vec<PeerRig> = (0..4).map(|id| PeerRig::new(base_config(4, id))).collect();
 
         for step in 0..300_u64 {
             for peer in &mut peers {
