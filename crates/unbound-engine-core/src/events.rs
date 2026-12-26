@@ -931,9 +931,9 @@ impl EventRegistry {
     }
 
     pub fn read_iter<T: Send + Sync + 'static>(&self) -> impl DoubleEndedIterator<Item = &T> + '_ {
-        let (prev, curr) = self
-            .bus::<T>()
-            .map_or((&[][..], &[][..]), |bus| (bus.previous_slice(), bus.as_slice()));
+        let (prev, curr) = self.bus::<T>().map_or((&[][..], &[][..]), |bus| {
+            (bus.previous_slice(), bus.as_slice())
+        });
         prev.iter().chain(curr.iter())
     }
 

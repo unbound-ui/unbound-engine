@@ -605,11 +605,7 @@ impl EntityHierarchy {
         }
     }
 
-    pub fn propagate_transforms(
-        &self,
-        world: &mut World,
-        dirty: Option<&mut DirtySet>,
-    ) -> usize {
+    pub fn propagate_transforms(&self, world: &mut World, dirty: Option<&mut DirtySet>) -> usize {
         let mut scratch = TransformScratch::new();
         self.propagate_transforms_with_scratch(world, dirty, &mut scratch)
     }
@@ -659,11 +655,7 @@ impl EntityHierarchy {
         updated
     }
 
-    pub fn propagate_dirty_transforms(
-        &mut self,
-        world: &mut World,
-        dirty: &mut DirtySet,
-    ) -> usize {
+    pub fn propagate_dirty_transforms(&mut self, world: &mut World, dirty: &mut DirtySet) -> usize {
         if dirty.is_empty(DirtyDomain::Transform) && dirty.is_empty(DirtyDomain::Hierarchy) {
             return 0;
         }
@@ -1223,7 +1215,8 @@ mod tests {
         set_parent(&mut world, mid, root, Some(&mut dirty)).expect("mid -> root");
         set_parent(&mut world, leaf, mid, Some(&mut dirty)).expect("leaf -> mid");
 
-        let first = super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
+        let first =
+            super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
         assert_eq!(first, 3);
 
         // Warm query cache and record structural epoch.
@@ -1234,12 +1227,16 @@ mod tests {
         if let Ok(mut tf) = world.get_mut::<Transform>(root) {
             tf.translation.x = 10.0;
         }
-        let second = super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
+        let second =
+            super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
         assert_eq!(second, 3);
         assert_eq!(world.structural_epoch(), epoch_after_init);
         assert_eq!(world.query_cache().stats().misses, misses_after_init);
         assert_eq!(
-            world.get::<GlobalTransform>(leaf).expect("leaf global").translation(),
+            world
+                .get::<GlobalTransform>(leaf)
+                .expect("leaf global")
+                .translation(),
             Vec3::new(15.0, 0.0, 0.0)
         );
     }
@@ -1257,11 +1254,15 @@ mod tests {
         set_parent(&mut world, a_child, a_root, Some(&mut dirty)).expect("a_child -> a_root");
         set_parent(&mut world, b_child, b_root, Some(&mut dirty)).expect("b_child -> b_root");
 
-        let _ = super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
+        let _ =
+            super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
         dirty.clear_domain(DirtyDomain::Render);
 
         // No dirty transforms -> fast-path zero updates.
-        assert_eq!(super::propagate_dirty_transforms(&mut world, &mut dirty, &mut scratch), 0);
+        assert_eq!(
+            super::propagate_dirty_transforms(&mut world, &mut dirty, &mut scratch),
+            0
+        );
 
         if let Ok(mut tf) = world.get_mut::<Transform>(a_root) {
             tf.translation.x = 20.0;
@@ -1272,7 +1273,10 @@ mod tests {
         let updated = super::propagate_dirty_transforms(&mut world, &mut dirty, &mut scratch);
         assert_eq!(updated, 2);
         assert_eq!(
-            world.get::<GlobalTransform>(a_child).expect("a_child").translation(),
+            world
+                .get::<GlobalTransform>(a_child)
+                .expect("a_child")
+                .translation(),
             Vec3::new(22.0, 0.0, 0.0)
         );
         assert!(dirty.is_dirty(DirtyDomain::Render, a_child));
@@ -1292,7 +1296,10 @@ mod tests {
         let h_updated = hierarchy.propagate_dirty_transforms(&mut world, &mut dirty);
         assert_eq!(h_updated, 2);
         assert_eq!(
-            world.get::<GlobalTransform>(b_child).expect("b_child").translation(),
+            world
+                .get::<GlobalTransform>(b_child)
+                .expect("b_child")
+                .translation(),
             Vec3::new(11.0, 7.0, 0.0)
         );
     }

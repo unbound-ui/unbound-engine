@@ -211,7 +211,7 @@ impl QueryCache {
                     dirty: false,
                     entities,
                 });
-                self.stats.entry_count = self.entries.len();
+                self.stats.entry_count = self.stats.entry_count.saturating_add(1);
                 cached.entities.as_slice()
             }
         }
