@@ -1215,7 +1215,7 @@ impl FloatingHudPool {
         for slot in self.active_items() {
             out.push(*slot);
         }
-        out.sort_by_key(|item| item.id);
+        out.sort_unstable_by_key(|item| item.id);
     }
 
     #[must_use]

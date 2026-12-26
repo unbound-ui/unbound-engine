@@ -2,7 +2,8 @@ use unbound_engine_core::{DeterministicHasher, EngineApp, Mat4, Plugin, Stage, V
 
 use crate::anchor_layout::{
     FloatingAnchorItem, FloatingAnchorLayoutConfig, ResolvedFloatingAnchor, TooltipAnchorLayout,
-    TooltipAnchorRequest, resolve_floating_anchors_batch, resolve_tooltip_anchor,
+    TooltipAnchorRequest, resolve_floating_anchors_batch,
+    resolve_floating_anchors_batch_with_scratch, resolve_tooltip_anchor,
 };
 use crate::arbiter::{UiInputArbiter, UiInputArbiterSnapshot};
 use crate::hud::{HudAnimClockKind, HudFastPath, HudFastPathSnapshot, HudTimeDelta};
@@ -240,7 +241,7 @@ impl UiRuntime {
                 in_safe_area,
             });
         }
-        out.sort_by_key(|item| item.projected.id);
+        out.sort_unstable_by_key(|item| item.projected.id);
     }
 
     #[must_use]
@@ -279,6 +280,17 @@ impl UiRuntime {
     ) {
         let metrics = self.layout_metrics();
         resolve_floating_anchors_batch(items, &metrics, config, out);
+    }
+
+    pub fn resolve_floating_anchors_with_scratch(
+        &self,
+        items: &[FloatingAnchorItem],
+        config: FloatingAnchorLayoutConfig,
+        scratch: &mut Vec<FloatingAnchorItem>,
+        out: &mut Vec<ResolvedFloatingAnchor>,
+    ) {
+        let metrics = self.layout_metrics();
+        resolve_floating_anchors_batch_with_scratch(items, &metrics, config, scratch, out);
     }
 
     #[must_use]

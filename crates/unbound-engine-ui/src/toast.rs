@@ -429,7 +429,7 @@ impl ToastQueue {
     }
 
     fn sort_entries(&mut self) {
-        self.entries.sort_by(|a, b| {
+        self.entries.sort_unstable_by(|a, b| {
             b.priority
                 .cmp(&a.priority)
                 .then_with(|| a.created_tick.cmp(&b.created_tick))
