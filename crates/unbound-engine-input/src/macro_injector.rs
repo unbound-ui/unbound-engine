@@ -457,7 +457,7 @@ impl PieParticipant for InputScriptPlayer {
     }
 }
 
-fn write_raw_event_hash(event: RawInputEvent, hasher: &mut DeterministicHasher) {
+pub(crate) fn write_raw_event_hash(event: RawInputEvent, hasher: &mut DeterministicHasher) {
     match sanitize_raw_input_event(event) {
         RawInputEvent::Key { code, pressed } => {
             hasher.write_bytes(&[0, u8::from(pressed)]);
@@ -500,7 +500,7 @@ fn write_raw_event_hash(event: RawInputEvent, hasher: &mut DeterministicHasher) 
     }
 }
 
-fn write_raw_event_blake3(event: RawInputEvent, hasher: &mut Blake3Hasher) {
+pub(crate) fn write_raw_event_blake3(event: RawInputEvent, hasher: &mut Blake3Hasher) {
     match sanitize_raw_input_event(event) {
         RawInputEvent::Key { code, pressed } => {
             hasher.write_bytes(&[0, u8::from(pressed)]);

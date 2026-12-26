@@ -1066,7 +1066,7 @@ impl BindingPatch {
     }
 }
 
-fn fmt_action_kind(kind: ActionKind) -> &'static str {
+pub(crate) fn fmt_action_kind(kind: ActionKind) -> &'static str {
     match kind {
         ActionKind::Digital => "Digital",
         ActionKind::Axis1D => "Axis1D",
@@ -1102,7 +1102,7 @@ fn fmt_digital_ron(d: DigitalBinding) -> String {
     }
 }
 
-fn fmt_binding_source_ron(source: BindingSource) -> String {
+pub(crate) fn fmt_binding_source_ron(source: BindingSource) -> String {
     match source {
         BindingSource::Digital(d) => format!("Digital({})", fmt_digital_ron(d)),
         BindingSource::GamepadAxis { axis, invert } => {
@@ -1145,7 +1145,7 @@ fn fmt_ron_f32(value: f32) -> String {
     s
 }
 
-fn escape_ron_string(raw: &str) -> String {
+pub(crate) fn escape_ron_string(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -1160,7 +1160,7 @@ fn escape_ron_string(raw: &str) -> String {
     out
 }
 
-struct RonParser<'a> {
+pub(crate) struct RonParser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
@@ -1168,7 +1168,7 @@ struct RonParser<'a> {
 }
 
 impl<'a> RonParser<'a> {
-    fn new(src: &'a str) -> Self {
+    pub(crate) fn new(src: &'a str) -> Self {
         Self {
             src,
             bytes: src.as_bytes(),
@@ -1177,14 +1177,14 @@ impl<'a> RonParser<'a> {
         }
     }
 
-    fn err(&self, reason: impl Into<String>) -> InputError {
+    pub(crate) fn err(&self, reason: impl Into<String>) -> InputError {
         InputError::InvalidRonConfig {
             line: self.line,
             reason: reason.into(),
         }
     }
 
-    fn peek(&self) -> Option<u8> {
+    pub(crate) fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
 
@@ -1197,7 +1197,7 @@ impl<'a> RonParser<'a> {
         Some(b)
     }
 
-    fn skip_ws_and_comments(&mut self) {
+    pub(crate) fn skip_ws_and_comments(&mut self) {
         loop {
             while let Some(b) = self.peek() {
                 if b.is_ascii_whitespace() {
@@ -1221,7 +1221,7 @@ impl<'a> RonParser<'a> {
         }
     }
 
-    fn expect_eof(&mut self) -> Result<(), InputError> {
+    pub(crate) fn expect_eof(&mut self) -> Result<(), InputError> {
         self.skip_ws_and_comments();
         if self.pos < self.bytes.len() {
             return Err(self.err("unexpected trailing tokens in RON input"));
@@ -1229,7 +1229,7 @@ impl<'a> RonParser<'a> {
         Ok(())
     }
 
-    fn expect_char(&mut self, expected: u8) -> Result<(), InputError> {
+    pub(crate) fn expect_char(&mut self, expected: u8) -> Result<(), InputError> {
         self.skip_ws_and_comments();
         match self.bump() {
             Some(b) if b == expected => Ok(()),
@@ -1244,14 +1244,14 @@ impl<'a> RonParser<'a> {
         }
     }
 
-    fn consume_optional_comma(&mut self) {
+    pub(crate) fn consume_optional_comma(&mut self) {
         self.skip_ws_and_comments();
         if self.peek() == Some(b',') {
             self.bump();
         }
     }
 
-    fn parse_ident(&mut self) -> Result<&'a str, InputError> {
+    pub(crate) fn parse_ident(&mut self) -> Result<&'a str, InputError> {
         self.skip_ws_and_comments();
         let start = self.pos;
         while let Some(b) = self.peek() {
@@ -1267,7 +1267,7 @@ impl<'a> RonParser<'a> {
         Ok(&self.src[start..self.pos])
     }
 
-    fn expect_ident(&mut self, expected: &str) -> Result<(), InputError> {
+    pub(crate) fn expect_ident(&mut self, expected: &str) -> Result<(), InputError> {
         let got = self.parse_ident()?;
         if got != expected {
             return Err(self.err(format!("expected `{expected}`, found `{got}`")));
@@ -1275,7 +1275,7 @@ impl<'a> RonParser<'a> {
         Ok(())
     }
 
-    fn parse_string(&mut self) -> Result<String, InputError> {
+    pub(crate) fn parse_string(&mut self) -> Result<String, InputError> {
         self.expect_char(b'"')?;
         let mut out = String::new();
         while let Some(b) = self.bump() {
@@ -1338,7 +1338,7 @@ impl<'a> RonParser<'a> {
         Ok(&self.src[start..self.pos])
     }
 
-    fn parse_u32(&mut self) -> Result<u32, InputError> {
+    pub(crate) fn parse_u32(&mut self) -> Result<u32, InputError> {
         let tok = self.parse_number_token()?;
         tok.parse::<u32>()
             .map_err(|_| self.err(format!("invalid u32 `{tok}`")))
@@ -1718,7 +1718,7 @@ impl<'a> RonParser<'a> {
         Ok(map)
     }
 
-    fn parse_binding_override(&mut self) -> Result<BindingOverride, InputError> {
+    pub(crate) fn parse_binding_override(&mut self) -> Result<BindingOverride, InputError> {
         self.expect_ident("BindingOverride")?;
         self.expect_char(b'(')?;
         let mut context_id = None;

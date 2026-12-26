@@ -4,10 +4,12 @@ pub mod combo;
 pub mod conflict_matrix;
 pub mod device;
 pub mod error;
+pub mod frame_injector;
 pub mod gamepad;
 pub mod haptics;
 pub mod macro_injector;
 pub mod queue;
+pub mod remap_profile;
 pub mod replay;
 pub mod replay_codec;
 pub mod types;
@@ -35,6 +37,10 @@ pub use device::{
     GamepadLifecycleEvent, InputDeviceTracker, PromptGlyphStyle,
 };
 pub use error::InputError;
+pub use frame_injector::{
+    InputFrameInjector, InputInjectorSnapshot, InputSnapshotTimeline, InputTimelineEntry,
+    SyntheticInputFrame,
+};
 #[cfg(feature = "gamepad")]
 pub use gamepad::GilrsBackend;
 pub use gamepad::{GamepadBackend, NullGamepadBackend, RumbleHandle, RumbleSpec};
@@ -48,6 +54,7 @@ pub use queue::{
     ActionBuffer, InputSource, LiveInputSource, PendingInputQueue, RawInputEvent,
     ScriptedInputSource, TickDeviceObservation,
 };
+pub use remap_profile::{REMAP_PROFILE_SCHEMA_VERSION, RemapProfile};
 pub use replay::{
     DEFAULT_INPUT_WINDOW_PRE_TICKS, DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS,
     DivergenceBracket, ExactTickDivergence, REPLAY_FORMAT_VERSION, REPLAY_FORMAT_VERSION_V1,
@@ -74,6 +81,50 @@ pub const INPUT_SYSTEM_ORDER: i32 = -1000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InputSubsystem;
+
+#[derive(Debug, Clone)]
+pub struct InputRuntimeSnapshot {
+    tick: u64,
+    action_map: ActionMap,
+    context_stack: InputContextStack,
+    queue: PendingInputQueue,
+    buffer: ActionBuffer,
+    chord_combo: ChordComboRecognizer,
+    accessibility: InputAccessibilityLayer,
+    device_tracker: InputDeviceTracker,
+    haptics: HapticController,
+    current_snapshot: ActionSnapshot,
+    runtime_hash: u64,
+    layer_hash: [u8; 32],
+}
+
+impl InputRuntimeSnapshot {
+    #[must_use]
+    pub const fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    #[must_use]
+    pub const fn runtime_hash(&self) -> u64 {
+        self.runtime_hash
+    }
+
+    #[must_use]
+    pub const fn input_layer_hash(&self) -> [u8; 32] {
+        self.layer_hash
+    }
+
+    #[must_use]
+    pub const fn action_snapshot(&self) -> &ActionSnapshot {
+        &self.current_snapshot
+    }
+
+    pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
+        hasher.write_u64(self.tick);
+        hasher.write_u64(self.runtime_hash);
+        hasher.write_bytes(&self.layer_hash);
+    }
+}
 
 #[derive(Debug, Clone)]
 struct InputPieSnapshot {
@@ -298,6 +349,41 @@ impl InputRuntime {
             self.haptics.write_blake3(&mut hasher);
         }
         hasher.finalize()
+    }
+
+    #[must_use]
+    pub fn export_state_hash(&self) -> [u8; 32] {
+        self.input_layer_hash()
+    }
+
+    #[must_use]
+    pub fn capture_snapshot(&self, tick: u64) -> InputRuntimeSnapshot {
+        InputRuntimeSnapshot {
+            tick,
+            action_map: self.action_map.clone(),
+            context_stack: self.context_stack.clone(),
+            queue: self.queue.clone(),
+            buffer: self.buffer.clone(),
+            chord_combo: self.chord_combo.clone(),
+            accessibility: self.accessibility.clone(),
+            device_tracker: self.device_tracker.clone(),
+            haptics: self.haptics.clone(),
+            current_snapshot: self.current_snapshot.clone(),
+            runtime_hash: self.runtime_hash(),
+            layer_hash: self.input_layer_hash(),
+        }
+    }
+
+    pub fn restore_snapshot(&mut self, snapshot: &InputRuntimeSnapshot) {
+        self.action_map = snapshot.action_map.clone();
+        self.context_stack = snapshot.context_stack.clone();
+        self.queue = snapshot.queue.clone();
+        self.buffer = snapshot.buffer.clone();
+        self.chord_combo = snapshot.chord_combo.clone();
+        self.accessibility = snapshot.accessibility.clone();
+        self.device_tracker = snapshot.device_tracker.clone();
+        self.haptics = snapshot.haptics.clone();
+        self.current_snapshot = snapshot.current_snapshot.clone();
     }
 }
 
