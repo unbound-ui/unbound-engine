@@ -2,6 +2,7 @@ pub mod bisect;
 pub mod diff;
 pub mod error;
 pub mod flamegraph_export;
+pub mod graph_schema;
 pub mod live_ctl;
 pub mod pie;
 pub mod protocol;
@@ -15,7 +16,11 @@ pub mod value_bridge;
 pub mod overlay;
 
 #[cfg(feature = "editor")]
+pub mod anim_graph_panel;
+#[cfg(feature = "editor")]
 pub mod asset_browser;
+#[cfg(feature = "editor")]
+pub mod event_bp_panel;
 #[cfg(feature = "editor")]
 pub mod config_table;
 #[cfg(feature = "editor")]
@@ -45,8 +50,30 @@ pub use flamegraph_export::{
     SerializedFoldedStackEntry, SerializedHotspotEntry, SerializedSpikeFrame,
     aggregate_flamegraph_nodes, compute_sha256_hex, parse_stage_name, summarize_flamegraph,
 };
+pub use graph_schema::{
+    ANIM_GRAPH_SCHEMA_VERSION, ANIM_GRAPH_STRUCTURE_HASH_DOMAIN, AnimEventPhaseFilterDoc,
+    AnimGraphDocument, AnimGraphStateDoc, AnimParamDoc, AnimParamKindDoc, AnimParamValueDoc,
+    AudioBusDoc, BP_MAX_ACTIONS_PER_RULE, BlackboardConversionDoc, BlackboardParamBindingDoc,
+    Blend1DSampleDoc, Blend2DSampleDoc, BoneMaskDoc, BpActionDoc, BpBlackboardLiteralDoc,
+    BpBlackboardWriteDoc, BpConditionDoc, CompareOpDoc, E_AG_DANGLING_REF,
+    E_AG_DEPTH_OR_BUDGET_EXCEEDED, E_AG_NON_FINITE_FLOAT, E_AG_PARAM_TYPE_MISMATCH,
+    E_AG_POSE_DAG_CYCLE, E_AG_SCHEMA_VERSION, E_AG_ZERO_TIME_TRANSITION_CYCLE,
+    E_BP_DEPTH_OR_BUDGET_EXCEEDED, E_BP_DUPLICATE_RULE_ID, E_BP_INVALID_ACTION_TARGET,
+    E_BP_NON_FINITE_FLOAT, E_BP_SCHEMA_VERSION, E_BP_STATIC_FEEDBACK_LOOP,
+    EVENT_BLUEPRINT_SCHEMA_VERSION, EVENT_BLUEPRINT_STRUCTURE_HASH_DOMAIN, EventBlueprintDocument,
+    EventBlueprintRuleDoc, EventTriggerDoc, GameplayTagChangeDoc, GameplayTagOpDoc,
+    GraphAssetKind, GraphDiagnostic, GraphDiagnosticSeverity, GraphTransitionDoc,
+    GraphValidationSummary, LayerBlendModeDoc, MAX_COND_EXPR_DEPTH, MAX_SUB_STATE_MACHINE_DEPTH,
+    PoseNodeDoc, StateEventEmitDoc, StateEventPayloadDoc, StateMachineDoc, TransitionConditionDoc,
+    W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, W_BP_CASCADE_BUDGET_EXCEEDED,
+    sanitize_signed_f32, sort_diagnostics_deterministically, validate_anim_graph_ron,
+    validate_event_blueprint_ron,
+};
 pub use live_ctl::{
-    CTL_METHOD_CAPABILITIES, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_BUDGET_REPORT,
+    ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS, AnimGraphInspectParams, AnimGraphInspectReply,
+    AnimGraphSetParamParams, AnimGraphSetParamReply, AnimGraphValidateParams,
+    AnimGraphValidateReply, CTL_METHOD_ANIM_GRAPH_INSPECT, CTL_METHOD_ANIM_GRAPH_SET_PARAM,
+    CTL_METHOD_ANIM_GRAPH_VALIDATE, CTL_METHOD_CAPABILITIES, CTL_METHOD_EVENT_BP_TRACE_TICK, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_BUDGET_REPORT,
     CTL_METHOD_PERF_FLAMEGRAPH, CTL_METHOD_PERF_PROFILER_CONTROL, CTL_METHOD_PERF_TELEMETRY,
     CTL_METHOD_PERF_TRACE_EXPORT, CTL_METHOD_PING, CTL_METHOD_SNAPSHOT_HASH,
     CTL_METHOD_TIME_MACHINE_BRANCH, CTL_METHOD_TIME_MACHINE_DIFF, CTL_METHOD_TIME_MACHINE_SEEK,
@@ -57,7 +84,9 @@ pub use live_ctl::{
     DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_STEP_TICKS, DEFAULT_TM_KEYFRAME_INTERVAL,
     DEFAULT_TM_MAX_KEYFRAMES, DEFAULT_TM_MAX_MEMORY_BYTES, FieldUpdatedReply, InMemoryCtlTransport,
     InputInjectParams, InputInjectReply, InspectEntityParams, LIVE_CTL_JSONRPC_VERSION,
-    LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS, LiveCtlConfig, LiveCtlDispatcher,
+    EventBpTraceTickParams, EventBpTraceTickReply, LIVE_CTL_PROTOCOL_VERSION,
+    LIVE_CTL_SUPPORTED_METHODS, LiveAnimGraphState, LiveAnimMachineState, LiveCtlConfig,
+    LiveCtlDispatcher, LiveEventBpTraceEntry,
     LiveCtlTimeMachine, NdjsonCodec, PerfBudgetMetricEntry, PerfBudgetReportParams,
     PerfBudgetReportReply, PerfBudgetVerdictKind, PerfFlamegraphParams, PerfFlamegraphReply,
     PerfProfilerControlParams, PerfProfilerControlReply, PerfTelemetryReply, PerfTraceExportParams,
@@ -141,12 +170,25 @@ pub use controller::{
 };
 
 #[cfg(feature = "editor")]
+pub use anim_graph_panel::{
+    ActiveStateHighlight, AnimGraphPanel, AnimGraphTickSnapshot, GraphEditCommand, GraphEditError,
+    GraphEditSession, GraphMergeKey,
+};
+
+#[cfg(feature = "editor")]
 pub use editor::{
-    DOCK_CONTENT_ASSET_BROWSER, DOCK_CONTENT_DIAGNOSTICS, DOCK_CONTENT_HIERARCHY,
-    DOCK_CONTENT_INSPECTOR, DOCK_CONTENT_TIMELINE, DOCK_CONTENT_VIEWPORT, EditorDockLayout,
+    DOCK_CONTENT_ANIM_GRAPH, DOCK_CONTENT_ASSET_BROWSER, DOCK_CONTENT_DIAGNOSTICS,
+    DOCK_CONTENT_EVENT_BLUEPRINT, DOCK_CONTENT_HIERARCHY, DOCK_CONTENT_INSPECTOR,
+    DOCK_CONTENT_TIMELINE, DOCK_CONTENT_VIEWPORT, EditorDockLayout,
     EditorShell, EditorShortcutRouter, EditorViewportShell, EntityEditorFlags,
     HIERARCHY_ACTION_LOCK, HIERARCHY_ACTION_VISIBILITY, InspectorPropertyPanel, PropertyRowBinding,
     SceneHierarchyPanel,
+};
+
+#[cfg(feature = "editor")]
+pub use event_bp_panel::{
+    EventBlueprintEditSession, EventBlueprintPanel, EventBpEditCommand, EventBpEditError,
+    EventBpMergeKey, EventBpRuleTraceRecord, EventBpTickHighlight,
 };
 
 #[cfg(feature = "editor")]

@@ -29,7 +29,9 @@ use unbound_ui::workspace::{
     SplitOrientation, TabGroupNode, TabSlot,
 };
 
+use crate::anim_graph_panel::AnimGraphPanel;
 use crate::asset_browser::AssetBrowserPanel;
+use crate::event_bp_panel::EventBlueprintPanel;
 use crate::error::InspectorError;
 use crate::overlay::{
     DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DebugOverlayState,
@@ -635,6 +637,8 @@ pub const DOCK_CONTENT_INSPECTOR: ContentId = ContentId(103);
 pub const DOCK_CONTENT_DIAGNOSTICS: ContentId = ContentId(104);
 pub const DOCK_CONTENT_ASSET_BROWSER: ContentId = ContentId(105);
 pub const DOCK_CONTENT_TIMELINE: ContentId = ContentId(106);
+pub const DOCK_CONTENT_ANIM_GRAPH: ContentId = ContentId(107);
+pub const DOCK_CONTENT_EVENT_BLUEPRINT: ContentId = ContentId(108);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorDockLayout {
@@ -664,6 +668,8 @@ impl EditorDockLayout {
                 TabSlot::page(SlotId(13), DOCK_CONTENT_DIAGNOSTICS),
                 TabSlot::page(SlotId(15), DOCK_CONTENT_ASSET_BROWSER),
                 TabSlot::page(SlotId(16), DOCK_CONTENT_TIMELINE),
+                TabSlot::page(SlotId(17), DOCK_CONTENT_ANIM_GRAPH),
+                TabSlot::page(SlotId(18), DOCK_CONTENT_EVENT_BLUEPRINT),
             ],
         ));
         let center_column = LayoutNode::Split(SplitNode {
@@ -1036,6 +1042,8 @@ pub struct EditorShell {
     pub property_panel: InspectorPropertyPanel,
     pub asset_browser: AssetBrowserPanel,
     pub timeline: TimelinePanel,
+    pub anim_graph_panel: AnimGraphPanel,
+    pub event_bp_panel: EventBlueprintPanel,
     pub dock_layout: EditorDockLayout,
     pub shortcuts: EditorShortcutRouter,
     pub viewport: EditorViewportShell,
@@ -1062,6 +1070,8 @@ impl Default for EditorShell {
             property_panel: InspectorPropertyPanel::default(),
             asset_browser: AssetBrowserPanel::default(),
             timeline: TimelinePanel::default(),
+            anim_graph_panel: AnimGraphPanel::default(),
+            event_bp_panel: EventBlueprintPanel::default(),
             dock_layout: EditorDockLayout::default(),
             shortcuts: EditorShortcutRouter::default(),
             viewport: EditorViewportShell::default(),
@@ -1090,6 +1100,8 @@ impl EditorShell {
             property_panel: InspectorPropertyPanel::new(),
             asset_browser: AssetBrowserPanel::new(),
             timeline: TimelinePanel::new(),
+            anim_graph_panel: AnimGraphPanel::new(),
+            event_bp_panel: EventBlueprintPanel::new(),
             dock_layout: EditorDockLayout::default_three_pane(),
             shortcuts: EditorShortcutRouter::with_default_bindings(),
             viewport: EditorViewportShell::default(),
@@ -1599,11 +1611,18 @@ impl EditorShell {
         self.debug_overlay.r5_diagnostics_summary()
     }
 
+    pub fn sync_graph_panels_with_timeline(&mut self) {
+        let _ = self.anim_graph_panel.sync_with_timeline(&self.timeline);
+        let _ = self.event_bp_panel.sync_with_timeline(&self.timeline);
+    }
+
     pub fn reset(&mut self) {
         self.hierarchy.reset();
         self.property_panel.reset();
         self.asset_browser.reset();
         self.timeline.reset();
+        self.anim_graph_panel.reset();
+        self.event_bp_panel.reset();
         self.dock_layout = EditorDockLayout::default_three_pane();
         self.shortcuts.reset();
         self.viewport.reset();

@@ -7,7 +7,10 @@ pub mod transport;
 pub use codec::{DEFAULT_MAX_FRAME_BYTES, NdjsonCodec};
 pub use dispatcher::{DEFAULT_MAX_STEP_TICKS, LiveCtlConfig, LiveCtlDispatcher};
 pub use protocol::{
-    CTL_METHOD_CAPABILITIES, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_BUDGET_REPORT,
+    ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS, AnimGraphInspectParams, AnimGraphInspectReply,
+    AnimGraphSetParamParams, AnimGraphSetParamReply, AnimGraphValidateParams,
+    AnimGraphValidateReply, CTL_METHOD_ANIM_GRAPH_INSPECT, CTL_METHOD_ANIM_GRAPH_SET_PARAM,
+    CTL_METHOD_ANIM_GRAPH_VALIDATE, CTL_METHOD_CAPABILITIES, CTL_METHOD_EVENT_BP_TRACE_TICK, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_BUDGET_REPORT,
     CTL_METHOD_PERF_FLAMEGRAPH, CTL_METHOD_PERF_PROFILER_CONTROL, CTL_METHOD_PERF_TELEMETRY,
     CTL_METHOD_PERF_TRACE_EXPORT, CTL_METHOD_PING, CTL_METHOD_SNAPSHOT_HASH,
     CTL_METHOD_TIME_MACHINE_BRANCH, CTL_METHOD_TIME_MACHINE_DIFF, CTL_METHOD_TIME_MACHINE_SEEK,
@@ -16,7 +19,9 @@ pub use protocol::{
     CTL_METHOD_WORLD_STEP_TICKS, CTL_METHOD_WORLD_SUMMARY, CapabilitiesReply, CtlCommand,
     CtlCommandResult, CtlError, CtlErrorCode, CtlRequest, CtlRequestId, CtlResponse,
     FieldUpdatedReply, InputInjectParams, InputInjectReply, InspectEntityParams,
-    LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS,
+    EventBpTraceTickParams, EventBpTraceTickReply, LIVE_CTL_JSONRPC_VERSION,
+    LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS, LiveAnimGraphState,
+    LiveAnimMachineState, LiveEventBpTraceEntry,
     PerfBudgetMetricEntry, PerfBudgetReportParams, PerfBudgetReportReply, PerfBudgetVerdictKind,
     PerfFlamegraphParams, PerfFlamegraphReply, PerfProfilerControlParams, PerfProfilerControlReply,
     PerfTelemetryReply, PerfTraceExportParams, PerfTraceExportReply, PingReply,

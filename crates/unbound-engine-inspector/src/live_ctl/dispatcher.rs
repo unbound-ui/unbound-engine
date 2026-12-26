@@ -14,8 +14,15 @@ use crate::flamegraph_export::{
     SerializedHotspotEntry, SerializedSpikeFrame, aggregate_flamegraph_nodes, parse_stage_name,
 };
 use crate::live_ctl::codec::NdjsonCodec;
+use crate::graph_schema::{
+    GraphAssetKind, validate_anim_graph_ron, validate_event_blueprint_ron,
+};
 use crate::live_ctl::protocol::{
-    CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError, CtlErrorCode, CtlRequest,
+    ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS, AnimGraphInspectParams, AnimGraphInspectReply,
+    AnimGraphSetParamParams, AnimGraphSetParamReply, AnimGraphValidateParams,
+    AnimGraphValidateReply, CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError,
+    CtlErrorCode, CtlRequest, EventBpTraceTickParams, EventBpTraceTickReply, LiveAnimGraphState,
+    LiveEventBpTraceEntry,
     CtlRequestId, CtlResponse, FieldUpdatedReply, InputInjectParams, InputInjectReply,
     LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS,
     PerfBudgetMetricEntry, PerfBudgetReportParams, PerfBudgetReportReply, PerfBudgetVerdictKind,
@@ -65,6 +72,8 @@ pub struct LiveCtlDispatcher {
     profiler_baselines: Vec<PerfBudgetBaseline>,
     profiler_export_dir: Option<PathBuf>,
     profiler_max_inline_bytes: usize,
+    anim_graph_states: BTreeMap<u64, LiveAnimGraphState>,
+    event_bp_traces: BTreeMap<u64, Vec<LiveEventBpTraceEntry>>,
 }
 
 impl Default for LiveCtlDispatcher {
@@ -97,6 +106,8 @@ impl LiveCtlDispatcher {
             profiler_baselines: Vec::new(),
             profiler_export_dir: None,
             profiler_max_inline_bytes: DEFAULT_TRACE_EXPORT_MAX_INLINE_BYTES,
+            anim_graph_states: BTreeMap::new(),
+            event_bp_traces: BTreeMap::new(),
         }
     }
 
@@ -122,6 +133,8 @@ impl LiveCtlDispatcher {
             profiler_baselines: Vec::new(),
             profiler_export_dir: None,
             profiler_max_inline_bytes: DEFAULT_TRACE_EXPORT_MAX_INLINE_BYTES,
+            anim_graph_states: BTreeMap::new(),
+            event_bp_traces: BTreeMap::new(),
         })
     }
 
@@ -198,6 +211,30 @@ impl LiveCtlDispatcher {
     #[must_use]
     pub fn profiler_baselines(&self) -> &[PerfBudgetBaseline] {
         &self.profiler_baselines
+    }
+
+    pub fn register_anim_graph_state(&mut self, state: LiveAnimGraphState) {
+        self.anim_graph_states.insert(state.entity_bits, state);
+    }
+
+    pub fn remove_anim_graph_state(&mut self, entity_bits: u64) -> Option<LiveAnimGraphState> {
+        self.anim_graph_states.remove(&entity_bits)
+    }
+
+    #[must_use]
+    pub fn anim_graph_state(&self, entity_bits: u64) -> Option<&LiveAnimGraphState> {
+        self.anim_graph_states.get(&entity_bits)
+    }
+
+    pub fn record_event_bp_trace(&mut self, entry: LiveEventBpTraceEntry) {
+        self.event_bp_traces
+            .entry(entry.sim_tick)
+            .or_default()
+            .push(entry);
+    }
+
+    pub fn clear_event_bp_traces(&mut self) {
+        self.event_bp_traces.clear();
     }
 
     pub fn set_profiler_baselines(&mut self, baselines: Vec<PerfBudgetBaseline>) {
@@ -527,6 +564,23 @@ impl LiveCtlDispatcher {
                 let reply = self.time_machine.diff(params)?;
                 Ok(CtlCommandResult::TimeMachineDiff(reply))
             }
+            CtlCommand::AnimGraphInspect(params) => {
+                let reply = self.handle_anim_graph_inspect(params)?;
+                Ok(CtlCommandResult::AnimGraphInspect(reply))
+            }
+            CtlCommand::AnimGraphSetParam(params) => {
+                self.ensure_mutations_allowed("anim_graph.set_param")?;
+                let reply = self.handle_anim_graph_set_param(params)?;
+                Ok(CtlCommandResult::AnimGraphSetParam(reply))
+            }
+            CtlCommand::AnimGraphValidate(params) => {
+                let reply = Self::handle_anim_graph_validate(params)?;
+                Ok(CtlCommandResult::AnimGraphValidate(reply))
+            }
+            CtlCommand::EventBpTraceTick(params) => {
+                let reply = self.handle_event_bp_trace_tick(params);
+                Ok(CtlCommandResult::EventBpTraceTick(reply))
+            }
         }
     }
 
@@ -538,6 +592,140 @@ impl LiveCtlDispatcher {
             ));
         }
         Ok(())
+    }
+
+    fn handle_anim_graph_inspect(
+        &self,
+        params: AnimGraphInspectParams,
+    ) -> Result<AnimGraphInspectReply, CtlError> {
+        let Some(state) = self.anim_graph_states.get(&params.entity_bits) else {
+            return Err(CtlError::new(
+                CtlErrorCode::EntityNotFound,
+                format!(
+                    "no AnimGraph runtime state registered for entity {}",
+                    params.entity_bits
+                ),
+            ));
+        };
+        let total = state.recent_events.len();
+        let start = total.saturating_sub(ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS);
+        Ok(AnimGraphInspectReply {
+            entity_bits: state.entity_bits,
+            graph_id: state.graph_id.clone(),
+            structure_hash: state.structure_hash.clone(),
+            params: state.params.clone(),
+            machines: state.machines.clone(),
+            active_notifies: state.active_notifies.clone(),
+            recent_events: state.recent_events[start..].to_vec(),
+        })
+    }
+
+    fn handle_anim_graph_set_param(
+        &mut self,
+        params: AnimGraphSetParamParams,
+    ) -> Result<AnimGraphSetParamReply, CtlError> {
+        if params.param_name.trim().is_empty() {
+            return Err(CtlError::new(
+                CtlErrorCode::InvalidParams,
+                "anim_graph.set_param param_name must not be empty",
+            ));
+        }
+        if !params.value.is_finite() {
+            return Err(CtlError::new(
+                CtlErrorCode::InvalidParams,
+                "anim_graph.set_param value contains non-finite float",
+            ));
+        }
+        let Some(state) = self.anim_graph_states.get_mut(&params.entity_bits) else {
+            return Err(CtlError::new(
+                CtlErrorCode::EntityNotFound,
+                format!(
+                    "no AnimGraph runtime state registered for entity {}",
+                    params.entity_bits
+                ),
+            ));
+        };
+        let sanitized = params.value.sanitized();
+        if let Some(existing) = state.params.get(&params.param_name)
+            && existing.kind() != sanitized.kind()
+        {
+            return Err(CtlError::new(
+                CtlErrorCode::FieldError,
+                format!(
+                    "parameter `{}` expects {:?}, got {:?}",
+                    params.param_name,
+                    existing.kind(),
+                    sanitized.kind()
+                ),
+            ));
+        }
+        let previous_value = state.params.insert(params.param_name.clone(), sanitized);
+        Ok(AnimGraphSetParamReply {
+            entity_bits: params.entity_bits,
+            param_name: params.param_name,
+            previous_value,
+            current_value: sanitized,
+        })
+    }
+
+    fn handle_anim_graph_validate(
+        params: AnimGraphValidateParams,
+    ) -> Result<AnimGraphValidateReply, CtlError> {
+        if params.ron_source.trim().is_empty() {
+            return Err(CtlError::new(
+                CtlErrorCode::InvalidParams,
+                "anim_graph.validate ron_source must not be empty",
+            ));
+        }
+        let kind = params.asset_kind.unwrap_or_else(|| {
+            if params.ron_source.contains("EventBlueprintAssetDef")
+                || params.ron_source.contains("blueprint_id")
+            {
+                GraphAssetKind::EventBlueprint
+            } else {
+                GraphAssetKind::AnimGraph
+            }
+        });
+        let summary = match kind {
+            GraphAssetKind::AnimGraph => validate_anim_graph_ron(&params.ron_source),
+            GraphAssetKind::EventBlueprint => validate_event_blueprint_ron(&params.ron_source),
+        };
+        Ok(AnimGraphValidateReply {
+            asset_kind: summary.asset_kind,
+            asset_id: summary.asset_id,
+            structure_hash: summary.structure_hash,
+            valid: summary.valid,
+            error_count: summary.error_count,
+            warning_count: summary.warning_count,
+            diagnostics: summary.diagnostics,
+        })
+    }
+
+    fn handle_event_bp_trace_tick(
+        &self,
+        params: EventBpTraceTickParams,
+    ) -> EventBpTraceTickReply {
+        let mut entries: Vec<LiveEventBpTraceEntry> = self
+            .event_bp_traces
+            .get(&params.sim_tick)
+            .into_iter()
+            .flatten()
+            .filter(|e| params.entity_bits.is_none_or(|bits| e.entity_bits == bits))
+            .cloned()
+            .collect();
+        entries.sort_by(|a, b| {
+            (a.entity_bits, a.rule_id.as_str()).cmp(&(b.entity_bits, b.rule_id.as_str()))
+        });
+        let total_commands = entries.iter().map(|e| e.emitted_commands.len()).sum();
+        let cascade_truncated = entries.iter().any(|e| e.cascade_truncated);
+        EventBpTraceTickReply {
+            sim_tick: params.sim_tick,
+            entity_bits: params.entity_bits,
+            entry_count: entries.len(),
+            total_commands,
+            cascade_truncated,
+            entries,
+        }
     }
 
     fn apply_input_inject(
