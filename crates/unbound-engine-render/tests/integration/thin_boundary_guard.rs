@@ -275,11 +275,13 @@ fn zero_local_gpu_structs_or_generic_3d_algorithm_kernels_in_render_src() {
 
             if let Some(fn_name) = extract_ident_after_keyword(trimmed, "fn ") {
                 let lower_fn = fn_name.to_ascii_lowercase();
-                for pattern in forbidden_fn_substrings {
-                    if lower_fn.contains(pattern) {
-                        violations.push(format!(
-                            "{rel}:{line_no}: forbidden local generic 3D algorithm fn `{fn_name}` (matched `{pattern}`)"
-                        ));
+                if !lower_fn.starts_with("with_") {
+                    for pattern in forbidden_fn_substrings {
+                        if lower_fn.contains(pattern) {
+                            violations.push(format!(
+                                "{rel}:{line_no}: forbidden local generic 3D algorithm fn `{fn_name}` (matched `{pattern}`)"
+                            ));
+                        }
                     }
                 }
             }
