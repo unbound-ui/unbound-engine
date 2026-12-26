@@ -1,0 +1,391 @@
+# 【夜间 QA 回放农场】每日夜间无人值守执行多场景确定性分片回放压测、自动二分定位与指纹去重提 Issue，内置绿灯水位线防重复空转与单晚限流护栏。
+name: 夜间 QA 回放农场
+
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "演练模式（仅输出分诊计划，不创建或评论 Issue）"
+        required: false
+        type: boolean
+        default: false
+      max_issues:
+        description: "单晚新建 Issue 数量上限（默认 3）"
+        required: false
+        type: string
+        default: "3"
+      shard_count:
+        description: "分片矩阵并行总数（1-8，默认 4）"
+        required: false
+        type: string
+        default: "4"
+      force:
+        description: "忽略绿灯水位线强制执行夜间回放农场"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+env:
+  EXTRA_APT_PACKAGES: libudev-dev libasound2-dev
+
+jobs:
+  watermark-check:
+    name: 校验夜间水位线与分片规划
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.gate.outputs.should_run }}
+      head_sha: ${{ steps.gate.outputs.head_sha }}
+      shard_total: ${{ steps.gate.outputs.shard_total }}
+      shard_matrix: ${{ steps.gate.outputs.shard_matrix }}
+      max_issues: ${{ steps.gate.outputs.max_issues }}
+      dry_run: ${{ steps.gate.outputs.dry_run }}
+    steps:
+      - name: 比对主分支提交水位线并生成分片矩阵
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: main
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE: ${{ inputs.force || false }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          RAW_SHARD_COUNT: ${{ inputs.shard_count || '4' }}
+          RAW_MAX_ISSUES: ${{ inputs.max_issues || '3' }}
+          VAR_SHA: ${{ vars.NIGHTLY_QA_FARM_GREEN_SHA }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(gh api "repos/${REPO}/commits/${BRANCH}" --jq '.sha')"
+          LAST_GREEN="${VAR_SHA:-}"
+          if [ -z "$LAST_GREEN" ]; then
+            CACHE_KEY="$(gh api "repos/${REPO}/actions/caches?key=nightly-qa-farm-green-&sort=last_accessed_at&direction=desc&per_page=1" --jq '.actions_caches[0].key // empty' 2>/dev/null || true)"
+            if [[ "$CACHE_KEY" == nightly-qa-farm-green-* ]]; then
+              LAST_GREEN="${CACHE_KEY#nightly-qa-farm-green-}"
+            fi
+          fi
+          EXACT_CACHE_COUNT="$(gh api "repos/${REPO}/actions/caches?key=nightly-qa-farm-green-${HEAD_SHA}" --jq '.total_count // 0' 2>/dev/null || echo 0)"
+
+          SHARD_TOTAL="${RAW_SHARD_COUNT:-4}"
+          if ! [[ "$SHARD_TOTAL" =~ ^[0-9]+$ ]] || [ "$SHARD_TOTAL" -lt 1 ]; then
+            SHARD_TOTAL=4
+          elif [ "$SHARD_TOTAL" -gt 8 ]; then
+            SHARD_TOTAL=8
+          fi
+
+          MAX_ISSUES="${RAW_MAX_ISSUES:-3}"
+          if ! [[ "$MAX_ISSUES" =~ ^[0-9]+$ ]]; then
+            MAX_ISSUES=3
+          fi
+
+          SHARD_MATRIX="$(python3 -c "import json, sys; print(json.dumps(list(range(int(sys.argv[1])))))" "$SHARD_TOTAL")"
+
+          echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          echo "shard_total=${SHARD_TOTAL}" >> "$GITHUB_OUTPUT"
+          echo "shard_matrix=${SHARD_MATRIX}" >> "$GITHUB_OUTPUT"
+          echo "max_issues=${MAX_ISSUES}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$FORCE" != "true" ] && { { [ -n "$LAST_GREEN" ] && [ "$HEAD_SHA" = "$LAST_GREEN" ]; } || [ "$EXACT_CACHE_COUNT" -gt 0 ]; }; then
+            echo "主分支 ${BRANCH} (${HEAD_SHA}) 已处于夜间 QA 农场绿灯水位线，跳过重复空转。"
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "检测到主分支新提交或手动触发（${LAST_GREEN:-<none>} -> ${HEAD_SHA}），启动 ${SHARD_TOTAL} 分片夜间回放农场。"
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  qa-farm-shard:
+    name: 分片回放压测 (${{ matrix.shard }}/${{ needs.watermark-check.outputs.shard_total }})
+    needs: watermark-check
+    if: ${{ needs.watermark-check.outputs.should_run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.watermark-check.outputs.shard_matrix) }}
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+      CARGO_TERM_QUIET: "true"
+      CARGO_TERM_PROGRESS_WHEN: never
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: 安装 Linux 系统依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ${{ env.EXTRA_APT_PACKAGES }}
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+
+      - name: 配置路径重映射以提升缓存命中率
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMAP_FLAGS="--remap-path-prefix=${HOME}/.cargo=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/ws"
+          if [ -n "${RUSTFLAGS:-}" ]; then
+            echo "RUSTFLAGS=${RUSTFLAGS} ${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          else
+            echo "RUSTFLAGS=${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          fi
+
+      - name: 安装 sccache 加速编译
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: 复用并回写 QA 农场编译缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-engine-nightly-qa-farm
+          add-job-id-key: false
+          save-if: "true"
+          cache-on-failure: true
+
+      - name: 生成默认夜间回放矩阵清单
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qa-farm-config
+          cat > qa-farm-config/nightly-manifest.json << 'JSON'
+          {
+            "schema_version": 1,
+            "farm_id": "nightly-core-matrix",
+            "default_tick_hz": 60,
+            "default_checkpoint_interval": 60,
+            "per_seed_timeout_secs": 120,
+            "max_repro_artifacts_per_scenario": 16,
+            "scenarios": [
+              {
+                "name": "synthetic_core",
+                "seed_range": [0, 64],
+                "ticks": 600,
+                "entities": 128,
+                "verify_determinism": true
+              },
+              {
+                "name": "synthetic_core_dense",
+                "seed_range": [1000, 1032],
+                "ticks": 900,
+                "entities": 256,
+                "verify_determinism": true
+              }
+            ]
+          }
+          JSON
+
+      - name: 执行分片无头回放压测
+        shell: bash
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ needs.watermark-check.outputs.shard_total }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="qa-farm-out/shard-${SHARD_INDEX}"
+          mkdir -p "${OUT_DIR}"
+          set +e
+          cargo run -p unbound-engine-hub -- qa-farm run \
+            --manifest qa-farm-config/nightly-manifest.json \
+            --shard "${SHARD_INDEX}/${SHARD_TOTAL}" \
+            --out-dir "${OUT_DIR}" \
+            --omit-wall-clock \
+            --json > "${OUT_DIR}/run-stdout.json"
+          RC=$?
+          set -e
+          echo "qa-farm run 分片 ${SHARD_INDEX}/${SHARD_TOTAL} 退出码：${RC}"
+          if [ "${RC}" -ne 0 ] && [ "${RC}" -ne 20 ]; then
+            echo "分片配置或内部执行异常，中止当前分片（退出码 ${RC}）。" >&2
+            exit "${RC}"
+          fi
+
+      - name: 上传分片回放产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-farm-shard-${{ matrix.shard }}
+          path: qa-farm-out/shard-${{ matrix.shard }}
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 输出 sccache 命中统计
+        if: always()
+        shell: bash
+        run: sccache --show-stats || true
+
+  merge-and-bisect:
+    name: 归并分片、二分定位与指纹去重提 Issue
+    needs: [watermark-check, qa-farm-shard]
+    if: ${{ always() && needs.watermark-check.outputs.should_run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+      CARGO_TERM_QUIET: "true"
+      CARGO_TERM_PROGRESS_WHEN: never
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: 下载全部分片产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: qa-farm-shard-*
+          path: qa-farm-shards
+          merge-multiple: false
+
+      - name: 安装 Linux 系统依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ${{ env.EXTRA_APT_PACKAGES }}
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+
+      - name: 配置路径重映射以提升缓存命中率
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMAP_FLAGS="--remap-path-prefix=${HOME}/.cargo=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/ws"
+          if [ -n "${RUSTFLAGS:-}" ]; then
+            echo "RUSTFLAGS=${RUSTFLAGS} ${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          else
+            echo "RUSTFLAGS=${REMAP_FLAGS}" >> "$GITHUB_ENV"
+          fi
+
+      - name: 安装 sccache 加速编译
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: 复用 QA 农场编译缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-engine-nightly-qa-farm
+          add-job-id-key: false
+          save-if: "false"
+
+      - name: 归并分片报告并触发自动二分定位
+        id: merge
+        shell: bash
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          set -euo pipefail
+          mkdir -p qa-farm-merged/bisect
+          shopt -s nullglob
+          SHARD_DIRS=(qa-farm-shards/qa-farm-shard-*)
+          if [ "${#SHARD_DIRS[@]}" -eq 0 ]; then
+            echo "未找到任何分片产物目录，无法执行归并。" >&2
+            exit 1
+          fi
+          set +e
+          cargo run -p unbound-engine-hub -- qa-farm merge \
+            --inputs "${SHARD_DIRS[@]}" \
+            --out qa-farm-merged/farm-report.json \
+            --bisect-out-dir qa-farm-merged/bisect \
+            --omit-wall-clock \
+            --json > qa-farm-merged/merge-stdout.json
+          RC=$?
+          set -e
+          echo "merge_exit_code=${RC}" >> "$GITHUB_OUTPUT"
+          echo "qa-farm merge 退出码：${RC}"
+          if [ "${RC}" -ne 0 ] && [ "${RC}" -ne 20 ] && [ "${RC}" -ne 21 ]; then
+            exit "${RC}"
+          fi
+
+      - name: 运行指纹去重提 Issue 机器人
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ needs.watermark-check.outputs.dry_run }}
+          MAX_ISSUES: ${{ needs.watermark-check.outputs.max_issues }}
+          HEAD_SHA: ${{ needs.watermark-check.outputs.head_sha }}
+          QA_FARM_ARTIFACT_NAME: nightly-qa-farm-merged
+        run: |
+          set -euo pipefail
+          TRIAGE_ARGS=(
+            --summary-json qa-farm-merged/farm-report.json
+            --output-json qa-farm-merged/triage-report.json
+            --artifact-root qa-farm-merged
+            --repo "${GITHUB_REPOSITORY}"
+            --max-new-issues "${MAX_ISSUES}"
+            --commit-sha "${HEAD_SHA}"
+            --artifact-name "${QA_FARM_ARTIFACT_NAME}"
+          )
+          if [ "${DRY_RUN}" = "true" ]; then
+            TRIAGE_ARGS+=(--dry-run)
+          fi
+          python3 scripts/qa_farm_triage.py "${TRIAGE_ARGS[@]}"
+
+      - name: 上传归并报告与二分切片产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-qa-farm-merged
+          path: qa-farm-merged
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 准备绿灯水位线标记
+        if: ${{ steps.merge.outputs.merge_exit_code == '0' && needs.watermark-check.outputs.dry_run != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .qa-farm-watermark
+          echo "${{ needs.watermark-check.outputs.head_sha }}" > .qa-farm-watermark/green-sha.txt
+
+      - name: 回写绿灯水位线缓存
+        if: ${{ steps.merge.outputs.merge_exit_code == '0' && needs.watermark-check.outputs.dry_run != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .qa-farm-watermark/green-sha.txt
+          key: nightly-qa-farm-green-${{ needs.watermark-check.outputs.head_sha }}
+
+      - name: 输出夜间巡检摘要并校验结果
+        if: always()
+        shell: bash
+        env:
+          MERGE_EXIT_CODE: ${{ steps.merge.outputs.merge_exit_code }}
+          DRY_RUN: ${{ needs.watermark-check.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## 夜间 QA 回放农场结果"
+            echo ""
+            echo "- 主分支提交：\`${{ needs.watermark-check.outputs.head_sha }}\`"
+            echo "- 分片总数：\`${{ needs.watermark-check.outputs.shard_total }}\`"
+            echo "- 单晚新建 Issue 上限：\`${{ needs.watermark-check.outputs.max_issues }}\`"
+            echo "- 演练模式（dry_run）：\`${DRY_RUN}\`"
+            echo "- 归并退出码：\`${MERGE_EXIT_CODE:-unknown}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${MERGE_EXIT_CODE:-1}" -ne 0 ] && [ "${DRY_RUN}" != "true" ]; then
+            exit "${MERGE_EXIT_CODE}"
+          fi
