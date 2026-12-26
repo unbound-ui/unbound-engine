@@ -31,6 +31,13 @@
 | `6` | `EXIT_SCAFFOLD_FAILED` | `HubError::ScaffoldFailed` | `scaffold` / `init` 前置护栏拦截（如目标目录非空、项目名非法）或生成后强制自检失败 |
 | `7` | `EXIT_REPLAY_FAILED` | `HubError::Replay` / `HubError::ReplayLogInvalid` | `.replay` 二进制解码失败、魔数/版本不匹配、校验和错误，或哈希日志格式非法 |
 | `8` | `EXIT_REPLAY_DIVERGED` | `HubError::ReplayDiverged` | `replay-diff` 检测到两份合法回放或哈希日志存在世界哈希、Tick 序列或元数据分叉 |
+| `20` | `EXIT_CTL_FAILED` | `HubError::CtlFailed` | `ctl` 本地控制平面连接或传输失败 |
+| `21` | `EXIT_CTL_RPC_ERROR` | `HubError::CtlRpcError` | `ctl` 远端 RPC 返回结构化错误 |
+| `22` | `EXIT_MOD_INVALID` | `HubError::ModInvalid` | `mod-validate` / `mod-verify` 检测到 Mod 清单非法或依赖不满足 |
+| `23` | `EXIT_MOD_TAMPERED` | `HubError::ModTampered` | `mod-verify` 检测到 Mod 产物被篡改或哈希校验不匹配 |
+| `24` | `EXIT_QA_FARM_MATRIX_FAILED` | `HubError::QaFarmMatrixFailed` | `qa-farm run/merge` 执行完成，但矩阵存在崩溃、超时、断言失败、失步或基线违例样本 |
+| `25` | `EXIT_QA_FARM_BISECT_FAILED` | `HubError::QaFarmBisectFailed` | QA 农场自动二分执行或最小复现切片完整性自检失败 |
+| `26` | `EXIT_QA_FARM_CONFIG_INVALID` | `HubError::QaFarmConfigInvalid` | `QaFarmManifest` 清单、分片参数 `<k/n>`、缺失基线或分片归并集合不完整（Fail-Fast） |
 
 ---
 
@@ -379,7 +386,20 @@ unbound-engine-hub init <target_dir> [--name <project_name>] [--template minimal
 
 ---
 
-### 3.8 `help` / `--help` / `-h`
+### 3.8 `qa-farm` — 多场景 QA 回放农场分片执行与确定性归并
+
+```bash
+unbound-engine-hub qa-farm run --manifest <path> [--shard <k/n>] --out-dir <dir> [--workers <n>] [--symbols-dir <dir>] [--omit-wall-clock] [--json]
+unbound-engine-hub qa-farm merge --inputs <dir_or_file>... [--out <report.json>] [--symbols-dir <dir>] [--omit-wall-clock] [--json]
+```
+
+- **清单格式**：支持 `.ron`（`QaFarmManifest(schema_version: 1, ...)`）与 `.json`，启动前 Fail-Fast 校验空场景、重复场景名、单场景超限种子数（`> 4096`）、非法分片 `<k/n>`（要求 `0 <= k < n`）与缺失基线文件，违例立即返回退出码 `26`（`EXIT_QA_FARM_CONFIG_INVALID`）。
+- **确定性分片与归并**：所有 `(scenario, seed)` 任务按字典序展开并按 `index % n == k` 分配；`qa-farm merge` 校验全部 `0..n` 分片完整且 `manifest_blake3` 一致，重新计算各场景 `matrix_hash` 与全局 `farm_matrix_hash`（单分片 `0/1` 与 `0/3 + 1/3 + 2/3` 归并结果字节级一致）。
+- **自动分诊串联**：崩溃样本自动调用 `crash-inspect`（透传 `--symbols-dir`）；失步样本自动调用 `replay-diff --window-overlap` 输出首失步帧与分层归因；存在任意失败样本时先完整落盘报告再返回退出码 `24`（`EXIT_QA_FARM_MATRIX_FAILED`）。
+
+---
+
+### 3.9 `help` / `--help` / `-h`
 
 打印 CLI 简要用法说明至 `stdout` 并返回退出码 `0`。
 

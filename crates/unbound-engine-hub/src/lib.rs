@@ -6,6 +6,7 @@ pub mod json;
 mod mod_cli;
 mod nav_bake;
 mod package;
+mod qa_farm;
 mod replay_diff;
 mod scaffold;
 mod stress;
@@ -67,6 +68,17 @@ pub use crate::package::{
     SymbolEntry, SymbolFormat, build_release_package, default_symbols_out_dir,
     verify_release_package,
 };
+pub use crate::qa_farm::{
+    DEFAULT_MAX_REPRO_ARTIFACTS_PER_SCENARIO, DEFAULT_QA_FARM_CHECKPOINT_INTERVAL,
+    DEFAULT_QA_FARM_ENTITIES, DEFAULT_QA_FARM_TICK_HZ, MAX_QA_FARM_MANIFEST_BYTES,
+    MAX_SCENARIO_SEED_COUNT, QA_FARM_MANIFEST_SCHEMA_VERSION, QA_FARM_MERGED_REPORT_SCHEMA_VERSION,
+    QA_FARM_SHARD_REPORT_SCHEMA_VERSION, QaFarmCrashTriage, QaFarmDesyncTriage, QaFarmManifest,
+    QaFarmMergeOptions, QaFarmMergedReport, QaFarmRunOptions, QaFarmScenarioMeta,
+    QaFarmScenarioSummary, QaFarmSeedRecord, QaFarmShardReport, QaFarmShardScenarioReport,
+    QaFarmTask, SHARD_REPORT_FILE_NAME, ScenarioMatrixEntry, ShardSpec, compute_farm_matrix_hash,
+    compute_scenario_matrix_hash, merge_qa_farm_shards, qa_farm_usage_text, resolve_manifest_path,
+    run_qa_farm_shard,
+};
 pub use crate::replay_diff::{
     DivergenceKind, MAX_REPLAY_FILE_BYTES, REPLAY_DIFF_JSON_SCHEMA_VERSION, ReplayBatchDiffReport,
     ReplayBatchEntryReport, ReplayDiffOptions, ReplayDiffReport, ReplayLayerDiffEntry,
@@ -121,6 +133,9 @@ pub const EXIT_CTL_FAILED: u8 = 20;
 pub const EXIT_CTL_RPC_ERROR: u8 = 21;
 pub const EXIT_MOD_INVALID: u8 = 22;
 pub const EXIT_MOD_TAMPERED: u8 = 23;
+pub const EXIT_QA_FARM_MATRIX_FAILED: u8 = 24;
+pub const EXIT_QA_FARM_BISECT_FAILED: u8 = 25;
+pub const EXIT_QA_FARM_CONFIG_INVALID: u8 = 26;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -223,6 +238,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    QaFarmMatrixFailed {
+        code: &'static str,
+        report: String,
+    },
+    QaFarmBisectFailed {
+        code: &'static str,
+        report: String,
+    },
+    QaFarmConfigInvalid {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -257,6 +284,9 @@ impl HubError {
             Self::CtlRpcError { .. } => EXIT_CTL_RPC_ERROR,
             Self::ModInvalid { .. } => EXIT_MOD_INVALID,
             Self::ModTampered { .. } => EXIT_MOD_TAMPERED,
+            Self::QaFarmMatrixFailed { .. } => EXIT_QA_FARM_MATRIX_FAILED,
+            Self::QaFarmBisectFailed { .. } => EXIT_QA_FARM_BISECT_FAILED,
+            Self::QaFarmConfigInvalid { .. } => EXIT_QA_FARM_CONFIG_INVALID,
         }
     }
 }
@@ -285,7 +315,10 @@ impl fmt::Display for HubError {
             | Self::CtlFailed { report, .. }
             | Self::CtlRpcError { report, .. }
             | Self::ModInvalid { report, .. }
-            | Self::ModTampered { report, .. } => {
+            | Self::ModTampered { report, .. }
+            | Self::QaFarmMatrixFailed { report, .. }
+            | Self::QaFarmBisectFailed { report, .. }
+            | Self::QaFarmConfigInvalid { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -365,6 +398,7 @@ where
         "ctl" => crate::ctl::run_ctl(rest),
         "mod-validate" => crate::mod_cli::run_mod_validate(rest),
         "mod-verify" => crate::mod_cli::run_mod_verify(rest),
+        "qa-farm" => crate::qa_farm::run_qa_farm_subcommand(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -398,6 +432,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub ctl --addr <host:port> (--method <rpc> [--params <json>] | --stdin) [--timeout-ms <ms>] [--json]",
         "  unbound-engine-hub mod-validate <mod_dir> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
         "  unbound-engine-hub mod-verify <mod_dir> [--engine-version <semver>] [--json]",
+        "  unbound-engine-hub qa-farm <run|merge> [OPTIONS]",
     ]
     .join("\n")
 }
@@ -1907,10 +1942,12 @@ mod tests {
     use super::{
         EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_CRASH_INSPECT_FAILED,
         EXIT_CRASH_INSPECT_MISMATCH, EXIT_CTL_FAILED, EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED,
-        EXIT_INVALID_ARGS, EXIT_IO, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK,
-        EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED,
-        EXIT_SCAFFOLD_FAILED, EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED,
-        EXIT_STRESS_THRESHOLD_FAILED, EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
+        EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_INVALID, EXIT_MOD_TAMPERED, EXIT_NAV_BAKE_FAILED,
+        EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED,
+        EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED,
+        EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,
+        EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED,
+        EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
     };
 
     #[test]
@@ -2091,6 +2128,22 @@ mod tests {
         assert_eq!(ctl_failed_err.exit_code(), EXIT_CTL_FAILED);
         assert_eq!(ctl_rpc_err.exit_code(), EXIT_CTL_RPC_ERROR);
 
+        let qa_farm_matrix_err = HubError::QaFarmMatrixFailed {
+            code: "QA_FARM_MATRIX_FAILED",
+            report: String::new(),
+        };
+        let qa_farm_bisect_err = HubError::QaFarmBisectFailed {
+            code: "QA_FARM_BISECT_FAILED",
+            report: String::new(),
+        };
+        let qa_farm_config_err = HubError::QaFarmConfigInvalid {
+            code: "MANIFEST_INVALID",
+            report: String::new(),
+        };
+        assert_eq!(qa_farm_matrix_err.exit_code(), EXIT_QA_FARM_MATRIX_FAILED);
+        assert_eq!(qa_farm_bisect_err.exit_code(), EXIT_QA_FARM_BISECT_FAILED);
+        assert_eq!(qa_farm_config_err.exit_code(), EXIT_QA_FARM_CONFIG_INVALID);
+
         let all_error_codes = [
             EXIT_INVALID_ARGS,
             EXIT_IO,
@@ -2112,6 +2165,11 @@ mod tests {
             EXIT_CRASH_INSPECT_MISMATCH,
             EXIT_CTL_FAILED,
             EXIT_CTL_RPC_ERROR,
+            EXIT_MOD_INVALID,
+            EXIT_MOD_TAMPERED,
+            EXIT_QA_FARM_MATRIX_FAILED,
+            EXIT_QA_FARM_BISECT_FAILED,
+            EXIT_QA_FARM_CONFIG_INVALID,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {

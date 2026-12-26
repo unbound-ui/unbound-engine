@@ -6,6 +6,7 @@ mod e5_audit_closure;
 mod invariants_replay_diff;
 mod mod_cli;
 mod package_cli;
+mod qa_farm_cli;
 mod stress_cli;
 mod w5_scaffold_and_diagnostics_determinism;
 
