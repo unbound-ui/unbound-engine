@@ -52,6 +52,7 @@ impl RenderStrategy for RecordingCustomStrategy {
                 canvas: output,
                 access: PassResourceAccess::ColorAttachmentWrite,
             }],
+            buffer_accesses: Vec::new(),
             color_attachments: vec![ColorAttachmentDesc {
                 canvas: output,
                 load_op: LoadOp::Clear([0.1, 0.2, 0.3, 1.0]),

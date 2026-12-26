@@ -72,6 +72,6 @@ name = "unbound-3d"
 repo = "unbound-ui/unbound-3d"
 kind = "cargo-git"
 manifest_path = "Cargo.toml"
-last_migrated_ref = "3ac72a1adc783262b03f751f234510014713129c"
+last_migrated_ref = "b0da1a68d6e71bc190bd59281c989dab63394b65"
 applied_ids = ["2026-12-25-shader-pipeline-and-draw-primitives", "2026-12-26-render-boundary-convergence-from-engine", "2026-12-26-r2-core-config-coordinate-history-and-sorting"]
 dismissed_ids = ["2026-12-25-gpu-skinning-and-bounds-mode", "2026-12-25-render-graph-contract-and-migrations", "2026-12-25-unbound-3d-pipelines-crate-and-default-pbr", "2026-12-25-vulkan13-bindless-resource-pool", "2026-12-25-slang-toolchain-reflection-and-modules", "2026-12-25-render-graph-executor", "2026-12-25-multi-viewport-shared-assets-and-render-strategy", "2026-12-25-custom-render-strategy-host-runner"]
