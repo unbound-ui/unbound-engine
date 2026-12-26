@@ -27,14 +27,15 @@ pub use unbound_gpu as gpu;
 pub use unbound_i18n as i18n;
 
 pub use assembly::{
-    DEFAULT_ENGINE_RNG_SEED, FIXED_UPDATE_ANIMATION_SYSTEM_NAME,
+    CrashBlackboxHook, DEFAULT_ENGINE_RNG_SEED, FIXED_UPDATE_ANIMATION_SYSTEM_NAME,
     FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME, FIXED_UPDATE_CORE_ORDER_CONTRACT,
+    FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_NAME, FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_ORDER,
     FIXED_UPDATE_PHYSICS_SYSTEM_NAME, StandardEngineConfig, StandardEnginePlugins,
     assemble_headless_app, assemble_standard_app, compute_animation_layer_hash,
     compute_ecs_layer_hash, compute_input_layer_hash, compute_layered_world_hash,
     compute_layered_world_hash_with_ecs, compute_nav_layer_hash, compute_physics_layer_hash,
-    compute_rng_clock_layer_hash, extract_r4_render_state, has_active_r4_render_state,
-    verify_fixed_update_order_contract,
+    compute_rng_clock_layer_hash, crash_blackbox_record_tick_boundary_system,
+    extract_r4_render_state, has_active_r4_render_state, verify_fixed_update_order_contract,
 };
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
 pub use assembly::{collect_inspector_subsystem_hashes, compute_inspector_layered_world_hash};
@@ -49,6 +50,16 @@ pub use bridge::{
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
 pub use bridge::{
     inspect_viewport_hiz_mip, inspect_viewport_octahedral_normal, sync_viewport_r4_to_debug_overlay,
+};
+pub use crash_blackbox::{
+    BacktraceFrame, CRASH_BUNDLE_DIR_NAME, CRASH_DIAGNOSTIC_FILE_NAME,
+    CRASH_DIAGNOSTIC_SCHEMA_VERSION, CrashBlackboxConfig, CrashBlackboxError,
+    CrashBlackboxRecorder, CrashBundleOutput, CrashCaptureOutcome, CrashDiagnosticDocument,
+    DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL, DEFAULT_CRASH_BLACKBOX_MAX_BYTES,
+    DEFAULT_CRASH_BLACKBOX_MAX_TAIL_TICKS, InputDeviceSummary, LayeredWorldHashHex,
+    SymbolizationInput, TAIL_REPLAY_FILE_NAME, TailReplayMetadata,
+    attach_blackbox_to_crash_runtime, compute_current_binary_blake3, current_target_triple,
+    default_build_id, extract_raw_backtrace_frames, summarize_input_devices,
 };
 pub use debug_viz::{
     DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
@@ -87,7 +98,8 @@ pub use scene_manager::{
 
 pub mod prelude {
     pub use crate::assembly::{
-        FIXED_UPDATE_CORE_ORDER_CONTRACT, StandardEngineConfig, StandardEnginePlugins,
+        CrashBlackboxHook, FIXED_UPDATE_CORE_ORDER_CONTRACT,
+        FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_NAME, StandardEngineConfig, StandardEnginePlugins,
         assemble_headless_app, assemble_standard_app, compute_layered_world_hash,
         extract_r4_render_state, has_active_r4_render_state, verify_fixed_update_order_contract,
     };
@@ -96,6 +108,16 @@ pub mod prelude {
         AnimEventBridgeTable, AnimEventPhaseFilter, BridgeAction, PhysicsCameraObstacleAdapter,
         camera_state_view_proj, resolve_spring_arm_with_physics, sync_camera_state_to_ui,
         sync_r4_render_state_to_viewport,
+    };
+    pub use crate::crash_blackbox::{
+        BacktraceFrame, CRASH_BUNDLE_DIR_NAME, CRASH_DIAGNOSTIC_FILE_NAME,
+        CRASH_DIAGNOSTIC_SCHEMA_VERSION, CrashBlackboxConfig, CrashBlackboxError,
+        CrashBlackboxRecorder, CrashBundleOutput, CrashCaptureOutcome, CrashDiagnosticDocument,
+        DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL, DEFAULT_CRASH_BLACKBOX_MAX_BYTES,
+        DEFAULT_CRASH_BLACKBOX_MAX_TAIL_TICKS, InputDeviceSummary, LayeredWorldHashHex,
+        SymbolizationInput, TAIL_REPLAY_FILE_NAME, TailReplayMetadata,
+        attach_blackbox_to_crash_runtime, compute_current_binary_blake3, current_target_triple,
+        default_build_id, summarize_input_devices,
     };
     pub use crate::debug_viz::{
         DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
@@ -223,7 +245,14 @@ mod tests {
             .filter(|token| !token.is_empty())
             .collect();
 
-        for required in ["GameWindowConfig", "GameWindowMode", "run_game"] {
+        for required in [
+            "GameWindowConfig",
+            "GameWindowMode",
+            "run_game",
+            "CrashBlackboxConfig",
+            "CrashBlackboxRecorder",
+            "attach_blackbox_to_crash_runtime",
+        ] {
             assert!(
                 prelude_tokens.contains(required),
                 "unbound_engine::prelude must export {required}"

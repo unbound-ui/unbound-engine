@@ -20,6 +20,77 @@ pub const CRASH_DIAGNOSTIC_SCHEMA_VERSION: u64 = 1;
 pub const CRASH_BUNDLE_DIR_NAME: &str = "crash-bundle";
 pub const CRASH_DIAGNOSTIC_FILE_NAME: &str = "crash-diagnostic.json";
 pub const TAIL_REPLAY_FILE_NAME: &str = "tail.replay";
+pub const DEFAULT_CRASH_BLACKBOX_MAX_TAIL_TICKS: usize = 600;
+pub const DEFAULT_CRASH_BLACKBOX_MAX_BYTES: usize = 512 * 1024;
+pub const DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL: u64 = 60;
+
+#[must_use]
+pub const fn current_target_triple() -> &'static str {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+    {
+        "x86_64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "musl"))]
+    {
+        "x86_64-unknown-linux-musl"
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+    {
+        "aarch64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "musl"))]
+    {
+        "aarch64-unknown-linux-musl"
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+    {
+        "x86_64-pc-windows-msvc"
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "gnu"))]
+    {
+        "x86_64-pc-windows-gnu"
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "windows", target_env = "msvc"))]
+    {
+        "aarch64-pc-windows-msvc"
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        "aarch64-apple-darwin"
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+    {
+        "x86_64-apple-darwin"
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"),
+        all(target_arch = "x86_64", target_os = "linux", target_env = "musl"),
+        all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"),
+        all(target_arch = "aarch64", target_os = "linux", target_env = "musl"),
+        all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"),
+        all(target_arch = "x86_64", target_os = "windows", target_env = "gnu"),
+        all(target_arch = "aarch64", target_os = "windows", target_env = "msvc"),
+        all(target_arch = "aarch64", target_os = "macos"),
+        all(target_arch = "x86_64", target_os = "macos"),
+    )))]
+    {
+        "unknown-unknown-unknown"
+    }
+}
+
+#[must_use]
+pub fn default_build_id() -> String {
+    if let Some(build_id) = option_env!("UNBOUND_ENGINE_BUILD_ID")
+        && !build_id.trim().is_empty()
+    {
+        return build_id.to_owned();
+    }
+    format!(
+        "unbound-engine-{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        current_target_triple()
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CrashBlackboxError {
@@ -67,6 +138,48 @@ pub struct CrashBlackboxConfig {
 }
 
 impl CrashBlackboxConfig {
+    #[must_use]
+    pub fn for_output_dir(output_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            enabled: true,
+            output_dir: output_dir.into(),
+            max_tail_ticks: DEFAULT_CRASH_BLACKBOX_MAX_TAIL_TICKS,
+            max_bytes: DEFAULT_CRASH_BLACKBOX_MAX_BYTES,
+            build_id: default_build_id(),
+            target_triple: current_target_triple().to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_tail_ticks(mut self, max_tail_ticks: usize) -> Self {
+        self.max_tail_ticks = max_tail_ticks;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_build_id(mut self, build_id: impl Into<String>) -> Self {
+        self.build_id = build_id.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_target_triple(mut self, target_triple: impl Into<String>) -> Self {
+        self.target_triple = target_triple.into();
+        self
+    }
+
     pub fn validate(&self) -> Result<(), CrashBlackboxError> {
         if self.output_dir.as_os_str().is_empty() {
             return Err(CrashBlackboxError::InvalidConfig(
@@ -714,7 +827,7 @@ impl CrashBlackboxRecorder {
         panic_summary: &str,
     ) -> Result<CrashBundleOutput, CrashBlackboxError> {
         let bt = Backtrace::force_capture();
-        let frames = extract_raw_backtrace_frames(&bt.to_string());
+        let frames = capture_current_backtrace_frames(Some(&bt.to_string()));
         self.capture_crash(panic_summary, frames)
     }
 
@@ -772,7 +885,7 @@ pub fn attach_blackbox_to_crash_runtime(
 ) -> CrashRuntimeBuilder {
     builder.on_panic(Arc::new(move |report: &PanicReport| {
         let summary = format!("{} @ {}", report.message, report.location);
-        let frames = extract_raw_backtrace_frames(&report.backtrace);
+        let frames = capture_current_backtrace_frames(Some(&report.backtrace));
         let _ = recorder.capture_crash(&summary, frames);
     }))
 }
@@ -787,7 +900,401 @@ fn extract_panic_payload_summary(payload: &(dyn Any + Send)) -> String {
     }
 }
 
-fn extract_raw_backtrace_frames(backtrace_text: &str) -> Vec<BacktraceFrame> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedModule {
+    name: String,
+    base_addr: u64,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinuxMemoryMapEntry {
+    start: u64,
+    end: u64,
+    base: u64,
+    module_name: String,
+}
+
+fn module_basename(path: &str) -> String {
+    let cleaned = path
+        .trim()
+        .strip_suffix(" (deleted)")
+        .unwrap_or(path.trim())
+        .trim();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    if cleaned.starts_with('[') && cleaned.ends_with(']') {
+        return cleaned.to_owned();
+    }
+    cleaned
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(cleaned)
+        .to_owned()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_maps(contents: &str) -> Vec<LinuxMemoryMapEntry> {
+    let mut raw_entries: Vec<(u64, u64, u64, String)> = Vec::new();
+    let mut min_base_by_path: BTreeMap<String, u64> = BTreeMap::new();
+
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(range) = parts.next() else {
+            continue;
+        };
+        let Some(_perms) = parts.next() else {
+            continue;
+        };
+        let Some(offset_hex) = parts.next() else {
+            continue;
+        };
+        let Some(_dev) = parts.next() else {
+            continue;
+        };
+        let Some(_inode) = parts.next() else {
+            continue;
+        };
+        let path_part = parts.collect::<Vec<_>>().join(" ");
+        let path_clean = path_part
+            .trim()
+            .strip_suffix(" (deleted)")
+            .unwrap_or(path_part.trim())
+            .trim();
+        if path_clean.is_empty() {
+            continue;
+        }
+
+        let Some((start_hex, end_hex)) = range.split_once('-') else {
+            continue;
+        };
+        let Ok(start) = u64::from_str_radix(start_hex, 16) else {
+            continue;
+        };
+        let Ok(end) = u64::from_str_radix(end_hex, 16) else {
+            continue;
+        };
+        let Ok(offset) = u64::from_str_radix(offset_hex, 16) else {
+            continue;
+        };
+        if end <= start {
+            continue;
+        }
+
+        let candidate_base = start.saturating_sub(offset);
+        min_base_by_path
+            .entry(path_clean.to_owned())
+            .and_modify(|existing| {
+                if offset == 0 && start < *existing {
+                    *existing = start;
+                } else if candidate_base < *existing {
+                    *existing = candidate_base;
+                }
+            })
+            .or_insert(if offset == 0 { start } else { candidate_base });
+
+        raw_entries.push((start, end, candidate_base, path_clean.to_owned()));
+    }
+
+    let mut entries: Vec<LinuxMemoryMapEntry> = raw_entries
+        .into_iter()
+        .map(|(start, end, fallback_base, full_path)| {
+            let base = if full_path.starts_with('[') && full_path.ends_with(']') {
+                start
+            } else {
+                min_base_by_path
+                    .get(&full_path)
+                    .copied()
+                    .unwrap_or(fallback_base)
+            };
+            LinuxMemoryMapEntry {
+                start,
+                end,
+                base,
+                module_name: module_basename(&full_path),
+            }
+        })
+        .collect();
+    entries.sort_by_key(|entry| (entry.start, entry.end));
+    entries
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn resolve_from_linux_maps(entries: &[LinuxMemoryMapEntry], addr: u64) -> Option<ResolvedModule> {
+    if addr == 0 || entries.is_empty() {
+        return None;
+    }
+    let idx = entries.partition_point(|entry| entry.start <= addr);
+    if idx == 0 {
+        return None;
+    }
+    let entry = &entries[idx - 1];
+    if addr >= entry.start && addr < entry.end && addr >= entry.base && entry.base != 0 {
+        Some(ResolvedModule {
+            name: entry.module_name.clone(),
+            base_addr: entry.base,
+        })
+    } else {
+        None
+    }
+}
+
+struct ModuleAddressResolver {
+    #[cfg(target_os = "linux")]
+    linux_maps: Vec<LinuxMemoryMapEntry>,
+}
+
+impl ModuleAddressResolver {
+    fn capture_current() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let linux_maps = fs::read_to_string("/proc/self/maps")
+                .map(|contents| parse_proc_maps(&contents))
+                .unwrap_or_default();
+            Self { linux_maps }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self {}
+        }
+    }
+
+    fn resolve(&self, addr: u64) -> Option<ResolvedModule> {
+        #[cfg(target_os = "linux")]
+        {
+            resolve_from_linux_maps(&self.linux_maps, addr)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+            const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
+
+            #[link(name = "kernel32")]
+            // SAFETY: Win32 module query APIs are exported by kernel32 on Windows.
+            unsafe extern "system" {
+                fn GetModuleHandleExW(
+                    dw_flags: u32,
+                    lp_module_name: *const u16,
+                    ph_module: *mut *mut std::ffi::c_void,
+                ) -> i32;
+                fn GetModuleFileNameW(
+                    h_module: *mut std::ffi::c_void,
+                    lp_filename: *mut u16,
+                    n_size: u32,
+                ) -> u32;
+            }
+
+            let Ok(addr_usize) = usize::try_from(addr) else {
+                return None;
+            };
+            if addr_usize == 0 {
+                return None;
+            }
+            let mut module_handle: *mut std::ffi::c_void = std::ptr::null_mut();
+            // SAFETY: FROM_ADDRESS treats the pointer as an address with unchanged refcount.
+            let ok = unsafe {
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    std::ptr::with_exposed_provenance::<u16>(addr_usize),
+                    &mut module_handle,
+                )
+            };
+            if ok == 0 || module_handle.is_null() {
+                return None;
+            }
+            let base_addr = module_handle.addr() as u64;
+            if base_addr == 0 || addr < base_addr {
+                return None;
+            }
+            let mut wide_buf = [0_u16; 1024];
+            // SAFETY: `module_handle` is valid and `wide_buf` holds `wide_buf.len()` UTF-16 units.
+            let len = unsafe {
+                GetModuleFileNameW(module_handle, wide_buf.as_mut_ptr(), wide_buf.len() as u32)
+            } as usize;
+            let name = if len > 0 && len <= wide_buf.len() {
+                let full = String::from_utf16_lossy(&wide_buf[..len]);
+                module_basename(&full)
+            } else {
+                String::new()
+            };
+            Some(ResolvedModule { name, base_addr })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            #[repr(C)]
+            struct DlInfo {
+                dli_fname: *const std::ffi::c_char,
+                dli_fbase: *mut std::ffi::c_void,
+                dli_sname: *const std::ffi::c_char,
+                dli_saddr: *mut std::ffi::c_void,
+            }
+
+            // SAFETY: `dladdr` is provided by libSystem on macOS.
+            unsafe extern "C" {
+                fn dladdr(addr: *const std::ffi::c_void, info: *mut DlInfo) -> std::ffi::c_int;
+            }
+
+            let Ok(addr_usize) = usize::try_from(addr) else {
+                return None;
+            };
+            if addr_usize == 0 {
+                return None;
+            }
+            let mut info = DlInfo {
+                dli_fname: std::ptr::null(),
+                dli_fbase: std::ptr::null_mut(),
+                dli_sname: std::ptr::null(),
+                dli_saddr: std::ptr::null_mut(),
+            };
+            // SAFETY: `info` is a valid writable `DlInfo` struct queried read-only by `dladdr`.
+            let ok = unsafe {
+                dladdr(
+                    std::ptr::with_exposed_provenance::<std::ffi::c_void>(addr_usize),
+                    &mut info,
+                )
+            };
+            if ok == 0 || info.dli_fbase.is_null() {
+                return None;
+            }
+            let base_addr = info.dli_fbase.addr() as u64;
+            if base_addr == 0 || addr < base_addr {
+                return None;
+            }
+            let name = if info.dli_fname.is_null() {
+                String::new()
+            } else {
+                // SAFETY: `dli_fname` is a non-null NUL-terminated C string from dyld.
+                let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_string_lossy();
+                module_basename(&path)
+            };
+            Some(ResolvedModule { name, base_addr })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            let _ = addr;
+            None
+        }
+    }
+}
+
+fn capture_native_instruction_addresses() -> Vec<u64> {
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    {
+        // SAFETY: `backtrace` is a standard glibc/libSystem symbol on Linux GNU and macOS.
+        unsafe extern "C" {
+            fn backtrace(
+                buffer: *mut *mut std::ffi::c_void,
+                size: std::ffi::c_int,
+            ) -> std::ffi::c_int;
+        }
+        let mut buffer = [std::ptr::null_mut(); 64];
+        // SAFETY: `buffer` is valid for `buffer.len()` pointer writes.
+        let count = unsafe { backtrace(buffer.as_mut_ptr(), buffer.len() as std::ffi::c_int) };
+        if count <= 0 {
+            return Vec::new();
+        }
+        buffer[..(count as usize).min(buffer.len())]
+            .iter()
+            .filter_map(|ptr| {
+                let addr = ptr.addr() as u64;
+                (addr != 0).then_some(addr)
+            })
+            .collect()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        // SAFETY: `RtlCaptureStackBackTrace` is exported by kernel32 on Windows.
+        unsafe extern "system" {
+            fn RtlCaptureStackBackTrace(
+                frames_to_skip: u32,
+                frames_to_capture: u32,
+                back_trace: *mut *mut std::ffi::c_void,
+                back_trace_hash: *mut u32,
+            ) -> u16;
+        }
+        let mut buffer = [std::ptr::null_mut(); 64];
+        // SAFETY: `buffer` is valid for `buffer.len()` pointer writes; hash pointer is nullable.
+        let count = unsafe {
+            RtlCaptureStackBackTrace(
+                0,
+                buffer.len() as u32,
+                buffer.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        buffer[..usize::from(count).min(buffer.len())]
+            .iter()
+            .filter_map(|ptr| {
+                let addr = ptr.addr() as u64;
+                (addr != 0).then_some(addr)
+            })
+            .collect()
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_env = "gnu"),
+        target_os = "windows",
+        target_os = "macos"
+    )))]
+    {
+        let anchor = (capture_native_instruction_addresses as *const ()).addr() as u64;
+        if anchor != 0 {
+            vec![anchor]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn build_frame(index: usize, addr: u64, resolver: &ModuleAddressResolver) -> BacktraceFrame {
+    let instruction_addr = format!("0x{addr:x}");
+    match resolver.resolve(addr) {
+        Some(module) if addr >= module.base_addr => {
+            let relative = addr - module.base_addr;
+            BacktraceFrame {
+                index,
+                instruction_addr,
+                module_name: module.name,
+                module_base_addr: format!("0x{:x}", module.base_addr),
+                relative_offset: format!("0x{relative:x}"),
+            }
+        }
+        _ => BacktraceFrame {
+            index,
+            instruction_addr,
+            module_name: String::new(),
+            module_base_addr: "0x0".to_owned(),
+            relative_offset: "0x0".to_owned(),
+        },
+    }
+}
+
+fn capture_current_backtrace_frames(fallback_backtrace_text: Option<&str>) -> Vec<BacktraceFrame> {
+    let resolver = ModuleAddressResolver::capture_current();
+    let native_addrs = capture_native_instruction_addresses();
+    if !native_addrs.is_empty() {
+        return native_addrs
+            .into_iter()
+            .enumerate()
+            .map(|(idx, addr)| build_frame(idx, addr, &resolver))
+            .collect();
+    }
+    if let Some(text) = fallback_backtrace_text {
+        return extract_raw_backtrace_frames_with_resolver(text, &resolver);
+    }
+    Vec::new()
+}
+
+fn extract_raw_backtrace_frames_with_resolver(
+    backtrace_text: &str,
+    resolver: &ModuleAddressResolver,
+) -> Vec<BacktraceFrame> {
     let mut frames = Vec::new();
     for line in backtrace_text.lines() {
         for token in line.split_whitespace() {
@@ -798,19 +1305,20 @@ fn extract_raw_backtrace_frames(backtrace_text: &str) -> Vec<BacktraceFrame> {
                 && !hex.is_empty()
                 && hex.len() <= 16
                 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Ok(addr) = u64::from_str_radix(hex, 16)
             {
-                frames.push(BacktraceFrame {
-                    index: frames.len(),
-                    instruction_addr: format!("0x{}", hex.to_ascii_lowercase()),
-                    module_name: String::new(),
-                    module_base_addr: "0x0".to_owned(),
-                    relative_offset: "0x0".to_owned(),
-                });
+                frames.push(build_frame(frames.len(), addr, resolver));
                 break;
             }
         }
     }
     frames
+}
+
+#[must_use]
+pub fn extract_raw_backtrace_frames(backtrace_text: &str) -> Vec<BacktraceFrame> {
+    let resolver = ModuleAddressResolver::capture_current();
+    extract_raw_backtrace_frames_with_resolver(backtrace_text, &resolver)
 }
 
 fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), CrashBlackboxError> {
@@ -1315,4 +1823,51 @@ fn require_bool(obj: &BTreeMap<String, ParsedJson>, key: &str) -> Result<bool, C
     obj.get(key)
         .and_then(ParsedJson::as_bool)
         .ok_or_else(|| CrashBlackboxError::JsonParse(format!("missing bool field `{key}`")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_proc_maps_computes_module_base_and_relative_offset() {
+        let sample = concat!(
+            "55a000000000-55a000010000 r--p 00000000 08:01 12345 /opt/game/unbound-engine\n",
+            "55a000010000-55a000200000 r-xp 00010000 08:01 12345 /opt/game/unbound-engine\n",
+            "7f1000000000-7f1000028000 r--p 00000000 08:01 99999 /lib/x86_64-linux-gnu/libc.so.6\n",
+            "7f1000028000-7f1000180000 r-xp 00028000 08:01 99999 /lib/x86_64-linux-gnu/libc.so.6\n"
+        );
+        let entries = parse_proc_maps(sample);
+        assert_eq!(entries.len(), 4);
+
+        let exe = resolve_from_linux_maps(&entries, 0x55a0_0005_4321).expect("resolve exe");
+        assert_eq!(exe.name, "unbound-engine");
+        assert_eq!(exe.base_addr, 0x55a0_0000_0000);
+        assert_eq!(0x55a0_0005_4321 - exe.base_addr, 0x5_4321);
+
+        let libc = resolve_from_linux_maps(&entries, 0x7f10_0004_1000).expect("resolve libc");
+        assert_eq!(libc.name, "libc.so.6");
+        assert_eq!(libc.base_addr, 0x7f10_0000_0000);
+        assert_eq!(0x7f10_0004_1000 - libc.base_addr, 0x4_1000);
+
+        assert!(resolve_from_linux_maps(&entries, 0x1000).is_none());
+    }
+
+    #[test]
+    fn capture_current_backtrace_frames_resolves_nonzero_relative_offset() {
+        let frames = capture_current_backtrace_frames(None);
+        assert!(
+            !frames.is_empty(),
+            "expected at least one captured backtrace frame"
+        );
+        let has_resolved = frames.iter().any(|frame| {
+            !frame.module_name.is_empty()
+                && frame.module_base_addr != "0x0"
+                && frame.relative_offset != "0x0"
+        });
+        assert!(
+            has_resolved,
+            "expected at least one frame with resolved module base and non-zero relative offset: {frames:?}"
+        );
+    }
 }

@@ -651,6 +651,11 @@ fn hub_new_generates_run_game_hot_reload_save_hooks_and_valid_smoke_replay() {
     assert!(cargo_toml.contains("name = \"my_first_game\""));
     assert!(cargo_toml.contains("unbound-engine"));
 
+    let cargo_config = fs::read_to_string(project_dir.join(".cargo/config.toml"))
+        .expect("read generated .cargo/config.toml");
+    assert!(cargo_config.contains("[target.'cfg(all(windows, target_env = \"msvc\"))']"));
+    assert!(cargo_config.contains("/STACK:8388608"));
+
     let lib_rs =
         fs::read_to_string(project_dir.join("src/lib.rs")).expect("read generated src/lib.rs");
     assert!(lib_rs.contains("HOT_RELOAD_ASSETS_DIR: &str = \"assets\""));
