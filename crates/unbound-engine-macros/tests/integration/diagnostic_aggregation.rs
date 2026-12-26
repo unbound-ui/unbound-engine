@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,7 +83,7 @@ fn locate_proc_macro_artifact() -> PathBuf {
     for ancestor in exe_dir.ancestors().take(6) {
         collect_macro_candidates(ancestor, prefix, ext, &mut best);
         collect_macro_candidates(&ancestor.join("deps"), prefix, ext, &mut best);
-        if ancestor.file_name().is_some_and(|n| n == "unbound-engine-macros") {
+        if ancestor.file_name() == Some(OsStr::new("unbound-engine-macros")) {
             search_build_pkg_dir(ancestor, prefix, ext, &mut best);
         }
         let pkg_dir = ancestor.join("build").join("unbound-engine-macros");
