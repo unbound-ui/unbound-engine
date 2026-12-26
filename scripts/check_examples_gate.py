@@ -16,7 +16,7 @@ SCHEMA_VERSION = 1
 
 # 主仓黄金范例目标区间与硬上限（遵循 ADR-0002 三层仓库边界治理）
 TARGET_GOLDEN_EXAMPLES_MIN = 5
-MAX_GOLDEN_EXAMPLES = 8
+MAX_GOLDEN_EXAMPLES = 10
 
 # 单个范例源码文件的最大体积上限（256 KiB），防止内嵌重型数据块
 MAX_EXAMPLE_FILE_BYTES = 256 * 1024

@@ -336,6 +336,7 @@ jobs:
           cargo run --release -p unbound-engine --example bullet_hell_stress_slice -- --headless
           cargo run --release -p unbound-engine --example roguelike_dungeon_slice -- --headless
           cargo run --release -p unbound-engine --example tactical_slice -- --headless
+          cargo run --release -p unbound-engine --example physics_rewind_slice -- --headless
 
       - name: 运行资产 Ship Cook 与 Hub 集成测试硬门禁
         env:
