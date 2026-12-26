@@ -4,7 +4,9 @@ use crate::kcc::{
 use crate::layers::TriggerEvent;
 use crate::types::{CollisionEvent, PhysicsConfig, SensorEvent};
 use crate::world::PhysicsWorld;
-use unbound_engine_core::{EngineApp, Plugin, Stage, SystemContext};
+use unbound_engine_core::{EngineApp, EventOverflowPolicy, Plugin, Stage, SystemContext};
+
+pub const DEFAULT_PHYSICS_EVENT_CAPACITY: usize = 4_096;
 
 #[derive(Debug, Default, Clone)]
 pub struct PhysicsPlugin {
@@ -25,9 +27,18 @@ impl Plugin for PhysicsPlugin {
 
     fn build(&self, app: &mut EngineApp) {
         app.insert_resource(PhysicsWorld::new(self.config.clone()));
-        app.register_event::<CollisionEvent>();
-        app.register_event::<SensorEvent>();
-        app.register_event::<TriggerEvent>();
+        app.register_event_with_policy::<CollisionEvent>(
+            Some(DEFAULT_PHYSICS_EVENT_CAPACITY),
+            EventOverflowPolicy::DropOldest,
+        );
+        app.register_event_with_policy::<SensorEvent>(
+            Some(DEFAULT_PHYSICS_EVENT_CAPACITY),
+            EventOverflowPolicy::DropOldest,
+        );
+        app.register_event_with_policy::<TriggerEvent>(
+            Some(DEFAULT_PHYSICS_EVENT_CAPACITY),
+            EventOverflowPolicy::DropOldest,
+        );
         app.add_system_with_order(
             Stage::FixedUpdate,
             0,
@@ -118,4 +129,32 @@ pub fn physics_fixed_step(ctx: &mut SystemContext<'_>) {
 
     physics.sync_to_ecs(ctx.world, ctx.dirty);
     PhysicsWorld::dispatch_events(events, ctx.events);
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+
+    #[test]
+    fn physics_plugin_registers_bounded_event_buses() {
+        let mut app = EngineApp::new();
+        app.add_plugin(PhysicsPlugin::default());
+
+        let collision_cap = app
+            .events()
+            .bus::<CollisionEvent>()
+            .and_then(unbound_engine_core::EventBus::max_capacity);
+        let sensor_cap = app
+            .events()
+            .bus::<SensorEvent>()
+            .and_then(unbound_engine_core::EventBus::max_capacity);
+        let trigger_cap = app
+            .events()
+            .bus::<TriggerEvent>()
+            .and_then(unbound_engine_core::EventBus::max_capacity);
+
+        assert_eq!(collision_cap, Some(DEFAULT_PHYSICS_EVENT_CAPACITY));
+        assert_eq!(sensor_cap, Some(DEFAULT_PHYSICS_EVENT_CAPACITY));
+        assert_eq!(trigger_cap, Some(DEFAULT_PHYSICS_EVENT_CAPACITY));
+    }
 }

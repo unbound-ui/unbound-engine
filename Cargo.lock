@@ -3191,7 +3191,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
  "windows-sys 0.61.2",
@@ -3421,7 +3421,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-core"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=79d5e169e7825c7fed4ceae20f784b3461297031#79d5e169e7825c7fed4ceae20f784b3461297031"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
@@ -3431,7 +3431,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-host"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=79d5e169e7825c7fed4ceae20f784b3461297031#79d5e169e7825c7fed4ceae20f784b3461297031"
 dependencies = [
  "ash",
  "unbound-3d-core",
@@ -3445,7 +3445,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-pipelines"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=79d5e169e7825c7fed4ceae20f784b3461297031#79d5e169e7825c7fed4ceae20f784b3461297031"
 dependencies = [
  "ash",
  "bytemuck",
@@ -3460,7 +3460,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-render"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=79d5e169e7825c7fed4ceae20f784b3461297031#79d5e169e7825c7fed4ceae20f784b3461297031"
 dependencies = [
  "ash",
  "bytemuck",
@@ -3473,7 +3473,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-ui"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=79d5e169e7825c7fed4ceae20f784b3461297031#79d5e169e7825c7fed4ceae20f784b3461297031"
 dependencies = [
  "accesskit",
  "unbound-3d-core",

@@ -715,24 +715,22 @@ impl FlowFieldGrid {
         };
 
         let cell_count = self.cost_field.len();
+        let max_x = self.width.saturating_sub(1);
+        let max_y = self.height.saturating_sub(1);
         let expanded = DirtyRegion {
             min: GridCoord::new(
-                region.min.x.saturating_sub(1),
-                region.min.y.saturating_sub(1),
+                region.min.x.saturating_sub(1).min(max_x),
+                region.min.y.saturating_sub(1).min(max_y),
             ),
             max_inclusive: GridCoord::new(
-                region
-                    .max_inclusive
-                    .x
-                    .saturating_add(1)
-                    .min(self.width.saturating_sub(1)),
-                region
-                    .max_inclusive
-                    .y
-                    .saturating_add(1)
-                    .min(self.height.saturating_sub(1)),
+                region.max_inclusive.x.saturating_add(1).min(max_x),
+                region.max_inclusive.y.saturating_add(1).min(max_y),
             ),
         };
+        if expanded.min.x > expanded.max_inclusive.x || expanded.min.y > expanded.max_inclusive.y {
+            self.rebuild();
+            return true;
+        }
 
         let goal_in_region = self
             .goals
@@ -1298,6 +1296,13 @@ impl TimeMachineParticipant for FlowFieldGrid {
             return Err(reader.err("flow field snapshot cell_size must be positive"));
         }
 
+        let required_field_bytes = cell_count
+            .checked_mul(9)
+            .ok_or_else(|| reader.err("flow field snapshot byte size overflow"))?;
+        if required_field_bytes > reader.remaining() {
+            return Err(reader.err("truncated field arrays in flow field snapshot"));
+        }
+
         let cost_field = reader.read_slice(cell_count)?.to_vec();
         let mut extra_cost_field = Vec::with_capacity(cell_count);
         for _ in 0..cell_count {
@@ -1318,6 +1323,9 @@ impl TimeMachineParticipant for FlowFieldGrid {
         for _ in 0..goals_len {
             let x = reader.read_u32()?;
             let y = reader.read_u32()?;
+            if x >= width || y >= height {
+                return Err(reader.err("flow field snapshot goal coordinate out of bounds"));
+            }
             goals.push(GridCoord::new(x, y));
         }
 
@@ -1326,6 +1334,9 @@ impl TimeMachineParticipant for FlowFieldGrid {
         for _ in 0..resolved_len {
             let x = reader.read_u32()?;
             let y = reader.read_u32()?;
+            if x >= width || y >= height {
+                return Err(reader.err("flow field snapshot resolved goal out of bounds"));
+            }
             resolved_goals.push(GridCoord::new(x, y));
         }
 
@@ -1336,6 +1347,9 @@ impl TimeMachineParticipant for FlowFieldGrid {
             let min_y = reader.read_u32()?;
             let max_x = reader.read_u32()?;
             let max_y = reader.read_u32()?;
+            if min_x > max_x || min_y > max_y || max_x >= width || max_y >= height {
+                return Err(reader.err("flow field snapshot dirty_region out of bounds"));
+            }
             Some(DirtyRegion {
                 min: GridCoord::new(min_x, min_y),
                 max_inclusive: GridCoord::new(max_x, max_y),
@@ -1747,5 +1761,31 @@ mod tests {
         grid.clear_extra_costs();
         assert_eq!(grid.deterministic_hash(), base_det_hash);
         assert_eq!(grid.state_hash(), base_state_hash);
+    }
+
+    #[test]
+    fn decode_snapshot_rejects_truncated_large_grid_and_oob_goals() {
+        let mut grid = FlowFieldGrid::new(4, 4, Vec2::ZERO, 1.0)
+            .unwrap_or_else(|err| panic!("failed to create grid: {err}"));
+
+        // Craft a truncated blob claiming 1024x1024 cells with only header bytes.
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&FLOW_FIELD_SNAPSHOT_MAGIC);
+        truncated.extend_from_slice(&FLOW_FIELD_SNAPSHOT_VERSION.to_le_bytes());
+        truncated.extend_from_slice(&1024_u32.to_le_bytes());
+        truncated.extend_from_slice(&1024_u32.to_le_bytes());
+        truncated.extend_from_slice(&0.0_f32.to_le_bytes());
+        truncated.extend_from_slice(&0.0_f32.to_le_bytes());
+        truncated.extend_from_slice(&1.0_f32.to_le_bytes());
+        assert!(grid.decode_snapshot_blob(&truncated).is_err());
+
+        // Craft a valid 4x4 snapshot, then corrupt its goal coordinate to be out of bounds.
+        grid.set_goals(&[GridCoord::new(2, 2)]);
+        grid.rebuild();
+        let mut blob = grid.encode_snapshot_blob();
+        // Header is 4+4+4+4+12 = 28 bytes; field arrays are 16*9 = 144 bytes; goals_len is 4 bytes.
+        let first_goal_x_offset = 28 + 16 * 9 + 4;
+        blob[first_goal_x_offset..first_goal_x_offset + 4].copy_from_slice(&99_u32.to_le_bytes());
+        assert!(grid.decode_snapshot_blob(&blob).is_err());
     }
 }

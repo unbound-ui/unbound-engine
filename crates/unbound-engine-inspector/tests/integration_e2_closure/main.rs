@@ -12,12 +12,14 @@ use unbound_engine_inspector::{
     AssetBrowserEntry, AssetBrowserFilter, ConfigTableSession, DOCK_CONTENT_ASSET_BROWSER,
     DOCK_CONTENT_TIMELINE, EditorDockLayout, EditorShell, HeadlessCommand, HeadlessInspector,
     HeadlessResponse, InMemoryAssetBrowserDataSource, InspectorComponentRegistry, SceneEditCommand,
-    SceneEditSession, TimelinePlaybackState, ui_property_to_field_value_with_variants,
+    SceneEditError, SceneEditSession, TimelinePlaybackState,
+    ui_property_to_field_value_with_variants,
 };
 use unbound_engine_persist::{
     ComponentData as PersistComponentData, DenseTable, HotReloadOutcome, HotReloadPolicy,
-    PersistResult, PrefabLibrary, PropertyValue as PersistPropertyValue, SceneDocument,
-    SceneHotReloadOutcome, SceneNode, ValidatableDb, ValidationReport, atomic_write_ron_file,
+    PREFAB_SCHEMA_VERSION, PersistResult, PrefabLibrary, PrefabTemplate,
+    PropertyValue as PersistPropertyValue, SceneDocument, SceneHotReloadOutcome, SceneNode,
+    SceneTransform, ValidatableDb, ValidationReport, atomic_write_ron_file,
 };
 use unbound_ui::math::Rect;
 use unbound_ui::widgets::PropertyValue as UiPropertyValue;
@@ -564,5 +566,336 @@ fn p0_3_scene_hot_reload_atomic_save_and_config_table_hot_edit_end_to_end() {
             .get("iron_sword")
             .map(|r| r.damage),
         Some(25)
+    );
+}
+
+#[test]
+fn p1_enum_variant_switch_undo_redo_and_pie_restore_end_to_end() {
+    let (inspector, spawner) = build_unit_registries();
+    let mut app = EngineApp::new();
+
+    let mut doc = SceneDocument::new("e2_p1_enum_pie", "EnumUndoRedoPie");
+    let mut comp = PersistComponentData::new();
+    comp.fields.insert(
+        String::from("move_speed"),
+        PersistPropertyValue::Float(12.5),
+    );
+    comp.fields.insert(
+        String::from("behavior"),
+        PersistPropertyValue::Map(BTreeMap::from([(
+            String::from("$variant"),
+            PersistPropertyValue::String(String::from("Idle")),
+        )])),
+    );
+    comp.fields
+        .insert(String::from("unit_id"), PersistPropertyValue::Uint(77));
+    let mut node = SceneNode::new("unit_1", "Guard");
+    node.components.insert(String::from("UnitConfig"), comp);
+    doc.insert_node(node);
+
+    let mut session =
+        SceneEditSession::new("p1_enum_pie.scene.ron", doc, PrefabLibrary::new()).expect("session");
+    let _ = session
+        .materialize_world(app.world_mut(), &inspector, &spawner)
+        .expect("materialize world");
+
+    let mut shell = EditorShell::new("e2_p1_enum_pie");
+    shell.set_scene_session(session);
+
+    let engage_variant = PersistPropertyValue::Map(BTreeMap::from([
+        (
+            String::from("$variant"),
+            PersistPropertyValue::String(String::from("Engage")),
+        ),
+        (String::from("damage"), PersistPropertyValue::Float(85.0)),
+    ]));
+    let _ = shell
+        .apply_scene_edit(
+            SceneEditCommand::set_component_field(
+                "unit_1",
+                "UnitConfig",
+                "behavior",
+                Some(engage_variant),
+                None,
+            ),
+            app.world_mut(),
+            &inspector,
+            &spawner,
+        )
+        .expect("switch enum variant to Engage");
+
+    let unit_ent = shell
+        .scene_session()
+        .expect("session")
+        .entity_map()
+        .resolve_entity(app.world(), "unit_1")
+        .expect("unit_1 entity");
+    assert_eq!(
+        app.world()
+            .get::<UnitConfig>(unit_ent)
+            .expect("UnitConfig after Engage switch")
+            .behavior,
+        AiBehaviorMode::Engage { damage: 85.0 }
+    );
+
+    let undone = shell
+        .undo_scene_edit(app.world_mut(), &inspector, &spawner)
+        .expect("undo enum variant switch");
+    assert!(undone.is_some());
+    let unit_ent_after_undo = shell
+        .scene_session()
+        .expect("session")
+        .entity_map()
+        .resolve_entity(app.world(), "unit_1")
+        .expect("unit_1 entity after undo");
+    assert_eq!(
+        app.world()
+            .get::<UnitConfig>(unit_ent_after_undo)
+            .expect("UnitConfig after undo")
+            .behavior,
+        AiBehaviorMode::Idle
+    );
+
+    let redone = shell
+        .redo_scene_edit(app.world_mut(), &inspector, &spawner)
+        .expect("redo enum variant switch");
+    assert!(redone.is_some());
+    let unit_ent_after_redo = shell
+        .scene_session()
+        .expect("session")
+        .entity_map()
+        .resolve_entity(app.world(), "unit_1")
+        .expect("unit_1 entity after redo");
+    assert_eq!(
+        app.world()
+            .get::<UnitConfig>(unit_ent_after_redo)
+            .expect("UnitConfig after redo")
+            .behavior,
+        AiBehaviorMode::Engage { damage: 85.0 }
+    );
+
+    let pre_pie_ron = shell
+        .scene_session()
+        .expect("session")
+        .export_canonical_ron()
+        .expect("pre pie ron");
+    let pre_pie_undo_len = shell.scene_session().expect("session").undo_len();
+    assert_eq!(pre_pie_undo_len, 1);
+
+    let mut play_app = shell
+        .enter_pie_session(&app, &inspector, &spawner, &mut [])
+        .expect("enter pie session");
+    assert!(shell.pie.is_playing());
+
+    let blocked = shell.apply_scene_edit(
+        SceneEditCommand::set_component_field(
+            "unit_1",
+            "UnitConfig",
+            "move_speed",
+            Some(PersistPropertyValue::Float(99.0)),
+            None,
+        ),
+        app.world_mut(),
+        &inspector,
+        &spawner,
+    );
+    assert_eq!(blocked, Err(SceneEditError::PieReadOnly));
+
+    for entity in play_app.world().entities_sorted() {
+        if inspector
+            .get_field(play_app.world(), entity, "UnitConfig", "behavior")
+            .is_ok()
+        {
+            let _ = inspector
+                .set_field(
+                    play_app.world_mut(),
+                    entity,
+                    "UnitConfig",
+                    "behavior",
+                    FieldValue::Enum {
+                        variant: "Patrol",
+                        fields: BTreeMap::from([(String::from("0"), FieldValue::F32(14.5))]),
+                    },
+                )
+                .expect("mutate enum variant in play world");
+            let _ = inspector
+                .set_field(
+                    play_app.world_mut(),
+                    entity,
+                    "UnitConfig",
+                    "move_speed",
+                    FieldValue::F32(42.0),
+                )
+                .expect("mutate speed in play world");
+        }
+    }
+
+    let exit_report = shell
+        .exit_pie_session(&mut app, play_app, &inspector, &spawner, &mut [])
+        .expect("exit pie session");
+    assert!(exit_report.is_zero_leak());
+    assert!(!shell.pie.is_playing());
+
+    let post_session = shell.scene_session().expect("session after pie");
+    assert_eq!(
+        post_session
+            .export_canonical_ron()
+            .expect("post pie ron")
+            .digest,
+        pre_pie_ron.digest
+    );
+    assert_eq!(post_session.undo_len(), pre_pie_undo_len);
+
+    let restored_ent = post_session
+        .entity_map()
+        .resolve_entity(app.world(), "unit_1")
+        .expect("restored unit_1 entity");
+    let restored_cfg = app
+        .world()
+        .get::<UnitConfig>(restored_ent)
+        .expect("restored UnitConfig");
+    assert_eq!(
+        restored_cfg.behavior,
+        AiBehaviorMode::Engage { damage: 85.0 }
+    );
+    assert_eq!(restored_cfg.move_speed, 12.5);
+}
+
+#[test]
+fn p1_asset_browser_selected_prefab_instantiates_into_scene_session() {
+    let (inspector, spawner) = build_unit_registries();
+    let mut app = EngineApp::new();
+
+    let mut prefab_root = SceneNode::new("root", "GuardPrefabRoot");
+    let mut comp = PersistComponentData::new();
+    comp.fields.insert(
+        String::from("move_speed"),
+        PersistPropertyValue::Float(16.0),
+    );
+    comp.fields.insert(
+        String::from("behavior"),
+        PersistPropertyValue::Map(BTreeMap::from([
+            (
+                String::from("$variant"),
+                PersistPropertyValue::String(String::from("Patrol")),
+            ),
+            (String::from("0"), PersistPropertyValue::Float(9.5)),
+        ])),
+    );
+    comp.fields
+        .insert(String::from("unit_id"), PersistPropertyValue::Uint(501));
+    prefab_root
+        .components
+        .insert(String::from("UnitConfig"), comp);
+
+    let mut prefabs = PrefabLibrary::new();
+    prefabs.insert(PrefabTemplate {
+        schema_version: PREFAB_SCHEMA_VERSION,
+        id: String::from("prefabs/guard"),
+        name: String::from("Guard"),
+        root_node_id: String::from("root"),
+        nodes: BTreeMap::from([(prefab_root.id.clone(), prefab_root)]),
+        metadata: BTreeMap::new(),
+    });
+
+    let doc = SceneDocument::new("e2_p1_prefab_bridge", "PrefabBridge");
+    let mut session =
+        SceneEditSession::new("p1_prefab_bridge.scene.ron", doc, prefabs).expect("session");
+    let _ = session
+        .materialize_world(app.world_mut(), &inspector, &spawner)
+        .expect("materialize empty scene");
+
+    let mut shell = EditorShell::new("e2_p1_prefab_bridge");
+    shell.set_scene_session(session);
+
+    let mut source = InMemoryAssetBrowserDataSource::new();
+    let uid_prefab = AssetUid::from_bytes([11; 16]);
+    let uid_tex = AssetUid::from_bytes([12; 16]);
+    source.insert(AssetBrowserEntry::new(
+        uid_prefab,
+        AssetKind::Prefab,
+        "prefabs/guard.prefab.ron",
+    ));
+    source.insert(AssetBrowserEntry::new(
+        uid_tex,
+        AssetKind::Texture,
+        "textures/guard.png",
+    ));
+    shell.asset_browser.refresh(&source);
+
+    assert!(shell.asset_browser.select_uid(Some(uid_tex)));
+    let non_prefab_err = shell.instantiate_selected_prefab(
+        "bad_inst",
+        None,
+        SceneTransform::IDENTITY,
+        app.world_mut(),
+        &inspector,
+        &spawner,
+    );
+    assert!(matches!(
+        non_prefab_err,
+        Err(SceneEditError::InvalidArgument { .. })
+    ));
+
+    assert!(shell.asset_browser.select_uid(Some(uid_prefab)));
+    let outcome = shell
+        .instantiate_selected_prefab(
+            "guard_inst_1",
+            None,
+            SceneTransform::from_translation([3.0, 0.0, -2.0]),
+            app.world_mut(),
+            &inspector,
+            &spawner,
+        )
+        .expect("instantiate selected prefab");
+    assert!(
+        outcome
+            .synced_nodes
+            .iter()
+            .any(|node_id| node_id == "guard_inst_1")
+    );
+
+    let inst_ent = shell
+        .scene_session()
+        .expect("session")
+        .entity_map()
+        .resolve_entity(app.world(), "guard_inst_1")
+        .expect("guard_inst_1 entity materialized");
+    let cfg = app
+        .world()
+        .get::<UnitConfig>(inst_ent)
+        .expect("instantiated UnitConfig");
+    assert_eq!(cfg.move_speed, 16.0);
+    assert_eq!(cfg.behavior, AiBehaviorMode::Patrol(9.5));
+    assert_eq!(cfg.unit_id, 501);
+
+    assert!(
+        shell
+            .undo_scene_edit(app.world_mut(), &inspector, &spawner)
+            .expect("undo prefab instantiation")
+            .is_some()
+    );
+    assert!(
+        shell
+            .scene_session()
+            .expect("session")
+            .entity_map()
+            .resolve_entity(app.world(), "guard_inst_1")
+            .is_none()
+    );
+
+    assert!(
+        shell
+            .redo_scene_edit(app.world_mut(), &inspector, &spawner)
+            .expect("redo prefab instantiation")
+            .is_some()
+    );
+    assert!(
+        shell
+            .scene_session()
+            .expect("session")
+            .entity_map()
+            .resolve_entity(app.world(), "guard_inst_1")
+            .is_some()
     );
 }
