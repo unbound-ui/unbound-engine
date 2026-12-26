@@ -1,6 +1,7 @@
 pub mod bisect;
 pub mod diff;
 pub mod error;
+pub mod live_ctl;
 pub mod pie;
 pub mod protocol;
 pub mod registry;
@@ -26,6 +27,17 @@ pub use bisect::{
 };
 pub use diff::{WorldLayerDiff, WorldSummaryDiff, diff_world_summaries};
 pub use error::InspectorError;
+pub use live_ctl::{
+    CTL_METHOD_CAPABILITIES, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_TELEMETRY, CTL_METHOD_PING,
+    CTL_METHOD_SNAPSHOT_HASH, CTL_METHOD_WORLD_INSPECT_ENTITY, CTL_METHOD_WORLD_QUERY_ENTITIES,
+    CTL_METHOD_WORLD_SET_FIELD, CTL_METHOD_WORLD_STEP_TICKS, CTL_METHOD_WORLD_SUMMARY,
+    CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError, CtlErrorCode, CtlRequest,
+    CtlRequestId, CtlResponse, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_STEP_TICKS, FieldUpdatedReply,
+    InMemoryCtlTransport, InputInjectParams, InputInjectReply, InspectEntityParams,
+    LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS, LiveCtlConfig,
+    LiveCtlDispatcher, NdjsonCodec, PerfTelemetryReply, PingReply, SerializedPerfPercentiles,
+    SetFieldParams, SnapshotHashReply, StepTicksParams, WorldSummaryParams, serve_ndjson_stream,
+};
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
     ComponentTypeMask, EntityFilterQuery, EntityQuery, FilteredEntityRecord, FilteredWorldSnapshot,

@@ -1,5 +1,6 @@
 #[cfg(feature = "editor")]
 mod editor_pie_passthrough;
+mod live_ctl;
 mod repro_and_filtering;
 mod timeline_compression_and_export;
 
