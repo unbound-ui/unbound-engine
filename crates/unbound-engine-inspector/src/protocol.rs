@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
+use unbound_3d_render::contract::strategy::ViewportRole;
 use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 use unbound_3d_render::{PassCaptureTarget, RenderDiagnosticsSnapshot, RenderPassStatus};
 use unbound_engine_assets::SerializedFieldValue;
@@ -1499,6 +1500,327 @@ impl R4RenderDiagnosticsSummary {
         }
         if self.scene_snapshot_pass_executed {
             stages.push("Snapshot");
+        }
+        stages
+    }
+}
+
+pub const R5_STENCIL_BIT_RECEIVE_DECALS: u8 = 0x01;
+pub const R5_STENCIL_BIT_STYLIZED_OUTLINE_EXCLUDE: u8 = 0x02;
+pub const R5_STENCIL_BIT_SHADING_MODEL_TAG: u8 = 0x0C;
+pub const R5_STENCIL_BIT_ALL_USED: u8 = R5_STENCIL_BIT_RECEIVE_DECALS
+    | R5_STENCIL_BIT_STYLIZED_OUTLINE_EXCLUDE
+    | R5_STENCIL_BIT_SHADING_MODEL_TAG;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R5StencilBitEntry {
+    pub bit_mask: u8,
+    pub label: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R5StencilBitTableSnapshot {
+    pub enabled: bool,
+    pub active_mask: u8,
+    pub write_group_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decal_receiver_mask: Option<u64>,
+    #[serde(default)]
+    pub entries: Vec<R5StencilBitEntry>,
+}
+
+impl R5StencilBitTableSnapshot {
+    #[must_use]
+    pub fn from_state(
+        enabled: bool,
+        write_group_count: usize,
+        decal_receiver_mask: Option<u64>,
+        decals_active: bool,
+    ) -> Self {
+        let receive_decals_active = enabled && decals_active;
+        let stylized_outline_active = enabled && write_group_count > 0;
+        let shading_model_active = enabled && write_group_count > 0;
+        let entries = vec![
+            R5StencilBitEntry {
+                bit_mask: R5_STENCIL_BIT_RECEIVE_DECALS,
+                label: "ReceiveDecals".to_owned(),
+                active: receive_decals_active,
+            },
+            R5StencilBitEntry {
+                bit_mask: R5_STENCIL_BIT_STYLIZED_OUTLINE_EXCLUDE,
+                label: "StylizedOutlineExclude".to_owned(),
+                active: stylized_outline_active,
+            },
+            R5StencilBitEntry {
+                bit_mask: R5_STENCIL_BIT_SHADING_MODEL_TAG,
+                label: "ShadingModelTag".to_owned(),
+                active: shading_model_active,
+            },
+        ];
+        let active_mask = entries
+            .iter()
+            .filter(|entry| entry.active)
+            .fold(0u8, |acc, entry| acc | entry.bit_mask);
+        Self {
+            enabled,
+            active_mask,
+            write_group_count,
+            decal_receiver_mask,
+            entries,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R5ViewportRoutingDiagnostics {
+    pub viewport_id: u64,
+    pub viewport_role: ViewportRole,
+    pub scene_domain_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_viewport_id: Option<u64>,
+    pub registered_viewports: usize,
+    #[serde(default)]
+    pub published_canvases: Vec<String>,
+    pub last_publish_frame: u64,
+    pub invalidation_count: u64,
+}
+
+impl R5ViewportRoutingDiagnostics {
+    #[must_use]
+    pub const fn role_label(&self) -> &'static str {
+        match self.viewport_role {
+            ViewportRole::Primary => "Primary",
+            ViewportRole::Secondary => "Secondary",
+            ViewportRole::Preview => "Preview",
+        }
+    }
+
+    #[must_use]
+    pub const fn shares_world_state(&self) -> bool {
+        !self.viewport_role.is_preview() && self.registered_viewports > 1
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct R5FeatureStateSnapshot {
+    pub hiz_cull_enabled: bool,
+    pub hiz_cull_revision: u64,
+    pub decal_cluster_enabled: bool,
+    pub decal_max_active: u32,
+    pub decal_cluster_revision: u64,
+    pub ddgi_enabled: bool,
+    pub ddgi_cascade_count: usize,
+    pub ddgi_revision: u64,
+    pub ssgi_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssgi_trace_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssgi_base_source: Option<String>,
+    pub ssgi_ray_count: u32,
+    pub ssgi_revision: u64,
+    pub volumetric_fog_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumetric_fog_tier: Option<String>,
+    pub effective_fog_mode: String,
+    pub volumetric_fog_revision: u64,
+    pub volumetric_cloud_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumetric_cloud_quality: Option<String>,
+    pub volumetric_cloud_revision: u64,
+    pub compute_vfx_enabled: bool,
+    pub compute_vfx_max_particles: u32,
+    pub compute_vfx_revision: u64,
+    #[serde(default)]
+    pub stencil_bit_table: R5StencilBitTableSnapshot,
+    #[serde(default)]
+    pub viewport_routing: R5ViewportRoutingDiagnostics,
+}
+
+impl Default for R5FeatureStateSnapshot {
+    fn default() -> Self {
+        Self {
+            hiz_cull_enabled: false,
+            hiz_cull_revision: 0,
+            decal_cluster_enabled: false,
+            decal_max_active: 0,
+            decal_cluster_revision: 0,
+            ddgi_enabled: false,
+            ddgi_cascade_count: 0,
+            ddgi_revision: 0,
+            ssgi_enabled: false,
+            ssgi_trace_mode: None,
+            ssgi_base_source: None,
+            ssgi_ray_count: 0,
+            ssgi_revision: 0,
+            volumetric_fog_enabled: false,
+            volumetric_fog_tier: None,
+            effective_fog_mode: "AnalyticOnly".to_owned(),
+            volumetric_fog_revision: 0,
+            volumetric_cloud_enabled: false,
+            volumetric_cloud_quality: None,
+            volumetric_cloud_revision: 0,
+            compute_vfx_enabled: false,
+            compute_vfx_max_particles: 0,
+            compute_vfx_revision: 0,
+            stencil_bit_table: R5StencilBitTableSnapshot::from_state(false, 0, None, false),
+            viewport_routing: R5ViewportRoutingDiagnostics::default(),
+        }
+    }
+}
+
+impl R5FeatureStateSnapshot {
+    #[must_use]
+    pub fn active_feature_labels(&self) -> Vec<&'static str> {
+        let mut labels = Vec::new();
+        if self.hiz_cull_enabled {
+            labels.push("HiZ-Cull");
+        }
+        if self.decal_cluster_enabled {
+            labels.push("Decals");
+        }
+        if self.ddgi_enabled {
+            labels.push("DDGI");
+        }
+        if self.ssgi_enabled {
+            labels.push("SSGI");
+        }
+        if self.volumetric_fog_enabled {
+            labels.push("VolumetricFog");
+        }
+        if self.volumetric_cloud_enabled {
+            labels.push("VolumetricCloud");
+        }
+        if self.compute_vfx_enabled {
+            labels.push("ComputeVFX");
+        }
+        labels
+    }
+
+    #[must_use]
+    pub const fn is_any_feature_enabled(&self) -> bool {
+        self.hiz_cull_enabled
+            || self.decal_cluster_enabled
+            || self.ddgi_enabled
+            || self.ssgi_enabled
+            || self.volumetric_fog_enabled
+            || self.volumetric_cloud_enabled
+            || self.compute_vfx_enabled
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct R5RenderDiagnosticsSummary {
+    pub executed_pass_count: u32,
+    pub culled_pass_count: u32,
+    pub hiz_cull_pass_executed: bool,
+    pub decal_pass_executed: bool,
+    pub ddgi_pass_executed: bool,
+    pub ssgi_pass_executed: bool,
+    pub volumetric_fog_pass_executed: bool,
+    pub volumetric_cloud_pass_executed: bool,
+    pub compute_vfx_pass_executed: bool,
+    #[serde(default)]
+    pub active_r5_pass_names: Vec<String>,
+    #[serde(default)]
+    pub feature_state: R5FeatureStateSnapshot,
+}
+
+impl R5RenderDiagnosticsSummary {
+    #[must_use]
+    pub fn from_render_diagnostics_and_state(
+        diag: &RenderDiagnosticsSnapshot,
+        feature_state: R5FeatureStateSnapshot,
+    ) -> Self {
+        let mut active_r5_pass_names = Vec::new();
+        let mut hiz_cull_pass_executed = false;
+        let mut decal_pass_executed = false;
+        let mut ddgi_pass_executed = false;
+        let mut ssgi_pass_executed = false;
+        let mut volumetric_fog_pass_executed = false;
+        let mut volumetric_cloud_pass_executed = false;
+        let mut compute_vfx_pass_executed = false;
+
+        for pass in &diag.passes {
+            if pass.status != RenderPassStatus::Executed {
+                continue;
+            }
+            let lower = pass.name.to_ascii_lowercase();
+            let mut matched = false;
+            if lower.contains("hiz_cull") || lower.contains("occlusion_cull") {
+                hiz_cull_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("decal") {
+                decal_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("ddgi") {
+                ddgi_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("ssgi") {
+                ssgi_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("volumetric_fog") || lower.contains("froxel") {
+                volumetric_fog_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("volumetric_cloud") || lower.contains("cloud") {
+                volumetric_cloud_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("compute_vfx")
+                || lower.contains("gpu_particle")
+                || lower.contains("vfx")
+            {
+                compute_vfx_pass_executed = true;
+                matched = true;
+            }
+            if matched {
+                active_r5_pass_names.push(pass.name.clone());
+            }
+        }
+
+        Self {
+            executed_pass_count: diag.executed_pass_count,
+            culled_pass_count: diag.culled_pass_count,
+            hiz_cull_pass_executed,
+            decal_pass_executed,
+            ddgi_pass_executed,
+            ssgi_pass_executed,
+            volumetric_fog_pass_executed,
+            volumetric_cloud_pass_executed,
+            compute_vfx_pass_executed,
+            active_r5_pass_names,
+            feature_state,
+        }
+    }
+
+    #[must_use]
+    pub fn active_r5_stage_labels(&self) -> Vec<&'static str> {
+        let mut stages = Vec::new();
+        if self.hiz_cull_pass_executed {
+            stages.push("HiZ-Cull");
+        }
+        if self.decal_pass_executed {
+            stages.push("Decals");
+        }
+        if self.ddgi_pass_executed {
+            stages.push("DDGI");
+        }
+        if self.ssgi_pass_executed {
+            stages.push("SSGI");
+        }
+        if self.volumetric_fog_pass_executed {
+            stages.push("VolumetricFog");
+        }
+        if self.volumetric_cloud_pass_executed {
+            stages.push("VolumetricCloud");
+        }
+        if self.compute_vfx_pass_executed {
+            stages.push("ComputeVFX");
         }
         stages
     }

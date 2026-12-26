@@ -15,7 +15,10 @@ use unbound_ui::math::Rect;
 use unbound_ui::widgets::{ControlState, CustomMetric, PerformanceSnapshot, WidgetOutput};
 
 use crate::error::InspectorError;
-use crate::protocol::{R4InspectionViewState, R4RenderDiagnosticsSummary};
+use crate::protocol::{
+    R4InspectionViewState, R4RenderDiagnosticsSummary, R5FeatureStateSnapshot,
+    R5RenderDiagnosticsSummary,
+};
 use crate::registry::{EntitySnapshot, InspectorComponentRegistry};
 
 pub const DEFAULT_TIMING_WINDOW: usize = 60;
@@ -42,6 +45,12 @@ pub const PERF_METRIC_VRAM: &str = "3D VRAM";
 pub const PERF_METRIC_R4_PIPELINE: &str = "3D R4 Pipeline";
 
 pub const PERF_METRIC_R4_INSPECTION: &str = "3D Pass Inspect";
+
+pub const PERF_METRIC_R5_PIPELINE: &str = "3D R5 Pipeline";
+
+pub const PERF_METRIC_R5_FOG_MODE: &str = "3D Fog Mode";
+
+pub const PERF_METRIC_R5_VIEWPORT_ROLE: &str = "3D Viewport Role";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DebugVizToggles {
@@ -199,6 +208,8 @@ pub struct DebugOverlaySummary {
     pub active_inspection: Option<R4InspectionViewState>,
     #[serde(default)]
     pub r4_diagnostics: R4RenderDiagnosticsSummary,
+    #[serde(default)]
+    pub r5_diagnostics: R5RenderDiagnosticsSummary,
 }
 
 #[derive(Debug, Clone)]
@@ -214,6 +225,7 @@ pub struct DebugOverlayState {
     inspection_remap_override: Option<PassChannelRemap>,
     active_inspection: Option<R4InspectionViewState>,
     host_diagnostics: Option<HostDiagnosticsSnapshot>,
+    r5_feature_state: R5FeatureStateSnapshot,
 }
 
 impl Default for DebugOverlayState {
@@ -237,6 +249,7 @@ impl DebugOverlayState {
             inspection_remap_override: None,
             active_inspection: None,
             host_diagnostics: None,
+            r5_feature_state: R5FeatureStateSnapshot::default(),
         }
     }
 
@@ -340,6 +353,8 @@ impl DebugOverlayState {
             self.inspection_mip_level = active.mip_level;
         }
         self.host_diagnostics = Some(host.diagnostics());
+        self.r5_feature_state.viewport_routing.viewport_role = host.viewport_role();
+        self.r5_feature_state.viewport_routing.scene_domain_id = host.scene_domain_id();
     }
 
     pub fn apply_viewport_debug_action(
@@ -492,6 +507,100 @@ impl DebugOverlayState {
     #[must_use]
     pub fn r4_diagnostics_summary(&self) -> R4RenderDiagnosticsSummary {
         R4RenderDiagnosticsSummary::from_render_diagnostics(&self.diagnostics)
+    }
+
+    pub fn set_r5_feature_state(&mut self, state: R5FeatureStateSnapshot) {
+        self.r5_feature_state = state;
+    }
+
+    #[must_use]
+    pub const fn r5_feature_state(&self) -> &R5FeatureStateSnapshot {
+        &self.r5_feature_state
+    }
+
+    pub fn sync_viewport_r5_routing(
+        &mut self,
+        host: &Viewport3DHostController,
+        viewport_id: u64,
+        device_raw: u64,
+    ) {
+        let scene_domain_id = host.scene_domain_id();
+        let domain = host
+            .shared_world_state()
+            .domain_diagnostics(device_raw, scene_domain_id);
+        self.r5_feature_state.viewport_routing.viewport_id = viewport_id;
+        self.r5_feature_state.viewport_routing.viewport_role = host.viewport_role();
+        self.r5_feature_state.viewport_routing.scene_domain_id = scene_domain_id;
+        self.r5_feature_state.viewport_routing.primary_viewport_id = domain.primary_viewport_id;
+        self.r5_feature_state.viewport_routing.registered_viewports = domain.registered_viewports;
+        self.r5_feature_state.viewport_routing.published_canvases = domain.published_canvases;
+        self.r5_feature_state.viewport_routing.last_publish_frame = domain.last_publish_frame;
+        self.r5_feature_state.viewport_routing.invalidation_count = domain.invalidation_count;
+    }
+
+    #[must_use]
+    pub fn r5_diagnostics_summary(&self) -> R5RenderDiagnosticsSummary {
+        R5RenderDiagnosticsSummary::from_render_diagnostics_and_state(
+            &self.diagnostics,
+            self.r5_feature_state.clone(),
+        )
+    }
+
+    #[must_use]
+    pub fn r5_performance_custom_metrics(&self) -> Vec<CustomMetric> {
+        let r5 = self.r5_diagnostics_summary();
+        let stages = r5.active_r5_stage_labels();
+        let configured = r5.feature_state.active_feature_labels();
+        let pipeline_value = if !stages.is_empty() {
+            stages.join(" | ")
+        } else if !configured.is_empty() {
+            configured.join(" | ")
+        } else {
+            "Idle".to_owned()
+        };
+        let routing = &r5.feature_state.viewport_routing;
+        let stencil = &r5.feature_state.stencil_bit_table;
+        vec![
+            CustomMetric::new(PERF_METRIC_R5_PIPELINE, pipeline_value)
+                .with_detail(format!(
+                    "{} passes | stencil 0x{:02X} ({} groups)",
+                    r5.active_r5_pass_names.len(),
+                    stencil.active_mask,
+                    stencil.write_group_count
+                ))
+                .with_group(PERF_METRIC_GROUP_3D),
+            CustomMetric::new(
+                PERF_METRIC_R5_FOG_MODE,
+                r5.feature_state.effective_fog_mode.clone(),
+            )
+            .with_detail(format!(
+                "fog:{} | cloud:{}",
+                r5.feature_state
+                    .volumetric_fog_tier
+                    .as_deref()
+                    .unwrap_or("Off"),
+                r5.feature_state
+                    .volumetric_cloud_quality
+                    .as_deref()
+                    .unwrap_or("Off")
+            ))
+            .with_group(PERF_METRIC_GROUP_3D),
+            CustomMetric::new(
+                PERF_METRIC_R5_VIEWPORT_ROLE,
+                format!(
+                    "{} (domain {})",
+                    routing.role_label(),
+                    routing.scene_domain_id
+                ),
+            )
+            .with_detail(format!(
+                "vp {} | {} viewports | {} shared canvases",
+                routing.viewport_id,
+                routing.registered_viewports,
+                routing.published_canvases.len()
+            ))
+            .with_group(PERF_METRIC_GROUP_3D),
+        ]
     }
 
     #[must_use]
@@ -693,6 +802,7 @@ impl DebugOverlayState {
             viz_toggles: self.viz_toggles,
             active_inspection: self.active_inspection.clone(),
             r4_diagnostics: self.r4_diagnostics_summary(),
+            r5_diagnostics: self.r5_diagnostics_summary(),
         }
     }
 
@@ -707,6 +817,7 @@ impl DebugOverlayState {
         self.inspection_remap_override = None;
         self.active_inspection = None;
         self.host_diagnostics = None;
+        self.r5_feature_state = R5FeatureStateSnapshot::default();
     }
 }
 

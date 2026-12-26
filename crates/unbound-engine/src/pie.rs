@@ -21,8 +21,8 @@ use unbound_engine_persist::SceneScopedPersistentRegistry;
 use unbound_engine_physics::{PhysicsConfig, PhysicsWorld};
 use unbound_engine_render::{
     DebugWireframeQueue, ExtractedCameras, FollowCameraRig, RenderDiagnosticsResource,
-    RetainedR4RenderState, RetainedRenderWorld, SkinMatrixPalette, SpringArmState,
-    TargetLockCameraRig, ViewportBridge, VisibilityPolicy,
+    RetainedR4RenderState, RetainedR5RenderState, RetainedRenderWorld, SkinMatrixPalette,
+    SpringArmState, TargetLockCameraRig, ViewportBridge, VisibilityPolicy,
 };
 use unbound_engine_ui::{UiRuntime, UiRuntimePieSnapshot};
 
@@ -1221,11 +1221,29 @@ impl RenderCameraPieParticipant {
             && self.retained.scene_snapshot_revision() == 0
     }
 
+    #[must_use]
+    pub fn r5_render_state(&self) -> RetainedR5RenderState {
+        self.retained.r5_render_state()
+    }
+
+    #[must_use]
+    pub fn is_r5_clean(&self) -> bool {
+        self.retained.is_r5_empty()
+            && self.retained.hiz_cull_revision() == 0
+            && self.retained.decal_cluster_revision() == 0
+            && self.retained.ddgi_revision() == 0
+            && self.retained.ssgi_revision() == 0
+            && self.retained.volumetric_fog_revision() == 0
+            && self.retained.volumetric_cloud_revision() == 0
+            && self.retained.compute_vfx_revision() == 0
+    }
+
     pub fn reset_pie_state_with_bridge(&mut self, bridge: &ViewportBridge) {
         bridge.reset_incremental_cursor();
         bridge.clear_r1_state();
         bridge.clear_r2_state();
         bridge.clear_r4_state();
+        bridge.clear_r5_state();
         self.retained.reset_for_pie_with_host(bridge.controller());
         self.skin_palette.reset_for_pie();
         self.cameras.reset_for_pie();
@@ -1241,7 +1259,10 @@ impl RenderCameraPieParticipant {
         self.restore_pie_snapshot();
         bridge.reset_incremental_cursor();
         bridge.clear_r4_state();
-        bridge.sync_r4_from_retained(&self.retained)
+        bridge.clear_r5_state();
+        let r4 = bridge.sync_r4_from_retained(&self.retained);
+        let r5 = bridge.sync_r5_from_retained(&self.retained);
+        r4 || r5
     }
 }
 
@@ -1424,6 +1445,16 @@ impl EnginePieParticipants {
     #[must_use]
     pub fn is_r4_clean(&self) -> bool {
         self.render_camera.is_r4_clean()
+    }
+
+    #[must_use]
+    pub fn r5_render_state(&self) -> RetainedR5RenderState {
+        self.render_camera.r5_render_state()
+    }
+
+    #[must_use]
+    pub fn is_r5_clean(&self) -> bool {
+        self.render_camera.is_r5_clean()
     }
 
     #[must_use]

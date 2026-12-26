@@ -15,7 +15,12 @@ use unbound_engine_input::{
 };
 use unbound_engine_physics::{PhysicsWorld, QueryFilterConfig};
 use unbound_engine_render::{
-    CameraObstacleQuery, CameraProjection, RetainedRenderWorld, SpringArmState, ViewportBridge,
+    CameraObstacleQuery, CameraProjection, RetainedRenderWorld, SharedWorldDomainDiagnostics,
+    SharedWorldStatePool, SpringArmState, ViewportBridge, ViewportRole,
+};
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+use unbound_engine_render::{
+    FogMode, GiBaseSource, SsgiTraceMode, VolumetricCloudQuality, VolumetricFogTier,
 };
 use unbound_engine_ui::{UiInputSourceKind, UiRuntime};
 
@@ -932,4 +937,192 @@ pub fn inspect_viewport_hiz_mip(
     mip_level: u32,
 ) -> Result<(), String> {
     overlay.inspect_hiz_mip(pass_name, canvas_name, mip_level, viewport.controller())
+}
+
+pub fn sync_r5_render_state_to_viewport(app: &EngineApp, viewport: &ViewportBridge) -> bool {
+    let Some(retained) = app.resources().get::<RetainedRenderWorld>() else {
+        return false;
+    };
+    viewport.sync_r5_from_retained(retained)
+}
+
+pub fn configure_viewport_role_routing(
+    viewport: &ViewportBridge,
+    role: ViewportRole,
+    scene_domain_id: u64,
+) {
+    viewport.set_viewport_role(role);
+    viewport.set_scene_domain_id(scene_domain_id);
+}
+
+#[must_use]
+pub fn register_viewport_role_in_world_state(
+    viewport: &ViewportBridge,
+    world_state: &SharedWorldStatePool,
+    device_raw: u64,
+    role: ViewportRole,
+    scene_domain_id: u64,
+) -> ViewportRole {
+    configure_viewport_role_routing(viewport, role, scene_domain_id);
+    world_state.register_viewport(device_raw, scene_domain_id, viewport.viewport_id(), role)
+}
+
+pub fn unregister_viewport_from_world_state(
+    viewport: &ViewportBridge,
+    world_state: &SharedWorldStatePool,
+    device_raw: u64,
+) -> Option<unbound_gpu::ViewportId> {
+    world_state.unregister_viewport(device_raw, viewport.viewport_id())
+}
+
+#[must_use]
+pub fn viewport_world_domain_diagnostics(
+    viewport: &ViewportBridge,
+    device_raw: u64,
+) -> SharedWorldDomainDiagnostics {
+    viewport
+        .shared_world_state()
+        .domain_diagnostics(device_raw, viewport.scene_domain_id())
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+fn format_fog_mode(mode: FogMode) -> String {
+    match mode {
+        FogMode::AnalyticOnly => "AnalyticOnly".to_owned(),
+        FogMode::VolumetricOnly => "VolumetricOnly".to_owned(),
+        FogMode::VolumetricWithDistantHeightFog { fog_far } => {
+            format!("VolumetricWithDistantHeightFog({fog_far:.1}m)")
+        }
+    }
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+const fn format_ssgi_trace_mode(mode: SsgiTraceMode) -> &'static str {
+    match mode {
+        SsgiTraceMode::HiZ => "HiZ",
+        SsgiTraceMode::LinearFallback => "LinearFallback",
+    }
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+const fn format_gi_base_source(source: GiBaseSource) -> &'static str {
+    match source {
+        GiBaseSource::Ddgi => "DDGI",
+        GiBaseSource::Sh9Probe => "SH9",
+    }
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+const fn format_volumetric_fog_tier(tier: VolumetricFogTier) -> &'static str {
+    match tier {
+        VolumetricFogTier::LavapipeCi => "LavapipeCi",
+        VolumetricFogTier::Preview => "Preview",
+        VolumetricFogTier::Studio => "Studio",
+        VolumetricFogTier::Ultra => "Ultra",
+    }
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+const fn format_volumetric_cloud_quality(quality: VolumetricCloudQuality) -> &'static str {
+    match quality {
+        VolumetricCloudQuality::LavapipeCi => "LavapipeCi",
+        VolumetricCloudQuality::Preview => "Preview",
+        VolumetricCloudQuality::Studio => "Studio",
+        VolumetricCloudQuality::Ultra => "Ultra",
+    }
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+#[must_use]
+pub fn build_viewport_r5_feature_snapshot(
+    viewport: &ViewportBridge,
+    device_raw: u64,
+) -> unbound_engine_inspector::R5FeatureStateSnapshot {
+    build_viewport_r5_feature_snapshot_with_pool(
+        viewport,
+        viewport.shared_world_state(),
+        device_raw,
+    )
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+#[must_use]
+pub fn build_viewport_r5_feature_snapshot_with_pool(
+    viewport: &ViewportBridge,
+    world_state: &SharedWorldStatePool,
+    device_raw: u64,
+) -> unbound_engine_inspector::R5FeatureStateSnapshot {
+    let r5 = viewport.r5_state();
+    let assembly = viewport.r5_assembly_config();
+    let scene_domain_id = viewport.scene_domain_id();
+    let domain = world_state.domain_diagnostics(device_raw, scene_domain_id);
+    let decal_cluster_enabled = r5.decal_cluster.as_ref().is_some_and(|cfg| cfg.enabled);
+
+    unbound_engine_inspector::R5FeatureStateSnapshot {
+        hiz_cull_enabled: r5.hiz_cull.as_ref().is_some_and(|cfg| cfg.enabled),
+        hiz_cull_revision: r5.hiz_cull_revision,
+        decal_cluster_enabled,
+        decal_max_active: r5
+            .decal_cluster
+            .as_ref()
+            .map_or(0, |cfg| cfg.max_active_decals),
+        decal_cluster_revision: r5.decal_cluster_revision,
+        ddgi_enabled: r5.ddgi.as_ref().is_some_and(|cfg| cfg.enabled),
+        ddgi_cascade_count: r5.ddgi.as_ref().map_or(0, |cfg| cfg.cascades.len()),
+        ddgi_revision: r5.ddgi_revision,
+        ssgi_enabled: r5.ssgi.as_ref().is_some_and(|cfg| cfg.enabled),
+        ssgi_trace_mode: r5
+            .ssgi
+            .as_ref()
+            .map(|cfg| format_ssgi_trace_mode(cfg.trace_mode).to_owned()),
+        ssgi_base_source: r5
+            .ssgi
+            .as_ref()
+            .map(|cfg| format_gi_base_source(cfg.base_source).to_owned()),
+        ssgi_ray_count: r5.ssgi.as_ref().map_or(0, |cfg| cfg.ray_count),
+        ssgi_revision: r5.ssgi_revision,
+        volumetric_fog_enabled: r5.volumetric_fog.as_ref().is_some_and(|cfg| cfg.enabled),
+        volumetric_fog_tier: r5
+            .volumetric_fog
+            .as_ref()
+            .map(|cfg| format_volumetric_fog_tier(cfg.tier).to_owned()),
+        effective_fog_mode: format_fog_mode(r5.effective_fog_mode()),
+        volumetric_fog_revision: r5.volumetric_fog_revision,
+        volumetric_cloud_enabled: r5.volumetric_cloud.as_ref().is_some_and(|cfg| cfg.enabled),
+        volumetric_cloud_quality: r5
+            .volumetric_cloud
+            .as_ref()
+            .map(|cfg| format_volumetric_cloud_quality(cfg.quality).to_owned()),
+        volumetric_cloud_revision: r5.volumetric_cloud_revision,
+        compute_vfx_enabled: r5.compute_vfx.as_ref().is_some_and(|cfg| cfg.enabled),
+        compute_vfx_max_particles: r5.compute_vfx.as_ref().map_or(0, |cfg| cfg.max_particles),
+        compute_vfx_revision: r5.compute_vfx_revision,
+        stencil_bit_table: unbound_engine_inspector::R5StencilBitTableSnapshot::from_state(
+            assembly.stencil_bit_table_enabled,
+            assembly.stencil_write_groups.len(),
+            assembly.decal_receiver_mask.map(|mask| mask.raw()),
+            decal_cluster_enabled,
+        ),
+        viewport_routing: unbound_engine_inspector::R5ViewportRoutingDiagnostics {
+            viewport_id: viewport.viewport_id().raw(),
+            viewport_role: viewport.viewport_role(),
+            scene_domain_id,
+            primary_viewport_id: domain.primary_viewport_id,
+            registered_viewports: domain.registered_viewports,
+            published_canvases: domain.published_canvases,
+            last_publish_frame: domain.last_publish_frame,
+            invalidation_count: domain.invalidation_count,
+        },
+    }
+}
+
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub fn sync_viewport_r5_to_debug_overlay(
+    viewport: &ViewportBridge,
+    device_raw: u64,
+    overlay: &mut unbound_engine_inspector::DebugOverlayState,
+) -> unbound_engine_inspector::R5RenderDiagnosticsSummary {
+    overlay.sync_viewport_debug_panel(viewport.controller());
+    overlay.set_r5_feature_state(build_viewport_r5_feature_snapshot(viewport, device_raw));
+    overlay.r5_diagnostics_summary()
 }

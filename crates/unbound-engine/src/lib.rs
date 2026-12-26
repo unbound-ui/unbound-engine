@@ -30,12 +30,13 @@ pub use assembly::{
     CrashBlackboxHook, DEFAULT_ENGINE_RNG_SEED, FIXED_UPDATE_ANIMATION_SYSTEM_NAME,
     FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME, FIXED_UPDATE_CORE_ORDER_CONTRACT,
     FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_NAME, FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_ORDER,
-    FIXED_UPDATE_PHYSICS_SYSTEM_NAME, StandardEngineConfig, StandardEnginePlugins,
-    assemble_headless_app, assemble_standard_app, compute_animation_layer_hash,
-    compute_ecs_layer_hash, compute_input_layer_hash, compute_layered_world_hash,
-    compute_layered_world_hash_with_ecs, compute_nav_layer_hash, compute_physics_layer_hash,
-    compute_rng_clock_layer_hash, crash_blackbox_record_tick_boundary_system,
-    extract_r4_render_state, has_active_r4_render_state, verify_fixed_update_order_contract,
+    FIXED_UPDATE_PHYSICS_SYSTEM_NAME, R5DefaultSwitches, StandardEngineConfig,
+    StandardEnginePlugins, assemble_headless_app, assemble_standard_app,
+    compute_animation_layer_hash, compute_ecs_layer_hash, compute_input_layer_hash,
+    compute_layered_world_hash, compute_layered_world_hash_with_ecs, compute_nav_layer_hash,
+    compute_physics_layer_hash, compute_rng_clock_layer_hash,
+    crash_blackbox_record_tick_boundary_system, extract_r4_render_state, extract_r5_render_state,
+    has_active_r4_render_state, has_active_r5_render_state, verify_fixed_update_order_contract,
 };
 #[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
 pub use assembly::{
@@ -47,12 +48,17 @@ pub use bridge::{
     AnimEventBridgeState, AnimEventBridgeTable, AnimEventPhaseFilter, BridgeAction,
     INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER, PhysicsCameraObstacleAdapter,
     active_device_to_prompt_glyph_source, active_device_to_ui_input_source, camera_state_view_proj,
-    dispatch_animation_events_system, prompt_glyph_family_tag, resolve_spring_arm_with_physics,
+    configure_viewport_role_routing, dispatch_animation_events_system, prompt_glyph_family_tag,
+    register_viewport_role_in_world_state, resolve_spring_arm_with_physics,
     sync_camera_state_to_ui, sync_input_device_to_ui_system, sync_r4_render_state_to_viewport,
+    sync_r5_render_state_to_viewport, unregister_viewport_from_world_state,
+    viewport_world_domain_diagnostics,
 };
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
 pub use bridge::{
-    inspect_viewport_hiz_mip, inspect_viewport_octahedral_normal, sync_viewport_r4_to_debug_overlay,
+    build_viewport_r5_feature_snapshot, build_viewport_r5_feature_snapshot_with_pool,
+    inspect_viewport_hiz_mip, inspect_viewport_octahedral_normal,
+    sync_viewport_r4_to_debug_overlay, sync_viewport_r5_to_debug_overlay,
 };
 pub use crash_blackbox::{
     BacktraceFrame, CRASH_BUNDLE_DIR_NAME, CRASH_DIAGNOSTIC_FILE_NAME,
@@ -65,10 +71,12 @@ pub use crash_blackbox::{
     default_build_id, extract_raw_backtrace_frames, summarize_input_devices,
 };
 pub use debug_viz::{
-    DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
-    R4DebugVizToggles, Sh9DebugVizConfig, SpringArmDebugVizParams, emit_flow_field_debug_wireframe,
+    DdgiDebugVizConfig, DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams,
+    NavAnimationLinkViz, R4DebugVizToggles, R5DebugVizToggles, Sh9DebugVizConfig,
+    SpringArmDebugVizParams, emit_ddgi_cascade_debug_wireframe, emit_flow_field_debug_wireframe,
     emit_kcc_debug_wireframe, emit_navmesh_debug_wireframe, emit_r4_state_debug_wireframe,
-    emit_sh9_volume_debug_wireframe, emit_spring_arm_debug_wireframe,
+    emit_r5_state_debug_wireframe, emit_sh9_volume_debug_wireframe,
+    emit_spring_arm_debug_wireframe,
 };
 pub use game_host::{
     DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, DEFAULT_GAME_WINDOW_HEIGHT,
@@ -76,9 +84,9 @@ pub use game_host::{
     DEFAULT_GAME_WINDOW_WIDTH, GAME_HOST_CONTROL_CLOSE_KEY, GAME_HOST_CONTROL_DRAG_KEY,
     GAME_HOST_CONTROL_MINIMIZE_KEY, GAME_HOST_CONTROLS_ROOT_KEY, GameCursorMode, GameHostApp,
     GameHostState, GameWindowConfig, GameWindowMode, HoverWindowControlsConfig,
-    HoverWindowControlsState, default_game_crash_dir, default_game_crash_runtime_builder,
-    format_startup_error_diagnostic, install_default_game_crash_runtime, run_game,
-    run_game_with_crash_runtime,
+    HoverWindowControlsState, configure_game_host_viewport_role, default_game_crash_dir,
+    default_game_crash_runtime_builder, format_startup_error_diagnostic,
+    install_default_game_crash_runtime, run_game, run_game_with_crash_runtime,
 };
 #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
 pub use game_host::{
@@ -86,7 +94,10 @@ pub use game_host::{
     parse_live_ctl_addr_env,
 };
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
-pub use game_host::{sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics};
+pub use game_host::{
+    sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics,
+    sync_game_host_r5_debug_overlay, sync_game_host_r5_performance_metrics,
+};
 pub use pie::{
     AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
     CoreRuntimePieParticipant, EnginePieParticipants, GameplayPrimitivesPieParticipant,
@@ -107,15 +118,19 @@ pub use scene_manager::{
 pub mod prelude {
     pub use crate::assembly::{
         CrashBlackboxHook, FIXED_UPDATE_CORE_ORDER_CONTRACT,
-        FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_NAME, StandardEngineConfig, StandardEnginePlugins,
-        assemble_headless_app, assemble_standard_app, compute_layered_world_hash,
-        extract_r4_render_state, has_active_r4_render_state, verify_fixed_update_order_contract,
+        FIXED_UPDATE_CRASH_BLACKBOX_SYSTEM_NAME, R5DefaultSwitches, StandardEngineConfig,
+        StandardEnginePlugins, assemble_headless_app, assemble_standard_app,
+        compute_layered_world_hash, extract_r4_render_state, extract_r5_render_state,
+        has_active_r4_render_state, has_active_r5_render_state, verify_fixed_update_order_contract,
     };
     pub use crate::bridge::{
         ActivePromptGlyphState as BridgeActivePromptGlyphState, AnimEventBridgeState,
         AnimEventBridgeTable, AnimEventPhaseFilter, BridgeAction, PhysicsCameraObstacleAdapter,
-        camera_state_view_proj, resolve_spring_arm_with_physics, sync_camera_state_to_ui,
-        sync_r4_render_state_to_viewport,
+        camera_state_view_proj, configure_viewport_role_routing,
+        register_viewport_role_in_world_state, resolve_spring_arm_with_physics,
+        sync_camera_state_to_ui, sync_r4_render_state_to_viewport,
+        sync_r5_render_state_to_viewport, unregister_viewport_from_world_state,
+        viewport_world_domain_diagnostics,
     };
     pub use crate::crash_blackbox::{
         BacktraceFrame, CRASH_BUNDLE_DIR_NAME, CRASH_DIAGNOSTIC_FILE_NAME,
@@ -128,17 +143,19 @@ pub mod prelude {
         default_build_id, summarize_input_devices,
     };
     pub use crate::debug_viz::{
-        DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
-        R4DebugVizToggles, Sh9DebugVizConfig, SpringArmDebugVizParams,
+        DdgiDebugVizConfig, DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams,
+        NavAnimationLinkViz, R4DebugVizToggles, R5DebugVizToggles, Sh9DebugVizConfig,
+        SpringArmDebugVizParams, emit_ddgi_cascade_debug_wireframe,
         emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe, emit_navmesh_debug_wireframe,
-        emit_r4_state_debug_wireframe, emit_sh9_volume_debug_wireframe,
-        emit_spring_arm_debug_wireframe,
+        emit_r4_state_debug_wireframe, emit_r5_state_debug_wireframe,
+        emit_sh9_volume_debug_wireframe, emit_spring_arm_debug_wireframe,
     };
     pub use crate::game_host::{
         DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, GameCursorMode, GameWindowConfig,
-        GameWindowMode, HoverWindowControlsConfig, default_game_crash_dir,
-        default_game_crash_runtime_builder, format_startup_error_diagnostic,
-        install_default_game_crash_runtime, run_game, run_game_with_crash_runtime,
+        GameWindowMode, HoverWindowControlsConfig, configure_game_host_viewport_role,
+        default_game_crash_dir, default_game_crash_runtime_builder,
+        format_startup_error_diagnostic, install_default_game_crash_runtime, run_game,
+        run_game_with_crash_runtime,
     };
     #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
     pub use crate::game_host::{
@@ -176,13 +193,16 @@ pub mod prelude {
         PieParticipant, SpatialHashGrid, SpatialHashGrid3D, Transform, Vec2, Vec3, World,
     };
     pub use unbound_engine_render::{
-        CameraObstacleQuery, DEFAULT_PBR_STRATEGY_NAME, DefaultPbrConfig, DefaultPbrStrategy,
-        FollowCameraConfig, FollowCameraRig, HiZPyramidSettings, MaterialHandle,
-        OutputColorContract, RenderLayerMask, RenderStrategy, RetainedR4RenderState, SceneRenderer,
-        SceneSnapshotSettings, Sh9IrradianceVolume, ShakePreset, SharedAssetDiagnostics,
-        SharedHostAssetPool, SpringArmConfig, SpringArmState, SsrSettings, StrategyFrameInput,
-        StrategyFramePlan, TaaSettings, ViewportBridge, ViewportBridgeConfig, ViewportFrameCommit,
-        ViewportSyncReport,
+        CameraObstacleQuery, ComputeVfxSettings, DEFAULT_PBR_STRATEGY_NAME, DecalClusterSettings,
+        DefaultPbrConfig, DefaultPbrStrategy, DiffuseGiSettings, FogMode, FollowCameraConfig,
+        FollowCameraRig, HiZOcclusionCullSettings, HiZPyramidSettings, MaterialHandle,
+        OutputColorContract, R5AssemblyConfig, RenderLayerMask, RenderStrategy,
+        RetainedR4RenderState, RetainedR5RenderState, SceneRenderer, SceneSnapshotSettings,
+        Sh9IrradianceVolume, ShakePreset, SharedAssetDiagnostics, SharedHostAssetPool,
+        SharedWorldDomainDiagnostics, SharedWorldStatePool, SpringArmConfig, SpringArmState,
+        SsgiSettings, SsrSettings, StrategyFrameInput, StrategyFramePlan, TaaSettings,
+        ViewportBridge, ViewportBridgeConfig, ViewportFrameCommit, ViewportRole,
+        ViewportSyncReport, VolumetricCloudSettings, VolumetricFogSettings,
     };
     pub use unbound_engine_ui::{InputMapper, LocalePreference};
     pub use unbound_gpu::ViewportId;

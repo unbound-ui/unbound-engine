@@ -17,7 +17,10 @@ use unbound_ui::widgets::{
 use crate::editor::{EditorDockLayout, EditorShell};
 use crate::error::InspectorError;
 use crate::pie::{PieExitReport, PieParticipant, PieState, PieStepOutcome};
-use crate::protocol::{R4InspectionViewState, R4RenderDiagnosticsSummary, compute_app_world_hash};
+use crate::protocol::{
+    R4InspectionViewState, R4RenderDiagnosticsSummary, R5FeatureStateSnapshot,
+    R5RenderDiagnosticsSummary, compute_app_world_hash,
+};
 use crate::registry::{EntitySnapshot, InspectorComponentRegistry};
 #[allow(deprecated)]
 use crate::undo::{FieldEditCommand, MergeKey};
@@ -333,6 +336,15 @@ impl EditorController {
     #[must_use]
     pub fn r4_diagnostics_summary(&self) -> R4RenderDiagnosticsSummary {
         self.shell.r4_diagnostics_summary()
+    }
+
+    pub fn set_r5_feature_state(&mut self, state: R5FeatureStateSnapshot) {
+        self.shell.set_r5_feature_state(state);
+    }
+
+    #[must_use]
+    pub fn r5_diagnostics_summary(&self) -> R5RenderDiagnosticsSummary {
+        self.shell.r5_diagnostics_summary()
     }
 
     #[allow(deprecated)]
