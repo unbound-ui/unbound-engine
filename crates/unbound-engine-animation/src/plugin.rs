@@ -1,14 +1,15 @@
 use glam::Mat4;
 use unbound_engine_core::{
-    DeterministicHasher, DirtyDomain, EngineApp, Entity, GlobalTransform, Plugin, Stage,
-    SystemContext, Transform, World,
+    DeterministicHasher, DirtyDomain, EngineApp, Entity, GlobalTransform, PieParticipant, Plugin,
+    Stage, SystemContext, Transform, World,
 };
 
 use crate::event_track::{AnimEventPayload, AnimNotifyPhase};
-use crate::mixer::{AnimationPlayer, FiredAnimationEvent, LayerBlendMode};
+use crate::mixer::{AnimationPlayer, FiredAnimationEvent, LayerBlendMode, PlaybackMode};
 use crate::pose::{BoneSocketSet, SkeletonPose};
 use crate::root_motion::{RootMotionConfig, RootMotionDelta};
 use crate::skeleton::{BoundsMode, Skeleton};
+use crate::state_machine::{AnimParamValue, AnimStateMachine, AnimStateNode};
 use crate::tween::{MaterialTweenParams, TweenPlayer, TweenTarget, TweenValue};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +39,14 @@ impl EntityAnimationEvent {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct AnimatedSkeletonPieSnapshot {
+    player: AnimationPlayer,
+    pose: SkeletonPose,
+    sockets: BoneSocketSet,
+    last_root_motion: RootMotionDelta,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnimatedSkeleton {
     pub skeleton: Skeleton,
     pub player: AnimationPlayer,
@@ -46,6 +55,9 @@ pub struct AnimatedSkeleton {
     pub bounds_mode: BoundsMode,
     pub root_motion_config: Option<RootMotionConfig>,
     pub last_root_motion: RootMotionDelta,
+    pub state_machine: Option<AnimStateMachine>,
+    pub state_machine_layer: usize,
+    pie_snapshot: Option<Box<AnimatedSkeletonPieSnapshot>>,
 }
 
 impl AnimatedSkeleton {
@@ -60,6 +72,9 @@ impl AnimatedSkeleton {
             bounds_mode: BoundsMode::default(),
             root_motion_config: None,
             last_root_motion: RootMotionDelta::ZERO,
+            state_machine: None,
+            state_machine_layer: 0,
+            pie_snapshot: None,
         }
     }
 
@@ -69,10 +84,74 @@ impl AnimatedSkeleton {
         self
     }
 
+    #[must_use]
+    pub fn with_state_machine(mut self, state_machine: AnimStateMachine) -> Self {
+        self.state_machine = Some(state_machine);
+        self.state_machine_layer = 0;
+        self
+    }
+
+    #[must_use]
+    pub fn with_state_machine_on_layer(
+        mut self,
+        state_machine: AnimStateMachine,
+        layer_index: usize,
+    ) -> Self {
+        self.state_machine = Some(state_machine);
+        self.state_machine_layer = layer_index;
+        self
+    }
+
+    #[must_use]
+    pub const fn state_machine(&self) -> Option<&AnimStateMachine> {
+        self.state_machine.as_ref()
+    }
+
+    pub const fn state_machine_mut(&mut self) -> Option<&mut AnimStateMachine> {
+        self.state_machine.as_mut()
+    }
+
+    #[must_use]
+    pub const fn state_machine_layer(&self) -> usize {
+        self.state_machine_layer
+    }
+
+    pub fn set_state_machine(&mut self, state_machine: Option<AnimStateMachine>) {
+        self.state_machine = state_machine;
+    }
+
+    pub const fn set_state_machine_layer(&mut self, layer_index: usize) {
+        self.state_machine_layer = layer_index;
+    }
+
     pub fn take_root_motion(&mut self) -> RootMotionDelta {
         let delta = self.last_root_motion;
         self.last_root_motion = RootMotionDelta::ZERO;
         delta
+    }
+
+    pub fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(Box::new(AnimatedSkeletonPieSnapshot {
+            player: self.player.clone(),
+            pose: self.pose.clone(),
+            sockets: self.sockets.clone(),
+            last_root_motion: self.last_root_motion,
+        }));
+        if let Some(sm) = self.state_machine.as_mut() {
+            sm.capture_pie_snapshot();
+        }
+    }
+
+    pub fn restore_pie_snapshot(&mut self) {
+        if let Some(snapshot) = self.pie_snapshot.take() {
+            self.player = snapshot.player;
+            self.pose = snapshot.pose;
+            self.sockets = snapshot.sockets;
+            self.last_root_motion = snapshot.last_root_motion;
+        }
+        if let Some(sm) = self.state_machine.as_mut() {
+            sm.restore_pie_snapshot();
+        }
     }
 
     pub fn reset_pie_state(&mut self) {
@@ -85,6 +164,9 @@ impl AnimatedSkeleton {
         self.sockets.reset_runtime();
         let _ = self.sockets.update_all(&self.skeleton, &self.pose);
         self.last_root_motion = RootMotionDelta::ZERO;
+        if let Some(sm) = self.state_machine.as_mut() {
+            sm.reset_pie_state();
+        }
         ended
     }
 }
@@ -109,6 +191,24 @@ impl Plugin for AnimationPlugin {
             "animation_update_interpolate",
             animation_update_interpolate_system,
         );
+    }
+}
+
+pub fn capture_animation_pie_snapshot(world: &mut World) {
+    let anim_entities = world.query_entities_sorted::<&AnimatedSkeleton>();
+    for entity in anim_entities {
+        if let Ok(mut anim) = world.get_mut::<AnimatedSkeleton>(entity) {
+            anim.capture_pie_snapshot();
+        }
+    }
+}
+
+pub fn restore_animation_pie_snapshot(world: &mut World) {
+    let anim_entities = world.query_entities_sorted::<&AnimatedSkeleton>();
+    for entity in anim_entities {
+        if let Ok(mut anim) = world.get_mut::<AnimatedSkeleton>(entity) {
+            anim.restore_pie_snapshot();
+        }
     }
 }
 
@@ -179,6 +279,10 @@ pub fn animation_runtime_state_hash(world: &World) -> u64 {
                     hasher.write_f32(val);
                 }
             }
+            if let Some(sm) = anim.state_machine.as_ref().filter(|sm| !sm.is_empty()) {
+                hasher.write_u64(anim.state_machine_layer as u64);
+                hasher.write_bytes(&sm.state_hash());
+            }
         }
     }
 
@@ -196,6 +300,58 @@ pub fn animation_runtime_state_hash(world: &World) -> u64 {
     }
 
     hasher.finish()
+}
+
+fn resolve_state_node_playback(
+    sm: &AnimStateMachine,
+    node: &AnimStateNode,
+) -> (usize, PlaybackMode, f32) {
+    let mode = if node.looping {
+        PlaybackMode::Loop
+    } else {
+        PlaybackMode::OnceClamp
+    };
+    if let Some((param_name, space)) = &node.blend_space {
+        let param_value = sm
+            .param(param_name)
+            .and_then(AnimParamValue::as_float)
+            .unwrap_or(0.0);
+        let weights = space.evaluate_weights(param_value);
+        if let Some(best) = weights.iter().max_by(|a, b| {
+            a.weight
+                .total_cmp(&b.weight)
+                .then_with(|| b.clip_index.cmp(&a.clip_index))
+        }) {
+            return (best.clip_index, mode, best.speed * node.speed);
+        }
+    }
+    (node.clip_index, mode, node.speed)
+}
+
+fn step_state_machine_into_player(
+    sm: &mut AnimStateMachine,
+    layer_index: usize,
+    dt: f32,
+    player: &mut AnimationPlayer,
+) {
+    if sm.is_empty() {
+        return;
+    }
+    let layer_has_slots = player
+        .layers()
+        .get(layer_index)
+        .is_some_and(|layer| !layer.slots().is_empty());
+    if !layer_has_slots && let Some(current_node) = sm.current_node().cloned() {
+        let (clip_index, mode, speed) = resolve_state_node_playback(sm, &current_node);
+        let _ = player.play(layer_index, clip_index, mode, speed);
+    }
+
+    if let Some(transition) = sm.step(dt)
+        && let Some(target_node) = sm.node(&transition.to).cloned()
+    {
+        let (clip_index, mode, speed) = resolve_state_node_playback(sm, &target_node);
+        let _ = player.crossfade(layer_index, clip_index, transition.duration, mode, speed);
+    }
 }
 
 fn resolve_entity_world_matrix(ctx: &SystemContext<'_>, entity: Entity) -> Mat4 {
@@ -268,8 +424,14 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
                 sockets,
                 root_motion_config,
                 last_root_motion,
+                state_machine,
+                state_machine_layer,
                 ..
             } = &mut *anim;
+
+            if let Some(sm) = state_machine.as_mut() {
+                step_state_machine_into_player(sm, *state_machine_layer, dt, player);
+            }
 
             if let Ok((fired, rm_delta)) = player.step_fixed_with_root_motion(
                 dt,
