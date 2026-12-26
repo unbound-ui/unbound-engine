@@ -218,6 +218,7 @@ impl RenderStrategy for MinimalStylizedCelStrategy {
                     access: PassResourceAccess::DepthStencilWrite,
                 },
             ],
+            buffer_accesses: Vec::new(),
             color_attachments: vec![ColorAttachmentDesc {
                 canvas: cel_hdr_id,
                 load_op: LoadOp::Clear([0.08, 0.11, 0.16, 1.0]),
@@ -257,6 +258,7 @@ impl RenderStrategy for MinimalStylizedCelStrategy {
                     access: PassResourceAccess::DepthStencilRead,
                 },
             ],
+            buffer_accesses: Vec::new(),
             color_attachments: vec![ColorAttachmentDesc {
                 canvas: cel_hdr_id,
                 load_op: LoadOp::Load,
@@ -296,6 +298,7 @@ impl RenderStrategy for MinimalStylizedCelStrategy {
                     access: PassResourceAccess::ColorAttachmentWrite,
                 },
             ],
+            buffer_accesses: Vec::new(),
             color_attachments: vec![ColorAttachmentDesc {
                 canvas: output_id,
                 load_op: LoadOp::Clear([0.0, 0.0, 0.0, 1.0]),

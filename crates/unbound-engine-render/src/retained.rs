@@ -2106,6 +2106,7 @@ fn hash_r2_state(
             AntiAliasingMode::Off => 0u32,
             AntiAliasingMode::Fxaa => 1u32,
             AntiAliasingMode::Smaa => 2u32,
+            AntiAliasingMode::Taa => 3u32,
         };
         hasher.write_u32(mode_code);
         hasher.write_f32(cfg.fxaa_subpixel_quality);

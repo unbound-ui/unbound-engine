@@ -353,6 +353,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
 
 [[package]]
+name = "bit_field"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb2907cc03d08cdb1c6724ad0670ce67c4a71e1c45a6d7635224011714cfc4b1"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -861,6 +867,22 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "exr"
+version = "1.74.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb29d0be702adf92c645d9b2f93472906ba83d400e59f98adb3770ce5c18c2f6"
+dependencies = [
+ "bit_field",
+ "half",
+ "lebe",
+ "miniz_oxide 0.8.9",
+ "multiversion",
+ "rayon-core",
+ "smallvec",
+ "zune-inflate",
 ]
 
 [[package]]
@@ -1585,6 +1607,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "lebe"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1742,6 +1770,28 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "multiversion"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb8a68be21d0755f83bfe47e79b896cc732687cf1903f0e50585e8d6ecc53076"
+dependencies = [
+ "multiversion-macros",
+ "target-features",
+]
+
+[[package]]
+name = "multiversion-macros"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a05e0c3c3e4edaa21d87c645852ed0b0c3663752bcc6ec43353bd6189dce35e1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "target-features",
 ]
 
 [[package]]
@@ -3129,6 +3179,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "target-features"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3365,7 +3421,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-core"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=3ac72a1adc783262b03f751f234510014713129c#3ac72a1adc783262b03f751f234510014713129c"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
@@ -3375,7 +3431,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-host"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=3ac72a1adc783262b03f751f234510014713129c#3ac72a1adc783262b03f751f234510014713129c"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
 dependencies = [
  "ash",
  "unbound-3d-core",
@@ -3389,10 +3445,11 @@ dependencies = [
 [[package]]
 name = "unbound-3d-pipelines"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=3ac72a1adc783262b03f751f234510014713129c#3ac72a1adc783262b03f751f234510014713129c"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
 dependencies = [
  "ash",
  "bytemuck",
+ "exr",
  "glam 0.33.12",
  "serde",
  "serde_json",
@@ -3403,7 +3460,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-render"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=3ac72a1adc783262b03f751f234510014713129c#3ac72a1adc783262b03f751f234510014713129c"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
 dependencies = [
  "ash",
  "bytemuck",
@@ -3416,7 +3473,7 @@ dependencies = [
 [[package]]
 name = "unbound-3d-ui"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=3ac72a1adc783262b03f751f234510014713129c#3ac72a1adc783262b03f751f234510014713129c"
+source = "git+https://github.com/unbound-ui/unbound-3d.git?rev=b0da1a68d6e71bc190bd59281c989dab63394b65#b0da1a68d6e71bc190bd59281c989dab63394b65"
 dependencies = [
  "accesskit",
  "unbound-3d-core",
@@ -4887,6 +4944,15 @@ name = "zune-core"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
+
+[[package]]
+name = "zune-inflate"
+version = "0.2.56"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f41c20b71bae2b388b396e3316503f6f3a02174633e33fa0f8bda9d8ecd3e7e1"
+dependencies = [
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-jpeg"
