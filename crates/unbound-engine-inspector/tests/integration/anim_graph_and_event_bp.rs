@@ -6,7 +6,7 @@ use unbound_engine_inspector::{
     AnimGraphDocument, AnimGraphInspectParams, AnimGraphSetParamParams, AnimGraphStateDoc,
     AnimGraphValidateParams, AnimParamDoc, AnimParamKindDoc, AnimParamValueDoc,
     CTL_METHOD_ANIM_GRAPH_INSPECT, CTL_METHOD_ANIM_GRAPH_SET_PARAM, CTL_METHOD_ANIM_GRAPH_VALIDATE,
-    CTL_METHOD_EVENT_BP_TRACE_TICK, CompareOpDoc, CtlCommand, CtlCommandResult, CtlErrorCode,
+    CTL_METHOD_EVENT_BP_TRACE_TICK, CtlCommand, CtlCommandResult, CtlErrorCode,
     CtlRequest, E_AG_POSE_DAG_CYCLE, E_BP_STATIC_FEEDBACK_LOOP, EventBpTraceTickParams,
     GraphAssetKind, GraphTransitionDoc, HeadlessInspector, LIVE_CTL_SUPPORTED_METHODS,
     LiveAnimGraphState, LiveAnimMachineState, LiveCtlConfig, LiveCtlDispatcher,
@@ -258,7 +258,7 @@ fn live_ctl_supports_all_four_anim_graph_and_event_bp_methods() {
         CTL_METHOD_ANIM_GRAPH_VALIDATE,
         json!({ "ron_source": bp_feedback_ron }),
     );
-    let resp = dispatcher.handle_request(&mut app, &req);
+    let resp = dispatcher.dispatch_request(&mut app, &req);
     assert!(resp.error.is_none());
     let result = resp.result.expect("json result");
     assert_eq!(result["valid"], json!(false));

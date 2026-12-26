@@ -1419,11 +1419,11 @@ fn validate_hub_state_machine<'a>(
         ));
     }
 
-    let empty_states = BTreeMap::new();
+    static EMPTY_STATES: BTreeMap<String, RonValue> = BTreeMap::new();
     let states = sm_fields
         .get("states")
         .and_then(RonValue::as_map)
-        .unwrap_or(&empty_states);
+        .unwrap_or(&EMPTY_STATES);
 
     let entry_state = sm_fields
         .get("entry_state")
