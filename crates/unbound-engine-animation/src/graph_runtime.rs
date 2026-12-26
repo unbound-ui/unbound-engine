@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use glam::{Mat4, Quat, Vec2, Vec3};
-use unbound_engine_core::hash::canonical_f32_bits;
+use unbound_engine_core::canonical_f32_bits;
 use unbound_engine_core::{Blake3Hasher, PieParticipant};
 
 use crate::blend_tree::BlendSampleWeight;

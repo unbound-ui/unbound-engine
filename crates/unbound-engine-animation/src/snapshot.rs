@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
-use unbound_engine_core::hash::canonical_f32_bits;
+use unbound_engine_core::canonical_f32_bits;
 use unbound_engine_core::time_machine::{TimeMachineError, TimeMachineParticipant};
 use unbound_engine_core::{Blake3Hasher, HashLayer, PieParticipant, World};
 
