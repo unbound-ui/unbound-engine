@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::diagnostics::{AssetDiagnostic, format_diagnostics_json};
 use crate::error::AssetError;
 use crate::uid::{AssetKind, AssetUid, normalize_asset_path};
 
@@ -40,12 +41,55 @@ pub struct AssetReloadFailed {
     pub error: AssetError,
 }
 
+impl AssetReloadFailed {
+    #[must_use]
+    pub fn to_diagnostic(&self) -> AssetDiagnostic {
+        AssetDiagnostic::from_reload_failed(self)
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ReloadReport {
     pub reloaded: Vec<AssetReloaded>,
     pub failed: Vec<AssetReloadFailed>,
     pub skipped_unchanged: usize,
     pub retries_scheduled: usize,
+}
+
+impl ReloadReport {
+    #[must_use]
+    pub fn diagnostics(&self) -> Vec<AssetDiagnostic> {
+        AssetDiagnostic::from_reload_report(self)
+    }
+
+    #[must_use]
+    pub fn format_diagnostics_terminal(&self) -> String {
+        let diags = self.diagnostics();
+        if diags.is_empty() {
+            return format!(
+                "Hot Reload OK (reloaded={}, skipped_unchanged={}, retries_scheduled={})",
+                self.reloaded.len(),
+                self.skipped_unchanged,
+                self.retries_scheduled
+            );
+        }
+        let mut lines = vec![format!(
+            "Hot Reload Diagnostics (reloaded={}, failed={}, skipped_unchanged={}, retries_scheduled={})",
+            self.reloaded.len(),
+            self.failed.len(),
+            self.skipped_unchanged,
+            self.retries_scheduled
+        )];
+        for diag in diags {
+            lines.push(diag.format_terminal());
+        }
+        lines.join("\n")
+    }
+
+    #[must_use]
+    pub fn format_diagnostics_json(&self) -> String {
+        format_diagnostics_json(&self.diagnostics(), false)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +154,16 @@ impl ReloadDebounceQueue {
                 retry_count: 0,
             },
         );
+    }
+
+    pub fn enqueue_batch<I, S>(&mut self, raw_paths: I, now_ms: u64)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for path in raw_paths {
+            self.enqueue(path.as_ref(), now_ms);
+        }
     }
 
     pub fn schedule_retry(

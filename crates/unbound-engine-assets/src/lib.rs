@@ -1,4 +1,5 @@
 pub mod dep_graph;
+pub mod diagnostics;
 pub mod error;
 pub mod handle;
 pub mod loader;
@@ -12,6 +13,12 @@ pub mod vfs;
 pub mod virtual_mounts;
 
 pub use dep_graph::{AssetDependencyGraph, ImpactClosure};
+pub use diagnostics::{
+    ASSET_MANIFEST_SCHEMA_VERSION, AssetBundleValidator, AssetDiagnostic, AssetManifest,
+    AssetManifestEntry, AssetValidationOptions, AssetValidationReport, DependencyCycleRecord,
+    DiagnosticCategory, DiagnosticSeverity, MissingReferenceRecord, OrphanAssetRecord,
+    format_diagnostics_json,
+};
 pub use error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
 pub use handle::{Asset, FallbackAsset, Handle, LoadState, UntypedHandle};
 pub use loader::{
