@@ -2079,3 +2079,90 @@ fn write_binding_source_blake3(source: BindingSource, hasher: &mut Blake3Hasher)
         }
     }
 }
+
+impl ActionMap {
+    pub(crate) fn encode_snapshot(&self, w: &mut crate::time_machine::BinWriter) {
+        w.write_usize(self.contexts.len());
+        for (&id, ctx) in &self.contexts {
+            w.write_u32(id.0);
+            w.write_str(&ctx.name);
+            w.write_i32(ctx.priority);
+            w.write_bool(ctx.blocks_lower_contexts);
+            w.write_usize(ctx.bindings.len());
+            for binding in &ctx.bindings {
+                w.write_u32(binding.action.0);
+                w.write_action_kind(binding.kind);
+                w.write_binding_source(binding.source);
+                w.write_f32(binding.deadzone.inner);
+                w.write_f32(binding.deadzone.outer);
+            }
+        }
+    }
+
+    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+        let count = r.read_len()?;
+        let mut contexts = BTreeMap::new();
+        for _ in 0..count {
+            let id = InputContextId(r.read_u32()?);
+            let name = r.read_string()?;
+            let priority = r.read_i32()?;
+            let blocks_lower_contexts = r.read_bool()?;
+            let bcount = r.read_len()?;
+            let mut bindings = Vec::with_capacity(bcount);
+            for _ in 0..bcount {
+                let action = ActionId(r.read_u32()?);
+                let kind = r.read_action_kind()?;
+                let source = r.read_binding_source()?;
+                let inner = r.read_f32()?;
+                let outer = r.read_f32()?;
+                bindings.push(ActionBinding {
+                    action,
+                    kind,
+                    source,
+                    deadzone: DeadzoneConfig { inner, outer },
+                });
+            }
+            contexts.insert(
+                id,
+                InputContext {
+                    id,
+                    name,
+                    priority,
+                    blocks_lower_contexts,
+                    bindings,
+                },
+            );
+        }
+        Ok(Self { contexts })
+    }
+}
+
+impl InputContextStack {
+    pub(crate) fn encode_snapshot(&self, w: &mut crate::time_machine::BinWriter) {
+        w.write_usize(self.active_ids.len());
+        for &id in &self.active_ids {
+            w.write_u32(id.0);
+        }
+        w.write_usize(self.swallowed_until_released.len());
+        for &binding in &self.swallowed_until_released {
+            w.write_digital_binding(binding);
+        }
+    }
+
+    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+        let active_len = r.read_len()?;
+        let mut active_ids = Vec::with_capacity(active_len);
+        for _ in 0..active_len {
+            active_ids.push(InputContextId(r.read_u32()?));
+        }
+        let sw_len = r.read_len()?;
+        let mut swallowed_until_released = BTreeSet::new();
+        for _ in 0..sw_len {
+            swallowed_until_released.insert(r.read_digital_binding()?);
+        }
+        Ok(Self {
+            active_ids,
+            swallowed_until_released,
+        })
+    }
+}

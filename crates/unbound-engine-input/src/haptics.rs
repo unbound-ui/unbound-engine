@@ -958,3 +958,149 @@ fn write_trace_event_blake3(hasher: &mut Blake3Hasher, ev: HapticTraceEvent) {
         }
     }
 }
+
+impl HapticController {
+    pub(crate) fn encode_snapshot(&self, w: &mut crate::time_machine::BinWriter) {
+        w.write_usize(self.max_active_effects);
+        w.write_bool(self.enabled);
+        w.write_f32(self.intensity_scale);
+        w.write_bool(self.recording_enabled);
+        w.write_u64(self.next_seq);
+
+        w.write_usize(self.active_effects.len());
+        for eff in &self.active_effects {
+            w.write_u64(eff.seq);
+            w.write_u64(eff.start_tick);
+            match eff.command.target {
+                HapticTarget::ActiveGamepad => w.write_u8(0),
+                HapticTarget::Gamepad(gid) => {
+                    w.write_u8(1);
+                    w.write_u32(gid.0);
+                }
+                HapticTarget::AllConnected => w.write_u8(2),
+            }
+            w.write_f32(eff.command.strong_magnitude);
+            w.write_f32(eff.command.weak_magnitude);
+            w.write_u32(eff.command.duration_ticks);
+            match eff.command.envelope {
+                RumbleEnvelope::Constant => w.write_u8(0),
+                RumbleEnvelope::LinearDecay => w.write_u8(1),
+                RumbleEnvelope::EaseOutQuad => w.write_u8(2),
+                RumbleEnvelope::Pulse {
+                    on_ticks,
+                    off_ticks,
+                } => {
+                    w.write_u8(3);
+                    w.write_u32(on_ticks);
+                    w.write_u32(off_ticks);
+                }
+            }
+            w.write_u8(eff.command.priority);
+            w.write_opt_u32(eff.command.tag);
+        }
+
+        w.write_usize(self.current_levels.len());
+        for (&gid, &lvl) in &self.current_levels {
+            w.write_u32(gid.0);
+            w.write_f32(lvl.strong);
+            w.write_f32(lvl.weak);
+        }
+
+        w.write_usize(self.last_recorded_levels.len());
+        for (&gid, &lvl) in &self.last_recorded_levels {
+            w.write_u32(gid.0);
+            w.write_f32(lvl.strong);
+            w.write_f32(lvl.weak);
+        }
+
+        let trace_bytes = self.trace.to_bytes();
+        w.write_blob(&trace_bytes);
+        w.write_bool(self.touched);
+    }
+
+    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+        let max_active_effects = r.read_len()?;
+        let enabled = r.read_bool()?;
+        let intensity_scale = r.read_f32()?;
+        let recording_enabled = r.read_bool()?;
+        let next_seq = r.read_u64()?;
+
+        let eff_len = r.read_len()?;
+        let mut active_effects = Vec::with_capacity(eff_len);
+        for _ in 0..eff_len {
+            let seq = r.read_u64()?;
+            let start_tick = r.read_u64()?;
+            let target = match r.read_u8()? {
+                0 => HapticTarget::ActiveGamepad,
+                1 => HapticTarget::Gamepad(GamepadId(r.read_u32()?)),
+                2 => HapticTarget::AllConnected,
+                other => return Err(format!("invalid HapticTarget tag {other}")),
+            };
+            let strong_magnitude = r.read_f32()?;
+            let weak_magnitude = r.read_f32()?;
+            let duration_ticks = r.read_u32()?;
+            let envelope = match r.read_u8()? {
+                0 => RumbleEnvelope::Constant,
+                1 => RumbleEnvelope::LinearDecay,
+                2 => RumbleEnvelope::EaseOutQuad,
+                3 => RumbleEnvelope::Pulse {
+                    on_ticks: r.read_u32()?,
+                    off_ticks: r.read_u32()?,
+                },
+                other => return Err(format!("invalid RumbleEnvelope tag {other}")),
+            };
+            let priority = r.read_u8()?;
+            let tag = r.read_opt_u32()?;
+            active_effects.push(ActiveHapticEffect {
+                seq,
+                start_tick,
+                command: HapticCommand {
+                    target,
+                    strong_magnitude,
+                    weak_magnitude,
+                    duration_ticks,
+                    envelope,
+                    priority,
+                    tag,
+                },
+            });
+        }
+
+        let cur_len = r.read_len()?;
+        let mut current_levels = BTreeMap::new();
+        for _ in 0..cur_len {
+            let gid = GamepadId(r.read_u32()?);
+            let strong = r.read_f32()?;
+            let weak = r.read_f32()?;
+            current_levels.insert(gid, RumbleMotorLevel { strong, weak });
+        }
+
+        let last_len = r.read_len()?;
+        let mut last_recorded_levels = BTreeMap::new();
+        for _ in 0..last_len {
+            let gid = GamepadId(r.read_u32()?);
+            let strong = r.read_f32()?;
+            let weak = r.read_f32()?;
+            last_recorded_levels.insert(gid, RumbleMotorLevel { strong, weak });
+        }
+
+        let trace_bytes = r.read_blob()?;
+        let trace = HapticTrace::from_bytes(trace_bytes)
+            .map_err(|err| format!("failed to decode HapticTrace in input snapshot: {err}"))?;
+        let touched = r.read_bool()?;
+
+        Ok(Self {
+            max_active_effects,
+            enabled,
+            intensity_scale,
+            recording_enabled,
+            next_seq,
+            active_effects,
+            current_levels,
+            last_recorded_levels,
+            trace,
+            backend_handles: BTreeMap::new(),
+            touched,
+        })
+    }
+}

@@ -962,10 +962,15 @@ fn build_starter_main_rs(project_name: &str, crate_ident: &str) -> String {
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use {crate_ident}::{{
-    DEFAULT_SAVE_SLOT, GameState, HOT_RELOAD_ASSETS_DIR, load_checkpoint, open_hot_reload_assets,
-    save_checkpoint,
+    DEFAULT_SAVE_SLOT, FIXED_TICK_HZ, GameState, HOT_RELOAD_ASSETS_DIR, SMOKE_REPLAY_SEED,
+    SMOKE_REPLAY_TICKS, load_checkpoint, open_hot_reload_assets, save_checkpoint,
+}};
+use unbound_engine::assembly::compute_layered_world_hash;
+use unbound_engine::core::{{
+    DeterministicRng, EngineApp, FixedTimestepClock, SimPerfRecorder, Transform, Vec3, hash_to_hex,
 }};
 use unbound_engine::app::Edges;
 use unbound_engine::app::prelude::{{Align, Justify, TextStyle}};
@@ -1165,7 +1170,219 @@ impl Application for StarterGameApp {{
     }}
 }}
 
+const RUNNER_CONTRACT_VERSION: u64 = 1;
+
+struct ContractRunArgs {{
+    scenario: String,
+    seed: u64,
+    ticks: u64,
+    tick_hz: u32,
+    entities: usize,
+}}
+
+fn parse_runner_contract_args(args: &[String]) -> Result<Option<ContractRunArgs>, String> {{
+    let mut contract_version: Option<u64> = None;
+    let mut scenario = String::from("{project_name}");
+    let mut seed = SMOKE_REPLAY_SEED;
+    let mut ticks = SMOKE_REPLAY_TICKS;
+    let mut tick_hz = FIXED_TICK_HZ;
+    let mut entities = 1_usize;
+
+    let mut idx = 0;
+    while idx < args.len() {{
+        let arg = args[idx].as_str();
+        let next_val = |flag: &str, i: usize| -> Result<&str, String> {{
+            args.get(i + 1)
+                .map(String::as_str)
+                .ok_or_else(|| format!("missing value for `{{flag}}`"))
+        }};
+        match arg {{
+            "--contract-version" => {{
+                let raw = next_val(arg, idx)?;
+                contract_version = Some(
+                    raw.parse::<u64>()
+                        .map_err(|err| format!("invalid `--contract-version` `{{raw}}`: {{err}}"))?,
+                );
+                idx += 2;
+            }}
+            "--scenario" => {{
+                scenario = next_val(arg, idx)?.to_owned();
+                idx += 2;
+            }}
+            "--seed" => {{
+                let raw = next_val(arg, idx)?;
+                seed = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid `--seed` `{{raw}}`: {{err}}"))?;
+                idx += 2;
+            }}
+            "--ticks" => {{
+                let raw = next_val(arg, idx)?;
+                ticks = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid `--ticks` `{{raw}}`: {{err}}"))?;
+                idx += 2;
+            }}
+            "--tick-hz" => {{
+                let raw = next_val(arg, idx)?;
+                tick_hz = raw
+                    .parse::<u32>()
+                    .map_err(|err| format!("invalid `--tick-hz` `{{raw}}`: {{err}}"))?;
+                if tick_hz == 0 {{
+                    return Err(String::from("`--tick-hz` must be greater than 0"));
+                }}
+                idx += 2;
+            }}
+            "--entities" => {{
+                let raw = next_val(arg, idx)?;
+                entities = raw
+                    .parse::<usize>()
+                    .map_err(|err| format!("invalid `--entities` `{{raw}}`: {{err}}"))?;
+                idx += 2;
+            }}
+            other => {{
+                if let Some(raw) = other.strip_prefix("--contract-version=") {{
+                    contract_version = Some(
+                        raw.parse::<u64>()
+                            .map_err(|err| format!("invalid `--contract-version` `{{raw}}`: {{err}}"))?,
+                    );
+                }} else if let Some(raw) = other.strip_prefix("--scenario=") {{
+                    scenario = raw.to_owned();
+                }} else if let Some(raw) = other.strip_prefix("--seed=") {{
+                    seed = raw
+                        .parse::<u64>()
+                        .map_err(|err| format!("invalid `--seed` `{{raw}}`: {{err}}"))?;
+                }} else if let Some(raw) = other.strip_prefix("--ticks=") {{
+                    ticks = raw
+                        .parse::<u64>()
+                        .map_err(|err| format!("invalid `--ticks` `{{raw}}`: {{err}}"))?;
+                }} else if let Some(raw) = other.strip_prefix("--tick-hz=") {{
+                    tick_hz = raw
+                        .parse::<u32>()
+                        .map_err(|err| format!("invalid `--tick-hz` `{{raw}}`: {{err}}"))?;
+                    if tick_hz == 0 {{
+                        return Err(String::from("`--tick-hz` must be greater than 0"));
+                    }}
+                }} else if let Some(raw) = other.strip_prefix("--entities=") {{
+                    entities = raw
+                        .parse::<usize>()
+                        .map_err(|err| format!("invalid `--entities` `{{raw}}`: {{err}}"))?;
+                }} else {{
+                    return Err(format!("unknown CLI argument `{{other}}`"));
+                }}
+                idx += 1;
+            }}
+        }}
+    }}
+
+    let Some(version) = contract_version else {{
+        return Ok(None);
+    }};
+    if version != RUNNER_CONTRACT_VERSION {{
+        return Err(format!(
+            "unsupported Runner Contract version {{version}} (expected {{RUNNER_CONTRACT_VERSION}})"
+        ));
+    }}
+    Ok(Some(ContractRunArgs {{
+        scenario,
+        seed,
+        ticks,
+        tick_hz,
+        entities,
+    }}))
+}}
+
+fn escape_json_str(raw: &str) -> String {{
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {{
+        match ch {{
+            '"' => out.push_str("\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }}
+    }}
+    out
+}}
+
+fn run_headless_contract_v1(args: &ContractRunArgs) -> String {{
+    let wall_start = Instant::now();
+    let mut app = EngineApp::with_clock(FixedTimestepClock::new(
+        1.0 / (args.tick_hz.max(1) as f32),
+        0.25,
+    ));
+    app.insert_resource(DeterministicRng::new(args.seed));
+
+    let entity_count = args.entities.max(1);
+    let mut state = GameState::default();
+    let mut spawned = Vec::with_capacity(entity_count);
+    for idx in 0..entity_count {{
+        let tf = Transform::from_translation(Vec3::new((idx as f32) * 0.25, 0.0, 0.0));
+        spawned.push(app.world_mut().spawn((tf,)));
+    }}
+
+    let mut perf = SimPerfRecorder::with_capacity(usize::try_from(args.ticks).unwrap_or(1024).min(4096));
+    for tick in 0..args.ticks {{
+        let tick_start = Instant::now();
+        let move_right = (tick % 60) < 30;
+        state.step(move_right);
+        if let Some(&player) = spawned.first()
+            && let Ok(mut tf) = app.world_mut().get_mut::<Transform>(player)
+        {{
+            *tf = Transform::from_translation(Vec3::new(
+                (state.player_x_mm as f32) * 0.001,
+                (state.player_y_mm as f32) * 0.001,
+                state.score as f32,
+            ));
+        }}
+        app.step_fixed_ticks(1);
+        let step_us = u64::try_from(tick_start.elapsed().as_micros()).unwrap_or(u64::MAX);
+        perf.record_sample_us(step_us);
+    }}
+
+    let layered = compute_layered_world_hash(&app);
+    let pct = perf.percentiles();
+    let wall_elapsed_us = u64::try_from(wall_start.elapsed().as_micros()).unwrap_or(u64::MAX);
+    format!(
+        "{{\"contract_version\":{{}},\"scenario\":\"{{}}\",\"seed\":{{}},\"total_ticks\":{{}},\"survived_ticks\":{{}},\"won\":true,\"assertion_failed\":null,\"final_layered_hash\":{{\"ecs\":\"{{}}\",\"physics\":\"{{}}\",\"nav\":\"{{}}\",\"input\":\"{{}}\",\"rng_clock\":\"{{}}\",\"animation\":\"{{}}\"}},\"final_world_hash_hex\":\"{{}}\",\"p50_us\":{{}},\"p95_us\":{{}},\"p99_us\":{{}},\"max_us\":{{}},\"wall_elapsed_us\":{{}}}}",
+        RUNNER_CONTRACT_VERSION,
+        escape_json_str(&args.scenario),
+        args.seed,
+        args.ticks,
+        args.ticks,
+        hash_to_hex(&layered.ecs_hash),
+        hash_to_hex(&layered.physics_hash),
+        hash_to_hex(&layered.nav_hash),
+        hash_to_hex(&layered.input_hash),
+        hash_to_hex(&layered.rng_clock_hash),
+        hash_to_hex(&layered.animation_hash),
+        hash_to_hex(&layered.world_hash),
+        pct.p50_us,
+        pct.p95_us,
+        pct.p99_us,
+        pct.max_us,
+        wall_elapsed_us,
+    )
+}}
+
 fn main() -> ExitCode {{
+    let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    if !cli_args.is_empty() {{
+        match parse_runner_contract_args(&cli_args) {{
+            Ok(Some(contract_args)) => {{
+                println!("{{}}", run_headless_contract_v1(&contract_args));
+                return ExitCode::SUCCESS;
+            }}
+            Ok(None) => {{}}
+            Err(err) => {{
+                eprintln!("[{project_name}] invalid CLI arguments: {{err}}");
+                return ExitCode::FAILURE;
+            }}
+        }}
+    }}
+
     let config = match GameWindowConfig::new("{project_name}").with_debug_overlay_from_env() {{
         Ok(config) => config,
         Err(err) => {{

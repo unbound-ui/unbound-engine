@@ -498,7 +498,7 @@ impl<'a> StreamCursor<'a> {
     }
 }
 
-const fn key_code_to_u8(code: KeyCode) -> u8 {
+pub(crate) const fn key_code_to_u8(code: KeyCode) -> u8 {
     match code {
         KeyCode::KeyA => 0,
         KeyCode::KeyB => 1,
@@ -566,7 +566,7 @@ const fn key_code_to_u8(code: KeyCode) -> u8 {
     }
 }
 
-const fn key_code_from_u8(raw: u8) -> Option<KeyCode> {
+pub(crate) const fn key_code_from_u8(raw: u8) -> Option<KeyCode> {
     match raw {
         0 => Some(KeyCode::KeyA),
         1 => Some(KeyCode::KeyB),
@@ -635,7 +635,7 @@ const fn key_code_from_u8(raw: u8) -> Option<KeyCode> {
     }
 }
 
-const fn mouse_button_to_u8(btn: MouseButton) -> u8 {
+pub(crate) const fn mouse_button_to_u8(btn: MouseButton) -> u8 {
     match btn {
         MouseButton::Left => 0,
         MouseButton::Right => 1,
@@ -645,7 +645,7 @@ const fn mouse_button_to_u8(btn: MouseButton) -> u8 {
     }
 }
 
-const fn mouse_button_from_u8(raw: u8) -> Option<MouseButton> {
+pub(crate) const fn mouse_button_from_u8(raw: u8) -> Option<MouseButton> {
     match raw {
         0 => Some(MouseButton::Left),
         1 => Some(MouseButton::Right),
@@ -656,7 +656,7 @@ const fn mouse_button_from_u8(raw: u8) -> Option<MouseButton> {
     }
 }
 
-const fn gamepad_button_to_u8(btn: GamepadButton) -> u8 {
+pub(crate) const fn gamepad_button_to_u8(btn: GamepadButton) -> u8 {
     match btn {
         GamepadButton::South => 0,
         GamepadButton::East => 1,
@@ -678,7 +678,7 @@ const fn gamepad_button_to_u8(btn: GamepadButton) -> u8 {
     }
 }
 
-const fn gamepad_button_from_u8(raw: u8) -> Option<GamepadButton> {
+pub(crate) const fn gamepad_button_from_u8(raw: u8) -> Option<GamepadButton> {
     match raw {
         0 => Some(GamepadButton::South),
         1 => Some(GamepadButton::East),
@@ -701,7 +701,7 @@ const fn gamepad_button_from_u8(raw: u8) -> Option<GamepadButton> {
     }
 }
 
-const fn gamepad_axis_to_u8(axis: GamepadAxis) -> u8 {
+pub(crate) const fn gamepad_axis_to_u8(axis: GamepadAxis) -> u8 {
     match axis {
         GamepadAxis::LeftStickX => 0,
         GamepadAxis::LeftStickY => 1,
@@ -714,7 +714,7 @@ const fn gamepad_axis_to_u8(axis: GamepadAxis) -> u8 {
     }
 }
 
-const fn gamepad_axis_from_u8(raw: u8) -> Option<GamepadAxis> {
+pub(crate) const fn gamepad_axis_from_u8(raw: u8) -> Option<GamepadAxis> {
     match raw {
         0 => Some(GamepadAxis::LeftStickX),
         1 => Some(GamepadAxis::LeftStickY),

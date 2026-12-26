@@ -16,7 +16,8 @@ use unbound_engine_inspector::{
     EntityPersistentId, EntitySnapshot, FieldUpdatedReply, FilteredWorldSnapshot,
     HeadlessInspector, InMemoryCtlTransport, InputInjectParams, InputInjectReply,
     InspectEntityParams, InspectorComponentRegistry, LIVE_CTL_JSONRPC_VERSION,
-    LIVE_CTL_PROTOCOL_VERSION, LiveCtlConfig, LiveCtlDispatcher, NdjsonCodec, PerfTelemetryReply,
+    LIVE_CTL_PROTOCOL_VERSION, LiveCtlConfig, LiveCtlDispatcher, LoopbackCtlClient,
+    LoopbackCtlServer, NdjsonCodec, PerfTelemetryReply,
     PingReply, SetFieldParams, SnapshotHashReply, SpatialAabb, StepExecutionReport,
     StepTicksParams, SubsystemHashes, TimeMachineBranchParams, TimeMachineBranchReply,
     TimeMachineDiffParams, TimeMachineDiffReply, TimeMachineDiffStrategy, TimeMachineSeekParams,
@@ -1168,4 +1169,90 @@ fn live_ctl_time_machine_enforces_eviction_budget_and_ndjson_stream_determinism(
         .collect();
     assert_eq!(responses.len(), requests.len());
     assert!(responses.iter().all(CtlResponse::is_ok));
+}
+
+#[test]
+fn loopback_tcp_ndjson_roundtrip_and_nonblocking_pump_work_end_to_end() {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::thread;
+
+    // Non-loopback addresses must be rejected by both server and client.
+    let non_loopback = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 9999));
+    let bind_err = LoopbackCtlServer::bind(non_loopback).expect_err("non-loopback bind must fail");
+    assert_eq!(bind_err.kind, CtlErrorCode::InvalidParams);
+    let conn_err =
+        LoopbackCtlClient::connect(non_loopback).expect_err("non-loopback connect must fail");
+    assert_eq!(conn_err.kind, CtlErrorCode::InvalidParams);
+
+    let (mut app, mut dispatcher, _, _) = build_live_ctl_app();
+    let server = LoopbackCtlServer::bind_ephemeral().expect("bind 127.0.0.1:0");
+    let addr = server.local_addr();
+    assert!(addr.ip().is_loopback());
+    assert_ne!(addr.port(), 0);
+
+    // Idle non-blocking pump must return immediately with 0 requests processed.
+    assert_eq!(
+        server
+            .try_pump_once(&mut dispatcher, &mut app)
+            .expect("idle pump"),
+        0
+    );
+
+    // Spawn server thread to serve a multi-request NDJSON session over loopback TCP.
+    server
+        .set_nonblocking(false)
+        .expect("switch to blocking accept for session test");
+    let handle = thread::spawn(move || {
+        let count = server
+            .accept_and_serve_one(&mut dispatcher, &mut app)
+            .expect("accept and serve loopback client");
+        (count, app.tick())
+    });
+
+    let mut client = LoopbackCtlClient::connect(addr).expect("connect to loopback ctl server");
+    assert_eq!(client.peer_addr(), addr);
+
+    let ping_resp = client
+        .send_command(1_u64, &CtlCommand::Ping)
+        .expect("send ping");
+    assert!(ping_resp.is_ok());
+    let ping: PingReply =
+        serde_json::from_value(ping_resp.result.expect("ping result")).expect("decode ping");
+    assert!(ping.pong);
+    assert_eq!(ping.protocol_version, LIVE_CTL_PROTOCOL_VERSION);
+
+    let step_resp = client
+        .send_command(
+            2_u64,
+            &CtlCommand::WorldStepTicks(StepTicksParams { ticks: 4 }),
+        )
+        .expect("send step_ticks");
+    assert!(step_resp.is_ok());
+    let step: StepExecutionReport =
+        serde_json::from_value(step_resp.result.expect("step result")).expect("decode step");
+    assert_eq!(step.executed_ticks, 4);
+    assert_eq!(step.final_tick, 4);
+
+    let bad_resp = client
+        .send_raw_line("{not valid json")
+        .expect("malformed line still returns JSON-RPC error response");
+    assert!(!bad_resp.is_ok());
+    assert_eq!(
+        bad_resp.error.expect("parse error").kind,
+        CtlErrorCode::ParseError
+    );
+
+    // Connection stays alive after parse error and serves subsequent requests cleanly.
+    let hash_resp = client
+        .send_command("req-hash", &CtlCommand::SnapshotHash)
+        .expect("send snapshot.hash");
+    assert!(hash_resp.is_ok());
+    let snap: SnapshotHashReply =
+        serde_json::from_value(hash_resp.result.expect("hash result")).expect("decode hash");
+    assert_eq!(snap.tick, 4);
+
+    client.close();
+    let (served_count, final_tick) = handle.join().expect("server thread must join cleanly");
+    assert_eq!(served_count, 4);
+    assert_eq!(final_tick, 4);
 }

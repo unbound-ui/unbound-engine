@@ -879,3 +879,144 @@ impl PieParticipant for ChordComboRecognizer {
         hasher.finalize()
     }
 }
+
+impl ChordComboRecognizer {
+    pub(crate) fn encode_snapshot(&self, w: &mut crate::time_machine::BinWriter) {
+        w.write_usize(self.chords.len());
+        for (&id, chord) in &self.chords {
+            w.write_u32(id.0);
+            w.write_usize(chord.actions.len());
+            for &action in &chord.actions {
+                w.write_u32(action.0);
+            }
+            w.write_u64(chord.window_ticks);
+            w.write_i32(chord.priority);
+            w.write_bool(chord.consume_inputs);
+        }
+
+        w.write_usize(self.combos.len());
+        for (&id, rule) in &self.combos {
+            w.write_u32(id.0);
+            w.write_usize(rule.steps.len());
+            for &step in &rule.steps {
+                w.write_u32(step.0);
+            }
+            w.write_u64(rule.max_gap_ticks);
+            w.write_opt_u64(rule.max_total_ticks);
+            w.write_i32(rule.priority);
+            w.write_bool(rule.consume_inputs);
+        }
+
+        w.write_usize(self.history.len());
+        for entry in &self.history {
+            w.write_u64(entry.seq);
+            w.write_u64(entry.sim_tick);
+            w.write_u32(entry.action.0);
+            w.write_bool(entry.consumed);
+            w.write_bool(entry.dispatched_as_single);
+        }
+
+        w.write_usize(self.fired_rules.len());
+        for &(id, tick) in &self.fired_rules {
+            w.write_u32(id.0);
+            w.write_u64(tick);
+        }
+
+        w.write_u64(self.next_seq);
+        w.write_u64(self.buffer_window_ticks);
+        w.write_usize(self.max_history_len);
+        w.write_bool(self.chord_holdback_enabled);
+        w.write_opt_u64(self.last_resolved_tick);
+    }
+
+    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+        let chords_len = r.read_len()?;
+        let mut chords = BTreeMap::new();
+        for _ in 0..chords_len {
+            let id = ComboId(r.read_u32()?);
+            let act_len = r.read_len()?;
+            let mut actions = Vec::with_capacity(act_len);
+            for _ in 0..act_len {
+                actions.push(ActionId(r.read_u32()?));
+            }
+            let window_ticks = r.read_u64()?;
+            let priority = r.read_i32()?;
+            let consume_inputs = r.read_bool()?;
+            chords.insert(
+                id,
+                ChordDefinition {
+                    id,
+                    actions,
+                    window_ticks,
+                    priority,
+                    consume_inputs,
+                },
+            );
+        }
+
+        let combos_len = r.read_len()?;
+        let mut combos = BTreeMap::new();
+        for _ in 0..combos_len {
+            let id = ComboId(r.read_u32()?);
+            let step_len = r.read_len()?;
+            let mut steps = Vec::with_capacity(step_len);
+            for _ in 0..step_len {
+                steps.push(ActionId(r.read_u32()?));
+            }
+            let max_gap_ticks = r.read_u64()?;
+            let max_total_ticks = r.read_opt_u64()?;
+            let priority = r.read_i32()?;
+            let consume_inputs = r.read_bool()?;
+            combos.insert(
+                id,
+                ComboRule {
+                    id,
+                    steps,
+                    max_gap_ticks,
+                    max_total_ticks,
+                    priority,
+                    consume_inputs,
+                },
+            );
+        }
+
+        let hist_len = r.read_len()?;
+        let mut history = Vec::with_capacity(hist_len);
+        for _ in 0..hist_len {
+            history.push(BufferedPressEntry {
+                seq: r.read_u64()?,
+                sim_tick: r.read_u64()?,
+                action: ActionId(r.read_u32()?),
+                consumed: r.read_bool()?,
+                dispatched_as_single: r.read_bool()?,
+            });
+        }
+
+        let fired_len = r.read_len()?;
+        let mut fired_rules = BTreeSet::new();
+        for _ in 0..fired_len {
+            let id = ComboId(r.read_u32()?);
+            let tick = r.read_u64()?;
+            fired_rules.insert((id, tick));
+        }
+
+        let next_seq = r.read_u64()?;
+        let buffer_window_ticks = r.read_u64()?;
+        let max_history_len = r.read_len()?;
+        let chord_holdback_enabled = r.read_bool()?;
+        let last_resolved_tick = r.read_opt_u64()?;
+
+        Ok(Self {
+            chords,
+            combos,
+            history,
+            fired_rules,
+            next_seq,
+            buffer_window_ticks,
+            max_history_len,
+            chord_holdback_enabled,
+            last_resolved_tick,
+            pie_snapshot: None,
+        })
+    }
+}

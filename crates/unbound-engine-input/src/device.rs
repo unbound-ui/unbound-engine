@@ -823,3 +823,199 @@ impl InputDeviceTracker {
         }
     }
 }
+
+fn encode_active_device(dev: ActiveInputDevice, w: &mut crate::time_machine::BinWriter) {
+    match dev {
+        ActiveInputDevice::KeyboardMouse => w.write_u8(0),
+        ActiveInputDevice::Gamepad { id, family } => {
+            w.write_u8(1);
+            w.write_u32(id.0);
+            w.write_u8(family.to_u8());
+        }
+    }
+}
+
+fn decode_active_device(
+    r: &mut crate::time_machine::BinReader<'_>,
+) -> Result<ActiveInputDevice, String> {
+    match r.read_u8()? {
+        0 => Ok(ActiveInputDevice::KeyboardMouse),
+        1 => {
+            let id = GamepadId(r.read_u32()?);
+            let raw_fam = r.read_u8()?;
+            let family = GamepadFamily::from_u8(raw_fam)
+                .ok_or_else(|| format!("invalid GamepadFamily tag {raw_fam}"))?;
+            Ok(ActiveInputDevice::Gamepad { id, family })
+        }
+        other => Err(format!("invalid ActiveInputDevice tag {other}")),
+    }
+}
+
+impl InputDeviceTracker {
+    pub(crate) fn encode_snapshot(&self, w: &mut crate::time_machine::BinWriter) {
+        w.write_f32(self.config.gamepad_axis_threshold);
+        w.write_f32(self.config.mouse_delta_threshold);
+        w.write_u64(self.config.min_switch_interval_ticks);
+        encode_active_device(self.active_device, w);
+        w.write_opt_u64(self.last_switch_tick);
+
+        w.write_usize(self.gamepads.len());
+        for (&gid, info) in &self.gamepads {
+            w.write_u32(gid.0);
+            w.write_str(&info.name);
+            w.write_opt_u16(info.vendor_id);
+            w.write_opt_u16(info.product_id);
+            w.write_u8(info.family.to_u8());
+            w.write_bool(info.connected);
+        }
+
+        w.write_usize(self.disconnected_history.len());
+        for &gid in &self.disconnected_history {
+            w.write_u32(gid.0);
+        }
+
+        w.write_usize(self.lifecycle_events.len());
+        for &ev in &self.lifecycle_events {
+            match ev {
+                GamepadLifecycleEvent::Connected { tick, id, family } => {
+                    w.write_u8(0);
+                    w.write_u64(tick);
+                    w.write_u32(id.0);
+                    w.write_u8(family.to_u8());
+                }
+                GamepadLifecycleEvent::Disconnected {
+                    tick,
+                    id,
+                    family,
+                    cleared_buttons,
+                    cleared_axes,
+                } => {
+                    w.write_u8(1);
+                    w.write_u64(tick);
+                    w.write_u32(id.0);
+                    w.write_u8(family.to_u8());
+                    w.write_u32(cleared_buttons);
+                    w.write_u32(cleared_axes);
+                }
+                GamepadLifecycleEvent::Reconnected { tick, id, family } => {
+                    w.write_u8(2);
+                    w.write_u64(tick);
+                    w.write_u32(id.0);
+                    w.write_u8(family.to_u8());
+                }
+            }
+        }
+
+        w.write_usize(self.device_change_events.len());
+        for &ev in &self.device_change_events {
+            w.write_u64(ev.tick);
+            encode_active_device(ev.previous, w);
+            encode_active_device(ev.current, w);
+        }
+
+        w.write_bool(self.touched);
+    }
+
+    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+        let config = DeviceSwitchConfig {
+            gamepad_axis_threshold: r.read_f32()?,
+            mouse_delta_threshold: r.read_f32()?,
+            min_switch_interval_ticks: r.read_u64()?,
+        };
+        let active_device = decode_active_device(r)?;
+        let last_switch_tick = r.read_opt_u64()?;
+
+        let gp_len = r.read_len()?;
+        let mut gamepads = BTreeMap::new();
+        for _ in 0..gp_len {
+            let id = GamepadId(r.read_u32()?);
+            let name = r.read_string()?;
+            let vendor_id = r.read_opt_u16()?;
+            let product_id = r.read_opt_u16()?;
+            let raw_fam = r.read_u8()?;
+            let family = GamepadFamily::from_u8(raw_fam)
+                .ok_or_else(|| format!("invalid GamepadFamily tag {raw_fam}"))?;
+            let connected = r.read_bool()?;
+            gamepads.insert(
+                id,
+                GamepadInfo {
+                    id,
+                    name,
+                    vendor_id,
+                    product_id,
+                    family,
+                    connected,
+                },
+            );
+        }
+
+        let disc_len = r.read_len()?;
+        let mut disconnected_history = BTreeSet::new();
+        for _ in 0..disc_len {
+            disconnected_history.insert(GamepadId(r.read_u32()?));
+        }
+
+        let lc_len = r.read_len()?;
+        let mut lifecycle_events = Vec::with_capacity(lc_len);
+        for _ in 0..lc_len {
+            let ev = match r.read_u8()? {
+                0 => {
+                    let tick = r.read_u64()?;
+                    let id = GamepadId(r.read_u32()?);
+                    let raw_fam = r.read_u8()?;
+                    let family = GamepadFamily::from_u8(raw_fam)
+                        .ok_or_else(|| format!("invalid GamepadFamily tag {raw_fam}"))?;
+                    GamepadLifecycleEvent::Connected { tick, id, family }
+                }
+                1 => {
+                    let tick = r.read_u64()?;
+                    let id = GamepadId(r.read_u32()?);
+                    let raw_fam = r.read_u8()?;
+                    let family = GamepadFamily::from_u8(raw_fam)
+                        .ok_or_else(|| format!("invalid GamepadFamily tag {raw_fam}"))?;
+                    let cleared_buttons = r.read_u32()?;
+                    let cleared_axes = r.read_u32()?;
+                    GamepadLifecycleEvent::Disconnected {
+                        tick,
+                        id,
+                        family,
+                        cleared_buttons,
+                        cleared_axes,
+                    }
+                }
+                2 => {
+                    let tick = r.read_u64()?;
+                    let id = GamepadId(r.read_u32()?);
+                    let raw_fam = r.read_u8()?;
+                    let family = GamepadFamily::from_u8(raw_fam)
+                        .ok_or_else(|| format!("invalid GamepadFamily tag {raw_fam}"))?;
+                    GamepadLifecycleEvent::Reconnected { tick, id, family }
+                }
+                other => return Err(format!("invalid GamepadLifecycleEvent tag {other}")),
+            };
+            lifecycle_events.push(ev);
+        }
+
+        let chg_len = r.read_len()?;
+        let mut device_change_events = Vec::with_capacity(chg_len);
+        for _ in 0..chg_len {
+            device_change_events.push(ActiveDeviceChangedEvent {
+                tick: r.read_u64()?,
+                previous: decode_active_device(r)?,
+                current: decode_active_device(r)?,
+            });
+        }
+
+        let touched = r.read_bool()?;
+        Ok(Self {
+            config,
+            active_device,
+            last_switch_tick,
+            gamepads,
+            disconnected_history,
+            lifecycle_events,
+            device_change_events,
+            touched,
+        })
+    }
+}

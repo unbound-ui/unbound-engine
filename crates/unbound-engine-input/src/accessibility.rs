@@ -718,3 +718,167 @@ mod tests {
         assert_eq!(cardinal.y.to_bits(), 0.0_f32.to_bits());
     }
 }
+
+fn encode_stick_response_config(cfg: &StickResponseConfig, w: &mut crate::time_machine::BinWriter) {
+    match cfg.deadzone {
+        DeadzonePreset::None => w.write_u8(0),
+        DeadzonePreset::Precise => w.write_u8(1),
+        DeadzonePreset::Standard => w.write_u8(2),
+        DeadzonePreset::Relaxed => w.write_u8(3),
+        DeadzonePreset::AxialStandard => w.write_u8(4),
+        DeadzonePreset::AxialRelaxed => w.write_u8(5),
+        DeadzonePreset::Custom {
+            shape,
+            inner,
+            outer,
+        } => {
+            w.write_u8(6);
+            w.write_u8(shape.to_u8());
+            w.write_f32(inner);
+            w.write_f32(outer);
+        }
+    }
+    w.write_u8(cfg.curve.to_u8());
+    w.write_f32(cfg.sensitivity);
+    w.write_bool(cfg.invert_x);
+    w.write_bool(cfg.invert_y);
+}
+
+fn decode_stick_response_config(
+    r: &mut crate::time_machine::BinReader<'_>,
+) -> Result<StickResponseConfig, String> {
+    let deadzone = match r.read_u8()? {
+        0 => DeadzonePreset::None,
+        1 => DeadzonePreset::Precise,
+        2 => DeadzonePreset::Standard,
+        3 => DeadzonePreset::Relaxed,
+        4 => DeadzonePreset::AxialStandard,
+        5 => DeadzonePreset::AxialRelaxed,
+        6 => {
+            let shape = match r.read_u8()? {
+                0 => DeadzoneShape::Radial,
+                1 => DeadzoneShape::Axial,
+                other => return Err(format!("invalid DeadzoneShape tag {other}")),
+            };
+            let inner = r.read_f32()?;
+            let outer = r.read_f32()?;
+            DeadzonePreset::Custom {
+                shape,
+                inner,
+                outer,
+            }
+        }
+        other => return Err(format!("invalid DeadzonePreset tag {other}")),
+    };
+    let curve = match r.read_u8()? {
+        0 => ResponseCurve::Linear,
+        1 => ResponseCurve::Quadratic,
+        2 => ResponseCurve::Cubic,
+        3 => ResponseCurve::SCurve,
+        other => return Err(format!("invalid ResponseCurve tag {other}")),
+    };
+    let sensitivity = r.read_f32()?;
+    let invert_x = r.read_bool()?;
+    let invert_y = r.read_bool()?;
+    Ok(StickResponseConfig {
+        deadzone,
+        curve,
+        sensitivity,
+        invert_x,
+        invert_y,
+    })
+}
+
+impl InputAccessibilityLayer {
+    pub(crate) fn encode_snapshot(&self, w: &mut crate::time_machine::BinWriter) {
+        w.write_usize(self.hold_to_toggle.len());
+        for (&action, rule) in &self.hold_to_toggle {
+            w.write_u32(action.0);
+            w.write_bool(rule.enabled);
+            w.write_u8(rule.focus_policy.to_u8());
+        }
+
+        w.write_usize(self.latched_toggles.len());
+        for &action in &self.latched_toggles {
+            w.write_u32(action.0);
+        }
+
+        w.write_usize(self.axis_1d_curves.len());
+        for (&action, cfg) in &self.axis_1d_curves {
+            w.write_u32(action.0);
+            encode_stick_response_config(cfg, w);
+        }
+
+        w.write_usize(self.axis_2d_curves.len());
+        for (&action, cfg) in &self.axis_2d_curves {
+            w.write_u32(action.0);
+            encode_stick_response_config(cfg, w);
+        }
+
+        match &self.default_stick_curve {
+            None => w.write_u8(0),
+            Some(cfg) => {
+                w.write_u8(1);
+                encode_stick_response_config(cfg, w);
+            }
+        }
+    }
+
+    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+        let toggle_len = r.read_len()?;
+        let mut hold_to_toggle = BTreeMap::new();
+        for _ in 0..toggle_len {
+            let action = ActionId(r.read_u32()?);
+            let enabled = r.read_bool()?;
+            let focus_policy = match r.read_u8()? {
+                0 => ToggleFocusPolicy::ReleaseOnFocusLoss,
+                1 => ToggleFocusPolicy::PreserveOnFocusLoss,
+                other => return Err(format!("invalid ToggleFocusPolicy tag {other}")),
+            };
+            hold_to_toggle.insert(
+                action,
+                HoldToToggleRule {
+                    enabled,
+                    focus_policy,
+                },
+            );
+        }
+
+        let latched_len = r.read_len()?;
+        let mut latched_toggles = BTreeSet::new();
+        for _ in 0..latched_len {
+            latched_toggles.insert(ActionId(r.read_u32()?));
+        }
+
+        let c1_len = r.read_len()?;
+        let mut axis_1d_curves = BTreeMap::new();
+        for _ in 0..c1_len {
+            let action = ActionId(r.read_u32()?);
+            let cfg = decode_stick_response_config(r)?;
+            axis_1d_curves.insert(action, cfg);
+        }
+
+        let c2_len = r.read_len()?;
+        let mut axis_2d_curves = BTreeMap::new();
+        for _ in 0..c2_len {
+            let action = ActionId(r.read_u32()?);
+            let cfg = decode_stick_response_config(r)?;
+            axis_2d_curves.insert(action, cfg);
+        }
+
+        let default_stick_curve = match r.read_u8()? {
+            0 => None,
+            1 => Some(decode_stick_response_config(r)?),
+            other => return Err(format!("invalid Option<StickResponseConfig> tag {other}")),
+        };
+
+        Ok(Self {
+            hold_to_toggle,
+            latched_toggles,
+            axis_1d_curves,
+            axis_2d_curves,
+            default_stick_curve,
+            pie_snapshot: None,
+        })
+    }
+}

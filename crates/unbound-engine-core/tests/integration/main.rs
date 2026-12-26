@@ -585,18 +585,37 @@ fn spatial_hash_grids_reclaim_empty_buckets_during_long_range_roaming() {
     assert_eq!(grid3d.bucket_count(), 0);
 }
 
+fn collect_rs_files_recursively(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .expect("core src dir must be readable")
+        .map(|entry| entry.expect("dir entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_rs_files_recursively(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
 #[test]
 fn core_sources_have_zero_hashmap_wallclock_or_gpu_dependencies() {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let entries = fs::read_dir(&src_dir).expect("core src dir must be readable");
+    let mut rs_files = Vec::new();
+    collect_rs_files_recursively(&src_dir, &mut rs_files);
+
     let mut checked = 0_usize;
-    for entry in entries {
-        let entry = entry.expect("dir entry");
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
+    let mut audited_time_machine = false;
+    for path in &rs_files {
+        if path
+            .components()
+            .any(|component| component.as_os_str() == "time_machine")
+        {
+            audited_time_machine = true;
         }
-        let content = fs::read_to_string(&path).expect("rs file must be readable");
+        let content = fs::read_to_string(path).expect("rs file must be readable");
         let code_only: String = content
             .lines()
             .filter(|line| {
@@ -624,7 +643,11 @@ fn core_sources_have_zero_hashmap_wallclock_or_gpu_dependencies() {
         }
         checked += 1;
     }
-    assert!(checked >= 10, "expected core source files to be audited");
+    assert!(checked >= 15, "expected core source files to be audited");
+    assert!(
+        audited_time_machine,
+        "recursive determinism audit must include src/time_machine/**"
+    );
 }
 
 #[test]

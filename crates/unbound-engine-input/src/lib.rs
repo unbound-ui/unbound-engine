@@ -12,6 +12,7 @@ pub mod queue;
 pub mod remap_profile;
 pub mod replay;
 pub mod replay_codec;
+pub mod time_machine;
 pub mod types;
 
 pub use accessibility::{
@@ -67,6 +68,7 @@ pub use replay_codec::{
     INPUT_STREAM_MAGIC, INPUT_STREAM_VERSION, InputReplayCodec, InputStreamHeader,
     MAX_INPUT_STREAM_EVENTS, TickInputEvent,
 };
+pub use time_machine::{INPUT_SNAPSHOT_MAGIC, INPUT_SNAPSHOT_VERSION};
 pub use types::{
     ActionId, ActionSnapshot, ActionValue, AnalogDeadzoneConfig, DeadzoneConfig, DigitalState,
     GamepadAxis, GamepadButton, GamepadId, InputSourceKind, KeyCode, MouseButton,

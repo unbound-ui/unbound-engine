@@ -775,3 +775,251 @@ impl InputSource for ScriptedInputSource {
         carried
     }
 }
+
+impl PendingInputQueue {
+    pub(crate) fn encode_snapshot(&self, w: &mut crate::time_machine::BinWriter) {
+        w.write_usize(self.pending.len());
+        for &ev in &self.pending {
+            match ev {
+                RawInputEvent::Key { code, pressed } => {
+                    w.write_u8(0);
+                    w.write_key_code(code);
+                    w.write_bool(pressed);
+                }
+                RawInputEvent::MouseButton { button, pressed } => {
+                    w.write_u8(1);
+                    w.write_mouse_button(button);
+                    w.write_bool(pressed);
+                }
+                RawInputEvent::MouseDelta { delta } => {
+                    w.write_u8(2);
+                    w.write_vec2(delta);
+                }
+                RawInputEvent::GamepadConnected { id } => {
+                    w.write_u8(3);
+                    w.write_u32(id.0);
+                }
+                RawInputEvent::GamepadDisconnected { id } => {
+                    w.write_u8(4);
+                    w.write_u32(id.0);
+                }
+                RawInputEvent::GamepadButton {
+                    id,
+                    button,
+                    pressed,
+                } => {
+                    w.write_u8(5);
+                    w.write_u32(id.0);
+                    w.write_gamepad_button(button);
+                    w.write_bool(pressed);
+                }
+                RawInputEvent::GamepadAxis { id, axis, value } => {
+                    w.write_u8(6);
+                    w.write_u32(id.0);
+                    w.write_gamepad_axis(axis);
+                    w.write_f32(value);
+                }
+                RawInputEvent::WindowFocusChanged { focused } => {
+                    w.write_u8(7);
+                    w.write_bool(focused);
+                }
+            }
+        }
+
+        w.write_usize(self.held_keys.len());
+        for &code in &self.held_keys {
+            w.write_key_code(code);
+        }
+
+        w.write_usize(self.held_mouse.len());
+        for &btn in &self.held_mouse {
+            w.write_mouse_button(btn);
+        }
+
+        w.write_usize(self.held_gamepad_buttons.len());
+        for (&(gid, btn), &pressed) in &self.held_gamepad_buttons {
+            w.write_u32(gid.0);
+            w.write_gamepad_button(btn);
+            w.write_bool(pressed);
+        }
+
+        w.write_usize(self.gamepad_axes.len());
+        for (&(gid, axis), &val) in &self.gamepad_axes {
+            w.write_u32(gid.0);
+            w.write_gamepad_axis(axis);
+            w.write_f32(val);
+        }
+
+        w.write_vec2(self.mouse_delta_accum);
+        w.write_u8(self.active_source.to_u8());
+        w.write_bool(self.last_tick_lost_focus);
+
+        w.write_usize(self.last_tick_observations.len());
+        for &obs in &self.last_tick_observations {
+            match obs {
+                TickDeviceObservation::KeyboardOrMouseDiscrete => w.write_u8(0),
+                TickDeviceObservation::MouseDelta(delta) => {
+                    w.write_u8(1);
+                    w.write_vec2(delta);
+                }
+                TickDeviceObservation::GamepadConnected(id) => {
+                    w.write_u8(2);
+                    w.write_u32(id.0);
+                }
+                TickDeviceObservation::GamepadDisconnected {
+                    id,
+                    cleared_buttons,
+                    cleared_axes,
+                } => {
+                    w.write_u8(3);
+                    w.write_u32(id.0);
+                    w.write_u32(cleared_buttons);
+                    w.write_u32(cleared_axes);
+                }
+                TickDeviceObservation::GamepadButton(id) => {
+                    w.write_u8(4);
+                    w.write_u32(id.0);
+                }
+                TickDeviceObservation::GamepadAxis { id, value } => {
+                    w.write_u8(5);
+                    w.write_u32(id.0);
+                    w.write_f32(value);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+        let pending_len = r.read_len()?;
+        let mut pending = Vec::with_capacity(pending_len);
+        for _ in 0..pending_len {
+            let ev = match r.read_u8()? {
+                0 => RawInputEvent::Key {
+                    code: r.read_key_code()?,
+                    pressed: r.read_bool()?,
+                },
+                1 => RawInputEvent::MouseButton {
+                    button: r.read_mouse_button()?,
+                    pressed: r.read_bool()?,
+                },
+                2 => RawInputEvent::MouseDelta {
+                    delta: r.read_vec2()?,
+                },
+                3 => RawInputEvent::GamepadConnected {
+                    id: GamepadId(r.read_u32()?),
+                },
+                4 => RawInputEvent::GamepadDisconnected {
+                    id: GamepadId(r.read_u32()?),
+                },
+                5 => RawInputEvent::GamepadButton {
+                    id: GamepadId(r.read_u32()?),
+                    button: r.read_gamepad_button()?,
+                    pressed: r.read_bool()?,
+                },
+                6 => RawInputEvent::GamepadAxis {
+                    id: GamepadId(r.read_u32()?),
+                    axis: r.read_gamepad_axis()?,
+                    value: r.read_f32()?,
+                },
+                7 => RawInputEvent::WindowFocusChanged {
+                    focused: r.read_bool()?,
+                },
+                other => return Err(format!("invalid RawInputEvent tag {other}")),
+            };
+            pending.push(ev);
+        }
+
+        let keys_len = r.read_len()?;
+        let mut held_keys = BTreeSet::new();
+        for _ in 0..keys_len {
+            held_keys.insert(r.read_key_code()?);
+        }
+
+        let mouse_len = r.read_len()?;
+        let mut held_mouse = BTreeSet::new();
+        for _ in 0..mouse_len {
+            held_mouse.insert(r.read_mouse_button()?);
+        }
+
+        let gp_btn_len = r.read_len()?;
+        let mut held_gamepad_buttons = BTreeMap::new();
+        for _ in 0..gp_btn_len {
+            let gid = GamepadId(r.read_u32()?);
+            let btn = r.read_gamepad_button()?;
+            let pressed = r.read_bool()?;
+            held_gamepad_buttons.insert((gid, btn), pressed);
+        }
+
+        let gp_axis_len = r.read_len()?;
+        let mut gamepad_axes = BTreeMap::new();
+        for _ in 0..gp_axis_len {
+            let gid = GamepadId(r.read_u32()?);
+            let axis = r.read_gamepad_axis()?;
+            let val = r.read_f32()?;
+            gamepad_axes.insert((gid, axis), val);
+        }
+
+        let mouse_delta_accum = r.read_vec2()?;
+        let src_raw = r.read_u8()?;
+        let active_source = InputSourceKind::from_u8(src_raw)
+            .ok_or_else(|| format!("invalid InputSourceKind tag {src_raw}"))?;
+        let last_tick_lost_focus = r.read_bool()?;
+
+        let obs_len = r.read_len()?;
+        let mut last_tick_observations = Vec::with_capacity(obs_len);
+        for _ in 0..obs_len {
+            let obs = match r.read_u8()? {
+                0 => TickDeviceObservation::KeyboardOrMouseDiscrete,
+                1 => TickDeviceObservation::MouseDelta(r.read_vec2()?),
+                2 => TickDeviceObservation::GamepadConnected(GamepadId(r.read_u32()?)),
+                3 => TickDeviceObservation::GamepadDisconnected {
+                    id: GamepadId(r.read_u32()?),
+                    cleared_buttons: r.read_u32()?,
+                    cleared_axes: r.read_u32()?,
+                },
+                4 => TickDeviceObservation::GamepadButton(GamepadId(r.read_u32()?)),
+                5 => TickDeviceObservation::GamepadAxis {
+                    id: GamepadId(r.read_u32()?),
+                    value: r.read_f32()?,
+                },
+                other => return Err(format!("invalid TickDeviceObservation tag {other}")),
+            };
+            last_tick_observations.push(obs);
+        }
+
+        Ok(Self {
+            pending,
+            held_keys,
+            held_mouse,
+            held_gamepad_buttons,
+            gamepad_axes,
+            mouse_delta_accum,
+            active_source,
+            last_tick_lost_focus,
+            last_tick_observations,
+        })
+    }
+}
+
+impl ActionBuffer {
+    pub(crate) fn encode_snapshot(&self, w: &mut crate::time_machine::BinWriter) {
+        w.write_usize(self.buffered_press_ticks.len());
+        for (&action, &tick) in &self.buffered_press_ticks {
+            w.write_u32(action.0);
+            w.write_u64(tick);
+        }
+    }
+
+    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+        let len = r.read_len()?;
+        let mut buffered_press_ticks = BTreeMap::new();
+        for _ in 0..len {
+            let action = ActionId(r.read_u32()?);
+            let tick = r.read_u64()?;
+            buffered_press_ticks.insert(action, tick);
+        }
+        Ok(Self {
+            buffered_press_ticks,
+        })
+    }
+}

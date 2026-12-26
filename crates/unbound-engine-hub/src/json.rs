@@ -199,6 +199,101 @@ impl ParsedJson {
             _ => Err(String::from("expected JSON number")),
         }
     }
+
+    #[must_use]
+    pub fn to_compact_string(&self) -> String {
+        let mut out = String::new();
+        write_parsed_compact(self, &mut out);
+        out
+    }
+
+    #[must_use]
+    pub fn to_pretty_string(&self) -> String {
+        let mut out = String::new();
+        write_parsed_pretty(self, 0, &mut out);
+        out
+    }
+}
+
+fn write_parsed_compact(value: &ParsedJson, out: &mut String) {
+    match value {
+        ParsedJson::Null => out.push_str("null"),
+        ParsedJson::Bool(true) => out.push_str("true"),
+        ParsedJson::Bool(false) => out.push_str("false"),
+        ParsedJson::Number(raw) => out.push_str(raw),
+        ParsedJson::String(text) => write_escaped_string(text, out),
+        ParsedJson::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_parsed_compact(item, out);
+            }
+            out.push(']');
+        }
+        ParsedJson::Object(map) => {
+            out.push('{');
+            for (idx, (key, val)) in map.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_escaped_string(key, out);
+                out.push(':');
+                write_parsed_compact(val, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn write_parsed_pretty(value: &ParsedJson, indent: usize, out: &mut String) {
+    match value {
+        ParsedJson::Null => out.push_str("null"),
+        ParsedJson::Bool(true) => out.push_str("true"),
+        ParsedJson::Bool(false) => out.push_str("false"),
+        ParsedJson::Number(raw) => out.push_str(raw),
+        ParsedJson::String(text) => write_escaped_string(text, out),
+        ParsedJson::Array(items) => {
+            if items.is_empty() {
+                out.push_str("[]");
+                return;
+            }
+            out.push_str("[\n");
+            let child_indent = indent + 2;
+            for (idx, item) in items.iter().enumerate() {
+                push_indent(child_indent, out);
+                write_parsed_pretty(item, child_indent, out);
+                if idx + 1 < items.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            push_indent(indent, out);
+            out.push(']');
+        }
+        ParsedJson::Object(map) => {
+            if map.is_empty() {
+                out.push_str("{}");
+                return;
+            }
+            out.push_str("{\n");
+            let child_indent = indent + 2;
+            let len = map.len();
+            for (idx, (key, val)) in map.iter().enumerate() {
+                push_indent(child_indent, out);
+                write_escaped_string(key, out);
+                out.push_str(": ");
+                write_parsed_pretty(val, child_indent, out);
+                if idx + 1 < len {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            push_indent(indent, out);
+            out.push('}');
+        }
+    }
 }
 
 struct Parser<'a> {
