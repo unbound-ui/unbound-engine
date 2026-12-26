@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use unbound_app::{AppKey, FocusCause, FocusId, FocusVisualPolicy, PointerButton, ScopeId};
 use unbound_engine_core::{
-    HashLayer, PieParticipant, SnapshotTimeline, TimeMachineParticipant, TimelineConfig, Vec2,
-    capture_keyframe_from_participants, restore_keyframe_to_participants,
+    EvictionPolicy, HashLayer, PieParticipant, SnapshotTimeline, TimeMachineParticipant,
+    TimelineConfig, Vec2, capture_keyframe_from_participants, restore_keyframe_to_participants,
 };
 use unbound_engine_ui::{
     CanvasScaler, HudAnimClockKind, HudFastPath, LocalePreference, LocalizationStatus,
@@ -96,13 +96,14 @@ fn time_machine_ui_rewind_restores_focus_hud_and_hashes_bit_exact() {
     let tick10_focus = ui.stack.active_focus();
     let tick10_ring = ui.stack.focus_ring_visible();
 
-    let mut timeline = SnapshotTimeline::new(TimelineConfig::default());
+    let config = TimelineConfig::new(10, 16, 1024 * 1024, EvictionPolicy::RingOldest, true);
+    let mut timeline = SnapshotTimeline::new(1, config).expect("valid timeline config");
     let snap_t10 = {
         let mut participants: [&mut dyn TimeMachineParticipant; 1] = [&mut ui];
-        capture_keyframe_from_participants(10, &mut participants)
+        capture_keyframe_from_participants(10, &mut participants).expect("capture tick 10")
     };
     assert!(snap_t10.verify_integrity(true).is_ok());
-    timeline.push_keyframe(snap_t10);
+    timeline.record_keyframe(snap_t10).expect("record tick 10");
 
     ui.stack.set_input_source(UiInputSourceKind::Mouse);
     let _ = ui.stack.pop();
