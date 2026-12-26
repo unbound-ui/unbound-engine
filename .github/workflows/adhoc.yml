@@ -31,7 +31,7 @@ on:
         description: "Linux Runner 额外安装的 apt 系统依赖（空格分隔）"
         required: false
         type: string
-        default: "libudev-dev"
+        default: "libudev-dev libasound2-dev"
       upload_paths:
         description: "可选：待回传产物的仓库内相对路径（逗号分隔，保留 1 天）"
         required: false
@@ -61,6 +61,6 @@ jobs:
       rust_toolchain: ${{ inputs.rust_toolchain || '' }}
       submodules: false
       setup_rust: ${{ inputs.setup_rust || 'auto' }}
-      extra_apt_packages: ${{ inputs.extra_apt_packages || 'libudev-dev' }}
+      extra_apt_packages: ${{ inputs.extra_apt_packages || 'libudev-dev libasound2-dev' }}
       upload_paths: ${{ inputs.upload_paths || '' }}
       timeout_minutes: ${{ fromJSON(inputs.timeout_minutes || '20') }}
