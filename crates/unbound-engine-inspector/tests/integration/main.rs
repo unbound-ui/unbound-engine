@@ -526,7 +526,11 @@ fn layer2_debug_overlay_consumes_render_diagnostics_and_frame_timing() {
 
     let summary = overlay.summary();
     assert!(summary.visible);
-    assert!((summary.fps - 60.0).abs() < 0.5);
+    assert_eq!(
+        summary.toggle_hotkey,
+        Some(unbound_engine_inspector::DEFAULT_DEBUG_OVERLAY_HOTKEY)
+    );
+    assert!((overlay.timing().fps() - 60.0).abs() < 0.5);
     assert_eq!(summary.draw_calls, 4);
     assert_eq!(summary.triangles, 1_200);
     assert_eq!(summary.executed_pass_count, 1);
@@ -536,10 +540,178 @@ fn layer2_debug_overlay_consumes_render_diagnostics_and_frame_timing() {
     assert_eq!(summary.culling.main_view_culled_instances, 3);
     assert_eq!(summary.inspected_entity_bits, Some(ent.to_bits().get()));
 
+    let perf_metrics = overlay.performance_custom_metrics();
+    assert_eq!(perf_metrics.len(), 6);
+    assert!(
+        perf_metrics
+            .iter()
+            .any(|m| m.label == unbound_engine_inspector::PERF_METRIC_DRAW_CALLS && m.value == "4")
+    );
+    assert!(
+        perf_metrics.iter().any(
+            |m| m.label == unbound_engine_inspector::PERF_METRIC_TRIANGLES && m.value == "1200"
+        )
+    );
+    assert!(
+        perf_metrics
+            .iter()
+            .any(|m| m.label == unbound_engine_inspector::PERF_METRIC_VRAM && m.value == "2.0 MiB")
+    );
+
     overlay.reset();
     assert!(!overlay.is_visible());
     assert!(overlay.inspected_entity().is_none());
     assert_eq!(overlay.timing().sample_count(), 0);
+}
+
+#[cfg(feature = "debug-overlay")]
+#[test]
+fn m4_debug_overlay_hotkey_migration_override_and_unified_perf_metrics() {
+    use unbound_3d_render::{
+        CullingDiagnostics, RenderDiagnosticsSnapshot, RenderPassDiagnostics, RenderPassStatus,
+    };
+    use unbound_engine_inspector::{
+        DEFAULT_DEBUG_OVERLAY_HOTKEY, DebugOverlayState, DebugVizToggles, PERF_METRIC_CULLING,
+        PERF_METRIC_DRAW_CALLS, PERF_METRIC_FIXED_UPDATE, PERF_METRIC_GROUP_3D,
+        PERF_METRIC_RENDER_PASSES, PERF_METRIC_TRIANGLES, PERF_METRIC_VRAM,
+    };
+    use unbound_ui::app::AppContext;
+    use unbound_ui::input::InputChord;
+    use unbound_ui::math::Vec2 as UiVec2;
+    use unbound_ui::widgets::{CustomMetric, PerformanceSnapshot};
+
+    let (registry, _) = build_registries();
+    let mut app = EngineApp::new();
+    let entity = app.world_mut().spawn((
+        EntityName::new("PlayerRig"),
+        TransformProxy {
+            position: Vec3::new(3.0, 1.0, -2.0),
+            scale: 1.25,
+            id_tag: 11,
+            enabled: true,
+        },
+    ));
+
+    // 1. 默认热键为 Ctrl+Shift+D，单键 F12 不再触发。
+    let mut overlay = DebugOverlayState::new();
+    assert_eq!(overlay.toggle_hotkey(), Some(DEFAULT_DEBUG_OVERLAY_HOTKEY));
+    assert!(!overlay.handle_hotkey(InputChord::function(12)));
+    assert!(!overlay.is_visible());
+    assert!(overlay.handle_hotkey(InputChord::character('d').with_ctrl().with_shift()));
+    assert!(overlay.is_visible());
+
+    // 2. 支持调用方覆写与禁用热键，并支持恢复默认。
+    let custom_chord = InputChord::character('g').with_ctrl().with_alt();
+    overlay.set_toggle_hotkey(Some(custom_chord));
+    assert!(!overlay.handle_hotkey(DEFAULT_DEBUG_OVERLAY_HOTKEY));
+    assert!(overlay.handle_hotkey(custom_chord));
+    assert!(!overlay.is_visible());
+    overlay.set_toggle_hotkey(None);
+    assert!(!overlay.handle_hotkey(custom_chord));
+    overlay.reset_toggle_hotkey();
+    assert!(overlay.handle_hotkey(DEFAULT_DEBUG_OVERLAY_HOTKEY));
+    assert!(overlay.is_visible());
+
+    // 3. 3D 专属调试面板（线框开关 + 只读 ECS 实体检查）功能完整无退化。
+    overlay.set_viz_toggles(DebugVizToggles {
+        physics_kcc: true,
+        camera_arm: true,
+        navmesh: false,
+        flow_field: true,
+        skin_bounds: true,
+    });
+    let inspected = overlay
+        .inspect_entity(app.world(), entity, &registry)
+        .expect("readonly inspect entity");
+    assert_eq!(inspected.name.as_deref(), Some("PlayerRig"));
+    assert!(overlay.summary().viz_toggles.physics_kcc);
+    assert_eq!(
+        overlay.summary().inspected_entity_bits,
+        Some(entity.to_bits().get())
+    );
+
+    // 4. 3D 渲染与帧统计指标正确汇入 unbound-app 统一性能浮层契约。
+    let frame = app.step_frame(1.0 / 60.0);
+    let diag = RenderDiagnosticsSnapshot {
+        passes: vec![RenderPassDiagnostics {
+            name: "main_pbr".to_owned(),
+            execution_order: Some(0),
+            status: RenderPassStatus::Executed,
+            reads: Vec::new(),
+            writes: vec!["hdr_color".to_owned()],
+            draw_calls: 18,
+            triangles: 45_000,
+            cpu_record_time_us: 95,
+        }],
+        executed_pass_count: 1,
+        culled_pass_count: 2,
+        draw_calls: 18,
+        triangles: 45_000,
+        culling: CullingDiagnostics {
+            total_batches: 6,
+            total_instances: 120,
+            visible_instances: 84,
+            main_view_culled_instances: 24,
+            shadow_view_culled_instances: 12,
+        },
+        vram_bytes: 8 * 1_048_576,
+        ..RenderDiagnosticsSnapshot::default()
+    };
+    overlay.update_frame(1.0 / 60.0, frame, diag);
+
+    let mut perf_snapshot = PerformanceSnapshot {
+        custom_metrics: vec![CustomMetric::new("Host Metric", "ok")],
+        ..PerformanceSnapshot::default()
+    };
+    overlay.apply_to_performance_snapshot(&mut perf_snapshot);
+    assert_eq!(perf_snapshot.custom_metrics.len(), 7);
+    let metric_by_label = |label: &str| {
+        perf_snapshot
+            .custom_metrics
+            .iter()
+            .find(|m| m.label == label)
+            .expect("expected 3D metric in PerformanceSnapshot")
+    };
+    assert_eq!(
+        metric_by_label(PERF_METRIC_FIXED_UPDATE).group.as_deref(),
+        Some(PERF_METRIC_GROUP_3D)
+    );
+    assert_eq!(metric_by_label(PERF_METRIC_DRAW_CALLS).value, "18");
+    assert_eq!(metric_by_label(PERF_METRIC_TRIANGLES).value, "45000");
+    assert_eq!(
+        metric_by_label(PERF_METRIC_RENDER_PASSES).value,
+        "1 exec / 2 culled"
+    );
+    assert_eq!(metric_by_label(PERF_METRIC_CULLING).value, "84/120 visible");
+    assert_eq!(metric_by_label(PERF_METRIC_VRAM).value, "8.0 MiB");
+
+    let mut ctx = AppContext::new(UiVec2::new(1280.0, 720.0));
+    overlay.sync_performance_metrics(&mut ctx);
+    DebugOverlayState::clear_performance_metrics(&mut ctx);
+}
+
+#[cfg(feature = "editor")]
+#[test]
+fn m4_editor_shortcut_router_binds_ctrl_shift_d_not_f12() {
+    use unbound_engine_inspector::{
+        DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, EditorShortcutRouter,
+    };
+    use unbound_ui::input::{CommandId, InputChord, TriggerPhase};
+    use unbound_ui::widgets::ShortcutDispatchOutcome;
+
+    let router = EditorShortcutRouter::with_default_bindings();
+    assert_eq!(
+        router.dispatch(DEFAULT_DEBUG_OVERLAY_HOTKEY, TriggerPhase::Press),
+        ShortcutDispatchOutcome::Triggered {
+            command_id: CommandId::new(DEBUG_OVERLAY_TOGGLE_COMMAND_ID),
+            matched_scope: unbound_ui::widgets::ShortcutScopeKind::Global,
+            target_node: None,
+        }
+    );
+    assert_eq!(
+        router.dispatch(InputChord::function(12), TriggerPhase::Press),
+        ShortcutDispatchOutcome::Unmatched
+    );
 }
 
 #[cfg(feature = "editor")]

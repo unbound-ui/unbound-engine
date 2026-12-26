@@ -32,7 +32,9 @@ use unbound_ui::workspace::{
 };
 
 use crate::error::InspectorError;
-use crate::overlay::DebugOverlayState;
+use crate::overlay::{
+    DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DebugOverlayState,
+};
 use crate::pie::PieSession;
 use crate::registry::{
     EntityName, FieldSnapshot, InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
@@ -832,6 +834,12 @@ impl EditorShortcutRouter {
                 ShortcutScopeKind::Global,
             ),
             ShortcutScopeBinding::new(
+                CommandId::new(DEBUG_OVERLAY_TOGGLE_COMMAND_ID),
+                "Toggle 3D Debug Overlay",
+                DEFAULT_DEBUG_OVERLAY_HOTKEY,
+                ShortcutScopeKind::Global,
+            ),
+            ShortcutScopeBinding::new(
                 CommandId::new("editor.viewport.translate"),
                 "Translate Gizmo",
                 InputChord::character('w'),
@@ -986,7 +994,7 @@ pub struct EditorShell {
     pub shortcuts: EditorShortcutRouter,
     /// 3D 视口输入穿透仲裁外壳。
     pub viewport: EditorViewportShell,
-    /// 内嵌 F12 调试覆盖层状态。
+    /// 内嵌 3D 调试覆盖层状态（默认热键 `Ctrl+Shift+D`，支持覆写）。
     pub debug_overlay: DebugOverlayState,
     /// 按场景隔离的 Undo/Redo 管理器。
     pub undo: SceneUndoManager,
