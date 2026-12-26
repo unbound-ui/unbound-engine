@@ -387,60 +387,61 @@ fn chaos_high_jitter_loss_reorder_duplicate_converges_six_layers() {
 
     let run_chaos_match =
         |seed: u64| -> (LayeredWorldHash, SessionStats, SessionStats, NetSimStats) {
-        let mut sim = InMemoryNetSim::new(seed, profile.clone()).unwrap();
-        let mut p0 = PeerNode::new(default_config(2, 0));
-        let mut p1 = PeerNode::new(default_config(2, 1));
+            let mut sim = InMemoryNetSim::new(seed, profile.clone()).unwrap();
+            let mut p0 = PeerNode::new(default_config(2, 0));
+            let mut p1 = PeerNode::new(default_config(2, 1));
 
-        for _ in 0..1200_u64 {
-            p0.step(&mut sim);
-            p1.step(&mut sim);
-            sim.advance_tick();
-        }
-        sim.advance_ticks(16);
-        p0.session.poll_transport(&mut sim).unwrap();
-        p1.session.poll_transport(&mut sim).unwrap();
+            for _ in 0..1200_u64 {
+                p0.step(&mut sim);
+                p1.step(&mut sim);
+                sim.advance_tick();
+            }
+            sim.advance_ticks(16);
+            p0.session.poll_transport(&mut sim).unwrap();
+            p1.session.poll_transport(&mut sim).unwrap();
 
-        let common_confirmed = p0
-            .session
-            .confirmed_tick()
-            .unwrap()
-            .min(p1.session.confirmed_tick().unwrap())
-            .min(p0.session.current_tick() - 1)
-            .min(p1.session.current_tick() - 1);
-        assert!(common_confirmed >= 700);
+            let common_confirmed = p0
+                .session
+                .confirmed_tick()
+                .unwrap()
+                .min(p1.session.confirmed_tick().unwrap())
+                .min(p0.session.current_tick() - 1)
+                .min(p1.session.current_tick() - 1);
+            assert!(common_confirmed >= 700);
 
-        for tick in 0..=common_confirmed {
-            let h0 = p0.hashes_by_tick[&tick];
-            let h1 = p1.hashes_by_tick[&tick];
-            assert_eq!(h0, h1, "chaos hash mismatch at confirmed tick {tick}");
-            assert!(h0.diagnose_against(&h1).is_consistent());
-        }
+            for tick in 0..=common_confirmed {
+                let h0 = p0.hashes_by_tick[&tick];
+                let h1 = p1.hashes_by_tick[&tick];
+                assert_eq!(h0, h1, "chaos hash mismatch at confirmed tick {tick}");
+                assert!(h0.diagnose_against(&h1).is_consistent());
+            }
 
-        assert_eq!(p0.session.stats().desync_count, 0);
-        assert_eq!(p1.session.stats().desync_count, 0);
-        assert!(p0.session.stats().checksums_verified > 0);
-        assert!(p1.session.stats().checksums_verified > 0);
-        assert!(p0.session.stats().rollback_count > 0 || p1.session.stats().rollback_count > 0);
-        assert!(
-            p0.session.stats().resimulated_frames > 0 || p1.session.stats().resimulated_frames > 0
-        );
-        assert!(p0.session.stats().max_rollback_depth <= 16);
-        assert!(p1.session.stats().max_rollback_depth <= 16);
+            assert_eq!(p0.session.stats().desync_count, 0);
+            assert_eq!(p1.session.stats().desync_count, 0);
+            assert!(p0.session.stats().checksums_verified > 0);
+            assert!(p1.session.stats().checksums_verified > 0);
+            assert!(p0.session.stats().rollback_count > 0 || p1.session.stats().rollback_count > 0);
+            assert!(
+                p0.session.stats().resimulated_frames > 0
+                    || p1.session.stats().resimulated_frames > 0
+            );
+            assert!(p0.session.stats().max_rollback_depth <= 16);
+            assert!(p1.session.stats().max_rollback_depth <= 16);
 
-        let net_stats = *sim.stats();
-        assert!(net_stats.dropped_loss_packets > 0);
-        assert!(net_stats.dropped_burst_packets > 0);
-        assert!(net_stats.dropped_blackout_packets > 0);
-        assert!(net_stats.reordered_packets > 0);
-        assert!(net_stats.duplicated_packets > 0);
+            let net_stats = *sim.stats();
+            assert!(net_stats.dropped_loss_packets > 0);
+            assert!(net_stats.dropped_burst_packets > 0);
+            assert!(net_stats.dropped_blackout_packets > 0);
+            assert!(net_stats.reordered_packets > 0);
+            assert!(net_stats.duplicated_packets > 0);
 
-        (
-            p0.hashes_by_tick[&common_confirmed],
-            p0.session.stats(),
-            p1.session.stats(),
-            net_stats,
-        )
-    };
+            (
+                p0.hashes_by_tick[&common_confirmed],
+                p0.session.stats(),
+                p1.session.stats(),
+                net_stats,
+            )
+        };
 
     let (hash_a, s0_a, s1_a, net_a) = run_chaos_match(0x294_C4A05);
     let (hash_b, s0_b, s1_b, net_b) = run_chaos_match(0x294_C4A05);
@@ -721,7 +722,13 @@ fn deliberate_physics_tamper_pinpoints_exact_first_divergent_tick_and_layer() {
                 local_hash,
                 remote_hash,
                 diagnostic,
-            } => Some((*tick, *remote, *local_hash, *remote_hash, diagnostic.clone())),
+            } => Some((
+                *tick,
+                *remote,
+                *local_hash,
+                *remote_hash,
+                diagnostic.clone(),
+            )),
             _ => None,
         })
         .expect("expected DesyncDetected on P0");
@@ -787,7 +794,10 @@ fn deliberate_nav_tamper_under_chaos_identifies_exact_sublayer_without_false_pos
 
     assert!(!desyncs.is_empty(), "expected DesyncDetected under chaos");
     let (first_tick, remote, first_layer, mask) = desyncs[0];
-    assert!(first_tick >= 75, "unexpected false-positive desync at tick {first_tick}");
+    assert!(
+        first_tick >= 75,
+        "unexpected false-positive desync at tick {first_tick}"
+    );
     assert_eq!(remote, PlayerHandle(1));
     assert_eq!(first_layer, Some(HashLayer::Nav));
     assert_eq!(mask, HashLayer::Nav.bit_mask());
