@@ -10,9 +10,10 @@ use unbound_engine::animation::{
 use unbound_engine::audio::{AudioBus, AudioCommandEvent};
 use unbound_engine::bridge::AnimEventPhaseFilter;
 use unbound_engine::core::{
-    BlackboardKey, BlackboardValue, Entity, EventRegistry, GameplayTag, HashLayer, PieParticipant,
-    Resources, SystemContext, TimeMachineError, TimeMachineParticipant, Transform, Vec3, World,
-    capture_keyframe_from_participants, restore_keyframe_to_participants,
+    BlackboardKey, BlackboardValue, DirtySet, Entity, EventRegistry, GameplayTag, HashLayer, Mat4,
+    PieParticipant, Resources, SystemContext, TimeContext, TimeMachineError,
+    TimeMachineParticipant, Transform, Vec3, World, capture_keyframe_from_participants,
+    restore_keyframe_to_participants,
 };
 use unbound_engine::event_blueprint::{
     BP_MAX_ACTIONS_PER_RULE, BP_MAX_CASCADE_DEPTH, BP_MAX_COMMANDS_PER_ENTITY_PER_TICK,
@@ -27,7 +28,7 @@ use unbound_engine::event_blueprint::{
     dispatch_blueprint_commands_to_world, parse_event_blueprint_ron,
     project_blackboard_to_anim_graph, validate_event_blueprint,
 };
-use unbound_engine::input::InputRuntime;
+use unbound_engine::input::{ActionMap, InputContextStack, InputRuntime};
 
 fn build_sample_anim_graph() -> (
     AnimGraphAsset,
@@ -35,15 +36,17 @@ fn build_sample_anim_graph() -> (
     Skeleton,
     Vec<AnimationClip>,
 ) {
-    let skeleton = Skeleton::new(vec![Joint {
-        name: "root".to_owned(),
-        parent: None,
-        rest_local: JointTransform::IDENTITY,
-    }])
+    let skeleton = Skeleton::new(vec![Joint::new(
+        "root",
+        None,
+        JointTransform::IDENTITY,
+        Mat4::IDENTITY,
+    )])
     .expect("valid skeleton");
 
-    let idle_clip = AnimationClip::new("idle", 1.0);
-    let slash_clip = AnimationClip::new("attack_slash", 0.5);
+    let idle_clip = AnimationClip::new("idle", 1.0, BTreeMap::new()).expect("valid idle clip");
+    let slash_clip =
+        AnimationClip::new("attack_slash", 0.5, BTreeMap::new()).expect("valid slash clip");
 
     let mut asset = AnimGraphAsset::new("hero_combat_graph", "humanoid.skel.ron", "final_out");
     asset.schema_version = ANIM_GRAPH_SCHEMA_VERSION;
@@ -403,7 +406,10 @@ fn four_phase_pipeline_bridges_blackboard_animgraph_eventblueprint_audio_haptics
     let mut world = World::new();
     let hero = world.spawn((Transform::from_translation(Vec3::new(3.0, 1.0, -2.0)),));
     let mut resources = Resources::new();
-    resources.insert(InputRuntime::new());
+    resources.insert(InputRuntime::new(
+        ActionMap::new(),
+        InputContextStack::new(),
+    ));
     let mut events = EventRegistry::new();
 
     let mut entities = BTreeMap::new();
@@ -472,13 +478,21 @@ fn four_phase_pipeline_bridges_blackboard_animgraph_eventblueprint_audio_haptics
     assert_eq!(tick_report.commands_emitted, 6);
 
     // Phase 4: Deterministic dispatch to World / Audio / Input / Blackboard / Tags / BT
+    let mut dirty = DirtySet::new();
     let mut ctx = SystemContext {
         world: &mut world,
         resources: &mut resources,
         events: &mut events,
-        dt: 1.0 / 60.0,
-        fixed_dt: 1.0 / 60.0,
-        sim_tick: 10,
+        dirty: &mut dirty,
+        time: TimeContext {
+            fixed_dt: 1.0 / 60.0,
+            frame_dt: 1.0 / 60.0,
+            unscaled_dt: 1.0 / 60.0,
+            alpha: 0.0,
+            tick: 10,
+            is_first_fixed_tick_in_frame: true,
+            fixed_steps_this_frame: 1,
+        },
     };
     let dispatch = dispatch_blueprint_commands_to_world(
         &mut ctx,
@@ -494,8 +508,11 @@ fn four_phase_pipeline_bridges_blackboard_animgraph_eventblueprint_audio_haptics
     assert_eq!(dispatch.gameplay_tags_modified, 1);
     assert_eq!(dispatch.bt_signals_emitted, 1);
 
-    let audio_events: Vec<AudioCommandEvent> =
-        events.read::<AudioCommandEvent>().cloned().collect();
+    let audio_events: Vec<AudioCommandEvent> = events
+        .read::<AudioCommandEvent>()
+        .into_iter()
+        .cloned()
+        .collect();
     assert_eq!(audio_events.len(), 1);
     assert_eq!(audio_events[0].sim_tick, 10);
     assert_eq!(runtime.telemetry_count("slash_hit"), 1);
@@ -674,13 +691,21 @@ fn anbp_snapshot_timemachine_replay_is_bit_identical_and_rejects_mismatched_topo
         let mut tmp_world = World::new();
         let mut resources = Resources::new();
         let mut events = EventRegistry::new();
+        let mut dirty = DirtySet::new();
         let mut ctx = SystemContext {
             world: &mut tmp_world,
             resources: &mut resources,
             events: &mut events,
-            dt: 1.0 / 60.0,
-            fixed_dt: 1.0 / 60.0,
-            sim_tick: tick,
+            dirty: &mut dirty,
+            time: TimeContext {
+                fixed_dt: 1.0 / 60.0,
+                frame_dt: 1.0 / 60.0,
+                unscaled_dt: 1.0 / 60.0,
+                alpha: 0.0,
+                tick,
+                is_first_fixed_tick_in_frame: true,
+                fixed_steps_this_frame: 1,
+            },
         };
         dispatch_blueprint_commands_to_world(&mut ctx, rt, &mut entities, None, &mut cmd_buf);
     };
