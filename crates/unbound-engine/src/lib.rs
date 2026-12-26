@@ -15,7 +15,7 @@ pub use unbound_engine_assets as assets;
 pub use unbound_engine_audio as audio;
 pub use unbound_engine_core as core;
 pub use unbound_engine_input as input;
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+#[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
 pub use unbound_engine_inspector as inspector;
 pub use unbound_engine_macros as macros;
 pub use unbound_engine_nav as nav;
@@ -27,16 +27,23 @@ pub use unbound_gpu as gpu;
 pub use unbound_i18n as i18n;
 
 pub use assembly::{
-    DEFAULT_ENGINE_RNG_SEED, StandardEngineConfig, StandardEnginePlugins, assemble_headless_app,
-    assemble_standard_app, compute_animation_layer_hash, compute_ecs_layer_hash,
-    compute_input_layer_hash, compute_layered_world_hash, compute_layered_world_hash_with_ecs,
-    compute_nav_layer_hash, compute_physics_layer_hash, compute_rng_clock_layer_hash,
+    DEFAULT_ENGINE_RNG_SEED, FIXED_UPDATE_ANIMATION_SYSTEM_NAME,
+    FIXED_UPDATE_BRIDGE_ANIM_EVENT_SYSTEM_NAME, FIXED_UPDATE_CORE_ORDER_CONTRACT,
+    FIXED_UPDATE_PHYSICS_SYSTEM_NAME, StandardEngineConfig, StandardEnginePlugins,
+    assemble_headless_app, assemble_standard_app, compute_animation_layer_hash,
+    compute_ecs_layer_hash, compute_input_layer_hash, compute_layered_world_hash,
+    compute_layered_world_hash_with_ecs, compute_nav_layer_hash, compute_physics_layer_hash,
+    compute_rng_clock_layer_hash, verify_fixed_update_order_contract,
 };
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
 pub use assembly::{collect_inspector_subsystem_hashes, compute_inspector_layered_world_hash};
 pub use bridge::{
-    PhysicsCameraObstacleAdapter, camera_state_view_proj, resolve_spring_arm_with_physics,
-    sync_camera_state_to_ui,
+    ANIM_EVENT_BRIDGE_SYSTEM_ORDER, ActivePromptGlyphState as BridgeActivePromptGlyphState,
+    AnimEventBridgeState, AnimEventBridgeTable, AnimEventPhaseFilter, BridgeAction,
+    INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER, PhysicsCameraObstacleAdapter,
+    active_device_to_prompt_glyph_source, active_device_to_ui_input_source, camera_state_view_proj,
+    dispatch_animation_events_system, prompt_glyph_family_tag, resolve_spring_arm_with_physics,
+    sync_camera_state_to_ui, sync_input_device_to_ui_system,
 };
 pub use debug_viz::{
     DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
@@ -55,18 +62,31 @@ pub use game_host::{
 };
 pub use pie::{
     AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
-    CoreRuntimePieParticipant, EnginePieParticipants, NavPieParticipant, PhysicsPieParticipant,
+    CoreRuntimePieParticipant, EnginePieParticipants, GameplayPrimitivesPieParticipant,
+    NavPieParticipant, PhysicsPieParticipant, PieParticipantBundle, PieTimeMachineAdapter,
     RenderCameraPieParticipant, UiPieParticipant,
+};
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub use pie::{enter_pie_session_with_bundle, exit_pie_session_with_bundle};
+pub use scene_manager::{
+    CleanupHookInvocation, DeterministicSceneStepper, NAV_SCENE_CLEANUP_HOOK_ID,
+    NavEntityAgentRegistry, NavSceneCleanupHook, PHYSICS_SCENE_CLEANUP_HOOK_ID,
+    PhysicsSceneCleanupHook, RecordingCleanupHook, SceneCommitReport, SceneEntityCleanupHook,
+    SceneLoadSource, SceneManager, SceneManagerError, SceneStagingJob, SceneStagingPhase,
+    SceneStepBudget, SceneStepReport, StagedEntityNode, StagedEntityPlan,
+    commit_ready_scenes_in_app, step_scene_staging_in_app,
 };
 
 pub mod prelude {
     pub use crate::assembly::{
-        StandardEngineConfig, StandardEnginePlugins, assemble_headless_app, assemble_standard_app,
-        compute_layered_world_hash,
+        FIXED_UPDATE_CORE_ORDER_CONTRACT, StandardEngineConfig, StandardEnginePlugins,
+        assemble_headless_app, assemble_standard_app, compute_layered_world_hash,
+        verify_fixed_update_order_contract,
     };
     pub use crate::bridge::{
-        PhysicsCameraObstacleAdapter, camera_state_view_proj, resolve_spring_arm_with_physics,
-        sync_camera_state_to_ui,
+        ActivePromptGlyphState as BridgeActivePromptGlyphState, AnimEventBridgeState,
+        AnimEventBridgeTable, AnimEventPhaseFilter, BridgeAction, PhysicsCameraObstacleAdapter,
+        camera_state_view_proj, resolve_spring_arm_with_physics, sync_camera_state_to_ui,
     };
     pub use crate::debug_viz::{
         DebugVizBridgeToggles, FlowFieldDebugVizConfig, KccDebugVizParams, NavAnimationLinkViz,
@@ -81,8 +101,15 @@ pub mod prelude {
     };
     pub use crate::pie::{
         AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
-        CoreRuntimePieParticipant, EnginePieParticipants, NavPieParticipant, PhysicsPieParticipant,
+        CoreRuntimePieParticipant, EnginePieParticipants, GameplayPrimitivesPieParticipant,
+        NavPieParticipant, PhysicsPieParticipant, PieParticipantBundle, PieTimeMachineAdapter,
         RenderCameraPieParticipant, UiPieParticipant,
+    };
+    pub use crate::scene_manager::{
+        DeterministicSceneStepper, NavEntityAgentRegistry, NavSceneCleanupHook,
+        PhysicsSceneCleanupHook, SceneCommitReport, SceneEntityCleanupHook, SceneLoadSource,
+        SceneManager, SceneManagerError, SceneStagingPhase, SceneStepBudget, SceneStepReport,
+        commit_ready_scenes_in_app, step_scene_staging_in_app,
     };
     pub use unbound_3d_host::Viewport3DHostController;
     pub use unbound_3d_ui::{Viewport3DDesc, mount_viewport_3d_with_overlay};
@@ -519,6 +546,8 @@ mod tests {
         )
         .expect("facade Cargo.toml must be readable");
         assert!(facade_manifest.contains("default = []"));
+        assert!(facade_manifest.contains(r#"gamepad = ["unbound-engine-input/gamepad"]"#));
+        assert!(facade_manifest.contains(r#"live-ctl = ["dep:unbound-engine-inspector"]"#));
         assert!(facade_manifest.contains("debug-overlay = ["));
         assert!(facade_manifest.contains("editor = ["));
         assert!(

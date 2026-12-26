@@ -5,6 +5,8 @@ edition.workspace = true
 
 [features]
 default = []
+gamepad = ["unbound-engine-input/gamepad"]
+live-ctl = ["dep:unbound-engine-inspector"]
 debug-overlay = [
     "dep:unbound-engine-inspector",
     "unbound-engine-inspector/debug-overlay",

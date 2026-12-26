@@ -1,4 +1,5 @@
 mod e3_bridge_contract;
+mod e3_l3_default_assembly;
 mod e3_scene_manager;
 mod slice_stress_contract;
 

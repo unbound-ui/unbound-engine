@@ -418,11 +418,15 @@ fn gameplay_primitives_and_state_machine_pie_bundle_roundtrip_zero_leak() {
             .bundle()
             .with_gameplay_primitives(&mut gameplay)
             .with_state_machine(&mut fsm);
-        assert_eq!(bundle.len(), 11);
+        assert_eq!(bundle.len(), 15);
         let hashes = bundle.participant_hashes();
         assert!(hashes.contains_key("gameplay_primitives"));
         assert!(hashes.contains_key("state_machine"));
         assert!(hashes.contains_key("audio"));
+        assert!(hashes.contains_key("scene_manager"));
+        assert!(hashes.contains_key("persist_scene_scope"));
+        assert!(hashes.contains_key("anim_event_bridge"));
+        assert!(hashes.contains_key("bridge_prompt_glyph"));
         session
             .enter(&editing_app, &inspector, &spawner, bundle.as_mut_slice(), 0)
             .expect("pie enter with gameplay bundle must succeed")
@@ -471,7 +475,7 @@ fn gameplay_primitives_and_state_machine_pie_bundle_roundtrip_zero_leak() {
     };
 
     assert!(report.is_zero_leak());
-    assert_eq!(report.participant_count, 11);
+    assert_eq!(report.participant_count, 15);
     assert_eq!(gameplay.state_hash(), pre_gameplay_hash);
     assert_eq!(fsm.state_hash(), pre_fsm_hash);
     assert_eq!(engine.audio.state_hash(), pre_audio_hash);

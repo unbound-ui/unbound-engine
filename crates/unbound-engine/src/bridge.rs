@@ -7,7 +7,8 @@ use unbound_engine_audio::{
     SpatialAudioParams,
 };
 use unbound_engine_core::{
-    Entity, EventReaderCursor, GlobalTransform, Mat4, Quat, SystemContext, Transform, Vec3, Vec4,
+    Blake3Hasher, Entity, EventReaderCursor, GlobalTransform, Mat4, PieParticipant, Quat,
+    SystemContext, Transform, Vec3, Vec4,
 };
 use unbound_engine_input::{
     ActiveInputDevice, GamepadFamily, HapticCommand, InputRuntime, PromptGlyphStyle,
@@ -16,7 +17,7 @@ use unbound_engine_physics::{PhysicsWorld, QueryFilterConfig};
 use unbound_engine_render::{CameraObstacleQuery, CameraProjection, SpringArmState};
 use unbound_engine_ui::{UiInputSourceKind, UiRuntime};
 
-pub const ANIM_EVENT_BRIDGE_SYSTEM_ORDER: i32 = 1000;
+pub const ANIM_EVENT_BRIDGE_SYSTEM_ORDER: i32 = 0;
 pub const INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER: i32 = 1001;
 
 const DEFAULT_SPATIAL_MIN_DISTANCE: f32 = 1.0;
@@ -356,7 +357,20 @@ impl AnimEventBridgeTable {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+struct AnimEventBridgePieSnapshot {
+    events_consumed: u64,
+    events_matched: u64,
+    audio_commands_emitted: u64,
+    haptics_submitted: u64,
+    impulses_applied: u64,
+    telemetry_records: u64,
+    telemetry_by_event: BTreeMap<String, u64>,
+    next_audio_event_seq: u32,
+    cursor: EventReaderCursor<EntityAnimationEvent>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct AnimEventBridgeState {
     pub events_consumed: u64,
     pub events_matched: u64,
@@ -367,7 +381,24 @@ pub struct AnimEventBridgeState {
     pub telemetry_by_event: BTreeMap<String, u64>,
     pub next_audio_event_seq: u32,
     cursor: EventReaderCursor<EntityAnimationEvent>,
+    pie_snapshot: Option<AnimEventBridgePieSnapshot>,
 }
+
+impl PartialEq for AnimEventBridgeState {
+    fn eq(&self, other: &Self) -> bool {
+        self.events_consumed == other.events_consumed
+            && self.events_matched == other.events_matched
+            && self.audio_commands_emitted == other.audio_commands_emitted
+            && self.haptics_submitted == other.haptics_submitted
+            && self.impulses_applied == other.impulses_applied
+            && self.telemetry_records == other.telemetry_records
+            && self.telemetry_by_event == other.telemetry_by_event
+            && self.next_audio_event_seq == other.next_audio_event_seq
+            && self.cursor == other.cursor
+    }
+}
+
+impl Eq for AnimEventBridgeState {}
 
 impl AnimEventBridgeState {
     #[must_use]
@@ -382,6 +413,7 @@ impl AnimEventBridgeState {
             telemetry_by_event: BTreeMap::new(),
             next_audio_event_seq: 0,
             cursor: EventReaderCursor::new(),
+            pie_snapshot: None,
         }
     }
 
@@ -398,6 +430,18 @@ impl AnimEventBridgeState {
     }
 
     #[must_use]
+    pub fn is_pie_clean(&self) -> bool {
+        self.events_consumed == 0
+            && self.events_matched == 0
+            && self.audio_commands_emitted == 0
+            && self.haptics_submitted == 0
+            && self.impulses_applied == 0
+            && self.telemetry_records == 0
+            && self.telemetry_by_event.is_empty()
+            && self.next_audio_event_seq == 0
+    }
+
+    #[must_use]
     pub const fn cursor(&self) -> EventReaderCursor<EntityAnimationEvent> {
         self.cursor
     }
@@ -405,6 +449,67 @@ impl AnimEventBridgeState {
     #[must_use]
     pub fn telemetry_count_for(&self, event_id: &str) -> u64 {
         self.telemetry_by_event.get(event_id).copied().unwrap_or(0)
+    }
+}
+
+impl PieParticipant for AnimEventBridgeState {
+    fn participant_name(&self) -> &'static str {
+        "anim_event_bridge"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(AnimEventBridgePieSnapshot {
+            events_consumed: self.events_consumed,
+            events_matched: self.events_matched,
+            audio_commands_emitted: self.audio_commands_emitted,
+            haptics_submitted: self.haptics_submitted,
+            impulses_applied: self.impulses_applied,
+            telemetry_records: self.telemetry_records,
+            telemetry_by_event: self.telemetry_by_event.clone(),
+            next_audio_event_seq: self.next_audio_event_seq,
+            cursor: self.cursor,
+        });
+    }
+
+    fn reset_pie_state(&mut self) {
+        self.reset();
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(saved) = self.pie_snapshot.take() {
+            self.events_consumed = saved.events_consumed;
+            self.events_matched = saved.events_matched;
+            self.audio_commands_emitted = saved.audio_commands_emitted;
+            self.haptics_submitted = saved.haptics_submitted;
+            self.impulses_applied = saved.impulses_applied;
+            self.telemetry_records = saved.telemetry_records;
+            self.telemetry_by_event = saved.telemetry_by_event;
+            self.next_audio_event_seq = saved.next_audio_event_seq;
+            self.cursor = saved.cursor;
+        } else {
+            self.reset();
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_str("unbound.engine.anim_event_bridge.v1");
+        hasher.write_u64(self.events_consumed);
+        hasher.write_u64(self.events_matched);
+        hasher.write_u64(self.audio_commands_emitted);
+        hasher.write_u64(self.haptics_submitted);
+        hasher.write_u64(self.impulses_applied);
+        hasher.write_u64(self.telemetry_records);
+        hasher.write_u32(self.next_audio_event_seq);
+        hasher.write_u64(self.cursor.next_sequence());
+        hasher.write_u64(self.cursor.missed_count());
+        hasher.write_u64(self.cursor.read_total());
+        hasher.write_u64(self.telemetry_by_event.len() as u64);
+        for (event_id, &count) in &self.telemetry_by_event {
+            hasher.write_str(event_id);
+            hasher.write_u64(count);
+        }
+        hasher.finalize()
     }
 }
 
@@ -642,11 +747,31 @@ pub const fn prompt_glyph_family_tag(style: PromptGlyphStyle) -> &'static str {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PromptGlyphPieSnapshot {
+    input_source: UiInputSourceKind,
+    style: PromptGlyphStyle,
+    family_tag: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct ActivePromptGlyphState {
     pub input_source: UiInputSourceKind,
     pub style: PromptGlyphStyle,
     pub family_tag: &'static str,
+    pie_snapshot: Option<PromptGlyphPieSnapshot>,
 }
+
+pub type BridgeActivePromptGlyphState = ActivePromptGlyphState;
+
+impl PartialEq for ActivePromptGlyphState {
+    fn eq(&self, other: &Self) -> bool {
+        self.input_source == other.input_source
+            && self.style == other.style
+            && self.family_tag == other.family_tag
+    }
+}
+
+impl Eq for ActivePromptGlyphState {}
 
 impl Default for ActivePromptGlyphState {
     fn default() -> Self {
@@ -662,7 +787,65 @@ impl ActivePromptGlyphState {
             input_source: active_device_to_ui_input_source(device),
             style,
             family_tag: prompt_glyph_family_tag(style),
+            pie_snapshot: None,
         }
+    }
+
+    pub fn set_device(&mut self, device: ActiveInputDevice) {
+        let next = Self::from_device(device);
+        self.input_source = next.input_source;
+        self.style = next.style;
+        self.family_tag = next.family_tag;
+    }
+}
+
+impl PieParticipant for ActivePromptGlyphState {
+    fn participant_name(&self) -> &'static str {
+        "bridge_prompt_glyph"
+    }
+
+    fn capture_pie_snapshot(&mut self) {
+        self.pie_snapshot = Some(PromptGlyphPieSnapshot {
+            input_source: self.input_source,
+            style: self.style,
+            family_tag: self.family_tag,
+        });
+    }
+
+    fn reset_pie_state(&mut self) {
+        let reset = Self::default();
+        self.input_source = reset.input_source;
+        self.style = reset.style;
+        self.family_tag = reset.family_tag;
+    }
+
+    fn restore_pie_snapshot(&mut self) {
+        if let Some(saved) = self.pie_snapshot.take() {
+            self.input_source = saved.input_source;
+            self.style = saved.style;
+            self.family_tag = saved.family_tag;
+        } else {
+            self.reset_pie_state();
+        }
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_str("unbound.engine.bridge_prompt_glyph.v1");
+        let source_tag: u8 = match self.input_source {
+            UiInputSourceKind::Keyboard => 0,
+            UiInputSourceKind::Mouse => 1,
+            UiInputSourceKind::KeyboardMouse => 2,
+            UiInputSourceKind::Gamepad => 3,
+            UiInputSourceKind::Xbox => 4,
+            UiInputSourceKind::PlayStation => 5,
+            UiInputSourceKind::Nintendo => 6,
+            UiInputSourceKind::GenericGamepad => 7,
+            UiInputSourceKind::Touch => 8,
+        };
+        hasher.write_bytes(&[source_tag]);
+        hasher.write_str(self.family_tag);
+        hasher.finalize()
     }
 }
 
@@ -703,7 +886,9 @@ pub fn sync_input_device_to_ui_system(ctx: &mut SystemContext<'_>) {
     }
 
     if let Some(state) = ctx.resources.get_mut::<ActivePromptGlyphState>() {
-        *state = next_state;
+        state.input_source = next_state.input_source;
+        state.style = next_state.style;
+        state.family_tag = next_state.family_tag;
     } else {
         ctx.resources.insert(next_state);
     }

@@ -1,8 +1,7 @@
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use unbound_engine::assembly::{
     DEFAULT_ENGINE_RNG_SEED, assemble_headless_app, compute_ecs_layer_hash,
@@ -377,12 +376,12 @@ fn replace_failure_rolls_back_with_zero_pollution_for_all_four_error_classes() {
 #[test]
 fn replace_reuses_persistent_id_shields_global_and_detaches_cross_scene_child() {
     let prefabs = build_prefab_library();
-    let hook_log = Rc::new(RefCell::new(Vec::<CleanupHookInvocation>::new()));
+    let hook_log = Arc::new(Mutex::new(Vec::<CleanupHookInvocation>::new()));
 
     let mut manager = SceneManager::new();
     manager.register_cleanup_hook(Box::new(RecordingCleanupHook::new(
         "ecs_cleanup",
-        Rc::clone(&hook_log),
+        Arc::clone(&hook_log),
     )));
 
     let mut world = World::new();
@@ -464,7 +463,7 @@ fn replace_reuses_persistent_id_shields_global_and_detaches_cross_scene_child() 
         Some(PersistenceScope::Scene(new_handle))
     );
 
-    let logs = hook_log.borrow();
+    let logs = hook_log.lock().expect("hook log mutex");
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].hook_id, "ecs_cleanup");
     assert_eq!(logs[0].handle, old_handle);
@@ -563,20 +562,20 @@ fn cancel_while_loading_and_reentrant_replace_preemption_prevent_ghost_commits()
 #[test]
 fn additive_stacking_commits_in_handle_order_and_unloads_with_sorted_hooks() {
     let prefabs = build_prefab_library();
-    let hook_log = Rc::new(RefCell::new(Vec::<CleanupHookInvocation>::new()));
+    let hook_log = Arc::new(Mutex::new(Vec::<CleanupHookInvocation>::new()));
 
     let mut manager = SceneManager::new();
     manager.register_cleanup_hook(Box::new(RecordingCleanupHook::new(
         "z_render",
-        Rc::clone(&hook_log),
+        Arc::clone(&hook_log),
     )));
     manager.register_cleanup_hook(Box::new(RecordingCleanupHook::new(
         "a_audio",
-        Rc::clone(&hook_log),
+        Arc::clone(&hook_log),
     )));
     manager.register_cleanup_hook(Box::new(RecordingCleanupHook::new(
         "m_physics",
-        Rc::clone(&hook_log),
+        Arc::clone(&hook_log),
     )));
 
     let mut world = World::new();
@@ -628,7 +627,7 @@ fn additive_stacking_commits_in_handle_order_and_unloads_with_sorted_hooks() {
     let unload_report = manager.commit_ready_scenes(5, &mut world, &mut registry, &mut events);
     assert_eq!(unload_report.unloaded_scenes, vec![handle_a]);
 
-    let logs = hook_log.borrow();
+    let logs = hook_log.lock().expect("hook log mutex");
     let hook_order: Vec<&'static str> = logs.iter().map(|entry| entry.hook_id).collect();
     assert_eq!(hook_order, vec!["a_audio", "m_physics", "z_render"]);
     for entry in logs.iter() {

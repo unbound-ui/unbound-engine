@@ -13,6 +13,7 @@ use unbound_engine_core::{
 };
 use unbound_engine_input::InputRuntime;
 use unbound_engine_nav::{FlowFieldGrid, NavRuntime, StaggeredScheduler};
+use unbound_engine_persist::SceneScopedPersistentRegistry;
 use unbound_engine_physics::{PhysicsConfig, PhysicsWorld};
 use unbound_engine_render::{
     DebugWireframeQueue, ExtractedCameras, FollowCameraRig, RenderDiagnosticsResource,
@@ -21,6 +22,8 @@ use unbound_engine_render::{
 use unbound_engine_ui::{UiRuntime, UiRuntimePieSnapshot};
 
 use crate::assembly::compute_ecs_layer_hash;
+use crate::bridge::{ActivePromptGlyphState, AnimEventBridgeState};
+use crate::scene_manager::SceneManager;
 
 const ALL_DIRTY_DOMAINS: [DirtyDomain; 7] = [
     DirtyDomain::Transform,
@@ -900,6 +903,10 @@ pub struct EnginePieParticipants {
     pub input: InputRuntime,
     pub ui: UiPieParticipant,
     pub render_camera: RenderCameraPieParticipant,
+    pub scene_manager: SceneManager,
+    pub scene_registry: SceneScopedPersistentRegistry,
+    pub anim_event_bridge: AnimEventBridgeState,
+    pub prompt_glyph_state: ActivePromptGlyphState,
 }
 
 impl EnginePieParticipants {
@@ -915,6 +922,10 @@ impl EnginePieParticipants {
             input: InputRuntime::default(),
             ui: UiPieParticipant::new(),
             render_camera: RenderCameraPieParticipant::new(),
+            scene_manager: SceneManager::with_default_cleanup_hooks(),
+            scene_registry: SceneScopedPersistentRegistry::new(),
+            anim_event_bridge: AnimEventBridgeState::new(),
+            prompt_glyph_state: ActivePromptGlyphState::default(),
         }
     }
 
@@ -929,6 +940,24 @@ impl EnginePieParticipants {
             &mut self.input,
             &mut self.ui,
             &mut self.render_camera,
+        ]
+    }
+
+    pub fn all_participants_mut(&mut self) -> [&mut dyn PieParticipant; 13] {
+        [
+            &mut self.core_runtime,
+            &mut self.physics,
+            &mut self.nav,
+            &mut self.animation,
+            &mut self.audio,
+            &mut self.assets_reload,
+            &mut self.input,
+            &mut self.ui,
+            &mut self.render_camera,
+            &mut self.scene_manager,
+            &mut self.scene_registry,
+            &mut self.anim_event_bridge,
+            &mut self.prompt_glyph_state,
         ]
     }
 
@@ -999,6 +1028,22 @@ impl EnginePieParticipants {
             self.render_camera.participant_name().to_owned(),
             self.render_camera.state_hash(),
         );
+        map.insert(
+            self.scene_manager.participant_name().to_owned(),
+            self.scene_manager.state_hash(),
+        );
+        map.insert(
+            self.scene_registry.participant_name().to_owned(),
+            self.scene_registry.state_hash(),
+        );
+        map.insert(
+            self.anim_event_bridge.participant_name().to_owned(),
+            self.anim_event_bridge.state_hash(),
+        );
+        map.insert(
+            self.prompt_glyph_state.participant_name().to_owned(),
+            self.prompt_glyph_state.state_hash(),
+        );
         map
     }
 
@@ -1011,6 +1056,10 @@ impl EnginePieParticipants {
         hasher.write_bytes(&self.assets_reload.state_hash());
         hasher.write_bytes(&self.ui.state_hash());
         hasher.write_bytes(&self.render_camera.state_hash());
+        hasher.write_bytes(&self.scene_manager.state_hash());
+        hasher.write_bytes(&self.scene_registry.state_hash());
+        hasher.write_bytes(&self.anim_event_bridge.state_hash());
+        hasher.write_bytes(&self.prompt_glyph_state.state_hash());
         hasher.finalize()
     }
 
@@ -1136,7 +1185,7 @@ impl<'a> PieParticipantBundle<'a> {
     #[must_use]
     pub fn from_engine(engine: &'a mut EnginePieParticipants) -> Self {
         Self {
-            participants: engine.participants_mut().into_iter().collect(),
+            participants: engine.all_participants_mut().into_iter().collect(),
         }
     }
 
