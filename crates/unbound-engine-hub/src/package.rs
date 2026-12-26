@@ -805,17 +805,59 @@ pub fn build_release_package(options: &PackageOptions) -> Result<PackageReport, 
                 ),
             ));
         };
-        let rel_path = format!("symbols/{file_name}");
-        if symbol_blobs.contains_key(&rel_path) {
+        let meta = fs::symlink_metadata(symbol_path).map_err(|err| {
+            PackageError::failed(
+                "INPUT_IO_ERROR",
+                format!(
+                    "cannot read symbol path `{}`: {err}",
+                    normalize_display_path(symbol_path)
+                ),
+            )
+        })?;
+        if meta.file_type().is_symlink() {
             return Err(PackageError::failed(
-                "DUPLICATE_SYMBOL_FILE",
-                format!("duplicate symbol output path `{rel_path}`"),
+                "SYMLINK_NOT_ALLOWED",
+                format!(
+                    "symbol symlink `{}` is not permitted",
+                    normalize_display_path(symbol_path)
+                ),
             ));
         }
-        let bytes = read_regular_file(symbol_path, "symbol")?;
-        symbol_blobs.insert(rel_path, (bytes, format));
+        if meta.is_dir() {
+            if format != SymbolFormat::Dsym {
+                return Err(PackageError::failed(
+                    "INPUT_NOT_A_FILE",
+                    format!(
+                        "symbol path `{}` must be a regular file (only `.dSYM` bundles may be directories)",
+                        normalize_display_path(symbol_path)
+                    ),
+                ));
+            }
+            let base_rel = format!("symbols/{file_name}");
+            collect_dsym_directory_files(symbol_path, symbol_path, &base_rel, &mut symbol_blobs)?;
+        } else if meta.is_file() {
+            let rel_path = format!("symbols/{file_name}");
+            if symbol_blobs.contains_key(&rel_path) {
+                return Err(PackageError::failed(
+                    "DUPLICATE_SYMBOL_FILE",
+                    format!("duplicate symbol output path `{rel_path}`"),
+                ));
+            }
+            let bytes = read_regular_file(symbol_path, "symbol")?;
+            symbol_blobs.insert(rel_path, (bytes, format));
+        } else {
+            return Err(PackageError::failed(
+                "INPUT_NOT_A_FILE",
+                format!(
+                    "symbol path `{}` must be a regular file or `.dSYM` directory",
+                    normalize_display_path(symbol_path)
+                ),
+            ));
+        }
     }
 
+    ensure_output_safe_to_clean(&options.out_dir, "release output", options)?;
+    ensure_output_safe_to_clean(&symbols_out_dir, "symbols output", options)?;
     prepare_output_dir(&options.out_dir, "release output")?;
     prepare_output_dir(&symbols_out_dir, "symbols output")?;
 
@@ -823,6 +865,9 @@ pub fn build_release_package(options: &PackageOptions) -> Result<PackageReport, 
     for (rel_path, (bytes, kind)) in &release_blobs {
         let dest = options.out_dir.join(rel_path);
         write_file_creating_parents(&dest, bytes)?;
+        if *kind == PackageFileKind::Binary {
+            set_executable_permissions(&dest)?;
+        }
         let digest = if rel_path == RELEASE_UBPK_REL_PATH {
             ubpk_file_blake3.clone()
         } else {
@@ -1555,17 +1600,207 @@ fn read_regular_file(path: &Path, label: &str) -> Result<Vec<u8>, PackageError> 
     })
 }
 
-fn prepare_output_dir(dir: &Path, label: &str) -> Result<(), PackageError> {
-    if let Ok(meta) = fs::metadata(dir)
-        && !meta.is_dir()
-    {
+fn collect_dsym_directory_files(
+    root: &Path,
+    current: &Path,
+    base_rel: &str,
+    out: &mut BTreeMap<String, (Vec<u8>, SymbolFormat)>,
+) -> Result<(), PackageError> {
+    let initial_len = out.len();
+    walk_dsym_directory(root, current, base_rel, out)?;
+    if out.len() == initial_len {
         return Err(PackageError::failed(
-            "OUTPUT_PATH_NOT_DIR",
+            "EMPTY_SYMBOL_BUNDLE",
             format!(
-                "{label} path `{}` exists and is not a directory",
-                normalize_display_path(dir)
+                "`.dSYM` bundle directory `{}` contains no regular files",
+                normalize_display_path(root)
             ),
         ));
+    }
+    Ok(())
+}
+
+fn walk_dsym_directory(
+    root: &Path,
+    current: &Path,
+    base_rel: &str,
+    out: &mut BTreeMap<String, (Vec<u8>, SymbolFormat)>,
+) -> Result<(), PackageError> {
+    let read_dir = fs::read_dir(current).map_err(|err| {
+        PackageError::failed(
+            "INPUT_IO_ERROR",
+            format!(
+                "failed to read `.dSYM` directory `{}`: {err}",
+                normalize_display_path(current)
+            ),
+        )
+    })?;
+    let mut children: Vec<PathBuf> = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|err| {
+            PackageError::failed(
+                "INPUT_IO_ERROR",
+                format!(
+                    "failed to iterate `.dSYM` directory `{}`: {err}",
+                    normalize_display_path(current)
+                ),
+            )
+        })?;
+        children.push(entry.path());
+    }
+    children.sort();
+
+    for child in children {
+        let rel = child.strip_prefix(root).map_err(|err| {
+            PackageError::failed(
+                "INPUT_IO_ERROR",
+                format!(
+                    "failed to relativize `{}`: {err}",
+                    normalize_display_path(&child)
+                ),
+            )
+        })?;
+        let rel_str = canonical_rel_path_from_path(rel)?;
+        let meta = fs::symlink_metadata(&child).map_err(|err| {
+            PackageError::failed(
+                "INPUT_IO_ERROR",
+                format!("failed to stat `{}`: {err}", normalize_display_path(&child)),
+            )
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(PackageError::failed(
+                "SYMLINK_NOT_ALLOWED",
+                format!("symlink `{base_rel}/{rel_str}` inside `.dSYM` bundle is not permitted"),
+            ));
+        }
+        if meta.is_dir() {
+            walk_dsym_directory(root, &child, base_rel, out)?;
+        } else if meta.is_file() {
+            let full_rel = format!("{base_rel}/{rel_str}");
+            if out.contains_key(&full_rel) {
+                return Err(PackageError::failed(
+                    "DUPLICATE_SYMBOL_FILE",
+                    format!("duplicate symbol output path `{full_rel}`"),
+                ));
+            }
+            let bytes = fs::read(&child).map_err(|err| {
+                PackageError::failed(
+                    "INPUT_IO_ERROR",
+                    format!(
+                        "failed to read `.dSYM` file `{}`: {err}",
+                        normalize_display_path(&child)
+                    ),
+                )
+            })?;
+            out.insert(full_rel, (bytes, SymbolFormat::Dsym));
+        } else {
+            return Err(PackageError::failed(
+                "UNSUPPORTED_FILE_TYPE",
+                format!("unsupported special file `{base_rel}/{rel_str}` inside `.dSYM` bundle"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_output_safe_to_clean(
+    out_dir: &Path,
+    label: &str,
+    options: &PackageOptions,
+) -> Result<(), PackageError> {
+    let norm_out = normalize_absolute_path(out_dir)?;
+    if norm_out.parent().is_none() {
+        return Err(PackageError::failed(
+            "UNSAFE_OUTPUT_DIR",
+            format!(
+                "{label} directory `{}` cannot be filesystem root",
+                normalize_display_path(out_dir)
+            ),
+        ));
+    }
+    let mut input_paths: Vec<&Path> = vec![options.bin_path.as_path()];
+    match &options.asset_input {
+        PackageAssetInput::AssetsDir(dir) => input_paths.push(dir.as_path()),
+        PackageAssetInput::UbpkFile(file) => input_paths.push(file.as_path()),
+    }
+    for meta in &options.metadata_paths {
+        input_paths.push(meta.as_path());
+    }
+    for sym in &options.symbol_paths {
+        input_paths.push(sym.as_path());
+    }
+    for input in input_paths {
+        let norm_input = normalize_absolute_path(input)?;
+        if norm_input.starts_with(&norm_out) {
+            return Err(PackageError::failed(
+                "OUTPUT_OVERLAPS_INPUT",
+                format!(
+                    "{label} directory `{}` overlaps input path `{}`",
+                    normalize_display_path(out_dir),
+                    normalize_display_path(input)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn prepare_output_dir(dir: &Path, label: &str) -> Result<(), PackageError> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(PackageError::failed(
+                "OUTPUT_PATH_NOT_DIR",
+                format!(
+                    "{label} path `{}` exists and is not a directory",
+                    normalize_display_path(dir)
+                ),
+            ));
+        }
+        let read_dir = fs::read_dir(dir).map_err(|err| {
+            PackageError::failed(
+                "OUTPUT_IO_ERROR",
+                format!(
+                    "failed to read existing {label} directory `{}`: {err}",
+                    normalize_display_path(dir)
+                ),
+            )
+        })?;
+        for entry in read_dir {
+            let entry = entry.map_err(|err| {
+                PackageError::failed(
+                    "OUTPUT_IO_ERROR",
+                    format!(
+                        "failed to iterate existing {label} directory `{}`: {err}",
+                        normalize_display_path(dir)
+                    ),
+                )
+            })?;
+            let child = entry.path();
+            let child_meta = fs::symlink_metadata(&child).map_err(|err| {
+                PackageError::failed(
+                    "OUTPUT_IO_ERROR",
+                    format!(
+                        "failed to stat stale entry `{}`: {err}",
+                        normalize_display_path(&child)
+                    ),
+                )
+            })?;
+            let remove_res = if child_meta.is_dir() && !child_meta.file_type().is_symlink() {
+                fs::remove_dir_all(&child)
+            } else {
+                fs::remove_file(&child)
+            };
+            remove_res.map_err(|err| {
+                PackageError::failed(
+                    "OUTPUT_IO_ERROR",
+                    format!(
+                        "failed to clean stale entry `{}` in {label} directory: {err}",
+                        normalize_display_path(&child)
+                    ),
+                )
+            })?;
+        }
+        return Ok(());
     }
     fs::create_dir_all(dir).map_err(|err| {
         PackageError::failed(
@@ -1576,6 +1811,27 @@ fn prepare_output_dir(dir: &Path, label: &str) -> Result<(), PackageError> {
             ),
         )
     })
+}
+
+#[cfg(unix)]
+fn set_executable_permissions(path: &Path) -> Result<(), PackageError> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let perms = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(path, perms).map_err(|err| {
+        PackageError::failed(
+            "OUTPUT_IO_ERROR",
+            format!(
+                "failed to set executable permissions on `{}`: {err}",
+                normalize_display_path(path)
+            ),
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn set_executable_permissions(_path: &Path) -> Result<(), PackageError> {
+    Ok(())
 }
 
 fn write_file_creating_parents(path: &Path, bytes: &[u8]) -> Result<(), PackageError> {

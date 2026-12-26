@@ -1,5 +1,6 @@
 mod bundle_cli;
 mod doctor_scaffold;
+mod e5_audit_closure;
 mod invariants_replay_diff;
 mod package_cli;
 mod stress_cli;

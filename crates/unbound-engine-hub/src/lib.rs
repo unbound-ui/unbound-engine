@@ -1,4 +1,5 @@
 mod bundle;
+mod crash_inspect;
 mod doctor;
 pub mod json;
 mod nav_bake;
@@ -21,6 +22,13 @@ use unbound_engine_input::{InputError, ReplayFile};
 pub use crate::bundle::{
     BUNDLE_DIFF_JSON_SCHEMA_VERSION, BUNDLE_VERIFY_JSON_SCHEMA_VERSION, BundleDiffReport,
     BundleVerifyReport, diff_bundle_paths, verify_bundle_path,
+};
+pub use crate::crash_inspect::{
+    CRASH_DIAGNOSTIC_FILE_NAME, CRASH_DIAGNOSTIC_SCHEMA_VERSION, CRASH_INSPECT_JSON_SCHEMA_VERSION,
+    CrashBacktraceFrame, CrashDiagnosticDocument, CrashDiagnosticLayeredHash,
+    CrashInputDeviceSummary, CrashInspectError, CrashInspectFailureKind, CrashInspectReport,
+    CrashSymbolizationInput, CrashTailReplayInspection, CrashTailReplayMetadata,
+    MAX_CRASH_DIAGNOSTIC_BYTES, SymbolizationGuidance, inspect_crash_bundle,
 };
 use crate::doctor::normalize_display_path;
 pub use crate::doctor::{
@@ -49,12 +57,14 @@ pub use crate::package::{
 };
 pub use crate::replay_diff::{
     DivergenceKind, MAX_REPLAY_FILE_BYTES, REPLAY_DIFF_JSON_SCHEMA_VERSION, ReplayBatchDiffReport,
-    ReplayBatchEntryReport, ReplayDiffReport, ReplayLayerDiffEntry, ReplayLayeredDiff,
-    ReplayMetadata, ReplaySourceKind, ReplayTickEntry, ReplayTimeline, classify_input_error,
-    classify_replay_hub_error, diff_replay_directories, diff_replay_directories_with_strategy,
-    diff_replay_files, diff_replay_files_with_strategy, diff_replay_paths,
-    diff_replay_paths_with_strategy, diff_replay_timelines, diff_replay_timelines_with_strategy,
-    format_hash_log_line, parse_search_strategy, search_strategy_name,
+    ReplayBatchEntryReport, ReplayDiffOptions, ReplayDiffReport, ReplayLayerDiffEntry,
+    ReplayLayeredDiff, ReplayMetadata, ReplaySourceKind, ReplayTickEntry, ReplayTimeline,
+    classify_input_error, classify_replay_hub_error, diff_replay_directories,
+    diff_replay_directories_with_options, diff_replay_directories_with_strategy, diff_replay_files,
+    diff_replay_files_with_options, diff_replay_files_with_strategy, diff_replay_paths,
+    diff_replay_paths_with_options, diff_replay_paths_with_strategy, diff_replay_timelines,
+    diff_replay_timelines_with_options, diff_replay_timelines_with_strategy, format_hash_log_line,
+    parse_search_strategy, search_strategy_name,
 };
 pub use crate::scaffold::{
     MAX_TARGET_PATH_BYTES, STARTER_RUST_TOOLCHAIN_TOML, ScaffoldFailure, ScaffoldOptions,
@@ -87,10 +97,12 @@ pub const EXIT_BUNDLE_CHANGED: u8 = 10;
 pub const EXIT_STRESS_DETERMINISM_FAILED: u8 = 11;
 pub const EXIT_STRESS_THRESHOLD_FAILED: u8 = 12;
 pub const EXIT_STRESS_EXECUTION_FAILED: u8 = 13;
-pub const EXIT_PACKAGE_FAILED: u8 = 13;
 pub const EXIT_PACKAGE_TAMPERED: u8 = 14;
 pub const EXIT_NAV_BAKE_FAILED: u8 = 15;
 pub const EXIT_NAV_VERIFY_FAILED: u8 = 16;
+pub const EXIT_PACKAGE_FAILED: u8 = 17;
+pub const EXIT_CRASH_INSPECT_FAILED: u8 = 18;
+pub const EXIT_CRASH_INSPECT_MISMATCH: u8 = 19;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -168,6 +180,15 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    CrashInspectFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
+    CrashInspectMismatch {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -195,6 +216,9 @@ impl HubError {
             Self::NavBakeFailed { is_io: true, .. } => EXIT_IO,
             Self::NavBakeFailed { is_io: false, .. } => EXIT_NAV_BAKE_FAILED,
             Self::NavVerifyFailed { .. } => EXIT_NAV_VERIFY_FAILED,
+            Self::CrashInspectFailed { is_io: true, .. } => EXIT_IO,
+            Self::CrashInspectFailed { is_io: false, .. } => EXIT_CRASH_INSPECT_FAILED,
+            Self::CrashInspectMismatch { .. } => EXIT_CRASH_INSPECT_MISMATCH,
         }
     }
 }
@@ -217,7 +241,9 @@ impl fmt::Display for HubError {
             | Self::PackageFailed { report, .. }
             | Self::PackageTampered { report, .. }
             | Self::NavBakeFailed { report, .. }
-            | Self::NavVerifyFailed { report, .. } => {
+            | Self::NavVerifyFailed { report, .. }
+            | Self::CrashInspectFailed { report, .. }
+            | Self::CrashInspectMismatch { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -291,6 +317,7 @@ where
         "stress" => crate::stress::run_stress_subcommand(rest),
         "package" => crate::package::run_package(rest),
         "package-verify" => crate::package::run_package_verify(rest),
+        "crash-inspect" => crate::crash_inspect::run_crash_inspect(rest),
         "nav-bake" => crate::nav_bake::run_nav_bake(rest),
         "nav-verify" => crate::nav_bake::run_nav_verify(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
@@ -312,7 +339,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub bundle-verify <bundle.ubpk> [--json]",
         "  unbound-engine-hub bundle-diff <old.ubpk> <new.ubpk> [--json] [--fail-on-changes]",
         "  unbound-engine-hub replay-inspect <file.replay> [--json]",
-        "  unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--json]",
+        "  unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--json]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
@@ -320,6 +347,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub stress <run|bench|check> [OPTIONS]",
         "  unbound-engine-hub package --out <out_dir> --bin <app_bin> (--assets-dir <dir> | --ubpk <file.ubpk>) --app-name <name> --app-version <ver> --build-id <id> --target-triple <triple> [--symbols-out <dir>] [--symbol <file>]... [--metadata <file>]... [--json]",
         "  unbound-engine-hub package-verify <out_dir> [--symbols-dir <dir>] [--json]",
+        "  unbound-engine-hub crash-inspect <crash_bundle_dir> [--symbols-dir <dir>] [--json]",
         "  unbound-engine-hub nav-bake --out <out_dir> [--input <scene.navcfg>] [--tile-size <cells>] [--force] [--verify] [--json]",
         "  unbound-engine-hub nav-verify <out_dir> [--json]",
     ]
@@ -729,12 +757,16 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
     let mut positional: Vec<&str> = Vec::new();
     let mut json_output = false;
     let mut strategy = DesyncSearchStrategy::Binary;
+    let mut window_overlap = false;
     let mut idx = 0;
 
     while idx < args.len() {
         let arg = args[idx].as_str();
         if arg == "--json" {
             json_output = true;
+            idx += 1;
+        } else if arg == "--window-overlap" {
+            window_overlap = true;
             idx += 1;
         } else if arg == "--strategy" {
             let Some(value) = args.get(idx + 1).map(String::as_str) else {
@@ -759,9 +791,14 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
 
     if positional.len() != 2 {
         return Err(HubError::InvalidArguments(String::from(
-            "usage: unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--json]",
+            "usage: unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--json]",
         )));
     }
+
+    let diff_options = ReplayDiffOptions {
+        strategy,
+        window_overlap,
+    };
 
     if positional[0].trim().is_empty()
         || positional[0].contains('\0')
@@ -782,7 +819,7 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
     let act_is_dir = fs::metadata(actual_path).is_ok_and(|meta| meta.is_dir());
 
     if exp_is_dir && act_is_dir {
-        match diff_replay_directories_with_strategy(expected_path, actual_path, strategy) {
+        match diff_replay_directories_with_options(expected_path, actual_path, diff_options) {
             Ok(batch) => {
                 let rendered = if json_output {
                     batch.to_json_string()
@@ -902,12 +939,12 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
         }
     };
 
-    let report = diff_replay_timelines_with_strategy(
+    let report = diff_replay_timelines_with_options(
         &expected,
         &actual,
         &exp_display,
         &act_display,
-        strategy,
+        diff_options,
     );
     let rendered = if json_output {
         report.to_json_string()
@@ -917,6 +954,12 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
 
     if report.is_match() {
         Ok(rendered)
+    } else if report.exit_code == EXIT_REPLAY_FAILED {
+        Err(HubError::ReplayFailed {
+            code: "NO_OVERLAPPING_WINDOW",
+            report: rendered,
+            is_io: false,
+        })
     } else {
         Err(HubError::ReplayDiverged {
             report: rendered,
@@ -1441,10 +1484,15 @@ pub(crate) fn encode_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{
-        EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_IO,
-        EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_REPLAY_DIVERGED, EXIT_SCAFFOLD_FAILED,
-        HubCli, HubError, run_hub_args,
+        EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_CRASH_INSPECT_FAILED,
+        EXIT_CRASH_INSPECT_MISMATCH, EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_IO,
+        EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED,
+        EXIT_PACKAGE_TAMPERED, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,
+        EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED,
+        EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
     };
 
     #[test]
@@ -1473,6 +1521,8 @@ mod tests {
         assert!(help.contains("--engine-path"));
         assert!(help.contains("package"));
         assert!(help.contains("package-verify"));
+        assert!(help.contains("crash-inspect"));
+        assert!(help.contains("--window-overlap"));
         assert!(help.contains("nav-bake"));
         assert!(help.contains("nav-verify"));
     }
@@ -1583,11 +1633,54 @@ mod tests {
         };
         assert_eq!(package_failed_err.exit_code(), EXIT_PACKAGE_FAILED);
         assert_eq!(package_tampered_err.exit_code(), EXIT_PACKAGE_TAMPERED);
-        assert_eq!(EXIT_PACKAGE_FAILED, 13);
+        assert_eq!(EXIT_PACKAGE_FAILED, 17);
         assert_eq!(EXIT_PACKAGE_TAMPERED, 14);
+        assert_ne!(EXIT_PACKAGE_FAILED, EXIT_STRESS_EXECUTION_FAILED);
         assert_ne!(
             package_failed_err.exit_code(),
             package_tampered_err.exit_code()
         );
+
+        let crash_failed_err = HubError::CrashInspectFailed {
+            code: "DIAGNOSTIC_INVALID",
+            report: String::new(),
+            is_io: false,
+        };
+        let crash_mismatch_err = HubError::CrashInspectMismatch {
+            code: "TAIL_REPLAY_HASH_MISMATCH",
+            report: String::new(),
+        };
+        assert_eq!(crash_failed_err.exit_code(), EXIT_CRASH_INSPECT_FAILED);
+        assert_eq!(crash_mismatch_err.exit_code(), EXIT_CRASH_INSPECT_MISMATCH);
+
+        let all_error_codes = [
+            EXIT_INVALID_ARGS,
+            EXIT_IO,
+            EXIT_VALIDATION_FAILED,
+            EXIT_DOCTOR_FAILED,
+            EXIT_SCAFFOLD_FAILED,
+            EXIT_REPLAY_FAILED,
+            EXIT_REPLAY_DIVERGED,
+            EXIT_BUNDLE_FAILED,
+            EXIT_BUNDLE_CHANGED,
+            EXIT_STRESS_DETERMINISM_FAILED,
+            EXIT_STRESS_THRESHOLD_FAILED,
+            EXIT_STRESS_EXECUTION_FAILED,
+            EXIT_PACKAGE_FAILED,
+            EXIT_PACKAGE_TAMPERED,
+            EXIT_NAV_BAKE_FAILED,
+            EXIT_NAV_VERIFY_FAILED,
+            EXIT_CRASH_INSPECT_FAILED,
+            EXIT_CRASH_INSPECT_MISMATCH,
+        ];
+        let mut unique = BTreeSet::new();
+        for code in all_error_codes {
+            assert_ne!(code, EXIT_OK, "error exit code must be nonzero");
+            assert!(
+                unique.insert(code),
+                "duplicate hub error exit code detected: {code}"
+            );
+        }
+        assert_eq!(unique.len(), all_error_codes.len());
     }
 }
