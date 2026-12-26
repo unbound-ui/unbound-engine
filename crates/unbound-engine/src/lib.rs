@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod crash_blackbox;
 pub mod debug_viz;
 pub mod game_host;
+pub mod net_bridge;
 pub mod pie;
 pub mod scene_manager;
 
@@ -98,6 +99,18 @@ pub use game_host::{
     sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics,
     sync_game_host_r5_debug_overlay, sync_game_host_r5_performance_metrics,
 };
+pub use net_bridge::{
+    DEFAULT_NET_BRIDGE_REDUNDANT_WINDOW, DEFAULT_NET_BRIDGE_TAIL_BYTES,
+    DEFAULT_NET_BRIDGE_TAIL_TICKS, DESYNC_BUNDLE_DIR_NAME, DESYNC_REPORT_FILE_NAME,
+    DesyncBisectionResult, DesyncBundleArtifact, InMemoryBridgeLinkProfile, InMemoryBridgeNetSim,
+    InMemoryBridgeNetStats, LOCAL_TAIL_REPLAY_FILE_NAME, MAX_NET_BRIDGE_INPUT_BYTES,
+    MAX_NET_BRIDGE_INPUT_DELAY, MAX_NET_BRIDGE_PLAYERS, MAX_NET_BRIDGE_ROLLBACK_FRAMES,
+    MIN_NET_BRIDGE_PLAYERS, NET_BRIDGE_PPM_SCALE, NET_BRIDGE_SCHEMA_VERSION, NetBridgeConfig,
+    NetBridgeError, NetBridgeEvent, NetBridgeInputBytes, NetBridgePacket, NetBridgeStallReason,
+    NetBridgeStats, NetBridgeStepOutcome, NetBridgeTransport, NetDesyncDetails, NetFrameInputs,
+    NetPlayerHandle, REMOTE_CHECKSUMS_FILE_NAME, RollbackSnapshotWindow, RollbackTimeMachineBridge,
+    bisect_desync_between_timelines, bisect_desync_with_driver,
+};
 pub use pie::{
     AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
     CoreRuntimePieParticipant, EnginePieParticipants, GameplayPrimitivesPieParticipant,
@@ -161,6 +174,16 @@ pub mod prelude {
     pub use crate::game_host::{
         GameLiveCtlConfig, LIVE_CTL_ADDR_ENV, LiveCtlEnvError, LiveCtlHostBridge,
         parse_live_ctl_addr_env,
+    };
+    pub use crate::net_bridge::{
+        DESYNC_BUNDLE_DIR_NAME, DESYNC_REPORT_FILE_NAME, DesyncBisectionResult,
+        DesyncBundleArtifact, InMemoryBridgeLinkProfile, InMemoryBridgeNetSim,
+        InMemoryBridgeNetStats, LOCAL_TAIL_REPLAY_FILE_NAME, NET_BRIDGE_SCHEMA_VERSION,
+        NetBridgeConfig, NetBridgeError, NetBridgeEvent, NetBridgeInputBytes, NetBridgePacket,
+        NetBridgeStallReason, NetBridgeStats, NetBridgeStepOutcome, NetBridgeTransport,
+        NetDesyncDetails, NetFrameInputs, NetPlayerHandle, REMOTE_CHECKSUMS_FILE_NAME,
+        RollbackSnapshotWindow, RollbackTimeMachineBridge, bisect_desync_between_timelines,
+        bisect_desync_with_driver,
     };
     pub use crate::pie::{
         AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
