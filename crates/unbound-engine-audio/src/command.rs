@@ -142,7 +142,9 @@ pub enum AttenuationCurve {
     Linear,
     InverseDistance,
     InverseClamped,
+    InverseSquare,
     Exponential,
+    Logarithmic,
     LogarithmicCutoff,
 }
 
@@ -190,12 +192,18 @@ impl AttenuationCurve {
                 let excess = (clamped_distance - min_d).clamp(0.0, span);
                 ref_d / (ref_d + clean_rolloff * excess)
             }
+            Self::InverseSquare => {
+                let ref_d = min_d.max(0.25);
+                let excess = (clamped_distance - min_d).clamp(0.0, span);
+                let ratio = ref_d / (ref_d + clean_rolloff * excess);
+                ratio * ratio
+            }
             Self::Exponential => {
                 let ref_d = min_d.max(0.25);
                 let ratio = (ref_d + (clamped_distance - min_d)) / ref_d;
                 ratio.powf(-clean_rolloff)
             }
-            Self::LogarithmicCutoff => {
+            Self::Logarithmic | Self::LogarithmicCutoff => {
                 let k = 9.0_f32 * clean_rolloff;
                 1.0 - (1.0 + k * normalized).ln() / (1.0 + k).ln()
             }
