@@ -111,6 +111,22 @@ pub enum PersistError {
         primary: Box<PersistError>,
         backup: Box<PersistError>,
     },
+    DirectoryLockBusy {
+        path: PathBuf,
+        attempts: usize,
+    },
+    IndexCorrupted {
+        path: PathBuf,
+        reason: String,
+    },
+    IndexDigestMismatch {
+        expected: String,
+        actual: String,
+    },
+    UnsupportedIndexVersion {
+        found: u32,
+        expected: u32,
+    },
     Io {
         operation: &'static str,
         path: PathBuf,
@@ -296,6 +312,32 @@ impl fmt::Display for PersistError {
                 write!(
                     f,
                     "both primary save ({primary}) and backup ({backup}) failed to load"
+                )
+            }
+            Self::DirectoryLockBusy { path, attempts } => {
+                write!(
+                    f,
+                    "save directory write lock busy at {} after {attempts} attempt(s)",
+                    path.display()
+                )
+            }
+            Self::IndexCorrupted { path, reason } => {
+                write!(
+                    f,
+                    "save slot index corrupted at {}: {reason}",
+                    path.display()
+                )
+            }
+            Self::IndexDigestMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "save slot index BLAKE3 digest mismatch: expected {expected}, computed {actual}"
+                )
+            }
+            Self::UnsupportedIndexVersion { found, expected } => {
+                write!(
+                    f,
+                    "unsupported save slot index schema version: found {found}, expected {expected}"
                 )
             }
             Self::Io {
