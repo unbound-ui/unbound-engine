@@ -2,11 +2,12 @@ use unbound_engine_core::{Blake3Hasher, DeterministicHasher};
 
 use crate::InputRuntime;
 use crate::action_map::{
-    ActionKind, ActionMap, BindingConflict, BindingOverride, BindingPatch, BindingSource,
-    InputContextId, RonParser, escape_ron_string, fmt_action_kind, fmt_binding_source_ron,
+    ActionBinding, ActionKind, ActionMap, BindingConflict, BindingOverride, BindingPatch,
+    BindingSource, InputContextId, RonParser, escape_ron_string, fmt_action_kind,
+    fmt_binding_source_ron,
 };
 use crate::error::InputError;
-use crate::types::ActionId;
+use crate::types::{ActionId, InputSourceKind};
 
 pub const REMAP_PROFILE_SCHEMA_VERSION: u32 = 1;
 
@@ -134,6 +135,26 @@ impl RemapProfile {
         Ok(())
     }
 
+    #[must_use]
+    pub fn bindings_for_action(
+        &self,
+        context_id: InputContextId,
+        action: ActionId,
+    ) -> Vec<(usize, &ActionBinding)> {
+        self.active.bindings_for_action(context_id, action)
+    }
+
+    #[must_use]
+    pub fn bindings_for_action_on_device(
+        &self,
+        context_id: InputContextId,
+        action: ActionId,
+        device: InputSourceKind,
+    ) -> Vec<(usize, &ActionBinding)> {
+        self.active
+            .bindings_for_action_on_device(context_id, action, device)
+    }
+
     pub fn rebind_force(
         &mut self,
         context_id: InputContextId,
@@ -147,6 +168,50 @@ impl RemapProfile {
             .rebind_action_force(context_id, action, kind, slot, new_source)?;
         self.sync_overrides();
         Ok(conflicts)
+    }
+
+    pub fn rebind_swap(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Result<Option<BindingConflict>, InputError> {
+        let swapped = self
+            .active
+            .rebind_action_swap(context_id, action, kind, slot, new_source)?;
+        self.sync_overrides();
+        Ok(swapped)
+    }
+
+    pub fn rebind_clear_conflicts(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Result<Vec<BindingConflict>, InputError> {
+        let cleared = self
+            .active
+            .rebind_action_clear_conflicts(context_id, action, kind, slot, new_source)?;
+        self.sync_overrides();
+        Ok(cleared)
+    }
+
+    pub fn rebind_for_device(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        new_source: BindingSource,
+    ) -> Result<usize, InputError> {
+        let slot = self
+            .active
+            .rebind_action_for_device(context_id, action, kind, new_source)?;
+        self.sync_overrides();
+        Ok(slot)
     }
 
     pub fn unbind(
@@ -199,6 +264,20 @@ impl RemapProfile {
         let restored = self
             .active
             .restore_context_defaults(context_id, &self.defaults);
+        if restored {
+            self.sync_overrides();
+        }
+        restored
+    }
+
+    pub fn restore_device_defaults(
+        &mut self,
+        context_id: InputContextId,
+        device: InputSourceKind,
+    ) -> bool {
+        let restored = self
+            .active
+            .restore_device_defaults(context_id, device, &self.defaults);
         if restored {
             self.sync_overrides();
         }
@@ -281,6 +360,20 @@ impl RemapProfile {
         let mut profile = Self::new(parsed.profile_name, defaults)?;
         profile.apply_overrides_checked(&patch)?;
         Ok(profile)
+    }
+
+    pub fn from_ron_checked_or_default(
+        defaults: ActionMap,
+        fallback_name: impl Into<String>,
+        input: &str,
+    ) -> Result<(Self, Option<InputError>), InputError> {
+        match Self::from_ron_checked(defaults.clone(), input) {
+            Ok(profile) => Ok((profile, None)),
+            Err(err) => {
+                let fallback = Self::new(fallback_name, defaults)?;
+                Ok((fallback, Some(err)))
+            }
+        }
     }
 
     #[must_use]
@@ -540,5 +633,103 @@ mod tests {
             RemapProfile::from_ron(defaults, missing_field),
             Err(InputError::InvalidRonConfig { line: 4, .. })
         ));
+    }
+
+    #[test]
+    fn multi_device_rebind_swap_clear_and_fallback_to_defaults() {
+        use crate::types::InputSourceKind;
+
+        let (defaults, ctx_id, jump, dash) = sample_defaults();
+        let mut profile = RemapProfile::new("multi_device", defaults.clone())
+            .unwrap_or_else(|err| panic!("new failed: {err}"));
+
+        let dash_pad_slot = profile
+            .rebind_for_device(
+                ctx_id,
+                dash,
+                ActionKind::Digital,
+                BindingSource::Digital(DigitalBinding::GamepadButton(GamepadButton::East)),
+            )
+            .unwrap_or_else(|err| panic!("rebind_for_device failed: {err}"));
+        assert_eq!(dash_pad_slot, 1);
+        assert_eq!(
+            profile
+                .bindings_for_action_on_device(ctx_id, dash, InputSourceKind::KeyboardMouse)
+                .len(),
+            1
+        );
+        assert_eq!(
+            profile
+                .bindings_for_action_on_device(ctx_id, dash, InputSourceKind::Gamepad)
+                .len(),
+            1
+        );
+
+        let swapped = profile
+            .rebind_swap(
+                ctx_id,
+                dash,
+                ActionKind::Digital,
+                0,
+                BindingSource::Digital(DigitalBinding::Key(KeyCode::Space)),
+            )
+            .unwrap_or_else(|err| panic!("rebind_swap failed: {err}"));
+        assert!(swapped.is_some());
+        assert!(profile.detect_all_same_context_conflicts().is_empty());
+        assert_eq!(
+            profile.bindings_for_action(ctx_id, dash)[0].1.source,
+            BindingSource::Digital(DigitalBinding::Key(KeyCode::Space))
+        );
+        assert_eq!(
+            profile.bindings_for_action(ctx_id, jump)[0].1.source,
+            BindingSource::Digital(DigitalBinding::Key(KeyCode::ShiftLeft))
+        );
+
+        let cleared = profile
+            .rebind_clear_conflicts(
+                ctx_id,
+                dash,
+                ActionKind::Digital,
+                1,
+                BindingSource::Digital(DigitalBinding::GamepadButton(GamepadButton::South)),
+            )
+            .unwrap_or_else(|err| panic!("rebind_clear_conflicts failed: {err}"));
+        assert_eq!(cleared.len(), 1);
+        assert_eq!(cleared[0].existing_action, jump);
+        assert!(
+            profile
+                .bindings_for_action_on_device(ctx_id, jump, InputSourceKind::Gamepad)
+                .is_empty()
+        );
+
+        let ron = profile.to_ron();
+        let (reloaded, fallback_err) =
+            RemapProfile::from_ron_checked_or_default(defaults.clone(), "fallback", &ron)
+                .unwrap_or_else(|err| panic!("from_ron_checked_or_default failed: {err}"));
+        assert!(fallback_err.is_none());
+        assert_eq!(reloaded, profile);
+
+        let (fallback_profile, err_opt) = RemapProfile::from_ron_checked_or_default(
+            defaults.clone(),
+            "safe_default",
+            "RemapProfile(broken",
+        )
+        .unwrap_or_else(|err| panic!("fallback failed: {err}"));
+        assert!(matches!(err_opt, Some(InputError::InvalidRonConfig { .. })));
+        assert_eq!(fallback_profile.profile_name(), "safe_default");
+        assert_eq!(fallback_profile.active(), &defaults);
+        assert!(!fallback_profile.is_customized());
+
+        assert!(profile.restore_device_defaults(ctx_id, InputSourceKind::Gamepad));
+        assert_eq!(
+            profile
+                .bindings_for_action_on_device(ctx_id, jump, InputSourceKind::Gamepad)
+                .len(),
+            1
+        );
+        assert_eq!(
+            profile.bindings_for_action(ctx_id, dash)[0].1.source,
+            BindingSource::Digital(DigitalBinding::Key(KeyCode::Space))
+        );
     }
 }

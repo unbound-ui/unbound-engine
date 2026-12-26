@@ -7,6 +7,7 @@ pub mod error;
 pub mod frame_injector;
 pub mod gamepad;
 pub mod haptics;
+pub mod input_buffer;
 pub mod macro_injector;
 pub mod queue;
 pub mod remap_profile;
@@ -25,9 +26,10 @@ pub use action_map::{
     PhysicalInput,
 };
 pub use combo::{
-    ChordComboRecognizer, ChordDefinition, ChordMatch, ComboId, ComboMatch, ComboRecognizer,
-    ComboRule, ComboSequence, DEFAULT_COMBO_HISTORY_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW_TICKS,
-    InputDispatchResult,
+    ChordComboRecognizer, ChordDefinition, ChordMatch, ComboId, ComboMatch, ComboMatcherRule,
+    ComboProgress, ComboRecognizer, ComboRule, ComboSequence, ComboSequenceMatch,
+    ComboSequenceMatcher, ComboStep, DEFAULT_COMBO_HISTORY_CAPACITY,
+    DEFAULT_INPUT_BUFFER_WINDOW_TICKS, InputDispatchResult,
 };
 pub use conflict_matrix::{
     BindingConflictEntry, BindingConflictMatrix, BindingRelationKind, ContextBindingRef,
@@ -49,6 +51,9 @@ pub use haptics::{
     DEFAULT_MAX_ACTIVE_HAPTIC_EFFECTS, HAPTIC_TRACE_MAGIC, HAPTIC_TRACE_VERSION, HapticCommand,
     HapticController, HapticTarget, HapticTrace, HapticTraceEntry, HapticTraceEvent,
     RumbleEnvelope, RumbleMotorLevel,
+};
+pub use input_buffer::{
+    BufferedInput, DEFAULT_INPUT_BUFFER_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW, InputBuffer,
 };
 pub use macro_injector::{InputMacroStep, InputScriptPlayer, sanitize_raw_input_event};
 pub use queue::{
