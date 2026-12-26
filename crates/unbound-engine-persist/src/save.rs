@@ -1003,6 +1003,41 @@ impl<'a> SchemaMigrator<'a> {
         )?;
         Ok((upgraded, data, outcome.report))
     }
+
+    pub fn verify_deterministic_migration(
+        &self,
+        envelope_bytes: &[u8],
+        iterations: usize,
+    ) -> PersistResult<MigrationReport> {
+        let runs = iterations.max(2);
+        let baseline = self.dry_run_envelope(envelope_bytes)?;
+        for _ in 1..runs {
+            let candidate = self.dry_run_envelope(envelope_bytes)?;
+            if candidate.final_digest != baseline.final_digest
+                || candidate.steps.len() != baseline.steps.len()
+                || candidate.version_path != baseline.version_path
+            {
+                return Err(PersistError::NonCanonicalOutput {
+                    context: String::from("schema_migration_determinism"),
+                    first_digest: baseline.final_digest_hex(),
+                    second_digest: candidate.final_digest_hex(),
+                });
+            }
+            for (lhs, rhs) in baseline.steps.iter().zip(candidate.steps.iter()) {
+                if lhs.output_digest != rhs.output_digest || lhs.output_bytes != rhs.output_bytes {
+                    return Err(PersistError::NonCanonicalOutput {
+                        context: format!(
+                            "schema_migration_step_v{}_to_v{}",
+                            lhs.from_version, lhs.to_version
+                        ),
+                        first_digest: digest_to_hex(&lhs.output_digest),
+                        second_digest: digest_to_hex(&rhs.output_digest),
+                    });
+                }
+            }
+        }
+        Ok(baseline)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1119,6 +1154,18 @@ where
         Ok(first_report.content_digest)
     }
 
+    pub fn verify_deterministic_migration(
+        &self,
+        envelope_bytes: &[u8],
+        iterations: usize,
+    ) -> PersistResult<MigrationReport> {
+        let report = self
+            .migrator()
+            .verify_deterministic_migration(envelope_bytes, iterations)?;
+        let _ = self.decode(envelope_bytes)?;
+        Ok(report)
+    }
+
     pub fn decode_with_limit(
         &self,
         bytes: &[u8],
@@ -1164,6 +1211,157 @@ where
             },
             outcome.report,
         ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubSchemaPolicy {
+    FailFast,
+    PreserveOpaque,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionedSubPayload {
+    pub namespace: String,
+    pub schema_version: u32,
+    pub encoding: PayloadEncoding,
+    pub payload_bytes: Vec<u8>,
+    pub blake3_hex: String,
+}
+
+impl VersionedSubPayload {
+    pub fn encode_typed<T: Serialize>(
+        namespace: impl Into<String>,
+        schema_version: u32,
+        encoding: PayloadEncoding,
+        value: &T,
+    ) -> PersistResult<Self> {
+        let namespace = namespace.into();
+        if namespace.trim().is_empty() {
+            return Err(PersistError::MalformedPayload(String::from(
+                "sub-schema namespace must not be empty",
+            )));
+        }
+        let payload_bytes = encode_payload(value, encoding)?;
+        let digest = compute_content_digest(&payload_bytes);
+        Ok(Self {
+            namespace,
+            schema_version,
+            encoding,
+            payload_bytes,
+            blake3_hex: digest_to_hex(&digest),
+        })
+    }
+
+    pub fn verify_integrity(&self) -> PersistResult<[u8; 32]> {
+        if self.namespace.trim().is_empty() {
+            return Err(PersistError::MalformedPayload(String::from(
+                "sub-schema namespace must not be empty",
+            )));
+        }
+        let actual_digest = compute_content_digest(&self.payload_bytes);
+        let actual_hex = digest_to_hex(&actual_digest);
+        if actual_hex != self.blake3_hex {
+            return Err(PersistError::ChecksumMismatch {
+                kind: ChecksumKind::Blake3,
+                expected: self.blake3_hex.clone(),
+                actual: actual_hex,
+            });
+        }
+        validate_payload_structure(&self.payload_bytes, self.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
+        Ok(actual_digest)
+    }
+
+    pub fn decode_typed<T: DeserializeOwned>(&self, expected_version: u32) -> PersistResult<T> {
+        let _ = self.verify_integrity()?;
+        if self.schema_version > expected_version {
+            return Err(PersistError::VersionTooNew {
+                found: self.schema_version,
+                current: expected_version,
+            });
+        }
+        if self.schema_version < expected_version {
+            return Err(PersistError::MissingMigration {
+                from: self.schema_version,
+                to: expected_version,
+            });
+        }
+        decode_payload(&self.payload_bytes, self.encoding)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubSchemaBundle {
+    pub entries: BTreeMap<String, VersionedSubPayload>,
+}
+
+impl SubSchemaBundle {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert_typed<T: Serialize>(
+        &mut self,
+        namespace: impl Into<String>,
+        schema_version: u32,
+        encoding: PayloadEncoding,
+        value: &T,
+    ) -> PersistResult<()> {
+        let ns = namespace.into();
+        let entry =
+            VersionedSubPayload::encode_typed(ns.clone(), schema_version, encoding, value)?;
+        self.entries.insert(ns, entry);
+        Ok(())
+    }
+
+    pub fn verify_all(&self) -> PersistResult<()> {
+        for (key, entry) in &self.entries {
+            if key != &entry.namespace {
+                return Err(PersistError::MalformedPayload(format!(
+                    "sub-schema key '{key}' does not match payload namespace '{}'",
+                    entry.namespace
+                )));
+            }
+            let _ = entry.verify_integrity()?;
+        }
+        Ok(())
+    }
+
+    pub fn decode_namespace<T: DeserializeOwned>(
+        &self,
+        namespace: &str,
+        expected_version: u32,
+        policy: SubSchemaPolicy,
+    ) -> PersistResult<Option<T>> {
+        let Some(entry) = self.entries.get(namespace) else {
+            return Ok(None);
+        };
+        if entry.namespace != namespace {
+            return Err(PersistError::MalformedPayload(format!(
+                "sub-schema key '{namespace}' does not match payload namespace '{}'",
+                entry.namespace
+            )));
+        }
+        let _ = entry.verify_integrity()?;
+        match entry.decode_typed::<T>(expected_version) {
+            Ok(decoded) => Ok(Some(decoded)),
+            Err(err) => match policy {
+                SubSchemaPolicy::FailFast => Err(err),
+                SubSchemaPolicy::PreserveOpaque => Ok(None),
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn opaque_namespaces(&self, active_namespaces: &BTreeSet<String>) -> Vec<String> {
+        self.entries
+            .keys()
+            .filter(|ns| !active_namespaces.contains(*ns))
+            .cloned()
+            .collect()
     }
 }
 

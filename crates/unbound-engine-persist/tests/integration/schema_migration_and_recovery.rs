@@ -3,12 +3,17 @@ use std::fs;
 
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
+use unbound_engine_persist::save::{SubSchemaBundle, SubSchemaPolicy, VersionedSubPayload};
+use unbound_engine_persist::slot_manager::{
+    MAX_MIGRATION_ARCHIVES_PER_SLOT, MAX_QUARANTINE_FILES, QuarantineDiagnosticRecord,
+    SLOT_MIGRATED_FROM_TAG, SLOT_MIGRATION_PATH_TAG, SlotSelfHealAction,
+};
 use unbound_engine_persist::{
-    ChecksumKind, MigrationDiagnosticKind, MigrationRegistry, PayloadEncoding, PersistError,
-    PersistentId, PersistentIdGenerator, ReadSource, RecoveryStatus, SaveCodec, SaveData,
-    SaveSlotManager, SaveSlotStore, SchemaMigrator, SlotHealth, SlotPreview,
+    AutosaveRing, ChecksumKind, MigrationDiagnosticKind, MigrationRegistry, PayloadEncoding,
+    PersistError, PersistentId, PersistentIdGenerator, ReadSource, RecoveryStatus, SaveCodec,
+    SaveData, SaveSlotManager, SaveSlotStore, SchemaMigrator, SlotHealth, SlotPreview,
     atomic_write_with_backup, backup_path_for, compute_content_digest, load_with_backup_fallback,
-    secondary_backup_path_for,
+    parse_ron_strict_bytes, secondary_backup_path_for,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,4 +481,460 @@ fn slot_manager_quarantines_corrupt_files_and_heals_from_bak2_then_migrates_tran
     assert!(noop_tx.archive_path.is_none());
     assert!(noop_tx.write_report.is_none());
     assert!(noop_tx.migration_report.is_noop());
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WeatherModStateV1 {
+    biome: String,
+    rain_intensity: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EconomyModStateV2 {
+    gold_reserve: u64,
+    tax_bps: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileWithModsV4 {
+    core: ProfileV4,
+    sub_schemas: SubSchemaBundle,
+}
+
+#[test]
+fn load_slot_with_self_heal_emits_structured_events_and_diag_ron_for_bak1_and_bak2() {
+    let temp_dir = TempDir::new().expect("create TempDir");
+    let mut manager = SaveSlotManager::new(temp_dir.path()).expect("create SaveSlotManager");
+    let codec = SaveCodec::<SaveData<ProfileV4>>::new(
+        4,
+        PayloadEncoding::MsgPackNamed,
+        ChecksumKind::Blake3,
+    );
+
+    let s1 = sample_v4_profile(11, "alpha");
+    let s2 = sample_v4_profile(22, "beta");
+    let s3 = sample_v4_profile(33, "gamma");
+
+    let _ = manager
+        .save_slot("slot_a", &codec, &s1, &sample_preview("gen1", 100))
+        .expect("save s1");
+    let _ = manager
+        .save_slot("slot_a", &codec, &s2, &sample_preview("gen2", 200))
+        .expect("save s2");
+    let _ = manager
+        .save_slot("slot_a", &codec, &s3, &sample_preview("gen3", 300))
+        .expect("save s3");
+
+    let primary = manager.primary_path("slot_a").expect("primary");
+    let bak1 = manager.backup_path("slot_a").expect("bak1");
+    let bak2 = manager.secondary_backup_path("slot_a").expect("bak2");
+    let expected_s2_bytes = fs::read(&bak1).expect("read bak1");
+    let expected_s1_bytes = fs::read(&bak2).expect("read bak2");
+
+    fs::write(&primary, b"CORRUPT_PRIMARY_PAYLOAD_1").expect("corrupt primary");
+
+    let ro_outcome = manager
+        .load_slot_with_self_heal("slot_a", &codec, false)
+        .expect("read-only fallback to bak1");
+    assert!(ro_outcome.recovered_from_backup());
+    assert!(!ro_outcome.healed_primary());
+    assert_eq!(ro_outcome.event.action, SlotSelfHealAction::RecoveredReadOnly);
+    assert_eq!(ro_outcome.event.source, ReadSource::BackupFallback);
+    assert_eq!(ro_outcome.event.backup_generation, Some(1));
+    assert!(ro_outcome.event.primary_error.is_some());
+    assert!(ro_outcome.event.quarantined_files.is_empty());
+    assert!(ro_outcome.event.diagnostic_files.is_empty());
+    assert!(ro_outcome.heal_report.is_none());
+    assert_eq!(ro_outcome.loaded.data, s2);
+    assert_eq!(
+        fs::read(&primary).expect("primary still corrupt"),
+        b"CORRUPT_PRIMARY_PAYLOAD_1"
+    );
+
+    let healed_bak1 = manager
+        .load_slot_with_self_heal("slot_a", &codec, true)
+        .expect("auto-heal from bak1");
+    assert!(healed_bak1.recovered_from_backup());
+    assert!(healed_bak1.healed_primary());
+    assert_eq!(
+        healed_bak1.event.action,
+        SlotSelfHealAction::AutoHealedPrimary
+    );
+    assert_eq!(healed_bak1.event.backup_generation, Some(1));
+    assert_eq!(healed_bak1.event.quarantined_files.len(), 1);
+    assert_eq!(healed_bak1.event.diagnostic_files.len(), 1);
+    assert_eq!(healed_bak1.loaded.data, s2);
+    assert_eq!(fs::read(&primary).expect("healed primary"), expected_s2_bytes);
+
+    let diag_bytes = fs::read(&healed_bak1.event.diagnostic_files[0]).expect("read diag.ron");
+    let diag_record: QuarantineDiagnosticRecord =
+        parse_ron_strict_bytes(&diag_bytes, "quarantine_diag").expect("parse diag.ron");
+    assert_eq!(diag_record.slot_name, "slot_a");
+    assert_eq!(diag_record.stage, "primary");
+    assert_eq!(diag_record.byte_len, b"CORRUPT_PRIMARY_PAYLOAD_1".len());
+    assert!(!diag_record.error_summary.is_empty());
+
+    let healthy_again = manager
+        .load_slot_with_self_heal("slot_a", &codec, true)
+        .expect("primary now healthy");
+    assert!(!healthy_again.recovered_from_backup());
+    assert!(!healthy_again.healed_primary());
+    assert_eq!(
+        healthy_again.event.action,
+        SlotSelfHealAction::PrimaryHealthy
+    );
+    assert_eq!(healthy_again.event.backup_generation, None);
+    assert_eq!(healthy_again.loaded.data, s2);
+
+    fs::write(&primary, b"CORRUPT_PRIMARY_PAYLOAD_2").expect("corrupt primary 2");
+    fs::write(&bak1, b"CORRUPT_BAK1_PAYLOAD_2").expect("corrupt bak1 2");
+
+    let healed_bak2 = manager
+        .load_slot_with_self_heal("slot_a", &codec, true)
+        .expect("auto-heal from bak2");
+    assert!(healed_bak2.healed_primary());
+    assert_eq!(healed_bak2.event.backup_generation, Some(2));
+    assert_eq!(healed_bak2.event.quarantined_files.len(), 2);
+    assert_eq!(healed_bak2.event.diagnostic_files.len(), 2);
+    assert_eq!(healed_bak2.loaded.data, s1);
+    assert_eq!(
+        fs::read(&primary).expect("healed primary from bak2"),
+        expected_s1_bytes
+    );
+}
+
+#[test]
+fn load_slot_with_self_heal_blocks_version_too_new_and_collects_l3_recovery_advice() {
+    let temp_dir = TempDir::new().expect("create TempDir");
+    let mut manager = SaveSlotManager::new(temp_dir.path()).expect("create SaveSlotManager");
+    let v4_codec = SaveCodec::<SaveData<ProfileV4>>::new(
+        4,
+        PayloadEncoding::MsgPackNamed,
+        ChecksumKind::Blake3,
+    );
+    let v9_codec = SaveCodec::<SaveData<ProfileV4>>::new(
+        9,
+        PayloadEncoding::MsgPackNamed,
+        ChecksumKind::Blake3,
+    );
+
+    let s_old = sample_v4_profile(10, "old");
+    let s_new = sample_v4_profile(99, "future");
+
+    let _ = manager
+        .save_slot("future_slot", &v4_codec, &s_old, &sample_preview("v4", 100))
+        .expect("save v4");
+    let _ = manager
+        .save_slot("future_slot", &v9_codec, &s_new, &sample_preview("v9", 900))
+        .expect("save v9");
+
+    assert!(matches!(
+        manager.load_slot_with_self_heal("future_slot", &v4_codec, true),
+        Err(PersistError::VersionTooNew {
+            found: 9,
+            current: 4
+        })
+    ));
+    assert!(!manager.quarantine_dir().exists());
+
+    let _ = manager
+        .save_slot(
+            "manual_ok",
+            &v4_codec,
+            &sample_v4_profile(50, "manual"),
+            &sample_preview("manual_ok", 500),
+        )
+        .expect("save manual_ok");
+    let mut ring = AutosaveRing::with_default_prefix(3).expect("autosave ring");
+    let auto_report = ring
+        .record_autosave(
+            &mut manager,
+            &v4_codec,
+            &sample_v4_profile(60, "auto"),
+            &sample_preview("auto_latest", 600),
+        )
+        .expect("record autosave");
+
+    let _ = manager
+        .save_slot(
+            "broken_slot",
+            &v4_codec,
+            &sample_v4_profile(1, "broken_1"),
+            &sample_preview("b1", 10),
+        )
+        .expect("save broken 1");
+    let _ = manager
+        .save_slot(
+            "broken_slot",
+            &v4_codec,
+            &sample_v4_profile(2, "broken_2"),
+            &sample_preview("b2", 20),
+        )
+        .expect("save broken 2");
+    let _ = manager
+        .save_slot(
+            "broken_slot",
+            &v4_codec,
+            &sample_v4_profile(3, "broken_3"),
+            &sample_preview("b3", 30),
+        )
+        .expect("save broken 3");
+
+    fs::write(
+        manager.primary_path("broken_slot").expect("primary"),
+        b"BAD_P",
+    )
+    .expect("corrupt primary");
+    fs::write(manager.backup_path("broken_slot").expect("bak1"), b"BAD_B1")
+        .expect("corrupt bak1");
+    fs::write(
+        manager.secondary_backup_path("broken_slot").expect("bak2"),
+        b"BAD_B2",
+    )
+    .expect("corrupt bak2");
+
+    assert!(matches!(
+        manager.load_slot_with_self_heal("broken_slot", &v4_codec, true),
+        Err(PersistError::BackupFallbackFailed { .. })
+    ));
+
+    let advice = manager
+        .collect_recovery_advice("broken_slot")
+        .expect("collect recovery advice");
+    assert!(advice.has_alternatives());
+    assert!(
+        advice
+            .healthy_alternatives
+            .iter()
+            .all(|meta| meta.slot_name != "broken_slot")
+    );
+    assert_eq!(advice.healthy_autosaves.len(), 1);
+    assert_eq!(
+        advice.healthy_autosaves[0].slot_name,
+        auto_report.written_slot
+    );
+}
+
+#[test]
+fn quarantine_and_migration_archive_quotas_and_migration_tags_are_enforced() {
+    let temp_dir = TempDir::new().expect("create TempDir");
+    let mut manager = SaveSlotManager::new(temp_dir.path()).expect("create SaveSlotManager");
+
+    let v1_codec =
+        SaveCodec::<SaveData<ProfileV1>>::new(1, PayloadEncoding::Ron, ChecksumKind::Blake3);
+    let _ = manager
+        .save_slot(
+            "quota_slot",
+            &v1_codec,
+            &sample_v1_profile(1, "s1"),
+            &sample_preview("q1", 10),
+        )
+        .expect("save q1");
+    let _ = manager
+        .save_slot(
+            "quota_slot",
+            &v1_codec,
+            &sample_v1_profile(2, "s2"),
+            &sample_preview("q2", 20),
+        )
+        .expect("save q2");
+
+    let primary = manager.primary_path("quota_slot").expect("primary");
+    for round in 0..(MAX_QUARANTINE_FILES + 5) {
+        let payload = format!("CORRUPT_ROUND_{round:04}");
+        fs::write(&primary, payload.as_bytes()).expect("corrupt primary");
+        let _ = manager
+            .load_slot_with_self_heal("quota_slot", &v1_codec, true)
+            .expect("auto heal quota_slot");
+    }
+
+    let mut corrupt_count = 0_usize;
+    let mut diag_count = 0_usize;
+    for entry in fs::read_dir(manager.quarantine_dir()).expect("read quarantine dir") {
+        let entry = entry.expect("dir entry");
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".corrupt") {
+            corrupt_count += 1;
+        } else if name.ends_with(".diag.ron") {
+            diag_count += 1;
+        }
+    }
+    assert_eq!(corrupt_count, MAX_QUARANTINE_FILES);
+    assert_eq!(diag_count, MAX_QUARANTINE_FILES);
+
+    let mut v4_codec =
+        SaveCodec::<SaveData<ProfileV4>>::new(4, PayloadEncoding::Ron, ChecksumKind::Blake3);
+    register_v1_to_v4_chain(v4_codec.migrations_mut());
+
+    for round in 0..(MAX_MIGRATION_ARCHIVES_PER_SLOT + 3) {
+        let level = u16::try_from(round + 10).expect("level fits u16");
+        let callsign = format!("mig_{round}");
+        let _ = manager
+            .save_slot(
+                "mig_quota",
+                &v1_codec,
+                &sample_v1_profile(level, &callsign),
+                &sample_preview(&callsign, 100),
+            )
+            .expect("save v1 mig_quota");
+        let tx = manager
+            .migrate_slot_transactional("mig_quota", &v4_codec)
+            .expect("migrate mig_quota");
+        assert!(tx.archive_path.is_some());
+    }
+
+    let meta = manager.slot_meta("mig_quota").expect("mig_quota meta");
+    assert_eq!(
+        meta.preview.tags.get(SLOT_MIGRATED_FROM_TAG),
+        Some(&String::from("1"))
+    );
+    assert_eq!(
+        meta.preview.tags.get(SLOT_MIGRATION_PATH_TAG),
+        Some(&String::from("v1->v2->v3->v4"))
+    );
+
+    let archive_count = fs::read_dir(manager.migrations_archive_dir())
+        .expect("read migrations dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            s.starts_with("mig_quota.v") && s.ends_with(".pre-migrate.ubnd")
+        })
+        .count();
+    assert_eq!(archive_count, MAX_MIGRATION_ARCHIVES_PER_SLOT);
+}
+
+#[test]
+fn deterministic_migration_chain_and_sub_schema_opaque_preservation() {
+    let mut v4_codec = SaveCodec::<SaveData<ProfileV4>>::new(
+        4,
+        PayloadEncoding::MsgPackNamed,
+        ChecksumKind::Blake3,
+    );
+    register_v1_to_v4_chain(v4_codec.migrations_mut());
+
+    let v1_save = sample_v1_profile(77, "determinism");
+    let preview = sample_preview("det_v1", 770);
+
+    for encoding in [PayloadEncoding::Ron, PayloadEncoding::MsgPackNamed] {
+        let v1_codec = SaveCodec::<SaveData<ProfileV1>>::new(1, encoding, ChecksumKind::Blake3);
+        let v1_bytes = v1_codec.encode(&v1_save, &preview).expect("encode v1");
+        let report = v4_codec
+            .verify_deterministic_migration(&v1_bytes, 4)
+            .expect("verify deterministic migration");
+        assert_eq!(report.version_path, vec![1, 2, 3, 4]);
+        assert_eq!(report.step_count(), 3);
+    }
+
+    let mut bundle = SubSchemaBundle::new();
+    bundle
+        .insert_typed(
+            "mod:weather",
+            1,
+            PayloadEncoding::Ron,
+            &WeatherModStateV1 {
+                biome: String::from("highlands"),
+                rain_intensity: 3,
+            },
+        )
+        .expect("insert weather mod");
+    bundle
+        .insert_typed(
+            "mod:economy",
+            2,
+            PayloadEncoding::MsgPackNamed,
+            &EconomyModStateV2 {
+                gold_reserve: 42_000,
+                tax_bps: 350,
+            },
+        )
+        .expect("insert economy mod");
+    assert!(bundle.verify_all().is_ok());
+
+    let weather: Option<WeatherModStateV1> = bundle
+        .decode_namespace("mod:weather", 1, SubSchemaPolicy::FailFast)
+        .expect("decode weather");
+    assert_eq!(
+        weather,
+        Some(WeatherModStateV1 {
+            biome: String::from("highlands"),
+            rain_intensity: 3,
+        })
+    );
+
+    assert!(matches!(
+        bundle.decode_namespace::<EconomyModStateV2>("mod:economy", 1, SubSchemaPolicy::FailFast),
+        Err(PersistError::VersionTooNew {
+            found: 2,
+            current: 1
+        })
+    ));
+    let preserved: Option<EconomyModStateV2> = bundle
+        .decode_namespace("mod:economy", 1, SubSchemaPolicy::PreserveOpaque)
+        .expect("preserve opaque on version mismatch");
+    assert!(preserved.is_none());
+
+    let mut active = BTreeSet::new();
+    active.insert(String::from("mod:weather"));
+    assert_eq!(
+        bundle.opaque_namespaces(&active),
+        vec![String::from("mod:economy")]
+    );
+
+    let mut id_gen = PersistentIdGenerator::new();
+    let pid = id_gen.next_id().expect("pid");
+    let mut badges = BTreeSet::new();
+    badges.insert(String::from("modded"));
+    let mut metrics = BTreeMap::new();
+    metrics.insert(String::from("mods"), 2);
+    let composite = SaveData::new(
+        4,
+        &id_gen,
+        ProfileWithModsV4 {
+            core: ProfileV4 {
+                pid,
+                callsign: String::from("mod_host"),
+                level: 12,
+                hardcore: false,
+                badges,
+                metrics,
+            },
+            sub_schemas: bundle.clone(),
+        },
+    );
+    let mod_codec = SaveCodec::<SaveData<ProfileWithModsV4>>::new(
+        4,
+        PayloadEncoding::Ron,
+        ChecksumKind::Blake3,
+    );
+    let encoded = mod_codec
+        .encode(&composite, &sample_preview("modded_slot", 120))
+        .expect("encode composite");
+    let decoded = mod_codec.decode(&encoded).expect("decode composite");
+    assert_eq!(decoded.data, composite);
+    assert!(decoded.data.payload.sub_schemas.verify_all().is_ok());
+
+    let mut tampered = VersionedSubPayload::encode_typed(
+        "mod:weather",
+        1,
+        PayloadEncoding::Ron,
+        &WeatherModStateV1 {
+            biome: String::from("desert"),
+            rain_intensity: 0,
+        },
+    )
+    .expect("encode tampered base");
+    tampered.payload_bytes.push(b' ');
+    assert!(matches!(
+        tampered.verify_integrity(),
+        Err(PersistError::ChecksumMismatch {
+            kind: ChecksumKind::Blake3,
+            ..
+        })
+    ));
 }

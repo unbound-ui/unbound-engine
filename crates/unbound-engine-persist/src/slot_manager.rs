@@ -3,16 +3,16 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-use crate::canonical_ron::verify_ron_roundtrip_stability;
+use crate::canonical_ron::{to_canonical_ron, verify_ron_roundtrip_stability};
 use crate::envelope::{
     EnvelopeIntegrityReport, PayloadEncoding, SlotPreview, compute_content_digest,
     verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
-use crate::save::{MigrationReport, SaveCodec};
+use crate::save::{LoadedSave, MigrationReport, SaveCodec};
 use crate::storage::{
     AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, ReadSource,
     SECONDARY_BACKUP_FILE_SUFFIX, atomic_write_with_backup, cleanup_stale_temp_files,
@@ -29,7 +29,18 @@ pub const QUARANTINE_DIR_NAME: &str = "quarantine";
 
 pub const MIGRATIONS_ARCHIVE_DIR_NAME: &str = "migrations";
 
+pub const SLOT_MIGRATED_FROM_TAG: &str = "unbound.migrated_from";
+
+pub const SLOT_MIGRATION_PATH_TAG: &str = "unbound.migration_path";
+
+pub const MAX_QUARANTINE_FILES: usize = 16;
+
+pub const MAX_MIGRATION_ARCHIVES_PER_SLOT: usize = 4;
+
 const PRIMARY_FILE_SUFFIX: &str = ".ubnd";
+const CORRUPT_FILE_SUFFIX: &str = ".corrupt";
+const DIAG_FILE_SUFFIX: &str = ".diag.ron";
+const PRE_MIGRATE_FILE_SUFFIX: &str = ".pre-migrate.ubnd";
 const SLOT_KIND_MANUAL_VALUE: &str = "manual";
 const SLOT_KIND_AUTOSAVE_VALUE: &str = "autosave";
 const MAX_AUTOSAVE_PREFIX_LEN: usize = 48;
@@ -168,6 +179,79 @@ pub struct TransactionalMigrationReport {
     pub archive_path: Option<PathBuf>,
     pub write_report: Option<AtomicWriteReport>,
     pub source: ReadSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuarantineDiagnosticRecord {
+    pub slot_name: String,
+    pub stage: String,
+    pub error_summary: String,
+    pub corrupt_digest_hex: String,
+    pub byte_len: usize,
+    pub corrupt_file_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotSelfHealAction {
+    PrimaryHealthy,
+    RecoveredReadOnly,
+    AutoHealedPrimary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotSelfHealEvent {
+    pub slot_name: String,
+    pub action: SlotSelfHealAction,
+    pub source: ReadSource,
+    pub backup_generation: Option<u8>,
+    pub loaded_path: String,
+    pub primary_error: Option<String>,
+    pub promoted_digest_hex: String,
+    pub bytes_read: usize,
+    pub quarantined_files: Vec<String>,
+    pub diagnostic_files: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct SlotLoadSelfHealOutcome<T> {
+    pub loaded: LoadedSave<T>,
+    pub event: SlotSelfHealEvent,
+    pub loaded_path: PathBuf,
+    pub content_digest: [u8; 32],
+    pub heal_report: Option<SlotHealReport>,
+}
+
+impl<T> SlotLoadSelfHealOutcome<T> {
+    #[must_use]
+    pub const fn recovered_from_backup(&self) -> bool {
+        !matches!(self.event.action, SlotSelfHealAction::PrimaryHealthy)
+    }
+
+    #[must_use]
+    pub const fn healed_primary(&self) -> bool {
+        matches!(self.event.action, SlotSelfHealAction::AutoHealedPrimary)
+    }
+
+    #[must_use]
+    pub fn content_digest_hex(&self) -> String {
+        encode_digest_hex(&self.content_digest)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotRecoveryAdvice {
+    pub failed_slot: String,
+    pub healthy_alternatives: Vec<SaveSlotMeta>,
+    pub healthy_autosaves: Vec<SaveSlotMeta>,
+}
+
+impl SlotRecoveryAdvice {
+    #[must_use]
+    pub fn has_alternatives(&self) -> bool {
+        !self.healthy_alternatives.is_empty()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -337,6 +421,204 @@ impl SaveSlotManager {
         Ok(())
     }
 
+    pub fn load_slot_with_self_heal<T>(
+        &self,
+        slot: &str,
+        codec: &SaveCodec<T>,
+        auto_heal_primary: bool,
+    ) -> PersistResult<SlotLoadSelfHealOutcome<T>>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        let primary = self.primary_path(slot)?;
+        let backup = self.backup_path(slot)?;
+        let secondary_backup = self.secondary_backup_path(slot)?;
+
+        let primary_attempt = fs::read(&primary)
+            .map_err(|err| PersistError::io("read", &primary, err))
+            .and_then(|bytes| {
+                let loaded = codec.decode(&bytes)?;
+                Ok((bytes, loaded))
+            });
+
+        let primary_err = match primary_attempt {
+            Ok((bytes, loaded)) => {
+                let content_digest = compute_content_digest(&bytes);
+                let event = SlotSelfHealEvent {
+                    slot_name: slot.to_owned(),
+                    action: SlotSelfHealAction::PrimaryHealthy,
+                    source: ReadSource::Primary,
+                    backup_generation: None,
+                    loaded_path: primary.display().to_string(),
+                    primary_error: None,
+                    promoted_digest_hex: encode_digest_hex(&content_digest),
+                    bytes_read: bytes.len(),
+                    quarantined_files: Vec::new(),
+                    diagnostic_files: Vec::new(),
+                };
+                return Ok(SlotLoadSelfHealOutcome {
+                    loaded,
+                    event,
+                    loaded_path: primary,
+                    content_digest,
+                    heal_report: None,
+                });
+            }
+            Err(err) if is_non_fallback_schema_error(&err) => return Err(err),
+            Err(err) => err,
+        };
+
+        let candidates = [(1_u8, backup.clone()), (2_u8, secondary_backup)];
+        let mut last_backup_err = None;
+        let mut bak1_err_summary = None;
+        let mut recovered = None;
+
+        for (generation, candidate) in candidates {
+            if !candidate.exists() {
+                continue;
+            }
+            let attempt = fs::read(&candidate)
+                .map_err(|err| PersistError::io("read", &candidate, err))
+                .and_then(|bytes| {
+                    let loaded = codec.decode(&bytes)?;
+                    Ok((bytes, loaded))
+                });
+            match attempt {
+                Ok((bytes, loaded)) => {
+                    recovered = Some((generation, candidate, bytes, loaded));
+                    break;
+                }
+                Err(err) if is_non_fallback_schema_error(&err) => return Err(err),
+                Err(backup_err) => {
+                    if generation == 1 {
+                        bak1_err_summary = Some(backup_err.to_string());
+                    }
+                    last_backup_err = Some(backup_err);
+                }
+            }
+        }
+
+        let Some((chosen_gen, healed_from, healthy_bytes, loaded)) = recovered else {
+            return match last_backup_err {
+                Some(backup_err) => Err(PersistError::BackupFallbackFailed {
+                    primary: Box::new(primary_err),
+                    backup: Box::new(backup_err),
+                }),
+                None => Err(primary_err),
+            };
+        };
+
+        let backup_digest = compute_content_digest(&healthy_bytes);
+        let primary_err_summary = primary_err.to_string();
+
+        if !auto_heal_primary {
+            let event = SlotSelfHealEvent {
+                slot_name: slot.to_owned(),
+                action: SlotSelfHealAction::RecoveredReadOnly,
+                source: ReadSource::BackupFallback,
+                backup_generation: Some(chosen_gen),
+                loaded_path: healed_from.display().to_string(),
+                primary_error: Some(primary_err_summary),
+                promoted_digest_hex: encode_digest_hex(&backup_digest),
+                bytes_read: healthy_bytes.len(),
+                quarantined_files: Vec::new(),
+                diagnostic_files: Vec::new(),
+            };
+            return Ok(SlotLoadSelfHealOutcome {
+                loaded,
+                event,
+                loaded_path: healed_from,
+                content_digest: backup_digest,
+                heal_report: None,
+            });
+        }
+
+        let mut quarantined_files = Vec::new();
+        let mut diagnostic_files = Vec::new();
+        if primary.exists() {
+            let (corrupt_dest, diag_dest) = self.quarantine_corrupt_file_with_diag(
+                slot,
+                "primary",
+                &primary,
+                &primary_err_summary,
+            )?;
+            quarantined_files.push(corrupt_dest);
+            diagnostic_files.push(diag_dest);
+        }
+        if chosen_gen == 2 && backup.exists() {
+            let bak1_reason = bak1_err_summary
+                .as_deref()
+                .unwrap_or("primary backup verification failed");
+            let (corrupt_dest, diag_dest) =
+                self.quarantine_corrupt_file_with_diag(slot, "bak1", &backup, bak1_reason)?;
+            quarantined_files.push(corrupt_dest);
+            diagnostic_files.push(diag_dest);
+        }
+
+        let promoted_digest = write_verified_bytes_atomic(&primary, &healthy_bytes)?;
+        let verified_primary = inspect_envelope_file(&primary)?;
+        if promoted_digest != backup_digest || verified_primary.content_digest != backup_digest {
+            return Err(PersistError::NonCanonicalOutput {
+                context: format!("self_heal_primary:{slot}"),
+                first_digest: encode_digest_hex(&backup_digest),
+                second_digest: encode_digest_hex(&verified_primary.content_digest),
+            });
+        }
+
+        let heal_report = SlotHealReport {
+            slot_name: slot.to_owned(),
+            healed_from,
+            quarantined_files: quarantined_files.clone(),
+            promoted_digest,
+            bytes_written: healthy_bytes.len(),
+        };
+        let event = SlotSelfHealEvent {
+            slot_name: slot.to_owned(),
+            action: SlotSelfHealAction::AutoHealedPrimary,
+            source: ReadSource::BackupFallback,
+            backup_generation: Some(chosen_gen),
+            loaded_path: primary.display().to_string(),
+            primary_error: Some(primary_err_summary),
+            promoted_digest_hex: encode_digest_hex(&promoted_digest),
+            bytes_read: healthy_bytes.len(),
+            quarantined_files: quarantined_files
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
+            diagnostic_files: diagnostic_files
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
+        };
+
+        Ok(SlotLoadSelfHealOutcome {
+            loaded,
+            event,
+            loaded_path: primary,
+            content_digest: promoted_digest,
+            heal_report: Some(heal_report),
+        })
+    }
+
+    pub fn collect_recovery_advice(&self, failed_slot: &str) -> PersistResult<SlotRecoveryAdvice> {
+        validate_slot_name(failed_slot)?;
+        let healthy_alternatives: Vec<SaveSlotMeta> = self
+            .list_slots()?
+            .into_iter()
+            .filter(|meta| meta.slot_name != failed_slot)
+            .collect();
+        let healthy_autosaves = healthy_alternatives
+            .iter()
+            .filter(|meta| meta.kind == SaveSlotKind::Autosave)
+            .cloned()
+            .collect();
+        Ok(SlotRecoveryAdvice {
+            failed_slot: failed_slot.to_owned(),
+            healthy_alternatives,
+            healthy_autosaves,
+        })
+    }
+
     pub fn heal_slot_from_backup(&self, slot: &str) -> PersistResult<SlotHealReport> {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
@@ -357,6 +639,7 @@ impl SaveSlotManager {
 
         let candidates = [(1_u8, backup.clone()), (2_u8, secondary_backup)];
         let mut last_backup_err = None;
+        let mut bak1_err_summary = None;
         let mut chosen = None;
 
         for (generation, candidate) in candidates {
@@ -369,6 +652,9 @@ impl SaveSlotManager {
                     break;
                 }
                 Err(err) => {
+                    if generation == 1 {
+                        bak1_err_summary = Some(err.to_string());
+                    }
                     last_backup_err = Some(err);
                 }
             }
@@ -385,16 +671,36 @@ impl SaveSlotManager {
         };
 
         let mut quarantined_files = Vec::new();
+        let primary_err_summary = primary_err.to_string();
         if primary.exists() {
-            let quarantined = self.quarantine_corrupt_file(slot, "primary", &primary)?;
+            let (quarantined, _) = self.quarantine_corrupt_file_with_diag(
+                slot,
+                "primary",
+                &primary,
+                &primary_err_summary,
+            )?;
             quarantined_files.push(quarantined);
         }
         if chosen_gen == 2 && backup.exists() {
-            let quarantined = self.quarantine_corrupt_file(slot, "bak1", &backup)?;
+            let bak1_reason = bak1_err_summary
+                .as_deref()
+                .unwrap_or("primary backup verification failed");
+            let (quarantined, _) =
+                self.quarantine_corrupt_file_with_diag(slot, "bak1", &backup, bak1_reason)?;
             quarantined_files.push(quarantined);
         }
 
         let promoted_digest = write_verified_bytes_atomic(&primary, &healthy_bytes)?;
+        let verified_primary = inspect_envelope_file(&primary)?;
+        if promoted_digest != healthy_report.content_digest
+            || verified_primary.content_digest != healthy_report.content_digest
+        {
+            return Err(PersistError::NonCanonicalOutput {
+                context: format!("heal_slot_from_backup:{slot}"),
+                first_digest: encode_digest_hex(&healthy_report.content_digest),
+                second_digest: encode_digest_hex(&verified_primary.content_digest),
+            });
+        }
         Ok(SlotHealReport {
             slot_name: slot.to_owned(),
             healed_from,
@@ -482,22 +788,45 @@ impl SaveSlotManager {
         if loaded.header.encoding == PayloadEncoding::Ron {
             let _ = verify_ron_roundtrip_stability(&loaded.data, "transactional_migrated_save")?;
         }
+        let mut upgraded_preview = loaded.header.preview.clone();
+        upgraded_preview.tags.insert(
+            String::from(SLOT_MIGRATED_FROM_TAG),
+            from_version.to_string(),
+        );
+        let rendered_path = migration_report
+            .version_path
+            .iter()
+            .map(|version| format!("v{version}"))
+            .collect::<Vec<_>>()
+            .join("->");
+        upgraded_preview
+            .tags
+            .insert(String::from(SLOT_MIGRATION_PATH_TAG), rendered_path);
+
         let upgraded_bytes = codec.encode_with(
             &loaded.data,
-            &loaded.header.preview,
+            &upgraded_preview,
             loaded.header.encoding,
             loaded.header.checksum_kind,
         )?;
-        let _ = verify_envelope_integrity(&upgraded_bytes)?;
+        let expected_upgraded = verify_envelope_integrity(&upgraded_bytes)?;
 
         let raw_digest = compute_content_digest(&raw_bytes);
         let digest_prefix = &encode_digest_hex(&raw_digest)[..8];
-        let archive_path = self.migrations_archive_dir().join(format!(
-            "{slot}.v{from_version}.{digest_prefix}.pre-migrate.ubnd"
-        ));
+        let archive_file_name =
+            format!("{slot}.v{from_version}.{digest_prefix}{PRE_MIGRATE_FILE_SUFFIX}");
+        let archive_path = self.migrations_archive_dir().join(&archive_file_name);
         let _ = write_verified_bytes_atomic(&archive_path, &raw_bytes)?;
+        self.prune_migration_archives(slot, &archive_file_name)?;
 
         let write_report = atomic_write_with_backup(&primary, &upgraded_bytes)?;
+        if write_report.content_digest != expected_upgraded.content_digest {
+            return Err(PersistError::NonCanonicalOutput {
+                context: format!("transactional_migrate:{slot}"),
+                first_digest: encode_digest_hex(&expected_upgraded.content_digest),
+                second_digest: encode_digest_hex(&write_report.content_digest),
+            });
+        }
         let _ = self.sync_logical_version()?;
 
         Ok(TransactionalMigrationReport {
@@ -511,21 +840,118 @@ impl SaveSlotManager {
         })
     }
 
-    fn quarantine_corrupt_file(
+    fn quarantine_corrupt_file_with_diag(
         &self,
         slot: &str,
         stage: &str,
         corrupt_path: &Path,
-    ) -> PersistResult<PathBuf> {
+        error_summary: &str,
+    ) -> PersistResult<(PathBuf, PathBuf)> {
         let bytes =
             fs::read(corrupt_path).map_err(|err| PersistError::io("read", corrupt_path, err))?;
         let digest = compute_content_digest(&bytes);
-        let digest_prefix = &encode_digest_hex(&digest)[..8];
-        let dest = self
-            .quarantine_dir()
-            .join(format!("{slot}.{stage}.{digest_prefix}.corrupt"));
-        let _ = write_verified_bytes_atomic(&dest, &bytes)?;
-        Ok(dest)
+        let digest_hex = encode_digest_hex(&digest);
+        let digest_prefix = &digest_hex[..8];
+        let stem = format!("{slot}.{stage}.{digest_prefix}");
+        let corrupt_file_name = format!("{stem}{CORRUPT_FILE_SUFFIX}");
+        let diag_file_name = format!("{stem}{DIAG_FILE_SUFFIX}");
+        let quarantine_dir = self.quarantine_dir();
+        let corrupt_dest = quarantine_dir.join(&corrupt_file_name);
+        let diag_dest = quarantine_dir.join(&diag_file_name);
+
+        let _ = write_verified_bytes_atomic(&corrupt_dest, &bytes)?;
+
+        let diag_record = QuarantineDiagnosticRecord {
+            slot_name: slot.to_owned(),
+            stage: stage.to_owned(),
+            error_summary: error_summary.to_owned(),
+            corrupt_digest_hex: digest_hex,
+            byte_len: bytes.len(),
+            corrupt_file_name: corrupt_file_name.clone(),
+        };
+        let diag_doc = to_canonical_ron(&diag_record)?;
+        let _ = write_verified_bytes_atomic(&diag_dest, diag_doc.as_bytes())?;
+
+        self.prune_quarantine_dir(&corrupt_file_name)?;
+        Ok((corrupt_dest, diag_dest))
+    }
+
+    fn prune_quarantine_dir(&self, protected_corrupt_name: &str) -> PersistResult<()> {
+        let dir = self.quarantine_dir();
+        if !dir.exists() {
+            return Ok(());
+        }
+        let entries = fs::read_dir(&dir).map_err(|err| PersistError::io("read_dir", &dir, err))?;
+        let mut corrupt_files = BTreeSet::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| PersistError::io("read_dir_entry", &dir, err))?;
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if name_str.ends_with(CORRUPT_FILE_SUFFIX) {
+                corrupt_files.insert(name_str.to_owned());
+            }
+        }
+        if corrupt_files.len() <= MAX_QUARANTINE_FILES {
+            return Ok(());
+        }
+        let excess = corrupt_files.len() - MAX_QUARANTINE_FILES;
+        let mut removed = 0_usize;
+        for name in corrupt_files {
+            if removed >= excess {
+                break;
+            }
+            if name == protected_corrupt_name {
+                continue;
+            }
+            remove_if_exists(&dir.join(&name))?;
+            if let Some(stem) = name.strip_suffix(CORRUPT_FILE_SUFFIX) {
+                remove_if_exists(&dir.join(format!("{stem}{DIAG_FILE_SUFFIX}")))?;
+            }
+            removed += 1;
+        }
+        Ok(())
+    }
+
+    fn prune_migration_archives(
+        &self,
+        slot: &str,
+        protected_archive_name: &str,
+    ) -> PersistResult<()> {
+        let dir = self.migrations_archive_dir();
+        if !dir.exists() {
+            return Ok(());
+        }
+        let prefix = format!("{slot}.v");
+        let entries = fs::read_dir(&dir).map_err(|err| PersistError::io("read_dir", &dir, err))?;
+        let mut archives = BTreeSet::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| PersistError::io("read_dir_entry", &dir, err))?;
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if name_str.starts_with(&prefix) && name_str.ends_with(PRE_MIGRATE_FILE_SUFFIX) {
+                archives.insert(name_str.to_owned());
+            }
+        }
+        if archives.len() <= MAX_MIGRATION_ARCHIVES_PER_SLOT {
+            return Ok(());
+        }
+        let excess = archives.len() - MAX_MIGRATION_ARCHIVES_PER_SLOT;
+        let mut removed = 0_usize;
+        for name in archives {
+            if removed >= excess {
+                break;
+            }
+            if name == protected_archive_name {
+                continue;
+            }
+            remove_if_exists(&dir.join(&name))?;
+            removed += 1;
+        }
+        Ok(())
     }
 
     pub fn slot_meta(&self, slot: &str) -> PersistResult<SaveSlotMeta> {
