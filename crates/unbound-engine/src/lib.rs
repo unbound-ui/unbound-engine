@@ -42,12 +42,14 @@ pub use debug_viz::{
     emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
 };
 pub use game_host::{
-    DEFAULT_GAME_CRASH_PRESET, DEFAULT_GAME_WINDOW_HEIGHT, DEFAULT_GAME_WINDOW_MIN_HEIGHT,
-    DEFAULT_GAME_WINDOW_MIN_WIDTH, DEFAULT_GAME_WINDOW_TITLE, DEFAULT_GAME_WINDOW_WIDTH,
-    GAME_HOST_CONTROL_CLOSE_KEY, GAME_HOST_CONTROL_DRAG_KEY, GAME_HOST_CONTROL_MINIMIZE_KEY,
-    GAME_HOST_CONTROLS_ROOT_KEY, GameCursorMode, GameHostApp, GameHostState, GameWindowConfig,
-    GameWindowMode, HoverWindowControlsConfig, HoverWindowControlsState,
-    default_game_crash_runtime_builder, run_game,
+    DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, DEFAULT_GAME_WINDOW_HEIGHT,
+    DEFAULT_GAME_WINDOW_MIN_HEIGHT, DEFAULT_GAME_WINDOW_MIN_WIDTH, DEFAULT_GAME_WINDOW_TITLE,
+    DEFAULT_GAME_WINDOW_WIDTH, GAME_HOST_CONTROL_CLOSE_KEY, GAME_HOST_CONTROL_DRAG_KEY,
+    GAME_HOST_CONTROL_MINIMIZE_KEY, GAME_HOST_CONTROLS_ROOT_KEY, GameCursorMode, GameHostApp,
+    GameHostState, GameWindowConfig, GameWindowMode, HoverWindowControlsConfig,
+    HoverWindowControlsState, default_game_crash_dir, default_game_crash_runtime_builder,
+    format_startup_error_diagnostic, install_default_game_crash_runtime, run_game,
+    run_game_with_crash_runtime,
 };
 pub use pie::{
     AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
@@ -70,8 +72,10 @@ pub mod prelude {
         emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
     };
     pub use crate::game_host::{
-        DEFAULT_GAME_CRASH_PRESET, GameCursorMode, GameWindowConfig, GameWindowMode,
-        HoverWindowControlsConfig, default_game_crash_runtime_builder, run_game,
+        DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, GameCursorMode, GameWindowConfig,
+        GameWindowMode, HoverWindowControlsConfig, default_game_crash_dir,
+        default_game_crash_runtime_builder, format_startup_error_diagnostic,
+        install_default_game_crash_runtime, run_game, run_game_with_crash_runtime,
     };
     pub use crate::pie::{
         AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,

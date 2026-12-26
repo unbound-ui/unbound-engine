@@ -514,11 +514,14 @@ fn hub_new_generates_run_game_hot_reload_save_hooks_and_valid_smoke_replay() {
 
     let replay_test = fs::read_to_string(project_dir.join("tests/replay_determinism.rs"))
         .expect("read generated tests/replay_determinism.rs");
+    // replay-ref-allow: dynamically generated starter project fixture inside temp dir
     assert!(replay_test.contains("replays/smoke.replay"));
     assert!(replay_test.contains("run_headless_replay"));
     assert!(replay_test.contains("save_checkpoint"));
 
+    // replay-ref-allow: dynamically generated starter project fixture inside temp dir
     let replay_path = project_dir.join("replays/smoke.replay");
+    // replay-ref-allow: dynamically generated starter project fixture inside temp dir
     assert!(replay_path.is_file(), "replays/smoke.replay must exist");
     let inspect_out = Command::new(hub_bin())
         .args(["replay-inspect", &replay_path.to_string_lossy(), "--json"])
@@ -681,4 +684,68 @@ fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() 
         "plain:\n{plain}"
     );
     assert!(plain.contains("fix="), "plain:\n{plain}");
+}
+
+#[test]
+fn hub_new_generated_template_matches_real_engine_api_and_avoids_silent_error_swallowing() {
+    let dir = TempDir::new("hub_new_api_contract");
+    let project_dir = dir.path().join("contract-game");
+    let project_str = project_dir.to_string_lossy().into_owned();
+
+    let out = Command::new(hub_bin())
+        .args(["new", &project_str, "--template", "minimal", "--json"])
+        .output()
+        .expect("spawn hub new");
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(EXIT_OK)),
+        "hub new failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lib_rs =
+        fs::read_to_string(project_dir.join("src/lib.rs")).expect("read generated src/lib.rs");
+    assert!(
+        lib_rs.contains("use unbound_engine::assembly::compute_layered_world_hash;"),
+        "generated src/lib.rs must reuse unbound_engine::assembly::compute_layered_world_hash"
+    );
+    assert!(
+        lib_rs.contains("compute_layered_world_hash(&app)"),
+        "generated src/lib.rs must call compute_layered_world_hash(&app)"
+    );
+    assert!(
+        !lib_rs.contains("LayeredWorldHash::from_layers"),
+        "generated src/lib.rs must not hand-roll a simplified 6-layer hash"
+    );
+
+    let main_rs =
+        fs::read_to_string(project_dir.join("src/main.rs")).expect("read generated src/main.rs");
+    for required in [
+        "AppEvent::Key",
+        "AppKey::Character('d' | 'D')",
+        "AppKey::Right",
+        "AppKey::F(5)",
+        "AppKey::F(9)",
+        "eprintln!",
+    ] {
+        assert!(
+            main_rs.contains(required),
+            "generated src/main.rs missing required contract `{required}`:\n{main_rs}"
+        );
+    }
+    for forbidden in [
+        "AppEvent::KeyDown",
+        "AppKey::Char(",
+        "AppKey::ArrowRight",
+        "AppKey::F5",
+        "AppKey::F9",
+        "let _ = save_checkpoint",
+        "open_hot_reload_assets(&project_root).is_ok()",
+        ".unwrap_or_default()",
+    ] {
+        assert!(
+            !main_rs.contains(forbidden),
+            "generated src/main.rs contains forbidden outdated/silent-error pattern `{forbidden}`:\n{main_rs}"
+        );
+    }
 }

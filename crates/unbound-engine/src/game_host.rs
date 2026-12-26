@@ -21,6 +21,7 @@ pub const DEFAULT_GAME_WINDOW_HEIGHT: u32 = 720;
 pub const DEFAULT_GAME_WINDOW_MIN_WIDTH: u32 = 320;
 pub const DEFAULT_GAME_WINDOW_MIN_HEIGHT: u32 = 240;
 pub const DEFAULT_GAME_CRASH_PRESET: CrashPreset = CrashPreset::BareSurface;
+pub const DEFAULT_GAME_CRASH_DIR_ENV: &str = "UNBOUND_CRASH_DIR";
 
 pub const GAME_HOST_CONTROLS_ROOT_KEY: u64 = 0x6761_6d65_686f_7374;
 pub const GAME_HOST_CONTROL_DRAG_KEY: u64 = 0x6761_6d65_6472_6167;
@@ -143,6 +144,8 @@ pub struct GameWindowConfig {
     pub initial_cursor_mode: GameCursorMode,
     pub debug_tools: bool,
     pub crash_preset: CrashPreset,
+    pub crash_dir: Option<PathBuf>,
+    pub auto_install_crash_runtime: bool,
     host_capabilities: HostCapabilities,
 }
 
@@ -162,6 +165,8 @@ impl Default for GameWindowConfig {
             initial_cursor_mode: GameCursorMode::Normal,
             debug_tools: false,
             crash_preset: DEFAULT_GAME_CRASH_PRESET,
+            crash_dir: None,
+            auto_install_crash_runtime: true,
             host_capabilities: HostCapabilities::bare_surface(),
         }
     }
@@ -278,6 +283,37 @@ impl GameWindowConfig {
     }
 
     #[must_use]
+    pub fn with_crash_dir(mut self, crash_dir: impl Into<PathBuf>) -> Self {
+        self.crash_dir = Some(crash_dir.into());
+        self
+    }
+
+    #[must_use]
+    pub const fn with_auto_crash_runtime(mut self, enabled: bool) -> Self {
+        self.auto_install_crash_runtime = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn resolved_crash_dir(&self) -> PathBuf {
+        if let Some(dir) = &self.crash_dir {
+            return dir.clone();
+        }
+        if let Some(env_dir) = std::env::var_os(DEFAULT_GAME_CRASH_DIR_ENV)
+            && !env_dir.is_empty()
+        {
+            return PathBuf::from(env_dir);
+        }
+        default_game_crash_dir(&self.title)
+    }
+
+    #[must_use]
+    pub fn default_crash_runtime_builder(&self) -> CrashRuntimeBuilder {
+        default_game_crash_runtime_builder(&self.title, self.resolved_crash_dir())
+            .preset(self.crash_preset)
+    }
+
+    #[must_use]
     pub fn with_host_capabilities(
         mut self,
         configure: impl FnOnce(HostCapabilities) -> HostCapabilities,
@@ -348,6 +384,30 @@ impl GameWindowConfig {
 }
 
 #[must_use]
+pub fn default_game_crash_dir(app_name: &str) -> PathBuf {
+    let mut slug = String::with_capacity(app_name.len());
+    let mut prev_sep = false;
+    for ch in app_name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !slug.is_empty() && !prev_sep {
+            slug.push('-');
+            prev_sep = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug.push_str("unbound-game");
+    }
+    std::env::temp_dir()
+        .join("unbound-engine-crashes")
+        .join(slug)
+}
+
+#[must_use]
 pub fn default_game_crash_runtime_builder(
     app_name: impl Into<String>,
     crash_dir: impl Into<PathBuf>,
@@ -355,11 +415,55 @@ pub fn default_game_crash_runtime_builder(
     CrashRuntime::builder(app_name, crash_dir).preset(DEFAULT_GAME_CRASH_PRESET)
 }
 
+#[must_use]
+pub fn install_default_game_crash_runtime(config: &GameWindowConfig) -> Option<CrashRuntime> {
+    if !config.auto_install_crash_runtime {
+        return None;
+    }
+    Some(config.default_crash_runtime_builder().install())
+}
+
+#[must_use]
+pub fn format_startup_error_diagnostic(config: &GameWindowConfig, error: &PlatformError) -> String {
+    let crash_dir = config.resolved_crash_dir();
+    let hint = match error {
+        PlatformError::EventLoop(_) => {
+            "hint: ensure a desktop display server is active (Linux: DISPLAY or WAYLAND_DISPLAY) or run headless tests/replays in CI"
+        }
+        PlatformError::Window(_) => {
+            "hint: check GPU drivers/display mode (override backend with WGPU_BACKEND=vulkan|dx12|metal|gl) or run `unbound-engine-hub doctor`"
+        }
+    };
+    format!(
+        "[unbound-engine] startup failed for `{}` (mode={:?}, size={}x{}, crash_dir={}): {error}\n{hint}",
+        config.title,
+        config.mode,
+        config.width,
+        config.height,
+        crash_dir.display(),
+    )
+}
+
+pub fn run_game_with_crash_runtime<A: Application + 'static>(
+    app: A,
+    config: GameWindowConfig,
+    crash_runtime: Option<CrashRuntime>,
+) -> Result<(), PlatformError> {
+    let _crash_guard = crash_runtime;
+    let diag_config = config.clone();
+    let result = run_windowed_with_options(config.into_run_options(app));
+    if let Err(ref err) = result {
+        eprintln!("{}", format_startup_error_diagnostic(&diag_config, err));
+    }
+    result
+}
+
 pub fn run_game<A: Application + 'static>(
     app: A,
     config: GameWindowConfig,
 ) -> Result<(), PlatformError> {
-    run_windowed_with_options(config.into_run_options(app))
+    let crash_runtime = install_default_game_crash_runtime(&config);
+    run_game_with_crash_runtime(app, config, crash_runtime)
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1001,5 +1105,46 @@ mod tests {
         assert!(policy.watchdog_threshold.is_none());
 
         let _builder = default_game_crash_runtime_builder("game-test", std::env::temp_dir());
+    }
+
+    #[test]
+    fn game_window_config_wires_default_crash_blackbox_with_override_and_startup_diagnostics() {
+        let cfg = GameWindowConfig::new("My First Game!");
+        assert!(cfg.auto_install_crash_runtime);
+        assert!(cfg.crash_dir.is_none());
+        let default_dir = default_game_crash_dir(&cfg.title);
+        assert!(default_dir.ends_with("my-first-game"));
+        assert_eq!(
+            default_game_crash_dir("   "),
+            std::env::temp_dir()
+                .join("unbound-engine-crashes")
+                .join("unbound-game")
+        );
+
+        let custom_dir = std::env::temp_dir().join("unbound-engine-custom-crash-test");
+        let custom_cfg = GameWindowConfig::new("CustomCrash")
+            .with_crash_dir(&custom_dir)
+            .with_crash_preset(CrashPreset::DesktopApp);
+        assert_eq!(custom_cfg.resolved_crash_dir(), custom_dir);
+        let policy = custom_cfg.default_crash_runtime_builder().resolve_policy();
+        assert_eq!(policy, CrashPreset::DesktopApp.default_policy());
+
+        let opted_out = GameWindowConfig::new("ManualCrash").with_auto_crash_runtime(false);
+        assert!(install_default_game_crash_runtime(&opted_out).is_none());
+
+        let event_loop_diag = format_startup_error_diagnostic(
+            &custom_cfg,
+            &PlatformError::EventLoop(String::from("no display")),
+        );
+        assert!(event_loop_diag.contains("CustomCrash"));
+        assert!(event_loop_diag.contains("DISPLAY"));
+        assert!(event_loop_diag.contains("no display"));
+
+        let window_diag = format_startup_error_diagnostic(
+            &custom_cfg,
+            &PlatformError::Window(String::from("adapter lost")),
+        );
+        assert!(window_diag.contains("WGPU_BACKEND"));
+        assert!(window_diag.contains("unbound-engine-hub doctor"));
     }
 }
