@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
+use unbound_3d_host::Viewport3DHostController;
+use unbound_3d_ui::{DebugInspectorAction, Viewport3DDebugInspectorPanel};
 use unbound_engine_assets::SerializedFieldValue;
 use unbound_engine_core::{
     Entity, FieldValue, Parent, Quat, Vec2 as CoreVec2, Vec3 as CoreVec3, World,
@@ -11,12 +13,13 @@ use unbound_ui::icons::FluentIcon;
 use unbound_ui::input::{CommandId, FocusScope, InputChord, ScopeId, TriggerPhase};
 use unbound_ui::math::{Rect, Vec2 as UiVec2};
 use unbound_ui::widgets::{
-    CustomViewportDesc, HitTest, PropertyAxis, PropertyDesc, PropertyEditEvent, PropertyGridDesc,
-    PropertyGridState, PropertyKind, PropertySection, PropertyValue, ShortcutDispatchOutcome,
-    ShortcutScope, ShortcutScopeBinding, ShortcutScopeKind, ShortcutScopeStack,
-    TreeHitClickOutcome, TreeRow, TreeRowAction, TreeSelectionModifiers, TreeViewEvent,
-    TreeViewState, ViewportId, ViewportInputArbiter, ViewportOverlayRegion, ViewportPointerAction,
-    ViewportPointerOutcome, ViewportWheelOutcome, tree_trailing_action_node,
+    ControlState, CustomViewportDesc, HitTest, PropertyAxis, PropertyDesc, PropertyEditEvent,
+    PropertyGridDesc, PropertyGridState, PropertyKind, PropertySection, PropertyValue,
+    ShortcutDispatchOutcome, ShortcutScope, ShortcutScopeBinding, ShortcutScopeKind,
+    ShortcutScopeStack, TreeHitClickOutcome, TreeRow, TreeRowAction, TreeSelectionModifiers,
+    TreeViewEvent, TreeViewState, ViewportId, ViewportInputArbiter, ViewportOverlayRegion,
+    ViewportPointerAction, ViewportPointerOutcome, ViewportWheelOutcome, WidgetOutput,
+    tree_trailing_action_node,
 };
 use unbound_ui::workspace::{
     ContentId, DEFAULT_DOCK_TREE_MAX_DEPTH, DockTree, LayoutNode, NodeId, SlotId, SplitNode,
@@ -1071,6 +1074,49 @@ impl EditorShell {
         self.host_capabilities
     }
 
+    #[must_use]
+    pub const fn debug_inspector_panel(&self) -> &Viewport3DDebugInspectorPanel {
+        self.debug_overlay.viewport_debug_panel()
+    }
+
+    #[must_use]
+    pub fn debug_inspector_panel_mut(&mut self) -> &mut Viewport3DDebugInspectorPanel {
+        self.debug_overlay.viewport_debug_panel_mut()
+    }
+
+    pub fn sync_debug_inspector(&mut self, host: &Viewport3DHostController) {
+        self.debug_overlay.sync_viewport_debug_panel(host);
+    }
+
+    pub fn apply_debug_inspector_action(
+        &mut self,
+        action: &DebugInspectorAction,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.debug_overlay.apply_viewport_debug_action(action, host)
+    }
+
+    pub fn handle_debug_inspector_hit(
+        &mut self,
+        base_node_id: u64,
+        hit_node_id: u64,
+        host: &Viewport3DHostController,
+    ) -> Option<DebugInspectorAction> {
+        self.debug_overlay
+            .handle_viewport_debug_hit(base_node_id, hit_node_id, host)
+    }
+
+    #[must_use]
+    pub fn emit_debug_inspector_panel(
+        &self,
+        node_id: u64,
+        rect: Rect,
+        state: ControlState,
+    ) -> WidgetOutput {
+        self.debug_overlay
+            .emit_viewport_debug_panel(node_id, rect, state)
+    }
+
     pub fn reset(&mut self) {
         self.hierarchy.reset();
         self.property_panel.reset();
@@ -1080,5 +1126,62 @@ impl EditorShell {
         self.debug_overlay.reset();
         self.undo.clear_all();
         self.pie.reset();
+    }
+}
+
+#[cfg(test)]
+mod r3_debug_panel_tests {
+    use unbound_3d_host::Viewport3DHostController;
+    use unbound_3d_ui::{DEBUG_INSPECTOR_DEFAULT_WIDTH, DebugInspectorAction, DebugInspectorPart};
+    use unbound_ui::math::Rect;
+    use unbound_ui::widgets::{ControlState, ViewportId};
+
+    use super::EditorShell;
+
+    #[test]
+    fn editor_shell_mounts_upstream_viewport_3d_debug_inspector_panel_directly() {
+        let host = Viewport3DHostController::new(ViewportId::new(216));
+        let mut shell = EditorShell::new("lookdev_r3_scene");
+
+        shell.sync_debug_inspector(&host);
+        assert!(!shell.debug_inspector_panel().buffer_options.is_empty());
+        assert!(shell.debug_inspector_panel().buffer_options[0].is_beauty());
+
+        let base_id = 42_000_u64;
+        let rect = Rect::new(0.0, 0.0, DEBUG_INSPECTOR_DEFAULT_WIDTH, 320.0);
+        let out = shell.emit_debug_inspector_panel(base_id, rect, ControlState::default());
+        assert!(!out.primitives.is_empty());
+        assert!(out.hit.is_some());
+        assert!(!out.sub_hits.is_empty());
+
+        let toggle_action = shell.handle_debug_inspector_hit(
+            base_id,
+            DebugInspectorPart::LayerToggle(0).hit_node(base_id),
+            &host,
+        );
+        assert!(matches!(
+            toggle_action,
+            Some(DebugInspectorAction::ToggleLayerBit { bit_index: 0, .. })
+        ));
+        assert_eq!(
+            host.debug_layer_visibility_mask(),
+            shell.debug_inspector_panel().layer_visibility_mask
+        );
+
+        let all_action = shell.handle_debug_inspector_hit(
+            base_id,
+            DebugInspectorPart::LayerAllButton.hit_node(base_id),
+            &host,
+        );
+        assert_eq!(all_action, Some(DebugInspectorAction::ShowAllLayers));
+        assert_eq!(
+            host.debug_layer_visibility_mask(),
+            shell.debug_inspector_panel().layer_visibility_mask
+        );
+
+        shell.debug_inspector_panel_mut().dropdown_open = true;
+        shell.reset();
+        assert!(!shell.debug_inspector_panel().dropdown_open);
+        assert_eq!(shell.debug_inspector_panel().selected_buffer_index, 0);
     }
 }

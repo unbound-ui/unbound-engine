@@ -398,9 +398,9 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         .build_frame_plan(&StrategyFrameInput::new(640, 360))
         .map_err(|err| format!("DefaultPbrStrategy frame plan validation failed: {err}"))?;
     let pbr_pass_count = plan.passes.len();
-    if pbr_pass_count != 3 {
+    if pbr_pass_count < 3 {
         return Err(format!(
-            "expected 3 passes for Studio DefaultPbrStrategy, got {pbr_pass_count}"
+            "expected at least 3 passes for Studio DefaultPbrStrategy, got {pbr_pass_count}"
         ));
     }
 

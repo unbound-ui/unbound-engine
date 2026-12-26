@@ -1,7 +1,24 @@
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use crate::error::AssetError;
 use crate::uid::{AssetKind, AssetUid, normalize_asset_path};
+
+pub const SLANG_SHADER_EXTENSION: &str = "slang";
+
+#[must_use]
+pub fn is_slang_shader_path(path: impl AsRef<Path>) -> bool {
+    path.as_ref()
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(SLANG_SHADER_EXTENSION))
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PartitionedReadyReloads {
+    pub asset_paths: Vec<String>,
+    pub slang_paths: Vec<PathBuf>,
+}
 
 pub const DEFAULT_RELOAD_DEBOUNCE_MS: u64 = 150;
 
@@ -123,6 +140,44 @@ impl ReloadDebounceQueue {
     }
 
     #[must_use]
+    pub fn drain_ready_partitioned(&mut self, now_ms: u64) -> PartitionedReadyReloads {
+        let mut partitioned = PartitionedReadyReloads::default();
+        for path in self.drain_ready(now_ms) {
+            if is_slang_shader_path(&path) {
+                partitioned.slang_paths.push(PathBuf::from(path));
+            } else {
+                partitioned.asset_paths.push(path);
+            }
+        }
+        partitioned
+    }
+
+    #[must_use]
+    pub fn route_ready_slang_paths<F>(
+        &mut self,
+        now_ms: u64,
+        asset_root: Option<&Path>,
+        notify_shader_paths_changed: F,
+    ) -> Vec<String>
+    where
+        F: FnOnce(&[PathBuf]),
+    {
+        let partitioned = self.drain_ready_partitioned(now_ms);
+        if !partitioned.slang_paths.is_empty() {
+            let resolved: Vec<PathBuf> = match asset_root {
+                Some(root) => partitioned
+                    .slang_paths
+                    .iter()
+                    .map(|rel| root.join(rel))
+                    .collect(),
+                None => partitioned.slang_paths,
+            };
+            notify_shader_paths_changed(&resolved);
+        }
+        partitioned.asset_paths
+    }
+
+    #[must_use]
     pub(crate) fn drain_ready_with_attempts(&mut self, now_ms: u64) -> Vec<(String, usize)> {
         let ready: Vec<(String, usize)> = self
             .pending
@@ -226,5 +281,52 @@ mod tests {
         assert_eq!(queue.pending_len(), 0);
         assert_eq!(queue.pending_retry_len(), 0);
         assert!(queue.drain_ready(u64::MAX).is_empty());
+    }
+
+    #[test]
+    fn slang_shader_paths_are_detected_and_routed_without_polluting_asset_reloads() {
+        use std::path::{Path, PathBuf};
+
+        use super::{SLANG_SHADER_EXTENSION, is_slang_shader_path};
+
+        assert_eq!(SLANG_SHADER_EXTENSION, "slang");
+        assert!(is_slang_shader_path("shaders/toon_body.slang"));
+        assert!(is_slang_shader_path("shaders/PBR_MAIN.SLANG"));
+        assert!(!is_slang_shader_path("materials/hero.ron"));
+        assert!(!is_slang_shader_path("shaders/toon_body.slang.bak"));
+
+        let mut queue = ReloadDebounceQueue::new(100);
+        queue.enqueue("shaders/toon_body.slang", 10);
+        queue.enqueue("shaders/pbr_colonnade.SLANG", 20);
+        queue.enqueue("scenes/lookdev.scene.ron", 20);
+
+        let mut routed: Vec<PathBuf> = Vec::new();
+        let remaining_assets =
+            queue.route_ready_slang_paths(120, Some(Path::new("/project/assets")), |paths| {
+                routed.extend_from_slice(paths);
+            });
+
+        assert_eq!(
+            remaining_assets,
+            vec![String::from("scenes/lookdev.scene.ron")]
+        );
+        assert_eq!(
+            routed,
+            vec![
+                PathBuf::from("/project/assets/shaders/pbr_colonnade.SLANG"),
+                PathBuf::from("/project/assets/shaders/toon_body.slang"),
+            ]
+        );
+
+        queue.enqueue("scenes/only_scene.scene.ron", 200);
+        let mut called = false;
+        let only_assets = queue.route_ready_slang_paths(300, None, |_| {
+            called = true;
+        });
+        assert!(!called);
+        assert_eq!(
+            only_assets,
+            vec![String::from("scenes/only_scene.scene.ron")]
+        );
     }
 }

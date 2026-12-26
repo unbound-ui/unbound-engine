@@ -1,11 +1,17 @@
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
+use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_render::{CullingDiagnostics, RenderDiagnosticsSnapshot, RenderPassStatus};
+use unbound_3d_ui::{
+    DebugInspectorAction, Viewport3DDebugInspectorPanel, apply_debug_panel_action_to_host,
+    sync_debug_panel_from_host,
+};
 use unbound_engine_core::{Entity, FrameReport, World};
 use unbound_ui::app::AppContext;
 use unbound_ui::input::InputChord;
-use unbound_ui::widgets::{CustomMetric, PerformanceSnapshot};
+use unbound_ui::math::Rect;
+use unbound_ui::widgets::{ControlState, CustomMetric, PerformanceSnapshot, WidgetOutput};
 
 use crate::error::InspectorError;
 use crate::registry::{EntitySnapshot, InspectorComponentRegistry};
@@ -193,6 +199,7 @@ pub struct DebugOverlayState {
     diagnostics: RenderDiagnosticsSnapshot,
     inspected_entity: Option<EntitySnapshot>,
     viz_toggles: DebugVizToggles,
+    viewport_debug_panel: Viewport3DDebugInspectorPanel,
 }
 
 impl Default for DebugOverlayState {
@@ -211,6 +218,7 @@ impl DebugOverlayState {
             diagnostics: RenderDiagnosticsSnapshot::default(),
             inspected_entity: None,
             viz_toggles: DebugVizToggles::new(),
+            viewport_debug_panel: Viewport3DDebugInspectorPanel::new(),
         }
     }
 
@@ -292,6 +300,48 @@ impl DebugOverlayState {
 
     pub fn set_viz_toggles(&mut self, toggles: DebugVizToggles) {
         self.viz_toggles = toggles;
+    }
+
+    #[must_use]
+    pub const fn viewport_debug_panel(&self) -> &Viewport3DDebugInspectorPanel {
+        &self.viewport_debug_panel
+    }
+
+    #[must_use]
+    pub fn viewport_debug_panel_mut(&mut self) -> &mut Viewport3DDebugInspectorPanel {
+        &mut self.viewport_debug_panel
+    }
+
+    pub fn sync_viewport_debug_panel(&mut self, host: &Viewport3DHostController) {
+        sync_debug_panel_from_host(&mut self.viewport_debug_panel, host);
+    }
+
+    pub fn apply_viewport_debug_action(
+        &mut self,
+        action: &DebugInspectorAction,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        apply_debug_panel_action_to_host(&mut self.viewport_debug_panel, action, host)
+    }
+
+    pub fn handle_viewport_debug_hit(
+        &mut self,
+        base_node_id: u64,
+        hit_node_id: u64,
+        host: &Viewport3DHostController,
+    ) -> Option<DebugInspectorAction> {
+        self.viewport_debug_panel
+            .handle_hit_with_host(base_node_id, hit_node_id, host)
+    }
+
+    #[must_use]
+    pub fn emit_viewport_debug_panel(
+        &self,
+        node_id: u64,
+        rect: Rect,
+        state: ControlState,
+    ) -> WidgetOutput {
+        self.viewport_debug_panel.emit(node_id, rect, state)
     }
 
     pub fn update_frame(
@@ -452,6 +502,7 @@ impl DebugOverlayState {
         self.diagnostics = RenderDiagnosticsSnapshot::default();
         self.inspected_entity = None;
         self.viz_toggles.reset();
+        self.viewport_debug_panel = Viewport3DDebugInspectorPanel::new();
     }
 }
 

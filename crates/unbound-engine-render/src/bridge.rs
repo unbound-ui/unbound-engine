@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use unbound_3d_core::{
@@ -6,8 +7,10 @@ use unbound_3d_core::{
     UpAxis,
 };
 use unbound_3d_host::{
-    HostDiagnosticsSnapshot, HostSceneSnapshot, SharedAssetDiagnostics, SharedHostAssetPool,
-    Unbound3DViewportPass, Viewport3DHostController,
+    HostDiagnosticsSnapshot, HostSceneSnapshot, InspectablePassEntry, PassCaptureTarget,
+    PassInspectionTarget, ShaderHotReloadStatus, ShaderHotReloader, ShaderModuleDesc,
+    ShaderReloadEvent, ShaderToolchainError, ShaderWatchSpec, SharedAssetDiagnostics,
+    SharedHostAssetPool, Unbound3DViewportPass, Viewport3DHostController,
 };
 use unbound_3d_pipelines::passes::{BloomTonemapConfig, CsmShadowConfig, SkyAtmosphereConfig};
 use unbound_3d_render::{
@@ -918,5 +921,163 @@ impl ViewportBridge {
     #[must_use]
     pub fn deterministic_render_diagnostics(&self) -> RenderDiagnosticsSnapshot {
         self.controller.render_diagnostics().without_timings()
+    }
+
+    #[must_use]
+    pub fn list_inspectable_passes(&self) -> Vec<InspectablePassEntry> {
+        self.controller.list_inspectable_passes()
+    }
+
+    pub fn set_pass_inspection(&self, target: Option<PassInspectionTarget>) -> RenderResult<()> {
+        self.controller.set_pass_inspection(target)
+    }
+
+    #[must_use]
+    pub fn active_pass_inspection(&self) -> Option<PassInspectionTarget> {
+        self.controller.active_pass_inspection()
+    }
+
+    pub fn capture_pass_snapshot(&self, target: PassCaptureTarget) -> RenderResult<u64> {
+        self.controller.capture_pass_snapshot(target)
+    }
+
+    pub fn set_debug_layer_visibility_mask(&self, mask: RenderLayerMask) {
+        self.controller.set_debug_layer_visibility_mask(mask);
+    }
+
+    #[must_use]
+    pub fn debug_layer_visibility_mask(&self) -> RenderLayerMask {
+        self.controller.debug_layer_visibility_mask()
+    }
+
+    pub fn attach_shader_hot_reloader(&self, reloader: ShaderHotReloader) {
+        self.controller.attach_shader_hot_reloader(reloader);
+    }
+
+    pub fn detach_shader_hot_reloader(&self) {
+        self.controller.detach_shader_hot_reloader();
+    }
+
+    pub fn register_watched_shader(
+        &self,
+        spec: ShaderWatchSpec,
+    ) -> Result<u64, ShaderToolchainError> {
+        self.controller.register_watched_shader(spec)
+    }
+
+    pub fn register_watched_shader_with_initial(
+        &self,
+        spec: ShaderWatchSpec,
+        initial_module: ShaderModuleDesc,
+    ) -> Result<(), ShaderToolchainError> {
+        self.controller
+            .register_watched_shader_with_initial(spec, initial_module)
+    }
+
+    pub fn notify_shader_paths_changed(&self, changed_paths: &[PathBuf]) -> Vec<String> {
+        self.controller.notify_shader_paths_changed(changed_paths)
+    }
+
+    pub fn poll_shader_hot_reload(&self) -> Vec<ShaderReloadEvent> {
+        self.controller.poll_shader_hot_reload()
+    }
+
+    #[must_use]
+    pub fn shader_reload_status(&self) -> ShaderHotReloadStatus {
+        self.controller.shader_reload_status()
+    }
+}
+
+#[cfg(test)]
+mod r3_passthrough_tests {
+    use std::path::PathBuf;
+
+    use unbound_3d_core::RenderLayerMask;
+    use unbound_3d_host::{
+        PassCaptureTarget, PassChannelRemap, PassInspectionTarget, ShaderHotReloader,
+        ShaderModuleDesc, ShaderReloadPolicy, ShaderStage, ShaderWatchSpec, SlangOptimizationLevel,
+        SlangcToolchain,
+    };
+    use unbound_3d_render::ShaderReflectionDesc;
+
+    use super::{ViewportBridge, ViewportBridgeConfig};
+
+    #[test]
+    fn bridge_forwards_pass_inspection_layer_mask_and_shader_hot_reload_to_host() {
+        let bridge = ViewportBridge::new(ViewportBridgeConfig {
+            viewport_id: 216,
+            ..ViewportBridgeConfig::default()
+        });
+
+        let entries = bridge.list_inspectable_passes();
+        assert!(!entries.is_empty());
+        assert!(bridge.active_pass_inspection().is_none());
+
+        let target = PassInspectionTarget::primary_output(
+            entries[0].pass_name.clone(),
+            PassChannelRemap::Rgb,
+        );
+        bridge
+            .set_pass_inspection(Some(target.clone()))
+            .expect("valid pass inspection target");
+        assert_eq!(bridge.active_pass_inspection(), Some(target));
+
+        let capture_id = bridge
+            .capture_pass_snapshot(PassCaptureTarget::primary_output(
+                entries[0].pass_name.clone(),
+            ))
+            .expect("valid pass capture target");
+        assert!(capture_id >= 1);
+
+        bridge
+            .set_pass_inspection(None)
+            .expect("clear pass inspection");
+        assert!(bridge.active_pass_inspection().is_none());
+
+        assert_eq!(bridge.debug_layer_visibility_mask(), RenderLayerMask::ALL);
+        let custom_mask = RenderLayerMask::layer(0) | RenderLayerMask::layer(2);
+        bridge.set_debug_layer_visibility_mask(custom_mask);
+        assert_eq!(bridge.debug_layer_visibility_mask(), custom_mask);
+
+        let reloader = ShaderHotReloader::new(SlangcToolchain::new(PathBuf::from("slangc"), None));
+        bridge.attach_shader_hot_reloader(reloader);
+
+        let shader_path = std::env::temp_dir().join(format!(
+            "unbound_engine_r3_toon_body_{}.slang",
+            std::process::id()
+        ));
+        std::fs::write(&shader_path, "// r3 lookdev hot-reload test stub\n")
+            .expect("write temp slang shader stub");
+        let spec = ShaderWatchSpec {
+            id: String::from("r3_toon_body_fs"),
+            source_path: shader_path.clone(),
+            stage: ShaderStage::Fragment,
+            entry_point: String::from("fs_main"),
+            policy: ShaderReloadPolicy {
+                include_dirs: Vec::new(),
+                defines: Vec::new(),
+                optimization: SlangOptimizationLevel::Default,
+                validate_spirv: false,
+            },
+        };
+        let initial_module = ShaderModuleDesc {
+            stage: ShaderStage::Fragment,
+            entry_point: String::from("fs_main"),
+            spirv_words: vec![0x0723_0203, 0x0001_0300, 0, 1, 0],
+            source_label: String::from("r3_toon_body.slang"),
+            reflection: ShaderReflectionDesc::default(),
+        };
+        bridge
+            .register_watched_shader_with_initial(spec, initial_module)
+            .expect("register watched shader with initial spirv");
+        assert_eq!(bridge.shader_reload_status().watched_count, 1);
+
+        let queued = bridge.notify_shader_paths_changed(std::slice::from_ref(&shader_path));
+        assert_eq!(queued, vec![String::from("r3_toon_body_fs")]);
+
+        let _events = bridge.poll_shader_hot_reload();
+        bridge.detach_shader_hot_reloader();
+        assert_eq!(bridge.shader_reload_status().watched_count, 0);
+        let _ = std::fs::remove_file(&shader_path);
     }
 }
