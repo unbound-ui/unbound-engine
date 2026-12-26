@@ -159,6 +159,90 @@ impl AssetDependencyGraph {
         self.detect_cycle_in_subset(&self.nodes)
     }
 
+    #[must_use]
+    pub fn detect_all_cycles(&self) -> Vec<Vec<AssetUid>> {
+        self.detect_all_cycles_bounded(256)
+    }
+
+    #[must_use]
+    pub fn detect_all_cycles_bounded(&self, max_cycles: usize) -> Vec<Vec<AssetUid>> {
+        if self.nodes.is_empty() || max_cycles == 0 {
+            return Vec::new();
+        }
+
+        let ordered_nodes: Vec<AssetUid> = self.nodes.iter().copied().collect();
+        let node_count = ordered_nodes.len();
+        let mut uid_to_idx: BTreeMap<AssetUid, usize> = BTreeMap::new();
+        for (idx, &uid) in ordered_nodes.iter().enumerate() {
+            uid_to_idx.insert(uid, idx);
+        }
+
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); node_count];
+        for (u_idx, &u_uid) in ordered_nodes.iter().enumerate() {
+            if let Some(deps) = self.forward.get(&u_uid) {
+                for dep_uid in deps {
+                    if let Some(&v_idx) = uid_to_idx.get(dep_uid) {
+                        adj[u_idx].push(v_idx);
+                    }
+                }
+            }
+        }
+
+        let mut canonical_cycles: BTreeSet<Vec<AssetUid>> = BTreeSet::new();
+
+        for start in 0..node_count {
+            if canonical_cycles.len() >= max_cycles {
+                break;
+            }
+            if adj[start].contains(&start) {
+                canonical_cycles.insert(vec![ordered_nodes[start], ordered_nodes[start]]);
+                if canonical_cycles.len() >= max_cycles {
+                    break;
+                }
+            }
+
+            let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+            let mut path: Vec<usize> = vec![start];
+            let mut on_path: Vec<bool> = vec![false; node_count];
+            on_path[start] = true;
+
+            while let Some((u, edge_idx)) = stack.last_mut() {
+                let u_val = *u;
+                if *edge_idx >= adj[u_val].len() {
+                    stack.pop();
+                    path.pop();
+                    on_path[u_val] = false;
+                    continue;
+                }
+                let v = adj[u_val][*edge_idx];
+                *edge_idx += 1;
+
+                if v < start {
+                    continue;
+                }
+                if v == start {
+                    if path.len() > 1 {
+                        let mut cycle: Vec<AssetUid> =
+                            path.iter().map(|&idx| ordered_nodes[idx]).collect();
+                        cycle.push(ordered_nodes[start]);
+                        canonical_cycles.insert(cycle);
+                        if canonical_cycles.len() >= max_cycles {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if !on_path[v] {
+                    on_path[v] = true;
+                    path.push(v);
+                    stack.push((v, 0));
+                }
+            }
+        }
+
+        canonical_cycles.into_iter().collect()
+    }
+
     pub fn validate_acyclic(&self) -> Result<(), AssetError> {
         if let Some(chain) = self.detect_cycle() {
             return Err(AssetError::DependencyCycle { chain });
