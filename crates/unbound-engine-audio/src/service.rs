@@ -614,7 +614,8 @@ pub struct AudioService {
     active_occlusion_smoothers: BTreeMap<u64, (OcclusionSmoother, AudioOcclusionParams)>,
     occlusion_update_scratch: Vec<(u64, AudioOcclusionState)>,
     reverb_eval_scratch: Vec<(i32, u64, f32, ReverbPresetParams)>,
-    cooldown_last_played_ms: BTreeMap<(AudioBus, String), u64>,
+    listener_eval_scratch: Vec<(u32, AudioListenerState)>,
+    cooldown_last_played_ms: [BTreeMap<String, u64>; 4],
     processed_event_keys: BTreeSet<(u64, u32)>,
     telemetry: AudioTelemetry,
     played_records: Vec<PlayedAudioRecord>,
@@ -702,7 +703,13 @@ impl AudioService {
             active_occlusion_smoothers: BTreeMap::new(),
             occlusion_update_scratch: Vec::new(),
             reverb_eval_scratch: Vec::new(),
-            cooldown_last_played_ms: BTreeMap::new(),
+            listener_eval_scratch: Vec::with_capacity(4),
+            cooldown_last_played_ms: [
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ],
             processed_event_keys: BTreeSet::new(),
             telemetry: AudioTelemetry::default(),
             played_records: Vec::new(),
@@ -1224,7 +1231,7 @@ impl AudioService {
 
     #[must_use]
     pub fn cooldown_entry_count(&self) -> usize {
-        self.cooldown_last_played_ms.len()
+        self.cooldown_last_played_ms.iter().map(BTreeMap::len).sum()
     }
 
     #[must_use]
@@ -1233,7 +1240,9 @@ impl AudioService {
     }
 
     pub fn clear_cooldowns(&mut self) {
-        self.cooldown_last_played_ms.clear();
+        for map in &mut self.cooldown_last_played_ms {
+            map.clear();
+        }
         self.priority_groups.clear_cooldowns();
     }
 
@@ -1356,7 +1365,10 @@ impl AudioService {
         self.active_voices.is_empty()
             && self.active_occlusion_states.is_empty()
             && self.active_occlusion_smoothers.is_empty()
-            && self.cooldown_last_played_ms.is_empty()
+            && self
+                .cooldown_last_played_ms
+                .iter()
+                .all(BTreeMap::is_empty)
             && self.processed_event_keys.is_empty()
             && !self.snapshot_blender.is_transitioning()
             && !self.ducking.is_ducking_active()
@@ -1427,11 +1439,13 @@ impl AudioService {
             hash_f32(&mut h, state.suggested_lpf_cutoff_hz);
         }
 
-        hash_u64(&mut h, self.cooldown_last_played_ms.len() as u64);
-        for ((bus, cue), &ts) in &self.cooldown_last_played_ms {
-            hash_u8(&mut h, bus.priority());
-            hash_bytes(&mut h, cue.as_bytes());
-            hash_u64(&mut h, ts);
+        hash_u64(&mut h, self.cooldown_entry_count() as u64);
+        for bus in AudioBus::ALL {
+            for (cue, &ts) in &self.cooldown_last_played_ms[bus.priority() as usize] {
+                hash_u8(&mut h, bus.priority());
+                hash_bytes(&mut h, cue.as_bytes());
+                hash_u64(&mut h, ts);
+            }
         }
 
         hash_u64(&mut h, self.processed_event_keys.len() as u64);
@@ -1475,7 +1489,15 @@ impl AudioService {
             priority_groups: self.priority_groups.clone(),
             active_voices: self.active_voices.clone(),
             active_occlusion_states: self.active_occlusion_states.clone(),
-            cooldown_last_played_ms: self.cooldown_last_played_ms.clone(),
+            cooldown_last_played_ms: {
+                let mut flat = BTreeMap::new();
+                for bus in AudioBus::ALL {
+                    for (cue, &ts) in &self.cooldown_last_played_ms[bus.priority() as usize] {
+                        flat.insert((bus, cue.clone()), ts);
+                    }
+                }
+                flat
+            },
             processed_event_keys: self.processed_event_keys.clone(),
         }
     }
@@ -1553,7 +1575,12 @@ impl AudioService {
         self.priority_groups = snapshot.priority_groups.clone();
         self.active_voices = snapshot.active_voices.clone();
         self.active_occlusion_states = snapshot.active_occlusion_states.clone();
-        self.cooldown_last_played_ms = snapshot.cooldown_last_played_ms.clone();
+        for map in &mut self.cooldown_last_played_ms {
+            map.clear();
+        }
+        for ((bus, cue), &ts) in &snapshot.cooldown_last_played_ms {
+            self.cooldown_last_played_ms[bus.priority() as usize].insert(cue.clone(), ts);
+        }
         self.processed_event_keys = snapshot.processed_event_keys.clone();
 
         let effective_master = if self.mixer.muted {
@@ -1730,14 +1757,14 @@ impl AudioService {
                             AudioRejectionReason::CulledByDistance,
                         ));
                     };
-                    let mut listeners = Vec::with_capacity(1 + self.secondary_listeners.len());
-                    listeners.push((0_u32, self.listener));
+                    self.listener_eval_scratch.clear();
+                    self.listener_eval_scratch.push((0_u32, self.listener));
                     for (&id, &state) in &self.secondary_listeners {
-                        listeners.push((id, state));
+                        self.listener_eval_scratch.push((id, state));
                     }
                     let Some(multi_eval) = evaluate_multi_listener_spatial_gain(
                         &clean_spatial,
-                        &listeners,
+                        &self.listener_eval_scratch,
                         request.occlusion,
                     ) else {
                         self.telemetry.culled_by_distance =
@@ -1831,9 +1858,8 @@ impl AudioService {
         }
 
         if policy.cooldown_ms > 0
-            && let Some(&last_ms) = self
-                .cooldown_last_played_ms
-                .get(&(request.bus, request.cue_id.clone()))
+            && let Some(&last_ms) = self.cooldown_last_played_ms[request.bus.priority() as usize]
+                .get(request.cue_id.as_str())
             && now_ms.saturating_sub(last_ms) < u64::from(policy.cooldown_ms)
         {
             self.telemetry.dropped_by_cooldown =
@@ -1866,12 +1892,7 @@ impl AudioService {
                     victim_voice_id,
                     fade_out_ms,
                     resolved_priority,
-                }) => Some((
-                    group_name.clone(),
-                    resolved_priority,
-                    victim_voice_id,
-                    fade_out_ms,
-                )),
+                }) => Some((resolved_priority, victim_voice_id, fade_out_ms)),
                 None => None,
             }
         } else {
@@ -1931,7 +1952,7 @@ impl AudioService {
             AudioSource::File { path, .. } => (None, Some(path), false, 0),
         };
 
-        if let Some((_, _, Some(victim_id), group_fade_ms)) = pending_group_commit {
+        if let Some((_, Some(victim_id), group_fade_ms)) = pending_group_commit {
             self.steal_voice(victim_id, group_fade_ms);
             self.telemetry.group_stolen_voices =
                 self.telemetry.group_stolen_voices.saturating_add(1);
@@ -1999,7 +2020,9 @@ impl AudioService {
         {
             self.sync_snapshot_bus_volumes_to_backend();
         }
-        if let Some((group_name, resolved_priority, victim_voice_id, _)) = pending_group_commit {
+        if let Some((resolved_priority, victim_voice_id, _)) = pending_group_commit
+            && let Some(group_name) = request.priority_group.as_deref()
+        {
             let expires_at_tick = if request.loop_config.enabled {
                 None
             } else {
@@ -2012,7 +2035,7 @@ impl AudioService {
             };
             self.priority_groups.commit_voice_with_distance(
                 voice_id,
-                &group_name,
+                group_name,
                 resolved_priority,
                 spatial_distance,
                 sim_tick,
@@ -2025,12 +2048,21 @@ impl AudioService {
             self.telemetry
                 .record_occlusion(state.occlusion_factor, state.suggested_lpf_cutoff_hz);
         }
-        self.cooldown_last_played_ms
-            .insert((request.bus, request.cue_id.clone()), now_ms);
-        while self.cooldown_last_played_ms.len() > MAX_COOLDOWN_ENTRIES {
-            if let Some(oldest_key) = self.cooldown_last_played_ms.keys().next().cloned() {
-                self.cooldown_last_played_ms.remove(&oldest_key);
-            } else {
+        let cooldown_map = &mut self.cooldown_last_played_ms[request.bus.priority() as usize];
+        if let Some(slot) = cooldown_map.get_mut(request.cue_id.as_str()) {
+            *slot = now_ms;
+        } else {
+            cooldown_map.insert(request.cue_id.clone(), now_ms);
+        }
+        while self.cooldown_entry_count() > MAX_COOLDOWN_ENTRIES {
+            let mut evicted = false;
+            for map in &mut self.cooldown_last_played_ms {
+                if map.pop_first().is_some() {
+                    evicted = true;
+                    break;
+                }
+            }
+            if !evicted {
                 break;
             }
         }
@@ -2187,13 +2219,136 @@ impl AudioService {
         }
     }
 
+    pub fn consume_command_event_ref(
+        &mut self,
+        event: &AudioCommandEvent,
+    ) -> Result<Option<AudioPlayOutcome>, AudioError> {
+        let key = (event.sim_tick, event.event_seq);
+        if self.processed_event_keys.contains(&key) {
+            self.telemetry.dropped_by_sim_tick_dedup =
+                self.telemetry.dropped_by_sim_tick_dedup.saturating_add(1);
+            return Ok(Some(AudioPlayOutcome::Skipped(
+                AudioRejectionReason::DuplicateSimTick,
+            )));
+        }
+        self.record_processed_event_key(key);
+
+        match &event.command {
+            AudioCommand::Play(request) => self.play(request.clone(), event.sim_tick).map(Some),
+            AudioCommand::StopVoice(voice_id) => {
+                self.stop_voice(*voice_id);
+                Ok(None)
+            }
+            AudioCommand::StopBus(bus) => {
+                self.stop_bus(*bus);
+                Ok(None)
+            }
+            AudioCommand::StopAll => {
+                self.stop_all();
+                Ok(None)
+            }
+            AudioCommand::SetListener(listener) => {
+                self.set_listener(*listener);
+                Ok(None)
+            }
+            AudioCommand::SetVoiceOcclusion {
+                voice_id,
+                occlusion,
+            } => {
+                let _ = self.set_voice_occlusion(*voice_id, *occlusion);
+                Ok(None)
+            }
+            AudioCommand::SetSecondaryListener {
+                listener_id,
+                listener,
+            } => {
+                self.set_secondary_listener(*listener_id, *listener);
+                Ok(None)
+            }
+            AudioCommand::RemoveSecondaryListener(listener_id) => {
+                let _ = self.remove_secondary_listener(*listener_id);
+                Ok(None)
+            }
+            AudioCommand::SetBusMuted { bus, muted } => {
+                self.set_bus_muted(*bus, *muted);
+                Ok(None)
+            }
+            AudioCommand::UpsertReverbZone(zone) => {
+                let _ = self.upsert_reverb_zone(*zone);
+                Ok(None)
+            }
+            AudioCommand::RemoveReverbZone(zone_id) => {
+                let _ = self.remove_reverb_zone(*zone_id);
+                Ok(None)
+            }
+            AudioCommand::ActivateBusSnapshot {
+                name,
+                transition_secs,
+            } => {
+                let _ = self.activate_bus_snapshot(name, *transition_secs);
+                Ok(None)
+            }
+            AudioCommand::DeactivateBusSnapshot {
+                name,
+                transition_secs,
+            } => {
+                let _ = self.deactivate_bus_snapshot(name, *transition_secs);
+                Ok(None)
+            }
+            AudioCommand::ActivateMixerPreset {
+                preset,
+                transition_secs,
+            } => {
+                let _ = self.activate_mixer_preset(*preset, *transition_secs);
+                Ok(None)
+            }
+            AudioCommand::DeactivateMixerPreset {
+                preset,
+                transition_secs,
+            } => {
+                let _ = self.deactivate_mixer_preset(*preset, *transition_secs);
+                Ok(None)
+            }
+            AudioCommand::RegisterDuckingRule(rule) => {
+                let _ = self.register_ducking_rule(rule.clone());
+                Ok(None)
+            }
+            AudioCommand::RemoveDuckingRule(name) => {
+                let _ = self.remove_ducking_rule(name);
+                Ok(None)
+            }
+            AudioCommand::TriggerBusDucking {
+                rule_name,
+                hold_override_secs,
+            } => {
+                let _ = self.trigger_bus_ducking(rule_name, *hold_override_secs);
+                Ok(None)
+            }
+            AudioCommand::RegisterPriorityGroup(policy) => {
+                let _ = self.register_priority_group(policy.clone());
+                Ok(None)
+            }
+            AudioCommand::RemovePriorityGroup(name) => {
+                let _ = self.remove_priority_group(name);
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn consume_event_slice_discard(&mut self, events: &[AudioCommandEvent]) -> usize {
+        for event in events {
+            let _ = self.consume_command_event_ref(event);
+        }
+        events.len()
+    }
+
     pub fn consume_event_slice(
         &mut self,
         events: &[AudioCommandEvent],
     ) -> Vec<Result<Option<AudioPlayOutcome>, AudioError>> {
         let mut results = Vec::with_capacity(events.len());
         for event in events {
-            results.push(self.consume_command_event(event.clone()));
+            results.push(self.consume_command_event_ref(event));
         }
         results
     }
@@ -2231,7 +2386,9 @@ impl AudioService {
         self.active_voices.clear();
         self.active_occlusion_states.clear();
         self.active_occlusion_smoothers.clear();
-        self.cooldown_last_played_ms.clear();
+        for map in &mut self.cooldown_last_played_ms {
+            map.clear();
+        }
         self.processed_event_keys.clear();
         self.listener_velocity = Vec3::ZERO;
         self.reverb_smoother.reset(self.reverb_fallback, None);
@@ -2491,18 +2648,12 @@ impl System for AudioConsumeSystem {
     }
 
     fn run(&mut self, ctx: &mut SystemContext<'_>) {
-        let events: Vec<AudioCommandEvent> = ctx
-            .events
-            .read::<AudioCommandEvent>()
-            .into_iter()
-            .cloned()
-            .collect();
         let current_tick = ctx.time.tick;
 
         if let Some(service) = ctx.resources.get_mut::<AudioService>() {
             service.advance_sim_tick(current_tick);
-            if !events.is_empty() {
-                let _ = service.consume_event_slice(&events);
+            for event in ctx.events.read_iter::<AudioCommandEvent>() {
+                let _ = service.consume_command_event_ref(event);
             }
         }
     }

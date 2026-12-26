@@ -220,15 +220,42 @@ pub struct MasterDynamicsProcessor {
     config: MasterDynamicsConfig,
     sample_rate_hz: u32,
     envelope: f32,
+    attack_coeff: f32,
+    release_coeff: f32,
+    threshold_linear: f32,
+    safe_ratio: f32,
+    makeup_gain_linear: f32,
+    ceiling_linear: f32,
 }
 
 impl MasterDynamicsProcessor {
     #[must_use]
     pub fn new(sample_rate_hz: u32, config: MasterDynamicsConfig) -> Self {
+        let clean_config = config.sanitized();
+        let clean_sr = sample_rate_hz.max(8_000);
+        let sr = clean_sr as f32;
+        let attack_secs = (clean_config.compressor_attack_ms.max(0.1)) * 0.001;
+        let release_secs = (clean_config.compressor_release_ms.max(1.0)) * 0.001;
+        let attack_coeff = (-1.0 / (attack_secs * sr)).exp();
+        let release_coeff = (-1.0 / (release_secs * sr)).exp();
+        let threshold_linear = clean_config.threshold_linear().max(1e-4);
+        let safe_ratio = if clean_config.compressor_ratio.is_finite() {
+            clean_config.compressor_ratio.max(1.0)
+        } else {
+            4.0
+        };
+        let makeup_gain_linear = 10.0_f32.powf(clean_config.compressor_makeup_gain_db / 20.0);
+        let ceiling_linear = clean_config.ceiling_linear();
         Self {
-            config: config.sanitized(),
-            sample_rate_hz: sample_rate_hz.max(8_000),
+            config: clean_config,
+            sample_rate_hz: clean_sr,
             envelope: 0.0,
+            attack_coeff,
+            release_coeff,
+            threshold_linear,
+            safe_ratio,
+            makeup_gain_linear,
+            ceiling_linear,
         }
     }
 
@@ -238,8 +265,8 @@ impl MasterDynamicsProcessor {
     }
 
     #[must_use]
-    pub fn ceiling_linear(&self) -> f32 {
-        self.config.ceiling_linear()
+    pub const fn ceiling_linear(&self) -> f32 {
+        self.ceiling_linear
     }
 
     pub fn reset(&mut self) {
@@ -253,41 +280,30 @@ impl MasterDynamicsProcessor {
         }
 
         let level = sample.abs();
-        let sr = self.sample_rate_hz as f32;
-        let attack_secs = (self.config.compressor_attack_ms.max(0.1)) * 0.001;
-        let release_secs = (self.config.compressor_release_ms.max(1.0)) * 0.001;
         let coeff = if level > self.envelope {
-            (-1.0 / (attack_secs * sr)).exp()
+            self.attack_coeff
         } else {
-            (-1.0 / (release_secs * sr)).exp()
+            self.release_coeff
         };
         self.envelope = level + coeff * (self.envelope - level);
         if !self.envelope.is_finite() {
             self.envelope = 0.0;
         }
 
-        let threshold = self.config.threshold_linear().max(1e-4);
-        let ratio = if self.config.compressor_ratio.is_finite() {
-            self.config.compressor_ratio.max(1.0)
-        } else {
-            4.0
-        };
-
-        let gain = if self.envelope > threshold {
-            let over_db = 20.0 * (self.envelope / threshold).log10();
-            let compressed_db = over_db / ratio;
+        let gain = if self.envelope > self.threshold_linear {
+            let over_db = 20.0 * (self.envelope / self.threshold_linear).log10();
+            let compressed_db = over_db / self.safe_ratio;
             let reduction_db = compressed_db - over_db;
             10.0_f32.powf((reduction_db + self.config.compressor_makeup_gain_db) / 20.0)
         } else {
-            10.0_f32.powf(self.config.compressor_makeup_gain_db / 20.0)
+            self.makeup_gain_linear
         };
 
-        let ceiling = self.config.ceiling_linear();
         let processed = sample * gain;
         if !processed.is_finite() {
             0.0
         } else {
-            processed.clamp(-ceiling, ceiling)
+            processed.clamp(-self.ceiling_linear, self.ceiling_linear)
         }
     }
 

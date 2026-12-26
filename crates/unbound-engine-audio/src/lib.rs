@@ -43,7 +43,7 @@ pub use occlusion::{
     DEFAULT_OCCLUSION_MIN_TRANSMISSION_GAIN, DEFAULT_OCCLUSION_SOLVER_ATTACK_SECS,
     DEFAULT_OCCLUSION_SOLVER_RELEASE_SECS, OcclusionEvaluation, OcclusionObstacle,
     OcclusionObstacleShape, OcclusionPreset, OcclusionRayHit, OcclusionRaySolver,
-    OcclusionSolverConfig, evaluate_occlusion_ray, trace_occlusion_ray,
+    OcclusionSolverConfig, evaluate_occlusion_ray, trace_occlusion_ray, trace_occlusion_ray_into,
 };
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
 pub use priority_group::{

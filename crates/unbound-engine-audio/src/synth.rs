@@ -148,26 +148,33 @@ impl ProceduralSynth {
 
     #[must_use]
     pub fn render_patch(&self, patch: &SfxPatch, gain: f32) -> Vec<f32> {
+        let mut buffer = Vec::new();
+        self.render_patch_into(patch, gain, &mut buffer);
+        buffer
+    }
+
+    pub fn render_patch_into(&self, patch: &SfxPatch, gain: f32, out: &mut Vec<f32>) {
+        out.clear();
         let clamped_gain = if gain.is_finite() {
             gain.clamp(0.0, 1.0)
         } else {
             0.0
         };
         if clamped_gain <= 0.0 || patch.voices.is_empty() {
-            return Vec::new();
+            return;
         }
 
         let total_secs = patch.total_duration_secs();
         if !total_secs.is_finite() || total_secs <= 0.0 {
-            return Vec::new();
+            return;
         }
 
         let total_samples = (total_secs * self.sample_rate_hz as f32).ceil() as usize;
         if total_samples == 0 {
-            return Vec::new();
+            return;
         }
 
-        let mut buffer = vec![0.0_f32; total_samples];
+        out.resize(total_samples, 0.0_f32);
         let inv_sr = 1.0 / self.sample_rate_hz as f32;
 
         for (voice_index, voice) in patch.voices.iter().enumerate() {
@@ -200,7 +207,7 @@ impl ProceduralSynth {
                 .wrapping_mul((voice_index as u32).saturating_add(1))
                 .wrapping_add(0x85EB_CA6B);
 
-            for (offset, slot) in buffer[start_sample..end_sample].iter_mut().enumerate() {
+            for (offset, slot) in out[start_sample..end_sample].iter_mut().enumerate() {
                 let t = offset as f32 * inv_sr;
                 let progress = (t / duration).clamp(0.0, 1.0);
                 let freq =
@@ -217,15 +224,13 @@ impl ProceduralSynth {
             }
         }
 
-        for sample in &mut buffer {
+        for sample in out.iter_mut() {
             if !sample.is_finite() {
                 *sample = 0.0;
             } else {
                 *sample = sample.clamp(-1.0, 1.0);
             }
         }
-
-        buffer
     }
 }
 
