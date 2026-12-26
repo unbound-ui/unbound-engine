@@ -428,6 +428,35 @@ pub fn diagnose_persist_error(
             format!("primary save failed ({primary}) and backup fallback also failed ({backup})"),
             "Preserve both `.ubnd` and `.ubnd.bak` files for inspection; do not silently clear the slot.",
         ),
+        PersistError::DirectoryLockBusy { path, attempts } => RonDiagnostic::error(
+            "SAVE_DIR_LOCK_BUSY",
+            context,
+            format!(
+                "save directory write lock busy at {} after {attempts} attempt(s)",
+                path.display()
+            ),
+            "Close any concurrent writer holding `.save.lock` or retry after the active save finishes.",
+        ),
+        PersistError::IndexCorrupted { path, reason } => RonDiagnostic::error(
+            "SAVE_INDEX_CORRUPTED",
+            context,
+            format!("save slot index corrupted at {}: {reason}", path.display()),
+            "Rebuild `index.ron` from on-disk `.ubnd` envelopes using `rebuild_index_from_disk`.",
+        ),
+        PersistError::IndexDigestMismatch { expected, actual } => RonDiagnostic::error(
+            "SAVE_INDEX_DIGEST_MISMATCH",
+            context,
+            format!(
+                "save slot index BLAKE3 digest mismatch (expected {expected}, computed {actual})"
+            ),
+            "Rebuild `index.ron` from on-disk `.ubnd` envelopes using `rebuild_index_from_disk`.",
+        ),
+        PersistError::UnsupportedIndexVersion { found, expected } => RonDiagnostic::error(
+            "SAVE_INDEX_VERSION_UNSUPPORTED",
+            context,
+            format!("unsupported save slot index schema v{found} (expected v{expected})"),
+            "Upgrade the client or rebuild `index.ron` from compatible `.ubnd` envelopes.",
+        ),
         other => RonDiagnostic::error(
             "PERSIST_ERROR",
             context,
@@ -500,11 +529,15 @@ where
             .primary_error_summary
             .as_deref()
             .unwrap_or("primary save file failed integrity verification");
+        let backup_label = match outcome.backup_generation() {
+            Some(2) => ".bak2 secondary backup",
+            _ => ".bak backup",
+        };
         diagnostics.push(RonDiagnostic::warning(
             "SLOT_RECOVERED_FROM_BACKUP",
             slot,
-            format!("primary save failed ({reason}); recovered safely from .bak backup"),
-            "Save a fresh checkpoint once verified to promote a healthy primary file without losing player progress.",
+            format!("primary save failed ({reason}); recovered safely from {backup_label}"),
+            "Save a fresh checkpoint or run `heal_slot_from_backup` once verified to promote a healthy primary file without losing player progress.",
         ));
     }
 

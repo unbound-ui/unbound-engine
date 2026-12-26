@@ -23,11 +23,20 @@ const PRIMARY_FILE_SUFFIX: &str = ".ubnd";
 
 pub const BACKUP_FILE_SUFFIX: &str = ".ubnd.bak";
 
+pub const PRIMARY_BACKUP_FILE_SUFFIX: &str = ".ubnd.bak1";
+
 pub const SECONDARY_BACKUP_FILE_SUFFIX: &str = ".ubnd.bak2";
 
 pub const TEMP_FILE_SUFFIX: &str = ".tmp";
 
+pub const SAVE_DIR_LOCK_FILE_NAME: &str = ".save.lock";
+
+pub const DEFAULT_DIR_LOCK_MAX_ATTEMPTS: usize = 20;
+
+pub const DEFAULT_DIR_LOCK_RETRY_BACKOFF_MS: u64 = 5;
+
 const ATOMIC_PERSIST_MAX_ATTEMPTS: usize = 5;
+const DIR_LOCK_MARKER_BYTES: &[u8] = b"unbound-persist-dir-lock-v1\n";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppStoragePaths {
@@ -127,6 +136,19 @@ impl<T> LoadRecoveryOutcome<T> {
     }
 
     #[must_use]
+    pub fn backup_generation(&self) -> Option<u8> {
+        if !self.recovered_from_backup() {
+            return None;
+        }
+        let name = self.loaded_path.file_name().and_then(|raw| raw.to_str())?;
+        if name.ends_with(".bak2") {
+            Some(2)
+        } else {
+            Some(1)
+        }
+    }
+
+    #[must_use]
     pub fn content_digest_hex(&self) -> String {
         encode_digest_hex(&self.content_digest)
     }
@@ -140,10 +162,108 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
 }
 
 #[must_use]
+pub fn primary_backup_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".bak1");
+    PathBuf::from(os)
+}
+
+#[must_use]
 pub fn secondary_backup_path_for(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".bak2");
     PathBuf::from(os)
+}
+
+#[must_use]
+pub fn lock_path_for(dir: &Path) -> PathBuf {
+    dir.join(SAVE_DIR_LOCK_FILE_NAME)
+}
+
+#[derive(Debug)]
+pub struct SaveDirLock {
+    lock_path: PathBuf,
+}
+
+impl SaveDirLock {
+    pub fn try_acquire(dir: &Path) -> PersistResult<Self> {
+        Self::acquire_with_retry(dir, 1, 0)
+    }
+
+    pub fn acquire(dir: &Path) -> PersistResult<Self> {
+        Self::acquire_with_retry(
+            dir,
+            DEFAULT_DIR_LOCK_MAX_ATTEMPTS,
+            DEFAULT_DIR_LOCK_RETRY_BACKOFF_MS,
+        )
+    }
+
+    pub fn acquire_with_retry(
+        dir: &Path,
+        max_attempts: usize,
+        backoff_ms: u64,
+    ) -> PersistResult<Self> {
+        fs::create_dir_all(dir).map_err(|err| PersistError::io("create_dir_all", dir, err))?;
+        let lock_path = lock_path_for(dir);
+        let attempts = max_attempts.max(1);
+
+        for attempt in 0..attempts {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut file) => {
+                    file.write_all(DIR_LOCK_MARKER_BYTES).map_err(|err| {
+                        let _ = fs::remove_file(&lock_path);
+                        PersistError::io("write_dir_lock", &lock_path, err)
+                    })?;
+                    file.sync_all().map_err(|err| {
+                        let _ = fs::remove_file(&lock_path);
+                        PersistError::io("sync_dir_lock", &lock_path, err)
+                    })?;
+                    sync_dir_best_effort(dir);
+                    return Ok(Self { lock_path });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if attempt + 1 < attempts {
+                        if backoff_ms > 0 {
+                            let sleep_ms =
+                                backoff_ms.saturating_mul(u64::try_from(attempt + 1).unwrap_or(1));
+                            thread::sleep(Duration::from_millis(sleep_ms));
+                        }
+                    } else {
+                        return Err(PersistError::DirectoryLockBusy {
+                            path: lock_path,
+                            attempts,
+                        });
+                    }
+                }
+                Err(err) => {
+                    return Err(PersistError::io("acquire_dir_lock", &lock_path, err));
+                }
+            }
+        }
+
+        Err(PersistError::DirectoryLockBusy {
+            path: lock_path,
+            attempts,
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.lock_path
+    }
+}
+
+impl Drop for SaveDirLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+        if let Some(parent) = self.lock_path.parent() {
+            sync_dir_best_effort(parent);
+        }
+    }
 }
 
 #[must_use]
@@ -276,7 +396,11 @@ where
         Err(err) => err,
     };
 
-    let candidates = [backup_path_for(path), secondary_backup_path_for(path)];
+    let candidates = [
+        backup_path_for(path),
+        primary_backup_path_for(path),
+        secondary_backup_path_for(path),
+    ];
     let mut last_backup_err = None;
 
     for candidate in candidates {
@@ -353,6 +477,13 @@ impl SaveSlotStore {
         Ok(self.root.join(format!("{slot}{BACKUP_FILE_SUFFIX}")))
     }
 
+    pub fn primary_backup_alias_path(&self, slot: &str) -> PersistResult<PathBuf> {
+        validate_slot_name(slot)?;
+        Ok(self
+            .root
+            .join(format!("{slot}{PRIMARY_BACKUP_FILE_SUFFIX}")))
+    }
+
     pub fn secondary_backup_path(&self, slot: &str) -> PersistResult<PathBuf> {
         validate_slot_name(slot)?;
         Ok(self
@@ -390,6 +521,7 @@ impl SaveSlotStore {
     {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
+        let primary_backup_alias = self.primary_backup_alias_path(slot)?;
         let secondary_backup = self.secondary_backup_path(slot)?;
 
         let primary_err = match read_and_decode_file(&primary, codec) {
@@ -405,7 +537,7 @@ impl SaveSlotStore {
         };
 
         let mut last_backup_err = None;
-        for candidate in [backup, secondary_backup] {
+        for candidate in [backup, primary_backup_alias, secondary_backup] {
             if !candidate.exists() {
                 continue;
             }
@@ -436,6 +568,7 @@ impl SaveSlotStore {
     pub fn peek_slot_header(&self, slot: &str) -> PersistResult<SlotPeekOutcome> {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
+        let primary_backup_alias = self.primary_backup_alias_path(slot)?;
         let secondary_backup = self.secondary_backup_path(slot)?;
 
         let primary_err = match read_and_peek_file(&primary) {
@@ -450,7 +583,7 @@ impl SaveSlotStore {
         };
 
         let mut last_backup_err = None;
-        for candidate in [backup, secondary_backup] {
+        for candidate in [backup, primary_backup_alias, secondary_backup] {
             if !candidate.exists() {
                 continue;
             }
@@ -495,6 +628,10 @@ impl SaveSlotStore {
                 if validate_slot_name(stem).is_ok() {
                     names.insert(stem.to_owned());
                 }
+            } else if let Some(stem) = name_str.strip_suffix(PRIMARY_BACKUP_FILE_SUFFIX) {
+                if validate_slot_name(stem).is_ok() {
+                    names.insert(stem.to_owned());
+                }
             } else if let Some(stem) = name_str.strip_suffix(BACKUP_FILE_SUFFIX) {
                 if validate_slot_name(stem).is_ok() {
                     names.insert(stem.to_owned());
@@ -511,12 +648,15 @@ impl SaveSlotStore {
     pub fn delete_slot(&self, slot: &str) -> PersistResult<()> {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
+        let primary_backup_alias = self.primary_backup_alias_path(slot)?;
         let secondary_backup = self.secondary_backup_path(slot)?;
         remove_if_exists(&primary)?;
         remove_if_exists(&backup)?;
+        remove_if_exists(&primary_backup_alias)?;
         remove_if_exists(&secondary_backup)?;
         remove_if_exists(&temp_path_for(&primary))?;
         remove_if_exists(&temp_path_for(&backup))?;
+        remove_if_exists(&temp_path_for(&primary_backup_alias))?;
         remove_if_exists(&temp_path_for(&secondary_backup))?;
         Ok(())
     }
@@ -847,5 +987,63 @@ mod tests {
             panic!("list_slots failed");
         };
         assert_eq!(slots, vec![String::from("slot_a"), String::from("slot_z")]);
+    }
+
+    #[test]
+    fn dir_lock_enforces_exclusivity_and_releases_on_drop() {
+        let Ok(temp_dir) = TempDir::new() else {
+            panic!("failed to create TempDir");
+        };
+        let Ok(lock) = super::SaveDirLock::try_acquire(temp_dir.path()) else {
+            panic!("initial lock acquire failed");
+        };
+        assert!(lock.path().exists());
+
+        let second = super::SaveDirLock::acquire_with_retry(temp_dir.path(), 2, 1);
+        assert!(matches!(
+            second,
+            Err(PersistError::DirectoryLockBusy { attempts: 2, .. })
+        ));
+
+        let lock_path = lock.path().to_path_buf();
+        drop(lock);
+        assert!(!lock_path.exists());
+
+        let reacquired = super::SaveDirLock::try_acquire(temp_dir.path());
+        assert!(reacquired.is_ok());
+    }
+
+    #[test]
+    fn bak1_alias_is_recognized_by_fallback_and_listing() {
+        let Ok(temp_dir) = TempDir::new() else {
+            panic!("failed to create TempDir");
+        };
+        let store = SaveSlotStore::new(temp_dir.path());
+        let codec = make_codec();
+        let state = DummyState {
+            step: 42,
+            name: String::from("bak1_only"),
+        };
+        let Ok(encoded) = codec.encode(&state, &make_preview("bak1", 42)) else {
+            panic!("encode failed");
+        };
+        let Ok(bak1_path) = store.primary_backup_alias_path("slot_bak1") else {
+            panic!("bak1 path failed");
+        };
+        assert!(fs::write(&bak1_path, &encoded).is_ok());
+
+        let Ok(slots) = store.list_slots() else {
+            panic!("list_slots failed");
+        };
+        assert_eq!(slots, vec![String::from("slot_bak1")]);
+
+        let Ok(primary) = store.primary_path("slot_bak1") else {
+            panic!("primary path failed");
+        };
+        let Ok(outcome) = super::load_with_backup_fallback(&primary, &codec) else {
+            panic!("fallback to bak1 failed");
+        };
+        assert_eq!(outcome.loaded.data, state);
+        assert_eq!(outcome.backup_generation(), Some(1));
     }
 }

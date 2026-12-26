@@ -7,6 +7,7 @@ pub mod envelope;
 pub mod error;
 pub mod hot_reload;
 pub mod id;
+pub mod index;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
@@ -58,6 +59,12 @@ pub use hot_reload::{
     atomic_write_ron_file, validate_ron_file_atomic,
 };
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
+pub use index::{
+    DEFAULT_DEVICE_ID, IndexLoadOutcome, IndexLoadSource, IndexSlotHealth,
+    SAVE_INDEX_BACKUP_FILE_NAME, SAVE_INDEX_FILE_NAME, SAVE_INDEX_SCHEMA_VERSION,
+    SaveIndexDocument, SaveSlotIndexEntry, index_backup_path_for, index_path_for,
+    is_index_in_sync_with_disk, read_index_with_backup, write_index_atomic,
+};
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
     PrefabReferenceEdge, analyze_prefab_library, guard_scene_prefab_instantiation,
@@ -68,7 +75,7 @@ pub use prefab_override::{
 pub use save::{
     LoadedSave, MigrationChainDiagnostic, MigrationDiagnosticKind, MigrationOutcome, MigrationPlan,
     MigrationRegistry, MigrationReport, MigrationStepReport, MigrationValidationReport, SaveCodec,
-    SaveData, SchemaMigrator,
+    SaveData, SchemaMigrator, SubSchemaBundle, SubSchemaPolicy, VersionedSubPayload,
 };
 pub use scene::{
     ComponentData, ComponentOverride, FieldOverride, MAX_PREFAB_INHERITANCE_DEPTH, NodeOverride,
@@ -92,16 +99,20 @@ pub use scene_streaming::{
     StreamingTransitionReason,
 };
 pub use slot_manager::{
-    AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, MIGRATIONS_ARCHIVE_DIR_NAME,
-    QUARANTINE_DIR_NAME, SLOT_KIND_TAG, SLOT_LOGICAL_VERSION_TAG, SaveSlotKind, SaveSlotManager,
-    SaveSlotMeta, SlotHealReport, SlotHealth, SlotVerificationEntry, SlotVerificationSummary,
-    TransactionalMigrationReport,
+    AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, MAX_MIGRATION_ARCHIVES_PER_SLOT,
+    MAX_QUARANTINE_FILES, MIGRATIONS_ARCHIVE_DIR_NAME, QUARANTINE_DIR_NAME,
+    QuarantineDiagnosticRecord, SLOT_KIND_TAG, SLOT_LOGICAL_VERSION_TAG, SLOT_MIGRATED_FROM_TAG,
+    SLOT_MIGRATION_PATH_TAG, SaveSlotKind, SaveSlotManager, SaveSlotMeta, SlotHealReport,
+    SlotHealth, SlotLoadSelfHealOutcome, SlotRecoveryAdvice, SlotSelfHealAction, SlotSelfHealEvent,
+    SlotVerificationEntry, SlotVerificationSummary, TransactionalMigrationReport,
 };
 pub use storage::{
-    AppStoragePaths, AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, ReadSource,
-    RecoveryStatus, SAVE_FILE_EXTENSION, SECONDARY_BACKUP_FILE_SUFFIX, SaveSlotStore,
-    SlotPeekOutcome, SlotReadOutcome, TEMP_FILE_SUFFIX, atomic_write_with_backup, backup_path_for,
-    cleanup_stale_temp_files, load_with_backup_fallback, secondary_backup_path_for, temp_path_for,
+    AppStoragePaths, AtomicWriteReport, BACKUP_FILE_SUFFIX, DEFAULT_DIR_LOCK_MAX_ATTEMPTS,
+    DEFAULT_DIR_LOCK_RETRY_BACKOFF_MS, LoadRecoveryOutcome, PRIMARY_BACKUP_FILE_SUFFIX, ReadSource,
+    RecoveryStatus, SAVE_DIR_LOCK_FILE_NAME, SAVE_FILE_EXTENSION, SECONDARY_BACKUP_FILE_SUFFIX,
+    SaveDirLock, SaveSlotStore, SlotPeekOutcome, SlotReadOutcome, TEMP_FILE_SUFFIX,
+    atomic_write_with_backup, backup_path_for, cleanup_stale_temp_files, load_with_backup_fallback,
+    lock_path_for, primary_backup_path_for, secondary_backup_path_for, temp_path_for,
     validate_slot_name,
 };
 pub use value_bridge::{

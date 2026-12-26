@@ -12,7 +12,10 @@ use crate::envelope::{
 };
 use crate::error::{PersistError, PersistResult};
 use crate::save::{MigrationReport, SaveCodec, SchemaMigrator};
-use crate::storage::{BACKUP_FILE_SUFFIX, ReadSource, validate_slot_name};
+use crate::storage::{
+    BACKUP_FILE_SUFFIX, PRIMARY_BACKUP_FILE_SUFFIX, ReadSource, SECONDARY_BACKUP_FILE_SUFFIX,
+    validate_slot_name,
+};
 
 const PRIMARY_FILE_SUFFIX: &str = ".ubnd";
 
@@ -199,7 +202,13 @@ where
     for slot_name in slot_names {
         let primary_path = root.join(format!("{slot_name}{PRIMARY_FILE_SUFFIX}"));
         let backup_path = root.join(format!("{slot_name}{BACKUP_FILE_SUFFIX}"));
-        let has_backup = backup_path.exists();
+        let primary_backup_alias = root.join(format!("{slot_name}{PRIMARY_BACKUP_FILE_SUFFIX}"));
+        let secondary_backup_path = root.join(format!("{slot_name}{SECONDARY_BACKUP_FILE_SUFFIX}"));
+        let backup_candidates = [
+            backup_path.as_path(),
+            primary_backup_alias.as_path(),
+            secondary_backup_path.as_path(),
+        ];
 
         let primary_bytes =
             fs::read(&primary_path).map_err(|err| PersistError::io("read", &primary_path, err));
@@ -216,7 +225,7 @@ where
                 Err(primary_err) => audit_with_backup_fallback(
                     &slot_name,
                     primary_err,
-                    has_backup.then_some(backup_path.as_path()),
+                    &backup_candidates,
                     migrator,
                     &dry_run_fn,
                 ),
@@ -224,7 +233,7 @@ where
             Err(primary_err) => audit_with_backup_fallback(
                 &slot_name,
                 primary_err,
-                has_backup.then_some(backup_path.as_path()),
+                &backup_candidates,
                 migrator,
                 &dry_run_fn,
             ),
@@ -238,7 +247,7 @@ where
 fn audit_with_backup_fallback<F>(
     slot_name: &str,
     primary_err: PersistError,
-    backup_path: Option<&Path>,
+    backup_candidates: &[&Path],
     migrator: &SchemaMigrator<'_>,
     dry_run_fn: &F,
 ) -> SlotAuditEntry
@@ -246,72 +255,54 @@ where
     F: Fn(&SchemaMigrator<'_>, &[u8]) -> PersistResult<MigrationReport>,
 {
     let primary_error = primary_err.to_string();
-    let Some(bak_path) = backup_path else {
-        let diagnostic = format!("corrupted primary ({primary_error}); no backup");
-        return SlotAuditEntry {
-            slot_name: slot_name.to_owned(),
-            status: SlotAuditStatus::Corrupted {
-                primary_error,
-                backup_error: None,
-            },
-            active_source: None,
-            schema_version: None,
-            envelope_digest_hex: None,
-            recovered_via_backup: false,
-            dry_run: None,
-            diagnostic,
-        };
-    };
+    let mut last_backup_error = None;
 
-    let backup_bytes = match fs::read(bak_path) {
-        Ok(bytes) => bytes,
-        Err(io_err) => {
-            let backup_error = PersistError::io("read", bak_path, io_err).to_string();
-            let diagnostic =
-                format!("corrupted primary ({primary_error}); backup ({backup_error})");
-            return SlotAuditEntry {
-                slot_name: slot_name.to_owned(),
-                status: SlotAuditStatus::Corrupted {
-                    primary_error,
-                    backup_error: Some(backup_error),
-                },
-                active_source: None,
-                schema_version: None,
-                envelope_digest_hex: None,
-                recovered_via_backup: false,
-                dry_run: None,
-                diagnostic,
-            };
+    for &bak_path in backup_candidates {
+        if !bak_path.exists() {
+            continue;
         }
-    };
-
-    match verify_envelope_integrity(&backup_bytes) {
-        Ok(_) => audit_bytes_single(
-            slot_name,
-            &backup_bytes,
-            ReadSource::BackupFallback,
-            Some(&primary_error),
-            migrator,
-            dry_run_fn,
-        ),
-        Err(bak_err) => {
-            let backup_error = bak_err.to_string();
-            let diagnostic =
-                format!("corrupted primary ({primary_error}); backup ({backup_error})");
-            SlotAuditEntry {
-                slot_name: slot_name.to_owned(),
-                status: SlotAuditStatus::Corrupted {
-                    primary_error,
-                    backup_error: Some(backup_error),
-                },
-                active_source: None,
-                schema_version: None,
-                envelope_digest_hex: None,
-                recovered_via_backup: false,
-                dry_run: None,
-                diagnostic,
+        let backup_bytes = match fs::read(bak_path) {
+            Ok(bytes) => bytes,
+            Err(io_err) => {
+                last_backup_error = Some(PersistError::io("read", bak_path, io_err).to_string());
+                continue;
+            }
+        };
+        match verify_envelope_integrity(&backup_bytes) {
+            Ok(_) => {
+                return audit_bytes_single(
+                    slot_name,
+                    &backup_bytes,
+                    ReadSource::BackupFallback,
+                    Some(&primary_error),
+                    migrator,
+                    dry_run_fn,
+                );
+            }
+            Err(bak_err) => {
+                last_backup_error = Some(bak_err.to_string());
             }
         }
+    }
+
+    let diagnostic = match &last_backup_error {
+        Some(backup_error) => {
+            format!("corrupted primary ({primary_error}); backup ({backup_error})")
+        }
+        None => format!("corrupted primary ({primary_error}); no backup"),
+    };
+    SlotAuditEntry {
+        slot_name: slot_name.to_owned(),
+        status: SlotAuditStatus::Corrupted {
+            primary_error,
+            backup_error: last_backup_error,
+        },
+        active_source: None,
+        schema_version: None,
+        envelope_digest_hex: None,
+        recovered_via_backup: false,
+        dry_run: None,
+        diagnostic,
     }
 }
 
@@ -465,7 +456,15 @@ fn collect_sorted_slot_names(root: &Path) -> PersistResult<Vec<String>> {
         let Some(name_str) = file_name.to_str() else {
             continue;
         };
-        if let Some(stem) = name_str.strip_suffix(BACKUP_FILE_SUFFIX) {
+        if let Some(stem) = name_str.strip_suffix(SECONDARY_BACKUP_FILE_SUFFIX) {
+            if validate_slot_name(stem).is_ok() {
+                names.insert(stem.to_owned());
+            }
+        } else if let Some(stem) = name_str.strip_suffix(PRIMARY_BACKUP_FILE_SUFFIX) {
+            if validate_slot_name(stem).is_ok() {
+                names.insert(stem.to_owned());
+            }
+        } else if let Some(stem) = name_str.strip_suffix(BACKUP_FILE_SUFFIX) {
             if validate_slot_name(stem).is_ok() {
                 names.insert(stem.to_owned());
             }
