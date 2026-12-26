@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 use crate::canonical_ron::{to_canonical_ron_string, verify_ron_roundtrip_stability};
 use crate::diagnostics::{RonDiagnosticReport, diagnose_persist_error};
 use crate::envelope::{
-    ChecksumKind, DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES, EnvelopeHeader,
-    PayloadEncoding, SlotPreview, compute_content_digest, decode_envelope_borrowed, decode_payload,
-    encode_envelope, encode_envelope_with_payload_into, encode_payload, validate_payload_structure,
-    verify_envelope_integrity,
+    ChecksumKind, DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES, EnvelopeFrameRef,
+    EnvelopeHeader, PayloadEncoding, SlotPreview, compute_content_digest, decode_envelope_borrowed,
+    decode_envelope_frame_borrowed, decode_payload, digest_to_hex_stack, encode_envelope,
+    encode_envelope_with_payload_into, encode_payload, validate_payload_structure,
+    verify_envelope_frame_integrity_with_limit,
 };
 use crate::error::{PersistError, PersistResult};
 use crate::id::PersistentIdGenerator;
@@ -494,12 +495,24 @@ impl MigrationRegistry {
     }
 
     fn detect_any_cycle(&self) -> PersistResult<()> {
+        const INLINE_VISITED_CAP: usize = 32;
         for &start in self.steps.keys() {
-            let mut visited = BTreeSet::new();
+            let mut inline = [0_u32; INLINE_VISITED_CAP];
+            let mut inline_len = 0_usize;
+            let mut overflow: Option<BTreeSet<u32>> = None;
             let mut cur = start;
             while let Some(step) = self.steps.get(&cur) {
-                if !visited.insert(cur) {
+                if inline[..inline_len].contains(&cur) {
                     return Err(PersistError::MigrationCycle { version: cur });
+                }
+                if inline_len < INLINE_VISITED_CAP {
+                    inline[inline_len] = cur;
+                    inline_len += 1;
+                } else {
+                    let set = overflow.get_or_insert_with(BTreeSet::new);
+                    if !set.insert(cur) {
+                        return Err(PersistError::MigrationCycle { version: cur });
+                    }
                 }
                 cur = step.to_version;
             }
@@ -1247,19 +1260,64 @@ where
         data: &T,
         preview: &SlotPreview,
     ) -> PersistResult<[u8; 32]> {
-        let first = self.encode(data, preview)?;
-        let first_report = verify_envelope_integrity(&first)?;
-        let loaded = self.decode(&first)?;
-        let second = self.encode(&loaded.data, &loaded.header.preview)?;
-        let second_report = verify_envelope_integrity(&second)?;
-        if first != second || first_report.content_digest != second_report.content_digest {
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        self.verify_deterministic_roundtrip_into(data, preview, &mut first, &mut second)
+    }
+
+    pub fn verify_deterministic_roundtrip_into(
+        &self,
+        data: &T,
+        preview: &SlotPreview,
+        first_buf: &mut Vec<u8>,
+        second_buf: &mut Vec<u8>,
+    ) -> PersistResult<[u8; 32]> {
+        self.encode_into(data, preview, first_buf)?;
+        let (_, first_digest) =
+            verify_envelope_frame_integrity_with_limit(first_buf, DEFAULT_MAX_PAYLOAD_BYTES)?;
+        let loaded = self.decode(first_buf)?;
+        self.encode_into(&loaded.data, &loaded.header.preview, second_buf)?;
+        let (_, second_digest) =
+            verify_envelope_frame_integrity_with_limit(second_buf, DEFAULT_MAX_PAYLOAD_BYTES)?;
+        if first_buf != second_buf || first_digest != second_digest {
             return Err(PersistError::NonCanonicalOutput {
                 context: String::from("save_codec_roundtrip"),
-                first_digest: digest_to_hex(&first_report.content_digest),
-                second_digest: digest_to_hex(&second_report.content_digest),
+                first_digest: digest_to_hex(&first_digest),
+                second_digest: digest_to_hex(&second_digest),
             });
         }
-        Ok(first_report.content_digest)
+        Ok(first_digest)
+    }
+
+    pub fn decode_payload_borrowed_with_limit<'a>(
+        &self,
+        bytes: &'a [u8],
+        max_payload_bytes: usize,
+    ) -> PersistResult<(EnvelopeFrameRef<'a>, T)> {
+        let frame = decode_envelope_frame_borrowed(bytes, max_payload_bytes)?;
+        let original_version = frame.schema_version;
+
+        if original_version > self.current_version {
+            return Err(PersistError::VersionTooNew {
+                found: original_version,
+                current: self.current_version,
+            });
+        }
+
+        if original_version == self.current_version {
+            self.migrations.validate_registry_health()?;
+            let data: T = decode_payload(frame.payload_bytes, frame.encoding)?;
+            return Ok((frame, data));
+        }
+
+        let migrated_bytes = self.migrations.migrate_bytes(
+            original_version,
+            self.current_version,
+            frame.encoding,
+            frame.payload_bytes.to_vec(),
+        )?;
+        let data: T = decode_payload(&migrated_bytes, frame.encoding)?;
+        Ok((frame, data))
     }
 
     pub fn verify_deterministic_migration(
@@ -1449,12 +1507,12 @@ impl VersionedSubPayload {
             )));
         }
         let actual_digest = compute_content_digest(&self.payload_bytes);
-        let actual_hex = digest_to_hex(&actual_digest);
-        if actual_hex != self.blake3_hex {
+        let actual_hex_bytes = digest_to_hex_stack(&actual_digest);
+        if self.blake3_hex.as_bytes() != actual_hex_bytes.as_slice() {
             return Err(PersistError::ChecksumMismatch {
                 kind: ChecksumKind::Blake3,
                 expected: self.blake3_hex.clone(),
-                actual: actual_hex,
+                actual: digest_to_hex(&actual_digest),
             });
         }
         validate_payload_structure(
