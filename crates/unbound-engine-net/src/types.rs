@@ -1,6 +1,8 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 pub const MAX_PLAYER_INPUT_BYTES: usize = 64;
 pub const MIN_PLAYER_COUNT: u8 = 2;
@@ -101,49 +103,98 @@ impl fmt::Display for NetError {
 
 impl Error for NetError {}
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Clone, Copy)]
 pub struct NetInputBytes {
-    bytes: Vec<u8>,
+    buf: [u8; MAX_PLAYER_INPUT_BYTES],
+    len: u8,
+}
+
+impl Default for NetInputBytes {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl fmt::Debug for NetInputBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NetInputBytes")
+            .field("bytes", &self.as_slice())
+            .finish()
+    }
+}
+
+impl PartialEq for NetInputBytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for NetInputBytes {}
+
+impl PartialOrd for NetInputBytes {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for NetInputBytes {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
+impl Hash for NetInputBytes {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
 }
 
 impl NetInputBytes {
     #[must_use]
     pub const fn empty() -> Self {
-        Self { bytes: Vec::new() }
+        Self {
+            buf: [0_u8; MAX_PLAYER_INPUT_BYTES],
+            len: 0,
+        }
     }
 
     pub fn new(bytes: Vec<u8>) -> Result<Self, NetError> {
+        Self::from_slice(&bytes)
+    }
+
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, NetError> {
         if bytes.len() > MAX_PLAYER_INPUT_BYTES {
             return Err(NetError::InputTooLarge {
                 len: bytes.len(),
                 max: MAX_PLAYER_INPUT_BYTES,
             });
         }
-        Ok(Self { bytes })
-    }
-
-    pub fn from_slice(bytes: &[u8]) -> Result<Self, NetError> {
-        Self::new(bytes.to_vec())
+        let mut buf = [0_u8; MAX_PLAYER_INPUT_BYTES];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        Ok(Self {
+            buf,
+            len: bytes.len() as u8,
+        })
     }
 
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
-        &self.bytes
+        &self.buf[..usize::from(self.len)]
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.bytes.len()
+    pub const fn len(&self) -> usize {
+        self.len as usize
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        self.as_slice().to_vec()
     }
 }
 
@@ -158,6 +209,10 @@ impl FrameInputSet {
         Self {
             inputs: BTreeMap::new(),
         }
+    }
+
+    pub fn clear(&mut self) {
+        self.inputs.clear();
     }
 
     pub fn insert(&mut self, player: PlayerHandle, input: NetInputBytes) {
@@ -185,28 +240,44 @@ impl FrameInputSet {
     }
 
     #[must_use]
-    pub fn encode_deterministic(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+    pub fn encoded_len(&self) -> usize {
+        let mut total = 1_usize;
+        for input in self.inputs.values() {
+            total += 2 + input.len();
+        }
+        total
+    }
+
+    pub fn encode_deterministic_into(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.reserve(self.encoded_len());
         out.push(self.inputs.len() as u8);
         for (&player, input) in &self.inputs {
             out.push(player.0);
             out.push(input.len() as u8);
             out.extend_from_slice(input.as_slice());
         }
+    }
+
+    #[must_use]
+    pub fn encode_deterministic(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.encoded_len());
+        self.encode_deterministic_into(&mut out);
         out
     }
 
-    pub fn decode_deterministic(bytes: &[u8]) -> Result<Self, NetError> {
+    pub fn decode_deterministic_into(bytes: &[u8], target: &mut Self) -> Result<(), NetError> {
         if bytes.is_empty() {
             return Err(NetError::CodecError {
                 reason: "empty frame input buffer".to_string(),
             });
         }
         let count = usize::from(bytes[0]);
-        let mut offset = 1;
-        let mut inputs = BTreeMap::new();
-        let mut prev_player: Option<u8> = None;
 
+        // Validate structure before mutating `target` so errors leave `target` untouched
+        // and steady-state decodes overwrite existing map entries without node reallocations.
+        let mut offset = 1;
+        let mut prev_player: Option<u8> = None;
         for _ in 0..count {
             if offset + 2 > bytes.len() {
                 return Err(NetError::CodecError {
@@ -226,23 +297,51 @@ impl FrameInputSet {
             }
             prev_player = Some(player_id);
 
+            if payload_len > MAX_PLAYER_INPUT_BYTES {
+                return Err(NetError::InputTooLarge {
+                    len: payload_len,
+                    max: MAX_PLAYER_INPUT_BYTES,
+                });
+            }
             if offset + payload_len > bytes.len() {
                 return Err(NetError::CodecError {
                     reason: "truncated frame input payload".to_string(),
                 });
             }
-            let payload = NetInputBytes::from_slice(&bytes[offset..offset + payload_len])?;
             offset += payload_len;
-            inputs.insert(PlayerHandle(player_id), payload);
         }
-
         if offset != bytes.len() {
             return Err(NetError::CodecError {
                 reason: "trailing bytes after frame input set".to_string(),
             });
         }
 
-        Ok(Self { inputs })
+        let mut seen = [false; 256];
+        let mut write_offset = 1;
+        for _ in 0..count {
+            let player_id = bytes[write_offset];
+            let payload_len = usize::from(bytes[write_offset + 1]);
+            write_offset += 2;
+            let payload =
+                NetInputBytes::from_slice(&bytes[write_offset..write_offset + payload_len])?;
+            write_offset += payload_len;
+            seen[usize::from(player_id)] = true;
+            if let Some(existing) = target.inputs.get_mut(&PlayerHandle(player_id)) {
+                *existing = payload;
+            } else {
+                target.inputs.insert(PlayerHandle(player_id), payload);
+            }
+        }
+        if target.inputs.len() != count {
+            target.inputs.retain(|p, _| seen[usize::from(p.0)]);
+        }
+        Ok(())
+    }
+
+    pub fn decode_deterministic(bytes: &[u8]) -> Result<Self, NetError> {
+        let mut set = Self::new();
+        Self::decode_deterministic_into(bytes, &mut set)?;
+        Ok(set)
     }
 }
 
@@ -434,8 +533,16 @@ mod tests {
         );
 
         let encoded = set.encode_deterministic();
+        let mut reused = Vec::with_capacity(64);
+        set.encode_deterministic_into(&mut reused);
+        assert_eq!(encoded, reused);
+
         let decoded = FrameInputSet::decode_deterministic(&encoded).unwrap();
         assert_eq!(set, decoded);
         assert_eq!(encoded[1], 0);
+
+        let mut target = FrameInputSet::new();
+        FrameInputSet::decode_deterministic_into(&encoded, &mut target).unwrap();
+        assert_eq!(set, target);
     }
 }
