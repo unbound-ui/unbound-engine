@@ -2,6 +2,7 @@ use glam::Mat4;
 
 use crate::clip::AnimationClip;
 use crate::error::AnimationError;
+use crate::event_track::{AnimEventPayload, AnimNotifyPhase, EventTriggerCursor, NotifyEndReason};
 use crate::pose::SkeletonPose;
 use crate::root_motion::{
     RootMotionConfig, RootMotionDelta, extract_clip_root_motion, strip_root_motion_from_pose,
@@ -373,11 +374,13 @@ pub fn blend_poses_additive(
     out
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FiredAnimationEvent {
     pub layer_index: usize,
     pub clip_index: usize,
     pub event_id: String,
+    pub payload: AnimEventPayload,
+    pub phase: AnimNotifyPhase,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -397,6 +400,7 @@ pub struct ClipPlayback {
     target_weight: f32,
     fade_rate: f32,
     fading_out: bool,
+    event_cursor: EventTriggerCursor,
 }
 
 impl ClipPlayback {
@@ -411,6 +415,7 @@ impl ClipPlayback {
             target_weight: 1.0,
             fade_rate: 0.0,
             fading_out: false,
+            event_cursor: EventTriggerCursor::new(matches!(mode, PlaybackMode::Loop)),
         }
     }
 
@@ -429,12 +434,22 @@ impl ClipPlayback {
             target_weight: 1.0,
             fade_rate: 1.0 / duration,
             fading_out: false,
+            event_cursor: EventTriggerCursor::new(matches!(mode, PlaybackMode::Loop)),
         }
     }
 
     #[must_use]
     pub const fn is_fading_out(&self) -> bool {
         self.fading_out
+    }
+
+    #[must_use]
+    pub const fn event_cursor(&self) -> &EventTriggerCursor {
+        &self.event_cursor
+    }
+
+    pub fn event_cursor_mut(&mut self) -> &mut EventTriggerCursor {
+        &mut self.event_cursor
     }
 
     fn start_fade_out(&mut self, duration: f32) {
@@ -493,6 +508,7 @@ pub struct AnimationLayer {
     pub mask: Option<BoneMask>,
     slots: Vec<ClipPlayback>,
     fallback_clip: Option<FallbackClip>,
+    pending_events: Vec<FiredAnimationEvent>,
 }
 
 impl AnimationLayer {
@@ -505,6 +521,7 @@ impl AnimationLayer {
             mask,
             slots: Vec::new(),
             fallback_clip: None,
+            pending_events: Vec::new(),
         }
     }
 
@@ -517,6 +534,7 @@ impl AnimationLayer {
             mask,
             slots: Vec::new(),
             fallback_clip: None,
+            pending_events: Vec::new(),
         }
     }
 
@@ -541,6 +559,64 @@ impl AnimationLayer {
     pub fn reset_runtime(&mut self) {
         self.slots.clear();
         self.fallback_clip = None;
+        self.pending_events.clear();
+    }
+
+    pub fn drain_pending_events(&mut self) -> Vec<FiredAnimationEvent> {
+        std::mem::take(&mut self.pending_events)
+    }
+
+    fn flush_slots_events(
+        &mut self,
+        layer_index: usize,
+        clips: &[AnimationClip],
+        reason: NotifyEndReason,
+    ) -> Vec<FiredAnimationEvent> {
+        let mut flushed = Vec::new();
+        for slot in &mut self.slots {
+            if let Some(clip) = clips.get(slot.clip_index) {
+                for ev in slot
+                    .event_cursor
+                    .flush_active_notifies(clip.event_track(), reason)
+                {
+                    flushed.push(FiredAnimationEvent {
+                        layer_index,
+                        clip_index: slot.clip_index,
+                        event_id: ev.name,
+                        payload: ev.payload,
+                        phase: ev.phase,
+                    });
+                }
+            }
+        }
+        flushed
+    }
+
+    fn reset_runtime_with_events(
+        &mut self,
+        layer_index: usize,
+        clips: &[AnimationClip],
+    ) -> Vec<FiredAnimationEvent> {
+        let mut flushed = std::mem::take(&mut self.pending_events);
+        for slot in &mut self.slots {
+            if let Some(clip) = clips.get(slot.clip_index) {
+                for ev in slot
+                    .event_cursor
+                    .reset_pie_state_collecting(clip.event_track())
+                {
+                    flushed.push(FiredAnimationEvent {
+                        layer_index,
+                        clip_index: slot.clip_index,
+                        event_id: ev.name,
+                        payload: ev.payload,
+                        phase: ev.phase,
+                    });
+                }
+            }
+        }
+        self.slots.clear();
+        self.fallback_clip = None;
+        flushed
     }
 
     pub fn play(&mut self, clip_index: usize, mode: PlaybackMode, speed: f32) {
@@ -623,7 +699,7 @@ impl AnimationLayer {
         clips: &[AnimationClip],
         root_motion: Option<(&Skeleton, RootMotionConfig)>,
     ) -> (Vec<FiredAnimationEvent>, RootMotionDelta, f32) {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.pending_events);
         if !dt.is_finite() || dt <= 0.0 {
             return (events, RootMotionDelta::ZERO, 0.0);
         }
@@ -646,17 +722,21 @@ impl AnimationLayer {
             let clean_speed = sanitize_speed(slot.speed);
             slot.speed = clean_speed;
             let looping = matches!(slot.mode, PlaybackMode::Loop);
+            slot.event_cursor.set_looping(looping);
 
             let next_t = advance_playback_time(prev_t, dt, clean_speed, clip.duration, looping);
 
-            if clean_speed > 0.0 {
-                let collected =
-                    clip.collect_events_for_step(prev_t, dt * clean_speed, next_t, looping);
-                for marker in collected {
+            if clean_speed != 0.0 {
+                let collected = slot
+                    .event_cursor
+                    .advance(clip.event_track(), dt * clean_speed);
+                for ev in collected {
                     events.push(FiredAnimationEvent {
                         layer_index,
                         clip_index: slot.clip_index,
-                        event_id: marker.event_id.clone(),
+                        event_id: ev.name,
+                        payload: ev.payload,
+                        phase: ev.phase,
                     });
                 }
             }
@@ -709,6 +789,23 @@ impl AnimationLayer {
                     (fb_slot.weight + fb_slot.fade_rate * dt).min(fb_slot.target_weight);
             }
             self.slots.push(fb_slot);
+        }
+
+        for slot in &mut self.slots {
+            if slot.fading_out
+                && sanitize_weight(slot.weight) <= 1e-6
+                && let Some(clip) = clips.get(slot.clip_index)
+            {
+                for ev in slot.event_cursor.notify_state_exited(clip.event_track()) {
+                    events.push(FiredAnimationEvent {
+                        layer_index,
+                        clip_index: slot.clip_index,
+                        event_id: ev.name,
+                        payload: ev.payload,
+                        phase: ev.phase,
+                    });
+                }
+            }
         }
 
         self.slots
@@ -869,9 +966,46 @@ impl AnimationPlayer {
     }
 
     pub fn reset_runtime(&mut self) {
-        for layer in &mut self.layers {
-            layer.reset_runtime();
+        let _ = self.reset_runtime_with_events();
+    }
+
+    pub fn reset_runtime_with_events(&mut self) -> Vec<FiredAnimationEvent> {
+        let mut flushed = Vec::new();
+        for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
+            flushed.extend(layer.reset_runtime_with_events(layer_idx, &self.clips));
         }
+        flushed
+    }
+
+    pub fn seek_layer(
+        &mut self,
+        layer_index: usize,
+        target_time: f32,
+    ) -> Result<Vec<FiredAnimationEvent>, AnimationError> {
+        let layer_count = self.layers.len();
+        let layer = self
+            .layers
+            .get_mut(layer_index)
+            .ok_or(AnimationError::InvalidLayerIndex {
+                index: layer_index,
+                layer_count,
+            })?;
+        let mut ended = Vec::new();
+        for slot in &mut layer.slots {
+            if let Some(clip) = self.clips.get(slot.clip_index) {
+                for ev in slot.event_cursor.seek(clip.event_track(), target_time) {
+                    ended.push(FiredAnimationEvent {
+                        layer_index,
+                        clip_index: slot.clip_index,
+                        event_id: ev.name,
+                        payload: ev.payload,
+                        phase: ev.phase,
+                    });
+                }
+                slot.time = slot.event_cursor.current_time();
+            }
+        }
+        Ok(ended)
     }
 
     pub fn set_layer_weight(
@@ -939,6 +1073,9 @@ impl AnimationPlayer {
                 index: layer_index,
                 layer_count,
             })?;
+        let exited =
+            layer.flush_slots_events(layer_index, &self.clips, NotifyEndReason::StateExited);
+        layer.pending_events.extend(exited);
         layer.play(clip_index, mode, speed);
         Ok(())
     }
@@ -966,6 +1103,11 @@ impl AnimationPlayer {
                 index: layer_index,
                 layer_count,
             })?;
+        if duration <= 1e-6 || !duration.is_finite() {
+            let exited =
+                layer.flush_slots_events(layer_index, &self.clips, NotifyEndReason::StateExited);
+            layer.pending_events.extend(exited);
+        }
         layer.crossfade(clip_index, duration, mode, speed);
         Ok(())
     }

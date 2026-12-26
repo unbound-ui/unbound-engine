@@ -1,14 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use glam::{Mat4, Vec2};
 use unbound_engine_core::{Blake3Hasher, PieParticipant};
 
-use crate::blend_tree::{BlendSampleWeight, BlendSpace1D, BlendTree1D, BlendTree2D};
+use crate::blend_tree::{BlendSampleWeight, BlendSpace1D};
 use crate::error::AnimationError;
-use crate::mixer::{AnimationPlayer, PlaybackMode};
-use crate::pose::SkeletonPose;
-use crate::skeleton::{JointTransform, Skeleton};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnimParamValue {
@@ -181,818 +177,6 @@ impl TransitionCondition {
                 hasher.write_f32(sanitize_param_f32(*threshold));
             }
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum StateMotion {
-    Clip {
-        clip_index: usize,
-    },
-    Blend1D {
-        param: String,
-        tree: BlendTree1D,
-    },
-    Blend2D {
-        param_x: String,
-        param_y: String,
-        tree: BlendTree2D,
-    },
-}
-
-impl StateMotion {
-    #[must_use]
-    pub fn primary_clip_index(&self, params: &BTreeMap<String, AnimParamValue>) -> Option<usize> {
-        match self {
-            Self::Clip { clip_index } => Some(*clip_index),
-            Self::Blend1D { param, tree } => {
-                let value = params
-                    .get(param)
-                    .and_then(|v| v.as_float())
-                    .map_or(0.0, sanitize_param_f32);
-                let weights = tree.evaluate_weights(value);
-                weights
-                    .iter()
-                    .max_by(|a, b| {
-                        a.weight
-                            .total_cmp(&b.weight)
-                            .then_with(|| b.clip_index.cmp(&a.clip_index))
-                    })
-                    .map(|w| w.clip_index)
-            }
-            Self::Blend2D {
-                param_x,
-                param_y,
-                tree,
-            } => {
-                let x = params
-                    .get(param_x)
-                    .and_then(|v| v.as_float())
-                    .map_or(0.0, sanitize_param_f32);
-                let y = params
-                    .get(param_y)
-                    .and_then(|v| v.as_float())
-                    .map_or(0.0, sanitize_param_f32);
-                let weights = tree.evaluate_weights(Vec2::new(x, y));
-                weights
-                    .iter()
-                    .max_by(|a, b| {
-                        a.weight
-                            .total_cmp(&b.weight)
-                            .then_with(|| b.clip_index.cmp(&a.clip_index))
-                    })
-                    .map(|w| w.clip_index)
-            }
-        }
-    }
-
-    fn hash_into(&self, hasher: &mut Blake3Hasher) {
-        match self {
-            Self::Clip { clip_index } => {
-                hasher.write_u32(0);
-                hasher.write_u64(*clip_index as u64);
-            }
-            Self::Blend1D { param, tree } => {
-                hasher.write_u32(1);
-                hasher.write_str(param);
-                hasher.write_u64(tree.len() as u64);
-                for s in tree.samples() {
-                    hasher.write_u64(s.clip_index as u64);
-                    hasher.write_f32(s.threshold);
-                    hasher.write_f32(s.speed);
-                }
-            }
-            Self::Blend2D {
-                param_x,
-                param_y,
-                tree,
-            } => {
-                hasher.write_u32(2);
-                hasher.write_str(param_x);
-                hasher.write_str(param_y);
-                hasher.write_u64(tree.len() as u64);
-                for s in tree.samples() {
-                    hasher.write_u64(s.clip_index as u64);
-                    hasher.write_vec2(s.position);
-                    hasher.write_f32(s.speed);
-                }
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AnimationState {
-    pub name: String,
-    pub motion: StateMotion,
-    pub layer_index: usize,
-    pub mode: PlaybackMode,
-    pub speed: f32,
-    pub duration_override: Option<f32>,
-}
-
-impl AnimationState {
-    #[must_use]
-    pub fn from_clip(name: impl Into<String>, clip_index: usize) -> Self {
-        Self {
-            name: name.into(),
-            motion: StateMotion::Clip { clip_index },
-            layer_index: 0,
-            mode: PlaybackMode::Loop,
-            speed: 1.0,
-            duration_override: None,
-        }
-    }
-
-    #[must_use]
-    pub fn from_blend_tree_1d(
-        name: impl Into<String>,
-        param: impl Into<String>,
-        tree: BlendTree1D,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            motion: StateMotion::Blend1D {
-                param: param.into(),
-                tree,
-            },
-            layer_index: 0,
-            mode: PlaybackMode::Loop,
-            speed: 1.0,
-            duration_override: None,
-        }
-    }
-
-    #[must_use]
-    pub fn from_blend_tree_2d(
-        name: impl Into<String>,
-        param_x: impl Into<String>,
-        param_y: impl Into<String>,
-        tree: BlendTree2D,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            motion: StateMotion::Blend2D {
-                param_x: param_x.into(),
-                param_y: param_y.into(),
-                tree,
-            },
-            layer_index: 0,
-            mode: PlaybackMode::Loop,
-            speed: 1.0,
-            duration_override: None,
-        }
-    }
-
-    #[must_use]
-    pub const fn with_layer(mut self, layer_index: usize) -> Self {
-        self.layer_index = layer_index;
-        self
-    }
-
-    #[must_use]
-    pub const fn with_mode(mut self, mode: PlaybackMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
-    #[must_use]
-    pub fn with_speed(mut self, speed: f32) -> Self {
-        self.speed = if speed.is_finite() { speed } else { 1.0 };
-        self
-    }
-
-    #[must_use]
-    pub fn with_duration_override(mut self, duration: f32) -> Self {
-        self.duration_override = if duration.is_finite() && duration > 0.0 {
-            Some(duration)
-        } else {
-            None
-        };
-        self
-    }
-
-    fn resolved_duration(
-        &self,
-        params: &BTreeMap<String, AnimParamValue>,
-        player: &AnimationPlayer,
-    ) -> f32 {
-        if let Some(override_dur) = self.duration_override
-            && override_dur.is_finite()
-            && override_dur > 0.0
-        {
-            return override_dur;
-        }
-        if let Some(clip_idx) = self.motion.primary_clip_index(params)
-            && let Some(clip) = player.clips().get(clip_idx)
-            && clip.duration.is_finite()
-            && clip.duration > 0.0
-        {
-            return clip.duration;
-        }
-        0.0
-    }
-
-    fn hash_into(&self, hasher: &mut Blake3Hasher) {
-        hasher.write_str(&self.name);
-        self.motion.hash_into(hasher);
-        hasher.write_u64(self.layer_index as u64);
-        match self.mode {
-            PlaybackMode::Loop => {
-                hasher.write_u32(0);
-            }
-            PlaybackMode::OnceClamp => {
-                hasher.write_u32(1);
-            }
-            PlaybackMode::OnceAutoFadeOut { fade_out_duration } => {
-                hasher.write_u32(2);
-                hasher.write_f32(sanitize_non_negative_f32(fade_out_duration));
-            }
-        }
-        hasher.write_f32(sanitize_param_f32(self.speed));
-        match self.duration_override {
-            Some(d) => {
-                hasher.write_bool(true);
-                hasher.write_f32(sanitize_non_negative_f32(d));
-            }
-            None => hasher.write_bool(false),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct StateTransition {
-    pub from: Option<String>,
-    pub to: String,
-    pub priority: i32,
-    pub exit_time: Option<f32>,
-    pub crossfade_duration: f32,
-    pub conditions: Vec<TransitionCondition>,
-    pub allow_self_transition: bool,
-    registration_order: u64,
-}
-
-impl StateTransition {
-    #[must_use]
-    pub fn new(from: impl Into<String>, to: impl Into<String>) -> Self {
-        Self {
-            from: Some(from.into()),
-            to: to.into(),
-            priority: 0,
-            exit_time: None,
-            crossfade_duration: 0.0,
-            conditions: Vec::new(),
-            allow_self_transition: false,
-            registration_order: 0,
-        }
-    }
-
-    #[must_use]
-    pub fn from_any(to: impl Into<String>) -> Self {
-        Self {
-            from: None,
-            to: to.into(),
-            priority: 0,
-            exit_time: None,
-            crossfade_duration: 0.0,
-            conditions: Vec::new(),
-            allow_self_transition: false,
-            registration_order: 0,
-        }
-    }
-
-    #[must_use]
-    pub const fn with_priority(mut self, priority: i32) -> Self {
-        self.priority = priority;
-        self
-    }
-
-    #[must_use]
-    pub fn with_exit_time(mut self, exit_time: f32) -> Self {
-        let clean = if exit_time.is_nan() {
-            0.0
-        } else {
-            exit_time.clamp(0.0, 1.0)
-        };
-        self.exit_time = Some(clean);
-        self
-    }
-
-    #[must_use]
-    pub fn with_crossfade(mut self, duration: f32) -> Self {
-        self.crossfade_duration = sanitize_non_negative_f32(duration);
-        self
-    }
-
-    #[must_use]
-    pub fn with_condition(mut self, condition: TransitionCondition) -> Self {
-        self.conditions.push(condition);
-        self
-    }
-
-    #[must_use]
-    pub fn with_conditions(mut self, conditions: Vec<TransitionCondition>) -> Self {
-        self.conditions = conditions;
-        self
-    }
-
-    #[must_use]
-    pub const fn with_allow_self_transition(mut self, allow: bool) -> Self {
-        self.allow_self_transition = allow;
-        self
-    }
-
-    fn hash_into(&self, hasher: &mut Blake3Hasher) {
-        match &self.from {
-            Some(name) => {
-                hasher.write_bool(true);
-                hasher.write_str(name);
-            }
-            None => hasher.write_bool(false),
-        }
-        hasher.write_str(&self.to);
-        hasher.write_i32(self.priority);
-        match self.exit_time {
-            Some(et) => {
-                hasher.write_bool(true);
-                hasher.write_f32(et);
-            }
-            None => hasher.write_bool(false),
-        }
-        hasher.write_f32(self.crossfade_duration);
-        hasher.write_bool(self.allow_self_transition);
-        hasher.write_u64(self.registration_order);
-        hasher.write_u64(self.conditions.len() as u64);
-        for cond in &self.conditions {
-            cond.hash_into(hasher);
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct StateTransitionRecord {
-    pub from: String,
-    pub to: String,
-    pub crossfade_duration: f32,
-    pub priority: i32,
-}
-
-impl StateTransitionRecord {
-    fn hash_into(&self, hasher: &mut Blake3Hasher) {
-        hasher.write_str(&self.from);
-        hasher.write_str(&self.to);
-        hasher.write_f32(self.crossfade_duration);
-        hasher.write_i32(self.priority);
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct StateMachinePieSnapshot {
-    params: BTreeMap<String, AnimParamValue>,
-    current_state: Option<String>,
-    state_elapsed: f32,
-    time_since_last_transition: f32,
-    initialized: bool,
-    transition_count: u64,
-    last_transition: Option<StateTransitionRecord>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AnimationStateMachine {
-    params: BTreeMap<String, AnimParamValue>,
-    states: BTreeMap<String, AnimationState>,
-    transitions: Vec<StateTransition>,
-    next_transition_order: u64,
-    initial_state: Option<String>,
-    current_state: Option<String>,
-    state_elapsed: f32,
-    time_since_last_transition: f32,
-    min_transition_interval: f32,
-    initialized: bool,
-    transition_count: u64,
-    last_transition: Option<StateTransitionRecord>,
-    pie_snapshot: Option<StateMachinePieSnapshot>,
-}
-
-impl Default for AnimationStateMachine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AnimationStateMachine {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            params: BTreeMap::new(),
-            states: BTreeMap::new(),
-            transitions: Vec::new(),
-            next_transition_order: 0,
-            initial_state: None,
-            current_state: None,
-            state_elapsed: 0.0,
-            time_since_last_transition: 0.0,
-            min_transition_interval: 0.0,
-            initialized: false,
-            transition_count: 0,
-            last_transition: None,
-            pie_snapshot: None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_min_transition_interval(mut self, interval_seconds: f32) -> Self {
-        self.set_min_transition_interval(interval_seconds);
-        self
-    }
-
-    pub fn set_min_transition_interval(&mut self, interval_seconds: f32) {
-        self.min_transition_interval = sanitize_non_negative_f32(interval_seconds);
-    }
-
-    #[must_use]
-    pub const fn min_transition_interval(&self) -> f32 {
-        self.min_transition_interval
-    }
-
-    pub fn add_state(&mut self, state: AnimationState) -> &mut Self {
-        let name = state.name.clone();
-        self.states.insert(name.clone(), state);
-        if self.initial_state.is_none() {
-            self.initial_state = Some(name.clone());
-            self.current_state = Some(name);
-        }
-        self
-    }
-
-    pub fn set_initial_state(&mut self, name: &str) -> Result<(), AnimationError> {
-        if !self.states.contains_key(name) {
-            return Err(AnimationError::StateNotFound(name.to_string()));
-        }
-        self.initial_state = Some(name.to_string());
-        self.current_state = Some(name.to_string());
-        self.state_elapsed = 0.0;
-        self.initialized = false;
-        Ok(())
-    }
-
-    pub fn add_transition(&mut self, mut transition: StateTransition) -> &mut Self {
-        transition.registration_order = self.next_transition_order;
-        self.next_transition_order = self.next_transition_order.saturating_add(1);
-        transition.crossfade_duration = sanitize_non_negative_f32(transition.crossfade_duration);
-        self.transitions.push(transition);
-        self.transitions.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then_with(|| a.registration_order.cmp(&b.registration_order))
-        });
-        self
-    }
-
-    pub fn set_param(&mut self, name: impl Into<String>, value: AnimParamValue) {
-        self.params.insert(name.into(), value.sanitized());
-    }
-
-    pub fn set_bool(&mut self, name: impl Into<String>, value: bool) {
-        self.set_param(name, AnimParamValue::Bool(value));
-    }
-
-    pub fn set_int(&mut self, name: impl Into<String>, value: i64) {
-        self.set_param(name, AnimParamValue::Int(value));
-    }
-
-    pub fn set_float(&mut self, name: impl Into<String>, value: f32) {
-        self.set_param(name, AnimParamValue::Float(value));
-    }
-
-    #[must_use]
-    pub fn param(&self, name: &str) -> Option<AnimParamValue> {
-        self.params.get(name).copied()
-    }
-
-    #[must_use]
-    pub const fn params(&self) -> &BTreeMap<String, AnimParamValue> {
-        &self.params
-    }
-
-    pub fn remove_param(&mut self, name: &str) -> Option<AnimParamValue> {
-        self.params.remove(name)
-    }
-
-    #[must_use]
-    pub fn current_state(&self) -> Option<&str> {
-        self.current_state.as_deref()
-    }
-
-    #[must_use]
-    pub fn current_state_def(&self) -> Option<&AnimationState> {
-        self.current_state
-            .as_deref()
-            .and_then(|name| self.states.get(name))
-    }
-
-    #[must_use]
-    pub const fn state_elapsed(&self) -> f32 {
-        self.state_elapsed
-    }
-
-    #[must_use]
-    pub const fn transition_count(&self) -> u64 {
-        self.transition_count
-    }
-
-    #[must_use]
-    pub const fn last_transition(&self) -> Option<&StateTransitionRecord> {
-        self.last_transition.as_ref()
-    }
-
-    #[must_use]
-    pub fn transitions(&self) -> &[StateTransition] {
-        &self.transitions
-    }
-
-    pub fn step(
-        &mut self,
-        dt: f32,
-        player: &mut AnimationPlayer,
-    ) -> Result<Option<StateTransitionRecord>, AnimationError> {
-        let clean_dt = sanitize_non_negative_f32(dt);
-        let Some(curr_name) = self.current_state.clone() else {
-            return Ok(None);
-        };
-        let Some(curr_state) = self.states.get(&curr_name).cloned() else {
-            return Err(AnimationError::StateNotFound(curr_name));
-        };
-
-        if !self.initialized {
-            if let Some(clip_idx) = curr_state.motion.primary_clip_index(&self.params)
-                && clip_idx < player.clips().len()
-                && curr_state.layer_index < player.layers().len()
-            {
-                player.play(
-                    curr_state.layer_index,
-                    clip_idx,
-                    curr_state.mode,
-                    curr_state.speed,
-                )?;
-            }
-            self.initialized = true;
-        }
-
-        let speed_scale = sanitize_param_f32(curr_state.speed).abs();
-        self.state_elapsed = sanitize_non_negative_f32(self.state_elapsed + clean_dt * speed_scale);
-        if self.transition_count > 0 {
-            self.time_since_last_transition =
-                sanitize_non_negative_f32(self.time_since_last_transition + clean_dt);
-        }
-
-        if self.transition_count > 0
-            && self.min_transition_interval > 0.0
-            && self.time_since_last_transition + 1e-6 < self.min_transition_interval
-        {
-            return Ok(None);
-        }
-
-        let duration = curr_state.resolved_duration(&self.params, player);
-        let normalized_time = if duration > 1e-6 {
-            self.state_elapsed / duration
-        } else {
-            1.0
-        };
-
-        let mut chosen: Option<&StateTransition> = None;
-        for rule in &self.transitions {
-            if let Some(from_name) = &rule.from
-                && from_name != &curr_name
-            {
-                continue;
-            }
-            if !rule.allow_self_transition && rule.to == curr_name {
-                continue;
-            }
-            if !self.states.contains_key(&rule.to) {
-                continue;
-            }
-            if let Some(exit_time) = rule.exit_time
-                && normalized_time + 1e-6 < exit_time
-            {
-                continue;
-            }
-            if rule.conditions.iter().all(|c| c.evaluate(&self.params)) {
-                chosen = Some(rule);
-                break;
-            }
-        }
-
-        let Some(rule) = chosen.cloned() else {
-            return Ok(None);
-        };
-
-        let Some(target_state) = self.states.get(&rule.to).cloned() else {
-            return Err(AnimationError::StateNotFound(rule.to));
-        };
-
-        if let Some(clip_idx) = target_state.motion.primary_clip_index(&self.params)
-            && clip_idx < player.clips().len()
-            && target_state.layer_index < player.layers().len()
-        {
-            player.crossfade(
-                target_state.layer_index,
-                clip_idx,
-                rule.crossfade_duration,
-                target_state.mode,
-                target_state.speed,
-            )?;
-        }
-
-        let record = StateTransitionRecord {
-            from: curr_name,
-            to: rule.to.clone(),
-            crossfade_duration: rule.crossfade_duration,
-            priority: rule.priority,
-        };
-        self.current_state = Some(rule.to);
-        self.state_elapsed = 0.0;
-        self.time_since_last_transition = 0.0;
-        self.transition_count = self.transition_count.saturating_add(1);
-        self.last_transition = Some(record.clone());
-
-        Ok(Some(record))
-    }
-
-    #[must_use]
-    pub fn evaluate_local_poses(
-        &self,
-        skeleton: &Skeleton,
-        player: &AnimationPlayer,
-    ) -> Vec<JointTransform> {
-        let Some(state) = self.current_state_def() else {
-            return player.evaluate_local_poses(skeleton);
-        };
-        let looping = matches!(state.mode, PlaybackMode::Loop);
-        match &state.motion {
-            StateMotion::Clip { .. } => player.evaluate_local_poses(skeleton),
-            StateMotion::Blend1D { param, tree } => {
-                let value = self
-                    .params
-                    .get(param)
-                    .and_then(|v| v.as_float())
-                    .map_or(0.0, sanitize_param_f32);
-                tree.evaluate_with_player(value, self.state_elapsed, looping, skeleton, player)
-            }
-            StateMotion::Blend2D {
-                param_x,
-                param_y,
-                tree,
-            } => {
-                let x = self
-                    .params
-                    .get(param_x)
-                    .and_then(|v| v.as_float())
-                    .map_or(0.0, sanitize_param_f32);
-                let y = self
-                    .params
-                    .get(param_y)
-                    .and_then(|v| v.as_float())
-                    .map_or(0.0, sanitize_param_f32);
-                tree.evaluate_with_player(
-                    Vec2::new(x, y),
-                    self.state_elapsed,
-                    looping,
-                    skeleton,
-                    player,
-                )
-            }
-        }
-    }
-
-    pub fn step_and_evaluate(
-        &mut self,
-        dt: f32,
-        skeleton: &Skeleton,
-        player: &mut AnimationPlayer,
-        pose: &mut SkeletonPose,
-        root_world: Mat4,
-    ) -> Result<Option<StateTransitionRecord>, AnimationError> {
-        let transition = self.step(dt, player)?;
-        let is_blend_state = matches!(
-            self.current_state_def().map(|s| &s.motion),
-            Some(StateMotion::Blend1D { .. } | StateMotion::Blend2D { .. })
-        );
-        if is_blend_state {
-            let _ = player.step_fixed(dt, skeleton, pose, root_world)?;
-            let local = self.evaluate_local_poses(skeleton, player);
-            pose.commit_fixed_local_poses(skeleton, &local)?;
-            pose.evaluate(skeleton, root_world);
-        } else {
-            let _ = player.step_fixed(dt, skeleton, pose, root_world)?;
-        }
-        Ok(transition)
-    }
-}
-
-impl PieParticipant for AnimationStateMachine {
-    fn participant_name(&self) -> &'static str {
-        "animation_state_machine"
-    }
-
-    fn capture_pie_snapshot(&mut self) {
-        self.pie_snapshot = Some(StateMachinePieSnapshot {
-            params: self.params.clone(),
-            current_state: self.current_state.clone(),
-            state_elapsed: self.state_elapsed,
-            time_since_last_transition: self.time_since_last_transition,
-            initialized: self.initialized,
-            transition_count: self.transition_count,
-            last_transition: self.last_transition.clone(),
-        });
-    }
-
-    fn reset_pie_state(&mut self) {
-        self.params.clear();
-        self.current_state = self.initial_state.clone();
-        self.state_elapsed = 0.0;
-        self.time_since_last_transition = 0.0;
-        self.initialized = false;
-        self.transition_count = 0;
-        self.last_transition = None;
-    }
-
-    fn restore_pie_snapshot(&mut self) {
-        if let Some(snapshot) = self.pie_snapshot.take() {
-            self.params = snapshot.params;
-            self.current_state = snapshot.current_state;
-            self.state_elapsed = snapshot.state_elapsed;
-            self.time_since_last_transition = snapshot.time_since_last_transition;
-            self.initialized = snapshot.initialized;
-            self.transition_count = snapshot.transition_count;
-            self.last_transition = snapshot.last_transition;
-        }
-    }
-
-    fn state_hash(&self) -> [u8; 32] {
-        let mut hasher = Blake3Hasher::new();
-
-        match &self.initial_state {
-            Some(name) => {
-                hasher.write_bool(true);
-                hasher.write_str(name);
-            }
-            None => hasher.write_bool(false),
-        }
-        match &self.current_state {
-            Some(name) => {
-                hasher.write_bool(true);
-                hasher.write_str(name);
-            }
-            None => hasher.write_bool(false),
-        }
-
-        hasher.write_f32(sanitize_non_negative_f32(self.state_elapsed));
-        hasher.write_f32(sanitize_non_negative_f32(self.time_since_last_transition));
-        hasher.write_f32(sanitize_non_negative_f32(self.min_transition_interval));
-        hasher.write_bool(self.initialized);
-        hasher.write_u64(self.transition_count);
-
-        match &self.last_transition {
-            Some(record) => {
-                hasher.write_bool(true);
-                record.hash_into(&mut hasher);
-            }
-            None => hasher.write_bool(false),
-        }
-
-        hasher.write_u64(self.params.len() as u64);
-        for (name, value) in &self.params {
-            hasher.write_str(name);
-            match *value {
-                AnimParamValue::Bool(v) => {
-                    hasher.write_u32(0);
-                    hasher.write_bool(v);
-                }
-                AnimParamValue::Int(v) => {
-                    hasher.write_u32(1);
-                    hasher.write_i64(v);
-                }
-                AnimParamValue::Float(v) => {
-                    hasher.write_u32(2);
-                    hasher.write_f32(sanitize_param_f32(v));
-                }
-            }
-        }
-
-        hasher.write_u64(self.states.len() as u64);
-        for (name, state) in &self.states {
-            hasher.write_str(name);
-            state.hash_into(&mut hasher);
-        }
-
-        hasher.write_u64(self.transitions.len() as u64);
-        for rule in &self.transitions {
-            rule.hash_into(&mut hasher);
-        }
-
-        hasher.finalize()
     }
 }
 
@@ -1377,6 +561,7 @@ struct AnimStateMachinePieSnapshot {
     params: BTreeMap<String, AnimParamValue>,
     current_state: Option<AnimStateId>,
     state_time: f32,
+    time_since_last_transition: f32,
     active_transition: Option<CrossFadeTransition>,
     transition_count: u64,
     interrupt_count: u64,
@@ -1391,6 +576,8 @@ pub struct AnimStateMachine {
     initial_state: Option<AnimStateId>,
     current_state: Option<AnimStateId>,
     state_time: f32,
+    time_since_last_transition: f32,
+    min_transition_interval: f32,
     active_transition: Option<CrossFadeTransition>,
     transition_count: u64,
     interrupt_count: u64,
@@ -1414,11 +601,33 @@ impl AnimStateMachine {
             initial_state: None,
             current_state: None,
             state_time: 0.0,
+            time_since_last_transition: 0.0,
+            min_transition_interval: 0.0,
             active_transition: None,
             transition_count: 0,
             interrupt_count: 0,
             pie_snapshot: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_min_transition_interval(mut self, interval_seconds: f32) -> Self {
+        self.set_min_transition_interval(interval_seconds);
+        self
+    }
+
+    pub fn set_min_transition_interval(&mut self, interval_seconds: f32) {
+        self.min_transition_interval = sanitize_non_negative_f32(interval_seconds);
+    }
+
+    #[must_use]
+    pub const fn min_transition_interval(&self) -> f32 {
+        self.min_transition_interval
+    }
+
+    #[must_use]
+    pub const fn time_since_last_transition(&self) -> f32 {
+        self.time_since_last_transition
     }
 
     pub fn add_state(&mut self, node: AnimStateNode) -> &mut Self {
@@ -1439,6 +648,7 @@ impl AnimStateMachine {
         self.initial_state = Some(id.clone());
         self.current_state = Some(id);
         self.state_time = 0.0;
+        self.time_since_last_transition = 0.0;
         self.active_transition = None;
         Ok(())
     }
@@ -1536,6 +746,17 @@ impl AnimStateMachine {
 
         let speed_scale = sanitize_param_f32(curr_node.speed).abs();
         self.state_time = sanitize_non_negative_f32(self.state_time + clean_dt * speed_scale);
+        if self.transition_count > 0 {
+            self.time_since_last_transition =
+                sanitize_non_negative_f32(self.time_since_last_transition + clean_dt);
+        }
+
+        if self.transition_count > 0
+            && self.min_transition_interval > 0.0
+            && self.time_since_last_transition + 1e-6 < self.min_transition_interval
+        {
+            return None;
+        }
 
         let normalized_time = if curr_node.duration > 1e-6 {
             self.state_time / curr_node.duration
@@ -1586,6 +807,7 @@ impl AnimStateMachine {
         );
         self.current_state = Some(rule.to);
         self.state_time = 0.0;
+        self.time_since_last_transition = 0.0;
         self.transition_count = self.transition_count.saturating_add(1);
         if transition.is_complete() {
             self.active_transition = None;
@@ -1663,6 +885,7 @@ impl PieParticipant for AnimStateMachine {
             params: self.params.clone(),
             current_state: self.current_state.clone(),
             state_time: self.state_time,
+            time_since_last_transition: self.time_since_last_transition,
             active_transition: self.active_transition.clone(),
             transition_count: self.transition_count,
             interrupt_count: self.interrupt_count,
@@ -1673,6 +896,7 @@ impl PieParticipant for AnimStateMachine {
         self.params.clear();
         self.current_state = self.initial_state.clone();
         self.state_time = 0.0;
+        self.time_since_last_transition = 0.0;
         self.active_transition = None;
         self.transition_count = 0;
         self.interrupt_count = 0;
@@ -1683,6 +907,7 @@ impl PieParticipant for AnimStateMachine {
             self.params = snapshot.params;
             self.current_state = snapshot.current_state;
             self.state_time = snapshot.state_time;
+            self.time_since_last_transition = snapshot.time_since_last_transition;
             self.active_transition = snapshot.active_transition;
             self.transition_count = snapshot.transition_count;
             self.interrupt_count = snapshot.interrupt_count;
@@ -1707,6 +932,8 @@ impl PieParticipant for AnimStateMachine {
             None => hasher.write_bool(false),
         }
         hasher.write_f32(sanitize_non_negative_f32(self.state_time));
+        hasher.write_f32(sanitize_non_negative_f32(self.time_since_last_transition));
+        hasher.write_f32(sanitize_non_negative_f32(self.min_transition_interval));
         hasher.write_u64(self.transition_count);
         hasher.write_u64(self.interrupt_count);
 
@@ -1757,13 +984,13 @@ mod tests {
     use unbound_engine_core::PieParticipant;
 
     use super::{
-        AnimParamValue, AnimationState, AnimationStateMachine, CompareOp, StateTransition,
+        AnimParamValue, AnimStateMachine, AnimStateNode, AnimTransitionRule, CompareOp,
         TransitionCondition,
     };
 
     #[test]
     fn float_params_sanitize_nan_and_infinities() {
-        let mut sm = AnimationStateMachine::new();
+        let mut sm = AnimStateMachine::new();
         sm.set_float("nan_v", f32::NAN);
         sm.set_float("pos_inf", f32::INFINITY);
         sm.set_float("neg_inf", f32::NEG_INFINITY);
@@ -1782,11 +1009,11 @@ mod tests {
 
     #[test]
     fn pie_participant_roundtrip_restores_exact_state_hash() {
-        let mut sm = AnimationStateMachine::new().with_min_transition_interval(0.1);
-        sm.add_state(AnimationState::from_clip("idle", 0))
-            .add_state(AnimationState::from_clip("run", 1))
-            .add_transition(
-                StateTransition::new("idle", "run")
+        let mut sm = AnimStateMachine::new().with_min_transition_interval(0.1);
+        sm.add_state(AnimStateNode::new("idle", 0))
+            .add_state(AnimStateNode::new("run", 1))
+            .add_rule(
+                AnimTransitionRule::new("idle", "run")
                     .with_priority(10)
                     .with_crossfade(0.2)
                     .with_condition(TransitionCondition::float_compare(
@@ -1802,11 +1029,13 @@ mod tests {
 
         sm.set_float("speed", 5.0);
         sm.set_bool("is_airborne", true);
+        let _ = sm.step(0.05);
         assert_ne!(sm.state_hash(), before);
 
         sm.reset_pie_state();
         sm.restore_pie_snapshot();
-        assert_eq!(sm.participant_name(), "animation_state_machine");
+        assert_eq!(sm.participant_name(), "anim_state_machine");
+        assert_eq!(sm.min_transition_interval(), 0.1);
         assert_eq!(sm.state_hash(), before);
     }
 }

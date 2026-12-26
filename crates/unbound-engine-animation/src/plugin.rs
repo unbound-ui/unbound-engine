@@ -4,19 +4,22 @@ use unbound_engine_core::{
     SystemContext, Transform, World,
 };
 
+use crate::event_track::{AnimEventPayload, AnimNotifyPhase};
 use crate::mixer::{AnimationPlayer, FiredAnimationEvent, LayerBlendMode};
 use crate::pose::{BoneSocketSet, SkeletonPose};
 use crate::root_motion::{RootMotionConfig, RootMotionDelta};
 use crate::skeleton::{BoundsMode, Skeleton};
 use crate::tween::{MaterialTweenParams, TweenPlayer, TweenTarget, TweenValue};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EntityAnimationEvent {
     pub entity: Entity,
     pub sim_tick: u64,
     pub layer_index: usize,
     pub clip_index: usize,
     pub event_id: String,
+    pub payload: AnimEventPayload,
+    pub phase: AnimNotifyPhase,
 }
 
 impl EntityAnimationEvent {
@@ -28,6 +31,8 @@ impl EntityAnimationEvent {
             layer_index: fired.layer_index,
             clip_index: fired.clip_index,
             event_id: fired.event_id,
+            payload: fired.payload,
+            phase: fired.phase,
         }
     }
 }
@@ -71,11 +76,16 @@ impl AnimatedSkeleton {
     }
 
     pub fn reset_pie_state(&mut self) {
-        self.player.reset_runtime();
+        let _ = self.reset_pie_state_with_events();
+    }
+
+    pub fn reset_pie_state_with_events(&mut self) -> Vec<FiredAnimationEvent> {
+        let ended = self.player.reset_runtime_with_events();
         self.pose.reset_to_bind_pose(&self.skeleton, Mat4::IDENTITY);
         self.sockets.reset_runtime();
         let _ = self.sockets.update_all(&self.skeleton, &self.pose);
         self.last_root_motion = RootMotionDelta::ZERO;
+        ended
     }
 }
 
@@ -103,10 +113,20 @@ impl Plugin for AnimationPlugin {
 }
 
 pub fn reset_animation_pie_state(world: &mut World) {
+    let _ = reset_animation_pie_state_with_events(world, 0);
+}
+
+pub fn reset_animation_pie_state_with_events(
+    world: &mut World,
+    sim_tick: u64,
+) -> Vec<EntityAnimationEvent> {
+    let mut ended_events = Vec::new();
     let anim_entities = world.query_entities_sorted::<&AnimatedSkeleton>();
     for entity in anim_entities {
         if let Ok(mut anim) = world.get_mut::<AnimatedSkeleton>(entity) {
-            anim.reset_pie_state();
+            for ev in anim.reset_pie_state_with_events() {
+                ended_events.push(EntityAnimationEvent::from_fired(entity, sim_tick, ev));
+            }
         }
     }
 
@@ -116,6 +136,7 @@ pub fn reset_animation_pie_state(world: &mut World) {
             tween_player.reset_all();
         }
     }
+    ended_events
 }
 
 #[must_use]
@@ -141,6 +162,11 @@ pub fn animation_runtime_state_hash(world: &World) -> u64 {
                     hasher.write_f32(slot.time);
                     hasher.write_f32(slot.weight);
                     hasher.write_u32(u32::from(slot.is_fading_out()));
+                    let active_notifies = slot.event_cursor().active_notifies();
+                    hasher.write_u64(active_notifies.len() as u64);
+                    for &notify_id in active_notifies {
+                        hasher.write_u64(notify_id);
+                    }
                 }
             }
             hasher.write_vec3(anim.last_root_motion.delta_translation);
