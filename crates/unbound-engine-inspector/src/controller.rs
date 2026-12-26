@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
+use unbound_3d_render::{PassChannelRemap, PassInspectionTarget};
+use unbound_3d_ui::DebugInspectorAction;
 use unbound_engine_assets::{ComponentRegistry, SceneAsset, SerializedFieldValue};
 use unbound_engine_core::{EngineApp, Entity, FieldValue, GlobalTransform, Transform, Vec3, World};
 use unbound_ui::app::{HostCapabilities, HostProfile, ViewBuilder};
@@ -14,7 +17,7 @@ use unbound_ui::widgets::{
 use crate::editor::{EditorDockLayout, EditorShell};
 use crate::error::InspectorError;
 use crate::pie::{PieExitReport, PieParticipant, PieState, PieStepOutcome};
-use crate::protocol::compute_app_world_hash;
+use crate::protocol::{R4InspectionViewState, R4RenderDiagnosticsSummary, compute_app_world_hash};
 use crate::registry::{EntitySnapshot, InspectorComponentRegistry};
 use crate::undo::{FieldEditCommand, MergeKey};
 
@@ -235,6 +238,99 @@ impl EditorController {
 
     pub fn set_dock_layout(&mut self, layout: EditorDockLayout) {
         self.shell.dock_layout = layout;
+    }
+
+    pub fn sync_debug_inspector(&mut self, host: &Viewport3DHostController) {
+        self.shell.sync_debug_inspector(host);
+    }
+
+    pub fn apply_debug_inspector_action(
+        &mut self,
+        action: &DebugInspectorAction,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.shell.apply_debug_inspector_action(action, host)
+    }
+
+    pub fn handle_debug_inspector_hit(
+        &mut self,
+        base_node_id: u64,
+        hit_node_id: u64,
+        host: &Viewport3DHostController,
+    ) -> Option<DebugInspectorAction> {
+        self.shell
+            .handle_debug_inspector_hit(base_node_id, hit_node_id, host)
+    }
+
+    #[must_use]
+    pub const fn debug_inspection_mip_level(&self) -> u32 {
+        self.shell.debug_inspection_mip_level()
+    }
+
+    pub fn set_debug_inspection_mip_level(
+        &mut self,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.shell.set_debug_inspection_mip_level(mip_level, host)
+    }
+
+    #[must_use]
+    pub const fn debug_inspection_remap_override(&self) -> Option<PassChannelRemap> {
+        self.shell.debug_inspection_remap_override()
+    }
+
+    pub fn set_debug_inspection_remap_override(
+        &mut self,
+        remap: Option<PassChannelRemap>,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.shell.set_debug_inspection_remap_override(remap, host)
+    }
+
+    pub fn set_debug_pass_inspection(
+        &mut self,
+        target: Option<PassInspectionTarget>,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.shell.set_debug_pass_inspection(target, host)
+    }
+
+    pub fn inspect_octahedral_normal(
+        &mut self,
+        pass_name: impl Into<String>,
+        canvas_name: impl Into<String>,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.shell
+            .inspect_octahedral_normal(pass_name, canvas_name, mip_level, host)
+    }
+
+    pub fn inspect_hiz_mip(
+        &mut self,
+        pass_name: impl Into<String>,
+        canvas_name: impl Into<String>,
+        mip_level: u32,
+        host: &Viewport3DHostController,
+    ) -> Result<(), String> {
+        self.shell
+            .inspect_hiz_mip(pass_name, canvas_name, mip_level, host)
+    }
+
+    #[must_use]
+    pub const fn active_debug_inspection(&self) -> Option<&R4InspectionViewState> {
+        self.shell.active_debug_inspection()
+    }
+
+    #[must_use]
+    pub const fn debug_host_diagnostics(&self) -> Option<&HostDiagnosticsSnapshot> {
+        self.shell.debug_host_diagnostics()
+    }
+
+    #[must_use]
+    pub fn r4_diagnostics_summary(&self) -> R4RenderDiagnosticsSummary {
+        self.shell.r4_diagnostics_summary()
     }
 
     pub fn begin_gizmo_drag(

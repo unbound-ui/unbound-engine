@@ -1,6 +1,7 @@
 #[cfg(feature = "editor")]
 mod editor_pie_passthrough;
 mod live_ctl;
+mod r4_inspector_passthrough;
 mod repro_and_filtering;
 #[cfg(feature = "editor")]
 mod scene_edit_and_asset_browser;
