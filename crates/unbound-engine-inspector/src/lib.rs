@@ -34,14 +34,22 @@ pub use diff::{WorldLayerDiff, WorldSummaryDiff, diff_world_summaries};
 pub use error::InspectorError;
 pub use live_ctl::{
     CTL_METHOD_CAPABILITIES, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_TELEMETRY, CTL_METHOD_PING,
-    CTL_METHOD_SNAPSHOT_HASH, CTL_METHOD_WORLD_INSPECT_ENTITY, CTL_METHOD_WORLD_QUERY_ENTITIES,
+    CTL_METHOD_SNAPSHOT_HASH, CTL_METHOD_TIME_MACHINE_BRANCH, CTL_METHOD_TIME_MACHINE_DIFF,
+    CTL_METHOD_TIME_MACHINE_SEEK, CTL_METHOD_TIME_MACHINE_SNAPSHOT, CTL_METHOD_TIME_MACHINE_STATUS,
+    CTL_METHOD_TIME_MACHINE_STEP, CTL_METHOD_WORLD_INSPECT_ENTITY, CTL_METHOD_WORLD_QUERY_ENTITIES,
     CTL_METHOD_WORLD_SET_FIELD, CTL_METHOD_WORLD_STEP_TICKS, CTL_METHOD_WORLD_SUMMARY,
     CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError, CtlErrorCode, CtlRequest,
-    CtlRequestId, CtlResponse, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_STEP_TICKS, FieldUpdatedReply,
-    InMemoryCtlTransport, InputInjectParams, InputInjectReply, InspectEntityParams,
-    LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS, LiveCtlConfig,
-    LiveCtlDispatcher, NdjsonCodec, PerfTelemetryReply, PingReply, SerializedPerfPercentiles,
-    SetFieldParams, SnapshotHashReply, StepTicksParams, WorldSummaryParams, serve_ndjson_stream,
+    CtlRequestId, CtlResponse, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_STEP_TICKS,
+    DEFAULT_TM_KEYFRAME_INTERVAL, DEFAULT_TM_MAX_KEYFRAMES, DEFAULT_TM_MAX_MEMORY_BYTES,
+    FieldUpdatedReply, InMemoryCtlTransport, InputInjectParams, InputInjectReply,
+    InspectEntityParams, LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION,
+    LIVE_CTL_SUPPORTED_METHODS, LiveCtlConfig, LiveCtlDispatcher, LiveCtlTimeMachine, NdjsonCodec,
+    PerfTelemetryReply, PingReply, SerializedPerfPercentiles, SetFieldParams, SnapshotHashReply,
+    StepTicksParams, TimeMachineBranchParams, TimeMachineBranchReply, TimeMachineDiffParams,
+    TimeMachineDiffReply, TimeMachineDiffStrategy, TimeMachineSeekParams, TimeMachineSeekReply,
+    TimeMachineSnapshotParams, TimeMachineSnapshotReply, TimeMachineStatusReply,
+    TimeMachineStepParams, TimeMachineStepReply, WorldSummaryParams,
+    default_live_ctl_timeline_config, serve_ndjson_stream,
 };
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{

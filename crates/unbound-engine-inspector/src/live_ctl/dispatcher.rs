@@ -1,5 +1,6 @@
 use unbound_engine_core::{
-    EngineApp, InputState, SimPerfRecorder, Vec2, canonical_f32_bits, hash_to_hex,
+    EngineApp, InputState, SimPerfRecorder, TimeMachineError, TimelineConfig, Vec2,
+    canonical_f32_bits, hash_to_hex,
 };
 
 use crate::live_ctl::codec::NdjsonCodec;
@@ -9,6 +10,7 @@ use crate::live_ctl::protocol::{
     LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS,
     PerfTelemetryReply, PingReply, SerializedPerfPercentiles, SnapshotHashReply,
 };
+use crate::live_ctl::time_machine::LiveCtlTimeMachine;
 use crate::protocol::{
     FrameBudgetSummary, HeadlessCommand, HeadlessInspector, HeadlessResponse,
     SerializedLayeredWorldHash, SubsystemHashes,
@@ -37,6 +39,7 @@ pub struct LiveCtlDispatcher {
     inspector: HeadlessInspector,
     subsystems: SubsystemHashes,
     config: LiveCtlConfig,
+    time_machine: LiveCtlTimeMachine,
     commands_dispatched: u64,
     commands_failed: u64,
     last_step_fixed_ticks: u32,
@@ -61,11 +64,35 @@ impl LiveCtlDispatcher {
             inspector,
             subsystems: SubsystemHashes::default(),
             config,
+            time_machine: LiveCtlTimeMachine::with_default_config(),
             commands_dispatched: 0,
             commands_failed: 0,
             last_step_fixed_ticks: 0,
             last_frame_dt_seconds: 0.0,
         }
+    }
+
+    pub fn with_time_machine_config(
+        inspector: HeadlessInspector,
+        config: LiveCtlConfig,
+        timeline_config: TimelineConfig,
+    ) -> Result<Self, TimeMachineError> {
+        let time_machine = LiveCtlTimeMachine::new(timeline_config)?;
+        Ok(Self {
+            inspector,
+            subsystems: SubsystemHashes::default(),
+            config,
+            time_machine,
+            commands_dispatched: 0,
+            commands_failed: 0,
+            last_step_fixed_ticks: 0,
+            last_frame_dt_seconds: 0.0,
+        })
+    }
+
+    #[must_use]
+    pub const fn time_machine(&self) -> &LiveCtlTimeMachine {
+        &self.time_machine
     }
 
     #[must_use]
@@ -342,6 +369,65 @@ impl LiveCtlDispatcher {
                     commands_failed: self.commands_failed,
                     last_step_fixed_ticks: self.last_step_fixed_ticks,
                 }))
+            }
+            CtlCommand::TimeMachineStatus => Ok(CtlCommandResult::TimeMachineStatus(
+                self.time_machine.status(app),
+            )),
+            CtlCommand::TimeMachineSnapshot(_) => {
+                let reply =
+                    self.time_machine
+                        .capture_snapshot(app, &self.inspector, &self.subsystems)?;
+                Ok(CtlCommandResult::TimeMachineSnapshot(reply))
+            }
+            CtlCommand::TimeMachineSeek(params) => {
+                self.ensure_mutations_allowed("time_machine.seek")?;
+                let reply =
+                    self.time_machine
+                        .seek(app, &self.inspector, &mut self.subsystems, params)?;
+                Ok(CtlCommandResult::TimeMachineSeek(reply))
+            }
+            CtlCommand::TimeMachineStep(params) => {
+                self.ensure_mutations_allowed("time_machine.step")?;
+                if params.ticks == 0 {
+                    return Err(CtlError::new(
+                        CtlErrorCode::InvalidParams,
+                        "time_machine.step requires ticks >= 1",
+                    ));
+                }
+                if params.ticks > self.config.max_step_ticks {
+                    return Err(CtlError::new(
+                        CtlErrorCode::StepLimitExceeded,
+                        format!(
+                            "requested {} ticks exceeds max_step_ticks limit of {}",
+                            params.ticks, self.config.max_step_ticks
+                        ),
+                    )
+                    .with_data(serde_json::json!({
+                        "requested_ticks": params.ticks,
+                        "max_step_ticks": self.config.max_step_ticks,
+                    })));
+                }
+                let reply = self.time_machine.step_ticks(
+                    app,
+                    &self.inspector,
+                    &self.subsystems,
+                    params.ticks,
+                    params.capture_keyframe,
+                )?;
+                self.last_step_fixed_ticks = reply.stepped_ticks;
+                self.last_frame_dt_seconds = app.clock().fixed_dt();
+                Ok(CtlCommandResult::TimeMachineStep(reply))
+            }
+            CtlCommand::TimeMachineBranch(params) => {
+                self.ensure_mutations_allowed("time_machine.branch")?;
+                let reply =
+                    self.time_machine
+                        .branch(app, &self.inspector, &mut self.subsystems, params)?;
+                Ok(CtlCommandResult::TimeMachineBranch(reply))
+            }
+            CtlCommand::TimeMachineDiff(params) => {
+                let reply = self.time_machine.diff(params)?;
+                Ok(CtlCommandResult::TimeMachineDiff(reply))
             }
         }
     }
