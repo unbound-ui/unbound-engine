@@ -425,7 +425,7 @@ impl SaveSlotManager {
 
         let (source, raw_bytes, loaded, migration_report) = match primary_attempt {
             Ok((bytes, loaded, report)) => (ReadSource::Primary, bytes, loaded, report),
-            Err(err @ PersistError::VersionTooNew { .. }) => return Err(err),
+            Err(err) if is_non_fallback_schema_error(&err) => return Err(err),
             Err(primary_err) => {
                 let mut last_backup_err = None;
                 let mut recovered = None;
@@ -444,7 +444,7 @@ impl SaveSlotManager {
                             recovered = Some((ReadSource::BackupFallback, bytes, loaded, report));
                             break;
                         }
-                        Err(err @ PersistError::VersionTooNew { .. }) => return Err(err),
+                        Err(err) if is_non_fallback_schema_error(&err) => return Err(err),
                         Err(backup_err) => {
                             last_backup_err = Some(backup_err);
                         }
@@ -912,6 +912,18 @@ impl AutosaveRing {
         });
         Ok(metas)
     }
+}
+
+const fn is_non_fallback_schema_error(err: &PersistError) -> bool {
+    matches!(
+        err,
+        PersistError::VersionTooNew { .. }
+            | PersistError::MissingMigration { .. }
+            | PersistError::DuplicateMigration { .. }
+            | PersistError::MigrationCycle { .. }
+            | PersistError::MigrationDowngrade { .. }
+            | PersistError::MigrationFailed { .. }
+    )
 }
 
 fn inspect_envelope_file(path: &Path) -> PersistResult<EnvelopeIntegrityReport> {
