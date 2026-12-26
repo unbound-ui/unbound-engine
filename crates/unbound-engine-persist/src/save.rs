@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::canonical_ron::verify_ron_roundtrip_stability;
+use crate::canonical_ron::{to_canonical_ron_string, verify_ron_roundtrip_stability};
+use crate::diagnostics::{RonDiagnosticReport, diagnose_persist_error};
 use crate::envelope::{
     ChecksumKind, DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES, EnvelopeHeader,
     PayloadEncoding, SlotPreview, compute_content_digest, decode_envelope_borrowed, decode_payload,
@@ -14,6 +17,16 @@ use crate::envelope::{
 };
 use crate::error::{PersistError, PersistResult};
 use crate::id::PersistentIdGenerator;
+use crate::slot_manager::{
+    MAX_MIGRATION_ARCHIVES_PER_SLOT, MIGRATIONS_ARCHIVE_DIR_NAME, SLOT_MIGRATED_FROM_TAG,
+    SLOT_MIGRATION_PATH_TAG, SaveSlotManager, TransactionalMigrationReport,
+    is_non_fallback_schema_error,
+};
+use crate::storage::{
+    ReadSource, atomic_write_with_backup, validate_slot_name, write_verified_bytes_atomic,
+};
+
+const PRE_MIGRATE_FILE_SUFFIX: &str = ".pre-migrate.ubnd";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1468,6 +1481,33 @@ impl VersionedSubPayload {
         }
         decode_payload(&self.payload_bytes, self.encoding)
     }
+
+    pub fn migrate_with(
+        &self,
+        migrator: &SchemaMigrator<'_>,
+    ) -> PersistResult<(Self, MigrationReport)> {
+        let _ = self.verify_integrity()?;
+        if self.schema_version == migrator.target_version() {
+            let report =
+                migrator.dry_run_payload(self.schema_version, self.encoding, &self.payload_bytes)?;
+            return Ok((self.clone(), report));
+        }
+        let outcome = migrator.migrate_payload(
+            self.schema_version,
+            self.encoding,
+            self.payload_bytes.clone(),
+        )?;
+        validate_payload_structure(&outcome.bytes, self.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
+        let digest = compute_content_digest(&outcome.bytes);
+        let upgraded = Self {
+            namespace: self.namespace.clone(),
+            schema_version: migrator.target_version(),
+            encoding: self.encoding,
+            payload_bytes: outcome.bytes,
+            blake3_hex: digest_to_hex(&digest),
+        };
+        Ok((upgraded, outcome.report))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1541,6 +1581,350 @@ impl SubSchemaBundle {
             .cloned()
             .collect()
     }
+
+    pub fn migrate_namespace(
+        &mut self,
+        namespace: &str,
+        migrator: &SchemaMigrator<'_>,
+        policy: SubSchemaPolicy,
+    ) -> PersistResult<Option<MigrationReport>> {
+        let Some(entry) = self.entries.get(namespace) else {
+            return Ok(None);
+        };
+        if entry.namespace != namespace {
+            return Err(PersistError::MalformedPayload(format!(
+                "sub-schema key '{namespace}' does not match payload namespace '{}'",
+                entry.namespace
+            )));
+        }
+        let _ = entry.verify_integrity()?;
+        match entry.migrate_with(migrator) {
+            Ok((upgraded, report)) => {
+                self.entries.insert(namespace.to_owned(), upgraded);
+                Ok(Some(report))
+            }
+            Err(err) => match policy {
+                SubSchemaPolicy::FailFast => Err(err),
+                SubSchemaPolicy::PreserveOpaque => Ok(None),
+            },
+        }
+    }
+
+    pub fn content_digest_hex(&self) -> PersistResult<String> {
+        self.verify_all()?;
+        let canonical = to_canonical_ron_string(self)?;
+        let digest = compute_content_digest(canonical.as_bytes());
+        Ok(digest_to_hex(&digest))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchTransactionalMigrationReport {
+    pub target_version: u32,
+    pub migrated: BTreeMap<String, TransactionalMigrationReport>,
+    pub skipped_up_to_date: Vec<String>,
+    pub failed: BTreeMap<String, String>,
+}
+
+impl BatchTransactionalMigrationReport {
+    #[must_use]
+    pub fn all_succeeded(&self) -> bool {
+        self.failed.is_empty()
+    }
+
+    #[must_use]
+    pub fn migrated_count(&self) -> usize {
+        self.migrated.len()
+    }
+
+    #[must_use]
+    pub fn skipped_count(&self) -> usize {
+        self.skipped_up_to_date.len()
+    }
+
+    #[must_use]
+    pub fn failed_count(&self) -> usize {
+        self.failed.len()
+    }
+}
+
+pub struct TransactionalSaveMigrator<'a, T> {
+    codec: &'a SaveCodec<T>,
+    max_archives_per_slot: usize,
+    verify_determinism: bool,
+}
+
+impl<'a, T> TransactionalSaveMigrator<'a, T>
+where
+    T: Serialize + DeserializeOwned + PartialEq,
+{
+    #[must_use]
+    pub const fn new(codec: &'a SaveCodec<T>) -> Self {
+        Self {
+            codec,
+            max_archives_per_slot: MAX_MIGRATION_ARCHIVES_PER_SLOT,
+            verify_determinism: false,
+        }
+    }
+
+    #[must_use]
+    pub fn with_max_archives_per_slot(mut self, max_archives: usize) -> Self {
+        self.max_archives_per_slot = max_archives.max(1);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_determinism_check(mut self, enabled: bool) -> Self {
+        self.verify_determinism = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn codec(&self) -> &'a SaveCodec<T> {
+        self.codec
+    }
+
+    #[must_use]
+    pub const fn max_archives_per_slot(&self) -> usize {
+        self.max_archives_per_slot
+    }
+
+    pub fn validate_range(&self, min_supported_version: u32) -> PersistResult<()> {
+        self.codec.validate_migrations(min_supported_version)
+    }
+
+    pub fn dry_run_slot(
+        &self,
+        manager: &SaveSlotManager,
+        slot: &str,
+    ) -> PersistResult<MigrationReport> {
+        let (_, raw_bytes, _, report) = self.read_and_decode_slot(manager, slot)?;
+        if self.verify_determinism {
+            let det = self.codec.verify_deterministic_migration(&raw_bytes, 2)?;
+            if det.final_digest != report.final_digest {
+                return Err(PersistError::NonCanonicalOutput {
+                    context: format!("transactional_dry_run:{slot}"),
+                    first_digest: report.final_digest_hex(),
+                    second_digest: det.final_digest_hex(),
+                });
+            }
+        }
+        Ok(MigrationReport {
+            dry_run: true,
+            ..report
+        })
+    }
+
+    pub fn migrate_slot(
+        &self,
+        manager: &mut SaveSlotManager,
+        slot: &str,
+    ) -> PersistResult<TransactionalMigrationReport> {
+        let primary = manager.primary_path(slot)?;
+        let (source, raw_bytes, loaded, migration_report) =
+            self.read_and_decode_slot(manager, slot)?;
+
+        let from_version = loaded.header.schema_version;
+        let target_version = self.codec.current_version();
+        if loaded.migrated_from.is_none() {
+            return Ok(TransactionalMigrationReport {
+                slot_name: slot.to_owned(),
+                from_version,
+                target_version,
+                migration_report,
+                archive_path: None,
+                write_report: None,
+                source,
+            });
+        }
+
+        if self.verify_determinism {
+            let det = self.codec.verify_deterministic_migration(&raw_bytes, 2)?;
+            if det.final_digest != migration_report.final_digest {
+                return Err(PersistError::NonCanonicalOutput {
+                    context: format!("transactional_migrate_determinism:{slot}"),
+                    first_digest: migration_report.final_digest_hex(),
+                    second_digest: det.final_digest_hex(),
+                });
+            }
+        }
+
+        if loaded.header.encoding == PayloadEncoding::Ron {
+            let _ = verify_ron_roundtrip_stability(&loaded.data, "transactional_migrated_save")?;
+        }
+        let mut upgraded_preview = loaded.header.preview.clone();
+        upgraded_preview.tags.insert(
+            String::from(SLOT_MIGRATED_FROM_TAG),
+            from_version.to_string(),
+        );
+        let rendered_path = migration_report
+            .version_path
+            .iter()
+            .map(|version| format!("v{version}"))
+            .collect::<Vec<_>>()
+            .join("->");
+        upgraded_preview
+            .tags
+            .insert(String::from(SLOT_MIGRATION_PATH_TAG), rendered_path);
+
+        let upgraded_bytes = self.codec.encode_with(
+            &loaded.data,
+            &upgraded_preview,
+            loaded.header.encoding,
+            loaded.header.checksum_kind,
+        )?;
+        let expected_upgraded = verify_envelope_integrity(&upgraded_bytes)?;
+
+        let _lock = manager.acquire_write_lock()?;
+        let raw_digest = compute_content_digest(&raw_bytes);
+        let digest_prefix = &digest_to_hex(&raw_digest)[..8];
+        let archive_file_name =
+            format!("{slot}.v{from_version}.{digest_prefix}{PRE_MIGRATE_FILE_SUFFIX}");
+        let archive_path = manager.migrations_archive_dir().join(&archive_file_name);
+        let _ = write_verified_bytes_atomic(&archive_path, &raw_bytes)?;
+        manager.prune_migration_archives_with_limit(
+            slot,
+            &archive_file_name,
+            self.max_archives_per_slot,
+        )?;
+
+        let write_report = atomic_write_with_backup(&primary, &upgraded_bytes)?;
+        if write_report.content_digest != expected_upgraded.content_digest {
+            return Err(PersistError::NonCanonicalOutput {
+                context: format!("transactional_migrate:{slot}"),
+                first_digest: digest_to_hex(&expected_upgraded.content_digest),
+                second_digest: digest_to_hex(&write_report.content_digest),
+            });
+        }
+        let _ = manager.sync_logical_version()?;
+        manager.upsert_slot_index_unlocked(slot)?;
+
+        Ok(TransactionalMigrationReport {
+            slot_name: slot.to_owned(),
+            from_version,
+            target_version,
+            migration_report,
+            archive_path: Some(archive_path),
+            write_report: Some(write_report),
+            source,
+        })
+    }
+
+    pub fn migrate_slot_with_diagnostics(
+        &self,
+        manager: &mut SaveSlotManager,
+        slot: &str,
+    ) -> Result<TransactionalMigrationReport, RonDiagnosticReport> {
+        self.migrate_slot(manager, slot)
+            .map_err(|err| RonDiagnosticReport::single(diagnose_persist_error(None, slot, &err)))
+    }
+
+    pub fn migrate_all_slots(
+        &self,
+        manager: &mut SaveSlotManager,
+    ) -> PersistResult<BatchTransactionalMigrationReport> {
+        let slot_names = manager.list_slot_names()?;
+        let mut migrated = BTreeMap::new();
+        let mut skipped_up_to_date = Vec::new();
+        let mut failed = BTreeMap::new();
+
+        for slot_name in slot_names {
+            match self.migrate_slot(manager, &slot_name) {
+                Ok(report) => {
+                    if report.write_report.is_some() {
+                        migrated.insert(slot_name, report);
+                    } else {
+                        skipped_up_to_date.push(slot_name);
+                    }
+                }
+                Err(err) => {
+                    failed.insert(slot_name, err.to_string());
+                }
+            }
+        }
+
+        Ok(BatchTransactionalMigrationReport {
+            target_version: self.codec.current_version(),
+            migrated,
+            skipped_up_to_date,
+            failed,
+        })
+    }
+
+    fn read_and_decode_slot(
+        &self,
+        manager: &SaveSlotManager,
+        slot: &str,
+    ) -> PersistResult<(ReadSource, Vec<u8>, LoadedSave<T>, MigrationReport)> {
+        let primary = manager.primary_path(slot)?;
+        let backup = manager.backup_path(slot)?;
+        let primary_backup_alias = manager.primary_backup_alias_path(slot)?;
+        let secondary_backup = manager.secondary_backup_path(slot)?;
+
+        let primary_attempt = fs::read(&primary)
+            .map_err(|err| PersistError::io("read", &primary, err))
+            .and_then(|bytes| {
+                let (loaded, report) = self.codec.decode_with_report(&bytes)?;
+                Ok((bytes, loaded, report))
+            });
+
+        match primary_attempt {
+            Ok((bytes, loaded, report)) => Ok((ReadSource::Primary, bytes, loaded, report)),
+            Err(err) if is_non_fallback_schema_error(&err) => Err(err),
+            Err(primary_err) => {
+                let mut last_backup_err = None;
+                for candidate in [backup, primary_backup_alias, secondary_backup] {
+                    if !candidate.exists() {
+                        continue;
+                    }
+                    let attempt = fs::read(&candidate)
+                        .map_err(|err| PersistError::io("read", &candidate, err))
+                        .and_then(|bytes| {
+                            let (loaded, report) = self.codec.decode_with_report(&bytes)?;
+                            Ok((bytes, loaded, report))
+                        });
+                    match attempt {
+                        Ok((bytes, loaded, report)) => {
+                            return Ok((ReadSource::BackupFallback, bytes, loaded, report));
+                        }
+                        Err(err) if is_non_fallback_schema_error(&err) => return Err(err),
+                        Err(backup_err) => {
+                            last_backup_err = Some(backup_err);
+                        }
+                    }
+                }
+                match last_backup_err {
+                    Some(backup_err) => Err(PersistError::BackupFallbackFailed {
+                        primary: Box::new(primary_err),
+                        backup: Box::new(backup_err),
+                    }),
+                    None => Err(primary_err),
+                }
+            }
+        }
+    }
+}
+
+pub fn list_pre_migrate_archives(root: &Path, slot: &str) -> PersistResult<Vec<PathBuf>> {
+    validate_slot_name(slot)?;
+    let dir = root.join(MIGRATIONS_ARCHIVE_DIR_NAME);
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let prefix = format!("{slot}.v");
+    let entries = fs::read_dir(&dir).map_err(|err| PersistError::io("read_dir", &dir, err))?;
+    let mut names = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| PersistError::io("read_dir_entry", &dir, err))?;
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with(&prefix) && name_str.ends_with(PRE_MIGRATE_FILE_SUFFIX) {
+            names.insert(name_str.to_owned());
+        }
+    }
+    Ok(names.into_iter().map(|name| dir.join(name)).collect())
 }
 
 fn digest_to_hex(bytes: &[u8; 32]) -> String {
