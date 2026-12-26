@@ -1,3 +1,4 @@
+mod bisect;
 mod manifest;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,8 +18,21 @@ use crate::stress::{
     StressRunSpec, StressRunner, StressSeedOutcome, StressSummary, SyntheticCoreRunner,
     dump_replay_for_seed, run_stress_matrix_with_runner,
 };
-use crate::{EXIT_OK, EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED, HubError};
+use crate::{
+    EXIT_OK, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID,
+    EXIT_QA_FARM_MATRIX_FAILED, HubError,
+};
 
+pub use crate::qa_farm::bisect::{
+    BISECT_REPORT_JSON_FILE_NAME, BISECT_REPORT_JSON_SCHEMA_VERSION, BISECT_REPORT_MD_FILE_NAME,
+    BisectCheckpoint, DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS, DivergenceReport,
+    EntityComponentDiff, EntityDiffSummary, HeadlessReplayBisector, LayerDivergence,
+    MAX_TOP_ENTITY_DIFFS, MINIMAL_REPRO_SLICE_FILE_NAME, MinimalReproSlice, QaFarmBisectOptions,
+    QaFarmBisectReport, QaFarmBisectSummary, REPRO_SLICE_SCHEMA_VERSION, ReproReplayVerification,
+    ReproSliceConfig, ReproSliceFrame, ReproSliceMetadata, ReproSliceWindow,
+    SerializedLayeredWorldHash, compute_repro_slice_digest, format_input_window,
+    run_qa_farm_bisect,
+};
 pub use crate::qa_farm::manifest::{
     DEFAULT_MAX_REPRO_ARTIFACTS_PER_SCENARIO, DEFAULT_QA_FARM_CHECKPOINT_INTERVAL,
     DEFAULT_QA_FARM_ENTITIES, DEFAULT_QA_FARM_TICK_HZ, MAX_QA_FARM_MANIFEST_BYTES,
@@ -63,6 +77,7 @@ pub struct QaFarmDesyncTriage {
     pub divergent_mask: Option<u8>,
     pub divergent_layers: Vec<String>,
     pub error: Option<String>,
+    pub bisect: Option<QaFarmBisectSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +191,7 @@ pub struct QaFarmRunOptions {
     pub out_dir: PathBuf,
     pub workers: usize,
     pub symbols_dir: Option<PathBuf>,
+    pub bisect_cmd: Option<String>,
     pub omit_wall_clock: bool,
 }
 
@@ -184,17 +200,20 @@ pub struct QaFarmMergeOptions {
     pub inputs: Vec<PathBuf>,
     pub out_path: Option<PathBuf>,
     pub symbols_dir: Option<PathBuf>,
+    pub bisect_out_dir: Option<PathBuf>,
+    pub bisect_cmd: Option<String>,
     pub omit_wall_clock: bool,
 }
 
 #[must_use]
 pub fn qa_farm_usage_text() -> String {
     [
-        "unbound-engine-hub qa-farm - multi-scenario deterministic QA replay farm & shard merger",
+        "unbound-engine-hub qa-farm - multi-scenario deterministic QA replay farm, shard merger & headless bisector",
         "",
         "USAGE:",
-        "  unbound-engine-hub qa-farm run --manifest <path> [--shard <k/n>] --out-dir <dir> [--workers <n>] [--symbols-dir <dir>] [--omit-wall-clock] [--json]",
-        "  unbound-engine-hub qa-farm merge --inputs <dir_or_file>... [--out <report.json>] [--symbols-dir <dir>] [--omit-wall-clock] [--json]",
+        "  unbound-engine-hub qa-farm run --manifest <path> [--shard <k/n>] --out-dir <dir> [--workers <n>] [--symbols-dir <dir>] [--bisect-cmd <cmd>] [--omit-wall-clock] [--json]",
+        "  unbound-engine-hub qa-farm merge --inputs <dir_or_file>... [--out <report.json>] [--symbols-dir <dir>] [--bisect-out-dir <dir>] [--bisect-cmd <cmd>] [--omit-wall-clock] [--json]",
+        "  unbound-engine-hub qa-farm bisect --expected <replay> --actual <replay> --out-dir <dir> [--scenario <name>] [--seed <u64>] [--pre-ticks <n>] [--post-ticks <n>] [--bisect-cmd <cmd>] [--json]",
     ]
     .join("\n")
 }
@@ -210,6 +229,7 @@ pub fn run_qa_farm_subcommand(args: &[String]) -> Result<String, HubError> {
     match subcommand {
         "run" => run_qa_farm_run_cli(rest),
         "merge" => run_qa_farm_merge_cli(rest),
+        "bisect" => run_qa_farm_bisect_cli(rest),
         "help" | "--help" | "-h" => Ok(qa_farm_usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown `qa-farm` subcommand `{other}`\n\n{}",
@@ -224,6 +244,7 @@ fn run_qa_farm_run_cli(args: &[String]) -> Result<String, HubError> {
     let mut out_dir: Option<PathBuf> = None;
     let mut workers: Option<usize> = None;
     let mut symbols_dir: Option<PathBuf> = None;
+    let mut bisect_cmd: Option<String> = None;
     let mut omit_wall_clock = false;
     let mut json_output = false;
 
@@ -309,6 +330,19 @@ fn run_qa_farm_run_cli(args: &[String]) -> Result<String, HubError> {
         } else if let Some(val) = arg.strip_prefix("--symbols-dir=") {
             symbols_dir = Some(PathBuf::from(val));
             idx += 1;
+        } else if arg == "--bisect-cmd" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "MISSING_BISECT_CMD",
+                    "missing value for `--bisect-cmd`",
+                    json_output,
+                ));
+            };
+            bisect_cmd = Some(val.clone());
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--bisect-cmd=") {
+            bisect_cmd = Some(val.to_owned());
+            idx += 1;
         } else if arg == "--omit-wall-clock" {
             omit_wall_clock = true;
             idx += 1;
@@ -361,6 +395,7 @@ fn run_qa_farm_run_cli(args: &[String]) -> Result<String, HubError> {
         out_dir,
         workers: effective_workers,
         symbols_dir,
+        bisect_cmd,
         omit_wall_clock,
     };
 
@@ -392,6 +427,8 @@ fn run_qa_farm_merge_cli(args: &[String]) -> Result<String, HubError> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut out_path: Option<PathBuf> = None;
     let mut symbols_dir: Option<PathBuf> = None;
+    let mut bisect_out_dir: Option<PathBuf> = None;
+    let mut bisect_cmd: Option<String> = None;
     let mut omit_wall_clock = false;
     let mut json_output = false;
 
@@ -451,6 +488,32 @@ fn run_qa_farm_merge_cli(args: &[String]) -> Result<String, HubError> {
         } else if let Some(val) = arg.strip_prefix("--symbols-dir=") {
             symbols_dir = Some(PathBuf::from(val));
             idx += 1;
+        } else if arg == "--bisect-out-dir" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "MISSING_BISECT_OUT_DIR",
+                    "missing value for `--bisect-out-dir`",
+                    json_output,
+                ));
+            };
+            bisect_out_dir = Some(PathBuf::from(val));
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--bisect-out-dir=") {
+            bisect_out_dir = Some(PathBuf::from(val));
+            idx += 1;
+        } else if arg == "--bisect-cmd" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "MISSING_BISECT_CMD",
+                    "missing value for `--bisect-cmd`",
+                    json_output,
+                ));
+            };
+            bisect_cmd = Some(val.clone());
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--bisect-cmd=") {
+            bisect_cmd = Some(val.to_owned());
+            idx += 1;
         } else if arg == "--omit-wall-clock" {
             omit_wall_clock = true;
             idx += 1;
@@ -477,6 +540,8 @@ fn run_qa_farm_merge_cli(args: &[String]) -> Result<String, HubError> {
         inputs,
         out_path,
         symbols_dir,
+        bisect_out_dir,
+        bisect_cmd,
         omit_wall_clock,
     };
 
@@ -522,6 +587,241 @@ fn config_invalid_err(code: &'static str, message: &str, json_output: bool) -> H
     };
     HubError::QaFarmConfigInvalid { code, report }
 }
+
+fn run_qa_farm_bisect_cli(args: &[String]) -> Result<String, HubError> {
+    let mut expected_path: Option<PathBuf> = None;
+    let mut actual_path: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut scenario_id: Option<String> = None;
+    let mut seed: Option<u64> = None;
+    let mut pre_ticks: u64 = DEFAULT_REPRO_PRE_TICKS;
+    let mut post_ticks: u64 = DEFAULT_REPRO_POST_TICKS;
+    let mut bisect_cmd: Option<String> = None;
+    let mut json_output = false;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--expected" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "MISSING_EXPECTED_REPLAY",
+                    "missing value for `--expected`",
+                    json_output,
+                ));
+            };
+            expected_path = Some(PathBuf::from(val));
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--expected=") {
+            expected_path = Some(PathBuf::from(val));
+            idx += 1;
+        } else if arg == "--actual" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "MISSING_ACTUAL_REPLAY",
+                    "missing value for `--actual`",
+                    json_output,
+                ));
+            };
+            actual_path = Some(PathBuf::from(val));
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--actual=") {
+            actual_path = Some(PathBuf::from(val));
+            idx += 1;
+        } else if arg == "--out-dir" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "MISSING_OUT_DIR",
+                    "missing value for `--out-dir`",
+                    json_output,
+                ));
+            };
+            out_dir = Some(PathBuf::from(val));
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--out-dir=") {
+            out_dir = Some(PathBuf::from(val));
+            idx += 1;
+        } else if arg == "--scenario" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "MISSING_SCENARIO",
+                    "missing value for `--scenario`",
+                    json_output,
+                ));
+            };
+            scenario_id = Some(val.clone());
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--scenario=") {
+            scenario_id = Some(val.to_owned());
+            idx += 1;
+        } else if arg == "--seed" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "INVALID_SEED",
+                    "missing value for `--seed`",
+                    json_output,
+                ));
+            };
+            let parsed = val.parse::<u64>().map_err(|_| {
+                config_invalid_err(
+                    "INVALID_SEED",
+                    &format!("invalid `--seed` value `{val}`"),
+                    json_output,
+                )
+            })?;
+            seed = Some(parsed);
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--seed=") {
+            let parsed = val.parse::<u64>().map_err(|_| {
+                config_invalid_err(
+                    "INVALID_SEED",
+                    &format!("invalid `--seed` value `{val}`"),
+                    json_output,
+                )
+            })?;
+            seed = Some(parsed);
+            idx += 1;
+        } else if arg == "--pre-ticks" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "INVALID_PRE_TICKS",
+                    "missing value for `--pre-ticks`",
+                    json_output,
+                ));
+            };
+            pre_ticks = val.parse::<u64>().map_err(|_| {
+                config_invalid_err(
+                    "INVALID_PRE_TICKS",
+                    &format!("invalid `--pre-ticks` value `{val}`"),
+                    json_output,
+                )
+            })?;
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--pre-ticks=") {
+            pre_ticks = val.parse::<u64>().map_err(|_| {
+                config_invalid_err(
+                    "INVALID_PRE_TICKS",
+                    &format!("invalid `--pre-ticks` value `{val}`"),
+                    json_output,
+                )
+            })?;
+            idx += 1;
+        } else if arg == "--post-ticks" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "INVALID_POST_TICKS",
+                    "missing value for `--post-ticks`",
+                    json_output,
+                ));
+            };
+            post_ticks = val.parse::<u64>().map_err(|_| {
+                config_invalid_err(
+                    "INVALID_POST_TICKS",
+                    &format!("invalid `--post-ticks` value `{val}`"),
+                    json_output,
+                )
+            })?;
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--post-ticks=") {
+            post_ticks = val.parse::<u64>().map_err(|_| {
+                config_invalid_err(
+                    "INVALID_POST_TICKS",
+                    &format!("invalid `--post-ticks` value `{val}`"),
+                    json_output,
+                )
+            })?;
+            idx += 1;
+        } else if arg == "--bisect-cmd" {
+            let Some(val) = args.get(idx + 1) else {
+                return Err(config_invalid_err(
+                    "MISSING_BISECT_CMD",
+                    "missing value for `--bisect-cmd`",
+                    json_output,
+                ));
+            };
+            bisect_cmd = Some(val.clone());
+            idx += 2;
+        } else if let Some(val) = arg.strip_prefix("--bisect-cmd=") {
+            bisect_cmd = Some(val.to_owned());
+            idx += 1;
+        } else if arg == "--json" {
+            json_output = true;
+            idx += 1;
+        } else {
+            return Err(HubError::InvalidArguments(format!(
+                "unknown argument `{arg}` for `qa-farm bisect`\n\n{}",
+                qa_farm_usage_text()
+            )));
+        }
+    }
+
+    let Some(expected_path) = expected_path else {
+        return Err(config_invalid_err(
+            "MISSING_EXPECTED_REPLAY",
+            "`qa-farm bisect` requires `--expected <replay>`",
+            json_output,
+        ));
+    };
+    let Some(actual_path) = actual_path else {
+        return Err(config_invalid_err(
+            "MISSING_ACTUAL_REPLAY",
+            "`qa-farm bisect` requires `--actual <replay>`",
+            json_output,
+        ));
+    };
+    let Some(out_dir) = out_dir else {
+        return Err(config_invalid_err(
+            "MISSING_OUT_DIR",
+            "`qa-farm bisect` requires `--out-dir <dir>`",
+            json_output,
+        ));
+    };
+
+    let options = QaFarmBisectOptions {
+        expected_path,
+        actual_path,
+        out_dir,
+        scenario_id,
+        seed,
+        pre_ticks,
+        post_ticks,
+        bisect_cmd,
+    };
+
+    let report = match run_qa_farm_bisect(&options) {
+        Ok(report) => report,
+        Err(HubError::QaFarmBisectFailed { code, report }) => {
+            return Err(bisect_failed_err(code, &report, json_output));
+        }
+        Err(other) => return Err(other),
+    };
+
+    if json_output {
+        Ok(report.to_json_string())
+    } else {
+        Ok(report.to_plain_text())
+    }
+}
+
+fn bisect_failed_err(code: &'static str, message: &str, json_output: bool) -> HubError {
+    let report = if json_output {
+        JsonValue::object([
+            ("command", JsonValue::string("qa-farm bisect")),
+            ("error_code", JsonValue::string(code)),
+            (
+                "exit_code",
+                JsonValue::U64(u64::from(EXIT_QA_FARM_BISECT_FAILED)),
+            ),
+            ("message", JsonValue::string(message)),
+            ("status", JsonValue::string("failed")),
+        ])
+        .to_pretty_string()
+    } else {
+        format!("qa-farm bisect: status=failed code={code} message={message}")
+    };
+    HubError::QaFarmBisectFailed { code, report }
+}
+
 
 pub fn run_qa_farm_shard(options: &QaFarmRunOptions) -> Result<QaFarmShardReport, HubError> {
     if options.workers == 0 {
@@ -716,11 +1016,19 @@ pub fn run_qa_farm_shard(options: &QaFarmRunOptions) -> Result<QaFarmShardReport
                         None
                     };
                     if let Some(actual_replay_path) = actual_path {
-                        let triage = triage_desync_replays(
+                        let mut triage = triage_desync_replays(
                             &name,
                             rec.seed,
                             &normalize_display_path(&expected_replay_path),
                             &actual_replay_path,
+                        );
+                        let bisect_dir = scenario_repro_dir
+                            .join("bisect")
+                            .join(format!("seed_{:016x}", rec.seed));
+                        attach_desync_bisect(
+                            &mut triage,
+                            &bisect_dir,
+                            options.bisect_cmd.as_deref(),
                         );
                         desync_triage.push(triage);
                     }
@@ -769,11 +1077,19 @@ pub fn run_qa_farm_shard(options: &QaFarmRunOptions) -> Result<QaFarmShardReport
                                 None
                             };
                             if let Some(actual_replay_path) = actual_path {
-                                let triage = triage_desync_replays(
+                                let mut triage = triage_desync_replays(
                                     &name,
                                     rec.seed,
                                     &expected_replay_path,
                                     &actual_replay_path,
+                                );
+                                let bisect_dir = scenario_repro_dir
+                                    .join("bisect")
+                                    .join(format!("seed_{:016x}", rec.seed));
+                                attach_desync_bisect(
+                                    &mut triage,
+                                    &bisect_dir,
+                                    options.bisect_cmd.as_deref(),
                                 );
                                 desync_triage.push(triage);
                             }
@@ -1025,7 +1341,19 @@ pub fn merge_qa_farm_shards(options: &QaFarmMergeOptions) -> Result<QaFarmMerged
             }
 
             let scen_desyncs = desyncs_by_scenario.entry(name.clone()).or_default();
-            for triage in scen.desync_triage {
+            for mut triage in scen.desync_triage {
+                if let Some(bisect_root) = &options.bisect_out_dir
+                    && triage.bisect.is_none()
+                {
+                    let bisect_dir = bisect_root
+                        .join(&name)
+                        .join(format!("seed_{:016x}", triage.seed));
+                    attach_desync_bisect(
+                        &mut triage,
+                        &bisect_dir,
+                        options.bisect_cmd.as_deref(),
+                    );
+                }
                 scen_desyncs.insert((triage.seed, triage.actual_replay_path.clone()), triage);
             }
         }
@@ -1399,6 +1727,7 @@ fn triage_desync_replays(
                 divergent_mask,
                 divergent_layers,
                 error: None,
+                bisect: None,
             }
         }
         Err(err) => QaFarmDesyncTriage {
@@ -1415,7 +1744,31 @@ fn triage_desync_replays(
             divergent_mask: None,
             divergent_layers: Vec::new(),
             error: Some(err.to_string()),
+            bisect: None,
         },
+    }
+}
+
+fn attach_desync_bisect(
+    triage: &mut QaFarmDesyncTriage,
+    out_dir: &Path,
+    bisect_cmd: Option<&str>,
+) {
+    if triage.matched || triage.error.is_some() {
+        return;
+    }
+    let options = QaFarmBisectOptions {
+        expected_path: PathBuf::from(&triage.expected_replay_path),
+        actual_path: PathBuf::from(&triage.actual_replay_path),
+        out_dir: out_dir.to_path_buf(),
+        scenario_id: Some(triage.scenario.clone()),
+        seed: Some(triage.seed),
+        pre_ticks: DEFAULT_REPRO_PRE_TICKS,
+        post_ticks: DEFAULT_REPRO_POST_TICKS,
+        bisect_cmd: bisect_cmd.map(ToOwned::to_owned),
+    };
+    if let Ok(report) = run_qa_farm_bisect(&options) {
+        triage.bisect = report.to_summary();
     }
 }
 
@@ -1480,11 +1833,17 @@ fn select_repro_artifacts(
         }
     }
     let mut desync_layer_by_seed: BTreeMap<u64, String> = BTreeMap::new();
+    let mut bisect_slice_by_seed: BTreeMap<u64, String> = BTreeMap::new();
     for triage in desync_triage {
         if let Some(layer) = &triage.first_divergent_layer {
             desync_layer_by_seed
                 .entry(triage.seed)
                 .or_insert_with(|| layer.clone());
+        }
+        if let Some(bisect) = &triage.bisect {
+            bisect_slice_by_seed
+                .entry(triage.seed)
+                .or_insert_with(|| bisect.minimal_repro_slice_path.clone());
         }
     }
 
@@ -1499,6 +1858,9 @@ fn select_repro_artifacts(
         let mut artifacts = Vec::new();
         if let Some(replay_path) = &rec.replay_path {
             artifacts.push(replay_path.clone());
+        }
+        if let Some(slice_path) = bisect_slice_by_seed.get(&rec.seed) {
+            artifacts.push(slice_path.clone());
         }
         for bundle in &rec.crash_bundle_paths {
             artifacts.push(bundle.clone());
@@ -1725,6 +2087,12 @@ impl QaFarmDesyncTriage {
                 "actual_replay_path",
                 JsonValue::string(&self.actual_replay_path),
             ),
+            (
+                "bisect",
+                self.bisect
+                    .as_ref()
+                    .map_or(JsonValue::Null, QaFarmBisectSummary::to_json_value),
+            ),
             ("divergence_kind", JsonValue::string(&self.divergence_kind)),
             (
                 "divergent_layers",
@@ -1795,6 +2163,10 @@ impl QaFarmDesyncTriage {
             divergent_mask,
             divergent_layers: opt_string_vec(map, "divergent_layers")?,
             error: opt_str(map, "error")?,
+            bisect: match map.get("bisect") {
+                None | Some(ParsedJson::Null) => None,
+                Some(v) => Some(QaFarmBisectSummary::from_json_value(v)?),
+            },
         })
     }
 }
@@ -2519,6 +2891,7 @@ QaFarmManifest(
                 divergent_mask: Some(2),
                 divergent_layers: vec![String::from("physics")],
                 error: None,
+                bisect: None,
             },
             QaFarmDesyncTriage {
                 scenario: String::from("s"),
@@ -2534,6 +2907,7 @@ QaFarmManifest(
                 divergent_mask: Some(2),
                 divergent_layers: vec![String::from("physics")],
                 error: None,
+                bisect: None,
             },
         ];
         let (retained, dropped) = select_repro_artifacts(&seeds, &[], &desync_triage, 2);

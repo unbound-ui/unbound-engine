@@ -69,14 +69,22 @@ pub use crate::package::{
     verify_release_package,
 };
 pub use crate::qa_farm::{
-    DEFAULT_MAX_REPRO_ARTIFACTS_PER_SCENARIO, DEFAULT_QA_FARM_CHECKPOINT_INTERVAL,
-    DEFAULT_QA_FARM_ENTITIES, DEFAULT_QA_FARM_TICK_HZ, MAX_QA_FARM_MANIFEST_BYTES,
-    MAX_SCENARIO_SEED_COUNT, QA_FARM_MANIFEST_SCHEMA_VERSION, QA_FARM_MERGED_REPORT_SCHEMA_VERSION,
-    QA_FARM_SHARD_REPORT_SCHEMA_VERSION, QaFarmCrashTriage, QaFarmDesyncTriage, QaFarmManifest,
+    BISECT_REPORT_JSON_FILE_NAME, BISECT_REPORT_JSON_SCHEMA_VERSION, BISECT_REPORT_MD_FILE_NAME,
+    BisectCheckpoint, DEFAULT_MAX_REPRO_ARTIFACTS_PER_SCENARIO,
+    DEFAULT_QA_FARM_CHECKPOINT_INTERVAL, DEFAULT_QA_FARM_ENTITIES, DEFAULT_QA_FARM_TICK_HZ,
+    DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS, DivergenceReport, EntityComponentDiff,
+    EntityDiffSummary, HeadlessReplayBisector, LayerDivergence, MAX_QA_FARM_MANIFEST_BYTES,
+    MAX_SCENARIO_SEED_COUNT, MAX_TOP_ENTITY_DIFFS, MINIMAL_REPRO_SLICE_FILE_NAME,
+    MinimalReproSlice, QA_FARM_MANIFEST_SCHEMA_VERSION, QA_FARM_MERGED_REPORT_SCHEMA_VERSION,
+    QA_FARM_SHARD_REPORT_SCHEMA_VERSION, QaFarmBisectOptions, QaFarmBisectReport,
+    QaFarmBisectSummary, QaFarmCrashTriage, QaFarmDesyncTriage, QaFarmManifest,
     QaFarmMergeOptions, QaFarmMergedReport, QaFarmRunOptions, QaFarmScenarioMeta,
     QaFarmScenarioSummary, QaFarmSeedRecord, QaFarmShardReport, QaFarmShardScenarioReport,
-    QaFarmTask, SHARD_REPORT_FILE_NAME, ScenarioMatrixEntry, ShardSpec, compute_farm_matrix_hash,
-    compute_scenario_matrix_hash, merge_qa_farm_shards, qa_farm_usage_text, resolve_manifest_path,
+    QaFarmTask, REPRO_SLICE_SCHEMA_VERSION, ReproReplayVerification, ReproSliceConfig,
+    ReproSliceFrame, ReproSliceMetadata, ReproSliceWindow, SHARD_REPORT_FILE_NAME,
+    ScenarioMatrixEntry, SerializedLayeredWorldHash, ShardSpec, compute_farm_matrix_hash,
+    compute_repro_slice_digest, compute_scenario_matrix_hash, format_input_window,
+    merge_qa_farm_shards, qa_farm_usage_text, resolve_manifest_path, run_qa_farm_bisect,
     run_qa_farm_shard,
 };
 pub use crate::replay_diff::{
