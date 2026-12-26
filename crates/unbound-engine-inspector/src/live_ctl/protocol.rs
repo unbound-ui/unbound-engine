@@ -1,11 +1,20 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unbound_engine_assets::SerializedFieldValue;
-use unbound_engine_core::{DesyncSearchStrategy, InputState, PerfPercentiles, TimeMachineError};
+use unbound_engine_core::{
+    AllocBudgetReport, DEFAULT_FAIL_REGRESSION_PCT, DEFAULT_FLAMEGRAPH_LAST_N_FRAMES,
+    DEFAULT_TOP_K_HOTSPOTS, DEFAULT_WARN_REGRESSION_PCT, DesyncSearchStrategy, InputState,
+    MAX_SPAN_DEPTH, PerfBudgetBaseline, PerfPercentiles, TimeMachineError,
+};
 
 use crate::error::InspectorError;
+use crate::flamegraph_export::{
+    DEFAULT_TRACE_EXPORT_LAST_N_FRAMES, FlamegraphNodeSummary, SerializedFlameFrameTree,
+    SerializedFoldedStackEntry, SerializedHotspotEntry, SerializedSpikeFrame,
+};
 use crate::protocol::{
     EntityFilterQuery, EntityQuery, FilteredWorldSnapshot, FrameBudgetSummary,
     SerializedLayeredWorldHash, StepExecutionReport, WorldSummary,
@@ -25,6 +34,10 @@ pub const CTL_METHOD_WORLD_STEP_TICKS: &str = "world.step_ticks";
 pub const CTL_METHOD_INPUT_INJECT: &str = "input.inject";
 pub const CTL_METHOD_SNAPSHOT_HASH: &str = "snapshot.hash";
 pub const CTL_METHOD_PERF_TELEMETRY: &str = "perf.telemetry";
+pub const CTL_METHOD_PERF_FLAMEGRAPH: &str = "perf.flamegraph";
+pub const CTL_METHOD_PERF_BUDGET_REPORT: &str = "perf.budget_report";
+pub const CTL_METHOD_PERF_TRACE_EXPORT: &str = "perf.trace_export";
+pub const CTL_METHOD_PERF_PROFILER_CONTROL: &str = "perf.profiler_control";
 pub const CTL_METHOD_TIME_MACHINE_STATUS: &str = "time_machine.status";
 pub const CTL_METHOD_TIME_MACHINE_SNAPSHOT: &str = "time_machine.snapshot";
 pub const CTL_METHOD_TIME_MACHINE_SEEK: &str = "time_machine.seek";
@@ -43,6 +56,10 @@ pub const LIVE_CTL_SUPPORTED_METHODS: &[&str] = &[
     CTL_METHOD_INPUT_INJECT,
     CTL_METHOD_SNAPSHOT_HASH,
     CTL_METHOD_PERF_TELEMETRY,
+    CTL_METHOD_PERF_FLAMEGRAPH,
+    CTL_METHOD_PERF_BUDGET_REPORT,
+    CTL_METHOD_PERF_TRACE_EXPORT,
+    CTL_METHOD_PERF_PROFILER_CONTROL,
     CTL_METHOD_TIME_MACHINE_STATUS,
     CTL_METHOD_TIME_MACHINE_SNAPSHOT,
     CTL_METHOD_TIME_MACHINE_SEEK,
@@ -469,6 +486,195 @@ pub struct TimeMachineDiffParams {
     pub strategy: TimeMachineDiffStrategy,
 }
 
+const fn default_flamegraph_last_n_frames() -> Option<usize> {
+    Some(DEFAULT_FLAMEGRAPH_LAST_N_FRAMES)
+}
+
+const fn default_flamegraph_max_depth() -> usize {
+    MAX_SPAN_DEPTH
+}
+
+const fn default_flamegraph_top_k() -> usize {
+    DEFAULT_TOP_K_HOTSPOTS
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_budget_last_n_frames() -> usize {
+    DEFAULT_TRACE_EXPORT_LAST_N_FRAMES
+}
+
+const fn default_trace_export_last_n_frames() -> Option<usize> {
+    Some(DEFAULT_TRACE_EXPORT_LAST_N_FRAMES)
+}
+
+const fn default_warn_regression_pct() -> u32 {
+    DEFAULT_WARN_REGRESSION_PCT
+}
+
+const fn default_fail_regression_pct() -> u32 {
+    DEFAULT_FAIL_REGRESSION_PCT
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerfFlamegraphParams {
+    #[serde(default = "default_flamegraph_last_n_frames")]
+    pub last_n_frames: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_range: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_filter: Option<Vec<String>>,
+    #[serde(default)]
+    pub min_duration_us: u64,
+    #[serde(default = "default_flamegraph_max_depth")]
+    pub max_depth: usize,
+    #[serde(default = "default_flamegraph_top_k")]
+    pub top_k_hotspots: usize,
+    #[serde(default = "default_true")]
+    pub include_folded_stacks: bool,
+    #[serde(default)]
+    pub include_frame_trees: bool,
+    #[serde(default)]
+    pub include_node_tree: bool,
+}
+
+impl Default for PerfFlamegraphParams {
+    fn default() -> Self {
+        Self {
+            last_n_frames: default_flamegraph_last_n_frames(),
+            frame_range: None,
+            stage_filter: None,
+            min_duration_us: 0,
+            max_depth: default_flamegraph_max_depth(),
+            top_k_hotspots: default_flamegraph_top_k(),
+            include_folded_stacks: true,
+            include_frame_trees: false,
+            include_node_tree: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SerializedPerfBudgetBaseline {
+    pub metric_name: String,
+    pub baseline_p95_us: u64,
+    pub hard_max_p95_us: u64,
+    #[serde(default = "default_warn_regression_pct")]
+    pub warn_regression_pct: u32,
+    #[serde(default = "default_fail_regression_pct")]
+    pub fail_regression_pct: u32,
+}
+
+impl SerializedPerfBudgetBaseline {
+    #[must_use]
+    pub fn to_core(&self) -> PerfBudgetBaseline {
+        PerfBudgetBaseline {
+            metric_name: self.metric_name.clone(),
+            baseline_p95_us: self.baseline_p95_us,
+            hard_max_p95_us: self.hard_max_p95_us,
+            warn_regression_pct: self.warn_regression_pct,
+            fail_regression_pct: self.fail_regression_pct,
+        }
+    }
+}
+
+impl From<&PerfBudgetBaseline> for SerializedPerfBudgetBaseline {
+    fn from(value: &PerfBudgetBaseline) -> Self {
+        Self {
+            metric_name: value.metric_name.clone(),
+            baseline_p95_us: value.baseline_p95_us,
+            hard_max_p95_us: value.hard_max_p95_us,
+            warn_regression_pct: value.warn_regression_pct,
+            fail_regression_pct: value.fail_regression_pct,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerfBudgetReportParams {
+    #[serde(default = "default_budget_last_n_frames")]
+    pub last_n_frames: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baselines: Option<Vec<SerializedPerfBudgetBaseline>>,
+}
+
+impl Default for PerfBudgetReportParams {
+    fn default() -> Self {
+        Self {
+            last_n_frames: default_budget_last_n_frames(),
+            baselines: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TraceExportFormat {
+    #[default]
+    #[serde(rename = "chrome_trace_json")]
+    ChromeTraceJson,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceExportMode {
+    #[default]
+    Inline,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerfTraceExportParams {
+    #[serde(default)]
+    pub format: TraceExportFormat,
+    #[serde(default = "default_trace_export_last_n_frames")]
+    pub last_n_frames: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_range: Option<[u64; 2]>,
+    #[serde(default)]
+    pub mode: TraceExportMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+}
+
+impl Default for PerfTraceExportParams {
+    fn default() -> Self {
+        Self {
+            format: TraceExportFormat::ChromeTraceJson,
+            last_n_frames: default_trace_export_last_n_frames(),
+            frame_range: None,
+            mode: TraceExportMode::Inline,
+            output_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfilerControlAction {
+    #[default]
+    Status,
+    Enable,
+    Disable,
+    Clear,
+    SetFilter,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerfProfilerControlParams {
+    #[serde(default)]
+    pub action: ProfilerControlAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_filter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_duration_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+    #[serde(default)]
+    pub clear_filter: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CtlCommand {
     Ping,
@@ -481,6 +687,10 @@ pub enum CtlCommand {
     InputInject(InputInjectParams),
     SnapshotHash,
     PerfTelemetry,
+    PerfFlamegraph(PerfFlamegraphParams),
+    PerfBudgetReport(PerfBudgetReportParams),
+    PerfTraceExport(PerfTraceExportParams),
+    PerfProfilerControl(PerfProfilerControlParams),
     TimeMachineStatus,
     TimeMachineSnapshot(TimeMachineSnapshotParams),
     TimeMachineSeek(TimeMachineSeekParams),
@@ -503,6 +713,10 @@ impl CtlCommand {
             Self::InputInject(_) => CTL_METHOD_INPUT_INJECT,
             Self::SnapshotHash => CTL_METHOD_SNAPSHOT_HASH,
             Self::PerfTelemetry => CTL_METHOD_PERF_TELEMETRY,
+            Self::PerfFlamegraph(_) => CTL_METHOD_PERF_FLAMEGRAPH,
+            Self::PerfBudgetReport(_) => CTL_METHOD_PERF_BUDGET_REPORT,
+            Self::PerfTraceExport(_) => CTL_METHOD_PERF_TRACE_EXPORT,
+            Self::PerfProfilerControl(_) => CTL_METHOD_PERF_PROFILER_CONTROL,
             Self::TimeMachineStatus => CTL_METHOD_TIME_MACHINE_STATUS,
             Self::TimeMachineSnapshot(_) => CTL_METHOD_TIME_MACHINE_SNAPSHOT,
             Self::TimeMachineSeek(_) => CTL_METHOD_TIME_MACHINE_SEEK,
@@ -525,6 +739,10 @@ impl CtlCommand {
             Self::WorldSetField(params) => serde_json::to_value(params),
             Self::WorldStepTicks(params) => serde_json::to_value(params),
             Self::InputInject(params) => serde_json::to_value(params),
+            Self::PerfFlamegraph(params) => serde_json::to_value(params),
+            Self::PerfBudgetReport(params) => serde_json::to_value(params),
+            Self::PerfTraceExport(params) => serde_json::to_value(params),
+            Self::PerfProfilerControl(params) => serde_json::to_value(params),
             Self::TimeMachineSnapshot(params) => serde_json::to_value(params),
             Self::TimeMachineSeek(params) => serde_json::to_value(params),
             Self::TimeMachineStep(params) => serde_json::to_value(params),
@@ -598,6 +816,44 @@ impl CtlCommand {
             CTL_METHOD_PERF_TELEMETRY => {
                 ensure_empty_params(CTL_METHOD_PERF_TELEMETRY, &request.params)?;
                 Ok(Self::PerfTelemetry)
+            }
+            CTL_METHOD_PERF_FLAMEGRAPH => {
+                if request.params.is_null() {
+                    Ok(Self::PerfFlamegraph(PerfFlamegraphParams::default()))
+                } else {
+                    let params: PerfFlamegraphParams =
+                        decode_params(CTL_METHOD_PERF_FLAMEGRAPH, &request.params)?;
+                    Ok(Self::PerfFlamegraph(params))
+                }
+            }
+            CTL_METHOD_PERF_BUDGET_REPORT => {
+                if request.params.is_null() {
+                    Ok(Self::PerfBudgetReport(PerfBudgetReportParams::default()))
+                } else {
+                    let params: PerfBudgetReportParams =
+                        decode_params(CTL_METHOD_PERF_BUDGET_REPORT, &request.params)?;
+                    Ok(Self::PerfBudgetReport(params))
+                }
+            }
+            CTL_METHOD_PERF_TRACE_EXPORT => {
+                if request.params.is_null() {
+                    Ok(Self::PerfTraceExport(PerfTraceExportParams::default()))
+                } else {
+                    let params: PerfTraceExportParams =
+                        decode_params(CTL_METHOD_PERF_TRACE_EXPORT, &request.params)?;
+                    Ok(Self::PerfTraceExport(params))
+                }
+            }
+            CTL_METHOD_PERF_PROFILER_CONTROL => {
+                if request.params.is_null() {
+                    Ok(Self::PerfProfilerControl(
+                        PerfProfilerControlParams::default(),
+                    ))
+                } else {
+                    let params: PerfProfilerControlParams =
+                        decode_params(CTL_METHOD_PERF_PROFILER_CONTROL, &request.params)?;
+                    Ok(Self::PerfProfilerControl(params))
+                }
             }
             CTL_METHOD_TIME_MACHINE_STATUS => {
                 ensure_empty_params(CTL_METHOD_TIME_MACHINE_STATUS, &request.params)?;
@@ -738,6 +994,123 @@ pub struct PerfTelemetryReply {
     pub commands_dispatched: u64,
     pub commands_failed: u64,
     pub last_step_fixed_ticks: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiler_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_spans: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PerfFlamegraphReply {
+    pub protocol_schema_version: u32,
+    pub tick: u64,
+    pub frame_count: u64,
+    pub captured_frames: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_index_range: Option<[u64; 2]>,
+    pub dropped_spans: u64,
+    pub truncated: bool,
+    pub frame_budget: FrameBudgetSummary,
+    pub stage_totals_us: BTreeMap<String, SerializedPerfPercentiles>,
+    pub hotspots: Vec<SerializedHotspotEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_stacks: Vec<SerializedFoldedStackEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spike_frames: Vec<SerializedSpikeFrame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_tree: Vec<FlamegraphNodeSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<SerializedFlameFrameTree>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerfBudgetVerdictKind {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PerfBudgetMetricEntry {
+    pub metric_name: String,
+    pub measured: SerializedPerfPercentiles,
+    pub baseline_p95_us: u64,
+    pub hard_max_p95_us: u64,
+    pub warn_regression_pct: u32,
+    pub fail_regression_pct: u32,
+    pub verdict: PerfBudgetVerdictKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regression_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SerializedAllocBudgetReport {
+    pub label: String,
+    pub alloc_count: u64,
+    pub alloc_bytes: u64,
+    pub max_allowed_allocs: u64,
+    pub within_budget: bool,
+}
+
+impl From<&AllocBudgetReport> for SerializedAllocBudgetReport {
+    fn from(value: &AllocBudgetReport) -> Self {
+        Self {
+            label: value.label.clone(),
+            alloc_count: value.alloc_count,
+            alloc_bytes: value.alloc_bytes,
+            max_allowed_allocs: value.max_allowed_allocs,
+            within_budget: value.is_within_budget(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PerfBudgetReportReply {
+    pub protocol_schema_version: u32,
+    pub tick: u64,
+    pub frame_count: u64,
+    pub captured_frames: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_index_range: Option<[u64; 2]>,
+    pub overall_verdict: PerfBudgetVerdictKind,
+    pub metrics: Vec<PerfBudgetMetricEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alloc_budget: Option<SerializedAllocBudgetReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerfTraceExportReply {
+    pub protocol_schema_version: u32,
+    pub format: TraceExportFormat,
+    pub mode: TraceExportMode,
+    pub captured_frames: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_index_range: Option<[u64; 2]>,
+    pub event_count: usize,
+    pub bytes: usize,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerfProfilerControlReply {
+    pub enabled: bool,
+    pub ring_attached: bool,
+    pub captured_frames: usize,
+    pub live_spans: usize,
+    pub evicted_frames: u64,
+    pub dropped_spans: u64,
+    pub max_depth_truncated: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_filter: Option<Vec<String>>,
+    pub min_duration_us: u64,
+    pub max_depth: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -849,6 +1222,10 @@ pub enum CtlCommandResult {
     InputInject(InputInjectReply),
     SnapshotHash(SnapshotHashReply),
     PerfTelemetry(PerfTelemetryReply),
+    PerfFlamegraph(PerfFlamegraphReply),
+    PerfBudgetReport(PerfBudgetReportReply),
+    PerfTraceExport(PerfTraceExportReply),
+    PerfProfilerControl(PerfProfilerControlReply),
     TimeMachineStatus(TimeMachineStatusReply),
     TimeMachineSnapshot(TimeMachineSnapshotReply),
     TimeMachineSeek(TimeMachineSeekReply),
@@ -870,6 +1247,10 @@ impl CtlCommandResult {
             Self::InputInject(v) => serde_json::to_value(v),
             Self::SnapshotHash(v) => serde_json::to_value(v),
             Self::PerfTelemetry(v) => serde_json::to_value(v),
+            Self::PerfFlamegraph(v) => serde_json::to_value(v),
+            Self::PerfBudgetReport(v) => serde_json::to_value(v),
+            Self::PerfTraceExport(v) => serde_json::to_value(v),
+            Self::PerfProfilerControl(v) => serde_json::to_value(v),
             Self::TimeMachineStatus(v) => serde_json::to_value(v),
             Self::TimeMachineSnapshot(v) => serde_json::to_value(v),
             Self::TimeMachineSeek(v) => serde_json::to_value(v),
