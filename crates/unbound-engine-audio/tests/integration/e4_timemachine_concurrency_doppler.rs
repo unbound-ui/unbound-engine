@@ -71,9 +71,7 @@ fn apply_t1_to_t2_sequence(service: &mut AudioService) {
     let outcome = service.play(req, 22).expect("mid play should succeed");
     assert!(outcome.handle().is_some());
 
-    assert!(
-        service.trigger_bus_ducking(BusDuckingPreset::ExplosionOverBgm.name(), Some(0.25))
-    );
+    assert!(service.trigger_bus_ducking(BusDuckingPreset::ExplosionOverBgm.name(), Some(0.25)));
     service.advance_sim_tick(26);
     service.set_sfx_volume(0.42);
     service.advance_sim_tick(30);
