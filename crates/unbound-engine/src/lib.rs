@@ -300,6 +300,7 @@ mod tests {
             "unbound-engine-input",
             "unbound-engine-ui",
             "unbound-engine-nav",
+            "unbound-engine-net",
             "unbound-engine-persist",
             "unbound-engine-inspector",
             "unbound-engine",
@@ -309,7 +310,7 @@ mod tests {
         .map(String::from)
         .collect();
 
-        assert_eq!(actual.len(), 14);
+        assert_eq!(actual.len(), 15);
         assert_eq!(actual, expected);
     }
 
@@ -324,6 +325,7 @@ mod tests {
             "unbound-engine-input",
             "unbound-engine-ui",
             "unbound-engine-nav",
+            "unbound-engine-net",
             "unbound-engine-persist",
         ];
         let upper_crates = [

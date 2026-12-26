@@ -977,7 +977,9 @@ mod tests {
             .session
             .confirmed_tick()
             .unwrap()
-            .min(p1.session.confirmed_tick().unwrap());
+            .min(p1.session.confirmed_tick().unwrap())
+            .min(p0.session.current_tick() - 1)
+            .min(p1.session.current_tick() - 1);
         assert!(common_confirmed >= 1995);
         for tick in 0..=common_confirmed {
             assert_eq!(p0.confirmed_hashes[&tick], p1.confirmed_hashes[&tick]);
@@ -1147,7 +1149,12 @@ mod tests {
 
         let common_confirmed = peers
             .iter()
-            .map(|p| p.session.confirmed_tick().unwrap())
+            .map(|p| {
+                p.session
+                    .confirmed_tick()
+                    .unwrap()
+                    .min(p.session.current_tick() - 1)
+            })
             .min()
             .unwrap();
         assert!(common_confirmed >= 295);
