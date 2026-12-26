@@ -660,6 +660,7 @@ fn run_platformer_slice(seed: u64, total_ticks: u64, tick_hz: u32) -> Platformer
             }
         }
 
+        let mut respawn_motor_cfg: Option<CharacterMotorConfig> = None;
         if pending_respawn && step_report.global_hitstop_completed {
             pending_respawn = false;
             metrics.respawns = metrics.respawns.saturating_add(1);
@@ -678,6 +679,10 @@ fn run_platformer_slice(seed: u64, total_ticks: u64, tick_hz: u32) -> Platformer
                 motor_state.kcc.jump_buffer_ticks_remaining = 0;
             }
             app.dirty_mut().mark(DirtyDomain::Transform, player);
+            respawn_motor_cfg = app
+                .world_mut()
+                .remove_one::<CharacterMotorConfig>(player)
+                .ok();
             let _ = fsm.trigger(PlayerEvent::Respawn, &mut fsm_ctx);
             let _ = timers
                 .schedule_once(0.10, "respawn_recovery")
@@ -758,6 +763,11 @@ fn run_platformer_slice(seed: u64, total_ticks: u64, tick_hz: u32) -> Platformer
         let step_start = Instant::now();
         app.step_fixed_ticks(1);
         perf_recorder.record_sample_us(step_start.elapsed().as_micros() as u64);
+        if let Some(cfg) = respawn_motor_cfg {
+            app.world_mut()
+                .insert_one(player, cfg)
+                .expect("restore player motor config after respawn");
+        }
 
         if in_hitstop {
             if let Ok(mut tr) = app.world_mut().get_mut::<Transform>(player) {
