@@ -1,10 +1,22 @@
-use unbound_engine_core::{DeterministicHasher, Vec2};
+use unbound_engine_core::{DeterministicHasher, TimeMachineError, Vec2};
 use unbound_ui::gpu::{
-    NineSlice, NineSliceInsets, UiShaderDesc, UiShaderError, UiShaderId, UiShaderRegistry,
-    UiShaderSpirv, UiSpriteHandle, validate_spirv_bytes,
+    NineSlice, NineSliceFillMode, NineSliceInsets, UiShaderDesc, UiShaderError, UiShaderId,
+    UiShaderRegistry, UiShaderSpirv, UiSpriteHandle, validate_spirv_bytes,
 };
 
+use crate::time_machine::{BinReader, BinWriter};
+
 const MAX_SPRING_SUBSTEP: f64 = 0.004;
+const MAX_HUD_ENTRIES: usize = 65_536;
+const MAX_FLOATING_TEXT_BYTES: usize = 16_384;
+
+pub(crate) struct HudFastPathDecoded {
+    bars: Vec<HudBarEntry>,
+    floating_texts: Vec<FloatingTextEntry>,
+    cooldown_slots: Vec<CooldownSlotEntry>,
+    pause_menu_spring: HudSpring,
+    next_floating_id: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderTransform2D {
@@ -692,6 +704,242 @@ impl HudFastPath {
         hasher.write_u64(self.next_floating_id);
         hasher.finish()
     }
+
+    pub(crate) fn encode_binary(&self, writer: &mut BinWriter) {
+        writer.write_len(self.bars.len());
+        for bar in &self.bars {
+            writer.write_u64(bar.id);
+            writer.write_bool(bar.active);
+            encode_spring(writer, &bar.fill_spring);
+            encode_nine_slice(writer, &bar.nine_slice);
+            encode_transform(writer, &bar.transform);
+            encode_dirty(writer, &bar.dirty);
+        }
+
+        writer.write_len(self.floating_texts.len());
+        for entry in &self.floating_texts {
+            writer.write_u64(entry.id);
+            writer.write_bool(entry.active);
+            writer.write_str(&entry.text);
+            writer.write_vec2(entry.velocity);
+            writer.write_f32(entry.elapsed_secs);
+            writer.write_f32(entry.lifetime_secs);
+            encode_clock(writer, entry.clock);
+            encode_transform(writer, &entry.transform);
+            encode_dirty(writer, &entry.dirty);
+        }
+
+        writer.write_len(self.cooldown_slots.len());
+        for slot in &self.cooldown_slots {
+            writer.write_u32(slot.slot_id);
+            writer.write_bool(slot.active);
+            writer.write_f32(slot.duration_secs);
+            writer.write_f32(slot.remaining_secs);
+            encode_clock(writer, slot.clock);
+            encode_transform(writer, &slot.transform);
+            encode_dirty(writer, &slot.dirty);
+        }
+
+        encode_spring(writer, &self.pause_menu_spring);
+        writer.write_u64(self.next_floating_id);
+    }
+
+    pub(crate) fn decode_binary_staged(
+        &self,
+        reader: &mut BinReader<'_>,
+    ) -> Result<HudFastPathDecoded, TimeMachineError> {
+        let bar_count = reader.read_len(MAX_HUD_ENTRIES, "hud_bars")?;
+        let mut bars = Vec::with_capacity(bar_count);
+        for _ in 0..bar_count {
+            bars.push(HudBarEntry {
+                id: reader.read_u64()?,
+                active: reader.read_bool()?,
+                fill_spring: decode_spring(reader)?,
+                nine_slice: decode_nine_slice(reader)?,
+                atlas_sprite: None,
+                shader_id: None,
+                transform: decode_transform(reader)?,
+                dirty: decode_dirty(reader)?,
+            });
+        }
+
+        let floating_count = reader.read_len(MAX_HUD_ENTRIES, "hud_floating_texts")?;
+        let mut floating_texts = Vec::with_capacity(floating_count);
+        for _ in 0..floating_count {
+            floating_texts.push(FloatingTextEntry {
+                id: reader.read_u64()?,
+                active: reader.read_bool()?,
+                text: reader.read_string(MAX_FLOATING_TEXT_BYTES)?,
+                velocity: reader.read_vec2()?,
+                elapsed_secs: reader.read_f32()?,
+                lifetime_secs: reader.read_f32()?,
+                clock: decode_clock(reader)?,
+                transform: decode_transform(reader)?,
+                dirty: decode_dirty(reader)?,
+            });
+        }
+
+        let cooldown_count = reader.read_len(MAX_HUD_ENTRIES, "hud_cooldown_slots")?;
+        let mut cooldown_slots = Vec::with_capacity(cooldown_count);
+        for _ in 0..cooldown_count {
+            cooldown_slots.push(CooldownSlotEntry {
+                slot_id: reader.read_u32()?,
+                active: reader.read_bool()?,
+                duration_secs: reader.read_f32()?,
+                remaining_secs: reader.read_f32()?,
+                atlas_sprite: None,
+                shader_id: None,
+                clock: decode_clock(reader)?,
+                transform: decode_transform(reader)?,
+                dirty: decode_dirty(reader)?,
+            });
+        }
+
+        let pause_menu_spring = decode_spring(reader)?;
+        let next_floating_id = reader.read_u64()?;
+        Ok(HudFastPathDecoded {
+            bars,
+            floating_texts,
+            cooldown_slots,
+            pause_menu_spring,
+            next_floating_id,
+        })
+    }
+
+    pub(crate) fn apply_decoded_staged(&mut self, decoded: HudFastPathDecoded) {
+        self.bars = decoded.bars;
+        self.floating_texts = decoded.floating_texts;
+        self.cooldown_slots = decoded.cooldown_slots;
+        self.pause_menu_spring = decoded.pause_menu_spring;
+        self.next_floating_id = decoded.next_floating_id;
+    }
+}
+
+fn encode_clock(writer: &mut BinWriter, clock: HudAnimClockKind) {
+    writer.write_u8(match clock {
+        HudAnimClockKind::Scaled => 1,
+        HudAnimClockKind::Unscaled => 2,
+    });
+}
+
+fn decode_clock(reader: &mut BinReader<'_>) -> Result<HudAnimClockKind, TimeMachineError> {
+    match reader.read_u8()? {
+        1 => Ok(HudAnimClockKind::Scaled),
+        2 => Ok(HudAnimClockKind::Unscaled),
+        other => Err(reader.err(format!("invalid HudAnimClockKind tag: {other}"))),
+    }
+}
+
+fn encode_spring(writer: &mut BinWriter, spring: &HudSpring) {
+    writer.write_f32(spring.stiffness);
+    writer.write_f32(spring.damping);
+    writer.write_f32(spring.value);
+    writer.write_f32(spring.target);
+    writer.write_f32(spring.velocity);
+    writer.write_f32(spring.rest_threshold);
+    encode_clock(writer, spring.clock);
+}
+
+fn decode_spring(reader: &mut BinReader<'_>) -> Result<HudSpring, TimeMachineError> {
+    Ok(HudSpring {
+        stiffness: reader.read_f32()?,
+        damping: reader.read_f32()?,
+        value: reader.read_f32()?,
+        target: reader.read_f32()?,
+        velocity: reader.read_f32()?,
+        rest_threshold: reader.read_f32()?,
+        clock: decode_clock(reader)?,
+    })
+}
+
+fn encode_transform(writer: &mut BinWriter, tf: &RenderTransform2D) {
+    writer.write_vec2(tf.translation);
+    writer.write_vec2(tf.scale);
+    writer.write_f32(tf.rotation);
+    writer.write_f32(tf.opacity);
+    writer.write_vec2(tf.anchor);
+}
+
+fn decode_transform(reader: &mut BinReader<'_>) -> Result<RenderTransform2D, TimeMachineError> {
+    Ok(RenderTransform2D {
+        translation: reader.read_vec2()?,
+        scale: reader.read_vec2()?,
+        rotation: reader.read_f32()?,
+        opacity: reader.read_f32()?,
+        anchor: reader.read_vec2()?,
+    })
+}
+
+fn encode_dirty(writer: &mut BinWriter, dirty: &HudDirtyState) {
+    writer.write_bool(dirty.paint);
+    writer.write_bool(dirty.layout);
+    writer.write_bool(dirty.child);
+    writer.write_bool(dirty.volatile);
+}
+
+fn decode_dirty(reader: &mut BinReader<'_>) -> Result<HudDirtyState, TimeMachineError> {
+    Ok(HudDirtyState {
+        paint: reader.read_bool()?,
+        layout: reader.read_bool()?,
+        child: reader.read_bool()?,
+        volatile: reader.read_bool()?,
+    })
+}
+
+fn encode_fill_mode(writer: &mut BinWriter, mode: NineSliceFillMode) {
+    writer.write_u8(match mode {
+        NineSliceFillMode::Stretch => 1,
+        NineSliceFillMode::Tile => 2,
+    });
+}
+
+fn decode_fill_mode(reader: &mut BinReader<'_>) -> Result<NineSliceFillMode, TimeMachineError> {
+    match reader.read_u8()? {
+        1 => Ok(NineSliceFillMode::Stretch),
+        2 => Ok(NineSliceFillMode::Tile),
+        other => Err(reader.err(format!("invalid NineSliceFillMode tag: {other}"))),
+    }
+}
+
+fn encode_nine_slice(writer: &mut BinWriter, ns: &NineSlice) {
+    writer.write_f32(ns.source_size[0]);
+    writer.write_f32(ns.source_size[1]);
+    writer.write_f32(ns.source_uv[0]);
+    writer.write_f32(ns.source_uv[1]);
+    writer.write_f32(ns.source_uv[2]);
+    writer.write_f32(ns.source_uv[3]);
+    writer.write_f32(ns.insets.left);
+    writer.write_f32(ns.insets.top);
+    writer.write_f32(ns.insets.right);
+    writer.write_f32(ns.insets.bottom);
+    encode_fill_mode(writer, ns.center_mode);
+    encode_fill_mode(writer, ns.edge_x_mode);
+    encode_fill_mode(writer, ns.edge_y_mode);
+    writer.write_f32(ns.scale);
+    writer.write_bool(ns.draw_center);
+}
+
+fn decode_nine_slice(reader: &mut BinReader<'_>) -> Result<NineSlice, TimeMachineError> {
+    Ok(NineSlice {
+        source_size: [reader.read_f32()?, reader.read_f32()?],
+        source_uv: [
+            reader.read_f32()?,
+            reader.read_f32()?,
+            reader.read_f32()?,
+            reader.read_f32()?,
+        ],
+        insets: NineSliceInsets {
+            left: reader.read_f32()?,
+            top: reader.read_f32()?,
+            right: reader.read_f32()?,
+            bottom: reader.read_f32()?,
+        },
+        center_mode: decode_fill_mode(reader)?,
+        edge_x_mode: decode_fill_mode(reader)?,
+        edge_y_mode: decode_fill_mode(reader)?,
+        scale: reader.read_f32()?,
+        draw_center: reader.read_bool()?,
+    })
 }
 
 fn canonical_f32_bits(v: f32) -> u32 {

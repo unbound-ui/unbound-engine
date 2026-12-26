@@ -1,13 +1,16 @@
 use std::collections::BTreeSet;
 
 use unbound_app::{AppKey, FocusScope, PointerButton, ScopeId, ViewBuilder};
-use unbound_engine_core::{DeterministicHasher, Vec2};
+use unbound_engine_core::{DeterministicHasher, TimeMachineError, Vec2};
 use unbound_widgets::{
     HitTest, ViewportId, ViewportOverlayRegion, ViewportPointerAction, ViewportPointerOutcome,
     ViewportWheelOutcome,
 };
 
 use crate::stack::{UiInputSourceKind, UiScreenStack};
+use crate::time_machine::{BinReader, BinWriter};
+
+const MAX_SWALLOWED_KEYS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SwallowKey {
@@ -192,6 +195,60 @@ impl UiInputArbiter {
             }
         }
         hasher.finish()
+    }
+
+    pub(crate) fn encode_binary(&self, writer: &mut BinWriter) {
+        writer.write_u64(self.hud_root.node_id);
+        writer.write_u8(match self.hud_root.hit_test {
+            HitTest::Ignore => 0,
+            HitTest::Hit => 1,
+        });
+        writer.write_len(self.swallowed_until_released.len());
+        for key in &self.swallowed_until_released {
+            match *key {
+                SwallowKey::Key(code) => {
+                    writer.write_u8(1);
+                    writer.write_u64(code);
+                }
+                SwallowKey::Pointer(code) => {
+                    writer.write_u8(2);
+                    writer.write_u8(code);
+                }
+                SwallowKey::GamepadButton(code) => {
+                    writer.write_u8(3);
+                    writer.write_u16(code);
+                }
+                SwallowKey::LogicalAction(code) => {
+                    writer.write_u8(4);
+                    writer.write_u64(code);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn decode_binary(reader: &mut BinReader<'_>) -> Result<Self, TimeMachineError> {
+        let node_id = reader.read_u64()?;
+        let hit_test = match reader.read_u8()? {
+            0 => HitTest::Ignore,
+            1 => HitTest::Hit,
+            other => return Err(reader.err(format!("invalid HitTest tag: {other}"))),
+        };
+        let count = reader.read_len(MAX_SWALLOWED_KEYS, "swallowed_keys")?;
+        let mut swallowed_until_released = BTreeSet::new();
+        for _ in 0..count {
+            let key = match reader.read_u8()? {
+                1 => SwallowKey::Key(reader.read_u64()?),
+                2 => SwallowKey::Pointer(reader.read_u8()?),
+                3 => SwallowKey::GamepadButton(reader.read_u16()?),
+                4 => SwallowKey::LogicalAction(reader.read_u64()?),
+                other => return Err(reader.err(format!("invalid SwallowKey tag: {other}"))),
+            };
+            swallowed_until_released.insert(key);
+        }
+        Ok(Self {
+            hud_root: HudRootContainer { node_id, hit_test },
+            swallowed_until_released,
+        })
     }
 
     pub fn route_pointer(

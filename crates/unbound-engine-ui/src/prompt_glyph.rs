@@ -1,10 +1,16 @@
 use std::collections::BTreeMap;
 
-use unbound_engine_core::DeterministicHasher;
+use unbound_engine_core::{DeterministicHasher, TimeMachineError};
 
 use crate::stack::{UiInputSourceKind, UiScreenStack};
+use crate::time_machine::{BinReader, BinWriter};
 
 pub const DEFAULT_FALLBACK_GLYPH_ICON_ID: &str = "glyph.generic.unbound";
+
+const MAX_GLYPH_ACTIONS: usize = 4096;
+const MAX_GLYPH_BINDINGS_PER_ACTION: usize = 64;
+const MAX_GLYPH_SLOTS: usize = 4096;
+const MAX_GLYPH_TEXT_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PromptGlyphIconKind {
@@ -51,6 +57,22 @@ impl PromptGlyphIconKind {
             Self::TouchBadge => 8,
             Self::TextPill => 9,
             Self::Generic => 10,
+        }
+    }
+
+    const fn from_discriminant(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::KeyCap),
+            2 => Some(Self::MouseButton),
+            3 => Some(Self::FaceButton),
+            4 => Some(Self::ShoulderButton),
+            5 => Some(Self::Trigger),
+            6 => Some(Self::Dpad),
+            7 => Some(Self::Stick),
+            8 => Some(Self::TouchBadge),
+            9 => Some(Self::TextPill),
+            10 => Some(Self::Generic),
+            _ => None,
         }
     }
 }
@@ -385,6 +407,61 @@ impl PromptGlyphStyleTable {
             }
         }
         hasher.finish()
+    }
+
+    fn encode_binary(&self, writer: &mut BinWriter) {
+        writer.write_str(&self.fallback_icon_id);
+        writer.write_len(self.entries.len());
+        for (action, bindings) in &self.entries {
+            writer.write_str(action);
+            writer.write_len(bindings.len());
+            for (source, spec) in bindings {
+                writer.write_u8(source.state_hash_discriminant() as u8);
+                writer.write_str(&spec.icon_id);
+                writer.write_str(&spec.label);
+                writer.write_str(&spec.accessible_label);
+                writer.write_u8(spec.icon_kind.discriminant() as u8);
+            }
+        }
+    }
+
+    fn decode_binary(reader: &mut BinReader<'_>) -> Result<Self, TimeMachineError> {
+        let fallback_icon_id = reader.read_string(MAX_GLYPH_TEXT_BYTES)?;
+        let action_count = reader.read_len(MAX_GLYPH_ACTIONS, "glyph_actions")?;
+        let mut entries = BTreeMap::new();
+        for _ in 0..action_count {
+            let action = reader.read_string(MAX_GLYPH_TEXT_BYTES)?;
+            let binding_count = reader.read_len(MAX_GLYPH_BINDINGS_PER_ACTION, "glyph_bindings")?;
+            let mut bindings = BTreeMap::new();
+            for _ in 0..binding_count {
+                let raw_src = reader.read_u8()?;
+                let source = UiInputSourceKind::from_discriminant(raw_src).ok_or_else(|| {
+                    reader.err(format!("invalid glyph UiInputSourceKind tag: {raw_src}"))
+                })?;
+                let icon_id = reader.read_string(MAX_GLYPH_TEXT_BYTES)?;
+                let label = reader.read_string(MAX_GLYPH_TEXT_BYTES)?;
+                let accessible_label = reader.read_string(MAX_GLYPH_TEXT_BYTES)?;
+                let raw_kind = reader.read_u8()?;
+                let icon_kind =
+                    PromptGlyphIconKind::from_discriminant(raw_kind).ok_or_else(|| {
+                        reader.err(format!("invalid PromptGlyphIconKind tag: {raw_kind}"))
+                    })?;
+                bindings.insert(
+                    source,
+                    PromptGlyphSpec {
+                        icon_id,
+                        label,
+                        accessible_label,
+                        icon_kind,
+                    },
+                );
+            }
+            entries.insert(action, bindings);
+        }
+        Ok(Self {
+            entries,
+            fallback_icon_id,
+        })
     }
 
     fn register_standard_ui_defaults(&mut self) {
@@ -950,6 +1027,62 @@ impl ActivePromptGlyphState {
         }
         hasher.finish()
     }
+
+    pub(crate) fn encode_binary(&self, writer: &mut BinWriter) {
+        writer.write_u8(self.active_source.state_hash_discriminant() as u8);
+        writer.write_u64(self.revision);
+        self.style_table.encode_binary(writer);
+        writer.write_len(self.slots.len());
+        for slot in self.slots.values() {
+            writer.write_str(&slot.slot_id);
+            writer.write_str(&slot.action);
+            writer.write_opt_str(slot.prompt_text.as_deref());
+            writer.write_opt_str(slot.fallback_label.as_deref());
+            writer.write_opt_str(slot.accessible_hint.as_deref());
+            writer.write_bool(slot.visible);
+            writer.write_bool(slot.enabled);
+            writer.write_i32(slot.order);
+        }
+    }
+
+    pub(crate) fn decode_binary(reader: &mut BinReader<'_>) -> Result<Self, TimeMachineError> {
+        let raw_source = reader.read_u8()?;
+        let active_source = UiInputSourceKind::from_discriminant(raw_source)
+            .ok_or_else(|| reader.err(format!("invalid active_source tag: {raw_source}")))?;
+        let revision = reader.read_u64()?;
+        let style_table = PromptGlyphStyleTable::decode_binary(reader)?;
+        let slot_count = reader.read_len(MAX_GLYPH_SLOTS, "glyph_slots")?;
+        let mut slots = BTreeMap::new();
+        for _ in 0..slot_count {
+            let slot_id = reader.read_string(MAX_GLYPH_TEXT_BYTES)?;
+            let action = reader.read_string(MAX_GLYPH_TEXT_BYTES)?;
+            let prompt_text = reader.read_opt_string(MAX_GLYPH_TEXT_BYTES)?;
+            let fallback_label = reader.read_opt_string(MAX_GLYPH_TEXT_BYTES)?;
+            let accessible_hint = reader.read_opt_string(MAX_GLYPH_TEXT_BYTES)?;
+            let visible = reader.read_bool()?;
+            let enabled = reader.read_bool()?;
+            let order = reader.read_i32()?;
+            slots.insert(
+                slot_id.clone(),
+                PromptGlyphSlot {
+                    slot_id,
+                    action,
+                    prompt_text,
+                    fallback_label,
+                    accessible_hint,
+                    visible,
+                    enabled,
+                    order,
+                },
+            );
+        }
+        Ok(Self {
+            active_source,
+            revision,
+            style_table,
+            slots,
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1017,7 +1150,6 @@ mod tests {
         let h1 = table.state_hash();
         assert_ne!(h0, h1);
 
-        // Blank fallback icon is ignored
         table.set_fallback_icon_id("   ");
         assert_eq!(table.fallback_icon_id(), "glyph.custom.fallback");
 
@@ -1052,7 +1184,6 @@ mod tests {
             DEFAULT_FALLBACK_GLYPH_ICON_ID
         );
 
-        // Stack defaults to Keyboard -> canonical KeyboardMouse -> no change
         assert!(!state.sync_from_stack(&stack));
 
         stack.set_input_source(UiInputSourceKind::PlayStation);
