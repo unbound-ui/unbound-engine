@@ -24,8 +24,9 @@ pub use crate::bundle::{
 };
 use crate::doctor::normalize_display_path;
 pub use crate::doctor::{
-    AssetInventory, DOCTOR_JSON_SCHEMA_VERSION, DoctorCheck, DoctorDiagnostic, DoctorOptions,
-    DoctorReport, DoctorScope, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
+    AssetInventory, DOCTOR_JSON_SCHEMA_VERSION, DoctorCheck, DoctorDiagnostic,
+    DoctorEnvironmentSnapshot, DoctorOptions, DoctorPreflightCheck, DoctorReport, DoctorScope,
+    DoctorStatus, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
     WorkspaceInvariantsReport, run_doctor_with_options, run_project_doctor, run_workspace_doctor,
 };
 use crate::json::JsonValue;
@@ -256,7 +257,7 @@ where
         "examples" => run_examples(rest),
         "doctor" => run_doctor(rest, false),
         "preflight" => run_doctor(rest, true),
-        "scaffold" | "init" => run_scaffold(rest),
+        "new" | "scaffold" | "init" => run_scaffold(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -281,7 +282,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
-        "  unbound-engine-hub scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--dry-run] [--json]",
+        "  unbound-engine-hub new|scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--dry-run] [--json]",
     ]
     .join("\n")
 }
@@ -1041,6 +1042,7 @@ fn run_doctor(args: &[String], force_project: bool) -> Result<String, HubError> 
         assets_dir,
         validation_mode,
         command_name,
+        environment: None,
     };
     let report = run_doctor_with_options(root, &options);
     let rendered = if json_output {
