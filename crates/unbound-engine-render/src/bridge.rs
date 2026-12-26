@@ -7,21 +7,28 @@ use unbound_3d_core::{
     UpAxis,
 };
 use unbound_3d_host::{
-    HostDiagnosticsSnapshot, HostSceneSnapshot, InspectablePassEntry, PassCaptureTarget,
-    PassInspectionTarget, ShaderHotReloadStatus, ShaderHotReloader, ShaderModuleDesc,
-    ShaderReloadEvent, ShaderToolchainError, ShaderWatchSpec, SharedAssetDiagnostics,
-    SharedHostAssetPool, Unbound3DViewportPass, Viewport3DHostController,
+    HostDiagnosticsSnapshot, HostSceneSnapshot, InspectablePassEntry, PassCaptureSnapshot,
+    PassCaptureTarget, PassInspectionTarget, ShaderHotReloadStatus, ShaderHotReloader,
+    ShaderModuleDesc, ShaderReloadEvent, ShaderToolchainError, ShaderWatchSpec,
+    SharedAssetDiagnostics, SharedHostAssetPool, Unbound3DViewportPass, Viewport3DHostController,
 };
-use unbound_3d_pipelines::passes::{BloomTonemapConfig, CsmShadowConfig, SkyAtmosphereConfig};
+use unbound_3d_pipelines::{
+    SceneSnapshotConfig,
+    ibl::SkyIblParams,
+    passes::{
+        BloomTonemapConfig, CsmShadowConfig, HiZPyramidConfig, SkyAtmosphereConfig, SsrConfig,
+        TaaPassConfig,
+    },
+};
 use unbound_3d_render::{
     MeshId, OutputColorContract, RenderDiagnosticsSnapshot, RenderResult, RenderStrategy,
-    SceneInstance, StrategyFrameInput, StrategyFramePlan, TextureRgba8,
+    SceneInstance, StrategyFrameInput, StrategyFramePlan, TextureRgba8, sh9::Sh9VolumeDescInput,
 };
 use unbound_gpu::ViewportId;
 
 use crate::{
-    RetainedR1RenderState, RetainedR2RenderState, RetainedRenderWorld, SceneRenderer,
-    SkinMatrixPalette,
+    RetainedR1RenderState, RetainedR2RenderState, RetainedR4RenderState, RetainedRenderWorld,
+    SceneRenderer, SkinMatrixPalette,
 };
 
 struct BoxedRenderStrategy(Box<dyn RenderStrategy>);
@@ -58,6 +65,11 @@ struct ViewportIncrementalCursor {
     last_gtao_revision: Option<u64>,
     last_height_fog_revision: Option<u64>,
     last_anti_aliasing_revision: Option<u64>,
+    last_taa_revision: Option<u64>,
+    last_hiz_revision: Option<u64>,
+    last_ssr_revision: Option<u64>,
+    last_sh9_revision: Option<u64>,
+    last_scene_snapshot_revision: Option<u64>,
     last_camera_layer_mask_revision: Option<u64>,
 }
 
@@ -92,6 +104,22 @@ pub struct ViewportFrameCommit<'a> {
     pub anti_aliasing_revision: u64,
     pub anti_aliasing_changed: bool,
     pub anti_aliasing: Option<&'a AntiAliasingConfig>,
+    pub taa_revision: u64,
+    pub taa_changed: bool,
+    pub taa: Option<&'a TaaPassConfig>,
+    pub hiz_revision: u64,
+    pub hiz_changed: bool,
+    pub hiz: Option<&'a HiZPyramidConfig>,
+    pub ssr_revision: u64,
+    pub ssr_changed: bool,
+    pub ssr: Option<&'a SsrConfig>,
+    pub sh9_revision: u64,
+    pub sh9_changed: bool,
+    pub sh9_volumes: &'a [Sh9VolumeDescInput],
+    pub scene_snapshot_revision: u64,
+    pub scene_snapshot_changed: bool,
+    pub scene_snapshot: Option<&'a SceneSnapshotConfig>,
+    pub sky_ibl_params: Option<SkyIblParams>,
     pub camera_layer_mask_revision: u64,
     pub camera_layer_mask_changed: bool,
     pub camera_layer_mask: RenderLayerMask,
@@ -112,11 +140,17 @@ pub struct ViewportSyncReport {
     pub gtao_pushed: bool,
     pub height_fog_pushed: bool,
     pub anti_aliasing_pushed: bool,
+    pub taa_pushed: bool,
+    pub hiz_pushed: bool,
+    pub ssr_pushed: bool,
+    pub sh9_pushed: bool,
+    pub scene_snapshot_pushed: bool,
     pub camera_layer_mask_pushed: bool,
     pub pushed_instance_count: usize,
     pub pushed_skin_matrix_count: usize,
     pub pushed_point_light_count: usize,
     pub pushed_spot_light_count: usize,
+    pub pushed_sh9_volume_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +211,7 @@ pub struct ViewportBridge {
     incremental_cursor: Arc<Mutex<ViewportIncrementalCursor>>,
     r1_state: Arc<Mutex<RetainedR1RenderState>>,
     r2_state: Arc<Mutex<RetainedR2RenderState>>,
+    r4_state: Arc<Mutex<RetainedR4RenderState>>,
 }
 
 fn lock_cursor(
@@ -203,6 +238,14 @@ fn lock_r2_state(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn lock_r4_state(
+    mutex: &Mutex<RetainedR4RenderState>,
+) -> std::sync::MutexGuard<'_, RetainedR4RenderState> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl ViewportBridge {
     #[must_use]
     pub fn new(config: ViewportBridgeConfig) -> Self {
@@ -213,6 +256,7 @@ impl ViewportBridge {
             incremental_cursor: Arc::new(Mutex::new(ViewportIncrementalCursor::default())),
             r1_state: Arc::new(Mutex::new(RetainedR1RenderState::default())),
             r2_state: Arc::new(Mutex::new(RetainedR2RenderState::default())),
+            r4_state: Arc::new(Mutex::new(RetainedR4RenderState::default())),
         }
     }
 
@@ -228,6 +272,7 @@ impl ViewportBridge {
             incremental_cursor: Arc::new(Mutex::new(ViewportIncrementalCursor::default())),
             r1_state: Arc::new(Mutex::new(RetainedR1RenderState::default())),
             r2_state: Arc::new(Mutex::new(RetainedR2RenderState::default())),
+            r4_state: Arc::new(Mutex::new(RetainedR4RenderState::default())),
         }
     }
 
@@ -487,6 +532,64 @@ impl ViewportBridge {
                 cursor.last_camera_layer_mask_revision = Some(camera_layer_mask_rev);
             }
         }
+
+        let taa_rev = retained.taa_revision();
+        let hiz_rev = retained.hiz_revision();
+        let ssr_rev = retained.ssr_revision();
+        let sh9_rev = retained.sh9_revision();
+        let scene_snapshot_rev = retained.scene_snapshot_revision();
+        let taa_pushed = cursor.last_taa_revision != Some(taa_rev)
+            && (taa_rev > 0 || cursor.last_taa_revision.is_some());
+        let hiz_pushed = cursor.last_hiz_revision != Some(hiz_rev)
+            && (hiz_rev > 0 || cursor.last_hiz_revision.is_some());
+        let ssr_pushed = cursor.last_ssr_revision != Some(ssr_rev)
+            && (ssr_rev > 0 || cursor.last_ssr_revision.is_some());
+        let sh9_pushed = cursor.last_sh9_revision != Some(sh9_rev)
+            && (sh9_rev > 0 || cursor.last_sh9_revision.is_some());
+        let scene_snapshot_pushed = cursor.last_scene_snapshot_revision != Some(scene_snapshot_rev)
+            && (scene_snapshot_rev > 0 || cursor.last_scene_snapshot_revision.is_some());
+
+        let mut pushed_sh9_volume_count = 0usize;
+        if taa_pushed
+            || hiz_pushed
+            || ssr_pushed
+            || sh9_pushed
+            || scene_snapshot_pushed
+            || sky_pushed
+        {
+            let mut r4 = lock_r4_state(&self.r4_state);
+            if taa_pushed {
+                r4.taa = retained.active_taa().cloned();
+                r4.taa_revision = taa_rev;
+                cursor.last_taa_revision = Some(taa_rev);
+            }
+            if hiz_pushed {
+                r4.hiz = retained.active_hiz().cloned();
+                r4.hiz_revision = hiz_rev;
+                cursor.last_hiz_revision = Some(hiz_rev);
+            }
+            if ssr_pushed {
+                r4.ssr = retained.active_ssr().cloned();
+                r4.ssr_revision = ssr_rev;
+                cursor.last_ssr_revision = Some(ssr_rev);
+            }
+            if sh9_pushed {
+                let volumes = retained.active_sh9_volumes();
+                pushed_sh9_volume_count = volumes.len();
+                r4.sh9_volumes = volumes;
+                r4.sh9_revision = sh9_rev;
+                cursor.last_sh9_revision = Some(sh9_rev);
+            }
+            if scene_snapshot_pushed {
+                r4.scene_snapshot = retained.active_scene_snapshot().cloned();
+                r4.scene_snapshot_revision = scene_snapshot_rev;
+                cursor.last_scene_snapshot_revision = Some(scene_snapshot_rev);
+            }
+            if sky_pushed {
+                r4.sky_ibl_params = retained.active_sky_ibl_params();
+                r4.sky_revision = sky_rev;
+            }
+        }
         drop(cursor);
 
         if let Some(cam) = camera {
@@ -508,11 +611,17 @@ impl ViewportBridge {
             gtao_pushed,
             height_fog_pushed,
             anti_aliasing_pushed,
+            taa_pushed,
+            hiz_pushed,
+            ssr_pushed,
+            sh9_pushed,
+            scene_snapshot_pushed,
             camera_layer_mask_pushed,
             pushed_instance_count,
             pushed_skin_matrix_count,
             pushed_point_light_count,
             pushed_spot_light_count,
+            pushed_sh9_volume_count,
         }
     }
 
@@ -658,6 +767,81 @@ impl ViewportBridge {
                 cursor.last_camera_layer_mask_revision = Some(camera_layer_mask_revision);
             }
         }
+
+        let taa_revision = retained.taa_revision();
+        let hiz_revision = retained.hiz_revision();
+        let ssr_revision = retained.ssr_revision();
+        let sh9_revision = retained.sh9_revision();
+        let scene_snapshot_revision = retained.scene_snapshot_revision();
+        let taa_changed = cursor.last_taa_revision != Some(taa_revision)
+            && (taa_revision > 0 || cursor.last_taa_revision.is_some());
+        let hiz_changed = cursor.last_hiz_revision != Some(hiz_revision)
+            && (hiz_revision > 0 || cursor.last_hiz_revision.is_some());
+        let ssr_changed = cursor.last_ssr_revision != Some(ssr_revision)
+            && (ssr_revision > 0 || cursor.last_ssr_revision.is_some());
+        let sh9_changed = cursor.last_sh9_revision != Some(sh9_revision)
+            && (sh9_revision > 0 || cursor.last_sh9_revision.is_some());
+        let scene_snapshot_changed = cursor.last_scene_snapshot_revision
+            != Some(scene_snapshot_revision)
+            && (scene_snapshot_revision > 0 || cursor.last_scene_snapshot_revision.is_some());
+
+        let mut commit_taa = None;
+        let mut commit_hiz = None;
+        let mut commit_ssr = None;
+        let mut commit_sh9_volumes = Vec::new();
+        let mut commit_scene_snapshot = None;
+        let mut commit_sky_ibl_params = None;
+
+        if taa_changed
+            || hiz_changed
+            || ssr_changed
+            || sh9_changed
+            || scene_snapshot_changed
+            || sky_changed
+        {
+            let mut r4 = lock_r4_state(&self.r4_state);
+            if taa_changed {
+                let next_taa = retained.active_taa().cloned();
+                commit_taa = next_taa.clone();
+                r4.taa = next_taa;
+                r4.taa_revision = taa_revision;
+                cursor.last_taa_revision = Some(taa_revision);
+            }
+            if hiz_changed {
+                let next_hiz = retained.active_hiz().cloned();
+                commit_hiz = next_hiz.clone();
+                r4.hiz = next_hiz;
+                r4.hiz_revision = hiz_revision;
+                cursor.last_hiz_revision = Some(hiz_revision);
+            }
+            if ssr_changed {
+                let next_ssr = retained.active_ssr().cloned();
+                commit_ssr = next_ssr.clone();
+                r4.ssr = next_ssr;
+                r4.ssr_revision = ssr_revision;
+                cursor.last_ssr_revision = Some(ssr_revision);
+            }
+            if sh9_changed {
+                let next_sh9 = retained.active_sh9_volumes();
+                commit_sh9_volumes = next_sh9.clone();
+                r4.sh9_volumes = next_sh9;
+                r4.sh9_revision = sh9_revision;
+                cursor.last_sh9_revision = Some(sh9_revision);
+            }
+            if scene_snapshot_changed {
+                let next_snap = retained.active_scene_snapshot().cloned();
+                commit_scene_snapshot = next_snap.clone();
+                r4.scene_snapshot = next_snap;
+                r4.scene_snapshot_revision = scene_snapshot_revision;
+                cursor.last_scene_snapshot_revision = Some(scene_snapshot_revision);
+            }
+            if sky_changed {
+                let next_ibl = retained.active_sky_ibl_params();
+                commit_sky_ibl_params = next_ibl;
+                r4.sky_ibl_params = next_ibl;
+                r4.sky_revision = sky_revision;
+            }
+        }
         drop(cursor);
 
         self.controller.set_camera(Some(camera));
@@ -695,6 +879,22 @@ impl ViewportBridge {
             anti_aliasing_revision,
             anti_aliasing_changed,
             anti_aliasing: commit_anti_aliasing.as_ref(),
+            taa_revision,
+            taa_changed,
+            taa: commit_taa.as_ref(),
+            hiz_revision,
+            hiz_changed,
+            hiz: commit_hiz.as_ref(),
+            ssr_revision,
+            ssr_changed,
+            ssr: commit_ssr.as_ref(),
+            sh9_revision,
+            sh9_changed,
+            sh9_volumes: &commit_sh9_volumes,
+            scene_snapshot_revision,
+            scene_snapshot_changed,
+            scene_snapshot: commit_scene_snapshot.as_ref(),
+            sky_ibl_params: commit_sky_ibl_params,
             camera_layer_mask_revision,
             camera_layer_mask_changed,
             camera_layer_mask: commit_camera_layer_mask,
@@ -715,11 +915,17 @@ impl ViewportBridge {
             gtao_pushed: gtao_changed,
             height_fog_pushed: height_fog_changed,
             anti_aliasing_pushed: anti_aliasing_changed,
+            taa_pushed: taa_changed,
+            hiz_pushed: hiz_changed,
+            ssr_pushed: ssr_changed,
+            sh9_pushed: sh9_changed,
+            scene_snapshot_pushed: scene_snapshot_changed,
             camera_layer_mask_pushed: camera_layer_mask_changed,
             pushed_instance_count: instances_snapshot.len(),
             pushed_skin_matrix_count: if skin_changed { skin_slice.len() } else { 0 },
             pushed_point_light_count: commit_point_lights.len(),
             pushed_spot_light_count: commit_spot_lights.len(),
+            pushed_sh9_volume_count: commit_sh9_volumes.len(),
         }
     }
 
@@ -843,6 +1049,83 @@ impl ViewportBridge {
         *r2 = RetainedR2RenderState::default();
     }
 
+    pub fn sync_r4_from_retained(&self, retained: &RetainedRenderWorld) -> bool {
+        let mut cursor = lock_cursor(&self.incremental_cursor);
+        let taa_rev = retained.taa_revision();
+        let hiz_rev = retained.hiz_revision();
+        let ssr_rev = retained.ssr_revision();
+        let sh9_rev = retained.sh9_revision();
+        let scene_snapshot_rev = retained.scene_snapshot_revision();
+        let sky_rev = retained.sky_revision();
+
+        let taa_changed = cursor.last_taa_revision != Some(taa_rev)
+            && (taa_rev > 0 || cursor.last_taa_revision.is_some());
+        let hiz_changed = cursor.last_hiz_revision != Some(hiz_rev)
+            && (hiz_rev > 0 || cursor.last_hiz_revision.is_some());
+        let ssr_changed = cursor.last_ssr_revision != Some(ssr_rev)
+            && (ssr_rev > 0 || cursor.last_ssr_revision.is_some());
+        let sh9_changed = cursor.last_sh9_revision != Some(sh9_rev)
+            && (sh9_rev > 0 || cursor.last_sh9_revision.is_some());
+        let scene_snapshot_changed = cursor.last_scene_snapshot_revision
+            != Some(scene_snapshot_rev)
+            && (scene_snapshot_rev > 0 || cursor.last_scene_snapshot_revision.is_some());
+
+        let mut r4 = lock_r4_state(&self.r4_state);
+        let sky_ibl_changed =
+            r4.sky_revision != sky_rev && (sky_rev > 0 || r4.sky_ibl_params.is_some());
+
+        if !taa_changed
+            && !hiz_changed
+            && !ssr_changed
+            && !sh9_changed
+            && !scene_snapshot_changed
+            && !sky_ibl_changed
+        {
+            return false;
+        }
+
+        if taa_changed {
+            r4.taa = retained.active_taa().cloned();
+            r4.taa_revision = taa_rev;
+            cursor.last_taa_revision = Some(taa_rev);
+        }
+        if hiz_changed {
+            r4.hiz = retained.active_hiz().cloned();
+            r4.hiz_revision = hiz_rev;
+            cursor.last_hiz_revision = Some(hiz_rev);
+        }
+        if ssr_changed {
+            r4.ssr = retained.active_ssr().cloned();
+            r4.ssr_revision = ssr_rev;
+            cursor.last_ssr_revision = Some(ssr_rev);
+        }
+        if sh9_changed {
+            r4.sh9_volumes = retained.active_sh9_volumes();
+            r4.sh9_revision = sh9_rev;
+            cursor.last_sh9_revision = Some(sh9_rev);
+        }
+        if scene_snapshot_changed {
+            r4.scene_snapshot = retained.active_scene_snapshot().cloned();
+            r4.scene_snapshot_revision = scene_snapshot_rev;
+            cursor.last_scene_snapshot_revision = Some(scene_snapshot_rev);
+        }
+        if sky_ibl_changed {
+            r4.sky_ibl_params = retained.active_sky_ibl_params();
+            r4.sky_revision = sky_rev;
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn r4_state(&self) -> RetainedR4RenderState {
+        lock_r4_state(&self.r4_state).clone()
+    }
+
+    pub fn clear_r4_state(&self) {
+        let mut r4 = lock_r4_state(&self.r4_state);
+        *r4 = RetainedR4RenderState::default();
+    }
+
     pub fn reset_incremental_cursor(&self) {
         let mut cursor = lock_cursor(&self.incremental_cursor);
         *cursor = ViewportIncrementalCursor::default();
@@ -939,6 +1222,21 @@ impl ViewportBridge {
 
     pub fn capture_pass_snapshot(&self, target: PassCaptureTarget) -> RenderResult<u64> {
         self.controller.capture_pass_snapshot(target)
+    }
+
+    #[must_use]
+    pub fn poll_captured_snapshots(&self) -> Vec<PassCaptureSnapshot> {
+        self.controller.poll_captured_snapshots()
+    }
+
+    #[must_use]
+    pub fn last_captured_snapshot(&self) -> Option<PassCaptureSnapshot> {
+        self.controller.last_captured_snapshot()
+    }
+
+    #[must_use]
+    pub fn pending_capture_count(&self) -> usize {
+        self.controller.pending_capture_count()
     }
 
     pub fn set_debug_layer_visibility_mask(&self, mask: RenderLayerMask) {

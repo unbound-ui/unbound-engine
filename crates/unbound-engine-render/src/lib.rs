@@ -63,9 +63,12 @@ pub use plugin::{RenderExtractPlugin, render_extract_system, reset_render_resour
 pub use retained::{
     AntiAliasingSettings, AntiAliasingSettingsComponent, BloomSettingsComponent,
     DirectionalLightComponent, GtaoSettings, GtaoSettingsComponent, HeightFogSettings,
-    HeightFogSettingsComponent, PointLightComponent, RenderExtractStats, RenderMaterialOverride,
-    RenderMesh, RenderSkinning, RetainedR1RenderState, RetainedR2RenderState, RetainedRenderWorld,
-    SkinMatrixPalette, SkyAtmosphereComponent, SpotLightComponent,
+    HeightFogSettingsComponent, HiZPyramidSettings, HiZPyramidSettingsComponent,
+    PointLightComponent, RenderExtractStats, RenderMaterialOverride, RenderMesh, RenderSkinning,
+    RetainedR1RenderState, RetainedR2RenderState, RetainedR4RenderState, RetainedRenderWorld,
+    SceneSnapshotSettings, SceneSnapshotSettingsComponent, Sh9IrradianceVolume,
+    Sh9IrradianceVolumeComponent, SkinMatrixPalette, SkyAtmosphereComponent, SpotLightComponent,
+    SsrSettings, SsrSettingsComponent, TaaSettings, TaaSettingsComponent,
 };
 pub use shadow_cascades::{
     CsmCameraInput, CsmCascadeSet, CsmConfig, MAX_SHADOW_CASCADES, ShadowCascade,
@@ -100,7 +103,22 @@ pub use unbound_3d_pipelines::passes::csm_shadow::{
     MAX_CSM_CASCADES, compute_csm_atlas_tiles, compute_csm_cascades_with_aspect,
 };
 pub use unbound_3d_pipelines::passes::{
-    SkyAtmosphereConfig, SkyAtmosphereOutputs, SkyAtmospherePart, evaluate_sky_radiance,
+    DEFAULT_SSR_EDGE_FADE, DEFAULT_SSR_MAX_DISTANCE, DEFAULT_SSR_ROUGHNESS_FADE_END,
+    DEFAULT_SSR_ROUGHNESS_FADE_START, DEFAULT_SSR_THICKNESS, DEFAULT_TAA_CLAMP_MAX_LUMA,
+    DEFAULT_TAA_HISTORY_BLEND_MAX, DEFAULT_TAA_HISTORY_MIP_LEVELS, DEFAULT_TAA_VARIANCE_CLIP_GAMMA,
+    HIZ_WORKGROUP_SIZE, HiZPyramidConfig, HiZPyramidOutputs, HiZPyramidPart,
+    MAX_TAA_HISTORY_MIP_LEVELS, MAX_TAA_VARIANCE_CLIP_GAMMA, MIN_TAA_VARIANCE_CLIP_GAMMA,
+    SSR_WORKGROUP_SIZE, SkyAtmosphereConfig, SkyAtmosphereOutputs, SkyAtmospherePart, SsrConfig,
+    SsrFrameParams, SsrInputs, SsrOutputs, SsrPart, SsrTraceMode, TaaCameraMatrices,
+    TaaFrameParams, TaaJitterPeriod, TaaOutputs, TaaPart, TaaPassConfig, TaaTemporalState,
+    apply_ndc_jitter, composite_ssr_energy_conserving_cpu, compute_history_mip_extents,
+    compute_hiz_full_mip_levels, compute_hiz_mip_extents, downsample_hiz_min_cpu,
+    evaluate_sky_radiance, halton_jitter_ndc, halton_jitter_pixels, halton_radical_inverse,
+};
+pub use unbound_3d_pipelines::sh9_bake::{
+    UploadedSh9Volume, bake_sh9_probe_from_cubemap_faces, bake_sh9_probe_from_radiance_fn,
+    bake_sh9_volume_cpu, cubemap_face_dir, sample_sh9_volume_cpu, sample_sh9_volumes_multi_cpu,
+    sh9_volume_edge_weight_cpu, upload_sh9_volume,
 };
 pub use unbound_3d_pipelines::{
     AntiAliasingOutputs, AntiAliasingPart, AntiAliasingPassConfig, BloomTonemapConfig,
@@ -114,6 +132,11 @@ pub use unbound_3d_pipelines::{
     TransparentRefractionConfig, TransparentRefractionMaterialParams, TransparentRefractionOutputs,
     TransparentRefractionPart, TransparentRefractionPushConstants, compute_csm_cascades,
     compute_motion_vector_cpu, pack_dynamic_motion_instances,
+};
+pub use unbound_3d_render::sh9::{
+    GpuSh9Probe, GpuSh9VolumeDesc, MAX_SH9_VOLUME_PROBES, SH_C0, SH_C1, SH_C2_XX, SH_C2_XY,
+    SH_C2_ZZ, SH9_VOLUME_FLAG_ENABLED, SH9_VOLUME_FLAG_WRAP_FALLBACK_SKY, Sh9VolumeDescInput,
+    Sh9VolumeValidationError,
 };
 pub use unbound_3d_render::{
     BindlessBufferHandle, BindlessResourcePool, BindlessSamplerHandle, BindlessTextureHandle,
