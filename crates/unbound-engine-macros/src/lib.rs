@@ -84,6 +84,127 @@ struct FieldAttrList {
 const ALLOWED_FIELD_ATTRS: &str =
     "min, max, step, read_only, readonly, skip, label, group, tooltip";
 
+const FIELD_ATTR_CANDIDATES: &[&str] = &[
+    "min",
+    "max",
+    "step",
+    "read_only",
+    "readonly",
+    "skip",
+    "label",
+    "group",
+    "tooltip",
+];
+
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let a_len = a_chars.len();
+    let b_len = b_chars.len();
+
+    if a_len == 0 {
+        return b_len;
+    }
+    if b_len == 0 {
+        return a_len;
+    }
+
+    let mut matrix = vec![vec![0usize; b_len + 1]; a_len + 1];
+    for (i, row) in matrix.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in matrix[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+
+    for i in 1..=a_len {
+        for j in 1..=b_len {
+            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
+            let mut best = (matrix[i - 1][j] + 1)
+                .min(matrix[i][j - 1] + 1)
+                .min(matrix[i - 1][j - 1] + cost);
+            if i > 1
+                && j > 1
+                && a_chars[i - 1] == b_chars[j - 2]
+                && a_chars[i - 2] == b_chars[j - 1]
+            {
+                best = best.min(matrix[i - 2][j - 2] + 1);
+            }
+            matrix[i][j] = best;
+        }
+    }
+
+    matrix[a_len][b_len]
+}
+
+fn suggest_field_attr(key: &str) -> Option<&'static str> {
+    let normalized = key.to_ascii_lowercase();
+    match normalized.as_str() {
+        "minimum" | "lower" | "min_value" => return Some("min"),
+        "maximum" | "upper" | "max_value" => return Some("max"),
+        "steps" | "increment" | "stride" => return Some("step"),
+        "read_only" | "readonly" | "immutable" | "const" => return Some("read_only"),
+        "ignore" | "hidden" | "hide" | "omit" => return Some("skip"),
+        "name" | "title" | "display" | "display_name" => return Some("label"),
+        "category" | "section" => return Some("group"),
+        "tool_tip" | "desc" | "description" | "hint" | "help" => return Some("tooltip"),
+        _ => {}
+    }
+
+    let max_dist = if normalized.len() <= 3 { 1 } else { 2 };
+    let mut best: Option<(&'static str, usize)> = None;
+    for &candidate in FIELD_ATTR_CANDIDATES {
+        let dist = damerau_levenshtein(&normalized, candidate);
+        if dist <= max_dist && best.is_none_or(|(_, best_dist)| dist < best_dist) {
+            best = Some((candidate, dist));
+        }
+    }
+    best.map(|(candidate, _)| candidate)
+}
+
+fn suggest_container_attr(key: &str) -> Option<&'static str> {
+    let normalized = key.to_ascii_lowercase();
+    match normalized.as_str() {
+        "crate_path" | "core_path" | "core" | "path" => return Some("crate"),
+        _ => {}
+    }
+    if damerau_levenshtein(&normalized, "crate") <= 2 {
+        Some("crate")
+    } else {
+        None
+    }
+}
+
+fn combine_error(acc: &mut Option<Error>, err: Error) {
+    match acc {
+        Some(existing) => existing.combine(err),
+        None => *acc = Some(err),
+    }
+}
+
+fn parse_numeric_attr_value(
+    input: ParseStream<'_>,
+    key: &str,
+    example: &str,
+    key_span: Span,
+) -> syn::Result<(f64, Span)> {
+    if !input.peek(Token![=]) {
+        return Err(Error::new(
+            key_span,
+            format!("`{key}` in #[inspect(...)] requires a value, e.g. `{key} = {example}`"),
+        ));
+    }
+    let eq: Token![=] = input.parse()?;
+    if input.is_empty() || input.peek(Token![,]) {
+        return Err(Error::new(
+            eq.span(),
+            format!("expected numeric literal for `{key}` in #[inspect(...)]"),
+        ));
+    }
+    let (value, val_span) = parse_signed_number(input)?;
+    Ok((normalize_zero(value), val_span))
+}
+
 fn parse_string_attr_value(
     input: ParseStream<'_>,
     key: &str,
@@ -95,7 +216,13 @@ fn parse_string_attr_value(
             format!("`{key}` in #[inspect(...)] requires a string literal, e.g. `{key} = \"...\"`"),
         ));
     }
-    let _: Token![=] = input.parse()?;
+    let eq: Token![=] = input.parse()?;
+    if input.is_empty() || input.peek(Token![,]) {
+        return Err(Error::new(
+            eq.span(),
+            format!("expected string literal for `{key}` in #[inspect(...)]"),
+        ));
+    }
     let lit: LitStr = input.parse().map_err(|_| {
         Error::new(
             input.span(),
@@ -128,46 +255,28 @@ impl Parse for FieldAttrList {
             let key = ident.to_string();
             match key.as_str() {
                 "min" => {
-                    if !input.peek(Token![=]) {
-                        return Err(Error::new(
-                            ident.span(),
-                            "`min` in #[inspect(...)] requires a value, e.g. `min = 0.0`",
-                        ));
-                    }
-                    let _: Token![=] = input.parse()?;
-                    let (value, val_span) = parse_signed_number(input)?;
+                    let (value, val_span) =
+                        parse_numeric_attr_value(input, "min", "0.0", ident.span())?;
                     items.push(FieldAttrItem::Min {
-                        value: normalize_zero(value),
+                        value,
                         key_span: ident.span(),
                         val_span,
                     });
                 }
                 "max" => {
-                    if !input.peek(Token![=]) {
-                        return Err(Error::new(
-                            ident.span(),
-                            "`max` in #[inspect(...)] requires a value, e.g. `max = 100.0`",
-                        ));
-                    }
-                    let _: Token![=] = input.parse()?;
-                    let (value, val_span) = parse_signed_number(input)?;
+                    let (value, val_span) =
+                        parse_numeric_attr_value(input, "max", "100.0", ident.span())?;
                     items.push(FieldAttrItem::Max {
-                        value: normalize_zero(value),
+                        value,
                         key_span: ident.span(),
                         val_span,
                     });
                 }
                 "step" => {
-                    if !input.peek(Token![=]) {
-                        return Err(Error::new(
-                            ident.span(),
-                            "`step` in #[inspect(...)] requires a value, e.g. `step = 0.5`",
-                        ));
-                    }
-                    let _: Token![=] = input.parse()?;
-                    let (value, val_span) = parse_signed_number(input)?;
+                    let (value, val_span) =
+                        parse_numeric_attr_value(input, "step", "0.5", ident.span())?;
                     items.push(FieldAttrItem::Step {
-                        value: normalize_zero(value),
+                        value,
                         key_span: ident.span(),
                         val_span,
                     });
@@ -232,12 +341,20 @@ impl Parse for FieldAttrList {
                     items.push(FieldAttrItem::Skip(ident.span()));
                 }
                 _ => {
-                    return Err(Error::new(
-                        ident.span(),
+                    let msg = if key == "crate" {
+                        format!(
+                            "unknown #[inspect(...)] field attribute `crate`; `crate = \"...\"` is only valid as a container attribute on the struct or enum; expected one of: {ALLOWED_FIELD_ATTRS}"
+                        )
+                    } else if let Some(suggestion) = suggest_field_attr(&key) {
+                        format!(
+                            "unknown #[inspect(...)] field attribute `{key}`; did you mean `{suggestion}`? expected one of: {ALLOWED_FIELD_ATTRS}"
+                        )
+                    } else {
                         format!(
                             "unknown #[inspect(...)] field attribute `{key}`; expected one of: {ALLOWED_FIELD_ATTRS}"
-                        ),
-                    ));
+                        )
+                    };
+                    return Err(Error::new(ident.span(), msg));
                 }
             }
             if input.peek(Token![,]) {
@@ -273,7 +390,13 @@ impl Parse for ContainerAttrItem {
                     "container attribute `crate` requires a string path, e.g. `crate = \"path::to::core\"`",
                 ));
             }
-            let _: Token![=] = input.parse()?;
+            let eq: Token![=] = input.parse()?;
+            if input.is_empty() || input.peek(Token![,]) {
+                return Err(Error::new(
+                    eq.span(),
+                    "container attribute `crate` requires a string path, e.g. `crate = \"path::to::core\"`",
+                ));
+            }
             let lit: LitStr = input.parse()?;
             if lit.value().trim().is_empty() {
                 return Err(Error::new_spanned(
@@ -311,12 +434,21 @@ impl Parse for ContainerAttrItem {
             return Ok(Self { core_path });
         }
         if let Ok(ident) = Ident::parse_any(input) {
-            return Err(Error::new(
-                ident.span(),
+            let key = ident.to_string();
+            let msg = if FIELD_ATTR_CANDIDATES.contains(&key.as_str()) {
+                format!(
+                    "unknown container #[inspect(...)] attribute `{ident}`; `{key}` is a field attribute and must be placed on a field rather than the container; expected `crate = \"...\"`"
+                )
+            } else if let Some(suggestion) = suggest_container_attr(&key) {
+                format!(
+                    "unknown container #[inspect(...)] attribute `{ident}`; did you mean `{suggestion}`? expected `crate = \"...\"`"
+                )
+            } else {
                 format!(
                     "unknown container #[inspect(...)] attribute `{ident}`; expected `crate = \"...\"`"
-                ),
-            ));
+                )
+            };
+            return Err(Error::new(ident.span(), msg));
         }
         Err(Error::new(
             input.span(),
@@ -399,6 +531,22 @@ fn parse_container_config(attrs: &[Attribute]) -> syn::Result<ContainerConfig> {
         seen_crate = true;
     }
     Ok(cfg)
+}
+
+fn reject_variant_inspect_attrs(attrs: &[Attribute]) -> Option<Error> {
+    let mut combined = None;
+    for attr in attrs {
+        if attr.path().is_ident("inspect") {
+            combine_error(
+                &mut combined,
+                Error::new_spanned(
+                    attr,
+                    "#[inspect(...)] is not supported on enum variants; place #[inspect(...)] on the enum container (`crate = \"...\"`) or on individual variant fields",
+                ),
+            );
+        }
+    }
+    combined
 }
 
 fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
@@ -812,11 +960,12 @@ fn expand_struct(
         Fields::Unnamed(fields) => {
             return Err(Error::new_spanned(
                 fields,
-                "#[derive(Inspectable)] only supports structs with named fields or unit structs",
+                "#[derive(Inspectable)] only supports structs with named fields or unit structs; use named fields or an enum tuple variant instead",
             ));
         }
     };
 
+    let mut errors: Option<Error> = None;
     let mut meta_entries = Vec::new();
     let mut ui_meta_entries = Vec::new();
     let mut get_arms = Vec::new();
@@ -827,7 +976,13 @@ fn expand_struct(
     let value_ident = format_ident!("value");
 
     for field in named_fields {
-        let cfg = parse_field_config(&field.attrs)?;
+        let cfg = match parse_field_config(&field.attrs) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                combine_error(&mut errors, err);
+                continue;
+            }
+        };
         if cfg.skip.is_some() {
             continue;
         }
@@ -893,6 +1048,10 @@ fn expand_struct(
                 }
             });
         }
+    }
+
+    if let Some(err) = errors {
+        return Err(err);
     }
 
     let mut generics = input.generics.clone();
@@ -1028,6 +1187,7 @@ fn expand_enum(
     let enum_ident = &input.ident;
     let enum_name_str = unraw_ident(enum_ident);
 
+    let mut errors: Option<Error> = None;
     let mut variant_meta_entries = Vec::new();
     let mut active_variant_arms = Vec::new();
     let mut field_metas_arms = Vec::new();
@@ -1043,6 +1203,10 @@ fn expand_enum(
     let field_val_ident = format_ident!("__field_val");
 
     for variant in &data_enum.variants {
+        if let Some(err) = reject_variant_inspect_attrs(&variant.attrs) {
+            combine_error(&mut errors, err);
+        }
+
         let variant_ident = &variant.ident;
         let variant_name = unraw_ident(variant_ident);
         let variant_cfg_attrs = collect_cfg_attrs(&variant.attrs);
@@ -1055,7 +1219,13 @@ fn expand_enum(
             Fields::Unit => {}
             Fields::Unnamed(unnamed) => {
                 for (idx, field) in unnamed.unnamed.iter().enumerate() {
-                    let cfg = parse_field_config(&field.attrs)?;
+                    let cfg = match parse_field_config(&field.attrs) {
+                        Ok(cfg) => cfg,
+                        Err(err) => {
+                            combine_error(&mut errors, err);
+                            continue;
+                        }
+                    };
                     let skipped = cfg.skip.is_some();
                     let field_name = idx.to_string();
                     let field_ty = &field.ty;
@@ -1097,7 +1267,13 @@ fn expand_enum(
             }
             Fields::Named(named) => {
                 for (idx, field) in named.named.iter().enumerate() {
-                    let cfg = parse_field_config(&field.attrs)?;
+                    let cfg = match parse_field_config(&field.attrs) {
+                        Ok(cfg) => cfg,
+                        Err(err) => {
+                            combine_error(&mut errors, err);
+                            continue;
+                        }
+                    };
                     let skipped = cfg.skip.is_some();
                     let member_ident = field
                         .ident
@@ -1447,6 +1623,10 @@ fn expand_enum(
         });
     }
 
+    if let Some(err) = errors {
+        return Err(err);
+    }
+
     let mut generics = input.generics.clone();
     add_generic_bounds(
         &mut generics,
@@ -1748,6 +1928,16 @@ mod tests {
         err.to_string()
     }
 
+    fn expand_all_errs(input: &DeriveInput) -> Vec<String> {
+        let err = expand_inspectable(input).expect_err("expected macro expansion to fail");
+        let compile_err = err.to_compile_error().to_string();
+        assert!(
+            compile_err.contains("compile_error"),
+            "error should lower to compile_error!: {compile_err}"
+        );
+        err.into_iter().map(|e| e.to_string()).collect()
+    }
+
     #[test]
     fn expansion_is_deterministic_across_repeated_invocations() {
         let input: DeriveInput = parse_quote! {
@@ -2040,7 +2230,9 @@ mod tests {
                 x: i32,
             }
         };
-        assert!(expand_err(&keyword_key).contains("unknown #[inspect(...)] field attribute"));
+        let keyword_err = expand_err(&keyword_key);
+        assert!(keyword_err.contains("unknown #[inspect(...)] field attribute `crate`"));
+        assert!(keyword_err.contains("container attribute"));
 
         let missing_min_val: DeriveInput = parse_quote! {
             struct S {
@@ -2508,6 +2700,180 @@ mod tests {
             expand_err(&generic_tuple)
                 .contains("only supports structs with named fields or unit structs")
         );
+    }
+
+    #[test]
+    fn unknown_attribute_typos_and_aliases_suggest_closest_valid_key() {
+        let field_cases: [(&str, DeriveInput, &str); 11] = [
+            (
+                "camelCase readOnly",
+                parse_quote! { struct S { #[inspect(readOnly)] x: i32 } },
+                "did you mean `read_only`?",
+            ),
+            (
+                "transposed lable",
+                parse_quote! { struct S { #[inspect(lable = "HP")] x: f32 } },
+                "did you mean `label`?",
+            ),
+            (
+                "typo grup",
+                parse_quote! { struct S { #[inspect(grup = "Core")] x: f32 } },
+                "did you mean `group`?",
+            ),
+            (
+                "snake tool_tip",
+                parse_quote! { struct S { #[inspect(tool_tip = "Info")] x: f32 } },
+                "did you mean `tooltip`?",
+            ),
+            (
+                "typo skp",
+                parse_quote! { struct S { #[inspect(skp)] x: i32 } },
+                "did you mean `skip`?",
+            ),
+            (
+                "plural steps",
+                parse_quote! { struct S { #[inspect(steps = 0.5)] x: f32 } },
+                "did you mean `step`?",
+            ),
+            (
+                "alias minimum",
+                parse_quote! { struct S { #[inspect(minimum = 0.0)] x: f32 } },
+                "did you mean `min`?",
+            ),
+            (
+                "alias maximum",
+                parse_quote! { struct S { #[inspect(maximum = 10.0)] x: f32 } },
+                "did you mean `max`?",
+            ),
+            (
+                "alias category",
+                parse_quote! { struct S { #[inspect(category = "Stats")] x: f32 } },
+                "did you mean `group`?",
+            ),
+            (
+                "alias hidden",
+                parse_quote! { struct S { #[inspect(hidden)] x: i32 } },
+                "did you mean `skip`?",
+            ),
+            (
+                "typo toltip",
+                parse_quote! { struct S { #[inspect(toltip = "Help")] x: f32 } },
+                "did you mean `tooltip`?",
+            ),
+        ];
+
+        for (label, input, expected) in field_cases {
+            let err = expand_err(&input);
+            assert!(
+                err.contains(expected),
+                "case `{label}` expected `{expected}`, got `{err}`"
+            );
+        }
+
+        let unrelated: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(zzzzz = 1)]
+                x: i32,
+            }
+        };
+        assert!(!expand_err(&unrelated).contains("did you mean"));
+
+        let container_typo: DeriveInput = parse_quote! {
+            #[inspect(crat = "crate")]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&container_typo).contains("did you mean `crate`?"));
+
+        let container_alias: DeriveInput = parse_quote! {
+            #[inspect(crate_path = "crate")]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&container_alias).contains("did you mean `crate`?"));
+
+        let field_attr_on_container: DeriveInput = parse_quote! {
+            #[inspect(skip)]
+            struct S { x: i32 }
+        };
+        let field_on_container_err = expand_err(&field_attr_on_container);
+        assert!(field_on_container_err.contains("is a field attribute"));
+    }
+
+    #[test]
+    fn enum_variant_level_inspect_attrs_and_missing_values_after_eq_fail_cleanly() {
+        let variant_attr: DeriveInput = parse_quote! {
+            enum State {
+                #[inspect(skip)]
+                Hidden,
+                Active(f32),
+            }
+        };
+        assert!(expand_err(&variant_attr).contains("not supported on enum variants"));
+
+        let empty_min_eq: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min =)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&empty_min_eq).contains("expected numeric literal for `min`"));
+
+        let empty_min_before_comma: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min =, max = 10.0)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&empty_min_before_comma).contains("expected numeric literal for `min`"));
+
+        let empty_label_eq: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(label =)]
+                x: f32,
+            }
+        };
+        assert!(expand_err(&empty_label_eq).contains("expected string literal for `label`"));
+
+        let empty_crate_eq: DeriveInput = parse_quote! {
+            #[inspect(crate =)]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&empty_crate_eq).contains("requires a string path"));
+    }
+
+    #[test]
+    fn multi_field_and_multi_variant_errors_are_aggregated_in_single_pass() {
+        let bad_struct: DeriveInput = parse_quote! {
+            struct BadStruct {
+                #[inspect(min = 10.0, max = 2.0)]
+                a: f32,
+                #[inspect(step = 0.0)]
+                b: f32,
+                #[inspect(lable = "C")]
+                c: i32,
+            }
+        };
+        let struct_errs = expand_all_errs(&bad_struct);
+        assert_eq!(struct_errs.len(), 3);
+        assert!(struct_errs[0].contains("must not exceed"));
+        assert!(struct_errs[1].contains("finite positive number"));
+        assert!(struct_errs[2].contains("did you mean `label`?"));
+
+        let bad_enum: DeriveInput = parse_quote! {
+            enum BadEnum {
+                #[inspect(skip)]
+                Unit,
+                Tuple(#[inspect(step = -1.0)] f32),
+                Named {
+                    #[inspect(min = 5.0, max = 1.0)]
+                    value: f32,
+                },
+            }
+        };
+        let enum_errs = expand_all_errs(&bad_enum);
+        assert_eq!(enum_errs.len(), 3);
+        assert!(enum_errs[0].contains("not supported on enum variants"));
+        assert!(enum_errs[1].contains("finite positive number"));
+        assert!(enum_errs[2].contains("must not exceed"));
     }
 
     #[test]
