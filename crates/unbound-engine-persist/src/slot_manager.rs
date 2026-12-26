@@ -6,18 +6,18 @@ use std::path::{Component, Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::canonical_ron::to_canonical_ron;
+use crate::canonical_ron::{to_canonical_ron, verify_ron_roundtrip_stability};
 use crate::envelope::{
-    EnvelopeIntegrityReport, SlotPreview, compute_content_digest, verify_envelope_integrity,
+    EnvelopeIntegrityReport, PayloadEncoding, SlotPreview, compute_content_digest,
+    verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
 use crate::index::{
-    DEFAULT_DEVICE_ID, IndexLoadOutcome, IndexLoadSource, SaveIndexDocument, SaveSlotIndexEntry,
-    apply_incremental_remove_unlocked, apply_incremental_upsert_unlocked,
-    build_index_document_from_disk, index_backup_path_for, index_path_for,
-    is_index_in_sync_with_disk, read_index_with_backup, write_index_atomic,
+    IndexLoadOutcome, IndexLoadSource, IndexSlotHealth, SaveIndexDocument, SaveSlotIndexEntry,
+    index_backup_path_for, index_path_for, is_index_in_sync_with_disk, read_index_with_backup,
+    write_index_atomic,
 };
-use crate::save::{LoadedSave, MigrationReport, SaveCodec, TransactionalSaveMigrator};
+use crate::save::{LoadedSave, MigrationReport, SaveCodec};
 use crate::storage::{
     AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, PRIMARY_BACKUP_FILE_SUFFIX,
     ReadSource, SECONDARY_BACKUP_FILE_SUFFIX, SaveDirLock, atomic_write_with_backup,
@@ -38,8 +38,6 @@ pub const MIGRATIONS_ARCHIVE_DIR_NAME: &str = "migrations";
 pub const SLOT_MIGRATED_FROM_TAG: &str = "unbound.migrated_from";
 
 pub const SLOT_MIGRATION_PATH_TAG: &str = "unbound.migration_path";
-
-pub const SLOT_ACTIVE_MODS_DIGEST_TAG: &str = "unbound.active_mods_digest";
 
 pub const MAX_QUARANTINE_FILES: usize = 16;
 
@@ -70,7 +68,7 @@ impl SaveSlotKind {
         }
     }
 
-    pub(crate) fn from_tag_value(value: Option<&str>) -> Self {
+    fn from_tag_value(value: Option<&str>) -> Self {
         match value {
             Some(SLOT_KIND_AUTOSAVE_VALUE) => Self::Autosave,
             Some(SLOT_KIND_QUICKSAVE_VALUE) => Self::Quicksave,
@@ -263,16 +261,6 @@ impl SlotRecoveryAdvice {
     #[must_use]
     pub fn has_alternatives(&self) -> bool {
         !self.healthy_alternatives.is_empty()
-    }
-
-    #[must_use]
-    pub fn recommended_autosave(&self) -> Option<&SaveSlotMeta> {
-        self.healthy_autosaves.first()
-    }
-
-    #[must_use]
-    pub fn recommended_alternative(&self) -> Option<&SaveSlotMeta> {
-        self.healthy_alternatives.first()
     }
 }
 
@@ -511,7 +499,7 @@ impl SaveSlotManager {
         if candidate_next > self.next_logical_version {
             self.next_logical_version = candidate_next;
         }
-        self.upsert_slot_index_unlocked(slot)?;
+        self.refresh_index_unlocked()?;
         Ok(report)
     }
 
@@ -545,7 +533,7 @@ impl SaveSlotManager {
         remove_if_exists(&temp_path_for(&primary_backup_alias))?;
         remove_if_exists(&temp_path_for(&secondary_backup))?;
         if self.index_path().exists() {
-            self.remove_slot_index_unlocked(slot)?;
+            self.refresh_index_unlocked()?;
         }
         Ok(())
     }
@@ -699,7 +687,7 @@ impl SaveSlotManager {
                 second_digest: encode_digest_hex(&verified_primary.content_digest),
             });
         }
-        self.upsert_slot_index_unlocked(slot)?;
+        self.refresh_index_unlocked()?;
 
         let heal_report = SlotHealReport {
             slot_name: slot.to_owned(),
@@ -843,7 +831,7 @@ impl SaveSlotManager {
                 second_digest: encode_digest_hex(&verified_primary.content_digest),
             });
         }
-        self.upsert_slot_index_unlocked(slot)?;
+        self.refresh_index_unlocked()?;
         Ok(SlotHealReport {
             slot_name: slot.to_owned(),
             healed_from,
@@ -861,7 +849,129 @@ impl SaveSlotManager {
     where
         T: Serialize + DeserializeOwned + PartialEq,
     {
-        TransactionalSaveMigrator::new(codec).migrate_slot(self, slot)
+        let primary = self.primary_path(slot)?;
+        let backup = self.backup_path(slot)?;
+        let primary_backup_alias = self.primary_backup_alias_path(slot)?;
+        let secondary_backup = self.secondary_backup_path(slot)?;
+
+        let primary_attempt = fs::read(&primary)
+            .map_err(|err| PersistError::io("read", &primary, err))
+            .and_then(|bytes| {
+                let (loaded, report) = codec.decode_with_report(&bytes)?;
+                Ok((bytes, loaded, report))
+            });
+
+        let (source, raw_bytes, loaded, migration_report) = match primary_attempt {
+            Ok((bytes, loaded, report)) => (ReadSource::Primary, bytes, loaded, report),
+            Err(err) if is_non_fallback_schema_error(&err) => return Err(err),
+            Err(primary_err) => {
+                let mut last_backup_err = None;
+                let mut recovered = None;
+                for candidate in [backup, primary_backup_alias, secondary_backup] {
+                    if !candidate.exists() {
+                        continue;
+                    }
+                    let attempt = fs::read(&candidate)
+                        .map_err(|err| PersistError::io("read", &candidate, err))
+                        .and_then(|bytes| {
+                            let (loaded, report) = codec.decode_with_report(&bytes)?;
+                            Ok((bytes, loaded, report))
+                        });
+                    match attempt {
+                        Ok((bytes, loaded, report)) => {
+                            recovered = Some((ReadSource::BackupFallback, bytes, loaded, report));
+                            break;
+                        }
+                        Err(err) if is_non_fallback_schema_error(&err) => return Err(err),
+                        Err(backup_err) => {
+                            last_backup_err = Some(backup_err);
+                        }
+                    }
+                }
+                match recovered {
+                    Some(found) => found,
+                    None => match last_backup_err {
+                        Some(backup_err) => {
+                            return Err(PersistError::BackupFallbackFailed {
+                                primary: Box::new(primary_err),
+                                backup: Box::new(backup_err),
+                            });
+                        }
+                        None => return Err(primary_err),
+                    },
+                }
+            }
+        };
+
+        let from_version = loaded.header.schema_version;
+        let target_version = codec.current_version();
+        if loaded.migrated_from.is_none() {
+            return Ok(TransactionalMigrationReport {
+                slot_name: slot.to_owned(),
+                from_version,
+                target_version,
+                migration_report,
+                archive_path: None,
+                write_report: None,
+                source,
+            });
+        }
+
+        if loaded.header.encoding == PayloadEncoding::Ron {
+            let _ = verify_ron_roundtrip_stability(&loaded.data, "transactional_migrated_save")?;
+        }
+        let mut upgraded_preview = loaded.header.preview.clone();
+        upgraded_preview.tags.insert(
+            String::from(SLOT_MIGRATED_FROM_TAG),
+            from_version.to_string(),
+        );
+        let rendered_path = migration_report
+            .version_path
+            .iter()
+            .map(|version| format!("v{version}"))
+            .collect::<Vec<_>>()
+            .join("->");
+        upgraded_preview
+            .tags
+            .insert(String::from(SLOT_MIGRATION_PATH_TAG), rendered_path);
+
+        let upgraded_bytes = codec.encode_with(
+            &loaded.data,
+            &upgraded_preview,
+            loaded.header.encoding,
+            loaded.header.checksum_kind,
+        )?;
+        let expected_upgraded = verify_envelope_integrity(&upgraded_bytes)?;
+
+        let _lock = self.acquire_write_lock()?;
+        let raw_digest = compute_content_digest(&raw_bytes);
+        let digest_prefix = &encode_digest_hex(&raw_digest)[..8];
+        let archive_file_name =
+            format!("{slot}.v{from_version}.{digest_prefix}{PRE_MIGRATE_FILE_SUFFIX}");
+        let archive_path = self.migrations_archive_dir().join(&archive_file_name);
+        let _ = write_verified_bytes_atomic(&archive_path, &raw_bytes)?;
+        self.prune_migration_archives(slot, &archive_file_name)?;
+
+        let write_report = atomic_write_with_backup(&primary, &upgraded_bytes)?;
+        if write_report.content_digest != expected_upgraded.content_digest {
+            return Err(PersistError::NonCanonicalOutput {
+                context: format!("transactional_migrate:{slot}"),
+                first_digest: encode_digest_hex(&expected_upgraded.content_digest),
+                second_digest: encode_digest_hex(&write_report.content_digest),
+            });
+        }
+        let _ = self.sync_logical_version()?;
+        self.refresh_index_unlocked()?;
+
+        Ok(TransactionalMigrationReport {
+            slot_name: slot.to_owned(),
+            from_version,
+            target_version,
+            migration_report,
+            archive_path: Some(archive_path),
+            write_report: Some(write_report),
+            source,
+        })
     }
 
     fn quarantine_corrupt_file_with_diag(
@@ -938,11 +1048,10 @@ impl SaveSlotManager {
         Ok(())
     }
 
-    pub(crate) fn prune_migration_archives_with_limit(
+    fn prune_migration_archives(
         &self,
         slot: &str,
         protected_archive_name: &str,
-        max_archives: usize,
     ) -> PersistResult<()> {
         let dir = self.migrations_archive_dir();
         if !dir.exists() {
@@ -961,11 +1070,10 @@ impl SaveSlotManager {
                 archives.insert(name_str.to_owned());
             }
         }
-        let limit = max_archives.max(1);
-        if archives.len() <= limit {
+        if archives.len() <= MAX_MIGRATION_ARCHIVES_PER_SLOT {
             return Ok(());
         }
-        let excess = archives.len() - limit;
+        let excess = archives.len() - MAX_MIGRATION_ARCHIVES_PER_SLOT;
         let mut removed = 0_usize;
         for name in archives {
             if removed >= excess {
@@ -1194,16 +1302,61 @@ impl SaveSlotManager {
     }
 
     fn build_index_from_disk_unlocked(&self) -> PersistResult<SaveIndexDocument> {
-        build_index_document_from_disk(&self.root, DEFAULT_DEVICE_ID, self.next_logical_version)
+        let mut doc = SaveIndexDocument::with_default_device()?;
+        let summary = self.verify_all_slots()?;
+        let mut max_version = 0_u64;
+
+        for entry in summary.entries {
+            let Some(meta) = entry.meta else {
+                continue;
+            };
+            max_version = max_version.max(meta.logical_version);
+            let backup = self.backup_path(&entry.slot_name)?;
+            let primary_backup_alias = self.primary_backup_alias_path(&entry.slot_name)?;
+            let secondary_backup = self.secondary_backup_path(&entry.slot_name)?;
+
+            let primary_backup_healthy = (backup.exists()
+                && inspect_envelope_file(&backup).is_ok())
+                || (primary_backup_alias.exists()
+                    && inspect_envelope_file(&primary_backup_alias).is_ok());
+            let secondary_backup_healthy =
+                secondary_backup.exists() && inspect_envelope_file(&secondary_backup).is_ok();
+            let backup_generations =
+                u8::from(primary_backup_healthy) + u8::from(secondary_backup_healthy);
+
+            let health = match entry.health {
+                SlotHealth::Healthy => IndexSlotHealth::Healthy,
+                SlotHealth::RecoveredViaBackup { .. } => IndexSlotHealth::RecoveredViaBackup,
+                SlotHealth::Corrupted { .. } => IndexSlotHealth::Corrupted,
+            };
+
+            let index_entry = SaveSlotIndexEntry {
+                slot_name: meta.slot_name.clone(),
+                kind: meta.kind,
+                logical_version: meta.logical_version,
+                schema_version: meta.schema_version,
+                envelope_digest_hex: meta.content_digest_hex(),
+                byte_len: meta.byte_len,
+                backup_generations,
+                active_source: meta.active_source,
+                health,
+                active_mods_digest: None,
+                preview: meta.preview,
+            };
+            doc.slots.insert(entry.slot_name, index_entry);
+        }
+
+        doc.next_logical_version = max_version
+            .saturating_add(1)
+            .max(self.next_logical_version)
+            .max(1);
+        doc.seal()?;
+        Ok(doc)
     }
 
-    pub(crate) fn upsert_slot_index_unlocked(&self, slot: &str) -> PersistResult<()> {
-        let _ = apply_incremental_upsert_unlocked(&self.root, slot, self.next_logical_version)?;
-        Ok(())
-    }
-
-    fn remove_slot_index_unlocked(&self, slot: &str) -> PersistResult<()> {
-        let _ = apply_incremental_remove_unlocked(&self.root, slot, self.next_logical_version)?;
+    fn refresh_index_unlocked(&self) -> PersistResult<()> {
+        let doc = self.build_index_from_disk_unlocked()?;
+        let _ = write_index_atomic(&self.root, &doc)?;
         Ok(())
     }
 }
@@ -1389,7 +1542,7 @@ impl AutosaveRing {
     }
 }
 
-pub(crate) const fn is_non_fallback_schema_error(err: &PersistError) -> bool {
+const fn is_non_fallback_schema_error(err: &PersistError) -> bool {
     matches!(
         err,
         PersistError::VersionTooNew { .. }
