@@ -2,10 +2,14 @@ use std::fs;
 use std::path::Path;
 
 use unbound_engine_assets::{
-    AssetError, AssetMeta, AssetServer, AssetStreamingScheduler, AssetUid, COOK_PACK_VERSION,
-    CookOptions, ScanOptions, StreamingBudgetConfig, StreamingPriority, StreamingStepReport,
-    StreamingTelemetry, UbpkEntryChangeKind, cook_directory, cook_directory_to_bytes,
-    diff_ubpk_manifests, meta_path_for, verify_ubpk_bundle, verify_ubpk_bundle_file,
+    AssetConflictKind, AssetError, AssetMeta, AssetServer, AssetStreamingScheduler, AssetUid,
+    BudgetAdmitOutcome, COOK_PACK_VERSION, CookOptions, EnqueueOutcome, MOUNT_PRIORITY_BASE,
+    MOUNT_PRIORITY_DLC, MOUNT_PRIORITY_MOD, MemoryBudgetManager, MemoryMount, MountLayerTier,
+    PriorityStreamingQueue, ReloadDebounceQueue, SLANG_SHADER_EXTENSION, ScanOptions,
+    StreamingBudgetConfig, StreamingPriority, StreamingStepReport, StreamingTelemetry,
+    UbpkEntryChangeKind, VirtualMountStack, cook_directory, cook_directory_to_bytes,
+    diff_ubpk_manifests, is_slang_shader_path, meta_path_for, verify_ubpk_bundle,
+    verify_ubpk_bundle_file,
 };
 
 fn minimal_png_bytes(width: u32, height: u32) -> Vec<u8> {
@@ -531,4 +535,341 @@ fn ubpk_diff_manifests_cross_revision_classifies_all_changes_and_rejects_corrupt
         diff_ubpk_manifests(&trailing_v1, &v2_bytes),
         Err(AssetError::InvalidCookArchive { .. })
     ));
+}
+
+#[test]
+fn e5_vfs_base_dlc_mod_three_tier_override_conflict_report_and_clean_unmount_fallback() {
+    let mut base = MemoryMount::new();
+    base.insert("config/rules.ron", b"base-rules".to_vec())
+        .expect("base rules");
+    base.insert("shaders/pbr_main.slang", b"base-slang-v1".to_vec())
+        .expect("base slang");
+    base.insert("textures/ui/title.png", b"base-title".to_vec())
+        .expect("base title");
+
+    let mut dlc = MemoryMount::new();
+    dlc.insert("config/rules.ron", b"dlc-rules".to_vec())
+        .expect("dlc rules");
+    dlc.insert("textures/ui/title.png", b"dlc-title".to_vec())
+        .expect("dlc title");
+    dlc.insert("dlc/campaign.scene.ron", b"dlc-campaign".to_vec())
+        .expect("dlc campaign");
+
+    let mut mod_a = MemoryMount::new();
+    mod_a
+        .insert("config/rules.ron", b"mod-a-rules".to_vec())
+        .expect("mod a rules");
+    mod_a
+        .insert("shaders/pbr_main.slang", b"mod-a-slang".to_vec())
+        .expect("mod a slang");
+
+    let mut mod_b = MemoryMount::new();
+    mod_b
+        .insert("config/rules.ron", b"mod-b-rules".to_vec())
+        .expect("mod b rules");
+    mod_b
+        .insert("mods/mod_b/extra.ron", b"mod-b-extra".to_vec())
+        .expect("mod b extra");
+
+    let mut mod_tie = MemoryMount::new();
+    mod_tie
+        .insert("config/rules.ron", b"mod-tie-rules".to_vec())
+        .expect("mod tie rules");
+
+    let mut base_only_ref = VirtualMountStack::new();
+    base_only_ref
+        .mount_memory_tier("base", MountLayerTier::Base, base.clone())
+        .expect("ref base");
+    let base_only_hash = base_only_ref.snapshot_blake3().expect("base hash");
+
+    let mut base_dlc_ref = VirtualMountStack::new();
+    base_dlc_ref
+        .mount_memory_tier("base", MountLayerTier::Base, base.clone())
+        .expect("ref base");
+    base_dlc_ref
+        .mount_memory_tier("dlc_01", MountLayerTier::Dlc(10), dlc.clone())
+        .expect("ref dlc");
+    let base_dlc_hash = base_dlc_ref.snapshot_blake3().expect("base+dlc hash");
+
+    let mut stack = VirtualMountStack::new();
+    stack
+        .mount_memory_tier("mod_tie", MountLayerTier::Mod(20), mod_tie)
+        .expect("mount mod_tie");
+    stack
+        .mount_memory_tier("dlc_01", MountLayerTier::Dlc(10), dlc)
+        .expect("mount dlc");
+    stack
+        .mount_memory_tier("mod_a", MountLayerTier::Mod(5), mod_a)
+        .expect("mount mod_a");
+    stack
+        .mount_memory_tier("base", MountLayerTier::Base, base)
+        .expect("mount base");
+    stack
+        .mount_memory_tier("mod_b", MountLayerTier::Mod(20), mod_b)
+        .expect("mount mod_b");
+
+    assert_eq!(MOUNT_PRIORITY_BASE, 0);
+    assert_eq!(MOUNT_PRIORITY_DLC, 50);
+    assert_eq!(MOUNT_PRIORITY_MOD, 100);
+    assert_eq!(stack.mount_tier_of("base"), Some(MountLayerTier::Base));
+    assert_eq!(stack.mount_tier_of("dlc_01"), Some(MountLayerTier::Dlc(10)));
+    assert_eq!(stack.mount_tier_of("mod_b"), Some(MountLayerTier::Mod(20)));
+
+    let resolved_rules = stack.read_resolved("config/rules.ron").expect("rules");
+    assert_eq!(resolved_rules.mount_id, "mod_tie");
+    assert_eq!(resolved_rules.bytes, b"mod-tie-rules");
+
+    let resolved_slang = stack.read_resolved("shaders/pbr_main.slang").expect("slang");
+    assert_eq!(resolved_slang.mount_id, "mod_a");
+    assert_eq!(resolved_slang.bytes, b"mod-a-slang");
+    assert!(is_slang_shader_path(&resolved_slang.path));
+    assert_eq!(SLANG_SHADER_EXTENSION, "slang");
+
+    let mut reload_queue = ReloadDebounceQueue::new(0);
+    reload_queue.enqueue(&resolved_slang.path, 1);
+    reload_queue.enqueue("config/rules.ron", 1);
+    let partitioned = reload_queue.drain_ready_partitioned(1);
+    assert_eq!(partitioned.slang_paths.len(), 1);
+    assert_eq!(
+        partitioned.asset_paths,
+        vec![String::from("config/rules.ron")]
+    );
+
+    let chain = stack
+        .resolve_layer_chain("config/rules.ron")
+        .expect("layer chain");
+    let chain_ids: Vec<&str> = chain.iter().map(|o| o.mount_id.as_str()).collect();
+    assert_eq!(chain_ids, vec!["mod_tie", "mod_b", "mod_a", "dlc_01", "base"]);
+
+    let report = stack.detect_conflicts();
+    assert_eq!(report.conflicts.len(), 3);
+    assert_eq!(report.same_priority_conflict_count, 1);
+    assert_eq!(report.mod_override_count, 2);
+    assert_eq!(report.mod_vs_mod_conflict_count, 1);
+    assert!(report.has_same_priority_conflicts());
+    assert!(
+        report
+            .to_deterministic_ron()
+            .expect("ron")
+            .contains("config/rules.ron")
+    );
+
+    let rules_conflict = report
+        .conflicts_for_path("config/rules.ron")
+        .expect("rules conflict");
+    assert_eq!(rules_conflict.kind, AssetConflictKind::SamePriorityModConflict);
+    assert_eq!(
+        rules_conflict.same_priority_contenders,
+        vec![String::from("mod_tie"), String::from("mod_b")]
+    );
+
+    let slang_conflict = report
+        .conflicts_for_path("shaders/pbr_main.slang")
+        .expect("slang conflict");
+    assert_eq!(slang_conflict.kind, AssetConflictKind::ModOverridesBase);
+
+    let title_conflict = report
+        .conflicts_for_path("textures/ui/title.png")
+        .expect("title conflict");
+    assert_eq!(title_conflict.kind, AssetConflictKind::DlcOverridesBase);
+
+    let mod_only_report = stack.detect_mod_conflicts();
+    assert_eq!(mod_only_report.conflicts.len(), 2);
+    assert!(
+        mod_only_report
+            .conflicts_for_path("textures/ui/title.png")
+            .is_none()
+    );
+
+    assert!(stack.unmount("mod_tie").is_some());
+    assert!(stack.unmount("mod_b").is_some());
+    assert!(!stack.contains("mods/mod_b/extra.ron").expect("contains"));
+    assert_eq!(
+        stack
+            .read_resolved("config/rules.ron")
+            .expect("mod_a")
+            .mount_id,
+        "mod_a"
+    );
+
+    assert!(stack.unmount("mod_a").is_some());
+    assert_eq!(
+        stack.read_resolved("config/rules.ron").expect("dlc").bytes,
+        b"dlc-rules"
+    );
+    assert_eq!(
+        stack
+            .read_resolved("shaders/pbr_main.slang")
+            .expect("base slang")
+            .bytes,
+        b"base-slang-v1"
+    );
+    assert_eq!(
+        stack.snapshot_blake3().expect("after mod unmount"),
+        base_dlc_hash
+    );
+
+    assert!(stack.unmount("dlc_01").is_some());
+    assert!(!stack.contains("dlc/campaign.scene.ron").expect("dlc removed"));
+    assert_eq!(
+        stack.read_resolved("config/rules.ron").expect("base").bytes,
+        b"base-rules"
+    );
+    assert!(stack.detect_conflicts().is_empty());
+    assert_eq!(
+        stack.snapshot_blake3().expect("after dlc unmount"),
+        base_only_hash
+    );
+}
+
+#[test]
+fn e5_memory_budget_lru_eviction_pin_protection_and_telemetry() {
+    let mut budget = MemoryBudgetManager::new(1_024);
+    let pinned_core = AssetUid::from_path("shaders/core.slang");
+    let tex_a = AssetUid::from_path("textures/a.png");
+    let tex_b = AssetUid::from_path("textures/b.png");
+    let tex_c = AssetUid::from_path("textures/c.png");
+    let huge = AssetUid::from_path("meshes/huge.glb");
+
+    assert_eq!(budget.pin(pinned_core), 1);
+    assert_eq!(
+        budget.try_admit(pinned_core, 512, 1),
+        BudgetAdmitOutcome::Admitted {
+            evicted: Vec::new(),
+            bytes_evicted: 0,
+        }
+    );
+    assert_eq!(
+        budget.try_admit(tex_a, 256, 2),
+        BudgetAdmitOutcome::Admitted {
+            evicted: Vec::new(),
+            bytes_evicted: 0,
+        }
+    );
+    assert_eq!(
+        budget.try_admit(tex_b, 256, 3),
+        BudgetAdmitOutcome::Admitted {
+            evicted: Vec::new(),
+            bytes_evicted: 0,
+        }
+    );
+
+    assert_eq!(
+        budget.try_admit(huge, 2_048, 4),
+        BudgetAdmitOutcome::Oversized
+    );
+    assert!(budget.touch(tex_a, 5));
+    assert_eq!(budget.eviction_order(), vec![tex_b, tex_a]);
+
+    assert_eq!(
+        budget.try_admit(tex_c, 300, 6),
+        BudgetAdmitOutcome::Admitted {
+            evicted: vec![tex_b, tex_a],
+            bytes_evicted: 512,
+        }
+    );
+    assert!(budget.is_resident(pinned_core));
+    assert!(budget.is_resident(tex_c));
+    assert!(!budget.is_resident(tex_a));
+    assert!(!budget.is_resident(tex_b));
+
+    assert_eq!(budget.pin(tex_c), 1);
+    let blocked = AssetUid::from_path("textures/blocked.png");
+    assert!(!budget.can_accommodate(300));
+    assert_eq!(
+        budget.try_admit(blocked, 300, 7),
+        BudgetAdmitOutcome::BlockedByPins
+    );
+    assert_eq!(budget.eviction_blocked_by_pins(), 1);
+
+    let snap = budget.snapshot();
+    assert_eq!(snap.resident_bytes, 812);
+    assert_eq!(snap.pinned_bytes, 812);
+    assert_eq!(snap.evictable_bytes, 0);
+    assert_eq!(snap.available_bytes, 212);
+    assert_eq!(snap.pinned_count, 2);
+    assert_eq!(snap.unpinned_count, 0);
+
+    assert_eq!(budget.unpin(tex_c), 0);
+    assert!(budget.can_accommodate(300));
+    assert_eq!(
+        budget.try_admit(blocked, 300, 8),
+        BudgetAdmitOutcome::Admitted {
+            evicted: vec![tex_c],
+            bytes_evicted: 300,
+        }
+    );
+    assert_eq!(budget.evictions(), 3);
+    assert_eq!(budget.bytes_evicted(), 812);
+}
+
+#[test]
+fn e5_priority_streaming_queue_and_scheduler_deterministic_dequeue_order() {
+    let mut queue = PriorityStreamingQueue::new();
+    let crit_late = AssetUid::from_u128(100);
+    let crit_early = AssetUid::from_u128(200);
+    let high_a = AssetUid::from_u128(300);
+    let normal_a = AssetUid::from_u128(400);
+    let bg_a = AssetUid::from_u128(500);
+
+    assert_eq!(
+        queue.enqueue(bg_a, StreamingPriority::Background, 1, 128),
+        EnqueueOutcome::Enqueued
+    );
+    assert_eq!(
+        queue.enqueue(normal_a, StreamingPriority::Normal, 2, 128),
+        EnqueueOutcome::Enqueued
+    );
+    assert_eq!(
+        queue.enqueue(high_a, StreamingPriority::High, 3, 128),
+        EnqueueOutcome::Enqueued
+    );
+    assert_eq!(
+        queue.enqueue(crit_late, StreamingPriority::Critical, 5, 128),
+        EnqueueOutcome::Enqueued
+    );
+    assert_eq!(
+        queue.enqueue(crit_early, StreamingPriority::Critical, 4, 128),
+        EnqueueOutcome::Enqueued
+    );
+
+    let batch1 = queue.pop_batch_within_budget(2, 512);
+    assert_eq!(
+        batch1.iter().map(|r| r.uid).collect::<Vec<_>>(),
+        vec![crit_early, crit_late]
+    );
+
+    let batch2 = queue.pop_batch_within_budget(10, 200);
+    assert_eq!(
+        batch2.iter().map(|r| r.uid).collect::<Vec<_>>(),
+        vec![high_a]
+    );
+
+    let batch3 = queue.pop_batch_within_budget(10, 512);
+    assert_eq!(
+        batch3.iter().map(|r| r.uid).collect::<Vec<_>>(),
+        vec![normal_a, bg_a]
+    );
+    assert!(queue.is_empty());
+
+    let mut scheduler = AssetStreamingScheduler::new(StreamingBudgetConfig::new(512, 256, 2));
+    scheduler.enqueue(bg_a, StreamingPriority::Background, 1, 128);
+    scheduler.enqueue(normal_a, StreamingPriority::Normal, 1, 128);
+    scheduler.enqueue(high_a, StreamingPriority::High, 1, 128);
+    scheduler.enqueue(crit_early, StreamingPriority::Critical, 1, 128);
+
+    assert_eq!(
+        scheduler.peek_next_request().map(|r| r.uid),
+        Some(crit_early)
+    );
+    let step1 = scheduler.step(10);
+    assert_eq!(step1.loaded, vec![crit_early, high_a]);
+    assert_eq!(scheduler.residency_snapshot().resident_bytes, 256);
+    assert_eq!(scheduler.residency_snapshot().utilization_bps, 5_000);
+
+    let step2 = scheduler.step(11);
+    assert_eq!(step2.loaded, vec![normal_a, bg_a]);
+    assert_eq!(scheduler.residency_snapshot().resident_bytes, 512);
+    assert_eq!(scheduler.residency_snapshot().utilization_bps, 10_000);
+    assert_eq!(scheduler.peek_lru_eviction_candidate(), Some(crit_early));
 }

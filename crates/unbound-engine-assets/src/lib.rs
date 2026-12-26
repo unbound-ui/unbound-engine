@@ -47,9 +47,10 @@ pub use scene::{
 };
 pub use server::{AssetServer, AssetsPlugin};
 pub use streaming::{
-    AssetStreamingScheduler, DEFAULT_MAX_BYTES_PER_STEP, DEFAULT_MAX_LOADS_PER_STEP,
-    DEFAULT_MAX_RESIDENT_BYTES, ResidentAsset, StreamingBudgetConfig, StreamingPriority,
-    StreamingRequest, StreamingStepReport, StreamingTelemetry,
+    AssetStreamingScheduler, BudgetAdmitOutcome, DEFAULT_MAX_BYTES_PER_STEP,
+    DEFAULT_MAX_LOADS_PER_STEP, DEFAULT_MAX_RESIDENT_BYTES, EnqueueOutcome, MemoryBudgetManager,
+    PriorityStreamingQueue, ResidencyTelemetrySnapshot, ResidentAsset, StreamingBudgetConfig,
+    StreamingPriority, StreamingRequest, StreamingStepReport, StreamingTelemetry,
 };
 pub use uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
 pub use vfs::{
@@ -62,9 +63,11 @@ pub use vfs::{
     verify_ubpk_bundle_file,
 };
 pub use virtual_mounts::{
-    DirectoryMount, MOUNT_PRIORITY_BASE, MOUNT_PRIORITY_MOD, MOUNT_PRIORITY_PATCH, MemoryMount,
-    MountDescriptor, ResolvedVirtualFile, ShipVfsMount, VirtualDirEntry, VirtualFileEntry,
-    VirtualMountBackend, VirtualMountStack, normalize_virtual_dir_path, normalize_virtual_path,
+    AssetConflictKind, AssetConflictRecord, DirectoryMount, MOUNT_PRIORITY_BASE,
+    MOUNT_PRIORITY_DLC, MOUNT_PRIORITY_MOD, MOUNT_PRIORITY_PATCH, MemoryMount,
+    MountConflictReport, MountDescriptor, MountLayerOrigin, MountLayerTier, ResolvedVirtualFile,
+    ShipVfsMount, VirtualDirEntry, VirtualFileEntry, VirtualMountBackend, VirtualMountStack,
+    normalize_virtual_dir_path, normalize_virtual_path,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

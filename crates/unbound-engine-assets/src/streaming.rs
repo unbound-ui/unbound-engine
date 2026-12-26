@@ -78,6 +78,46 @@ pub struct ResidentAsset {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResidencyTelemetrySnapshot {
+    pub max_resident_bytes: u64,
+    pub resident_bytes: u64,
+    pub pinned_bytes: u64,
+    pub evictable_bytes: u64,
+    pub available_bytes: u64,
+    pub resident_count: usize,
+    pub pinned_count: usize,
+    pub unpinned_count: usize,
+    pub utilization_bps: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BudgetAdmitOutcome {
+    AlreadyResident,
+    Admitted {
+        evicted: Vec<AssetUid>,
+        bytes_evicted: u64,
+    },
+    BlockedByPins,
+    Oversized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EnqueueOutcome {
+    Enqueued,
+    DedupedUpgraded,
+    DedupedKept,
+}
+
+fn compute_utilization_bps(resident_bytes: u64, max_resident_bytes: u64) -> u32 {
+    if max_resident_bytes == 0 {
+        return 0;
+    }
+    let clamped = resident_bytes.min(max_resident_bytes);
+    let bps = (u128::from(clamped) * 10_000) / u128::from(max_resident_bytes);
+    u32::try_from(bps).unwrap_or(10_000)
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamingTelemetry {
     pub requests_enqueued: u64,
     pub deduped_requests: u64,
@@ -116,6 +156,503 @@ struct QueueKey {
 struct PendingEntry {
     key: QueueKey,
     byte_len: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryBudgetManager {
+    max_resident_bytes: u64,
+    resident: BTreeMap<AssetUid, ResidentAsset>,
+    lru_unpinned: BTreeSet<(u64, AssetUid)>,
+    pin_counts: BTreeMap<AssetUid, u32>,
+    resident_bytes: u64,
+    pinned_bytes: u64,
+    evictions: u64,
+    bytes_evicted: u64,
+    eviction_blocked_by_pins: u64,
+    peak_resident_bytes: u64,
+}
+
+impl Default for MemoryBudgetManager {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_RESIDENT_BYTES)
+    }
+}
+
+impl MemoryBudgetManager {
+    #[must_use]
+    pub const fn new(max_resident_bytes: u64) -> Self {
+        Self {
+            max_resident_bytes,
+            resident: BTreeMap::new(),
+            lru_unpinned: BTreeSet::new(),
+            pin_counts: BTreeMap::new(),
+            resident_bytes: 0,
+            pinned_bytes: 0,
+            evictions: 0,
+            bytes_evicted: 0,
+            eviction_blocked_by_pins: 0,
+            peak_resident_bytes: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_resident_bytes(&self) -> u64 {
+        self.max_resident_bytes
+    }
+
+    pub fn set_max_resident_bytes(&mut self, max_resident_bytes: u64) -> Vec<AssetUid> {
+        self.max_resident_bytes = max_resident_bytes;
+        self.evict_to_budget()
+    }
+
+    pub fn pin(&mut self, uid: AssetUid) -> u32 {
+        let count = self
+            .pin_counts
+            .entry(uid)
+            .and_modify(|c| *c = c.saturating_add(1))
+            .or_insert(1);
+        let updated = *count;
+
+        if let Some(entry) = self.resident.get_mut(&uid) {
+            let was_unpinned = entry.pin_count == 0;
+            entry.pin_count = updated;
+            if was_unpinned {
+                self.lru_unpinned.remove(&(entry.last_used_tick, uid));
+                self.pinned_bytes = self.pinned_bytes.saturating_add(entry.byte_len);
+            }
+        }
+        updated
+    }
+
+    pub fn unpin(&mut self, uid: AssetUid) -> u32 {
+        let Some(current) = self.pin_counts.get(&uid).copied() else {
+            return 0;
+        };
+        let next = current.saturating_sub(1);
+        if next == 0 {
+            self.pin_counts.remove(&uid);
+        } else {
+            self.pin_counts.insert(uid, next);
+        }
+
+        if let Some(entry) = self.resident.get_mut(&uid) {
+            let was_pinned = entry.pin_count > 0;
+            entry.pin_count = next;
+            if was_pinned && next == 0 {
+                self.pinned_bytes = self.pinned_bytes.saturating_sub(entry.byte_len);
+                self.lru_unpinned.insert((entry.last_used_tick, uid));
+            }
+        }
+        next
+    }
+
+    #[must_use]
+    pub fn pin_count(&self, uid: AssetUid) -> u32 {
+        self.pin_counts.get(&uid).copied().unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn is_pinned(&self, uid: AssetUid) -> bool {
+        self.pin_count(uid) > 0
+    }
+
+    pub fn touch(&mut self, uid: AssetUid, logical_tick: u64) -> bool {
+        let Some(entry) = self.resident.get_mut(&uid) else {
+            return false;
+        };
+        if logical_tick > entry.last_used_tick {
+            if entry.pin_count == 0 {
+                self.lru_unpinned.remove(&(entry.last_used_tick, uid));
+                self.lru_unpinned.insert((logical_tick, uid));
+            }
+            entry.last_used_tick = logical_tick;
+        }
+        true
+    }
+
+    pub fn unload(&mut self, uid: AssetUid) -> bool {
+        let Some(entry) = self.resident.remove(&uid) else {
+            return false;
+        };
+        self.resident_bytes = self.resident_bytes.saturating_sub(entry.byte_len);
+        if entry.pin_count > 0 {
+            self.pinned_bytes = self.pinned_bytes.saturating_sub(entry.byte_len);
+        } else {
+            self.lru_unpinned.remove(&(entry.last_used_tick, uid));
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn can_accommodate(&self, byte_len: u64) -> bool {
+        if byte_len > self.max_resident_bytes {
+            return false;
+        }
+        let target_total = self.resident_bytes.saturating_add(byte_len);
+        if target_total <= self.max_resident_bytes {
+            return true;
+        }
+        let needed = target_total - self.max_resident_bytes;
+        self.evictable_bytes() >= needed
+    }
+
+    pub fn try_admit(
+        &mut self,
+        uid: AssetUid,
+        byte_len: u64,
+        current_tick: u64,
+    ) -> BudgetAdmitOutcome {
+        if self.touch(uid, current_tick) {
+            return BudgetAdmitOutcome::AlreadyResident;
+        }
+        if byte_len > self.max_resident_bytes {
+            return BudgetAdmitOutcome::Oversized;
+        }
+
+        let mut evicted = Vec::new();
+        let mut bytes_evicted = 0_u64;
+        let target_total = self.resident_bytes.saturating_add(byte_len);
+        if target_total > self.max_resident_bytes {
+            let needed = target_total - self.max_resident_bytes;
+            if self.evictable_bytes() < needed {
+                self.eviction_blocked_by_pins = self.eviction_blocked_by_pins.saturating_add(1);
+                return BudgetAdmitOutcome::BlockedByPins;
+            }
+
+            while self.resident_bytes.saturating_add(byte_len) > self.max_resident_bytes {
+                let Some((_lru_tick, evict_uid)) = self.lru_unpinned.pop_first() else {
+                    break;
+                };
+                if let Some(removed) = self.resident.remove(&evict_uid) {
+                    self.resident_bytes = self.resident_bytes.saturating_sub(removed.byte_len);
+                    self.evictions = self.evictions.saturating_add(1);
+                    self.bytes_evicted = self.bytes_evicted.saturating_add(removed.byte_len);
+                    bytes_evicted = bytes_evicted.saturating_add(removed.byte_len);
+                    evicted.push(evict_uid);
+                }
+            }
+        }
+
+        let pin_count = self.pin_count(uid);
+        let resident_entry = ResidentAsset {
+            uid,
+            byte_len,
+            pin_count,
+            loaded_tick: current_tick,
+            last_used_tick: current_tick,
+        };
+        self.resident.insert(uid, resident_entry);
+        self.resident_bytes = self.resident_bytes.saturating_add(byte_len);
+        if pin_count > 0 {
+            self.pinned_bytes = self.pinned_bytes.saturating_add(byte_len);
+        } else {
+            self.lru_unpinned.insert((current_tick, uid));
+        }
+        if self.resident_bytes > self.peak_resident_bytes {
+            self.peak_resident_bytes = self.resident_bytes;
+        }
+
+        BudgetAdmitOutcome::Admitted {
+            evicted,
+            bytes_evicted,
+        }
+    }
+
+    pub fn evict_to_budget(&mut self) -> Vec<AssetUid> {
+        let mut evicted = Vec::new();
+        while self.resident_bytes > self.max_resident_bytes {
+            let Some((_tick, uid)) = self.lru_unpinned.pop_first() else {
+                break;
+            };
+            if let Some(removed) = self.resident.remove(&uid) {
+                self.resident_bytes = self.resident_bytes.saturating_sub(removed.byte_len);
+                self.evictions = self.evictions.saturating_add(1);
+                self.bytes_evicted = self.bytes_evicted.saturating_add(removed.byte_len);
+                evicted.push(uid);
+            }
+        }
+        evicted
+    }
+
+    pub fn reset(&mut self) {
+        self.resident.clear();
+        self.lru_unpinned.clear();
+        self.pin_counts.clear();
+        self.resident_bytes = 0;
+        self.pinned_bytes = 0;
+        self.evictions = 0;
+        self.bytes_evicted = 0;
+        self.eviction_blocked_by_pins = 0;
+        self.peak_resident_bytes = 0;
+    }
+
+    #[must_use]
+    pub fn is_resident(&self, uid: AssetUid) -> bool {
+        self.resident.contains_key(&uid)
+    }
+
+    #[must_use]
+    pub fn resident(&self, uid: AssetUid) -> Option<&ResidentAsset> {
+        self.resident.get(&uid)
+    }
+
+    #[must_use]
+    pub fn resident_len(&self) -> usize {
+        self.resident.len()
+    }
+
+    #[must_use]
+    pub const fn resident_bytes(&self) -> u64 {
+        self.resident_bytes
+    }
+
+    #[must_use]
+    pub const fn pinned_bytes(&self) -> u64 {
+        self.pinned_bytes
+    }
+
+    #[must_use]
+    pub const fn evictable_bytes(&self) -> u64 {
+        self.resident_bytes.saturating_sub(self.pinned_bytes)
+    }
+
+    #[must_use]
+    pub const fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    #[must_use]
+    pub const fn bytes_evicted(&self) -> u64 {
+        self.bytes_evicted
+    }
+
+    #[must_use]
+    pub const fn eviction_blocked_by_pins(&self) -> u64 {
+        self.eviction_blocked_by_pins
+    }
+
+    #[must_use]
+    pub const fn peak_resident_bytes(&self) -> u64 {
+        self.peak_resident_bytes
+    }
+
+    #[must_use]
+    pub fn peek_lru_eviction_candidate(&self) -> Option<AssetUid> {
+        self.lru_unpinned.first().map(|&(_tick, uid)| uid)
+    }
+
+    #[must_use]
+    pub fn eviction_order(&self) -> Vec<AssetUid> {
+        self.lru_unpinned
+            .iter()
+            .map(|&(_tick, uid)| uid)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn resident_uids(&self) -> Vec<AssetUid> {
+        self.resident.keys().copied().collect()
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> ResidencyTelemetrySnapshot {
+        let unpinned_count = self.lru_unpinned.len();
+        let resident_count = self.resident.len();
+        let pinned_count = resident_count.saturating_sub(unpinned_count);
+        ResidencyTelemetrySnapshot {
+            max_resident_bytes: self.max_resident_bytes,
+            resident_bytes: self.resident_bytes,
+            pinned_bytes: self.pinned_bytes,
+            evictable_bytes: self.evictable_bytes(),
+            available_bytes: self.max_resident_bytes.saturating_sub(self.resident_bytes),
+            resident_count,
+            pinned_count,
+            unpinned_count,
+            utilization_bps: compute_utilization_bps(self.resident_bytes, self.max_resident_bytes),
+        }
+    }
+
+    #[must_use]
+    pub fn state_digest(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"unbound-engine-memory-budget-v1:");
+        hasher.update(&self.max_resident_bytes.to_le_bytes());
+        hasher.update(&self.resident_bytes.to_le_bytes());
+        hasher.update(&self.pinned_bytes.to_le_bytes());
+        hasher.update(&self.evictions.to_le_bytes());
+        hasher.update(&self.bytes_evicted.to_le_bytes());
+        hasher.update(&self.eviction_blocked_by_pins.to_le_bytes());
+        hasher.update(&self.peak_resident_bytes.to_le_bytes());
+        hasher.update(&(self.resident.len() as u64).to_le_bytes());
+        for (uid, entry) in &self.resident {
+            hasher.update(&uid.as_u128().to_le_bytes());
+            hasher.update(&entry.byte_len.to_le_bytes());
+            hasher.update(&entry.pin_count.to_le_bytes());
+            hasher.update(&entry.loaded_tick.to_le_bytes());
+            hasher.update(&entry.last_used_tick.to_le_bytes());
+        }
+        hasher.update(&(self.pin_counts.len() as u64).to_le_bytes());
+        for (uid, count) in &self.pin_counts {
+            hasher.update(&uid.as_u128().to_le_bytes());
+            hasher.update(&count.to_le_bytes());
+        }
+        *hasher.finalize().as_bytes()
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PriorityStreamingQueue {
+    queue: BTreeSet<QueueKey>,
+    pending_by_uid: BTreeMap<AssetUid, PendingEntry>,
+}
+
+impl PriorityStreamingQueue {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            queue: BTreeSet::new(),
+            pending_by_uid: BTreeMap::new(),
+        }
+    }
+
+    pub fn enqueue(
+        &mut self,
+        uid: AssetUid,
+        priority: StreamingPriority,
+        logical_tick: u64,
+        byte_len: u64,
+    ) -> EnqueueOutcome {
+        let new_key = QueueKey {
+            priority,
+            logical_tick,
+            uid,
+        };
+
+        if let Some(existing) = self.pending_by_uid.get_mut(&uid) {
+            existing.byte_len = byte_len;
+            if new_key < existing.key {
+                self.queue.remove(&existing.key);
+                existing.key = new_key;
+                self.queue.insert(new_key);
+                return EnqueueOutcome::DedupedUpgraded;
+            }
+            return EnqueueOutcome::DedupedKept;
+        }
+
+        self.queue.insert(new_key);
+        self.pending_by_uid.insert(
+            uid,
+            PendingEntry {
+                key: new_key,
+                byte_len,
+            },
+        );
+        EnqueueOutcome::Enqueued
+    }
+
+    pub fn cancel(&mut self, uid: AssetUid) -> bool {
+        let Some(entry) = self.pending_by_uid.remove(&uid) else {
+            return false;
+        };
+        self.queue.remove(&entry.key);
+        true
+    }
+
+    #[must_use]
+    pub fn peek_next(&self) -> Option<StreamingRequest> {
+        let key = self.queue.first().copied()?;
+        let entry = self.pending_by_uid.get(&key.uid)?;
+        Some(StreamingRequest {
+            uid: key.uid,
+            priority: key.priority,
+            logical_tick: key.logical_tick,
+            byte_len: entry.byte_len,
+        })
+    }
+
+    pub fn pop_next(&mut self) -> Option<StreamingRequest> {
+        let key = self.queue.pop_first()?;
+        let entry = self.pending_by_uid.remove(&key.uid)?;
+        Some(StreamingRequest {
+            uid: key.uid,
+            priority: key.priority,
+            logical_tick: key.logical_tick,
+            byte_len: entry.byte_len,
+        })
+    }
+
+    pub fn pop_batch_within_budget(
+        &mut self,
+        max_loads: usize,
+        max_bytes: u64,
+    ) -> Vec<StreamingRequest> {
+        let mut batch = Vec::new();
+        let mut bytes_used = 0_u64;
+
+        while let Some(next) = self.peek_next() {
+            if max_loads > 0 && batch.len() >= max_loads {
+                break;
+            }
+            if max_bytes > 0
+                && bytes_used > 0
+                && bytes_used.saturating_add(next.byte_len) > max_bytes
+            {
+                break;
+            }
+            if let Some(popped) = self.pop_next() {
+                bytes_used = bytes_used.saturating_add(popped.byte_len);
+                batch.push(popped);
+            }
+        }
+        batch
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.pending_by_uid.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pending_by_uid.is_empty()
+    }
+
+    #[must_use]
+    pub fn pending_requests(&self) -> Vec<StreamingRequest> {
+        self.queue
+            .iter()
+            .filter_map(|key| {
+                let entry = self.pending_by_uid.get(&key.uid)?;
+                Some(StreamingRequest {
+                    uid: key.uid,
+                    priority: key.priority,
+                    logical_tick: key.logical_tick,
+                    byte_len: entry.byte_len,
+                })
+            })
+            .collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.queue.clear();
+        self.pending_by_uid.clear();
+    }
+
+    #[must_use]
+    pub fn state_digest(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"unbound-engine-priority-queue-v1:");
+        hasher.update(&(self.queue.len() as u64).to_le_bytes());
+        for key in &self.queue {
+            hasher.update(&[key.priority.as_u8()]);
+            hasher.update(&key.logical_tick.to_le_bytes());
+            hasher.update(&key.uid.as_u128().to_le_bytes());
+            if let Some(entry) = self.pending_by_uid.get(&key.uid) {
+                hasher.update(&entry.byte_len.to_le_bytes());
+            }
+        }
+        *hasher.finalize().as_bytes()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,6 +1009,55 @@ impl AssetStreamingScheduler {
     }
 
     #[must_use]
+    pub fn residency_snapshot(&self) -> ResidencyTelemetrySnapshot {
+        let unpinned_count = self.lru_unpinned.len();
+        let resident_count = self.resident.len();
+        let pinned_count = resident_count.saturating_sub(unpinned_count);
+        ResidencyTelemetrySnapshot {
+            max_resident_bytes: self.config.max_resident_bytes,
+            resident_bytes: self.resident_bytes,
+            pinned_bytes: self.pinned_bytes,
+            evictable_bytes: self.evictable_bytes(),
+            available_bytes: self
+                .config
+                .max_resident_bytes
+                .saturating_sub(self.resident_bytes),
+            resident_count,
+            pinned_count,
+            unpinned_count,
+            utilization_bps: compute_utilization_bps(
+                self.resident_bytes,
+                self.config.max_resident_bytes,
+            ),
+        }
+    }
+
+    #[must_use]
+    pub fn peek_next_request(&self) -> Option<StreamingRequest> {
+        let key = self.queue.first().copied()?;
+        let entry = self.pending_by_uid.get(&key.uid)?;
+        Some(StreamingRequest {
+            uid: key.uid,
+            priority: key.priority,
+            logical_tick: key.logical_tick,
+            byte_len: entry.byte_len,
+        })
+    }
+
+    #[must_use]
+    pub fn peek_lru_eviction_candidate(&self) -> Option<AssetUid> {
+        self.lru_unpinned.first().map(|&(_tick, uid)| uid)
+    }
+
+    #[must_use]
+    pub fn eviction_order(&self) -> Vec<AssetUid> {
+        self.lru_unpinned
+            .iter()
+            .map(|&(_tick, uid)| uid)
+            .collect()
+    }
+
+    #[must_use]
     pub fn pending_requests(&self) -> Vec<StreamingRequest> {
         self.queue
             .iter()
@@ -545,7 +1131,10 @@ impl AssetStreamingScheduler {
 
 #[cfg(test)]
 mod tests {
-    use super::{AssetStreamingScheduler, StreamingBudgetConfig, StreamingPriority};
+    use super::{
+        AssetStreamingScheduler, BudgetAdmitOutcome, EnqueueOutcome, MemoryBudgetManager,
+        PriorityStreamingQueue, StreamingBudgetConfig, StreamingPriority,
+    };
     use crate::uid::AssetUid;
 
     #[test]
@@ -600,5 +1189,104 @@ mod tests {
         assert_eq!(scheduler.pinned_bytes(), 0);
         assert_eq!(scheduler.pin_count(a), 0);
         assert_eq!(scheduler.state_digest(), fresh_digest);
+    }
+
+    #[test]
+    fn memory_budget_manager_evicts_lru_unpinned_and_tracks_snapshot() {
+        let mut manager = MemoryBudgetManager::new(1_000);
+        let a = AssetUid::from_u128(1);
+        let b = AssetUid::from_u128(2);
+        let c = AssetUid::from_u128(3);
+        let d = AssetUid::from_u128(4);
+
+        manager.pin(a);
+        assert_eq!(
+            manager.try_admit(a, 400, 1),
+            BudgetAdmitOutcome::Admitted {
+                evicted: Vec::new(),
+                bytes_evicted: 0,
+            }
+        );
+        assert_eq!(
+            manager.try_admit(b, 300, 2),
+            BudgetAdmitOutcome::Admitted {
+                evicted: Vec::new(),
+                bytes_evicted: 0,
+            }
+        );
+        assert_eq!(
+            manager.try_admit(c, 300, 3),
+            BudgetAdmitOutcome::Admitted {
+                evicted: Vec::new(),
+                bytes_evicted: 0,
+            }
+        );
+
+        assert!(manager.touch(b, 5));
+        assert_eq!(manager.peek_lru_eviction_candidate(), Some(c));
+        assert_eq!(manager.eviction_order(), vec![c, b]);
+
+        assert_eq!(
+            manager.try_admit(d, 250, 6),
+            BudgetAdmitOutcome::Admitted {
+                evicted: vec![c],
+                bytes_evicted: 300,
+            }
+        );
+        let snap = manager.snapshot();
+        assert_eq!(snap.resident_bytes, 950);
+        assert_eq!(snap.pinned_bytes, 400);
+        assert_eq!(snap.evictable_bytes, 550);
+        assert_eq!(snap.available_bytes, 50);
+        assert_eq!(snap.pinned_count, 1);
+        assert_eq!(snap.unpinned_count, 2);
+        assert_eq!(snap.utilization_bps, 9_500);
+    }
+
+    #[test]
+    fn priority_streaming_queue_throttles_per_frame_deterministically() {
+        let mut queue = PriorityStreamingQueue::new();
+        let bg = AssetUid::from_u128(10);
+        let normal = AssetUid::from_u128(20);
+        let high = AssetUid::from_u128(30);
+        let critical = AssetUid::from_u128(40);
+
+        assert_eq!(
+            queue.enqueue(bg, StreamingPriority::Background, 1, 200),
+            EnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            queue.enqueue(normal, StreamingPriority::Normal, 2, 300),
+            EnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            queue.enqueue(high, StreamingPriority::High, 3, 400),
+            EnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            queue.enqueue(critical, StreamingPriority::Critical, 4, 350),
+            EnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            queue.enqueue(bg, StreamingPriority::High, 1, 200),
+            EnqueueOutcome::DedupedUpgraded
+        );
+        assert_eq!(
+            queue.enqueue(bg, StreamingPriority::Background, 9, 200),
+            EnqueueOutcome::DedupedKept
+        );
+
+        let frame1 = queue.pop_batch_within_budget(3, 600);
+        let frame1_uids: Vec<AssetUid> = frame1.iter().map(|r| r.uid).collect();
+        assert_eq!(frame1_uids, vec![critical, bg]);
+
+        let frame2 = queue.pop_batch_within_budget(1, 10_000);
+        let frame2_uids: Vec<AssetUid> = frame2.iter().map(|r| r.uid).collect();
+        assert_eq!(frame2_uids, vec![high]);
+
+        let frame3 = queue.pop_batch_within_budget(4, 10_000);
+        let frame3_uids: Vec<AssetUid> = frame3.iter().map(|r| r.uid).collect();
+        assert_eq!(frame3_uids, vec![normal]);
+        assert!(queue.is_empty());
     }
 }
