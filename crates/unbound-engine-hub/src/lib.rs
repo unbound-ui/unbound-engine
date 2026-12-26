@@ -1,6 +1,7 @@
 mod bundle;
 mod doctor;
 mod json;
+mod package;
 mod replay_diff;
 mod scaffold;
 mod stress;
@@ -27,6 +28,15 @@ pub use crate::doctor::{
     WorkspaceInvariantsReport, run_doctor_with_options, run_project_doctor, run_workspace_doctor,
 };
 use crate::json::JsonValue;
+pub use crate::package::{
+    MAX_PACKAGE_MANIFEST_BYTES, PACKAGE_COMMAND_JSON_SCHEMA_VERSION, PACKAGE_MANIFEST_FILE,
+    PACKAGE_MANIFEST_SCHEMA_VERSION, PACKAGE_VERIFY_JSON_SCHEMA_VERSION, PackageAssetInput,
+    PackageError, PackageFailureKind, PackageFileEntry, PackageFileKind, PackageManifest,
+    PackageOptions, PackageReport, PackageUbpkInfo, PackageVerifyReport, RELEASE_UBPK_REL_PATH,
+    SYMBOL_BUNDLE_MANIFEST_FILE, SYMBOL_BUNDLE_MANIFEST_SCHEMA_VERSION, SymbolBundleManifest,
+    SymbolEntry, SymbolFormat, build_release_package, default_symbols_out_dir,
+    verify_release_package,
+};
 pub use crate::replay_diff::{
     DivergenceKind, MAX_REPLAY_FILE_BYTES, REPLAY_DIFF_JSON_SCHEMA_VERSION, ReplayBatchDiffReport,
     ReplayBatchEntryReport, ReplayDiffReport, ReplayLayerDiffEntry, ReplayLayeredDiff,
@@ -64,6 +74,8 @@ pub const EXIT_BUNDLE_CHANGED: u8 = 10;
 pub const EXIT_STRESS_DETERMINISM_FAILED: u8 = 11;
 pub const EXIT_STRESS_THRESHOLD_FAILED: u8 = 12;
 pub const EXIT_STRESS_EXECUTION_FAILED: u8 = 13;
+pub const EXIT_PACKAGE_FAILED: u8 = 13;
+pub const EXIT_PACKAGE_TAMPERED: u8 = 14;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -124,6 +136,14 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    PackageFailed {
+        code: &'static str,
+        report: String,
+    },
+    PackageTampered {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -146,6 +166,8 @@ impl HubError {
             Self::StressThresholdFailed { .. } => EXIT_STRESS_THRESHOLD_FAILED,
             Self::StressExecutionFailed { is_io: true, .. } => EXIT_IO,
             Self::StressExecutionFailed { is_io: false, .. } => EXIT_STRESS_EXECUTION_FAILED,
+            Self::PackageFailed { .. } => EXIT_PACKAGE_FAILED,
+            Self::PackageTampered { .. } => EXIT_PACKAGE_TAMPERED,
         }
     }
 }
@@ -164,7 +186,9 @@ impl fmt::Display for HubError {
             | Self::BundleChanged { report, .. }
             | Self::StressDeterminismFailed { report, .. }
             | Self::StressThresholdFailed { report, .. }
-            | Self::StressExecutionFailed { report, .. } => {
+            | Self::StressExecutionFailed { report, .. }
+            | Self::PackageFailed { report, .. }
+            | Self::PackageTampered { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -236,6 +260,8 @@ where
         "preflight" => run_doctor(rest, true),
         "new" | "scaffold" | "init" => run_scaffold(rest),
         "stress" => crate::stress::run_stress_subcommand(rest),
+        "package" => crate::package::run_package(rest),
+        "package-verify" => crate::package::run_package_verify(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -261,6 +287,8 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub new|scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--dry-run] [--json]",
         "  unbound-engine-hub stress <run|bench|check> [OPTIONS]",
+        "  unbound-engine-hub package --out <out_dir> --bin <app_bin> (--assets-dir <dir> | --ubpk <file.ubpk>) --app-name <name> --app-version <ver> --build-id <id> --target-triple <triple> [--symbols-out <dir>] [--symbol <file>]... [--metadata <file>]... [--json]",
+        "  unbound-engine-hub package-verify <out_dir> [--symbols-dir <dir>] [--json]",
     ]
     .join("\n")
 }
@@ -1348,7 +1376,8 @@ pub(crate) fn encode_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{
         EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_IO,
-        EXIT_REPLAY_DIVERGED, EXIT_SCAFFOLD_FAILED, HubCli, HubError, run_hub_args,
+        EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_REPLAY_DIVERGED, EXIT_SCAFFOLD_FAILED,
+        HubCli, HubError, run_hub_args,
     };
 
     #[test]
@@ -1374,6 +1403,8 @@ mod tests {
         assert!(help.contains("doctor"));
         assert!(help.contains("preflight"));
         assert!(help.contains("scaffold"));
+        assert!(help.contains("package"));
+        assert!(help.contains("package-verify"));
     }
 
     #[test]
@@ -1467,5 +1498,22 @@ mod tests {
             bundle_changed_err.exit_code()
         );
         assert_ne!(bundle_failed_err.exit_code(), diverged_err.exit_code());
+
+        let package_failed_err = HubError::PackageFailed {
+            code: "FORBIDDEN_ARTIFACT_PRESENT",
+            report: String::new(),
+        };
+        let package_tampered_err = HubError::PackageTampered {
+            code: "FILE_HASH_MISMATCH",
+            report: String::new(),
+        };
+        assert_eq!(package_failed_err.exit_code(), EXIT_PACKAGE_FAILED);
+        assert_eq!(package_tampered_err.exit_code(), EXIT_PACKAGE_TAMPERED);
+        assert_eq!(EXIT_PACKAGE_FAILED, 13);
+        assert_eq!(EXIT_PACKAGE_TAMPERED, 14);
+        assert_ne!(
+            package_failed_err.exit_code(),
+            package_tampered_err.exit_code()
+        );
     }
 }

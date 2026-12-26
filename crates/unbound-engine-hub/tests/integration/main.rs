@@ -1,6 +1,7 @@
 mod bundle_cli;
 mod doctor_scaffold;
 mod invariants_replay_diff;
+mod package_cli;
 mod stress_cli;
 mod w5_scaffold_and_diagnostics_determinism;
 
