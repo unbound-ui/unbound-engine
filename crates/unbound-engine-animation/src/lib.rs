@@ -18,7 +18,7 @@ pub mod tween;
 
 pub use blend_tree::{
     BlendSample1D, BlendSample2D, BlendSampleWeight, BlendSpace1D, BlendTree1D, BlendTree2D,
-    blend_clips_weighted,
+    blend_clips_weighted, blend_clips_weighted_into,
 };
 pub use clip::{
     AnimationClip, AnimationEventMarker, CubicQuatKeyframe, CubicVec3Keyframe, Interpolation,
@@ -45,7 +45,7 @@ pub use gpu_bridge::{
 pub use ik::{TwoBoneIkInput, TwoBoneIkSolution, solve_two_bone_ik};
 pub use mixer::{
     AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, LayerBlendMode,
-    PlaybackMode, blend_poses_additive, blend_poses_masked,
+    PlaybackMode, PoseEvalScratch, blend_poses_additive, blend_poses_masked,
 };
 pub use plugin::{
     AnimatedSkeleton, AnimationPlugin, EntityAnimationEvent, animation_fixed_step_system,

@@ -407,6 +407,14 @@ fn emit_state_node_events(
     }
 }
 
+#[derive(Debug, Default)]
+struct AnimationSystemScratch {
+    tween_entities: Vec<Entity>,
+    anim_entities: Vec<Entity>,
+    layer_weight_updates: Vec<(usize, f32)>,
+    pending_events: Vec<FiredAnimationEvent>,
+}
+
 fn step_state_machine_into_player(
     sm: &mut AnimStateMachine,
     layer_index: usize,
@@ -420,30 +428,30 @@ fn step_state_machine_into_player(
         .layers()
         .get(layer_index)
         .is_some_and(|layer| !layer.slots().is_empty());
-    if !layer_has_slots && let Some(current_node) = sm.current_node().cloned() {
-        let (clip_index, mode, speed) = resolve_state_node_playback(sm, &current_node);
+    if !layer_has_slots && let Some(current_node) = sm.current_node() {
+        let (clip_index, mode, speed) = resolve_state_node_playback(sm, current_node);
         let _ = player.play(layer_index, clip_index, mode, speed);
         emit_state_node_events(player, layer_index, clip_index, &current_node.enter_events);
     }
 
     if let Some(transition) = sm.step(dt) {
-        if let Some(from_node) = sm.node(&transition.from).cloned() {
-            let (from_clip, _, _) = resolve_state_node_playback(sm, &from_node);
+        if let Some(from_node) = sm.node(&transition.from) {
+            let (from_clip, _, _) = resolve_state_node_playback(sm, from_node);
             emit_state_node_events(player, layer_index, from_clip, &from_node.exit_events);
         }
-        if let Some(target_node) = sm.node(&transition.to).cloned() {
-            let (clip_index, mode, speed) = resolve_state_node_playback(sm, &target_node);
+        if let Some(target_node) = sm.node(&transition.to) {
+            let (clip_index, mode, speed) = resolve_state_node_playback(sm, target_node);
             let _ = player.crossfade(layer_index, clip_index, transition.duration, mode, speed);
             emit_state_node_events(player, layer_index, clip_index, &target_node.enter_events);
         }
     }
 }
 
-fn resolve_entity_world_matrix(ctx: &SystemContext<'_>, entity: Entity) -> Mat4 {
-    if let Ok(global) = ctx.world.get::<GlobalTransform>(entity) {
+fn resolve_entity_world_matrix(world: &World, entity: Entity) -> Mat4 {
+    if let Ok(global) = world.get::<GlobalTransform>(entity) {
         return global.matrix();
     }
-    if let Ok(local) = ctx.world.get::<Transform>(entity) {
+    if let Ok(local) = world.get::<Transform>(entity) {
         return local.to_matrix();
     }
     Mat4::IDENTITY
@@ -452,10 +460,15 @@ fn resolve_entity_world_matrix(ctx: &SystemContext<'_>, entity: Entity) -> Mat4 
 pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
     let dt = ctx.time.fixed_dt;
     let tick = ctx.time.tick;
+    let scratch = ctx.resources.get_or_insert_default::<AnimationSystemScratch>();
 
-    let tween_entities = ctx.world.query_entities_sorted::<&TweenPlayer>();
-    for entity in tween_entities {
-        let mut layer_weight_updates: Vec<(usize, f32)> = Vec::new();
+    scratch.tween_entities.clear();
+    scratch
+        .tween_entities
+        .extend_from_slice(ctx.world.query_entities_cached::<&TweenPlayer>());
+
+    for &entity in &scratch.tween_entities {
+        scratch.layer_weight_updates.clear();
         let mut transform_changed = false;
         let mut material_changed = false;
 
@@ -465,7 +478,7 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
                 if let (TweenTarget::LayerWeight(layer_idx), TweenValue::Scalar(weight)) =
                     (tween.target(), tween.current_value())
                 {
-                    layer_weight_updates.push((layer_idx, weight));
+                    scratch.layer_weight_updates.push((layer_idx, weight));
                 }
             }
         }
@@ -479,10 +492,10 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
             }
         }
 
-        if !layer_weight_updates.is_empty()
+        if !scratch.layer_weight_updates.is_empty()
             && let Ok(mut anim) = ctx.world.get_mut::<AnimatedSkeleton>(entity)
         {
-            for (layer_idx, weight) in layer_weight_updates {
+            for &(layer_idx, weight) in &scratch.layer_weight_updates {
                 let _ = anim.player.set_layer_weight(layer_idx, weight);
             }
             ctx.dirty.mark(DirtyDomain::Animation, entity);
@@ -496,10 +509,14 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
         }
     }
 
-    let anim_entities = ctx.world.query_entities_sorted::<&AnimatedSkeleton>();
-    for entity in anim_entities {
-        let root_world = resolve_entity_world_matrix(ctx, entity);
-        let mut pending_events = Vec::new();
+    scratch.anim_entities.clear();
+    scratch
+        .anim_entities
+        .extend_from_slice(ctx.world.query_entities_cached::<&AnimatedSkeleton>());
+
+    for &entity in &scratch.anim_entities {
+        let root_world = resolve_entity_world_matrix(ctx.world, entity);
+        scratch.pending_events.clear();
 
         if let Ok(mut anim) = ctx.world.get_mut::<AnimatedSkeleton>(entity) {
             let AnimatedSkeleton {
@@ -518,20 +535,20 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
                 step_state_machine_into_player(sm, *state_machine_layer, dt, player);
             }
 
-            if let Ok((fired, rm_delta)) = player.step_fixed_with_root_motion(
+            if let Ok(rm_delta) = player.step_fixed_into(
                 dt,
                 skeleton,
                 pose,
                 root_world,
                 *root_motion_config,
+                &mut scratch.pending_events,
             ) {
-                pending_events = fired;
                 *last_root_motion = rm_delta;
             }
             let _ = sockets.update_all(skeleton, pose);
         }
 
-        for ev in pending_events {
+        for ev in scratch.pending_events.drain(..) {
             ctx.events
                 .send(EntityAnimationEvent::from_fired(entity, tick, ev));
         }
@@ -541,10 +558,14 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
 
 pub fn animation_update_interpolate_system(ctx: &mut SystemContext<'_>) {
     let alpha = ctx.time.alpha;
-    let anim_entities = ctx.world.query_entities_sorted::<&AnimatedSkeleton>();
+    let scratch = ctx.resources.get_or_insert_default::<AnimationSystemScratch>();
+    scratch.anim_entities.clear();
+    scratch
+        .anim_entities
+        .extend_from_slice(ctx.world.query_entities_cached::<&AnimatedSkeleton>());
 
-    for entity in anim_entities {
-        let root_world = resolve_entity_world_matrix(ctx, entity);
+    for &entity in &scratch.anim_entities {
+        let root_world = resolve_entity_world_matrix(ctx.world, entity);
         if let Ok(mut anim) = ctx.world.get_mut::<AnimatedSkeleton>(entity) {
             let AnimatedSkeleton {
                 skeleton,

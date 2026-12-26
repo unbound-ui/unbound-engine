@@ -610,6 +610,117 @@ struct AnimStateMachinePieSnapshot {
     interrupt_count: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StateIndex(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParamIndex(u32);
+
+#[derive(Debug, Clone, Copy)]
+enum CompiledCondition {
+    BoolEquals {
+        param: ParamIndex,
+        expected: bool,
+    },
+    IntCompare {
+        param: ParamIndex,
+        op: CompareOp,
+        threshold: i64,
+    },
+    FloatCompare {
+        param: ParamIndex,
+        op: CompareOp,
+        threshold: f32,
+    },
+}
+
+impl CompiledCondition {
+    #[inline]
+    fn evaluate(self, param_values: &[Option<AnimParamValue>]) -> bool {
+        match self {
+            Self::BoolEquals { param, expected } => param_values
+                .get(param.0 as usize)
+                .copied()
+                .flatten()
+                .and_then(AnimParamValue::as_bool)
+                .is_some_and(|actual| actual == expected),
+            Self::IntCompare {
+                param,
+                op,
+                threshold,
+            } => param_values
+                .get(param.0 as usize)
+                .copied()
+                .flatten()
+                .and_then(AnimParamValue::as_int)
+                .is_some_and(|actual| compare_i64(actual, op, threshold)),
+            Self::FloatCompare {
+                param,
+                op,
+                threshold,
+            } => param_values
+                .get(param.0 as usize)
+                .copied()
+                .flatten()
+                .and_then(AnimParamValue::as_float)
+                .is_some_and(|actual| compare_f32(sanitize_param_f32(actual), op, threshold)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CompiledStateMeta {
+    speed_scale: f32,
+    duration: f32,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledRule {
+    rule_index: usize,
+    from: Option<StateIndex>,
+    to: StateIndex,
+    exit_time: Option<f32>,
+    interruptible: bool,
+    allow_self_transition: bool,
+    conditions: Vec<CompiledCondition>,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledStateMachine {
+    dirty: bool,
+    state_indices: BTreeMap<AnimStateId, StateIndex>,
+    state_meta: Vec<CompiledStateMeta>,
+    current_state_idx: Option<StateIndex>,
+    param_indices: BTreeMap<String, ParamIndex>,
+    param_values: Vec<Option<AnimParamValue>>,
+    rules: Vec<CompiledRule>,
+}
+
+impl CompiledStateMachine {
+    const fn new() -> Self {
+        Self {
+            dirty: true,
+            state_indices: BTreeMap::new(),
+            state_meta: Vec::new(),
+            current_state_idx: None,
+            param_indices: BTreeMap::new(),
+            param_values: Vec::new(),
+            rules: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+}
+
+impl PartialEq for CompiledStateMachine {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimStateMachine {
     states: BTreeMap<AnimStateId, AnimStateNode>,
@@ -625,6 +736,7 @@ pub struct AnimStateMachine {
     transition_count: u64,
     interrupt_count: u64,
     pie_snapshot: Option<AnimStateMachinePieSnapshot>,
+    compiled: CompiledStateMachine,
 }
 
 impl Default for AnimStateMachine {
@@ -650,7 +762,105 @@ impl AnimStateMachine {
             transition_count: 0,
             interrupt_count: 0,
             pie_snapshot: None,
+            compiled: CompiledStateMachine::new(),
         }
+    }
+
+    fn ensure_compiled(&mut self) {
+        if !self.compiled.dirty {
+            return;
+        }
+
+        let compiled = &mut self.compiled;
+        compiled.state_indices.clear();
+        compiled.state_meta.clear();
+        compiled.param_indices.clear();
+        compiled.param_values.clear();
+        compiled.rules.clear();
+
+        for (idx, (id, node)) in self.states.iter().enumerate() {
+            compiled
+                .state_indices
+                .insert(id.clone(), StateIndex(idx as u32));
+            compiled.state_meta.push(CompiledStateMeta {
+                speed_scale: sanitize_param_f32(node.speed).abs(),
+                duration: node.duration,
+            });
+        }
+
+        compiled.current_state_idx = self
+            .current_state
+            .as_ref()
+            .and_then(|id| compiled.state_indices.get(id).copied());
+
+        for (rule_index, rule) in self.rules.iter().enumerate() {
+            let Some(&to_idx) = compiled.state_indices.get(&rule.to) else {
+                continue;
+            };
+            let from_idx = match &rule.from {
+                Some(from_id) => match compiled.state_indices.get(from_id) {
+                    Some(&idx) => Some(idx),
+                    None => continue,
+                },
+                None => None,
+            };
+
+            let mut compiled_conditions = Vec::with_capacity(rule.conditions.len());
+            for cond in &rule.conditions {
+                let param_name = match cond {
+                    TransitionCondition::BoolEquals { param, .. }
+                    | TransitionCondition::IntCompare { param, .. }
+                    | TransitionCondition::FloatCompare { param, .. } => param,
+                };
+                let param_idx = if let Some(&existing) = compiled.param_indices.get(param_name) {
+                    existing
+                } else {
+                    let next_idx = ParamIndex(compiled.param_values.len() as u32);
+                    compiled
+                        .param_indices
+                        .insert(param_name.clone(), next_idx);
+                    compiled
+                        .param_values
+                        .push(self.params.get(param_name).copied());
+                    next_idx
+                };
+                let compiled_cond = match cond {
+                    TransitionCondition::BoolEquals { expected, .. } => {
+                        CompiledCondition::BoolEquals {
+                            param: param_idx,
+                            expected: *expected,
+                        }
+                    }
+                    TransitionCondition::IntCompare { op, threshold, .. } => {
+                        CompiledCondition::IntCompare {
+                            param: param_idx,
+                            op: *op,
+                            threshold: *threshold,
+                        }
+                    }
+                    TransitionCondition::FloatCompare { op, threshold, .. } => {
+                        CompiledCondition::FloatCompare {
+                            param: param_idx,
+                            op: *op,
+                            threshold: sanitize_param_f32(*threshold),
+                        }
+                    }
+                };
+                compiled_conditions.push(compiled_cond);
+            }
+
+            compiled.rules.push(CompiledRule {
+                rule_index,
+                from: from_idx,
+                to: to_idx,
+                exit_time: rule.exit_time,
+                interruptible: rule.interruptible,
+                allow_self_transition: rule.allow_self_transition,
+                conditions: compiled_conditions,
+            });
+        }
+
+        compiled.dirty = false;
     }
 
     #[must_use]
@@ -709,6 +919,7 @@ impl AnimStateMachine {
         });
         self.transition_count = parts.transition_count;
         self.interrupt_count = parts.interrupt_count;
+        self.compiled.mark_dirty();
         Ok(())
     }
 
@@ -739,6 +950,7 @@ impl AnimStateMachine {
             self.initial_state = Some(id.clone());
             self.current_state = Some(id);
         }
+        self.compiled.mark_dirty();
         self
     }
 
@@ -746,6 +958,9 @@ impl AnimStateMachine {
         let id = id.into();
         if !self.states.contains_key(&id) {
             return Err(AnimationError::StateNotFound(id.0));
+        }
+        if !self.compiled.dirty {
+            self.compiled.current_state_idx = self.compiled.state_indices.get(&id).copied();
         }
         self.initial_state = Some(id.clone());
         self.current_state = Some(id);
@@ -765,11 +980,19 @@ impl AnimStateMachine {
                 .cmp(&a.priority)
                 .then_with(|| a.registration_order.cmp(&b.registration_order))
         });
+        self.compiled.mark_dirty();
         self
     }
 
     pub fn set_param(&mut self, name: impl Into<String>, value: AnimParamValue) {
-        self.params.insert(name.into(), value.sanitized());
+        let key = name.into();
+        let sanitized = value.sanitized();
+        if !self.compiled.dirty
+            && let Some(&pidx) = self.compiled.param_indices.get(&key)
+        {
+            self.compiled.param_values[pidx.0 as usize] = Some(sanitized);
+        }
+        self.params.insert(key, sanitized);
     }
 
     pub fn set_bool(&mut self, name: impl Into<String>, value: bool) {
@@ -795,6 +1018,11 @@ impl AnimStateMachine {
     }
 
     pub fn remove_param(&mut self, name: &str) -> Option<AnimParamValue> {
+        if !self.compiled.dirty
+            && let Some(&pidx) = self.compiled.param_indices.get(name)
+        {
+            self.compiled.param_values[pidx.0 as usize] = None;
+        }
         self.params.remove(name)
     }
 
@@ -852,8 +1080,9 @@ impl AnimStateMachine {
 
     pub fn step(&mut self, dt: f32) -> Option<CrossFadeTransition> {
         let clean_dt = sanitize_non_negative_f32(dt);
-        let curr_id = self.current_state.clone()?;
-        let curr_node = self.states.get(&curr_id)?;
+        self.ensure_compiled();
+        let curr_idx = self.compiled.current_state_idx?;
+        let curr_meta = *self.compiled.state_meta.get(curr_idx.0 as usize)?;
 
         if let Some(cf) = self.active_transition.as_mut()
             && cf.advance(clean_dt)
@@ -861,8 +1090,8 @@ impl AnimStateMachine {
             self.active_transition = None;
         }
 
-        let speed_scale = sanitize_param_f32(curr_node.speed).abs();
-        self.state_time = sanitize_non_negative_f32(self.state_time + clean_dt * speed_scale);
+        self.state_time =
+            sanitize_non_negative_f32(self.state_time + clean_dt * curr_meta.speed_scale);
         if self.transition_count > 0 {
             self.time_since_last_transition =
                 sanitize_non_negative_f32(self.time_since_last_transition + clean_dt);
@@ -875,54 +1104,59 @@ impl AnimStateMachine {
             return None;
         }
 
-        let normalized_time = if curr_node.duration > 1e-6 {
-            self.state_time / curr_node.duration
+        let normalized_time = if curr_meta.duration > 1e-6 {
+            self.state_time / curr_meta.duration
         } else {
             1.0
         };
 
         let in_transition = self.active_transition.is_some();
-        let mut chosen: Option<&AnimTransitionRule> = None;
-        for rule in &self.rules {
-            if in_transition && !rule.interruptible {
+        let mut chosen: Option<(usize, StateIndex)> = None;
+        for crule in &self.compiled.rules {
+            if in_transition && !crule.interruptible {
                 continue;
             }
-            if let Some(from_id) = &rule.from
-                && from_id != &curr_id
+            if let Some(from_idx) = crule.from
+                && from_idx != curr_idx
             {
                 continue;
             }
-            if !rule.allow_self_transition && rule.to == curr_id {
+            if !crule.allow_self_transition && crule.to == curr_idx {
                 continue;
             }
-            if !self.states.contains_key(&rule.to) {
-                continue;
-            }
-            if let Some(exit_time) = rule.exit_time
+            if let Some(exit_time) = crule.exit_time
                 && normalized_time + 1e-6 < exit_time
             {
                 continue;
             }
-            if rule.conditions.iter().all(|c| c.evaluate(&self.params)) {
-                chosen = Some(rule);
+            if crule
+                .conditions
+                .iter()
+                .all(|c| c.evaluate(&self.compiled.param_values))
+            {
+                chosen = Some((crule.rule_index, crule.to));
                 break;
             }
         }
 
-        let rule = chosen?.clone();
+        let (rule_index, to_idx) = chosen?;
         let interrupted = self.active_transition.is_some();
         if interrupted {
             self.interrupt_count = self.interrupt_count.saturating_add(1);
         }
 
+        let from_id = self.current_state.take()?;
+        let rule = &self.rules[rule_index];
+        let to_id = rule.to.clone();
         let transition = CrossFadeTransition::new(
-            curr_id,
-            rule.to.clone(),
+            from_id,
+            to_id.clone(),
             rule.crossfade_duration,
             rule.priority,
             interrupted,
         );
-        self.current_state = Some(rule.to);
+        self.current_state = Some(to_id);
+        self.compiled.current_state_idx = Some(to_idx);
         self.state_time = 0.0;
         self.time_since_last_transition = 0.0;
         self.transition_count = self.transition_count.saturating_add(1);
@@ -1017,6 +1251,7 @@ impl PieParticipant for AnimStateMachine {
         self.active_transition = None;
         self.transition_count = 0;
         self.interrupt_count = 0;
+        self.compiled.mark_dirty();
     }
 
     fn restore_pie_snapshot(&mut self) {
@@ -1028,6 +1263,7 @@ impl PieParticipant for AnimStateMachine {
             self.active_transition = snapshot.active_transition;
             self.transition_count = snapshot.transition_count;
             self.interrupt_count = snapshot.interrupt_count;
+            self.compiled.mark_dirty();
         }
     }
 

@@ -848,22 +848,56 @@ impl BlendTree2D {
     }
 }
 
-#[must_use]
-pub fn blend_clips_weighted(
+#[expect(clippy::too_many_arguments)]
+pub fn blend_clips_weighted_into(
     weights: &[BlendSampleWeight],
     time: f32,
     looping: bool,
     skeleton: &Skeleton,
     clips: &[AnimationClip],
-) -> Vec<JointTransform> {
+    slot_scratch: &mut Vec<JointTransform>,
+    out: &mut Vec<JointTransform>,
+) {
+    out.clear();
     if weights.is_empty() {
-        return skeleton.default_local_poses();
+        out.extend(skeleton.joints().iter().map(|j| j.default_local));
+        return;
     }
 
     let clean_time = if time.is_finite() { time.max(0.0) } else { 0.0 };
-    let mut active: Vec<(f32, Vec<JointTransform>)> = Vec::with_capacity(weights.len());
+    let mut active_count = 0usize;
     let mut total_weight = 0.0_f64;
 
+    for entry in weights {
+        let w = if entry.weight.is_finite() {
+            entry.weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if w <= 1e-6 || clips.get(entry.clip_index).is_none() {
+            continue;
+        }
+        total_weight += f64::from(w);
+        active_count += 1;
+    }
+
+    if active_count == 0 || !total_weight.is_finite() || total_weight <= 1e-12 {
+        out.extend(skeleton.joints().iter().map(|j| j.default_local));
+        return;
+    }
+
+    let joint_count = skeleton.joint_count();
+    slot_scratch.resize(joint_count, JointTransform::IDENTITY);
+    out.resize(
+        joint_count,
+        JointTransform {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ZERO,
+        },
+    );
+
+    let mut running_w = 0.0_f32;
     for entry in weights {
         let w = if entry.weight.is_finite() {
             entry.weight.clamp(0.0, 1.0)
@@ -877,52 +911,59 @@ pub fn blend_clips_weighted(
             continue;
         };
         let scaled_time = clean_time * sanitize_speed(entry.speed).abs();
-        let sampled = clip.sample(skeleton, scaled_time, looping);
-        total_weight += f64::from(w);
-        active.push((w, sampled));
-    }
+        clip.sample_into(skeleton, scaled_time, looping, slot_scratch);
 
-    if active.is_empty() || !total_weight.is_finite() || total_weight <= 1e-12 {
-        return skeleton.default_local_poses();
-    }
+        let norm_w = (f64::from(w) / total_weight).clamp(0.0, 1.0) as f32;
+        let first_slot = running_w <= 1e-6;
+        let factor = if first_slot {
+            running_w = norm_w;
+            0.0
+        } else {
+            running_w += norm_w;
+            (norm_w / running_w).clamp(0.0, 1.0)
+        };
 
-    let joint_count = skeleton.joint_count();
-    let mut blended = Vec::with_capacity(joint_count);
-
-    for joint_idx in 0..joint_count {
-        let mut acc_t = Vec3::ZERO;
-        let mut acc_s = Vec3::ZERO;
-        let mut acc_r = Quat::IDENTITY;
-        let mut running_w = 0.0_f32;
-
-        for (slot_w, pose) in &active {
-            let norm_w = (f64::from(*slot_w) / total_weight).clamp(0.0, 1.0) as f32;
-            let trs = pose
-                .get(joint_idx)
-                .copied()
-                .unwrap_or(JointTransform::IDENTITY)
-                .sanitized();
-            acc_t += trs.translation * norm_w;
-            acc_s += trs.scale * norm_w;
-
-            if running_w <= 1e-6 {
-                acc_r = trs.rotation;
-                running_w = norm_w;
+        for (dst, &raw_trs) in out.iter_mut().zip(slot_scratch.iter()) {
+            let trs = raw_trs.sanitized();
+            dst.translation += trs.translation * norm_w;
+            dst.scale += trs.scale * norm_w;
+            if first_slot {
+                dst.rotation = trs.rotation;
             } else {
-                running_w += norm_w;
-                let factor = (norm_w / running_w).clamp(0.0, 1.0);
-                acc_r = slerp_shortest_arc(acc_r, trs.rotation, factor);
+                dst.rotation = slerp_shortest_arc(dst.rotation, trs.rotation, factor);
             }
         }
-
-        blended.push(JointTransform::from_trs(
-            acc_t,
-            normalize_quat_safe(acc_r),
-            acc_s,
-        ));
     }
 
-    blended
+    for dst in out.iter_mut() {
+        *dst = JointTransform::from_trs(
+            dst.translation,
+            normalize_quat_safe(dst.rotation),
+            dst.scale,
+        );
+    }
+}
+
+#[must_use]
+pub fn blend_clips_weighted(
+    weights: &[BlendSampleWeight],
+    time: f32,
+    looping: bool,
+    skeleton: &Skeleton,
+    clips: &[AnimationClip],
+) -> Vec<JointTransform> {
+    let mut slot_scratch = Vec::new();
+    let mut out = Vec::new();
+    blend_clips_weighted_into(
+        weights,
+        time,
+        looping,
+        skeleton,
+        clips,
+        &mut slot_scratch,
+        &mut out,
+    );
+    out
 }
 
 #[inline]

@@ -758,7 +758,16 @@ impl AnimationLayer {
         dt: f32,
         clips: &[AnimationClip],
     ) -> Vec<FiredAnimationEvent> {
-        let (events, _, _) = self.advance_internal(layer_index, dt, clips, None);
+        let mut events = Vec::new();
+        let mut rm_contributions = Vec::new();
+        let _ = self.advance_internal_into(
+            layer_index,
+            dt,
+            clips,
+            None,
+            &mut events,
+            &mut rm_contributions,
+        );
         events
     }
 
@@ -770,24 +779,36 @@ impl AnimationLayer {
         skeleton: &Skeleton,
         root_motion: RootMotionConfig,
     ) -> (Vec<FiredAnimationEvent>, RootMotionDelta) {
-        let (events, delta, _) =
-            self.advance_internal(layer_index, dt, clips, Some((skeleton, root_motion)));
+        let mut events = Vec::new();
+        let mut rm_contributions = Vec::new();
+        let (delta, _) = self.advance_internal_into(
+            layer_index,
+            dt,
+            clips,
+            Some((skeleton, root_motion)),
+            &mut events,
+            &mut rm_contributions,
+        );
         (events, delta)
     }
 
-    fn advance_internal(
+    fn advance_internal_into(
         &mut self,
         layer_index: usize,
         dt: f32,
         clips: &[AnimationClip],
         root_motion: Option<(&Skeleton, RootMotionConfig)>,
-    ) -> (Vec<FiredAnimationEvent>, RootMotionDelta, f32) {
-        let mut events = std::mem::take(&mut self.pending_events);
+        out_events: &mut Vec<FiredAnimationEvent>,
+        rm_contributions: &mut Vec<(f32, RootMotionDelta)>,
+    ) -> (RootMotionDelta, f32) {
+        if !self.pending_events.is_empty() {
+            out_events.extend(self.pending_events.drain(..));
+        }
         if !dt.is_finite() || dt <= 0.0 {
-            return (events, RootMotionDelta::ZERO, 0.0);
+            return (RootMotionDelta::ZERO, 0.0);
         }
 
-        let mut rm_contributions: Vec<(f32, RootMotionDelta)> = Vec::new();
+        rm_contributions.clear();
         let mut rm_weight_sum = 0.0_f32;
         let mut auto_fallback_fade: Option<f32> = None;
 
@@ -814,7 +835,7 @@ impl AnimationLayer {
                     .event_cursor
                     .advance(clip.event_track(), dt * clean_speed);
                 for ev in collected {
-                    events.push(FiredAnimationEvent {
+                    out_events.push(FiredAnimationEvent {
                         layer_index,
                         clip_index: slot.clip_index,
                         event_id: ev.name,
@@ -880,7 +901,7 @@ impl AnimationLayer {
                 && let Some(clip) = clips.get(slot.clip_index)
             {
                 for ev in slot.event_cursor.notify_state_exited(clip.event_track()) {
-                    events.push(FiredAnimationEvent {
+                    out_events.push(FiredAnimationEvent {
                         layer_index,
                         clip_index: slot.clip_index,
                         event_id: ev.name,
@@ -896,26 +917,53 @@ impl AnimationLayer {
 
         let mut blended_rm = RootMotionDelta::ZERO;
         if rm_weight_sum.is_finite() && rm_weight_sum > 1e-6 {
-            for (w, delta) in rm_contributions {
+            for &(w, delta) in rm_contributions.iter() {
                 blended_rm.accumulate(delta.scaled(w / rm_weight_sum));
             }
         }
 
-        (events, blended_rm, sanitize_weight(rm_weight_sum))
+        (blended_rm, sanitize_weight(rm_weight_sum))
     }
 
-    #[must_use]
-    pub fn sample_with_coverage(
+    pub fn sample_with_coverage_into(
         &self,
         skeleton: &Skeleton,
         clips: &[AnimationClip],
-    ) -> Option<(Vec<JointTransform>, f32)> {
+        slot_scratch: &mut Vec<JointTransform>,
+        out: &mut Vec<JointTransform>,
+    ) -> Option<f32> {
         if self.slots.is_empty() || sanitize_weight(self.weight) <= 1e-6 {
             return None;
         }
 
-        let mut active: Vec<(f32, Vec<JointTransform>)> = Vec::new();
+        let mut active_count = 0usize;
         let mut total_weight = 0.0_f32;
+        for slot in &self.slots {
+            let slot_w = sanitize_weight(slot.weight);
+            if slot_w <= 1e-6 || clips.get(slot.clip_index).is_none() {
+                continue;
+            }
+            total_weight += slot_w;
+            active_count += 1;
+        }
+
+        if active_count == 0 || !total_weight.is_finite() || total_weight <= 1e-6 {
+            return None;
+        }
+
+        let joint_count = skeleton.joint_count();
+        slot_scratch.resize(joint_count, JointTransform::IDENTITY);
+        out.clear();
+        out.resize(
+            joint_count,
+            JointTransform {
+                translation: glam::Vec3::ZERO,
+                rotation: glam::Quat::IDENTITY,
+                scale: glam::Vec3::ZERO,
+            },
+        );
+
+        let mut running_w = 0.0_f32;
         for slot in &self.slots {
             let slot_w = sanitize_weight(slot.weight);
             if slot_w <= 1e-6 {
@@ -925,46 +973,50 @@ impl AnimationLayer {
                 continue;
             };
             let looping = matches!(slot.mode, PlaybackMode::Loop);
-            let sampled = clip.sample(skeleton, slot.time, looping);
-            total_weight += slot_w;
-            active.push((slot_w, sampled));
-        }
+            clip.sample_into(skeleton, slot.time, looping, slot_scratch);
 
-        if active.is_empty() || !total_weight.is_finite() || total_weight <= 1e-6 {
-            return None;
-        }
+            let norm_w = sanitize_weight(slot_w / total_weight);
+            let first_slot = running_w <= 1e-6;
+            let blend_factor = if first_slot {
+                running_w = norm_w;
+                0.0
+            } else {
+                running_w += norm_w;
+                sanitize_weight(norm_w / running_w)
+            };
 
-        let joint_count = skeleton.joint_count();
-        let mut blended = Vec::with_capacity(joint_count);
-        for j in 0..joint_count {
-            let mut acc_t = glam::Vec3::ZERO;
-            let mut acc_s = glam::Vec3::ZERO;
-            let mut acc_r = glam::Quat::IDENTITY;
-            let mut running_w = 0.0_f32;
-
-            for (slot_w, pose) in &active {
-                let norm_w = sanitize_weight(*slot_w / total_weight);
-                let trs = pose[j];
+            for (dst, &trs) in out.iter_mut().zip(slot_scratch.iter()) {
                 let clean_t = sanitize_vec3(trs.translation, glam::Vec3::ZERO);
                 let clean_s = sanitize_vec3(trs.scale, glam::Vec3::ONE);
                 let clean_r = normalize_quat_safe(trs.rotation);
-                acc_t += clean_t * norm_w;
-                acc_s += clean_s * norm_w;
-
-                if running_w <= 1e-6 {
-                    acc_r = clean_r;
-                    running_w = norm_w;
+                dst.translation += clean_t * norm_w;
+                dst.scale += clean_s * norm_w;
+                if first_slot {
+                    dst.rotation = clean_r;
                 } else {
-                    running_w += norm_w;
-                    let blend_factor = sanitize_weight(norm_w / running_w);
-                    acc_r = slerp_shortest_arc(acc_r, clean_r, blend_factor);
+                    dst.rotation = slerp_shortest_arc(dst.rotation, clean_r, blend_factor);
                 }
             }
-
-            blended.push(JointTransform::from_trs(acc_t, acc_r, acc_s));
         }
 
-        Some((blended, sanitize_weight(total_weight)))
+        for dst in out.iter_mut() {
+            *dst = JointTransform::from_trs(dst.translation, dst.rotation, dst.scale);
+        }
+
+        Some(sanitize_weight(total_weight))
+    }
+
+    #[must_use]
+    pub fn sample_with_coverage(
+        &self,
+        skeleton: &Skeleton,
+        clips: &[AnimationClip],
+    ) -> Option<(Vec<JointTransform>, f32)> {
+        let mut slot_scratch = Vec::new();
+        let mut out = Vec::new();
+        let coverage =
+            self.sample_with_coverage_into(skeleton, clips, &mut slot_scratch, &mut out)?;
+        Some((out, coverage))
     }
 
     #[must_use]
@@ -978,10 +1030,117 @@ impl AnimationLayer {
     }
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct PoseEvalScratch {
+    reference: Vec<JointTransform>,
+    result: Vec<JointTransform>,
+    layer_pose: Vec<JointTransform>,
+    slot_scratch: Vec<JointTransform>,
+    rm_contributions: Vec<(f32, RootMotionDelta)>,
+}
+
+impl PoseEvalScratch {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            reference: Vec::new(),
+            result: Vec::new(),
+            layer_pose: Vec::new(),
+            slot_scratch: Vec::new(),
+            rm_contributions: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn buffer_ptrs_and_caps(&self) -> [(usize, usize); 4] {
+        [
+            (self.reference.as_ptr() as usize, self.reference.capacity()),
+            (self.result.as_ptr() as usize, self.result.capacity()),
+            (self.layer_pose.as_ptr() as usize, self.layer_pose.capacity()),
+            (
+                self.slot_scratch.as_ptr() as usize,
+                self.slot_scratch.capacity(),
+            ),
+        ]
+    }
+}
+
+impl PartialEq for PoseEvalScratch {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+fn evaluate_layers_into_scratch(
+    layers: &[AnimationLayer],
+    clips: &[AnimationClip],
+    skeleton: &Skeleton,
+    scratch: &mut PoseEvalScratch,
+) {
+    scratch.reference.clear();
+    scratch
+        .reference
+        .extend(skeleton.joints().iter().map(|j| j.default_local));
+    scratch.result.clear();
+    scratch.result.extend_from_slice(&scratch.reference);
+
+    for layer in layers {
+        if layer.mask.as_ref().is_some_and(BoneMask::is_all_zero) {
+            continue;
+        }
+        let Some(coverage) = layer.sample_with_coverage_into(
+            skeleton,
+            clips,
+            &mut scratch.slot_scratch,
+            &mut scratch.layer_pose,
+        ) else {
+            continue;
+        };
+        let layer_w =
+            sanitize_weight(sanitize_weight(layer.weight) * sanitize_weight(coverage));
+        if layer_w <= 1e-6 {
+            continue;
+        }
+        for (joint_idx, (dst, &src)) in scratch
+            .result
+            .iter_mut()
+            .zip(scratch.layer_pose.iter())
+            .enumerate()
+        {
+            let mask_w = layer
+                .mask
+                .as_ref()
+                .map_or(1.0, |mask| sanitize_weight(mask.weight(joint_idx)));
+            let effective_w = sanitize_weight(layer_w * mask_w);
+            if effective_w <= 1e-6 {
+                continue;
+            }
+            match layer.blend_mode {
+                LayerBlendMode::Override => {
+                    if effective_w >= 1.0 - 1e-6 {
+                        *dst = src.sanitized();
+                    } else {
+                        *dst = dst.blend(src, effective_w);
+                    }
+                }
+                LayerBlendMode::Additive => {
+                    let ref_pose = scratch
+                        .reference
+                        .get(joint_idx)
+                        .copied()
+                        .unwrap_or(JointTransform::IDENTITY);
+                    *dst = blend_joint_additive(*dst, src, ref_pose, effective_w);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationPlayer {
     clips: Vec<AnimationClip>,
     layers: Vec<AnimationLayer>,
+    scratch: PoseEvalScratch,
 }
 
 impl AnimationPlayer {
@@ -990,6 +1149,7 @@ impl AnimationPlayer {
         Self {
             clips,
             layers: vec![AnimationLayer::new("base", 1.0, None)],
+            scratch: PoseEvalScratch::new(),
         }
     }
 
@@ -1261,51 +1421,19 @@ impl AnimationPlayer {
 
     #[must_use]
     pub fn evaluate_local_poses(&self, skeleton: &Skeleton) -> Vec<JointTransform> {
-        let reference = skeleton.default_local_poses();
-        let mut result = reference.clone();
+        let mut scratch = PoseEvalScratch::new();
+        evaluate_layers_into_scratch(&self.layers, &self.clips, skeleton, &mut scratch);
+        scratch.result
+    }
 
-        for layer in &self.layers {
-            if layer.mask.as_ref().is_some_and(BoneMask::is_all_zero) {
-                continue;
-            }
-            let Some((layer_pose, coverage)) = layer.sample_with_coverage(skeleton, &self.clips)
-            else {
-                continue;
-            };
-            let layer_w =
-                sanitize_weight(sanitize_weight(layer.weight) * sanitize_weight(coverage));
-            if layer_w <= 1e-6 {
-                continue;
-            }
-            for (joint_idx, (dst, &src)) in result.iter_mut().zip(layer_pose.iter()).enumerate() {
-                let mask_w = layer
-                    .mask
-                    .as_ref()
-                    .map_or(1.0, |mask| sanitize_weight(mask.weight(joint_idx)));
-                let effective_w = sanitize_weight(layer_w * mask_w);
-                if effective_w <= 1e-6 {
-                    continue;
-                }
-                match layer.blend_mode {
-                    LayerBlendMode::Override => {
-                        if effective_w >= 1.0 - 1e-6 {
-                            *dst = src.sanitized();
-                        } else {
-                            *dst = dst.blend(src, effective_w);
-                        }
-                    }
-                    LayerBlendMode::Additive => {
-                        let ref_pose = reference
-                            .get(joint_idx)
-                            .copied()
-                            .unwrap_or(JointTransform::IDENTITY);
-                        *dst = blend_joint_additive(*dst, src, ref_pose, effective_w);
-                    }
-                }
-            }
-        }
-
-        result
+    pub fn evaluate_local_poses_into(
+        &mut self,
+        skeleton: &Skeleton,
+        out: &mut Vec<JointTransform>,
+    ) {
+        evaluate_layers_into_scratch(&self.layers, &self.clips, skeleton, &mut self.scratch);
+        out.clear();
+        out.extend_from_slice(&self.scratch.result);
     }
 
     pub fn step_fixed(
@@ -1319,22 +1447,33 @@ impl AnimationPlayer {
         Ok(fired)
     }
 
-    pub fn step_fixed_with_root_motion(
+    pub fn step_fixed_into(
         &mut self,
         dt: f32,
         skeleton: &Skeleton,
         pose: &mut SkeletonPose,
         root_world: Mat4,
         root_motion: Option<RootMotionConfig>,
-    ) -> Result<(Vec<FiredAnimationEvent>, RootMotionDelta), AnimationError> {
-        let mut fired = Vec::new();
+        out_events: &mut Vec<FiredAnimationEvent>,
+    ) -> Result<RootMotionDelta, AnimationError> {
+        out_events.clear();
         let mut blended_rm = RootMotionDelta::ZERO;
+        let Self {
+            clips,
+            layers,
+            scratch,
+        } = self;
 
-        for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
+        for (layer_idx, layer) in layers.iter_mut().enumerate() {
             if let Some(cfg) = root_motion {
-                let (layer_events, layer_rm, rm_coverage) =
-                    layer.advance_internal(layer_idx, dt, &self.clips, Some((skeleton, cfg)));
-                fired.extend(layer_events);
+                let (layer_rm, rm_coverage) = layer.advance_internal_into(
+                    layer_idx,
+                    dt,
+                    clips,
+                    Some((skeleton, cfg)),
+                    out_events,
+                    &mut scratch.rm_contributions,
+                );
                 if rm_coverage <= 1e-6 {
                     continue;
                 }
@@ -1360,16 +1499,37 @@ impl AnimationPlayer {
                     }
                 }
             } else {
-                fired.extend(layer.advance(layer_idx, dt, &self.clips));
+                let _ = layer.advance_internal_into(
+                    layer_idx,
+                    dt,
+                    clips,
+                    None,
+                    out_events,
+                    &mut scratch.rm_contributions,
+                );
             }
         }
 
-        let mut local_poses = self.evaluate_local_poses(skeleton);
+        evaluate_layers_into_scratch(layers, clips, skeleton, scratch);
         if let Some(cfg) = root_motion {
-            strip_root_motion_from_pose(&mut local_poses, skeleton, cfg);
+            strip_root_motion_from_pose(&mut scratch.result, skeleton, cfg);
         }
-        pose.commit_fixed_local_poses(skeleton, &local_poses)?;
+        pose.commit_fixed_local_poses(skeleton, &scratch.result)?;
         pose.evaluate(skeleton, root_world);
+        Ok(blended_rm)
+    }
+
+    pub fn step_fixed_with_root_motion(
+        &mut self,
+        dt: f32,
+        skeleton: &Skeleton,
+        pose: &mut SkeletonPose,
+        root_world: Mat4,
+        root_motion: Option<RootMotionConfig>,
+    ) -> Result<(Vec<FiredAnimationEvent>, RootMotionDelta), AnimationError> {
+        let mut fired = Vec::new();
+        let blended_rm =
+            self.step_fixed_into(dt, skeleton, pose, root_world, root_motion, &mut fired)?;
         Ok((fired, blended_rm))
     }
 
@@ -1595,5 +1755,91 @@ mod tests {
         assert!(pose.local_poses()[0].translation.x.abs() < 1e-4);
         assert_eq!(player.layers()[0].slots().len(), 1);
         assert_eq!(player.layers()[0].slots()[0].clip_index, 0);
+    }
+
+    #[test]
+    fn pose_eval_scratch_reuses_buffers_and_matches_evaluate_bit_exact() {
+        let skeleton = build_upper_lower_skeleton();
+        let clip_a = const_translation_clip(
+            "a",
+            1.0,
+            &[
+                (0, Vec3::new(0.0, 0.0, 0.0)),
+                (1, Vec3::new(0.0, 0.0, 2.0)),
+                (2, Vec3::new(0.0, 1.0, 0.0)),
+                (3, Vec3::new(1.0, 0.0, 0.0)),
+            ],
+        );
+        let clip_b = const_translation_clip(
+            "b",
+            1.0,
+            &[
+                (0, Vec3::new(1.5, 0.0, 0.0)),
+                (1, Vec3::new(0.0, 0.0, 5.0)),
+                (2, Vec3::new(0.0, 1.5, 0.0)),
+                (3, Vec3::new(3.0, 0.5, 0.0)),
+            ],
+        );
+        let upper_mask = match BoneMask::from_subtree(&skeleton, "spine_upper") {
+            Ok(m) => m,
+            Err(err) => panic!("expected valid upper mask: {err}"),
+        };
+
+        let mut player = AnimationPlayer::new(vec![clip_a, clip_b]);
+        let add_layer = player.add_additive_layer("upper_add", 0.5, Some(upper_mask));
+        assert!(player.play(0, 0, PlaybackMode::Loop, 1.0).is_ok());
+        assert!(
+            player
+                .crossfade(0, 1, 2.0, PlaybackMode::Loop, 1.0)
+                .is_ok()
+        );
+        assert!(player.play(add_layer, 1, PlaybackMode::Loop, 1.0).is_ok());
+
+        let mut pose = SkeletonPose::from_skeleton(&skeleton);
+        let mut events = Vec::with_capacity(4);
+        assert!(
+            player
+                .step_fixed_into(1.0 / 60.0, &skeleton, &mut pose, Mat4::IDENTITY, None, &mut events)
+                .is_ok()
+        );
+        let warmed = player.scratch.buffer_ptrs_and_caps();
+        for &(_, cap) in &warmed {
+            assert!(cap >= skeleton.joint_count());
+        }
+
+        let mut out_pose = Vec::with_capacity(skeleton.joint_count());
+        for _ in 0..90 {
+            assert!(
+                player
+                    .step_fixed_into(
+                        1.0 / 60.0,
+                        &skeleton,
+                        &mut pose,
+                        Mat4::IDENTITY,
+                        None,
+                        &mut events,
+                    )
+                    .is_ok()
+            );
+            let expected = player.evaluate_local_poses(&skeleton);
+            player.evaluate_local_poses_into(&skeleton, &mut out_pose);
+            assert_eq!(out_pose.len(), expected.len());
+            for (lhs, rhs) in out_pose.iter().zip(expected.iter()) {
+                assert_eq!(
+                    lhs.translation.to_array().map(f32::to_bits),
+                    rhs.translation.to_array().map(f32::to_bits)
+                );
+                assert_eq!(
+                    lhs.rotation.to_array().map(f32::to_bits),
+                    rhs.rotation.to_array().map(f32::to_bits)
+                );
+                assert_eq!(
+                    lhs.scale.to_array().map(f32::to_bits),
+                    rhs.scale.to_array().map(f32::to_bits)
+                );
+            }
+        }
+
+        assert_eq!(player.scratch.buffer_ptrs_and_caps(), warmed);
     }
 }
