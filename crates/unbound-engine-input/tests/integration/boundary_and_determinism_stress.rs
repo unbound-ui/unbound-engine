@@ -209,24 +209,30 @@ fn multi_device_hot_switch_cooldown_disconnect_fallback_and_remap_recovery() {
     runtime
         .device_tracker
         .set_config(DeviceSwitchConfig::new(0.30, 6.0, 5));
-    runtime.device_tracker.register_gamepad_info(GamepadInfo::new(
-        GamepadId(1),
-        "Xbox Wireless Controller",
-        Some(GamepadFamily::VENDOR_MICROSOFT),
-        Some(0x0B13),
-    ));
-    runtime.device_tracker.register_gamepad_info(GamepadInfo::new(
-        GamepadId(2),
-        "DualSense Wireless Controller",
-        Some(GamepadFamily::VENDOR_SONY),
-        Some(0x0CE6),
-    ));
-    runtime.device_tracker.register_gamepad_info(GamepadInfo::new(
-        GamepadId(3),
-        "Nintendo Switch Pro Controller",
-        Some(GamepadFamily::VENDOR_NINTENDO),
-        Some(0x2009),
-    ));
+    runtime
+        .device_tracker
+        .register_gamepad_info(GamepadInfo::new(
+            GamepadId(1),
+            "Xbox Wireless Controller",
+            Some(GamepadFamily::VENDOR_MICROSOFT),
+            Some(0x0B13),
+        ));
+    runtime
+        .device_tracker
+        .register_gamepad_info(GamepadInfo::new(
+            GamepadId(2),
+            "DualSense Wireless Controller",
+            Some(GamepadFamily::VENDOR_SONY),
+            Some(0x0CE6),
+        ));
+    runtime
+        .device_tracker
+        .register_gamepad_info(GamepadInfo::new(
+            GamepadId(3),
+            "Nintendo Switch Pro Controller",
+            Some(GamepadFamily::VENDOR_NINTENDO),
+            Some(0x2009),
+        ));
 
     runtime.push_raw(RawInputEvent::GamepadConnected { id: GamepadId(1) });
     runtime.push_raw(RawInputEvent::GamepadConnected { id: GamepadId(2) });
@@ -273,7 +279,10 @@ fn multi_device_hot_switch_cooldown_disconnect_fallback_and_remap_recovery() {
     });
     let _ = runtime.step_fixed_tick(15, true);
     assert!(runtime.active_device().is_keyboard_mouse());
-    assert_eq!(runtime.prompt_glyph_style(), PromptGlyphStyle::KeyboardMouse);
+    assert_eq!(
+        runtime.prompt_glyph_style(),
+        PromptGlyphStyle::KeyboardMouse
+    );
 
     // Switch back to Gamepad 3 after cooldown and hold South on both Pad 3 and Pad 2.
     runtime.push_raw(RawInputEvent::GamepadButton {
@@ -552,7 +561,11 @@ fn extreme_deadzone_and_non_finite_axis_input_guard() {
     });
     let blob_with_pending = runtime.encode_snapshot_blob();
     let mut decoded_runtime = InputRuntime::default();
-    assert!(decoded_runtime.decode_snapshot_blob(&blob_with_pending).is_ok());
+    assert!(
+        decoded_runtime
+            .decode_snapshot_blob(&blob_with_pending)
+            .is_ok()
+    );
 
     let snap0 = runtime.step_fixed_tick(0, true);
     assert_eq!(snap0.axis_2d(ids.move_action), Vec2::ZERO);
