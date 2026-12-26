@@ -970,6 +970,14 @@ fn hub_new_generated_template_matches_real_engine_api_and_avoids_silent_error_sw
         "AppKey::F(5)",
         "AppKey::F(9)",
         "eprintln!",
+        ".with_debug_overlay_from_env()",
+        "DirtyFlags::LAYOUT | DirtyFlags::PAINT",
+        "view.container(",
+        "card.text(",
+        "Tick:",
+        "Score:",
+        "Controls:",
+        "UNBOUND_DEBUG_OVERLAY",
     ] {
         assert!(
             main_rs.contains(required),
@@ -985,10 +993,103 @@ fn hub_new_generated_template_matches_real_engine_api_and_avoids_silent_error_sw
         "let _ = save_checkpoint",
         "open_hot_reload_assets(&project_root).is_ok()",
         ".unwrap_or_default()",
+        "fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {}",
     ] {
         assert!(
             !main_rs.contains(forbidden),
             "generated src/main.rs contains forbidden outdated/silent-error pattern `{forbidden}`:\n{main_rs}"
+        );
+    }
+}
+
+#[test]
+fn hub_new_engine_path_flag_generates_local_dependency_and_parseable_rust_sources() {
+    let dir = TempDir::new("hub_new_engine_path");
+    let project_a = dir.path().join("local-game-a");
+    let project_a_str = project_a.to_string_lossy().into_owned();
+
+    let out_a = Command::new(hub_bin())
+        .args([
+            "new",
+            &project_a_str,
+            "--template",
+            "minimal",
+            "--engine-path",
+            "../../crates/unbound-engine",
+            "--json",
+        ])
+        .output()
+        .expect("spawn hub new with --engine-path");
+    assert_eq!(
+        out_a.status.code(),
+        Some(i32::from(EXIT_OK)),
+        "hub new --engine-path failed: stderr={}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+
+    let cargo_a =
+        fs::read_to_string(project_a.join("Cargo.toml")).expect("read generated Cargo.toml");
+    assert!(
+        cargo_a.contains("unbound-engine = { path = \"../../crates/unbound-engine\" }"),
+        "unexpected Cargo.toml:\n{cargo_a}"
+    );
+    assert!(!cargo_a.contains("git ="));
+
+    let project_b = dir.path().join("local-game-b");
+    let project_b_str = project_b.to_string_lossy().into_owned();
+    let out_b = Command::new(hub_bin())
+        .args([
+            "new",
+            &project_b_str,
+            "--engine-path=../unbound-engine/crates/unbound-engine",
+        ])
+        .output()
+        .expect("spawn hub new with --engine-path=");
+    assert_eq!(
+        out_b.status.code(),
+        Some(i32::from(EXIT_OK)),
+        "hub new --engine-path= failed: stderr={}",
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+    let cargo_b =
+        fs::read_to_string(project_b.join("Cargo.toml")).expect("read generated Cargo.toml");
+    assert!(
+        cargo_b.contains("unbound-engine = { path = \"../unbound-engine/crates/unbound-engine\" }"),
+        "unexpected Cargo.toml:\n{cargo_b}"
+    );
+
+    let bad_dir = dir.path().join("bad-engine-path");
+    let bad_dir_str = bad_dir.to_string_lossy().into_owned();
+    let bad_out = Command::new(hub_bin())
+        .args(["new", &bad_dir_str, "--engine-path", "   ", "--json"])
+        .output()
+        .expect("spawn hub new with blank --engine-path");
+    assert_eq!(
+        bad_out.status.code(),
+        Some(i32::from(EXIT_SCAFFOLD_FAILED)),
+        "blank --engine-path must fail with EXIT_SCAFFOLD_FAILED"
+    );
+
+    let missing_val = Command::new(hub_bin())
+        .args(["new", &bad_dir_str, "--engine-path"])
+        .output()
+        .expect("spawn hub new with missing --engine-path value");
+    assert_eq!(
+        missing_val.status.code(),
+        Some(i32::from(EXIT_INVALID_ARGS))
+    );
+
+    for rel in ["src/lib.rs", "src/main.rs", "tests/replay_determinism.rs"] {
+        let path = project_a.join(rel);
+        let parse_out = Command::new("rustfmt")
+            .args(["--edition", "2024", "--emit", "stdout"])
+            .arg(&path)
+            .output()
+            .expect("invoke rustfmt on generated Rust source");
+        assert!(
+            parse_out.status.success(),
+            "generated `{rel}` failed rustfmt AST parse check: stderr={}",
+            String::from_utf8_lossy(&parse_out.stderr)
         );
     }
 }

@@ -58,7 +58,7 @@ L0 纯 CPU 基础层（2）
 | **L1** | `unbound-engine-persist` | `SaveCodec`、`SaveData`、`SchemaMigrator`、`MigrationRegistry`、`SaveSlotStore`、`canonical_ron`、`DenseTable`。 |
 | **L2** | `unbound-engine-inspector` | 默认无头协议、`ReplayBisector`、`PieSession`、`SceneUndoManager`；按 `debug-overlay` 与 `editor` Feature 裁剪（含 `EditorController`）。 |
 | **L3** | `unbound-engine` | 统一聚合门面（`prelude`）、`assemble_headless_app` / `assemble_standard_app`、`compute_layered_world_hash`、跨子系统桥接与 `EnginePieParticipants`。 |
-| **L3** | `unbound-engine-hub` | 零 GUI 依赖开发者 CLI，提供 `validate`、`cook`、`replay-inspect`、`examples`、`doctor`、`preflight`、`scaffold`（别名 `init`）。 |
+| **L3** | `unbound-engine-hub` | 零 GUI 依赖开发者 CLI，提供 `new`（别名 `scaffold`/`init`）、`doctor`、`preflight`、`validate`、`cook`、`replay-inspect`、`replay-diff`、`examples` 等子命令。 |
 
 ### 1.2 关键架构红线
 
@@ -120,29 +120,32 @@ fn assemble_server_only_app() {
 
 ## 3. `unbound-engine-hub` CLI 常用命令
 
-`crates/unbound-engine-hub` 提供纯 CPU、零 GUI 依赖的开发者命令行工具，全部 7 个子命令均支持 `--json` 输出确定性机器可读 JSON 报告，便于 CI 与自动化脚本直接消费。
+`crates/unbound-engine-hub` 提供纯 CPU、零 GUI 依赖的开发者命令行工具，核心子命令均支持 `--json` 输出确定性机器可读 JSON 报告，便于 CI 与自动化脚本直接消费。
 
-### 3.1 子命令速查表
+> **环境前置（Linux / Rust 工具链）**：工作区根目录与 `hub new` 生成项目均自带 [`rust-toolchain.toml`](../../rust-toolchain.toml)（锁定 `nightly` 与 `rustfmt`/`clippy`）。在 Linux 上编译包含音频后端的目标前，请先安装 `libasound2-dev`（例如 `sudo apt-get install -y libasound2-dev`）；无声卡环境可通过 `UNBOUND_AUDIO_DRIVER=null` 运行无头校验。
+
+### 3.1 核心子命令速查表
 
 | 子命令 | 用法 | 核心用途 |
 | :--- | :--- | :--- |
+| `new` / `scaffold` / `init` | `new <target_dir> [--name <project_name>] [--template minimal\|diorama\|swarm] [--engine-path <path>] [--dry-run] [--json]` | 在空目标目录生成规范游戏项目脚手架（`Cargo.toml`、`rust-toolchain.toml`、`unbound-project.toml`、带最小 HUD 与 `GameWindowConfig::with_debug_overlay_from_env()` 的 `src/main.rs`、`assets/` 及确定性冒烟 `.replay` 夹具），并自动运行生成后自检校验；传入 `--engine-path` 可指向本地引擎路径以便离线构建。 |
+| `doctor` | `doctor [<root>] [--project\|--workspace] [--assets <dir>] [--mode dev\|ship-cook] [--json]` | 只读工程与实机前置体检：自动识别引擎工作区或独立游戏项目，检查音频/图形环境变量（如 `UNBOUND_AUDIO_DRIVER`、`WGPU_BACKEND`）、工程清单与资产健康，输出结构化 `DoctorReport`（含修复提示）。 |
+| `preflight` | `preflight [<project_root>] [--assets <dir>] [--mode dev\|ship-cook] [--json]` | 等价于 `doctor --project`，面向独立游戏项目执行发布前清单（`unbound-project.toml`）、入口场景与资产校验。 |
 | `validate` | `validate <asset_dir> [--mode dev\|ship-cook] [--json]` | 扫描源资产目录：校验 `.meta` 完整性、唯一 `AssetUid`、载荷解码、Scene/Prefab 引用与依赖环。 |
 | `cook` | `cook <asset_dir> <out.ubpk> [--json]` | 执行确定性离线 `ShipCook` 打包，生成只读 `.ubpk` 归档并输出资产数量、总字节数与 `BLAKE3` 摘要。 |
 | `replay-inspect` | `replay-inspect <file.replay> [--json]` | 校验 `.replay` 二进制完整性，输出头部元数据、种子、增量帧数、检查点数量与 6 子层终态哈希。 |
 | `examples` | `examples [--json]` | 列出内置垂直切片与标准验收命令索引。 |
-| `doctor` | `doctor [<root>] [--project\|--workspace] [--assets <dir>] [--mode dev\|ship-cook] [--json]` | 纯只读静态工程体检：自动识别引擎工作区或独立游戏项目，输出结构化 `DoctorReport`（含 `schema_version = 1` 与资产盘点 `AssetInventory`）。 |
-| `preflight` | `preflight [<project_root>] [--assets <dir>] [--mode dev\|ship-cook] [--json]` | 等价于 `doctor --project`，面向独立游戏项目执行发布前清单（`unbound-project.toml`）、入口场景与资产校验。 |
-| `scaffold` / `init` | `scaffold <target_dir> [--name <project_name>] [--template minimal\|diorama\|swarm] [--json]` | 在空目标目录生成规范游戏项目脚手架（`unbound-project.toml`、`assets/config/game.ron`、初始场景与 `.meta`），并自动运行生成后自检校验。 |
 
 ### 3.2 常用命令示例
 
 ```bash
-# 1. 工作区健康体检（文本 / 机器可读 JSON）
+# 1. 工作区与实机环境健康体检（文本 / 机器可读 JSON）
 cargo run -p unbound-engine-hub -- doctor .
 cargo run -p unbound-engine-hub -- doctor . --json
 
-# 2. 创建新游戏项目脚手架并执行发布前 preflight 校验
-cargo run -p unbound-engine-hub -- scaffold ./my_game --name my_game --template diorama
+# 2. 创建新游戏项目脚手架（支持 --engine-path 指向本地引擎仓进行离线端到端构建）
+cargo run -p unbound-engine-hub -- new ./my_game --name my_game --template diorama
+cargo run -p unbound-engine-hub -- new ./my_local_game --engine-path ./crates/unbound-engine
 cargo run -p unbound-engine-hub -- preflight ./my_game --mode ship-cook --json
 
 # 3. 资产目录校验（dev 诊断扫描 / ship-cook 发行严格门禁）
@@ -201,51 +204,87 @@ cargo run -p unbound-engine --example diorama_slice -- --headless --ticks 360
 cargo run -p unbound-engine --features editor --example diorama_slice -- --headless --verify-golden --perf-check --keyframe-check
 ```
 
-### 4.2 窗口模式（桌面图形宿主接入方式）
+### 4.2 窗口模式与 `window_smoke`（`game_host::run_game` 接入方式）
 
-> **重要说明**：本仓库 `crates/unbound-engine/examples/` 中的 `swarm_slice.rs` 与 `diorama_slice.rs` 定位为**纯 CPU 无头确定性回归切片**（不直接创建 OS 窗口），以确保在无头 Linux CI 与无显卡环境下 100% 可复现运行。带有真实 Vulkan 1.3 窗口画面的完整可玩桌面演示维护在独立示例仓库（如 `unbound-ui/unbound-engine-demo-vampire-survivor`），本引擎通过 `unbound-engine::prelude` 统一重导出上游 `unbound-app` 与 `unbound-3d-host` 的窗口宿主接口。
+> **重要说明**：`swarm_slice.rs` 与 `diorama_slice.rs` 定位为**纯 CPU 无头确定性回归切片**；真实桌面窗口与调试叠层的最小验证入口为内置黄金范例 `window_smoke`（`crates/unbound-engine/examples/window_smoke.rs`）。桌面运行需支持 Vulkan 1.3 驱动（或 Mesa Lavapipe），Linux 平台需预先安装 `libasound2-dev`。
 
-若要在自己的桌面应用中以窗口模式驱动 `swarm_slice` 或 `diorama_slice` 同款仿真循环，只需基于 `unbound_engine::prelude` 装配 `StandardEngineConfig`、`Viewport3DHostController`、`HostProfile` 与 `run_windowed_with_host`（运行环境需支持 Vulkan 1.3 驱动或 Mesa Lavapipe 软光栅）：
+```bash
+# 1. 无头窗口冒烟验证（CI 友好，无需显示器）
+cargo run -p unbound-engine --example window_smoke -- --headless
+
+# 2. 实机桌面窗口运行并在 60 帧后优雅退出
+cargo run -p unbound-engine --example window_smoke -- --smoke-frames 60
+
+# 3. 显式控制调试叠层与性能监视器开关（UNBOUND_DEBUG_OVERLAY=0 或 1）
+UNBOUND_DEBUG_OVERLAY=0 cargo run -p unbound-engine --example window_smoke -- --smoke-frames 60
+UNBOUND_DEBUG_OVERLAY=1 cargo run -p unbound-engine --example window_smoke -- --smoke-frames 60
+```
+
+在独立游戏或桌面应用中接入统一窗口宿主时，应直接通过 `unbound_engine::game_host::run_game`（亦由 `unbound_engine::prelude::run_game` 重导出）与 `GameWindowConfig::with_debug_overlay_from_env()` 启动（自动接入默认崩溃黑匣子、`BareSurface` 宿主形态与 `UNBOUND_DEBUG_OVERLAY=0/1` 开关）：
 
 ```rust
-use unbound_engine::audio::AudioServiceConfig;
+use std::process::ExitCode;
+
+use unbound_engine::game_host::{GameWindowConfig, run_game};
 use unbound_engine::prelude::{
-    AppContext, AppEvent, Application, EventOutcome, HostProfile, StandardEngineConfig,
-    Viewport3DHostController, WindowConfig, assemble_standard_app, run_windowed_with_host,
+    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder,
 };
 
-struct DesktopSliceApp {
-    engine: unbound_engine::core::EngineApp,
-    viewport_host: Viewport3DHostController,
+struct MinimalDesktopApp {
+    debug_overlay: bool,
+    ticks: u64,
 }
 
-impl DesktopSliceApp {
-    fn new() -> Self {
-        // 1. 桌面模式配置：保留渲染与 UI 插件，按需启用音频输出
-        let mut config = StandardEngineConfig::headless(0x2026_0001);
-        config.include_render = true;
-        config.include_ui = true;
-        config.audio = AudioServiceConfig::headless(); // 开启 audio-output feature 后可切换实时后端
+impl Application for MinimalDesktopApp {
+    type State = u64;
 
-        let mut engine = assemble_standard_app(config);
-        engine.initialize();
+    fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+        if self.debug_overlay {
+            ctx.set_performance_monitor_visible(true);
+        }
+        0
+    }
 
-        Self {
-            engine,
-            viewport_host: Viewport3DHostController::new(),
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if matches!(event, AppEvent::Tick { .. }) {
+            *state = state.saturating_add(1);
+            self.ticks = *state;
+            return EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {}
+}
+
+fn main() -> ExitCode {
+    let config = match GameWindowConfig::new("Unbound Engine Game")
+        .with_size(1280, 720)
+        .with_debug_overlay_from_env()
+    {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("invalid UNBOUND_DEBUG_OVERLAY: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let app = MinimalDesktopApp {
+        debug_overlay: config.debug_tools,
+        ticks: 0,
+    };
+    match run_game(app, config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("window execution failed: {err}");
+            ExitCode::FAILURE
         }
     }
 }
-
-// 2. 通过 unbound_engine::prelude::run_windowed_with_host 显式声明宿主形态接入主循环：
-//    - 在帧回调中调用 self.engine.step_frame(frame_dt_secs) 推进固定步长仿真与插值提取；
-//    - 通过 self.viewport_host 与 mount_viewport_3d_with_overlay 将 3D 渲染帧与 HUD 覆层挂载到窗口。
-//
-// fn main() -> Result<(), Box<dyn std::error::Error>> {
-//     let window = WindowConfig::new("Unbound Engine Slice", 1280, 720);
-//     run_windowed_with_host(HostProfile::BareSurface, DesktopSliceApp::new(), window)?;
-//     Ok(())
-// }
 ```
 
 ### 4.3 主仓黄金范例准入与三层仓库边界
