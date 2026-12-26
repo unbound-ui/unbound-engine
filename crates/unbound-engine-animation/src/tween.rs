@@ -1,7 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use glam::{Quat, Vec3, Vec4};
-use unbound_engine_core::Transform;
+use unbound_engine_core::{Blake3Hasher, Transform};
 
 use crate::error::AnimationError;
 use crate::skeleton::slerp_shortest_arc;
@@ -218,9 +218,60 @@ impl Tween {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_snapshot_parts(
+        target: TweenTarget,
+        from: TweenValue,
+        to: TweenValue,
+        duration: f32,
+        ease: Ease,
+        loop_mode: TweenLoopMode,
+        elapsed: f32,
+        finished: bool,
+    ) -> Result<Self, AnimationError> {
+        let mut tween = Self::new(target, from, to, duration, ease, loop_mode)?;
+        tween.elapsed = if elapsed.is_finite() && elapsed > 0.0 {
+            elapsed
+        } else {
+            0.0
+        };
+        tween.finished = finished;
+        Ok(tween)
+    }
+
     #[must_use]
     pub const fn target(&self) -> TweenTarget {
         self.target
+    }
+
+    #[must_use]
+    pub(crate) const fn from_value(&self) -> TweenValue {
+        self.from
+    }
+
+    #[must_use]
+    pub(crate) const fn to_value(&self) -> TweenValue {
+        self.to
+    }
+
+    #[must_use]
+    pub(crate) const fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    #[must_use]
+    pub(crate) const fn ease(&self) -> Ease {
+        self.ease
+    }
+
+    #[must_use]
+    pub(crate) const fn loop_mode(&self) -> TweenLoopMode {
+        self.loop_mode
+    }
+
+    #[must_use]
+    pub(crate) const fn elapsed(&self) -> f32 {
+        self.elapsed
     }
 
     #[must_use]
@@ -301,6 +352,88 @@ impl Tween {
         self.elapsed = 0.0;
         self.finished = false;
     }
+
+    fn hash_value(value: TweenValue, hasher: &mut Blake3Hasher) {
+        match value {
+            TweenValue::Scalar(v) => {
+                hasher.write_u32(0);
+                hasher.write_f32(v);
+            }
+            TweenValue::Vec3(v) => {
+                hasher.write_u32(1);
+                for c in v.to_array() {
+                    hasher.write_f32(c);
+                }
+            }
+            TweenValue::Vec4(v) => {
+                hasher.write_u32(2);
+                for c in v.to_array() {
+                    hasher.write_f32(c);
+                }
+            }
+            TweenValue::Quat(q) => {
+                hasher.write_u32(3);
+                for c in q.to_array() {
+                    hasher.write_f32(c);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn hash_into(&self, hasher: &mut Blake3Hasher) {
+        match self.target {
+            TweenTarget::Translation => hasher.write_u32(0),
+            TweenTarget::Rotation => hasher.write_u32(1),
+            TweenTarget::Scale => hasher.write_u32(2),
+            TweenTarget::UniformScale => hasher.write_u32(3),
+            TweenTarget::MaterialOpacity => hasher.write_u32(4),
+            TweenTarget::MaterialEmissiveIntensity => hasher.write_u32(5),
+            TweenTarget::MaterialBaseColor => hasher.write_u32(6),
+            TweenTarget::MaterialRoughness => hasher.write_u32(7),
+            TweenTarget::MaterialMetallic => hasher.write_u32(8),
+            TweenTarget::LayerWeight(idx) => {
+                hasher.write_u32(9);
+                hasher.write_u64(idx as u64);
+            }
+        }
+        Self::hash_value(self.from, hasher);
+        Self::hash_value(self.to, hasher);
+        hasher.write_f32(self.duration);
+        hasher.write_u32(match self.ease {
+            Ease::Linear => 0,
+            Ease::QuadIn => 1,
+            Ease::QuadOut => 2,
+            Ease::QuadInOut => 3,
+            Ease::CubicIn => 4,
+            Ease::CubicOut => 5,
+            Ease::CubicInOut => 6,
+            Ease::SineIn => 7,
+            Ease::SineOut => 8,
+            Ease::SineInOut => 9,
+            Ease::ExpoIn => 10,
+            Ease::ExpoOut => 11,
+            Ease::BackOut => 12,
+        });
+        match self.loop_mode {
+            TweenLoopMode::Once => hasher.write_u32(0),
+            TweenLoopMode::Loop { max_loops } => {
+                hasher.write_u32(1);
+                hasher.write_bool(max_loops.is_some());
+                if let Some(limit) = max_loops {
+                    hasher.write_u32(limit);
+                }
+            }
+            TweenLoopMode::PingPong { max_half_cycles } => {
+                hasher.write_u32(2);
+                hasher.write_bool(max_half_cycles.is_some());
+                if let Some(limit) = max_half_cycles {
+                    hasher.write_u32(limit);
+                }
+            }
+        }
+        hasher.write_f32(self.elapsed);
+        hasher.write_bool(self.finished);
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -321,6 +454,20 @@ impl TweenPlayer {
     #[must_use]
     pub fn tweens(&self) -> &[Tween] {
         &self.tweens
+    }
+
+    pub(crate) fn restore_tweens(&mut self, tweens: Vec<Tween>) {
+        self.tweens = tweens;
+    }
+
+    #[must_use]
+    pub fn state_hash(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_u64(self.tweens.len() as u64);
+        for tween in &self.tweens {
+            tween.hash_into(&mut hasher);
+        }
+        hasher.finalize()
     }
 
     pub fn advance_all(&mut self, dt: f32) {

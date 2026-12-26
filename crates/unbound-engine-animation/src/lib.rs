@@ -12,6 +12,7 @@ pub mod plugin;
 pub mod pose;
 pub mod root_motion;
 pub mod skeleton;
+pub mod snapshot;
 pub mod state_machine;
 pub mod tween;
 
@@ -59,6 +60,10 @@ pub use root_motion::{
 };
 pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,
+};
+pub use snapshot::{
+    AnimationTimeMachineParticipant, animation_world_state_hash_blake3,
+    capture_animation_world_snapshot_blob, restore_animation_world_snapshot_blob,
 };
 pub use state_machine::{
     AnimParamValue, AnimStateId, AnimStateMachine, AnimStateNode, AnimTransitionRule, CompareOp,

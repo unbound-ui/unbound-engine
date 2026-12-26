@@ -1,6 +1,7 @@
 mod events_and_curves;
 mod state_machine_blend_tree;
 mod state_machine_runtime;
+mod time_machine_snapshot;
 mod w5_state_machine_and_blend_tree;
 
 use std::collections::BTreeMap;
