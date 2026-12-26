@@ -174,7 +174,7 @@ pub struct AnimGraphRuntimeStepOutput {
 /// Full deterministic runtime for a [`CompiledAnimGraph`] (ADR-0009 T2).
 ///
 /// Features:
-/// - Zero wall-clock, zero `HashMap`/`HashSet`, canonicalized IEEE-754 float bits.
+/// - Zero wall-clock, deterministic ordered collections only, canonicalized IEEE-754 float bits.
 /// - Single linear forward pass over the Kahn-flattened Pose DAG (`child_idx < parent_idx`).
 /// - True multi-clip `Blend1D`/`Blend2D` with `BlendSyncMode` and `BlendEventMode`.
 /// - `LayeredBlendPerBone` (Override / Additive) and `TwoBoneIk` post-pass.
