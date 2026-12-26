@@ -1,8 +1,10 @@
+pub mod cas;
 pub mod dep_graph;
 pub mod dependency_closure;
 pub mod diagnostics;
 pub mod error;
 pub mod handle;
+pub mod hot_reload_tx;
 pub mod loader;
 pub mod meta;
 pub mod mod_manifest;
@@ -16,6 +18,12 @@ pub mod uid;
 pub mod vfs;
 pub mod virtual_mounts;
 
+pub use cas::{
+    CAS_COOKED_PAYLOAD_DOMAIN, CAS_DEPS_MERKLE_DOMAIN, CAS_RECIPE_HASH_DOMAIN, CAS_SCHEMA_VERSION,
+    CasCookProfile, CasError, CasGcReport, CasLookupOutcome, CasRecipeRecord,
+    CasVerificationReport, CookRecipeHash, CookedPayloadHash, DepsMerkleRoot, LocalCasStore,
+    compute_graph_deps_merkle_roots, hash_source_bytes,
+};
 pub use dep_graph::{AssetDependencyGraph, ImpactClosure};
 pub use dependency_closure::{
     AssetSlotState, ClosureEvaluationPlan, ClosureNodeReason, CommitReceipt, HotReloadTransaction,
@@ -31,6 +39,12 @@ pub use diagnostics::{
 };
 pub use error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
 pub use handle::{Asset, FallbackAsset, Handle, LoadState, UntypedHandle};
+pub use hot_reload_tx::{
+    AssetReloadBatchCommitted, DIAG_CODE_HOT_RELOAD_DEFERRED_REPLAY, DIAG_CODE_HOT_RELOAD_SHADOWED,
+    HotReloadBatchOutcome, HotReloadShadowed, HotReloadStageFailure, HotReloadStagingTable,
+    HotReloadTxCoordinator, MountFileChange, Phase0FilterReport, StagedReloadEntry,
+    StagedReloadStatus, filter_winning_layer_changes,
+};
 pub use loader::{
     AssetLoader, AudioAssetLoader, AudioFormat, AudioSourceAsset, BinaryAsset, BinaryAssetLoader,
     EnvironmentImageAssetLoader, EnvironmentImageFormat, EnvironmentImageSourceAsset,
