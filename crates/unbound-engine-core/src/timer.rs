@@ -61,6 +61,15 @@ impl fmt::Display for TimerError {
 
 impl Error for TimerError {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerTrigger {
+    pub id: TimerId,
+    pub mode: TimerMode,
+    pub trigger_count: u32,
+    pub total_triggers: u64,
+    pub completed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimerEvent {
     pub id: TimerId,
@@ -346,15 +355,14 @@ impl TimerPool {
         before.saturating_sub(self.timers.len())
     }
 
-    pub fn tick(&mut self, dt: f64) -> Result<Vec<TimerEvent>, TimerError> {
+    pub fn tick_into(&mut self, dt: f64, out: &mut Vec<TimerTrigger>) -> Result<(), TimerError> {
+        out.clear();
         validate_non_negative_dt(dt)?;
-        let mut events = Vec::new();
         for (&id, timer) in &mut self.timers {
             let trigger_count = timer.tick(dt)?;
             if trigger_count > 0 {
-                events.push(TimerEvent {
+                out.push(TimerTrigger {
                     id,
-                    tag: timer.tag().to_string(),
                     mode: timer.mode(),
                     trigger_count,
                     total_triggers: timer.total_triggers(),
@@ -362,6 +370,46 @@ impl TimerPool {
                 });
             }
         }
+        Ok(())
+    }
+
+    pub fn tick_with<F>(&mut self, dt: f64, mut on_trigger: F) -> Result<usize, TimerError>
+    where
+        F: FnMut(TimerTrigger, &str),
+    {
+        validate_non_negative_dt(dt)?;
+        let mut triggered = 0_usize;
+        for (&id, timer) in &mut self.timers {
+            let trigger_count = timer.tick(dt)?;
+            if trigger_count > 0 {
+                on_trigger(
+                    TimerTrigger {
+                        id,
+                        mode: timer.mode(),
+                        trigger_count,
+                        total_triggers: timer.total_triggers(),
+                        completed: timer.is_finished(),
+                    },
+                    timer.tag(),
+                );
+                triggered = triggered.saturating_add(1);
+            }
+        }
+        Ok(triggered)
+    }
+
+    pub fn tick(&mut self, dt: f64) -> Result<Vec<TimerEvent>, TimerError> {
+        let mut events = Vec::new();
+        self.tick_with(dt, |trigger, tag| {
+            events.push(TimerEvent {
+                id: trigger.id,
+                tag: tag.to_owned(),
+                mode: trigger.mode,
+                trigger_count: trigger.trigger_count,
+                total_triggers: trigger.total_triggers,
+                completed: trigger.completed,
+            });
+        })?;
         Ok(events)
     }
 
@@ -444,14 +492,37 @@ impl CooldownEntry {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CooldownId(u32);
+
+impl CooldownId {
+    #[must_use]
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct IndexedCooldownEntry {
+    id: CooldownId,
+    entry: CooldownEntry,
+}
+
 #[derive(Debug, Clone)]
 struct CooldownPoolSnapshot {
-    entries: BTreeMap<String, CooldownEntry>,
+    entries: BTreeMap<String, IndexedCooldownEntry>,
+    keys_by_id: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct CooldownPool {
-    entries: BTreeMap<String, CooldownEntry>,
+    entries: BTreeMap<String, IndexedCooldownEntry>,
+    keys_by_id: Vec<Option<String>>,
     pie_snapshot: Option<CooldownPoolSnapshot>,
 }
 
@@ -463,7 +534,10 @@ impl Default for CooldownPool {
 
 impl PartialEq for CooldownPool {
     fn eq(&self, other: &Self) -> bool {
-        self.entries == other.entries
+        self.entries.len() == other.entries.len()
+            && self.entries.iter().zip(other.entries.iter()).all(
+                |((key_a, val_a), (key_b, val_b))| key_a == key_b && val_a.entry == val_b.entry,
+            )
     }
 }
 
@@ -472,6 +546,7 @@ impl CooldownPool {
     pub const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            keys_by_id: Vec::new(),
             pie_snapshot: None,
         }
     }
@@ -483,17 +558,24 @@ impl CooldownPool {
         }
         validate_positive_duration(duration)?;
         let safe_duration = normalize_zero_f64(duration);
-        self.entries
-            .entry(key)
-            .and_modify(|entry| {
-                entry.duration = safe_duration;
-                entry.remaining = entry.remaining.min(safe_duration);
-            })
-            .or_insert(CooldownEntry {
-                duration: safe_duration,
-                remaining: 0.0,
-                uses: 0,
-            });
+        if let Some(indexed) = self.entries.get_mut(&key) {
+            indexed.entry.duration = safe_duration;
+            indexed.entry.remaining = indexed.entry.remaining.min(safe_duration);
+        } else {
+            let id = CooldownId::new(self.keys_by_id.len() as u32);
+            self.keys_by_id.push(Some(key.clone()));
+            self.entries.insert(
+                key,
+                IndexedCooldownEntry {
+                    id,
+                    entry: CooldownEntry {
+                        duration: safe_duration,
+                        remaining: 0.0,
+                        uses: 0,
+                    },
+                },
+            );
+        }
         Ok(())
     }
 
@@ -504,18 +586,25 @@ impl CooldownPool {
         }
         validate_positive_duration(duration)?;
         let safe_duration = normalize_zero_f64(duration);
-        self.entries
-            .entry(key)
-            .and_modify(|entry| {
-                entry.duration = safe_duration;
-                entry.remaining = safe_duration;
-                entry.uses = entry.uses.saturating_add(1);
-            })
-            .or_insert(CooldownEntry {
-                duration: safe_duration,
-                remaining: safe_duration,
-                uses: 1,
-            });
+        if let Some(indexed) = self.entries.get_mut(&key) {
+            indexed.entry.duration = safe_duration;
+            indexed.entry.remaining = safe_duration;
+            indexed.entry.uses = indexed.entry.uses.saturating_add(1);
+        } else {
+            let id = CooldownId::new(self.keys_by_id.len() as u32);
+            self.keys_by_id.push(Some(key.clone()));
+            self.entries.insert(
+                key,
+                IndexedCooldownEntry {
+                    id,
+                    entry: CooldownEntry {
+                        duration: safe_duration,
+                        remaining: safe_duration,
+                        uses: 1,
+                    },
+                },
+            );
+        }
         Ok(())
     }
 
@@ -523,15 +612,15 @@ impl CooldownPool {
         if key.is_empty() {
             return Err(TimerError::EmptyKey);
         }
-        let entry = self
+        let indexed = self
             .entries
             .get_mut(key)
             .ok_or_else(|| TimerError::UnknownCooldown(key.to_string()))?;
-        if entry.remaining > 0.0 {
+        if indexed.entry.remaining > 0.0 {
             return Ok(false);
         }
-        entry.remaining = entry.duration;
-        entry.uses = entry.uses.saturating_add(1);
+        indexed.entry.remaining = indexed.entry.duration;
+        indexed.entry.uses = indexed.entry.uses.saturating_add(1);
         Ok(true)
     }
 
@@ -540,18 +629,18 @@ impl CooldownPool {
             return Err(TimerError::EmptyKey);
         }
         validate_non_negative_dt(delta)?;
-        let entry = self
+        let indexed = self
             .entries
             .get_mut(key)
             .ok_or_else(|| TimerError::UnknownCooldown(key.to_string()))?;
-        let was_cooling = entry.remaining > 0.0;
-        entry.remaining = normalize_zero_f64((entry.remaining - delta).max(0.0));
-        Ok(was_cooling && entry.remaining == 0.0)
+        let was_cooling = indexed.entry.remaining > 0.0;
+        indexed.entry.remaining = normalize_zero_f64((indexed.entry.remaining - delta).max(0.0));
+        Ok(was_cooling && indexed.entry.remaining == 0.0)
     }
 
     pub fn reset_cooldown(&mut self, key: &str) -> bool {
-        if let Some(entry) = self.entries.get_mut(key) {
-            entry.remaining = 0.0;
+        if let Some(indexed) = self.entries.get_mut(key) {
+            indexed.entry.remaining = 0.0;
             true
         } else {
             false
@@ -559,27 +648,52 @@ impl CooldownPool {
     }
 
     pub fn remove(&mut self, key: &str) -> bool {
-        self.entries.remove(key).is_some()
+        if let Some(removed) = self.entries.remove(key) {
+            if let Some(slot) = self.keys_by_id.get_mut(removed.id.raw() as usize) {
+                *slot = None;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    #[must_use]
+    pub fn cooldown_id(&self, key: &str) -> Option<CooldownId> {
+        self.entries.get(key).map(|indexed| indexed.id)
+    }
+
+    #[must_use]
+    pub fn key(&self, id: CooldownId) -> Option<&str> {
+        self.keys_by_id
+            .get(id.raw() as usize)
+            .and_then(Option::as_deref)
     }
 
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&CooldownEntry> {
-        self.entries.get(key)
+        self.entries.get(key).map(|indexed| &indexed.entry)
     }
 
     #[must_use]
     pub fn is_ready(&self, key: &str) -> bool {
-        self.entries.get(key).is_none_or(CooldownEntry::is_ready)
+        self.entries
+            .get(key)
+            .is_none_or(|indexed| indexed.entry.is_ready())
     }
 
     #[must_use]
     pub fn remaining(&self, key: &str) -> f64 {
-        self.entries.get(key).map_or(0.0, CooldownEntry::remaining)
+        self.entries
+            .get(key)
+            .map_or(0.0, |indexed| indexed.entry.remaining())
     }
 
     #[must_use]
     pub fn progress(&self, key: &str) -> f64 {
-        self.entries.get(key).map_or(1.0, CooldownEntry::progress)
+        self.entries
+            .get(key)
+            .map_or(1.0, |indexed| indexed.entry.progress())
     }
 
     #[must_use]
@@ -594,22 +708,52 @@ impl CooldownPool {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.keys_by_id.clear();
     }
 
-    pub fn tick(&mut self, dt: f64) -> Result<Vec<String>, TimerError> {
+    pub fn tick_into(&mut self, dt: f64, out: &mut Vec<CooldownId>) -> Result<(), TimerError> {
+        out.clear();
         validate_non_negative_dt(dt)?;
-        let mut ready_now = Vec::new();
         if dt == 0.0 {
-            return Ok(ready_now);
+            return Ok(());
         }
-        for (key, entry) in &mut self.entries {
-            if entry.remaining > 0.0 {
-                entry.remaining = normalize_zero_f64((entry.remaining - dt).max(0.0));
-                if entry.remaining == 0.0 {
-                    ready_now.push(key.clone());
+        for indexed in self.entries.values_mut() {
+            if indexed.entry.remaining > 0.0 {
+                indexed.entry.remaining =
+                    normalize_zero_f64((indexed.entry.remaining - dt).max(0.0));
+                if indexed.entry.remaining == 0.0 {
+                    out.push(indexed.id);
                 }
             }
         }
+        Ok(())
+    }
+
+    pub fn tick_with<F>(&mut self, dt: f64, mut on_ready: F) -> Result<usize, TimerError>
+    where
+        F: FnMut(&str),
+    {
+        validate_non_negative_dt(dt)?;
+        if dt == 0.0 {
+            return Ok(0);
+        }
+        let mut ready_count = 0_usize;
+        for (key, indexed) in &mut self.entries {
+            if indexed.entry.remaining > 0.0 {
+                indexed.entry.remaining =
+                    normalize_zero_f64((indexed.entry.remaining - dt).max(0.0));
+                if indexed.entry.remaining == 0.0 {
+                    on_ready(key.as_str());
+                    ready_count = ready_count.saturating_add(1);
+                }
+            }
+        }
+        Ok(ready_count)
+    }
+
+    pub fn tick(&mut self, dt: f64) -> Result<Vec<String>, TimerError> {
+        let mut ready_now = Vec::new();
+        self.tick_with(dt, |key| ready_now.push(key.to_owned()))?;
         Ok(ready_now)
     }
 
@@ -617,11 +761,11 @@ impl CooldownPool {
     pub fn state_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
         hasher.write_u64(self.entries.len() as u64);
-        for (key, entry) in &self.entries {
+        for (key, indexed) in &self.entries {
             hasher.write_str(key);
-            hasher.write_f64(entry.duration);
-            hasher.write_f64(entry.remaining);
-            hasher.write_u64(entry.uses);
+            hasher.write_f64(indexed.entry.duration);
+            hasher.write_f64(indexed.entry.remaining);
+            hasher.write_u64(indexed.entry.uses);
         }
         hasher.finalize()
     }
@@ -635,6 +779,7 @@ impl PieParticipant for CooldownPool {
     fn capture_pie_snapshot(&mut self) {
         self.pie_snapshot = Some(CooldownPoolSnapshot {
             entries: self.entries.clone(),
+            keys_by_id: self.keys_by_id.clone(),
         });
     }
 
@@ -645,6 +790,7 @@ impl PieParticipant for CooldownPool {
     fn restore_pie_snapshot(&mut self) {
         if let Some(saved) = self.pie_snapshot.take() {
             self.entries = saved.entries;
+            self.keys_by_id = saved.keys_by_id;
         }
     }
 

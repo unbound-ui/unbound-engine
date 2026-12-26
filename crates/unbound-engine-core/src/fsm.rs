@@ -226,6 +226,13 @@ impl<S: FsmState, E: FsmEvent, C> StateMachine<S, E, C> {
         self.trace.clear();
     }
 
+    pub fn reserve_trace(&mut self) {
+        let needed = self.max_trace_len.saturating_sub(self.trace.len());
+        if needed > 0 {
+            self.trace.reserve_exact(needed);
+        }
+    }
+
     pub fn tick(&mut self, dt: f64) -> Result<(), FsmError<S, E>> {
         if !dt.is_finite() || dt < 0.0 {
             return Err(FsmError::InvalidDelta);
@@ -284,11 +291,18 @@ impl<S: FsmState, E: FsmEvent, C> StateMachine<S, E, C> {
         };
 
         if self.max_trace_len > 0 {
-            if self.trace.len() >= self.max_trace_len {
-                let overflow = self.trace.len() + 1 - self.max_trace_len;
-                self.trace.drain(0..overflow);
+            if self.trace.len() == self.max_trace_len {
+                self.trace.rotate_left(1);
+                if let Some(last) = self.trace.last_mut() {
+                    *last = record;
+                }
+            } else {
+                if self.trace.len() > self.max_trace_len {
+                    let overflow = self.trace.len() + 1 - self.max_trace_len;
+                    self.trace.drain(0..overflow);
+                }
+                self.trace.push(record);
             }
-            self.trace.push(record);
         }
 
         if let Some(&enter_hook) = self.on_enter.get(&rule.target) {

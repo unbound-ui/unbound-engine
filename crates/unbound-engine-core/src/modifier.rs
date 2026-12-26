@@ -302,18 +302,35 @@ impl StatModifier {
 }
 
 #[derive(Debug, Clone)]
+struct IndexedModifier {
+    modifier: StatModifier,
+    stat_idx: usize,
+}
+
+#[derive(Debug, Clone)]
+struct StatIndexEntry {
+    stat: StatId,
+    modifiers: Vec<ModifierId>,
+}
+
+#[derive(Debug, Clone)]
 struct StatSetSnapshot {
     base_values: BTreeMap<StatId, f64>,
-    modifiers: BTreeMap<ModifierId, StatModifier>,
+    modifiers: BTreeMap<ModifierId, IndexedModifier>,
     computed_values: BTreeMap<StatId, f64>,
+    stat_to_index: BTreeMap<StatId, usize>,
+    stat_entries: Vec<StatIndexEntry>,
     next_modifier_id: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct StatSet {
     base_values: BTreeMap<StatId, f64>,
-    modifiers: BTreeMap<ModifierId, StatModifier>,
+    modifiers: BTreeMap<ModifierId, IndexedModifier>,
     computed_values: BTreeMap<StatId, f64>,
+    stat_to_index: BTreeMap<StatId, usize>,
+    stat_entries: Vec<StatIndexEntry>,
+    dirty_stat_scratch: Vec<usize>,
     next_modifier_id: u64,
     pie_snapshot: Option<StatSetSnapshot>,
 }
@@ -327,9 +344,14 @@ impl Default for StatSet {
 impl PartialEq for StatSet {
     fn eq(&self, other: &Self) -> bool {
         self.base_values == other.base_values
-            && self.modifiers == other.modifiers
             && self.computed_values == other.computed_values
             && self.next_modifier_id == other.next_modifier_id
+            && self.modifiers.len() == other.modifiers.len()
+            && self.modifiers.iter().zip(other.modifiers.iter()).all(
+                |((id_a, entry_a), (id_b, entry_b))| {
+                    id_a == id_b && entry_a.modifier == entry_b.modifier
+                },
+            )
     }
 }
 
@@ -340,6 +362,9 @@ impl StatSet {
             base_values: BTreeMap::new(),
             modifiers: BTreeMap::new(),
             computed_values: BTreeMap::new(),
+            stat_to_index: BTreeMap::new(),
+            stat_entries: Vec::new(),
+            dirty_stat_scratch: Vec::new(),
             next_modifier_id: 1,
             pie_snapshot: None,
         }
@@ -355,9 +380,14 @@ impl StatSet {
         if !value.is_finite() {
             return Err(ModifierError::InvalidValue);
         }
-        self.base_values
-            .insert(stat.clone(), normalize_zero_f64(value));
-        self.recompute_stat(&stat);
+        let normalized = normalize_zero_f64(value);
+        let stat_idx = self.intern_stat(&stat);
+        if let Some(slot) = self.base_values.get_mut(&stat) {
+            *slot = normalized;
+        } else {
+            self.base_values.insert(stat, normalized);
+        }
+        self.recompute_stat_by_index(stat_idx);
         Ok(())
     }
 
@@ -379,68 +409,89 @@ impl StatSet {
             return Err(ModifierError::DuplicateModifierId(modifier.id));
         }
         let id = modifier.id;
-        let stat = modifier.stat.clone();
+        let stat_idx = self.intern_stat(&modifier.stat);
         if id.raw() >= self.next_modifier_id {
             self.next_modifier_id = id.raw().saturating_add(1);
         }
-        self.modifiers.insert(id, modifier);
-        self.recompute_stat(&stat);
+        self.modifiers
+            .insert(id, IndexedModifier { modifier, stat_idx });
+        self.link_modifier_to_stat(stat_idx, id);
+        if self.dirty_stat_scratch.capacity() < self.modifiers.len() {
+            let extra = self.modifiers.len() - self.dirty_stat_scratch.len();
+            self.dirty_stat_scratch.reserve(extra);
+        }
+        self.recompute_stat_by_index(stat_idx);
         Ok(id)
     }
 
     pub fn remove_modifier(&mut self, id: ModifierId) -> Option<StatModifier> {
         let removed = self.modifiers.remove(&id)?;
-        self.recompute_stat(&removed.stat);
-        Some(removed)
+        self.unlink_modifier_from_stat(removed.stat_idx, id);
+        self.recompute_stat_by_index(removed.stat_idx);
+        Some(removed.modifier)
     }
 
     pub fn remove_by_source_tag(&mut self, prefix: &GameplayTag) -> Vec<ModifierId> {
         let mut to_remove = Vec::new();
-        let mut affected_stats = BTreeSet::new();
-        for (&id, modifier) in &self.modifiers {
-            if modifier
+        self.dirty_stat_scratch.clear();
+        for (&id, entry) in &self.modifiers {
+            if entry
+                .modifier
                 .source_tag
                 .as_ref()
                 .is_some_and(|tag| tag.matches_prefix(prefix))
             {
                 to_remove.push(id);
-                affected_stats.insert(modifier.stat.clone());
+                self.dirty_stat_scratch.push(entry.stat_idx);
             }
         }
+        if to_remove.is_empty() {
+            return to_remove;
+        }
         for &id in &to_remove {
-            self.modifiers.remove(&id);
+            if let Some(removed) = self.modifiers.remove(&id) {
+                self.unlink_modifier_from_stat(removed.stat_idx, id);
+            }
         }
-        for stat in affected_stats {
-            self.recompute_stat(&stat);
-        }
+        self.recompute_dirty_stats();
         to_remove
     }
 
-    pub fn tick(&mut self, dt: f64) -> Result<Vec<ModifierId>, ModifierError> {
+    pub fn tick_into(&mut self, dt: f64, out: &mut Vec<ModifierId>) -> Result<(), ModifierError> {
+        out.clear();
         if !dt.is_finite() || dt < 0.0 {
             return Err(ModifierError::InvalidDelta);
         }
         if dt == 0.0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
 
-        let mut expired = Vec::new();
-        let mut affected_stats = BTreeSet::new();
-        for (&id, modifier) in &mut self.modifiers {
-            if let Some(remaining) = &mut modifier.remaining_duration {
+        self.dirty_stat_scratch.clear();
+        for (&id, entry) in &mut self.modifiers {
+            if let Some(remaining) = &mut entry.modifier.remaining_duration {
                 *remaining = normalize_zero_f64((*remaining - dt).max(0.0));
                 if *remaining == 0.0 {
-                    expired.push(id);
-                    affected_stats.insert(modifier.stat.clone());
+                    out.push(id);
+                    self.dirty_stat_scratch.push(entry.stat_idx);
                 }
             }
         }
-        for &id in &expired {
-            self.modifiers.remove(&id);
+        if out.is_empty() {
+            return Ok(());
         }
-        for stat in affected_stats {
-            self.recompute_stat(&stat);
+
+        for &id in out.iter() {
+            if let Some(removed) = self.modifiers.remove(&id) {
+                self.unlink_modifier_from_stat(removed.stat_idx, id);
+            }
         }
+        self.recompute_dirty_stats();
+        Ok(())
+    }
+
+    pub fn tick(&mut self, dt: f64) -> Result<Vec<ModifierId>, ModifierError> {
+        let mut expired = Vec::new();
+        self.tick_into(dt, &mut expired)?;
         Ok(expired)
     }
 
@@ -451,7 +502,7 @@ impl StatSet {
 
     #[must_use]
     pub fn modifier(&self, id: ModifierId) -> Option<&StatModifier> {
-        self.modifiers.get(&id)
+        self.modifiers.get(&id).map(|entry| &entry.modifier)
     }
 
     #[must_use]
@@ -468,10 +519,54 @@ impl StatSet {
         self.base_values.clear();
         self.modifiers.clear();
         self.computed_values.clear();
+        self.stat_to_index.clear();
+        self.stat_entries.clear();
+        self.dirty_stat_scratch.clear();
         self.next_modifier_id = 1;
     }
 
-    fn recompute_stat(&mut self, stat: &StatId) {
+    fn intern_stat(&mut self, stat: &StatId) -> usize {
+        if let Some(&idx) = self.stat_to_index.get(stat) {
+            return idx;
+        }
+        let idx = self.stat_entries.len();
+        self.stat_to_index.insert(stat.clone(), idx);
+        self.stat_entries.push(StatIndexEntry {
+            stat: stat.clone(),
+            modifiers: Vec::new(),
+        });
+        idx
+    }
+
+    fn link_modifier_to_stat(&mut self, stat_idx: usize, id: ModifierId) {
+        let list = &mut self.stat_entries[stat_idx].modifiers;
+        if list.last().is_none_or(|&last| last < id) {
+            list.push(id);
+        } else if let Err(pos) = list.binary_search(&id) {
+            list.insert(pos, id);
+        }
+    }
+
+    fn unlink_modifier_from_stat(&mut self, stat_idx: usize, id: ModifierId) {
+        if let Some(entry) = self.stat_entries.get_mut(stat_idx)
+            && let Ok(pos) = entry.modifiers.binary_search(&id)
+        {
+            entry.modifiers.remove(pos);
+        }
+    }
+
+    fn recompute_dirty_stats(&mut self) {
+        self.dirty_stat_scratch.sort_unstable();
+        self.dirty_stat_scratch.dedup();
+        for idx_pos in 0..self.dirty_stat_scratch.len() {
+            let stat_idx = self.dirty_stat_scratch[idx_pos];
+            self.recompute_stat_by_index(stat_idx);
+        }
+        self.dirty_stat_scratch.clear();
+    }
+
+    fn recompute_stat_by_index(&mut self, stat_idx: usize) {
+        let stat = &self.stat_entries[stat_idx].stat;
         let Some(&base) = self.base_values.get(stat) else {
             self.computed_values.remove(stat);
             return;
@@ -481,10 +576,11 @@ impl StatSet {
         let mut multiplicative_product = 1.0_f64;
         let mut selected_override: Option<(i32, ModifierId, f64)> = None;
 
-        for (&id, modifier) in &self.modifiers {
-            if &modifier.stat != stat {
+        for &id in &self.stat_entries[stat_idx].modifiers {
+            let Some(entry) = self.modifiers.get(&id) else {
                 continue;
-            }
+            };
+            let modifier = &entry.modifier;
             match modifier.op {
                 ModifierOp::Additive => {
                     additive_sum += modifier.value;
@@ -518,8 +614,12 @@ impl StatSet {
             }
         };
 
-        self.computed_values
-            .insert(stat.clone(), normalize_zero_f64(final_value));
+        let normalized = normalize_zero_f64(final_value);
+        if let Some(slot) = self.computed_values.get_mut(stat) {
+            *slot = normalized;
+        } else {
+            self.computed_values.insert(stat.clone(), normalized);
+        }
     }
 
     #[must_use]
@@ -534,8 +634,8 @@ impl StatSet {
         }
 
         hasher.write_u64(self.modifiers.len() as u64);
-        for modifier in self.modifiers.values() {
-            modifier.write_hash(&mut hasher);
+        for entry in self.modifiers.values() {
+            entry.modifier.write_hash(&mut hasher);
         }
 
         hasher.write_u64(self.computed_values.len() as u64);
@@ -558,6 +658,8 @@ impl PieParticipant for StatSet {
             base_values: self.base_values.clone(),
             modifiers: self.modifiers.clone(),
             computed_values: self.computed_values.clone(),
+            stat_to_index: self.stat_to_index.clone(),
+            stat_entries: self.stat_entries.clone(),
             next_modifier_id: self.next_modifier_id,
         });
     }
@@ -571,6 +673,9 @@ impl PieParticipant for StatSet {
             self.base_values = saved.base_values;
             self.modifiers = saved.modifiers;
             self.computed_values = saved.computed_values;
+            self.stat_to_index = saved.stat_to_index;
+            self.stat_entries = saved.stat_entries;
+            self.dirty_stat_scratch.clear();
             self.next_modifier_id = saved.next_modifier_id;
         }
     }
