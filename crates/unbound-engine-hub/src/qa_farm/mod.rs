@@ -12,10 +12,10 @@ use crate::doctor::normalize_display_path;
 use crate::json::{JsonValue, ParsedJson};
 use crate::replay_diff::{ReplayDiffOptions, diff_replay_paths_with_options};
 use crate::stress::{
-    ExternalCommandRunner, RUNNER_CONTRACT_V2, SeedExecutionContext, SeedExecutionStatus,
-    SeedRunRecord, StressBaseline, StressMatrixConfig, StressMatrixReport, StressRunSpec,
-    StressRunner, StressSummary, SyntheticCoreRunner, dump_replay_for_seed,
-    run_stress_matrix_with_runner,
+    DEFAULT_SYNTHETIC_SCENARIO, ExternalCommandRunner, RUNNER_CONTRACT_V2, SeedExecutionContext,
+    SeedExecutionStatus, SeedRunRecord, StressBaseline, StressMatrixConfig, StressMatrixReport,
+    StressRunSpec, StressRunner, StressSeedOutcome, StressSummary, SyntheticCoreRunner,
+    dump_replay_for_seed, run_stress_matrix_with_runner,
 };
 use crate::{EXIT_OK, EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED, HubError};
 
@@ -540,12 +540,13 @@ pub fn run_qa_farm_shard(options: &QaFarmRunOptions) -> Result<QaFarmShardReport
         .manifest_path
         .parent()
         .unwrap_or_else(|| Path::new("."));
-    let manifest_blake3 = manifest
-        .manifest_blake3()
-        .map_err(|msg| HubError::QaFarmConfigInvalid {
-            code: "MANIFEST_INVALID",
-            report: msg,
-        })?;
+    let manifest_blake3 =
+        manifest
+            .manifest_blake3()
+            .map_err(|msg| HubError::QaFarmConfigInvalid {
+                code: "MANIFEST_INVALID",
+                report: msg,
+            })?;
     let all_tasks = manifest
         .expand_tasks()
         .map_err(|msg| HubError::QaFarmConfigInvalid {
@@ -686,8 +687,12 @@ pub fn run_qa_farm_shard(options: &QaFarmRunOptions) -> Result<QaFarmShardReport
             let mut bundle_paths = Vec::with_capacity(rec.crash_bundles.len());
             for bundle in &rec.crash_bundles {
                 bundle_paths.push(bundle.path.clone());
-                let triage =
-                    triage_crash_bundle(&name, rec.seed, &bundle.path, options.symbols_dir.as_deref());
+                let triage = triage_crash_bundle(
+                    &name,
+                    rec.seed,
+                    &bundle.path,
+                    options.symbols_dir.as_deref(),
+                );
                 crash_triage.push(triage);
             }
 
@@ -868,15 +873,14 @@ pub fn merge_qa_farm_shards(options: &QaFarmMergeOptions) -> Result<QaFarmMerged
         } else {
             input.clone()
         };
-        let raw = fs::read_to_string(&report_file).map_err(|err| {
-            HubError::QaFarmConfigInvalid {
+        let raw =
+            fs::read_to_string(&report_file).map_err(|err| HubError::QaFarmConfigInvalid {
                 code: "SHARD_REPORT_UNREADABLE",
                 report: format!(
                     "failed to read shard report `{}`: {err}",
                     normalize_display_path(&report_file)
                 ),
-            }
-        })?;
+            })?;
         let parsed = QaFarmShardReport::from_json_str(&raw).map_err(|msg| {
             HubError::QaFarmConfigInvalid {
                 code: "SHARD_REPORT_INVALID",
@@ -944,7 +948,10 @@ pub fn merge_qa_farm_shards(options: &QaFarmMergeOptions) -> Result<QaFarmMerged
         if !seen_shards.insert(shard.shard_index) {
             return Err(HubError::QaFarmConfigInvalid {
                 code: "DUPLICATE_SHARD_INDEX",
-                report: format!("duplicate shard index {} in merge inputs", shard.shard_index),
+                report: format!(
+                    "duplicate shard index {} in merge inputs",
+                    shard.shard_index
+                ),
             });
         }
     }
@@ -979,9 +986,7 @@ pub fn merge_qa_farm_shards(options: &QaFarmMergeOptions) -> Result<QaFarmMerged
                 {
                     return Err(HubError::QaFarmConfigInvalid {
                         code: "SCENARIO_META_MISMATCH",
-                        report: format!(
-                            "scenario `{name}` metadata differs across shards"
-                        ),
+                        report: format!("scenario `{name}` metadata differs across shards"),
                     });
                 }
             } else {
@@ -1122,12 +1127,11 @@ pub fn merge_qa_farm_shards(options: &QaFarmMergeOptions) -> Result<QaFarmMerged
         let mut baseline_mismatches = Vec::new();
         let mut baseline_threshold_violations = Vec::new();
         if let Some(baseline_path) = &meta.baseline_path {
-            let raw = fs::read_to_string(baseline_path).map_err(|err| {
-                HubError::QaFarmConfigInvalid {
+            let raw =
+                fs::read_to_string(baseline_path).map_err(|err| HubError::QaFarmConfigInvalid {
                     code: "BASELINE_UNREADABLE",
                     report: format!("failed to read baseline `{baseline_path}`: {err}"),
-                }
-            })?;
+                })?;
             let baseline = StressBaseline::from_json_str(&raw).map_err(|msg| {
                 HubError::QaFarmConfigInvalid {
                     code: "BASELINE_INVALID",
@@ -1259,9 +1263,23 @@ pub fn merge_qa_farm_shards(options: &QaFarmMergeOptions) -> Result<QaFarmMerged
     Ok(report)
 }
 
+struct QaFarmSyntheticRunner;
+
+impl StressRunner for QaFarmSyntheticRunner {
+    fn name(&self) -> &str {
+        DEFAULT_SYNTHETIC_SCENARIO
+    }
+
+    fn run_seed(&self, spec: &StressRunSpec) -> Result<StressSeedOutcome, String> {
+        let mut adapted = spec.clone();
+        adapted.scenario = String::from(DEFAULT_SYNTHETIC_SCENARIO);
+        SyntheticCoreRunner.run_seed(&adapted)
+    }
+}
+
 fn build_scenario_runner(entry: &ScenarioMatrixEntry) -> Result<Box<dyn StressRunner>, HubError> {
     match entry.runner_cmd.as_deref() {
-        None | Some("builtin:synthetic") => Ok(Box::new(SyntheticCoreRunner)),
+        None | Some("builtin:synthetic") => Ok(Box::new(QaFarmSyntheticRunner)),
         Some(raw_cmd) => {
             let mut runner = if entry.runner_extra_args.is_empty() {
                 ExternalCommandRunner::parse_command_line(raw_cmd).map_err(|msg| {
@@ -1760,8 +1778,7 @@ impl QaFarmDesyncTriage {
         let divergent_mask = match opt_u64(map, "divergent_mask")? {
             None => None,
             Some(v) => Some(
-                u8::try_from(v)
-                    .map_err(|_| format!("`divergent_mask` out of u8 range: {v}"))?,
+                u8::try_from(v).map_err(|_| format!("`divergent_mask` out of u8 range: {v}"))?,
             ),
         };
         Ok(Self {
@@ -2039,8 +2056,9 @@ impl QaFarmShardReport {
                     .get("meta")
                     .ok_or_else(|| format!("scenario `{name}` missing `meta`"))?,
             )?;
-            let assigned_seed_count = usize::try_from(require_u64(scen_obj, "assigned_seed_count")?)
-                .map_err(|_| String::from("`assigned_seed_count` out of usize range"))?;
+            let assigned_seed_count =
+                usize::try_from(require_u64(scen_obj, "assigned_seed_count")?)
+                    .map_err(|_| String::from("`assigned_seed_count` out of usize range"))?;
             let seeds_arr = scen_obj
                 .get("seeds")
                 .ok_or_else(|| format!("scenario `{name}` missing `seeds`"))?
@@ -2421,8 +2439,14 @@ QaFarmManifest(
         assert!(ShardSpec::parse("1/1").is_err());
         assert!(ShardSpec::parse("3/3").is_err());
         assert!(ShardSpec::parse("bad").is_err());
-        assert_eq!(ShardSpec::parse("0/1"), Ok(ShardSpec { index: 0, total: 1 }));
-        assert_eq!(ShardSpec::parse("2/3"), Ok(ShardSpec { index: 2, total: 3 }));
+        assert_eq!(
+            ShardSpec::parse("0/1"),
+            Ok(ShardSpec { index: 0, total: 1 })
+        );
+        assert_eq!(
+            ShardSpec::parse("2/3"),
+            Ok(ShardSpec { index: 2, total: 3 })
+        );
     }
 
     #[test]

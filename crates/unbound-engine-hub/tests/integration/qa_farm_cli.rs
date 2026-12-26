@@ -501,16 +501,29 @@ fn qa_farm_external_runner_chains_crash_inspect_and_replay_diff_window_overlap()
     let crash_template = fixtures_dir.join("crash_template");
     write_valid_crash_bundle(&crash_template, 15, "physics solver NaN in qa_arena");
 
-    let ok_hash_hex = hash_to_hex(&sample_layered_hash(20).world_hash);
+    let ok_layered = sample_layered_hash(20);
+    let ok_hash_hex = hash_to_hex(&ok_layered.world_hash);
     let diverged_final = LayeredWorldHash::from_layers(
-        sample_layered_hash(20).ecs_hash,
+        ok_layered.ecs_hash,
         blake3_hash(b"diverged-physics-20"),
-        sample_layered_hash(20).nav_hash,
-        sample_layered_hash(20).input_hash,
-        sample_layered_hash(20).rng_clock_hash,
-        sample_layered_hash(20).animation_hash,
+        ok_layered.nav_hash,
+        ok_layered.input_hash,
+        ok_layered.rng_clock_hash,
+        ok_layered.animation_hash,
     );
-    let diverged_hash_hex = hash_to_hex(&diverged_final.world_hash);
+    let layered_to_py_dict = |h: &LayeredWorldHash| -> String {
+        format!(
+            r#"{{"ecs": "{}", "physics": "{}", "nav": "{}", "input": "{}", "rng_clock": "{}", "animation": "{}"}}"#,
+            hash_to_hex(&h.ecs_hash),
+            hash_to_hex(&h.physics_hash),
+            hash_to_hex(&h.nav_hash),
+            hash_to_hex(&h.input_hash),
+            hash_to_hex(&h.rng_clock_hash),
+            hash_to_hex(&h.animation_hash),
+        )
+    };
+    let ok_layered_py = layered_to_py_dict(&ok_layered);
+    let diverged_layered_py = layered_to_py_dict(&diverged_final);
 
     let baseline_path = tmp.path().join("mixed_faults_baseline.json");
     let baseline_json = format!(
@@ -561,8 +574,7 @@ elif seed == 3:
         "total_ticks": ticks,
         "won": True,
         "assertion_failed": None,
-        "final_layered_world_hash": {diverged_hash:?},
-        "final_world_hash": 333,
+        "final_layered_hash": {diverged_layered},
         "wall_elapsed_us": 100
     }}))
 else:
@@ -576,15 +588,14 @@ else:
         "total_ticks": ticks,
         "won": True,
         "assertion_failed": None,
-        "final_layered_world_hash": {ok_hash:?},
-        "final_world_hash": 111,
+        "final_layered_hash": {ok_layered},
         "wall_elapsed_us": 100
     }}))
 "#,
         fixtures = fixtures_dir.to_str().expect("utf8"),
         bundle_dir = CRASH_BUNDLE_DIR_NAME,
-        diverged_hash = diverged_hash_hex,
-        ok_hash = ok_hash_hex,
+        diverged_layered = diverged_layered_py,
+        ok_layered = ok_layered_py,
     );
     fs::write(&script_path, script).expect("write mock runner script");
 
@@ -697,10 +708,7 @@ QaFarmManifest(
     let crash_entry = crash_triage[0].as_object().unwrap();
     assert_eq!(crash_entry.get("seed").unwrap().as_u64().unwrap(), 2);
     assert!(crash_entry.get("verified").unwrap().as_bool().unwrap());
-    assert_eq!(
-        crash_entry.get("last_tick").unwrap().as_u64().unwrap(),
-        15
-    );
+    assert_eq!(crash_entry.get("last_tick").unwrap().as_u64().unwrap(), 15);
     assert_eq!(
         crash_entry.get("panic_summary").unwrap().as_str().unwrap(),
         "physics solver NaN in qa_arena"

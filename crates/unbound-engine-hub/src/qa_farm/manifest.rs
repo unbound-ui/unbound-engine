@@ -343,7 +343,10 @@ impl QaFarmManifest {
         let mut by_scenario: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         for task in tasks {
             if shard.contains_task_index(task.task_index) {
-                by_scenario.entry(task.scenario).or_default().push(task.seed);
+                by_scenario
+                    .entry(task.scenario)
+                    .or_default()
+                    .push(task.seed);
             }
         }
         Ok(by_scenario)
