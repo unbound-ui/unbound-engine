@@ -1,3 +1,4 @@
+mod e3_spatial_mixer_presets;
 mod w5_dsp_and_snapshots;
 mod w5_reverb_and_occlusion;
 mod w5_spatial_doppler_groups;

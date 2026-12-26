@@ -1,9 +1,79 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::backend::AudioError;
 use crate::bus::AudioBus;
 use crate::command::{DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ};
 
 pub const MAX_SNAPSHOT_TRANSITION_SECS: f32 = 60.0;
+
+const SNAPSHOT_CODEC_MAGIC: [u8; 4] = *b"UASN";
+const SNAPSHOT_CODEC_VERSION: u16 = 1;
+
+pub type MixerSnapshot = AudioBusSnapshot;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MixerSnapshotPreset {
+    Gameplay,
+    Pause,
+    Cutscene,
+    Underwater,
+}
+
+impl MixerSnapshotPreset {
+    pub const ALL: [Self; 4] = [
+        Self::Gameplay,
+        Self::Pause,
+        Self::Cutscene,
+        Self::Underwater,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gameplay => "gameplay",
+            Self::Pause => "pause",
+            Self::Cutscene => "cutscene",
+            Self::Underwater => "underwater",
+        }
+    }
+
+    #[must_use]
+    pub const fn default_priority(self) -> i32 {
+        match self {
+            Self::Gameplay => 0,
+            Self::Pause => 20,
+            Self::Cutscene => 30,
+            Self::Underwater => 40,
+        }
+    }
+
+    #[must_use]
+    pub fn build(self) -> AudioBusSnapshot {
+        match self {
+            Self::Gameplay => AudioBusSnapshot::new(self.name(), self.default_priority()),
+            Self::Pause => AudioBusSnapshot::new(self.name(), self.default_priority())
+                .with_bus_params(AudioBus::BgmAmbience, 0.35, false, 2_400.0)
+                .with_bus_params(AudioBus::WorldSfx, 0.15, false, 1_200.0)
+                .with_bus_params(AudioBus::PlayerCritical, 0.25, false, 1_800.0)
+                .with_bus_params(AudioBus::Ui, 1.0, false, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ),
+            Self::Cutscene => AudioBusSnapshot::new(self.name(), self.default_priority())
+                .with_bus_params(AudioBus::BgmAmbience, 0.55, false, 18_000.0)
+                .with_bus_params(AudioBus::WorldSfx, 0.35, false, 6_000.0)
+                .with_bus_params(
+                    AudioBus::PlayerCritical,
+                    1.0,
+                    false,
+                    DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
+                )
+                .with_bus_params(AudioBus::Ui, 0.50, false, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ),
+            Self::Underwater => AudioBusSnapshot::new(self.name(), self.default_priority())
+                .with_bus_params(AudioBus::BgmAmbience, 0.65, false, 900.0)
+                .with_bus_params(AudioBus::WorldSfx, 0.55, false, 650.0)
+                .with_bus_params(AudioBus::PlayerCritical, 0.75, false, 1_100.0)
+                .with_bus_params(AudioBus::Ui, 1.0, false, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioBusSnapshotState {
@@ -129,6 +199,11 @@ impl AudioBusSnapshot {
     #[must_use]
     pub fn default_mix() -> Self {
         Self::new("default", 0)
+    }
+
+    #[must_use]
+    pub fn from_preset(preset: MixerSnapshotPreset) -> Self {
+        preset.build()
     }
 
     #[must_use]
@@ -277,6 +352,24 @@ impl AudioSnapshotBlender {
     #[must_use]
     pub fn snapshot_names(&self) -> Vec<&str> {
         self.snapshots.keys().map(String::as_str).collect()
+    }
+
+    pub fn register_preset(&mut self, preset: MixerSnapshotPreset) -> bool {
+        self.register_snapshot(preset.build())
+    }
+
+    pub fn register_standard_presets(&mut self) {
+        for preset in MixerSnapshotPreset::ALL {
+            let _ = self.register_preset(preset);
+        }
+    }
+
+    pub fn activate_preset(&mut self, preset: MixerSnapshotPreset, transition_secs: f32) -> bool {
+        self.activate_snapshot(preset.name(), transition_secs)
+    }
+
+    pub fn deactivate_preset(&mut self, preset: MixerSnapshotPreset, transition_secs: f32) -> bool {
+        self.deactivate_snapshot(preset.name(), transition_secs)
     }
 
     pub fn activate_snapshot(&mut self, name: &str, transition_secs: f32) -> bool {
@@ -471,6 +564,212 @@ impl AudioSnapshotBlender {
         h
     }
 
+    #[must_use]
+    pub fn encode_deterministic_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&SNAPSHOT_CODEC_MAGIC);
+        buf.extend_from_slice(&SNAPSHOT_CODEC_VERSION.to_le_bytes());
+        self.write_deterministic(&mut buf);
+        buf
+    }
+
+    pub fn decode_deterministic_bytes(bytes: &[u8]) -> Result<Self, AudioError> {
+        let mut cursor = bytes;
+        let magic = read_bytes::<4>(&mut cursor)?;
+        if magic != SNAPSHOT_CODEC_MAGIC {
+            return Err(AudioError::InvalidSnapshot {
+                reason: "invalid mixer snapshot blender magic".to_owned(),
+            });
+        }
+        let version = read_u16(&mut cursor)?;
+        if version != SNAPSHOT_CODEC_VERSION {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("unsupported mixer snapshot blender version {version}"),
+            });
+        }
+        let decoded = Self::read_deterministic(&mut cursor)?;
+        if !cursor.is_empty() {
+            return Err(AudioError::InvalidSnapshot {
+                reason: "trailing bytes in mixer snapshot blender".to_owned(),
+            });
+        }
+        Ok(decoded)
+    }
+
+    pub(crate) fn write_deterministic(&self, buf: &mut Vec<u8>) {
+        for bus in AudioBus::ALL {
+            let base = self
+                .baseline
+                .get(&bus)
+                .copied()
+                .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus));
+            write_snapshot_state(buf, base);
+            let cur = self.current_bus_state(bus);
+            write_blended_state(buf, cur);
+        }
+
+        write_u32(buf, self.snapshots.len() as u32);
+        for (name, snap) in &self.snapshots {
+            write_str(buf, name);
+            write_i32(buf, snap.priority);
+            for bus in AudioBus::ALL {
+                write_snapshot_state(buf, snap.bus_state(bus));
+            }
+        }
+
+        write_u32(buf, self.active_snapshots.len() as u32);
+        for name in &self.active_snapshots {
+            write_str(buf, name);
+        }
+
+        match &self.dominant_snapshot {
+            Some(name) => {
+                buf.push(1);
+                write_str(buf, name);
+            }
+            None => buf.push(0),
+        }
+
+        match &self.transition {
+            Some(tr) => {
+                buf.push(1);
+                write_f32(buf, tr.elapsed_secs);
+                write_f32(buf, tr.duration_secs);
+                match &tr.target_name {
+                    Some(name) => {
+                        buf.push(1);
+                        write_str(buf, name);
+                    }
+                    None => buf.push(0),
+                }
+                for bus in AudioBus::ALL {
+                    write_blended_state(buf, tr.from.get(&bus).copied().unwrap_or_default());
+                    write_snapshot_state(
+                        buf,
+                        tr.to
+                            .get(&bus)
+                            .copied()
+                            .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus)),
+                    );
+                }
+            }
+            None => buf.push(0),
+        }
+    }
+
+    pub(crate) fn read_deterministic(cursor: &mut &[u8]) -> Result<Self, AudioError> {
+        let mut baseline = BTreeMap::new();
+        let mut current = BTreeMap::new();
+        for bus in AudioBus::ALL {
+            let base = read_snapshot_state(cursor)?.sanitized();
+            let cur = read_blended_state(cursor)?;
+            baseline.insert(bus, base);
+            current.insert(bus, cur);
+        }
+
+        let snap_count = read_u32(cursor)? as usize;
+        if snap_count > 4_096 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("snapshot count {snap_count} exceeds limit"),
+            });
+        }
+        let mut snapshots = BTreeMap::new();
+        for _ in 0..snap_count {
+            let name = read_str(cursor)?;
+            let priority = read_i32(cursor)?;
+            let mut buses = BTreeMap::new();
+            for bus in AudioBus::ALL {
+                buses.insert(bus, read_snapshot_state(cursor)?.sanitized());
+            }
+            if !name.trim().is_empty() {
+                snapshots.insert(
+                    name.clone(),
+                    AudioBusSnapshot {
+                        name,
+                        priority,
+                        buses,
+                    },
+                );
+            }
+        }
+
+        let active_count = read_u32(cursor)? as usize;
+        if active_count > 4_096 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("active snapshot count {active_count} exceeds limit"),
+            });
+        }
+        let mut active_snapshots = BTreeSet::new();
+        for _ in 0..active_count {
+            let name = read_str(cursor)?;
+            if snapshots.contains_key(&name) {
+                active_snapshots.insert(name);
+            }
+        }
+
+        let dominant_snapshot = match read_u8(cursor)? {
+            0 => None,
+            1 => {
+                let name = read_str(cursor)?;
+                snapshots.contains_key(&name).then_some(name)
+            }
+            other => {
+                return Err(AudioError::InvalidSnapshot {
+                    reason: format!("invalid dominant snapshot tag {other}"),
+                });
+            }
+        };
+
+        let transition = match read_u8(cursor)? {
+            0 => None,
+            1 => {
+                let elapsed_secs = read_f32(cursor)?;
+                let duration_secs = sanitize_transition_secs(read_f32(cursor)?);
+                let target_name = match read_u8(cursor)? {
+                    0 => None,
+                    1 => Some(read_str(cursor)?),
+                    other => {
+                        return Err(AudioError::InvalidSnapshot {
+                            reason: format!("invalid transition target tag {other}"),
+                        });
+                    }
+                };
+                let mut from = BTreeMap::new();
+                let mut to = BTreeMap::new();
+                for bus in AudioBus::ALL {
+                    from.insert(bus, read_blended_state(cursor)?);
+                    to.insert(bus, read_snapshot_state(cursor)?.sanitized());
+                }
+                let clean_elapsed = if elapsed_secs.is_finite() {
+                    elapsed_secs.clamp(0.0, duration_secs)
+                } else {
+                    0.0
+                };
+                Some(SnapshotTransition {
+                    from,
+                    to,
+                    elapsed_secs: clean_elapsed,
+                    duration_secs,
+                    target_name,
+                })
+            }
+            other => {
+                return Err(AudioError::InvalidSnapshot {
+                    reason: format!("invalid transition tag {other}"),
+                });
+            }
+        };
+
+        Ok(Self {
+            baseline,
+            snapshots,
+            active_snapshots,
+            dominant_snapshot,
+            current,
+            transition,
+        })
+    }
+
     fn resolve_dominant_snapshot(&self) -> Option<&AudioBusSnapshot> {
         self.active_snapshots
             .iter()
@@ -629,4 +928,118 @@ fn hash_blended_state(state: &mut u64, bus_state: AudioBusBlendedState) {
     hash_f32(state, bus_state.gain);
     hash_u8(state, u8::from(bus_state.muted));
     hash_f32(state, bus_state.lowpass_cutoff_hz);
+}
+
+fn write_i32(buf: &mut Vec<u8>, value: i32) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+fn write_u32(buf: &mut Vec<u8>, value: u32) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+fn write_f32(buf: &mut Vec<u8>, value: f32) {
+    let bits = if !value.is_finite() {
+        0x7fc0_0000_u32
+    } else if value == 0.0 {
+        0_u32
+    } else {
+        value.to_bits()
+    };
+    buf.extend_from_slice(&bits.to_le_bytes());
+}
+
+fn write_str(buf: &mut Vec<u8>, text: &str) {
+    write_u32(buf, text.len() as u32);
+    buf.extend_from_slice(text.as_bytes());
+}
+
+fn write_snapshot_state(buf: &mut Vec<u8>, bus_state: AudioBusSnapshotState) {
+    write_f32(buf, bus_state.gain);
+    buf.push(u8::from(bus_state.muted));
+    write_f32(buf, bus_state.lowpass_cutoff_hz);
+}
+
+fn write_blended_state(buf: &mut Vec<u8>, bus_state: AudioBusBlendedState) {
+    write_f32(buf, bus_state.gain);
+    buf.push(u8::from(bus_state.muted));
+    write_f32(buf, bus_state.lowpass_cutoff_hz);
+}
+
+fn read_bytes<const N: usize>(cursor: &mut &[u8]) -> Result<[u8; N], AudioError> {
+    if cursor.len() < N {
+        return Err(AudioError::InvalidSnapshot {
+            reason: "unexpected end of mixer snapshot blender".to_owned(),
+        });
+    }
+    let mut out = [0_u8; N];
+    out.copy_from_slice(&cursor[..N]);
+    *cursor = &cursor[N..];
+    Ok(out)
+}
+
+fn read_u8(cursor: &mut &[u8]) -> Result<u8, AudioError> {
+    Ok(read_bytes::<1>(cursor)?[0])
+}
+
+fn read_u16(cursor: &mut &[u8]) -> Result<u16, AudioError> {
+    Ok(u16::from_le_bytes(read_bytes::<2>(cursor)?))
+}
+
+fn read_i32(cursor: &mut &[u8]) -> Result<i32, AudioError> {
+    Ok(i32::from_le_bytes(read_bytes::<4>(cursor)?))
+}
+
+fn read_u32(cursor: &mut &[u8]) -> Result<u32, AudioError> {
+    Ok(u32::from_le_bytes(read_bytes::<4>(cursor)?))
+}
+
+fn read_f32(cursor: &mut &[u8]) -> Result<f32, AudioError> {
+    Ok(f32::from_bits(read_u32(cursor)?))
+}
+
+fn read_str(cursor: &mut &[u8]) -> Result<String, AudioError> {
+    let len = read_u32(cursor)? as usize;
+    if len > 65_536 || cursor.len() < len {
+        return Err(AudioError::InvalidSnapshot {
+            reason: "invalid string length in mixer snapshot blender".to_owned(),
+        });
+    }
+    let slice = &cursor[..len];
+    *cursor = &cursor[len..];
+    String::from_utf8(slice.to_vec()).map_err(|_| AudioError::InvalidSnapshot {
+        reason: "invalid utf-8 string in mixer snapshot blender".to_owned(),
+    })
+}
+
+fn read_snapshot_state(cursor: &mut &[u8]) -> Result<AudioBusSnapshotState, AudioError> {
+    let gain = read_f32(cursor)?;
+    let muted = read_u8(cursor)? != 0;
+    let lowpass_cutoff_hz = read_f32(cursor)?;
+    Ok(AudioBusSnapshotState {
+        gain,
+        muted,
+        lowpass_cutoff_hz,
+    })
+}
+
+fn read_blended_state(cursor: &mut &[u8]) -> Result<AudioBusBlendedState, AudioError> {
+    let gain = read_f32(cursor)?;
+    let muted = read_u8(cursor)? != 0;
+    let lowpass_cutoff_hz = read_f32(cursor)?;
+    let clean_gain = if gain.is_finite() {
+        gain.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let clean_lpf = if lowpass_cutoff_hz.is_finite() {
+        lowpass_cutoff_hz.clamp(MIN_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ)
+    } else {
+        DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ
+    };
+    Ok(AudioBusBlendedState {
+        gain: clean_gain,
+        muted,
+        lowpass_cutoff_hz: clean_lpf,
+    })
 }

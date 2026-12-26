@@ -18,6 +18,7 @@ use crate::command::{
     AudioRouting, AudioSource, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
     evaluate_multi_listener_spatial_gain,
 };
+use crate::ducking::{BusDuckingBusState, BusDuckingController, BusDuckingPreset, BusDuckingRule};
 use crate::is_headless_ci_environment;
 use crate::priority_group::{
     PriorityGroupDecision, PriorityGroupPolicy, VoicePriorityGroupController,
@@ -29,6 +30,7 @@ use crate::reverb::{
 };
 use crate::snapshot::{
     AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
+    MixerSnapshotPreset,
 };
 use crate::spatial::{DopplerConfig, compute_doppler_pitch};
 use crate::synth::{DEFAULT_SAMPLE_RATE_HZ, ProceduralSynth, SfxPatch};
@@ -165,6 +167,18 @@ impl AudioServiceConfig {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ActiveVoiceSnapshot {
+    pub voice_id: u64,
+    pub cue_id: String,
+    pub bus: AudioBus,
+    pub started_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    pub effective_gain: f32,
+    pub spatial_attenuation_gain: f32,
+    pub occlusion_factor: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioPieSnapshot {
     pub mixer: AudioMixerState,
     pub listener: AudioListenerState,
@@ -181,8 +195,339 @@ pub struct AudioPieSnapshot {
     pub last_sim_tick: Option<u64>,
     pub listener_velocity: Vec3,
     pub snapshot_blender: AudioSnapshotBlender,
+    pub ducking: BusDuckingController,
     pub doppler_config: DopplerConfig,
     pub priority_groups: VoicePriorityGroupController,
+    pub active_voices: BTreeMap<u64, ActiveVoiceSnapshot>,
+    pub active_occlusion_states: BTreeMap<u64, AudioOcclusionState>,
+    pub cooldown_last_played_ms: BTreeMap<(AudioBus, String), u64>,
+    pub processed_event_keys: BTreeSet<(u64, u32)>,
+}
+
+const PIE_SNAPSHOT_CODEC_MAGIC: [u8; 4] = *b"UATM";
+const PIE_SNAPSHOT_CODEC_VERSION: u16 = 1;
+
+impl AudioPieSnapshot {
+    #[must_use]
+    pub fn encode_deterministic_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&PIE_SNAPSHOT_CODEC_MAGIC);
+        buf.extend_from_slice(&PIE_SNAPSHOT_CODEC_VERSION.to_le_bytes());
+
+        tm_write_f32(&mut buf, self.mixer.master_volume);
+        tm_write_f32(&mut buf, self.mixer.sfx_volume);
+        buf.push(u8::from(self.mixer.muted));
+
+        tm_write_listener(&mut buf, self.listener);
+        tm_write_u32(&mut buf, self.secondary_listeners.len() as u32);
+        for (&id, &state) in &self.secondary_listeners {
+            tm_write_u32(&mut buf, id);
+            tm_write_listener(&mut buf, state);
+        }
+
+        tm_write_u64(&mut buf, self.rng_state);
+
+        for bus in AudioBus::ALL {
+            let p = self
+                .bus_policies
+                .get(&bus)
+                .copied()
+                .unwrap_or_else(|| bus.default_policy())
+                .sanitized();
+            tm_write_u64(&mut buf, p.max_polyphony as u64);
+            tm_write_u32(&mut buf, p.cooldown_ms);
+            tm_write_u64(&mut buf, p.max_same_cue as u64);
+            tm_write_u32(&mut buf, p.fade_out_ms);
+            tm_write_f32(&mut buf, p.pitch_jitter_ratio);
+            tm_write_f32(&mut buf, p.volume);
+            buf.push(u8::from(self.muted_buses.contains(&bus)));
+        }
+
+        tm_write_u32(&mut buf, self.reverb_zones.len() as u32);
+        for (&zone_id, zone) in &self.reverb_zones {
+            tm_write_u64(&mut buf, zone_id);
+            tm_write_i32(&mut buf, zone.priority);
+            buf.push(u8::from(zone.enabled));
+            tm_write_reverb_shape(&mut buf, zone.shape);
+            tm_write_reverb_params(&mut buf, zone.params);
+        }
+        tm_write_reverb_params(&mut buf, self.reverb_fallback);
+        tm_write_reverb_params(&mut buf, self.reverb_state);
+        tm_write_option_u64(&mut buf, self.dominant_reverb_zone_id);
+        tm_write_f32(&mut buf, self.reverb_smoothing_time_secs);
+
+        tm_write_u64(&mut buf, self.next_voice_id);
+        tm_write_option_u64(&mut buf, self.last_sim_tick);
+        tm_write_vec3(&mut buf, self.listener_velocity);
+
+        self.snapshot_blender.write_deterministic(&mut buf);
+        self.ducking.write_deterministic(&mut buf);
+
+        buf.push(u8::from(self.doppler_config.enabled));
+        tm_write_f32(&mut buf, self.doppler_config.speed_of_sound_mps);
+        tm_write_f32(&mut buf, self.doppler_config.doppler_factor);
+        tm_write_f32(&mut buf, self.doppler_config.min_pitch);
+        tm_write_f32(&mut buf, self.doppler_config.max_pitch);
+
+        self.priority_groups.write_deterministic(&mut buf);
+
+        tm_write_u32(&mut buf, self.active_voices.len() as u32);
+        for (&vid, entry) in &self.active_voices {
+            tm_write_u64(&mut buf, vid);
+            tm_write_str(&mut buf, &entry.cue_id);
+            buf.push(entry.bus.priority());
+            tm_write_u64(&mut buf, entry.started_at_ms);
+            tm_write_option_u64(&mut buf, entry.expires_at_ms);
+            tm_write_f32(&mut buf, entry.effective_gain);
+            tm_write_f32(&mut buf, entry.spatial_attenuation_gain);
+            tm_write_f32(&mut buf, entry.occlusion_factor);
+        }
+
+        tm_write_u32(&mut buf, self.active_occlusion_states.len() as u32);
+        for (&vid, state) in &self.active_occlusion_states {
+            tm_write_u64(&mut buf, vid);
+            tm_write_f32(&mut buf, state.occlusion_factor);
+            tm_write_f32(&mut buf, state.occlusion_gain);
+            tm_write_f32(&mut buf, state.suggested_lpf_cutoff_hz);
+        }
+
+        tm_write_u32(&mut buf, self.cooldown_last_played_ms.len() as u32);
+        for ((bus, cue), &ts) in &self.cooldown_last_played_ms {
+            buf.push(bus.priority());
+            tm_write_str(&mut buf, cue);
+            tm_write_u64(&mut buf, ts);
+        }
+
+        tm_write_u32(&mut buf, self.processed_event_keys.len() as u32);
+        for &(tick, seq) in &self.processed_event_keys {
+            tm_write_u64(&mut buf, tick);
+            tm_write_u32(&mut buf, seq);
+        }
+
+        buf
+    }
+
+    pub fn decode_deterministic_bytes(bytes: &[u8]) -> Result<Self, AudioError> {
+        let mut cursor = bytes;
+        let magic = tm_read_bytes::<4>(&mut cursor)?;
+        if magic != PIE_SNAPSHOT_CODEC_MAGIC {
+            return Err(AudioError::InvalidSnapshot {
+                reason: "invalid audio time machine snapshot magic".to_owned(),
+            });
+        }
+        let version = tm_read_u16(&mut cursor)?;
+        if version != PIE_SNAPSHOT_CODEC_VERSION {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("unsupported audio time machine snapshot version {version}"),
+            });
+        }
+
+        let mut mixer = AudioMixerState::default();
+        mixer.set_master_volume(tm_read_f32(&mut cursor)?);
+        mixer.set_sfx_volume(tm_read_f32(&mut cursor)?);
+        mixer.muted = tm_read_u8(&mut cursor)? != 0;
+
+        let listener = tm_read_listener(&mut cursor)?;
+        let sec_count = tm_read_u32(&mut cursor)? as usize;
+        if sec_count > 1_024 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("secondary listener count {sec_count} exceeds limit"),
+            });
+        }
+        let mut secondary_listeners = BTreeMap::new();
+        for _ in 0..sec_count {
+            let id = tm_read_u32(&mut cursor)?;
+            let state = tm_read_listener(&mut cursor)?;
+            secondary_listeners.insert(id, state);
+        }
+
+        let rng_state = tm_read_u64(&mut cursor)?;
+
+        let mut bus_policies = BTreeMap::new();
+        let mut muted_buses = BTreeSet::new();
+        for bus in AudioBus::ALL {
+            let max_polyphony = tm_read_u64(&mut cursor)? as usize;
+            let cooldown_ms = tm_read_u32(&mut cursor)?;
+            let max_same_cue = tm_read_u64(&mut cursor)? as usize;
+            let fade_out_ms = tm_read_u32(&mut cursor)?;
+            let pitch_jitter_ratio = tm_read_f32(&mut cursor)?;
+            let volume = tm_read_f32(&mut cursor)?;
+            let muted = tm_read_u8(&mut cursor)? != 0;
+            bus_policies.insert(
+                bus,
+                AudioBusPolicy {
+                    max_polyphony,
+                    cooldown_ms,
+                    max_same_cue,
+                    fade_out_ms,
+                    pitch_jitter_ratio,
+                    volume,
+                }
+                .sanitized(),
+            );
+            if muted {
+                muted_buses.insert(bus);
+            }
+        }
+
+        let zone_count = tm_read_u32(&mut cursor)? as usize;
+        if zone_count > 4_096 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("reverb zone count {zone_count} exceeds limit"),
+            });
+        }
+        let mut reverb_zones = BTreeMap::new();
+        for _ in 0..zone_count {
+            let zone_id = tm_read_u64(&mut cursor)?;
+            let priority = tm_read_i32(&mut cursor)?;
+            let enabled = tm_read_u8(&mut cursor)? != 0;
+            let shape = tm_read_reverb_shape(&mut cursor)?;
+            let params = tm_read_reverb_params(&mut cursor)?;
+            reverb_zones.insert(
+                zone_id,
+                ReverbZone {
+                    zone_id,
+                    priority,
+                    enabled,
+                    shape,
+                    params,
+                },
+            );
+        }
+        let reverb_fallback = tm_read_reverb_params(&mut cursor)?;
+        let reverb_state = tm_read_reverb_params(&mut cursor)?;
+        let dominant_reverb_zone_id = tm_read_option_u64(&mut cursor)?;
+        let reverb_smoothing_time_secs = tm_read_f32(&mut cursor)?;
+
+        let next_voice_id = tm_read_u64(&mut cursor)?;
+        let last_sim_tick = tm_read_option_u64(&mut cursor)?;
+        let listener_velocity = tm_read_vec3(&mut cursor)?;
+
+        let snapshot_blender = AudioSnapshotBlender::read_deterministic(&mut cursor)?;
+        let ducking = BusDuckingController::read_deterministic(&mut cursor)?;
+
+        let doppler_config = DopplerConfig {
+            enabled: tm_read_u8(&mut cursor)? != 0,
+            speed_of_sound_mps: tm_read_f32(&mut cursor)?,
+            doppler_factor: tm_read_f32(&mut cursor)?,
+            min_pitch: tm_read_f32(&mut cursor)?,
+            max_pitch: tm_read_f32(&mut cursor)?,
+        }
+        .sanitized();
+
+        let priority_groups = VoicePriorityGroupController::read_deterministic(&mut cursor)?;
+
+        let voice_count = tm_read_u32(&mut cursor)? as usize;
+        if voice_count > 65_536 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("active voice count {voice_count} exceeds limit"),
+            });
+        }
+        let mut active_voices = BTreeMap::new();
+        for _ in 0..voice_count {
+            let voice_id = tm_read_u64(&mut cursor)?;
+            let cue_id = tm_read_str(&mut cursor)?;
+            let bus = tm_wire_to_bus(tm_read_u8(&mut cursor)?)?;
+            let started_at_ms = tm_read_u64(&mut cursor)?;
+            let expires_at_ms = tm_read_option_u64(&mut cursor)?;
+            let effective_gain = tm_read_f32(&mut cursor)?;
+            let spatial_attenuation_gain = tm_read_f32(&mut cursor)?;
+            let occlusion_factor = tm_read_f32(&mut cursor)?;
+            active_voices.insert(
+                voice_id,
+                ActiveVoiceSnapshot {
+                    voice_id,
+                    cue_id,
+                    bus,
+                    started_at_ms,
+                    expires_at_ms,
+                    effective_gain,
+                    spatial_attenuation_gain,
+                    occlusion_factor,
+                },
+            );
+        }
+
+        let occ_count = tm_read_u32(&mut cursor)? as usize;
+        if occ_count > 65_536 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("active occlusion count {occ_count} exceeds limit"),
+            });
+        }
+        let mut active_occlusion_states = BTreeMap::new();
+        for _ in 0..occ_count {
+            let voice_id = tm_read_u64(&mut cursor)?;
+            let occlusion_factor = tm_read_f32(&mut cursor)?;
+            let occlusion_gain = tm_read_f32(&mut cursor)?;
+            let suggested_lpf_cutoff_hz = tm_read_f32(&mut cursor)?;
+            active_occlusion_states.insert(
+                voice_id,
+                AudioOcclusionState {
+                    occlusion_factor,
+                    occlusion_gain,
+                    suggested_lpf_cutoff_hz,
+                },
+            );
+        }
+
+        let cd_count = tm_read_u32(&mut cursor)? as usize;
+        if cd_count > MAX_COOLDOWN_ENTRIES {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("cooldown entry count {cd_count} exceeds limit"),
+            });
+        }
+        let mut cooldown_last_played_ms = BTreeMap::new();
+        for _ in 0..cd_count {
+            let bus = tm_wire_to_bus(tm_read_u8(&mut cursor)?)?;
+            let cue_id = tm_read_str(&mut cursor)?;
+            let ts = tm_read_u64(&mut cursor)?;
+            cooldown_last_played_ms.insert((bus, cue_id), ts);
+        }
+
+        let key_count = tm_read_u32(&mut cursor)? as usize;
+        if key_count > MAX_PROCESSED_EVENT_KEYS {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("processed event key count {key_count} exceeds limit"),
+            });
+        }
+        let mut processed_event_keys = BTreeSet::new();
+        for _ in 0..key_count {
+            let tick = tm_read_u64(&mut cursor)?;
+            let seq = tm_read_u32(&mut cursor)?;
+            processed_event_keys.insert((tick, seq));
+        }
+
+        if !cursor.is_empty() {
+            return Err(AudioError::InvalidSnapshot {
+                reason: "trailing bytes in audio time machine snapshot".to_owned(),
+            });
+        }
+
+        Ok(Self {
+            mixer,
+            listener,
+            secondary_listeners,
+            rng_state,
+            bus_policies,
+            muted_buses,
+            reverb_zones,
+            reverb_fallback,
+            reverb_state,
+            dominant_reverb_zone_id,
+            reverb_smoothing_time_secs,
+            next_voice_id,
+            last_sim_tick,
+            listener_velocity,
+            snapshot_blender,
+            ducking,
+            doppler_config,
+            priority_groups,
+            active_voices,
+            active_occlusion_states,
+            cooldown_last_played_ms,
+            processed_event_keys,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -227,15 +572,6 @@ impl AudioPlayOutcome {
     }
 }
 
-#[derive(Debug, Clone)]
-struct ActiveVoiceEntry {
-    voice_id: u64,
-    cue_id: String,
-    bus: AudioBus,
-    started_at_ms: u64,
-    expires_at_ms: Option<u64>,
-}
-
 pub struct AudioService {
     config: AudioServiceConfig,
     mixer: AudioMixerState,
@@ -249,6 +585,7 @@ pub struct AudioService {
     reverb_fallback: ReverbPresetParams,
     reverb_smoother: ReverbZoneSmoother,
     snapshot_blender: AudioSnapshotBlender,
+    ducking: BusDuckingController,
     doppler_config: DopplerConfig,
     priority_groups: VoicePriorityGroupController,
     pie_snapshot: Option<AudioPieSnapshot>,
@@ -258,7 +595,7 @@ pub struct AudioService {
     backend_init_error: Option<String>,
     backend: Mutex<Box<dyn AudioServiceBackend>>,
     next_voice_id: u64,
-    active_voices: BTreeMap<u64, ActiveVoiceEntry>,
+    active_voices: BTreeMap<u64, ActiveVoiceSnapshot>,
     active_occlusion_states: BTreeMap<u64, AudioOcclusionState>,
     active_occlusion_smoothers: BTreeMap<u64, (OcclusionSmoother, AudioOcclusionParams)>,
     cooldown_last_played_ms: BTreeMap<(AudioBus, String), u64>,
@@ -336,6 +673,7 @@ impl AudioService {
                 DEFAULT_REVERB_SMOOTHING_SECS,
             ),
             snapshot_blender,
+            ducking: BusDuckingController::new(),
             doppler_config: DopplerConfig::default(),
             priority_groups: VoicePriorityGroupController::new(),
             pie_snapshot: None,
@@ -635,6 +973,112 @@ impl AudioService {
         self.snapshot_blender.state_hash()
     }
 
+    pub fn register_mixer_preset(&mut self, preset: MixerSnapshotPreset) -> bool {
+        self.register_bus_snapshot(preset.build())
+    }
+
+    pub fn register_standard_mixer_presets(&mut self) {
+        for preset in MixerSnapshotPreset::ALL {
+            let _ = self.register_mixer_preset(preset);
+        }
+    }
+
+    pub fn activate_mixer_preset(
+        &mut self,
+        preset: MixerSnapshotPreset,
+        transition_secs: f32,
+    ) -> bool {
+        self.activate_bus_snapshot(preset.name(), transition_secs)
+    }
+
+    pub fn deactivate_mixer_preset(
+        &mut self,
+        preset: MixerSnapshotPreset,
+        transition_secs: f32,
+    ) -> bool {
+        self.deactivate_bus_snapshot(preset.name(), transition_secs)
+    }
+
+    pub fn register_ducking_rule(&mut self, rule: BusDuckingRule) -> bool {
+        if rule.has_malformed_params() {
+            self.telemetry.record_sanitized_input();
+        }
+        let ok = self.ducking.register_rule(rule);
+        if ok {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
+        ok
+    }
+
+    pub fn register_ducking_preset(&mut self, preset: BusDuckingPreset) -> bool {
+        self.register_ducking_rule(preset.build())
+    }
+
+    pub fn register_standard_ducking_presets(&mut self) {
+        for preset in BusDuckingPreset::ALL {
+            let _ = self.register_ducking_preset(preset);
+        }
+    }
+
+    pub fn remove_ducking_rule(&mut self, name: &str) -> bool {
+        let removed = self.ducking.remove_rule(name);
+        if removed {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
+        removed
+    }
+
+    pub fn trigger_bus_ducking(
+        &mut self,
+        rule_name: &str,
+        hold_override_secs: Option<f32>,
+    ) -> bool {
+        if hold_override_secs.is_some_and(|s| !s.is_finite() || s < 0.0) {
+            self.telemetry.record_sanitized_input();
+        }
+        let triggered = self.ducking.trigger_rule(rule_name, hold_override_secs);
+        if triggered {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
+        triggered
+    }
+
+    #[must_use]
+    pub fn bus_ducking_state(&self, bus: AudioBus) -> BusDuckingBusState {
+        self.ducking.bus_state(bus)
+    }
+
+    #[must_use]
+    pub const fn ducking_controller(&self) -> &BusDuckingController {
+        &self.ducking
+    }
+
+    #[must_use]
+    pub fn ducking_state_hash(&self) -> u64 {
+        self.ducking.state_hash()
+    }
+
+    #[must_use]
+    pub fn active_voice_snapshot(&self, voice_id: u64) -> Option<ActiveVoiceSnapshot> {
+        self.active_voices.get(&voice_id).cloned()
+    }
+
+    #[must_use]
+    pub fn export_time_machine_bytes(&self) -> Vec<u8> {
+        self.capture_pie_snapshot().encode_deterministic_bytes()
+    }
+
+    pub fn import_time_machine_bytes(&mut self, bytes: &[u8]) -> Result<(), AudioError> {
+        let snapshot = AudioPieSnapshot::decode_deterministic_bytes(bytes)?;
+        self.restore_pie_snapshot(&snapshot);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn deterministic_blake3_hash(&self) -> [u8; 32] {
+        <Self as PieParticipant>::state_hash(self)
+    }
+
     #[must_use]
     pub const fn doppler_config(&self) -> DopplerConfig {
         self.doppler_config
@@ -878,6 +1322,7 @@ impl AudioService {
             && self.cooldown_last_played_ms.is_empty()
             && self.processed_event_keys.is_empty()
             && !self.snapshot_blender.is_transitioning()
+            && !self.ducking.is_ducking_active()
             && self.priority_groups.is_pie_clean()
     }
 
@@ -932,6 +1377,9 @@ impl AudioService {
             hash_u8(&mut h, entry.bus.priority());
             hash_u64(&mut h, entry.started_at_ms);
             hash_option_u64(&mut h, entry.expires_at_ms);
+            hash_f32(&mut h, entry.effective_gain);
+            hash_f32(&mut h, entry.spatial_attenuation_gain);
+            hash_f32(&mut h, entry.occlusion_factor);
         }
 
         hash_u64(&mut h, self.active_occlusion_states.len() as u64);
@@ -956,6 +1404,7 @@ impl AudioService {
         }
 
         hash_u64(&mut h, self.snapshot_blender.state_hash());
+        hash_u64(&mut h, self.ducking.state_hash());
         hash_u8(&mut h, u8::from(self.doppler_config.enabled));
         hash_f32(&mut h, self.doppler_config.speed_of_sound_mps);
         hash_f32(&mut h, self.doppler_config.doppler_factor);
@@ -984,8 +1433,13 @@ impl AudioService {
             last_sim_tick: self.last_sim_tick,
             listener_velocity: self.listener_velocity,
             snapshot_blender: self.snapshot_blender.clone(),
+            ducking: self.ducking.clone(),
             doppler_config: self.doppler_config,
             priority_groups: self.priority_groups.clone(),
+            active_voices: self.active_voices.clone(),
+            active_occlusion_states: self.active_occlusion_states.clone(),
+            cooldown_last_played_ms: self.cooldown_last_played_ms.clone(),
+            processed_event_keys: self.processed_event_keys.clone(),
         }
     }
 
@@ -1057,9 +1511,13 @@ impl AudioService {
         self.reverb_smoother
             .reset(snapshot.reverb_state, snapshot.dominant_reverb_zone_id);
         self.snapshot_blender = snapshot.snapshot_blender.clone();
+        self.ducking = snapshot.ducking.clone();
         self.doppler_config = snapshot.doppler_config.sanitized();
         self.priority_groups = snapshot.priority_groups.clone();
-        self.priority_groups.clear_runtime();
+        self.active_voices = snapshot.active_voices.clone();
+        self.active_occlusion_states = snapshot.active_occlusion_states.clone();
+        self.cooldown_last_played_ms = snapshot.cooldown_last_played_ms.clone();
+        self.processed_event_keys = snapshot.processed_event_keys.clone();
 
         let effective_master = if self.mixer.muted {
             0.0
@@ -1106,8 +1564,16 @@ impl AudioService {
         self.last_sim_tick = Some(sim_tick);
 
         if dt_secs > 0.0 {
+            let mut bus_volumes_dirty = false;
             if self.snapshot_blender.is_transitioning() {
                 let _ = self.snapshot_blender.step(dt_secs);
+                bus_volumes_dirty = true;
+            }
+            if self.ducking.is_ducking_active() {
+                let _ = self.ducking.step(dt_secs);
+                bus_volumes_dirty = true;
+            }
+            if bus_volumes_dirty {
                 self.sync_snapshot_bus_volumes_to_backend();
             }
 
@@ -1297,7 +1763,7 @@ impl AudioService {
             Some(state) => state.suggested_lpf_cutoff_hz,
             None => DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ,
         };
-        let suggested_lpf_cutoff_hz = if self.snapshot_blender.is_active_or_transitioning() {
+        let snapshot_lpf_cutoff_hz = if self.snapshot_blender.is_active_or_transitioning() {
             base_lpf_cutoff_hz.min(
                 self.snapshot_blender
                     .current_bus_state(request.bus)
@@ -1306,6 +1772,8 @@ impl AudioService {
         } else {
             base_lpf_cutoff_hz
         };
+        let suggested_lpf_cutoff_hz =
+            snapshot_lpf_cutoff_hz.min(self.ducking.bus_state(request.bus).lowpass_cutoff_hz);
         let effective_gain = (base_gain * spatial_gain).clamp(0.0, 1.0);
         if effective_gain <= 0.0 {
             self.telemetry.culled_by_distance = self.telemetry.culled_by_distance.saturating_add(1);
@@ -1463,14 +1931,24 @@ impl AudioService {
 
         self.active_voices.insert(
             voice_id,
-            ActiveVoiceEntry {
+            ActiveVoiceSnapshot {
                 voice_id,
                 cue_id: request.cue_id.clone(),
                 bus: request.bus,
                 started_at_ms: now_ms,
                 expires_at_ms,
+                effective_gain,
+                spatial_attenuation_gain: spatial_gain,
+                occlusion_factor,
             },
         );
+        if self
+            .ducking
+            .trigger_for_playback(request.bus, &request.cue_id)
+            > 0
+        {
+            self.sync_snapshot_bus_volumes_to_backend();
+        }
         if let Some((group_name, resolved_priority, victim_voice_id, _)) = pending_group_commit {
             let expires_at_tick = if request.loop_config.enabled {
                 None
@@ -1611,6 +2089,35 @@ impl AudioService {
                 let _ = self.deactivate_bus_snapshot(&name, transition_secs);
                 Ok(None)
             }
+            AudioCommand::ActivateMixerPreset {
+                preset,
+                transition_secs,
+            } => {
+                let _ = self.activate_mixer_preset(preset, transition_secs);
+                Ok(None)
+            }
+            AudioCommand::DeactivateMixerPreset {
+                preset,
+                transition_secs,
+            } => {
+                let _ = self.deactivate_mixer_preset(preset, transition_secs);
+                Ok(None)
+            }
+            AudioCommand::RegisterDuckingRule(rule) => {
+                let _ = self.register_ducking_rule(rule);
+                Ok(None)
+            }
+            AudioCommand::RemoveDuckingRule(name) => {
+                let _ = self.remove_ducking_rule(&name);
+                Ok(None)
+            }
+            AudioCommand::TriggerBusDucking {
+                rule_name,
+                hold_override_secs,
+            } => {
+                let _ = self.trigger_bus_ducking(&rule_name, hold_override_secs);
+                Ok(None)
+            }
             AudioCommand::RegisterPriorityGroup(policy) => {
                 let _ = self.register_priority_group(policy);
                 Ok(None)
@@ -1671,6 +2178,7 @@ impl AudioService {
         self.listener_velocity = Vec3::ZERO;
         self.reverb_smoother.reset(self.reverb_fallback, None);
         self.snapshot_blender.clear_active_and_transitions();
+        self.ducking.clear_runtime();
         self.priority_groups.clear_runtime();
         self.telemetry.stop_all_count = self.telemetry.stop_all_count.saturating_add(1);
         self.telemetry.last_fade_out_ms = Some(fade_ms);
@@ -1684,7 +2192,7 @@ impl AudioService {
     fn sync_snapshot_bus_volumes_to_backend(&mut self) {
         if let Ok(mut guard) = self.backend.lock() {
             for bus in AudioBus::ALL {
-                let target_gain = if self.muted_buses.contains(&bus) {
+                let base_gain = if self.muted_buses.contains(&bus) {
                     0.0
                 } else if self.snapshot_blender.is_active_or_transitioning() {
                     let state = self.snapshot_blender.current_bus_state(bus);
@@ -1692,6 +2200,8 @@ impl AudioService {
                 } else {
                     self.bus_policy(bus).volume
                 };
+                let duck_scale = self.ducking.bus_state(bus).gain_multiplier.clamp(0.0, 1.0);
+                let target_gain = (base_gain * duck_scale).clamp(0.0, 1.0);
                 guard.set_bus_volume(bus, target_gain);
             }
         }
@@ -1743,7 +2253,8 @@ impl AudioService {
         } else {
             0.0
         };
-        let gain = master * sfx_scale * policy_vol * req_vol;
+        let duck_scale = self.ducking.bus_state(bus).gain_multiplier.clamp(0.0, 1.0);
+        let gain = master * sfx_scale * policy_vol * duck_scale * req_vol;
         if gain.is_finite() {
             gain.clamp(0.0, 1.0)
         } else {
@@ -1850,6 +2361,7 @@ impl PieParticipant for AudioService {
         let mut hasher = Blake3Hasher::new();
         hasher.write_u64(Self::state_hash(self));
         hasher.write_bytes(&self.priority_groups.state_hash());
+        hasher.write_bytes(&self.ducking.blake3_hash());
         hasher.finalize()
     }
 }
@@ -2038,5 +2550,207 @@ fn hash_reverb_shape(state: &mut u64, shape: ReverbZoneShape) {
             hash_vec3(state, half_extents);
             hash_f32(state, fade_distance);
         }
+    }
+}
+
+fn tm_write_i32(buf: &mut Vec<u8>, value: i32) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+fn tm_write_u32(buf: &mut Vec<u8>, value: u32) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+fn tm_write_u64(buf: &mut Vec<u8>, value: u64) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+fn tm_write_option_u64(buf: &mut Vec<u8>, value: Option<u64>) {
+    match value {
+        Some(v) => {
+            buf.push(1);
+            tm_write_u64(buf, v);
+        }
+        None => buf.push(0),
+    }
+}
+
+fn tm_write_f32(buf: &mut Vec<u8>, value: f32) {
+    let bits = if !value.is_finite() {
+        0x7fc0_0000_u32
+    } else if value == 0.0 {
+        0_u32
+    } else {
+        value.to_bits()
+    };
+    tm_write_u32(buf, bits);
+}
+
+fn tm_write_str(buf: &mut Vec<u8>, text: &str) {
+    tm_write_u32(buf, text.len() as u32);
+    buf.extend_from_slice(text.as_bytes());
+}
+
+fn tm_write_vec3(buf: &mut Vec<u8>, v: Vec3) {
+    tm_write_f32(buf, v.x);
+    tm_write_f32(buf, v.y);
+    tm_write_f32(buf, v.z);
+}
+
+fn tm_write_listener(buf: &mut Vec<u8>, listener: AudioListenerState) {
+    tm_write_vec3(buf, listener.position);
+    tm_write_vec3(buf, listener.forward);
+    tm_write_vec3(buf, listener.up);
+}
+
+fn tm_write_reverb_params(buf: &mut Vec<u8>, params: ReverbPresetParams) {
+    tm_write_f32(buf, params.wet_mix);
+    tm_write_f32(buf, params.decay_secs);
+    tm_write_f32(buf, params.damping);
+    tm_write_f32(buf, params.pre_delay_ms);
+    tm_write_f32(buf, params.early_reflections_gain);
+    tm_write_f32(buf, params.room_size);
+}
+
+fn tm_write_reverb_shape(buf: &mut Vec<u8>, shape: ReverbZoneShape) {
+    match shape {
+        ReverbZoneShape::Sphere {
+            center,
+            inner_radius,
+            outer_radius,
+        } => {
+            buf.push(1);
+            tm_write_vec3(buf, center);
+            tm_write_f32(buf, inner_radius);
+            tm_write_f32(buf, outer_radius);
+        }
+        ReverbZoneShape::Box {
+            center,
+            half_extents,
+            fade_distance,
+        } => {
+            buf.push(2);
+            tm_write_vec3(buf, center);
+            tm_write_vec3(buf, half_extents);
+            tm_write_f32(buf, fade_distance);
+        }
+    }
+}
+
+fn tm_read_bytes<const N: usize>(cursor: &mut &[u8]) -> Result<[u8; N], AudioError> {
+    if cursor.len() < N {
+        return Err(AudioError::InvalidSnapshot {
+            reason: "unexpected end of audio time machine snapshot".to_owned(),
+        });
+    }
+    let mut out = [0_u8; N];
+    out.copy_from_slice(&cursor[..N]);
+    *cursor = &cursor[N..];
+    Ok(out)
+}
+
+fn tm_read_u8(cursor: &mut &[u8]) -> Result<u8, AudioError> {
+    Ok(tm_read_bytes::<1>(cursor)?[0])
+}
+
+fn tm_read_u16(cursor: &mut &[u8]) -> Result<u16, AudioError> {
+    Ok(u16::from_le_bytes(tm_read_bytes::<2>(cursor)?))
+}
+
+fn tm_read_i32(cursor: &mut &[u8]) -> Result<i32, AudioError> {
+    Ok(i32::from_le_bytes(tm_read_bytes::<4>(cursor)?))
+}
+
+fn tm_read_u32(cursor: &mut &[u8]) -> Result<u32, AudioError> {
+    Ok(u32::from_le_bytes(tm_read_bytes::<4>(cursor)?))
+}
+
+fn tm_read_u64(cursor: &mut &[u8]) -> Result<u64, AudioError> {
+    Ok(u64::from_le_bytes(tm_read_bytes::<8>(cursor)?))
+}
+
+fn tm_read_option_u64(cursor: &mut &[u8]) -> Result<Option<u64>, AudioError> {
+    match tm_read_u8(cursor)? {
+        0 => Ok(None),
+        1 => Ok(Some(tm_read_u64(cursor)?)),
+        other => Err(AudioError::InvalidSnapshot {
+            reason: format!("invalid option tag {other} in audio time machine snapshot"),
+        }),
+    }
+}
+
+fn tm_read_f32(cursor: &mut &[u8]) -> Result<f32, AudioError> {
+    Ok(f32::from_bits(tm_read_u32(cursor)?))
+}
+
+fn tm_read_str(cursor: &mut &[u8]) -> Result<String, AudioError> {
+    let len = tm_read_u32(cursor)? as usize;
+    if len > 65_536 || cursor.len() < len {
+        return Err(AudioError::InvalidSnapshot {
+            reason: "invalid string length in audio time machine snapshot".to_owned(),
+        });
+    }
+    let slice = &cursor[..len];
+    *cursor = &cursor[len..];
+    String::from_utf8(slice.to_vec()).map_err(|_| AudioError::InvalidSnapshot {
+        reason: "invalid utf-8 string in audio time machine snapshot".to_owned(),
+    })
+}
+
+fn tm_read_vec3(cursor: &mut &[u8]) -> Result<Vec3, AudioError> {
+    Ok(Vec3::new(
+        tm_read_f32(cursor)?,
+        tm_read_f32(cursor)?,
+        tm_read_f32(cursor)?,
+    ))
+}
+
+fn tm_read_listener(cursor: &mut &[u8]) -> Result<AudioListenerState, AudioError> {
+    Ok(AudioListenerState {
+        position: tm_read_vec3(cursor)?,
+        forward: tm_read_vec3(cursor)?,
+        up: tm_read_vec3(cursor)?,
+    })
+}
+
+fn tm_read_reverb_params(cursor: &mut &[u8]) -> Result<ReverbPresetParams, AudioError> {
+    Ok(ReverbPresetParams {
+        wet_mix: tm_read_f32(cursor)?,
+        decay_secs: tm_read_f32(cursor)?,
+        damping: tm_read_f32(cursor)?,
+        pre_delay_ms: tm_read_f32(cursor)?,
+        early_reflections_gain: tm_read_f32(cursor)?,
+        room_size: tm_read_f32(cursor)?,
+    }
+    .sanitized())
+}
+
+fn tm_read_reverb_shape(cursor: &mut &[u8]) -> Result<ReverbZoneShape, AudioError> {
+    match tm_read_u8(cursor)? {
+        1 => Ok(ReverbZoneShape::Sphere {
+            center: tm_read_vec3(cursor)?,
+            inner_radius: tm_read_f32(cursor)?,
+            outer_radius: tm_read_f32(cursor)?,
+        }),
+        2 => Ok(ReverbZoneShape::Box {
+            center: tm_read_vec3(cursor)?,
+            half_extents: tm_read_vec3(cursor)?,
+            fade_distance: tm_read_f32(cursor)?,
+        }),
+        other => Err(AudioError::InvalidSnapshot {
+            reason: format!("invalid reverb zone shape tag {other}"),
+        }),
+    }
+}
+
+fn tm_wire_to_bus(wire: u8) -> Result<AudioBus, AudioError> {
+    match wire {
+        0 => Ok(AudioBus::BgmAmbience),
+        1 => Ok(AudioBus::WorldSfx),
+        2 => Ok(AudioBus::PlayerCritical),
+        3 => Ok(AudioBus::Ui),
+        other => Err(AudioError::InvalidSnapshot {
+            reason: format!("invalid audio bus tag {other}"),
+        }),
     }
 }

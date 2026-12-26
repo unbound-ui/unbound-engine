@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use unbound_engine_core::{Blake3Hasher, PieParticipant};
 
+use crate::backend::AudioError;
+
 pub const DEFAULT_PRIORITY_GROUP_FADE_OUT_MS: u32 = 15;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,6 +374,172 @@ impl VoicePriorityGroupController {
 
         h
     }
+}
+
+impl VoicePriorityGroupController {
+    pub(crate) fn write_deterministic(&self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&(self.policies.len() as u32).to_le_bytes());
+        for (name, policy) in &self.policies {
+            pg_write_str(buf, name);
+            buf.extend_from_slice(&(policy.max_voices as u64).to_le_bytes());
+            buf.extend_from_slice(&policy.cooldown_ticks.to_le_bytes());
+            buf.extend_from_slice(&policy.default_priority.to_le_bytes());
+            buf.extend_from_slice(&policy.fade_out_ms.to_le_bytes());
+        }
+
+        buf.extend_from_slice(&(self.active_voices.len() as u32).to_le_bytes());
+        for (&voice_id, active) in &self.active_voices {
+            buf.extend_from_slice(&voice_id.to_le_bytes());
+            pg_write_str(buf, &active.group);
+            buf.extend_from_slice(&active.priority.to_le_bytes());
+            buf.extend_from_slice(&active.started_tick.to_le_bytes());
+            match active.expires_at_tick {
+                Some(t) => {
+                    buf.push(1);
+                    buf.extend_from_slice(&t.to_le_bytes());
+                }
+                None => buf.push(0),
+            }
+        }
+
+        buf.extend_from_slice(&(self.last_triggered_tick.len() as u32).to_le_bytes());
+        for (name, &tick) in &self.last_triggered_tick {
+            pg_write_str(buf, name);
+            buf.extend_from_slice(&tick.to_le_bytes());
+        }
+    }
+
+    pub(crate) fn read_deterministic(cursor: &mut &[u8]) -> Result<Self, AudioError> {
+        let policy_count = pg_read_u32(cursor)? as usize;
+        if policy_count > 4_096 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("priority group policy count {policy_count} exceeds limit"),
+            });
+        }
+        let mut policies = BTreeMap::new();
+        for _ in 0..policy_count {
+            let name = pg_read_str(cursor)?;
+            let max_voices = pg_read_u64(cursor)? as usize;
+            let cooldown_ticks = pg_read_u64(cursor)?;
+            let default_priority = pg_read_i32(cursor)?;
+            let fade_out_ms = pg_read_u32(cursor)?;
+            if let Some(clean) = (PriorityGroupPolicy {
+                name,
+                max_voices,
+                cooldown_ticks,
+                default_priority,
+                fade_out_ms,
+            })
+            .sanitized()
+            {
+                policies.insert(clean.name.clone(), clean);
+            }
+        }
+
+        let active_count = pg_read_u32(cursor)? as usize;
+        if active_count > 65_536 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("priority group active voice count {active_count} exceeds limit"),
+            });
+        }
+        let mut active_voices = BTreeMap::new();
+        for _ in 0..active_count {
+            let voice_id = pg_read_u64(cursor)?;
+            let group = pg_read_str(cursor)?;
+            let priority = pg_read_i32(cursor)?;
+            let started_tick = pg_read_u64(cursor)?;
+            let expires_at_tick = match pg_read_u8(cursor)? {
+                0 => None,
+                1 => Some(pg_read_u64(cursor)?),
+                other => {
+                    return Err(AudioError::InvalidSnapshot {
+                        reason: format!("invalid priority group expires tag {other}"),
+                    });
+                }
+            };
+            if policies.contains_key(&group) {
+                active_voices.insert(
+                    voice_id,
+                    ActiveGroupVoice {
+                        voice_id,
+                        group,
+                        priority,
+                        started_tick,
+                        expires_at_tick,
+                    },
+                );
+            }
+        }
+
+        let triggered_count = pg_read_u32(cursor)? as usize;
+        if triggered_count > 4_096 {
+            return Err(AudioError::InvalidSnapshot {
+                reason: format!("priority group trigger count {triggered_count} exceeds limit"),
+            });
+        }
+        let mut last_triggered_tick = BTreeMap::new();
+        for _ in 0..triggered_count {
+            let name = pg_read_str(cursor)?;
+            let tick = pg_read_u64(cursor)?;
+            if policies.contains_key(&name) {
+                last_triggered_tick.insert(name, tick);
+            }
+        }
+
+        Ok(Self {
+            policies,
+            active_voices,
+            last_triggered_tick,
+            pie_snapshot: None,
+        })
+    }
+}
+
+fn pg_write_str(buf: &mut Vec<u8>, text: &str) {
+    buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    buf.extend_from_slice(text.as_bytes());
+}
+
+fn pg_read_bytes<const N: usize>(cursor: &mut &[u8]) -> Result<[u8; N], AudioError> {
+    if cursor.len() < N {
+        return Err(AudioError::InvalidSnapshot {
+            reason: "unexpected end of priority group snapshot".to_owned(),
+        });
+    }
+    let mut out = [0_u8; N];
+    out.copy_from_slice(&cursor[..N]);
+    *cursor = &cursor[N..];
+    Ok(out)
+}
+
+fn pg_read_u8(cursor: &mut &[u8]) -> Result<u8, AudioError> {
+    Ok(pg_read_bytes::<1>(cursor)?[0])
+}
+
+fn pg_read_i32(cursor: &mut &[u8]) -> Result<i32, AudioError> {
+    Ok(i32::from_le_bytes(pg_read_bytes::<4>(cursor)?))
+}
+
+fn pg_read_u32(cursor: &mut &[u8]) -> Result<u32, AudioError> {
+    Ok(u32::from_le_bytes(pg_read_bytes::<4>(cursor)?))
+}
+
+fn pg_read_u64(cursor: &mut &[u8]) -> Result<u64, AudioError> {
+    Ok(u64::from_le_bytes(pg_read_bytes::<8>(cursor)?))
+}
+
+fn pg_read_str(cursor: &mut &[u8]) -> Result<String, AudioError> {
+    let len = pg_read_u32(cursor)? as usize;
+    if len > 65_536 || cursor.len() < len {
+        return Err(AudioError::InvalidSnapshot {
+            reason: "invalid string length in priority group snapshot".to_owned(),
+        });
+    }
+    let slice = &cursor[..len];
+    *cursor = &cursor[len..];
+    String::from_utf8(slice.to_vec()).map_err(|_| AudioError::InvalidSnapshot {
+        reason: "invalid utf-8 string in priority group snapshot".to_owned(),
+    })
 }
 
 impl PieParticipant for VoicePriorityGroupController {

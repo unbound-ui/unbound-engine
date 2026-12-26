@@ -2,6 +2,7 @@ pub mod backend;
 pub mod bus;
 pub mod command;
 pub mod dsp;
+pub mod ducking;
 pub mod occlusion;
 pub mod output;
 pub mod priority_group;
@@ -33,12 +34,16 @@ pub use dsp::{
     DEFAULT_DSP_SAMPLE_RATE_HZ, DEFAULT_SOFT_LIMITER_CEILING, DEFAULT_SOFT_LIMITER_THRESHOLD,
     MAX_DSP_SAMPLE_RATE_HZ, MIN_DSP_SAMPLE_RATE_HZ, OnePoleLowPass, SoftLimiter,
 };
+pub use ducking::{
+    BusDuckingBusState, BusDuckingController, BusDuckingEnvelopeState, BusDuckingPreset,
+    BusDuckingRule, MAX_DUCKING_TIME_SECS,
+};
 pub use occlusion::{
     DEFAULT_GRAZING_OCCLUSION_SCALE, DEFAULT_OCCLUSION_EDGE_EPSILON,
     DEFAULT_OCCLUSION_MIN_TRANSMISSION_GAIN, DEFAULT_OCCLUSION_SOLVER_ATTACK_SECS,
     DEFAULT_OCCLUSION_SOLVER_RELEASE_SECS, OcclusionEvaluation, OcclusionObstacle,
-    OcclusionObstacleShape, OcclusionRayHit, OcclusionRaySolver, OcclusionSolverConfig,
-    evaluate_occlusion_ray, trace_occlusion_ray,
+    OcclusionObstacleShape, OcclusionPreset, OcclusionRayHit, OcclusionRaySolver,
+    OcclusionSolverConfig, evaluate_occlusion_ray, trace_occlusion_ray,
 };
 pub use output::{AudioMixEngine, AudioOutputHandle, MAX_CONCURRENT_VOICES};
 pub use priority_group::{
@@ -56,19 +61,21 @@ pub use reverb_zones::{
     ReverbZoneEntry, ReverbZoneMixSample, ReverbZoneMixer,
 };
 pub use service::{
-    AudioConsumeSystem, AudioDriver, AudioOcclusionState, AudioPieSnapshot, AudioPlayOutcome,
-    AudioPlaybackHandle, AudioPlugin, AudioService, AudioServiceConfig, DEFAULT_AUDIO_RNG_SEED,
+    ActiveVoiceSnapshot, AudioConsumeSystem, AudioDriver, AudioOcclusionState, AudioPieSnapshot,
+    AudioPlayOutcome, AudioPlaybackHandle, AudioPlugin, AudioService, AudioServiceConfig,
+    DEFAULT_AUDIO_RNG_SEED,
 };
 pub use snapshot::{
     AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
-    MAX_SNAPSHOT_TRANSITION_SECS,
+    MAX_SNAPSHOT_TRANSITION_SECS, MixerSnapshot, MixerSnapshotPreset,
 };
 pub use spatial::{
     DEFAULT_ATTENUATION_ROLLOFF, DEFAULT_DOPPLER_FACTOR, DEFAULT_MAX_DOPPLER_PITCH,
     DEFAULT_MIN_DOPPLER_PITCH, DEFAULT_SPEED_OF_SOUND_MPS, DopplerConfig, DopplerEvaluation,
     MAX_ALLOWED_DOPPLER_PITCH, MAX_ATTENUATION_ROLLOFF, MAX_DOPPLER_FACTOR, MAX_SPEED_OF_SOUND_MPS,
     MIN_ALLOWED_DOPPLER_PITCH, MIN_ATTENUATION_ROLLOFF, MIN_SPEED_OF_SOUND_MPS,
-    compute_doppler_pitch, sanitize_attenuation_rolloff,
+    SpatialAttenuationPreset, SpatialAttenuationProfile, compute_doppler_pitch,
+    sanitize_attenuation_rolloff,
 };
 pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,

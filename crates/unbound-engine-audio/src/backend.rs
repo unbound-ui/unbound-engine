@@ -11,6 +11,7 @@ pub enum AudioError {
     BackendInitFailed { reason: String },
     PlaybackFailed { reason: String },
     InvalidSource { reason: String },
+    InvalidSnapshot { reason: String },
 }
 
 impl fmt::Display for AudioError {
@@ -30,6 +31,9 @@ impl fmt::Display for AudioError {
             }
             Self::InvalidSource { reason } => {
                 write!(f, "invalid audio source: {reason}")
+            }
+            Self::InvalidSnapshot { reason } => {
+                write!(f, "invalid audio snapshot: {reason}")
             }
         }
     }
