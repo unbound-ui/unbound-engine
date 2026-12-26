@@ -1022,7 +1022,10 @@ impl ComboSequenceMatcher {
     }
 
     pub fn register_rule(&mut self, rule: ComboMatcherRule) {
-        let min_cap = rule.steps.len().saturating_add(rule.max_intervening_actions);
+        let min_cap = rule
+            .steps
+            .len()
+            .saturating_add(rule.max_intervening_actions);
         if min_cap > self.max_history_len {
             self.max_history_len = min_cap;
         }
