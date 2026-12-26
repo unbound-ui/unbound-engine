@@ -6,10 +6,20 @@ use unbound_3d_core::{
 };
 use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_pipelines::{
-    TransparentRefractionMaterialParams,
-    passes::{BloomTonemapConfig, CsmShadowConfig, SkyAtmosphereConfig},
+    SceneSnapshotConfig, TransparentRefractionMaterialParams,
+    ibl::SkyIblParams,
+    passes::{
+        BloomTonemapConfig, CsmShadowConfig, HiZPyramidConfig, SkyAtmosphereConfig, SsrConfig,
+        SsrTraceMode, TaaJitterPeriod, TaaPassConfig,
+    },
 };
-use unbound_3d_render::{MeshId, SceneInstance, batching::RenderPassBucket};
+use unbound_3d_render::{
+    CanvasExtent, MeshId, SceneInstance,
+    batching::RenderPassBucket,
+    sh9::{
+        GpuSh9VolumeDesc, SH9_VOLUME_FLAG_ENABLED, Sh9VolumeDescInput, Sh9VolumeValidationError,
+    },
+};
 use unbound_engine_core::{
     Blake3Hasher, DirtyDomain, DirtySet, Entity, EntityFlags, GlobalTransform, Mat4, Parent,
     PieParticipant, PreviousTransform, Transform, Vec3, World,
@@ -389,6 +399,23 @@ impl SkyAtmosphereComponent {
         self.priority = priority;
         self
     }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+
+    #[must_use]
+    pub fn to_ibl_params(&self) -> SkyIblParams {
+        self.config.to_ibl_params()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -633,6 +660,14 @@ impl AntiAliasingSettingsComponent {
     }
 
     #[must_use]
+    pub fn taa() -> Self {
+        Self::new(AntiAliasingConfig {
+            mode: AntiAliasingMode::Taa,
+            ..AntiAliasingConfig::default()
+        })
+    }
+
+    #[must_use]
     pub const fn with_mode(mut self, mode: AntiAliasingMode) -> Self {
         self.config.mode = mode;
         self
@@ -680,6 +715,411 @@ impl RetainedR2RenderState {
             && self.height_fog.is_none()
             && self.anti_aliasing.is_none()
             && self.camera_layer_mask == RenderLayerMask::DEFAULT
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaaSettingsComponent {
+    pub enabled: bool,
+    pub priority: i32,
+    pub config: TaaPassConfig,
+}
+
+pub type TaaSettings = TaaSettingsComponent;
+
+impl Default for TaaSettingsComponent {
+    fn default() -> Self {
+        Self::new(TaaPassConfig::default())
+    }
+}
+
+impl TaaSettingsComponent {
+    #[must_use]
+    pub const fn new(config: TaaPassConfig) -> Self {
+        Self {
+            enabled: true,
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_jitter_period(mut self, jitter_period: TaaJitterPeriod) -> Self {
+        self.config.jitter_period = jitter_period;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_history_blend_max(mut self, history_blend_max: f32) -> Self {
+        self.config.history_blend_max = history_blend_max;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_variance_clip_gamma(mut self, variance_clip_gamma: f32) -> Self {
+        self.config.variance_clip_gamma = variance_clip_gamma;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_reactive_strength(mut self, reactive_strength: f32) -> Self {
+        self.config.reactive_strength = reactive_strength;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiZPyramidSettingsComponent {
+    pub priority: i32,
+    pub config: HiZPyramidConfig,
+}
+
+pub type HiZPyramidSettings = HiZPyramidSettingsComponent;
+
+impl Default for HiZPyramidSettingsComponent {
+    fn default() -> Self {
+        Self::new(HiZPyramidConfig::default())
+    }
+}
+
+impl HiZPyramidSettingsComponent {
+    #[must_use]
+    pub const fn new(config: HiZPyramidConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(HiZPyramidConfig::standard())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = HiZPyramidConfig::standard();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_is_history(mut self, is_history: bool) -> Self {
+        self.config.is_history = is_history;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_mip_levels(mut self, mip_levels: u32) -> Self {
+        self.config.mip_levels = mip_levels;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SsrSettingsComponent {
+    pub priority: i32,
+    pub config: SsrConfig,
+}
+
+pub type SsrSettings = SsrSettingsComponent;
+
+impl Default for SsrSettingsComponent {
+    fn default() -> Self {
+        Self::new(SsrConfig::default())
+    }
+}
+
+impl SsrSettingsComponent {
+    #[must_use]
+    pub const fn new(config: SsrConfig) -> Self {
+        Self {
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn enabled() -> Self {
+        Self::new(SsrConfig::standard())
+    }
+
+    #[must_use]
+    pub fn disabled() -> Self {
+        let mut cfg = SsrConfig::standard();
+        cfg.enabled = false;
+        Self::new(cfg)
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.config.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_trace_mode(mut self, trace_mode: SsrTraceMode) -> Self {
+        self.config.trace_mode = trace_mode;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_resolution_scale(mut self, resolution_scale: f32) -> Self {
+        self.config.resolution_scale = resolution_scale;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_steps(mut self, max_steps: u32) -> Self {
+        self.config.max_steps = max_steps;
+        self
+    }
+
+    #[must_use]
+    pub fn with_prev_hdr_canvas(mut self, prev_hdr_canvas: Option<String>, max_mip: f32) -> Self {
+        self.config.prev_hdr_canvas = prev_hdr_canvas;
+        self.config.prev_hdr_max_mip = max_mip;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sh9IrradianceVolumeComponent {
+    pub enabled: bool,
+    pub input: Sh9VolumeDescInput,
+}
+
+pub type Sh9IrradianceVolume = Sh9IrradianceVolumeComponent;
+
+impl Default for Sh9IrradianceVolumeComponent {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            input: Sh9VolumeDescInput {
+                aabb_min: [-10.0, -2.0, -10.0],
+                aabb_max: [10.0, 8.0, 10.0],
+                grid_dims: [4, 2, 4],
+                blend_distance: 1.0,
+                priority: 0,
+                probe_offset: 0,
+                probe_buffer_handle: 0,
+                flags: SH9_VOLUME_FLAG_ENABLED,
+            },
+        }
+    }
+}
+
+impl Sh9IrradianceVolumeComponent {
+    #[must_use]
+    pub const fn new(input: Sh9VolumeDescInput) -> Self {
+        Self {
+            enabled: true,
+            input,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.input.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_blend_distance(mut self, blend_distance: f32) -> Self {
+        self.input.blend_distance = blend_distance;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_probe_binding(mut self, probe_offset: u32, probe_buffer_handle: u32) -> Self {
+        self.input.probe_offset = probe_offset;
+        self.input.probe_buffer_handle = probe_buffer_handle;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_flags(mut self, flags: u32) -> Self {
+        self.input.flags = flags;
+        self
+    }
+
+    pub fn try_to_gpu_desc(&self) -> Result<GpuSh9VolumeDesc, Sh9VolumeValidationError> {
+        GpuSh9VolumeDesc::try_from_input(&self.input)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneSnapshotSettingsComponent {
+    pub enabled: bool,
+    pub priority: i32,
+    pub config: SceneSnapshotConfig,
+}
+
+pub type SceneSnapshotSettings = SceneSnapshotSettingsComponent;
+
+impl Default for SceneSnapshotSettingsComponent {
+    fn default() -> Self {
+        Self::full_resolution()
+    }
+}
+
+impl SceneSnapshotSettingsComponent {
+    #[must_use]
+    pub const fn new(config: SceneSnapshotConfig) -> Self {
+        Self {
+            enabled: true,
+            priority: 0,
+            config,
+        }
+    }
+
+    #[must_use]
+    pub fn full_resolution() -> Self {
+        Self::new(SceneSnapshotConfig::full_resolution())
+    }
+
+    #[must_use]
+    pub fn half_resolution() -> Self {
+        Self::new(SceneSnapshotConfig::half_resolution())
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_depth_snapshot(mut self, enabled: bool) -> Self {
+        self.config.depth_snapshot_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_side_effect(mut self, side_effect: bool) -> Self {
+        self.config.side_effect = side_effect;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capture_output(mut self, capture_output: bool) -> Self {
+        self.config.capture_output = capture_output;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RetainedR4RenderState {
+    pub taa: Option<TaaPassConfig>,
+    pub hiz: Option<HiZPyramidConfig>,
+    pub ssr: Option<SsrConfig>,
+    pub sh9_volumes: Vec<Sh9VolumeDescInput>,
+    pub scene_snapshot: Option<SceneSnapshotConfig>,
+    pub sky_ibl_params: Option<SkyIblParams>,
+    pub taa_revision: u64,
+    pub hiz_revision: u64,
+    pub ssr_revision: u64,
+    pub sh9_revision: u64,
+    pub scene_snapshot_revision: u64,
+    pub sky_revision: u64,
+}
+
+impl RetainedR4RenderState {
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.taa.is_none()
+            && self.hiz.is_none()
+            && self.ssr.is_none()
+            && self.sh9_volumes.is_empty()
+            && self.scene_snapshot.is_none()
+            && self.sky_ibl_params.is_none()
+    }
+
+    #[must_use]
+    pub fn validated_sh9_gpu_descs(&self) -> Vec<GpuSh9VolumeDesc> {
+        self.sh9_volumes
+            .iter()
+            .filter_map(|input| GpuSh9VolumeDesc::try_from_input(input).ok())
+            .collect()
     }
 }
 
@@ -769,6 +1209,12 @@ pub struct RenderExtractStats {
     pub r2_height_fog_synced: usize,
     pub r2_anti_aliasing_synced: usize,
     pub host_r2_pushed: bool,
+    pub r4_taa_synced: usize,
+    pub r4_hiz_synced: usize,
+    pub r4_ssr_synced: usize,
+    pub r4_sh9_synced: usize,
+    pub r4_scene_snapshot_synced: usize,
+    pub host_r4_pushed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -792,6 +1238,11 @@ struct RetainedPieSnapshot {
     gtao_settings: BTreeMap<Entity, GtaoSettingsComponent>,
     height_fog_settings: BTreeMap<Entity, HeightFogSettingsComponent>,
     anti_aliasing_settings: BTreeMap<Entity, AntiAliasingSettingsComponent>,
+    taa_settings: BTreeMap<Entity, TaaSettingsComponent>,
+    hiz_settings: BTreeMap<Entity, HiZPyramidSettingsComponent>,
+    ssr_settings: BTreeMap<Entity, SsrSettingsComponent>,
+    sh9_volumes: BTreeMap<Entity, Sh9IrradianceVolumeComponent>,
+    scene_snapshot_settings: BTreeMap<Entity, SceneSnapshotSettingsComponent>,
     camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
@@ -803,6 +1254,11 @@ struct RetainedPieSnapshot {
     gtao_revision: u64,
     height_fog_revision: u64,
     anti_aliasing_revision: u64,
+    taa_revision: u64,
+    hiz_revision: u64,
+    ssr_revision: u64,
+    sh9_revision: u64,
+    scene_snapshot_revision: u64,
     camera_layer_mask_revision: u64,
     last_pushed_instances_revision: u64,
     last_pushed_skin_revision: u64,
@@ -823,6 +1279,11 @@ pub struct RetainedRenderWorld {
     gtao_settings: BTreeMap<Entity, GtaoSettingsComponent>,
     height_fog_settings: BTreeMap<Entity, HeightFogSettingsComponent>,
     anti_aliasing_settings: BTreeMap<Entity, AntiAliasingSettingsComponent>,
+    taa_settings: BTreeMap<Entity, TaaSettingsComponent>,
+    hiz_settings: BTreeMap<Entity, HiZPyramidSettingsComponent>,
+    ssr_settings: BTreeMap<Entity, SsrSettingsComponent>,
+    sh9_volumes: BTreeMap<Entity, Sh9IrradianceVolumeComponent>,
+    scene_snapshot_settings: BTreeMap<Entity, SceneSnapshotSettingsComponent>,
     camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
@@ -834,6 +1295,11 @@ pub struct RetainedRenderWorld {
     gtao_revision: u64,
     height_fog_revision: u64,
     anti_aliasing_revision: u64,
+    taa_revision: u64,
+    hiz_revision: u64,
+    ssr_revision: u64,
+    sh9_revision: u64,
+    scene_snapshot_revision: u64,
     camera_layer_mask_revision: u64,
     last_pushed_instances_revision: u64,
     last_pushed_skin_revision: u64,
@@ -856,6 +1322,11 @@ impl Clone for RetainedRenderWorld {
             gtao_settings: self.gtao_settings.clone(),
             height_fog_settings: self.height_fog_settings.clone(),
             anti_aliasing_settings: self.anti_aliasing_settings.clone(),
+            taa_settings: self.taa_settings.clone(),
+            hiz_settings: self.hiz_settings.clone(),
+            ssr_settings: self.ssr_settings.clone(),
+            sh9_volumes: self.sh9_volumes.clone(),
+            scene_snapshot_settings: self.scene_snapshot_settings.clone(),
             camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
@@ -867,6 +1338,11 @@ impl Clone for RetainedRenderWorld {
             gtao_revision: self.gtao_revision,
             height_fog_revision: self.height_fog_revision,
             anti_aliasing_revision: self.anti_aliasing_revision,
+            taa_revision: self.taa_revision,
+            hiz_revision: self.hiz_revision,
+            ssr_revision: self.ssr_revision,
+            sh9_revision: self.sh9_revision,
+            scene_snapshot_revision: self.scene_snapshot_revision,
             camera_layer_mask_revision: self.camera_layer_mask_revision,
             last_pushed_instances_revision: self.last_pushed_instances_revision,
             last_pushed_skin_revision: self.last_pushed_skin_revision,
@@ -898,6 +1374,11 @@ impl RetainedRenderWorld {
             gtao_settings: BTreeMap::new(),
             height_fog_settings: BTreeMap::new(),
             anti_aliasing_settings: BTreeMap::new(),
+            taa_settings: BTreeMap::new(),
+            hiz_settings: BTreeMap::new(),
+            ssr_settings: BTreeMap::new(),
+            sh9_volumes: BTreeMap::new(),
+            scene_snapshot_settings: BTreeMap::new(),
             camera_layer_mask: RenderLayerMask::DEFAULT,
             next_instance_id: 1,
             frame_index: 0,
@@ -909,6 +1390,11 @@ impl RetainedRenderWorld {
             gtao_revision: 0,
             height_fog_revision: 0,
             anti_aliasing_revision: 0,
+            taa_revision: 0,
+            hiz_revision: 0,
+            ssr_revision: 0,
+            sh9_revision: 0,
+            scene_snapshot_revision: 0,
             camera_layer_mask_revision: 0,
             last_pushed_instances_revision: 0,
             last_pushed_skin_revision: 0,
@@ -936,6 +1422,12 @@ impl RetainedRenderWorld {
                 r2_height_fog_synced: 0,
                 r2_anti_aliasing_synced: 0,
                 host_r2_pushed: false,
+                r4_taa_synced: 0,
+                r4_hiz_synced: 0,
+                r4_ssr_synced: 0,
+                r4_sh9_synced: 0,
+                r4_scene_snapshot_synced: 0,
+                host_r4_pushed: false,
             },
             pie_snapshot: None,
         }
@@ -993,6 +1485,36 @@ impl RetainedRenderWorld {
     #[must_use]
     pub const fn anti_aliasing_revision(&self) -> u64 {
         self.anti_aliasing_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn taa_revision(&self) -> u64 {
+        self.taa_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn hiz_revision(&self) -> u64 {
+        self.hiz_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn ssr_revision(&self) -> u64 {
+        self.ssr_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn sh9_revision(&self) -> u64 {
+        self.sh9_revision
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn scene_snapshot_revision(&self) -> u64 {
+        self.scene_snapshot_revision
     }
 
     #[inline]
@@ -1170,6 +1692,97 @@ impl RetainedRenderWorld {
         self.last_stats.host_r2_pushed = pushed;
     }
 
+    #[inline]
+    #[must_use]
+    pub fn is_r4_empty(&self) -> bool {
+        self.taa_settings.is_empty()
+            && self.hiz_settings.is_empty()
+            && self.ssr_settings.is_empty()
+            && self.sh9_volumes.is_empty()
+            && self.scene_snapshot_settings.is_empty()
+            && self.sky_atmospheres.is_empty()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn sh9_volume_count(&self) -> usize {
+        self.sh9_volumes.values().filter(|v| v.enabled).count()
+    }
+
+    #[must_use]
+    pub fn active_taa(&self) -> Option<&TaaPassConfig> {
+        self.taa_settings
+            .iter()
+            .filter(|(_, taa)| taa.enabled)
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, taa)| &taa.config)
+    }
+
+    #[must_use]
+    pub fn active_hiz(&self) -> Option<&HiZPyramidConfig> {
+        self.hiz_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, hiz)| &hiz.config)
+    }
+
+    #[must_use]
+    pub fn active_ssr(&self) -> Option<&SsrConfig> {
+        self.ssr_settings
+            .iter()
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, ssr)| &ssr.config)
+    }
+
+    #[must_use]
+    pub fn active_sh9_volumes(&self) -> Vec<Sh9VolumeDescInput> {
+        let mut sorted: Vec<(Entity, Sh9VolumeDescInput)> = self
+            .sh9_volumes
+            .iter()
+            .filter(|(_, v)| v.enabled)
+            .map(|(&e, v)| (e, v.input))
+            .collect();
+        sorted.sort_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)));
+        sorted.into_iter().map(|(_, input)| input).collect()
+    }
+
+    #[must_use]
+    pub fn active_scene_snapshot(&self) -> Option<&SceneSnapshotConfig> {
+        self.scene_snapshot_settings
+            .iter()
+            .filter(|(_, snap)| snap.enabled)
+            .min_by(|(ea, a), (eb, b)| b.priority.cmp(&a.priority).then_with(|| ea.cmp(eb)))
+            .map(|(_, snap)| &snap.config)
+    }
+
+    #[must_use]
+    pub fn active_sky_ibl_params(&self) -> Option<SkyIblParams> {
+        self.active_sky_atmosphere()
+            .map(SkyAtmosphereConfig::to_ibl_params)
+    }
+
+    #[must_use]
+    pub fn r4_render_state(&self) -> RetainedR4RenderState {
+        RetainedR4RenderState {
+            taa: self.active_taa().cloned(),
+            hiz: self.active_hiz().cloned(),
+            ssr: self.active_ssr().cloned(),
+            sh9_volumes: self.active_sh9_volumes(),
+            scene_snapshot: self.active_scene_snapshot().cloned(),
+            sky_ibl_params: self.active_sky_ibl_params(),
+            taa_revision: self.taa_revision,
+            hiz_revision: self.hiz_revision,
+            ssr_revision: self.ssr_revision,
+            sh9_revision: self.sh9_revision,
+            scene_snapshot_revision: self.scene_snapshot_revision,
+            sky_revision: self.sky_revision,
+        }
+    }
+
+    pub(crate) fn set_host_r4_pushed(&mut self, pushed: bool) {
+        self.last_stats.host_r4_pushed = pushed;
+    }
+
     #[must_use]
     pub fn transparent_material_params_of(
         &self,
@@ -1251,6 +1864,11 @@ impl RetainedRenderWorld {
         hasher.write_u64(self.gtao_revision);
         hasher.write_u64(self.height_fog_revision);
         hasher.write_u64(self.anti_aliasing_revision);
+        hasher.write_u64(self.taa_revision);
+        hasher.write_u64(self.hiz_revision);
+        hasher.write_u64(self.ssr_revision);
+        hasher.write_u64(self.sh9_revision);
+        hasher.write_u64(self.scene_snapshot_revision);
         hasher.write_u64(self.camera_layer_mask_revision);
         hasher.write_u64(self.camera_layer_mask.raw());
         hasher.write_u64(self.last_policy_revision);
@@ -1352,6 +1970,14 @@ impl RetainedRenderWorld {
             &self.height_fog_settings,
             &self.anti_aliasing_settings,
         );
+        hash_r4_state(
+            &mut hasher,
+            &self.taa_settings,
+            &self.hiz_settings,
+            &self.ssr_settings,
+            &self.sh9_volumes,
+            &self.scene_snapshot_settings,
+        );
 
         hasher.finalize()
     }
@@ -1390,6 +2016,26 @@ impl RetainedRenderWorld {
             self.anti_aliasing_settings.clear();
             self.anti_aliasing_revision = self.anti_aliasing_revision.wrapping_add(1);
         }
+        if !self.taa_settings.is_empty() {
+            self.taa_settings.clear();
+            self.taa_revision = self.taa_revision.wrapping_add(1);
+        }
+        if !self.hiz_settings.is_empty() {
+            self.hiz_settings.clear();
+            self.hiz_revision = self.hiz_revision.wrapping_add(1);
+        }
+        if !self.ssr_settings.is_empty() {
+            self.ssr_settings.clear();
+            self.ssr_revision = self.ssr_revision.wrapping_add(1);
+        }
+        if !self.sh9_volumes.is_empty() {
+            self.sh9_volumes.clear();
+            self.sh9_revision = self.sh9_revision.wrapping_add(1);
+        }
+        if !self.scene_snapshot_settings.is_empty() {
+            self.scene_snapshot_settings.clear();
+            self.scene_snapshot_revision = self.scene_snapshot_revision.wrapping_add(1);
+        }
         if self.camera_layer_mask != RenderLayerMask::DEFAULT {
             self.camera_layer_mask = RenderLayerMask::DEFAULT;
             self.camera_layer_mask_revision = self.camera_layer_mask_revision.wrapping_add(1);
@@ -1406,6 +2052,11 @@ impl RetainedRenderWorld {
         self.gtao_settings.clear();
         self.height_fog_settings.clear();
         self.anti_aliasing_settings.clear();
+        self.taa_settings.clear();
+        self.hiz_settings.clear();
+        self.ssr_settings.clear();
+        self.sh9_volumes.clear();
+        self.scene_snapshot_settings.clear();
         self.camera_layer_mask = RenderLayerMask::DEFAULT;
         self.next_instance_id = 1;
         self.frame_index = 0;
@@ -1417,6 +2068,11 @@ impl RetainedRenderWorld {
         self.gtao_revision = 0;
         self.height_fog_revision = 0;
         self.anti_aliasing_revision = 0;
+        self.taa_revision = 0;
+        self.hiz_revision = 0;
+        self.ssr_revision = 0;
+        self.sh9_revision = 0;
+        self.scene_snapshot_revision = 0;
         self.camera_layer_mask_revision = 0;
         self.last_pushed_instances_revision = 0;
         self.last_pushed_skin_revision = 0;
@@ -1465,6 +2121,11 @@ impl RetainedRenderWorld {
         let mut mutated_gtao = false;
         let mut mutated_height_fog = false;
         let mut mutated_anti_aliasing = false;
+        let mut mutated_taa = false;
+        let mut mutated_hiz = false;
+        let mut mutated_ssr = false;
+        let mut mutated_sh9 = false;
+        let mut mutated_scene_snapshot = false;
 
         for entity in dirty_entities {
             if !world.is_alive(entity) {
@@ -1504,6 +2165,27 @@ impl RetainedRenderWorld {
                 if self.anti_aliasing_settings.remove(&entity).is_some() {
                     stats.r2_anti_aliasing_synced = stats.r2_anti_aliasing_synced.saturating_add(1);
                     mutated_anti_aliasing = true;
+                }
+                if self.taa_settings.remove(&entity).is_some() {
+                    stats.r4_taa_synced = stats.r4_taa_synced.saturating_add(1);
+                    mutated_taa = true;
+                }
+                if self.hiz_settings.remove(&entity).is_some() {
+                    stats.r4_hiz_synced = stats.r4_hiz_synced.saturating_add(1);
+                    mutated_hiz = true;
+                }
+                if self.ssr_settings.remove(&entity).is_some() {
+                    stats.r4_ssr_synced = stats.r4_ssr_synced.saturating_add(1);
+                    mutated_ssr = true;
+                }
+                if self.sh9_volumes.remove(&entity).is_some() {
+                    stats.r4_sh9_synced = stats.r4_sh9_synced.saturating_add(1);
+                    mutated_sh9 = true;
+                }
+                if self.scene_snapshot_settings.remove(&entity).is_some() {
+                    stats.r4_scene_snapshot_synced =
+                        stats.r4_scene_snapshot_synced.saturating_add(1);
+                    mutated_scene_snapshot = true;
                 }
                 continue;
             }
@@ -1729,6 +2411,72 @@ impl RetainedRenderWorld {
                 stats.r2_anti_aliasing_synced = stats.r2_anti_aliasing_synced.saturating_add(1);
                 mutated_anti_aliasing = true;
             }
+
+            if let Ok(taa_ref) = world.get::<TaaSettingsComponent>(entity) {
+                let comp = (*taa_ref).clone();
+                drop(taa_ref);
+                if self.taa_settings.get(&entity) != Some(&comp) {
+                    self.taa_settings.insert(entity, comp);
+                    stats.r4_taa_synced = stats.r4_taa_synced.saturating_add(1);
+                    mutated_taa = true;
+                }
+            } else if self.taa_settings.remove(&entity).is_some() {
+                stats.r4_taa_synced = stats.r4_taa_synced.saturating_add(1);
+                mutated_taa = true;
+            }
+
+            if let Ok(hiz_ref) = world.get::<HiZPyramidSettingsComponent>(entity) {
+                let comp = (*hiz_ref).clone();
+                drop(hiz_ref);
+                if self.hiz_settings.get(&entity) != Some(&comp) {
+                    self.hiz_settings.insert(entity, comp);
+                    stats.r4_hiz_synced = stats.r4_hiz_synced.saturating_add(1);
+                    mutated_hiz = true;
+                }
+            } else if self.hiz_settings.remove(&entity).is_some() {
+                stats.r4_hiz_synced = stats.r4_hiz_synced.saturating_add(1);
+                mutated_hiz = true;
+            }
+
+            if let Ok(ssr_ref) = world.get::<SsrSettingsComponent>(entity) {
+                let comp = (*ssr_ref).clone();
+                drop(ssr_ref);
+                if self.ssr_settings.get(&entity) != Some(&comp) {
+                    self.ssr_settings.insert(entity, comp);
+                    stats.r4_ssr_synced = stats.r4_ssr_synced.saturating_add(1);
+                    mutated_ssr = true;
+                }
+            } else if self.ssr_settings.remove(&entity).is_some() {
+                stats.r4_ssr_synced = stats.r4_ssr_synced.saturating_add(1);
+                mutated_ssr = true;
+            }
+
+            if let Ok(sh9_ref) = world.get::<Sh9IrradianceVolumeComponent>(entity) {
+                let comp = *sh9_ref;
+                drop(sh9_ref);
+                if self.sh9_volumes.get(&entity) != Some(&comp) {
+                    self.sh9_volumes.insert(entity, comp);
+                    stats.r4_sh9_synced = stats.r4_sh9_synced.saturating_add(1);
+                    mutated_sh9 = true;
+                }
+            } else if self.sh9_volumes.remove(&entity).is_some() {
+                stats.r4_sh9_synced = stats.r4_sh9_synced.saturating_add(1);
+                mutated_sh9 = true;
+            }
+
+            if let Ok(snap_ref) = world.get::<SceneSnapshotSettingsComponent>(entity) {
+                let comp = (*snap_ref).clone();
+                drop(snap_ref);
+                if self.scene_snapshot_settings.get(&entity) != Some(&comp) {
+                    self.scene_snapshot_settings.insert(entity, comp);
+                    stats.r4_scene_snapshot_synced =
+                        stats.r4_scene_snapshot_synced.saturating_add(1);
+                    mutated_scene_snapshot = true;
+                }
+            } else if self.scene_snapshot_settings.remove(&entity).is_some() {
+                stats.r4_scene_snapshot_synced = stats.r4_scene_snapshot_synced.saturating_add(1);
+                mutated_scene_snapshot = true;
+            }
         }
 
         if policy.revision() != self.last_policy_revision {
@@ -1763,6 +2511,21 @@ impl RetainedRenderWorld {
         }
         if mutated_anti_aliasing {
             self.anti_aliasing_revision = self.anti_aliasing_revision.wrapping_add(1);
+        }
+        if mutated_taa {
+            self.taa_revision = self.taa_revision.wrapping_add(1);
+        }
+        if mutated_hiz {
+            self.hiz_revision = self.hiz_revision.wrapping_add(1);
+        }
+        if mutated_ssr {
+            self.ssr_revision = self.ssr_revision.wrapping_add(1);
+        }
+        if mutated_sh9 {
+            self.sh9_revision = self.sh9_revision.wrapping_add(1);
+        }
+        if mutated_scene_snapshot {
+            self.scene_snapshot_revision = self.scene_snapshot_revision.wrapping_add(1);
         }
 
         let mut visible_count = 0usize;
@@ -1846,6 +2609,11 @@ impl PieParticipant for RetainedRenderWorld {
             gtao_settings: self.gtao_settings.clone(),
             height_fog_settings: self.height_fog_settings.clone(),
             anti_aliasing_settings: self.anti_aliasing_settings.clone(),
+            taa_settings: self.taa_settings.clone(),
+            hiz_settings: self.hiz_settings.clone(),
+            ssr_settings: self.ssr_settings.clone(),
+            sh9_volumes: self.sh9_volumes.clone(),
+            scene_snapshot_settings: self.scene_snapshot_settings.clone(),
             camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
@@ -1857,6 +2625,11 @@ impl PieParticipant for RetainedRenderWorld {
             gtao_revision: self.gtao_revision,
             height_fog_revision: self.height_fog_revision,
             anti_aliasing_revision: self.anti_aliasing_revision,
+            taa_revision: self.taa_revision,
+            hiz_revision: self.hiz_revision,
+            ssr_revision: self.ssr_revision,
+            sh9_revision: self.sh9_revision,
+            scene_snapshot_revision: self.scene_snapshot_revision,
             camera_layer_mask_revision: self.camera_layer_mask_revision,
             last_pushed_instances_revision: self.last_pushed_instances_revision,
             last_pushed_skin_revision: self.last_pushed_skin_revision,
@@ -1882,6 +2655,11 @@ impl PieParticipant for RetainedRenderWorld {
             self.gtao_settings = saved.gtao_settings;
             self.height_fog_settings = saved.height_fog_settings;
             self.anti_aliasing_settings = saved.anti_aliasing_settings;
+            self.taa_settings = saved.taa_settings;
+            self.hiz_settings = saved.hiz_settings;
+            self.ssr_settings = saved.ssr_settings;
+            self.sh9_volumes = saved.sh9_volumes;
+            self.scene_snapshot_settings = saved.scene_snapshot_settings;
             self.camera_layer_mask = saved.camera_layer_mask;
             self.next_instance_id = saved.next_instance_id;
             self.frame_index = saved.frame_index;
@@ -1893,6 +2671,11 @@ impl PieParticipant for RetainedRenderWorld {
             self.gtao_revision = saved.gtao_revision;
             self.height_fog_revision = saved.height_fog_revision;
             self.anti_aliasing_revision = saved.anti_aliasing_revision;
+            self.taa_revision = saved.taa_revision;
+            self.hiz_revision = saved.hiz_revision;
+            self.ssr_revision = saved.ssr_revision;
+            self.sh9_revision = saved.sh9_revision;
+            self.scene_snapshot_revision = saved.scene_snapshot_revision;
             self.camera_layer_mask_revision = saved.camera_layer_mask_revision;
             self.last_pushed_instances_revision = saved.last_pushed_instances_revision;
             self.last_pushed_skin_revision = saved.last_pushed_skin_revision;
@@ -2031,6 +2814,8 @@ fn hash_r1_state(
         hasher.write_f32(cfg.sky_luminance_scale);
         hasher.write_bool(cfg.reverse_z);
         hasher.write_bool(cfg.load_existing_color);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
     }
 
     hasher.write_u64(bloom_settings.len() as u64);
@@ -2111,6 +2896,140 @@ fn hash_r2_state(
         hasher.write_u32(mode_code);
         hasher.write_f32(cfg.fxaa_subpixel_quality);
         hasher.write_f32(cfg.smaa_edge_threshold);
+    }
+}
+
+fn hash_canvas_extent(hasher: &mut Blake3Hasher, extent: CanvasExtent) {
+    match extent {
+        CanvasExtent::Absolute { width, height } => {
+            hasher.write_u32(0);
+            hasher.write_u32(width);
+            hasher.write_u32(height);
+        }
+        CanvasExtent::ViewportRelative {
+            scale_x_milli,
+            scale_y_milli,
+        } => {
+            hasher.write_u32(1);
+            hasher.write_u32(scale_x_milli);
+            hasher.write_u32(scale_y_milli);
+        }
+    }
+}
+
+fn hash_r4_state(
+    hasher: &mut Blake3Hasher,
+    taa_settings: &BTreeMap<Entity, TaaSettingsComponent>,
+    hiz_settings: &BTreeMap<Entity, HiZPyramidSettingsComponent>,
+    ssr_settings: &BTreeMap<Entity, SsrSettingsComponent>,
+    sh9_volumes: &BTreeMap<Entity, Sh9IrradianceVolumeComponent>,
+    scene_snapshot_settings: &BTreeMap<Entity, SceneSnapshotSettingsComponent>,
+) {
+    hasher.write_u64(taa_settings.len() as u64);
+    for (&entity, taa) in taa_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_bool(taa.enabled);
+        hasher.write_i32(taa.priority);
+        let cfg = &taa.config;
+        hasher.write_f32(cfg.history_blend_max);
+        hasher.write_f32(cfg.variance_clip_gamma);
+        hasher.write_f32(cfg.reactive_strength);
+        hasher.write_u32(cfg.jitter_period.len());
+        hasher.write_u32(cfg.history_mip_levels);
+        hasher.write_f32(cfg.clamp_max_luma);
+        hash_str(hasher, &cfg.resolve_pass_name);
+        hash_str(hasher, &cfg.mip_gen_pass_prefix);
+        hash_str(hasher, &cfg.history_canvas_name);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
+
+    hasher.write_u64(hiz_settings.len() as u64);
+    for (&entity, hiz) in hiz_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(hiz.priority);
+        let cfg = &hiz.config;
+        hasher.write_bool(cfg.enabled);
+        hash_str(hasher, &cfg.source_depth_canvas);
+        hash_str(hasher, &cfg.target_hiz_canvas);
+        hasher.write_bool(cfg.is_history);
+        hash_str(hasher, &cfg.pass_name_prefix);
+        hasher.write_u32(cfg.mip_levels);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
+
+    hasher.write_u64(ssr_settings.len() as u64);
+    for (&entity, ssr) in ssr_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_i32(ssr.priority);
+        let cfg = &ssr.config;
+        hasher.write_bool(cfg.enabled);
+        let mode_code = match cfg.trace_mode {
+            SsrTraceMode::HiZ => 0u32,
+            SsrTraceMode::LinearBinary => 1u32,
+        };
+        hasher.write_u32(mode_code);
+        hasher.write_f32(cfg.resolution_scale);
+        hasher.write_u32(cfg.max_steps);
+        hasher.write_f32(cfg.roughness_fade_start);
+        hasher.write_f32(cfg.roughness_fade_end);
+        hasher.write_f32(cfg.edge_fade);
+        hasher.write_f32(cfg.thickness);
+        hasher.write_f32(cfg.max_distance);
+        match &cfg.prev_hdr_canvas {
+            Some(name) => {
+                hasher.write_bool(true);
+                hash_str(hasher, name);
+            }
+            None => hasher.write_bool(false),
+        }
+        hasher.write_f32(cfg.prev_hdr_max_mip);
+        hash_str(hasher, &cfg.trace_pass_name);
+        hash_str(hasher, &cfg.composite_pass_name);
+        hash_str(hasher, &cfg.ssr_canvas_name);
+        hash_str(hasher, &cfg.output_hdr_canvas_name);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
+    }
+
+    hasher.write_u64(sh9_volumes.len() as u64);
+    for (&entity, sh9) in sh9_volumes {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_bool(sh9.enabled);
+        let input = &sh9.input;
+        for &v in &input.aabb_min {
+            hasher.write_f32(v);
+        }
+        for &v in &input.aabb_max {
+            hasher.write_f32(v);
+        }
+        for &d in &input.grid_dims {
+            hasher.write_u32(d);
+        }
+        hasher.write_f32(input.blend_distance);
+        hasher.write_i32(input.priority);
+        hasher.write_u32(input.probe_offset);
+        hasher.write_u32(input.probe_buffer_handle);
+        hasher.write_u32(input.flags);
+    }
+
+    hasher.write_u64(scene_snapshot_settings.len() as u64);
+    for (&entity, snap) in scene_snapshot_settings {
+        hasher.write_u64(entity.to_bits().get());
+        hasher.write_bool(snap.enabled);
+        hasher.write_i32(snap.priority);
+        let cfg = &snap.config;
+        hash_str(hasher, &cfg.color_pass_name);
+        hash_str(hasher, &cfg.color_canvas_name);
+        hash_str(hasher, &format!("{:?}", cfg.color_format));
+        hash_canvas_extent(hasher, cfg.color_extent);
+        hasher.write_bool(cfg.depth_snapshot_enabled);
+        hash_str(hasher, &cfg.depth_pass_name);
+        hash_str(hasher, &cfg.depth_canvas_name);
+        hash_canvas_extent(hasher, cfg.depth_extent);
+        hasher.write_bool(cfg.side_effect);
+        hasher.write_bool(cfg.capture_output);
     }
 }
 
