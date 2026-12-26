@@ -4,6 +4,7 @@ use unbound_engine::core::{
     DirtyDomain, EngineApp, Entity, LayeredWorldHash, PreviousTransform, Stage, SystemContext,
     Transform, Vec3,
 };
+use unbound_engine::host_3d::{PassChannelRemap, PassInspectionTarget};
 use unbound_engine::prelude::{
     CameraTarget, DEFAULT_PBR_STRATEGY_NAME, DefaultPbrConfig, DefaultPbrStrategy,
     FollowCameraConfig, FollowCameraRig, MaterialHandle, OutputColorContract, RenderLayerMask,
@@ -12,9 +13,11 @@ use unbound_engine::prelude::{
     compute_layered_world_hash,
 };
 use unbound_engine::render::{
-    CameraState, LightingConfig, MeshData, MeshId, PbrMaterial, RenderCamera,
-    RenderMaterialOverride, RenderMesh, RenderQualityTier, RetainedRenderWorld, Submesh,
-    TextureRgba8, geometry,
+    AntiAliasingSettingsComponent, CameraState, HiZPyramidSettingsComponent, LightingConfig,
+    MeshData, MeshId, PbrMaterial, RenderCamera, RenderMaterialOverride, RenderMesh,
+    RenderQualityTier, RetainedRenderWorld, SceneSnapshotSettingsComponent,
+    Sh9IrradianceVolumeComponent, SkyAtmosphereComponent, SsrSettingsComponent, SsrTraceMode,
+    Submesh, TaaJitterPeriod, TaaSettingsComponent, TextureRgba8, geometry,
 };
 
 const DEFAULT_SEED: u64 = 0x5042_5230_0001_2026;
@@ -56,6 +59,12 @@ struct MinimalPbrSceneRenderer {
     last_instance_count: usize,
     last_layer_masks: Vec<RenderLayerMask>,
     last_material_handles: Vec<MaterialHandle>,
+    r4_taa_committed: bool,
+    r4_hiz_committed: bool,
+    r4_ssr_committed: bool,
+    r4_sh9_volume_count: usize,
+    r4_snapshot_committed: bool,
+    r4_sky_ibl_committed: bool,
 }
 
 impl MinimalPbrSceneRenderer {
@@ -68,6 +77,12 @@ impl MinimalPbrSceneRenderer {
             last_instance_count: 0,
             last_layer_masks: Vec::new(),
             last_material_handles: Vec::new(),
+            r4_taa_committed: false,
+            r4_hiz_committed: false,
+            r4_ssr_committed: false,
+            r4_sh9_volume_count: 0,
+            r4_snapshot_committed: false,
+            r4_sky_ibl_committed: false,
         }
     }
 }
@@ -97,6 +112,24 @@ impl SceneRenderer<CameraState> for MinimalPbrSceneRenderer {
             self.last_layer_masks = commit.instances.iter().map(|i| i.layer_mask).collect();
             self.last_material_handles =
                 commit.instances.iter().map(|i| i.material_handle).collect();
+        }
+        if commit.taa_changed && commit.taa.is_some() {
+            self.r4_taa_committed = true;
+        }
+        if commit.hiz_changed && commit.hiz.is_some() {
+            self.r4_hiz_committed = true;
+        }
+        if commit.ssr_changed && commit.ssr.is_some() {
+            self.r4_ssr_committed = true;
+        }
+        if commit.sh9_changed {
+            self.r4_sh9_volume_count = commit.sh9_volumes.len();
+        }
+        if commit.scene_snapshot_changed && commit.scene_snapshot.is_some() {
+            self.r4_snapshot_committed = true;
+        }
+        if commit.sky_ibl_params.is_some() {
+            self.r4_sky_ibl_committed = true;
         }
     }
 }
@@ -249,10 +282,34 @@ fn init_scene_system(ctx: &mut SystemContext<'_>) {
         RenderCamera::primary(),
     ));
 
+    let r4_lookdev = ctx.world.spawn((
+        AntiAliasingSettingsComponent::taa().with_priority(10),
+        TaaSettingsComponent::default()
+            .with_priority(10)
+            .with_jitter_period(TaaJitterPeriod::Period8)
+            .with_history_blend_max(0.9),
+        HiZPyramidSettingsComponent::enabled()
+            .with_priority(10)
+            .with_is_history(true)
+            .with_mip_levels(5),
+        SsrSettingsComponent::enabled()
+            .with_priority(10)
+            .with_trace_mode(SsrTraceMode::HiZ)
+            .with_max_steps(32),
+        Sh9IrradianceVolumeComponent::default().with_priority(10),
+        SceneSnapshotSettingsComponent::full_resolution()
+            .with_priority(10)
+            .with_depth_snapshot(true),
+        SkyAtmosphereComponent::noon()
+            .with_priority(10)
+            .with_side_effect(true),
+    ));
+
     for entity in [ground, hero_totem, accent_pillar] {
         ctx.dirty.mark(DirtyDomain::Render, entity);
         ctx.dirty.mark(DirtyDomain::Transform, entity);
     }
+    ctx.dirty.mark(DirtyDomain::Render, r4_lookdev);
 
     let _ = ctx.resources.insert(PbrSceneEntities {
         hero_totem,
@@ -459,6 +516,58 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
             "SceneRenderer did not observe complete RenderLayerMask / MaterialHandle commit",
         ));
     }
+    if !renderer.r4_taa_committed
+        || !renderer.r4_hiz_committed
+        || !renderer.r4_ssr_committed
+        || renderer.r4_sh9_volume_count != 1
+        || !renderer.r4_snapshot_committed
+        || !renderer.r4_sky_ibl_committed
+    {
+        return Err(String::from(
+            "SceneRenderer did not observe complete R4 (TAA/Hi-Z/SSR/SH9/Snapshot/SkyIBL) commit",
+        ));
+    }
+
+    let r4_state = bridge.r4_state();
+    if r4_state.is_empty()
+        || r4_state.taa.as_ref().map(|c| c.jitter_period) != Some(TaaJitterPeriod::Period8)
+        || r4_state.hiz.as_ref().map(|c| c.mip_levels) != Some(5)
+        || r4_state.ssr.as_ref().map(|c| c.trace_mode) != Some(SsrTraceMode::HiZ)
+        || r4_state.validated_sh9_gpu_descs().len() != 1
+        || r4_state
+            .scene_snapshot
+            .as_ref()
+            .map(|c| c.depth_snapshot_enabled)
+            != Some(true)
+        || r4_state.sky_ibl_params.is_none()
+    {
+        return Err(String::from(
+            "ViewportBridge R4 retained state mismatch in minimal_pbr_scene",
+        ));
+    }
+
+    let inspectable = bridge.list_inspectable_passes();
+    if let Some(first_pass) = inspectable.first() {
+        let oct_target = PassInspectionTarget::primary_output(
+            first_pass.pass_name.clone(),
+            PassChannelRemap::OctahedralNormal,
+        )
+        .with_mip_level(2);
+        bridge
+            .set_pass_inspection(Some(oct_target))
+            .map_err(|err| format!("failed to set OctahedralNormal inspection: {err}"))?;
+        let active = bridge
+            .active_pass_inspection()
+            .ok_or_else(|| String::from("missing active OctahedralNormal inspection target"))?;
+        if active.remap != PassChannelRemap::OctahedralNormal || active.mip_level != 2 {
+            return Err(String::from(
+                "OctahedralNormal mip inspection passthrough mismatch",
+            ));
+        }
+        bridge
+            .set_pass_inspection(None)
+            .map_err(|err| format!("failed to clear pass inspection: {err}"))?;
+    }
 
     let shared_diag = bridge.shared_asset_diagnostics();
     if shared_diag.pool_mesh_count != 3 || shared_diag.material_count != 4 {
@@ -475,9 +584,9 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
             .get_mut::<RetainedRenderWorld>()
             .ok_or_else(|| String::from("missing mutable RetainedRenderWorld for PIE check"))?;
         retained_mut.reset_for_pie();
-        if !retained_mut.visible_instances().is_empty() {
+        if !retained_mut.visible_instances().is_empty() || !retained_mut.is_r4_empty() {
             return Err(String::from(
-                "RetainedRenderWorld reset_for_pie did not clear retained instances",
+                "RetainedRenderWorld reset_for_pie did not clear retained instances and R4 state",
             ));
         }
     }
