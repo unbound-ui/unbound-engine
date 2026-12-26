@@ -113,16 +113,32 @@ fn anim_check_passes_valid_directory_with_byte_deterministic_json() {
 
     let parsed = parse_json(&json_a);
     let obj = parsed.as_object().expect("json object");
-    assert_eq!(obj.get("command").and_then(|v| v.as_str().ok()), Some("anim-check"));
-    assert_eq!(obj.get("status").and_then(|v| v.as_str().ok()), Some("ok"));
-    assert_eq!(obj.get("files_checked").and_then(|v| v.as_u64().ok()), Some(2));
-    assert_eq!(obj.get("anim_graph_count").and_then(|v| v.as_u64().ok()), Some(1));
     assert_eq!(
-        obj.get("event_blueprint_count").and_then(|v| v.as_u64().ok()),
+        obj.get("command").and_then(|v| v.as_str().ok()),
+        Some("anim-check")
+    );
+    assert_eq!(obj.get("status").and_then(|v| v.as_str().ok()), Some("ok"));
+    assert_eq!(
+        obj.get("files_checked").and_then(|v| v.as_u64().ok()),
+        Some(2)
+    );
+    assert_eq!(
+        obj.get("anim_graph_count").and_then(|v| v.as_u64().ok()),
         Some(1)
     );
-    assert_eq!(obj.get("error_count").and_then(|v| v.as_u64().ok()), Some(0));
-    assert_eq!(obj.get("warning_count").and_then(|v| v.as_u64().ok()), Some(0));
+    assert_eq!(
+        obj.get("event_blueprint_count")
+            .and_then(|v| v.as_u64().ok()),
+        Some(1)
+    );
+    assert_eq!(
+        obj.get("error_count").and_then(|v| v.as_u64().ok()),
+        Some(0)
+    );
+    assert_eq!(
+        obj.get("warning_count").and_then(|v| v.as_u64().ok()),
+        Some(0)
+    );
 
     let text = run_hub_args(["anim-check", &target]).expect("plain text anim-check");
     assert!(text.contains("anim-check: status=ok"), "text: {text}");
@@ -166,8 +182,8 @@ fn anim_check_reports_cycles_dangling_refs_feedback_loops_and_strict_warnings() 
     fs::write(&bad_graph_path, bad_graph).expect("write broken graph");
     let bad_graph_str = bad_graph_path.to_string_lossy().into_owned();
 
-    let err = run_hub_args(["anim-check", &bad_graph_str, "--json"])
-        .expect_err("broken graph must fail");
+    let err =
+        run_hub_args(["anim-check", &bad_graph_str, "--json"]).expect_err("broken graph must fail");
     assert_eq!(err.exit_code(), EXIT_ANIM_CHECK_FAILED);
     let HubError::AnimCheckFailed { report, .. } = err else {
         panic!("expected AnimCheckFailed");

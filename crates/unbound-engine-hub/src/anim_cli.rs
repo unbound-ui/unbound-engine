@@ -164,10 +164,7 @@ impl AnimCheckReport {
             .map(AnimCheckDiagnostic::to_json)
             .collect();
         JsonValue::object([
-            (
-                "anim_graph_count",
-                JsonValue::usize(self.anim_graph_count),
-            ),
+            ("anim_graph_count", JsonValue::usize(self.anim_graph_count)),
             ("command", JsonValue::string("anim-check")),
             ("diagnostics", JsonValue::Array(diags)),
             ("error_count", JsonValue::usize(self.error_count)),
@@ -307,7 +304,10 @@ fn detect_file_kind(path: &Path) -> Option<AssetFileKind> {
     }
 }
 
-fn collect_anim_files(root: &Path, out: &mut Vec<(PathBuf, AssetFileKind)>) -> Result<(), HubError> {
+fn collect_anim_files(
+    root: &Path,
+    out: &mut Vec<(PathBuf, AssetFileKind)>,
+) -> Result<(), HubError> {
     let mut entries: Vec<PathBuf> = Vec::new();
     let rd = fs::read_dir(root).map_err(|err| HubError::Io {
         path: normalize_display_path(root),
@@ -1005,7 +1005,9 @@ fn check_anim_graph_source(text: &str, file: &str, diagnostics: &mut Vec<AnimChe
                             asset_id,
                             file,
                             format!("parameters.{pname}"),
-                            format!("parameter `{pname}` kind {kind} mismatches default {def_kind}"),
+                            format!(
+                                "parameter `{pname}` kind {kind} mismatches default {def_kind}"
+                            ),
                         ));
                     }
                     if !def_finite {
@@ -1045,7 +1047,10 @@ fn check_anim_graph_source(text: &str, file: &str, diagnostics: &mut Vec<AnimChe
     }
 
     // Validate blackboard_bindings
-    if let Some(bindings) = fields.get("blackboard_bindings").and_then(RonValue::as_list) {
+    if let Some(bindings) = fields
+        .get("blackboard_bindings")
+        .and_then(RonValue::as_list)
+    {
         for (idx, binding) in bindings.iter().enumerate() {
             let loc = format!("blackboard_bindings[{idx}]");
             if let Some(bf) = binding.as_struct_fields() {
@@ -1225,7 +1230,9 @@ fn check_anim_graph_source(text: &str, file: &str, diagnostics: &mut Vec<AnimChe
                                     asset_id,
                                     file,
                                     format!("{loc}.{f}"),
-                                    format!("LayeredBlendPerBone {f} references unknown node `{t}`"),
+                                    format!(
+                                        "LayeredBlendPerBone {f} references unknown node `{t}`"
+                                    ),
                                 ));
                             }
                         }

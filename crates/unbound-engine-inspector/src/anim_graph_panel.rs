@@ -311,12 +311,12 @@ impl GraphEditSession {
                 diagnostics,
             });
         }
-        let ron_text = self
-            .document
-            .to_canonical_ron()
-            .map_err(|err| GraphEditError::Serialization {
-                message: err.to_string(),
-            })?;
+        let ron_text =
+            self.document
+                .to_canonical_ron()
+                .map_err(|err| GraphEditError::Serialization {
+                    message: err.to_string(),
+                })?;
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -482,7 +482,11 @@ fn apply_command_to_doc(
                     expected: "StateMachine",
                 });
             };
-            if sm.transitions.iter().any(|t| t.rule_id == transition.rule_id) {
+            if sm
+                .transitions
+                .iter()
+                .any(|t| t.rule_id == transition.rule_id)
+            {
                 return Err(GraphEditError::DuplicateId {
                     kind: "transition",
                     id: transition.rule_id,
@@ -715,7 +719,10 @@ impl AnimGraphPanel {
     /// If a document is open and the historical snapshot's `structure_hash_hex` does not match
     /// the current document's `graph_structure_hash_hex()`, sets `structure_hash_mismatch = true`
     /// and clears the highlight instead of silently misaligning topology.
-    pub fn sync_with_timeline(&mut self, timeline: &TimelinePanel) -> Option<&AnimGraphTickSnapshot> {
+    pub fn sync_with_timeline(
+        &mut self,
+        timeline: &TimelinePanel,
+    ) -> Option<&AnimGraphTickSnapshot> {
         let cursor_tick = timeline
             .selected_tick()
             .unwrap_or_else(|| timeline.playhead_tick());

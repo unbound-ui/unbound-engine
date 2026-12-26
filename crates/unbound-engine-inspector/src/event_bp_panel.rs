@@ -20,11 +20,7 @@ pub struct EventBpMergeKey {
 
 impl EventBpMergeKey {
     #[must_use]
-    pub fn new(
-        rule_id: impl Into<String>,
-        field: impl Into<String>,
-        drag_session_id: u64,
-    ) -> Self {
+    pub fn new(rule_id: impl Into<String>, field: impl Into<String>, drag_session_id: u64) -> Self {
         Self {
             rule_id: rule_id.into(),
             field: field.into(),
@@ -443,7 +439,10 @@ impl EventBlueprintPanel {
     }
 
     /// Synchronizes rule pulse highlight with `TimelinePanel`'s active cursor.
-    pub fn sync_with_timeline(&mut self, timeline: &TimelinePanel) -> Option<&EventBpTickHighlight> {
+    pub fn sync_with_timeline(
+        &mut self,
+        timeline: &TimelinePanel,
+    ) -> Option<&EventBpTickHighlight> {
         let cursor_tick = timeline
             .selected_tick()
             .unwrap_or_else(|| timeline.playhead_tick());

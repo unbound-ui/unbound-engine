@@ -1,6 +1,6 @@
+mod anim_graph_and_event_bp;
 #[cfg(feature = "editor")]
 mod editor_pie_passthrough;
-mod anim_graph_and_event_bp;
 mod live_ctl;
 mod perf_flamegraph_ctl;
 mod r4_inspector_passthrough;

@@ -809,7 +809,7 @@ pub enum BpActionDoc {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename = "EventBlueprintRuleDef", deny_unknown_fields)]
 pub struct EventBlueprintRuleDoc {
     pub rule_id: String,
     pub priority: i32,
@@ -1110,7 +1110,10 @@ fn validate_pose_node(
                         E_AG_DANGLING_REF,
                         asset_id,
                         format!("{loc}.samples[{idx}]"),
-                        format!("Blend1D sample references unknown clip `{}`", sample.clip_key),
+                        format!(
+                            "Blend1D sample references unknown clip `{}`",
+                            sample.clip_key
+                        ),
                     ));
                 }
                 if !sample.threshold.is_finite() || !sample.speed.is_finite() || sample.speed < 0.0
@@ -1134,7 +1137,10 @@ fn validate_pose_node(
                         E_AG_DANGLING_REF,
                         asset_id,
                         format!("{loc}.samples[{idx}]"),
-                        format!("Blend2D sample references unknown clip `{}`", sample.clip_key),
+                        format!(
+                            "Blend2D sample references unknown clip `{}`",
+                            sample.clip_key
+                        ),
                     ));
                 }
                 if !sample.position[0].is_finite()
@@ -1426,18 +1432,12 @@ fn validate_state_machine(
         if sm.states.contains_key(&t.to) {
             match t.from.as_deref() {
                 Some(from) if sm.states.contains_key(from) => {
-                    reachable_adj
-                        .entry(from)
-                        .or_default()
-                        .push(t.to.as_str());
+                    reachable_adj.entry(from).or_default().push(t.to.as_str());
                     if matches!(t.condition, TransitionConditionDoc::Always)
                         && t.crossfade_sec == 0.0
                         && t.exit_time.is_none()
                     {
-                        zero_time_adj
-                            .entry(from)
-                            .or_default()
-                            .push(t.to.as_str());
+                        zero_time_adj.entry(from).or_default().push(t.to.as_str());
                     }
                 }
                 None => {
@@ -1646,7 +1646,10 @@ fn check_pose_dag_cycles(doc: &AnimGraphDocument, diagnostics: &mut Vec<GraphDia
             E_AG_POSE_DAG_CYCLE,
             doc.graph_id.as_str(),
             "nodes",
-            format!("Pose DAG contains a cycle involving: {}", cycle_nodes.join(", ")),
+            format!(
+                "Pose DAG contains a cycle involving: {}",
+                cycle_nodes.join(", ")
+            ),
         ));
     }
 }
@@ -1928,7 +1931,10 @@ fn validate_bp_action(
                     "PlayAudio cue_id must not be empty",
                 ));
             }
-            if !volume_scale.is_finite() || *volume_scale < 0.0 || !pitch.is_finite() || *pitch <= 0.0
+            if !volume_scale.is_finite()
+                || *volume_scale < 0.0
+                || !pitch.is_finite()
+                || *pitch <= 0.0
             {
                 diagnostics.push(GraphDiagnostic::new(
                     GraphDiagnosticSeverity::Error,

@@ -20,13 +20,13 @@ pub mod anim_graph_panel;
 #[cfg(feature = "editor")]
 pub mod asset_browser;
 #[cfg(feature = "editor")]
-pub mod event_bp_panel;
-#[cfg(feature = "editor")]
 pub mod config_table;
 #[cfg(feature = "editor")]
 pub mod controller;
 #[cfg(feature = "editor")]
 pub mod editor;
+#[cfg(feature = "editor")]
+pub mod event_bp_panel;
 #[cfg(feature = "editor")]
 pub mod scene_edit;
 
@@ -61,10 +61,10 @@ pub use graph_schema::{
     E_BP_DEPTH_OR_BUDGET_EXCEEDED, E_BP_DUPLICATE_RULE_ID, E_BP_INVALID_ACTION_TARGET,
     E_BP_NON_FINITE_FLOAT, E_BP_SCHEMA_VERSION, E_BP_STATIC_FEEDBACK_LOOP,
     EVENT_BLUEPRINT_SCHEMA_VERSION, EVENT_BLUEPRINT_STRUCTURE_HASH_DOMAIN, EventBlueprintDocument,
-    EventBlueprintRuleDoc, EventTriggerDoc, GameplayTagChangeDoc, GameplayTagOpDoc,
-    GraphAssetKind, GraphDiagnostic, GraphDiagnosticSeverity, GraphTransitionDoc,
-    GraphValidationSummary, LayerBlendModeDoc, MAX_COND_EXPR_DEPTH, MAX_SUB_STATE_MACHINE_DEPTH,
-    PoseNodeDoc, StateEventEmitDoc, StateEventPayloadDoc, StateMachineDoc, TransitionConditionDoc,
+    EventBlueprintRuleDoc, EventTriggerDoc, GameplayTagChangeDoc, GameplayTagOpDoc, GraphAssetKind,
+    GraphDiagnostic, GraphDiagnosticSeverity, GraphTransitionDoc, GraphValidationSummary,
+    LayerBlendModeDoc, MAX_COND_EXPR_DEPTH, MAX_SUB_STATE_MACHINE_DEPTH, PoseNodeDoc,
+    StateEventEmitDoc, StateEventPayloadDoc, StateMachineDoc, TransitionConditionDoc,
     W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, W_BP_CASCADE_BUDGET_EXCEEDED,
     sanitize_signed_f32, sort_diagnostics_deterministically, validate_anim_graph_ron,
     validate_event_blueprint_ron,
@@ -73,21 +73,21 @@ pub use live_ctl::{
     ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS, AnimGraphInspectParams, AnimGraphInspectReply,
     AnimGraphSetParamParams, AnimGraphSetParamReply, AnimGraphValidateParams,
     AnimGraphValidateReply, CTL_METHOD_ANIM_GRAPH_INSPECT, CTL_METHOD_ANIM_GRAPH_SET_PARAM,
-    CTL_METHOD_ANIM_GRAPH_VALIDATE, CTL_METHOD_CAPABILITIES, CTL_METHOD_EVENT_BP_TRACE_TICK, CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_BUDGET_REPORT,
-    CTL_METHOD_PERF_FLAMEGRAPH, CTL_METHOD_PERF_PROFILER_CONTROL, CTL_METHOD_PERF_TELEMETRY,
-    CTL_METHOD_PERF_TRACE_EXPORT, CTL_METHOD_PING, CTL_METHOD_SNAPSHOT_HASH,
-    CTL_METHOD_TIME_MACHINE_BRANCH, CTL_METHOD_TIME_MACHINE_DIFF, CTL_METHOD_TIME_MACHINE_SEEK,
-    CTL_METHOD_TIME_MACHINE_SNAPSHOT, CTL_METHOD_TIME_MACHINE_STATUS, CTL_METHOD_TIME_MACHINE_STEP,
-    CTL_METHOD_WORLD_INSPECT_ENTITY, CTL_METHOD_WORLD_QUERY_ENTITIES, CTL_METHOD_WORLD_SET_FIELD,
-    CTL_METHOD_WORLD_STEP_TICKS, CTL_METHOD_WORLD_SUMMARY, CapabilitiesReply, CtlCommand,
-    CtlCommandResult, CtlError, CtlErrorCode, CtlRequest, CtlRequestId, CtlResponse,
-    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_STEP_TICKS, DEFAULT_TM_KEYFRAME_INTERVAL,
-    DEFAULT_TM_MAX_KEYFRAMES, DEFAULT_TM_MAX_MEMORY_BYTES, FieldUpdatedReply, InMemoryCtlTransport,
-    InputInjectParams, InputInjectReply, InspectEntityParams, LIVE_CTL_JSONRPC_VERSION,
-    EventBpTraceTickParams, EventBpTraceTickReply, LIVE_CTL_PROTOCOL_VERSION,
-    LIVE_CTL_SUPPORTED_METHODS, LiveAnimGraphState, LiveAnimMachineState, LiveCtlConfig,
-    LiveCtlDispatcher, LiveEventBpTraceEntry,
-    LiveCtlTimeMachine, NdjsonCodec, PerfBudgetMetricEntry, PerfBudgetReportParams,
+    CTL_METHOD_ANIM_GRAPH_VALIDATE, CTL_METHOD_CAPABILITIES, CTL_METHOD_EVENT_BP_TRACE_TICK,
+    CTL_METHOD_INPUT_INJECT, CTL_METHOD_PERF_BUDGET_REPORT, CTL_METHOD_PERF_FLAMEGRAPH,
+    CTL_METHOD_PERF_PROFILER_CONTROL, CTL_METHOD_PERF_TELEMETRY, CTL_METHOD_PERF_TRACE_EXPORT,
+    CTL_METHOD_PING, CTL_METHOD_SNAPSHOT_HASH, CTL_METHOD_TIME_MACHINE_BRANCH,
+    CTL_METHOD_TIME_MACHINE_DIFF, CTL_METHOD_TIME_MACHINE_SEEK, CTL_METHOD_TIME_MACHINE_SNAPSHOT,
+    CTL_METHOD_TIME_MACHINE_STATUS, CTL_METHOD_TIME_MACHINE_STEP, CTL_METHOD_WORLD_INSPECT_ENTITY,
+    CTL_METHOD_WORLD_QUERY_ENTITIES, CTL_METHOD_WORLD_SET_FIELD, CTL_METHOD_WORLD_STEP_TICKS,
+    CTL_METHOD_WORLD_SUMMARY, CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError,
+    CtlErrorCode, CtlRequest, CtlRequestId, CtlResponse, DEFAULT_MAX_FRAME_BYTES,
+    DEFAULT_MAX_STEP_TICKS, DEFAULT_TM_KEYFRAME_INTERVAL, DEFAULT_TM_MAX_KEYFRAMES,
+    DEFAULT_TM_MAX_MEMORY_BYTES, EventBpTraceTickParams, EventBpTraceTickReply, FieldUpdatedReply,
+    InMemoryCtlTransport, InputInjectParams, InputInjectReply, InspectEntityParams,
+    LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS,
+    LiveAnimGraphState, LiveAnimMachineState, LiveCtlConfig, LiveCtlDispatcher, LiveCtlTimeMachine,
+    LiveEventBpTraceEntry, NdjsonCodec, PerfBudgetMetricEntry, PerfBudgetReportParams,
     PerfBudgetReportReply, PerfBudgetVerdictKind, PerfFlamegraphParams, PerfFlamegraphReply,
     PerfProfilerControlParams, PerfProfilerControlReply, PerfTelemetryReply, PerfTraceExportParams,
     PerfTraceExportReply, PingReply, ProfilerControlAction, SerializedAllocBudgetReport,
@@ -179,10 +179,9 @@ pub use anim_graph_panel::{
 pub use editor::{
     DOCK_CONTENT_ANIM_GRAPH, DOCK_CONTENT_ASSET_BROWSER, DOCK_CONTENT_DIAGNOSTICS,
     DOCK_CONTENT_EVENT_BLUEPRINT, DOCK_CONTENT_HIERARCHY, DOCK_CONTENT_INSPECTOR,
-    DOCK_CONTENT_TIMELINE, DOCK_CONTENT_VIEWPORT, EditorDockLayout,
-    EditorShell, EditorShortcutRouter, EditorViewportShell, EntityEditorFlags,
-    HIERARCHY_ACTION_LOCK, HIERARCHY_ACTION_VISIBILITY, InspectorPropertyPanel, PropertyRowBinding,
-    SceneHierarchyPanel,
+    DOCK_CONTENT_TIMELINE, DOCK_CONTENT_VIEWPORT, EditorDockLayout, EditorShell,
+    EditorShortcutRouter, EditorViewportShell, EntityEditorFlags, HIERARCHY_ACTION_LOCK,
+    HIERARCHY_ACTION_VISIBILITY, InspectorPropertyPanel, PropertyRowBinding, SceneHierarchyPanel,
 };
 
 #[cfg(feature = "editor")]

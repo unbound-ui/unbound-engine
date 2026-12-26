@@ -6,12 +6,11 @@ use unbound_engine_inspector::{
     AnimGraphDocument, AnimGraphInspectParams, AnimGraphSetParamParams, AnimGraphStateDoc,
     AnimGraphValidateParams, AnimParamDoc, AnimParamKindDoc, AnimParamValueDoc,
     CTL_METHOD_ANIM_GRAPH_INSPECT, CTL_METHOD_ANIM_GRAPH_SET_PARAM, CTL_METHOD_ANIM_GRAPH_VALIDATE,
-    CTL_METHOD_EVENT_BP_TRACE_TICK, CtlCommand, CtlCommandResult, CtlErrorCode,
-    CtlRequest, E_AG_POSE_DAG_CYCLE, E_BP_STATIC_FEEDBACK_LOOP, EventBpTraceTickParams,
-    GraphAssetKind, GraphTransitionDoc, HeadlessInspector, LIVE_CTL_SUPPORTED_METHODS,
-    LiveAnimGraphState, LiveAnimMachineState, LiveCtlConfig, LiveCtlDispatcher,
-    LiveEventBpTraceEntry, PoseNodeDoc, StateMachineDoc, TransitionConditionDoc,
-    W_AG_UNREACHABLE_STATE,
+    CTL_METHOD_EVENT_BP_TRACE_TICK, CtlCommand, CtlCommandResult, CtlErrorCode, CtlRequest,
+    E_AG_POSE_DAG_CYCLE, E_BP_STATIC_FEEDBACK_LOOP, EventBpTraceTickParams, GraphAssetKind,
+    GraphTransitionDoc, HeadlessInspector, LIVE_CTL_SUPPORTED_METHODS, LiveAnimGraphState,
+    LiveAnimMachineState, LiveCtlConfig, LiveCtlDispatcher, LiveEventBpTraceEntry, PoseNodeDoc,
+    StateMachineDoc, TransitionConditionDoc, W_AG_UNREACHABLE_STATE,
 };
 
 fn build_sample_anim_graph_doc() -> AnimGraphDocument {
@@ -112,7 +111,10 @@ fn live_ctl_supports_all_four_anim_graph_and_event_bp_methods() {
 
     let mut params = BTreeMap::new();
     params.insert("speed".to_owned(), AnimParamValueDoc::Float(2.5));
-    params.insert("attack_trigger".to_owned(), AnimParamValueDoc::Trigger(false));
+    params.insert(
+        "attack_trigger".to_owned(),
+        AnimParamValueDoc::Trigger(false),
+    );
 
     let recent_events: Vec<String> = (0..24).map(|i| format!("evt_{i:02}")).collect();
     dispatcher.register_anim_graph_state(LiveAnimGraphState {
@@ -144,8 +146,14 @@ fn live_ctl_supports_all_four_anim_graph_and_event_bp_methods() {
     };
     assert_eq!(reply.graph_id, "hero_loco_v1");
     assert_eq!(reply.recent_events.len(), 16);
-    assert_eq!(reply.recent_events.first().map(String::as_str), Some("evt_08"));
-    assert_eq!(reply.recent_events.last().map(String::as_str), Some("evt_23"));
+    assert_eq!(
+        reply.recent_events.first().map(String::as_str),
+        Some("evt_08")
+    );
+    assert_eq!(
+        reply.recent_events.last().map(String::as_str),
+        Some("evt_23")
+    );
 
     // 2. anim_graph.set_param updates value & respects read-only MutationDisabled gate
     let set_res = dispatcher
@@ -161,7 +169,10 @@ fn live_ctl_supports_all_four_anim_graph_and_event_bp_methods() {
     let CtlCommandResult::AnimGraphSetParam(set_reply) = set_res else {
         panic!("expected AnimGraphSetParam reply");
     };
-    assert_eq!(set_reply.previous_value, Some(AnimParamValueDoc::Float(2.5)));
+    assert_eq!(
+        set_reply.previous_value,
+        Some(AnimParamValueDoc::Float(2.5))
+    );
     assert_eq!(set_reply.current_value, AnimParamValueDoc::Float(5.5));
 
     dispatcher.set_config(LiveCtlConfig {
@@ -262,7 +273,10 @@ fn live_ctl_supports_all_four_anim_graph_and_event_bp_methods() {
     assert!(resp.error.is_none());
     let result = resp.result.expect("json result");
     assert_eq!(result["valid"], json!(false));
-    assert_eq!(result["diagnostics"][0]["code"], json!(E_BP_STATIC_FEEDBACK_LOOP));
+    assert_eq!(
+        result["diagnostics"][0]["code"],
+        json!(E_BP_STATIC_FEEDBACK_LOOP)
+    );
 
     // 4. event_bp.trace_tick returns deterministically sorted traces
     dispatcher.record_event_bp_trace(LiveEventBpTraceEntry {
@@ -481,16 +495,18 @@ fn editor_anim_graph_and_event_bp_panels_undo_redo_and_timeline_scrub_linkage() 
             transition_count: 0,
         },
     );
-    shell.anim_graph_panel.record_runtime_tick(AnimGraphTickSnapshot {
-        sim_tick: 10,
-        entity_bits: 1,
-        graph_id: "hero_loco_v1".to_owned(),
-        structure_hash_hex: initial_hash_hex.clone(),
-        params: BTreeMap::new(),
-        active_states: states_10,
-        active_notifies: Vec::new(),
-        recent_events: Vec::new(),
-    });
+    shell
+        .anim_graph_panel
+        .record_runtime_tick(AnimGraphTickSnapshot {
+            sim_tick: 10,
+            entity_bits: 1,
+            graph_id: "hero_loco_v1".to_owned(),
+            structure_hash_hex: initial_hash_hex.clone(),
+            params: BTreeMap::new(),
+            active_states: states_10,
+            active_notifies: Vec::new(),
+            recent_events: Vec::new(),
+        });
 
     let mut states_20 = BTreeMap::new();
     states_20.insert(
@@ -504,36 +520,48 @@ fn editor_anim_graph_and_event_bp_panels_undo_redo_and_timeline_scrub_linkage() 
             transition_count: 1,
         },
     );
-    shell.anim_graph_panel.record_runtime_tick(AnimGraphTickSnapshot {
-        sim_tick: 20,
-        entity_bits: 1,
-        graph_id: "hero_loco_v1".to_owned(),
-        structure_hash_hex: initial_hash_hex,
-        params: BTreeMap::new(),
-        active_states: states_20,
-        active_notifies: vec!["combat.hit_window".to_owned()],
-        recent_events: vec!["combat.swing".to_owned()],
-    });
+    shell
+        .anim_graph_panel
+        .record_runtime_tick(AnimGraphTickSnapshot {
+            sim_tick: 20,
+            entity_bits: 1,
+            graph_id: "hero_loco_v1".to_owned(),
+            structure_hash_hex: initial_hash_hex,
+            params: BTreeMap::new(),
+            active_states: states_20,
+            active_notifies: vec!["combat.hit_window".to_owned()],
+            recent_events: vec!["combat.swing".to_owned()],
+        });
 
-    shell.event_bp_panel.record_tick_trace(EventBpRuleTraceRecord {
-        sim_tick: 20,
-        entity_bits: 1,
-        rule_id: "slash_sfx".to_owned(),
-        trigger_summary: "OnAnimEvent(combat.swing)".to_owned(),
-        guard_passed: true,
-        emitted_commands: vec!["RecordTelemetry(combat.swings)".to_owned()],
-        cascade_truncated: false,
-    });
+    shell
+        .event_bp_panel
+        .record_tick_trace(EventBpRuleTraceRecord {
+            sim_tick: 20,
+            entity_bits: 1,
+            rule_id: "slash_sfx".to_owned(),
+            trigger_summary: "OnAnimEvent(combat.swing)".to_owned(),
+            guard_passed: true,
+            emitted_commands: vec!["RecordTelemetry(combat.swings)".to_owned()],
+            cascade_truncated: false,
+        });
 
     shell.timeline.pause();
     shell.timeline.scrub_to(10);
     shell.sync_graph_panels_with_timeline();
-    assert!(shell.anim_graph_panel.is_state_highlighted("loco_sm", "idle"));
+    assert!(
+        shell
+            .anim_graph_panel
+            .is_state_highlighted("loco_sm", "idle")
+    );
     assert!(!shell.event_bp_panel.is_rule_highlighted("slash_sfx"));
 
     shell.timeline.scrub_to(20);
     shell.sync_graph_panels_with_timeline();
-    assert!(shell.anim_graph_panel.is_state_highlighted("loco_sm", "attack"));
+    assert!(
+        shell
+            .anim_graph_panel
+            .is_state_highlighted("loco_sm", "attack")
+    );
     assert!(shell.event_bp_panel.is_rule_highlighted("slash_sfx"));
     assert_eq!(shell.event_bp_panel.rule_pulse_count("slash_sfx"), 1);
 }

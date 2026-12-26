@@ -15,11 +15,11 @@ use crate::flamegraph_export::{
     DEFAULT_TRACE_EXPORT_LAST_N_FRAMES, FlamegraphNodeSummary, SerializedFlameFrameTree,
     SerializedFoldedStackEntry, SerializedHotspotEntry, SerializedSpikeFrame,
 };
+use crate::graph_schema::{AnimParamValueDoc, GraphAssetKind, GraphDiagnostic};
 use crate::protocol::{
     EntityFilterQuery, EntityQuery, FilteredWorldSnapshot, FrameBudgetSummary,
     SerializedLayeredWorldHash, StepExecutionReport, WorldSummary,
 };
-use crate::graph_schema::{AnimParamValueDoc, GraphAssetKind, GraphDiagnostic};
 use crate::registry::EntitySnapshot;
 
 pub const LIVE_CTL_JSONRPC_VERSION: &str = "2.0";

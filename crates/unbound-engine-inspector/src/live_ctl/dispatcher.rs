@@ -13,23 +13,20 @@ use crate::flamegraph_export::{
     DEFAULT_TRACE_EXPORT_MAX_INLINE_BYTES, SerializedFlameFrameTree, SerializedFoldedStackEntry,
     SerializedHotspotEntry, SerializedSpikeFrame, aggregate_flamegraph_nodes, parse_stage_name,
 };
+use crate::graph_schema::{GraphAssetKind, validate_anim_graph_ron, validate_event_blueprint_ron};
 use crate::live_ctl::codec::NdjsonCodec;
-use crate::graph_schema::{
-    GraphAssetKind, validate_anim_graph_ron, validate_event_blueprint_ron,
-};
 use crate::live_ctl::protocol::{
     ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS, AnimGraphInspectParams, AnimGraphInspectReply,
     AnimGraphSetParamParams, AnimGraphSetParamReply, AnimGraphValidateParams,
     AnimGraphValidateReply, CapabilitiesReply, CtlCommand, CtlCommandResult, CtlError,
-    CtlErrorCode, CtlRequest, EventBpTraceTickParams, EventBpTraceTickReply, LiveAnimGraphState,
-    LiveEventBpTraceEntry,
-    CtlRequestId, CtlResponse, FieldUpdatedReply, InputInjectParams, InputInjectReply,
+    CtlErrorCode, CtlRequest, CtlRequestId, CtlResponse, EventBpTraceTickParams,
+    EventBpTraceTickReply, FieldUpdatedReply, InputInjectParams, InputInjectReply,
     LIVE_CTL_JSONRPC_VERSION, LIVE_CTL_PROTOCOL_VERSION, LIVE_CTL_SUPPORTED_METHODS,
-    PerfBudgetMetricEntry, PerfBudgetReportParams, PerfBudgetReportReply, PerfBudgetVerdictKind,
-    PerfFlamegraphParams, PerfFlamegraphReply, PerfProfilerControlParams, PerfProfilerControlReply,
-    PerfTelemetryReply, PerfTraceExportParams, PerfTraceExportReply, PingReply,
-    ProfilerControlAction, SerializedAllocBudgetReport, SerializedPerfPercentiles,
-    SnapshotHashReply, TraceExportMode,
+    LiveAnimGraphState, LiveEventBpTraceEntry, PerfBudgetMetricEntry, PerfBudgetReportParams,
+    PerfBudgetReportReply, PerfBudgetVerdictKind, PerfFlamegraphParams, PerfFlamegraphReply,
+    PerfProfilerControlParams, PerfProfilerControlReply, PerfTelemetryReply, PerfTraceExportParams,
+    PerfTraceExportReply, PingReply, ProfilerControlAction, SerializedAllocBudgetReport,
+    SerializedPerfPercentiles, SnapshotHashReply, TraceExportMode,
 };
 use crate::live_ctl::time_machine::LiveCtlTimeMachine;
 use crate::protocol::{
@@ -701,10 +698,7 @@ impl LiveCtlDispatcher {
         })
     }
 
-    fn handle_event_bp_trace_tick(
-        &self,
-        params: EventBpTraceTickParams,
-    ) -> EventBpTraceTickReply {
+    fn handle_event_bp_trace_tick(&self, params: EventBpTraceTickParams) -> EventBpTraceTickReply {
         let mut entries: Vec<LiveEventBpTraceEntry> = self
             .event_bp_traces
             .get(&params.sim_tick)

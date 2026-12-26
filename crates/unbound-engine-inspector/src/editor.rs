@@ -31,8 +31,8 @@ use unbound_ui::workspace::{
 
 use crate::anim_graph_panel::AnimGraphPanel;
 use crate::asset_browser::AssetBrowserPanel;
-use crate::event_bp_panel::EventBlueprintPanel;
 use crate::error::InspectorError;
+use crate::event_bp_panel::EventBlueprintPanel;
 use crate::overlay::{
     DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DebugOverlayState,
 };
