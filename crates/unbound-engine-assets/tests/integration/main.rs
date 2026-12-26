@@ -2,6 +2,7 @@ mod adversarial_assets;
 mod e2_bundle_diagnostics;
 mod r4_env_assets;
 mod streaming_and_bundle_verify;
+mod value_bridge;
 mod w5_virtual_mounts_and_impact;
 
 use std::collections::BTreeMap;

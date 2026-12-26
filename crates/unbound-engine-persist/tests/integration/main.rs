@@ -4,6 +4,7 @@ mod diff_and_batch_audit;
 mod e3_scene_scope;
 mod scene_diff_patch_hotreload;
 mod scene_prefab_schema;
+mod value_bridge;
 mod w5_autosave_recovery;
 
 use std::collections::BTreeMap;

@@ -5,6 +5,7 @@ mod repro_and_filtering;
 #[cfg(feature = "editor")]
 mod scene_edit_and_asset_browser;
 mod timeline_compression_and_export;
+mod value_bridge;
 
 use unbound_engine_assets::{ComponentRegistry, SerializedFieldValue};
 use unbound_engine_core::{

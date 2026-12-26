@@ -4,22 +4,18 @@ use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_ui::{DebugInspectorAction, Viewport3DDebugInspectorPanel};
-use unbound_engine_assets::SerializedFieldValue;
-use unbound_engine_core::{
-    Entity, FieldValue, Parent, Quat, Vec2 as CoreVec2, Vec3 as CoreVec3, World,
-};
+use unbound_engine_core::{Entity, Parent, World};
 use unbound_ui::app::{HostCapabilities, HostProfile, ViewBuilder};
 use unbound_ui::icons::FluentIcon;
 use unbound_ui::input::{CommandId, FocusScope, InputChord, ScopeId, TriggerPhase};
 use unbound_ui::math::{Rect, Vec2 as UiVec2};
 use unbound_ui::widgets::{
-    ControlState, CustomViewportDesc, HitTest, PropertyAxis, PropertyDesc, PropertyEditEvent,
-    PropertyGridDesc, PropertyGridState, PropertyKind, PropertySection, PropertyValue,
-    ShortcutDispatchOutcome, ShortcutScope, ShortcutScopeBinding, ShortcutScopeKind,
-    ShortcutScopeStack, TreeHitClickOutcome, TreeRow, TreeRowAction, TreeSelectionModifiers,
-    TreeViewEvent, TreeViewState, ViewportId, ViewportInputArbiter, ViewportOverlayRegion,
-    ViewportPointerAction, ViewportPointerOutcome, ViewportWheelOutcome, WidgetOutput,
-    tree_trailing_action_node,
+    ControlState, CustomViewportDesc, HitTest, PropertyAxis, PropertyEditEvent, PropertyGridDesc,
+    PropertyGridState, PropertySection, PropertyValue, ShortcutDispatchOutcome, ShortcutScope,
+    ShortcutScopeBinding, ShortcutScopeKind, ShortcutScopeStack, TreeHitClickOutcome, TreeRow,
+    TreeRowAction, TreeSelectionModifiers, TreeViewEvent, TreeViewState, ViewportId,
+    ViewportInputArbiter, ViewportOverlayRegion, ViewportPointerAction, ViewportPointerOutcome,
+    ViewportWheelOutcome, WidgetOutput, tree_trailing_action_node,
 };
 use unbound_ui::workspace::{
     ContentId, DEFAULT_DOCK_TREE_MAX_DEPTH, DockTree, LayoutNode, NodeId, SlotId, SplitNode,
@@ -32,9 +28,10 @@ use crate::overlay::{
 };
 use crate::pie::PieSession;
 use crate::registry::{
-    EntityName, FieldSnapshot, InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
+    EntityName, InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
 };
 use crate::undo::{MergeKey, SceneUndoManager};
+use crate::value_bridge::{field_snapshot_to_property_desc, ui_property_to_snapshot_field_value};
 
 pub const HIERARCHY_ACTION_VISIBILITY: u32 = 1;
 
@@ -299,7 +296,12 @@ impl InspectorPropertyPanel {
             let mut section = PropertySection::new(comp.name.clone());
             let mut row_bindings = Vec::with_capacity(comp.fields.len());
             for field in comp.fields {
-                let prop_desc = field_snapshot_to_property_desc(&field);
+                let prop_desc = field_snapshot_to_property_desc(&field).map_err(|err| {
+                    InspectorError::Serialization {
+                        format: "value_bridge",
+                        message: err.to_string(),
+                    }
+                })?;
                 section = section.with_row(prop_desc);
                 row_bindings.push(PropertyRowBinding {
                     entity_bits: snapshot.entity_bits,
@@ -403,7 +405,11 @@ impl InspectorPropertyPanel {
                                 entity_bits: binding.entity_bits,
                             },
                         )?;
-                        let field_val = property_value_to_field_value(&value, binding.kind);
+                        let field_val = ui_property_to_snapshot_field_value(&value, binding.kind)
+                            .map_err(|err| InspectorError::Serialization {
+                            format: "value_bridge",
+                            message: err.to_string(),
+                        })?;
                         let merge_key = drag_id.map(|id| {
                             MergeKey::new(
                                 binding.entity_bits,
@@ -440,7 +446,12 @@ impl InspectorPropertyPanel {
                                 entity_bits: binding.entity_bits,
                             },
                         )?;
-                        let field_val = property_value_to_field_value(&final_value, binding.kind);
+                        let field_val =
+                            ui_property_to_snapshot_field_value(&final_value, binding.kind)
+                                .map_err(|err| InspectorError::Serialization {
+                                    format: "value_bridge",
+                                    message: err.to_string(),
+                                })?;
                         let merge_key = drag_id.map(|id| {
                             MergeKey::new(
                                 binding.entity_bits,
@@ -478,7 +489,11 @@ impl InspectorPropertyPanel {
                             },
                         )?;
                         let field_val =
-                            property_value_to_field_value(&restored_value, binding.kind);
+                            ui_property_to_snapshot_field_value(&restored_value, binding.kind)
+                                .map_err(|err| InspectorError::Serialization {
+                                    format: "value_bridge",
+                                    message: err.to_string(),
+                                })?;
                         let _ = registry.set_field(
                             world,
                             entity,
@@ -503,121 +518,6 @@ impl InspectorPropertyPanel {
         self.grid_state = PropertyGridState::new();
         self.bindings.clear();
         self.active_drag_session_id = None;
-    }
-}
-
-fn field_snapshot_to_property_desc(field: &FieldSnapshot) -> PropertyDesc {
-    let step = field.step.unwrap_or(0.1);
-    let (value, kind) = match &field.value {
-        SerializedFieldValue::Bool(v) => (PropertyValue::Bool(*v), PropertyKind::Bool),
-        SerializedFieldValue::I32(v) => (
-            PropertyValue::Number(f64::from(*v)),
-            PropertyKind::Number {
-                unit: String::new(),
-            },
-        ),
-        SerializedFieldValue::I64(v) => (
-            PropertyValue::Number(*v as f64),
-            PropertyKind::Number {
-                unit: String::new(),
-            },
-        ),
-        SerializedFieldValue::U32(v) => (
-            PropertyValue::Number(f64::from(*v)),
-            PropertyKind::Number {
-                unit: String::new(),
-            },
-        ),
-        SerializedFieldValue::U64(v) => (
-            PropertyValue::Number(*v as f64),
-            PropertyKind::Number {
-                unit: String::new(),
-            },
-        ),
-        SerializedFieldValue::Usize(v) => (
-            PropertyValue::Number(*v as f64),
-            PropertyKind::Number {
-                unit: String::new(),
-            },
-        ),
-        SerializedFieldValue::F32(v) => (
-            PropertyValue::Number(f64::from(*v)),
-            PropertyKind::Number {
-                unit: String::new(),
-            },
-        ),
-        SerializedFieldValue::F64(v) => (
-            PropertyValue::Number(*v),
-            PropertyKind::Number {
-                unit: String::new(),
-            },
-        ),
-        SerializedFieldValue::String(v) => (PropertyValue::Text(v.clone()), PropertyKind::Text),
-        SerializedFieldValue::Vec2([x, y]) => (
-            PropertyValue::Vec2([f64::from(*x), f64::from(*y)]),
-            PropertyKind::Vec2 {
-                unit: String::new(),
-                step,
-            },
-        ),
-        SerializedFieldValue::Vec3([x, y, z]) => (
-            PropertyValue::Vec3([f64::from(*x), f64::from(*y), f64::from(*z)]),
-            PropertyKind::Vec3 {
-                unit: String::new(),
-                step,
-            },
-        ),
-        SerializedFieldValue::Quat([x, y, z, w]) => (
-            PropertyValue::Quat([f64::from(*x), f64::from(*y), f64::from(*z), f64::from(*w)]),
-            PropertyKind::Quat { step_deg: step },
-        ),
-    };
-
-    PropertyDesc::new(field.name.clone(), value)
-        .with_kind(kind)
-        .with_description(field.type_name.clone())
-}
-
-fn property_value_to_field_value(value: &PropertyValue, kind: SnapshotFieldKind) -> FieldValue {
-    match (value, kind) {
-        (PropertyValue::Bool(v), SnapshotFieldKind::Bool) => FieldValue::Bool(*v),
-        (PropertyValue::Number(v), SnapshotFieldKind::I32) => FieldValue::I32(v.round() as i32),
-        (PropertyValue::Number(v), SnapshotFieldKind::I64) => FieldValue::I64(v.round() as i64),
-        (PropertyValue::Number(v), SnapshotFieldKind::U32) => {
-            FieldValue::U32(v.max(0.0).round() as u32)
-        }
-        (PropertyValue::Number(v), SnapshotFieldKind::U64) => {
-            FieldValue::U64(v.max(0.0).round() as u64)
-        }
-        (PropertyValue::Number(v), SnapshotFieldKind::Usize) => {
-            FieldValue::Usize(v.max(0.0).round() as usize)
-        }
-        (PropertyValue::Number(v), SnapshotFieldKind::F32) => FieldValue::F32(*v as f32),
-        (PropertyValue::Number(v), SnapshotFieldKind::F64) => FieldValue::F64(*v),
-        (PropertyValue::Text(v), SnapshotFieldKind::String) => FieldValue::String(v.clone()),
-        (PropertyValue::Vec2([x, y]), SnapshotFieldKind::Vec2) => {
-            FieldValue::Vec2(CoreVec2::new(*x as f32, *y as f32))
-        }
-        (PropertyValue::Vec3([x, y, z]), SnapshotFieldKind::Vec3) => {
-            FieldValue::Vec3(CoreVec3::new(*x as f32, *y as f32, *z as f32))
-        }
-        (PropertyValue::Quat([x, y, z, w]), SnapshotFieldKind::Quat) => {
-            FieldValue::Quat(Quat::from_xyzw(*x as f32, *y as f32, *z as f32, *w as f32))
-        }
-        (PropertyValue::Text(v), _) => FieldValue::String(v.clone()),
-        (PropertyValue::Number(v), _) => FieldValue::F64(*v),
-        (PropertyValue::Bool(v), _) => FieldValue::Bool(*v),
-        (PropertyValue::Color(v), _) => FieldValue::String(v.clone()),
-        (PropertyValue::Vec2([x, y]), _) => FieldValue::Vec2(CoreVec2::new(*x as f32, *y as f32)),
-        (PropertyValue::Vec3([x, y, z]), _) => {
-            FieldValue::Vec3(CoreVec3::new(*x as f32, *y as f32, *z as f32))
-        }
-        (PropertyValue::Vec4([x, y, z, w]), _) => {
-            FieldValue::Quat(Quat::from_xyzw(*x as f32, *y as f32, *z as f32, *w as f32))
-        }
-        (PropertyValue::Quat([x, y, z, w]), _) => {
-            FieldValue::Quat(Quat::from_xyzw(*x as f32, *y as f32, *z as f32, *w as f32))
-        }
     }
 }
 
