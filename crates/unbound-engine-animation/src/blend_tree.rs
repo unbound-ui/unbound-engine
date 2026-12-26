@@ -859,7 +859,9 @@ pub fn blend_clips_weighted_into(
 ) {
     out.clear();
     if weights.is_empty() {
-        out.extend(skeleton.joints().iter().map(|j| j.default_local));
+        for joint in skeleton.joints() {
+            out.push(joint.default_local);
+        }
         return;
     }
 
@@ -881,7 +883,9 @@ pub fn blend_clips_weighted_into(
     }
 
     if active_count == 0 || !total_weight.is_finite() || total_weight <= 1e-12 {
-        out.extend(skeleton.joints().iter().map(|j| j.default_local));
+        for joint in skeleton.joints() {
+            out.push(joint.default_local);
+        }
         return;
     }
 

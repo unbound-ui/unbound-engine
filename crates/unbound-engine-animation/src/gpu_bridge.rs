@@ -408,7 +408,8 @@ impl SkinningBatch {
     ) -> Result<usize, AnimationError> {
         self.clear();
         self.entity_scratch.clear();
-        self.entity_scratch.extend_from_slice(world.query_entities_cached::<&AnimatedSkeleton>());
+        let entities = world.query_entities_cached::<&AnimatedSkeleton>();
+        self.entity_scratch.extend_from_slice(entities);
         for idx in 0..self.entity_scratch.len() {
             let entity = self.entity_scratch[idx];
             let root_world = resolve_world_matrix(world, entity);

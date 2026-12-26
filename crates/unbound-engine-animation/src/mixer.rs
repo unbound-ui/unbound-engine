@@ -1053,12 +1053,14 @@ impl PoseEvalScratch {
 
     #[cfg(test)]
     pub(crate) fn buffer_ptrs_and_caps(&self) -> [(usize, usize); 4] {
-        [
-            (self.reference.as_ptr() as usize, self.reference.capacity()),
-            (self.result.as_ptr() as usize, self.result.capacity()),
-            (self.layer_pose.as_ptr() as usize, self.layer_pose.capacity()),
-            (self.slot_scratch.as_ptr() as usize, self.slot_scratch.capacity()),
-        ]
+        let r0 = (self.reference.as_ptr() as usize, self.reference.capacity());
+        let r1 = (self.result.as_ptr() as usize, self.result.capacity());
+        let r2 = (self.layer_pose.as_ptr() as usize, self.layer_pose.capacity());
+        let r3 = (
+            self.slot_scratch.as_ptr() as usize,
+            self.slot_scratch.capacity(),
+        );
+        [r0, r1, r2, r3]
     }
 }
 
@@ -1075,7 +1077,9 @@ fn evaluate_layers_into_scratch(
     scratch: &mut PoseEvalScratch,
 ) {
     scratch.reference.clear();
-    scratch.reference.extend(skeleton.joints().iter().map(|j| j.default_local));
+    for joint in skeleton.joints() {
+        scratch.reference.push(joint.default_local);
+    }
     scratch.result.clear();
     scratch.result.extend_from_slice(&scratch.reference);
 
@@ -1091,7 +1095,8 @@ fn evaluate_layers_into_scratch(
         ) else {
             continue;
         };
-        let layer_w = sanitize_weight(sanitize_weight(layer.weight) * sanitize_weight(coverage));
+        let raw_layer_w = sanitize_weight(layer.weight) * sanitize_weight(coverage);
+        let layer_w = sanitize_weight(raw_layer_w);
         if layer_w <= 1e-6 {
             continue;
         }
@@ -1781,24 +1786,19 @@ mod tests {
 
         let mut player = AnimationPlayer::new(vec![clip_a, clip_b]);
         let add_layer = player.add_additive_layer("upper_add", 0.5, Some(upper_mask));
-        assert!(player.play(0, 0, PlaybackMode::Loop, 1.0).is_ok());
-        assert!(player.crossfade(0, 1, 2.0, PlaybackMode::Loop, 1.0).is_ok());
-        assert!(player.play(add_layer, 1, PlaybackMode::Loop, 1.0).is_ok());
+        let r_play = player.play(0, 0, PlaybackMode::Loop, 1.0);
+        assert!(r_play.is_ok());
+        let r_fade = player.crossfade(0, 1, 2.0, PlaybackMode::Loop, 1.0);
+        assert!(r_fade.is_ok());
+        let r_add = player.play(add_layer, 1, PlaybackMode::Loop, 1.0);
+        assert!(r_add.is_ok());
 
         let mut pose = SkeletonPose::from_skeleton(&skeleton);
         let mut events = Vec::with_capacity(4);
-        assert!(
-            player
-                .step_fixed_into(
-                    1.0 / 60.0,
-                    &skeleton,
-                    &mut pose,
-                    Mat4::IDENTITY,
-                    None,
-                    &mut events,
-                )
-                .is_ok()
-        );
+        let dt = 1.0 / 60.0;
+        let root = Mat4::IDENTITY;
+        let r_warm = player.step_fixed_into(dt, &skeleton, &mut pose, root, None, &mut events);
+        assert!(r_warm.is_ok());
         let warmed = player.scratch.buffer_ptrs_and_caps();
         for &(_, cap) in &warmed {
             assert!(cap >= skeleton.joint_count());
@@ -1806,18 +1806,8 @@ mod tests {
 
         let mut out_pose = Vec::with_capacity(skeleton.joint_count());
         for _ in 0..90 {
-            assert!(
-                player
-                    .step_fixed_into(
-                        1.0 / 60.0,
-                        &skeleton,
-                        &mut pose,
-                        Mat4::IDENTITY,
-                        None,
-                        &mut events,
-                    )
-                    .is_ok()
-            );
+            let r_step = player.step_fixed_into(dt, &skeleton, &mut pose, root, None, &mut events);
+            assert!(r_step.is_ok());
             let expected = player.evaluate_local_poses(&skeleton);
             player.evaluate_local_poses_into(&skeleton, &mut out_pose);
             assert_eq!(out_pose.len(), expected.len());

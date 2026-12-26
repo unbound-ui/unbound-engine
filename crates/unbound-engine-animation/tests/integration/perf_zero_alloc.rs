@@ -69,7 +69,8 @@ fn make_motion_clip(name: &str, duration: f32, x0: f32, x1: f32, yaw1: f32) -> A
     );
     channels.insert(2, arm_ch);
 
-    let mut clip = AnimationClip::new(name, duration, channels).expect("valid clip");
+    let clip_res = AnimationClip::new(name, duration, channels);
+    let mut clip = clip_res.expect("valid clip");
     clip.add_event(AnimationEventMarker::new(duration * 0.25, "step_l"));
     clip.add_event(AnimationEventMarker::new(duration * 0.75, "step_r"));
     clip
@@ -255,7 +256,7 @@ fn state_machine_compiled_index_invalidation_and_bit_exact_hash() {
                 .with_crossfade(0.1)
                 .with_exit_time(0.2),
         );
-    let t3 = sm.step(0.15).expect("attack -> recover after dynamic rule");
+    let t3 = sm.step(0.15).expect("attack -> recover");
     assert_eq!(t3.to.as_str(), "recover");
 
     let mut sm_a = AnimStateMachine::new();
@@ -293,10 +294,12 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
     ];
 
     let mut player = AnimationPlayer::new(clips);
-    let upper_mask = BoneMask::from_subtree(&skeleton, "spine").expect("valid mask");
+    let mask_res = BoneMask::from_subtree(&skeleton, "spine");
+    let upper_mask = mask_res.expect("valid mask");
     let _ = player.add_additive_layer("upper_add", 0.35, Some(upper_mask));
     player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play");
-    player.play(1, 1, PlaybackMode::Loop, 1.0).expect("play additive");
+    let r_add = player.play(1, 1, PlaybackMode::Loop, 1.0);
+    r_add.expect("play additive");
 
     let mut sm = AnimStateMachine::new();
     sm.add_state(AnimStateNode::new("idle", 0).with_duration(1.0))
@@ -356,7 +359,8 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
     let hash_after_run1 = animation_world_state_hash_blake3(app.world());
     let runtime_hash_after_run1 = animation_runtime_state_hash(app.world());
 
-    restore_animation_world_snapshot_blob(app.world_mut(), &snapshot).expect("restore snapshot");
+    let r_restore = restore_animation_world_snapshot_blob(app.world_mut(), &snapshot);
+    r_restore.expect("restore snapshot");
     assert_eq!(animation_world_state_hash_blake3(app.world()), hash_at_snap);
     assert_eq!(animation_runtime_state_hash(app.world()), runtime_hash_at_snap);
 
@@ -382,10 +386,10 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
             pose,
             ..
         } = &mut *anim;
+        let root = Mat4::IDENTITY;
         for _ in 0..20 {
-            let _ = player
-                .step_fixed_into(dt, skeleton, pose, Mat4::IDENTITY, None, &mut events_buf)
-                .expect("step_fixed_into");
+            let r = player.step_fixed_into(dt, skeleton, pose, root, None, &mut events_buf);
+            let _ = r.expect("step_fixed_into");
         }
     }
     assert_eq!(events_buf.as_ptr() as usize, ev_ptr);
@@ -405,9 +409,9 @@ fn skinning_batch_extract_from_world_cached_matches_sorted_bit_exact() {
 
     for i in 0..4 {
         let mut player = AnimationPlayer::new(clips.clone());
-        player
-            .play(0, 0, PlaybackMode::Loop, 1.0 + i as f32 * 0.2)
-            .expect("play");
+        let speed = 1.0 + i as f32 * 0.2;
+        let r = player.play(0, 0, PlaybackMode::Loop, speed);
+        r.expect("play");
         app.world_mut().spawn((
             Transform::from_translation(Vec3::new(i as f32 * 2.0, 0.0, 0.0)),
             AnimatedSkeleton::new(skeleton.clone(), player),
@@ -423,21 +427,18 @@ fn skinning_batch_extract_from_world_cached_matches_sorted_bit_exact() {
     let mut batch_sorted = SkinningBatch::new();
     let mut batch_cached = SkinningBatch::new();
 
-    let count_sorted = batch_sorted
-        .extract_from_world(app.world(), &default_cfg)
-        .expect("extract_from_world");
-    let count_cached = batch_cached
-        .extract_from_world_cached(app.world_mut(), &default_cfg)
-        .expect("extract_from_world_cached");
+    let r_sorted = batch_sorted.extract_from_world(app.world(), &default_cfg);
+    let count_sorted = r_sorted.expect("extract_from_world");
+    let r_cached = batch_cached.extract_from_world_cached(app.world_mut(), &default_cfg);
+    let count_cached = r_cached.expect("extract_from_world_cached");
 
     assert_eq!(count_sorted, 4);
     assert_eq!(count_cached, count_sorted);
     assert_eq!(batch_cached, batch_sorted);
     assert_eq!(batch_cached.as_ssbo_bytes(), batch_sorted.as_ssbo_bytes());
 
-    let count_cached_2 = batch_cached
-        .extract_from_world_cached(app.world_mut(), &default_cfg)
-        .expect("extract_from_world_cached 2");
+    let r_cached_2 = batch_cached.extract_from_world_cached(app.world_mut(), &default_cfg);
+    let count_cached_2 = r_cached_2.expect("extract_from_world_cached 2");
     assert_eq!(count_cached_2, 4);
     assert_eq!(batch_cached.as_ssbo_bytes(), batch_sorted.as_ssbo_bytes());
 }

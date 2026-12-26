@@ -1123,7 +1123,8 @@ impl AnimStateMachine {
             {
                 continue;
             }
-            if crule.conditions.iter().all(|c| c.evaluate(&self.compiled.param_values)) {
+            let params = &self.compiled.param_values;
+            if crule.conditions.iter().all(|c| c.evaluate(params)) {
                 chosen = Some((crule.rule_index, crule.to));
                 break;
             }
