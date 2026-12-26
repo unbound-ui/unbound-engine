@@ -56,6 +56,8 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::StressExecutionFailed { report, .. }
         | HubError::PackageFailed { report, .. }
         | HubError::PackageTampered { report, .. }
+        | HubError::NavBakeFailed { report, .. }
+        | HubError::NavVerifyFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())

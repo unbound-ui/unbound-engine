@@ -25,6 +25,8 @@ use crate::{EXIT_OK, EXIT_SCAFFOLD_FAILED};
 
 pub const MAX_TARGET_PATH_BYTES: usize = 4096;
 
+pub const STARTER_RUST_TOOLCHAIN_TOML: &str = "[toolchain]\nchannel = \"nightly\"\ncomponents = [\"rustfmt\", \"clippy\"]\nprofile = \"minimal\"\n";
+
 const SMOKE_REPLAY_SEED: u64 = 0x554E_424F_554E_4401;
 
 const STARTER_TICK_HZ: u32 = 60;
@@ -580,6 +582,10 @@ fn build_scaffold_files(
     files.insert(
         String::from("Cargo.toml"),
         build_starter_cargo_toml(&crate_ident).into_bytes(),
+    );
+    files.insert(
+        String::from("rust-toolchain.toml"),
+        STARTER_RUST_TOOLCHAIN_TOML.as_bytes().to_vec(),
     );
     files.insert(
         String::from("src/lib.rs"),
@@ -1285,11 +1291,14 @@ fn serialize_failure(target_display: &str, message: &str) -> ScaffoldFailure {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use unbound_engine_input::ReplayFile;
 
     use super::{
-        SMOKE_REPLAY_SEED, SMOKE_REPLAY_TICKS, STARTER_TICK_HZ, ScaffoldTemplate,
-        build_starter_smoke_replay, rust_crate_ident,
+        SMOKE_REPLAY_SEED, SMOKE_REPLAY_TICKS, STARTER_RUST_TOOLCHAIN_TOML, STARTER_TICK_HZ,
+        ScaffoldOptions, ScaffoldTemplate, build_starter_smoke_replay, rust_crate_ident,
+        scaffold_project,
     };
 
     #[test]
@@ -1313,5 +1322,53 @@ mod tests {
         assert_eq!(replay.final_tick, SMOKE_REPLAY_TICKS - 1);
         assert_eq!(replay.checkpoints.len(), 1);
         assert!(replay.final_layered_hash.is_some());
+    }
+
+    #[test]
+    fn scaffold_generates_valid_rust_toolchain_toml() {
+        let base = std::env::temp_dir().join(format!(
+            "unbound_engine_hub_scaffold_toolchain_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let dry_target = base.join("dry-game");
+        let dry_options = ScaffoldOptions {
+            project_name: Some(String::from("dry-game")),
+            template: ScaffoldTemplate::Minimal,
+            dry_run: true,
+        };
+        let dry_report = scaffold_project(&dry_target, &dry_options).expect("dry-run scaffold");
+        assert!(
+            dry_report
+                .created_files
+                .iter()
+                .any(|rel| rel == "rust-toolchain.toml")
+        );
+        assert!(!dry_target.join("rust-toolchain.toml").exists());
+
+        let live_target = base.join("live-game");
+        let live_options = ScaffoldOptions {
+            project_name: Some(String::from("live-game")),
+            template: ScaffoldTemplate::Minimal,
+            dry_run: false,
+        };
+        let live_report = scaffold_project(&live_target, &live_options).expect("live scaffold");
+        assert!(
+            live_report
+                .created_files
+                .iter()
+                .any(|rel| rel == "rust-toolchain.toml")
+        );
+
+        let toolchain_path = live_target.join("rust-toolchain.toml");
+        assert!(toolchain_path.is_file());
+        let content = fs::read_to_string(&toolchain_path).expect("read rust-toolchain.toml");
+        assert_eq!(content, STARTER_RUST_TOOLCHAIN_TOML);
+        assert!(content.contains("[toolchain]"));
+        assert!(content.contains("channel = \"nightly\""));
+        assert!(content.contains("components = [\"rustfmt\", \"clippy\"]"));
+        assert!(content.contains("profile = \"minimal\""));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

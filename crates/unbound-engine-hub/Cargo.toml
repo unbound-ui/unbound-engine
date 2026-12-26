@@ -7,6 +7,7 @@ edition.workspace = true
 unbound-engine-assets = { workspace = true }
 unbound-engine-core = { workspace = true }
 unbound-engine-input = { workspace = true }
+unbound-engine-nav = { workspace = true }
 
 [lints]
 workspace = true
