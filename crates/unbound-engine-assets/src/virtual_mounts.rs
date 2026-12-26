@@ -292,7 +292,10 @@ impl MountConflictReport {
             .iter()
             .filter(|entry| {
                 entry.winner.mount_id == mount_id
-                    || entry.shadowed.iter().any(|layer| layer.mount_id == mount_id)
+                    || entry
+                        .shadowed
+                        .iter()
+                        .any(|layer| layer.mount_id == mount_id)
             })
             .collect()
     }

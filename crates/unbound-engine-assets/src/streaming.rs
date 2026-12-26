@@ -443,10 +443,7 @@ impl MemoryBudgetManager {
 
     #[must_use]
     pub fn eviction_order(&self) -> Vec<AssetUid> {
-        self.lru_unpinned
-            .iter()
-            .map(|&(_tick, uid)| uid)
-            .collect()
+        self.lru_unpinned.iter().map(|&(_tick, uid)| uid).collect()
     }
 
     #[must_use]
@@ -1051,10 +1048,7 @@ impl AssetStreamingScheduler {
 
     #[must_use]
     pub fn eviction_order(&self) -> Vec<AssetUid> {
-        self.lru_unpinned
-            .iter()
-            .map(|&(_tick, uid)| uid)
-            .collect()
+        self.lru_unpinned.iter().map(|&(_tick, uid)| uid).collect()
     }
 
     #[must_use]

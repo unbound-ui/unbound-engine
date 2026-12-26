@@ -619,7 +619,9 @@ fn e5_vfs_base_dlc_mod_three_tier_override_conflict_report_and_clean_unmount_fal
     assert_eq!(resolved_rules.mount_id, "mod_tie");
     assert_eq!(resolved_rules.bytes, b"mod-tie-rules");
 
-    let resolved_slang = stack.read_resolved("shaders/pbr_main.slang").expect("slang");
+    let resolved_slang = stack
+        .read_resolved("shaders/pbr_main.slang")
+        .expect("slang");
     assert_eq!(resolved_slang.mount_id, "mod_a");
     assert_eq!(resolved_slang.bytes, b"mod-a-slang");
     assert!(is_slang_shader_path(&resolved_slang.path));
@@ -639,7 +641,10 @@ fn e5_vfs_base_dlc_mod_three_tier_override_conflict_report_and_clean_unmount_fal
         .resolve_layer_chain("config/rules.ron")
         .expect("layer chain");
     let chain_ids: Vec<&str> = chain.iter().map(|o| o.mount_id.as_str()).collect();
-    assert_eq!(chain_ids, vec!["mod_tie", "mod_b", "mod_a", "dlc_01", "base"]);
+    assert_eq!(
+        chain_ids,
+        vec!["mod_tie", "mod_b", "mod_a", "dlc_01", "base"]
+    );
 
     let report = stack.detect_conflicts();
     assert_eq!(report.conflicts.len(), 3);
@@ -657,7 +662,10 @@ fn e5_vfs_base_dlc_mod_three_tier_override_conflict_report_and_clean_unmount_fal
     let rules_conflict = report
         .conflicts_for_path("config/rules.ron")
         .expect("rules conflict");
-    assert_eq!(rules_conflict.kind, AssetConflictKind::SamePriorityModConflict);
+    assert_eq!(
+        rules_conflict.kind,
+        AssetConflictKind::SamePriorityModConflict
+    );
     assert_eq!(
         rules_conflict.same_priority_contenders,
         vec![String::from("mod_tie"), String::from("mod_b")]
@@ -710,7 +718,11 @@ fn e5_vfs_base_dlc_mod_three_tier_override_conflict_report_and_clean_unmount_fal
     );
 
     assert!(stack.unmount("dlc_01").is_some());
-    assert!(!stack.contains("dlc/campaign.scene.ron").expect("dlc removed"));
+    assert!(
+        !stack
+            .contains("dlc/campaign.scene.ron")
+            .expect("dlc removed")
+    );
     assert_eq!(
         stack.read_resolved("config/rules.ron").expect("base").bytes,
         b"base-rules"

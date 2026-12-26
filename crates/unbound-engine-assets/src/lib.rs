@@ -64,9 +64,9 @@ pub use vfs::{
 };
 pub use virtual_mounts::{
     AssetConflictKind, AssetConflictRecord, DirectoryMount, MOUNT_PRIORITY_BASE,
-    MOUNT_PRIORITY_DLC, MOUNT_PRIORITY_MOD, MOUNT_PRIORITY_PATCH, MemoryMount,
-    MountConflictReport, MountDescriptor, MountLayerOrigin, MountLayerTier, ResolvedVirtualFile,
-    ShipVfsMount, VirtualDirEntry, VirtualFileEntry, VirtualMountBackend, VirtualMountStack,
+    MOUNT_PRIORITY_DLC, MOUNT_PRIORITY_MOD, MOUNT_PRIORITY_PATCH, MemoryMount, MountConflictReport,
+    MountDescriptor, MountLayerOrigin, MountLayerTier, ResolvedVirtualFile, ShipVfsMount,
+    VirtualDirEntry, VirtualFileEntry, VirtualMountBackend, VirtualMountStack,
     normalize_virtual_dir_path, normalize_virtual_path,
 };
 
