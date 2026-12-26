@@ -20,7 +20,6 @@ pub mod shadow_cascades;
 pub mod shake;
 pub mod visibility;
 
-use unbound_3d_core::{CameraState, LightingConfig, MeshData};
 use unbound_gpu::ViewportId;
 
 pub use batching::{
@@ -60,7 +59,9 @@ pub use shadow_cascades::{
 };
 pub use shake::{CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig};
 pub use unbound_3d_core::{
-    Aabb, BoundsMode, CameraProjection, Mat3x4, MaterialHandle, RenderLayerMask, SkinVertex, UpAxis,
+    Aabb, BoundsMode, CameraProjection, CameraState, CullMode, FrontFace, LightingConfig, Mat3x4,
+    MaterialHandle, MeshData, PbrMaterial, PbrVertex, RenderLayerMask, RenderQualityTier,
+    SkinVertex, Submesh, UpAxis,
 };
 pub use unbound_3d_host::{
     DEFAULT_PBR_STRATEGY_NAME, DefaultPbrStrategy, HostDiagnosticsSnapshot, HostSceneSnapshot,
@@ -73,10 +74,15 @@ pub use unbound_3d_pipelines::{
 };
 pub use unbound_3d_render::{
     BindlessBufferHandle, BindlessResourcePool, BindlessSamplerHandle, BindlessTextureHandle,
-    CullingDiagnostics, GroundGridConfig, ImageBarrierDesc, LineVertex, Mat4Array, MeshId,
-    OutputColorContract, RenderDiagnosticsSnapshot, RenderPassDiagnostics, RenderPassStatus,
-    RenderResourceDiagnostics, RenderStrategy, SceneInstance, StrategyFrameInput,
-    StrategyFramePlan, TextureRgba8,
+    BlendState, CanvasDesc, CanvasDimension, CanvasExtent, CanvasFormat, CanvasId, CanvasLifetime,
+    CanvasUsage, ColorAttachmentDesc, CullingDiagnostics, DepthState, DepthStencilAttachmentDesc,
+    DrawCommand, DrawPrimitive, GraphicsPipelineDesc, GroundGridConfig, ImageBarrierDesc,
+    LineVertex, LoadOp, Mat4Array, MeshId, OutputColorContract, PassCommand, PassDesc, PassKind,
+    PassResourceAccess, PassResourceBinding, PolygonMode, PrimitiveTopology,
+    RenderDiagnosticsSnapshot, RenderPassDiagnostics, RenderPassStatus, RenderResourceDiagnostics,
+    RenderResult, RenderStrategy, SceneInstance, ShaderModuleDesc, ShaderPipelineDesc,
+    ShaderReflectionDesc, ShaderStage, StencilState, StoreOp, StrategyFrameInput,
+    StrategyFramePlan, TextureRgba8, VertexInputLayout,
 };
 pub use visibility::{RenderLayer, RenderVisibility, VisibilityPolicy};
 

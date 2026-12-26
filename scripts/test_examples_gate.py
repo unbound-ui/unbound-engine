@@ -69,6 +69,8 @@ class ExamplesGateTests(unittest.TestCase):
         names = [item["name"] for item in payload["discovered_examples"]]
         self.assertIn("diorama_slice", names)
         self.assertIn("swarm_slice", names)
+        self.assertIn("minimal_pbr_scene", names)
+        self.assertIn("stylized_render_strategy", names)
         self.assertLessEqual(payload["discovered_count"], check_examples_gate.MAX_GOLDEN_EXAMPLES)
 
     def test_rejects_more_than_max_golden_examples(self) -> None:
