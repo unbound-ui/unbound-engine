@@ -433,6 +433,15 @@ impl JointConstraintSet {
             ) else {
                 continue;
             };
+            let inv_m_a = physics.body_inv_mass(entity_a).unwrap_or(0.0);
+            let inv_m_b = physics.body_inv_mass(entity_b).unwrap_or(0.0);
+            let total_inv_m = inv_m_a + inv_m_b;
+            if !total_inv_m.is_finite() || total_inv_m <= 1.0e-12 {
+                continue;
+            }
+            let m_eff = 1.0 / total_inv_m;
+            let i_eff = (m_eff * 0.2).max(1.0e-4);
+
             let vel_a = physics.body_linear_velocity(entity_a).unwrap_or(Vec3::ZERO);
             let vel_b = physics.body_linear_velocity(entity_b).unwrap_or(Vec3::ZERO);
             let ang_a = physics
@@ -455,7 +464,9 @@ impl JointConstraintSet {
                     let world_b = tf_b.translation + tf_b.rotation * *local_anchor2;
                     let error = world_b - world_a;
                     let rel_vel = vel_b - vel_a;
-                    let impulse = (error * *stiffness + rel_vel * *damping) * dt;
+                    let beta = stabilized_gain(*stiffness, dt, 0.45);
+                    let damp = stabilized_gain(*damping, dt, 0.9);
+                    let impulse = (error * (beta / dt) + rel_vel * damp) * m_eff;
                     let _ = physics.apply_impulse(entity_a, impulse);
                     let _ = physics.apply_impulse(entity_b, -impulse);
 
@@ -467,7 +478,9 @@ impl JointConstraintSet {
                     }
                     let rot_error = Vec3::new(rot_delta.x, rot_delta.y, rot_delta.z) * 2.0;
                     let rel_ang = ang_b - ang_a;
-                    let ang_impulse = (rot_error * (*stiffness * 0.25) + rel_ang * *damping) * dt;
+                    let rot_beta = stabilized_gain(*stiffness, dt, 0.35);
+                    let rot_damp = stabilized_gain(*damping, dt, 0.85);
+                    let ang_impulse = (rot_error * (rot_beta / dt) + rel_ang * rot_damp) * i_eff;
                     let _ = physics.apply_torque_impulse(entity_a, ang_impulse);
                     let _ = physics.apply_torque_impulse(entity_b, -ang_impulse);
                 }
@@ -487,7 +500,9 @@ impl JointConstraintSet {
                     let world_b = tf_b.translation + tf_b.rotation * *local_anchor2;
                     let error = world_b - world_a;
                     let rel_vel = vel_b - vel_a;
-                    let impulse = (error * *stiffness + rel_vel * *damping) * dt;
+                    let beta = stabilized_gain(*stiffness, dt, 0.45);
+                    let damp = stabilized_gain(*damping, dt, 0.9);
+                    let impulse = (error * (beta / dt) + rel_vel * damp) * m_eff;
                     let _ = physics.apply_impulse(entity_a, impulse);
                     let _ = physics.apply_impulse(entity_b, -impulse);
 
@@ -496,7 +511,8 @@ impl JointConstraintSet {
                     let rel_ang = ang_b - ang_a;
                     let axial_ang = world_axis * rel_ang.dot(world_axis);
                     let perp_ang = rel_ang - axial_ang;
-                    let perp_damp = perp_ang * (*damping * dt);
+                    let perp_gain = stabilized_gain(*damping, dt, 0.85);
+                    let perp_damp = perp_ang * (perp_gain * i_eff);
                     let _ = physics.apply_torque_impulse(entity_a, perp_damp);
                     let _ = physics.apply_torque_impulse(entity_b, -perp_damp);
 
@@ -505,17 +521,21 @@ impl JointConstraintSet {
                     let current_ang_speed = rel_ang.dot(world_axis);
 
                     if let Some(lim) = limits {
+                        let lim_beta = stabilized_gain(*stiffness, dt, 0.35);
+                        let lim_damp = stabilized_gain(*damping, dt, 0.85);
                         if current_angle < lim.min {
                             let excess = lim.min - current_angle;
-                            let corr =
-                                (excess * *stiffness - current_ang_speed.min(0.0) * *damping) * dt;
+                            let corr = (excess * (lim_beta / dt)
+                                - current_ang_speed.min(0.0) * lim_damp)
+                                * i_eff;
                             let torque = world_axis * corr;
                             let _ = physics.apply_torque_impulse(entity_a, -torque);
                             let _ = physics.apply_torque_impulse(entity_b, torque);
                         } else if current_angle > lim.max {
                             let excess = current_angle - lim.max;
-                            let corr =
-                                (excess * *stiffness + current_ang_speed.max(0.0) * *damping) * dt;
+                            let corr = (excess * (lim_beta / dt)
+                                + current_ang_speed.max(0.0) * lim_damp)
+                                * i_eff;
                             let torque = world_axis * corr;
                             let _ = physics.apply_torque_impulse(entity_a, torque);
                             let _ = physics.apply_torque_impulse(entity_b, -torque);
@@ -523,18 +543,23 @@ impl JointConstraintSet {
                     }
 
                     if let Some(mot) = motor {
-                        let raw_torque = if let Some(target_pos) = mot.target_position {
-                            (target_pos - current_angle) * mot.stiffness
-                                - current_ang_speed * mot.damping
+                        let raw_delta_w = if let Some(target_pos) = mot.target_position {
+                            let pos_gain = stabilized_gain(mot.stiffness, dt, 0.35);
+                            let vel_gain = stabilized_gain(mot.damping, dt, 0.85);
+                            (target_pos - current_angle) * (pos_gain / dt)
+                                - current_ang_speed * vel_gain
                         } else {
-                            (mot.target_velocity - current_ang_speed) * mot.damping
+                            let vel_gain = stabilized_gain(mot.damping, dt, 0.85);
+                            (mot.target_velocity - current_ang_speed) * vel_gain
                         };
-                        let clamped_torque = if let Some(max_f) = mot.max_force {
-                            raw_torque.clamp(-max_f, max_f)
+                        let raw_impulse = raw_delta_w * i_eff;
+                        let clamped_impulse = if let Some(max_f) = mot.max_force {
+                            let max_imp = max_f * dt;
+                            raw_impulse.clamp(-max_imp, max_imp)
                         } else {
-                            raw_torque
+                            raw_impulse
                         };
-                        let motor_impulse = world_axis * (clamped_torque * dt);
+                        let motor_impulse = world_axis * clamped_impulse;
                         let _ = physics.apply_torque_impulse(entity_a, -motor_impulse);
                         let _ = physics.apply_torque_impulse(entity_b, motor_impulse);
                     }
@@ -557,13 +582,26 @@ impl JointConstraintSet {
                     let dir = delta / dist;
                     let stretch = dist - *rest_length;
                     let rel_speed = (vel_b - vel_a).dot(dir);
-                    let force_mag = stretch * *stiffness + rel_speed * *damping;
-                    let impulse = dir * (force_mag * dt);
+                    let max_spring_imp = m_eff * (stretch.abs() / dt) * 0.45;
+                    let spring_imp =
+                        (stretch * *stiffness * dt).clamp(-max_spring_imp, max_spring_imp);
+                    let max_damp_imp = m_eff * rel_speed.abs() * 0.9;
+                    let damp_imp = (rel_speed * *damping * dt).clamp(-max_damp_imp, max_damp_imp);
+                    let impulse = dir * (spring_imp + damp_imp);
                     let _ = physics.apply_impulse(entity_a, impulse);
                     let _ = physics.apply_impulse(entity_b, -impulse);
                 }
             }
         }
+    }
+}
+
+fn stabilized_gain(coeff: f32, dt: f32, max_gain: f32) -> f32 {
+    let raw = coeff * dt;
+    if !raw.is_finite() || raw <= 0.0 {
+        0.0
+    } else {
+        (raw / (1.0 + raw)).clamp(0.0, max_gain)
     }
 }
 

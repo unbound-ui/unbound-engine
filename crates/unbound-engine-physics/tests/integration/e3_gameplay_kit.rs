@@ -730,7 +730,7 @@ mod e4_time_machine_ccd_materials_joints {
                 .with_collision_groups(CollisionGroups::sensor(CollisionLayer::DYNAMIC_PROP)),
         ));
         let ball = ecs.spawn((
-            Transform::from_xyz(0.0, 4.0, 0.0),
+            Transform::from_xyz(0.0, 6.0, 0.0),
             RigidBody::dynamic(),
             Collider::ball(0.4)
                 .with_restitution(0.55)
@@ -939,6 +939,7 @@ mod e4_time_machine_ccd_materials_joints {
                 .with_collision_groups(CollisionGroups::projectile(CollisionLayer::ENVIRONMENT)),
         ));
         physics.sync_from_ecs(&mut ecs, &mut dirty);
+        let _ = physics.step(dt);
 
         let env_filter = QueryFilterConfig::default().with_layers(CollisionLayer::ENVIRONMENT);
 

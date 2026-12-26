@@ -285,6 +285,14 @@ impl PhysicsWorld {
     }
 
     #[must_use]
+    pub fn body_inv_mass(&self, entity: Entity) -> Option<f32> {
+        let bits = entity.to_bits().get();
+        let handle = self.state.entity_to_body.get(&bits)?;
+        let body = self.state.bodies.get(*handle)?;
+        Some(if body.is_dynamic() { body.inv_mass() } else { 0.0 })
+    }
+
+    #[must_use]
     pub fn is_body_sleeping(&self, entity: Entity) -> Option<bool> {
         let bits = entity.to_bits().get();
         let handle = self.state.entity_to_body.get(&bits)?;
