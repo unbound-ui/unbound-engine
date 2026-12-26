@@ -1,5 +1,6 @@
 pub mod anchor_layout;
 pub mod arbiter;
+pub mod dialogue;
 pub mod floating_text;
 pub mod hud;
 pub mod i18n;
@@ -9,6 +10,7 @@ pub mod minimap;
 pub mod nav_bridge;
 pub mod projection;
 pub mod prompt_glyph;
+pub mod quest;
 pub mod runtime;
 pub mod stack;
 pub mod time_machine;
@@ -24,6 +26,13 @@ pub use anchor_layout::{
 pub use arbiter::{
     FrameInputSignals, HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter,
     UiInputArbiterSnapshot, ViewportPassthroughScope,
+};
+pub use dialogue::{
+    ActiveDialogueCursor, ChoiceLockPolicy, ChoiceOptionDef, DIALOGUE_SNAPSHOT_MAGIC,
+    DIALOGUE_SNAPSHOT_VERSION, DIALOGUE_TIME_MACHINE_PARTICIPANT_NAME, DialogueEndReason,
+    DialogueGraphDef, DialogueInputEvent, DialogueNodeDef, DialogueRuntime, DialogueStepOutcome,
+    DialogueView, MAX_AUTO_ADVANCE_STEPS, NARRATIVE_SNAPSHOT_MAGIC, NARRATIVE_SNAPSHOT_VERSION,
+    NARRATIVE_TIME_MACHINE_PARTICIPANT_NAME, NarrativeRuntime, ResolvedChoiceOption,
 };
 pub use floating_text::{
     DEFAULT_FLOATING_TEXT_CAPACITY, DEFAULT_FLOATING_TEXT_LIFETIME_SECS,
@@ -69,6 +78,15 @@ pub use prompt_glyph::{
     ActivePromptGlyphSnapshot, ActivePromptGlyphState, DEFAULT_FALLBACK_GLYPH_ICON_ID,
     PromptGlyphIconKind, PromptGlyphResolutionKind, PromptGlyphSlot, PromptGlyphSpec,
     PromptGlyphStyleTable, ResolvedPromptGlyph,
+};
+pub use quest::{
+    ActionExpr, CmpOp, ConditionExpr, DEFAULT_COMMAND_BUFFER_CAPACITY, MAX_ACTIONS_PER_STEP,
+    MAX_EXPR_DEPTH, MAX_QUEST_TRANSITIONS_PER_TICK, NARRATIVE_SCHEMA_VERSION,
+    NarrativeCommandBuffer, NarrativeError, NarrativeEvalContext, NarrativeValue,
+    QUEST_SNAPSHOT_MAGIC, QUEST_SNAPSHOT_VERSION, QUEST_TIME_MACHINE_PARTICIPANT_NAME,
+    QuestGraphDef, QuestInstanceState, QuestObjectiveDef, QuestOutcome, QuestRuntime,
+    QuestStageDef, QuestStageKind, QuestStatus, QuestTransitionDef, ResolvedObjectiveView,
+    ResolvedQuestView, validate_identifier, validate_loc_key,
 };
 pub use runtime::{
     UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime,
