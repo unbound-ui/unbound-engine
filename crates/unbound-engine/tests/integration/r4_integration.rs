@@ -1,5 +1,5 @@
 use unbound_engine::assets::ComponentRegistry;
-use unbound_engine::core::{DirtyDomain, EngineApp, PieParticipant};
+use unbound_engine::core::{DirtyDomain, DirtyTracker, EngineApp, Entity, PieParticipant};
 use unbound_engine::render::{
     DebugWireframeQueue, HiZPyramidSettings, SH9_VOLUME_FLAG_ENABLED,
     SH9_VOLUME_FLAG_WRAP_FALLBACK_SKY, SceneSnapshotSettings, Sh9IrradianceVolume,
@@ -28,9 +28,9 @@ fn sample_sh9_volume(priority: i32) -> Sh9VolumeDescInput {
     }
 }
 
-fn spawn_r4_scene_components(app: &mut EngineApp) {
+fn spawn_r4_scene_components(app: &mut EngineApp) -> [Entity; 6] {
     let taa = app.world_mut().spawn((TaaSettings::default()
-        .with_jitter_period(TaaJitterPeriod::Halton16)
+        .with_jitter_period(TaaJitterPeriod::Period16)
         .with_history_blend_max(0.92),));
     let hiz = app
         .world_mut()
@@ -46,9 +46,11 @@ fn spawn_r4_scene_components(app: &mut EngineApp) {
         .spawn((SceneSnapshotSettings::half_resolution().with_depth_snapshot(true),));
     let sky = app.world_mut().spawn((SkyAtmosphereComponent::default(),));
 
-    for entity in [taa, hiz, ssr, sh9, snapshot, sky] {
+    let entities = [taa, hiz, ssr, sh9, snapshot, sky];
+    for entity in entities {
         app.dirty_mut().mark(DirtyDomain::Render, entity);
     }
+    entities
 }
 
 #[test]
@@ -110,18 +112,21 @@ fn r4_pie_roundtrip_normal_and_panic_rollback_zero_leak_with_viewport_bridge() {
     let _editor_ent = editing_app.world_mut().spawn((EntityName::new("R4Stage"),));
 
     let mut r4_world = EngineApp::new();
-    spawn_r4_scene_components(&mut r4_world);
+    let r4_entities = spawn_r4_scene_components(&mut r4_world);
+    let mut dirty = DirtyTracker::new();
+    for entity in r4_entities {
+        dirty.mark(DirtyDomain::Render, entity);
+    }
 
     let mut pie_parts = EnginePieParticipants::new_headless(0x2026_4401);
     assert!(pie_parts.is_r4_clean());
 
     let policy = VisibilityPolicy::new();
-    let _ = pie_parts.render_camera.retained.extract_dirty(
-        r4_world.world(),
-        r4_world.dirty_mut(),
-        &policy,
-        1.0,
-    );
+    let _ =
+        pie_parts
+            .render_camera
+            .retained
+            .extract_dirty(r4_world.world(), &mut dirty, &policy, 1.0);
     assert!(!pie_parts.is_r4_clean());
     let pre_r4 = pie_parts.r4_render_state();
     assert!(pre_r4.taa.is_some());
@@ -165,12 +170,11 @@ fn r4_pie_roundtrip_normal_and_panic_rollback_zero_leak_with_viewport_bridge() {
                 .spawn((Sh9IrradianceVolume::new(sample_sh9_volume(
                     100 + round as i32,
                 )),));
-        play_r4_world
-            .dirty_mut()
-            .mark(DirtyDomain::Render, extra_sh9);
+        let mut play_dirty = DirtyTracker::new();
+        play_dirty.mark(DirtyDomain::Render, extra_sh9);
         let _ = pie_parts.render_camera.retained.extract_dirty(
             play_r4_world.world(),
-            play_r4_world.dirty_mut(),
+            &mut play_dirty,
             &policy,
             1.0,
         );
