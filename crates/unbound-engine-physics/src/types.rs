@@ -6,6 +6,8 @@ use unbound_engine_core::Entity;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PhysicsError {
     InvalidShape(&'static str),
+    InvalidJoint(&'static str),
+    MaterialNotFound(u32),
     SnapshotSerialize(String),
     SnapshotDeserialize(String),
     EntityNotRegistered(Entity),
@@ -15,6 +17,8 @@ impl fmt::Display for PhysicsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidShape(reason) => write!(f, "invalid collider shape: {reason}"),
+            Self::InvalidJoint(reason) => write!(f, "invalid joint configuration: {reason}"),
+            Self::MaterialNotFound(id) => write!(f, "physics material {id} not found"),
             Self::SnapshotSerialize(msg) => {
                 write!(f, "failed to serialize physics snapshot: {msg}")
             }
@@ -556,6 +560,52 @@ impl SphereCastQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CapsuleCastQuery {
+    pub origin: Vec3,
+    pub rotation: Quat,
+    pub half_height: f32,
+    pub radius: f32,
+    pub direction: Vec3,
+    pub max_distance: f32,
+    pub filter: QueryFilterConfig,
+}
+
+impl CapsuleCastQuery {
+    #[must_use]
+    pub const fn new(
+        origin: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+    ) -> Self {
+        Self {
+            origin,
+            rotation,
+            half_height,
+            radius,
+            direction,
+            max_distance,
+            filter: QueryFilterConfig {
+                exclude_entity: None,
+                exclude_dynamic: false,
+                exclude_fixed: false,
+                exclude_kinematic: false,
+                exclude_sensors: true,
+                collision_groups: None,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn with_filter(mut self, filter: QueryFilterConfig) -> Self {
+        self.filter = filter;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SphereCastHit {
     pub entity: Entity,
     pub distance: f32,
@@ -576,6 +626,53 @@ pub struct SweepHit {
     pub distance: f32,
     pub point: Vec3,
     pub normal: Vec3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousSweepConfig {
+    pub skin_width: f32,
+    pub max_bounces: u8,
+    pub restitution: f32,
+}
+
+impl Default for ContinuousSweepConfig {
+    fn default() -> Self {
+        Self {
+            skin_width: 0.01,
+            max_bounces: 0,
+            restitution: 0.0,
+        }
+    }
+}
+
+impl ContinuousSweepConfig {
+    #[must_use]
+    pub const fn with_skin_width(mut self, skin_width: f32) -> Self {
+        self.skin_width = skin_width;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_bounces(mut self, max_bounces: u8) -> Self {
+        self.max_bounces = max_bounces;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_restitution(mut self, restitution: f32) -> Self {
+        self.restitution = restitution;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SweptMotionOutcome {
+    pub final_position: Vec3,
+    pub final_velocity: Vec3,
+    pub first_hit: Option<SweepHit>,
+    pub toi_fraction: f32,
+    pub hit_count: u8,
+    pub traveled_distance: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -658,6 +755,55 @@ impl BatchSphereSweepQuery {
         Self {
             query_id,
             origin,
+            radius,
+            direction,
+            max_distance,
+            filter: QueryFilterConfig {
+                exclude_entity: None,
+                exclude_dynamic: false,
+                exclude_fixed: false,
+                exclude_kinematic: false,
+                exclude_sensors: false,
+                collision_groups: None,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn with_filter(mut self, filter: QueryFilterConfig) -> Self {
+        self.filter = filter;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatchCapsuleSweepQuery {
+    pub query_id: u64,
+    pub origin: Vec3,
+    pub rotation: Quat,
+    pub half_height: f32,
+    pub radius: f32,
+    pub direction: Vec3,
+    pub max_distance: f32,
+    pub filter: QueryFilterConfig,
+}
+
+impl BatchCapsuleSweepQuery {
+    #[must_use]
+    pub const fn new(
+        query_id: u64,
+        origin: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+    ) -> Self {
+        Self {
+            query_id,
+            origin,
+            rotation,
+            half_height,
             radius,
             direction,
             max_distance,

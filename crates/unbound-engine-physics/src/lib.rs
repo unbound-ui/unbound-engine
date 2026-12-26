@@ -1,8 +1,12 @@
 pub mod determinism;
+pub mod joints;
 pub mod kcc;
 pub mod layers;
+pub mod materials;
 pub mod plugin;
 pub mod queries;
+pub mod swept;
+pub mod time_machine;
 pub mod types;
 pub mod world;
 
@@ -11,20 +15,24 @@ pub use determinism::{
     det_quat_from_axis_angle, det_sin, det_sqrt, is_enhanced_determinism_enabled,
     verify_feature_combination,
 };
+pub use joints::{JointConfig, JointConstraint, JointConstraintSet, JointId, JointLimits, JointMotor};
 pub use kcc::{
     AutostepConfig, CharacterLength, CharacterMotorConfig, CharacterMotorInput,
     CharacterMotorState, KccCollision, KccConfig, KccInput, KccMoveResult, KccState,
     KccSurfaceTelemetry,
 };
 pub use layers::{CollisionLayer, TriggerEvent, TriggerPhase, TriggerVolumeTracker};
+pub use materials::{CombineRule, PhysicsMaterial, PhysicsMaterialId, PhysicsMaterialTable};
 pub use plugin::{PhysicsPlugin, physics_fixed_step};
 pub use queries::{LineOfSightResult, SpatialQueryHelper};
+pub use time_machine::PhysicsTimeMachineRuntime;
 pub use types::{
-    ActiveContact, ActiveSensorOverlap, BatchRaycastQuery, BatchRaycastResult, BatchShapecastQuery,
-    BatchSphereSweepQuery, BatchSweepResult, Collider, ColliderShape, CollisionEvent,
-    CollisionEventKind, CollisionGroups, ExternalForce, OverlapHit, PhysicsConfig, PhysicsError,
+    ActiveContact, ActiveSensorOverlap, BatchCapsuleSweepQuery, BatchRaycastQuery,
+    BatchRaycastResult, BatchShapecastQuery, BatchSphereSweepQuery, BatchSweepResult,
+    CapsuleCastQuery, Collider, ColliderShape, CollisionEvent, CollisionEventKind,
+    CollisionGroups, ContinuousSweepConfig, ExternalForce, OverlapHit, PhysicsConfig, PhysicsError,
     QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType, SensorEvent, ShapecastHit,
-    SphereCastHit, SphereCastQuery, SurfaceProbeHit, SweepHit,
+    SphereCastHit, SphereCastQuery, SurfaceProbeHit, SweepHit, SweptMotionOutcome,
 };
 pub use world::{PhysicsWorld, StepEvents};
 
