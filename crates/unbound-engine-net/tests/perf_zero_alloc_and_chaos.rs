@@ -506,7 +506,8 @@ fn steady_state_snapshot_ring_overwrite_and_rollback_load_is_zero_alloc() {
             }
         }
         ring.clear();
-        ring.write_in_place(1024, |dst| {
+        let slot0_tick = ring.capacity() as u64 * 60;
+        ring.write_in_place(slot0_tick, |dst| {
             world.write_keyframe_in_place(dst);
         });
     });
@@ -614,9 +615,6 @@ fn stress_high_loss_high_jitter_heavy_reorder_converges_bit_deterministically() 
             p1.step(&mut sim);
             sim.advance_tick();
         }
-        sim.advance_ticks(24);
-        p0.session.poll_transport(&mut sim).unwrap();
-        p1.session.poll_transport(&mut sim).unwrap();
 
         let common_confirmed = p0
             .session
@@ -698,9 +696,6 @@ fn stress_multi_burst_blackout_reconnect_recovers_without_desync() {
             let _ = p1.step(&mut sim);
             sim.advance_tick();
         }
-        sim.advance_ticks(24);
-        p0.session.poll_transport(&mut sim).unwrap();
-        p1.session.poll_transport(&mut sim).unwrap();
 
         assert!(
             saw_prediction_stall,
@@ -792,10 +787,6 @@ fn stress_four_peer_chaotic_asymmetric_links_converge_identically() {
                 peer.step(&mut sim);
             }
             sim.advance_tick();
-        }
-        sim.advance_ticks(24);
-        for peer in &mut peers {
-            peer.session.poll_transport(&mut sim).unwrap();
         }
 
         let common_confirmed = peers
