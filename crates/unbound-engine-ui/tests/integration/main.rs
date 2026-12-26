@@ -1,3 +1,4 @@
+mod e2_prompt_glyph_and_focus;
 mod pie_viewport_passthrough;
 mod w4_focus_and_projection;
 mod w5_hud_pool_and_anchors;
