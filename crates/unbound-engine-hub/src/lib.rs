@@ -3,6 +3,7 @@ mod doctor;
 mod json;
 mod replay_diff;
 mod scaffold;
+mod stress;
 
 use std::fmt;
 use std::fs;
@@ -37,6 +38,14 @@ pub use crate::scaffold::{
     MAX_TARGET_PATH_BYTES, ScaffoldFailure, ScaffoldOptions, ScaffoldReport, ScaffoldTemplate,
     sanitize_project_name, scaffold_project,
 };
+pub use crate::stress::{
+    BaselineEvaluation, DEFAULT_SYNTHETIC_SCENARIO, DumpedReplayRecord, ExternalCommandRunner,
+    RUNNER_CONTRACT_VERSION, STRESS_BASELINE_SCHEMA_VERSION, STRESS_REPORT_JSON_SCHEMA_VERSION,
+    SeedRunRecord, StressBaseline, StressBenchReport, StressCheckReport, StressMatrixConfig,
+    StressMatrixReport, StressRunSpec, StressRunner, StressSeedOutcome, StressSummary,
+    SyntheticCoreRunner, dump_replay_for_seed, parse_contract_v1_outcome,
+    run_stress_matrix_with_runner, stress_usage_text,
+};
 
 pub const REPLAY_INSPECT_JSON_SCHEMA_VERSION: u64 = 1;
 pub const MAX_CLI_ARGS: usize = 64;
@@ -52,6 +61,9 @@ pub const EXIT_REPLAY_FAILED: u8 = 7;
 pub const EXIT_REPLAY_DIVERGED: u8 = 8;
 pub const EXIT_BUNDLE_FAILED: u8 = 9;
 pub const EXIT_BUNDLE_CHANGED: u8 = 10;
+pub const EXIT_STRESS_DETERMINISM_FAILED: u8 = 11;
+pub const EXIT_STRESS_THRESHOLD_FAILED: u8 = 12;
+pub const EXIT_STRESS_EXECUTION_FAILED: u8 = 13;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -99,6 +111,19 @@ pub enum HubError {
         report: String,
         changed_count: usize,
     },
+    StressDeterminismFailed {
+        report: String,
+        failed_seeds: Vec<u64>,
+    },
+    StressThresholdFailed {
+        report: String,
+        violations: Vec<String>,
+    },
+    StressExecutionFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -117,6 +142,10 @@ impl HubError {
             Self::BundleFailed { is_io: true, .. } => EXIT_IO,
             Self::BundleFailed { is_io: false, .. } => EXIT_BUNDLE_FAILED,
             Self::BundleChanged { .. } => EXIT_BUNDLE_CHANGED,
+            Self::StressDeterminismFailed { .. } => EXIT_STRESS_DETERMINISM_FAILED,
+            Self::StressThresholdFailed { .. } => EXIT_STRESS_THRESHOLD_FAILED,
+            Self::StressExecutionFailed { is_io: true, .. } => EXIT_IO,
+            Self::StressExecutionFailed { is_io: false, .. } => EXIT_STRESS_EXECUTION_FAILED,
         }
     }
 }
@@ -132,7 +161,10 @@ impl fmt::Display for HubError {
             | Self::ReplayFailed { report, .. }
             | Self::ReplayDiverged { report, .. }
             | Self::BundleFailed { report, .. }
-            | Self::BundleChanged { report, .. } => {
+            | Self::BundleChanged { report, .. }
+            | Self::StressDeterminismFailed { report, .. }
+            | Self::StressThresholdFailed { report, .. }
+            | Self::StressExecutionFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -203,6 +235,7 @@ where
         "doctor" => run_doctor(rest, false),
         "preflight" => run_doctor(rest, true),
         "new" | "scaffold" | "init" => run_scaffold(rest),
+        "stress" => crate::stress::run_stress_subcommand(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -227,6 +260,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub new|scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--dry-run] [--json]",
+        "  unbound-engine-hub stress <run|bench|check> [OPTIONS]",
     ]
     .join("\n")
 }

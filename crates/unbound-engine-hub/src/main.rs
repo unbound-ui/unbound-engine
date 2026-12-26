@@ -51,6 +51,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ReplayDiverged { report, .. }
         | HubError::BundleFailed { report, .. }
         | HubError::BundleChanged { report, .. }
+        | HubError::StressDeterminismFailed { report, .. }
+        | HubError::StressThresholdFailed { report, .. }
+        | HubError::StressExecutionFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
