@@ -2,6 +2,7 @@ mod accessibility_replay_codec;
 mod chord_rebind_focus;
 mod hardware_dx;
 mod macro_and_conflict_matrix;
+mod rebinding_buffer_combo;
 mod remap_profile_and_time_machine;
 
 use std::collections::BTreeMap;

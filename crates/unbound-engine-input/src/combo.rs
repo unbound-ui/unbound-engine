@@ -879,3 +879,607 @@ impl PieParticipant for ChordComboRecognizer {
         hasher.finalize()
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComboStep {
+    pub action: ActionId,
+    pub max_gap_ticks: u64,
+}
+
+impl ComboStep {
+    #[must_use]
+    pub const fn new(action: ActionId, max_gap_ticks: u64) -> Self {
+        Self {
+            action,
+            max_gap_ticks,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComboMatcherRule {
+    pub id: ComboId,
+    pub steps: Vec<ComboStep>,
+    pub max_total_ticks: Option<u64>,
+    pub max_intervening_actions: usize,
+    pub priority: i32,
+    pub consume_inputs: bool,
+    pub cooldown_ticks: u64,
+}
+
+impl ComboMatcherRule {
+    #[must_use]
+    pub fn new(id: ComboId, steps: Vec<ComboStep>, priority: i32) -> Self {
+        Self {
+            id,
+            steps,
+            max_total_ticks: None,
+            max_intervening_actions: 0,
+            priority,
+            consume_inputs: true,
+            cooldown_ticks: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn from_actions(
+        id: ComboId,
+        actions: Vec<ActionId>,
+        max_gap_ticks: u64,
+        priority: i32,
+    ) -> Self {
+        let steps = actions
+            .into_iter()
+            .map(|action| ComboStep::new(action, max_gap_ticks))
+            .collect();
+        Self::new(id, steps, priority)
+    }
+
+    #[must_use]
+    pub const fn with_max_total_ticks(mut self, max_total_ticks: u64) -> Self {
+        self.max_total_ticks = Some(max_total_ticks);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_intervening_actions(mut self, max_intervening_actions: usize) -> Self {
+        self.max_intervening_actions = max_intervening_actions;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_consume_inputs(mut self, consume_inputs: bool) -> Self {
+        self.consume_inputs = consume_inputs;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_cooldown_ticks(mut self, cooldown_ticks: u64) -> Self {
+        self.cooldown_ticks = cooldown_ticks;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComboSequenceMatch {
+    pub combo_id: ComboId,
+    pub start_tick: u64,
+    pub triggered_tick: u64,
+    pub step_count: usize,
+    pub intervening_count: usize,
+    pub priority: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComboProgress {
+    pub combo_id: ComboId,
+    pub matched_steps: usize,
+    pub total_steps: usize,
+    pub next_action: Option<ActionId>,
+    pub remaining_gap_ticks: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MatcherInputEntry {
+    seq: u64,
+    tick: u64,
+    action: ActionId,
+    consumed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComboSequenceMatcher {
+    rules: BTreeMap<ComboId, ComboMatcherRule>,
+    history: Vec<MatcherInputEntry>,
+    last_fired_tick: BTreeMap<ComboId, u64>,
+    fired_markers: BTreeSet<(ComboId, u64)>,
+    next_seq: u64,
+    max_history_len: usize,
+}
+
+impl Default for ComboSequenceMatcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ComboSequenceMatcher {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_history_capacity(DEFAULT_COMBO_HISTORY_CAPACITY)
+    }
+
+    #[must_use]
+    pub fn with_history_capacity(max_history_len: usize) -> Self {
+        Self {
+            rules: BTreeMap::new(),
+            history: Vec::new(),
+            last_fired_tick: BTreeMap::new(),
+            fired_markers: BTreeSet::new(),
+            next_seq: 0,
+            max_history_len: max_history_len.max(1),
+        }
+    }
+
+    pub fn register_rule(&mut self, rule: ComboMatcherRule) {
+        let min_cap = rule.steps.len().saturating_add(rule.max_intervening_actions);
+        if min_cap > self.max_history_len {
+            self.max_history_len = min_cap;
+        }
+        self.rules.insert(rule.id, rule);
+    }
+
+    pub fn unregister_rule(&mut self, id: ComboId) -> bool {
+        self.last_fired_tick.remove(&id);
+        self.rules.remove(&id).is_some()
+    }
+
+    #[must_use]
+    pub fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
+
+    #[must_use]
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    pub fn reset_for_pie(&mut self) {
+        self.history.clear();
+        self.last_fired_tick.clear();
+        self.fired_markers.clear();
+        self.next_seq = 0;
+    }
+
+    pub fn prune_expired(&mut self, current_tick: u64, max_age_ticks: u64) {
+        self.history.retain(|entry| {
+            current_tick < entry.tick || current_tick.saturating_sub(entry.tick) <= max_age_ticks
+        });
+        if let Some(first) = self.history.first() {
+            let min_seq = first.seq;
+            self.fired_markers.retain(|&(_, seq)| seq >= min_seq);
+        } else {
+            self.fired_markers.clear();
+        }
+    }
+
+    pub fn feed_action(&mut self, action: ActionId, tick: u64) -> Vec<ComboSequenceMatch> {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.history.push(MatcherInputEntry {
+            seq,
+            tick,
+            action,
+            consumed: false,
+        });
+        if self.history.len() > self.max_history_len {
+            let excess = self.history.len() - self.max_history_len;
+            self.history.drain(0..excess);
+            if let Some(first) = self.history.first() {
+                let min_seq = first.seq;
+                self.fired_markers.retain(|&(_, s)| s >= min_seq);
+            }
+        }
+        self.evaluate_at_tick(tick)
+    }
+
+    pub fn feed_snapshot(&mut self, snapshot: &ActionSnapshot) -> Vec<ComboSequenceMatch> {
+        let mut matches = Vec::new();
+        for (&action, value) in &snapshot.actions {
+            if let ActionValue::Digital(state) = value
+                && state.just_pressed
+            {
+                matches.extend(self.feed_action(action, snapshot.tick));
+            }
+        }
+        matches
+    }
+
+    #[must_use]
+    pub fn progress(&self, combo_id: ComboId, current_tick: u64) -> Option<ComboProgress> {
+        let rule = self.rules.get(&combo_id)?;
+        if rule.steps.len() < 2 {
+            return None;
+        }
+        if let Some(&last_fired) = self.last_fired_tick.get(&combo_id)
+            && rule.cooldown_ticks > 0
+            && current_tick < last_fired.saturating_add(rule.cooldown_ticks)
+        {
+            return None;
+        }
+
+        let unconsumed: Vec<usize> = self
+            .history
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                if !entry.consumed && entry.tick <= current_tick {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if unconsumed.is_empty() {
+            return None;
+        }
+
+        for matched_len in (1..rule.steps.len()).rev() {
+            let prefix = &rule.steps[..matched_len];
+            let Some((matched_indices, _)) =
+                self.match_steps_ending_at(&unconsumed, prefix, rule.max_intervening_actions)
+            else {
+                continue;
+            };
+            let first_tick = self.history[matched_indices[0]].tick;
+            let last_tick = self.history[matched_indices[matched_len - 1]].tick;
+            let next_step = rule.steps[matched_len];
+            let elapsed_since_last = current_tick.saturating_sub(last_tick);
+            if elapsed_since_last > next_step.max_gap_ticks {
+                continue;
+            }
+            let mut remaining = next_step.max_gap_ticks.saturating_sub(elapsed_since_last);
+            if let Some(max_total) = rule.max_total_ticks {
+                let total_elapsed = current_tick.saturating_sub(first_tick);
+                if total_elapsed > max_total {
+                    continue;
+                }
+                remaining = remaining.min(max_total.saturating_sub(total_elapsed));
+            }
+            return Some(ComboProgress {
+                combo_id,
+                matched_steps: matched_len,
+                total_steps: rule.steps.len(),
+                next_action: Some(next_step.action),
+                remaining_gap_ticks: remaining,
+            });
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn state_hash_u64(&self) -> u64 {
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_u64(self.max_history_len as u64);
+        hasher.write_u64(self.next_seq);
+        hasher.write_u64(self.rules.len() as u64);
+        for (id, rule) in &self.rules {
+            hasher.write_u32(id.0);
+            hasher.write_u64(rule.steps.len() as u64);
+            for step in &rule.steps {
+                hasher.write_u32(step.action.0);
+                hasher.write_u64(step.max_gap_ticks);
+            }
+            match rule.max_total_ticks {
+                Some(t) => {
+                    hasher.write_bytes(&[1]);
+                    hasher.write_u64(t);
+                }
+                None => hasher.write_bytes(&[0]),
+            }
+            hasher.write_u64(rule.max_intervening_actions as u64);
+            hasher.write_bytes(&rule.priority.to_le_bytes());
+            hasher.write_bytes(&[u8::from(rule.consume_inputs)]);
+            hasher.write_u64(rule.cooldown_ticks);
+        }
+        hasher.write_u64(self.history.len() as u64);
+        for entry in &self.history {
+            hasher.write_u64(entry.seq);
+            hasher.write_u64(entry.tick);
+            hasher.write_u32(entry.action.0);
+            hasher.write_bytes(&[u8::from(entry.consumed)]);
+        }
+        hasher.write_u64(self.last_fired_tick.len() as u64);
+        for (&id, &tick) in &self.last_fired_tick {
+            hasher.write_u32(id.0);
+            hasher.write_u64(tick);
+        }
+        hasher.write_u64(self.fired_markers.len() as u64);
+        for &(id, seq) in &self.fired_markers {
+            hasher.write_u32(id.0);
+            hasher.write_u64(seq);
+        }
+        hasher.finish()
+    }
+
+    pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
+        hasher.write_u64(self.max_history_len as u64);
+        hasher.write_u64(self.next_seq);
+        hasher.write_u64(self.rules.len() as u64);
+        for (id, rule) in &self.rules {
+            hasher.write_u32(id.0);
+            hasher.write_u64(rule.steps.len() as u64);
+            for step in &rule.steps {
+                hasher.write_u32(step.action.0);
+                hasher.write_u64(step.max_gap_ticks);
+            }
+            match rule.max_total_ticks {
+                Some(t) => {
+                    hasher.write_bool(true);
+                    hasher.write_u64(t);
+                }
+                None => hasher.write_bool(false),
+            }
+            hasher.write_u64(rule.max_intervening_actions as u64);
+            hasher.write_i32(rule.priority);
+            hasher.write_bool(rule.consume_inputs);
+            hasher.write_u64(rule.cooldown_ticks);
+        }
+        hasher.write_u64(self.history.len() as u64);
+        for entry in &self.history {
+            hasher.write_u64(entry.seq);
+            hasher.write_u64(entry.tick);
+            hasher.write_u32(entry.action.0);
+            hasher.write_bool(entry.consumed);
+        }
+        hasher.write_u64(self.last_fired_tick.len() as u64);
+        for (&id, &tick) in &self.last_fired_tick {
+            hasher.write_u32(id.0);
+            hasher.write_u64(tick);
+        }
+        hasher.write_u64(self.fired_markers.len() as u64);
+        for &(id, seq) in &self.fired_markers {
+            hasher.write_u32(id.0);
+            hasher.write_u64(seq);
+        }
+    }
+
+    #[must_use]
+    pub fn state_hash_blake3(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        self.write_blake3(&mut hasher);
+        hasher.finalize()
+    }
+
+    fn evaluate_at_tick(&mut self, current_tick: u64) -> Vec<ComboSequenceMatch> {
+        let mut sorted_rules: Vec<ComboMatcherRule> = self.rules.values().cloned().collect();
+        sorted_rules.sort_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then_with(|| b.steps.len().cmp(&a.steps.len()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut matches = Vec::new();
+        for rule in &sorted_rules {
+            if rule.steps.is_empty() {
+                continue;
+            }
+            if let Some(&last_fired) = self.last_fired_tick.get(&rule.id)
+                && rule.cooldown_ticks > 0
+                && current_tick < last_fired.saturating_add(rule.cooldown_ticks)
+            {
+                continue;
+            }
+
+            let unconsumed: Vec<usize> = self
+                .history
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, entry)| {
+                    if !entry.consumed && entry.tick <= current_tick {
+                        Some(idx)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            let Some((matched_indices, intervening_count)) =
+                self.match_steps_ending_at(&unconsumed, &rule.steps, rule.max_intervening_actions)
+            else {
+                continue;
+            };
+
+            let first_entry = self.history[matched_indices[0]];
+            let last_entry = self.history[matched_indices[matched_indices.len() - 1]];
+            if let Some(max_total) = rule.max_total_ticks
+                && last_entry.tick.saturating_sub(first_entry.tick) > max_total
+            {
+                continue;
+            }
+            if !self.fired_markers.insert((rule.id, last_entry.seq)) {
+                continue;
+            }
+
+            if rule.consume_inputs {
+                for &hist_idx in &matched_indices {
+                    self.history[hist_idx].consumed = true;
+                }
+            }
+            self.last_fired_tick.insert(rule.id, current_tick);
+            matches.push(ComboSequenceMatch {
+                combo_id: rule.id,
+                start_tick: first_entry.tick,
+                triggered_tick: last_entry.tick,
+                step_count: rule.steps.len(),
+                intervening_count,
+                priority: rule.priority,
+            });
+        }
+        matches
+    }
+
+    fn match_steps_ending_at(
+        &self,
+        unconsumed: &[usize],
+        steps: &[ComboStep],
+        max_intervening: usize,
+    ) -> Option<(Vec<usize>, usize)> {
+        let step_count = steps.len();
+        if step_count == 0 || unconsumed.len() < step_count {
+            return None;
+        }
+
+        let last_pos = unconsumed.len() - 1;
+        let last_hist_idx = unconsumed[last_pos];
+        if self.history[last_hist_idx].action != steps[step_count - 1].action {
+            return None;
+        }
+
+        let mut matched_rev = Vec::with_capacity(step_count);
+        matched_rev.push(last_hist_idx);
+        let mut cursor = last_pos;
+        let mut intervening = 0usize;
+
+        for step_idx in (0..step_count - 1).rev() {
+            let expected_action = steps[step_idx].action;
+            let allowed_gap = steps[step_idx + 1].max_gap_ticks;
+            let next_tick = self.history[matched_rev[matched_rev.len() - 1]].tick;
+
+            let mut found = None;
+            let mut skipped_here = 0usize;
+            while cursor > 0 {
+                cursor -= 1;
+                let candidate_idx = unconsumed[cursor];
+                let candidate = self.history[candidate_idx];
+                if candidate.tick > next_tick {
+                    return None;
+                }
+                if next_tick.saturating_sub(candidate.tick) > allowed_gap {
+                    return None;
+                }
+                if candidate.action == expected_action {
+                    found = Some(candidate_idx);
+                    break;
+                }
+                skipped_here += 1;
+                if intervening + skipped_here > max_intervening {
+                    return None;
+                }
+            }
+
+            let matched_idx = found?;
+            intervening += skipped_here;
+            matched_rev.push(matched_idx);
+        }
+
+        matched_rev.reverse();
+        Some((matched_rev, intervening))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_matcher_strict_lenient_priority_cooldown_and_progress() {
+        let light = ActionId::from_name("light");
+        let heavy = ActionId::from_name("heavy");
+        let special = ActionId::from_name("special");
+        let noise = ActionId::from_name("step_noise");
+
+        let finisher = ComboId::from_name("finisher_lhs");
+        let short_combo = ComboId::from_name("short_lh");
+        let lenient_combo = ComboId::from_name("lenient_ls");
+
+        let mut matcher = ComboSequenceMatcher::new();
+        matcher.register_rule(
+            ComboMatcherRule::new(
+                finisher,
+                vec![
+                    ComboStep::new(light, 0),
+                    ComboStep::new(heavy, 6),
+                    ComboStep::new(special, 8),
+                ],
+                200,
+            )
+            .with_max_total_ticks(12)
+            .with_cooldown_ticks(10),
+        );
+        matcher.register_rule(
+            ComboMatcherRule::from_actions(short_combo, vec![light, heavy], 6, 100)
+                .with_consume_inputs(false),
+        );
+        matcher.register_rule(
+            ComboMatcherRule::from_actions(lenient_combo, vec![light, special], 8, 50)
+                .with_max_intervening_actions(1),
+        );
+
+        assert!(matcher.feed_action(light, 10).is_empty());
+        let prog1 = matcher
+            .progress(finisher, 12)
+            .unwrap_or_else(|| panic!("expected progress after first step"));
+        assert_eq!(prog1.matched_steps, 1);
+        assert_eq!(prog1.total_steps, 3);
+        assert_eq!(prog1.next_action, Some(heavy));
+        assert_eq!(prog1.remaining_gap_ticks, 4);
+
+        let m_short = matcher.feed_action(heavy, 15);
+        assert_eq!(m_short.len(), 1);
+        assert_eq!(m_short[0].combo_id, short_combo);
+
+        let m_finisher = matcher.feed_action(special, 21);
+        assert_eq!(m_finisher.len(), 1);
+        assert_eq!(m_finisher[0].combo_id, finisher);
+        assert_eq!(m_finisher[0].start_tick, 10);
+        assert_eq!(m_finisher[0].triggered_tick, 21);
+        assert_eq!(m_finisher[0].intervening_count, 0);
+
+        assert!(matcher.feed_action(light, 24).is_empty());
+        let _ = matcher.feed_action(heavy, 26);
+        let cooldown_blocked = matcher.feed_action(special, 28);
+        assert!(cooldown_blocked.iter().all(|m| m.combo_id != finisher));
+
+        assert!(matcher.feed_action(light, 50).is_empty());
+        assert!(matcher.feed_action(noise, 52).is_empty());
+        let m_lenient = matcher.feed_action(special, 55);
+        assert_eq!(m_lenient.len(), 1);
+        assert_eq!(m_lenient[0].combo_id, lenient_combo);
+        assert_eq!(m_lenient[0].intervening_count, 1);
+
+        assert!(matcher.feed_action(light, 80).is_empty());
+        assert!(matcher.feed_action(noise, 81).is_empty());
+        assert!(matcher.feed_action(noise, 82).is_empty());
+        assert!(matcher.feed_action(special, 83).is_empty());
+
+        assert!(matcher.feed_action(light, 100).is_empty());
+        assert!(matcher.progress(finisher, 107).is_none());
+    }
+
+    #[test]
+    fn sequence_matcher_dual_run_determinism() {
+        let run = || {
+            let a = ActionId::from_name("a");
+            let b = ActionId::from_name("b");
+            let c = ActionId::from_name("c");
+            let mut matcher = ComboSequenceMatcher::new();
+            matcher.register_rule(
+                ComboMatcherRule::from_actions(ComboId::from_name("abc"), vec![a, b, c], 5, 100)
+                    .with_max_intervening_actions(1)
+                    .with_max_total_ticks(9),
+            );
+            let mut all_matches = Vec::new();
+            for (tick, act) in [(1, a), (3, b), (6, c), (20, a), (22, a), (24, b), (27, c)] {
+                all_matches.extend(matcher.feed_action(act, tick));
+            }
+            (
+                all_matches,
+                matcher.state_hash_u64(),
+                matcher.state_hash_blake3(),
+            )
+        };
+        assert_eq!(run(), run());
+    }
+}

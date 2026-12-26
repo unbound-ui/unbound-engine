@@ -4,7 +4,8 @@ use unbound_engine_core::Blake3Hasher;
 
 use crate::error::InputError;
 use crate::types::{
-    ActionId, DeadzoneConfig, GamepadAxis, GamepadButton, KeyCode, MouseButton, canonical_f32,
+    ActionId, DeadzoneConfig, GamepadAxis, GamepadButton, InputSourceKind, KeyCode, MouseButton,
+    canonical_f32,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -21,10 +22,30 @@ pub enum DigitalBinding {
     GamepadButton(GamepadButton),
 }
 
+impl DigitalBinding {
+    #[must_use]
+    pub const fn device_kind(self) -> InputSourceKind {
+        match self {
+            Self::Key(_) | Self::Mouse(_) => InputSourceKind::KeyboardMouse,
+            Self::GamepadButton(_) => InputSourceKind::Gamepad,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalInput {
     Digital(DigitalBinding),
     GamepadAxis(GamepadAxis),
+}
+
+impl PhysicalInput {
+    #[must_use]
+    pub const fn device_kind(self) -> InputSourceKind {
+        match self {
+            Self::Digital(d) => d.device_kind(),
+            Self::GamepadAxis(_) => InputSourceKind::Gamepad,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -81,6 +102,16 @@ impl BindingSource {
         inputs.sort();
         inputs.dedup();
         inputs
+    }
+
+    #[must_use]
+    pub const fn device_kind(self) -> InputSourceKind {
+        match self {
+            Self::Digital(d) => d.device_kind(),
+            Self::GamepadAxis { .. } | Self::GamepadStick2D { .. } => InputSourceKind::Gamepad,
+            Self::CompositeAxis1D { negative, .. } => negative.device_kind(),
+            Self::CompositeAxis2D { up, .. } => up.device_kind(),
+        }
     }
 }
 
@@ -427,6 +458,182 @@ impl ActionMap {
         self.contexts = defaults.contexts.clone();
     }
 
+    #[must_use]
+    pub fn bindings_for_action(
+        &self,
+        context_id: InputContextId,
+        action: ActionId,
+    ) -> Vec<(usize, &ActionBinding)> {
+        let Some(ctx) = self.contexts.get(&context_id) else {
+            return Vec::new();
+        };
+        let mut slot = 0usize;
+        let mut out = Vec::new();
+        for binding in &ctx.bindings {
+            if binding.action == action {
+                out.push((slot, binding));
+                slot += 1;
+            }
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn bindings_for_action_on_device(
+        &self,
+        context_id: InputContextId,
+        action: ActionId,
+        device: InputSourceKind,
+    ) -> Vec<(usize, &ActionBinding)> {
+        self.bindings_for_action(context_id, action)
+            .into_iter()
+            .filter(|(_, binding)| binding.source.device_kind() == device)
+            .collect()
+    }
+
+    pub fn rebind_action_swap(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Result<Option<BindingConflict>, InputError> {
+        if !self.contexts.contains_key(&context_id) {
+            return Err(InputError::ContextNotFound(context_id));
+        }
+        let conflicts = self.detect_rebind_conflicts(context_id, action, slot, new_source);
+        if conflicts.is_empty() {
+            self.apply_rebind_unchecked(context_id, action, kind, slot, new_source);
+            return Ok(None);
+        }
+
+        let unique_owners: BTreeSet<(ActionId, usize)> = conflicts
+            .iter()
+            .map(|c| (c.existing_action, c.existing_slot))
+            .collect();
+        if unique_owners.len() != 1 {
+            return Err(InputError::BindingConflict { conflicts });
+        }
+
+        let Some(&(conflict_action, conflict_slot)) = unique_owners.iter().next() else {
+            return Err(InputError::BindingConflict { conflicts });
+        };
+
+        let existing_target = self
+            .bindings_for_action(context_id, action)
+            .into_iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, b)| *b);
+        let existing_conflict = self
+            .bindings_for_action(context_id, conflict_action)
+            .into_iter()
+            .find(|(s, _)| *s == conflict_slot)
+            .map(|(_, b)| *b);
+
+        let (Some(target_binding), Some(conflict_binding)) = (existing_target, existing_conflict)
+        else {
+            return Err(InputError::BindingConflict { conflicts });
+        };
+        if target_binding.kind != kind || conflict_binding.kind != kind {
+            return Err(InputError::BindingConflict { conflicts });
+        }
+
+        let mut candidate = self.clone();
+        candidate.apply_rebind_unchecked(context_id, action, kind, slot, new_source);
+        candidate.apply_rebind_unchecked(
+            context_id,
+            conflict_action,
+            conflict_binding.kind,
+            conflict_slot,
+            target_binding.source,
+        );
+        if !candidate.detect_context_conflicts(context_id).is_empty() {
+            return Err(InputError::BindingConflict { conflicts });
+        }
+
+        *self = candidate;
+        Ok(conflicts.into_iter().next())
+    }
+
+    pub fn rebind_action_clear_conflicts(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        slot: usize,
+        new_source: BindingSource,
+    ) -> Result<Vec<BindingConflict>, InputError> {
+        if !self.contexts.contains_key(&context_id) {
+            return Err(InputError::ContextNotFound(context_id));
+        }
+        let conflicts = self.detect_rebind_conflicts(context_id, action, slot, new_source);
+        if conflicts.is_empty() {
+            self.apply_rebind_unchecked(context_id, action, kind, slot, new_source);
+            return Ok(Vec::new());
+        }
+
+        let conflicting_owners: BTreeSet<(ActionId, usize)> = conflicts
+            .iter()
+            .map(|c| (c.existing_action, c.existing_slot))
+            .collect();
+
+        if let Some(ctx) = self.contexts.get_mut(&context_id) {
+            let mut slot_counts: BTreeMap<ActionId, usize> = BTreeMap::new();
+            let mut target_updated = false;
+            let mut kept = Vec::with_capacity(ctx.bindings.len());
+            for mut binding in std::mem::take(&mut ctx.bindings) {
+                let entry = slot_counts.entry(binding.action).or_insert(0);
+                let current_slot = *entry;
+                *entry += 1;
+
+                if binding.action == action && current_slot == slot {
+                    binding.kind = kind;
+                    binding.source = new_source;
+                    target_updated = true;
+                    kept.push(binding);
+                } else if !conflicting_owners.contains(&(binding.action, current_slot)) {
+                    kept.push(binding);
+                }
+            }
+            if !target_updated {
+                let default_dz = match kind {
+                    ActionKind::Digital => DeadzoneConfig::none(),
+                    ActionKind::Axis1D | ActionKind::Axis2D => DeadzoneConfig::default(),
+                };
+                kept.push(ActionBinding {
+                    action,
+                    kind,
+                    source: new_source,
+                    deadzone: default_dz,
+                });
+            }
+            ctx.bindings = kept;
+        }
+
+        Ok(conflicts)
+    }
+
+    pub fn rebind_action_for_device(
+        &mut self,
+        context_id: InputContextId,
+        action: ActionId,
+        kind: ActionKind,
+        new_source: BindingSource,
+    ) -> Result<usize, InputError> {
+        if !self.contexts.contains_key(&context_id) {
+            return Err(InputError::ContextNotFound(context_id));
+        }
+        let device = new_source.device_kind();
+        let all_slots = self.bindings_for_action(context_id, action);
+        let target_slot = all_slots
+            .iter()
+            .find(|(_, b)| b.source.device_kind() == device)
+            .map_or(all_slots.len(), |(slot, _)| *slot);
+        self.rebind_action(context_id, action, kind, target_slot, new_source)?;
+        Ok(target_slot)
+    }
+
     pub fn restore_context_defaults(
         &mut self,
         context_id: InputContextId,
@@ -438,6 +645,31 @@ impl ActionMap {
         } else {
             false
         }
+    }
+
+    pub fn restore_device_defaults(
+        &mut self,
+        context_id: InputContextId,
+        device: InputSourceKind,
+        defaults: &Self,
+    ) -> bool {
+        let Some(def_ctx) = defaults.contexts.get(&context_id) else {
+            return false;
+        };
+        let Some(active_ctx) = self.contexts.get_mut(&context_id) else {
+            return false;
+        };
+        let default_device_bindings: Vec<ActionBinding> = def_ctx
+            .bindings
+            .iter()
+            .filter(|b| b.source.device_kind() == device)
+            .copied()
+            .collect();
+        active_ctx
+            .bindings
+            .retain(|b| b.source.device_kind() != device);
+        active_ctx.bindings.extend(default_device_bindings);
+        true
     }
 
     fn apply_rebind_unchecked(
@@ -504,11 +736,15 @@ impl ActionMap {
                 if let Some(idx) = target_index {
                     ctx.bindings[idx].source = source;
                 } else {
+                    let default_dz = match op.kind {
+                        ActionKind::Digital => DeadzoneConfig::none(),
+                        ActionKind::Axis1D | ActionKind::Axis2D => DeadzoneConfig::default(),
+                    };
                     ctx.bindings.push(ActionBinding {
                         action: op.action,
                         kind: op.kind,
                         source,
-                        deadzone: DeadzoneConfig::default(),
+                        deadzone: default_dz,
                     });
                 }
             }
