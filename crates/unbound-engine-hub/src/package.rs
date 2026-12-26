@@ -2142,7 +2142,10 @@ mod tests {
         assert!(propagate(Err(failed)).is_err());
 
         let tampered = PackageError::tampered("DIGEST_MISMATCH", "archive hash mismatch");
-        assert_eq!(tampered.to_string(), "DIGEST_MISMATCH: archive hash mismatch");
+        assert_eq!(
+            tampered.to_string(),
+            "DIGEST_MISMATCH: archive hash mismatch"
+        );
         assert!(tampered.source().is_none());
         assert!(propagate(Err(tampered)).is_err());
     }
