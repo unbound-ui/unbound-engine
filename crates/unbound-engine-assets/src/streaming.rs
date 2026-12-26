@@ -652,7 +652,7 @@ impl PriorityStreamingQueue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct AssetStreamingScheduler {
     config: StreamingBudgetConfig,
     queue: BTreeSet<QueueKey>,
@@ -663,7 +663,24 @@ pub struct AssetStreamingScheduler {
     resident_bytes: u64,
     pinned_bytes: u64,
     telemetry: StreamingTelemetry,
+    step_scratch: Vec<QueueKey>,
 }
+
+impl PartialEq for AssetStreamingScheduler {
+    fn eq(&self, other: &Self) -> bool {
+        self.config == other.config
+            && self.queue == other.queue
+            && self.pending_by_uid == other.pending_by_uid
+            && self.resident == other.resident
+            && self.lru_unpinned == other.lru_unpinned
+            && self.pin_counts == other.pin_counts
+            && self.resident_bytes == other.resident_bytes
+            && self.pinned_bytes == other.pinned_bytes
+            && self.telemetry == other.telemetry
+    }
+}
+
+impl Eq for AssetStreamingScheduler {}
 
 impl Default for AssetStreamingScheduler {
     fn default() -> Self {
@@ -684,6 +701,7 @@ impl AssetStreamingScheduler {
             resident_bytes: 0,
             pinned_bytes: 0,
             telemetry: StreamingTelemetry::default(),
+            step_scratch: Vec::new(),
         }
     }
 
@@ -823,8 +841,7 @@ impl AssetStreamingScheduler {
         true
     }
 
-    pub fn evict_to_budget(&mut self) -> Vec<AssetUid> {
-        let mut evicted = Vec::new();
+    fn evict_to_budget_into(&mut self, evicted: &mut Vec<AssetUid>) {
         while self.resident_bytes > self.config.max_resident_bytes {
             let Some((_tick, uid)) = self.lru_unpinned.pop_first() else {
                 break;
@@ -839,6 +856,11 @@ impl AssetStreamingScheduler {
                 evicted.push(uid);
             }
         }
+    }
+
+    pub fn evict_to_budget(&mut self) -> Vec<AssetUid> {
+        let mut evicted = Vec::new();
+        self.evict_to_budget_into(&mut evicted);
         evicted
     }
 
@@ -850,15 +872,20 @@ impl AssetStreamingScheduler {
             ..StreamingStepReport::default()
         };
 
-        let pre_evicted = self.evict_to_budget();
-        for uid in pre_evicted {
-            report.evicted.push(uid);
-        }
+        self.evict_to_budget_into(&mut report.evicted);
 
         let initial_bytes_evicted = self.telemetry.bytes_evicted;
-        let ordered_keys: Vec<QueueKey> = self.queue.iter().copied().collect();
+        if self.queue.is_empty() {
+            report.resident_bytes_after = self.resident_bytes;
+            report.pinned_bytes_after = self.pinned_bytes;
+            return report;
+        }
 
-        for key in ordered_keys {
+        self.step_scratch.clear();
+        self.step_scratch.extend(self.queue.iter().copied());
+
+        for idx in 0..self.step_scratch.len() {
+            let key = self.step_scratch[idx];
             if self.config.max_loads_per_step > 0
                 && report.loaded.len() >= self.config.max_loads_per_step
             {
@@ -945,6 +972,8 @@ impl AssetStreamingScheduler {
             report.loaded.push(key.uid);
         }
 
+        self.step_scratch.clear();
+
         report.bytes_evicted = self
             .telemetry
             .bytes_evicted
@@ -963,6 +992,7 @@ impl AssetStreamingScheduler {
         self.resident_bytes = 0;
         self.pinned_bytes = 0;
         self.telemetry = StreamingTelemetry::default();
+        self.step_scratch.clear();
     }
 
     #[must_use]

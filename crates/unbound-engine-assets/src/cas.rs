@@ -11,7 +11,7 @@ use crate::dep_graph::AssetDependencyGraph;
 use crate::error::AssetError;
 use crate::patch_bundle::{
     ContentDigest, CookRecipeInput, PatchBundleError, compute_cook_recipe_hash,
-    compute_cooked_payload_hash, compute_deps_merkle_root,
+    compute_cooked_payload_hash,
 };
 use crate::uid::{AssetKind, AssetUid};
 
@@ -19,6 +19,26 @@ pub const CAS_SCHEMA_VERSION: u32 = 2;
 pub const CAS_RECIPE_HASH_DOMAIN: &[u8] = b"unbound-asset-recipe-v2:";
 pub const CAS_DEPS_MERKLE_DOMAIN: &[u8] = b"unbound-asset-deps-merkle-v2:";
 pub const CAS_COOKED_PAYLOAD_DOMAIN: &[u8] = b"unbound-cooked-payload-v2:";
+
+const ENDIAN_LE_MARKER: u8 = 1;
+
+const fn asset_kind_discriminant(kind: AssetKind) -> u16 {
+    match kind {
+        AssetKind::Gltf => 1,
+        AssetKind::Texture => 2,
+        AssetKind::Audio => 3,
+        AssetKind::Scene => 4,
+        AssetKind::Prefab => 5,
+        AssetKind::RonData => 6,
+        AssetKind::Binary => 7,
+    }
+}
+
+fn update_len_prefixed(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    let len = bytes.len() as u64;
+    hasher.update(&len.to_le_bytes());
+    hasher.update(bytes);
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CasError {
@@ -287,16 +307,23 @@ impl DepsMerkleRoot {
 
     #[must_use]
     pub fn empty() -> Self {
-        Self(compute_deps_merkle_root(&BTreeMap::new()))
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(CAS_DEPS_MERKLE_DOMAIN);
+        hasher.update(&0_u64.to_le_bytes());
+        Self(ContentDigest::from_bytes(*hasher.finalize().as_bytes()))
     }
 
     #[must_use]
     pub fn compute(deps: &BTreeMap<AssetUid, CookedPayloadHash>) -> Self {
-        let converted: BTreeMap<AssetUid, ContentDigest> = deps
-            .iter()
-            .map(|(&uid, &hash)| (uid, hash.to_digest()))
-            .collect();
-        Self(compute_deps_merkle_root(&converted))
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(CAS_DEPS_MERKLE_DOMAIN);
+        let count = deps.len() as u64;
+        hasher.update(&count.to_le_bytes());
+        for (uid, cooked_hash) in deps {
+            hasher.update(&uid.as_u128().to_be_bytes());
+            hasher.update(cooked_hash.as_bytes());
+        }
+        Self(ContentDigest::from_bytes(*hasher.finalize().as_bytes()))
     }
 }
 
@@ -341,17 +368,26 @@ impl CasCookProfile {
         import_settings: &BTreeMap<String, String>,
         deps_merkle_root: DepsMerkleRoot,
     ) -> CookRecipeHash {
-        let input = CookRecipeInput {
-            source_blake3: hash_source_bytes(source_bytes),
-            meta_version,
-            kind,
-            import_settings: import_settings.clone(),
-            cooker_id: self.cooker_id.clone(),
-            cooker_schema_version: self.cooker_schema_version,
-            target_profile: self.target_profile.clone(),
-            deps_merkle_blake3: deps_merkle_root.to_digest(),
-        };
-        CookRecipeHash::compute(&input)
+        let source_blake3 = hash_source_bytes(source_bytes);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(CAS_RECIPE_HASH_DOMAIN);
+        update_len_prefixed(&mut hasher, source_blake3.as_bytes());
+        hasher.update(&meta_version.to_le_bytes());
+        hasher.update(&asset_kind_discriminant(kind).to_le_bytes());
+
+        let settings_count = import_settings.len() as u64;
+        hasher.update(&settings_count.to_le_bytes());
+        for (key, value) in import_settings {
+            update_len_prefixed(&mut hasher, key.as_bytes());
+            update_len_prefixed(&mut hasher, value.as_bytes());
+        }
+
+        update_len_prefixed(&mut hasher, self.cooker_id.as_bytes());
+        hasher.update(&self.cooker_schema_version.to_le_bytes());
+        update_len_prefixed(&mut hasher, self.target_profile.as_bytes());
+        hasher.update(&[ENDIAN_LE_MARKER]);
+        hasher.update(deps_merkle_root.as_bytes());
+        CookRecipeHash::from_digest(ContentDigest::from_bytes(*hasher.finalize().as_bytes()))
     }
 }
 
@@ -360,10 +396,21 @@ pub fn compute_graph_deps_merkle_roots(
     cooked_hashes: &BTreeMap<AssetUid, CookedPayloadHash>,
 ) -> Result<BTreeMap<AssetUid, DepsMerkleRoot>, CasError> {
     let topo = graph.topological_order()?;
+    let empty_root = DepsMerkleRoot::empty();
     let mut roots = BTreeMap::new();
     for uid in topo {
-        let mut deps_map = BTreeMap::new();
-        for dep_uid in graph.dependencies_of(uid) {
+        let Some(deps) = graph.dependencies_set(uid) else {
+            roots.insert(uid, empty_root);
+            continue;
+        };
+        if deps.is_empty() {
+            roots.insert(uid, empty_root);
+            continue;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(CAS_DEPS_MERKLE_DOMAIN);
+        hasher.update(&(deps.len() as u64).to_le_bytes());
+        for &dep_uid in deps {
             let dep_hash =
                 cooked_hashes
                     .get(&dep_uid)
@@ -372,9 +419,13 @@ pub fn compute_graph_deps_merkle_roots(
                         asset: uid,
                         dependency: dep_uid,
                     })?;
-            deps_map.insert(dep_uid, dep_hash);
+            hasher.update(&dep_uid.as_u128().to_be_bytes());
+            hasher.update(dep_hash.as_bytes());
         }
-        roots.insert(uid, DepsMerkleRoot::compute(&deps_map));
+        roots.insert(
+            uid,
+            DepsMerkleRoot::from_digest(ContentDigest::from_bytes(*hasher.finalize().as_bytes())),
+        );
     }
     Ok(roots)
 }
@@ -501,7 +552,10 @@ impl LocalCasStore {
 
         let blob_file = self.blob_path(cooked_hash);
         let need_write_blob = match fs::read(&blob_file) {
-            Ok(existing) => CookedPayloadHash::compute(&existing) != cooked_hash,
+            Ok(existing) => {
+                existing.len() != payload.len()
+                    || CookedPayloadHash::compute(&existing) != cooked_hash
+            }
             Err(_) => true,
         };
         if need_write_blob {
@@ -521,8 +575,14 @@ impl LocalCasStore {
             return Ok(CasLookupOutcome::Miss);
         }
 
-        let ron_text = fs::read_to_string(&recipe_file)
+        let raw_ron = fs::read(&recipe_file)
             .map_err(|err| CasError::io(recipe_file.display().to_string(), &err))?;
+        let Ok(ron_text) = std::str::from_utf8(&raw_ron) else {
+            return Ok(CasLookupOutcome::Corrupted {
+                recipe_hash,
+                reason: String::from("CAS recipe record is not valid UTF-8"),
+            });
+        };
         let record = match CasRecipeRecord::from_ron(&ron_text) {
             Ok(rec) => rec,
             Err(err) => {
@@ -695,7 +755,9 @@ impl LocalCasStore {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .and_then(|stem| CookRecipeHash::from_hex(stem).ok())
-                .is_some_and(|hash| reachable_recipes.contains(&hash));
+                .is_some_and(|hash| {
+                    reachable_recipes.contains(&hash) && self.recipe_path(hash) == recipe_file
+                });
             if keep {
                 report.kept_recipes += 1;
             } else {
@@ -710,7 +772,9 @@ impl LocalCasStore {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .and_then(|stem| CookedPayloadHash::from_hex(stem).ok())
-                .is_some_and(|hash| reachable_blobs.contains(&hash));
+                .is_some_and(|hash| {
+                    reachable_blobs.contains(&hash) && self.blob_path(hash) == blob_file
+                });
             if keep {
                 report.kept_blobs += 1;
             } else {
@@ -737,10 +801,14 @@ fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), CasError> {
             .unwrap_or("cas_entry")
     );
     let tmp_path = target.with_file_name(tmp_name);
-    fs::write(&tmp_path, bytes)
-        .map_err(|err| CasError::io(tmp_path.display().to_string(), &err))?;
-    fs::rename(&tmp_path, target)
-        .map_err(|err| CasError::io(target.display().to_string(), &err))?;
+    if let Err(err) = fs::write(&tmp_path, bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CasError::io(tmp_path.display().to_string(), &err));
+    }
+    if let Err(err) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CasError::io(target.display().to_string(), &err));
+    }
     Ok(())
 }
 
@@ -750,7 +818,7 @@ fn collect_files_sorted(root: &Path, ext: &str) -> Result<Vec<PathBuf>, CasError
     }
     let mut out = Vec::new();
     collect_files_recursive(root, ext, &mut out)?;
-    out.sort();
+    out.sort_unstable();
     Ok(out)
 }
 
@@ -760,7 +828,7 @@ fn collect_files_recursive(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Res
         let entry = entry.map_err(|err| CasError::io(dir.display().to_string(), &err))?;
         entries.push(entry.path());
     }
-    entries.sort();
+    entries.sort_unstable();
 
     for path in entries {
         if path.is_dir() {

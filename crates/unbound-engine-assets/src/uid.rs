@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
@@ -183,10 +184,36 @@ impl AssetRef {
     }
 }
 
-pub fn normalize_asset_path(raw: &str) -> Result<String, AssetError> {
-    let replaced = raw.replace('\\', "/");
-    let mut segments = Vec::new();
-    for segment in replaced.split('/') {
+pub(crate) fn normalize_asset_path_cow(raw: &str) -> Result<Cow<'_, str>, AssetError> {
+    if !raw.contains('\\') {
+        let mut needs_alloc = false;
+        let mut has_segment = false;
+        for segment in raw.split('/') {
+            if segment.is_empty() || segment == "." {
+                needs_alloc = true;
+                continue;
+            }
+            if segment == ".." {
+                return Err(AssetError::InvalidPath {
+                    path: raw.to_owned(),
+                    message: String::from("parent directory traversal `..` is not allowed"),
+                });
+            }
+            has_segment = true;
+        }
+        if !has_segment {
+            return Err(AssetError::InvalidPath {
+                path: raw.to_owned(),
+                message: String::from("asset path must not be empty"),
+            });
+        }
+        if !needs_alloc {
+            return Ok(Cow::Borrowed(raw));
+        }
+    }
+
+    let mut normalized = String::with_capacity(raw.len());
+    for segment in raw.split(['/', '\\']) {
         if segment.is_empty() || segment == "." {
             continue;
         }
@@ -196,15 +223,22 @@ pub fn normalize_asset_path(raw: &str) -> Result<String, AssetError> {
                 message: String::from("parent directory traversal `..` is not allowed"),
             });
         }
-        segments.push(segment);
+        if !normalized.is_empty() {
+            normalized.push('/');
+        }
+        normalized.push_str(segment);
     }
-    if segments.is_empty() {
+    if normalized.is_empty() {
         return Err(AssetError::InvalidPath {
             path: raw.to_owned(),
             message: String::from("asset path must not be empty"),
         });
     }
-    Ok(segments.join("/"))
+    Ok(Cow::Owned(normalized))
+}
+
+pub fn normalize_asset_path(raw: &str) -> Result<String, AssetError> {
+    normalize_asset_path_cow(raw).map(Cow::into_owned)
 }
 
 #[cfg(test)]

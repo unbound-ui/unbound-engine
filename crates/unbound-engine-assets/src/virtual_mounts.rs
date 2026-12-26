@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -119,7 +120,7 @@ fn validate_segment(raw: &str, segment: &str) -> Result<(), AssetError> {
     Ok(())
 }
 
-pub fn normalize_virtual_path(raw: &str) -> Result<String, AssetError> {
+pub(crate) fn normalize_virtual_path_cow(raw: &str) -> Result<Cow<'_, str>, AssetError> {
     validate_raw_virtual_path(raw)?;
     if raw.is_empty() || raw.trim().is_empty() {
         return Err(AssetError::InvalidPath {
@@ -134,29 +135,57 @@ pub fn normalize_virtual_path(raw: &str) -> Result<String, AssetError> {
         });
     }
 
-    let replaced = raw.replace('\\', "/");
-    let mut segments = Vec::new();
-    for segment in replaced.split('/') {
+    if !raw.contains('\\') {
+        let mut needs_alloc = false;
+        let mut has_segment = false;
+        for segment in raw.split('/') {
+            if segment.is_empty() || segment == "." {
+                needs_alloc = true;
+                continue;
+            }
+            validate_segment(raw, segment)?;
+            has_segment = true;
+        }
+        if !has_segment {
+            return Err(AssetError::InvalidPath {
+                path: raw.to_owned(),
+                message: String::from("virtual file path resolves to empty path"),
+            });
+        }
+        if !needs_alloc {
+            return Ok(Cow::Borrowed(raw));
+        }
+    }
+
+    let mut normalized = String::with_capacity(raw.len());
+    for segment in raw.split(['/', '\\']) {
         if segment.is_empty() || segment == "." {
             continue;
         }
         validate_segment(raw, segment)?;
-        segments.push(segment);
+        if !normalized.is_empty() {
+            normalized.push('/');
+        }
+        normalized.push_str(segment);
     }
 
-    if segments.is_empty() {
+    if normalized.is_empty() {
         return Err(AssetError::InvalidPath {
             path: raw.to_owned(),
             message: String::from("virtual file path resolves to empty path"),
         });
     }
 
-    Ok(segments.join("/"))
+    Ok(Cow::Owned(normalized))
 }
 
-pub fn normalize_virtual_dir_path(raw: &str) -> Result<String, AssetError> {
+pub fn normalize_virtual_path(raw: &str) -> Result<String, AssetError> {
+    normalize_virtual_path_cow(raw).map(Cow::into_owned)
+}
+
+pub(crate) fn normalize_virtual_dir_path_cow(raw: &str) -> Result<Cow<'_, str>, AssetError> {
     if raw.is_empty() {
-        return Ok(String::new());
+        return Ok(Cow::Borrowed(""));
     }
     validate_raw_virtual_path(raw)?;
     if raw.trim().is_empty() {
@@ -166,17 +195,37 @@ pub fn normalize_virtual_dir_path(raw: &str) -> Result<String, AssetError> {
         });
     }
 
-    let replaced = raw.replace('\\', "/");
-    let mut segments = Vec::new();
-    for segment in replaced.split('/') {
+    if !raw.contains('\\') {
+        let mut needs_alloc = false;
+        for segment in raw.split('/') {
+            if segment.is_empty() || segment == "." {
+                needs_alloc = true;
+                continue;
+            }
+            validate_segment(raw, segment)?;
+        }
+        if !needs_alloc {
+            return Ok(Cow::Borrowed(raw));
+        }
+    }
+
+    let mut normalized = String::with_capacity(raw.len());
+    for segment in raw.split(['/', '\\']) {
         if segment.is_empty() || segment == "." {
             continue;
         }
         validate_segment(raw, segment)?;
-        segments.push(segment);
+        if !normalized.is_empty() {
+            normalized.push('/');
+        }
+        normalized.push_str(segment);
     }
 
-    Ok(segments.join("/"))
+    Ok(Cow::Owned(normalized))
+}
+
+pub fn normalize_virtual_dir_path(raw: &str) -> Result<String, AssetError> {
+    normalize_virtual_dir_path_cow(raw).map(Cow::into_owned)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -282,8 +331,10 @@ impl MountConflictReport {
 
     #[must_use]
     pub fn conflicts_for_path(&self, raw_path: &str) -> Option<&AssetConflictRecord> {
-        let clean = normalize_virtual_path(raw_path).ok()?;
-        self.conflicts.iter().find(|entry| entry.path == clean)
+        let clean = normalize_virtual_path_cow(raw_path).ok()?;
+        self.conflicts
+            .iter()
+            .find(|entry| entry.path == clean.as_ref())
     }
 
     #[must_use]
@@ -442,7 +493,7 @@ fn scan_dir_recursive(
         let entry = entry.map_err(|err| AssetError::io(current.display().to_string(), &err))?;
         entries.push(entry.path());
     }
-    entries.sort();
+    entries.sort_unstable();
 
     for path in entries {
         if path.is_dir() {
@@ -706,59 +757,73 @@ impl VirtualMountStack {
     }
 
     pub fn contains(&self, raw_path: &str) -> Result<bool, AssetError> {
-        let clean = normalize_virtual_path(raw_path)?;
+        let clean = normalize_virtual_path_cow(raw_path)?;
         Ok(self
             .layers
             .values()
             .rev()
-            .any(|layer| layer.backend.contains_file(&clean)))
+            .any(|layer| layer.backend.contains_file(clean.as_ref())))
     }
 
     pub fn resolve_metadata(&self, raw_path: &str) -> Result<VirtualFileEntry, AssetError> {
-        let clean = normalize_virtual_path(raw_path)?;
+        let clean = normalize_virtual_path_cow(raw_path)?;
         for layer in self.layers.values().rev() {
-            if layer.backend.contains_file(&clean) {
+            if layer.backend.contains_file(clean.as_ref()) {
                 return Ok(VirtualFileEntry {
-                    path: clean,
+                    path: clean.into_owned(),
                     mount_id: layer.mount_id.clone(),
                     priority: layer.priority,
                 });
             }
         }
-        Err(AssetError::NotFound { reference: clean })
+        Err(AssetError::NotFound {
+            reference: clean.into_owned(),
+        })
     }
 
     pub fn resolve_layer_chain(&self, raw_path: &str) -> Result<Vec<MountLayerOrigin>, AssetError> {
-        let clean = normalize_virtual_path(raw_path)?;
+        let clean = normalize_virtual_path_cow(raw_path)?;
         let mut chain = Vec::new();
         for layer in self.layers.values().rev() {
-            if layer.backend.contains_file(&clean) {
+            if layer.backend.contains_file(clean.as_ref()) {
                 chain.push(layer.origin());
             }
         }
         if chain.is_empty() {
-            return Err(AssetError::NotFound { reference: clean });
+            return Err(AssetError::NotFound {
+                reference: clean.into_owned(),
+            });
         }
         Ok(chain)
     }
 
     pub fn read_bytes(&self, raw_path: &str) -> Result<Vec<u8>, AssetError> {
-        self.read_resolved(raw_path).map(|resolved| resolved.bytes)
+        let clean = normalize_virtual_path_cow(raw_path)?;
+        for layer in self.layers.values().rev() {
+            if let Some(bytes) = layer.backend.read_file(clean.as_ref())? {
+                return Ok(bytes);
+            }
+        }
+        Err(AssetError::NotFound {
+            reference: clean.into_owned(),
+        })
     }
 
     pub fn read_resolved(&self, raw_path: &str) -> Result<ResolvedVirtualFile, AssetError> {
-        let clean = normalize_virtual_path(raw_path)?;
+        let clean = normalize_virtual_path_cow(raw_path)?;
         for layer in self.layers.values().rev() {
-            if let Some(bytes) = layer.backend.read_file(&clean)? {
+            if let Some(bytes) = layer.backend.read_file(clean.as_ref())? {
                 return Ok(ResolvedVirtualFile {
-                    path: clean,
+                    path: clean.into_owned(),
                     mount_id: layer.mount_id.clone(),
                     priority: layer.priority,
                     bytes,
                 });
             }
         }
-        Err(AssetError::NotFound { reference: clean })
+        Err(AssetError::NotFound {
+            reference: clean.into_owned(),
+        })
     }
 
     #[must_use]
@@ -768,12 +833,15 @@ impl VirtualMountStack {
             let origin = layer.origin();
             let rank = layer.sort_rank;
             for raw_path in layer.backend.list_files() {
-                if let Ok(clean) = normalize_virtual_path(&raw_path) {
-                    providers_by_path
-                        .entry(clean)
-                        .or_default()
-                        .push((origin.clone(), rank));
-                }
+                let clean = match normalize_virtual_path_cow(&raw_path) {
+                    Ok(Cow::Borrowed(_)) => raw_path,
+                    Ok(Cow::Owned(owned)) => owned,
+                    Err(_) => continue,
+                };
+                providers_by_path
+                    .entry(clean)
+                    .or_default()
+                    .push((origin.clone(), rank));
             }
         }
 
@@ -845,9 +913,14 @@ impl VirtualMountStack {
     #[must_use]
     pub fn list_all_files(&self) -> Vec<VirtualFileEntry> {
         let mut resolved: BTreeMap<String, VirtualFileEntry> = BTreeMap::new();
-        for layer in self.layers.values() {
+        for layer in self.layers.values().rev() {
             for path in layer.backend.list_files() {
-                if let Ok(clean) = normalize_virtual_path(&path) {
+                let clean = match normalize_virtual_path_cow(&path) {
+                    Ok(Cow::Borrowed(_)) => path,
+                    Ok(Cow::Owned(owned)) => owned,
+                    Err(_) => continue,
+                };
+                if !resolved.contains_key(&clean) {
                     resolved.insert(
                         clean.clone(),
                         VirtualFileEntry {
@@ -863,7 +936,7 @@ impl VirtualMountStack {
     }
 
     pub fn list_files_under(&self, raw_dir: &str) -> Result<Vec<VirtualFileEntry>, AssetError> {
-        let dir = normalize_virtual_dir_path(raw_dir)?;
+        let dir = normalize_virtual_dir_path_cow(raw_dir)?;
         let prefix = if dir.is_empty() {
             String::new()
         } else {
@@ -877,7 +950,7 @@ impl VirtualMountStack {
     }
 
     pub fn list_directory(&self, raw_dir: &str) -> Result<Vec<VirtualDirEntry>, AssetError> {
-        let dir = normalize_virtual_dir_path(raw_dir)?;
+        let dir = normalize_virtual_dir_path_cow(raw_dir)?;
         let prefix = if dir.is_empty() {
             String::new()
         } else {
@@ -945,14 +1018,21 @@ impl VirtualMountStack {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"unbound-virtual-mount-snapshot-v1:");
         for entry in self.list_all_files() {
-            let resolved = self.read_resolved(&entry.path)?;
-            hasher.update(&(resolved.path.len() as u64).to_le_bytes());
-            hasher.update(resolved.path.as_bytes());
-            hasher.update(&(resolved.mount_id.len() as u64).to_le_bytes());
-            hasher.update(resolved.mount_id.as_bytes());
-            hasher.update(&resolved.priority.to_le_bytes());
-            hasher.update(&(resolved.bytes.len() as u64).to_le_bytes());
-            hasher.update(&resolved.bytes);
+            let bytes = if let Some(key) = self.key_by_id.get(&entry.mount_id)
+                && let Some(layer) = self.layers.get(key)
+                && let Some(data) = layer.backend.read_file(&entry.path)?
+            {
+                data
+            } else {
+                self.read_resolved(&entry.path)?.bytes
+            };
+            hasher.update(&(entry.path.len() as u64).to_le_bytes());
+            hasher.update(entry.path.as_bytes());
+            hasher.update(&(entry.mount_id.len() as u64).to_le_bytes());
+            hasher.update(entry.mount_id.as_bytes());
+            hasher.update(&entry.priority.to_le_bytes());
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
         }
         Ok(*hasher.finalize().as_bytes())
     }

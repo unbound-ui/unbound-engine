@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ use crate::reload::{
     AssetReloadFailed, AssetReloaded, DEFAULT_RELOAD_DEBOUNCE_MS, DEFAULT_RELOAD_RETRY_BACKOFF_MS,
     ReloadDebounceQueue, is_slang_shader_path,
 };
-use crate::uid::{AssetKind, AssetUid, normalize_asset_path};
+use crate::uid::{AssetKind, AssetUid, normalize_asset_path, normalize_asset_path_cow};
 use crate::virtual_mounts::VirtualMountStack;
 
 pub const DIAG_CODE_HOT_RELOAD_SHADOWED: &str = "HotReloadShadowed";
@@ -85,18 +86,19 @@ pub fn filter_winning_layer_changes(
     let mut slang_set = BTreeSet::new();
 
     for change in changes {
-        let normalized = normalize_asset_path(&change.path).unwrap_or_else(|_| change.path.clone());
-        if is_slang_shader_path(&normalized) {
-            slang_set.insert(PathBuf::from(normalized));
+        let normalized = normalize_asset_path_cow(&change.path)
+            .unwrap_or(Cow::Borrowed(change.path.as_str()));
+        if is_slang_shader_path(normalized.as_ref()) {
+            slang_set.insert(PathBuf::from(normalized.into_owned()));
             continue;
         }
 
         if mount_stack.mount_count() > 0
-            && let Ok(winning) = mount_stack.resolve_metadata(&normalized)
+            && let Ok(winning) = mount_stack.resolve_metadata(normalized.as_ref())
             && winning.mount_id != change.source_mount_id
         {
             let shadowed = HotReloadShadowed {
-                path: normalized,
+                path: normalized.into_owned(),
                 source_mount_id: change.source_mount_id.clone(),
                 winning_mount_id: winning.mount_id,
                 winning_priority: winning.priority,
@@ -106,7 +108,7 @@ pub fn filter_winning_layer_changes(
             continue;
         }
 
-        accepted_set.insert(normalized);
+        accepted_set.insert(normalized.into_owned());
     }
 
     report.accepted_paths = accepted_set.into_iter().collect();
@@ -273,6 +275,8 @@ pub struct HotReloadTxCoordinator {
     deferred_batches: Vec<DeferredChangeBatch>,
     meta_by_uid: BTreeMap<AssetUid, RegisteredAssetMeta>,
     uid_by_path: BTreeMap<String, AssetUid>,
+    candidate_changes_scratch: Vec<MountFileChange>,
+    staging_scratch: HotReloadStagingTable,
 }
 
 impl Default for HotReloadTxCoordinator {
@@ -296,6 +300,8 @@ impl HotReloadTxCoordinator {
             deferred_batches: Vec::new(),
             meta_by_uid: BTreeMap::new(),
             uid_by_path: BTreeMap::new(),
+            candidate_changes_scratch: Vec::new(),
+            staging_scratch: HotReloadStagingTable::new(),
         }
     }
 
@@ -306,13 +312,17 @@ impl HotReloadTxCoordinator {
         kind: AssetKind,
     ) -> Result<(), AssetError> {
         let normalized = normalize_asset_path(raw_path.as_ref())?;
-        self.meta_by_uid.insert(
+        if let Some(prev) = self.meta_by_uid.insert(
             uid,
             RegisteredAssetMeta {
                 path: normalized.clone(),
                 kind,
             },
-        );
+        ) && prev.path != normalized
+            && self.uid_by_path.get(&prev.path) == Some(&uid)
+        {
+            self.uid_by_path.remove(&prev.path);
+        }
         self.uid_by_path.insert(normalized, uid);
         Ok(())
     }
@@ -343,6 +353,8 @@ impl HotReloadTxCoordinator {
         self.queue.clear();
         self.change_origins.clear();
         self.deferred_batches.clear();
+        self.candidate_changes_scratch.clear();
+        self.staging_scratch.clear();
     }
 
     pub fn route_ready_slang_only<F>(
@@ -376,15 +388,20 @@ impl HotReloadTxCoordinator {
         if !ctx.at_frame_boundary {
             return Err(HotReloadTxError::NotAtFrameBoundary);
         }
+        if self.queue.pending_len() == 0
+            && (ctx.replay_locked || self.deferred_batches.is_empty())
+        {
+            return Ok(HotReloadBatchOutcome::Idle);
+        }
 
         let ready_with_attempts = self.queue.drain_ready_with_attempts(now_ms);
         let mut max_completed_retries = 0_usize;
-        let mut candidate_changes: Vec<MountFileChange> = Vec::new();
+        self.candidate_changes_scratch.clear();
         let mut ready_attempts_by_path: BTreeMap<String, usize> = BTreeMap::new();
 
         if !ctx.replay_locked && !self.deferred_batches.is_empty() {
             for deferred in std::mem::take(&mut self.deferred_batches) {
-                candidate_changes.extend(deferred.changes);
+                self.candidate_changes_scratch.extend(deferred.changes);
             }
         }
 
@@ -395,23 +412,24 @@ impl HotReloadTxCoordinator {
                 .change_origins
                 .remove(&path)
                 .unwrap_or_else(|| String::from("dev:workspace"));
-            candidate_changes.push(MountFileChange {
+            self.candidate_changes_scratch.push(MountFileChange {
                 path,
                 source_mount_id,
             });
         }
 
-        if candidate_changes.is_empty() {
+        if self.candidate_changes_scratch.is_empty() {
             return Ok(HotReloadBatchOutcome::Idle);
         }
 
         // Phase 0: partition `.slang` shader paths and filter shadowed lower-priority mounts.
-        let phase0 = filter_winning_layer_changes(mount_stack, &candidate_changes);
+        let phase0 = filter_winning_layer_changes(mount_stack, &self.candidate_changes_scratch);
         if !phase0.slang_paths.is_empty() {
             on_slang_paths(&phase0.slang_paths);
         }
 
         if phase0.accepted_paths.is_empty() {
+            self.candidate_changes_scratch.clear();
             if phase0.shadowed.is_empty() {
                 return Ok(HotReloadBatchOutcome::Idle);
             }
@@ -422,11 +440,23 @@ impl HotReloadTxCoordinator {
         }
 
         let mut accepted_origin_by_path: BTreeMap<String, String> = BTreeMap::new();
-        for change in &candidate_changes {
-            if phase0.accepted_paths.binary_search(&change.path).is_ok() {
-                accepted_origin_by_path.insert(change.path.clone(), change.source_mount_id.clone());
+        for change in &self.candidate_changes_scratch {
+            let normalized = normalize_asset_path_cow(&change.path)
+                .unwrap_or(Cow::Borrowed(change.path.as_str()));
+            let is_shadowed = phase0.shadowed.iter().any(|s| {
+                s.path == normalized.as_ref() && s.source_mount_id == change.source_mount_id
+            });
+            if !is_shadowed
+                && phase0
+                    .accepted_paths
+                    .binary_search_by(|p| p.as_str().cmp(normalized.as_ref()))
+                    .is_ok()
+            {
+                accepted_origin_by_path
+                    .insert(normalized.into_owned(), change.source_mount_id.clone());
             }
         }
+        self.candidate_changes_scratch.clear();
 
         let changed_uids: Vec<AssetUid> = phase0
             .accepted_paths
@@ -481,7 +511,7 @@ impl HotReloadTxCoordinator {
         let mut tx = HotReloadTransaction::begin(batch_id, graph, &changed_uids, ctx)?
             .with_attempt_index(max_completed_retries);
         let ordered_closure = tx.plan().topological_order.clone();
-        let mut staging_table = HotReloadStagingTable::new();
+        self.staging_scratch.clear();
 
         for &uid in &ordered_closure {
             let (path, kind) = self.meta_for_uid(uid);
@@ -509,7 +539,7 @@ impl HotReloadTxCoordinator {
                             retryable,
                         },
                     };
-                    staging_table.insert(StagedReloadEntry {
+                    self.staging_scratch.insert(StagedReloadEntry {
                         uid,
                         path,
                         kind,
@@ -523,7 +553,7 @@ impl HotReloadTxCoordinator {
                         Err(failure.error.to_string()),
                         failure.retryable,
                     )?;
-                    staging_table.insert(StagedReloadEntry {
+                    self.staging_scratch.insert(StagedReloadEntry {
                         uid,
                         path,
                         kind,
@@ -536,14 +566,24 @@ impl HotReloadTxCoordinator {
             }
         }
 
-        if let Some(failed_entry) = staging_table.first_failure(&ordered_closure).cloned() {
-            let is_retryable = matches!(
-                failed_entry.status,
-                StagedReloadStatus::Failed {
-                    retryable: true,
-                    ..
-                }
-            );
+        if let Some(failed_entry) = self.staging_scratch.first_failure(&ordered_closure).cloned() {
+            let has_permanent_failure = ordered_closure.iter().any(|&uid| {
+                matches!(
+                    self.staging_scratch.get(uid).map(|entry| &entry.status),
+                    Some(StagedReloadStatus::Failed {
+                        retryable: false,
+                        ..
+                    })
+                )
+            });
+            let is_retryable = !has_permanent_failure
+                && matches!(
+                    failed_entry.status,
+                    StagedReloadStatus::Failed {
+                        retryable: true,
+                        ..
+                    }
+                );
             if is_retryable {
                 let mut scheduled_due: Option<u64> = None;
                 for root_path in &phase0.accepted_paths {
@@ -561,7 +601,7 @@ impl HotReloadTxCoordinator {
                         store,
                         format!("retryable staging failure on `{}`", failed_entry.path),
                     )?;
-                    staging_table.clear();
+                    self.staging_scratch.clear();
                     return Ok(HotReloadBatchOutcome::RetryScheduled {
                         batch_id,
                         failed_uid: failed_entry.uid,
@@ -581,7 +621,7 @@ impl HotReloadTxCoordinator {
             let mut failed_events = Vec::new();
             let mut diagnostics = phase0.diagnostics;
             for &uid in &ordered_closure {
-                if let Some(entry) = staging_table.get(uid)
+                if let Some(entry) = self.staging_scratch.get(uid)
                     && let StagedReloadStatus::Failed { error, .. } = &entry.status
                 {
                     let kept_version = rollback.kept_versions.get(&uid).copied().unwrap_or(0);
@@ -595,7 +635,7 @@ impl HotReloadTxCoordinator {
                     failed_events.push(failed_event);
                 }
             }
-            staging_table.clear();
+            self.staging_scratch.clear();
 
             return Ok(HotReloadBatchOutcome::RolledBack {
                 batch_id,
@@ -607,7 +647,7 @@ impl HotReloadTxCoordinator {
 
         // Phase 2: atomic commit at frame-boundary safepoint.
         if let Err(rollback) = tx.finalize_staging(store) {
-            staging_table.clear();
+            self.staging_scratch.clear();
             return Ok(HotReloadBatchOutcome::RolledBack {
                 batch_id,
                 failed: Vec::new(),
@@ -615,6 +655,7 @@ impl HotReloadTxCoordinator {
                 diagnostics: phase0.diagnostics,
             });
         }
+        self.staging_scratch.clear();
 
         let commit_receipt = tx.commit_at_safepoint(store, ctx)?;
         let mut committed = Vec::with_capacity(commit_receipt.committed_uids.len());
