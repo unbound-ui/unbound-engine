@@ -38,6 +38,17 @@ pub enum InputError {
         line: usize,
         reason: String,
     },
+    UnsupportedRemapProfileVersion {
+        found: u32,
+        expected: u32,
+    },
+    SnapshotTickNotFound {
+        target_tick: u64,
+    },
+    InvalidTickRange {
+        start_tick: u64,
+        end_tick: u64,
+    },
     ContextNotFound(InputContextId),
     BindingConflict {
         conflicts: Vec<BindingConflict>,
@@ -91,6 +102,27 @@ impl fmt::Display for InputError {
             }
             Self::InvalidRonConfig { line, reason } => {
                 write!(f, "invalid RON input config at line {line}: {reason}")
+            }
+            Self::UnsupportedRemapProfileVersion { found, expected } => {
+                write!(
+                    f,
+                    "unsupported remap profile schema version {found} (expected {expected})"
+                )
+            }
+            Self::SnapshotTickNotFound { target_tick } => {
+                write!(
+                    f,
+                    "no input runtime snapshot available for tick {target_tick}"
+                )
+            }
+            Self::InvalidTickRange {
+                start_tick,
+                end_tick,
+            } => {
+                write!(
+                    f,
+                    "invalid tick range: start_tick ({start_tick}) > end_tick ({end_tick})"
+                )
             }
             Self::ContextNotFound(id) => write!(f, "input context {} not found", id.0),
             Self::BindingConflict { conflicts } => {
