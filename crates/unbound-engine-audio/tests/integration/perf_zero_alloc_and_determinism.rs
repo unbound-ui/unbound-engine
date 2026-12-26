@@ -119,7 +119,12 @@ fn steady_state_synth_occlusion_snapshot_ducking_reverb_zero_alloc() {
     assert_eq!(synth_scratch, reference_pcm);
 
     let obstacles = [
-        OcclusionObstacle::aabb(1, Vec3::new(-1.0, -1.0, -3.0), Vec3::new(1.0, 1.0, -2.0), 0.5),
+        OcclusionObstacle::aabb(
+            1,
+            Vec3::new(-1.0, -1.0, -3.0),
+            Vec3::new(1.0, 1.0, -2.0),
+            0.5,
+        ),
         OcclusionObstacle::sphere(2, Vec3::new(0.0, 0.0, -5.0), 0.8, 0.4),
     ];
     let occ_cfg = OcclusionSolverConfig::default();
@@ -127,7 +132,12 @@ fn steady_state_synth_occlusion_snapshot_ducking_reverb_zero_alloc() {
     let mut hit_scratch = Vec::with_capacity(8);
     let (ref_eval, ref_hits) =
         trace_occlusion_ray(Vec3::new(0.0, 0.0, -8.0), Vec3::ZERO, &obstacles, occ_cfg);
-    let _ = occ_solver.step_ray(Vec3::new(0.0, 0.0, -8.0), Vec3::ZERO, &obstacles, 1.0 / 60.0);
+    let _ = occ_solver.step_ray(
+        Vec3::new(0.0, 0.0, -8.0),
+        Vec3::ZERO,
+        &obstacles,
+        1.0 / 60.0,
+    );
 
     let mut blender = AudioSnapshotBlender::new();
     blender.register_standard_presets();
@@ -494,10 +504,12 @@ fn service_multilistener_spatial_priority_preemption_bit_exact_determinism() {
         let mut service = AudioService::headless();
         service.register_standard_ducking_presets();
         service.set_doppler_config(DopplerConfig::default());
-        assert!(service.register_priority_group(
-            PriorityGroupPolicy::new("impacts", 2, 0, 5)
-                .with_preemption(VoicePreemptionStrategy::LowestPriorityThenFarthest)
-        ));
+        assert!(
+            service.register_priority_group(
+                PriorityGroupPolicy::new("impacts", 2, 0, 5)
+                    .with_preemption(VoicePreemptionStrategy::LowestPriorityThenFarthest)
+            )
+        );
         service.set_secondary_listener(
             1,
             AudioListenerState {

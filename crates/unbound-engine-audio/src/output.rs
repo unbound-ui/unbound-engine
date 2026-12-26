@@ -541,7 +541,6 @@ impl AudioMixEngine {
     }
 }
 
-
 fn recycle_finished_voices(
     voices: &mut Vec<ActiveVoice>,
     recycled_buffers: &mut Vec<Vec<f32>>,

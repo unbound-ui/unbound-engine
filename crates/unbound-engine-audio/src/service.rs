@@ -1365,10 +1365,7 @@ impl AudioService {
         self.active_voices.is_empty()
             && self.active_occlusion_states.is_empty()
             && self.active_occlusion_smoothers.is_empty()
-            && self
-                .cooldown_last_played_ms
-                .iter()
-                .all(BTreeMap::is_empty)
+            && self.cooldown_last_played_ms.iter().all(BTreeMap::is_empty)
             && self.processed_event_keys.is_empty()
             && !self.snapshot_blender.is_transitioning()
             && !self.ducking.is_ducking_active()
