@@ -835,7 +835,11 @@ fn qa_farm_bisect_cli_pinpoints_tick_exports_verified_slice_and_markdown() {
 
     let report = root.get("report").unwrap().as_object().unwrap();
     assert_eq!(
-        report.get("first_divergent_tick").unwrap().as_u64().unwrap(),
+        report
+            .get("first_divergent_tick")
+            .unwrap()
+            .as_u64()
+            .unwrap(),
         40
     );
     assert_eq!(
@@ -918,7 +922,10 @@ fn qa_farm_bisect_cli_pinpoints_tick_exports_verified_slice_and_markdown() {
         "qa-farm",
         "bisect",
         "--expected",
-        tmp.path().join("does-not-exist.replay").to_str().expect("utf8"),
+        tmp.path()
+            .join("does-not-exist.replay")
+            .to_str()
+            .expect("utf8"),
         "--actual",
         actual_path.to_str().expect("utf8"),
         "--out-dir",
@@ -1071,7 +1078,11 @@ print(json.dumps(resp))
     assert!(root.get("verified_repro").unwrap().as_bool().unwrap());
     let report = root.get("report").unwrap().as_object().unwrap();
     assert_eq!(
-        report.get("first_divergent_tick").unwrap().as_u64().unwrap(),
+        report
+            .get("first_divergent_tick")
+            .unwrap()
+            .as_u64()
+            .unwrap(),
         33
     );
     assert_eq!(

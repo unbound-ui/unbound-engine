@@ -57,8 +57,7 @@ impl SerializedLayeredWorldHash {
         let animation = parse_hex32("animation_hash", &self.animation_hash)?;
         let expected_world = parse_hex32("world_hash", &self.world_hash)?;
 
-        let layered =
-            LayeredWorldHash::from_layers(ecs, physics, nav, input, rng_clock, animation);
+        let layered = LayeredWorldHash::from_layers(ecs, physics, nav, input, rng_clock, animation);
         if layered.world_hash != expected_world {
             return Err(format!(
                 "world_hash mismatch: expected {}, recomputed {}",
@@ -455,12 +454,7 @@ impl DivergenceReport {
             ),
             (
                 "input_window",
-                JsonValue::Array(
-                    self.input_window
-                        .iter()
-                        .map(JsonValue::string)
-                        .collect(),
-                ),
+                JsonValue::Array(self.input_window.iter().map(JsonValue::string).collect()),
             ),
             (
                 "replay_evaluations",
@@ -723,6 +717,71 @@ impl HeadlessReplayBisector {
             }
             None => Ok(Some(coarse)),
         }
+    }
+
+    pub fn try_bisect_two_stage_pair<C, P>(
+        checkpoints: &[BisectCheckpoint],
+        actual_at_checkpoint: C,
+        mut pair_at_tick: P,
+    ) -> Result<Option<DivergenceReport>, String>
+    where
+        C: FnMut(u64) -> Result<LayeredWorldHash, String>,
+        P: FnMut(u64) -> Result<(LayeredWorldHash, LayeredWorldHash), String>,
+    {
+        let Some(coarse) = Self::try_bisect_against_checkpoints(checkpoints, actual_at_checkpoint)?
+        else {
+            return Ok(None);
+        };
+
+        let coarse_tick = coarse.first_divergent_tick;
+        let coarse_idx = checkpoints
+            .binary_search_by_key(&coarse_tick, |cp| cp.tick)
+            .unwrap_or(0);
+        if coarse_idx == 0 {
+            return Ok(Some(coarse));
+        }
+
+        let prev_matched_tick = checkpoints[coarse_idx - 1].tick;
+        if coarse_tick <= prev_matched_tick.saturating_add(1) {
+            return Ok(Some(coarse));
+        }
+
+        let range_start = prev_matched_tick.saturating_add(1);
+        let range_end = coarse_tick;
+
+        let mut evaluations: usize = 1;
+        let (end_expected, end_actual) = pair_at_tick(range_end)?;
+        if end_expected == end_actual {
+            return Ok(Some(coarse));
+        }
+
+        let mut lo = range_start;
+        let mut hi = range_end;
+        let mut hi_expected = end_expected;
+        let mut hi_actual = end_actual;
+
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let (mid_expected, mid_actual) = pair_at_tick(mid)?;
+            evaluations += 1;
+
+            if mid_expected == mid_actual {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+                hi_expected = mid_expected;
+                hi_actual = mid_actual;
+            }
+        }
+
+        Ok(Some(DivergenceReport::from_hashes(
+            coarse.search_start_tick,
+            coarse.search_end_tick,
+            lo,
+            evaluations.saturating_add(coarse.replay_evaluations),
+            &hi_expected,
+            &hi_actual,
+        )))
     }
 }
 
@@ -1770,9 +1829,7 @@ pub fn run_qa_farm_bisect(options: &QaFarmBisectOptions) -> Result<QaFarmBisectR
         .map(|m| m.tick_hz)
         .filter(|&hz| hz > 0)
         .unwrap_or(60);
-    let fixed_dt_micros = 1_000_000_u64
-        .saturating_add(u64::from(tick_hz) / 2)
-        / u64::from(tick_hz);
+    let fixed_dt_micros = 1_000_000_u64.saturating_add(u64::from(tick_hz) / 2) / u64::from(tick_hz);
 
     fs::create_dir_all(&options.out_dir).map_err(|err| HubError::Io {
         path: normalize_display_path(&options.out_dir),
@@ -1797,7 +1854,7 @@ pub fn run_qa_farm_bisect(options: &QaFarmBisectOptions) -> Result<QaFarmBisectR
     };
 
     let divergence_opt = if let Some(ref mut probe) = external_probe {
-        HeadlessReplayBisector::try_bisect_two_stage(
+        HeadlessReplayBisector::try_bisect_two_stage_pair(
             &checkpoints,
             |tick| {
                 actual_layered
@@ -1806,20 +1863,25 @@ pub fn run_qa_farm_bisect(options: &QaFarmBisectOptions) -> Result<QaFarmBisectR
                     .ok_or_else(|| format!("missing actual layered hash at checkpoint tick {tick}"))
             },
             |tick| {
-                if let Some(&h) = expected_layered.get(&tick) {
-                    return Ok(h);
+                if let (Some(&exp), Some(&act)) =
+                    (expected_layered.get(&tick), actual_layered.get(&tick))
+                {
+                    return Ok((exp, act));
                 }
                 let resp = probe.probe_tick(tick, false, true, false)?;
-                resp.expected_hash.ok_or_else(|| {
-                    format!("bisect probe did not return `expected_hash` at tick {tick}")
-                })
-            },
-            |tick| {
-                if let Some(&h) = actual_layered.get(&tick) {
-                    return Ok(h);
-                }
-                let resp = probe.probe_tick(tick, false, true, false)?;
-                Ok(resp.actual_hash)
+                let exp = match expected_layered.get(&tick).copied().or(resp.expected_hash) {
+                    Some(h) => h,
+                    None => {
+                        return Err(format!(
+                            "bisect probe did not return `expected_hash` at tick {tick}"
+                        ));
+                    }
+                };
+                let act = actual_layered
+                    .get(&tick)
+                    .copied()
+                    .unwrap_or(resp.actual_hash);
+                Ok((exp, act))
             },
         )
         .map_err(|msg| HubError::QaFarmBisectFailed {
@@ -1994,13 +2056,12 @@ pub fn run_qa_farm_bisect(options: &QaFarmBisectOptions) -> Result<QaFarmBisectR
         path: normalize_display_path(&slice_json_path),
         message: err.to_string(),
     })?;
-    let reloaded_slice =
-        MinimalReproSlice::from_json_str(&slice_json).map_err(|msg| {
-            HubError::QaFarmBisectFailed {
-                code: "SLICE_ROUNDTRIP_FAILED",
-                report: format!("minimal repro slice JSON round-trip failed: {msg}"),
-            }
-        })?;
+    let reloaded_slice = MinimalReproSlice::from_json_str(&slice_json).map_err(|msg| {
+        HubError::QaFarmBisectFailed {
+            code: "SLICE_ROUNDTRIP_FAILED",
+            report: format!("minimal repro slice JSON round-trip failed: {msg}"),
+        }
+    })?;
     reloaded_slice
         .verify_integrity()
         .map_err(|msg| HubError::QaFarmBisectFailed {
@@ -2045,7 +2106,9 @@ pub fn run_qa_farm_bisect(options: &QaFarmBisectOptions) -> Result<QaFarmBisectR
     Ok(full_report)
 }
 
-fn extract_layered_map(timeline: &ReplayTimeline) -> Result<BTreeMap<u64, LayeredWorldHash>, HubError> {
+fn extract_layered_map(
+    timeline: &ReplayTimeline,
+) -> Result<BTreeMap<u64, LayeredWorldHash>, HubError> {
     let mut map = BTreeMap::new();
     if let Some(init) = timeline.initial_layered_hash
         && !timeline.is_evicted_window()
@@ -2092,7 +2155,13 @@ fn format_delta_frame(frame: &ReplayDeltaFrame) -> String {
     let parts: Vec<String> = frame
         .changed_actions
         .iter()
-        .map(|(action_id, value)| format!("action({:#010x})={}", action_id.0, format_action_value(*value)))
+        .map(|(action_id, value)| {
+            format!(
+                "action({:#010x})={}",
+                action_id.0,
+                format_action_value(*value)
+            )
+        })
         .collect();
     format!("source={:?} {}", frame.active_source, parts.join(", "))
 }
@@ -2210,7 +2279,11 @@ fn render_divergence_markdown(
             "- Matches Expected Subsystem: `{}`",
             ver.matches_expected_subsystem
         );
-        let _ = writeln!(out, "- Verification Evaluations: `{}`", ver.replay_evaluations);
+        let _ = writeln!(
+            out,
+            "- Verification Evaluations: `{}`",
+            ver.replay_evaluations
+        );
     }
 
     let _ = writeln!(out);
@@ -2441,7 +2514,12 @@ mod tests {
             summary,
             |t| format!("move({t})"),
             |t| Some(hash_for_tick(t, None)),
-            |t| Some(hash_for_tick(t, (t >= target_tick).then_some(HashLayer::Physics))),
+            |t| {
+                Some(hash_for_tick(
+                    t,
+                    (t >= target_tick).then_some(HashLayer::Physics),
+                ))
+            },
         );
 
         assert_eq!(slice.metadata.slice_start_tick, 15);
@@ -2452,12 +2530,13 @@ mod tests {
         slice.verify_integrity().expect("integrity must pass");
 
         let verification = slice
-            .verify_replay(|t| {
-                hash_for_tick(t, (t >= target_tick).then_some(HashLayer::Physics))
-            })
+            .verify_replay(|t| hash_for_tick(t, (t >= target_tick).then_some(HashLayer::Physics)))
             .expect("verify replay");
         assert!(verification.is_verified());
-        assert_eq!(verification.observed_first_divergent_tick, Some(target_tick));
+        assert_eq!(
+            verification.observed_first_divergent_tick,
+            Some(target_tick)
+        );
         assert_eq!(
             verification.observed_first_divergent_subsystem.as_deref(),
             Some("physics")

@@ -19,8 +19,8 @@ use crate::stress::{
     dump_replay_for_seed, run_stress_matrix_with_runner,
 };
 use crate::{
-    EXIT_OK, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID,
-    EXIT_QA_FARM_MATRIX_FAILED, HubError,
+    EXIT_OK, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED,
+    HubError,
 };
 
 pub use crate::qa_farm::bisect::{
@@ -822,7 +822,6 @@ fn bisect_failed_err(code: &'static str, message: &str, json_output: bool) -> Hu
     HubError::QaFarmBisectFailed { code, report }
 }
 
-
 pub fn run_qa_farm_shard(options: &QaFarmRunOptions) -> Result<QaFarmShardReport, HubError> {
     if options.workers == 0 {
         return Err(HubError::QaFarmConfigInvalid {
@@ -1348,11 +1347,7 @@ pub fn merge_qa_farm_shards(options: &QaFarmMergeOptions) -> Result<QaFarmMerged
                     let bisect_dir = bisect_root
                         .join(&name)
                         .join(format!("seed_{:016x}", triage.seed));
-                    attach_desync_bisect(
-                        &mut triage,
-                        &bisect_dir,
-                        options.bisect_cmd.as_deref(),
-                    );
+                    attach_desync_bisect(&mut triage, &bisect_dir, options.bisect_cmd.as_deref());
                 }
                 scen_desyncs.insert((triage.seed, triage.actual_replay_path.clone()), triage);
             }
@@ -1749,11 +1744,7 @@ fn triage_desync_replays(
     }
 }
 
-fn attach_desync_bisect(
-    triage: &mut QaFarmDesyncTriage,
-    out_dir: &Path,
-    bisect_cmd: Option<&str>,
-) {
+fn attach_desync_bisect(triage: &mut QaFarmDesyncTriage, out_dir: &Path, bisect_cmd: Option<&str>) {
     if triage.matched || triage.error.is_some() {
         return;
     }
