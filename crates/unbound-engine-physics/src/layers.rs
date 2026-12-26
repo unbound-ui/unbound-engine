@@ -224,54 +224,132 @@ impl TriggerVolumeTracker {
     }
 
     pub fn advance(&mut self, active_overlaps: &[ActiveSensorOverlap]) -> Vec<TriggerEvent> {
-        let mut current: BTreeSet<(u64, u64)> = BTreeSet::new();
+        let mut current_scratch = Vec::new();
+        let mut enter_scratch = Vec::new();
+        let mut exit_scratch = Vec::new();
+        let mut events = Vec::new();
+        self.advance_with_scratch(
+            active_overlaps,
+            &mut current_scratch,
+            &mut enter_scratch,
+            &mut exit_scratch,
+            &mut events,
+        );
+        events
+    }
+
+    pub(crate) fn advance_with_scratch(
+        &mut self,
+        active_overlaps: &[ActiveSensorOverlap],
+        current_scratch: &mut Vec<(u64, u64)>,
+        enter_scratch: &mut Vec<(u64, u64)>,
+        exit_scratch: &mut Vec<(u64, u64)>,
+        out: &mut Vec<TriggerEvent>,
+    ) {
+        out.clear();
+        current_scratch.clear();
+        enter_scratch.clear();
+        exit_scratch.clear();
+
+        if active_overlaps.is_empty() && self.active_pairs.is_empty() {
+            return;
+        }
+
         for overlap in active_overlaps {
             let trigger_bits = overlap.sensor_entity.to_bits().get();
             let other_bits = overlap.other_entity.to_bits().get();
             if trigger_bits != other_bits {
-                current.insert((trigger_bits, other_bits));
+                current_scratch.push((trigger_bits, other_bits));
+            }
+        }
+        current_scratch.sort_unstable();
+        current_scratch.dedup();
+
+        let mut cur_idx = 0_usize;
+        let mut active_iter = self.active_pairs.iter().copied();
+        let mut active_next = active_iter.next();
+
+        while cur_idx < current_scratch.len() || active_next.is_some() {
+            match (current_scratch.get(cur_idx).copied(), active_next) {
+                (Some(cur), Some(act)) => match cur.cmp(&act) {
+                    std::cmp::Ordering::Equal => {
+                        if let (Some(trigger_entity), Some(other_entity)) =
+                            (Entity::from_bits(cur.0), Entity::from_bits(cur.1))
+                        {
+                            out.push(TriggerEvent {
+                                trigger_entity,
+                                other_entity,
+                                phase: TriggerPhase::Stay,
+                            });
+                        }
+                        cur_idx += 1;
+                        active_next = active_iter.next();
+                    }
+                    std::cmp::Ordering::Less => {
+                        if let (Some(trigger_entity), Some(other_entity)) =
+                            (Entity::from_bits(cur.0), Entity::from_bits(cur.1))
+                        {
+                            out.push(TriggerEvent {
+                                trigger_entity,
+                                other_entity,
+                                phase: TriggerPhase::Enter,
+                            });
+                        }
+                        enter_scratch.push(cur);
+                        cur_idx += 1;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        if let (Some(trigger_entity), Some(other_entity)) =
+                            (Entity::from_bits(act.0), Entity::from_bits(act.1))
+                        {
+                            out.push(TriggerEvent {
+                                trigger_entity,
+                                other_entity,
+                                phase: TriggerPhase::Exit,
+                            });
+                        }
+                        exit_scratch.push(act);
+                        active_next = active_iter.next();
+                    }
+                },
+                (Some(cur), None) => {
+                    if let (Some(trigger_entity), Some(other_entity)) =
+                        (Entity::from_bits(cur.0), Entity::from_bits(cur.1))
+                    {
+                        out.push(TriggerEvent {
+                            trigger_entity,
+                            other_entity,
+                            phase: TriggerPhase::Enter,
+                        });
+                    }
+                    enter_scratch.push(cur);
+                    cur_idx += 1;
+                }
+                (None, Some(act)) => {
+                    if let (Some(trigger_entity), Some(other_entity)) =
+                        (Entity::from_bits(act.0), Entity::from_bits(act.1))
+                    {
+                        out.push(TriggerEvent {
+                            trigger_entity,
+                            other_entity,
+                            phase: TriggerPhase::Exit,
+                        });
+                    }
+                    exit_scratch.push(act);
+                    active_next = active_iter.next();
+                }
+                (None, None) => break,
             }
         }
 
-        let mut events = Vec::with_capacity(current.len() + self.active_pairs.len());
-
-        for &(trigger_bits, other_bits) in &current {
-            let (Some(trigger_entity), Some(other_entity)) = (
-                Entity::from_bits(trigger_bits),
-                Entity::from_bits(other_bits),
-            ) else {
-                continue;
-            };
-            let phase = if self.active_pairs.contains(&(trigger_bits, other_bits)) {
-                TriggerPhase::Stay
-            } else {
-                TriggerPhase::Enter
-            };
-            events.push(TriggerEvent {
-                trigger_entity,
-                other_entity,
-                phase,
-            });
+        for pair in exit_scratch.drain(..) {
+            self.active_pairs.remove(&pair);
+        }
+        for pair in enter_scratch.drain(..) {
+            self.active_pairs.insert(pair);
         }
 
-        for &(trigger_bits, other_bits) in &self.active_pairs {
-            if !current.contains(&(trigger_bits, other_bits))
-                && let (Some(trigger_entity), Some(other_entity)) = (
-                    Entity::from_bits(trigger_bits),
-                    Entity::from_bits(other_bits),
-                )
-            {
-                events.push(TriggerEvent {
-                    trigger_entity,
-                    other_entity,
-                    phase: TriggerPhase::Exit,
-                });
-            }
-        }
-
-        self.active_pairs = current;
-        events.sort();
-        events
+        out.sort_unstable();
     }
 
     #[must_use]

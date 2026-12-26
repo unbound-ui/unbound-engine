@@ -22,9 +22,9 @@ use rapier3d::dynamics::{
     RigidBodyType as RapierBodyType, SoftBodySet, SoftBodyTearEvent,
 };
 use rapier3d::geometry::{
-    BroadPhaseBvh, ColliderBuilder, ColliderHandle, ColliderSet,
-    CollisionEvent as RapierCollisionEvent, CollisionEventFlags, ContactPair, Group,
-    InteractionGroups, InteractionTestMode, NarrowPhase, Ray, SharedShape,
+    Ball, BroadPhaseBvh, Capsule, ColliderBuilder, ColliderHandle, ColliderSet,
+    CollisionEvent as RapierCollisionEvent, CollisionEventFlags, Cone, ContactPair, Cuboid,
+    Cylinder, Group, InteractionGroups, InteractionTestMode, NarrowPhase, Ray, Shape, SharedShape,
 };
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::BoundingVolume;
@@ -63,6 +63,7 @@ pub struct StepEvents {
     pub triggers: Vec<TriggerEvent>,
 }
 
+#[derive(Default)]
 struct RawEventCollector {
     events: Mutex<Vec<RawCollisionRecord>>,
 }
@@ -76,18 +77,31 @@ struct RawCollisionRecord {
 }
 
 impl RawEventCollector {
-    fn new() -> Self {
-        Self {
-            events: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn take_all(&self) -> Vec<RawCollisionRecord> {
+    fn clear(&self) {
         match self.events.lock() {
-            Ok(mut guard) => std::mem::take(&mut *guard),
-            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+            Ok(mut guard) => guard.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
         }
     }
+}
+
+#[derive(Default)]
+struct PhysicsScratch {
+    body_entities: Vec<Entity>,
+    collider_entities: Vec<Entity>,
+    force_entities: Vec<Entity>,
+    stale_colliders: Vec<u64>,
+    stale_bodies: Vec<u64>,
+    neighbor_bodies: Vec<(u64, RigidBodyHandle)>,
+    prev_dynamic_poses: Vec<(RigidBodyHandle, Pose)>,
+    event_collector: RawEventCollector,
+    active_overlaps: Vec<ActiveSensorOverlap>,
+    trigger_current_pairs: Vec<(u64, u64)>,
+    trigger_enter_pairs: Vec<(u64, u64)>,
+    trigger_exit_pairs: Vec<(u64, u64)>,
+    step_events: StepEvents,
+    kcc_entities: Vec<Entity>,
+    motor_entities: Vec<Entity>,
 }
 
 impl EventHandler for RawEventCollector {
@@ -196,6 +210,9 @@ pub struct PhysicsWorld {
     state: PhysicsWorldState,
     initial_config: PhysicsConfig,
     pie_snapshot: Option<Vec<u8>>,
+    collider_slot_to_entity: Vec<(u32, u64)>,
+    body_slot_to_entity: Vec<(u32, u64)>,
+    scratch: PhysicsScratch,
 }
 
 impl Default for PhysicsWorld {
@@ -213,7 +230,34 @@ impl PhysicsWorld {
             state,
             initial_config: config,
             pie_snapshot: None,
+            collider_slot_to_entity: Vec::new(),
+            body_slot_to_entity: Vec::new(),
+            scratch: PhysicsScratch::default(),
         }
+    }
+
+    pub(crate) fn take_kcc_entities_from(&mut self, entities: &[Entity]) -> Vec<Entity> {
+        let mut buf = std::mem::take(&mut self.scratch.kcc_entities);
+        buf.clear();
+        buf.extend_from_slice(entities);
+        buf
+    }
+
+    pub(crate) fn restore_kcc_entities(&mut self, mut buf: Vec<Entity>) {
+        buf.clear();
+        self.scratch.kcc_entities = buf;
+    }
+
+    pub(crate) fn take_motor_entities_from(&mut self, entities: &[Entity]) -> Vec<Entity> {
+        let mut buf = std::mem::take(&mut self.scratch.motor_entities);
+        buf.clear();
+        buf.extend_from_slice(entities);
+        buf
+    }
+
+    pub(crate) fn restore_motor_entities(&mut self, mut buf: Vec<Entity>) {
+        buf.clear();
+        self.scratch.motor_entities = buf;
     }
 
     #[must_use]
@@ -364,7 +408,8 @@ impl PhysicsWorld {
             .entity_to_collider
             .get(&bits)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        let neighbors = self.collect_neighbor_dynamic_bodies(handle);
+        let mut neighbors = std::mem::take(&mut self.scratch.neighbor_bodies);
+        self.collect_neighbor_dynamic_bodies_into(handle, &mut neighbors);
         let parent = {
             let collider = self
                 .state
@@ -374,7 +419,9 @@ impl PhysicsWorld {
             collider.set_collision_groups(to_rapier_groups(groups));
             collider.parent()
         };
-        self.wake_body_and_neighbors(parent, &neighbors);
+        self.wake_body_and_neighbor_pairs(parent, &neighbors);
+        neighbors.clear();
+        self.scratch.neighbor_bodies = neighbors;
         Ok(())
     }
 
@@ -389,7 +436,8 @@ impl PhysicsWorld {
             .entity_to_collider
             .get(&bits)
             .ok_or(PhysicsError::EntityNotRegistered(entity))?;
-        let neighbors = self.collect_neighbor_dynamic_bodies(handle);
+        let mut neighbors = std::mem::take(&mut self.scratch.neighbor_bodies);
+        self.collect_neighbor_dynamic_bodies_into(handle, &mut neighbors);
         let parent = {
             let collider = self
                 .state
@@ -400,13 +448,21 @@ impl PhysicsWorld {
             collider.set_active_collision_types(sensor_active_collision_types(is_sensor));
             collider.parent()
         };
-        self.wake_body_and_neighbors(parent, &neighbors);
+        self.wake_body_and_neighbor_pairs(parent, &neighbors);
+        neighbors.clear();
+        self.scratch.neighbor_bodies = neighbors;
         Ok(())
     }
 
     #[must_use]
     pub fn active_contacts(&self) -> Vec<ActiveContact> {
-        let mut contacts = BTreeSet::new();
+        let mut contacts = Vec::new();
+        self.active_contacts_into(&mut contacts);
+        contacts
+    }
+
+    pub fn active_contacts_into(&self, out: &mut Vec<ActiveContact>) {
+        out.clear();
         for pair in self.state.narrow_phase.contact_pairs() {
             if !pair.has_any_active_contact() {
                 continue;
@@ -423,45 +479,26 @@ impl PhysicsWorld {
                 continue;
             }
             let (entity_a, entity_b) = canonicalize_entity_pair(entity_1, entity_2);
-            contacts.insert(ActiveContact { entity_a, entity_b });
+            out.push(ActiveContact { entity_a, entity_b });
         }
-        contacts.into_iter().collect()
+        out.sort_unstable();
+        out.dedup();
     }
 
     #[must_use]
     pub fn active_sensor_overlaps(&self) -> Vec<ActiveSensorOverlap> {
-        let mut overlaps = BTreeSet::new();
-        for (h1, h2, intersecting) in self.state.narrow_phase.intersection_pairs() {
-            if !intersecting {
-                continue;
-            }
-            let Some(entity_1) = self.entity_from_collider_parts(h1.into_raw_parts()) else {
-                continue;
-            };
-            let Some(entity_2) = self.entity_from_collider_parts(h2.into_raw_parts()) else {
-                continue;
-            };
-            if entity_1 == entity_2 {
-                continue;
-            }
-            let c1_is_sensor = self
-                .state
-                .colliders
-                .get(h1)
-                .is_some_and(rapier3d::geometry::Collider::is_sensor);
-            let c2_is_sensor = self
-                .state
-                .colliders
-                .get(h2)
-                .is_some_and(rapier3d::geometry::Collider::is_sensor);
-            let (sensor_entity, other_entity) =
-                canonicalize_sensor_pair(entity_1, c1_is_sensor, entity_2, c2_is_sensor);
-            overlaps.insert(ActiveSensorOverlap {
-                sensor_entity,
-                other_entity,
-            });
-        }
-        overlaps.into_iter().collect()
+        let mut overlaps = Vec::new();
+        self.active_sensor_overlaps_into(&mut overlaps);
+        overlaps
+    }
+
+    pub fn active_sensor_overlaps_into(&self, out: &mut Vec<ActiveSensorOverlap>) {
+        collect_active_sensor_overlaps_into(
+            &self.state.narrow_phase,
+            &self.state.colliders,
+            &self.collider_slot_to_entity,
+            out,
+        );
     }
 
     #[must_use]
@@ -648,259 +685,334 @@ impl PhysicsWorld {
     }
 
     pub fn sync_from_ecs(&mut self, world: &mut World, dirty: &mut DirtySet) {
-        let alive_entities = world.entities_sorted();
-        let mut active_body_bits = BTreeSet::new();
-        let mut active_collider_bits = BTreeSet::new();
+        self.scratch.body_entities.clear();
+        self.scratch
+            .body_entities
+            .extend_from_slice(world.query_entities_cached::<&RigidBody>());
+        self.scratch.collider_entities.clear();
+        self.scratch
+            .collider_entities
+            .extend_from_slice(world.query_entities_cached::<&Collider>());
 
-        for &entity in &alive_entities {
-            let bits = entity.to_bits().get();
-            if world.get::<RigidBody>(entity).is_ok() {
-                active_body_bits.insert(bits);
+        self.scratch.stale_colliders.clear();
+        {
+            let mut active_idx = 0_usize;
+            let active = &self.scratch.collider_entities;
+            for &bits in self.state.entity_to_collider.keys() {
+                while active_idx < active.len() && active[active_idx].to_bits().get() < bits {
+                    active_idx += 1;
+                }
+                if active_idx >= active.len() || active[active_idx].to_bits().get() != bits {
+                    self.scratch.stale_colliders.push(bits);
+                }
             }
-            if world.get::<Collider>(entity).is_ok() {
-                active_collider_bits.insert(bits);
+        }
+        if !self.scratch.stale_colliders.is_empty() {
+            let mut stale = std::mem::take(&mut self.scratch.stale_colliders);
+            for &bits in &stale {
+                self.remove_collider_by_bits(bits);
+            }
+            stale.clear();
+            self.scratch.stale_colliders = stale;
+        }
+
+        self.scratch.stale_bodies.clear();
+        {
+            let mut active_idx = 0_usize;
+            let active = &self.scratch.body_entities;
+            for &bits in self.state.entity_to_body.keys() {
+                while active_idx < active.len() && active[active_idx].to_bits().get() < bits {
+                    active_idx += 1;
+                }
+                if active_idx >= active.len() || active[active_idx].to_bits().get() != bits {
+                    self.scratch.stale_bodies.push(bits);
+                }
             }
         }
-
-        let stale_colliders: Vec<u64> = self
-            .state
-            .entity_to_collider
-            .keys()
-            .copied()
-            .filter(|bits| !active_collider_bits.contains(bits))
-            .collect();
-        for bits in stale_colliders {
-            self.remove_collider_by_bits(bits);
+        if !self.scratch.stale_bodies.is_empty() {
+            let mut stale = std::mem::take(&mut self.scratch.stale_bodies);
+            for &bits in &stale {
+                self.remove_body_by_bits(bits);
+            }
+            stale.clear();
+            self.scratch.stale_bodies = stale;
         }
 
-        let stale_bodies: Vec<u64> = self
-            .state
-            .entity_to_body
-            .keys()
-            .copied()
-            .filter(|bits| !active_body_bits.contains(bits))
-            .collect();
-        for bits in stale_bodies {
-            self.remove_body_by_bits(bits);
-        }
+        let has_dirty_transform = !dirty.is_empty(DirtyDomain::Transform);
+        let has_dirty_physics = !dirty.is_empty(DirtyDomain::Physics);
 
-        let dirty_transforms: BTreeSet<u64> = dirty
-            .take(DirtyDomain::Transform)
-            .into_iter()
-            .map(|e| e.to_bits().get())
-            .collect();
-        let dirty_physics: BTreeSet<u64> = dirty
-            .take(DirtyDomain::Physics)
-            .into_iter()
-            .map(|e| e.to_bits().get())
-            .collect();
-
-        for &entity in &alive_entities {
-            let bits = entity.to_bits().get();
-            let body_comp = match world.get::<RigidBody>(entity) {
-                Ok(comp) => (*comp).clone(),
-                Err(_) => continue,
-            };
-            let transform = world
-                .get::<Transform>(entity)
-                .map(|t| *t)
-                .unwrap_or(Transform::IDENTITY);
-
-            if let Some(&handle) = self.state.entity_to_body.get(&bits) {
-                let is_transform_dirty = dirty_transforms.contains(&bits);
-                let is_physics_dirty = dirty_physics.contains(&bits);
-                if let Some(body) = self.state.bodies.get_mut(handle) {
-                    if is_transform_dirty {
-                        let pose = to_rapier_pose(&transform);
-                        match body_comp.body_type {
-                            RigidBodyType::KinematicPositionBased => {
-                                body.set_next_kinematic_position(pose);
-                            }
-                            RigidBodyType::Fixed | RigidBodyType::KinematicVelocityBased => {
-                                body.set_position(pose, true);
-                            }
-                            RigidBodyType::Dynamic => {
-                                if is_physics_dirty {
+        if self.state.entity_to_body.len() < self.scratch.body_entities.len()
+            || has_dirty_transform
+            || has_dirty_physics
+        {
+            for idx in 0..self.scratch.body_entities.len() {
+                let entity = self.scratch.body_entities[idx];
+                let bits = entity.to_bits().get();
+                if let Some(&handle) = self.state.entity_to_body.get(&bits) {
+                    let is_transform_dirty =
+                        has_dirty_transform && dirty.is_dirty(DirtyDomain::Transform, entity);
+                    let is_physics_dirty =
+                        has_dirty_physics && dirty.is_dirty(DirtyDomain::Physics, entity);
+                    if !is_transform_dirty && !is_physics_dirty {
+                        continue;
+                    }
+                    let Ok(body_comp) = world.get::<RigidBody>(entity) else {
+                        continue;
+                    };
+                    let transform = world
+                        .get::<Transform>(entity)
+                        .map(|t| *t)
+                        .unwrap_or(Transform::IDENTITY);
+                    if let Some(body) = self.state.bodies.get_mut(handle) {
+                        if is_transform_dirty {
+                            let pose = to_rapier_pose(&transform);
+                            match body_comp.body_type {
+                                RigidBodyType::KinematicPositionBased => {
+                                    body.set_next_kinematic_position(pose);
+                                }
+                                RigidBodyType::Fixed | RigidBodyType::KinematicVelocityBased => {
                                     body.set_position(pose, true);
+                                }
+                                RigidBodyType::Dynamic => {
+                                    if is_physics_dirty {
+                                        body.set_position(pose, true);
+                                    }
                                 }
                             }
                         }
-                    }
-                    if is_physics_dirty {
-                        body.set_linear_damping(sanitize_damping(body_comp.linear_damping));
-                        body.set_angular_damping(sanitize_damping(body_comp.angular_damping));
-                        body.set_gravity_scale(
-                            sanitize_gravity_scale(body_comp.gravity_scale),
-                            true,
-                        );
-                        body.set_linvel(
-                            to_rapier_vec(sanitize_and_clamp_vec3(
-                                body_comp.linear_velocity,
-                                MAX_LINEAR_SPEED,
-                            )),
-                            true,
-                        );
-                        body.set_angvel(
-                            to_rapier_vec(sanitize_and_clamp_vec3(
-                                body_comp.angular_velocity,
-                                MAX_ANGULAR_SPEED,
-                            )),
-                            true,
-                        );
-                        body.enable_ccd(body_comp.ccd_enabled);
-                        if !body_comp.can_sleep {
-                            *body.activation_mut() = RigidBodyActivation::cannot_sleep();
-                        } else if body.activation().normalized_linear_threshold < 0.0 {
-                            *body.activation_mut() = RigidBodyActivation::active();
+                        if is_physics_dirty {
+                            body.set_linear_damping(sanitize_damping(body_comp.linear_damping));
+                            body.set_angular_damping(sanitize_damping(body_comp.angular_damping));
+                            body.set_gravity_scale(
+                                sanitize_gravity_scale(body_comp.gravity_scale),
+                                true,
+                            );
+                            body.set_linvel(
+                                to_rapier_vec(sanitize_and_clamp_vec3(
+                                    body_comp.linear_velocity,
+                                    MAX_LINEAR_SPEED,
+                                )),
+                                true,
+                            );
+                            body.set_angvel(
+                                to_rapier_vec(sanitize_and_clamp_vec3(
+                                    body_comp.angular_velocity,
+                                    MAX_ANGULAR_SPEED,
+                                )),
+                                true,
+                            );
+                            body.enable_ccd(body_comp.ccd_enabled);
+                            if !body_comp.can_sleep {
+                                *body.activation_mut() = RigidBodyActivation::cannot_sleep();
+                            } else if body.activation().normalized_linear_threshold < 0.0 {
+                                *body.activation_mut() = RigidBodyActivation::active();
+                            }
                         }
                     }
+                    if is_physics_dirty && !body_comp.can_sleep {
+                        self.state
+                            .islands
+                            .wake_up(&mut self.state.bodies, handle, true);
+                    }
+                } else {
+                    let Ok(body_comp) = world.get::<RigidBody>(entity) else {
+                        continue;
+                    };
+                    let transform = world
+                        .get::<Transform>(entity)
+                        .map(|t| *t)
+                        .unwrap_or(Transform::IDENTITY);
+                    let rb = build_rapier_body(&body_comp, &transform);
+                    let handle = self.state.bodies.insert(rb);
+                    self.register_body_mapping(bits, handle);
                 }
-                if is_physics_dirty && !body_comp.can_sleep {
+            }
+        }
+
+        if self.state.entity_to_collider.len() < self.scratch.collider_entities.len()
+            || has_dirty_transform
+            || has_dirty_physics
+        {
+            for idx in 0..self.scratch.collider_entities.len() {
+                let entity = self.scratch.collider_entities[idx];
+                let bits = entity.to_bits().get();
+                let parent_body = self.state.entity_to_body.get(&bits).copied();
+
+                if let Some(&handle) = self.state.entity_to_collider.get(&bits) {
+                    let is_transform_dirty = parent_body.is_none()
+                        && has_dirty_transform
+                        && dirty.is_dirty(DirtyDomain::Transform, entity);
+                    let is_physics_dirty =
+                        has_dirty_physics && dirty.is_dirty(DirtyDomain::Physics, entity);
+                    if !is_transform_dirty && !is_physics_dirty {
+                        continue;
+                    }
+                    let Ok(collider_comp) = world.get::<Collider>(entity) else {
+                        continue;
+                    };
+                    if is_transform_dirty
+                        && let Some(collider) = self.state.colliders.get_mut(handle)
+                    {
+                        let transform = world
+                            .get::<Transform>(entity)
+                            .map(|t| *t)
+                            .unwrap_or(Transform::IDENTITY);
+                        let world_pose = to_rapier_pose(&Transform {
+                            translation: transform.translation
+                                + transform.rotation * collider_comp.local_offset,
+                            rotation: transform.rotation * collider_comp.local_rotation,
+                            scale: Vec3::ONE,
+                        });
+                        collider.set_position(world_pose);
+                    }
+                    if is_physics_dirty {
+                        let mut neighbors = std::mem::take(&mut self.scratch.neighbor_bodies);
+                        self.collect_neighbor_dynamic_bodies_into(handle, &mut neighbors);
+                        let parent = if let Some(collider) = self.state.colliders.get_mut(handle) {
+                            collider.set_collision_groups(to_rapier_groups(
+                                collider_comp.collision_groups,
+                            ));
+                            collider.set_sensor(collider_comp.is_sensor);
+                            collider.set_active_collision_types(sensor_active_collision_types(
+                                collider_comp.is_sensor,
+                            ));
+                            collider.set_active_events(if collider_comp.active_events {
+                                ActiveEvents::COLLISION_EVENTS
+                            } else {
+                                ActiveEvents::empty()
+                            });
+                            collider.set_friction(sanitize_friction(collider_comp.friction));
+                            collider
+                                .set_restitution(sanitize_restitution(collider_comp.restitution));
+                            collider.parent()
+                        } else {
+                            None
+                        };
+                        self.wake_body_and_neighbor_pairs(parent, &neighbors);
+                        neighbors.clear();
+                        self.scratch.neighbor_bodies = neighbors;
+                    }
+                } else {
+                    let Ok(collider_comp) = world.get::<Collider>(entity) else {
+                        continue;
+                    };
+                    let transform = world
+                        .get::<Transform>(entity)
+                        .map(|t| *t)
+                        .unwrap_or(Transform::IDENTITY);
+                    if let Ok(built) =
+                        build_rapier_collider(&collider_comp, &transform, parent_body.is_some())
+                    {
+                        let handle = if let Some(body_handle) = parent_body {
+                            self.state.colliders.insert_with_parent(
+                                built,
+                                body_handle,
+                                &mut self.state.bodies,
+                            )
+                        } else {
+                            self.state.colliders.insert(built)
+                        };
+                        self.register_collider_mapping(bits, handle);
+                    }
+                }
+            }
+        }
+
+        if has_dirty_transform {
+            dirty.clear_domain(DirtyDomain::Transform);
+        }
+        if has_dirty_physics {
+            dirty.clear_domain(DirtyDomain::Physics);
+        }
+
+        for &handle in self.state.entity_to_body.values() {
+            if let Some(body) = self.state.bodies.get_mut(handle)
+                && body.is_dynamic()
+            {
+                body.reset_forces(false);
+                body.reset_torques(false);
+            }
+        }
+
+        let force_cached = world.query_entities_cached::<&ExternalForce>();
+        if !force_cached.is_empty() {
+            self.scratch.force_entities.clear();
+            self.scratch.force_entities.extend_from_slice(force_cached);
+            for idx in 0..self.scratch.force_entities.len() {
+                let entity = self.scratch.force_entities[idx];
+                let bits = entity.to_bits().get();
+                let Some(&handle) = self.state.entity_to_body.get(&bits) else {
+                    continue;
+                };
+                let Some(body) = self.state.bodies.get_mut(handle) else {
+                    continue;
+                };
+                let Ok(mut ext) = world.get_mut::<ExternalForce>(entity) else {
+                    continue;
+                };
+                let force = sanitize_and_clamp_vec3(ext.force, MAX_FORCE_MAGNITUDE);
+                let torque = sanitize_and_clamp_vec3(ext.torque, MAX_FORCE_MAGNITUDE);
+                let impulse = sanitize_and_clamp_vec3(ext.impulse, MAX_IMPULSE_MAGNITUDE);
+                let angular_impulse =
+                    sanitize_and_clamp_vec3(ext.angular_impulse, MAX_IMPULSE_MAGNITUDE);
+                let mut should_wake = false;
+                if force != Vec3::ZERO {
+                    body.add_force(to_rapier_vec(force), true);
+                    should_wake = true;
+                }
+                if torque != Vec3::ZERO {
+                    body.add_torque(to_rapier_vec(torque), true);
+                    should_wake = true;
+                }
+                if impulse != Vec3::ZERO || !ext.impulse.is_finite() {
+                    if impulse != Vec3::ZERO {
+                        body.apply_impulse(to_rapier_vec(impulse), true);
+                        clamp_body_velocities(body);
+                        should_wake = true;
+                    }
+                    ext.impulse = Vec3::ZERO;
+                }
+                if angular_impulse != Vec3::ZERO || !ext.angular_impulse.is_finite() {
+                    if angular_impulse != Vec3::ZERO {
+                        body.apply_torque_impulse(to_rapier_vec(angular_impulse), true);
+                        clamp_body_velocities(body);
+                        should_wake = true;
+                    }
+                    ext.angular_impulse = Vec3::ZERO;
+                }
+                if should_wake {
                     self.state
                         .islands
                         .wake_up(&mut self.state.bodies, handle, true);
                 }
-            } else {
-                let rb = build_rapier_body(&body_comp, &transform);
-                let handle = self.state.bodies.insert(rb);
-                self.state.entity_to_body.insert(bits, handle);
-                self.state
-                    .body_to_entity
-                    .insert(handle.into_raw_parts(), bits);
-            }
-        }
-
-        for &entity in &alive_entities {
-            let bits = entity.to_bits().get();
-            let collider_comp = match world.get::<Collider>(entity) {
-                Ok(comp) => (*comp).clone(),
-                Err(_) => continue,
-            };
-            let transform = world
-                .get::<Transform>(entity)
-                .map(|t| *t)
-                .unwrap_or(Transform::IDENTITY);
-            let parent_body = self.state.entity_to_body.get(&bits).copied();
-
-            if let Some(&handle) = self.state.entity_to_collider.get(&bits) {
-                if parent_body.is_none()
-                    && dirty_transforms.contains(&bits)
-                    && let Some(collider) = self.state.colliders.get_mut(handle)
-                {
-                    let world_pose = to_rapier_pose(&Transform {
-                        translation: transform.translation
-                            + transform.rotation * collider_comp.local_offset,
-                        rotation: transform.rotation * collider_comp.local_rotation,
-                        scale: Vec3::ONE,
-                    });
-                    collider.set_position(world_pose);
-                }
-                if dirty_physics.contains(&bits) {
-                    let neighbors = self.collect_neighbor_dynamic_bodies(handle);
-                    let parent = if let Some(collider) = self.state.colliders.get_mut(handle) {
-                        collider
-                            .set_collision_groups(to_rapier_groups(collider_comp.collision_groups));
-                        collider.set_sensor(collider_comp.is_sensor);
-                        collider.set_active_collision_types(sensor_active_collision_types(
-                            collider_comp.is_sensor,
-                        ));
-                        collider.set_active_events(if collider_comp.active_events {
-                            ActiveEvents::COLLISION_EVENTS
-                        } else {
-                            ActiveEvents::empty()
-                        });
-                        collider.set_friction(sanitize_friction(collider_comp.friction));
-                        collider.set_restitution(sanitize_restitution(collider_comp.restitution));
-                        collider.parent()
-                    } else {
-                        None
-                    };
-                    self.wake_body_and_neighbors(parent, &neighbors);
-                }
-            } else if let Ok(built) =
-                build_rapier_collider(&collider_comp, &transform, parent_body.is_some())
-            {
-                let handle = if let Some(body_handle) = parent_body {
-                    self.state.colliders.insert_with_parent(
-                        built,
-                        body_handle,
-                        &mut self.state.bodies,
-                    )
-                } else {
-                    self.state.colliders.insert(built)
-                };
-                self.state.entity_to_collider.insert(bits, handle);
-                self.state
-                    .collider_to_entity
-                    .insert(handle.into_raw_parts(), bits);
-            }
-        }
-
-        for &entity in &alive_entities {
-            let bits = entity.to_bits().get();
-            let Some(&handle) = self.state.entity_to_body.get(&bits) else {
-                continue;
-            };
-            let Some(body) = self.state.bodies.get_mut(handle) else {
-                continue;
-            };
-            if body.is_dynamic() {
-                body.reset_forces(false);
-                body.reset_torques(false);
-            }
-            let Ok(mut ext) = world.get_mut::<ExternalForce>(entity) else {
-                continue;
-            };
-            let force = sanitize_and_clamp_vec3(ext.force, MAX_FORCE_MAGNITUDE);
-            let torque = sanitize_and_clamp_vec3(ext.torque, MAX_FORCE_MAGNITUDE);
-            let impulse = sanitize_and_clamp_vec3(ext.impulse, MAX_IMPULSE_MAGNITUDE);
-            let angular_impulse =
-                sanitize_and_clamp_vec3(ext.angular_impulse, MAX_IMPULSE_MAGNITUDE);
-            let mut should_wake = false;
-            if force != Vec3::ZERO {
-                body.add_force(to_rapier_vec(force), true);
-                should_wake = true;
-            }
-            if torque != Vec3::ZERO {
-                body.add_torque(to_rapier_vec(torque), true);
-                should_wake = true;
-            }
-            if impulse != Vec3::ZERO || !ext.impulse.is_finite() {
-                if impulse != Vec3::ZERO {
-                    body.apply_impulse(to_rapier_vec(impulse), true);
-                    clamp_body_velocities(body);
-                    should_wake = true;
-                }
-                ext.impulse = Vec3::ZERO;
-            }
-            if angular_impulse != Vec3::ZERO || !ext.angular_impulse.is_finite() {
-                if angular_impulse != Vec3::ZERO {
-                    body.apply_torque_impulse(to_rapier_vec(angular_impulse), true);
-                    clamp_body_velocities(body);
-                    should_wake = true;
-                }
-                ext.angular_impulse = Vec3::ZERO;
-            }
-            if should_wake {
-                self.state
-                    .islands
-                    .wake_up(&mut self.state.bodies, handle, true);
             }
         }
     }
 
     pub fn step(&mut self, dt: f32) -> StepEvents {
+        let mut step_events = StepEvents::default();
+        self.step_into(dt, &mut step_events);
+        step_events
+    }
+
+    pub fn step_into(&mut self, dt: f32, out: &mut StepEvents) {
+        out.collisions.clear();
+        out.sensors.clear();
+        out.triggers.clear();
+
         if dt.is_finite() && dt > 0.0 {
             self.state.integration_parameters.dt = dt.clamp(1.0e-5, 1.0);
         }
 
-        let mut prev_dynamic_poses: Vec<(RigidBodyHandle, Pose)> = Vec::new();
+        self.scratch.prev_dynamic_poses.clear();
         let mut max_ccd_speed_sq = 0.0_f32;
         for &handle in self.state.entity_to_body.values() {
             if let Some(body) = self.state.bodies.get(handle)
                 && body.is_dynamic()
             {
-                prev_dynamic_poses.push((handle, *body.position()));
+                self.scratch
+                    .prev_dynamic_poses
+                    .push((handle, *body.position()));
                 if body.is_ccd_enabled() {
                     let v = from_rapier_vec(body.linvel());
                     if v.is_finite() {
@@ -920,7 +1032,7 @@ impl PhysicsWorld {
             step_params.max_ccd_substeps = step_params.max_ccd_substeps.max(4);
         }
 
-        let collector = RawEventCollector::new();
+        self.scratch.event_collector.clear();
         self.pipeline.step(
             self.state.gravity,
             &step_params,
@@ -934,67 +1046,91 @@ impl PhysicsWorld {
             &mut self.state.soft_bodies,
             &mut self.state.ccd_solver,
             &(),
-            &collector,
+            &self.scratch.event_collector,
         );
-        self.sanitize_dynamic_bodies_post_step(&prev_dynamic_poses);
+        sanitize_dynamic_bodies_post_step_with_bodies(
+            &mut self.state.bodies,
+            &self.scratch.prev_dynamic_poses,
+        );
         self.state.step_count = self.state.step_count.saturating_add(1);
 
-        let raw_events = collector.take_all();
-        let mut step_events = StepEvents::default();
+        {
+            let mut raw_guard = match self.scratch.event_collector.events.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            for raw in raw_guard.drain(..) {
+                let Some(entity_1) = entity_from_slot_index(&self.collider_slot_to_entity, raw.h1)
+                else {
+                    continue;
+                };
+                let Some(entity_2) = entity_from_slot_index(&self.collider_slot_to_entity, raw.h2)
+                else {
+                    continue;
+                };
+                if entity_1 == entity_2 {
+                    continue;
+                }
+                let kind = if raw.started {
+                    CollisionEventKind::Started
+                } else {
+                    CollisionEventKind::Stopped
+                };
 
-        for raw in raw_events {
-            let Some(entity_1) = self.entity_from_collider_parts(raw.h1) else {
-                continue;
-            };
-            let Some(entity_2) = self.entity_from_collider_parts(raw.h2) else {
-                continue;
-            };
-            if entity_1 == entity_2 {
-                continue;
-            }
-            let kind = if raw.started {
-                CollisionEventKind::Started
-            } else {
-                CollisionEventKind::Stopped
-            };
-
-            if raw.is_sensor {
-                let c1_is_sensor = self
-                    .state
-                    .colliders
-                    .get(ColliderHandle::from_raw_parts(raw.h1.0, raw.h1.1))
-                    .is_some_and(rapier3d::geometry::Collider::is_sensor);
-                let c2_is_sensor = self
-                    .state
-                    .colliders
-                    .get(ColliderHandle::from_raw_parts(raw.h2.0, raw.h2.1))
-                    .is_some_and(rapier3d::geometry::Collider::is_sensor);
-                let (sensor_entity, other_entity) =
-                    canonicalize_sensor_pair(entity_1, c1_is_sensor, entity_2, c2_is_sensor);
-                step_events.sensors.push(SensorEvent {
-                    sensor_entity,
-                    other_entity,
-                    kind,
-                });
-            } else {
-                let (entity_a, entity_b) = canonicalize_entity_pair(entity_1, entity_2);
-                step_events.collisions.push(CollisionEvent {
-                    entity_a,
-                    entity_b,
-                    kind,
-                });
+                if raw.is_sensor {
+                    let c1_is_sensor = self
+                        .state
+                        .colliders
+                        .get(ColliderHandle::from_raw_parts(raw.h1.0, raw.h1.1))
+                        .is_some_and(rapier3d::geometry::Collider::is_sensor);
+                    let c2_is_sensor = self
+                        .state
+                        .colliders
+                        .get(ColliderHandle::from_raw_parts(raw.h2.0, raw.h2.1))
+                        .is_some_and(rapier3d::geometry::Collider::is_sensor);
+                    let (sensor_entity, other_entity) =
+                        canonicalize_sensor_pair(entity_1, c1_is_sensor, entity_2, c2_is_sensor);
+                    out.sensors.push(SensorEvent {
+                        sensor_entity,
+                        other_entity,
+                        kind,
+                    });
+                } else {
+                    let (entity_a, entity_b) = canonicalize_entity_pair(entity_1, entity_2);
+                    out.collisions.push(CollisionEvent {
+                        entity_a,
+                        entity_b,
+                        kind,
+                    });
+                }
             }
         }
 
-        step_events.collisions.sort();
-        step_events.collisions.dedup();
-        step_events.sensors.sort();
-        step_events.sensors.dedup();
+        out.collisions.sort_unstable();
+        out.collisions.dedup();
+        out.sensors.sort_unstable();
+        out.sensors.dedup();
 
-        let active_overlaps = self.active_sensor_overlaps();
-        step_events.triggers = self.state.trigger_tracker.advance(&active_overlaps);
+        collect_active_sensor_overlaps_into(
+            &self.state.narrow_phase,
+            &self.state.colliders,
+            &self.collider_slot_to_entity,
+            &mut self.scratch.active_overlaps,
+        );
+        self.state.trigger_tracker.advance_with_scratch(
+            &self.scratch.active_overlaps,
+            &mut self.scratch.trigger_current_pairs,
+            &mut self.scratch.trigger_enter_pairs,
+            &mut self.scratch.trigger_exit_pairs,
+            &mut out.triggers,
+        );
+    }
 
-        step_events
+    pub fn step_and_dispatch(&mut self, dt: f32, registry: &mut EventRegistry) {
+        let mut step_events = std::mem::take(&mut self.scratch.step_events);
+        self.step_into(dt, &mut step_events);
+        Self::dispatch_events_ref(&step_events, registry);
+        self.scratch.step_events = step_events;
     }
 
     pub fn sync_to_ecs(&self, world: &mut World, dirty: &mut DirtySet) {
@@ -1026,13 +1162,17 @@ impl PhysicsWorld {
     }
 
     pub fn dispatch_events(events: StepEvents, registry: &mut EventRegistry) {
-        for event in events.collisions {
+        Self::dispatch_events_ref(&events, registry);
+    }
+
+    pub fn dispatch_events_ref(events: &StepEvents, registry: &mut EventRegistry) {
+        for &event in &events.collisions {
             registry.send(event);
         }
-        for event in events.sensors {
+        for &event in &events.sensors {
             registry.send(event);
         }
-        for event in events.triggers {
+        for &event in &events.triggers {
             registry.send(event);
         }
     }
@@ -1870,7 +2010,7 @@ impl PhysicsWorld {
                 });
             }
         }
-        hits.sort_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
+        hits.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
         hits
     }
 
@@ -1940,19 +2080,31 @@ impl PhysicsWorld {
         {
             return None;
         }
-        let hit = self.shapecast(
-            &ColliderShape::Ball { radius },
-            origin,
-            Quat::IDENTITY,
-            dir,
-            max_distance,
-            filter,
-        )?;
+        let ball = Ball::new(radius);
+        let pose = to_rapier_pose(&Transform {
+            translation: origin,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        });
+        let options = ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let (handle, hit) = query_pipeline.cast_shape(&pose, to_rapier_vec(dir), &ball, options)?;
+        let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
         Some(SphereCastHit {
-            entity: hit.entity,
-            distance: hit.distance.clamp(0.0, max_distance),
-            point: hit.witness_world,
-            normal: hit.normal,
+            entity,
+            distance: hit.time_of_impact.clamp(0.0, max_distance),
+            point: from_rapier_vec(hit.witness1),
+            normal: from_rapier_vec(hit.normal1),
         })
     }
 
@@ -2093,7 +2245,7 @@ impl PhysicsWorld {
         }
 
         let mut hits: Vec<OverlapHit> = best_by_entity.into_values().collect();
-        hits.sort_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
+        hits.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
         hits
     }
 
@@ -2239,8 +2391,133 @@ impl PhysicsWorld {
             }
         }
 
-        hits.sort_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
+        hits.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
         hits
+    }
+
+    fn sweep_raw_shape_closest(
+        &self,
+        shape: &dyn Shape,
+        origin: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<SweepHit> {
+        let dir = det_normalize_vec3(direction)?;
+        if !origin.is_finite()
+            || !rotation.is_finite()
+            || !max_distance.is_finite()
+            || max_distance <= 0.0
+        {
+            return None;
+        }
+
+        let start_pose = to_rapier_pose(&Transform {
+            translation: origin,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let end_pose = to_rapier_pose(&Transform {
+            translation: origin + dir * max_distance,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let swept_aabb = shape
+            .compute_aabb(&start_pose)
+            .merged(&shape.compute_aabb(&end_pose));
+
+        let broad_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let options = ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let mut best: Option<((u32, u64), SweepHit)> = None;
+
+        for (target_handle, _) in broad_pipeline.intersect_aabb_conservative(swept_aabb) {
+            let Some(entity) = self.entity_from_collider_parts(target_handle.into_raw_parts())
+            else {
+                continue;
+            };
+            let predicate =
+                |handle: ColliderHandle, _: &rapier3d::geometry::Collider| handle == target_handle;
+            let target_pipeline = self.state.broad_phase.as_query_pipeline(
+                self.state.narrow_phase.query_dispatcher(),
+                &self.state.bodies,
+                &self.state.colliders,
+                QueryFilter::default().predicate(&predicate),
+            );
+            if let Some((_, hit)) =
+                target_pipeline.cast_shape(&start_pose, to_rapier_vec(dir), shape, options)
+            {
+                let distance = canonical_distance(hit.time_of_impact.clamp(0.0, max_distance));
+                let key = deterministic_hit_key(distance, entity);
+                if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                    let point = sanitize_finite_vec3(from_rapier_vec(hit.witness1));
+                    let normal =
+                        det_normalize_vec3(from_rapier_vec(hit.normal1)).unwrap_or(Vec3::ZERO);
+                    best = Some((
+                        key,
+                        SweepHit {
+                            entity,
+                            distance,
+                            point,
+                            normal,
+                        },
+                    ));
+                }
+            }
+        }
+
+        best.map(|(_, hit)| hit)
+    }
+
+    fn raycast_closest_deterministic(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        solid: bool,
+        filter: &QueryFilterConfig,
+    ) -> Option<RaycastHit> {
+        let dir = det_normalize_vec3(direction)?;
+        if !origin.is_finite() || !max_distance.is_finite() || max_distance <= 0.0 {
+            return None;
+        }
+        let ray = Ray::new(to_rapier_vec(origin), to_rapier_vec(dir));
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let mut best: Option<((u32, u64), RaycastHit)> = None;
+        for (handle, _, intersection) in query_pipeline.intersect_ray(ray, max_distance, solid) {
+            let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) else {
+                continue;
+            };
+            let distance = canonical_distance(intersection.time_of_impact);
+            let key = deterministic_hit_key(distance, entity);
+            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                best = Some((
+                    key,
+                    RaycastHit {
+                        entity,
+                        distance,
+                        point: sanitize_finite_vec3(from_rapier_vec(ray.point_at(distance))),
+                        normal: sanitize_finite_vec3(from_rapier_vec(intersection.normal)),
+                    },
+                ));
+            }
+        }
+        best.map(|(_, hit)| hit)
     }
 
     #[must_use]
@@ -2253,9 +2530,156 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Option<SweepHit> {
-        self.sweep_shape_all(shape, origin, rotation, direction, max_distance, filter)
-            .into_iter()
-            .next()
+        match shape {
+            ColliderShape::Ball { radius } => {
+                if !radius.is_finite() || *radius <= 0.0 {
+                    return None;
+                }
+                let raw = Ball::new(*radius);
+                self.sweep_raw_shape_closest(
+                    &raw,
+                    origin,
+                    rotation,
+                    direction,
+                    max_distance,
+                    filter,
+                )
+            }
+            ColliderShape::Cuboid { half_extents } => {
+                if !half_extents.is_finite()
+                    || half_extents.x <= 0.0
+                    || half_extents.y <= 0.0
+                    || half_extents.z <= 0.0
+                {
+                    return None;
+                }
+                let raw = Cuboid::new(to_rapier_vec(*half_extents));
+                self.sweep_raw_shape_closest(
+                    &raw,
+                    origin,
+                    rotation,
+                    direction,
+                    max_distance,
+                    filter,
+                )
+            }
+            ColliderShape::CapsuleY {
+                half_height,
+                radius,
+            } => {
+                if !half_height.is_finite()
+                    || *half_height < 0.0
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                {
+                    return None;
+                }
+                let raw = Capsule::new_y(*half_height, *radius);
+                self.sweep_raw_shape_closest(
+                    &raw,
+                    origin,
+                    rotation,
+                    direction,
+                    max_distance,
+                    filter,
+                )
+            }
+            ColliderShape::CapsuleX {
+                half_height,
+                radius,
+            } => {
+                if !half_height.is_finite()
+                    || *half_height < 0.0
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                {
+                    return None;
+                }
+                let raw = Capsule::new_x(*half_height, *radius);
+                self.sweep_raw_shape_closest(
+                    &raw,
+                    origin,
+                    rotation,
+                    direction,
+                    max_distance,
+                    filter,
+                )
+            }
+            ColliderShape::CapsuleZ {
+                half_height,
+                radius,
+            } => {
+                if !half_height.is_finite()
+                    || *half_height < 0.0
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                {
+                    return None;
+                }
+                let raw = Capsule::new_z(*half_height, *radius);
+                self.sweep_raw_shape_closest(
+                    &raw,
+                    origin,
+                    rotation,
+                    direction,
+                    max_distance,
+                    filter,
+                )
+            }
+            ColliderShape::Cylinder {
+                half_height,
+                radius,
+            } => {
+                if !half_height.is_finite()
+                    || *half_height <= 0.0
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                {
+                    return None;
+                }
+                let raw = Cylinder::new(*half_height, *radius);
+                self.sweep_raw_shape_closest(
+                    &raw,
+                    origin,
+                    rotation,
+                    direction,
+                    max_distance,
+                    filter,
+                )
+            }
+            ColliderShape::Cone {
+                half_height,
+                radius,
+            } => {
+                if !half_height.is_finite()
+                    || *half_height <= 0.0
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                {
+                    return None;
+                }
+                let raw = Cone::new(*half_height, *radius);
+                self.sweep_raw_shape_closest(
+                    &raw,
+                    origin,
+                    rotation,
+                    direction,
+                    max_distance,
+                    filter,
+                )
+            }
+            ColliderShape::TriMesh { .. } | ColliderShape::ConvexHull { .. } => {
+                let shared = build_shared_shape(shape).ok()?;
+                self.sweep_raw_shape_closest(
+                    shared.as_ref(),
+                    origin,
+                    rotation,
+                    direction,
+                    max_distance,
+                    filter,
+                )
+            }
+        }
     }
 
     #[must_use]
@@ -2286,9 +2710,18 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Option<SweepHit> {
-        self.sweep_sphere_all(origin, radius, direction, max_distance, filter)
-            .into_iter()
-            .next()
+        if !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
+        let raw = Ball::new(radius);
+        self.sweep_raw_shape_closest(
+            &raw,
+            origin,
+            Quat::IDENTITY,
+            direction,
+            max_distance,
+            filter,
+        )
     }
 
     #[must_use]
@@ -2334,17 +2767,11 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Option<SweepHit> {
-        self.sweep_capsule_all(
-            origin,
-            rotation,
-            half_height,
-            radius,
-            direction,
-            max_distance,
-            filter,
-        )
-        .into_iter()
-        .next()
+        if !half_height.is_finite() || half_height < 0.0 || !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
+        let raw = Capsule::new_y(half_height, radius);
+        self.sweep_raw_shape_closest(&raw, origin, rotation, direction, max_distance, filter)
     }
 
     #[must_use]
@@ -2378,15 +2805,22 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Option<SweepHit> {
-        self.sweep_aabb_all(min, max, direction, max_distance, filter)
-            .into_iter()
-            .next()
+        let (center, half_extents) = aabb_center_and_half_extents(min, max)?;
+        let raw = Cuboid::new(to_rapier_vec(half_extents));
+        self.sweep_raw_shape_closest(
+            &raw,
+            center,
+            Quat::IDENTITY,
+            direction,
+            max_distance,
+            filter,
+        )
     }
 
     #[must_use]
     pub fn raycast_batch(&self, queries: &[BatchRaycastQuery]) -> Vec<BatchRaycastResult> {
         let mut order: Vec<usize> = (0..queries.len()).collect();
-        order.sort_by_key(|&idx| {
+        order.sort_unstable_by_key(|&idx| {
             let q = &queries[idx];
             (
                 q.query_id,
@@ -2395,16 +2829,20 @@ impl PhysicsWorld {
                 canonical_f32_bits(q.max_distance),
                 q.solid,
                 query_filter_sort_key(&q.filter),
+                idx,
             )
         });
 
         let mut results = Vec::with_capacity(order.len());
         for idx in order {
             let q = &queries[idx];
-            let hit = self
-                .raycast_all(q.origin, q.direction, q.max_distance, q.solid, &q.filter)
-                .into_iter()
-                .next();
+            let hit = self.raycast_closest_deterministic(
+                q.origin,
+                q.direction,
+                q.max_distance,
+                q.solid,
+                &q.filter,
+            );
             results.push(BatchRaycastResult {
                 query_id: q.query_id,
                 hit,
@@ -2416,7 +2854,7 @@ impl PhysicsWorld {
     #[must_use]
     pub fn sweep_sphere_batch(&self, queries: &[BatchSphereSweepQuery]) -> Vec<BatchSweepResult> {
         let mut order: Vec<usize> = (0..queries.len()).collect();
-        order.sort_by_key(|&idx| {
+        order.sort_unstable_by_key(|&idx| {
             let q = &queries[idx];
             (
                 q.query_id,
@@ -2425,6 +2863,7 @@ impl PhysicsWorld {
                 canonical_vec3_bits(q.direction),
                 canonical_f32_bits(q.max_distance),
                 query_filter_sort_key(&q.filter),
+                idx,
             )
         });
 
@@ -2443,7 +2882,7 @@ impl PhysicsWorld {
     #[must_use]
     pub fn shapecast_batch(&self, queries: &[BatchShapecastQuery]) -> Vec<BatchSweepResult> {
         let mut order: Vec<usize> = (0..queries.len()).collect();
-        order.sort_by_key(|&idx| {
+        order.sort_unstable_by_key(|&idx| {
             let q = &queries[idx];
             (
                 q.query_id,
@@ -2452,6 +2891,7 @@ impl PhysicsWorld {
                 canonical_vec3_bits(q.direction),
                 canonical_f32_bits(q.max_distance),
                 query_filter_sort_key(&q.filter),
+                idx,
             )
         });
 
@@ -2472,6 +2912,134 @@ impl PhysicsWorld {
             });
         }
         results
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "streaming surface probe requires origin, direction, radius, distance, up axis, filter, and predicate"
+    )]
+    fn probe_surface_streaming(
+        &self,
+        origin: Vec3,
+        unit_dir: Vec3,
+        probe_radius: f32,
+        max_distance: f32,
+        unit_up: Vec3,
+        filter: &QueryFilterConfig,
+        mut matches_normal: impl FnMut(f32) -> bool,
+    ) -> Option<SurfaceProbeHit> {
+        let mut best: Option<((u32, u64), SurfaceProbeHit)> = None;
+
+        if probe_radius > 0.0 {
+            let ball = Ball::new(probe_radius);
+            let start_pose = to_rapier_pose(&Transform {
+                translation: origin,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            });
+            let end_pose = to_rapier_pose(&Transform {
+                translation: origin + unit_dir * max_distance,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            });
+            let swept_aabb = ball
+                .compute_aabb(&start_pose)
+                .merged(&ball.compute_aabb(&end_pose));
+
+            let broad_pipeline = self.state.broad_phase.as_query_pipeline(
+                self.state.narrow_phase.query_dispatcher(),
+                &self.state.bodies,
+                &self.state.colliders,
+                self.build_query_filter(filter),
+            );
+            let options = ShapeCastOptions {
+                max_time_of_impact: max_distance,
+                target_distance: 0.0,
+                stop_at_penetration: true,
+                compute_impact_geometry_on_penetration: true,
+            };
+
+            for (target_handle, _) in broad_pipeline.intersect_aabb_conservative(swept_aabb) {
+                let Some(entity) = self.entity_from_collider_parts(target_handle.into_raw_parts())
+                else {
+                    continue;
+                };
+                let predicate = |handle: ColliderHandle, _: &rapier3d::geometry::Collider| {
+                    handle == target_handle
+                };
+                let target_pipeline = self.state.broad_phase.as_query_pipeline(
+                    self.state.narrow_phase.query_dispatcher(),
+                    &self.state.bodies,
+                    &self.state.colliders,
+                    QueryFilter::default().predicate(&predicate),
+                );
+                if let Some((_, hit)) =
+                    target_pipeline.cast_shape(&start_pose, to_rapier_vec(unit_dir), &ball, options)
+                {
+                    let Some(normal) = det_normalize_vec3(from_rapier_vec(hit.normal1)) else {
+                        continue;
+                    };
+                    let cos_up = normal.dot(unit_up);
+                    if !matches_normal(cos_up) {
+                        continue;
+                    }
+                    let distance = canonical_distance(hit.time_of_impact.clamp(0.0, max_distance));
+                    let key = deterministic_hit_key(distance, entity);
+                    if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                        let point = sanitize_finite_vec3(from_rapier_vec(hit.witness1));
+                        best = Some((
+                            key,
+                            SurfaceProbeHit {
+                                entity,
+                                distance,
+                                point,
+                                normal,
+                                slope_angle_radians: det_acos(cos_up),
+                            },
+                        ));
+                    }
+                }
+            }
+        } else {
+            let ray = Ray::new(to_rapier_vec(origin), to_rapier_vec(unit_dir));
+            let query_pipeline = self.state.broad_phase.as_query_pipeline(
+                self.state.narrow_phase.query_dispatcher(),
+                &self.state.bodies,
+                &self.state.colliders,
+                self.build_query_filter(filter),
+            );
+            for (handle, _, intersection) in query_pipeline.intersect_ray(ray, max_distance, true) {
+                let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) else {
+                    continue;
+                };
+                let Some(normal) =
+                    det_normalize_vec3(sanitize_finite_vec3(from_rapier_vec(intersection.normal)))
+                else {
+                    continue;
+                };
+                let cos_up = normal.dot(unit_up);
+                if !matches_normal(cos_up) {
+                    continue;
+                }
+                let distance = canonical_distance(intersection.time_of_impact);
+                let key = deterministic_hit_key(distance, entity);
+                if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                    let point = sanitize_finite_vec3(from_rapier_vec(ray.point_at(distance)));
+                    best = Some((
+                        key,
+                        SurfaceProbeHit {
+                            entity,
+                            distance,
+                            point,
+                            normal,
+                            slope_angle_radians: det_acos(cos_up),
+                        },
+                    ));
+                }
+            }
+        }
+
+        best.map(|(_, hit)| hit)
     }
 
     #[must_use]
@@ -2495,37 +3063,15 @@ impl PhysicsWorld {
             return None;
         }
         let min_ground_cos = det_cos(max_slope_angle.clamp(0.0, std::f32::consts::FRAC_PI_2));
-
-        let candidates: Vec<SweepHit> = if probe_radius > 0.0 {
-            self.sweep_sphere_all(origin, probe_radius, -unit_up, max_distance, filter)
-        } else {
-            self.raycast_all(origin, -unit_up, max_distance, true, filter)
-                .into_iter()
-                .map(|hit| SweepHit {
-                    entity: hit.entity,
-                    distance: hit.distance,
-                    point: hit.point,
-                    normal: det_normalize_vec3(hit.normal).unwrap_or(Vec3::ZERO),
-                })
-                .collect()
-        };
-
-        for hit in candidates {
-            let Some(normal) = det_normalize_vec3(hit.normal) else {
-                continue;
-            };
-            let cos_up = normal.dot(unit_up);
-            if cos_up >= min_ground_cos {
-                return Some(SurfaceProbeHit {
-                    entity: hit.entity,
-                    distance: hit.distance,
-                    point: hit.point,
-                    normal,
-                    slope_angle_radians: det_acos(cos_up),
-                });
-            }
-        }
-        None
+        self.probe_surface_streaming(
+            origin,
+            -unit_up,
+            probe_radius,
+            max_distance,
+            unit_up,
+            filter,
+            |cos_up| cos_up >= min_ground_cos,
+        )
     }
 
     #[must_use]
@@ -2555,37 +3101,15 @@ impl PhysicsWorld {
             return None;
         }
         let max_wall_abs_cos = det_cos(min_wall_angle.clamp(0.0, std::f32::consts::FRAC_PI_2));
-
-        let candidates: Vec<SweepHit> = if probe_radius > 0.0 {
-            self.sweep_sphere_all(origin, probe_radius, unit_dir, max_distance, filter)
-        } else {
-            self.raycast_all(origin, unit_dir, max_distance, true, filter)
-                .into_iter()
-                .map(|hit| SweepHit {
-                    entity: hit.entity,
-                    distance: hit.distance,
-                    point: hit.point,
-                    normal: det_normalize_vec3(hit.normal).unwrap_or(Vec3::ZERO),
-                })
-                .collect()
-        };
-
-        for hit in candidates {
-            let Some(normal) = det_normalize_vec3(hit.normal) else {
-                continue;
-            };
-            let cos_up = normal.dot(unit_up);
-            if cos_up.abs() <= max_wall_abs_cos {
-                return Some(SurfaceProbeHit {
-                    entity: hit.entity,
-                    distance: hit.distance,
-                    point: hit.point,
-                    normal,
-                    slope_angle_radians: det_acos(cos_up),
-                });
-            }
-        }
-        None
+        self.probe_surface_streaming(
+            origin,
+            unit_dir,
+            probe_radius,
+            max_distance,
+            unit_up,
+            filter,
+            |cos_up| cos_up.abs() <= max_wall_abs_cos,
+        )
     }
 
     pub fn to_snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsError> {
@@ -2614,11 +3138,16 @@ impl PhysicsWorld {
             max_ccd_substeps: state.integration_parameters.max_ccd_substeps,
             num_solver_iterations: state.integration_parameters.num_solver_iterations,
         };
+        let collider_slot_to_entity = build_slot_index(&state.collider_to_entity);
+        let body_slot_to_entity = build_slot_index(&state.body_to_entity);
         Ok(Self {
             pipeline: PhysicsPipeline::new(),
             state,
             initial_config,
             pie_snapshot: None,
+            collider_slot_to_entity,
+            body_slot_to_entity,
+            scratch: PhysicsScratch::default(),
         })
     }
 
@@ -2626,6 +3155,8 @@ impl PhysicsWorld {
         let restored = Self::from_snapshot_bytes(bytes)?;
         self.pipeline = restored.pipeline;
         self.state = restored.state;
+        self.collider_slot_to_entity = restored.collider_slot_to_entity;
+        self.body_slot_to_entity = restored.body_slot_to_entity;
         Ok(())
     }
 
@@ -2666,6 +3197,7 @@ impl PhysicsWorld {
 
         self.pipeline = PhysicsPipeline::new();
         self.state = snapshot.world;
+        self.rebuild_slot_indices();
 
         for (bits, kcc_state) in snapshot.kcc_states {
             if let Some(entity) = Entity::from_bits(bits)
@@ -2684,8 +3216,10 @@ impl PhysicsWorld {
     }
 
     pub fn state_hash(&self) -> Result<[u8; 32], PhysicsError> {
-        let bytes = self.to_snapshot_bytes()?;
-        Ok(*blake3::hash(&bytes).as_bytes())
+        let mut hasher = blake3::Hasher::new();
+        rmp_serde::encode::write(&mut hasher, &self.state)
+            .map_err(|err| PhysicsError::SnapshotSerialize(err.to_string()))?;
+        Ok(*hasher.finalize().as_bytes())
     }
 
     #[expect(
@@ -3039,11 +3573,31 @@ impl PhysicsWorld {
         Some((entity, normal, hit.time_of_impact))
     }
 
-    fn collect_neighbor_dynamic_bodies(
+    fn register_body_mapping(&mut self, bits: u64, handle: RigidBodyHandle) {
+        let parts = handle.into_raw_parts();
+        self.state.entity_to_body.insert(bits, handle);
+        self.state.body_to_entity.insert(parts, bits);
+        set_slot_index(&mut self.body_slot_to_entity, parts, bits);
+    }
+
+    fn register_collider_mapping(&mut self, bits: u64, handle: ColliderHandle) {
+        let parts = handle.into_raw_parts();
+        self.state.entity_to_collider.insert(bits, handle);
+        self.state.collider_to_entity.insert(parts, bits);
+        set_slot_index(&mut self.collider_slot_to_entity, parts, bits);
+    }
+
+    fn rebuild_slot_indices(&mut self) {
+        self.collider_slot_to_entity = build_slot_index(&self.state.collider_to_entity);
+        self.body_slot_to_entity = build_slot_index(&self.state.body_to_entity);
+    }
+
+    fn collect_neighbor_dynamic_bodies_into(
         &self,
         target_collider: ColliderHandle,
-    ) -> Vec<RigidBodyHandle> {
-        let mut neighbor_bodies: BTreeMap<u64, RigidBodyHandle> = BTreeMap::new();
+        out: &mut Vec<(u64, RigidBodyHandle)>,
+    ) {
+        out.clear();
         for pair in self.state.narrow_phase.contact_pairs_with(target_collider) {
             let other_col = if pair.collider1 == target_collider {
                 pair.collider2
@@ -3054,21 +3608,22 @@ impl PhysicsWorld {
                 && let Some(other_body_handle) = other_collider.parent()
                 && let Some(other_body) = self.state.bodies.get(other_body_handle)
                 && other_body.is_dynamic()
-                && let Some(&other_bits) = self
-                    .state
-                    .body_to_entity
-                    .get(&other_body_handle.into_raw_parts())
+                && let Some(other_bits) = bits_from_slot_index(
+                    &self.body_slot_to_entity,
+                    other_body_handle.into_raw_parts(),
+                )
             {
-                neighbor_bodies.insert(other_bits, other_body_handle);
+                out.push((other_bits, other_body_handle));
             }
         }
-        neighbor_bodies.into_values().collect()
+        out.sort_unstable_by_key(|&(bits, _)| bits);
+        out.dedup_by_key(|&mut (bits, _)| bits);
     }
 
-    fn wake_body_and_neighbors(
+    fn wake_body_and_neighbor_pairs(
         &mut self,
         parent: Option<RigidBodyHandle>,
-        neighbors: &[RigidBodyHandle],
+        neighbors: &[(u64, RigidBodyHandle)],
     ) {
         if let Some(parent_handle) = parent
             && self
@@ -3081,7 +3636,7 @@ impl PhysicsWorld {
                 .islands
                 .wake_up(&mut self.state.bodies, parent_handle, true);
         }
-        for &neighbor_handle in neighbors {
+        for &(_, neighbor_handle) in neighbors {
             if self.state.bodies.get(neighbor_handle).is_some() {
                 self.state
                     .islands
@@ -3091,21 +3646,21 @@ impl PhysicsWorld {
     }
 
     fn remove_body_by_bits(&mut self, bits: u64) {
-        let neighbors = self
-            .state
-            .entity_to_collider
-            .get(&bits)
-            .copied()
-            .map(|col| self.collect_neighbor_dynamic_bodies(col))
-            .unwrap_or_default();
+        let mut neighbors = std::mem::take(&mut self.scratch.neighbor_bodies);
+        neighbors.clear();
+        if let Some(col) = self.state.entity_to_collider.get(&bits).copied() {
+            self.collect_neighbor_dynamic_bodies_into(col, &mut neighbors);
+        }
 
         if let Some(collider_handle) = self.state.entity_to_collider.remove(&bits) {
-            self.state
-                .collider_to_entity
-                .remove(&collider_handle.into_raw_parts());
+            let parts = collider_handle.into_raw_parts();
+            self.state.collider_to_entity.remove(&parts);
+            clear_slot_index(&mut self.collider_slot_to_entity, parts);
         }
         if let Some(handle) = self.state.entity_to_body.remove(&bits) {
-            self.state.body_to_entity.remove(&handle.into_raw_parts());
+            let parts = handle.into_raw_parts();
+            self.state.body_to_entity.remove(&parts);
+            clear_slot_index(&mut self.body_slot_to_entity, parts);
             self.state.bodies.remove(
                 handle,
                 &mut self.state.islands,
@@ -3116,15 +3671,18 @@ impl PhysicsWorld {
                 true,
             );
         }
-        self.wake_body_and_neighbors(None, &neighbors);
+        self.wake_body_and_neighbor_pairs(None, &neighbors);
+        neighbors.clear();
+        self.scratch.neighbor_bodies = neighbors;
     }
 
     fn remove_collider_by_bits(&mut self, bits: u64) {
         if let Some(handle) = self.state.entity_to_collider.remove(&bits) {
-            let neighbors = self.collect_neighbor_dynamic_bodies(handle);
-            self.state
-                .collider_to_entity
-                .remove(&handle.into_raw_parts());
+            let mut neighbors = std::mem::take(&mut self.scratch.neighbor_bodies);
+            self.collect_neighbor_dynamic_bodies_into(handle, &mut neighbors);
+            let parts = handle.into_raw_parts();
+            self.state.collider_to_entity.remove(&parts);
+            clear_slot_index(&mut self.collider_slot_to_entity, parts);
             self.state.colliders.remove(
                 handle,
                 &mut self.state.islands,
@@ -3132,39 +3690,15 @@ impl PhysicsWorld {
                 &mut self.state.soft_bodies,
                 true,
             );
-            self.wake_body_and_neighbors(None, &neighbors);
+            self.wake_body_and_neighbor_pairs(None, &neighbors);
+            neighbors.clear();
+            self.scratch.neighbor_bodies = neighbors;
         }
     }
 
+    #[inline]
     fn entity_from_collider_parts(&self, parts: (u32, u32)) -> Option<Entity> {
-        let bits = *self.state.collider_to_entity.get(&parts)?;
-        Entity::from_bits(bits)
-    }
-
-    fn sanitize_dynamic_bodies_post_step(&mut self, prev_poses: &[(RigidBodyHandle, Pose)]) {
-        for &(handle, prev_pose) in prev_poses {
-            let Some(body) = self.state.bodies.get_mut(handle) else {
-                continue;
-            };
-            if !body.is_dynamic() {
-                continue;
-            }
-            let pos = body.position();
-            let trans = from_rapier_vec(pos.translation);
-            let rot = from_rapier_rot(pos.rotation);
-            if !trans.is_finite() || !rot.is_finite() {
-                let fallback_trans = sanitize_finite_vec3(from_rapier_vec(prev_pose.translation));
-                let fallback_rot = det_normalize_quat(from_rapier_rot(prev_pose.rotation));
-                body.set_position(
-                    Pose::from_parts(to_rapier_vec(fallback_trans), to_rapier_rot(fallback_rot)),
-                    false,
-                );
-                body.set_linvel(Vector::ZERO, false);
-                body.set_angvel(Vector::ZERO, false);
-                continue;
-            }
-            clamp_body_velocities(body);
-        }
+        entity_from_slot_index(&self.collider_slot_to_entity, parts)
     }
 
     fn build_query_filter(&self, cfg: &QueryFilterConfig) -> QueryFilter<'_> {
@@ -3209,6 +3743,8 @@ impl PieParticipant for PhysicsWorld {
     fn reset_pie_state(&mut self) {
         self.pipeline = PhysicsPipeline::new();
         self.state = PhysicsWorldState::from_config(&self.initial_config);
+        self.collider_slot_to_entity.clear();
+        self.body_slot_to_entity.clear();
     }
 
     fn restore_pie_snapshot(&mut self) {
@@ -3219,6 +3755,109 @@ impl PieParticipant for PhysicsWorld {
 
     fn state_hash(&self) -> [u8; 32] {
         Self::state_hash(self).unwrap_or([0; 32])
+    }
+}
+
+#[inline]
+fn set_slot_index(slots: &mut Vec<(u32, u64)>, (index, generation): (u32, u32), bits: u64) {
+    let idx = index as usize;
+    if idx >= slots.len() {
+        slots.resize(idx + 1, (u32::MAX, 0));
+    }
+    slots[idx] = (generation, bits);
+}
+
+#[inline]
+fn clear_slot_index(slots: &mut [(u32, u64)], (index, generation): (u32, u32)) {
+    if let Some(slot) = slots.get_mut(index as usize)
+        && slot.0 == generation
+    {
+        *slot = (u32::MAX, 0);
+    }
+}
+
+fn build_slot_index(map: &BTreeMap<(u32, u32), u64>) -> Vec<(u32, u64)> {
+    let mut slots = Vec::new();
+    for (&parts, &bits) in map {
+        set_slot_index(&mut slots, parts, bits);
+    }
+    slots
+}
+
+#[inline]
+fn bits_from_slot_index(slots: &[(u32, u64)], (index, generation): (u32, u32)) -> Option<u64> {
+    let &(slot_gen, bits) = slots.get(index as usize)?;
+    (slot_gen == generation && bits != 0).then_some(bits)
+}
+
+#[inline]
+fn entity_from_slot_index(slots: &[(u32, u64)], parts: (u32, u32)) -> Option<Entity> {
+    Entity::from_bits(bits_from_slot_index(slots, parts)?)
+}
+
+fn collect_active_sensor_overlaps_into(
+    narrow_phase: &NarrowPhase,
+    colliders: &ColliderSet,
+    collider_slots: &[(u32, u64)],
+    out: &mut Vec<ActiveSensorOverlap>,
+) {
+    out.clear();
+    for (h1, h2, intersecting) in narrow_phase.intersection_pairs() {
+        if !intersecting {
+            continue;
+        }
+        let Some(entity_1) = entity_from_slot_index(collider_slots, h1.into_raw_parts()) else {
+            continue;
+        };
+        let Some(entity_2) = entity_from_slot_index(collider_slots, h2.into_raw_parts()) else {
+            continue;
+        };
+        if entity_1 == entity_2 {
+            continue;
+        }
+        let c1_is_sensor = colliders
+            .get(h1)
+            .is_some_and(rapier3d::geometry::Collider::is_sensor);
+        let c2_is_sensor = colliders
+            .get(h2)
+            .is_some_and(rapier3d::geometry::Collider::is_sensor);
+        let (sensor_entity, other_entity) =
+            canonicalize_sensor_pair(entity_1, c1_is_sensor, entity_2, c2_is_sensor);
+        out.push(ActiveSensorOverlap {
+            sensor_entity,
+            other_entity,
+        });
+    }
+    out.sort_unstable();
+    out.dedup();
+}
+
+fn sanitize_dynamic_bodies_post_step_with_bodies(
+    bodies: &mut RigidBodySet,
+    prev_poses: &[(RigidBodyHandle, Pose)],
+) {
+    for &(handle, prev_pose) in prev_poses {
+        let Some(body) = bodies.get_mut(handle) else {
+            continue;
+        };
+        if !body.is_dynamic() {
+            continue;
+        }
+        let pos = body.position();
+        let trans = from_rapier_vec(pos.translation);
+        let rot = from_rapier_rot(pos.rotation);
+        if !trans.is_finite() || !rot.is_finite() {
+            let fallback_trans = sanitize_finite_vec3(from_rapier_vec(prev_pose.translation));
+            let fallback_rot = det_normalize_quat(from_rapier_rot(prev_pose.rotation));
+            body.set_position(
+                Pose::from_parts(to_rapier_vec(fallback_trans), to_rapier_rot(fallback_rot)),
+                false,
+            );
+            body.set_linvel(Vector::ZERO, false);
+            body.set_angvel(Vector::ZERO, false);
+            continue;
+        }
+        clamp_body_velocities(body);
     }
 }
 
