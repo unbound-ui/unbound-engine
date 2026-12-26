@@ -1,5 +1,6 @@
 mod accessibility_replay_codec;
 mod chord_rebind_focus;
+mod hardware_dx;
 mod macro_and_conflict_matrix;
 
 use std::collections::BTreeMap;
