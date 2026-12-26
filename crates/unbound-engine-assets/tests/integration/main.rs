@@ -1,6 +1,7 @@
 mod adversarial_assets;
 mod e2_bundle_diagnostics;
 mod e5_mod_manifest_and_stack;
+mod patch_bundle_and_closure;
 mod r4_env_assets;
 mod streaming_and_bundle_verify;
 mod value_bridge;
