@@ -1,6 +1,7 @@
 mod bundle;
 mod doctor;
 mod json;
+mod nav_bake;
 mod package;
 mod replay_diff;
 mod scaffold;
@@ -28,6 +29,13 @@ pub use crate::doctor::{
     WorkspaceInvariantsReport, run_doctor_with_options, run_project_doctor, run_workspace_doctor,
 };
 use crate::json::JsonValue;
+pub use crate::nav_bake::{
+    MAX_NAV_INPUT_BYTES, MAX_NAV_MANIFEST_BYTES, NAV_BAKE_COMMAND_JSON_SCHEMA_VERSION,
+    NAV_BAKE_MANIFEST_FILE, NAV_BAKE_MANIFEST_SCHEMA_VERSION, NAV_BAKE_TILES_DIR,
+    NAV_VERIFY_COMMAND_JSON_SCHEMA_VERSION, NavBakeError, NavBakeManifest, NavBakeOptions,
+    NavBakeReport, NavTileManifestEntry, NavVerifyReport, bake_navmesh_incremental,
+    default_deterministic_nav_scene, parse_nav_scene_config, verify_nav_bake_output,
+};
 pub use crate::package::{
     MAX_PACKAGE_MANIFEST_BYTES, PACKAGE_COMMAND_JSON_SCHEMA_VERSION, PACKAGE_MANIFEST_FILE,
     PACKAGE_MANIFEST_SCHEMA_VERSION, PACKAGE_VERIFY_JSON_SCHEMA_VERSION, PackageAssetInput,
@@ -45,8 +53,8 @@ pub use crate::replay_diff::{
     diff_replay_timelines, format_hash_log_line,
 };
 pub use crate::scaffold::{
-    MAX_TARGET_PATH_BYTES, ScaffoldFailure, ScaffoldOptions, ScaffoldReport, ScaffoldTemplate,
-    sanitize_project_name, scaffold_project,
+    MAX_TARGET_PATH_BYTES, STARTER_RUST_TOOLCHAIN_TOML, ScaffoldFailure, ScaffoldOptions,
+    ScaffoldReport, ScaffoldTemplate, sanitize_project_name, scaffold_project,
 };
 pub use crate::stress::{
     BaselineEvaluation, DEFAULT_SYNTHETIC_SCENARIO, DumpedReplayRecord, ExternalCommandRunner,
@@ -76,6 +84,8 @@ pub const EXIT_STRESS_THRESHOLD_FAILED: u8 = 12;
 pub const EXIT_STRESS_EXECUTION_FAILED: u8 = 13;
 pub const EXIT_PACKAGE_FAILED: u8 = 13;
 pub const EXIT_PACKAGE_TAMPERED: u8 = 14;
+pub const EXIT_NAV_BAKE_FAILED: u8 = 15;
+pub const EXIT_NAV_VERIFY_FAILED: u8 = 16;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -144,6 +154,15 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    NavBakeFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
+    NavVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -168,6 +187,9 @@ impl HubError {
             Self::StressExecutionFailed { is_io: false, .. } => EXIT_STRESS_EXECUTION_FAILED,
             Self::PackageFailed { .. } => EXIT_PACKAGE_FAILED,
             Self::PackageTampered { .. } => EXIT_PACKAGE_TAMPERED,
+            Self::NavBakeFailed { is_io: true, .. } => EXIT_IO,
+            Self::NavBakeFailed { is_io: false, .. } => EXIT_NAV_BAKE_FAILED,
+            Self::NavVerifyFailed { .. } => EXIT_NAV_VERIFY_FAILED,
         }
     }
 }
@@ -188,7 +210,9 @@ impl fmt::Display for HubError {
             | Self::StressThresholdFailed { report, .. }
             | Self::StressExecutionFailed { report, .. }
             | Self::PackageFailed { report, .. }
-            | Self::PackageTampered { report, .. } => {
+            | Self::PackageTampered { report, .. }
+            | Self::NavBakeFailed { report, .. }
+            | Self::NavVerifyFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -262,6 +286,8 @@ where
         "stress" => crate::stress::run_stress_subcommand(rest),
         "package" => crate::package::run_package(rest),
         "package-verify" => crate::package::run_package_verify(rest),
+        "nav-bake" => crate::nav_bake::run_nav_bake(rest),
+        "nav-verify" => crate::nav_bake::run_nav_verify(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -289,6 +315,8 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub stress <run|bench|check> [OPTIONS]",
         "  unbound-engine-hub package --out <out_dir> --bin <app_bin> (--assets-dir <dir> | --ubpk <file.ubpk>) --app-name <name> --app-version <ver> --build-id <id> --target-triple <triple> [--symbols-out <dir>] [--symbol <file>]... [--metadata <file>]... [--json]",
         "  unbound-engine-hub package-verify <out_dir> [--symbols-dir <dir>] [--json]",
+        "  unbound-engine-hub nav-bake --out <out_dir> [--input <scene.navcfg>] [--tile-size <cells>] [--force] [--verify] [--json]",
+        "  unbound-engine-hub nav-verify <out_dir> [--json]",
     ]
     .join("\n")
 }
@@ -1405,6 +1433,8 @@ mod tests {
         assert!(help.contains("scaffold"));
         assert!(help.contains("package"));
         assert!(help.contains("package-verify"));
+        assert!(help.contains("nav-bake"));
+        assert!(help.contains("nav-verify"));
     }
 
     #[test]

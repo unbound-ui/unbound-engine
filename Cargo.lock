@@ -3635,6 +3635,7 @@ dependencies = [
  "unbound-engine-assets",
  "unbound-engine-core",
  "unbound-engine-input",
+ "unbound-engine-nav",
 ]
 
 [[package]]
