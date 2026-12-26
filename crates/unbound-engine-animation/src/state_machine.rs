@@ -702,6 +702,21 @@ impl AnimStateMachine {
     }
 
     #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+
+    #[must_use]
+    pub fn state_count(&self) -> usize {
+        self.states.len()
+    }
+
+    #[must_use]
+    pub fn node(&self, id: &AnimStateId) -> Option<&AnimStateNode> {
+        self.states.get(id)
+    }
+
+    #[must_use]
     pub fn current_node(&self) -> Option<&AnimStateNode> {
         self.current_state
             .as_ref()
