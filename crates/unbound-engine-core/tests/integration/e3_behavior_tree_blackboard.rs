@@ -1,7 +1,8 @@
 use unbound_engine_core::{
     BehaviorTree, BehaviorTreeBuilder, BehaviorTreeRunner, Blackboard, BlackboardError,
     BlackboardKey, BlackboardValueKind, BtError, BtGuardContext, BtParallelPolicy, BtRepeatMode,
-    BtStatus, BtTickContext, GameplayTag, PieParticipant, SnapshotTimeline, TimeMachineParticipant,
+    BtStatus, BtTickContext, EvictionPolicy, GameplayTag, PieParticipant, SnapshotTimeline,
+    TimeMachineParticipant,
     TimelineConfig, Vec2, Vec3, capture_keyframe_from_participants,
     restore_keyframe_to_participants,
 };
@@ -311,7 +312,8 @@ fn pie_rollback_and_time_machine_dual_run_determinism() {
         emergency: false,
         ..AgentSim::default()
     };
-    let mut timeline = SnapshotTimeline::new(TimelineConfig::default()).expect("timeline");
+    let config = TimelineConfig::new(1, 16, 1024 * 1024, EvictionPolicy::RingOldest, false);
+    let mut timeline = SnapshotTimeline::new(1, config).expect("timeline");
 
     let _ = runner.tick(0.1, &mut sim_tm).expect("tm t1");
     let _ = runner.tick(0.1, &mut sim_tm).expect("tm t2");
@@ -336,7 +338,7 @@ fn pie_rollback_and_time_machine_dual_run_determinism() {
     assert_ne!(runner.state_hash(), expected_hash);
 
     let saved_kf = timeline
-        .latest_keyframe_at_or_before(2)
+        .nearest_keyframe_at_or_before(2)
         .expect("saved keyframe")
         .clone();
     let restored_world_hash = {
