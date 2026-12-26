@@ -146,7 +146,10 @@ fn run_ten_thousand_entity_churn(seed: u64) -> ([u8; 32], [u8; 32], u64, usize, 
             let marker = *world.get::<GenMarker>(entity).expect("live marker");
             assert_eq!(marker.wave, wave);
         }
-        assert!(reused_this_wave > 0, "expected slot reuse after batch despawn");
+        assert!(
+            reused_this_wave > 0,
+            "expected slot reuse after batch despawn"
+        );
         total_reused_slots += reused_this_wave;
         live.extend(respawned);
 
@@ -297,7 +300,9 @@ fn run_multi_stage_pipeline(seed: u64) -> PipelineRunOutput {
     })
     .add_system_with_order(Stage::Update, 5, "update_consume_outcomes", |ctx| {
         let trace = ctx.resources.get_mut::<PipeTrace>().expect("trace");
-        trace.entries.push((ctx.time.tick, "update_consume_outcomes"));
+        trace
+            .entries
+            .push((ctx.time.tick, "update_consume_outcomes"));
         let count = trace.outcome_cursor.read_from_registry(ctx.events).count() as u64;
         trace.observed_outcomes += count;
     })
@@ -605,23 +610,10 @@ struct StormActor {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StormEvent {
-    Spawn {
-        id: u64,
-        px: i64,
-        py: i64,
-    },
-    Despawn {
-        slot_pick: u32,
-    },
-    Impulse {
-        slot_pick: u32,
-        dvx: i32,
-        dvy: i32,
-    },
-    EnergyPulse {
-        slot_pick: u32,
-        delta: i64,
-    },
+    Spawn { id: u64, px: i64, py: i64 },
+    Despawn { slot_pick: u32 },
+    Impulse { slot_pick: u32, dvx: i32, dvy: i32 },
+    EnergyPulse { slot_pick: u32, delta: i64 },
 }
 
 impl StormEvent {
@@ -1246,7 +1238,9 @@ fn seeded_event_storm_time_machine_replay_and_snapshot_restore_consistency() {
         total_injected_events += batch.len();
         let encoded = encode_event_batch(&batch);
         timeline.record_input(tick, encoded.clone());
-        let hash = sim.step_tick(tick, Some(&encoded)).expect("step storm tick");
+        let hash = sim
+            .step_tick(tick, Some(&encoded))
+            .expect("step storm tick");
         timeline.record_tick_hash(tick, hash).expect("record hash");
         if timeline.should_capture_keyframe(tick) {
             let kf = sim.capture_keyframe(tick).expect("capture kf");
@@ -1273,11 +1267,15 @@ fn seeded_event_storm_time_machine_replay_and_snapshot_restore_consistency() {
     let mut clean_replay_timeline = SnapshotTimeline::new(2, cfg).expect("replay timeline");
     let mut clean_sim = EventStormSim::new(sim_seed);
     let clean_kf0 = clean_sim.capture_keyframe(0).expect("clean kf 0");
-    let _ = clean_replay_timeline.record_keyframe(clean_kf0).expect("record clean kf 0");
+    let _ = clean_replay_timeline
+        .record_keyframe(clean_kf0)
+        .expect("record clean kf 0");
     for tick in 1..=TOTAL_TICKS {
         let input = timeline.input_tape().get(&tick).map(Vec::as_slice);
         let hash = clean_sim.step_tick(tick, input).expect("clean step");
-        clean_replay_timeline.record_tick_hash(tick, hash).expect("record clean hash");
+        clean_replay_timeline
+            .record_tick_hash(tick, hash)
+            .expect("record clean hash");
     }
     let full_diff = diff_snapshot_timelines(
         &timeline,
@@ -1304,8 +1302,12 @@ fn seeded_event_storm_time_machine_replay_and_snapshot_restore_consistency() {
         let batch = generate_seeded_event_burst(&mut alt_rng, &mut alt_spawn_id, tick);
         let encoded = encode_event_batch(&batch);
         branched.record_input(tick, encoded.clone());
-        let hash = branch_driver.step_tick(tick, Some(&encoded)).expect("branch step");
-        branched.record_tick_hash(tick, hash).expect("record branch hash");
+        let hash = branch_driver
+            .step_tick(tick, Some(&encoded))
+            .expect("branch step");
+        branched
+            .record_tick_hash(tick, hash)
+            .expect("record branch hash");
     }
 
     let prefix_parent: BTreeMap<u64, LayeredWorldHash> = timeline
