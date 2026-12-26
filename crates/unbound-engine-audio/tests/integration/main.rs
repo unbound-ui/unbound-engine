@@ -695,6 +695,42 @@ fn kira_mock_backend_routes_synth_patch_and_supports_stop_all() {
     assert_eq!(service.cooldown_entry_count(), 0);
     assert!(service.is_pie_clean());
     assert_eq!(service.telemetry().stop_all_count, 1);
+    assert_eq!(service.backend_init_error(), None);
+}
+
+#[cfg(feature = "audio-output")]
+#[test]
+fn output_handle_mock_accepts_synthesized_pcm_end_to_end() {
+    let handle = unbound_engine_audio::AudioOutputHandle::try_open_mock();
+    assert!(handle.is_active());
+    assert_eq!(
+        handle.device_sample_rate_hz(),
+        Some(unbound_engine_audio::DEFAULT_SAMPLE_RATE_HZ)
+    );
+    assert_eq!(handle.last_init_error(), None);
+
+    let synth =
+        unbound_engine_audio::ProceduralSynth::new(unbound_engine_audio::DEFAULT_SAMPLE_RATE_HZ);
+    let pcm = synth.render_patch(&sample_patch("ui_confirm", 0.12), 0.8);
+    assert!(!pcm.is_empty());
+
+    handle.push_pcm(pcm, synth.sample_rate_hz(), 3);
+    assert_eq!(handle.pushed_voice_count(), 1);
+}
+
+#[cfg(not(feature = "audio-output"))]
+#[test]
+fn audio_service_kira_mock_reports_init_error_when_audio_output_disabled() {
+    let mut cfg = AudioServiceConfig::headless();
+    cfg.driver = unbound_engine_audio::AudioDriver::KiraMock;
+    let service = AudioService::new(cfg);
+    assert!(service.is_null_backend());
+    assert!(
+        service
+            .backend_init_error()
+            .is_some_and(|msg| !msg.trim().is_empty()),
+        "AudioService must record backend_init_error when KiraMock degrades to Null"
+    );
 }
 
 #[test]
