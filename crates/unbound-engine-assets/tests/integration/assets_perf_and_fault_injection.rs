@@ -3,12 +3,12 @@ use std::fs;
 
 use unbound_engine_assets::{
     AssetConflictKind, AssetDependencyGraph, AssetError, AssetKind, AssetStreamingScheduler,
-    AssetUid, CasCookProfile, CasLookupOutcome, CookRecipeHash, CookRecipeInput,
-    CookedPayloadHash, DepsMerkleRoot, HotReloadBatchOutcome, HotReloadStageFailure,
-    HotReloadTxCoordinator, HotReloadTxError, LocalCasStore, MOUNT_PRIORITY_BASE,
-    MOUNT_PRIORITY_DLC, MOUNT_PRIORITY_MOD, MOUNT_PRIORITY_PATCH, MemoryMount, MountLayerTier,
-    SafepointContext, StreamingBudgetConfig, StreamingPriority, VersionedAssetStore,
-    VirtualMountStack, compute_graph_deps_merkle_roots, hash_source_bytes,
+    AssetUid, CasCookProfile, CasLookupOutcome, CookRecipeHash, CookRecipeInput, CookedPayloadHash,
+    DepsMerkleRoot, HotReloadBatchOutcome, HotReloadStageFailure, HotReloadTxCoordinator,
+    HotReloadTxError, LocalCasStore, MOUNT_PRIORITY_BASE, MOUNT_PRIORITY_DLC, MOUNT_PRIORITY_MOD,
+    MOUNT_PRIORITY_PATCH, MemoryMount, MountLayerTier, SafepointContext, StreamingBudgetConfig,
+    StreamingPriority, VersionedAssetStore, VirtualMountStack, compute_graph_deps_merkle_roots,
+    hash_source_bytes,
 };
 
 #[test]
@@ -358,10 +358,7 @@ fn hot_reload_tx_preserves_winning_mount_origin_across_replay_deferral_and_retri
             |_| {},
         )
         .expect("commit after retry");
-    assert!(matches!(
-        committed,
-        HotReloadBatchOutcome::Committed { .. }
-    ));
+    assert!(matches!(committed, HotReloadBatchOutcome::Committed { .. }));
     assert_eq!(store.get(tex).expect("tex").version, 2);
     assert_eq!(store.get(tex).expect("tex").payload, b"tex-v2-from-mod");
 
@@ -481,7 +478,10 @@ fn virtual_mount_stack_multi_priority_override_switching_and_snapshot_determinis
     let game_conflict = conflicts
         .conflicts_for_path("./config\\game.ron")
         .expect("game conflict");
-    assert_eq!(game_conflict.kind, AssetConflictKind::SamePriorityModConflict);
+    assert_eq!(
+        game_conflict.kind,
+        AssetConflictKind::SamePriorityModConflict
+    );
     assert_eq!(game_conflict.winner.mount_id, "mod:beta");
 
     // Unmount mod:beta -> mod:alpha wins.
@@ -497,7 +497,9 @@ fn virtual_mount_stack_multi_priority_override_switching_and_snapshot_determinis
         .mount_memory("mod:beta", MOUNT_PRIORITY_BASE, mod_b)
         .expect("remount low");
     assert!(stack_fwd.unmount("mod:alpha").is_some());
-    let resolved = stack_fwd.read_resolved("config/game.ron").expect("dlc wins");
+    let resolved = stack_fwd
+        .read_resolved("config/game.ron")
+        .expect("dlc wins");
     assert_eq!(resolved.mount_id, "dlc:expansion");
     assert_eq!(resolved.bytes, b"dlc-game");
     assert!(MOUNT_PRIORITY_DLC > MOUNT_PRIORITY_BASE);
@@ -516,8 +518,7 @@ fn cas_deterministic_gc_invariants_and_corrupted_utf8_resilience() {
     // Zero-clone build_recipe_hash must match CookRecipeHash::compute(&CookRecipeInput) bit-for-bit.
     let src_bytes = b"mesh-source-payload-v1";
     let deps_root = DepsMerkleRoot::empty();
-    let fast_hash =
-        profile.build_recipe_hash(src_bytes, 3, AssetKind::Gltf, &settings, deps_root);
+    let fast_hash = profile.build_recipe_hash(src_bytes, 3, AssetKind::Gltf, &settings, deps_root);
     let ref_hash = CookRecipeHash::compute(&CookRecipeInput {
         source_blake3: hash_source_bytes(src_bytes),
         meta_version: 3,
@@ -643,7 +644,10 @@ fn dep_graph_cache_invalidation_and_streaming_scratch_reuse_invariants() {
     assert!(g1.remove_dependency(a, c));
     assert_eq!(g1.edge_count(), 2);
     assert!(g1.validate_acyclic().is_ok());
-    assert_eq!(g1.topological_order().expect("topo restored"), vec![a, b, c]);
+    assert_eq!(
+        g1.topological_order().expect("topo restored"),
+        vec![a, b, c]
+    );
 
     // Streaming scheduler scratch buffer reuse across idle + saturated frames must remain
     // bit-for-bit identical between two independent runs and clean after PIE reset.

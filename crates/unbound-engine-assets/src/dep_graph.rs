@@ -67,10 +67,11 @@ impl AssetDependencyGraph {
 
     fn cached_topological_result(&self) -> &Result<Vec<AssetUid>, Vec<AssetUid>> {
         self.cached_topo.get_or_init(|| {
-            self.topological_sort_subset(&self.nodes).map_err(|err| match err {
-                AssetError::DependencyCycle { chain } => chain,
-                _ => Vec::new(),
-            })
+            self.topological_sort_subset(&self.nodes)
+                .map_err(|err| match err {
+                    AssetError::DependencyCycle { chain } => chain,
+                    _ => Vec::new(),
+                })
         })
     }
 
@@ -619,9 +620,7 @@ impl AssetDependencyGraph {
         }
 
         if ordered.len() < node_count {
-            let chain = self
-                .detect_cycle_in_subset(subset)
-                .unwrap_or(ordered_nodes);
+            let chain = self.detect_cycle_in_subset(subset).unwrap_or(ordered_nodes);
             return Err(AssetError::DependencyCycle { chain });
         }
 

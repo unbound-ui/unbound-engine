@@ -86,8 +86,8 @@ pub fn filter_winning_layer_changes(
     let mut slang_set = BTreeSet::new();
 
     for change in changes {
-        let normalized = normalize_asset_path_cow(&change.path)
-            .unwrap_or(Cow::Borrowed(change.path.as_str()));
+        let normalized =
+            normalize_asset_path_cow(&change.path).unwrap_or(Cow::Borrowed(change.path.as_str()));
         if is_slang_shader_path(normalized.as_ref()) {
             slang_set.insert(PathBuf::from(normalized.into_owned()));
             continue;
@@ -388,8 +388,7 @@ impl HotReloadTxCoordinator {
         if !ctx.at_frame_boundary {
             return Err(HotReloadTxError::NotAtFrameBoundary);
         }
-        if self.queue.pending_len() == 0
-            && (ctx.replay_locked || self.deferred_batches.is_empty())
+        if self.queue.pending_len() == 0 && (ctx.replay_locked || self.deferred_batches.is_empty())
         {
             return Ok(HotReloadBatchOutcome::Idle);
         }
@@ -566,7 +565,11 @@ impl HotReloadTxCoordinator {
             }
         }
 
-        if let Some(failed_entry) = self.staging_scratch.first_failure(&ordered_closure).cloned() {
+        if let Some(failed_entry) = self
+            .staging_scratch
+            .first_failure(&ordered_closure)
+            .cloned()
+        {
             let has_permanent_failure = ordered_closure.iter().any(|&uid| {
                 matches!(
                     self.staging_scratch.get(uid).map(|entry| &entry.status),

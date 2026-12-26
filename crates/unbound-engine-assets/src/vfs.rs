@@ -568,25 +568,25 @@ pub fn cook_directory_incremental_to_bytes(
             .copied()
             .unwrap_or(CookEntryStatus::Added);
 
-        let (payload, crc32, blake3_hex): (Cow<'_, [u8]>, u32, String) =
-            if status == CookEntryStatus::SkippedUnchanged
-                && let Some(prev_entry) = prev_entries_by_uid.get(&record.uid)
-                && let Some(prev_blob_slice) = prev_blob
-                && let Some(reused) =
-                    prev_blob_slice.get(prev_entry.offset..prev_entry.offset + prev_entry.length)
-            {
-                (
-                    Cow::Borrowed(reused),
-                    prev_entry.crc32,
-                    encode_blake3_hex(&prev_entry.content_hash),
-                )
-            } else {
-                let full = source_root.join(&record.path);
-                let data = fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
-                let crc = crc32fast::hash(&data);
-                let digest_hex = blake3::hash(&data).to_hex().to_string();
-                (Cow::Owned(data), crc, digest_hex)
-            };
+        let (payload, crc32, blake3_hex): (Cow<'_, [u8]>, u32, String) = if status
+            == CookEntryStatus::SkippedUnchanged
+            && let Some(prev_entry) = prev_entries_by_uid.get(&record.uid)
+            && let Some(prev_blob_slice) = prev_blob
+            && let Some(reused) =
+                prev_blob_slice.get(prev_entry.offset..prev_entry.offset + prev_entry.length)
+        {
+            (
+                Cow::Borrowed(reused),
+                prev_entry.crc32,
+                encode_blake3_hex(&prev_entry.content_hash),
+            )
+        } else {
+            let full = source_root.join(&record.path);
+            let data = fs::read(&full).map_err(|err| AssetError::io(&record.path, &err))?;
+            let crc = crc32fast::hash(&data);
+            let digest_hex = blake3::hash(&data).to_hex().to_string();
+            (Cow::Owned(data), crc, digest_hex)
+        };
 
         let offset = blob.len() as u64;
         let length = payload.len() as u64;
