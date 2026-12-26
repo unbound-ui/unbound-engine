@@ -3,7 +3,7 @@ use unbound_engine_assets::AssetsPlugin;
 use unbound_engine_audio::{AudioPlugin, AudioServiceConfig};
 use unbound_engine_core::{
     Blake3Hasher, Children, DeterministicRng, EngineApp, EntityFlags, FixedTimestepClock,
-    GlobalTransform, LayeredWorldHash, Parent, PieParticipant, Plugin, PreviousTransform,
+    GlobalTransform, LayeredWorldHash, Parent, PieParticipant, Plugin, PreviousTransform, Stage,
     Transform, hash_rng_clock,
 };
 use unbound_engine_input::{InputPlugin, InputRuntime};
@@ -13,6 +13,12 @@ use unbound_engine_render::{
     MaterialHandle, RenderExtractPlugin, RenderLayerMask, RetainedRenderWorld,
 };
 use unbound_engine_ui::UiPlugin;
+
+use crate::bridge::{
+    ANIM_EVENT_BRIDGE_SYSTEM_ORDER, ActivePromptGlyphState, AnimEventBridgeState,
+    AnimEventBridgeTable, INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER, dispatch_animation_events_system,
+    sync_input_device_to_ui_system,
+};
 
 pub const DEFAULT_ENGINE_RNG_SEED: u64 = 0x5EED_CAFE_1234_5678;
 
@@ -109,6 +115,21 @@ impl Plugin for StandardEnginePlugins {
         if self.config.include_render {
             app.add_plugin(RenderExtractPlugin);
         }
+        app.insert_resource(AnimEventBridgeTable::default());
+        app.insert_resource(AnimEventBridgeState::default());
+        app.insert_resource(ActivePromptGlyphState::default());
+        app.add_system_with_order(
+            Stage::FixedUpdate,
+            ANIM_EVENT_BRIDGE_SYSTEM_ORDER,
+            "bridge_dispatch_animation_events",
+            dispatch_animation_events_system,
+        );
+        app.add_system_with_order(
+            Stage::FixedUpdate,
+            INPUT_UI_SYNC_BRIDGE_SYSTEM_ORDER,
+            "bridge_sync_input_device_to_ui",
+            sync_input_device_to_ui_system,
+        );
     }
 }
 
