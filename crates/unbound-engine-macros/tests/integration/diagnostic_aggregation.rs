@@ -7,9 +7,15 @@ use std::time::SystemTime;
 
 static PROBE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-fn find_newest_macro_in_dir(dir: &Path, prefix: &str, ext: &str) -> Option<PathBuf> {
-    let entries = fs::read_dir(dir).ok()?;
-    let mut best: Option<(SystemTime, PathBuf)> = None;
+fn collect_macro_candidates(
+    dir: &Path,
+    prefix: &str,
+    ext: &str,
+    best: &mut Option<(SystemTime, PathBuf)>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
 
     for entry in entries.flatten() {
         let path = entry.path();
@@ -35,18 +41,36 @@ fn find_newest_macro_in_dir(dir: &Path, prefix: &str, ext: &str) -> Option<PathB
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
         if best.as_ref().is_none_or(|(best_ts, _)| modified > *best_ts) {
-            best = Some((modified, path));
+            *best = Some((modified, path));
         }
     }
+}
 
-    best.map(|(_, path)| path)
+fn search_build_pkg_dir(
+    pkg_dir: &Path,
+    prefix: &str,
+    ext: &str,
+    best: &mut Option<(SystemTime, PathBuf)>,
+) {
+    let Ok(entries) = fs::read_dir(pkg_dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let unit_dir = entry.path();
+        if !unit_dir.is_dir() {
+            continue;
+        }
+        collect_macro_candidates(&unit_dir, prefix, ext, best);
+        collect_macro_candidates(&unit_dir.join("out"), prefix, ext, best);
+    }
 }
 
 fn locate_proc_macro_artifact() -> PathBuf {
     let current_exe = std::env::current_exe().expect("current_exe should be available");
-    let deps_dir = current_exe
+    let exe_dir = current_exe
         .parent()
-        .expect("integration test binary should reside in target/<profile>/deps");
+        .expect("integration test binary should reside inside Cargo target directory");
 
     #[cfg(target_os = "windows")]
     let (prefix, ext) = ("unbound_engine_macros", "dll");
@@ -55,18 +79,24 @@ fn locate_proc_macro_artifact() -> PathBuf {
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     let (prefix, ext) = ("libunbound_engine_macros", "so");
 
-    if let Some(found) = find_newest_macro_in_dir(deps_dir, prefix, ext) {
-        return found;
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for ancestor in exe_dir.ancestors().take(6) {
+        collect_macro_candidates(ancestor, prefix, ext, &mut best);
+        collect_macro_candidates(&ancestor.join("deps"), prefix, ext, &mut best);
+        if ancestor.file_name().is_some_and(|n| n == "unbound-engine-macros") {
+            search_build_pkg_dir(ancestor, prefix, ext, &mut best);
+        }
+        let pkg_dir = ancestor.join("build").join("unbound-engine-macros");
+        search_build_pkg_dir(&pkg_dir, prefix, ext, &mut best);
     }
-    if let Some(parent) = deps_dir.parent()
-        && let Some(found) = find_newest_macro_in_dir(parent, prefix, ext)
-    {
+
+    if let Some((_, found)) = best {
         return found;
     }
 
     panic!(
         "failed to locate compiled proc-macro artifact ({prefix}*.{ext}) near {}",
-        deps_dir.display()
+        exe_dir.display()
     );
 }
 
