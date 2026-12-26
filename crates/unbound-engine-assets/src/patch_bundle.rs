@@ -775,12 +775,11 @@ fn plan_chunk_delta(
                     base_offset: prev_off,
                     length: prev_len,
                 }) = steps.last_mut()
+                    && *prev_off + *prev_len == matched_base_offset
                 {
-                    if *prev_off + *prev_len == matched_base_offset {
-                        *prev_len += chunk_size as u64;
-                        pos += chunk_size;
-                        continue;
-                    }
+                    *prev_len += chunk_size as u64;
+                    pos += chunk_size;
+                    continue;
                 }
                 steps.push(PlannedChunkStep::CopyBase {
                     base_offset: matched_base_offset,

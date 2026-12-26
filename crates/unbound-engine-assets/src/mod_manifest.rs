@@ -73,8 +73,8 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 
 fn compress_sha256_block(state: &mut [u32; 8], block: &[u8]) {
     let mut w = [0_u32; 64];
-    for (idx, chunk) in block.chunks_exact(4).take(16).enumerate() {
-        w[idx] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (idx, chunk) in block.as_chunks::<4>().0.iter().take(16).enumerate() {
+        w[idx] = u32::from_be_bytes(*chunk);
     }
     for idx in 16..64 {
         let s0 = w[idx - 15].rotate_right(7) ^ w[idx - 15].rotate_right(18) ^ (w[idx - 15] >> 3);
