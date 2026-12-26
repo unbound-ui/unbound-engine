@@ -432,17 +432,15 @@ fn four_phase_pipeline_bridges_blackboard_animgraph_eventblueprint_audio_haptics
     entities.insert(hero, hero_state);
 
     // Phase 1: Blackboard -> AnimGraph projection
-    let projected = project_blackboard_to_anim_graph(
-        &entities[&hero].blackboard,
-        &graph_asset.blackboard_bindings,
-        &anim_graph,
-        entities
-            .get_mut(&hero)
-            .unwrap()
-            .anim_state
-            .as_mut()
-            .unwrap(),
-    );
+    let projected = {
+        let hero_entry = entities.get_mut(&hero).unwrap();
+        project_blackboard_to_anim_graph(
+            &hero_entry.blackboard,
+            &graph_asset.blackboard_bindings,
+            &anim_graph,
+            hero_entry.anim_state.as_mut().unwrap(),
+        )
+    };
     assert_eq!(projected, 1);
     assert_eq!(
         entities[&hero]
