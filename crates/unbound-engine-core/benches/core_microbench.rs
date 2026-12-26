@@ -243,7 +243,10 @@ fn bench_fixed_update_step(config: RunConfig) -> BenchOutcome {
 
         app.step_fixed_ticks(ticks_per_sample);
         assert_eq!(app.tick(), u64::from(ticks_per_sample));
-        assert_eq!(app.resources().get::<u64>().copied(), Some(u64::from(ticks_per_sample)));
+        assert_eq!(
+            app.resources().get::<u64>().copied(),
+            Some(u64::from(ticks_per_sample))
+        );
 
         hash_ecs_world_state(app.world())
     })
@@ -276,7 +279,11 @@ fn bench_state_hash_layered(config: RunConfig) -> BenchOutcome {
 
 fn bench_event_bus_throughput(config: RunConfig) -> BenchOutcome {
     let frames = if config.smoke_mode { 2_u32 } else { 4_u32 };
-    let events_per_frame = if config.smoke_mode { 256_u32 } else { 4_096_u32 };
+    let events_per_frame = if config.smoke_mode {
+        256_u32
+    } else {
+        4_096_u32
+    };
     let total_events = u64::from(frames) * u64::from(events_per_frame);
     let total_items = usize::try_from(total_events).unwrap_or(usize::MAX);
     let baseline = PerfBudgetBaseline::new("event_bus_throughput_16384", 1_200, 3_500);
@@ -331,7 +338,11 @@ fn verdict_label(verdict: &BudgetVerdict) -> &'static str {
 }
 
 fn print_human_report(config: RunConfig, outcomes: &[BenchOutcome]) {
-    let mode = if config.smoke_mode { "smoke(--test)" } else { "bench" };
+    let mode = if config.smoke_mode {
+        "smoke(--test)"
+    } else {
+        "bench"
+    };
     println!(
         "unbound-engine-core microbench [mode={}, warmup={}, samples={}]",
         mode, config.warmup_iters, config.sample_iters
