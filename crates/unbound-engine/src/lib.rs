@@ -5,6 +5,7 @@
 pub mod assembly;
 pub mod bridge;
 pub mod debug_viz;
+pub mod game_host;
 pub mod pie;
 
 pub use unbound_3d_host as host_3d;
@@ -44,6 +45,14 @@ pub use debug_viz::{
     SpringArmDebugVizParams, emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe,
     emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
 };
+pub use game_host::{
+    DEFAULT_GAME_CRASH_PRESET, DEFAULT_GAME_WINDOW_HEIGHT, DEFAULT_GAME_WINDOW_MIN_HEIGHT,
+    DEFAULT_GAME_WINDOW_MIN_WIDTH, DEFAULT_GAME_WINDOW_TITLE, DEFAULT_GAME_WINDOW_WIDTH,
+    GAME_HOST_CONTROL_CLOSE_KEY, GAME_HOST_CONTROL_DRAG_KEY, GAME_HOST_CONTROL_MINIMIZE_KEY,
+    GAME_HOST_CONTROLS_ROOT_KEY, GameCursorMode, GameHostApp, GameHostState, GameWindowConfig,
+    GameWindowMode, HoverWindowControlsConfig, HoverWindowControlsState,
+    default_game_crash_runtime_builder, run_game,
+};
 pub use pie::{
     AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
     CoreRuntimePieParticipant, EnginePieParticipants, NavPieParticipant, PhysicsPieParticipant,
@@ -65,6 +74,10 @@ pub mod prelude {
         SpringArmDebugVizParams, emit_flow_field_debug_wireframe, emit_kcc_debug_wireframe,
         emit_navmesh_debug_wireframe, emit_spring_arm_debug_wireframe,
     };
+    pub use crate::game_host::{
+        DEFAULT_GAME_CRASH_PRESET, GameCursorMode, GameWindowConfig, GameWindowMode,
+        HoverWindowControlsConfig, default_game_crash_runtime_builder, run_game,
+    };
     pub use crate::pie::{
         AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
         CoreRuntimePieParticipant, EnginePieParticipants, NavPieParticipant, PhysicsPieParticipant,
@@ -74,9 +87,11 @@ pub mod prelude {
     pub use unbound_3d_ui::{Viewport3DDesc, mount_viewport_3d_with_overlay};
     pub use unbound_app::crash::{CrashPreset, CrashRuntime, CrashRuntimeBuilder};
     pub use unbound_app::prelude::{
-        AppContext, AppEvent, AppKey, Application, Dim, DirtyFlags, EventOutcome, HostCapabilities,
-        HostProfile, Modifiers, RawNodeDesc, ViewBuilder, WindowConfig, WindowedRunOptions,
-        run_windowed_with_host, run_windowed_with_options,
+        AppContext, AppEvent, AppIcon, AppKey, Application, Dim, DirtyFlags, EventOutcome,
+        HostCapabilities, HostProfile, Modifiers, PlatformError, RawNodeDesc, ViewBuilder,
+    };
+    pub use unbound_app::{
+        ControlPlanePolicy, CursorKind, FramePacingConfig, FrameRateCap, PresentSyncMode,
     };
     pub use unbound_engine_audio::{
         AudioBackend, AudioEngine, AudioMixEngine, AudioMixerState, AudioOutputHandle,
@@ -134,12 +149,59 @@ mod tests {
         let _nav = nav::NavSubsystem;
         let _persist = persist::PersistSubsystem;
         assert_eq!(i18n::Locale::ALL.len(), 7);
-        let _preset: crash::CrashPreset = prelude::CrashPreset::DesktopApp;
-        let _bare_preset: crash::CrashPreset = prelude::CrashPreset::BareSurface;
+        let _bare_preset: crash::CrashPreset = prelude::DEFAULT_GAME_CRASH_PRESET;
+        assert_eq!(_bare_preset, crash::CrashPreset::BareSurface);
         let _host_profile: prelude::HostProfile = prelude::HostProfile::BareSurface;
-        let _builder: prelude::CrashRuntimeBuilder =
-            prelude::CrashRuntime::builder("unbound-engine-test", std::env::temp_dir())
-                .preset(_preset);
+        let _game_cfg = prelude::GameWindowConfig::default();
+        assert_eq!(_game_cfg.mode, prelude::GameWindowMode::BorderlessWindowed);
+        assert_eq!(_game_cfg.crash_preset, crash::CrashPreset::BareSurface);
+        let _builder: prelude::CrashRuntimeBuilder = prelude::default_game_crash_runtime_builder(
+            "unbound-engine-test",
+            std::env::temp_dir(),
+        );
+    }
+
+    #[test]
+    fn prelude_blocks_raw_desktop_window_entry_and_keeps_app_escape_hatch() {
+        let facade_src = fs::read_to_string(
+            workspace_root()
+                .join("crates")
+                .join("unbound-engine")
+                .join("src")
+                .join("lib.rs"),
+        )
+        .expect("facade lib.rs must be readable");
+        let prelude_section = facade_src
+            .split("pub mod prelude {")
+            .nth(1)
+            .and_then(|rest| rest.split("#[cfg(test)]").next())
+            .expect("prelude module must exist in lib.rs");
+
+        let prelude_tokens: BTreeSet<&str> = prelude_section
+            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .filter(|token| !token.is_empty())
+            .collect();
+
+        for required in ["GameWindowConfig", "GameWindowMode", "run_game"] {
+            assert!(
+                prelude_tokens.contains(required),
+                "unbound_engine::prelude must export {required}"
+            );
+        }
+        for forbidden in [
+            "WindowConfig",
+            "WindowedRunOptions",
+            "run_windowed",
+            "run_windowed_with_host",
+            "run_windowed_with_options",
+        ] {
+            assert!(
+                !prelude_tokens.contains(forbidden),
+                "unbound_engine::prelude must not re-export raw desktop entry `{forbidden}`"
+            );
+        }
+        // 确认保留 unbound_engine::app 作为显式逃生舱
+        let _escape_hatch_cfg = crate::app::prelude::WindowConfig::default();
     }
 
     #[test]
