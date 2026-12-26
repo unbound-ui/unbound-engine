@@ -15,8 +15,9 @@ use unbound_engine_assets::SerializedFieldValue;
 use unbound_engine_core::{
     Entity, FieldValue, Parent, Quat, Vec2 as CoreVec2, Vec3 as CoreVec3, World,
 };
+use unbound_ui::app::{HostCapabilities, HostProfile, ViewBuilder};
 use unbound_ui::icons::FluentIcon;
-use unbound_ui::input::{CommandId, InputChord, TriggerPhase};
+use unbound_ui::input::{CommandId, FocusScope, InputChord, ScopeId, TriggerPhase};
 use unbound_ui::math::{Rect, Vec2 as UiVec2};
 use unbound_ui::widgets::{
     CustomViewportDesc, HitTest, PropertyAxis, PropertyDesc, PropertyEditEvent, PropertyGridDesc,
@@ -896,13 +897,17 @@ impl EditorShortcutRouter {
     }
 }
 
-/// 3D 视口停靠外壳与输入穿透仲裁器（封装 `unbound-ui` [`ViewportInputArbiter`]）。
+/// 3D 视口停靠外壳与输入穿透仲裁器（封装 `unbound-ui` [`ViewportInputArbiter`] 与局部输入直通域）。
 #[derive(Debug, Clone)]
 pub struct EditorViewportShell {
     viewport_id: ViewportId,
     viewport_rect: Rect,
     arbiter: ViewportInputArbiter,
     overlays: Vec<ViewportOverlayRegion>,
+    passthrough_scope_id: ScopeId,
+    pie_passthrough_enabled: bool,
+    viewport_focused: bool,
+    pointer_in_viewport: bool,
 }
 
 impl Default for EditorViewportShell {
@@ -912,14 +917,95 @@ impl Default for EditorViewportShell {
 }
 
 impl EditorViewportShell {
+    /// PIE 视口局部输入直通域 `ScopeId` 派生域分离标签。
+    const PIE_PASSTHROUGH_SCOPE_TAG: u64 = 0xED17_5049_0000_0000;
+
     /// 创建指定标识与逻辑矩形的 3D 视口外壳。
     #[must_use]
     pub fn new(viewport_id: ViewportId, viewport_rect: Rect) -> Self {
+        let raw_scope = Self::PIE_PASSTHROUGH_SCOPE_TAG ^ viewport_id.raw();
+        let scope_id = ScopeId::from_raw(if raw_scope == 0 { 1 } else { raw_scope });
         Self {
             viewport_id,
             viewport_rect,
             arbiter: ViewportInputArbiter::new(),
             overlays: Vec::new(),
+            passthrough_scope_id: scope_id,
+            pie_passthrough_enabled: false,
+            viewport_focused: false,
+            pointer_in_viewport: false,
+        }
+    }
+
+    /// 返回当前 3D 视口标识。
+    #[must_use]
+    pub const fn viewport_id(&self) -> ViewportId {
+        self.viewport_id
+    }
+
+    /// 返回绑定到当前视口的局部输入直通域 [`ScopeId`]。
+    #[must_use]
+    pub const fn passthrough_scope_id(&self) -> ScopeId {
+        self.passthrough_scope_id
+    }
+
+    /// 返回当前是否已启用 PIE 视口局部输入直通域标记。
+    #[must_use]
+    pub const fn is_pie_passthrough_enabled(&self) -> bool {
+        self.pie_passthrough_enabled
+    }
+
+    /// 切换 PIE 视口局部输入直通域标记；关闭时同步清理视口焦点、指针命中与按下锁定态。
+    pub fn set_pie_passthrough_enabled(&mut self, enabled: bool) {
+        self.pie_passthrough_enabled = enabled;
+        if !enabled {
+            self.viewport_focused = false;
+            self.pointer_in_viewport = false;
+            self.arbiter.reset();
+        }
+    }
+
+    /// 返回视口当前是否持有键盘焦点。
+    #[must_use]
+    pub const fn is_viewport_focused(&self) -> bool {
+        self.viewport_focused
+    }
+
+    /// 显式更新视口键盘焦点状态（例如焦点切入或离开侧边栏/属性面板/控制台时调用）。
+    pub fn set_viewport_focused(&mut self, focused: bool) {
+        self.viewport_focused = focused;
+    }
+
+    /// 返回指针当前是否落在视口内且未被遮挡覆盖层拦截。
+    #[must_use]
+    pub const fn is_pointer_in_viewport(&self) -> bool {
+        self.pointer_in_viewport
+    }
+
+    /// 返回当前是否正在对 PIE 视口局部生效 `BareSurface` 输入直通规则。
+    #[must_use]
+    pub const fn is_bare_surface_passthrough_active(&self) -> bool {
+        self.pie_passthrough_enabled && (self.viewport_focused || self.pointer_in_viewport)
+    }
+
+    /// 构造与当前 PIE 状态对齐的 [`FocusScope`]（PIE 激活时携带 `input_passthrough = true`）。
+    #[must_use]
+    pub const fn focus_scope(&self) -> FocusScope {
+        FocusScope::new(self.passthrough_scope_id)
+            .with_input_passthrough(self.pie_passthrough_enabled)
+    }
+
+    /// 在 [`ViewBuilder`] 中挂载视口作用域节点：PIE 期间自动包裹 `input_passthrough_scope`，
+    /// 非 PIE 期间挂载普通 `focus_scope`，保持整窗 `HostProfile::DesktopApp` 不变。
+    pub fn mount_viewport_scope(
+        &self,
+        view: &mut ViewBuilder<'_>,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) {
+        if self.pie_passthrough_enabled {
+            view.input_passthrough_scope(self.passthrough_scope_id, build);
+        } else {
+            view.focus_scope(FocusScope::new(self.passthrough_scope_id), build);
         }
     }
 
@@ -939,15 +1025,35 @@ impl EditorViewportShell {
         CustomViewportDesc::new(self.viewport_id).with_hit_test(HitTest::Hit)
     }
 
-    /// 仲裁指针事件：决定送达 3D 视口还是被覆盖层工具栏吞噬（含 `swallowed_until_released` 锁定）。
+    /// 仲裁指针事件：决定送达 3D 视口还是被覆盖层工具栏吞噬（含 `swallowed_until_released` 锁定），
+    /// 并同步更新视口局部直通域的指针命中与焦点状态。
     pub fn route_pointer(
         &mut self,
         pos: UiVec2,
         action: ViewportPointerAction,
     ) -> ViewportPointerOutcome {
         let desc = self.viewport_desc();
-        self.arbiter
-            .route_pointer(pos, action, self.viewport_rect, &desc, &self.overlays)
+        let outcome =
+            self.arbiter
+                .route_pointer(pos, action, self.viewport_rect, &desc, &self.overlays);
+        match outcome {
+            ViewportPointerOutcome::DeliveredToViewport => {
+                self.pointer_in_viewport = true;
+                if matches!(action, ViewportPointerAction::Press) {
+                    self.viewport_focused = true;
+                }
+            }
+            ViewportPointerOutcome::SwallowedByOverlay { .. } | ViewportPointerOutcome::Ignored => {
+                self.pointer_in_viewport = false;
+                if matches!(
+                    action,
+                    ViewportPointerAction::Press | ViewportPointerAction::Cancel
+                ) {
+                    self.viewport_focused = false;
+                }
+            }
+        }
+        outcome
     }
 
     /// 仲裁滚轮事件。
@@ -958,22 +1064,37 @@ impl EditorViewportShell {
             .route_wheel(pos, self.viewport_rect, &desc, &self.overlays)
     }
 
+    /// 仲裁滚轮事件并同步更新视口指针命中状态。
+    pub fn route_wheel_and_sync(&mut self, pos: UiVec2) -> ViewportWheelOutcome {
+        let outcome = self.route_wheel(pos);
+        self.pointer_in_viewport =
+            matches!(outcome, ViewportWheelOutcome::DeliveredToViewport { .. });
+        outcome
+    }
+
     /// 返回当前是否处于覆盖层按下归属锁定态。
     #[must_use]
     pub const fn is_swallowed_until_released(&self) -> bool {
         self.arbiter.is_swallowed_until_released()
     }
 
-    /// 清空穿透锁定状态与覆盖层列表（PIE 零泄漏）。
+    /// 清空穿透锁定状态、局部直通开关与覆盖层列表（PIE 零泄漏）。
     pub fn reset(&mut self) {
         self.arbiter.reset();
         self.overlays.clear();
+        self.pie_passthrough_enabled = false;
+        self.viewport_focused = false;
+        self.pointer_in_viewport = false;
     }
 }
 
 /// 第三层一体化轻量场景微调器完整骨架外壳。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EditorShell {
+    /// 编辑器整窗固定宿主形态（恒为 [`HostProfile::DesktopApp`]，进出 PIE 永不改写）。
+    host_profile: HostProfile,
+    /// 编辑器整窗宿主能力集（恒为 `DesktopApp`，由视口局部输入直通域隔离 PIE 输入）。
+    host_capabilities: HostCapabilities,
     /// 当前活跃场景标识（用于按场景隔离 Undo/Redo）。
     pub active_scene_id: String,
     /// 场景层级树面板（多选 + 行尾显隐/锁定图标）。
@@ -994,11 +1115,31 @@ pub struct EditorShell {
     pub pie: PieSession,
 }
 
+impl Default for EditorShell {
+    fn default() -> Self {
+        Self {
+            host_profile: HostProfile::DesktopApp,
+            host_capabilities: HostCapabilities::desktop_app(),
+            active_scene_id: String::new(),
+            hierarchy: SceneHierarchyPanel::default(),
+            property_panel: InspectorPropertyPanel::default(),
+            dock_layout: EditorDockLayout::default(),
+            shortcuts: EditorShortcutRouter::default(),
+            viewport: EditorViewportShell::default(),
+            debug_overlay: DebugOverlayState::default(),
+            undo: SceneUndoManager::default(),
+            pie: PieSession::default(),
+        }
+    }
+}
+
 impl EditorShell {
     /// 创建绑定到指定初始场景标识的轻量场景微调器外壳。
     #[must_use]
     pub fn new(active_scene_id: impl Into<String>) -> Self {
         Self {
+            host_profile: HostProfile::DesktopApp,
+            host_capabilities: HostCapabilities::desktop_app(),
             active_scene_id: active_scene_id.into(),
             hierarchy: SceneHierarchyPanel::new(),
             property_panel: InspectorPropertyPanel::new(),
@@ -1011,7 +1152,19 @@ impl EditorShell {
         }
     }
 
-    /// 彻底重置所有编辑器面板、视口锁定、调试层与 PIE 瞬态状态（保留默认布局）。
+    /// 返回编辑器整窗的宿主形态预设（恒为 [`HostProfile::DesktopApp`]）。
+    #[must_use]
+    pub const fn host_profile(&self) -> HostProfile {
+        self.host_profile
+    }
+
+    /// 返回编辑器整窗的宿主能力集（进出 PIE 始终保持 `DesktopApp` 不变）。
+    #[must_use]
+    pub const fn host_capabilities(&self) -> HostCapabilities {
+        self.host_capabilities
+    }
+
+    /// 彻底重置所有编辑器面板、视口锁定、调试层与 PIE 瞬态状态（保留默认布局与 `DesktopApp` 整窗能力）。
     pub fn reset(&mut self) {
         self.hierarchy.reset();
         self.property_panel.reset();

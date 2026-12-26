@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use unbound_engine_assets::{ComponentRegistry, SceneAsset, SerializedFieldValue};
 use unbound_engine_core::{EngineApp, Entity, FieldValue, GlobalTransform, Transform, Vec3, World};
+use unbound_ui::app::{HostCapabilities, HostProfile, ViewBuilder};
 use unbound_ui::input::{InputChord, TriggerPhase};
 use unbound_ui::math::{Rect, Vec2 as UiVec2};
 use unbound_ui::widgets::{
     PropertyGridDesc, ShortcutDispatchOutcome, TreeSelectionModifiers, ViewportPointerAction,
-    ViewportPointerOutcome,
+    ViewportPointerOutcome, ViewportWheelOutcome,
 };
 
 use crate::editor::{EditorDockLayout, EditorShell};
@@ -137,6 +138,49 @@ impl EditorController {
             next_gizmo_drag_session_id: 0,
             active_gizmo_drag: None,
         }
+    }
+
+    /// 返回编辑器整窗的宿主形态预设（恒为 [`HostProfile::DesktopApp`]，进出 PIE 永不改写）。
+    #[must_use]
+    pub const fn host_profile(&self) -> HostProfile {
+        self.shell.host_profile()
+    }
+
+    /// 返回编辑器整窗的宿主能力集（恒为 `DesktopApp`，进出 PIE 永不改写）。
+    #[must_use]
+    pub const fn host_capabilities(&self) -> HostCapabilities {
+        self.shell.host_capabilities()
+    }
+
+    /// 返回当前是否已对 PIE 视口节点启用局部输入直通域标记。
+    #[must_use]
+    pub const fn is_pie_passthrough_enabled(&self) -> bool {
+        self.shell.viewport.is_pie_passthrough_enabled()
+    }
+
+    /// 返回当前是否正因 PIE 视口聚焦或指针命中而生效 `BareSurface` 局部输入直通规则。
+    #[must_use]
+    pub const fn is_pie_viewport_passthrough_active(&self) -> bool {
+        self.shell.viewport.is_bare_surface_passthrough_active()
+    }
+
+    /// 更新 3D 视口键盘焦点状态，驱动 PIE 局部直通域与外围面板桌面交互的无缝切换。
+    pub fn set_viewport_focused(&mut self, focused: bool) {
+        self.shell.viewport.set_viewport_focused(focused);
+    }
+
+    /// 通过主 3D 视口仲裁器路由滚轮事件，并同步局部输入直通域的指针命中状态。
+    pub fn route_viewport_wheel(&mut self, pos: UiVec2) -> ViewportWheelOutcome {
+        self.shell.viewport.route_wheel_and_sync(pos)
+    }
+
+    /// 在 [`ViewBuilder`] 中挂载编辑器主视口作用域节点：PIE 期间自动启用 `input_passthrough_scope`。
+    pub fn mount_viewport_scope(
+        &self,
+        view: &mut ViewBuilder<'_>,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) {
+        self.shell.viewport.mount_viewport_scope(view, build);
     }
 
     /// Returns a read-only reference to the underlying [`EditorShell`].
@@ -382,6 +426,7 @@ impl EditorController {
         )?;
         self.last_auto_snapshot_ron = self.shell.pie.auto_snapshot_ron().map(str::to_owned);
         self.active_gizmo_drag = None;
+        self.shell.viewport.set_pie_passthrough_enabled(true);
         Ok(play_app)
     }
 
@@ -447,6 +492,7 @@ impl EditorController {
             }
         }
 
+        self.shell.viewport.set_pie_passthrough_enabled(false);
         self.shell.hierarchy.sync_from_world(editing_app.world());
         Ok(EditorPieExitSummary {
             report,

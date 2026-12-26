@@ -11,6 +11,7 @@
 //! 5. Repeated PIE enter/exit snapshot rollback (including panic-abort recovery), locked-key
 //!    teardown, and batch 3D anchor + multi-resolution safe-area integration APIs.
 
+mod pie_viewport_passthrough;
 mod w4_focus_and_projection;
 mod w5_hud_pool_and_anchors;
 mod w5_minimap_and_floating_text;
