@@ -127,6 +127,7 @@ fn hub_ctl_roundtrips_ping_and_params_deterministically_in_json_and_text_modes()
     assert_eq!(
         err_json
             .as_object()
+            .ok()
             .and_then(|m| m.get("ok"))
             .and_then(|v| v.as_bool().ok()),
         Some(false)
