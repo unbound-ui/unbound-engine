@@ -347,13 +347,11 @@ impl PartialEq for StatSet {
             && self.computed_values == other.computed_values
             && self.next_modifier_id == other.next_modifier_id
             && self.modifiers.len() == other.modifiers.len()
-            && self
-                .modifiers
-                .iter()
-                .zip(other.modifiers.iter())
-                .all(|((id_a, entry_a), (id_b, entry_b))| {
+            && self.modifiers.iter().zip(other.modifiers.iter()).all(
+                |((id_a, entry_a), (id_b, entry_b))| {
                     id_a == id_b && entry_a.modifier == entry_b.modifier
-                })
+                },
+            )
     }
 }
 

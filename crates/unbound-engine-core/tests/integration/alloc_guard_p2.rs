@@ -274,8 +274,12 @@ fn fsm_steady_state_tick_and_trigger_zero_alloc() {
             Some(on_tx_hook),
         )
         .expect("idle->windup");
-        fsm.add_transition(CombatState::Windup, CombatEvent::Strike, CombatState::Active)
-            .expect("windup->active");
+        fsm.add_transition(
+            CombatState::Windup,
+            CombatEvent::Strike,
+            CombatState::Active,
+        )
+        .expect("windup->active");
         fsm.add_transition(
             CombatState::Active,
             CombatEvent::Finish,
@@ -409,7 +413,10 @@ fn bt_act_channel(ctx: &mut BtTickContext<'_, BtKeys>) -> BtStatus {
     ctx.blackboard
         .set_text(&ctx.user.label, label)
         .expect("write label");
-    let current_label = ctx.blackboard.get_text(&ctx.user.label).expect("read label");
+    let current_label = ctx
+        .blackboard
+        .get_text(&ctx.user.label)
+        .expect("read label");
     assert_eq!(current_label, Some(label));
     ctx.user.action_ticks += 1;
 

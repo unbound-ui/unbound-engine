@@ -648,8 +648,10 @@ impl Blackboard {
                 }
             }
         }
-        self.entries
-            .insert(key.name().to_owned(), BlackboardValue::Text(value.to_owned()));
+        self.entries.insert(
+            key.name().to_owned(),
+            BlackboardValue::Text(value.to_owned()),
+        );
         self.revision = self.revision.saturating_add(1);
         Ok(())
     }

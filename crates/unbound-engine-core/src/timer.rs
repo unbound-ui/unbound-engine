@@ -535,13 +535,9 @@ impl Default for CooldownPool {
 impl PartialEq for CooldownPool {
     fn eq(&self, other: &Self) -> bool {
         self.entries.len() == other.entries.len()
-            && self
-                .entries
-                .iter()
-                .zip(other.entries.iter())
-                .all(|((key_a, val_a), (key_b, val_b))| {
-                    key_a == key_b && val_a.entry == val_b.entry
-                })
+            && self.entries.iter().zip(other.entries.iter()).all(
+                |((key_a, val_a), (key_b, val_b))| key_a == key_b && val_a.entry == val_b.entry,
+            )
     }
 }
 
