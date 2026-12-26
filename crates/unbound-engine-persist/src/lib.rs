@@ -55,8 +55,9 @@ pub use hot_reload::{
 };
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
 pub use save::{
-    LoadedSave, MigrationOutcome, MigrationPlan, MigrationRegistry, MigrationReport,
-    MigrationStepReport, SaveCodec, SaveData, SchemaMigrator,
+    LoadedSave, MigrationChainDiagnostic, MigrationDiagnosticKind, MigrationOutcome, MigrationPlan,
+    MigrationRegistry, MigrationReport, MigrationStepReport, MigrationValidationReport, SaveCodec,
+    SaveData, SchemaMigrator,
 };
 pub use scene::{
     ComponentData, ComponentOverride, FieldOverride, MAX_PREFAB_INHERITANCE_DEPTH, NodeOverride,
@@ -74,15 +75,17 @@ pub use scene_scope::{
     SceneUnloadPlan,
 };
 pub use slot_manager::{
-    AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, SLOT_KIND_TAG,
-    SLOT_LOGICAL_VERSION_TAG, SaveSlotKind, SaveSlotManager, SaveSlotMeta, SlotHealth,
-    SlotVerificationEntry, SlotVerificationSummary,
+    AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, MIGRATIONS_ARCHIVE_DIR_NAME,
+    QUARANTINE_DIR_NAME, SLOT_KIND_TAG, SLOT_LOGICAL_VERSION_TAG, SaveSlotKind, SaveSlotManager,
+    SaveSlotMeta, SlotHealReport, SlotHealth, SlotVerificationEntry, SlotVerificationSummary,
+    TransactionalMigrationReport,
 };
 pub use storage::{
     AppStoragePaths, AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, ReadSource,
-    RecoveryStatus, SAVE_FILE_EXTENSION, SaveSlotStore, SlotPeekOutcome, SlotReadOutcome,
-    TEMP_FILE_SUFFIX, atomic_write_with_backup, backup_path_for, cleanup_stale_temp_files,
-    load_with_backup_fallback, temp_path_for, validate_slot_name,
+    RecoveryStatus, SAVE_FILE_EXTENSION, SECONDARY_BACKUP_FILE_SUFFIX, SaveSlotStore,
+    SlotPeekOutcome, SlotReadOutcome, TEMP_FILE_SUFFIX, atomic_write_with_backup, backup_path_for,
+    cleanup_stale_temp_files, load_with_backup_fallback, secondary_backup_path_for, temp_path_for,
+    validate_slot_name,
 };
 pub use value_bridge::{
     ENUM_VARIANT_KEY, MAX_EXACT_F64_INT, MAX_EXACT_F64_UINT, ValueConversionError,

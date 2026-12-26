@@ -6,13 +6,17 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::envelope::{EnvelopeIntegrityReport, SlotPreview, verify_envelope_integrity};
+use crate::canonical_ron::verify_ron_roundtrip_stability;
+use crate::envelope::{
+    EnvelopeIntegrityReport, PayloadEncoding, SlotPreview, compute_content_digest,
+    verify_envelope_integrity,
+};
 use crate::error::{PersistError, PersistResult};
-use crate::save::SaveCodec;
+use crate::save::{MigrationReport, SaveCodec};
 use crate::storage::{
     AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, ReadSource,
-    atomic_write_with_backup, cleanup_stale_temp_files, load_with_backup_fallback, temp_path_for,
-    validate_slot_name,
+    SECONDARY_BACKUP_FILE_SUFFIX, atomic_write_with_backup, cleanup_stale_temp_files,
+    load_with_backup_fallback, temp_path_for, validate_slot_name, write_verified_bytes_atomic,
 };
 
 pub const SLOT_LOGICAL_VERSION_TAG: &str = "unbound.logical_version";
@@ -20,6 +24,10 @@ pub const SLOT_LOGICAL_VERSION_TAG: &str = "unbound.logical_version";
 pub const SLOT_KIND_TAG: &str = "unbound.slot_kind";
 
 pub const DEFAULT_AUTOSAVE_PREFIX: &str = "autosave";
+
+pub const QUARANTINE_DIR_NAME: &str = "quarantine";
+
+pub const MIGRATIONS_ARCHIVE_DIR_NAME: &str = "migrations";
 
 const PRIMARY_FILE_SUFFIX: &str = ".ubnd";
 const SLOT_KIND_MANUAL_VALUE: &str = "manual";
@@ -135,6 +143,33 @@ pub struct AutosaveRotationReport {
     pub retained_slots: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotHealReport {
+    pub slot_name: String,
+    pub healed_from: PathBuf,
+    pub quarantined_files: Vec<PathBuf>,
+    pub promoted_digest: [u8; 32],
+    pub bytes_written: usize,
+}
+
+impl SlotHealReport {
+    #[must_use]
+    pub fn promoted_digest_hex(&self) -> String {
+        encode_digest_hex(&self.promoted_digest)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransactionalMigrationReport {
+    pub slot_name: String,
+    pub from_version: u32,
+    pub target_version: u32,
+    pub migration_report: MigrationReport,
+    pub archive_path: Option<PathBuf>,
+    pub write_report: Option<AtomicWriteReport>,
+    pub source: ReadSource,
+}
+
 #[derive(Debug, Clone)]
 pub struct SaveSlotManager {
     root: PathBuf,
@@ -194,6 +229,20 @@ impl SaveSlotManager {
 
     pub fn backup_path(&self, slot: &str) -> PersistResult<PathBuf> {
         self.resolve_safe_file(slot, BACKUP_FILE_SUFFIX)
+    }
+
+    pub fn secondary_backup_path(&self, slot: &str) -> PersistResult<PathBuf> {
+        self.resolve_safe_file(slot, SECONDARY_BACKUP_FILE_SUFFIX)
+    }
+
+    #[must_use]
+    pub fn quarantine_dir(&self) -> PathBuf {
+        self.root.join(QUARANTINE_DIR_NAME)
+    }
+
+    #[must_use]
+    pub fn migrations_archive_dir(&self) -> PathBuf {
+        self.root.join(MIGRATIONS_ARCHIVE_DIR_NAME)
     }
 
     pub fn save_slot<T>(
@@ -278,17 +327,212 @@ impl SaveSlotManager {
     pub fn delete_slot(&self, slot: &str) -> PersistResult<()> {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
+        let secondary_backup = self.secondary_backup_path(slot)?;
         remove_if_exists(&primary)?;
         remove_if_exists(&backup)?;
+        remove_if_exists(&secondary_backup)?;
         remove_if_exists(&temp_path_for(&primary))?;
         remove_if_exists(&temp_path_for(&backup))?;
+        remove_if_exists(&temp_path_for(&secondary_backup))?;
         Ok(())
+    }
+
+    pub fn heal_slot_from_backup(&self, slot: &str) -> PersistResult<SlotHealReport> {
+        let primary = self.primary_path(slot)?;
+        let backup = self.backup_path(slot)?;
+        let secondary_backup = self.secondary_backup_path(slot)?;
+
+        let primary_err = match inspect_envelope_file(&primary) {
+            Ok(report) => {
+                return Ok(SlotHealReport {
+                    slot_name: slot.to_owned(),
+                    healed_from: primary,
+                    quarantined_files: Vec::new(),
+                    promoted_digest: report.content_digest,
+                    bytes_written: report.total_bytes,
+                });
+            }
+            Err(err) => err,
+        };
+
+        let candidates = [(1_u8, backup.clone()), (2_u8, secondary_backup)];
+        let mut last_backup_err = None;
+        let mut chosen = None;
+
+        for (generation, candidate) in candidates {
+            if !candidate.exists() {
+                continue;
+            }
+            match read_and_verify_envelope_file(&candidate) {
+                Ok((bytes, report)) => {
+                    chosen = Some((generation, candidate, bytes, report));
+                    break;
+                }
+                Err(err) => {
+                    last_backup_err = Some(err);
+                }
+            }
+        }
+
+        let Some((chosen_gen, healed_from, healthy_bytes, healthy_report)) = chosen else {
+            return match last_backup_err {
+                Some(backup_err) => Err(PersistError::BackupFallbackFailed {
+                    primary: Box::new(primary_err),
+                    backup: Box::new(backup_err),
+                }),
+                None => Err(primary_err),
+            };
+        };
+
+        let mut quarantined_files = Vec::new();
+        if primary.exists() {
+            let quarantined = self.quarantine_corrupt_file(slot, "primary", &primary)?;
+            quarantined_files.push(quarantined);
+        }
+        if chosen_gen == 2 && backup.exists() {
+            let quarantined = self.quarantine_corrupt_file(slot, "bak1", &backup)?;
+            quarantined_files.push(quarantined);
+        }
+
+        let promoted_digest = write_verified_bytes_atomic(&primary, &healthy_bytes)?;
+        Ok(SlotHealReport {
+            slot_name: slot.to_owned(),
+            healed_from,
+            quarantined_files,
+            promoted_digest,
+            bytes_written: healthy_report.total_bytes,
+        })
+    }
+
+    pub fn migrate_slot_transactional<T>(
+        &mut self,
+        slot: &str,
+        codec: &SaveCodec<T>,
+    ) -> PersistResult<TransactionalMigrationReport>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        let primary = self.primary_path(slot)?;
+        let backup = self.backup_path(slot)?;
+        let secondary_backup = self.secondary_backup_path(slot)?;
+
+        let primary_attempt = fs::read(&primary)
+            .map_err(|err| PersistError::io("read", &primary, err))
+            .and_then(|bytes| {
+                let (loaded, report) = codec.decode_with_report(&bytes)?;
+                Ok((bytes, loaded, report))
+            });
+
+        let (source, raw_bytes, loaded, migration_report) = match primary_attempt {
+            Ok((bytes, loaded, report)) => (ReadSource::Primary, bytes, loaded, report),
+            Err(err @ PersistError::VersionTooNew { .. }) => return Err(err),
+            Err(primary_err) => {
+                let mut last_backup_err = None;
+                let mut recovered = None;
+                for candidate in [backup, secondary_backup] {
+                    if !candidate.exists() {
+                        continue;
+                    }
+                    let attempt = fs::read(&candidate)
+                        .map_err(|err| PersistError::io("read", &candidate, err))
+                        .and_then(|bytes| {
+                            let (loaded, report) = codec.decode_with_report(&bytes)?;
+                            Ok((bytes, loaded, report))
+                        });
+                    match attempt {
+                        Ok((bytes, loaded, report)) => {
+                            recovered = Some((ReadSource::BackupFallback, bytes, loaded, report));
+                            break;
+                        }
+                        Err(err @ PersistError::VersionTooNew { .. }) => return Err(err),
+                        Err(backup_err) => {
+                            last_backup_err = Some(backup_err);
+                        }
+                    }
+                }
+                match recovered {
+                    Some(found) => found,
+                    None => match last_backup_err {
+                        Some(backup_err) => {
+                            return Err(PersistError::BackupFallbackFailed {
+                                primary: Box::new(primary_err),
+                                backup: Box::new(backup_err),
+                            });
+                        }
+                        None => return Err(primary_err),
+                    },
+                }
+            }
+        };
+
+        let from_version = loaded.header.schema_version;
+        let target_version = codec.current_version();
+        if loaded.migrated_from.is_none() {
+            return Ok(TransactionalMigrationReport {
+                slot_name: slot.to_owned(),
+                from_version,
+                target_version,
+                migration_report,
+                archive_path: None,
+                write_report: None,
+                source,
+            });
+        }
+
+        if loaded.header.encoding == PayloadEncoding::Ron {
+            let _ = verify_ron_roundtrip_stability(&loaded.data, "transactional_migrated_save")?;
+        }
+        let upgraded_bytes = codec.encode_with(
+            &loaded.data,
+            &loaded.header.preview,
+            loaded.header.encoding,
+            loaded.header.checksum_kind,
+        )?;
+        let _ = verify_envelope_integrity(&upgraded_bytes)?;
+
+        let raw_digest = compute_content_digest(&raw_bytes);
+        let digest_prefix = &encode_digest_hex(&raw_digest)[..8];
+        let archive_path = self.migrations_archive_dir().join(format!(
+            "{slot}.v{from_version}.{digest_prefix}.pre-migrate.ubnd"
+        ));
+        let _ = write_verified_bytes_atomic(&archive_path, &raw_bytes)?;
+
+        let write_report = atomic_write_with_backup(&primary, &upgraded_bytes)?;
+        let _ = self.sync_logical_version()?;
+
+        Ok(TransactionalMigrationReport {
+            slot_name: slot.to_owned(),
+            from_version,
+            target_version,
+            migration_report,
+            archive_path: Some(archive_path),
+            write_report: Some(write_report),
+            source,
+        })
+    }
+
+    fn quarantine_corrupt_file(
+        &self,
+        slot: &str,
+        stage: &str,
+        corrupt_path: &Path,
+    ) -> PersistResult<PathBuf> {
+        let bytes =
+            fs::read(corrupt_path).map_err(|err| PersistError::io("read", corrupt_path, err))?;
+        let digest = compute_content_digest(&bytes);
+        let digest_prefix = &encode_digest_hex(&digest)[..8];
+        let dest = self
+            .quarantine_dir()
+            .join(format!("{slot}.{stage}.{digest_prefix}.corrupt"));
+        let _ = write_verified_bytes_atomic(&dest, &bytes)?;
+        Ok(dest)
     }
 
     pub fn slot_meta(&self, slot: &str) -> PersistResult<SaveSlotMeta> {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
-        let has_backup = backup.exists();
+        let secondary_backup = self.secondary_backup_path(slot)?;
+        let has_backup = backup.exists() || secondary_backup.exists();
 
         let primary_err = match inspect_envelope_file(&primary) {
             Ok(report) => {
@@ -302,21 +546,32 @@ impl SaveSlotManager {
             Err(err) => err,
         };
 
-        if !has_backup {
-            return Err(primary_err);
+        let mut last_backup_err = None;
+        for candidate in [backup, secondary_backup] {
+            if !candidate.exists() {
+                continue;
+            }
+            match inspect_envelope_file(&candidate) {
+                Ok(report) => {
+                    return Ok(meta_from_report(
+                        slot,
+                        report,
+                        ReadSource::BackupFallback,
+                        true,
+                    ));
+                }
+                Err(backup_err) => {
+                    last_backup_err = Some(backup_err);
+                }
+            }
         }
 
-        match inspect_envelope_file(&backup) {
-            Ok(report) => Ok(meta_from_report(
-                slot,
-                report,
-                ReadSource::BackupFallback,
-                true,
-            )),
-            Err(backup_err) => Err(PersistError::BackupFallbackFailed {
+        match last_backup_err {
+            Some(backup_err) => Err(PersistError::BackupFallbackFailed {
                 primary: Box::new(primary_err),
                 backup: Box::new(backup_err),
             }),
+            None => Err(primary_err),
         }
     }
 
@@ -334,7 +589,11 @@ impl SaveSlotManager {
             let Some(name_str) = file_name.to_str() else {
                 continue;
             };
-            if let Some(stem) = name_str.strip_suffix(BACKUP_FILE_SUFFIX) {
+            if let Some(stem) = name_str.strip_suffix(SECONDARY_BACKUP_FILE_SUFFIX) {
+                if validate_slot_name(stem).is_ok() {
+                    names.insert(stem.to_owned());
+                }
+            } else if let Some(stem) = name_str.strip_suffix(BACKUP_FILE_SUFFIX) {
                 if validate_slot_name(stem).is_ok() {
                     names.insert(stem.to_owned());
                 }
@@ -369,14 +628,11 @@ impl SaveSlotManager {
         for slot_name in names {
             let primary = self.primary_path(&slot_name)?;
             let backup = self.backup_path(&slot_name)?;
-            let has_backup = backup.exists();
+            let secondary_backup = self.secondary_backup_path(&slot_name)?;
+            let has_backup = backup.exists() || secondary_backup.exists();
 
             let primary_res = inspect_envelope_file(&primary);
-            let backup_res = if has_backup {
-                Some(inspect_envelope_file(&backup))
-            } else {
-                None
-            };
+            let backup_res = inspect_first_backup(&backup, &secondary_backup);
 
             let primary_digest = primary_res.as_ref().ok().map(|rep| rep.content_digest);
             let backup_digest = backup_res
@@ -661,6 +917,33 @@ impl AutosaveRing {
 fn inspect_envelope_file(path: &Path) -> PersistResult<EnvelopeIntegrityReport> {
     let bytes = fs::read(path).map_err(|err| PersistError::io("read", path, err))?;
     verify_envelope_integrity(&bytes)
+}
+
+fn read_and_verify_envelope_file(
+    path: &Path,
+) -> PersistResult<(Vec<u8>, EnvelopeIntegrityReport)> {
+    let bytes = fs::read(path).map_err(|err| PersistError::io("read", path, err))?;
+    let report = verify_envelope_integrity(&bytes)?;
+    Ok((bytes, report))
+}
+
+fn inspect_first_backup(
+    primary_backup: &Path,
+    secondary_backup: &Path,
+) -> Option<PersistResult<EnvelopeIntegrityReport>> {
+    let mut last_err = None;
+    for candidate in [primary_backup, secondary_backup] {
+        if !candidate.exists() {
+            continue;
+        }
+        match inspect_envelope_file(candidate) {
+            Ok(report) => return Some(Ok(report)),
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    last_err.map(Err)
 }
 
 fn meta_from_report(

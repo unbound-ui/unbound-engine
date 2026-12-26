@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::envelope::{
-    EnvelopeHeader, SlotPreview, peek_header, verify_content_digest, verify_envelope_integrity,
+    EnvelopeHeader, SlotPreview, compute_content_digest, peek_header, verify_content_digest,
+    verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
 use crate::save::{LoadedSave, SaveCodec};
@@ -21,6 +22,8 @@ pub const SAVE_FILE_EXTENSION: &str = "ubnd";
 const PRIMARY_FILE_SUFFIX: &str = ".ubnd";
 
 pub const BACKUP_FILE_SUFFIX: &str = ".ubnd.bak";
+
+pub const SECONDARY_BACKUP_FILE_SUFFIX: &str = ".ubnd.bak2";
 
 pub const TEMP_FILE_SUFFIX: &str = ".tmp";
 
@@ -137,6 +140,13 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
 }
 
 #[must_use]
+pub fn secondary_backup_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".bak2");
+    PathBuf::from(os)
+}
+
+#[must_use]
 pub fn temp_path_for(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(TEMP_FILE_SUFFIX);
@@ -189,6 +199,7 @@ pub fn atomic_write_with_backup(
     fs::create_dir_all(parent).map_err(|err| PersistError::io("create_dir_all", parent, err))?;
 
     let backup_path = backup_path_for(path);
+    let secondary_backup_path = secondary_backup_path_for(path);
     let mut backup_updated = false;
     let mut previous_primary_digest = None;
 
@@ -196,6 +207,19 @@ pub fn atomic_write_with_backup(
         && let Ok(existing_bytes) = fs::read(path)
         && let Ok(existing_report) = verify_envelope_integrity(&existing_bytes)
     {
+        if backup_path.exists()
+            && let Ok(existing_backup_bytes) = fs::read(&backup_path)
+            && let Ok(existing_backup_report) = verify_envelope_integrity(&existing_backup_bytes)
+        {
+            write_file_atomic_verified_in_dir(
+                parent,
+                &secondary_backup_path,
+                &existing_backup_bytes,
+                &existing_backup_report.content_digest,
+            )?;
+            sync_dir_best_effort(parent);
+        }
+
         write_file_atomic_verified_in_dir(
             parent,
             &backup_path,
@@ -213,6 +237,7 @@ pub fn atomic_write_with_backup(
         envelope_bytes,
         &incoming_report.content_digest,
     )?;
+    remove_if_exists(&temp_path_for(&secondary_backup_path))?;
     remove_if_exists(&temp_path_for(&backup_path))?;
     remove_if_exists(&temp_path_for(path))?;
     sync_dir_best_effort(parent);
@@ -247,32 +272,44 @@ where
                 primary_error_summary: None,
             });
         }
+        Err(err @ PersistError::VersionTooNew { .. }) => return Err(err),
         Err(err) => err,
     };
 
-    let backup = backup_path_for(path);
-    if !backup.exists() {
-        return Err(primary_err);
+    let candidates = [backup_path_for(path), secondary_backup_path_for(path)];
+    let mut last_backup_err = None;
+
+    for candidate in candidates {
+        if !candidate.exists() {
+            continue;
+        }
+        match read_verified_and_decode_file(&candidate, codec) {
+            Ok((loaded, content_digest, bytes_read)) => {
+                let summary = primary_err.to_string();
+                return Ok(LoadRecoveryOutcome {
+                    loaded,
+                    source: ReadSource::BackupFallback,
+                    status: RecoveryStatus::RecoveredFromBackup,
+                    loaded_path: candidate,
+                    content_digest,
+                    bytes_read,
+                    primary_error: Some(primary_err),
+                    primary_error_summary: Some(summary),
+                });
+            }
+            Err(err @ PersistError::VersionTooNew { .. }) => return Err(err),
+            Err(backup_err) => {
+                last_backup_err = Some(backup_err);
+            }
+        }
     }
 
-    match read_verified_and_decode_file(&backup, codec) {
-        Ok((loaded, content_digest, bytes_read)) => {
-            let summary = primary_err.to_string();
-            Ok(LoadRecoveryOutcome {
-                loaded,
-                source: ReadSource::BackupFallback,
-                status: RecoveryStatus::RecoveredFromBackup,
-                loaded_path: backup,
-                content_digest,
-                bytes_read,
-                primary_error: Some(primary_err),
-                primary_error_summary: Some(summary),
-            })
-        }
-        Err(backup_err) => Err(PersistError::BackupFallbackFailed {
+    match last_backup_err {
+        Some(backup_err) => Err(PersistError::BackupFallbackFailed {
             primary: Box::new(primary_err),
             backup: Box::new(backup_err),
         }),
+        None => Err(primary_err),
     }
 }
 
@@ -316,6 +353,13 @@ impl SaveSlotStore {
         Ok(self.root.join(format!("{slot}{BACKUP_FILE_SUFFIX}")))
     }
 
+    pub fn secondary_backup_path(&self, slot: &str) -> PersistResult<PathBuf> {
+        validate_slot_name(slot)?;
+        Ok(self
+            .root
+            .join(format!("{slot}{SECONDARY_BACKUP_FILE_SUFFIX}")))
+    }
+
     pub fn write_atomic(&self, slot: &str, envelope_bytes: &[u8]) -> PersistResult<()> {
         let primary = self.primary_path(slot)?;
         let _ = atomic_write_with_backup(&primary, envelope_bytes)?;
@@ -346,6 +390,7 @@ impl SaveSlotStore {
     {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
+        let secondary_backup = self.secondary_backup_path(slot)?;
 
         let primary_err = match read_and_decode_file(&primary, codec) {
             Ok(loaded) => {
@@ -355,29 +400,43 @@ impl SaveSlotStore {
                     primary_error: None,
                 });
             }
+            Err(err @ PersistError::VersionTooNew { .. }) => return Err(err),
             Err(err) => err,
         };
 
-        if !backup.exists() {
-            return Err(primary_err);
+        let mut last_backup_err = None;
+        for candidate in [backup, secondary_backup] {
+            if !candidate.exists() {
+                continue;
+            }
+            match read_and_decode_file(&candidate, codec) {
+                Ok(loaded) => {
+                    return Ok(SlotReadOutcome {
+                        loaded,
+                        source: ReadSource::BackupFallback,
+                        primary_error: Some(primary_err),
+                    });
+                }
+                Err(err @ PersistError::VersionTooNew { .. }) => return Err(err),
+                Err(backup_err) => {
+                    last_backup_err = Some(backup_err);
+                }
+            }
         }
 
-        match read_and_decode_file(&backup, codec) {
-            Ok(loaded) => Ok(SlotReadOutcome {
-                loaded,
-                source: ReadSource::BackupFallback,
-                primary_error: Some(primary_err),
-            }),
-            Err(backup_err) => Err(PersistError::BackupFallbackFailed {
+        match last_backup_err {
+            Some(backup_err) => Err(PersistError::BackupFallbackFailed {
                 primary: Box::new(primary_err),
                 backup: Box::new(backup_err),
             }),
+            None => Err(primary_err),
         }
     }
 
     pub fn peek_slot_header(&self, slot: &str) -> PersistResult<SlotPeekOutcome> {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
+        let secondary_backup = self.secondary_backup_path(slot)?;
 
         let primary_err = match read_and_peek_file(&primary) {
             Ok(header) => {
@@ -390,20 +449,31 @@ impl SaveSlotStore {
             Err(err) => err,
         };
 
-        if !backup.exists() {
-            return Err(primary_err);
+        let mut last_backup_err = None;
+        for candidate in [backup, secondary_backup] {
+            if !candidate.exists() {
+                continue;
+            }
+            match read_and_peek_file(&candidate) {
+                Ok(header) => {
+                    return Ok(SlotPeekOutcome {
+                        header,
+                        source: ReadSource::BackupFallback,
+                        primary_error: Some(primary_err),
+                    });
+                }
+                Err(backup_err) => {
+                    last_backup_err = Some(backup_err);
+                }
+            }
         }
 
-        match read_and_peek_file(&backup) {
-            Ok(header) => Ok(SlotPeekOutcome {
-                header,
-                source: ReadSource::BackupFallback,
-                primary_error: Some(primary_err),
-            }),
-            Err(backup_err) => Err(PersistError::BackupFallbackFailed {
+        match last_backup_err {
+            Some(backup_err) => Err(PersistError::BackupFallbackFailed {
                 primary: Box::new(primary_err),
                 backup: Box::new(backup_err),
             }),
+            None => Err(primary_err),
         }
     }
 
@@ -421,7 +491,11 @@ impl SaveSlotStore {
             let Some(name_str) = file_name.to_str() else {
                 continue;
             };
-            if let Some(stem) = name_str.strip_suffix(BACKUP_FILE_SUFFIX) {
+            if let Some(stem) = name_str.strip_suffix(SECONDARY_BACKUP_FILE_SUFFIX) {
+                if validate_slot_name(stem).is_ok() {
+                    names.insert(stem.to_owned());
+                }
+            } else if let Some(stem) = name_str.strip_suffix(BACKUP_FILE_SUFFIX) {
                 if validate_slot_name(stem).is_ok() {
                     names.insert(stem.to_owned());
                 }
@@ -437,10 +511,13 @@ impl SaveSlotStore {
     pub fn delete_slot(&self, slot: &str) -> PersistResult<()> {
         let primary = self.primary_path(slot)?;
         let backup = self.backup_path(slot)?;
+        let secondary_backup = self.secondary_backup_path(slot)?;
         remove_if_exists(&primary)?;
         remove_if_exists(&backup)?;
+        remove_if_exists(&secondary_backup)?;
         remove_if_exists(&temp_path_for(&primary))?;
         remove_if_exists(&temp_path_for(&backup))?;
+        remove_if_exists(&temp_path_for(&secondary_backup))?;
         Ok(())
     }
 
@@ -533,6 +610,19 @@ fn remove_if_exists(path: &Path) -> PersistResult<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(PersistError::io("remove_file", path, err)),
     }
+}
+
+pub(crate) fn write_verified_bytes_atomic(path: &Path, bytes: &[u8]) -> PersistResult<[u8; 32]> {
+    let digest = compute_content_digest(bytes);
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent).map_err(|err| PersistError::io("create_dir_all", parent, err))?;
+    write_file_atomic_verified_in_dir(parent, path, bytes, &digest)?;
+    remove_if_exists(&temp_path_for(path))?;
+    sync_dir_best_effort(parent);
+    Ok(digest)
 }
 
 fn write_file_atomic_verified_in_dir(

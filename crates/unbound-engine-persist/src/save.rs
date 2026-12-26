@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::canonical_ron::verify_ron_roundtrip_stability;
 use crate::envelope::{
     ChecksumKind, DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES, EnvelopeHeader,
     PayloadEncoding, SlotPreview, compute_content_digest, decode_envelope_with_limit,
     decode_payload, encode_envelope, encode_payload, validate_payload_structure,
+    verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
 use crate::id::PersistentIdGenerator;
@@ -109,6 +112,77 @@ impl MigrationReport {
 pub struct MigrationOutcome {
     pub bytes: Vec<u8>,
     pub report: MigrationReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrationDiagnosticKind {
+    DuplicateRegistration {
+        from: u32,
+    },
+    CycleDetected {
+        entry_version: u32,
+        cycle_path: Vec<u32>,
+    },
+    DowngradeEdge {
+        from: u32,
+        to: u32,
+    },
+    MissingStep {
+        from: u32,
+        expected_to: u32,
+    },
+    VersionTooNew {
+        found: u32,
+        target: u32,
+    },
+    OvershootsTarget {
+        from: u32,
+        to: u32,
+        target: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationChainDiagnostic {
+    pub kind: MigrationDiagnosticKind,
+    pub code: &'static str,
+    pub message: String,
+    pub suggestion: String,
+}
+
+impl fmt::Display for MigrationChainDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "[{}] {} (hint: {})",
+            self.code, self.message, self.suggestion
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationValidationReport {
+    pub from_version: u32,
+    pub target_version: u32,
+    pub resolved_path: Option<Vec<u32>>,
+    pub diagnostics: Vec<MigrationChainDiagnostic>,
+}
+
+impl MigrationValidationReport {
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+
+    #[must_use]
+    pub fn error_count(&self) -> usize {
+        self.diagnostics.len()
+    }
+
+    #[must_use]
+    pub fn contains_code(&self, code: &str) -> bool {
+        self.diagnostics.iter().any(|diag| diag.code == code)
+    }
 }
 
 type MigrationFn =
@@ -218,6 +292,17 @@ impl MigrationRegistry {
         if self.steps.contains_key(&from_version) {
             return Err(PersistError::DuplicateMigration { from: from_version });
         }
+        if to_version == from_version {
+            return Err(PersistError::MigrationCycle {
+                version: from_version,
+            });
+        }
+        if to_version < from_version {
+            return Err(PersistError::MigrationDowngrade {
+                from: from_version,
+                to: to_version,
+            });
+        }
         let step = Self::build_typed_step(from_version, to_version, migrate);
         self.steps.insert(
             from_version,
@@ -320,6 +405,17 @@ impl MigrationRegistry {
     {
         if self.steps.contains_key(&from_version) {
             return Err(PersistError::DuplicateMigration { from: from_version });
+        }
+        if to_version == from_version {
+            return Err(PersistError::MigrationCycle {
+                version: from_version,
+            });
+        }
+        if to_version < from_version {
+            return Err(PersistError::MigrationDowngrade {
+                from: from_version,
+                to: to_version,
+            });
         }
         self.steps.insert(
             from_version,
@@ -486,6 +582,171 @@ impl MigrationRegistry {
             let _ = self.validate_chain(version, target_version)?;
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn diagnose_chain(
+        &self,
+        from_version: u32,
+        target_version: u32,
+    ) -> MigrationValidationReport {
+        let mut diagnostics = Vec::new();
+
+        let unique_dups: BTreeSet<u32> = self.duplicate_registrations.iter().copied().collect();
+        for from in unique_dups {
+            diagnostics.push(MigrationChainDiagnostic {
+                kind: MigrationDiagnosticKind::DuplicateRegistration { from },
+                code: "MIGRATION_DUPLICATE_STEP",
+                message: format!("duplicate migration step registered for schema v{from}"),
+                suggestion: format!(
+                    "keep exactly one deterministic migration step starting from v{from}"
+                ),
+            });
+        }
+
+        let mut reported_cycle_entries = BTreeSet::new();
+        for &start in self.steps.keys() {
+            let mut order = Vec::new();
+            let mut positions = BTreeMap::new();
+            let mut cur = start;
+            while let Some(step) = self.steps.get(&cur) {
+                if let Some(&idx) = positions.get(&cur) {
+                    let mut cycle_path = order[idx..].to_vec();
+                    cycle_path.push(cur);
+                    let canonical_entry = cycle_path.iter().copied().min().unwrap_or(cur);
+                    if reported_cycle_entries.insert(canonical_entry) {
+                        let rendered = cycle_path
+                            .iter()
+                            .map(|v| format!("v{v}"))
+                            .collect::<Vec<_>>()
+                            .join(" -> ");
+                        diagnostics.push(MigrationChainDiagnostic {
+                            kind: MigrationDiagnosticKind::CycleDetected {
+                                entry_version: cur,
+                                cycle_path,
+                            },
+                            code: "MIGRATION_CYCLE",
+                            message: format!("migration cycle detected: {rendered}"),
+                            suggestion: String::from(
+                                "ensure every migration step strictly increases schema version",
+                            ),
+                        });
+                    }
+                    break;
+                }
+                positions.insert(cur, order.len());
+                order.push(cur);
+                cur = step.to_version;
+            }
+        }
+
+        for (&from, step) in &self.steps {
+            if step.to_version < from {
+                diagnostics.push(MigrationChainDiagnostic {
+                    kind: MigrationDiagnosticKind::DowngradeEdge {
+                        from,
+                        to: step.to_version,
+                    },
+                    code: "MIGRATION_DOWNGRADE",
+                    message: format!(
+                        "migration edge v{from} -> v{} downgrades schema version",
+                        step.to_version
+                    ),
+                    suggestion: format!(
+                        "replace v{from} -> v{} with a strictly increasing version target",
+                        step.to_version
+                    ),
+                });
+            }
+        }
+
+        if from_version > target_version {
+            diagnostics.push(MigrationChainDiagnostic {
+                kind: MigrationDiagnosticKind::VersionTooNew {
+                    found: from_version,
+                    target: target_version,
+                },
+                code: "MIGRATION_VERSION_TOO_NEW",
+                message: format!(
+                    "save schema v{from_version} is newer than target schema v{target_version}"
+                ),
+                suggestion: format!(
+                    "upgrade runtime codec to support at least v{from_version}; never downgrade"
+                ),
+            });
+            return MigrationValidationReport {
+                from_version,
+                target_version,
+                resolved_path: None,
+                diagnostics,
+            };
+        }
+
+        let mut path = vec![from_version];
+        let mut visited = BTreeSet::new();
+        let mut version = from_version;
+        let mut reached_target = true;
+
+        while version != target_version {
+            if !visited.insert(version) {
+                reached_target = false;
+                break;
+            }
+            let Some(step) = self.steps.get(&version) else {
+                let expected_to = version.saturating_add(1);
+                diagnostics.push(MigrationChainDiagnostic {
+                    kind: MigrationDiagnosticKind::MissingStep {
+                        from: version,
+                        expected_to,
+                    },
+                    code: "MIGRATION_MISSING_STEP",
+                    message: format!("missing migration step from v{version} to v{expected_to}"),
+                    suggestion: format!(
+                        "register a deterministic migration step from v{version} toward v{target_version}"
+                    ),
+                });
+                reached_target = false;
+                break;
+            };
+            if step.to_version <= version {
+                reached_target = false;
+                break;
+            }
+            if step.to_version > target_version {
+                diagnostics.push(MigrationChainDiagnostic {
+                    kind: MigrationDiagnosticKind::OvershootsTarget {
+                        from: version,
+                        to: step.to_version,
+                        target: target_version,
+                    },
+                    code: "MIGRATION_OVERSHOOTS_TARGET",
+                    message: format!(
+                        "migration step v{version} -> v{} overshoots target v{target_version}",
+                        step.to_version
+                    ),
+                    suggestion: format!(
+                        "adjust migration target from v{version} so it lands on or before v{target_version}"
+                    ),
+                });
+                reached_target = false;
+                break;
+            }
+            version = step.to_version;
+            path.push(version);
+        }
+
+        let resolved_path = if diagnostics.is_empty() && reached_target {
+            Some(path)
+        } else {
+            None
+        };
+
+        MigrationValidationReport {
+            from_version,
+            target_version,
+            resolved_path,
+            diagnostics,
+        }
     }
 
     pub fn migrate_bytes(
@@ -700,6 +961,48 @@ impl<'a> SchemaMigrator<'a> {
         )?;
         Ok((upgraded, outcome.report))
     }
+
+    #[must_use]
+    pub fn diagnose_chain(&self, from_version: u32) -> MigrationValidationReport {
+        self.registry
+            .diagnose_chain(from_version, self.target_version)
+    }
+
+    #[must_use]
+    pub fn diagnose_range(&self, min_version: u32) -> Vec<MigrationValidationReport> {
+        if min_version > self.target_version {
+            return vec![self.diagnose_chain(min_version)];
+        }
+        (min_version..=self.target_version)
+            .map(|version| self.diagnose_chain(version))
+            .collect()
+    }
+
+    pub fn migrate_envelope_as<T>(
+        &self,
+        envelope_bytes: &[u8],
+        checksum_kind: ChecksumKind,
+    ) -> PersistResult<(Vec<u8>, T, MigrationReport)>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        let (header, payload_bytes) =
+            decode_envelope_with_limit(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
+        let outcome =
+            self.migrate_payload(header.schema_version, header.encoding, payload_bytes)?;
+        let data: T = decode_payload(&outcome.bytes, header.encoding)?;
+        if header.encoding == PayloadEncoding::Ron {
+            let _ = verify_ron_roundtrip_stability(&data, "migrated_save_payload")?;
+        }
+        let upgraded = encode_envelope(
+            self.target_version,
+            header.encoding,
+            checksum_kind,
+            &header.preview,
+            &outcome.bytes,
+        )?;
+        Ok((upgraded, data, outcome.report))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -794,6 +1097,26 @@ where
         bytes: &[u8],
     ) -> PersistResult<(LoadedSave<T>, MigrationReport)> {
         self.decode_with_limit_and_report(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
+    }
+
+    pub fn verify_deterministic_roundtrip(
+        &self,
+        data: &T,
+        preview: &SlotPreview,
+    ) -> PersistResult<[u8; 32]> {
+        let first = self.encode(data, preview)?;
+        let first_report = verify_envelope_integrity(&first)?;
+        let loaded = self.decode(&first)?;
+        let second = self.encode(&loaded.data, &loaded.header.preview)?;
+        let second_report = verify_envelope_integrity(&second)?;
+        if first != second || first_report.content_digest != second_report.content_digest {
+            return Err(PersistError::NonCanonicalOutput {
+                context: String::from("save_codec_roundtrip"),
+                first_digest: digest_to_hex(&first_report.content_digest),
+                second_digest: digest_to_hex(&second_report.content_digest),
+            });
+        }
+        Ok(first_report.content_digest)
     }
 
     pub fn decode_with_limit(
