@@ -116,8 +116,8 @@ pub use editor::{
 
 #[cfg(feature = "editor")]
 pub use scene_edit::{
-    SceneEditCommand, SceneEditError, SceneEditSession, SceneReloadOutcome,
-    compute_prefab_override_diff,
+    SceneEditCommand, SceneEditError, SceneEditSession, SceneEntityMap, SceneMergeKey,
+    SceneReloadOutcome, SceneSyncMode, SceneSyncOutcome, compute_prefab_override_diff,
 };
 
 #[cfg(feature = "editor")]
