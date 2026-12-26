@@ -1,16 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Write as _};
 
 use crate::app::Stage;
 use crate::perf::{
     BudgetVerdict, PerfBudgetBaseline, PerfPercentiles, SimPerfRecorder, evaluate_budget,
 };
 use crate::profiler::{
-    FrameRecordMeta, FrameSpanRingBuffer, MAX_SPAN_DEPTH, SpanCategory, SpanRecord,
-    SpikeDetectionConfig, SpikeFrame, detect_spike_frames,
+    DEFAULT_FRAME_BUDGET_US, FrameRecordMeta, FrameSpanRingBuffer, MAX_SPAN_DEPTH, SpanCategory,
+    SpanRecord, SpikeDetectionConfig, SpikeFrame, detect_spike_frames,
 };
 
 pub const DEFAULT_FLAMEGRAPH_LAST_N_FRAMES: usize = 16;
 pub const DEFAULT_TOP_K_HOTSPOTS: usize = 10;
+pub const DEFAULT_CHROME_TRACE_LAST_N_FRAMES: usize = 60;
+pub const DEFAULT_CHROME_TRACE_MAX_BYTES: usize = 3 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoldedStackEntry {
@@ -242,7 +245,13 @@ pub fn build_flamegraph_report(
         }
 
         if query.include_frame_trees {
-            frame_trees.push(build_frame_tree(ring, frame, &spans, &child_ns_by_parent));
+            frame_trees.push(build_frame_tree(
+                ring,
+                frame,
+                &spans,
+                &child_ns_by_parent,
+                effective_max_depth,
+            ));
         }
     }
 
@@ -287,17 +296,246 @@ pub fn export_folded_stacks(
     build_flamegraph_report(ring, &folded_query).folded_stacks
 }
 
+/// Writes folded stack entries in standard FlameGraph text format (`Parent;Child;Leaf <us>\n`)
+/// directly into `out` without intermediate heap allocations.
+pub fn write_folded_stacks_text<W: fmt::Write>(
+    entries: &[FoldedStackEntry],
+    out: &mut W,
+) -> fmt::Result {
+    for entry in entries {
+        out.write_str(&entry.stack)?;
+        out.write_char(' ')?;
+        write_u64(out, entry.total_us)?;
+        out.write_char('\n')?;
+    }
+    Ok(())
+}
+
 /// Formats folded stack entries in standard FlameGraph text format (`Parent;Child;Leaf <us>`).
 #[must_use]
 pub fn format_folded_stacks_text(entries: &[FoldedStackEntry]) -> String {
-    let mut out = String::new();
-    for entry in entries {
-        out.push_str(&entry.stack);
-        out.push(' ');
-        out.push_str(&entry.total_us.to_string());
-        out.push('\n');
-    }
+    let estimated_bytes: usize = entries.iter().map(|e| e.stack.len() + 22).sum();
+    let mut out = String::with_capacity(estimated_bytes);
+    let _ = write_folded_stacks_text(entries, &mut out);
     out
+}
+
+/// Streams a single live frame's exclusive-time folded stacks (`Parent;Child;Leaf <us>\n`)
+/// directly into `out` using only fixed stack scratch storage (zero heap allocations).
+pub fn write_frame_folded_stacks_zero_alloc<W: fmt::Write>(
+    ring: &FrameSpanRingBuffer,
+    frame: &FrameRecordMeta,
+    max_depth: usize,
+    out: &mut W,
+) -> fmt::Result {
+    if !ring.is_frame_live(frame) {
+        return Ok(());
+    }
+    let effective_max_depth = max_depth.clamp(1, MAX_SPAN_DEPTH);
+
+    for span in ring.iter_frame_spans(frame) {
+        let mut direct_child_ns = 0u64;
+        for candidate in ring.iter_frame_spans(frame) {
+            if candidate.parent_id == span.span_id {
+                direct_child_ns = direct_child_ns.saturating_add(candidate.duration_ns);
+            }
+        }
+        let self_us = span.duration_ns.saturating_sub(direct_child_ns) / 1_000;
+        if self_us == 0 {
+            continue;
+        }
+
+        let mut chain = [""; MAX_SPAN_DEPTH];
+        let mut chain_len = 0usize;
+        let mut current = Some(span);
+        while let Some(rec) = current {
+            if chain_len >= MAX_SPAN_DEPTH {
+                break;
+            }
+            chain[chain_len] = ring.resolve_name(rec.name_id);
+            chain_len += 1;
+            if rec.parent_id == 0 || rec.parent_id == rec.span_id {
+                break;
+            }
+            current = ring
+                .iter_frame_spans(frame)
+                .find(|candidate| candidate.span_id == rec.parent_id);
+        }
+
+        let emit_len = chain_len.min(effective_max_depth);
+        for idx in 0..emit_len {
+            if idx > 0 {
+                out.write_char(';')?;
+            }
+            let seg = chain[chain_len - 1 - idx];
+            write_sanitized_stack_segment(out, seg)?;
+        }
+        out.write_char(' ')?;
+        write_u64(out, self_us)?;
+        out.write_char('\n')?;
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChromeTraceExportConfig {
+    pub last_n_frames: Option<usize>,
+    pub frame_range: Option<(u64, u64)>,
+    pub max_depth: usize,
+    pub fixed_dt_us: u64,
+    pub include_budget_counters: bool,
+    pub max_output_bytes: usize,
+}
+
+impl Default for ChromeTraceExportConfig {
+    fn default() -> Self {
+        Self {
+            last_n_frames: Some(DEFAULT_CHROME_TRACE_LAST_N_FRAMES),
+            frame_range: None,
+            max_depth: MAX_SPAN_DEPTH,
+            fixed_dt_us: DEFAULT_FRAME_BUDGET_US,
+            include_budget_counters: true,
+            max_output_bytes: DEFAULT_CHROME_TRACE_MAX_BYTES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChromeTraceExportStats {
+    pub exported_frames: usize,
+    pub event_count: usize,
+    pub bytes_written: usize,
+    pub truncated: bool,
+}
+
+/// Streams a deterministic Chrome Trace Event Format JSON document (`ui.perfetto.dev` /
+/// `chrome://tracing` compatible) directly into `out` without heap allocations.
+pub fn write_chrome_trace_json<W: fmt::Write>(
+    ring: &FrameSpanRingBuffer,
+    config: &ChromeTraceExportConfig,
+    out: &mut W,
+) -> Result<ChromeTraceExportStats, fmt::Error> {
+    let diag = ring.diagnostics();
+    let effective_max_depth = config.max_depth.clamp(1, MAX_SPAN_DEPTH);
+    let selection = compute_frame_selection(ring, config.frame_range, config.last_n_frames);
+
+    let mut writer = CountingWriter::new(out);
+    writer.write_str("{\"displayTimeUnit\":\"ms\",\"metadata\":{\"engine\":\"unbound-engine\",\"schema_version\":1,\"fixed_dt_ms\":")?;
+    write_scaled_thousandths(&mut writer, config.fixed_dt_us)?;
+    writer.write_str(",\"frame_range\":")?;
+    if let Some((first_idx, last_idx)) = selection.frame_range {
+        writer.write_char('[')?;
+        write_u64(&mut writer, first_idx)?;
+        writer.write_char(',')?;
+        write_u64(&mut writer, last_idx)?;
+        writer.write_char(']')?;
+    } else {
+        writer.write_str("null")?;
+    }
+    writer.write_str(",\"dropped_spans\":")?;
+    write_u64(&mut writer, diag.dropped_spans)?;
+    writer.write_str("},\"traceEvents\":[")?;
+
+    let mut stats = ChromeTraceExportStats::default();
+    let mut emitted_any_event = false;
+    let closing_bytes = 2usize; // "]}"
+
+    // Emit EngineMain thread metadata event if it fits within max_output_bytes.
+    let meta_event = "{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":1,\"args\":{\"name\":\"EngineMain\"}}";
+    if fits_budget(
+        writer.bytes_written,
+        meta_event.len(),
+        closing_bytes,
+        config.max_output_bytes,
+    ) {
+        writer.write_str(meta_event)?;
+        emitted_any_event = true;
+        stats.event_count += 1;
+    } else {
+        stats.truncated = true;
+    }
+
+    if !stats.truncated && selection.matched_count > 0 {
+        let mut matched_seen = 0usize;
+        'frames: for frame in ring.iter_completed_frames() {
+            if !frame_matches_range(frame.frame_index, config.frame_range) {
+                continue;
+            }
+            if matched_seen < selection.skip_matched {
+                matched_seen += 1;
+                continue;
+            }
+            matched_seen += 1;
+            let mut frame_had_event = false;
+
+            for span in ring.iter_frame_spans(&frame) {
+                if usize::from(span.depth) >= effective_max_depth {
+                    continue;
+                }
+                let sep_len = usize::from(emitted_any_event);
+                let mut counter = ByteCounter::default();
+                write_span_trace_event(ring, &span, &mut counter)?;
+                if !fits_budget(
+                    writer.bytes_written,
+                    sep_len + counter.bytes,
+                    closing_bytes,
+                    config.max_output_bytes,
+                ) {
+                    stats.truncated = true;
+                    break 'frames;
+                }
+                if emitted_any_event {
+                    writer.write_char(',')?;
+                }
+                write_span_trace_event(ring, &span, &mut writer)?;
+                emitted_any_event = true;
+                frame_had_event = true;
+                stats.event_count += 1;
+            }
+
+            if config.include_budget_counters {
+                let sep_len = usize::from(emitted_any_event);
+                let mut counter = ByteCounter::default();
+                write_budget_counter_event(&frame, config.fixed_dt_us, &mut counter)?;
+                if !fits_budget(
+                    writer.bytes_written,
+                    sep_len + counter.bytes,
+                    closing_bytes,
+                    config.max_output_bytes,
+                ) {
+                    stats.truncated = true;
+                    break 'frames;
+                }
+                if emitted_any_event {
+                    writer.write_char(',')?;
+                }
+                write_budget_counter_event(&frame, config.fixed_dt_us, &mut writer)?;
+                emitted_any_event = true;
+                frame_had_event = true;
+                stats.event_count += 1;
+            }
+
+            if frame_had_event {
+                stats.exported_frames += 1;
+            }
+        }
+    }
+
+    writer.write_str("]}")?;
+    stats.bytes_written = writer.bytes_written;
+    Ok(stats)
+}
+
+/// Convenience wrapper that exports a Chrome Trace Event Format JSON string and its stats.
+#[must_use]
+pub fn export_chrome_trace_json(
+    ring: &FrameSpanRingBuffer,
+    config: &ChromeTraceExportConfig,
+) -> (String, ChromeTraceExportStats) {
+    let mut out = String::new();
+    let stats = write_chrome_trace_json(ring, config, &mut out).unwrap_or_default();
+    (out, stats)
 }
 
 /// Evaluates `PerfBudgetBaseline` rules against metrics in a `FlamegraphReport`.
@@ -414,7 +652,7 @@ fn build_folded_stack_path(
         }
         guard += 1;
         chain.push(sanitize_stack_segment(ring.resolve_name(rec.name_id)));
-        if rec.parent_id == 0 {
+        if rec.parent_id == 0 || rec.parent_id == rec.span_id {
             break;
         }
         current = span_by_id.get(&rec.parent_id).copied();
@@ -532,6 +770,7 @@ fn build_frame_tree(
     frame: &FrameRecordMeta,
     spans: &[SpanRecord],
     child_ns_by_parent: &BTreeMap<u32, u64>,
+    max_depth: usize,
 ) -> FlameFrameTree {
     let mut children_map: BTreeMap<u32, Vec<SpanRecord>> = BTreeMap::new();
     let mut root_records = Vec::new();
@@ -544,9 +783,19 @@ fn build_frame_tree(
         }
     }
 
+    let effective_max_depth = max_depth.clamp(1, MAX_SPAN_DEPTH);
     let roots = root_records
         .iter()
-        .map(|rec| build_tree_node(ring, rec, &children_map, child_ns_by_parent, 0))
+        .map(|rec| {
+            build_tree_node(
+                ring,
+                rec,
+                &children_map,
+                child_ns_by_parent,
+                0,
+                effective_max_depth,
+            )
+        })
         .collect();
 
     FlameFrameTree {
@@ -566,11 +815,12 @@ fn build_tree_node(
     children_map: &BTreeMap<u32, Vec<SpanRecord>>,
     child_ns_by_parent: &BTreeMap<u32, u64>,
     recursion_depth: usize,
+    max_depth: usize,
 ) -> FlameFrameNode {
     let direct_child_ns = child_ns_by_parent.get(&rec.span_id).copied().unwrap_or(0);
     let self_ns = rec.duration_ns.saturating_sub(direct_child_ns);
 
-    let children = if recursion_depth < MAX_SPAN_DEPTH {
+    let children = if recursion_depth + 1 < max_depth {
         children_map
             .get(&rec.span_id)
             .map(|kids| {
@@ -582,6 +832,7 @@ fn build_tree_node(
                             children_map,
                             child_ns_by_parent,
                             recursion_depth + 1,
+                            max_depth,
                         )
                     })
                     .collect()
@@ -605,6 +856,267 @@ fn build_tree_node(
         alloc_bytes_delta: rec.alloc_bytes_delta,
         children,
     }
+}
+
+#[derive(Default)]
+struct ByteCounter {
+    bytes: usize,
+}
+
+impl fmt::Write for ByteCounter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.bytes = self.bytes.saturating_add(s.len());
+        Ok(())
+    }
+}
+
+struct CountingWriter<'a, W: fmt::Write> {
+    inner: &'a mut W,
+    bytes_written: usize,
+}
+
+impl<'a, W: fmt::Write> CountingWriter<'a, W> {
+    fn new(inner: &'a mut W) -> Self {
+        Self {
+            inner,
+            bytes_written: 0,
+        }
+    }
+}
+
+impl<W: fmt::Write> fmt::Write for CountingWriter<'_, W> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.inner.write_str(s)?;
+        self.bytes_written = self.bytes_written.saturating_add(s.len());
+        Ok(())
+    }
+}
+
+struct FrameSelectionWindow {
+    matched_count: usize,
+    skip_matched: usize,
+    frame_range: Option<(u64, u64)>,
+}
+
+fn frame_matches_range(frame_index: u64, frame_range: Option<(u64, u64)>) -> bool {
+    let Some((start_idx, end_idx)) = frame_range else {
+        return true;
+    };
+    let (lo, hi) = if start_idx <= end_idx {
+        (start_idx, end_idx)
+    } else {
+        (end_idx, start_idx)
+    };
+    frame_index >= lo && frame_index <= hi
+}
+
+fn compute_frame_selection(
+    ring: &FrameSpanRingBuffer,
+    frame_range: Option<(u64, u64)>,
+    last_n_frames: Option<usize>,
+) -> FrameSelectionWindow {
+    let mut matched_count = 0usize;
+    for frame in ring.iter_completed_frames() {
+        if frame_matches_range(frame.frame_index, frame_range) {
+            matched_count += 1;
+        }
+    }
+    if matched_count == 0 {
+        return FrameSelectionWindow {
+            matched_count: 0,
+            skip_matched: 0,
+            frame_range: None,
+        };
+    }
+
+    let skip_matched = if frame_range.is_some() {
+        0
+    } else if let Some(last_n) = last_n_frames {
+        if last_n == 0 {
+            return FrameSelectionWindow {
+                matched_count: 0,
+                skip_matched: 0,
+                frame_range: None,
+            };
+        }
+        matched_count.saturating_sub(last_n)
+    } else {
+        0
+    };
+
+    let mut first_idx = None;
+    let mut last_idx = 0u64;
+    let mut seen = 0usize;
+    for frame in ring.iter_completed_frames() {
+        if !frame_matches_range(frame.frame_index, frame_range) {
+            continue;
+        }
+        if seen >= skip_matched {
+            if first_idx.is_none() {
+                first_idx = Some(frame.frame_index);
+            }
+            last_idx = frame.frame_index;
+        }
+        seen += 1;
+    }
+
+    FrameSelectionWindow {
+        matched_count,
+        skip_matched,
+        frame_range: first_idx.map(|first| (first, last_idx)),
+    }
+}
+
+const fn fits_budget(written: usize, addition: usize, closing: usize, max_bytes: usize) -> bool {
+    if max_bytes == 0 {
+        return true;
+    }
+    written.saturating_add(addition).saturating_add(closing) <= max_bytes
+}
+
+fn write_span_trace_event<W: fmt::Write>(
+    ring: &FrameSpanRingBuffer,
+    span: &SpanRecord,
+    out: &mut W,
+) -> fmt::Result {
+    let name = ring.resolve_name(span.name_id);
+    let cat = span.category_enum().as_str();
+    let stage = span.stage().map_or("None", Stage::as_str);
+
+    out.write_str("{\"name\":\"")?;
+    write_json_escaped_str(out, name)?;
+    out.write_str("\",\"cat\":\"")?;
+    out.write_str(cat)?;
+    out.write_str("\",\"ph\":\"X\",\"ts\":")?;
+    write_scaled_thousandths(out, span.start_ns)?;
+    out.write_str(",\"dur\":")?;
+    write_scaled_thousandths(out, span.duration_ns)?;
+    out.write_str(",\"pid\":1,\"tid\":1,\"args\":{\"frame_index\":")?;
+    write_u64(out, span.frame_index)?;
+    out.write_str(",\"tick\":")?;
+    write_u64(out, span.tick)?;
+    out.write_str(",\"stage\":\"")?;
+    out.write_str(stage)?;
+    out.write_str("\",\"depth\":")?;
+    write_u64(out, u64::from(span.depth))?;
+    out.write_str(",\"alloc_count\":")?;
+    write_u64(out, u64::from(span.alloc_count_delta))?;
+    out.write_str(",\"alloc_bytes\":")?;
+    write_u64(out, u64::from(span.alloc_bytes_delta))?;
+    out.write_str("}}")
+}
+
+fn write_budget_counter_event<W: fmt::Write>(
+    frame: &FrameRecordMeta,
+    fixed_dt_us: u64,
+    out: &mut W,
+) -> fmt::Result {
+    let ts_ns = frame.start_ns.saturating_add(frame.duration_ns);
+    let duration_us = frame.duration_us();
+    let utilization_hundredths = if fixed_dt_us > 0 {
+        ((u128::from(duration_us) * 10_000) / u128::from(fixed_dt_us)).min(u128::from(u64::MAX))
+            as u64
+    } else {
+        0
+    };
+
+    out.write_str("{\"name\":\"frame_budget\",\"cat\":\"Budget\",\"ph\":\"C\",\"ts\":")?;
+    write_scaled_thousandths(out, ts_ns)?;
+    out.write_str(",\"pid\":1,\"args\":{\"duration_us\":")?;
+    write_u64(out, duration_us)?;
+    out.write_str(",\"fixed_steps\":")?;
+    write_u64(out, u64::from(frame.fixed_steps))?;
+    out.write_str(",\"clamped\":")?;
+    out.write_str(if frame.clamped { "true" } else { "false" })?;
+    out.write_str(",\"utilization_pct\":")?;
+    write_scaled_hundredths(out, utilization_hundredths)?;
+    out.write_str("}}")
+}
+
+fn write_sanitized_stack_segment<W: fmt::Write>(out: &mut W, name: &str) -> fmt::Result {
+    for ch in name.chars() {
+        if ch == ';' || ch == '\n' || ch == '\r' {
+            out.write_char('_')?;
+        } else {
+            out.write_char(ch)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_json_escaped_str<W: fmt::Write>(out: &mut W, input: &str) -> fmt::Result {
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.write_str("\\\\")?,
+            '"' => out.write_str("\\\"")?,
+            '\n' => out.write_str("\\n")?,
+            '\r' => out.write_str("\\r")?,
+            '\t' => out.write_str("\\t")?,
+            c if (c as u32) < 0x20 => {
+                let code = c as u8;
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.write_str("\\u00")?;
+                out.write_char(HEX[(code >> 4) as usize] as char)?;
+                out.write_char(HEX[(code & 0x0f) as usize] as char)?;
+            }
+            c => out.write_char(c)?,
+        }
+    }
+    Ok(())
+}
+
+fn write_u64<W: fmt::Write>(out: &mut W, mut value: u64) -> fmt::Result {
+    let mut buf = [0u8; 20];
+    let mut idx = buf.len();
+    if value == 0 {
+        return out.write_char('0');
+    }
+    while value > 0 {
+        idx -= 1;
+        buf[idx] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    let digits = std::str::from_utf8(&buf[idx..]).unwrap_or("0");
+    out.write_str(digits)
+}
+
+fn write_scaled_thousandths<W: fmt::Write>(out: &mut W, value: u64) -> fmt::Result {
+    let whole = value / 1_000;
+    let frac = (value % 1_000) as u16;
+    write_u64(out, whole)?;
+    if frac == 0 {
+        return Ok(());
+    }
+    out.write_char('.')?;
+    let d0 = b'0' + (frac / 100) as u8;
+    let d1 = b'0' + ((frac / 10) % 10) as u8;
+    let d2 = b'0' + (frac % 10) as u8;
+    let buf = [d0, d1, d2];
+    let len = if d2 != b'0' {
+        3
+    } else if d1 != b'0' {
+        2
+    } else {
+        1
+    };
+    let frac_str = std::str::from_utf8(&buf[..len]).unwrap_or("0");
+    out.write_str(frac_str)
+}
+
+fn write_scaled_hundredths<W: fmt::Write>(out: &mut W, value: u64) -> fmt::Result {
+    let whole = value / 100;
+    let frac = (value % 100) as u8;
+    write_u64(out, whole)?;
+    if frac == 0 {
+        return Ok(());
+    }
+    out.write_char('.')?;
+    let d0 = b'0' + (frac / 10);
+    let d1 = b'0' + (frac % 10);
+    let buf = [d0, d1];
+    let len = if d1 != b'0' { 2 } else { 1 };
+    let frac_str = std::str::from_utf8(&buf[..len]).unwrap_or("0");
+    out.write_str(frac_str)
 }
 
 #[cfg(test)]
@@ -737,5 +1249,81 @@ mod tests {
             report.frames[0].roots[0].children[0].children[0].children[0].name,
             "rapier_step"
         );
+    }
+
+    #[test]
+    fn frame_tree_respects_query_max_depth() {
+        let ring = sample_ring();
+        let query = FlamegraphQuery {
+            include_frame_trees: true,
+            max_depth: 2,
+            ..FlamegraphQuery::default()
+        };
+        let report = build_flamegraph_report(&ring, &query);
+        assert_eq!(report.frames.len(), 2);
+        let root = &report.frames[0].roots[0];
+        assert_eq!(root.name, "Frame");
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].name, "FixedUpdate");
+        assert!(
+            root.children[0].children.is_empty(),
+            "max_depth = 2 must prune depth >= 2 children from frame tree"
+        );
+    }
+
+    #[test]
+    fn chrome_trace_export_produces_valid_deterministic_json_and_respects_limits() {
+        let ring = sample_ring();
+        let (json_a, stats_a) =
+            export_chrome_trace_json(&ring, &ChromeTraceExportConfig::default());
+        let (json_b, stats_b) =
+            export_chrome_trace_json(&ring, &ChromeTraceExportConfig::default());
+
+        assert_eq!(json_a, json_b);
+        assert_eq!(stats_a, stats_b);
+        assert!(!stats_a.truncated);
+        assert_eq!(stats_a.exported_frames, 2);
+        assert!(stats_a.event_count >= 11); // 1 metadata + 5 spans*2 + 2 budget counters
+        assert!(json_a.starts_with("{\"displayTimeUnit\":\"ms\",\"metadata\":{"));
+        assert!(json_a.ends_with("]}"));
+        assert!(json_a.contains("\"name\":\"thread_name\""));
+        assert!(json_a.contains("\"name\":\"physics_fixed_step\""));
+        assert!(json_a.contains("\"name\":\"frame_budget\""));
+
+        // Depth cap = 2 excludes physics_fixed_step (depth 2) and rapier_step (depth 3).
+        let (shallow_json, _) = export_chrome_trace_json(
+            &ring,
+            &ChromeTraceExportConfig {
+                max_depth: 2,
+                ..ChromeTraceExportConfig::default()
+            },
+        );
+        assert!(shallow_json.contains("\"name\":\"FixedUpdate\""));
+        assert!(!shallow_json.contains("\"name\":\"physics_fixed_step\""));
+
+        // Tight byte budget truncates gracefully while keeping closed JSON envelope.
+        let (tight_json, tight_stats) = export_chrome_trace_json(
+            &ring,
+            &ChromeTraceExportConfig {
+                max_output_bytes: 420,
+                ..ChromeTraceExportConfig::default()
+            },
+        );
+        assert!(tight_stats.truncated);
+        assert!(tight_json.len() <= 420);
+        assert!(tight_json.ends_with("]}"));
+    }
+
+    #[test]
+    fn zero_alloc_folded_stacks_writer_matches_expected_format() {
+        let ring = sample_ring();
+        let frames = ring.completed_frames();
+        let mut buf = String::with_capacity(1024);
+        write_frame_folded_stacks_zero_alloc(&ring, &frames[0], MAX_SPAN_DEPTH, &mut buf)
+            .expect("write folded stacks");
+
+        assert!(buf.contains("Frame;FixedUpdate;physics_fixed_step;rapier_step 1800\n"));
+        assert!(buf.contains("Frame;FixedUpdate;physics_fixed_step 800\n"));
+        assert!(buf.contains("Frame;FixedUpdate;animation_fixed_step 700\n"));
     }
 }

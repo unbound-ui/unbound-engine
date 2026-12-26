@@ -16,7 +16,91 @@ const FRAME_ROOT_SPAN_NAME: &str = "Frame";
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct NoopSpanGuard;
 
+impl NoopSpanGuard {
+    pub const NEW: Self = Self;
+
+    #[inline(always)]
+    #[must_use]
+    pub const fn enter() -> Self {
+        Self
+    }
+
+    #[inline(always)]
+    pub const fn finish(self) {}
+}
+
+/// Zero-sized no-op telemetry sink ensuring zero runtime overhead when profiling is disabled.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NoopTelemetrySink;
+
+impl NoopTelemetrySink {
+    pub const NEW: Self = Self;
+
+    #[inline(always)]
+    #[must_use]
+    pub const fn begin_frame(
+        &mut self,
+        _frame_index: u64,
+        _tick: u64,
+        _start_ns: u64,
+    ) -> NoopSpanGuard {
+        NoopSpanGuard
+    }
+
+    #[inline(always)]
+    #[must_use]
+    pub fn enter_span(
+        &mut self,
+        _name: &'static str,
+        _category: SpanCategory,
+        _stage: Option<Stage>,
+        _tick: u64,
+        _start_ns: u64,
+        _start_alloc: AllocSnapshot,
+    ) -> NoopSpanGuard {
+        NoopSpanGuard
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_span(
+        &mut self,
+        _name: &'static str,
+        _category: SpanCategory,
+        _stage: Option<Stage>,
+        _tick: u64,
+        _start_ns: u64,
+        _duration_ns: u64,
+        _alloc_delta: AllocSnapshot,
+    ) {
+    }
+
+    #[inline(always)]
+    pub fn end_frame(&mut self, _end_ns: u64, _fixed_steps: u32, _clamped: bool) {}
+}
+
+/// Zero-cost profiling scope macro when compile-time telemetry is disabled.
+///
+/// Arguments are intentionally not evaluated so callers incur zero runtime overhead.
+#[macro_export]
+macro_rules! profile_scope {
+    ($cat:expr, $name:expr $(, tick = $tick:expr)?) => {
+        let _unbound_profile_guard = $crate::profiler::NoopSpanGuard::enter();
+    };
+}
+
+/// Zero-cost frame boundary marker macro when compile-time telemetry is disabled.
+#[macro_export]
+macro_rules! profile_frame_mark {
+    () => {
+        let _ = $crate::profiler::NoopSpanGuard::NEW;
+    };
+}
+
 const _: () = assert!(std::mem::size_of::<NoopSpanGuard>() == 0);
+const _: () = assert!(std::mem::align_of::<NoopSpanGuard>() == 1);
+const _: () = assert!(std::mem::size_of::<NoopTelemetrySink>() == 0);
+const _: () = assert!(std::mem::align_of::<NoopTelemetrySink>() == 1);
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -145,6 +229,9 @@ impl SpanRecord {
         self.start_ns.saturating_add(self.duration_ns)
     }
 }
+
+const _: () = assert!(std::mem::size_of::<SpanCategory>() == 1);
+const _: () = assert!(std::mem::size_of::<SpanRecord>() == 56);
 
 /// Pluggable monotonic nanosecond clock for profiling telemetry.
 pub trait TelemetryClock {
@@ -352,6 +439,7 @@ pub struct FrameSpanRingBuffer {
     evicted_frames: u64,
     dropped_spans: u64,
     max_depth_truncated: u64,
+    name_table_overflows: u64,
 }
 
 impl FrameSpanRingBuffer {
@@ -378,6 +466,7 @@ impl FrameSpanRingBuffer {
             evicted_frames: 0,
             dropped_spans: 0,
             max_depth_truncated: 0,
+            name_table_overflows: 0,
         }
     }
 
@@ -403,6 +492,22 @@ impl FrameSpanRingBuffer {
         self.evicted_frames = 0;
         self.dropped_spans = 0;
         self.max_depth_truncated = 0;
+        self.name_table_overflows = 0;
+    }
+
+    #[must_use]
+    pub const fn active_depth(&self) -> usize {
+        self.open_depth
+    }
+
+    #[must_use]
+    pub const fn is_frame_active(&self) -> bool {
+        self.active_frame_slot.is_some()
+    }
+
+    #[must_use]
+    pub const fn name_table_overflows(&self) -> u64 {
+        self.name_table_overflows
     }
 
     /// Interns a static span name without heap allocation after initialization.
@@ -421,6 +526,7 @@ impl FrameSpanRingBuffer {
             self.names.push(name);
             id
         } else {
+            self.name_table_overflows = self.name_table_overflows.saturating_add(1);
             0
         }
     }
@@ -622,17 +728,39 @@ impl FrameSpanRingBuffer {
         frame.completed = true;
     }
 
+    /// Iterates over completed frames from oldest to newest without heap allocation.
+    pub fn iter_completed_frames(&self) -> impl Iterator<Item = FrameRecordMeta> + '_ {
+        let head = self.frame_head;
+        let cap = self.config.max_frames;
+        (0..self.frame_len).filter_map(move |offset| {
+            let meta = self.frames[(head + offset) % cap];
+            meta.completed.then_some(meta)
+        })
+    }
+
     #[must_use]
     pub fn completed_frames(&self) -> Vec<FrameRecordMeta> {
         let mut out = Vec::with_capacity(self.frame_len);
+        out.extend(self.iter_completed_frames());
+        out
+    }
+
+    /// Returns `true` if `frame` is still resident in the ring buffer window.
+    #[must_use]
+    pub fn is_frame_live(&self, frame: &FrameRecordMeta) -> bool {
+        let cap = self.config.max_frames;
         for offset in 0..self.frame_len {
-            let slot = (self.frame_head + offset) % self.config.max_frames;
-            let meta = self.frames[slot];
-            if meta.completed {
-                out.push(meta);
+            let slot = (self.frame_head + offset) % cap;
+            let live = self.frames[slot];
+            if live.frame_index == frame.frame_index
+                && live.span_start == frame.span_start
+                && live.span_count == frame.span_count
+                && live.completed == frame.completed
+            {
+                return true;
             }
         }
-        out
+        false
     }
 
     #[must_use]
@@ -646,7 +774,12 @@ impl FrameSpanRingBuffer {
     ) -> impl Iterator<Item = SpanRecord> + '_ {
         let cap = self.config.max_total_spans;
         let start = frame.span_start;
-        (0..frame.span_count).map(move |offset| self.spans[(start + offset) % cap])
+        let count = if self.is_frame_live(frame) {
+            frame.span_count.min(cap)
+        } else {
+            0
+        };
+        (0..count).map(move |offset| self.spans[(start + offset) % cap])
     }
 
     #[must_use]
@@ -680,6 +813,7 @@ impl FrameSpanRingBuffer {
         if self.frame_len == 0 {
             return;
         }
+        debug_assert_ne!(Some(self.frame_head), self.active_frame_slot);
         let oldest = self.frames[self.frame_head];
         self.live_spans = self.live_spans.saturating_sub(oldest.span_count);
         self.frame_head = (self.frame_head + 1) % self.config.max_frames;
@@ -961,5 +1095,180 @@ mod tests {
         assert_eq!(spikes[0].reason, SpikeReason::BudgetAndP95Exceeded);
         assert_eq!(spikes[0].fixed_steps, 2);
         assert!(spikes[0].clamped);
+    }
+
+    #[test]
+    fn noop_sentinels_and_macros_are_zero_cost_and_lazy() {
+        assert_eq!(std::mem::size_of::<NoopSpanGuard>(), 0);
+        assert_eq!(std::mem::size_of::<NoopTelemetrySink>(), 0);
+
+        let mut sink = NoopTelemetrySink::NEW;
+        let frame_guard = sink.begin_frame(1, 1, 0);
+        let span_guard = sink.enter_span(
+            "noop",
+            SpanCategory::System,
+            Some(Stage::Update),
+            1,
+            10,
+            AllocSnapshot::default(),
+        );
+        sink.record_span(
+            "noop_rec",
+            SpanCategory::Custom,
+            None,
+            1,
+            10,
+            20,
+            AllocSnapshot::default(),
+        );
+        span_guard.finish();
+        frame_guard.finish();
+        sink.end_frame(100, 1, false);
+
+        let mut evaluated = false;
+        crate::profile_scope!(SpanCategory::Physics, {
+            evaluated = true;
+            "must_not_evaluate"
+        });
+        crate::profile_scope!(
+            SpanCategory::Physics,
+            {
+                evaluated = true;
+                "must_not_evaluate_tick"
+            },
+            tick = {
+                evaluated = true;
+                42u64
+            }
+        );
+        crate::profile_frame_mark!();
+        assert!(
+            !evaluated,
+            "noop profile_scope! must not evaluate arguments"
+        );
+    }
+
+    #[test]
+    fn ring_buffer_wraparound_invalidates_evicted_frame_handles() {
+        let mut ring = FrameSpanRingBuffer::new(FrameRingConfig {
+            max_frames: 2,
+            max_spans_per_frame: 8,
+            max_total_spans: 6,
+            max_interned_names: 16,
+        });
+
+        ring.begin_frame(1, 1, 0);
+        ring.record_span(
+            "f1_work",
+            SpanCategory::System,
+            Some(Stage::Update),
+            1,
+            100,
+            500,
+            AllocSnapshot::default(),
+        );
+        ring.end_frame(1_000, 1, false);
+        let evicted_meta = ring.completed_frames()[0];
+        assert!(ring.is_frame_live(&evicted_meta));
+        assert_eq!(ring.frame_spans(&evicted_meta).len(), 2);
+
+        // Push frames 2 and 3 so frame 1 is evicted and its span slots are overwritten.
+        for idx in 2..=3u64 {
+            let base = idx * 10_000;
+            ring.begin_frame(idx, idx, base);
+            ring.record_span(
+                "new_work",
+                SpanCategory::Physics,
+                Some(Stage::FixedUpdate),
+                idx,
+                base + 100,
+                500,
+                AllocSnapshot::default(),
+            );
+            ring.end_frame(base + 1_000, 1, false);
+        }
+
+        assert!(!ring.is_frame_live(&evicted_meta));
+        assert!(ring.frame_spans(&evicted_meta).is_empty());
+
+        ring.clear();
+        assert!(!ring.is_frame_live(&evicted_meta));
+        assert_eq!(ring.iter_completed_frames().count(), 0);
+    }
+
+    #[test]
+    fn ring_buffer_recovers_after_depth_truncation_and_stale_tokens() {
+        let mut ring = FrameSpanRingBuffer::new(FrameRingConfig {
+            max_frames: 2,
+            max_spans_per_frame: 128,
+            max_total_spans: 256,
+            max_interned_names: 4,
+        });
+
+        ring.begin_frame(1, 1, 0);
+        assert!(ring.is_frame_active());
+        assert_eq!(ring.active_depth(), 1);
+
+        let mut tokens = Vec::new();
+        for i in 0..(MAX_SPAN_DEPTH + 4) {
+            if let Some(tok) = ring.enter_span(
+                "deep_scope",
+                SpanCategory::Custom,
+                Some(Stage::Update),
+                1,
+                (i as u64) * 100,
+                AllocSnapshot::default(),
+            ) {
+                tokens.push(tok);
+            }
+        }
+        assert_eq!(tokens.len(), MAX_SPAN_DEPTH - 1);
+        assert_eq!(ring.active_depth(), MAX_SPAN_DEPTH);
+
+        // Closing the outermost entered token unwinds all nested children cleanly.
+        let outermost = tokens[0];
+        let innermost = *tokens.last().expect("innermost token");
+        ring.exit_span(outermost, 50_000, AllocSnapshot::default());
+        assert_eq!(ring.active_depth(), 1);
+
+        // Passing a stale inner token is a safe no-op.
+        ring.exit_span(innermost, 60_000, AllocSnapshot::default());
+        assert_eq!(ring.active_depth(), 1);
+
+        // Buffer can continue recording spans in the same frame after recovery.
+        assert!(
+            ring.record_span(
+                "recovered_span",
+                SpanCategory::System,
+                Some(Stage::Update),
+                1,
+                60_000,
+                2_000,
+                AllocSnapshot::default(),
+            )
+            .is_some()
+        );
+        ring.end_frame(70_000, 1, false);
+        assert!(!ring.is_frame_active());
+
+        let diag = ring.diagnostics();
+        assert_eq!(diag.max_depth_truncated, 5);
+        assert_eq!(diag.dropped_spans, 5);
+    }
+
+    #[test]
+    fn ring_buffer_name_table_overflow_falls_back_to_unknown() {
+        let mut ring = FrameSpanRingBuffer::new(FrameRingConfig {
+            max_frames: 2,
+            max_spans_per_frame: 16,
+            max_total_spans: 32,
+            max_interned_names: 3, // 0: <unknown>, 1: Frame, 2: first custom name
+        });
+
+        assert_eq!(ring.intern_name("first_name"), 2);
+        assert_eq!(ring.intern_name("first_name"), 2);
+        assert_eq!(ring.intern_name("overflow_name"), 0);
+        assert_eq!(ring.resolve_name(0), "<unknown>");
+        assert_eq!(ring.name_table_overflows(), 1);
     }
 }
