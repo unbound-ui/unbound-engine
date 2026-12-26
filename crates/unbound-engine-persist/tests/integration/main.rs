@@ -2,6 +2,7 @@ mod adversarial_and_migration;
 mod atomic_saves_and_slots;
 mod diff_and_batch_audit;
 mod e3_scene_scope;
+mod perf_07_zero_alloc_determinism;
 mod scene_diff_patch_hotreload;
 mod scene_prefab_override_streaming;
 mod scene_prefab_schema;

@@ -10,8 +10,7 @@ use crate::canonical_ron::{
     to_canonical_ron, to_canonical_ron_string,
 };
 use crate::envelope::{
-    DEFAULT_MAX_NESTING_DEPTH, PayloadEncoding, compute_content_digest, compute_content_digest_hex,
-    encode_payload,
+    DEFAULT_MAX_NESTING_DEPTH, PayloadEncoding, compute_content_digest, encode_payload,
 };
 use crate::error::{PersistError, PersistResult};
 
@@ -366,7 +365,7 @@ fn diff_ron_values(
     };
     let digest_text = to_canonical_ron_string(&digest_payload)?;
     let report_digest = compute_content_digest(digest_text.as_bytes());
-    let report_digest_hex = compute_content_digest_hex(digest_text.as_bytes());
+    let report_digest_hex = crate::envelope::encode_hex(&report_digest);
 
     Ok(PersistDiffReport {
         entries,

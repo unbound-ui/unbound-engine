@@ -1,0 +1,13 @@
+[package]
+name = "unbound-engine-net"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+unbound-engine-core = { workspace = true }
+
+[lints]
+workspace = true

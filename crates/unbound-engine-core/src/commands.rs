@@ -1,5 +1,4 @@
 use std::any::type_name;
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use hecs::{Bundle, Component, DynamicBundle, Entity};
@@ -62,6 +61,17 @@ impl CommandFlushReport {
     pub const fn is_empty(&self) -> bool {
         self.executed_commands == 0
     }
+
+    pub fn clear(&mut self) {
+        self.executed_commands = 0;
+        self.applied_commands = 0;
+        self.spawned_entities.clear();
+        self.despawned_entities.clear();
+        self.component_writes = 0;
+        self.component_removals = 0;
+        self.skipped_stale_handles = 0;
+        self.skipped_duplicate_despawns = 0;
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -85,8 +95,126 @@ type CommandAction = Box<
 >;
 
 #[derive(Default)]
+struct FlatU64Set {
+    keys: Vec<u64>,
+    stamps: Vec<u32>,
+    generation: u32,
+    len: usize,
+}
+
+impl FlatU64Set {
+    const fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            stamps: Vec::new(),
+            generation: 0,
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn hash_u64(v: u64) -> usize {
+        let mut x = v.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x as usize
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        if self.generation == u32::MAX {
+            self.stamps.fill(0);
+            self.generation = 1;
+        } else {
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    fn grow(&mut self) {
+        let new_cap = if self.keys.is_empty() {
+            64
+        } else {
+            self.keys.len() * 2
+        };
+        let mut new_keys = vec![0_u64; new_cap];
+        let mut new_stamps = vec![0_u32; new_cap];
+        let mask = new_cap - 1;
+        let gen_id = self.generation;
+        for (idx, &stamp) in self.stamps.iter().enumerate() {
+            if stamp == gen_id {
+                let key = self.keys[idx];
+                let mut pos = Self::hash_u64(key) & mask;
+                while new_stamps[pos] == gen_id {
+                    pos = (pos + 1) & mask;
+                }
+                new_keys[pos] = key;
+                new_stamps[pos] = gen_id;
+            }
+        }
+        self.keys = new_keys;
+        self.stamps = new_stamps;
+    }
+
+    #[inline]
+    fn contains(&self, key: u64) -> bool {
+        if self.len == 0 || self.keys.is_empty() {
+            return false;
+        }
+        let mask = self.keys.len() - 1;
+        let gen_id = self.generation;
+        let mut pos = Self::hash_u64(key) & mask;
+        loop {
+            if self.stamps[pos] != gen_id {
+                return false;
+            }
+            if self.keys[pos] == key {
+                return true;
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, key: u64) -> bool {
+        if self.generation == 0 {
+            self.generation = 1;
+        }
+        if self.keys.is_empty() || (self.len + 1) * 2 > self.keys.len() {
+            self.grow();
+        }
+        let mask = self.keys.len() - 1;
+        let gen_id = self.generation;
+        let mut pos = Self::hash_u64(key) & mask;
+        loop {
+            if self.stamps[pos] != gen_id {
+                self.keys[pos] = key;
+                self.stamps[pos] = gen_id;
+                self.len += 1;
+                return true;
+            }
+            if self.keys[pos] == key {
+                return false;
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+}
+
+#[derive(Default)]
 struct FlushScratch {
-    despawned_in_batch: BTreeSet<u64>,
+    despawned_in_batch: FlatU64Set,
+}
+
+impl FlushScratch {
+    const fn new() -> Self {
+        Self {
+            despawned_in_batch: FlatU64Set::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.despawned_in_batch.clear();
+    }
 }
 
 struct QueuedCommand {
@@ -105,7 +233,8 @@ struct CommandQueuePieSnapshot {
 
 #[derive(Default)]
 pub struct WorldCommandQueue {
-    pending: BTreeMap<CommandSequence, QueuedCommand>,
+    pending: Vec<(CommandSequence, QueuedCommand)>,
+    flush_scratch: FlushScratch,
     next_sequence: u64,
     stats: WorldCommandStats,
     pie_snapshot: Option<CommandQueuePieSnapshot>,
@@ -125,7 +254,8 @@ impl WorldCommandQueue {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            pending: BTreeMap::new(),
+            pending: Vec::new(),
+            flush_scratch: FlushScratch::new(),
             next_sequence: 0,
             stats: WorldCommandStats {
                 enqueued_total: 0,
@@ -154,7 +284,7 @@ impl WorldCommandQueue {
         let seq = CommandSequence(self.next_sequence);
         self.next_sequence = self.next_sequence.saturating_add(1);
         self.stats.enqueued_total = self.stats.enqueued_total.saturating_add(1);
-        self.pending.insert(
+        self.pending.push((
             seq,
             QueuedCommand {
                 kind,
@@ -163,7 +293,7 @@ impl WorldCommandQueue {
                 type_tag,
                 action,
             },
-        );
+        ));
         seq
     }
 
@@ -219,7 +349,7 @@ impl WorldCommandQueue {
             "",
             Box::new(move |world, dirty, scratch, report| {
                 let bits = entity.to_bits().get();
-                if scratch.despawned_in_batch.contains(&bits) {
+                if scratch.despawned_in_batch.contains(bits) {
                     report.skipped_duplicate_despawns =
                         report.skipped_duplicate_despawns.saturating_add(1);
                     return;
@@ -347,23 +477,38 @@ impl WorldCommandQueue {
     pub fn flush_with_dirty(
         &mut self,
         world: &mut World,
-        mut dirty: Option<&mut DirtySet>,
+        dirty: Option<&mut DirtySet>,
     ) -> CommandFlushReport {
+        let mut report = CommandFlushReport::default();
+        self.flush_with_dirty_into(world, dirty, &mut report);
+        report
+    }
+
+    pub fn flush_with_dirty_into(
+        &mut self,
+        world: &mut World,
+        mut dirty: Option<&mut DirtySet>,
+        report: &mut CommandFlushReport,
+    ) {
+        report.clear();
         self.stats.flush_count = self.stats.flush_count.saturating_add(1);
         if self.pending.is_empty() {
-            return CommandFlushReport::default();
+            return;
         }
 
-        let commands = std::mem::take(&mut self.pending);
-        let mut report = CommandFlushReport {
-            executed_commands: commands.len(),
-            ..CommandFlushReport::default()
-        };
-        let mut scratch = FlushScratch::default();
+        let mut commands = std::mem::take(&mut self.pending);
+        let mut scratch = std::mem::take(&mut self.flush_scratch);
+        scratch.clear();
+        report.executed_commands = commands.len();
 
-        for (_seq, cmd) in commands {
-            (cmd.action)(world, dirty.as_deref_mut(), &mut scratch, &mut report);
+        for (_seq, cmd) in commands.drain(..) {
+            (cmd.action)(world, dirty.as_deref_mut(), &mut scratch, report);
         }
+
+        if self.pending.is_empty() {
+            self.pending = commands;
+        }
+        self.flush_scratch = scratch;
 
         self.stats.executed_total = self
             .stats
@@ -397,8 +542,6 @@ impl WorldCommandQueue {
             .stats
             .skipped_duplicate_despawn_total
             .saturating_add(report.skipped_duplicate_despawns as u64);
-
-        report
     }
 
     #[must_use]
@@ -423,7 +566,7 @@ impl WorldCommandQueue {
 
     #[must_use]
     pub fn pending_sequences(&self) -> Vec<CommandSequence> {
-        self.pending.keys().copied().collect()
+        self.pending.iter().map(|(seq, _)| *seq).collect()
     }
 
     pub fn clear_pending(&mut self) {
@@ -452,7 +595,7 @@ impl WorldCommandQueue {
         hasher.write_u64(self.stats.skipped_duplicate_despawn_total);
 
         hasher.write_u64(self.pending.len() as u64);
-        for (&seq, cmd) in &self.pending {
+        for (seq, cmd) in &self.pending {
             hasher.write_u64(seq.raw());
             hasher.write_bytes(&[cmd.kind.stable_code()]);
             match cmd.target {
@@ -577,5 +720,26 @@ mod tests {
         assert_eq!(queue.participant_name(), "core_world_command_queue");
         assert!(queue.is_empty());
         assert_eq!(queue.state_hash(), baseline);
+    }
+
+    #[test]
+    fn flush_with_dirty_into_reuses_report_and_scratch_across_frames() {
+        let mut world = World::new();
+        let mut dirty = DirtySet::new();
+        let mut queue = WorldCommandQueue::new();
+        let mut report = super::CommandFlushReport::default();
+
+        for frame in 0..4_u32 {
+            let e = world.spawn((frame,));
+            dirty.mark(DirtyDomain::Transform, e);
+            let _ = queue.despawn(e);
+            let _ = queue.despawn(e);
+            queue.flush_with_dirty_into(&mut world, Some(&mut dirty), &mut report);
+            assert_eq!(report.executed_commands, 2);
+            assert_eq!(report.applied_commands, 1);
+            assert_eq!(report.skipped_duplicate_despawns, 1);
+            assert_eq!(report.despawned_entities, vec![e]);
+            assert!(!world.is_alive(e));
+        }
     }
 }

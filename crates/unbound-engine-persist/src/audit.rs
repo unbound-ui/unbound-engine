@@ -513,7 +513,7 @@ fn finalize_audit_report(
     };
     let digest_text = to_canonical_ron_string(&payload)?;
     let report_digest = compute_content_digest(digest_text.as_bytes());
-    let report_digest_hex = compute_content_digest_hex(digest_text.as_bytes());
+    let report_digest_hex = crate::envelope::encode_hex(&report_digest);
 
     Ok(BatchMigrationAuditReport {
         target_version,

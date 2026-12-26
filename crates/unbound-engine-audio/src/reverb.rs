@@ -299,6 +299,18 @@ pub fn evaluate_reverb_zones<'a>(
     listener_position: Vec3,
     fallback: ReverbPresetParams,
 ) -> ReverbBlendResult {
+    let mut contributors = Vec::new();
+    evaluate_reverb_zones_with_scratch(zones, listener_position, fallback, &mut contributors)
+}
+
+#[must_use]
+pub fn evaluate_reverb_zones_with_scratch<'a>(
+    zones: impl IntoIterator<Item = &'a ReverbZone>,
+    listener_position: Vec3,
+    fallback: ReverbPresetParams,
+    contributors: &mut Vec<(i32, u64, f32, ReverbPresetParams)>,
+) -> ReverbBlendResult {
+    contributors.clear();
     let clean_fallback = fallback.sanitized();
     if !listener_position.is_finite() {
         return ReverbBlendResult {
@@ -309,7 +321,6 @@ pub fn evaluate_reverb_zones<'a>(
         };
     }
 
-    let mut contributors: Vec<(i32, u64, f32, ReverbPresetParams)> = Vec::new();
     for zone in zones {
         let weight = zone.evaluate_weight(listener_position);
         if weight.is_finite() && weight > 0.0 {
@@ -326,7 +337,7 @@ pub fn evaluate_reverb_zones<'a>(
         };
     }
 
-    contributors.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    contributors.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut remaining_budget = 1.0_f64;
     let mut wet_mix = 0.0_f64;

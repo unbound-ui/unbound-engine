@@ -246,6 +246,16 @@ impl VoicePriorityGroupController {
         expired
     }
 
+    pub fn reap_expired_discard(&mut self, current_tick: u64) -> usize {
+        let before = self.active_voices.len();
+        self.active_voices
+            .retain(|_, voice| match voice.expires_at_tick {
+                Some(end_tick) => current_tick < end_tick,
+                None => true,
+            });
+        before.saturating_sub(self.active_voices.len())
+    }
+
     #[must_use]
     pub fn check_admission(
         &self,
@@ -415,8 +425,12 @@ impl VoicePriorityGroupController {
                 distance_bits: canonical_distance_bits(distance),
             },
         );
-        self.last_triggered_tick
-            .insert(group.to_owned(), current_tick);
+        if let Some(slot) = self.last_triggered_tick.get_mut(group) {
+            *slot = current_tick;
+        } else {
+            self.last_triggered_tick
+                .insert(group.to_owned(), current_tick);
+        }
     }
 
     pub fn try_allocate(
@@ -446,7 +460,7 @@ impl VoicePriorityGroupController {
         current_tick: u64,
         duration_ticks: Option<u64>,
     ) -> Option<PriorityGroupAllocation> {
-        let _ = self.reap_expired(current_tick);
+        let _ = self.reap_expired_discard(current_tick);
         let decision =
             self.check_admission_with_distance(group, priority_override, distance, current_tick)?;
         match decision {

@@ -1,9 +1,7 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::envelope::{
-    DEFAULT_MAX_NESTING_DEPTH, compute_content_digest, compute_content_digest_hex,
-};
+use crate::envelope::{DEFAULT_MAX_NESTING_DEPTH, compute_content_digest, encode_hex};
 use crate::error::{PersistError, PersistResult};
 
 pub const CANONICAL_RON_INDENT: &str = "    ";
@@ -49,7 +47,7 @@ pub fn to_canonical_ron_string<T: Serialize>(value: &T) -> PersistResult<String>
 pub fn to_canonical_ron<T: Serialize>(value: &T) -> PersistResult<CanonicalRonDocument> {
     let text = to_canonical_ron_string(value)?;
     let digest = compute_content_digest(text.as_bytes());
-    let digest_hex = compute_content_digest_hex(text.as_bytes());
+    let digest_hex = encode_hex(&digest);
     Ok(CanonicalRonDocument {
         text,
         digest,
@@ -153,8 +151,8 @@ pub(crate) fn validate_ron_text_safety(
     let mut line = 1_usize;
     let mut col = 1_usize;
     let mut depth = 0_usize;
-    let mut current_field: Option<String> = None;
-    let mut field_stack: Vec<Option<String>> = Vec::new();
+    let mut current_field: Option<&str> = None;
+    let mut field_stack = RonFieldStack::new();
 
     while i < raw.len() {
         let b = raw[i];
@@ -275,7 +273,8 @@ pub(crate) fn validate_ron_text_safety(
                 return Err(PersistError::NonFiniteFloat {
                     context: context.to_owned(),
                     field: current_field
-                        .or_else(|| field_stack.iter().rev().flatten().next().cloned()),
+                        .or_else(|| field_stack.last_some())
+                        .map(ToOwned::to_owned),
                     literal: literal.to_owned(),
                     line: token_line,
                     col: token_col,
@@ -299,12 +298,13 @@ pub(crate) fn validate_ron_text_safety(
                 lookahead += 1;
             }
             if lookahead < raw.len() && raw[lookahead] == b':' {
-                current_field = Some(ident.to_owned());
+                current_field = Some(ident);
             } else if is_non_finite_keyword(ident) {
                 return Err(PersistError::NonFiniteFloat {
                     context: context.to_owned(),
                     field: current_field
-                        .or_else(|| field_stack.iter().rev().flatten().next().cloned()),
+                        .or_else(|| field_stack.last_some())
+                        .map(ToOwned::to_owned),
                     literal: ident.to_owned(),
                     line: token_line,
                     col: token_col,
@@ -346,6 +346,56 @@ pub(crate) fn validate_ron_text_safety(
     }
 
     Ok(())
+}
+
+const INLINE_FIELD_STACK_CAP: usize = 32;
+
+struct RonFieldStack<'a> {
+    inline: [Option<&'a str>; INLINE_FIELD_STACK_CAP],
+    inline_len: usize,
+    overflow: Vec<Option<&'a str>>,
+}
+
+impl<'a> RonFieldStack<'a> {
+    const fn new() -> Self {
+        Self {
+            inline: [None; INLINE_FIELD_STACK_CAP],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, value: Option<&'a str>) {
+        if self.inline_len < INLINE_FIELD_STACK_CAP {
+            self.inline[self.inline_len] = value;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(value);
+        }
+    }
+
+    fn pop(&mut self) -> Option<Option<&'a str>> {
+        if !self.overflow.is_empty() {
+            self.overflow.pop()
+        } else if self.inline_len > 0 {
+            self.inline_len -= 1;
+            Some(self.inline[self.inline_len])
+        } else {
+            None
+        }
+    }
+
+    fn last_some(&self) -> Option<&'a str> {
+        if let Some(found) = self.overflow.iter().rev().flatten().copied().next() {
+            return Some(found);
+        }
+        self.inline[..self.inline_len]
+            .iter()
+            .rev()
+            .flatten()
+            .copied()
+            .next()
+    }
 }
 
 fn advance_byte(byte: u8, i: &mut usize, line: &mut usize, col: &mut usize) {

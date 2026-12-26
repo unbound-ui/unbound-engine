@@ -361,14 +361,35 @@ struct StreamingStateSnapshot {
     anchors: BTreeMap<String, CellCoord>,
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct StreamingTickScratch {
+    distances: Vec<u32>,
+    desired: Vec<bool>,
+    dfs_stack: Vec<usize>,
+    desired_sorted: Vec<(u32, i32, usize)>,
+    unload_sorted: Vec<(u32, i32, usize)>,
+}
+
+impl StreamingTickScratch {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SceneStreamingController {
     policy: StreamingBudgetPolicy,
-    cells: BTreeMap<StreamingCellId, CellRuntimeRecord>,
+    cell_index: BTreeMap<StreamingCellId, usize>,
+    records: Vec<CellRuntimeRecord>,
+    dep_indices: Vec<Vec<usize>>,
+    dependent_indices: Vec<Vec<usize>>,
+    deps_dirty: bool,
     regions: BTreeMap<StreamingRegionId, BTreeSet<StreamingCellId>>,
     anchors: BTreeMap<String, StreamingAnchor>,
     event_log: Vec<StreamingTransitionEvent>,
     next_sequence: u64,
+    scratch: StreamingTickScratch,
 }
 
 impl SceneStreamingController {
@@ -376,11 +397,16 @@ impl SceneStreamingController {
     pub fn new(policy: StreamingBudgetPolicy) -> Self {
         Self {
             policy,
-            cells: BTreeMap::new(),
+            cell_index: BTreeMap::new(),
+            records: Vec::new(),
+            dep_indices: Vec::new(),
+            dependent_indices: Vec::new(),
+            deps_dirty: false,
             regions: BTreeMap::new(),
             anchors: BTreeMap::new(),
             event_log: Vec::new(),
             next_sequence: 1,
+            scratch: StreamingTickScratch::new(),
         }
     }
 
@@ -404,28 +430,29 @@ impl SceneStreamingController {
                 kind: "scene_asset_path",
             });
         }
-        if self.cells.contains_key(&descriptor.cell_id) {
+        if self.cell_index.contains_key(&descriptor.cell_id) {
             return Err(StreamingError::DuplicateCell(descriptor.cell_id));
         }
 
         let cell_id = descriptor.cell_id.clone();
         let region_id = descriptor.region_id.clone();
-        self.cells.insert(
-            cell_id.clone(),
-            CellRuntimeRecord {
-                descriptor,
-                state: StreamingCellState::Unloaded,
-                failure_reason: None,
-            },
-        );
+        let idx = self.records.len();
+        self.records.push(CellRuntimeRecord {
+            descriptor,
+            state: StreamingCellState::Unloaded,
+            failure_reason: None,
+        });
+        self.cell_index.insert(cell_id.clone(), idx);
         self.regions.entry(region_id).or_default().insert(cell_id);
+        self.deps_dirty = true;
         Ok(())
     }
 
     pub fn validate_dependencies(&self) -> Result<(), StreamingError> {
-        for (cell_id, record) in &self.cells {
+        for (cell_id, &idx) in &self.cell_index {
+            let record = &self.records[idx];
             for dep_id in &record.descriptor.dependencies {
-                if !self.cells.contains_key(dep_id) {
+                if !self.cell_index.contains_key(dep_id) {
                     return Err(StreamingError::MissingDependency {
                         cell_id: cell_id.clone(),
                         dependency_id: dep_id.clone(),
@@ -435,13 +462,42 @@ impl SceneStreamingController {
         }
 
         let mut permanent = BTreeSet::new();
-        for cell_id in self.cells.keys() {
+        for cell_id in self.cell_index.keys() {
             if permanent.contains(cell_id) {
                 continue;
             }
             let mut stack = Vec::new();
             self.detect_dep_cycle(cell_id, &mut stack, &mut permanent)?;
         }
+        Ok(())
+    }
+
+    fn ensure_dependencies_validated_and_indexed(&mut self) -> Result<(), StreamingError> {
+        if !self.deps_dirty {
+            return Ok(());
+        }
+        self.validate_dependencies()?;
+
+        let cell_count = self.records.len();
+        self.dep_indices.resize_with(cell_count, Vec::new);
+        self.dependent_indices.resize_with(cell_count, Vec::new);
+        for deps in &mut self.dep_indices {
+            deps.clear();
+        }
+        for dependents in &mut self.dependent_indices {
+            dependents.clear();
+        }
+
+        for &idx in self.cell_index.values() {
+            for dep_id in &self.records[idx].descriptor.dependencies {
+                if let Some(&dep_idx) = self.cell_index.get(dep_id) {
+                    self.dep_indices[idx].push(dep_idx);
+                    self.dependent_indices[dep_idx].push(idx);
+                }
+            }
+        }
+
+        self.deps_dirty = false;
         Ok(())
     }
 
@@ -462,23 +518,25 @@ impl SceneStreamingController {
         cell_id: &StreamingCellId,
         pinned: bool,
     ) -> Result<(), StreamingError> {
-        let Some(record) = self.cells.get_mut(cell_id) else {
+        let Some(&idx) = self.cell_index.get(cell_id) else {
             return Err(StreamingError::UnknownCell(cell_id.clone()));
         };
-        record.descriptor.pinned = pinned;
+        self.records[idx].descriptor.pinned = pinned;
         Ok(())
     }
 
     #[must_use]
     pub fn cell_state(&self, cell_id: &StreamingCellId) -> Option<StreamingCellState> {
-        self.cells.get(cell_id).map(|record| record.state)
+        self.cell_index
+            .get(cell_id)
+            .map(|&idx| self.records[idx].state)
     }
 
     #[must_use]
     pub fn cell_failure_reason(&self, cell_id: &StreamingCellId) -> Option<&str> {
-        self.cells
+        self.cell_index
             .get(cell_id)
-            .and_then(|record| record.failure_reason.as_deref())
+            .and_then(|&idx| self.records[idx].failure_reason.as_deref())
     }
 
     #[must_use]
@@ -489,9 +547,9 @@ impl SceneStreamingController {
         members
             .iter()
             .filter(|cell_id| {
-                self.cells
+                self.cell_index
                     .get(*cell_id)
-                    .is_some_and(|record| record.state == StreamingCellState::Active)
+                    .is_some_and(|&idx| self.records[idx].state == StreamingCellState::Active)
             })
             .cloned()
             .collect()
@@ -504,9 +562,9 @@ impl SceneStreamingController {
         };
         !members.is_empty()
             && members.iter().all(|cell_id| {
-                self.cells
+                self.cell_index
                     .get(cell_id)
-                    .is_some_and(|record| record.state == StreamingCellState::Active)
+                    .is_some_and(|&idx| self.records[idx].state == StreamingCellState::Active)
             })
     }
 
@@ -517,9 +575,9 @@ impl SceneStreamingController {
     pub fn state_digest(&self) -> PersistResult<[u8; 32]> {
         let snapshot = StreamingStateSnapshot {
             cells: self
-                .cells
+                .cell_index
                 .iter()
-                .map(|(id, rec)| (id.clone(), rec.state))
+                .map(|(id, &idx)| (id.clone(), self.records[idx].state))
                 .collect(),
             anchors: self
                 .anchors
@@ -531,149 +589,205 @@ impl SceneStreamingController {
     }
 
     pub fn evaluate_streaming_tick(&mut self) -> Result<Vec<StreamingPlanStep>, StreamingError> {
-        self.validate_dependencies()?;
-
-        let distances = self.compute_cell_distances();
-        let desired = self.compute_desired_cells(&distances);
-        let unload_eligible = self.compute_unload_eligible_cells(&distances, &desired);
-
         let mut steps = Vec::new();
+        self.evaluate_streaming_tick_into(&mut steps)?;
+        Ok(steps)
+    }
 
-        let mut active_or_activating_count = self
-            .cells
-            .values()
-            .filter(|record| record.state.is_active_or_activating())
-            .count();
-        let mut loading_count = self
-            .cells
-            .values()
-            .filter(|record| record.state == StreamingCellState::Loading)
-            .count();
-        let mut unloading_count = self
-            .cells
-            .values()
-            .filter(|record| record.state == StreamingCellState::Unloading)
-            .count();
+    pub fn evaluate_streaming_tick_into(
+        &mut self,
+        out_steps: &mut Vec<StreamingPlanStep>,
+    ) -> Result<(), StreamingError> {
+        out_steps.clear();
+        self.ensure_dependencies_validated_and_indexed()?;
 
-        let mut desired_sorted: Vec<(u32, i32, StreamingCellId)> = desired
-            .iter()
-            .filter_map(|cell_id| {
-                let record = self.cells.get(cell_id)?;
-                let dist = distances.get(cell_id).copied().unwrap_or(u32::MAX);
-                Some((dist, record.descriptor.priority_bias, cell_id.clone()))
+        let cell_count = self.records.len();
+        self.scratch.distances.clear();
+        self.scratch.distances.resize(cell_count, u32::MAX);
+        self.scratch.desired.clear();
+        self.scratch.desired.resize(cell_count, false);
+        self.scratch.dfs_stack.clear();
+        self.scratch.desired_sorted.clear();
+        self.scratch.unload_sorted.clear();
+
+        let mut active_or_activating_count = 0_usize;
+        let mut loading_count = 0_usize;
+        let mut unloading_count = 0_usize;
+
+        for (idx, record) in self.records.iter().enumerate() {
+            if record.state.is_active_or_activating() {
+                active_or_activating_count += 1;
+            }
+            if record.state == StreamingCellState::Loading {
+                loading_count += 1;
+            }
+            if record.state == StreamingCellState::Unloading {
+                unloading_count += 1;
+            }
+
+            let mut min_dist = u32::MAX;
+            let mut in_anchor_load_radius = false;
+            for anchor in self.anchors.values() {
+                let dist = record.descriptor.coord.chebyshev_distance(anchor.coord);
+                if dist < min_dist {
+                    min_dist = dist;
+                }
+                let effective_radius = anchor.radius_override.unwrap_or(self.policy.load_radius);
+                if dist <= effective_radius {
+                    in_anchor_load_radius = true;
+                }
+            }
+            self.scratch.distances[idx] = min_dist;
+
+            if record.descriptor.pinned
+                || in_anchor_load_radius
+                || (record.state.is_resident() && min_dist <= self.policy.unload_radius)
+            {
+                self.scratch.desired[idx] = true;
+                self.scratch.dfs_stack.push(idx);
+            }
+        }
+
+        while let Some(current) = self.scratch.dfs_stack.pop() {
+            for &dep_idx in &self.dep_indices[current] {
+                if !self.scratch.desired[dep_idx] {
+                    self.scratch.desired[dep_idx] = true;
+                    self.scratch.dfs_stack.push(dep_idx);
+                }
+            }
+        }
+
+        for (idx, record) in self.records.iter().enumerate() {
+            let dist = self.scratch.distances[idx];
+            if self.scratch.desired[idx] {
+                self.scratch
+                    .desired_sorted
+                    .push((dist, record.descriptor.priority_bias, idx));
+            } else if !record.descriptor.pinned && dist > self.policy.unload_radius {
+                self.scratch
+                    .unload_sorted
+                    .push((dist, record.descriptor.priority_bias, idx));
+            }
+        }
+
+        let records_ref = &self.records;
+        self.scratch.desired_sorted.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)).then_with(|| {
+                records_ref[a.2]
+                    .descriptor
+                    .cell_id
+                    .cmp(&records_ref[b.2].descriptor.cell_id)
             })
-            .collect();
-        desired_sorted.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| b.1.cmp(&a.1))
-                .then_with(|| a.2.cmp(&b.2))
+        });
+        self.scratch.unload_sorted.sort_unstable_by(|a, b| {
+            b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| {
+                records_ref[a.2]
+                    .descriptor
+                    .cell_id
+                    .cmp(&records_ref[b.2].descriptor.cell_id)
+            })
         });
 
-        for (_, _, cell_id) in &desired_sorted {
-            let Some(state) = self.cell_state(cell_id) else {
-                continue;
-            };
-            if state == StreamingCellState::Unloaded {
-                let reason = if self
-                    .cells
-                    .get(cell_id)
-                    .is_some_and(|record| record.descriptor.pinned)
-                {
+        let desired_len = self.scratch.desired_sorted.len();
+        for pos in 0..desired_len {
+            let idx = self.scratch.desired_sorted[pos].2;
+            if self.records[idx].state == StreamingCellState::Unloaded {
+                let reason = if self.records[idx].descriptor.pinned {
                     StreamingTransitionReason::Pinned
                 } else {
                     StreamingTransitionReason::AnchorEntered
                 };
-                self.transition_cell(cell_id, StreamingCellState::QueuedLoad, reason)?;
+                self.transition_cell_by_idx(idx, StreamingCellState::QueuedLoad, reason)?;
             }
         }
 
-        for (_, _, cell_id) in &desired_sorted {
+        for pos in 0..desired_len {
             if loading_count >= self.policy.max_concurrent_loads {
                 break;
             }
-            if self.cell_state(cell_id) == Some(StreamingCellState::QueuedLoad) {
-                self.transition_cell(
-                    cell_id,
+            let idx = self.scratch.desired_sorted[pos].2;
+            if self.records[idx].state == StreamingCellState::QueuedLoad {
+                self.transition_cell_by_idx(
+                    idx,
                     StreamingCellState::Loading,
                     StreamingTransitionReason::BudgetScheduled,
                 )?;
                 loading_count += 1;
-                steps.push(StreamingPlanStep::BeginLoad(cell_id.clone()));
+                out_steps.push(StreamingPlanStep::BeginLoad(
+                    self.records[idx].descriptor.cell_id.clone(),
+                ));
             }
         }
 
-        for (_, _, cell_id) in &desired_sorted {
+        for pos in 0..desired_len {
             if active_or_activating_count >= self.policy.max_active_cells {
                 break;
             }
-            if self.cell_state(cell_id) == Some(StreamingCellState::Loaded)
-                && self.are_dependencies_active(cell_id)
+            let idx = self.scratch.desired_sorted[pos].2;
+            if self.records[idx].state == StreamingCellState::Loaded
+                && self.are_dependencies_active_idx(idx)
             {
-                self.transition_cell(
-                    cell_id,
+                self.transition_cell_by_idx(
+                    idx,
                     StreamingCellState::Activating,
                     StreamingTransitionReason::DependencyReady,
                 )?;
                 active_or_activating_count += 1;
-                steps.push(StreamingPlanStep::BeginActivate(cell_id.clone()));
+                out_steps.push(StreamingPlanStep::BeginActivate(
+                    self.records[idx].descriptor.cell_id.clone(),
+                ));
             }
         }
 
-        let mut unload_sorted: Vec<(u32, i32, StreamingCellId)> = unload_eligible
-            .iter()
-            .filter_map(|cell_id| {
-                let record = self.cells.get(cell_id)?;
-                let dist = distances.get(cell_id).copied().unwrap_or(u32::MAX);
-                Some((dist, record.descriptor.priority_bias, cell_id.clone()))
-            })
-            .collect();
-        unload_sorted.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-
-        for (_, _, cell_id) in &unload_sorted {
-            if self.cell_state(cell_id) == Some(StreamingCellState::QueuedLoad) {
-                self.transition_cell(
-                    cell_id,
+        let unload_len = self.scratch.unload_sorted.len();
+        for pos in 0..unload_len {
+            let idx = self.scratch.unload_sorted[pos].2;
+            if self.records[idx].state == StreamingCellState::QueuedLoad {
+                self.transition_cell_by_idx(
+                    idx,
                     StreamingCellState::Unloaded,
                     StreamingTransitionReason::AnchorExited,
                 )?;
             }
         }
 
-        for (_, _, cell_id) in &unload_sorted {
-            if self.cell_state(cell_id) == Some(StreamingCellState::Active)
-                && !self.has_active_dependent(cell_id)
+        for pos in 0..unload_len {
+            let idx = self.scratch.unload_sorted[pos].2;
+            if self.records[idx].state == StreamingCellState::Active
+                && !self.has_active_dependent_idx(idx)
             {
-                self.transition_cell(
-                    cell_id,
+                self.transition_cell_by_idx(
+                    idx,
                     StreamingCellState::Deactivating,
                     StreamingTransitionReason::AnchorExited,
                 )?;
-                steps.push(StreamingPlanStep::BeginDeactivate(cell_id.clone()));
+                out_steps.push(StreamingPlanStep::BeginDeactivate(
+                    self.records[idx].descriptor.cell_id.clone(),
+                ));
             }
         }
 
-        for (_, _, cell_id) in &unload_sorted {
+        for pos in 0..unload_len {
             if unloading_count >= self.policy.max_concurrent_unloads {
                 break;
             }
-            if self.cell_state(cell_id) == Some(StreamingCellState::Loaded)
-                && !self.has_active_dependent(cell_id)
+            let idx = self.scratch.unload_sorted[pos].2;
+            if self.records[idx].state == StreamingCellState::Loaded
+                && !self.has_active_dependent_idx(idx)
             {
-                self.transition_cell(
-                    cell_id,
+                self.transition_cell_by_idx(
+                    idx,
                     StreamingCellState::Unloading,
                     StreamingTransitionReason::BudgetScheduled,
                 )?;
                 unloading_count += 1;
-                steps.push(StreamingPlanStep::BeginUnload(cell_id.clone()));
+                out_steps.push(StreamingPlanStep::BeginUnload(
+                    self.records[idx].descriptor.cell_id.clone(),
+                ));
             }
         }
 
-        Ok(steps)
+        Ok(())
     }
 
     pub fn notify_load_succeeded(
@@ -698,8 +812,8 @@ impl SceneStreamingController {
             StreamingCellState::Failed,
             StreamingTransitionReason::Failed(msg.clone()),
         )?;
-        if let Some(record) = self.cells.get_mut(cell_id) {
-            record.failure_reason = Some(msg);
+        if let Some(&idx) = self.cell_index.get(cell_id) {
+            self.records[idx].failure_reason = Some(msg);
         }
         Ok(())
     }
@@ -732,9 +846,9 @@ impl SceneStreamingController {
         cell_id: &StreamingCellId,
     ) -> Result<(), StreamingError> {
         if self
-            .cells
+            .cell_index
             .get(cell_id)
-            .is_some_and(|record| record.descriptor.pinned)
+            .is_some_and(|&idx| self.records[idx].descriptor.pinned)
         {
             return Err(StreamingError::PinnedCellCannotUnload(cell_id.clone()));
         }
@@ -752,8 +866,8 @@ impl SceneStreamingController {
             StreamingCellState::QueuedLoad,
             StreamingTransitionReason::RetryRequested,
         )?;
-        if let Some(record) = self.cells.get_mut(cell_id) {
-            record.failure_reason = None;
+        if let Some(&idx) = self.cell_index.get(cell_id) {
+            self.records[idx].failure_reason = None;
         }
         Ok(())
     }
@@ -764,8 +878,8 @@ impl SceneStreamingController {
             StreamingCellState::Unloaded,
             StreamingTransitionReason::Reset,
         )?;
-        if let Some(record) = self.cells.get_mut(cell_id) {
-            record.failure_reason = None;
+        if let Some(&idx) = self.cell_index.get(cell_id) {
+            self.records[idx].failure_reason = None;
         }
         Ok(())
     }
@@ -776,23 +890,34 @@ impl SceneStreamingController {
         next: StreamingCellState,
         reason: StreamingTransitionReason,
     ) -> Result<(), StreamingError> {
-        let Some(record) = self.cells.get_mut(cell_id) else {
+        let Some(&idx) = self.cell_index.get(cell_id) else {
             return Err(StreamingError::UnknownCell(cell_id.clone()));
         };
+        self.transition_cell_by_idx(idx, next, reason)
+    }
+
+    fn transition_cell_by_idx(
+        &mut self,
+        idx: usize,
+        next: StreamingCellState,
+        reason: StreamingTransitionReason,
+    ) -> Result<(), StreamingError> {
+        let record = &mut self.records[idx];
         let from = record.state;
         if !from.can_transition_to(next) {
             return Err(StreamingError::InvalidTransition {
-                cell_id: cell_id.clone(),
+                cell_id: record.descriptor.cell_id.clone(),
                 from,
                 to: next,
             });
         }
         record.state = next;
+        let cell_id = record.descriptor.cell_id.clone();
         let sequence = self.next_sequence;
         self.next_sequence = self.next_sequence.saturating_add(1);
         self.event_log.push(StreamingTransitionEvent {
             sequence,
-            cell_id: cell_id.clone(),
+            cell_id,
             from,
             to: next,
             reason,
@@ -800,117 +925,44 @@ impl SceneStreamingController {
         Ok(())
     }
 
-    fn compute_cell_distances(&self) -> BTreeMap<StreamingCellId, u32> {
-        let mut distances = BTreeMap::new();
-        for (cell_id, record) in &self.cells {
-            let min_dist = self
-                .anchors
-                .values()
-                .map(|anchor| record.descriptor.coord.chebyshev_distance(anchor.coord))
-                .min()
-                .unwrap_or(u32::MAX);
-            distances.insert(cell_id.clone(), min_dist);
-        }
-        distances
-    }
-
-    fn compute_desired_cells(
-        &self,
-        distances: &BTreeMap<StreamingCellId, u32>,
-    ) -> BTreeSet<StreamingCellId> {
-        let mut desired = BTreeSet::new();
-        for (cell_id, record) in &self.cells {
-            if record.descriptor.pinned {
-                desired.insert(cell_id.clone());
-                continue;
-            }
-            let in_anchor_load_radius = self.anchors.values().any(|anchor| {
-                let effective_radius = anchor.radius_override.unwrap_or(self.policy.load_radius);
-                record.descriptor.coord.chebyshev_distance(anchor.coord) <= effective_radius
-            });
-            if in_anchor_load_radius {
-                desired.insert(cell_id.clone());
-            } else if record.state.is_resident() {
-                let dist = distances.get(cell_id).copied().unwrap_or(u32::MAX);
-                if dist <= self.policy.unload_radius {
-                    desired.insert(cell_id.clone());
-                }
-            }
-        }
-
-        let mut stack: Vec<StreamingCellId> = desired.iter().cloned().collect();
-        while let Some(current) = stack.pop() {
-            if let Some(record) = self.cells.get(&current) {
-                for dep_id in &record.descriptor.dependencies {
-                    if desired.insert(dep_id.clone()) {
-                        stack.push(dep_id.clone());
-                    }
-                }
-            }
-        }
-        desired
-    }
-
-    fn compute_unload_eligible_cells(
-        &self,
-        distances: &BTreeMap<StreamingCellId, u32>,
-        desired: &BTreeSet<StreamingCellId>,
-    ) -> BTreeSet<StreamingCellId> {
-        let mut eligible = BTreeSet::new();
-        for (cell_id, record) in &self.cells {
-            if record.descriptor.pinned || desired.contains(cell_id) {
-                continue;
-            }
-            let dist = distances.get(cell_id).copied().unwrap_or(u32::MAX);
-            if dist > self.policy.unload_radius {
-                eligible.insert(cell_id.clone());
-            }
-        }
-        eligible
-    }
-
-    fn are_dependencies_active(&self, cell_id: &StreamingCellId) -> bool {
-        let Some(record) = self.cells.get(cell_id) else {
-            return false;
-        };
-        record.descriptor.dependencies.iter().all(|dep_id| {
-            self.cells
-                .get(dep_id)
-                .is_some_and(|dep| dep.state == StreamingCellState::Active)
-        })
+    fn are_dependencies_active_idx(&self, idx: usize) -> bool {
+        self.dep_indices[idx]
+            .iter()
+            .all(|&dep_idx| self.records[dep_idx].state == StreamingCellState::Active)
     }
 
     fn ensure_dependencies_active(&self, cell_id: &StreamingCellId) -> Result<(), StreamingError> {
-        let Some(record) = self.cells.get(cell_id) else {
+        let Some(&idx) = self.cell_index.get(cell_id) else {
             return Err(StreamingError::UnknownCell(cell_id.clone()));
         };
-        for dep_id in &record.descriptor.dependencies {
-            let Some(dep_record) = self.cells.get(dep_id) else {
+        for dep_id in &self.records[idx].descriptor.dependencies {
+            let Some(&dep_idx) = self.cell_index.get(dep_id) else {
                 return Err(StreamingError::MissingDependency {
                     cell_id: cell_id.clone(),
                     dependency_id: dep_id.clone(),
                 });
             };
-            if dep_record.state != StreamingCellState::Active {
+            let dep_state = self.records[dep_idx].state;
+            if dep_state != StreamingCellState::Active {
                 return Err(StreamingError::DependencyNotActive {
                     cell_id: cell_id.clone(),
                     dependency_id: dep_id.clone(),
-                    dependency_state: dep_record.state,
+                    dependency_state: dep_state,
                 });
             }
         }
         Ok(())
     }
 
-    fn has_active_dependent(&self, cell_id: &StreamingCellId) -> bool {
-        self.cells.values().any(|record| {
-            record.descriptor.dependencies.contains(cell_id)
-                && record.state.is_active_or_activating()
-        })
+    fn has_active_dependent_idx(&self, idx: usize) -> bool {
+        self.dependent_indices[idx]
+            .iter()
+            .any(|&dependent_idx| self.records[dependent_idx].state.is_active_or_activating())
     }
 
     fn ensure_no_active_dependents(&self, cell_id: &StreamingCellId) -> Result<(), StreamingError> {
-        for (other_id, record) in &self.cells {
+        for (other_id, &other_idx) in &self.cell_index {
+            let record = &self.records[other_idx];
             if record.descriptor.dependencies.contains(cell_id)
                 && record.state.is_active_or_activating()
             {
@@ -939,8 +991,8 @@ impl SceneStreamingController {
             return Ok(());
         }
         stack.push(cell_id.clone());
-        if let Some(record) = self.cells.get(cell_id) {
-            for dep_id in &record.descriptor.dependencies {
+        if let Some(&idx) = self.cell_index.get(cell_id) {
+            for dep_id in &self.records[idx].descriptor.dependencies {
                 self.detect_dep_cycle(dep_id, stack, permanent)?;
             }
         }

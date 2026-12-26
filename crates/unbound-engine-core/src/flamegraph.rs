@@ -217,9 +217,7 @@ pub fn build_flamegraph_report(
 
             if cat != SpanCategory::Frame && cat != SpanCategory::Stage {
                 let name = ring.resolve_name(span.name_id).to_owned();
-                let entry = hotspot_acc
-                    .entry((name, stage, cat))
-                    .or_insert_with(HotspotAccumulator::default);
+                let entry = hotspot_acc.entry((name, stage, cat)).or_default();
                 entry.call_count = entry.call_count.saturating_add(1);
                 entry.total_ns = entry.total_ns.saturating_add(u128::from(span.duration_ns));
                 entry.self_ns = entry.self_ns.saturating_add(u128::from(self_ns));

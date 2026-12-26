@@ -1,4 +1,5 @@
 pub mod dep_graph;
+pub mod dependency_closure;
 pub mod diagnostics;
 pub mod error;
 pub mod handle;
@@ -6,6 +7,7 @@ pub mod loader;
 pub mod meta;
 pub mod mod_manifest;
 pub mod mod_stack;
+pub mod patch_bundle;
 pub mod reload;
 pub mod scene;
 pub mod server;
@@ -15,6 +17,12 @@ pub mod vfs;
 pub mod virtual_mounts;
 
 pub use dep_graph::{AssetDependencyGraph, ImpactClosure};
+pub use dependency_closure::{
+    AssetSlotState, ClosureEvaluationPlan, ClosureNodeReason, CommitReceipt, HotReloadTransaction,
+    HotReloadTxError, HotReloadTxState, MerkleInvalidationReport, RollbackReceipt,
+    SafepointContext, StagedOutcome, VersionedAssetStore, compute_impact_plan,
+    compute_merkle_invalidation_closure,
+};
 pub use diagnostics::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetBundleValidator, AssetDiagnostic, AssetManifest,
     AssetManifestEntry, AssetValidationOptions, AssetValidationReport, DependencyCycleRecord,
@@ -48,6 +56,14 @@ pub use mod_manifest::{
 };
 pub use mod_stack::{
     ActiveModRecord, ModMountInput, ModStackController, ModStackError, ModStackSnapshot,
+};
+pub use patch_bundle::{
+    AssetSnapshot, AssetSnapshotEntry, ChunkDeltaOp, ContentDigest, CookRecipeInput,
+    DEFAULT_CHUNK_SIZE_BYTES, DELTA_FLAG_HAS_CHUNK_DELTAS, DELTA_FLAG_HAS_TOMBSTONE,
+    DELTA_PACK_HEADER_LEN, DELTA_PACK_MAGIC, DELTA_PACK_VERSION, DeltaBuildConfig,
+    DeltaPatchBundle, DeltaPatchManifest, DeltaPatchOp, DeltaPatchSummary, PatchBundleError,
+    TombstoneScope, compute_cook_recipe_hash, compute_cooked_payload_hash,
+    compute_deps_merkle_root,
 };
 pub use reload::{
     AssetReloadFailed, AssetReloaded, DEFAULT_RELOAD_DEBOUNCE_MS, DEFAULT_RELOAD_RETRY_BACKOFF_MS,
