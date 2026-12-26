@@ -5,7 +5,6 @@ mod package_cli;
 mod stress_cli;
 mod w5_scaffold_and_diagnostics_determinism;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,6 +15,7 @@ use unbound_engine_assets::{
     ShipVfsSource, meta_path_for,
 };
 use unbound_engine_core::{Blake3Hasher, LayeredWorldHash};
+use unbound_engine_hub::json::ParsedJson;
 use unbound_engine_hub::{HubError, run_hub_args};
 use unbound_engine_input::{
     ActionId, ActionSnapshot, ActionValue, DigitalState, InputSourceKind, ReplayHeader,
@@ -49,244 +49,8 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ParsedJson {
-    Null,
-    Bool(bool),
-    Number(String),
-    String(String),
-    Array(Vec<ParsedJson>),
-    Object(BTreeMap<String, ParsedJson>),
-}
-
-impl ParsedJson {
-    fn as_object(&self) -> &BTreeMap<String, ParsedJson> {
-        match self {
-            Self::Object(map) => map,
-            other => panic!("expected JSON object, got {other:?}"),
-        }
-    }
-
-    fn as_array(&self) -> &[ParsedJson] {
-        match self {
-            Self::Array(items) => items,
-            other => panic!("expected JSON array, got {other:?}"),
-        }
-    }
-
-    fn as_str(&self) -> &str {
-        match self {
-            Self::String(text) => text.as_str(),
-            other => panic!("expected JSON string, got {other:?}"),
-        }
-    }
-
-    fn as_bool(&self) -> bool {
-        match self {
-            Self::Bool(flag) => *flag,
-            other => panic!("expected JSON bool, got {other:?}"),
-        }
-    }
-
-    fn as_u64(&self) -> u64 {
-        match self {
-            Self::Number(raw) => raw.parse::<u64>().expect("valid u64 JSON number"),
-            other => panic!("expected JSON number, got {other:?}"),
-        }
-    }
-
-    fn as_i64(&self) -> i64 {
-        match self {
-            Self::Number(raw) => raw.parse::<i64>().expect("valid i64 JSON number"),
-            other => panic!("expected JSON number, got {other:?}"),
-        }
-    }
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn parse(input: &'a str) -> Result<ParsedJson, String> {
-        let mut parser = Self {
-            bytes: input.as_bytes(),
-            pos: 0,
-        };
-        let value = parser.parse_value()?;
-        parser.skip_ws();
-        if parser.pos != parser.bytes.len() {
-            return Err(format!("trailing bytes at offset {}", parser.pos));
-        }
-        Ok(value)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\n' | b'\r' | b'\t') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self) -> Result<ParsedJson, String> {
-        self.skip_ws();
-        let Some(b) = self.peek() else {
-            return Err(String::from("unexpected EOF"));
-        };
-        match b {
-            b'{' => self.parse_object(),
-            b'[' => self.parse_array(),
-            b'"' => self.parse_string().map(ParsedJson::String),
-            b't' => self.expect_literal(b"true", ParsedJson::Bool(true)),
-            b'f' => self.expect_literal(b"false", ParsedJson::Bool(false)),
-            b'n' => self.expect_literal(b"null", ParsedJson::Null),
-            b'-' | b'0'..=b'9' => self.parse_number(),
-            other => Err(format!("unexpected byte 0x{other:02x} at {}", self.pos)),
-        }
-    }
-
-    fn expect_literal(&mut self, literal: &[u8], value: ParsedJson) -> Result<ParsedJson, String> {
-        if self.bytes[self.pos..].starts_with(literal) {
-            self.pos += literal.len();
-            Ok(value)
-        } else {
-            Err(format!("invalid literal at offset {}", self.pos))
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<ParsedJson, String> {
-        self.pos += 1;
-        let mut map = BTreeMap::new();
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(ParsedJson::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(format!("expected ':' at offset {}", self.pos));
-            }
-            self.pos += 1;
-            let value = self.parse_value()?;
-            map.insert(key, value);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(ParsedJson::Object(map));
-                }
-                _ => return Err(format!("expected ',' or '}}' at offset {}", self.pos)),
-            }
-        }
-    }
-
-    fn parse_array(&mut self) -> Result<ParsedJson, String> {
-        self.pos += 1;
-        let mut items = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(ParsedJson::Array(items));
-        }
-        loop {
-            items.push(self.parse_value()?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(ParsedJson::Array(items));
-                }
-                _ => return Err(format!("expected ',' or ']' at offset {}", self.pos)),
-            }
-        }
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        if self.peek() != Some(b'"') {
-            return Err(format!("expected '\"' at offset {}", self.pos));
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let Some(esc) = self.peek() else {
-                    return Err(String::from("unterminated escape sequence"));
-                };
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{08}'),
-                    b'f' => out.push('\u{0c}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        if self.pos + 4 > self.bytes.len() {
-                            return Err(String::from("truncated unicode escape"));
-                        }
-                        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-                            .map_err(|_| String::from("invalid utf-8 in unicode escape"))?;
-                        let code = u32::from_str_radix(hex, 16)
-                            .map_err(|_| format!("invalid hex escape `{hex}`"))?;
-                        let ch = char::from_u32(code)
-                            .ok_or_else(|| format!("invalid unicode scalar 0x{code:04x}"))?;
-                        out.push(ch);
-                        self.pos += 4;
-                    }
-                    other => return Err(format!("invalid escape 0x{other:02x}")),
-                }
-            } else {
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| String::from("invalid utf-8 in string"))?;
-                let ch = rest.chars().next().expect("non-empty utf-8 slice");
-                out.push(ch);
-                self.pos += ch.len_utf8();
-            }
-        }
-        Err(String::from("unterminated JSON string"))
-    }
-
-    fn parse_number(&mut self) -> Result<ParsedJson, String> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        while let Some(b) = self.peek() {
-            if b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let raw = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| String::from("invalid utf-8 in number"))?;
-        Ok(ParsedJson::Number(raw.to_owned()))
-    }
-}
-
 fn parse_json(text: &str) -> ParsedJson {
-    JsonParser::parse(text).unwrap_or_else(|err| panic!("invalid JSON ({err}):\n{text}"))
+    ParsedJson::parse(text).unwrap_or_else(|err| panic!("invalid JSON ({err}):\n{text}"))
 }
 
 fn create_healthy_workspace(root: &Path) {
@@ -651,16 +415,37 @@ fn examples_plain_text_contract_unchanged_and_json_is_parseable_and_deterministi
     );
 
     let parsed = parse_json(&json_a);
-    let obj = parsed.as_object();
-    assert_eq!(obj.get("command").expect("command").as_str(), "examples");
-    assert_eq!(obj.get("status").expect("status").as_str(), "ok");
+    let obj = parsed.as_object().expect("json object");
+    assert_eq!(
+        obj.get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
+        "examples"
+    );
+    assert_eq!(
+        obj.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
 
     let slice_ids: Vec<&str> = obj
         .get("slices")
         .expect("slices")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("id").expect("slice id").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("id")
+                .expect("slice id")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     assert_eq!(slice_ids, vec!["diorama_slice", "swarm_slice"]);
 
@@ -668,8 +453,17 @@ fn examples_plain_text_contract_unchanged_and_json_is_parseable_and_deterministi
         .get("acceptance_commands")
         .expect("acceptance_commands")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("id").expect("cmd id").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("id")
+                .expect("cmd id")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     assert_eq!(
         cmd_ids,
@@ -702,14 +496,39 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
         .expect("second validate --json should pass");
     assert_eq!(val_a, val_b);
     let val_obj = parse_json(&val_a);
-    let val_map = val_obj.as_object();
+    let val_map = val_obj.as_object().expect("json object");
     assert_eq!(
-        val_map.get("command").expect("command").as_str(),
+        val_map
+            .get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
         "validate"
     );
-    assert_eq!(val_map.get("status").expect("status").as_str(), "ok");
-    assert_eq!(val_map.get("mode").expect("mode").as_str(), "ship-cook");
-    assert_eq!(val_map.get("error_count").expect("error_count").as_u64(), 0);
+    assert_eq!(
+        val_map
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert_eq!(
+        val_map
+            .get("mode")
+            .expect("mode")
+            .as_str()
+            .expect("json str"),
+        "ship-cook"
+    );
+    assert_eq!(
+        val_map
+            .get("error_count")
+            .expect("error_count")
+            .as_u64()
+            .expect("json u64"),
+        0
+    );
 
     fs::write(
         assets_dir.join("textures/missing_meta.png"),
@@ -736,10 +555,21 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
     };
     assert_eq!(fail_json_a, fail_json_b);
     let fail_parsed = parse_json(&fail_json_a);
-    let fail_map = fail_parsed.as_object();
-    assert_eq!(fail_map.get("status").expect("status").as_str(), "failed");
+    let fail_map = fail_parsed.as_object().expect("json object");
     assert_eq!(
-        fail_map.get("error_count").expect("error_count").as_u64(),
+        fail_map
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "failed"
+    );
+    assert_eq!(
+        fail_map
+            .get("error_count")
+            .expect("error_count")
+            .as_u64()
+            .expect("json u64"),
         1
     );
     fs::remove_file(assets_dir.join("textures/missing_meta.png")).expect("remove bad asset");
@@ -752,11 +582,29 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
         .expect("second cook --json should succeed");
     assert_eq!(cook_a, cook_b);
     let cook_parsed = parse_json(&cook_a);
-    let cook_map = cook_parsed.as_object();
-    assert_eq!(cook_map.get("command").expect("command").as_str(), "cook");
-    assert_eq!(cook_map.get("status").expect("status").as_str(), "ok");
+    let cook_map = cook_parsed.as_object().expect("json object");
     assert_eq!(
-        cook_map.get("asset_count").expect("asset_count").as_u64(),
+        cook_map
+            .get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
+        "cook"
+    );
+    assert_eq!(
+        cook_map
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert_eq!(
+        cook_map
+            .get("asset_count")
+            .expect("asset_count")
+            .as_u64()
+            .expect("json u64"),
         1
     );
 
@@ -782,17 +630,29 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
         .expect("second replay-inspect --json should succeed");
     assert_eq!(rep_a, rep_b);
     let rep_parsed = parse_json(&rep_a);
-    let rep_map = rep_parsed.as_object();
+    let rep_map = rep_parsed.as_object().expect("json object");
     assert_eq!(
-        rep_map.get("command").expect("command").as_str(),
+        rep_map
+            .get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
         "replay-inspect"
     );
     assert_eq!(
-        rep_map.get("seed").expect("seed").as_str(),
+        rep_map
+            .get("seed")
+            .expect("seed")
+            .as_str()
+            .expect("json str"),
         "0xfeedfacecafebeef"
     );
     assert_eq!(
-        rep_map.get("total_ticks").expect("total_ticks").as_u64(),
+        rep_map
+            .get("total_ticks")
+            .expect("total_ticks")
+            .as_u64()
+            .expect("json u64"),
         60
     );
     assert!(
@@ -800,6 +660,7 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
             .get("final_layered_hash")
             .expect("final_layered_hash")
             .as_object()
+            .expect("json object")
             .contains_key("world_hash")
     );
 }
@@ -824,15 +685,39 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
     );
 
     let parsed = parse_json(&json_a);
-    let map = parsed.as_object();
-    assert_eq!(map.get("command").expect("command").as_str(), "doctor");
-    assert_eq!(map.get("status").expect("status").as_str(), "ok");
-    assert!(map.get("healthy").expect("healthy").as_bool());
-    assert_eq!(map.get("failed_count").expect("failed_count").as_u64(), 0);
+    let map = parsed.as_object().expect("json object");
+    assert_eq!(
+        map.get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
+        "doctor"
+    );
+    assert_eq!(
+        map.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert!(
+        map.get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
+    assert_eq!(
+        map.get("failed_count")
+            .expect("failed_count")
+            .as_u64()
+            .expect("json u64"),
+        0
+    );
     assert!(
         map.get("missing_paths")
             .expect("missing_paths")
             .as_array()
+            .expect("json array")
             .is_empty()
     );
 
@@ -840,8 +725,9 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
         .get("discovered_crates")
         .expect("discovered_crates")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(ParsedJson::as_str)
+        .map(|v| v.as_str().expect("json str"))
         .collect();
     assert_eq!(crates, vec!["unbound-engine", "unbound-engine-hub"]);
 
@@ -849,8 +735,9 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
         .get("discovered_examples")
         .expect("discovered_examples")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(ParsedJson::as_str)
+        .map(|v| v.as_str().expect("json str"))
         .collect();
     assert_eq!(examples, vec!["diorama_slice", "swarm_slice"]);
 
@@ -870,9 +757,11 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
     assert!(
         cli_parsed
             .as_object()
+            .expect("json object")
             .get("healthy")
             .expect("healthy")
             .as_bool()
+            .expect("json bool")
     );
 
     let real_repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -883,9 +772,11 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
     assert!(
         real_parsed
             .as_object()
+            .expect("json object")
             .get("healthy")
             .expect("healthy")
             .as_bool()
+            .expect("json bool")
     );
 }
 
@@ -945,16 +836,34 @@ fn doctor_fails_with_nonzero_exit_and_reports_exact_missing_items() {
     );
 
     let parsed = parse_json(&json_a);
-    let map = parsed.as_object();
-    assert_eq!(map.get("status").expect("status").as_str(), "failed");
-    assert!(!map.get("healthy").expect("healthy").as_bool());
-    assert_eq!(map.get("failed_count").expect("failed_count").as_u64(), 3);
+    let map = parsed.as_object().expect("json object");
+    assert_eq!(
+        map.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "failed"
+    );
+    assert!(
+        !map.get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
+    assert_eq!(
+        map.get("failed_count")
+            .expect("failed_count")
+            .as_u64()
+            .expect("json u64"),
+        3
+    );
     let reported_missing: Vec<String> = map
         .get("missing_paths")
         .expect("missing_paths")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|item| item.as_str().to_owned())
+        .map(|item| item.as_str().expect("json str").to_owned())
         .collect();
     assert_eq!(reported_missing, expected_missing);
 
@@ -969,14 +878,21 @@ fn doctor_fails_with_nonzero_exit_and_reports_exact_missing_items() {
     );
     let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
     let cli_parsed = parse_json(stdout.trim());
-    let cli_map = cli_parsed.as_object();
-    assert!(!cli_map.get("healthy").expect("healthy").as_bool());
+    let cli_map = cli_parsed.as_object().expect("json object");
+    assert!(
+        !cli_map
+            .get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
     let cli_missing: Vec<String> = cli_map
         .get("missing_paths")
         .expect("missing_paths")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|item| item.as_str().to_owned())
+        .map(|item| item.as_str().expect("json str").to_owned())
         .collect();
     assert_eq!(cli_missing, expected_missing);
 }

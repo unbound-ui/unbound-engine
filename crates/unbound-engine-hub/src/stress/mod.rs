@@ -1,6 +1,5 @@
 mod baseline;
 mod contract;
-mod json_parse;
 mod runner;
 mod synthetic;
 

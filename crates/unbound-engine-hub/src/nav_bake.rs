@@ -12,7 +12,7 @@ use unbound_engine_nav::{
 
 use crate::HubError;
 use crate::doctor::normalize_display_path;
-use crate::json::JsonValue;
+use crate::json::{JsonValue, ParsedJson};
 
 pub const NAV_BAKE_MANIFEST_FILE: &str = "navmesh-manifest.json";
 pub const NAV_BAKE_TILES_DIR: &str = "tiles";
@@ -1185,9 +1185,9 @@ fn load_and_validate_manifest(path: &Path) -> Result<NavBakeManifest, NavBakeErr
             path.display()
         ))
     })?;
-    let parsed =
-        parse_json(&raw).map_err(|msg| NavBakeError::verify("INVALID_MANIFEST_JSON", msg))?;
-    let root = parsed.as_object().ok_or_else(|| {
+    let parsed = ParsedJson::parse(&raw)
+        .map_err(|msg| NavBakeError::verify("INVALID_MANIFEST_JSON", msg))?;
+    let root = parsed.as_object().map_err(|_| {
         NavBakeError::verify(
             "INVALID_MANIFEST_JSON",
             "manifest root must be a JSON object",
@@ -1243,7 +1243,7 @@ fn load_and_validate_manifest(path: &Path) -> Result<NavBakeManifest, NavBakeErr
 
     let tiles_obj = root
         .get("tiles")
-        .and_then(ParsedJson::as_object)
+        .and_then(|value| value.as_object().ok())
         .ok_or_else(|| {
             NavBakeError::verify(
                 "INVALID_MANIFEST_FIELD",
@@ -1253,7 +1253,7 @@ fn load_and_validate_manifest(path: &Path) -> Result<NavBakeManifest, NavBakeErr
 
     let mut tiles = BTreeMap::new();
     for (key, value) in tiles_obj {
-        let obj = value.as_object().ok_or_else(|| {
+        let obj = value.as_object().map_err(|_| {
             NavBakeError::verify(
                 "INVALID_MANIFEST_FIELD",
                 format!("manifest tile `{key}` must be a JSON object"),
@@ -1507,44 +1507,12 @@ fn map_navmesh_error(code: &'static str, err: NavMeshError) -> NavBakeError {
     }
 }
 
-#[derive(Debug, Clone)]
-enum ParsedJson {
-    Null,
-    Bool,
-    I64(i64),
-    String(String),
-    Object(BTreeMap<String, ParsedJson>),
-}
-
-impl ParsedJson {
-    fn as_object(&self) -> Option<&BTreeMap<String, ParsedJson>> {
-        match self {
-            Self::Object(map) => Some(map),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(text) => Some(text.as_str()),
-            _ => None,
-        }
-    }
-
-    fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::I64(num) => Some(*num),
-            _ => None,
-        }
-    }
-}
-
 fn read_string_field(
     obj: &BTreeMap<String, ParsedJson>,
     field: &str,
 ) -> Result<String, NavBakeError> {
     obj.get(field)
-        .and_then(ParsedJson::as_str)
+        .and_then(|value| value.as_str().ok())
         .map(ToOwned::to_owned)
         .ok_or_else(|| {
             NavBakeError::verify(
@@ -1555,193 +1523,25 @@ fn read_string_field(
 }
 
 fn read_i64_field(obj: &BTreeMap<String, ParsedJson>, field: &str) -> Result<i64, NavBakeError> {
-    obj.get(field).and_then(ParsedJson::as_i64).ok_or_else(|| {
-        NavBakeError::verify(
-            "INVALID_MANIFEST_FIELD",
-            format!("manifest missing or invalid integer field `{field}`"),
-        )
-    })
+    obj.get(field)
+        .and_then(|value| value.as_i64().ok())
+        .ok_or_else(|| {
+            NavBakeError::verify(
+                "INVALID_MANIFEST_FIELD",
+                format!("manifest missing or invalid integer field `{field}`"),
+            )
+        })
 }
 
 fn read_u64_field(obj: &BTreeMap<String, ParsedJson>, field: &str) -> Result<u64, NavBakeError> {
-    let signed = read_i64_field(obj, field)?;
-    u64::try_from(signed).map_err(|_| {
-        NavBakeError::verify(
-            "INVALID_MANIFEST_FIELD",
-            format!("manifest integer field `{field}` must be non-negative"),
-        )
-    })
-}
-
-fn parse_json(input: &str) -> Result<ParsedJson, String> {
-    let mut parser = JsonParser {
-        bytes: input.as_bytes(),
-        pos: 0,
-    };
-    let val = parser.parse_value(0)?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        return Err(format!("trailing bytes at offset {}", parser.pos));
-    }
-    Ok(val)
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\n' | b'\r' | b'\t') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Result<ParsedJson, String> {
-        if depth > 16 {
-            return Err(String::from("JSON nesting depth exceeded"));
-        }
-        self.skip_ws();
-        let Some(&b) = self.bytes.get(self.pos) else {
-            return Err(String::from("unexpected end of JSON input"));
-        };
-        match b {
-            b'{' => self.parse_object(depth + 1),
-            b'"' => self.parse_string().map(ParsedJson::String),
-            b'-' | b'0'..=b'9' => self.parse_i64().map(ParsedJson::I64),
-            b't' => self.consume_literal(b"true", ParsedJson::Bool),
-            b'f' => self.consume_literal(b"false", ParsedJson::Bool),
-            b'n' => self.consume_literal(b"null", ParsedJson::Null),
-            other => Err(format!(
-                "unexpected byte 0x{other:02x} at offset {}",
-                self.pos
-            )),
-        }
-    }
-
-    fn consume_literal(&mut self, lit: &[u8], val: ParsedJson) -> Result<ParsedJson, String> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Ok(val)
-        } else {
-            Err(format!("invalid literal at offset {}", self.pos))
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<ParsedJson, String> {
-        self.pos += 1;
-        let mut map = BTreeMap::new();
-        self.skip_ws();
-        if self.bytes.get(self.pos) == Some(&b'}') {
-            self.pos += 1;
-            return Ok(ParsedJson::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            if self.bytes.get(self.pos) != Some(&b'"') {
-                return Err(format!("expected object key string at offset {}", self.pos));
-            }
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.bytes.get(self.pos) != Some(&b':') {
-                return Err(format!("expected `:` at offset {}", self.pos));
-            }
-            self.pos += 1;
-            let val = self.parse_value(depth)?;
-            map.insert(key, val);
-            self.skip_ws();
-            match self.bytes.get(self.pos) {
-                Some(&b',') => {
-                    self.pos += 1;
-                }
-                Some(&b'}') => {
-                    self.pos += 1;
-                    break;
-                }
-                _ => return Err(format!("expected `,` or `}}` at offset {}", self.pos)),
-            }
-        }
-        Ok(ParsedJson::Object(map))
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        self.pos += 1;
-        let mut out = String::new();
-        while let Some(&b) = self.bytes.get(self.pos) {
-            self.pos += 1;
-            if b == b'"' {
-                return Ok(out);
-            }
-            if b == b'\\' {
-                let Some(&esc) = self.bytes.get(self.pos) else {
-                    return Err(String::from("unterminated escape sequence"));
-                };
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{08}'),
-                    b'f' => out.push('\u{0c}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let hex_slice = self
-                            .bytes
-                            .get(self.pos..self.pos + 4)
-                            .ok_or_else(|| String::from("truncated \\u escape"))?;
-                        self.pos += 4;
-                        let hex_str = std::str::from_utf8(hex_slice)
-                            .map_err(|_| String::from("invalid UTF-8 in \\u escape"))?;
-                        let code = u32::from_str_radix(hex_str, 16)
-                            .map_err(|_| String::from("invalid hex in \\u escape"))?;
-                        let ch = char::from_u32(code)
-                            .ok_or_else(|| String::from("invalid unicode scalar"))?;
-                        out.push(ch);
-                    }
-                    _ => return Err(format!("unsupported escape at offset {}", self.pos)),
-                }
-            } else if b < 0x80 {
-                out.push(char::from(b));
-            } else {
-                let start = self.pos - 1;
-                let rest = std::str::from_utf8(&self.bytes[start..])
-                    .map_err(|_| String::from("invalid UTF-8 in JSON string"))?;
-                let ch = rest
-                    .chars()
-                    .next()
-                    .ok_or_else(|| String::from("unexpected EOF in UTF-8 char"))?;
-                out.push(ch);
-                self.pos = start + ch.len_utf8();
-            }
-        }
-        Err(String::from("unterminated JSON string"))
-    }
-
-    fn parse_i64(&mut self) -> Result<i64, String> {
-        let start = self.pos;
-        if self.bytes.get(self.pos) == Some(&b'-') {
-            self.pos += 1;
-        }
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if b.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let slice = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| String::from("invalid UTF-8 in integer"))?;
-        slice
-            .parse::<i64>()
-            .map_err(|_| format!("invalid integer `{slice}` at offset {start}"))
-    }
+    obj.get(field)
+        .and_then(|value| value.as_u64().ok())
+        .ok_or_else(|| {
+            NavBakeError::verify(
+                "INVALID_MANIFEST_FIELD",
+                format!("manifest integer field `{field}` must be non-negative"),
+            )
+        })
 }
 
 #[cfg(test)]

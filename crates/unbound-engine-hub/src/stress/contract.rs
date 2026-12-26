@@ -4,7 +4,7 @@ use std::time::Instant;
 use unbound_engine_core::{LayeredWorldHash, PerfPercentiles, blake3_hash, hex_to_hash};
 use unbound_engine_input::{ReplayFile, ReplayHeader, ReplayRecorder, fold_blake3_to_u64};
 
-use crate::stress::json_parse::ParsedJson;
+use crate::json::ParsedJson;
 
 pub const RUNNER_CONTRACT_VERSION: u64 = 1;
 

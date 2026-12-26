@@ -136,11 +136,23 @@ fn package_two_runs_produce_byte_identical_manifests_and_verify_cleanly() {
     let parsed_a = parse_json(&output_a);
     let parsed_b = parse_json(&output_b);
     assert_eq!(
-        parsed_a.as_object().get("status").expect("status").as_str(),
+        parsed_a
+            .as_object()
+            .expect("json object")
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
         "ok"
     );
     assert_eq!(
-        parsed_b.as_object().get("status").expect("status").as_str(),
+        parsed_b
+            .as_object()
+            .expect("json object")
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
         "ok"
     );
 
@@ -170,41 +182,67 @@ fn package_two_runs_produce_byte_identical_manifests_and_verify_cleanly() {
     );
 
     let pkg_json = parse_json(&String::from_utf8(pkg_manifest_a).expect("utf8 pkg manifest"));
-    let pkg_obj = pkg_json.as_object();
+    let pkg_obj = pkg_json.as_object().expect("json object");
     assert_eq!(
         pkg_obj
             .get("schema_version")
             .expect("schema_version")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         1
     );
     assert_eq!(
-        pkg_obj.get("app_name").expect("app_name").as_str(),
+        pkg_obj
+            .get("app_name")
+            .expect("app_name")
+            .as_str()
+            .expect("json str"),
         "survivor-demo"
     );
     assert_eq!(
-        pkg_obj.get("app_version").expect("app_version").as_str(),
+        pkg_obj
+            .get("app_version")
+            .expect("app_version")
+            .as_str()
+            .expect("json str"),
         "0.2.0"
     );
     assert_eq!(
-        pkg_obj.get("build_id").expect("build_id").as_str(),
+        pkg_obj
+            .get("build_id")
+            .expect("build_id")
+            .as_str()
+            .expect("json str"),
         "build-20261226-abcdef"
     );
     assert_eq!(
         pkg_obj
             .get("target_triple")
             .expect("target_triple")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "x86_64-unknown-linux-gnu"
     );
 
-    let ubpk_obj = pkg_obj.get("ubpk").expect("ubpk").as_object();
+    let ubpk_obj = pkg_obj
+        .get("ubpk")
+        .expect("ubpk")
+        .as_object()
+        .expect("json object");
     assert_eq!(
-        ubpk_obj.get("path").expect("path").as_str(),
+        ubpk_obj
+            .get("path")
+            .expect("path")
+            .as_str()
+            .expect("json str"),
         "assets/game.ubpk"
     );
     assert_eq!(
-        ubpk_obj.get("entry_count").expect("entry_count").as_u64(),
+        ubpk_obj
+            .get("entry_count")
+            .expect("entry_count")
+            .as_u64()
+            .expect("json u64"),
         3
     );
     assert!(
@@ -212,6 +250,7 @@ fn package_two_runs_produce_byte_identical_manifests_and_verify_cleanly() {
             .get("manifest_bytes")
             .expect("manifest_bytes")
             .as_u64()
+            .expect("json u64")
             > 0
     );
     assert!(
@@ -219,13 +258,26 @@ fn package_two_runs_produce_byte_identical_manifests_and_verify_cleanly() {
             .get("payload_bytes")
             .expect("payload_bytes")
             .as_u64()
+            .expect("json u64")
             > 0
     );
 
-    let files = pkg_obj.get("files").expect("files").as_array();
+    let files = pkg_obj
+        .get("files")
+        .expect("files")
+        .as_array()
+        .expect("json array");
     let file_paths: Vec<&str> = files
         .iter()
-        .map(|entry| entry.as_object().get("path").expect("path").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("path")
+                .expect("path")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     assert_eq!(
         file_paths,
@@ -237,46 +289,62 @@ fn package_two_runs_produce_byte_identical_manifests_and_verify_cleanly() {
     );
     let bin_blake3 = files[1]
         .as_object()
+        .expect("json object")
         .get("blake3")
         .expect("bin blake3")
-        .as_str();
+        .as_str()
+        .expect("json str");
 
     let sym_json = parse_json(&String::from_utf8(sym_manifest_a).expect("utf8 sym manifest"));
-    let sym_obj = sym_json.as_object();
+    let sym_obj = sym_json.as_object().expect("json object");
     assert_eq!(
         sym_obj
             .get("schema_version")
             .expect("schema_version")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         1
     );
     assert_eq!(
-        sym_obj.get("build_id").expect("build_id").as_str(),
+        sym_obj
+            .get("build_id")
+            .expect("build_id")
+            .as_str()
+            .expect("json str"),
         "build-20261226-abcdef"
     );
     assert_eq!(
         sym_obj
             .get("target_triple")
             .expect("target_triple")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "x86_64-unknown-linux-gnu"
     );
     assert_eq!(
         sym_obj
             .get("binary_blake3")
             .expect("binary_blake3")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         bin_blake3
     );
 
-    let symbol_entries = sym_obj.get("symbols").expect("symbols").as_array();
+    let symbol_entries = sym_obj
+        .get("symbols")
+        .expect("symbols")
+        .as_array()
+        .expect("json array");
     let symbol_pairs: Vec<(&str, &str)> = symbol_entries
         .iter()
         .map(|entry| {
-            let map = entry.as_object();
+            let map = entry.as_object().expect("json object");
             (
-                map.get("path").expect("path").as_str(),
-                map.get("format").expect("format").as_str(),
+                map.get("path").expect("path").as_str().expect("json str"),
+                map.get("format")
+                    .expect("format")
+                    .as_str()
+                    .expect("json str"),
             )
         })
         .collect();
@@ -300,21 +368,37 @@ fn package_two_runs_produce_byte_identical_manifests_and_verify_cleanly() {
     ])
     .expect("package-verify must succeed on clean package");
     let verify_parsed = parse_json(&verify_out);
-    let verify_obj = verify_parsed.as_object();
-    assert_eq!(verify_obj.get("status").expect("status").as_str(), "ok");
-    assert_eq!(verify_obj.get("exit_code").expect("exit_code").as_u64(), 0);
+    let verify_obj = verify_parsed.as_object().expect("json object");
+    assert_eq!(
+        verify_obj
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert_eq!(
+        verify_obj
+            .get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
+        0
+    );
     assert_eq!(
         verify_obj
             .get("verified_files")
             .expect("verified_files")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         3
     );
     assert_eq!(
         verify_obj
             .get("verified_symbols")
             .expect("verified_symbols")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         3
     );
 
@@ -547,9 +631,11 @@ fn package_verify_returns_exit_13_on_manifest_corruption_and_sidecar_triple_mism
     let sym_parsed = parse_json(&orig_sym_manifest);
     let orig_bin_hash = sym_parsed
         .as_object()
+        .expect("json object")
         .get("binary_blake3")
         .expect("binary_blake3")
-        .as_str();
+        .as_str()
+        .expect("json str");
     let bad_bin_hash = orig_sym_manifest.replace(orig_bin_hash, &"0".repeat(64));
     fs::write(&sym_manifest_path, bad_bin_hash).expect("write mismatched binary_blake3");
     let err_bin = run_hub_args(["package-verify", &out_str, "--symbols-dir", &sym_str])

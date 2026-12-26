@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use unbound_engine_core::hex_to_hash;
 
-use crate::json::JsonValue;
-use crate::stress::json_parse::ParsedJson;
+use crate::json::{JsonValue, ParsedJson};
 use crate::stress::runner::StressMatrixReport;
 
 pub const STRESS_BASELINE_SCHEMA_VERSION: u64 = 1;

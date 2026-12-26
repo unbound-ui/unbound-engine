@@ -85,22 +85,46 @@ fn replay_diff_identical_binary_replays_and_hash_logs_exit_ok_deterministically(
 
     let stdout = String::from_utf8(out_1.stdout).expect("utf-8 stdout");
     let parsed = parse_json(stdout.trim());
-    let map = parsed.as_object();
+    let map = parsed.as_object().expect("json object");
     assert_eq!(
-        map.get("schema_version").expect("schema_version").as_u64(),
+        map.get("schema_version")
+            .expect("schema_version")
+            .as_u64()
+            .expect("json u64"),
         REPLAY_DIFF_JSON_SCHEMA_VERSION
     );
-    assert_eq!(map.get("command").expect("command").as_str(), "replay-diff");
-    assert_eq!(map.get("status").expect("status").as_str(), "ok");
-    assert!(map.get("matched").expect("matched").as_bool());
     assert_eq!(
-        map.get("exit_code").expect("exit_code").as_u64(),
+        map.get("command")
+            .expect("command")
+            .as_str()
+            .expect("json str"),
+        "replay-diff"
+    );
+    assert_eq!(
+        map.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "ok"
+    );
+    assert!(
+        map.get("matched")
+            .expect("matched")
+            .as_bool()
+            .expect("json bool")
+    );
+    assert_eq!(
+        map.get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_OK)
     );
     assert_eq!(
         map.get("divergence_kind")
             .expect("divergence_kind")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "none"
     );
     assert_eq!(
@@ -113,7 +137,10 @@ fn replay_diff_identical_binary_replays_and_hash_logs_exit_ok_deterministically(
         &ParsedJson::Null
     );
     assert_eq!(
-        map.get("compared_ticks").expect("compared_ticks").as_u64(),
+        map.get("compared_ticks")
+            .expect("compared_ticks")
+            .as_u64()
+            .expect("json u64"),
         3
     );
 
@@ -164,16 +191,20 @@ fn replay_diff_identical_binary_replays_and_hash_logs_exit_ok_deterministically(
     assert!(
         log_json
             .as_object()
+            .expect("json object")
             .get("matched")
             .expect("matched")
             .as_bool()
+            .expect("json bool")
     );
     assert_eq!(
         log_json
             .as_object()
+            .expect("json object")
             .get("expected_format")
             .expect("expected_format")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "hash_log"
     );
 
@@ -225,58 +256,89 @@ fn replay_diff_pinpoints_first_divergent_tick_and_layered_world_hash_diff() {
 
     let stdout = String::from_utf8(run_a.stdout).expect("utf-8 stdout");
     let parsed = parse_json(stdout.trim());
-    let map = parsed.as_object();
-    assert_eq!(map.get("status").expect("status").as_str(), "diverged");
-    assert!(!map.get("matched").expect("matched").as_bool());
+    let map = parsed.as_object().expect("json object");
     assert_eq!(
-        map.get("exit_code").expect("exit_code").as_u64(),
+        map.get("status")
+            .expect("status")
+            .as_str()
+            .expect("json str"),
+        "diverged"
+    );
+    assert!(
+        !map.get("matched")
+            .expect("matched")
+            .as_bool()
+            .expect("json bool")
+    );
+    assert_eq!(
+        map.get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("json u64"),
         u64::from(EXIT_REPLAY_DIVERGED)
     );
     assert_eq!(
         map.get("divergence_kind")
             .expect("divergence_kind")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "hash_mismatch"
     );
     assert_eq!(
         map.get("first_divergent_tick")
             .expect("first_divergent_tick")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         60
     );
     assert_eq!(
         map.get("last_matched_tick")
             .expect("last_matched_tick")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         30
     );
 
-    let layered = map.get("layered_diff").expect("layered_diff").as_object();
+    let layered = map
+        .get("layered_diff")
+        .expect("layered_diff")
+        .as_object()
+        .expect("json object");
     assert!(
         layered
             .get("expected_valid")
             .expect("expected_valid")
             .as_bool()
+            .expect("json bool")
     );
-    assert!(layered.get("actual_valid").expect("actual_valid").as_bool());
+    assert!(
+        layered
+            .get("actual_valid")
+            .expect("actual_valid")
+            .as_bool()
+            .expect("json bool")
+    );
     assert!(
         !layered
             .get("world_hash_matches")
             .expect("world_hash_matches")
             .as_bool()
+            .expect("json bool")
     );
     assert_eq!(
         layered
             .get("first_divergent_layer")
             .expect("first_divergent_layer")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "physics"
     );
     assert_eq!(
         layered
             .get("divergent_mask")
             .expect("divergent_mask")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "0x06"
     );
 
@@ -284,8 +346,17 @@ fn replay_diff_pinpoints_first_divergent_tick_and_layered_world_hash_diff() {
         .get("divergent_layers")
         .expect("divergent_layers")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("layer").expect("layer").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("layer")
+                .expect("layer")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     assert_eq!(divergent_names, vec!["physics", "nav"]);
 
@@ -293,8 +364,9 @@ fn replay_diff_pinpoints_first_divergent_tick_and_layered_world_hash_diff() {
         .get("matching_layers")
         .expect("matching_layers")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(ParsedJson::as_str)
+        .map(|v| v.as_str().expect("json str"))
         .collect();
     assert_eq!(
         matching_names,
@@ -326,19 +398,21 @@ fn replay_diff_pinpoints_first_divergent_tick_and_layered_world_hash_diff() {
         Some(i32::from(EXIT_REPLAY_DIVERGED))
     );
     let missing_json = parse_json(String::from_utf8(missing_out.stdout).expect("utf-8").trim());
-    let missing_map = missing_json.as_object();
+    let missing_map = missing_json.as_object().expect("json object");
     assert_eq!(
         missing_map
             .get("divergence_kind")
             .expect("divergence_kind")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "missing_tick_in_actual"
     );
     assert_eq!(
         missing_map
             .get("first_divergent_tick")
             .expect("first_divergent_tick")
-            .as_u64(),
+            .as_u64()
+            .expect("json u64"),
         60
     );
 }
@@ -484,31 +558,45 @@ dependencies = [
         .expect("spawn doctor on healthy invariant workspace");
     assert_eq!(ok_out.status.code(), Some(i32::from(EXIT_OK)));
     let ok_json = parse_json(String::from_utf8(ok_out.stdout).expect("utf-8").trim());
-    let ok_map = ok_json.as_object();
-    assert!(ok_map.get("healthy").expect("healthy").as_bool());
-    let inv = ok_map.get("invariants").expect("invariants").as_object();
+    let ok_map = ok_json.as_object().expect("json object");
+    assert!(
+        ok_map
+            .get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
+    let inv = ok_map
+        .get("invariants")
+        .expect("invariants")
+        .as_object()
+        .expect("json object");
     assert!(
         inv.get("glam_single_version_ok")
             .expect("glam_single_version_ok")
             .as_bool()
+            .expect("json bool")
     );
     assert!(
         inv.get("zero_gameplay_coupling_ok")
             .expect("zero_gameplay_coupling_ok")
             .as_bool()
+            .expect("json bool")
     );
     assert_eq!(
         inv.get("workspace_glam_manifest_version")
             .expect("workspace_glam_manifest_version")
-            .as_str(),
+            .as_str()
+            .expect("json str"),
         "0.33"
     );
     let lock_versions: Vec<&str> = inv
         .get("workspace_glam_lock_versions")
         .expect("workspace_glam_lock_versions")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(ParsedJson::as_str)
+        .map(|v| v.as_str().expect("json str"))
         .collect();
     assert_eq!(lock_versions, vec!["0.33.12"]);
 
@@ -570,28 +658,49 @@ dependencies = [
 
     let fail_stdout = String::from_utf8(fail_a.stdout).expect("utf-8");
     let fail_json = parse_json(fail_stdout.trim());
-    let fail_map = fail_json.as_object();
-    assert!(!fail_map.get("healthy").expect("healthy").as_bool());
-    let fail_inv = fail_map.get("invariants").expect("invariants").as_object();
+    let fail_map = fail_json.as_object().expect("json object");
+    assert!(
+        !fail_map
+            .get("healthy")
+            .expect("healthy")
+            .as_bool()
+            .expect("json bool")
+    );
+    let fail_inv = fail_map
+        .get("invariants")
+        .expect("invariants")
+        .as_object()
+        .expect("json object");
     assert!(
         !fail_inv
             .get("glam_single_version_ok")
             .expect("glam_single_version_ok")
             .as_bool()
+            .expect("json bool")
     );
     assert!(
         !fail_inv
             .get("zero_gameplay_coupling_ok")
             .expect("zero_gameplay_coupling_ok")
             .as_bool()
+            .expect("json bool")
     );
 
     let diag_codes: Vec<&str> = fail_map
         .get("diagnostics")
         .expect("diagnostics")
         .as_array()
+        .expect("json array")
         .iter()
-        .map(|entry| entry.as_object().get("code").expect("code").as_str())
+        .map(|entry| {
+            entry
+                .as_object()
+                .expect("json object")
+                .get("code")
+                .expect("code")
+                .as_str()
+                .expect("json str")
+        })
         .collect();
     for expected in [
         "GLAM_VERSION_CONFLICT",
@@ -613,19 +722,345 @@ dependencies = [
     let real_json = parse_json(String::from_utf8(real_out.stdout).expect("utf-8").trim());
     let real_inv = real_json
         .as_object()
+        .expect("json object")
         .get("invariants")
         .expect("invariants")
-        .as_object();
+        .as_object()
+        .expect("json object");
     assert!(
         real_inv
             .get("glam_single_version_ok")
             .expect("glam_single_version_ok")
             .as_bool()
+            .expect("json bool")
     );
     assert!(
         real_inv
             .get("zero_gameplay_coupling_ok")
             .expect("zero_gameplay_coupling_ok")
             .as_bool()
+            .expect("json bool")
+    );
+}
+
+fn build_long_layered_replay(seed: u64, count: u64, diverge_tick: Option<u64>) -> ReplayFile {
+    let initial = sample_layered_hash(1);
+    let header = ReplayHeader::new_layered(seed, "0.1.0", "diorama_slice", 60, initial, 10);
+    let mut recorder = ReplayRecorder::new(header);
+    for idx in 1..count {
+        let tick = idx * 10;
+        let mut h = sample_layered_hash(tick);
+        if diverge_tick.is_some_and(|dt| tick >= dt) {
+            h.set_layer(HashLayer::Physics, perturbed_digest(b"tm_phys", tick));
+        }
+        recorder
+            .record_layered_checkpoint(tick, h)
+            .expect("record long checkpoint");
+    }
+    let final_tick = count * 10;
+    let mut final_h = sample_layered_hash(final_tick);
+    if diverge_tick.is_some_and(|dt| final_tick >= dt) {
+        final_h.set_layer(HashLayer::Physics, perturbed_digest(b"tm_phys", final_tick));
+    }
+    recorder
+        .finish_layered(final_tick, final_h)
+        .expect("finish long layered replay")
+}
+
+#[test]
+fn replay_diff_uses_time_machine_binary_and_linear_strategies_on_long_timelines() {
+    let dir = TempDir::new("replay_diff_strategies");
+    let baseline = build_long_layered_replay(0x7777, 64, None);
+    let candidate = build_long_layered_replay(0x7777, 64, Some(430));
+
+    let base_path = dir.path().join("base.replay");
+    let cand_path = dir.path().join("cand.replay");
+    fs::write(&base_path, baseline.to_bytes()).expect("write base replay");
+    fs::write(&cand_path, candidate.to_bytes()).expect("write cand replay");
+    let base_str = base_path.to_string_lossy().into_owned();
+    let cand_str = cand_path.to_string_lossy().into_owned();
+
+    let bin_out = Command::new(hub_bin())
+        .args(["replay-diff", &base_str, &cand_str, "--json"])
+        .output()
+        .expect("spawn binary strategy replay-diff");
+    assert_eq!(bin_out.status.code(), Some(i32::from(EXIT_REPLAY_DIVERGED)));
+    let bin_json = parse_json(String::from_utf8(bin_out.stdout).expect("utf-8").trim());
+    let bin_map = bin_json.as_object().expect("json object");
+    assert_eq!(
+        bin_map
+            .get("search_strategy")
+            .expect("search_strategy")
+            .as_str()
+            .expect("json str"),
+        "binary"
+    );
+    assert_eq!(
+        bin_map
+            .get("first_divergent_tick")
+            .expect("first_divergent_tick")
+            .as_u64()
+            .expect("json u64"),
+        430
+    );
+    assert_eq!(
+        bin_map
+            .get("last_matched_tick")
+            .expect("last_matched_tick")
+            .as_u64()
+            .expect("json u64"),
+        420
+    );
+    let bin_probes = bin_map
+        .get("probes")
+        .expect("probes")
+        .as_u64()
+        .expect("json u64");
+    assert!(
+        bin_probes > 0 && bin_probes < 20,
+        "binary probes={bin_probes}"
+    );
+    assert_eq!(
+        bin_map
+            .get("layered_diff")
+            .expect("layered_diff")
+            .as_object()
+            .expect("json object")
+            .get("first_divergent_layer")
+            .expect("first_divergent_layer")
+            .as_str()
+            .expect("json str"),
+        "physics"
+    );
+
+    let lin_out = Command::new(hub_bin())
+        .args([
+            "replay-diff",
+            &base_str,
+            &cand_str,
+            "--strategy",
+            "linear",
+            "--json",
+        ])
+        .output()
+        .expect("spawn linear strategy replay-diff");
+    assert_eq!(lin_out.status.code(), Some(i32::from(EXIT_REPLAY_DIVERGED)));
+    let lin_json = parse_json(String::from_utf8(lin_out.stdout).expect("utf-8").trim());
+    let lin_map = lin_json.as_object().expect("json object");
+    assert_eq!(
+        lin_map
+            .get("search_strategy")
+            .expect("search_strategy")
+            .as_str()
+            .expect("json str"),
+        "linear"
+    );
+    assert_eq!(
+        lin_map
+            .get("first_divergent_tick")
+            .expect("first_divergent_tick")
+            .as_u64()
+            .expect("json u64"),
+        430
+    );
+    let lin_probes = lin_map
+        .get("probes")
+        .expect("probes")
+        .as_u64()
+        .expect("json u64");
+    assert_eq!(lin_probes, 43);
+    assert!(bin_probes < lin_probes);
+
+    let text_out = Command::new(hub_bin())
+        .args(["replay-diff", &base_str, &cand_str, "--strategy=binary"])
+        .output()
+        .expect("spawn text replay-diff");
+    assert_eq!(
+        text_out.status.code(),
+        Some(i32::from(EXIT_REPLAY_DIVERGED))
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8(text_out.stdout).expect("utf-8"),
+        String::from_utf8(text_out.stderr).expect("utf-8"),
+    );
+    assert!(text.contains("strategy=binary"), "text:\n{text}");
+    assert!(text.contains("probes="), "text:\n{text}");
+    assert!(text.contains("first_divergent_tick: 430"), "text:\n{text}");
+    assert!(
+        text.contains("first_divergent_layer: physics"),
+        "text:\n{text}"
+    );
+
+    let bad_strategy = Command::new(hub_bin())
+        .args(["replay-diff", &base_str, &cand_str, "--strategy", "random"])
+        .output()
+        .expect("spawn invalid strategy replay-diff");
+    assert_eq!(
+        bad_strategy.status.code(),
+        Some(i32::from(EXIT_INVALID_ARGS))
+    );
+}
+
+fn format_timeline_checkpoint_entry(tick: u64, h: &LayeredWorldHash, nested: bool) -> String {
+    let world = hash_to_hex(&h.world_hash);
+    let ecs = hash_to_hex(&h.layer_hash(HashLayer::Ecs));
+    let physics = hash_to_hex(&h.layer_hash(HashLayer::Physics));
+    let nav = hash_to_hex(&h.layer_hash(HashLayer::Nav));
+    let input = hash_to_hex(&h.layer_hash(HashLayer::Input));
+    let rng_clock = hash_to_hex(&h.layer_hash(HashLayer::RngClock));
+    let animation = hash_to_hex(&h.layer_hash(HashLayer::Animation));
+    if nested {
+        format!(
+            "{{\"tick\":{tick},\"layered_hash\":{{\"world_hash\":\"{world}\",\"ecs\":\"{ecs}\",\"physics\":\"{physics}\",\"nav\":\"{nav}\",\"input\":\"{input}\",\"rng_clock\":\"{rng_clock}\",\"animation\":\"{animation}\"}}}}"
+        )
+    } else {
+        format!(
+            "{{\"tick\":{tick},\"world_hash\":\"{world}\",\"ecs\":\"{ecs}\",\"physics\":\"{physics}\",\"nav\":\"{nav}\",\"input\":\"{input}\",\"rng_clock\":\"{rng_clock}\",\"animation\":\"{animation}\"}}"
+        )
+    }
+}
+
+#[test]
+fn replay_diff_supports_timeline_checkpoint_json_and_fail_fast_on_corrupt_files() {
+    let dir = TempDir::new("replay_diff_timeline_json");
+    let cp_30 = sample_layered_hash(30);
+    let cp_60 = sample_layered_hash(60);
+    let final_90 = sample_layered_hash(90);
+
+    let replay = build_layered_replay(0xabcd_1234, cp_30, cp_60, final_90);
+    let replay_path = dir.path().join("baseline.replay");
+    fs::write(&replay_path, replay.to_bytes()).expect("write baseline replay");
+
+    let matching_timeline_json = format!(
+        "{{\"seed\":{},\"map_id\":\"diorama_slice\",\"engine_version\":\"0.1.0\",\"tick_hz\":60,\"checkpoints\":[{},{},{}]}}",
+        0xabcd_1234_u64,
+        format_timeline_checkpoint_entry(30, &cp_30, true),
+        format_timeline_checkpoint_entry(60, &cp_60, true),
+        format_timeline_checkpoint_entry(90, &final_90, true),
+    );
+    let matching_json_path = dir.path().join("candidate.timeline.json");
+    fs::write(&matching_json_path, &matching_timeline_json).expect("write matching timeline json");
+
+    let cross_out = Command::new(hub_bin())
+        .args([
+            "replay-diff",
+            &replay_path.to_string_lossy(),
+            &matching_json_path.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("spawn cross-format replay-diff");
+    assert_eq!(cross_out.status.code(), Some(i32::from(EXIT_OK)));
+    let cross_json = parse_json(String::from_utf8(cross_out.stdout).expect("utf-8").trim());
+    let cross_map = cross_json.as_object().expect("json object");
+    assert!(
+        cross_map
+            .get("matched")
+            .expect("matched")
+            .as_bool()
+            .expect("json bool")
+    );
+    assert_eq!(
+        cross_map
+            .get("actual_format")
+            .expect("actual_format")
+            .as_str()
+            .expect("json str"),
+        "timeline_checkpoint"
+    );
+
+    let mut cp_60_diverged = cp_60;
+    cp_60_diverged.set_layer(HashLayer::Nav, perturbed_digest(b"nav_timeline_diff", 60));
+    let diverged_timeline_json = format!(
+        "{{\"ticks\":[{},{},{}]}}",
+        format_timeline_checkpoint_entry(30, &cp_30, false),
+        format_timeline_checkpoint_entry(60, &cp_60_diverged, false),
+        format_timeline_checkpoint_entry(90, &final_90, false),
+    );
+    let diverged_json_path = dir.path().join("diverged.timeline.json");
+    fs::write(&diverged_json_path, &diverged_timeline_json).expect("write diverged timeline json");
+
+    let div_out = Command::new(hub_bin())
+        .args([
+            "replay-diff",
+            &matching_json_path.to_string_lossy(),
+            &diverged_json_path.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("spawn diverged timeline json replay-diff");
+    assert_eq!(div_out.status.code(), Some(i32::from(EXIT_REPLAY_DIVERGED)));
+    let div_json = parse_json(String::from_utf8(div_out.stdout).expect("utf-8").trim());
+    let div_map = div_json.as_object().expect("json object");
+    assert_eq!(
+        div_map
+            .get("first_divergent_tick")
+            .expect("first_divergent_tick")
+            .as_u64()
+            .expect("json u64"),
+        60
+    );
+    assert_eq!(
+        div_map
+            .get("layered_diff")
+            .expect("layered_diff")
+            .as_object()
+            .expect("json object")
+            .get("first_divergent_layer")
+            .expect("first_divergent_layer")
+            .as_str()
+            .expect("json str"),
+        "nav"
+    );
+
+    let corrupt_json_path = dir.path().join("corrupt.timeline.json");
+    fs::write(&corrupt_json_path, "{\"checkpoints\": [").expect("write corrupt json");
+    let corrupt_out = Command::new(hub_bin())
+        .args([
+            "replay-diff",
+            &matching_json_path.to_string_lossy(),
+            &corrupt_json_path.to_string_lossy(),
+        ])
+        .output()
+        .expect("spawn corrupt timeline json");
+    assert_eq!(
+        corrupt_out.status.code(),
+        Some(i32::from(EXIT_REPLAY_FAILED))
+    );
+
+    let empty_json_path = dir.path().join("empty.timeline.json");
+    fs::write(&empty_json_path, "{\"checkpoints\": []}").expect("write empty timeline json");
+    let empty_out = Command::new(hub_bin())
+        .args([
+            "replay-diff",
+            &matching_json_path.to_string_lossy(),
+            &empty_json_path.to_string_lossy(),
+        ])
+        .output()
+        .expect("spawn empty timeline json");
+    assert_eq!(empty_out.status.code(), Some(i32::from(EXIT_REPLAY_FAILED)));
+
+    let non_mono_path = dir.path().join("non_mono.timeline.json");
+    fs::write(
+        &non_mono_path,
+        format!(
+            "{{\"checkpoints\":[{},{}]}}",
+            format_timeline_checkpoint_entry(60, &cp_60, true),
+            format_timeline_checkpoint_entry(30, &cp_30, true),
+        ),
+    )
+    .expect("write non-monotonic timeline json");
+    let non_mono_out = Command::new(hub_bin())
+        .args([
+            "replay-diff",
+            &matching_json_path.to_string_lossy(),
+            &non_mono_path.to_string_lossy(),
+        ])
+        .output()
+        .expect("spawn non-monotonic timeline json");
+    assert_eq!(
+        non_mono_out.status.code(),
+        Some(i32::from(EXIT_REPLAY_FAILED))
     );
 }

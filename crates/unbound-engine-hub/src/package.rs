@@ -6,7 +6,7 @@ use unbound_engine_assets::{CookOptions, cook_directory_to_bytes, verify_ubpk_bu
 use unbound_engine_core::blake3_hash;
 
 use crate::doctor::normalize_display_path;
-use crate::json::JsonValue;
+use crate::json::{JsonValue, ParsedJson};
 use crate::{EXIT_OK, EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, HubError, encode_hex};
 
 pub const PACKAGE_MANIFEST_FILE: &str = "package-manifest.json";
@@ -17,7 +17,6 @@ pub const PACKAGE_COMMAND_JSON_SCHEMA_VERSION: u64 = 1;
 pub const PACKAGE_VERIFY_JSON_SCHEMA_VERSION: u64 = 1;
 pub const RELEASE_UBPK_REL_PATH: &str = "assets/game.ubpk";
 pub const MAX_PACKAGE_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_JSON_PARSE_DEPTH: usize = 32;
 
 const FORBIDDEN_DIR_NAMES: &[&str] = &["target", "crash-bundle"];
 const FORBIDDEN_SUFFIXES: &[&str] = &[".pdb", ".dsym", ".debug", ".rs", ".toml", ".blend", ".psd"];
@@ -182,7 +181,7 @@ impl PackageManifest {
                 format!("failed to parse `{PACKAGE_MANIFEST_FILE}`: {err}"),
             )
         })?;
-        let obj = parsed.as_object().ok_or_else(|| {
+        let obj = parsed.as_object().map_err(|_| {
             PackageError::failed(
                 "MANIFEST_INVALID",
                 format!("`{PACKAGE_MANIFEST_FILE}` root must be a JSON object"),
@@ -206,7 +205,7 @@ impl PackageManifest {
 
         let ubpk_obj = obj
             .get("ubpk")
-            .and_then(ParsedJson::as_object)
+            .and_then(|value| value.as_object().ok())
             .ok_or_else(|| {
                 PackageError::failed(
                     "MANIFEST_INVALID",
@@ -227,7 +226,7 @@ impl PackageManifest {
 
         let files_arr = obj
             .get("files")
-            .and_then(ParsedJson::as_array)
+            .and_then(|value| value.as_array().ok())
             .ok_or_else(|| {
                 PackageError::failed(
                     "MANIFEST_INVALID",
@@ -241,7 +240,7 @@ impl PackageManifest {
         let mut has_ubpk_entry = false;
 
         for (index, item) in files_arr.iter().enumerate() {
-            let entry_obj = item.as_object().ok_or_else(|| {
+            let entry_obj = item.as_object().map_err(|_| {
                 PackageError::failed(
                     "MANIFEST_INVALID",
                     format!("`files[{index}]` must be a JSON object"),
@@ -397,7 +396,7 @@ impl SymbolBundleManifest {
                 format!("failed to parse `{SYMBOL_BUNDLE_MANIFEST_FILE}`: {err}"),
             )
         })?;
-        let obj = parsed.as_object().ok_or_else(|| {
+        let obj = parsed.as_object().map_err(|_| {
             PackageError::failed(
                 "SYMBOL_MANIFEST_INVALID",
                 format!("`{SYMBOL_BUNDLE_MANIFEST_FILE}` root must be a JSON object"),
@@ -421,7 +420,7 @@ impl SymbolBundleManifest {
 
         let symbols_arr = obj
             .get("symbols")
-            .and_then(ParsedJson::as_array)
+            .and_then(|value| value.as_array().ok())
             .ok_or_else(|| {
                 PackageError::failed(
                     "SYMBOL_MANIFEST_INVALID",
@@ -433,7 +432,7 @@ impl SymbolBundleManifest {
         let mut prev_path: Option<String> = None;
 
         for (index, item) in symbols_arr.iter().enumerate() {
-            let entry_obj = item.as_object().ok_or_else(|| {
+            let entry_obj = item.as_object().map_err(|_| {
                 PackageError::failed(
                     "SYMBOL_MANIFEST_INVALID",
                     format!("`symbols[{index}]` must be a JSON object"),
@@ -1789,12 +1788,14 @@ fn require_u64(
     key: &str,
     file_name: &str,
 ) -> Result<u64, PackageError> {
-    obj.get(key).and_then(ParsedJson::as_u64).ok_or_else(|| {
-        PackageError::failed(
-            "MANIFEST_INVALID",
-            format!("`{file_name}` missing valid unsigned integer field `{key}`"),
-        )
-    })
+    obj.get(key)
+        .and_then(|value| value.as_u64().ok())
+        .ok_or_else(|| {
+            PackageError::failed(
+                "MANIFEST_INVALID",
+                format!("`{file_name}` missing valid unsigned integer field `{key}`"),
+            )
+        })
 }
 
 fn require_non_empty_string(
@@ -1802,7 +1803,7 @@ fn require_non_empty_string(
     key: &str,
     file_name: &str,
 ) -> Result<String, PackageError> {
-    let Some(text) = obj.get(key).and_then(ParsedJson::as_str) else {
+    let Some(text) = obj.get(key).and_then(|value| value.as_str().ok()) else {
         return Err(PackageError::failed(
             "MANIFEST_INVALID",
             format!("`{file_name}` missing string field `{key}`"),
@@ -1855,255 +1856,4 @@ fn require_blake3_hex(
         ));
     }
     Ok(raw)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ParsedJson {
-    Null,
-    Bool(bool),
-    U64(u64),
-    I64(i64),
-    String(String),
-    Array(Vec<ParsedJson>),
-    Object(BTreeMap<String, ParsedJson>),
-}
-
-impl ParsedJson {
-    fn parse(input: &str) -> Result<Self, String> {
-        let mut parser = JsonParser {
-            bytes: input.as_bytes(),
-            pos: 0,
-        };
-        let value = parser.parse_value(0)?;
-        parser.skip_ws();
-        if parser.pos != parser.bytes.len() {
-            return Err(format!("trailing bytes at offset {}", parser.pos));
-        }
-        Ok(value)
-    }
-
-    fn as_object(&self) -> Option<&BTreeMap<String, Self>> {
-        match self {
-            Self::Object(map) => Some(map),
-            _ => None,
-        }
-    }
-
-    fn as_array(&self) -> Option<&[Self]> {
-        match self {
-            Self::Array(items) => Some(items),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(text) => Some(text.as_str()),
-            _ => None,
-        }
-    }
-
-    fn as_u64(&self) -> Option<u64> {
-        match self {
-            Self::U64(val) => Some(*val),
-            Self::I64(val) => u64::try_from(*val).ok(),
-            _ => None,
-        }
-    }
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\n' | b'\r' | b'\t') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Result<ParsedJson, String> {
-        if depth > MAX_JSON_PARSE_DEPTH {
-            return Err(format!(
-                "JSON nesting exceeds maximum depth {MAX_JSON_PARSE_DEPTH}"
-            ));
-        }
-        self.skip_ws();
-        let Some(b) = self.peek() else {
-            return Err(String::from("unexpected EOF"));
-        };
-        match b {
-            b'{' => self.parse_object(depth + 1),
-            b'[' => self.parse_array(depth + 1),
-            b'"' => self.parse_string().map(ParsedJson::String),
-            b't' => self.expect_literal(b"true", ParsedJson::Bool(true)),
-            b'f' => self.expect_literal(b"false", ParsedJson::Bool(false)),
-            b'n' => self.expect_literal(b"null", ParsedJson::Null),
-            b'-' | b'0'..=b'9' => self.parse_integer(),
-            other => Err(format!(
-                "unexpected byte 0x{other:02x} at offset {}",
-                self.pos
-            )),
-        }
-    }
-
-    fn expect_literal(&mut self, literal: &[u8], value: ParsedJson) -> Result<ParsedJson, String> {
-        if self.bytes[self.pos..].starts_with(literal) {
-            self.pos += literal.len();
-            Ok(value)
-        } else {
-            Err(format!("invalid literal at offset {}", self.pos))
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<ParsedJson, String> {
-        self.pos += 1;
-        let mut map = BTreeMap::new();
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(ParsedJson::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(format!("expected `:` at offset {}", self.pos));
-            }
-            self.pos += 1;
-            let value = self.parse_value(depth)?;
-            if map.insert(key.clone(), value).is_some() {
-                return Err(format!("duplicate JSON object key `{key}`"));
-            }
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(ParsedJson::Object(map));
-                }
-                _ => return Err(format!("expected `,` or `}}` at offset {}", self.pos)),
-            }
-        }
-    }
-
-    fn parse_array(&mut self, depth: usize) -> Result<ParsedJson, String> {
-        self.pos += 1;
-        let mut items = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(ParsedJson::Array(items));
-        }
-        loop {
-            items.push(self.parse_value(depth)?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(ParsedJson::Array(items));
-                }
-                _ => return Err(format!("expected `,` or `]` at offset {}", self.pos)),
-            }
-        }
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        if self.peek() != Some(b'"') {
-            return Err(format!("expected `\"` at offset {}", self.pos));
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let Some(esc) = self.peek() else {
-                    return Err(String::from("unterminated escape sequence"));
-                };
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{08}'),
-                    b'f' => out.push('\u{0c}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        if self.pos + 4 > self.bytes.len() {
-                            return Err(String::from("truncated unicode escape"));
-                        }
-                        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-                            .map_err(|_| String::from("invalid UTF-8 in unicode escape"))?;
-                        let code = u32::from_str_radix(hex, 16)
-                            .map_err(|_| format!("invalid hex unicode escape `{hex}`"))?;
-                        let ch = char::from_u32(code)
-                            .ok_or_else(|| format!("invalid unicode scalar 0x{code:04x}"))?;
-                        out.push(ch);
-                        self.pos += 4;
-                    }
-                    other => return Err(format!("invalid escape byte 0x{other:02x}")),
-                }
-            } else {
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| String::from("invalid UTF-8 in JSON string"))?;
-                let Some(ch) = rest.chars().next() else {
-                    return Err(String::from("unterminated JSON string"));
-                };
-                out.push(ch);
-                self.pos += ch.len_utf8();
-            }
-        }
-        Err(String::from("unterminated JSON string"))
-    }
-
-    fn parse_integer(&mut self) -> Result<ParsedJson, String> {
-        let start = self.pos;
-        let negative = self.peek() == Some(b'-');
-        if negative {
-            self.pos += 1;
-        }
-        let digit_start = self.pos;
-        while let Some(b) = self.peek() {
-            if b.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        if self.pos == digit_start {
-            return Err(format!("expected digit at offset {}", self.pos));
-        }
-        let raw = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| String::from("invalid UTF-8 in integer"))?;
-        if negative {
-            let val = raw
-                .parse::<i64>()
-                .map_err(|_| format!("invalid i64 literal `{raw}`"))?;
-            Ok(ParsedJson::I64(val))
-        } else {
-            let val = raw
-                .parse::<u64>()
-                .map_err(|_| format!("invalid u64 literal `{raw}`"))?;
-            Ok(ParsedJson::U64(val))
-        }
-    }
 }

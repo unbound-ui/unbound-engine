@@ -1,6 +1,6 @@
 mod bundle;
 mod doctor;
-mod json;
+pub mod json;
 mod nav_bake;
 mod package;
 mod replay_diff;
@@ -15,6 +15,7 @@ use unbound_engine_assets::{
     AssetError, CookOptions, ValidationIssue, ValidationMode, ValidationSeverity, cook_directory,
     validate_asset_directory,
 };
+use unbound_engine_core::time_machine::DesyncSearchStrategy;
 use unbound_engine_input::{InputError, ReplayFile};
 
 pub use crate::bundle::{
@@ -29,6 +30,7 @@ pub use crate::doctor::{
     WorkspaceInvariantsReport, run_doctor_with_options, run_project_doctor, run_workspace_doctor,
 };
 use crate::json::JsonValue;
+pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
 pub use crate::nav_bake::{
     MAX_NAV_INPUT_BYTES, MAX_NAV_MANIFEST_BYTES, NAV_BAKE_COMMAND_JSON_SCHEMA_VERSION,
     NAV_BAKE_MANIFEST_FILE, NAV_BAKE_MANIFEST_SCHEMA_VERSION, NAV_BAKE_TILES_DIR,
@@ -49,8 +51,10 @@ pub use crate::replay_diff::{
     DivergenceKind, MAX_REPLAY_FILE_BYTES, REPLAY_DIFF_JSON_SCHEMA_VERSION, ReplayBatchDiffReport,
     ReplayBatchEntryReport, ReplayDiffReport, ReplayLayerDiffEntry, ReplayLayeredDiff,
     ReplayMetadata, ReplaySourceKind, ReplayTickEntry, ReplayTimeline, classify_input_error,
-    classify_replay_hub_error, diff_replay_directories, diff_replay_files, diff_replay_paths,
-    diff_replay_timelines, format_hash_log_line,
+    classify_replay_hub_error, diff_replay_directories, diff_replay_directories_with_strategy,
+    diff_replay_files, diff_replay_files_with_strategy, diff_replay_paths,
+    diff_replay_paths_with_strategy, diff_replay_timelines, diff_replay_timelines_with_strategy,
+    format_hash_log_line, parse_search_strategy, search_strategy_name,
 };
 pub use crate::scaffold::{
     MAX_TARGET_PATH_BYTES, STARTER_RUST_TOOLCHAIN_TOML, ScaffoldFailure, ScaffoldOptions,
@@ -64,6 +68,7 @@ pub use crate::stress::{
     SyntheticCoreRunner, dump_replay_for_seed, parse_contract_v1_outcome,
     run_stress_matrix_with_runner, stress_usage_text,
 };
+pub use unbound_engine_core::time_machine::DesyncSearchStrategy as ReplayDiffSearchStrategy;
 
 pub const REPLAY_INSPECT_JSON_SCHEMA_VERSION: u64 = 1;
 pub const MAX_CLI_ARGS: usize = 64;
@@ -307,7 +312,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub bundle-verify <bundle.ubpk> [--json]",
         "  unbound-engine-hub bundle-diff <old.ubpk> <new.ubpk> [--json] [--fail-on-changes]",
         "  unbound-engine-hub replay-inspect <file.replay> [--json]",
-        "  unbound-engine-hub replay-diff <expected> <actual> [--json]",
+        "  unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--json]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
@@ -723,23 +728,38 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
 fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
     let mut positional: Vec<&str> = Vec::new();
     let mut json_output = false;
+    let mut strategy = DesyncSearchStrategy::Binary;
+    let mut idx = 0;
 
-    for arg in args {
-        let arg = arg.as_str();
+    while idx < args.len() {
+        let arg = args[idx].as_str();
         if arg == "--json" {
             json_output = true;
+            idx += 1;
+        } else if arg == "--strategy" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--strategy` (expected `binary` or `linear`)",
+                )));
+            };
+            strategy = parse_search_strategy(value).map_err(HubError::InvalidArguments)?;
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--strategy=") {
+            strategy = parse_search_strategy(value).map_err(HubError::InvalidArguments)?;
+            idx += 1;
         } else if arg.starts_with('-') {
             return Err(HubError::InvalidArguments(format!(
                 "unknown flag `{arg}` for `replay-diff`"
             )));
         } else {
             positional.push(arg);
+            idx += 1;
         }
     }
 
     if positional.len() != 2 {
         return Err(HubError::InvalidArguments(String::from(
-            "usage: unbound-engine-hub replay-diff <expected> <actual> [--json]",
+            "usage: unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--json]",
         )));
     }
 
@@ -762,7 +782,7 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
     let act_is_dir = fs::metadata(actual_path).is_ok_and(|meta| meta.is_dir());
 
     if exp_is_dir && act_is_dir {
-        match diff_replay_directories(expected_path, actual_path) {
+        match diff_replay_directories_with_strategy(expected_path, actual_path, strategy) {
             Ok(batch) => {
                 let rendered = if json_output {
                     batch.to_json_string()
@@ -882,7 +902,13 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
         }
     };
 
-    let report = diff_replay_timelines(&expected, &actual, &exp_display, &act_display);
+    let report = diff_replay_timelines_with_strategy(
+        &expected,
+        &actual,
+        &exp_display,
+        &act_display,
+        strategy,
+    );
     let rendered = if json_output {
         report.to_json_string()
     } else {
