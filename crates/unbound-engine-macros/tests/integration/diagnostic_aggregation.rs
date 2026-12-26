@@ -25,8 +25,8 @@ fn find_newest_macro_in_dir(dir: &Path, prefix: &str, ext: &str) -> Option<PathB
         if file_ext != ext {
             continue;
         }
-        let matches_prefix = file_name == format!("{prefix}.{ext}")
-            || file_name.starts_with(&format!("{prefix}-"));
+        let matches_prefix =
+            file_name == format!("{prefix}.{ext}") || file_name.starts_with(&format!("{prefix}-"));
         if !matches_prefix {
             continue;
         }
