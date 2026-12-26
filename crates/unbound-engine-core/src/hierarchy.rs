@@ -93,6 +93,166 @@ pub enum HierarchyCleanupPolicy {
     CascadeDescendants,
 }
 
+#[derive(Debug, Default, Clone)]
+struct FlatEntitySet {
+    keys: Vec<u64>,
+    stamps: Vec<u32>,
+    generation: u32,
+    len: usize,
+}
+
+impl FlatEntitySet {
+    const fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            stamps: Vec::new(),
+            generation: 0,
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn hash_u64(v: u64) -> usize {
+        let mut x = v.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x as usize
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        if self.generation == u32::MAX {
+            self.stamps.fill(0);
+            self.generation = 1;
+        } else {
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    fn grow(&mut self) {
+        let new_cap = if self.keys.is_empty() {
+            64
+        } else {
+            self.keys.len() * 2
+        };
+        let mut new_keys = vec![0_u64; new_cap];
+        let mut new_stamps = vec![0_u32; new_cap];
+        let mask = new_cap - 1;
+        let gen_id = self.generation;
+        for (idx, &stamp) in self.stamps.iter().enumerate() {
+            if stamp == gen_id {
+                let key = self.keys[idx];
+                let mut pos = Self::hash_u64(key) & mask;
+                while new_stamps[pos] == gen_id {
+                    pos = (pos + 1) & mask;
+                }
+                new_keys[pos] = key;
+                new_stamps[pos] = gen_id;
+            }
+        }
+        self.keys = new_keys;
+        self.stamps = new_stamps;
+    }
+
+    #[inline]
+    fn contains(&self, entity: Entity) -> bool {
+        if self.len == 0 || self.keys.is_empty() {
+            return false;
+        }
+        let key = entity.to_bits().get();
+        let mask = self.keys.len() - 1;
+        let gen_id = self.generation;
+        let mut pos = Self::hash_u64(key) & mask;
+        loop {
+            if self.stamps[pos] != gen_id {
+                return false;
+            }
+            if self.keys[pos] == key {
+                return true;
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, entity: Entity) -> bool {
+        if self.generation == 0 {
+            self.generation = 1;
+        }
+        if self.keys.is_empty() || (self.len + 1) * 2 > self.keys.len() {
+            self.grow();
+        }
+        let key = entity.to_bits().get();
+        let mask = self.keys.len() - 1;
+        let gen_id = self.generation;
+        let mut pos = Self::hash_u64(key) & mask;
+        loop {
+            if self.stamps[pos] != gen_id {
+                self.keys[pos] = key;
+                self.stamps[pos] = gen_id;
+                self.len += 1;
+                return true;
+            }
+            if self.keys[pos] == key {
+                return false;
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct TransformScratch {
+    roots: Vec<Entity>,
+    order: Vec<Entity>,
+    stack: Vec<Entity>,
+    weighted_stack: Vec<(Entity, GlobalTransform)>,
+    visited: FlatEntitySet,
+    dirty_set: FlatEntitySet,
+}
+
+impl TransformScratch {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            roots: Vec::new(),
+            order: Vec::new(),
+            stack: Vec::new(),
+            weighted_stack: Vec::new(),
+            visited: FlatEntitySet::new(),
+            dirty_set: FlatEntitySet::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.roots.clear();
+        self.order.clear();
+        self.stack.clear();
+        self.weighted_stack.clear();
+        self.visited.clear();
+        self.dirty_set.clear();
+    }
+}
+
+#[inline]
+fn update_global_transform_in_place(
+    world: &mut World,
+    entity: Entity,
+    global: GlobalTransform,
+) -> bool {
+    if let Ok(mut existing) = world.get_mut::<GlobalTransform>(entity) {
+        if *existing != global {
+            *existing = global;
+            true
+        } else {
+            false
+        }
+    } else {
+        let _ = world.insert_one(entity, global);
+        true
+    }
+}
+
 #[derive(Debug, Clone)]
 struct EntityHierarchySnapshot {
     parents: BTreeMap<Entity, Entity>,
@@ -103,6 +263,7 @@ struct EntityHierarchySnapshot {
 pub struct EntityHierarchy {
     parents: BTreeMap<Entity, Entity>,
     children: BTreeMap<Entity, BTreeSet<Entity>>,
+    scratch: TransformScratch,
     pie_snapshot: Option<EntityHierarchySnapshot>,
 }
 
@@ -112,6 +273,7 @@ impl EntityHierarchy {
         Self {
             parents: BTreeMap::new(),
             children: BTreeMap::new(),
+            scratch: TransformScratch::new(),
             pie_snapshot: None,
         }
     }
@@ -412,15 +574,67 @@ impl EntityHierarchy {
         cleaned.into_iter().collect()
     }
 
+    fn fill_topological_order_with_world(&self, world: &World, scratch: &mut TransformScratch) {
+        scratch.roots.clear();
+        for entry in world.raw().iter() {
+            let entity = entry.entity();
+            let has_live_parent = self.parent_of(entity).is_some_and(|p| world.is_alive(p));
+            if !has_live_parent {
+                scratch.roots.push(entity);
+            }
+        }
+        scratch.roots.sort_unstable_by_key(|e| e.to_bits().get());
+
+        scratch.order.clear();
+        scratch.stack.clear();
+        scratch.visited.clear();
+        for &root in scratch.roots.iter().rev() {
+            scratch.stack.push(root);
+        }
+
+        while let Some(current) = scratch.stack.pop() {
+            if !world.is_alive(current) || !scratch.visited.insert(current) {
+                continue;
+            }
+            scratch.order.push(current);
+            if let Some(children) = self.children.get(&current) {
+                for &child in children.iter().rev() {
+                    scratch.stack.push(child);
+                }
+            }
+        }
+    }
+
     pub fn propagate_transforms(
         &self,
         world: &mut World,
-        mut dirty: Option<&mut DirtySet>,
+        dirty: Option<&mut DirtySet>,
     ) -> usize {
-        let order = self.topological_order_with_world(world);
+        let mut scratch = TransformScratch::new();
+        self.propagate_transforms_with_scratch(world, dirty, &mut scratch)
+    }
+
+    pub fn propagate_transforms_cached(
+        &mut self,
+        world: &mut World,
+        dirty: Option<&mut DirtySet>,
+    ) -> usize {
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let updated = self.propagate_transforms_with_scratch(world, dirty, &mut scratch);
+        self.scratch = scratch;
+        updated
+    }
+
+    pub fn propagate_transforms_with_scratch(
+        &self,
+        world: &mut World,
+        mut dirty: Option<&mut DirtySet>,
+        scratch: &mut TransformScratch,
+    ) -> usize {
+        self.fill_topological_order_with_world(world, scratch);
         let mut updated = 0_usize;
 
-        for entity in order {
+        for &entity in &scratch.order {
             let Ok(local) = world.get::<Transform>(entity).map(|t| *t) else {
                 continue;
             };
@@ -430,12 +644,7 @@ impl EntityHierarchy {
                 .and_then(|p| world.get::<GlobalTransform>(p).ok().map(|g| *g))
                 .unwrap_or(GlobalTransform::IDENTITY);
             let global = parent_global.mul_transform(local);
-            let changed = world
-                .get::<GlobalTransform>(entity)
-                .map(|existing| *existing != global)
-                .unwrap_or(true);
-            if changed {
-                let _ = world.insert_one(entity, global);
+            if update_global_transform_in_place(world, entity, global) {
                 updated = updated.saturating_add(1);
                 if let Some(ref mut dirty_set) = dirty {
                     dirty_set.mark(DirtyDomain::Render, entity);
@@ -447,6 +656,103 @@ impl EntityHierarchy {
             dirty_set.clear_domain(DirtyDomain::Transform);
             dirty_set.clear_domain(DirtyDomain::Hierarchy);
         }
+        updated
+    }
+
+    pub fn propagate_dirty_transforms(
+        &mut self,
+        world: &mut World,
+        dirty: &mut DirtySet,
+    ) -> usize {
+        if dirty.is_empty(DirtyDomain::Transform) && dirty.is_empty(DirtyDomain::Hierarchy) {
+            return 0;
+        }
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let updated = self.propagate_dirty_transforms_with_scratch(world, dirty, &mut scratch);
+        self.scratch = scratch;
+        updated
+    }
+
+    pub fn propagate_dirty_transforms_with_scratch(
+        &self,
+        world: &mut World,
+        dirty: &mut DirtySet,
+        scratch: &mut TransformScratch,
+    ) -> usize {
+        if dirty.is_empty(DirtyDomain::Transform) && dirty.is_empty(DirtyDomain::Hierarchy) {
+            return 0;
+        }
+
+        scratch.dirty_set.clear();
+        scratch.order.clear();
+        for entity in dirty.entities(DirtyDomain::Transform) {
+            if world.is_alive(entity) && scratch.dirty_set.insert(entity) {
+                scratch.order.push(entity);
+            }
+        }
+        for entity in dirty.entities(DirtyDomain::Hierarchy) {
+            if world.is_alive(entity) && scratch.dirty_set.insert(entity) {
+                scratch.order.push(entity);
+            }
+        }
+
+        scratch.roots.clear();
+        for &entity in &scratch.order {
+            let mut has_dirty_ancestor = false;
+            let mut cursor = self.parent_of(entity);
+            while let Some(parent) = cursor {
+                if !world.is_alive(parent) {
+                    break;
+                }
+                if scratch.dirty_set.contains(parent) {
+                    has_dirty_ancestor = true;
+                    break;
+                }
+                cursor = self.parent_of(parent);
+            }
+            if !has_dirty_ancestor {
+                scratch.roots.push(entity);
+            }
+        }
+        scratch.roots.sort_unstable_by_key(|e| e.to_bits().get());
+
+        scratch.stack.clear();
+        scratch.visited.clear();
+        scratch.order.clear();
+        for &root in scratch.roots.iter().rev() {
+            scratch.stack.push(root);
+        }
+        while let Some(current) = scratch.stack.pop() {
+            if !world.is_alive(current) || !scratch.visited.insert(current) {
+                continue;
+            }
+            scratch.order.push(current);
+            if let Some(children) = self.children.get(&current) {
+                for &child in children.iter().rev() {
+                    scratch.stack.push(child);
+                }
+            }
+        }
+
+        let mut updated = 0_usize;
+        for &entity in &scratch.order {
+            let Ok(local) = world.get::<Transform>(entity).map(|t| *t) else {
+                continue;
+            };
+            let parent_global = self
+                .parent_of(entity)
+                .filter(|&p| world.is_alive(p))
+                .and_then(|p| world.get::<GlobalTransform>(p).ok().map(|g| *g))
+                .unwrap_or(GlobalTransform::IDENTITY);
+            let global = parent_global.mul_transform(local);
+            if update_global_transform_in_place(world, entity, global) {
+                updated = updated.saturating_add(1);
+                dirty.mark(DirtyDomain::Render, entity);
+            }
+        }
+
+        dirty.clear_domain(DirtyDomain::Transform);
+        dirty.clear_domain(DirtyDomain::Hierarchy);
         updated
     }
 
@@ -645,28 +951,42 @@ pub fn despawn_recursive(
     Ok(to_despawn)
 }
 
-pub fn propagate_transforms(world: &mut World, mut dirty: Option<&mut DirtySet>) -> usize {
-    let all_with_transform = world.query_entities_sorted::<&Transform>();
-    let mut roots = Vec::new();
-    for entity in all_with_transform {
+pub fn propagate_transforms(world: &mut World, dirty: Option<&mut DirtySet>) -> usize {
+    let mut scratch = TransformScratch::new();
+    propagate_transforms_with_scratch(world, dirty, &mut scratch)
+}
+
+pub fn propagate_transforms_with_scratch(
+    world: &mut World,
+    mut dirty: Option<&mut DirtySet>,
+    scratch: &mut TransformScratch,
+) -> usize {
+    scratch.order.clear();
+    scratch
+        .order
+        .extend_from_slice(world.query_entities_cached::<&Transform>());
+    scratch.roots.clear();
+    for &entity in &scratch.order {
         let has_live_parent = world
             .get::<Parent>(entity)
             .ok()
             .is_some_and(|p| world.is_alive(p.0));
         if !has_live_parent {
-            roots.push(entity);
+            scratch.roots.push(entity);
         }
     }
 
     let mut updated = 0_usize;
-    let mut stack: Vec<(Entity, GlobalTransform)> = Vec::new();
-    for root in roots.into_iter().rev() {
-        stack.push((root, GlobalTransform::IDENTITY));
+    scratch.weighted_stack.clear();
+    for &root in scratch.roots.iter().rev() {
+        scratch
+            .weighted_stack
+            .push((root, GlobalTransform::IDENTITY));
     }
 
-    let mut visited = BTreeSet::new();
-    while let Some((entity, parent_global)) = stack.pop() {
-        if !visited.insert(entity) {
+    scratch.visited.clear();
+    while let Some((entity, parent_global)) = scratch.weighted_stack.pop() {
+        if !scratch.visited.insert(entity) {
             continue;
         }
         let local = match world.get::<Transform>(entity) {
@@ -674,12 +994,7 @@ pub fn propagate_transforms(world: &mut World, mut dirty: Option<&mut DirtySet>)
             Err(_) => continue,
         };
         let global = parent_global.mul_transform(local);
-        let changed = world
-            .get::<GlobalTransform>(entity)
-            .map(|existing| *existing != global)
-            .unwrap_or(true);
-        if changed {
-            let _ = world.insert_one(entity, global);
+        if update_global_transform_in_place(world, entity, global) {
             updated = updated.saturating_add(1);
             if let Some(ref mut dirty_set) = dirty {
                 dirty_set.mark(DirtyDomain::Render, entity);
@@ -687,9 +1002,8 @@ pub fn propagate_transforms(world: &mut World, mut dirty: Option<&mut DirtySet>)
         }
 
         if let Ok(children) = world.get::<Children>(entity) {
-            let child_list: Vec<Entity> = children.iter().collect();
-            for child in child_list.into_iter().rev() {
-                stack.push((child, global));
+            for child in children.iter().rev() {
+                scratch.weighted_stack.push((child, global));
             }
         }
     }
@@ -698,6 +1012,88 @@ pub fn propagate_transforms(world: &mut World, mut dirty: Option<&mut DirtySet>)
         dirty_set.clear_domain(DirtyDomain::Transform);
         dirty_set.clear_domain(DirtyDomain::Hierarchy);
     }
+    updated
+}
+
+pub fn propagate_dirty_transforms(
+    world: &mut World,
+    dirty: &mut DirtySet,
+    scratch: &mut TransformScratch,
+) -> usize {
+    if dirty.is_empty(DirtyDomain::Transform) && dirty.is_empty(DirtyDomain::Hierarchy) {
+        return 0;
+    }
+
+    scratch.dirty_set.clear();
+    scratch.order.clear();
+    for entity in dirty.entities(DirtyDomain::Transform) {
+        if world.is_alive(entity) && scratch.dirty_set.insert(entity) {
+            scratch.order.push(entity);
+        }
+    }
+    for entity in dirty.entities(DirtyDomain::Hierarchy) {
+        if world.is_alive(entity) && scratch.dirty_set.insert(entity) {
+            scratch.order.push(entity);
+        }
+    }
+
+    scratch.roots.clear();
+    for &entity in &scratch.order {
+        let mut has_dirty_ancestor = false;
+        let mut cursor = world.get::<Parent>(entity).ok().map(|p| p.0);
+        while let Some(parent) = cursor {
+            if !world.is_alive(parent) {
+                break;
+            }
+            if scratch.dirty_set.contains(parent) {
+                has_dirty_ancestor = true;
+                break;
+            }
+            cursor = world.get::<Parent>(parent).ok().map(|p| p.0);
+        }
+        if !has_dirty_ancestor {
+            scratch.roots.push(entity);
+        }
+    }
+    scratch.roots.sort_unstable_by_key(|e| e.to_bits().get());
+
+    scratch.weighted_stack.clear();
+    for &root in scratch.roots.iter().rev() {
+        let parent_global = world
+            .get::<Parent>(root)
+            .ok()
+            .map(|p| p.0)
+            .filter(|&p| world.is_alive(p))
+            .and_then(|p| world.get::<GlobalTransform>(p).ok().map(|g| *g))
+            .unwrap_or(GlobalTransform::IDENTITY);
+        scratch.weighted_stack.push((root, parent_global));
+    }
+
+    let mut updated = 0_usize;
+    scratch.visited.clear();
+    while let Some((entity, parent_global)) = scratch.weighted_stack.pop() {
+        if !scratch.visited.insert(entity) {
+            continue;
+        }
+        let local = match world.get::<Transform>(entity) {
+            Ok(t) => *t,
+            Err(_) => continue,
+        };
+        let global = parent_global.mul_transform(local);
+        if update_global_transform_in_place(world, entity, global) {
+            updated = updated.saturating_add(1);
+            dirty.mark(DirtyDomain::Render, entity);
+        }
+
+        if let Ok(children) = world.get::<Children>(entity) {
+            for child in children.iter().rev() {
+                scratch.weighted_stack.push((child, global));
+            }
+        }
+    }
+
+    dirty.clear_domain(DirtyDomain::Transform);
+    dirty.clear_domain(DirtyDomain::Hierarchy);
     updated
 }
 
@@ -813,5 +1209,91 @@ mod tests {
         assert_eq!(hierarchy.participant_name(), "core_entity_hierarchy");
         assert_eq!(hierarchy.state_hash(), baseline);
         assert_eq!(hierarchy.topological_order(), vec![a, b, c, d]);
+    }
+
+    #[test]
+    fn propagate_transforms_updates_in_place_without_invalidating_query_cache() {
+        let mut world = World::new();
+        let mut dirty = DirtySet::new();
+        let mut scratch = super::TransformScratch::new();
+
+        let root = world.spawn((Transform::from_xyz(1.0, 0.0, 0.0),));
+        let mid = world.spawn((Transform::from_xyz(2.0, 0.0, 0.0),));
+        let leaf = world.spawn((Transform::from_xyz(3.0, 0.0, 0.0),));
+        set_parent(&mut world, mid, root, Some(&mut dirty)).expect("mid -> root");
+        set_parent(&mut world, leaf, mid, Some(&mut dirty)).expect("leaf -> mid");
+
+        let first = super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
+        assert_eq!(first, 3);
+
+        // Warm query cache and record structural epoch.
+        let _ = world.query_entities_cached::<&Transform>();
+        let epoch_after_init = world.structural_epoch();
+        let misses_after_init = world.query_cache().stats().misses;
+
+        if let Ok(mut tf) = world.get_mut::<Transform>(root) {
+            tf.translation.x = 10.0;
+        }
+        let second = super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
+        assert_eq!(second, 3);
+        assert_eq!(world.structural_epoch(), epoch_after_init);
+        assert_eq!(world.query_cache().stats().misses, misses_after_init);
+        assert_eq!(
+            world.get::<GlobalTransform>(leaf).expect("leaf global").translation(),
+            Vec3::new(15.0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn propagate_dirty_transforms_updates_only_dirty_subtrees_for_world_and_hierarchy() {
+        let mut world = World::new();
+        let mut dirty = DirtySet::new();
+        let mut scratch = super::TransformScratch::new();
+
+        let a_root = world.spawn((Transform::from_xyz(1.0, 0.0, 0.0),));
+        let a_child = world.spawn((Transform::from_xyz(2.0, 0.0, 0.0),));
+        let b_root = world.spawn((Transform::from_xyz(5.0, 0.0, 0.0),));
+        let b_child = world.spawn((Transform::from_xyz(6.0, 0.0, 0.0),));
+        set_parent(&mut world, a_child, a_root, Some(&mut dirty)).expect("a_child -> a_root");
+        set_parent(&mut world, b_child, b_root, Some(&mut dirty)).expect("b_child -> b_root");
+
+        let _ = super::propagate_transforms_with_scratch(&mut world, Some(&mut dirty), &mut scratch);
+        dirty.clear_domain(DirtyDomain::Render);
+
+        // No dirty transforms -> fast-path zero updates.
+        assert_eq!(super::propagate_dirty_transforms(&mut world, &mut dirty, &mut scratch), 0);
+
+        if let Ok(mut tf) = world.get_mut::<Transform>(a_root) {
+            tf.translation.x = 20.0;
+        }
+        dirty.mark(DirtyDomain::Transform, a_root);
+        dirty.mark(DirtyDomain::Transform, a_child);
+
+        let updated = super::propagate_dirty_transforms(&mut world, &mut dirty, &mut scratch);
+        assert_eq!(updated, 2);
+        assert_eq!(
+            world.get::<GlobalTransform>(a_child).expect("a_child").translation(),
+            Vec3::new(22.0, 0.0, 0.0)
+        );
+        assert!(dirty.is_dirty(DirtyDomain::Render, a_child));
+        assert!(!dirty.is_dirty(DirtyDomain::Render, b_child));
+
+        // Verify EntityHierarchy cached & dirty propagation.
+        let mut hierarchy = EntityHierarchy::new();
+        hierarchy.set_parent(a_child, a_root).expect("h a");
+        hierarchy.set_parent(b_child, b_root).expect("h b");
+        let _ = hierarchy.propagate_transforms_cached(&mut world, None);
+        dirty.clear_all();
+
+        if let Ok(mut tf) = world.get_mut::<Transform>(b_root) {
+            tf.translation.y = 7.0;
+        }
+        dirty.mark(DirtyDomain::Transform, b_root);
+        let h_updated = hierarchy.propagate_dirty_transforms(&mut world, &mut dirty);
+        assert_eq!(h_updated, 2);
+        assert_eq!(
+            world.get::<GlobalTransform>(b_child).expect("b_child").translation(),
+            Vec3::new(11.0, 7.0, 0.0)
+        );
     }
 }

@@ -930,11 +930,16 @@ impl EventRegistry {
             .unwrap_or_else(|| unreachable!("event bus type mismatch for exact TypeId key"))
     }
 
+    pub fn read_iter<T: Send + Sync + 'static>(&self) -> impl DoubleEndedIterator<Item = &T> + '_ {
+        let (prev, curr) = self
+            .bus::<T>()
+            .map_or((&[][..], &[][..]), |bus| (bus.previous_slice(), bus.as_slice()));
+        prev.iter().chain(curr.iter())
+    }
+
     #[must_use]
     pub fn read<T: Send + Sync + 'static>(&self) -> Vec<&T> {
-        self.bus::<T>()
-            .map(|bus| bus.read().collect())
-            .unwrap_or_default()
+        self.read_iter::<T>().collect()
     }
 
     #[must_use]
@@ -1202,5 +1207,24 @@ mod tests {
         assert_eq!(i32_bus.next_sequence(), 0);
         assert_eq!(i32_bus.swap_count(), 0);
         assert_eq!(reg.state_hash(), pre_pie_hash);
+    }
+
+    #[test]
+    fn event_registry_read_iter_matches_read_without_allocation() {
+        let mut registry = EventRegistry::new();
+        assert_eq!(registry.read_iter::<u32>().count(), 0);
+
+        registry.send(10_u32);
+        registry.send(20_u32);
+        registry.swap_all();
+        registry.send(30_u32);
+
+        let from_iter: Vec<u32> = registry.read_iter::<u32>().copied().collect();
+        let from_read: Vec<u32> = registry.read::<u32>().into_iter().copied().collect();
+        assert_eq!(from_iter, vec![10, 20, 30]);
+        assert_eq!(from_iter, from_read);
+
+        let rev: Vec<u32> = registry.read_iter::<u32>().rev().copied().collect();
+        assert_eq!(rev, vec![30, 20, 10]);
     }
 }

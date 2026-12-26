@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::math::{Vec2, Vec3};
 
 #[inline]
@@ -17,6 +15,29 @@ fn aabb_contains_3d(pos: Vec3, min: Vec3, max: Vec3) -> bool {
         && pos.z <= max.z
 }
 
+#[inline]
+fn hash_cell_2d(gx: i32, gy: i32) -> usize {
+    let x = u64::from(gx as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let y = u64::from(gy as u32).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let mut h = x ^ y.rotate_left(32);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 27;
+    h as usize
+}
+
+#[inline]
+fn hash_cell_3d(gx: i32, gy: i32, gz: i32) -> usize {
+    let x = u64::from(gx as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let y = u64::from(gy as u32).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let z = u64::from(gz as u32).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let mut h = x ^ y.rotate_left(21) ^ z.rotate_left(42);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 27;
+    h as usize
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CircleBody {
     pub id: u64,
@@ -24,11 +45,30 @@ pub struct CircleBody {
     pub radius: f32,
 }
 
+#[derive(Debug, Clone)]
+struct BucketSlot2D {
+    key: (i32, i32),
+    stamp: u32,
+    items: Vec<(u64, Vec2)>,
+}
+
+impl Default for BucketSlot2D {
+    fn default() -> Self {
+        Self {
+            key: (0, 0),
+            stamp: 0,
+            items: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct SpatialHashGrid {
     cell_size: f32,
     inv_cell_size: f32,
-    buckets: BTreeMap<(i32, i32), Vec<(u64, Vec2)>>,
+    slots: Vec<BucketSlot2D>,
+    active_slots: Vec<usize>,
+    generation: u32,
     separation_offsets: Vec<Vec2>,
 }
 
@@ -45,7 +85,9 @@ impl SpatialHashGrid {
         Self {
             cell_size: safe_size,
             inv_cell_size: safe_size.recip(),
-            buckets: BTreeMap::new(),
+            slots: Vec::new(),
+            active_slots: Vec::new(),
+            generation: 1,
             separation_offsets: Vec::new(),
         }
     }
@@ -57,38 +99,118 @@ impl SpatialHashGrid {
 
     #[must_use]
     pub fn bucket_count(&self) -> usize {
-        self.buckets.len()
+        self.active_slots.len()
     }
 
     pub fn clear(&mut self) {
-        self.buckets.retain(|_, bucket| {
-            if bucket.is_empty() {
-                false
-            } else {
-                bucket.clear();
-                true
+        self.active_slots.clear();
+        if self.generation == u32::MAX {
+            for slot in &mut self.slots {
+                slot.stamp = 0;
             }
-        });
+            self.generation = 1;
+        } else {
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     pub fn prune_empty_buckets(&mut self) {
-        self.buckets.retain(|_, bucket| !bucket.is_empty());
+        if self.active_slots.is_empty() {
+            self.slots.clear();
+            self.slots.shrink_to_fit();
+            return;
+        }
+        let gen_id = self.generation;
+        for slot in &mut self.slots {
+            if slot.stamp != gen_id && slot.items.capacity() > 0 {
+                slot.items = Vec::new();
+            }
+        }
+    }
+
+    fn grow(&mut self) {
+        let new_cap = if self.slots.is_empty() {
+            64
+        } else {
+            self.slots.len() * 2
+        };
+        let mut new_slots = vec![BucketSlot2D::default(); new_cap];
+        let mask = new_cap - 1;
+        let gen_id = self.generation;
+        for slot_idx in &mut self.active_slots {
+            let old_slot = &mut self.slots[*slot_idx];
+            let key = old_slot.key;
+            let items = std::mem::take(&mut old_slot.items);
+            let mut pos = hash_cell_2d(key.0, key.1) & mask;
+            while new_slots[pos].stamp == gen_id {
+                pos = (pos + 1) & mask;
+            }
+            new_slots[pos].key = key;
+            new_slots[pos].stamp = gen_id;
+            new_slots[pos].items = items;
+            *slot_idx = pos;
+        }
+        self.slots = new_slots;
+    }
+
+    #[inline]
+    fn get_bucket(&self, key: (i32, i32)) -> Option<&[(u64, Vec2)]> {
+        if self.active_slots.is_empty() || self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let gen_id = self.generation;
+        let mut pos = hash_cell_2d(key.0, key.1) & mask;
+        loop {
+            let slot = &self.slots[pos];
+            if slot.stamp != gen_id {
+                return None;
+            }
+            if slot.key == key {
+                return Some(slot.items.as_slice());
+            }
+            pos = (pos + 1) & mask;
+        }
     }
 
     pub fn insert(&mut self, id: u64, position: Vec2) {
         let key = self.cell_key(position);
-        self.buckets.entry(key).or_default().push((id, position));
+        if self.slots.is_empty() || (self.active_slots.len() + 1) * 2 > self.slots.len() {
+            self.grow();
+        }
+        let mask = self.slots.len() - 1;
+        let gen_id = self.generation;
+        let mut pos = hash_cell_2d(key.0, key.1) & mask;
+        loop {
+            let slot = &mut self.slots[pos];
+            if slot.stamp != gen_id {
+                slot.key = key;
+                slot.stamp = gen_id;
+                slot.items.clear();
+                slot.items.push((id, position));
+                self.active_slots.push(pos);
+                return;
+            }
+            if slot.key == key {
+                slot.items.push((id, position));
+                return;
+            }
+            pos = (pos + 1) & mask;
+        }
     }
 
     pub fn query_radius(&self, center: Vec2, radius: f32, out: &mut Vec<u64>) {
         out.clear();
+        if self.active_slots.is_empty() {
+            return;
+        }
         let safe_radius = radius.max(0.0);
         let min_key = self.cell_key(Vec2::new(center.x - safe_radius, center.y - safe_radius));
         let max_key = self.cell_key(Vec2::new(center.x + safe_radius, center.y + safe_radius));
 
         for gx in min_key.0..=max_key.0 {
             for gy in min_key.1..=max_key.1 {
-                if let Some(bucket) = self.buckets.get(&(gx, gy)) {
+                if let Some(bucket) = self.get_bucket((gx, gy)) {
                     out.extend(bucket.iter().map(|&(id, _)| id));
                 }
             }
@@ -97,7 +219,11 @@ impl SpatialHashGrid {
 
     pub fn query_radius_into(&self, center: Vec2, radius: f32, out: &mut Vec<u64>) {
         out.clear();
-        if self.buckets.is_empty() || !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+        if self.active_slots.is_empty()
+            || !center.is_finite()
+            || !radius.is_finite()
+            || radius < 0.0
+        {
             return;
         }
         let radius_sq = radius * radius;
@@ -112,9 +238,9 @@ impl SpatialHashGrid {
 
         let span_x = i64::from(max_key.0) - i64::from(min_key.0) + 1;
         let span_y = i64::from(max_key.1) - i64::from(min_key.1) + 1;
-        if span_x.saturating_mul(span_y) > self.buckets.len() as i64 {
-            for bucket in self.buckets.values() {
-                for &(id, pos) in bucket {
+        if span_x.saturating_mul(span_y) > self.active_slots.len() as i64 {
+            for &slot_idx in &self.active_slots {
+                for &(id, pos) in &self.slots[slot_idx].items {
                     if pos.distance_squared(center) <= radius_sq {
                         out.push(id);
                     }
@@ -123,7 +249,7 @@ impl SpatialHashGrid {
         } else {
             for gx in min_key.0..=max_key.0 {
                 for gy in min_key.1..=max_key.1 {
-                    if let Some(bucket) = self.buckets.get(&(gx, gy)) {
+                    if let Some(bucket) = self.get_bucket((gx, gy)) {
                         for &(id, pos) in bucket {
                             if pos.distance_squared(center) <= radius_sq {
                                 out.push(id);
@@ -140,7 +266,7 @@ impl SpatialHashGrid {
 
     pub fn query_aabb_into(&self, min: Vec2, max: Vec2, out: &mut Vec<u64>) {
         out.clear();
-        if self.buckets.is_empty()
+        if self.active_slots.is_empty()
             || !min.is_finite()
             || !max.is_finite()
             || min.x > max.x
@@ -153,9 +279,9 @@ impl SpatialHashGrid {
 
         let span_x = i64::from(max_key.0) - i64::from(min_key.0) + 1;
         let span_y = i64::from(max_key.1) - i64::from(min_key.1) + 1;
-        if span_x.saturating_mul(span_y) > self.buckets.len() as i64 {
-            for bucket in self.buckets.values() {
-                for &(id, pos) in bucket {
+        if span_x.saturating_mul(span_y) > self.active_slots.len() as i64 {
+            for &slot_idx in &self.active_slots {
+                for &(id, pos) in &self.slots[slot_idx].items {
                     if aabb_contains_2d(pos, min, max) {
                         out.push(id);
                     }
@@ -164,7 +290,7 @@ impl SpatialHashGrid {
         } else {
             for gx in min_key.0..=max_key.0 {
                 for gy in min_key.1..=max_key.1 {
-                    if let Some(bucket) = self.buckets.get(&(gx, gy)) {
+                    if let Some(bucket) = self.get_bucket((gx, gy)) {
                         for &(id, pos) in bucket {
                             if aabb_contains_2d(pos, min, max) {
                                 out.push(id);
@@ -186,11 +312,30 @@ impl SpatialHashGrid {
     }
 }
 
+#[derive(Debug, Clone)]
+struct BucketSlot3D {
+    key: (i32, i32, i32),
+    stamp: u32,
+    items: Vec<(u64, Vec3)>,
+}
+
+impl Default for BucketSlot3D {
+    fn default() -> Self {
+        Self {
+            key: (0, 0, 0),
+            stamp: 0,
+            items: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct SpatialHashGrid3D {
     cell_size: f32,
     inv_cell_size: f32,
-    buckets: BTreeMap<(i32, i32, i32), Vec<(u64, Vec3)>>,
+    slots: Vec<BucketSlot3D>,
+    active_slots: Vec<usize>,
+    generation: u32,
 }
 
 impl SpatialHashGrid3D {
@@ -204,7 +349,9 @@ impl SpatialHashGrid3D {
         Self {
             cell_size: safe_size,
             inv_cell_size: safe_size.recip(),
-            buckets: BTreeMap::new(),
+            slots: Vec::new(),
+            active_slots: Vec::new(),
+            generation: 1,
         }
     }
 
@@ -215,31 +362,111 @@ impl SpatialHashGrid3D {
 
     #[must_use]
     pub fn bucket_count(&self) -> usize {
-        self.buckets.len()
+        self.active_slots.len()
     }
 
     pub fn clear(&mut self) {
-        self.buckets.retain(|_, bucket| {
-            if bucket.is_empty() {
-                false
-            } else {
-                bucket.clear();
-                true
+        self.active_slots.clear();
+        if self.generation == u32::MAX {
+            for slot in &mut self.slots {
+                slot.stamp = 0;
             }
-        });
+            self.generation = 1;
+        } else {
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     pub fn prune_empty_buckets(&mut self) {
-        self.buckets.retain(|_, bucket| !bucket.is_empty());
+        if self.active_slots.is_empty() {
+            self.slots.clear();
+            self.slots.shrink_to_fit();
+            return;
+        }
+        let gen_id = self.generation;
+        for slot in &mut self.slots {
+            if slot.stamp != gen_id && slot.items.capacity() > 0 {
+                slot.items = Vec::new();
+            }
+        }
+    }
+
+    fn grow(&mut self) {
+        let new_cap = if self.slots.is_empty() {
+            64
+        } else {
+            self.slots.len() * 2
+        };
+        let mut new_slots = vec![BucketSlot3D::default(); new_cap];
+        let mask = new_cap - 1;
+        let gen_id = self.generation;
+        for slot_idx in &mut self.active_slots {
+            let old_slot = &mut self.slots[*slot_idx];
+            let key = old_slot.key;
+            let items = std::mem::take(&mut old_slot.items);
+            let mut pos = hash_cell_3d(key.0, key.1, key.2) & mask;
+            while new_slots[pos].stamp == gen_id {
+                pos = (pos + 1) & mask;
+            }
+            new_slots[pos].key = key;
+            new_slots[pos].stamp = gen_id;
+            new_slots[pos].items = items;
+            *slot_idx = pos;
+        }
+        self.slots = new_slots;
+    }
+
+    #[inline]
+    fn get_bucket(&self, key: (i32, i32, i32)) -> Option<&[(u64, Vec3)]> {
+        if self.active_slots.is_empty() || self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let gen_id = self.generation;
+        let mut pos = hash_cell_3d(key.0, key.1, key.2) & mask;
+        loop {
+            let slot = &self.slots[pos];
+            if slot.stamp != gen_id {
+                return None;
+            }
+            if slot.key == key {
+                return Some(slot.items.as_slice());
+            }
+            pos = (pos + 1) & mask;
+        }
     }
 
     pub fn insert(&mut self, id: u64, position: Vec3) {
         let key = self.cell_key(position);
-        self.buckets.entry(key).or_default().push((id, position));
+        if self.slots.is_empty() || (self.active_slots.len() + 1) * 2 > self.slots.len() {
+            self.grow();
+        }
+        let mask = self.slots.len() - 1;
+        let gen_id = self.generation;
+        let mut pos = hash_cell_3d(key.0, key.1, key.2) & mask;
+        loop {
+            let slot = &mut self.slots[pos];
+            if slot.stamp != gen_id {
+                slot.key = key;
+                slot.stamp = gen_id;
+                slot.items.clear();
+                slot.items.push((id, position));
+                self.active_slots.push(pos);
+                return;
+            }
+            if slot.key == key {
+                slot.items.push((id, position));
+                return;
+            }
+            pos = (pos + 1) & mask;
+        }
     }
 
     pub fn query_sphere(&self, center: Vec3, radius: f32, out: &mut Vec<u64>) {
         out.clear();
+        if self.active_slots.is_empty() {
+            return;
+        }
         let safe_radius = radius.max(0.0);
         let min_key = self.cell_key(Vec3::new(
             center.x - safe_radius,
@@ -255,7 +482,7 @@ impl SpatialHashGrid3D {
         for gx in min_key.0..=max_key.0 {
             for gy in min_key.1..=max_key.1 {
                 for gz in min_key.2..=max_key.2 {
-                    if let Some(bucket) = self.buckets.get(&(gx, gy, gz)) {
+                    if let Some(bucket) = self.get_bucket((gx, gy, gz)) {
                         out.extend(bucket.iter().map(|&(id, _)| id));
                     }
                 }
@@ -265,7 +492,11 @@ impl SpatialHashGrid3D {
 
     pub fn query_radius_into(&self, center: Vec3, radius: f32, out: &mut Vec<u64>) {
         out.clear();
-        if self.buckets.is_empty() || !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+        if self.active_slots.is_empty()
+            || !center.is_finite()
+            || !radius.is_finite()
+            || radius < 0.0
+        {
             return;
         }
         let radius_sq = radius * radius;
@@ -283,9 +514,9 @@ impl SpatialHashGrid3D {
         let span_x = i64::from(max_key.0) - i64::from(min_key.0) + 1;
         let span_y = i64::from(max_key.1) - i64::from(min_key.1) + 1;
         let span_z = i64::from(max_key.2) - i64::from(min_key.2) + 1;
-        if span_x.saturating_mul(span_y).saturating_mul(span_z) > self.buckets.len() as i64 {
-            for bucket in self.buckets.values() {
-                for &(id, pos) in bucket {
+        if span_x.saturating_mul(span_y).saturating_mul(span_z) > self.active_slots.len() as i64 {
+            for &slot_idx in &self.active_slots {
+                for &(id, pos) in &self.slots[slot_idx].items {
                     if pos.distance_squared(center) <= radius_sq {
                         out.push(id);
                     }
@@ -295,7 +526,7 @@ impl SpatialHashGrid3D {
             for gx in min_key.0..=max_key.0 {
                 for gy in min_key.1..=max_key.1 {
                     for gz in min_key.2..=max_key.2 {
-                        if let Some(bucket) = self.buckets.get(&(gx, gy, gz)) {
+                        if let Some(bucket) = self.get_bucket((gx, gy, gz)) {
                             for &(id, pos) in bucket {
                                 if pos.distance_squared(center) <= radius_sq {
                                     out.push(id);
@@ -313,7 +544,7 @@ impl SpatialHashGrid3D {
 
     pub fn query_aabb_into(&self, min: Vec3, max: Vec3, out: &mut Vec<u64>) {
         out.clear();
-        if self.buckets.is_empty()
+        if self.active_slots.is_empty()
             || !min.is_finite()
             || !max.is_finite()
             || min.x > max.x
@@ -328,9 +559,9 @@ impl SpatialHashGrid3D {
         let span_x = i64::from(max_key.0) - i64::from(min_key.0) + 1;
         let span_y = i64::from(max_key.1) - i64::from(min_key.1) + 1;
         let span_z = i64::from(max_key.2) - i64::from(min_key.2) + 1;
-        if span_x.saturating_mul(span_y).saturating_mul(span_z) > self.buckets.len() as i64 {
-            for bucket in self.buckets.values() {
-                for &(id, pos) in bucket {
+        if span_x.saturating_mul(span_y).saturating_mul(span_z) > self.active_slots.len() as i64 {
+            for &slot_idx in &self.active_slots {
+                for &(id, pos) in &self.slots[slot_idx].items {
                     if aabb_contains_3d(pos, min, max) {
                         out.push(id);
                     }
@@ -340,7 +571,7 @@ impl SpatialHashGrid3D {
             for gx in min_key.0..=max_key.0 {
                 for gy in min_key.1..=max_key.1 {
                     for gz in min_key.2..=max_key.2 {
-                        if let Some(bucket) = self.buckets.get(&(gx, gy, gz)) {
+                        if let Some(bucket) = self.get_bucket((gx, gy, gz)) {
                             for &(id, pos) in bucket {
                                 if aabb_contains_3d(pos, min, max) {
                                     out.push(id);
@@ -630,5 +861,61 @@ mod tests {
             0.8,
         );
         assert_eq!(bodies, bodies_b);
+    }
+
+    #[test]
+    fn flat_spatial_grids_handle_rehash_negative_coords_and_exact_queries() {
+        let mut grid2d = SpatialHashGrid::new(2.0);
+        let mut points2d = Vec::new();
+        for idx in 0..320_i32 {
+            let x = ((idx % 20) - 10) as f32 * 1.3;
+            let y = ((idx / 20) - 8) as f32 * 1.3;
+            points2d.push((idx as u64, Vec2::new(x, y)));
+        }
+
+        let mut out = Vec::new();
+        for _frame in 0..5 {
+            grid2d.clear();
+            assert_eq!(grid2d.bucket_count(), 0);
+            for &(id, pos) in &points2d {
+                grid2d.insert(id, pos);
+            }
+            let center = Vec2::new(-3.2, 2.4);
+            let radius = 4.5;
+            grid2d.query_radius_into(center, radius, &mut out);
+            let mut expected: Vec<u64> = points2d
+                .iter()
+                .filter(|&&(_, pos)| pos.distance_squared(center) <= radius * radius)
+                .map(|&(id, _)| id)
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(out, expected);
+        }
+
+        let mut grid3d = SpatialHashGrid3D::new(2.0);
+        let mut points3d = Vec::new();
+        for idx in 0..216_i32 {
+            let x = ((idx % 6) - 3) as f32 * 1.4;
+            let y = (((idx / 6) % 6) - 3) as f32 * 1.4;
+            let z = ((idx / 36) - 3) as f32 * 1.4;
+            points3d.push((idx as u64, Vec3::new(x, y, z)));
+        }
+        for _frame in 0..3 {
+            grid3d.clear();
+            assert_eq!(grid3d.bucket_count(), 0);
+            for &(id, pos) in &points3d {
+                grid3d.insert(id, pos);
+            }
+            let center = Vec3::new(-0.5, 0.7, -1.1);
+            let radius = 3.2;
+            grid3d.query_radius_into(center, radius, &mut out);
+            let mut expected: Vec<u64> = points3d
+                .iter()
+                .filter(|&&(_, pos)| pos.distance_squared(center) <= radius * radius)
+                .map(|&(id, _)| id)
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(out, expected);
+        }
     }
 }
