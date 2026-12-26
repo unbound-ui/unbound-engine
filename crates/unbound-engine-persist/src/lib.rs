@@ -20,9 +20,10 @@ pub mod storage;
 pub mod value_bridge;
 
 pub use audit::{
-    BatchMigrationAuditReport, SlotAuditEntry, SlotAuditStatus, SlotDryRunSummary,
-    audit_envelopes_dry_run, audit_slot_directory, audit_slot_directory_as,
-    audit_slot_directory_with_codec,
+    BatchMigrationAuditReport, IndexAuditReport, IndexAuditStatus, IndexedMigrationAuditReport,
+    SlotAuditEntry, SlotAuditStatus, SlotDryRunSummary, audit_envelopes_dry_run,
+    audit_index_consistency, audit_slot_directory, audit_slot_directory_as,
+    audit_slot_directory_with_codec, audit_slot_directory_with_index,
 };
 pub use canonical_ron::{
     CANONICAL_RON_INDENT, CANONICAL_RON_NEWLINE, CanonicalRonDocument, canonical_pretty_config,
@@ -63,7 +64,8 @@ pub use index::{
     DEFAULT_DEVICE_ID, IndexLoadOutcome, IndexLoadSource, IndexSlotHealth,
     SAVE_INDEX_BACKUP_FILE_NAME, SAVE_INDEX_FILE_NAME, SAVE_INDEX_SCHEMA_VERSION,
     SaveIndexDocument, SaveSlotIndexEntry, index_backup_path_for, index_path_for,
-    is_index_in_sync_with_disk, read_index_with_backup, write_index_atomic,
+    is_index_in_sync_with_disk, read_index_with_backup, rebuild_index_from_disk,
+    rebuild_index_from_disk_with_device, write_index_atomic,
 };
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
@@ -73,9 +75,11 @@ pub use prefab_override::{
     OverrideOperation, OverrideTargetPath, PrefabOverrideEntry, PrefabOverridePatch,
 };
 pub use save::{
-    LoadedSave, MigrationChainDiagnostic, MigrationDiagnosticKind, MigrationOutcome, MigrationPlan,
-    MigrationRegistry, MigrationReport, MigrationStepReport, MigrationValidationReport, SaveCodec,
-    SaveData, SchemaMigrator, SubSchemaBundle, SubSchemaPolicy, VersionedSubPayload,
+    BatchTransactionalMigrationReport, LoadedSave, MigrationChainDiagnostic,
+    MigrationDiagnosticKind, MigrationOutcome, MigrationPlan, MigrationRegistry, MigrationReport,
+    MigrationStepReport, MigrationValidationReport, SaveCodec, SaveData, SchemaMigrator,
+    SubSchemaBundle, SubSchemaPolicy, TransactionalSaveMigrator, VersionedSubPayload,
+    list_pre_migrate_archives,
 };
 pub use scene::{
     ComponentData, ComponentOverride, FieldOverride, MAX_PREFAB_INHERITANCE_DEPTH, NodeOverride,
@@ -101,10 +105,11 @@ pub use scene_streaming::{
 pub use slot_manager::{
     AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, MAX_MIGRATION_ARCHIVES_PER_SLOT,
     MAX_QUARANTINE_FILES, MIGRATIONS_ARCHIVE_DIR_NAME, QUARANTINE_DIR_NAME,
-    QuarantineDiagnosticRecord, SLOT_KIND_TAG, SLOT_LOGICAL_VERSION_TAG, SLOT_MIGRATED_FROM_TAG,
-    SLOT_MIGRATION_PATH_TAG, SaveSlotKind, SaveSlotManager, SaveSlotMeta, SlotHealReport,
-    SlotHealth, SlotLoadSelfHealOutcome, SlotRecoveryAdvice, SlotSelfHealAction, SlotSelfHealEvent,
-    SlotVerificationEntry, SlotVerificationSummary, TransactionalMigrationReport,
+    QuarantineDiagnosticRecord, SLOT_ACTIVE_MODS_DIGEST_TAG, SLOT_KIND_TAG,
+    SLOT_LOGICAL_VERSION_TAG, SLOT_MIGRATED_FROM_TAG, SLOT_MIGRATION_PATH_TAG, SaveSlotKind,
+    SaveSlotManager, SaveSlotMeta, SlotHealReport, SlotHealth, SlotLoadSelfHealOutcome,
+    SlotRecoveryAdvice, SlotSelfHealAction, SlotSelfHealEvent, SlotVerificationEntry,
+    SlotVerificationSummary, TransactionalMigrationReport,
 };
 pub use storage::{
     AppStoragePaths, AtomicWriteReport, BACKUP_FILE_SUFFIX, DEFAULT_DIR_LOCK_MAX_ATTEMPTS,

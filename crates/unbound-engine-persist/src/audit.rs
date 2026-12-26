@@ -11,6 +11,7 @@ use crate::envelope::{
     compute_content_digest, compute_content_digest_hex, verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
+use crate::index::{IndexLoadSource, is_index_in_sync_with_disk, read_index_with_backup};
 use crate::save::{MigrationReport, SaveCodec, SchemaMigrator};
 use crate::storage::{
     BACKUP_FILE_SUFFIX, PRIMARY_BACKUP_FILE_SUFFIX, ReadSource, SECONDARY_BACKUP_FILE_SUFFIX,
@@ -167,6 +168,73 @@ where
 {
     let migrator = codec.migrator();
     audit_slot_directory_as::<T>(root, &migrator)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IndexAuditStatus {
+    HealthyInSync,
+    RecoveredFromBackup,
+    Drifted { reason: String },
+    MissingOrCorrupted { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndexAuditReport {
+    pub status: IndexAuditStatus,
+    pub indexed_slot_count: usize,
+    pub index_digest_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndexedMigrationAuditReport {
+    pub migration_audit: BatchMigrationAuditReport,
+    pub index_audit: IndexAuditReport,
+}
+
+pub fn audit_index_consistency(root: &Path) -> PersistResult<IndexAuditReport> {
+    match read_index_with_backup(root) {
+        Ok((doc, source)) => {
+            let in_sync = is_index_in_sync_with_disk(root, &doc)?;
+            let status = if !in_sync {
+                IndexAuditStatus::Drifted {
+                    reason: String::from("on-disk slots drifted from index.ron"),
+                }
+            } else if source == IndexLoadSource::BackupIndex {
+                IndexAuditStatus::RecoveredFromBackup
+            } else {
+                IndexAuditStatus::HealthyInSync
+            };
+            Ok(IndexAuditReport {
+                status,
+                indexed_slot_count: doc.slots.len(),
+                index_digest_hex: Some(doc.index_digest_hex),
+            })
+        }
+        Err(err) => Ok(IndexAuditReport {
+            status: IndexAuditStatus::MissingOrCorrupted {
+                reason: err.to_string(),
+            },
+            indexed_slot_count: 0,
+            index_digest_hex: None,
+        }),
+    }
+}
+
+pub fn audit_slot_directory_with_index<T>(
+    root: &Path,
+    codec: &SaveCodec<T>,
+) -> PersistResult<IndexedMigrationAuditReport>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let migration_audit = audit_slot_directory_with_codec(root, codec)?;
+    let index_audit = audit_index_consistency(root)?;
+    Ok(IndexedMigrationAuditReport {
+        migration_audit,
+        index_audit,
+    })
 }
 
 pub fn audit_envelopes_dry_run(
