@@ -1,6 +1,7 @@
 use crate::determinism::{det_cos, det_sqrt};
 use crate::types::{
-    ColliderShape, OverlapHit, QueryFilterConfig, RaycastHit, SurfaceProbeHit, SweepHit,
+    CapsuleCastQuery, ColliderShape, ContinuousSweepConfig, OverlapHit, QueryFilterConfig,
+    RaycastHit, SurfaceProbeHit, SweepHit, SweptMotionOutcome,
 };
 use crate::world::PhysicsWorld;
 use glam::{Quat, Vec3};
@@ -158,8 +159,8 @@ impl<'a> SpatialQueryHelper<'a> {
         self.world.sweep_capsule(
             origin,
             rotation,
-            radius,
             half_height,
+            radius,
             direction,
             max_distance,
             filter,
@@ -184,10 +185,57 @@ impl<'a> SpatialQueryHelper<'a> {
         self.world.sweep_capsule_all(
             origin,
             rotation,
-            radius,
             half_height,
+            radius,
             direction,
             max_distance,
+            filter,
+        )
+    }
+
+    #[must_use]
+    pub fn cast_capsule_query(&self, query: &CapsuleCastQuery) -> Option<SweepHit> {
+        self.world.capsule_cast_query(query)
+    }
+
+    #[must_use]
+    pub fn advance_swept_sphere(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        velocity: Vec3,
+        dt: f32,
+        config: &ContinuousSweepConfig,
+        filter: &QueryFilterConfig,
+    ) -> SweptMotionOutcome {
+        self.world
+            .advance_swept_sphere(origin, radius, velocity, dt, config, filter)
+    }
+
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "capsule swept motion requires explicit origin, orientation, dimensions, velocity, dt, config, and filter"
+    )]
+    pub fn advance_swept_capsule(
+        &self,
+        origin: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        velocity: Vec3,
+        dt: f32,
+        config: &ContinuousSweepConfig,
+        filter: &QueryFilterConfig,
+    ) -> SweptMotionOutcome {
+        self.world.advance_swept_capsule(
+            origin,
+            rotation,
+            half_height,
+            radius,
+            velocity,
+            dt,
+            config,
             filter,
         )
     }
@@ -265,7 +313,7 @@ impl<'a> SpatialQueryHelper<'a> {
         filter: &QueryFilterConfig,
     ) -> Vec<OverlapHit> {
         self.world
-            .overlap_capsule(center, rotation, radius, half_height, filter)
+            .overlap_capsule(center, rotation, half_height, radius, filter)
     }
 
     #[must_use]
