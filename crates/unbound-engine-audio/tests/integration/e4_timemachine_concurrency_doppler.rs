@@ -42,15 +42,15 @@ fn spatial_req(
         ))
         .with_priority_group(group)
         .with_voice_priority(priority)
-        .with_duration_override(duration_secs)
+        .with_duration_secs(duration_secs)
 }
 
 fn apply_t1_to_t2_sequence(service: &mut AudioService) {
-    service.set_listener(AudioListenerState::new(
-        Vec3::new(4.0, 0.0, 0.0),
-        Vec3::NEG_Z,
-        Vec3::Y,
-    ));
+    service.set_listener(AudioListenerState {
+        position: Vec3::new(4.0, 0.0, 0.0),
+        forward: Vec3::NEG_Z,
+        up: Vec3::Y,
+    });
     service.advance_sim_tick(22);
 
     let req = AudioPlayRequest::procedural("shot_mid", AudioBus::WorldSfx, e4_patch("shot", 1.5))
@@ -61,16 +61,21 @@ fn apply_t1_to_t2_sequence(service: &mut AudioService) {
             AttenuationCurve::Logarithmic,
         ))
         .with_source_velocity(Vec3::new(-25.0, 0.0, 0.0))
-        .with_occlusion(AudioOcclusionParams::new(0.45))
+        .with_occlusion(AudioOcclusionParams {
+            occlusion: 0.45,
+            ..AudioOcclusionParams::clear()
+        })
         .with_priority_group("combat_pool")
         .with_voice_priority(20)
-        .with_duration_override(1.5);
+        .with_duration_secs(1.5);
     let outcome = service.play(req, 22).expect("mid play should succeed");
     assert!(outcome.handle().is_some());
 
-    assert!(service.trigger_bus_ducking(BusDuckingPreset::CombatImpact.name(), Some(0.25)));
+    assert!(
+        service.trigger_bus_ducking(BusDuckingPreset::ExplosionOverBgm.name(), Some(0.25))
+    );
     service.advance_sim_tick(26);
-    service.set_bus_volume(AudioBus::BgmAmbience, 0.42);
+    service.set_sfx_volume(0.42);
     service.advance_sim_tick(30);
 }
 
@@ -93,22 +98,26 @@ fn time_machine_participant_audio_rewind_is_bit_exact() {
     service.set_bus_muted(AudioBus::Ui, true);
     service.register_standard_mixer_presets();
     service.register_standard_ducking_presets();
-    assert!(service.activate_mixer_preset(MixerSnapshotPreset::Combat, 0.4));
+    assert!(service.activate_mixer_preset(MixerSnapshotPreset::Underwater, 0.4));
     assert!(
         service.register_concurrency_policy(
             VoiceConcurrencyPolicy::new("combat_pool", 4, 0, 10)
                 .with_preemption(VoicePreemptionStrategy::LowestPriorityThenFarthest),
         )
     );
-    service.set_listener(AudioListenerState::new(
-        Vec3::new(1.0, 0.0, 0.0),
-        Vec3::NEG_Z,
-        Vec3::Y,
-    ));
-    assert!(service.set_secondary_listener(
+    service.set_listener(AudioListenerState {
+        position: Vec3::new(1.0, 0.0, 0.0),
+        forward: Vec3::NEG_Z,
+        up: Vec3::Y,
+    });
+    service.set_secondary_listener(
         2,
-        AudioListenerState::new(Vec3::new(20.0, 0.0, 0.0), Vec3::NEG_Z, Vec3::Y),
-    ));
+        AudioListenerState {
+            position: Vec3::new(20.0, 0.0, 0.0),
+            forward: Vec3::NEG_Z,
+            up: Vec3::Y,
+        },
+    );
     service.advance_sim_tick(10);
 
     let first_req =
@@ -119,21 +128,20 @@ fn time_machine_participant_audio_rewind_is_bit_exact() {
                 50.0,
                 AttenuationCurve::InverseSquare,
             ))
-            .with_occlusion(AudioOcclusionParams::new(0.6))
+            .with_occlusion(AudioOcclusionParams {
+                occlusion: 0.6,
+                ..AudioOcclusionParams::clear()
+            })
             .with_priority_group("combat_pool")
             .with_voice_priority(15)
-            .with_duration_override(3.0);
+            .with_duration_secs(3.0);
     let first_handle = service
         .play(first_req, 10)
         .expect("initial play should succeed")
         .handle()
         .expect("initial voice handle");
-    assert!(
-        service
-            .voice_occlusion_state(first_handle.voice_id)
-            .is_some()
-    );
-    assert!(service.trigger_bus_ducking(BusDuckingPreset::DialogueOverBgm.name(), Some(0.5)));
+    assert!(service.voice_occlusion(first_handle.voice_id).is_some());
+    assert!(service.trigger_bus_ducking(BusDuckingPreset::VoiceOverBgm.name(), Some(0.5)));
     service.advance_sim_tick(20);
 
     assert_eq!(service.hash_layer(), HashLayer::Animation);
