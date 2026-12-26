@@ -27,6 +27,8 @@ pub const MAX_TARGET_PATH_BYTES: usize = 4096;
 
 pub const STARTER_RUST_TOOLCHAIN_TOML: &str = "[toolchain]\nchannel = \"nightly\"\ncomponents = [\"rustfmt\", \"clippy\"]\nprofile = \"minimal\"\n";
 
+pub const STARTER_CARGO_CONFIG_TOML: &str = "[target.'cfg(all(windows, target_env = \"msvc\"))']\nrustflags = [\"-C\", \"link-arg=/STACK:8388608\"]\n";
+
 const SMOKE_REPLAY_SEED: u64 = 0x554E_424F_554E_4401;
 
 const STARTER_TICK_HZ: u32 = 60;
@@ -621,6 +623,10 @@ fn build_scaffold_files(
     files.insert(
         String::from("rust-toolchain.toml"),
         STARTER_RUST_TOOLCHAIN_TOML.as_bytes().to_vec(),
+    );
+    files.insert(
+        String::from(".cargo/config.toml"),
+        STARTER_CARGO_CONFIG_TOML.as_bytes().to_vec(),
     );
     files.insert(
         String::from("src/lib.rs"),
@@ -1674,9 +1680,9 @@ mod tests {
     use unbound_engine_input::ReplayFile;
 
     use super::{
-        SMOKE_REPLAY_SEED, SMOKE_REPLAY_TICKS, STARTER_RUST_TOOLCHAIN_TOML, STARTER_TICK_HZ,
-        ScaffoldOptions, ScaffoldTemplate, build_starter_smoke_replay, rust_crate_ident,
-        scaffold_project,
+        SMOKE_REPLAY_SEED, SMOKE_REPLAY_TICKS, STARTER_CARGO_CONFIG_TOML,
+        STARTER_RUST_TOOLCHAIN_TOML, STARTER_TICK_HZ, ScaffoldOptions, ScaffoldTemplate,
+        build_starter_smoke_replay, rust_crate_ident, scaffold_project,
     };
 
     #[test]
@@ -1748,6 +1754,54 @@ mod tests {
         assert!(content.contains("channel = \"nightly\""));
         assert!(content.contains("components = [\"rustfmt\", \"clippy\"]"));
         assert!(content.contains("profile = \"minimal\""));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scaffold_generates_windows_msvc_stack_cargo_config_toml() {
+        let base = std::env::temp_dir().join(format!(
+            "unbound_engine_hub_scaffold_cargo_config_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let dry_target = base.join("dry-game");
+        let dry_options = ScaffoldOptions {
+            project_name: Some(String::from("dry-game")),
+            template: ScaffoldTemplate::Minimal,
+            engine_path: None,
+            dry_run: true,
+        };
+        let dry_report = scaffold_project(&dry_target, &dry_options).expect("dry-run scaffold");
+        assert!(
+            dry_report
+                .created_files
+                .iter()
+                .any(|rel| rel == ".cargo/config.toml")
+        );
+        assert!(!dry_target.join(".cargo/config.toml").exists());
+
+        let live_target = base.join("live-game");
+        let live_options = ScaffoldOptions {
+            project_name: Some(String::from("live-game")),
+            template: ScaffoldTemplate::Minimal,
+            engine_path: None,
+            dry_run: false,
+        };
+        let live_report = scaffold_project(&live_target, &live_options).expect("live scaffold");
+        assert!(
+            live_report
+                .created_files
+                .iter()
+                .any(|rel| rel == ".cargo/config.toml")
+        );
+
+        let cargo_config_path = live_target.join(".cargo/config.toml");
+        assert!(cargo_config_path.is_file());
+        let content = fs::read_to_string(&cargo_config_path).expect("read .cargo/config.toml");
+        assert_eq!(content, STARTER_CARGO_CONFIG_TOML);
+        assert!(content.contains("[target.'cfg(all(windows, target_env = \"msvc\"))']"));
+        assert!(content.contains("/STACK:8388608"));
 
         let _ = fs::remove_dir_all(&base);
     }
