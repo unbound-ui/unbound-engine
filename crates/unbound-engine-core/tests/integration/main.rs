@@ -1,5 +1,6 @@
 mod e3_gameplay_primitives;
 mod e3_scene_stack;
+mod ecs_determinism_stress;
 mod time_machine;
 mod w4_core_stress;
 mod w5_command_buffer_and_hierarchy;
