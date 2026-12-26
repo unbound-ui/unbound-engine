@@ -588,21 +588,21 @@ impl Blackboard {
                 key: key.name().to_owned(),
             });
         }
-        if let Some(existing) = self.entries.get(key.name())
-            && existing.kind() != T::KIND
-        {
-            return Err(BlackboardError::TypeMismatch {
-                key: key.name().to_owned(),
-                expected: existing.kind(),
-                actual: T::KIND,
-            });
+        if let Some(existing) = self.entries.get_mut(key.name()) {
+            if existing.kind() != T::KIND {
+                return Err(BlackboardError::TypeMismatch {
+                    key: key.name().to_owned(),
+                    expected: existing.kind(),
+                    actual: T::KIND,
+                });
+            }
+            let previous = std::mem::replace(existing, boxed);
+            self.revision = self.revision.saturating_add(1);
+            return Ok(T::from_value(previous));
         }
-        let previous = self
-            .entries
-            .insert(key.name().to_owned(), boxed)
-            .and_then(T::from_value);
+        self.entries.insert(key.name().to_owned(), boxed);
         self.revision = self.revision.saturating_add(1);
-        Ok(previous)
+        Ok(None)
     }
 
     pub fn set_overwrite<T: BlackboardTyped>(
@@ -616,9 +616,75 @@ impl Blackboard {
                 key: key.name().to_owned(),
             });
         }
-        let previous = self.entries.insert(key.name().to_owned(), boxed);
+        if let Some(existing) = self.entries.get_mut(key.name()) {
+            let previous = std::mem::replace(existing, boxed);
+            self.revision = self.revision.saturating_add(1);
+            return Ok(Some(previous));
+        }
+        self.entries.insert(key.name().to_owned(), boxed);
         self.revision = self.revision.saturating_add(1);
-        Ok(previous)
+        Ok(None)
+    }
+
+    pub fn set_text(
+        &mut self,
+        key: &BlackboardKey<String>,
+        value: &str,
+    ) -> Result<(), BlackboardError> {
+        if let Some(existing) = self.entries.get_mut(key.name()) {
+            match existing {
+                BlackboardValue::Text(buf) => {
+                    buf.clear();
+                    buf.push_str(value);
+                    self.revision = self.revision.saturating_add(1);
+                    return Ok(());
+                }
+                other => {
+                    return Err(BlackboardError::TypeMismatch {
+                        key: key.name().to_owned(),
+                        expected: other.kind(),
+                        actual: BlackboardValueKind::Text,
+                    });
+                }
+            }
+        }
+        self.entries.insert(
+            key.name().to_owned(),
+            BlackboardValue::Text(value.to_owned()),
+        );
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn get_text(&self, key: &BlackboardKey<String>) -> Result<Option<&str>, BlackboardError> {
+        let Some(value) = self.entries.get(key.name()) else {
+            return Ok(None);
+        };
+        match value {
+            BlackboardValue::Text(text) => Ok(Some(text.as_str())),
+            other => Err(BlackboardError::TypeMismatch {
+                key: key.name().to_owned(),
+                expected: BlackboardValueKind::Text,
+                actual: other.kind(),
+            }),
+        }
+    }
+
+    pub fn get_tag(
+        &self,
+        key: &BlackboardKey<GameplayTag>,
+    ) -> Result<Option<&GameplayTag>, BlackboardError> {
+        let Some(value) = self.entries.get(key.name()) else {
+            return Ok(None);
+        };
+        match value {
+            BlackboardValue::Tag(tag) => Ok(Some(tag)),
+            other => Err(BlackboardError::TypeMismatch {
+                key: key.name().to_owned(),
+                expected: BlackboardValueKind::Tag,
+                actual: other.kind(),
+            }),
+        }
     }
 
     pub fn get<T: BlackboardTyped>(
@@ -727,11 +793,12 @@ impl Blackboard {
             let key = cursor.read_string()?;
             validate_key_name(&key)?;
             let value = BlackboardValue::decode_bytes(&mut cursor)?;
-            if entries.insert(key.clone(), value).is_some() {
+            if entries.contains_key(&key) {
                 return Err(BlackboardError::CorruptSnapshot(format!(
                     "duplicate key '{key}' in blackboard snapshot"
                 )));
             }
+            entries.insert(key, value);
         }
         if !cursor.is_eof() {
             return Err(BlackboardError::CorruptSnapshot(
