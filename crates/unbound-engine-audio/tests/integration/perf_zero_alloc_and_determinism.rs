@@ -1,6 +1,3 @@
-use std::alloc::{GlobalAlloc, Layout, System as SystemAlloc};
-use std::cell::Cell;
-
 use unbound_engine_audio::{
     AttenuationCurve, AudioBus, AudioCommand, AudioCommandEvent, AudioListenerState,
     AudioMixEngine, AudioObstacleSample, AudioOcclusionParams, AudioPlayOutcome, AudioPlayRequest,
@@ -14,63 +11,7 @@ use unbound_engine_audio::{
 };
 use unbound_engine_core::{Blake3Hasher, EngineApp, PieParticipant, Vec3};
 
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
-}
-
-#[global_allocator]
-static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = COUNTING_ENABLED.try_with(|enabled| {
-            if enabled.get() {
-                let _ = ALLOC_COUNT.try_with(|count| count.set(count.get() + 1));
-                let _ = ALLOC_BYTES.try_with(|bytes| bytes.set(bytes.get() + layout.size()));
-            }
-        });
-        unsafe { SystemAlloc.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { SystemAlloc.dealloc(ptr, layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let _ = COUNTING_ENABLED.try_with(|enabled| {
-            if enabled.get() {
-                let _ = ALLOC_COUNT.try_with(|count| count.set(count.get() + 1));
-                let _ = ALLOC_BYTES.try_with(|bytes| bytes.set(bytes.get() + layout.size()));
-            }
-        });
-        unsafe { SystemAlloc.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = COUNTING_ENABLED.try_with(|enabled| {
-            if enabled.get() {
-                let _ = ALLOC_COUNT.try_with(|count| count.set(count.get() + 1));
-                let _ = ALLOC_BYTES.try_with(|bytes| bytes.set(bytes.get() + new_size));
-            }
-        });
-        unsafe { SystemAlloc.realloc(ptr, layout, new_size) }
-    }
-}
-
-fn measure_thread_allocs<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
-    ALLOC_COUNT.with(|count| count.set(0));
-    ALLOC_BYTES.with(|bytes| bytes.set(0));
-    COUNTING_ENABLED.with(|enabled| enabled.set(true));
-    let result = f();
-    COUNTING_ENABLED.with(|enabled| enabled.set(false));
-    let allocs = ALLOC_COUNT.with(Cell::get);
-    let bytes = ALLOC_BYTES.with(Cell::get);
-    (result, allocs, bytes)
-}
+use crate::measure_thread_allocations;
 
 fn hash_f32_slice(samples: &[f32]) -> [u8; 32] {
     let mut hasher = Blake3Hasher::new();
@@ -136,7 +77,7 @@ fn steady_state_multichannel_mix_dsp_and_voice_recycling_zero_alloc() {
     assert_eq!(mix.active_voice_count(), 0);
     assert_eq!(mix.fading_voice_count(), 0);
 
-    let (_, allocs, bytes) = measure_thread_allocs(|| {
+    let allocs = measure_thread_allocations(|| {
         for block in 0..90 {
             if block % 3 == 0 {
                 mix.push_pcm_slice(&voice_short, 48_000, 1);
@@ -162,7 +103,7 @@ fn steady_state_multichannel_mix_dsp_and_voice_recycling_zero_alloc() {
 
     assert_eq!(
         allocs, 0,
-        "steady-state multi-channel mix/DSP must perform 0 heap allocs (got {bytes} bytes)"
+        "steady-state multi-channel mix/DSP must perform 0 heap allocs"
     );
     assert!(mix.peak_abs_sample() > 0.0);
     assert!(mix.peak_abs_sample() <= mix.ceiling_linear() + 1e-6);
@@ -211,7 +152,7 @@ fn steady_state_synth_occlusion_snapshot_ducking_reverb_zero_alloc() {
     )));
     let _ = reverb_mixer.step(Vec3::new(0.5, 0.0, 0.0), 1.0 / 60.0);
 
-    let (_, allocs, bytes) = measure_thread_allocs(|| {
+    let allocs = measure_thread_allocations(|| {
         for tick in 0..60 {
             synth.render_patch_into(&patch, 0.85, &mut synth_scratch);
             assert_eq!(synth_scratch.len(), reference_pcm.len());
@@ -243,7 +184,7 @@ fn steady_state_synth_occlusion_snapshot_ducking_reverb_zero_alloc() {
 
     assert_eq!(
         allocs, 0,
-        "steady-state synth/occlusion/snapshot/ducking/reverb must do 0 allocs (got {bytes} bytes)"
+        "steady-state synth/occlusion/snapshot/ducking/reverb must do 0 allocs"
     );
 }
 
@@ -331,7 +272,7 @@ fn steady_state_service_spatial_cooldown_and_consume_system_zero_alloc() {
 
     let dup_slice = [dup_event];
 
-    let (_, allocs, bytes) = measure_thread_allocs(|| {
+    let allocs = measure_thread_allocations(|| {
         for _ in 0..30 {
             let _ = app.step_frame(1.0 / 60.0);
         }
@@ -347,7 +288,7 @@ fn steady_state_service_spatial_cooldown_and_consume_system_zero_alloc() {
 
     assert_eq!(
         allocs, 0,
-        "steady-state AudioConsumeSystem and command draining must do 0 allocs (got {bytes} bytes)"
+        "steady-state AudioConsumeSystem and command draining must do 0 allocs"
     );
 
     // Verify spatial multi-listener + cooldown-rejected AudioService::play() does 0 heap allocs.
@@ -406,7 +347,7 @@ fn steady_state_service_spatial_cooldown_and_consume_system_zero_alloc() {
         })
         .collect();
 
-    let (_, play_allocs, play_bytes) = measure_thread_allocs(|| {
+    let play_allocs = measure_thread_allocations(|| {
         for req in cooldown_requests.drain(..) {
             let outcome = service.play(req, 10).expect("cooldown check");
             assert_eq!(
@@ -418,7 +359,7 @@ fn steady_state_service_spatial_cooldown_and_consume_system_zero_alloc() {
 
     assert_eq!(
         play_allocs, 0,
-        "spatial cooldown-rejected play must do 0 heap allocs (got {play_bytes} bytes)"
+        "spatial cooldown-rejected play must do 0 heap allocs"
     );
 }
 
