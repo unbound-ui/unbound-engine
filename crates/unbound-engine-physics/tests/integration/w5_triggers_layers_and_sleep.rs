@@ -1,12 +1,3 @@
-//! `unbound-engine-physics` Wave-5 触发器事件确定性、碰撞层掩码与刚体休眠/唤醒无头集成测试套件。
-//!
-//! 覆盖：
-//! 1. 碰撞与触发器（Sensor/Trigger）进入/停留/离开全生命周期，以及同帧多对接触/穿越按规范实体键严格全序输出；
-//! 2. 实体乱序注册（反向/交错写入物理世界句柄槽位）下，碰撞/触发器事件流与停留查询 100% 逐帧一致；
-//! 3. 碰撞层掩码（非对称掩码、零掩码全忽略、动态切换层掩码与触发器/刚体混合交互）一致性与零 panic 清洗；
-//! 4. 刚体静止堆叠稳定进入休眠，以及外力、冲量、邻体移除触发确定性唤醒与双跑逐比特 `state_hash()` 一致；
-//! 5. `PieParticipant` 正常退出与异常 panic 退出后，休眠态、层掩码与事件缓冲零残留逐比特回滚。
-
 use glam::Vec3;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use unbound_engine_core::{DirtyDomain, DirtySet, Entity, PieParticipant, Transform, World};
@@ -43,14 +34,12 @@ fn contact_and_sensor_events_total_order_and_enter_stay_exit_lifecycle() {
         let mut dirty = DirtySet::new();
         let mut physics = PhysicsWorld::new(PhysicsConfig::default());
 
-        // 地面，位于 y = 0 表面。
         let floor = world.spawn((
             Transform::from_xyz(0.0, -0.5, 0.0),
             RigidBody::fixed(),
             Collider::cuboid(20.0, 0.5, 20.0),
         ));
 
-        // 两个水平排列的静态传感器（位于 y = 1.8，半高 0.35），供多颗球同帧同时穿越。
         let sensor_left = world.spawn((
             Transform::from_xyz(-1.5, 1.8, 0.0),
             Collider::cuboid(0.8, 0.35, 0.8).with_sensor(true),
@@ -60,14 +49,12 @@ fn contact_and_sensor_events_total_order_and_enter_stay_exit_lifecycle() {
             Collider::cuboid(0.8, 0.35, 0.8).with_sensor(true),
         ));
 
-        // 两个重叠的传感器（一个动态传感器穿过静态传感器），验证 Sensor-vs-Sensor 规范排序。
         let sensor_dyn = world.spawn((
             Transform::from_xyz(-1.5, 3.0, 0.0),
             RigidBody::dynamic().with_can_sleep(false),
             Collider::ball(0.3).with_sensor(true),
         ));
 
-        // 两个动态刚体球，从完全相同的高度下落，同帧进入各自传感器并同帧落到地面。
         let ball_left = world.spawn((
             Transform::from_xyz(-1.5, 3.0, 0.4),
             RigidBody::dynamic().with_can_sleep(false),
@@ -100,7 +87,6 @@ fn contact_and_sensor_events_total_order_and_enter_stay_exit_lifecycle() {
             let active_contacts = physics.active_contacts();
             let active_overlaps = physics.active_sensor_overlaps();
 
-            // 校验所有事件与停留态输出均严格全序且满足规范实体顺序。
             assert_strictly_sorted_unique(&events.collisions, "step_events.collisions");
             assert_strictly_sorted_unique(&events.sensors, "step_events.sensors");
             assert_strictly_sorted_unique(&active_contacts, "active_contacts");
@@ -226,8 +212,6 @@ fn out_of_order_registration_produces_identical_canonical_event_streams() {
         let mut dirty = DirtySet::new();
         let mut physics = PhysicsWorld::new(PhysicsConfig::default());
 
-        // 预先分配相同的 Entity ID 序列，随后按正序或逆序分批注册刚体/碰撞体，
-        // 迫使 Rapier 内部 RigidBodyHandle/ColliderHandle 槽位分配顺序完全相反。
         let e_floor = world.spawn(());
         let e_sensor_1 = world.spawn(());
         let e_sensor_2 = world.spawn(());
@@ -286,7 +270,6 @@ fn out_of_order_registration_produces_identical_canonical_event_streams() {
                 world.insert_one(entity, rb).expect("insert rigid body");
             }
             world.insert_one(entity, collider).expect("insert collider");
-            // 每插入一个实体即同步一次，使 Rapier 句柄索引严格按插入顺序分配。
             physics.sync_from_ecs(&mut world, &mut dirty);
         }
 
@@ -329,7 +312,6 @@ fn out_of_order_registration_produces_identical_canonical_event_streams() {
 
 #[test]
 fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
-    // 1. 静态掩码语义校验（对称、非对称、零掩码）。
     let g_ab = CollisionGroups::new(LAYER_A, LAYER_B);
     let g_bc = CollisionGroups::new(LAYER_B, LAYER_C);
     let g_ba = CollisionGroups::new(LAYER_B, LAYER_A);
@@ -354,7 +336,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
         let mut dirty = DirtySet::new();
         let mut physics = PhysicsWorld::new(PhysicsConfig::default());
 
-        // 通道 1（x = -6）：非对称掩码 —— 地板 (B, C) vs 球 (A, B) -> 互不碰撞，球直接穿透。
         world.spawn((
             Transform::from_xyz(-6.0, 0.0, 0.0),
             RigidBody::fixed(),
@@ -366,7 +347,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
             Collider::ball(0.3).with_collision_groups(g_ab),
         ));
 
-        // 通道 2（x = -2）：零掩码 —— 地板 ALL vs 零掩码球 NONE + 传感器 ALL -> 零碰撞、零触发器事件。
         world.spawn((
             Transform::from_xyz(-2.0, 0.0, 0.0),
             RigidBody::fixed(),
@@ -384,7 +364,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
             Collider::ball(0.3).with_collision_groups(CollisionGroups::NONE),
         ));
 
-        // 通道 3（x = 2）：双向匹配 (A, B) <-> (B, A)，球静止后动态切换为零掩码应立刻唤醒并穿透下落。
         let dyn_floor = world.spawn((
             Transform::from_xyz(2.0, 0.0, 0.0),
             RigidBody::fixed(),
@@ -396,7 +375,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
             Collider::cuboid(0.35, 0.35, 0.35).with_collision_groups(g_ab),
         ));
 
-        // 通道 4（x = 6）：刚体/传感器混合与通过 ECS DirtyDomain::Physics 动态切换层掩码。
         let mix_sensor = world.spawn((
             Transform::from_xyz(6.0, 0.0, 0.0),
             Collider::cuboid(1.5, 0.4, 1.5)
@@ -413,7 +391,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
 
         physics.sync_from_ecs(&mut world, &mut dirty);
 
-        // 查询未注册实体的层掩码与修改应安全返回 None / Err，零 panic。
         let ghost = world.spawn(());
         assert_eq!(physics.collision_groups(ghost), None);
         assert_eq!(
@@ -425,7 +402,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
             Err(PhysicsError::EntityNotRegistered(ghost))
         );
 
-        // 零层掩码空间查询应零 panic 返回空。
         let zero_filter = QueryFilterConfig::default().with_layer_mask(0);
         assert!(
             physics
@@ -458,7 +434,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
         let mut zero_ball_triggered_any = false;
         let mut mix_sensor_triggered_before_switch = false;
 
-        // 推进 90 步让通道 1/2 自由穿透，通道 3 落稳在地板上。
         for _ in 0..90 {
             let events = physics.step(dt);
             for ev in &events.collisions {
@@ -517,7 +492,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
             "mismatched sensor/body mask must not trigger before dynamic switch"
         );
 
-        // 动态切换通道 3 刚体掩码为零掩码，应立即唤醒并穿透地板。
         physics
             .set_collision_groups(dyn_box, CollisionGroups::NONE)
             .expect("dynamic collision_groups switch must succeed");
@@ -526,7 +500,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
             Some(CollisionGroups::NONE)
         );
 
-        // 通过 ECS 组件 + DirtyDomain::Physics 动态将通道 4 传感器过滤器切换为包含 LAYER_A。
         if let Ok(mut col) = world.get_mut::<Collider>(mix_sensor) {
             col.collision_groups = CollisionGroups::new(LAYER_SENSOR, LAYER_A);
         }
@@ -576,7 +549,6 @@ fn collision_groups_asymmetric_zero_mask_dynamic_switch_and_sensor_mix() {
             "dynamically updated sensor mask via ECS dirty must start overlapping mix_body"
         );
 
-        // 动态将 mix_sensor 切换为实体碰撞体再切回传感器，验证零 panic 与状态一致。
         physics
             .set_collider_sensor(mix_sensor, false)
             .expect("toggle sensor off must succeed");
@@ -605,14 +577,12 @@ fn rigid_body_sleep_stack_and_deterministic_wake_by_force_impulse_and_neighbor_r
         let mut dirty = DirtySet::new();
         let mut physics = PhysicsWorld::new(PhysicsConfig::default());
 
-        // 基础大地面（位于 y = -3.0），用于承接下方支撑体移除后坠落的堆叠体。
         world.spawn((
             Transform::from_xyz(0.0, -3.5, 0.0),
             RigidBody::fixed(),
             Collider::cuboid(30.0, 0.5, 30.0),
         ));
 
-        // 堆叠 A（x = -4.0）：固定平台 + 2 个堆叠方块，验证邻体（固定平台）移除触发休眠体确定性唤醒。
         let support_a = world.spawn((
             Transform::from_xyz(-4.0, -0.25, 0.0),
             RigidBody::fixed(),
@@ -629,7 +599,6 @@ fn rigid_body_sleep_stack_and_deterministic_wake_by_force_impulse_and_neighbor_r
             Collider::cuboid(0.4, 0.4, 0.4).with_friction(0.8),
         ));
 
-        // 堆叠 B（x = 0.0）：固定平台 + 方块，验证外力（apply_force）触发休眠唤醒。
         world.spawn((
             Transform::from_xyz(0.0, -0.25, 0.0),
             RigidBody::fixed(),
@@ -642,7 +611,6 @@ fn rigid_body_sleep_stack_and_deterministic_wake_by_force_impulse_and_neighbor_r
             ExternalForce::default(),
         ));
 
-        // 堆叠 C（x = 4.0）：固定平台 + 方块，验证冲量（apply_impulse）触发休眠唤醒。
         world.spawn((
             Transform::from_xyz(4.0, -0.25, 0.0),
             RigidBody::fixed(),
@@ -671,7 +639,6 @@ fn rigid_body_sleep_stack_and_deterministic_wake_by_force_impulse_and_neighbor_r
         let sleep_tick =
             all_slept_tick.expect("resting stacks must stably enter sleep within 300 ticks");
 
-        // 零冲量/非有限外力不应误唤醒已休眠刚体且零 panic。
         physics
             .apply_impulse(box_impulse, Vec3::ZERO)
             .expect("zero impulse ok");
@@ -711,15 +678,12 @@ fn rigid_body_sleep_stack_and_deterministic_wake_by_force_impulse_and_neighbor_r
             .translation
             .x;
 
-        // 1. 邻体移除唤醒：移除堆叠 A 下方的固定支撑平台并同步 ECS。
         world.despawn(support_a).expect("despawn support_a");
-        // 2. 外力唤醒：通过 ECS ExternalForce 施加水平推力。
         if let Ok(mut ext) = world.get_mut::<ExternalForce>(box_force) {
             ext.force = Vec3::new(40.0, 0.0, 0.0);
         }
         physics.sync_from_ecs(&mut world, &mut dirty);
 
-        // 3. 冲量唤醒：通过直接 API 对休眠体施加瞬时冲量。
         physics
             .apply_impulse(box_impulse, Vec3::new(6.0, 2.0, 0.0))
             .expect("apply_impulse must wake body");
@@ -846,7 +810,6 @@ fn pie_participant_sleep_state_and_event_buffer_zero_residual_normal_and_panic_r
 
     physics.sync_from_ecs(&mut world, &mut dirty);
 
-    // 推进直至 sleeping_box 稳定进入休眠且与 floor 保持接触、与 overlap_sensor 保持停留重叠。
     for _ in 0..240 {
         let _ = physics.step(dt);
         if physics.is_body_sleeping(sleeping_box) == Some(true) {
@@ -875,7 +838,6 @@ fn pie_participant_sleep_state_and_event_buffer_zero_residual_normal_and_panic_r
     let baseline_overlaps = physics.active_sensor_overlaps();
     let baseline_groups = physics.collision_groups(sleeping_box);
 
-    // 干净参考副本：用于校验回滚后再步进 30 步零残留事件与逐比特哈希一致。
     let mut reference = physics
         .clone_for_pie()
         .expect("reference clone must succeed");
@@ -885,7 +847,6 @@ fn pie_participant_sleep_state_and_event_buffer_zero_residual_normal_and_panic_r
     }
     let expected_post_hash = reference.state_hash().expect("reference post hash");
 
-    // 路径 1：正常 PIE 期间唤醒刚体、切换掩码、触发大量碰撞/触发器事件 -> 退出回滚零残留。
     {
         let participant: &mut dyn PieParticipant = &mut physics;
         participant.capture_pie_snapshot();
@@ -929,7 +890,6 @@ fn pie_participant_sleep_state_and_event_buffer_zero_residual_normal_and_panic_r
     assert_eq!(physics.active_contacts(), baseline_contacts);
     assert_eq!(physics.active_sensor_overlaps(), baseline_overlaps);
 
-    // 路径 2：PIE 期间发生异常 panic（唤醒 + 掩码切换 + 显式 sleep/wake 交错）-> 兜底回滚零残留。
     {
         let participant: &mut dyn PieParticipant = &mut physics;
         participant.capture_pie_snapshot();
@@ -967,7 +927,6 @@ fn pie_participant_sleep_state_and_event_buffer_zero_residual_normal_and_panic_r
     assert_eq!(physics.active_contacts(), baseline_contacts);
     assert_eq!(physics.active_sensor_overlaps(), baseline_overlaps);
 
-    // 回滚后继续步进 30 步，验证事件缓冲零残留且逐比特哈希与干净基线一致。
     let mut actual_events = Vec::new();
     for _ in 0..30 {
         actual_events.push(physics.step(dt));

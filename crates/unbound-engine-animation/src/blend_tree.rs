@@ -1,6 +1,3 @@
-//! 确定性 1D / 2D 混合树（`BlendTree1D` / `BlendTree2D`）：基于有序采样点计算归一化混合权重，
-//! 提供空树/单点/重合点/越界/`NaN`/`±Inf` 零 panic 守卫，并可与 `AnimationPlayer` 协同输出确定性姿态。
-
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -12,36 +9,26 @@ use crate::mixer::AnimationPlayer;
 use crate::pose::SkeletonPose;
 use crate::skeleton::{JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc};
 
-/// 混合树求值输出的单个剪辑归一化权重条目。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlendSampleWeight {
-    /// 目标剪辑在 `AnimationPlayer::clips` 中的索引。
     pub clip_index: usize,
-    /// 归一化混合权重，保证有限且位于 `[0.0, 1.0]`。
     pub weight: f32,
-    /// 采样点配置的播放倍速（保证有限）。
     pub speed: f32,
 }
 
-/// 1D 混合树中的单个有序采样点。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlendSample1D {
-    /// 目标剪辑在 `AnimationPlayer::clips` 中的索引。
     pub clip_index: usize,
-    /// 1D 参数阈值（非有限值与 `-0.0` 统一规范化为 `+0.0`）。
     pub threshold: f32,
-    /// 播放倍速（非有限值回退为 `1.0`）。
     pub speed: f32,
 }
 
 impl BlendSample1D {
-    /// 构造默认倍速（`1.0`）的 1D 采样点。
     #[must_use]
     pub fn new(clip_index: usize, threshold: f32) -> Self {
         Self::with_speed(clip_index, threshold, 1.0)
     }
 
-    /// 构造带自定义播放倍速的 1D 采样点。
     #[must_use]
     pub fn with_speed(clip_index: usize, threshold: f32, speed: f32) -> Self {
         Self {
@@ -52,15 +39,12 @@ impl BlendSample1D {
     }
 }
 
-/// 确定性 1D 线性混合树：按 `(threshold, clip_index)` 升序维护采样点并计算归一化权重。
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct BlendTree1D {
-    /// 始终按 `(threshold, clip_index)` 升序排列的采样点列表。
     samples: Vec<BlendSample1D>,
 }
 
 impl BlendTree1D {
-    /// 创建空的 1D 混合树。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -68,7 +52,6 @@ impl BlendTree1D {
         }
     }
 
-    /// 从采样点列表构造 1D 混合树，自动清洗坐标并执行确定性升序排序。
     #[must_use]
     pub fn from_samples(samples: Vec<BlendSample1D>) -> Self {
         let mut tree = Self {
@@ -81,12 +64,10 @@ impl BlendTree1D {
         tree
     }
 
-    /// 添加默认倍速（`1.0`）的 1D 采样点并维持有序不变量。
     pub fn add_sample(&mut self, clip_index: usize, threshold: f32) -> &mut Self {
         self.add_sample_with_speed(clip_index, threshold, 1.0)
     }
 
-    /// 添加指定倍速的 1D 采样点并维持有序不变量。
     pub fn add_sample_with_speed(
         &mut self,
         clip_index: usize,
@@ -99,25 +80,21 @@ impl BlendTree1D {
         self
     }
 
-    /// 返回当前有序采样点切片。
     #[must_use]
     pub fn samples(&self) -> &[BlendSample1D] {
         &self.samples
     }
 
-    /// 返回混合树是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.samples.is_empty()
     }
 
-    /// 返回采样点数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.samples.len()
     }
 
-    /// 按确定性全序 `(threshold, clip_index)` 排序采样点。
     fn sort_deterministic(&mut self) {
         self.samples.sort_by(|a, b| {
             a.threshold
@@ -126,12 +103,6 @@ impl BlendTree1D {
         });
     }
 
-    /// 根据输入参数 `param` 计算归一化混合权重。
-    ///
-    /// - 空树返回空列表；
-    /// - 单点直接返回权重 `1.0`；
-    /// - `NaN` 清洗为 `0.0`，`-Inf`/`+Inf` 与越界值钳制至首尾采样点；
-    /// - 所有非空树的输出权重均有限、非负且总和守恒为 `1.0`。
     #[must_use]
     pub fn evaluate_weights(&self, param: f32) -> Vec<BlendSampleWeight> {
         let Some(first) = self.samples.first() else {
@@ -166,7 +137,6 @@ impl BlendTree1D {
             return equal_weights_at_threshold(&self.samples, last.threshold);
         }
 
-        // 查找包围 clean_param 的相邻区间 [left, right]。
         let mut right_idx = self.samples.len() - 1;
         for (idx, sample) in self.samples.iter().enumerate() {
             if sample.threshold >= clean_param {
@@ -204,7 +174,6 @@ impl BlendTree1D {
         ])
     }
 
-    /// 结合剪辑切片直接求值确定性局部骨骼姿态。
     #[must_use]
     pub fn evaluate_local_poses(
         &self,
@@ -218,7 +187,6 @@ impl BlendTree1D {
         blend_clips_weighted(&weights, time, looping, skeleton, clips)
     }
 
-    /// 与既有 `AnimationPlayer` 剪辑库协同求值确定性局部姿态。
     #[must_use]
     pub fn evaluate_with_player(
         &self,
@@ -231,7 +199,6 @@ impl BlendTree1D {
         self.evaluate_local_poses(param, time, looping, skeleton, player.clips())
     }
 
-    /// 求值 1D 混合树并提交写入 `SkeletonPose`（同步刷新世界与蒙皮矩阵）。
     #[expect(clippy::too_many_arguments)]
     pub fn evaluate_into_pose(
         &self,
@@ -250,21 +217,12 @@ impl BlendTree1D {
     }
 }
 
-/// 确定性 1D 混合空间（`BlendSpace1D`）：
-///
-/// 相比 `BlendTree1D`，`BlendSpace1D` 在维护采样点时严格执行：
-/// - 按 `(threshold, clip_index)` 全序确定性排序；
-/// - 相同阈值（容差 `<= 1e-6`）自动去重（保留确定性排序后的首个采样点，与插入顺序无关）；
-/// - 查询参数支持越界钳制与 `NaN`/`±Inf` 零 panic 清洗；
-/// - 输出严格归一化且总和精确为 `1.0_f32` 的确定性混合权重表。
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct BlendSpace1D {
-    /// 严格递增且无重复阈值的有序采样点列表。
     samples: Vec<BlendSample1D>,
 }
 
 impl BlendSpace1D {
-    /// 创建空的 1D 混合空间。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -272,7 +230,6 @@ impl BlendSpace1D {
         }
     }
 
-    /// 从采样点列表构造 1D 混合空间，自动清洗非有限值并执行确定性排序与阈值去重。
     #[must_use]
     pub fn from_samples(samples: Vec<BlendSample1D>) -> Self {
         let mut space = Self {
@@ -285,12 +242,10 @@ impl BlendSpace1D {
         space
     }
 
-    /// 添加默认倍速（`1.0`）的采样点，并维持严格有序与阈值去重不变量。
     pub fn add_sample(&mut self, clip_index: usize, threshold: f32) -> &mut Self {
         self.add_sample_with_speed(clip_index, threshold, 1.0)
     }
 
-    /// 添加指定倍速的采样点，并维持严格有序与阈值去重不变量。
     pub fn add_sample_with_speed(
         &mut self,
         clip_index: usize,
@@ -303,37 +258,31 @@ impl BlendSpace1D {
         self
     }
 
-    /// 返回当前有序且去重后的采样点切片。
     #[must_use]
     pub fn samples(&self) -> &[BlendSample1D] {
         &self.samples
     }
 
-    /// 返回混合空间是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.samples.is_empty()
     }
 
-    /// 返回去重后的采样点数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.samples.len()
     }
 
-    /// 返回最小阈值（空空间返回 `None`）。
     #[must_use]
     pub fn min_threshold(&self) -> Option<f32> {
         self.samples.first().map(|s| s.threshold)
     }
 
-    /// 返回最大阈值（空空间返回 `None`）。
     #[must_use]
     pub fn max_threshold(&self) -> Option<f32> {
         self.samples.last().map(|s| s.threshold)
     }
 
-    /// 按 `(threshold, clip_index)` 升序排序并按阈值容差 `1e-6` 确定性去重。
     fn sort_and_dedup(&mut self) {
         self.samples.sort_by(|a, b| {
             a.threshold
@@ -344,13 +293,6 @@ impl BlendSpace1D {
             .dedup_by(|later, earlier| (later.threshold - earlier.threshold).abs() <= 1e-6);
     }
 
-    /// 根据输入标量参数 `param` 计算归一化且总和精确为 `1.0_f32` 的确定性混合权重表。
-    ///
-    /// - 空空间返回空列表；
-    /// - 单点直接返回权重 `1.0`；
-    /// - `NaN` 清洗为 `0.0` 后钳制至 `[min_threshold, max_threshold]`；
-    /// - `-Inf`/`+Inf` 与越界值确定性钳制至首尾采样点；
-    /// - 非空空间输出的全部权重均有限、严格位于 `(0.0, 1.0]` 且总和精确等于 `1.0_f32`。
     #[must_use]
     pub fn evaluate_weights(&self, param: f32) -> Vec<BlendSampleWeight> {
         let Some(first) = self.samples.first() else {
@@ -453,7 +395,6 @@ impl BlendSpace1D {
         ]
     }
 
-    /// 以有序 `BTreeMap<clip_index, weight>` 形式返回归一化混合权重表（总和精确为 `1.0_f32`）。
     #[must_use]
     pub fn evaluate_weight_map(&self, param: f32) -> BTreeMap<usize, f32> {
         let mut map = BTreeMap::new();
@@ -463,8 +404,6 @@ impl BlendSpace1D {
         map
     }
 
-    /// 对外部传入的任意混合权重列表执行非有限/负值零 panic 清洗、按 `clip_index` 确定性归并，
-    /// 并归一化至总和精确为 `1.0_f32`（全无效时返回空表）。
     #[must_use]
     pub fn sanitize_and_normalize_weights(entries: &[BlendSampleWeight]) -> Vec<BlendSampleWeight> {
         let mut merged: BTreeMap<usize, (f64, f32)> = BTreeMap::new();
@@ -530,8 +469,6 @@ impl BlendSpace1D {
             return out;
         }
 
-        // 多条目归一化：先按左到右 f32 累加前缀项，再由末项精确吸收残差，
-        // 保证 `out.iter().map(|w| w.weight).sum::<f32>() == 1.0_f32` 逐比特成立。
         let mut out = Vec::with_capacity(items.len());
         let last_idx = items.len() - 1;
         let mut prefix_sum = 0.0_f32;
@@ -571,7 +508,6 @@ impl BlendSpace1D {
         out
     }
 
-    /// 结合剪辑切片直接求值确定性局部骨骼姿态。
     #[must_use]
     pub fn evaluate_local_poses(
         &self,
@@ -585,7 +521,6 @@ impl BlendSpace1D {
         blend_clips_weighted(&weights, time, looping, skeleton, clips)
     }
 
-    /// 与既有 `AnimationPlayer` 剪辑库协同求值确定性局部姿态。
     #[must_use]
     pub fn evaluate_with_player(
         &self,
@@ -598,7 +533,6 @@ impl BlendSpace1D {
         self.evaluate_local_poses(param, time, looping, skeleton, player.clips())
     }
 
-    /// 求值 1D 混合空间并提交写入 `SkeletonPose`（同步刷新世界与蒙皮矩阵）。
     #[expect(clippy::too_many_arguments)]
     pub fn evaluate_into_pose(
         &self,
@@ -616,7 +550,6 @@ impl BlendSpace1D {
         Ok(())
     }
 
-    /// 计算当前 1D 混合空间配置的确定性 `BLAKE3` 哈希。
     #[must_use]
     pub fn state_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -630,7 +563,6 @@ impl BlendSpace1D {
     }
 }
 
-/// 将一对非负权重 `(a, b)` 归约为满足 `w_a + w_b == 1.0_f32`（Sterbenz 引理保证零舍入误差）的 `f32` 对。
 #[inline]
 fn exact_unit_pair(a: f64, b: f64) -> (f32, f32) {
     let ca = if a.is_finite() && a > 0.0 { a } else { 0.0 };
@@ -652,25 +584,19 @@ fn exact_unit_pair(a: f64, b: f64) -> (f32, f32) {
     }
 }
 
-/// 2D 混合树中的单个有序采样点。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlendSample2D {
-    /// 目标剪辑在 `AnimationPlayer::clips` 中的索引。
     pub clip_index: usize,
-    /// 2D 参数坐标（非有限分量与 `-0.0` 统一规范化为 `+0.0`）。
     pub position: Vec2,
-    /// 播放倍速（非有限值回退为 `1.0`）。
     pub speed: f32,
 }
 
 impl BlendSample2D {
-    /// 构造默认倍速（`1.0`）的 2D 采样点。
     #[must_use]
     pub fn new(clip_index: usize, position: Vec2) -> Self {
         Self::with_speed(clip_index, position, 1.0)
     }
 
-    /// 构造带自定义播放倍速的 2D 采样点。
     #[must_use]
     pub fn with_speed(clip_index: usize, position: Vec2, speed: f32) -> Self {
         Self {
@@ -681,18 +607,12 @@ impl BlendSample2D {
     }
 }
 
-/// 确定性 2D 自由笛卡尔梯度带混合树（Freeform Cartesian Gradient Band）。
-///
-/// 内部使用 `f64` 执行投影与权重归一化，保证在任意有限、越界、共线、重合点与 `NaN`/`±Inf`
-/// 输入下零 panic、零溢出且输出权重总和严格守恒为 `1.0`。
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct BlendTree2D {
-    /// 始终按 `(position.x, position.y, clip_index)` 升序排列的采样点列表。
     samples: Vec<BlendSample2D>,
 }
 
 impl BlendTree2D {
-    /// 创建空的 2D 混合树。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -700,7 +620,6 @@ impl BlendTree2D {
         }
     }
 
-    /// 从采样点列表构造 2D 混合树，自动清洗坐标并执行确定性升序排序。
     #[must_use]
     pub fn from_samples(samples: Vec<BlendSample2D>) -> Self {
         let mut tree = Self {
@@ -713,12 +632,10 @@ impl BlendTree2D {
         tree
     }
 
-    /// 添加默认倍速（`1.0`）的 2D 采样点并维持有序不变量。
     pub fn add_sample(&mut self, clip_index: usize, position: Vec2) -> &mut Self {
         self.add_sample_with_speed(clip_index, position, 1.0)
     }
 
-    /// 添加指定倍速的 2D 采样点并维持有序不变量。
     pub fn add_sample_with_speed(
         &mut self,
         clip_index: usize,
@@ -731,25 +648,21 @@ impl BlendTree2D {
         self
     }
 
-    /// 返回当前有序采样点切片。
     #[must_use]
     pub fn samples(&self) -> &[BlendSample2D] {
         &self.samples
     }
 
-    /// 返回混合树是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.samples.is_empty()
     }
 
-    /// 返回采样点数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.samples.len()
     }
 
-    /// 按确定性全序 `(position.x, position.y, clip_index)` 排序采样点。
     fn sort_deterministic(&mut self) {
         self.samples.sort_by(|a, b| {
             a.position
@@ -760,11 +673,6 @@ impl BlendTree2D {
         });
     }
 
-    /// 根据 2D 查询参数 `param` 计算归一化混合权重。
-    ///
-    /// 采用 Freeform Cartesian 梯度带插值算法：
-    /// 对每个采样点 `i`，计算 `h_i = min_{j != i} clamp(1 - dot(p - p_i, p_j - p_i) / |p_j - p_i|^2, 0, 1)`，
-    /// 随后将正权重归一化使其总和守恒为 `1.0`。
     #[must_use]
     pub fn evaluate_weights(&self, param: Vec2) -> Vec<BlendSampleWeight> {
         let Some(first) = self.samples.first() else {
@@ -778,7 +686,6 @@ impl BlendTree2D {
             }];
         }
 
-        // 计算采样点包围盒，用于将 ±Inf 确定性钳制至边界，NaN 清洗为 0.0。
         let mut min_x = first.position.x;
         let mut max_x = first.position.x;
         let mut min_y = first.position.y;
@@ -793,7 +700,6 @@ impl BlendTree2D {
         let px = f64::from(sanitize_query_axis(param.x, min_x, max_x));
         let py = f64::from(sanitize_query_axis(param.y, min_y, max_y));
 
-        // 命中精确采样点（含重合点）时直接均分命中点权重，避免浮点噪声渗入远端样本。
         let mut exact_hits = Vec::new();
         for (idx, sample) in self.samples.iter().enumerate() {
             let dx = px - f64::from(sample.position.x);
@@ -836,7 +742,6 @@ impl BlendTree2D {
                 let vy = f64::from(sj.position.y) - piy;
                 let len_sq = vx * vx + vy * vy;
                 if !len_sq.is_finite() || len_sq <= 1e-12 {
-                    // 重合采样点跳过互抑，使重合点获得相同影响度并均分权重。
                     continue;
                 }
                 let proj = (vpx * vx + vpy * vy) / len_sq;
@@ -859,7 +764,6 @@ impl BlendTree2D {
         }
 
         if !weight_sum.is_finite() || weight_sum <= 1e-12 {
-            // 极端退化兜底：回退到距离最近的采样点集合并均分权重。
             let mut best_dist_sq = f64::INFINITY;
             for sample in &self.samples {
                 let dx = px - f64::from(sample.position.x);
@@ -901,7 +805,6 @@ impl BlendTree2D {
         normalize_weight_entries(entries)
     }
 
-    /// 结合剪辑切片直接求值确定性局部骨骼姿态。
     #[must_use]
     pub fn evaluate_local_poses(
         &self,
@@ -915,7 +818,6 @@ impl BlendTree2D {
         blend_clips_weighted(&weights, time, looping, skeleton, clips)
     }
 
-    /// 与既有 `AnimationPlayer` 剪辑库协同求值确定性局部姿态。
     #[must_use]
     pub fn evaluate_with_player(
         &self,
@@ -928,7 +830,6 @@ impl BlendTree2D {
         self.evaluate_local_poses(param, time, looping, skeleton, player.clips())
     }
 
-    /// 求值 2D 混合树并提交写入 `SkeletonPose`（同步刷新世界与蒙皮矩阵）。
     #[expect(clippy::too_many_arguments)]
     pub fn evaluate_into_pose(
         &self,
@@ -947,10 +848,6 @@ impl BlendTree2D {
     }
 }
 
-/// 根据一组归一化权重条目采样并确定性混合多个动画剪辑的局部骨骼姿态。
-///
-/// 权重为空或全部剪辑索引越界时安全回退为骨骼默认局部姿态（零 panic），
-/// 旋转采用最短弧球面插值并保证输出四元数严格归一化。
 #[must_use]
 pub fn blend_clips_weighted(
     weights: &[BlendSampleWeight],
@@ -1028,7 +925,6 @@ pub fn blend_clips_weighted(
     blended
 }
 
-/// 清洗采样点坐标：非有限值与 `-0.0` 统一映射为 `+0.0`。
 #[inline]
 fn sanitize_coord(value: f32) -> f32 {
     if !value.is_finite() || value == 0.0 {
@@ -1038,7 +934,6 @@ fn sanitize_coord(value: f32) -> f32 {
     }
 }
 
-/// 清洗单轴查询坐标：`NaN` 映射为 `0.0`，`+Inf`/`-Inf` 分别钳制到 `[min_v, max_v]`。
 #[inline]
 fn sanitize_query_axis(value: f32, min_v: f32, max_v: f32) -> f32 {
     if value.is_nan() {
@@ -1054,7 +949,6 @@ fn sanitize_query_axis(value: f32, min_v: f32, max_v: f32) -> f32 {
     }
 }
 
-/// 清洗播放倍速：非有限值回退为 `1.0`，`-0.0` 归约为 `+0.0`。
 #[inline]
 fn sanitize_speed(speed: f32) -> f32 {
     if !speed.is_finite() {
@@ -1066,7 +960,6 @@ fn sanitize_speed(speed: f32) -> f32 {
     }
 }
 
-/// 将 1D 混合树中落在同一阈值（误差 `<= 1e-6`）的采样点确定性均分权重。
 fn equal_weights_at_threshold(samples: &[BlendSample1D], threshold: f32) -> Vec<BlendSampleWeight> {
     let entries: Vec<BlendSampleWeight> = samples
         .iter()
@@ -1080,7 +973,6 @@ fn equal_weights_at_threshold(samples: &[BlendSample1D], threshold: f32) -> Vec<
     normalize_weight_entries(entries)
 }
 
-/// 将权重条目过滤零值后归一化，使最终权重总和严格守恒为 `1.0`。
 fn normalize_weight_entries(mut entries: Vec<BlendSampleWeight>) -> Vec<BlendSampleWeight> {
     entries.retain(|e| e.weight.is_finite() && e.weight > 1e-6);
     if entries.is_empty() {
@@ -1110,7 +1002,6 @@ fn normalize_weight_entries(mut entries: Vec<BlendSampleWeight>) -> Vec<BlendSam
         }
     }
 
-    // 防止舍入后出现负零。
     for entry in &mut entries {
         if entry.weight == 0.0 {
             entry.weight = 0.0;
@@ -1210,7 +1101,6 @@ mod tests {
             BlendSample1D::new(0, 0.0),
             BlendSample1D::new(9, f32::NAN),
         ]);
-        // 阈值 0.0 (clip 0, 9) 去重保留 clip 0；阈值 1.0 (clip 1, 2) 去重保留 clip 1。
         assert_eq!(space.len(), 3);
         assert_eq!(space.samples()[0].clip_index, 0);
         assert_eq!(space.samples()[1].clip_index, 1);

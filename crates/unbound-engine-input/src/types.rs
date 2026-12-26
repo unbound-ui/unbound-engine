@@ -1,15 +1,11 @@
-//! Semantic input types, deadzone filtering, diagonal normalization, and tick snapshots.
-
 use std::collections::BTreeMap;
 
 use unbound_engine_core::{Blake3Hasher, DeterministicHasher, Vec2};
 
-/// Deterministic identifier for a logical gameplay or UI action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ActionId(pub u32);
 
 impl ActionId {
-    /// Derives a stable, cross-platform 32-bit `ActionId` from a canonical action name.
     #[must_use]
     pub fn from_name(name: &str) -> Self {
         let mut hasher = DeterministicHasher::new();
@@ -19,7 +15,6 @@ impl ActionId {
     }
 }
 
-/// Active physical input modality used for UI focus cues and prompt glyphs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum InputSourceKind {
     #[default]
@@ -45,7 +40,6 @@ impl InputSourceKind {
     }
 }
 
-/// Platform-independent logical keyboard key codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeyCode {
     KeyA,
@@ -113,7 +107,6 @@ pub enum KeyCode {
     F12,
 }
 
-/// Logical mouse buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MouseButton {
     Left,
@@ -123,11 +116,9 @@ pub enum MouseButton {
     Forward,
 }
 
-/// Deterministic logical gamepad identifier.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GamepadId(pub u32);
 
-/// Standard semantic gamepad buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GamepadButton {
     South,
@@ -149,7 +140,6 @@ pub enum GamepadButton {
     DPadRight,
 }
 
-/// Standard semantic gamepad analog axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GamepadAxis {
     LeftStickX,
@@ -162,12 +152,9 @@ pub enum GamepadAxis {
     DPadY,
 }
 
-/// Inner and outer radial deadzone thresholds for analog inputs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeadzoneConfig {
-    /// Magnitudes at or below `inner` snap to zero.
     pub inner: f32,
-    /// Magnitudes at or above `outer` saturate to `1.0`.
     pub outer: f32,
 }
 
@@ -181,7 +168,6 @@ impl Default for DeadzoneConfig {
 }
 
 impl DeadzoneConfig {
-    /// Creates a validated deadzone configuration, clamping bounds into `[0.0, 1.0]`.
     #[must_use]
     pub fn new(inner: f32, outer: f32) -> Self {
         let safe_inner = if inner.is_finite() {
@@ -200,7 +186,6 @@ impl DeadzoneConfig {
         }
     }
 
-    /// Zero deadzone (pass-through with saturation clamp at `1.0`).
     #[must_use]
     pub const fn none() -> Self {
         Self {
@@ -210,15 +195,10 @@ impl DeadzoneConfig {
     }
 }
 
-/// Radial deadzone and power-curve response configuration for 2D analog sticks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnalogDeadzoneConfig {
-    /// Magnitudes at or below `inner_deadzone` snap to `Vec2::ZERO`.
     pub inner_deadzone: f32,
-    /// Magnitudes at or above `outer_deadzone` saturate to unit length `1.0`.
     pub outer_deadzone: f32,
-    /// Power-curve exponent applied to normalized radial magnitude (`1.0` = linear, `> 1.0` =
-    /// finer low-end precision with smooth acceleration toward full deflection).
     pub response_exponent: f32,
 }
 
@@ -239,7 +219,6 @@ impl From<DeadzoneConfig> for AnalogDeadzoneConfig {
 }
 
 impl AnalogDeadzoneConfig {
-    /// Creates a validated radial deadzone and response-curve configuration.
     #[must_use]
     pub fn new(inner_deadzone: f32, outer_deadzone: f32, response_exponent: f32) -> Self {
         let safe_inner = if inner_deadzone.is_finite() {
@@ -264,10 +243,6 @@ impl AnalogDeadzoneConfig {
         }
     }
 
-    /// Remaps a raw 2D stick vector using radial inner/outer deadzones and a power response curve.
-    ///
-    /// Guarantees unit-circle clamping (`length <= 1.0`), canonical `-0.0` normalization, and
-    /// 100% immunity to `NaN`, infinite, or zero-length inputs.
     #[must_use]
     pub fn remap_stick(&self, raw: Vec2) -> Vec2 {
         if !raw.x.is_finite() || !raw.y.is_finite() {
@@ -312,7 +287,6 @@ impl AnalogDeadzoneConfig {
     }
 }
 
-/// Normalizes `-0.0` to `+0.0` and non-finite values to `0.0` for bit-exact determinism.
 #[must_use]
 pub fn canonical_f32(value: f32) -> f32 {
     if !value.is_finite() || value == 0.0 {
@@ -322,7 +296,6 @@ pub fn canonical_f32(value: f32) -> f32 {
     }
 }
 
-/// Applies deadzone filtering and `[-1.0, 1.0]` clamping to a 1D analog axis.
 #[must_use]
 pub fn apply_axis1d_deadzone(raw: f32, deadzone: DeadzoneConfig) -> f32 {
     if !raw.is_finite() {
@@ -342,10 +315,6 @@ pub fn apply_axis1d_deadzone(raw: f32, deadzone: DeadzoneConfig) -> f32 {
     canonical_f32(scaled.copysign(raw))
 }
 
-/// Applies radial deadzone filtering and unit-circle clamping to a 2D axis vector.
-///
-/// Prevents diagonal overspeed (e.g. keyboard `W + D` producing `(1.0, 1.0)` with length `sqrt(2)`
-/// is normalized to unit length `1.0`).
 #[must_use]
 pub fn apply_radial_deadzone_and_normalize(raw: Vec2, deadzone: DeadzoneConfig) -> Vec2 {
     if !raw.x.is_finite() || !raw.y.is_finite() {
@@ -369,7 +338,6 @@ pub fn apply_radial_deadzone_and_normalize(raw: Vec2, deadzone: DeadzoneConfig) 
     )
 }
 
-/// Digital action state sampled for a single fixed simulation tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DigitalState {
     pub pressed: bool,
@@ -378,7 +346,6 @@ pub struct DigitalState {
 }
 
 impl DigitalState {
-    /// Returns a copy with transient edge flags cleared while preserving held state.
     #[must_use]
     pub const fn without_edges(self) -> Self {
         Self {
@@ -389,7 +356,6 @@ impl DigitalState {
     }
 }
 
-/// Semantic value of an action at a specific fixed tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ActionValue {
     Digital(DigitalState),
@@ -398,7 +364,6 @@ pub enum ActionValue {
 }
 
 impl ActionValue {
-    /// Returns a canonicalized copy (normalizing `-0.0` and non-finite floats).
     #[must_use]
     pub fn canonical(self) -> Self {
         match self {
@@ -408,7 +373,6 @@ impl ActionValue {
         }
     }
 
-    /// Returns a copy with transient digital edge flags cleared for subsequent ticks.
     #[must_use]
     pub fn without_edges(self) -> Self {
         match self {
@@ -418,7 +382,6 @@ impl ActionValue {
         }
     }
 
-    /// Compares two action values with canonical bit-exact float equality.
     #[must_use]
     pub fn bit_eq(&self, other: &Self) -> bool {
         match (self.canonical(), other.canonical()) {
@@ -431,7 +394,6 @@ impl ActionValue {
         }
     }
 
-    /// Feeds this value into a `DeterministicHasher`.
     pub fn write_hash(&self, hasher: &mut DeterministicHasher) {
         match self.canonical() {
             Self::Digital(d) => {
@@ -451,7 +413,6 @@ impl ActionValue {
         }
     }
 
-    /// Feeds this value into a `Blake3Hasher`.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         match self.canonical() {
             Self::Digital(d) => {
@@ -472,7 +433,6 @@ impl ActionValue {
     }
 }
 
-/// Complete deterministic input snapshot for a single fixed simulation tick.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ActionSnapshot {
     pub tick: u64,
@@ -481,7 +441,6 @@ pub struct ActionSnapshot {
 }
 
 impl ActionSnapshot {
-    /// Creates an empty snapshot at `tick`.
     #[must_use]
     pub fn new(tick: u64, active_source: InputSourceKind) -> Self {
         Self {
@@ -491,18 +450,15 @@ impl ActionSnapshot {
         }
     }
 
-    /// Inserts or updates a canonicalized action value.
     pub fn set(&mut self, action: ActionId, value: ActionValue) {
         self.actions.insert(action, value.canonical());
     }
 
-    /// Returns the raw `ActionValue` if present.
     #[must_use]
     pub fn get(&self, action: ActionId) -> Option<&ActionValue> {
         self.actions.get(&action)
     }
 
-    /// Returns digital state if the action is digital, otherwise default (all false).
     #[must_use]
     pub fn digital(&self, action: ActionId) -> DigitalState {
         match self.actions.get(&action) {
@@ -511,25 +467,21 @@ impl ActionSnapshot {
         }
     }
 
-    /// Returns `true` if the digital action is currently held.
     #[must_use]
     pub fn is_pressed(&self, action: ActionId) -> bool {
         self.digital(action).pressed
     }
 
-    /// Returns `true` if the digital action transitioned to pressed on this tick.
     #[must_use]
     pub fn just_pressed(&self, action: ActionId) -> bool {
         self.digital(action).just_pressed
     }
 
-    /// Returns `true` if the digital action transitioned to released on this tick.
     #[must_use]
     pub fn just_released(&self, action: ActionId) -> bool {
         self.digital(action).just_released
     }
 
-    /// Returns the 1D axis value or `0.0` if absent or non-Axis1D.
     #[must_use]
     pub fn axis_1d(&self, action: ActionId) -> f32 {
         match self.actions.get(&action) {
@@ -538,7 +490,6 @@ impl ActionSnapshot {
         }
     }
 
-    /// Returns the 2D axis value or `Vec2::ZERO` if absent or non-Axis2D.
     #[must_use]
     pub fn axis_2d(&self, action: ActionId) -> Vec2 {
         match self.actions.get(&action) {
@@ -547,7 +498,6 @@ impl ActionSnapshot {
         }
     }
 
-    /// Computes a deterministic 64-bit hash over the snapshot (tick, source, sorted actions).
     #[must_use]
     pub fn canonical_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -561,7 +511,6 @@ impl ActionSnapshot {
         hasher.finish()
     }
 
-    /// Feeds this snapshot into a `Blake3Hasher` in canonical sorted order.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.tick);
         hasher.write_bytes(&[self.active_source.to_u8()]);

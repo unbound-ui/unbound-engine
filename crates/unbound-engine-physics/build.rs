@@ -1,8 +1,3 @@
-//! 构建脚本：提供编译期 `rapier3d` 确定性护栏检测。
-//!
-//! 当检测到工作区 `Cargo.toml` 或特性标志同时开启 `enhanced-determinism` 与 `simd8` 时，
-//! 注入 `rapier_simd8_enabled` 编译标志以触发 `compile_error!` 静态阻断。
-
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -31,7 +26,6 @@ fn main() {
     }
 }
 
-/// 扫描工作区 `Cargo.toml` 非注释行，检查 `rapier3d` 依赖声明是否开启 `simd8`。
 fn workspace_enables_rapier_simd8(contents: &str) -> bool {
     for raw_line in contents.lines() {
         let line = match raw_line.split_once('#') {

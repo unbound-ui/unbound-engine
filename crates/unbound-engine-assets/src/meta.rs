@@ -1,9 +1,3 @@
-//! 分散式 `.meta` 文本边车序列化与启动期确定性内存索引。
-//!
-//! 每个源资产对应同目录 `<filename>.meta` RON 文本边车，记录稳定 [`AssetUid`]、
-//! 导入参数与原路径兜底。改名或移动源资产并同步移动 `.meta` 时，内存索引自动
-//! 将既有 `AssetUid` 绑定到新路径。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,31 +8,22 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
 use crate::uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
 
-/// `.meta` 边车 Schema 当前版本号。
 pub const META_SCHEMA_VERSION: u32 = 1;
 
-/// `.meta` 边车文件后缀。
 pub const META_EXTENSION: &str = ".meta";
 
-/// 分散式 `.meta` 文本边车结构。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssetMeta {
-    /// Schema 版本号（必须等于 [`META_SCHEMA_VERSION`]）。
     pub version: u32,
-    /// 资产全局唯一稳定标识。
     pub uid: AssetUid,
-    /// 资产逻辑类型分类。
     pub kind: AssetKind,
-    /// 生成或上次更新 `.meta` 时的规范化源路径（用于原路径兜底与移动检测）。
     pub source_path: String,
-    /// 确定性有序的导入参数键值对（例如压缩模式、采样率等）。
     #[serde(default)]
     pub import_settings: BTreeMap<String, String>,
 }
 
 impl AssetMeta {
-    /// 根据规范化相对路径确定性生成默认 [`AssetMeta`]。
     #[must_use]
     pub fn deterministic_for_path(normalized_path: &str) -> Self {
         Self {
@@ -50,7 +35,6 @@ impl AssetMeta {
         }
     }
 
-    /// 将 `.meta` 序列化为可读的格式化 RON 文本。
     pub fn to_ron_pretty(&self) -> Result<String, AssetError> {
         let config = PrettyConfig::new()
             .struct_names(true)
@@ -61,7 +45,6 @@ impl AssetMeta {
         })
     }
 
-    /// 从 RON 文本严格解析 `.meta` 并校验版本号。
     pub fn from_ron_str(path: &str, text: &str) -> Result<Self, AssetError> {
         let parsed: Self = ron::from_str(text).map_err(|err| AssetError::InvalidMeta {
             path: path.to_owned(),
@@ -84,13 +67,11 @@ impl AssetMeta {
     }
 }
 
-/// 判断给定相对路径是否为 `.meta` 边车文件。
 #[must_use]
 pub fn is_meta_path(path: &str) -> bool {
     path.ends_with(META_EXTENSION)
 }
 
-/// 返回指定源资产物理路径对应的 `.meta` 边车物理路径。
 #[must_use]
 pub fn meta_path_for(asset_path: &Path) -> PathBuf {
     let mut os = asset_path.as_os_str().to_os_string();
@@ -98,12 +79,9 @@ pub fn meta_path_for(asset_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// 启动期扫描目录选项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanOptions {
-    /// 缺失 `.meta` 时是否自动确定性生成并写回磁盘。
     pub generate_missing_meta: bool,
-    /// 校验模式（开发态降级或发布态严苛门禁）。
     pub validation_mode: ValidationMode,
 }
 
@@ -116,24 +94,16 @@ impl Default for ScanOptions {
     }
 }
 
-/// 内存索引中单条资产记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRecord {
-    /// 稳定 `AssetUid`。
     pub uid: AssetUid,
-    /// 资产分类。
     pub kind: AssetKind,
-    /// 当前物理相对路径（资产移动后更新为新路径）。
     pub path: String,
-    /// 关联的 `.meta` 元数据。
     pub meta: AssetMeta,
-    /// 是否存在实际 `.meta` 边车（`false` 表示缺失 `.meta` 走内存确定性兜底）。
     pub has_sidecar: bool,
-    /// 当前文件字节的 `BLAKE3` 哈希值（用于热重载空保存跳过）。
     pub content_hash: [u8; 32],
 }
 
-/// 确定性内存资产索引（内部全部采用 `BTreeMap`）。
 #[derive(Debug, Default, Clone)]
 pub struct AssetIndex {
     by_uid: BTreeMap<AssetUid, AssetRecord>,
@@ -143,15 +113,11 @@ pub struct AssetIndex {
 }
 
 impl AssetIndex {
-    /// 创建空索引。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 扫描源资产目录并确定性构建内存索引。
-    ///
-    /// 目录遍历结果先排序再处理，确保跨操作系统与文件系统顺序完全一致。
     pub fn scan_directory(root: &Path, options: ScanOptions) -> Result<Self, AssetError> {
         if !root.exists() {
             return Err(AssetError::NotFound {
@@ -247,7 +213,6 @@ impl AssetIndex {
         Ok(index)
     }
 
-    /// 手动插入单条记录（供 Ship VFS 或内存测试构建索引使用）。
     pub fn insert_record(
         &mut self,
         record: AssetRecord,
@@ -291,13 +256,11 @@ impl AssetIndex {
         Ok(())
     }
 
-    /// 通过稳定 [`AssetUid`] 查询记录。
     #[must_use]
     pub fn get_by_uid(&self, uid: AssetUid) -> Option<&AssetRecord> {
         self.by_uid.get(&uid)
     }
 
-    /// 通过规范化相对路径查询记录（支持当前路径或 `.meta` 登记的原路径兜底）。
     #[must_use]
     pub fn get_by_path(&self, raw_path: &str) -> Option<&AssetRecord> {
         let normalized = normalize_asset_path(raw_path).ok()?;
@@ -310,7 +273,6 @@ impl AssetIndex {
         None
     }
 
-    /// 解析 [`AssetRef`]：优先按 `uid` 命中，未命中时回退至 `path`。
     pub fn resolve(&self, reference: &AssetRef) -> Result<&AssetRecord, AssetError> {
         if let Some(uid) = reference.uid
             && let Some(record) = self.get_by_uid(uid)
@@ -327,24 +289,20 @@ impl AssetIndex {
         })
     }
 
-    /// 返回索引内已登记的资产数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.by_uid.len()
     }
 
-    /// 判断索引是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_uid.is_empty()
     }
 
-    /// 按确定性 `AssetUid` 升序遍历所有资产记录。
     pub fn iter(&self) -> impl Iterator<Item = &AssetRecord> {
         self.by_uid.values()
     }
 
-    /// 返回扫描或校验期间收集到的诊断信息。
     #[must_use]
     pub fn diagnostics(&self) -> &[ValidationIssue] {
         &self.diagnostics
@@ -425,7 +383,6 @@ mod tests {
         let stable_uid = record1.uid;
         assert!(meta_path_for(&old_path).exists());
 
-        // 模拟资产改名并移动目录，边车随行。
         fs::create_dir_all(dir.path().join("art/renamed")).expect("new dir should create");
         let new_path = dir.path().join("art/renamed/new_name.png");
         fs::rename(&old_path, &new_path).expect("rename asset");
@@ -437,7 +394,6 @@ mod tests {
             .resolve(&AssetRef::by_uid(stable_uid))
             .expect("uid must still resolve after move");
         assert_eq!(resolved.path, "art/renamed/new_name.png");
-        // 原路径兜底同样可定位到移动后的资产。
         let fallback = index2
             .resolve(&AssetRef::by_path("textures/old_name.png"))
             .expect("old source_path fallback should resolve");

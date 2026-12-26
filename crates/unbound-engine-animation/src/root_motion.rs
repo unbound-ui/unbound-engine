@@ -1,5 +1,3 @@
-//! Root Motion 确定性局部增量提取（含循环回绕差分）、根骨骼位移/偏航归零与 KCC 无状态交接契约。
-
 use std::f32::consts::{PI, TAU};
 
 use glam::{EulerRot, Quat, Vec3};
@@ -7,7 +5,6 @@ use glam::{EulerRot, Quat, Vec3};
 use crate::clip::AnimationClip;
 use crate::skeleton::{JointTransform, Skeleton, normalize_quat_safe};
 
-/// 将 `Vec3` 中的非有限分量清洗为 `0.0`。
 #[inline]
 fn sanitize_delta_vec3(v: Vec3) -> Vec3 {
     Vec3::new(
@@ -17,13 +14,11 @@ fn sanitize_delta_vec3(v: Vec3) -> Vec3 {
     )
 }
 
-/// 将 `f32` 中的非有限值清洗为 `0.0`。
 #[inline]
 fn sanitize_scalar(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// 将插值权重安全钳制到 `[0.0, 1.0]`，`NaN` 映射为 `0.0`。
 #[inline]
 fn sanitize_unit_weight(weight: f32) -> f32 {
     if weight.is_nan() {
@@ -33,24 +28,15 @@ fn sanitize_unit_weight(weight: f32) -> f32 {
     }
 }
 
-/// 面向运动学角色控制器（KCC）的无状态单帧交接载荷。
-///
-/// 不依赖物理或玩法 crate，全部字段严格保证有限值与单位四元数，可直接用于 KCC
-/// `desired_translation` 与朝向更新。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RootMotionKccHandoff {
-    /// 世界空间三维期望位移（米）。
     pub world_translation: Vec3,
-    /// 世界空间水平面（XZ）期望位移（米，Y 分量恒为 `0.0`）。
     pub world_horizontal_translation: Vec3,
-    /// 本帧提取的绕 Y 轴偏航角增量（弧度）。
     pub delta_yaw: f32,
-    /// 施加本帧偏航增量后的规范化世界朝向四元数。
     pub next_rotation: Quat,
 }
 
 impl RootMotionKccHandoff {
-    /// 零位移、零偏航、单位朝向的默认交接载荷。
     pub const ZERO: Self = Self {
         world_translation: Vec3::ZERO,
         world_horizontal_translation: Vec3::ZERO,
@@ -58,7 +44,6 @@ impl RootMotionKccHandoff {
         next_rotation: Quat::IDENTITY,
     };
 
-    /// 判断所有交接分量是否全部有限。
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.world_translation.is_finite()
@@ -67,7 +52,6 @@ impl RootMotionKccHandoff {
             && self.next_rotation.is_finite()
     }
 
-    /// 判断世界位移与偏航增量是否均近似为零。
     #[must_use]
     pub fn is_zero(&self) -> bool {
         self.world_translation.is_finite()
@@ -83,26 +67,20 @@ impl Default for RootMotionKccHandoff {
     }
 }
 
-/// 单固定步长提取出的局部空间 Root Motion 增量（可直接旋至世界系喂给 KCC）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RootMotionDelta {
-    /// 单帧局部空间平移增量（米）。
     pub delta_translation: Vec3,
-    /// 单帧局部空间绕 Y 轴偏航角增量（弧度）。
     pub delta_yaw: f32,
-    /// 与 `delta_yaw` 对应的单位局部旋转增量四元数。
     pub delta_rotation: Quat,
 }
 
 impl RootMotionDelta {
-    /// 零增量常量。
     pub const ZERO: Self = Self {
         delta_translation: Vec3::ZERO,
         delta_yaw: 0.0,
         delta_rotation: Quat::IDENTITY,
     };
 
-    /// 由局部平移增量与偏航角增量构造确定性 Root Motion 载荷。
     #[must_use]
     pub fn new(delta_translation: Vec3, delta_yaw: f32) -> Self {
         let safe_translation = sanitize_delta_vec3(delta_translation);
@@ -114,7 +92,6 @@ impl RootMotionDelta {
         }
     }
 
-    /// 判断平移、偏航与四元数分量是否全部有限。
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.delta_translation.is_finite()
@@ -122,20 +99,17 @@ impl RootMotionDelta {
             && self.delta_rotation.is_finite()
     }
 
-    /// 返回清洗后的 Root Motion 增量（非有限分量归零，旋转强制单位化）。
     #[must_use]
     pub fn sanitized(self) -> Self {
         Self::new(self.delta_translation, self.delta_yaw)
     }
 
-    /// 判断位移与偏航增量是否均近似为零（非有限值经清洗后判定）。
     #[must_use]
     pub fn is_zero(&self) -> bool {
         let clean = self.sanitized();
         clean.delta_translation.length_squared() <= 1e-12 && clean.delta_yaw.abs() <= 1e-6
     }
 
-    /// 按归一化权重缩放局部增量（用于多槽交叉淡入淡出融合）。
     #[must_use]
     pub fn scaled(self, weight: f32) -> Self {
         if !weight.is_finite() || weight <= 0.0 {
@@ -145,7 +119,6 @@ impl RootMotionDelta {
         Self::new(clean.delta_translation * weight, clean.delta_yaw * weight)
     }
 
-    /// 累加另一段 Root Motion 增量。
     pub fn accumulate(&mut self, other: Self) {
         let lhs = self.sanitized();
         let rhs = other.sanitized();
@@ -154,7 +127,6 @@ impl RootMotionDelta {
         *self = Self::new(next_translation, next_yaw);
     }
 
-    /// 在两份 Root Motion 增量间按系数 `weight ∈ [0, 1]` 线性融合（`NaN` 权重安全回退为 `0.0`）。
     #[must_use]
     pub fn lerp(self, other: Self, weight: f32) -> Self {
         let t = sanitize_unit_weight(weight);
@@ -166,7 +138,6 @@ impl RootMotionDelta {
         )
     }
 
-    /// 将局部平移增量按实体世界旋转转换为世界空间位移（可直接作为 KCC `desired_translation`）。
     #[must_use]
     pub fn to_world_translation(&self, entity_rotation: Quat) -> Vec3 {
         let clean = self.sanitized();
@@ -174,14 +145,12 @@ impl RootMotionDelta {
         sanitize_delta_vec3(world)
     }
 
-    /// 将局部平移增量转换为世界空间水平面（XZ）位移，垂直分量清零。
     #[must_use]
     pub fn to_world_horizontal_translation(&self, entity_rotation: Quat) -> Vec3 {
         let world = self.to_world_translation(entity_rotation);
         Vec3::new(world.x, 0.0, world.z)
     }
 
-    /// 将本帧偏航增量无状态叠加到实体当前世界旋转四元数上。
     #[must_use]
     pub fn apply_yaw_to_rotation(&self, entity_rotation: Quat) -> Quat {
         let clean = self.sanitized();
@@ -189,7 +158,6 @@ impl RootMotionDelta {
         normalize_quat_safe(base_rot * clean.delta_rotation)
     }
 
-    /// 构造面向 KCC 的无状态单帧交接载荷（一次计算世界位移、水平位移与更新后的朝向）。
     #[must_use]
     pub fn to_kcc_handoff(&self, entity_rotation: Quat) -> RootMotionKccHandoff {
         let clean = self.sanitized();
@@ -212,21 +180,15 @@ impl Default for RootMotionDelta {
     }
 }
 
-/// Root Motion 提取与根骨骼归零配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RootMotionConfig {
-    /// 根骨骼在 `Skeleton::joints` 中的关节索引（通常为 `0`）。
     pub root_joint_index: usize,
-    /// 是否提取并归零水平面（XZ）根位移（默认开启）。
     pub extract_translation_xz: bool,
-    /// 是否提取并归零垂直轴（Y）根位移（默认关闭，保留本地重心起伏）。
     pub extract_translation_y: bool,
-    /// 是否提取并归零根骨骼绕 Y 轴偏航角（默认开启）。
     pub extract_yaw: bool,
 }
 
 impl RootMotionConfig {
-    /// 构造默认配置：提取水平 XZ 位移与 Y 轴偏航，保留垂直 Y 轴起伏。
     #[must_use]
     pub const fn new(root_joint_index: usize) -> Self {
         Self {
@@ -237,21 +199,18 @@ impl RootMotionConfig {
         }
     }
 
-    /// 配置是否提取并归零水平 XZ 根位移。
     #[must_use]
     pub const fn with_extract_translation_xz(mut self, enabled: bool) -> Self {
         self.extract_translation_xz = enabled;
         self
     }
 
-    /// 配置是否提取并归零垂直 Y 根位移。
     #[must_use]
     pub const fn with_extract_translation_y(mut self, enabled: bool) -> Self {
         self.extract_translation_y = enabled;
         self
     }
 
-    /// 配置是否提取并归零绕 Y 轴偏航角。
     #[must_use]
     pub const fn with_extract_yaw(mut self, enabled: bool) -> Self {
         self.extract_yaw = enabled;
@@ -259,7 +218,6 @@ impl RootMotionConfig {
     }
 }
 
-/// 将任意弧度角规范化到 `(-PI, PI]`，避免跨 `±PI` 跳变。
 #[must_use]
 pub fn wrap_angle_radians(angle: f32) -> f32 {
     if !angle.is_finite() {
@@ -272,14 +230,12 @@ pub fn wrap_angle_radians(angle: f32) -> f32 {
     wrapped
 }
 
-/// 从局部旋转四元数中确定性提取绕 Y 轴偏航角（弧度）。
 #[must_use]
 pub fn extract_yaw_radians(rotation: Quat) -> f32 {
     let (yaw, _, _) = normalize_quat_safe(rotation).to_euler(EulerRot::YXZ);
     wrap_angle_radians(yaw)
 }
 
-/// 按配置过滤局部平移与偏航增量。
 fn apply_config_mask(
     delta_translation: Vec3,
     delta_yaw: f32,
@@ -311,10 +267,6 @@ fn apply_config_mask(
     RootMotionDelta::new(filtered_translation, filtered_yaw)
 }
 
-/// 计算单剪辑在时间步 `[prev_time, prev_time + dt * speed]` 内的确定性局部 Root Motion 增量。
-///
-/// 当处于循环模式并跨越剪辑周期边界时，严格按分段差分（含正/反向多周期整圈累加）执行提取，
-/// 并与播放器循环边界对齐，确保循环回绕瞬间零首尾跳变、零周期漏计/重计。
 #[must_use]
 pub fn extract_clip_root_motion(
     clip: &AnimationClip,
@@ -437,7 +389,6 @@ pub fn extract_clip_root_motion(
         return apply_config_mask(delta_t, delta_yaw, config);
     }
 
-    // 与 `advance_playback_time` 的循环末帧吸附保持同步，防止单周期微漂移累计。
     let next_t =
         if looping && speed > 0.0 && step > snap_eps * 2.0 && (duration - raw_next) <= snap_eps {
             duration
@@ -453,8 +404,6 @@ pub fn extract_clip_root_motion(
     apply_config_mask(delta_t, delta_yaw, config)
 }
 
-/// 将已提取的 Root Motion 分量从模型根骨骼局部姿态中归零（回退至骨骼默认局部 TRS 对应分量），
-/// 防止骨骼位移与外部 KCC 世界位移双重叠加。
 pub fn strip_root_motion_from_pose(
     local_poses: &mut [JointTransform],
     skeleton: &Skeleton,
@@ -511,7 +460,6 @@ mod tests {
     #[test]
     fn wrap_around_root_motion_produces_constant_delta_without_seam_jump() {
         let skeleton = build_root_skeleton();
-        // 1.0s 内根骨骼沿 +Z 匀速前进 2.0m，同时绕 Y 轴匀速旋转 1.0 rad。
         let t_track = match Vec3Track::new_linear_or_step(
             vec![0.0, 1.0],
             vec![Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.2, 2.0)],
@@ -544,17 +492,14 @@ mod tests {
         };
 
         let cfg = RootMotionConfig::new(0);
-        // 跨越 0.9s -> 0.1s 接缝（dt = 0.2s），期望 delta_z = 0.4m, delta_yaw = 0.2 rad, delta_y = 0.0。
         let seam_delta = extract_clip_root_motion(&clip, &skeleton, cfg, 0.9, 0.2, 1.0, true);
         assert!((seam_delta.delta_translation - Vec3::new(0.0, 0.0, 0.4)).length() < 1e-5);
         assert!((seam_delta.delta_yaw - 0.2).abs() < 1e-5);
 
-        // 与非接缝段 0.2s -> 0.4s 增量严格一致。
         let mid_delta = extract_clip_root_motion(&clip, &skeleton, cfg, 0.2, 0.2, 1.0, true);
         assert!((seam_delta.delta_translation - mid_delta.delta_translation).length() < 1e-5);
         assert!((seam_delta.delta_yaw - mid_delta.delta_yaw).abs() < 1e-5);
 
-        // 旋至世界系（实体面朝 +X，即绕 Y 旋转 +90°）时，局部 +Z 应转为世界 +X。
         let world_delta = seam_delta
             .to_world_horizontal_translation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
         assert!((world_delta - Vec3::new(0.4, 0.0, 0.0)).length() < 1e-5);
@@ -574,7 +519,6 @@ mod tests {
         assert!((poses[0].translation.y - 1.35).abs() < 1e-6);
         assert!(extract_yaw_radians(poses[0].rotation).abs() < 1e-5);
 
-        // 非循环剪辑结束后的增量为零。
         let empty_clip = match AnimationClip::new("empty", 1.0, BTreeMap::new()) {
             Ok(c) => c,
             Err(err) => panic!("expected valid clip: {err}"),

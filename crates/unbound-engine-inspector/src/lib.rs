@@ -1,18 +1,3 @@
-//! `unbound-engine-inspector`：AI-First 三层同心圆可观测与轻量编辑基础框架。
-//!
-//! 严格按 Cargo Feature 裁剪（发布构建零编辑器/UI 残留）：
-//! - **第一层（默认，零 UI / 零 GPU）**：[`HeadlessInspector`]、[`InspectorComponentRegistry`]、
-//!   [`SceneUndoManager`]、[`PieSession`]、[`ReplayBisector`] 与 [`CompressedTimeline`]，提供基于
-//!   `#[derive(Inspectable)]` 的纯 CPU 无头观测/控制协议、携带 6 子层 [`LayeredWorldHash`] 与帧预算摘要的
-//!   确定性 JSON/RON 世界摘要、`.replay` `O(log N)` 失步二分诊断、关键帧 + 增量压缩时间线与预算受控
-//!   AI-First 诊断导出、按场景隔离 Undo/Redo（含拖拽合并）及统一复用 L0 [`PieParticipant`] 的双 `World`
-//!   快照 PIE（含 `catch_unwind` 兜底）。
-//! - **第二层（`debug-overlay` Feature）**：[`DebugOverlayState`]（默认热键 `Ctrl+Shift+D`，支持覆写）
-//!   聚焦 3D 专属调试面板（物理/寻路/相机臂/包围盒线框开关与只读 ECS 实体检查），并将 3D 渲染与帧统计指标
-//!   通过统一性能指标契约汇入 `unbound-app` 性能浮层。
-//! - **第三层（`editor` Feature）**：[`EditorShell`] 接入 `unbound-ui` 编辑器控件（场景树多选与行尾显隐/锁定图标、
-//!   多轴 `PropertyGrid`、`DockTree` 序列化、`ShortcutScope` 快捷键隔离与视口输入穿透仲裁）。
-
 pub mod bisect;
 pub mod diff;
 pub mod error;
@@ -86,13 +71,11 @@ pub use editor::{
     InspectorPropertyPanel, PropertyRowBinding, SceneHierarchyPanel,
 };
 
-/// 返回当前构建是否启用了 `debug-overlay` 调试覆盖层 Feature。
 #[must_use]
 pub const fn debug_overlay_enabled() -> bool {
     cfg!(feature = "debug-overlay")
 }
 
-/// 返回当前构建是否启用了 `editor` 一体化场景编辑器 Feature。
 #[must_use]
 pub const fn editor_enabled() -> bool {
     cfg!(feature = "editor")

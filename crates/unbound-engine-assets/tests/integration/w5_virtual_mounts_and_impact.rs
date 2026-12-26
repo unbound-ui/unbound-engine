@@ -1,13 +1,3 @@
-//! Wave-5 pure-CPU headless integration tests for:
-//! - Multi-mount virtual filesystem priority override (`Patch > Mod > Base`), tie-breaking,
-//!   unmount fallback, and deterministic directory enumeration.
-//! - Strict virtual path normalization rejecting 10+ malformed / path-traversal classes with zero
-//!   panics.
-//! - Hundred-node asset dependency graph minimal reverse impact closure (`impact_closure`),
-//!   forward topological load ordering (`topological_load_order`), and unreachable orphan discovery
-//!   (`find_orphan_assets`).
-//! - Dual-run bit-exact determinism across mount insertion orders and graph edge insertion orders.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -70,7 +60,6 @@ fn hash_uid_slice(tag: &[u8], uids: &[AssetUid]) -> [u8; 32] {
 fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
     let temp = tempfile::tempdir().expect("tempdir");
 
-    // Layer 1 (Base, priority = 0): real cooked .ubpk archive wrapped in ShipVfsMount.
     let base_src = temp.path().join("base_src");
     fs::create_dir_all(base_src.join("config")).expect("mkdir base config");
     fs::create_dir_all(base_src.join("textures/ui")).expect("mkdir base tex");
@@ -89,7 +78,6 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
     let base_ship = ShipVfsSource::from_bytes(base_ubpk).expect("open base ship vfs");
     let base_mount = ShipVfsMount::from_ship_vfs(base_ship).expect("ship vfs mount");
 
-    // Layer 2a (Mod Alpha, priority = 100): real host directory wrapped in DirectoryMount.
     let mod_alpha_dir = temp.path().join("mod_alpha");
     fs::create_dir_all(mod_alpha_dir.join("config")).expect("mkdir mod_alpha config");
     fs::create_dir_all(mod_alpha_dir.join("mods/alpha")).expect("mkdir mod_alpha extra");
@@ -101,7 +89,6 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
     fs::write(mod_alpha_dir.join("mods/alpha/readme.txt"), b"alpha-only").expect("mod_alpha extra");
     let mod_alpha_mount = DirectoryMount::open(&mod_alpha_dir).expect("open directory mount");
 
-    // Layer 2b (Mod Beta, same priority = 100): MemoryMount to verify deterministic mount_id tie-break.
     let mut mod_beta_mount = MemoryMount::new();
     mod_beta_mount
         .insert("config\\game.ron", b"(version: \"mod_beta\")".to_vec())
@@ -110,7 +97,6 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
         .insert("./textures/ui/icon.png", b"mod-beta-icon".to_vec())
         .expect("mod_beta icon");
 
-    // Layer 3 (Patch, priority = 200): MemoryMount hotfix layer.
     let mut patch_mount = MemoryMount::new();
     patch_mount
         .insert("config/game.ron", b"(version: \"patch_01\")".to_vec())
@@ -120,7 +106,6 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
         .expect("patch hotfix");
 
     let mut stack = VirtualMountStack::new();
-    // Mount in deliberately scrambled order to prove priority + mount_id ordering is order-independent.
     stack
         .mount("mod_beta", MOUNT_PRIORITY_MOD, Box::new(mod_beta_mount))
         .expect("mount mod_beta");
@@ -137,13 +122,11 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
     assert_eq!(stack.mount_count(), 4);
     let mounts = stack.mounts();
     let mount_order: Vec<&str> = mounts.iter().map(|d| d.mount_id.as_str()).collect();
-    // Strict descending order by (priority, mount_id).
     assert_eq!(
         mount_order,
         vec!["patch_hotfix", "mod_beta", "mod_alpha", "base_pack"]
     );
 
-    // Cross-platform separator normalization hits Patch layer first.
     let resolved_patch = stack
         .read_resolved("./config\\game.ron")
         .expect("resolve config/game.ron");
@@ -152,7 +135,6 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
     assert_eq!(resolved_patch.priority, MOUNT_PRIORITY_PATCH);
     assert_eq!(resolved_patch.bytes, b"(version: \"patch_01\")");
 
-    // Unmount Patch -> falls back to mod_beta (same priority 100 as mod_alpha, "mod_beta" > "mod_alpha").
     let removed_patch = stack.unmount("patch_hotfix").expect("unmount patch");
     assert_eq!(removed_patch.mount_id, "patch_hotfix");
     assert!(
@@ -167,7 +149,6 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
     assert_eq!(resolved_mod_beta.mount_id, "mod_beta");
     assert_eq!(resolved_mod_beta.bytes, b"(version: \"mod_beta\")");
 
-    // Unmount mod_beta -> falls back to mod_alpha.
     assert!(stack.unmount("mod_beta").is_some());
     let resolved_mod_alpha = stack
         .read_resolved("config/game.ron")
@@ -175,7 +156,6 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
     assert_eq!(resolved_mod_alpha.mount_id, "mod_alpha");
     assert_eq!(resolved_mod_alpha.bytes, b"(version: \"mod_alpha\")");
 
-    // Unmount mod_alpha -> falls back to base_pack.
     assert!(stack.unmount("mod_alpha").is_some());
     let resolved_base = stack
         .read_resolved("config/game.ron")
@@ -183,10 +163,8 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
     assert_eq!(resolved_base.mount_id, "base_pack");
     assert_eq!(resolved_base.bytes, b"(version: \"base\")");
 
-    // Unmounting non-existent layer returns None cleanly without panicking.
     assert!(stack.unmount("non_existent_layer").is_none());
 
-    // Verify deterministic deduplicated enumeration on remaining base_pack.
     let all_files = stack.list_all_files();
     let paths: Vec<&str> = all_files.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(
@@ -226,7 +204,6 @@ fn w5_three_layer_mount_override_tiebreak_and_unmount_fallback() {
 fn w5_strict_path_normalization_blocks_over_ten_malformed_classes() {
     let oversized = format!("textures/{}.png", "a".repeat(5000));
 
-    // 14 distinct malformed / adversarial path classes.
     let malformed_file_paths: Vec<(&str, &str)> = vec![
         ("parent_traversal_leading", "../secret.ron"),
         ("parent_traversal_nested", "textures/ui/../../etc/passwd"),
@@ -311,7 +288,6 @@ fn w5_strict_path_normalization_blocks_over_ten_malformed_classes() {
         );
     }
 
-    // Malformed directory queries must also be rejected cleanly.
     for bad_dir in [
         "../outside",
         "/abs/dir",
@@ -337,7 +313,6 @@ fn w5_strict_path_normalization_blocks_over_ten_malformed_classes() {
         );
     }
 
-    // Malformed mount IDs must be rejected cleanly.
     let long_id = "m".repeat(300);
     for bad_id in ["", "   ", "bad\0id", "bad\nid", long_id.as_str()] {
         assert!(
@@ -391,9 +366,6 @@ fn build_hundred_node_fixture() -> HundredNodeFixture {
 
     let mut edges = Vec::new();
 
-    // Partition into two disjoint domains so we can verify zero false-positives across branches:
-    // Domain A: leaves[0..20], materials[0..15], child_prefabs[0..12], parent_prefabs[0..7], scenes[0..4]
-    // Domain B: leaves[20..40], materials[15..30], child_prefabs[12..25], parent_prefabs[7..15], scenes[4..8]
     for (local, &mat) in materials[0..15].iter().enumerate() {
         edges.push((mat, leaves[local % 20]));
         edges.push((mat, leaves[(local + 5) % 20]));
@@ -484,11 +456,9 @@ fn w5_hundred_node_dependency_graph_impact_closure_topo_load_and_orphans() {
     let fixture = build_hundred_node_fixture();
     let graph = materialize_graph(&fixture, false);
 
-    // 40 + 30 + 25 + 15 + 8 + 8 + 4 = 130 nodes.
     assert_eq!(graph.node_count(), 130);
     assert!(graph.validate_acyclic().is_ok());
 
-    // 1. Minimal reverse impact closure for changing two Domain-A leaves + an unknown UID.
     let unknown_uid = AssetUid::from_path("does/not/exist.ron");
     let changed = [fixture.leaves[0], fixture.leaves[5], unknown_uid];
     let closure = graph
@@ -503,7 +473,6 @@ fn w5_hundred_node_dependency_graph_impact_closure_topo_load_and_orphans() {
     );
     assert_valid_topological_order(&graph, &closure.ordered_closure);
 
-    // Verify zero leakage into Domain B or orphans.
     for &b_scene in &fixture.scenes[4..8] {
         assert!(
             !closure.contains(b_scene),
@@ -520,14 +489,12 @@ fn w5_hundred_node_dependency_graph_impact_closure_topo_load_and_orphans() {
         assert!(!closure.contains(orphan), "orphan must not be impacted");
     }
 
-    // Verify direct dependents of changed leaves are all included.
     for &root in &closure.direct_roots {
         for dep in graph.dependents_of(root) {
             assert!(closure.contains(dep));
         }
     }
 
-    // 2. Minimal forward topological load order for Domain-A scenes only.
     let domain_a_scenes = &fixture.scenes[0..4];
     let load_order = graph
         .topological_load_order(domain_a_scenes)
@@ -545,8 +512,6 @@ fn w5_hundred_node_dependency_graph_impact_closure_topo_load_and_orphans() {
         assert!(!load_set.contains(&orphan));
     }
 
-    // 3. Orphan discovery from all 8 scenes must catch isolated orphans + dangling subgraphs + any
-    //    unreachable nodes, sorted in strict ascending AssetUid order.
     let orphans = graph.find_orphan_assets(&fixture.scenes);
     assert!(orphans.windows(2).all(|w| w[0] < w[1]));
     let orphan_set: BTreeSet<AssetUid> = orphans.iter().copied().collect();
@@ -561,8 +526,6 @@ fn w5_hundred_node_dependency_graph_impact_closure_topo_load_and_orphans() {
         assert!(!orphan_set.contains(&scene));
     }
 
-    // 4. Cyclic orphan island: find_orphan_assets must still terminate safely and report both
-    //    cyclic orphans, while impact_closure / topological_load_order on the cycle return error.
     let mut cyclic_graph = graph.clone();
     let cyc_a = AssetUid::from_path("orphans/cycle_a.prefab.ron");
     let cyc_b = AssetUid::from_path("orphans/cycle_b.prefab.ron");
@@ -584,7 +547,6 @@ fn w5_hundred_node_dependency_graph_impact_closure_topo_load_and_orphans() {
 
 #[test]
 fn w5_dual_run_bit_exact_determinism_for_mounts_and_hundred_node_graph() {
-    // --- Part A: VirtualMountStack dual-run determinism under reversed mount & insert order ---
     let build_stack = |reverse: bool| -> VirtualMountStack {
         let mut base = MemoryMount::new();
         let mut mod_a = MemoryMount::new();
@@ -680,7 +642,6 @@ fn w5_dual_run_bit_exact_determinism_for_mounts_and_hundred_node_graph() {
         stack_b.snapshot_blake3().expect("snap b")
     );
 
-    // --- Part B: Hundred-node AssetDependencyGraph dual-run bit-exact determinism ---
     let fixture = build_hundred_node_fixture();
     let graph_a = materialize_graph(&fixture, false);
     let graph_b = materialize_graph(&fixture, true);

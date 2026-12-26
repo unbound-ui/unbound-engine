@@ -1,40 +1,25 @@
-//! 纯 CPU 程序化波形合成器（零系统音频硬依赖）。
-
 use core::f32::consts::TAU;
 
-/// 默认采样率（44.1 kHz）。
 pub const DEFAULT_SAMPLE_RATE_HZ: u32 = 44_100;
 
-/// 基础程序化波形类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Waveform {
-    /// 纯正弦波（适合提示音与和弦）。
     Sine,
-    /// 方波（适合复古武器与 UI 确认音）。
     Square,
-    /// 三角波（适合经验拾取与柔和提示音）。
     Triangle,
-    /// 锯齿波（适合能量束与受击反馈）。
     Sawtooth,
-    /// 确定性白噪声（适合爆炸、冲击与受击噪声）。
     Noise,
 }
 
-/// 标准 ADSR 幅度包络参数（单位：秒，持续电平范围 `0.0..=1.0`）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Envelope {
-    /// 起音时长（秒）。
     pub attack_secs: f32,
-    /// 衰减时长（秒）。
     pub decay_secs: f32,
-    /// 持续电平（`0.0..=1.0`）。
     pub sustain_level: f32,
-    /// 释音时长（秒）。
     pub release_secs: f32,
 }
 
 impl Envelope {
-    /// 创建短促打击类包络。
     #[must_use]
     pub const fn percussive(attack_secs: f32, release_secs: f32) -> Self {
         Self {
@@ -45,7 +30,6 @@ impl Envelope {
         }
     }
 
-    /// 创建柔和提示音包络。
     #[must_use]
     pub const fn chime(attack_secs: f32, release_secs: f32) -> Self {
         Self {
@@ -56,7 +40,6 @@ impl Envelope {
         }
     }
 
-    /// 计算在给定时刻 `time_secs`（总时长 `total_secs`）的包络幅度。
     #[must_use]
     pub fn amplitude_at(&self, time_secs: f32, total_secs: f32) -> f32 {
         if !time_secs.is_finite() || !total_secs.is_finite() || total_secs <= 0.0 || time_secs < 0.0
@@ -107,36 +90,24 @@ impl Envelope {
     }
 }
 
-/// 单个声部的频率扫描与波形合成参数。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SfxVoiceSpec {
-    /// 波形类型。
     pub waveform: Waveform,
-    /// 起始频率（Hz）。
     pub start_freq_hz: f32,
-    /// 结束频率（Hz，用于俯冲或上扬扫频）。
     pub end_freq_hz: f32,
-    /// 发声延迟（秒，用于琶音与多段提示音）。
     pub delay_secs: f32,
-    /// 发声持续时长（秒）。
     pub duration_secs: f32,
-    /// 声部相对增益（`0.0..=1.0`）。
     pub gain: f32,
-    /// 幅度包络。
     pub envelope: Envelope,
 }
 
-/// 由多个声部组成的复合程序化音效配方。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SfxPatch {
-    /// 音效英文标识（用于日志与调试诊断）。
     pub name: &'static str,
-    /// 组成该音效的声部列表。
     pub voices: Vec<SfxVoiceSpec>,
 }
 
 impl SfxPatch {
-    /// 计算该配方覆盖的总时长（秒）。
     #[must_use]
     pub fn total_duration_secs(&self) -> f32 {
         self.voices
@@ -146,7 +117,6 @@ impl SfxPatch {
     }
 }
 
-/// 纯 CPU 程序化单声道 PCM 合成器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProceduralSynth {
     sample_rate_hz: u32,
@@ -159,7 +129,6 @@ impl Default for ProceduralSynth {
 }
 
 impl ProceduralSynth {
-    /// 以指定采样率创建合成器（最低钳制为 `8_000 Hz`）。
     #[must_use]
     pub const fn new(sample_rate_hz: u32) -> Self {
         let clamped = if sample_rate_hz < 8_000 {
@@ -172,13 +141,11 @@ impl ProceduralSynth {
         }
     }
 
-    /// 返回当前采样率（Hz）。
     #[must_use]
     pub const fn sample_rate_hz(&self) -> u32 {
         self.sample_rate_hz
     }
 
-    /// 将 [`SfxPatch`] 合成到单声道 `f32` PCM 缓冲（严格钳制到 `[-1.0, 1.0]`）。
     #[must_use]
     pub fn render_patch(&self, patch: &SfxPatch, gain: f32) -> Vec<f32> {
         let clamped_gain = if gain.is_finite() {
@@ -262,7 +229,6 @@ impl ProceduralSynth {
     }
 }
 
-/// 按归一化相位 `[0.0, 1.0)` 采样基础波形。
 fn sample_waveform(waveform: Waveform, phase: f32, rng_state: &mut u32) -> f32 {
     match waveform {
         Waveform::Sine => (phase * TAU).sin(),
@@ -276,7 +242,6 @@ fn sample_waveform(waveform: Waveform, phase: f32, rng_state: &mut u32) -> f32 {
         Waveform::Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
         Waveform::Sawtooth => 2.0 * phase - 1.0,
         Waveform::Noise => {
-            // 确定性 LCG 伪随机白噪声，保证无头测试结果可复现。
             *rng_state = rng_state
                 .wrapping_mul(1_664_525)
                 .wrapping_add(1_013_904_223);

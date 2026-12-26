@@ -1,7 +1,3 @@
-//! Integration tests for deterministic asset streaming budget scheduling,
-//! pinned reference-count protection, PIE zero-residual reset, and `.ubpk`
-//! offline bundle integrity verification and cross-revision manifest diffing.
-
 use std::fs;
 use std::path::Path;
 
@@ -103,7 +99,6 @@ fn run_1000_asset_churn_simulation(
         })
         .collect();
 
-    // Pin a deterministic hot set of 8 core assets before stepping.
     for &(uid, _) in assets.iter().take(8) {
         scheduler.pin(uid);
     }
@@ -111,7 +106,6 @@ fn run_1000_asset_churn_simulation(
     let mut reports = Vec::new();
     let mut tick: u64 = 1;
 
-    // Feed all 1,000 assets in batches of 25 across 40 waves.
     for wave in 0..40 {
         let base = wave * 25;
         let mut indices: Vec<usize> = (base..base + 25).collect();
@@ -125,14 +119,12 @@ fn run_1000_asset_churn_simulation(
             scheduler.enqueue(uid, prio, tick, byte_len);
         }
 
-        // Touch several earlier resident assets to exercise deterministic LRU refresh.
         if wave > 0 {
             let touch_idx = (wave * 7) % base;
             let (touch_uid, _) = assets[touch_idx];
             let _ = scheduler.touch(touch_uid, tick);
         }
 
-        // Temporarily pin and later unpin a rotating asset.
         if wave % 4 == 2 {
             let (pin_uid, _) = assets[base];
             scheduler.pin(pin_uid);
@@ -147,7 +139,6 @@ fn run_1000_asset_churn_simulation(
             "resident budget exceeded at tick {tick}: {} > {MAX_RESIDENT_BYTES}",
             report.resident_bytes_after
         );
-        // Core pinned assets once loaded must never appear in evicted lists.
         for &(pinned_uid, _) in assets.iter().take(8) {
             assert!(
                 !report.evicted.contains(&pinned_uid),
@@ -158,7 +149,6 @@ fn run_1000_asset_churn_simulation(
         tick += 1;
     }
 
-    // Drain remaining pending requests in deterministic steps.
     while scheduler.pending_len() > 0 {
         let report = scheduler.step(tick);
         assert!(report.resident_bytes_after <= MAX_RESIDENT_BYTES);
@@ -205,17 +195,13 @@ fn streaming_total_order_priority_tick_uid_dedup_and_oversized_rejection() {
     let uid_upgraded = AssetUid::from_u128(50);
     let uid_oversized = AssetUid::from_u128(60);
 
-    // Enqueue in deliberately scrambled order.
     scheduler.enqueue(uid_high_id, StreamingPriority::Normal, 5, 256);
     scheduler.enqueue(uid_low_id, StreamingPriority::Normal, 5, 256);
     scheduler.enqueue(uid_earlier_tick, StreamingPriority::Normal, 3, 256);
     scheduler.enqueue(uid_critical, StreamingPriority::Critical, 99, 256);
     scheduler.enqueue(uid_upgraded, StreamingPriority::Background, 10, 256);
-    // Deduplicate and upgrade `uid_upgraded` to High priority at tick 4.
     scheduler.enqueue(uid_upgraded, StreamingPriority::High, 4, 256);
-    // Downgrade attempt must not demote an already higher-priority pending request.
     scheduler.enqueue(uid_upgraded, StreamingPriority::Low, 1, 256);
-    // Oversized asset exceeding total resident budget must be cleanly rejected.
     scheduler.enqueue(uid_oversized, StreamingPriority::Critical, 1, 8_192);
 
     let step = scheduler.step(100);
@@ -233,7 +219,6 @@ fn streaming_total_order_priority_tick_uid_dedup_and_oversized_rejection() {
     assert_eq!(scheduler.telemetry().deduped_requests, 2);
     assert_eq!(scheduler.telemetry().rejected_oversized, 1);
 
-    // Re-enqueuing an already resident asset records a cache hit and refreshes LRU tick.
     scheduler.enqueue(uid_low_id, StreamingPriority::Low, 120, 256);
     assert_eq!(scheduler.telemetry().cache_hits, 1);
     assert_eq!(
@@ -261,7 +246,6 @@ fn streaming_pinned_protection_and_pie_reset_leave_zero_residual() {
     let unpinned_c = AssetUid::from_u128(103);
     let blocked_d = AssetUid::from_u128(104);
 
-    // Nested ref-count pinning on `pinned_a` (count = 2) and single pin on `pinned_b`.
     assert_eq!(server.streaming_scheduler_mut().pin(pinned_a), 1);
     assert_eq!(server.streaming_scheduler_mut().pin(pinned_a), 2);
     assert_eq!(server.streaming_scheduler_mut().pin(pinned_b), 1);
@@ -281,7 +265,6 @@ fn streaming_pinned_protection_and_pie_reset_leave_zero_residual() {
     assert_eq!(server.streaming_scheduler().resident_bytes(), 1_000);
     assert_eq!(server.streaming_scheduler().pinned_bytes(), 800);
 
-    // Requesting 300 bytes cannot fit because only 200 bytes are evictable.
     server
         .streaming_scheduler_mut()
         .enqueue(blocked_d, StreamingPriority::High, 2, 300);
@@ -299,13 +282,11 @@ fn streaming_pinned_protection_and_pie_reset_leave_zero_residual() {
         1
     );
 
-    // Decrementing `pinned_a` once leaves count = 1 (still protected).
     assert_eq!(server.streaming_scheduler_mut().unpin(pinned_a), 1);
     let step3 = server.streaming_scheduler_mut().step(3);
     assert!(step3.loaded.is_empty());
     assert!(server.streaming_scheduler().is_resident(pinned_a));
 
-    // Releasing the second pin on `pinned_a` makes it eligible for LRU eviction.
     assert_eq!(server.streaming_scheduler_mut().unpin(pinned_a), 0);
     let step4 = server.streaming_scheduler_mut().step(4);
     assert_eq!(step4.loaded, vec![blocked_d]);
@@ -313,11 +294,9 @@ fn streaming_pinned_protection_and_pie_reset_leave_zero_residual() {
     assert!(server.streaming_scheduler().is_resident(pinned_b));
     assert!(server.streaming_scheduler().is_resident(blocked_d));
 
-    // Also enqueue a pending reload notification before PIE exit.
     server.notify_path_changed("config/game.ron", 50);
     assert_eq!(server.pending_reload_count(), 1);
 
-    // PIE exit reset must wipe both hot-reload queue and streaming scheduler with zero residual.
     server.reset_for_pie();
     assert_eq!(server.pending_reload_count(), 0);
     assert_eq!(server.streaming_scheduler().resident_len(), 0);
@@ -357,7 +336,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         cook_directory(&src_dir, &pak_path, CookOptions::default()).expect("cook bundle");
     let valid = fs::read(&pak_path).expect("read cooked bundle");
 
-    // Baseline verification succeeds on both raw bytes and file path with deterministic RON.
     let report_mem = verify_ubpk_bundle(&valid).expect("verify bundle bytes");
     let report_file = verify_ubpk_bundle_file(&pak_path).expect("verify bundle file");
     assert_eq!(report_mem, report_file);
@@ -369,7 +347,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         report_file.to_deterministic_ron().expect("ron b")
     );
 
-    // 1. Corrupt magic header.
     let mut bad_magic = valid.clone();
     bad_magic[0..4].copy_from_slice(b"XXXX");
     assert!(matches!(
@@ -377,7 +354,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         Err(AssetError::InvalidCookArchive { .. })
     ));
 
-    // 2. Unsupported archive header version.
     let mut bad_header_version = valid.clone();
     bad_header_version[4..8].copy_from_slice(&99_u32.to_le_bytes());
     assert!(matches!(
@@ -389,7 +365,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         })
     ));
 
-    // 3. Unsupported manifest internal version.
     let bad_manifest_version =
         rewrite_ubpk_manifest(&valid, |m| m.replacen("version:1", "version:7", 1));
     assert!(matches!(
@@ -401,7 +376,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         })
     ));
 
-    // 4. Truncated header, truncated manifest, and truncated payload blob.
     assert!(matches!(
         verify_ubpk_bundle(&valid[..12]),
         Err(AssetError::InvalidCookArchive { .. })
@@ -415,7 +389,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         Err(AssetError::InvalidCookArchive { .. })
     ));
 
-    // 5. Trailing unreferenced garbage bytes appended to bundle.
     let mut trailing_garbage = valid.clone();
     trailing_garbage.extend_from_slice(b"EXTRA");
     assert!(matches!(
@@ -423,7 +396,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         Err(AssetError::InvalidCookArchive { .. })
     ));
 
-    // 6. Tampered manifest byte (CRC32 mismatch).
     let mut tampered_manifest = valid.clone();
     tampered_manifest[25] ^= 0x01;
     assert!(matches!(
@@ -431,7 +403,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         Err(AssetError::ChecksumMismatch { .. })
     ));
 
-    // 7. Tampered payload byte (CRC32 mismatch).
     let mut tampered_payload = valid.clone();
     let last_idx = tampered_payload.len() - 1;
     tampered_payload[last_idx] ^= 0xff;
@@ -440,7 +411,6 @@ fn ubpk_verify_bundle_detects_magic_version_truncation_and_hash_tampering() {
         Err(AssetError::ChecksumMismatch { .. })
     ));
 
-    // 8. Tampered payload byte with forged matching CRC32: BLAKE3 must still catch tampering!
     let manifest_len = u64::from_le_bytes([
         valid[8], valid[9], valid[10], valid[11], valid[12], valid[13], valid[14], valid[15],
     ]) as usize;
@@ -492,7 +462,6 @@ fn ubpk_diff_manifests_cross_revision_classifies_all_changes_and_rejects_corrupt
 
     let v1_bytes = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook v1");
 
-    // Self-diff is empty and all entries are Unchanged.
     let self_diff = diff_ubpk_manifests(&v1_bytes, &v1_bytes).expect("self diff");
     assert!(self_diff.is_empty());
     assert_eq!(self_diff.changed_count(), 0);
@@ -502,7 +471,6 @@ fn ubpk_diff_manifests_cross_revision_classifies_all_changes_and_rejects_corrupt
         Some(UbpkEntryChangeKind::Unchanged)
     );
 
-    // Transition to v2: modify balance.ron, remove hit.wav, add boss.glb, keep albedo.png.
     fs::write(src_dir.join("config/balance.ron"), b"(hp: 250, armor: 15)").expect("write ron v2");
     fs::remove_file(src_dir.join("audio/hit.wav")).expect("remove wav");
     fs::remove_file(meta_path_for(&src_dir.join("audio/hit.wav"))).expect("remove wav meta");
@@ -546,7 +514,6 @@ fn ubpk_diff_manifests_cross_revision_classifies_all_changes_and_rejects_corrupt
         None
     );
 
-    // Rejects tampered or wrong-version bundles on either side of the diff.
     let mut bad_version_v2 = v2_bytes.clone();
     bad_version_v2[4..8].copy_from_slice(&42_u32.to_le_bytes());
     assert!(matches!(

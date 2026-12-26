@@ -1,39 +1,25 @@
-//! 确定性浮动面板 / Tooltip 锚点防裁切定位与多 HUD 浮标重叠避让布局。
-//!
-//! 本模块严格避免 `HashMap` / `HashSet`，所有排序、方向翻转、安全区 clamp、重叠避让
-//! 与状态哈希均基于稳定 ID 与确定性浮点清洗，确保极端纵横比与 `NaN`/`±Inf` 输入下零 panic。
-
 use core::cmp::Reverse;
 
 use unbound_engine_core::{DeterministicHasher, Vec2};
 
 use crate::projection::ScreenLayoutMetrics;
 
-/// 浮点边界容差，用于判定是否发生裁切或 clamp。
 const LAYOUT_EPSILON: f32 = 1e-4;
 
-/// 默认多 HUD 浮标避让最小间距（逻辑像素）。
 pub const DEFAULT_FLOATING_MIN_SPACING: f32 = 4.0;
 
-/// 默认单个浮标的最大确定性避让步进环数。
 pub const DEFAULT_MAX_AVOIDANCE_STEPS: u32 = 16;
 
-/// 浮动面板 / Tooltip 相对宿主锚点的首选放置方向。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum FloatingPlacement {
-    /// 放置于锚点下方。
     #[default]
     Bottom,
-    /// 放置于锚点上方。
     Top,
-    /// 放置于锚点右侧。
     Right,
-    /// 放置于锚点左侧。
     Left,
 }
 
 impl FloatingPlacement {
-    /// 返回与当前方向相反的自动翻转方向（Bottom <-> Top，Right <-> Left）。
     #[must_use]
     pub const fn opposite(self) -> Self {
         match self {
@@ -44,7 +30,6 @@ impl FloatingPlacement {
         }
     }
 
-    /// 返回当前首选方向对应的确定性回退顺序（先主轴翻转，再正交轴双向）。
     #[must_use]
     pub const fn fallback_order(self) -> [Self; 4] {
         match self {
@@ -55,7 +40,6 @@ impl FloatingPlacement {
         }
     }
 
-    /// 返回稳定枚举编码，用于确定性哈希。
     #[must_use]
     const fn hash_tag(self) -> u64 {
         match self {
@@ -67,21 +51,15 @@ impl FloatingPlacement {
     }
 }
 
-/// 逻辑画布坐标系下的 2D 轴对齐矩形（左上角为原点，+X 向右，+Y 向下）。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FloatingRect {
-    /// 左上角 X 坐标。
     pub x: f32,
-    /// 左上角 Y 坐标。
     pub y: f32,
-    /// 矩形宽度（非负有限值）。
     pub width: f32,
-    /// 矩形高度（非负有限值）。
     pub height: f32,
 }
 
 impl FloatingRect {
-    /// 构造经非有限与负尺寸清洗的 [`FloatingRect`]。
     #[must_use]
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -92,7 +70,6 @@ impl FloatingRect {
         }
     }
 
-    /// 由中心点与尺寸构造经清洗的 [`FloatingRect`]。
     #[must_use]
     pub fn from_center(center: Vec2, size: Vec2) -> Self {
         let cx = sanitize_coord(center.x);
@@ -109,13 +86,11 @@ impl FloatingRect {
         }
     }
 
-    /// 返回矩形左上角坐标。
     #[must_use]
     pub const fn min(self) -> Vec2 {
         Vec2::new(self.x, self.y)
     }
 
-    /// 返回矩形右下角坐标（若加法溢出则回退为左上角坐标以保证有限性）。
     #[must_use]
     pub fn max(self) -> Vec2 {
         let max_x = self.x + self.width;
@@ -126,20 +101,17 @@ impl FloatingRect {
         )
     }
 
-    /// 返回矩形中心点坐标。
     #[must_use]
     pub fn center(self) -> Vec2 {
         let max = self.max();
         Vec2::new((self.x + max.x) * 0.5, (self.y + max.y) * 0.5)
     }
 
-    /// 返回矩形宽高向量。
     #[must_use]
     pub const fn size(self) -> Vec2 {
         Vec2::new(self.width, self.height)
     }
 
-    /// 矩形所有分量是否严格有限。
     #[must_use]
     pub const fn is_finite(self) -> bool {
         self.x.is_finite()
@@ -148,20 +120,17 @@ impl FloatingRect {
             && self.height.is_finite()
     }
 
-    /// 返回矩形面积（非负有限值）。
     #[must_use]
     pub fn area(self) -> f32 {
         let a = self.width * self.height;
         if a.is_finite() && a > 0.0 { a } else { 0.0 }
     }
 
-    /// 判断两个矩形是否存在严格正面积重叠。
     #[must_use]
     pub fn intersects(self, other: Self) -> bool {
         self.intersects_with_gap(other, 0.0)
     }
 
-    /// 判断两个矩形在额外膨胀 `gap` 间距后是否发生重叠。
     #[must_use]
     pub fn intersects_with_gap(self, other: Self, gap: f32) -> bool {
         if !self.is_finite() || !other.is_finite() {
@@ -179,7 +148,6 @@ impl FloatingRect {
             && a_max.y + pad > other.y + LAYOUT_EPSILON
     }
 
-    /// 计算两个矩形在膨胀 `gap` 后的重叠面积，用于高密度场景下的最小冲突择优。
     #[must_use]
     pub fn overlap_area_with_gap(self, other: Self, gap: f32) -> f32 {
         if !self.is_finite() || !other.is_finite() {
@@ -204,7 +172,6 @@ impl FloatingRect {
         if area.is_finite() { area } else { f32::MAX }
     }
 
-    /// 判断当前矩形是否完全落于 `bounds` 之内（允许 `epsilon` 浮点误差）。
     #[must_use]
     pub fn is_contained_in(self, bounds: Self, epsilon: f32) -> bool {
         if !self.is_finite() || !bounds.is_finite() {
@@ -220,25 +187,17 @@ impl FloatingRect {
     }
 }
 
-/// 单个浮动面板 / Tooltip 的锚点防裁切定位请求。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TooltipAnchorRequest {
-    /// 宿主锚点矩形（可退化为 0x0 宽高，表示点锚点）。
     pub anchor_rect: FloatingRect,
-    /// 待放置浮动面板 / Tooltip 的尺寸 `(width, height)`。
     pub panel_size: Vec2,
-    /// 首选放置方向。
     pub preferred: FloatingPlacement,
-    /// 浮动面板与宿主锚点之间的主轴间距（逻辑像素）。
     pub gap: f32,
-    /// 在安全区基础上额外内缩的边界留白（逻辑像素）。
     pub safe_margin: Vec2,
-    /// 交叉轴对齐因子：`0.0` 起始对齐，`0.5` 居中，`1.0` 末尾对齐。
     pub cross_axis_align: f32,
 }
 
 impl TooltipAnchorRequest {
-    /// 以单个逻辑点作为锚点构造 Tooltip 定位请求。
     #[must_use]
     pub fn at_point(point: Vec2, panel_size: Vec2, preferred: FloatingPlacement) -> Self {
         Self {
@@ -251,7 +210,6 @@ impl TooltipAnchorRequest {
         }
     }
 
-    /// 以宿主控件矩形作为锚点构造 Tooltip 定位请求。
     #[must_use]
     pub fn around_rect(
         anchor_rect: FloatingRect,
@@ -268,21 +226,18 @@ impl TooltipAnchorRequest {
         }
     }
 
-    /// 设置面板与宿主锚点之间的间距。
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap;
         self
     }
 
-    /// 设置安全区内部额外留白。
     #[must_use]
     pub const fn with_safe_margin(mut self, margin: Vec2) -> Self {
         self.safe_margin = margin;
         self
     }
 
-    /// 设置交叉轴对齐因子（`[0.0, 1.0]`）。
     #[must_use]
     pub const fn with_cross_axis_align(mut self, align: f32) -> Self {
         self.cross_axis_align = align;
@@ -290,38 +245,25 @@ impl TooltipAnchorRequest {
     }
 }
 
-/// 浮动面板 / Tooltip 防裁切定位求解结果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TooltipAnchorLayout {
-    /// 最终放置矩形（严格有限且已按安全区边界 clamp）。
     pub rect: FloatingRect,
-    /// 实际生效的放置方向。
     pub placement: FloatingPlacement,
-    /// 是否偏离首选方向发生自动翻转。
     pub flipped: bool,
-    /// 是否触发安全区边界 clamp。
     pub clamped: bool,
 }
 
-/// 批量多 HUD 浮标布局的单个输入项。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatingAnchorItem {
-    /// 稳定实体/浮标 ID（同优先级下用于确定性避让排序与最终输出排序）。
     pub id: u64,
-    /// 浮标绑定的逻辑画布锚点坐标。
     pub anchor_position: Vec2,
-    /// 浮标包围盒尺寸 `(width, height)`。
     pub size: Vec2,
-    /// 首选放置方向。
     pub preferred: FloatingPlacement,
-    /// 相对锚点的主轴偏移间距。
     pub gap: f32,
-    /// 避让优先级（数值越大越优先占据理想位置；同优先级按 `id` 升序稳定决胜）。
     pub priority: i32,
 }
 
 impl FloatingAnchorItem {
-    /// 构造默认优先级为 `0` 的多 HUD 浮标布局输入项。
     #[must_use]
     pub const fn new(
         id: u64,
@@ -339,14 +281,12 @@ impl FloatingAnchorItem {
         }
     }
 
-    /// 设置相对锚点的主轴偏移间距。
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap;
         self
     }
 
-    /// 设置重叠避让优先级。
     #[must_use]
     pub const fn with_priority(mut self, priority: i32) -> Self {
         self.priority = priority;
@@ -354,16 +294,11 @@ impl FloatingAnchorItem {
     }
 }
 
-/// 批量多 HUD 浮标布局配置参数。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatingAnchorLayoutConfig {
-    /// 安全区额外内缩留白（逻辑像素）。
     pub safe_margin: Vec2,
-    /// 多浮标之间的最小防重叠间距（逻辑像素）。
     pub min_spacing: f32,
-    /// 单个浮标的最大避让步进环数（保证有界确定性耗时）。
     pub max_avoidance_steps: u32,
-    /// 是否启用多浮标重叠避让。
     pub avoid_overlaps: bool,
 }
 
@@ -378,34 +313,17 @@ impl Default for FloatingAnchorLayoutConfig {
     }
 }
 
-/// 批量多 HUD 浮标防裁切与重叠避让后的确定性结果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedFloatingAnchor {
-    /// 对应输入项的稳定标识 ID。
     pub id: u64,
-    /// 避让优先级。
     pub priority: i32,
-    /// 最终防裁切且避让后的布局矩形。
     pub rect: FloatingRect,
-    /// 实际生效的放置方向。
     pub placement: FloatingPlacement,
-    /// 是否触发了自动翻转。
     pub flipped: bool,
-    /// 是否触发了安全区边界 clamp。
     pub clamped: bool,
-    /// 是否因与其他浮标冲突而发生了避让位移或重定位。
     pub displaced: bool,
 }
 
-/// 求解单个浮动面板 / Tooltip 的防裁切锚点布局。
-///
-/// 求解顺序：
-/// 1. 清洗安全区、额外留白、锚点矩形、面板尺寸与非有限输入，保证零 panic。
-/// 2. 按 `request.preferred.fallback_order()` 依次评估 4 个方向：
-///    - 优先选择双轴均不越界的首个方向；
-///    - 其次选择主轴不越界的首个方向（交叉轴由安全区 clamp 贴合）；
-///    - 若面板超大导致 4 个方向均越界，则选择主轴溢出量最小（同溢出量再比总溢出量）的方向。
-/// 3. 对最终位置执行安全区边界 clamp，确保结果严格有限。
 #[must_use]
 pub fn resolve_tooltip_anchor(
     request: TooltipAnchorRequest,
@@ -451,10 +369,6 @@ pub fn resolve_tooltip_anchor(
     }
 }
 
-/// 批量求解多个 HUD 浮标的防裁切定位与重叠避让，输出严格按稳定 `id` 升序排列。
-///
-/// 无论输入切片顺序如何打乱，本函数均先按 `(priority 降序, id 升序)` 确定性分配位置，
-/// 最后再按 `id` 升序输出至复用缓冲区 `out`，保证无序输入下双跑逐比特一致。
 pub fn resolve_floating_anchors_batch(
     items: &[FloatingAnchorItem],
     metrics: &ScreenLayoutMetrics,
@@ -493,7 +407,6 @@ pub fn resolve_floating_anchors_batch(
         {
             let mut resolved_without_overlap = false;
 
-            // 先尝试其余三个方向，若翻转到安全区内即可零重叠则优先采用。
             let anchor = FloatingRect::new(request.anchor_rect.x, request.anchor_rect.y, 0.0, 0.0);
             let gap = sanitize_non_neg(item.gap);
             for alt in item.preferred.fallback_order() {
@@ -527,7 +440,6 @@ pub fn resolve_floating_anchors_batch(
                 }
             }
 
-            // 若四方向均发生重叠，则在安全区内执行确定性离散环状步进避让。
             if !resolved_without_overlap && config.max_avoidance_steps > 0 {
                 let step_x = (final_rect.width + min_spacing).max(1.0);
                 let step_y = (final_rect.height + min_spacing).max(1.0);
@@ -610,7 +522,6 @@ pub fn resolve_floating_anchors_batch(
     out.sort_by_key(|entry| entry.id);
 }
 
-/// 对批量浮动锚点求解结果计算确定性 64 位状态哈希，用于双跑逐比特回归验证。
 #[must_use]
 pub fn floating_anchor_layout_hash(layouts: &[ResolvedFloatingAnchor]) -> u64 {
     let mut hasher = DeterministicHasher::new();
@@ -630,8 +541,6 @@ pub fn floating_anchor_layout_hash(layouts: &[ResolvedFloatingAnchor]) -> u64 {
     hasher.finish()
 }
 
-/// 候选方向评分：`(tier, primary_overflow, total_overflow)`。
-/// `tier = 0` 双轴完全适配，`tier = 1` 主轴适配，`tier = 2` 主轴溢出。
 #[derive(Debug, Clone, Copy)]
 struct PlacementRank {
     tier: u8,
@@ -681,7 +590,6 @@ fn is_better_rank(candidate: PlacementRank, current: PlacementRank) -> bool {
     if candidate.tier != current.tier {
         return candidate.tier < current.tier;
     }
-    // tier 0 或 tier 1 时保持 fallback_order 先来先赢，避免破坏首选/对向优先语义。
     if candidate.tier <= 1 {
         return false;
     }

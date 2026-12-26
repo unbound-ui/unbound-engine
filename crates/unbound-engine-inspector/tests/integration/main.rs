@@ -1,5 +1,3 @@
-//! `unbound-engine-inspector` 无头集成测试套件（覆盖三层同心圆、Feature 裁剪、Undo/Redo 与 PIE 兜底）。
-
 #[cfg(feature = "editor")]
 mod editor_pie_passthrough;
 mod repro_and_filtering;
@@ -83,7 +81,6 @@ fn layer1_headless_protocol_inspects_mutates_steps_and_exports_deterministically
     ));
     set_parent(app.world_mut(), child, root, None).expect("set_parent must succeed");
 
-    // 1. 连续两次导出 JSON/RON 快照必须逐字节一致。
     let json_a = inspector
         .export_world_snapshot(&app, &EntityQuery::default(), SnapshotFormat::Json)
         .expect("json export a");
@@ -100,7 +97,6 @@ fn layer1_headless_protocol_inspects_mutates_steps_and_exports_deterministically
         .expect("ron export b");
     assert_eq!(ron_a, ron_b);
 
-    // 2. 组件过滤与分页查询。
     let filtered = inspector.snapshot_world(
         &app,
         &EntityQuery {
@@ -114,7 +110,6 @@ fn layer1_headless_protocol_inspects_mutates_steps_and_exports_deterministically
     assert_eq!(filtered.matched_entity_count, 1);
     assert_eq!(filtered.entities[0].name.as_deref(), Some("RootRig"));
 
-    // 3. 通过无头命令读写 #[derive(Inspectable)] 字段并校验只读/范围约束。
     let root_bits = root.to_bits().get();
     let get_res = inspector
         .execute(
@@ -190,7 +185,6 @@ fn layer1_headless_protocol_inspects_mutates_steps_and_exports_deterministically
         InspectorError::Inspect(InspectError::OutOfRange { .. })
     ));
 
-    // 4. 确定性按帧推进命令。
     let hash_before = inspector.compute_world_hash(&app);
     let step_res = inspector
         .execute(&mut app, HeadlessCommand::StepFixedTicks { ticks: 4 })
@@ -232,7 +226,6 @@ fn layer1_scene_isolated_undo_redo_and_drag_coalescing() {
     let mut undo = SceneUndoManager::new();
     let drag_key = MergeKey::new(ent_a.to_bits().get(), "TransformProxy", "scale", 77);
 
-    // 连续 5 步拖拽微调应合并为单条 Undo 命令。
     for step in 1..=5 {
         undo.apply_and_record(
             "scene_a",
@@ -255,7 +248,6 @@ fn layer1_scene_isolated_undo_redo_and_drag_coalescing() {
         FieldValue::F32(6.0)
     );
 
-    // 场景 B 的独立编辑绝不与场景 A 互相影响。
     undo.apply_and_record(
         "scene_b",
         &mut world_b,
@@ -270,7 +262,6 @@ fn layer1_scene_isolated_undo_redo_and_drag_coalescing() {
     .expect("scene b edit");
     assert_eq!(undo.stack("scene_b").map(|s| s.undo_len()), Some(1));
 
-    // 撤销场景 A 一步即回到拖拽前初始值 1.0，场景 B 不受影响。
     let undone = undo
         .undo("scene_a", &mut world_a, &registry)
         .expect("undo scene a");
@@ -288,7 +279,6 @@ fn layer1_scene_isolated_undo_redo_and_drag_coalescing() {
         FieldValue::F32(9.5)
     );
 
-    // 重做场景 A 一步即回到最终拖拽值 6.0。
     let redone = undo
         .redo("scene_a", &mut world_a, &registry)
         .expect("redo scene a");
@@ -353,7 +343,6 @@ fn layer1_pie_normal_exit_and_catch_unwind_panic_recovery_guarantee_zero_leak() 
     let mut pie = PieSession::new();
     let undo_len_before = 3;
 
-    // 1. 正常进入 -> 试玩推进修改试玩世界 -> 正常退出。
     let mut play_app = pie
         .enter(
             &editing_app,
@@ -396,7 +385,6 @@ fn layer1_pie_normal_exit_and_catch_unwind_panic_recovery_guarantee_zero_leak() 
     assert_eq!(audio_participant.active_count, 0);
     assert_eq!(*pie.state(), PieState::Editing);
 
-    // 2. 再次进入 PIE 并在第 2 步注入 panic + 模拟编辑态被意外污染，验证 catch_unwind 与自动快照硬重载。
     let mut play_app_2 = pie
         .enter(
             &editing_app,
@@ -419,7 +407,6 @@ fn layer1_pie_normal_exit_and_catch_unwind_panic_recovery_guarantee_zero_leak() 
     ));
     assert!(matches!(pie.state(), PieState::Aborted { .. }));
 
-    // 故意污染编辑态实体字段，验证退出回滚时触发 .scene.ron 自动快照硬重载。
     inspector_reg
         .set_field(
             editing_app.world_mut(),
@@ -448,7 +435,6 @@ fn layer1_pie_normal_exit_and_catch_unwind_panic_recovery_guarantee_zero_leak() 
     assert_eq!(audio_participant.active_count, 0);
     assert_eq!(*pie.state(), PieState::Editing);
 
-    // 硬重载后编辑态实体恢复为原始 scale = 1.5。
     let restored_ent = editing_app.world().entities_sorted()[0];
     assert_eq!(
         inspector_reg
@@ -594,7 +580,6 @@ fn m4_debug_overlay_hotkey_migration_override_and_unified_perf_metrics() {
         },
     ));
 
-    // 1. 默认热键为 Ctrl+Shift+D，单键 F12 不再触发。
     let mut overlay = DebugOverlayState::new();
     assert_eq!(overlay.toggle_hotkey(), Some(DEFAULT_DEBUG_OVERLAY_HOTKEY));
     assert!(!overlay.handle_hotkey(InputChord::function(12)));
@@ -602,7 +587,6 @@ fn m4_debug_overlay_hotkey_migration_override_and_unified_perf_metrics() {
     assert!(overlay.handle_hotkey(InputChord::character('d').with_ctrl().with_shift()));
     assert!(overlay.is_visible());
 
-    // 2. 支持调用方覆写与禁用热键，并支持恢复默认。
     let custom_chord = InputChord::character('g').with_ctrl().with_alt();
     overlay.set_toggle_hotkey(Some(custom_chord));
     assert!(!overlay.handle_hotkey(DEFAULT_DEBUG_OVERLAY_HOTKEY));
@@ -614,7 +598,6 @@ fn m4_debug_overlay_hotkey_migration_override_and_unified_perf_metrics() {
     assert!(overlay.handle_hotkey(DEFAULT_DEBUG_OVERLAY_HOTKEY));
     assert!(overlay.is_visible());
 
-    // 3. 3D 专属调试面板（线框开关 + 只读 ECS 实体检查）功能完整无退化。
     overlay.set_viz_toggles(DebugVizToggles {
         physics_kcc: true,
         camera_arm: true,
@@ -632,7 +615,6 @@ fn m4_debug_overlay_hotkey_migration_override_and_unified_perf_metrics() {
         Some(entity.to_bits().get())
     );
 
-    // 4. 3D 渲染与帧统计指标正确汇入 unbound-app 统一性能浮层契约。
     let frame = app.step_frame(1.0 / 60.0);
     let diag = RenderDiagnosticsSnapshot {
         passes: vec![RenderPassDiagnostics {
@@ -764,7 +746,6 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
 
     let mut shell = EditorShell::new("main_scene");
 
-    // 1. 场景树：多选与行尾显隐/锁定图标不破坏选区与折叠态。
     shell.hierarchy.sync_from_world(app.world());
     shell.hierarchy.set_expanded(e1.to_bits().get(), true);
     assert!(
@@ -809,7 +790,6 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
     assert!(shell.hierarchy.entity_flags(e1.to_bits().get()).locked);
     assert_eq!(shell.hierarchy.selected_entities().len(), 3);
 
-    // 2. 多轴 PropertyGrid 构建与 Vec3 拖拽微调自动合并为单条 Undo。
     let desc = shell
         .property_panel
         .build_descriptor(
@@ -879,7 +859,6 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
         FieldValue::Vec3(Vec3::new(1.0, 2.0, 3.0))
     );
 
-    // 3. DockTree JSON/RON 布局序列化往返与拓扑等价校验。
     let json = shell.dock_layout.to_json().expect("dock json");
     let from_json = EditorDockLayout::from_json(&json).expect("dock from json");
     assert!(
@@ -898,7 +877,6 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
             .expect("ron topology eq")
     );
 
-    // 4. ShortcutScope 快捷键分层仲裁与文本输入裸键隔离。
     shell
         .shortcuts
         .push_scope(ShortcutScope::viewport(Some(10)));
@@ -949,7 +927,6 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
         }
     );
 
-    // 5. 3D 视口穿透仲裁（HitTest::Ignore 放行，HitTest::Hit 锁定至释放）。
     let hud_ignore = ViewportOverlayRegion::ignore(1, Rect::new(260.0, 0.0, 760.0, 540.0), 10);
     let toolbar_hit = ViewportOverlayRegion::new(2, Rect::new(270.0, 10.0, 120.0, 32.0), 20);
     shell.viewport.set_overlays(vec![hud_ignore, toolbar_hit]);
@@ -971,7 +948,6 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
         ViewportPointerOutcome::SwallowedByOverlay { overlay_node: 2 }
     );
     assert!(shell.viewport.is_swallowed_until_released());
-    // 拖入 3D 视口仍归属覆盖层，严禁泄漏给底层视口。
     assert_eq!(
         shell
             .viewport
@@ -986,7 +962,6 @@ fn layer3_editor_shell_hierarchy_property_grid_dock_tree_shortcuts_and_viewport(
     );
     assert!(!shell.viewport.is_swallowed_until_released());
 
-    // 6. 编辑器外壳干净重置。
     shell.reset();
     assert!(shell.hierarchy.selected_entities().is_empty());
     assert!(!shell.viewport.is_swallowed_until_released());
@@ -1073,7 +1048,6 @@ fn layer1_unified_core_pie_participant_multi_subsystem_zero_leak_and_leak_detect
     let mut pie = PieSession::new();
     let undo_len = 2;
 
-    // 1. 正常退出路径：验证统一 L0 core::PieParticipant 多参与者全部回滚且零泄漏。
     let mut play_app = pie
         .enter(
             &editing_app,
@@ -1136,7 +1110,6 @@ fn layer1_unified_core_pie_participant_multi_subsystem_zero_leak_and_leak_detect
         (1, 1, 1, 1)
     );
 
-    // 2. catch_unwind 崩溃路径：同样完整触发全部已注册参与者回滚并断言零泄漏。
     let mut play_app_panic = pie
         .enter(
             &editing_app,
@@ -1192,7 +1165,6 @@ fn layer1_unified_core_pie_participant_multi_subsystem_zero_leak_and_leak_detect
         (2, 2, 2, 2)
     );
 
-    // 3. 泄漏检测：模拟某个参与者未清零瞬态状态，退出报告必须准确标出泄漏子系统。
     let mut leaky = TrackedCoreParticipant::new("leaky_audio", 55);
     leaky.simulate_leak = true;
     let play_app_leak = pie
@@ -1298,7 +1270,6 @@ fn layer1_world_summary_and_step_report_layered_hash_budget_roundtrip() {
     let summary_from_ron = WorldSummary::from_ron(&summary_ron_a).expect("summary from ron");
     assert_eq!(summary_from_ron, summary);
 
-    // 注入超过 max_frame_dt (0.1s) 的 delta_seconds=0.25s，验证帧预算钳制与分层哈希更新。
     let step_resp = inspector
         .execute_with_subsystems(
             &mut app,
@@ -1387,7 +1358,6 @@ fn layer1_replay_bisect_pinpoints_single_tick_perturbation_in_256_ticks() {
         .map(|tick| ReplayCheckpoint::new(tick, simulate_tick_hash(tick, None)))
         .collect();
 
-    // 1. 无扰动双跑：仅 1 次末帧校验即确认零失步。
     let mut clean_calls = 0_usize;
     let clean_res = ReplayBisector::bisect_against_checkpoints(&checkpoints, |tick| {
         clean_calls += 1;
@@ -1397,7 +1367,6 @@ fn layer1_replay_bisect_pinpoints_single_tick_perturbation_in_256_ticks() {
     assert!(clean_res.is_none());
     assert_eq!(clean_calls, 1);
 
-    // 2. 在 256-tick 回放中仅向第 173 tick 注入物理单 tick 扰动，O(log N) 精确锁定。
     let injected_tick = 173_u64;
     let report = ReplayBisector::bisect_against_checkpoints(&checkpoints, |tick| {
         simulate_tick_hash(tick, Some(injected_tick))
@@ -1435,7 +1404,6 @@ fn layer1_replay_bisect_pinpoints_single_tick_perturbation_in_256_ticks() {
             .verify_world_hash()
     );
 
-    // 稳定 JSON / RON 往返校验。
     let json = report.to_json().expect("divergence json");
     assert_eq!(
         DivergenceReport::from_json(&json).expect("divergence from json"),
@@ -1447,7 +1415,6 @@ fn layer1_replay_bisect_pinpoints_single_tick_perturbation_in_256_ticks() {
         report
     );
 
-    // 3. 双回调区间模式与边界 tick（0 与 255）同样精准锁定。
     let range_report = ReplayBisector::bisect_tick_range(
         0,
         255,
@@ -1491,7 +1458,6 @@ fn m3_editor_controller_gizmo_drag_coalescing_and_editing_play_gate() {
     let mut controller = EditorController::new("m3_scene");
     controller.sync_hierarchy(editing_app.world());
 
-    // Editing-mode gameplay halt gate must reject play stepping without invoking the closure.
     let mut stepped_in_editing = false;
     let gate_outcome = controller
         .step_play_guarded(&mut editing_app, |app| {
@@ -1508,7 +1474,6 @@ fn m3_editor_controller_gizmo_drag_coalescing_and_editing_play_gate() {
     assert!(!stepped_in_editing);
     assert_eq!(editing_app.tick(), 0);
 
-    // 20 continuous Gizmo drag frames must coalesce into a single Undo entry.
     let _merge_key = controller
         .begin_gizmo_drag(hero, "TransformProxy", "position")
         .expect("begin gizmo drag");
@@ -1538,7 +1503,6 @@ fn m3_editor_controller_gizmo_drag_coalescing_and_editing_play_gate() {
         FieldValue::Vec3(expected_final)
     );
 
-    // Single undo() must restore the exact pre-drag initial position.
     let undone = controller
         .undo(editing_app.world_mut(), &registry)
         .expect("undo gizmo drag");
@@ -1552,7 +1516,6 @@ fn m3_editor_controller_gizmo_drag_coalescing_and_editing_play_gate() {
         FieldValue::Vec3(initial_pos)
     );
 
-    // Single redo() must restore the final dragged position.
     let redone = controller
         .redo(editing_app.world_mut(), &registry)
         .expect("redo gizmo drag");
@@ -1585,7 +1548,6 @@ fn m3_editor_controller_pie_multiview_observe_panic_recovery_and_tainted_reload(
     let mut controller = EditorController::new("pie_scene");
     controller.sync_hierarchy(editing_app.world());
 
-    // Record one editing Undo entry before entering PIE to verify zero Undo pollution.
     let _ = controller
         .begin_gizmo_drag(hero, "TransformProxy", "scale")
         .expect("begin pre-pie edit");
@@ -1600,7 +1562,6 @@ fn m3_editor_controller_pie_multiview_observe_panic_recovery_and_tainted_reload(
     let _ = controller.end_gizmo_drag();
     assert_eq!(controller.undo_len(), 1);
 
-    // Bind two independent read-only observer viewports.
     controller.bind_observer_viewport(10, "MainPerspective");
     controller.bind_observer_viewport(20, "TopDownOrthographic");
     assert_eq!(controller.bound_observer_viewport_ids(), vec![10, 20]);
@@ -1608,7 +1569,6 @@ fn m3_editor_controller_pie_multiview_observe_panic_recovery_and_tainted_reload(
     let mut physics = TrackedCoreParticipant::new("physics", 42);
     let mut audio = TrackedCoreParticipant::new("audio", 84);
 
-    // 1. Enter PIE -> step -> multi-viewport observe -> panic at tick k -> zero-leak rollback.
     let mut play_app = controller
         .enter_pie(
             &editing_app,
@@ -1643,13 +1603,10 @@ fn m3_editor_controller_pie_multiview_observe_panic_recovery_and_tainted_reload(
     assert_eq!(obs_top.tick, 3);
     assert_eq!(obs_main.entities.len(), 1);
     assert_eq!(obs_main.entities[0].bounds, obs_top.entities[0].bounds);
-    // Position moved from (2, 4, 6) to (12, 4, 6) with scale 3.0 -> half-extent 1.5.
     assert_eq!(obs_main.entities[0].bounds.min, [10.5, 2.5, 4.5]);
     assert_eq!(obs_main.entities[0].bounds.max, [13.5, 5.5, 7.5]);
-    // Multi-viewport observation must never pollute the editing Undo stack.
     assert_eq!(controller.undo_len(), 1);
 
-    // Inject panic at tick k.
     let panic_outcome = controller
         .step_play_guarded(&mut play_app, |_app| {
             panic!("injected gameplay panic at tick k");
@@ -1660,7 +1617,6 @@ fn m3_editor_controller_pie_multiview_observe_panic_recovery_and_tainted_reload(
         PlayStepGateOutcome::Panicked { ref reason } if reason.contains("injected gameplay panic")
     ));
 
-    // Additional stepping while Aborted must be rejected by the halt gate.
     let halted_after_panic = controller
         .step_play_guarded(&mut play_app, |app| {
             app.step_fixed_ticks(1);
@@ -1690,7 +1646,6 @@ fn m3_editor_controller_pie_multiview_observe_panic_recovery_and_tainted_reload(
     assert_eq!(controller.undo_len(), 1);
     assert_eq!(*controller.pie_state(), PieState::Editing);
 
-    // 2. Artificial participant leak must mark EditorHealth::Tainted and force .scene.ron reload.
     let mut leaky = TrackedCoreParticipant::new("leaky_nav", 77);
     leaky.simulate_leak = true;
     let play_app_leak = controller
@@ -1776,7 +1731,6 @@ fn m3_divergence_report_input_window_and_top5_entity_diffs_byte_deterministic() 
     let mut expected_app = EngineApp::new();
     let mut actual_app = EngineApp::new();
 
-    // Spawn 7 entities so more than 5 component diffs occur and truncation + sorting are tested.
     for idx in 0..7_u32 {
         let base_pos = Vec3::new(idx as f32, 0.0, 0.0);
         let _ = expected_app.world_mut().spawn((
@@ -1848,7 +1802,6 @@ fn m3_divergence_report_input_window_and_top5_entity_diffs_byte_deterministic() 
             .all(|d: &EntityComponentDiff| d.component == "TransformProxy" && d.field == "position")
     );
 
-    // Two consecutive JSON and RON exports must be byte-identical and round-trip cleanly.
     let json_a = report.to_json().expect("divergence report json a");
     let json_b = report.to_json().expect("divergence report json b");
     assert_eq!(json_a, json_b);
@@ -1865,7 +1818,6 @@ fn m3_divergence_report_input_window_and_top5_entity_diffs_byte_deterministic() 
         report
     );
 
-    // Backward compatibility: legacy JSON without new fields must still parse.
     let mut legacy_val: serde_json::Value =
         serde_json::from_str(&json_a).expect("parse report json value");
     let obj = legacy_val.as_object_mut().expect("json object");
@@ -1911,7 +1863,6 @@ fn layer1_world_summary_diff_detects_empty_single_layer_and_roundtrips_json_ron(
     let summary_a_dup =
         inspector.snapshot_world_with_subsystems(&app, &EntityQuery::default(), &base_subsystems);
 
-    // 1. Identical summaries must produce an empty diff with zero changed layers.
     let empty_diff = diff_world_summaries(&summary_a, &summary_a_dup);
     assert!(empty_diff.is_empty());
     assert!(!empty_diff.has_hash_changes());
@@ -1923,7 +1874,6 @@ fn layer1_world_summary_diff_detects_empty_single_layer_and_roundtrips_json_ron(
     assert!(empty_diff.changed_layers.is_empty());
     assert!(empty_diff.layer_diffs.is_empty());
 
-    // 2. Mutating only the physics subsystem hash must flag exclusively HashLayer::Physics.
     let physics_only_subsystems = base_subsystems.with_physics(blake3_hash(b"physics_frame_1"));
     let summary_phys = inspector.snapshot_world_with_subsystems(
         &app,
@@ -1955,7 +1905,6 @@ fn layer1_world_summary_diff_detects_empty_single_layer_and_roundtrips_json_ron(
         phys_diff.layer_diffs[0].after_hash
     );
 
-    // 3. JSON and RON serialization must be byte-deterministic and round-trip cleanly.
     let json_a = phys_diff.to_json().expect("world summary diff json a");
     let json_b = phys_diff.to_json().expect("world summary diff json b");
     assert_eq!(json_a, json_b);
@@ -1972,7 +1921,6 @@ fn layer1_world_summary_diff_detects_empty_single_layer_and_roundtrips_json_ron(
         phys_diff
     );
 
-    // 4. Advancing ticks and spawning an entity must report exact signed deltas.
     let _ = app.world_mut().spawn((
         EntityName::new("SpawnedUnit"),
         TransformProxy {
@@ -2010,7 +1958,6 @@ fn layer1_frame_timeline_ring_bounds_overflow_queries_ticks_exports_and_resets()
         DEFAULT_TIMELINE_CAPACITY, FrameTimelineRing, FrameTimelineSnapshot,
     };
 
-    // Default ring buffer pre-allocates 120 slots.
     let default_ring = FrameTimelineRing::default();
     assert_eq!(default_ring.capacity(), DEFAULT_TIMELINE_CAPACITY);
     assert_eq!(default_ring.capacity(), 120);
@@ -2035,7 +1982,6 @@ fn layer1_frame_timeline_ring_bounds_overflow_queries_ticks_exports_and_resets()
         },
     ));
 
-    // Fixed capacity of 4 slots; push 7 frames so ticks 1..=3 are evicted in FIFO order.
     let mut ring = FrameTimelineRing::new(4);
     assert_eq!(ring.capacity(), 4);
     assert!(ring.oldest().is_none());
@@ -2066,7 +2012,6 @@ fn layer1_frame_timeline_ring_bounds_overflow_queries_ticks_exports_and_resets()
         .collect();
     assert_eq!(ordered_ticks, vec![4, 5, 6, 7]);
 
-    // Tick-range slicing preserves chronological order and handles empty/inverted bounds.
     let sliced = ring.query_tick_range(5, 6);
     let sliced_ticks: Vec<u64> = sliced.iter().map(|entry| entry.tick).collect();
     assert_eq!(sliced_ticks, vec![5, 6]);
@@ -2080,7 +2025,6 @@ fn layer1_frame_timeline_ring_bounds_overflow_queries_ticks_exports_and_resets()
     assert_eq!(ranged_snapshot.entries[0].tick, 5);
     assert_eq!(ranged_snapshot.entries[1].tick, 6);
 
-    // JSON and RON export must be byte-deterministic and round-trip identically.
     let json_a = ring.export(SnapshotFormat::Json).expect("timeline json a");
     let json_b = ring.to_json().expect("timeline json b");
     assert_eq!(json_a, json_b);
@@ -2094,7 +2038,6 @@ fn layer1_frame_timeline_ring_bounds_overflow_queries_ticks_exports_and_resets()
     let parsed_ron = FrameTimelineSnapshot::from_ron(&ron_a).expect("timeline snapshot from ron");
     assert_eq!(parsed_ron, ring.snapshot());
 
-    // PIE zero-leak reset clears all retained entries and counters while keeping capacity.
     ring.reset();
     assert_eq!(ring.capacity(), 4);
     assert_eq!(ring.len(), 0);
@@ -2106,7 +2049,6 @@ fn layer1_frame_timeline_ring_bounds_overflow_queries_ticks_exports_and_resets()
     assert!(ring.entries_chronological().is_empty());
     assert!(ring.query_tick_range(0, 100).is_empty());
 
-    // Ring remains cleanly reusable after reset.
     let after_reset = inspector
         .execute(&mut app, HeadlessCommand::StepFixedTicks { ticks: 1 })
         .expect("step after reset");

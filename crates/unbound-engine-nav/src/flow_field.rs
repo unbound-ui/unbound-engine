@@ -1,9 +1,3 @@
-//! 全整数二维 Flow Field 导航场实现。
-//!
-//! 面向千级大群同屏追击场景，代价场、积分场与流向场全程采用整数运算与确定性平票规则，
-//! 零浮点非确定性漂移，支持固定帧刷新预算、不可达目标 BFS 代理格回退、
-//! `unbound_engine_core::spatial` 零分配分离缓冲协同，以及 `PieParticipant` 零泄漏清理。
-
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::fmt;
@@ -14,30 +8,20 @@ use unbound_engine_core::spatial::{
     CircleBody, SpatialHashGrid, solve_circle_separations_with_scratch,
 };
 
-/// 正交四邻域基础移动代价。
 pub const CARDINAL_COST: u32 = 10;
 
-/// 对角四邻域基础移动代价（整数近似 `10 * sqrt(2)`）。
 pub const DIAGONAL_COST: u32 = 14;
 
-/// 不可达网格单元的积分场哨兵值。
 pub const UNREACHABLE_COST: u32 = u32::MAX;
 
-/// 障碍物（不可通行）网格单元的代价标记。
 pub const IMPASSABLE_CELL: u8 = u8::MAX;
 
-/// 默认可行走网格单元的地形代价倍率。
 pub const DEFAULT_WALKABLE_COST: u8 = 1;
 
-/// 大群场景推荐的默认最小重建间隔 Tick（60 Hz 下约 `133ms`，落在 `6–10` Tick 预算区间内）。
 pub const DEFAULT_REBUILD_INTERVAL_TICKS: u64 = 8;
 
-/// 允许的最大网格单元总数，防止异常配置导致内存溢出。
 const MAX_GRID_CELLS: usize = 1_048_576;
 
-/// 固定顺序的 8 方向邻域偏移：前 4 个为正交方向，后 4 个为对角方向。
-///
-/// 平票时优先选择正交方向并按数组下标顺序确定性决胜。
 const NEIGHBOR_OFFSETS: [(i8, i8, u32); 8] = [
     (0, -1, CARDINAL_COST),
     (1, 0, CARDINAL_COST),
@@ -49,34 +33,26 @@ const NEIGHBOR_OFFSETS: [(i8, i8, u32); 8] = [
     (-1, -1, DIAGONAL_COST),
 ];
 
-/// 二维网格坐标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct GridCoord {
-    /// 网格列索引（沿世界 X 轴）。
     pub x: u32,
-    /// 网格行索引（沿世界 Y 轴）。
     pub y: u32,
 }
 
 impl GridCoord {
-    /// 构造网格坐标。
     #[must_use]
     pub const fn new(x: u32, y: u32) -> Self {
         Self { x, y }
     }
 }
 
-/// 轴对齐的二维脏区包围盒（闭区间 `[min, max_inclusive]`），用于追踪动态障碍与代价增量更新范围。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirtyRegion {
-    /// 脏区最小网格坐标（含）。
     pub min: GridCoord,
-    /// 脏区最大网格坐标（含）。
     pub max_inclusive: GridCoord,
 }
 
 impl DirtyRegion {
-    /// 构造单格脏区。
     #[must_use]
     pub const fn single(coord: GridCoord) -> Self {
         Self {
@@ -85,7 +61,6 @@ impl DirtyRegion {
         }
     }
 
-    /// 将单个网格坐标并入脏区包围盒。
     #[must_use]
     pub fn union_coord(self, coord: GridCoord) -> Self {
         Self {
@@ -97,7 +72,6 @@ impl DirtyRegion {
         }
     }
 
-    /// 判断网格坐标是否位于当前脏区内。
     #[must_use]
     pub const fn contains(self, coord: GridCoord) -> bool {
         coord.x >= self.min.x
@@ -106,7 +80,6 @@ impl DirtyRegion {
             && coord.y <= self.max_inclusive.y
     }
 
-    /// 返回当前脏区覆盖的单元格总数。
     #[must_use]
     pub const fn cell_count(self) -> usize {
         let w = (self.max_inclusive.x - self.min.x) as usize + 1;
@@ -115,32 +88,25 @@ impl DirtyRegion {
     }
 }
 
-/// 离散 8 方向整数流向矢量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FlowDir {
-    /// X 轴方向分量，取值为 `-1`、`0` 或 `1`。
     pub dx: i8,
-    /// Y 轴方向分量，取值为 `-1`、`0` 或 `1`。
     pub dy: i8,
 }
 
 impl FlowDir {
-    /// 零矢量，表示目标格或不可达区域。
     pub const ZERO: Self = Self { dx: 0, dy: 0 };
 
-    /// 构造离散整数流向矢量。
     #[must_use]
     pub const fn new(dx: i8, dy: i8) -> Self {
         Self { dx, dy }
     }
 
-    /// 判断流向是否为零矢量。
     #[must_use]
     pub const fn is_zero(self) -> bool {
         self.dx == 0 && self.dy == 0
     }
 
-    /// 转换为定点数缩放整数矢量（基准缩放 `1000`，对角分量 `707`），用于纯整数移动积分。
     #[must_use]
     pub const fn to_fixed_milli(self) -> (i32, i32) {
         let scale = if self.dx != 0 && self.dy != 0 {
@@ -151,7 +117,6 @@ impl FlowDir {
         (self.dx as i32 * scale, self.dy as i32 * scale)
     }
 
-    /// 转换为单位二维浮点方向矢量，供运动学或分离力合成使用。
     #[must_use]
     pub fn to_vec2(self) -> Vec2 {
         let (fx, fy) = self.to_fixed_milli();
@@ -159,16 +124,11 @@ impl FlowDir {
     }
 }
 
-/// Flow Field 构造与参数校验错误。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FlowFieldError {
-    /// 网格宽或高为零。
     InvalidDimensions { width: u32, height: u32 },
-    /// 单元格物理尺寸非有限正数。
     InvalidCellSize(f32),
-    /// 网格世界原点包含非有限浮点分量。
     InvalidOrigin(Vec2),
-    /// 网格总单元数超过安全上限。
     GridTooLarge { width: u32, height: u32 },
 }
 
@@ -196,7 +156,6 @@ impl fmt::Display for FlowFieldError {
 
 impl std::error::Error for FlowFieldError {}
 
-/// 进入 PIE 前保存的 Flow Field 只读编辑态快照。
 #[derive(Debug, Clone)]
 struct FlowFieldPieSnapshot {
     cost_field: Vec<u8>,
@@ -213,10 +172,6 @@ struct FlowFieldPieSnapshot {
     rebuild_count: u64,
 }
 
-/// 全整数二维 Flow Field 网格。
-///
-/// 维护代价场、积分场与离散流向场，并预留求解与目标规范化工作缓冲，
-/// 保证稳态刷新路径零堆分配。
 #[derive(Debug, Clone)]
 pub struct FlowFieldGrid {
     width: u32,
@@ -246,7 +201,6 @@ pub struct FlowFieldGrid {
 }
 
 impl FlowFieldGrid {
-    /// 创建指定尺寸的全整数 Flow Field 网格。
     pub fn new(
         width: u32,
         height: u32,
@@ -298,43 +252,36 @@ impl FlowFieldGrid {
         })
     }
 
-    /// 返回网格宽度（列数）。
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
-    /// 返回网格高度（行数）。
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height
     }
 
-    /// 返回网格世界空间原点（左下角）。
     #[must_use]
     pub const fn origin(&self) -> Vec2 {
         self.origin
     }
 
-    /// 返回单元格边长。
     #[must_use]
     pub const fn cell_size(&self) -> f32 {
         self.cell_size
     }
 
-    /// 返回是否需要重建积分场与流向场。
     #[must_use]
     pub const fn is_dirty(&self) -> bool {
         self.dirty
     }
 
-    /// 返回当前累积的待重烘焙脏区包围盒（无局部变更或已完成重建时返回 `None`）。
     #[must_use]
     pub const fn dirty_region(&self) -> Option<DirtyRegion> {
         self.dirty_region
     }
 
-    /// 将单个合法网格坐标并入脏区包围盒。
     fn mark_dirty_coord(&mut self, coord: GridCoord) {
         self.dirty = true;
         self.dirty_region = Some(match self.dirty_region {
@@ -343,36 +290,30 @@ impl FlowFieldGrid {
         });
     }
 
-    /// 设置最小重建间隔 Tick（用于大群场景固定帧刷新预算控制）。
     pub fn set_min_rebuild_interval_ticks(&mut self, ticks: u64) {
         self.min_rebuild_interval_ticks = ticks;
     }
 
-    /// 返回当前配置的最小重建间隔 Tick。
     #[must_use]
     pub const fn min_rebuild_interval_ticks(&self) -> u64 {
         self.min_rebuild_interval_ticks
     }
 
-    /// 返回最近一次执行重建的逻辑 Tick。
     #[must_use]
     pub const fn last_rebuild_tick(&self) -> Option<u64> {
         self.last_rebuild_tick
     }
 
-    /// 返回累计执行重建的次数（用于预算节流诊断与测试）。
     #[must_use]
     pub const fn rebuild_count(&self) -> u64 {
         self.rebuild_count
     }
 
-    /// 判断网格坐标是否在有效边界内。
     #[must_use]
     pub const fn in_bounds(&self, coord: GridCoord) -> bool {
         coord.x < self.width && coord.y < self.height
     }
 
-    /// 将网格坐标转换为一维数组下标。
     #[must_use]
     pub fn cell_index(&self, coord: GridCoord) -> Option<usize> {
         if self.in_bounds(coord) {
@@ -382,7 +323,6 @@ impl FlowFieldGrid {
         }
     }
 
-    /// 将一维数组下标还原为网格坐标。
     #[must_use]
     fn coord_from_index(&self, idx: usize) -> GridCoord {
         let width = self.width as usize;
@@ -392,7 +332,6 @@ impl FlowFieldGrid {
         }
     }
 
-    /// 将世界坐标映射到网格坐标；超出边界时返回 `None`。
     #[must_use]
     pub fn world_to_grid(&self, world_pos: Vec2) -> Option<GridCoord> {
         if !world_pos.is_finite() {
@@ -414,7 +353,6 @@ impl FlowFieldGrid {
         self.in_bounds(coord).then_some(coord)
     }
 
-    /// 返回指定网格单元中心的世界坐标。
     #[must_use]
     pub fn grid_to_world_center(&self, coord: GridCoord) -> Option<Vec2> {
         if !self.in_bounds(coord) {
@@ -429,7 +367,6 @@ impl FlowFieldGrid {
         )
     }
 
-    /// 设置单元格代价；`0` 会自动钳制为 `DEFAULT_WALKABLE_COST`，`IMPASSABLE_CELL` 表示障碍。
     pub fn set_cost(&mut self, coord: GridCoord, cost: u8) -> bool {
         let Some(idx) = self.cell_index(coord) else {
             return false;
@@ -446,7 +383,6 @@ impl FlowFieldGrid {
         true
     }
 
-    /// 将指定单元格标记为障碍或恢复为默认可行走格。
     pub fn set_blocked(&mut self, coord: GridCoord, blocked: bool) -> bool {
         let cost = if blocked {
             IMPASSABLE_CELL
@@ -456,14 +392,10 @@ impl FlowFieldGrid {
         self.set_cost(coord, cost)
     }
 
-    /// 批量将矩形区域标记为障碍或可行走。
     pub fn fill_rect_blocked(&mut self, min: GridCoord, max_inclusive: GridCoord, blocked: bool) {
         let _ = self.apply_dynamic_obstacle_rect(min, max_inclusive, blocked);
     }
 
-    /// 动态插入或移除矩形障碍区域并自动并入脏区追踪；仅在实际修改了至少一个网格单元时返回 `true`。
-    ///
-    /// 越界或反转坐标会被安全钳制，绝不 panic，稳态零堆分配。
     pub fn apply_dynamic_obstacle_rect(
         &mut self,
         min: GridCoord,
@@ -501,9 +433,6 @@ impl FlowFieldGrid {
         changed
     }
 
-    /// 批量覆写矩形区域的附加整数通行代价并自动并入脏区追踪；仅在实际发生变化时返回 `true`。
-    ///
-    /// 越界或反转坐标会被安全钳制，绝不 panic，稳态零堆分配。
     pub fn set_rect_traversal_cost(
         &mut self,
         min: GridCoord,
@@ -536,10 +465,6 @@ impl FlowFieldGrid {
         changed
     }
 
-    /// Overrides the additive integer traversal penalty for `(x, y)` (such as hazard or mud zones).
-    ///
-    /// Returns `false` if the coordinate is out of bounds. Marks the field dirty only when the
-    /// stored value changes and performs zero heap allocations.
     pub fn set_cell_traversal_cost(&mut self, x: u32, y: u32, extra_cost: u16) -> bool {
         let coord = GridCoord::new(x, y);
         let Some(idx) = self.cell_index(coord) else {
@@ -552,14 +477,12 @@ impl FlowFieldGrid {
         true
     }
 
-    /// Returns the additive integer traversal penalty for `(x, y)`, or `None` if out of bounds.
     #[must_use]
     pub fn cell_traversal_cost(&self, x: u32, y: u32) -> Option<u16> {
         self.cell_index(GridCoord::new(x, y))
             .map(|idx| self.extra_cost_field[idx])
     }
 
-    /// Clears all dynamic traversal cost overrides in place without heap allocation.
     pub fn clear_extra_costs(&mut self) {
         let w = self.width as usize;
         let mut any_changed = false;
@@ -576,19 +499,16 @@ impl FlowFieldGrid {
         }
     }
 
-    /// 读取指定单元格的代价。
     #[must_use]
     pub fn cost(&self, coord: GridCoord) -> Option<u8> {
         self.cell_index(coord).map(|idx| self.cost_field[idx])
     }
 
-    /// 判断单元格是否可行走。
     #[must_use]
     pub fn is_walkable(&self, coord: GridCoord) -> bool {
         self.cost(coord).is_some_and(|cost| cost != IMPASSABLE_CELL)
     }
 
-    /// 设置单目标或多目标集合（复用内部 scratch 缓冲去重排序，稳态零堆分配，仅在目标变更时标脏）。
     pub fn set_goals(&mut self, goals: &[GridCoord]) {
         self.goals_scratch.clear();
         for &coord in goals {
@@ -613,19 +533,16 @@ impl FlowFieldGrid {
         }
     }
 
-    /// 返回当前已注册的目标格列表。
     #[must_use]
     pub fn goals(&self) -> &[GridCoord] {
         &self.goals
     }
 
-    /// 返回最近一次重建实际解析后的有效目标格列表（含不可达目标的 BFS 代理格）。
     #[must_use]
     pub fn resolved_goals(&self) -> &[GridCoord] {
         &self.resolved_goals
     }
 
-    /// 按固定冷却帧预算条件重建积分场与流向场；实际执行重建时返回 `true`。
     pub fn rebuild_if_needed(&mut self, current_tick: u64) -> bool {
         if !self.dirty {
             return false;
@@ -640,10 +557,6 @@ impl FlowFieldGrid {
         true
     }
 
-    /// 立即执行全整数多源 Dijkstra 积分场求解与 8 方向无切角流向场生成（稳态零堆分配）。
-    ///
-    /// 若某目标格落在障碍物内，会通过确定性 BFS 选取最近的可行走代理格作为汇聚点，
-    /// 避免目标置墙内导致全图失效或崩溃。
     pub fn rebuild(&mut self) {
         self.integration_field.fill(UNREACHABLE_COST);
         self.flow_field.fill(FlowDir::ZERO);
@@ -674,7 +587,6 @@ impl FlowFieldGrid {
         let w_isize = w as isize;
         let h_isize = h as isize;
 
-        // 全整数多源 Dijkstra，按 `(cost, cell_index)` 字典序出队确保 100% 确定性。
         while let Some(Reverse((current_cost, current_idx))) = self.open_heap.pop() {
             if current_cost > self.integration_field[current_idx] {
                 continue;
@@ -718,7 +630,6 @@ impl FlowFieldGrid {
             }
         }
 
-        // 生成离散整数流向场：仅对可行走且可达的非目标格选择积分代价最小邻居。
         let cell_count = self.cost_field.len();
         for idx in 0..cell_count {
             let current_cost = self.integration_field[idx];
@@ -774,7 +685,6 @@ impl FlowFieldGrid {
         self.rebuild_count = self.rebuild_count.saturating_add(1);
     }
 
-    /// 按固定冷却帧预算条件执行局部脏区增量重烘焙；实际执行重烘焙时返回 `true`。
     pub fn rebuild_dirty_region_if_needed(&mut self, current_tick: u64) -> bool {
         if !self.dirty {
             return false;
@@ -791,11 +701,6 @@ impl FlowFieldGrid {
         rebuilt
     }
 
-    /// 基于当前累积的 `DirtyRegion` 执行确定性局部增量重烘焙（稳态零堆分配）。
-    ///
-    /// 仅重新求解受动态障碍或附加代价变更影响的波前子图及其邻域流向，
-    /// 保证最终积分场、流向场与全图 [`Self::rebuild`] 100% 逐比特一致；
-    /// 当目标发生变更、首次求解或脏区覆盖面积过大时自动回退至全图 [`Self::rebuild`]。
     pub fn rebuild_dirty_region(&mut self) -> bool {
         if !self.dirty {
             return false;
@@ -852,7 +757,6 @@ impl FlowFieldGrid {
         self.affected_cells.clear();
         self.affected_marks.fill(0);
 
-        // 1. 将外扩 1 格后的脏区全部标记为失效（2 = invalidated），并把其外围邻居排入检查队列。
         for y in expanded.min.y..=expanded.max_inclusive.y {
             let row_offset = y as usize * w;
             for x in expanded.min.x..=expanded.max_inclusive.x {
@@ -880,7 +784,6 @@ impl FlowFieldGrid {
             }
         }
 
-        // 2. 确定性失效传播：若某可达格不存在任何未失效且严格更低代价的合法前驱，则级联失效。
         while let Some(u) = self.dirty_queue.pop_front() {
             if self.affected_marks[u] == 2 {
                 continue;
@@ -952,7 +855,6 @@ impl FlowFieldGrid {
             }
         }
 
-        // 3. 将所有与失效子图相邻的未失效可达边界格作为种子压入优先队列（3 = boundary_seed）。
         for &u in &self.affected_cells {
             let ux_i = (u % w) as isize;
             let uy_i = (u / w) as isize;
@@ -974,7 +876,6 @@ impl FlowFieldGrid {
             }
         }
 
-        // 4. 局部增量 Dijkstra 波前松弛（与全图 rebuild 使用完全一致的松弛与平票规则）。
         while let Some(Reverse((current_cost, current_idx))) = self.open_heap.pop() {
             if current_cost > self.integration_field[current_idx] {
                 continue;
@@ -1022,7 +923,6 @@ impl FlowFieldGrid {
             }
         }
 
-        // 5. 仅重算受影响单元及其 8 邻域的离散流向矢量。
         self.affected_marks.fill(0);
         for i in 0..self.affected_cells.len() {
             let idx = self.affected_cells[i];
@@ -1054,7 +954,6 @@ impl FlowFieldGrid {
         true
     }
 
-    /// 计算单个网格单元的离散整数流向矢量（严格禁止对角切角，按 `NEIGHBOR_OFFSETS` 确定性决胜）。
     #[must_use]
     fn compute_cell_flow_dir(&self, idx: usize) -> FlowDir {
         let current_cost = self.integration_field[idx];
@@ -1107,27 +1006,23 @@ impl FlowFieldGrid {
         best_dir
     }
 
-    /// 查询指定网格坐标的积分场代价；不可达返回 `UNREACHABLE_COST`。
     #[must_use]
     pub fn integration_cost(&self, coord: GridCoord) -> Option<u32> {
         self.cell_index(coord)
             .map(|idx| self.integration_field[idx])
     }
 
-    /// 判断指定网格坐标是否可达任一目标。
     #[must_use]
     pub fn is_reachable(&self, coord: GridCoord) -> bool {
         self.integration_cost(coord)
             .is_some_and(|cost| cost != UNREACHABLE_COST)
     }
 
-    /// 查询指定网格坐标的离散整数流向矢量。
     #[must_use]
     pub fn flow_dir(&self, coord: GridCoord) -> Option<FlowDir> {
         self.cell_index(coord).map(|idx| self.flow_field[idx])
     }
 
-    /// 在世界坐标处采样流向矢量（越界或不可达返回零矢量）。
     #[must_use]
     pub fn sample_flow_vec2(&self, world_pos: Vec2) -> Vec2 {
         self.world_to_grid(world_pos)
@@ -1135,15 +1030,12 @@ impl FlowFieldGrid {
             .map_or(Vec2::ZERO, FlowDir::to_vec2)
     }
 
-    /// 计算当前 Flow Field 完整状态的确定性 BLAKE3 哈希。
     #[must_use]
     pub fn deterministic_hash(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.width.to_le_bytes());
         hasher.update(&self.height.to_le_bytes());
         hasher.update(&self.cost_field);
-        // Mix extra_cost_field only when any non-zero traversal penalty exists so
-        // default all-zero grids stay byte-for-byte hash-compatible with golden replays.
         if self.extra_cost_field.iter().any(|&c| c != 0) {
             for &extra_cost in &self.extra_cost_field {
                 hasher.update(&extra_cost.to_le_bytes());
@@ -1158,7 +1050,6 @@ impl FlowFieldGrid {
         *hasher.finalize().as_bytes()
     }
 
-    /// 计算偏移后的邻居坐标。
     fn step_neighbor(&self, coord: GridCoord, dx: i8, dy: i8) -> Option<GridCoord> {
         let nx = i64::from(coord.x) + i64::from(dx);
         let ny = i64::from(coord.y) + i64::from(dy);
@@ -1168,7 +1059,6 @@ impl FlowFieldGrid {
         Some(GridCoord::new(nx as u32, ny as u32))
     }
 
-    /// 检查从 `coord` 沿 `(dx, dy)` 移动是否合法，并严格禁止对角拐角切角。
     #[cfg(test)]
     fn can_traverse_step(&self, coord: GridCoord, dx: i8, dy: i8) -> bool {
         let Some(target) = self.step_neighbor(coord, dx, dy) else {
@@ -1189,7 +1079,6 @@ impl FlowFieldGrid {
         true
     }
 
-    /// 当目标格位于障碍内时，使用确定性 BFS 寻找最近的可行走代理格。
     fn find_nearest_walkable_bfs(&mut self, start_idx: usize) -> Option<usize> {
         self.bfs_queue.clear();
         self.bfs_visited.fill(0);
@@ -1310,7 +1199,6 @@ impl PieParticipant for FlowFieldGrid {
     }
 }
 
-/// 大群 Flow Field 与 `core::spatial` 确定性分离力协同的可复用零分配工作缓冲。
 #[derive(Debug, Clone, Default)]
 pub struct CrowdFlowScratch {
     separated_bodies: Vec<CircleBody>,
@@ -1320,13 +1208,11 @@ pub struct CrowdFlowScratch {
 }
 
 impl CrowdFlowScratch {
-    /// 创建空的工作缓冲。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 按预期大群实体数量预分配容量，确保稳态热路径零堆分配。
     #[must_use]
     pub fn with_capacity(entity_capacity: usize) -> Self {
         Self {
@@ -1337,7 +1223,6 @@ impl CrowdFlowScratch {
         }
     }
 
-    /// 清空全部临时缓冲内容并保留容量。
     pub fn clear(&mut self) {
         self.separated_bodies.clear();
         self.valid_indices.clear();
@@ -1346,9 +1231,6 @@ impl CrowdFlowScratch {
     }
 }
 
-/// 将 Flow Field 采样方向与 `core::spatial` 确定性分离力合成最终大群速度。
-///
-/// 非有限输入（NaN/Inf）或负分离权重会被安全清洗；当 `move_speed <= 0.0` 时允许保留分离力以推开重叠单位。
 #[must_use]
 pub fn combine_flow_and_separation(
     grid: &FlowFieldGrid,
@@ -1393,9 +1275,6 @@ pub fn combine_flow_and_separation(
     }
 }
 
-/// 零分配批量计算大群实体速度：直接复用 `core::spatial` scratch 分离缓冲与调用方输出缓冲。
-///
-/// 含非有限坐标的畸形单位会被隔离并输出 `Vec2::ZERO`，绝不向正常邻近单位传播 `NaN`/`Inf` 推力。
 pub fn compute_crowd_velocities_into(
     grid: &FlowFieldGrid,
     spatial_grid: &mut SpatialHashGrid,
@@ -1456,7 +1335,6 @@ pub fn compute_crowd_velocities_into(
     }
 }
 
-/// 批量计算大群实体速度：先使用 `SpatialHashGrid` 求解确定性圆碰撞分离力，再叠加 Flow Field。
 #[must_use]
 pub fn compute_crowd_velocities(
     grid: &FlowFieldGrid,
@@ -1488,7 +1366,6 @@ mod tests {
         let mut grid = FlowFieldGrid::new(7, 5, Vec2::ZERO, 1.0).ok();
         assert!(grid.is_some());
         if let Some(ref mut grid) = grid {
-            // 竖墙阻挡 x = 3 的 y = 0..=3，仅留 y = 4 作为通道。
             grid.fill_rect_blocked(GridCoord::new(3, 0), GridCoord::new(3, 3), true);
             grid.set_goals(&[GridCoord::new(5, 1)]);
             grid.rebuild();
@@ -1498,7 +1375,6 @@ mod tests {
             while cur != GridCoord::new(5, 1) && steps < 32 {
                 let dir = grid.flow_dir(cur).unwrap_or(FlowDir::ZERO);
                 assert!(!dir.is_zero());
-                // 验证每一步都不切入障碍角。
                 assert!(grid.can_traverse_step(cur, dir.dx, dir.dy));
                 cur = GridCoord::new(
                     (i64::from(cur.x) + i64::from(dir.dx)) as u32,
@@ -1516,7 +1392,6 @@ mod tests {
         let Ok(mut grid) = FlowFieldGrid::new(6, 6, Vec2::ZERO, 1.0) else {
             return;
         };
-        // 将 (1, 1) 四周完全封死。
         grid.fill_rect_blocked(GridCoord::new(0, 0), GridCoord::new(2, 2), true);
         grid.set_blocked(GridCoord::new(1, 1), false);
         grid.set_goals(&[GridCoord::new(5, 5)]);
@@ -1538,7 +1413,6 @@ mod tests {
         default_grid.set_goals(&[GridCoord::new(5, 5)]);
         default_grid.rebuild();
 
-        // Compute the legacy deterministic_hash (before extra_cost_field existed).
         let mut legacy_hasher = blake3::Hasher::new();
         legacy_hasher.update(&default_grid.width.to_le_bytes());
         legacy_hasher.update(&default_grid.height.to_le_bytes());
@@ -1552,8 +1426,6 @@ mod tests {
         let legacy_det_hash = *legacy_hasher.finalize().as_bytes();
         assert_eq!(default_grid.deterministic_hash(), legacy_det_hash);
 
-        // An un-rebuilt grid with all-zero extra costs matches an untouched default grid,
-        // changes hash when a non-zero cost is written, and restores its hash once cleared.
         let untouched = FlowFieldGrid::new(6, 6, Vec2::ZERO, 1.0)
             .unwrap_or_else(|err| panic!("failed to create untouched grid: {err}"));
         let mut grid = FlowFieldGrid::new(6, 6, Vec2::ZERO, 1.0)
@@ -1571,12 +1443,10 @@ mod tests {
         assert_ne!(weighted_det_hash, base_det_hash);
         assert_ne!(weighted_state_hash, base_state_hash);
 
-        // Distinct non-zero weight layouts must produce distinct hashes.
         assert!(grid.set_cell_traversal_cost(3, 2, 25));
         assert_ne!(grid.deterministic_hash(), weighted_det_hash);
         assert_ne!(grid.state_hash(), weighted_state_hash);
 
-        // Zeroing extra_cost_field restores both deterministic_hash and state_hash.
         grid.clear_extra_costs();
         assert_eq!(grid.deterministic_hash(), base_det_hash);
         assert_eq!(grid.state_hash(), base_state_hash);

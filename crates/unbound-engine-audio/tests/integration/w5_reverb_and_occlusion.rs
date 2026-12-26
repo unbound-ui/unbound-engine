@@ -1,9 +1,3 @@
-//! Wave-5 纯 CPU 无头集成测试：
-//! - 确定性混响区域混合器（AABB / 球形多区域重叠优先级混合、淡入淡出过渡、畸形输入零 panic 清洗）；
-//! - 确定性声学遮挡与低通滤波器求解器（有序障碍物穿透、切边/擦边边界、起音/释音平滑推进、非有限输入清洗）；
-//! - 双跑逐比特确定性与 32 字节 `BLAKE3` 状态哈希一致；
-//! - `PieParticipant` 正常退出与 `catch_unwind` panic 回滚零残留。
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_engine_audio::{
@@ -18,21 +12,18 @@ fn w5_reverb_zones_overlap_priority_and_fade_blending() {
     let mut mixer_a = ReverbZoneMixer::new(ReverbPresetParams::dry(), 0.0);
     let mut mixer_b = ReverbZoneMixer::new(ReverbPresetParams::dry(), 0.0);
 
-    // 低优先级大厅 AABB（[-10, 10]^3，盒外淡出 4m）
     let hall_zone = ReverbZoneEntry::new(
         10,
         1,
         ReverbZoneBounds::aabb(Vec3::splat(-10.0), Vec3::splat(10.0), 4.0),
         ReverbPresetParams::hall(),
     );
-    // 高优先级洞窟球形区（中心原点，内半径 2m，外半径 6m）
     let cavern_zone = ReverbZoneEntry::new(
         20,
         5,
         ReverbZoneBounds::sphere(Vec3::ZERO, 2.0, 6.0),
         ReverbPresetParams::cavern(),
     );
-    // 同优先级（priority=5）但 zone_id 更小的房间区（用于验证同优先级平票仲裁按 zone_id 升序）
     let tie_zone = ReverbZoneEntry::new(
         5,
         5,
@@ -40,14 +31,12 @@ fn w5_reverb_zones_overlap_priority_and_fade_blending() {
         ReverbPresetParams::small_room(),
     );
 
-    // 乱序注册验证 BTreeMap 确定性。
     assert!(mixer_a.upsert_zone(hall_zone));
     assert!(mixer_a.upsert_zone(cavern_zone));
     assert!(mixer_b.upsert_zone(cavern_zone));
     assert!(mixer_b.upsert_zone(hall_zone));
     assert_eq!(mixer_a.state_hash(), mixer_b.state_hash());
 
-    // 1. 处于高优先级洞窟内半径内（权重 1.0）：高优先级完全占满混合预算。
     let inner = mixer_a.evaluate_at(Vec3::new(1.0, 0.0, 0.0));
     assert_eq!(inner.dominant_zone_id, Some(20));
     assert_eq!(inner.active_zone_count, 2);
@@ -55,7 +44,6 @@ fn w5_reverb_zones_overlap_priority_and_fade_blending() {
     assert!((inner.decay_secs - ReverbPresetParams::cavern().decay_secs).abs() < 1e-5);
     assert!(!inner.sanitized_input);
 
-    // 2. 处于洞窟淡出带中点（dist=4.0 -> 权重 0.5），剩余 0.5 预算平滑流向低优先级大厅。
     let mid = mixer_a.evaluate_at(Vec3::new(4.0, 0.0, 0.0));
     assert_eq!(mid.active_zone_count, 2);
     assert!((mid.total_weight - 1.0).abs() < 1e-5);
@@ -74,26 +62,22 @@ fn w5_reverb_zones_overlap_priority_and_fade_blending() {
         mid.decay_secs
     );
 
-    // 3. 走出洞窟外半径但仍在 AABB 内（dist=8.0）：完全由大厅主导。
     let hall_only = mixer_a.evaluate_at(Vec3::new(8.0, 0.0, 0.0));
     assert_eq!(hall_only.dominant_zone_id, Some(10));
     assert_eq!(hall_only.active_zone_count, 1);
     assert!((hall_only.wet_mix - ReverbPresetParams::hall().wet_mix).abs() < 1e-5);
 
-    // 4. 走出 AABB 盒外淡出带（x=12.0，距盒面 2.0m / fade=4.0m -> 权重 0.5，余量回退干声）。
     let fade_out = mixer_a.evaluate_at(Vec3::new(12.0, 0.0, 0.0));
     assert_eq!(fade_out.dominant_zone_id, Some(10));
     assert!((fade_out.total_weight - 0.5).abs() < 1e-4);
     assert!(fade_out.wet_mix > 0.0 && fade_out.wet_mix < ReverbPresetParams::hall().wet_mix);
 
-    // 5. 完全离开全部区域（x=20.0）：回退干声。
     let outside = mixer_a.evaluate_at(Vec3::new(20.0, 0.0, 0.0));
     assert_eq!(outside.dominant_zone_id, None);
     assert_eq!(outside.active_zone_count, 0);
     assert_eq!(outside.total_weight, 0.0);
     assert!((outside.wet_mix - ReverbPresetParams::dry().wet_mix).abs() < 1e-6);
 
-    // 6. 同优先级同权重重叠平票仲裁：zone_id 更小者（5 < 20）成为 dominant_zone_id。
     assert!(mixer_a.upsert_zone(tie_zone));
     let tie_eval = mixer_a.evaluate_at(Vec3::ZERO);
     assert_eq!(tie_eval.dominant_zone_id, Some(5));
@@ -107,7 +91,6 @@ fn w5_reverb_zones_malformed_inputs_zero_panic_sanitization() {
     let mut mixer = ReverbZoneMixer::new(ReverbPresetParams::dry(), f32::NAN);
     assert!(mixer.smoothing_time_secs().is_finite() && mixer.smoothing_time_secs() > 0.0);
 
-    // 倒置 AABB（min > max）与负淡出距离：零 panic 自动归正。
     let inverted_aabb = ReverbZoneEntry::new(
         1,
         2,
@@ -124,7 +107,6 @@ fn w5_reverb_zones_malformed_inputs_zero_panic_sanitization() {
     assert!(inverted_aabb.bounds.has_malformed_params());
     assert!(mixer.upsert_zone(inverted_aabb));
 
-    // 负半径与倒置球形内外半径：零 panic 自动交换并钳制。
     let inverted_sphere = ReverbZoneEntry::new(
         2,
         4,
@@ -143,7 +125,6 @@ fn w5_reverb_zones_malformed_inputs_zero_panic_sanitization() {
     assert!(mixer.upsert_zone(neg_sphere));
     assert_eq!(neg_sphere.evaluate_weight(Vec3::new(-20.0, 0.0, 0.0)), 0.0);
 
-    // 非有限坐标/外半径：安全拒绝且不 panic。
     let nan_zone = ReverbZoneEntry::new(
         4,
         10,
@@ -160,7 +141,6 @@ fn w5_reverb_zones_malformed_inputs_zero_panic_sanitization() {
     );
     assert!(!mixer.upsert_zone(inf_sphere));
 
-    // 归正后的倒置 AABB 与倒置球形区均可正常评估。
     let inside_aabb = mixer.evaluate_at(Vec3::ZERO);
     assert_eq!(inside_aabb.dominant_zone_id, Some(1));
     assert!(inside_aabb.wet_mix.is_finite() && (0.0..=1.0).contains(&inside_aabb.wet_mix));
@@ -169,7 +149,6 @@ fn w5_reverb_zones_malformed_inputs_zero_panic_sanitization() {
     let inside_sphere = mixer.evaluate_at(Vec3::new(10.0, 0.0, 0.0));
     assert_eq!(inside_sphere.dominant_zone_id, Some(2));
 
-    // 非有限听众位置与畸形 dt：零 panic 清洗并标记 sanitized_input。
     for bad_pos in [
         Vec3::new(f32::NAN, 0.0, 0.0),
         Vec3::new(0.0, f32::INFINITY, 0.0),
@@ -192,12 +171,9 @@ fn w5_reverb_zones_malformed_inputs_zero_panic_sanitization() {
 fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
     let cfg = OcclusionSolverConfig::default();
 
-    // 墙体 AABB：x in [4, 6], y in [-2, 2], z in [-2, 2]
     let wall =
         OcclusionObstacle::aabb(1, Vec3::new(4.0, -2.0, -2.0), Vec3::new(6.0, 2.0, 2.0), 0.6);
-    // 球体柱障：中心 (8, 0, 0), 半径 1.0
     let pillar = OcclusionObstacle::sphere(2, Vec3::new(8.0, 0.0, 0.0), 1.0, 0.5);
-    // 禁用障碍物不应生效
     let disabled = OcclusionObstacle::aabb(
         3,
         Vec3::new(1.0, -5.0, -5.0),
@@ -208,7 +184,6 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
 
     let obstacles = [wall, pillar, disabled];
 
-    // 1. 无遮挡直射路径。
     let clear = evaluate_occlusion_ray(
         Vec3::new(0.0, 5.0, 0.0),
         Vec3::new(10.0, 5.0, 0.0),
@@ -221,7 +196,6 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
     assert_eq!(clear.lpf_cutoff_hz, DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ);
     assert!(!clear.sanitized_input);
 
-    // 2. 双障碍物串联穿透：透射率乘积 (1 - 0.6) * (1 - 0.5) = 0.2 -> occlusion = 0.8。
     let (penetrate, hits) = trace_occlusion_ray(
         Vec3::new(0.0, 0.0, 0.0),
         Vec3::new(10.0, 0.0, 0.0),
@@ -246,16 +220,12 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
             && penetrate.lpf_cutoff_hz < DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ
     );
 
-    // 3. 切边/擦边边界：
-    // 3a) AABB 顶面切边（y=2.0，沿 x 从 0 到 10 仅擦过盒面而不穿入盒体）
     let (aabb_graze, aabb_graze_hits) = trace_occlusion_ray(
         Vec3::new(0.0, 2.0, 0.0),
         Vec3::new(10.0, 2.0, 0.0),
         &[wall],
         cfg,
     );
-    // 沿面擦过时 penetration=2.0 或切角擦过时 penetration=0.0；
-    // 测试真正零穿透切角/切棱边界：从 (3, 1, 0) 到 (5, 3, 0) 精确切过棱 (4, 2, 0)。
     let (edge_graze, edge_hits) = trace_occlusion_ray(
         Vec3::new(3.0, 1.0, 0.0),
         Vec3::new(5.0, 3.0, 0.0),
@@ -272,7 +242,6 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
         edge_graze.occlusion
     );
 
-    // 3b) 球体切线边界：y=1.0 精确相切于中心 (8, 0, 0) 半径 1.0 的球顶。
     let (sphere_graze, sphere_hits) = trace_occlusion_ray(
         Vec3::new(6.5, 1.0, 0.0),
         Vec3::new(9.5, 1.0, 0.0),
@@ -284,7 +253,6 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
     assert!(sphere_hits[0].grazing);
     assert!(sphere_graze.occlusion > 0.0 && sphere_graze.occlusion < 0.5);
 
-    // 4. 畸形输入清洗：倒置 AABB、负半径球体、NaN/±Inf 坐标与起终点重合零 panic。
     let malformed_obstacles = [
         OcclusionObstacle::aabb(
             10,
@@ -333,7 +301,6 @@ fn w5_occlusion_ray_penetration_grazing_and_smoothing() {
     assert_eq!(coincident.occlusion, 0.0);
     assert_eq!(coincident.hit_count, 0);
 
-    // 5. 平滑时间常数推进：起音单调递增收敛，释音单调递减收敛，非有限 dt 零 panic。
     let mut solver = OcclusionRaySolver::new(cfg);
     let mut prev_occ = solver.current_occlusion();
     for _ in 0..30 {
@@ -485,7 +452,6 @@ fn w5_reverb_and_occlusion_pie_normal_and_panic_rollback_zero_residue() {
         0.8,
     )];
 
-    // 1. 正常 PIE 进入 -> 试玩态脏写 -> 退出回滚零残留。
     reverb.capture_pie_snapshot();
     occlusion.capture_pie_snapshot();
 
@@ -512,7 +478,6 @@ fn w5_reverb_and_occlusion_pie_normal_and_panic_rollback_zero_residue() {
     assert!(reverb.is_runtime_clean());
     assert!(occlusion.is_runtime_clean());
 
-    // 2. PIE 试玩期发生 panic -> catch_unwind 捕获后执行 reset + restore，验证零残留与哈希精确还原。
     reverb.capture_pie_snapshot();
     occlusion.capture_pie_snapshot();
 

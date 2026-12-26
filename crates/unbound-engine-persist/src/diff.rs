@@ -1,10 +1,3 @@
-//! 基于 `BTreeMap` 与规范化 RON 的确定性快照结构差分与补丁引擎。
-//!
-//! 全部操作均为 100% 纯 CPU 无头确定性实现：
-//! - 严禁使用 `HashMap`、`HashSet`、`Instant::now` 或 `SystemTime`；
-//! - 所有键路径与条目严格按全序排列，确保跨平台双跑逐字节与 `BLAKE3` 摘要完全一致；
-//! - 任何畸形 RON、非有限浮点、超深嵌套或补丁基线冲突均以结构化 [`PersistError`] 优雅返回，零 panic。
-
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -22,26 +15,15 @@ use crate::envelope::{
 };
 use crate::error::{PersistError, PersistResult};
 
-/// 根节点标量或类型替换的规范化路径标识。
 const ROOT_PATH: &str = "$";
 
-/// 单个键在 [`SnapshotDiff`] 中的状态跃迁记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SnapshotEntryDiff<V> {
-    /// 基线快照不存在该键，目标快照新增。
     Added(V),
-    /// 基线快照存在该键，目标快照移除。
     Removed(V),
-    /// 基线与目标快照均存在该键，但值发生变化。
-    Modified {
-        /// 基线快照中的原始值。
-        before: V,
-        /// 目标快照中的新值。
-        after: V,
-    },
+    Modified { before: V, after: V },
 }
 
-/// 两个有序键值快照之间的确定性增量差分。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotDiff<K: Ord, V> {
@@ -60,19 +42,16 @@ impl<K, V> SnapshotDiff<K, V>
 where
     K: Ord,
 {
-    /// 返回按键全序排列的差分条目映射表。
     #[must_use]
     pub fn entries(&self) -> &BTreeMap<K, SnapshotEntryDiff<V>> {
         &self.entries
     }
 
-    /// 当基线与目标快照之间没有任何差异时返回 `true`。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// 返回发生变更的键数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -84,7 +63,6 @@ where
     K: Ord + Clone,
     V: PartialEq + Clone,
 {
-    /// 计算将 `base` 转换为 `target` 的最小确定性差分。
     #[must_use]
     pub fn compute(base: &BTreeMap<K, V>, target: &BTreeMap<K, V>) -> Self {
         let mut entries = BTreeMap::new();
@@ -116,12 +94,6 @@ where
         Self { entries }
     }
 
-    /// 将当前差分应用于 `base` 并重建目标快照。
-    ///
-    /// # Errors
-    ///
-    /// 当 `base` 不满足差分记录的前置条件（如新增已存在键或修改/删除不匹配键）时返回
-    /// [`PersistError::SnapshotDiffConflict`]。
     pub fn apply(&self, base: &BTreeMap<K, V>) -> PersistResult<BTreeMap<K, V>>
     where
         K: fmt::Display,
@@ -185,25 +157,16 @@ where
     K: Ord + Serialize,
     V: Serialize,
 {
-    /// 计算当前差分规范化编码后的 32 字节 `BLAKE3` 摘要。
-    ///
-    /// # Errors
-    ///
-    /// 当 MessagePack 序列化失败时返回 [`PersistError::MsgPackEncode`]。
     pub fn content_digest(&self) -> PersistResult<[u8; 32]> {
         let encoded = encode_payload(self, PayloadEncoding::MsgPackNamed)?;
         Ok(compute_content_digest(&encoded))
     }
 }
 
-/// 规范化 RON 结构差分条目的变更类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PersistDiffKind {
-    /// 目标快照中新增的键路径。
     Added,
-    /// 基线快照中被移除的键路径。
     Removed,
-    /// 基线与目标快照值不同的键路径。
     Modified,
 }
 
@@ -217,43 +180,28 @@ impl fmt::Display for PersistDiffKind {
     }
 }
 
-/// 按键路径全序排列的单条规范化 RON 结构差分记录。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersistDiffEntry {
-    /// 确定性键路径（如 `"player.stats.hp"`、`"entities[0].counter"` 或 `"$"`）。
     pub path: String,
-    /// 变更类别（`Added` / `Removed` / `Modified`）。
     pub kind: PersistDiffKind,
-    /// 变更前的规范化 RON 文本（`Added` 时为 `None`）。
     pub before: Option<String>,
-    /// 变更后的规范化 RON 文本（`Removed` 时为 `None`）。
     pub after: Option<String>,
 }
 
-/// 确定性规范化 RON 结构差分报告与可审计诊断汇总。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersistDiffReport {
-    /// 按键路径严格字典序升序排列的全部差分条目（基于 `BTreeMap` 保证全序确定性）。
     pub entries: BTreeMap<String, PersistDiffEntry>,
-    /// 新增路径计数。
     pub added_count: usize,
-    /// 移除路径计数。
     pub removed_count: usize,
-    /// 修改路径计数。
     pub modified_count: usize,
-    /// 规范化基线 RON 树的 32 字节 `BLAKE3` 摘要。
     pub base_digest: [u8; 32],
-    /// 规范化目标 RON 树的 32 字节 `BLAKE3` 摘要。
     pub target_digest: [u8; 32],
-    /// 报告核心内容规范化编码后的 32 字节 `BLAKE3` 摘要。
     pub report_digest: [u8; 32],
-    /// 报告核心内容的小写十六进制 `BLAKE3` 摘要。
     pub report_digest_hex: String,
 }
 
-/// 用于计算 `report_digest` 的无自引用载荷视图。
 #[derive(Serialize)]
 struct DiffReportDigestPayload<'a> {
     entries: &'a BTreeMap<String, PersistDiffEntry>,
@@ -265,43 +213,29 @@ struct DiffReportDigestPayload<'a> {
 }
 
 impl PersistDiffReport {
-    /// 当基线与目标在规范化语义下完全一致（零差异）时返回 `true`。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// 返回总变更条目数。
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 返回按键路径严格字典序升序排列的差分条目切片视图。
     #[must_use]
     pub fn ordered_entries(&self) -> Vec<&PersistDiffEntry> {
         self.entries.values().collect()
     }
 
-    /// 将完整差分报告编码为跨平台规范化 RON 文档与 `BLAKE3` 摘要。
-    ///
-    /// # Errors
-    ///
-    /// 当规范化 RON 编码失败时返回 [`PersistError`]。
     pub fn canonical_ron(&self) -> PersistResult<CanonicalRonDocument> {
         to_canonical_ron(self)
     }
 
-    /// 计算完整差分报告规范化 RON 字节流的 32 字节 `BLAKE3` 摘要。
-    ///
-    /// # Errors
-    ///
-    /// 当规范化 RON 编码失败时返回 [`PersistError`]。
     pub fn content_digest(&self) -> PersistResult<[u8; 32]> {
         Ok(self.canonical_ron()?.digest)
     }
 
-    /// 生成确定性、跨平台统一 LF 换行符的可读诊断汇总文本。
     #[must_use]
     pub fn diagnostic_summary(&self) -> String {
         let mut out = String::new();
@@ -347,14 +281,6 @@ impl PersistDiffReport {
     }
 }
 
-/// 对两段 RON 文本执行规范化解析与确定性路径级结构差分。
-///
-/// 同构但键序、缩进、注释或换行符（CRLF/LF）不同的 RON 文档会先归约至规范化有序树，
-/// 因此产生零误报差分且 `base_digest == target_digest`。
-///
-/// # Errors
-///
-/// 当任一输入包含语法错误、非有限浮点（`NaN`/`±Inf`）或超过最大嵌套深度时返回结构化 [`PersistError`]。
 pub fn diff_ron_str(base_ron: &str, target_ron: &str) -> PersistResult<PersistDiffReport> {
     let base_raw: ron::Value =
         parse_ron_strict_with_depth(base_ron, "diff base RON", DEFAULT_MAX_NESTING_DEPTH)?;
@@ -363,11 +289,6 @@ pub fn diff_ron_str(base_ron: &str, target_ron: &str) -> PersistResult<PersistDi
     diff_ron_values(base_raw, target_raw)
 }
 
-/// 对两段原始 RON UTF-8 字节流执行严格校验与确定性路径级结构差分。
-///
-/// # Errors
-///
-/// 当任一输入不是合法 UTF-8、语法非法、包含非有限浮点或超过最大嵌套深度时返回 [`PersistError`]。
 pub fn diff_ron_bytes(base_bytes: &[u8], target_bytes: &[u8]) -> PersistResult<PersistDiffReport> {
     let base_raw: ron::Value = parse_ron_strict_bytes_with_depth(
         base_bytes,
@@ -382,25 +303,12 @@ pub fn diff_ron_bytes(base_bytes: &[u8], target_bytes: &[u8]) -> PersistResult<P
     diff_ron_values(base_raw, target_raw)
 }
 
-/// 对两个可序列化快照值执行规范化 RON 编码与确定性路径级结构差分。
-///
-/// # Errors
-///
-/// 当任一值包含非有限浮点或无法序列化为规范化 RON 时返回 [`PersistError`]。
 pub fn diff_serialized<T: Serialize>(base: &T, target: &T) -> PersistResult<PersistDiffReport> {
     let base_text = to_canonical_ron_string(base)?;
     let target_text = to_canonical_ron_string(target)?;
     diff_ron_str(&base_text, &target_text)
 }
 
-/// 将 [`PersistDiffReport`] 作为确定性补丁应用于基线 RON 文本，输出重建后的规范化 RON 文档。
-///
-/// 应用前会严格校验每条变更的 `before` 前置条件与键存在性；任何冲突均返回
-/// [`PersistError::SnapshotDiffConflict`]，零 panic。
-///
-/// # Errors
-///
-/// 当基线 RON 非法、路径语法非法或前置条件冲突时返回结构化 [`PersistError`]。
 pub fn apply_ron_patch(
     base_ron: &str,
     report: &PersistDiffReport,
@@ -411,11 +319,6 @@ pub fn apply_ron_patch(
     to_canonical_ron(&normalize_ron_value(patched))
 }
 
-/// 将 [`PersistDiffReport`] 补丁应用于强类型基线值并反序列化还原目标类型 `T`。
-///
-/// # Errors
-///
-/// 当基线编码、补丁前置校验或目标类型 `T` 反序列化失败时返回结构化 [`PersistError`]。
 pub fn apply_serialized_patch<T>(base: &T, report: &PersistDiffReport) -> PersistResult<T>
 where
     T: Serialize + DeserializeOwned,
@@ -477,7 +380,6 @@ fn diff_ron_values(
     })
 }
 
-/// 递归归一化 `ron::Value`：将所有 `Map` 经由 `BTreeMap` 按全序重排，消除键序漂移。
 fn normalize_ron_value(value: ron::Value) -> ron::Value {
     match value {
         ron::Value::Map(map) => {
@@ -609,7 +511,6 @@ fn collect_value_diffs(
     Ok(())
 }
 
-/// 路径解析段，区分 Map 键与序列下标。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum PathSegment {
     Key(ron::Value),
@@ -778,7 +679,6 @@ fn apply_patch_to_value(
         }
     }
 
-    // 阶段 1：就地修改。
     for (segments, entry) in modified_ops {
         let expected_before =
             entry
@@ -810,7 +710,6 @@ fn apply_patch_to_value(
         )?;
     }
 
-    // 阶段 2：新增（按路径段升序排列，确保序列尾部追加严格按 0, 1, ..., N 递增）。
     added_ops.sort_by(|a, b| compare_segments(&a.0, &b.0));
     for (segments, entry) in added_ops {
         let after_text =
@@ -829,7 +728,6 @@ fn apply_patch_to_value(
         apply_add(&mut root, &segments, &entry.path, after_val)?;
     }
 
-    // 阶段 3：移除（按路径段降序排列，确保序列尾部删除严格从高下标向低下标收缩）。
     removed_ops.sort_by(|a, b| compare_segments(&b.0, &a.0));
     for (segments, entry) in removed_ops {
         let expected_before =

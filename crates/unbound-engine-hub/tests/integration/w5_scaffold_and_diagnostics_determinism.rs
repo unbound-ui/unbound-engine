@@ -1,7 +1,3 @@
-//! Wave-5 headless integration tests for `unbound-engine-hub` scaffold guardrails,
-//! `--dry-run` determinism, project-name sanitization, batch replay directory diagnostics,
-//! non-UTF-8 / over-limit argument zero-panic handling, and `--json` byte determinism.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -86,7 +82,6 @@ fn build_sample_replay(seed: u64, drift_physics: bool) -> ReplayFile {
 
 #[test]
 fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
-    // 1. Unit checks for deterministic project name sanitization.
     assert_eq!(
         sanitize_project_name("my game.v1!"),
         Some(String::from("my_game_v1"))
@@ -101,7 +96,6 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
 
     let dir = TempDir::new("scaffold_guardrails");
 
-    // 2. Implicit directory name with spaces/dots is sanitized deterministically.
     let messy_target = dir.path().join("my demo.v2!");
     let messy_str = messy_target.to_string_lossy().into_owned();
     let dry_1 = Command::new(hub_bin())
@@ -128,7 +122,6 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
     assert!(dry_stdout.contains("\"project_name\": \"my_demo_v2\""));
     assert!(dry_stdout.contains("\"status\": \"ok\""));
 
-    // 3. Explicit invalid `--name` (including path-escape attempts) is rejected cleanly.
     for bad_name in [
         "-bad_leading",
         "../escape",
@@ -158,7 +151,6 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
         );
     }
 
-    // 4. Path traversal (`..`, backslash `..`, root `/`, trailing `.`) rejected non-destructively.
     let traversal_posix = format!("{}/../escape_posix", dir.path().to_string_lossy());
     let traversal_backslash = format!("{}\\..\\escape_win", dir.path().to_string_lossy());
     let trailing_dot = format!("{}/.", dir.path().to_string_lossy());
@@ -185,7 +177,6 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
         );
     }
 
-    // 5. Non-empty directory containing only a hidden dotfile is still rejected non-destructively.
     let dotfile_dir = dir.path().join("hidden_occupied");
     fs::create_dir_all(&dotfile_dir).expect("mkdir hidden_occupied");
     fs::write(dotfile_dir.join(".keep"), b"keep").expect("write .keep");
@@ -202,8 +193,6 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
     let dot_stdout = String::from_utf8(out_dot.stdout).expect("utf-8 stdout");
     assert!(dot_stdout.contains("\"code\": \"TARGET_NOT_EMPTY\""));
 
-    // 6. Idempotent generation into two clean directories produces identical sorted files & bytes,
-    //    and re-running against an already-scaffolded directory is refused cleanly.
     let gen_a = dir.path().join("idem_a");
     let gen_b = dir.path().join("idem_b");
     for target in [&gen_a, &gen_b] {
@@ -224,7 +213,6 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
         assert!(stdout.contains("\"dry_run\": false"));
     }
 
-    // Re-scaffolding into `gen_a` must refuse without mutating existing files.
     let manifest_before = fs::read(gen_a.join(PROJECT_MANIFEST_FILE)).expect("read manifest");
     let rerun = Command::new(hub_bin())
         .args([
@@ -244,7 +232,6 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
         manifest_before
     );
 
-    // Every generated file in `gen_a` and `gen_b` must match byte-for-byte.
     for rel in [
         "assets/audio/click.wav",
         "assets/audio/click.wav.meta",
@@ -272,7 +259,6 @@ fn scaffold_name_sanitization_traversal_non_empty_and_idempotent_generation() {
 fn doctor_and_replay_inspect_error_paths_are_byte_deterministic_json() {
     let dir = TempDir::new("diag_determinism");
 
-    // 1. `doctor --json` on an empty directory and a nonexistent path: zero panic, byte-deterministic.
     let empty_dir = dir.path().join("empty_workspace");
     fs::create_dir_all(&empty_dir).expect("mkdir empty_workspace");
     let empty_str = empty_dir.to_string_lossy().into_owned();
@@ -315,7 +301,6 @@ fn doctor_and_replay_inspect_error_paths_are_byte_deterministic_json() {
     let doc_miss_stdout = String::from_utf8(doc_miss_1.stdout).expect("utf-8 stdout");
     assert!(doc_miss_stdout.contains("\"code\": \"ROOT_NOT_FOUND\""));
 
-    // 2. `replay-inspect --json` error paths: missing, directory, empty, bad checksum, bad header, truncated.
     let missing_replay = dir.path().join("missing.replay");
     let empty_replay = dir.path().join("empty.replay");
     let bad_checksum_replay = dir.path().join("bad_checksum.replay");
@@ -389,7 +374,6 @@ fn doctor_and_replay_inspect_error_paths_are_byte_deterministic_json() {
 fn replay_diff_batch_directories_empty_dir_and_corrupt_entries_are_deterministic() {
     let dir = TempDir::new("replay_batch");
 
-    // 1. Two empty directories -> EXIT_REPLAY_FAILED with EMPTY_REPLAY_DIR.
     let empty_a = dir.path().join("empty_a");
     let empty_b = dir.path().join("empty_b");
     fs::create_dir_all(&empty_a).expect("mkdir empty_a");
@@ -424,7 +408,6 @@ fn replay_diff_batch_directories_empty_dir_and_corrupt_entries_are_deterministic
         "\"schema_version\": {REPLAY_DIFF_JSON_SCHEMA_VERSION}"
     )));
 
-    // 2. Directory vs file mismatch -> EXIT_REPLAY_FAILED with OPERAND_KIND_MISMATCH.
     let single_file = dir.path().join("single.replay");
     fs::write(&single_file, build_sample_replay(1, false).to_bytes()).expect("write single.replay");
     let mixed = Command::new(hub_bin())
@@ -440,7 +423,6 @@ fn replay_diff_batch_directories_empty_dir_and_corrupt_entries_are_deterministic
     let mixed_stdout = String::from_utf8(mixed.stdout).expect("utf-8 stdout");
     assert!(mixed_stdout.contains("\"error_code\": \"OPERAND_KIND_MISMATCH\""));
 
-    // 3. Matching batch directories -> EXIT_OK, byte-deterministic JSON.
     let batch_exp = dir.path().join("batch_exp");
     let batch_act = dir.path().join("batch_act");
     fs::create_dir_all(&batch_exp).expect("mkdir batch_exp");
@@ -477,7 +459,6 @@ fn replay_diff_batch_directories_empty_dir_and_corrupt_entries_are_deterministic
     assert!(ok_stdout.contains("\"mode\": \"batch\""));
     assert!(ok_stdout.contains("\"matched_count\": 2"));
 
-    // 4. Divergent file inside batch directory -> EXIT_REPLAY_DIVERGED.
     fs::write(
         batch_act.join("b_slice.replay"),
         build_sample_replay(0x2002, true).to_bytes(),
@@ -496,7 +477,6 @@ fn replay_diff_batch_directories_empty_dir_and_corrupt_entries_are_deterministic
     let div_stdout = String::from_utf8(div_out.stdout).expect("utf-8 stdout");
     assert!(div_stdout.contains("\"diverged_count\": 1"));
 
-    // 5. Corrupt/truncated file inside batch directory -> EXIT_REPLAY_FAILED (zero panic).
     fs::write(batch_act.join("a_slice.replay"), b"UBRPLY01_cut").expect("write corrupt a");
     let fail_1 = Command::new(hub_bin())
         .args([
@@ -524,13 +504,11 @@ fn replay_diff_batch_directories_empty_dir_and_corrupt_entries_are_deterministic
 
 #[test]
 fn invalid_argument_combinations_over_limit_and_non_utf8_enforce_exit_code_contract() {
-    // 1. Over-limit argument length -> EXIT_INVALID_ARGS (2).
     let huge_arg = "x".repeat(MAX_CLI_ARG_BYTES + 1);
     let err_len = run_hub_args(["replay-inspect", huge_arg.as_str()])
         .expect_err("over-limit argument must fail");
     assert_eq!(err_len.exit_code(), EXIT_INVALID_ARGS);
 
-    // 2. Over-limit argument count -> EXIT_INVALID_ARGS (2).
     let mut too_many: Vec<String> = vec![String::from("doctor")];
     for i in 0..=MAX_CLI_ARGS {
         too_many.push(format!("arg_{i}"));
@@ -538,7 +516,6 @@ fn invalid_argument_combinations_over_limit_and_non_utf8_enforce_exit_code_contr
     let err_count = run_hub_args(too_many).expect_err("too many arguments must fail");
     assert_eq!(err_count.exit_code(), EXIT_INVALID_ARGS);
 
-    // 3. Invalid flag / empty path combinations across subcommands -> EXIT_INVALID_ARGS (2).
     let invalid_invocations: [&[&str]; 7] = [
         &["doctor", "--project", "--workspace"],
         &["preflight", "--workspace"],
@@ -560,7 +537,6 @@ fn invalid_argument_combinations_over_limit_and_non_utf8_enforce_exit_code_contr
         );
     }
 
-    // 4. Non-UTF-8 CLI path argument on Unix -> zero panic, EXIT_INVALID_ARGS (2), deterministic JSON.
     #[cfg(unix)]
     {
         use std::ffi::OsString;

@@ -1,8 +1,3 @@
-//! `unbound-engine-render`：L1 保留式增量渲染桥接、业务粗粒度显隐、相机提取与诊断快照资源层。
-//!
-//! 遵循架构总纲 §4.1 / §4.3：所有通用 3D 渲染、BVH/视锥剔除与 Render Graph 均下沉至
-//! 上游 `unbound-3d`，本 crate 专注基于 `DirtySet` 的纯 CPU 无头可测保留式同步桥接。
-
 pub mod bridge;
 pub mod camera;
 pub mod diagnostics;
@@ -11,8 +6,6 @@ pub mod retained;
 pub mod shake;
 pub mod visibility;
 
-// 薄兼容重导出：以下通用 3D 算法、材质色彩、调试线框与离线质检模块已统一下沉至上游 `unbound-3d`，
-// 此处仅保留模块路径别名与重导出，不再维护重复实现。
 pub use unbound_3d_core::culling;
 pub use unbound_3d_core::geometry;
 pub use unbound_3d_core::lod;
@@ -21,14 +14,12 @@ pub use unbound_3d_pipelines::shadow_cascades;
 pub use unbound_3d_render::batching;
 pub use unbound_3d_render::debug_draw;
 
-/// 材质色彩工具兼容重导出模块（真源位于 [`unbound_3d_core::material`]）。
 pub mod materials {
     pub use unbound_3d_core::material::{
         linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color,
     };
 }
 
-/// 离线关键帧参考渲染与像素比对兼容重导出模块（真源位于 [`unbound_3d_render::offscreen_qa`]）。
 pub mod offscreen_qa {
     pub use unbound_3d_render::offscreen_qa::{
         FrameDiffConfig, FrameDiffReport, KeyframeSampleContract, OffscreenQaError,
@@ -36,7 +27,6 @@ pub mod offscreen_qa {
         render_wireframe_reference_frame,
     };
 
-    /// 兼容历史 `RenderError` 命名，直接指向 [`OffscreenQaError`]。
     pub type RenderError = OffscreenQaError;
 }
 
@@ -135,30 +125,18 @@ pub use unbound_3d_render::{
 };
 pub use visibility::{RenderLayer, RenderVisibility, VisibilityPolicy};
 
-/// L1 渲染子系统标记类型。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RenderSubsystem;
 
-/// 面向任意场景快照类型 `S` 的统一渲染器抽象。
-///
-/// 同时支持向后兼容的单网格路径与按视口独立挂载 [`RenderStrategy`]、
-/// 消费 [`ViewportFrameCommit`] 增量提交契约的多视口路径。
 pub trait SceneRenderer<S> {
-    /// 准备本帧相机与场景状态。
     fn prepare_frame(&mut self, scene: &S, delta_seconds: f32);
 
-    /// 将当前准备好的场景构建为单个 `unbound-3d-core` 合并网格。
     fn build_mesh_data(&self, scene: &S) -> MeshData;
 
-    /// 返回当前帧生效的相机状态快照。
     fn camera_state(&self) -> CameraState;
 
-    /// 返回当前帧生效的光照与曝光配置。
     fn lighting_config(&self) -> LightingConfig;
 
-    /// 为指定 [`ViewportId`] 创建按视口挂载的自定义 [`RenderStrategy`]。
-    ///
-    /// 返回 `None` 时，对应视口回落使用上游默认的 [`DefaultPbrStrategy`]。
     fn create_viewport_strategy(
         &self,
         _viewport_id: ViewportId,
@@ -166,10 +144,6 @@ pub trait SceneRenderer<S> {
         None
     }
 
-    /// 接收 [`ViewportBridge::sync_renderer_incremental`] 按视口路由后的增量提交包。
-    ///
-    /// 默认空实现保持向后兼容；记录型测试替身或自定义多视口协调器可覆写此钩子
-    /// 观测各视口独立的 [`RenderStrategy`] 路由、修订号增量与色彩空间契约。
     fn submit_viewport_frame(&mut self, _commit: &ViewportFrameCommit<'_>) {}
 }
 

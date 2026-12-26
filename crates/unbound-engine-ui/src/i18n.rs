@@ -1,28 +1,20 @@
-//! 引擎通用国际化语言偏好、系统语言探测与本地配置持久化。
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use unbound_i18n::{AUTO_LOCALE_TAG, Locale, set_global_locale};
 
-/// 配置文件目录名。
 const APP_CONFIG_DIR_NAME: &str = "unbound-engine";
-/// 本地偏好设置文件名。
 const PREFERENCES_FILE_NAME: &str = "preferences.toml";
 
-/// 用户语言偏好设置（默认跟随操作系统语言）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LocalePreference {
-    /// 自动跟随操作系统区域设置（无法识别时回退至 `en-US`）。
     #[default]
     Auto,
-    /// 显式锁定为某一内置语种。
     Fixed(Locale),
 }
 
 impl LocalePreference {
-    /// 将语言偏好解析为当前生效的内置 [`Locale`]。
     #[must_use]
     pub fn resolve(self) -> Locale {
         match self {
@@ -31,7 +23,6 @@ impl LocalePreference {
         }
     }
 
-    /// 从配置标签（`"auto"` 或 BCP-47 语种标签）解析语言偏好。
     #[must_use]
     pub fn from_tag(tag: &str) -> Self {
         let trimmed = tag.trim();
@@ -49,7 +40,6 @@ impl LocalePreference {
         Self::Fixed(resolved)
     }
 
-    /// 返回用于配置持久化的稳定标签（`"auto"` 或标准 BCP-47 标签）。
     #[must_use]
     pub const fn as_tag(self) -> &'static str {
         match self {
@@ -58,7 +48,6 @@ impl LocalePreference {
         }
     }
 
-    /// 顺次切换到下一个语言偏好：`Auto -> en-US -> zh-CN -> ... -> fr-FR -> Auto`。
     #[must_use]
     pub fn next(self) -> Self {
         match self {
@@ -73,7 +62,6 @@ impl LocalePreference {
         }
     }
 
-    /// 解析当前偏好并同步写入 `unbound-i18n` 全局语言状态，返回生效语种。
     pub fn apply_global(self) -> Locale {
         let resolved = self.resolve();
         set_global_locale(resolved);
@@ -81,7 +69,6 @@ impl LocalePreference {
     }
 }
 
-/// 返回平台标准的本地偏好设置文件路径。
 #[must_use]
 pub fn default_preferences_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -122,7 +109,6 @@ pub fn default_preferences_path() -> Option<PathBuf> {
     }
 }
 
-/// 从指定配置文件路径读取语言偏好；文件缺失或格式无效时安全回退为 [`LocalePreference::Auto`]。
 #[must_use]
 pub fn load_locale_preference_from_path(path: &Path) -> LocalePreference {
     let Ok(content) = fs::read_to_string(path) else {
@@ -131,7 +117,6 @@ pub fn load_locale_preference_from_path(path: &Path) -> LocalePreference {
     parse_locale_preference_toml(&content)
 }
 
-/// 将语言偏好写入指定配置文件路径（自动创建父目录）。
 pub fn save_locale_preference_to_path(path: &Path, pref: LocalePreference) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -140,7 +125,6 @@ pub fn save_locale_preference_to_path(path: &Path, pref: LocalePreference) -> io
     fs::write(path, body)
 }
 
-/// 从平台默认偏好路径读取语言偏好；无可用配置目录时返回 [`LocalePreference::Auto`]。
 #[must_use]
 pub fn load_default_locale_preference() -> LocalePreference {
     default_preferences_path()
@@ -148,7 +132,6 @@ pub fn load_default_locale_preference() -> LocalePreference {
         .unwrap_or_default()
 }
 
-/// 将语言偏好保存至平台默认偏好路径。
 pub fn save_default_locale_preference(pref: LocalePreference) -> io::Result<()> {
     let Some(path) = default_preferences_path() else {
         return Ok(());
@@ -156,7 +139,6 @@ pub fn save_default_locale_preference(pref: LocalePreference) -> io::Result<()> 
     save_locale_preference_to_path(&path, pref)
 }
 
-/// 从轻量 TOML 文本中解析 `locale = "..."` 键。
 fn parse_locale_preference_toml(content: &str) -> LocalePreference {
     for raw_line in content.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();

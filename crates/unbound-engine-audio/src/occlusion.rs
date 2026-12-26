@@ -1,11 +1,3 @@
-//! 确定性声学遮挡射线与低通滤波器求解器（Acoustic Occlusion Ray & LPF Solver）。
-//!
-//! 严格遵循确定性红线：
-//! - 100% 纯 CPU 无头确定性几何求交（`f64` 射线-AABB/球体求交，零 `HashMap`/`HashSet`、零墙钟时间）；
-//! - 区分穿透命中与切边/擦边边界（grazing hit），避免边界抖动引发突变；
-//! - 支持起音/释音独立平滑时间常数推进与全路径 `NaN`/`±Inf`/倒置边界/负半径零 panic 清洗；
-//! - 完整实现 `unbound_engine_core::PieParticipant` 与 `BLAKE3` 状态哈希，保证 PIE 退出零残留。
-
 use unbound_engine_core::{Blake3Hasher, PieParticipant, Vec3};
 
 use crate::command::{
@@ -13,42 +5,23 @@ use crate::command::{
     MIN_LPF_CUTOFF_HZ,
 };
 
-/// 遮挡求解器默认起音（进入遮挡）平滑时间常数（秒）。
 pub const DEFAULT_OCCLUSION_SOLVER_ATTACK_SECS: f32 = 0.06;
 
-/// 遮挡求解器默认释音（离开遮挡）平滑时间常数（秒）。
 pub const DEFAULT_OCCLUSION_SOLVER_RELEASE_SECS: f32 = 0.10;
 
-/// 满遮挡时默认保留的最小透射增益（`0.0..=1.0`）。
 pub const DEFAULT_OCCLUSION_MIN_TRANSMISSION_GAIN: f32 = 0.12;
 
-/// 切边/擦边命中时默认的遮挡权重缩放系数（`0.0..=1.0`）。
 pub const DEFAULT_GRAZING_OCCLUSION_SCALE: f32 = 0.25;
 
-/// 默认几何切边判定容差（米）。
 pub const DEFAULT_OCCLUSION_EDGE_EPSILON: f32 = 1e-5;
 
-/// 声学遮挡障碍物几何体形态。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OcclusionObstacleShape {
-    /// 轴对齐盒（AABB）障碍物（如墙体、门扇、掩体）。
-    Aabb {
-        /// 盒体最小世界坐标（倒置分量将在清洗时自动归正）。
-        min: Vec3,
-        /// 盒体最大世界坐标。
-        max: Vec3,
-    },
-    /// 球形障碍物（如巨石、球状结构）。
-    Sphere {
-        /// 球心世界坐标。
-        center: Vec3,
-        /// 球体半径（米，`>= 0.0`）。
-        radius: f32,
-    },
+    Aabb { min: Vec3, max: Vec3 },
+    Sphere { center: Vec3, radius: f32 },
 }
 
 impl OcclusionObstacleShape {
-    /// 检查障碍物几何体是否存在非有限坐标、倒置边界或负半径。
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         match *self {
@@ -65,7 +38,6 @@ impl OcclusionObstacleShape {
         }
     }
 
-    /// 清洗障碍物几何体：倒置 AABB 自动按分量归正，负半径钳制为 `0.0`；核心坐标或半径非有限时返回 `None`。
     #[must_use]
     pub fn sanitized(self) -> Option<Self> {
         match self {
@@ -91,23 +63,16 @@ impl OcclusionObstacleShape {
     }
 }
 
-/// 单个有序声学障碍物定义。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OcclusionObstacle {
-    /// 障碍物确定性标识。
     pub obstacle_id: u64,
-    /// 障碍物空间几何体。
     pub shape: OcclusionObstacleShape,
-    /// 单次穿透基准遮挡系数（`0.0..=1.0`）。
     pub occlusion_factor: f32,
-    /// 材质/厚度衰减倍率（`0.0..=2.0`，默认 `1.0`）。
     pub thickness_scale: f32,
-    /// 是否参与遮挡求交。
     pub enabled: bool,
 }
 
 impl OcclusionObstacle {
-    /// 构造默认启用的 AABB 障碍物。
     #[must_use]
     pub const fn aabb(obstacle_id: u64, min: Vec3, max: Vec3, occlusion_factor: f32) -> Self {
         Self {
@@ -119,7 +84,6 @@ impl OcclusionObstacle {
         }
     }
 
-    /// 构造默认启用的球形障碍物。
     #[must_use]
     pub const fn sphere(
         obstacle_id: u64,
@@ -136,21 +100,18 @@ impl OcclusionObstacle {
         }
     }
 
-    /// 设置厚度/密度缩放系数。
     #[must_use]
     pub const fn with_thickness_scale(mut self, thickness_scale: f32) -> Self {
         self.thickness_scale = thickness_scale;
         self
     }
 
-    /// 设置障碍物启用状态。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 检查障碍物参数是否存在非有限值或越界值。
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         self.shape.has_malformed_params()
@@ -160,7 +121,6 @@ impl OcclusionObstacle {
             || !(0.0..=2.0).contains(&self.thickness_scale)
     }
 
-    /// 清洗障碍物几何体与材质系数；几何体不可恢复时返回 `None`。
     #[must_use]
     pub fn sanitized(self) -> Option<Self> {
         let clean_shape = self.shape.sanitized()?;
@@ -174,22 +134,14 @@ impl OcclusionObstacle {
     }
 }
 
-/// 声学遮挡与低通滤波器求解器配置。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OcclusionSolverConfig {
-    /// 无遮挡时的低通截止频率目标值（Hz）。
     pub unoccluded_lpf_cutoff_hz: f32,
-    /// 完全遮挡时的低通截止频率目标值（Hz）。
     pub occluded_lpf_cutoff_hz: f32,
-    /// 完全遮挡时保留的最小透射增益（`0.0..=1.0`）。
     pub min_transmission_gain: f32,
-    /// 遮挡上升（起音）平滑时间常数（秒，`0.0..=5.0`）。
     pub attack_time_secs: f32,
-    /// 遮挡下降（释音）平滑时间常数（秒，`0.0..=5.0`）。
     pub release_time_secs: f32,
-    /// 射线仅切边/擦边命中时的遮挡权重缩放系数（`0.0..=1.0`）。
     pub grazing_occlusion_scale: f32,
-    /// 切边/擦边几何判定容差（米，`0.0..=0.01`）。
     pub edge_epsilon: f32,
 }
 
@@ -208,7 +160,6 @@ impl Default for OcclusionSolverConfig {
 }
 
 impl OcclusionSolverConfig {
-    /// 清洗并钳制配置参数，保证截止频率区间有序（`occluded <= unoccluded`）且所有字段有限。
     #[must_use]
     pub fn sanitized(self) -> Self {
         let raw_unocc = sanitize_range(
@@ -257,7 +208,6 @@ impl OcclusionSolverConfig {
         }
     }
 
-    /// 根据清洗后的遮挡系数计算确定性透射增益（`min_transmission_gain..=1.0`）。
     #[must_use]
     pub fn transmission_gain_for(self, occlusion: f32) -> f32 {
         let clean = self.sanitized();
@@ -266,7 +216,6 @@ impl OcclusionSolverConfig {
         gain.clamp(clean.min_transmission_gain, 1.0)
     }
 
-    /// 根据清洗后的遮挡系数按对数感知曲线计算确定性低通截止频率（Hz）。
     #[must_use]
     pub fn lpf_cutoff_hz_for(self, occlusion: f32) -> f32 {
         let clean = self.sanitized();
@@ -299,43 +248,27 @@ impl OcclusionSolverConfig {
     }
 }
 
-/// 单条声学遮挡射线与障碍物的命中明细。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OcclusionRayHit {
-    /// 命中的障碍物确定性标识。
     pub obstacle_id: u64,
-    /// 线段进入障碍物的归一化参数（`0.0..=1.0`）。
     pub entry_t: f32,
-    /// 线段离开障碍物的归一化参数（`0.0..=1.0`）。
     pub exit_t: f32,
-    /// 线段在障碍物内部的穿透弦长（米，`>= 0.0`）。
     pub penetration_meters: f32,
-    /// 是否为切边/擦边边界命中（穿透长度 `<= edge_epsilon`）。
     pub grazing: bool,
-    /// 本次命中贡献的有效遮挡系数（`0.0..=1.0`）。
     pub effective_occlusion: f32,
 }
 
-/// 声学遮挡求解输出。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OcclusionEvaluation {
-    /// 确定性总遮挡系数（`0.0..=1.0`）。
     pub occlusion: f32,
-    /// 透射线性增益（`min_transmission_gain..=1.0`）。
     pub transmission_gain: f32,
-    /// 低通滤波器截止频率目标值（Hz）。
     pub lpf_cutoff_hz: f32,
-    /// 命中的有效障碍物总数（含切边命中）。
     pub hit_count: usize,
-    /// 其中切边/擦边命中的数量。
     pub grazing_hit_count: usize,
-    /// 全部命中障碍物的累计穿透长度（米）。
     pub total_penetration_meters: f32,
-    /// 本次计算是否触发了非有限/畸形输入清洗。
     pub sanitized_input: bool,
 }
 
-/// 基于给定有序障碍物列表与收发端位置执行确定性声学遮挡射线求交，返回聚合评估与逐障碍物命中明细。
 #[must_use]
 pub fn trace_occlusion_ray(
     source: Vec3,
@@ -457,7 +390,6 @@ pub fn trace_occlusion_ray(
     (eval, hits)
 }
 
-/// 基于给定有序障碍物列表与收发端位置计算确定性遮挡系数、透射增益与低通截止频率目标值。
 #[must_use]
 pub fn evaluate_occlusion_ray(
     source: Vec3,
@@ -480,7 +412,6 @@ struct OcclusionSolverPieSnapshot {
     last_total_penetration_meters: f32,
 }
 
-/// 带时间常数平滑的确定性声学遮挡与低通滤波器求解器（完整实现 `PieParticipant` 与 `BLAKE3` 哈希）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcclusionRaySolver {
     config: OcclusionSolverConfig,
@@ -501,7 +432,6 @@ impl Default for OcclusionRaySolver {
 }
 
 impl OcclusionRaySolver {
-    /// 以指定配置构造初始无遮挡状态的求解器。
     #[must_use]
     pub fn new(config: OcclusionSolverConfig) -> Self {
         let clean = config.sanitized();
@@ -518,56 +448,47 @@ impl OcclusionRaySolver {
         }
     }
 
-    /// 返回当前清洗后的求解器配置。
     #[must_use]
     pub const fn config(&self) -> OcclusionSolverConfig {
         self.config
     }
 
-    /// 更新求解器配置并同步刷新当前透射增益与低通截止频率。
     pub fn set_config(&mut self, config: OcclusionSolverConfig) {
         self.config = config.sanitized();
         self.current_transmission_gain = self.config.transmission_gain_for(self.current_occlusion);
         self.current_lpf_cutoff_hz = self.config.lpf_cutoff_hz_for(self.current_occlusion);
     }
 
-    /// 返回当前平滑后的遮挡系数（`0.0..=1.0`）。
     #[must_use]
     pub const fn current_occlusion(&self) -> f32 {
         self.current_occlusion
     }
 
-    /// 返回当前目标遮挡系数（`0.0..=1.0`）。
     #[must_use]
     pub const fn target_occlusion(&self) -> f32 {
         self.target_occlusion
     }
 
-    /// 返回当前平滑后的透射线性增益。
     #[must_use]
     pub const fn current_transmission_gain(&self) -> f32 {
         self.current_transmission_gain
     }
 
-    /// 返回当前平滑后的低通截止频率（Hz）。
     #[must_use]
     pub const fn current_lpf_cutoff_hz(&self) -> f32 {
         self.current_lpf_cutoff_hz
     }
 
-    /// 返回最近一次射线求解命中的障碍物数量。
     #[must_use]
     pub const fn last_hit_count(&self) -> usize {
         self.last_hit_count
     }
 
-    /// 返回最近一次射线求解切边命中的数量。
     #[must_use]
     pub const fn last_grazing_hit_count(&self) -> usize {
         self.last_grazing_hit_count
     }
 
-    /// 立即对齐当前与目标遮挡系数（无平滑延迟）。
     pub fn snap(&mut self, occlusion: f32) {
         let occ = sanitize_unit(occlusion, 0.0);
         self.current_occlusion = occ;
@@ -576,7 +497,6 @@ impl OcclusionRaySolver {
         self.current_lpf_cutoff_hz = self.config.lpf_cutoff_hz_for(occ);
     }
 
-    /// 重置运行时平滑状态至完全无遮挡。
     pub fn reset_runtime(&mut self) {
         self.current_occlusion = 0.0;
         self.target_occlusion = 0.0;
@@ -587,7 +507,6 @@ impl OcclusionRaySolver {
         self.last_total_penetration_meters = 0.0;
     }
 
-    /// 检查求解器是否处于完全无遮挡的洁净运行时状态。
     #[must_use]
     pub fn is_runtime_clean(&self) -> bool {
         self.current_occlusion == 0.0
@@ -597,7 +516,6 @@ impl OcclusionRaySolver {
             && self.last_total_penetration_meters == 0.0
     }
 
-    /// 基于给定有序障碍物列表与收发端位置求解目标遮挡并按确定性 `dt_secs` 平滑推进。
     pub fn step_ray(
         &mut self,
         source: Vec3,
@@ -618,7 +536,6 @@ impl OcclusionRaySolver {
         smoothed
     }
 
-    /// 向给定目标遮挡系数按起音/释音时间常数平滑推进一个确定性步长 `dt_secs`。
     pub fn step_target(&mut self, target_occlusion: f32, dt_secs: f32) -> OcclusionEvaluation {
         let target_bad = !target_occlusion.is_finite() || !(0.0..=1.0).contains(&target_occlusion);
         let dt_bad = !dt_secs.is_finite() || dt_secs < 0.0;
@@ -659,7 +576,6 @@ impl OcclusionRaySolver {
         }
     }
 
-    /// 计算求解器全部确定性状态的 32 字节 `BLAKE3` 哈希。
     #[must_use]
     pub fn state_hash_blake3(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -717,7 +633,6 @@ impl PieParticipant for OcclusionRaySolver {
     }
 }
 
-/// 线段 `origin + t * dir`（`t in [0, 1]`）与清洗后 AABB 的确定性 `f64` 求交。
 fn intersect_segment_aabb(
     origin: [f64; 3],
     dir: [f64; 3],
@@ -761,7 +676,6 @@ fn intersect_segment_aabb(
     Some((entry, exit))
 }
 
-/// 线段 `origin + t * dir`（`t in [0, 1]`）与清洗后球体的确定性 `f64` 求交。
 fn intersect_segment_sphere(
     origin: [f64; 3],
     dir: [f64; 3],
@@ -788,7 +702,6 @@ fn intersect_segment_sphere(
     let disc = b * b - 4.0 * a * c;
 
     if disc < 0.0 {
-        // 判定射线是否在线段范围内擦过球面容差带。
         let t_closest = (-b / (2.0 * a)).clamp(0.0, 1.0);
         let px = oc[0] + t_closest * dir[0];
         let py = oc[1] + t_closest * dir[1];

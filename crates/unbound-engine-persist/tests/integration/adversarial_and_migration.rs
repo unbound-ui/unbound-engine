@@ -1,7 +1,3 @@
-//! `unbound-engine-persist` Schema 迁移链、规范化 RON 字节稳定性与畸形数据对抗测试。
-//!
-//! 100% 纯 CPU 无头确定性测试，不依赖墙钟或无序集合。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
@@ -280,7 +276,6 @@ fn schema_migrator_multi_hop_dry_run_and_structured_report() {
         };
         let v1_envelope_snapshot = v1_envelope.clone();
 
-        // Dry-run on envelope without mutating bytes or touching disk.
         let Ok(dry_report) = migrator.dry_run_envelope_as::<SaveData<RecordV4>>(&v1_envelope)
         else {
             panic!("dry_run_envelope_as failed");
@@ -312,7 +307,6 @@ fn schema_migrator_multi_hop_dry_run_and_structured_report() {
         assert_eq!(dry_report.initial_digest_hex().len(), 64);
         assert_eq!(dry_report.final_digest_hex().len(), 64);
 
-        // Actual envelope upgrade must produce identical final digest and clean v4 load.
         let Ok((v4_envelope, exec_report)) =
             migrator.migrate_envelope(&v1_envelope, ChecksumKind::Blake3)
         else {
@@ -346,7 +340,6 @@ fn schema_migrator_multi_hop_dry_run_and_structured_report() {
         );
     }
 
-    // Dry-run against an on-disk slot leaves the file untouched byte-for-byte.
     let Ok(temp_dir) = TempDir::new() else {
         panic!("failed to create TempDir");
     };
@@ -373,7 +366,6 @@ fn schema_migrator_multi_hop_dry_run_and_structured_report() {
 
 #[test]
 fn schema_migrator_rejects_downgrades_gaps_cycles_and_future_versions() {
-    // 1. Direct downgrade edge registration via try_register_*_named.
     let mut reg = MigrationRegistry::new();
     assert!(matches!(
         reg.try_register_raw_named(3, 2, "downgrade", |_, b| Ok(b.to_vec())),
@@ -384,7 +376,6 @@ fn schema_migrator_rejects_downgrades_gaps_cycles_and_future_versions() {
         Err(PersistError::MigrationCycle { version: 2 })
     ));
 
-    // 2. Non-cyclic downgrade edge via register_jump_raw is caught during plan and dry-run.
     let mut downgrade_reg = MigrationRegistry::new();
     downgrade_reg.register_jump_raw(2, 1, |_, b| Ok(b.to_vec()));
     let downgrade_migrator = SchemaMigrator::new(&downgrade_reg, 3);
@@ -397,7 +388,6 @@ fn schema_migrator_rejects_downgrades_gaps_cycles_and_future_versions() {
         Err(PersistError::MigrationDowngrade { from: 2, to: 1 })
     ));
 
-    // 3. Version gap (missing v2 -> v3).
     let mut gap_reg = MigrationRegistry::new();
     gap_reg.register_raw_named(1, "v1_to_v2", |_, b| Ok(b.to_vec()));
     let gap_migrator = SchemaMigrator::new(&gap_reg, 3);
@@ -410,7 +400,6 @@ fn schema_migrator_rejects_downgrades_gaps_cycles_and_future_versions() {
         Err(PersistError::MissingMigration { from: 2, to: 3 })
     ));
 
-    // 4. Future source version (> target) rejected as VersionTooNew.
     assert!(matches!(
         gap_migrator.plan(5),
         Err(PersistError::VersionTooNew {
@@ -419,7 +408,6 @@ fn schema_migrator_rejects_downgrades_gaps_cycles_and_future_versions() {
         })
     ));
 
-    // 5. Dry-run type mismatch fails cleanly with structured RonDecode error.
     let valid_reg = build_v1_to_v4_registry();
     let v4_migrator = SchemaMigrator::new(&valid_reg, 4);
     let v1_codec =
@@ -435,7 +423,6 @@ fn schema_migrator_rejects_downgrades_gaps_cycles_and_future_versions() {
 fn canonical_ron_roundtrip_is_byte_and_blake3_identical() {
     let scene = sample_scene_document();
 
-    // Direct encode -> decode -> encode -> decode stability verification.
     let Ok(doc_first) = verify_ron_roundtrip_stability(&scene, "sandbox_arena.scene.ron") else {
         panic!("verify_ron_roundtrip_stability failed");
     };
@@ -449,7 +436,6 @@ fn canonical_ron_roundtrip_is_byte_and_blake3_identical() {
         compute_content_digest_hex(doc_first.as_bytes())
     );
 
-    // Reload -> save -> reload again and verify 100% byte-for-byte identity.
     let Ok(reloaded): Result<SceneDocument, _> =
         parse_ron_strict_bytes(doc_first.as_bytes(), "reload.scene.ron")
     else {
@@ -462,8 +448,6 @@ fn canonical_ron_roundtrip_is_byte_and_blake3_identical() {
     assert_eq!(doc_first.digest, doc_second.digest);
     assert_eq!(doc_first.digest_hex, doc_second.digest_hex);
 
-    // Equivalent .scene.ron with CRLF, comments, arbitrary whitespace, and reversed map/set order
-    // must canonicalize to the exact same bytes and BLAKE3 digest.
     let messy_scene_ron = r#"// Header comment
 /* Multi-line
    block comment */
@@ -520,7 +504,6 @@ fn canonical_ron_roundtrip_is_byte_and_blake3_identical() {
     assert_eq!(canonicalized.text, doc_first.text);
     assert_eq!(canonicalized.digest, doc_first.digest);
 
-    // Dev RON save envelope roundtrip is also byte-identical and LF-only.
     let codec = SaveCodec::<SceneDocument>::new(1, PayloadEncoding::Ron, ChecksumKind::Blake3);
     let preview = sample_preview();
     let Ok(env_a) = codec.encode(&scene, &preview) else {
@@ -546,7 +529,6 @@ fn adversarial_truncated_files_and_invalid_utf8_zero_panic() {
         panic!("encode scene failed");
     };
 
-    // 1. Truncated RON slices at multiple character/structure boundaries.
     let raw = doc.as_bytes();
     for cut in [
         0_usize,
@@ -562,7 +544,6 @@ fn adversarial_truncated_files_and_invalid_utf8_zero_panic() {
         assert!(res.is_err(), "truncated RON at {cut} must fail");
     }
 
-    // Truncated string literal and unterminated block comment must fail without panic.
     assert!(
         parse_ron_strict::<SceneDocument>(
             "(schema_version: 1, scene_name: \"unterminated",
@@ -578,7 +559,6 @@ fn adversarial_truncated_files_and_invalid_utf8_zero_panic() {
         .is_err()
     );
 
-    // 2. Invalid UTF-8 sequences must return structured InvalidUtf8 with exact valid_up_to offset.
     let invalid_utf8_cases: &[(&[u8], usize)] = &[
         (b"\x80invalid", 0),
         (b"(a: \xff)", 4),
@@ -601,7 +581,6 @@ fn adversarial_truncated_files_and_invalid_utf8_zero_panic() {
         ));
     }
 
-    // 3. Truncated binary save envelope at every byte boundary.
     let codec =
         SaveCodec::<SceneDocument>::new(1, PayloadEncoding::MsgPackNamed, ChecksumKind::Blake3);
     let Ok(env) = codec.encode(&scene, &sample_preview()) else {
@@ -624,7 +603,6 @@ fn adversarial_truncated_files_and_invalid_utf8_zero_panic() {
 
 #[test]
 fn adversarial_unknown_fields_and_deep_nesting_return_locatable_errors() {
-    // 1. Unknown top-level field.
     let unknown_top = r#"(
         schema_version: 1,
         scene_name: "demo",
@@ -649,7 +627,6 @@ fn adversarial_unknown_fields_and_deep_nesting_return_locatable_errors() {
         other => panic!("expected RonDecode for unknown top field, got {other:?}"),
     }
 
-    // 2. Unknown nested field inside prefab.
     let unknown_nested = r#"(
         schema_version: 1,
         scene_name: "demo",
@@ -680,7 +657,6 @@ fn adversarial_unknown_fields_and_deep_nesting_return_locatable_errors() {
         other => panic!("expected RonDecode for unknown nested field, got {other:?}"),
     }
 
-    // 3. Deep nesting in RON (parentheses, brackets, braces) and MessagePack without stack overflow.
     for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
         let deep = format!(
             "{}{}",
@@ -707,7 +683,6 @@ fn adversarial_unknown_fields_and_deep_nesting_return_locatable_errors() {
 
 #[test]
 fn adversarial_oversized_numbers_nan_inf_and_version_incompatibility() {
-    // 1. Oversized integer literals and negative value for unsigned integer.
     let huge_u64 = r#"(
         schema_version: 1,
         scene_name: "overflow",
@@ -740,7 +715,6 @@ fn adversarial_oversized_numbers_nan_inf_and_version_incompatibility() {
         Err(PersistError::RonDecode { .. })
     ));
 
-    // 2. NaN / +inf / -inf / infinity literals in RON must be rejected with field and line/col.
     let non_finite_cases = [
         ("NaN", "NaN"),
         ("nan", "nan"),
@@ -771,7 +745,6 @@ fn adversarial_oversized_numbers_nan_inf_and_version_incompatibility() {
         );
     }
 
-    // 3. Encoding structs containing NaN / ±Inf to canonical RON or Dev payload must also fail.
     for bad_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let bad_transform = TransformSpec {
             translation: (0.0, bad_val, 0.0),
@@ -787,7 +760,6 @@ fn adversarial_oversized_numbers_nan_inf_and_version_incompatibility() {
         ));
     }
 
-    // 4. Version incompatibility: unsupported envelope version, future schema version, missing migration.
     let scene = sample_scene_document();
     let Ok(payload_bytes) = encode_payload(&scene, PayloadEncoding::Ron) else {
         panic!("encode scene payload failed");

@@ -1,9 +1,3 @@
-//! L3 `EngineApp` 标准装配器与 [`LayeredWorldHash`] 6 子层实时聚合计算辅助函数。
-//!
-//! 本模块统一装配核心与全部 L1 子系统插件，并提供开箱即用的 6 子层确定性世界状态哈希
-//! 聚合函数（`ecs` / `physics` / `nav` / `input` / `rng_clock` / `animation`），
-//! 供 `.replay` 检查点、PIE 退出零泄漏断言与 `inspector` 二分定位直接消费。
-
 use unbound_engine_animation::{AnimationPlugin, animation_runtime_state_hash};
 use unbound_engine_assets::AssetsPlugin;
 use unbound_engine_audio::{AudioPlugin, AudioServiceConfig};
@@ -20,29 +14,18 @@ use unbound_engine_render::{
 };
 use unbound_engine_ui::UiPlugin;
 
-/// 默认固定步长时钟种子（用于未显式指定随机种子的标准装配）。
 pub const DEFAULT_ENGINE_RNG_SEED: u64 = 0x5EED_CAFE_1234_5678;
 
-/// 标准 [`EngineApp`] 装配配置（支持无头 CI 与常规桌面两种默认档位）。
 #[derive(Debug, Clone)]
 pub struct StandardEngineConfig {
-    /// 固定仿真步长（秒，默认 `1/60`）。
     pub fixed_dt: f32,
-    /// 单帧最大允许步长上限（秒，默认 `0.1`）。
     pub max_frame_dt: f32,
-    /// 核心确定性伪随机数种子。
     pub rng_seed: u64,
-    /// 物理子系统配置。
     pub physics: PhysicsConfig,
-    /// 导航默认代理半径（米）。
     pub nav_agent_radius: f32,
-    /// 音频服务配置（无头模式强制 `NullAudioBackend`）。
     pub audio: AudioServiceConfig,
-    /// 是否安装 `RenderExtractPlugin`。
     pub include_render: bool,
-    /// 是否安装 `UiPlugin`。
     pub include_ui: bool,
-    /// 是否安装 `AssetsPlugin`。
     pub include_assets: bool,
 }
 
@@ -64,7 +47,6 @@ impl Default for StandardEngineConfig {
 }
 
 impl StandardEngineConfig {
-    /// 构造 100% 纯 CPU 无头确定性装配配置（音频强制使用 `NullAudioBackend`）。
     #[must_use]
     pub fn headless(rng_seed: u64) -> Self {
         Self {
@@ -75,7 +57,6 @@ impl StandardEngineConfig {
     }
 }
 
-/// 标准引擎插件集合：按确定性顺序向 [`EngineApp`] 装配核心与全部 L1 子系统。
 #[derive(Debug, Clone)]
 pub struct StandardEnginePlugins {
     config: StandardEngineConfig,
@@ -88,19 +69,16 @@ impl Default for StandardEnginePlugins {
 }
 
 impl StandardEnginePlugins {
-    /// 以指定配置构造标准插件集合。
     #[must_use]
     pub const fn new(config: StandardEngineConfig) -> Self {
         Self { config }
     }
 
-    /// 构造纯 CPU 无头测试与 CI 专用插件集合。
     #[must_use]
     pub fn headless(rng_seed: u64) -> Self {
         Self::new(StandardEngineConfig::headless(rng_seed))
     }
 
-    /// 返回当前生效的装配配置。
     #[must_use]
     pub const fn config(&self) -> &StandardEngineConfig {
         &self.config
@@ -134,7 +112,6 @@ impl Plugin for StandardEnginePlugins {
     }
 }
 
-/// 按给定 [`StandardEngineConfig`] 一站式创建并装配标准 [`EngineApp`]。
 #[must_use]
 pub fn assemble_standard_app(config: StandardEngineConfig) -> EngineApp {
     let clock = FixedTimestepClock::new(config.fixed_dt, config.max_frame_dt);
@@ -143,16 +120,11 @@ pub fn assemble_standard_app(config: StandardEngineConfig) -> EngineApp {
     app
 }
 
-/// 一站式创建纯 CPU 无头确定性 [`EngineApp`]（含全部 L1 子系统与 `NullAudioBackend`）。
 #[must_use]
 pub fn assemble_headless_app(rng_seed: u64) -> EngineApp {
     assemble_standard_app(StandardEngineConfig::headless(rng_seed))
 }
 
-/// 计算 [`EngineApp`] 中核心 ECS 实体与基础组件的 32 字节确定性 `BLAKE3` 哈希（`ecs_hash`）。
-///
-/// 严格按实体 ID 升序遍历，规范化 `-0.0` 与 `NaN`，覆盖实体数量、核心位姿、层级关系、
-/// 实体状态位标志、渲染层掩码与通用材质句柄、运动学角色控制器运行态以及保留式渲染世界状态。
 #[must_use]
 pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     let mut hasher = Blake3Hasher::new();
@@ -228,8 +200,6 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
         }
     }
 
-    // 稀疏尾部扩展：仅当存在渲染分层/材质句柄或保留式渲染世界非空时写入域分离段，
-    // 既保证新状态完整纳入确定性哈希，又与既有无渲染组件 `.replay` 黄金样本逐字节兼容。
     let retained_state = app
         .resources()
         .get::<RetainedRenderWorld>()
@@ -274,7 +244,6 @@ pub fn compute_ecs_layer_hash(app: &EngineApp) -> [u8; 32] {
     hasher.finalize()
 }
 
-/// 计算 [`EngineApp`] 中物理子层的 32 字节确定性 `BLAKE3` 哈希（`physics_hash`）。
 #[must_use]
 pub fn compute_physics_layer_hash(app: &EngineApp) -> [u8; 32] {
     app.resources()
@@ -283,9 +252,6 @@ pub fn compute_physics_layer_hash(app: &EngineApp) -> [u8; 32] {
         .unwrap_or([0; 32])
 }
 
-/// 计算 [`EngineApp`] 中导航子层的 32 字节确定性 `BLAKE3` 哈希（`nav_hash`）。
-///
-/// 自动汇总 `NavRuntime` 以及可选注册的 `FlowFieldGrid` 与 `StaggeredScheduler`。
 #[must_use]
 pub fn compute_nav_layer_hash(app: &EngineApp) -> [u8; 32] {
     let nav = app.resources().get::<NavRuntime>();
@@ -321,7 +287,6 @@ pub fn compute_nav_layer_hash(app: &EngineApp) -> [u8; 32] {
     hasher.finalize()
 }
 
-/// 计算 [`EngineApp`] 中输入子层的 32 字节确定性 `BLAKE3` 哈希（`input_hash`）。
 #[must_use]
 pub fn compute_input_layer_hash(app: &EngineApp) -> [u8; 32] {
     app.resources()
@@ -329,7 +294,6 @@ pub fn compute_input_layer_hash(app: &EngineApp) -> [u8; 32] {
         .map_or([0; 32], InputRuntime::input_layer_hash)
 }
 
-/// 计算 [`EngineApp`] 中 RNG 与固定步长时钟子层的 32 字节确定性 `BLAKE3` 哈希（`rng_clock_hash`）。
 #[must_use]
 pub fn compute_rng_clock_layer_hash(app: &EngineApp) -> [u8; 32] {
     let fallback_rng = DeterministicRng::new(0);
@@ -340,7 +304,6 @@ pub fn compute_rng_clock_layer_hash(app: &EngineApp) -> [u8; 32] {
     hash_rng_clock(rng, app.clock())
 }
 
-/// 计算 [`EngineApp`] 中骨骼动画与补间子层的 32 字节确定性 `BLAKE3` 哈希（`animation_hash`）。
 #[must_use]
 pub fn compute_animation_layer_hash(app: &EngineApp) -> [u8; 32] {
     let raw_u64 = animation_runtime_state_hash(app.world());
@@ -349,7 +312,6 @@ pub fn compute_animation_layer_hash(app: &EngineApp) -> [u8; 32] {
     hasher.finalize()
 }
 
-/// 使用外部提供的 `ecs_hash` 与 [`EngineApp`] 中其余 5 个子层实时聚合计算 [`LayeredWorldHash`]。
 #[must_use]
 pub fn compute_layered_world_hash_with_ecs(
     app: &EngineApp,
@@ -365,15 +327,12 @@ pub fn compute_layered_world_hash_with_ecs(
     )
 }
 
-/// 实时汇总 [`EngineApp`] 全部 6 个子层（ECS/Physics/Nav/Input/RngClock/Animation）
-/// 计算完整确定性 [`LayeredWorldHash`]，供 `.replay` 检查点与失步二分诊断开箱即用。
 #[must_use]
 pub fn compute_layered_world_hash(app: &EngineApp) -> LayeredWorldHash {
     let ecs_hash = compute_ecs_layer_hash(app);
     compute_layered_world_hash_with_ecs(app, ecs_hash)
 }
 
-/// 从 [`EngineApp`] 采集供 `unbound-engine-inspector` 消费的 4 项 L1 子系统哈希。
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
 #[must_use]
 pub fn collect_inspector_subsystem_hashes(
@@ -387,7 +346,6 @@ pub fn collect_inspector_subsystem_hashes(
     }
 }
 
-/// 结合 [`unbound_engine_inspector::InspectorComponentRegistry`] 与 L1 子系统哈希计算完整 [`LayeredWorldHash`]。
 #[cfg(any(feature = "debug-overlay", feature = "editor"))]
 #[must_use]
 pub fn compute_inspector_layered_world_hash(

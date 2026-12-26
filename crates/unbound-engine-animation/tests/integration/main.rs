@@ -1,5 +1,3 @@
-//! `unbound-engine-animation` 端到端纯 CPU 无头集成测试与确定性护栏校验。
-
 mod events_and_curves;
 mod state_machine_blend_tree;
 mod w5_state_machine_and_blend_tree;
@@ -21,7 +19,6 @@ use unbound_engine_animation::{
 };
 use unbound_engine_core::{EngineApp, FixedTimestepClock, Transform};
 
-/// 构造包含上下半身与右手挂点的测试骨架。
 fn make_character_skeleton() -> Skeleton {
     let hips_local = JointTransform::from_trs(Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, Vec3::ONE);
     let leg_local = JointTransform::from_trs(Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::ONE);
@@ -42,7 +39,6 @@ fn make_character_skeleton() -> Skeleton {
     .expect("character skeleton should be valid")
 }
 
-/// 计算两个 4x4 矩阵的逐元素最大绝对误差。
 fn mat4_max_abs_diff(a: Mat4, b: Mat4) -> f32 {
     (a - b)
         .to_cols_array()
@@ -51,7 +47,6 @@ fn mat4_max_abs_diff(a: Mat4, b: Mat4) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
-/// 打包内存 GLB 用于验证完整 `gltf 1.4.1` 加载链路。
 fn build_minimal_glb() -> Vec<u8> {
     let root_bind = Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0));
     let ibm0 = root_bind.inverse();
@@ -133,7 +128,6 @@ fn build_minimal_glb() -> Vec<u8> {
 fn end_to_end_ecs_animation_plugin_sockets_events_and_tweens() {
     let skeleton = make_character_skeleton();
 
-    // 构造基础跑动剪辑（带事件）与上半身挥剑剪辑。
     let mut run_channels = BTreeMap::new();
     let mut leg_ch = JointChannel::new(1);
     leg_ch.translation = Some(
@@ -223,7 +217,6 @@ fn end_to_end_ecs_animation_plugin_sockets_events_and_tweens() {
     ));
     app.initialize();
 
-    // 推进 0.5s（5 个固定步长）再加 0.05s 半帧余量（alpha = 0.5），验证 FixedUpdate 与 Update 同源插值。
     let mut footstep_count = 0usize;
     for _ in 0..5 {
         app.step_frame(0.1);
@@ -249,14 +242,11 @@ fn end_to_end_ecs_animation_plugin_sockets_events_and_tweens() {
         .world()
         .get::<AnimatedSkeleton>(entity)
         .expect("animated skeleton");
-    // 校验 BoneSocket 与 GPU 蒙皮矩阵包（48B Mat3x4）及 PerJointUnion AABB。
     let grip_mat = anim_comp
         .sockets
         .world_matrix("weapon_grip")
         .expect("weapon_grip socket");
     let grip_pos = grip_mat.col(3).truncate();
-    // 第 5 步 prev=1.3、cur=1.5，半帧 alpha=0.5 插值后 right_hand x=1.4；
-    // root x=5.0 + 1.4 = 6.4，y=1.0(hips)+0.6(spine)+0.25(offset)=1.85。
     assert!((grip_pos - Vec3::new(6.4, 1.85, 0.0)).length() < 1e-4);
 
     let packed = anim_comp.pose.pack_skin_matrices_mat3x4();
@@ -301,7 +291,6 @@ fn normal_matrix_handles_degenerate_matrix_without_nan_or_panic() {
 
 #[test]
 fn ac_anim_01_gltf_five_pitfalls_fixture_guardrails() {
-    // 1. CUBICSPLINE 非单位 dt = 2.5 中点误差 <= 1e-3。
     let dt = 2.5_f32;
     let cubic_track = Vec3Track::new_cubic_spline(
         vec![0.0, dt],
@@ -322,7 +311,6 @@ fn ac_anim_01_gltf_five_pitfalls_fixture_guardrails() {
     let mid = cubic_track.sample(dt * 0.5);
     assert!((mid - Vec3::new(5.0, 2.5, 0.0)).length() <= 1e-3);
 
-    // 2. 负点积四元数插值严格走最短弧。
     let q0 = Quat::from_rotation_y(0.2);
     let q1_neg = -Quat::from_rotation_y(0.6);
     assert!(q0.dot(q1_neg) < 0.0);
@@ -333,7 +321,6 @@ fn ac_anim_01_gltf_five_pitfalls_fixture_guardrails() {
     let q_expected = Quat::from_rotation_y(0.4);
     assert!((q_mid.dot(q_expected).abs() - 1.0).abs() <= 1e-5);
 
-    // 3. 静止 bind pose 蒙皮矩阵最大元素偏差 <= 1e-5，且缺失通道回退节点默认 TRS。
     let skeleton = make_character_skeleton();
     let bind_pose = SkeletonPose::from_skeleton(&skeleton);
     for (idx, skin_mat) in bind_pose.skin_matrices().iter().enumerate() {
@@ -422,7 +409,6 @@ fn ac_anim_02_multi_slot_crossfade_interrupts_and_auto_fade_out_fallback() {
             .expect("step idle");
     }
 
-    // 间隔 0.1s / 0.15s / 0.2s 连续打断切换 4 次动作，验证首 Tick 位置跳变 <= 0.02m、旋转跳变 <= 5°。
     let interrupt_plan = [(1usize, 6usize), (2, 9), (3, 12), (0, 6)];
     for (next_clip, ticks_after) in interrupt_plan {
         let prev_locals = pose.local_poses().to_vec();
@@ -456,7 +442,6 @@ fn ac_anim_02_multi_slot_crossfade_interrupts_and_auto_fade_out_fallback() {
         }
     }
 
-    // 非循环 OnceClamp 剪辑完播后停留 30 Tick 零回绕。
     player
         .play(0, 4, PlaybackMode::OnceClamp, 1.0)
         .expect("play once_clamp");
@@ -474,7 +459,6 @@ fn ac_anim_02_multi_slot_crossfade_interrupts_and_auto_fade_out_fallback() {
         assert!((pose.local_poses()[3].translation.x - 1.5).abs() < 1e-4);
     }
 
-    // 非循环 OnceAutoFadeOut：基础层播完自动淡出回落基础槽；叠加层播完平滑归零不突跳。
     player
         .play(0, 0, PlaybackMode::Loop, 1.0)
         .expect("play base idle");
@@ -496,12 +480,10 @@ fn ac_anim_02_multi_slot_crossfade_interrupts_and_auto_fade_out_fallback() {
         .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
         .expect("mid attack");
     assert!((pose.local_poses()[3].translation.x - 1.0).abs() < 1e-4);
-    // 到达 0.2s 触发 0.2s 自动淡出，本 tick 推进半程 0.1s，应从 1.5 平滑回落至 1.0（(1.5 + 0.5) / 2）。
     player
         .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
         .expect("start fade out back to base");
     assert!((pose.local_poses()[3].translation.x - 1.0).abs() < 1e-3);
-    // 再推进 0.1s 完成淡出，仅剩基础槽 clip 0。
     player
         .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
         .expect("complete fade out");
@@ -509,7 +491,6 @@ fn ac_anim_02_multi_slot_crossfade_interrupts_and_auto_fade_out_fallback() {
     assert_eq!(player.layers()[0].slots().len(), 1);
     assert_eq!(player.layers()[0].slots()[0].clip_index, 0);
 
-    // 叠加层（带上半身 BoneMask）使用 OnceAutoFadeOut 淡出时，层覆盖度随权重平滑衰减至 0。
     let upper_mask = BoneMask::from_subtree(&skeleton, "spine_upper").expect("upper mask");
     let upper_layer = player.add_layer("upper_overlay", 1.0, Some(upper_mask));
     player
@@ -528,7 +509,6 @@ fn ac_anim_02_multi_slot_crossfade_interrupts_and_auto_fade_out_fallback() {
     player
         .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
         .expect("overlay hits end and starts fading");
-    // 叠加层半程淡出（coverage = 0.5），hand.x 应处于 base(0.5) 与 overlay(1.5) 之间约 1.0，而非突跳。
     let overlay_mid_x = pose.local_poses()[3].translation.x;
     assert!(
         (overlay_mid_x - 1.0).abs() < 1e-3,
@@ -617,7 +597,6 @@ fn ac_anim_04_bone_socket_same_tick_zero_lag_and_gpu_ssbo_equivalence() {
     let entity = app.world_mut().spawn((entity_transform, animated));
     app.initialize();
 
-    // 1. FixedUpdate 同一 tick 姿势求值后，BoneSocket 世界变换必须立即同步（零 1-frame lag）。
     for _ in 0..5 {
         app.step_frame(0.1);
         let anim = app
@@ -636,7 +615,6 @@ fn ac_anim_04_bone_socket_same_tick_zero_lag_and_gpu_ssbo_equivalence() {
         );
     }
 
-    // 2. RenderExtract 任意 alpha ∈ [0, 1] 下，BoneSocket 世界矩阵与 GPU SSBO Mat3x4 蒙皮骨骼世界变换误差 <= 1e-5。
     let anim = app
         .world()
         .get::<AnimatedSkeleton>(entity)
@@ -681,7 +659,6 @@ fn root_motion_deterministic_wrap_around_and_kcc_world_translation() {
         let skeleton = make_character_skeleton();
         let mut channels = BTreeMap::new();
         let mut root_ch = JointChannel::new(0);
-        // 1.0s 周期：hips 从 (0, 1.0, 0) 匀速前进至 (0, 1.2, 2.0)，同时绕 Y 轴匀速偏航 1.0 rad。
         root_ch.translation = Some(
             Vec3Track::new_linear_or_step(
                 vec![0.0, 1.0],
@@ -723,7 +700,6 @@ fn root_motion_deterministic_wrap_around_and_kcc_world_translation() {
 
         let mut total_world_disp = Vec3::ZERO;
         let mut total_yaw = 0.0_f32;
-        // 推进 25 tick（2.5 个周期，跨越 2 次循环回绕接缝），每帧增量必须严格恒定且无首尾跳变。
         for tick in 0..25 {
             app.step_frame(0.1);
             let mut anim = app
@@ -741,7 +717,6 @@ fn root_motion_deterministic_wrap_around_and_kcc_world_translation() {
                 "tick {tick} root yaw jumped: {}",
                 rm.delta_yaw
             );
-            // 根骨骼水平 XZ 位移已归零，避免与 KCC 世界位移双重叠加。
             assert!(anim.pose.local_poses()[0].translation.x.abs() < 1e-5);
             assert!(anim.pose.local_poses()[0].translation.z.abs() < 1e-5);
 
@@ -815,7 +790,6 @@ fn animation_pie_reset_clears_runtime_state_and_restores_initial_hash() {
 
     let pre_pie_hash = animation_runtime_state_hash(app.world());
 
-    // 模拟进入 PIE 试玩态：播放动画并推进 5 个固定步长。
     {
         let mut anim = app
             .world_mut()
@@ -840,7 +814,6 @@ fn animation_pie_reset_clears_runtime_state_and_restores_initial_hash() {
         assert!(!anim.last_root_motion.is_zero());
     }
 
-    // 退出 PIE：执行动画子系统运行态清零，断言全部状态与初始编辑态哈希逐比特一致。
     reset_animation_pie_state(app.world_mut());
 
     let anim = app
@@ -910,7 +883,6 @@ fn gpu_skinning_bridge_ecs_pipeline_matches_mat4_and_syncs_per_joint_bounds() {
         let mut batch = SkinningBatch::with_capacity(16, 3);
         let mut sink = RecordingSkinningSink::new();
 
-        // 初始姿态提取：记录伸展前的 PerJointUnion 包围盒。
         app.step_frame(0.0);
         let count_0 = batch
             .extract_from_world(app.world(), &default_cfg)
@@ -926,7 +898,6 @@ fn gpu_skinning_bridge_ecs_pipeline_matches_mat4_and_syncs_per_joint_bounds() {
         )
         .expect("hero initial aabb");
 
-        // 推进 0.5s 完成大幅伸展，再追加半帧插值（alpha = 0.5）。
         for _ in 0..5 {
             app.step_frame(0.1);
         }
@@ -969,7 +940,6 @@ fn gpu_skinning_bridge_ecs_pipeline_matches_mat4_and_syncs_per_joint_bounds() {
             "PerJointUnion AABB should expand synchronously after bone stretch: before={aabb_before:?}, after={aabb_after:?}"
         );
 
-        // 校验打包后的 48B Mat3x4 SSBO 缓冲与 Mat4 CPU 蒙皮结果逐顶点数值等价（误差 < 1e-5）。
         let hero_comp = app
             .world()
             .get::<AnimatedSkeleton>(hero_entity)
@@ -1027,7 +997,6 @@ fn animation_sources_enforce_determinism_and_zero_panic_guardrails() {
         }
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let content = fs::read_to_string(&path).expect("read source file");
-        // 仅扫描非 #[cfg(test)] 之前的库代码区域。
         let lib_part = content.split("#[cfg(test)]").next().unwrap_or(&content);
 
         for token in forbidden_tokens {
@@ -1037,7 +1006,6 @@ fn animation_sources_enforce_determinism_and_zero_panic_guardrails() {
                 path.display()
             );
         }
-        // 纯 CPU 核心模块严禁直接引用 unbound_3d，仅允许独立桥接模块 gpu_bridge.rs 访问纯 CPU 数据契约。
         if file_name != "gpu_bridge.rs" {
             assert!(
                 !content.contains("unbound_3d"),
@@ -1059,25 +1027,21 @@ fn animation_sources_enforce_determinism_and_zero_panic_guardrails() {
 fn bone_mask_blending_preserves_lower_body_and_sanitizes_invalid_weights() {
     let run_once = || -> Vec<JointTransform> {
         let base = vec![
-            // 0: hips (lower body)
             JointTransform::from_trs(
                 Vec3::new(0.0, 1.0, 0.25),
                 Quat::from_rotation_y(0.15),
                 Vec3::ONE,
             ),
-            // 1: left_leg (lower body)
             JointTransform::from_trs(
                 Vec3::new(0.0, -0.5, 0.4),
                 Quat::from_rotation_x(0.6),
                 Vec3::ONE,
             ),
-            // 2: spine_upper (upper body)
             JointTransform::from_trs(
                 Vec3::new(0.0, 0.6, 0.0),
                 Quat::from_rotation_y(0.2),
                 Vec3::ONE,
             ),
-            // 3: right_hand (upper body)
             JointTransform::from_trs(
                 Vec3::new(0.5, 0.0, 0.0),
                 Quat::from_rotation_z(0.1),
@@ -1085,7 +1049,6 @@ fn bone_mask_blending_preserves_lower_body_and_sanitizes_invalid_weights() {
             ),
         ];
 
-        // Opposite-hemisphere quaternion on spine_upper verifies shortest-arc SLERP.
         let opposite_spine_rot = -Quat::from_rotation_y(0.6);
         assert!(base[2].rotation.dot(opposite_spine_rot) < 0.0);
 
@@ -1112,27 +1075,22 @@ fn bone_mask_blending_preserves_lower_body_and_sanitizes_invalid_weights() {
             ),
         ];
 
-        // Upper-body mask leaves lower-body indices (0, 1) at 0.0.
         let mask = BoneMask::none(4).with_weight(2, 0.5).with_weight(3, 1.0);
         let blended = blend_poses_masked(&base, &overlay, &mask, 1.0);
         assert_eq!(blended.len(), 4);
 
-        // Lower-body bones remain strictly unaffected.
         assert_eq!(blended[0], base[0]);
         assert_eq!(blended[1], base[1]);
 
-        // Upper-body spine blends halfway along shortest arc and linearly on T/S.
         let expected_spine_rot = Quat::from_rotation_y(0.4);
         assert!((blended[2].translation - Vec3::new(0.0, 0.7, 0.1)).length() <= 1e-5);
         assert!((blended[2].scale - Vec3::splat(1.1)).length() <= 1e-5);
         assert!((blended[2].rotation.dot(expected_spine_rot).abs() - 1.0).abs() <= 1e-5);
 
-        // Full-weight upper-body hand takes overlay pose.
         assert!((blended[3].translation - overlay[3].translation).length() <= 1e-5);
         assert!((blended[3].scale - overlay[3].scale).length() <= 1e-5);
         assert!((blended[3].rotation.dot(overlay[3].rotation).abs() - 1.0).abs() <= 1e-5);
 
-        // Invalid / NaN weights are safely clamped and never produce NaN or unnormalized quats.
         let dirty_mask = BoneMask::from_weights(vec![f32::NAN, -2.5, 3.5, f32::INFINITY]);
         assert_eq!(dirty_mask.weights(), &[0.0, 0.0, 1.0, 1.0]);
 
@@ -1177,7 +1135,6 @@ fn two_bone_ik_reachable_clamped_degenerate_and_pole_constraints() {
     let lower_len = (tip - mid).length();
 
     let run_suite = || {
-        // 1. Reachable target with forward (+Z) pole constraint.
         let reachable = TwoBoneIkInput::new(
             root,
             mid,
@@ -1202,7 +1159,6 @@ fn two_bone_ik_reachable_clamped_degenerate_and_pole_constraints() {
         );
         assert!(sol_reach.solved_mid_pos.z > reachable.target_pos.z);
 
-        // Flipping pole target to -Z must flip the knee bend direction to -Z.
         let flipped_pole = TwoBoneIkInput::new(
             root,
             mid,
@@ -1216,7 +1172,6 @@ fn two_bone_ik_reachable_clamped_degenerate_and_pole_constraints() {
         assert!((sol_flip.solved_tip_pos - reachable.target_pos).length() <= 1e-4);
         assert!(sol_flip.solved_mid_pos.z < reachable.target_pos.z);
 
-        // 2. Over-extended target clamps cleanly to (upper_len + lower_len - margin).
         let margin = 0.02_f32;
         let over = TwoBoneIkInput::new(
             root,
@@ -1234,7 +1189,6 @@ fn two_bone_ik_reachable_clamped_degenerate_and_pole_constraints() {
         assert!((sol_over.upper_rotation.length() - 1.0).abs() <= 1e-5);
         assert!((sol_over.lower_rotation.length() - 1.0).abs() <= 1e-5);
 
-        // 3. Coincident target (zero distance) and collinear pole vector remain finite.
         let zero_target = TwoBoneIkInput::new(root, mid, tip, root, root, 0.01);
         let sol_zero = solve_two_bone_ik(zero_target);
         assert!(sol_zero.is_finite());
@@ -1308,7 +1262,6 @@ fn ac_anim_02_high_frequency_interrupts_determinism_and_degenerate_guards() {
         AnimationClip::new(name, duration, channels).expect("pose clip")
     };
 
-    // Alternate quaternion hemisphere signs to stress shortest-arc SLERP during blending.
     let q0 = Quat::from_rotation_y(0.0);
     let q1 = -Quat::from_rotation_y(0.30);
     let q2 = Quat::from_rotation_y(-0.20);
@@ -1339,7 +1292,6 @@ fn ac_anim_02_high_frequency_interrupts_determinism_and_degenerate_guards() {
                 .expect("warmup step");
         }
 
-        // Five interleaved interrupts (0.05s, 0.10s, 0.15s, 0.20s, 0.08s) overlap slots.
         let plan = [(1usize, 3usize), (2, 6), (3, 9), (4, 12), (0, 5)];
         let mut saw_multi_slot = false;
         for (next_clip, ticks_after) in plan {
@@ -1385,7 +1337,6 @@ fn ac_anim_02_high_frequency_interrupts_determinism_and_degenerate_guards() {
         }
         assert!(saw_multi_slot, "expected >= 3 concurrent fading slots");
 
-        // Let all fading slots converge cleanly down to a single active slot.
         for _ in 0..30 {
             player
                 .step_fixed(dt, &skeleton, &mut pose, Mat4::IDENTITY)
@@ -1408,8 +1359,6 @@ fn ac_anim_02_high_frequency_interrupts_determinism_and_degenerate_guards() {
         assert_eq!(a.rotation.w.to_bits(), b.rotation.w.to_bits());
     }
 
-    // Degenerate parameter guards: NaN/negative weights, zero/negative/NaN crossfade duration,
-    // NaN speed, NaN slerp factor, and zero-duration OnceAutoFadeOut clip convergence.
     let nan_slerp = slerp_shortest_arc(q0, q1, f32::NAN);
     assert!(nan_slerp.is_finite());
     assert!((nan_slerp.dot(q0).abs() - 1.0).abs() <= 1e-5);
@@ -1442,7 +1391,6 @@ fn ac_anim_02_high_frequency_interrupts_determinism_and_degenerate_guards() {
         .step_fixed(1.0 / 60.0, &skeleton, &mut pose, Mat4::IDENTITY)
         .expect("step after degenerate crossfades");
 
-    // Zero-duration OnceAutoFadeOut clip must trigger auto fade-out and converge back to clip 0.
     player
         .crossfade(
             0,
@@ -1476,7 +1424,6 @@ fn bone_mask_bounds_empty_all_zero_and_safe_normalization() {
     let skeleton = make_character_skeleton();
     assert_eq!(skeleton.joint_count(), 4);
 
-    // Exact-size mask validates cleanly; empty and oversized masks fail deterministically.
     let valid_mask = BoneMask::from_weights(vec![0.0, 0.25, 0.5, 0.25]);
     assert!(valid_mask.validate_for_skeleton(&skeleton).is_ok());
     assert!(!valid_mask.is_all_zero());
@@ -1531,7 +1478,6 @@ fn bone_mask_bounds_empty_all_zero_and_safe_normalization() {
         })
     );
 
-    // Empty and all-zero overlay masks must leave the base layer pose completely untouched.
     let mut base_ch = BTreeMap::new();
     let mut hand_base = JointChannel::new(3);
     hand_base.translation = Some(
@@ -1584,7 +1530,6 @@ fn ac_anim_03_loop_events_multi_step_and_full_cycle_zero_drop_zero_dup() {
     clip.add_event(AnimationEventMarker::new(0.5, "ev_mid"));
     clip.add_event(AnimationEventMarker::new(0.99, "ev_end"));
 
-    // Verify 10 exact cycles across 60Hz, 120Hz, 30Hz, 10Hz, 50Hz, 4Hz, and full-cycle 1Hz steps.
     let step_configs = [
         (1.0_f32 / 60.0_f32, 600usize),
         (1.0_f32 / 120.0_f32, 1200usize),
@@ -1614,7 +1559,6 @@ fn ac_anim_03_loop_events_multi_step_and_full_cycle_zero_drop_zero_dup() {
         assert_eq!(counts.get("ev_end"), Some(&10), "dt={dt} ev_end");
     }
 
-    // Non-looping OnceClamp fires each event exactly once and zero times during 30 post-end ticks.
     let mut player = AnimationPlayer::new(vec![clip]);
     let mut pose = SkeletonPose::from_skeleton(&skeleton);
     player
@@ -1699,7 +1643,6 @@ fn ac_anim_04_bone_socket_alpha_sweep_zero_lag_and_pie_reset() {
             .expect("play swing");
     }
 
-    // Advance 3 ticks so prev_local and cur_local differ significantly.
     for _ in 0..3 {
         app.step_frame(0.1);
     }
@@ -1711,7 +1654,6 @@ fn ac_anim_04_bone_socket_alpha_sweep_zero_lag_and_pie_reset() {
     let mut pose = anim.pose.clone();
     let mut sockets = anim.sockets.clone();
 
-    // Sweep alpha across [0.0, 1.0] plus out-of-range / NaN guards.
     for step in 0..=10 {
         let alpha = step as f32 * 0.1;
         anim.player
@@ -1738,7 +1680,6 @@ fn ac_anim_04_bone_socket_alpha_sweep_zero_lag_and_pie_reset() {
         );
     }
 
-    // NaN alpha must clamp safely to 0.0 without producing non-finite matrices.
     anim.player
         .update_interpolated(&skeleton, &mut pose, f32::NAN, root_world);
     sockets
@@ -1748,7 +1689,6 @@ fn ac_anim_04_bone_socket_alpha_sweep_zero_lag_and_pie_reset() {
     assert!(nan_socket.is_finite());
     drop(anim);
 
-    // PIE reset must clear active slots and restore exact pre-PIE hash.
     reset_animation_pie_state(app.world_mut());
     assert_eq!(animation_runtime_state_hash(app.world()), pre_pie_hash);
     let anim_after = app
@@ -1766,8 +1706,6 @@ fn w4_root_motion_multi_step_conservation_and_kcc_handoff() {
     };
 
     let skeleton = make_character_skeleton();
-    // 1.0s 周期：沿 +Z 匀速前进 2.4m，绕 Y 轴从 2.8 rad 匀速旋转至 -2.8 rad（跨 ±PI 最短弧共 +0.683185 rad?
-    // 构造精确匀速偏航：0.0 -> 0.4 -> 0.8 rad（每周期 +0.8 rad），便于多步长与反向守恒校验。
     let mut channels = BTreeMap::new();
     let mut root_ch = JointChannel::new(0);
     root_ch.translation = Some(
@@ -1794,7 +1732,6 @@ fn w4_root_motion_multi_step_conservation_and_kcc_handoff() {
     let walk_clip = AnimationClip::new("walk_conserve", 1.0, channels).expect("walk clip");
     let cfg = RootMotionConfig::new(0);
 
-    // 1. 正向多步长（120Hz / 60Hz / 30Hz / 10Hz / 4Hz / 整周期 1Hz）5 周期守恒校验。
     let forward_configs = [
         (1.0_f32 / 120.0_f32, 600usize),
         (1.0_f32 / 60.0_f32, 300usize),
@@ -1808,7 +1745,6 @@ fn w4_root_motion_multi_step_conservation_and_kcc_handoff() {
 
     for (dt, ticks) in forward_configs {
         let mut player = AnimationPlayer::new(vec![walk_clip.clone()]);
-        // 添加一个无活跃槽位的空覆盖层，验证不会清零基础层 Root Motion。
         let _empty_overlay = player.add_layer("idle_overlay", 1.0, None);
         player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play");
         let mut pose = SkeletonPose::from_skeleton(&skeleton);
@@ -1835,7 +1771,6 @@ fn w4_root_motion_multi_step_conservation_and_kcc_handoff() {
         );
     }
 
-    // 2. 单步跨多周期与临界回绕（含正向 2.35 周期、正向接近 2.0 周期吸附、反向整周期 -1.0 与 -2.35 周期）。
     let multi_fwd = extract_clip_root_motion(&walk_clip, &skeleton, cfg, 0.15, 2.35, 1.0, true);
     assert!((multi_fwd.delta_translation.z - 2.35 * 2.4).abs() <= 1e-4);
     assert!((multi_fwd.delta_yaw - 2.35 * 0.8).abs() <= 1e-4);
@@ -1860,7 +1795,6 @@ fn w4_root_motion_multi_step_conservation_and_kcc_handoff() {
     assert!((multi_back.delta_translation.z + 2.5 * 2.4).abs() <= 1e-4);
     assert!((multi_back.delta_yaw + 2.5 * 0.8).abs() <= 1e-4);
 
-    // 3. 跨 ±PI 偏航最短弧校验（从 +3.0 rad 到 -3.0 rad 的最短弧为 +(TAU - 6.0) ≈ +0.283185 rad）。
     let mut pi_channels = BTreeMap::new();
     let mut pi_ch = JointChannel::new(0);
     pi_ch.rotation = Some(
@@ -1877,7 +1811,6 @@ fn w4_root_motion_multi_step_conservation_and_kcc_handoff() {
     let expected_pi_arc = 2.0 * PI - 6.0;
     assert!((pi_delta.delta_yaw - expected_pi_arc).abs() <= 1e-4);
 
-    // 4. NaN / ±Inf 守卫与面向 KCC 的无状态交接契约。
     assert_eq!(
         extract_clip_root_motion(&walk_clip, &skeleton, cfg, f32::NAN, 0.1, 1.0, true),
         RootMotionDelta::ZERO
@@ -1902,7 +1835,6 @@ fn w4_root_motion_multi_step_conservation_and_kcc_handoff() {
     assert!((extract_yaw_radians(handoff.next_rotation) - (FRAC_PI_2 + 0.3)).abs() <= 1e-5);
     assert!(RootMotionKccHandoff::ZERO.is_zero());
 
-    // 畸形手动构造的 RootMotionDelta 经交接契约清洗后零 NaN。
     let dirty_rm = RootMotionDelta {
         delta_translation: Vec3::new(f32::NAN, f32::INFINITY, 1.0),
         delta_yaw: f32::NEG_INFINITY,
@@ -1921,7 +1853,6 @@ fn w4_additive_pose_layering_mask_normalization_and_two_bone_ik() {
     let skeleton = make_character_skeleton();
     let reference = skeleton.default_local_poses();
 
-    // 1. 纯函数 blend_poses_additive：恒等叠加零扰动、非零叠加按遮罩与权重叠加、反半球最短弧。
     let base = vec![
         JointTransform::from_trs(
             Vec3::new(0.0, 1.0, 0.2),
@@ -1955,22 +1886,18 @@ fn w4_additive_pose_layering_mask_normalization_and_two_bone_ik() {
 
     let mut additive_pose = reference.clone();
     additive_pose[2].translation += Vec3::new(0.0, 0.2, 0.0);
-    // 反半球四元数验证叠加最短弧无翻滚。
     additive_pose[2].rotation = -Quat::from_rotation_y(0.4);
     additive_pose[3].translation += Vec3::new(0.4, 0.0, 0.0);
 
     let upper_mask = BoneMask::from_subtree(&skeleton, "spine_upper").expect("upper mask");
     let layered = blend_poses_additive(&base, &additive_pose, &reference, &upper_mask, 0.5);
-    // 下半身零扰动。
     assert_eq!(layered[0], base[0]);
     assert_eq!(layered[1], base[1]);
-    // 上半身 spine_upper 按 0.5 叠加平移 (+0.1 y) 与旋转 (+0.2 rad -> 总 0.4 rad)。
     assert!((layered[2].translation - Vec3::new(0.0, 0.7, 0.0)).length() <= 1e-5);
     let expected_spine_q = Quat::from_rotation_y(0.4);
     assert!((layered[2].rotation.dot(expected_spine_q).abs() - 1.0).abs() <= 1e-5);
     assert!((layered[3].translation - Vec3::new(0.7, 0.0, 0.0)).length() <= 1e-5);
 
-    // 2. AnimationPlayer 叠加层集成（LayerBlendMode::Additive）与 BoneMask 归一化。
     let mut base_ch = BTreeMap::new();
     let mut leg_ch = JointChannel::new(1);
     leg_ch.translation = Some(
@@ -2013,11 +1940,9 @@ fn w4_additive_pose_layering_mask_normalization_and_two_bone_ik() {
     player
         .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
         .expect("step additive");
-    // 下半身保持 run_base，右手在默认 0.5 基础上叠加 0.5 * (0.9 - 0.5) = +0.2 -> 0.7。
     assert!((pose.local_poses()[1].translation.z - 0.8).abs() <= 1e-5);
     assert!((pose.local_poses()[3].translation.x - 0.7).abs() <= 1e-5);
 
-    // 骨骼遮罩 L1 和归一化与多层逐骨骼归一化（任意关节总权重 <= 1.0 且保持相对比例）。
     let raw_mask = BoneMask::from_weights(vec![0.0, 0.25, 0.5, 0.25]);
     let sum_norm = raw_mask.normalized_sum();
     assert!((sum_norm.total_weight() - 1.0).abs() <= 1e-6);
@@ -2035,20 +1960,16 @@ fn w4_additive_pose_layering_mask_normalization_and_two_bone_ik() {
             "joint {j} combined weight exceeded 1.0: {sum}"
         );
     }
-    // 关节 0 原权重 0.8 + 0.8 + 0.4 = 2.0 -> 归一化为 0.4, 0.4, 0.2。
     assert!((norm_stack[0].weight(0) - 0.4).abs() <= 1e-5);
     assert!((norm_stack[1].weight(0) - 0.4).abs() <= 1e-5);
     assert!((norm_stack[2].weight(0) - 0.2).abs() <= 1e-5);
-    // 关节 2 原权重和 0.7 <= 1.0，保持不变。
     assert!((norm_stack[0].weight(2) - 0.2).abs() <= 1e-5);
     assert!((norm_stack[1].weight(2) - 0.3).abs() <= 1e-5);
 
-    // 3. 解析 2-bone IK：180° 反平行目标、超大有限坐标超伸钳制、极向量溢出与全 NaN 守卫。
     let root = Vec3::new(0.0, 2.0, 0.0);
     let mid = Vec3::new(0.0, 1.0, 0.0);
     let tip = Vec3::new(0.0, 0.0, 0.0);
 
-    // 180° 向上反转目标（相对原始 -Y 骨骼方向反平行）。
     let antiparallel = TwoBoneIkInput::new(
         root,
         mid,
@@ -2066,7 +1987,6 @@ fn w4_additive_pose_layering_mask_normalization_and_two_bone_ik() {
     assert!((rot_mid - sol_anti.solved_mid_pos).length() <= 1e-4);
     assert!((rot_tip - sol_anti.solved_tip_pos).length() <= 1e-4);
 
-    // 超大有限目标 (1e25, 2.0, 0.0) 必须沿 +X 方向钳制至最大伸展 (2.0 - 0.05 = 1.95)，绝不塌缩至最小伸展或 NaN。
     let huge_target = TwoBoneIkInput::new(
         root,
         mid,
@@ -2172,7 +2092,6 @@ fn w4_batch_200_skeletons_dual_run_bit_exact_determinism() {
         for _ in 0..30 {
             app.step_frame(1.0 / 60.0);
         }
-        // 半帧插值验证 Update 阶段确定性。
         app.step_frame(0.5 / 60.0);
 
         let mut pose_hashes = Vec::with_capacity(200);
@@ -2191,7 +2110,6 @@ fn w4_batch_200_skeletons_dual_run_bit_exact_determinism() {
             rm_bits.push(handoff.delta_yaw.to_bits());
             rm_bits.push(handoff.next_rotation.w.to_bits());
 
-            // 同步执行 2-bone IK 验证批量确定性。
             let ik = solve_two_bone_ik(TwoBoneIkInput::new(
                 Vec3::new(0.0, 2.0, 0.0),
                 Vec3::new(0.0, 1.0, 0.0),
@@ -2242,7 +2160,6 @@ fn w4_malformed_matrices_weights_zero_panic_sanitization() {
         assert!(nm.is_finite());
     }
 
-    // 畸形 JointTransform 与非有限 IBM 构造骨骼，求值与蒙皮绝不 panic 且零 NaN。
     let dirty_trs = JointTransform {
         translation: Vec3::new(f32::NAN, f32::INFINITY, -f32::INFINITY),
         rotation: Quat::from_xyzw(f32::NAN, 0.0, f32::INFINITY, 0.0),
@@ -2274,7 +2191,6 @@ fn w4_malformed_matrices_weights_zero_panic_sanitization() {
     }
     assert!(pose.joint_world_aabb().is_some());
 
-    // 畸形蒙皮权重（NaN / +Inf / -Inf / 负数）与非有限顶点/法线零 panic 清洗。
     let (sp, sn) = pose.skin_vertex(
         Vec3::new(f32::NAN, 1.0, 0.0),
         Vec3::new(0.0, f32::INFINITY, 0.0),
@@ -2284,7 +2200,6 @@ fn w4_malformed_matrices_weights_zero_panic_sanitization() {
     assert!(sp.is_finite());
     assert!(sn.is_finite());
 
-    // RootMotionDelta::lerp 遇到 NaN 权重时必须安全保留左值而非清零或 NaN。
     let rm_a = RootMotionDelta::new(Vec3::new(1.0, 0.0, 2.0), 0.5);
     let rm_b = RootMotionDelta::new(Vec3::new(5.0, 0.0, 6.0), 1.5);
     let rm_nan = rm_a.lerp(rm_b, f32::NAN);
@@ -2292,12 +2207,10 @@ fn w4_malformed_matrices_weights_zero_panic_sanitization() {
     assert!((rm_nan.delta_translation - rm_a.delta_translation).length() <= 1e-6);
     assert!((rm_nan.delta_yaw - rm_a.delta_yaw).abs() <= 1e-6);
 
-    // strip_root_motion_from_pose 清洗畸形根姿态。
     let mut dirty_locals = vec![dirty_trs, dirty_trs];
     strip_root_motion_from_pose(&mut dirty_locals, &skeleton, RootMotionConfig::new(0));
     assert!(dirty_locals[0].is_finite());
 
-    // 畸形遮罩权重与叠加姿态清洗。
     let dirty_mask = BoneMask::from_weights(vec![f32::NAN, f32::INFINITY, -5.0, f32::NEG_INFINITY]);
     let norm_stack =
         BoneMask::normalize_layer_weights(&[dirty_mask.clone(), dirty_mask.clone()], 2);
@@ -2318,7 +2231,6 @@ fn w4_malformed_matrices_weights_zero_panic_sanitization() {
         assert!((jt.rotation.length() - 1.0).abs() <= 1e-5);
     }
 
-    // 全 NaN / ±Inf 的 2-bone IK 输入零 panic 且结果有限单位化。
     let dirty_ik = solve_two_bone_ik(TwoBoneIkInput::new(
         Vec3::NAN,
         Vec3::INFINITY,
@@ -2407,7 +2319,6 @@ fn w4_pie_reset_zero_residue_and_exact_hash_restoration() {
 
     let pre_pie_hash = animation_runtime_state_hash(app.world());
 
-    // 执行两轮完整 PIE 试玩 -> 复位循环，验证零残留与逐比特哈希精确还原（幂等）。
     for cycle in 0..2 {
         for &entity in &entities {
             let mut anim = app

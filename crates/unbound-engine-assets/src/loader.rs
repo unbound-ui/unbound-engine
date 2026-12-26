@@ -1,10 +1,3 @@
-//! 可扩展 [`AssetLoader`] Trait 与内置纯 CPU 无头源资产加载器。
-//!
-//! 覆盖架构基线要求的全部源资产类型：glTF 2.0（`.gltf` / `.glb`）、PNG、
-//! HDRI/OpenEXR 环境贴图（`.hdr` / `.exr`，仅文件头魔数校验，零像素解码）、
-//! 烘焙 SH9 光照探针体积（`.sh9` / `.lpv` / `.sh9.bin`，仅容器头与长度校验，零 SH9 投影）、
-//! WAV、OGG、通用文本/RON 与原始二进制字节，全程零 GPU、零窗口、零音频硬件依赖。
-
 use std::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
@@ -14,18 +7,13 @@ use crate::handle::{Asset, FallbackAsset};
 use crate::meta::AssetMeta;
 use crate::uid::AssetKind;
 
-/// 将原始字节与 `.meta` 元数据解码为强类型资产的纯 CPU 加载器接口。
 pub trait AssetLoader<T: Asset>: Send + Sync {
-    /// 执行无头解析，失败时返回结构化 [`AssetError`]（严禁 panic）。
     fn load(&self, bytes: &[u8], meta: &AssetMeta) -> Result<T, AssetError>;
 }
 
-/// 原始二进制字节资产。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryAsset {
-    /// 原始字节内容。
     pub bytes: Vec<u8>,
-    /// 字节内容的 `BLAKE3` 哈希。
     pub blake3_hash: [u8; 32],
 }
 
@@ -43,7 +31,6 @@ impl FallbackAsset for BinaryAsset {
     }
 }
 
-/// 原始二进制字节加载器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BinaryAssetLoader;
 
@@ -56,10 +43,8 @@ impl AssetLoader<BinaryAsset> for BinaryAssetLoader {
     }
 }
 
-/// UTF-8 文本资产。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextAsset {
-    /// 已校验为合法 UTF-8 的文本内容。
     pub text: String,
 }
 
@@ -76,7 +61,6 @@ impl FallbackAsset for TextAsset {
     }
 }
 
-/// UTF-8 文本加载器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TextAssetLoader;
 
@@ -92,12 +76,9 @@ impl AssetLoader<TextAsset> for TextAssetLoader {
     }
 }
 
-/// glTF 2.0 源资产容器（支持 `.gltf` JSON 与 `.glb` 二进制封装）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GltfSourceAsset {
-    /// `true` 表示 `.glb` 二进制封装，`false` 表示 `.gltf` JSON 文本。
     pub is_binary_glb: bool,
-    /// 已通过头部校验的原始源字节。
     pub raw_bytes: Vec<u8>,
 }
 
@@ -115,7 +96,6 @@ impl FallbackAsset for GltfSourceAsset {
     }
 }
 
-/// glTF 2.0 纯 CPU 源资产加载器（校验 `.glb` 魔数或 `.gltf` UTF-8 JSON 对象头）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GltfAssetLoader;
 
@@ -154,23 +134,16 @@ impl AssetLoader<GltfSourceAsset> for GltfAssetLoader {
     }
 }
 
-/// 图像源资产格式分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
-    /// PNG 无损纹理格式。
     Png,
 }
 
-/// 纯 CPU PNG 图像源资产（解析 IHDR 宽高，零 GPU 上传依赖）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageSourceAsset {
-    /// 图像编码格式。
     pub format: ImageFormat,
-    /// 像素宽度。
     pub width: u32,
-    /// 像素高度。
     pub height: u32,
-    /// 原始编码字节。
     pub raw_bytes: Vec<u8>,
 }
 
@@ -196,7 +169,6 @@ impl FallbackAsset for ImageSourceAsset {
     }
 }
 
-/// PNG 头部与 IHDR 尺寸校验加载器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ImageAssetLoader;
 
@@ -226,21 +198,15 @@ impl AssetLoader<ImageSourceAsset> for ImageAssetLoader {
     }
 }
 
-/// 音频源资产格式分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioFormat {
-    /// RIFF WAVE 无压缩音频。
     Wav,
-    /// Ogg 容器音频。
     Ogg,
 }
 
-/// 纯 CPU 音频源资产（支持 WAV / OGG 头部校验，零音频硬件依赖）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioSourceAsset {
-    /// 音频编码容器格式。
     pub format: AudioFormat,
-    /// 原始音频字节。
     pub raw_bytes: Vec<u8>,
 }
 
@@ -262,7 +228,6 @@ impl FallbackAsset for AudioSourceAsset {
     }
 }
 
-/// WAV / OGG 纯 CPU 源音频加载器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AudioAssetLoader;
 
@@ -287,39 +252,25 @@ impl AssetLoader<AudioSourceAsset> for AudioAssetLoader {
     }
 }
 
-/// Radiance HDR（`.hdr`）标准文件头魔数。
 pub const RADIANCE_HDR_MAGIC: &[u8] = b"#?RADIANCE";
-/// Radiance RGBE（`.hdr`）兼容文件头魔数。
 pub const RADIANCE_RGBE_MAGIC: &[u8] = b"#?RGBE";
-/// OpenEXR（`.exr`）文件头 4 字节魔数（小端 `20000630`）。
 pub const OPENEXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 
-/// 环境贴图源资产格式分类（仅表示源容器格式，不在资产层执行像素解码）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EnvironmentImageFormat {
-    /// Radiance RGBE 高动态范围格式（`.hdr`）。
     RadianceHdr,
-    /// OpenEXR 高动态范围格式（`.exr`）。
     OpenExr,
 }
 
-/// 纯 CPU HDRI / OpenEXR 环境贴图薄源资产。
-///
-/// 仅执行文件头/魔数校验并保留原始编码字节，严禁在资产层执行像素解码或 IBL 烘焙。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentImageSourceAsset {
-    /// 环境贴图源编码格式。
     pub format: EnvironmentImageFormat,
-    /// 通过文件头/魔数校验的原始编码字节（回退实例为空）。
     pub raw_bytes: Vec<u8>,
-    /// 原始字节的 `BLAKE3` 哈希。
     pub blake3_hash: [u8; 32],
-    /// 是否为加载失败或未就绪时的占位回退实例。
     pub is_fallback: bool,
 }
 
 impl EnvironmentImageSourceAsset {
-    /// 返回资产是否已就绪且携带非空原始源字节（可供下游渲染底座消费）。
     #[must_use]
     pub const fn is_ready(&self) -> bool {
         !self.is_fallback && !self.raw_bytes.is_empty()
@@ -342,7 +293,6 @@ impl FallbackAsset for EnvironmentImageSourceAsset {
     }
 }
 
-/// `.hdr` / `.exr` 纯 CPU 文件头与魔数校验加载器（零像素解码、零 IBL 烘焙）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EnvironmentImageAssetLoader;
 
@@ -356,7 +306,6 @@ impl EnvironmentImageAssetLoader {
             return false;
         };
 
-        // 魔数行之后必须以空白或换行结束，且后续存在非空头部/载荷字节（阻断半写截断）。
         let Some(newline_pos) = rest.iter().position(|&b| b == b'\n') else {
             return false;
         };
@@ -371,7 +320,6 @@ impl EnvironmentImageAssetLoader {
     }
 
     fn is_valid_openexr_header(bytes: &[u8]) -> bool {
-        // OpenEXR 规范：前 4 字节为魔数 0x76 0x2f 0x31 0x01，紧随 4 字节 version/flags 字段（version 非零）。
         bytes.len() >= 8 && bytes[0..4] == OPENEXR_MAGIC && bytes[4] != 0
     }
 }
@@ -404,37 +352,22 @@ impl AssetLoader<EnvironmentImageSourceAsset> for EnvironmentImageAssetLoader {
     }
 }
 
-/// 烘焙 SH9 光照探针体积二进制容器魔数（Unbound SH9 Volume）。
 pub const LIGHT_PROBE_VOLUME_BLOB_MAGIC: [u8; 4] = *b"US9V";
-/// 烘焙 SH9 光照探针体积二进制容器当前版本号。
 pub const LIGHT_PROBE_VOLUME_BLOB_VERSION: u32 = 1;
-/// 烘焙 SH9 光照探针体积二进制头部固定字节长度（4B 魔数 + 4B 版本 + 3×4B 网格分辨率）。
 pub const LIGHT_PROBE_VOLUME_HEADER_BYTES: usize = 20;
-/// 单个 `GpuSh9Probe` 在 std430 紧凑布局下的固定字节步长（`7 × float4 = 112B`）。
 pub const SH9_PROBE_STRIDE_BYTES: usize = 112;
 
-/// 烘焙 SH9 光照探针体积薄二进制源资产。
-///
-/// 仅校验容器头与 `grid_resolution * 112B` 字节长度一致性并透传原始字节，
-/// 严禁在资产层执行任何 SH9 数学投影或空间插值。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightProbeVolumeBlobAsset {
-    /// 容器 Schema 版本号。
     pub schema_version: u32,
-    /// 3D Uniform Grid 各轴探针分辨率 `[x, y, z]`（回退占位实例为 `[0, 0, 0]`）。
     pub grid_resolution: [u32; 3],
-    /// 网格探针总数（`x * y * z`，回退占位实例为 `0`）。
     pub probe_count: u32,
-    /// 完整原始二进制字节（含 20B 头部与紧随其后的原始探针数据，回退实例为空）。
     pub raw_bytes: Vec<u8>,
-    /// 完整原始字节的 `BLAKE3` 哈希。
     pub blake3_hash: [u8; 32],
-    /// 是否为加载失败或未就绪时的占位回退实例。
     pub is_fallback: bool,
 }
 
 impl LightProbeVolumeBlobAsset {
-    /// 编码合法的 20 字节 SH9 光照探针体积头部（供烘焙管线与测试构造确定性载荷）。
     pub fn encode_header(
         grid_resolution: [u32; 3],
     ) -> Result<[u8; LIGHT_PROBE_VOLUME_HEADER_BYTES], AssetError> {
@@ -453,7 +386,6 @@ impl LightProbeVolumeBlobAsset {
         Ok(header)
     }
 
-    /// 返回资产是否已就绪且携带合法探针载荷（未就绪/回退时下游应自动回退全局 Sky SH9）。
     #[must_use]
     pub const fn is_ready(&self) -> bool {
         !self.is_fallback
@@ -461,7 +393,6 @@ impl LightProbeVolumeBlobAsset {
             && self.raw_bytes.len() > LIGHT_PROBE_VOLUME_HEADER_BYTES
     }
 
-    /// 返回去除 20B 容器头后的原始 `GpuSh9Probe` 字节切片（回退实例返回空切片）。
     #[must_use]
     pub fn probe_payload_bytes(&self) -> &[u8] {
         if !self.is_ready() {
@@ -489,7 +420,6 @@ impl FallbackAsset for LightProbeVolumeBlobAsset {
     }
 }
 
-/// 烘焙 SH9 光照探针体积纯 CPU 容器头与长度校验加载器（零 SH9 数学投影）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LightProbeVolumeBlobAssetLoader;
 
@@ -574,7 +504,6 @@ impl AssetLoader<LightProbeVolumeBlobAsset> for LightProbeVolumeBlobAssetLoader 
     }
 }
 
-/// 泛型 RON 数据资产加载器（适用于自定义配置表与结构化数据资产）。
 #[derive(Debug)]
 pub struct RonAssetLoader<T> {
     _marker: PhantomData<fn() -> T>,
@@ -587,7 +516,6 @@ impl<T> Default for RonAssetLoader<T> {
 }
 
 impl<T> RonAssetLoader<T> {
-    /// 构造泛型 RON 加载器。
     #[must_use]
     pub const fn new() -> Self {
         Self {

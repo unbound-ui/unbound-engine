@@ -1,8 +1,3 @@
-//! Edge-case integration tests for `#[derive(Inspectable)]`:
-//! hygiene under shadowed prelude items, visibility modifiers, complex generics/lifetimes/where
-//! clauses, `#[cfg]` / `#[cfg_attr]`, numeric edge cases, parameter name collisions, deprecated
-//! items, and deterministic trait-object dispatch.
-
 use std::marker::PhantomData;
 
 use unbound_engine_macros::Inspectable;
@@ -14,7 +9,6 @@ use crate::mock_core::inspect::{
 mod shadowed_prelude {
     #![allow(dead_code, non_camel_case_types)]
 
-    // Shadow common prelude types, variants, and trait names to verify macro hygiene.
     pub struct Option;
     pub struct Result;
     pub struct Some;

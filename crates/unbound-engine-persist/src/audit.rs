@@ -1,11 +1,3 @@
-//! 确定性存档信封批量校验与多版本 Schema 迁移预演（`dry_run`）审计模块。
-//!
-//! 100% 纯 CPU 无头确定性设计：
-//! - 零 `HashMap` / `HashSet` / `Instant::now` / `SystemTime` 依赖；
-//! - 按槽位名字典序全序扫描目录与内存信封集合，双跑逐字节与 `BLAKE3` 摘要严格一致；
-//! - 精准识别最新健康槽位、待迁移槽位、`.bak` 回退恢复槽位、不兼容版本号槽位与损坏槽位；
-//! - 任意截断、魔数篡改、校验和错误、OOM 长度炸弹、超深嵌套或畸形载荷均零 panic 隔离记录。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -24,55 +16,34 @@ use crate::storage::{BACKUP_FILE_SUFFIX, ReadSource, validate_slot_name};
 
 const PRIMARY_FILE_SUFFIX: &str = ".ubnd";
 
-/// 单个槽位在批量迁移审计中的分类状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SlotAuditStatus {
-    /// 槽位信封完整且 Schema 版本已等于目标版本，无需迁移。
     UpToDate,
-    /// 槽位信封完整且 Schema 版本低于目标版本，`dry_run` 预演通过，可安全升级迁移。
     NeedsMigration {
-        /// 存档当前 Schema 版本号。
         from_version: u32,
-        /// 本次审计的目标 Schema 版本号。
         target_version: u32,
-        /// 需要执行的迁移跳数。
         hop_count: usize,
-        /// 完整有序迁移版本路径（含起止版本）。
         version_path: Vec<u32>,
     },
-    /// 槽位信封完整但 Schema 版本与当前迁移器不兼容（如未来版本、缺失迁移链、环路或预演失败）。
     IncompatibleVersion {
-        /// 信封头记录的 Schema 版本号。
         found_version: u32,
-        /// 本次审计的目标 Schema 版本号。
         target_version: u32,
-        /// 不兼容或预演失败的可读原因摘要。
         reason: String,
     },
-    /// 槽位主档损坏且无可用 `.bak` 备份（或主/备双侧均损坏）。
     Corrupted {
-        /// 主存档校验失败原因。
         primary_error: String,
-        /// 若存在 `.bak` 备份且同样失败，记录其失败原因。
         backup_error: Option<String>,
     },
 }
 
-/// 单个槽位 `dry_run` 迁移预演的确定性摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlotDryRunSummary {
-    /// 预演起始 Schema 版本号。
     pub from_version: u32,
-    /// 预演目标 Schema 版本号。
     pub target_version: u32,
-    /// 预演经过的有序版本路径。
     pub version_path: Vec<u32>,
-    /// 预演执行的迁移步数。
     pub step_count: usize,
-    /// 迁移前原始载荷的小写十六进制 `BLAKE3` 摘要。
     pub initial_digest_hex: String,
-    /// 迁移后最终载荷的小写十六进制 `BLAKE3` 摘要。
     pub final_digest_hex: String,
 }
 
@@ -89,51 +60,31 @@ impl From<&MigrationReport> for SlotDryRunSummary {
     }
 }
 
-/// 单个存档槽位的完整批量审计条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlotAuditEntry {
-    /// 槽位名称。
     pub slot_name: String,
-    /// 审计状态分类。
     pub status: SlotAuditStatus,
-    /// 实际用于审计的有效数据来源（主档或 `.bak` 回退）；彻底损坏时为 `None`。
     pub active_source: Option<ReadSource>,
-    /// 若信封头解析通过，记录其 Schema 版本号。
     pub schema_version: Option<u32>,
-    /// 若信封完整性校验通过，记录其小写十六进制 `BLAKE3` 摘要。
     pub envelope_digest_hex: Option<String>,
-    /// 是否通过 `.bak` 滚动备份回退完成了本次审计。
     pub recovered_via_backup: bool,
-    /// 若 `dry_run` 预演通过，附带确定性预演摘要。
     pub dry_run: Option<SlotDryRunSummary>,
-    /// 面向日志与诊断工具的单行英文可读摘要。
     pub diagnostic: String,
 }
 
-/// 批量槽位校验与多版本迁移预演审计总报告。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchMigrationAuditReport {
-    /// 本次审计的目标 Schema 版本号。
     pub target_version: u32,
-    /// 按槽位名字典序升序排列的全部审计条目（`BTreeMap` 保证全序确定性）。
     pub entries: BTreeMap<String, SlotAuditEntry>,
-    /// 扫描到的总槽位数。
     pub total_slots: usize,
-    /// 已为最新版本且健康的槽位数。
     pub up_to_date_count: usize,
-    /// 待迁移且 `dry_run` 预演通过的槽位数。
     pub needs_migration_count: usize,
-    /// 版本号不兼容或无法迁移的槽位数。
     pub incompatible_version_count: usize,
-    /// 主/备均不可用的损坏槽位数。
     pub corrupted_count: usize,
-    /// 通过 `.bak` 回退恢复后参与审计的槽位数。
     pub recovered_via_backup_count: usize,
-    /// 审计报告核心内容规范化编码后的 32 字节 `BLAKE3` 摘要。
     pub report_digest: [u8; 32],
-    /// 审计报告核心内容的小写十六进制 `BLAKE3` 摘要。
     pub report_digest_hex: String,
 }
 
@@ -150,37 +101,24 @@ struct AuditReportDigestPayload<'a> {
 }
 
 impl BatchMigrationAuditReport {
-    /// 当全部槽位均无损坏且无不兼容版本（全部可直接加载或安全迁移）时返回 `true`。
     #[must_use]
     pub const fn is_all_migratable(&self) -> bool {
         self.corrupted_count == 0 && self.incompatible_version_count == 0
     }
 
-    /// 当存在至少一个待迁移槽位时返回 `true`。
     #[must_use]
     pub const fn has_pending_migrations(&self) -> bool {
         self.needs_migration_count > 0
     }
 
-    /// 将完整审计报告编码为跨平台规范化 RON 文档与 `BLAKE3` 摘要。
-    ///
-    /// # Errors
-    ///
-    /// 当规范化 RON 编码失败时返回 [`PersistError`]。
     pub fn canonical_ron(&self) -> PersistResult<CanonicalRonDocument> {
         to_canonical_ron(self)
     }
 
-    /// 计算完整审计报告规范化 RON 字节流的 32 字节 `BLAKE3` 摘要。
-    ///
-    /// # Errors
-    ///
-    /// 当规范化 RON 编码失败时返回 [`PersistError`]。
     pub fn content_digest(&self) -> PersistResult<[u8; 32]> {
         Ok(self.canonical_ron()?.digest)
     }
 
-    /// 生成确定性、统一 LF 换行符的多行英文审计诊断汇总文本。
     #[must_use]
     pub fn diagnostic_summary(&self) -> String {
         let mut out = String::new();
@@ -203,13 +141,6 @@ impl BatchMigrationAuditReport {
     }
 }
 
-/// 批量扫描存档目录中的所有槽位，依次执行信封完整性校验、`.bak` 回退探测与多版本 `dry_run` 迁移预演。
-///
-/// 目录不存在时返回空审计报告；单个槽位损坏、截断、版本不兼容或包含畸形载荷均不会中断整体审计，零 panic。
-///
-/// # Errors
-///
-/// 仅当存档目录存在但无法读取目录项，或最终报告规范化编码失败时返回 [`PersistError`]。
 pub fn audit_slot_directory(
     root: &Path,
     migrator: &SchemaMigrator<'_>,
@@ -217,11 +148,6 @@ pub fn audit_slot_directory(
     audit_slot_directory_impl(root, migrator, |m, bytes| m.dry_run_envelope(bytes))
 }
 
-/// 批量扫描存档目录并对每个槽位执行强类型 `T` 反序列化校验的 `dry_run` 迁移预演审计。
-///
-/// # Errors
-///
-/// 仅当存档目录存在但无法读取目录项，或最终报告规范化编码失败时返回 [`PersistError`]。
 pub fn audit_slot_directory_as<T: DeserializeOwned>(
     root: &Path,
     migrator: &SchemaMigrator<'_>,
@@ -229,11 +155,6 @@ pub fn audit_slot_directory_as<T: DeserializeOwned>(
     audit_slot_directory_impl(root, migrator, |m, bytes| m.dry_run_envelope_as::<T>(bytes))
 }
 
-/// 使用已有 [`SaveCodec`] 批量审计存档目录中的所有槽位（含目标类型 `T` 反序列化预演验证）。
-///
-/// # Errors
-///
-/// 仅当存档目录存在但无法读取目录项，或最终报告规范化编码失败时返回 [`PersistError`]。
 pub fn audit_slot_directory_with_codec<T>(
     root: &Path,
     codec: &SaveCodec<T>,
@@ -245,11 +166,6 @@ where
     audit_slot_directory_as::<T>(root, &migrator)
 }
 
-/// 对内存中的有序信封集合执行批量完整性校验与 `dry_run` 迁移预演审计（纯内存无磁盘 I/O）。
-///
-/// # Errors
-///
-/// 仅当最终报告规范化编码失败时返回 [`PersistError`]。
 pub fn audit_envelopes_dry_run(
     envelopes: &BTreeMap<String, Vec<u8>>,
     migrator: &SchemaMigrator<'_>,

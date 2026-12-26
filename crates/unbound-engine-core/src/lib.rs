@@ -1,10 +1,3 @@
-//! `unbound-engine-core`：纯 CPU、零 GPU/窗口依赖的 L0 引擎核心底座。
-//!
-//! 提供 `hecs 0.11` 确定性 ECS 运行时、四阶段固定步长主循环（`Init -> FixedUpdate -> Update -> RenderExtract`）、
-//! 确定性延迟命令队列、父子层级防环索引与变换传播、显式 `DirtySet`、位标志状态组件、可选局部并行入口、
-//! 双缓冲事件总线、确定性伪随机源、空间索引、PIE 零泄漏子系统契约、6 子层 `BLAKE3` 世界状态哈希
-//! 与 `#[derive(Inspectable)]` 静态元数据契约。
-
 pub mod app;
 pub mod commands;
 pub mod contracts;

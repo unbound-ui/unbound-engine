@@ -1,9 +1,3 @@
-//! Dev / Ship 双模资产源抽象、离线 Cook 打包器、统一校验器与只读 VFS 实现。
-//!
-//! - **Dev 模式**（[`DevFsSource`]）：直读源目录，基于 `BLAKE3` 确定性快照检测文件变更。
-//! - **Ship 模式**（[`ShipVfsSource`]）：读取离线 [`cook_directory`] 产出的 `.ubpk` 只读包，
-//!   运行时零源路径硬编码，单条目 `CRC32` 完整性校验，且同一目录两次 Cook 逐字节一致。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,35 +18,25 @@ use crate::scene::{
 };
 use crate::uid::{AssetKind, AssetRef, AssetUid, normalize_asset_path};
 
-/// Ship Cook 二进制包魔数头。
 pub const COOK_PACK_MAGIC: &[u8; 4] = b"UBPK";
 
-/// Ship Cook 二进制包当前格式版本号。
 pub const COOK_PACK_VERSION: u32 = 1;
 
 const COOK_PACK_HEADER_LEN: usize = 20;
 
-/// 资产管线运行模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelineMode {
-    /// 开发期直读源目录并支持热重载。
     Dev,
-    /// 发布期只读 VFS 打包模式。
     Ship,
 }
 
-/// 统一底层资产读取源抽象（Dev 直读与 Ship VFS 共用）。
 pub trait AssetSource: Send + Sync {
-    /// 返回当前运行模式。
     fn mode(&self) -> PipelineMode;
 
-    /// 返回只读内存资产索引。
     fn index(&self) -> &AssetIndex;
 
-    /// 按规范化相对路径读取原始资产字节。
     fn read_bytes(&self, normalized_path: &str) -> Result<Vec<u8>, AssetError>;
 
-    /// 按稳定 [`AssetUid`] 读取原始资产字节（运行时零源路径硬编码）。
     fn read_bytes_by_uid(&self, uid: AssetUid) -> Result<Vec<u8>, AssetError> {
         let record = self
             .index()
@@ -63,13 +47,9 @@ pub trait AssetSource: Send + Sync {
         self.read_bytes(&record.path)
     }
 
-    /// 刷新底层索引并返回发生字节变更的规范化相对路径列表。
-    ///
-    /// Dev 模式通过 `BLAKE3` 内容哈希比对精确跳过空保存；Ship 模式固定返回空列表。
     fn refresh_changed_paths(&mut self) -> Result<Vec<String>, AssetError>;
 }
 
-/// 开发模式文件系统资产源。
 #[derive(Debug)]
 pub struct DevFsSource {
     root: PathBuf,
@@ -79,7 +59,6 @@ pub struct DevFsSource {
 }
 
 impl DevFsSource {
-    /// 打开源资产目录并执行初始扫描。
     pub fn open(root: impl AsRef<Path>, scan_options: ScanOptions) -> Result<Self, AssetError> {
         let root_buf = root.as_ref().to_path_buf();
         let index = AssetIndex::scan_directory(&root_buf, scan_options)?;
@@ -95,7 +74,6 @@ impl DevFsSource {
         })
     }
 
-    /// 返回当前源目录根路径。
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
@@ -141,62 +119,42 @@ impl AssetSource for DevFsSource {
     }
 }
 
-/// 离线 Cook 打包选项。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CookOptions {
-    /// 是否在缺失 `.meta` 时允许确定性生成（默认 `false`，`ShipCook` 严苛模式要求 `.meta` 齐全）。
     pub allow_missing_meta: bool,
 }
 
-/// Deterministic per-asset decision status during incremental `ShipCook`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CookEntryStatus {
-    /// Newly added asset requiring full validation and packing.
     Added,
-    /// Asset whose BLAKE3 digest, path, kind, or import settings changed.
     Rebuilt,
-    /// Asset whose own bytes are unchanged but was transitively invalidated by a dependency.
     DependencyInvalidated,
-    /// Unchanged asset with matching BLAKE3/metadata and no upstream invalidation.
     SkippedUnchanged,
 }
 
-/// Deterministic per-asset entry summary in [`CookReport`] and [`IncrementalCookPlan`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CookReportEntry {
-    /// Stable asset unique identifier.
     pub uid: AssetUid,
-    /// Logical asset category.
     pub kind: AssetKind,
-    /// Normalized relative asset path.
     pub path: String,
-    /// 64-character lowercase hexadecimal BLAKE3 digest of the payload.
     pub blake3_hex: String,
-    /// Payload size in bytes.
     pub byte_len: u64,
-    /// Incremental cook status for this asset.
     pub status: CookEntryStatus,
 }
 
-/// Deterministic incremental `ShipCook` plan backed by BLAKE3 digests and reverse invalidation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncrementalCookPlan {
-    /// Assets that must be validated and repacked, sorted by `(path, uid)`.
     pub to_cook: Vec<CookReportEntry>,
-    /// Unchanged assets that can be reused directly from the baseline archive, sorted by `(path, uid)`.
     pub skipped_unchanged: Vec<CookReportEntry>,
-    /// Asset UIDs present in the baseline `.ubpk` that have been removed, sorted ascending.
     pub removed: Vec<AssetUid>,
 }
 
 impl IncrementalCookPlan {
-    /// Returns `true` when no assets need cooking and none were removed.
     #[must_use]
     pub fn is_noop(&self) -> bool {
         self.to_cook.is_empty() && self.removed.is_empty()
     }
 
-    /// Serializes the plan into byte-deterministic pretty RON text.
     pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
         let config = PrettyConfig::new()
             .struct_names(true)
@@ -208,27 +166,18 @@ impl IncrementalCookPlan {
     }
 }
 
-/// Deterministic offline cook report (contains no wall-clock timing fields).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CookReport {
-    /// 打包进 `.ubpk` 的资产总数。
     pub asset_count: usize,
-    /// 生成包文件的总字节数。
     pub total_bytes: usize,
-    /// 整个 `.ubpk` 文件的 `BLAKE3` 哈希（用于验证确定性构建）。
     pub archive_blake3: [u8; 32],
-    /// Number of assets validated and cooked (`Added` + `Rebuilt` + `DependencyInvalidated`).
     pub cooked_count: usize,
-    /// Number of unchanged assets skipped via BLAKE3 digest match and reused from baseline.
     pub skipped_unchanged_count: usize,
-    /// Number of baseline assets removed in this cook.
     pub removed_count: usize,
-    /// Deterministic per-asset cook status entries sorted by `(path, uid)`.
     pub entries: Vec<CookReportEntry>,
 }
 
 impl CookReport {
-    /// Serializes the report into byte-deterministic pretty RON text (no wall-clock jitter).
     pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
         let config = PrettyConfig::new()
             .struct_names(true)
@@ -404,7 +353,6 @@ fn validate_indexed_assets(
         }
     }
 
-    // Also intercept isolated prefab dependency cycles not referenced by any scene.
     if !scene_reported_cycle && let Some(chain) = dep_graph.detect_cycle() {
         let head_uid = chain.first().copied();
         let head_path = head_uid
@@ -419,11 +367,6 @@ fn validate_indexed_assets(
     }
 }
 
-/// 对源资产目录执行一次性全量静态与引用校验（收集全部错误，不在首个问题处提前中止）。
-///
-/// - [`ValidationMode::Dev`]：返回全部告警与错误列表，不阻塞开发态运行；
-/// - [`ValidationMode::ShipCook`]：将缺失/损坏 `.meta`、重复 `AssetUid`、损坏载荷、非法 UTF-8、
-///   循环 Prefab、缺失引用及孤儿 `LocalId` 覆写全部汇总为 [`AssetError::ValidationFailed`]。
 pub fn validate_asset_directory(
     root: &Path,
     mode: ValidationMode,
@@ -464,7 +407,6 @@ pub fn validate_asset_directory(
     Ok(issues)
 }
 
-/// 将源资产目录离线 Cook 打包为确定性只读 `.ubpk` 归档文件。
 pub fn cook_directory(
     source_root: &Path,
     output_pak: &Path,
@@ -505,12 +447,6 @@ pub fn cook_directory(
     })
 }
 
-/// Computes a deterministic incremental `ShipCook` plan using BLAKE3 digests and reverse invalidation.
-///
-/// - When `previous_ubpk` is provided, the baseline archive is fully validated first.
-/// - Any direct change (added, content BLAKE3, path, kind, or import settings) transitively
-///   invalidates downstream dependents; unaffected assets are marked [`CookEntryStatus::SkippedUnchanged`].
-/// - Missing/corrupt `.meta`, duplicate `AssetUid`, or dependency cycles return a structured [`AssetError`].
 pub fn plan_incremental_ship_cook(
     source_root: &Path,
     previous_ubpk: Option<&[u8]>,
@@ -520,12 +456,6 @@ pub fn plan_incremental_ship_cook(
     Ok(prepared.plan)
 }
 
-/// Executes an incremental `ShipCook`, reusing unchanged baseline entries and returning deterministic `.ubpk` bytes and [`CookReport`].
-///
-/// - Entries marked [`CookEntryStatus::SkippedUnchanged`] reuse validated baseline payload bytes and CRC32.
-/// - Entries marked `Added`, `Rebuilt`, or `DependencyInvalidated` undergo full `ShipCook` validation.
-/// - Output `.ubpk` bytes are byte-for-byte identical to full [`cook_directory_to_bytes`],
-///   and [`CookReport`] omits wall-clock timing for byte-level determinism.
 pub fn cook_directory_incremental_to_bytes(
     source_root: &Path,
     previous_ubpk: Option<&[u8]>,
@@ -695,7 +625,6 @@ pub fn cook_directory_incremental_to_bytes(
     Ok((archive, report))
 }
 
-/// Executes an incremental `ShipCook` and writes the deterministic `.ubpk` archive to disk.
 pub fn cook_directory_incremental(
     source_root: &Path,
     output_pak: &Path,
@@ -758,7 +687,6 @@ fn prepare_incremental_cook(
         }
     }
 
-    // Build the dependency graph and enforce O(V + E) acyclicity.
     let dep_graph = AssetDependencyGraph::from_directory(source_root, &index)?;
     dep_graph.validate_acyclic()?;
 
@@ -887,7 +815,6 @@ fn encode_blake3_hex(bytes: &[u8; 32]) -> String {
     hex
 }
 
-/// 将源资产目录离线 Cook 打包为内存中的确定性 `.ubpk` 字节流。
 pub fn cook_directory_to_bytes(
     source_root: &Path,
     options: CookOptions,
@@ -915,7 +842,6 @@ pub fn cook_directory_to_bytes(
         }
     }
 
-    // 按稳定 UID 升序收集所有资产，确保打包结果 100% 确定性。
     let mut entries = Vec::with_capacity(index.len());
     let mut blob = Vec::new();
 
@@ -961,59 +887,37 @@ pub fn cook_directory_to_bytes(
     Ok(archive)
 }
 
-/// Classification of a single asset entry across two `.ubpk` manifests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum UbpkEntryChangeKind {
-    /// Entry exists only in the newer bundle.
     Added,
-    /// Entry existed in the older bundle and was removed.
     Removed,
-    /// Entry exists in both bundles with changed content, path, or asset kind.
     Modified,
-    /// Entry is identical across both bundles.
     Unchanged,
 }
 
-/// Verified asset entry metadata returned by [`verify_ubpk_bundle`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UbpkVerifiedEntry {
-    /// Stable asset unique identifier.
     pub uid: AssetUid,
-    /// Logical asset category.
     pub kind: AssetKind,
-    /// Normalized relative asset path.
     pub path: String,
-    /// Byte offset within the payload blob section.
     pub offset: u64,
-    /// Payload length in bytes.
     pub byte_len: u64,
-    /// Verified `CRC32` checksum of the payload slice.
     pub crc32: u32,
-    /// Verified 64-character lowercase hexadecimal `BLAKE3` digest of the payload slice.
     pub blake3_hex: String,
 }
 
-/// Offline integrity verification report produced by [`verify_ubpk_bundle`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UbpkVerificationReport {
-    /// Verified `.ubpk` archive format version.
     pub version: u32,
-    /// Total verified asset entries in the bundle.
     pub asset_count: usize,
-    /// Total byte length of the `.ubpk` archive.
     pub total_bytes: u64,
-    /// Byte length of the serialized RON manifest section.
     pub manifest_bytes: u64,
-    /// Byte length of the payload blob section.
     pub payload_bytes: u64,
-    /// Full-archive `BLAKE3` digest.
     pub archive_blake3: [u8; 32],
-    /// Verified entries sorted deterministically by `(path, uid)`.
     pub entries: Vec<UbpkVerifiedEntry>,
 }
 
 impl UbpkVerificationReport {
-    /// Serializes the verification report into byte-deterministic pretty RON text.
     pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
         let config = PrettyConfig::new()
             .struct_names(true)
@@ -1025,83 +929,53 @@ impl UbpkVerificationReport {
     }
 }
 
-/// Single entry summary in a `.ubpk` manifest diff (`added`, `removed`, or `unchanged`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UbpkDiffEntry {
-    /// Stable asset unique identifier.
     pub uid: AssetUid,
-    /// Logical asset category.
     pub kind: AssetKind,
-    /// Normalized relative asset path.
     pub path: String,
-    /// Raw 32-byte BLAKE3 digest of the asset payload.
     pub blake3: [u8; 32],
-    /// Payload size in bytes.
     pub byte_len: u64,
 }
 
-/// Entry summary for an asset present in both `.ubpk` archives with content, path, or kind changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UbpkModifiedEntry {
-    /// Stable asset unique identifier.
     pub uid: AssetUid,
-    /// Logical asset category in the new archive.
     pub kind: AssetKind,
-    /// Normalized relative asset path in the old archive.
     pub old_path: String,
-    /// Normalized relative asset path in the new archive.
     pub new_path: String,
-    /// Raw 32-byte BLAKE3 digest of the old payload.
     pub old_blake3: [u8; 32],
-    /// Raw 32-byte BLAKE3 digest of the new payload.
     pub new_blake3: [u8; 32],
-    /// Payload size in bytes in the old archive.
     pub old_byte_len: u64,
-    /// Payload size in bytes in the new archive.
     pub new_byte_len: u64,
-    /// Signed payload size delta (`new_byte_len - old_byte_len`).
     pub byte_delta: i64,
 }
 
-/// Deterministic manifest diff between two `.ubpk` archives or [`ShipVfsSource`] instances.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UbpkManifestDiff {
-    /// BLAKE3 digest of the old `.ubpk` archive.
     pub old_archive_blake3: [u8; 32],
-    /// BLAKE3 digest of the new `.ubpk` archive.
     pub new_archive_blake3: [u8; 32],
-    /// Total byte length of the old `.ubpk` archive.
     pub old_total_bytes: u64,
-    /// Total byte length of the new `.ubpk` archive.
     pub new_total_bytes: u64,
-    /// Signed net archive size delta (`new_total_bytes - old_total_bytes`).
     pub net_byte_delta: i64,
-    /// Total payload bytes required for an incremental patch (`added` + `modified` new payloads).
     pub patch_payload_bytes: u64,
-    /// Entries present only in the new archive, sorted by `(path, uid)`.
     pub added: Vec<UbpkDiffEntry>,
-    /// Entries present only in the old archive, sorted by `(path, uid)`.
     pub removed: Vec<UbpkDiffEntry>,
-    /// Entries modified between the old and new archives, sorted by `(new_path, uid)`.
     pub modified: Vec<UbpkModifiedEntry>,
-    /// Entries identical between both archives, sorted by `(path, uid)`.
     pub unchanged: Vec<UbpkDiffEntry>,
 }
 
 impl UbpkManifestDiff {
-    /// Returns `true` when there are no added, removed, or modified entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty() && self.modified.is_empty()
     }
 
-    /// Returns the total number of added, removed, and modified entries.
     #[must_use]
     pub fn changed_count(&self) -> usize {
         self.added.len() + self.removed.len() + self.modified.len()
     }
 
-    /// Returns the signed net payload byte delta across all asset entries.
     #[must_use]
     pub fn payload_byte_delta(&self) -> i64 {
         let mut old_sum: u64 = 0;
@@ -1123,7 +997,6 @@ impl UbpkManifestDiff {
         signed_byte_delta(old_sum, new_sum)
     }
 
-    /// Looks up the change classification of `uid` (`Added`, `Removed`, `Modified`, or `Unchanged`).
     #[must_use]
     pub fn entry_status(&self, uid: AssetUid) -> Option<UbpkEntryChangeKind> {
         if self.added.iter().any(|entry| entry.uid == uid) {
@@ -1141,7 +1014,6 @@ impl UbpkManifestDiff {
         None
     }
 
-    /// Serializes the manifest diff into byte-deterministic pretty RON text.
     pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
         let config = PrettyConfig::new()
             .struct_names(true)
@@ -1153,11 +1025,6 @@ impl UbpkManifestDiff {
     }
 }
 
-/// Performs full offline integrity verification on a raw `.ubpk` byte stream.
-///
-/// Validates header length, magic bytes, archive & manifest versions, manifest bounds and `CRC32`,
-/// UTF-8 / RON manifest schema, duplicate or nil `AssetUid`, duplicate paths, entry slice bounds,
-/// trailing unreferenced blob bytes, and per-entry `CRC32` + `BLAKE3` content digests.
 pub fn verify_ubpk_bundle(bytes: &[u8]) -> Result<UbpkVerificationReport, AssetError> {
     let parsed = parse_ubpk_archive(bytes)?;
     let blob_len = bytes.len().saturating_sub(parsed.manifest_end);
@@ -1202,7 +1069,6 @@ pub fn verify_ubpk_bundle(bytes: &[u8]) -> Result<UbpkVerificationReport, AssetE
     })
 }
 
-/// Reads a `.ubpk` bundle file from disk and runs [`verify_ubpk_bundle`].
 pub fn verify_ubpk_bundle_file(
     pak_path: impl AsRef<Path>,
 ) -> Result<UbpkVerificationReport, AssetError> {
@@ -1211,10 +1077,6 @@ pub fn verify_ubpk_bundle_file(
     verify_ubpk_bundle(&bytes)
 }
 
-/// Verifies two raw `.ubpk` bundles and computes their deterministic manifest diff.
-///
-/// Classifies every entry into `added`, `removed`, `modified`, or `unchanged` after running
-/// full offline bundle integrity verification on both inputs.
 pub fn diff_ubpk_manifests(
     old_bytes: &[u8],
     new_bytes: &[u8],
@@ -1224,11 +1086,6 @@ pub fn diff_ubpk_manifests(
     diff_ubpk_bytes(old_bytes, new_bytes)
 }
 
-/// Computes a deterministic manifest diff between two raw `.ubpk` byte streams.
-///
-/// Both archives are fully validated (header, magic, version, manifest CRC32, entry bounds,
-/// and per-entry payload CRC32/BLAKE3) before diffing, returning a structured [`AssetError`]
-/// on any malformed or tampered input without panicking or over-allocating.
 pub fn diff_ubpk_bytes(old_bytes: &[u8], new_bytes: &[u8]) -> Result<UbpkManifestDiff, AssetError> {
     let old_parsed = parse_ubpk_archive(old_bytes)?;
     let new_parsed = parse_ubpk_archive(new_bytes)?;
@@ -1246,7 +1103,6 @@ pub fn diff_ubpk_bytes(old_bytes: &[u8], new_bytes: &[u8]) -> Result<UbpkManifes
     ))
 }
 
-/// Computes a deterministic manifest diff between two loaded [`ShipVfsSource`] instances.
 #[must_use]
 pub fn diff_ship_vfs(old: &ShipVfsSource, new: &ShipVfsSource) -> UbpkManifestDiff {
     let old_map = old.diff_entries();
@@ -1530,7 +1386,6 @@ struct VfsSlice {
     crc32: u32,
 }
 
-/// 发布模式只读 VFS 资产源。
 #[derive(Debug)]
 pub struct ShipVfsSource {
     index: AssetIndex,
@@ -1541,7 +1396,6 @@ pub struct ShipVfsSource {
 }
 
 impl ShipVfsSource {
-    /// 从 `.ubpk` 文件路径加载只读 VFS。
     pub fn from_file(pak_path: impl AsRef<Path>) -> Result<Self, AssetError> {
         let path = pak_path.as_ref();
         let bytes =
@@ -1549,7 +1403,6 @@ impl ShipVfsSource {
         Self::from_bytes(bytes)
     }
 
-    /// 从内存中的 `.ubpk` 字节流加载并校验只读 VFS。
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, AssetError> {
         let parsed = parse_ubpk_archive(&bytes)?;
 
@@ -1593,7 +1446,6 @@ impl ShipVfsSource {
         })
     }
 
-    /// Computes a deterministic manifest diff against a newer [`ShipVfsSource`].
     #[must_use]
     pub fn diff(&self, newer: &Self) -> UbpkManifestDiff {
         diff_ship_vfs(self, newer)

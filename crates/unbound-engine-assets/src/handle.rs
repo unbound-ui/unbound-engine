@@ -1,5 +1,3 @@
-//! 强类型代际资产句柄 [`Handle<T>`] 与加载状态机。
-
 use std::any::TypeId;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -10,26 +8,17 @@ use std::marker::PhantomData;
 use crate::error::AssetError;
 use crate::uid::{AssetKind, AssetUid};
 
-/// 所有由 [`crate::server::AssetServer`] 托管的资产类型必须实现的标记 Trait。
 pub trait Asset: Send + Sync + 'static {
-    /// 稳定的人类可读类型名称，用于错误报告与调试诊断。
     const TYPE_NAME: &'static str;
 
-    /// 对应的逻辑资产分类。
     const KIND: AssetKind;
 }
 
-/// 支持在开发态加载失败时提供内置只读占位资产的扩展 Trait（零 panic 降级）。
 pub trait FallbackAsset: Asset {
-    /// 构造确定性纯 CPU 只读占位资产实例。
     #[must_use]
     fn fallback() -> Self;
 }
 
-/// 轻量强类型代际资产句柄。
-///
-/// 句柄仅携带 [`AssetUid`] 与卸载代际 `generation`，不直接持有资产内存所有权，
-/// 支持安全拷贝与跨帧引用，热重载成功时保持句柄有效且仅递增资产版本号。
 pub struct Handle<T: Asset> {
     uid: AssetUid,
     generation: u32,
@@ -37,7 +26,6 @@ pub struct Handle<T: Asset> {
 }
 
 impl<T: Asset> Handle<T> {
-    /// 构造指定 `uid` 与 `generation` 的强类型句柄。
     #[must_use]
     pub const fn new(uid: AssetUid, generation: u32) -> Self {
         Self {
@@ -47,19 +35,16 @@ impl<T: Asset> Handle<T> {
         }
     }
 
-    /// 返回关联的稳定 [`AssetUid`]。
     #[must_use]
     pub const fn uid(self) -> AssetUid {
         self.uid
     }
 
-    /// 返回句柄代际号（用于检测已卸载的悬挂句柄）。
     #[must_use]
     pub const fn generation(self) -> u32 {
         self.generation
     }
 
-    /// 擦除静态类型参数，转换为 [`UntypedHandle`]。
     #[must_use]
     pub fn untyped(self) -> UntypedHandle {
         UntypedHandle {
@@ -118,41 +103,27 @@ impl<T: Asset> fmt::Debug for Handle<T> {
     }
 }
 
-/// 类型擦除后的代际资产句柄。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UntypedHandle {
-    /// 关联的稳定 [`AssetUid`]。
     pub uid: AssetUid,
-    /// 句柄代际号。
     pub generation: u32,
-    /// 目标资产 Rust `TypeId`。
     pub type_id: TypeId,
-    /// 目标资产类型名。
     pub type_name: &'static str,
 }
 
-/// 资产加载状态机。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadState {
-    /// 尚未加载或已被卸载。
     Unloaded,
-    /// 正在加载或等待异步管线完成。
     Loading,
-    /// 已加载可用，附带严格单调递增版本号 `version`。
     Loaded {
-        /// 当前生效版本号（从 `1` 开始递增）。
         version: u64,
     },
-    /// 最近一次加载或重载失败（若 `kept_version > 0` 表示仍保留上一份有效数据）。
     Failed {
-        /// 仍保留的上一次有效版本号（首次加载失败时为 `0`）。
         kept_version: u64,
-        /// 结构化失败原因。
         error: AssetError,
     },
 }
 
-/// 内部单槽位资产存储。
 #[derive(Debug)]
 pub(crate) struct AssetSlot<T: Asset> {
     pub generation: u32,
@@ -163,7 +134,6 @@ pub(crate) struct AssetSlot<T: Asset> {
     pub value: Option<T>,
 }
 
-/// 按类型隔离的确定性资产存储池（内部采用 `BTreeMap`）。
 #[derive(Debug)]
 pub(crate) struct AssetStorage<T: Asset> {
     slots: BTreeMap<AssetUid, AssetSlot<T>>,
@@ -210,7 +180,6 @@ impl<T: Asset> AssetStorage<T> {
 
     pub(crate) fn record_failure(&mut self, uid: AssetUid, path: String, error: AssetError) -> u64 {
         if let Some(slot) = self.slots.get_mut(&uid) {
-            // 坏资产保旧原则：保留已有有效 value 且不递增 version。
             let kept = slot.version;
             slot.state = LoadState::Failed {
                 kept_version: kept,

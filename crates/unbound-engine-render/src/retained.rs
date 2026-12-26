@@ -1,12 +1,3 @@
-//! 基于 `DirtySet` 的保留式增量渲染桥接与多物体 Instancing / GPU 蒙皮同步。
-//!
-//! 落实架构总纲 §4.1 / §4.3：
-//! - 仅遍历 `DirtySet` 中的 `DirtyDomain::Transform` 与 `DirtyDomain::Render` 变更实体，
-//!   严禁每帧全量扫描静态实体或重建合并网格；
-//! - 全部结构均基于 `BTreeMap` / `BTreeSet` 维护确定性升序顺序（零 `HashMap`）；
-//! - 不重复实现 BVH、视锥剔除或 Render Graph，直接输出 `unbound-3d-render::SceneInstance`
-//!   与 `unbound-3d-core::Mat3x4` 骨骼池供上游 `unbound-3d` 消费。
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use unbound_3d_core::{
@@ -26,15 +17,12 @@ use unbound_engine_core::{
 
 use crate::visibility::{RenderLayer, RenderVisibility, VisibilityPolicy};
 
-/// 挂载在可渲染 ECS 实体上的网格资源池引用组件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RenderMesh {
-    /// 上游 `unbound-3d` 多物体网格池中的稳定 [`MeshId`]。
     pub mesh_id: MeshId,
 }
 
 impl RenderMesh {
-    /// 构造指向指定 [`MeshId`] 的网格引用组件。
     #[inline]
     #[must_use]
     pub const fn new(mesh_id: MeshId) -> Self {
@@ -42,24 +30,15 @@ impl RenderMesh {
     }
 }
 
-/// 每实例颜色与 PBR 材质调制覆盖组件（映射至 `SceneInstance` 实例数据流）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderMaterialOverride {
-    /// 每实例线性空间颜色与透明度乘子（默认 `[1.0, 1.0, 1.0, 1.0]`）。
     pub base_color_tint: [f32; 4],
-    /// 粗糙度倍率（默认 `1.0`）。
     pub roughness_scale: f32,
-    /// 金属度偏移（默认 `0.0`）。
     pub metallic_offset: f32,
-    /// 自发光倍率（默认 `1.0`）。
     pub emissive_scale: f32,
-    /// 渲染通道分桶（透传至 `SceneInstance::pass_bucket`，默认 `RenderPassBucket::Opaque`）。
     pub pass_bucket: RenderPassBucket,
-    /// 透射率（`0.0..=1.0`，透传至上游半透明折射材质参数）。
     pub transmission: f32,
-    /// 折射率（默认 `1.5`，透传至上游半透明折射材质参数）。
     pub ior: f32,
-    /// 折射介质厚度（默认 `0.0`，透传至上游半透明折射材质参数）。
     pub thickness: f32,
 }
 
@@ -79,14 +58,12 @@ impl Default for RenderMaterialOverride {
 }
 
 impl RenderMaterialOverride {
-    /// 以指定线性颜色乘子构造材质覆盖组件。
     #[must_use]
     pub const fn with_tint(mut self, tint: [f32; 4]) -> Self {
         self.base_color_tint = tint;
         self
     }
 
-    /// 设置粗糙度倍率、金属度偏移与自发光倍率。
     #[must_use]
     pub const fn with_params(
         mut self,
@@ -100,14 +77,12 @@ impl RenderMaterialOverride {
         self
     }
 
-    /// 设置渲染通道分桶（不透明 / AlphaTest / 半透明）。
     #[must_use]
     pub const fn with_pass_bucket(mut self, pass_bucket: RenderPassBucket) -> Self {
         self.pass_bucket = pass_bucket;
         self
     }
 
-    /// 一次性设置半透明折射参数（`transmission` / `ior` / `thickness`）。
     #[must_use]
     pub const fn with_refraction(mut self, transmission: f32, ior: f32, thickness: f32) -> Self {
         self.transmission = transmission;
@@ -116,28 +91,24 @@ impl RenderMaterialOverride {
         self
     }
 
-    /// 设置透射率（`0.0..=1.0`）。
     #[must_use]
     pub const fn with_transmission(mut self, transmission: f32) -> Self {
         self.transmission = transmission;
         self
     }
 
-    /// 设置折射率（IOR）。
     #[must_use]
     pub const fn with_ior(mut self, ior: f32) -> Self {
         self.ior = ior;
         self
     }
 
-    /// 设置折射介质厚度。
     #[must_use]
     pub const fn with_thickness(mut self, thickness: f32) -> Self {
         self.thickness = thickness;
         self
     }
 
-    /// 薄转换为上游 [`TransparentRefractionMaterialParams`]（经上游 `.sanitized()` 消毒）。
     #[must_use]
     pub fn to_transparent_refraction_params(&self) -> TransparentRefractionMaterialParams {
         TransparentRefractionMaterialParams {
@@ -150,17 +121,13 @@ impl RenderMaterialOverride {
     }
 }
 
-/// 挂载在蒙皮实体上的 GPU 骨骼调色板索引与三态包围盒剔除模式组件。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct RenderSkinning {
-    /// 全局 SSBO 48B [`Mat3x4`] 骨骼矩阵池中的起始矩阵偏移。
     pub skin_palette_offset: Option<u32>,
-    /// 透传给 `unbound-3d` 视锥/阴影剔除管线的三态包围盒模式。
     pub bounds_mode: BoundsMode,
 }
 
 impl RenderSkinning {
-    /// 构造指定骨骼偏移与包围盒模式的蒙皮组件。
     #[must_use]
     pub const fn new(skin_palette_offset: Option<u32>, bounds_mode: BoundsMode) -> Self {
         Self {
@@ -170,24 +137,15 @@ impl RenderSkinning {
     }
 }
 
-/// 方向光与 CSM 级联阴影薄 ECS 组件壳（底层阴影配置直接复用上游 [`CsmShadowConfig`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct DirectionalLightComponent {
-    /// 世界空间光线传播方向（从光源指向被照场景）。
     pub direction: [f32; 3],
-    /// 线性 RGB 光色。
     pub color: [f32; 3],
-    /// 发光强度倍率。
     pub intensity: f32,
-    /// 是否投射阴影。
     pub cast_shadows: bool,
-    /// 是否启用该方向光。
     pub enabled: bool,
-    /// 是否从实体 `GlobalTransform` / `Transform` 的 `-Z` 前向自动同步光线方向。
     pub use_transform_direction: bool,
-    /// 多方向光并存时的主光挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
     pub priority: i32,
-    /// 可选上游 CSM 级联阴影配置（直接透传给 `unbound-3d` [`CsmShadowConfig`]，零算法重复）。
     pub csm_config: Option<CsmShadowConfig>,
 }
 
@@ -211,7 +169,6 @@ impl Default for DirectionalLightComponent {
 }
 
 impl DirectionalLightComponent {
-    /// 构造指定方向、颜色与强度的方向光组件（默认附带标准 CSM 配置）。
     #[must_use]
     pub fn new(direction: [f32; 3], color: [f32; 3], intensity: f32) -> Self {
         Self {
@@ -229,42 +186,36 @@ impl DirectionalLightComponent {
         }
     }
 
-    /// 显式设置上游 [`CsmShadowConfig`]。
     #[must_use]
     pub fn with_csm_config(mut self, csm_config: CsmShadowConfig) -> Self {
         self.csm_config = Some(csm_config);
         self
     }
 
-    /// 移除 CSM 阴影配置。
     #[must_use]
     pub fn without_csm(mut self) -> Self {
         self.csm_config = None;
         self
     }
 
-    /// 设置是否投射阴影。
     #[must_use]
     pub const fn with_cast_shadows(mut self, cast_shadows: bool) -> Self {
         self.cast_shadows = cast_shadows;
         self
     }
 
-    /// 设置启用状态。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 设置是否由实体变换前向驱动光线方向。
     #[must_use]
     pub const fn with_transform_direction(mut self, use_transform_direction: bool) -> Self {
         self.use_transform_direction = use_transform_direction;
         self
     }
 
-    /// 设置主方向光优先级。
     #[must_use]
     pub const fn with_priority(mut self, priority: i32) -> Self {
         self.priority = priority;
@@ -272,12 +223,9 @@ impl DirectionalLightComponent {
     }
 }
 
-/// 点光源薄 ECS 组件壳（直接复用上游 [`PointLightDesc`]）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointLightComponent {
-    /// 上游 `unbound-3d` 点光源描述。
     pub desc: PointLightDesc,
-    /// 是否自动从实体的 `GlobalTransform` / `Transform` 同步世界坐标至 `desc.position`。
     pub sync_transform_position: bool,
 }
 
@@ -291,7 +239,6 @@ impl Default for PointLightComponent {
 }
 
 impl PointLightComponent {
-    /// 直接包裹上游 [`PointLightDesc`] 构造点光源组件。
     #[must_use]
     pub const fn new(desc: PointLightDesc) -> Self {
         Self {
@@ -300,7 +247,6 @@ impl PointLightComponent {
         }
     }
 
-    /// 按位置、颜色、强度与衰减半径构造点光源组件。
     #[must_use]
     pub const fn from_params(
         position: [f32; 3],
@@ -311,21 +257,18 @@ impl PointLightComponent {
         Self::new(PointLightDesc::new(position, color, intensity, range))
     }
 
-    /// 设置是否投射阴影。
     #[must_use]
     pub const fn with_cast_shadows(mut self, cast_shadows: bool) -> Self {
         self.desc.cast_shadows = cast_shadows;
         self
     }
 
-    /// 设置启用开关。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.desc.enabled = enabled;
         self
     }
 
-    /// 设置是否随实体 Transform 同步位置。
     #[must_use]
     pub const fn with_sync_transform_position(mut self, sync: bool) -> Self {
         self.sync_transform_position = sync;
@@ -333,12 +276,9 @@ impl PointLightComponent {
     }
 }
 
-/// 聚光灯薄 ECS 组件壳（直接复用上游 [`SpotLightDesc`]）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpotLightComponent {
-    /// 上游 `unbound-3d` 聚光灯描述。
     pub desc: SpotLightDesc,
-    /// 是否自动从实体的 `GlobalTransform` / `Transform` 同步世界位置与 `-Z` 照射方向。
     pub sync_transform: bool,
 }
 
@@ -352,7 +292,6 @@ impl Default for SpotLightComponent {
 }
 
 impl SpotLightComponent {
-    /// 直接包裹上游 [`SpotLightDesc`] 构造聚光灯组件。
     #[must_use]
     pub const fn new(desc: SpotLightDesc) -> Self {
         Self {
@@ -361,7 +300,6 @@ impl SpotLightComponent {
         }
     }
 
-    /// 按位置、方向、颜色、强度、半径与内外锥角构造聚光灯组件。
     #[must_use]
     pub const fn from_params(
         position: [f32; 3],
@@ -383,21 +321,18 @@ impl SpotLightComponent {
         ))
     }
 
-    /// 设置是否投射阴影。
     #[must_use]
     pub const fn with_cast_shadows(mut self, cast_shadows: bool) -> Self {
         self.desc.cast_shadows = cast_shadows;
         self
     }
 
-    /// 设置启用开关。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.desc.enabled = enabled;
         self
     }
 
-    /// 设置是否随实体 Transform 同步位置与方向。
     #[must_use]
     pub const fn with_sync_transform(mut self, sync: bool) -> Self {
         self.sync_transform = sync;
@@ -405,14 +340,10 @@ impl SpotLightComponent {
     }
 }
 
-/// 程序化大气天空盒薄 ECS 组件壳（直接复用上游 [`SkyAtmosphereConfig`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkyAtmosphereComponent {
-    /// 是否启用该程序化天空盒。
     pub enabled: bool,
-    /// 多天空盒实体并存时的挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
     pub priority: i32,
-    /// 上游 `unbound-3d` 程序化大气天空盒配置。
     pub config: SkyAtmosphereConfig,
 }
 
@@ -423,7 +354,6 @@ impl Default for SkyAtmosphereComponent {
 }
 
 impl SkyAtmosphereComponent {
-    /// 直接包裹上游 [`SkyAtmosphereConfig`] 构造天空盒组件。
     #[must_use]
     pub const fn new(config: SkyAtmosphereConfig) -> Self {
         Self {
@@ -433,32 +363,27 @@ impl SkyAtmosphereComponent {
         }
     }
 
-    /// 使用上游正午晴空预设构造天空盒组件。
     #[must_use]
     pub fn noon() -> Self {
         Self::new(SkyAtmosphereConfig::noon())
     }
 
-    /// 使用上游暖色黄昏预设构造天空盒组件。
     #[must_use]
     pub fn sunset() -> Self {
         Self::new(SkyAtmosphereConfig::sunset())
     }
 
-    /// 根据显式太阳方向构造程序化天空盒组件。
     #[must_use]
     pub fn from_sun_direction(sun_direction: [f32; 3]) -> Self {
         Self::new(SkyAtmosphereConfig::from_sun_direction(sun_direction))
     }
 
-    /// 设置启用开关。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 设置优先级。
     #[must_use]
     pub const fn with_priority(mut self, priority: i32) -> Self {
         self.priority = priority;
@@ -466,12 +391,9 @@ impl SkyAtmosphereComponent {
     }
 }
 
-/// HDR Bloom 与 ACES Tonemap 后处理薄 ECS 组件壳（直接复用上游 [`BloomTonemapConfig`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct BloomSettingsComponent {
-    /// 多后处理配置实体并存时的挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
     pub priority: i32,
-    /// 上游 `unbound-3d` Bloom/Tonemap 后处理配置。
     pub config: BloomTonemapConfig,
 }
 
@@ -482,7 +404,6 @@ impl Default for BloomSettingsComponent {
 }
 
 impl BloomSettingsComponent {
-    /// 直接包裹上游 [`BloomTonemapConfig`] 构造后处理组件。
     #[must_use]
     pub const fn new(config: BloomTonemapConfig) -> Self {
         Self {
@@ -491,7 +412,6 @@ impl BloomSettingsComponent {
         }
     }
 
-    /// 构造启用多级 Bloom 的后处理组件。
     #[must_use]
     pub fn with_bloom(threshold: f32, intensity: f32, exposure: f32) -> Self {
         Self::new(BloomTonemapConfig::with_bloom(
@@ -499,20 +419,17 @@ impl BloomSettingsComponent {
         ))
     }
 
-    /// 构造仅执行 Tonemap（关闭 Bloom）的后处理组件。
     #[must_use]
     pub fn tonemap_only(exposure: f32) -> Self {
         Self::new(BloomTonemapConfig::tonemap_only(exposure))
     }
 
-    /// 切换 Bloom 开关。
     #[must_use]
     pub const fn with_bloom_enabled(mut self, enabled: bool) -> Self {
         self.config.bloom_enabled = enabled;
         self
     }
 
-    /// 设置优先级。
     #[must_use]
     pub const fn with_priority(mut self, priority: i32) -> Self {
         self.priority = priority;
@@ -520,31 +437,20 @@ impl BloomSettingsComponent {
     }
 }
 
-/// 保留式 R1 光照、程序化天空盒与 Bloom 后处理增量同步快照（纯数据，零算法重复）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RetainedR1RenderState {
-    /// 按 `(priority desc, Entity asc)` 排序的保留方向光列表。
     pub directional_lights: Vec<DirectionalLightComponent>,
-    /// 主投射阴影方向光生效的上游 [`CsmShadowConfig`]。
     pub primary_csm: Option<CsmShadowConfig>,
-    /// 按 `Entity` 升序导出的保留点光源描述列表。
     pub point_lights: Vec<PointLightDesc>,
-    /// 按 `Entity` 升序导出的保留聚光灯描述列表。
     pub spot_lights: Vec<SpotLightDesc>,
-    /// 当前生效的上游 [`SkyAtmosphereConfig`]。
     pub sky_atmosphere: Option<SkyAtmosphereConfig>,
-    /// 当前生效的上游 [`BloomTonemapConfig`]。
     pub bloom_tonemap: Option<BloomTonemapConfig>,
-    /// 光照与 CSM 修订号。
     pub lighting_revision: u64,
-    /// 程序化天空盒修订号。
     pub sky_revision: u64,
-    /// Bloom 后处理修订号。
     pub bloom_revision: u64,
 }
 
 impl RetainedR1RenderState {
-    /// 判断是否完全不包含任何 R1 光照、天空盒或后处理状态。
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -556,10 +462,6 @@ impl RetainedR1RenderState {
             && self.bloom_tonemap.is_none()
     }
 
-    /// 将主方向光与可选曝光参数薄映射为上游 [`LightingConfig`] 供宿主视口同步。
-    ///
-    /// 方向约定与上游 `unbound-3d` 保持一致：`LightingConfig::key_light_direction` 指向光源，
-    /// 即 `-directional_light.direction`。
     #[must_use]
     pub fn derive_lighting_config(&self, base: LightingConfig) -> LightingConfig {
         let mut cfg = base;
@@ -585,20 +487,15 @@ impl RetainedR1RenderState {
     }
 }
 
-/// R2 GTAO 环境光遮蔽薄 ECS 组件壳（直接复用上游 [`GtaoConfig`]，零算法重复）。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GtaoSettingsComponent {
-    /// 多 GTAO 配置实体并存时的挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
     pub priority: i32,
-    /// 上游 `unbound-3d-core` GTAO 配置。
     pub config: GtaoConfig,
 }
 
-/// [`GtaoSettingsComponent`] 的简洁别名。
 pub type GtaoSettings = GtaoSettingsComponent;
 
 impl GtaoSettingsComponent {
-    /// 直接包裹上游 [`GtaoConfig`] 构造 GTAO 薄组件。
     #[must_use]
     pub const fn new(config: GtaoConfig) -> Self {
         Self {
@@ -607,7 +504,6 @@ impl GtaoSettingsComponent {
         }
     }
 
-    /// 构造默认启用的 GTAO 薄组件。
     #[must_use]
     pub fn enabled() -> Self {
         Self::new(GtaoConfig {
@@ -616,7 +512,6 @@ impl GtaoSettingsComponent {
         })
     }
 
-    /// 构造关闭态 GTAO 薄组件。
     #[must_use]
     pub fn disabled() -> Self {
         Self::new(GtaoConfig {
@@ -625,21 +520,18 @@ impl GtaoSettingsComponent {
         })
     }
 
-    /// 切换 GTAO 开关。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.config.enabled = enabled;
         self
     }
 
-    /// 设置 GTAO 作用的 64 位 [`RenderLayerMask`]。
     #[must_use]
     pub const fn with_layer_mask(mut self, layer_mask: RenderLayerMask) -> Self {
         self.config.layer_mask = layer_mask;
         self
     }
 
-    /// 设置多配置挑选优先级。
     #[must_use]
     pub const fn with_priority(mut self, priority: i32) -> Self {
         self.priority = priority;
@@ -647,20 +539,15 @@ impl GtaoSettingsComponent {
     }
 }
 
-/// R2 指数高度雾薄 ECS 组件壳（直接复用上游 [`HeightFogConfig`]，零算法重复）。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HeightFogSettingsComponent {
-    /// 多高度雾配置实体并存时的挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
     pub priority: i32,
-    /// 上游 `unbound-3d-core` 高度雾配置。
     pub config: HeightFogConfig,
 }
 
-/// [`HeightFogSettingsComponent`] 的简洁别名。
 pub type HeightFogSettings = HeightFogSettingsComponent;
 
 impl HeightFogSettingsComponent {
-    /// 直接包裹上游 [`HeightFogConfig`] 构造高度雾薄组件。
     #[must_use]
     pub const fn new(config: HeightFogConfig) -> Self {
         Self {
@@ -669,7 +556,6 @@ impl HeightFogSettingsComponent {
         }
     }
 
-    /// 构造默认启用的高度雾薄组件。
     #[must_use]
     pub fn enabled() -> Self {
         Self::new(HeightFogConfig {
@@ -678,7 +564,6 @@ impl HeightFogSettingsComponent {
         })
     }
 
-    /// 构造关闭态高度雾薄组件。
     #[must_use]
     pub fn disabled() -> Self {
         Self::new(HeightFogConfig {
@@ -687,21 +572,18 @@ impl HeightFogSettingsComponent {
         })
     }
 
-    /// 切换高度雾开关。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.config.enabled = enabled;
         self
     }
 
-    /// 设置高度雾作用的 64 位 [`RenderLayerMask`]。
     #[must_use]
     pub const fn with_layer_mask(mut self, layer_mask: RenderLayerMask) -> Self {
         self.config.layer_mask = layer_mask;
         self
     }
 
-    /// 设置多配置挑选优先级。
     #[must_use]
     pub const fn with_priority(mut self, priority: i32) -> Self {
         self.priority = priority;
@@ -709,20 +591,15 @@ impl HeightFogSettingsComponent {
     }
 }
 
-/// R2 屏幕空间抗锯齿（FXAA/SMAA）薄 ECS 组件壳（直接复用上游 [`AntiAliasingConfig`]，零算法重复）。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AntiAliasingSettingsComponent {
-    /// 多抗锯齿配置实体并存时的挑选优先级（越大越优先，同优先级按 `Entity` 升序）。
     pub priority: i32,
-    /// 上游 `unbound-3d-core` 抗锯齿配置。
     pub config: AntiAliasingConfig,
 }
 
-/// [`AntiAliasingSettingsComponent`] 的简洁别名。
 pub type AntiAliasingSettings = AntiAliasingSettingsComponent;
 
 impl AntiAliasingSettingsComponent {
-    /// 直接包裹上游 [`AntiAliasingConfig`] 构造抗锯齿薄组件。
     #[must_use]
     pub const fn new(config: AntiAliasingConfig) -> Self {
         Self {
@@ -731,7 +608,6 @@ impl AntiAliasingSettingsComponent {
         }
     }
 
-    /// 构造关闭抗锯齿的薄组件。
     #[must_use]
     pub fn off() -> Self {
         Self::new(AntiAliasingConfig {
@@ -740,7 +616,6 @@ impl AntiAliasingSettingsComponent {
         })
     }
 
-    /// 构造 FXAA 模式薄组件。
     #[must_use]
     pub fn fxaa() -> Self {
         Self::new(AntiAliasingConfig {
@@ -749,7 +624,6 @@ impl AntiAliasingSettingsComponent {
         })
     }
 
-    /// 构造 SMAA 模式薄组件。
     #[must_use]
     pub fn smaa() -> Self {
         Self::new(AntiAliasingConfig {
@@ -758,14 +632,12 @@ impl AntiAliasingSettingsComponent {
         })
     }
 
-    /// 切换抗锯齿模式。
     #[must_use]
     pub const fn with_mode(mut self, mode: AntiAliasingMode) -> Self {
         self.config.mode = mode;
         self
     }
 
-    /// 设置多配置挑选优先级。
     #[must_use]
     pub const fn with_priority(mut self, priority: i32) -> Self {
         self.priority = priority;
@@ -773,24 +645,15 @@ impl AntiAliasingSettingsComponent {
     }
 }
 
-/// 保留式 R2 质感配置（GTAO、高度雾、抗锯齿）与 64 位主相机渲染层掩码增量同步快照（纯数据，零算法重复）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RetainedR2RenderState {
-    /// 当前生效的上游 [`GtaoConfig`]。
     pub gtao: Option<GtaoConfig>,
-    /// 当前生效的上游 [`HeightFogConfig`]。
     pub height_fog: Option<HeightFogConfig>,
-    /// 当前生效的上游 [`AntiAliasingConfig`]。
     pub anti_aliasing: Option<AntiAliasingConfig>,
-    /// 当前主相机透传的 64 位 [`RenderLayerMask`]。
     pub camera_layer_mask: RenderLayerMask,
-    /// GTAO 配置修订号。
     pub gtao_revision: u64,
-    /// 高度雾配置修订号。
     pub height_fog_revision: u64,
-    /// 抗锯齿配置修订号。
     pub anti_aliasing_revision: u64,
-    /// 主相机 64 位层掩码修订号。
     pub camera_layer_mask_revision: u64,
 }
 
@@ -810,7 +673,6 @@ impl Default for RetainedR2RenderState {
 }
 
 impl RetainedR2RenderState {
-    /// 判断是否未同步任何 R2 渲染配置且主相机层掩码处于默认态。
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -821,10 +683,6 @@ impl RetainedR2RenderState {
     }
 }
 
-/// 全局 SSBO 48B [`Mat3x4`] 骨骼矩阵池资源（存放于 `unbound-engine-core::Resources`）。
-///
-/// 多个实例化角色可共享同一段骨骼偏移以实现大群共享动画矩阵池，
-/// 仅在 `revision` 递增时向 [`Viewport3DHostController`] 推送更新。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkinMatrixPalette {
     matrices: Vec<Mat3x4>,
@@ -832,7 +690,6 @@ pub struct SkinMatrixPalette {
 }
 
 impl SkinMatrixPalette {
-    /// 创建空骨骼矩阵池。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -841,35 +698,30 @@ impl SkinMatrixPalette {
         }
     }
 
-    /// 返回当前修订号。
     #[inline]
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// 返回只读骨骼矩阵切片。
     #[inline]
     #[must_use]
     pub fn matrices(&self) -> &[Mat3x4] {
         &self.matrices
     }
 
-    /// 返回矩阵数量。
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
         self.matrices.len()
     }
 
-    /// 判断矩阵池是否为空。
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.matrices.is_empty()
     }
 
-    /// 清空矩阵池并在非空时递增修订号。
     pub fn clear(&mut self) {
         if !self.matrices.is_empty() {
             self.matrices.clear();
@@ -877,19 +729,16 @@ impl SkinMatrixPalette {
         }
     }
 
-    /// PIE 退出或场景重建时彻底清空骨骼矩阵池并归零修订号（零残留）。
     pub fn reset_for_pie(&mut self) {
         self.matrices.clear();
         self.revision = 0;
     }
 
-    /// 整体替换骨骼矩阵池并递增修订号。
     pub fn set_matrices(&mut self, matrices: Vec<Mat3x4>) {
         self.matrices = matrices;
         self.revision = self.revision.wrapping_add(1);
     }
 
-    /// 追加一组骨骼矩阵并返回其在池中的起始偏移索引（`u32`）。
     pub fn push_palette(&mut self, joints: &[Mat3x4]) -> u32 {
         let offset = self.matrices.len() as u32;
         self.matrices.extend_from_slice(joints);
@@ -898,48 +747,27 @@ impl SkinMatrixPalette {
     }
 }
 
-/// 单帧 `RenderExtract` 保留式增量同步统计（纯数据，无头确定性可断言）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenderExtractStats {
-    /// 累计执行的 `RenderExtract` 帧计数。
     pub frame_index: u64,
-    /// 本帧从 `DirtySet` 取出并检查的脏实体总数。
     pub dirty_entities_considered: usize,
-    /// 本帧实际发生新增、更新或移除的保留实例总数（静态未脏实体不计入）。
     pub synced_entities: usize,
-    /// 本帧新增进入保留表的实例数。
     pub inserted_instances: usize,
-    /// 本帧原地增量更新的实例数。
     pub updated_instances: usize,
-    /// 本帧因实体销毁或卸载 `RenderMesh` 而移除的实例数。
     pub removed_instances: usize,
-    /// 本帧应用了 `PreviousTransform` 与 `alpha` 插值的脏实体数。
     pub interpolated_entities: usize,
-    /// 当前保留表持有的总实例数（含隐藏实例）。
     pub retained_total_instances: usize,
-    /// 经过粗粒度层掩码、分组与标志过滤后处于可见态的实例数。
     pub visible_submitted_instances: usize,
-    /// 当前可见实例覆盖的独立 [`MeshId`] 批次数。
     pub active_mesh_batches: usize,
-    /// 本帧是否因全局 [`VisibilityPolicy`] 修订号变化触发了粗粒度显隐重算。
     pub policy_resync_triggered: bool,
-    /// 本帧是否向 [`Viewport3DHostController`] 推送了新的实例列表。
     pub host_instances_pushed: bool,
-    /// 本帧增量同步的 R1 光源实体变更次数（方向光/点光/聚光的新增、更新或移除）。
     pub r1_lighting_synced: usize,
-    /// 本帧增量同步的 R1 程序化天空盒实体变更次数。
     pub r1_sky_synced: usize,
-    /// 本帧增量同步的 R1 Bloom/Tonemap 后处理实体变更次数。
     pub r1_bloom_synced: usize,
-    /// 本帧是否向宿主视口桥接推送了 R1 光照/天空盒/后处理增量更新。
     pub host_r1_pushed: bool,
-    /// 本帧增量同步的 R2 GTAO 实体变更次数。
     pub r2_gtao_synced: usize,
-    /// 本帧增量同步的 R2 高度雾实体变更次数。
     pub r2_height_fog_synced: usize,
-    /// 本帧增量同步的 R2 抗锯齿实体变更次数。
     pub r2_anti_aliasing_synced: usize,
-    /// 本帧是否向宿主视口桥接推送了 R2 质感配置或 64 位层掩码增量更新。
     pub host_r2_pushed: bool,
 }
 
@@ -984,10 +812,6 @@ struct RetainedPieSnapshot {
     last_stats: RenderExtractStats,
 }
 
-/// 基于 `DirtySet` 的保留式 ECS -> `unbound-3d` 实例增量同步世界。
-///
-/// 内部使用 `BTreeMap<Entity, RetainedEntry>` 按实体位序确定性保留实例状态，
-/// 仅在实体进入 `DirtyDomain::Transform` 或 `DirtyDomain::Render` 时执行 O(1) 单实体组件读取与更新。
 #[derive(Debug)]
 pub struct RetainedRenderWorld {
     entries: BTreeMap<Entity, RetainedEntry>,
@@ -1022,7 +846,6 @@ pub struct RetainedRenderWorld {
 
 impl Clone for RetainedRenderWorld {
     fn clone(&self) -> Self {
-        // 克隆运行态数据时不携带内部 PIE 快照，避免外层容器快照嵌套冗余内存。
         Self {
             entries: self.entries.clone(),
             directional_lights: self.directional_lights.clone(),
@@ -1063,7 +886,6 @@ impl Default for RetainedRenderWorld {
 }
 
 impl RetainedRenderWorld {
-    /// 创建空的保留式渲染同步世界。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -1119,84 +941,72 @@ impl RetainedRenderWorld {
         }
     }
 
-    /// 返回保留表当前持有的实例总数。
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 判断保留表是否为空。
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// 返回当前实例列表修订号。
     #[inline]
     #[must_use]
     pub const fn instances_revision(&self) -> u64 {
         self.instances_revision
     }
 
-    /// 返回当前 R1 光照与 CSM 修订号。
     #[inline]
     #[must_use]
     pub const fn lighting_revision(&self) -> u64 {
         self.lighting_revision
     }
 
-    /// 返回当前 R1 程序化天空盒修订号。
     #[inline]
     #[must_use]
     pub const fn sky_revision(&self) -> u64 {
         self.sky_revision
     }
 
-    /// 返回当前 R1 Bloom/Tonemap 后处理修订号。
     #[inline]
     #[must_use]
     pub const fn bloom_revision(&self) -> u64 {
         self.bloom_revision
     }
 
-    /// 返回当前 R2 GTAO 配置修订号。
     #[inline]
     #[must_use]
     pub const fn gtao_revision(&self) -> u64 {
         self.gtao_revision
     }
 
-    /// 返回当前 R2 高度雾配置修订号。
     #[inline]
     #[must_use]
     pub const fn height_fog_revision(&self) -> u64 {
         self.height_fog_revision
     }
 
-    /// 返回当前 R2 抗锯齿配置修订号。
     #[inline]
     #[must_use]
     pub const fn anti_aliasing_revision(&self) -> u64 {
         self.anti_aliasing_revision
     }
 
-    /// 返回当前主相机 64 位 [`RenderLayerMask`] 修订号。
     #[inline]
     #[must_use]
     pub const fn camera_layer_mask_revision(&self) -> u64 {
         self.camera_layer_mask_revision
     }
 
-    /// 返回当前同步的主相机 64 位 [`RenderLayerMask`]。
     #[inline]
     #[must_use]
     pub const fn camera_layer_mask(&self) -> RenderLayerMask {
         self.camera_layer_mask
     }
 
-    /// 增量同步主相机 64 位 [`RenderLayerMask`]；仅在掩码值变化时递增修订号并返回 `true`。
     pub fn sync_primary_camera_layer_mask(&mut self, mask: RenderLayerMask) -> bool {
         if self.camera_layer_mask != mask {
             self.camera_layer_mask = mask;
@@ -1207,7 +1017,6 @@ impl RetainedRenderWorld {
         }
     }
 
-    /// 判断保留式 R2 配置（GTAO、高度雾、抗锯齿与主相机层掩码）是否全部为空/默认态。
     #[inline]
     #[must_use]
     pub fn is_r2_empty(&self) -> bool {
@@ -1217,28 +1026,24 @@ impl RetainedRenderWorld {
             && self.camera_layer_mask == RenderLayerMask::DEFAULT
     }
 
-    /// 返回当前保留的 R1 方向光数量。
     #[inline]
     #[must_use]
     pub fn directional_light_count(&self) -> usize {
         self.directional_lights.len()
     }
 
-    /// 返回当前保留的 R1 点光源数量。
     #[inline]
     #[must_use]
     pub fn point_light_count(&self) -> usize {
         self.point_lights.len()
     }
 
-    /// 返回当前保留的 R1 聚光灯数量。
     #[inline]
     #[must_use]
     pub fn spot_light_count(&self) -> usize {
         self.spot_lights.len()
     }
 
-    /// 判断保留式 R1 光照、天空盒与 Bloom 状态是否全部为空。
     #[inline]
     #[must_use]
     pub fn is_r1_empty(&self) -> bool {
@@ -1249,14 +1054,12 @@ impl RetainedRenderWorld {
             && self.bloom_settings.is_empty()
     }
 
-    /// 返回最近一帧 `RenderExtract` 统计快照。
     #[inline]
     #[must_use]
     pub const fn last_stats(&self) -> &RenderExtractStats {
         &self.last_stats
     }
 
-    /// 按确定性优先级返回当前主投射阴影方向光生效的上游 [`CsmShadowConfig`]。
     #[must_use]
     pub fn active_primary_csm(&self) -> Option<CsmShadowConfig> {
         let mut sorted: Vec<(Entity, &DirectionalLightComponent)> = self
@@ -1271,7 +1074,6 @@ impl RetainedRenderWorld {
             .find_map(|(_, light)| light.csm_config.clone())
     }
 
-    /// 按确定性优先级返回当前生效的上游 [`SkyAtmosphereConfig`]。
     #[must_use]
     pub fn active_sky_atmosphere(&self) -> Option<&SkyAtmosphereConfig> {
         self.sky_atmospheres
@@ -1281,7 +1083,6 @@ impl RetainedRenderWorld {
             .map(|(_, sky)| &sky.config)
     }
 
-    /// 按确定性优先级返回当前生效的上游 [`BloomTonemapConfig`]。
     #[must_use]
     pub fn active_bloom_tonemap(&self) -> Option<&BloomTonemapConfig> {
         self.bloom_settings
@@ -1290,19 +1091,16 @@ impl RetainedRenderWorld {
             .map(|(_, bloom)| &bloom.config)
     }
 
-    /// 按确定性 `Entity` 升序导出保留的点光源描述切片副本。
     #[must_use]
     pub fn point_lights_snapshot(&self) -> Vec<PointLightDesc> {
         self.point_lights.values().copied().collect()
     }
 
-    /// 按确定性 `Entity` 升序导出保留的聚光灯描述切片副本。
     #[must_use]
     pub fn spot_lights_snapshot(&self) -> Vec<SpotLightDesc> {
         self.spot_lights.values().copied().collect()
     }
 
-    /// 导出当前帧确定性的 R1 光照、程序化天空盒与 Bloom 后处理汇总快照。
     #[must_use]
     pub fn r1_render_state(&self) -> RetainedR1RenderState {
         let mut dir_entries: Vec<(Entity, &DirectionalLightComponent)> = self
@@ -1326,12 +1124,10 @@ impl RetainedRenderWorld {
         }
     }
 
-    /// 内部标记最近一帧是否已通过宿主桥接推送 R1 增量状态。
     pub(crate) fn set_host_r1_pushed(&mut self, pushed: bool) {
         self.last_stats.host_r1_pushed = pushed;
     }
 
-    /// 按确定性优先级返回当前生效的上游 [`GtaoConfig`]。
     #[must_use]
     pub fn active_gtao(&self) -> Option<&GtaoConfig> {
         self.gtao_settings
@@ -1340,7 +1136,6 @@ impl RetainedRenderWorld {
             .map(|(_, gtao)| &gtao.config)
     }
 
-    /// 按确定性优先级返回当前生效的上游 [`HeightFogConfig`]。
     #[must_use]
     pub fn active_height_fog(&self) -> Option<&HeightFogConfig> {
         self.height_fog_settings
@@ -1349,7 +1144,6 @@ impl RetainedRenderWorld {
             .map(|(_, fog)| &fog.config)
     }
 
-    /// 按确定性优先级返回当前生效的上游 [`AntiAliasingConfig`]。
     #[must_use]
     pub fn active_anti_aliasing(&self) -> Option<&AntiAliasingConfig> {
         self.anti_aliasing_settings
@@ -1358,7 +1152,6 @@ impl RetainedRenderWorld {
             .map(|(_, aa)| &aa.config)
     }
 
-    /// 导出当前帧确定性的 R2 质感配置与 64 位主相机渲染层掩码汇总快照。
     #[must_use]
     pub fn r2_render_state(&self) -> RetainedR2RenderState {
         RetainedR2RenderState {
@@ -1373,12 +1166,10 @@ impl RetainedRenderWorld {
         }
     }
 
-    /// 内部标记最近一帧是否已通过宿主桥接推送 R2 增量状态。
     pub(crate) fn set_host_r2_pushed(&mut self, pushed: bool) {
         self.last_stats.host_r2_pushed = pushed;
     }
 
-    /// 查询指定实体当前透传的上游半透明折射材质参数。
     #[must_use]
     pub fn transparent_material_params_of(
         &self,
@@ -1389,7 +1180,6 @@ impl RetainedRenderWorld {
             .map(|entry| entry.refraction_params)
     }
 
-    /// 判断当前保留可见实例中是否存在 `RenderPassBucket::Transparent` 实体。
     #[must_use]
     pub fn has_transparent_instances(&self) -> bool {
         self.entries.values().any(|entry| {
@@ -1397,7 +1187,6 @@ impl RetainedRenderWorld {
         })
     }
 
-    /// 统计当前保留可见实例中处于 `RenderPassBucket::Transparent` 分桶的数量。
     #[must_use]
     pub fn transparent_instance_count(&self) -> usize {
         self.entries
@@ -1409,13 +1198,11 @@ impl RetainedRenderWorld {
             .count()
     }
 
-    /// 查询指定实体当前保留的 [`SceneInstance`] 只读引用。
     #[must_use]
     pub fn instance_of(&self, entity: Entity) -> Option<&SceneInstance> {
         self.entries.get(&entity).map(|entry| &entry.instance)
     }
 
-    /// 查询指定实体当前同步的 64 位 [`RenderLayerMask`]。
     #[must_use]
     pub fn layer_mask_of(&self, entity: Entity) -> Option<RenderLayerMask> {
         self.entries
@@ -1423,7 +1210,6 @@ impl RetainedRenderWorld {
             .map(|entry| entry.instance.layer_mask)
     }
 
-    /// 查询指定实体当前同步的通用 [`MaterialHandle`]。
     #[must_use]
     pub fn material_handle_of(&self, entity: Entity) -> Option<MaterialHandle> {
         self.entries
@@ -1431,13 +1217,11 @@ impl RetainedRenderWorld {
             .map(|entry| entry.instance.material_handle)
     }
 
-    /// 按确定性 `Entity` 升序导出全部保留的 [`SceneInstance`]（含显隐位）。
     #[must_use]
     pub fn snapshot_instances(&self) -> Vec<SceneInstance> {
         self.entries.values().map(|entry| entry.instance).collect()
     }
 
-    /// 按确定性 `Entity` 升序仅导出当前粗粒度可见的 [`SceneInstance`]。
     #[must_use]
     pub fn visible_instances(&self) -> Vec<SceneInstance> {
         self.entries
@@ -1447,7 +1231,6 @@ impl RetainedRenderWorld {
             .collect()
     }
 
-    /// 按确定性 `Entity` 升序导出可见且与指定 64 位 [`RenderLayerMask`] 相交的 [`SceneInstance`]。
     #[must_use]
     pub fn visible_instances_in_layer(&self, mask: RenderLayerMask) -> Vec<SceneInstance> {
         self.entries
@@ -1457,10 +1240,6 @@ impl RetainedRenderWorld {
             .collect()
     }
 
-    /// 计算保留式渲染世界的 32 字节确定性 `BLAKE3` 状态哈希。
-    ///
-    /// 严格按 `Entity` 升序覆盖每个保留实例的网格、变换、材质调制、64 位 [`RenderLayerMask`]、
-    /// 通用 [`MaterialHandle`]、阴影/显隐状态与蒙皮参数，供 `LayeredWorldHash` 与 PIE 零残留校验消费。
     #[must_use]
     pub fn state_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -1577,7 +1356,6 @@ impl RetainedRenderWorld {
         hasher.finalize()
     }
 
-    /// 清空保留表并递增修订号。
     pub fn clear(&mut self) {
         if !self.entries.is_empty() {
             self.entries.clear();
@@ -1618,7 +1396,6 @@ impl RetainedRenderWorld {
         }
     }
 
-    /// PIE 退出或场景重建时彻底清空保留表、R1/R2 渲染配置、实例计数与同步游标（零残留）。
     pub fn reset_for_pie(&mut self) {
         self.entries.clear();
         self.directional_lights.clear();
@@ -1649,7 +1426,6 @@ impl RetainedRenderWorld {
         self.last_stats = RenderExtractStats::default();
     }
 
-    /// PIE 退出时同步清空本地保留表与宿主视口控制器的实例、骨骼池、光照及相机状态。
     pub fn reset_for_pie_with_host(&mut self, controller: &Viewport3DHostController) {
         self.reset_for_pie();
         controller.clear_instances();
@@ -1658,11 +1434,6 @@ impl RetainedRenderWorld {
         controller.set_lighting(LightingConfig::default());
     }
 
-    /// 消费 `DirtySet` 中的 `Transform` 与 `Render` 脏域，按需增量同步至保留表。
-    ///
-    /// - 仅遍历脏集合中的实体，绝不扫描全量静态实体；
-    /// - 对已销毁或移除 `RenderMesh` 的脏实体自动执行保留表剔除；
-    /// - 当全局 [`VisibilityPolicy`] 修订号变化时，仅更新策略影响的可见性位。
     pub fn extract_dirty(
         &mut self,
         world: &World,
@@ -1769,7 +1540,6 @@ impl RetainedRenderWorld {
                     .get::<RenderSkinning>(entity)
                     .map(|r| *r)
                     .unwrap_or_default();
-                // 优先使用实体显式挂载的 64 位 RenderLayerMask；未挂载时由 RenderVisibility::layers 无损升宽。
                 let layer_mask = world
                     .get::<RenderLayerMask>(entity)
                     .map(|r| *r)
@@ -1782,7 +1552,6 @@ impl RetainedRenderWorld {
                 let local_visible = vis.visible && flag_visible;
                 let effective_visible = policy.evaluate(local_visible, vis.layers, vis.group_id);
 
-                // 首帧写入时 prev_model_matrix 等于当前矩阵以防 Motion Vectors 飞线；后续更新沿用上一帧矩阵。
                 let (instance_id, is_insert, prev_model_matrix) =
                     if let Some(existing) = self.entries.get(&entity) {
                         (existing.instance_id, false, existing.instance.model_matrix)
@@ -1833,7 +1602,6 @@ impl RetainedRenderWorld {
                 mutated_instances = true;
             }
 
-            // R1 方向光 + CSM 阴影配置增量同步（薄 ECS 壳直接透传上游 CsmShadowConfig）。
             if let Ok(dir_ref) = world.get::<DirectionalLightComponent>(entity) {
                 let mut resolved = (*dir_ref).clone();
                 drop(dir_ref);
@@ -1856,7 +1624,6 @@ impl RetainedRenderWorld {
                 mutated_lighting = true;
             }
 
-            // R1 点光源增量同步（直接复用上游 PointLightDesc）。
             if let Ok(point_ref) = world.get::<PointLightComponent>(entity) {
                 let comp = *point_ref;
                 drop(point_ref);
@@ -1874,7 +1641,6 @@ impl RetainedRenderWorld {
                 mutated_lighting = true;
             }
 
-            // R1 聚光灯增量同步（直接复用上游 SpotLightDesc）。
             if let Ok(spot_ref) = world.get::<SpotLightComponent>(entity) {
                 let comp = *spot_ref;
                 drop(spot_ref);
@@ -1896,7 +1662,6 @@ impl RetainedRenderWorld {
                 mutated_lighting = true;
             }
 
-            // R1 程序化天空盒增量同步（直接复用上游 SkyAtmosphereConfig）。
             if let Ok(sky_ref) = world.get::<SkyAtmosphereComponent>(entity) {
                 let comp = (*sky_ref).clone();
                 drop(sky_ref);
@@ -1910,7 +1675,6 @@ impl RetainedRenderWorld {
                 mutated_sky = true;
             }
 
-            // R1 Bloom/Tonemap 后处理增量同步（直接复用上游 BloomTonemapConfig）。
             if let Ok(bloom_ref) = world.get::<BloomSettingsComponent>(entity) {
                 let comp = (*bloom_ref).clone();
                 drop(bloom_ref);
@@ -1924,7 +1688,6 @@ impl RetainedRenderWorld {
                 mutated_bloom = true;
             }
 
-            // R2 GTAO 环境光遮蔽增量同步（薄 ECS 壳直接透传上游 GtaoConfig，经 sanitized 消毒）。
             if let Ok(gtao_ref) = world.get::<GtaoSettingsComponent>(entity) {
                 let mut comp = *gtao_ref;
                 drop(gtao_ref);
@@ -1939,7 +1702,6 @@ impl RetainedRenderWorld {
                 mutated_gtao = true;
             }
 
-            // R2 指数高度雾增量同步（薄 ECS 壳直接透传上游 HeightFogConfig，经 sanitized 消毒）。
             if let Ok(fog_ref) = world.get::<HeightFogSettingsComponent>(entity) {
                 let mut comp = *fog_ref;
                 drop(fog_ref);
@@ -1954,7 +1716,6 @@ impl RetainedRenderWorld {
                 mutated_height_fog = true;
             }
 
-            // R2 屏幕空间抗锯齿增量同步（薄 ECS 壳直接透传上游 AntiAliasingConfig，经 sanitized 消毒）。
             if let Ok(aa_ref) = world.get::<AntiAliasingSettingsComponent>(entity) {
                 let mut comp = *aa_ref;
                 drop(aa_ref);
@@ -2020,9 +1781,6 @@ impl RetainedRenderWorld {
         stats
     }
 
-    /// 仅在实例或骨骼池修订号变化时，将保留态增量同步至 [`Viewport3DHostController`]。
-    ///
-    /// 返回 `true` 表示本帧向宿主控制器推送了更新。
     pub fn sync_to_host(
         &mut self,
         controller: &Viewport3DHostController,
@@ -2365,7 +2123,6 @@ fn resolve_entity_model_matrix(
     let local = world.get::<Transform>(entity).ok().map(|t| *t);
     let prev = world.get::<PreviousTransform>(entity).ok().map(|p| p.0);
 
-    // 根实体持有 `PreviousTransform` 时，按渲染插值因子 `alpha` 平滑过渡消除高刷抖动。
     if !has_parent
         && let Some(prev_t) = prev
         && let Some(cur_t) = local.or_else(|| global.map(|g| g.to_transform()))

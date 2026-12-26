@@ -1,5 +1,3 @@
-//! Consolidated headless integration tests for `unbound-engine-input`.
-
 mod accessibility_replay_codec;
 mod chord_rebind_focus;
 mod macro_and_conflict_matrix;
@@ -46,7 +44,6 @@ impl HeadlessSimState {
         self.vel = move_dir * speed;
         if snap.just_pressed(jump_id) {
             self.jumps = self.jumps.saturating_add(1);
-            // Deterministic perturbation driven by seeded RNG to verify seed + input lockstep.
             let jitter = (self.rng.next_u64() % 100) as f32 * 0.001;
             self.vel.y += 1.0 + jitter;
         }
@@ -115,7 +112,6 @@ fn sparse_replay_roundtrip_and_dual_headless_run_bit_exact() {
     );
     let mut recorder = ReplayRecorder::new(header);
 
-    // Record 240 ticks with sparse input changes (most ticks have no changes).
     for tick in 0..total_ticks {
         live.begin_frame();
         match tick {
@@ -206,7 +202,6 @@ fn sparse_replay_roundtrip_and_dual_headless_run_bit_exact() {
     let final_recorded_hash = sim_record.world_hash();
     let replay = recorder.finish(total_ticks - 1, final_recorded_hash);
 
-    // Verify sparsity: far fewer delta frames than total_ticks (240).
     assert!(
         replay.frames.len() < 20,
         "expected sparse replay frames, got {}",
@@ -214,12 +209,10 @@ fn sparse_replay_roundtrip_and_dual_headless_run_bit_exact() {
     );
     assert_eq!(replay.checkpoints.len(), 4);
 
-    // Binary serialize & deserialize roundtrip.
     let bytes = replay.to_bytes();
     let decoded = ReplayFile::from_bytes(&bytes);
     assert_eq!(decoded, Ok(replay.clone()));
 
-    // Tampering with a single byte must trigger ChecksumMismatch.
     let mut corrupted = bytes.clone();
     corrupted[12] ^= 0xFF;
     assert!(matches!(
@@ -227,7 +220,6 @@ fn sparse_replay_roundtrip_and_dual_headless_run_bit_exact() {
         Err(InputError::ChecksumMismatch { .. })
     ));
 
-    // Drive TWO independent headless simulations from the deserialized `.replay` file.
     let run_replay = |file: ReplayFile| -> (Vec<u64>, u64) {
         let mut player = ReplayPlayer::new(file);
         let mut sim = HeadlessSimState::new(player.header().seed);
@@ -265,8 +257,6 @@ fn engine_app_plugin_multi_fixed_step_and_pie_reset() {
     let mut app = EngineApp::with_clock(FixedTimestepClock::new(1.0 / 60.0, 0.1));
     app.add_plugin(InputPlugin::with_runtime(runtime));
 
-    // Feed a single jump press + diagonal WASD via NullGamepadBackend + keyboard before a slow frame
-    // that triggers 3 FixedUpdate catch-up ticks (50ms / 16.67ms = 3 ticks).
     let mut pad = NullGamepadBackend::new();
     pad.inject_event(RawInputEvent::GamepadButton {
         id: GamepadId(0),
@@ -292,16 +282,12 @@ fn engine_app_plugin_multi_fixed_step_and_pie_reset() {
 
     if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
         assert_eq!(input.pending_queue_len(), 0);
-        // On tick 2 (3rd catch-up tick), jump is still held, but just_pressed was ONLY on tick 0.
         assert!(input.current_snapshot.is_pressed(jump_id));
         assert!(!input.current_snapshot.just_pressed(jump_id));
-        // ActionBuffer captured tick 0's jump press and can consume it within a 5-tick window.
         assert!(input.buffer.consume(jump_id, 2, 5));
-        // Diagonal W+D movement is normalized to unit length.
         let mv = input.current_snapshot.axis_2d(move_id);
         assert!((mv.length() - 1.0).abs() < 1e-5);
 
-        // PIE reset clears queue, buffer, and swallowed state deterministically.
         input.reset_pie_state();
         assert_eq!(input.pending_queue_len(), 0);
         assert!(input.buffer.is_empty());
@@ -406,7 +392,6 @@ fn layered_replay_checkpoint_roundtrip_and_v1_backward_compat() {
         }
     }
 
-    // Tampered world_hash inside LayeredWorldHash must be rejected by recorder.
     let mut tampered = last_layered;
     tampered.world_hash[0] ^= 0x01;
     assert!(matches!(
@@ -422,12 +407,10 @@ fn layered_replay_checkpoint_roundtrip_and_v1_backward_compat() {
     assert_eq!(replay.final_layered_hash, Some(last_layered));
     assert_eq!(replay.checkpoints.len(), 4);
 
-    // Binary v2 roundtrip must preserve all 6-layer hashes bit-for-bit.
     let bytes = replay.to_bytes();
     let decoded = ReplayFile::from_bytes(&bytes);
     assert_eq!(decoded, Ok(replay.clone()));
 
-    // Verify replaying reproduces every layered checkpoint and final hash.
     let mut player = ReplayPlayer::new(replay);
     let mut sim_replay = HeadlessSimState::new(player.header().seed);
     let mut final_actual = initial_layered;
@@ -445,7 +428,6 @@ fn layered_replay_checkpoint_roundtrip_and_v1_backward_compat() {
     }
     assert_eq!(player.verify_final_layered(&final_actual), Ok(()));
 
-    // Verify legacy v1 binary format remains decodable and roundtrips cleanly.
     let mut legacy_header = ReplayHeader::new(seed, "0.1.0", "legacy_map", 60, 0x1234, 60);
     legacy_header.format_version = REPLAY_FORMAT_VERSION_V1;
     let mut legacy_rec = ReplayRecorder::new(legacy_header);
@@ -517,7 +499,6 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
         )
         .unwrap_or_else(|err| panic!("finish_layered failed: {err}"));
 
-    // Run a second simulation injecting a 1e-4 Physics-only perturbation starting at tick 143.
     let mut player = ReplayPlayer::new(replay.clone());
     let mut tracker = ReplayDivergenceTracker::from_replay(&replay)
         .unwrap_or_else(|err| panic!("tracker init failed: {err}"));
@@ -567,7 +548,6 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
         }
     }
 
-    // Sequence-level localization primitive returns the exact same [119, 179] Physics bracket.
     let seq_bracket = replay
         .locate_divergence_against(&actual_checkpoints)
         .unwrap_or_else(|err| panic!("locate_divergence_against failed: {err}"))
@@ -580,7 +560,6 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
     assert_eq!(seq_bracket.layer_diffs.len(), 1);
     assert_eq!(seq_bracket.layer_diffs[0].layer, HashLayer::Physics);
 
-    // Binary search inside [lo_tick, hi_tick] pinpoints exact tick 143 in O(log N) probes.
     let mut probe_count = 0usize;
     let exact = bisect_divergent_tick(seq_bracket.lo_tick, seq_bracket.hi_tick, |t| {
         probe_count += 1;
@@ -598,7 +577,6 @@ fn single_layer_perturbation_locates_exact_divergence_bracket_and_tick() {
         "binary search over 60 ticks should take <= 7 probes, took {probe_count}"
     );
 
-    // Multi-layer perturbation before the first checkpoint reports lo_tick == 0 and canonical order.
     let mut early_cps = replay.checkpoints.clone();
     let perturbed_early =
         make_layered_hash_for_tick(59, &sim_ref, &ActionSnapshot::default(), 0.0, 77, 99);
@@ -658,7 +636,6 @@ fn pie_participant_zero_leak_normal_and_panic_rollback() {
             pressed: true,
         });
         let _ = rt.step_fixed_tick(10, true);
-        // Leave trailing unconsumed events in PendingInputQueue and buffered presses in ActionBuffer.
         rt.push_raw(RawInputEvent::Key {
             code: KeyCode::KeyW,
             pressed: true,
@@ -669,7 +646,6 @@ fn pie_participant_zero_leak_normal_and_panic_rollback() {
         }
     };
 
-    // Case 1: Normal PIE enter -> mutate -> exit via dyn PieParticipant trait object.
     {
         let participant: &mut dyn PieParticipant = &mut runtime;
         participant.capture_pie_snapshot();
@@ -702,7 +678,6 @@ fn pie_participant_zero_leak_normal_and_panic_rollback() {
     assert_eq!(runtime.current_snapshot, ActionSnapshot::default());
     assert_eq!(runtime.state_hash(), pre_enter_hash);
 
-    // Case 2: Panic mid-PIE caught by catch_unwind still rolls back to exact pre-enter hash.
     runtime.capture_pie_snapshot();
     let panic_result = catch_unwind(AssertUnwindSafe(|| {
         run_pie_mutations(&mut runtime);
@@ -829,14 +804,12 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
     assert_eq!(replay.final_tick, 359);
     assert_eq!(replay.checkpoints.len(), 6);
 
-    // 1. Slice [120, 190] around T* = 180 and verify byte-exact v2 roundtrip & completeness.
     let sliced = replay
         .slice_repro_window(180, 60, 10)
         .unwrap_or_else(|err| panic!("slice_repro_window(180, 60, 10) failed: {err}"));
     assert_eq!(replay.slice_default_repro_window(180), Ok(sliced.clone()));
     assert_eq!(sliced.header.format_version, REPLAY_FORMAT_VERSION_V2);
     assert_eq!(sliced.final_tick, 190);
-    // Baseline checkpoint at tick 119 is preserved as the window initial hash.
     assert_eq!(
         sliced.header.initial_world_hash,
         replay.checkpoints[1].world_hash
@@ -845,11 +818,9 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
         sliced.header.initial_layered_hash,
         replay.checkpoints[1].layered_hash
     );
-    // Checkpoints inside [120, 190] contain tick 179.
     assert_eq!(sliced.checkpoints.len(), 1);
     assert_eq!(sliced.checkpoints[0], replay.checkpoints[2]);
     assert_eq!(sliced.checkpoints[0].tick, 179);
-    // Frames contain the carried baseline at tick 120 plus every delta frame in [120, 190].
     let frame_ticks: Vec<u64> = sliced.frames.iter().map(|f| f.tick).collect();
     assert_eq!(frame_ticks, vec![120, 125, 175, 176, 178, 180, 181]);
 
@@ -859,7 +830,6 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
     assert_eq!(decoded, sliced);
     assert_eq!(decoded.to_bytes(), sliced_bytes);
 
-    // Replaying the sliced window yields identical ActionSnapshots to the full recording.
     let mut full_player = ReplayPlayer::new(replay.clone());
     let mut sliced_player = ReplayPlayer::new(decoded);
     for tick in 0..=190 {
@@ -870,7 +840,6 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
         }
     }
 
-    // 2. Boundary clamping: T* < 60 clamps start to 0.
     let head_slice = replay
         .slice_repro_window(25, 60, 10)
         .unwrap_or_else(|err| panic!("head clamp slice failed: {err}"));
@@ -888,7 +857,6 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
     let head_bytes = head_slice.to_bytes();
     assert_eq!(ReplayFile::from_bytes(&head_bytes), Ok(head_slice));
 
-    // Boundary clamping: T* + 10 > final_tick clamps end to final_tick (359).
     let tail_slice = replay
         .slice_repro_window(355, 60, 10)
         .unwrap_or_else(|err| panic!("tail clamp slice failed: {err}"));
@@ -900,11 +868,9 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
     let tail_bytes = tail_slice.to_bytes();
     assert_eq!(ReplayFile::from_bytes(&tail_bytes), Ok(tail_slice));
 
-    // Out-of-bounds divergent_tick > final_tick returns structured InputError.
     let oob_err = replay.slice_repro_window(total_ticks, 60, 10);
     assert!(matches!(oob_err, Err(InputError::InvalidReplayHeader(_))));
 
-    // 3. Deterministic input window extraction on [175, 180].
     let window_a = replay.extract_input_window(175, 180);
     let window_b = replay.extract_input_window(175, 180);
     let window_default = replay.extract_divergence_input_window(180);
@@ -912,7 +878,6 @@ fn replay_repro_window_slicing_roundtrip_boundaries_and_input_window() {
     assert_eq!(window_a, window_default);
     assert_eq!(window_a.len(), 4);
 
-    // Verify stable ascending (tick, action_id) order and exact edge values.
     for pair in window_a.windows(2) {
         assert!(
             (pair[0].tick, pair[0].action_id) <= (pair[1].tick, pair[1].action_id),
@@ -980,7 +945,6 @@ fn combo_recognizer_three_key_window_timeout_and_pie_reset() {
     recognizer.register_combo(ComboSequence::new(double_id, vec![light, heavy], 8));
     assert_eq!(recognizer.combo_count(), 2);
 
-    // 1. 3-key combo within 8-tick max_gap_ticks hits on exact final tick.
     assert!(recognizer.feed_action(light, 10).is_empty());
     let mid_matches = recognizer.feed_action(heavy, 16);
     assert_eq!(
@@ -1003,14 +967,12 @@ fn combo_recognizer_three_key_window_timeout_and_pie_reset() {
         }]
     );
 
-    // 2. Exceeding max_gap_ticks (gap = 9 > 8) fails to trigger both 2-key and 3-key combos.
     recognizer.reset_for_pie();
     assert_eq!(recognizer.buffered_event_count(), 0);
     assert!(recognizer.feed_action(light, 100).is_empty());
     assert!(recognizer.feed_action(heavy, 109).is_empty());
     assert!(recognizer.feed_action(finisher, 112).is_empty());
 
-    // 3. PIE reset clears partial combo buffer so subsequent inputs cannot complete stale chains.
     recognizer.reset_for_pie();
     assert!(recognizer.feed_action(light, 200).is_empty());
     assert_eq!(recognizer.feed_action(heavy, 204).len(), 1);
@@ -1021,7 +983,6 @@ fn combo_recognizer_three_key_window_timeout_and_pie_reset() {
     assert_eq!(recognizer.combo_count(), 2);
     assert!(recognizer.feed_action(finisher, 206).is_empty());
 
-    // 4. Snapshot-driven feeding triggers identically at exact tick.
     let mut snap0 = ActionSnapshot::new(300, InputSourceKind::Gamepad);
     snap0.set(
         light,
@@ -1068,12 +1029,10 @@ fn combo_recognizer_three_key_window_timeout_and_pie_reset() {
 fn analog_deadzone_curve_zero_saturation_diagonal_monotonic_and_nan_immune() {
     let cfg = AnalogDeadzoneConfig::new(0.2, 0.9, 2.0);
 
-    // 1. Zero vector and magnitudes inside inner deadzone snap to exact Vec2::ZERO.
     assert_eq!(cfg.remap_stick(Vec2::ZERO), Vec2::ZERO);
     assert_eq!(cfg.remap_stick(Vec2::new(0.1, 0.1)), Vec2::ZERO);
     assert_eq!(cfg.remap_stick(Vec2::new(-0.2, 0.0)), Vec2::ZERO);
 
-    // 2. Outer deadzone and over-unit diagonal vectors saturate strictly onto the unit circle.
     let outer_x = cfg.remap_stick(Vec2::new(0.95, 0.0));
     assert!((outer_x.x - 1.0).abs() < 1e-6);
     assert_eq!(outer_x.y, 0.0);
@@ -1083,12 +1042,10 @@ fn analog_deadzone_curve_zero_saturation_diagonal_monotonic_and_nan_immune() {
     assert!((full_diag.length() - 1.0).abs() < 1e-5);
     assert!((full_diag.x - full_diag.y).abs() < 1e-6);
 
-    // 3. Mid-range power response curve (exponent 2.0): linear 0.5 -> curved 0.25.
     let mid_x = cfg.remap_stick(Vec2::new(0.55, 0.0));
     assert!((mid_x.x - 0.25).abs() < 1e-5);
     assert_eq!(mid_x.y, 0.0);
 
-    // 4. Diagonal sweep across (inner, outer) is strictly monotonic, finite, and unit-clamped.
     let mut prev_len = 0.0_f32;
     for step in 1..=8 {
         let mag = 0.2 + (step as f32) * (0.7 / 8.0);
@@ -1101,7 +1058,6 @@ fn analog_deadzone_curve_zero_saturation_diagonal_monotonic_and_nan_immune() {
         prev_len = len;
     }
 
-    // 5. 100% immune to NaN, infinity, and non-finite config parameters.
     assert_eq!(cfg.remap_stick(Vec2::new(f32::NAN, 0.5)), Vec2::ZERO);
     assert_eq!(
         cfg.remap_stick(Vec2::new(f32::INFINITY, f32::NEG_INFINITY)),
@@ -1205,13 +1161,6 @@ fn replay_file_compute_stats_matches_v2_recording_deterministically() {
     let stats = replay.compute_stats();
     assert_eq!(stats, decoded.compute_stats());
 
-    // Expected:
-    // - total_ticks = 120 (ticks 0..=119)
-    // - sparse_frame_count = 7 (ticks 0, 10, 20, 21, 50, 80, 81)
-    // - checkpoint_count = 2 (ticks 59, 119)
-    // - non-zero edge changes = 5 (move @10, jump press @20, jump release @21, jump press @80,
-    //   jump release @81; tick 0 zero init and tick 50 move->zero are zero-valued)
-    // - action_trigger_counts: move = 1, jump = 2 (deterministic BTreeMap order)
     let mut expected_triggers = BTreeMap::new();
     expected_triggers.insert(move_id, 1);
     expected_triggers.insert(jump_id, 2);

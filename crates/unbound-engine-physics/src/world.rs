@@ -1,6 +1,3 @@
-//! 物理世界单轨封装（`rapier3d 0.36.x`）：负责刚体/碰撞体句柄私有托管、
-//! 四步确定性单向同步管线、场景查询、球体扫掠、KCC 驱动与字节级无损快照恢复。
-
 use crate::determinism::{
     det_acos, det_cos, det_extract_twist_angle, det_quat_from_axis_angle, det_sqrt,
 };
@@ -38,39 +35,27 @@ use unbound_engine_core::{
     DirtyDomain, DirtySet, Entity, EventRegistry, PieParticipant, Transform, World,
 };
 
-/// 刚体线速度安全上限（m/s），兼顾高速投射物（如 200..500 m/s）与数值防溢出。
 const MAX_LINEAR_SPEED: f32 = 1.0e4;
-/// 刚体角速度安全上限（rad/s）。
 const MAX_ANGULAR_SPEED: f32 = 1.0e3;
-/// 单步外力/外力矩安全上限（N / N·m）。
 const MAX_FORCE_MAGNITUDE: f32 = 1.0e9;
-/// 单次线性/角冲量安全上限（N·s）。
 const MAX_IMPULSE_MAGNITUDE: f32 = 1.0e8;
-/// 附加质量安全下限/上限（kg），防止极小质量求逆溢出或极大质量导致求解器退化。
 const MIN_SAFE_MASS: f32 = 1.0e-4;
 const MAX_SAFE_MASS: f32 = 1.0e6;
-/// 碰撞体非零密度安全下限/上限（kg/m^3）。
 const MIN_SAFE_DENSITY: f32 = 1.0e-4;
 const MAX_SAFE_DENSITY: f32 = 1.0e6;
-/// 阻尼、重力缩放、摩擦与弹性恢复系数的安全上界。
 const MAX_SAFE_DAMPING: f32 = 1.0e4;
 const MAX_SAFE_GRAVITY_SCALE: f32 = 1.0e3;
 const MAX_SAFE_FRICTION: f32 = 1.0e3;
 const MAX_SAFE_RESTITUTION: f32 = 2.0;
-/// 启用 CCD 的高速刚体自适应子步触发阈值（m/s）。
 const HIGH_SPEED_CCD_THRESHOLD: f32 = 50.0;
 const EXTREME_SPEED_CCD_THRESHOLD: f32 = 100.0;
 
-/// 单步物理推进收集到的有序碰撞与触发器事件。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct StepEvents {
-    /// 普通刚体碰撞进入/离开事件（已按确定性顺序排列）。
     pub collisions: Vec<CollisionEvent>,
-    /// 触发器（Sensor）进入/离开事件（已按确定性顺序排列）。
     pub sensors: Vec<SensorEvent>,
 }
 
-/// 内部事件采集器：在 `PhysicsPipeline::step` 期间收集原始碰撞句柄对。
 struct RawEventCollector {
     events: Mutex<Vec<RawCollisionRecord>>,
 }
@@ -129,15 +114,11 @@ impl EventHandler for RawEventCollector {
         _contact_pair: &ContactPair,
         _total_force_magnitude: f32,
     ) {
-        // 接触力阈值事件按需扩展，M1/M2 聚焦碰撞与传感器进入/离开事件。
     }
 
-    fn handle_soft_body_tear_event(&self, _soft_bodies: &SoftBodySet, _event: &SoftBodyTearEvent) {
-        // 不启用柔体撕裂事件。
-    }
+    fn handle_soft_body_tear_event(&self, _soft_bodies: &SoftBodySet, _event: &SoftBodyTearEvent) {}
 }
 
-/// 可完整序列化的物理世界状态（用于确定性快照与 PIE 零泄漏回滚）。
 #[derive(Serialize, Deserialize)]
 struct PhysicsWorldState {
     gravity: Vector,
@@ -158,24 +139,18 @@ struct PhysicsWorldState {
     step_count: u64,
 }
 
-/// 物理世界与全部 KCC 状态的组合快照（序列化借用视图）。
 #[derive(Serialize)]
 struct FullPhysicsSnapshotRef<'a> {
     world: &'a PhysicsWorldState,
     kcc_states: &'a BTreeMap<u64, KccState>,
 }
 
-/// 物理世界与全部 KCC 状态的组合快照（反序列化所有权载体）。
 #[derive(Deserialize)]
 struct FullPhysicsSnapshot {
     world: PhysicsWorldState,
     kcc_states: BTreeMap<u64, KccState>,
 }
 
-/// 单轨 `rapier3d 0.36.x` 物理世界资源。
-///
-/// 私有托管全部刚体与碰撞体句柄，严禁句柄泄漏至玩法组件；
-/// 所有 ECS 对账、外力推入、回写与事件派发均严格按有序 `Entity` 顺序执行。
 impl PhysicsWorldState {
     fn from_config(config: &PhysicsConfig) -> Self {
         let mut integration_parameters = IntegrationParameters::default();
@@ -220,7 +195,6 @@ impl Default for PhysicsWorld {
 }
 
 impl PhysicsWorld {
-    /// 根据给定配置创建全新的无头确定性物理世界。
     #[must_use]
     pub fn new(config: PhysicsConfig) -> Self {
         let state = PhysicsWorldState::from_config(&config);
@@ -232,36 +206,30 @@ impl PhysicsWorld {
         }
     }
 
-    /// 返回当前重力向量。
     #[must_use]
     pub fn gravity(&self) -> Vec3 {
         from_rapier_vec(self.state.gravity)
     }
 
-    /// 设置全局重力向量（非有限输入安全清洗为零向量）。
     pub fn set_gravity(&mut self, gravity: Vec3) {
         self.state.gravity = to_rapier_vec(sanitize_finite_vec3(gravity));
     }
 
-    /// 返回已执行的固定物理步进次数。
     #[must_use]
     pub const fn step_count(&self) -> u64 {
         self.state.step_count
     }
 
-    /// 返回当前注册的刚体数量。
     #[must_use]
     pub fn body_count(&self) -> usize {
         self.state.entity_to_body.len()
     }
 
-    /// 返回当前注册的碰撞体数量。
     #[must_use]
     pub fn collider_count(&self) -> usize {
         self.state.entity_to_collider.len()
     }
 
-    /// 查询指定实体当前在物理世界中的位姿（缩放恒为 `Vec3::ONE`）。
     #[must_use]
     pub fn body_transform(&self, entity: Entity) -> Option<Transform> {
         let bits = entity.to_bits().get();
@@ -274,7 +242,6 @@ impl PhysicsWorld {
         Some(from_rapier_pose(collider.position(), Vec3::ONE))
     }
 
-    /// 查询指定实体在本 Tick 步进后的目标位姿（运动学刚体取 `next_position`，其余取当前 `position`）。
     #[must_use]
     fn body_next_transform(&self, entity: Entity) -> Option<Transform> {
         let bits = entity.to_bits().get();
@@ -292,7 +259,6 @@ impl PhysicsWorld {
         Some(from_rapier_pose(collider.position(), Vec3::ONE))
     }
 
-    /// 查询指定实体刚体的当前线速度。
     #[must_use]
     pub fn body_linear_velocity(&self, entity: Entity) -> Option<Vec3> {
         let bits = entity.to_bits().get();
@@ -301,7 +267,6 @@ impl PhysicsWorld {
         Some(from_rapier_vec(body.linvel()))
     }
 
-    /// 查询指定实体刚体的当前角速度。
     #[must_use]
     pub fn body_angular_velocity(&self, entity: Entity) -> Option<Vec3> {
         let bits = entity.to_bits().get();
@@ -310,7 +275,6 @@ impl PhysicsWorld {
         Some(from_rapier_vec(body.angvel()))
     }
 
-    /// 查询指定实体刚体当前是否处于休眠状态（未注册返回 `None`）。
     #[must_use]
     pub fn is_body_sleeping(&self, entity: Entity) -> Option<bool> {
         let bits = entity.to_bits().get();
@@ -319,7 +283,6 @@ impl PhysicsWorld {
         Some(body.is_sleeping())
     }
 
-    /// 确定性唤醒指定实体的动态刚体（同步激活其所属求解岛）。
     pub fn wake_up_body(&mut self, entity: Entity) -> Result<(), PhysicsError> {
         let bits = entity.to_bits().get();
         let handle = *self
@@ -336,7 +299,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 将指定实体的动态刚体显式置为休眠状态。
     pub fn sleep_body(&mut self, entity: Entity) -> Result<(), PhysicsError> {
         let bits = entity.to_bits().get();
         let handle = *self
@@ -355,7 +317,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 查询指定实体当前生效的碰撞分组掩码。
     #[must_use]
     pub fn collision_groups(&self, entity: Entity) -> Option<CollisionGroups> {
         let bits = entity.to_bits().get();
@@ -368,7 +329,6 @@ impl PhysicsWorld {
         ))
     }
 
-    /// 动态切换指定实体碰撞体的碰撞分组掩码，并确定性唤醒自身与邻接动态刚体。
     pub fn set_collision_groups(
         &mut self,
         entity: Entity,
@@ -394,7 +354,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 动态切换指定实体碰撞体的触发器（Sensor）标志，并确定性唤醒自身与邻接动态刚体。
     pub fn set_collider_sensor(
         &mut self,
         entity: Entity,
@@ -421,7 +380,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 返回当前帧所有处于持续接触（停留态）的规范化刚体接触对（按 `(entity_a, entity_b)` 全序排列）。
     #[must_use]
     pub fn active_contacts(&self) -> Vec<ActiveContact> {
         let mut contacts = BTreeSet::new();
@@ -446,7 +404,6 @@ impl PhysicsWorld {
         contacts.into_iter().collect()
     }
 
-    /// 返回当前帧所有处于持续重叠（停留态）的规范化触发器交互对（按 `(sensor_entity, other_entity)` 全序排列）。
     #[must_use]
     pub fn active_sensor_overlaps(&self) -> Vec<ActiveSensorOverlap> {
         let mut overlaps = BTreeSet::new();
@@ -483,7 +440,6 @@ impl PhysicsWorld {
         overlaps.into_iter().collect()
     }
 
-    /// 查询两个实体当前是否处于持续刚体接触（停留态）。
     #[must_use]
     pub fn is_in_contact(&self, a: Entity, b: Entity) -> bool {
         if a == b {
@@ -501,7 +457,6 @@ impl PhysicsWorld {
             .is_some_and(ContactPair::has_any_active_contact)
     }
 
-    /// 查询触发器与另一实体当前是否处于持续重叠（停留态）。
     #[must_use]
     pub fn is_sensor_overlapping(&self, sensor: Entity, other: Entity) -> bool {
         if sensor == other {
@@ -516,7 +471,6 @@ impl PhysicsWorld {
         self.state.narrow_phase.intersection_pair(h1, h2) == Some(true)
     }
 
-    /// 设置指定实体刚体的线速度（自动清洗非有限值并钳制至安全速度上限）。
     pub fn set_linear_velocity(
         &mut self,
         entity: Entity,
@@ -543,7 +497,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 设置指定实体刚体的角速度（自动清洗非有限值并钳制至安全角速度上限）。
     pub fn set_angular_velocity(
         &mut self,
         entity: Entity,
@@ -570,7 +523,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 对指定实体刚体施加瞬时线性冲量（零/非有限冲量安全忽略，极端冲量受上界与速度钳制保护）。
     pub fn apply_impulse(&mut self, entity: Entity, impulse: Vec3) -> Result<(), PhysicsError> {
         let bits = entity.to_bits().get();
         let handle = *self
@@ -595,7 +547,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 对指定实体刚体施加瞬时角冲量（零/非有限冲量安全忽略，极端冲量受上界与速度钳制保护）。
     pub fn apply_torque_impulse(
         &mut self,
         entity: Entity,
@@ -624,7 +575,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 对指定实体刚体施加外力（零/非有限外力安全忽略，极端外力受上界保护）。
     pub fn apply_force(&mut self, entity: Entity, force: Vec3) -> Result<(), PhysicsError> {
         let bits = entity.to_bits().get();
         let handle = *self
@@ -648,7 +598,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 切换指定实体刚体的连续碰撞检测（CCD）开关。
     pub fn set_ccd_enabled(&mut self, entity: Entity, enabled: bool) -> Result<(), PhysicsError> {
         let bits = entity.to_bits().get();
         let handle = *self
@@ -665,18 +614,15 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 返回当前配置的连续碰撞检测（CCD）最大子步数。
     #[must_use]
     pub const fn max_ccd_substeps(&self) -> usize {
         self.state.integration_parameters.max_ccd_substeps
     }
 
-    /// 设置连续碰撞检测（CCD）最大子步数（至少为 1）。
     pub fn set_max_ccd_substeps(&mut self, substeps: usize) {
         self.state.integration_parameters.max_ccd_substeps = substeps.max(1);
     }
 
-    /// 第 1 步：按确定性 `Entity` 顺序对账 ECS 增删改并清理孤儿句柄，再推入运动学/外力命令。
     pub fn sync_from_ecs(&mut self, world: &mut World, dirty: &mut DirtySet) {
         let alive_entities = world.entities_sorted();
         let mut active_body_bits = BTreeSet::new();
@@ -692,7 +638,6 @@ impl PhysicsWorld {
             }
         }
 
-        // 先清理孤儿碰撞体句柄。
         let stale_colliders: Vec<u64> = self
             .state
             .entity_to_collider
@@ -704,7 +649,6 @@ impl PhysicsWorld {
             self.remove_collider_by_bits(bits);
         }
 
-        // 再清理孤儿刚体句柄（若该实体仍保留 Collider，会同步清除旧挂载映射并在下方重建为独立碰撞体）。
         let stale_bodies: Vec<u64> = self
             .state
             .entity_to_body
@@ -716,7 +660,6 @@ impl PhysicsWorld {
             self.remove_body_by_bits(bits);
         }
 
-        // 消费本步待同步的脏集合。
         let dirty_transforms: BTreeSet<u64> = dirty
             .take(DirtyDomain::Transform)
             .into_iter()
@@ -728,7 +671,6 @@ impl PhysicsWorld {
             .map(|e| e.to_bits().get())
             .collect();
 
-        // 按有序实体顺序同步刚体新增与变更。
         for &entity in &alive_entities {
             let bits = entity.to_bits().get();
             let body_comp = match world.get::<RigidBody>(entity) {
@@ -754,7 +696,6 @@ impl PhysicsWorld {
                                 body.set_position(pose, true);
                             }
                             RigidBodyType::Dynamic => {
-                                // 动态刚体遵循单向回写原则，仅在显式标记 Physics 脏位时传送。
                                 if is_physics_dirty {
                                     body.set_position(pose, true);
                                 }
@@ -805,7 +746,6 @@ impl PhysicsWorld {
             }
         }
 
-        // 按有序实体顺序同步碰撞体新增与独立碰撞体位姿更新。
         for &entity in &alive_entities {
             let bits = entity.to_bits().get();
             let collider_comp = match world.get::<Collider>(entity) {
@@ -872,7 +812,6 @@ impl PhysicsWorld {
             }
         }
 
-        // 按有序实体顺序刷新动态刚体外力并消费一次性冲量（组件被移除时同步清零残留力）。
         for &entity in &alive_entities {
             let bits = entity.to_bits().get();
             let Some(&handle) = self.state.entity_to_body.get(&bits) else {
@@ -926,14 +865,11 @@ impl PhysicsWorld {
         }
     }
 
-    /// 第 2 步：以固定步长推进一次物理求解并返回有序碰撞/传感器事件。
     pub fn step(&mut self, dt: f32) -> StepEvents {
         if dt.is_finite() && dt > 0.0 {
             self.state.integration_parameters.dt = dt.clamp(1.0e-5, 1.0);
         }
 
-        // 记录动态刚体步进前安全位姿并检测高速 CCD 刚体，确保异常极端碰撞零 NaN 传播
-        // 且高速 CCD 投射物在单步多次反弹下不穿透薄墙（不改写持久化 IntegrationParameters）。
         let mut prev_dynamic_poses: Vec<(RigidBodyHandle, Pose)> = Vec::new();
         let mut max_ccd_speed_sq = 0.0_f32;
         for &handle in self.state.entity_to_body.values() {
@@ -1026,7 +962,6 @@ impl PhysicsWorld {
             }
         }
 
-        // 对事件列表按确定性全序排列并去重，确保跨运行事件序列 100% 一致。
         step_events.collisions.sort();
         step_events.collisions.dedup();
         step_events.sensors.sort();
@@ -1035,7 +970,6 @@ impl PhysicsWorld {
         step_events
     }
 
-    /// 第 3 步：单向回写动态与运动学刚体的最新位姿到 ECS `Transform` 组件。
     pub fn sync_to_ecs(&self, world: &mut World, dirty: &mut DirtySet) {
         for (&bits, &handle) in &self.state.entity_to_body {
             let Some(entity) = Entity::from_bits(bits) else {
@@ -1064,7 +998,6 @@ impl PhysicsWorld {
         }
     }
 
-    /// 第 4 步：将有序物理事件派发至 `EventRegistry` 中的对应 `EventBus`。
     pub fn dispatch_events(events: StepEvents, registry: &mut EventRegistry) {
         for event in events.collisions {
             registry.send(event);
@@ -1074,7 +1007,6 @@ impl PhysicsWorld {
         }
     }
 
-    /// 移动指定的 3D 运动学角色实体（无外部推箱回调的便捷入口）。
     pub fn move_character(
         &mut self,
         entity: Entity,
@@ -1095,8 +1027,6 @@ impl PhysicsWorld {
         )
     }
 
-    /// 移动指定的 3D 运动学角色实体，支持斜坡攀爬/滑落、自动上台阶、贴地吸附、
-    /// 高速 4 子步防穿、动态平台单权威位姿/偏航跟随与推动动态刚体回调。
     #[expect(
         clippy::too_many_arguments,
         reason = "KCC movement entry requires explicit entity, config, state, input, dt, and push callback"
@@ -1159,7 +1089,6 @@ impl PhysicsWorld {
         let min_walkable_cos = det_cos(max_slope_climb_angle).max(0.5);
         let min_slide_cos = det_cos(min_slope_slide_angle).clamp(0.05, min_walkable_cos);
 
-        // 1. Evaluate integer-tick coyote time and jump buffer windows.
         let was_grounded = state.grounded;
         let had_jump_buffer_this_tick = state.jump_buffer_ticks_remaining > 0 || jump_pressed;
         let mut jumped = state.tick_jump_window(config, jump_pressed);
@@ -1169,7 +1098,6 @@ impl PhysicsWorld {
         let mut platform_yaw_delta = 0.0_f32;
         let mut substeps_executed: u8 = 0;
 
-        // 2. Apply single-authority prev_iso -> curr_pose carry if the support already moved.
         if state.grounded
             && !jumped
             && let (Some(support_ent), Some((prev_pos, prev_rot))) =
@@ -1205,7 +1133,6 @@ impl PhysicsWorld {
             substeps_executed = substeps_executed.max(carry_steps);
         }
 
-        // 3. Character desired translation with deterministic horizontal substeps.
         let suppress_snap = jumped || state.should_suppress_snap(desired_translation, up);
         let suppress_autostep = state.is_sliding_down_slope && !was_grounded && !jumped;
         let controller = config.to_rapier_controller_with_options(suppress_snap, suppress_autostep);
@@ -1219,10 +1146,6 @@ impl PhysicsWorld {
             .exclude_collider(collider_handle)
             .exclude_sensors();
 
-        // Temporarily zero velocity on KinematicPositionBased bodies during Step 3 so Rapier's
-        // move_shape neither stalls on moving platforms nor double-applies our prev_iso carry.
-        // Rapier ignores set_linvel/set_angvel on KinematicPositionBased bodies, so we briefly
-        // toggle to KinematicVelocityBased while zeroing and restoring.
         let mut saved_kinematic_vels: Vec<(RigidBodyHandle, Pose, Vector, Vector)> = Vec::new();
         for &handle in self.state.entity_to_body.values() {
             if handle == body_handle {
@@ -1274,10 +1197,6 @@ impl PhysicsWorld {
             let mut step_grounded = movement.grounded;
             let mut step_sliding = movement.is_sliding_down_slope;
 
-            // Steep-slope + stair junction anti-jitter: if an ungrounded character sliding on a
-            // steep slope (> min_slope_slide_angle) gets kicked upward without jumping, re-solve
-            // this substep with a slide-only controller (autostep & snap disabled). Grounded stair
-            // climbs keep `step_grounded == true` and are never interrupted.
             let hit_steep_slope = step_raw_collisions.iter().any(|c| {
                 let cos_up = sanitize_finite_vec3(from_rapier_vec(c.hit.normal1)).dot(up);
                 cos_up > 0.05 && cos_up < min_slide_cos
@@ -1313,8 +1232,6 @@ impl PhysicsWorld {
                 step_raw_collisions = retry_collisions;
             }
 
-            // Recover from Rapier floor-snag when the capsule rests slightly inside `offset`
-            // of a walkable surface and `move_shape` stalls with zero horizontal progress.
             let horiz_desired = sub_desired - up * sub_desired.dot(up);
             let horiz_applied = step_trans - up * step_trans.dot(up);
             let floor_only_hits = !step_raw_collisions.is_empty()
@@ -1369,8 +1286,6 @@ impl PhysicsWorld {
                 }
             }
 
-            // Low ceiling bonk detection: zero positive vertical velocity and strip upward
-            // motion on remaining substeps to prevent ceiling sticking.
             let desired_up = sub_desired.dot(up);
             if desired_up > 1.0e-5
                 && step_raw_collisions.iter().any(|c| {
@@ -1386,8 +1301,6 @@ impl PhysicsWorld {
                 sub_desired -= up * desired_up;
             }
 
-            // Record distinct horizontal wall normals deterministically across substeps for
-            // inner-corner slide recovery.
             for collision in &step_raw_collisions {
                 let normal = sanitize_finite_vec3(from_rapier_vec(collision.hit.normal1));
                 if normal.dot(up).abs() < min_walkable_cos {
@@ -1453,8 +1366,6 @@ impl PhysicsWorld {
             raw_collisions.extend(step_raw_collisions);
         }
 
-        // 3b. Deterministic steep-slope sliding pass: guarantees smooth downhill slide without
-        //     jitter or climbing when pushing into slopes steeper than min_slope_slide_angle.
         if !jumped && (!grounded || is_sliding_down_slope) && desired_translation.dot(up) <= 0.0 {
             let (slide_delta, slid) = self.apply_steep_slope_slide(
                 config,
@@ -1483,7 +1394,6 @@ impl PhysicsWorld {
             }
         }
 
-        // 4. Deterministic step-down snap for downhill transitions and stationary grounding.
         let mut probed_support: Option<Entity> = None;
         if was_grounded && !jumped && !suppress_snap && !grounded && !is_sliding_down_slope {
             if let Some(snap_dist) = config.step_down_snap_distance(local_extents.y)
@@ -1519,21 +1429,18 @@ impl PhysicsWorld {
             }
         }
 
-        // 5. Consume buffered jump immediately on landing tick.
         if !jumped && !was_grounded && grounded && had_jump_buffer_this_tick {
             state.trigger_buffered_landing_jump(config);
             jumped = true;
             grounded = false;
         }
 
-        // Keep grounded == false during post-jump snap suppression window.
         let final_grounded = if jumped || state.suppress_snap_ticks > 0 {
             false
         } else {
             grounded
         };
 
-        // 6. Identify authoritative ground support entity (handles multi-platform handoffs).
         let support = if final_grounded {
             self.resolve_ground_support(
                 &character_shape,
@@ -1550,9 +1457,6 @@ impl PhysicsWorld {
             None
         };
 
-        // 7. 若脚下支撑体为本 Tick 即将随 step() 推进的运动学平台（next_position != position），
-        //    在角色相对平台完成位移后再以排除支撑体过滤单次施加 curr_pose -> next_pose 增量，
-        //    确保本 Tick 结束后角色与平台零滞后对齐且绝无双重累加。
         if final_grounded
             && !jumped
             && let Some(support_ent) = support
@@ -1591,14 +1495,12 @@ impl PhysicsWorld {
             substeps_executed = substeps_executed.max(carry_steps);
         }
 
-        // 8. 施加平台偏航增量至角色朝向（同时回传给 KccState / KccMoveResult 供锁定旋转场景使用）。
         if platform_yaw_delta.abs() > 1.0e-7 {
             let yaw_quat = det_quat_from_axis_angle(up, platform_yaw_delta);
             let next_rot = det_normalize_quat(yaw_quat * from_rapier_rot(current_pose.rotation));
             current_pose.rotation = to_rapier_rot(next_rot);
         }
 
-        // 9. 推动沿途撞击到的动态刚体。
         if config.apply_impulses_to_dynamic_bodies && !raw_collisions.is_empty() {
             let mut query_pipeline_mut = self.state.broad_phase.as_query_pipeline_mut(
                 self.state.narrow_phase.query_dispatcher(),
@@ -1620,7 +1522,6 @@ impl PhysicsWorld {
             );
         }
 
-        // 10. 更新运动学刚体目标位姿与 KCC 接地/支撑体 prev_iso 状态。
         if let Some(body) = self.state.bodies.get_mut(body_handle) {
             body.set_next_kinematic_position(current_pose);
         }
@@ -1654,7 +1555,6 @@ impl PhysicsWorld {
         })
     }
 
-    /// 射线检测：返回最近命中的碰撞体实体、距离、命中点与表面法线。
     #[must_use]
     pub fn raycast(
         &self,
@@ -1687,7 +1587,6 @@ impl PhysicsWorld {
         })
     }
 
-    /// 射线穿透检测：返回射线路径上命中的所有实体，按 `(distance, entity)` 确定性排序。
     #[must_use]
     pub fn raycast_all(
         &self,
@@ -1726,7 +1625,6 @@ impl PhysicsWorld {
         hits
     }
 
-    /// 形状投射（Shapecast / 扫掠检测）：返回首个命中的碰撞体实体与接触几何。
     #[must_use]
     pub fn shapecast(
         &self,
@@ -1775,10 +1673,6 @@ impl PhysicsWorld {
         })
     }
 
-    /// 纯 CPU 无头球体扫掠查询原语（`SphereCast`）：从 `origin` 沿单位方向 `direction`
-    /// 扫掠半径为 `radius` 的球体至多 `max_distance` 米，返回首个命中的实体与精确接触距离。
-    ///
-    /// 若起点已与阻挡体发生穿透，立即返回 `distance = 0.0` 以防近裁剪面穿模。
     #[must_use]
     pub fn sphere_cast(
         &self,
@@ -1813,7 +1707,6 @@ impl PhysicsWorld {
         })
     }
 
-    /// 使用结构化 [`SphereCastQuery`] 执行球体扫掠查询。
     #[must_use]
     pub fn sphere_cast_query(&self, query: &SphereCastQuery) -> Option<SphereCastHit> {
         self.sphere_cast(
@@ -1825,8 +1718,6 @@ impl PhysicsWorld {
         )
     }
 
-    /// 面向 `render::CameraObstacleQuery` 的相机遮挡球体扫掠便捷桥接：
-    /// 若在 `max_distance` 内命中阻挡体，直接返回球心首次接触距离（米）。
     #[must_use]
     pub fn camera_sphere_cast_distance(
         &self,
@@ -1840,7 +1731,6 @@ impl PhysicsWorld {
             .map(|hit| hit.distance)
     }
 
-    /// 形状重叠查询：返回与给定形状相交的所有实体（按 `Entity` 升序排列）。
     #[must_use]
     pub fn intersect_shape(
         &self,
@@ -1875,7 +1765,6 @@ impl PhysicsWorld {
         entities.into_iter().collect()
     }
 
-    /// 点包含查询：返回包含给定世界空间点的所有碰撞体实体（按 `Entity` 升序排列）。
     #[must_use]
     pub fn intersect_point(&self, point: Vec3, filter: &QueryFilterConfig) -> Vec<Entity> {
         if !point.is_finite() {
@@ -1896,7 +1785,6 @@ impl PhysicsWorld {
         entities.into_iter().collect()
     }
 
-    /// 确定性通用形状重叠查询：返回所有相交碰撞体并严格按 `(distance.to_bits(), entity_id)` 升序排列。
     #[must_use]
     pub fn overlap_shape(
         &self,
@@ -1960,7 +1848,6 @@ impl PhysicsWorld {
         hits
     }
 
-    /// 确定性球体重叠查询（按 `(distance.to_bits(), entity_id)` 升序排列）。
     #[must_use]
     pub fn overlap_sphere(
         &self,
@@ -1976,7 +1863,6 @@ impl PhysicsWorld {
         )
     }
 
-    /// 确定性胶囊体重叠查询（沿局部 Y 轴竖直胶囊经 `rotation` 旋转，按 `(distance.to_bits(), entity_id)` 排序）。
     #[must_use]
     pub fn overlap_capsule(
         &self,
@@ -1997,7 +1883,6 @@ impl PhysicsWorld {
         )
     }
 
-    /// 确定性 AABB 重叠查询（按 `(distance.to_bits(), entity_id)` 升序排列；非法/倒置包围盒返回空）。
     #[must_use]
     pub fn overlap_aabb(
         &self,
@@ -2016,7 +1901,6 @@ impl PhysicsWorld {
         )
     }
 
-    /// 确定性通用形状全命中扫掠查询：返回路径上所有命中并严格按 `(distance.to_bits(), entity_id)` 升序排列。
     #[must_use]
     pub fn sweep_shape_all(
         &self,
@@ -2110,7 +1994,6 @@ impl PhysicsWorld {
         hits
     }
 
-    /// 确定性通用形状最近扫掠查询（同距按 `entity_id` 严格确定性决胜）。
     #[must_use]
     pub fn sweep_shape(
         &self,
@@ -2126,7 +2009,6 @@ impl PhysicsWorld {
             .next()
     }
 
-    /// 确定性球体全命中扫掠查询（按 `(distance.to_bits(), entity_id)` 升序排列）。
     #[must_use]
     pub fn sweep_sphere_all(
         &self,
@@ -2146,7 +2028,6 @@ impl PhysicsWorld {
         )
     }
 
-    /// 确定性球体最近扫掠查询（同距按 `entity_id` 确定性决胜）。
     #[must_use]
     pub fn sweep_sphere(
         &self,
@@ -2161,7 +2042,6 @@ impl PhysicsWorld {
             .next()
     }
 
-    /// 确定性胶囊体全命中扫掠查询（按 `(distance.to_bits(), entity_id)` 升序排列）。
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -2190,7 +2070,6 @@ impl PhysicsWorld {
         )
     }
 
-    /// 确定性胶囊体最近扫掠查询（同距按 `entity_id` 确定性决胜）。
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -2219,7 +2098,6 @@ impl PhysicsWorld {
         .next()
     }
 
-    /// 确定性 AABB 全命中扫掠查询（按 `(distance.to_bits(), entity_id)` 升序排列）。
     #[must_use]
     pub fn sweep_aabb_all(
         &self,
@@ -2242,7 +2120,6 @@ impl PhysicsWorld {
         )
     }
 
-    /// 确定性 AABB 最近扫掠查询（同距按 `entity_id` 确定性决胜）。
     #[must_use]
     pub fn sweep_aabb(
         &self,
@@ -2257,8 +2134,6 @@ impl PhysicsWorld {
             .next()
     }
 
-    /// 确定性批量射线查询：对输入切片按 `(query_id, canonical_query_key)` 排序后执行，
-    /// 输出严格按确定性键升序排列且与输入顺序无关；对非有限坐标/零方向/负距离零 panic 返回 `None`。
     #[must_use]
     pub fn raycast_batch(&self, queries: &[BatchRaycastQuery]) -> Vec<BatchRaycastResult> {
         let mut order: Vec<usize> = (0..queries.len()).collect();
@@ -2289,8 +2164,6 @@ impl PhysicsWorld {
         results
     }
 
-    /// 确定性批量球体扫掠查询：对输入切片按 `(query_id, canonical_query_key)` 排序后执行，
-    /// 输出严格按确定性键升序排列且与输入顺序无关；对非有限输入/零方向/非正半径或距离零 panic 返回 `None`。
     #[must_use]
     pub fn sweep_sphere_batch(&self, queries: &[BatchSphereSweepQuery]) -> Vec<BatchSweepResult> {
         let mut order: Vec<usize> = (0..queries.len()).collect();
@@ -2318,8 +2191,6 @@ impl PhysicsWorld {
         results
     }
 
-    /// 确定性批量通用形状投射（Shapecast）查询：对输入切片按 `(query_id, canonical_query_key)` 排序后执行，
-    /// 输出严格按确定性键升序排列且与输入顺序无关；对非法几何/非有限输入/零方向/负距离零 panic 返回 `None`。
     #[must_use]
     pub fn shapecast_batch(&self, queries: &[BatchShapecastQuery]) -> Vec<BatchSweepResult> {
         let mut order: Vec<usize> = (0..queries.len()).collect();
@@ -2354,8 +2225,6 @@ impl PhysicsWorld {
         results
     }
 
-    /// 确定性地面法线探测：沿 `-up` 执行球体扫掠（`probe_radius == 0.0` 时退化为射线），
-    /// 返回最近且坡度角 `<= max_slope_angle` 的可行走地面信息。
     #[must_use]
     pub fn probe_ground(
         &self,
@@ -2410,8 +2279,6 @@ impl PhysicsWorld {
         None
     }
 
-    /// 确定性墙面法线探测：沿 `direction` 执行球体扫掠（`probe_radius == 0.0` 时退化为射线），
-    /// 返回最近且相对 `up` 夹角满足 `|normal · up| <= cos(min_wall_angle)` 的墙面信息。
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -2472,13 +2339,11 @@ impl PhysicsWorld {
         None
     }
 
-    /// 将当前物理世界完整状态序列化为紧凑的确定性二进制快照（MessagePack）。
     pub fn to_snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsError> {
         rmp_serde::to_vec(&self.state)
             .map_err(|err| PhysicsError::SnapshotSerialize(err.to_string()))
     }
 
-    /// 从快照字节流重建完全隔离的物理世界，校验内部句柄表一致性后可直接继续确定性步进。
     pub fn from_snapshot_bytes(bytes: &[u8]) -> Result<Self, PhysicsError> {
         let state: PhysicsWorldState = rmp_serde::from_slice(bytes)
             .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
@@ -2497,7 +2362,6 @@ impl PhysicsWorld {
         })
     }
 
-    /// 将快照字节流原地恢复至当前 `PhysicsWorld` 实例，同时重置临时求解管线（支撑 PIE 零泄漏回滚）。
     pub fn restore_from_snapshot_bytes(&mut self, bytes: &[u8]) -> Result<(), PhysicsError> {
         let restored = Self::from_snapshot_bytes(bytes)?;
         self.pipeline = restored.pipeline;
@@ -2505,7 +2369,6 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 将物理世界与 ECS 中全部 `KccState` 组件打包序列化为单一确定性二进制快照。
     pub fn to_snapshot_with_kcc_bytes(&self, world: &World) -> Result<Vec<u8>, PhysicsError> {
         let mut kcc_states = BTreeMap::new();
         for entity in world.query_entities_sorted::<&KccState>() {
@@ -2520,7 +2383,6 @@ impl PhysicsWorld {
         rmp_serde::to_vec(&payload).map_err(|err| PhysicsError::SnapshotSerialize(err.to_string()))
     }
 
-    /// 从组合快照字节流原地无损恢复物理世界、全部 `KccState` 组件，并单向回写 ECS 位姿与速度。
     pub fn restore_snapshot_with_kcc_bytes(
         &mut self,
         world: &mut World,
@@ -2545,13 +2407,11 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// 克隆一份完全隔离的物理世界副本（用于快照 PIE 试玩隔离）。
     pub fn clone_for_pie(&self) -> Result<Self, PhysicsError> {
         let bytes = self.to_snapshot_bytes()?;
         Self::from_snapshot_bytes(&bytes)
     }
 
-    /// 计算物理世界完整快照的 `blake3` 摘要哈希（对齐分层世界哈希 `physics_hash`）。
     pub fn state_hash(&self) -> Result<[u8; 32], PhysicsError> {
         let bytes = self.to_snapshot_bytes()?;
         Ok(*blake3::hash(&bytes).as_bytes())
@@ -2821,8 +2681,6 @@ impl PhysicsWorld {
             }
         }
 
-        // Probe straight down from the final character center first so moving-platform
-        // handoffs switch single-authority support on the exact tick the center crosses a seam.
         if let Some((ent, normal)) =
             self.probe_center_ray_below(current_pose, up, center_ray_dist, filter)
             && normal.dot(up) >= min_walkable_cos
@@ -2962,7 +2820,6 @@ impl PhysicsWorld {
     }
 
     fn remove_body_by_bits(&mut self, bits: u64) {
-        // 移除前先按确定性 Entity 顺序收集所有接触邻体（含固定支撑体上方的休眠动态刚体）。
         let neighbors = self
             .state
             .entity_to_collider
@@ -2971,7 +2828,6 @@ impl PhysicsWorld {
             .map(|col| self.collect_neighbor_dynamic_bodies(col))
             .unwrap_or_default();
 
-        // 移除刚体时 Rapier 会连带移除附属碰撞体，因此需同步清理映射表避免残留悬空句柄。
         if let Some(collider_handle) = self.state.entity_to_collider.remove(&bits) {
             self.state
                 .collider_to_entity
@@ -3214,7 +3070,6 @@ fn sanitize_and_clamp_vec3(v: Vec3, max_magnitude: f32) -> Vec3 {
     }
     let len_sq = v.length_squared();
     if !len_sq.is_finite() {
-        // 分量过大导致平方溢出时先按最大分量缩放再确定性单位化。
         let max_abs = v.x.abs().max(v.y.abs()).max(v.z.abs());
         if !max_abs.is_finite() || max_abs <= 0.0 {
             return Vec3::ZERO;
@@ -3293,8 +3148,6 @@ fn sanitize_dt(dt: f32, fallback_dt: f32) -> f32 {
     }
 }
 
-/// Decomposes remaining horizontal displacement at a two-wall corner (acute or right angle)
-/// without pushing into either wall plane or producing NaN.
 fn compute_corner_slide_vector(remaining_horiz: Vec3, n1: Vec3, n2: Vec3) -> Vec3 {
     if !remaining_horiz.is_finite() || !n1.is_finite() || !n2.is_finite() {
         return Vec3::ZERO;
@@ -3342,7 +3195,6 @@ fn compute_corner_slide_vector(remaining_horiz: Vec3, n1: Vec3, n2: Vec3) -> Vec
         (true, false) => clamp_to_remaining(cand1),
         (false, true) => clamp_to_remaining(cand2),
         (false, false) => {
-            // If steering outward along the corner bisector, permit smooth escape without lockup.
             if let Some(bisector) = det_normalize_vec3(n1 + n2) {
                 let outward = remaining_horiz.dot(bisector);
                 if outward > 1.0e-5 {

@@ -1,8 +1,3 @@
-//! `unbound-engine-input`: L1 Action Map, optional `gilrs 0.11.2` gamepad backend,
-//! frame-rate-independent `PendingInputQueue`, integer-tick `ActionBuffer`,
-//! deterministic `ChordComboRecognizer`, sparse `.replay` with 6-layer
-//! `LayeredWorldHash` checkpoints, and `PieParticipant` zero-leak lifecycle.
-
 pub mod accessibility;
 pub mod action_map;
 pub mod combo;
@@ -64,14 +59,11 @@ use unbound_engine_core::{
     Blake3Hasher, DeterministicHasher, EngineApp, PieParticipant, Plugin, Stage,
 };
 
-/// Default execution order for the input sampling system inside `Stage::FixedUpdate`.
 pub const INPUT_SYSTEM_ORDER: i32 = -1000;
 
-/// Marker type for the L1 input subsystem (preserved for facade compatibility).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InputSubsystem;
 
-/// Captured editor-mode input configuration restored when exiting PIE.
 #[derive(Debug, Clone)]
 struct InputPieSnapshot {
     action_map: ActionMap,
@@ -81,7 +73,6 @@ struct InputPieSnapshot {
     accessibility: InputAccessibilityLayer,
 }
 
-/// Primary L1 input resource stored inside `EngineApp::resources()`.
 #[derive(Debug, Clone, Default)]
 pub struct InputRuntime {
     pub action_map: ActionMap,
@@ -95,7 +86,6 @@ pub struct InputRuntime {
 }
 
 impl InputRuntime {
-    /// Creates a new `InputRuntime` with the provided `ActionMap` and `InputContextStack`.
     #[must_use]
     pub fn new(action_map: ActionMap, context_stack: InputContextStack) -> Self {
         Self {
@@ -110,22 +100,18 @@ impl InputRuntime {
         }
     }
 
-    /// Appends a raw event to the `PendingInputQueue`.
     pub fn push_raw(&mut self, event: RawInputEvent) {
         self.queue.push(event);
     }
 
-    /// Appends a window focus-loss event that synthesizes release edges for all held inputs.
     pub fn on_focus_lost(&mut self) {
         self.queue.push_focus_lost();
     }
 
-    /// Appends a window focus-gained event.
     pub fn on_focus_gained(&mut self) {
         self.queue.push_focus_gained();
     }
 
-    /// Polls all queued events from a `GamepadBackend` into the `PendingInputQueue`.
     pub fn poll_gamepad_backend(&mut self, backend: &mut dyn GamepadBackend) -> usize {
         let mut events = Vec::new();
         let count = backend.poll_events(&mut events);
@@ -133,7 +119,6 @@ impl InputRuntime {
         count
     }
 
-    /// Consumes the queue for a single fixed simulation tick and updates `ActionBuffer`.
     pub fn step_fixed_tick(
         &mut self,
         tick: u64,
@@ -154,8 +139,6 @@ impl InputRuntime {
         &self.current_snapshot
     }
 
-    /// Consumes the queue for a single fixed simulation tick, updates `ActionBuffer`, and
-    /// resolves `chord_combo` chords, combo sequences, and unconsumed single actions.
     pub fn step_fixed_tick_with_dispatch(
         &mut self,
         tick: u64,
@@ -165,11 +148,6 @@ impl InputRuntime {
         self.chord_combo.feed_snapshot(&self.current_snapshot)
     }
 
-    /// Clears transient queues, buffers, chord/combo history, edge states, and swallowed keys
-    /// (used on PIE exit/reset).
-    ///
-    /// When a PIE snapshot was captured beforehand via [`PieParticipant::capture_pie_snapshot`],
-    /// any temporary contexts pushed onto `context_stack` during PIE are also stripped immediately.
     pub fn reset_pie_state(&mut self) {
         self.queue.reset_pie_state();
         self.buffer.clear();
@@ -183,13 +161,11 @@ impl InputRuntime {
         }
     }
 
-    /// Returns the number of unconsumed raw input events in `PendingInputQueue`.
     #[must_use]
     pub fn pending_queue_len(&self) -> usize {
         self.queue.pending_queue_len()
     }
 
-    /// Computes a deterministic 64-bit hash covering queue, buffer, and current snapshot state.
     #[must_use]
     pub fn runtime_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -205,7 +181,6 @@ impl InputRuntime {
         hasher.finish()
     }
 
-    /// Computes the deterministic 32-byte `BLAKE3` hash for the `HashLayer::Input` layer.
     #[must_use]
     pub fn input_layer_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -262,20 +237,17 @@ impl PieParticipant for InputRuntime {
     }
 }
 
-/// Registers `InputRuntime` and its `FixedUpdate` sampling system into an `EngineApp`.
 #[derive(Debug, Default)]
 pub struct InputPlugin {
     initial_runtime: Option<InputRuntime>,
 }
 
 impl InputPlugin {
-    /// Creates an `InputPlugin` with a default empty `InputRuntime`.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates an `InputPlugin` pre-populated with a configured `InputRuntime`.
     #[must_use]
     pub fn with_runtime(runtime: InputRuntime) -> Self {
         Self {
@@ -314,21 +286,17 @@ mod tests {
     fn axis2d_radial_deadzone_and_diagonal_normalization() {
         let dz = DeadzoneConfig::new(0.2, 0.9);
 
-        // Inside radial deadzone -> exact zero.
         let inside = apply_radial_deadzone_and_normalize(Vec2::new(0.1, 0.1), dz);
         assert_eq!(inside, Vec2::ZERO);
 
-        // Diagonal keyboard input (1.0, 1.0) has raw length sqrt(2) > 1.0; must normalize to <= 1.0.
         let diag = apply_radial_deadzone_and_normalize(Vec2::new(1.0, 1.0), DeadzoneConfig::none());
         assert!((diag.length() - 1.0).abs() < 1e-5);
         assert!((diag.x - diag.y).abs() < 1e-5);
 
-        // Mid-range radial stick scales smoothly between inner and outer.
         let mid = apply_radial_deadzone_and_normalize(Vec2::new(0.55, 0.0), dz);
         assert!((mid.x - 0.5).abs() < 1e-5);
         assert_eq!(mid.y, 0.0);
 
-        // Non-finite input produces safe zero without panic.
         let nan_vec = apply_radial_deadzone_and_normalize(Vec2::new(f32::NAN, 1.0), dz);
         assert_eq!(nan_vec, Vec2::ZERO);
     }
@@ -339,13 +307,10 @@ mod tests {
         let mut buf = ActionBuffer::new();
         buf.record_press(jump, 100);
 
-        // Within 6-tick buffer window -> buffered and consumable once.
         assert!(buf.is_buffered(jump, 104, 6));
         assert!(buf.consume(jump, 106, 6));
-        // Second consume on same tick must return false.
         assert!(!buf.consume(jump, 106, 6));
 
-        // Expired outside window -> returns false and prunes entry.
         buf.record_press(jump, 200);
         assert!(!buf.is_buffered(jump, 207, 6));
         assert!(!buf.consume(jump, 207, 6));
@@ -366,7 +331,6 @@ mod tests {
 
         let mut queue = PendingInputQueue::new();
 
-        // Case 1: Fast tap (press + release within one render frame) is NOT dropped on tick 0.
         queue.push(RawInputEvent::Key {
             code: KeyCode::Space,
             pressed: true,
@@ -381,7 +345,6 @@ mod tests {
         assert!(!snap0.is_pressed(jump));
         assert_eq!(queue.pending_queue_len(), 0);
 
-        // Case 2: Slow render frame with 3 catch-up FixedUpdate ticks -> edge fires ONLY on first tick.
         queue.push(RawInputEvent::Key {
             code: KeyCode::Space,
             pressed: true,
@@ -421,21 +384,17 @@ mod tests {
             pressed: true,
         });
 
-        // Tick 0: modal blocks gameplay; Space triggers ui_confirm.
         let s0 = queue.consume_for_tick(0, true, &map, &mut stack);
         assert!(s0.just_pressed(confirm));
         assert!(!s0.is_pressed(attack));
 
-        // Modal closes on Space press and swallows Space until released.
         stack.pop();
         stack.swallow_until_released(DigitalBinding::Key(KeyCode::Space));
 
-        // Tick 1: Space is still physically held, must NOT leak into gameplay_attack.
         let s1 = queue.consume_for_tick(1, true, &map, &mut stack);
         assert!(!s1.is_pressed(attack));
         assert!(!s1.just_pressed(attack));
 
-        // Tick 2: Space released -> clears swallow lock.
         queue.push(RawInputEvent::Key {
             code: KeyCode::Space,
             pressed: false,
@@ -443,7 +402,6 @@ mod tests {
         let _ = queue.consume_for_tick(2, true, &map, &mut stack);
         assert!(!stack.is_swallowed(DigitalBinding::Key(KeyCode::Space)));
 
-        // Tick 3: fresh press now reaches gameplay_attack cleanly.
         queue.push(RawInputEvent::Key {
             code: KeyCode::Space,
             pressed: true,
@@ -493,7 +451,6 @@ mod tests {
         let mut drained = Vec::new();
         assert_eq!(backend.poll_events(&mut drained), 1);
         assert_eq!(drained.len(), 1);
-        // Drained completely.
         assert_eq!(backend.poll_events(&mut drained), 0);
 
         let handle = backend.play_rumble(GamepadId(0), RumbleSpec::new(0.8, 0.4, 250));

@@ -1,5 +1,3 @@
-//! Wave-4 UI 方向焦点导航图、模态焦点陷阱、批量 HUD 投影确定性、畸形输入清洗与 PIE 复位测试。
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_app::{
@@ -23,7 +21,6 @@ use unbound_widgets::{HitTest, ViewportOverlayRegion};
 
 use super::test_view_proj;
 
-/// 方向焦点导航测试夹具：包含背景界面节点、禁用/隐藏节点与显式死环节点。
 struct FocusGraphFixture {
     bg_near: FocusId,
     m_a: FocusId,
@@ -47,9 +44,7 @@ fn build_focus_graph_fixture() -> FocusGraphFixture {
     let m_g_disabled_loop = FocusId::new(107);
 
     let nodes = vec![
-        // 故意紧邻 m_a 右侧的下层背景节点，用于验证模态 FocusTrap 绝对不会被下层几何更近节点截胡。
         SpatialFocusNode::new(bg_near, [115.0, 0.0, 80.0, 40.0]),
-        // 第一行：m_a -> m_b_disabled -> m_c_hidden -> m_d（显式邻居链穿插禁用与隐藏节点）。
         SpatialFocusNode::new(m_a, [0.0, 0.0, 100.0, 40.0]).with_neighbors(SpatialFocusNeighbors {
             right: Some(m_b_disabled),
             down: Some(m_f_disabled_loop),
@@ -68,7 +63,6 @@ fn build_focus_graph_fixture() -> FocusGraphFixture {
                 ..Default::default()
             }),
         SpatialFocusNode::new(m_d, [420.0, 0.0, 100.0, 40.0]),
-        // 第二行：m_e 位于 m_a 正下方；显式邻居链 m_f <-> m_g 形成全禁用死环，必须安全回退至几何评分选中 m_e。
         SpatialFocusNode::new(m_e, [0.0, 100.0, 100.0, 40.0]),
         SpatialFocusNode::new(m_f_disabled_loop, [200.0, 100.0, 100.0, 40.0])
             .with_enabled(false)
@@ -114,7 +108,6 @@ fn deep_modal_focus_trap_dpad_tab_disabled_skip_and_recovery() {
     let mut stack = UiScreenStack::new();
     let bridge = UiNavBridge::new();
 
-    // 1. 压入 4 层深层界面栈：BaseScreen -> InventoryScreen -> ItemPopup -> ConfirmModal -> SubWarningModal。
     let base_id = ScreenId::from_name("base_screen");
     let inv_id = ScreenId::from_name("inventory_screen");
     let popup_id = ScreenId::from_name("item_popup");
@@ -181,12 +174,10 @@ fn deep_modal_focus_trap_dpad_tab_disabled_skip_and_recovery() {
     );
     assert_eq!(stack.trap_depth(), 4);
 
-    // 2. D-pad Right 沿显式邻居链跳过禁用 (m_b_disabled) 与隐藏 (m_c_hidden)，直接命中 m_d，绝不命中几何更近的背景 bg_near。
     let right_hit = bridge.apply_nav_action(NavAction::Right, &nodes, &mut stack);
     assert_eq!(right_hit, Some(m_d));
     assert_eq!(stack.active_focus(), Some(m_d));
 
-    // 3. D-pad Left 返回 m_a，随后 D-pad Down 遇到禁用死环 (m_f <-> m_g)，环路保护安全回退至几何评分命中 m_e。
     assert_eq!(
         bridge.apply_nav_action(NavAction::Left, &nodes, &mut stack),
         Some(m_a)
@@ -196,7 +187,6 @@ fn deep_modal_focus_trap_dpad_tab_disabled_skip_and_recovery() {
         Some(m_e)
     );
 
-    // 4. Tab (TabNext) 与 Shift+Tab (TabPrev) 严格跳过禁用/隐藏节点并在栈顶 Modal 内循环回绕。
     assert_eq!(
         bridge.apply_nav_action(NavAction::TabNext, &nodes, &mut stack),
         Some(m_a)
@@ -230,7 +220,6 @@ fn deep_modal_focus_trap_dpad_tab_disabled_skip_and_recovery() {
         Some(m_e)
     );
 
-    // 5. 当前聚焦节点 m_e 在运行期被动态禁用时，后续导航自动恢复焦点至栈顶可用目标 m_a，不软锁。
     if let Some(node_e) = nodes.iter_mut().find(|n| n.id == m_e) {
         node_e.enabled = false;
     }
@@ -244,12 +233,10 @@ fn deep_modal_focus_trap_dpad_tab_disabled_skip_and_recovery() {
     assert_eq!(recovered, Some(m_a));
     assert_eq!(stack.active_focus(), Some(m_a));
 
-    // 6. 栈顶焦点列表动态移除当前焦点 ID，update_screen_focusables 自动恢复至剩余首个有效目标 m_d。
     assert!(stack.update_screen_focusables(modal_id, vec![m_d], Some(m_d)));
     assert!(stack.is_focus_valid());
     assert_eq!(stack.active_focus(), Some(m_d));
 
-    // 7. 压入第 5 层子模态框，验证深层 FocusTrap 阻断及逐层弹出焦点精确恢复。
     assert_eq!(
         stack.push(ScreenDescriptor::modal(
             sub_modal_id,
@@ -268,14 +255,12 @@ fn deep_modal_focus_trap_dpad_tab_disabled_skip_and_recovery() {
     assert!(!stack.set_focus(m_d, FocusCause::Keyboard));
     assert!(!stack.set_focus(bg_near, FocusCause::Gamepad));
 
-    // 逐层弹出：SubWarningModal -> ConfirmModal(m_d) -> ItemPopup(pop_action_2) -> InventoryScreen(inv_slot_2) -> BaseScreen(bg_near) -> Game。
     assert_eq!(stack.pop().map(|d| d.id), Some(sub_modal_id));
     assert_eq!(stack.active_focus(), Some(m_d));
 
     assert_eq!(stack.pop().map(|d| d.id), Some(modal_id));
     assert_eq!(stack.active_focus(), Some(pop_action_2));
 
-    // 故意在弹出前把被埋在下层的 InventoryScreen 的焦点列表改成不再包含 inv_slot_2，验证恢复回退至新 desired_focus_target。
     assert!(stack.update_screen_focusables(inv_id, vec![inv_slot_1], Some(inv_slot_1)));
     assert_eq!(stack.dismiss_light_popups(), 1);
     assert_eq!(stack.active_focus(), Some(inv_slot_1));
@@ -295,7 +280,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
     let mut stack = UiScreenStack::new();
     let mut arbiter = UiInputArbiter::new();
 
-    // 1. 透明 HUD + 多层级覆盖区域 + 退化/NaN 区域：仅有效 HitTest::Hit 按最高 (z, node_id) 捕获。
     let overlays = [
         ViewportOverlayRegion::ignore(1, Rect::new(0.0, 0.0, 1920.0, 1080.0), 100),
         ViewportOverlayRegion::new(10, Rect::new(100.0, 100.0, 200.0, 80.0), 5),
@@ -304,7 +288,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
         ViewportOverlayRegion::new(31, Rect::new(f32::NAN, 100.0, 200.0, 80.0), 99),
     ];
 
-    // 同 z 下较高 node_id (20 > 10) 确定性胜出，且点击交互 HUD 同步鼠标源。
     assert_eq!(
         arbiter.route_pointer_and_sync(
             Vec2::new(150.0, 140.0),
@@ -317,7 +300,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
     );
     assert_eq!(stack.input_source(), UiInputSourceKind::Mouse);
 
-    // 点击透明区穿透给 Game。
     assert_eq!(
         arbiter.route_pointer_and_sync(
             Vec2::new(800.0, 600.0),
@@ -329,7 +311,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
         InputRouteTarget::Game
     );
 
-    // 2. 压入模态层后，键盘、手柄与空白区指针均由 UI 独占消费并同步设备源。
     let btn = FocusId::new(401);
     stack.push(ScreenDescriptor::modal(
         ScreenId::from_name("modal_priority"),
@@ -346,7 +327,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
     assert_eq!(stack.input_source(), UiInputSourceKind::Gamepad);
     assert!(stack.focus_ring_visible());
 
-    // 3. swallowed_until_released 优先级高于一切，且被吞噬期间不篡改当前输入源。
     let esc = SwallowKey::from_app_key(AppKey::Escape);
     arbiter.swallow_until_released(esc);
     assert_eq!(
@@ -360,8 +340,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
     );
     assert!(!arbiter.is_swallowed(esc));
 
-    // 4. 多设备同帧输入源裁决优先级与防闪烁滞回契约。
-    // 手柄摇杆活跃时，被动鼠标微动不得夺走手柄源。
     assert_eq!(
         arbiter.resolve_input_source(
             UiInputSourceKind::Gamepad,
@@ -373,7 +351,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
         ),
         UiInputSourceKind::Gamepad
     );
-    // 键盘与手柄同帧同时按下离散键时，当前活跃源保持滞回不闪烁。
     assert_eq!(
         arbiter.resolve_input_source(
             UiInputSourceKind::Gamepad,
@@ -385,7 +362,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
         ),
         UiInputSourceKind::Gamepad
     );
-    // 当前为鼠标时，键盘与手柄同帧离散按键按 Keyboard > Gamepad 确定性决胜。
     assert_eq!(
         arbiter.resolve_input_source(
             UiInputSourceKind::Mouse,
@@ -397,7 +373,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
         ),
         UiInputSourceKind::Keyboard
     );
-    // 仅存在被动指针移动时切回 Mouse。
     assert_eq!(
         arbiter.resolve_input_source(
             UiInputSourceKind::Keyboard,
@@ -408,7 +383,6 @@ fn input_consumption_priority_swallow_modal_hud_and_source_hysteresis() {
         ),
         UiInputSourceKind::Mouse
     );
-    // 无任何信号时保持原设备源。
     assert_eq!(
         arbiter.resolve_input_source(UiInputSourceKind::Touch, FrameInputSignals::default()),
         UiInputSourceKind::Touch
@@ -425,7 +399,6 @@ fn batch_hud_anchor_projection_and_edge_indicators_dual_run_bit_exact() {
         16.0 / 9.0,
     );
 
-    // 构造 64 个覆盖屏幕内外、相机后方、相机平面与极远偏轴的混合世界锚点。
     let mut anchors = Vec::with_capacity(64);
     for i in 0..64u64 {
         let angle = (i as f32) * 0.37;
@@ -549,7 +522,6 @@ fn batch_hud_anchor_projection_and_edge_indicators_dual_run_bit_exact() {
 
 #[test]
 fn nan_inf_and_degenerate_viewport_zero_panic_sanitization() {
-    // 1. 极端纵横比与非有限视口进入 CanvasScaler::resolve / resolve_with_hidpi 不得产生 Inf/NaN。
     let weird_viewports = [
         Vec2::ZERO,
         Vec2::new(-1920.0, 1080.0),
@@ -585,7 +557,6 @@ fn nan_inf_and_degenerate_viewport_zero_panic_sanitization() {
         }
     }
 
-    // 2. 手动构造被污染的 ScreenLayoutMetrics 仍保证所有安全区与钳制方法严格有限且零 panic。
     let corrupted_metrics = ScreenLayoutMetrics {
         physical_viewport: Vec2::new(f32::NAN, -1.0),
         reference_resolution: Vec2::ZERO,
@@ -615,7 +586,6 @@ fn nan_inf_and_degenerate_viewport_zero_panic_sanitization() {
         .is_finite()
     );
 
-    // 3. 非有限 view_proj、极远后方点、插值双 NaN 清洗。
     let nan_mat = Mat4::from_cols(
         Vec4::splat(f32::NAN),
         Vec4::splat(f32::INFINITY),
@@ -670,7 +640,6 @@ fn nan_inf_and_degenerate_viewport_zero_panic_sanitization() {
         Vec3::new(4.0, 5.0, 6.0)
     );
 
-    // 4. 导航图、手柄摇杆桥接与 InputMapper 对 NaN/±Inf 的零 panic 清洗。
     let nav = Spatial2DNavigator::new(SpatialFocusConfig {
         min_direction_cos: f32::NAN,
         cross_gap_weight: f32::INFINITY,

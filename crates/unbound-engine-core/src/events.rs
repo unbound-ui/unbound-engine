@@ -1,9 +1,3 @@
-//! 双缓冲类型化内存事件总线、独立读取游标与统一事件注册表（零 `HashMap`）。
-//!
-//! 支持无界、环形缓冲（[`EventOverflowPolicy::DropOldest`]）与背压尾丢弃（[`EventOverflowPolicy::DropNewest`]）
-//! 三种容量控制策略，内置确定性单调序列号、多独立 [`EventReaderCursor`] 消费、
-//! 确定性溢出丢弃遥测、`BLAKE3` 状态哈希与 [`PieParticipant`] 编辑态快照捕获/复位/回滚零残留契约。
-
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -11,20 +5,15 @@ use std::marker::PhantomData;
 use crate::hash::Blake3Hasher;
 use crate::pie::PieParticipant;
 
-/// 事件总线在达到 `max_capacity` 时的溢出处理策略。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EventOverflowPolicy {
-    /// 无容量上限（默认，向后兼容既有行为）。
     #[default]
     Unbounded,
-    /// 环形缓冲策略：满载时丢弃当前缓冲区最旧事件，保留最新 `max_capacity` 条事件（严格 FIFO）。
     DropOldest,
-    /// 背压尾丢弃策略：满载时拒绝新事件写入，保留最早到达的 `max_capacity` 条事件（严格 FIFO）。
     DropNewest,
 }
 
 impl EventOverflowPolicy {
-    /// 返回稳定策略编码（用于确定性哈希与遥测摘要）。
     #[must_use]
     pub const fn tag(self) -> u8 {
         match self {
@@ -35,24 +24,15 @@ impl EventOverflowPolicy {
     }
 }
 
-/// 单个事件通道的背压与溢出丢弃遥测快照。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EventBusTelemetry {
-    /// 累计尝试推入的事件总数（包含因背压被拒收或挤出的条目）。
     pub pushed_total: u64,
-    /// 累计成功写入缓冲区的事件总数。
     pub accepted_total: u64,
-    /// 当前帧（自上次 `swap_buffers` 或 PIE 复位以来）因容量上限丢弃的事件数。
     pub dropped_current: u64,
-    /// 上一帧（翻转至 `previous` 时）因容量上限丢弃的事件数。
     pub dropped_previous: u64,
-    /// 自创建或上次 PIE/遥测复位以来累计丢弃的事件总数。
     pub dropped_total: u64,
-    /// 单帧当前缓冲区的历史峰值长度。
     pub peak_buffered: usize,
-    /// 当前配置的容量上限（`None` 表示无界）。
     pub max_capacity: Option<usize>,
-    /// 当前生效的溢出策略。
     pub policy: EventOverflowPolicy,
 }
 
@@ -70,22 +50,10 @@ struct EventBusPieSnapshot {
     peak_buffered: usize,
 }
 
-/// 构造有界事件总线时的预分配安全上限，避免畸形超大 `max_capacity` 引发 OOM。
 const MAX_INITIAL_PREALLOC: usize = 1024;
 
-/// 确定性双缓冲事件队列的语义别名（指向 [`EventBus<T>`]）。
 pub type EventQueue<T> = EventBus<T>;
 
-/// 双缓冲顺序事件队列，用于在仿真步与跨阶段消费子系统之间确定性传递事件。
-///
-/// - 每条被接收的事件均分配严格单调递增的确定性序列号（`u64`），支持多消费者通过
-///   [`EventReaderCursor<T>`] 互不干扰地独立追赶消费；
-/// - 写入始终进入 `current` 缓冲区；
-/// - 调用 [`Self::swap_buffers`]（或语义别名 [`Self::update`]）会清空旧 `previous` 并将 `current`
-///   翻转为新的 `previous`，使跨帧/跨阶段（例如 `FixedUpdate` -> `Update` / `RenderExtract`）
-///   消费者均能无遗漏读取；
-/// - 支持可选容量上限与环形/背压溢出策略，采用摊还 `O(1)` 环形头指针压缩并记录精确溢出遥测；
-/// - 实现 [`PieParticipant`] 编辑态快照捕获、清零复位与回滚。
 #[derive(Debug)]
 pub struct EventBus<T> {
     previous: Vec<T>,
@@ -113,7 +81,6 @@ impl<T> Default for EventBus<T> {
 }
 
 impl<T> EventBus<T> {
-    /// 创建空无界双缓冲事件总线。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -136,11 +103,6 @@ impl<T> EventBus<T> {
         }
     }
 
-    /// 创建带显式容量上限与溢出策略的双缓冲事件总线。
-    ///
-    /// 当 `policy` 为 [`EventOverflowPolicy::Unbounded`] 时，不会触发截断丢弃，仅将
-    /// `max_capacity` 作为有界预分配提示；若需强制环形或背压限流，请使用
-    /// [`EventOverflowPolicy::DropOldest`] 或 [`EventOverflowPolicy::DropNewest`]。
     #[must_use]
     pub fn with_capacity_limit(max_capacity: usize, policy: EventOverflowPolicy) -> Self {
         let prealloc = max_capacity.min(MAX_INITIAL_PREALLOC);
@@ -164,19 +126,16 @@ impl<T> EventBus<T> {
         }
     }
 
-    /// 创建环形缓冲事件总线（满载时按 FIFO 丢弃最旧事件，保留最新 `max_capacity` 条）。
     #[must_use]
     pub fn with_ring_capacity(max_capacity: usize) -> Self {
         Self::with_capacity_limit(max_capacity, EventOverflowPolicy::DropOldest)
     }
 
-    /// 创建背压尾丢弃事件总线（满载时拒绝新事件，保留最早 `max_capacity` 条）。
     #[must_use]
     pub fn with_backpressure_capacity(max_capacity: usize) -> Self {
         Self::with_capacity_limit(max_capacity, EventOverflowPolicy::DropNewest)
     }
 
-    /// 动态调整容量上限与溢出策略；若当前缓冲区已超过新上限，则立即按策略确定性裁剪并计入遥测。
     pub fn set_overflow_policy(
         &mut self,
         max_capacity: Option<usize>,
@@ -187,43 +146,36 @@ impl<T> EventBus<T> {
         self.enforce_capacity_invariant();
     }
 
-    /// 返回当前配置的容量上限（`None` 表示无界）。
     #[must_use]
     pub const fn max_capacity(&self) -> Option<usize> {
         self.max_capacity
     }
 
-    /// 返回当前溢出策略。
     #[must_use]
     pub const fn overflow_policy(&self) -> EventOverflowPolicy {
         self.policy
     }
 
-    /// 返回下一条将被分配的确定性事件序列号。
     #[must_use]
     pub const fn next_sequence(&self) -> u64 {
         self.next_sequence
     }
 
-    /// 返回累计已执行的双缓冲翻转（帧切换）次数。
     #[must_use]
     pub const fn swap_count(&self) -> u64 {
         self.swap_count
     }
 
-    /// 创建一个从序列号 `0` 开始读取的独立消费者游标。
     #[must_use]
     pub const fn cursor(&self) -> EventReaderCursor<T> {
         EventReaderCursor::new()
     }
 
-    /// 创建一个从当前最新序列号尾部开始读取的独立消费者游标（仅消费此后新写入的事件）。
     #[must_use]
     pub const fn cursor_at_tail(&self) -> EventReaderCursor<T> {
         EventReaderCursor::starting_at(self.next_sequence)
     }
 
-    /// 返回当前背压与溢出丢弃遥测快照。
     #[must_use]
     pub const fn telemetry(&self) -> EventBusTelemetry {
         EventBusTelemetry {
@@ -238,19 +190,16 @@ impl<T> EventBus<T> {
         }
     }
 
-    /// 返回当前帧因背压丢弃的事件数。
     #[must_use]
     pub const fn dropped_current(&self) -> u64 {
         self.dropped_current
     }
 
-    /// 返回累计因背压丢弃的事件总数。
     #[must_use]
     pub const fn dropped_total(&self) -> u64 {
         self.dropped_total
     }
 
-    /// 仅归零遥测计数器，保留当前缓冲区事件、序列号与容量策略。
     pub fn reset_telemetry(&mut self) {
         self.pushed_total = 0;
         self.accepted_total = 0;
@@ -260,7 +209,6 @@ impl<T> EventBus<T> {
         self.peak_buffered = 0;
     }
 
-    /// PIE 退出零残留复位：彻底清空双缓冲事件、序列号、翻转计数与全部遥测计数器（保留容量策略与堆容量）。
     pub fn reset_pie_state(&mut self) {
         self.clear();
         self.next_sequence = 0;
@@ -268,7 +216,6 @@ impl<T> EventBus<T> {
         self.reset_telemetry();
     }
 
-    /// 计算通道长度、序列号、翻转计数、遥测与策略配置的确定性 `BLAKE3` 摘要（用于 PIE 零残留校验）。
     #[must_use]
     pub fn telemetry_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -288,7 +235,6 @@ impl<T> EventBus<T> {
         hasher.finalize()
     }
 
-    /// 计算包含遥测元数据与双缓冲全量 `(sequence, event)` 载荷的确定性 `BLAKE3` 状态哈希。
     #[must_use]
     pub fn state_hash_with<F>(&self, mut hash_item: F) -> [u8; 32]
     where
@@ -311,7 +257,6 @@ impl<T> EventBus<T> {
         hasher.finalize()
     }
 
-    /// 推入一条事件至当前缓冲区（按配置的溢出策略执行背压或摊还 `O(1)` 环形覆盖）。
     pub fn push(&mut self, event: T) {
         self.pushed_total = self.pushed_total.saturating_add(1);
         match (self.max_capacity, self.policy) {
@@ -345,12 +290,10 @@ impl<T> EventBus<T> {
         }
     }
 
-    /// 发送一条事件（[`Self::push`] 的语义别名）。
     pub fn send(&mut self, event: T) {
         self.push(event);
     }
 
-    /// 批量推入多条事件至当前缓冲区（对环形溢出采用摊还 `O(1)` 窗口压缩，避免突发写入退化）。
     pub fn extend<I>(&mut self, events: I)
     where
         I: IntoIterator<Item = T>,
@@ -427,48 +370,40 @@ impl<T> EventBus<T> {
         }
     }
 
-    /// 返回当前缓冲区中尚未翻转的事件数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.current.len().saturating_sub(self.current_head)
     }
 
-    /// 返回双缓冲（上一帧保留 + 当前帧写入）累计事件总数。
     #[must_use]
     pub fn total_len(&self) -> usize {
         self.previous.len() + self.len()
     }
 
-    /// 判断当前缓冲区是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// 判断双缓冲是否全部为空。
     #[must_use]
     pub fn is_all_empty(&self) -> bool {
         self.previous.is_empty() && self.is_empty()
     }
 
-    /// 以只读切片查看当前缓冲区中的事件。
     #[must_use]
     pub fn as_slice(&self) -> &[T] {
         &self.current[self.current_head..]
     }
 
-    /// 以只读切片查看上一轮翻转保留的事件。
     #[must_use]
     pub fn previous_slice(&self) -> &[T] {
         &self.previous
     }
 
-    /// 按严格 FIFO 顺序迭代全部可读事件（先 `previous`，后 `current`）。
     pub fn read(&self) -> impl Iterator<Item = &T> {
         self.previous.iter().chain(self.as_slice().iter())
     }
 
-    /// 按严格 FIFO 顺序迭代全部可读事件及其确定性序列号（先 `previous`，后 `current`）。
     pub fn read_with_sequence(&self) -> EventCursorSeqIter<'_, T> {
         EventCursorSeqIter {
             previous_seqs: self.previous_seqs.iter(),
@@ -478,7 +413,6 @@ impl<T> EventBus<T> {
         }
     }
 
-    /// 翻转双缓冲：清空过期 `previous`，将 `current` 提升为 `previous` 并同步滚动单帧丢弃计数。
     pub fn swap_buffers(&mut self) {
         self.compact_current();
         self.previous.clear();
@@ -490,12 +424,10 @@ impl<T> EventBus<T> {
         self.swap_count = self.swap_count.saturating_add(1);
     }
 
-    /// 帧切换翻转双缓冲（[`Self::swap_buffers`] 的语义别名）。
     pub fn update(&mut self) {
         self.swap_buffers();
     }
 
-    /// 取出当前缓冲区中的全部事件并清空当前缓冲区（保留容量）。
     pub fn drain_all(&mut self) -> Vec<T> {
         self.compact_current();
         let mut out = Vec::with_capacity(self.current.len());
@@ -504,7 +436,6 @@ impl<T> EventBus<T> {
         out
     }
 
-    /// 清空双缓冲全部事件（保留容量、序列号与累计遥测历史）。
     pub fn clear(&mut self) {
         self.previous.clear();
         self.previous_seqs.clear();
@@ -619,7 +550,6 @@ impl<T> PieParticipant for EventBus<T> {
     }
 }
 
-/// [`EventReaderCursor<T>`] 返回的零分配双缓冲事件只读迭代器。
 #[derive(Debug)]
 pub struct EventCursorIter<'a, T> {
     previous: std::slice::Iter<'a, T>,
@@ -666,7 +596,6 @@ impl<T> DoubleEndedIterator for EventCursorIter<'_, T> {
     }
 }
 
-/// [`EventReaderCursor<T>`] 返回的零分配带序列号双缓冲事件迭代器。
 #[derive(Debug)]
 pub struct EventCursorSeqIter<'a, T> {
     previous_seqs: std::slice::Iter<'a, u64>,
@@ -714,10 +643,6 @@ impl<T> ExactSizeIterator for EventCursorSeqIter<'_, T> {
     }
 }
 
-/// 独立事件消费游标：支持多个消费者按各自节奏无干扰地读取同一 [`EventBus<T>`]。
-///
-/// 游标内部记录下一个未读确定性序列号 `next_sequence`、累计消费条目 `read_total` 与因跨帧过期
-/// 或环形背压淘汰导致的漏读计数 `missed_count`，并可与 [`EventBus<T>`] 一同执行确定性重置。
 pub struct EventReaderCursor<T> {
     next_sequence: u64,
     missed_count: u64,
@@ -760,7 +685,6 @@ impl<T> PartialEq for EventReaderCursor<T> {
 impl<T> Eq for EventReaderCursor<T> {}
 
 impl<T> EventReaderCursor<T> {
-    /// 创建从序列号 `0` 开始的新游标。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -771,7 +695,6 @@ impl<T> EventReaderCursor<T> {
         }
     }
 
-    /// 创建从指定起始序列号开始的游标。
     #[must_use]
     pub const fn starting_at(next_sequence: u64) -> Self {
         Self {
@@ -782,32 +705,27 @@ impl<T> EventReaderCursor<T> {
         }
     }
 
-    /// 返回游标期待读取的下一个事件序列号。
     #[must_use]
     pub const fn next_sequence(&self) -> u64 {
         self.next_sequence
     }
 
-    /// 返回累计因帧过期或环形覆盖未能及时读取的事件数。
     #[must_use]
     pub const fn missed_count(&self) -> u64 {
         self.missed_count
     }
 
-    /// 返回本游标累计成功消费的事件总数。
     #[must_use]
     pub const fn read_total(&self) -> u64 {
         self.read_total
     }
 
-    /// 重置游标至初始零态（用于 PIE 退出回滚或重放重启）。
     pub fn reset(&mut self) {
         self.next_sequence = 0;
         self.missed_count = 0;
         self.read_total = 0;
     }
 
-    /// 计算当前未读且仍在双缓冲窗口内的可读事件数量（不推进游标）。
     #[must_use]
     pub fn len(&self, bus: &EventBus<T>) -> usize {
         let curr_seqs = bus.current_seqs_slice();
@@ -818,13 +736,11 @@ impl<T> EventReaderCursor<T> {
         (bus.previous_seqs.len() - prev_start) + (curr_seqs.len() - curr_start)
     }
 
-    /// 判断当前是否已无未读事件（不推进游标）。
     #[must_use]
     pub fn is_empty(&self, bus: &EventBus<T>) -> bool {
         self.len(bus) == 0
     }
 
-    /// 推进游标并按严格 FIFO 顺序迭代全部未读事件（先 `previous`，后 `current`）。
     pub fn read<'a>(&mut self, bus: &'a EventBus<T>) -> EventCursorIter<'a, T> {
         let (prev_start, curr_start) = self.advance_and_ranges(bus);
         EventCursorIter {
@@ -833,7 +749,6 @@ impl<T> EventReaderCursor<T> {
         }
     }
 
-    /// 推进游标并按严格 FIFO 顺序迭代全部未读 `(sequence, &event)`。
     pub fn read_with_sequence<'a>(&mut self, bus: &'a EventBus<T>) -> EventCursorSeqIter<'a, T> {
         let (prev_start, curr_start) = self.advance_and_ranges(bus);
         EventCursorSeqIter {
@@ -844,7 +759,6 @@ impl<T> EventReaderCursor<T> {
         }
     }
 
-    /// 直接从 [`EventRegistry`] 中读取对应类型通道的未读事件（通道未注册时返回空迭代器）。
     pub fn read_from_registry<'a>(&mut self, registry: &'a EventRegistry) -> EventCursorIter<'a, T>
     where
         T: Send + Sync + 'static,
@@ -855,7 +769,6 @@ impl<T> EventReaderCursor<T> {
         }
     }
 
-    /// 直接从 [`EventRegistry`] 中读取对应类型通道的未读 `(sequence, &event)`。
     pub fn read_from_registry_with_sequence<'a>(
         &mut self,
         registry: &'a EventRegistry,
@@ -955,10 +868,6 @@ impl<T: Send + Sync + 'static> AnyEventBus for EventBus<T> {
     }
 }
 
-/// 按事件类型托管全部 [`EventBus<T>`] 的统一注册表（零 `HashMap`）。
-///
-/// 实现 [`PieParticipant`] 契约：进入 PIE 前捕获已注册通道集合、各通道序列号/遥测与背压策略快照，
-/// 退出 PIE 时彻底清空试玩事件、归零溢出遥测并裁剪试玩期临时注册通道，保证零残留。
 #[derive(Default)]
 pub struct EventRegistry {
     buses: BTreeMap<TypeId, Box<dyn AnyEventBus>>,
@@ -976,7 +885,6 @@ impl std::fmt::Debug for EventRegistry {
 }
 
 impl EventRegistry {
-    /// 创建空事件注册表。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -985,14 +893,12 @@ impl EventRegistry {
         }
     }
 
-    /// 显式注册某种事件类型的双缓冲通道（重复注册幂等）。
     pub fn register<T: Send + Sync + 'static>(&mut self) {
         self.buses
             .entry(TypeId::of::<T>())
             .or_insert_with(|| Box::new(EventBus::<T>::new()));
     }
 
-    /// 注册或更新指定事件类型的容量上限与溢出策略。
     pub fn register_with_policy<T: Send + Sync + 'static>(
         &mut self,
         max_capacity: Option<usize>,
@@ -1002,12 +908,10 @@ impl EventRegistry {
             .set_overflow_policy(max_capacity, policy);
     }
 
-    /// 发送一条类型化事件；若对应通道尚未注册则自动创建。
     pub fn send<T: Send + Sync + 'static>(&mut self, event: T) {
         self.bus_mut::<T>().send(event);
     }
 
-    /// 获取指定类型事件总线的只读引用（未注册时返回 `None`）。
     #[must_use]
     pub fn bus<T: Send + Sync + 'static>(&self) -> Option<&EventBus<T>> {
         self.buses
@@ -1015,7 +919,6 @@ impl EventRegistry {
             .and_then(|boxed| boxed.as_any().downcast_ref::<EventBus<T>>())
     }
 
-    /// 获取指定类型事件总线的可变引用；若未注册则自动创建。
     pub fn bus_mut<T: Send + Sync + 'static>(&mut self) -> &mut EventBus<T> {
         let entry = self
             .buses
@@ -1027,7 +930,6 @@ impl EventRegistry {
             .unwrap_or_else(|| unreachable!("event bus type mismatch for exact TypeId key"))
     }
 
-    /// 便捷读取指定类型事件的全部未过期条目（若未注册则返回空列表）。
     #[must_use]
     pub fn read<T: Send + Sync + 'static>(&self) -> Vec<&T> {
         self.bus::<T>()
@@ -1035,13 +937,11 @@ impl EventRegistry {
             .unwrap_or_default()
     }
 
-    /// 查询指定类型事件通道的遥测快照（未注册时返回 `None`）。
     #[must_use]
     pub fn telemetry<T: Send + Sync + 'static>(&self) -> Option<EventBusTelemetry> {
         self.bus::<T>().map(EventBus::telemetry)
     }
 
-    /// 计算指定类型事件通道的完整载荷与遥测确定性 `BLAKE3` 哈希（未注册时返回 `None`）。
     #[must_use]
     pub fn state_hash_of<T, F>(&self, hash_item: F) -> Option<[u8; 32]>
     where
@@ -1051,19 +951,16 @@ impl EventRegistry {
         self.bus::<T>().map(|bus| bus.state_hash_with(hash_item))
     }
 
-    /// 返回当前已注册的事件通道数量。
     #[must_use]
     pub fn channel_count(&self) -> usize {
         self.buses.len()
     }
 
-    /// 返回全部已注册通道中双缓冲事件总数。
     #[must_use]
     pub fn total_buffered(&self) -> usize {
         self.buses.values().map(|bus| bus.total_len()).sum()
     }
 
-    /// 返回全部已注册通道累计因背压丢弃的事件总数。
     #[must_use]
     pub fn total_dropped(&self) -> u64 {
         self.buses
@@ -1071,26 +968,22 @@ impl EventRegistry {
             .fold(0_u64, |acc, bus| acc.saturating_add(bus.dropped_total()))
     }
 
-    /// 对所有已注册事件通道统一执行双缓冲翻转（通常在每帧结束时由 `EngineApp` 调用）。
     pub fn swap_all(&mut self) {
         for bus in self.buses.values_mut() {
             bus.swap_buffers();
         }
     }
 
-    /// 对所有已注册事件通道统一执行帧切换翻转（[`Self::swap_all`] 的语义别名）。
     pub fn update(&mut self) {
         self.swap_all();
     }
 
-    /// 清空全部已注册事件通道的缓冲事件（保留累计遥测历史）。
     pub fn clear_all(&mut self) {
         for bus in self.buses.values_mut() {
             bus.clear();
         }
     }
 
-    /// 对全部已注册事件通道执行 PIE 退出零残留复位（清空双缓冲并归零全部遥测与序列号）。
     pub fn reset_all_pie(&mut self) {
         for bus in self.buses.values_mut() {
             bus.reset_pie_state();
@@ -1198,13 +1091,11 @@ mod tests {
         assert_eq!(fast.missed_count(), 0);
         assert_eq!(fast.read_total(), 5);
 
-        // delayed 晚一帧读取仍可完整收到两帧的全部 5 条事件。
         let delayed_f1: Vec<u32> = delayed.read(&queue).copied().collect();
         assert_eq!(delayed_f1, vec![10, 20, 30, 40, 50]);
         assert_eq!(delayed.missed_count(), 0);
         assert_eq!(delayed.read_total(), 5);
 
-        // 再次翻转后，第 0 帧事件过期，lagging 游标精确统计 3 条漏读。
         queue.swap_buffers();
         let lagging_f2: Vec<u32> = lagging.read(&queue).copied().collect();
         assert_eq!(lagging_f2, vec![40, 50]);
@@ -1289,7 +1180,6 @@ mod tests {
         let pre_pie_hash = reg.state_hash();
         reg.capture_pie_snapshot();
 
-        // 试玩期突发写入、修改策略并动态新增临时通道。
         reg.bus_mut::<i32>().extend(0..10);
         reg.swap_all();
         reg.register_with_policy::<i32>(Some(2), EventOverflowPolicy::DropNewest);

@@ -1,6 +1,3 @@
-//! Deterministic reflection metadata hashing and complex nested generic/lifetime regression tests
-//! for `#[derive(Inspectable)]`.
-
 use std::marker::PhantomData;
 
 use unbound_engine_macros::Inspectable;
@@ -27,7 +24,6 @@ fn hash_opt_f64(mut hash: u64, value: Option<f64>) -> u64 {
     }
 }
 
-/// Computes a deterministic, bit-exact FNV-1a 64-bit digest over reflection metadata.
 fn deterministic_metadata_hash(type_name: &str, metas: &[FieldMeta]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     hash = fnv1a_update(hash, type_name.as_bytes());
@@ -183,7 +179,6 @@ fn metadata_field_order_and_hashes_are_bit_identical_across_repeated_runs() {
         ["alpha", "beta", "gamma", "delta", "epsilon"]
     );
 
-    // `-0.0` in `alpha`'s min bound must normalize to `+0.0` bit-for-bit.
     let alpha_min = baseline_metas[0]
         .range
         .expect("alpha range should exist")
@@ -220,7 +215,6 @@ fn metadata_field_order_and_hashes_are_bit_identical_across_repeated_runs() {
         );
     }
 
-    // Mutating runtime fields must never perturb static metadata hash or order.
     instance
         .set_field("alpha", FieldValue::F32(55.5))
         .expect("alpha update should succeed");
@@ -232,7 +226,6 @@ fn metadata_field_order_and_hashes_are_bit_identical_across_repeated_runs() {
         baseline_hash
     );
 
-    // Unit struct metadata hash is also deterministic and distinct from multi-field structs.
     let unit_hash_a =
         deterministic_metadata_hash(DeterministicUnit::type_name(), DeterministicUnit::fields());
     let unit_hash_b = deterministic_metadata_hash(

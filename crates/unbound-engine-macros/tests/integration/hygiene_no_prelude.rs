@@ -1,8 +1,3 @@
-//! Isolated `#![no_implicit_prelude]` hygiene verification for `#[derive(Inspectable)]`.
-//!
-//! Ensures every path emitted by `#[derive(Inspectable)]` resolves via absolute paths with zero
-//! compiler warnings even when no prelude is in scope and common types/traits are locally shadowed.
-
 #![no_implicit_prelude]
 #![deny(warnings)]
 
@@ -295,7 +290,6 @@ mod isolated_core {
 }
 
 mod fully_shadowed {
-    // Shadow prelude types, std collections, inspect types, and helper names.
     #[allow(dead_code)]
     pub struct Result;
     #[allow(dead_code)]

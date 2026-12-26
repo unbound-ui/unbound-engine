@@ -1,10 +1,3 @@
-//! `unbound-engine-physics`：基于 `rapier3d 0.36.x` 的单轨 3D 确定性物理子系统。
-//!
-//! 职责边界：
-//! - 精确 3D 刚体、碰撞体、触发器（Sensor）、射线/形状/球体扫掠查询与 3D 运动学角色控制器（KCC）归本 crate；
-//! - 大规模轻量群体分离与空间网格索引归 `unbound-engine-core::spatial`；
-//! - 本 crate 严禁引入任何游戏玩法耦合、窗口/GPU 依赖或与其他 L1 子系统的横向依赖。
-
 pub mod determinism;
 pub mod kcc;
 pub mod plugin;
@@ -29,7 +22,6 @@ pub use types::{
 };
 pub use world::{PhysicsWorld, StepEvents};
 
-/// 物理子系统门面占位类型（向后兼容 M0 骨架导出）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PhysicsSubsystem;
 
@@ -83,7 +75,6 @@ mod tests {
     fn kcc_coyote_time_and_jump_buffer_integer_tick_window() {
         let config = KccConfig::default();
 
-        // 土狼时间：离地第 6 Tick 按跳可起跳，第 7 Tick 不可起跳。
         let mut state_ok = KccState {
             grounded: true,
             ..KccState::default()
@@ -112,7 +103,6 @@ mod tests {
         }
         assert!(!state_late.tick_jump_window(&config, true));
 
-        // 跳跃缓冲：落地前第 8 Tick 按跳触地即跳，第 9 Tick 过期不跳。
         let mut buf_ok = KccState::default();
         assert!(!buf_ok.tick_jump_window(&config, true));
         for _ in 0..6 {

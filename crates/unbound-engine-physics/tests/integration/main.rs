@@ -1,9 +1,3 @@
-//! `unbound-engine-physics` 纯 CPU 无头集成测试套件。
-//!
-//! 覆盖 300 步逐字节确定性、快照恢复与 PIE 隔离、碰撞/触发器事件、
-//! 射线/形状/球体扫掠查询，以及 `AC-KCC-01..04`（土狼时间/跳跃缓冲、斜坡滞后与台阶、
-//! 动态平台单权威位移与偏航、推箱重叠边界、高速 4 子步防穿墙）。
-
 mod spatial_kcc_stress;
 mod w5_ccd_batch_queries;
 mod w5_triggers_layers_and_sleep;
@@ -22,21 +16,18 @@ use unbound_engine_physics::{
     verify_feature_combination,
 };
 
-/// 构造确定性 300 步场景并运行指定步数，返回实体位姿位模式与完整快照字节。
 type DeterministicSceneOutput = (Vec<([u32; 3], [u32; 4])>, Vec<u8>, [u8; 32]);
 
 fn run_deterministic_scene(steps: u32) -> DeterministicSceneOutput {
     let mut app = EngineApp::new();
     app.add_plugin(PhysicsPlugin::default());
 
-    // 固定地面。
     app.world_mut().spawn((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(25.0, 0.5, 25.0).with_friction(0.6),
     ));
 
-    // 三个不同形状、位置、初速度与外力的动态刚体。
     let rot_a = det_quat_from_axis_angle(Vec3::new(0.3, 1.0, 0.2), 0.45);
     let e1 = app.world_mut().spawn((
         Transform {
@@ -119,7 +110,6 @@ fn determinism_300_steps_byte_identical_transforms_and_snapshots() {
     assert_eq!(hash_a, hash_b, "blake3 physics hashes must match");
     assert!(!snap_a.is_empty());
 
-    // 验证快照中段恢复后继续步进 150 步与连续 300 步逐字节一致。
     let mut world_full = World::new();
     let mut dirty_full = DirtySet::new();
     let mut phys_full = PhysicsWorld::default();
@@ -238,7 +228,6 @@ fn raycast_shapecast_and_intersection_queries() {
     physics.sync_from_ecs(&mut world, &mut dirty);
     let _ = physics.step(1.0 / 60.0);
 
-    // 排除 Sensor 后应首个命中 near_box。
     let hit = physics
         .raycast(
             Vec3::ZERO,
@@ -252,7 +241,6 @@ fn raycast_shapecast_and_intersection_queries() {
     assert!((hit.distance - 2.5).abs() < 0.05);
     assert!(hit.normal.z > 0.9);
 
-    // 排除 near_box 与 Sensor 后应命中 far_box。
     let far_hit = physics
         .raycast(
             Vec3::ZERO,
@@ -266,7 +254,6 @@ fn raycast_shapecast_and_intersection_queries() {
         .expect("raycast should hit far box when near box is excluded");
     assert_eq!(far_hit.entity, far_box);
 
-    // 全穿透射线按距离递增返回三个实体。
     let all_hits = physics.raycast_all(
         Vec3::ZERO,
         Vec3::NEG_Z,
@@ -279,7 +266,6 @@ fn raycast_shapecast_and_intersection_queries() {
     assert_eq!(all_hits[1].entity, near_box);
     assert_eq!(all_hits[2].entity, far_box);
 
-    // 球体形状投射应命中 near_box。
     let shape_hit = physics
         .shapecast(
             &ColliderShape::Ball { radius: 0.25 },
@@ -293,7 +279,6 @@ fn raycast_shapecast_and_intersection_queries() {
     assert_eq!(shape_hit.entity, near_box);
     assert!((shape_hit.distance - 2.25).abs() < 0.05);
 
-    // 点包含与形状重叠查询。
     let containing = physics.intersect_point(
         Vec3::new(0.0, 0.0, -3.0),
         &QueryFilterConfig::default().exclude_sensors(),
@@ -309,7 +294,6 @@ fn raycast_shapecast_and_intersection_queries() {
     assert_eq!(overlapping, vec![near_box]);
 }
 
-/// 辅助构造带 KCC 胶囊角色的物理测试场景。
 fn spawn_kcc_character(world: &mut World, position: Vec3, config: KccConfig) -> Entity {
     world.spawn((
         Transform::from_position(position),
@@ -332,7 +316,6 @@ fn kcc_flat_ground_movement_stays_grounded() {
         Collider::cuboid(30.0, 0.5, 30.0),
     ));
 
-    // 胶囊总半高 = 0.55 + 0.35 = 0.90，放在 y = 0.92 紧贴地面。
     let player = spawn_kcc_character(
         app.world_mut(),
         Vec3::new(0.0, 0.92, 0.0),
@@ -377,14 +360,12 @@ fn kcc_slope_climb_and_steep_slope_slide() {
     let mut app = EngineApp::new();
     app.add_plugin(PhysicsPlugin::default());
 
-    // 平地。
     app.world_mut().spawn((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(30.0, 0.5, 30.0),
     ));
 
-    // 30 度可攀爬斜坡（位于 Z = 0 通道）。
     let gentle_angle = 30.0_f32.to_radians();
     app.world_mut().spawn((
         Transform {
@@ -396,7 +377,6 @@ fn kcc_slope_climb_and_steep_slope_slide() {
         Collider::cuboid(4.5, 0.1, 2.0),
     ));
 
-    // 60 度陡坡（位于 Z = 10 通道，超过 45 度最大攀爬角与 48 度滑落角）。
     let steep_angle = 60.0_f32.to_radians();
     app.world_mut().spawn((
         Transform {
@@ -459,14 +439,12 @@ fn kcc_autostep_climbs_stairs_and_blocks_tall_wall() {
     let mut app = EngineApp::new();
     app.add_plugin(PhysicsPlugin::default());
 
-    // 基础地面。
     app.world_mut().spawn((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(30.0, 0.5, 30.0),
     ));
 
-    // Z = 0 通道：4 级连续台阶，每级高 0.25m、宽 0.50m（总升程 1.00m）。
     for i in 0..4 {
         let step_top = (i as f32 + 1.0) * 0.25;
         let step_center_x = 1.5 + (i as f32) * 0.50 + 0.25;
@@ -476,14 +454,12 @@ fn kcc_autostep_climbs_stairs_and_blocks_tall_wall() {
             Collider::cuboid(0.25, step_top * 0.5, 2.0),
         ));
     }
-    // 台阶顶部平台。
     app.world_mut().spawn((
         Transform::from_xyz(5.5, 0.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(2.0, 0.5, 2.0),
     ));
 
-    // Z = 10 通道：0.60m 高墙（高于 autostep 0.35m 阈值）。
     app.world_mut().spawn((
         Transform::from_xyz(1.5, 0.3, 10.0),
         RigidBody::fixed(),
@@ -549,7 +525,6 @@ fn kcc_corner_sliding_prevents_getting_stuck() {
         Collider::cuboid(20.0, 0.5, 20.0),
     ));
 
-    // X = 2.0 处的竖墙（沿 Z 延伸）。
     app.world_mut().spawn((
         Transform::from_xyz(2.0, 1.5, 0.0),
         RigidBody::fixed(),
@@ -563,7 +538,6 @@ fn kcc_corner_sliding_prevents_getting_stuck() {
     );
     app.initialize();
 
-    // 以 45 度斜向撞墙并持续推进，验证沿墙面平滑滑动且不穿墙。
     for _ in 0..80 {
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
             input.desired_translation = Vec3::new(0.06, -0.04, 0.06);
@@ -681,7 +655,6 @@ fn kcc_high_speed_substeps_prevent_thin_wall_tunneling() {
         Collider::cuboid(30.0, 0.5, 30.0),
     ));
 
-    // 0.15m 厚薄墙，中心位于 x = 2.0。
     world.spawn((
         Transform::from_xyz(2.0, 1.5, 0.0),
         RigidBody::fixed(),
@@ -695,7 +668,6 @@ fn kcc_high_speed_substeps_prevent_thin_wall_tunneling() {
     physics.sync_from_ecs(&mut world, &mut dirty);
     let _ = physics.step(1.0 / 60.0);
 
-    // 18 m/s 冲刺（每 Tick 0.30m > 0.5 * 0.35m，自动拆分确定性子步，上限 4 子步）。
     let mut max_substeps_used = 0_u8;
     for _ in 0..20 {
         let res = physics
@@ -743,7 +715,6 @@ fn ac_kcc_01_determinism_features_and_static_source_guard() {
         Err(DeterminismGuardError::ConflictingSimd8AndDeterminism)
     );
 
-    // 校验工作区根 Cargo.toml 锁定 enhanced-determinism + serde-serialize 且不含 simd8。
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root_cargo = manifest_dir.join("..").join("..").join("Cargo.toml");
     let cargo_text = fs::read_to_string(&root_cargo).expect("workspace Cargo.toml must exist");
@@ -759,7 +730,6 @@ fn ac_kcc_01_determinism_features_and_static_source_guard() {
         "AC-KCC-01: unexpected rapier3d feature line: {rapier_line}"
     );
 
-    // 源码静态检查：src/ 下非注释代码严禁包含 Instant::now / SystemTime / HashMap / HashSet。
     let src_dir = manifest_dir.join("src");
     let forbidden = ["Instant::now", "SystemTime", "HashMap", "HashSet"];
     for entry in fs::read_dir(&src_dir).expect("src directory must be readable") {
@@ -784,7 +754,6 @@ fn ac_kcc_01_determinism_features_and_static_source_guard() {
 
 #[test]
 fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
-    // 1. 连续 6 级台阶（高 0.25m、宽 0.40m）恒速前进：Y 单调升至 1.50m ± 0.03m 且全程 grounded。
     {
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
@@ -802,7 +771,6 @@ fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
                 Collider::cuboid(0.20, step_top * 0.5, 2.0),
             ));
         }
-        // 台阶顶部平坦落地台（顶面 y = 1.50m）。
         app.world_mut().spawn((
             Transform::from_xyz(5.9, 0.75, 0.0),
             RigidBody::fixed(),
@@ -816,7 +784,6 @@ fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
         );
         app.initialize();
 
-        // 首 Tick 零位移完成宽相构建，再落地稳定 2 Tick。
         app.step_fixed_ticks(1);
         for _ in 0..2 {
             if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(walker) {
@@ -870,7 +837,6 @@ fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
         );
     }
 
-    // 2. 0.50m 高墙推进 60 Tick：水平与垂直位移均 < 0.01m。
     {
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
@@ -879,7 +845,6 @@ fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
             RigidBody::fixed(),
             Collider::cuboid(20.0, 0.5, 10.0),
         ));
-        // 0.50m 高墙，前表面位于 x = 1.0。
         app.world_mut().spawn((
             Transform::from_xyz(1.25, 0.25, 0.0),
             RigidBody::fixed(),
@@ -892,7 +857,6 @@ fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
         );
         app.initialize();
 
-        // 先贴墙稳定 10 Tick，再测 60 Tick 持续推进位移。
         for _ in 0..10 {
             if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(blocker) {
                 input.desired_translation = Vec3::new(0.05, -0.05, 0.0);
@@ -922,9 +886,7 @@ fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
         );
     }
 
-    // 3. 35° 坡不滑、55° 坡滑落不穿模、30° 下坡 6m/s 贴地占比 >= 98%。
     {
-        // 35° 缓坡静立不滑。
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
         let a35 = 35.0_f32.to_radians();
@@ -978,7 +940,6 @@ fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
     }
 
     {
-        // 55° 陡坡滑落且不穿模。
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
         let a55 = 55.0_f32.to_radians();
@@ -1036,7 +997,6 @@ fn ac_kcc_02_stairs_wall_and_slope_hysteresis_and_downhill_snap() {
     }
 
     {
-        // 30° 下坡 6 m/s（0.10 m/tick）贴地占比 >= 98%。
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
         let a30 = -30.0_f32.to_radians();
@@ -1089,7 +1049,6 @@ fn ac_kcc_03_coyote_time_and_jump_buffer_in_physics_world() {
     let dt = 1.0 / 60.0;
     let config = KccConfig::default();
 
-    // 1. 土狼时间：离地第 6 Tick 按跳可起跳且连续 2 Tick grounded == false；第 7 Tick 不可起跳。
     let run_coyote_case = |press_on_off_ledge_tick: usize| -> (bool, bool, bool) {
         let mut world = World::new();
         let mut dirty = DirtySet::new();
@@ -1104,7 +1063,6 @@ fn ac_kcc_03_coyote_time_and_jump_buffer_in_physics_world() {
         physics.sync_from_ecs(&mut world, &mut dirty);
         let _ = physics.step(dt);
 
-        // 先落地确认着地态。
         for _ in 0..3 {
             let _ = physics
                 .move_character(
@@ -1120,7 +1078,6 @@ fn ac_kcc_03_coyote_time_and_jump_buffer_in_physics_world() {
         }
         assert!(state.grounded, "character must start grounded on ledge");
 
-        // 走下悬崖直到首次离地。
         let mut left_ledge = false;
         for _ in 0..20 {
             let _ = physics
@@ -1141,7 +1098,6 @@ fn ac_kcc_03_coyote_time_and_jump_buffer_in_physics_world() {
         }
         assert!(left_ledge, "character must walk off ledge");
 
-        // 离地后第 1..=press_on_off_ledge_tick 步：在目标 Tick 按跳。
         let mut jumped_on_target = false;
         let mut grounded_tick_1 = true;
         let mut grounded_tick_2 = true;
@@ -1189,7 +1145,6 @@ fn ac_kcc_03_coyote_time_and_jump_buffer_in_physics_world() {
         "AC-KCC-03: coyote jump on 7th off-ledge tick must be rejected"
     );
 
-    // 2. 跳跃缓冲：落地前第 8 Tick 按跳触地即跳、第 9 Tick 过期不跳。
     let measure_landing_tick = || -> usize {
         let mut world = World::new();
         let mut dirty = DirtySet::new();
@@ -1280,7 +1235,6 @@ fn ac_kcc_03_coyote_time_and_jump_buffer_in_physics_world() {
 
 #[test]
 fn ac_kcc_04_dynamic_platform_oscillation_and_rotation() {
-    // 1. 往返移动平台 3 周期（180 Tick）无输入站立，局部漂移 <= 0.03m 且全程着地。
     {
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
@@ -1290,7 +1244,6 @@ fn ac_kcc_04_dynamic_platform_oscillation_and_rotation() {
             RigidBody::kinematic_position(),
             Collider::cuboid(2.0, 0.2, 2.0),
         ));
-        // 平台顶面 y = 0.20，角色胶囊半高 0.90 + offset 0.02 = 1.12。
         let player = spawn_kcc_character(
             app.world_mut(),
             Vec3::new(0.0, 1.12, 0.0),
@@ -1298,7 +1251,6 @@ fn ac_kcc_04_dynamic_platform_oscillation_and_rotation() {
         );
         app.initialize();
 
-        // 首 Tick 零位移完成宽相构建，再静立 2 Tick 建立脚下支撑体与 prev_iso。
         app.step_fixed_ticks(1);
         for _ in 0..2 {
             if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
@@ -1306,7 +1258,6 @@ fn ac_kcc_04_dynamic_platform_oscillation_and_rotation() {
             }
             app.step_fixed_ticks(1);
         }
-        // 切为零输入站立，记录初始相对偏移。
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
             input.desired_translation = Vec3::ZERO;
         }
@@ -1364,7 +1315,6 @@ fn ac_kcc_04_dynamic_platform_oscillation_and_rotation() {
         );
     }
 
-    // 2. 旋转平台偏心站立：无输入随动公转且偏航增量单权威累计精确无双重叠加。
     {
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
@@ -1455,30 +1405,25 @@ fn sphere_cast_camera_obstacle_precision_and_filtering() {
     let mut dirty = DirtySet::new();
     let mut physics = PhysicsWorld::default();
 
-    // 静态墙体：中心 z = -5.0，半厚 0.5，前表面位于 z = -4.5。
     let wall = world.spawn((
         Transform::from_xyz(0.0, 1.0, -5.0),
         RigidBody::fixed(),
         Collider::cuboid(4.0, 3.0, 0.5),
     ));
-    // 触发器：位于 z = -2.0（相机扫掠必须忽略）。
     let _sensor = world.spawn((
         Transform::from_xyz(0.0, 1.0, -2.0),
         Collider::cuboid(2.0, 2.0, 0.25).with_sensor(true),
     ));
-    // 动态箱体：中心 z = -3.0，半厚 0.5，前表面位于 z = -2.5。
     let dynamic_box = world.spawn((
         Transform::from_xyz(0.0, 1.0, -3.0),
         RigidBody::dynamic().with_gravity_scale(0.0),
         Collider::cuboid(0.8, 0.8, 0.5),
     ));
-    // 主角自身：位于原点。
     let character = spawn_kcc_character(&mut world, Vec3::new(0.0, 1.0, 0.0), KccConfig::default());
 
     physics.sync_from_ecs(&mut world, &mut dirty);
     let _ = physics.step(1.0 / 60.0);
 
-    // 1. 相机遮挡默认查询（排除角色自身、Sensor、动态刚体）：应命中静态墙，球心距离 4.5 - 0.25 = 4.25m。
     let cam_query = SphereCastQuery::for_camera(
         Vec3::new(0.0, 1.0, 0.0),
         Vec3::NEG_Z,
@@ -1498,7 +1443,6 @@ fn sphere_cast_camera_obstacle_precision_and_filtering() {
     assert!(wall_hit.normal.z > 0.99);
     assert!((wall_hit.point.z - (-4.5)).abs() <= 0.02);
 
-    // 2. 便捷距离桥接（对齐 render::CameraObstacleQuery::sphere_cast）。
     let bridge_dist = physics
         .camera_sphere_cast_distance(
             Vec3::new(0.0, 1.0, 0.0),
@@ -1510,7 +1454,6 @@ fn sphere_cast_camera_obstacle_precision_and_filtering() {
         .expect("camera bridge must return hit distance");
     assert!((bridge_dist - 4.25).abs() <= 0.01);
 
-    // 3. 包含动态刚体时应先命中动态箱，球心距离 2.5 - 0.25 = 2.25m。
     let dyn_hit = physics
         .sphere_cast(
             Vec3::new(0.0, 1.0, 0.0),
@@ -1525,7 +1468,6 @@ fn sphere_cast_camera_obstacle_precision_and_filtering() {
     assert_eq!(dyn_hit.entity, dynamic_box);
     assert!((dyn_hit.distance - 2.25).abs() <= 0.01);
 
-    // 4. 起点已穿透墙体时立即返回 distance = 0.0（零近裁剪面穿模）。
     let pen_hit = physics
         .sphere_cast(
             Vec3::new(0.0, 1.0, -4.4),
@@ -1538,7 +1480,6 @@ fn sphere_cast_camera_obstacle_precision_and_filtering() {
     assert_eq!(pen_hit.entity, wall);
     assert_eq!(pen_hit.distance, 0.0);
 
-    // 5. 非法输入安全返回 None。
     assert!(
         physics
             .sphere_cast(
@@ -1613,7 +1554,6 @@ fn snapshot_roundtrip_restores_world_and_kcc_state_bit_exact() {
         physics.sync_to_ecs(&mut world, &mut dirty);
     }
 
-    // 采集 tick=20 快照（物理世界 + KCC 状态）。
     let snap_world_only = physics
         .to_snapshot_bytes()
         .expect("world snapshot must serialize");
@@ -1630,7 +1570,6 @@ fn snapshot_roundtrip_restores_world_and_kcc_state_bit_exact() {
     );
     let hash_before = physics.state_hash().expect("hash before PIE");
 
-    // 独立克隆作为基准参考线，继续推进 40 Tick。
     let mut ref_physics =
         PhysicsWorld::from_snapshot_bytes(&snap_world_only).expect("ref physics must deserialize");
     let mut ref_kcc = kcc_before.clone();
@@ -1652,7 +1591,6 @@ fn snapshot_roundtrip_restores_world_and_kcc_state_bit_exact() {
         .body_transform(ball)
         .expect("ref ball transform");
 
-    // 主世界模拟 PIE 脏推进 50 Tick（带跳跃与不同输入）。
     for tick in 0..50 {
         let mut state = (*world.get::<KccState>(player).expect("kcc state")).clone();
         let _ = physics
@@ -1675,7 +1613,6 @@ fn snapshot_roundtrip_restores_world_and_kcc_state_bit_exact() {
         "PIE stepping must mutate physics state"
     );
 
-    // 退出 PIE：使用 restore_snapshot_with_kcc_bytes 原地无损回滚。
     physics
         .restore_snapshot_with_kcc_bytes(&mut world, &mut dirty, &snap_full)
         .expect("full snapshot restore must succeed");
@@ -1690,7 +1627,6 @@ fn snapshot_roundtrip_restores_world_and_kcc_state_bit_exact() {
         "restored KccState must be bit-exact with pre-PIE snapshot"
     );
 
-    // 从回滚态继续推进相同 40 Tick，必须与基准参考线逐字节一致。
     for _ in 0..40 {
         let mut state = (*world.get::<KccState>(player).expect("kcc state")).clone();
         let _ = physics
@@ -1721,7 +1657,6 @@ fn snapshot_roundtrip_restores_world_and_kcc_state_bit_exact() {
         ref_ball_pose
     );
 
-    // 损坏快照字节必须返回 SnapshotDeserialize 错误而不 panic。
     assert!(matches!(
         PhysicsWorld::from_snapshot_bytes(&[0xDE, 0xAD, 0xBE]),
         Err(PhysicsError::SnapshotDeserialize(_))
@@ -1789,7 +1724,6 @@ fn pie_snapshot_clone_is_fully_isolated() {
 
 #[test]
 fn spatial_boundary_coexists_without_gameplay_coupling() {
-    // 验证 core::spatial 与 physics 职责清晰隔离，无任何游戏玩法耦合。
     let mut grid = SpatialHashGrid3D::new(2.0);
     grid.insert(1, Vec3::new(0.0, 0.0, 0.0));
     grid.insert(2, Vec3::new(1.0, 0.0, 0.0));
@@ -1830,7 +1764,6 @@ fn kcc_steep_slope_slides_deterministically_without_climbing_or_tunneling() {
 
     for tick in 0..80 {
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(slider) {
-            // Push uphill (+X) while gravity pulls downward (-Y) on a 55-degree slope.
             input.desired_translation = Vec3::new(0.05, -0.06, 0.0);
         }
         app.step_fixed_ticks(1);
@@ -1887,14 +1820,12 @@ fn kcc_flat_to_gentle_downhill_step_down_snap_stays_grounded() {
     let mut app = EngineApp::new();
     app.add_plugin(PhysicsPlugin::default());
 
-    // Flat upper platform with top surface at y = 4.0 spanning x in [-6.0, 0.0].
     app.world_mut().spawn((
         Transform::from_xyz(-3.0, 3.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(3.0, 0.5, 2.0),
     ));
 
-    // 25-degree gentle downward slope whose top face meets (0.0, 4.0, 0.0) seamlessly.
     let angle_rad = 25.0_f32.to_radians();
     let a25 = -angle_rad;
     let slope_half_len = 6.0_f32;
@@ -1921,7 +1852,6 @@ fn kcc_flat_to_gentle_downhill_step_down_snap_stays_grounded() {
     );
     app.initialize();
 
-    // Build broadphase and settle onto the flat platform.
     app.step_fixed_ticks(1);
     for _ in 0..3 {
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(runner) {
@@ -1937,7 +1867,6 @@ fn kcc_flat_to_gentle_downhill_step_down_snap_stays_grounded() {
         .translation
         .y;
 
-    // Run horizontally across the crest onto the 25-degree downhill slope with zero Y input.
     for tick in 0..60 {
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(runner) {
             input.desired_translation = Vec3::new(0.10, 0.0, 0.0);
@@ -1985,7 +1914,6 @@ fn kcc_narrow_45_and_90_degree_corners_anti_stuck_and_zero_nan() {
         Collider::cuboid(30.0, 0.5, 30.0),
     ));
 
-    // 45-degree acute V-corner with apex at (4.0, 0.0, 0.0) opening toward -X.
     let apex = Vec3::new(4.0, 1.5, 0.0);
     let half_angle = 22.5_f32.to_radians();
     let rot1 = det_quat_from_axis_angle(Vec3::Y, half_angle);
@@ -2012,7 +1940,6 @@ fn kcc_narrow_45_and_90_degree_corners_anti_stuck_and_zero_nan() {
         Collider::cuboid(4.5, 1.5, 0.2),
     ));
 
-    // 90-degree corner at z = 20.0 lane: walls at x = 2.0 and z = 22.0.
     app.world_mut().spawn((
         Transform::from_xyz(2.2, 1.5, 20.0),
         RigidBody::fixed(),
@@ -2036,7 +1963,6 @@ fn kcc_narrow_45_and_90_degree_corners_anti_stuck_and_zero_nan() {
     );
     app.initialize();
 
-    // Phase 1: rush obliquely into both corners.
     for tick in 0..60 {
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(acute_runner) {
             input.desired_translation = Vec3::new(0.10, -0.04, 0.03);
@@ -2085,7 +2011,6 @@ fn kcc_narrow_45_and_90_degree_corners_anti_stuck_and_zero_nan() {
         );
     }
 
-    // Inject a NaN input tick and verify KCC sanitizes it without corrupting pose.
     if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(acute_runner) {
         input.desired_translation = Vec3::NAN;
     }
@@ -2100,7 +2025,6 @@ fn kcc_narrow_45_and_90_degree_corners_anti_stuck_and_zero_nan() {
         "NaN input must not corrupt acute runner pose"
     );
 
-    // Phase 2: steer out of both corners and verify zero lockup.
     for _ in 0..40 {
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(acute_runner) {
             input.desired_translation = Vec3::new(-0.08, -0.04, -0.02);
@@ -2139,7 +2063,6 @@ fn kcc_counter_moving_platforms_seamless_handoff_and_bit_exact_determinism() {
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
 
-        // Platform A moves in +X; adjacent Platform B moves in -X (seam at z = 1.5).
         let plat_a = app.world_mut().spawn((
             Transform::from_xyz(0.0, 0.0, 0.0),
             RigidBody::kinematic_position(),
@@ -2157,7 +2080,6 @@ fn kcc_counter_moving_platforms_seamless_handoff_and_bit_exact_determinism() {
         );
         app.initialize();
 
-        // Build broadphase and settle onto Platform A.
         app.step_fixed_ticks(1);
         for _ in 0..2 {
             if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
@@ -2179,7 +2101,6 @@ fn kcc_counter_moving_platforms_seamless_handoff_and_bit_exact_determinism() {
             app.dirty_mut().mark(DirtyDomain::Transform, plat_b);
         };
 
-        // Phase 1: stand still on Platform A for 15 ticks and verify +X carry.
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
             input.desired_translation = Vec3::ZERO;
         }
@@ -2225,7 +2146,6 @@ fn kcc_counter_moving_platforms_seamless_handoff_and_bit_exact_determinism() {
             );
         }
 
-        // Phase 2: walk in +Z across the seam from Platform A onto counter-moving Platform B.
         for _ in 0..35 {
             tick_idx += 1;
             advance_platforms(&mut app, tick_idx);
@@ -2257,7 +2177,6 @@ fn kcc_counter_moving_platforms_seamless_handoff_and_bit_exact_determinism() {
             "support entity must switch to Platform B after seam, pos={post_cross_pos:?}"
         );
 
-        // Phase 3: stand still on counter-moving Platform B for 25 ticks and verify -X carry.
         if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(player) {
             input.desired_translation = Vec3::ZERO;
         }

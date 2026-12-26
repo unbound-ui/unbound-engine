@@ -1,5 +1,3 @@
-//! Wave-5 高频 HUD 对象池（500 浮标）、防裁切浮动锚点定位、极端输入清洗、双跑逐比特确定性与多轮 PIE 复位集成压测。
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_app::{AppKey, FocusId, ScopeId};
@@ -40,7 +38,6 @@ fn hud_pool_500_dynamic_items_high_frequency_recycle_zero_residual_and_determini
     assert!(pool.is_empty());
     assert_eq!(fast_path.floating_capacity(), POOL_CAPACITY);
 
-    // 第一波：填满 500 个动态 HUD 浮标与飘字，校验 ID 严格单调递增且槽位 0..500 一一映射。
     for i in 0..POOL_CAPACITY {
         let clock = if i % 5 == 0 {
             HudAnimClockKind::Unscaled
@@ -76,7 +73,6 @@ fn hud_pool_500_dynamic_items_high_frequency_recycle_zero_residual_and_determini
     assert_eq!(pool.active_count(), POOL_CAPACITY);
     assert_eq!(fast_path.active_floating_text_count(), POOL_CAPACITY);
 
-    // 主动回收指定槽位并立刻重新分配，验证槽位索引确定性复用且零旧标签/旧数值残留。
     assert!(pool.despawn(1));
     assert!(pool.despawn(250));
     assert!(!pool.despawn(250));
@@ -118,7 +114,6 @@ fn hud_pool_500_dynamic_items_high_frequency_recycle_zero_residual_and_determini
     assert_eq!(item_a.elapsed_secs, 0.0);
     assert_eq!(item_a.transform.opacity, 1.0);
 
-    // 12 轮高频回收与溢出复用压测：覆盖暂停态（仅 Unscaled 推进）与运行态交替推进。
     let mut expected_next_id = 503u64;
     let mut sorted_buf = Vec::new();
     for wave in 0..12u32 {
@@ -131,7 +126,6 @@ fn hud_pool_500_dynamic_items_high_frequency_recycle_zero_residual_and_determini
         assert!(remaining_after_tick <= POOL_CAPACITY);
         let _ = fast_path.step(delta);
 
-        // 每轮补充 250 个新浮标（含满池淘汰复用），累计超过 3000 次回收复用。
         for j in 0..250u32 {
             let id = pool
                 .spawn(FloatingHudSpawnDesc {
@@ -177,7 +171,6 @@ fn hud_pool_500_dynamic_items_high_frequency_recycle_zero_residual_and_determini
         }
     }
 
-    // 推进足够长时间让所有 500 个活跃项自然过期，确认彻底归零且无残留。
     let leftover = pool.tick_delta(HudTimeDelta::new(10.0, 10.0));
     assert_eq!(leftover, 0);
     assert!(pool.is_empty());
@@ -186,7 +179,6 @@ fn hud_pool_500_dynamic_items_high_frequency_recycle_zero_residual_and_determini
     let _ = fast_path.step(HudTimeDelta::new(10.0, 10.0));
     assert_eq!(fast_path.active_floating_text_count(), 0);
 
-    // 重置后 ID 与槽位严格从 1 和 0 重新确定性分配。
     pool.reset_for_pie();
     let fresh_id = pool
         .spawn(FloatingHudSpawnDesc {
@@ -222,7 +214,6 @@ fn tooltip_and_floating_anchor_four_corners_and_safe_area_auto_flip_and_clamp() 
         let bounds = safe_bounds_rect(&metrics, margin);
         let center = bounds.center();
 
-        // 1. 屏幕中心充裕空间：四个首选方向均不翻转、不 clamp。
         for preferred in [
             FloatingPlacement::Bottom,
             FloatingPlacement::Top,
@@ -241,7 +232,6 @@ fn tooltip_and_floating_anchor_four_corners_and_safe_area_auto_flip_and_clamp() 
             assert!(res.rect.is_contained_in(bounds, 1e-3));
         }
 
-        // 2. 四条安全区边缘：首选外侧方向必须自动翻转至对向，且完全防裁切。
         let bottom_edge = resolve_tooltip_anchor(
             TooltipAnchorRequest::at_point(
                 Vec2::new(center.x, bounds.max().y - 8.0),
@@ -298,7 +288,6 @@ fn tooltip_and_floating_anchor_four_corners_and_safe_area_auto_flip_and_clamp() 
         assert!(left_edge.flipped);
         assert!(left_edge.rect.is_contained_in(bounds, 1e-3));
 
-        // 3. 四个极限角落：自动翻转 + 交叉轴安全区 clamp，绝不越界裁切。
         let corners = [
             (
                 Vec2::new(bounds.x + 4.0, bounds.y + 4.0),
@@ -339,14 +328,12 @@ fn tooltip_and_floating_anchor_four_corners_and_safe_area_auto_flip_and_clamp() 
         }
     }
 
-    // 4. 多 HUD 浮标重叠避让与稳定 ID 排序验证。
     let mut ui = UiRuntime::new();
     ui.scaler = CanvasScaler::new(REFERENCE_RESOLUTION, ScalePolicy::Expand, safe);
     let metrics = ui.set_viewport(REFERENCE_RESOLUTION);
     let bounds = safe_bounds_rect(&metrics, margin);
     let cluster_origin = bounds.center();
 
-    // 6 个完全重合锚点的浮标（刻意乱序输入，含高优先级主目标）。
     let items = [
         FloatingAnchorItem::new(
             40,
@@ -411,7 +398,6 @@ fn tooltip_and_floating_anchor_four_corners_and_safe_area_auto_flip_and_clamp() 
         resolved.iter().map(|r| r.id).collect::<Vec<_>>(),
         vec![10, 20, 30, 40, 50, 60]
     );
-    // 最高优先级（id=10）保持原位，其余均发生避让且两两零重叠、全部落于安全区内。
     assert!(!resolved[0].displaced);
     assert!(resolved[1..].iter().all(|r| r.displaced));
     for i in 0..resolved.len() {
@@ -432,8 +418,8 @@ fn tooltip_and_floating_anchor_four_corners_and_safe_area_auto_flip_and_clamp() 
 #[test]
 fn extreme_aspect_ratios_and_non_finite_inputs_zero_panic_sanitization() {
     let extreme_viewports = [
-        Vec2::new(5120.0, 1440.0), // 32:9 超宽带鱼屏
-        Vec2::new(1080.0, 2520.0), // 9:21 竖屏
+        Vec2::new(5120.0, 1440.0),
+        Vec2::new(1080.0, 2520.0),
         Vec2::new(4096.0, 16.0),
         Vec2::new(16.0, 4096.0),
         Vec2::new(1.0, 1.0),
@@ -478,7 +464,6 @@ fn extreme_aspect_ratios_and_non_finite_inputs_zero_panic_sanitization() {
         }
     }
 
-    // 手动注入污染后的退化 ScreenLayoutMetrics 与批量非有限浮标项，确保零 panic 与严格有限输出。
     let corrupted = ScreenLayoutMetrics {
         physical_viewport: Vec2::new(f32::NAN, 0.0),
         reference_resolution: Vec2::ZERO,
@@ -529,7 +514,6 @@ fn extreme_aspect_ratios_and_non_finite_inputs_zero_panic_sanitization() {
     }
     let _ = floating_anchor_layout_hash(&out);
 
-    // FloatingHudPool 接收 NaN/±Inf 坐标、速度、生命周期与 dt 时零 panic 且保持有限状态。
     let mut pool = FloatingHudPool::with_capacity(4);
     let id = pool
         .spawn(FloatingHudSpawnDesc {
@@ -715,7 +699,6 @@ fn multi_round_pie_reset_hud_pool_and_anchors_zero_residual() {
     let baseline_ui_hash = ui.state_hash();
     let baseline_pool_hash = pool.state_hash();
 
-    // 连续 5 轮 PIE 进出压测（含第 2、4 轮模拟 panic 异常中止回滚），每轮均打满 500 浮标并求解防裁切锚点。
     for cycle in 0..5u32 {
         let ui_snap = ui.enter_pie();
         let pool_snap = pool.capture_pie_snapshot();
@@ -799,7 +782,6 @@ fn multi_round_pie_reset_hud_pool_and_anchors_zero_residual() {
             assert!(pie_outcome.is_ok());
         }
 
-        // 无条件 PIE 回滚：清零瞬态并恢复编辑态快照。
         ui.exit_pie(&ui_snap);
         pool.reset_for_pie();
         pool.restore_pie_snapshot(&pool_snap);
@@ -829,7 +811,6 @@ fn multi_round_pie_reset_hud_pool_and_anchors_zero_residual() {
         assert_eq!(after_tooltip, baseline_tooltip);
     }
 
-    // 确认多轮 PIE 回滚后 ID 计数器也无漂移，紧接着新分配的 ID 严格为 2。
     let next_editor_id = pool
         .spawn(FloatingHudSpawnDesc {
             tag: 8,

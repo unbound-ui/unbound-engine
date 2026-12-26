@@ -1,10 +1,3 @@
-//! Wave-5 持久化子系统无头集成测试：
-//! 1. `AutosaveRing` 容量 0/1/极小值边界、代次（generation）全序、数位跨越与 `u64::MAX` 饱和回绕守卫；
-//! 2. 多故障注入自动恢复（截断、零字节、确定性位翻转、魔数/校验和不匹配 `.bak` 回退、残留 `.tmp` 清理、双损坏结构化错误）；
-//! 3. 60 轮连续自动存档循环覆写与双跑逐字节 `BLAKE3` 哈希一致性验证。
-//!
-//! 100% 纯 CPU 无头确定性测试：严禁使用 `HashMap`/`HashSet`/`Instant::now`/`SystemTime`。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,7 +53,6 @@ fn make_preview(label: &str, ticks: u64) -> SlotPreview {
     }
 }
 
-/// 确定性 Xorshift64 伪随机数生成器（零系统时钟与熵源依赖），用于可复现故障注入。
 struct DeterministicRng {
     state: u64,
 }
@@ -115,7 +107,6 @@ fn snapshot_dir_blake3(dir: &Path) -> (BTreeMap<String, [u8; 32]>, [u8; 32]) {
 
 #[test]
 fn w5_autosave_ring_boundary_quotas_generation_order_and_wraparound_guard() {
-    // 1. Capacity 0 must always be rejected without panic.
     assert!(matches!(
         AutosaveRing::new("autosave", 0),
         Err(PersistError::InvalidAutosaveQuota { max_slots: 0 })
@@ -131,7 +122,6 @@ fn w5_autosave_ring_boundary_quotas_generation_order_and_wraparound_guard() {
     ));
     assert_eq!(quota_probe.max_slots(), 2);
 
-    // 2. Capacity 1 circular overwrite retains strictly 1 ring slot and never touches manual slots.
     let temp_dir = TempDir::new().expect("create TempDir");
     let mut manager = SaveSlotManager::new(temp_dir.path()).expect("create SaveSlotManager");
     let codec = make_codec(PayloadEncoding::MsgPackNamed, ChecksumKind::Blake3);
@@ -166,11 +156,9 @@ fn w5_autosave_ring_boundary_quotas_generation_order_and_wraparound_guard() {
     }
     assert!(manager.slot_meta("manual_anchor").is_ok());
 
-    // 3. Digit-width crossing (999_999 -> 1_000_000) and u64::MAX saturation stability.
     let wrap_dir = TempDir::new().expect("create wrap TempDir");
     let mut wrap_manager = SaveSlotManager::new(wrap_dir.path()).expect("create wrap manager");
 
-    // Seed two slots across 6-digit / 7-digit boundary with tied logical_version = u64::MAX.
     let _ = wrap_manager
         .save_slot_with_kind(
             "ring_999999",
@@ -198,7 +186,6 @@ fn w5_autosave_ring_boundary_quotas_generation_order_and_wraparound_guard() {
         .expect("sync wrap ring");
     assert_eq!(wrap_ring.next_sequence(), 1_000_001);
 
-    // Numeric sequence ordering must rank 1_000_000 newer than 999_999 despite lexicographical order.
     let ordered_before: Vec<String> = wrap_ring
         .list_ring_slots(&wrap_manager)
         .expect("list wrap ring")
@@ -210,7 +197,6 @@ fn w5_autosave_ring_boundary_quotas_generation_order_and_wraparound_guard() {
         vec![String::from("ring_1000000"), String::from("ring_999999")]
     );
 
-    // Recording next autosave with saturated logical_version = u64::MAX must evict 999999, keep 1000001 & 1000000.
     let rep_next = wrap_ring
         .record_autosave(
             &mut wrap_manager,
@@ -227,7 +213,6 @@ fn w5_autosave_ring_boundary_quotas_generation_order_and_wraparound_guard() {
         vec![String::from("ring_1000001"), String::from("ring_1000000")]
     );
 
-    // Seed u64::MAX sequence slot and verify zero panic / zero wrap-to-0 under quota 1.
     let max_slot_name = format!("ring_{}", u64::MAX);
     let _ = wrap_manager
         .save_slot_with_kind(
@@ -289,11 +274,9 @@ fn w5_autosave_ring_prune_evicts_corrupted_ring_slots_before_healthy_ones() {
         )
         .expect("save a2");
 
-    // Corrupt auto_000002 completely (no valid .bak exists for a newly created slot).
     let slot2_path = manager.primary_path("auto_000002").expect("slot2 path");
     fs::write(&slot2_path, b"CORRUPTED_DATA").expect("corrupt slot2");
 
-    // Recording auto_000003 should evict corrupted auto_000002 instead of healthy auto_000001.
     let rep = ring
         .record_autosave(
             &mut manager,
@@ -335,7 +318,6 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
             let _ = atomic_write_with_backup(&primary_path, &latest_bytes).expect("write v2");
             assert!(backup_path.exists());
 
-            // 1. Zero-byte primary -> recover from .bak.
             fs::write(&primary_path, []).expect("write zero-byte primary");
             let rec_zero = load_with_backup_fallback(&primary_path, &codec)
                 .expect("zero-byte primary must recover from .bak");
@@ -348,7 +330,6 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
                 Some(PersistError::TruncatedEnvelope { actual: 0, .. })
             ));
 
-            // 2. Truncated primary at multiple boundaries -> recover from .bak.
             for cut in [
                 1_usize,
                 4,
@@ -365,7 +346,6 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
                 assert!(rec.primary_error.is_some());
             }
 
-            // 3. Magic mismatch -> recover from .bak with InvalidMagic.
             let mut bad_magic = latest_bytes.clone();
             bad_magic[0..4].copy_from_slice(b"NOPE");
             fs::write(&primary_path, &bad_magic).expect("write bad magic");
@@ -380,7 +360,6 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
                 })
             ));
 
-            // 4. Deterministic pseudo-random single/multi-bit flips across the entire envelope.
             let mut rng = DeterministicRng::new(0x5755_2026_0001);
             for _ in 0..32 {
                 let mut flipped = latest_bytes.clone();
@@ -397,7 +376,6 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
                 assert!(rec.primary_error.is_some());
             }
 
-            // 5. Checksum mismatch -> recover from .bak with ChecksumMismatch.
             let mut bad_checksum = latest_bytes.clone();
             if let Some(last) = bad_checksum.last_mut() {
                 *last ^= 0x80;
@@ -412,8 +390,6 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
                 Some(PersistError::ChecksumMismatch { .. })
             ));
 
-            // 6. Dual corruption (primary AND .bak both corrupted) -> structured BackupFallbackFailed
-            //    with zero panic and without silently overwriting either file.
             let mut bad_bak = safe_bytes.clone();
             if let Some(last) = bad_bak.last_mut() {
                 *last ^= 0x3c;
@@ -430,7 +406,6 @@ fn w5_fault_injection_backup_fallback_and_dual_corruption_errors() {
                 }
                 other => panic!("expected BackupFallbackFailed, got {other:?}"),
             }
-            // Neither file was silently overwritten.
             assert_eq!(fs::read(&primary_path).expect("read primary"), b"BAD!");
             assert_eq!(fs::read(&backup_path).expect("read backup"), bad_bak);
         }
@@ -447,7 +422,6 @@ fn w5_stale_tmp_half_write_cleanup_and_same_dir_atomic_replace() {
     let store = SaveSlotStore::new(&saves_dir);
     let codec = make_codec(PayloadEncoding::MsgPackNamed, ChecksumKind::Blake3);
 
-    // Write slot_alpha twice so both .ubnd and .ubnd.bak exist.
     let _ = manager
         .save_slot(
             "slot_alpha",
@@ -472,13 +446,11 @@ fn w5_stale_tmp_half_write_cleanup_and_same_dir_atomic_replace() {
     let orphan_tmp = saves_dir.join(format!(".ubnd-crash-orphan{TEMP_FILE_SUFFIX}"));
     let nested_dir = saves_dir.join("ignored_subdir.tmp");
 
-    // Simulate crash-leftover .tmp half-write files alongside a subdirectory ending in .tmp.
     fs::write(&primary_tmp, b"PARTIAL_PRIMARY_BYTES").expect("write primary tmp");
     fs::write(&backup_tmp, b"PARTIAL_BACKUP_BYTES").expect("write backup tmp");
     fs::write(&orphan_tmp, b"ORPHAN_HALF_WRITE").expect("write orphan tmp");
     fs::create_dir_all(&nested_dir).expect("create subdir");
 
-    // Stale .tmp files must never pollute slot listings or slot verification.
     assert_eq!(
         manager.list_slot_names().expect("list_slot_names"),
         vec![String::from("slot_alpha")]
@@ -491,7 +463,6 @@ fn w5_stale_tmp_half_write_cleanup_and_same_dir_atomic_replace() {
     assert_eq!(summary.total_slots, 1);
     assert_eq!(summary.entries[0].health, SlotHealth::Healthy);
 
-    // Next atomic write to slot_alpha cleans its own direct .tmp files while preserving healthy .bak promotion.
     let _ = manager
         .save_slot(
             "slot_alpha",
@@ -504,7 +475,6 @@ fn w5_stale_tmp_half_write_cleanup_and_same_dir_atomic_replace() {
     assert!(!backup_tmp.exists());
     assert!(orphan_tmp.exists());
 
-    // Re-seed another stale .tmp file and invoke deterministic directory-wide cleanup.
     let extra_tmp = saves_dir.join("autosave_000099.ubnd.tmp");
     fs::write(&extra_tmp, b"HALF_WRITE").expect("write extra tmp");
 
@@ -515,12 +485,10 @@ fn w5_stale_tmp_half_write_cleanup_and_same_dir_atomic_replace() {
     assert!(!orphan_tmp.exists());
     assert!(!extra_tmp.exists());
 
-    // Valid .ubnd, .ubnd.bak, and non-file subdirectories remain untouched.
     assert!(primary_path.exists());
     assert!(backup_path.exists());
     assert!(nested_dir.is_dir());
 
-    // Calling cleanup again on a clean directory or non-existent directory is a deterministic no-op.
     assert!(
         store
             .cleanup_stale_temp_files()
@@ -533,7 +501,6 @@ fn w5_stale_tmp_half_write_cleanup_and_same_dir_atomic_replace() {
             .is_empty()
     );
 
-    // Verify loaded data is intact after all cleanups.
     let loaded = manager.load_slot("slot_alpha", &codec).expect("load a3");
     assert_eq!(loaded.source, ReadSource::Primary);
     assert_eq!(loaded.loaded.data.credits, 300);
@@ -550,7 +517,6 @@ fn w5_sixty_round_autosave_rotation_dual_run_blake3_bit_identical() {
             let mut ring = AutosaveRing::new("autosave", 4).expect("create ring");
             let codec = make_codec(encoding, ChecksumKind::Blake3);
 
-            // Seed a manual slot written twice (primary + .bak) to verify isolation across 60 rounds.
             let _ = manager
                 .save_slot(
                     "manual_campaign",
@@ -570,7 +536,6 @@ fn w5_sixty_round_autosave_rotation_dual_run_blake3_bit_identical() {
 
             let mut step_digests = Vec::with_capacity(60);
             for round in 1_u64..=60 {
-                // Mid-run quota adjustment to exercise dynamic shrinking & re-expanding deterministically.
                 if round == 25 {
                     ring.set_max_slots(2).expect("shrink quota to 2");
                 } else if round == 45 {
@@ -591,7 +556,6 @@ fn w5_sixty_round_autosave_rotation_dual_run_blake3_bit_identical() {
                 step_digests.push(report.write_report.content_digest);
             }
 
-            // No stray .tmp files may remain after 60 consecutive atomic writes.
             assert!(
                 manager
                     .cleanup_stale_temp_files()
@@ -609,7 +573,6 @@ fn w5_sixty_round_autosave_rotation_dual_run_blake3_bit_identical() {
                 vec!["autosave_000060", "autosave_000059", "autosave_000058"]
             );
 
-            // Verify manual slot remained untouched throughout all 60 rounds.
             let manual = manager
                 .load_slot("manual_campaign", &codec)
                 .expect("manual intact");

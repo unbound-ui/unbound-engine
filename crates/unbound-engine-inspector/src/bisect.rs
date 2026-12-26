@@ -1,9 +1,3 @@
-//! `.replay` 失步二分诊断引擎（纯 CPU 确定性，`O(log N)` 锁定首个漂移 Tick 与子系统）。
-//!
-//! 消费 L0 [`LayeredWorldHash`] 与调用方提供的确定性重放回调，
-//! 在 `O(log N)` 次区间重放内锁定首个失步精确 `tick`，并输出结构化 [`DivergenceReport`]
-//! （含首个失步子系统归因、差异子层列表与预期/实际 6 子层哈希，支持稳定 JSON/RON 序列化）。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -17,91 +11,61 @@ use crate::protocol::{
 };
 use crate::registry::{ComponentSnapshot, EntitySnapshot, FieldSnapshot};
 
-/// Maximum number of per-entity component diffs retained in [`DivergenceReport::top_entity_diffs`].
 pub const MAX_TOP_ENTITY_DIFFS: usize = 5;
 
-/// Default number of leading ticks included before `T*` when exporting a minimal repro slice (`T* - 60`).
 pub const DEFAULT_REPRO_PRE_TICKS: u64 = 60;
 
-/// Default number of trailing ticks included after `T*` when exporting a minimal repro slice (`T* + 10`).
 pub const DEFAULT_REPRO_POST_TICKS: u64 = 10;
 
-/// Schema version of exported [`MinimalReproSlice`] fixtures.
 pub const REPRO_SLICE_SCHEMA_VERSION: u32 = 1;
 
-/// `.replay` 基准检查点（记录某一确定性 Tick 结束时的 6 子层世界状态哈希）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayCheckpoint {
-    /// 确定性仿真 Tick 序号。
     pub tick: u64,
-    /// 该 Tick 结束时的 6 子层基准世界状态哈希。
     pub hash: LayeredWorldHash,
 }
 
 impl ReplayCheckpoint {
-    /// 构造指定 Tick 的检查点记录。
     #[must_use]
     pub const fn new(tick: u64, hash: LayeredWorldHash) -> Self {
         Self { tick, hash }
     }
 }
 
-/// 单个发生失步的子层差异详情。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayerDivergence {
-    /// 失步子层稳定标识名（`"ecs"` / `"physics"` / `"nav"` / `"input"` / `"rng_clock"` / `"animation"`）。
     pub layer: String,
-    /// 预期（基准）子层哈希（64 字符小写十六进制）。
     pub expected_hash: String,
-    /// 实际（当前）子层哈希（64 字符小写十六进制）。
     pub actual_hash: String,
 }
 
-/// Deterministic per-entity component/field divergence entry captured at `first_divergent_tick`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EntityComponentDiff {
-    /// Entity bit identifier (`Entity::to_bits().get()`).
     pub entity_bits: u64,
-    /// Registered component name.
     pub component: String,
-    /// Field name within the component (or `"<component>"` / `"<entity>"` for presence mismatches).
     #[serde(default)]
     pub field: String,
-    /// Deterministic text representation of the expected (baseline) value.
     pub expected_value: String,
-    /// Deterministic text representation of the actual (divergent) value.
     pub actual_value: String,
 }
 
-/// `.replay` 失步二分定位诊断报告。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DivergenceReport {
-    /// 二分搜索区间起始 Tick（含）。
     pub search_start_tick: u64,
-    /// 二分搜索区间结束 Tick（含）。
     pub search_end_tick: u64,
-    /// 锁定的首个失步精确 Tick（`T*`）。
     pub first_divergent_tick: u64,
-    /// 按规范子层顺序归因的首个失步子系统标识名（如 `"physics"`）。
     pub first_divergent_subsystem: String,
-    /// 本次二分定位实际执行的重放探针次数（严格满足 `O(log N)`）。
     pub replay_evaluations: usize,
-    /// 在 `first_divergent_tick` 处所有发生差异的子层列表（按规范子层顺序）。
     pub divergent_layers: Vec<LayerDivergence>,
-    /// 在 `first_divergent_tick` 处的预期（基准）6 子层哈希。
     pub expected: SerializedLayeredWorldHash,
-    /// 在 `first_divergent_tick` 处的实际 6 子层哈希。
     pub actual: SerializedLayeredWorldHash,
-    /// Deterministic input summaries covering `[T*-5, T*]` leading up to `first_divergent_tick`.
     #[serde(default)]
     pub input_window: Vec<String>,
-    /// Up to 5 deterministically sorted entity-component diffs at `first_divergent_tick`.
     #[serde(default)]
     pub top_entity_diffs: Vec<EntityComponentDiff>,
 }
 
 impl DivergenceReport {
-    /// 从预期与实际 [`LayeredWorldHash`] 构造结构化失步诊断报告。
     #[must_use]
     pub fn from_hashes(
         search_start_tick: u64,
@@ -140,14 +104,12 @@ impl DivergenceReport {
         }
     }
 
-    /// Attaches deterministic `[T*-5, T*]` input summaries to the divergence report.
     #[must_use]
     pub fn with_input_window(mut self, input_window: Vec<String>) -> Self {
         self.input_window = input_window;
         self
     }
 
-    /// Attaches up to [`MAX_TOP_ENTITY_DIFFS`] deterministically sorted entity-component diffs.
     #[must_use]
     pub fn with_top_entity_diffs(mut self, mut diffs: Vec<EntityComponentDiff>) -> Self {
         diffs.sort();
@@ -156,7 +118,6 @@ impl DivergenceReport {
         self
     }
 
-    /// Attaches up to `max_diffs` deterministically sorted entity-component diffs.
     #[must_use]
     pub fn with_top_n_entity_diffs(
         mut self,
@@ -169,15 +130,11 @@ impl DivergenceReport {
         self
     }
 
-    /// Computes the default `[T*-60, T*+10]` minimal reproduction tick window,
-    /// clamped to `[search_start_tick, search_end_tick]`.
     #[must_use]
     pub fn repro_window(&self) -> ReproSliceWindow {
         self.repro_window_with_padding(DEFAULT_REPRO_PRE_TICKS, DEFAULT_REPRO_POST_TICKS)
     }
 
-    /// Computes a `[T*-pre_ticks, T*+post_ticks]` minimal reproduction tick window,
-    /// clamped to `[search_start_tick, search_end_tick]`.
     #[must_use]
     pub fn repro_window_with_padding(&self, pre_ticks: u64, post_ticks: u64) -> ReproSliceWindow {
         let start_tick = self
@@ -195,8 +152,6 @@ impl DivergenceReport {
         }
     }
 
-    /// Exports a deterministic truncated minimal reproduction fixture covering
-    /// `[T*-config.pre_ticks, T*+config.post_ticks]` (default `[T*-60, T*+10]`).
     #[must_use]
     pub fn export_minimal_repro_slice<I, E, A>(
         &self,
@@ -264,34 +219,28 @@ impl DivergenceReport {
         }
     }
 
-    /// Renders a deterministic AI-Agent-oriented Markdown diagnostic report.
     #[must_use]
     pub fn to_markdown(&self) -> String {
         render_divergence_markdown(self, None, None)
     }
 
-    /// 导出为确定性 JSON 字符串。
     pub fn to_json(&self) -> Result<String, InspectorError> {
         serialize_json(self)
     }
 
-    /// 从 JSON 字符串反序列化失步诊断报告。
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
         deserialize_json(input)
     }
 
-    /// 导出为确定性可读 RON 字符串。
     pub fn to_ron(&self) -> Result<String, InspectorError> {
         serialize_ron(self)
     }
 
-    /// 从 RON 字符串反序列化失步诊断报告。
     pub fn from_ron(input: &str) -> Result<Self, InspectorError> {
         deserialize_ron(input)
     }
 }
 
-/// Builds a deterministic `[T*-5, T*]` input window text summary using the supplied tick formatter.
 #[must_use]
 pub fn format_input_window<F>(first_divergent_tick: u64, mut describe_tick: F) -> Vec<String>
 where
@@ -303,21 +252,14 @@ where
         .collect()
 }
 
-/// Deterministic Top-N entity/component/field diff summary at `first_divergent_tick`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityDiffSummary {
-    /// Total number of field/component/entity diffs detected prior to Top-N truncation.
     pub total_diff_count: usize,
-    /// Number of distinct entities with at least one difference.
     pub affected_entity_count: usize,
-    /// Per-component diff counts in deterministic ascending component-name order.
     pub diff_counts_by_component: BTreeMap<String, usize>,
-    /// Top-N deterministically sorted entity-component diffs.
     pub top_diffs: Vec<EntityComponentDiff>,
 }
 
-/// Computes up to [`MAX_TOP_ENTITY_DIFFS`] deterministically sorted entity-component diffs
-/// between two sets of [`EntitySnapshot`] records.
 #[must_use]
 pub fn compute_top_entity_diffs(
     expected: &[EntitySnapshot],
@@ -326,8 +268,6 @@ pub fn compute_top_entity_diffs(
     compute_top_n_entity_diffs(expected, actual, MAX_TOP_ENTITY_DIFFS)
 }
 
-/// Computes up to `max_diffs` deterministically sorted entity-component diffs
-/// between two sets of [`EntitySnapshot`] records.
 #[must_use]
 pub fn compute_top_n_entity_diffs(
     expected: &[EntitySnapshot],
@@ -340,8 +280,6 @@ pub fn compute_top_n_entity_diffs(
     diffs
 }
 
-/// Computes a deterministic [`EntityDiffSummary`] containing total diff statistics,
-/// per-component counts, and up to `max_diffs` sorted field-level diffs.
 #[must_use]
 pub fn summarize_top_n_entity_diffs(
     expected: &[EntitySnapshot],
@@ -553,16 +491,10 @@ fn format_field_value(value: &SerializedFieldValue) -> String {
     }
 }
 
-/// 基于 [`LayeredWorldHash`] 与确定性重放回调的 `.replay` 失步二分定位器。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReplayBisector;
 
 impl ReplayBisector {
-    /// 针对严格升序的基准检查点序列执行 `O(log N)` 二分定位。
-    ///
-    /// - 若末检查点处预期与实际哈希完全一致，返回 `Ok(None)`（仅需 `1` 次重放探针）。
-    /// - 若存在失步，在至多 `1 + ceil(log2(checkpoints.len()))` 次重放探针内锁定首个失步检查点
-    ///   并返回 [`DivergenceReport`]。
     pub fn bisect_against_checkpoints<F>(
         checkpoints: &[ReplayCheckpoint],
         mut actual_at_tick: F,
@@ -573,7 +505,6 @@ impl ReplayBisector {
         Self::try_bisect_against_checkpoints(checkpoints, |tick| Ok(actual_at_tick(tick)))
     }
 
-    /// 针对严格升序的基准检查点序列执行可返回错误的 `O(log N)` 二分定位。
     pub fn try_bisect_against_checkpoints<F>(
         checkpoints: &[ReplayCheckpoint],
         mut actual_at_tick: F,
@@ -636,10 +567,6 @@ impl ReplayBisector {
         )))
     }
 
-    /// 针对闭区间 `[start_tick, end_tick]` 使用预期/实际双确定性重放回调执行 `O(log N)` 二分定位。
-    ///
-    /// - 若 `end_tick` 处预期与实际哈希完全一致，返回 `Ok(None)`（仅需 `1` 次探针）。
-    /// - 若存在失步，在至多 `1 + ceil(log2(end_tick - start_tick + 1))` 次探针内精确锁定首帧失步。
     pub fn bisect_tick_range<E, A>(
         start_tick: u64,
         end_tick: u64,
@@ -658,7 +585,6 @@ impl ReplayBisector {
         )
     }
 
-    /// 针对闭区间 `[start_tick, end_tick]` 使用可返回错误的双确定性重放回调执行 `O(log N)` 二分定位。
     pub fn try_bisect_tick_range<E, A>(
         start_tick: u64,
         end_tick: u64,
@@ -715,19 +641,14 @@ impl ReplayBisector {
     }
 }
 
-/// Inclusive truncated tick window `[start_tick, end_tick]` around `first_divergent_tick`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReproSliceWindow {
-    /// First tick included in the minimal reproduction slice.
     pub start_tick: u64,
-    /// Last tick included in the minimal reproduction slice.
     pub end_tick: u64,
-    /// Exact first divergent tick (`T*`).
     pub first_divergent_tick: u64,
 }
 
 impl ReproSliceWindow {
-    /// Returns the inclusive number of ticks covered by this window.
     #[must_use]
     pub const fn frame_count(&self) -> u64 {
         if self.end_tick >= self.start_tick {
@@ -738,18 +659,12 @@ impl ReproSliceWindow {
     }
 }
 
-/// Deterministic export configuration for [`MinimalReproSlice`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReproSliceConfig {
-    /// Deterministic scenario or replay identifier.
     pub scenario_id: String,
-    /// Deterministic RNG seed used to initialize the replay.
     pub seed: u64,
-    /// Fixed simulation timestep in microseconds (e.g. `16_667` for 60 Hz).
     pub fixed_dt_micros: u64,
-    /// Number of leading ticks before `T*` (default [`DEFAULT_REPRO_PRE_TICKS`] = 60).
     pub pre_ticks: u64,
-    /// Number of trailing ticks after `T*` (default [`DEFAULT_REPRO_POST_TICKS`] = 10).
     pub post_ticks: u64,
 }
 
@@ -766,7 +681,6 @@ impl Default for ReproSliceConfig {
 }
 
 impl ReproSliceConfig {
-    /// Creates a new minimal repro slice config with default `[T*-60, T*+10]` padding.
     #[must_use]
     pub fn new(scenario_id: impl Into<String>) -> Self {
         Self {
@@ -775,21 +689,18 @@ impl ReproSliceConfig {
         }
     }
 
-    /// Sets the deterministic RNG seed recorded in slice metadata.
     #[must_use]
     pub const fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
         self
     }
 
-    /// Sets the fixed simulation timestep in microseconds.
     #[must_use]
     pub const fn with_fixed_dt_micros(mut self, fixed_dt_micros: u64) -> Self {
         self.fixed_dt_micros = fixed_dt_micros;
         self
     }
 
-    /// Overrides the leading/trailing tick padding around `T*`.
     #[must_use]
     pub const fn with_padding(mut self, pre_ticks: u64, post_ticks: u64) -> Self {
         self.pre_ticks = pre_ticks;
@@ -798,87 +709,55 @@ impl ReproSliceConfig {
     }
 }
 
-/// Deterministic metadata and subsystem first-drift attribution for a [`MinimalReproSlice`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReproSliceMetadata {
-    /// Fixture schema version.
     pub schema_version: u32,
-    /// Deterministic scenario or replay identifier.
     pub scenario_id: String,
-    /// Deterministic RNG seed.
     pub seed: u64,
-    /// Fixed simulation timestep in microseconds.
     pub fixed_dt_micros: u64,
-    /// Original bisect search start tick.
     pub original_start_tick: u64,
-    /// Original bisect search end tick.
     pub original_end_tick: u64,
-    /// Truncated slice start tick (clamped `T* - pre_ticks`).
     pub slice_start_tick: u64,
-    /// Truncated slice end tick (clamped `T* + post_ticks`).
     pub slice_end_tick: u64,
-    /// Exact first divergent tick (`T*`).
     pub first_divergent_tick: u64,
-    /// Canonical first divergent subsystem name (e.g. `"physics"`, `"nav"`, `"ecs"`).
     pub first_divergent_subsystem: String,
-    /// All divergent subsystem names at `T*` in canonical [`HashLayer::ALL`] order.
     pub divergent_subsystems: Vec<String>,
-    /// Optional baseline 6-layer hash at `slice_start_tick` anchoring the truncated window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_checkpoint_hash: Option<SerializedLayeredWorldHash>,
-    /// Deterministic 64-char BLAKE3 digest covering slice metadata, report, diffs, and frames.
     pub slice_digest: String,
 }
 
-/// Single deterministic tick record inside a [`MinimalReproSlice`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReproSliceFrame {
-    /// Simulation tick number.
     pub tick: u64,
-    /// Deterministic input summary or serialized command digest for this tick.
     pub input_summary: String,
-    /// Optional baseline (expected) 6-layer hash at this tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_hash: Option<SerializedLayeredWorldHash>,
-    /// Optional divergent (actual) 6-layer hash at this tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_hash: Option<SerializedLayeredWorldHash>,
 }
 
-/// Outcome of re-executing and verifying a [`MinimalReproSlice`] against a deterministic replay callback.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReproReplayVerification {
-    /// Whether divergence was reproduced within the slice window.
     pub reproduced: bool,
-    /// Observed first divergent tick during verification replay (`None` if zero divergence).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_first_divergent_tick: Option<u64>,
-    /// Observed first divergent subsystem during verification replay (`None` if zero divergence).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_first_divergent_subsystem: Option<String>,
-    /// Whether the observed first divergent tick matches `metadata.first_divergent_tick`.
     pub matches_expected_tick: bool,
-    /// Whether the observed first divergent subsystem matches `metadata.first_divergent_subsystem`.
     pub matches_expected_subsystem: bool,
-    /// Number of replay probes performed during verification bisection.
     pub replay_evaluations: usize,
 }
 
-/// Self-contained deterministic `[T*-60, T*+10]` minimal reproduction fixture for AI-First debugging.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MinimalReproSlice {
-    /// Deterministic metadata, window bounds, subsystem attribution, and integrity digest.
     pub metadata: ReproSliceMetadata,
-    /// Structured [`DivergenceReport`] anchored at `first_divergent_tick`.
     pub report: DivergenceReport,
-    /// Top-N entity/component/field diff summary at `first_divergent_tick`.
     pub entity_diff_summary: EntityDiffSummary,
-    /// Chronologically ordered per-tick frames covering `[slice_start_tick, slice_end_tick]`.
     pub frames: Vec<ReproSliceFrame>,
 }
 
 impl MinimalReproSlice {
-    /// Validates internal consistency, tick continuity, layered hash integrity, and `slice_digest`.
     pub fn verify_integrity(&self) -> Result<(), InspectorError> {
         if self.metadata.schema_version != REPRO_SLICE_SCHEMA_VERSION {
             return Err(InspectorError::BisectValidation {
@@ -961,7 +840,6 @@ impl MinimalReproSlice {
         Ok(())
     }
 
-    /// Re-verifies divergence against the slice's embedded baseline checkpoints using `actual_at_tick`.
     pub fn verify_replay<A>(
         &self,
         actual_at_tick: A,
@@ -1007,27 +885,22 @@ impl MinimalReproSlice {
         }
     }
 
-    /// Exports this minimal reproduction fixture as a deterministic compact JSON string.
     pub fn to_json(&self) -> Result<String, InspectorError> {
         serialize_json(self)
     }
 
-    /// Deserializes a [`MinimalReproSlice`] from JSON.
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
         deserialize_json(input)
     }
 
-    /// Exports this minimal reproduction fixture as a deterministic human-readable RON string.
     pub fn to_ron(&self) -> Result<String, InspectorError> {
         serialize_ron(self)
     }
 
-    /// Deserializes a [`MinimalReproSlice`] from RON.
     pub fn from_ron(input: &str) -> Result<Self, InspectorError> {
         deserialize_ron(input)
     }
 
-    /// Renders a deterministic AI-Agent-oriented Markdown diagnostic report for this repro slice.
     #[must_use]
     pub fn to_markdown(&self) -> String {
         render_divergence_markdown(

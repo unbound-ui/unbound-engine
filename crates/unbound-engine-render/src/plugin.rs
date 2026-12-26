@@ -1,5 +1,3 @@
-//! `RenderExtractPlugin`：将保留式增量同步、主/辅相机提取、PIE 重置与诊断快照桥接接入 `EngineApp`。
-
 use unbound_3d_core::LightingConfig;
 use unbound_engine_core::{EngineApp, Plugin, Resources, Stage, SystemContext};
 
@@ -16,7 +14,6 @@ use crate::shadow_cascades::CsmCascadeSet;
 use crate::shake::CameraTraumaShake;
 use crate::visibility::VisibilityPolicy;
 
-/// 渲染桥接插件：向 [`EngineApp`] 注册全部保留式渲染资源与 `Stage::RenderExtract` 提取系统。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RenderExtractPlugin;
 
@@ -42,13 +39,6 @@ impl Plugin for RenderExtractPlugin {
     }
 }
 
-/// PIE 进入/退出或场景硬切换时，统一重置 `Resources` 内全部渲染与相机运行时状态（零残留）。
-///
-/// 覆盖：[`RetainedRenderWorld`]、[`SkinMatrixPalette`]、[`ExtractedCameras`]、
-/// [`DebugWireframeQueue`]、[`VisibilityPolicy`]、[`RenderDiagnosticsResource`]、
-/// [`FollowCameraRig`]、[`SpringArmState`]、[`TargetLockCameraRig`]、
-/// [`CameraTraumaShake`]、[`CsmCascadeSet`]、[`RenderBatchPipeline`]、[`LightCullingPipeline`]
-/// 以及可选 [`ViewportBridge`]。
 pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     let bridge = resources.get::<ViewportBridge>().cloned();
     if let Some(ref vb) = bridge {
@@ -107,13 +97,6 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     }
 }
 
-/// `Stage::RenderExtract` 核心提取系统（纯 CPU 无头可测）。
-///
-/// 执行顺序：
-/// 1. 仅消费 `DirtySet` 中的 `Transform` 与 `Render` 脏域，增量更新 [`RetainedRenderWorld`]；
-/// 2. 按 `ctx.time.alpha` 插值提取主/辅 [`ExtractedCameras`]；
-/// 3. 若已注册 [`ViewportBridge`] 资源，则按修订号增量推送实例与骨骼池、同步主相机，
-///    并将上游 [`unbound_3d_render::RenderDiagnosticsSnapshot`] 写入 [`RenderDiagnosticsResource`]。
 pub fn render_extract_system(ctx: &mut SystemContext<'_>) {
     let policy = ctx
         .resources

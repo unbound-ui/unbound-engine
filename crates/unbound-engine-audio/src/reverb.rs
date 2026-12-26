@@ -1,34 +1,20 @@
-//! 空间混响区（Reverb Zone）优先级混合与平滑过渡、多障碍物遮挡/阻挡（Occlusion/Obstruction）聚合与时间平滑滤波器。
-//!
-//! 全模块保持 100% 纯 CPU 无头确定性：零 `HashMap`/`HashSet`、零墙钟时间、零玩法耦合，统一使用 `glam 0.33`（经 `unbound_engine_core::Vec3`）。
-
 use std::cmp::Ordering;
 
 use unbound_engine_core::Vec3;
 
-/// 默认混响区过渡平滑时间常数（秒）。
 pub const DEFAULT_REVERB_SMOOTHING_SECS: f32 = 0.25;
 
-/// 默认遮挡上升（进入墙后）平滑时间常数（秒）。
 pub const DEFAULT_OCCLUSION_ATTACK_SECS: f32 = 0.06;
 
-/// 默认遮挡下降（回到视线内）平滑时间常数（秒）。
 pub const DEFAULT_OCCLUSION_RELEASE_SECS: f32 = 0.10;
 
-/// 纯 CPU 空间混响声学参数包（零底层音频硬件类型泄漏）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReverbPresetParams {
-    /// 混响湿声混合比（`0.0..=1.0`，`0.0` 表示完全干声）。
     pub wet_mix: f32,
-    /// 混响衰减时间 RT60（秒，`0.05..=20.0`）。
     pub decay_secs: f32,
-    /// 高频阻尼系数（`0.0..=1.0`）。
     pub damping: f32,
-    /// 预延迟时长（毫秒，`0.0..=250.0`）。
     pub pre_delay_ms: f32,
-    /// 早期反射增益（`0.0..=1.0`）。
     pub early_reflections_gain: f32,
-    /// 归一化房间尺度（`0.0..=1.0`）。
     pub room_size: f32,
 }
 
@@ -39,7 +25,6 @@ impl Default for ReverbPresetParams {
 }
 
 impl ReverbPresetParams {
-    /// 户外/干声基准预设（零混响湿声）。
     #[must_use]
     pub const fn dry() -> Self {
         Self {
@@ -52,7 +37,6 @@ impl ReverbPresetParams {
         }
     }
 
-    /// 小型室内声学预设。
     #[must_use]
     pub const fn small_room() -> Self {
         Self {
@@ -65,7 +49,6 @@ impl ReverbPresetParams {
         }
     }
 
-    /// 中大型厅堂声学预设。
     #[must_use]
     pub const fn hall() -> Self {
         Self {
@@ -78,7 +61,6 @@ impl ReverbPresetParams {
         }
     }
 
-    /// 大型空旷洞窟声学预设。
     #[must_use]
     pub const fn cavern() -> Self {
         Self {
@@ -91,7 +73,6 @@ impl ReverbPresetParams {
         }
     }
 
-    /// 检查是否存在非有限值或越界参数。
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         !self.wet_mix.is_finite()
@@ -108,7 +89,6 @@ impl ReverbPresetParams {
             || !(0.0..=1.0).contains(&self.room_size)
     }
 
-    /// 返回清洗并钳制至合法有限范围的声学参数。
     #[must_use]
     pub fn sanitized(self) -> Self {
         let fallback = Self::dry();
@@ -127,7 +107,6 @@ impl ReverbPresetParams {
         }
     }
 
-    /// 在两组混响参数间按 `t`（自动钳制至 `[0.0, 1.0]`）执行确定性线性插值。
     #[must_use]
     pub fn lerp(self, other: Self, t: f32) -> Self {
         let a = self.sanitized();
@@ -150,31 +129,21 @@ impl ReverbPresetParams {
     }
 }
 
-/// 空间混响区的几何体形态。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ReverbZoneShape {
-    /// 球形混响区：内球面内权重为 `1.0`，内外球之间按 smoothstep 平滑衰减至 `0.0`。
     Sphere {
-        /// 球心世界坐标。
         center: Vec3,
-        /// 满权重内半径（米，`0.0 <= inner_radius <= outer_radius`）。
         inner_radius: f32,
-        /// 有效影响外半径（米，`outer_radius > 0.0`）。
         outer_radius: f32,
     },
-    /// 轴对齐盒形混响区：盒体内权重为 `1.0`，盒外 `fade_distance` 内按 smoothstep 平滑衰减至 `0.0`。
     Box {
-        /// 盒体中心世界坐标。
         center: Vec3,
-        /// 盒体半尺寸（米，各轴 `>= 0.0`）。
         half_extents: Vec3,
-        /// 盒体外部平滑过渡距离（米，`>= 0.0`）。
         fade_distance: f32,
     },
 }
 
 impl ReverbZoneShape {
-    /// 检查几何体参数是否存在非有限值或非法负尺度。
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         match *self {
@@ -206,7 +175,6 @@ impl ReverbZoneShape {
         }
     }
 
-    /// 评估指定世界坐标在该混响区内的平滑混合权重（`0.0..=1.0`）；坐标或几何体非有限时返回 `None`。
     #[must_use]
     pub fn evaluate_weight(&self, position: Vec3) -> Option<f32> {
         if !position.is_finite() {
@@ -277,23 +245,16 @@ impl ReverbZoneShape {
     }
 }
 
-/// 单个空间混响区定义。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReverbZone {
-    /// 混响区唯一确定性标识（同优先级时按较小 `zone_id` 确定性平票仲裁）。
     pub zone_id: u64,
-    /// 优先级（数值越大优先级越高）。
     pub priority: i32,
-    /// 空间影响几何体。
     pub shape: ReverbZoneShape,
-    /// 该区域目标混响声学参数。
     pub params: ReverbPresetParams,
-    /// 是否启用该混响区。
     pub enabled: bool,
 }
 
 impl ReverbZone {
-    /// 构造默认启用的空间混响区。
     #[must_use]
     pub const fn new(
         zone_id: u64,
@@ -310,13 +271,11 @@ impl ReverbZone {
         }
     }
 
-    /// 检查混响区几何体或声学参数是否包含非有限/越界值。
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         self.shape.has_malformed_params() || self.params.has_malformed_params()
     }
 
-    /// 计算听众坐标在该混响区中的权重（未启用或参数非法时返回 `0.0`）。
     #[must_use]
     pub fn evaluate_weight(&self, listener_position: Vec3) -> f32 {
         if !self.enabled {
@@ -326,23 +285,14 @@ impl ReverbZone {
     }
 }
 
-/// 多混响区优先级混合评估结果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReverbBlendResult {
-    /// 混合并清洗后的目标混响参数。
     pub params: ReverbPresetParams,
-    /// 贡献权重最大的主导混响区标识（完全处于区域外时为 `None`）。
     pub dominant_zone_id: Option<u64>,
-    /// 本次评估中权重 `> 0` 的活跃混响区数量。
     pub active_zone_count: usize,
-    /// 混响区合计占据的混合总权重（`0.0..=1.0`，余量 `1.0 - total_weight` 归属干声/回退环境）。
     pub total_weight: f32,
 }
 
-/// 按优先级分层对多重叠混响区执行确定性混合：
-/// - 高优先级层优先消耗混合预算；当高优先级区位于边缘（权重 `< 1.0`）时，剩余预算平滑过渡至低优先级区或回退环境；
-/// - 同优先级多区重叠时按各自权重归一化混合，结果与输入迭代顺序无关；
-/// - 任何非有限听众坐标安全回退至 `fallback`。
 #[must_use]
 pub fn evaluate_reverb_zones<'a>(
     zones: impl IntoIterator<Item = &'a ReverbZone>,
@@ -359,7 +309,6 @@ pub fn evaluate_reverb_zones<'a>(
         };
     }
 
-    // 收集所有权重 > 0 的有效混响区并按 (priority DESC, zone_id ASC) 确定性排序。
     let mut contributors: Vec<(i32, u64, f32, ReverbPresetParams)> = Vec::new();
     for zone in zones {
         let weight = zone.evaluate_weight(listener_position);
@@ -460,7 +409,6 @@ pub fn evaluate_reverb_zones<'a>(
     }
 }
 
-/// 混响区时间平滑过渡器（一阶确定性指数滤波，消除边界穿梭突跳）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReverbZoneSmoother {
     current: ReverbPresetParams,
@@ -476,7 +424,6 @@ impl Default for ReverbZoneSmoother {
 }
 
 impl ReverbZoneSmoother {
-    /// 以初始混响参数与平滑时间常数构造过渡器。
     #[must_use]
     pub fn new(initial: ReverbPresetParams, smoothing_time_secs: f32) -> Self {
         let clean = initial.sanitized();
@@ -493,38 +440,32 @@ impl ReverbZoneSmoother {
         }
     }
 
-    /// 返回当前已平滑的混响参数。
     #[must_use]
     pub const fn current(&self) -> ReverbPresetParams {
         self.current
     }
 
-    /// 返回当前目标混响参数。
     #[must_use]
     pub const fn target(&self) -> ReverbPresetParams {
         self.target
     }
 
-    /// 返回当前主导混响区标识。
     #[must_use]
     pub const fn dominant_zone_id(&self) -> Option<u64> {
         self.dominant_zone_id
     }
 
-    /// 返回平滑时间常数（秒）。
     #[must_use]
     pub const fn smoothing_time_secs(&self) -> f32 {
         self.smoothing_time_secs
     }
 
-    /// 更新平滑时间常数（自动钳制至 `0.0..=10.0`，忽略非有限值）。
     pub fn set_smoothing_time_secs(&mut self, secs: f32) {
         if secs.is_finite() {
             self.smoothing_time_secs = secs.clamp(0.0, 10.0);
         }
     }
 
-    /// 按确定性时间步 `dt_secs` 向目标混响状态平滑推进。
     pub fn step(&mut self, target: ReverbBlendResult, dt_secs: f32) -> ReverbPresetParams {
         let clean_target = target.params.sanitized();
         self.target = clean_target;
@@ -542,7 +483,6 @@ impl ReverbZoneSmoother {
         self.current
     }
 
-    /// 立即重置当前与目标混响参数（供 `stop_all()` 或 PIE 快照还原使用）。
     pub fn reset(&mut self, params: ReverbPresetParams, dominant_zone_id: Option<u64>) {
         let clean = params.sanitized();
         self.current = clean;
@@ -551,14 +491,10 @@ impl ReverbZoneSmoother {
     }
 }
 
-/// 单个障碍物对声源到听众路径的遮挡（Occlusion）与阻挡（Obstruction）采样。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioObstacleSample {
-    /// 遮挡系数（`0.0..=1.0`，同时衰减直达声与混响发送路径，如隔墙/关闭门扇）。
     pub occlusion: f32,
-    /// 阻挡系数（`0.0..=1.0`，仅衰减直达声，保留绕射混响路径，如立柱/低矮掩体）。
     pub obstruction: f32,
-    /// 障碍物厚度/密度缩放系数（`0.0..=2.0`，默认 `1.0`）。
     pub thickness_factor: f32,
 }
 
@@ -569,7 +505,6 @@ impl Default for AudioObstacleSample {
 }
 
 impl AudioObstacleSample {
-    /// 构造障碍物采样（默认厚度系数 `1.0`）。
     #[must_use]
     pub const fn new(occlusion: f32, obstruction: f32) -> Self {
         Self {
@@ -579,26 +514,22 @@ impl AudioObstacleSample {
         }
     }
 
-    /// 构造纯遮挡障碍物采样。
     #[must_use]
     pub const fn occlusion_only(occlusion: f32) -> Self {
         Self::new(occlusion, 0.0)
     }
 
-    /// 构造纯阻挡障碍物采样。
     #[must_use]
     pub const fn obstruction_only(obstruction: f32) -> Self {
         Self::new(0.0, obstruction)
     }
 
-    /// 设置厚度/密度缩放系数。
     #[must_use]
     pub const fn with_thickness(mut self, thickness_factor: f32) -> Self {
         self.thickness_factor = thickness_factor;
         self
     }
 
-    /// 检查障碍物采样是否包含非有限值或越界值。
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         !self.occlusion.is_finite()
@@ -609,7 +540,6 @@ impl AudioObstacleSample {
             || !(0.0..=2.0).contains(&self.thickness_factor)
     }
 
-    /// 返回清洗至合法有限范围的障碍物采样。
     #[must_use]
     pub fn sanitized(self) -> Self {
         Self {
@@ -620,22 +550,15 @@ impl AudioObstacleSample {
     }
 }
 
-/// 多障碍物声学透射聚合结果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MultiObstacleEvaluation {
-    /// 聚合后的总遮挡系数（`0.0..=1.0`，作用于直达声与混响发送）。
     pub occlusion: f32,
-    /// 聚合后的纯阻挡分量（`0.0..=1.0`，仅作用于直达声）。
     pub obstruction: f32,
-    /// 聚合后的直达声总衰减系数（`0.0..=1.0`，综合遮挡与阻挡）。
     pub direct_attenuation_factor: f32,
-    /// 混响发送保留倍率（`0.0..=1.0`，等于 `1.0 - occlusion`）。
     pub reverb_send_scale: f32,
-    /// 参与聚合的障碍物数量。
     pub obstacle_count: usize,
 }
 
-/// 基于物理透射率乘积模型确定性聚合多个障碍物的遮挡与阻挡效应（零 NaN/±Inf，单调递增有界于 `[0.0, 1.0]`）。
 #[must_use]
 pub fn aggregate_obstacles(obstacles: &[AudioObstacleSample]) -> MultiObstacleEvaluation {
     if obstacles.is_empty() {
@@ -674,7 +597,6 @@ pub fn aggregate_obstacles(obstacles: &[AudioObstacleSample]) -> MultiObstacleEv
     }
 }
 
-/// 遮挡/阻挡时间平滑滤波器（独立起音/释音时间常数，抑制障碍物边缘抖动引起的拉链噪声）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OcclusionSmoother {
     current_occlusion: f32,
@@ -697,7 +619,6 @@ impl Default for OcclusionSmoother {
 }
 
 impl OcclusionSmoother {
-    /// 以初始遮挡/阻挡值与起音/释音时间常数构造平滑滤波器。
     #[must_use]
     pub fn new(
         initial_occlusion: f32,
@@ -727,50 +648,42 @@ impl OcclusionSmoother {
         }
     }
 
-    /// 返回当前平滑后的遮挡系数（`0.0..=1.0`）。
     #[must_use]
     pub const fn current_occlusion(&self) -> f32 {
         self.current_occlusion
     }
 
-    /// 返回当前平滑后的阻挡系数（`0.0..=1.0`）。
     #[must_use]
     pub const fn current_obstruction(&self) -> f32 {
         self.current_obstruction
     }
 
-    /// 返回当前目标遮挡系数。
     #[must_use]
     pub const fn target_occlusion(&self) -> f32 {
         self.target_occlusion
     }
 
-    /// 返回当前目标阻挡系数。
     #[must_use]
     pub const fn target_obstruction(&self) -> f32 {
         self.target_obstruction
     }
 
-    /// 返回综合直达声衰减系数（`1.0 - (1.0 - occlusion) * (1.0 - obstruction)`）。
     #[must_use]
     pub fn combined_direct_factor(&self) -> f32 {
         let direct_trans = (1.0 - self.current_occlusion) * (1.0 - self.current_obstruction);
         (1.0 - direct_trans).clamp(0.0, 1.0)
     }
 
-    /// 返回当前混响发送保留倍率（`1.0 - current_occlusion`）。
     #[must_use]
     pub fn reverb_send_scale(&self) -> f32 {
         (1.0 - self.current_occlusion).clamp(0.0, 1.0)
     }
 
-    /// 设置目标遮挡与阻挡系数（自动过滤 NaN/±Inf 并钳制至 `[0.0, 1.0]`）。
     pub fn set_targets(&mut self, occlusion: f32, obstruction: f32) {
         self.target_occlusion = sanitize_unit(occlusion, 0.0);
         self.target_obstruction = sanitize_unit(obstruction, 0.0);
     }
 
-    /// 立即对齐当前与目标遮挡/阻挡值（无平滑延迟）。
     pub fn snap(&mut self, occlusion: f32, obstruction: f32) {
         let occ = sanitize_unit(occlusion, 0.0);
         let obs = sanitize_unit(obstruction, 0.0);
@@ -780,7 +693,6 @@ impl OcclusionSmoother {
         self.target_obstruction = obs;
     }
 
-    /// 按确定性时间步 `dt_secs` 推进遮挡与阻挡平滑滤波，返回更新后的 `(occlusion, obstruction)`。
     pub fn step(&mut self, dt_secs: f32) -> (f32, f32) {
         if !dt_secs.is_finite() || dt_secs <= 0.0 {
             return (self.current_occlusion, self.current_obstruction);

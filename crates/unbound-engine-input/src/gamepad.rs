@@ -1,5 +1,3 @@
-//! Gamepad hardware backend abstraction, headless `NullGamepadBackend`, and optional `gilrs 0.11.2`.
-
 use std::collections::BTreeMap;
 
 use crate::error::InputError;
@@ -9,19 +7,14 @@ use crate::types::GamepadId;
 #[cfg(feature = "gamepad")]
 use crate::types::{GamepadAxis, GamepadButton};
 
-/// Force-feedback rumble specification.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RumbleSpec {
-    /// Low-frequency (heavy) motor intensity in `[0.0, 1.0]`.
     pub strong_magnitude: f32,
-    /// High-frequency (light) motor intensity in `[0.0, 1.0]`.
     pub weak_magnitude: f32,
-    /// Effect duration in milliseconds.
     pub duration_ms: u32,
 }
 
 impl RumbleSpec {
-    /// Creates a clamped rumble specification.
     #[must_use]
     pub fn new(strong_magnitude: f32, weak_magnitude: f32, duration_ms: u32) -> Self {
         Self {
@@ -40,39 +33,29 @@ impl RumbleSpec {
     }
 }
 
-/// Opaque handle to an active rumble effect kept alive by the backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RumbleHandle(pub u64);
 
-/// Abstraction over hardware gamepad polling and force-feedback lifetime management.
 pub trait GamepadBackend {
-    /// Drains all queued gamepad events into `out` and returns the number of events pushed.
     fn poll_events(&mut self, out: &mut Vec<RawInputEvent>) -> usize;
 
-    /// Plays a force-feedback rumble effect and retains its handle until stopped or completed.
     fn play_rumble(
         &mut self,
         gamepad: GamepadId,
         spec: RumbleSpec,
     ) -> Result<RumbleHandle, InputError>;
 
-    /// Stops and drops a specific active rumble effect.
     fn stop_rumble(&mut self, handle: RumbleHandle);
 
-    /// Stops and drops all active rumble effects (used on PIE exit/reset).
     fn stop_all_rumbles(&mut self);
 
-    /// Returns the number of currently retained active rumble handles.
     fn active_rumble_count(&self) -> usize;
 
-    /// Human-readable backend identifier.
     fn backend_name(&self) -> &'static str;
 
-    /// Reports whether default hardware filters are explicitly disabled so engine deadzones apply.
     fn default_filters_disabled(&self) -> bool;
 }
 
-/// 100% pure Rust headless gamepad backend for deterministic tests and CI environments.
 #[derive(Debug, Default)]
 pub struct NullGamepadBackend {
     injected: Vec<RawInputEvent>,
@@ -81,13 +64,11 @@ pub struct NullGamepadBackend {
 }
 
 impl NullGamepadBackend {
-    /// Creates a new headless `NullGamepadBackend`.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Injects a synthetic `RawInputEvent` that will be drained on the next `poll_events` call.
     pub fn inject_event(&mut self, event: RawInputEvent) {
         self.injected.push(event);
     }
@@ -132,7 +113,6 @@ impl GamepadBackend for NullGamepadBackend {
     }
 }
 
-/// Optional `gilrs 0.11.2` hardware gamepad backend isolated behind the `gamepad` feature.
 #[cfg(feature = "gamepad")]
 pub struct GilrsBackend {
     gilrs: gilrs::Gilrs,
@@ -143,10 +123,8 @@ pub struct GilrsBackend {
 
 #[cfg(feature = "gamepad")]
 impl GilrsBackend {
-    /// Constant verifying `GilrsBuilder::with_default_filters(false)` is always applied.
     pub const WITH_DEFAULT_FILTERS: bool = false;
 
-    /// Initializes `gilrs` with default filters explicitly disabled (`with_default_filters(false)`).
     pub fn new() -> Result<Self, InputError> {
         let gilrs = gilrs::GilrsBuilder::new()
             .with_default_filters(Self::WITH_DEFAULT_FILTERS)
@@ -160,8 +138,6 @@ impl GilrsBackend {
         })
     }
 
-    /// Initializes `GilrsBackend` when hardware is available, otherwise falls back to
-    /// `NullGamepadBackend` for headless CI and test environments.
     #[must_use]
     pub fn try_new_or_null() -> Box<dyn GamepadBackend> {
         match Self::new() {

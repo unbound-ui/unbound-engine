@@ -1,7 +1,3 @@
-//! `unbound-engine`：统一聚合门面 crate，重导出引擎核心、L1 子系统、可选调试编辑层、国际化与窗口/3D 视口宿主接口，
-//! 并提供 L3 跨子系统组合桥接、标准 [`EngineApp`](core::EngineApp) 装配器、6 子层 [`LayeredWorldHash`](core::LayeredWorldHash)
-//! 聚合助手与全 9 类隐式状态 PIE 零泄漏装配容器。
-
 pub mod assembly;
 pub mod bridge;
 pub mod debug_viz;
@@ -59,7 +55,6 @@ pub use pie::{
     RenderCameraPieParticipant, UiPieParticipant,
 };
 
-/// 常用集成预导入集合，便于应用层一站式引入核心引擎层、跨子系统桥接、国际化与 3D 视口宿主接口。
 pub mod prelude {
     pub use crate::assembly::{
         StandardEngineConfig, StandardEnginePlugins, assemble_headless_app, assemble_standard_app,
@@ -200,7 +195,6 @@ mod tests {
                 "unbound_engine::prelude must not re-export raw desktop entry `{forbidden}`"
             );
         }
-        // 确认保留 unbound_engine::app 作为显式逃生舱
         let _escape_hatch_cfg = crate::app::prelude::WindowConfig::default();
     }
 
@@ -339,8 +333,6 @@ mod tests {
             "Cargo.lock must not contain rkyv 0.7.x"
         );
 
-        // 校验所有 workspace 成员 crate（unbound-engine*、unbound-3d*）仅直接依赖单一 glam 0.33.x 版本，
-        // 同时允许 M0 锁定第三方依赖（如 nalgebra / landmass / dodgy_2d）在 Cargo.lock 中保留私有传递 glam 版本。
         let mut all_glam_versions = std::collections::BTreeSet::new();
         let mut workspace_glam_versions = std::collections::BTreeSet::new();
         for block in lockfile.split("[[package]]").skip(1) {

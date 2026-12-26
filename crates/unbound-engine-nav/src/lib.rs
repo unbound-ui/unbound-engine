@@ -1,16 +1,3 @@
-//! 导航子系统（L1 独立子系统）。
-//!
-//! 提供双轨确定性导航与轻量 AI 分帧调度原语：
-//! 1. **全整数二维 Flow Field**：零浮点漂移多目标积分场与无切角流向场，支持固定帧刷新预算、
-//!    不可达目标 BFS 代理格回退及与 `core::spatial` 零分配分离缓冲协同。
-//! 2. **分层导航区域与编队槽位**：基于分块局部连通分量与跨块门户并查集的 `O(1)` 连通性缓存，
-//!    以及楔形/方阵/圆形编队偏移生成与靠墙防重叠安全投影。
-//! 3. **3D NavMesh**：基于 `rerecast 1.0.0`（`libm` 确定性）离线烘焙 `.navmesh` 资产，
-//!    并集成 `landmass 0.9.3` 多 Agent 寻路、`dodgy_2d` ORCA 边界回拉、窄门 30-tick 破死锁
-//!    与 `AnimationLink` 四态状态机。
-//! 4. **分帧降频原语**：确定性 `(tick + entity_slot) % stride == 0` 调度器、平票优先级兜底
-//!    与 `core::PieParticipant` 零泄漏生命周期管理。
-
 pub mod flow_field;
 pub mod formation;
 pub mod navmesh;
@@ -42,14 +29,11 @@ pub use scheduler::{ScheduledEntity, SchedulerError, StaggeredScheduler, is_due_
 
 use unbound_engine_core::{EngineApp, Plugin, Stage};
 
-/// 导航子系统占位标识类型。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct NavSubsystem;
 
-/// 导航子系统引擎插件，将 3D `NavRuntime` 接入 `EngineApp` 的 `FixedUpdate` 阶段。
 #[derive(Debug, Clone, Copy)]
 pub struct NavPlugin {
-    /// 默认代理半径（米），用于初始化 `NavRuntime` 的 `ArchipelagoOptions`。
     pub default_agent_radius: f32,
 }
 

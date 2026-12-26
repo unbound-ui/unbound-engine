@@ -1,12 +1,3 @@
-//! 默认 `DefaultPbrStrategy` 最小 3D 场景黄金范例（纯程序化几何体，零重型外部美术资产）。
-//!
-//! 完整演示 `unbound-engine` 标准接入方式：
-//! - 通过 `assemble_headless_app` 运行四阶段主循环（`Init -> FixedUpdate -> Update -> RenderExtract`）；
-//! - 纯程序化生成地面、旋转图腾与静态立柱网格并注册到跨视口 [`SharedHostAssetPool`]；
-//! - 为 ECS 实体挂载 64 位 [`RenderLayerMask`] 与通用 [`MaterialHandle`]，经 `DirtySet` 增量同步至 [`RetainedRenderWorld`]；
-//! - 验证默认视口挂载官方 [`DefaultPbrStrategy`]、`SrgbEncodedUnorm8` 出口契约与 `StrategyFramePlan` 构图校验；
-//! - 在 `--headless` 无头模式下验证双跑 [`LayeredWorldHash`] 逐比特一致与 `RetainedRenderWorld::reset_for_pie()` 退出零残留清理。
-
 use std::env;
 
 use unbound_engine::core::{
@@ -26,39 +17,30 @@ use unbound_engine::render::{
     TextureRgba8, geometry,
 };
 
-/// 默认确定性仿真种子。
 const DEFAULT_SEED: u64 = 0x5042_5230_0001_2026;
-/// 默认无头回归仿真 Tick 数量（60Hz 下为 2 秒）。
 const DEFAULT_TICKS: u64 = 120;
-/// 固定仿真步长（秒）。
 const FIXED_DT: f32 = 1.0 / 60.0;
-/// 材质切换周期（每 40 Tick 切换一次装饰立柱材质句柄）。
 const MATERIAL_SWAP_INTERVAL: u64 = 40;
 
-/// 程序化网格资源 ID。
 const MESH_GROUND: MeshId = MeshId::new(1);
 const MESH_TOTEM: MeshId = MeshId::new(2);
 const MESH_PILLAR: MeshId = MeshId::new(3);
 
-/// 通用材质 SSBO 句柄。
 const MAT_GROUND: MaterialHandle = MaterialHandle::new(1);
 const MAT_TOTEM_METAL: MaterialHandle = MaterialHandle::new(2);
 const MAT_PILLAR_STONE: MaterialHandle = MaterialHandle::new(3);
 const MAT_PILLAR_ACCENT: MaterialHandle = MaterialHandle::new(4);
 
-/// 64 位 `RenderLayerMask` 业务分层语义。
 const LAYER_WORLD: RenderLayerMask = RenderLayerMask::layer(0);
 const LAYER_HERO: RenderLayerMask = RenderLayerMask::layer(1);
 const LAYER_PROPS: RenderLayerMask = RenderLayerMask::layer(2);
 
-/// 命令行解析后的运行配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CliOptions {
     headless: bool,
     ticks: u64,
 }
 
-/// 场景内受 `FixedUpdate` 驱动的实体句柄集合（存放于 `Resources`）。
 #[derive(Debug, Clone, Copy)]
 struct PbrSceneEntities {
     hero_totem: Entity,
@@ -66,7 +48,6 @@ struct PbrSceneEntities {
     orbit_angle_rad: f32,
 }
 
-/// 最小纯 CPU 记录型 `SceneRenderer`，用于观测默认 `DefaultPbrStrategy` 的按视口增量提交。
 struct MinimalPbrSceneRenderer {
     camera: CameraState,
     lighting: LightingConfig,
@@ -120,7 +101,6 @@ impl SceneRenderer<CameraState> for MinimalPbrSceneRenderer {
     }
 }
 
-/// 单次确定性无头运行结果摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RunSummary {
     final_hash: LayeredWorldHash,
@@ -132,7 +112,6 @@ struct RunSummary {
     pbr_pass_count: usize,
 }
 
-/// 生成程序化地面网格（零外部模型资产）。
 fn build_procedural_ground_mesh() -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -153,7 +132,6 @@ fn build_procedural_ground_mesh() -> MeshData {
     )
 }
 
-/// 生成程序化金属图腾网格（八面体 + 底座）。
 fn build_procedural_totem_mesh() -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -183,7 +161,6 @@ fn build_procedural_totem_mesh() -> MeshData {
     )
 }
 
-/// 生成程序化圆柱立柱网格。
 fn build_procedural_pillar_mesh() -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -205,7 +182,6 @@ fn build_procedural_pillar_mesh() -> MeshData {
     )
 }
 
-/// 生成极轻量 2x2 程序化棋盘格贴图（16 字节，零外部图片资产）。
 fn build_procedural_checker_texture() -> Result<TextureRgba8, String> {
     TextureRgba8::new(
         2,
@@ -217,7 +193,6 @@ fn build_procedural_checker_texture() -> Result<TextureRgba8, String> {
     .map_err(|err| format!("failed to build 2x2 procedural checker texture: {err}"))
 }
 
-/// 将默认 PBR 材质参数显式编码为固定 32 字节小端载荷，供通用材质 SSBO 透传。
 fn encode_pbr_material_payload(
     base_color: [f32; 4],
     roughness: f32,
@@ -236,7 +211,6 @@ fn encode_pbr_material_payload(
     bytes
 }
 
-/// `Stage::Init`：生成程序化 3D 场景实体并挂载 `RenderLayerMask` 与 `MaterialHandle`。
 fn init_scene_system(ctx: &mut SystemContext<'_>) {
     let ground = ctx.world.spawn((
         Transform::IDENTITY,
@@ -290,7 +264,6 @@ fn init_scene_system(ctx: &mut SystemContext<'_>) {
         .insert(FollowCameraRig::with_config(FollowCameraConfig::default()));
 }
 
-/// `Stage::FixedUpdate`：以固定步长推进图腾轨道运动，并周期性切换立柱 `MaterialHandle`。
 fn fixed_update_scene_system(ctx: &mut SystemContext<'_>) {
     let tick = ctx.time.tick;
     let Some(state) = ctx.resources.get_mut::<PbrSceneEntities>() else {
@@ -326,7 +299,6 @@ fn fixed_update_scene_system(ctx: &mut SystemContext<'_>) {
     }
 }
 
-/// `Stage::Update`：基于当前图腾位置更新跟踪相机状态。
 fn update_camera_system(ctx: &mut SystemContext<'_>) {
     let focus = ctx
         .resources
@@ -351,7 +323,6 @@ fn update_camera_system(ctx: &mut SystemContext<'_>) {
     }
 }
 
-/// 构建完整装配好的无头 PBR 场景 `EngineApp` 与共享资产 `ViewportBridge`。
 fn build_app_and_bridge(seed: u64) -> Result<(EngineApp, ViewportBridge), String> {
     let mut app = assemble_headless_app(seed);
     app.add_system(Stage::Init, "pbr_init_scene", init_scene_system);
@@ -374,7 +345,6 @@ fn build_app_and_bridge(seed: u64) -> Result<(EngineApp, ViewportBridge), String
         shared_pool,
     );
 
-    // 注册纯程序化网格、贴图与材质载荷到共享显存池。
     bridge.set_pool_mesh(MESH_GROUND, build_procedural_ground_mesh());
     bridge.set_pool_mesh(MESH_TOTEM, build_procedural_totem_mesh());
     bridge.set_pool_mesh(MESH_PILLAR, build_procedural_pillar_mesh());
@@ -399,7 +369,6 @@ fn build_app_and_bridge(seed: u64) -> Result<(EngineApp, ViewportBridge), String
     Ok((app, bridge))
 }
 
-/// 运行单次完整无头仿真并返回确定性断言摘要。
 fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
     let (mut app, bridge) = build_app_and_bridge(seed)?;
 
@@ -419,7 +388,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         ));
     }
 
-    // 校验官方 DefaultPbrStrategy 的纯 CPU 声明式构图计划（shadow_depth -> main_hdr_pbr -> tonemap）。
     let mut pbr_strategy = DefaultPbrStrategy::with_config(DefaultPbrConfig {
         quality_tier: RenderQualityTier::Studio,
         shadows_enabled: true,
@@ -500,7 +468,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         ));
     }
 
-    // 校验 RetainedRenderWorld 的 PIE 退出零残留清理契约。
     let retained_hash_before_pie = retained.state_hash();
     {
         let retained_mut = app
@@ -527,7 +494,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
     })
 }
 
-/// 解析命令行参数（显式校验，拒绝未知参数）。
 fn parse_cli() -> Result<CliOptions, String> {
     let mut headless = false;
     let mut ticks = DEFAULT_TICKS;
@@ -591,7 +557,6 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
-/// 将 32 字节世界哈希截断为前 8 字节十六进制前缀以便日志输出。
 fn format_hash_prefix(hash: &[u8; 32]) -> String {
     let mut out = String::with_capacity(16);
     for byte in &hash[..8] {

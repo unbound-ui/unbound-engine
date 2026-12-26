@@ -1,5 +1,3 @@
-//! Pure read-only filesystem static health and project preflight diagnostics for `unbound-engine`.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -12,19 +10,14 @@ use unbound_engine_assets::{
 use crate::json::JsonValue;
 use crate::{EXIT_DOCTOR_FAILED, EXIT_OK};
 
-/// Stable JSON schema version for machine-readable `doctor` / `preflight` reports.
 pub const DOCTOR_JSON_SCHEMA_VERSION: u64 = 1;
 
-/// Canonical project manifest filename created by `scaffold` and inspected by `doctor`/`preflight`.
 pub const PROJECT_MANIFEST_FILE: &str = "unbound-project.toml";
 
-/// Supported `schema_version` inside `unbound-project.toml`.
 pub const PROJECT_MANIFEST_SCHEMA_VERSION: u32 = 1;
 
-/// Maximum directory recursion depth when walking workspace or asset trees.
 const MAX_WALK_DEPTH: usize = 64;
 
-/// Expected filesystem entry type for a static health check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryKind {
     File,
@@ -46,7 +39,6 @@ struct CheckSpec {
     kind: EntryKind,
 }
 
-/// Canonical workspace integrity checks, ordered lexicographically by `path`.
 const REQUIRED_CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: "visual_manifest",
@@ -95,7 +87,6 @@ const REQUIRED_CHECKS: &[CheckSpec] = &[
     },
 ];
 
-/// Canonical project skeleton checks, ordered lexicographically by `path`.
 const PROJECT_REQUIRED_CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: "assets_dir",
@@ -114,17 +105,13 @@ const PROJECT_REQUIRED_CHECKS: &[CheckSpec] = &[
     },
 ];
 
-/// Diagnostic scope evaluated by `doctor` / `preflight`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DoctorScope {
-    /// Engine monorepo workspace root health check.
     Workspace,
-    /// Standalone game project manifest, scene, and asset preflight check.
     Project,
 }
 
 impl DoctorScope {
-    /// Returns the stable lowercase label used in plain-text and JSON reports.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -134,19 +121,14 @@ impl DoctorScope {
     }
 }
 
-/// Diagnostic severity/outcome for a high-level `doctor` preflight check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DoctorStatus {
-    /// Check passed with no issues detected.
     Pass,
-    /// Non-blocking warning (for example, headless CI fallback or optional file missing).
     Warn,
-    /// Blocking failure that causes `doctor` to exit with [`EXIT_DOCTOR_FAILED`].
     Fail,
 }
 
 impl DoctorStatus {
-    /// Returns the stable lowercase label emitted in plain-text and JSON reports.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -157,45 +139,27 @@ impl DoctorStatus {
     }
 }
 
-/// High-level actionable preflight check covering real-device pitfalls and workspace health.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorPreflightCheck {
-    /// Stable machine-readable identifier (`audio_backend`, `graphics_window`, `assets_manifest`, `workspace_health`).
     pub id: &'static str,
-    /// Diagnostic domain (`audio`, `graphics`, `assets`, `workspace`).
     pub category: &'static str,
-    /// Check outcome (`pass`, `warn`, or `fail`).
     pub status: DoctorStatus,
-    /// Concise human- and machine-readable status summary.
     pub summary: String,
-    /// Optional actionable remediation command or step when `status` is `warn` or `fail`.
     pub fix_hint: Option<String>,
 }
 
-/// Snapshot of runtime environment variables inspected by `doctor` for real-device pitfalls.
-///
-/// Captured via [`Self::from_env`] in CLI invocations, or constructed explicitly in tests
-/// for deterministic cross-platform verification without mutating process environment state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorEnvironmentSnapshot {
-    /// Operating system identifier (`std::env::consts::OS`, e.g. `"linux"`, `"windows"`, `"macos"`).
     pub os: &'static str,
-    /// Value of `UNBOUND_AUDIO_DRIVER`, if set.
     pub audio_driver: Option<String>,
-    /// Whether `UNBOUND_AUDIO_HEADLESS` is set.
     pub audio_headless: bool,
-    /// Whether `CI` or `GITHUB_ACTIONS` is set.
     pub ci: bool,
-    /// Value of `DISPLAY` (X11), if set.
     pub display: Option<String>,
-    /// Value of `WAYLAND_DISPLAY` (Wayland), if set.
     pub wayland_display: Option<String>,
-    /// Value of `WGPU_BACKEND`, if set.
     pub wgpu_backend: Option<String>,
 }
 
 impl DoctorEnvironmentSnapshot {
-    /// Captures the current process environment for `doctor` diagnostics.
     #[must_use]
     pub fn from_env() -> Self {
         Self {
@@ -209,8 +173,6 @@ impl DoctorEnvironmentSnapshot {
         }
     }
 
-    /// Returns `true` when the environment matches headless/CI conditions where hardware
-    /// audio or desktop display sessions are typically unavailable.
     #[must_use]
     pub fn is_headless_session(&self) -> bool {
         if self.ci || self.audio_headless {
@@ -223,18 +185,12 @@ impl DoctorEnvironmentSnapshot {
     }
 }
 
-/// Options controlling `run_doctor_with_options`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorOptions {
-    /// Explicit diagnostic scope (`None` auto-detects project vs. workspace).
     pub scope: Option<DoctorScope>,
-    /// Optional explicit asset directory override to scan.
     pub assets_dir: Option<PathBuf>,
-    /// Asset validation strictness (`ShipCook` by default for preflight gating).
     pub validation_mode: ValidationMode,
-    /// Invoked CLI command name emitted in JSON reports (`"doctor"` or `"preflight"`).
     pub command_name: &'static str,
-    /// Optional explicit runtime environment snapshot (`None` reads live process env).
     pub environment: Option<DoctorEnvironmentSnapshot>,
 }
 
@@ -250,71 +206,43 @@ impl Default for DoctorOptions {
     }
 }
 
-/// Outcome of a single static filesystem check performed by `doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorCheck {
-    /// Stable machine-readable identifier for this check.
     pub id: &'static str,
-    /// Expected entry type (`"file"` or `"dir"`).
     pub kind: &'static str,
-    /// Root-relative POSIX path checked on disk.
     pub path: &'static str,
-    /// Whether the target exists with the expected entry type.
     pub ok: bool,
-    /// Human- and machine-readable diagnostic detail.
     pub detail: String,
 }
 
-/// Structured machine-readable diagnostic emitted by `doctor` / `preflight`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorDiagnostic {
-    /// High-level diagnostic domain (`"workspace"`, `"config"`, `"meta"`, `"reference"`, `"asset"`).
     pub category: &'static str,
-    /// Stable uppercase error/warning code for AI agent automation.
     pub code: &'static str,
-    /// Severity level (`"error"` or `"warning"`).
     pub severity: &'static str,
-    /// Normalized POSIX relative path associated with this finding.
     pub path: String,
-    /// Optional hex `AssetUid` when associated with an indexed asset.
     pub uid: Option<String>,
-    /// Concise deterministic diagnostic description.
     pub message: String,
 }
 
-/// Deterministic inventory of discovered project/workspace assets and scenes.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct AssetInventory {
-    /// Normalized display path of the scanned asset directory, if any.
     pub assets_dir: Option<String>,
-    /// Sorted list of all non-`.meta` source asset paths relative to `assets_dir`.
     pub assets: Vec<String>,
-    /// Sorted list of `.scene.ron` paths relative to `assets_dir`.
     pub scenes: Vec<String>,
-    /// Sorted list of `.prefab.ron` paths relative to `assets_dir`.
     pub prefabs: Vec<String>,
-    /// Sorted list of non-scene/non-prefab `.ron` config paths relative to `assets_dir`.
     pub configs: Vec<String>,
-    /// Sorted list of `.meta` sidecar paths relative to `assets_dir`.
     pub meta_files: Vec<String>,
-    /// Sorted list of `.meta` sidecar paths whose source asset file does not exist.
     pub orphan_meta_files: Vec<String>,
 }
 
-/// Deterministic summary of workspace-level architecture and dependency invariants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceInvariantsReport {
-    /// Whether `Cargo.toml` and `Cargo.lock` satisfy the single workspace `glam` constraint.
     pub glam_single_version_ok: bool,
-    /// Optional `glam` version requirement pinned under `[workspace.dependencies]`.
     pub workspace_glam_manifest_version: Option<String>,
-    /// Sorted list of distinct `glam` versions resolved for workspace/engine crates in `Cargo.lock`.
     pub workspace_glam_lock_versions: Vec<String>,
-    /// Whether engine library crate sources are free of forbidden gameplay-coupled symbols/deps.
     pub zero_gameplay_coupling_ok: bool,
-    /// Sorted list of engine crate directories scanned for gameplay-coupling violations.
     pub scanned_engine_crates: Vec<String>,
-    /// Total number of Rust source files scanned under `crates/*/src/`.
     pub scanned_source_files: usize,
 }
 
@@ -331,39 +259,24 @@ impl Default for WorkspaceInvariantsReport {
     }
 }
 
-/// Complete deterministic report produced by `run_workspace_doctor` and `run_project_doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorReport {
-    /// Invoked CLI command label (`"doctor"` or `"preflight"`).
     pub command: &'static str,
-    /// Evaluated diagnostic scope (`"workspace"` or `"project"`).
     pub scope: &'static str,
-    /// Normalized display string of the inspected root directory.
     pub root: String,
-    /// `true` when every required check passed and no error diagnostics were emitted.
     pub healthy: bool,
-    /// Standardized process exit code (`0` when healthy, non-zero otherwise).
     pub exit_code: u8,
-    /// All evaluated static checks in deterministic path order.
     pub checks: Vec<DoctorCheck>,
-    /// Root-relative paths that failed static checks, in deterministic order.
     pub missing_paths: Vec<String>,
-    /// Sorted structured diagnostics covering workspace, invariants, config, `.meta`, and asset references.
     pub diagnostics: Vec<DoctorDiagnostic>,
-    /// Actionable high-level preflight checks (`pass`/`warn`/`fail`) covering audio, graphics, assets, and workspace health.
     pub preflight_checks: Vec<DoctorPreflightCheck>,
-    /// Deterministic inventory of scanned assets, scenes, prefabs, and configs.
     pub inventory: AssetInventory,
-    /// Deterministic summary of workspace dependency and zero-gameplay-coupling invariants.
     pub invariants: WorkspaceInvariantsReport,
-    /// Sorted list of crate directories discovered under `crates/`.
     pub discovered_crates: Vec<String>,
-    /// Sorted list of `.rs` example stems discovered under `crates/unbound-engine/examples/`.
     pub discovered_examples: Vec<String>,
 }
 
 impl DoctorReport {
-    /// Formats this report as deterministic plain text.
     #[must_use]
     pub fn to_plain_text(&self) -> String {
         let status = if self.healthy { "ok" } else { "failed" };
@@ -472,7 +385,6 @@ impl DoctorReport {
         lines.join("\n")
     }
 
-    /// Formats this report as deterministic, pretty-printed JSON.
     #[must_use]
     pub fn to_json_string(&self) -> String {
         let passed = self.checks.iter().filter(|check| check.ok).count();
@@ -693,7 +605,6 @@ impl DoctorReport {
     }
 }
 
-/// Runs pure read-only static workspace health checks against `root`.
 #[must_use]
 pub fn run_workspace_doctor(root: &Path) -> DoctorReport {
     run_doctor_with_options(
@@ -708,7 +619,6 @@ pub fn run_workspace_doctor(root: &Path) -> DoctorReport {
     )
 }
 
-/// Runs pure read-only project manifest, scene, and asset preflight checks against `root`.
 #[must_use]
 pub fn run_project_doctor(root: &Path, validation_mode: ValidationMode) -> DoctorReport {
     run_doctor_with_options(
@@ -723,7 +633,6 @@ pub fn run_project_doctor(root: &Path, validation_mode: ValidationMode) -> Docto
     )
 }
 
-/// Runs read-only `doctor` or `preflight` diagnostics according to `options`.
 #[must_use]
 pub fn run_doctor_with_options(root: &Path, options: &DoctorOptions) -> DoctorReport {
     let scope = options.scope.unwrap_or_else(|| detect_scope(root));
@@ -1971,8 +1880,6 @@ pub(crate) fn normalize_display_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// Forbidden gameplay-coupled symbols that must never leak into engine library crate sources.
-/// Constructed with `concat!` so this diagnostic module never triggers on itself.
 const FORBIDDEN_GAMEPLAY_SYMBOLS: &[&str] = &[
     concat!("select_card_", "hotkey"),
     concat!("DashCooldown", "Hud"),
@@ -1987,7 +1894,6 @@ const FORBIDDEN_GAMEPLAY_SYMBOLS: &[&str] = &[
     concat!("DioramaProp", "Marker"),
 ];
 
-/// Forbidden gameplay-demo crate names that engine library manifests must never depend on.
 const FORBIDDEN_GAMEPLAY_CRATE_DEPS: &[&str] = &[
     concat!("survivor", "-demo"),
     concat!("unbound-", "survivor"),
@@ -2031,7 +1937,6 @@ fn check_glam_single_version_invariant(
         .as_deref()
         .and_then(extract_major_minor_series);
 
-    // Check member crate manifests for direct non-workspace `glam` version overrides.
     let mut explicit_member_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for crate_dir in discovered_crates {
         let member_manifest_path = root.join("crates").join(crate_dir).join("Cargo.toml");
@@ -2085,7 +1990,6 @@ fn check_glam_single_version_invariant(
         });
     }
 
-    // Check `Cargo.lock` when present to verify all workspace/engine crates share one `glam` version.
     let mut workspace_glam_versions: BTreeSet<String> = BTreeSet::new();
     let lockfile_path = root.join("Cargo.lock");
     if lockfile_path.is_file()
@@ -2366,7 +2270,6 @@ fn check_zero_gameplay_coupling_boundary(
     for crate_dir in discovered_crates {
         scanned_crates.push(crate_dir.clone());
 
-        // 1. Check crate manifest for forbidden gameplay-demo crate dependencies.
         let manifest_path = root.join("crates").join(crate_dir).join("Cargo.toml");
         if let Ok(manifest_content) = fs::read_to_string(&manifest_path) {
             let mut in_dep_section = false;
@@ -2402,7 +2305,6 @@ fn check_zero_gameplay_coupling_boundary(
             }
         }
 
-        // 2. Scan `crates/<crate>/src/**/*.rs` (intentionally excluding `examples/`).
         let src_dir = root.join("crates").join(crate_dir).join("src");
         if !src_dir.is_dir() {
             continue;

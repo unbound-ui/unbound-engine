@@ -1,5 +1,3 @@
-//! 封闭强类型 `TweenTarget` 补间系统：纯 CPU 确定性固定步长推进，无字符串反射。
-
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use glam::{Quat, Vec3, Vec4};
@@ -8,40 +6,25 @@ use unbound_engine_core::Transform;
 use crate::error::AnimationError;
 use crate::skeleton::slerp_shortest_arc;
 
-/// 常见纯函数缓动曲线枚举（纯 `f32 -> f32` 确定性求值）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ease {
-    /// 线性匀速。
     #[default]
     Linear,
-    /// 二次缓入。
     QuadIn,
-    /// 二次缓出。
     QuadOut,
-    /// 二次缓入缓出。
     QuadInOut,
-    /// 三次缓入。
     CubicIn,
-    /// 三次缓出。
     CubicOut,
-    /// 三次缓入缓出。
     CubicInOut,
-    /// 正弦缓入。
     SineIn,
-    /// 正弦缓出。
     SineOut,
-    /// 正弦缓入缓出。
     SineInOut,
-    /// 指数缓入。
     ExpoIn,
-    /// 指数缓出。
     ExpoOut,
-    /// 过冲回弹缓出。
     BackOut,
 }
 
 impl Ease {
-    /// 在归一化进度 `t ∈ [0.0, 1.0]` 上计算缓动值。
     #[must_use]
     pub fn sample(self, t: f32) -> f32 {
         let x = t.clamp(0.0, 1.0);
@@ -91,51 +74,33 @@ impl Ease {
     }
 }
 
-/// 补间循环与往返模式。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TweenLoopMode {
-    /// 单次播放，结束后停留在终点。
     #[default]
     Once,
-    /// 从头循环；`max_loops` 为 `None` 表示无限循环。
     Loop {
-        /// 可选最大循环次数。
         max_loops: Option<u32>,
     },
-    /// 往返循环（0 -> 1 -> 0）；`max_half_cycles` 为 `None` 表示无限往返。
     PingPong {
-        /// 可选最大半周期数（2 表示完整往返一次）。
         max_half_cycles: Option<u32>,
     },
 }
 
-/// 封闭强类型补间目标枚举，彻底规避字符串反射的脆弱性与运行时拼写错误。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TweenTarget {
-    /// 驱动实体 `Transform::translation`（期望 `TweenValue::Vec3`）。
     Translation,
-    /// 驱动实体 `Transform::rotation`（期望 `TweenValue::Quat`）。
     Rotation,
-    /// 驱动实体 `Transform::scale`（期望 `TweenValue::Vec3`）。
     Scale,
-    /// 驱动实体等比缩放（期望 `TweenValue::Scalar`）。
     UniformScale,
-    /// 驱动材质不透明度（期望 `TweenValue::Scalar`）。
     MaterialOpacity,
-    /// 驱动材质自发光强度（期望 `TweenValue::Scalar`）。
     MaterialEmissiveIntensity,
-    /// 驱动材质基础色 RGBA（期望 `TweenValue::Vec4`）。
     MaterialBaseColor,
-    /// 驱动材质粗糙度（期望 `TweenValue::Scalar`）。
     MaterialRoughness,
-    /// 驱动材质金属度（期望 `TweenValue::Scalar`）。
     MaterialMetallic,
-    /// 驱动动画层混合权重（期望 `TweenValue::Scalar`）。
     LayerWeight(usize),
 }
 
 impl TweenTarget {
-    /// 返回该目标期望的值类型英文名。
     #[must_use]
     pub const fn expected_value_kind(self) -> &'static str {
         match self {
@@ -152,21 +117,15 @@ impl TweenTarget {
     }
 }
 
-/// 强类型补间值。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TweenValue {
-    /// 标量浮点值。
     Scalar(f32),
-    /// 三维向量值。
     Vec3(Vec3),
-    /// 四维向量 / RGBA 颜色值。
     Vec4(Vec4),
-    /// 旋转四元数（插值时自动走最短弧并归一化）。
     Quat(Quat),
 }
 
 impl TweenValue {
-    /// 返回值类型英文名。
     #[must_use]
     pub const fn kind_name(self) -> &'static str {
         match self {
@@ -177,7 +136,6 @@ impl TweenValue {
         }
     }
 
-    /// 在同类起止值间按系数 `t` 插值（不强制截断 `t` 以支持 `BackOut` 过冲曲线）。
     #[must_use]
     pub fn lerp(self, other: Self, t: f32) -> Self {
         match (self, other) {
@@ -190,18 +148,12 @@ impl TweenValue {
     }
 }
 
-/// 纯 CPU 材质补间参数组件，供上层渲染桥接读取而无需依赖 GPU。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaterialTweenParams {
-    /// 不透明度 `[0.0, 1.0]`。
     pub opacity: f32,
-    /// 自发光强度。
     pub emissive_intensity: f32,
-    /// 基础色 RGBA。
     pub base_color: Vec4,
-    /// 粗糙度 `[0.0, 1.0]`。
     pub roughness: f32,
-    /// 金属度 `[0.0, 1.0]`。
     pub metallic: f32,
 }
 
@@ -217,29 +169,19 @@ impl Default for MaterialTweenParams {
     }
 }
 
-/// 单个确定性补间任务。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tween {
-    /// 封闭强类型目标。
     target: TweenTarget,
-    /// 起始值。
     from: TweenValue,
-    /// 结束值。
     to: TweenValue,
-    /// 单周期时长（秒）。
     duration: f32,
-    /// 缓动曲线。
     ease: Ease,
-    /// 循环/往返模式。
     loop_mode: TweenLoopMode,
-    /// 累计推进时间（秒）。
     elapsed: f32,
-    /// 是否已完成。
     finished: bool,
 }
 
 impl Tween {
-    /// 构造并校验类型匹配与时长的强类型补间。
     pub fn new(
         target: TweenTarget,
         from: TweenValue,
@@ -276,19 +218,16 @@ impl Tween {
         })
     }
 
-    /// 返回补间目标。
     #[must_use]
     pub const fn target(&self) -> TweenTarget {
         self.target
     }
 
-    /// 返回补间是否已完成。
     #[must_use]
     pub const fn is_finished(&self) -> bool {
         self.finished
     }
 
-    /// 返回当前归一化线性进度 `[0.0, 1.0]`（含循环与往返折算）。
     #[must_use]
     pub fn progress(&self) -> f32 {
         let cycles = self.elapsed / self.duration;
@@ -319,14 +258,12 @@ impl Tween {
         }
     }
 
-    /// 计算当前补间输出值。
     #[must_use]
     pub fn current_value(&self) -> TweenValue {
         let eased = self.ease.sample(self.progress());
         self.from.lerp(self.to, eased)
     }
 
-    /// 按固定步长 `dt` 确定性推进补间并返回当前值。
     pub fn advance(&mut self, dt: f32) -> TweenValue {
         if !self.finished && dt.is_finite() && dt > 0.0 {
             self.elapsed += dt;
@@ -360,46 +297,38 @@ impl Tween {
         self.current_value()
     }
 
-    /// 重置补间进度至初始状态。
     pub fn reset(&mut self) {
         self.elapsed = 0.0;
         self.finished = false;
     }
 }
 
-/// ECS 补间播放器组件，按注册顺序确定性推进并应用强类型补间。
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct TweenPlayer {
-    /// 活跃补间队列。
     tweens: Vec<Tween>,
 }
 
 impl TweenPlayer {
-    /// 创建空补间播放器。
     #[must_use]
     pub const fn new() -> Self {
         Self { tweens: Vec::new() }
     }
 
-    /// 注册一个补间任务。
     pub fn add(&mut self, tween: Tween) {
         self.tweens.push(tween);
     }
 
-    /// 返回当前补间列表切片。
     #[must_use]
     pub fn tweens(&self) -> &[Tween] {
         &self.tweens
     }
 
-    /// 按固定步长确定性推进全部补间。
     pub fn advance_all(&mut self, dt: f32) {
         for tween in &mut self.tweens {
             tween.advance(dt);
         }
     }
 
-    /// 将变换类补间结果写回 `Transform`，返回是否有改动。
     pub fn apply_to_transform(&self, transform: &mut Transform) -> bool {
         let mut changed = false;
         for tween in &self.tweens {
@@ -426,7 +355,6 @@ impl TweenPlayer {
         changed
     }
 
-    /// 将材质类补间结果写回 `MaterialTweenParams`，返回是否有改动。
     pub fn apply_to_material(&self, material: &mut MaterialTweenParams) -> bool {
         let mut changed = false;
         for tween in &self.tweens {
@@ -457,19 +385,16 @@ impl TweenPlayer {
         changed
     }
 
-    /// 重置队列内全部补间任务进度（保留任务定义，供 PIE 退出复位使用）。
     pub fn reset_all(&mut self) {
         for tween in &mut self.tweens {
             tween.reset();
         }
     }
 
-    /// 清空全部补间任务。
     pub fn clear(&mut self) {
         self.tweens.clear();
     }
 
-    /// 清理已完成的补间任务。
     pub fn prune_finished(&mut self) {
         self.tweens.retain(|t| !t.is_finished());
     }
@@ -534,17 +459,14 @@ mod tests {
             Err(err) => panic!("expected valid tween: {err}"),
         };
 
-        // 0.5s 时 QuadIn(0.5) = 0.25。
         let v_half = tween.advance(0.5);
         assert_eq!(v_half, TweenValue::Scalar(0.25));
         assert!(!tween.is_finished());
 
-        // 1.5s 时往返折返至进度 0.5，QuadIn(0.5) = 0.25。
         let v_back = tween.advance(1.0);
         assert_eq!(v_back, TweenValue::Scalar(0.25));
         assert!(!tween.is_finished());
 
-        // 2.0s 时完成 2 个半周期，停回起点 0.0。
         let v_end = tween.advance(0.5);
         assert_eq!(v_end, TweenValue::Scalar(0.0));
         assert!(tween.is_finished());

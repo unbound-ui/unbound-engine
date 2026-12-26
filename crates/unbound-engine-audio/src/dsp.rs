@@ -1,32 +1,17 @@
-//! 纯 CPU 确定性轻量 DSP 效果链：软限幅器（`SoftLimiter`）与单极点低通滤波器（`OnePoleLowPass`）。
-//!
-//! 所有输入样本与参数（含 `NaN`/`±Inf`/负采样率/负截止频率）均执行零 panic 清洗，
-//! 保证输出严格有限且在确定性双跑中逐比特一致。
-
 use std::f32::consts::TAU;
 
 use crate::command::{DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ, MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ};
 
-/// 默认软限幅天花板（线性幅度 `1.0`，严格防止越界削波）。
 pub const DEFAULT_SOFT_LIMITER_CEILING: f32 = 1.0;
 
-/// 默认软限幅起作用阈值（低于阈值近似线性无失真，高于阈值平滑软饱和）。
 pub const DEFAULT_SOFT_LIMITER_THRESHOLD: f32 = 0.7;
 
-/// DSP 处理器允许的最小安全采样率（Hz）。
 pub const MIN_DSP_SAMPLE_RATE_HZ: f32 = 8_000.0;
 
-/// DSP 处理器允许的最大安全采样率（Hz）。
 pub const MAX_DSP_SAMPLE_RATE_HZ: f32 = 192_000.0;
 
-/// 非法采样率清洗后的默认安全采样率（Hz）。
 pub const DEFAULT_DSP_SAMPLE_RATE_HZ: f32 = 48_000.0;
 
-/// 纯 CPU 确定性软限幅器（分段线性 + `tanh` 软拐点饱和）。
-///
-/// - `|x| <= threshold` 区间保持线性增益无染色；
-/// - `|x| > threshold` 区间按 $C^1$ 连续 `tanh` 曲线平滑压入 `[threshold, ceiling]`；
-/// - 保证任意多声部叠加与非有限输入均输出严格落在 `[-ceiling, ceiling] ⊆ [-1.0, 1.0]` 且零 `NaN`/`±Inf`。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoftLimiter {
     threshold: f32,
@@ -41,7 +26,6 @@ impl Default for SoftLimiter {
 }
 
 impl SoftLimiter {
-    /// 按指定拐点阈值与天花板构造软限幅器（自动清洗非有限与越界参数）。
     #[must_use]
     pub fn new(threshold: f32, ceiling: f32) -> Self {
         let clean_ceiling = sanitize_ceiling(ceiling);
@@ -53,32 +37,27 @@ impl SoftLimiter {
         }
     }
 
-    /// 设置输入前级驱动增益（钳制至 `[0.1, 16.0]`，非有限或非正值回退 `1.0`）。
     #[must_use]
     pub fn with_drive(mut self, drive: f32) -> Self {
         self.drive = sanitize_drive(drive);
         self
     }
 
-    /// 返回生效的软限幅拐点阈值。
     #[must_use]
     pub const fn threshold(&self) -> f32 {
         self.threshold
     }
 
-    /// 返回生效的软限幅线性天花板（严格 `<= 1.0`）。
     #[must_use]
     pub const fn ceiling(&self) -> f32 {
         self.ceiling
     }
 
-    /// 返回生效的前级驱动增益。
     #[must_use]
     pub const fn drive(&self) -> f32 {
         self.drive
     }
 
-    /// 对单个采样执行确定性软限幅，确保输出严格有限且落在 `[-ceiling, ceiling] ⊆ [-1.0, 1.0]`。
     #[must_use]
     pub fn process_sample(&self, sample: f32) -> f32 {
         if !sample.is_finite() {
@@ -106,7 +85,6 @@ impl SoftLimiter {
         }
     }
 
-    /// 原地对采样切片执行确定性软限幅处理。
     pub fn process_slice(&self, samples: &mut [f32]) {
         for sample in samples {
             *sample = self.process_sample(*sample);
@@ -114,9 +92,6 @@ impl SoftLimiter {
     }
 }
 
-/// 纯 CPU 确定性一阶单极点低通滤波器（`y[n] = y[n-1] + alpha * (x[n] - y[n-1])`）。
-///
-/// 安全清洗负采样率、零采样率、非有限截止频率与非有限输入采样，保证零 panic 与稳定高频衰减。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OnePoleLowPass {
     cutoff_hz: f32,
@@ -132,7 +107,6 @@ impl Default for OnePoleLowPass {
 }
 
 impl OnePoleLowPass {
-    /// 按截止频率与采样率（Hz）构造单极点低通滤波器（自动清洗非有限与非正参数）。
     #[must_use]
     pub fn new(cutoff_hz: f32, sample_rate_hz: f32) -> Self {
         let clean_sr = sanitize_sample_rate(sample_rate_hz);
@@ -146,7 +120,6 @@ impl OnePoleLowPass {
         }
     }
 
-    /// 检查给定截止频率或采样率是否包含畸形值（非有限、非正或越界）。
     #[must_use]
     pub fn has_malformed_params(cutoff_hz: f32, sample_rate_hz: f32) -> bool {
         !cutoff_hz.is_finite()
@@ -155,49 +128,41 @@ impl OnePoleLowPass {
             || sample_rate_hz <= 0.0
     }
 
-    /// 返回当前生效的截止频率（Hz）。
     #[must_use]
     pub const fn cutoff_hz(&self) -> f32 {
         self.cutoff_hz
     }
 
-    /// 返回当前生效的采样率（Hz）。
     #[must_use]
     pub const fn sample_rate_hz(&self) -> f32 {
         self.sample_rate_hz
     }
 
-    /// 返回当前平滑系数 `alpha ∈ [0.0, 1.0]`。
     #[must_use]
     pub const fn alpha(&self) -> f32 {
         self.alpha
     }
 
-    /// 返回当前内部延迟寄存器状态 `z1`。
     #[must_use]
     pub const fn state(&self) -> f32 {
         self.z1
     }
 
-    /// 动态更新截止频率（Hz），自动清洗非有限与越界值并重算滤波系数。
     pub fn set_cutoff_hz(&mut self, cutoff_hz: f32) {
         self.cutoff_hz = sanitize_cutoff_hz(cutoff_hz, self.sample_rate_hz);
         self.alpha = compute_one_pole_alpha(self.cutoff_hz, self.sample_rate_hz);
     }
 
-    /// 动态更新采样率（Hz），自动清洗非有限与非正值并重算滤波系数。
     pub fn set_sample_rate_hz(&mut self, sample_rate_hz: f32) {
         self.sample_rate_hz = sanitize_sample_rate(sample_rate_hz);
         self.cutoff_hz = sanitize_cutoff_hz(self.cutoff_hz, self.sample_rate_hz);
         self.alpha = compute_one_pole_alpha(self.cutoff_hz, self.sample_rate_hz);
     }
 
-    /// 清零滤波器历史状态（供清场或 PIE 复位调用）。
     pub fn reset(&mut self) {
         self.z1 = 0.0;
     }
 
-    /// 处理单个采样并返回严格有限的滤波输出（非有限输入按 `0.0` 平滑衰减）。
     #[must_use]
     pub fn process_sample(&mut self, sample: f32) -> f32 {
         let clean = if sample.is_finite() { sample } else { 0.0 };
@@ -211,7 +176,6 @@ impl OnePoleLowPass {
         }
     }
 
-    /// 原地对采样切片执行单极点低通滤波。
     pub fn process_slice(&mut self, samples: &mut [f32]) {
         for sample in samples {
             *sample = self.process_sample(*sample);

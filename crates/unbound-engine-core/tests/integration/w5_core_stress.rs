@@ -1,10 +1,3 @@
-//! Wave-5 引擎核心高压集成测试与确定性验收：
-//! - 50,000 实体确定性迭代、生命周期钩子、`QueryCache` 命中与双跑逐比特一致断言；
-//! - 固定步长时间缩放（慢动作/暂停/快进）与子步进 `max_substeps` 防死亡螺旋；
-//! - 默认 `scale = 1.0` 与既有黄金回放 100% 逐比特兼容校验；
-//! - 子步进边界与畸形输入（`NaN`/`±Inf`/负值/极端上下界）零 panic 清洗；
-//! - `FixedStepAccumulator`、`FixedTimestepClock`、`QueryCache` 与 `EngineApp` 多轮 PIE 复位（含 panic 回滚）零残留。
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
@@ -74,7 +67,6 @@ fn run_fifty_thousand_entity_simulation(seed: u64) -> ([u8; 32], LayeredWorldHas
             guard.elite_remove_count += 1;
         });
 
-    // 使用批量生成注入 50,000 个带位置与速度组件的实体。
     let batch = (0..ENTITY_COUNT).map(|i| {
         let x = (i % 250) as f32 * 0.5;
         let z = (i / 250) as f32 * 0.5;
@@ -89,7 +81,6 @@ fn run_fifty_thousand_entity_simulation(seed: u64) -> ([u8; 32], LayeredWorldHas
     assert_eq!(spawned.len(), ENTITY_COUNT);
     assert_eq!(app.world().alive_count(), ENTITY_COUNT);
 
-    // 稳态阶段：结构纪元不变，重复使用确定性缓存遍历全部 50,000 实体。
     app.add_system(Stage::FixedUpdate, "integrate_50k_cached", |ctx| {
         let dt = ctx.time.fixed_dt;
         ctx.world.for_each_cached_mut::<MassPos>(|entity, pos| {
@@ -109,7 +100,6 @@ fn run_fifty_thousand_entity_simulation(seed: u64) -> ([u8; 32], LayeredWorldHas
         "subsequent steady ticks must hit query cache without re-sorting"
     );
 
-    // 抖动阶段：通过延迟 CommandBuffer 与单组件增删触发结构纪元失效与生命周期钩子。
     let mut cmd = CommandBuffer::new();
     let sample_entities = app.world_mut().query_entities_cached::<&MassPos>().to_vec();
     assert_eq!(sample_entities.len(), ENTITY_COUNT);
@@ -123,7 +113,6 @@ fn run_fifty_thousand_entity_simulation(seed: u64) -> ([u8; 32], LayeredWorldHas
     let after_despawn_alive = app.world().alive_count();
     assert_eq!(after_despawn_alive, ENTITY_COUNT - 50);
 
-    // 给前 40 个存活实体动态添加并移除一半 EliteTag。
     let alive_sorted = app.world_mut().query_entities_cached::<&MassPos>().to_vec();
     for (idx, &entity) in alive_sorted.iter().take(40).enumerate() {
         app.world_mut()
@@ -138,10 +127,8 @@ fn run_fifty_thousand_entity_simulation(seed: u64) -> ([u8; 32], LayeredWorldHas
         assert!(removed.0 < 20);
     }
 
-    // 再推进若干固定步，确保结构变更后缓存已自动重建并保持全量一致。
     app.step_fixed_ticks(CHURN_TICKS);
 
-    // 计算 50,000 级世界完整确定性 BLAKE3 哈希。
     let mut ecs_hasher = Blake3Hasher::new();
     let final_entities = app
         .world_mut()
@@ -223,7 +210,6 @@ fn fifty_thousand_entities_deterministic_iteration_and_dual_run_bitwise_match() 
     assert!(hits_a >= 3);
 }
 
-/// 模拟既有 `FixedTimestepClock`（Wave-5 之前）在 `scale = 1.0` 下的原始累加行为，用于逐比特兼容回归。
 struct LegacyClockReference {
     fixed_dt: f32,
     max_frame_dt: f32,
@@ -293,7 +279,6 @@ fn default_scale_one_is_bitwise_compatible_with_legacy_replay_and_supports_dilat
         assert_eq!(clock.clamped_frame_count(), 0);
     }
 
-    // 双跑同一抖动帧序列，验证 hash_rng_clock 逐比特完全一致。
     let hash_a = hash_rng_clock(&rng_for_hash, &clock);
     let mut rng_b = DeterministicRng::new(0x5151_2026_0001);
     let mut clock_b = FixedTimestepClock::default();
@@ -303,7 +288,6 @@ fn default_scale_one_is_bitwise_compatible_with_legacy_replay_and_supports_dilat
     }
     assert_eq!(hash_a, hash_rng_clock(&rng_for_hash, &clock_b));
 
-    // 慢动作（0.25x）：4 帧 1/60s 恰好推进 1 个固定步。
     let mut slow_app = EngineApp::new();
     slow_app
         .clock_mut()
@@ -316,7 +300,6 @@ fn default_scale_one_is_bitwise_compatible_with_legacy_replay_and_supports_dilat
     assert_eq!(slow_total, 1);
     assert_eq!(slow_app.tick(), 1);
 
-    // 快进（4.0x）：单帧 1/60s 推进 4 个固定步。
     let mut fast_app = EngineApp::with_clock(FixedTimestepClock::with_substep_config(
         SubstepConfig::new(DEFAULT_FIXED_DT, 0.1, 16),
     ));
@@ -330,7 +313,6 @@ fn default_scale_one_is_bitwise_compatible_with_legacy_replay_and_supports_dilat
 
 #[test]
 fn substep_boundaries_death_spiral_and_malformed_inputs_never_panic() {
-    // 1. 畸形配置参数清洗。
     let cfg_bad = SubstepConfig::new(f32::NAN, f32::NEG_INFINITY, 0);
     assert!(cfg_bad.fixed_dt().is_finite() && cfg_bad.fixed_dt() > 0.0);
     assert!(cfg_bad.max_frame_dt().is_finite() && cfg_bad.max_frame_dt() >= cfg_bad.fixed_dt());
@@ -339,7 +321,6 @@ fn substep_boundaries_death_spiral_and_malformed_inputs_never_panic() {
     let cfg_huge = SubstepConfig::new(-0.5, f32::INFINITY, u32::MAX);
     assert_eq!(cfg_huge.max_substeps(), MAX_ALLOWED_SUBSTEPS);
 
-    // 2. TimeScale 畸形值清洗与上限钳制。
     for bad in [
         f32::NAN,
         f32::INFINITY,
@@ -356,7 +337,6 @@ fn substep_boundaries_death_spiral_and_malformed_inputs_never_panic() {
     assert_eq!(TimeScale::with_max(10.0, f32::NAN).get(), 10.0);
     assert_eq!(TimeScale::with_max(10.0, 2.5).get(), 2.5);
 
-    // 3. 防死亡螺旋硬上限（discard_excess = true 与 false 两种策略）。
     let cfg_discard = SubstepConfig::new(DEFAULT_FIXED_DT, 0.5, 3).with_discard_excess(true);
     let mut acc_discard = FixedStepAccumulator::new(cfg_discard).with_scale(TimeScale::new(4.0));
     let r_spike = acc_discard.advance(1000.0);
@@ -375,7 +355,6 @@ fn substep_boundaries_death_spiral_and_malformed_inputs_never_panic() {
     assert!(acc_keep.accumulator() >= 0.0 && acc_keep.accumulator() < DEFAULT_FIXED_DT);
     assert!(r_keep.alpha >= 0.0 && r_keep.alpha <= 1.0);
 
-    // 4. 连续注入畸形 delta（NaN / ±Inf / 负值 / 极小正值 / f32::MAX）零 panic。
     let mut clock =
         FixedTimestepClock::with_substep_config(SubstepConfig::new(DEFAULT_FIXED_DT, 0.1, 4));
     clock.set_time_scale(8.0);
@@ -419,13 +398,11 @@ fn pie_participant_reset_leaves_zero_residual_across_normal_and_panic_exits() {
     let mut app = EngineApp::new();
     app.world_mut().set_lifecycle_log_enabled(true);
 
-    // 连续两轮 PIE（第 1 轮正常退出，第 2 轮模拟 panic 回滚）。
     for round in 0..2 {
         clock.capture_pie_snapshot();
         cache.capture_pie_snapshot();
 
         let play_result = catch_unwind(AssertUnwindSafe(|| {
-            // 试玩期重度污染：快进、防死亡螺旋截断、大量实体生成与缓存命中/失效。
             clock.set_time_scale(8.0);
             let _ = clock.advance_substeps(0.5);
             clock.set_max_substeps(2);
@@ -455,7 +432,6 @@ fn pie_participant_reset_leaves_zero_residual_across_normal_and_panic_exits() {
             assert!(play_result.is_err());
         }
 
-        // PIE 退出统一复位与快照还原。
         clock.reset_pie_state();
         clock.restore_pie_snapshot();
         cache.reset_pie_state();
@@ -480,7 +456,6 @@ fn pie_participant_reset_leaves_zero_residual_across_normal_and_panic_exits() {
         assert_eq!(app.world().query_cache().stats().misses, 0);
     }
 
-    // 验证空实体与生命周期日志独立工作正常。
     assert!(world.is_alive(e1));
     assert!(world.is_alive(e2));
     app.world_mut().set_lifecycle_log_enabled(true);

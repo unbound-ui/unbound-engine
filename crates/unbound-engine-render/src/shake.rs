@@ -1,21 +1,10 @@
-//! Deterministic, wall-clock-free camera trauma shake generator.
-//!
-//! Driven strictly by fixed simulation time steps (`fixed_dt`) with quadratic
-//! intensity falloff (`trauma * trauma`) and multi-harmonic triangle-wave phase
-//! superposition for bit-exact cross-platform repeatability.
-
 use unbound_engine_core::Vec3;
 
-/// Configuration for [`CameraTraumaShake`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraTraumaShakeConfig {
-    /// Linear trauma decay rate per second (trauma decays to `0.0` in `1.0 / decay_per_sec` s).
     pub decay_per_sec: f32,
-    /// Maximum translational shake offset per axis (meters) at `trauma = 1.0`.
     pub max_offset: Vec3,
-    /// Maximum roll angle (radians) at `trauma = 1.0`.
     pub max_roll_rad: f32,
-    /// Base oscillation frequency (cycles per second).
     pub base_frequency_hz: f32,
 }
 
@@ -30,21 +19,12 @@ impl Default for CameraTraumaShakeConfig {
     }
 }
 
-/// Output sample produced by [`CameraTraumaShake::step`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CameraShakeSample {
-    /// Translational camera offset (meters).
     pub offset: Vec3,
-    /// Camera roll angle offset (radians).
     pub roll_rad: f32,
 }
 
-/// Pure-CPU, wall-clock-free trauma camera shake controller.
-///
-/// Maintains a clamped `trauma` scalar in `[0.0, 1.0]` and a deterministic phase
-/// accumulator advanced only by `fixed_dt`. Output amplitude scales quadratically
-/// (`trauma * trauma`) and uses elementary triangle waves without wall-clock timers
-/// or platform-dependent RNG.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraTraumaShake {
     config: CameraTraumaShakeConfig,
@@ -60,7 +40,6 @@ impl Default for CameraTraumaShake {
 }
 
 impl CameraTraumaShake {
-    /// Constructs a new trauma shake generator with sanitized configuration parameters.
     #[must_use]
     pub fn new(config: CameraTraumaShakeConfig) -> Self {
         let defaults = CameraTraumaShakeConfig::default();
@@ -85,70 +64,60 @@ impl CameraTraumaShake {
         }
     }
 
-    /// Returns the active sanitized configuration.
     #[inline]
     #[must_use]
     pub const fn config(&self) -> CameraTraumaShakeConfig {
         self.config
     }
 
-    /// Returns the current trauma value clamped to `[0.0, 1.0]`.
     #[inline]
     #[must_use]
     pub const fn trauma(&self) -> f32 {
         self.trauma
     }
 
-    /// Returns the current quadratic shake intensity (`trauma * trauma`).
     #[inline]
     #[must_use]
     pub fn shake_intensity(&self) -> f32 {
         self.trauma * self.trauma
     }
 
-    /// Returns the current deterministic phase accumulator (in cycles).
     #[inline]
     #[must_use]
     pub const fn phase(&self) -> f32 {
         self.phase
     }
 
-    /// Returns `true` when non-zero trauma remains.
     #[inline]
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.trauma > 0.0
     }
 
-    /// Returns the most recently evaluated shake sample.
     #[inline]
     #[must_use]
     pub const fn last_sample(&self) -> CameraShakeSample {
         self.last_sample
     }
 
-    /// Returns the most recently evaluated translational offset.
     #[inline]
     #[must_use]
     pub const fn offset(&self) -> Vec3 {
         self.last_sample.offset
     }
 
-    /// Returns the most recently evaluated roll angle (radians).
     #[inline]
     #[must_use]
     pub const fn roll_rad(&self) -> f32 {
         self.last_sample.roll_rad
     }
 
-    /// Adds trauma impulse, clamped to `[0.0, 1.0]`. Non-finite or non-positive values are ignored.
     pub fn add_trauma(&mut self, delta: f32) {
         if delta.is_finite() && delta > 0.0 {
             self.trauma = (self.trauma + delta).clamp(0.0, 1.0);
         }
     }
 
-    /// Sets trauma directly, clamped to `[0.0, 1.0]`. Non-finite values are ignored.
     pub fn set_trauma(&mut self, trauma: f32) {
         if trauma.is_finite() {
             self.trauma = trauma.clamp(0.0, 1.0);
@@ -158,10 +127,6 @@ impl CameraTraumaShake {
         }
     }
 
-    /// Advances the shake simulation by `fixed_dt` seconds and returns the deterministic
-    /// `(offset, roll_rad)` sample.
-    ///
-    /// Non-finite or non-positive `fixed_dt` values are treated as `0.0` without panicking.
     pub fn step(&mut self, fixed_dt: f32) -> CameraShakeSample {
         let dt = if fixed_dt.is_finite() && fixed_dt > 0.0 {
             fixed_dt
@@ -209,7 +174,6 @@ impl CameraTraumaShake {
         sample
     }
 
-    /// Resets trauma, phase, and cached output to zero for clean PIE transitions.
     pub fn reset_for_pie(&mut self) {
         self.trauma = 0.0;
         self.phase = 0.0;
@@ -217,7 +181,6 @@ impl CameraTraumaShake {
     }
 }
 
-/// Unit-period deterministic triangle wave mapping any finite cycle value to `[-1.0, 1.0]`.
 #[inline]
 fn triangle_wave(cycles: f32) -> f32 {
     let frac = cycles.rem_euclid(1.0);

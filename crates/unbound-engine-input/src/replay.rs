@@ -1,6 +1,3 @@
-//! Sparse deterministic `.replay` binary codec, 6-layer `LayeredWorldHash` checkpoints,
-//! divergence bracket localization primitives, recorder, and `InputSource` player.
-
 use std::collections::BTreeMap;
 
 use unbound_engine_core::{DeterministicHasher, HashLayer, LayerHashDiff, LayeredWorldHash, Vec2};
@@ -11,28 +8,20 @@ use crate::types::{
     ActionId, ActionSnapshot, ActionValue, DigitalState, InputSourceKind, canonical_f32,
 };
 
-/// 8-byte magic header for `.replay` files.
 pub const REPLAY_MAGIC: &[u8; 8] = b"UBRPLY01";
 
-/// Legacy v1 binary format version (64-bit `u64` world-hash checkpoints only).
 pub const REPLAY_FORMAT_VERSION_V1: u16 = 1;
 
-/// Current v2 binary format version supporting 6-layer `BLAKE3` `LayeredWorldHash` checkpoints.
 pub const REPLAY_FORMAT_VERSION_V2: u16 = 2;
 
-/// Default binary format version written by newly created `ReplayHeader`s.
 pub const REPLAY_FORMAT_VERSION: u16 = REPLAY_FORMAT_VERSION_V2;
 
-/// Default number of ticks retained before the divergent tick when slicing a repro window.
 pub const DEFAULT_REPRO_PRE_TICKS: u64 = 60;
 
-/// Default number of ticks retained after the divergent tick when slicing a repro window.
 pub const DEFAULT_REPRO_POST_TICKS: u64 = 10;
 
-/// Default number of ticks extracted before the divergent tick for input window diagnostics.
 pub const DEFAULT_INPUT_WINDOW_PRE_TICKS: u64 = 5;
 
-/// Derives a deterministic 64-bit summary from a 32-byte `BLAKE3` digest.
 #[must_use]
 pub const fn fold_blake3_to_u64(hash: &[u8; 32]) -> u64 {
     u64::from_le_bytes([
@@ -40,7 +29,6 @@ pub const fn fold_blake3_to_u64(hash: &[u8; 32]) -> u64 {
     ])
 }
 
-/// Metadata stored at the head of every `.replay` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayHeader {
     pub format_version: u16,
@@ -54,7 +42,6 @@ pub struct ReplayHeader {
 }
 
 impl ReplayHeader {
-    /// Creates a replay header with the given deterministic parameters.
     #[must_use]
     pub fn new(
         seed: u64,
@@ -76,7 +63,6 @@ impl ReplayHeader {
         }
     }
 
-    /// Creates a v2 replay header initialized with a 6-layer `LayeredWorldHash`.
     #[must_use]
     pub fn new_layered(
         seed: u64,
@@ -98,7 +84,6 @@ impl ReplayHeader {
         }
     }
 
-    /// Attaches an initial 6-layer `LayeredWorldHash` to this header and upgrades to v2.
     #[must_use]
     pub fn with_initial_layered_hash(mut self, layered_hash: LayeredWorldHash) -> Self {
         self.format_version = REPLAY_FORMAT_VERSION_V2;
@@ -108,7 +93,6 @@ impl ReplayHeader {
     }
 }
 
-/// Sparse input delta recorded only on ticks where input state or edges changed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplayDeltaFrame {
     pub tick: u64,
@@ -116,7 +100,6 @@ pub struct ReplayDeltaFrame {
     pub changed_actions: BTreeMap<ActionId, ActionValue>,
 }
 
-/// Periodic deterministic world state hash checkpoint for divergence detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayCheckpoint {
     pub tick: u64,
@@ -125,7 +108,6 @@ pub struct ReplayCheckpoint {
 }
 
 impl ReplayCheckpoint {
-    /// Creates a legacy 64-bit world-hash checkpoint without layered sub-hashes.
     #[must_use]
     pub const fn legacy(tick: u64, world_hash: u64) -> Self {
         Self {
@@ -135,7 +117,6 @@ impl ReplayCheckpoint {
         }
     }
 
-    /// Creates a 6-layer `LayeredWorldHash` checkpoint and derives its 64-bit summary hash.
     #[must_use]
     pub const fn layered(tick: u64, layered_hash: LayeredWorldHash) -> Self {
         Self {
@@ -145,7 +126,6 @@ impl ReplayCheckpoint {
         }
     }
 
-    /// Creates a checkpoint carrying both an explicit 64-bit world hash and a 6-layer hash.
     #[must_use]
     pub const fn with_both(tick: u64, world_hash: u64, layered_hash: LayeredWorldHash) -> Self {
         Self {
@@ -156,10 +136,6 @@ impl ReplayCheckpoint {
     }
 }
 
-/// First divergent checkpoint bracket `[lo_tick, hi_tick]` and divergent layer breakdown.
-///
-/// The first divergence occurred after `lo_tick` (the last matching checkpoint tick, or `0`
-/// if the earliest compared checkpoint already diverged) and at or before `hi_tick`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DivergenceBracket {
     pub lo_tick: u64,
@@ -174,26 +150,22 @@ pub struct DivergenceBracket {
 }
 
 impl DivergenceBracket {
-    /// Returns the first divergent subsystem layer in canonical `HashLayer::ALL` order.
     #[must_use]
     pub fn first_divergent_layer(&self) -> Option<HashLayer> {
         self.divergent_layers.first().copied()
     }
 
-    /// Returns the `[lo_tick, hi_tick]` bracket tuple.
     #[must_use]
     pub const fn bracket(&self) -> (u64, u64) {
         (self.lo_tick, self.hi_tick)
     }
 
-    /// Returns the width of the bracket (`hi_tick - lo_tick`).
     #[must_use]
     pub const fn tick_span(&self) -> u64 {
         self.hi_tick.saturating_sub(self.lo_tick)
     }
 }
 
-/// Exact first divergent tick and layer diff returned by [`bisect_divergent_tick`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExactTickDivergence {
     pub tick: u64,
@@ -204,18 +176,12 @@ pub struct ExactTickDivergence {
 }
 
 impl ExactTickDivergence {
-    /// Returns the first divergent subsystem layer in canonical `HashLayer::ALL` order.
     #[must_use]
     pub fn first_divergent_layer(&self) -> Option<HashLayer> {
         self.divergent_layers.first().copied()
     }
 }
 
-/// Compares a reference checkpoint sequence against an actual checkpoint sequence and locates
-/// the earliest divergent bracket `[lo_tick, hi_tick]` along with all mismatched `HashLayer`s.
-///
-/// Both sequences must be sorted in strictly ascending tick order. Only overlapping ticks are
-/// compared, allowing sparse live probes to be checked against a full recording.
 pub fn locate_divergence_bracket(
     expected: &[ReplayCheckpoint],
     actual: &[ReplayCheckpoint],
@@ -238,11 +204,6 @@ pub fn locate_divergence_bracket(
     Ok(None)
 }
 
-/// Binary-searches `[lo_tick, hi_tick]` to pinpoint the exact earliest tick where `evaluate_tick`
-/// observes a mismatch between `(expected, actual)` layered world hashes.
-///
-/// Assumes monotonic divergence (once state diverges at `T*`, all ticks `>= T*` remain diverged).
-/// Performs at most `ceil(log2(hi_tick - lo_tick + 1))` evaluations.
 pub fn bisect_divergent_tick<F>(
     lo_tick: u64,
     hi_tick: u64,
@@ -287,11 +248,6 @@ where
     earliest
 }
 
-/// Streaming divergence tracker comparing live replay hashes against recorded checkpoints.
-///
-/// Feed each live checkpoint tick via [`observe_layered`](Self::observe_layered) or
-/// [`observe_legacy`](Self::observe_legacy). The tracker tracks the last matching checkpoint tick
-/// and latches the first [`DivergenceBracket`] as soon as any layer or world hash diverges.
 #[derive(Debug, Clone)]
 pub struct ReplayDivergenceTracker {
     expected_by_tick: BTreeMap<u64, (usize, ReplayCheckpoint)>,
@@ -301,7 +257,6 @@ pub struct ReplayDivergenceTracker {
 }
 
 impl ReplayDivergenceTracker {
-    /// Creates a streaming tracker from a slice of reference checkpoints.
     pub fn new(checkpoints: &[ReplayCheckpoint]) -> Result<Self, InputError> {
         validate_monotonic_checkpoints(checkpoints)?;
         let mut expected_by_tick = BTreeMap::new();
@@ -316,13 +271,10 @@ impl ReplayDivergenceTracker {
         })
     }
 
-    /// Creates a streaming tracker from a decoded [`ReplayFile`].
     pub fn from_replay(replay: &ReplayFile) -> Result<Self, InputError> {
         Self::new(&replay.checkpoints)
     }
 
-    /// Observes a live 6-layer `LayeredWorldHash` at `tick` and returns the latched
-    /// [`DivergenceBracket`] if divergence has occurred.
     pub fn observe_layered(
         &mut self,
         tick: u64,
@@ -348,8 +300,6 @@ impl ReplayDivergenceTracker {
         Ok(None)
     }
 
-    /// Observes a live 64-bit world hash at `tick` and returns the latched [`DivergenceBracket`]
-    /// if divergence has occurred.
     pub fn observe_legacy(
         &mut self,
         tick: u64,
@@ -372,19 +322,16 @@ impl ReplayDivergenceTracker {
         Ok(None)
     }
 
-    /// Returns the first detected divergence bracket, if any.
     #[must_use]
     pub fn first_divergence(&self) -> Option<&DivergenceBracket> {
         self.first_divergence.as_ref()
     }
 
-    /// Returns the last checkpoint tick that matched the reference stream (`0` if none yet).
     #[must_use]
     pub const fn last_matched_tick(&self) -> u64 {
         self.last_matched_tick
     }
 
-    /// Returns `true` if a divergence has been observed.
     #[must_use]
     pub const fn has_diverged(&self) -> bool {
         self.first_divergence.is_some()
@@ -404,10 +351,6 @@ impl ReplayDivergenceTracker {
     }
 }
 
-/// Single deterministic input change entry extracted from a replay tick window.
-///
-/// Entries are canonically ordered by ascending `(tick, action_id)` and use bit-exact
-/// canonical float comparison so repeated extractions are strictly identical.
 #[derive(Debug, Clone)]
 pub struct ReplayInputWindowEntry {
     pub tick: u64,
@@ -427,24 +370,16 @@ impl PartialEq for ReplayInputWindowEntry {
 
 impl Eq for ReplayInputWindowEntry {}
 
-/// Deterministic summary statistics extracted from a [`ReplayFile`] for QA auditing and analysis.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReplayStats {
-    /// Total simulated tick count covered by this replay (`final_tick + 1` for non-empty replays,
-    /// `0` for an empty replay at tick 0 with no frames or checkpoints).
     pub total_ticks: u64,
-    /// Number of sparse delta frames recorded in the replay.
     pub sparse_frame_count: usize,
-    /// Number of periodic world-hash checkpoints recorded in the replay.
     pub checkpoint_count: usize,
-    /// Total number of non-zero action changes or digital edge transitions across all frames.
     pub total_nonzero_edge_changes: u64,
-    /// Per-action trigger count in deterministic `ActionId` order.
     pub action_trigger_counts: BTreeMap<ActionId, u64>,
 }
 
 impl ReplayStats {
-    /// Returns the recorded trigger count for `action`, or `0` if it was never triggered.
     #[must_use]
     pub fn trigger_count(&self, action: ActionId) -> u64 {
         self.action_trigger_counts
@@ -454,7 +389,6 @@ impl ReplayStats {
     }
 }
 
-/// Complete sparse `.replay` recording with header, delta frames, and world-hash checkpoints.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplayFile {
     pub header: ReplayHeader,
@@ -466,7 +400,6 @@ pub struct ReplayFile {
 }
 
 impl ReplayFile {
-    /// Encodes this `.replay` file into a cross-platform little-endian byte vector with checksum.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -514,7 +447,6 @@ impl ReplayFile {
         buf
     }
 
-    /// Decodes and integrity-checks a `.replay` byte stream (v1 or v2) produced by `to_bytes`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, InputError> {
         if bytes.len() < REPLAY_MAGIC.len() + 8 {
             return Err(InputError::UnexpectedEof);
@@ -654,7 +586,6 @@ impl ReplayFile {
         })
     }
 
-    /// Locates the first divergent checkpoint bracket between this recording and `actual`.
     pub fn locate_divergence_against(
         &self,
         actual: &[ReplayCheckpoint],
@@ -662,7 +593,6 @@ impl ReplayFile {
         locate_divergence_bracket(&self.checkpoints, actual)
     }
 
-    /// Locates the first divergent checkpoint bracket between two recorded `ReplayFile`s.
     pub fn locate_divergence_files(
         &self,
         other: &Self,
@@ -670,12 +600,6 @@ impl ReplayFile {
         locate_divergence_bracket(&self.checkpoints, &other.checkpoints)
     }
 
-    /// Slices a minimal reproducible `.replay` window `[T* - pre_ticks, T* + post_ticks]`
-    /// clamped to `[0, self.final_tick]`.
-    ///
-    /// Preserves the baseline checkpoint (or initial world hash) at or before the window start,
-    /// reconstructs carried input state at the window start tick, and retains only the sparse
-    /// delta frames and checkpoints within the clamped window as a standard v2 `.replay`.
     pub fn slice_repro_window(
         &self,
         divergent_tick: u64,
@@ -764,8 +688,6 @@ impl ReplayFile {
         })
     }
 
-    /// Slices a minimal reproducible `.replay` window using the default `[T* - 60, T* + 10]`
-    /// tick range.
     pub fn slice_default_repro_window(&self, divergent_tick: u64) -> Result<Self, InputError> {
         self.slice_repro_window(
             divergent_tick,
@@ -774,8 +696,6 @@ impl ReplayFile {
         )
     }
 
-    /// Extracts all recorded input delta entries within `[start_tick, end_tick]`, sorted in
-    /// stable ascending `(tick, action_id)` order.
     #[must_use]
     pub fn extract_input_window(
         &self,
@@ -803,7 +723,6 @@ impl ReplayFile {
         entries
     }
 
-    /// Extracts the default `[T* - 5, T*]` input event window leading up to `divergent_tick`.
     #[must_use]
     pub fn extract_divergence_input_window(
         &self,
@@ -813,8 +732,6 @@ impl ReplayFile {
         self.extract_input_window(start_tick, divergent_tick)
     }
 
-    /// Computes a deterministic [`ReplayStats`] summary over ticks, sparse frames, checkpoints,
-    /// non-zero edge changes, and per-action trigger counts.
     #[must_use]
     pub fn compute_stats(&self) -> ReplayStats {
         let total_ticks =
@@ -864,7 +781,6 @@ impl ReplayFile {
     }
 }
 
-/// Records sparse input delta frames and periodic world-hash checkpoints during a simulation run.
 #[derive(Debug, Clone)]
 pub struct ReplayRecorder {
     header: ReplayHeader,
@@ -877,7 +793,6 @@ pub struct ReplayRecorder {
 }
 
 impl ReplayRecorder {
-    /// Starts a new sparse `.replay` recording with the provided header.
     #[must_use]
     pub fn new(header: ReplayHeader) -> Self {
         Self {
@@ -891,7 +806,6 @@ impl ReplayRecorder {
         }
     }
 
-    /// Records a tick's `ActionSnapshot`, emitting a delta frame only when state or edges changed.
     pub fn record_tick(&mut self, snapshot: &ActionSnapshot) -> Result<(), InputError> {
         if let Some(prev) = self.last_recorded_tick
             && snapshot.tick <= prev
@@ -903,7 +817,6 @@ impl ReplayRecorder {
         }
         self.last_recorded_tick = Some(snapshot.tick);
 
-        // Compute the implicit baseline for this tick: previous carried state with edges cleared.
         let mut expected = BTreeMap::new();
         for (id, val) in &self.carried_state {
             expected.insert(*id, val.without_edges());
@@ -950,7 +863,6 @@ impl ReplayRecorder {
         Ok(())
     }
 
-    /// Records a periodic 64-bit deterministic world state hash checkpoint.
     pub fn record_checkpoint(&mut self, tick: u64, world_hash: u64) -> Result<(), InputError> {
         if let Some(prev) = self.last_checkpoint_tick
             && tick <= prev
@@ -966,7 +878,6 @@ impl ReplayRecorder {
         Ok(())
     }
 
-    /// Records a periodic 6-layer `LayeredWorldHash` checkpoint after verifying its integrity.
     pub fn record_layered_checkpoint(
         &mut self,
         tick: u64,
@@ -990,19 +901,16 @@ impl ReplayRecorder {
         Ok(())
     }
 
-    /// Returns the number of sparse delta frames recorded so far.
     #[must_use]
     pub fn recorded_frame_count(&self) -> usize {
         self.frames.len()
     }
 
-    /// Returns the number of checkpoints recorded so far.
     #[must_use]
     pub fn checkpoint_count(&self) -> usize {
         self.checkpoints.len()
     }
 
-    /// Finalizes the recording into a `ReplayFile` using a 64-bit final world hash.
     #[must_use]
     pub fn finish(self, final_tick: u64, final_world_hash: u64) -> ReplayFile {
         ReplayFile {
@@ -1015,7 +923,6 @@ impl ReplayRecorder {
         }
     }
 
-    /// Finalizes the recording into a v2 `ReplayFile` carrying a 6-layer final `LayeredWorldHash`.
     pub fn finish_layered(
         mut self,
         final_tick: u64,
@@ -1038,7 +945,6 @@ impl ReplayRecorder {
     }
 }
 
-/// Deterministic `InputSource` that reconstructs per-tick `ActionSnapshot`s from a `ReplayFile`.
 #[derive(Debug, Clone)]
 pub struct ReplayPlayer {
     replay: ReplayFile,
@@ -1049,7 +955,6 @@ pub struct ReplayPlayer {
 }
 
 impl ReplayPlayer {
-    /// Creates a new player from a decoded `ReplayFile`.
     #[must_use]
     pub fn new(replay: ReplayFile) -> Self {
         let mut checkpoint_map = BTreeMap::new();
@@ -1065,36 +970,30 @@ impl ReplayPlayer {
         }
     }
 
-    /// Returns the replay file header.
     #[must_use]
     pub fn header(&self) -> &ReplayHeader {
         &self.replay.header
     }
 
-    /// Returns the underlying `ReplayFile`.
     #[must_use]
     pub fn replay(&self) -> &ReplayFile {
         &self.replay
     }
 
-    /// Returns all recorded checkpoints in monotonic tick order.
     #[must_use]
     pub fn checkpoints(&self) -> &[ReplayCheckpoint] {
         &self.replay.checkpoints
     }
 
-    /// Returns the recorded checkpoint at `tick`, if one exists.
     #[must_use]
     pub fn checkpoint_at(&self, tick: u64) -> Option<&ReplayCheckpoint> {
         self.checkpoint_map.get(&tick)
     }
 
-    /// Creates a streaming [`ReplayDivergenceTracker`] initialized from this replay's checkpoints.
     pub fn divergence_tracker(&self) -> Result<ReplayDivergenceTracker, InputError> {
         ReplayDivergenceTracker::from_replay(&self.replay)
     }
 
-    /// Verifies an actual 64-bit world hash against the recorded checkpoint at `tick`.
     pub fn verify_checkpoint(
         &self,
         tick: u64,
@@ -1113,9 +1012,6 @@ impl ReplayPlayer {
         }
     }
 
-    /// Verifies an actual 6-layer `LayeredWorldHash` against the recorded checkpoint at `tick`.
-    ///
-    /// Falls back to comparing the folded 64-bit world hash if the checkpoint is legacy v1.
     pub fn verify_layered_checkpoint(
         &self,
         tick: u64,
@@ -1148,7 +1044,6 @@ impl ReplayPlayer {
         }
     }
 
-    /// Verifies the final simulation 64-bit world hash against `replay.final_world_hash`.
     pub fn verify_final(&self, actual_final_hash: u64) -> Result<(), InputError> {
         if actual_final_hash == self.replay.final_world_hash {
             Ok(())
@@ -1160,7 +1055,6 @@ impl ReplayPlayer {
         }
     }
 
-    /// Verifies the final 6-layer `LayeredWorldHash` against `replay.final_layered_hash`.
     pub fn verify_final_layered(&self, actual: &LayeredWorldHash) -> Result<(), InputError> {
         if !actual.verify_world_hash() {
             return Err(InputError::InvalidLayeredWorldHash {
@@ -1191,7 +1085,6 @@ impl ReplayPlayer {
 
 impl InputSource for ReplayPlayer {
     fn sample_tick(&mut self, tick: u64) -> ActionSnapshot {
-        // Clear transient digital edges from the previous tick before applying delta updates.
         for val in self.current_actions.values_mut() {
             *val = val.without_edges();
         }

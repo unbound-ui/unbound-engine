@@ -1,9 +1,3 @@
-//! RON `.scene.ron` / `.prefab.ron` 序列化、嵌套 Prefab 稀疏覆写与 `Inspectable` 集成。
-//!
-//! 通过稳定的 [`LocalId`] 与稀疏 [`FieldOverride`] 表支持嵌套 Prefab 实例化与局部字段覆写：
-//! 修改基类 Prefab 未覆写字段时，所有实例自动继承新值；已覆写字段保持局部值。
-//! 反序列化阶段启用 `#[serde(deny_unknown_fields)]` 与 Schema 版本校验，并在嵌套展开时执行环检测。
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use ron::ser::PrettyConfig;
@@ -16,42 +10,26 @@ use crate::loader::AssetLoader;
 use crate::meta::AssetMeta;
 use crate::uid::{AssetKind, AssetRef, AssetUid};
 
-/// `.scene.ron` 文件当前 Schema 版本号。
 pub const SCENE_SCHEMA_VERSION: u32 = 1;
 
-/// `.prefab.ron` 文件当前 Schema 版本号。
 pub const PREFAB_SCHEMA_VERSION: u32 = 1;
 
-/// 场景或预制体内部实体的稳定局部标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LocalId(pub u64);
 
-/// 面向 RON 序列化的可检视字段值容器，与 [`unbound_engine_core::FieldValue`] 一一双向对应。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SerializedFieldValue {
-    /// 布尔值。
     Bool(bool),
-    /// 32 位有符号整数。
     I32(i32),
-    /// 64 位有符号整数。
     I64(i64),
-    /// 32 位无符号整数。
     U32(u32),
-    /// 64 位无符号整数。
     U64(u64),
-    /// 平台指针宽度无符号整数。
     Usize(usize),
-    /// 单精度浮点数。
     F32(f32),
-    /// 双精度浮点数。
     F64(f64),
-    /// UTF-8 字符串。
     String(String),
-    /// 二维向量 `(x, y)`。
     Vec2([f32; 2]),
-    /// 三维向量 `(x, y, z)`。
     Vec3([f32; 3]),
-    /// 四元数 `(x, y, z, w)`。
     Quat([f32; 4]),
 }
 
@@ -81,7 +59,6 @@ impl From<FieldValue> for SerializedFieldValue {
 }
 
 impl SerializedFieldValue {
-    /// 转换为 [`unbound_engine_core::FieldValue`]。
     #[must_use]
     pub fn to_field_value(&self) -> FieldValue {
         match self {
@@ -101,30 +78,25 @@ impl SerializedFieldValue {
     }
 }
 
-/// 单个组件的确定性序列化字段表（基于 `BTreeMap`）。
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentData {
-    /// 按字段名升序排列的字段值表。
     #[serde(default)]
     pub fields: BTreeMap<String, SerializedFieldValue>,
 }
 
 impl ComponentData {
-    /// 创建空组件数据表。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 链式写入一个字段值。
     #[must_use]
     pub fn with_field(mut self, name: impl Into<String>, value: SerializedFieldValue) -> Self {
         self.fields.insert(name.into(), value);
         self
     }
 
-    /// 通过 `#[derive(Inspectable)]` 静态元数据提取组件的全部字段值。
     pub fn from_inspectable<T: Inspectable>(component: &T) -> Result<Self, AssetError> {
         let mut fields = BTreeMap::new();
         for meta in T::fields() {
@@ -139,7 +111,6 @@ impl ComponentData {
         Ok(Self { fields })
     }
 
-    /// 将当前字段表应用到实现了 [`Inspectable`] 的组件实例（自动执行只读与范围校验）。
     pub fn apply_to_inspectable<T: Inspectable>(
         &self,
         component: &mut T,
@@ -156,66 +127,45 @@ impl ComponentData {
     }
 }
 
-/// 场景或预制体中的单个实体蓝图。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntityBlueprint {
-    /// 当前文档内唯一且稳定的局部实体标识。
     pub local_id: LocalId,
-    /// 可读实体名称。
     pub name: String,
-    /// 可选父实体局部标识。
     #[serde(default)]
     pub parent: Option<LocalId>,
-    /// 组件类型名到序列化字段表的确定性映射。
     #[serde(default)]
     pub components: BTreeMap<String, ComponentData>,
 }
 
-/// 面向预制体实例的稀疏字段覆写条目。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldOverride {
-    /// 目标实体在其所属 Prefab 内的稳定 [`LocalId`]。
     pub target: LocalId,
-    /// 目标组件类型名。
     pub component: String,
-    /// 目标字段名。
     pub field: String,
-    /// 覆写的新值。
     pub value: SerializedFieldValue,
 }
 
-/// 场景或父预制体中对子预制体的引用实例与稀疏覆写表。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrefabInstance {
-    /// 本实例在宿主文档内的稳定 [`LocalId`]。
     pub instance_id: LocalId,
-    /// 实例可读名称。
     pub name: String,
-    /// 可选挂载的宿主父实体 [`LocalId`]。
     #[serde(default)]
     pub parent: Option<LocalId>,
-    /// 目标 `.prefab.ron` 资产引用（`AssetUid` + 原路径兜底）。
     pub prefab: AssetRef,
-    /// 稀疏字段覆写列表（仅记录与基类 Prefab 差异化的局部字段）。
     #[serde(default)]
     pub overrides: Vec<FieldOverride>,
 }
 
-/// `.prefab.ron` 预制体资产（支持嵌套引用其他 `.prefab.ron`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrefabAsset {
-    /// Schema 版本号（必须等于 [`PREFAB_SCHEMA_VERSION`]）。
     pub version: u32,
-    /// 预制体名称。
     pub name: String,
-    /// 本预制体直接声明的实体蓝图列表。
     #[serde(default)]
     pub entities: Vec<EntityBlueprint>,
-    /// 嵌套引用的子预制体实例列表。
     #[serde(default)]
     pub nested_prefabs: Vec<PrefabInstance>,
 }
@@ -232,7 +182,6 @@ impl FallbackAsset for PrefabAsset {
 }
 
 impl PrefabAsset {
-    /// 构造带默认 Schema 版本号的新预制体。
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -243,7 +192,6 @@ impl PrefabAsset {
         }
     }
 
-    /// 序列化为格式化 RON 文本。
     pub fn to_ron_pretty(&self) -> Result<String, AssetError> {
         let config = PrettyConfig::new()
             .struct_names(true)
@@ -254,7 +202,6 @@ impl PrefabAsset {
         })
     }
 
-    /// 从 RON 文本严格反序列化（拒绝未知字段并校验 Schema 版本）。
     pub fn from_ron_str(path: &str, text: &str) -> Result<Self, AssetError> {
         let parsed: Self = ron::from_str(text).map_err(|err| AssetError::Deserialize {
             path: path.to_owned(),
@@ -271,7 +218,6 @@ impl PrefabAsset {
     }
 }
 
-/// `.prefab.ron` 资产加载器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PrefabAssetLoader;
 
@@ -285,18 +231,13 @@ impl AssetLoader<PrefabAsset> for PrefabAssetLoader {
     }
 }
 
-/// `.scene.ron` 场景资产。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneAsset {
-    /// Schema 版本号（必须等于 [`SCENE_SCHEMA_VERSION`]）。
     pub version: u32,
-    /// 场景名称。
     pub name: String,
-    /// 场景直接声明的实体蓝图列表。
     #[serde(default)]
     pub entities: Vec<EntityBlueprint>,
-    /// 场景引用的预制体实例与稀疏覆写列表。
     #[serde(default)]
     pub prefab_instances: Vec<PrefabInstance>,
 }
@@ -313,7 +254,6 @@ impl FallbackAsset for SceneAsset {
 }
 
 impl SceneAsset {
-    /// 构造带默认 Schema 版本号的新场景。
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -324,7 +264,6 @@ impl SceneAsset {
         }
     }
 
-    /// 序列化为格式化 RON 文本。
     pub fn to_ron_pretty(&self) -> Result<String, AssetError> {
         let config = PrettyConfig::new()
             .struct_names(true)
@@ -335,7 +274,6 @@ impl SceneAsset {
         })
     }
 
-    /// 从 RON 文本严格反序列化（拒绝未知字段并校验 Schema 版本）。
     pub fn from_ron_str(path: &str, text: &str) -> Result<Self, AssetError> {
         let parsed: Self = ron::from_str(text).map_err(|err| AssetError::Deserialize {
             path: path.to_owned(),
@@ -352,7 +290,6 @@ impl SceneAsset {
     }
 }
 
-/// `.scene.ron` 资产加载器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SceneAssetLoader;
 
@@ -366,40 +303,28 @@ impl AssetLoader<SceneAsset> for SceneAssetLoader {
     }
 }
 
-/// 展开所有嵌套 Prefab 并应用稀疏覆写后的扁平实体记录。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedEntity {
-    /// 从外层实例到叶子节点的稳定 [`LocalId`] 路径链路。
     pub id_path: Vec<LocalId>,
-    /// 实体名称。
     pub name: String,
-    /// 在 [`ResolvedScene::entities`] 中的父实体索引（根节点为 `None`）。
     pub parent_index: Option<usize>,
-    /// 应用完所有层级稀疏覆写后的最终组件字段表。
     pub components: BTreeMap<String, ComponentData>,
 }
 
-/// 展开完成的可实例化场景快照。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedScene {
-    /// 场景名称。
     pub name: String,
-    /// 按确定性顺序展开的全部实体。
     pub entities: Vec<ResolvedEntity>,
-    /// 展开过程中产生的可诊断告警（例如 `Dev` 模式下的孤儿 `LocalId` 覆写）。
     pub warnings: Vec<ValidationIssue>,
 }
 
-/// 向 [`resolve_scene`] 提供按 [`AssetRef`] 加载 [`PrefabAsset`] 的回调抽象。
 pub trait PrefabResolver {
-    /// 根据资产引用返回目标预制体的稳定 `(AssetUid, String, PrefabAsset)`。
     fn resolve_prefab(
         &mut self,
         reference: &AssetRef,
     ) -> Result<(AssetUid, String, PrefabAsset), AssetError>;
 }
 
-/// 展开场景中的所有直接实体与嵌套 Prefab，并应用稀疏覆写与防环检测。
 pub fn resolve_scene<R: PrefabResolver>(
     scene: &SceneAsset,
     resolver: &mut R,
@@ -515,7 +440,6 @@ fn expand_prefab_instance<R: PrefabResolver>(
         )?;
     }
 
-    // 应用当前实例的稀疏覆写表（按 target LocalId 定位子实体，支持定位嵌套子实体叶子 LocalId）。
     for ov in &instance.overrides {
         let target_idx = local_to_index.get(&ov.target).copied().or_else(|| {
             (start_index..out_entities.len())
@@ -562,7 +486,6 @@ fn expand_prefab_instance<R: PrefabResolver>(
 type ComponentSpawner =
     Box<dyn Fn(&mut World, Entity, &ComponentData) -> Result<(), AssetError> + Send + Sync>;
 
-/// 可检视组件反序列化注册表，用于将 [`ResolvedScene`] 实例化到 [`unbound_engine_core::World`]。
 #[derive(Default)]
 pub struct ComponentRegistry {
     spawners: BTreeMap<String, ComponentSpawner>,
@@ -577,13 +500,11 @@ impl std::fmt::Debug for ComponentRegistry {
 }
 
 impl ComponentRegistry {
-    /// 创建空组件注册表。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 注册一个同时实现 `Default + Inspectable + Send + Sync + 'static` 的 ECS 组件类型。
     pub fn register<T>(&mut self)
     where
         T: Default + Inspectable + Send + Sync + 'static,
@@ -591,7 +512,6 @@ impl ComponentRegistry {
         self.register_named::<T>(T::type_name());
     }
 
-    /// 使用显式稳定组件名注册 ECS 组件类型（避免跨模块重命名导致 `.scene.ron` 失效）。
     pub fn register_named<T>(&mut self, name: impl Into<String>)
     where
         T: Default + Inspectable + Send + Sync + 'static,
@@ -609,7 +529,6 @@ impl ComponentRegistry {
         self.spawners.insert(name.into(), spawner);
     }
 
-    /// 按确定性顺序将 [`ResolvedScene`] 实例化到 ECS [`World`] 并重建父子层级。
     pub fn spawn_scene(
         &self,
         world: &mut World,

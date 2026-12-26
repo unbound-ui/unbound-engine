@@ -1,9 +1,3 @@
-//! Wave-5 确定性双缓冲事件总线与调度图健壮性纯 CPU 无头高压集成测试：
-//! - 100,000 事件吞吐下的双缓冲生命周期、多游标独立消费与双跑逐比特一致；
-//! - 100,000 事件吞吐下环形缓冲（`DropOldest`）与背压尾丢弃（`DropNewest`）容量上限截断统计与双跑一致；
-//! - PIE 正常退出与 mid-PIE panic 回滚零残留校验（覆盖 `EventBus`、`EventRegistry`、`EventReaderCursor` 与 `EngineApp` 阶段系统守卫）；
-//! - 调度器边界（空阶段、重复系统名诊断、极端 `i32::MIN`/`i32::MAX` 优先级排序、畸形帧步长与 `schedule_hash` 确定性）。
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_engine_core::{
@@ -66,7 +60,6 @@ fn run_hundred_thousand_event_pipeline() -> ThroughputRunSummary {
                 payload: (base + u64::from(ordinal)).wrapping_mul(0x9E37_79B9_7F4A_7C15),
             }));
 
-        // 消费者 1：每帧实时消费，校验严格单调连续序列号。
         for (seq, signal) in fast_cursor.read_from_registry_with_sequence(&registry) {
             assert_eq!(seq, expected_fast_seq);
             expected_fast_seq += 1;
@@ -74,7 +67,6 @@ fn run_hundred_thousand_event_pipeline() -> ThroughputRunSummary {
             hash_signal(&mut fast_hasher, signal);
         }
 
-        // 消费者 2：每 2 帧消费一次，依赖双缓冲 previous + current 窗口实现零遗漏。
         if frame % 2 == 1 {
             for (seq, signal) in two_frame_cursor.read_from_registry_with_sequence(&registry) {
                 assert_eq!(seq, expected_two_frame_seq);
@@ -84,7 +76,6 @@ fn run_hundred_thousand_event_pipeline() -> ThroughputRunSummary {
             }
         }
 
-        // 消费者 3：每 3 帧消费一次，刻意跨越双缓冲生命周期窗口，校验漏读统计精确性。
         if frame % 3 == 2 || frame + 1 == FRAMES {
             for (seq, signal) in three_frame_cursor.read_from_registry_with_sequence(&registry) {
                 three_frame_hasher.write_u64(seq);
@@ -169,7 +160,6 @@ fn run_hundred_thousand_capacity_stress() -> CapacityStressSummary {
     let mut bp_cursor = bp.cursor();
 
     for frame in 0..FRAMES {
-        // 混合逐条 push 与批量 extend，验证摊还 O(1) 环形压缩与背压路径一致。
         for ordinal in 0..512_u32 {
             let signal = SimSignal {
                 frame,
@@ -195,7 +185,6 @@ fn run_hundred_thousand_capacity_stress() -> CapacityStressSummary {
         assert_eq!(bp.len(), CAP);
         assert!(bp.total_len() <= CAP * 2);
 
-        // 验证 DropOldest 保留本帧最后 CAP 条，DropNewest 保留本帧最前 CAP 条。
         assert_eq!(ring.as_slice()[0].ordinal, PER_FRAME - CAP as u32);
         assert_eq!(ring.as_slice()[CAP - 1].ordinal, PER_FRAME - 1);
         assert_eq!(bp.as_slice()[0].ordinal, 0);
@@ -294,7 +283,6 @@ fn pie_normal_exit_and_mid_pie_panic_rollback_leave_zero_residual() {
     let events_baseline = app.events().state_hash();
     let mut cursor = EventReaderCursor::<SimSignal>::new();
 
-    // 第 0 轮正常退出 PIE，第 1 轮模拟 mid-PIE panic 回滚。
     for round in 0..2 {
         standalone_bus.capture_pie_snapshot();
         app.events_mut().capture_pie_snapshot();
@@ -324,7 +312,6 @@ fn pie_normal_exit_and_mid_pie_panic_rollback_leave_zero_residual() {
             assert!(outcome.is_err());
         }
 
-        // PIE 退出回滚：复位瞬态状态并还原编辑态快照。
         standalone_bus.reset_pie_state();
         standalone_bus.restore_pie_snapshot();
 
@@ -362,12 +349,10 @@ fn pie_normal_exit_and_mid_pie_panic_rollback_leave_zero_residual() {
         assert_eq!(sim_bus.next_sequence(), 0);
         assert_eq!(sim_bus.swap_count(), 0);
 
-        // mid-PIE panic 后调度图系统不得丢失。
         assert_eq!(app.schedule_hash(), app_schedule_baseline);
         assert_eq!(app.stage_system_count(Stage::FixedUpdate), 2);
     }
 
-    // 确认回滚后的引擎与游标可立即恢复正常无残留运行。
     app.resources_mut()
         .get_mut::<PanicToggle>()
         .expect("toggle")
@@ -435,7 +420,6 @@ fn build_ordered_schedule_app() -> EngineApp {
 
 #[test]
 fn schedule_determinism_empty_stages_duplicates_and_malformed_frame_boundaries() {
-    // 1. 全空调度器边界验证（含 0 tick、0 dt、NaN、负 dt）。
     let mut empty_app = EngineApp::new();
     let empty_diag = empty_app.schedule_diagnostics();
     assert_eq!(empty_diag.total_systems, 0);
@@ -456,7 +440,6 @@ fn schedule_determinism_empty_stages_duplicates_and_malformed_frame_boundaries()
     assert_eq!(empty_app.tick(), 0);
     assert_eq!(empty_app.frame_count(), 5);
 
-    // 2. 多阶段极端优先级、同优先级 FIFO 序列号与重复系统名诊断校验。
     let mut app_a = build_ordered_schedule_app();
     let mut app_b = build_ordered_schedule_app();
 
@@ -476,7 +459,6 @@ fn schedule_determinism_empty_stages_duplicates_and_malformed_frame_boundaries()
         vec!["extreme_head", "shared_name", "shared_name", "extreme_tail"]
     );
 
-    // Init 幂等性与双跑轨迹逐条一致。
     app_a.initialize();
     app_a.initialize();
     app_a.step_fixed_ticks(0);
@@ -504,7 +486,6 @@ fn schedule_determinism_empty_stages_duplicates_and_malformed_frame_boundaries()
         ]
     );
 
-    // 改变优先级应产生不同的调度拓扑指纹。
     let mut app_diff = build_ordered_schedule_app();
     app_diff.add_system_with_order(Stage::Update, 0, "extra_update", |_| {});
     assert_ne!(app_diff.schedule_hash(), app_a.schedule_hash());

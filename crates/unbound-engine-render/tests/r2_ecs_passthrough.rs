@@ -1,7 +1,3 @@
-//! R2 thin ECS rendering configuration (GTAO, HeightFog, AntiAliasing), 64-bit RenderLayerMask,
-//! `prev_model_matrix` history transform, and transparent/refraction passthrough integration tests
-//! (covering all acceptance criteria of `unbound-ui/unbound-engine#224`).
-
 use std::fs;
 use std::path::Path;
 
@@ -149,7 +145,6 @@ fn r2_ecs_incremental_passthrough_and_state_hash() {
         Some(AntiAliasingMode::Fxaa)
     );
 
-    // Zero-dirty frame must not trigger rebuilds or host R2 push.
     app.step_frame(1.0 / 60.0);
     let retained = app
         .resources()
@@ -165,7 +160,6 @@ fn r2_ecs_incremental_passthrough_and_state_hash() {
     assert_eq!(retained.anti_aliasing_revision(), aa_rev_1);
     assert_eq!(retained.state_hash(), hash_1);
 
-    // Modify only GTAO (including 64-bit high bit layer_mask): only gtao_revision increments.
     let high_mask = RenderLayerMask::from_raw((1u64 << 42) | 1u64);
     {
         let mut gtao = app
@@ -194,7 +188,6 @@ fn r2_ecs_incremental_passthrough_and_state_hash() {
         Some(high_mask)
     );
 
-    // Modify only HeightFog: only height_fog_revision increments.
     {
         let mut fog = app
             .world_mut()
@@ -218,7 +211,6 @@ fn r2_ecs_incremental_passthrough_and_state_hash() {
     assert_eq!(retained.anti_aliasing_revision(), aa_rev_1);
     assert!((bridge.r2_state().height_fog.expect("fog").base_height - 12.0).abs() < 1e-5);
 
-    // Modify only AntiAliasing to SMAA: only anti_aliasing_revision increments.
     {
         let mut aa = app
             .world_mut()
@@ -242,7 +234,6 @@ fn r2_ecs_incremental_passthrough_and_state_hash() {
         Some(AntiAliasingMode::Smaa)
     );
 
-    // Remove/despawn R2 entities via DirtySet without full rebuild.
     app.world_mut()
         .remove_one::<GtaoSettingsComponent>(gtao_entity)
         .expect("remove gtao");
@@ -316,7 +307,6 @@ fn r2_64bit_render_layer_mask_camera_retained_bridge_passthrough() {
     assert_eq!(visible[0].mesh_id, MeshId::new(10));
     assert_eq!(visible[0].layer_mask, high_bit_40);
 
-    // Zero-change frame does not increment camera_layer_mask_revision.
     app.step_frame(1.0 / 60.0);
     let retained = app
         .resources()
@@ -325,7 +315,6 @@ fn r2_64bit_render_layer_mask_camera_retained_bridge_passthrough() {
     assert_eq!(retained.camera_layer_mask_revision(), 1);
     assert!(!retained.last_stats().host_r2_pushed);
 
-    // Switching camera layer mask propagates to bit 55.
     app.world_mut()
         .get_mut::<RenderCamera>(cam_entity)
         .expect("cam")
@@ -357,7 +346,6 @@ fn r2_prev_model_matrix_history_and_motion_vectors_interop() {
     ));
     app.dirty_mut().mark(DirtyDomain::Render, entity);
 
-    // Frame 1 (first insert): prev_model_matrix must equal current model_matrix to prevent fly-lines.
     app.step_frame(1.0 / 60.0);
     let (m1, p1) = {
         let retained = app
@@ -371,7 +359,6 @@ fn r2_prev_model_matrix_history_and_motion_vectors_interop() {
     assert!((m1[3][0] - 1.0).abs() < 1e-5);
     assert_eq!(p1, m1);
 
-    // Frame 2: translate entity to x = 4.0; prev_model_matrix must equal frame 1 model_matrix.
     let tf2 = Transform::from_xyz(4.0, 2.0, 3.0);
     *app.world_mut().get_mut::<Transform>(entity).expect("tf") = tf2;
     *app.world_mut()
@@ -393,7 +380,6 @@ fn r2_prev_model_matrix_history_and_motion_vectors_interop() {
     };
     assert_eq!(p2, m1);
 
-    // Frame 3: translate entity to x = 9.0; prev_model_matrix must equal frame 2 model_matrix.
     let tf3 = Transform::from_xyz(9.0, 2.0, 3.0);
     *app.world_mut().get_mut::<Transform>(entity).expect("tf") = tf3;
     *app.world_mut()
@@ -410,7 +396,6 @@ fn r2_prev_model_matrix_history_and_motion_vectors_interop() {
     assert_eq!(inst3.prev_model_matrix, Some(m2));
     assert!((inst3.model_matrix[3][0] - 9.0).abs() < 1e-5);
 
-    // Verify zero-duplication interop with upstream unbound-3d MotionVectors packing.
     let identity = Mat4::IDENTITY.to_cols_array_2d();
     let packed = pack_dynamic_motion_instances(&[*inst3], identity, identity);
     assert_eq!(packed.len(), 1);
@@ -474,7 +459,6 @@ fn r2_transparent_pass_bucket_refraction_and_upstream_parts_interop() {
     assert!((refract.thickness - 0.4).abs() < 1e-5);
     assert!((refract.base_color[3] - 0.65).abs() < 1e-5);
 
-    // Direct zero-duplication handoff to upstream unbound-3d R2 render parts.
     let gtao_cfg = *retained.active_gtao().expect("gtao");
     let fog_cfg = *retained.active_height_fog().expect("fog");
     let aa_cfg = *retained.active_anti_aliasing().expect("aa");
@@ -536,14 +520,12 @@ fn r2_multi_viewport_independent_cursors_and_commits() {
         assert!(rep_a1.anti_aliasing_pushed);
         assert!(rep_a1.camera_layer_mask_pushed);
 
-        // Zero-change resync on viewport A must not re-push R2 domains.
         let rep_a2 = vp_a.sync_renderer_incremental(&mut renderer_a, &(), retained, None, 0.016);
         assert!(!rep_a2.gtao_pushed);
         assert!(!rep_a2.height_fog_pushed);
         assert!(!rep_a2.anti_aliasing_pushed);
         assert!(!rep_a2.camera_layer_mask_pushed);
 
-        // Viewport B has an independent cursor and must receive all R2 domains on first sync.
         let rep_b1 = vp_b.sync_renderer_incremental(&mut renderer_b, &(), retained, None, 0.016);
         assert!(rep_b1.gtao_pushed);
         assert!(rep_b1.height_fog_pushed);
@@ -569,7 +551,6 @@ fn r2_multi_viewport_independent_cursors_and_commits() {
     assert!(!renderer_a.commits[1].anti_aliasing_changed);
     assert!(!renderer_a.commits[1].camera_layer_mask_changed);
 
-    // Mutate only AntiAliasing -> only anti_aliasing_changed is true on viewport A.
     app.world_mut()
         .get_mut::<AntiAliasingSettingsComponent>(aa)
         .expect("aa")
@@ -647,7 +628,6 @@ fn r2_pie_reset_and_restore_zero_residue() {
         retained.state_hash()
     };
 
-    // Mutate R2 state during PIE session.
     app.world_mut()
         .get_mut::<GtaoSettingsComponent>(gtao)
         .expect("gtao")
@@ -688,7 +668,6 @@ fn r2_pie_reset_and_restore_zero_residue() {
         assert_eq!(retained.camera_layer_mask(), mask);
     }
 
-    // Full PIE resource reset must clear both RetainedRenderWorld and ViewportBridge R2 state.
     reset_render_resources_for_pie(app.resources_mut());
     let retained = app
         .resources()

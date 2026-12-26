@@ -1,6 +1,3 @@
-//! `unbound-engine-core` 无头确定性 600 Tick 回归、宏集成、PIE 契约、分层世界哈希、
-//! 空间网格零分配/空桶回收与静态红线验收测试。
-
 mod w4_core_stress;
 mod w5_command_buffer_and_hierarchy;
 mod w5_core_stress;
@@ -193,7 +190,6 @@ impl Plugin for HeadlessSimPlugin {
                         });
                     }
 
-                    // 执行局部并行保序映射 + 空间哈希确定性分离。
                     let radii_checks = par_map_deterministic(&bodies, |_, b| b.radius * 2.0);
                     debug_assert_eq!(radii_checks.len(), bodies.len());
 
@@ -508,7 +504,6 @@ fn spatial_separation_is_zero_allocation_in_steady_state() {
     let mut query_scratch = Vec::with_capacity(64);
     let mut offsets_scratch = Vec::with_capacity(bodies.len());
 
-    // 保存初始稳态快照并先预热一次，确保目标网格桶与 scratch 容量全部就绪。
     let snapshot = bodies.clone();
     solve_circle_separations_with_scratch(
         &mut bodies,
@@ -536,7 +531,6 @@ fn spatial_separation_is_zero_allocation_in_steady_state() {
         "solve_circle_separations_with_scratch must not allocate in steady state"
     );
 
-    // 默认 5 参入口同样复用内部偏移缓冲，预热后保持零堆分配。
     bodies.copy_from_slice(&snapshot);
     solve_circle_separations(&mut bodies, &mut grid, &mut query_scratch, 0.5, 0.2);
     let allocs_default = measure_thread_allocations(|| {
@@ -661,7 +655,6 @@ fn perf_recorder_computes_exact_percentiles_for_empty_single_and_100_samples() {
     recorder.clear();
     assert_eq!(recorder.sample_count(), 0);
 
-    // Insert 1..=100 in reverse order to confirm deterministic sorting.
     for sample in (1_u64..=100).rev() {
         recorder.record_sample_us(sample);
     }
@@ -784,7 +777,6 @@ fn rng_fork_stream_isolates_parent_is_bit_deterministic_and_statistically_indepe
     let mut parent_a = DeterministicRng::new(ROOT_SEED);
     let mut parent_b = DeterministicRng::new(ROOT_SEED);
 
-    // Forking must be zero-allocation and must not advance the parent stream.
     let mut child_tag_101 = DeterministicRng::new(1);
     let fork_allocs = measure_thread_allocations(|| {
         child_tag_101 = parent_a.fork_stream(101);
@@ -794,7 +786,6 @@ fn rng_fork_stream_isolates_parent_is_bit_deterministic_and_statistically_indepe
     assert_eq!(fork_allocs, 0, "fork_stream must not allocate on the heap");
     assert_eq!(parent_a.state(), parent_b.state());
 
-    // Advance child stream heavily and confirm parent sequence remains identical.
     for _ in 0..128 {
         let _ = child_tag_101.next_u64();
     }
@@ -802,7 +793,6 @@ fn rng_fork_stream_isolates_parent_is_bit_deterministic_and_statistically_indepe
         assert_eq!(parent_a.next_u64(), parent_b.next_u64());
     }
 
-    // Same seed + same tag across independent runs must match bit-for-bit.
     let mut run_a = DeterministicRng::new(ROOT_SEED).fork_stream(0x55AA_0001);
     let mut run_b = DeterministicRng::new(ROOT_SEED).fork_stream(0x55AA_0001);
     for _ in 0..128 {
@@ -819,7 +809,6 @@ fn rng_fork_stream_isolates_parent_is_bit_deterministic_and_statistically_indepe
         assert!((va.length() - 1.0).abs() < 1e-5);
     }
 
-    // Distinct tags from the same parent must produce statistically independent streams.
     let root = DeterministicRng::new(ROOT_SEED);
     let mut stream_a = root.fork_stream(1);
     let mut stream_b = root.fork_stream(2);
@@ -886,7 +875,6 @@ fn spatial_grid_2d_and_3d_range_queries_match_brute_force_with_zero_steady_state
     let mut entries_2d = Vec::with_capacity(256);
     let mut grid_2d = SpatialHashGrid2D::new(2.5);
     for idx in 0..256_u64 {
-        // Intentionally repeat some IDs to verify deterministic deduplication.
         let id = if idx % 16 == 0 { idx / 2 } else { idx };
         let pos = Vec2::new(
             rng.next_range_f32(-20.0, 20.0),

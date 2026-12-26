@@ -1,8 +1,3 @@
-//! `unbound-engine-persist`：L1 数值配置表双阶段校验加载与版本化原子存档子系统。
-//!
-//! 本 crate 严格遵循四层架构边界，仅依赖 L0 `unbound-engine-core` 与锁定持久化依赖，
-//! 100% 纯 CPU 无头确定性可测，严禁引入 `rkyv`、`HashMap` 无序遍历或具体游戏玩法耦合。
-
 pub mod audit;
 pub mod canonical_ron;
 pub mod config;
@@ -60,7 +55,6 @@ pub use storage::{
     load_with_backup_fallback, temp_path_for, validate_slot_name,
 };
 
-/// L1 持久化子系统标记类型。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PersistSubsystem;
 

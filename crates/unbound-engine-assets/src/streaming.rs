@@ -1,45 +1,24 @@
-//! Deterministic CPU-only asset streaming budget scheduler and priority prefetch queue.
-//!
-//! Zero `HashMap`, zero `HashSet`, zero `Instant::now`, and zero `SystemTime`:
-//! - Pending load/prefetch requests are ordered strictly by `(priority, logical_tick, asset_uid)`.
-//! - Resident memory is bounded by [`StreamingBudgetConfig::max_resident_bytes`].
-//! - Pinned assets (`pin_count > 0`) are reference-count protected and cannot be evicted.
-//! - Unpinned resident assets are evicted deterministically in LRU order `(last_used_tick, asset_uid)`.
-//! - [`AssetStreamingScheduler::reset_for_pie`] wipes all runtime residency, queue, pin, and
-//!   telemetry state with zero residual while preserving the budget configuration.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::uid::AssetUid;
 
-/// Default maximum resident asset memory budget (64 MiB).
 pub const DEFAULT_MAX_RESIDENT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Default maximum bytes admitted per scheduler step (4 MiB).
 pub const DEFAULT_MAX_BYTES_PER_STEP: u64 = 4 * 1024 * 1024;
 
-/// Default maximum asset loads admitted per scheduler step.
 pub const DEFAULT_MAX_LOADS_PER_STEP: usize = 16;
 
-/// Deterministic streaming priority tier.
-///
-/// Smaller discriminant values have higher scheduling urgency (`Critical < High < Normal < Low < Background`).
 #[derive(
     Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum StreamingPriority {
-    /// Immediate gameplay-critical assets.
     Critical = 0,
-    /// High-priority visible or player-proximate assets.
     High = 1,
-    /// Standard streaming priority.
     #[default]
     Normal = 2,
-    /// Low-priority background prefetching.
     Low = 3,
-    /// Speculative cache warming.
     Background = 4,
 }
 
@@ -49,14 +28,10 @@ impl StreamingPriority {
     }
 }
 
-/// Byte and per-step admission budget configuration for [`AssetStreamingScheduler`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamingBudgetConfig {
-    /// Maximum resident memory budget in bytes.
     pub max_resident_bytes: u64,
-    /// Maximum bytes admitted in a single `step` (`0` means unlimited per step, still bounded by `max_resident_bytes`).
     pub max_bytes_per_step: u64,
-    /// Maximum number of assets admitted in a single `step` (`0` means unlimited per step).
     pub max_loads_per_step: usize,
 }
 
@@ -71,7 +46,6 @@ impl Default for StreamingBudgetConfig {
 }
 
 impl StreamingBudgetConfig {
-    /// Constructs a new [`StreamingBudgetConfig`].
     #[must_use]
     pub const fn new(
         max_resident_bytes: u64,
@@ -86,81 +60,48 @@ impl StreamingBudgetConfig {
     }
 }
 
-/// Pending streaming or prefetch request in [`AssetStreamingScheduler`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamingRequest {
-    /// Stable asset unique identifier.
     pub uid: AssetUid,
-    /// Scheduling priority tier.
     pub priority: StreamingPriority,
-    /// Logical tick when the request was enqueued (or upgraded).
     pub logical_tick: u64,
-    /// Estimated or exact resident byte footprint of the asset.
     pub byte_len: u64,
 }
 
-/// Resident asset record tracked by [`AssetStreamingScheduler`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResidentAsset {
-    /// Stable asset unique identifier.
     pub uid: AssetUid,
-    /// Resident memory footprint in bytes.
     pub byte_len: u64,
-    /// Active pin reference count (`> 0` prevents eviction).
     pub pin_count: u32,
-    /// Logical tick when this asset became resident.
     pub loaded_tick: u64,
-    /// Most recent logical tick when this asset was loaded or touched.
     pub last_used_tick: u64,
 }
 
-/// Cumulative deterministic telemetry counters for [`AssetStreamingScheduler`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamingTelemetry {
-    /// Total new requests inserted into the priority queue.
     pub requests_enqueued: u64,
-    /// Requests deduplicated against an already-queued asset (including priority upgrades).
     pub deduped_requests: u64,
-    /// Requests satisfied immediately because the asset was already resident.
     pub cache_hits: u64,
-    /// Total assets admitted into residency.
     pub loads_completed: u64,
-    /// Cumulative bytes admitted into residency.
     pub bytes_loaded: u64,
-    /// Total unpinned resident assets evicted to satisfy budget constraints.
     pub evictions: u64,
-    /// Cumulative bytes reclaimed via deterministic LRU eviction.
     pub bytes_evicted: u64,
-    /// Number of scheduling attempts blocked because remaining resident bytes were pinned.
     pub eviction_blocked_by_pins: u64,
-    /// Number of requests rejected because `byte_len > max_resident_bytes`.
     pub rejected_oversized: u64,
-    /// High-water mark of resident bytes observed since creation or last PIE reset.
     pub peak_resident_bytes: u64,
-    /// Total `step` invocations executed.
     pub steps_executed: u64,
 }
 
-/// Structured per-step outcome returned by [`AssetStreamingScheduler::step`].
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamingStepReport {
-    /// Logical tick supplied to `step`.
     pub tick: u64,
-    /// Assets admitted into residency during this step, in exact dispatch order.
     pub loaded: Vec<AssetUid>,
-    /// Unpinned assets evicted during this step, in exact deterministic LRU order.
     pub evicted: Vec<AssetUid>,
-    /// Pending assets deferred because pinned residency prevented freeing enough bytes.
     pub deferred_budget_exhausted: Vec<AssetUid>,
-    /// Pending assets dropped because their byte size exceeds `max_resident_bytes`.
     pub rejected_oversized: Vec<AssetUid>,
-    /// Total bytes admitted during this step.
     pub bytes_loaded: u64,
-    /// Total bytes evicted during this step.
     pub bytes_evicted: u64,
-    /// Resident bytes after this step completes.
     pub resident_bytes_after: u64,
-    /// Pinned resident bytes after this step completes.
     pub pinned_bytes_after: u64,
 }
 
@@ -177,17 +118,13 @@ struct PendingEntry {
     byte_len: u64,
 }
 
-/// Deterministic CPU-only asset streaming scheduler with priority prefetch queue,
-/// byte budget enforcement, reference-counted pin protection, and LRU eviction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetStreamingScheduler {
     config: StreamingBudgetConfig,
     queue: BTreeSet<QueueKey>,
     pending_by_uid: BTreeMap<AssetUid, PendingEntry>,
     resident: BTreeMap<AssetUid, ResidentAsset>,
-    /// Unpinned resident assets indexed strictly by `(last_used_tick, uid)`.
     lru_unpinned: BTreeSet<(u64, AssetUid)>,
-    /// Reference counts for pinned assets (supports pre-pinning before residency).
     pin_counts: BTreeMap<AssetUid, u32>,
     resident_bytes: u64,
     pinned_bytes: u64,
@@ -201,7 +138,6 @@ impl Default for AssetStreamingScheduler {
 }
 
 impl AssetStreamingScheduler {
-    /// Creates a new scheduler with the specified [`StreamingBudgetConfig`].
     #[must_use]
     pub fn new(config: StreamingBudgetConfig) -> Self {
         Self {
@@ -217,25 +153,16 @@ impl AssetStreamingScheduler {
         }
     }
 
-    /// Returns the active budget configuration.
     #[must_use]
     pub const fn config(&self) -> StreamingBudgetConfig {
         self.config
     }
 
-    /// Updates the budget configuration and immediately evicts unpinned LRU entries if needed.
-    ///
-    /// Returns evicted asset UIDs in deterministic LRU order.
     pub fn set_config(&mut self, config: StreamingBudgetConfig) -> Vec<AssetUid> {
         self.config = config;
         self.evict_to_budget()
     }
 
-    /// Enqueues a streaming/prefetch request ordered by `(priority, logical_tick, uid)`.
-    ///
-    /// - If `uid` is already resident, touches its `last_used_tick` and records a cache hit.
-    /// - If `uid` is already pending, deduplicates and upgrades the queue key when the new
-    ///   `(priority, logical_tick)` sorts earlier.
     pub fn enqueue(
         &mut self,
         uid: AssetUid,
@@ -276,7 +203,6 @@ impl AssetStreamingScheduler {
         self.telemetry.requests_enqueued = self.telemetry.requests_enqueued.saturating_add(1);
     }
 
-    /// Cancels a pending request if present, returning `true` when removed.
     pub fn cancel_request(&mut self, uid: AssetUid) -> bool {
         let Some(entry) = self.pending_by_uid.remove(&uid) else {
             return false;
@@ -285,9 +211,6 @@ impl AssetStreamingScheduler {
         true
     }
 
-    /// Increments the pin reference count for `uid`, protecting it from LRU eviction.
-    ///
-    /// May be called either before or after the asset becomes resident. Returns the updated count.
     pub fn pin(&mut self, uid: AssetUid) -> u32 {
         let count = self
             .pin_counts
@@ -307,10 +230,6 @@ impl AssetStreamingScheduler {
         updated
     }
 
-    /// Decrements the pin reference count for `uid`.
-    ///
-    /// When the count reaches `0` and the asset is resident, it re-enters the deterministic LRU pool.
-    /// Returns the remaining pin count (`0` if unpinned).
     pub fn unpin(&mut self, uid: AssetUid) -> u32 {
         let Some(current) = self.pin_counts.get(&uid).copied() else {
             return 0;
@@ -333,21 +252,16 @@ impl AssetStreamingScheduler {
         next
     }
 
-    /// Returns the active pin reference count for `uid`.
     #[must_use]
     pub fn pin_count(&self, uid: AssetUid) -> u32 {
         self.pin_counts.get(&uid).copied().unwrap_or(0)
     }
 
-    /// Returns `true` when `uid` has an active pin reference (`pin_count > 0`).
     #[must_use]
     pub fn is_pinned(&self, uid: AssetUid) -> bool {
         self.pin_count(uid) > 0
     }
 
-    /// Refreshes the LRU timestamp of a resident asset to `max(last_used_tick, logical_tick)`.
-    ///
-    /// Returns `true` if `uid` is currently resident.
     pub fn touch(&mut self, uid: AssetUid, logical_tick: u64) -> bool {
         let Some(entry) = self.resident.get_mut(&uid) else {
             return false;
@@ -362,9 +276,6 @@ impl AssetStreamingScheduler {
         true
     }
 
-    /// Explicitly unloads a resident asset (clearing any pin residency accounting for that slot).
-    ///
-    /// Returns `true` if the asset was resident and removed.
     pub fn unload(&mut self, uid: AssetUid) -> bool {
         let Some(entry) = self.resident.remove(&uid) else {
             return false;
@@ -378,8 +289,6 @@ impl AssetStreamingScheduler {
         true
     }
 
-    /// Evicts unpinned resident assets in deterministic `(last_used_tick, uid)` LRU order
-    /// until `resident_bytes <= config.max_resident_bytes` or no unpinned assets remain.
     pub fn evict_to_budget(&mut self) -> Vec<AssetUid> {
         let mut evicted = Vec::new();
         while self.resident_bytes > self.config.max_resident_bytes {
@@ -399,11 +308,6 @@ impl AssetStreamingScheduler {
         evicted
     }
 
-    /// Executes one deterministic scheduling step at `current_tick`.
-    ///
-    /// Dispatches pending requests in strict `(priority, logical_tick, uid)` order while
-    /// enforcing per-step load/byte caps, total resident byte budget, pin protection,
-    /// and deterministic LRU eviction.
     pub fn step(&mut self, current_tick: u64) -> StreamingStepReport {
         self.telemetry.steps_executed = self.telemetry.steps_executed.saturating_add(1);
 
@@ -412,7 +316,6 @@ impl AssetStreamingScheduler {
             ..StreamingStepReport::default()
         };
 
-        // Reclaim any over-budget unpinned entries first (for instance after a budget reduction).
         let pre_evicted = self.evict_to_budget();
         for uid in pre_evicted {
             report.evicted.push(uid);
@@ -433,7 +336,6 @@ impl AssetStreamingScheduler {
                 continue;
             };
 
-            // Reject requests that can never fit inside the total resident budget.
             if pending.byte_len > self.config.max_resident_bytes {
                 self.queue.remove(&key);
                 self.pending_by_uid.remove(&key.uid);
@@ -443,7 +345,6 @@ impl AssetStreamingScheduler {
                 continue;
             }
 
-            // Respect per-step byte cap (allow the first asset in the step to avoid starvation).
             if self.config.max_bytes_per_step > 0
                 && report.bytes_loaded > 0
                 && report.bytes_loaded.saturating_add(pending.byte_len)
@@ -452,7 +353,6 @@ impl AssetStreamingScheduler {
                 break;
             }
 
-            // Ensure resident memory headroom via deterministic unpinned LRU eviction.
             let target_total = self.resident_bytes.saturating_add(pending.byte_len);
             if target_total > self.config.max_resident_bytes {
                 let needed = target_total - self.config.max_resident_bytes;
@@ -481,7 +381,6 @@ impl AssetStreamingScheduler {
                 }
             }
 
-            // Admit the request into residency.
             self.queue.remove(&key);
             self.pending_by_uid.remove(&key.uid);
 
@@ -521,9 +420,6 @@ impl AssetStreamingScheduler {
         report
     }
 
-    /// Resets all runtime residency, pending queue, pin counts, and telemetry for PIE exit/re-entry.
-    ///
-    /// Preserves [`StreamingBudgetConfig`] and guarantees zero residual state across sessions.
     pub fn reset_for_pie(&mut self) {
         self.queue.clear();
         self.pending_by_uid.clear();
@@ -535,55 +431,46 @@ impl AssetStreamingScheduler {
         self.telemetry = StreamingTelemetry::default();
     }
 
-    /// Returns `true` if `uid` is currently resident.
     #[must_use]
     pub fn is_resident(&self, uid: AssetUid) -> bool {
         self.resident.contains_key(&uid)
     }
 
-    /// Returns the resident asset metadata for `uid`, if loaded.
     #[must_use]
     pub fn resident(&self, uid: AssetUid) -> Option<&ResidentAsset> {
         self.resident.get(&uid)
     }
 
-    /// Returns the number of currently resident assets.
     #[must_use]
     pub fn resident_len(&self) -> usize {
         self.resident.len()
     }
 
-    /// Returns the number of pending requests in the prefetch queue.
     #[must_use]
     pub fn pending_len(&self) -> usize {
         self.pending_by_uid.len()
     }
 
-    /// Returns total currently resident bytes.
     #[must_use]
     pub const fn resident_bytes(&self) -> u64 {
         self.resident_bytes
     }
 
-    /// Returns total currently pinned resident bytes.
     #[must_use]
     pub const fn pinned_bytes(&self) -> u64 {
         self.pinned_bytes
     }
 
-    /// Returns total unpinned resident bytes eligible for LRU eviction.
     #[must_use]
     pub const fn evictable_bytes(&self) -> u64 {
         self.resident_bytes.saturating_sub(self.pinned_bytes)
     }
 
-    /// Returns cumulative structured telemetry counters.
     #[must_use]
     pub const fn telemetry(&self) -> &StreamingTelemetry {
         &self.telemetry
     }
 
-    /// Returns pending requests in exact deterministic `(priority, logical_tick, uid)` order.
     #[must_use]
     pub fn pending_requests(&self) -> Vec<StreamingRequest> {
         self.queue
@@ -600,13 +487,11 @@ impl AssetStreamingScheduler {
             .collect()
     }
 
-    /// Returns resident asset UIDs in deterministic ascending order.
     #[must_use]
     pub fn resident_uids(&self) -> Vec<AssetUid> {
         self.resident.keys().copied().collect()
     }
 
-    /// Computes a bit-exact `BLAKE3` digest over the entire scheduler state.
     #[must_use]
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
@@ -699,7 +584,6 @@ mod tests {
         assert_eq!(scheduler.resident_bytes(), 200);
         assert_eq!(scheduler.pinned_bytes(), 120);
 
-        // Requesting 100 bytes cannot fit even after evicting unpinned `b` (80 bytes).
         scheduler.enqueue(c, StreamingPriority::High, 2, 100);
         let step2 = scheduler.step(2);
         assert!(step2.loaded.is_empty());

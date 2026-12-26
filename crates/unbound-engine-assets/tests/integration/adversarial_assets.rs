@@ -1,13 +1,3 @@
-//! Adversarial integration test suite for `unbound-engine-assets`.
-//!
-//! Covers:
-//! 1. 16-level deep nested prefab inheritance chain, sparse overrides, and Dev/Ship parity;
-//! 2. Diamond dependency and cross-layer shortcut reverse invalidation topological ordering;
-//! 3. Consecutive hot-reload half-write/corruption storms with atomic keep-old rollback;
-//! 4. Incremental `ValidationMode::ShipCook` planning, BLAKE3 unchanged skipping, and byte-exact
-//!    deterministic `CookReport` output;
-//! 5. Duplicate `AssetUid` and dependency cycle interception (including isolated prefab cycles).
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -66,7 +56,6 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
     const DEPTH: usize = 16;
     let leaf_local_id = LocalId(9001);
 
-    // Level 0 (leaf prefab): defines base UnitStats.
     let base_stats = UnitStats {
         speed: 12.5,
         max_hp: 100,
@@ -96,7 +85,6 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
 
     let mut prefab_paths = vec![String::from(level0_rel)];
 
-    // Levels 1..=15 nested sequentially to form a 16-level prefab inheritance chain.
     for level in 1..DEPTH {
         let prev_rel = format!("prefabs/level_{:02}.prefab.ron", level - 1);
         let curr_rel = format!("prefabs/level_{level:02}.prefab.ron");
@@ -144,7 +132,6 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
         prefab_paths.push(curr_rel);
     }
 
-    // Root scene instantiates level 15 and overrides spawn_offset while leaving speed inherited.
     let scene_rel = "scenes/deep_16.scene.ron";
     let mut scene = SceneAsset::new("deep_16_scene");
     scene.prefab_instances.push(PrefabInstance {
@@ -172,7 +159,6 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
         .rebuild_dependency_graph()
         .expect("rebuild dependency graph");
 
-    // Verify 16-level reverse invalidation order: level_01 -> ... -> level_15 -> scene.
     let leaf_uid = server
         .index()
         .get_by_path(level0_rel)
@@ -196,7 +182,6 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
     assert_eq!(affected.len(), DEPTH);
     assert_eq!(affected, expected_chain);
 
-    // Resolve and spawn into ECS World, checking sparse overrides and base inheritance.
     let mut registry = ComponentRegistry::new();
     registry.register_named::<UnitStats>("UnitStats");
 
@@ -219,7 +204,6 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
     assert_eq!(leaf_stats_v1.tag, "tier_4_override");
     assert_eq!(leaf_stats_v1.spawn_offset, Vec3::new(7.0, 8.0, 9.0));
 
-    // Mutate level_00: unoverridden speed propagates across all 16 levels; overrides stay intact.
     let updated_base = UnitStats {
         speed: 88.5,
         max_hp: 999,
@@ -257,7 +241,6 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
     assert_eq!(leaf_stats_v2.tag, "tier_4_override");
     assert_eq!(leaf_stats_v2.spawn_offset, Vec3::new(7.0, 8.0, 9.0));
 
-    // ShipCook archive resolution must match Dev resolution identically.
     let pak_bytes = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("ship cook");
     let mut ship_server = AssetServer::from_ship_pack_bytes(pak_bytes).expect("ship server");
     let ship_resolved = ship_server
@@ -268,7 +251,6 @@ fn deep_16_level_nested_prefab_inheritance_and_reverse_invalidation() {
 
 #[test]
 fn diamond_dependency_reverse_invalidation_topological_order_and_dedup() {
-    // 1. In-memory graph: insertion order independence, diamond dedup, and topological ordering.
     let leaf = AssetUid::from_path("prefabs/leaf.prefab.ron");
     let mid_left = AssetUid::from_path("prefabs/mid_left.prefab.ron");
     let mid_right = AssetUid::from_path("prefabs/mid_right.prefab.ron");
@@ -327,7 +309,6 @@ fn diamond_dependency_reverse_invalidation_topological_order_and_dedup() {
     assert_eq!(full_order[0], leaf);
     assert_eq!(&full_order[1..], affected_a.as_slice());
 
-    // 2. Disk-extracted diamond graph from .prefab.ron and .scene.ron files.
     let dir = tempfile::tempdir().expect("tempdir");
     let src_dir = dir.path().join("assets");
     fs::create_dir_all(src_dir.join("prefabs")).expect("mkdir prefabs");
@@ -471,7 +452,6 @@ fn hot_reload_consecutive_half_writes_and_corruptions_atomic_keep_old() {
         Some("stress_v1")
     );
 
-    // 5 consecutive rounds of distinct corrupt/half-written payloads exhausting 50/100/200ms.
     let corrupt_payloads: [&[u8]; 5] = [
         b"",
         b"SceneAsset(version: 1, name: \"half_cut\"",
@@ -521,7 +501,6 @@ fn hot_reload_consecutive_half_writes_and_corruptions_atomic_keep_old() {
         now_ms += 500;
     }
 
-    // Recovery right before the final 200ms retry expires commits v2 atomically.
     fs::write(&scene_file, "SceneAsset(version: 1, name: \"half_recover\"").expect("write half");
     server.notify_path_changed(scene_rel, now_ms);
     now_ms += 100;
@@ -561,7 +540,6 @@ fn hot_reload_consecutive_half_writes_and_corruptions_atomic_keep_old() {
     assert_eq!(server.load_state(handle), LoadState::Loaded { version: 2 });
     assert_eq!(events.read::<AssetReloaded>().len(), 1);
 
-    // Subsequent permanent corruption preserves v2 rather than reverting or clearing.
     fs::write(&scene_file, [0xff_u8, 0x00, 0xfe]).expect("corrupt after v2");
     now_ms += 100;
     server.notify_path_changed(scene_rel, now_ms);
@@ -653,7 +631,6 @@ fn incremental_ship_cook_skips_unchanged_and_is_byte_deterministic() {
         write_meta_for(&src_dir, rel);
     }
 
-    // 1. Baseline cook (no previous_ubpk).
     let (v1_bytes, v1_report) =
         cook_directory_incremental_to_bytes(&src_dir, None, CookOptions::default())
             .expect("baseline incremental cook");
@@ -670,7 +647,6 @@ fn incremental_ship_cook_skips_unchanged_and_is_byte_deterministic() {
             .all(|e| e.status == CookEntryStatus::Added)
     );
 
-    // 2. No-op incremental cook skips all 6 assets and produces byte-identical reports.
     let noop_plan = plan_incremental_ship_cook(&src_dir, Some(&v1_bytes), CookOptions::default())
         .expect("noop plan");
     assert!(noop_plan.is_noop());
@@ -693,7 +669,6 @@ fn incremental_ship_cook_skips_unchanged_and_is_byte_deterministic() {
     assert_eq!(noop_report_a.cooked_count, 0);
     assert_eq!(noop_report_a.skipped_unchanged_count, 6);
 
-    // 3. Mutate leaf prefab: leaf rebuilt, mid + scene invalidated, 3 unrelated assets skipped.
     leaf.name = String::from("leaf_v2");
     fs::write(
         src_dir.join("prefabs/leaf.prefab.ron"),
@@ -749,7 +724,6 @@ fn incremental_ship_cook_skips_unchanged_and_is_byte_deterministic() {
         CookEntryStatus::SkippedUnchanged
     );
 
-    // 4. Mixed addition + removal via disk-backed incremental cook API.
     let pak_v2 = dir.path().join("dist/v2.ubpk");
     fs::create_dir_all(dir.path().join("dist")).expect("mkdir dist");
     fs::write(&pak_v2, &v2_bytes).expect("write pak_v2");
@@ -774,7 +748,6 @@ fn incremental_ship_cook_skips_unchanged_and_is_byte_deterministic() {
 
 #[test]
 fn duplicate_uid_and_dependency_cycles_are_strictly_intercepted() {
-    // 1. Graph-level lasso cycle detection: Entry -> A -> B -> C -> A.
     let entry = AssetUid::from_u128(1);
     let a = AssetUid::from_u128(2);
     let b = AssetUid::from_u128(3);
@@ -800,7 +773,6 @@ fn duplicate_uid_and_dependency_cycles_are_strictly_intercepted() {
         Err(AssetError::DependencyCycle { .. })
     ));
 
-    // 2. Isolated 3-node prefab cycle with no referencing scene must be blocked in ShipCook.
     let dir = tempfile::tempdir().expect("tempdir");
     let cycle_dir = dir.path().join("isolated_cycle");
     fs::create_dir_all(cycle_dir.join("prefabs")).expect("mkdir prefabs");
@@ -843,7 +815,6 @@ fn duplicate_uid_and_dependency_cycles_are_strictly_intercepted() {
         Err(AssetError::ValidationFailed { .. })
     ));
 
-    // 3. Duplicate AssetUid must be strictly rejected across full and incremental ShipCook.
     let dup_dir = dir.path().join("dup_uid");
     fs::create_dir_all(dup_dir.join("config")).expect("mkdir config");
     fs::write(dup_dir.join("config/a.ron"), "(v: 1)").expect("write a");

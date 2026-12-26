@@ -1,5 +1,3 @@
-//! `ViewportPassthroughScope` 与 `ViewportInputArbiter` 协同及 `DesktopApp` 局部输入直通集成测试。
-
 use unbound_app::prelude::{Dim, RawNodeDesc, TextStyle};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, CommandId, DirtyFlags, EventOutcome,
@@ -87,7 +85,6 @@ impl Application for EditorPieDemoApp {
                 .width(Dim::px(860.0))
                 .height(Dim::px(500.0)),
             move |root| {
-                // 左侧编辑器面板：维持常规 DesktopApp 桌面交互。
                 root.focus_scope(
                     FocusScope::new(ScopeId::from_raw(PANEL_SCOPE_KEY)).with_landmark(true),
                     |panel| {
@@ -116,7 +113,6 @@ impl Application for EditorPieDemoApp {
                     },
                 );
 
-                // 右侧 PIE 视口节点：通过 ViewportPassthroughScope 挂载局部输入直通域。
                 passthrough.mount_view_scope(root, |vp| {
                     vp.container(
                         VIEWPORT_CONTAINER_KEY,
@@ -173,7 +169,6 @@ fn viewport_passthrough_scope_coordinates_with_viewport_input_arbiter() {
     let mut arbiter = ViewportInputArbiter::new();
     let mut scope = ViewportPassthroughScope::from_viewport_id(viewport_id);
 
-    // 默认未进入 PIE：即使指针命中视口，直通域标记也不应激活。
     assert!(!scope.is_enabled());
     assert!(!scope.focus_scope().input_passthrough);
     let hit = arbiter.route_pointer(
@@ -186,7 +181,6 @@ fn viewport_passthrough_scope_coordinates_with_viewport_input_arbiter() {
     assert_eq!(hit, ViewportPointerOutcome::DeliveredToViewport);
     assert!(!scope.sync_from_pointer_outcome(ViewportPointerAction::Press, hit));
 
-    // 进入 PIE：启用局部直通域标记，视口内点击激活 BareSurface 直通。
     scope.set_enabled(true);
     assert!(scope.focus_scope().input_passthrough);
     let press_in_vp = arbiter.route_pointer(
@@ -210,7 +204,6 @@ fn viewport_passthrough_scope_coordinates_with_viewport_input_arbiter() {
     );
     assert!(scope.sync_from_pointer_outcome(ViewportPointerAction::Release, release_in_vp));
 
-    // 点击遮挡覆盖层（如编辑器工具栏按钮）：视口失焦且直通退让。
     let press_overlay = arbiter.route_pointer(
         Vec2::new(300.0, 36.0),
         ViewportPointerAction::Press,
@@ -226,7 +219,6 @@ fn viewport_passthrough_scope_coordinates_with_viewport_input_arbiter() {
     assert!(!scope.is_viewport_focused());
     assert!(!scope.is_pointer_in_viewport());
 
-    // 释放覆盖层按下锁定。
     let _ = arbiter.route_pointer(
         Vec2::new(300.0, 36.0),
         ViewportPointerAction::Release,
@@ -235,7 +227,6 @@ fn viewport_passthrough_scope_coordinates_with_viewport_input_arbiter() {
         &overlays,
     );
 
-    // 滚轮落入视口激活直通，移出视口立即恢复桌面态。
     let wheel_in = arbiter.route_wheel(Vec2::new(600.0, 300.0), viewport_rect, &desc, &overlays);
     assert_eq!(
         wheel_in,
@@ -247,7 +238,6 @@ fn viewport_passthrough_scope_coordinates_with_viewport_input_arbiter() {
     assert_eq!(wheel_out, ViewportWheelOutcome::Ignored);
     assert!(!scope.sync_from_wheel_outcome(wheel_out));
 
-    // 退出 PIE：重置状态并清零所有瞬态焦点与指针标志。
     scope.reset_pie_state();
     assert!(!scope.is_enabled());
     assert!(!scope.is_passthrough_active());
@@ -283,7 +273,6 @@ fn desktop_app_pie_viewport_passthrough_isolates_gameplay_and_restores_editor_pa
         ..Modifiers::default()
     };
 
-    // 1. 进入 PIE 前（编辑态）：视口区域尚未启用直通，整窗保持 DesktopApp 能力。
     assert_eq!(*rt.host_capabilities(), desktop_caps);
     click_at(&mut rt, vp_text_rect.center(), PointerButton::Right);
     assert!(
@@ -293,7 +282,6 @@ fn desktop_app_pie_viewport_passthrough_isolates_gameplay_and_restores_editor_pa
     let _ = rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.016);
 
-    // 2. 进入 PIE：仅切换视口节点的局部输入直通域标记，不修改整窗 HostCapabilities。
     if let Some(scope) = rt.state_mut().passthrough.as_mut() {
         scope.set_enabled(true);
     }
@@ -305,7 +293,6 @@ fn desktop_app_pie_viewport_passthrough_isolates_gameplay_and_restores_editor_pa
         "Entering PIE must never mutate window-level DesktopApp HostCapabilities"
     );
 
-    // 2a. 焦点与指针落入 PIE 视口：自动套用 BareSurface 输入放行规则。
     click_at(&mut rt, vp_text_rect.center(), PointerButton::Left);
     assert!(rt.context().focused_raw().is_none());
 
@@ -315,7 +302,6 @@ fn desktop_app_pie_viewport_passthrough_isolates_gameplay_and_restores_editor_pa
         "PIE viewport plain HUD text must block desktop right-click copy fallback"
     );
 
-    // 视口内显式可编辑输入控件与可选文本保留编辑/复制右键菜单。
     click_at(&mut rt, vp_input_rect.center(), PointerButton::Right);
     assert!(
         rt.builtin_text_context_menu_item_rect(3).is_some(),
@@ -332,7 +318,6 @@ fn desktop_app_pie_viewport_passthrough_isolates_gameplay_and_restores_editor_pa
     let _ = rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.016);
 
-    // 视口内 Ctrl+滚轮不缩放 UI，直接透传给游戏。
     click_at(&mut rt, vp_text_rect.center(), PointerButton::Left);
     rt.set_modifiers(ctrl);
     let wheels_before = rt.state().received_wheels;
@@ -345,7 +330,6 @@ fn desktop_app_pie_viewport_passthrough_isolates_gameplay_and_restores_editor_pa
     assert_eq!(rt.state().received_wheels, wheels_before + 1);
     rt.set_modifiers(Modifiers::default());
 
-    // 视口内桌面快捷键（Ctrl+Shift+P / Ctrl+= / F6 / Tab）全部透传给游戏。
     rt.state_mut().received_commands.clear();
     rt.state_mut().received_keys.clear();
     for (key, mods) in [
@@ -363,7 +347,6 @@ fn desktop_app_pie_viewport_passthrough_isolates_gameplay_and_restores_editor_pa
     assert!(rt.state().received_commands.is_empty());
     assert_eq!(rt.state().received_keys.len(), 4);
 
-    // 2b. PIE 仍在运行，焦点与指针离开视口回到外围编辑器面板：桌面交互立即无损恢复。
     click_at(&mut rt, panel_text_rect.center(), PointerButton::Right);
     assert!(
         rt.builtin_text_context_menu_item_rect(0).is_some(),
@@ -398,7 +381,6 @@ fn desktop_app_pie_viewport_passthrough_isolates_gameplay_and_restores_editor_pa
             .contains(&CommandId::new(builtin_commands::VIEW_ZOOM_IN))
     );
 
-    // 3. 退出 PIE：关闭视口局部直通域，整窗 HostCapabilities 保持 DesktopApp 不变。
     if let Some(scope) = rt.state_mut().passthrough.as_mut() {
         scope.reset_pie_state();
     }

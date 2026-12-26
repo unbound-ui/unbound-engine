@@ -1,9 +1,3 @@
-//! 统一资产服务 [`AssetServer`] 与核心引擎插件 [`AssetsPlugin`]。
-//!
-//! 对上层提供完全一致的 `AssetServer` / `Handle<T>` 接口，底层无缝切换
-//! [`crate::vfs::DevFsSource`] 与 [`crate::vfs::ShipVfsSource`]，并内置热重载防抖、
-//! `50/100/200ms` 半写退避重试、`BLAKE3` 空保存跳过与坏资产保旧机制。
-
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -98,7 +92,6 @@ impl<T: Asset> AnyAssetStorage for AssetStorage<T> {
     }
 }
 
-/// 统一双模资产服务器（Dev 直读热重载与 Ship VFS 共用同一套 API）。
 pub struct AssetServer {
     source: Box<dyn AssetSource>,
     storages: BTreeMap<TypeId, Box<dyn AnyAssetStorage>>,
@@ -124,7 +117,6 @@ impl std::fmt::Debug for AssetServer {
 }
 
 impl AssetServer {
-    /// 以指定底层 [`AssetSource`] 创建服务器，并预注册全部内置纯 CPU 加载器。
     #[must_use]
     pub fn with_source(source: Box<dyn AssetSource>) -> Self {
         let validation_mode = match source.mode() {
@@ -146,7 +138,6 @@ impl AssetServer {
         server
     }
 
-    /// 打开开发模式源目录并构造 [`AssetServer`]。
     pub fn from_dev_dir(
         root: impl AsRef<Path>,
         scan_options: ScanOptions,
@@ -155,13 +146,11 @@ impl AssetServer {
         Ok(Self::with_source(Box::new(source)))
     }
 
-    /// 打开离线 Cook `.ubpk` 文件并构造发布模式只读 [`AssetServer`]。
     pub fn from_ship_pack_file(pak_path: impl AsRef<Path>) -> Result<Self, AssetError> {
         let source = ShipVfsSource::from_file(pak_path)?;
         Ok(Self::with_source(Box::new(source)))
     }
 
-    /// 从内存 `.ubpk` 字节流构造发布模式只读 [`AssetServer`]。
     pub fn from_ship_pack_bytes(bytes: Vec<u8>) -> Result<Self, AssetError> {
         let source = ShipVfsSource::from_bytes(bytes)?;
         Ok(Self::with_source(Box::new(source)))
@@ -179,64 +168,53 @@ impl AssetServer {
         self.register_loader(SceneAssetLoader);
     }
 
-    /// 注册或覆盖特定资产类型的 [`AssetLoader`]。
     pub fn register_loader<T: Asset, L: AssetLoader<T> + 'static>(&mut self, loader: L) {
         let boxed: Box<dyn AssetLoader<T>> = Box::new(loader);
         self.loaders.insert(TypeId::of::<T>(), Box::new(boxed));
     }
 
-    /// 设置热重载防抖窗口时长（毫秒），保留当前半写重试退避配置。
     pub fn set_reload_debounce_ms(&mut self, debounce_ms: u64) {
         self.reload_queue.set_debounce_ms(debounce_ms);
     }
 
-    /// 设置热重载半写退避重试间隔序列（毫秒），默认 `[50, 100, 200]`。
     pub fn set_reload_retry_backoff_ms(&mut self, backoff_ms: Vec<u64>) {
         self.reload_queue.set_retry_backoff_ms(backoff_ms);
     }
 
-    /// 返回当前运行模式（`Dev` 或 `Ship`）。
     #[must_use]
     pub fn mode(&self) -> PipelineMode {
         self.source.mode()
     }
 
-    /// 返回只读内存资产索引。
     #[must_use]
     pub fn index(&self) -> &AssetIndex {
         self.source.index()
     }
 
-    /// 返回当前校验严格度模式。
     #[must_use]
     pub const fn validation_mode(&self) -> ValidationMode {
         self.validation_mode
     }
 
-    /// 返回当前待处理热重载队列（含防抖与退避重试）总条目数。
     #[must_use]
     pub fn pending_reload_count(&self) -> usize {
         self.reload_queue.pending_len()
     }
 
-    /// 返回当前处于半写退避重试等待中的路径数。
     #[must_use]
     pub fn pending_retry_count(&self) -> usize {
         self.reload_queue.pending_retry_len()
     }
 
-    /// Returns the read-only asset dependency graph and reverse invalidation index.
     #[must_use]
     pub fn dependency_graph(&self) -> &AssetDependencyGraph {
         &self.dependency_graph
     }
 
-    /// Returns a mutable reference to the asset dependency graph.
     pub fn dependency_graph_mut(&mut self) -> &mut AssetDependencyGraph {
         &mut self.dependency_graph
     }
 
-    /// Rebuilds the deterministic dependency graph from all indexed `Scene` and `Prefab` assets.
     pub fn rebuild_dependency_graph(&mut self) -> Result<&AssetDependencyGraph, AssetError> {
         let mut graph = AssetDependencyGraph::new();
         let records: Vec<_> = self.source.index().iter().cloned().collect();
@@ -268,17 +246,14 @@ impl AssetServer {
         Ok(&self.dependency_graph)
     }
 
-    /// 通过稳定 [`AssetUid`] 加载资产（推荐用于运行时零路径硬编码）。
     pub fn load_by_uid<T: Asset>(&mut self, uid: AssetUid) -> Result<Handle<T>, AssetError> {
         self.load(&AssetRef::by_uid(uid))
     }
 
-    /// 通过规范化相对路径加载资产。
     pub fn load_by_path<T: Asset>(&mut self, path: &str) -> Result<Handle<T>, AssetError> {
         self.load(&AssetRef::by_path(path))
     }
 
-    /// 通过 [`AssetRef`]（`AssetUid` 优先 + 原路径兜底）加载或复用已缓存的资产。
     pub fn load<T: Asset>(&mut self, reference: &AssetRef) -> Result<Handle<T>, AssetError> {
         let record = self.source.index().resolve(reference)?.clone();
         let type_id = TypeId::of::<T>();
@@ -314,9 +289,6 @@ impl AssetServer {
         }
     }
 
-    /// 加载资产；失败时不 panic，返回内置占位资产对应的有效 [`Handle<T>`] 与结构化错误。
-    ///
-    /// 适用于开发态零崩溃降级：上层仍可通过返回句柄读取只读占位数据，并在后续修复保存后无缝热重载。
     pub fn load_or_fallback<T: FallbackAsset>(
         &mut self,
         reference: &AssetRef,
@@ -347,26 +319,22 @@ impl AssetServer {
         }
     }
 
-    /// 通过代际 [`Handle<T>`] 获取只读资产引用（若已卸载或代际不匹配则返回 `None`）。
     #[must_use]
     pub fn get<T: Asset>(&self, handle: Handle<T>) -> Option<&T> {
         self.storage_ref::<T>()?.get(handle)
     }
 
-    /// 查询句柄当前对应的加载状态机。
     #[must_use]
     pub fn load_state<T: Asset>(&self, handle: Handle<T>) -> LoadState {
         self.storage_ref::<T>()
             .map_or(LoadState::Unloaded, |storage| storage.state(handle))
     }
 
-    /// 查询句柄当前生效的单调递增版本号（未加载或已卸载时返回 `None`）。
     #[must_use]
     pub fn asset_version<T: Asset>(&self, handle: Handle<T>) -> Option<u64> {
         self.storage_ref::<T>()?.version(handle)
     }
 
-    /// 卸载指定资产并递增代际号，使所有既有 [`Handle<T>`] 立即失效。
     pub fn unload<T: Asset>(&mut self, handle: Handle<T>) -> bool {
         let Some(storage) = self.storage_mut_existing::<T>() else {
             return false;
@@ -374,14 +342,12 @@ impl AssetServer {
         storage.unload(handle)
     }
 
-    /// 手动向防抖队列注入一条路径变更通知（适合外部文件监视器或确定性测试驱动）。
     pub fn notify_path_changed(&mut self, path: &str, now_ms: u64) {
         if self.source.mode() == PipelineMode::Dev {
             self.reload_queue.enqueue(path, now_ms);
         }
     }
 
-    /// 在 Dev 模式下扫描源目录变更（通过 `BLAKE3` 跳过空保存），并将变更路径推入防抖队列。
     pub fn poll_dev_changes(&mut self, now_ms: u64) -> Result<Vec<String>, AssetError> {
         if self.source.mode() != PipelineMode::Dev {
             return Ok(Vec::new());
@@ -393,12 +359,6 @@ impl AssetServer {
         Ok(changed)
     }
 
-    /// 执行到期防抖与退避重试路径的原子热重载，并可选向 [`EventRegistry`] 广播事件。
-    ///
-    /// - 字节 `BLAKE3` 未变化时跳过，不递增版本号；
-    /// - 解析或读取失败时按逻辑时钟阶梯退避（默认 `50/100/200ms`）调度重试，重试期间保留旧有效资产；
-    /// - 解析成功时原子替换资产并递增版本号、发送 [`AssetReloaded`]；
-    /// - 重试耗尽仍失败时**保留旧有效资产且不递增版本号**，发送 [`AssetReloadFailed`]。
     pub fn process_reloads(
         &mut self,
         now_ms: u64,
@@ -499,30 +459,24 @@ impl AssetServer {
         report
     }
 
-    /// 清空全部尚未处理的防抖与退避重试热重载队列（供 PIE 退出清理）。
     pub fn clear_pending_reloads(&mut self) {
         self.reload_queue.clear();
     }
 
-    /// Returns the read-only deterministic asset streaming scheduler.
     #[must_use]
     pub fn streaming_scheduler(&self) -> &AssetStreamingScheduler {
         &self.streaming_scheduler
     }
 
-    /// Returns a mutable reference to the deterministic asset streaming scheduler.
     pub fn streaming_scheduler_mut(&mut self) -> &mut AssetStreamingScheduler {
         &mut self.streaming_scheduler
     }
 
-    /// Resets transient PIE runtime state (pending hot-reload queue and streaming scheduler)
-    /// with zero residual state across PIE enter/exit cycles.
     pub fn reset_for_pie(&mut self) {
         self.reload_queue.clear();
         self.streaming_scheduler.reset_for_pie();
     }
 
-    /// 加载并展开指定 `.scene.ron` 及其全部嵌套 `.prefab.ron`（应用稀疏覆写）。
     pub fn load_and_resolve_scene(
         &mut self,
         scene_ref: &AssetRef,
@@ -598,9 +552,6 @@ impl PrefabResolver for AssetServer {
     }
 }
 
-/// 面向 [`EngineApp`] 的资产子系统集成插件。
-///
-/// 负责向主循环事件注册表注册 [`AssetReloaded`] 与 [`AssetReloadFailed`] 双缓冲通道。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AssetsPlugin;
 

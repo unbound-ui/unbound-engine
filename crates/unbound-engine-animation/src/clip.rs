@@ -1,5 +1,3 @@
-//! 动画剪辑、关键帧轨道采样（`STEP` / `LINEAR` / `CUBICSPLINE`）与确定性事件扫描。
-
 use std::collections::BTreeMap;
 
 use glam::{Quat, Vec3, Vec4};
@@ -7,54 +5,36 @@ use glam::{Quat, Vec3, Vec4};
 use crate::error::AnimationError;
 use crate::skeleton::{JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc};
 
-/// glTF 2.0 动画采样插值模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Interpolation {
-    /// 阶跃插值：保持前一关键帧值直至下一关键帧。
     Step,
-    /// 线性插值：平移/缩放线性插值，旋转强制最短弧四元数球面插值。
     Linear,
-    /// 三次埃尔米特样条插值：入/出切线严格乘以区段时长 `dt`。
     CubicSpline,
 }
 
-/// `Vec3` 关键帧三次样条三元组（入切线、值、出切线）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CubicVec3Keyframe {
-    /// 入切线 $a_k$。
     pub in_tangent: Vec3,
-    /// 关键帧值 $v_k$。
     pub value: Vec3,
-    /// 出切线 $b_k$。
     pub out_tangent: Vec3,
 }
 
-/// `Quat` 关键帧三次样条三元组（以 `Vec4` 存放原始四元数分量与切线）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CubicQuatKeyframe {
-    /// 入切线 $a_k$（xyzw）。
     pub in_tangent: Vec4,
-    /// 关键帧值 $v_k$（xyzw）。
     pub value: Vec4,
-    /// 出切线 $b_k$（xyzw）。
     pub out_tangent: Vec4,
 }
 
-/// `Vec3` 关键帧轨道（用于平移或缩放）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Vec3Track {
-    /// 升序时间戳数组（秒）。
     times: Vec<f32>,
-    /// 插值模式。
     interpolation: Interpolation,
-    /// `Step`/`Linear` 值数组（`CubicSpline` 时为空）。
     values: Vec<Vec3>,
-    /// `CubicSpline` 三元组数组（非 `CubicSpline` 时为空）。
     cubic: Vec<CubicVec3Keyframe>,
 }
 
 impl Vec3Track {
-    /// 构造 `Step` 或 `Linear` 模式的 `Vec3` 轨道。
     pub fn new_linear_or_step(
         times: Vec<f32>,
         values: Vec<Vec3>,
@@ -78,7 +58,6 @@ impl Vec3Track {
         })
     }
 
-    /// 构造 `CubicSpline` 模式的 `Vec3` 轨道。
     pub fn new_cubic_spline(
         times: Vec<f32>,
         cubic: Vec<CubicVec3Keyframe>,
@@ -96,19 +75,16 @@ impl Vec3Track {
         })
     }
 
-    /// 返回轨道插值模式。
     #[must_use]
     pub const fn interpolation(&self) -> Interpolation {
         self.interpolation
     }
 
-    /// 返回轨道最大时间戳。
     #[must_use]
     pub fn max_time(&self) -> f32 {
         self.times.last().copied().unwrap_or(0.0)
     }
 
-    /// 在指定时间 `time` 采样 `Vec3` 值。
     #[must_use]
     pub fn sample(&self, time: f32) -> Vec3 {
         let len = self.times.len();
@@ -134,7 +110,6 @@ impl Vec3Track {
             Interpolation::Step => self.values[idx],
             Interpolation::Linear => self.values[idx].lerp(self.values[idx + 1], s),
             Interpolation::CubicSpline => {
-                // 封死经典坑三：CUBICSPLINE 的入/出切线必须严格乘以区段时长 dt。
                 let k0 = self.cubic[idx];
                 let k1 = self.cubic[idx + 1];
                 hermite_vec3(k0.value, k0.out_tangent, k1.value, k1.in_tangent, dt, s)
@@ -143,21 +118,15 @@ impl Vec3Track {
     }
 }
 
-/// `Quat` 关键帧轨道（用于旋转）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuatTrack {
-    /// 升序时间戳数组（秒）。
     times: Vec<f32>,
-    /// 插值模式。
     interpolation: Interpolation,
-    /// `Step`/`Linear` 单位四元数数组。
     values: Vec<Quat>,
-    /// `CubicSpline` 三元组数组。
     cubic: Vec<CubicQuatKeyframe>,
 }
 
 impl QuatTrack {
-    /// 构造 `Step` 或 `Linear` 模式的 `Quat` 轨道。
     pub fn new_linear_or_step(
         times: Vec<f32>,
         values: Vec<Quat>,
@@ -182,7 +151,6 @@ impl QuatTrack {
         })
     }
 
-    /// 构造 `CubicSpline` 模式的 `Quat` 轨道。
     pub fn new_cubic_spline(
         times: Vec<f32>,
         cubic: Vec<CubicQuatKeyframe>,
@@ -200,19 +168,16 @@ impl QuatTrack {
         })
     }
 
-    /// 返回轨道插值模式。
     #[must_use]
     pub const fn interpolation(&self) -> Interpolation {
         self.interpolation
     }
 
-    /// 返回轨道最大时间戳。
     #[must_use]
     pub fn max_time(&self) -> f32 {
         self.times.last().copied().unwrap_or(0.0)
     }
 
-    /// 在指定时间 `time` 采样单位四元数。
     #[must_use]
     pub fn sample(&self, time: f32) -> Quat {
         let len = self.times.len();
@@ -242,10 +207,8 @@ impl QuatTrack {
         let (idx, dt, s) = find_segment(&self.times, time);
         match self.interpolation {
             Interpolation::Step => normalize_quat_safe(self.values[idx]),
-            // 封死经典坑二：四元数线性插值强制最短弧取反并归一化。
             Interpolation::Linear => slerp_shortest_arc(self.values[idx], self.values[idx + 1], s),
             Interpolation::CubicSpline => {
-                // 封死经典坑三与坑二：切线严格乘以 dt，并对结果四元数做安全归一化。
                 let k0 = self.cubic[idx];
                 let k1 = self.cubic[idx + 1];
                 let v = hermite_vec4(k0.value, k0.out_tangent, k1.value, k1.in_tangent, dt, s);
@@ -255,21 +218,15 @@ impl QuatTrack {
     }
 }
 
-/// 单个关节的动画通道集合（缺失的子通道在采样时自动回退至骨骼默认 TRS）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct JointChannel {
-    /// 目标关节索引。
     pub joint_index: usize,
-    /// 可选平移轨道。
     pub translation: Option<Vec3Track>,
-    /// 可选旋转轨道。
     pub rotation: Option<QuatTrack>,
-    /// 可选缩放轨道。
     pub scale: Option<Vec3Track>,
 }
 
 impl JointChannel {
-    /// 创建空关节通道。
     #[must_use]
     pub const fn new(joint_index: usize) -> Self {
         Self {
@@ -280,7 +237,6 @@ impl JointChannel {
         }
     }
 
-    /// 返回该关节通道的最大时间戳。
     #[must_use]
     pub fn max_time(&self) -> f32 {
         let mut max_t = 0.0_f32;
@@ -297,17 +253,13 @@ impl JointChannel {
     }
 }
 
-/// 动画事件标记（按时间戳排序，在 `FixedUpdate` 半开区间 `[prev_t, cur_t)` 确定性扫描）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationEventMarker {
-    /// 事件触发时间戳（秒）。
     pub time: f32,
-    /// 英文事件标识符（如 `"footstep_left"`、`"attack_hit"`）。
     pub event_id: String,
 }
 
 impl AnimationEventMarker {
-    /// 构造动画事件标记。
     #[must_use]
     pub fn new(time: f32, event_id: impl Into<String>) -> Self {
         let sanitized_time = if time.is_finite() { time.max(0.0) } else { 0.0 };
@@ -318,21 +270,15 @@ impl AnimationEventMarker {
     }
 }
 
-/// 动画剪辑资产，包含确定性通道映射与有序事件轨。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationClip {
-    /// 剪辑名称。
     pub name: String,
-    /// 剪辑总时长（秒）。
     pub duration: f32,
-    /// 关节索引到通道的确定性映射（严禁使用 `HashMap`）。
     pub channels: BTreeMap<usize, JointChannel>,
-    /// 按时间升序排列的动画事件标记。
     pub events: Vec<AnimationEventMarker>,
 }
 
 impl AnimationClip {
-    /// 创建新动画剪辑。
     pub fn new(
         name: impl Into<String>,
         duration: f32,
@@ -349,7 +295,6 @@ impl AnimationClip {
         })
     }
 
-    /// 添加动画事件标记并保持时间确定性升序。
     pub fn add_event(&mut self, marker: AnimationEventMarker) {
         self.events.push(marker);
         self.events.sort_by(|a, b| {
@@ -359,7 +304,6 @@ impl AnimationClip {
         });
     }
 
-    /// 将播放时间归一化到 `[0.0, duration]`（循环模式回绕，非循环模式钳制）。
     #[must_use]
     pub fn normalize_time(&self, time: f32, looping: bool) -> f32 {
         if self.duration <= 0.0 || !time.is_finite() {
@@ -372,8 +316,6 @@ impl AnimationClip {
         }
     }
 
-    /// 按钳制时间 `time ∈ [0.0, duration]` 采样单个关节局部 TRS（不执行循环回绕，
-    /// 供 Root Motion 跨越末帧 `duration` 时准确读取末帧位姿）。
     #[must_use]
     pub fn sample_joint_clamped(
         &self,
@@ -403,10 +345,6 @@ impl AnimationClip {
         target
     }
 
-    /// 采样整个骨骼的局部姿态。
-    ///
-    /// 封死经典坑四：所有未提供轨道的关节及其缺失的 T/R/S 分量均严格回退至
-    /// `Skeleton` 节点的默认 TRS，绝不回退为单位矩阵。
     #[must_use]
     pub fn sample(&self, skeleton: &Skeleton, time: f32, looping: bool) -> Vec<JointTransform> {
         let sample_t = self.normalize_time(time, looping);
@@ -429,10 +367,6 @@ impl AnimationClip {
         poses
     }
 
-    /// 在半开区间 `[prev_time, cur_time)` 内确定性收集触发的动画事件。
-    ///
-    /// 若处于循环模式且发生回绕（`cur_time < prev_time`），拆分为
-    /// `[prev_time, duration)` 与 `[0.0, cur_time)` 两段扫描，确保 0 点与末帧事件不重不漏。
     #[must_use]
     pub fn collect_events(
         &self,
@@ -470,11 +404,6 @@ impl AnimationClip {
         fired
     }
 
-    /// Deterministically collects animation events fired while advancing by positive `step`
-    /// from `prev_time` to `cur_time` over half-open intervals `[prev_time, cur_time)`.
-    ///
-    /// For looping clips, handles both single-boundary wraps and large steps spanning one
-    /// or more full clip cycles without dropping or duplicating boundary markers.
     #[must_use]
     pub fn collect_events_for_step(
         &self,
@@ -530,7 +459,6 @@ impl AnimationClip {
     }
 }
 
-/// 二分定位时间所在区间，返回 `(start_idx, dt, normalized_s)`。
 fn find_segment(times: &[f32], time: f32) -> (usize, f32, f32) {
     let next_idx = times.partition_point(|&t| t <= time);
     let idx = next_idx
@@ -546,7 +474,6 @@ fn find_segment(times: &[f32], time: f32) -> (usize, f32, f32) {
     (idx, dt, s)
 }
 
-/// glTF 2.0 规范三次埃尔米特样条公式（`Vec3` 版本，切线乘 `dt`）。
 fn hermite_vec3(v0: Vec3, out_tangent: Vec3, v1: Vec3, in_tangent: Vec3, dt: f32, s: f32) -> Vec3 {
     let s2 = s * s;
     let s3 = s2 * s;
@@ -557,7 +484,6 @@ fn hermite_vec3(v0: Vec3, out_tangent: Vec3, v1: Vec3, in_tangent: Vec3, dt: f32
     v0 * h00 + out_tangent * (dt * h10) + v1 * h01 + in_tangent * (dt * h11)
 }
 
-/// glTF 2.0 规范三次埃尔米特样条公式（`Vec4` 版本，切线乘 `dt`）。
 fn hermite_vec4(v0: Vec4, out_tangent: Vec4, v1: Vec4, in_tangent: Vec4, dt: f32, s: f32) -> Vec4 {
     let s2 = s * s;
     let s3 = s2 * s;
@@ -583,7 +509,6 @@ mod tests {
 
     #[test]
     fn pitfall_cubic_spline_scales_tangents_by_dt() {
-        // 使用非单位区段时长 dt = 2.5，验证中点 s = 0.5 严格包含 dt * tangent 项。
         let dt = 2.5_f32;
         let v0 = Vec3::new(0.0, 0.0, 0.0);
         let b0 = Vec3::new(0.0, 4.0, 0.0);
@@ -609,9 +534,6 @@ mod tests {
             Err(err) => panic!("expected valid cubic spline track: {err}"),
         };
 
-        // s = 0.5 时：h00=0.5, h01=0.5, h10=0.125, h11=-0.125。
-        // y = 0 + 4.0 * (2.5 * 0.125) + 0 + (-4.0) * (2.5 * -0.125) = 1.25 + 1.25 = 2.5。
-        // 若漏乘 dt，错误值将是 1.0 而非 2.5。
         let mid = track.sample(dt * 0.5);
         assert!((mid.x - 5.0).abs() < 1e-5);
         assert!((mid.y - 2.5).abs() < 1e-5);
@@ -631,7 +553,6 @@ mod tests {
                 Err(err) => panic!("expected valid skeleton: {err}"),
             };
 
-        // 仅提供平移轨道，缺失旋转与缩放轨道。
         let t_track = match Vec3Track::new_linear_or_step(
             vec![0.0, 1.0],
             vec![Vec3::new(10.0, 0.0, 0.0), Vec3::new(20.0, 0.0, 0.0)],
@@ -652,7 +573,6 @@ mod tests {
 
         let sampled = clip.sample(&skeleton, 0.5, false);
         assert!((sampled[0].translation - Vec3::new(15.0, 0.0, 0.0)).length() < 1e-5);
-        // 缺失的旋转与缩放必须严格回退至节点默认 TRS，绝非单位旋转/单位缩放。
         assert!((sampled[0].rotation.dot(default_trs.rotation).abs() - 1.0).abs() < 1e-5);
         assert!((sampled[0].scale - default_trs.scale).length() < 1e-5);
     }
@@ -684,7 +604,6 @@ mod tests {
         clip.add_event(AnimationEventMarker::new(0.5, "mid"));
         clip.add_event(AnimationEventMarker::new(0.99, "end"));
 
-        // 使用二进制精确步长 0.125s（每周期 8 步，10 周期共 80 步）避免 f32 累计超界误入第 11 周期。
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut prev = 0.0_f32;
         let dt = 0.125_f32;

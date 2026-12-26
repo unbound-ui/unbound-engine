@@ -1,5 +1,3 @@
-//! Frame-rate-independent `PendingInputQueue`, integer-tick `ActionBuffer`, and `InputSource`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use unbound_engine_core::{Blake3Hasher, DeterministicHasher, Vec2};
@@ -11,7 +9,6 @@ use crate::types::{
     apply_radial_deadzone_and_normalize, canonical_f32,
 };
 
-/// Raw hardware or OS input event appended by the host / `Update` layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RawInputEvent {
     Key {
@@ -41,19 +38,11 @@ pub enum RawInputEvent {
         axis: GamepadAxis,
         value: f32,
     },
-    /// Host window focus transition. When `focused == false`, the queue deterministically
-    /// synthesizes release edges for all currently held keys, mouse buttons, and gamepad buttons,
-    /// releases any swallow locks on those bindings, and zeroes analog axes to prevent sticky
-    /// inputs across alt-tab or OS focus loss.
     WindowFocusChanged {
         focused: bool,
     },
 }
 
-/// Append-only input queue drained exclusively on the first `FixedUpdate` tick of each frame.
-///
-/// Prevents both dropped taps (fast press+release within one frame) and duplicated edges
-/// (multiple catch-up `FixedUpdate` ticks within a slow render frame).
 #[derive(Debug, Clone, Default)]
 pub struct PendingInputQueue {
     pending: Vec<RawInputEvent>,
@@ -67,64 +56,53 @@ pub struct PendingInputQueue {
 }
 
 impl PendingInputQueue {
-    /// Creates an empty queue.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Appends a single raw input event (never overwrites queued events).
     pub fn push(&mut self, event: RawInputEvent) {
         self.pending.push(event);
     }
 
-    /// Appends a window focus-loss event that synthesizes release edges for all held inputs.
     pub fn push_focus_lost(&mut self) {
         self.pending
             .push(RawInputEvent::WindowFocusChanged { focused: false });
     }
 
-    /// Appends a window focus-gained event.
     pub fn push_focus_gained(&mut self) {
         self.pending
             .push(RawInputEvent::WindowFocusChanged { focused: true });
     }
 
-    /// Appends a batch of raw input events in order.
     pub fn extend<I: IntoIterator<Item = RawInputEvent>>(&mut self, events: I) {
         self.pending.extend(events);
     }
 
-    /// Returns the number of unconsumed raw events waiting in the queue.
     #[must_use]
     pub fn pending_queue_len(&self) -> usize {
         self.pending.len()
     }
 
-    /// Returns the accumulated mouse delta from the most recent consumed frame.
     #[must_use]
     pub fn mouse_delta(&self) -> Vec2 {
         self.mouse_delta_accum
     }
 
-    /// Returns the currently active input source modality.
     #[must_use]
     pub const fn active_source(&self) -> InputSourceKind {
         self.active_source
     }
 
-    /// Restores the active input source modality (used on PIE snapshot restore).
     pub fn set_active_source(&mut self, source: InputSourceKind) {
         self.active_source = source;
     }
 
-    /// 返回最近一次消费 Tick 是否处理了窗口失焦事件（供无障碍 Hold-to-Toggle 联动）。
     #[must_use]
     pub const fn last_tick_lost_focus(&self) -> bool {
         self.last_tick_lost_focus
     }
 
-    /// Clears all pending events, held states, and analog axes (used on PIE exit/reset).
     pub fn reset_pie_state(&mut self) {
         self.pending.clear();
         self.held_keys.clear();
@@ -136,7 +114,6 @@ impl PendingInputQueue {
         self.last_tick_lost_focus = false;
     }
 
-    /// Consumes pending events (if `is_first_fixed_tick_in_frame`) and evaluates `ActionSnapshot`.
     pub fn consume_for_tick(
         &mut self,
         tick: u64,
@@ -415,7 +392,6 @@ impl PendingInputQueue {
         }
     }
 
-    /// Computes a deterministic hash of the queue and held physical states.
     #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -487,7 +463,6 @@ impl PendingInputQueue {
         hasher.finish()
     }
 
-    /// Feeds the queue and held physical states into a `Blake3Hasher`.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.pending.len() as u64);
         for ev in &self.pending {
@@ -557,20 +532,17 @@ impl PendingInputQueue {
     }
 }
 
-/// Integer-tick indexed input buffer for responsive action-game mechanics (e.g. jump/attack buffer).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionBuffer {
     buffered_press_ticks: BTreeMap<ActionId, u64>,
 }
 
 impl ActionBuffer {
-    /// Creates an empty action buffer.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Records every `just_pressed` digital action in `snapshot` at `snapshot.tick`.
     pub fn record_snapshot(&mut self, snapshot: &ActionSnapshot) {
         for (action, value) in &snapshot.actions {
             if let ActionValue::Digital(d) = value
@@ -581,12 +553,10 @@ impl ActionBuffer {
         }
     }
 
-    /// Explicitly records a press of `action` at integer `tick`.
     pub fn record_press(&mut self, action: ActionId, tick: u64) {
         self.buffered_press_ticks.insert(action, tick);
     }
 
-    /// Returns `true` if `action` was pressed within `[current_tick - window_ticks, current_tick]`.
     #[must_use]
     pub fn is_buffered(&self, action: ActionId, current_tick: u64, window_ticks: u64) -> bool {
         self.buffered_press_ticks
@@ -594,10 +564,6 @@ impl ActionBuffer {
             .is_some_and(|&t| current_tick >= t && current_tick.saturating_sub(t) <= window_ticks)
     }
 
-    /// Consumes a buffered press if it is within `window_ticks` of `current_tick`.
-    ///
-    /// Expired entries are pruned automatically; returns `true` only when a valid buffered press
-    /// was consumed.
     pub fn consume(&mut self, action: ActionId, current_tick: u64, window_ticks: u64) -> bool {
         let Some(&recorded_tick) = self.buffered_press_ticks.get(&action) else {
             return false;
@@ -615,31 +581,26 @@ impl ActionBuffer {
         }
     }
 
-    /// Removes all buffered entries strictly older than `max_age_ticks`.
     pub fn prune_older_than(&mut self, current_tick: u64, max_age_ticks: u64) {
         self.buffered_press_ticks.retain(|_, &mut t| {
             current_tick < t || current_tick.saturating_sub(t) <= max_age_ticks
         });
     }
 
-    /// Clears all buffered actions (used on PIE exit/reset).
     pub fn clear(&mut self) {
         self.buffered_press_ticks.clear();
     }
 
-    /// Returns the number of currently buffered actions.
     #[must_use]
     pub fn len(&self) -> usize {
         self.buffered_press_ticks.len()
     }
 
-    /// Returns `true` if no actions are buffered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.buffered_press_ticks.is_empty()
     }
 
-    /// Computes a deterministic hash of the buffer state.
     #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -651,7 +612,6 @@ impl ActionBuffer {
         hasher.finish()
     }
 
-    /// Feeds the buffer state into a `Blake3Hasher`.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.buffered_press_ticks.len() as u64);
         for (action, tick) in &self.buffered_press_ticks {
@@ -661,15 +621,10 @@ impl ActionBuffer {
     }
 }
 
-/// Unified deterministic input source consumed by gameplay simulation on every fixed tick.
-///
-/// Implemented by live hardware queues, sparse `.replay` players, and scripted/AI injectors.
 pub trait InputSource: Send + Sync {
-    /// Samples the semantic `ActionSnapshot` for fixed simulation `tick`.
     fn sample_tick(&mut self, tick: u64) -> ActionSnapshot;
 }
 
-/// Live `InputSource` backed by `PendingInputQueue`, `ActionMap`, and `InputContextStack`.
 #[derive(Debug, Clone, Default)]
 pub struct LiveInputSource {
     pub queue: PendingInputQueue,
@@ -679,7 +634,6 @@ pub struct LiveInputSource {
 }
 
 impl LiveInputSource {
-    /// Creates a new live input source with the given `ActionMap` and `InputContextStack`.
     #[must_use]
     pub fn new(action_map: ActionMap, context_stack: InputContextStack) -> Self {
         Self {
@@ -690,12 +644,10 @@ impl LiveInputSource {
         }
     }
 
-    /// Marks the start of a new render frame so the next `sample_tick` drains pending edges.
     pub fn begin_frame(&mut self) {
         self.first_fixed_tick_pending = true;
     }
 
-    /// Appends a raw event to the underlying `PendingInputQueue`.
     pub fn push_raw(&mut self, event: RawInputEvent) {
         self.queue.push(event);
     }
@@ -710,7 +662,6 @@ impl InputSource for LiveInputSource {
     }
 }
 
-/// Deterministic scripted/AI `InputSource` for headless tests and automated agents.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptedInputSource {
     schedule: BTreeMap<u64, ActionSnapshot>,
@@ -718,13 +669,11 @@ pub struct ScriptedInputSource {
 }
 
 impl ScriptedInputSource {
-    /// Creates an empty scripted input source.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Registers an explicit snapshot to be emitted at `snapshot.tick`.
     pub fn insert_snapshot(&mut self, snapshot: ActionSnapshot) {
         self.schedule.insert(snapshot.tick, snapshot);
     }

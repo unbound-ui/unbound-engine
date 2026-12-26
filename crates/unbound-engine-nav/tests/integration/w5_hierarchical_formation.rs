@@ -1,12 +1,3 @@
-//! Wave-5 导航子系统集成压测与回归套件。
-//!
-//! 覆盖：
-//! - 大规模网格（96x96）动态障碍割裂与局部脏块刷新重连：连通性查询与完整 FlowField 寻路 100% 一致
-//! - 分层区域连通图双跑逐比特确定性与黄金哈希向后兼容
-//! - 楔形/方阵/圆形编队槽位无重叠、靠墙/障碍边界安全投影与连通分量隔离
-//! - NaN/±Inf/负间距/零人数/全阻塞网格等畸形输入全零 panic 清洗
-//! - 200 单位编队行军双跑逐比特确定性与 `PieParticipant` PIE 复位零残留
-
 use unbound_engine_core::PieParticipant;
 use unbound_engine_core::math::Vec2;
 use unbound_engine_core::spatial::{
@@ -65,7 +56,6 @@ fn large_grid_dynamic_obstacle_split_and_reconnect_matches_flow_field_100_percen
     ];
     assert_connectivity_matches_full_flow_field(&mut grid, &graph, q_goals[0]);
 
-    // 阶段 1：插入十字动态障碍墙，将 96x96 网格完全割裂为 4 个互不连通的象限。
     assert!(grid.apply_dynamic_obstacle_rect(GridCoord::new(47, 0), GridCoord::new(47, 95), true));
     let _ = graph
         .refresh_dirty_region(
@@ -95,17 +85,14 @@ fn large_grid_dynamic_obstacle_split_and_reconnect_matches_flow_field_100_percen
         .unwrap_or_else(|err| panic!("horizontal wall refresh failed: {err}"));
     assert_eq!(graph.component_count(), 4);
 
-    // 验证局部刷新后的缓存哈希与全新全量构建 100% 一致。
     let fresh_split = HierarchicalRegionGraph::from_grid(&grid, 16)
         .unwrap_or_else(|err| panic!("fresh split build failed: {err}"));
     assert_eq!(graph.deterministic_hash(), fresh_split.deterministic_hash());
 
-    // 针对 4 个象限分别执行完整 FlowField 寻路，逐格校验 9,216 格 100% 一致。
     for &goal in &q_goals {
         assert_connectivity_matches_full_flow_field(&mut grid, &graph, goal);
     }
 
-    // 阶段 2：逐一打开 1 格窄门，仅刷新局部单块并验证连通分量逐步合并为 3 -> 2 -> 1。
     let breaches = [
         (GridCoord::new(47, 20), 3_usize),
         (GridCoord::new(20, 47), 2_usize),
@@ -137,7 +124,6 @@ fn hierarchical_region_graph_dual_run_bit_exact_determinism() {
         let mut graph = HierarchicalRegionGraph::from_grid(&grid, 8)
             .unwrap_or_else(|err| panic!("failed to build graph: {err}"));
 
-        // 动态构造多道交错障碍与缺口。
         let ops = [
             (GridCoord::new(20, 0), GridCoord::new(20, 63), true),
             (GridCoord::new(40, 0), GridCoord::new(40, 63), true),
@@ -187,9 +173,7 @@ fn formation_patterns_non_overlapping_and_wall_safe_projection() {
     let mut grid = FlowFieldGrid::new(64, 64, Vec2::ZERO, 1.0)
         .unwrap_or_else(|err| panic!("failed to create grid: {err}"));
 
-    // 右侧构造完全封闭的隔离房间（x >= 50），验证编队投影绝不跨墙泄漏到不可达区域。
     grid.fill_rect_blocked(GridCoord::new(49, 0), GridCoord::new(49, 63), true);
-    // 在锚点附近构造 L 型障碍墙，迫使靠墙槽位发生安全投影与墙边留白。
     grid.fill_rect_blocked(GridCoord::new(40, 26), GridCoord::new(48, 28), true);
     grid.fill_rect_blocked(GridCoord::new(40, 36), GridCoord::new(48, 38), true);
 
@@ -200,7 +184,7 @@ fn formation_patterns_non_overlapping_and_wall_safe_projection() {
     let unit_radius = 0.35_f32;
     let min_sep = 2.0 * unit_radius;
     let wall_margin = unit_radius.min(grid.cell_size() * 0.45);
-    let anchor = Vec2::new(47.2, 32.5); // 紧邻右侧隔离墙与上下障碍之间
+    let anchor = Vec2::new(47.2, 32.5);
     let anchor_coord = grid
         .world_to_grid(anchor)
         .unwrap_or_else(|| panic!("anchor should be in bounds"));
@@ -241,7 +225,6 @@ fn formation_patterns_non_overlapping_and_wall_safe_projection() {
                 slot.grid_coord
             );
 
-            // 检查靠障碍/边界安全留白。
             let c = slot.grid_coord;
             let cell_min_x = c.x as f32;
             let cell_max_x = cell_min_x + 1.0;
@@ -274,7 +257,6 @@ fn formation_patterns_non_overlapping_and_wall_safe_projection() {
                 );
             }
 
-            // 严格验证两两槽位无重叠。
             for (j, other) in slots.iter().enumerate().skip(i + 1) {
                 let dist = slot.world_pos.distance(other.world_pos);
                 assert!(
@@ -293,7 +275,6 @@ fn formation_malformed_inputs_zero_panic_sanitization() {
     let graph = HierarchicalRegionGraph::from_grid(&grid, 8)
         .unwrap_or_else(|err| panic!("failed to build graph: {err}"));
 
-    // 畸形偏移生成。
     for pattern in [
         FormationPattern::Wedge,
         FormationPattern::Grid { columns: 0 },
@@ -312,7 +293,6 @@ fn formation_malformed_inputs_zero_panic_sanitization() {
         }
     }
 
-    // 畸形锚点、朝向、半径与间距分配。
     let malformed_cfg = FormationConfig {
         pattern: FormationPattern::Circle,
         spacing: -10.0,
@@ -335,7 +315,6 @@ fn formation_malformed_inputs_zero_panic_sanitization() {
             .all(|s| s.world_pos.is_finite() && grid.is_walkable(s.grid_coord))
     );
 
-    // 含 NaN/Inf 的单位位置分配槽位不 panic。
     let unit_positions = [
         Vec2::new(f32::NAN, 1.0),
         Vec2::new(5.0, 5.0),
@@ -350,7 +329,6 @@ fn formation_malformed_inputs_zero_panic_sanitization() {
     assert!(assigned[3].is_some());
     assert_ne!(assigned[1], assigned[3]);
 
-    // 畸形世界坐标连通性查询安全返回 false。
     assert!(!graph.are_world_points_connected(
         &grid,
         Vec2::new(f32::NAN, 1.0),
@@ -362,7 +340,6 @@ fn formation_malformed_inputs_zero_panic_sanitization() {
         Vec2::new(f32::INFINITY, 5.0)
     ));
 
-    // 全阻塞网格安全返回空槽位列表。
     grid.fill_rect_blocked(GridCoord::new(0, 0), GridCoord::new(23, 23), true);
     let blocked_slots = allocate_formation_slots(
         &grid,
@@ -381,7 +358,6 @@ fn formation_march_200_units_deterministic_and_non_overlapping() {
         let mut grid = FlowFieldGrid::new(96, 96, Vec2::ZERO, 1.0)
             .unwrap_or_else(|err| panic!("failed to create 96x96 arena: {err}"));
 
-        // 场中央放置两根障碍柱与右侧边界墙，检验 200 单位绕障编队行军与靠墙安全投影。
         grid.fill_rect_blocked(GridCoord::new(42, 24), GridCoord::new(46, 40), true);
         grid.fill_rect_blocked(GridCoord::new(42, 54), GridCoord::new(46, 70), true);
         grid.fill_rect_blocked(GridCoord::new(92, 0), GridCoord::new(95, 95), true);
@@ -418,7 +394,6 @@ fn formation_march_200_units_deterministic_and_non_overlapping() {
             .to_vec();
         assert_eq!(slots.len(), unit_count);
 
-        // 校验 200 个目标槽位全部可行走、与终点连通且两两无重叠。
         for (i, slot) in slots.iter().enumerate() {
             assert!(slot.world_pos.is_finite());
             assert!(grid.is_walkable(slot.grid_coord));
@@ -431,7 +406,6 @@ fn formation_march_200_units_deterministic_and_non_overlapping() {
             }
         }
 
-        // 在左侧起点生成 200 个单位并执行确定性一对一槽位指派。
         let start_positions: Vec<Vec2> = (0..unit_count)
             .map(|i| {
                 let row = i / 20;
@@ -571,12 +545,10 @@ fn pie_roundtrip_zero_residual_for_region_graph_and_formation_planner() {
     let pre_graph_hash = graph.state_hash();
     let pre_planner_hash = planner.state_hash();
 
-    // 进入 PIE：捕获编辑态快照。
     grid.capture_pie_snapshot();
     graph.capture_pie_snapshot();
     planner.capture_pie_snapshot();
 
-    // PIE 运行期间执行动态障碍割裂、局部刷新与 200 单位编队分配。
     grid.apply_dynamic_obstacle_rect(GridCoord::new(20, 36), GridCoord::new(20, 47), true);
     let _ = graph
         .refresh_from_grid_dirty(&grid)
@@ -599,7 +571,6 @@ fn pie_roundtrip_zero_residual_for_region_graph_and_formation_planner() {
     assert_ne!(graph.state_hash(), pre_graph_hash);
     assert_ne!(planner.state_hash(), pre_planner_hash);
 
-    // 退出 PIE：先复位再还原快照，校验零残留。
     grid.reset_pie_state();
     graph.reset_pie_state();
     planner.reset_pie_state();

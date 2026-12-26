@@ -1,5 +1,3 @@
-//! `unbound-engine-animation`：L1 glTF 1.4.1 纯 Rust CPU 骨骼采样、分层混合、Root Motion、`BoneSocket`、强类型 Tween 与 `unbound-3d` GPU 蒙皮桥接子系统。
-
 pub mod blend_tree;
 pub mod clip;
 pub mod curve;
@@ -66,7 +64,6 @@ pub use tween::{
     Ease, MaterialTweenParams, Tween, TweenLoopMode, TweenPlayer, TweenTarget, TweenValue,
 };
 
-/// L1 动画子系统标记类型（保留门面兼容）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AnimationSubsystem;
 

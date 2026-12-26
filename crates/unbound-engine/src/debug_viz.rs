@@ -1,11 +1,3 @@
-//! L3 pure-data debug visualization wireframe bridge (preserving L1 zero cross-dependency).
-//!
-//! Submits deterministic wireframe geometry from physics KCC, camera spring arm,
-//! 3D NavMesh + `AnimationLink`, and integer 2D FlowField subsystems into
-//! [`DebugWireframeQueue`]. Compatible with `--no-default-features` via
-//! [`DebugVizBridgeToggles`], with optional conversion to/from
-//! `unbound_engine_inspector::DebugVizToggles` when `debug-overlay` or `editor` is enabled.
-
 use unbound_engine_core::Vec3;
 use unbound_engine_nav::{FlowFieldGrid, GridCoord, NavMeshAsset};
 use unbound_engine_physics::{KccConfig, KccState};
@@ -33,27 +25,16 @@ const FLOW_GOAL_COLOR: [f32; 4] = [0.2, 1.0, 0.35, 1.0];
 const FLOW_BLOCKED_COLOR: [f32; 4] = [1.0, 0.2, 0.2, 1.0];
 const FLOW_UNREACHABLE_COLOR: [f32; 4] = [0.95, 0.55, 0.15, 1.0];
 
-/// Pure-data debug visualization toggles for the L3 wireframe bridge.
-///
-/// Mirrors `unbound_engine_inspector::DebugVizToggles` without requiring the
-/// optional `unbound-engine-inspector` dependency when `debug-overlay` and
-/// `editor` features are disabled.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct DebugVizBridgeToggles {
-    /// Enables KCC capsule, ground normal arrow, and dynamic platform delta vector wireframes.
     pub physics_kcc: bool,
-    /// Enables camera spring-arm desired segment, collision probe sphere, and occlusion hit marker.
     pub camera_arm: bool,
-    /// Enables NavMesh polygon outlines and `AnimationLink` jump arrows.
     pub navmesh: bool,
-    /// Enables sampled integer FlowField direction arrows and blocked/unreachable cell markers.
     pub flow_field: bool,
-    /// Enables skinned mesh bounding volume visualization.
     pub skin_bounds: bool,
 }
 
 impl DebugVizBridgeToggles {
-    /// Creates a toggle set with all debug visualization flags disabled.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -65,7 +46,6 @@ impl DebugVizBridgeToggles {
         }
     }
 
-    /// Creates a toggle set with all debug visualization flags enabled.
     #[must_use]
     pub const fn all_enabled() -> Self {
         Self {
@@ -77,13 +57,11 @@ impl DebugVizBridgeToggles {
         }
     }
 
-    /// Returns `true` if any visualization toggle is currently enabled.
     #[must_use]
     pub const fn any_enabled(&self) -> bool {
         self.physics_kcc || self.camera_arm || self.navmesh || self.flow_field || self.skin_bounds
     }
 
-    /// Resets all toggles back to `false` (PIE zero-leak guarantee).
     pub fn reset(&mut self) {
         *self = Self::new();
     }
@@ -115,47 +93,31 @@ impl From<DebugVizBridgeToggles> for unbound_engine_inspector::DebugVizToggles {
     }
 }
 
-/// Input parameters for emitting KCC debug wireframes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KccDebugVizParams {
-    /// World-space center of the upright Y-axis KCC capsule.
     pub center: Vec3,
-    /// Cylinder half-height of the KCC capsule (meters).
     pub half_height: f32,
-    /// Hemisphere radius of the KCC capsule (meters).
     pub radius: f32,
-    /// Optional world-space ground contact normal (defaults to `KccConfig::up` when grounded).
     pub ground_normal: Option<Vec3>,
 }
 
-/// Input parameters for emitting camera spring-arm debug wireframes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpringArmDebugVizParams {
-    /// World-space pivot anchor of the spring arm.
     pub anchor: Vec3,
-    /// Direction vector from the anchor toward the camera (normalized internally).
     pub arm_direction: Vec3,
-    /// Optional explicit occlusion hit distance along `arm_direction`.
     pub occlusion_hit_distance: Option<f32>,
 }
 
-/// Pure-data descriptor of a NavMesh `AnimationLink` for wireframe visualization.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavAnimationLinkViz {
-    /// World-space start edge endpoints `(a, b)`.
     pub start_edge: (Vec3, Vec3),
-    /// World-space end edge endpoints `(a, b)`.
     pub end_edge: (Vec3, Vec3),
-    /// Whether agents may traverse the link in both directions.
     pub bidirectional: bool,
 }
 
-/// Configuration for sampled integer 2D FlowField debug wireframe emission.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlowFieldDebugVizConfig {
-    /// World-space Y elevation at which the XZ flow field wireframes are drawn.
     pub elevation_y: f32,
-    /// Deterministic cell sampling stride (`1` = every cell, `2` = every 2nd cell, etc.).
     pub sample_stride: u32,
 }
 
@@ -168,10 +130,6 @@ impl Default for FlowFieldDebugVizConfig {
     }
 }
 
-/// Submits KCC debug wireframes (capsule, ground normal arrow, and dynamic platform delta vector).
-///
-/// Writes zero vertices when `toggles.physics_kcc` is `false` or when inputs are non-finite.
-/// Returns the number of [`unbound_engine_render::LineVertex`] entries appended to `queue`.
 pub fn emit_kcc_debug_wireframe(
     queue: &mut DebugWireframeQueue,
     toggles: &DebugVizBridgeToggles,
@@ -237,11 +195,6 @@ pub fn emit_kcc_debug_wireframe(
     queue.vertices().len().saturating_sub(before)
 }
 
-/// Submits camera spring-arm debug wireframes (desired arm segment, collision probe sphere,
-/// and occlusion hit point marker).
-///
-/// Writes zero vertices when `toggles.camera_arm` is `false` or when inputs are non-finite.
-/// Returns the number of [`unbound_engine_render::LineVertex`] entries appended to `queue`.
 pub fn emit_spring_arm_debug_wireframe(
     queue: &mut DebugWireframeQueue,
     toggles: &DebugVizBridgeToggles,
@@ -310,10 +263,6 @@ pub fn emit_spring_arm_debug_wireframe(
     queue.vertices().len().saturating_sub(before)
 }
 
-/// Submits NavMesh polygon boundary outlines and `AnimationLink` traversal arrows.
-///
-/// Writes zero vertices when `toggles.navmesh` is `false`.
-/// Returns the number of [`unbound_engine_render::LineVertex`] entries appended to `queue`.
 pub fn emit_navmesh_debug_wireframe(
     queue: &mut DebugWireframeQueue,
     toggles: &DebugVizBridgeToggles,
@@ -391,10 +340,6 @@ pub fn emit_navmesh_debug_wireframe(
     queue.vertices().len().saturating_sub(before)
 }
 
-/// Submits sampled integer 2D FlowField direction arrows and blocked/unreachable cell markers.
-///
-/// Writes zero vertices when `toggles.flow_field` is `false`.
-/// Returns the number of [`unbound_engine_render::LineVertex`] entries appended to `queue`.
 pub fn emit_flow_field_debug_wireframe(
     queue: &mut DebugWireframeQueue,
     toggles: &DebugVizBridgeToggles,

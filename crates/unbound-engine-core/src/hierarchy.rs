@@ -1,5 +1,3 @@
-//! 统一父子层级关系、确定性防环守卫 [`EntityHierarchy`] 与全局变换传播（护栏 1）。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -11,50 +9,42 @@ use crate::hash::Blake3Hasher;
 use crate::math::{GlobalTransform, Transform};
 use crate::pie::PieParticipant;
 
-/// 指向父实体的层级组件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Parent(pub Entity);
 
 impl Parent {
-    /// 返回父实体句柄。
     #[must_use]
     pub const fn entity(self) -> Entity {
         self.0
     }
 }
 
-/// 持有有序子实体列表的层级组件。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Children {
     items: Vec<Entity>,
 }
 
 impl Children {
-    /// 创建空子实体列表。
     #[must_use]
     pub const fn new() -> Self {
         Self { items: Vec::new() }
     }
 
-    /// 以只读切片返回全部直接子实体。
     #[must_use]
     pub fn as_slice(&self) -> &[Entity] {
         &self.items
     }
 
-    /// 返回直接子实体数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
-    /// 判断是否没有子实体。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    /// 按确定性顺序迭代全部直接子实体。
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = Entity> + ExactSizeIterator + '_ {
         self.items.iter().copied()
     }
@@ -70,20 +60,11 @@ impl Children {
     }
 }
 
-/// 父子层级维护错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HierarchyError {
-    /// 目标实体不存在。
     NoSuchEntity(Entity),
-    /// 禁止将实体设为自身的父节点。
     SelfParent(Entity),
-    /// 绑定父节点会形成祖先环路。
-    CycleDetected {
-        /// 子实体。
-        child: Entity,
-        /// 企图绑定的父实体。
-        parent: Entity,
-    },
+    CycleDetected { child: Entity, parent: Entity },
 }
 
 impl fmt::Display for HierarchyError {
@@ -106,12 +87,9 @@ impl fmt::Display for HierarchyError {
 
 impl std::error::Error for HierarchyError {}
 
-/// 父节点销毁时对其子树的层级清理策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HierarchyCleanupPolicy {
-    /// 孤儿化策略：仅解除与父节点的绑定，将直接子节点提升为根节点并保留各自子树。
     OrphanChildren,
-    /// 级联清理策略：按确定性前序拓扑遍历连同父节点及其全部后代一并清理/销毁。
     CascadeDescendants,
 }
 
@@ -121,14 +99,6 @@ struct EntityHierarchySnapshot {
     children: BTreeMap<Entity, BTreeSet<Entity>>,
 }
 
-/// 基于 `BTreeMap` / `BTreeSet` 的确定性实体父子层级索引与防环守卫（零 `HashMap`）。
-///
-/// 维护规范有序的双向父子索引：
-/// - 严格拒绝自环与任意深度祖先环（纯迭代向上检测，零递归栈溢出风险）；
-/// - 支持确定性拓扑遍历（父节点严格先于后代、同级兄弟按 `Entity` 升序排列）；
-/// - 支持父节点销毁时的孤儿化（[`HierarchyCleanupPolicy::OrphanChildren`]）与级联清理
-///   （[`HierarchyCleanupPolicy::CascadeDescendants`]）两种策略；
-/// - 提供 `BLAKE3` 结构哈希与 [`PieParticipant`] 零残留快照/回滚。
 #[derive(Debug, Default, Clone)]
 pub struct EntityHierarchy {
     parents: BTreeMap<Entity, Entity>,
@@ -137,7 +107,6 @@ pub struct EntityHierarchy {
 }
 
 impl EntityHierarchy {
-    /// 创建空确定性实体层级索引。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -147,13 +116,11 @@ impl EntityHierarchy {
         }
     }
 
-    /// 绑定 `child -> parent` 父子关系，自动解除旧父关系并执行任意深度防环守卫。
     pub fn set_parent(&mut self, child: Entity, parent: Entity) -> Result<(), HierarchyError> {
         if child == parent {
             return Err(HierarchyError::SelfParent(child));
         }
 
-        // 迭代向上遍历祖先链，严格拒绝任意深度祖先环路。
         let mut cursor = Some(parent);
         while let Some(current) = cursor {
             if current == child {
@@ -172,7 +139,6 @@ impl EntityHierarchy {
         Ok(())
     }
 
-    /// 校验双方在 `world` 中均存活后再绑定 `child -> parent` 父子关系。
     pub fn set_parent_checked(
         &mut self,
         world: &World,
@@ -188,7 +154,6 @@ impl EntityHierarchy {
         self.set_parent(child, parent)
     }
 
-    /// 解除 `child` 与其当前父节点的绑定，返回原父实体（若本无父节点则幂等返回 `None`）。
     pub fn remove_parent(&mut self, child: Entity) -> Option<Entity> {
         self.detach_from_parent_internal(child)
     }
@@ -207,13 +172,11 @@ impl EntityHierarchy {
         Some(prev_parent)
     }
 
-    /// 查询指定实体的直接父节点。
     #[must_use]
     pub fn parent_of(&self, entity: Entity) -> Option<Entity> {
         self.parents.get(&entity).copied()
     }
 
-    /// 按确定性 `Entity` 升序返回指定实体的全部直接子节点。
     #[must_use]
     pub fn children_of(&self, entity: Entity) -> Vec<Entity> {
         self.children
@@ -222,13 +185,11 @@ impl EntityHierarchy {
             .unwrap_or_default()
     }
 
-    /// 返回指定实体的直接子节点数量。
     #[must_use]
     pub fn child_count(&self, entity: Entity) -> usize {
         self.children.get(&entity).map_or(0, BTreeSet::len)
     }
 
-    /// 迭代向上返回 `entity` 的全部祖先列表（从直接父节点到最顶层根节点）。
     #[must_use]
     pub fn ancestors(&self, entity: Entity) -> Vec<Entity> {
         let mut out = Vec::new();
@@ -240,7 +201,6 @@ impl EntityHierarchy {
         out
     }
 
-    /// 判断 `ancestor` 是否为 `descendant` 的严格祖先节点。
     #[must_use]
     pub fn is_ancestor_of(&self, ancestor: Entity, descendant: Entity) -> bool {
         let mut cursor = self.parents.get(&descendant).copied();
@@ -253,7 +213,6 @@ impl EntityHierarchy {
         false
     }
 
-    /// 返回指定实体在层级树中的深度（无父节点的根节点深度为 `0`）。
     #[must_use]
     pub fn depth_of(&self, entity: Entity) -> usize {
         let mut depth = 0_usize;
@@ -265,7 +224,6 @@ impl EntityHierarchy {
         depth
     }
 
-    /// 按确定性升序返回当前层级索引中的所有顶层根节点（拥有子节点但无父节点的实体）。
     #[must_use]
     pub fn roots(&self) -> Vec<Entity> {
         self.children
@@ -275,7 +233,6 @@ impl EntityHierarchy {
             .collect()
     }
 
-    /// 以迭代前序深度优先返回以 `root` 为根的完整子树（含 `root` 本身，父严格先于子）。
     #[must_use]
     pub fn subtree_preorder(&self, root: Entity) -> Vec<Entity> {
         let mut out = Vec::new();
@@ -295,7 +252,6 @@ impl EntityHierarchy {
         out
     }
 
-    /// 以迭代前序深度优先返回 `root` 的全部后代节点（不含 `root` 本身）。
     #[must_use]
     pub fn descendants_preorder(&self, root: Entity) -> Vec<Entity> {
         let mut out = self.subtree_preorder(root);
@@ -305,7 +261,6 @@ impl EntityHierarchy {
         out
     }
 
-    /// 按确定性拓扑序返回层级索引中的全部实体（所有父节点严格先于其后代，同级按 `Entity` 升序）。
     #[must_use]
     pub fn topological_order(&self) -> Vec<Entity> {
         let mut order = Vec::with_capacity(self.node_count());
@@ -330,7 +285,6 @@ impl EntityHierarchy {
         order
     }
 
-    /// 结合 `world` 返回全部存活实体的确定性拓扑序（包含尚未建立父子关系的孤立实体）。
     #[must_use]
     pub fn topological_order_with_world(&self, world: &World) -> Vec<Entity> {
         let alive = world.entities_sorted();
@@ -363,10 +317,6 @@ impl EntityHierarchy {
         order
     }
 
-    /// 当 `entity` 即将销毁时，按 `policy` 清理层级索引并返回需要销毁的实体列表（确定性拓扑序）。
-    ///
-    /// - [`HierarchyCleanupPolicy::OrphanChildren`]：解除 `entity` 与父、子双侧关系，子节点保留为根，返回 `[entity]`；
-    /// - [`HierarchyCleanupPolicy::CascadeDescendants`]：清理整棵子树，返回含 `entity` 及全部后代的前序列表。
     pub fn on_entity_despawned(
         &mut self,
         entity: Entity,
@@ -393,8 +343,6 @@ impl EntityHierarchy {
         }
     }
 
-    /// 按指定清理策略在 `world`、`EntityHierarchy` 与可选 `dirty` 中幂等执行实体销毁，
-    /// 返回本次实际从 `world` 销毁的实体列表（重复调用或对已销毁实体调用零 panic）。
     pub fn despawn_with_policy(
         &mut self,
         world: &mut World,
@@ -430,7 +378,6 @@ impl EntityHierarchy {
         despawned
     }
 
-    /// 清洗层级索引中已不在 `world` 存活的悬空实体引用，返回被清理的实体集合（确定性升序）。
     pub fn prune_dead_entities(
         &mut self,
         world: &World,
@@ -465,7 +412,6 @@ impl EntityHierarchy {
         cleaned.into_iter().collect()
     }
 
-    /// 基于当前 [`EntityHierarchy`] 的确定性拓扑序自顶向下传播 `GlobalTransform`。
     pub fn propagate_transforms(
         &self,
         world: &mut World,
@@ -504,13 +450,11 @@ impl EntityHierarchy {
         updated
     }
 
-    /// 返回当前维护的父子有向边数量。
     #[must_use]
     pub fn edge_count(&self) -> usize {
         self.parents.len()
     }
 
-    /// 返回当前参与层级关系的唯一实体节点总数。
     #[must_use]
     pub fn node_count(&self) -> usize {
         let mut nodes = BTreeSet::new();
@@ -521,19 +465,16 @@ impl EntityHierarchy {
         nodes.len()
     }
 
-    /// 判断层级索引是否为空（无任何父子边）。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.parents.is_empty() && self.children.is_empty()
     }
 
-    /// 清空全部父子层级关系。
     pub fn clear(&mut self) {
         self.parents.clear();
         self.children.clear();
     }
 
-    /// 计算层级结构的确定性 `BLAKE3` 哈希（严格按 `BTreeMap` / `BTreeSet` 规范序编码）。
     #[must_use]
     pub fn state_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -589,7 +530,6 @@ impl PieParticipant for EntityHierarchy {
     }
 }
 
-/// 将 `child` 挂载至 `parent` 之下，自动解除旧父关系并执行防环检测。
 pub fn set_parent(
     world: &mut World,
     child: Entity,
@@ -606,7 +546,6 @@ pub fn set_parent(
         return Err(HierarchyError::SelfParent(child));
     }
 
-    // 沿祖先链向上检测，防止形成任何有向环路。
     let mut cursor = Some(parent);
     while let Some(current) = cursor {
         if current == child {
@@ -615,20 +554,17 @@ pub fn set_parent(
         cursor = world.get::<Parent>(current).ok().map(|p| p.0);
     }
 
-    // 若已挂载同一父节点则幂等返回。
     let old_parent = world.get::<Parent>(child).ok().map(|p| p.0);
     if old_parent == Some(parent) {
         return Ok(());
     }
 
-    // 从旧父节点的 Children 列表解除引用。
     if let Some(prev_parent) = old_parent
         && let Ok(mut prev_children) = world.get_mut::<Children>(prev_parent)
     {
         prev_children.remove_child(child);
     }
 
-    // 写入新的 Parent 与 Children 关系。
     let _ = world.insert_one(child, Parent(parent));
     let has_children = world.get::<Children>(parent).is_ok();
     if has_children {
@@ -648,7 +584,6 @@ pub fn set_parent(
     Ok(())
 }
 
-/// 解除 `child` 与其当前父节点的层级关系。
 pub fn remove_parent(
     world: &mut World,
     child: Entity,
@@ -671,7 +606,6 @@ pub fn remove_parent(
     Ok(())
 }
 
-/// 确定性递归销毁实体及其全部后代，同时清理父节点引用与脏集合残留。
 pub fn despawn_recursive(
     world: &mut World,
     root: Entity,
@@ -681,14 +615,12 @@ pub fn despawn_recursive(
         return Err(EcsError::NoSuchEntity(root));
     }
 
-    // 先从父节点的 Children 列表中解除当前根节点。
     if let Ok(parent) = world.get::<Parent>(root).map(|p| p.0)
         && let Ok(mut siblings) = world.get_mut::<Children>(parent)
     {
         siblings.remove_child(root);
     }
 
-    // 确定性前序深度优先收集全部待销毁实体（后代列表按 Children 顺序）。
     let mut to_despawn = Vec::new();
     let mut stack = vec![root];
     let mut visited = BTreeSet::new();
@@ -713,10 +645,6 @@ pub fn despawn_recursive(
     Ok(to_despawn)
 }
 
-/// 全量自顶向下确定性传播全局变换（从所有无 `Parent` 的根节点递归计算 `GlobalTransform`）。
-///
-/// 若传入 `dirty`，会自动将已更新的实体标脏至 [`DirtyDomain::Render`] 供渲染层增量同步消费，
-/// 并清空已处理的 [`DirtyDomain::Transform`] 与 [`DirtyDomain::Hierarchy`]。
 pub fn propagate_transforms(world: &mut World, mut dirty: Option<&mut DirtySet>) -> usize {
     let all_with_transform = world.query_entities_sorted::<&Transform>();
     let mut roots = Vec::new();
@@ -859,7 +787,6 @@ mod tests {
         let baseline = hierarchy.state_hash();
         hierarchy.capture_pie_snapshot();
 
-        // PIE 期间测试孤儿化策略：销毁 b 后 c 提升为根，d 仍挂在 c 下。
         let mut dirty = DirtySet::new();
         let removed_orphan = hierarchy.despawn_with_policy(
             &mut world,
@@ -872,7 +799,6 @@ mod tests {
         assert_eq!(hierarchy.parent_of(d), Some(c));
         assert_ne!(hierarchy.state_hash(), baseline);
 
-        // 级联清理 c 应同时移除 c 与 d。
         let removed_cascade = hierarchy.despawn_with_policy(
             &mut world,
             c,

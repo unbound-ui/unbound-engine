@@ -1,5 +1,3 @@
-//! 四阶段固定步长主循环（`Init -> FixedUpdate -> Update -> RenderExtract`）与极简插件外壳。
-
 use std::collections::BTreeMap;
 
 use crate::dirty::DirtySet;
@@ -9,21 +7,15 @@ use crate::hash::Blake3Hasher;
 use crate::resources::Resources;
 use crate::time::{FixedTimestepClock, TimeContext};
 
-/// 引擎主循环四个严格有序的调度阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {
-    /// 初始化阶段：在首次运行前执行一次。
     Init,
-    /// 固定步长仿真阶段：确定性玩法、物理、导航与状态推进仅允许在此阶段执行。
     FixedUpdate,
-    /// 每帧表现阶段：非确定性表现插值、镜头平滑与暂停态 UI 动画在此阶段执行。
     Update,
-    /// 渲染提取阶段：读取插值因子 `alpha` 并向渲染层输出只读快照。
     RenderExtract,
 }
 
 impl Stage {
-    /// 按严格执行顺序排列的全部四个调度阶段。
     pub const ALL: [Self; 4] = [
         Self::Init,
         Self::FixedUpdate,
@@ -31,7 +23,6 @@ impl Stage {
         Self::RenderExtract,
     ];
 
-    /// 返回阶段稳定英文标识名（用于调度诊断与哈希计算）。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -43,57 +34,40 @@ impl Stage {
     }
 }
 
-/// 调度图中单个已注册系统的只读元数据描述符。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SystemDescriptor {
-    /// 所属调度阶段。
     pub stage: Stage,
-    /// 显式排序优先级（升序执行）。
     pub order: i32,
-    /// 全局注册顺序号（同优先级时按升序确定性打破平局）。
     pub sequence: usize,
-    /// 系统名称。
     pub name: &'static str,
 }
 
-/// 同一调度阶段内的重复系统名诊断记录。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DuplicateSystemDiagnostic {
-    /// 出现重复命名的调度阶段。
     pub stage: Stage,
-    /// 重复的系统名称。
     pub name: &'static str,
-    /// 该名称在当前阶段中出现的总次数（`>= 2`）。
     pub count: usize,
 }
 
-/// `EngineApp` 调度图的只读确定性诊断快照（零 `HashMap`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduleDiagnostics {
-    /// 全部阶段已注册系统总数。
     pub total_systems: usize,
-    /// 当前未注册任何系统的空阶段列表（按 [`Stage::ALL`] 升序）。
     pub empty_stages: Vec<Stage>,
-    /// 同一阶段内存在重复名称的系统诊断明细（按 `(stage, name)` 升序）。
     pub duplicate_names_in_stage: Vec<DuplicateSystemDiagnostic>,
-    /// 各阶段按实际确定性执行顺序排列的系统描述符表。
     pub systems_by_stage: BTreeMap<Stage, Vec<SystemDescriptor>>,
 }
 
 impl ScheduleDiagnostics {
-    /// 是否检测到同阶段重复系统名。
     #[must_use]
     pub fn has_duplicates(&self) -> bool {
         !self.duplicate_names_in_stage.is_empty()
     }
 
-    /// 判断指定阶段当前是否为空阶段。
     #[must_use]
     pub fn is_stage_empty(&self, stage: Stage) -> bool {
         self.empty_stages.contains(&stage)
     }
 
-    /// 返回指定阶段按确定性执行顺序排列的系统名称列表。
     #[must_use]
     pub fn stage_system_names(&self, stage: Stage) -> Vec<&'static str> {
         self.systems_by_stage
@@ -103,26 +77,17 @@ impl ScheduleDiagnostics {
     }
 }
 
-/// 传递给每个系统的统一可变上下文。
 pub struct SystemContext<'a> {
-    /// ECS 世界容器。
     pub world: &'a mut World,
-    /// 全局类型安全资源容器。
     pub resources: &'a mut Resources,
-    /// 双缓冲类型化事件注册表。
     pub events: &'a mut EventRegistry,
-    /// 按域变更追踪脏实体集合。
     pub dirty: &'a mut DirtySet,
-    /// 当前帧/仿真步只读时间上下文。
     pub time: TimeContext,
 }
 
-/// 可注册到调度阶段的确定性系统抽象。
 pub trait System: Send + Sync {
-    /// 返回系统名称（用于调试日志与性能剖析）。
     fn name(&self) -> &'static str;
 
-    /// 执行一次系统逻辑。
     fn run(&mut self, ctx: &mut SystemContext<'_>);
 }
 
@@ -150,8 +115,6 @@ struct RegisteredSystem {
     system: Box<dyn System>,
 }
 
-/// RAII 阶段回写守卫：即使系统在执行期间发生 panic（例如 mid-PIE panic），
-/// 也能在栈展开时将已取出的阶段系统列表原样归还至调度表，避免系统丢失。
 struct StageRestoreGuard<'a> {
     stages: &'a mut BTreeMap<Stage, Vec<RegisteredSystem>>,
     stage: Stage,
@@ -166,29 +129,20 @@ impl Drop for StageRestoreGuard<'_> {
     }
 }
 
-/// 子系统模块化装配插件契约。
 pub trait Plugin {
-    /// 返回插件名称。
     fn name(&self) -> &'static str;
 
-    /// 将资源、事件与阶段系统注册到 [`EngineApp`] 中。
     fn build(&self, app: &mut EngineApp);
 }
 
-/// 单帧主循环推进结果摘要。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameReport {
-    /// 本帧实际执行的 `FixedUpdate` 次数。
     pub fixed_steps: u32,
-    /// 帧末用于渲染插值的归一化因子（`[0.0, 1.0]`）。
     pub alpha: f32,
-    /// 帧末累计固定仿真 Tick 数。
     pub tick: u64,
-    /// 累计已完成的渲染帧总数。
     pub frame_count: u64,
 }
 
-/// 极简纯 CPU 引擎应用外壳与四阶段固定步长调度器。
 pub struct EngineApp {
     world: World,
     resources: Resources,
@@ -208,13 +162,11 @@ impl Default for EngineApp {
 }
 
 impl EngineApp {
-    /// 创建采用默认固定步长（`1/60s`、`max_frame_dt = 0.1s`）的引擎应用外壳。
     #[must_use]
     pub fn new() -> Self {
         Self::with_clock(FixedTimestepClock::default())
     }
 
-    /// 以指定固定时间步时钟创建引擎应用外壳。
     #[must_use]
     pub fn with_clock(clock: FixedTimestepClock) -> Self {
         Self {
@@ -230,25 +182,21 @@ impl EngineApp {
         }
     }
 
-    /// 安装一个插件模块。
     pub fn add_plugin(&mut self, plugin: impl Plugin) -> &mut Self {
         plugin.build(self);
         self
     }
 
-    /// 向全局资源容器写入资源。
     pub fn insert_resource<T: Send + Sync + 'static>(&mut self, resource: T) -> &mut Self {
         let _ = self.resources.insert(resource);
         self
     }
 
-    /// 显式注册一种类型化双缓冲事件通道。
     pub fn register_event<T: Send + Sync + 'static>(&mut self) -> &mut Self {
         self.events.register::<T>();
         self
     }
 
-    /// 显式注册或更新指定事件通道的容量上限与背压溢出策略。
     pub fn register_event_with_policy<T: Send + Sync + 'static>(
         &mut self,
         max_capacity: Option<usize>,
@@ -258,14 +206,12 @@ impl EngineApp {
         self
     }
 
-    /// 统一复位应用外壳中的瞬态事件总线（含遥测）、脏实体集合与 ECS 查询缓存/生命周期日志（供 PIE 退出回滚调用）。
     pub fn reset_pie_transient_state(&mut self) {
         self.events.reset_all_pie();
         self.dirty.clear_all();
         self.world.reset_pie_transient_state();
     }
 
-    /// 以默认优先级（`0`）向指定阶段注册闭包系统。
     pub fn add_system<F>(&mut self, stage: Stage, name: &'static str, func: F) -> &mut Self
     where
         F: FnMut(&mut SystemContext<'_>) + Send + Sync + 'static,
@@ -273,7 +219,6 @@ impl EngineApp {
         self.add_system_with_order(stage, 0, name, func)
     }
 
-    /// 以显式优先级 `order`（升序执行，同优先级按注册先后确定性执行）注册闭包系统。
     pub fn add_system_with_order<F>(
         &mut self,
         stage: Stage,
@@ -287,7 +232,6 @@ impl EngineApp {
         self.add_boxed_system(stage, order, Box::new(FnSystem { name, func }))
     }
 
-    /// 注册实现了 [`System`] 契约的具名系统对象。
     pub fn add_boxed_system(
         &mut self,
         stage: Stage,
@@ -306,19 +250,16 @@ impl EngineApp {
         self
     }
 
-    /// 返回指定阶段当前已注册的系统数量。
     #[must_use]
     pub fn stage_system_count(&self, stage: Stage) -> usize {
         self.stages.get(&stage).map_or(0, Vec::len)
     }
 
-    /// 返回全部四个阶段已注册的系统总数。
     #[must_use]
     pub fn total_system_count(&self) -> usize {
         self.stages.values().map(Vec::len).sum()
     }
 
-    /// 返回指定阶段按确定性执行顺序排列的系统名称列表。
     #[must_use]
     pub fn stage_system_names(&self, stage: Stage) -> Vec<&'static str> {
         self.stages
@@ -327,7 +268,6 @@ impl EngineApp {
             .unwrap_or_default()
     }
 
-    /// 生成当前四阶段调度图的完整确定性诊断快照（含空阶段、执行顺序与同阶段重复命名统计）。
     #[must_use]
     pub fn schedule_diagnostics(&self) -> ScheduleDiagnostics {
         let mut total_systems = 0_usize;
@@ -375,7 +315,6 @@ impl EngineApp {
         }
     }
 
-    /// 计算当前四阶段调度拓扑与确定性排序的 `BLAKE3` 指纹（供双跑调度一致性回归校验）。
     #[must_use]
     pub fn schedule_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -392,13 +331,11 @@ impl EngineApp {
         hasher.finalize()
     }
 
-    /// 判断 `Init` 阶段是否已执行完毕。
     #[must_use]
     pub const fn is_initialized(&self) -> bool {
         self.initialized
     }
 
-    /// 显式触发一次 `Init` 阶段（若已初始化则幂等跳过）。
     pub fn initialize(&mut self) {
         if self.initialized {
             return;
@@ -416,8 +353,6 @@ impl EngineApp {
         self.run_stage(Stage::Init, time);
     }
 
-    /// 推进一帧完整主循环：`Init`（首次）-> `FixedUpdate`（0..N 次）-> `Update` -> `RenderExtract`，
-    /// 并在帧末自动翻转双缓冲事件队列。
     pub fn step_frame(&mut self, delta_seconds: f32) -> FrameReport {
         self.initialize();
 
@@ -465,7 +400,6 @@ impl EngineApp {
         }
     }
 
-    /// 以纯确定性无头方式精确推进 `ticks` 个固定仿真步（每步完整执行一次 `FixedUpdate` -> `Update` -> `RenderExtract`）。
     pub fn step_fixed_ticks(&mut self, ticks: u32) {
         self.initialize();
         let fixed_dt = self.clock.fixed_dt();
@@ -516,73 +450,61 @@ impl EngineApp {
         }
     }
 
-    /// 返回 ECS 世界只读引用。
     #[must_use]
     pub const fn world(&self) -> &World {
         &self.world
     }
 
-    /// 返回 ECS 世界可变引用。
     #[must_use]
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }
 
-    /// 返回全局资源容器只读引用。
     #[must_use]
     pub const fn resources(&self) -> &Resources {
         &self.resources
     }
 
-    /// 返回全局资源容器可变引用。
     #[must_use]
     pub fn resources_mut(&mut self) -> &mut Resources {
         &mut self.resources
     }
 
-    /// 返回事件注册表只读引用。
     #[must_use]
     pub const fn events(&self) -> &EventRegistry {
         &self.events
     }
 
-    /// 返回事件注册表可变引用。
     #[must_use]
     pub fn events_mut(&mut self) -> &mut EventRegistry {
         &mut self.events
     }
 
-    /// 返回脏实体集合只读引用。
     #[must_use]
     pub const fn dirty(&self) -> &DirtySet {
         &self.dirty
     }
 
-    /// 返回脏实体集合可变引用。
     #[must_use]
     pub fn dirty_mut(&mut self) -> &mut DirtySet {
         &mut self.dirty
     }
 
-    /// 返回固定时间步时钟只读引用。
     #[must_use]
     pub const fn clock(&self) -> &FixedTimestepClock {
         &self.clock
     }
 
-    /// 返回固定时间步时钟可变引用。
     #[must_use]
     pub fn clock_mut(&mut self) -> &mut FixedTimestepClock {
         &mut self.clock
     }
 
-    /// 返回当前累计固定仿真 Tick 计数。
     #[must_use]
     pub const fn tick(&self) -> u64 {
         self.clock.step_count()
     }
 
-    /// 返回当前累计渲染帧计数。
     #[must_use]
     pub const fn frame_count(&self) -> u64 {
         self.frame_count
@@ -767,7 +689,6 @@ mod tests {
             vec!["inc_and_maybe_panic", "post_system"]
         );
 
-        // 下一次调度应完整恢复执行两个系统。
         app.step_fixed_ticks(1);
         assert_eq!(*app.resources().get::<u32>().expect("counter"), 12);
     }

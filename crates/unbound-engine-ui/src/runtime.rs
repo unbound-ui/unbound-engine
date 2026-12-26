@@ -1,6 +1,3 @@
-//! ECS runtime resource ([`UiRuntime`]) and four-stage loop plugin ([`UiPlugin`])
-//! integrating screen stack, input arbitration, high-frequency HUD, and `RenderExtract` projection.
-
 use unbound_engine_core::{DeterministicHasher, EngineApp, Mat4, Plugin, Stage, Vec2, World};
 
 use crate::anchor_layout::{
@@ -20,17 +17,13 @@ use crate::projection::{
 };
 use crate::stack::{UiScreenStack, UiScreenStackSnapshot};
 
-/// Default system order for UI animation and HUD stepping inside `Stage::Update`.
 pub const UI_UPDATE_SYSTEM_ORDER: i32 = 100;
 
-/// Default system order for 3D-to-2D world anchor projection inside `Stage::RenderExtract`.
 pub const UI_RENDER_EXTRACT_SYSTEM_ORDER: i32 = 200;
 
-/// Marker type for the L1 UI subsystem.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct UiSubsystem;
 
-/// Complete PIE snapshot of [`UiRuntime`] enabling deterministic rollback on normal or panic exit.
 #[derive(Debug, Clone)]
 pub struct UiRuntimePieSnapshot {
     stack: UiScreenStackSnapshot,
@@ -46,47 +39,33 @@ pub struct UiRuntimePieSnapshot {
 }
 
 impl UiRuntimePieSnapshot {
-    /// Returns the captured screen stack snapshot.
     #[must_use]
     pub const fn stack(&self) -> &UiScreenStackSnapshot {
         &self.stack
     }
 
-    /// Returns the captured input arbiter snapshot.
     #[must_use]
     pub const fn arbiter(&self) -> &UiInputArbiterSnapshot {
         &self.arbiter
     }
 
-    /// Returns the captured HUD fast-path snapshot.
     #[must_use]
     pub const fn hud(&self) -> &HudFastPathSnapshot {
         &self.hud
     }
 }
 
-/// Primary L1 UI runtime resource stored inside `EngineApp::resources()`.
 #[derive(Debug)]
 pub struct UiRuntime {
-    /// Declarative Screen / Popup / Modal stack and nested focus trap state.
     pub stack: UiScreenStack,
-    /// Abstract engine action to semantic `unbound-ui` navigation bridge.
     pub nav_bridge: UiNavBridge,
-    /// Hit-test pass-through arbiter and `swallowed_until_released` guard.
     pub arbiter: UiInputArbiter,
-    /// Pooled high-frequency HUD fast-path and SPIR-V custom UI shader registry.
     pub hud: HudFastPath,
-    /// `1920x1080` reference resolution, Safe Area, and `Expand`/`Integer` scaler.
     pub scaler: CanvasScaler,
-    /// Post-tonemap UI render pass ordering contract.
     pub pass_contract: UiRenderPassContract,
-    /// Active physical viewport size in pixels.
     pub viewport_size: Vec2,
-    /// Active camera `view_proj` matrix supplied for `RenderExtract` world-anchor projection.
     pub active_view_proj: Option<Mat4>,
-    /// Projected 2D screen anchors extracted during the latest `RenderExtract` stage.
     pub projected_anchors: Vec<ProjectedAnchor2D>,
-    /// Active locale preference (defaults to [`LocalePreference::Auto`]).
     pub locale_preference: LocalePreference,
 }
 
@@ -97,8 +76,6 @@ impl Default for UiRuntime {
 }
 
 impl UiRuntime {
-    /// Creates a default [`UiRuntime`] with `1920x1080` viewport, transparent HUD root,
-    /// post-tonemap pass contract, and `LocalePreference::Auto`.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -115,8 +92,6 @@ impl UiRuntime {
         }
     }
 
-    /// Updates `self.viewport_size` (ignoring non-finite or non-positive inputs) and returns the
-    /// resolved [`ScreenLayoutMetrics`].
     pub fn set_viewport(&mut self, viewport_size: Vec2) -> ScreenLayoutMetrics {
         if viewport_size.x.is_finite()
             && viewport_size.y.is_finite()
@@ -128,19 +103,15 @@ impl UiRuntime {
         self.layout_metrics()
     }
 
-    /// Resolves current [`ScreenLayoutMetrics`] from `self.scaler` and `self.viewport_size`.
     #[must_use]
     pub fn layout_metrics(&self) -> ScreenLayoutMetrics {
         self.scaler.resolve(self.viewport_size)
     }
 
-    /// Steps UI animations and pooled HUD items using dual-clock `(scaled_dt, unscaled_dt)`.
     pub fn step_animations(&mut self, scaled_dt: f32, unscaled_dt: f32) -> bool {
         self.hud.step(HudTimeDelta::new(scaled_dt, unscaled_dt))
     }
 
-    /// Captures a deterministic PIE snapshot across stack, focus traps, arbiter, nav bridge,
-    /// HUD pools, scaler, viewport, and projected anchors.
     #[must_use]
     pub fn capture_pie_snapshot(&self) -> UiRuntimePieSnapshot {
         UiRuntimePieSnapshot {
@@ -157,8 +128,6 @@ impl UiRuntime {
         }
     }
 
-    /// Enters PIE by capturing the current editor-state snapshot and resetting all transient
-    /// runtime UI state to a clean baseline.
     #[must_use]
     pub fn enter_pie(&mut self) -> UiRuntimePieSnapshot {
         let snapshot = self.capture_pie_snapshot();
@@ -166,9 +135,6 @@ impl UiRuntime {
         snapshot
     }
 
-    /// Thoroughly zeroes all transient PIE state: focus traps, screen/popup/modal stack,
-    /// `swallowed_until_released` locked keys, stick latch, HUD bars/cooldowns/floating text pool,
-    /// pause-menu spring, projected anchors, and active camera matrix.
     pub fn reset_pie_state(&mut self) {
         self.stack.reset_pie_state();
         self.nav_bridge.reset_pie_state();
@@ -178,8 +144,6 @@ impl UiRuntime {
         self.active_view_proj = None;
     }
 
-    /// Restores [`UiRuntime`] from a pre-PIE [`UiRuntimePieSnapshot`] while guaranteeing
-    /// `swallowed_until_released` and stick latch are cleared.
     pub fn restore_pie_snapshot(&mut self, snapshot: &UiRuntimePieSnapshot) {
         self.stack.restore_pie_snapshot(&snapshot.stack);
         self.nav_bridge.restore_pie_snapshot(&snapshot.nav_bridge);
@@ -194,15 +158,11 @@ impl UiRuntime {
         self.locale_preference = snapshot.locale_preference;
     }
 
-    /// Exits PIE (including panic-abort rollback): first tears down all PIE focus traps, popups,
-    /// floating text pool slots, and locked keys, then restores the pre-PIE snapshot.
     pub fn exit_pie(&mut self, snapshot: &UiRuntimePieSnapshot) {
         self.reset_pie_state();
         self.restore_pie_snapshot(snapshot);
     }
 
-    /// Extracts and projects all ECS [`WorldAnchor3D`] entities for `view_proj` and `alpha`
-    /// using the active [`ScreenLayoutMetrics`], storing sorted results in `projected_anchors`.
     pub fn extract_world_anchors(
         &mut self,
         world: &World,
@@ -221,8 +181,6 @@ impl UiRuntime {
         &self.projected_anchors
     }
 
-    /// Batch-projects standalone [`WorldAnchor3D`] entries against the active layout metrics,
-    /// reusing caller buffer `out` in deterministic `id` order.
     pub fn project_world_anchors(
         &self,
         anchors: &[WorldAnchor3D],
@@ -233,8 +191,6 @@ impl UiRuntime {
         project_world_anchors_batch(anchors, view_proj, &metrics, out);
     }
 
-    /// Batch-projects standalone [`WorldAnchor3D`] entries directly into safe-area-clamped
-    /// [`SafeAreaProjectedAnchor`] results, reusing caller buffer `out` in deterministic order.
     pub fn project_world_anchors_safe(
         &self,
         anchors: &[WorldAnchor3D],
@@ -266,8 +222,6 @@ impl UiRuntime {
         out.sort_by_key(|item| item.projected.id);
     }
 
-    /// Projects a single [`WorldAnchor3D`] into safe-area coordinates with deterministic off-screen
-    /// edge clamping and directional indicator angle using the active [`ScreenLayoutMetrics`].
     #[must_use]
     pub fn project_world_anchor_with_edge_indicator(
         &self,
@@ -279,7 +233,6 @@ impl UiRuntime {
         project_world_anchor_with_edge_indicator(anchor, view_proj, &metrics, padding)
     }
 
-    /// 批量将 3D 世界锚点投影为带离屏边缘钳制与指向角的指示器结果，按 `anchor.id` 确定性排序。
     pub fn project_world_anchors_with_edge_indicators(
         &self,
         anchors: &[WorldAnchor3D],
@@ -291,14 +244,12 @@ impl UiRuntime {
         project_world_anchors_with_edge_indicator_batch(anchors, view_proj, &metrics, padding, out);
     }
 
-    /// 基于当前视口与安全区求解单个浮动面板 / Tooltip 的防裁切锚点布局。
     #[must_use]
     pub fn resolve_tooltip_anchor(&self, request: TooltipAnchorRequest) -> TooltipAnchorLayout {
         let metrics = self.layout_metrics();
         resolve_tooltip_anchor(request, &metrics)
     }
 
-    /// 基于当前视口与安全区批量求解多 HUD 浮标的防裁切与防重叠布局，按 `id` 升序输出。
     pub fn resolve_floating_anchors(
         &self,
         items: &[FloatingAnchorItem],
@@ -309,7 +260,6 @@ impl UiRuntime {
         resolve_floating_anchors_batch(items, &metrics, config, out);
     }
 
-    /// Looks up a projected anchor by `id` from the latest `RenderExtract` batch via binary search.
     #[must_use]
     pub fn projected_anchor(&self, id: u64) -> Option<ProjectedAnchor2D> {
         let idx = self
@@ -319,11 +269,6 @@ impl UiRuntime {
         self.projected_anchors.get(idx).copied()
     }
 
-    /// Projects a 3D world anchor into 2D logical UI space and spawns a pooled floating text
-    /// entry if the anchor is in front of the camera (`visible == true`).
-    ///
-    /// Returns `None` when the world anchor is behind the camera (`clip_w <= 0`), preventing
-    /// inverted ghost labels.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_world_floating_text(
         &mut self,
@@ -358,8 +303,6 @@ impl UiRuntime {
         )
     }
 
-    /// Computes a deterministic 64-bit state hash across all [`UiRuntime`] state for PIE
-    /// rollback and headless replay verification.
     #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -420,12 +363,10 @@ fn canonical_f32_bits(v: f32) -> u32 {
     }
 }
 
-/// Registers [`UiRuntime`] and its `Update` / `RenderExtract` systems into an [`EngineApp`].
 #[derive(Debug, Default)]
 pub struct UiPlugin;
 
 impl UiPlugin {
-    /// Creates a new [`UiPlugin`].
     #[must_use]
     pub const fn new() -> Self {
         Self

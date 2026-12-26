@@ -1,12 +1,5 @@
-//! 可选局部并行计算入口（护栏 4：仅限可证明无数据竞争且保持确定性顺序的热点）。
-
-/// 启用局部并行执行的默认切片最小长度阈值（避免小批次调度开销）。
 pub const DEFAULT_PARALLEL_THRESHOLD: usize = 256;
 
-/// 对只读切片执行可证明无数据竞争且保序的并行映射。
-///
-/// 当开启 `parallel` 特性且切片长度达到 [`DEFAULT_PARALLEL_THRESHOLD`] 时通过 `rayon`
-/// 并行计算并按原始下标顺序收集；否则在单线程确定性顺序执行，两者输出逐元素一致。
 #[must_use]
 pub fn par_map_deterministic<T, R, F>(slice: &[T], f: F) -> Vec<R>
 where
@@ -31,9 +24,6 @@ where
         .collect()
 }
 
-/// 对可变切片执行不相交元素的原地并行遍历（由 Rust 借用检查器保证零数据竞争）。
-///
-/// 每个闭包仅访问唯一索引与对应可变元素，适合大群局部更新、骨骼矩阵批处理等热点。
 pub fn par_for_each_mut<T, F>(slice: &mut [T], f: F)
 where
     T: Send,

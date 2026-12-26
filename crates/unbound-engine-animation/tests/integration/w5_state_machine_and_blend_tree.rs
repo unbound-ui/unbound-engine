@@ -1,7 +1,3 @@
-//! Wave-5 动画状态机（`AnimStateMachine`）与 1D 混合空间（`BlendSpace1D`）纯 CPU 无头集成测试：
-//! 覆盖多状态链式过渡与中途打断、1D 混合空间边界与 `NaN`/`±Inf` 清洗、
-//! PIE 正常与 panic 回滚零残留，以及双跑逐比特一致断言。
-
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -14,7 +10,6 @@ use unbound_engine_animation::{
 };
 use unbound_engine_core::PieParticipant;
 
-/// RAII PIE 作用域守卫：进入时捕获快照，正常退出或 panic 展开时均执行 `reset_pie_state` + `restore_pie_snapshot`。
 struct PieScopeGuard<'a, T: PieParticipant> {
     target: &'a mut T,
 }
@@ -41,7 +36,6 @@ impl<T: PieParticipant> Drop for PieScopeGuard<'_, T> {
     }
 }
 
-/// 构造双关节测试骨架，用于验证 `BlendSpace1D` 姿态混合与双跑哈希一致性。
 fn make_w5_skeleton() -> Skeleton {
     let root_local = JointTransform::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
     let upper_local = JointTransform::from_trs(Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, Vec3::ONE);
@@ -55,7 +49,6 @@ fn make_w5_skeleton() -> Skeleton {
     .expect("w5 test skeleton should be valid")
 }
 
-/// 构造常值平移与旋转测试剪辑。
 fn make_w5_clip(name: &str, root_x: f32, upper_yaw: f32) -> AnimationClip {
     let mut channels = BTreeMap::new();
 
@@ -93,7 +86,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
                 .with_duration(0.5),
         )
         .add_state(AnimStateNode::new("dodge", 4).with_duration(0.4))
-        // 低优先级规则先注册，验证按 priority 降序求值而非注册顺序。
         .add_rule(
             AnimTransitionRule::new("idle", "walk")
                 .with_priority(10)
@@ -124,7 +116,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
                     1.5,
                 )),
         )
-        // 非可打断规则：在过渡中途不可抢占。
         .add_rule(
             AnimTransitionRule::new("run", "idle")
                 .with_priority(5)
@@ -136,7 +127,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
                     0.1,
                 )),
         )
-        // 可打断高优先级规则：允许在 walk -> run 过渡中途打断切入 jump。
         .add_rule(
             AnimTransitionRule::new("run", "jump")
                 .with_priority(50)
@@ -144,7 +134,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
                 .with_interruptible(true)
                 .with_condition(TransitionCondition::bool_equals("jump", true)),
         )
-        // Any-State 最高优先级闪避打断。
         .add_rule(
             AnimTransitionRule::from_any("dodge")
                 .with_priority(100)
@@ -152,7 +141,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
                 .with_interruptible(true)
                 .with_condition(TransitionCondition::bool_equals("dodge", true)),
         )
-        // 带 exit_time 守卫的落地回 idle 规则。
         .add_rule(
             AnimTransitionRule::new("dodge", "idle")
                 .with_priority(10)
@@ -161,7 +149,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
                 .with_condition(TransitionCondition::bool_equals("dodge", false)),
         );
 
-    // 1. idle -> walk（speed = 0.8 仅命中 walk）
     sm.set_float("speed", 0.8);
     let tr1 = sm.step(0.05).expect("idle -> walk should trigger");
     assert_eq!(tr1.from, AnimStateId::new("idle"));
@@ -170,7 +157,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
     assert_eq!(sm.current_state(), Some(&AnimStateId::new("walk")));
     assert!(sm.active_transition().is_some());
 
-    // 推进 0.1s（半程）验证交叉淡入淡出权重精确守恒为 1.0。
     assert!(sm.step(0.1).is_none());
     let cf = sm
         .active_transition()
@@ -181,24 +167,20 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
     assert_eq!(active_w.len(), 2);
     assert_eq!(active_w[0].1 + active_w[1].1, 1.0_f32);
 
-    // 再推 0.1s 完成 idle -> walk 过渡。
     assert!(sm.step(0.1).is_none());
     assert!(sm.active_transition().is_none());
 
-    // 2. walk -> run，随后在过渡中途尝试触发不可打断规则（应被忽略），再触发可打断 jump 中途打断。
     sm.set_float("speed", 2.0);
     let tr2 = sm.step(0.05).expect("walk -> run should trigger");
     assert_eq!(tr2.from, AnimStateId::new("walk"));
     assert_eq!(tr2.to, AnimStateId::new("run"));
     assert!(!tr2.interrupted);
 
-    // 推进 0.05s 处于 walk -> run 过渡中，此时 speed=0.0 对应的 run->idle 为 interruptible=false，不得打断。
     sm.set_float("speed", 0.0);
     assert!(sm.step(0.05).is_none());
     assert_eq!(sm.current_state(), Some(&AnimStateId::new("run")));
     assert!(sm.active_transition().is_some());
 
-    // 触发可打断的 run -> jump，中途打断 walk -> run 过渡。
     sm.set_bool("jump", true);
     let tr3 = sm
         .step(0.05)
@@ -209,7 +191,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
     assert_eq!(sm.interrupt_count(), 1);
     assert_eq!(sm.current_state(), Some(&AnimStateId::new("jump")));
 
-    // 3. 在 jump 过渡中途再被 Any-State dodge (priority=100) 链式打断。
     sm.set_bool("dodge", true);
     let tr4 = sm
         .step(0.04)
@@ -220,7 +201,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
     assert_eq!(tr4.priority, 100);
     assert_eq!(sm.interrupt_count(), 2);
 
-    // 4. 清除 dodge 后，需满足 exit_time=0.5（duration=0.4 => 0.2s）才允许回到 idle。
     sm.set_bool("dodge", false);
     assert!(sm.step(0.1).is_none());
     assert_eq!(sm.current_state(), Some(&AnimStateId::new("dodge")));
@@ -232,7 +212,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
     assert_eq!(tr5.to, AnimStateId::new("idle"));
     assert_eq!(sm.transition_count(), 5);
 
-    // 设置不存在的初始状态应返回明确错误而非 panic。
     assert!(matches!(
         sm.set_initial_state("non_existent_state"),
         Err(AnimationError::StateNotFound(_))
@@ -241,7 +220,6 @@ fn chained_multi_state_transitions_and_mid_crossfade_interrupt() {
 
 #[test]
 fn blend_space_1d_dedup_clamping_and_non_finite_sanitization() {
-    // 逆序 + 重复阈值 + NaN/±Inf 阈值与倍速，验证确定性排序、去重与无关插入顺序。
     let space_a = BlendSpace1D::from_samples(vec![
         BlendSample1D::with_speed(3, 3.0, f32::INFINITY),
         BlendSample1D::with_speed(2, 1.0, 1.5),
@@ -268,7 +246,6 @@ fn blend_space_1d_dedup_clamping_and_non_finite_sanitization() {
     assert_eq!(space_a.samples()[2].clip_index, 3);
     assert_eq!(space_a.samples()[2].speed, 1.0);
 
-    // 越界钳制 + NaN/±Inf + 稠密内部采样扫频，全部总和必须精确等于 1.0_f32。
     let mut probe_params = vec![
         f32::NEG_INFINITY,
         -1000.0,
@@ -295,7 +272,6 @@ fn blend_space_1d_dedup_clamping_and_non_finite_sanitization() {
         }
     }
 
-    // 越界钳制精确指向首尾采样点。
     let low_map = space_a.evaluate_weight_map(-50.0);
     assert_eq!(low_map.len(), 1);
     assert_eq!(low_map.get(&0), Some(&1.0_f32));
@@ -310,7 +286,6 @@ fn blend_space_1d_dedup_clamping_and_non_finite_sanitization() {
     let pos_inf_map = space_a.evaluate_weight_map(f32::INFINITY);
     assert_eq!(pos_inf_map.get(&3), Some(&1.0_f32));
 
-    // 外部非有限/负权重列表零 panic 清洗与精确归一化。
     let sanitized = BlendSpace1D::sanitize_and_normalize_weights(&[
         BlendSampleWeight {
             clip_index: 10,
@@ -356,7 +331,6 @@ fn blend_space_1d_dedup_clamping_and_non_finite_sanitization() {
     assert_eq!(sanitized[2].clip_index, 3);
     assert_eq!(sanitized[2].speed, 1.0);
 
-    // 全部非法权重应安全返回空列表且不 panic。
     let all_invalid = BlendSpace1D::sanitize_and_normalize_weights(&[
         BlendSampleWeight {
             clip_index: 0,
@@ -376,7 +350,6 @@ fn blend_space_1d_dedup_clamping_and_non_finite_sanitization() {
     ]);
     assert!(all_invalid.is_empty());
 
-    // 与 SkeletonPose 协同求值。
     let skeleton = make_w5_skeleton();
     let player = AnimationPlayer::new(vec![
         make_w5_clip("idle", 0.0, 0.0),
@@ -426,7 +399,6 @@ fn anim_state_machine_pie_normal_and_panic_rollback_zero_residual() {
     sm.set_bool("sprint", false);
     let pre_pie_hash = sm.state_hash();
 
-    // 1. 正常 PIE 进入 -> 触发链式过渡与中途打断 -> 退出回滚，连续 3 轮验证零残留。
     for cycle in 0..3 {
         {
             let mut guard = PieScopeGuard::enter(&mut sm);
@@ -456,7 +428,6 @@ fn anim_state_machine_pie_normal_and_panic_rollback_zero_residual() {
         assert_eq!(sm.param("transient_counter"), None);
     }
 
-    // 2. PIE 试玩期间发生 panic 异常展开，验证 Drop 路径完整回滚且零残留。
     let unwind = catch_unwind(AssertUnwindSafe(|| {
         let mut guard = PieScopeGuard::enter(&mut sm);
         guard.get_mut().set_float("speed", 3.0);
@@ -478,7 +449,6 @@ fn anim_state_machine_pie_normal_and_panic_rollback_zero_residual() {
     assert_eq!(sm.param("leaked_flag"), None);
 }
 
-/// 构造包含单剪辑与 `BlendSpace1D` 状态节点的 Wave-5 状态机（支持打乱注册顺序）。
 fn build_w5_machine(reverse_order: bool) -> AnimStateMachine {
     let space = if reverse_order {
         BlendSpace1D::from_samples(vec![

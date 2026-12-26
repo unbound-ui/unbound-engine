@@ -1,9 +1,3 @@
-//! 3D NavMesh 离线烘焙（`rerecast 1.0.0` + `libm`）与运行时寻路（`landmass 0.9.3`）。
-//!
-//! 覆盖 `.navmesh` 紧凑二进制资产编解码、Y-up 到 `landmass` Z-up 坐标系桥接、
-//! 多 Agent 寻路、`dodgy_2d` ORCA 局部避障、窄门确定性破死锁，以及 `AnimationLink`
-//! 四态状态机与打断恢复。
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -23,33 +17,22 @@ use rerecast::{
 use unbound_engine_core::PieParticipant;
 use unbound_engine_core::math::Vec3;
 
-/// `.navmesh` 二进制资产魔数头部。
 pub const NAVMESH_MAGIC: [u8; 4] = *b"UBNM";
 
-/// `.navmesh` 二进制格式版本号。
 pub const NAVMESH_FORMAT_VERSION: u32 = 1;
 
-/// 窄门对称死锁判定的连续停滞 Tick 阈值（60 Hz 下约 `0.5s`）。
 pub const DEADLOCK_STALL_TICKS: u32 = 30;
 
-/// 窄门停滞判定的净位移阈值（米）。
 const STALL_DISTANCE_EPSILON: f32 = 0.05;
 
-/// 窄门破死锁触发后的让行窗口（Tick）。
 const DEADLOCK_YIELD_TICKS: u32 = 12;
 
-/// 窄门破死锁触发后的优先通行窗口（Tick）。
 const DEADLOCK_PROCEED_TICKS: u32 = 36;
 
-/// 无对向代理时的切向微偏置恢复窗口（Tick）。
 const DEADLOCK_NUDGE_TICKS: u32 = 24;
 
-/// 二分回拉至合法 NavMesh 边界的最大迭代次数。
 const BOUNDARY_CLAMP_BISECT_STEPS: usize = 8;
 
-/// 引擎 Y-up 右手坐标系到 `landmass` Z-up 坐标系的零开销桥接类型。
-///
-/// 映射关系：`(x, y, z) -> (x, -z, y)`，保持右手系行列式为 `+1`。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct YUpCoordinateSystem;
 
@@ -70,35 +53,22 @@ impl CoordinateSystem for YUpCoordinateSystem {
     }
 }
 
-/// 3D NavMesh 烘焙、编解码与运行时错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavMeshError {
-    /// 输入几何为空或缺少有效三角形。
     EmptyGeometry,
-    /// 输入三角形索引越界。
     InvalidTriangleIndex {
         triangle: usize,
         vertex_count: usize,
     },
-    /// 烘焙参数无效。
     InvalidBakeConfig(&'static str),
-    /// `rerecast` 离线烘焙阶段失败。
     BakeFailed(String),
-    /// 烘焙结果不包含任何可行走多边形。
     EmptyBakedMesh,
-    /// `landmass` 网格校验失败。
     MeshValidationFailed(String),
-    /// `.navmesh` 二进制资产解析失败。
     InvalidAssetFormat(&'static str),
-    /// 文件读写失败。
     IoError(String),
-    /// 查询的 Agent 句柄不存在。
     UnknownAgent(u64),
-    /// 采样点不在任何合法 NavMesh 上或数据尚未刷新。
     SamplePointFailed(String),
-    /// 无法在起终点之间找到可行走路径。
     PathNotFound(String),
-    /// `AnimationLink` 状态转换非法。
     InvalidAnimationLinkState(&'static str),
 }
 
@@ -133,30 +103,24 @@ impl fmt::Display for NavMeshError {
 
 impl std::error::Error for NavMeshError {}
 
-/// 离线烘焙输入三角网格几何（Y-up 世界空间）。
 #[derive(Debug, Clone, Default)]
 pub struct NavMeshInputGeometry {
-    /// 世界空间顶点列表。
     pub vertices: Vec<Vec3>,
-    /// 三角形顶点索引列表。
     pub indices: Vec<[u32; 3]>,
 }
 
 impl NavMeshInputGeometry {
-    /// 创建空几何容器。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 添加单个三角形（默认要求从 +Y 观察为逆时针绕序以获得向上法线）。
     pub fn add_triangle(&mut self, a: Vec3, b: Vec3, c: Vec3) {
         let base = self.vertices.len() as u32;
         self.vertices.extend_from_slice(&[a, b, c]);
         self.indices.push([base, base + 1, base + 2]);
     }
 
-    /// 添加水平或倾斜四边形表面（按 `a -> b -> c -> d` 逆时针拆为两个三角形）。
     pub fn add_quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3) {
         let base = self.vertices.len() as u32;
         self.vertices.extend_from_slice(&[a, b, c, d]);
@@ -164,7 +128,6 @@ impl NavMeshInputGeometry {
         self.indices.push([base, base + 2, base + 3]);
     }
 
-    /// 添加与 XZ 平行的矩形可行走平台（位于高度 `y`）。
     pub fn add_horizontal_plate(&mut self, min_x: f32, max_x: f32, min_z: f32, max_z: f32, y: f32) {
         let a = Vec3::new(min_x, y, min_z);
         let b = Vec3::new(min_x, y, max_z);
@@ -173,7 +136,6 @@ impl NavMeshInputGeometry {
         self.add_quad(a, b, c, d);
     }
 
-    /// 添加轴对齐实心长方体障碍（完整 6 个面，供体素光栅化阻挡可行走空间）。
     pub fn add_box(&mut self, min: Vec3, max: Vec3) {
         let x0 = min.x.min(max.x);
         let x1 = min.x.max(max.x);
@@ -182,42 +144,36 @@ impl NavMeshInputGeometry {
         let z0 = min.z.min(max.z);
         let z1 = min.z.max(max.z);
 
-        // 顶面 (+Y)
         self.add_quad(
             Vec3::new(x0, y1, z0),
             Vec3::new(x0, y1, z1),
             Vec3::new(x1, y1, z1),
             Vec3::new(x1, y1, z0),
         );
-        // 底面 (-Y)
         self.add_quad(
             Vec3::new(x0, y0, z0),
             Vec3::new(x1, y0, z0),
             Vec3::new(x1, y0, z1),
             Vec3::new(x0, y0, z1),
         );
-        // 前面 (+Z)
         self.add_quad(
             Vec3::new(x0, y0, z1),
             Vec3::new(x1, y0, z1),
             Vec3::new(x1, y1, z1),
             Vec3::new(x0, y1, z1),
         );
-        // 后面 (-Z)
         self.add_quad(
             Vec3::new(x1, y0, z0),
             Vec3::new(x0, y0, z0),
             Vec3::new(x0, y1, z0),
             Vec3::new(x1, y1, z0),
         );
-        // 右面 (+X)
         self.add_quad(
             Vec3::new(x1, y0, z1),
             Vec3::new(x1, y0, z0),
             Vec3::new(x1, y1, z0),
             Vec3::new(x1, y1, z1),
         );
-        // 左面 (-X)
         self.add_quad(
             Vec3::new(x0, y0, z0),
             Vec3::new(x0, y0, z1),
@@ -227,30 +183,18 @@ impl NavMeshInputGeometry {
     }
 }
 
-/// 离线 3D NavMesh 烘焙参数配置。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavMeshBakeConfig {
-    /// 代理碰撞半径（米）。
     pub agent_radius: f32,
-    /// 代理站立高度（米）。
     pub agent_height: f32,
-    /// 最大可跨越台阶高度（米）。
     pub walkable_climb: f32,
-    /// 最大可行走坡度角（弧度）。
     pub walkable_slope_angle_rad: f32,
-    /// 水平体素细分系数（`cell_size = agent_radius / cell_size_fraction`）。
     pub cell_size_fraction: f32,
-    /// 垂直体素细分系数（`cell_height = agent_radius / cell_height_fraction`）。
     pub cell_height_fraction: f32,
-    /// 最小孤立区域边长（体素单位）。
     pub min_region_size: u16,
-    /// 区域合并阈值边长（体素单位）。
     pub merge_region_size: u16,
-    /// 单个凸多边形最大顶点数（至少为 `3`）。
     pub max_vertices_per_polygon: u16,
-    /// 高度细节网格采样间距倍率。
     pub detail_sample_dist: f32,
-    /// 高度细节网格最大误差倍率。
     pub detail_sample_max_error: f32,
 }
 
@@ -272,55 +216,37 @@ impl Default for NavMeshBakeConfig {
     }
 }
 
-/// 高度细化子网格描述符（对应 `landmass::HeightPolygon`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavMeshHeightPolygon {
-    /// 顶点池起始偏移。
     pub base_vertex_index: u32,
-    /// 子网格顶点数量。
     pub vertex_count: u32,
-    /// 三角形池起始偏移。
     pub base_triangle_index: u32,
-    /// 子网格三角形数量。
     pub triangle_count: u32,
 }
 
-/// 高度细化网格数据（对应 `rerecast::DetailNavmesh` -> `landmass::HeightNavigationMesh`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavMeshHeightAsset {
-    /// 与主多边形一一对应的高度子网格描述。
     pub polygons: Vec<NavMeshHeightPolygon>,
-    /// 世界空间细化顶点池。
     pub vertices: Vec<Vec3>,
-    /// 局部索引三角形列表（相对各自子网格的 `base_vertex_index`）。
     pub triangles: Vec<[u8; 3]>,
 }
 
-/// 离线烘焙输出的 `.navmesh` 资产数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavMeshAsset {
-    /// 烘焙时使用的代理半径（米）。
     pub agent_radius: f32,
-    /// 烘焙时使用的代理高度（米）。
     pub agent_height: f32,
-    /// 世界空间导航顶点列表（Y-up）。
     pub vertices: Vec<Vec3>,
-    /// 凸多边形顶点索引列表（已规范化绕序）。
     pub polygons: Vec<Vec<u32>>,
-    /// 每个多边形对应的区域类型索引。
     pub polygon_type_indices: Vec<u32>,
-    /// 可选高度细化网格，提升高低起伏表面的 `sample_point` 精度。
     pub height_mesh: Option<NavMeshHeightAsset>,
 }
 
 impl NavMeshAsset {
-    /// 返回多边形总数。
     #[must_use]
     pub fn polygon_count(&self) -> usize {
         self.polygons.len()
     }
 
-    /// 转换为 `landmass` 运行时可直接挂载的已校验导航网格。
     pub fn to_landmass_mesh(
         &self,
     ) -> Result<Arc<ValidNavigationMesh<YUpCoordinateSystem>>, NavMeshError> {
@@ -367,7 +293,6 @@ impl NavMeshAsset {
             .map_err(|err| NavMeshError::MeshValidationFailed(err.to_string()))
     }
 
-    /// 序列化为紧凑、确定性的小端 `.navmesh` 二进制字节流。
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -415,7 +340,6 @@ impl NavMeshAsset {
         buf
     }
 
-    /// 从 `.navmesh` 二进制字节流反序列化导航网格资产（按剩余字节校验容量防 OOM）。
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, NavMeshError> {
         let mut cursor = BinaryCursor::new(bytes);
         let magic = cursor.read_exact::<4>()?;
@@ -438,7 +362,6 @@ impl NavMeshAsset {
             vertices.push(cursor.read_vec3()?);
         }
 
-        // 每个多边形至少占用 8 字节头部（type_idx + len）。
         let poly_count = cursor.read_checked_count(8)?;
         let mut polygons = Vec::with_capacity(poly_count);
         let mut polygon_type_indices = Vec::with_capacity(poly_count);
@@ -506,26 +429,22 @@ impl NavMeshAsset {
         })
     }
 
-    /// 将资产写入磁盘 `.navmesh` 文件。
     pub fn save_to_file(&self, path: &Path) -> Result<(), NavMeshError> {
         let bytes = self.to_bytes();
         fs::write(path, bytes).map_err(|err| NavMeshError::IoError(err.to_string()))
     }
 
-    /// 从磁盘 `.navmesh` 文件加载资产。
     pub fn load_from_file(path: &Path) -> Result<Self, NavMeshError> {
         let bytes = fs::read(path).map_err(|err| NavMeshError::IoError(err.to_string()))?;
         Self::from_bytes(&bytes)
     }
 
-    /// 计算资产字节流的确定性 BLAKE3 哈希。
     #[must_use]
     pub fn deterministic_hash(&self) -> [u8; 32] {
         *blake3::hash(&self.to_bytes()).as_bytes()
     }
 }
 
-/// 使用 `rerecast 1.0.0`（`libm` 确定性数学）将 3D 三角网格离线烘焙为 `.navmesh` 资产。
 pub fn bake_navmesh(
     geometry: &NavMeshInputGeometry,
     config: &NavMeshBakeConfig,
@@ -687,7 +606,6 @@ pub fn bake_navmesh(
     convert_recast_to_asset(&poly_mesh, &detail_mesh, config)
 }
 
-/// 将 `rerecast` 的 `PolygonNavmesh` 与 `DetailNavmesh` 转换为引擎 `.navmesh` 资产。
 fn convert_recast_to_asset(
     poly_mesh: &PolygonNavmesh,
     detail_mesh: &DetailNavmesh,
@@ -730,7 +648,6 @@ fn convert_recast_to_asset(
         if indices.len() < 3 {
             continue;
         }
-        // 在 `landmass` XY 平面确保多边形为逆时针（CCW）绕序。
         if polygon_signed_area_landmass(&vertices, &indices) < 0.0 {
             indices.reverse();
         }
@@ -764,12 +681,10 @@ fn convert_recast_to_asset(
         height_mesh,
     };
 
-    // 烘焙输出前执行一次 `landmass` 校验，确保离线产物可直接安全挂载。
     let _ = asset.to_landmass_mesh()?;
     Ok(asset)
 }
 
-/// 将 `rerecast::DetailNavmesh` 按保留的多边形下标转换为 `NavMeshHeightAsset` 并统一三角形为 CCW 绕序。
 fn build_height_asset_if_compatible(
     detail_mesh: &DetailNavmesh,
     kept_poly_indices: &[usize],
@@ -827,7 +742,6 @@ fn build_height_asset_if_compatible(
     })
 }
 
-/// 计算多边形在 `landmass` XY 投影面上的有符号面积（正值表示 CCW）。
 fn polygon_signed_area_landmass(vertices: &[Vec3], indices: &[u32]) -> f32 {
     let mut area = 0.0_f32;
     let n = indices.len();
@@ -839,85 +753,51 @@ fn polygon_signed_area_landmass(vertices: &[Vec3], indices: &[u32]) -> f32 {
     area * 0.5
 }
 
-/// 路径查询步骤（引擎 Y-up 坐标）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NavPathStep {
-    /// 可直接步行的路径拐点。
     Waypoint(Vec3),
-    /// 需要执行跨越/攀爬动作的 `AnimationLink` 段。
     AnimationLink {
-        /// 链接起点世界坐标。
         start_point: Vec3,
-        /// 链接终点世界坐标。
         end_point: Vec3,
-        /// 关联的链接句柄。
         link_handle: Option<u64>,
     },
 }
 
-/// 跨区域或越界目标路径查询的确定性回退结果。
 #[derive(Debug, Clone, PartialEq)]
 pub enum NavPathFallbackResult {
-    /// 成功找到直达目标的完整路径。
     Complete(Vec<NavPathStep>),
-    /// 目标不可达或不在导航网格上，已确定性回退至距离目标最近的可达点。
     PartialFallback {
-        /// 从起点到回退目标点的合法路径步骤。
         steps: Vec<NavPathStep>,
-        /// 确定性解析得到的最近可达落点。
         fallback_target: Vec3,
     },
 }
 
-/// `AnimationLink` 四态穿越状态机（支持受击/死亡/PIE 退出时安全打断回落）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnimationLinkPhase {
-    /// 未处于跨层链接流程。
     Idle,
-    /// 已抵达链接入口，等待触发跨层动作。
     Approaching {
-        /// 关联的 `AnimationLink` 句柄。
         link_handle: Option<u64>,
-        /// 链接入口坐标。
         start_point: Vec3,
-        /// 链接出口坐标。
         end_point: Vec3,
     },
-    /// 正在跨层穿越中（暂停 `landmass` 常规速度驱动）。
     Traversing {
-        /// 关联的 `AnimationLink` 句柄。
         link_handle: Option<u64>,
-        /// 链接入口坐标。
         start_point: Vec3,
-        /// 链接出口坐标。
         end_point: Vec3,
-        /// 进入前的最近合法安全点，供中途打断回落。
         safe_entry_point: Vec3,
-        /// 穿越进度 `[0.0, 1.0]`。
         progress: f32,
     },
-    /// 穿越完成或被打断后的合法落点恢复态。
     Recovering {
-        /// 恢复后的合法 NavMesh 坐标。
         target_point: Vec3,
     },
 }
 
-/// Deterministic world-space position and unit tangent sampled along an `AnimationLink` arc.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnimationLinkArcSample {
-    /// Sampled world-space position (Y-up).
     pub position: Vec3,
-    /// Unit tangent direction along the arc (`Vec3::ZERO` when degenerate).
     pub tangent: Vec3,
 }
 
-/// Samples a deterministic parabolic arc between `start` and `end` at normalized progress `t`.
-///
-/// Non-finite endpoint coordinates are sanitized to `0.0`, negative or non-finite `arc_height` is
-/// clamped to `0.0`, and `t` is clamped to `[0.0, 1.0]` (`NaN` maps to `0.0`). Endpoints at
-/// `t <= 0.0` and `t >= 1.0` match the sanitized `start` and `end` positions exactly, and the
-/// vertical lift `4 * arc_height * t * (1 - t)` peaks monotonically and symmetrically at `t = 0.5`.
 #[must_use]
 pub fn sample_link_arc(start: Vec3, end: Vec3, arc_height: f32, t: f32) -> AnimationLinkArcSample {
     let sanitize = |v: Vec3| -> Vec3 {
@@ -963,16 +843,11 @@ pub fn sample_link_arc(start: Vec3, end: Vec3, arc_height: f32, t: f32) -> Anima
     AnimationLinkArcSample { position, tangent }
 }
 
-/// 运行时导航代理配置。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavAgentConfig {
-    /// 代理避障半径（米）。
     pub radius: f32,
-    /// 期望巡航速度（米/秒）。
     pub desired_speed: f32,
-    /// 最大避障速度（米/秒）。
     pub max_speed: f32,
-    /// 抵达目标的判定距离（米）；`None` 时默认使用 `radius`。
     pub target_reached_distance: Option<f32>,
 }
 
@@ -987,27 +862,23 @@ impl Default for NavAgentConfig {
     }
 }
 
-/// 窄门双向对冲破死锁状态机。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum DeadlockMode {
-    /// 正常寻路与 ORCA 避障。
     None,
-    /// 低优先级代理确定性让行（退让并侧移出窄门）。
     Yielding {
         remaining_ticks: u32,
         other_handle: u64,
         retreat_dir: Vec3,
     },
-    /// 高优先级代理保持稳定前进速度穿过窄门。
     Proceeding {
         remaining_ticks: u32,
         other_handle: u64,
     },
-    /// 无对向代理时的切向微偏置破卡死。
-    TangentialNudge { remaining_ticks: u32 },
+    TangentialNudge {
+        remaining_ticks: u32,
+    },
 }
 
-/// 单个代理的内部运行时跟踪记录。
 #[derive(Debug, Clone)]
 struct NavAgentEntry {
     id: AgentId,
@@ -1020,7 +891,6 @@ struct NavAgentEntry {
     desired_velocity_override: Option<Vec3>,
 }
 
-/// 已挂载 `Island` 的元数据（支持 PIE 退出时零拷贝还原共享只读 `.navmesh`）。
 #[derive(Clone)]
 struct IslandRecord {
     id: IslandId,
@@ -1029,7 +899,6 @@ struct IslandRecord {
     rotation: f32,
 }
 
-/// 已注册 `AnimationLink` 的元数据（支持 PIE 退出时确定性还原）。
 #[derive(Debug, Clone, Copy)]
 struct AnimationLinkRecord {
     id: AnimationLinkId,
@@ -1040,7 +909,6 @@ struct AnimationLinkRecord {
     bidirectional: bool,
 }
 
-/// 单帧步进期间按 `BTreeMap` 有序采集的代理只读快照（跨帧复用缓冲）。
 #[derive(Debug, Clone, Copy)]
 struct AgentStepSnapshot {
     handle: u64,
@@ -1052,7 +920,6 @@ struct AgentStepSnapshot {
     is_traversing: bool,
 }
 
-/// 进入 PIE 前捕获的单个代理只读快照。
 #[derive(Debug, Clone)]
 struct AgentPieSnapshot {
     handle: u64,
@@ -1068,7 +935,6 @@ struct AgentPieSnapshot {
     desired_velocity_override: Option<Vec3>,
 }
 
-/// 进入 PIE 前捕获的单个 `Island` 快照。
 #[derive(Clone)]
 struct IslandPieSnapshot {
     handle: u64,
@@ -1077,7 +943,6 @@ struct IslandPieSnapshot {
     rotation: f32,
 }
 
-/// 进入 PIE 前捕获的单个 `AnimationLink` 快照。
 #[derive(Debug, Clone, Copy)]
 struct LinkPieSnapshot {
     handle: u64,
@@ -1088,7 +953,6 @@ struct LinkPieSnapshot {
     bidirectional: bool,
 }
 
-/// 进入 PIE 前捕获的 `NavRuntime` 完整编辑态快照。
 #[derive(Clone)]
 struct NavRuntimePieSnapshot {
     next_handle: u64,
@@ -1098,8 +962,6 @@ struct NavRuntimePieSnapshot {
     agents: Vec<AgentPieSnapshot>,
 }
 
-/// 基于 `landmass 0.9.3` 的 3D 导航运行时（含多 Agent、ORCA 边界回拉、窄门 30-tick 破死锁、
-/// `AnimationLink` 四态状态机与 `PieParticipant` 零泄漏清理）。
 pub struct NavRuntime {
     archipelago: Archipelago<YUpCoordinateSystem>,
     next_handle: u64,
@@ -1113,7 +975,6 @@ pub struct NavRuntime {
 }
 
 impl NavRuntime {
-    /// 按默认代理半径创建 3D 导航运行时。
     #[must_use]
     pub fn new(agent_radius: f32) -> Self {
         let safe_radius = if agent_radius.is_finite() && agent_radius > 0.0 {
@@ -1131,7 +992,6 @@ impl NavRuntime {
         Self::with_options(options)
     }
 
-    /// 使用自定义 `ArchipelagoOptions` 创建 3D 导航运行时。
     #[must_use]
     pub fn with_options(options: ArchipelagoOptions<YUpCoordinateSystem>) -> Self {
         Self {
@@ -1147,14 +1007,12 @@ impl NavRuntime {
         }
     }
 
-    /// 分配单调递增的确定性句柄。
     fn alloc_handle(&mut self) -> u64 {
         let handle = self.next_handle;
         self.next_handle = self.next_handle.saturating_add(1);
         handle
     }
 
-    /// 将 `.navmesh` 资产校验并挂载为运行时 `Island`。
     pub fn add_island(
         &mut self,
         asset: &NavMeshAsset,
@@ -1165,7 +1023,6 @@ impl NavRuntime {
         Ok(self.add_valid_island(valid_mesh, translation, rotation))
     }
 
-    /// 挂载已校验的共享 `ValidNavigationMesh`（适合 PIE 共享只读 `.navmesh`）。
     pub fn add_valid_island(
         &mut self,
         mesh: Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
@@ -1194,7 +1051,6 @@ impl NavRuntime {
         handle
     }
 
-    /// 移除已挂载的 `Island`。
     pub fn remove_island(&mut self, island_handle: u64) -> bool {
         if let Some(record) = self.islands.remove(&island_handle) {
             self.archipelago.remove_island(record.id);
@@ -1204,7 +1060,6 @@ impl NavRuntime {
         }
     }
 
-    /// 注册跨越/攀爬 `AnimationLink`（非有限坐标归零，非有限或负成本自动清洗为 `0.0`）。
     pub fn add_animation_link(
         &mut self,
         start_edge: (Vec3, Vec3),
@@ -1239,7 +1094,6 @@ impl NavRuntime {
         handle
     }
 
-    /// 移除已注册的 `AnimationLink`。
     pub fn remove_animation_link(&mut self, link_handle: u64) -> bool {
         if let Some(record) = self.links.remove(&link_handle) {
             self.link_id_to_handle.remove(&record.id);
@@ -1250,7 +1104,6 @@ impl NavRuntime {
         }
     }
 
-    /// 添加导航代理并返回确定性句柄（非有限坐标或非法半径/速度会被安全清洗）。
     pub fn add_agent(&mut self, position: Vec3, config: NavAgentConfig) -> u64 {
         let safe_position = sanitize_vec3(position);
         let safe_config = sanitize_agent_config(config);
@@ -1281,7 +1134,6 @@ impl NavRuntime {
         handle
     }
 
-    /// 移除导航代理。
     pub fn remove_agent(&mut self, agent_handle: u64) -> bool {
         if let Some(entry) = self.agents.remove(&agent_handle) {
             self.archipelago.remove_agent(entry.id);
@@ -1291,7 +1143,6 @@ impl NavRuntime {
         }
     }
 
-    /// 设置或清空代理的目标坐标（非有限目标坐标会被清洗为 `None`，防止向底层寻路注入 `NaN`/`Inf`）。
     pub fn set_agent_target(
         &mut self,
         agent_handle: u64,
@@ -1314,7 +1165,6 @@ impl NavRuntime {
         Ok(())
     }
 
-    /// 同步代理当前世界位置与速度（每帧在 `step` 之前由玩法或 KCC 回写；非有限值会被安全清洗）。
     pub fn sync_agent_state(
         &mut self,
         agent_handle: u64,
@@ -1338,7 +1188,6 @@ impl NavRuntime {
         Ok(())
     }
 
-    /// 将候选位置按 `sample_point` 确定性回拉至合法 NavMesh 边界内（防止 ORCA 挤出或穿墙）。
     #[must_use]
     pub fn clamp_position_to_navmesh(&self, candidate: Vec3, fallback: Vec3) -> Vec3 {
         let dist = &self.archipelago.archipelago_options.point_sample_distance;
@@ -1358,7 +1207,6 @@ impl NavRuntime {
             }
         }
 
-        // 候选点已越出常规采样容差或跨过墙体缝隙，沿 `safe_fallback -> candidate` 确定性二分回拉。
         let mut lo = 0.0_f32;
         let mut hi = 1.0_f32;
         let mut best = self
@@ -1380,7 +1228,6 @@ impl NavRuntime {
         best
     }
 
-    /// 同步代理状态并将越界位置按 `sample_point` 确定性回拉至合法 NavMesh 边界。
     pub fn sync_agent_state_clamped(
         &mut self,
         agent_handle: u64,
@@ -1425,7 +1272,6 @@ impl NavRuntime {
         Ok(clamped)
     }
 
-    /// 按当前期望速度积分单帧位移并执行 `sample_point` 边界回拉，返回合法 NavMesh 坐标。
     pub fn integrate_agent_motion(
         &mut self,
         agent_handle: u64,
@@ -1479,7 +1325,6 @@ impl NavRuntime {
         Ok(clamped)
     }
 
-    /// 死亡或受控取消导航：若正在穿越 `AnimationLink` 则安全回落，并清空目标与速度。
     pub fn cancel_agent_for_death(&mut self, agent_handle: u64) -> Result<Vec3, NavMeshError> {
         let is_traversing = matches!(
             self.agents.get(&agent_handle).map(|e| e.link_phase),
@@ -1526,7 +1371,6 @@ impl NavRuntime {
         Ok(recovered)
     }
 
-    /// 在 NavMesh 上采样最近合法点（非有限坐标直接返回 `SamplePointFailed`）。
     pub fn sample_point(&self, point: Vec3) -> Result<Vec3, NavMeshError> {
         if !point.is_finite() {
             return Err(NavMeshError::SamplePointFailed(
@@ -1543,7 +1387,6 @@ impl NavRuntime {
         Ok(sanitize_vec3(sampled.point()))
     }
 
-    /// 执行一次性路径查询（支持跨越 `AnimationLink`，前置拦截非有限坐标）。
     pub fn find_path(&self, start: Vec3, end: Vec3) -> Result<Vec<NavPathStep>, NavMeshError> {
         if !start.is_finite() || !end.is_finite() {
             return Err(NavMeshError::SamplePointFailed(
@@ -1559,7 +1402,6 @@ impl NavRuntime {
             .archipelago
             .sample_point(end, dist)
             .map_err(|err| NavMeshError::SamplePointFailed(err.to_string()))?;
-        // `landmass::Archipelago::find_path` 签名要求传入只读覆写映射，此处仅传空映射且不遍历。
         let empty_overrides = std::collections::HashMap::new();
         let steps = self
             .archipelago
@@ -1588,11 +1430,6 @@ impl NavRuntime {
             .collect())
     }
 
-    /// 执行带跨区域失败回退的确定性路径查询。
-    ///
-    /// 若 `start -> end` 直连或跨 `AnimationLink` 可达则返回 [`NavPathFallbackResult::Complete`]；
-    /// 若目标位于断开区域或越出导航网格，则在 `start` 所在连通区域内确定性搜索最接近 `end` 的可达落点，
-    /// 返回 [`NavPathFallbackResult::PartialFallback`]（无任何非有限输出或 panic）。
     pub fn find_path_with_fallback(
         &self,
         start: Vec3,
@@ -1617,7 +1454,6 @@ impl NavRuntime {
         let mut best_steps = vec![NavPathStep::Waypoint(start_point)];
 
         if horiz_len > 1e-4 {
-            // 1. 沿主射线及确定性对称扇形偏转（0°、±30°、±60°）二分探索最远可达边界点。
             const RAY_ANGLES_RAD: [f32; 5] = [
                 0.0,
                 std::f32::consts::FRAC_PI_6,
@@ -1632,7 +1468,6 @@ impl NavRuntime {
                 let ray_end =
                     Vec3::new(start_point.x + rot_x, start_point.y, start_point.z + rot_z);
 
-                // 先沿射线做 8 段粗扫描找到最远可达段，再做 8 步二分精炼。
                 let mut lo = 0.0_f32;
                 let mut hi = 1.0_f32;
                 for step_idx in (1..=8_u32).rev() {
@@ -1679,7 +1514,6 @@ impl NavRuntime {
         })
     }
 
-    /// 推进一帧 `landmass` 寻路、ORCA 避障、窄门 30-tick 破死锁与 `AnimationLink` 状态同步。
     pub fn step(&mut self, delta_time: f32) {
         let dt = if delta_time.is_finite() && delta_time > 0.0 {
             delta_time
@@ -1688,7 +1522,6 @@ impl NavRuntime {
         };
         self.archipelago.update(dt);
 
-        // 先按 `BTreeMap` 顺序采样只读代理快照，避免二次借用并保持 100% 确定性。
         self.step_snapshots.clear();
         for (&handle, entry) in &self.agents {
             if let Some(agent) = self.archipelago.get_agent(entry.id) {
@@ -1707,7 +1540,6 @@ impl NavRuntime {
             }
         }
 
-        // 按 `BTreeMap` 有序遍历代理，同步链接态与窄门 30-tick 破死锁状态机。
         for (&handle, entry) in &mut self.agents {
             entry.desired_velocity_override = None;
             let Some(agent) = self.archipelago.get_agent(entry.id) else {
@@ -1870,7 +1702,6 @@ impl NavRuntime {
                 entry.last_anchor_pos = agent_pos;
             }
 
-            // 连续 30 Tick 有效前进不足时，确定性判定让行 / 优先通行 / 切向偏置破死锁。
             if entry.stall_ticks >= DEADLOCK_STALL_TICKS {
                 self.deadlock_break_count = self.deadlock_break_count.saturating_add(1);
                 let next_sign = if handle
@@ -1937,7 +1768,6 @@ impl NavRuntime {
         }
     }
 
-    /// 当代理抵达 `AnimationLink` 入口时，进入 `Traversing` 状态并暂停 `landmass` 速度驱动。
     pub fn begin_animation_link_traversal(
         &mut self,
         agent_handle: u64,
@@ -1987,7 +1817,6 @@ impl NavRuntime {
         Ok(())
     }
 
-    /// 推进正在执行中的 `AnimationLink` 穿越进度，返回插值后的世界坐标；到达 `1.0` 自动收尾。
     pub fn advance_animation_link_traversal(
         &mut self,
         agent_handle: u64,
@@ -2054,7 +1883,6 @@ impl NavRuntime {
         }
     }
 
-    /// 中途打断 `AnimationLink` 穿越（如受击/死亡/PIE 退出），按进度回落至最近合法 NavMesh 点。
     pub fn abort_animation_link_traversal(
         &mut self,
         agent_handle: u64,
@@ -2107,7 +1935,6 @@ impl NavRuntime {
         Ok(recovered)
     }
 
-    /// 读取代理当前期望速度（含 ORCA 避障与窄门破死锁偏置）。
     #[must_use]
     pub fn desired_velocity(&self, agent_handle: u64) -> Option<Vec3> {
         let entry = self.agents.get(&agent_handle)?;
@@ -2119,7 +1946,6 @@ impl NavRuntime {
             .map(|agent| sanitize_vec3(*agent.get_desired_velocity()))
     }
 
-    /// 读取代理当前世界位置。
     #[must_use]
     pub fn agent_position(&self, agent_handle: u64) -> Option<Vec3> {
         let entry = self.agents.get(&agent_handle)?;
@@ -2128,20 +1954,17 @@ impl NavRuntime {
             .map(|agent| agent.position)
     }
 
-    /// 读取代理当前 `landmass` 状态。
     #[must_use]
     pub fn agent_state(&self, agent_handle: u64) -> Option<AgentState> {
         let entry = self.agents.get(&agent_handle)?;
         self.archipelago.get_agent(entry.id).map(Agent::state)
     }
 
-    /// 读取代理当前的 `AnimationLink` 四态状态机阶段。
     #[must_use]
     pub fn agent_link_phase(&self, agent_handle: u64) -> Option<AnimationLinkPhase> {
         self.agents.get(&agent_handle).map(|entry| entry.link_phase)
     }
 
-    /// 读取代理当前的连续停滞 Tick 计数。
     #[must_use]
     pub fn agent_stall_ticks(&self, agent_handle: u64) -> Option<u32> {
         self.agents
@@ -2149,7 +1972,6 @@ impl NavRuntime {
             .map(|entry| entry.stall_ticks)
     }
 
-    /// 判断代理当前是否处于窄门破死锁让行或通行窗口内。
     #[must_use]
     pub fn agent_deadlock_active(&self, agent_handle: u64) -> Option<bool> {
         self.agents
@@ -2157,19 +1979,16 @@ impl NavRuntime {
             .map(|entry| !matches!(entry.deadlock_mode, DeadlockMode::None))
     }
 
-    /// 返回累计触发的窄门破死锁次数。
     #[must_use]
     pub const fn deadlock_break_count(&self) -> u64 {
         self.deadlock_break_count
     }
 
-    /// 返回当前活跃导航代理总数。
     #[must_use]
     pub fn agent_count(&self) -> usize {
         self.agents.len()
     }
 
-    /// 计算当前导航运行时状态的确定性 BLAKE3 哈希（按代理句柄升序）。
     #[must_use]
     pub fn deterministic_hash(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
@@ -2272,7 +2091,6 @@ impl PieParticipant for NavRuntime {
         self.next_handle = 1;
         self.deadlock_break_count = 0;
         self.step_snapshots.clear();
-        // 冲刷底层 `landmass::Archipelago` 脏状态，确保 PIE 复位零残留。
         self.archipelago.update(1.0 / 60.0);
     }
 
@@ -2417,7 +2235,6 @@ impl PieParticipant for NavRuntime {
     }
 }
 
-/// 将非有限浮点值清洗为默认回退值，并将 `-0.0` 规范化为 `0.0`。
 #[inline]
 fn sanitize_f32(value: f32, fallback: f32) -> f32 {
     if value.is_finite() {
@@ -2427,7 +2244,6 @@ fn sanitize_f32(value: f32, fallback: f32) -> f32 {
     }
 }
 
-/// 清洗三维向量：非有限分量归 `0.0`，`-0.0` 规范化为 `0.0`。
 #[inline]
 fn sanitize_vec3(v: Vec3) -> Vec3 {
     Vec3::new(
@@ -2437,7 +2253,6 @@ fn sanitize_vec3(v: Vec3) -> Vec3 {
     )
 }
 
-/// 清洗非负代价：非有限或负值归 `0.0`。
 #[inline]
 fn sanitize_non_negative_cost(cost: f32) -> f32 {
     if cost.is_finite() && cost > 0.0 {
@@ -2447,7 +2262,6 @@ fn sanitize_non_negative_cost(cost: f32) -> f32 {
     }
 }
 
-/// 清洗导航代理配置，避免向 `landmass` 传入零/负/非有限半径或速度。
 fn sanitize_agent_config(config: NavAgentConfig) -> NavAgentConfig {
     let default = NavAgentConfig::default();
     let radius = if config.radius.is_finite() && config.radius > 0.0 {
@@ -2476,7 +2290,6 @@ fn sanitize_agent_config(config: NavAgentConfig) -> NavAgentConfig {
     }
 }
 
-/// 提取代理在水平面上的单位前进意图方向（优先使用当前目标方向，回退至期望速度）。
 fn horizontal_intent_dir(position: Vec3, desired_velocity: Vec3, target: Option<Vec3>) -> Vec3 {
     if let Some(target_pos) = target {
         let delta = Vec3::new(target_pos.x - position.x, 0.0, target_pos.z - position.z);
@@ -2488,7 +2301,6 @@ fn horizontal_intent_dir(position: Vec3, desired_velocity: Vec3, target: Option<
     forward.normalize_or_zero()
 }
 
-/// 查找与当前代理近距离对冲的确定性阻挡代理（按最近距离、次按句柄升序决胜）。
 fn find_opposing_blocker(
     snapshots: &[AgentStepSnapshot],
     self_handle: u64,
@@ -2518,7 +2330,6 @@ fn find_opposing_blocker(
         if other_dir.length_squared() <= 1e-6 {
             continue;
         }
-        // 判定双方意图相向，且对方位于当前代理前方半空间或几乎重合。
         let opposing_intent = self_dir.dot(other_dir) < -0.25;
         let ahead_or_touching = dist_sq <= 1e-4 || delta.normalize().dot(self_dir) > -0.15;
         if !opposing_intent || !ahead_or_touching {
@@ -2604,7 +2415,6 @@ fn hash_deadlock_mode(hasher: &mut blake3::Hasher, mode: DeadlockMode) {
     }
 }
 
-/// 规范化 `-0.0` 与 `NaN` 后按小端写入 `f32`。
 #[inline]
 fn normalize_f32_bits(value: f32) -> u32 {
     if value.is_nan() {
@@ -2640,7 +2450,6 @@ fn hash_vec3(hasher: &mut blake3::Hasher, v: Vec3) {
     hasher.update(&normalize_f32_bits(v.z).to_le_bytes());
 }
 
-/// 只读二进制解析游标，避免越界 panic 与损坏计数引发的 OOM。
 struct BinaryCursor<'a> {
     data: &'a [u8],
     offset: usize,

@@ -1,12 +1,3 @@
-//! 第三层：`editor` 轻量场景微调器骨架（按 Feature 可裁剪）。
-//!
-//! 基于 `unbound-ui` 编辑器控件契约搭建：
-//! - 场景层级树（[`SceneHierarchyPanel`]：多选与行尾显隐/锁定图标列）；
-//! - 可写多轴属性面板（[`InspectorPropertyPanel`]：基于 `#[derive(Inspectable)]` 自动映射并与 Undo/Redo 拖拽合并联动）；
-//! - 停靠外壳（[`EditorDockLayout`]：基于 `DockTree` 序列化/恢复往返与拓扑等价校验）；
-//! - 快捷键作用域隔离（[`EditorShortcutRouter`]：基于 `ShortcutScopeStack` 分层仲裁与文本输入隔离）；
-//! - 3D 视口输入穿透仲裁（[`EditorViewportShell`]：基于 `ViewportInputArbiter` 与 `HitTest::Ignore`）。
-
 use std::collections::BTreeMap;
 
 use ron::ser::PrettyConfig;
@@ -42,18 +33,13 @@ use crate::registry::{
 };
 use crate::undo::{MergeKey, SceneUndoManager};
 
-/// 场景树行尾动作 ID：切换实体显隐（小眼睛图标）。
 pub const HIERARCHY_ACTION_VISIBILITY: u32 = 1;
 
-/// 场景树行尾动作 ID：切换实体锁定（锁头图标）。
 pub const HIERARCHY_ACTION_LOCK: u32 = 2;
 
-/// 场景树内单个实体的编辑态显隐/锁定状态标记。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityEditorFlags {
-    /// 实体在视口中是否可见（默认 `true`）。
     pub visible: bool,
-    /// 实体是否已锁定禁止误选/误改（默认 `false`）。
     pub locked: bool,
 }
 
@@ -66,7 +52,6 @@ impl Default for EntityEditorFlags {
     }
 }
 
-/// 场景层级树面板（封装 `unbound-ui` [`TreeViewState`] 的多选与行尾显隐/锁定图标列）。
 #[derive(Debug)]
 pub struct SceneHierarchyPanel {
     tree_state: TreeViewState,
@@ -82,7 +67,6 @@ impl Default for SceneHierarchyPanel {
 }
 
 impl SceneHierarchyPanel {
-    /// 创建空的场景层级树面板状态。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -93,7 +77,6 @@ impl SceneHierarchyPanel {
         }
     }
 
-    /// 从当前 [`World`] 按确定性顺序（`Entity::to_bits()` 升序）同步实体层级树与行尾动作图标。
     pub fn sync_from_world(&mut self, world: &World) {
         let entities = world.entities_sorted();
         let mut parent_to_children: BTreeMap<u64, Vec<Entity>> = BTreeMap::new();
@@ -154,7 +137,6 @@ impl SceneHierarchyPanel {
         }
     }
 
-    /// 展开或折叠指定实体分支。
     pub fn set_expanded(&mut self, entity_bits: u64, expanded: bool) {
         let map_ref = &self.children_map;
         self.tree_state
@@ -163,19 +145,16 @@ impl SceneHierarchyPanel {
             });
     }
 
-    /// 按修饰键（单选 / `Ctrl` 反选加选 / `Shift` 区间多选 / `Ctrl+Shift` 追加区间）选择实体。
     pub fn select_entity(&mut self, entity_bits: u64, modifiers: TreeSelectionModifiers) -> bool {
         self.tree_state
             .select_with_modifiers(entity_bits, modifiers)
     }
 
-    /// 返回按树显示顺序排列的当前已选中实体编码位列表。
     #[must_use]
     pub fn selected_entities(&self) -> Vec<u64> {
         self.tree_state.selected_ids_ordered()
     }
 
-    /// 返回当前已追踪的实体编辑态显隐/锁定标志。
     #[must_use]
     pub fn entity_flags(&self, entity_bits: u64) -> EntityEditorFlags {
         self.entity_flags
@@ -184,7 +163,6 @@ impl SceneHierarchyPanel {
             .unwrap_or_default()
     }
 
-    /// 处理行尾显隐/锁定图标点击，不改变树折叠态或选区。
     pub fn click_trailing_action(
         &mut self,
         entity_bits: u64,
@@ -218,18 +196,15 @@ impl SceneHierarchyPanel {
         None
     }
 
-    /// 取出并清空所有待处理的 [`TreeViewEvent`]。
     pub fn drain_events(&mut self) -> Vec<TreeViewEvent> {
         self.tree_state.drain_events()
     }
 
-    /// 返回底层 [`TreeViewState`] 只读引用。
     #[must_use]
     pub const fn tree_state(&self) -> &TreeViewState {
         &self.tree_state
     }
 
-    /// 彻底重置场景树选区与标记（PIE 零泄漏）。
     pub fn reset(&mut self) {
         self.tree_state = TreeViewState::new(32.0);
         self.roots.clear();
@@ -273,22 +248,15 @@ fn build_trailing_actions(flags: EntityEditorFlags) -> Vec<TreeRowAction> {
     ]
 }
 
-/// 单个属性网格行与 ECS 可检视字段之间的稳定绑定索引。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertyRowBinding {
-    /// 目标实体编码位。
     pub entity_bits: u64,
-    /// 组件名。
     pub component: String,
-    /// 字段名。
     pub field: String,
-    /// 原始字段类型标签。
     pub kind: SnapshotFieldKind,
-    /// 是否只读。
     pub read_only: bool,
 }
 
-/// 可写多轴属性面板（桥接 `unbound-ui` [`PropertyGridState`]、`#[derive(Inspectable)]` 与 [`SceneUndoManager`]）。
 #[derive(Debug, Clone, Default)]
 pub struct InspectorPropertyPanel {
     grid_state: PropertyGridState,
@@ -298,25 +266,21 @@ pub struct InspectorPropertyPanel {
 }
 
 impl InspectorPropertyPanel {
-    /// 创建空的属性检视面板状态。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 返回底层 [`PropertyGridState`] 只读引用。
     #[must_use]
     pub const fn grid_state(&self) -> &PropertyGridState {
         &self.grid_state
     }
 
-    /// 返回底层 [`PropertyGridState`] 可变引用。
     #[must_use]
     pub fn grid_state_mut(&mut self) -> &mut PropertyGridState {
         &mut self.grid_state
     }
 
-    /// 根据选中实体的全部已注册 `#[derive(Inspectable)]` 组件生成多轴 [`PropertyGridDesc`]。
     pub fn build_descriptor(
         &mut self,
         rect: Rect,
@@ -349,7 +313,6 @@ impl InspectorPropertyPanel {
         Ok(PropertyGridDesc::new(rect, sections).with_label("Entity Inspector"))
     }
 
-    /// 开始标量或多轴分量的拖拽微调会话（自动分配稳定 `drag_session_id` 供 Undo 拖拽合并）。
     pub fn begin_axis_scrub(
         &mut self,
         section: usize,
@@ -369,7 +332,6 @@ impl InspectorPropertyPanel {
         started
     }
 
-    /// 更新拖拽微调预览并实时写回 [`World`]（同一拖拽会话内自动合并为单条 Undo 命令）。
     pub fn update_axis_scrub(
         &mut self,
         scene_id: &str,
@@ -385,7 +347,6 @@ impl InspectorPropertyPanel {
         Ok(Some(next_value))
     }
 
-    /// 提交当前拖拽微调事务并刷新最终状态到 [`World`] 与 [`SceneUndoManager`]。
     pub fn commit_axis_scrub(
         &mut self,
         scene_id: &str,
@@ -399,7 +360,6 @@ impl InspectorPropertyPanel {
         Ok(committed)
     }
 
-    /// 取消当前拖拽微调并将初始值写回 [`World`]。
     pub fn cancel_axis_scrub(
         &mut self,
         scene_id: &str,
@@ -413,7 +373,6 @@ impl InspectorPropertyPanel {
         Ok(restored)
     }
 
-    /// 将 [`PropertyGridState`] 产生的编辑/预览/提交事件应用回 [`World`] 与 [`SceneUndoManager`]。
     pub fn apply_pending_events(
         &mut self,
         scene_id: &str,
@@ -537,7 +496,6 @@ impl InspectorPropertyPanel {
         self.bindings.get(section).and_then(|rows| rows.get(row))
     }
 
-    /// 彻底重置属性面板状态（PIE 零泄漏）。
     pub fn reset(&mut self) {
         self.grid_state = PropertyGridState::new();
         self.bindings.clear();
@@ -660,16 +618,11 @@ fn property_value_to_field_value(value: &PropertyValue, kind: SnapshotFieldKind)
     }
 }
 
-/// 编辑器默认停靠面板内容标识：场景层级树。
 pub const DOCK_CONTENT_HIERARCHY: ContentId = ContentId(101);
-/// 编辑器默认停靠面板内容标识：主 3D 视口。
 pub const DOCK_CONTENT_VIEWPORT: ContentId = ContentId(102);
-/// 编辑器默认停靠面板内容标识：属性检视面板。
 pub const DOCK_CONTENT_INSPECTOR: ContentId = ContentId(103);
-/// 编辑器默认停靠面板内容标识：诊断与控制台面板。
 pub const DOCK_CONTENT_DIAGNOSTICS: ContentId = ContentId(104);
 
-/// 编辑器停靠布局封装（基于 `unbound-ui` [`DockTree`] 序列化/反序列化往返协议）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorDockLayout {
     dock_tree: DockTree,
@@ -682,7 +635,6 @@ impl Default for EditorDockLayout {
 }
 
 impl EditorDockLayout {
-    /// 构造默认三栏停靠外壳：左侧场景树（`0.22`）、中上部 3D 视口 + 下部诊断条（`0.54`）、右侧属性面板（`0.24`）。
     #[must_use]
     pub fn default_three_pane() -> Self {
         let hierarchy_group = LayoutNode::TabGroup(TabGroupNode::new(
@@ -718,13 +670,11 @@ impl EditorDockLayout {
         }
     }
 
-    /// 返回底层 [`DockTree`] 只读引用。
     #[must_use]
     pub const fn dock_tree(&self) -> &DockTree {
         &self.dock_tree
     }
 
-    /// 序列化停靠树布局为 JSON 字符串。
     pub fn to_json(&self) -> Result<String, InspectorError> {
         serde_json::to_string(&self.dock_tree).map_err(|err| InspectorError::Serialization {
             format: "json",
@@ -732,7 +682,6 @@ impl EditorDockLayout {
         })
     }
 
-    /// 从 JSON 字符串严格反序列化并校验停靠树布局。
     pub fn from_json(json: &str) -> Result<Self, InspectorError> {
         let dock_tree: DockTree =
             serde_json::from_str(json).map_err(|err| InspectorError::Serialization {
@@ -747,7 +696,6 @@ impl EditorDockLayout {
         Ok(Self { dock_tree })
     }
 
-    /// 序列化停靠树布局为格式化 RON 字符串。
     pub fn to_ron(&self) -> Result<String, InspectorError> {
         let config = PrettyConfig::new()
             .struct_names(true)
@@ -761,7 +709,6 @@ impl EditorDockLayout {
         })
     }
 
-    /// 从 RON 字符串严格反序列化并校验停靠树布局。
     pub fn from_ron(ron_text: &str) -> Result<Self, InspectorError> {
         let dock_tree: DockTree =
             ron::from_str(ron_text).map_err(|err| InspectorError::Serialization {
@@ -776,7 +723,6 @@ impl EditorDockLayout {
         Ok(Self { dock_tree })
     }
 
-    /// 严格还原为 [`LayoutNode`] 供布局求解或拓扑等价比对使用。
     pub fn to_layout_node(&self) -> Result<LayoutNode, InspectorError> {
         self.dock_tree
             .clone()
@@ -786,7 +732,6 @@ impl EditorDockLayout {
             })
     }
 
-    /// 判断两份停靠布局在给定权重容差下是否拓扑等价。
     pub fn is_topology_equivalent(
         &self,
         other: &Self,
@@ -798,7 +743,6 @@ impl EditorDockLayout {
     }
 }
 
-/// 编辑器快捷键作用域路由器（封装 `unbound-ui` [`ShortcutScopeStack`] 与默认绑定集）。
 #[derive(Debug, Clone)]
 pub struct EditorShortcutRouter {
     stack: ShortcutScopeStack,
@@ -812,7 +756,6 @@ impl Default for EditorShortcutRouter {
 }
 
 impl EditorShortcutRouter {
-    /// 创建预置全局/视口/场景树作用域绑定的快捷键路由器。
     #[must_use]
     pub fn with_default_bindings() -> Self {
         let bindings = vec![
@@ -872,40 +815,33 @@ impl EditorShortcutRouter {
         }
     }
 
-    /// 压入一层焦点作用域（如视口、场景树面板或文本输入焦点）。
     pub fn push_scope(&mut self, scope: ShortcutScope) {
         self.stack.push(scope);
     }
 
-    /// 弹出栈顶作用域。
     pub fn pop_scope(&mut self) -> Option<ShortcutScope> {
         self.stack.pop()
     }
 
-    /// 设置 IME 组合预编辑态。
     pub fn set_ime_preedit_active(&mut self, active: bool) {
         self.stack.set_ime_preedit_active(active);
     }
 
-    /// 追加自定义作用域快捷键绑定。
     pub fn add_binding(&mut self, binding: ShortcutScopeBinding) {
         self.bindings.push(binding);
     }
 
-    /// 按栈顶优先与文本输入裸键隔离规则仲裁输入和弦。
     #[must_use]
     pub fn dispatch(&self, chord: InputChord, phase: TriggerPhase) -> ShortcutDispatchOutcome {
         self.stack.resolve_chord(chord, phase, &self.bindings)
     }
 
-    /// 重置作用域栈至仅保留全局作用域。
     pub fn reset(&mut self) {
         self.stack.clear();
         self.stack.push(ShortcutScope::global());
     }
 }
 
-/// 3D 视口停靠外壳与输入穿透仲裁器（封装 `unbound-ui` [`ViewportInputArbiter`] 与局部输入直通域）。
 #[derive(Debug, Clone)]
 pub struct EditorViewportShell {
     viewport_id: ViewportId,
@@ -925,10 +861,8 @@ impl Default for EditorViewportShell {
 }
 
 impl EditorViewportShell {
-    /// PIE 视口局部输入直通域 `ScopeId` 派生域分离标签。
     const PIE_PASSTHROUGH_SCOPE_TAG: u64 = 0xED17_5049_0000_0000;
 
-    /// 创建指定标识与逻辑矩形的 3D 视口外壳。
     #[must_use]
     pub fn new(viewport_id: ViewportId, viewport_rect: Rect) -> Self {
         let raw_scope = Self::PIE_PASSTHROUGH_SCOPE_TAG ^ viewport_id.raw();
@@ -945,25 +879,21 @@ impl EditorViewportShell {
         }
     }
 
-    /// 返回当前 3D 视口标识。
     #[must_use]
     pub const fn viewport_id(&self) -> ViewportId {
         self.viewport_id
     }
 
-    /// 返回绑定到当前视口的局部输入直通域 [`ScopeId`]。
     #[must_use]
     pub const fn passthrough_scope_id(&self) -> ScopeId {
         self.passthrough_scope_id
     }
 
-    /// 返回当前是否已启用 PIE 视口局部输入直通域标记。
     #[must_use]
     pub const fn is_pie_passthrough_enabled(&self) -> bool {
         self.pie_passthrough_enabled
     }
 
-    /// 切换 PIE 视口局部输入直通域标记；关闭时同步清理视口焦点、指针命中与按下锁定态。
     pub fn set_pie_passthrough_enabled(&mut self, enabled: bool) {
         self.pie_passthrough_enabled = enabled;
         if !enabled {
@@ -973,38 +903,31 @@ impl EditorViewportShell {
         }
     }
 
-    /// 返回视口当前是否持有键盘焦点。
     #[must_use]
     pub const fn is_viewport_focused(&self) -> bool {
         self.viewport_focused
     }
 
-    /// 显式更新视口键盘焦点状态（例如焦点切入或离开侧边栏/属性面板/控制台时调用）。
     pub fn set_viewport_focused(&mut self, focused: bool) {
         self.viewport_focused = focused;
     }
 
-    /// 返回指针当前是否落在视口内且未被遮挡覆盖层拦截。
     #[must_use]
     pub const fn is_pointer_in_viewport(&self) -> bool {
         self.pointer_in_viewport
     }
 
-    /// 返回当前是否正在对 PIE 视口局部生效 `BareSurface` 输入直通规则。
     #[must_use]
     pub const fn is_bare_surface_passthrough_active(&self) -> bool {
         self.pie_passthrough_enabled && (self.viewport_focused || self.pointer_in_viewport)
     }
 
-    /// 构造与当前 PIE 状态对齐的 [`FocusScope`]（PIE 激活时携带 `input_passthrough = true`）。
     #[must_use]
     pub const fn focus_scope(&self) -> FocusScope {
         FocusScope::new(self.passthrough_scope_id)
             .with_input_passthrough(self.pie_passthrough_enabled)
     }
 
-    /// 在 [`ViewBuilder`] 中挂载视口作用域节点：PIE 期间自动包裹 `input_passthrough_scope`，
-    /// 非 PIE 期间挂载普通 `focus_scope`，保持整窗 `HostProfile::DesktopApp` 不变。
     pub fn mount_viewport_scope(
         &self,
         view: &mut ViewBuilder<'_>,
@@ -1017,24 +940,19 @@ impl EditorViewportShell {
         }
     }
 
-    /// 更新 3D 视口逻辑矩形。
     pub fn set_viewport_rect(&mut self, rect: Rect) {
         self.viewport_rect = rect;
     }
 
-    /// 替换叠加在 3D 视口上的覆盖层命中区域列表（支持 [`HitTest::Ignore`] 透明穿透）。
     pub fn set_overlays(&mut self, overlays: Vec<ViewportOverlayRegion>) {
         self.overlays = overlays;
     }
 
-    /// 构造与当前视口匹配的 [`CustomViewportDesc`]。
     #[must_use]
     pub fn viewport_desc(&self) -> CustomViewportDesc<'static> {
         CustomViewportDesc::new(self.viewport_id).with_hit_test(HitTest::Hit)
     }
 
-    /// 仲裁指针事件：决定送达 3D 视口还是被覆盖层工具栏吞噬（含 `swallowed_until_released` 锁定），
-    /// 并同步更新视口局部直通域的指针命中与焦点状态。
     pub fn route_pointer(
         &mut self,
         pos: UiVec2,
@@ -1064,7 +982,6 @@ impl EditorViewportShell {
         outcome
     }
 
-    /// 仲裁滚轮事件。
     #[must_use]
     pub fn route_wheel(&self, pos: UiVec2) -> ViewportWheelOutcome {
         let desc = self.viewport_desc();
@@ -1072,7 +989,6 @@ impl EditorViewportShell {
             .route_wheel(pos, self.viewport_rect, &desc, &self.overlays)
     }
 
-    /// 仲裁滚轮事件并同步更新视口指针命中状态。
     pub fn route_wheel_and_sync(&mut self, pos: UiVec2) -> ViewportWheelOutcome {
         let outcome = self.route_wheel(pos);
         self.pointer_in_viewport =
@@ -1080,13 +996,11 @@ impl EditorViewportShell {
         outcome
     }
 
-    /// 返回当前是否处于覆盖层按下归属锁定态。
     #[must_use]
     pub const fn is_swallowed_until_released(&self) -> bool {
         self.arbiter.is_swallowed_until_released()
     }
 
-    /// 清空穿透锁定状态、局部直通开关与覆盖层列表（PIE 零泄漏）。
     pub fn reset(&mut self) {
         self.arbiter.reset();
         self.overlays.clear();
@@ -1096,30 +1010,18 @@ impl EditorViewportShell {
     }
 }
 
-/// 第三层一体化轻量场景微调器完整骨架外壳。
 #[derive(Debug)]
 pub struct EditorShell {
-    /// 编辑器整窗固定宿主形态（恒为 [`HostProfile::DesktopApp`]，进出 PIE 永不改写）。
     host_profile: HostProfile,
-    /// 编辑器整窗宿主能力集（恒为 `DesktopApp`，由视口局部输入直通域隔离 PIE 输入）。
     host_capabilities: HostCapabilities,
-    /// 当前活跃场景标识（用于按场景隔离 Undo/Redo）。
     pub active_scene_id: String,
-    /// 场景层级树面板（多选 + 行尾显隐/锁定图标）。
     pub hierarchy: SceneHierarchyPanel,
-    /// 可写多轴属性面板。
     pub property_panel: InspectorPropertyPanel,
-    /// 停靠布局外壳（支持 `DockTree` JSON/RON 序列化往返）。
     pub dock_layout: EditorDockLayout,
-    /// 快捷键作用域路由器。
     pub shortcuts: EditorShortcutRouter,
-    /// 3D 视口输入穿透仲裁外壳。
     pub viewport: EditorViewportShell,
-    /// 内嵌 3D 调试覆盖层状态（默认热键 `Ctrl+Shift+D`，支持覆写）。
     pub debug_overlay: DebugOverlayState,
-    /// 按场景隔离的 Undo/Redo 管理器。
     pub undo: SceneUndoManager,
-    /// 同进程双 `World` 快照 PIE 生命周期控制器。
     pub pie: PieSession,
 }
 
@@ -1142,7 +1044,6 @@ impl Default for EditorShell {
 }
 
 impl EditorShell {
-    /// 创建绑定到指定初始场景标识的轻量场景微调器外壳。
     #[must_use]
     pub fn new(active_scene_id: impl Into<String>) -> Self {
         Self {
@@ -1160,19 +1061,16 @@ impl EditorShell {
         }
     }
 
-    /// 返回编辑器整窗的宿主形态预设（恒为 [`HostProfile::DesktopApp`]）。
     #[must_use]
     pub const fn host_profile(&self) -> HostProfile {
         self.host_profile
     }
 
-    /// 返回编辑器整窗的宿主能力集（进出 PIE 始终保持 `DesktopApp` 不变）。
     #[must_use]
     pub const fn host_capabilities(&self) -> HostCapabilities {
         self.host_capabilities
     }
 
-    /// 彻底重置所有编辑器面板、视口锁定、调试层与 PIE 瞬态状态（保留默认布局与 `DesktopApp` 整窗能力）。
     pub fn reset(&mut self) {
         self.hierarchy.reset();
         self.property_panel.reset();

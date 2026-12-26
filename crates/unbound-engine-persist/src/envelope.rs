@@ -1,19 +1,3 @@
-//! 固定二进制存档信封头、双模载荷编解码（Dev `RON` / Ship `rmp-serde` named）与 `CRC32`/`BLAKE3` 完整性校验。
-//!
-//! 固定头布局（总计 24 字节，全 Little-Endian）：
-//! - `[0..4]`:   Magic = `b"UBND"`
-//! - `[4..6]`:   `envelope_ver` (`u16`)
-//! - `[6]`:      `encoding` (`u8`: `1 = Ron`, `2 = MsgPackNamed`)
-//! - `[7]`:      `compression` (`u8`: `0 = None`)
-//! - `[8]`:      `checksum_kind` (`u8`: `1 = Crc32`, `2 = Blake3`)
-//! - `[9]`:      `reserved` (`u8`, 必须为 `0`)
-//! - `[10..12]`: `preview_len` (`u16`)
-//! - `[12..16]`: `schema_version` (`u32`)
-//! - `[16..24]`: `payload_len` (`u64`)
-//!
-//! 紧随固定头之后依次为：`preview_bytes`（`rmp-serde` named 编码的 [`SlotPreview`]）、
-//! `payload_bytes`（按 `encoding` 编码）以及尾部 `checksum_bytes`（覆盖从字节 `0` 到 `payload_bytes` 末尾的全部字节）。
-
 use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
@@ -21,33 +5,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{PersistError, PersistResult};
 
-/// 存档二进制信封固定魔数：`UBND`。
 pub const ENVELOPE_MAGIC: [u8; 4] = *b"UBND";
 
-/// 当前信封协议版本号。
 pub const ENVELOPE_VERSION: u16 = 1;
 
-/// 固定二进制信封头字节长度。
 pub const ENVELOPE_FIXED_HEADER_LEN: usize = 24;
 
-/// Default upper bound (64 MiB) on declared payload bytes to prevent OOM pre-allocation.
 pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 
-/// Default maximum container nesting depth for RON and MessagePack payloads.
 pub const DEFAULT_MAX_NESTING_DEPTH: usize = 64;
 
-/// 载荷编码模式：Dev 选用可读 `RON`，Ship 选用自描述 `rmp-serde` named 模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PayloadEncoding {
-    /// 开发调试模式：人类可读的 RON 文本编码。
     Ron = 1,
-    /// 发行模式：自描述 MessagePack（named map）二进制编码。
     MsgPackNamed = 2,
 }
 
 impl PayloadEncoding {
-    /// 从信封头标志字节解码载荷编码模式。
     pub fn from_byte(byte: u8) -> PersistResult<Self> {
         match byte {
             1 => Ok(Self::Ron),
@@ -56,23 +31,19 @@ impl PayloadEncoding {
         }
     }
 
-    /// 转换为信封头标志字节。
     #[must_use]
     pub const fn to_byte(self) -> u8 {
         self as u8
     }
 }
 
-/// 载荷压缩模式标志（当前仅启用无压缩，保留标志位供后续向后兼容扩展）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CompressionKind {
-    /// 不压缩原始载荷。
     None = 0,
 }
 
 impl CompressionKind {
-    /// 从信封头标志字节解码压缩模式。
     pub fn from_byte(byte: u8) -> PersistResult<Self> {
         match byte {
             0 => Ok(Self::None),
@@ -80,25 +51,20 @@ impl CompressionKind {
         }
     }
 
-    /// 转换为信封头标志字节。
     #[must_use]
     pub const fn to_byte(self) -> u8 {
         self as u8
     }
 }
 
-/// 信封尾部完整性校验和算法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ChecksumKind {
-    /// 32 位 `CRC32`（4 字节 Little-Endian）。
     Crc32 = 1,
-    /// 256 位 `BLAKE3` 密码学摘要（32 字节）。
     Blake3 = 2,
 }
 
 impl ChecksumKind {
-    /// 从信封头标志字节解码校验和算法。
     pub fn from_byte(byte: u8) -> PersistResult<Self> {
         match byte {
             1 => Ok(Self::Crc32),
@@ -107,13 +73,11 @@ impl ChecksumKind {
         }
     }
 
-    /// 转换为信封头标志字节。
     #[must_use]
     pub const fn to_byte(self) -> u8 {
         self as u8
     }
 
-    /// 返回该校验和算法对应的摘要字节数。
     #[must_use]
     pub const fn digest_len(self) -> usize {
         match self {
@@ -122,7 +86,6 @@ impl ChecksumKind {
         }
     }
 
-    /// 计算输入字节切片的摘要字节数组。
     #[must_use]
     pub fn compute(self, data: &[u8]) -> Vec<u8> {
         match self {
@@ -131,11 +94,6 @@ impl ChecksumKind {
         }
     }
 
-    /// Verifies that `data` matches `expected_digest` under this checksum algorithm.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PersistError::ChecksumMismatch`] when the computed digest differs.
     pub fn verify(self, data: &[u8], expected_digest: &[u8]) -> PersistResult<()> {
         let computed = self.compute(data);
         if computed.as_slice() == expected_digest {
@@ -150,78 +108,48 @@ impl ChecksumKind {
     }
 }
 
-/// 槽位预览元数据，存储在信封头之后，无需反序列化完整业务载荷即可展示存档列表信息。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlotPreview {
-    /// 槽位显示标签或自定义标题。
     pub label: String,
-    /// 累计仿真步数（确定性 tick 计数，避免强依赖墙钟）。
     pub playtime_ticks: u64,
-    /// 可选的保存时间戳（由调用方显式传入的 Unix 秒数；无头确定性测试可固定为 `0`）。
     pub saved_epoch_secs: u64,
-    /// 通用键值预览标签（使用 `BTreeMap` 保证确定性序列化顺序）。
     pub tags: BTreeMap<String, String>,
 }
 
-/// 解析并通过完整性校验后的存档信封头信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvelopeHeader {
-    /// 信封协议版本。
     pub envelope_version: u16,
-    /// 业务载荷编码方式（Dev RON 或 Ship MessagePack named）。
     pub encoding: PayloadEncoding,
-    /// 业务载荷压缩方式。
     pub compression: CompressionKind,
-    /// 完整性校验和算法。
     pub checksum_kind: ChecksumKind,
-    /// 业务存档 Schema 版本号。
     pub schema_version: u32,
-    /// 业务载荷字节长度。
     pub payload_len: u64,
-    /// 槽位预览元数据。
     pub preview: SlotPreview,
 }
 
-/// Deterministic integrity verification report for a binary save envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvelopeIntegrityReport {
-    /// Validated envelope header and slot preview metadata.
     pub header: EnvelopeHeader,
-    /// Lowercase hexadecimal string of the envelope's trailing checksum.
     pub checksum_hex: String,
-    /// Deterministic 32-byte BLAKE3 content digest over the entire envelope byte stream.
     pub content_digest: [u8; 32],
-    /// Total verified byte length of the envelope.
     pub total_bytes: usize,
 }
 
-/// Computes a deterministic 32-byte BLAKE3 content digest over arbitrary bytes.
 #[must_use]
 pub fn compute_content_digest(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
-/// Computes a lowercase hexadecimal BLAKE3 content digest over arbitrary bytes.
 #[must_use]
 pub fn compute_content_digest_hex(bytes: &[u8]) -> String {
     encode_hex(&compute_content_digest(bytes))
 }
 
-/// Verifies that `bytes` matches an expected 32-byte BLAKE3 content digest.
-///
-/// # Errors
-///
-/// Returns [`PersistError::ChecksumMismatch`] when the computed digest does not match.
 pub fn verify_content_digest(bytes: &[u8], expected_digest: &[u8; 32]) -> PersistResult<()> {
     ChecksumKind::Blake3.verify(bytes, expected_digest)
 }
 
-/// 按指定编码模式将任意可序列化载荷编码为字节数组。
-///
-/// # Errors
-///
-/// 当 RON 或 MessagePack 序列化失败时返回对应 [`PersistError`]。
 pub fn encode_payload<T: Serialize>(
     value: &T,
     encoding: PayloadEncoding,
@@ -236,11 +164,6 @@ pub fn encode_payload<T: Serialize>(
     }
 }
 
-/// 按指定编码模式将字节数组反序列化为目标类型。
-///
-/// # Errors
-///
-/// 当 RON 或 MessagePack 反序列化失败时返回对应 [`PersistError`]。
 pub fn decode_payload<T: DeserializeOwned>(
     bytes: &[u8],
     encoding: PayloadEncoding,
@@ -248,12 +171,6 @@ pub fn decode_payload<T: DeserializeOwned>(
     decode_payload_with_depth(bytes, encoding, DEFAULT_MAX_NESTING_DEPTH)
 }
 
-/// Decodes a payload with an explicit maximum container nesting depth limit.
-///
-/// # Errors
-///
-/// Returns [`PersistError::NestingDepthExceeded`], [`PersistError::MalformedPayload`],
-/// [`PersistError::RonDecode`], or [`PersistError::MsgPackDecode`] on invalid input.
 pub fn decode_payload_with_depth<T: DeserializeOwned>(
     bytes: &[u8],
     encoding: PayloadEncoding,
@@ -275,12 +192,6 @@ pub fn decode_payload_with_depth<T: DeserializeOwned>(
     }
 }
 
-/// Validates raw payload bytes for nesting depth and structural safety without recursion.
-///
-/// # Errors
-///
-/// Returns [`PersistError::NestingDepthExceeded`] or [`PersistError::MalformedPayload`]
-/// when the input is over-nested, truncated, or contains impossible container lengths.
 pub fn validate_payload_structure(
     bytes: &[u8],
     encoding: PayloadEncoding,
@@ -292,11 +203,6 @@ pub fn validate_payload_structure(
     }
 }
 
-/// 将已编码载荷与槽位预览封装为完整二进制信封，并附加覆盖全段的 `CRC32` 或 `BLAKE3` 校验和。
-///
-/// # Errors
-///
-/// 当预览元数据序列化失败或其字节长度超过 `u16::MAX` 时返回错误。
 pub fn encode_envelope(
     schema_version: u32,
     encoding: PayloadEncoding,
@@ -339,23 +245,10 @@ pub fn encode_envelope(
     Ok(out)
 }
 
-/// 严格校验并解包二进制信封，返回信封头与原始业务载荷字节。
-///
-/// 任何截断、魔数不符、未知标志、长度不匹配或任意单字节篡改都会在零 panic 下被拒绝。
-///
-/// # Errors
-///
-/// 返回具体的信封结构或校验和错误变体。
 pub fn decode_envelope(bytes: &[u8]) -> PersistResult<(EnvelopeHeader, Vec<u8>)> {
     decode_envelope_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
 }
 
-/// Decodes and validates a binary envelope with an explicit maximum payload size limit.
-///
-/// # Errors
-///
-/// Returns a structured [`PersistError`] if header fields, payload size, checksum, or
-/// preview metadata fail validation.
 pub fn decode_envelope_with_limit(
     bytes: &[u8],
     max_payload_bytes: usize,
@@ -364,20 +257,10 @@ pub fn decode_envelope_with_limit(
     Ok((header, payload_slice.to_vec()))
 }
 
-/// 仅校验并读取信封头与槽位预览元数据，不复制或反序列化完整业务载荷。
-///
-/// # Errors
-///
-/// 当信封损坏、截断或校验和失败时返回错误。
 pub fn peek_header(bytes: &[u8]) -> PersistResult<EnvelopeHeader> {
     peek_header_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
 }
 
-/// Validates and reads an envelope header with an explicit maximum payload size limit.
-///
-/// # Errors
-///
-/// Returns a structured [`PersistError`] if the envelope is corrupted, oversized, or truncated.
 pub fn peek_header_with_limit(
     bytes: &[u8],
     max_payload_bytes: usize,
@@ -386,22 +269,10 @@ pub fn peek_header_with_limit(
     Ok(header)
 }
 
-/// Performs full envelope integrity, checksum, preview, and payload structural verification.
-///
-/// # Errors
-///
-/// Returns a structured [`PersistError`] when any header, size, checksum, or structural
-/// check fails.
 pub fn verify_envelope_integrity(bytes: &[u8]) -> PersistResult<EnvelopeIntegrityReport> {
     verify_envelope_integrity_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
 }
 
-/// Performs full envelope integrity verification with an explicit maximum payload byte limit.
-///
-/// # Errors
-///
-/// Returns a structured [`PersistError`] when any header, size, checksum, or structural
-/// check fails.
 pub fn verify_envelope_integrity_with_limit(
     bytes: &[u8],
     max_payload_bytes: usize,

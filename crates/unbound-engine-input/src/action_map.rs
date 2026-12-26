@@ -1,6 +1,3 @@
-//! Action Map, context priority stack, swallowed-until-released protection,
-//! scoped rebinding conflict detection, and deterministic text/RON serialization.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use unbound_engine_core::Blake3Hasher;
@@ -10,7 +7,6 @@ use crate::types::{
     ActionId, DeadzoneConfig, GamepadAxis, GamepadButton, KeyCode, MouseButton, canonical_f32,
 };
 
-/// Logical kind of an action binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActionKind {
     Digital,
@@ -18,7 +14,6 @@ pub enum ActionKind {
     Axis2D,
 }
 
-/// A single digital physical input source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DigitalBinding {
     Key(KeyCode),
@@ -26,14 +21,12 @@ pub enum DigitalBinding {
     GamepadButton(GamepadButton),
 }
 
-/// Physical input channel used for scoped binding conflict detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalInput {
     Digital(DigitalBinding),
     GamepadAxis(GamepadAxis),
 }
 
-/// Physical source mapped to a semantic action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BindingSource {
     Digital(DigitalBinding),
@@ -60,8 +53,6 @@ pub enum BindingSource {
 }
 
 impl BindingSource {
-    /// Returns all physical input channels referenced by this binding source in canonical
-    /// sorted, deduplicated order.
     #[must_use]
     pub fn physical_inputs(&self) -> Vec<PhysicalInput> {
         let mut inputs = match *self {
@@ -93,8 +84,6 @@ impl BindingSource {
     }
 }
 
-/// Structured conflict entry emitted when two bindings in the same `InputContext` share a
-/// physical input channel.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BindingConflict {
     pub context_id: InputContextId,
@@ -104,7 +93,6 @@ pub struct BindingConflict {
     pub conflicting_input: PhysicalInput,
 }
 
-/// One concrete binding entry inside an `InputContext`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ActionBinding {
     pub action: ActionId,
@@ -114,7 +102,6 @@ pub struct ActionBinding {
 }
 
 impl ActionBinding {
-    /// Creates a digital binding for a keyboard key.
     #[must_use]
     pub const fn key(action: ActionId, key: KeyCode) -> Self {
         Self {
@@ -125,7 +112,6 @@ impl ActionBinding {
         }
     }
 
-    /// Creates a digital binding for a mouse button.
     #[must_use]
     pub const fn mouse(action: ActionId, button: MouseButton) -> Self {
         Self {
@@ -136,7 +122,6 @@ impl ActionBinding {
         }
     }
 
-    /// Creates a digital binding for a gamepad button.
     #[must_use]
     pub const fn gamepad_button(action: ActionId, button: GamepadButton) -> Self {
         Self {
@@ -147,7 +132,6 @@ impl ActionBinding {
         }
     }
 
-    /// Creates a 1D analog axis binding with deadzone filtering.
     #[must_use]
     pub const fn gamepad_axis(
         action: ActionId,
@@ -163,7 +147,6 @@ impl ActionBinding {
         }
     }
 
-    /// Creates a 1D composite axis from two digital bindings.
     #[must_use]
     pub const fn composite_axis_1d(
         action: ActionId,
@@ -178,7 +161,6 @@ impl ActionBinding {
         }
     }
 
-    /// Creates a 2D composite axis (e.g. WASD or arrow keys) with diagonal normalization.
     #[must_use]
     pub const fn composite_axis_2d(
         action: ActionId,
@@ -200,7 +182,6 @@ impl ActionBinding {
         }
     }
 
-    /// Creates a 2D gamepad stick binding with radial deadzone and unit-circle clamping.
     #[must_use]
     pub const fn gamepad_stick_2d(
         action: ActionId,
@@ -224,11 +205,9 @@ impl ActionBinding {
     }
 }
 
-/// Deterministic identifier for an input context (e.g. Gameplay, Menu, Dialogue).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InputContextId(pub u32);
 
-/// Named group of bindings with a priority level and optional lower-layer blocking.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputContext {
     pub id: InputContextId,
@@ -239,7 +218,6 @@ pub struct InputContext {
 }
 
 impl InputContext {
-    /// Creates an empty input context.
     #[must_use]
     pub fn new(
         id: InputContextId,
@@ -256,59 +234,46 @@ impl InputContext {
         }
     }
 
-    /// Appends a binding to this context.
     pub fn add_binding(&mut self, binding: ActionBinding) -> &mut Self {
         self.bindings.push(binding);
         self
     }
 }
 
-/// Collection of all configured `InputContext` definitions.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ActionMap {
     contexts: BTreeMap<InputContextId, InputContext>,
 }
 
 impl ActionMap {
-    /// Creates an empty `ActionMap`.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Registers or replaces an `InputContext`.
     pub fn insert_context(&mut self, context: InputContext) {
         self.contexts.insert(context.id, context);
     }
 
-    /// Returns an immutable reference to a context by ID.
     #[must_use]
     pub fn context(&self, id: InputContextId) -> Option<&InputContext> {
         self.contexts.get(&id)
     }
 
-    /// Returns a mutable reference to a context by ID.
     #[must_use]
     pub fn context_mut(&mut self, id: InputContextId) -> Option<&mut InputContext> {
         self.contexts.get_mut(&id)
     }
 
-    /// Returns all registered contexts in canonical `InputContextId` order.
     #[must_use]
     pub const fn contexts(&self) -> &BTreeMap<InputContextId, InputContext> {
         &self.contexts
     }
 
-    /// Removes a context by ID.
     pub fn remove_context(&mut self, id: InputContextId) -> Option<InputContext> {
         self.contexts.remove(&id)
     }
 
-    /// Detects physical input conflicts within `context_id` if `(target_action, target_slot)`
-    /// were bound to `new_source`.
-    ///
-    /// Scoped strictly to `context_id`: bindings in other `InputContext`s never conflict.
-    /// Returns conflicts in deterministic sorted order.
     #[must_use]
     pub fn detect_rebind_conflicts(
         &self,
@@ -351,7 +316,6 @@ impl ActionMap {
         conflicts
     }
 
-    /// Audits an entire `InputContext` for any overlapping physical inputs across bindings.
     #[must_use]
     pub fn detect_context_conflicts(&self, context_id: InputContextId) -> Vec<BindingConflict> {
         let Some(ctx) = self.contexts.get(&context_id) else {
@@ -396,11 +360,6 @@ impl ActionMap {
         conflicts
     }
 
-    /// Rebinds `(action, slot)` inside `context_id` to `new_source` with strict scoped conflict
-    /// detection.
-    ///
-    /// If any other binding in `context_id` already uses an overlapping physical input, this
-    /// method returns `Err(InputError::BindingConflict { conflicts })` without modifying the map.
     pub fn rebind_action(
         &mut self,
         context_id: InputContextId,
@@ -420,8 +379,6 @@ impl ActionMap {
         Ok(())
     }
 
-    /// Rebinds `(action, slot)` inside `context_id` even if conflicts exist, returning the
-    /// structured list of conflicts that were bypassed.
     pub fn rebind_action_force(
         &mut self,
         context_id: InputContextId,
@@ -438,7 +395,6 @@ impl ActionMap {
         Ok(conflicts)
     }
 
-    /// Removes binding `(action, slot)` from `context_id`, returning `true` if a binding existed.
     pub fn unbind_action(
         &mut self,
         context_id: InputContextId,
@@ -467,13 +423,10 @@ impl ActionMap {
         }
     }
 
-    /// Restores all contexts and bindings from a default `ActionMap` snapshot.
     pub fn restore_defaults(&mut self, defaults: &Self) {
         self.contexts = defaults.contexts.clone();
     }
 
-    /// Restores a single `InputContext` from `defaults`, returning `true` if it existed in
-    /// `defaults`.
     pub fn restore_context_defaults(
         &mut self,
         context_id: InputContextId,
@@ -526,7 +479,6 @@ impl ActionMap {
         }
     }
 
-    /// Applies a differential `BindingPatch` onto this `ActionMap`.
     pub fn apply_patch(&mut self, patch: &BindingPatch) {
         let mut removals: Vec<&BindingOverride> = Vec::new();
         for op in &patch.overrides {
@@ -562,7 +514,6 @@ impl ActionMap {
             }
         }
 
-        // Remove unbound slots in descending slot order to prevent index shifting.
         removals.sort_by(|a, b| {
             a.context_id
                 .cmp(&b.context_id)
@@ -590,7 +541,6 @@ impl ActionMap {
         }
     }
 
-    /// Computes a minimal differential `BindingPatch` that transforms `base` into `self`.
     #[must_use]
     pub fn diff_against(&self, base: &Self) -> BindingPatch {
         let mut overrides = Vec::new();
@@ -651,7 +601,6 @@ impl ActionMap {
         BindingPatch { overrides }
     }
 
-    /// Serializes this `ActionMap` into canonical, deterministic RON format.
     #[must_use]
     pub fn to_ron(&self) -> String {
         let mut out = String::from("ActionMap(\n    contexts: [\n");
@@ -701,7 +650,6 @@ impl ActionMap {
         out
     }
 
-    /// Parses an `ActionMap` from canonical RON produced by [`ActionMap::to_ron`].
     pub fn from_ron(input: &str) -> Result<Self, InputError> {
         let mut parser = RonParser::new(input);
         let map = parser.parse_action_map()?;
@@ -709,7 +657,6 @@ impl ActionMap {
         Ok(map)
     }
 
-    /// Feeds this `ActionMap` into a `Blake3Hasher` in canonical deterministic order.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.contexts.len() as u64);
         for (ctx_id, ctx) in &self.contexts {
@@ -734,8 +681,6 @@ impl ActionMap {
     }
 }
 
-/// Manages a default `ActionMap` alongside an active runtime-rebound `ActionMap`, providing
-/// conflict-checked rebinding, one-click default restoration, and deterministic RON roundtrips.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ActionRebindProfile {
     defaults: ActionMap,
@@ -743,7 +688,6 @@ pub struct ActionRebindProfile {
 }
 
 impl ActionRebindProfile {
-    /// Creates a new profile initialized from `defaults`.
     #[must_use]
     pub fn new(defaults: ActionMap) -> Self {
         Self {
@@ -752,19 +696,16 @@ impl ActionRebindProfile {
         }
     }
 
-    /// Returns the immutable baseline default `ActionMap`.
     #[must_use]
     pub const fn defaults(&self) -> &ActionMap {
         &self.defaults
     }
 
-    /// Returns the currently active (potentially customized) `ActionMap`.
     #[must_use]
     pub const fn active(&self) -> &ActionMap {
         &self.active
     }
 
-    /// Checks whether binding `(action, slot)` to `new_source` in `context_id` would conflict.
     #[must_use]
     pub fn detect_conflicts(
         &self,
@@ -777,7 +718,6 @@ impl ActionRebindProfile {
             .detect_rebind_conflicts(context_id, action, slot, new_source)
     }
 
-    /// Attempts to rebind `(action, slot)` in `context_id`, rejecting conflicts cleanly.
     pub fn rebind(
         &mut self,
         context_id: InputContextId,
@@ -790,8 +730,6 @@ impl ActionRebindProfile {
             .rebind_action(context_id, action, kind, slot, new_source)
     }
 
-    /// Rebinds `(action, slot)` in `context_id` even when conflicts exist, returning the bypassed
-    /// conflicts.
     pub fn rebind_force(
         &mut self,
         context_id: InputContextId,
@@ -804,7 +742,6 @@ impl ActionRebindProfile {
             .rebind_action_force(context_id, action, kind, slot, new_source)
     }
 
-    /// Unbinds `(action, slot)` from `context_id`.
     pub fn unbind(
         &mut self,
         context_id: InputContextId,
@@ -814,48 +751,40 @@ impl ActionRebindProfile {
         self.active.unbind_action(context_id, action, slot)
     }
 
-    /// One-click restoration of all contexts and bindings back to `defaults`.
     pub fn restore_defaults(&mut self) {
         self.active.restore_defaults(&self.defaults);
     }
 
-    /// Restores a single `InputContext` back to its default bindings.
     pub fn restore_context_defaults(&mut self, context_id: InputContextId) -> bool {
         self.active
             .restore_context_defaults(context_id, &self.defaults)
     }
 
-    /// Computes the minimal differential `BindingPatch` from `defaults` to `active`.
     #[must_use]
     pub fn diff_patch(&self) -> BindingPatch {
         self.active.diff_against(&self.defaults)
     }
 
-    /// Resets `active` to `defaults` and applies `patch`.
     pub fn apply_patch(&mut self, patch: &BindingPatch) {
         self.active = self.defaults.clone();
         self.active.apply_patch(patch);
     }
 
-    /// Serializes the active `ActionMap` to canonical RON.
     #[must_use]
     pub fn to_ron(&self) -> String {
         self.active.to_ron()
     }
 
-    /// Reconstructs a profile from `defaults` and a serialized active `ActionMap` RON string.
     pub fn from_ron(defaults: ActionMap, input: &str) -> Result<Self, InputError> {
         let active = ActionMap::from_ron(input)?;
         Ok(Self { defaults, active })
     }
 
-    /// Serializes only the differential overrides (`BindingPatch`) to canonical RON.
     #[must_use]
     pub fn to_ron_patch(&self) -> String {
         self.diff_patch().to_ron()
     }
 
-    /// Reconstructs a profile by applying a RON `BindingPatch` onto `defaults`.
     pub fn from_ron_patch(defaults: ActionMap, input: &str) -> Result<Self, InputError> {
         let patch = BindingPatch::from_ron(input)?;
         let mut profile = Self::new(defaults);
@@ -864,7 +793,6 @@ impl ActionRebindProfile {
     }
 }
 
-/// Active context priority stack with `swallowed_until_released` protection against input leak.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputContextStack {
     active_ids: Vec<InputContextId>,
@@ -872,73 +800,58 @@ pub struct InputContextStack {
 }
 
 impl InputContextStack {
-    /// Creates an empty context stack.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Activates a context if not already active (or moves it to the top of insertion order).
     pub fn push(&mut self, id: InputContextId) {
         self.active_ids.retain(|existing| *existing != id);
         self.active_ids.push(id);
     }
 
-    /// Deactivates a specific context.
     pub fn remove(&mut self, id: InputContextId) -> bool {
         let before = self.active_ids.len();
         self.active_ids.retain(|existing| *existing != id);
         self.active_ids.len() != before
     }
 
-    /// Pops the most recently pushed context.
     pub fn pop(&mut self) -> Option<InputContextId> {
         self.active_ids.pop()
     }
 
-    /// Returns whether a context is currently active.
     #[must_use]
     pub fn is_active(&self, id: InputContextId) -> bool {
         self.active_ids.contains(&id)
     }
 
-    /// Returns active context IDs in insertion order.
     #[must_use]
     pub fn active_ids(&self) -> &[InputContextId] {
         &self.active_ids
     }
 
-    /// Marks a physical digital binding as swallowed until it is physically released.
-    ///
-    /// Prevents a button press that closed a modal UI context from leaking into gameplay
-    /// beneath on the same or subsequent ticks while still held.
     pub fn swallow_until_released(&mut self, binding: DigitalBinding) {
         self.swallowed_until_released.insert(binding);
     }
 
-    /// Returns `true` if the binding is currently swallowed.
     #[must_use]
     pub fn is_swallowed(&self, binding: DigitalBinding) -> bool {
         self.swallowed_until_released.contains(&binding)
     }
 
-    /// Releases swallow lock once the physical button has been released.
     pub fn release_swallow(&mut self, binding: DigitalBinding) {
         self.swallowed_until_released.remove(&binding);
     }
 
-    /// Clears all swallow locks (used on PIE exit/reset).
     pub fn clear_swallowed(&mut self) {
         self.swallowed_until_released.clear();
     }
 
-    /// Replaces the active context stack with the provided IDs (used on PIE snapshot restore).
     pub fn replace_active_ids(&mut self, ids: &[InputContextId]) {
         self.active_ids.clear();
         self.active_ids.extend_from_slice(ids);
     }
 
-    /// Feeds the active context stack and swallowed bindings into a `Blake3Hasher`.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.active_ids.len() as u64);
         for id in &self.active_ids {
@@ -950,9 +863,6 @@ impl InputContextStack {
         }
     }
 
-    /// Returns active contexts ordered from highest priority to lowest priority.
-    ///
-    /// Stops collecting once a context with `blocks_lower_contexts == true` is encountered.
     #[must_use]
     pub fn resolved_contexts<'a>(&self, map: &'a ActionMap) -> Vec<&'a InputContext> {
         let mut entries: Vec<(i32, usize, &'a InputContext)> = self
@@ -975,7 +885,6 @@ impl InputContextStack {
     }
 }
 
-/// One differential binding override entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BindingOverride {
     pub context_id: InputContextId,
@@ -985,14 +894,12 @@ pub struct BindingOverride {
     pub new_source: Option<BindingSource>,
 }
 
-/// Sparse differential remapping patch serializable in deterministic line-based text or RON.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BindingPatch {
     pub overrides: Vec<BindingOverride>,
 }
 
 impl BindingPatch {
-    /// Serializes this patch into a deterministic, human-readable text format.
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut out = String::from("# unbound-engine-input binding patch v1\n");
@@ -1042,7 +949,6 @@ impl BindingPatch {
         out
     }
 
-    /// Parses a differential binding patch produced by `BindingPatch::to_text`.
     pub fn from_text(input: &str) -> Result<Self, InputError> {
         let mut overrides = Vec::new();
         for (idx, raw_line) in input.lines().enumerate() {
@@ -1126,7 +1032,6 @@ impl BindingPatch {
         Ok(Self { overrides })
     }
 
-    /// Serializes this differential `BindingPatch` into canonical, deterministic RON format.
     #[must_use]
     pub fn to_ron(&self) -> String {
         let mut out = String::from("BindingPatch(\n    overrides: [\n");
@@ -1153,8 +1058,6 @@ impl BindingPatch {
         out
     }
 
-    /// Parses a differential `BindingPatch` from canonical RON produced by
-    /// [`BindingPatch::to_ron`].
     pub fn from_ron(input: &str) -> Result<Self, InputError> {
         let mut parser = RonParser::new(input);
         let patch = parser.parse_binding_patch()?;
@@ -1257,7 +1160,6 @@ fn escape_ron_string(raw: &str) -> String {
     out
 }
 
-/// Zero-dependency deterministic recursive-descent RON parser for `ActionMap` and `BindingPatch`.
 struct RonParser<'a> {
     src: &'a str,
     bytes: &'a [u8],
@@ -1396,7 +1298,6 @@ impl<'a> RonParser<'a> {
                     if other.is_ascii() {
                         out.push(other as char);
                     } else {
-                        // Decode multi-byte UTF-8 character starting at `self.pos - 1`.
                         let start = self.pos - 1;
                         let tail = &self.src[start..];
                         let ch = tail

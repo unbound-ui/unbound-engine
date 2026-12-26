@@ -1,6 +1,3 @@
-//! `ViewportBridge` / `SceneRenderer` 按视口挂载与热切换 `RenderStrategy`、
-//! 跨视口共享显存池、`SrgbEncodedUnorm8` 出口契约与 `unbound-3d-pipelines` 规划零件对齐集成测试。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,7 +19,6 @@ use unbound_engine_render::{
 };
 use unbound_gpu::ViewportId;
 
-/// 最小纯 CPU 自定义风格化策略（零 PBR 依赖，记录 `on_detach` 次数）。
 struct RecordingCustomStrategy {
     label: &'static str,
     detach_counter: Arc<AtomicU64>,
@@ -71,7 +67,6 @@ impl RenderStrategy for RecordingCustomStrategy {
     }
 }
 
-/// 记录型 `SceneRenderer`：按视口 ID 分发不同 `RenderStrategy`，并记录每次增量提交快照。
 #[derive(Debug, Clone)]
 struct RecordedCommit {
     viewport_id: ViewportId,
@@ -173,7 +168,6 @@ fn viewport_bridge_defaults_to_pbr_supports_hot_swap_and_shares_asset_pool() {
     let detach_a = Arc::new(AtomicU64::new(0));
     let detach_b = Arc::new(AtomicU64::new(0));
 
-    // 1. 未指定策略时默认挂载上游 DefaultPbrStrategy，并保持 SrgbEncodedUnorm8 出口契约。
     let main_vp = ViewportBridge::with_shared_assets(
         ViewportBridgeConfig {
             viewport_id: 101,
@@ -188,7 +182,6 @@ fn viewport_bridge_defaults_to_pbr_supports_hot_swap_and_shares_asset_pool() {
         OutputColorContract::SrgbEncodedUnorm8
     );
 
-    // 2. 启动/初始化时可直接按视口挂载自定义 RenderStrategy，并与主视口共享全局显存池。
     let preview_vp = main_vp.spawn_shared_viewport_with_strategy(
         ViewportBridgeConfig {
             viewport_id: 102,
@@ -209,7 +202,6 @@ fn viewport_bridge_defaults_to_pbr_supports_hot_swap_and_shares_asset_pool() {
     assert_eq!(preview_vp.diagnostics().strategy_swap_count, 1);
     assert_eq!(main_vp.diagnostics().strategy_swap_count, 0);
 
-    // 3. 主视口写入网格、贴图、通用材质 SSBO 与骨骼矩阵后，共享池与副视口立即可见。
     main_vp.set_pool_mesh(MeshId::new(10), make_triangle_mesh());
     let tex = TextureRgba8::new(2, 2, vec![255; 16]).expect("valid 2x2 rgba8 texture");
     let tex_handle = shared_pool.upload_texture(77, tex);
@@ -229,7 +221,6 @@ fn viewport_bridge_defaults_to_pbr_supports_hot_swap_and_shares_asset_pool() {
     assert_eq!(preview_snap.skin_matrix_count, 1);
     assert_eq!(preview_vp.shared_asset_diagnostics().pool_mesh_count, 1);
 
-    // 4. 运行期热切换策略触发旧策略 on_detach，且不影响另一视口。
     preview_vp.set_render_strategy(RecordingCustomStrategy {
         label: "stylized_watercolor",
         detach_counter: Arc::clone(&detach_b),
@@ -243,7 +234,6 @@ fn viewport_bridge_defaults_to_pbr_supports_hot_swap_and_shares_asset_pool() {
         OutputColorContract::SrgbEncodedUnorm8
     );
 
-    // 5. 重置回官方默认 DefaultPbrStrategy。
     preview_vp.reset_default_render_strategy();
     assert_eq!(detach_b.load(Ordering::Relaxed), 1);
     assert_eq!(preview_vp.active_strategy_name(), DEFAULT_PBR_STRATEGY_NAME);
@@ -277,7 +267,6 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
     let mut renderer =
         RecordingMultiViewportRenderer::new(ViewportId::new(201), Arc::clone(&detach_counter));
 
-    // 1. 按 SceneRenderer 路由挂载策略：主视口挂载自定义风格化策略，预览视口回落默认 DefaultPbrStrategy。
     assert_eq!(
         main_vp.apply_renderer_strategy(&renderer),
         "stylized_cel_outline"
@@ -287,7 +276,6 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
         DEFAULT_PBR_STRATEGY_NAME
     );
 
-    // 2. 注入带 RenderLayerMask 与 MaterialHandle 的实体及骨骼矩阵。
     let custom_layer = RenderLayerMask::layer(0) | RenderLayerMask::layer(33);
     let custom_mat = MaterialHandle::new(19);
     let hero = app.world_mut().spawn((
@@ -304,7 +292,6 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
 
     app.step_fixed_ticks(1);
 
-    // 3. 首帧双视口增量提交：两个视口应各自独立收到完整实例与骨骼提交，不互相吞掉游标。
     {
         let retained = app
             .resources()
@@ -348,7 +335,6 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
         );
     }
 
-    // 4. 零变更帧：双视口均不应重复推送实例或骨骼。
     app.step_fixed_ticks(1);
     {
         let retained = app
@@ -377,7 +363,6 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
         assert!(!rep_preview.skin_pushed);
     }
 
-    // 5. 脏更新 1 个实体（不改骨骼）：两视口均只推送新修订号实例，不重复推送骨骼。
     *app.world_mut()
         .get_mut::<Transform>(hero)
         .expect("hero transform") = Transform::from_xyz(5.0, 2.0, 3.0);
@@ -410,11 +395,9 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
         assert!(!rep_preview.skin_pushed);
     }
 
-    // 6. 校验记录型 SceneRenderer 捕获到的 6 次路由提交记录。
     assert_eq!(renderer.prepare_calls, 6);
     assert_eq!(renderer.commits.len(), 6);
 
-    // 首帧两视口提交均携带正确策略名、色彩契约与 RenderLayerMask/MaterialHandle。
     for (idx, expected_vp, expected_strategy) in [
         (0, ViewportId::new(201), "stylized_cel_outline"),
         (1, ViewportId::new(202), DEFAULT_PBR_STRATEGY_NAME),
@@ -434,10 +417,8 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
         assert_eq!(c.layer_masks, vec![custom_layer]);
         assert_eq!(c.material_handles, vec![custom_mat]);
     }
-    // 零变更帧（idx 2, 3）
     assert!(!renderer.commits[2].instances_changed);
     assert!(!renderer.commits[3].instances_changed);
-    // 增量更新帧（idx 4, 5）
     assert!(renderer.commits[4].instances_changed);
     assert!(!renderer.commits[4].skin_changed);
     assert!(renderer.commits[5].instances_changed);
@@ -448,7 +429,6 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
         renderer.commits[5].instances_revision
     );
 
-    // 7. PIE 重置清理 ViewportBridge 增量游标，重放首帧时可重新推送。
     app.insert_resource(main_vp.clone());
     reset_render_resources_for_pie(app.resources_mut());
     {
@@ -464,7 +444,6 @@ fn recording_scene_renderer_verifies_multi_viewport_strategy_routing_and_increme
 
 #[test]
 fn light_culling_and_shadow_cascades_align_with_upstream_pipelines_parts() {
-    // 1. LightCullingPipeline 裁剪排序后接通上游 LightingConfig 与 CsmShadowConfig。
     let mut light_pipe = LightCullingPipeline::new(LightCullingConfig::default());
     let proj = super::make_rh_zo_perspective(std::f32::consts::FRAC_PI_4, 16.0 / 9.0, 0.1, 200.0);
     let view = super::make_look_at_rh(Vec3::new(0.0, 5.0, 12.0), Vec3::ZERO, Vec3::Y);
@@ -480,7 +459,6 @@ fn light_culling_and_shadow_cascades_align_with_upstream_pipelines_parts() {
     let stats = light_pipe.cull_and_sort(&frustum, Vec3::new(0.0, 5.0, 12.0), &candidates);
     assert_eq!(stats.active_directional_lights, 2);
 
-    // 方向约定校验：LightingConfig::key_light_direction 指向光源（-sun_dir）。
     let lighting_cfg = light_pipe.to_lighting_config(LightingConfig::default());
     let expected_to_light = (-sun_dir).to_array();
     for (actual, expected) in lighting_cfg
@@ -493,7 +471,6 @@ fn light_culling_and_shadow_cascades_align_with_upstream_pipelines_parts() {
     assert_eq!(lighting_cfg.key_light_color, [1.0, 0.95, 0.85]);
     assert!((lighting_cfg.key_light_intensity - 3.0).abs() < 1e-5);
 
-    // 方向约定校验：CsmShadowConfig::light_direction 从光源指向场景（sun_dir）。
     let base_csm_cfg = CsmShadowConfig::standard([0.0, -1.0, 0.0], RenderLayerMask::DEFAULT);
     let aligned_csm_cfg = light_pipe
         .to_csm_shadow_config(base_csm_cfg)
@@ -507,7 +484,6 @@ fn light_culling_and_shadow_cascades_align_with_upstream_pipelines_parts() {
     }
     assert!(aligned_csm_cfg.validate().is_ok());
 
-    // 2. shadow_cascades 与上游 unbound-3d-pipelines::passes::csm_shadow 对齐接通。
     let engine_cfg = CsmConfig::default()
         .with_cascade_count(3)
         .with_lambda(0.65)
@@ -527,7 +503,6 @@ fn light_culling_and_shadow_cascades_align_with_upstream_pipelines_parts() {
         );
     }
 
-    // 通过 build_upstream_shadow_part 直接构建上游 CsmShadowPart 并挂载到 StrategyFramePlan。
     let shadow_layer = RenderLayerMask::layer(0) | RenderLayerMask::layer(1);
     let shadow_part = cascade_set
         .build_upstream_shadow_part(&cam_input, shadow_layer)
@@ -554,7 +529,6 @@ fn light_culling_and_shadow_cascades_align_with_upstream_pipelines_parts() {
     assert_eq!(outputs.shadow_canvases.len(), 3);
     assert!(frame_plan.validate().is_ok());
 
-    // 反向对齐与直接委托 compute_csm_cascades 校验。
     let roundtrip_cfg = CsmConfig::from_upstream_shadow_config(shadow_part.config());
     assert_eq!(roundtrip_cfg.cascade_count, 3);
     assert_eq!(roundtrip_cfg.shadow_map_resolution, 1024);

@@ -1,40 +1,26 @@
-//! Deterministic, zero-dependency JSON serialization helpers for CLI output.
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-/// Minimal JSON value tree with lexicographically sorted object keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JsonValue {
-    /// JSON `null`.
     Null,
-    /// JSON boolean.
     Bool(bool),
-    /// Signed integer value.
     I64(i64),
-    /// Unsigned integer value.
     U64(u64),
-    /// UTF-8 string value.
     String(String),
-    /// Ordered JSON array.
     Array(Vec<JsonValue>),
-    /// Deterministically key-sorted JSON object.
     Object(BTreeMap<String, JsonValue>),
 }
 
 impl JsonValue {
-    /// Constructs a JSON string value.
     pub(crate) fn string(value: impl Into<String>) -> Self {
         Self::String(value.into())
     }
 
-    /// Constructs a JSON unsigned integer value from `usize`.
     pub(crate) fn usize(value: usize) -> Self {
         Self::U64(value as u64)
     }
 
-    /// Constructs a JSON object from an iterator of key-value pairs.
-    /// Keys are stored in a `BTreeMap` for deterministic ordering.
     pub(crate) fn object<I, K>(entries: I) -> Self
     where
         I: IntoIterator<Item = (K, JsonValue)>,
@@ -47,7 +33,6 @@ impl JsonValue {
         Self::Object(map)
     }
 
-    /// Renders this value as deterministic, pretty-printed RFC 8259 JSON.
     pub(crate) fn to_pretty_string(&self) -> String {
         let mut out = String::new();
         write_pretty(self, 0, &mut out);

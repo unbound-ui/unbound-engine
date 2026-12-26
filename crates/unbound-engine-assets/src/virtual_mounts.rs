@@ -1,15 +1,3 @@
-//! Deterministic multi-mount virtual filesystem with strict path normalization.
-//!
-//! Pure CPU, headless, and 100% deterministic (`BTreeMap` / `BTreeSet` only; no `HashMap`,
-//! `HashSet`, or wall-clock time):
-//! - Layered mounts resolve by `(priority, mount_id)` descending (higher priority wins; ties are
-//!   broken deterministically by lexicographically larger `mount_id`, e.g. Patch > Mod > Base).
-//! - Strict path normalization unifies cross-platform separators (`\` -> `/`) and rejects path
-//!   traversal (`..`), absolute paths, UNC/drive prefixes, NUL bytes, control characters, and
-//!   malformed segments without panicking.
-//! - Directory and file enumeration deduplicates overlaid entries and yields a total deterministic
-//!   order.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,22 +5,16 @@ use std::path::{Path, PathBuf};
 use crate::error::AssetError;
 use crate::vfs::{AssetSource, ShipVfsSource};
 
-/// Conventional priority for the base game asset layer.
 pub const MOUNT_PRIORITY_BASE: i32 = 0;
 
-/// Conventional priority for mod override layers.
 pub const MOUNT_PRIORITY_MOD: i32 = 100;
 
-/// Conventional priority for hotfix / patch override layers.
 pub const MOUNT_PRIORITY_PATCH: i32 = 200;
 
-/// Maximum accepted byte length of a raw virtual path.
 const MAX_VIRTUAL_PATH_BYTES: usize = 4096;
 
-/// Maximum accepted byte length of a mount identifier.
 const MAX_MOUNT_ID_BYTES: usize = 256;
 
-/// Validates a mount identifier, rejecting empty strings, control characters, and oversized IDs.
 fn validate_mount_id(mount_id: &str) -> Result<(), AssetError> {
     if mount_id.is_empty() || mount_id.trim().is_empty() {
         return Err(AssetError::InvalidPath {
@@ -61,7 +43,6 @@ fn validate_mount_id(mount_id: &str) -> Result<(), AssetError> {
     Ok(())
 }
 
-/// Validates raw path invariants common to both virtual file paths and virtual directory paths.
 fn validate_raw_virtual_path(raw: &str) -> Result<(), AssetError> {
     if raw.len() > MAX_VIRTUAL_PATH_BYTES {
         return Err(AssetError::InvalidPath {
@@ -99,7 +80,6 @@ fn validate_raw_virtual_path(raw: &str) -> Result<(), AssetError> {
     Ok(())
 }
 
-/// Validates a single normalized path segment.
 fn validate_segment(raw: &str, segment: &str) -> Result<(), AssetError> {
     if segment == ".." {
         return Err(AssetError::InvalidPath {
@@ -135,17 +115,6 @@ fn validate_segment(raw: &str, segment: &str) -> Result<(), AssetError> {
     Ok(())
 }
 
-/// Strictly normalizes a virtual asset file path into canonical POSIX `/` form.
-///
-/// Rejects:
-/// - empty or whitespace-only paths,
-/// - NUL bytes and any ASCII/Unicode control characters,
-/// - POSIX absolute paths (`/foo`), Windows root/UNC paths (`\foo`, `\\srv\share`, `//srv/share`),
-///   and Windows drive prefixes (`C:/foo`, `C:foo`),
-/// - parent directory traversal (`..`),
-/// - trailing slashes (directories are not valid file paths),
-/// - forbidden characters (`:`, `*`, `?`, `"`, `<`, `>`, `|`) and trailing dots on segments,
-/// - oversized paths (> 4096 bytes).
 pub fn normalize_virtual_path(raw: &str) -> Result<String, AssetError> {
     validate_raw_virtual_path(raw)?;
     if raw.is_empty() || raw.trim().is_empty() {
@@ -181,10 +150,6 @@ pub fn normalize_virtual_path(raw: &str) -> Result<String, AssetError> {
     Ok(segments.join("/"))
 }
 
-/// Strictly normalizes a virtual directory path into canonical POSIX `/` form without trailing `/`.
-///
-/// Empty string `""`, `"."`, and `"./"` normalize to `""` (the virtual filesystem root).
-/// All traversal, absolute path, NUL, control character, and forbidden-character checks still apply.
 pub fn normalize_virtual_dir_path(raw: &str) -> Result<String, AssetError> {
     if raw.is_empty() {
         return Ok(String::new());
@@ -210,83 +175,55 @@ pub fn normalize_virtual_dir_path(raw: &str) -> Result<String, AssetError> {
     Ok(segments.join("/"))
 }
 
-/// Metadata identifying a mounted virtual layer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MountDescriptor {
-    /// Stable unique mount identifier.
     pub mount_id: String,
-    /// Layer resolution priority (larger values override smaller values).
     pub priority: i32,
 }
 
-/// Resolved virtual file metadata without copying file bytes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VirtualFileEntry {
-    /// Canonical POSIX relative path.
     pub path: String,
-    /// Identifier of the winning mount layer.
     pub mount_id: String,
-    /// Priority of the winning mount layer.
     pub priority: i32,
 }
 
-/// Resolved virtual file payload along with winning mount provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedVirtualFile {
-    /// Canonical POSIX relative path.
     pub path: String,
-    /// Identifier of the winning mount layer.
     pub mount_id: String,
-    /// Priority of the winning mount layer.
     pub priority: i32,
-    /// Raw file payload bytes.
     pub bytes: Vec<u8>,
 }
 
-/// Deterministic direct child entry returned by [`VirtualMountStack::list_directory`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VirtualDirEntry {
-    /// Immediate entry name within the listed directory.
     pub name: String,
-    /// Full canonical POSIX path from the virtual root.
     pub path: String,
-    /// `true` for a virtual subdirectory, `false` for a file.
     pub is_dir: bool,
-    /// Winning mount ID for files (or highest-priority contributing mount for directories).
     pub winning_mount_id: String,
-    /// Winning mount priority.
     pub winning_priority: i32,
 }
 
-/// Read-only backend mounted into a [`VirtualMountStack`].
-///
-/// Implementors receive already-normalized canonical POSIX relative paths from the stack and
-/// must return deterministic results.
 pub trait VirtualMountBackend: Send + Sync {
-    /// Returns `true` if `normalized_path` exists in this mount layer.
     fn contains_file(&self, normalized_path: &str) -> bool;
 
-    /// Reads raw bytes for `normalized_path`, returning `Ok(None)` if absent in this layer.
     fn read_file(&self, normalized_path: &str) -> Result<Option<Vec<u8>>, AssetError>;
 
-    /// Lists all canonical relative file paths present in this mount layer in ascending order.
     fn list_files(&self) -> Vec<String>;
 }
 
-/// In-memory deterministic mount backend backed by `BTreeMap`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MemoryMount {
     files: BTreeMap<String, Vec<u8>>,
 }
 
 impl MemoryMount {
-    /// Creates an empty in-memory mount.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Inserts or replaces a virtual file after strictly normalizing its path.
     pub fn insert(
         &mut self,
         raw_path: &str,
@@ -297,19 +234,16 @@ impl MemoryMount {
         Ok(clean)
     }
 
-    /// Removes a file by path after strict normalization, returning its bytes if present.
     pub fn remove(&mut self, raw_path: &str) -> Result<Option<Vec<u8>>, AssetError> {
         let clean = normalize_virtual_path(raw_path)?;
         Ok(self.files.remove(&clean))
     }
 
-    /// Returns the number of files stored in this memory mount.
     #[must_use]
     pub fn len(&self) -> usize {
         self.files.len()
     }
 
-    /// Returns `true` when this memory mount contains no files.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
@@ -330,7 +264,6 @@ impl VirtualMountBackend for MemoryMount {
     }
 }
 
-/// Read-only filesystem directory mount backend.
 #[derive(Debug, Clone)]
 pub struct DirectoryMount {
     root: PathBuf,
@@ -338,7 +271,6 @@ pub struct DirectoryMount {
 }
 
 impl DirectoryMount {
-    /// Scans `root` deterministically and indexes all valid relative file paths.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, AssetError> {
         let root_buf = root.as_ref().to_path_buf();
         if !root_buf.is_dir() {
@@ -354,7 +286,6 @@ impl DirectoryMount {
         })
     }
 
-    /// Returns the underlying host root directory.
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
@@ -415,7 +346,6 @@ impl VirtualMountBackend for DirectoryMount {
     }
 }
 
-/// Read-only `.ubpk` Ship VFS mount backend wrapping [`ShipVfsSource`].
 #[derive(Debug)]
 pub struct ShipVfsMount {
     source: ShipVfsSource,
@@ -423,7 +353,6 @@ pub struct ShipVfsMount {
 }
 
 impl ShipVfsMount {
-    /// Wraps an already opened [`ShipVfsSource`] as a virtual mount layer.
     pub fn from_ship_vfs(source: ShipVfsSource) -> Result<Self, AssetError> {
         let mut files = BTreeSet::new();
         for record in source.index().iter() {
@@ -458,16 +387,9 @@ struct MountedLayer {
     backend: Box<dyn VirtualMountBackend>,
 }
 
-/// Deterministic multi-mount virtual filesystem stack.
-///
-/// Layers are ordered strictly by `(priority, mount_id)` so higher priority always overrides lower
-/// priority (e.g. `Patch (200) > Mod (100) > Base (0)`), and equal-priority ties resolve
-/// deterministically by lexicographically larger `mount_id` regardless of mount insertion order.
 #[derive(Default)]
 pub struct VirtualMountStack {
-    /// Indexed by `(priority, mount_id)` so `.iter().rev()` yields highest-precedence layer first.
     layers: BTreeMap<(i32, String), MountedLayer>,
-    /// Lookup table enforcing unique `mount_id` across the stack.
     priority_by_id: BTreeMap<String, i32>,
 }
 
@@ -480,16 +402,11 @@ impl std::fmt::Debug for VirtualMountStack {
 }
 
 impl VirtualMountStack {
-    /// Creates an empty virtual mount stack.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Mounts a backend under `(priority, mount_id)`.
-    ///
-    /// If `mount_id` is already mounted, the previous layer is replaced and its descriptor is
-    /// returned.
     pub fn mount(
         &mut self,
         mount_id: impl Into<String>,
@@ -512,7 +429,6 @@ impl VirtualMountStack {
         Ok(previous)
     }
 
-    /// Convenience helper to mount an in-memory [`MemoryMount`] layer.
     pub fn mount_memory(
         &mut self,
         mount_id: impl Into<String>,
@@ -522,10 +438,6 @@ impl VirtualMountStack {
         self.mount(mount_id, priority, Box::new(mount))
     }
 
-    /// Unmounts the layer identified by `mount_id`, returning its descriptor if it was mounted.
-    ///
-    /// Subsequent reads immediately fall back to the next highest-priority layer containing the
-    /// requested path.
     pub fn unmount(&mut self, mount_id: &str) -> Option<MountDescriptor> {
         let priority = self.priority_by_id.remove(mount_id)?;
         let removed = self.layers.remove(&(priority, mount_id.to_owned()))?;
@@ -535,13 +447,11 @@ impl VirtualMountStack {
         })
     }
 
-    /// Returns the number of currently mounted layers.
     #[must_use]
     pub fn mount_count(&self) -> usize {
         self.layers.len()
     }
 
-    /// Returns mounted layers ordered from highest precedence to lowest precedence.
     #[must_use]
     pub fn mounts(&self) -> Vec<MountDescriptor> {
         self.layers
@@ -554,7 +464,6 @@ impl VirtualMountStack {
             .collect()
     }
 
-    /// Returns `true` if any mounted layer contains `raw_path` after strict normalization.
     pub fn contains(&self, raw_path: &str) -> Result<bool, AssetError> {
         let clean = normalize_virtual_path(raw_path)?;
         Ok(self
@@ -564,7 +473,6 @@ impl VirtualMountStack {
             .any(|layer| layer.backend.contains_file(&clean)))
     }
 
-    /// Resolves which mount layer wins for `raw_path` without reading payload bytes.
     pub fn resolve_metadata(&self, raw_path: &str) -> Result<VirtualFileEntry, AssetError> {
         let clean = normalize_virtual_path(raw_path)?;
         for layer in self.layers.values().rev() {
@@ -579,12 +487,10 @@ impl VirtualMountStack {
         Err(AssetError::NotFound { reference: clean })
     }
 
-    /// Reads the raw bytes of `raw_path` from the highest-priority layer containing it.
     pub fn read_bytes(&self, raw_path: &str) -> Result<Vec<u8>, AssetError> {
         self.read_resolved(raw_path).map(|resolved| resolved.bytes)
     }
 
-    /// Reads `raw_path` from the highest-priority layer and returns both bytes and provenance.
     pub fn read_resolved(&self, raw_path: &str) -> Result<ResolvedVirtualFile, AssetError> {
         let clean = normalize_virtual_path(raw_path)?;
         for layer in self.layers.values().rev() {
@@ -600,11 +506,9 @@ impl VirtualMountStack {
         Err(AssetError::NotFound { reference: clean })
     }
 
-    /// Enumerates all unique virtual files across all layers in canonical ascending path order.
     #[must_use]
     pub fn list_all_files(&self) -> Vec<VirtualFileEntry> {
         let mut resolved: BTreeMap<String, VirtualFileEntry> = BTreeMap::new();
-        // Iterate from lowest precedence to highest precedence so higher layers overwrite lower.
         for layer in self.layers.values() {
             for path in layer.backend.list_files() {
                 if let Ok(clean) = normalize_virtual_path(&path) {
@@ -622,7 +526,6 @@ impl VirtualMountStack {
         resolved.into_values().collect()
     }
 
-    /// Recursively enumerates all unique virtual files under `raw_dir` in ascending path order.
     pub fn list_files_under(&self, raw_dir: &str) -> Result<Vec<VirtualFileEntry>, AssetError> {
         let dir = normalize_virtual_dir_path(raw_dir)?;
         let prefix = if dir.is_empty() {
@@ -637,10 +540,6 @@ impl VirtualMountStack {
             .collect())
     }
 
-    /// Deterministically enumerates direct child directories and files under `raw_dir`.
-    ///
-    /// Overlaid files and directories are deduplicated and returned in strict lexicographical
-    /// ascending order by `(name, is_dir, path)`.
     pub fn list_directory(&self, raw_dir: &str) -> Result<Vec<VirtualDirEntry>, AssetError> {
         let dir = normalize_virtual_dir_path(raw_dir)?;
         let prefix = if dir.is_empty() {
@@ -649,7 +548,6 @@ impl VirtualMountStack {
             format!("{dir}/")
         };
 
-        // Keyed by (name, is_dir) to deduplicate overlaid entries deterministically.
         let mut entries: BTreeMap<(String, bool), VirtualDirEntry> = BTreeMap::new();
         for file in self.list_all_files() {
             let remainder = if prefix.is_empty() {
@@ -707,8 +605,6 @@ impl VirtualMountStack {
         Ok(entries.into_values().collect())
     }
 
-    /// Computes a deterministic BLAKE3 digest over the resolved virtual view (paths, winning
-    /// mount provenance, and payload bytes).
     pub fn snapshot_blake3(&self) -> Result<[u8; 32], AssetError> {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"unbound-virtual-mount-snapshot-v1:");

@@ -1,6 +1,3 @@
-//! Deterministic project scaffold generation with non-destructive target guardrails,
-//! dry-run manifest planning, and mandatory post-generation invariant self-checking.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path};
@@ -22,35 +19,25 @@ use crate::doctor::{
 use crate::json::JsonValue;
 use crate::{EXIT_OK, EXIT_SCAFFOLD_FAILED};
 
-/// Maximum allowed byte length for a scaffold target directory path.
 pub const MAX_TARGET_PATH_BYTES: usize = 4096;
 
-/// Deterministic RNG seed used by the generated starter `.replay` regression fixture.
 const SMOKE_REPLAY_SEED: u64 = 0x554E_424F_554E_4401;
 
-/// Fixed simulation tick rate (Hz) used by generated starter projects.
 const STARTER_TICK_HZ: u32 = 60;
 
-/// Total ticks recorded in the generated `replays/smoke.replay` fixture.
 const SMOKE_REPLAY_TICKS: u64 = 60;
 
-/// Checkpoint interval (in ticks) for the generated `replays/smoke.replay` fixture.
 const SMOKE_REPLAY_CHECKPOINT_INTERVAL: u64 = 30;
 
-/// Built-in deterministic project scaffold templates.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ScaffoldTemplate {
-    /// Minimal single-scene skeleton with player prefab, config, texture, and audio.
     #[default]
     Minimal,
-    /// Genre B 3D diorama skeleton with player and prop prefabs.
     Diorama,
-    /// Genre A swarm survival skeleton with player and swarm agent prefabs.
     Swarm,
 }
 
 impl ScaffoldTemplate {
-    /// Returns the stable lowercase CLI and manifest name for this template.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -60,7 +47,6 @@ impl ScaffoldTemplate {
         }
     }
 
-    /// Parses a template identifier from CLI arguments.
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw {
             "minimal" => Ok(Self::Minimal),
@@ -73,45 +59,28 @@ impl ScaffoldTemplate {
     }
 }
 
-/// Configuration options for [`scaffold_project`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScaffoldOptions {
-    /// Explicit project name override (derived and sanitized from target directory name when `None`).
     pub project_name: Option<String>,
-    /// Template layout to generate.
     pub template: ScaffoldTemplate,
-    /// When `true`, validates all preconditions and returns the deterministic file manifest
-    /// without creating or modifying any files on disk.
     pub dry_run: bool,
 }
 
-/// Deterministic success report returned after scaffold generation (or dry-run planning) passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScaffoldReport {
-    /// Normalized display path of the generated project root.
     pub root: String,
-    /// Validated project name written to `unbound-project.toml`.
     pub project_name: String,
-    /// Template identifier used for generation.
     pub template: &'static str,
-    /// Lexicographically sorted list of created (or planned, in dry-run mode) project-relative POSIX file paths.
     pub created_files: Vec<String>,
-    /// Whether this invocation ran in non-mutating `--dry-run` mode.
     pub dry_run: bool,
-    /// Whether the mandatory post-generation `doctor` + `ShipCook` self-check passed.
     pub self_check_passed: bool,
-    /// Total source assets verified (or planned in dry-run mode).
     pub asset_count: usize,
-    /// Total scenes verified (or planned in dry-run mode).
     pub scene_count: usize,
-    /// Total prefabs verified (or planned in dry-run mode).
     pub prefab_count: usize,
-    /// Standardized process exit code (`0`).
     pub exit_code: u8,
 }
 
 impl ScaffoldReport {
-    /// Formats this scaffold report as deterministic plain text.
     #[must_use]
     pub fn to_plain_text(&self) -> String {
         let mut lines = Vec::with_capacity(self.created_files.len() + 6);
@@ -146,7 +115,6 @@ impl ScaffoldReport {
         lines.join("\n")
     }
 
-    /// Formats this scaffold report as deterministic, pretty-printed JSON.
     #[must_use]
     pub fn to_json_string(&self) -> String {
         let files_json = self.created_files.iter().map(JsonValue::string).collect();
@@ -174,19 +142,14 @@ impl ScaffoldReport {
     }
 }
 
-/// Structured non-destructive failure returned when scaffold preconditions or self-checks fail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScaffoldFailure {
-    /// Stable uppercase error code (`INVALID_TARGET_PATH`, `TARGET_NOT_EMPTY`, etc.).
     pub code: &'static str,
-    /// Normalized display path of the requested target directory.
     pub target: String,
-    /// Human- and machine-readable explanation of why scaffolding was aborted.
     pub message: String,
 }
 
 impl ScaffoldFailure {
-    /// Formats this failure as deterministic plain text.
     #[must_use]
     pub fn to_plain_text(&self) -> String {
         format!(
@@ -195,7 +158,6 @@ impl ScaffoldFailure {
         )
     }
 
-    /// Formats this failure as deterministic, pretty-printed JSON.
     #[must_use]
     pub fn to_json_string(&self) -> String {
         JsonValue::object([
@@ -211,10 +173,6 @@ impl ScaffoldFailure {
     }
 }
 
-/// Deterministically sanitizes an arbitrary string into a valid project name
-/// (`1..=64` ASCII alphanumeric, `-`, or `_`, starting with an ASCII alphanumeric character).
-///
-/// Returns `None` when no valid project identifier can be extracted.
 #[must_use]
 pub fn sanitize_project_name(raw: &str) -> Option<String> {
     let mut out = String::new();
@@ -254,14 +212,6 @@ pub fn sanitize_project_name(raw: &str) -> Option<String> {
     }
 }
 
-/// Generates a deterministic `unbound-engine` project skeleton under `target_dir`
-/// and runs the full post-generation invariant self-check contract.
-///
-/// Guarantees non-destructive behavior on precondition failures: if `target_dir` is
-/// illegal, points to an existing file or symlink, or is a non-empty directory, no
-/// filesystem entries are created or modified. When `options.dry_run` is `true`, all
-/// preconditions are verified and the deterministic sorted file manifest is returned
-/// without touching the filesystem.
 pub fn scaffold_project(
     target_dir: &Path,
     options: &ScaffoldOptions,

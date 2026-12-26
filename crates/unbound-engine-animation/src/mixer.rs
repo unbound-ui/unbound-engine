@@ -1,5 +1,3 @@
-//! 分层动画播放器：多槽衰减 Crossfade、非循环 `auto_fade_out` 回落基础槽、Bone Mask 融合、Root Motion 与确定性事件触发。
-
 use glam::Mat4;
 
 use crate::clip::AnimationClip;
@@ -10,39 +8,26 @@ use crate::root_motion::{
 };
 use crate::skeleton::{JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc};
 
-/// 动画播放模式。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlaybackMode {
-    /// 循环播放。
     Loop,
-    /// 播放一次后停留在末帧（零回绕）。
     OnceClamp,
-    /// 播放一次后在指定时长内自动淡出。
-    OnceAutoFadeOut {
-        /// 自动淡出时长（秒）。
-        fade_out_duration: f32,
-    },
+    OnceAutoFadeOut { fade_out_duration: f32 },
 }
 
-/// 动画层混合模式（覆盖融合或相对参考姿态的叠加分层）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LayerBlendMode {
-    /// 标准覆盖混合：按层权重与骨骼遮罩执行平移/缩放线性插值与旋转最短弧球面插值。
     #[default]
     Override,
-    /// 叠加姿态分层：提取相对参考姿态（默认骨骼 bind pose）的局部增量并按权重叠加。
     Additive,
 }
 
-/// 骨骼遮罩，为每个关节指定 `[0.0, 1.0]` 的混合权重（用于上半身/下半身独立融合）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoneMask {
-    /// 与 `Skeleton::joint_count()` 对齐的关节权重数组。
     weights: Vec<f32>,
 }
 
 impl BoneMask {
-    /// 全骨骼生效遮罩（权重全为 `1.0`）。
     #[must_use]
     pub fn all(joint_count: usize) -> Self {
         Self {
@@ -50,7 +35,6 @@ impl BoneMask {
         }
     }
 
-    /// 全骨骼禁用遮罩（权重全为 `0.0`）。
     #[must_use]
     pub fn none(joint_count: usize) -> Self {
         Self {
@@ -58,7 +42,6 @@ impl BoneMask {
         }
     }
 
-    /// 从自定义权重向量构造遮罩，自动钳制到 `[0.0, 1.0]`。
     #[must_use]
     pub fn from_weights(weights: Vec<f32>) -> Self {
         Self {
@@ -66,7 +49,6 @@ impl BoneMask {
         }
     }
 
-    /// 按骨骼名称列表构造遮罩，命中骨骼权重为 `1.0`，其余为 `0.0`。
     #[must_use]
     pub fn from_joint_names(skeleton: &Skeleton, names: &[&str]) -> Self {
         let mut weights = vec![0.0; skeleton.joint_count()];
@@ -78,7 +60,6 @@ impl BoneMask {
         Self { weights }
     }
 
-    /// 按指定根骨骼构造整棵子树遮罩（例如 `"spine_upper"` 覆盖整个上半身）。
     pub fn from_subtree(skeleton: &Skeleton, root_bone_name: &str) -> Result<Self, AnimationError> {
         let root_idx = skeleton
             .joint_index(root_bone_name)
@@ -92,45 +73,38 @@ impl BoneMask {
         Ok(Self { weights })
     }
 
-    /// 设置单个关节权重（越界时静默忽略）。
     pub fn set_weight(&mut self, joint_index: usize, weight: f32) {
         if let Some(slot) = self.weights.get_mut(joint_index) {
             *slot = sanitize_weight(weight);
         }
     }
 
-    /// Builder-style helper that sets a single joint weight and returns `self`.
     #[must_use]
     pub fn with_weight(mut self, joint_index: usize, weight: f32) -> Self {
         self.set_weight(joint_index, weight);
         self
     }
 
-    /// Returns the number of joint slots in this mask.
     #[must_use]
     pub fn len(&self) -> usize {
         self.weights.len()
     }
 
-    /// Returns `true` when this mask contains no joint slots.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.weights.is_empty()
     }
 
-    /// 查询单个关节权重（越界时返回 `0.0`）。
     #[must_use]
     pub fn weight(&self, joint_index: usize) -> f32 {
         self.weights.get(joint_index).copied().unwrap_or(0.0)
     }
 
-    /// 返回权重切片。
     #[must_use]
     pub fn weights(&self) -> &[f32] {
         &self.weights
     }
 
-    /// Sets a single joint weight with explicit bounds validation.
     pub fn try_set_weight(
         &mut self,
         joint_index: usize,
@@ -148,7 +122,6 @@ impl BoneMask {
         Ok(())
     }
 
-    /// Returns `true` when the mask is empty or every joint weight is effectively zero.
     #[must_use]
     pub fn is_all_zero(&self) -> bool {
         self.weights
@@ -156,7 +129,6 @@ impl BoneMask {
             .all(|&weight| sanitize_weight(weight) <= 1e-6)
     }
 
-    /// Returns the maximum sanitized joint weight, or `0.0` when empty.
     #[must_use]
     pub fn max_weight(&self) -> f32 {
         self.weights
@@ -165,7 +137,6 @@ impl BoneMask {
             .fold(0.0_f32, f32::max)
     }
 
-    /// Returns the sum of all sanitized joint weights, or `0.0` when empty.
     #[must_use]
     pub fn total_weight(&self) -> f32 {
         self.weights
@@ -174,7 +145,6 @@ impl BoneMask {
             .sum()
     }
 
-    /// Deterministically validates that this mask length matches `skeleton.joint_count()`.
     pub fn validate_for_skeleton(&self, skeleton: &Skeleton) -> Result<(), AnimationError> {
         let joint_count = skeleton.joint_count();
         if self.weights.len() != joint_count {
@@ -186,10 +156,6 @@ impl BoneMask {
         Ok(())
     }
 
-    /// Returns a sanitized copy of this mask fitted to `skeleton.joint_count()`.
-    ///
-    /// Out-of-bounds trailing entries are truncated, and missing entries (including an empty
-    /// mask) are deterministically padded with `0.0`.
     #[must_use]
     pub fn fit_to_skeleton(&self, skeleton: &Skeleton) -> Self {
         let joint_count = skeleton.joint_count();
@@ -200,8 +166,6 @@ impl BoneMask {
         Self { weights }
     }
 
-    /// Returns a safely peak-normalized copy of this mask so the highest active joint reaches
-    /// `1.0`, or an all-zero mask of the same length when empty or all-zero.
     #[must_use]
     pub fn normalized(&self) -> Self {
         let peak = self.max_weight();
@@ -217,8 +181,6 @@ impl BoneMask {
         Self { weights }
     }
 
-    /// Returns an L1 sum-normalized copy of this mask whose sanitized weights sum to `1.0`,
-    /// or an all-zero mask of the same length when empty or all-zero.
     #[must_use]
     pub fn normalized_sum(&self) -> Self {
         let total = self.total_weight();
@@ -234,8 +196,6 @@ impl BoneMask {
         Self { weights }
     }
 
-    /// Deterministically normalizes a stack of layer masks per joint so the combined weight
-    /// on any joint never exceeds `1.0` (preserving relative ratios when sum > `1.0`).
     #[must_use]
     pub fn normalize_layer_weights(masks: &[Self], joint_count: usize) -> Vec<Self> {
         if masks.is_empty() {
@@ -260,13 +220,11 @@ impl BoneMask {
     }
 }
 
-/// Sanitizes playback speed, mapping non-finite values to `0.0`.
 #[inline]
 fn sanitize_speed(speed: f32) -> f32 {
     if speed.is_finite() { speed } else { 0.0 }
 }
 
-/// Sanitizes a blend or mask weight into `[0.0, 1.0]`, mapping `NaN` to `0.0`.
 #[inline]
 fn sanitize_weight(weight: f32) -> f32 {
     if weight.is_nan() {
@@ -276,7 +234,6 @@ fn sanitize_weight(weight: f32) -> f32 {
     }
 }
 
-/// Replaces non-finite vector components with the corresponding fallback component.
 #[inline]
 fn sanitize_vec3(v: glam::Vec3, fallback: glam::Vec3) -> glam::Vec3 {
     glam::Vec3::new(
@@ -286,11 +243,6 @@ fn sanitize_vec3(v: glam::Vec3, fallback: glam::Vec3) -> glam::Vec3 {
     )
 }
 
-/// Blends `base` and `overlay` joint poses per bone using `mask` and `layer_weight`.
-///
-/// Invalid or `NaN` weights are sanitized into `[0.0, 1.0]`. Translations and scales use
-/// linear interpolation, rotations use shortest-arc spherical linear interpolation, and
-/// all output transforms are guaranteed finite with normalized unit quaternions.
 #[must_use]
 pub fn blend_poses_masked(
     base: &[JointTransform],
@@ -346,7 +298,6 @@ pub fn blend_poses_masked(
     out
 }
 
-/// Applies a single joint's additive delta (relative to `reference`) onto `base` with `weight ∈ [0, 1]`.
 #[inline]
 fn blend_joint_additive(
     base: JointTransform,
@@ -391,12 +342,6 @@ fn blend_joint_additive(
     }
 }
 
-/// Applies an additive pose layer (`additive - reference`) onto `base` per bone using `mask`
-/// and `layer_weight`.
-///
-/// When `additive == reference` (identity additive pose) or effective weight is `0.0`, the
-/// sanitized `base` pose is preserved unchanged. All outputs are guaranteed finite with
-/// shortest-arc normalized unit quaternions.
 #[must_use]
 pub fn blend_poses_additive(
     base: &[JointTransform],
@@ -428,18 +373,13 @@ pub fn blend_poses_additive(
     out
 }
 
-/// 在 `FixedUpdate` 阶段确定性触发的动画事件载荷。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiredAnimationEvent {
-    /// 触发该事件的动画层索引。
     pub layer_index: usize,
-    /// 触发该事件的剪辑索引。
     pub clip_index: usize,
-    /// 英文事件标识符。
     pub event_id: String,
 }
 
-/// 非循环自动淡出完成后自动回落的基础槽位描述。
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct FallbackClip {
     clip_index: usize,
@@ -447,29 +387,19 @@ struct FallbackClip {
     speed: f32,
 }
 
-/// 动画层内部的单个播放槽位（支持多槽并行 Crossfade 淡入/淡出）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipPlayback {
-    /// 剪辑在 `AnimationPlayer::clips` 中的索引。
     pub clip_index: usize,
-    /// 当前播放时间戳（秒）。
     pub time: f32,
-    /// 播放倍速。
     pub speed: f32,
-    /// 播放模式。
     pub mode: PlaybackMode,
-    /// 当前槽位混合权重 `[0.0, 1.0]`。
     pub weight: f32,
-    /// 目标混合权重（淡入为 `1.0`，淡出为 `0.0`）。
     target_weight: f32,
-    /// 权重每秒变化速率。
     fade_rate: f32,
-    /// 是否正在淡出（归零后自动回收）。
     fading_out: bool,
 }
 
 impl ClipPlayback {
-    /// 构造立即全权播放的槽位。
     #[must_use]
     fn new_immediate(clip_index: usize, mode: PlaybackMode, speed: f32) -> Self {
         Self {
@@ -484,7 +414,6 @@ impl ClipPlayback {
         }
     }
 
-    /// 构造淡入槽位。
     #[must_use]
     fn new_fade_in(clip_index: usize, mode: PlaybackMode, speed: f32, duration: f32) -> Self {
         let clean_speed = sanitize_speed(speed);
@@ -503,13 +432,11 @@ impl ClipPlayback {
         }
     }
 
-    /// 返回该槽位是否正处于淡出阶段。
     #[must_use]
     pub const fn is_fading_out(&self) -> bool {
         self.fading_out
     }
 
-    /// 启动淡出过程。
     fn start_fade_out(&mut self, duration: f32) {
         self.fading_out = true;
         self.target_weight = 0.0;
@@ -524,7 +451,6 @@ impl ClipPlayback {
     }
 }
 
-/// 确定性推进单槽播放时间，并在循环边界消除 `f32` 累加微小漂移（确保 `1/60s` 与 `0.1s` 均零漏零重）。
 fn advance_playback_time(prev_t: f32, dt: f32, speed: f32, duration: f32, looping: bool) -> f32 {
     if !duration.is_finite() || duration <= 0.0 || !prev_t.is_finite() {
         return 0.0;
@@ -559,25 +485,17 @@ fn advance_playback_time(prev_t: f32, dt: f32, speed: f32, duration: f32, loopin
     raw_next.rem_euclid(duration)
 }
 
-/// 单个动画层，内部支持多槽衰减 Crossfade、基础槽回落与可选 `BoneMask`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationLayer {
-    /// 层名称。
     pub name: String,
-    /// 层整体混合权重 `[0.0, 1.0]`。
     pub weight: f32,
-    /// 层混合模式（覆盖或叠加）。
     pub blend_mode: LayerBlendMode,
-    /// 可选骨骼遮罩；为 `None` 时覆盖全部骨骼。
     pub mask: Option<BoneMask>,
-    /// 当前层活跃与淡出中的播放槽位列表。
     slots: Vec<ClipPlayback>,
-    /// 非循环自动淡出结束时自动回落的基础槽位配置。
     fallback_clip: Option<FallbackClip>,
 }
 
 impl AnimationLayer {
-    /// 创建空覆盖动画层。
     #[must_use]
     pub fn new(name: impl Into<String>, weight: f32, mask: Option<BoneMask>) -> Self {
         Self {
@@ -590,7 +508,6 @@ impl AnimationLayer {
         }
     }
 
-    /// 创建空叠加姿态动画层（相对骨骼默认 bind pose 计算局部增量）。
     #[must_use]
     pub fn new_additive(name: impl Into<String>, weight: f32, mask: Option<BoneMask>) -> Self {
         Self {
@@ -603,14 +520,12 @@ impl AnimationLayer {
         }
     }
 
-    /// 设置层混合模式并返回自身。
     #[must_use]
     pub const fn with_blend_mode(mut self, blend_mode: LayerBlendMode) -> Self {
         self.blend_mode = blend_mode;
         self
     }
 
-    /// 显式配置该层在 `OnceAutoFadeOut` 播完后自动淡入回落的基础剪辑。
     pub fn set_fallback_clip(&mut self, clip_index: usize, mode: PlaybackMode, speed: f32) {
         self.fallback_clip = Some(FallbackClip {
             clip_index,
@@ -619,18 +534,15 @@ impl AnimationLayer {
         });
     }
 
-    /// 清除该层的自动回落基础剪辑配置。
     pub fn clear_fallback_clip(&mut self) {
         self.fallback_clip = None;
     }
 
-    /// 清空层内全部运行态播放槽位与回落缓存（用于 PIE 退出复位，保留层配置）。
     pub fn reset_runtime(&mut self) {
         self.slots.clear();
         self.fallback_clip = None;
     }
 
-    /// 立即切换播放指定剪辑（清空旧槽位）。
     pub fn play(&mut self, clip_index: usize, mode: PlaybackMode, speed: f32) {
         self.slots.clear();
         self.fallback_clip = None;
@@ -638,10 +550,6 @@ impl AnimationLayer {
             .push(ClipPlayback::new_immediate(clip_index, mode, speed));
     }
 
-    /// 启动平滑 Crossfade：所有现有槽位按当前权重淡出，新剪辑同时淡入。
-    ///
-    /// 若新剪辑模式为 `PlaybackMode::OnceAutoFadeOut` 且层内尚未显式指定回落剪辑，
-    /// 将自动捕获当前活跃的 `PlaybackMode::Loop` 基础槽位，待非循环剪辑播完后自动平滑回落。
     pub fn crossfade(&mut self, clip_index: usize, duration: f32, mode: PlaybackMode, speed: f32) {
         if matches!(mode, PlaybackMode::OnceAutoFadeOut { .. }) && self.fallback_clip.is_none() {
             if let Some(base_slot) = self
@@ -680,13 +588,11 @@ impl AnimationLayer {
         }
     }
 
-    /// 返回当前层内活跃槽位切片。
     #[must_use]
     pub fn slots(&self) -> &[ClipPlayback] {
         &self.slots
     }
 
-    /// 按固定步长 `dt` 推进层内所有槽位时间与淡入淡出权重，并收集触发事件。
     pub fn advance(
         &mut self,
         layer_index: usize,
@@ -697,7 +603,6 @@ impl AnimationLayer {
         events
     }
 
-    /// 按固定步长 `dt` 推进层内槽位，同时提取按多槽归一化权重混合的局部 Root Motion 增量。
     pub fn advance_with_root_motion(
         &mut self,
         layer_index: usize,
@@ -711,7 +616,6 @@ impl AnimationLayer {
         (events, delta)
     }
 
-    /// 内部统一推进实现：同步完成事件扫描、Root Motion 提取与覆盖度、`auto_fade_out` 回落与权重衰减。
     fn advance_internal(
         &mut self,
         layer_index: usize,
@@ -745,7 +649,6 @@ impl AnimationLayer {
 
             let next_t = advance_playback_time(prev_t, dt, clean_speed, clip.duration, looping);
 
-            // Scan half-open [prev_t, next_t) markers on forward advancement, including full wraps.
             if clean_speed > 0.0 {
                 let collected =
                     clip.collect_events_for_step(prev_t, dt * clean_speed, next_t, looping);
@@ -764,7 +667,6 @@ impl AnimationLayer {
 
             slot.time = next_t;
 
-            // Trigger auto fade-out once a non-looping clip reaches its end (including 0-duration).
             if let PlaybackMode::OnceAutoFadeOut { fade_out_duration } = slot.mode
                 && !slot.fading_out
                 && (clip.duration <= 0.0 || slot.time >= clip.duration)
@@ -773,7 +675,6 @@ impl AnimationLayer {
                 auto_fallback_fade = Some(fade_out_duration);
             }
 
-            // Deterministically advance fade-in / fade-out weights with NaN/negative guards.
             if slot.fade_rate.is_finite() && slot.fade_rate > 0.0 {
                 let target = sanitize_weight(slot.target_weight);
                 if slot.weight < target {
@@ -793,7 +694,6 @@ impl AnimationLayer {
             }
         }
 
-        // 若非循环剪辑触发了 auto_fade_out 且层内已无非淡出槽位，自动淡入回落基础槽位。
         if let Some(fade_dur) = auto_fallback_fade
             && self.slots.iter().all(|slot| slot.fading_out)
             && let Some(fallback) = self.fallback_clip
@@ -824,10 +724,6 @@ impl AnimationLayer {
         (events, blended_rm, sanitize_weight(rm_weight_sum))
     }
 
-    /// 采样并归一化混合当前层的所有活跃槽位，同时返回层内槽位有效覆盖度 `coverage ∈ [0, 1]`。
-    ///
-    /// 当层内仅剩淡出中的单槽（例如叠加层 `OnceAutoFadeOut` 正在归零）时，`coverage` 随权重
-    /// 平滑衰减至 `0.0`，避免归一化后权重保持 `1.0` 导致末帧突跳。
     #[must_use]
     pub fn sample_with_coverage(
         &self,
@@ -891,7 +787,6 @@ impl AnimationLayer {
         Some((blended, sanitize_weight(total_weight)))
     }
 
-    /// 采样并归一化混合当前层的所有活跃槽位。
     #[must_use]
     pub fn sample(
         &self,
@@ -903,17 +798,13 @@ impl AnimationLayer {
     }
 }
 
-/// 分层动画播放器（Animancer 思路），管理剪辑库与多层 Crossfade + Bone Mask 融合。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationPlayer {
-    /// 剪辑库。
     clips: Vec<AnimationClip>,
-    /// 从底层到高层的有序动画层（0 号为基础全身层）。
     layers: Vec<AnimationLayer>,
 }
 
 impl AnimationPlayer {
-    /// 使用剪辑库构造播放器，默认自带 0 号全权重 `"base"` 层。
     #[must_use]
     pub fn new(clips: Vec<AnimationClip>) -> Self {
         Self {
@@ -922,7 +813,6 @@ impl AnimationPlayer {
         }
     }
 
-    /// 新增一个覆盖动画层并返回其层索引。
     pub fn add_layer(
         &mut self,
         name: impl Into<String>,
@@ -934,7 +824,6 @@ impl AnimationPlayer {
         idx
     }
 
-    /// 新增一个叠加姿态动画层（`LayerBlendMode::Additive`）并返回其层索引。
     pub fn add_additive_layer(
         &mut self,
         name: impl Into<String>,
@@ -947,7 +836,6 @@ impl AnimationPlayer {
         idx
     }
 
-    /// 修改指定层的混合模式（覆盖或叠加）。
     pub fn set_layer_blend_mode(
         &mut self,
         layer_index: usize,
@@ -965,32 +853,27 @@ impl AnimationPlayer {
         Ok(())
     }
 
-    /// 查询剪辑切片。
     #[must_use]
     pub fn clips(&self) -> &[AnimationClip] {
         &self.clips
     }
 
-    /// 查询所有动画层切片。
     #[must_use]
     pub fn layers(&self) -> &[AnimationLayer] {
         &self.layers
     }
 
-    /// 返回全部动画层当前活跃槽位总数（用于 PIE 清零与状态诊断）。
     #[must_use]
     pub fn active_slot_count(&self) -> usize {
         self.layers.iter().map(|layer| layer.slots.len()).sum()
     }
 
-    /// 清空全部动画层的运行态播放槽位与自动回落缓存（保留剪辑库与层结构，供 PIE 退出复位）。
     pub fn reset_runtime(&mut self) {
         for layer in &mut self.layers {
             layer.reset_runtime();
         }
     }
 
-    /// 修改指定层的整体权重。
     pub fn set_layer_weight(
         &mut self,
         layer_index: usize,
@@ -1008,7 +891,6 @@ impl AnimationPlayer {
         Ok(())
     }
 
-    /// 为指定层显式设置非循环 `OnceAutoFadeOut` 播完后的自动回落基础剪辑。
     pub fn set_layer_fallback(
         &mut self,
         layer_index: usize,
@@ -1035,7 +917,6 @@ impl AnimationPlayer {
         Ok(())
     }
 
-    /// 在指定层立即播放指定剪辑。
     pub fn play(
         &mut self,
         layer_index: usize,
@@ -1062,7 +943,6 @@ impl AnimationPlayer {
         Ok(())
     }
 
-    /// 在指定层向目标剪辑发起平滑 Crossfade。
     pub fn crossfade(
         &mut self,
         layer_index: usize,
@@ -1090,7 +970,6 @@ impl AnimationPlayer {
         Ok(())
     }
 
-    /// 计算所有层的覆盖/叠加与 Bone Mask 融合结果，产出最终局部姿态数组。
     #[must_use]
     pub fn evaluate_local_poses(&self, skeleton: &Skeleton) -> Vec<JointTransform> {
         let reference = skeleton.default_local_poses();
@@ -1140,7 +1019,6 @@ impl AnimationPlayer {
         result
     }
 
-    /// `FixedUpdate` 阶段调用：推进全部层时间与 Crossfade、收集确定性事件，并更新 `SkeletonPose`。
     pub fn step_fixed(
         &mut self,
         dt: f32,
@@ -1152,10 +1030,6 @@ impl AnimationPlayer {
         Ok(fired)
     }
 
-    /// `FixedUpdate` 阶段调用：推进全部层时间、收集确定性事件、提取可选 Root Motion 增量并更新 `SkeletonPose`。
-    ///
-    /// 当 `root_motion` 为 `Some(cfg)` 时，按各层对 `cfg.root_joint_index` 的有效遮罩权重混合
-    /// 单帧局部增量，并在提交 `SkeletonPose` 前将已提取的根位移/偏航归零。
     pub fn step_fixed_with_root_motion(
         &mut self,
         dt: f32,
@@ -1210,7 +1084,6 @@ impl AnimationPlayer {
         Ok((fired, blended_rm))
     }
 
-    /// `Update` / `RenderExtract` 阶段调用：按 `alpha` 插值前后两帧局部姿态并刷新矩阵。
     pub fn update_interpolated(
         &self,
         skeleton: &Skeleton,
@@ -1235,7 +1108,6 @@ mod tests {
     use super::{AnimationPlayer, BoneMask, PlaybackMode};
 
     fn build_upper_lower_skeleton() -> Skeleton {
-        // 0: pelvis (root) -> 1: left_leg (lower), 2: spine_upper -> 3: right_arm (upper)
         let joints = vec![
             Joint::new("pelvis", None, JointTransform::IDENTITY, Mat4::IDENTITY),
             Joint::new(
@@ -1306,7 +1178,6 @@ mod tests {
         );
         assert!(pose.local_poses()[0].translation.x.abs() < 1e-5);
 
-        // 0.4s Crossfade 到 clip_b，在半程 0.2s 时应处于 (0 + 10) / 2 = 5.0。
         assert!(player.crossfade(0, 1, 0.4, PlaybackMode::Loop, 1.0).is_ok());
         assert!(
             player
@@ -1315,7 +1186,6 @@ mod tests {
         );
         assert!((pose.local_poses()[0].translation.x - 5.0).abs() < 1e-4);
 
-        // 半程连续打断切入 clip_c，旧姿态不应跳变。
         let before_interrupt = pose.local_poses()[0].translation.x;
         assert!(player.crossfade(0, 2, 0.4, PlaybackMode::Loop, 1.0).is_ok());
         assert!(
@@ -1326,7 +1196,6 @@ mod tests {
         let after_one_tick = pose.local_poses()[0].translation.x;
         assert!((after_one_tick - before_interrupt).abs() < 0.6);
 
-        // 淡出完成后仅剩 clip_c 全权播放。
         for _ in 0..50 {
             assert!(
                 player
@@ -1341,7 +1210,6 @@ mod tests {
     #[test]
     fn bone_mask_blends_upper_and_lower_body_independently() {
         let skeleton = build_upper_lower_skeleton();
-        // 下半身跑动剪辑：left_leg=(0,0,5), spine_upper=(0,1,0), right_arm=(0,0,0)
         let run_clip = const_translation_clip(
             "run",
             1.0,
@@ -1351,7 +1219,6 @@ mod tests {
                 (3, Vec3::new(0.0, 0.0, 0.0)),
             ],
         );
-        // 上半身挥砍剪辑：left_leg=(99,99,99) 应被遮罩屏蔽，spine_upper=(0,2,0), right_arm=(4,0,0)
         let slash_clip = const_translation_clip(
             "slash",
             1.0,
@@ -1383,12 +1250,9 @@ mod tests {
                 .is_ok()
         );
 
-        // 下半身 left_leg 完全保持 run_clip 的值，不受 slash_clip 污染。
         assert!((pose.local_poses()[1].translation - Vec3::new(0.0, 0.0, 5.0)).length() < 1e-5);
-        // 上半身 spine_upper 与 right_arm 完全由 slash_clip 驱动。
         assert!((pose.local_poses()[2].translation - Vec3::new(0.0, 2.0, 0.0)).length() < 1e-5);
         assert!((pose.local_poses()[3].translation - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-5);
-        // 确保旋转仍保持单位四元数。
         assert!((pose.local_poses()[3].rotation.dot(Quat::IDENTITY).abs() - 1.0).abs() < 1e-5);
     }
 
@@ -1407,7 +1271,6 @@ mod tests {
                 .is_ok()
         );
 
-        // 从 idle 切入非循环自动淡出 attack（立即切入，播完后 0.2s 自动淡出回落 idle）。
         assert!(
             player
                 .crossfade(
@@ -1421,7 +1284,6 @@ mod tests {
                 )
                 .is_ok()
         );
-        // 0.1s 仍在 attack 播放中。
         assert!(
             player
                 .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
@@ -1429,7 +1291,6 @@ mod tests {
         );
         assert!((pose.local_poses()[0].translation.x - 10.0).abs() < 1e-4);
 
-        // 再推 0.1s 到达末帧 0.2s 并触发 0.2s 自动淡出：本 tick 已推进半程 0.1s，应混合到约 5.0。
         assert!(
             player
                 .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)
@@ -1437,7 +1298,6 @@ mod tests {
         );
         assert!((pose.local_poses()[0].translation.x - 5.0).abs() < 1e-3);
 
-        // 再推 0.1s 完成淡出，应完全回到 idle (0.0) 且仅剩 1 个活跃基础槽位。
         assert!(
             player
                 .step_fixed(0.1, &skeleton, &mut pose, Mat4::IDENTITY)

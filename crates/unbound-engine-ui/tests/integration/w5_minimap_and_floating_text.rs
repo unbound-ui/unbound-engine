@@ -1,11 +1,3 @@
-//! Wave-5 确定性小地图投影器与战斗飘字队列无头集成测试。
-//!
-//! 覆盖：
-//! 1. 500 标记小地图（矩形/圆形、正北朝上/朝向朝上）双跑逐比特一致与输入乱序不变性；
-//! 2. 500 战斗飘字池队列双跑逐比特一致、三种容量背压策略、同帧合批、偏移避让与双时钟衰减；
-//! 3. 极端非有限坐标（`NaN`/`±Inf`/`f32::MAX`）、退化视口与零缩放零 panic 清洗；
-//! 4. 多轮 PIE 正常退出与 panic 中止回滚零残留（`PieParticipant` `BLAKE3` 哈希逐字节校验）。
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_engine_core::{PieParticipant, Vec2, Vec3};
@@ -102,7 +94,6 @@ fn minimap_500_markers_dual_run_bit_exact_and_order_invariant() {
         assert_eq!(minimap_projection_hash(&out_a), hash_a);
         assert_eq!(minimap_projection_hash_hex(&out_a).len(), 64);
 
-        // 校验稳定 ID 严格升序与所有输出有限性、边界钳制精度。
         assert!(out_a.windows(2).all(|w| w[0].id < w[1].id));
         for (a, p) in out_a.iter().zip(out_perm.iter()) {
             assert!(a.is_finite());
@@ -156,7 +147,6 @@ fn floating_text_500_items_dual_run_bit_exact_backpressure_merge_and_avoidance()
             default_lifetime_secs: 0.8,
         });
 
-        // 连续 4 帧高频战斗事件注入（总计 > 500 条），含同帧同源合批、同位置不同类型偏移避让与满池背压。
         for wave in 0..4u64 {
             for i in 0..180u64 {
                 let kind = match i % 4 {
@@ -165,7 +155,6 @@ fn floating_text_500_items_dual_run_bit_exact_backpressure_merge_and_avoidance()
                     2 => FloatingTextKind::Heal,
                     _ => FloatingTextKind::Status,
                 };
-                // 前 40 条刻意与前序同 source_key 且近邻，触发确定性同帧合批。
                 let source_key = if i < 40 {
                     1000 + (i % 10)
                 } else {
@@ -239,7 +228,6 @@ fn floating_text_500_items_dual_run_bit_exact_backpressure_merge_and_avoidance()
         assert_eq!(bits_a, bits_b);
     }
 
-    // 额外验证：满池状态下三种背压策略行为精确符合契约。
     let mut drop_newest = FloatingTextQueue::new(FloatingTextQueueConfig {
         capacity: 2,
         backpressure: FloatingTextBackpressurePolicy::DropNewest,
@@ -260,14 +248,12 @@ fn floating_text_500_items_dual_run_bit_exact_backpressure_merge_and_avoidance()
     assert_eq!(report.evicted_count, 0);
     assert_eq!(drop_newest.active_count(), 2);
 
-    // 推进足够长时间后全部过期归零。
     assert_eq!(drop_newest.step(HudTimeDelta::new(10.0, 10.0)), 0);
     assert_eq!(drop_newest.telemetry().total_expired, 2);
 }
 
 #[test]
 fn minimap_and_floating_text_extreme_non_finite_and_degenerate_inputs_zero_panic() {
-    // 1. 小地图极端非有限、退化视口、零缩放与极大坐标相减保护。
     let degenerate_configs = [
         MinimapConfig {
             viewport: MinimapViewport::from_rect(f32::NAN, f32::INFINITY, 0.0, 0.0)
@@ -319,7 +305,6 @@ fn minimap_and_floating_text_extreme_non_finite_and_degenerate_inputs_zero_panic
         assert_eq!(hash, minimap_projection_hash(&out));
     }
 
-    // 2. 战斗飘字队列极端非有限配置、零容量、i64 饱和合批与非有限 dt 保护。
     let mut zero_cap = FloatingTextQueue::with_capacity(0);
     zero_cap.enqueue(FloatingTextSpawnRequest::numeric(
         1,
@@ -366,7 +351,6 @@ fn minimap_and_floating_text_extreme_non_finite_and_degenerate_inputs_zero_panic
     assert_eq!(report.merged_count, 1);
     assert_eq!(report.active_count, 1);
 
-    // 非有限与负 dt 零 panic，且活跃实例所有字段保持有限。
     assert_eq!(
         dirty_queue.step(HudTimeDelta::new(f32::NAN, f32::INFINITY)),
         1
@@ -383,7 +367,6 @@ fn pie_multi_round_normal_and_panic_rollback_zero_residual() {
     let mut queue = FloatingTextQueue::with_capacity(STRESS_ITEM_COUNT);
     assert_eq!(queue.participant_name(), "ui_floating_text_queue");
 
-    // 构造编辑态基线：1 条已激活飘字 + 1 条待提交飘字。
     queue.enqueue(
         FloatingTextSpawnRequest::numeric(
             9001,
@@ -423,7 +406,6 @@ fn pie_multi_round_normal_and_panic_rollback_zero_residual() {
     });
     let baseline_minimap_hash = projector.config_hash();
 
-    // 连续 6 轮 PIE 进出压测（第 1、3、5 轮模拟 panic 中止），验证退出后严格零残留且哈希逐字节一致。
     for cycle in 0..6u32 {
         queue.capture_pie_snapshot();
         queue.reset_pie_state();
@@ -477,7 +459,6 @@ fn pie_multi_round_normal_and_panic_rollback_zero_residual() {
             assert!(outcome.is_ok());
         }
 
-        // 无条件执行 PIE 回滚契约：先彻底清零再恢复编辑态快照。
         queue.reset_pie_state();
         queue.restore_pie_snapshot();
 

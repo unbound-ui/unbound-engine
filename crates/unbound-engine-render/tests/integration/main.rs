@@ -1,5 +1,3 @@
-//! `unbound-engine-render` 纯 CPU 无头集成测试与架构红线验收。
-
 mod layer_mask_and_material_handle;
 mod viewport_strategy_and_parts;
 mod w5_lights;
@@ -63,7 +61,6 @@ fn render_extract_syncs_only_dirty_entities_in_1000_static_plus_5_dynamic_scene(
         dynamic_entities.push(e);
     }
 
-    // 首帧：全部 1,005 个新实体入表并推送至宿主控制器。
     app.step_fixed_ticks(1);
     {
         let diag = app
@@ -80,7 +77,6 @@ fn render_extract_syncs_only_dirty_entities_in_1000_static_plus_5_dynamic_scene(
         assert!(stats.host_instances_pushed);
     }
 
-    // 稳态帧：仅移动 5 个动态实体并标记 Transform 脏，严禁遍历或重同步 1,000 个静态实体。
     for step in 1..=3_u32 {
         for (idx, &e) in dynamic_entities.iter().enumerate() {
             let prev = *app.world().get::<Transform>(e).expect("transform");
@@ -107,7 +103,6 @@ fn render_extract_syncs_only_dirty_entities_in_1000_static_plus_5_dynamic_scene(
         assert!(stats.host_instances_pushed);
     }
 
-    // 零变更帧：同步计数必须严格为 0，且不再重复向宿主推送实例列表。
     app.step_fixed_ticks(1);
     {
         let diag = app
@@ -120,7 +115,6 @@ fn render_extract_syncs_only_dirty_entities_in_1000_static_plus_5_dynamic_scene(
         assert!(!stats.host_instances_pushed);
     }
 
-    // 销毁 1 个静态实体并标记脏：仅增量移除该实体。
     let doomed = static_entities[0];
     app.world_mut().despawn(doomed).expect("despawn");
     app.dirty_mut().mark(DirtyDomain::Render, doomed);
@@ -190,7 +184,6 @@ fn visibility_policy_layers_groups_and_entity_flags_filter_instances() {
         assert!(!retained.instance_of(e_flag_hidden).expect("hidden").visible);
     }
 
-    // 关闭 EFFECTS 层：仅刷新策略影响的可见性，且未标脏实体不计入 dirty_entities_considered。
     app.resources_mut()
         .get_mut::<VisibilityPolicy>()
         .expect("policy")
@@ -207,7 +200,6 @@ fn visibility_policy_layers_groups_and_entity_flags_filter_instances() {
         assert!(!retained.instance_of(e_fx).expect("e_fx").visible);
     }
 
-    // 再次步进且策略未变：不重复触发策略重算。
     app.step_fixed_ticks(1);
     assert!(
         !app.resources()
@@ -217,7 +209,6 @@ fn visibility_policy_layers_groups_and_entity_flags_filter_instances() {
             .policy_resync_triggered
     );
 
-    // 隐藏业务分组 20：同时隐藏 e_char 与 e_fx。
     app.resources_mut()
         .get_mut::<VisibilityPolicy>()
         .expect("policy")
@@ -233,7 +224,6 @@ fn visibility_policy_layers_groups_and_entity_flags_filter_instances() {
         assert!(!retained.instance_of(e_char).expect("e_char").visible);
     }
 
-    // 全局关闭可见性：所有实例均隐藏。
     app.resources_mut()
         .get_mut::<VisibilityPolicy>()
         .expect("policy")
@@ -442,7 +432,6 @@ fn primary_and_secondary_cameras_extract_with_alpha_interpolation_and_priority()
         CameraProjection::Orthographic { .. }
     ));
 
-    // 通过 EngineApp::step_frame 验证非整步 alpha 自动写入 ExtractedCameras 资源。
     let report = app.step_frame(0.008);
     assert!(report.alpha > 0.4 && report.alpha < 0.6);
     let cams = app
@@ -487,14 +476,12 @@ fn spring_arm_pulls_in_immediately_and_recovers_framerate_independently() {
     let mut arm_60 = SpringArmState::new(cfg);
     let mut arm_144 = SpringArmState::new(cfg);
 
-    // 遮挡物突入至 40% 臂长（2.0m）：当帧必须立即拉近防穿模。
     let hit = FixedHitObstacle(Some(2.0));
     let _ = arm_60.resolve(Vec3::ZERO, Vec3::Z, 1.0 / 60.0, &hit);
     let _ = arm_144.resolve(Vec3::ZERO, Vec3::Z, 1.0 / 144.0, &hit);
     assert!((arm_60.current_arm_len() - 2.0).abs() <= 0.01);
     assert!((arm_60.arm_ratio() - 0.4).abs() <= 1e-4);
 
-    // 遮挡解除后首帧应平滑回弹（< 25% 剩余距离），且 60Hz 与 144Hz 推进 0.5s 偏差 <= 0.02m。
     let clear = NoObstacleQuery;
     let _ = arm_60.resolve(Vec3::ZERO, Vec3::Z, 1.0 / 60.0, &clear);
     assert!(arm_60.current_arm_len() - 2.0 < 0.25 * (5.0 - 2.0));
@@ -573,7 +560,6 @@ fn engine_app_four_stage_loop_integrates_dirty_sync_and_interpolation() {
         ctx.dirty.mark(DirtyDomain::Transform, mover);
     });
 
-    // 推进 1.5 个固定步（1/60s + 1/120s）：执行 1 次 FixedUpdate，alpha ≈ 0.5。
     let report = app.step_frame(1.0 / 60.0 + 1.0 / 120.0);
     assert_eq!(report.fixed_steps, 1);
     assert!((report.alpha - 0.5).abs() < 0.02);
@@ -718,17 +704,12 @@ impl WhiteboxCourtyardObstacle {
     fn standard() -> Self {
         Self {
             boxes: vec![
-                // 地面（防止低俯仰角穿地）
                 StaticBoxObstacle::new(Vec3::new(-20.0, -1.0, -20.0), Vec3::new(20.0, 0.0, 20.0)),
-                // 东侧直墙
                 StaticBoxObstacle::new(Vec3::new(3.0, 0.0, -10.0), Vec3::new(3.5, 6.0, 10.0)),
-                // 西北 90° 内角（西墙 + 北墙）
                 StaticBoxObstacle::new(Vec3::new(-3.5, 0.0, -10.0), Vec3::new(-3.0, 6.0, 10.0)),
                 StaticBoxObstacle::new(Vec3::new(-10.0, 0.0, -3.5), Vec3::new(10.0, 6.0, -3.0)),
-                // 南侧窄门廊（宽 1.8m 门洞）
                 StaticBoxObstacle::new(Vec3::new(-10.0, 0.0, 3.0), Vec3::new(-0.9, 6.0, 3.6)),
                 StaticBoxObstacle::new(Vec3::new(0.9, 0.0, 3.0), Vec3::new(10.0, 6.0, 3.6)),
-                // 庭院立柱
                 StaticBoxObstacle::new(Vec3::new(0.9, 0.0, 0.9), Vec3::new(1.5, 6.0, 1.5)),
             ],
         }
@@ -804,7 +785,6 @@ fn ac_cam_02_whitebox_courtyard_1440_samples_never_clip_near_plane() {
         probe_radius,
     };
 
-    // 4 处典型白盒锚点：东直墙旁、西北 90° 内角旁、南窄门廊口、立柱旁
     let anchors = [
         Vec3::new(2.0, 1.5, 0.0),
         Vec3::new(-2.0, 1.5, -2.0),
@@ -845,7 +825,6 @@ fn ac_cam_02_whitebox_courtyard_1440_samples_never_clip_near_plane() {
 
 #[test]
 fn ac_cam_03_deadzone_shoulder_ratio_and_target_lock_pitch_clamp() {
-    // 1. 3D 死区（deadzone_xz / deadzone_y）抑制微抖，超出边界连续平滑追随。
     let deadzoned = apply_camera_deadzone(Vec3::ZERO, Vec3::new(0.3, 0.2, 0.3), 0.5, 0.25);
     assert_eq!(deadzoned, Vec3::ZERO);
 
@@ -879,7 +858,6 @@ fn ac_cam_03_deadzone_shoulder_ratio_and_target_lock_pitch_clamp() {
     assert!(follow_rig.focus().x > 0.0);
     assert!(follow_rig.focus().y > 0.0);
 
-    // 2. 越肩偏移随 arm_ratio 自适应收拢，防近墙穿模。
     let mut arm = SpringArmState::new(SpringArmConfig {
         desired_arm_len: 5.0,
         min_arm_len: 0.6,
@@ -896,7 +874,6 @@ fn ac_cam_03_deadzone_shoulder_ratio_and_target_lock_pitch_clamp() {
     assert!((applied_shoulder.x - 0.2).abs() < 1e-4);
     assert!((arm.scaled_shoulder_offset(Vec3::new(0.5, 0.0, 0.0)).x - 0.2).abs() < 1e-4);
 
-    // 3. 目标锁定俯仰角严格钳位至 [-55°, +75°]，并受最大偏航角速度限制。
     assert!((clamp_lock_on_pitch(-2.0) - LOCK_ON_MIN_PITCH_RAD).abs() < 1e-6);
     assert!((clamp_lock_on_pitch(2.0) - LOCK_ON_MAX_PITCH_RAD).abs() < 1e-6);
     assert_eq!(clamp_lock_on_pitch(f32::NAN), 0.0);
@@ -913,7 +890,6 @@ fn ac_cam_03_deadzone_shoulder_ratio_and_target_lock_pitch_clamp() {
         },
     );
 
-    // 锁定高空目标（期望仰角约 -88°）-> 钳位至 -55°
     lock_rig.set_locked_target(Some(Vec3::new(0.0, 50.0, -1.0)));
     for _ in 0..120 {
         let state = lock_rig.update(Vec3::ZERO, 1.0 / 60.0, &NoObstacleQuery);
@@ -924,7 +900,6 @@ fn ac_cam_03_deadzone_shoulder_ratio_and_target_lock_pitch_clamp() {
     }
     assert!((lock_rig.pitch_rad() - LOCK_ON_MIN_PITCH_RAD).abs() < 1e-3);
 
-    // 锁定深谷目标（期望俯角约 +88°）-> 钳位至 +75°
     lock_rig.set_locked_target(Some(Vec3::new(0.0, -50.0, -1.0)));
     for _ in 0..120 {
         let state = lock_rig.update(Vec3::ZERO, 1.0 / 60.0, &NoObstacleQuery);
@@ -934,7 +909,6 @@ fn ac_cam_03_deadzone_shoulder_ratio_and_target_lock_pitch_clamp() {
     }
     assert!((lock_rig.pitch_rad() - LOCK_ON_MAX_PITCH_RAD).abs() < 1e-3);
 
-    // 背后目标瞬切：单帧偏航步进严格受 max_yaw_speed_rad * dt 限制
     lock_rig.snap_to(Vec3::ZERO, 0.0, 0.0);
     lock_rig.set_locked_target(Some(Vec3::new(0.0, 0.0, 10.0)));
     let dt = 1.0 / 60.0;
@@ -973,7 +947,7 @@ fn ac_cam_04_60hz_sim_144hz_render_interpolation_has_near_zero_jitter() {
     });
 
     let render_dt = 1.0 / 144.0;
-    let total_frames = 288usize; // 2.0s @ 144Hz
+    let total_frames = 288usize;
     let mut prev_rel: Option<Vec3> = None;
     let mut deltas = Vec::with_capacity(total_frames);
 
@@ -1026,7 +1000,6 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
     app.insert_resource(SpringArmState::default());
     app.insert_resource(TargetLockCameraRig::default());
 
-    // 制造完整试玩态脏数据
     let e = app.world_mut().spawn((
         Transform::from_xyz(3.0, 1.0, -2.0),
         RenderMesh::new(MeshId::new(9)),
@@ -1099,7 +1072,6 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
 
     app.step_fixed_ticks(1);
 
-    // 确认退出 PIE 前存在试玩态残留
     assert_eq!(
         app.resources()
             .get::<RetainedRenderWorld>()
@@ -1122,10 +1094,8 @@ fn pie_reset_isolates_retained_world_cameras_debug_queue_and_visibility_policy()
         1
     );
 
-    // 执行 PIE 重置
     reset_render_resources_for_pie(app.resources_mut());
 
-    // 断言全量零残留
     let retained = app
         .resources()
         .get::<RetainedRenderWorld>()
@@ -1235,7 +1205,6 @@ fn m3_debug_wireframe_capsule_arrow_polygon_primitives_and_pie_reset() {
         assert!(v.color.iter().all(|c| c.is_finite()));
     }
 
-    // Invalid or non-finite inputs must be ignored without appending vertices.
     let valid_count = queue.vertices().len();
     queue.capsule_wireframe(Vec3::new(f32::NAN, 0.0, 0.0), 0.5, 0.3, [1.0; 4]);
     queue.capsule_wireframe(Vec3::ZERO, -0.1, 0.3, [1.0; 4]);
@@ -1251,14 +1220,12 @@ fn m3_debug_wireframe_capsule_arrow_polygon_primitives_and_pie_reset() {
     queue.polygon_outline(&[Vec3::ZERO, Vec3::new(0.0, f32::NAN, 0.0)], [1.0; 4]);
     assert_eq!(queue.vertices().len(), valid_count);
 
-    // Layer mask excluding RenderLayer::DEBUG must reject all three primitives.
     queue.set_enabled_layers(RenderLayer::EDITOR.into());
     queue.capsule_wireframe(Vec3::ZERO, 0.5, 0.3, [1.0; 4]);
     queue.arrow(Vec3::ZERO, Vec3::X, 0.2, [1.0; 4]);
     queue.polygon_outline(&poly, [1.0; 4]);
     assert_eq!(queue.vertices().len(), valid_count);
 
-    // Disabling the queue must reject all submissions with zero vertices written.
     queue.set_enabled_layers(RenderLayerMask::ALL);
     queue.set_enabled(false);
     queue.capsule_wireframe(Vec3::ZERO, 0.5, 0.3, [1.0; 4]);
@@ -1266,7 +1233,6 @@ fn m3_debug_wireframe_capsule_arrow_polygon_primitives_and_pie_reset() {
     queue.polygon_outline(&poly, [1.0; 4]);
     assert_eq!(queue.vertices().len(), valid_count);
 
-    // Reset must completely clear vertices and restore enabled state and layers.
     queue.reset();
     assert!(queue.is_empty());
     assert_eq!(queue.line_count(), 0);
@@ -1292,7 +1258,6 @@ fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
     assert_eq!(identical_report.max_channel_delta, 0);
     assert!(identical_report.passed);
 
-    // Small perturbation within channel_tolerance must pass with zero diff pixels.
     let mut within_tol = expected.clone();
     assert!(within_tol.set_pixel(3, 4, [18, 22, 26, 255]));
     assert_eq!(within_tol.get_pixel(3, 4), Some([18, 22, 26, 255]));
@@ -1302,7 +1267,6 @@ fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
     assert_eq!(tol_report.max_channel_delta, 2);
     assert!(tol_report.passed);
 
-    // Perturbation exceeding channel_tolerance must report exact diff_ratio and fail when above max_diff_ratio.
     let mut perturbed = expected.clone();
     for x in 0..5_u32 {
         assert!(perturbed.set_pixel(x, 0, [100, 20, 28, 255]));
@@ -1315,7 +1279,6 @@ fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
     assert_eq!(fail_report.max_channel_delta, 84);
     assert!(!fail_report.passed);
 
-    // Dimension mismatch must return an explicit RenderError.
     let mismatched = RgbaFrameBuffer::new_filled(8, 10, bg).expect("mismatched frame");
     let err = compare_rgba_frames(&expected, &mismatched, FrameDiffConfig::default())
         .expect_err("dimension mismatch must error");
@@ -1327,7 +1290,6 @@ fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
         }
     );
 
-    // Deterministic software wireframe reference synthesis must produce non-empty repeatable frames.
     let mut queue = DebugWireframeQueue::new();
     queue.capsule_wireframe(Vec3::new(0.0, 1.0, 0.0), 0.6, 0.4, [0.2, 1.0, 0.4, 1.0]);
     queue.arrow(
@@ -1366,8 +1328,6 @@ fn m3_offscreen_qa_compare_rgba_frames_and_reference_wireframe_synthesis() {
 
 #[test]
 fn frustum_planes_cull_spheres_and_aabbs_accurately_and_guard_non_finite_inputs() {
-    // Right-handed [0, 1] depth perspective looking down -Z from origin.
-    // With 90 deg vertical FOV and aspect 1.0, at depth d along -Z the frustum spans [-d, +d].
     let view = Mat4::IDENTITY;
     let near = 1.0_f32;
     let far = 100.0_f32;
@@ -1381,38 +1341,32 @@ fn frustum_planes_cull_spheres_and_aabbs_accurately_and_guard_non_finite_inputs(
     let frustum = FrustumPlanes::from_view_proj(proj * view);
     assert!(frustum.is_valid());
 
-    // Every extracted plane normal must be unit-normalized.
     for plane in frustum.planes() {
         let normal_len = (plane.x * plane.x + plane.y * plane.y + plane.z * plane.z).sqrt();
         assert!((normal_len - 1.0).abs() < 1e-5, "normal_len = {normal_len}");
     }
 
-    // Center point and sphere well inside frustum.
     assert!(frustum.contains_point(Vec3::new(0.0, 0.0, -10.0)));
     assert!(frustum.intersects_sphere(Vec3::new(0.0, 0.0, -10.0), 1.0));
 
-    // Spheres outside each of the 6 clip planes.
-    assert!(!frustum.intersects_sphere(Vec3::new(-12.0, 0.0, -10.0), 0.5)); // Left
-    assert!(!frustum.intersects_sphere(Vec3::new(12.0, 0.0, -10.0), 0.5)); // Right
-    assert!(!frustum.intersects_sphere(Vec3::new(0.0, -12.0, -10.0), 0.5)); // Bottom
-    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 12.0, -10.0), 0.5)); // Top
-    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -0.2), 0.5)); // Near
-    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -102.0), 1.0)); // Far
-    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, 5.0), 1.0)); // Behind camera
+    assert!(!frustum.intersects_sphere(Vec3::new(-12.0, 0.0, -10.0), 0.5));
+    assert!(!frustum.intersects_sphere(Vec3::new(12.0, 0.0, -10.0), 0.5));
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, -12.0, -10.0), 0.5));
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 12.0, -10.0), 0.5));
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -0.2), 0.5));
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -102.0), 1.0));
+    assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, 5.0), 1.0));
 
-    // Boundary-straddling sphere at right plane (at z = -10, right edge is x = +10).
     assert!(frustum.intersects_sphere(Vec3::new(10.5, 0.0, -10.0), 1.0));
-    assert!(frustum.intersects_sphere(Vec3::new(0.0, 0.0, -0.8), 0.5)); // Straddling near
-    assert!(frustum.intersects_sphere(Vec3::new(0.0, 0.0, -100.4), 0.6)); // Straddling far
+    assert!(frustum.intersects_sphere(Vec3::new(0.0, 0.0, -0.8), 0.5));
+    assert!(frustum.intersects_sphere(Vec3::new(0.0, 0.0, -100.4), 0.6));
 
-    // AABB inside, straddling boundary, and outside.
     assert!(frustum.intersects_aabb(Aabb::new([-1.0, -1.0, -12.0], [1.0, 1.0, -8.0])));
     assert!(frustum.intersects_aabb(Aabb::new([9.5, -1.0, -10.5], [15.0, 1.0, -9.5])));
     assert!(!frustum.intersects_aabb(Aabb::new([12.0, -1.0, -10.5], [15.0, 1.0, -9.5])));
     assert!(!frustum.intersects_aabb(Aabb::new([-1.0, -1.0, -0.5], [1.0, 1.0, -0.1])));
     assert!(!frustum.intersects_aabb(Aabb::new([-1.0, -1.0, -105.0], [1.0, 1.0, -101.0])));
 
-    // Orthographic right-handed [0, 1] depth frustum check.
     let ortho_near = 1.0_f32;
     let ortho_far = 50.0_f32;
     let rcp_z = 1.0 / (ortho_near - ortho_far);
@@ -1427,7 +1381,6 @@ fn frustum_planes_cull_spheres_and_aabbs_accurately_and_guard_non_finite_inputs(
     assert!(ortho_frustum.intersects_aabb(Aabb::new([-4.0, -4.0, -25.0], [4.0, 4.0, -20.0])));
     assert!(!ortho_frustum.intersects_aabb(Aabb::new([6.0, -1.0, -25.0], [8.0, 1.0, -20.0])));
 
-    // Non-finite inputs and degenerate matrices must be safely rejected.
     assert!(!frustum.intersects_sphere(Vec3::new(f32::NAN, 0.0, -10.0), 1.0));
     assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -10.0), -0.5));
     assert!(!frustum.intersects_sphere(Vec3::new(0.0, 0.0, -10.0), f32::INFINITY));
@@ -1461,7 +1414,6 @@ fn camera_trauma_shake_is_bit_exact_decays_to_zero_and_resets_cleanly_for_pie() 
         samples
     };
 
-    // Dual-run bit-exact determinism without any wall-clock dependency.
     let mut run_a = CameraTraumaShake::new(config);
     let mut run_b = CameraTraumaShake::new(config);
     let trace_a = run_trace(&mut run_a);
@@ -1475,7 +1427,6 @@ fn camera_trauma_shake_is_bit_exact_decays_to_zero_and_resets_cleanly_for_pie() 
         assert_eq!(a.roll_rad.to_bits(), b.roll_rad.to_bits());
     }
 
-    // First active samples must produce bounded non-zero displacement and roll.
     assert!(
         trace_a
             .iter()
@@ -1490,14 +1441,12 @@ fn camera_trauma_shake_is_bit_exact_decays_to_zero_and_resets_cleanly_for_pie() 
         assert!(s.roll_rad.abs() <= config.max_roll_rad + 1e-6);
     }
 
-    // Trauma 0.8 decays at 2.0/s -> reaches exact 0.0 after 0.4s (24 ticks at 60 Hz).
     assert_eq!(run_a.trauma(), 0.0);
     assert!(!run_a.is_active());
     assert_eq!(run_a.offset(), Vec3::ZERO);
     assert_eq!(run_a.roll_rad(), 0.0);
     assert_eq!(trace_a.last().copied(), Some(CameraShakeSample::default()));
 
-    // Non-finite inputs must never corrupt state.
     run_a.add_trauma(f32::NAN);
     run_a.add_trauma(f32::INFINITY);
     run_a.add_trauma(-0.5);
@@ -1505,7 +1454,6 @@ fn camera_trauma_shake_is_bit_exact_decays_to_zero_and_resets_cleanly_for_pie() 
     let bad_dt = run_a.step(f32::NAN);
     assert_eq!(bad_dt, CameraShakeSample::default());
 
-    // PIE reset must clear trauma, phase, and cached sample so a replay matches bit-for-bit.
     run_a.add_trauma(0.95);
     let _ = run_a.step(1.0 / 60.0);
     assert!(run_a.is_active());
@@ -1524,7 +1472,6 @@ fn camera_trauma_shake_is_bit_exact_decays_to_zero_and_resets_cleanly_for_pie() 
         assert_eq!(orig.roll_rad.to_bits(), replay.roll_rad.to_bits());
     }
 
-    // EngineApp PIE resource reset integration must also zero CameraTraumaShake.
     let mut app = EngineApp::new();
     let mut res_shake = CameraTraumaShake::new(config);
     res_shake.add_trauma(0.75);
@@ -1542,22 +1489,16 @@ fn camera_trauma_shake_is_bit_exact_decays_to_zero_and_resets_cleanly_for_pie() 
 
 #[test]
 fn lod_hysteresis_selector_prevents_boundary_flicker_and_handles_jumps() {
-    // Thresholds: 10m, 25m, 60m with 10% symmetric hysteresis band.
-    // Boundary 0<->1: coarsen at >= 11.0m, refine at < 9.0m.
-    // Boundary 1<->2: coarsen at >= 27.5m, refine at < 22.5m.
-    // Boundary 2<->3: coarsen at >= 66.0m, refine at < 54.0m.
     let selector = LodHysteresisSelector::new(vec![60.0, 10.0, -5.0, f32::NAN, 25.0, 10.0], 0.10);
     assert_eq!(selector.thresholds(), &[10.0, 25.0, 60.0]);
     assert_eq!(selector.lod_count(), 4);
     assert_eq!(selector.max_lod(), 3);
 
-    // Initial selection without hysteresis.
     assert_eq!(selector.select_initial(5.0), 0);
     assert_eq!(selector.select_initial(10.0), 1);
     assert_eq!(selector.select_initial(30.0), 2);
     assert_eq!(selector.select_initial(80.0), 3);
 
-    // Start at LOD 0 and oscillate around the 10.0m boundary within [9.0, 11.0): zero switches.
     let mut lod = 0;
     let boundary_jitter = [9.5, 10.2, 9.8, 10.9, 9.1, 10.5, 10.0, 9.05, 10.95];
     for &dist in &boundary_jitter {
@@ -1565,30 +1506,24 @@ fn lod_hysteresis_selector_prevents_boundary_flicker_and_handles_jumps() {
         assert_eq!(lod, 0, "unexpected flicker at dist={dist}");
     }
 
-    // Cross the upper hysteresis edge (>= 11.0m) -> transitions once to LOD 1.
     lod = selector.select(lod, 11.0);
     assert_eq!(lod, 1);
 
-    // Oscillating back and forth across 10.0m within [9.0, 11.0) must stay stably at LOD 1.
     for &dist in &boundary_jitter {
         lod = selector.select(lod, dist);
         assert_eq!(lod, 1, "unexpected flicker after coarsen at dist={dist}");
     }
 
-    // Cross the lower hysteresis edge (< 9.0m) -> transitions cleanly back to LOD 0.
     lod = selector.select(lod, 8.99);
     assert_eq!(lod, 0);
 
-    // Single-call multi-level jump (camera cut / teleport) from LOD 0 -> LOD 3 and back.
     assert_eq!(selector.select(0, 70.0), 3);
     assert_eq!(selector.select(3, 5.0), 0);
 
-    // Non-finite distances safely preserve current LOD; out-of-range LOD clamps cleanly.
     assert_eq!(selector.select(2, f32::NAN), 2);
     assert_eq!(selector.select(2, f32::INFINITY), 2);
     assert_eq!(selector.select(99, 100.0), 3);
 
-    // Empty thresholds always yield LOD 0.
     let single_lod = LodHysteresisSelector::new(Vec::new(), 0.15);
     assert_eq!(single_lod.lod_count(), 1);
     assert_eq!(single_lod.select_or_init(None, 50.0), 0);
@@ -1619,7 +1554,6 @@ fn make_rh_zo_perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> M
 
 #[test]
 fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
-    // 1. Practical Split Scheme monotonicity & lambda interpolation invariants.
     let splits_uni = compute_practical_splits(0.1, 120.0, 4, 0.0);
     let splits_prac = compute_practical_splits(0.1, 120.0, 4, 0.75);
     let splits_log = compute_practical_splits(0.1, 120.0, 4, 1.0);
@@ -1643,14 +1577,12 @@ fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
         );
     }
 
-    // Cascade count clamping [1, MAX_SHADOW_CASCADES].
     assert_eq!(compute_practical_splits(0.1, 100.0, 0, 0.75).len(), 2);
     assert_eq!(
         compute_practical_splits(0.1, 100.0, 99, 0.75).len(),
         MAX_SHADOW_CASCADES + 1
     );
 
-    // 2. Texel-snapping anti-swimming stability under arbitrary camera translation.
     let cfg = CsmConfig::default()
         .with_cascade_count(4)
         .with_lambda(0.75)
@@ -1676,7 +1608,6 @@ fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
     assert_eq!(baseline.cascade_for_view_depth(119.5), Some(3));
     assert_eq!(baseline.cascade_for_view_depth(150.0), None);
 
-    // Every cascade's frustum must be valid and contain its own bounding center.
     for cascade in baseline.cascades() {
         assert!(cascade.frustum.is_valid());
         assert!(cascade.frustum.contains_point(cascade.bounding_center));
@@ -1703,7 +1634,6 @@ fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
         })
         .collect();
 
-    // Translate camera across 24 sub-texel and multi-texel offsets without rotating.
     for step in 1..=24_u32 {
         let s = step as f32;
         let offset = Vec3::new(s * 0.137, (s * 0.29).sin() * 0.41, -s * 0.193);
@@ -1740,7 +1670,6 @@ fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
         }
     }
 
-    // 3. Dual-run bit-exact determinism.
     let run_a = CsmCascadeSet::compute(base_cam, light_dir, cfg);
     let run_b = CsmCascadeSet::compute(base_cam, light_dir, cfg);
     assert_eq!(run_a.state_hash(), run_b.state_hash());
@@ -1755,7 +1684,6 @@ fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
         }
     }
 
-    // 4. Degenerate camera, inverted/zero near-far, collinear up, zero/NaN light, and ortho CameraState guards.
     let degenerate_cases = [
         (
             CsmCameraInput::perspective(
@@ -1778,7 +1706,6 @@ fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
             },
         ),
         (
-            // Inverted near > far and looking straight down (forward collinear with Vec3::Y).
             CsmCameraInput::perspective(
                 Vec3::new(5.0, 20.0, 5.0),
                 Vec3::new(0.0, -1.0, 0.0),
@@ -1792,7 +1719,6 @@ fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
             CsmConfig::default(),
         ),
         (
-            // Orthographic CameraState with coincident position == target.
             CsmCameraInput::from_camera_state(
                 &CameraState {
                     position: [1.0, 2.0, 3.0],
@@ -1826,7 +1752,6 @@ fn csm_practical_splits_texel_snapping_stability_and_degenerate_guards() {
 
 #[test]
 fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism() {
-    // 1. DrawSortKey ordering contract: Opaque < AlphaTest < Transparent.
     let opaque_pipe0_near =
         DrawSortKey::encode(RenderPassBucket::Opaque, 0, 10, MeshId::new(1), 0, 100);
     let opaque_pipe0_far =
@@ -1838,12 +1763,10 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
     let trans_near =
         DrawSortKey::encode(RenderPassBucket::Transparent, 0, 0, MeshId::new(1), 0, 100);
 
-    // Opaque sorts state-first, then front-to-back.
     assert!(opaque_pipe0_near < opaque_pipe0_far);
     assert!(opaque_pipe0_far < opaque_pipe1);
     assert!(opaque_pipe1 < alpha_test);
     assert!(alpha_test < trans_far);
-    // Transparent sorts strictly back-to-front even if nearer item has lower pipeline/material ID.
     assert!(trans_far < trans_near);
     assert_eq!(opaque_pipe0_near.pass_bucket(), RenderPassBucket::Opaque);
     assert_eq!(alpha_test.pass_bucket(), RenderPassBucket::AlphaTest);
@@ -1852,7 +1775,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
     assert_eq!(DrawSortKey::quantize_depth_u16(-5.0, 100.0), 0);
     assert_eq!(DrawSortKey::quantize_depth_u16(200.0, 100.0), u16::MAX);
 
-    // 2. Build 1,200-instance scene (mix of visible/culled/hidden/invalid, opaque/alpha-test/transparent).
     let mut candidates = Vec::with_capacity(1200);
     for i in 0..1200_u32 {
         let lod_meshes = [
@@ -1869,7 +1791,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
         let pipeline_id = (i % 3) as u16;
         let material_id = (i % 7) as u16;
 
-        // Place ~850 instances inside the frustum along -Z, ~250 behind/outside, ~50 hidden, ~50 NaN AABB.
         let (aabb, visible, layer) = if i >= 1150 {
             (
                 Aabb::new([f32::NAN, 0.0, -10.0], [1.0, 1.0, -9.0]),
@@ -1883,7 +1804,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
                 RenderLayer::DEFAULT,
             )
         } else if i >= 850 {
-            // Behind camera (+Z) -> frustum culled.
             let z = 10.0 + (i - 850) as f32 * 0.5;
             (
                 Aabb::new([-0.5, -0.5, z - 0.5], [0.5, 0.5, z + 0.5]),
@@ -1920,7 +1840,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
         );
     }
 
-    // Add a dedicated LOD hysteresis probe at z = -19.5 (near 20.0m threshold with 10% hysteresis -> [18.0, 22.0)).
     let probe_id = 9999_u32;
     let probe_lod_meshes = [
         MeshId::new(100),
@@ -1940,15 +1859,12 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
     let selector = LodHysteresisSelector::new(vec![20.0, 50.0, 95.0], 0.10);
     let proj = make_rh_zo_perspective(std::f32::consts::FRAC_PI_2, 16.0 / 9.0, 0.5, 250.0);
 
-    // Deterministic reversed/permuted copy of the same candidates for input-order invariance test.
     let mut permuted = candidates.clone();
     permuted.reverse();
 
     let mut pipe_a = RenderBatchPipeline::new(selector.clone(), 250.0);
     let mut pipe_b = RenderBatchPipeline::new(selector, 250.0);
 
-    // Camera Z trajectory: starts at 0.0 (probe dist = 19.5 -> LOD 0), jitters inside [18.0, 22.0)
-    // (must stay LOD 0), then pulls back to z = 3.5 (probe dist = 23.0 >= 22.0 -> coarsens to LOD 1).
     let cam_z_steps = [0.0_f32, 1.0, 2.0, 0.5, 2.2, 3.5];
 
     for (frame_idx, &cam_z) in cam_z_steps.iter().enumerate() {
@@ -1962,7 +1878,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
         let stats_b =
             pipe_b.process_frame(&frustum, cam_pos, RenderLayer::DEFAULT.into(), &permuted);
 
-        // Bit-exact dual-run equivalence even under reversed input ordering.
         assert_eq!(stats_a, stats_b, "stats mismatch at frame {frame_idx}");
         assert_eq!(
             pipe_a.state_hash(),
@@ -1972,7 +1887,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
         assert_eq!(pipe_a.sorted_items(), pipe_b.sorted_items());
         assert_eq!(pipe_a.batches(), pipe_b.batches());
 
-        // Sanity checks on culling & batching invariants.
         assert_eq!(stats_a.total_candidates, 1201);
         assert!(stats_a.visible_instances > 700);
         assert_eq!(stats_a.culled_by_invalid_bounds, 50);
@@ -1983,7 +1897,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
             stats_a.opaque_batches + stats_a.alpha_test_batches + stats_a.transparent_batches
         );
 
-        // Verify sort order & batch homogeneity.
         let items = pipe_a.sorted_items();
         for w in items.windows(2) {
             assert!(w[0].sort_key <= w[1].sort_key);
@@ -2003,7 +1916,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
         }
         assert_eq!(covered, items.len());
 
-        // Check LOD hysteresis probe stability vs transition.
         let probe_lod = pipe_a.cached_lod(probe_id).expect("probe tracked");
         if frame_idx < 5 {
             assert_eq!(
@@ -2015,7 +1927,6 @@ fn draw_sort_key_and_1000_instance_cull_lod_batch_pipeline_bit_exact_determinism
         }
     }
 
-    // Non-finite camera position and invalid frustum must safely reject all candidates.
     let valid_frustum = FrustumPlanes::from_view_proj(proj);
     let nan_cam_stats = pipe_a.process_frame(
         &valid_frustum,
@@ -2066,7 +1977,6 @@ fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residu
         })
         .collect();
 
-    // Record clean baseline hashes before PIE dirties state.
     let baseline_csm_hash = CsmCascadeSet::compute(cam_input, light_dir, csm_cfg).state_hash();
     let mut baseline_pipe = RenderBatchPipeline::default();
     let _ = baseline_pipe.process_frame(
@@ -2077,7 +1987,6 @@ fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residu
     );
     let baseline_pipe_hash = baseline_pipe.state_hash();
 
-    // Populate PIE runtime state across all render resources.
     let e = app.world_mut().spawn((
         Transform::from_xyz(1.0, 0.0, -5.0),
         RenderMesh::new(MeshId::new(7)),
@@ -2118,7 +2027,6 @@ fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residu
         let _ = shake.step(1.0 / 60.0);
     }
 
-    // Execute PIE reset and verify strict zero residue.
     reset_render_resources_for_pie(app.resources_mut());
 
     let csm = app
@@ -2153,7 +2061,6 @@ fn pie_reset_clears_csm_batch_pipeline_and_all_render_resources_with_zero_residu
     assert_eq!(shake.trauma(), 0.0);
     assert_eq!(shake.phase(), 0.0);
 
-    // Replaying the exact same frame after PIE reset must match the clean baseline bit-for-bit.
     {
         let csm_mut = app
             .resources_mut()

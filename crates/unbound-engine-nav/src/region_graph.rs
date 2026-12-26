@@ -1,16 +1,3 @@
-//! 分层导航区域与跨区连通缓存。
-//!
-//! 将 [`FlowFieldGrid`] 按固定块尺寸切分为二维分块（Chunk）：
-//! - **Level 0（块内局部区域）**：对每个分块内部的可行走单元按 4 邻域做确定性行主序连通分量划分
-//!   （与 `FlowFieldGrid` 严格禁止对角切角的 8 邻域可达性数学等价）。
-//! - **Level 1（跨块门户图与全局连通分量）**：仅扫描相邻分块共享边界生成有序门户边，
-//!   在抽象区域图上通过扁平并查集计算规范连通分量编号，实现 `O(1)` 任意两点连通性查询。
-//!
-//! 动态障碍变更时只需调用 [`HierarchicalRegionGraph::refresh_dirty_region`] 或
-//! [`HierarchicalRegionGraph::refresh_from_grid_dirty`]，仅重算受脏区影响的分块与相邻边界，
-//! 最终缓存状态与全量重建保持 100% 逐比特一致；全程零 `HashMap`/`HashSet`，并实现
-//! [`PieParticipant`] 以保障 PIE 复位零残留。
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
@@ -19,29 +6,19 @@ use unbound_engine_core::math::Vec2;
 
 use crate::flow_field::{DirtyRegion, FlowFieldGrid, GridCoord};
 
-/// 默认分块边长（单位：网格单元）。
 pub const DEFAULT_REGION_CHUNK_SIZE: u32 = 16;
 
-/// 不可行走或无效网格单元的区域编号哨兵值。
 pub const NO_REGION: u32 = u32::MAX;
 
-/// 4 方向正交邻域偏移（固定顺序确保 BFS 确定性）。
 const CARDINAL_OFFSETS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 
-/// 分层区域连通图构造与刷新错误。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionGraphError {
-    /// 分块尺寸为零。
     InvalidChunkSize(u32),
-    /// 传入的 `FlowFieldGrid` 尺寸与当前连通图不匹配。
     DimensionMismatch {
-        /// 连通图期望宽度。
         expected_width: u32,
-        /// 连通图期望高度。
         expected_height: u32,
-        /// 实际网格宽度。
         actual_width: u32,
-        /// 实际网格高度。
         actual_height: u32,
     },
 }
@@ -72,7 +49,6 @@ impl fmt::Display for RegionGraphError {
 
 impl std::error::Error for RegionGraphError {}
 
-/// 进入 PIE 前保存的分层区域连通图快照。
 #[derive(Debug, Clone)]
 struct RegionGraphPieSnapshot {
     cell_local_region: Vec<u32>,
@@ -88,10 +64,6 @@ struct RegionGraphPieSnapshot {
     refresh_count: u64,
 }
 
-/// 分层导航区域与跨区连通性缓存。
-///
-/// 独立于 [`FlowFieldGrid::deterministic_hash`] 与 [`FlowFieldGrid::state_hash`]，
-/// 不破坏既有黄金回放哈希兼容性，同时支持动态障碍变更后的局部脏块刷新与 `O(1)` 连通查询。
 #[derive(Debug, Clone)]
 pub struct HierarchicalRegionGraph {
     width: u32,
@@ -99,34 +71,24 @@ pub struct HierarchicalRegionGraph {
     chunk_size: u32,
     chunks_x: u32,
     chunks_y: u32,
-    /// 每个网格单元在其所属分块内的局部区域编号（不可行走时为 [`NO_REGION`]）。
     cell_local_region: Vec<u32>,
-    /// 每个分块包含的局部区域数量。
     chunk_local_counts: Vec<u32>,
-    /// 每个分块在全局抽象区域节点表中的起始偏移。
     chunk_node_bases: Vec<u32>,
-    /// 每个分块与其东侧相邻分块之间的有序去重门户边 `(left_local_region, right_local_region)`。
     east_portals: Vec<Vec<(u32, u32)>>,
-    /// 每个分块与其南侧相邻分块之间的有序去重门户边 `(top_local_region, bottom_local_region)`。
     south_portals: Vec<Vec<(u32, u32)>>,
-    /// 每个全局抽象区域节点对应的规范连通分量编号（按最小节点编号升序紧凑编排）。
     region_component: Vec<u32>,
     total_regions: usize,
     component_count: usize,
     portal_edge_count: usize,
     last_refreshed_chunks: usize,
     refresh_count: u64,
-    /// 块内 BFS 复用队列，稳态零额外分配。
     bfs_queue: VecDeque<(u32, u32)>,
-    /// 抽象图并查集父节点复用缓冲。
     dsu_parent: Vec<u32>,
-    /// 根节点到紧凑规范分量编号的复用映射缓冲。
     root_remap: Vec<u32>,
     pie_snapshot: Option<RegionGraphPieSnapshot>,
 }
 
 impl HierarchicalRegionGraph {
-    /// 基于给定 [`FlowFieldGrid`] 与分块边长构造并完成首次全量区域连通图构建。
     pub fn from_grid(grid: &FlowFieldGrid, chunk_size: u32) -> Result<Self, RegionGraphError> {
         if chunk_size == 0 {
             return Err(RegionGraphError::InvalidChunkSize(chunk_size));
@@ -168,72 +130,60 @@ impl HierarchicalRegionGraph {
         Ok(graph)
     }
 
-    /// 使用默认分块尺寸（[`DEFAULT_REGION_CHUNK_SIZE`]）从 [`FlowFieldGrid`] 构建分层区域连通图。
     pub fn from_grid_default(grid: &FlowFieldGrid) -> Result<Self, RegionGraphError> {
         Self::from_grid(grid, DEFAULT_REGION_CHUNK_SIZE)
     }
 
-    /// 返回关联网格宽度。
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
-    /// 返回关联网格高度。
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height
     }
 
-    /// 返回分块边长。
     #[must_use]
     pub const fn chunk_size(&self) -> u32 {
         self.chunk_size
     }
 
-    /// 返回 X 方向分块数。
     #[must_use]
     pub const fn chunks_x(&self) -> u32 {
         self.chunks_x
     }
 
-    /// 返回 Y 方向分块数。
     #[must_use]
     pub const fn chunks_y(&self) -> u32 {
         self.chunks_y
     }
 
-    /// 返回 Level-0 分块局部区域节点总数。
     #[must_use]
     pub const fn total_regions(&self) -> usize {
         self.total_regions
     }
 
-    /// 返回 Level-1 全局连通分量总数。
     #[must_use]
     pub const fn component_count(&self) -> usize {
         self.component_count
     }
 
-    /// 返回跨块门户边总数。
     #[must_use]
     pub const fn portal_edge_count(&self) -> usize {
         self.portal_edge_count
     }
 
-    /// 返回最近一次全量构建或局部刷新重算的分块数量。
     #[must_use]
     pub const fn last_refreshed_chunks(&self) -> usize {
         self.last_refreshed_chunks
     }
 
-    /// 返回累计构建/刷新次数。
     #[must_use]
     pub const fn refresh_count(&self) -> u64 {
         self.refresh_count
     }
 
-    /// 对整张网格执行确定性全量重建。
     pub fn rebuild_from_grid(&mut self, grid: &FlowFieldGrid) -> Result<(), RegionGraphError> {
         self.validate_grid_dimensions(grid)?;
         for cy in 0..self.chunks_y {
@@ -257,9 +207,6 @@ impl HierarchicalRegionGraph {
         Ok(())
     }
 
-    /// 仅对给定 [`DirtyRegion`] 覆盖的分块及其相邻跨块门户执行局部刷新。
-    ///
-    /// 返回本次实际重算的分块数量；最终缓存状态与全量 [`Self::rebuild_from_grid`] 100% 逐比特一致。
     pub fn refresh_dirty_region(
         &mut self,
         grid: &FlowFieldGrid,
@@ -287,7 +234,6 @@ impl HierarchicalRegionGraph {
             }
         }
 
-        // 仅刷新与脏分块相邻的东侧与南侧跨块门户。
         let east_cx0 = cx0.saturating_sub(1);
         for cy in cy0..=cy1 {
             for cx in east_cx0..=cx1 {
@@ -311,9 +257,6 @@ impl HierarchicalRegionGraph {
         Ok(refreshed)
     }
 
-    /// 读取 [`FlowFieldGrid::dirty_region`] 自动执行局部刷新；若无脏区但网格标脏则执行全量重建。
-    ///
-    /// 返回是否执行了刷新操作。
     pub fn refresh_from_grid_dirty(
         &mut self,
         grid: &FlowFieldGrid,
@@ -330,7 +273,6 @@ impl HierarchicalRegionGraph {
         }
     }
 
-    /// 查询网格坐标所属的全局抽象区域节点编号；越界或不可行走时返回 `None`。
     #[must_use]
     pub fn region_id(&self, coord: GridCoord) -> Option<u32> {
         if coord.x >= self.width || coord.y >= self.height {
@@ -345,16 +287,12 @@ impl HierarchicalRegionGraph {
         Some(self.chunk_node_bases[chunk_idx] + local)
     }
 
-    /// 查询网格坐标所属的规范全局连通分量编号；越界或不可行走时返回 `None`。
     #[must_use]
     pub fn component_id(&self, coord: GridCoord) -> Option<u32> {
         let region = self.region_id(coord)? as usize;
         self.region_component.get(region).copied()
     }
 
-    /// `O(1)` 判定两个网格坐标是否位于同一可行走连通分量内。
-    ///
-    /// 任一坐标越界或不可行走时返回 `false`。
     #[must_use]
     pub fn are_connected(&self, a: GridCoord, b: GridCoord) -> bool {
         match (self.component_id(a), self.component_id(b)) {
@@ -363,7 +301,6 @@ impl HierarchicalRegionGraph {
         }
     }
 
-    /// `O(1)` 判定两个世界坐标是否位于同一可行走连通分量内；畸形浮点（NaN/Inf）安全返回 `false`。
     #[must_use]
     pub fn are_world_points_connected(&self, grid: &FlowFieldGrid, a: Vec2, b: Vec2) -> bool {
         let Some(ca) = grid.world_to_grid(a) else {
@@ -375,7 +312,6 @@ impl HierarchicalRegionGraph {
         self.are_connected(ca, cb)
     }
 
-    /// 导出抽象区域图的确定性邻接表（键与邻接集均按全局区域编号升序排列，零 `HashMap`/`HashSet`）。
     #[must_use]
     pub fn abstract_adjacency(&self) -> BTreeMap<u32, BTreeSet<u32>> {
         let mut adj: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
@@ -409,7 +345,6 @@ impl HierarchicalRegionGraph {
         adj
     }
 
-    /// 计算当前分层区域连通图的确定性 BLAKE3 哈希。
     #[must_use]
     pub fn deterministic_hash(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
@@ -649,7 +584,6 @@ fn dsu_union(parent: &mut [u32], a: u32, b: u32) {
     let ra = dsu_find(parent, a);
     let rb = dsu_find(parent, b);
     if ra != rb {
-        // 严格以较小节点编号作为根，确保并查集合并结果与边遍历顺序无关。
         if ra < rb {
             parent[rb as usize] = ra;
         } else {
@@ -754,7 +688,6 @@ mod tests {
         assert_eq!(graph.component_count(), 1);
         assert!(graph.are_connected(GridCoord::new(2, 2), GridCoord::new(29, 29)));
 
-        // 用完整竖墙将左右两半割裂。
         grid.apply_dynamic_obstacle_rect(GridCoord::new(15, 0), GridCoord::new(15, 31), true);
         let refreshed = graph.refresh_from_grid_dirty(&grid).unwrap_or(false);
         assert!(refreshed);
@@ -766,7 +699,6 @@ mod tests {
         };
         assert_eq!(graph.deterministic_hash(), fresh.deterministic_hash());
 
-        // 在墙中打开 1 格通道，仅刷新局部脏区即重连。
         grid.apply_dynamic_obstacle_rect(GridCoord::new(15, 16), GridCoord::new(15, 16), false);
         let _ = graph
             .refresh_dirty_region(&grid, DirtyRegion::single(GridCoord::new(15, 16)))

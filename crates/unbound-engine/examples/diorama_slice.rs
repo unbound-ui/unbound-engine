@@ -1,22 +1,3 @@
-//! Genre B pure-CPU headless vertical slice: 3D Diorama Action-Puzzle.
-//!
-//! Strictly obeys the engine zero-gameplay-coupling guardrail: courtyard puzzle
-//! triggers, pressure plates, stone gates, stair-climbing validation, and push-box
-//! mechanics live exclusively in this example, assembling engine subsystems via the
-//! `unbound-engine` L3 facade:
-//! - 3D physics KCC (6-step 0.25m x 0.40m stair climb, 70kg vs 20kg dynamic push-box,
-//!   reciprocating moving platform carry, integer-tick coyote time and jump buffer)
-//! - `PhysicsCameraObstacleAdapter` sphere-swept spring arm anti-clipping
-//! - Skeletal animation root motion extraction + `BoneSocket` world sync
-//! - Offline 3D `NavMesh` bake + `AnimationLink` cross-level traversal
-//! - 3D spatial `kira` audio attenuation + out-of-range early culling
-//! - Gamepad semantic action bindings via `NullGamepadBackend`
-//! - `ShipVfsSource` read-only `.ubpk` archive loading + `SceneAsset` RON + `SaveCodec` BLAKE3
-//! - `DebugWireframeQueue` KCC/spring-arm/NavMesh wireframe submission & PIE zero-leak reset
-//! - Full 9-participant PIE zero-leak verification (normal exit + tick-k `panic!` rollback),
-//!   using `EditorController` under `--features editor`
-//! - CLI acceptance flags: `--headless`, `--verify-golden`, `--perf-check`, `--keyframe-check`
-
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -290,11 +271,8 @@ fn build_diorama_sfx(name: &'static str, start_hz: f32, end_hz: f32) -> SfxPatch
 
 fn build_diorama_navmesh() -> NavMeshAsset {
     let mut geom = NavMeshInputGeometry::new();
-    // Main courtyard floor: X in [0, 16], Z in [0, 16], Y = 0.0.
     geom.add_horizontal_plate(0.0, 16.0, 0.0, 16.0, 0.0);
-    // Central courtyard pillar: X in [7, 9], Z in [6, 10], Y in [0, 3].
     geom.add_box(Vec3::new(7.0, 0.0, 6.0), Vec3::new(9.0, 3.0, 10.0));
-    // Upper terrace platform: X in [18, 26], Z in [4, 12], Y = 2.5.
     geom.add_horizontal_plate(18.0, 26.0, 4.0, 12.0, 2.5);
 
     let cfg = NavMeshBakeConfig {
@@ -317,8 +295,6 @@ fn build_diorama_navmesh() -> NavMeshAsset {
     decoded
 }
 
-/// Pure arithmetic reciprocating offset with zero transcendental drift.
-/// Period is 120 ticks, sweeping linearly across `[0.0, 2.4]`.
 fn deterministic_platform_x(tick: u64) -> f32 {
     let phase = tick % 120;
     let frac = if phase <= 60 {
@@ -335,12 +311,10 @@ fn push_scripted_diorama_input(
     tick: u64,
 ) {
     match tick {
-        // Stand on the moving platform for 80 ticks, then walk +Z off the platform.
         81 => input.push_raw(RawInputEvent::Key {
             code: KeyCode::KeyW,
             pressed: true,
         }),
-        // Trigger jump using coyote time and jump buffer after leaving the platform.
         108 => input.push_raw(RawInputEvent::Key {
             code: KeyCode::Space,
             pressed: true,
@@ -349,7 +323,6 @@ fn push_scripted_diorama_input(
             code: KeyCode::Space,
             pressed: false,
         }),
-        // Toggle the UI journal screen stack open and closed.
         180 => input.push_raw(RawInputEvent::Key {
             code: KeyCode::Escape,
             pressed: true,
@@ -366,12 +339,10 @@ fn push_scripted_diorama_input(
             code: KeyCode::Escape,
             pressed: false,
         }),
-        // Strafe +X toward the relic alcove.
         220 => input.push_raw(RawInputEvent::Key {
             code: KeyCode::KeyD,
             pressed: true,
         }),
-        // Inject a semantic gamepad South jump through NullGamepadBackend.
         250 => gamepad.inject_event(RawInputEvent::GamepadButton {
             id: GamepadId(0),
             button: GamepadButton::South,
@@ -485,7 +456,6 @@ fn verify_ron_scene_and_save_roundtrip(
     puzzle: &DioramaPuzzleState,
     total_ticks: u64,
 ) -> (usize, usize, usize) {
-    // 1. SceneAsset RON roundtrip + deterministic ShipVfsSource .ubpk verification.
     let scene = build_diorama_scene_asset(hero_pos, puzzle);
     let ron_text = scene.to_ron_pretty().expect("serialize diorama scene ron");
     let decoded_scene = SceneAsset::from_ron_str("scenes/diorama_courtyard.scene.ron", &ron_text)
@@ -493,7 +463,6 @@ fn verify_ron_scene_and_save_roundtrip(
     assert_eq!(scene, decoded_scene);
     let ubpk_len = verify_ship_vfs_ubpk_roundtrip(&scene, &ron_text);
 
-    // 2. SaveCodec + SaveData (RON + BLAKE3 envelope) roundtrip.
     let mut id_gen = PersistentIdGenerator::new();
     let gate_pid = id_gen.next_id().expect("allocate gate persistent id");
     let mut payload = BTreeMap::new();
@@ -671,7 +640,6 @@ fn verify_diorama_pie_zero_leak() -> &'static str {
     let mut controller = EditorController::new("diorama_courtyard");
     controller.sync_hierarchy(editing_app.world());
 
-    // 1. Normal PIE enter -> play pollution -> exit zero-leak check.
     let mut play_app = {
         let mut participants = pie_parts.participants_mut();
         controller
@@ -714,7 +682,6 @@ fn verify_diorama_pie_zero_leak() -> &'static str {
     assert!(pie_parts.render_camera.debug_queue.is_empty());
     assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_hash);
 
-    // 2. Tick-k panic! rollback zero-leak check via EditorController.
     let mut panic_play_app = {
         let mut participants = pie_parts.participants_mut();
         controller
@@ -777,7 +744,6 @@ fn verify_diorama_pie_zero_leak() -> &'static str {
 
     let mut session = PieSession::new();
 
-    // 1. Normal PIE enter -> play pollution -> exit zero-leak check.
     let mut play_app = {
         let mut participants = pie_parts.participants_mut();
         session
@@ -821,7 +787,6 @@ fn verify_diorama_pie_zero_leak() -> &'static str {
     assert!(pie_parts.render_camera.debug_queue.is_empty());
     assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_hash);
 
-    // 2. Tick-k panic! rollback zero-leak check.
     let mut panic_play_app = {
         let mut participants = pie_parts.participants_mut();
         session
@@ -912,7 +877,6 @@ fn run_diorama_slice(
     app.insert_resource(input_runtime);
     let mut gamepad = NullGamepadBackend::new();
 
-    // 1. Bake 3D NavMesh offline and mount cross-level AnimationLink + patrol climber.
     let navmesh_asset = build_diorama_navmesh();
     let nav_climber = {
         let nav = app
@@ -943,29 +907,24 @@ fn run_diorama_slice(
         climber
     };
 
-    // 2. Build 3D courtyard greybox physics scene: floor, rear occlusion wall,
-    //    reciprocating platform, 6-step staircase (0.25m x 0.40m), and 20kg push-box lane.
     let _floor = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, -0.5, 0.0)),
         RigidBody::fixed(),
         Collider::cuboid(25.0, 0.5, 25.0),
     ));
 
-    // Rear occlusion wall at z = -2.0 triggers spring-arm sphere sweep pull-in.
     let _rear_wall = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, 2.0, -2.0)),
         RigidBody::fixed(),
         Collider::cuboid(12.0, 3.0, 0.25),
     ));
 
-    // Reciprocating moving platform with top surface at y = 0.20.
     let moving_platform = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
         RigidBody::kinematic_position(),
         Collider::cuboid(2.2, 0.2, 2.2),
     ));
 
-    // Hero KCC capsule (half_height 0.5 + radius 0.35 = 0.85), standing on platform top.
     let hero = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, 1.07, 0.0)),
         PreviousTransform(Transform::from_translation(Vec3::new(0.0, 1.07, 0.0))),
@@ -978,7 +937,6 @@ fn run_diorama_slice(
         WorldAnchor3D::new(HERO_ANCHOR_ID, Vec3::new(0.0, 2.0, 0.0)),
     ));
 
-    // AC-KCC-02: 6 continuous steps (height 0.25m, width 0.40m) along +X at z = 10.0.
     for i in 0..6 {
         let step_top = (i as f32 + 1.0) * 0.25;
         let center_x = 1.5 + (i as f32) * 0.40 + 0.20;
@@ -988,7 +946,6 @@ fn run_diorama_slice(
             Collider::cuboid(0.20, step_top * 0.5, 2.0),
         ));
     }
-    // Flat landing terrace at y = 1.50m behind the 6th step.
     app.world_mut().spawn((
         Transform::from_translation(Vec3::new(5.9, 0.75, 10.0)),
         RigidBody::fixed(),
@@ -1004,7 +961,6 @@ fn run_diorama_slice(
         KccState::default(),
     ));
 
-    // AC-KCC-04: 70kg KCC pushing a 20kg dynamic crate along +X at z = -10.0.
     let push_crate_start_x = 1.2_f32;
     let push_crate = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(push_crate_start_x, 0.5, -10.0)),
@@ -1060,7 +1016,6 @@ fn run_diorama_slice(
             push_scripted_diorama_input(input, &mut gamepad, tick);
         }
 
-        // Drive reciprocating platform along X.
         let plat_x = deterministic_platform_x(tick);
         if let Ok(mut pt) = app.world_mut().get_mut::<Transform>(moving_platform) {
             pt.translation.x = plat_x;
@@ -1068,7 +1023,6 @@ fn run_diorama_slice(
         app.dirty_mut()
             .mark(DirtyDomain::Transform, moving_platform);
 
-        // Read animation root motion and current input snapshot.
         let root_motion = app
             .world_mut()
             .get_mut::<AnimatedSkeleton>(hero)
@@ -1151,7 +1105,6 @@ fn run_diorama_slice(
             kcc_in.jump_velocity = 5.4;
         }
 
-        // Drive AC-KCC-02 stair climber: tick 1 broadphase, ticks 2..=3 settle, ticks 4..=123 climb.
         if let Ok(mut stair_in) = app.world_mut().get_mut::<KccInput>(stair_climber) {
             stair_in.desired_translation = match tick {
                 2..=3 => Vec3::new(0.0, -0.05, 0.0),
@@ -1160,7 +1113,6 @@ fn run_diorama_slice(
             };
         }
 
-        // Drive AC-KCC-04 70kg KCC pushing 20kg dynamic crate over ticks 2..=61.
         if let Ok(mut push_in) = app.world_mut().get_mut::<KccInput>(box_pusher) {
             push_in.desired_translation = if (2..=61).contains(&tick) {
                 Vec3::new(0.08, -0.04, 0.0)
@@ -1169,12 +1121,10 @@ fn run_diorama_slice(
             };
         }
 
-        // Advance one fixed 60Hz simulation tick and measure latency for SimPerfRecorder.
         let step_start = Instant::now();
         app.step_fixed_ticks(1);
         perf_recorder.record_sample_us(step_start.elapsed().as_micros() as u64);
 
-        // Observe stair climb monotonicity and final climb height.
         let stair_pos = app
             .world()
             .get::<Transform>(stair_climber)
@@ -1200,7 +1150,6 @@ fn run_diorama_slice(
             }
         }
 
-        // Observe 70kg vs 20kg dynamic box displacement and overlap bound.
         if (2..=61).contains(&tick) {
             let pusher_x = app
                 .world()
@@ -1221,7 +1170,6 @@ fn run_diorama_slice(
             puzzle.push_box_displacement = crate_x - push_crate_start_x;
         }
 
-        // Observe platform carry and coyote/jump-buffer windows.
         if let Ok(kcc_state) = app.world().get::<KccState>(hero) {
             if kcc_state.last_platform_delta.length_squared() > 1e-6 {
                 puzzle.platform_carry_ticks = puzzle.platform_carry_ticks.saturating_add(1);
@@ -1231,7 +1179,6 @@ fn run_diorama_slice(
             }
         }
 
-        // Verify BoneSocket world sync every tick.
         let hero_pos = app
             .world()
             .get::<Transform>(hero)
@@ -1244,7 +1191,6 @@ fn run_diorama_slice(
             puzzle.socket_synced_ticks = puzzle.socket_synced_ticks.saturating_add(1);
         }
 
-        // Step NavMesh patrol agent across AnimationLink onto the upper terrace.
         if let Some(nav) = app.resources_mut().get_mut::<NavRuntime>() {
             if nav.agent_state(nav_climber) != Some(AgentState::ReachedTarget) {
                 match nav.agent_link_phase(nav_climber) {
@@ -1275,7 +1221,6 @@ fn run_diorama_slice(
             }
         }
 
-        // Courtyard puzzle triggers + 3D spatial audio attenuation and early culling.
         if !puzzle.plate_activated && hero_pos.z >= 3.0 {
             puzzle.plate_activated = true;
             puzzle.gate_opened = true;
@@ -1332,7 +1277,6 @@ fn run_diorama_slice(
             audio_seq = audio_seq.saturating_add(1);
         }
 
-        // PhysicsCameraObstacleAdapter spring arm pull-in + UI view_proj sync.
         let anchor = hero_pos + Vec3::new(0.0, 1.2, 0.0);
         let cam_pos = {
             let physics = app
@@ -1366,7 +1310,6 @@ fn run_diorama_slice(
             );
         }
 
-        // Submit KCC / spring-arm / NavMesh debug wireframes and capture alpha=0.0 keyframes.
         if let Some(debug_queue) = app.resources_mut().get_mut::<DebugWireframeQueue>() {
             let lines = populate_diorama_debug_wireframes(
                 debug_queue,
@@ -1562,10 +1505,8 @@ fn main() {
     let opts = parse_cli_options();
     let total_ticks = opts.total_ticks;
 
-    // 1. Verify all 9 PIE participants zero-leak across normal exit and tick-k panic rollback.
     let pie_mode = verify_diorama_pie_zero_leak();
 
-    // 2. Run dual independent headless simulations and assert bit-exact LayeredWorldHash.
     let run_a = run_diorama_slice(DIORAMA_SEED, total_ticks, true, opts.keyframe_check);
     let run_b = run_diorama_slice(DIORAMA_SEED, total_ticks, false, opts.keyframe_check);
 
@@ -1584,7 +1525,6 @@ fn main() {
         "diorama_slice puzzle state hash diverged across dual runs"
     );
 
-    // 3. Verify in-memory .replay binary roundtrip, 60-tick checkpoints, and final hash.
     let raw_bytes = run_a.replay_bytes.expect("run A recorded replay bytes");
     let decoded = ReplayFile::from_bytes(&raw_bytes).expect("decode diorama replay bytes");
     assert_eq!(decoded.header.seed, DIORAMA_SEED);
@@ -1608,7 +1548,6 @@ fn main() {
         .verify_final_layered(final_hash)
         .expect("diorama replay final layered hash must match bit-for-bit");
 
-    // 4. Assert hard diorama acceptance criteria (M2 + M3 AC-KCC-02/04).
     assert!(
         run_a.puzzle.stair_monotonic_ok && (run_a.puzzle.stair_climb_height - 1.50).abs() <= 0.03,
         "AC-KCC-02 failed: stair climb expected 1.50m +- 0.03m monotonic, got {:.3}m (monotonic={})",

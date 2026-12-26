@@ -1,6 +1,3 @@
-//! End-to-end CLI integration tests for enhanced `doctor`/`preflight` JSON diagnostics,
-//! standardized exit codes, and `scaffold` self-check contracts.
-
 use std::fs;
 use std::process::Command;
 
@@ -82,7 +79,6 @@ fn scaffold_minimal_diorama_and_swarm_pass_self_check_doctor_and_cook() {
             expected_prefabs
         );
 
-        // Auto-detected `doctor` and explicit `preflight` must both pass and be byte-deterministic.
         let doc_a = Command::new(hub_bin())
             .args(["doctor", &project_str, "--json"])
             .output()
@@ -122,7 +118,6 @@ fn scaffold_minimal_diorama_and_swarm_pass_self_check_doctor_and_cook() {
             .collect();
         assert_eq!(scenes, vec!["scenes/main.scene.ron"]);
 
-        // Freshly scaffolded assets must cook cleanly into a readable ShipVfsSource archive.
         let assets_str = project_dir.join("assets").to_string_lossy().into_owned();
         let pak_path = dir.path().join(format!("dist_{template}.ubpk"));
         let pak_str = pak_path.to_string_lossy().into_owned();
@@ -140,7 +135,6 @@ fn scaffold_minimal_diorama_and_swarm_pass_self_check_doctor_and_cook() {
         assert!(vfs.index().len() >= 5);
     }
 
-    // Verify two identical scaffolds into separate directories produce identical file bytes.
     let copy_a = dir.path().join("det_a");
     let copy_b = dir.path().join("det_b");
     for target in [&copy_a, &copy_b] {
@@ -179,7 +173,6 @@ fn scaffold_minimal_diorama_and_swarm_pass_self_check_doctor_and_cook() {
 fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
     let dir = TempDir::new("scaffold_guardrails");
 
-    // 1. Non-empty target directory must be rejected without modifying existing contents.
     let occupied = dir.path().join("occupied_proj");
     fs::create_dir_all(&occupied).expect("mkdir occupied");
     let sentinel = occupied.join("keep_me.txt");
@@ -214,7 +207,6 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
         "failed scaffold must not write manifest into non-empty directory"
     );
 
-    // 2. Existing regular file at target path must be rejected without modifying it.
     let existing_file = dir.path().join("existing_file");
     fs::write(&existing_file, b"file payload").expect("write existing file");
     let out_file = Command::new(hub_bin())
@@ -241,7 +233,6 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
         b"file payload"
     );
 
-    // 3. Path traversal `..` must be rejected cleanly.
     let traversal_path = format!("{}/../escape_attempt", dir.path().to_string_lossy());
     let out_traversal = Command::new(hub_bin())
         .args(["scaffold", &traversal_path, "--name", "escape", "--json"])
@@ -265,7 +256,6 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
         "INVALID_TARGET_PATH"
     );
 
-    // 4. Invalid project name must be rejected without creating target directory.
     let bad_name_target = dir.path().join("clean_target_for_bad_name");
     let out_bad_name = Command::new(hub_bin())
         .args([
@@ -295,7 +285,6 @@ fn scaffold_rejects_non_empty_file_and_illegal_paths_non_destructively() {
         "invalid project name must not create target directory"
     );
 
-    // 5. Unknown CLI flag returns standardized EXIT_INVALID_ARGS.
     let out_invalid_arg = Command::new(hub_bin())
         .args(["scaffold", "--unknown-flag"])
         .output()
@@ -312,7 +301,6 @@ fn project_preflight_detects_missing_meta_orphan_meta_bad_refs_and_config_determ
     let project_dir = dir.path().join("broken_game");
     let project_str = project_dir.to_string_lossy().into_owned();
 
-    // Start from a healthy scaffolded project.
     let init_out = Command::new(hub_bin())
         .args(["scaffold", &project_str, "--template", "minimal", "--json"])
         .output()
@@ -321,24 +309,20 @@ fn project_preflight_detects_missing_meta_orphan_meta_bad_refs_and_config_determ
 
     let assets_dir = project_dir.join("assets");
 
-    // Defect 1: Missing .meta sidecar on existing texture.
     fs::remove_file(assets_dir.join("textures/placeholder.png.meta")).expect("remove texture meta");
 
-    // Defect 2: Orphan .meta sidecar with no source asset file.
     fs::write(
         assets_dir.join("textures/ghost.png.meta"),
         "AssetMeta(version: 1)\n",
     )
     .expect("write orphan meta");
 
-    // Defect 3: Corrupt RON config file.
     fs::write(
         assets_dir.join("config/game.ron"),
         "(title: \"truncated_config\"",
     )
     .expect("corrupt game.ron");
 
-    // Defect 4: Scene with unresolved prefab reference.
     let mut broken_scene = SceneAsset::new("broken_ref");
     broken_scene.prefab_instances.push(PrefabInstance {
         instance_id: LocalId(99),
@@ -356,7 +340,6 @@ fn project_preflight_detects_missing_meta_orphan_meta_bad_refs_and_config_determ
     .expect("write broken_ref.scene.ron");
     write_meta_for(&assets_dir, "scenes/broken_ref.scene.ron");
 
-    // Defect 5: Manifest entry_scene pointing to a missing scene.
     fs::write(
         project_dir.join(PROJECT_MANIFEST_FILE),
         "schema_version = 1\nname = \"broken_game\"\ntemplate = \"minimal\"\nassets_dir = \"assets\"\nentry_scene = \"scenes/nonexistent.scene.ron\"\n",
@@ -438,7 +421,6 @@ fn workspace_doctor_with_assets_flag_validates_assets_and_respects_mode() {
     let root_str = dir.path().to_string_lossy().into_owned();
     let assets_str = assets_dir.to_string_lossy().into_owned();
 
-    // Ship-cook mode must fail on missing .meta with EXIT_DOCTOR_FAILED.
     let strict_out = Command::new(hub_bin())
         .args([
             "doctor",
@@ -467,7 +449,6 @@ fn workspace_doctor_with_assets_flag_validates_assets_and_respects_mode() {
         1
     );
 
-    // Dev mode degrades missing .meta to a warning and exits with 0.
     let dev_out = Command::new(hub_bin())
         .args([
             "doctor",
@@ -510,7 +491,6 @@ fn hub_new_generates_run_game_hot_reload_save_hooks_and_valid_smoke_replay() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Verify starter Rust crate, run_game entry, hot-reload assets, save/load hooks, and replay test.
     let cargo_toml =
         fs::read_to_string(project_dir.join("Cargo.toml")).expect("read generated Cargo.toml");
     assert!(cargo_toml.contains("name = \"my_first_game\""));
@@ -538,7 +518,6 @@ fn hub_new_generates_run_game_hot_reload_save_hooks_and_valid_smoke_replay() {
     assert!(replay_test.contains("run_headless_replay"));
     assert!(replay_test.contains("save_checkpoint"));
 
-    // Out-of-the-box golden `replays/smoke.replay` must pass `hub replay-inspect`.
     let replay_path = project_dir.join("replays/smoke.replay");
     assert!(replay_path.is_file(), "replays/smoke.replay must exist");
     let inspect_out = Command::new(hub_bin())
@@ -588,7 +567,6 @@ fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() 
         .expect("spawn hub new");
     assert_eq!(init_out.status.code(), Some(i32::from(EXIT_OK)));
 
-    // 1. Invalid UNBOUND_AUDIO_DRIVER must fail doctor with actionable fix hint.
     let bad_audio = Command::new(hub_bin())
         .args(["doctor", &project_str, "--json"])
         .env("UNBOUND_AUDIO_DRIVER", "invalid_driver")
@@ -620,7 +598,6 @@ fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() 
             .contains("UNBOUND_AUDIO_DRIVER")
     );
 
-    // 2. Invalid WGPU_BACKEND must fail doctor with actionable fix hint while explicit null audio passes.
     let bad_gpu = Command::new(hub_bin())
         .args(["doctor", &project_str, "--json"])
         .env("UNBOUND_AUDIO_DRIVER", "null")
@@ -658,7 +635,6 @@ fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() 
             .contains("WGPU_BACKEND")
     );
 
-    // 3. Removing starter `src/main.rs` degrades `workspace_health` to `warn` (non-blocking) with fix hint.
     fs::remove_file(project_dir.join("src/main.rs")).expect("remove src/main.rs");
     let warn_out = Command::new(hub_bin())
         .args(["doctor", &project_str, "--json"])
@@ -690,7 +666,6 @@ fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() 
             .contains("unbound-engine-hub new")
     );
 
-    // 4. Plain-text output clearly surfaces pass/warn/fail summary and fix hints.
     let plain_out = Command::new(hub_bin())
         .args(["doctor", &project_str])
         .env("UNBOUND_AUDIO_DRIVER", "null")

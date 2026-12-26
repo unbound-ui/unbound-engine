@@ -1,16 +1,3 @@
-//! Consolidated headless integration tests for `unbound-engine-ui`.
-//!
-//! Covers:
-//! 1. Declarative Screen / Popup / Modal stack, nested `FocusTrap`, empty-stack fallback to
-//!    `Game` input mode, `InputSourceKind` switching, and semantic navigation bridging.
-//! 2. Transparent HUD `HitTest::Ignore` pass-through and `swallowed_until_released` anti-leak.
-//! 3. 3D-to-2D world anchor projection (`w <= 0` behind-camera culling), `1920x1080`
-//!    `Expand` / `Integer` scaling, Safe Area offsets, and post-tonemap UI pass contract.
-//! 4. Headless `unbound-headless` (`TestClock`) virtual-clock pause-state unscaled UI animation
-//!    convergence, pooled `Volatile` HUD widgets, and pure Vulkan 1.3 SPIR-V shader validation.
-//! 5. Repeated PIE enter/exit snapshot rollback (including panic-abort recovery), locked-key
-//!    teardown, and batch 3D anchor + multi-resolution safe-area integration APIs.
-
 mod pie_viewport_passthrough;
 mod w4_focus_and_projection;
 mod w5_hud_pool_and_anchors;
@@ -101,11 +88,9 @@ fn screen_popup_modal_stack_enforces_nested_focus_traps_and_game_fallback() {
     assert!(stack.simulation_paused());
     assert!(stack.focus_ring_visible());
 
-    // Move focus to settings button inside pause screen.
     assert!(stack.set_focus(btn_settings, FocusCause::Keyboard));
     assert_eq!(stack.active_focus(), Some(btn_settings));
 
-    // Push a nested LightDismiss Popup on top of Screen.
     let popup_scope = ScopeId::from_raw(20);
     let pop_item_a = FocusId::new(201);
     let pop_item_b = FocusId::new(202);
@@ -122,13 +107,11 @@ fn screen_popup_modal_stack_enforces_nested_focus_traps_and_game_fallback() {
         Some(FocusTrapLevel::LightDismiss)
     );
 
-    // FocusTrap must reject focusing a node belonging to the underlying screen.
     assert!(!stack.set_focus(btn_resume, FocusCause::Keyboard));
     assert_eq!(stack.active_focus(), Some(pop_item_a));
     assert_eq!(stack.cycle_focus(true), Some(pop_item_b));
     assert_eq!(stack.cycle_focus(true), Some(pop_item_a));
 
-    // Push a nested blocking Modal on top of Popup.
     let modal_scope = ScopeId::from_raw(30);
     let modal_ok = FocusId::new(301);
     let modal_cancel = FocusId::new(302);
@@ -147,14 +130,12 @@ fn screen_popup_modal_stack_enforces_nested_focus_traps_and_game_fallback() {
     );
     assert!(!stack.set_focus(pop_item_a, FocusCause::Gamepad));
 
-    // Switch InputSourceKind: Mouse hides focus ring, Gamepad restores focus ring.
     stack.set_input_source(UiInputSourceKind::Mouse);
     assert!(!stack.focus_ring_visible());
     stack.set_input_source(UiInputSourceKind::Gamepad);
     assert!(stack.input_source().is_gamepad());
     assert!(stack.focus_ring_visible());
 
-    // Pop Modal -> restores Popup focus (pop_item_a).
     let popped_modal = stack.pop();
     assert_eq!(
         popped_modal.map(|d| d.id),
@@ -163,12 +144,10 @@ fn screen_popup_modal_stack_enforces_nested_focus_traps_and_game_fallback() {
     assert_eq!(stack.active_focus(), Some(pop_item_a));
     assert_eq!(stack.trap_depth(), 2);
 
-    // Light-dismiss Popup -> restores Pause Screen focus (btn_settings).
     assert_eq!(stack.dismiss_light_popups(), 1);
     assert_eq!(stack.active_focus(), Some(btn_settings));
     assert_eq!(stack.trap_depth(), 1);
 
-    // Pop final Screen -> stack empty automatically falls back to Game input mode.
     assert!(stack.pop().is_some());
     assert!(stack.is_empty());
     assert_eq!(stack.active_input_mode(), UiInputMode::Game);
@@ -234,13 +213,11 @@ fn nav_bridge_translates_abstract_actions_to_semantic_nav_scroll_and_spatial_2d(
         SpatialFocusNode::new(f_br, [140.0, 80.0, 100.0, 40.0]),
     ];
 
-    // Move right via Spatial2D from f_tl -> f_tr.
     let moved =
         bridge.apply_spatial_2d(spatial_dir.expect("spatial direction"), &nodes, &mut stack);
     assert_eq!(moved, Some(f_tr));
     assert_eq!(stack.active_focus(), Some(f_tr));
 
-    // Explicit neighbor override on f_tr routes Down -> f_bl instead of f_br.
     let overridden = bridge.apply_spatial_2d(Vec2::new(0.0, 1.0), &nodes, &mut stack);
     assert_eq!(overridden, Some(f_bl));
 }
@@ -250,7 +227,6 @@ fn transparent_hud_passthrough_and_swallowed_until_released_prevent_input_bleed(
     let stack = UiScreenStack::new();
     let mut arbiter = UiInputArbiter::new();
 
-    // Transparent HUD root defaults to HitTest::Ignore.
     assert_eq!(arbiter.hud_root(), HudRootContainer::new(0));
     assert_eq!(arbiter.hud_root().hit_test, HitTest::Ignore);
 
@@ -259,7 +235,6 @@ fn transparent_hud_passthrough_and_swallowed_until_released_prevent_input_bleed(
         ViewportOverlayRegion::new(42, Rect::new(20.0, 20.0, 160.0, 48.0), 10),
     ];
 
-    // Click on interactive HUD button -> captured by UI.
     assert_eq!(
         arbiter.route_pointer(
             Vec2::new(80.0, 40.0),
@@ -271,7 +246,6 @@ fn transparent_hud_passthrough_and_swallowed_until_released_prevent_input_bleed(
         InputRouteTarget::Ui { node_id: Some(42) }
     );
 
-    // Click on empty transparent HUD region -> passes through to Game.
     assert_eq!(
         arbiter.route_pointer(
             Vec2::new(960.0, 540.0),
@@ -283,23 +257,19 @@ fn transparent_hud_passthrough_and_swallowed_until_released_prevent_input_bleed(
         InputRouteTarget::Game
     );
 
-    // Closing a menu swallows Escape until physically released, preventing gameplay bleed.
     let esc_key = SwallowKey::from_app_key(AppKey::Escape);
     arbiter.swallow_until_released(esc_key);
     assert!(arbiter.is_swallowed(esc_key));
 
-    // While still held, Escape is swallowed even though stack is empty (Game mode).
     assert_eq!(
         arbiter.route_digital(esc_key, true, false, &stack),
         InputRouteTarget::Swallowed
     );
-    // Physical release clears the swallow lock and consumes the release edge.
     assert_eq!(
         arbiter.route_digital(esc_key, false, false, &stack),
         InputRouteTarget::Swallowed
     );
     assert!(!arbiter.is_swallowed(esc_key));
-    // Next fresh press reaches Game cleanly.
     assert_eq!(
         arbiter.route_digital(esc_key, true, false, &stack),
         InputRouteTarget::Game
@@ -316,7 +286,6 @@ fn world_to_screen_projection_culls_behind_camera_and_adapts_resolutions_and_saf
         16.0 / 9.0,
     );
 
-    // Point directly at camera look-at target maps to viewport center (960, 540).
     let front = project_world_to_screen(1, Vec3::ZERO, Vec3::ZERO, view_proj, REFERENCE_RESOLUTION);
     assert!(front.visible);
     assert!(!front.behind_camera);
@@ -325,7 +294,6 @@ fn world_to_screen_projection_culls_behind_camera_and_adapts_resolutions_and_saf
     assert!((front.screen_position.x - 960.0).abs() < 1e-2);
     assert!((front.screen_position.y - 540.0).abs() < 1e-2);
 
-    // Point behind the camera (z = 20.0 when camera is at z = 10.0 looking toward -Z) has w <= 0.
     let behind = project_world_to_screen(
         2,
         Vec3::new(0.0, 2.0, 20.0),
@@ -338,7 +306,6 @@ fn world_to_screen_projection_culls_behind_camera_and_adapts_resolutions_and_saf
     assert!(!behind.in_viewport);
     assert!(behind.clip_w <= 0.0);
 
-    // Point on camera plane (w == 0) is also safely culled without NaN/Inf.
     let on_plane = project_world_to_screen(
         3,
         Vec3::new(0.0, 2.0, 10.0),
@@ -350,12 +317,10 @@ fn world_to_screen_projection_culls_behind_camera_and_adapts_resolutions_and_saf
     assert!(on_plane.behind_camera);
     assert!(on_plane.screen_position.is_finite());
 
-    // Post-tonemap UI pass contract verification.
     let pass = UiRenderPassContract::default();
     assert_eq!(pass.pass_order, UiPassOrder::PostTonemap);
     assert!(pass.is_post_tonemap());
 
-    // 1920x1080 Expand scaling on 21:9 ultrawide (2560x1080) preserves height and expands width.
     let safe = SafeAreaInsets::new(48.0, 24.0, 48.0, 24.0);
     let expand_scaler = CanvasScaler::new(REFERENCE_RESOLUTION, ScalePolicy::Expand, safe);
     let ultrawide = expand_scaler.resolve(Vec2::new(2560.0, 1080.0));
@@ -364,13 +329,11 @@ fn world_to_screen_projection_culls_behind_camera_and_adapts_resolutions_and_saf
     assert!((ultrawide.logical_canvas_size.y - 1080.0).abs() < 1e-3);
     assert_eq!(ultrawide.safe_area_rect, [48.0, 24.0, 2464.0, 1032.0]);
 
-    // 1920x1080 Expand scaling on 1280x720 scales uniformly by 2/3.
     let hd720 = expand_scaler.resolve(Vec2::new(1280.0, 720.0));
     assert!((hd720.scale_factor - (2.0 / 3.0)).abs() < 1e-5);
     assert!((hd720.logical_canvas_size.x - 1920.0).abs() < 1e-2);
     assert!((hd720.logical_canvas_size.y - 1080.0).abs() < 1e-2);
 
-    // 1920x1080 Integer scaling on 4K (3840x2160) gives exact 2x pixel scale with zero offset.
     let int_scaler = CanvasScaler::new(REFERENCE_RESOLUTION, ScalePolicy::Integer, safe);
     let uhd = int_scaler.resolve(Vec2::new(3840.0, 2160.0));
     assert_eq!(uhd.scale_factor, 2.0);
@@ -378,7 +341,6 @@ fn world_to_screen_projection_culls_behind_camera_and_adapts_resolutions_and_saf
     assert_eq!(uhd.canvas_offset_px, Vec2::ZERO);
     assert_eq!(uhd.safe_area_rect, [48.0, 24.0, 1824.0, 1032.0]);
 
-    // 1920x1080 Integer scaling on 2560x1440 uses 1x integer scale and centers with exact pixel offset.
     let qhd = int_scaler.resolve(Vec2::new(2560.0, 1440.0));
     assert_eq!(qhd.scale_factor, 1.0);
     assert_eq!(qhd.canvas_offset_px, Vec2::new(320.0, 180.0));
@@ -387,7 +349,6 @@ fn world_to_screen_projection_culls_behind_camera_and_adapts_resolutions_and_saf
 
 #[test]
 fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extract() {
-    // 1. Headless TestClock (from unbound-headless) with time_scale = 0.0 (paused game).
     let mut clock = TestClock::virtual_default().with_time_scale(0.0);
     assert_eq!(clock.mode(), ClockMode::Virtual);
     assert_eq!(clock.time_scale(), 0.0);
@@ -411,8 +372,6 @@ fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extrac
     hud.upsert_cooldown_slot(0, None).trigger(2.0);
     hud.pause_menu_spring_mut().set_target(1.0);
 
-    // Advance headless virtual clock while paused: unscaled pause menu converges to 1.0,
-    // while scaled gameplay HUD bar, floating text, and cooldown remain completely frozen.
     let report = clock.advance_until_settled_split(240, |scaled_dt, unscaled_dt| {
         assert_eq!(scaled_dt, 0.0);
         assert!(unscaled_dt > 0.0);
@@ -425,7 +384,6 @@ fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extrac
     assert_eq!(hud.active_floating_text_count(), 1);
     assert_eq!(hud.cooldown_slots()[0].remaining_secs, 2.0);
 
-    // Resume simulation (time_scale = 1.0): scaled HUD elements now advance and settle deterministically.
     clock.set_time_scale(1.0);
     let resume = clock.advance_ms_split(2500, |scaled_dt, unscaled_dt| {
         let _ = hud.step(HudTimeDelta::new(scaled_dt, unscaled_dt));
@@ -435,7 +393,6 @@ fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extrac
     assert_eq!(hud.active_floating_text_count(), 0);
     assert!(hud.cooldown_slots()[0].is_ready());
 
-    // Pure Vulkan 1.3 SPIR-V shader validation contract (rejects invalid bytes, accepts valid header).
     assert!(hud.register_spirv_shader("bad", &[0u8; 8]).is_err());
     let valid_spirv = minimal_valid_spirv();
     let shader_id = hud
@@ -443,7 +400,6 @@ fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extrac
         .expect("valid SPIR-V header should register");
     assert!(hud.shader_registry().get(shader_id).is_some());
 
-    // 2. End-to-end EngineApp + UiPlugin integration (Update + RenderExtract with interpolation).
     let mut app = EngineApp::with_clock(FixedTimestepClock::default());
     app.add_plugin(UiPlugin::new());
 
@@ -470,7 +426,6 @@ fn headless_virtual_clock_drives_unscaled_pause_animations_and_engine_app_extrac
         WorldAnchor3D::new(77, Vec3::new(0.0, 0.0, 0.0)),
     ));
 
-    // Advance half a fixed tick (alpha ~ 0.5) so interpolated world X ~ 0.0 -> screen center X ~ 960.
     let frame_report = app.step_frame(1.0 / 120.0);
     assert_eq!(frame_report.fixed_steps, 0);
     assert!((frame_report.alpha - 0.5).abs() < 0.02);
@@ -511,7 +466,6 @@ fn pie_repeated_enter_exit_cycles_leave_zero_residual_state_and_preserve_hash() 
         16.0 / 9.0,
     );
 
-    // Repeat 3 normal PIE sessions plus 1 panic-aborted PIE session.
     for cycle in 0..4u64 {
         let snapshot = ui.enter_pie();
         assert!(snapshot.stack().is_empty());
@@ -519,7 +473,6 @@ fn pie_repeated_enter_exit_cycles_leave_zero_residual_state_and_preserve_hash() 
         assert_eq!(snapshot.hud().active_floating_text_count(), 0);
 
         let pie_result = catch_unwind(AssertUnwindSafe(|| {
-            // Push nested Screen -> Popup -> Modal focus traps.
             let f_resume = FocusId::new(10 + cycle * 10);
             let f_pop = FocusId::new(11 + cycle * 10);
             let f_modal = FocusId::new(12 + cycle * 10);
@@ -546,7 +499,6 @@ fn pie_repeated_enter_exit_cycles_leave_zero_residual_state_and_preserve_hash() 
             assert_eq!(ui.stack.trap_depth(), 3);
             assert_eq!(ui.stack.active_input_mode(), UiInputMode::UiOnly);
 
-            // Engage navigation stick and lock multiple keys in swallowed_until_released.
             let frame = UiActionFrame {
                 source: UiInputSourceKind::Gamepad,
                 triggered_actions: vec![UiAbstractAction::Confirm],
@@ -564,7 +516,6 @@ fn pie_repeated_enter_exit_cycles_leave_zero_residual_state_and_preserve_hash() 
                 .swallow_until_released(SwallowKey::GamepadButton(1));
             assert_eq!(ui.arbiter.swallowed_count(), 3);
 
-            // Overflow floating text pool and dirty bars, cooldowns, pause spring, and anchors.
             ui.hud
                 .upsert_bar(1, 0.4, [128.0, 16.0], NineSliceInsets::uniform(4.0));
             ui.hud.upsert_cooldown_slot(0, None).trigger(3.0);
@@ -600,7 +551,6 @@ fn pie_repeated_enter_exit_cycles_leave_zero_residual_state_and_preserve_hash() 
             assert!(pie_result.is_ok());
         }
 
-        // Unconditional PIE rollback (both normal exit and panic recovery).
         ui.exit_pie(&snapshot);
 
         assert_eq!(ui.state_hash(), pre_enter_hash);
@@ -622,7 +572,6 @@ fn pie_repeated_enter_exit_cycles_leave_zero_residual_state_and_preserve_hash() 
         assert!(ui.hud.shader_registry().get(shader_id).is_some());
     }
 
-    // Verify restoring a non-empty pre-PIE editor stack while still clearing swallowed keys.
     let editor_btn = FocusId::new(501);
     ui.stack.push(ScreenDescriptor::screen(
         ScreenId::from_name("editor_shell"),
@@ -659,7 +608,6 @@ fn pie_exit_clears_swallowed_keys_and_prevents_stuck_input_locks() {
     ui.arbiter.swallow_until_released(cancel_action);
     assert_eq!(ui.arbiter.swallowed_count(), 4);
 
-    // Before PIE exit, every locked key/button is suppressed even when stack is empty.
     assert_eq!(
         ui.arbiter.route_digital(esc, true, false, &ui.stack),
         InputRouteTarget::Swallowed
@@ -679,7 +627,6 @@ fn pie_exit_clears_swallowed_keys_and_prevents_stuck_input_locks() {
         InputRouteTarget::Swallowed
     );
 
-    // Exit PIE without ever receiving physical release events: locks must be completely cleared.
     ui.exit_pie(&snapshot);
     assert_eq!(ui.arbiter.swallowed_count(), 0);
     assert!(!ui.arbiter.is_swallowed(esc));
@@ -687,7 +634,6 @@ fn pie_exit_clears_swallowed_keys_and_prevents_stuck_input_locks() {
     assert!(!ui.arbiter.is_swallowed(pad_b));
     assert!(!ui.arbiter.is_swallowed(cancel_action));
 
-    // Fresh presses immediately route to Game without requiring phantom release edges.
     assert_eq!(
         ui.arbiter.route_digital(esc, true, false, &ui.stack),
         InputRouteTarget::Game
@@ -718,7 +664,6 @@ fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
         16.0 / 9.0,
     );
 
-    // Unsorted standalone anchors: center visible, far-right off-safe-area, and behind camera.
     let anchors = [
         WorldAnchor3D::at_world_pos(30, Vec3::new(0.0, 2.0, 25.0), Vec3::ZERO),
         WorldAnchor3D::at_world_pos(10, Vec3::ZERO, Vec3::ZERO),
@@ -729,7 +674,6 @@ fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
     let mut ui = UiRuntime::new();
     ui.scaler = CanvasScaler::new(REFERENCE_RESOLUTION, ScalePolicy::Expand, safe);
 
-    // 1. 21:9 ultrawide Expand mode: batch projection sorts deterministically by id.
     let ultrawide = ui.set_viewport(Vec2::new(2560.0, 1080.0));
     let mut all_projected = Vec::new();
     project_world_anchors_batch(&anchors, view_proj, &ultrawide, &mut all_projected);
@@ -742,7 +686,6 @@ fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
     assert!(!all_projected[2].visible);
     assert!(all_projected[2].behind_camera);
 
-    // Visible-only batch drops behind-camera entry cleanly.
     let mut visible_only = Vec::new();
     project_world_anchors_batch_visible(&anchors, view_proj, &ultrawide, &mut visible_only);
     assert_eq!(
@@ -750,7 +693,6 @@ fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
         vec![10, 20]
     );
 
-    // Safe-area mapping clamps out-of-bounds prompt into [safe_min + pad, safe_max - pad].
     let pad = Vec2::new(40.0, 20.0);
     let mut mapped: Vec<SafeAreaProjectedAnchor> = Vec::new();
     map_anchors_to_safe_area(&visible_only, &ultrawide, pad, &mut mapped);
@@ -762,7 +704,6 @@ fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
         "off-right anchor should clamp to right safe-area bound minus padding"
     );
 
-    // 2. 2560x1440 Integer mode: verify logical <-> physical pixel roundtrip & normalized anchors.
     ui.scaler.policy = ScalePolicy::Integer;
     let qhd = ui.set_viewport(Vec2::new(2560.0, 1440.0));
     let top_left_hud = qhd.map_normalized_to_safe_area(Vec2::new(0.0, 0.0));
@@ -773,7 +714,6 @@ fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
     assert_eq!(physical, Vec2::new(384.0, 216.0));
     assert_eq!(qhd.physical_to_logical(physical), top_left_hud);
 
-    // 3. UiRuntime integration helpers: safe batch + ECS binary-search lookup + world floating text.
     let mut runtime_safe = Vec::new();
     ui.project_world_anchors_safe(&anchors, view_proj, pad, &mut runtime_safe);
     assert_eq!(
@@ -799,7 +739,6 @@ fn batch_world_anchor_projection_and_multi_resolution_safe_area_mapping() {
     assert!(ui.projected_anchor(250).is_some_and(|a| a.behind_camera));
     assert!(ui.projected_anchor(999).is_none());
 
-    // Behind-camera floating text is culled (returns None); front anchor spawns clamped floating text.
     let culled = ui.spawn_world_floating_text(
         anchors[0],
         view_proj,
@@ -905,7 +844,6 @@ fn floating_hud_pool_zero_alloc_steady_state_eviction_and_pie_reset() {
     assert_eq!(pool.active_count(), 0);
     assert!(pool.is_empty());
 
-    // Fill all 16 slots: slot 0 gets the shortest lifetime so it must be evicted first when full.
     let mut first_id = 0u64;
     for i in 0..16u32 {
         let lifetime = if i == 0 { 0.30 } else { 1.00 };
@@ -927,10 +865,8 @@ fn floating_hud_pool_zero_alloc_steady_state_eviction_and_pie_reset() {
     assert!(pool.is_full());
     assert_eq!(pool.active_count(), 16);
 
-    // Advance slightly so slot 0 has the smallest remaining lifetime (0.20s vs 0.90s).
     assert_eq!(pool.tick(0.10), 16);
 
-    // Spawning a 17th entry deterministically recycles slot 0 (smallest remaining lifetime).
     let replacement_id = pool
         .spawn(FloatingHudSpawnDesc {
             tag: 99,
@@ -949,14 +885,12 @@ fn floating_hud_pool_zero_alloc_steady_state_eviction_and_pie_reset() {
             .any(|item| item.id == replacement_id && item.label() == "+42")
     );
 
-    // PIE reset zeroes active count while preserving capacity.
     pool.reset_for_pie();
     assert_eq!(pool.active_count(), 0);
     assert!(pool.is_empty());
     assert_eq!(pool.capacity(), 16);
     assert_eq!(pool.active_items().count(), 0);
 
-    // Steady-state loop: 1,000 consecutive spawn + tick + active_items + reset_for_pie = 0 allocs.
     let labels = ["-12", "+8", "999", "OK"];
     let mut visited_total = 0usize;
     let allocs = measure_thread_allocations(|| {
@@ -1021,7 +955,6 @@ fn offscreen_edge_indicator_clamps_front_left_right_and_behind_across_aspect_rat
         let center_x = (safe_min.x + safe_max.x) * 0.5;
         let center_y = (safe_min.y + safe_max.y) * 0.5;
 
-        // 1. Directly in front of camera: on-screen at safe-area center, zero edge angle.
         let front = project_world_anchor_with_edge_indicator(
             WorldAnchor3D::at_world_pos(1, Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO),
             view_proj,
@@ -1035,7 +968,6 @@ fn offscreen_edge_indicator_clamps_front_left_right_and_behind_across_aspect_rat
         assert!((front.position.y - center_y).abs() < 1e-2);
         assert_eq!(front.edge_angle_rad, 0.0);
 
-        // 2. Far off-screen right: clamps to right edge, angle ~ 0 rad (+X).
         let right = project_world_anchor_with_edge_indicator(
             WorldAnchor3D::at_world_pos(2, Vec3::new(40.0, 2.0, 0.0), Vec3::ZERO),
             view_proj,
@@ -1048,7 +980,6 @@ fn offscreen_edge_indicator_clamps_front_left_right_and_behind_across_aspect_rat
         assert!((right.position.y - center_y).abs() < 1e-2);
         assert!(right.edge_angle_rad.abs() < 1e-3);
 
-        // 3. Far off-screen left: clamps to left edge, angle ~ +/-PI rad (-X).
         let left = project_world_anchor_with_edge_indicator(
             WorldAnchor3D::at_world_pos(3, Vec3::new(-40.0, 2.0, 0.0), Vec3::ZERO),
             view_proj,
@@ -1061,7 +992,6 @@ fn offscreen_edge_indicator_clamps_front_left_right_and_behind_across_aspect_rat
         assert!((left.position.y - center_y).abs() < 1e-2);
         assert!((left.edge_angle_rad.abs() - std::f32::consts::PI).abs() < 1e-3);
 
-        // 4. Directly behind camera: deterministically clamps to bottom-center, angle ~ +PI/2.
         let behind = project_world_anchor_with_edge_indicator(
             WorldAnchor3D::at_world_pos(4, Vec3::new(0.0, 2.0, 25.0), Vec3::ZERO),
             view_proj,
@@ -1075,7 +1005,6 @@ fn offscreen_edge_indicator_clamps_front_left_right_and_behind_across_aspect_rat
         assert!((behind.position.y - max_y).abs() < 1e-2);
         assert!((behind.edge_angle_rad - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
 
-        // 5. Behind camera and to the right: preserves right-side direction without inversion.
         let behind_right = project_world_anchor_with_edge_indicator(
             WorldAnchor3D::at_world_pos(5, Vec3::new(15.0, 2.0, 25.0), Vec3::ZERO),
             view_proj,
@@ -1088,7 +1017,6 @@ fn offscreen_edge_indicator_clamps_front_left_right_and_behind_across_aspect_rat
         assert!((behind_right.position.x - max_x).abs() < 1e-2);
         assert!(behind_right.edge_angle_rad.abs() < 1e-3);
 
-        // 6. Camera plane (w == 0) singularity: finite output with zero NaN.
         let on_plane = project_world_anchor_with_edge_indicator(
             WorldAnchor3D::at_world_pos(6, Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO),
             view_proj,
@@ -1124,7 +1052,6 @@ fn world_projection_hardening_boundaries_hidpi_and_dual_run_bit_exact() {
         let scaler = CanvasScaler::new(REFERENCE_RESOLUTION, ScalePolicy::Expand, safe);
         let margin = Vec2::new(32.0, 24.0);
 
-        // Non-standard HiDPI scales plus malformed scales (0, negative, NaN, Inf).
         let hidpi_cases = [
             (Vec2::new(1280.0, 720.0), 1.25),
             (Vec2::new(1280.0, 720.0), 1.5),
@@ -1138,17 +1065,11 @@ fn world_projection_hardening_boundaries_hidpi_and_dual_run_bit_exact() {
         ];
 
         let probe_anchors = [
-            // Front center
             WorldAnchor3D::at_world_pos(1, Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO),
-            // Behind camera (clip.w < 0)
             WorldAnchor3D::at_world_pos(2, Vec3::new(3.0, 2.0, 22.0), Vec3::ZERO),
-            // Exact camera plane (clip.w == 0)
             WorldAnchor3D::at_world_pos(3, Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO),
-            // Near-plane tiny positive depth (between camera plane and near=0.1)
             WorldAnchor3D::at_world_pos(4, Vec3::new(1.5, 2.0, 9.999_995), Vec3::ZERO),
-            // Extreme off-axis near-plane coordinate stressing perspective divide overflow
             WorldAnchor3D::at_world_pos(5, Vec3::new(1.0e35, 2.0, 9.999_99), Vec3::ZERO),
-            // Malformed NaN / +/-Inf world positions and offsets
             WorldAnchor3D::at_world_pos(6, Vec3::new(f32::NAN, 2.0, 0.0), Vec3::ZERO),
             WorldAnchor3D::at_world_pos(7, Vec3::new(f32::INFINITY, 0.0, 0.0), Vec3::ZERO),
             WorldAnchor3D::at_world_pos(8, Vec3::ZERO, Vec3::new(0.0, f32::NEG_INFINITY, 0.0)),
@@ -1188,7 +1109,6 @@ fn world_projection_hardening_boundaries_hidpi_and_dual_run_bit_exact() {
             }
         }
 
-        // Degenerate zero-size viewport passed to project_world_to_screen and clamp helper.
         let zero_vp_proj = project_world_to_screen(
             99,
             Vec3::new(0.0, 2.0, 0.0),
@@ -1230,7 +1150,6 @@ fn world_projection_hardening_boundaries_hidpi_and_dual_run_bit_exact() {
 fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
     let mut stack = UiScreenStack::new();
 
-    // Popping an empty stack repeatedly must remain deterministic and stay in Game mode.
     for _ in 0..3 {
         assert!(stack.pop().is_none());
         assert!(stack.pop_by_id(ScreenId::from_name("missing")).is_none());
@@ -1252,7 +1171,6 @@ fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
     let f_q2 = FocusId::new(2002);
     let f_m1 = FocusId::new(3001);
 
-    // Push pause menu and move focus to f_p2.
     assert_eq!(
         stack.push(ScreenDescriptor::screen(
             id_pause,
@@ -1266,7 +1184,6 @@ fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
     assert!(stack.set_focus(f_p2, FocusCause::Keyboard));
     assert_eq!(stack.active_focus(), Some(f_p2));
 
-    // Re-entrant duplicate push of topmost screen must be idempotent and keep f_p2 focused.
     assert_eq!(
         stack.push(ScreenDescriptor::screen(
             id_pause,
@@ -1280,7 +1197,6 @@ fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
     assert_eq!(stack.len(), 1);
     assert_eq!(stack.trap_depth(), 1);
 
-    // Push popup and modal on top of pause menu.
     assert_eq!(
         stack.push(ScreenDescriptor::popup(
             id_popup,
@@ -1303,7 +1219,6 @@ fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
     );
     assert_eq!(stack.len(), 3);
 
-    // Push a modal with zero focusable targets: traps focus and restores f_m1 on pop.
     assert_eq!(
         stack.push(ScreenDescriptor::modal(
             id_empty_modal,
@@ -1319,8 +1234,6 @@ fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
     assert!(stack.pop().is_some());
     assert_eq!(stack.active_focus(), Some(f_m1));
 
-    // Remove intermediate popup by ID while modal is on top: return_focus chain must relink
-    // so popping modal restores pause menu's exact remembered focus (f_p2).
     assert!(stack.pop_by_id(id_popup).is_some());
     assert!(!stack.contains_screen(id_popup));
     assert_eq!(stack.len(), 2);
@@ -1330,7 +1243,6 @@ fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
     assert_eq!(stack.len(), 1);
     assert_eq!(stack.active_focus(), Some(f_p2));
 
-    // Re-pushing a buried screen promotes it without creating duplicates.
     assert_eq!(
         stack.push(ScreenDescriptor::popup(
             id_popup,
@@ -1353,7 +1265,6 @@ fn ui_stack_reentrancy_empty_pop_and_nested_modal_focus_restoration() {
     assert_eq!(stack.len(), 2);
     assert_eq!(stack.top().map(|d| d.id), Some(id_pause));
 
-    // Popping promoted pause menu restores popup focus (f_q1), then popping popup returns to Game.
     assert!(stack.pop().is_some());
     assert_eq!(stack.active_focus(), Some(f_q1));
     assert!(stack.pop().is_some());
@@ -1373,7 +1284,6 @@ fn pie_editor_stack_focus_memory_and_hud_pool_zero_leak_recovery() {
     );
     let _ = ui.set_viewport(Vec2::new(1920.0, 1080.0));
 
-    // Pre-PIE editor state: nested editor shell + inspector popup with remembered focus.
     let editor_shell_id = ScreenId::from_name("editor_shell");
     let editor_inspector_id = ScreenId::from_name("editor_inspector");
     let ed_btn_play = FocusId::new(7001);
@@ -1423,7 +1333,6 @@ fn pie_editor_stack_focus_memory_and_hud_pool_zero_leak_recovery() {
     let pre_ui_hash = ui.state_hash();
     let pre_pool_hash = pool.state_hash();
 
-    // Run both a normal PIE exit (cycle 0) and a panic-aborted PIE exit (cycle 1).
     for cycle in 0..2u32 {
         let ui_snap = ui.enter_pie();
         let pool_snap = pool.capture_pie_snapshot();
@@ -1454,7 +1363,6 @@ fn pie_editor_stack_focus_memory_and_hud_pool_zero_leak_recovery() {
                 Some(f_play_2),
                 vec![f_play_2],
             ));
-            // Duplicate push during gameplay must not leak extra entries.
             ui.stack.push(ScreenDescriptor::screen(
                 play_pause,
                 ScopeId::from_raw(91),
@@ -1532,8 +1440,6 @@ fn pie_editor_stack_focus_memory_and_hud_pool_zero_leak_recovery() {
         );
     }
 
-    // Verify restored editor focus memory actually works: popping editor inspector restores
-    // ed_btn_hierarchy (not the default ed_btn_play).
     assert_eq!(ui.stack.pop().map(|d| d.id), Some(editor_inspector_id));
     assert_eq!(ui.stack.active_focus(), Some(ed_btn_hierarchy));
 }

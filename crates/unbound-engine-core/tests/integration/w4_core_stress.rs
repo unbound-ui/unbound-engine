@@ -1,9 +1,3 @@
-//! Wave-4 核心架构深化压力测试与边界验收：
-//! - 万级实体四阶段调度与 `DirtySet` 高频合并/清洗抖动；
-//! - `EventBus` 突发溢出环形/背压遥测与 `PieParticipant` 退出零残留契约；
-//! - 双跑逐比特一致确定性断言与 `LayeredWorldHash` 子系统差异诊断；
-//! - 非法/畸形输入零 panic 清洗。
-
 use std::collections::BTreeMap;
 
 use unbound_engine_core::{
@@ -72,7 +66,6 @@ fn ten_thousand_entities_scheduler_and_dirty_set_churn_stays_deterministic() {
                 .get::<DeterministicRng>()
                 .expect("rng resource");
 
-            // 模拟局部子系统产出的临时 DirtySet，随后确定性合并回全局 DirtySet。
             let mut worker_dirty = DirtySet::new();
             let mut to_despawn = Vec::new();
             let mut updated_entities = Vec::new();
@@ -104,7 +97,6 @@ fn ten_thousand_entities_scheduler_and_dirty_set_churn_stays_deterministic() {
             let merged = ctx.dirty.merge_take(&mut worker_dirty);
             assert!(worker_dirty.is_all_empty());
 
-            // 故意先保留脏标记再销毁实体，验证 retain_alive 边界清洗零悬空残留。
             for entity in to_despawn {
                 let _ = ctx.world.despawn(entity);
             }
@@ -164,7 +156,6 @@ fn event_bus_burst_overflow_ring_backpressure_and_pie_zero_residual() {
     const BURST: u32 = 20_000;
     const CAP: usize = 64;
 
-    // 1. 环形缓冲（DropOldest）突发 20,000 条：保留最后 64 条且严格 FIFO。
     let mut ring = EventBus::<BurstRingEvent>::with_ring_capacity(CAP);
     ring.extend((0..BURST).map(|seq| BurstRingEvent { tick: 1, seq }));
     assert_eq!(ring.len(), CAP);
@@ -189,7 +180,6 @@ fn event_bus_burst_overflow_ring_backpressure_and_pie_zero_residual() {
     assert_eq!(ring_t.dropped_total, u64::from(BURST) - CAP as u64);
     assert_eq!(ring_t.peak_buffered, CAP);
 
-    // 翻转后 previous 保留最后 64 条，dropped_previous 接管上一帧丢弃数。
     ring.swap_buffers();
     assert_eq!(ring.len(), 0);
     assert_eq!(ring.previous_slice().len(), CAP);
@@ -199,7 +189,6 @@ fn event_bus_burst_overflow_ring_backpressure_and_pie_zero_residual() {
         u64::from(BURST) - CAP as u64
     );
 
-    // 2. 背压尾丢弃（DropNewest）突发 20,000 条：保留最早 64 条且严格 FIFO。
     let mut bp = EventBus::<BurstBackpressureEvent>::with_backpressure_capacity(CAP);
     bp.extend((0..BURST).map(|seq| BurstBackpressureEvent { tick: 2, seq }));
     assert_eq!(bp.len(), CAP);
@@ -220,7 +209,6 @@ fn event_bus_burst_overflow_ring_backpressure_and_pie_zero_residual() {
     assert_eq!(bp_t.dropped_current, u64::from(BURST) - CAP as u64);
     assert_eq!(bp_t.dropped_total, u64::from(BURST) - CAP as u64);
 
-    // 3. 多轮 PIE 进出：通过 dyn PieParticipant 验证 EventRegistry + DirtySet 零残留回滚。
     let mut registry = EventRegistry::new();
     registry.register_with_policy::<BurstRingEvent>(Some(CAP), EventOverflowPolicy::DropOldest);
     registry
@@ -243,7 +231,6 @@ fn event_bus_burst_overflow_ring_backpressure_and_pie_zero_residual() {
             }
         }
 
-        // 试玩期间制造突发事件溢出、动态新增临时通道、篡改策略与脏集污染。
         registry
             .bus_mut::<BurstRingEvent>()
             .extend((0..1_024_u32).map(|seq| BurstRingEvent { tick: round, seq }));
@@ -415,7 +402,6 @@ fn dual_run_bit_exact_determinism_with_layered_world_hash_diagnostics() {
         assert!(diag.is_consistent());
         assert_eq!(diag.divergent_mask, 0);
 
-        // 黄金回放兼容性断言：world_hash 必须精确等于 6 子层按固定顺序串联的 BLAKE3。
         let mut raw_concat = [0_u8; 32 * 6];
         raw_concat[0..32].copy_from_slice(&a.ecs_hash);
         raw_concat[32..64].copy_from_slice(&a.physics_hash);
@@ -428,7 +414,6 @@ fn dual_run_bit_exact_determinism_with_layered_world_hash_diagnostics() {
     assert_eq!(run_a.events_hash, run_b.events_hash);
     assert_eq!(run_a.dirty_hash, run_b.dirty_hash);
 
-    // 验证不同种子在首个失步子层诊断中的精准归因。
     let run_c = execute_deterministic_dual_run(0x5EED_2026_1225_9999);
     let diff_diag = run_a.checkpoints[3].diagnose_against(&run_c.checkpoints[3]);
     assert!(!diff_diag.is_consistent());
@@ -436,7 +421,6 @@ fn dual_run_bit_exact_determinism_with_layered_world_hash_diagnostics() {
     assert!(diff_diag.divergent_mask & HashLayer::Ecs.bit_mask() != 0);
     assert!(diff_diag.divergent_mask & HashLayer::RngClock.bit_mask() != 0);
 
-    // 验证 from_layer_map 局部组装与单层 set_layer 自动重算 world_hash。
     let mut map = BTreeMap::new();
     map.insert(HashLayer::Ecs, run_a.checkpoints[0].ecs_hash);
     let mut assembled = LayeredWorldHash::from_layer_map(&map);
@@ -447,7 +431,6 @@ fn dual_run_bit_exact_determinism_with_layered_world_hash_diagnostics() {
 
 #[test]
 fn malformed_and_edge_inputs_never_panic_across_core_primitives() {
-    // 1. EventBus：零容量、超大 usize::MAX 预分配保护与动态缩容。
     let mut zero_ring = EventBus::<u32>::with_ring_capacity(0);
     zero_ring.push(1);
     zero_ring.extend([2, 3, 4]);
@@ -465,7 +448,6 @@ fn malformed_and_edge_inputs_never_panic_across_core_primitives() {
     assert!(huge_cap_bus.is_empty());
     assert_eq!(huge_cap_bus.dropped_total(), 1);
 
-    // 2. DirtySet：已销毁实体、空域与未知 Custom 域边界操作零 panic。
     let mut world = unbound_engine_core::World::new();
     let dead: Entity = world.spawn(());
     world.despawn(dead).expect("despawn");
@@ -482,7 +464,6 @@ fn malformed_and_edge_inputs_never_panic_across_core_primitives() {
     let empty_other = DirtySet::new();
     assert_eq!(dirty.merge(&empty_other), 0);
 
-    // 3. FixedTimestepClock 与 EngineApp：NaN / +/-Inf / 负步长清洗。
     let mut clock = FixedTimestepClock::new(f32::NAN, -1.0);
     assert!(clock.fixed_dt().is_finite() && clock.fixed_dt() > 0.0);
     assert!(clock.max_frame_dt().is_finite() && clock.max_frame_dt() >= clock.fixed_dt());
@@ -509,7 +490,6 @@ fn malformed_and_edge_inputs_never_panic_across_core_primitives() {
     assert!(app.dirty().is_all_empty());
     assert_eq!(app.events().total_buffered(), 0);
 
-    // 4. LayeredWorldHash / Blake3Hasher / hex_to_hash / HashLayer::from_str_name 畸形输入清洗。
     let mut h1 = Blake3Hasher::new();
     h1.write_transform(&Transform::from_xyz(
         -0.0,

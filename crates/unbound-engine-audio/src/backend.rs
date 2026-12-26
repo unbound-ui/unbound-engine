@@ -1,5 +1,3 @@
-//! 音频服务后端抽象、`NullServiceBackend` 零硬件降级后端与 `kira 0.12.x` 混音后端封装（对外零 `kira` 类型泄漏）。
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -7,29 +5,12 @@ use std::path::PathBuf;
 use crate::bus::{AudioBus, MasterDynamicsConfig};
 use crate::command::{AudioRouting, LoopConfig};
 
-/// 音频后端初始化与播放错误（手写 `Display` + `Error`，与 `unbound-engine-core` 风格一致）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioError {
-    /// 文件格式不支持无缝循环（仅限 OGG / WAV）。
-    UnsupportedLoopFormat {
-        /// 触发拒绝的格式标识。
-        format: &'static str,
-    },
-    /// 底层后端初始化失败。
-    BackendInitFailed {
-        /// 英文错误原因摘要。
-        reason: String,
-    },
-    /// 播放或加载音频源失败。
-    PlaybackFailed {
-        /// 英文错误原因摘要。
-        reason: String,
-    },
-    /// 音频源数据无效（如空路径或空采样）。
-    InvalidSource {
-        /// 英文错误原因摘要。
-        reason: String,
-    },
+    UnsupportedLoopFormat { format: &'static str },
+    BackendInitFailed { reason: String },
+    PlaybackFailed { reason: String },
+    InvalidSource { reason: String },
 }
 
 impl fmt::Display for AudioError {
@@ -56,18 +37,13 @@ impl fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
-/// 当前活跃后端类型标识（隐藏底层实现细节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AudioBackendKind {
-    /// 纯 CPU 零硬件静默后端（无头 CI 与 `--audio-driver=null`）。
     Null,
-    /// `kira 0.12.x` 真实操作系统音频设备后端（WASAPI / CoreAudio）。
     KiraHardware,
-    /// `kira 0.12.x` 纯 CPU `MockBackend`（无声卡环境下验证真实混音图）。
     KiraMock,
 }
 
-/// 传递给底层后端的单次播放参数包。
 #[derive(Debug, Clone)]
 #[cfg_attr(not(feature = "audio-output"), allow(dead_code))]
 pub(crate) struct BackendPlayParams {
@@ -83,7 +59,6 @@ pub(crate) struct BackendPlayParams {
     pub(crate) suggested_lpf_cutoff_hz: f32,
 }
 
-/// 内部音频服务后端抽象 trait（由 `AudioService` 持有，不泄漏底层 `kira` 类型）。
 pub(crate) trait AudioServiceBackend: Send {
     fn kind(&self) -> AudioBackendKind;
     fn play(&mut self, params: BackendPlayParams) -> Result<(), AudioError>;
@@ -110,7 +85,6 @@ struct NullVoiceRecord {
     suggested_lpf_cutoff_hz: f32,
 }
 
-/// 纯 CPU 无头 `NullServiceBackend`（记录活跃声部状态，零系统音频硬件依赖）。
 #[derive(Debug, Default)]
 pub(crate) struct NullServiceBackend {
     active_voices: BTreeMap<u64, NullVoiceRecord>,
@@ -170,7 +144,6 @@ impl AudioServiceBackend for NullServiceBackend {
     }
 }
 
-/// 根据编译特性与运行时驱动策略构造 `kira 0.12.x` 硬件后端（不可用时返回错误以便上层降级）。
 #[cfg(all(
     feature = "audio-output",
     any(target_os = "windows", target_os = "macos")
@@ -185,7 +158,6 @@ pub(crate) fn try_create_kira_hardware_backend(
     .map(|b| Box::new(b) as Box<dyn AudioServiceBackend>)
 }
 
-/// 在非 Windows/macOS 平台（如 Linux CI）尝试构造硬件后端时返回不可用错误，触发无头降级。
 #[cfg(not(all(
     feature = "audio-output",
     any(target_os = "windows", target_os = "macos")
@@ -198,7 +170,6 @@ pub(crate) fn try_create_kira_hardware_backend(
     })
 }
 
-/// 构造基于 `kira 0.12.x` `MockBackend` 的纯 CPU 真实混音图后端（用于无头验证 `kira` 管线）。
 #[cfg(feature = "audio-output")]
 pub(crate) fn try_create_kira_mock_backend(
     dynamics: &MasterDynamicsConfig,
@@ -210,7 +181,6 @@ pub(crate) fn try_create_kira_mock_backend(
     .map(|b| Box::new(b) as Box<dyn AudioServiceBackend>)
 }
 
-/// 当关闭 `audio-output` Feature 时，`kira` 后端不可用。
 #[cfg(not(feature = "audio-output"))]
 pub(crate) fn try_create_kira_mock_backend(
     _dynamics: &MasterDynamicsConfig,
@@ -242,7 +212,6 @@ mod kira_backend {
     use crate::bus::{AudioBus, MasterDynamicsConfig, linear_gain_to_db};
     use crate::command::{AudioRouting, LoopConfig};
 
-    /// 自定义 `-1.0 dBFS` 硬限幅器构建器，挂载于 `kira` 主总线末级以杜绝削波。
     struct HardLimiterBuilder {
         ceiling: f32,
     }
@@ -260,7 +229,6 @@ mod kira_backend {
         }
     }
 
-    /// 零分配实时硬限幅器效果器。
     struct HardLimiterEffect {
         ceiling: f32,
     }

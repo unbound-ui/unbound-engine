@@ -1,33 +1,22 @@
-//! Bridge from abstract engine input actions to pure semantic `unbound-ui` navigation events.
-//!
-//! Keeps `unbound-engine-ui` strictly decoupled from `unbound-engine-input` (respecting the
-//! L1 zero-cross-dependency architecture invariant) and 100% free of hardware or `gilrs` deps.
-
 use unbound_app::{FocusId, NavAction};
 use unbound_engine_core::{DeterministicHasher, Vec2};
 
 use crate::stack::{UiInputSourceKind, UiScreenStack};
 
-/// Fixed-point scaling factor for deterministic scroll axis quantization (`1.0 == 1000`).
 pub const UI_SCROLL_AXIS_SCALE: f32 = 1000.0;
 
-/// Deterministic fixed-point 2D scroll axis payload (milli-units, NaN/Inf-free).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct UiScrollAxis {
-    /// Horizontal scroll axis in milli-units (+right, -left).
     pub x_milli: i32,
-    /// Vertical scroll axis in milli-units (+down, -up).
     pub y_milli: i32,
 }
 
 impl UiScrollAxis {
-    /// Zero scroll axis constant.
     pub const ZERO: Self = Self {
         x_milli: 0,
         y_milli: 0,
     };
 
-    /// Constructs a scroll axis from floating-point components with deterministic quantization.
     #[must_use]
     pub fn from_f32(x: f32, y: f32) -> Self {
         Self {
@@ -36,7 +25,6 @@ impl UiScrollAxis {
         }
     }
 
-    /// Constructs a scroll axis from a normalized analog stick in `[-1.0, 1.0]` with radial deadzone.
     #[must_use]
     pub fn from_normalized_stick(x: f32, y: f32, deadzone: f32) -> Self {
         let sx = if x.is_finite() {
@@ -63,19 +51,16 @@ impl UiScrollAxis {
         Self::from_f32(sx * factor, sy * factor)
     }
 
-    /// Returns the horizontal scroll value as `f32`.
     #[must_use]
     pub fn x(self) -> f32 {
         self.x_milli as f32 / UI_SCROLL_AXIS_SCALE
     }
 
-    /// Returns the vertical scroll value as `f32`.
     #[must_use]
     pub fn y(self) -> f32 {
         self.y_milli as f32 / UI_SCROLL_AXIS_SCALE
     }
 
-    /// Returns `true` when both axes are zero.
     #[must_use]
     pub const fn is_zero(self) -> bool {
         self.x_milli == 0 && self.y_milli == 0
@@ -93,7 +78,6 @@ fn quantize_milli(v: f32) -> i32 {
     scaled.clamp(-2_000_000_000.0, 2_000_000_000.0) as i32
 }
 
-/// Abstract UI navigation action sampled from the engine input subsystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UiAbstractAction {
     Up,
@@ -113,7 +97,6 @@ pub enum UiAbstractAction {
 }
 
 impl UiAbstractAction {
-    /// Translates this abstract action into its exact `unbound-ui` [`NavAction`].
     #[must_use]
     pub const fn to_nav_action(self) -> NavAction {
         match self {
@@ -135,34 +118,21 @@ impl UiAbstractAction {
     }
 }
 
-/// Pure semantic UI navigation event produced by [`UiNavBridge`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiSemanticNavEvent {
-    /// Discrete semantic navigation action directly compatible with `unbound-ui` [`NavAction`].
     Nav(NavAction),
-    /// Continuous 1D/2D scroll axis (right stick or scroll wheel).
     ScrollAxis(UiScrollAxis),
-    /// Continuous 2D spatial focus movement vector (left stick or 2D pad).
-    Spatial2D {
-        /// Normalized 2D direction vector in UI coordinates (+X right, +Y down).
-        direction: Vec2,
-    },
+    Spatial2D { direction: Vec2 },
 }
 
-/// Per-frame abstract input snapshot fed into [`UiNavBridge`].
 #[derive(Debug, Clone, Default)]
 pub struct UiActionFrame {
-    /// Active input device source for this frame.
     pub source: UiInputSourceKind,
-    /// Discrete actions triggered (edge-pressed) on this frame.
     pub triggered_actions: Vec<UiAbstractAction>,
-    /// Optional normalized 2D navigation stick vector (`[-1, 1]`, +X right, +Y down).
     pub nav_stick: Vec2,
-    /// Optional normalized 2D scroll axis vector (`[-1, 1]`, +X right, +Y down).
     pub scroll_stick: Vec2,
 }
 
-/// Explicit directional neighbor overrides for a 2D spatial focus node.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SpatialFocusNeighbors {
     pub up: Option<FocusId>,
@@ -171,23 +141,16 @@ pub struct SpatialFocusNeighbors {
     pub right: Option<FocusId>,
 }
 
-/// Focusable UI node geometry for deterministic 2D spatial navigation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpatialFocusNode {
-    /// Unique focus target identifier.
     pub id: FocusId,
-    /// Axis-aligned bounding rectangle `[x, y, width, height]` in UI coordinates.
     pub rect: [f32; 4],
-    /// Optional explicit neighbor overrides taking precedence over geometric scoring.
     pub neighbors: SpatialFocusNeighbors,
-    /// 节点是否处于启用状态（禁用节点在方向导航与 Tab 循环中自动跳过）。
     pub enabled: bool,
-    /// 节点是否可见（隐藏节点在方向导航与 Tab 循环中自动跳过）。
     pub visible: bool,
 }
 
 impl SpatialFocusNode {
-    /// Creates a [`SpatialFocusNode`] without explicit neighbor overrides.
     #[must_use]
     pub const fn new(id: FocusId, rect: [f32; 4]) -> Self {
         Self {
@@ -204,46 +167,36 @@ impl SpatialFocusNode {
         }
     }
 
-    /// Attaches explicit neighbor overrides to this node.
     #[must_use]
     pub const fn with_neighbors(mut self, neighbors: SpatialFocusNeighbors) -> Self {
         self.neighbors = neighbors;
         self
     }
 
-    /// 设置节点启用状态。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 设置节点可见状态。
     #[must_use]
     pub const fn with_visible(mut self, visible: bool) -> Self {
         self.visible = visible;
         self
     }
 
-    /// 判断节点是否启用、可见且拥有有限正面积包围盒。
     #[must_use]
     pub fn is_focusable(&self) -> bool {
         self.enabled && self.visible && is_valid_rect(self.rect)
     }
 }
 
-/// Scoring weights and cone threshold for deterministic 2D spatial focus navigation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpatialFocusConfig {
-    /// Minimum cosine similarity between candidate offset and requested direction.
     pub min_direction_cos: f32,
-    /// Penalty weight for perpendicular gap when candidates do not overlap on the cross axis.
     pub cross_gap_weight: f32,
-    /// Penalty weight for perpendicular center-to-center distance.
     pub cross_center_weight: f32,
-    /// Penalty weight for angular deviation from the requested direction.
     pub angle_weight: f32,
-    /// Penalty weight for primary-axis center distance.
     pub primary_center_weight: f32,
 }
 
@@ -259,26 +212,17 @@ impl Default for SpatialFocusConfig {
     }
 }
 
-/// Deterministic 2D spatial focus navigator with explicit neighbor override and tie-breaking.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Spatial2DNavigator {
     pub config: SpatialFocusConfig,
 }
 
 impl Spatial2DNavigator {
-    /// Creates a [`Spatial2DNavigator`] with custom scoring configuration.
     #[must_use]
     pub const fn new(config: SpatialFocusConfig) -> Self {
         Self { config }
     }
 
-    /// Finds the best focus candidate along a continuous 2D direction vector.
-    ///
-    /// Rules (strict total order, independent of input slice ordering):
-    /// 1. Explicit cardinal neighbor overrides apply when the direction closely matches a cardinal axis.
-    /// 2. Only candidates in the forward half-plane with `cos(theta) >= min_direction_cos` qualify.
-    /// 3. Candidates overlapping on the cross axis (tier 0) strictly beat non-overlapping ones (tier 1).
-    /// 4. Within a tier, lower geometric cost wins; ties break deterministically by `FocusId::raw()`.
     #[must_use]
     pub fn find_next_by_vector(
         &self,
@@ -294,7 +238,6 @@ impl Spatial2DNavigator {
             return None;
         }
 
-        // 沿显式四向邻居链查找；若直接邻居被禁用或隐藏，则顺链跳过并带环路保护。
         if let Some(explicit) = resolve_explicit_neighbor_chain(origin, dir, candidates) {
             return Some(explicit);
         }
@@ -464,10 +407,6 @@ fn sanitize_non_neg_weight(v: f32, fallback: f32) -> f32 {
     }
 }
 
-/// Captured PIE snapshot of [`UiNavBridge`] configuration.
-///
-/// Restoring this snapshot unconditionally clears `stick_engaged` so held stick state never
-/// leaks across PIE boundaries.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UiNavBridgeSnapshot {
     pub stick_deadzone: f32,
@@ -475,14 +414,10 @@ pub struct UiNavBridgeSnapshot {
     pub spatial: Spatial2DNavigator,
 }
 
-/// Stateful bridge translating abstract engine input frames into pure semantic UI navigation events.
 #[derive(Debug, Clone)]
 pub struct UiNavBridge {
-    /// Radial deadzone for 2D spatial stick navigation.
     pub stick_deadzone: f32,
-    /// Radial deadzone for continuous scroll stick input.
     pub scroll_deadzone: f32,
-    /// Spatial 2D navigator instance.
     pub spatial: Spatial2DNavigator,
     stick_engaged: bool,
 }
@@ -494,7 +429,6 @@ impl Default for UiNavBridge {
 }
 
 impl UiNavBridge {
-    /// Creates a [`UiNavBridge`] with standard gamepad deadzones.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -505,13 +439,11 @@ impl UiNavBridge {
         }
     }
 
-    /// Returns `true` while the navigation stick is currently latched past `stick_deadzone`.
     #[must_use]
     pub const fn is_stick_engaged(&self) -> bool {
         self.stick_engaged
     }
 
-    /// Captures a deterministic PIE snapshot of the navigation bridge configuration.
     #[must_use]
     pub const fn capture_pie_snapshot(&self) -> UiNavBridgeSnapshot {
         UiNavBridgeSnapshot {
@@ -521,12 +453,10 @@ impl UiNavBridge {
         }
     }
 
-    /// Clears transient stick latch state for PIE enter/exit.
     pub fn reset_pie_state(&mut self) {
         self.stick_engaged = false;
     }
 
-    /// Restores configuration from a PIE snapshot and unconditionally clears stick latch state.
     pub fn restore_pie_snapshot(&mut self, snapshot: &UiNavBridgeSnapshot) {
         self.stick_deadzone = snapshot.stick_deadzone;
         self.scroll_deadzone = snapshot.scroll_deadzone;
@@ -534,7 +464,6 @@ impl UiNavBridge {
         self.stick_engaged = false;
     }
 
-    /// Computes a deterministic 64-bit state hash for headless replay and PIE verification.
     #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -559,8 +488,6 @@ impl UiNavBridge {
         hasher.finish()
     }
 
-    /// Translates an abstract [`UiActionFrame`] into semantic [`UiSemanticNavEvent`] values
-    /// and synchronizes the active [`UiInputSourceKind`] on `stack`.
     pub fn translate_frame(
         &mut self,
         frame: &UiActionFrame,
@@ -617,11 +544,6 @@ impl UiNavBridge {
         events
     }
 
-    /// Applies a [`UiSemanticNavEvent::Spatial2D`] vector to `stack` using `nodes`,
-    /// strictly honoring the active `FocusTrap` scope.
-    ///
-    /// 若当前焦点已失效、缺失或对应节点已被禁用/隐藏，则自动在栈顶 `FocusTrap` 内恢复至可用焦点；
-    /// 候选集合严格裁剪到栈顶 `FocusTrap` 作用域，防止下层背景节点截胡或阻断模态框内导航。
     pub fn apply_spatial_2d(
         &self,
         direction: Vec2,
@@ -658,9 +580,6 @@ impl UiNavBridge {
         }
     }
 
-    /// 将离散语义导航事件（D-pad 方向、Tab / Shift+Tab、Home / End）作用于 `stack`。
-    ///
-    /// 严格遵守栈顶 `FocusTrap` 边界、自动跳过禁用/隐藏节点并在焦点 ID 失效时自动恢复。
     pub fn apply_nav_action(
         &self,
         action: NavAction,
@@ -716,7 +635,6 @@ impl UiNavBridge {
         }
     }
 
-    /// 分发单条 [`UiSemanticNavEvent`] 到 `stack` 并返回更新后的焦点 ID。
     pub fn apply_semantic_event(
         &self,
         event: UiSemanticNavEvent,

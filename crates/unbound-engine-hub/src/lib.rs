@@ -1,7 +1,3 @@
-//! `unbound-engine-hub`: CLI-first developer tooling for asset validation,
-//! deterministic offline `.ubpk` cooking, `.replay` inspection, slice indexing,
-//! project scaffolding, and workspace/project preflight diagnostics.
-
 mod bundle;
 mod doctor;
 mod json;
@@ -42,119 +38,70 @@ pub use crate::scaffold::{
     sanitize_project_name, scaffold_project,
 };
 
-/// Stable JSON schema version for machine-readable `replay-inspect` reports.
 pub const REPLAY_INSPECT_JSON_SCHEMA_VERSION: u64 = 1;
-/// Maximum number of CLI arguments accepted by [`run_hub_args`].
 pub const MAX_CLI_ARGS: usize = 64;
-/// Maximum byte length of a single CLI argument accepted by [`run_hub_args`].
 pub const MAX_CLI_ARG_BYTES: usize = 4096;
 
-/// Standardized exit code for successful CLI execution.
 pub const EXIT_OK: u8 = 0;
-/// Standardized exit code for invalid CLI arguments or unknown flags/subcommands.
 pub const EXIT_INVALID_ARGS: u8 = 2;
-/// Standardized exit code for filesystem I/O failures.
 pub const EXIT_IO: u8 = 3;
-/// Standardized exit code for asset validation or cook failures.
 pub const EXIT_VALIDATION_FAILED: u8 = 4;
-/// Standardized exit code for `doctor` / `preflight` diagnostic failures.
 pub const EXIT_DOCTOR_FAILED: u8 = 5;
-/// Standardized exit code for `scaffold` / `init` precondition or self-check failures.
 pub const EXIT_SCAFFOLD_FAILED: u8 = 6;
-/// Standardized exit code for `.replay` decoding or integrity verification failures.
 pub const EXIT_REPLAY_FAILED: u8 = 7;
-/// Standardized exit code when `replay-diff` detects hash or timeline divergence.
 pub const EXIT_REPLAY_DIVERGED: u8 = 8;
-/// Standardized exit code for `.ubpk` bundle integrity, format, or checksum verification failures.
 pub const EXIT_BUNDLE_FAILED: u8 = 9;
-/// Standardized exit code when `bundle-diff --fail-on-changes` detects manifest changes.
 pub const EXIT_BUNDLE_CHANGED: u8 = 10;
 
-/// Marker type for the `unbound-engine-hub` CLI facade.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
 
-/// Structured error returned by `unbound-engine-hub` CLI commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubError {
-    /// Missing subcommand, unknown flag, or malformed CLI arguments.
     InvalidArguments(String),
-    /// Filesystem I/O failure while reading or writing a CLI target path.
     Io {
-        /// Path that failed to open or read.
         path: String,
-        /// Underlying OS error description.
         message: String,
     },
-    /// Asset validation or strict cook failed with one or more diagnostic issues.
     ValidationFailed {
-        /// Structured validation issues collected from the asset directory.
         issues: Vec<ValidationIssue>,
-        /// Pre-formatted diagnostic report (plain text or JSON).
         report: String,
     },
-    /// Workspace or project preflight check failed due to missing or invalid entries.
     DoctorFailed {
-        /// Pre-formatted diagnostic report (plain text or JSON).
         report: String,
-        /// Deterministically ordered list of missing or invalid root-relative paths.
         missing_paths: Vec<String>,
     },
-    /// Project scaffold generation failed a precondition guardrail or post-generation self-check.
     ScaffoldFailed {
-        /// Stable uppercase failure code (`INVALID_TARGET_PATH`, `TARGET_NOT_EMPTY`, etc.).
         code: &'static str,
-        /// Pre-formatted diagnostic report (plain text or JSON).
         report: String,
     },
-    /// General asset pipeline error returned by `unbound-engine-assets`.
     Asset(AssetError),
-    /// Replay decoding or integrity verification error returned by `unbound-engine-input`.
     Replay(InputError),
-    /// Deterministic hash log parsing error while loading a `replay-diff` input.
     ReplayLogInvalid {
-        /// Path of the malformed hash log.
         path: String,
-        /// Deterministic parse error description.
         message: String,
     },
-    /// Structured replay inspection or diff failure (I/O, corrupt header, truncated file,
-    /// empty directory, or limit violation) with pre-formatted JSON or plain-text report.
     ReplayFailed {
-        /// Stable uppercase failure code (`IO_ERROR`, `INVALID_REPLAY_HEADER`, `TRUNCATED_REPLAY`, etc.).
         code: &'static str,
-        /// Pre-formatted diagnostic report (plain text or JSON).
         report: String,
-        /// Whether this failure originated from a filesystem I/O error (`EXIT_IO`).
         is_io: bool,
     },
-    /// `replay-diff` detected a divergence between two valid replays or hash logs.
     ReplayDiverged {
-        /// Pre-formatted diff report (plain text or JSON).
         report: String,
-        /// Earliest divergent tick observed, if any.
         first_divergent_tick: Option<u64>,
     },
-    /// `.ubpk` bundle verification or diff failed due to I/O, corruption, or version mismatch.
     BundleFailed {
-        /// Stable uppercase failure code (`IO_ERROR`, `INVALID_MAGIC`, `CHECKSUM_MISMATCH`, etc.).
         code: &'static str,
-        /// Pre-formatted diagnostic report (plain text or JSON).
         report: String,
-        /// Whether this failure originated from a filesystem I/O error (`EXIT_IO`).
         is_io: bool,
     },
-    /// `bundle-diff --fail-on-changes` detected added, removed, or modified asset entries.
     BundleChanged {
-        /// Pre-formatted diff report (plain text or JSON).
         report: String,
-        /// Total number of added, removed, and modified asset entries.
         changed_count: usize,
     },
 }
 
 impl HubError {
-    /// Returns the standardized non-zero process exit code associated with this error variant.
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
@@ -217,8 +164,6 @@ impl From<InputError> for HubError {
     }
 }
 
-/// Executes a `unbound-engine-hub` subcommand from an iterator of CLI arguments
-/// (excluding the executable name `argv[0]`).
 pub fn run_hub_args<I, S>(args: I) -> Result<String, HubError>
 where
     I: IntoIterator<Item = S>,
@@ -266,7 +211,6 @@ where
     }
 }
 
-/// Returns concise CLI usage documentation for `unbound-engine-hub`.
 #[must_use]
 pub fn usage_text() -> String {
     [

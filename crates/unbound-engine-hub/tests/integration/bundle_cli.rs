@@ -1,6 +1,3 @@
-//! End-to-end CLI integration tests for `.ubpk` offline bundle integrity verification
-//! (`bundle-verify`) and cross-revision manifest diffing (`bundle-diff`).
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,8 +24,6 @@ fn minimal_glb_bytes() -> Vec<u8> {
     bytes
 }
 
-/// Standard IEEE 802.3 CRC32 (identical to `crc32fast::hash`) for constructing
-/// forged-CRC32 / BLAKE3-tampering test fixtures without adding extra crate dependencies.
 fn ieee_crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xffff_ffff_u32;
     for &byte in bytes {
@@ -104,11 +99,6 @@ fn cook_revision_pair(root: &Path) -> (PathBuf, PathBuf) {
     let v1_path = root.join("dist/v1.ubpk");
     cook_directory(&src_dir, &v1_path, CookOptions::default()).expect("cook v1 bundle");
 
-    // Transition to v2:
-    // - Unchanged: textures/albedo.png, scenes/main.scene.ron
-    // - Modified:  config/balance.ron
-    // - Removed:   audio/hit.wav
-    // - Added:     meshes/boss.glb
     fs::write(
         src_dir.join("config/balance.ron"),
         b"(speed: 14, stamina: 150, dash: true)",
@@ -131,12 +121,10 @@ fn bundle_verify_succeeds_and_json_output_is_byte_deterministic() {
     let (v1_path, _) = cook_revision_pair(dir.path());
     let v1_str = v1_path.to_string_lossy().into_owned();
 
-    // Library API sanity check.
     let lib_report = verify_bundle_path(&v1_path).expect("verify_bundle_path should succeed");
     assert_eq!(lib_report.report.version, COOK_PACK_VERSION);
     assert_eq!(lib_report.report.asset_count, 4);
 
-    // Plain-text CLI check.
     let plain_out = Command::new(hub_bin())
         .args(["bundle-verify", &v1_str])
         .output()
@@ -147,7 +135,6 @@ fn bundle_verify_succeeds_and_json_output_is_byte_deterministic() {
     assert!(plain_stdout.contains("assets: 4"));
     assert!(plain_stdout.contains("textures/albedo.png"));
 
-    // Double-run `--json` must be byte-for-byte identical.
     let json_1 = Command::new(hub_bin())
         .args(["bundle-verify", &v1_str, "--json"])
         .output()
@@ -214,7 +201,6 @@ fn bundle_verify_detects_all_corruption_modes_and_missing_files_deterministicall
     let valid = fs::read(&v1_path).expect("read valid bundle");
     let lib_report = verify_bundle_path(&v1_path).expect("verify baseline");
 
-    // 1. Missing file -> EXIT_IO (3) with deterministic JSON diagnostics.
     let missing_path = dir.path().join("does_not_exist.ubpk");
     let missing_str = missing_path.to_string_lossy().into_owned();
     let miss_1 = Command::new(hub_bin())
@@ -240,31 +226,24 @@ fn bundle_verify_detects_all_corruption_modes_and_missing_files_deterministicall
         u64::from(EXIT_IO)
     );
 
-    // 2. Corrupt magic header.
     let mut bad_magic = valid.clone();
     bad_magic[0..4].copy_from_slice(b"NOPE");
 
-    // 3. Unsupported archive header version.
     let mut bad_header_version = valid.clone();
     bad_header_version[4..8].copy_from_slice(&99_u32.to_le_bytes());
 
-    // 4. Unsupported manifest internal version.
     let bad_manifest_version =
         rewrite_ubpk_manifest(&valid, |m| m.replacen("version:1", "version:7", 1));
 
-    // 5. Truncated bundle.
     let truncated = valid[..valid.len() - 4].to_vec();
 
-    // 6. Trailing unreferenced garbage bytes.
     let mut trailing = valid.clone();
     trailing.extend_from_slice(b"TRAILING");
 
-    // 7. Payload CRC32 tampering.
     let mut crc_tampered = valid.clone();
     let last_idx = crc_tampered.len() - 1;
     crc_tampered[last_idx] ^= 0xff;
 
-    // 8. Payload tampered with forged matching CRC32 -> caught by BLAKE3!
     let manifest_len = u64::from_le_bytes([
         valid[8], valid[9], valid[10], valid[11], valid[12], valid[13], valid[14], valid[15],
     ]) as usize;
@@ -340,7 +319,6 @@ fn bundle_verify_detects_all_corruption_modes_and_missing_files_deterministicall
         );
     }
 
-    // Invalid CLI args -> EXIT_INVALID_ARGS (2).
     let args_out = Command::new(hub_bin())
         .args(["bundle-verify"])
         .output()
@@ -355,7 +333,6 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
     let v1_str = v1_path.to_string_lossy().into_owned();
     let v2_str = v2_path.to_string_lossy().into_owned();
 
-    // Library API sanity check.
     let lib_diff = diff_bundle_paths(&v1_path, &v2_path, true).expect("diff_bundle_paths");
     assert!(lib_diff.has_changes());
     assert_eq!(lib_diff.exit_code(), EXIT_BUNDLE_CHANGED);
@@ -364,7 +341,6 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
     assert_eq!(lib_diff.diff.modified.len(), 1);
     assert_eq!(lib_diff.diff.unchanged.len(), 2);
 
-    // 1. Self-diff with `--fail-on-changes` must succeed with EXIT_OK (0).
     let self_out = Command::new(hub_bin())
         .args([
             "bundle-diff",
@@ -395,7 +371,6 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
         4
     );
 
-    // 2. Cross-revision diff WITHOUT `--fail-on-changes` -> EXIT_OK (0), byte-deterministic JSON.
     let diff_1 = Command::new(hub_bin())
         .args(["bundle-diff", &v1_str, &v2_str, "--json"])
         .output()
@@ -489,7 +464,6 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
         vec!["scenes/main.scene.ron", "textures/albedo.png"]
     );
 
-    // 3. Cross-revision diff WITH `--fail-on-changes` -> EXIT_BUNDLE_CHANGED (10), byte-deterministic JSON.
     let fail_1 = Command::new(hub_bin())
         .args([
             "bundle-diff",
@@ -529,7 +503,6 @@ fn bundle_diff_classifies_changes_enforces_fail_on_changes_and_is_byte_determini
         u64::from(EXIT_BUNDLE_CHANGED)
     );
 
-    // Plain-text output check.
     let plain_out = Command::new(hub_bin())
         .args(["bundle-diff", &v1_str, &v2_str])
         .output()
@@ -548,7 +521,6 @@ fn bundle_diff_rejects_missing_corrupt_and_incompatible_version_bundles() {
     let v1_str = v1_path.to_string_lossy().into_owned();
     let v2_bytes = fs::read(&v2_path).expect("read v2 bytes");
 
-    // 1. Missing new file -> EXIT_IO (3).
     let missing_path = dir.path().join("missing.ubpk");
     let out_missing = Command::new(hub_bin())
         .args([
@@ -568,7 +540,6 @@ fn bundle_diff_rejects_missing_corrupt_and_incompatible_version_bundles() {
     );
     assert_eq!(miss_map.get("operand").expect("operand").as_str(), "new");
 
-    // 2. Incompatible archive version -> EXIT_BUNDLE_FAILED (9) with UNSUPPORTED_VERSION.
     let mut bad_ver = v2_bytes.clone();
     bad_ver[4..8].copy_from_slice(&42_u32.to_le_bytes());
     let bad_ver_path = dir.path().join("v42.ubpk");
@@ -591,7 +562,6 @@ fn bundle_diff_rejects_missing_corrupt_and_incompatible_version_bundles() {
     );
     assert_eq!(ver_map.get("operand").expect("operand").as_str(), "new");
 
-    // 3. Corrupt bundle with trailing bytes on old operand -> EXIT_BUNDLE_FAILED (9).
     let mut trailing_old = fs::read(&v1_path).expect("read v1 bytes");
     trailing_old.push(0xde);
     let trailing_path = dir.path().join("trailing_v1.ubpk");
@@ -621,7 +591,6 @@ fn bundle_diff_rejects_missing_corrupt_and_incompatible_version_bundles() {
     );
     assert_eq!(tr_map.get("operand").expect("operand").as_str(), "old");
 
-    // 4. Invalid CLI args -> EXIT_INVALID_ARGS (2).
     let out_args = Command::new(hub_bin())
         .args(["bundle-diff", &v1_str])
         .output()

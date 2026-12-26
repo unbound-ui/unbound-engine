@@ -1,6 +1,3 @@
-//! Deterministic `.ubpk` asset bundle integrity verification (`bundle-verify`)
-//! and cross-revision manifest diffing (`bundle-diff`) for `unbound-engine-hub`.
-
 use std::fs;
 use std::path::Path;
 
@@ -13,23 +10,17 @@ use crate::doctor::normalize_display_path;
 use crate::json::JsonValue;
 use crate::{EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_IO, EXIT_OK, HubError, encode_hex};
 
-/// Stable JSON schema version for machine-readable `bundle-verify` reports.
 pub const BUNDLE_VERIFY_JSON_SCHEMA_VERSION: u64 = 1;
 
-/// Stable JSON schema version for machine-readable `bundle-diff` reports.
 pub const BUNDLE_DIFF_JSON_SCHEMA_VERSION: u64 = 1;
 
-/// Structured outcome of `bundle-verify` for a single `.ubpk` archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleVerifyReport {
-    /// Normalized display path of the verified `.ubpk` bundle.
     pub file: String,
-    /// Underlying offline verification report from `unbound-engine-assets`.
     pub report: UbpkVerificationReport,
 }
 
 impl BundleVerifyReport {
-    /// Renders this report as deterministic human-readable plain text.
     #[must_use]
     pub fn to_plain_text(&self) -> String {
         let archive_hex = encode_hex(&self.report.archive_blake3);
@@ -48,7 +39,6 @@ impl BundleVerifyReport {
         lines.join("\n")
     }
 
-    /// Renders this report as byte-deterministic RFC 8259 JSON.
     #[must_use]
     pub fn to_json_string(&self) -> String {
         let entries_json = self
@@ -82,27 +72,20 @@ impl BundleVerifyReport {
     }
 }
 
-/// Structured outcome of `bundle-diff` comparing two `.ubpk` archives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleDiffReport {
-    /// Normalized display path of the baseline (older) `.ubpk` bundle.
     pub old_file: String,
-    /// Normalized display path of the target (newer) `.ubpk` bundle.
     pub new_file: String,
-    /// Whether `--fail-on-changes` was requested by the caller.
     pub fail_on_changes: bool,
-    /// Underlying deterministic manifest diff from `unbound-engine-assets`.
     pub diff: UbpkManifestDiff,
 }
 
 impl BundleDiffReport {
-    /// Returns `true` when at least one asset was added, removed, or modified.
     #[must_use]
     pub fn has_changes(&self) -> bool {
         !self.diff.is_empty()
     }
 
-    /// Returns the process exit code implied by this diff report and `fail_on_changes`.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         if self.fail_on_changes && self.has_changes() {
@@ -112,7 +95,6 @@ impl BundleDiffReport {
         }
     }
 
-    /// Renders this report as deterministic human-readable plain text.
     #[must_use]
     pub fn to_plain_text(&self) -> String {
         let status = if self.fail_on_changes && self.has_changes() {
@@ -171,7 +153,6 @@ impl BundleDiffReport {
         lines.join("\n")
     }
 
-    /// Renders this report as byte-deterministic RFC 8259 JSON.
     #[must_use]
     pub fn to_json_string(&self) -> String {
         let exit_code = self.exit_code();
@@ -254,7 +235,6 @@ impl BundleDiffReport {
     }
 }
 
-/// Verifies a `.ubpk` bundle file on disk and returns a structured [`BundleVerifyReport`].
 pub fn verify_bundle_path(path: &Path) -> Result<BundleVerifyReport, AssetError> {
     let display = normalize_display_path(path);
     let bytes = fs::read(path).map_err(|err| AssetError::io(&display, &err))?;
@@ -265,7 +245,6 @@ pub fn verify_bundle_path(path: &Path) -> Result<BundleVerifyReport, AssetError>
     })
 }
 
-/// Verifies and diffs two `.ubpk` bundle files on disk.
 pub fn diff_bundle_paths(
     old_path: &Path,
     new_path: &Path,
@@ -291,7 +270,6 @@ pub fn diff_bundle_paths(
     })
 }
 
-/// Executes the `bundle-verify` CLI subcommand.
 pub(crate) fn run_bundle_verify(args: &[String]) -> Result<String, HubError> {
     let mut bundle_path: Option<&str> = None;
     let mut json_output = false;
@@ -347,7 +325,6 @@ pub(crate) fn run_bundle_verify(args: &[String]) -> Result<String, HubError> {
     }
 }
 
-/// Executes the `bundle-diff` CLI subcommand.
 pub(crate) fn run_bundle_diff(args: &[String]) -> Result<String, HubError> {
     let mut positional: Vec<&str> = Vec::new();
     let mut json_output = false;

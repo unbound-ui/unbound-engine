@@ -1,5 +1,3 @@
-//! CLI binary entry point for `unbound-engine-hub`.
-
 use std::process::ExitCode;
 
 use unbound_engine_hub::{EXIT_INVALID_ARGS, HubError};

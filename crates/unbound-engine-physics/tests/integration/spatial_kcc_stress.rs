@@ -1,5 +1,3 @@
-//! `unbound-engine-physics` 确定性空间查询、KCC 极端边界、大群压测与 PIE 全量回滚集成测试。
-
 use glam::{Quat, Vec3};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use unbound_engine_core::{DirtySet, EngineApp, Entity, PieParticipant, Transform, World};
@@ -30,7 +28,6 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
     let mut dirty = DirtySet::new();
     let mut physics = PhysicsWorld::default();
 
-    // 同一距离（前表面均位于 z = -3.0）但不同 Entity ID 的两个 PROP 方块，验证同距按 entity_id 决胜。
     let prop_tie_a = world.spawn((
         Transform::from_xyz(-0.35, 1.0, -3.5),
         RigidBody::fixed(),
@@ -43,21 +40,18 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
         Collider::cuboid(0.3, 0.5, 0.5)
             .with_collision_groups(CollisionGroups::new(LAYER_PROP, u32::MAX)),
     ));
-    // 更远的地形墙体（前表面位于 z = -6.0）。
     let terrain_wall = world.spawn((
         Transform::from_xyz(0.0, 1.0, -6.5),
         RigidBody::fixed(),
         Collider::cuboid(4.0, 2.0, 0.5)
             .with_collision_groups(CollisionGroups::new(LAYER_TERRAIN, u32::MAX)),
     ));
-    // 位于中间的触发器层（前表面位于 z = -1.75）。
     let sensor_box = world.spawn((
         Transform::from_xyz(0.0, 1.0, -2.0),
         Collider::cuboid(1.5, 1.0, 0.25)
             .with_sensor(true)
             .with_collision_groups(CollisionGroups::new(LAYER_SENSOR, u32::MAX)),
     ));
-    // 水平地面（顶面 y = 0.0）与 65° 陡坡，用于地面/墙面法线探测。
     let floor = world.spawn((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody::fixed(),
@@ -78,7 +72,6 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
     physics.sync_from_ecs(&mut world, &mut dirty);
     let _ = physics.step(1.0 / 60.0);
 
-    // 1. 球体 / 胶囊体 / AABB Overlap：验证严格按 (distance.to_bits(), entity_id) 升序与层级掩码过滤。
     let sphere_hits = physics.overlap_sphere(
         Vec3::new(0.0, 1.0, -2.5),
         1.5,
@@ -125,7 +118,6 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
         );
     }
 
-    // 2. 球体 / 胶囊体 / AABB Sweep：验证全命中排序、同距确定性决胜与层级掩码隔离。
     let sweep_all = physics.sweep_sphere_all(
         Vec3::new(0.0, 1.0, 0.0),
         0.5,
@@ -183,7 +175,6 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
     assert_eq!(aabb_sweep[1].entity, max_tie);
     assert_eq!(aabb_sweep[2].entity, terrain_wall);
 
-    // 3. 地面/墙面法线探测。
     let ground_hit = physics
         .probe_ground(
             Vec3::new(0.0, 1.5, 0.0),
@@ -198,7 +189,6 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
     assert!(ground_hit.normal.y > 0.99);
     assert!(ground_hit.slope_angle_radians < 0.05);
 
-    // 65° 陡坡不应被 45° 地面探测接受。
     let steep_probe = physics.probe_ground(
         Vec3::new(10.0, 3.0, 0.0),
         0.15,
@@ -229,7 +219,6 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
     assert!(wall_hit.normal.z > 0.99);
     assert!((wall_hit.slope_angle_radians - std::f32::consts::FRAC_PI_2).abs() < 0.05);
 
-    // 向下探测平地不应被墙面探测误判。
     assert!(
         physics
             .probe_wall(
@@ -244,7 +233,6 @@ fn spatial_queries_overlap_sweep_layer_mask_and_deterministic_ordering() {
             .is_none()
     );
 
-    // 4. 非有限输入与倒置 AABB 零 panic 守卫。
     assert!(
         physics
             .overlap_sphere(Vec3::NAN, 1.0, &QueryFilterConfig::default())
@@ -327,13 +315,11 @@ fn kcc_low_ceiling_bonk_zeroes_vertical_velocity_without_sticking() {
     let mut dirty = DirtySet::new();
     let mut physics = PhysicsWorld::default();
 
-    // 地面顶面 y = 0.0。
     world.spawn((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(10.0, 0.5, 10.0),
     ));
-    // 低矮天花板：底面位于 y = 2.15（角色胶囊总高 1.80，站立中心 y = 0.92，头顶距天花板仅 0.33m）。
     world.spawn((
         Transform::from_xyz(0.0, 2.65, 0.0),
         RigidBody::fixed(),
@@ -346,7 +332,6 @@ fn kcc_low_ceiling_bonk_zeroes_vertical_velocity_without_sticking() {
     physics.sync_from_ecs(&mut world, &mut dirty);
     let _ = physics.step(dt);
 
-    // 模拟带高初速起跳撞向低矮天花板。
     state.vertical_velocity = 10.0;
     let gravity = -24.0_f32;
     let mut bonk_tick: Option<usize> = None;
@@ -384,7 +369,6 @@ fn kcc_low_ceiling_bonk_zeroes_vertical_velocity_without_sticking() {
             );
         }
 
-        // 重力积分推进下一 Tick。
         state.vertical_velocity += gravity * dt;
     }
 
@@ -409,14 +393,12 @@ fn kcc_steep_slope_and_stair_junction_prevents_vertical_jitter() {
     let mut app = EngineApp::new();
     app.add_plugin(PhysicsPlugin::default());
 
-    // 基础平地 y = 0.0。
     app.world_mut().spawn((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody::fixed(),
         Collider::cuboid(30.0, 0.5, 10.0),
     ));
 
-    // 在 x = 2.0 处布置 0.25m 台阶，紧邻 68° 极陡坡。
     app.world_mut().spawn((
         Transform::from_xyz(2.2, 0.125, 0.0),
         RigidBody::fixed(),
@@ -524,7 +506,6 @@ fn non_finite_inputs_across_world_and_kcc_never_panic_or_poison_state() {
             angular_impulse: Vec3::NAN,
         },
     ));
-    // 非有限 TriMesh 碰撞体应被安全跳过而非 panic。
     let _bad_mesh = world.spawn((
         Transform::IDENTITY,
         RigidBody::fixed(),
@@ -602,7 +583,6 @@ fn stress_500_plus_bodies_and_multi_kcc_dual_run_bit_exact_hash() {
         let mut app = EngineApp::new();
         app.add_plugin(PhysicsPlugin::default());
 
-        // 1. 静态竞技场地面 + 4 面围墙 + 24 个静态障碍柱（共 29 个静态刚体）。
         app.world_mut().spawn((
             Transform::from_xyz(0.0, -0.5, 0.0),
             RigidBody::fixed(),
@@ -633,7 +613,6 @@ fn stress_500_plus_bodies_and_multi_kcc_dual_run_bit_exact_hash() {
             ));
         }
 
-        // 2. 480 个动态刚体（20x24 确定性网格分布，混合盒体/球体/胶囊体与初速度）。
         let mut sample_dynamic = Vec::new();
         for idx in 0..480_u32 {
             let gx = (idx % 20) as f32;
@@ -660,7 +639,6 @@ fn stress_500_plus_bodies_and_multi_kcc_dual_run_bit_exact_hash() {
             }
         }
 
-        // 3. 16 个并发步进的 KCC 角色（总刚体数 = 29 + 480 + 16 = 525 >= 500）。
         let mut kcc_entities = Vec::with_capacity(16);
         for i in 0..16_u32 {
             let x = -28.0 + (i as f32) * 3.8;
@@ -671,7 +649,6 @@ fn stress_500_plus_bodies_and_multi_kcc_dual_run_bit_exact_hash() {
 
         app.initialize();
 
-        // 推进 30 个确定性固定步长，期间并发驱动 16 个 KCC 角色移动与跳跃。
         for tick in 0..30_u32 {
             for (i, &kcc) in kcc_entities.iter().enumerate() {
                 if let Ok(mut input) = app.world_mut().get_mut::<KccInput>(kcc) {
@@ -819,7 +796,6 @@ fn pie_participant_normal_and_panic_exit_full_rollback_zero_residue() {
     let baseline_ball = physics.body_transform(ball).expect("ball must exist");
     let baseline_kcc = physics.body_transform(kcc).expect("kcc must exist");
 
-    // 独立克隆作为后续确定性演进参考基线。
     let mut reference = physics
         .clone_for_pie()
         .expect("reference clone must succeed");
@@ -828,7 +804,6 @@ fn pie_participant_normal_and_panic_exit_full_rollback_zero_residue() {
     }
     let expected_post_hash = reference.state_hash().expect("reference hash");
 
-    // 路径 1：正常进入 PIE -> 剧烈修改状态 -> 退出重置并全量还原。
     {
         let participant: &mut dyn PieParticipant = &mut physics;
         assert_eq!(participant.participant_name(), "physics");
@@ -889,7 +864,6 @@ fn pie_participant_normal_and_panic_exit_full_rollback_zero_residue() {
     assert_eq!(physics.body_transform(ball), Some(baseline_ball));
     assert_eq!(physics.body_transform(kcc), Some(baseline_kcc));
 
-    // 路径 2：PIE 运行中发生 panic 异常退出 -> catch_unwind 兜底执行全量回滚零残留。
     {
         let participant: &mut dyn PieParticipant = &mut physics;
         participant.capture_pie_snapshot();
@@ -919,7 +893,6 @@ fn pie_participant_normal_and_panic_exit_full_rollback_zero_residue() {
     assert_eq!(physics.collider_count(), baseline_colliders);
     assert_eq!(physics.step_count(), baseline_steps);
 
-    // 验证异常回滚后继续步进 20 步与干净基线逐比特一致。
     for _ in 0..20 {
         let _ = physics.step(dt);
     }

@@ -1,11 +1,3 @@
-//! `unbound-engine` L3 门面全链路纯 CPU 无头集成测试套件。
-//!
-//! 覆盖三大核心验证：
-//! 1. 跨子系统全链路无头联调（Input -> Physics KCC -> Animation Root Motion / BoneSocket ->
-//!    Physics SphereCast -> Render SpringArm -> Nav FlowField -> Audio -> UI 3D 挂点投影）；
-//! 2. 全 9 类隐式状态 3 轮正常 PIE 进出 + 1 轮 `catch_unwind` panic 回滚零泄漏回归；
-//! 3. `.replay` 录制 + 双跑 `LayeredWorldHash` 位精确一致 + 单 tick 物理扰动二分定位 `DivergenceReport`。
-
 use std::collections::BTreeMap;
 
 use unbound_engine::animation::{
@@ -151,21 +143,18 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
     let (input_runtime, move_forward, _jump, _ctx_id) = build_gameplay_input_runtime();
     app.insert_resource(input_runtime);
 
-    // 1. 构建全整数导航流场并注入资源容器。
     let mut flow_grid = FlowFieldGrid::new(16, 16, Vec2::new(-8.0, -8.0), 1.0)
         .expect("valid 16x16 flow field grid");
     flow_grid.set_goals(&[GridCoord::new(12, 12)]);
     assert!(flow_grid.rebuild_if_needed(0));
     app.insert_resource(flow_grid);
 
-    // 2. 生成静态地面、相机遮挡后墙与带 KCC + 骨骼动画 + UI 3D 挂点的角色实体。
     let _floor = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, -0.5, 0.0)),
         RigidBody::fixed(),
         Collider::cuboid(25.0, 0.5, 25.0),
     ));
 
-    // 后墙位于 z = -2.2 处，用于在弹簧臂向 -Z 伸展 5m 时触发 SphereCast 瞬间拉近。
     let _rear_wall = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, 1.5, -2.2)),
         RigidBody::fixed(),
@@ -184,7 +173,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
         WorldAnchor3D::new(1001, Vec3::new(0.0, 2.0, 0.0)),
     ));
 
-    // 3. 推入前进按键并在 20 个固定步中打通 Input -> Animation Root Motion -> Physics KCC -> Audio -> Nav。
     if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
         input.push_raw(RawInputEvent::Key {
             code: KeyCode::KeyW,
@@ -193,7 +181,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
     }
 
     for step in 0..20_u64 {
-        // 读取上一帧动画提取的 Root Motion 与当前输入状态，共同合成 KCC 期望位移。
         let root_motion_delta = app
             .world_mut()
             .get_mut::<AnimatedSkeleton>(hero)
@@ -216,7 +203,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
             kcc_in.jump_pressed = false;
         }
 
-        // 在第 5 Tick 发射 3D 空间音效命令，由 Stage::Update 自动路由至 AudioService。
         if step == 5 {
             let req = AudioPlayRequest::procedural(
                 "hero_step",
@@ -236,7 +222,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
         app.step_fixed_ticks(1);
     }
 
-    // 4. 验证 KCC 位移、Root Motion 推进与 BoneSocket 世界坐标零滞后同步。
     let hero_pos = app
         .world()
         .get::<Transform>(hero)
@@ -265,7 +250,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
         "expected weapon_socket world position to follow hero, hero={hero_pos:?}, socket={socket_pos:?}"
     );
 
-    // 5. 验证 L3 PhysicsCameraObstacleAdapter 桥接 SphereCast -> Render SpringArm。
     let mut spring_arm = SpringArmState::new(SpringArmConfig {
         desired_arm_len: 5.0,
         min_arm_len: 0.6,
@@ -280,7 +264,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
             .get::<PhysicsWorld>()
             .expect("PhysicsWorld registered");
         let adapter = PhysicsCameraObstacleAdapter::new(physics, Some(hero));
-        // 向 -Z（朝向位于 z = -2.2 的静态后墙）探测，期望命中后墙并瞬间拉近臂长。
         let direct_hit = adapter.sphere_cast(camera_anchor, Vec3::NEG_Z, 5.0, 0.2);
         assert!(
             direct_hit.is_some(),
@@ -308,7 +291,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
         cam_pos
     };
 
-    // 6. 验证 Nav FlowField 方向采样有效。
     let flow_vec = app
         .resources()
         .get::<FlowFieldGrid>()
@@ -319,7 +301,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
         "expected non-zero flow field vector toward goal, got {flow_vec:?}"
     );
 
-    // 7. 验证 AudioService 无头消费并记录遥测。
     let audio = app
         .resources()
         .get::<AudioService>()
@@ -329,7 +310,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
         "expected audio service to play queued spatial SFX"
     );
 
-    // 8. 验证 Render 相机矩阵同步至 UI 3D 挂点投影。
     let cam_target = hero_pos + Vec3::new(0.0, 1.0, 0.0);
     let cam_pos = occluded_cam_pos + Vec3::new(0.0, 0.8, 0.0);
     {
@@ -349,7 +329,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
             },
         );
     }
-    // 推进一帧触发 Stage::RenderExtract 自动提取 3D 挂点。
     app.step_fixed_ticks(1);
     let ui = app
         .resources()
@@ -367,7 +346,6 @@ fn cross_subsystem_headless_pipeline_end_to_end() {
         "projected screen position must be finite"
     );
 
-    // 9. 验证 6 子层 LayeredWorldHash 实时聚合有效。
     let layered = compute_layered_world_hash(&app);
     assert!(layered.verify_world_hash());
     assert_ne!(layered.ecs_hash, [0; 32]);
@@ -391,7 +369,6 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
         },
     ));
 
-    // 建立编辑态 Undo 栈基线（PIE 期间严禁污染 Undo 栈）。
     let mut undo_manager = SceneUndoManager::new();
     undo_manager
         .apply_and_record(
@@ -417,7 +394,6 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
         .undo_len();
     assert_eq!(baseline_undo_len, 1);
 
-    // 装配全部 9 类隐式状态 PIE 参与者并设置确定性编辑态基线。
     let mut pie_parts = EnginePieParticipants::new_headless(0xA11C_E001);
     let flow = FlowFieldGrid::new(8, 8, Vec2::ZERO, 1.0).expect("valid flow grid");
     pie_parts.nav = unbound_engine::NavPieParticipant::new(0.4).with_flow_field(flow);
@@ -438,12 +414,10 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
 
     let mut session = PieSession::new();
 
-    // 辅助闭包：在试玩期间同时重度污染全部 9 类子系统状态。
     let dirty_all_nine_subsystems =
         |parts: &mut EnginePieParticipants,
          round: u64,
          actor_entity: unbound_engine::core::Entity| {
-            // 1. Core runtime (RNG, Clock, SpatialHashGrid, DirtySet)
             let _ = parts.core_runtime.rng_mut().next_u64();
             parts.core_runtime.clock_mut().advance_one_fixed_step();
             parts
@@ -455,7 +429,6 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
                 .dirty_mut()
                 .mark(DirtyDomain::Transform, actor_entity);
 
-            // 2. Physics
             let mut temp_world = unbound_engine::core::World::new();
             let mut temp_dirty = unbound_engine::core::DirtySet::new();
             let dyn_ent = temp_world.spawn((
@@ -470,14 +443,12 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
                 .sync_from_ecs(&mut temp_world, &mut temp_dirty);
             let _ = parts.physics.world_mut().step(1.0 / 60.0);
 
-            // 3. Nav
             if let Some(grid) = parts.nav.flow_field_mut() {
                 grid.set_goals(&[GridCoord::new(5, 5)]);
                 grid.rebuild();
             }
             parts.nav.runtime_mut().step(1.0 / 60.0);
 
-            // 4. Animation
             if let Some(anim) = parts.animation.skeletons_mut().first_mut() {
                 let _ = anim.player.step_fixed_with_root_motion(
                     1.0 / 60.0,
@@ -488,7 +459,6 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
                 );
             }
 
-            // 5. Audio
             parts.audio.service_mut().set_listener(AudioListenerState {
                 position: Vec3::new(10.0, 2.0, -3.0),
                 forward: Vec3::NEG_Z,
@@ -501,13 +471,11 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
             );
             let _ = parts.audio.service_mut().play(req, round + 1);
 
-            // 6. Assets ReloadQueue
             parts
                 .assets_reload
                 .queue_mut()
                 .enqueue("scenes/temp_pie.scene.ron", 100 + round * 10);
 
-            // 7. Input
             parts.input.push_raw(RawInputEvent::Key {
                 code: KeyCode::KeyW,
                 pressed: true,
@@ -518,7 +486,6 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
                 pressed: true,
             });
 
-            // 8. UI
             parts
                 .ui
                 .runtime_mut()
@@ -538,7 +505,6 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
                 HudAnimClockKind::Unscaled,
             );
 
-            // 9. Render / Camera
             parts.render_camera.debug_queue.line(
                 Vec3::ZERO,
                 Vec3::new(1.0, 2.0, 3.0),
@@ -554,7 +520,6 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
                 .set_locked_target(Some(Vec3::new(4.0, 1.0, 4.0)));
         };
 
-    // 连续执行 3 轮正常 PIE 进出。
     for round in 0..3_u64 {
         let mut play_app = {
             let mut participants = pie_parts.participants_mut();
@@ -620,7 +585,6 @@ fn pie_nine_implicit_states_three_rounds_and_panic_rollback_zero_leak() {
         );
     }
 
-    // 第 4 轮：注入 panic! 验证 catch_unwind 拦截与全 9 类无条件回滚。
     let mut play_app = {
         let mut participants = pie_parts.participants_mut();
         session
@@ -769,14 +733,11 @@ fn run_replay_scenario(
             };
         }
 
-        // 每步推进 1 个固定 Tick（使用 DeterministicRng 同步推进模拟确定性消耗）。
         if let Some(rng) = app.resources_mut().get_mut::<DeterministicRng>() {
             let _ = rng.next_u64();
         }
         app.step_fixed_ticks(1);
 
-        // 在固定步结束后，若命中单 tick 扰动点，仅向动态刚体注入 1e-4 速度扰动，
-        // 使首个漂移精确归因至 physics 子层并在后续 tick 传播至 ECS。
         if perturb_physics_at_tick == Some(tick)
             && let Some(physics) = app.resources_mut().get_mut::<PhysicsWorld>()
         {
@@ -815,11 +776,9 @@ fn replay_recording_dual_run_bit_exact_and_single_tick_bisect_divergence() {
     const TOTAL_TICKS: u64 = 60;
     const PERTURB_TICK: u64 = 37;
 
-    // 初始 0-tick 基准哈希。
     let initial_app = assemble_headless_app(SEED);
     let initial_layered = compute_layered_world_hash(&initial_app);
 
-    // 1. 首跑录制 .replay（含每 10 Tick 分层检查点）。
     let header =
         ReplayHeader::new_layered(SEED, "0.1.0", "headless_arena", 60, initial_layered, 10);
     let mut recorder = ReplayRecorder::new(header);
@@ -827,13 +786,11 @@ fn replay_recording_dual_run_bit_exact_and_single_tick_bisect_divergence() {
     let final_layered = *baseline_hashes.last().expect("non-empty hashes");
     let replay_file = recorder.finish_layered(TOTAL_TICKS, final_layered);
 
-    // 验证 .replay 二进制序列化与反序列化往返无损。
     let bytes = replay_file.expect("finish replay recording").to_bytes();
     let decoded = ReplayFile::from_bytes(&bytes).expect("decode replay binary");
     assert_eq!(decoded.header.seed, SEED);
     assert_eq!(decoded.checkpoints.len(), 6);
 
-    // 2. 双跑复现并校验全部 60 Tick 的 6 子层 LayeredWorldHash 位精确一致。
     let second_run_hashes = run_replay_scenario(SEED, TOTAL_TICKS, None, None, None);
     assert_eq!(baseline_hashes.len(), second_run_hashes.len());
     for (idx, (a, b)) in baseline_hashes
@@ -849,7 +806,6 @@ fn replay_recording_dual_run_bit_exact_and_single_tick_bisect_divergence() {
         );
     }
 
-    // 通过 ReplayPlayer 校验全部检查点与终态哈希。
     let player = ReplayPlayer::new(decoded);
     for tick in (10..=TOTAL_TICKS).step_by(10) {
         let actual = &second_run_hashes[(tick - 1) as usize];
@@ -861,7 +817,6 @@ fn replay_recording_dual_run_bit_exact_and_single_tick_bisect_divergence() {
         .verify_final_layered(second_run_hashes.last().expect("final hash"))
         .expect("final layered hash must match bit-for-bit");
 
-    // 3. 在第 37 Tick 注入单次 1e-4 物理速度扰动，使用 ReplayBisector O(log N) 定位首帧失步与归因。
     let perturbed_hashes = run_replay_scenario(SEED, TOTAL_TICKS, Some(PERTURB_TICK), None, None);
     let report: DivergenceReport = ReplayBisector::bisect_tick_range(
         1,
@@ -888,7 +843,6 @@ fn replay_recording_dual_run_bit_exact_and_single_tick_bisect_divergence() {
         report.divergent_layers
     );
 
-    // 验证 DivergenceReport JSON 与 RON 确定性往返序列化。
     let json = report.to_json().expect("serialize report json");
     let from_json = DivergenceReport::from_json(&json).expect("deserialize report json");
     assert_eq!(from_json, report);
@@ -1044,7 +998,6 @@ fn m3_debug_viz_bridge_toggles_finite_and_pie_reset() {
         kcc_verts + arm_verts + nav_verts + flow_verts
     );
 
-    // Non-finite inputs must be safely ignored without injecting NaN/Inf vertices.
     let bad_kcc = KccDebugVizParams {
         center: Vec3::new(f32::NAN, 1.0, 0.0),
         half_height: 0.5,
@@ -1230,7 +1183,6 @@ fn m3_editor_controller_nine_pie_participants_normal_and_panic_zero_leak() {
                 .set_locked_target(Some(Vec3::new(3.0, 1.0, 2.0)));
         };
 
-    // Round 1: Normal PIE entry, viewport observation, 9-state mutation, and clean exit.
     let mut play_app = {
         let mut participants = pie_parts.participants_mut();
         controller
@@ -1280,7 +1232,6 @@ fn m3_editor_controller_nine_pie_participants_normal_and_panic_zero_leak() {
     assert!(pie_parts.all_transient_states_clean());
     assert_eq!(pie_parts.layered_world_hash(&editing_app), pre_layered);
 
-    // Round 2: Panic at tick k=3 during play; verify catch_unwind halt and zero-leak rollback.
     let mut play_app_panic = {
         let mut participants = pie_parts.participants_mut();
         controller
@@ -1497,7 +1448,6 @@ fn m3_replay_bisector_repro_window_and_input_window_roundtrip() {
         .diff_layers(&perturbed_hashes[(PERTURB_TICK - 1) as usize]);
     assert_eq!(exact_diffs[0].layer, HashLayer::Physics);
 
-    // Extract [T*-5, T*] input window and attach to DivergenceReport.
     let window_entries = full_replay.extract_input_window(PERTURB_TICK - 5, PERTURB_TICK);
     assert!(
         !window_entries.is_empty(),
@@ -1523,7 +1473,6 @@ fn m3_replay_bisector_repro_window_and_input_window_roundtrip() {
         enriched_report
     );
 
-    // Slice minimal [T*-60, T*+10] repro fixture and verify replay reproduces the exact divergence.
     let repro_replay = full_replay
         .slice_repro_window(PERTURB_TICK, 60, 10)
         .expect("slice [T*-60, T*+10] repro window");
@@ -1595,7 +1544,6 @@ fn layered_world_hash_and_pie_participant_cover_layer_mask_and_material_handle()
     let hash_baseline = compute_layered_world_hash(&app);
     assert!(hash_baseline.verify_world_hash());
 
-    // 1. 仅修改 RenderLayerMask：ecs_hash 与 world_hash 必须灵敏变化。
     *app.world_mut()
         .get_mut::<RenderLayerMask>(entity)
         .expect("layer mask") = RenderLayerMask::layer(55);
@@ -1605,7 +1553,6 @@ fn layered_world_hash_and_pie_participant_cover_layer_mask_and_material_handle()
     assert_ne!(hash_after_layer.ecs_hash, hash_baseline.ecs_hash);
     assert_ne!(hash_after_layer.world_hash, hash_baseline.world_hash);
 
-    // 2. 仅修改 MaterialHandle：ecs_hash 与 world_hash 必须再次变化。
     *app.world_mut()
         .get_mut::<MaterialHandle>(entity)
         .expect("material handle") = MaterialHandle::new(77);
@@ -1615,7 +1562,6 @@ fn layered_world_hash_and_pie_participant_cover_layer_mask_and_material_handle()
     assert_ne!(hash_after_mat.ecs_hash, hash_after_layer.ecs_hash);
     assert_ne!(hash_after_mat.world_hash, hash_after_layer.world_hash);
 
-    // 3. 验证 RenderCameraPieParticipant 完整覆盖 RetainedRenderWorld 中的层掩码与材质句柄回滚。
     let mut pie_render = unbound_engine::RenderCameraPieParticipant::new();
     let mut dirty = unbound_engine::core::DirtySet::new();
     dirty.mark(DirtyDomain::Render, entity);
@@ -1635,7 +1581,6 @@ fn layered_world_hash_and_pie_participant_cover_layer_mask_and_material_handle()
 
     pie_render.capture_pie_snapshot();
 
-    // PIE 期间仅在原位修改实体层掩码与材质句柄（保持实例总数不变，检验 state_hash 深度覆盖）。
     *app.world_mut()
         .get_mut::<RenderLayerMask>(entity)
         .expect("layer mask") = RenderLayerMask::layer(62);
@@ -1667,7 +1612,6 @@ fn layered_world_hash_and_pie_participant_cover_layer_mask_and_material_handle()
         Some(MaterialHandle::new(77))
     );
 
-    // 验证 RetainedRenderWorld 资源本身也被 compute_ecs_layer_hash 纳入（清空保留世界后 ecs_hash 变化）。
     let hash_before_clear = compute_layered_world_hash(&app);
     app.resources_mut()
         .get_mut::<RetainedRenderWorld>()

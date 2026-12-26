@@ -1,10 +1,3 @@
-//! Deterministic structured diff engine for Layer-1 headless [`WorldSummary`] snapshots.
-//!
-//! Compares two consecutive or baseline [`WorldSummary`] snapshots and emits a deterministic
-//! [`WorldSummaryDiff`] containing tick delta, frame delta, entity count deltas, changed
-//! 6-layer [`HashLayer`] membership, and per-layer hash transitions with stable JSON/RON
-//! serialization for AI automated QA assertions.
-
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -15,60 +8,37 @@ use crate::protocol::{
     WorldSummary, deserialize_json, deserialize_ron, serialize_json, serialize_ron,
 };
 
-/// Single subsystem layer hash transition between two [`WorldSummary`] snapshots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldLayerDiff {
-    /// Subsystem layer that changed between `before` and `after`.
     #[serde(with = "hash_layer_serde")]
     pub layer: HashLayer,
-    /// Hex-encoded BLAKE3 hash of this layer in the `before` summary.
     pub before_hash: String,
-    /// Hex-encoded BLAKE3 hash of this layer in the `after` summary.
     pub after_hash: String,
 }
 
-/// Deterministic structured diff between two headless [`WorldSummary`] snapshots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldSummaryDiff {
-    /// Fixed simulation tick of the `before` summary.
     pub before_tick: u64,
-    /// Fixed simulation tick of the `after` summary.
     pub after_tick: u64,
-    /// Signed tick delta (`after_tick - before_tick`, clamped to `i64`).
     pub tick_delta: i64,
-    /// Render frame count of the `before` summary.
     pub before_frame_count: u64,
-    /// Render frame count of the `after` summary.
     pub after_frame_count: u64,
-    /// Signed frame count delta (`after_frame_count - before_frame_count`, clamped to `i64`).
     pub frame_delta: i64,
-    /// Total alive entity count in the `before` summary.
     pub before_total_entity_count: usize,
-    /// Total alive entity count in the `after` summary.
     pub after_total_entity_count: usize,
-    /// Signed total entity count delta (`after - before`).
     pub total_entity_delta: i64,
-    /// Query-matched entity count in the `before` summary.
     pub before_matched_entity_count: usize,
-    /// Query-matched entity count in the `after` summary.
     pub after_matched_entity_count: usize,
-    /// Signed query-matched entity count delta (`after - before`).
     pub matched_entity_delta: i64,
-    /// Whether the aggregate `world_hash` changed between `before` and `after`.
     pub world_hash_changed: bool,
-    /// Aggregate 6-layer `world_hash` of the `before` summary.
     pub before_world_hash: String,
-    /// Aggregate 6-layer `world_hash` of the `after` summary.
     pub after_world_hash: String,
-    /// Deterministic ordered set of [`HashLayer`]s whose hashes changed.
     #[serde(with = "hash_layer_set_serde")]
     pub changed_layers: BTreeSet<HashLayer>,
-    /// Per-layer before/after hash transitions in canonical [`HashLayer::ALL`] order.
     pub layer_diffs: Vec<WorldLayerDiff>,
 }
 
 impl WorldSummaryDiff {
-    /// Returns `true` when ticks, frames, entity counts, world hash, and all 6 layers match.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.tick_delta == 0
@@ -79,53 +49,44 @@ impl WorldSummaryDiff {
             && self.changed_layers.is_empty()
     }
 
-    /// Returns `true` if either `world_hash` or any of the 6 subsystem layers changed.
     #[must_use]
     pub fn has_hash_changes(&self) -> bool {
         self.world_hash_changed || !self.changed_layers.is_empty()
     }
 
-    /// Returns `true` if the specified [`HashLayer`] changed between `before` and `after`.
     #[must_use]
     pub fn layer_changed(&self, layer: HashLayer) -> bool {
         self.changed_layers.contains(&layer)
     }
 
-    /// Returns `true` if and only if the single given [`HashLayer`] changed (zero drift elsewhere).
     #[must_use]
     pub fn only_layer_changed(&self, layer: HashLayer) -> bool {
         self.changed_layers.len() == 1 && self.changed_layers.contains(&layer)
     }
 
-    /// Returns `true` if the changed layer set equals the exact set of `expected` layers.
     #[must_use]
     pub fn only_layers_changed(&self, expected: &[HashLayer]) -> bool {
         let expected_set: BTreeSet<HashLayer> = expected.iter().copied().collect();
         self.changed_layers == expected_set
     }
 
-    /// Serializes this diff into a deterministic compact JSON string.
     pub fn to_json(&self) -> Result<String, InspectorError> {
         serialize_json(self)
     }
 
-    /// Deserializes a [`WorldSummaryDiff`] from a JSON string.
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
         deserialize_json(input)
     }
 
-    /// Serializes this diff into a deterministic human-readable RON string.
     pub fn to_ron(&self) -> Result<String, InspectorError> {
         serialize_ron(self)
     }
 
-    /// Deserializes a [`WorldSummaryDiff`] from a RON string.
     pub fn from_ron(input: &str) -> Result<Self, InspectorError> {
         deserialize_ron(input)
     }
 }
 
-/// Computes a deterministic structured [`WorldSummaryDiff`] between `before` and `after`.
 #[must_use]
 pub fn diff_world_summaries(before: &WorldSummary, after: &WorldSummary) -> WorldSummaryDiff {
     let mut changed_layers = BTreeSet::new();

@@ -1,5 +1,3 @@
-//! `unbound-engine-audio`：统一 `AudioService` 门面、`kira 0.12.x` 防爆音混音护栏、`NullAudioBackend` 无头遥测与 `synth.rs` 占位波形合成器。
-
 pub mod backend;
 pub mod bus;
 pub mod command;
@@ -77,14 +75,10 @@ pub use synth::{
 };
 pub use telemetry::{AudioRejectionReason, AudioTelemetry, PlayedAudioRecord};
 
-/// 全局混音音量与静音状态。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioMixerState {
-    /// 主音量（`0.0..=1.0`）。
     pub master_volume: f32,
-    /// 音效音量（`0.0..=1.0`）。
     pub sfx_volume: f32,
-    /// 全局静音开关。
     pub muted: bool,
 }
 
@@ -99,7 +93,6 @@ impl Default for AudioMixerState {
 }
 
 impl AudioMixerState {
-    /// 返回计算后的有效音效增益（静音时为 `0.0`）。
     #[must_use]
     pub fn effective_sfx_gain(&self) -> f32 {
         if self.muted {
@@ -123,34 +116,28 @@ impl AudioMixerState {
         }
     }
 
-    /// 安全设置主音量并钳制至 `0.0..=1.0`。
     pub fn set_master_volume(&mut self, volume: f32) {
         if volume.is_finite() {
             self.master_volume = volume.clamp(0.0, 1.0);
         }
     }
 
-    /// 安全设置音效音量并钳制至 `0.0..=1.0`。
     pub fn set_sfx_volume(&mut self, volume: f32) {
         if volume.is_finite() {
             self.sfx_volume = volume.clamp(0.0, 1.0);
         }
     }
 
-    /// 切换静音状态并返回切换后的值。
     pub fn toggle_mute(&mut self) -> bool {
         self.muted = !self.muted;
         self.muted
     }
 }
 
-/// 通用音频输出后端抽象 trait（按应用侧自定义音频事件类型 `E` 参数化）。
 pub trait AudioBackend<E> {
-    /// 消费本帧应用或仿真产出的音频事件切片。
     fn play_events(&mut self, events: &[E], mixer: &AudioMixerState);
 }
 
-/// 无头 CI 与无声卡环境使用的静默降级后端，可记录已消费事件供单元测试断言。
 #[derive(Debug)]
 pub struct NullAudioBackend<E = ()> {
     recorded_events: Vec<E>,
@@ -164,7 +151,6 @@ impl<E> Default for NullAudioBackend<E> {
 }
 
 impl<E> NullAudioBackend<E> {
-    /// 创建静默后端实例。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -173,19 +159,16 @@ impl<E> NullAudioBackend<E> {
         }
     }
 
-    /// 返回累计记录到的音频事件切片。
     #[must_use]
     pub fn recorded_events(&self) -> &[E] {
         &self.recorded_events
     }
 
-    /// 返回最近一次提交事件时的有效音效增益。
     #[must_use]
     pub const fn last_gain(&self) -> f32 {
         self.last_gain
     }
 
-    /// 清空事件记录。
     pub fn clear_recorded(&mut self) {
         self.recorded_events.clear();
     }
@@ -198,7 +181,6 @@ impl<E: Clone> AudioBackend<E> for NullAudioBackend<E> {
     }
 }
 
-/// 检测当前运行环境是否处于无头 CI（自动静默降级依据）。
 #[must_use]
 pub fn is_headless_ci_environment() -> bool {
     let ci_flag = std::env::var_os("CI").is_some()
@@ -219,7 +201,6 @@ pub fn is_headless_ci_environment() -> bool {
     }
 }
 
-/// 通用音频引擎包装器，聚合混音状态与具体后端实现。
 #[derive(Debug)]
 pub struct AudioEngine<E, B = NullAudioBackend<E>> {
     mixer: AudioMixerState,
@@ -240,7 +221,6 @@ impl<E, B> AudioEngine<E, B>
 where
     B: AudioBackend<E>,
 {
-    /// 以指定后端创建音频引擎。
     #[must_use]
     pub fn new(backend: B) -> Self {
         Self {
@@ -250,29 +230,24 @@ where
         }
     }
 
-    /// 返回只读混音状态。
     #[must_use]
     pub const fn mixer(&self) -> &AudioMixerState {
         &self.mixer
     }
 
-    /// 返回可变混音状态。
     pub fn mixer_mut(&mut self) -> &mut AudioMixerState {
         &mut self.mixer
     }
 
-    /// 返回底层后端只读引用。
     #[must_use]
     pub const fn backend(&self) -> &B {
         &self.backend
     }
 
-    /// 返回底层后端可变引用。
     pub fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
     }
 
-    /// 提交一帧音频事件到后端。
     pub fn submit_events(&mut self, events: &[E]) {
         if !events.is_empty() {
             self.backend.play_events(events, &self.mixer);

@@ -1,11 +1,3 @@
-//! L3 门面跨子系统组合桥接适配器（严守 L1 零互依红线）。
-//!
-//! 所有涉及两个及以上 L1 子系统的协同桥接均收敛于 L3 `unbound-engine` 门面：
-//! - [`PhysicsCameraObstacleAdapter`]：将 `unbound-engine-physics` 的 `SphereCast` 桥接至
-//!   `unbound-engine-render` 的 [`CameraObstacleQuery`]，驱动非对称阻尼防穿模弹簧臂；
-//! - [`camera_state_view_proj`] / [`sync_camera_state_to_ui`]：将 `RenderExtract` 阶段最终
-//!   相机状态同步为 `unbound-engine-ui` 的 `active_view_proj`，保证 3D 渲染与 3D-to-2D 挂点同源。
-
 use std::fmt;
 
 use unbound_engine_core::{Entity, Mat4, Vec3, Vec4};
@@ -13,10 +5,6 @@ use unbound_engine_physics::{PhysicsWorld, QueryFilterConfig};
 use unbound_engine_render::{CameraObstacleQuery, CameraProjection, SpringArmState};
 use unbound_engine_ui::UiRuntime;
 
-/// 将 [`PhysicsWorld`] 的球体扫掠查询桥接至 [`CameraObstacleQuery`] 的零开销 L3 适配器。
-///
-/// 默认通过 [`QueryFilterConfig::camera_obstacles`] 自动排除目标角色自身、触发器（Sensor）与动态刚体，
-/// 确保 `unbound-engine-render` 与 `unbound-engine-physics` 保持严格平级零互依。
 #[derive(Clone, Copy)]
 pub struct PhysicsCameraObstacleAdapter<'a> {
     physics: &'a PhysicsWorld,
@@ -32,7 +20,6 @@ impl fmt::Debug for PhysicsCameraObstacleAdapter<'_> {
 }
 
 impl<'a> PhysicsCameraObstacleAdapter<'a> {
-    /// 以默认相机遮挡过滤器构造球体扫掠适配器，可选排除被追踪角色实体自身。
     #[must_use]
     pub const fn new(physics: &'a PhysicsWorld, exclude_character: Option<Entity>) -> Self {
         Self {
@@ -41,13 +28,11 @@ impl<'a> PhysicsCameraObstacleAdapter<'a> {
         }
     }
 
-    /// 以显式自定义 [`QueryFilterConfig`] 构造球体扫掠适配器。
     #[must_use]
     pub const fn with_filter(physics: &'a PhysicsWorld, filter: QueryFilterConfig) -> Self {
         Self { physics, filter }
     }
 
-    /// 返回当前生效的空间查询过滤器。
     #[must_use]
     pub const fn filter(&self) -> &QueryFilterConfig {
         &self.filter
@@ -72,7 +57,6 @@ impl CameraObstacleQuery for PhysicsCameraObstacleAdapter<'_> {
     }
 }
 
-/// 使用 [`PhysicsWorld`] 球体扫掠一步推进防穿模弹簧臂并返回最终相机世界坐标。
 pub fn resolve_spring_arm_with_physics(
     spring_arm: &mut SpringArmState,
     physics: &PhysicsWorld,
@@ -137,7 +121,6 @@ fn orthographic_rh_zero_to_one_mat4(
     )
 }
 
-/// 根据渲染相机位置、注视点、上向量、投影参数与视口宽高比计算右手坐标系 `view_proj` 矩阵。
 #[must_use]
 pub fn camera_state_view_proj(
     position: Vec3,
@@ -197,8 +180,6 @@ pub fn camera_state_view_proj(
     proj * view
 }
 
-/// 将相机参数转换为 `view_proj` 矩阵并同步写入 [`UiRuntime::active_view_proj`]，
-/// 确保 `Stage::RenderExtract` 阶段的 3D-to-2D 挂点投影与主渲染相机完全同源。
 pub fn sync_camera_state_to_ui(
     ui: &mut UiRuntime,
     position: Vec3,

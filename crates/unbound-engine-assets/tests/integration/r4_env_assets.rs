@@ -1,9 +1,3 @@
-//! R4 资产层薄注册前置切片（UE-R4-1）纯 CPU 无头集成测试。
-//!
-//! 验证 `.hdr`/`.exr` 环境贴图薄源资产（[`EnvironmentImageSourceAsset`]）与烘焙 SH9
-//! 光照探针体积薄二进制资产（[`LightProbeVolumeBlobAsset`]）在 Dev / ShipCook 双模管线、
-//! 坏资产零 panic 降级、热重载保旧与零 GPU/零像素解码边界守卫下的全部契约。
-
 use std::fs;
 use std::path::Path;
 
@@ -33,7 +27,6 @@ fn minimal_rgbe_hdr_bytes() -> Vec<u8> {
 fn minimal_openexr_bytes(extra_payload: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(8 + extra_payload.len());
     bytes.extend_from_slice(&OPENEXR_MAGIC);
-    // OpenEXR version 2, single-part scanline flags = 0.
     bytes.extend_from_slice(&[2, 0, 0, 0]);
     bytes.extend_from_slice(extra_payload);
     bytes
@@ -85,7 +78,6 @@ fn env_maps_and_sh9_blobs_roundtrip_deterministically_across_dev_and_ship() {
     )
     .expect("dev server");
 
-    // 确认 AssetKind 与路径分类保持确定性。
     assert_eq!(
         dev.index()
             .get_by_path("env/studio.hdr")
@@ -108,14 +100,12 @@ fn env_maps_and_sh9_blobs_roundtrip_deterministically_across_dev_and_ship() {
         AssetKind::Binary
     );
 
-    // 连续两次 ShipCook 必须逐字节一致。
     let ubpk_a = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook a");
     let ubpk_b = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook b");
     assert_eq!(ubpk_a, ubpk_b);
 
     let mut ship = AssetServer::from_ship_pack_bytes(ubpk_a).expect("ship server");
 
-    // 校验 .hdr (#?RADIANCE)、.HDR (#?RGBE)、.exr 在 Dev 与 Ship 下完全等价。
     let dev_hdr = dev
         .load_by_path::<EnvironmentImageSourceAsset>("env/studio.hdr")
         .expect("dev hdr");
@@ -150,7 +140,6 @@ fn env_maps_and_sh9_blobs_roundtrip_deterministically_across_dev_and_ship() {
     assert!(exr_asset.is_ready());
     assert_eq!(exr_asset.raw_bytes, exr_bytes);
 
-    // 校验 SH9 光照探针体积在 Dev 与 Ship 下逐字节透传一致。
     let dev_sh9 = dev
         .load_by_path::<LightProbeVolumeBlobAsset>("gi/hall.sh9")
         .expect("dev sh9");
@@ -186,37 +175,30 @@ fn corrupt_env_maps_and_sh9_blobs_degrade_safely_with_fallback_and_block_ship_co
     fs::create_dir_all(src_dir.join("env")).expect("mkdir env");
     fs::create_dir_all(src_dir.join("gi")).expect("mkdir gi");
 
-    // 1. 截断 Radiance 魔数（无换行）
     fs::write(src_dir.join("env/truncated.hdr"), b"#?RADIANCE").expect("write truncated hdr");
     write_meta_for(&src_dir, "env/truncated.hdr");
 
-    // 2. 伪造 Radiance 魔数前缀
     fs::write(src_dir.join("env/fake_magic.hdr"), b"#?RADIANCE_BAD\nbody").expect("write fake hdr");
     write_meta_for(&src_dir, "env/fake_magic.hdr");
 
-    // 3. 截断 OpenEXR 头（仅 4 字节魔数，缺 version/flags）
     fs::write(src_dir.join("env/truncated.exr"), OPENEXR_MAGIC).expect("write truncated exr");
     write_meta_for(&src_dir, "env/truncated.exr");
 
-    // 4. OpenEXR version 为 0
     let mut zero_ver_exr = Vec::from(OPENEXR_MAGIC);
     zero_ver_exr.extend_from_slice(&[0, 0, 0, 0]);
     fs::write(src_dir.join("env/zero_ver.exr"), &zero_ver_exr).expect("write zero ver exr");
     write_meta_for(&src_dir, "env/zero_ver.exr");
 
-    // 5. SH9 体积魔数错误
     let mut bad_magic_sh9 = valid_sh9_volume_bytes([1, 1, 1], 1);
     bad_magic_sh9[0..4].copy_from_slice(b"NOPE");
     fs::write(src_dir.join("gi/bad_magic.sh9"), &bad_magic_sh9).expect("write bad magic sh9");
     write_meta_for(&src_dir, "gi/bad_magic.sh9");
 
-    // 6. SH9 体积版本号不兼容
     let mut wrong_ver_sh9 = valid_sh9_volume_bytes([1, 1, 1], 2);
     wrong_ver_sh9[4..8].copy_from_slice(&99_u32.to_le_bytes());
     fs::write(src_dir.join("gi/wrong_ver.sh9"), &wrong_ver_sh9).expect("write wrong ver sh9");
     write_meta_for(&src_dir, "gi/wrong_ver.sh9");
 
-    // 7. SH9 体积维度为 0
     let mut zero_dim_sh9 = Vec::with_capacity(LIGHT_PROBE_VOLUME_HEADER_BYTES);
     zero_dim_sh9.extend_from_slice(&LIGHT_PROBE_VOLUME_BLOB_MAGIC);
     zero_dim_sh9.extend_from_slice(&LIGHT_PROBE_VOLUME_BLOB_VERSION.to_le_bytes());
@@ -226,7 +208,6 @@ fn corrupt_env_maps_and_sh9_blobs_degrade_safely_with_fallback_and_block_ship_co
     fs::write(src_dir.join("gi/zero_dim.sh9"), &zero_dim_sh9).expect("write zero dim sh9");
     write_meta_for(&src_dir, "gi/zero_dim.sh9");
 
-    // 8. SH9 体积维度溢出（无 OOM / 无 panic）
     let mut overflow_dim_sh9 = Vec::with_capacity(LIGHT_PROBE_VOLUME_HEADER_BYTES);
     overflow_dim_sh9.extend_from_slice(&LIGHT_PROBE_VOLUME_BLOB_MAGIC);
     overflow_dim_sh9.extend_from_slice(&LIGHT_PROBE_VOLUME_BLOB_VERSION.to_le_bytes());
@@ -236,14 +217,12 @@ fn corrupt_env_maps_and_sh9_blobs_degrade_safely_with_fallback_and_block_ship_co
     fs::write(src_dir.join("gi/overflow.sh9"), &overflow_dim_sh9).expect("write overflow sh9");
     write_meta_for(&src_dir, "gi/overflow.sh9");
 
-    // 9. SH9 体积载荷长度少 1 字节
     let mut short_payload_sh9 = valid_sh9_volume_bytes([2, 1, 1], 3);
     short_payload_sh9.pop();
     fs::write(src_dir.join("gi/short_payload.sh9"), &short_payload_sh9)
         .expect("write short payload sh9");
     write_meta_for(&src_dir, "gi/short_payload.sh9");
 
-    // Dev 模式下 load_or_fallback 必须零 panic 并返回安全占位回退句柄。
     let mut server =
         AssetServer::from_dev_dir(&src_dir, ScanOptions::default()).expect("dev server");
 
@@ -305,7 +284,6 @@ fn corrupt_env_maps_and_sh9_blobs_degrade_safely_with_fallback_and_block_ship_co
         assert!(asset.probe_payload_bytes().is_empty());
     }
 
-    // ShipCook 严格门禁必须阻断全部坏环境贴图与坏 SH9 体积载荷。
     let err = validate_asset_directory(&src_dir, ValidationMode::ShipCook)
         .expect_err("ShipCook must reject corrupt R4 assets");
     let AssetError::ValidationFailed { issues } = err else {
@@ -365,7 +343,6 @@ fn hot_reload_env_map_and_sh9_blob_preserves_previous_valid_version_on_corruptio
     assert_eq!(server.asset_version(env_handle), Some(1));
     assert_eq!(server.asset_version(sh9_handle), Some(1));
 
-    // 热重载到合法 v2：版本号递增为 2，字节更新。
     let env_v2 = minimal_openexr_bytes(b"v2-exr-swap");
     let sh9_v2 = valid_sh9_volume_bytes([2, 2, 2], 42);
     fs::write(&env_file, &env_v2).expect("write env v2");
@@ -384,7 +361,6 @@ fn hot_reload_env_map_and_sh9_blob_preserves_previous_valid_version_on_corruptio
     assert_eq!(server.get(sh9_handle).map(|a| a.probe_count), Some(8));
     assert_eq!(events.read::<AssetReloaded>().len(), 2);
 
-    // 写入损坏 v3：重试耗尽后上报失败，严格保留 v2 数据与版本号。
     fs::write(&env_file, b"corrupt-hdr").expect("write corrupt env");
     fs::write(&sh9_file, b"corrupt-sh9").expect("write corrupt sh9");
     server.poll_dev_changes(100).expect("poll corrupt");

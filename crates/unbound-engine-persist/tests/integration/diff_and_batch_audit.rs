@@ -1,5 +1,3 @@
-//! 确定性规范化 RON 结构差分/补丁与批量槽位迁移预演审计集成测试。
-
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -147,7 +145,6 @@ fn nested_structural_diff_total_order_and_patch_roundtrip() {
     assert_eq!(report.modified_count, 5);
     assert_eq!(report.len(), 10);
 
-    // 验证所有键路径严格按字典序升序排列（全序确定性）。
     let paths: Vec<&str> = report
         .ordered_entries()
         .iter()
@@ -181,13 +178,11 @@ fn nested_structural_diff_total_order_and_patch_roundtrip() {
         Some(PersistDiffKind::Added)
     );
 
-    // 验证可读诊断汇总仅使用 LF 换行且包含关键统计。
     let summary = report.diagnostic_summary();
     assert!(!summary.contains("\r\n"));
     assert!(summary.contains("total=10 (added=4, removed=1, modified=5)"));
     assert!(summary.contains("stats.hp"));
 
-    // 验证强类型补丁往返还原与反向收缩补丁均准确无误。
     let Ok(rebuilt_target) = apply_serialized_patch(&base, &report) else {
         panic!("apply_serialized_patch forward failed");
     };
@@ -201,7 +196,6 @@ fn nested_structural_diff_total_order_and_patch_roundtrip() {
     };
     assert_eq!(rebuilt_base, base);
 
-    // 验证过期基线应用补丁时返回结构化冲突错误且零 panic。
     let mut stale = base;
     stale.tick = 999;
     let conflict = apply_serialized_patch(&stale, &report);
@@ -274,7 +268,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
         SaveCodec::<AuditSaveV2>::new(2, PayloadEncoding::MsgPackNamed, ChecksumKind::Blake3);
     let v3_codec = build_v3_codec();
 
-    // 1. 最新健康槽位（v3）。
     let healthy_v3 = AuditSaveV3 {
         counter: 300,
         tag: String::from("healthy"),
@@ -292,7 +285,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
             .is_ok()
     );
 
-    // 2. 待多跳迁移槽位（v1 -> v2 -> v3，Dev RON）。
     let legacy_v1 = AuditSaveV1 {
         counter: 10,
         tag: String::from("legacy_v1"),
@@ -308,7 +300,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
             .is_ok()
     );
 
-    // 3. 主档损坏但 .bak 完好可恢复且待迁移（v2 -> v3）。
     let legacy_v2 = AuditSaveV2 {
         counter: 20,
         tag: String::from("backup_v2"),
@@ -324,7 +315,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
             )
             .is_ok()
     );
-    // 二次写入触发 v2 晋升为 .bak，再破坏主档。
     assert!(
         store
             .write_save(
@@ -340,7 +330,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
     };
     assert!(fs::write(&slot_c_primary, b"corrupted_truncated_primary").is_ok());
 
-    // 4. 未来不兼容版本号槽位（v99）。
     let Ok(future_env) = encode_envelope(
         99,
         PayloadEncoding::Ron,
@@ -352,7 +341,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
     };
     assert!(fs::write(saves_dir.join("slot_d_future_v99.ubnd"), &future_env).is_ok());
 
-    // 5. 缺失迁移链的不兼容历史版本槽位（v0，无 v0 -> v1 迁移钩子）。
     let Ok(missing_chain_env) = encode_envelope(
         0,
         PayloadEncoding::Ron,
@@ -364,10 +352,8 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
     };
     assert!(fs::write(saves_dir.join("slot_e_missing_v0.ubnd"), &missing_chain_env).is_ok());
 
-    // 6. 单侧损坏（截断垃圾字节，无 .bak）。
     assert!(fs::write(saves_dir.join("slot_f_corrupted.ubnd"), b"UBND\x01\x00bad").is_ok());
 
-    // 7. 双侧损坏（篡改主档 + OOM 长度炸弹 .bak）。
     let Ok(mut tampered_primary) = v3_codec.encode(&healthy_v3, &make_preview("tampered")) else {
         panic!("encode tampered failed");
     };
@@ -384,7 +370,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
     );
     assert!(fs::write(saves_dir.join("slot_g_corrupted_both.ubnd.bak"), &oom_bak).is_ok());
 
-    // 8. 空文件 0 字节槽位与杂项非存档文件。
     assert!(fs::write(saves_dir.join("slot_h_empty.ubnd"), b"").is_ok());
     assert!(fs::write(saves_dir.join("README.txt"), b"ignore me").is_ok());
 
@@ -402,7 +387,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
     assert!(!report.is_all_migratable());
     assert!(report.has_pending_migrations());
 
-    // 校验各槽位状态分类与回退来源。
     assert!(matches!(
         report.entries.get("slot_a_healthy").map(|e| &e.status),
         Some(SlotAuditStatus::UpToDate)
@@ -471,7 +455,6 @@ fn batch_slot_directory_audit_mixed_health_migration_incompatible_and_corrupted(
         Some(SlotAuditStatus::Corrupted { .. })
     ));
 
-    // 不存在的目录应返回空报告且零 panic。
     let empty_registry = MigrationRegistry::new();
     let migrator = SchemaMigrator::new(&empty_registry, 3);
     let Ok(missing_dir_report) =
@@ -520,7 +503,6 @@ fn dual_run_byte_identical_blake3_consistency_for_diff_and_batch_audit() {
     assert_eq!(patch_a.as_bytes(), patch_b.as_bytes());
     assert_eq!(patch_a.digest, patch_b.digest);
 
-    // 双跑批量内存 dry_run 审计与目录审计逐字节 BLAKE3 一致性验证。
     let v1_codec = SaveCodec::<AuditSaveV1>::new(1, PayloadEncoding::Ron, ChecksumKind::Crc32);
     let v3_codec = build_v3_codec();
     let Ok(v1_bytes) = v1_codec.encode(

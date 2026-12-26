@@ -1,46 +1,29 @@
-//! 紧凑确定性输入流增量编解码器（`InputReplayCodec`）。
-//!
-//! 针对按 Tick 升序排列的 `TickInputEvent` 序列提供零第三方依赖的紧凑二进制编码与解码：
-//! - 4 字节魔数头（`UBIS`）+ 2 字节版本号 + 2 字节保留标志位；
-//! - LEB128 变长整数编码基准 Tick、事件数量与相邻 Tick 增量（Delta）；
-//! - 尾部 8 字节确定性校验和（`DeterministicHasher`）；
-//! - 对截断、损坏、版本不匹配、越界计数与畸形变长整数提供 100% 零 panic 结构化报错。
-
 use unbound_engine_core::{DeterministicHasher, Vec2};
 
 use crate::error::InputError;
 use crate::queue::RawInputEvent;
 use crate::types::{GamepadAxis, GamepadButton, GamepadId, KeyCode, MouseButton, canonical_f32};
 
-/// 输入事件增量流的 4 字节魔数头。
 pub const INPUT_STREAM_MAGIC: &[u8; 4] = b"UBIS";
 
-/// 当前输入事件增量流二进制格式版本。
 pub const INPUT_STREAM_VERSION: u16 = 1;
 
-/// 单条输入流允许解码的最大事件数量上限（防止畸形流触发 OOM 分配）。
 pub const MAX_INPUT_STREAM_EVENTS: usize = 1_000_000;
 
-/// 最小合法流长度：4 字节魔数 + 2 字节版本 + 2 字节标志 + 8 字节尾部校验和。
 const MIN_STREAM_LEN: usize = 4 + 2 + 2 + 8;
 
-/// 带有固定仿真 Tick 时间戳的原始输入事件。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TickInputEvent {
-    /// 事件发生的固定仿真 Tick 编号。
     pub tick: u64,
-    /// 原始输入事件内容。
     pub event: RawInputEvent,
 }
 
 impl TickInputEvent {
-    /// 构造带 Tick 时间戳的输入事件。
     #[must_use]
     pub const fn new(tick: u64, event: RawInputEvent) -> Self {
         Self { tick, event }
     }
 
-    /// 返回浮点字段规范化（`-0.0 -> +0.0`、非有限值 `-> 0.0`）后的事件副本。
     #[must_use]
     pub fn canonical(self) -> Self {
         let event = match self.event {
@@ -60,7 +43,6 @@ impl TickInputEvent {
         }
     }
 
-    /// 执行逐比特规范相等比较（区分 `-0.0` 与非有限值清洗后的一致性）。
     #[must_use]
     pub fn bit_eq(&self, other: &Self) -> bool {
         if self.tick != other.tick {
@@ -131,29 +113,18 @@ impl TickInputEvent {
     }
 }
 
-/// 输入事件增量流头部元数据。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputStreamHeader {
-    /// 流格式版本号（当前为 `INPUT_STREAM_VERSION`）。
     pub version: u16,
-    /// 保留标志位（当前必须为 `0`）。
     pub flags: u16,
-    /// 首条事件的基准 Tick（空流时为 `0`）。
     pub base_tick: u64,
-    /// 流中包含的事件总数。
     pub event_count: u32,
 }
 
-/// 紧凑确定性输入流增量编解码器。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct InputReplayCodec;
 
 impl InputReplayCodec {
-    /// 将按 Tick 非递减排序的输入事件序列编码为紧凑二进制字节流。
-    ///
-    /// - 若输入序列存在 `event.tick < previous_tick`，返回 `InputError::NonMonotonicTick`；
-    /// - 若事件数量超过 `MAX_INPUT_STREAM_EVENTS`，返回 `InputError::InvalidReplayHeader`；
-    /// - 浮点值自动执行规范化（`-0.0 -> +0.0`，`NaN/±Inf -> 0.0`），确保跨平台逐字节一致。
     pub fn encode(events: &[TickInputEvent]) -> Result<Vec<u8>, InputError> {
         if events.len() > MAX_INPUT_STREAM_EVENTS {
             return Err(InputError::InvalidReplayHeader(
@@ -191,7 +162,6 @@ impl InputReplayCodec {
         Ok(buf)
     }
 
-    /// 校验魔数、版本头与尾部校验和，解码出头部元数据与完整事件序列。
     pub fn decode_with_header(
         bytes: &[u8],
     ) -> Result<(InputStreamHeader, Vec<TickInputEvent>), InputError> {
@@ -233,7 +203,6 @@ impl InputReplayCodec {
         }
 
         let mut cursor = StreamCursor::new(payload);
-        // 跳过已校验的 4 字节魔数与 2 字节版本
         let _ = cursor.read_exact(6)?;
         let flags = cursor.read_u16()?;
         if flags != 0 {
@@ -256,7 +225,6 @@ impl InputReplayCodec {
             InputError::InvalidReplayHeader("input stream event count exceeds u32 range")
         })?;
 
-        // 限制预分配上限，避免恶意小载荷携带极大 event_count 导致过度分配
         let mut events = Vec::with_capacity(event_count_usize.min(4096));
         let mut current_tick = base_tick;
         for _ in 0..event_count_usize {
@@ -289,13 +257,11 @@ impl InputReplayCodec {
         Ok((header, events))
     }
 
-    /// 校验并解码完整的输入事件序列。
     pub fn decode(bytes: &[u8]) -> Result<Vec<TickInputEvent>, InputError> {
         let (_, events) = Self::decode_with_header(bytes)?;
         Ok(events)
     }
 
-    /// 仅校验头部魔数、版本、标志位与基础元信息（不解码事件体，但仍校验尾部校验和）。
     pub fn peek_header(bytes: &[u8]) -> Result<InputStreamHeader, InputError> {
         let (header, _) = Self::decode_with_header(bytes)?;
         Ok(header)
@@ -368,7 +334,6 @@ fn encode_raw_event(out: &mut Vec<u8>, event: RawInputEvent) {
 
 fn decode_raw_event(cursor: &mut StreamCursor<'_>) -> Result<RawInputEvent, InputError> {
     let tag_byte = cursor.read_u8()?;
-    // 保留位 [6..4] 必须为 0
     if (tag_byte & 0x70) != 0 {
         return Err(InputError::InvalidReplayHeader(
             "non-zero reserved bits in input event tag",
@@ -504,7 +469,6 @@ impl<'a> StreamCursor<'a> {
         let mut shift: u32 = 0;
         for step in 0..10 {
             let byte = self.read_u8()?;
-            // 第 10 个字节仅允许最低 1 比特有效（否则溢出 u64）
             if step == 9 && byte > 1 {
                 return Err(InputError::InvalidReplayHeader(
                     "varint u64 overflow in input stream",
@@ -513,7 +477,6 @@ impl<'a> StreamCursor<'a> {
             let payload = u64::from(byte & 0x7F);
             result |= payload << shift;
             if (byte & 0x80) == 0 {
-                // 拒绝非规范冗余零字节编码（例如 0x80 0x00）
                 if step > 0 && byte == 0 {
                     return Err(InputError::InvalidReplayHeader(
                         "non-canonical varint in input stream",
@@ -872,7 +835,6 @@ mod tests {
             assert!(a.bit_eq(b));
         }
 
-        // 篡改版本号必须返回结构化 UnsupportedReplayVersion 错误
         let mut bad_ver = encoded;
         bad_ver[4] = 99;
         bad_ver[5] = 0;

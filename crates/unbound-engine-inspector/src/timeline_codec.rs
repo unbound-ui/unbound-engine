@@ -1,15 +1,3 @@
-//! 确定性时间线增量压缩编解码器、关键帧随机定位索引与 AI-First 预算受控诊断导出。
-//!
-//! 严格保持 100% 纯 CPU 无头确定性（仅使用 `BTreeMap`/`BTreeSet`，零墙钟依赖，零 panic 清洗畸形输入）：
-//! - **周期关键帧 + 增量补丁**：按 `keyframe_interval`（非法 `0` 自动归一化为 `1`）周期性存储完整
-//!   [`WorldSummary`] 关键帧，中间帧仅存储实体/组件增量补丁与 `world_hash`。
-//! - **快速随机定位**：通过有序 `keyframe_index` 二分查找定位最近关键帧，并按序回放增量补丁，
-//!   无损重建任意 `tick` 的完整帧快照。
-//! - **确定性统计与完整性校验**：提供原始估算字节、压缩字节、关键帧数、增量帧数、压缩比与
-//!   `BLAKE3` 负载校验，对截断、损坏、版本不兼容或越界输入返回结构化 [`InspectorError::TimelineCodec`]。
-//! - **AI-First 诊断导出包**：支持 `JSON` / `RON` / `Markdown` 三种格式及
-//!   `max_frames` / `max_entities_per_frame` / `max_bytes` 确定性预算裁剪与精确截断审计元信息。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -23,22 +11,16 @@ use crate::protocol::{
 };
 use crate::registry::{ComponentSnapshot, EntitySnapshot};
 
-/// 时间线压缩编码 Schema 版本号。
 pub const TIMELINE_CODEC_SCHEMA_VERSION: u32 = 1;
 
-/// 默认关键帧间隔（每 16 帧插入 1 个完整关键帧）。
 pub const DEFAULT_KEYFRAME_INTERVAL: usize = 16;
 
-/// 二进制封装魔数（8 字节固定头）。
 pub const TIMELINE_BINARY_MAGIC: [u8; 8] = *b"UBTLCD01";
 
-/// 二进制封装固定头部字节数：`magic(8) + version(4) + payload_len(4) + blake3(32) = 48`。
 const BINARY_HEADER_LEN: usize = 48;
 
-/// 时间线压缩编码器配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineCodecConfig {
-    /// 关键帧采样间隔（非法 `0` 将在编码时自动归一化为 `1`）。
     pub keyframe_interval: usize,
 }
 
@@ -51,13 +33,11 @@ impl Default for TimelineCodecConfig {
 }
 
 impl TimelineCodecConfig {
-    /// 以指定关键帧间隔构造配置（`0` 将被归一化为 `1`）。
     #[must_use]
     pub const fn new(keyframe_interval: usize) -> Self {
         Self { keyframe_interval }
     }
 
-    /// 返回归一化后的有效关键帧间隔（严格 `>= 1`）。
     #[must_use]
     pub const fn normalized_keyframe_interval(&self) -> usize {
         if self.keyframe_interval == 0 {
@@ -68,66 +48,42 @@ impl TimelineCodecConfig {
     }
 }
 
-/// 关键帧二分查找索引条目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyframeIndexEntry {
-    /// 关键帧对应的仿真 Tick。
     pub tick: u64,
-    /// 该关键帧在 [`CompressedTimeline::frames`] 中的下标位置。
     pub frame_index: usize,
 }
 
-/// 单个存续实体在相邻两帧之间的确定性增量补丁。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntityDelta {
-    /// 实体编码位（`Entity::to_bits().get()`）。
     pub entity_bits: u64,
-    /// 实体名称变更（`Some(new_name)` 表示变更，`None` 表示未变更）。
     pub name: Option<Option<String>>,
-    /// 父实体编码位变更（`Some(new_parent)` 表示变更，`None` 表示未变更）。
     pub parent_bits: Option<Option<u64>>,
-    /// 新增或发生字段变更的组件完整快照列表（按组件名升序）。
     pub upserted_components: Vec<ComponentSnapshot>,
-    /// 本帧从该实体移除的组件名列表（按组件名升序）。
     pub removed_components: Vec<String>,
 }
 
-/// 相邻两帧之间的完整世界增量补丁。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineFrameDelta {
-    /// 当前帧累计固定仿真 Tick。
     pub tick: u64,
-    /// 当前帧累计渲染帧计数。
     pub frame_count: u64,
-    /// 当前帧存活实体总数。
     pub total_entity_count: usize,
-    /// 当前帧命中查询实体总数。
     pub matched_entity_count: usize,
-    /// 6 子层汇总世界总哈希（64 字符小写十六进制）。
     pub world_hash: String,
-    /// 6 子层分层世界状态哈希摘要。
     pub layered_hash: SerializedLayeredWorldHash,
-    /// 确定性帧预算与固定步长时钟摘要。
     pub frame_budget: FrameBudgetSummary,
-    /// 本帧新生成的实体快照列表（按 `entity_bits` 升序）。
     pub spawned_entities: Vec<EntitySnapshot>,
-    /// 本帧销毁的实体编码位列表（升序）。
     pub removed_entities: Vec<u64>,
-    /// 本帧发生属性或组件变更的实体增量补丁列表（按 `entity_bits` 升序）。
     pub updated_entities: Vec<EntityDelta>,
 }
 
-/// 压缩时间线中的单帧编码条目（关键帧或增量补丁帧）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CompressedTimelineFrame {
-    /// 完整关键帧快照。
     Keyframe(WorldSummary),
-    /// 相对上一帧的确定性实体/组件增量补丁。
     Delta(TimelineFrameDelta),
 }
 
 impl CompressedTimelineFrame {
-    /// 返回该帧对应的仿真 Tick。
     #[must_use]
     pub const fn tick(&self) -> u64 {
         match self {
@@ -136,7 +92,6 @@ impl CompressedTimelineFrame {
         }
     }
 
-    /// 返回该帧记录的世界总哈希字符串切片。
     #[must_use]
     pub fn world_hash(&self) -> &str {
         match self {
@@ -145,52 +100,36 @@ impl CompressedTimelineFrame {
         }
     }
 
-    /// 返回该帧是否为完整关键帧。
     #[must_use]
     pub const fn is_keyframe(&self) -> bool {
         matches!(self, Self::Keyframe(_))
     }
 }
 
-/// 时间线压缩统计摘要（100% 确定性）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TimelineCompressionStats {
-    /// 时间线总帧数（`keyframe_count + delta_frame_count`）。
     pub total_frames: usize,
-    /// 关键帧数量。
     pub keyframe_count: usize,
-    /// 增量补丁帧数量。
     pub delta_frame_count: usize,
-    /// 生效的归一化关键帧间隔。
     pub keyframe_interval: usize,
-    /// 原始未压缩全量帧序列化估算字节数（紧凑 JSON UTF-8 字节长度）。
     pub raw_estimated_bytes: usize,
-    /// 压缩后时间线序列化字节数（紧凑 JSON UTF-8 字节长度）。
     pub compressed_bytes: usize,
-    /// 压缩比（`compressed_bytes / raw_estimated_bytes`；空时间线时为 `1.0`，`< 1.0` 表示产生压缩收益）。
     pub compression_ratio: f64,
 }
 
 impl TimelineCompressionStats {
-    /// 返回空间节省比例（`1.0 - compression_ratio`）。
     #[must_use]
     pub fn space_savings_ratio(&self) -> f64 {
         1.0 - self.compression_ratio
     }
 }
 
-/// 压缩后的确定性时间线载体（含关键帧二分查找索引与 `BLAKE3` 完整性摘要）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompressedTimeline {
-    /// 编码格式 Schema 版本号。
     pub schema_version: u32,
-    /// 生效的归一化关键帧间隔（严格 `>= 1`）。
     pub keyframe_interval: usize,
-    /// 按 `tick` 与 `frame_index` 严格升序排列的关键帧索引。
     pub keyframe_index: Vec<KeyframeIndexEntry>,
-    /// 按 `tick` 严格升序排列的压缩帧序列。
     pub frames: Vec<CompressedTimelineFrame>,
-    /// 覆盖版本、关键帧索引与帧序列的确定性 `BLAKE3` 十六进制摘要。
     pub payload_blake3: String,
 }
 
@@ -203,10 +142,6 @@ struct TimelineDigestPayload<'a> {
 }
 
 impl CompressedTimeline {
-    /// 将按 `tick` 严格升序排列的 [`WorldSummary`] 序列编码为 [`CompressedTimeline`]。
-    ///
-    /// - `config.keyframe_interval == 0` 自动归一化为 `1`（全关键帧模式）。
-    /// - 对空序列返回合法空时间线；若存在非严格递增或重复 `tick`，返回结构化错误。
     pub fn encode(
         frames: &[WorldSummary],
         config: TimelineCodecConfig,
@@ -218,19 +153,16 @@ impl CompressedTimeline {
         encoder.finish()
     }
 
-    /// 返回时间线包含的总帧数。
     #[must_use]
     pub const fn len(&self) -> usize {
         self.frames.len()
     }
 
-    /// 返回时间线是否为空。
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
 
-    /// 返回时间线覆盖的 `(first_tick, last_tick)` 区间（空时间线返回 `None`）。
     #[must_use]
     pub fn tick_range(&self) -> Option<(u64, u64)> {
         let first = self.frames.first()?.tick();
@@ -238,19 +170,16 @@ impl CompressedTimeline {
         Some((first, last))
     }
 
-    /// 返回关键帧总数。
     #[must_use]
     pub const fn keyframe_count(&self) -> usize {
         self.keyframe_index.len()
     }
 
-    /// 返回增量补丁帧总数。
     #[must_use]
     pub const fn delta_frame_count(&self) -> usize {
         self.frames.len().saturating_sub(self.keyframe_index.len())
     }
 
-    /// 全面校验版本、关键帧索引、`BLAKE3` 摘要与增量补丁链完整性。
     pub fn validate(&self) -> Result<(), InspectorError> {
         if self.schema_version != TIMELINE_CODEC_SCHEMA_VERSION {
             return Err(codec_err(
@@ -330,12 +259,10 @@ impl CompressedTimeline {
             ));
         }
 
-        // 验证所有增量补丁链均可无损应用，避免静默损坏延迟到随机定位阶段。
         let _ = self.decode_all_unchecked()?;
         Ok(())
     }
 
-    /// 通过关键帧二分查找 + 增量顺序回放快速随机定位并重建指定 `tick` 的完整 [`WorldSummary`]。
     pub fn reconstruct_tick(&self, target_tick: u64) -> Result<WorldSummary, InspectorError> {
         if self.schema_version != TIMELINE_CODEC_SCHEMA_VERSION {
             return Err(codec_err(
@@ -427,7 +354,6 @@ impl CompressedTimeline {
         }
     }
 
-    /// 按时间顺序完整解码并还原所有帧的 [`WorldSummary`] 快照。
     pub fn decode_all(&self) -> Result<Vec<WorldSummary>, InspectorError> {
         self.validate()?;
         self.decode_all_unchecked()
@@ -461,7 +387,6 @@ impl CompressedTimeline {
         Ok(decoded)
     }
 
-    /// 计算确定性压缩统计摘要（原始估算字节、压缩字节、关键帧数、增量帧数与压缩比）。
     pub fn stats(&self) -> Result<TimelineCompressionStats, InspectorError> {
         self.validate()?;
         let decoded = self.decode_all_unchecked()?;
@@ -492,7 +417,6 @@ impl CompressedTimeline {
         })
     }
 
-    /// 编码为带魔数、版本号、长度前缀与 `BLAKE3` 校验和的确定性二进制字节流。
     pub fn to_bytes(&self) -> Result<Vec<u8>, InspectorError> {
         self.validate()?;
         let payload = serialize_json(self)?;
@@ -517,7 +441,6 @@ impl CompressedTimeline {
         Ok(out)
     }
 
-    /// 从确定性二进制字节流解码并完整校验，对任何截断、损坏或版本不兼容输入返回结构化错误且零 panic。
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, InspectorError> {
         if bytes.len() < BINARY_HEADER_LEN {
             return Err(codec_err(
@@ -598,12 +521,10 @@ impl CompressedTimeline {
         Ok(decoded)
     }
 
-    /// 导出为确定性紧凑 JSON 字符串。
     pub fn to_json(&self) -> Result<String, InspectorError> {
         serialize_json(self)
     }
 
-    /// 从 JSON 字符串解码并校验压缩时间线（畸形/截断输入返回结构化错误，零 panic）。
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
         let decoded: Self = deserialize_json(input).map_err(|err| {
             if is_likely_truncated_text(input) {
@@ -616,12 +537,10 @@ impl CompressedTimeline {
         Ok(decoded)
     }
 
-    /// 导出为确定性可读 RON 字符串。
     pub fn to_ron(&self) -> Result<String, InspectorError> {
         serialize_ron(self)
     }
 
-    /// 从 RON 字符串解码并校验压缩时间线（畸形/截断输入返回结构化错误，零 panic）。
     pub fn from_ron(input: &str) -> Result<Self, InspectorError> {
         let decoded: Self = deserialize_ron(input).map_err(|err| {
             if is_likely_truncated_text(input) {
@@ -634,7 +553,6 @@ impl CompressedTimeline {
         Ok(decoded)
     }
 
-    /// 按指定格式与预算上限导出 AI-First 确定性诊断包。
     pub fn export_diagnostic(
         &self,
         format: DiagnosticExportFormat,
@@ -644,7 +562,6 @@ impl CompressedTimeline {
     }
 }
 
-/// 增量式确定性时间线编码构建器。
 #[derive(Debug, Clone)]
 pub struct TimelineEncoder {
     keyframe_interval: usize,
@@ -660,7 +577,6 @@ impl Default for TimelineEncoder {
 }
 
 impl TimelineEncoder {
-    /// 使用给定配置创建时间线编码器（`keyframe_interval == 0` 自动归一化为 `1`）。
     #[must_use]
     pub const fn new(config: TimelineCodecConfig) -> Self {
         Self {
@@ -671,25 +587,21 @@ impl TimelineEncoder {
         }
     }
 
-    /// 返回生效的归一化关键帧间隔（严格 `>= 1`）。
     #[must_use]
     pub const fn keyframe_interval(&self) -> usize {
         self.keyframe_interval
     }
 
-    /// 返回已推入的帧数量。
     #[must_use]
     pub const fn len(&self) -> usize {
         self.frames.len()
     }
 
-    /// 返回当前是否尚未推入任何帧。
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
 
-    /// 按时间顺序推入一帧 [`WorldSummary`]（要求 `tick` 相对前一帧严格递增）。
     pub fn push_frame(&mut self, frame: WorldSummary) -> Result<(), InspectorError> {
         let canonical = canonicalize_world_summary(&frame);
         if let Some(prev) = self.last_frame.as_ref()
@@ -727,7 +639,6 @@ impl TimelineEncoder {
         Ok(())
     }
 
-    /// 结束编码并生成带 `BLAKE3` 完整性校验的 [`CompressedTimeline`]。
     pub fn finish(self) -> Result<CompressedTimeline, InspectorError> {
         let payload_blake3 = compute_timeline_digest(
             TIMELINE_CODEC_SCHEMA_VERSION,
@@ -745,25 +656,17 @@ impl TimelineEncoder {
     }
 }
 
-/// AI-First 诊断导出格式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DiagnosticExportFormat {
-    /// 紧凑确定性 JSON 格式。
     Json,
-    /// 可读确定性 RON 格式。
     Ron,
-    /// 面向 AI 审阅与人工排障的确定性 Markdown 报告格式。
     Markdown,
 }
 
-/// AI-First 诊断导出预算控制参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticExportBudget {
-    /// 最多导出的帧数上限（`None` 表示不限制）。
     pub max_frames: Option<usize>,
-    /// 单帧最多导出的实体数量上限（`None` 表示不限制）。
     pub max_entities_per_frame: Option<usize>,
-    /// 导出负载总 UTF-8 字节数上限（`None` 表示不限制）。
     pub max_bytes: Option<usize>,
 }
 
@@ -778,7 +681,6 @@ impl Default for DiagnosticExportBudget {
 }
 
 impl DiagnosticExportBudget {
-    /// 构造无任何上限约束的导出预算。
     #[must_use]
     pub const fn unlimited() -> Self {
         Self {
@@ -788,14 +690,12 @@ impl DiagnosticExportBudget {
         }
     }
 
-    /// 设置最大导出帧数上限。
     #[must_use]
     pub const fn with_max_frames(mut self, max_frames: Option<usize>) -> Self {
         self.max_frames = max_frames;
         self
     }
 
-    /// 设置单帧最大导出实体数上限。
     #[must_use]
     pub const fn with_max_entities_per_frame(
         mut self,
@@ -805,7 +705,6 @@ impl DiagnosticExportBudget {
         self
     }
 
-    /// 设置导出负载最大字节数上限。
     #[must_use]
     pub const fn with_max_bytes(mut self, max_bytes: Option<usize>) -> Self {
         self.max_bytes = max_bytes;
@@ -813,83 +712,47 @@ impl DiagnosticExportBudget {
     }
 }
 
-/// AI-First 诊断导出包元信息（精确标注截断状态与省略计数）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiagnosticExportMetadata {
-    /// 导出 Schema 版本号。
     pub schema_version: u32,
-    /// 导出格式。
     pub format: DiagnosticExportFormat,
-    /// 原始时间线总帧数。
     pub total_frames: usize,
-    /// 实际导出的帧数。
     pub exported_frames: usize,
-    /// 因帧数或字节预算被省略的帧数。
     pub omitted_frames: usize,
-    /// 在保留帧中因单帧实体预算或字节预算被省略的实体总数。
     pub omitted_entities: usize,
-    /// 是否发生任何形式的确定性截断。
     pub truncated: bool,
-    /// 是否触发了 `max_bytes` 字节上限裁剪。
     pub byte_budget_exceeded: bool,
-    /// 本次生效的预算上限参数。
     pub budget: DiagnosticExportBudget,
-    /// 压缩时间线的确定性统计摘要。
     pub compression_stats: TimelineCompressionStats,
-    /// 实际导出帧覆盖的 `(first_tick, last_tick)` 区间（空导出为 `None`）。
     pub tick_range: Option<(u64, u64)>,
 }
 
-/// 诊断导出包中的单帧摘要记录。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiagnosticExportFrame {
-    /// 仿真 Tick。
     pub tick: u64,
-    /// 渲染帧计数。
     pub frame_count: u64,
-    /// 该帧在压缩时间线中是否为关键帧。
     pub is_keyframe: bool,
-    /// 世界总哈希（64 字符小写十六进制）。
     pub world_hash: String,
-    /// 该帧原始存活实体总数。
     pub total_entity_count: usize,
-    /// 本次导出的实体列表（按 `entity_bits` 升序）。
     pub entities: Vec<EntitySnapshot>,
-    /// 本帧因预算上限省略的实体数量。
     pub omitted_entities: usize,
 }
 
-/// 结构化诊断导出包（JSON / RON 的直接序列化载体，也是 Markdown 渲染输入）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiagnosticExportBundle {
-    /// 导出审计元信息。
     pub metadata: DiagnosticExportMetadata,
-    /// 按时间升序排列的导出帧列表。
     pub frames: Vec<DiagnosticExportFrame>,
 }
 
-/// AI-First 诊断导出最终输出（含负载文本、字节数与 `BLAKE3` 摘要）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiagnosticExportOutput {
-    /// 导出格式。
     pub format: DiagnosticExportFormat,
-    /// 审计元信息（含 `truncated`、`omitted_frames`、`omitted_entities`）。
     pub metadata: DiagnosticExportMetadata,
-    /// 确定性导出负载文本（严格满足 `max_bytes` 上限）。
     pub payload: String,
-    /// 负载 UTF-8 字节长度（等于 `payload.len()`）。
     pub byte_len: usize,
-    /// 负载 `BLAKE3` 十六进制摘要（64 字符小写十六进制）。
     pub payload_blake3: String,
 }
 
-/// 将 [`CompressedTimeline`] 按确定性预算上限导出为 JSON / RON / Markdown 诊断包。
-///
-/// 截断遵循严格确定性顺序：
-/// 1. 应用 `max_frames` 保留前导帧序列；
-/// 2. 对每帧应用 `max_entities_per_frame` 保留按 `entity_bits` 升序的前导实体；
-/// 3. 若序列化结果超出 `max_bytes`，按二分搜索确定性缩减导出帧数（必要时进一步缩减首帧实体数），
-///    并在极限小预算下回退到确定性紧凑截断负载，严格保证 `output.byte_len <= max_bytes` 且零 panic。
 pub fn export_timeline_diagnostic(
     timeline: &CompressedTimeline,
     format: DiagnosticExportFormat,
@@ -1003,7 +866,6 @@ fn shrink_to_byte_budget(
     base_frames: &[DiagnosticExportFrame],
     byte_limit: usize,
 ) -> Result<(DiagnosticExportMetadata, String), InspectorError> {
-    // 1. 先检查 0 帧完整元数据壳是否能放进 byte_limit。
     let empty_bundle = build_bundle(format, budget, stats, total_frames, Vec::new(), true);
     let empty_payload = render_bundle(&empty_bundle, format)?;
     if empty_payload.len() > byte_limit {
@@ -1016,7 +878,6 @@ fn shrink_to_byte_budget(
         return Ok((empty_bundle.metadata, fallback_payload));
     }
 
-    // 2. 二分查找最大可容纳的完整前导帧数 k in 0..=base_frames.len()。
     let mut low = 0usize;
     let mut high = base_frames.len();
     let mut best_bundle = empty_bundle;
@@ -1037,7 +898,6 @@ fn shrink_to_byte_budget(
         }
     }
 
-    // 3. 若 1 个完整帧都放不下但存在首帧，尝试对首帧实体数做二分裁剪以最大化诊断信息密度。
     if low == 0
         && let Some(first_frame) = base_frames.first()
         && !first_frame.entities.is_empty()

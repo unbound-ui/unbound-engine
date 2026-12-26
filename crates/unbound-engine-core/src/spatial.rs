@@ -1,5 +1,3 @@
-//! 二维/三维确定性空间哈希网格、批量圆碰撞分离与轻量投射物命中检测。
-
 use std::collections::BTreeMap;
 
 use crate::math::{Vec2, Vec3};
@@ -19,21 +17,13 @@ fn aabb_contains_3d(pos: Vec3, min: Vec3, max: Vec3) -> bool {
         && pos.z <= max.z
 }
 
-/// 参与二维空间查询与圆碰撞分离的轻量实体条目。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CircleBody {
-    /// 逻辑实体或对象 ID。
     pub id: u64,
-    /// 水平面中心坐标。
     pub position: Vec2,
-    /// 碰撞半径。
     pub radius: f32,
 }
 
-/// 二维均匀网格空间索引（零 `HashMap`，面向同屏大群实体确定性近邻查询优化）。
-///
-/// 内部使用有序 `BTreeMap` 按固定格子边长分桶；查询按 `(gx, gy)` 坐标有序遍历，
-/// 当插入顺序确定时，查询结果顺序也保持 100% 确定性。
 #[derive(Debug)]
 pub struct SpatialHashGrid {
     cell_size: f32,
@@ -42,11 +32,9 @@ pub struct SpatialHashGrid {
     separation_offsets: Vec<Vec2>,
 }
 
-/// Semantic 2D alias for [`SpatialHashGrid`].
 pub type SpatialHashGrid2D = SpatialHashGrid;
 
 impl SpatialHashGrid {
-    /// 创建指定网格单元边长的空间索引。
     #[must_use]
     pub fn new(cell_size: f32) -> Self {
         let safe_size = if cell_size.is_finite() && cell_size > 0.0 {
@@ -62,22 +50,16 @@ impl SpatialHashGrid {
         }
     }
 
-    /// 返回网格单元边长。
     #[must_use]
     pub const fn cell_size(&self) -> f32 {
         self.cell_size
     }
 
-    /// 返回当前已分配的网格桶数量（供内存膨胀监控与测试断言使用）。
     #[must_use]
     pub fn bucket_count(&self) -> usize {
         self.buckets.len()
     }
 
-    /// 清空当前帧全部桶数据并回收上一帧已空闲的空桶。
-    ///
-    /// 采用两代保留策略：本帧活跃过的桶会被原地清空并保留容量（维持稳态热路径零分配），
-    /// 连续一帧未被重新填充的空桶会在下次 `clear()` 时被自动裁剪释放，防止长局大范围游走导致内存膨胀。
     pub fn clear(&mut self) {
         self.buckets.retain(|_, bucket| {
             if bucket.is_empty() {
@@ -89,18 +71,15 @@ impl SpatialHashGrid {
         });
     }
 
-    /// 立即裁剪当前全部空桶（适用于场景切换或 PIE 退出后的彻底内存回收）。
     pub fn prune_empty_buckets(&mut self) {
         self.buckets.retain(|_, bucket| !bucket.is_empty());
     }
 
-    /// 插入一个实体到其中心所在网格单元。
     pub fn insert(&mut self, id: u64, position: Vec2) {
         let key = self.cell_key(position);
         self.buckets.entry(key).or_default().push((id, position));
     }
 
-    /// 查询覆盖指定圆形区域的候选实体 ID 列表（粗筛结果，调用方需再做精确距离判断）。
     pub fn query_radius(&self, center: Vec2, radius: f32, out: &mut Vec<u64>) {
         out.clear();
         let safe_radius = radius.max(0.0);
@@ -116,8 +95,6 @@ impl SpatialHashGrid {
         }
     }
 
-    /// Queries all entity IDs within `radius` of `center`, writing sorted,
-    /// deduplicated IDs into `out` with zero extra heap allocations in steady state.
     pub fn query_radius_into(&self, center: Vec2, radius: f32, out: &mut Vec<u64>) {
         out.clear();
         if self.buckets.is_empty() || !center.is_finite() || !radius.is_finite() || radius < 0.0 {
@@ -161,8 +138,6 @@ impl SpatialHashGrid {
         out.dedup();
     }
 
-    /// Queries all entity IDs within the inclusive 2D AABB `[min, max]`, writing
-    /// sorted, deduplicated IDs into `out` with zero extra heap allocations in steady state.
     pub fn query_aabb_into(&self, min: Vec2, max: Vec2, out: &mut Vec<u64>) {
         out.clear();
         if self.buckets.is_empty()
@@ -211,7 +186,6 @@ impl SpatialHashGrid {
     }
 }
 
-/// 三维均匀网格空间索引（零 `HashMap`，适用于带高度差的投射物、空中粒子或 3D 体积查询）。
 #[derive(Debug)]
 pub struct SpatialHashGrid3D {
     cell_size: f32,
@@ -220,7 +194,6 @@ pub struct SpatialHashGrid3D {
 }
 
 impl SpatialHashGrid3D {
-    /// 创建指定网格单元边长的三维空间索引。
     #[must_use]
     pub fn new(cell_size: f32) -> Self {
         let safe_size = if cell_size.is_finite() && cell_size > 0.0 {
@@ -235,19 +208,16 @@ impl SpatialHashGrid3D {
         }
     }
 
-    /// 返回网格单元边长。
     #[must_use]
     pub const fn cell_size(&self) -> f32 {
         self.cell_size
     }
 
-    /// 返回当前已分配的三维体素桶数量。
     #[must_use]
     pub fn bucket_count(&self) -> usize {
         self.buckets.len()
     }
 
-    /// 清空当前帧全部桶数据并回收上一帧已空闲的空桶，避免长期运行内存膨胀。
     pub fn clear(&mut self) {
         self.buckets.retain(|_, bucket| {
             if bucket.is_empty() {
@@ -259,18 +229,15 @@ impl SpatialHashGrid3D {
         });
     }
 
-    /// 立即裁剪当前全部空桶。
     pub fn prune_empty_buckets(&mut self) {
         self.buckets.retain(|_, bucket| !bucket.is_empty());
     }
 
-    /// 插入一个三维实体到其中心所在体素单元。
     pub fn insert(&mut self, id: u64, position: Vec3) {
         let key = self.cell_key(position);
         self.buckets.entry(key).or_default().push((id, position));
     }
 
-    /// 查询覆盖指定球形区域的候选实体 ID 列表（按体素坐标有序输出，保持确定性）。
     pub fn query_sphere(&self, center: Vec3, radius: f32, out: &mut Vec<u64>) {
         out.clear();
         let safe_radius = radius.max(0.0);
@@ -296,8 +263,6 @@ impl SpatialHashGrid3D {
         }
     }
 
-    /// Queries all entity IDs within `radius` of `center`, writing sorted,
-    /// deduplicated IDs into `out` with zero extra heap allocations in steady state.
     pub fn query_radius_into(&self, center: Vec3, radius: f32, out: &mut Vec<u64>) {
         out.clear();
         if self.buckets.is_empty() || !center.is_finite() || !radius.is_finite() || radius < 0.0 {
@@ -346,8 +311,6 @@ impl SpatialHashGrid3D {
         out.dedup();
     }
 
-    /// Queries all entity IDs within the inclusive 3D AABB `[min, max]`, writing
-    /// sorted, deduplicated IDs into `out` with zero extra heap allocations in steady state.
     pub fn query_aabb_into(&self, min: Vec3, max: Vec3, out: &mut Vec<u64>) {
         out.clear();
         if self.buckets.is_empty()
@@ -401,9 +364,6 @@ impl SpatialHashGrid3D {
     }
 }
 
-/// 计算两个圆发生重叠时应当施加的对称分离位移向量（返回 `Some(push_a)` 表示 `a` 需移动量，`b` 取反）。
-///
-/// 若两圆未重叠，返回 `None`。当中心完全重合时沿 `+X` 方向推开避免零向量停滞。
 #[must_use]
 pub fn resolve_circle_overlap(a: CircleBody, b: CircleBody) -> Option<Vec2> {
     let min_dist = a.radius.max(0.0) + b.radius.max(0.0);
@@ -422,10 +382,6 @@ pub fn resolve_circle_overlap(a: CircleBody, b: CircleBody) -> Option<Vec2> {
     Some(delta * (overlap / dist))
 }
 
-/// 轻量投射物扫掠线段与目标圆的命中检测（防高速投射物隧穿）。
-///
-/// 判断线段 `start -> end` 与中心 `target_center`、总碰撞半径 `combined_radius`
-/// 的圆是否相交，命中时返回最近点在线段上的归一化参数 `t`（`0.0..=1.0`）。
 #[must_use]
 pub fn segment_circle_hit(
     start: Vec2,
@@ -449,10 +405,6 @@ pub fn segment_circle_hit(
     }
 }
 
-/// 借助二维空间索引与调用方显式提供的可复用缓冲执行一轮确定性批量分离推挤求解。
-///
-/// `query_scratch` 与 `offsets_scratch` 均由调用方跨帧复用，稳态热路径零堆分配；
-/// `max_radius` 为最大实体半径。
 pub fn solve_circle_separations_with_scratch(
     bodies: &mut [CircleBody],
     grid: &mut SpatialHashGrid,
@@ -497,10 +449,6 @@ pub fn solve_circle_separations_with_scratch(
     }
 }
 
-/// 借助二维空间索引对一组圆刚体执行一轮确定性批量分离推挤求解。
-///
-/// 内部复用 `grid` 持有的偏移缓冲与调用方传入的 `scratch`，稳态热路径零堆分配；
-/// `max_radius` 为最大实体半径。
 pub fn solve_circle_separations(
     bodies: &mut [CircleBody],
     grid: &mut SpatialHashGrid,

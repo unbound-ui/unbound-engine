@@ -1,5 +1,3 @@
-//! `unbound-engine-macros`: L0 static metadata proc-macro crate providing `#[derive(Inspectable)]`.
-
 use std::collections::BTreeSet;
 
 use proc_macro::TokenStream;
@@ -14,17 +12,6 @@ use syn::{
     Type, UnOp, parse_macro_input,
 };
 
-/// Derives `Inspectable` static field metadata and dynamic get/set accessors for named or unit
-/// structs.
-///
-/// Supported container-level attributes:
-/// - `#[inspect(crate = "path::to::core")]`: overrides the core crate path
-///   (defaults to `::unbound_engine_core`).
-///
-/// Supported field-level attributes:
-/// - `#[inspect(min = <f64>, max = <f64>, step = <f64>)]`: declares numeric bounds and step;
-/// - `#[inspect(read_only)]` / `#[inspect(readonly)]`: marks the field as read-only;
-/// - `#[inspect(skip)]`: excludes the field from static metadata and dynamic access.
 #[proc_macro_derive(Inspectable, attributes(inspect))]
 pub fn derive_inspectable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -34,7 +21,6 @@ pub fn derive_inspectable(input: TokenStream) -> TokenStream {
     }
 }
 
-/// Container-level `#[inspect(...)]` configuration.
 struct ContainerConfig {
     core_path: Path,
 }
@@ -47,7 +33,6 @@ impl Default for ContainerConfig {
     }
 }
 
-/// Field-level `#[inspect(...)]` configuration.
 #[derive(Default)]
 struct FieldConfig {
     min: Option<(f64, Span, Span)>,

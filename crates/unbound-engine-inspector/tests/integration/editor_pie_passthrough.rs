@@ -1,10 +1,3 @@
-//! `EditorController` / `EditorViewportShell` PIE 视口局部输入直通域集成测试。
-//!
-//! 覆盖工单 #213 全部验收标准：
-//! 1. `Editor` 整窗始终保持 `HostProfile::DesktopApp`，进出 PIE 不修改整窗 `HostCapabilities`；
-//! 2. PIE 视口节点接入局部输入直通域标记并与 `ViewportInputArbiter` 协同，焦点/指针落入视口时自动应用 `BareSurface` 放行规则；
-//! 3. 焦点或指针离开 PIE 视口后，编辑器其他面板的右键、快捷键与桌面交互无损恢复。
-
 use unbound_engine_assets::ComponentRegistry;
 use unbound_engine_core::EngineApp;
 use unbound_engine_inspector::{EditorController, InspectorComponentRegistry};
@@ -56,7 +49,6 @@ impl Application for EditorPieHostApp {
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-        // 左侧编辑器面板（SceneHierarchy / PropertyGrid）：不挂载直通标记，维持 DesktopApp。
         view.focus_scope(
             FocusScope::new(ScopeId::from_raw(PANEL_SCOPE_KEY)).with_landmark(true),
             |panel| {
@@ -74,7 +66,6 @@ impl Application for EditorPieHostApp {
             },
         );
 
-        // 右侧 PIE 3D 视口：通过 EditorController::mount_viewport_scope 声明局部直通域。
         state.controller.mount_viewport_scope(view, |vp| {
             vp.button(
                 VP_HUD_TEXT_KEY,
@@ -114,13 +105,11 @@ fn editor_controller_keeps_desktop_app_host_and_toggles_pie_viewport_passthrough
     assert!(!controller.is_pie_viewport_passthrough_active());
     assert!(!controller.shell().viewport.focus_scope().input_passthrough);
 
-    // 叠加一个遮挡工具栏按钮与一个透明穿透 HUD 区域。
     controller.shell_mut().viewport.set_overlays(vec![
         ViewportOverlayRegion::ignore(1, Rect::new(260.0, 0.0, 760.0, 540.0), 1),
         ViewportOverlayRegion::new(2, Rect::new(270.0, 10.0, 100.0, 32.0), 10),
     ]);
 
-    // 进入 PIE：整窗宿主能力不变，视口局部直通域标记自动打开。
     let play_app = controller
         .enter_pie(&editing_app, &inspector, &spawner, &mut [])
         .expect("enter PIE");
@@ -130,7 +119,6 @@ fn editor_controller_keeps_desktop_app_host_and_toggles_pie_viewport_passthrough
     assert!(controller.shell().viewport.focus_scope().input_passthrough);
     assert!(!controller.is_pie_viewport_passthrough_active());
 
-    // 1. 指针在视口空白处按下：命中 3D 视口并激活局部直通。
     let vp_press =
         controller.route_viewport_pointer(Vec2::new(520.0, 260.0), ViewportPointerAction::Press);
     assert_eq!(vp_press, ViewportPointerOutcome::DeliveredToViewport);
@@ -140,7 +128,6 @@ fn editor_controller_keeps_desktop_app_host_and_toggles_pie_viewport_passthrough
         controller.route_viewport_pointer(Vec2::new(520.0, 260.0), ViewportPointerAction::Release);
     assert!(controller.is_pie_viewport_passthrough_active());
 
-    // 2. 指针点击遮挡工具栏覆盖层：视口失焦且直通退让。
     let overlay_press =
         controller.route_viewport_pointer(Vec2::new(300.0, 20.0), ViewportPointerAction::Press);
     assert_eq!(
@@ -151,7 +138,6 @@ fn editor_controller_keeps_desktop_app_host_and_toggles_pie_viewport_passthrough
     let _ =
         controller.route_viewport_pointer(Vec2::new(300.0, 20.0), ViewportPointerAction::Release);
 
-    // 3. 滚轮进入视口激活直通，滚轮移回左侧编辑器面板立即解除直通。
     let wheel_in = controller.route_viewport_wheel(Vec2::new(600.0, 300.0));
     assert_eq!(
         wheel_in,
@@ -163,13 +149,11 @@ fn editor_controller_keeps_desktop_app_host_and_toggles_pie_viewport_passthrough
     assert_eq!(wheel_out, ViewportWheelOutcome::Ignored);
     assert!(!controller.is_pie_viewport_passthrough_active());
 
-    // 4. 键盘焦点显式切入/离开视口同步驱动直通态。
     controller.set_viewport_focused(true);
     assert!(controller.is_pie_viewport_passthrough_active());
     controller.set_viewport_focused(false);
     assert!(!controller.is_pie_viewport_passthrough_active());
 
-    // 5. 退出 PIE：零泄漏回滚，视口直通标记关闭，整窗宿主能力始终维持 DesktopApp。
     let summary = controller
         .exit_pie(&mut editing_app, play_app, &inspector, &spawner, &mut [])
         .expect("exit PIE");
@@ -205,7 +189,6 @@ fn editor_pie_viewport_focus_enter_and_leave_switches_bare_surface_and_desktop_r
         ..Modifiers::default()
     };
 
-    // 进入 PIE，同时校验整窗 HostCapabilities 始终为 DesktopApp。
     let play_app = rt
         .state_mut()
         .controller
@@ -221,7 +204,6 @@ fn editor_pie_viewport_focus_enter_and_leave_switches_bare_surface_and_desktop_r
     rt.invalidate();
     let _ = rt.frame(0.016);
 
-    // 1. 焦点切入 PIE 视口：Ctrl+Wheel 不缩放 UI、非编辑节点右键直通、显式输入框右键保留编辑菜单。
     click_at(&mut rt, vp_surface_rect.center(), PointerButton::Left);
     rt.set_modifiers(ctrl);
     let wheels_before = rt.state().received_wheels;
@@ -251,7 +233,6 @@ fn editor_pie_viewport_focus_enter_and_leave_switches_bare_surface_and_desktop_r
     );
     click_at(&mut rt, Vec2::new(4.0, 4.0), PointerButton::Left);
 
-    // 2. 焦点与指针离开 PIE 视口回到编辑器左侧面板：右键与 Ctrl+Wheel 缩放无损恢复。
     click_at(&mut rt, panel_text_rect.center(), PointerButton::Right);
     assert!(
         rt.builtin_text_context_menu_item_rect(0).is_some(),
@@ -268,7 +249,6 @@ fn editor_pie_viewport_focus_enter_and_leave_switches_bare_surface_and_desktop_r
     rt.set_modifiers(Modifiers::default());
     let _ = rt.frame(0.016);
 
-    // 3. 退出 PIE 后，整窗依然为 DesktopApp，且视口区域自动恢复桌面级交互规则。
     let summary = rt
         .state_mut()
         .controller

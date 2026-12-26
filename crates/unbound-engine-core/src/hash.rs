@@ -1,6 +1,3 @@
-//! 跨平台确定性状态哈希原语：FNV-1a 64 位轻量哈希器、零依赖标准 `BLAKE3` 哈希器
-//! 与 6 子层 [`LayeredWorldHash`]（供 `.replay` 失步二分诊断与 PIE 零泄漏校验消费）。
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -14,7 +11,6 @@ const FNV_PRIME: u64 = 0x0100_0000_01B3;
 const CANONICAL_F32_NAN_BITS: u32 = 0x7FC0_0000;
 const CANONICAL_F64_NAN_BITS: u64 = 0x7FF8_0000_0000_0000;
 
-/// 将 `f32` 规范化为确定性比特表示：`-0.0` 归约为 `+0.0`，所有 `NaN` 归约为固定静默 NaN。
 #[must_use]
 pub fn canonical_f32_bits(value: f32) -> u32 {
     if value.is_nan() {
@@ -26,7 +22,6 @@ pub fn canonical_f32_bits(value: f32) -> u32 {
     }
 }
 
-/// 将 `f64` 规范化为确定性比特表示：`-0.0` 归约为 `+0.0`，所有 `NaN` 归约为固定静默 NaN。
 #[must_use]
 pub fn canonical_f64_bits(value: f64) -> u64 {
     if value.is_nan() {
@@ -38,7 +33,6 @@ pub fn canonical_f64_bits(value: f64) -> u64 {
     }
 }
 
-/// 将 32 字节摘要编码为 64 字符小写十六进制字符串。
 #[must_use]
 pub fn hash_to_hex(hash: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -50,7 +44,6 @@ pub fn hash_to_hex(hash: &[u8; 32]) -> String {
     out
 }
 
-/// 安全解析 64 字符十六进制字符串为 32 字节摘要；长度或字符非法时返回 `None`（零 panic）。
 #[must_use]
 pub fn hex_to_hash(hex: &str) -> Option<[u8; 32]> {
     let bytes = hex.as_bytes();
@@ -76,10 +69,6 @@ const fn decode_hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-/// 跨平台逐字节一致的 64 位确定性状态哈希器（FNV-1a）。
-///
-/// 不依赖 `std::collections::hash_map::RandomState`，适用于 600 Tick 无头确定性回归、
-/// `.replay` 轻量校验点与快照摘要计算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeterministicHasher {
     state: u64,
@@ -92,7 +81,6 @@ impl Default for DeterministicHasher {
 }
 
 impl DeterministicHasher {
-    /// 创建初始化为 FNV-1a 偏移基准的哈希器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -100,7 +88,6 @@ impl DeterministicHasher {
         }
     }
 
-    /// 写入任意字节切片。
     pub fn write_bytes(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.state ^= u64::from(byte);
@@ -108,40 +95,33 @@ impl DeterministicHasher {
         }
     }
 
-    /// 写入小端序 `u32`。
     pub fn write_u32(&mut self, value: u32) {
         self.write_bytes(&value.to_le_bytes());
     }
 
-    /// 写入小端序 `u64`。
     pub fn write_u64(&mut self, value: u64) {
         self.write_bytes(&value.to_le_bytes());
     }
 
-    /// 写入小端序 `i64`。
     pub fn write_i64(&mut self, value: i64) {
         self.write_bytes(&value.to_le_bytes());
     }
 
-    /// 写入规范化后的 `f32`（将 `-0.0` 归一为 `+0.0`，NaN 归一为固定比特模式）。
     pub fn write_f32(&mut self, value: f32) {
         self.write_u32(canonical_f32_bits(value));
     }
 
-    /// 写入二维向量。
     pub fn write_vec2(&mut self, value: Vec2) {
         self.write_f32(value.x);
         self.write_f32(value.y);
     }
 
-    /// 写入三维向量。
     pub fn write_vec3(&mut self, value: Vec3) {
         self.write_f32(value.x);
         self.write_f32(value.y);
         self.write_f32(value.z);
     }
 
-    /// 写入四元数。
     pub fn write_quat(&mut self, value: Quat) {
         self.write_f32(value.x);
         self.write_f32(value.y);
@@ -149,23 +129,17 @@ impl DeterministicHasher {
         self.write_f32(value.w);
     }
 
-    /// 写入三维仿射变换。
     pub fn write_transform(&mut self, transform: &Transform) {
         self.write_vec3(transform.translation);
         self.write_quat(transform.rotation);
         self.write_vec3(transform.scale);
     }
 
-    /// 返回当前 64 位确定性摘要。
     #[must_use]
     pub const fn finish(&self) -> u64 {
         self.state
     }
 }
-
-// ============================================================================
-// 零依赖标准 BLAKE3 实现（严格对齐官方 BLAKE3 规范，与 blake3 crate 逐字节一致）
-// ============================================================================
 
 const BLAKE3_BLOCK_LEN: usize = 64;
 const BLAKE3_CHUNK_LEN: usize = 1024;
@@ -425,7 +399,6 @@ fn parent_cv(
     parent_output(left_child_cv, right_child_cv, key_words, flags).chaining_value()
 }
 
-/// 零依赖标准 `BLAKE3` 流式确定性哈希器（内置 `-0.0` / `NaN` 浮点规范化辅助方法）。
 #[derive(Debug, Clone)]
 pub struct Blake3Hasher {
     chunk_state: ChunkState,
@@ -442,7 +415,6 @@ impl Default for Blake3Hasher {
 }
 
 impl Blake3Hasher {
-    /// 创建标准 `BLAKE3` 哈希器。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -473,7 +445,6 @@ impl Blake3Hasher {
         self.push_stack(new_cv);
     }
 
-    /// 写入任意字节切片。
     pub fn write_bytes(&mut self, mut input: &[u8]) {
         while !input.is_empty() {
             if self.chunk_state.len() == BLAKE3_CHUNK_LEN {
@@ -490,61 +461,50 @@ impl Blake3Hasher {
         }
     }
 
-    /// 写入布尔值（`0` / `1` 单字节）。
     pub fn write_bool(&mut self, value: bool) {
         self.write_bytes(&[u8::from(value)]);
     }
 
-    /// 写入小端序 `u32`。
     pub fn write_u32(&mut self, value: u32) {
         self.write_bytes(&value.to_le_bytes());
     }
 
-    /// 写入小端序 `u64`。
     pub fn write_u64(&mut self, value: u64) {
         self.write_bytes(&value.to_le_bytes());
     }
 
-    /// 写入小端序 `i32`。
     pub fn write_i32(&mut self, value: i32) {
         self.write_bytes(&value.to_le_bytes());
     }
 
-    /// 写入小端序 `i64`。
     pub fn write_i64(&mut self, value: i64) {
         self.write_bytes(&value.to_le_bytes());
     }
 
-    /// 写入规范化后的 `f32`（`-0.0 -> +0.0`，所有 `NaN` 归一为固定比特模式）。
     pub fn write_f32(&mut self, value: f32) {
         self.write_u32(canonical_f32_bits(value));
     }
 
-    /// 写入规范化后的 `f64`（`-0.0 -> +0.0`，所有 `NaN` 归一为固定比特模式）。
     pub fn write_f64(&mut self, value: f64) {
         self.write_u64(canonical_f64_bits(value));
     }
 
-    /// 写入带长度前缀的 UTF-8 字符串，防止拼接边界歧义。
     pub fn write_str(&mut self, value: &str) {
         self.write_u64(value.len() as u64);
         self.write_bytes(value.as_bytes());
     }
 
-    /// 写入规范化二维向量。
     pub fn write_vec2(&mut self, value: Vec2) {
         self.write_f32(value.x);
         self.write_f32(value.y);
     }
 
-    /// 写入规范化三维向量。
     pub fn write_vec3(&mut self, value: Vec3) {
         self.write_f32(value.x);
         self.write_f32(value.y);
         self.write_f32(value.z);
     }
 
-    /// 写入规范化四元数。
     pub fn write_quat(&mut self, value: Quat) {
         self.write_f32(value.x);
         self.write_f32(value.y);
@@ -552,14 +512,12 @@ impl Blake3Hasher {
         self.write_f32(value.w);
     }
 
-    /// 写入规范化三维仿射变换。
     pub fn write_transform(&mut self, transform: &Transform) {
         self.write_vec3(transform.translation);
         self.write_quat(transform.rotation);
         self.write_vec3(transform.scale);
     }
 
-    /// 输出 32 字节标准 `BLAKE3` 摘要（不消耗哈希器，可重复读取检查点）。
     #[must_use]
     pub fn finalize(&self) -> [u8; 32] {
         let mut output = self.chunk_state.output();
@@ -576,14 +534,12 @@ impl Blake3Hasher {
         output.root_hash_32()
     }
 
-    /// 输出 64 字符小写十六进制 `BLAKE3` 摘要。
     #[must_use]
     pub fn finalize_hex(&self) -> String {
         hash_to_hex(&self.finalize())
     }
 }
 
-/// 一次性计算任意字节切片的 32 字节标准 `BLAKE3` 摘要。
 #[must_use]
 pub fn blake3_hash(input: &[u8]) -> [u8; 32] {
     let mut hasher = Blake3Hasher::new();
@@ -591,7 +547,6 @@ pub fn blake3_hash(input: &[u8]) -> [u8; 32] {
     hasher.finalize()
 }
 
-/// 计算确定性 RNG 与固定步长时钟子层的标准 `BLAKE3` 摘要（`rng_clock_hash`）。
 #[must_use]
 pub fn hash_rng_clock(rng: &DeterministicRng, clock: &FixedTimestepClock) -> [u8; 32] {
     let mut hasher = Blake3Hasher::new();
@@ -606,29 +561,17 @@ pub fn hash_rng_clock(rng: &DeterministicRng, clock: &FixedTimestepClock) -> [u8
     hasher.finalize()
 }
 
-// ============================================================================
-// 6 子层分层世界状态哈希（LayeredWorldHash）
-// ============================================================================
-
-/// 分层世界状态哈希的 6 个固定子系统层。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HashLayer {
-    /// ECS 实体与组件状态层。
     Ecs,
-    /// 物理世界刚体、碰撞体与 KCC 状态层。
     Physics,
-    /// 导航网格、代理与流场状态层。
     Nav,
-    /// 输入队列、动作缓冲与上下文栈状态层。
     Input,
-    /// 确定性随机数生成器与固定步长时钟状态层。
     RngClock,
-    /// 骨骼动画播放器、混合槽位与挂点状态层。
     Animation,
 }
 
 impl HashLayer {
-    /// 按规范汇总顺序排列的全部 6 个子层。
     pub const ALL: [Self; 6] = [
         Self::Ecs,
         Self::Physics,
@@ -638,7 +581,6 @@ impl HashLayer {
         Self::Animation,
     ];
 
-    /// 返回稳定英文子系统标识名（供 `.replay` 失步诊断报告消费）。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -651,7 +593,6 @@ impl HashLayer {
         }
     }
 
-    /// 返回当前子层在 6-bit 差异掩码中对应的位标志。
     #[must_use]
     pub const fn bit_mask(self) -> u8 {
         match self {
@@ -664,7 +605,6 @@ impl HashLayer {
         }
     }
 
-    /// 从规范英文标识名解析子层枚举；未知或畸形输入返回 `None`（零 panic）。
     #[must_use]
     pub fn from_str_name(name: &str) -> Option<Self> {
         match name {
@@ -679,31 +619,24 @@ impl HashLayer {
     }
 }
 
-/// 单个子层的哈希差异记录（用于 `.replay` 失步二分定位）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerHashDiff {
-    /// 发生失步的子层标识。
     pub layer: HashLayer,
-    /// 基准（期望）子层哈希。
     pub expected: [u8; 32],
-    /// 实际（当前）子层哈希。
     pub actual: [u8; 32],
 }
 
 impl LayerHashDiff {
-    /// 返回期望子层哈希的 64 字符十六进制表示。
     #[must_use]
     pub fn expected_hex(&self) -> String {
         hash_to_hex(&self.expected)
     }
 
-    /// 返回实际子层哈希的 64 字符十六进制表示。
     #[must_use]
     pub fn actual_hex(&self) -> String {
         hash_to_hex(&self.actual)
     }
 
-    /// 生成单行稳定英文诊断摘要（前 16 个十六进制字符短前缀）。
     #[must_use]
     pub fn summary_line(&self) -> String {
         let exp = self.expected_hex();
@@ -717,27 +650,18 @@ impl LayerHashDiff {
     }
 }
 
-/// [`LayeredWorldHash`] 逐层比对产出的结构化子系统差异诊断报告。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldHashDiagnostic {
-    /// 基准快照的 `world_hash` 是否通过内部一致性校验。
     pub expected_valid: bool,
-    /// 实际快照的 `world_hash` 是否通过内部一致性校验。
     pub actual_valid: bool,
-    /// 两份快照的汇总 `world_hash` 是否逐字节一致。
     pub world_hash_matches: bool,
-    /// 按规范子层顺序定位到的首个失步子系统。
     pub first_divergent: Option<HashLayer>,
-    /// 所有发生差异的子系统明细（按 [`HashLayer::ALL`] 升序排列）。
     pub divergent_layers: Vec<LayerHashDiff>,
-    /// 所有保持一致的子系统列表（按 [`HashLayer::ALL`] 升序排列）。
     pub matching_layers: Vec<HashLayer>,
-    /// 6-bit 子层失步掩码（各位定义见 [`HashLayer::bit_mask`]）。
     pub divergent_mask: u8,
 }
 
 impl WorldHashDiagnostic {
-    /// 仅当双方 `world_hash` 均完整有效、汇总值一致且无任何子层差异时返回 `true`。
     #[must_use]
     pub fn is_consistent(&self) -> bool {
         self.expected_valid
@@ -746,13 +670,11 @@ impl WorldHashDiagnostic {
             && self.divergent_layers.is_empty()
     }
 
-    /// 当任一侧的 `world_hash` 与其 6 个子层哈希不匹配（疑似篡改或未重算）时返回 `true`。
     #[must_use]
     pub const fn has_tampered_world_hash(&self) -> bool {
         !self.expected_valid || !self.actual_valid
     }
 
-    /// 返回所有失步子层的稳定英文标识名列表。
     #[must_use]
     pub fn divergent_layer_names(&self) -> Vec<&'static str> {
         self.divergent_layers
@@ -761,7 +683,6 @@ impl WorldHashDiagnostic {
             .collect()
     }
 
-    /// 渲染确定性英文诊断摘要，便于 `.replay` 失步回归日志直接输出。
     #[must_use]
     pub fn format_report(&self) -> String {
         if self.is_consistent() {
@@ -790,26 +711,14 @@ impl WorldHashDiagnostic {
     }
 }
 
-/// 基于 `BLAKE3` 的 6 子层确定性世界状态哈希。
-///
-/// 分别记录 `ecs`、`physics`、`nav`、`input`、`rng_clock`、`animation` 6 个子层摘要，
-/// 并通过 `world_hash = BLAKE3(ecs || physics || nav || input || rng_clock || animation)` 汇总，
-/// 让 `.replay` 失步诊断与 PIE 零泄漏校验可在第一跳精准归因到首个漂移子系统。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LayeredWorldHash {
-    /// ECS 实体与组件子层哈希。
     pub ecs_hash: [u8; 32],
-    /// 物理子层哈希。
     pub physics_hash: [u8; 32],
-    /// 导航子层哈希。
     pub nav_hash: [u8; 32],
-    /// 输入子层哈希。
     pub input_hash: [u8; 32],
-    /// RNG 与固定步长时钟子层哈希。
     pub rng_clock_hash: [u8; 32],
-    /// 骨骼动画子层哈希。
     pub animation_hash: [u8; 32],
-    /// 6 子层按固定顺序汇总计算得到的世界总哈希。
     pub world_hash: [u8; 32],
 }
 
@@ -820,7 +729,6 @@ impl Default for LayeredWorldHash {
 }
 
 impl LayeredWorldHash {
-    /// 由 6 个子层哈希构造 [`LayeredWorldHash`] 并自动计算汇总 `world_hash`。
     #[must_use]
     pub fn from_layers(
         ecs_hash: [u8; 32],
@@ -843,7 +751,6 @@ impl LayeredWorldHash {
         combined
     }
 
-    /// 按固定子层顺序重新计算汇总 `world_hash`。
     #[must_use]
     pub fn compute_world_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -853,13 +760,11 @@ impl LayeredWorldHash {
         hasher.finalize()
     }
 
-    /// 校验当前 `world_hash` 字段是否与 6 个子层哈希一致。
     #[must_use]
     pub fn verify_world_hash(&self) -> bool {
         self.world_hash == self.compute_world_hash()
     }
 
-    /// 读取指定子层的 32 字节摘要。
     #[must_use]
     pub const fn layer_hash(&self, layer: HashLayer) -> [u8; 32] {
         match layer {
@@ -872,13 +777,11 @@ impl LayeredWorldHash {
         }
     }
 
-    /// 返回汇总 `world_hash` 的 64 字符小写十六进制表示。
     #[must_use]
     pub fn world_hash_hex(&self) -> String {
         hash_to_hex(&self.world_hash)
     }
 
-    /// 按规范子层顺序逐层比对 `self`（基准）与 `other`（实际），返回所有不一致的子层差异。
     #[must_use]
     pub fn diff_layers(&self, other: &Self) -> Vec<LayerHashDiff> {
         let mut diffs = Vec::new();
@@ -896,7 +799,6 @@ impl LayeredWorldHash {
         diffs
     }
 
-    /// 返回按规范子层顺序检测到的首个失步子层；全部一致时返回 `None`。
     #[must_use]
     pub fn first_divergent_layer(&self, other: &Self) -> Option<HashLayer> {
         HashLayer::ALL
@@ -904,7 +806,6 @@ impl LayeredWorldHash {
             .find(|&layer| self.layer_hash(layer) != other.layer_hash(layer))
     }
 
-    /// 由有序子层映射表构造 [`LayeredWorldHash`]（缺省子层以全零填充并自动计算 `world_hash`）。
     #[must_use]
     pub fn from_layer_map(layers: &BTreeMap<HashLayer, [u8; 32]>) -> Self {
         Self::from_layers(
@@ -920,7 +821,6 @@ impl LayeredWorldHash {
         )
     }
 
-    /// 原地更新单个子层哈希并同步重算 `world_hash`，避免遗漏刷新导致自检失败。
     pub fn set_layer(&mut self, layer: HashLayer, hash: [u8; 32]) {
         match layer {
             HashLayer::Ecs => self.ecs_hash = hash,
@@ -933,26 +833,22 @@ impl LayeredWorldHash {
         self.world_hash = self.compute_world_hash();
     }
 
-    /// 不可变链式更新单个子层哈希并返回重新汇总后的 [`LayeredWorldHash`]。
     #[must_use]
     pub fn with_layer(mut self, layer: HashLayer, hash: [u8; 32]) -> Self {
         self.set_layer(layer, hash);
         self
     }
 
-    /// 返回指定子层的 64 字符小写十六进制摘要。
     #[must_use]
     pub fn layer_hash_hex(&self, layer: HashLayer) -> String {
         hash_to_hex(&self.layer_hash(layer))
     }
 
-    /// 判断指定子层在两份世界快照中是否逐字节相等。
     #[must_use]
     pub fn is_layer_equal(&self, other: &Self, layer: HashLayer) -> bool {
         self.layer_hash(layer) == other.layer_hash(layer)
     }
 
-    /// 计算 6-bit 子层失步掩码（各位对应 [`HashLayer::bit_mask`]）。
     #[must_use]
     pub fn divergent_mask(&self, other: &Self) -> u8 {
         let mut mask = 0_u8;
@@ -964,7 +860,6 @@ impl LayeredWorldHash {
         mask
     }
 
-    /// 以 `self` 为基准对比 `actual`，输出包含完整性校验、掩码与逐层明细的结构化诊断报告。
     #[must_use]
     pub fn diagnose_against(&self, actual: &Self) -> WorldHashDiagnostic {
         let expected_valid = self.verify_world_hash();
@@ -1032,7 +927,6 @@ mod tests {
             "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
         );
 
-        // 验证跨越 1024 字节 Chunk 边界的流式分片写入与一次性输入完全一致。
         let payload: Vec<u8> = (0..2500_usize).map(|i| (i % 251) as u8).collect();
         let oneshot = blake3_hash(&payload);
 
@@ -1131,7 +1025,6 @@ mod tests {
         assert!(rendered.contains("first_divergent=nav"));
         assert!(rendered.contains("rng_clock: expected="));
 
-        // 校验篡改检测与十六进制安全解析（含非法输入零 panic）。
         let mut tampered = base;
         tampered.world_hash[31] ^= 0x01;
         let tampered_diag = base.diagnose_against(&tampered);

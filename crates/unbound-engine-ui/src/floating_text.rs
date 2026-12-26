@@ -1,9 +1,3 @@
-//! 确定性战斗飘字 / 伤害数字池队列。
-//!
-//! 本模块严格使用 `BTreeMap` 保持确定性遍历顺序（零 `HashMap` / `HashSet` / 系统时钟），
-//! 实现固定容量上限背压、确定性同帧合批、近邻偏移避让、双时钟生命周期衰减推进、
-//! 标准 `BLAKE3` 状态哈希与 [`PieParticipant`] 零残留快照回滚。
-
 use core::cmp::Reverse;
 use std::collections::BTreeMap;
 
@@ -11,21 +5,15 @@ use unbound_engine_core::{Blake3Hasher, PieParticipant, Vec2, hash_to_hex};
 
 use crate::hud::{HudAnimClockKind, HudTimeDelta};
 
-/// 默认战斗飘字池容量上限。
 pub const DEFAULT_FLOATING_TEXT_CAPACITY: usize = 256;
 
-/// 默认飘字生命周期（秒），用于清洗非法非正/非有限输入。
 pub const DEFAULT_FLOATING_TEXT_LIFETIME_SECS: f32 = 0.8;
 
-/// 容量达到上限时的确定性背压策略。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum FloatingTextBackpressurePolicy {
-    /// 淘汰剩余生命周期最短的活跃飘字（平手按最旧 `id` 升序稳定决胜）。
     #[default]
     EvictOldest,
-    /// 直接丢弃新入队的飘字请求，并累加丢弃遥测计数。
     DropNewest,
-    /// 仅当新请求优先级高于（或同优先级且剩余寿命更短）最低优先级活跃项时执行淘汰，否则丢弃新请求。
     DropLowestPriority,
 }
 
@@ -40,19 +28,13 @@ impl FloatingTextBackpressurePolicy {
     }
 }
 
-/// 战斗飘字/伤害数字语义类别。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FloatingTextKind {
-    /// 普通伤害数字。
     #[default]
     Damage,
-    /// 暴击伤害数字。
     Critical,
-    /// 治疗/恢复数字。
     Heal,
-    /// 状态/减益提示。
     Status,
-    /// 自定义业务类别编码。
     Custom(u16),
 }
 
@@ -94,28 +76,17 @@ impl FloatingTextKind {
     }
 }
 
-/// 确定性战斗飘字池队列配置。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatingTextQueueConfig {
-    /// 活跃飘字槽位容量上限。
     pub capacity: usize,
-    /// 容量满载时的背压淘汰/丢弃策略。
     pub backpressure: FloatingTextBackpressurePolicy,
-    /// 是否启用同帧同 `(source_key, kind)` 近邻合批累加。
     pub merge_same_frame: bool,
-    /// 同帧合批的最大空间距离（逻辑像素）。
     pub merge_radius: f32,
-    /// 同帧偏移避让的步进向量（逻辑像素）。
     pub avoidance_step: Vec2,
-    /// 触发近邻偏移避让的距离阈值（逻辑像素）。
     pub avoidance_radius: f32,
-    /// 单个飘字的最大确定性偏移避让环数。
     pub max_avoidance_rings: u32,
-    /// 生命周期推进时施加的逻辑像素加速度（例如轻重力下落）。
     pub gravity: Vec2,
-    /// 开始线性淡出的生命周期进度起点（`[0.0, 1.0]`）。
     pub fade_out_start_ratio: f32,
-    /// 非法生命周期输入的回退默认值（秒）。
     pub default_lifetime_secs: f32,
 }
 
@@ -137,7 +108,6 @@ impl Default for FloatingTextQueueConfig {
 }
 
 impl FloatingTextQueueConfig {
-    /// 构造指定容量的默认配置。
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
@@ -174,33 +144,21 @@ impl FloatingTextQueueConfig {
     }
 }
 
-/// 单条战斗飘字入队请求。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloatingTextSpawnRequest {
-    /// 来源/目标实体稳定键（同帧合批分组依据）。
     pub source_key: u64,
-    /// 飘字语义类别。
     pub kind: FloatingTextKind,
-    /// 整型数值载荷（同帧合批采用 `saturating_add`，杜绝浮点累加漂移）。
     pub amount: i64,
-    /// 自定义展示文本；若为空则在提交时依据 `kind` 与 `amount` 自动格式化。
     pub label: String,
-    /// 初始逻辑屏幕位置。
     pub origin: Vec2,
-    /// 初始漂移速度（逻辑像素/秒）。
     pub velocity: Vec2,
-    /// 生命周期时长（秒）。
     pub lifetime_secs: f32,
-    /// 展示与背压优先级（数值越大越优先保留与占据原位）。
     pub priority: i32,
-    /// 驱动时钟通道（`Scaled` 或 `Unscaled`）。
     pub clock: HudAnimClockKind,
-    /// 是否允许与同帧同 `(source_key, kind)` 的近邻请求合批。
     pub allow_merge: bool,
 }
 
 impl FloatingTextSpawnRequest {
-    /// 构造一条战斗伤害/治疗数字飘字请求。
     #[must_use]
     pub fn numeric(source_key: u64, kind: FloatingTextKind, amount: i64, origin: Vec2) -> Self {
         Self {
@@ -221,42 +179,36 @@ impl FloatingTextSpawnRequest {
         }
     }
 
-    /// 设置自定义文本标签。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// 设置初始漂移速度。
     #[must_use]
     pub const fn with_velocity(mut self, velocity: Vec2) -> Self {
         self.velocity = velocity;
         self
     }
 
-    /// 设置生命周期（秒）。
     #[must_use]
     pub const fn with_lifetime(mut self, lifetime_secs: f32) -> Self {
         self.lifetime_secs = lifetime_secs;
         self
     }
 
-    /// 设置背压与避让优先级。
     #[must_use]
     pub const fn with_priority(mut self, priority: i32) -> Self {
         self.priority = priority;
         self
     }
 
-    /// 设置驱动时钟通道。
     #[must_use]
     pub const fn with_clock(mut self, clock: HudAnimClockKind) -> Self {
         self.clock = clock;
         self
     }
 
-    /// 设置是否允许同帧合批。
     #[must_use]
     pub const fn with_allow_merge(mut self, allow_merge: bool) -> Self {
         self.allow_merge = allow_merge;
@@ -264,51 +216,32 @@ impl FloatingTextSpawnRequest {
     }
 }
 
-/// 活跃中的确定性战斗飘字实例。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloatingTextInstance {
-    /// 严格单调递增的确定性实例 ID。
     pub id: u64,
-    /// 来源/目标实体稳定键。
     pub source_key: u64,
-    /// 飘字语义类别。
     pub kind: FloatingTextKind,
-    /// 合批后的最终整型数值。
     pub amount: i64,
-    /// 同帧合批次数（未合批为 `1`）。
     pub merge_count: u32,
-    /// 最终渲染文本。
     pub label: String,
-    /// 经避让求解后的初始位置。
     pub origin: Vec2,
-    /// 当前逻辑屏幕位置。
     pub position: Vec2,
-    /// 当前速度（受加速度推进）。
     pub velocity: Vec2,
-    /// 已存活时长（秒）。
     pub elapsed_secs: f32,
-    /// 总生命周期（秒）。
     pub lifetime_secs: f32,
-    /// 当前不透明度（`[0.0, 1.0]`）。
     pub opacity: f32,
-    /// 当前视觉缩放系数。
     pub scale: f32,
-    /// 优先级。
     pub priority: i32,
-    /// 驱动时钟通道。
     pub clock: HudAnimClockKind,
-    /// 本飘字在提交时是否触发了同帧偏移避让。
     pub displaced: bool,
 }
 
 impl FloatingTextInstance {
-    /// 返回剩余存活时长（秒，非负）。
     #[must_use]
     pub fn remaining_secs(&self) -> f32 {
         clean_zero((self.lifetime_secs - self.elapsed_secs).max(0.0))
     }
 
-    /// 全部浮点字段是否严格有限。
     #[must_use]
     pub const fn is_finite(&self) -> bool {
         self.origin.x.is_finite()
@@ -324,37 +257,23 @@ impl FloatingTextInstance {
     }
 }
 
-/// 战斗飘字队列累计遥测统计。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FloatingTextQueueTelemetry {
-    /// 累计入队请求数。
     pub total_enqueued: u64,
-    /// 累计同帧合批吸收的请求数。
     pub total_merged: u64,
-    /// 累计成功激活的飘字实例数。
     pub total_spawned: u64,
-    /// 累计因容量背压被淘汰的活跃实例数。
     pub total_evicted: u64,
-    /// 累计因容量背压被直接丢弃的新请求数。
     pub total_dropped: u64,
-    /// 累计自然生命周期到期回收的实例数。
     pub total_expired: u64,
-    /// 历史同时活跃实例峰值。
     pub peak_active: usize,
 }
 
-/// 单帧 `flush_frame` 提交报告。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FloatingTextFlushReport {
-    /// 本帧同帧合批吸收的请求数。
     pub merged_count: usize,
-    /// 本帧新激活的飘字实例数。
     pub spawned_count: usize,
-    /// 本帧因背压淘汰的活跃实例数。
     pub evicted_count: usize,
-    /// 本帧因背压丢弃的请求数。
     pub dropped_count: usize,
-    /// 提交完成后的当前活跃实例总数。
     pub active_count: usize,
 }
 
@@ -368,10 +287,6 @@ struct FloatingTextQueuePieSnapshot {
     telemetry: FloatingTextQueueTelemetry,
 }
 
-/// 确定性战斗飘字 / 伤害数字池队列。
-///
-/// 实现 [`PieParticipant`] 契约：进入 PIE 前捕获完整编辑态快照，退出 PIE（含 panic 回滚）时
-/// 彻底清空瞬态待提交/活跃队列并逐比特还原编辑态状态与 `BLAKE3` 哈希。
 #[derive(Debug, Clone)]
 pub struct FloatingTextQueue {
     config: FloatingTextQueueConfig,
@@ -390,7 +305,6 @@ impl Default for FloatingTextQueue {
 }
 
 impl FloatingTextQueue {
-    /// 使用给定配置构造 [`FloatingTextQueue`]。
     #[must_use]
     pub fn new(config: FloatingTextQueueConfig) -> Self {
         Self {
@@ -404,55 +318,46 @@ impl FloatingTextQueue {
         }
     }
 
-    /// 使用默认策略与指定容量上限构造 [`FloatingTextQueue`]。
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self::new(FloatingTextQueueConfig::with_capacity(capacity))
     }
 
-    /// 返回当前清洗后的队列配置。
     #[must_use]
     pub const fn config(&self) -> FloatingTextQueueConfig {
         self.config
     }
 
-    /// 返回容量上限。
     #[must_use]
     pub const fn capacity(&self) -> usize {
         self.config.capacity
     }
 
-    /// 返回当前活跃飘字数量。
     #[must_use]
     pub fn active_count(&self) -> usize {
         self.active.len()
     }
 
-    /// 返回当前帧待提交的队列长度。
     #[must_use]
     pub fn pending_count(&self) -> usize {
         self.pending.len()
     }
 
-    /// 活跃与待提交队列是否均为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.active.is_empty() && self.pending.is_empty()
     }
 
-    /// 返回累计遥测统计。
     #[must_use]
     pub const fn telemetry(&self) -> FloatingTextQueueTelemetry {
         self.telemetry
     }
 
-    /// 返回已提交帧序号。
     #[must_use]
     pub const fn frame_index(&self) -> u64 {
         self.frame_index
     }
 
-    /// 将一条飘字请求经非有限输入清洗后压入当前帧待提交队列。
     pub fn enqueue(&mut self, mut request: FloatingTextSpawnRequest) {
         request.origin = sanitize_vec2(request.origin);
         request.velocity = sanitize_vec2(request.velocity);
@@ -466,7 +371,6 @@ impl FloatingTextQueue {
         self.telemetry.total_enqueued = self.telemetry.total_enqueued.saturating_add(1);
     }
 
-    /// 清空待提交与活跃飘字并重置计数器（不破坏已捕获的 PIE 快照）。
     pub fn clear(&mut self) {
         self.pending.clear();
         self.active.clear();
@@ -475,7 +379,6 @@ impl FloatingTextQueue {
         self.telemetry = FloatingTextQueueTelemetry::default();
     }
 
-    /// 执行当前帧的确定性同帧合批、容量上限背压与近邻偏移避让，生成活跃飘字实例。
     pub fn flush_frame(&mut self) -> FloatingTextFlushReport {
         if self.pending.is_empty() {
             return FloatingTextFlushReport {
@@ -487,7 +390,6 @@ impl FloatingTextQueue {
         let pending = core::mem::take(&mut self.pending);
         let mut report = FloatingTextFlushReport::default();
 
-        // 1. 确定性同帧合批：先按稳定键分组，确保输入顺序打乱也不改变合批结果。
         struct PendingBatch {
             source_key: u64,
             kind: FloatingTextKind,
@@ -574,10 +476,8 @@ impl FloatingTextQueue {
             }
         }
 
-        // 按 (priority 降序, source_key 升序, kind 升序, seq 升序) 稳定落位。
         batches.sort_by_key(|b| (Reverse(b.priority), b.source_key, b.kind.sort_key(), b.seq));
 
-        // 2. 容量上限背压 + 3. 确定性偏移避让。
         for batch in batches {
             if self.config.capacity == 0 {
                 report.dropped_count += 1;
@@ -666,9 +566,6 @@ impl FloatingTextQueue {
         report
     }
 
-    /// 按双时钟 [`HudTimeDelta`] 推进全部活跃飘字的位姿、不透明度与缩放衰减，并回收过期实例。
-    ///
-    /// 返回推进后剩余的活跃飘字数量。
     pub fn step(&mut self, delta: HudTimeDelta) -> usize {
         let gravity = self.config.gravity;
         let fade_start = self.config.fade_out_start_ratio;
@@ -724,19 +621,16 @@ impl FloatingTextQueue {
         self.active.len()
     }
 
-    /// 单步执行「同帧合批提交 + 生命周期推进」。
     pub fn step_frame(&mut self, delta: HudTimeDelta) -> FloatingTextFlushReport {
         let mut report = self.flush_frame();
         report.active_count = self.step(delta);
         report
     }
 
-    /// 按确定性 `id` 升序迭代当前所有活跃飘字实例。
     pub fn active_instances(&self) -> impl Iterator<Item = &FloatingTextInstance> {
         self.active.values()
     }
 
-    /// 将当前全部活跃飘字按确定性 `id` 升序收集到复用缓冲区 `out`。
     pub fn active_instances_sorted(&self, out: &mut Vec<FloatingTextInstance>) {
         out.clear();
         out.reserve(self.active.len());
@@ -745,13 +639,11 @@ impl FloatingTextQueue {
         }
     }
 
-    /// 按稳定 `id` 查询活跃飘字实例。
     #[must_use]
     pub fn get(&self, id: u64) -> Option<&FloatingTextInstance> {
         self.active.get(&id)
     }
 
-    /// 计算完整队列状态的标准 32 字节 `BLAKE3` 哈希。
     #[must_use]
     pub fn blake3_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -817,7 +709,6 @@ impl FloatingTextQueue {
         hasher.finalize()
     }
 
-    /// 计算完整队列状态的 64 字符小写十六进制 `BLAKE3` 摘要。
     #[must_use]
     pub fn blake3_hash_hex(&self) -> String {
         let digest = self.blake3_hash();
@@ -898,7 +789,6 @@ impl FloatingTextQueue {
             }
         }
 
-        // 所有避让环均拥挤时，按确定性外环顶偏移落位，确保零重叠震荡与有限坐标。
         let fallback = sanitize_vec2(Vec2::new(
             base_origin.x,
             base_origin.y + y_sign * step_y * (self.config.max_avoidance_rings as f32),
@@ -992,7 +882,6 @@ mod tests {
     #[test]
     fn same_frame_merge_and_avoidance_are_deterministic() {
         let mut queue = FloatingTextQueue::with_capacity(16);
-        // 两条同目标普通伤害近邻入队 -> 合批为 1 条 -75。
         queue.enqueue(FloatingTextSpawnRequest::numeric(
             101,
             FloatingTextKind::Damage,
@@ -1005,7 +894,6 @@ mod tests {
             45,
             Vec2::new(405.0, 302.0),
         ));
-        // 同位置暴击伤害（不同 kind）不合并，且优先级更高占据原位，普通伤害触发偏移避让。
         queue.enqueue(FloatingTextSpawnRequest::numeric(
             101,
             FloatingTextKind::Critical,

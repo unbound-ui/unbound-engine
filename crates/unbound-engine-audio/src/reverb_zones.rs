@@ -1,11 +1,3 @@
-//! 确定性空间混响区域混合器（Reverb Zone Mixer）。
-//!
-//! 严格遵循确定性红线：
-//! - 全量使用 `BTreeMap` 保证乱序注册与遍历哈希一致（严禁 `HashMap`/`HashSet`）；
-//! - 零墙钟时间（严禁 `Instant::now`/`SystemTime`），平滑过渡严格由调用方传入的确定性 `dt_secs` 驱动；
-//! - 支持轴对齐盒（AABB）与球形混响区域，对非有限坐标、倒置边界与负半径零 panic 清洗；
-//! - 完整实现 `unbound_engine_core::PieParticipant` 与 `BLAKE3` 状态哈希，保证 PIE 正常与 panic 回滚零残留。
-
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -13,37 +5,25 @@ use unbound_engine_core::{Blake3Hasher, PieParticipant, Vec3};
 
 use crate::reverb::ReverbPresetParams;
 
-/// 混响区域混合器默认平滑时间常数（秒）。
 pub const DEFAULT_REVERB_ZONE_SMOOTHING_SECS: f32 = 0.25;
 
-/// 混响区域混合器允许的最大平滑时间常数（秒）。
 pub const MAX_REVERB_ZONE_SMOOTHING_SECS: f32 = 10.0;
 
-/// 混响区域空间边界几何体。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ReverbZoneBounds {
-    /// 轴对齐盒形混响区域：盒内权重为 `1.0`，盒外 `fade_distance` 内按 smoothstep 平滑衰减至 `0.0`。
     Aabb {
-        /// 盒体最小世界坐标（若存在倒置分量，清洗时自动按分量交换归正）。
         min: Vec3,
-        /// 盒体最大世界坐标。
         max: Vec3,
-        /// 盒外淡入淡出半径/距离（米，`>= 0.0`）。
         fade_distance: f32,
     },
-    /// 球形混响区域：内半径内权重为 `1.0`，内外半径之间按 smoothstep 平滑衰减至 `0.0`。
     Sphere {
-        /// 球心世界坐标。
         center: Vec3,
-        /// 满权重内半径（米，`>= 0.0`）。
         inner_radius: f32,
-        /// 有效影响外半径（米，`>= inner_radius`）。
         outer_radius: f32,
     },
 }
 
 impl ReverbZoneBounds {
-    /// 构造轴对齐盒（AABB）混响区域边界。
     #[must_use]
     pub const fn aabb(min: Vec3, max: Vec3, fade_distance: f32) -> Self {
         Self::Aabb {
@@ -53,7 +33,6 @@ impl ReverbZoneBounds {
         }
     }
 
-    /// 构造球形混响区域边界。
     #[must_use]
     pub const fn sphere(center: Vec3, inner_radius: f32, outer_radius: f32) -> Self {
         Self::Sphere {
@@ -63,7 +42,6 @@ impl ReverbZoneBounds {
         }
     }
 
-    /// 检查边界参数是否包含非有限值、倒置边界或负半径。
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         match *self {
@@ -95,10 +73,6 @@ impl ReverbZoneBounds {
         }
     }
 
-    /// 清洗边界几何体：
-    /// - 对倒置 AABB 按分量取 `min`/`max` 归正，负 `fade_distance` 钳制至 `0.0`；
-    /// - 对球形负半径钳制至 `0.0`，倒置内/外半径自动交换归正；
-    /// - 仅当核心坐标或半径为非有限值（`NaN`/`±Inf`）无法恢复时返回 `None`。
     #[must_use]
     pub fn sanitized(self) -> Option<Self> {
         match self {
@@ -152,7 +126,6 @@ impl ReverbZoneBounds {
         }
     }
 
-    /// 计算世界坐标在该混响区域边界内的平滑混合权重（`0.0..=1.0`，零 panic）。
     #[must_use]
     pub fn evaluate_weight(&self, position: Vec3) -> f32 {
         if !position.is_finite() {
@@ -244,23 +217,16 @@ impl ReverbZoneBounds {
     }
 }
 
-/// 混响区域混合器中的单个空间混响区域条目。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReverbZoneEntry {
-    /// 区域唯一确定性标识（同优先级时按较小 `zone_id` 确定性平票仲裁）。
     pub zone_id: u64,
-    /// 区域优先级（数值越大优先级越高）。
     pub priority: i32,
-    /// 空间边界几何体（AABB 或 Sphere）。
     pub bounds: ReverbZoneBounds,
-    /// 目标混响声学参数包。
     pub preset: ReverbPresetParams,
-    /// 是否启用该区域。
     pub enabled: bool,
 }
 
 impl ReverbZoneEntry {
-    /// 构造默认启用的空间混响区域条目。
     #[must_use]
     pub const fn new(
         zone_id: u64,
@@ -277,14 +243,12 @@ impl ReverbZoneEntry {
         }
     }
 
-    /// 设置区域启用开关。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    /// 清洗区域边界与声学参数；边界核心坐标或外半径非有限时返回 `None`。
     #[must_use]
     pub fn sanitized(self) -> Option<Self> {
         let clean_bounds = self.bounds.sanitized()?;
@@ -297,7 +261,6 @@ impl ReverbZoneEntry {
         })
     }
 
-    /// 计算听众坐标在该区域中的权重（未启用或输入非法时返回 `0.0`）。
     #[must_use]
     pub fn evaluate_weight(&self, listener_position: Vec3) -> f32 {
         if !self.enabled {
@@ -307,22 +270,14 @@ impl ReverbZoneEntry {
     }
 }
 
-/// 单帧混响区域混合与平滑输出样本。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReverbZoneMixSample {
-    /// 混合/平滑后的湿声比（`0.0..=1.0`）。
     pub wet_mix: f32,
-    /// 混合/平滑后的混响衰减时间 RT60（秒，`0.05..=20.0`）。
     pub decay_secs: f32,
-    /// 完整混合/平滑后的声学参数包。
     pub params: ReverbPresetParams,
-    /// 主导贡献混响区标识（无活跃区域时为 `None`）。
     pub dominant_zone_id: Option<u64>,
-    /// 当前位置权重 `> 0` 的活跃区域数量。
     pub active_zone_count: usize,
-    /// 活跃区域合计占据的总混合权重（`0.0..=1.0`）。
     pub total_weight: f32,
-    /// 本次评估是否触发了非有限输入清洗或回退。
     pub sanitized_input: bool,
 }
 
@@ -338,7 +293,6 @@ struct ReverbZoneMixerPieSnapshot {
     smoothing_time_secs: f32,
 }
 
-/// 确定性空间混响区域混合器（支持 AABB/球形多区重叠混合、时间平滑、`PieParticipant` 快照回滚与 `BLAKE3` 状态哈希）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReverbZoneMixer {
     zones: BTreeMap<u64, ReverbZoneEntry>,
@@ -362,7 +316,6 @@ impl Default for ReverbZoneMixer {
 }
 
 impl ReverbZoneMixer {
-    /// 以回退干声预设与平滑时间常数创建混响区域混合器。
     #[must_use]
     pub fn new(fallback: ReverbPresetParams, smoothing_time_secs: f32) -> Self {
         let clean_fallback = fallback.sanitized();
@@ -380,7 +333,6 @@ impl ReverbZoneMixer {
         }
     }
 
-    /// 注册或覆盖一个空间混响区域（自动清洗倒置边界与负半径；核心坐标/外半径非有限时拒绝并返回 `false`）。
     pub fn upsert_zone(&mut self, entry: ReverbZoneEntry) -> bool {
         let Some(clean) = entry.sanitized() else {
             return false;
@@ -389,71 +341,59 @@ impl ReverbZoneMixer {
         true
     }
 
-    /// 移除指定 `zone_id` 的混响区域。
     pub fn remove_zone(&mut self, zone_id: u64) -> bool {
         self.zones.remove(&zone_id).is_some()
     }
 
-    /// 查询已注册混响区域。
     #[must_use]
     pub fn zone(&self, zone_id: u64) -> Option<&ReverbZoneEntry> {
         self.zones.get(&zone_id)
     }
 
-    /// 返回已注册混响区域数量。
     #[must_use]
     pub fn zone_count(&self) -> usize {
         self.zones.len()
     }
 
-    /// 清空全部已注册混响区域。
     pub fn clear_zones(&mut self) {
         self.zones.clear();
     }
 
-    /// 返回默认回退声学参数。
     #[must_use]
     pub const fn fallback(&self) -> ReverbPresetParams {
         self.fallback
     }
 
-    /// 更新默认回退声学参数（自动清洗）。
     pub fn set_fallback(&mut self, fallback: ReverbPresetParams) {
         self.fallback = fallback.sanitized();
     }
 
-    /// 返回当前平滑后的声学参数。
     #[must_use]
     pub const fn current(&self) -> ReverbPresetParams {
         self.current
     }
 
-    /// 返回当前目标声学参数。
     #[must_use]
     pub const fn target(&self) -> ReverbPresetParams {
         self.target
     }
 
-    /// 返回当前主导混响区域标识。
     #[must_use]
     pub const fn dominant_zone_id(&self) -> Option<u64> {
         self.dominant_zone_id
     }
 
-    /// 返回平滑时间常数（秒）。
     #[must_use]
     pub const fn smoothing_time_secs(&self) -> f32 {
         self.smoothing_time_secs
     }
 
-    /// 更新平滑时间常数（自动钳制至 `0.0..=10.0`，忽略非有限值）。
     pub fn set_smoothing_time_secs(&mut self, secs: f32) {
         if secs.is_finite() {
             self.smoothing_time_secs = secs.clamp(0.0, MAX_REVERB_ZONE_SMOOTHING_SECS);
         }
     }
 
-    /// 仅重置瞬态运行时平滑状态至回退预设（保留已注册区域表）。
     pub fn reset_runtime(&mut self) {
         self.current = self.fallback;
         self.target = self.fallback;
@@ -462,7 +402,6 @@ impl ReverbZoneMixer {
         self.total_weight = 0.0;
     }
 
-    /// 检查当前瞬态运行时状态是否已归零至回退预设。
     #[must_use]
     pub fn is_runtime_clean(&self) -> bool {
         self.dominant_zone_id.is_none()
@@ -472,12 +411,6 @@ impl ReverbZoneMixer {
             && self.target == self.fallback
     }
 
-    /// 无副作用评估听众在 `listener_position` 处的瞬时多区重叠目标混响参数。
-    ///
-    /// 多区域重叠规则：
-    /// - 全部权重 `> 0` 的启用区域按 `(priority DESC, zone_id ASC)` 确定性排序；
-    /// - 高优先级层优先消耗混合预算；当高优先级区处于淡出边缘（权重 `< 1.0`）时，余量按序流向低优先级层与回退干声；
-    /// - 同优先级多区重叠时按各自权重归一化加权混合，结果与注册顺序完全无关。
     #[must_use]
     pub fn evaluate_at(&self, listener_position: Vec3) -> ReverbZoneMixSample {
         let clean_fallback = self.fallback.sanitized();
@@ -599,7 +532,6 @@ impl ReverbZoneMixer {
         }
     }
 
-    /// 评估听众位置并按确定性时间步 `dt_secs` 平滑推进混合器状态。
     pub fn step(&mut self, listener_position: Vec3, dt_secs: f32) -> ReverbZoneMixSample {
         let evaluated = self.evaluate_at(listener_position);
         let dt_bad = !dt_secs.is_finite() || dt_secs < 0.0;
@@ -629,7 +561,6 @@ impl ReverbZoneMixer {
         }
     }
 
-    /// 计算混合器全部确定性状态的 32 字节 `BLAKE3` 哈希。
     #[must_use]
     pub fn state_hash_blake3(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();

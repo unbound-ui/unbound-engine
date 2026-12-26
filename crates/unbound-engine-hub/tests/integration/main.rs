@@ -1,5 +1,3 @@
-//! Consolidated headless integration tests for `unbound-engine-hub`.
-
 mod bundle_cli;
 mod doctor_scaffold;
 mod invariants_replay_diff;
@@ -422,14 +420,12 @@ fn validate_command_blocks_ship_cook_on_all_defects_and_degrades_in_dev_mode() {
     fs::create_dir_all(src_dir.join("prefabs")).expect("mkdir prefabs");
     fs::create_dir_all(src_dir.join("scenes")).expect("mkdir scenes");
 
-    // 1. Missing .meta sidecar.
     fs::write(
         src_dir.join("textures/no_meta.png"),
         minimal_png_bytes(8, 8),
     )
     .expect("write no_meta.png");
 
-    // 2. Truncated .scene.ron file with valid .meta.
     fs::write(
         src_dir.join("scenes/truncated.scene.ron"),
         "SceneAsset(version: 1, name: \"cut\"",
@@ -437,7 +433,6 @@ fn validate_command_blocks_ship_cook_on_all_defects_and_degrades_in_dev_mode() {
     .expect("write truncated.scene.ron");
     write_meta_for(&src_dir, "scenes/truncated.scene.ron");
 
-    // 3. Duplicate AssetUid across two prefabs.
     let dup_meta = AssetMeta::deterministic_for_path("prefabs/dup_a.prefab.ron")
         .to_ron_pretty()
         .expect("serialize dup meta");
@@ -458,7 +453,6 @@ fn validate_command_blocks_ship_cook_on_all_defects_and_degrades_in_dev_mode() {
     fs::write(src_dir.join("prefabs/dup_a.prefab.ron.meta"), &dup_meta).expect("write dup_a meta");
     fs::write(src_dir.join("prefabs/dup_b.prefab.ron.meta"), &dup_meta).expect("write dup_b meta");
 
-    // 4. Cyclic prefab chain A -> B -> A referenced by a scene.
     let mut cycle_a = PrefabAsset::new("cycle_a");
     cycle_a.nested_prefabs.push(PrefabInstance {
         instance_id: LocalId(1),
@@ -504,7 +498,6 @@ fn validate_command_blocks_ship_cook_on_all_defects_and_degrades_in_dev_mode() {
 
     let src_str = src_dir.to_string_lossy().into_owned();
 
-    // ShipCook mode must fail and report every single defect.
     let err = run_hub_args(["validate", &src_str, "--mode", "ship-cook"])
         .expect_err("ship-cook validate must reject bad fixture directory");
 
@@ -528,7 +521,6 @@ fn validate_command_blocks_ship_cook_on_all_defects_and_degrades_in_dev_mode() {
         );
     }
 
-    // Dev mode must succeed without panicking and return a degraded diagnostic summary.
     let dev_summary = run_hub_args(["validate", &src_str, "--mode", "dev"])
         .expect("dev validate must degrade cleanly without error");
     assert!(dev_summary.contains("mode=dev"), "summary: {dev_summary}");
@@ -586,7 +578,6 @@ fn replay_inspect_parses_valid_v2_and_rejects_corrupt_magic_or_truncated() {
         "summary: {summary}"
     );
 
-    // Corrupt magic bytes.
     let mut bad_magic = valid_bytes.clone();
     bad_magic[0..8].copy_from_slice(b"BADMAGIC");
     let bad_magic_path = dir.path().join("bad_magic.replay");
@@ -597,7 +588,6 @@ fn replay_inspect_parses_valid_v2_and_rejects_corrupt_magic_or_truncated() {
         Err(HubError::Replay(_))
     ));
 
-    // Truncated replay file.
     let truncated_path = dir.path().join("truncated.replay");
     fs::write(&truncated_path, &valid_bytes[..10]).expect("write truncated replay");
     let truncated_str = truncated_path.to_string_lossy().into_owned();
@@ -719,7 +709,6 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
     assert_eq!(val_map.get("mode").expect("mode").as_str(), "ship-cook");
     assert_eq!(val_map.get("error_count").expect("error_count").as_u64(), 0);
 
-    // Trigger structured JSON failure on missing .meta in ship-cook mode.
     fs::write(
         assets_dir.join("textures/missing_meta.png"),
         minimal_png_bytes(8, 8),
@@ -753,7 +742,6 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
     );
     fs::remove_file(assets_dir.join("textures/missing_meta.png")).expect("remove bad asset");
 
-    // Cook --json determinism.
     let pak_path = dir.path().join("dist/out.ubpk");
     let pak_str = pak_path.to_string_lossy().into_owned();
     let cook_a = run_hub_args(["cook", &assets_str, &pak_str, "--json"])
@@ -770,7 +758,6 @@ fn validate_cook_and_replay_inspect_json_are_parseable_and_byte_deterministic() 
         1
     );
 
-    // Replay-inspect --json determinism.
     let header = ReplayHeader::new_layered(
         0xfeed_face_cafe_beef,
         "0.1.0",
@@ -865,7 +852,6 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
         .collect();
     assert_eq!(examples, vec!["diorama_slice", "swarm_slice"]);
 
-    // Verify real binary returns exit code 0 and valid JSON on stdout.
     let bin = env!("CARGO_BIN_EXE_unbound-engine-hub");
     let output = Command::new(bin)
         .args(["doctor", &root_str, "--json"])
@@ -887,7 +873,6 @@ fn doctor_passes_on_healthy_temp_workspace_and_real_repo_root_with_zero_exit_cod
             .as_bool()
     );
 
-    // Verify the real repository root itself passes `doctor`.
     let real_repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let real_root_str = real_repo_root.to_string_lossy().into_owned();
     let real_json = run_hub_args(["doctor", &real_root_str, "--json"])
@@ -907,7 +892,6 @@ fn doctor_fails_with_nonzero_exit_and_reports_exact_missing_items() {
     let dir = TempDir::new("doctor_bad");
     create_healthy_workspace(dir.path());
 
-    // Remove three key files to simulate a broken workspace.
     fs::remove_file(dir.path().join("GLOSSARY.md")).expect("remove GLOSSARY.md");
     fs::remove_file(dir.path().join("docs/architecture-spec.md"))
         .expect("remove docs/architecture-spec.md");
@@ -972,7 +956,6 @@ fn doctor_fails_with_nonzero_exit_and_reports_exact_missing_items() {
         .collect();
     assert_eq!(reported_missing, expected_missing);
 
-    // Verify real binary returns non-zero exit code and valid JSON on stdout.
     let bin = env!("CARGO_BIN_EXE_unbound-engine-hub");
     let output = Command::new(bin)
         .args(["doctor", &root_str, "--json"])

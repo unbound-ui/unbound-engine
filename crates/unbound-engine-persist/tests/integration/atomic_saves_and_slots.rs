@@ -1,7 +1,3 @@
-//! `unbound-engine-persist` 原子落盘、`.bak` 回退恢复、确定性多槽位管理与自动存档轮转环集成测试。
-//!
-//! 100% 纯 CPU 无头确定性测试：零 `HashMap`/`HashSet`/`Instant::now`/`SystemTime`。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -109,7 +105,6 @@ fn atomic_write_verifies_digest_and_promotes_healthy_backup() {
         .encode(&s3, &make_preview("ch3", 300))
         .expect("encode s3");
 
-    // First write creates primary only; no prior primary to promote.
     let rep1 = atomic_write_with_backup(&primary_path, &bytes_1).expect("write s1");
     assert_eq!(rep1.path, primary_path);
     assert_eq!(rep1.backup_path, backup_path);
@@ -120,7 +115,6 @@ fn atomic_write_verifies_digest_and_promotes_healthy_backup() {
     assert!(primary_path.exists());
     assert!(!backup_path.exists());
 
-    // Second write promotes healthy primary (s1) to .bak before replacing primary with s2.
     let rep2 = atomic_write_with_backup(&primary_path, &bytes_2).expect("write s2");
     assert!(rep2.backup_updated);
     assert_eq!(rep2.previous_primary_digest, Some(rep1.content_digest));
@@ -128,7 +122,6 @@ fn atomic_write_verifies_digest_and_promotes_healthy_backup() {
     assert_eq!(fs::read(&primary_path).expect("read primary"), bytes_2);
     assert_eq!(fs::read(&backup_path).expect("read backup"), bytes_1);
 
-    // Reject malformed incoming bytes before touching primary or backup.
     let corrupted_input = vec![0xde, 0xad, 0xbe, 0xef];
     let bad_write = atomic_write_with_backup(&primary_path, &corrupted_input);
     assert!(matches!(
@@ -138,7 +131,6 @@ fn atomic_write_verifies_digest_and_promotes_healthy_backup() {
     assert_eq!(fs::read(&primary_path).expect("primary intact"), bytes_2);
     assert_eq!(fs::read(&backup_path).expect("backup intact"), bytes_1);
 
-    // Corrupt primary on disk, then write s3: corrupted primary must NOT overwrite healthy .bak (s1).
     let mut damaged_primary = bytes_2.clone();
     if let Some(last) = damaged_primary.last_mut() {
         *last ^= 0xff;
@@ -171,7 +163,6 @@ fn load_with_backup_fallback_recovers_from_truncated_half_write_and_bit_flip() {
     let rep1 = atomic_write_with_backup(&primary_path, &bytes_1).expect("write s1");
     let rep2 = atomic_write_with_backup(&primary_path, &bytes_2).expect("write s2");
 
-    // Healthy primary load returns PrimaryHealthy with no primary_error.
     let healthy = load_with_backup_fallback(&primary_path, &codec).expect("load healthy");
     assert_eq!(healthy.source, ReadSource::Primary);
     assert_eq!(healthy.status, RecoveryStatus::PrimaryHealthy);
@@ -183,7 +174,6 @@ fn load_with_backup_fallback_recovers_from_truncated_half_write_and_bit_flip() {
     assert!(healthy.primary_error.is_none());
     assert!(healthy.primary_error_summary.is_none());
 
-    // Case A: zero-byte truncated primary -> recovers s1 from .bak.
     fs::write(&primary_path, []).expect("truncate primary to 0");
     let rec_empty = load_with_backup_fallback(&primary_path, &codec).expect("recover from empty");
     assert_eq!(rec_empty.source, ReadSource::BackupFallback);
@@ -198,7 +188,6 @@ fn load_with_backup_fallback_recovers_from_truncated_half_write_and_bit_flip() {
     ));
     assert!(rec_empty.primary_error_summary.is_some());
 
-    // Case B: half-written primary (truncated mid-payload) -> recovers s1 from .bak.
     let half_len = bytes_2.len() / 2;
     fs::write(&primary_path, &bytes_2[..half_len]).expect("write half primary");
     let rec_half = load_with_backup_fallback(&primary_path, &codec).expect("recover from half");
@@ -209,7 +198,6 @@ fn load_with_backup_fallback_recovers_from_truncated_half_write_and_bit_flip() {
         Some(PersistError::TruncatedEnvelope { .. } | PersistError::PayloadLengthMismatch { .. })
     ));
 
-    // Case C: single-bit flip in primary checksum -> recovers s1 from .bak.
     let mut flipped = bytes_2.clone();
     if let Some(last) = flipped.last_mut() {
         *last ^= 0x01;
@@ -223,7 +211,6 @@ fn load_with_backup_fallback_recovers_from_truncated_half_write_and_bit_flip() {
         Some(PersistError::ChecksumMismatch { .. })
     ));
 
-    // Case D: primary removed completely while .bak remains intact -> recovers s1 from .bak.
     fs::remove_file(&primary_path).expect("remove primary");
     let rec_missing =
         load_with_backup_fallback(&primary_path, &codec).expect("recover from missing primary");
@@ -260,7 +247,6 @@ fn load_with_backup_fallback_migrates_backup_schema_on_recovery() {
     let _ = atomic_write_with_backup(&primary_path, &v1_bytes).expect("write v1");
     let _ = atomic_write_with_backup(&primary_path, &v2_bytes).expect("write v2");
 
-    // Truncate v2 primary so recovery falls back to v1 .bak and migrates v1 -> v2 seamlessly.
     fs::write(&primary_path, b"UBND").expect("truncate primary");
 
     let recovered = load_with_backup_fallback(&primary_path, &v2_codec).expect("migrate fallback");
@@ -282,7 +268,6 @@ fn load_with_backup_fallback_reports_precise_dual_corruption_error() {
     let backup_path = backup_path_for(&primary_path);
     let codec = make_v2_codec(PayloadEncoding::MsgPackNamed);
 
-    // Neither primary nor backup exists -> returns primary Io error directly.
     let missing = load_with_backup_fallback(&primary_path, &codec);
     assert!(matches!(missing, Err(PersistError::Io { .. })));
 
@@ -295,7 +280,6 @@ fn load_with_backup_fallback_reports_precise_dual_corruption_error() {
     let _ = atomic_write_with_backup(&primary_path, &bytes_1).expect("write 1");
     let _ = atomic_write_with_backup(&primary_path, &bytes_2).expect("write 2");
 
-    // Truncate primary AND flip checksum byte in .bak.
     fs::write(&primary_path, b"UBND_SHORT").expect("truncate primary");
     let mut bad_bak = fs::read(&backup_path).expect("read backup");
     if let Some(last) = bad_bak.last_mut() {
@@ -396,7 +380,6 @@ fn slot_manager_blocks_path_traversal_and_illegal_slot_names() {
         );
     }
 
-    // Confirm no stray files escaped into the parent directory.
     let parent_entries: Vec<_> = fs::read_dir(temp_dir.path())
         .expect("read parent")
         .collect();
@@ -411,7 +394,6 @@ fn slot_manager_orders_slots_deterministically_by_logical_version_and_name() {
 
     assert_eq!(manager.next_logical_version(), 1);
 
-    // Explicit versions including a tie at logical_version = 10 to verify lexicographical tie-break.
     let _ = manager
         .save_slot_at_version(
             "slot_zeta",
@@ -439,7 +421,6 @@ fn slot_manager_orders_slots_deterministically_by_logical_version_and_name() {
             &make_preview("oldest", 50),
         )
         .expect("save oldest");
-    // Auto-allocated logical version must advance to 11.
     let _ = manager
         .save_slot(
             "slot_newest",
@@ -481,7 +462,6 @@ fn slot_manager_orders_slots_deterministically_by_logical_version_and_name() {
         ]
     );
 
-    // Re-opening a fresh SaveSlotManager must resume logical version deterministically at 12.
     let reopened = SaveSlotManager::new(temp_dir.path()).expect("reopen manager");
     assert_eq!(reopened.next_logical_version(), 12);
 }
@@ -492,7 +472,6 @@ fn verify_all_slots_reports_healthy_recovered_and_corrupted_slots() {
     let mut manager = SaveSlotManager::new(temp_dir.path()).expect("create manager");
     let codec = make_v2_codec(PayloadEncoding::MsgPackNamed);
 
-    // 1. slot_a_healthy: written twice so both primary and .bak are valid.
     let _ = manager
         .save_slot(
             "slot_a_healthy",
@@ -510,7 +489,6 @@ fn verify_all_slots_reports_healthy_recovered_and_corrupted_slots() {
         )
         .expect("write h2");
 
-    // 2. slot_b_recovered: written twice, then primary truncated -> recoverable via .bak.
     let _ = manager
         .save_slot(
             "slot_b_recovered",
@@ -533,7 +511,6 @@ fn verify_all_slots_reports_healthy_recovered_and_corrupted_slots() {
     )
     .expect("truncate r2");
 
-    // 3. slot_c_corrupt_both: written twice, both primary and .bak corrupted.
     let _ = manager
         .save_slot(
             "slot_c_corrupt_both",
@@ -561,7 +538,6 @@ fn verify_all_slots_reports_healthy_recovered_and_corrupted_slots() {
     )
     .expect("corrupt backup");
 
-    // 4. slot_d_corrupt_single: written once (no .bak), then primary corrupted.
     let _ = manager
         .save_slot(
             "slot_d_corrupt_single",
@@ -644,7 +620,6 @@ fn autosave_ring_rotates_deterministically_and_enforces_quota() {
     let mut manager = SaveSlotManager::new(temp_dir.path()).expect("create manager");
     let codec = make_v2_codec(PayloadEncoding::Ron);
 
-    // Create a manual slot that must NEVER be evicted by autosave rotation.
     let _ = manager
         .save_slot(
             "manual_hero",
@@ -693,13 +668,11 @@ fn autosave_ring_rotates_deterministically_and_enforces_quota() {
         ]
     );
 
-    // Manual slot remains intact.
     let manual_meta = manager
         .slot_meta("manual_hero")
         .expect("manual_hero intact");
     assert_eq!(manual_meta.kind, SaveSlotKind::Manual);
 
-    // Shrink quota to 1 and prune deterministically.
     ring.set_max_slots(1).expect("set_max_slots(1)");
     let pruned = ring.prune(&manager).expect("prune");
     assert_eq!(
@@ -717,7 +690,6 @@ fn autosave_ring_rotates_deterministically_and_enforces_quota() {
         .collect();
     assert_eq!(after_prune, vec![String::from("autosave_000006")]);
 
-    // Restart manager and ring from disk: next autosave must advance to autosave_000007.
     let mut reopened_manager = SaveSlotManager::new(temp_dir.path()).expect("reopen manager");
     let mut reopened_ring = AutosaveRing::new("autosave", 1).expect("reopen ring");
     reopened_ring
@@ -763,7 +735,6 @@ fn dual_run_bit_for_bit_determinism_across_ron_and_msgpack() {
                     &make_preview("start", 10),
                 )
                 .expect("save 1");
-            // Overwrite slot_main to produce deterministic .bak promotion.
             let _ = manager
                 .save_slot(
                     "slot_main",

@@ -1,6 +1,3 @@
-//! `unbound-engine-ui`: Game UI stack, input pass-through arbitration, high-frequency HUD
-//! fast-path, 3D-to-2D world anchor projection, screen adaptation, and locale preferences.
-
 pub mod anchor_layout;
 pub mod arbiter;
 pub mod floating_text;

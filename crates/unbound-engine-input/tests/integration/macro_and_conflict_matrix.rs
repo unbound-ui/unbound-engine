@@ -1,7 +1,3 @@
-//! 集成测试：覆盖多阶段确定性输入宏与 `InputReplayCodec` 闭环往返、
-//! 跨 `InputContext` 优先级遮蔽与冲突诊断矩阵确定性排序、畸形/越界 Tick 与非有限轴值零 panic 清洗，
-//! 以及多轮 `PieParticipant` 正常退出与异常回滚零残留。
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use unbound_engine_core::{PieParticipant, Vec2};
@@ -13,7 +9,6 @@ use unbound_engine_input::{
     analyze_binding_conflicts,
 };
 
-/// 构造包含键盘、鼠标与手柄动作绑定的标准测试 `InputRuntime`。
 fn build_macro_test_runtime(
     move_id: ActionId,
     jump_id: ActionId,
@@ -65,7 +60,6 @@ fn multi_stage_macro_and_replay_codec_roundtrip_bit_exact() {
     let start_tick: u64 = 100;
     let mut player = InputScriptPlayer::with_start_tick(start_tick);
 
-    // 阶段 1（offset 0..=4）：键盘对角移动 + 快按跳跃 + 鼠标左键开火与位移
     player
         .push_step(InputMacroStep::key(0, KeyCode::KeyW, true))
         .push_step(InputMacroStep::key(0, KeyCode::KeyD, true))
@@ -75,7 +69,6 @@ fn multi_stage_macro_and_replay_codec_roundtrip_bit_exact() {
         .push_step(InputMacroStep::key(4, KeyCode::KeyW, false))
         .push_step(InputMacroStep::key(4, KeyCode::KeyD, false));
 
-    // 阶段 2（offset 6..=9）：手柄连接 + 摇杆与扳机轴值 + 手柄跳跃
     player
         .push_step(InputMacroStep::new(
             6,
@@ -96,13 +89,11 @@ fn multi_stage_macro_and_replay_codec_roundtrip_bit_exact() {
             false,
         ));
 
-    // 阶段 3（offset 10..=12）：窗口失焦自动释放持续按键并归零轴值，随后恢复焦点再按跳跃
     player
         .push_focus_lost(10)
         .push_focus_gained(11)
         .push_key_hold(12, 0, KeyCode::Space);
 
-    // 导出为 InputReplayCodec 紧凑二进制流并验证往返逐字节一致
     let encoded_first = player
         .to_replay_codec_bytes()
         .unwrap_or_else(|err| panic!("macro encode failed: {err}"));
@@ -120,7 +111,6 @@ fn multi_stage_macro_and_replay_codec_roundtrip_bit_exact() {
         .unwrap_or_else(|err| panic!("second macro encode failed: {err}"));
     assert_eq!(encoded_first, encoded_second);
 
-    // 将原始宏播放器与解码重建后的宏播放器分别注入两份独立 InputRuntime，校验逐 Tick 哈希完全一致
     let mut rt_a = build_macro_test_runtime(move_id, jump_id, fire_id, throttle_id);
     let mut rt_b = build_macro_test_runtime(move_id, jump_id, fire_id, throttle_id);
 
@@ -133,7 +123,6 @@ fn multi_stage_macro_and_replay_codec_roundtrip_bit_exact() {
 
         match tick {
             100 => {
-                // 对角移动归一化至单位圆
                 let mv = snap_a.axis_2d(move_id);
                 assert!((mv.length() - 1.0).abs() < 1e-5);
             }
@@ -146,14 +135,12 @@ fn multi_stage_macro_and_replay_codec_roundtrip_bit_exact() {
                 assert!(snap_a.axis_2d(move_id).x > 0.5);
             }
             110 => {
-                // 窗口失焦必须合成开火松开边沿并归零模拟轴
                 assert!(!snap_a.is_pressed(fire_id));
                 assert!(snap_a.just_released(fire_id));
                 assert_eq!(snap_a.axis_1d(throttle_id).to_bits(), 0.0_f32.to_bits());
                 assert_eq!(snap_a.axis_2d(move_id), Vec2::ZERO);
             }
             112 => {
-                // hold_ticks == 0 的同 Tick 快按必须同时保留按下与松开边沿
                 assert!(snap_a.just_pressed(jump_id));
                 assert!(snap_a.just_released(jump_id));
                 assert!(!snap_a.is_pressed(jump_id));
@@ -190,12 +177,9 @@ fn multi_context_priority_shadowing_and_conflict_matrix_deterministic_order() {
 
         let mut gameplay = InputContext::new(gameplay_id, "gameplay", 0, false);
         gameplay
-            // 同上下文内部冲突：interact 与 reload 共享 KeyE
             .add_binding(ActionBinding::key(interact, KeyCode::KeyE))
             .add_binding(ActionBinding::key(reload, KeyCode::KeyE))
-            // 与 hud_overlay 共享 Tab 但映射到不同动作（CrossContextOverlap）
             .add_binding(ActionBinding::key(open_map, KeyCode::Tab))
-            // 与 hud_overlay 绑定同名动作 jump 但物理键不同（ActionClaimShadow, physical_input = None）
             .add_binding(ActionBinding::key(jump, KeyCode::Space));
 
         let mut hud = InputContext::new(hud_id, "hud_overlay", 50, false);
@@ -210,7 +194,6 @@ fn multi_context_priority_shadowing_and_conflict_matrix_deterministic_order() {
         (ambient, gameplay, hud, modal)
     };
 
-    // 场景 A：无模态阻断层（gameplay + hud_overlay 同时生效）
     let (ambient_a, gameplay_a, hud_a, modal_a) = build_contexts();
     let mut map_a = ActionMap::new();
     map_a.insert_context(ambient_a);
@@ -244,14 +227,12 @@ fn multi_context_priority_shadowing_and_conflict_matrix_deterministic_order() {
         matrix_no_modal.count_by_kind(BindingRelationKind::PriorityBlockedShadow),
         0
     );
-    // 校验 ActionClaimShadow 的物理键为 None 且主导侧是更高优先级的 hud_overlay
     let claim_entries = matrix_no_modal.entries_by_kind(BindingRelationKind::ActionClaimShadow);
     assert_eq!(claim_entries.len(), 1);
     assert_eq!(claim_entries[0].physical_input, None);
     assert_eq!(claim_entries[0].dominant.context_id, hud_id);
     assert_eq!(claim_entries[0].affected.context_id, gameplay_id);
 
-    // 场景 B：压入高优先级阻断层 modal_dialog，按两种不同插入顺序构建 ActionMap 与栈，校验确定性排序与哈希完全一致
     let mut stack_with_modal_1 = InputContextStack::new();
     stack_with_modal_1.push(ambient_id);
     stack_with_modal_1.push(gameplay_id);
@@ -260,7 +241,6 @@ fn multi_context_priority_shadowing_and_conflict_matrix_deterministic_order() {
 
     let (ambient_b, gameplay_b, hud_b, modal_b) = build_contexts();
     let mut map_b = ActionMap::new();
-    // 刻意逆序插入上下文
     map_b.insert_context(modal_b);
     map_b.insert_context(hud_b);
     map_b.insert_context(gameplay_b);
@@ -293,7 +273,6 @@ fn multi_context_priority_shadowing_and_conflict_matrix_deterministic_order() {
     assert!(m1.is_context_blocked(ambient_id));
     assert_eq!(m1.blocking_context_of(gameplay_id), Some(modal_id));
 
-    // modal 阻断了 hud(Tab)、gameplay(Tab) 与 gameplay(Space) 共 3 条 PriorityBlockedShadow
     assert_eq!(
         m1.count_by_kind(BindingRelationKind::PriorityBlockedShadow),
         3
@@ -320,7 +299,6 @@ fn malformed_overflow_tick_and_nan_axis_zero_panic_sanitization() {
     let mut runtime = build_macro_test_runtime(move_id, jump_id, fire_id, throttle_id);
 
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        // 1. 极端起始 Tick 与溢出偏移、乱序 Tick、重复 Tick、非首帧补步 Tick
         let mut overflow_player = InputScriptPlayer::with_start_tick(u64::MAX - 2);
         overflow_player
             .push_key_hold(0, u64::MAX, KeyCode::Space)
@@ -338,24 +316,20 @@ fn malformed_overflow_tick_and_nan_axis_zero_panic_sanitization() {
                 Vec2::new(f32::NAN, -0.0_f32),
             ));
 
-        // 起始 Tick 之前的调用必须安全返回 0 且不推进游标
         assert_eq!(overflow_player.inject_into_runtime(0, &mut runtime), 0);
         assert_eq!(overflow_player.last_dispatched_tick(), None);
 
-        // 在 u64::MAX - 2 注入 Space 按下
         let s0 = overflow_player
             .step_runtime_tick(u64::MAX - 2, true, &mut runtime)
             .clone();
         assert!(s0.just_pressed(jump_id));
 
-        // 同帧后续补步（is_first_fixed_tick_in_frame = false）不得重复触发边沿
         let s0_catchup = overflow_player
             .step_runtime_tick(u64::MAX - 2, false, &mut runtime)
             .clone();
         assert!(s0_catchup.is_pressed(jump_id));
         assert!(!s0_catchup.just_pressed(jump_id));
 
-        // 在 u64::MAX - 1 注入全部 NaN/±Inf/-0.0 轴值与鼠标位移：必须清洗为规范 +0.0
         let s1 = overflow_player
             .step_runtime_tick(u64::MAX - 1, true, &mut runtime)
             .clone();
@@ -365,10 +339,8 @@ fn malformed_overflow_tick_and_nan_axis_zero_panic_sanitization() {
         assert_eq!(runtime.queue.mouse_delta().x.to_bits(), 0.0_f32.to_bits());
         assert_eq!(runtime.queue.mouse_delta().y.to_bits(), 0.0_f32.to_bits());
 
-        // 回退到历史 Tick 必须被防重游标安全忽略
         assert!(overflow_player.collect_events_for_tick(50).is_empty());
 
-        // 导出为编码字节流时不可达溢出偏移自动跳过，且结果可稳定往返解码
         let bytes = overflow_player
             .to_replay_codec_bytes()
             .unwrap_or_else(|err| panic!("overflow export encode failed: {err}"));
@@ -388,7 +360,6 @@ fn malformed_overflow_tick_and_nan_axis_zero_panic_sanitization() {
             }
         }
 
-        // 2. 乱序且含非有限值的 TickInputEvent 切片直接构建 InputScriptPlayer 也不得 panic
         let unsorted = vec![
             TickInputEvent::new(
                 50,
@@ -438,7 +409,6 @@ fn multi_round_pie_reset_zero_leak_normal_and_panic_rollback() {
     let pre_player_hash = player.state_hash();
     let pre_player_u64 = player.state_hash_u64();
 
-    // 第 1 轮 PIE：正常捕获 -> 播放完整个宏 -> 退出复位与恢复快照
     {
         let p_rt: &mut dyn PieParticipant = &mut runtime;
         p_rt.capture_pie_snapshot();
@@ -471,7 +441,6 @@ fn multi_round_pie_reset_zero_leak_normal_and_panic_rollback() {
     assert_eq!(player.last_dispatched_tick(), None);
     assert_eq!(player.injected_event_count(), 0);
 
-    // 第 2 轮 PIE：中途篡改宏脚本、修改 start_tick、停用并触发 panic，经 catch_unwind 回滚
     runtime.capture_pie_snapshot();
     player.capture_pie_snapshot();
     let caught = catch_unwind(AssertUnwindSafe(|| {
@@ -495,7 +464,6 @@ fn multi_round_pie_reset_zero_leak_normal_and_panic_rollback() {
     assert_eq!(player.start_tick(), 10);
     assert!(player.is_active());
 
-    // 第 3 轮 PIE：再次完整回放，必须产出与第 1 轮逐 Tick 完全一致的快照哈希，证明零残留
     runtime.capture_pie_snapshot();
     player.capture_pie_snapshot();
     let mut round3_snap_hashes = Vec::new();

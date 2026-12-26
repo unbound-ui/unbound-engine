@@ -1,6 +1,3 @@
-//! Wave-5 动画状态机与 1D/2D 混合树纯 CPU 无头集成测试：
-//! 覆盖多状态高频切换防抖、优先级与 `exit_time` 守卫、2D 混合树权重守恒、双跑逐比特一致与 PIE 退出零残留。
-
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -12,7 +9,6 @@ use unbound_engine_animation::{
 };
 use unbound_engine_core::PieParticipant;
 
-/// 构造双关节测试骨架（根关节 + 子关节），用于验证姿态混合与蒙皮哈希确定性。
 fn build_test_skeleton() -> Skeleton {
     let root_local = JointTransform::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
     let child_local = JointTransform::from_trs(Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, Vec3::ONE);
@@ -26,7 +22,6 @@ fn build_test_skeleton() -> Skeleton {
     .expect("test skeleton should be valid")
 }
 
-/// 构造常值平移与旋转测试剪辑，便于精确验证混合权重与 Crossfade 中间态。
 fn make_pose_clip(name: &str, duration: f32, root_pos: Vec3, torso_yaw_rad: f32) -> AnimationClip {
     let mut channels = BTreeMap::new();
 
@@ -51,7 +46,6 @@ fn make_pose_clip(name: &str, duration: f32, root_pos: Vec3, torso_yaw_rad: f32)
     AnimationClip::new(name, duration, channels).expect("valid clip")
 }
 
-/// 构造包含 5 个方向/动作剪辑的播放器（0:idle, 1:forward, 2:right, 3:backward, 4:left）。
 fn build_locomotion_player() -> AnimationPlayer {
     let clips = vec![
         make_pose_clip("idle", 1.0, Vec3::new(0.0, 0.0, 0.0), 0.0),
@@ -108,7 +102,6 @@ fn state_machine_high_frequency_switch_debounce_and_crossfade() {
 
     let dt = 1.0 / 60.0;
 
-    // 首次条件满足立即切入 run，并触发 0.2s 平滑 Crossfade。
     sm.set_float("speed", 2.0);
     let first = sm
         .step_and_evaluate(dt, &skeleton, &mut player, &mut pose, Mat4::IDENTITY)
@@ -118,7 +111,6 @@ fn state_machine_high_frequency_switch_debounce_and_crossfade() {
     assert_eq!(sm.transition_count(), 1);
     assert_eq!(player.layers()[0].slots().len(), 2);
 
-    // 接下来 14 个 tick（约 0.233s < 0.25s）高频剧烈抖动参数，防抖门禁应完全抑制频繁切换。
     for tick in 0..14 {
         sm.set_float("speed", if tick % 2 == 0 { 0.0 } else { 3.0 });
         sm.set_bool("strafe_mode", tick % 2 == 0);
@@ -133,7 +125,6 @@ fn state_machine_high_frequency_switch_debounce_and_crossfade() {
     }
     assert_eq!(sm.transition_count(), 1);
 
-    // 跨过 0.25s 防抖冷却后，高优先级 strafe 规则立即触发并进入平滑过渡。
     sm.set_bool("strafe_mode", true);
     let after_cooldown = sm
         .step_and_evaluate(dt, &skeleton, &mut player, &mut pose, Mat4::IDENTITY)
@@ -145,7 +136,6 @@ fn state_machine_high_frequency_switch_debounce_and_crossfade() {
     assert_eq!(sm.current_state(), Some("strafe"));
     assert_eq!(sm.transition_count(), 2);
 
-    // 推进至 Crossfade 半程（0.1s）验证姿态平滑过渡且无瞬移。
     for _ in 0..5 {
         let _ = sm
             .step_and_evaluate(dt, &skeleton, &mut player, &mut pose, Mat4::IDENTITY)
@@ -164,7 +154,6 @@ fn state_machine_priority_exit_time_and_any_state_guards() {
         .add_state(AnimationState::from_clip("idle", 0))
         .add_state(AnimationState::from_clip("combo", 2))
         .add_state(AnimationState::from_clip("stunned", 3))
-        // 故意先注册低优先级规则，再注册高优先级规则，验证按 priority 降序求值。
         .add_transition(
             StateTransition::new("attack", "idle")
                 .with_priority(1)
@@ -192,12 +181,10 @@ fn state_machine_priority_exit_time_and_any_state_guards() {
     sm.set_int("combo_step", 2);
     sm.set_bool("is_stunned", false);
 
-    // 0.5s < exit_time(0.75)，不得提前切出 attack。
     let r1 = sm.step(0.5, &mut player).expect("step 0.5s");
     assert!(r1.is_none());
     assert_eq!(sm.current_state(), Some("attack"));
 
-    // 再推 0.3s 达到 0.8s >= 0.75 与 0.8，高优先级 combo (priority=10) 必须压过 idle (priority=1)。
     let r2 = sm
         .step(0.3, &mut player)
         .expect("step 0.3s")
@@ -205,7 +192,6 @@ fn state_machine_priority_exit_time_and_any_state_guards() {
     assert_eq!(r2.to, "combo");
     assert_eq!(r2.priority, 10);
 
-    // Any-State 规则（priority=100）立即打断 combo 切入 stunned，且不会在 stunned 内无限自转换。
     sm.set_bool("is_stunned", true);
     let r3 = sm
         .step(0.05, &mut player)
@@ -218,7 +204,6 @@ fn state_machine_priority_exit_time_and_any_state_guards() {
     assert!(r4.is_none());
     assert_eq!(sm.current_state(), Some("stunned"));
 
-    // 非法初始状态返回明确错误而非 panic。
     assert!(matches!(
         sm.set_initial_state("missing_state"),
         Err(AnimationError::StateNotFound(_))
@@ -231,7 +216,6 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
     let player = build_locomotion_player();
     let mut pose = SkeletonPose::from_skeleton(&skeleton);
 
-    // 1D 混合树：越界、NaN、重合点与线性插值校验。
     let tree_1d = BlendTree1D::from_samples(vec![
         BlendSample1D::new(2, 2.0),
         BlendSample1D::new(0, 0.0),
@@ -269,10 +253,8 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
             Mat4::IDENTITY,
         )
         .expect("1D blend into pose");
-    // 0.5 位于 idle(0,0,0) 与 forward(0,0,4) 正中 -> (0,0,2)。
     assert!((pose.local_poses()[0].translation - Vec3::new(0.0, 0.0, 2.0)).length() < 1e-4);
 
-    // 2D 混合树：空树、单点、重合点、共线与标准十字星形网格全覆盖。
     let empty_2d = BlendTree2D::new();
     assert!(empty_2d.evaluate_weights(Vec2::new(0.0, 0.0)).is_empty());
     let fallback_pose = empty_2d.evaluate_with_player(Vec2::NAN, 0.0, true, &skeleton, &player);
@@ -301,7 +283,6 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
         BlendSample2D::new(4, Vec2::new(-1.0, 0.0)),
     ]);
 
-    // 网格扫频（含内部、边界、远端越界）验证权重严格守恒为 1.0。
     for ix in -12..=12 {
         for iy in -12..=12 {
             let q = Vec2::new(ix as f32 * 0.25, iy as f32 * 0.25);
@@ -315,7 +296,6 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
         }
     }
 
-    // 极端对抗输入零 panic 且权重守恒。
     for q in [
         Vec2::new(f32::NAN, 0.0),
         Vec2::new(0.0, f32::NAN),
@@ -333,13 +313,11 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
         );
     }
 
-    // 精确命中采样点权重必须为 1.0。
     let hit_forward = tree_2d.evaluate_weights(Vec2::new(0.0, 1.0));
     assert_eq!(hit_forward.len(), 1);
     assert_eq!(hit_forward[0].clip_index, 1);
     assert!((hit_forward[0].weight - 1.0).abs() <= 1e-6);
 
-    // 协同 AnimationPlayer 输出确定性 2D 混合姿态（东北象限 (0.5, 0.5) 兼具 +X 与 +Z）。
     tree_2d
         .evaluate_into_pose(
             Vec2::new(0.5, 0.5),
@@ -356,7 +334,6 @@ fn blend_tree_1d_and_2d_weight_conservation_and_pose_output() {
     assert!((pose.local_poses()[1].rotation.length() - 1.0).abs() < 1e-5);
 }
 
-/// 构造包含单剪辑、1D 与 2D 混合树状态的完整状态机，支持打乱注册顺序以验证确定性无关插入顺序。
 fn build_full_state_machine(reverse_registration: bool) -> AnimationStateMachine {
     let mut tree_1d = BlendTree1D::new();
     let mut tree_2d = BlendTree2D::new();
@@ -434,7 +411,6 @@ fn dual_run_bit_for_bit_determinism_across_240_ticks() {
     let mut sm_a = build_full_state_machine(false);
     let mut sm_b = build_full_state_machine(true);
 
-    // 初始状态即使按相反顺序注册，状态哈希也必须逐比特一致。
     assert_eq!(sm_a.state_hash(), sm_b.state_hash());
 
     let dt = 1.0 / 60.0;
@@ -494,7 +470,6 @@ fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
     let mut pose = SkeletonPose::from_skeleton(&skeleton);
     let mut sm = build_full_state_machine(false);
 
-    // 预设编辑态默认参数。
     sm.set_float("speed", 0.0);
     sm.set_bool("locked_on", false);
     sm.set_int("stance", 1);
@@ -504,7 +479,6 @@ fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
     for cycle in 0..3 {
         sm.capture_pie_snapshot();
 
-        // PIE 试玩期间剧烈修改参数并触发多轮状态转换。
         sm.set_float("speed", 1.2);
         sm.set_bool("locked_on", true);
         sm.set_float("move_x", 0.8);
@@ -533,7 +507,6 @@ fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
             "cycle {cycle}: PIE runtime state must diverge from editing hash"
         );
 
-        // 退出 PIE 第一步：彻底清零运行态（验证零残留）。
         sm.reset_pie_state();
         assert!(
             sm.params().is_empty(),
@@ -544,7 +517,6 @@ fn pie_participant_exit_zero_residual_and_snapshot_roundtrip() {
         assert!(sm.last_transition().is_none());
         assert_eq!(sm.state_elapsed(), 0.0);
 
-        // 退出 PIE 第二步：精确还原进入前捕获的编辑态快照。
         sm.restore_pie_snapshot();
         assert_eq!(
             sm.state_hash(),

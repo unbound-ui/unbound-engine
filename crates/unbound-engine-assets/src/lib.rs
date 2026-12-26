@@ -1,10 +1,3 @@
-//! `unbound-engine-assets`：L1 纯 CPU、零 GPU/窗口依赖的资产与场景子系统。
-//!
-//! 提供分散式 `.meta` 文本边车与确定性内存索引、强类型代际句柄 [`Handle<T>`]、
-//! Dev 直读热重载与 Ship 离线 Cook/只读 VFS 双模管线、多挂载点虚拟文件系统栈、
-//! 资产依赖图影响面分析与拓扑加载序导出，以及基于 `RON 0.12.3` 与
-//! `#[derive(Inspectable)]` 的 `.scene.ron` / `.prefab.ron` 稀疏覆写序列化能力。
-
 pub mod dep_graph;
 pub mod error;
 pub mod handle;
@@ -66,7 +59,6 @@ pub use virtual_mounts::{
     VirtualMountBackend, VirtualMountStack, normalize_virtual_dir_path, normalize_virtual_path,
 };
 
-/// L1 资产子系统标识标记类型。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AssetsSubsystem;
 

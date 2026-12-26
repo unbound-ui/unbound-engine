@@ -1,9 +1,3 @@
-//! `unbound-engine-assets` 纯 CPU 无头集成测试套件。
-//!
-//! 覆盖 M1 全部既有契约与 M2 `AC-AST-01..03`（坏资产零 panic 降级、热重载防抖合并与
-//! `50/100/200ms` 半写退避重试、`BLAKE3` 空保存跳过、坏资产原子保旧提交、`ShipCook`
-//! 严苛门禁与 PIE 队列清理回归）。
-
 mod adversarial_assets;
 mod r4_env_assets;
 mod streaming_and_bundle_verify;
@@ -73,7 +67,6 @@ fn meta_uid_survives_rename_and_move_with_fallback() {
     let orig = src_dir.join("meshes/hero.glb");
     fs::write(&orig, minimal_glb_bytes()).expect("write glb");
 
-    // 首次扫描自动生成确定性 .meta 边车。
     let server1 = AssetServer::from_dev_dir(
         &src_dir,
         ScanOptions {
@@ -89,7 +82,6 @@ fn meta_uid_survives_rename_and_move_with_fallback() {
         .uid;
     assert!(meta_path_for(&orig).exists());
 
-    // 移动并重命名源资产及其 .meta 边车。
     fs::create_dir_all(src_dir.join("characters/playable")).expect("mkdir");
     let moved = src_dir.join("characters/playable/knight.glb");
     fs::rename(&orig, &moved).expect("move glb");
@@ -104,13 +96,11 @@ fn meta_uid_survives_rename_and_move_with_fallback() {
     assert!(glb.is_binary_glb);
     assert_eq!(server2.asset_version(handle), Some(1));
 
-    // 原路径兜底亦可命中移动后的资产。
     let fallback_handle = server2
         .load_by_path::<GltfSourceAsset>("meshes/hero.glb")
         .expect("fallback source_path should resolve");
     assert_eq!(fallback_handle.uid(), uid);
 
-    // 卸载后旧代际句柄立即失效。
     assert!(server2.unload(handle));
     assert!(server2.get(handle).is_none());
     assert_eq!(server2.load_state(handle), LoadState::Unloaded);
@@ -139,7 +129,6 @@ fn dev_and_ship_pipelines_are_equivalent_and_deterministic() {
     .expect("gltf");
     fs::write(src_dir.join("config/notes.ron"), "(title: \"demo\")").expect("ron");
 
-    // 预生成全部 .meta 以满足 ShipCook 严苛门禁。
     let mut dev = AssetServer::from_dev_dir(
         &src_dir,
         ScanOptions {
@@ -150,7 +139,6 @@ fn dev_and_ship_pipelines_are_equivalent_and_deterministic() {
     .expect("dev server");
     assert_eq!(dev.mode(), PipelineMode::Dev);
 
-    // 连续两次离线 Cook 产出必须逐字节完全一致（确定性构建）。
     let bytes_a = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook a");
     let bytes_b = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook b");
     assert_eq!(bytes_a, bytes_b);
@@ -162,7 +150,6 @@ fn dev_and_ship_pipelines_are_equivalent_and_deterministic() {
     let mut ship = AssetServer::from_ship_pack_file(&pak_path).expect("ship server");
     assert_eq!(ship.mode(), PipelineMode::Ship);
 
-    // 通过完全相同的 AssetServer / Handle<T> 接口按 UID 读取并验证等价性。
     let png_uid = dev
         .index()
         .get_by_path("textures/albedo.png")
@@ -266,7 +253,6 @@ fn dev_hot_reload_debounces_skips_unchanged_and_preserves_old_on_failure() {
         Some("arena_v1")
     );
 
-    // 1. 同一字节空保存：poll 跳过且不触发重载。
     fs::write(
         &scene_file,
         initial_scene.to_ron_pretty().expect("rewrite v1"),
@@ -275,7 +261,6 @@ fn dev_hot_reload_debounces_skips_unchanged_and_preserves_old_on_failure() {
     let changed = server.poll_dev_changes(10).expect("poll unchanged");
     assert!(changed.is_empty());
 
-    // 2. 50ms 内连续写入多次，经防抖合并仅触发 1 次成功重载。
     let updated_scene = SceneAsset::new("arena_v2");
     fs::write(
         &scene_file,
@@ -299,7 +284,6 @@ fn dev_hot_reload_debounces_skips_unchanged_and_preserves_old_on_failure() {
     );
     assert_eq!(events.read::<AssetReloaded>().len(), 1);
 
-    // 3. 写入损坏 RON（截断/语法错）：经 50/100/200ms 退避重试耗尽后零 panic、保旧数据且版本号保持 2。
     fs::write(&scene_file, "SceneAsset(version: 1, name: \"broken\"").expect("write broken");
     server.poll_dev_changes(300).expect("poll broken");
 
@@ -331,7 +315,6 @@ fn scene_and_nested_prefab_sparse_overrides_inherit_base_changes() {
     fs::create_dir_all(src_dir.join("prefabs")).expect("mkdir");
     fs::create_dir_all(src_dir.join("scenes")).expect("mkdir");
 
-    // 1. 构造叶子 Prefab（通过 Inspectable 提取字段）。
     let base_stats = ActorStats {
         speed: 10.0,
         max_hp: 100,
@@ -358,7 +341,6 @@ fn scene_and_nested_prefab_sparse_overrides_inherit_base_changes() {
     )
     .expect("write enemy");
 
-    // 2. 构造嵌套父 Prefab（引用 enemy_base，仅覆写 tag）。
     let mut squad_prefab = PrefabAsset::new("enemy_squad");
     squad_prefab.entities.push(EntityBlueprint {
         local_id: LocalId(1),
@@ -385,7 +367,6 @@ fn scene_and_nested_prefab_sparse_overrides_inherit_base_changes() {
     )
     .expect("write squad");
 
-    // 3. 构造 Scene（引用 squad，仅覆写 max_hp）。
     let mut scene = SceneAsset::new("stage_1");
     scene.prefab_instances.push(PrefabInstance {
         instance_id: LocalId(10),
@@ -414,7 +395,6 @@ fn scene_and_nested_prefab_sparse_overrides_inherit_base_changes() {
     let mut registry = ComponentRegistry::new();
     registry.register_named::<ActorStats>("ActorStats");
 
-    // 初次展开并实例化到 World。
     let resolved_v1 = server
         .load_and_resolve_scene(&AssetRef::by_path("scenes/stage_1.scene.ron"))
         .expect("resolve v1");
@@ -430,7 +410,6 @@ fn scene_and_nested_prefab_sparse_overrides_inherit_base_changes() {
     assert_eq!(captain_v1.max_hp, 250);
     assert_eq!(captain_v1.tag, "captain");
 
-    // 4. 修改基类 Prefab 未覆写字段（speed: 10.0 -> 24.5）以及已覆写字段（max_hp: 100 -> 150）。
     let updated_base_stats = ActorStats {
         speed: 24.5,
         max_hp: 150,
@@ -447,7 +426,6 @@ fn scene_and_nested_prefab_sparse_overrides_inherit_base_changes() {
     )
     .expect("write enemy v2");
 
-    // 触发热重载，重新展开 Scene 并验证稀疏覆写继承语义。
     server.set_reload_debounce_ms(0);
     server.poll_dev_changes(10).expect("poll");
     let reload = server.process_reloads(10, None);
@@ -463,17 +441,14 @@ fn scene_and_nested_prefab_sparse_overrides_inherit_base_changes() {
     let captain_v2 = world_v2
         .get::<ActorStats>(entities_v2[1])
         .expect("captain stats v2");
-    // 未覆写字段自动继承基类新值。
     assert_eq!(captain_v2.speed, 24.5);
     assert_eq!(captain_v2.spawn_offset, Vec3::new(3.0, 1.0, 0.0));
-    // 已覆写字段保持局部覆写值。
     assert_eq!(captain_v2.max_hp, 250);
     assert_eq!(captain_v2.tag, "captain");
 }
 
 #[test]
 fn prefab_cycle_detection_and_strict_unknown_field_validation() {
-    // 严格拒绝未知字段与不匹配版本号。
     let unknown_scene = "(version: 1, name: \"s\", entities: [], prefab_instances: [], rogue: 42)";
     assert!(SceneAsset::from_ron_str("bad.scene.ron", unknown_scene).is_err());
 
@@ -487,7 +462,6 @@ fn prefab_cycle_detection_and_strict_unknown_field_validation() {
         })
     ));
 
-    // 循环嵌套 Prefab (A -> B -> A) 必须被阻断而非栈溢出。
     let dir = tempfile::tempdir().expect("tempdir");
     let src_dir = dir.path().join("assets");
     fs::create_dir_all(src_dir.join("prefabs")).expect("mkdir");
@@ -540,12 +514,10 @@ fn prefab_cycle_detection_and_strict_unknown_field_validation() {
         .expect_err("cycle must fail");
     assert!(matches!(err, AssetError::PrefabCycle { .. }));
 
-    // ShipCook 模式下缺 .meta 必须阻断。
     let cook_err = cook_directory_to_bytes(&src_dir, CookOptions::default())
         .expect_err("missing meta must fail ShipCook");
     assert!(matches!(cook_err, AssetError::ValidationFailed { .. }));
 
-    // 重复 AssetUid 在 ShipCook 模式下必须阻断。
     let dup_meta = AssetMeta::deterministic_for_path("prefabs/a.prefab.ron");
     let dup_text = dup_meta.to_ron_pretty().expect("dup meta");
     fs::write(src_dir.join("prefabs/a.prefab.ron.meta"), &dup_text).expect("meta a");
@@ -571,7 +543,6 @@ fn ac_ast_01_bad_fixtures_dev_mode_zero_panic_with_valid_fallback_handles() {
     fs::create_dir_all(src_dir.join("textures")).expect("mkdir textures");
     fs::create_dir_all(src_dir.join("config")).expect("mkdir config");
 
-    // 1. 截断 .scene.ron
     fs::write(
         src_dir.join("scenes/truncated.scene.ron"),
         "SceneAsset(version: 1, name: \"half_written\"",
@@ -579,18 +550,15 @@ fn ac_ast_01_bad_fixtures_dev_mode_zero_panic_with_valid_fallback_handles() {
     .expect("write truncated scene");
     write_meta_for(&src_dir, "scenes/truncated.scene.ron");
 
-    // 2. 非法 UTF-8 配置文件
     fs::write(src_dir.join("config/bad_utf8.ron"), [0xff_u8, 0xfe, 0x00]).expect("write bad utf8");
     write_meta_for(&src_dir, "config/bad_utf8.ron");
 
-    // 3. 缺 .meta 贴图（Dev 模式确定性兜底）
     fs::write(
         src_dir.join("textures/no_meta.png"),
         minimal_png_bytes(16, 16),
     )
     .expect("write no_meta png");
 
-    // 4. 重复 AssetUid
     let dup_meta = AssetMeta::deterministic_for_path("prefabs/dup_a.prefab.ron")
         .to_ron_pretty()
         .expect("serialize dup meta");
@@ -607,7 +575,6 @@ fn ac_ast_01_bad_fixtures_dev_mode_zero_panic_with_valid_fallback_handles() {
     fs::write(src_dir.join("prefabs/dup_a.prefab.ron.meta"), &dup_meta).expect("meta dup_a");
     fs::write(src_dir.join("prefabs/dup_b.prefab.ron.meta"), &dup_meta).expect("meta dup_b");
 
-    // 5. A -> B -> A 循环 Prefab
     let mut cycle_a = PrefabAsset::new("cycle_a");
     cycle_a.nested_prefabs.push(PrefabInstance {
         instance_id: LocalId(1),
@@ -651,7 +618,6 @@ fn ac_ast_01_bad_fixtures_dev_mode_zero_panic_with_valid_fallback_handles() {
     write_meta_for(&src_dir, "prefabs/cycle_b.prefab.ron");
     write_meta_for(&src_dir, "scenes/cyclic.scene.ron");
 
-    // Dev 模式全夹具扫描与加载 0 panic，返回结构化 AssetError 且占位 Handle<T> 有效可读。
     let mut server =
         AssetServer::from_dev_dir(&src_dir, ScanOptions::default()).expect("dev server");
     assert!(
@@ -733,7 +699,6 @@ fn ac_ast_02_hot_reload_burst_half_write_retry_and_atomic_keep_old() {
         .expect("load v1");
     assert_eq!(server.asset_version(handle), Some(1));
 
-    // 1. 50ms 内连续写 5 次（含第 3 次半写截断 + 末次合法）合并后仅触发 1 次成功重载。
     let v2 = SceneAsset::new("arena_v2");
     let v2_ron = v2.to_ron_pretty().expect("serialize v2");
     fs::write(
@@ -776,7 +741,6 @@ fn ac_ast_02_hot_reload_burst_half_write_retry_and_atomic_keep_old() {
     );
     assert_eq!(events.read::<AssetReloaded>().len(), 1);
 
-    // 2. BLAKE3 空保存跳过：无论 poll 还是直接 notify，均不触发重载且不递增版本号。
     fs::write(&scene_file, &v2_ron).expect("empty save rewrite");
     assert!(
         server
@@ -792,7 +756,6 @@ fn ac_ast_02_hot_reload_burst_half_write_retry_and_atomic_keep_old() {
     assert_eq!(server.asset_version(handle), Some(2));
     assert_eq!(events.read::<AssetReloaded>().len(), 1);
 
-    // 3. 半写截断触发 50ms -> 100ms 退避重试，并在第 2 次重试前落盘合法 v3 成功自愈。
     fs::write(&scene_file, "SceneAsset(version: 1, name: \"partial\"").expect("write half");
     server.notify_path_changed("scenes/arena.scene.ron", 400);
 
@@ -806,19 +769,16 @@ fn ac_ast_02_hot_reload_burst_half_write_retry_and_atomic_keep_old() {
         Some("arena_v2")
     );
 
-    // +49ms 尚未到第 1 次 50ms 重试窗口。
     assert_eq!(
         server
             .process_reloads(549, Some(&mut events))
             .retries_scheduled,
         0
     );
-    // +50ms 第 1 次重试仍半写 -> 排入 +100ms（t=650）。
     let retry1 = server.process_reloads(550, Some(&mut events));
     assert_eq!(retry1.retries_scheduled, 1);
     assert!(retry1.failed.is_empty());
 
-    // 编辑器在 t=650 前完成落盘 v3，第 2 次重试命中后原子提交。
     let v3 = SceneAsset::new("arena_v3");
     fs::write(&scene_file, v3.to_ron_pretty().expect("serialize v3")).expect("write v3");
     let retry2 = server.process_reloads(650, Some(&mut events));
@@ -832,7 +792,6 @@ fn ac_ast_02_hot_reload_burst_half_write_retry_and_atomic_keep_old() {
         Some("arena_v3")
     );
 
-    // 4. 持续坏文件耗尽 50/100/200ms 全部 3 次重试后，精确上报 AssetReloadFailed 并原子保留 v3。
     fs::write(&scene_file, "SceneAsset(version: 1, name: \"perm_broken\"").expect("write perm bad");
     server.notify_path_changed("scenes/arena.scene.ron", 1000);
 
@@ -854,7 +813,6 @@ fn ac_ast_02_hot_reload_burst_half_write_retry_and_atomic_keep_old() {
             .retries_scheduled,
         1
     );
-    // +199ms 仍未耗尽最后一次 200ms 退避窗口。
     let before_exhaust = server.process_reloads(1449, Some(&mut events));
     assert!(before_exhaust.failed.is_empty());
     assert_eq!(server.pending_retry_count(), 1);
@@ -888,14 +846,12 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
     fs::create_dir_all(src_dir.join("textures")).expect("mkdir textures");
     fs::create_dir_all(src_dir.join("config")).expect("mkdir config");
 
-    // 1. 缺 .meta
     fs::write(
         src_dir.join("textures/no_meta.png"),
         minimal_png_bytes(8, 8),
     )
     .expect("no_meta");
 
-    // 2. 损坏 .meta（含未知字段）
     fs::write(
         src_dir.join("textures/bad_meta.png"),
         minimal_png_bytes(8, 8),
@@ -907,7 +863,6 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
     )
     .expect("bad_meta sidecar");
 
-    // 3. 重复 AssetUid
     let dup_meta = AssetMeta::deterministic_for_path("prefabs/dup_a.prefab.ron")
         .to_ron_pretty()
         .expect("dup meta");
@@ -924,7 +879,6 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
     fs::write(src_dir.join("prefabs/dup_a.prefab.ron.meta"), &dup_meta).expect("meta dup_a");
     fs::write(src_dir.join("prefabs/dup_b.prefab.ron.meta"), &dup_meta).expect("meta dup_b");
 
-    // 4. 截断 .scene.ron
     fs::write(
         src_dir.join("scenes/truncated.scene.ron"),
         "SceneAsset(version: 1, name: \"cut\"",
@@ -932,15 +886,12 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
     .expect("truncated scene");
     write_meta_for(&src_dir, "scenes/truncated.scene.ron");
 
-    // 5. 非法 UTF-8 .ron
     fs::write(src_dir.join("config/bad_utf8.ron"), [0xff_u8, 0xfe]).expect("bad utf8");
     write_meta_for(&src_dir, "config/bad_utf8.ron");
 
-    // 6. 损坏 PNG 头部
     fs::write(src_dir.join("textures/corrupt.png"), b"not-a-png").expect("corrupt png");
     write_meta_for(&src_dir, "textures/corrupt.png");
 
-    // 7. A -> B -> A 循环 Prefab
     let mut cycle_a = PrefabAsset::new("cycle_a");
     cycle_a.nested_prefabs.push(PrefabInstance {
         instance_id: LocalId(1),
@@ -984,7 +935,6 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
     write_meta_for(&src_dir, "prefabs/cycle_b.prefab.ron");
     write_meta_for(&src_dir, "scenes/cycle.scene.ron");
 
-    // 8. 孤儿 LocalId 覆写（Dev 仅告警，ShipCook 必须阻断）
     let mut leaf = PrefabAsset::new("leaf");
     leaf.entities.push(EntityBlueprint {
         local_id: LocalId(10),
@@ -1018,7 +968,6 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
     write_meta_for(&src_dir, "prefabs/leaf.prefab.ron");
     write_meta_for(&src_dir, "scenes/orphan_override.scene.ron");
 
-    // ShipCook 全量校验必须 100% 返回失败并一次性列出全部错误路径、UID 与原因。
     let err = validate_asset_directory(&src_dir, ValidationMode::ShipCook)
         .expect_err("ShipCook validation must fail on bad fixture set");
     let AssetError::ValidationFailed { issues } = err else {
@@ -1045,7 +994,6 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
         );
     }
 
-    // 单独验证 cook_directory_to_bytes 在 .meta 齐全但载荷/孤儿覆写违规时同样严苛阻断。
     let orphan_dir = dir.path().join("orphan_only");
     fs::create_dir_all(orphan_dir.join("prefabs")).expect("mkdir");
     fs::create_dir_all(orphan_dir.join("scenes")).expect("mkdir");
@@ -1068,7 +1016,6 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
         AssetError::ValidationFailed { .. }
     ));
 
-    // PIE 退出队列清理回归：同时存在待防抖路径与待退避重试路径时，clear_pending_reloads 必须彻底清零。
     let pie_dir = dir.path().join("pie_assets");
     fs::create_dir_all(pie_dir.join("scenes")).expect("mkdir pie");
     let scene_a = pie_dir.join("scenes/a.scene.ron");
@@ -1100,7 +1047,6 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
         .load_by_path::<SceneAsset>("scenes/b.scene.ron")
         .expect("load b");
 
-    // 令 a 进入退避重试状态，令 b 处于防抖等待状态。
     fs::write(&scene_a, "SceneAsset(version: 1, name: \"half\"").expect("half a");
     server.notify_path_changed("scenes/a.scene.ron", 10);
     let r = server.process_reloads(110, None);
@@ -1109,7 +1055,6 @@ fn ac_ast_03_ship_cook_strict_gate_and_pie_reload_queue_reset() {
     assert_eq!(server.pending_reload_count(), 2);
     assert_eq!(server.pending_retry_count(), 1);
 
-    // 模拟 PIE 退出清理：队列清零，后续任意推进逻辑时钟均不得泄漏旧事件。
     server.clear_pending_reloads();
     assert_eq!(server.pending_reload_count(), 0);
     assert_eq!(server.pending_retry_count(), 0);
@@ -1180,7 +1125,6 @@ fn ubpk_diff_reports_empty_changes_for_identical_cooks() {
     assert_eq!(diff.payload_byte_delta(), 0);
     assert_eq!(diff.old_archive_blake3, diff.new_archive_blake3);
 
-    // Entries must be sorted deterministically by normalized path.
     let unchanged_paths: Vec<&str> = diff.unchanged.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(
         unchanged_paths,
@@ -1232,7 +1176,6 @@ fn ubpk_diff_identifies_added_removed_modified_and_unchanged_assets() {
 
     let v1_bytes = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook v1");
 
-    // Mutate one asset, remove one asset, add one asset, and keep one untouched.
     fs::write(src_dir.join("config/notes.ron"), new_ron).expect("write new ron");
     fs::remove_file(src_dir.join("audio/hit.wav")).expect("remove wav");
     fs::remove_file(meta_path_for(&src_dir.join("audio/hit.wav"))).expect("remove wav meta");
@@ -1311,7 +1254,6 @@ fn ubpk_corrupt_archives_return_structured_errors_without_panic() {
 
     let valid = cook_directory_to_bytes(&src_dir, CookOptions::default()).expect("cook valid");
 
-    // 1. Truncated header (< 20 bytes).
     let truncated_header = valid[..10].to_vec();
     assert!(matches!(
         ShipVfsSource::from_bytes(truncated_header.clone()),
@@ -1322,7 +1264,6 @@ fn ubpk_corrupt_archives_return_structured_errors_without_panic() {
         Err(AssetError::InvalidCookArchive { .. })
     ));
 
-    // 2. Corrupt magic bytes.
     let mut bad_magic = valid.clone();
     bad_magic[0..4].copy_from_slice(b"NOPE");
     assert!(matches!(
@@ -1334,7 +1275,6 @@ fn ubpk_corrupt_archives_return_structured_errors_without_panic() {
         Err(AssetError::InvalidCookArchive { .. })
     ));
 
-    // 3. Maliciously huge manifest length in header and huge entry length in manifest (no OOM).
     let mut huge_manifest_len = valid.clone();
     huge_manifest_len[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
     assert!(matches!(
@@ -1362,7 +1302,6 @@ fn ubpk_corrupt_archives_return_structured_errors_without_panic() {
         Err(AssetError::InvalidCookArchive { .. })
     ));
 
-    // 4. Out-of-bounds entry offset.
     let oob_offset = rewrite_ubpk_manifest(&valid, |manifest| {
         assert!(
             manifest.contains("offset:0"),
@@ -1379,7 +1318,6 @@ fn ubpk_corrupt_archives_return_structured_errors_without_panic() {
         Err(AssetError::InvalidCookArchive { .. })
     ));
 
-    // 5. Tampered payload byte causing entry CRC32 checksum mismatch.
     let mut tampered_payload = valid.clone();
     let last_idx = tampered_payload.len() - 1;
     tampered_payload[last_idx] ^= 0xff;

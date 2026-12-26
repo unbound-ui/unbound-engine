@@ -1,38 +1,24 @@
-//! 语义音频总线分层、防爆音动态处理参数（压缩器 + `-1.0 dBFS` 硬限幅）与纯 CPU 处理器。
-
-/// 主总线硬限幅天花板（`-1.0 dBFS`）。
 pub const HARD_LIMITER_CEILING_DBFS: f32 = -1.0;
 
-/// `-1.0 dBFS` 对应的保守线性幅度上限（严格满足 `|sample| <= 0.891`）。
 pub const HARD_LIMITER_CEILING_LINEAR: f32 = 0.891;
 
-/// 默认同类音效最小冷却下限（毫秒）。
 pub const DEFAULT_MIN_COOLDOWN_MS: u32 = 30;
 
-/// 默认同类音效最大冷却上限（毫秒）。
 pub const DEFAULT_MAX_COOLDOWN_MS: u32 = 60;
 
-/// 默认淡出抢占下限（毫秒）。
 pub const DEFAULT_MIN_FADE_OUT_MS: u32 = 10;
 
-/// 默认淡出抢占上限（毫秒）。
 pub const DEFAULT_MAX_FADE_OUT_MS: u32 = 20;
 
-/// 引擎语义音频总线分组，按业务优先级隔离防饿死。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AudioBus {
-    /// 背景音乐与环境音总线（`>10s` 流式 BGM 路由目标）。
     BgmAmbience,
-    /// 世界高频战斗与环境短音效总线（默认开启冷却去重与音高微抖动）。
     WorldSfx,
-    /// 玩家关键反馈总线（保底独立并发预算）。
     PlayerCritical,
-    /// UI 交互反馈总线（最高优先级，永不被战斗音效抢占）。
     Ui,
 }
 
 impl AudioBus {
-    /// 按确定性顺序排列的全部语义总线。
     pub const ALL: [Self; 4] = [
         Self::BgmAmbience,
         Self::WorldSfx,
@@ -40,7 +26,6 @@ impl AudioBus {
         Self::Ui,
     ];
 
-    /// 返回总线的数值优先级（值越大优先级越高）。
     #[must_use]
     pub const fn priority(self) -> u8 {
         match self {
@@ -51,7 +36,6 @@ impl AudioBus {
         }
     }
 
-    /// 返回总线的英文诊断标识。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -62,7 +46,6 @@ impl AudioBus {
         }
     }
 
-    /// 返回该总线的默认并发、冷却、淡出与音高抖动策略。
     #[must_use]
     pub const fn default_policy(self) -> AudioBusPolicy {
         match self {
@@ -102,25 +85,17 @@ impl AudioBus {
     }
 }
 
-/// 单个语义总线的并发、冷却、淡出抢占与音高微抖动策略。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioBusPolicy {
-    /// 该总线允许的最大并发声部数。
     pub max_polyphony: usize,
-    /// 同类 `cue_id` 音效的确定性冷却时间（毫秒，高频战斗音建议 `30..=60`）。
     pub cooldown_ms: u32,
-    /// 同类 `cue_id` 在本总线允许同时存活的最大并发数（`0` 表示不单独限制）。
     pub max_same_cue: usize,
-    /// 声部抢占或 `stop_all` 时应用的淡出时长（毫秒，建议 `10..=20`）。
     pub fade_out_ms: u32,
-    /// 受控 RNG 驱动的音高微抖动比例（例如 `0.06` 表示 `±6%`）。
     pub pitch_jitter_ratio: f32,
-    /// 总线线性增益（`0.0..=1.0`）。
     pub volume: f32,
 }
 
 impl AudioBusPolicy {
-    /// 返回规范化后的安全策略（过滤非有限浮点并钳制合理边界）。
     #[must_use]
     pub fn sanitized(self) -> Self {
         let max_polyphony = self.max_polyphony.max(1);
@@ -151,20 +126,13 @@ impl AudioBusPolicy {
     }
 }
 
-/// 主总线动态防爆音配置（压缩器 + 末级硬限幅天花板）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MasterDynamicsConfig {
-    /// 压缩器阈值（dBFS，默认 `-6.0`）。
     pub compressor_threshold_db: f32,
-    /// 压缩比（例如 `4.0` 表示 `4:1`）。
     pub compressor_ratio: f32,
-    /// 压缩器起音时长（毫秒，默认 `5.0`）。
     pub compressor_attack_ms: f32,
-    /// 压缩器释放时长（毫秒，默认 `80.0`）。
     pub compressor_release_ms: f32,
-    /// 压缩器补偿增益（dB，默认 `0.0`）。
     pub compressor_makeup_gain_db: f32,
-    /// 末级硬限幅天花板（dBFS，默认 `-1.0`）。
     pub hard_limiter_ceiling_dbfs: f32,
 }
 
@@ -182,7 +150,6 @@ impl Default for MasterDynamicsConfig {
 }
 
 impl MasterDynamicsConfig {
-    /// Returns a sanitized copy with all fields finite and clamped to safe DSP bounds.
     #[must_use]
     pub fn sanitized(self) -> Self {
         let defaults = Self::default();
@@ -226,7 +193,6 @@ impl MasterDynamicsConfig {
         }
     }
 
-    /// 计算硬限幅天花板对应的线性幅值上限（钳制至 `(0.0, 1.0]`，默认 `-1.0 dBFS` 精确收敛为 `0.891`）。
     #[must_use]
     pub fn ceiling_linear(&self) -> f32 {
         if !self.hard_limiter_ceiling_dbfs.is_finite() {
@@ -239,7 +205,6 @@ impl MasterDynamicsConfig {
         10.0_f32.powf(db / 20.0).clamp(0.001, 1.0)
     }
 
-    /// 计算压缩器阈值对应的线性幅值。
     #[must_use]
     pub fn threshold_linear(&self) -> f32 {
         if !self.compressor_threshold_db.is_finite() {
@@ -250,7 +215,6 @@ impl MasterDynamicsConfig {
     }
 }
 
-/// 纯 CPU 主总线压缩器与 `-1.0 dBFS` 硬限幅处理器（用于软件混音器与无头 DSP 回归测试）。
 #[derive(Debug, Clone)]
 pub struct MasterDynamicsProcessor {
     config: MasterDynamicsConfig,
@@ -259,7 +223,6 @@ pub struct MasterDynamicsProcessor {
 }
 
 impl MasterDynamicsProcessor {
-    /// 按指定采样率与动态配置构造处理器。
     #[must_use]
     pub fn new(sample_rate_hz: u32, config: MasterDynamicsConfig) -> Self {
         Self {
@@ -269,24 +232,20 @@ impl MasterDynamicsProcessor {
         }
     }
 
-    /// 返回当前动态配置。
     #[must_use]
     pub const fn config(&self) -> &MasterDynamicsConfig {
         &self.config
     }
 
-    /// 返回当前生效的硬限幅线性幅值上限。
     #[must_use]
     pub fn ceiling_linear(&self) -> f32 {
         self.config.ceiling_linear()
     }
 
-    /// 重置包络状态（用于清场或重新开始处理）。
     pub fn reset(&mut self) {
         self.envelope = 0.0;
     }
 
-    /// 对单个采样执行压缩 + 末级硬限幅处理，确保输出有限且不超过天花板幅值。
     #[must_use]
     pub fn process_sample(&mut self, sample: f32) -> f32 {
         if !sample.is_finite() {
@@ -332,7 +291,6 @@ impl MasterDynamicsProcessor {
         }
     }
 
-    /// 原地对采样切片执行压缩与末级硬限幅处理。
     pub fn process_slice(&mut self, samples: &mut [f32]) {
         for sample in samples {
             *sample = self.process_sample(*sample);
@@ -340,7 +298,6 @@ impl MasterDynamicsProcessor {
     }
 }
 
-/// 将线性增益（`0.0..=1.0`）转换为分贝值（`<= 0.001` 时返回静音 `-60.0 dB`）。
 #[must_use]
 pub fn linear_gain_to_db(gain: f32) -> f32 {
     if !gain.is_finite() || gain <= 0.001 {

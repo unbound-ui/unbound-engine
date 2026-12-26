@@ -1,24 +1,12 @@
-//! 同进程双 `World` PIE（Play-In-Editor）零泄漏子系统最小契约。
-//!
-//! 本模块下沉至 L0 `unbound-engine-core`，供各 L1 子系统（`physics`、`nav`、`input`、
-//! `audio`、`animation`、`render`、`ui`、`assets`）直接实现，并由 L2 `unbound-engine-inspector`
-//! 统一编排，严守 L1 互不依赖与 L2 按 Feature 零残留裁剪的架构红线。
-
-/// 参与 PIE 零泄漏生命周期管理的子系统最小契约。
 pub trait PieParticipant {
-    /// 返回参与者名称（用于诊断报告）。
     fn participant_name(&self) -> &'static str;
 
-    /// 进入 PIE 前捕获编辑态只读快照。
     fn capture_pie_snapshot(&mut self);
 
-    /// 退出 PIE（含 panic 回滚）时彻底清空试玩期间残留的瞬态缓冲与句柄。
     fn reset_pie_state(&mut self);
 
-    /// 退出 PIE 时逐项还原进入前捕获的编辑态快照。
     fn restore_pie_snapshot(&mut self);
 
-    /// 返回当前子系统确定性状态哈希，用于验证 PIE 退出前后零泄漏。
     fn state_hash(&self) -> [u8; 32];
 }
 

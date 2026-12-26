@@ -1,5 +1,3 @@
-//! End-to-end headless integration tests for `#[derive(Inspectable)]`.
-
 use std::marker::PhantomData;
 
 use unbound_engine_macros::Inspectable;

@@ -1,6 +1,3 @@
-//! 无头集成测试：AI-First `.replay` 失步最小复现夹具导出、Top-N 实体字段差异摘要、
-//! Markdown/JSON 确定性诊断报告渲染，以及组件掩码 / `PersistentId` 前缀 / 空间 AABB / 稳定游标分页观测。
-
 use unbound_engine_core::{
     Blake3Hasher, EngineApp, GlobalTransform, Inspectable, LayeredWorldHash, Transform, Vec2, Vec3,
 };
@@ -63,8 +60,6 @@ fn simulate_multi_subsystem_tick(target_tick: u64, perturb_tick: Option<u64>) ->
         anim_phase = (anim_phase + 0.025) % 1.0;
 
         if perturb_tick == Some(tick) {
-            // Simultaneous drift across physics, nav, and animation;
-            // canonical attribution must select "physics" first.
             phys_vel += 1e-3;
             nav_cost = nav_cost.wrapping_add(999);
             anim_phase = (anim_phase + 0.125) % 1.0;
@@ -124,7 +119,6 @@ fn multi_subsystem_bisect_minimal_repro_slice_export_integrity_and_replay_verifi
         .collect();
     assert_eq!(divergent_names, vec!["physics", "nav", "animation"]);
 
-    // Default [T*-60, T*+10] window around T*=120 within [0, 199].
     let window = report.repro_window();
     assert_eq!(window.start_tick, injected_tick - DEFAULT_REPRO_PRE_TICKS);
     assert_eq!(window.end_tick, injected_tick + DEFAULT_REPRO_POST_TICKS);
@@ -163,7 +157,6 @@ fn multi_subsystem_bisect_minimal_repro_slice_export_integrity_and_replay_verifi
     assert_eq!(slice.frames.last().map(|f| f.tick), Some(130));
     assert!(slice.metadata.anchor_checkpoint_hash.is_some());
 
-    // Integrity check must pass on clean slice and fail on tampered slice.
     slice.verify_integrity().expect("clean slice integrity");
     let mut tampered = slice.clone();
     tampered.frames[0].input_summary = "tampered_input".to_owned();
@@ -175,7 +168,6 @@ fn multi_subsystem_bisect_minimal_repro_slice_export_integrity_and_replay_verifi
         InspectorError::BisectValidation { .. }
     ));
 
-    // Replay verification against perturbed simulation must reproduce exact T* and subsystem.
     let reproduced = slice
         .verify_replay(|tick| simulate_multi_subsystem_tick(tick, Some(injected_tick)))
         .expect("verify replay with perturbation");
@@ -189,7 +181,6 @@ fn multi_subsystem_bisect_minimal_repro_slice_export_integrity_and_replay_verifi
     );
     assert!(reproduced.replay_evaluations <= 8);
 
-    // Replay verification against fixed simulation must report zero divergence.
     let fixed = slice
         .verify_replay(|tick| simulate_multi_subsystem_tick(tick, None))
         .expect("verify replay after fix");
@@ -199,7 +190,6 @@ fn multi_subsystem_bisect_minimal_repro_slice_export_integrity_and_replay_verifi
     assert_eq!(fixed.observed_first_divergent_tick, None);
     assert_eq!(fixed.replay_evaluations, 1);
 
-    // Byte-deterministic JSON / RON / Markdown exports and round-trips.
     let json_a = slice.to_json().expect("slice json a");
     let json_b = slice.to_json().expect("slice json b");
     assert_eq!(json_a, json_b);
@@ -224,7 +214,6 @@ fn multi_subsystem_bisect_minimal_repro_slice_export_integrity_and_replay_verifi
     assert!(md_a.contains("`[60, 130]` (71 ticks)"));
     assert!(md_a.contains("| `physics` | DIVERGED |"));
 
-    // Boundary clamping tests: T* near start (12) and near end (195).
     let early_report = ReplayBisector::bisect_against_checkpoints(&checkpoints, |tick| {
         simulate_multi_subsystem_tick(tick, Some(12))
     })
@@ -254,7 +243,6 @@ fn top_n_entity_diff_summary_and_ai_markdown_json_report_determinism() {
     let mut expected_app = EngineApp::new();
     let mut actual_app = EngineApp::new();
 
-    // 6 entities with field diffs across TransformProxy and MotorConfig.
     for idx in 0..6_u32 {
         let _ = expected_app.world_mut().spawn((
             EntityName::new(format!("Actor_{idx}")),
@@ -286,7 +274,6 @@ fn top_n_entity_diff_summary_and_ai_markdown_json_report_determinism() {
         ));
     }
 
-    // Extra entity present only in expected world.
     let _ = expected_app.world_mut().spawn((
         EntityName::new("VanishedDrone"),
         TransformProxy {
@@ -300,7 +287,6 @@ fn top_n_entity_diff_summary_and_ai_markdown_json_report_determinism() {
     let exp_summary = inspector.snapshot_world(&expected_app, &EntityQuery::default());
     let act_summary = inspector.snapshot_world(&actual_app, &EntityQuery::default());
 
-    // 6 position diffs + 3 speed diffs + 1 missing entity diff = 10 total diffs across 7 entities.
     let summary_top7 =
         summarize_top_n_entity_diffs(&exp_summary.entities, &act_summary.entities, 7);
     assert_eq!(summary_top7.total_diff_count, 10);
@@ -319,7 +305,6 @@ fn top_n_entity_diff_summary_and_ai_markdown_json_report_determinism() {
         Some(&1)
     );
 
-    // Top-3 truncation must match prefix of Top-7 strictly in deterministic order.
     let top3 = compute_top_n_entity_diffs(&exp_summary.entities, &act_summary.entities, 3);
     assert_eq!(top3.len(), 3);
     assert_eq!(top3, summary_top7.top_diffs[..3]);
@@ -372,8 +357,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
     let inspector = HeadlessInspector::with_registry(registry);
     let mut app = EngineApp::new();
 
-    // Group A (5 entities): EntityPersistentId("unit:alpha_*"), TransformProxy + MotorConfig,
-    // inside AABB [0..10, 0..10, 0..10] (including exact boundary point [10, 0, 0]).
     for idx in 0..5_u32 {
         let pos = Vec3::new((idx as f32) * 2.5, 1.0, 2.0);
         let _ = app.world_mut().spawn((
@@ -394,8 +377,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
         ));
     }
 
-    // Group B (2 entities): Fallback persistent_id via SensorTag field ("unit:beta_*"),
-    // position via GlobalTransform inside AABB, has TransformProxy + MotorConfig + SensorTag.
     for idx in 0..2_u32 {
         let pos = Vec3::new(3.0 + idx as f32, 4.0, 5.0);
         let _ = app.world_mut().spawn((
@@ -420,7 +401,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
         ));
     }
 
-    // Group C (2 entities): Matching prefix and components, but OUTSIDE AABB.
     for idx in 0..2_u32 {
         let pos = Vec3::new(50.0 + idx as f32, 0.0, 0.0);
         let _ = app.world_mut().spawn((
@@ -440,7 +420,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
         ));
     }
 
-    // Group D (2 entities): Inside AABB with TransformProxy + MotorConfig, but non-matching prefix.
     for idx in 0..2_u32 {
         let pos = Vec3::new(2.0, 2.0, 2.0);
         let _ = app.world_mut().spawn((
@@ -460,7 +439,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
         ));
     }
 
-    // Group E (1 entity): Matching prefix, no spatial position at all (must not match AABB query).
     let _ = app.world_mut().spawn((
         EntityName::new("LogicOnly"),
         EntityPersistentId::new("unit:logic_00"),
@@ -471,10 +449,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
         },
     ));
 
-    // 1. Combined query:
-    //    - component mask: required TransformProxy & MotorConfig (via bits), excluded SensorTag
-    //    - persistent_id prefix: "unit:"
-    //    - spatial AABB: inverted min/max to also verify automatic normalization -> [0..10]^3
     let base_query = EntityFilterQuery::new()
         .with_component_mask(
             ComponentTypeMask::new()
@@ -504,8 +478,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
         );
     }
 
-    // 2. Include SensorTag entities too (without exclusion) to verify dual-channel persistent_id
-    //    and GlobalTransform precedence over fallback TransformProxy.position.
     let dual_channel_query = EntityFilterQuery::new()
         .with_required_component("TransformProxy")
         .with_any_component("MotorConfig")
@@ -523,7 +495,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
                 && e.world_position == Some([3.0, 4.0, 5.0]))
     );
 
-    // 3. Stable cursor pagination with page size 2 across all 7 matched entities (2 + 2 + 2 + 1).
     let mut collected_bits = Vec::new();
     let mut cursor: Option<String> = None;
     let mut page_count = 0_usize;
@@ -533,7 +504,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
             page_query = page_query.with_cursor(token.clone());
         }
 
-        // Without stepping simulation, repeated JSON/RON exports must be 100% byte-identical.
         let json_a = inspector
             .export_filtered_world_snapshot(&app, &page_query, SnapshotFormat::Json)
             .expect("page json a");
@@ -585,7 +555,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
         .collect();
     assert_eq!(collected_bits, expected_bits);
 
-    // 4. Cursor validation: malformed cursor and mismatched query fingerprint must be rejected.
     let bad_cursor_err = inspector
         .query_world(
             &app,
@@ -615,7 +584,6 @@ fn filtered_world_query_component_mask_persistent_id_aabb_and_stable_cursor_pagi
         }
     ));
 
-    // 5. Legacy EntityQuery conversion remains 100% consistent with snapshot_world.
     let legacy_query = EntityQuery {
         component: Some("SensorTag".to_owned()),
         entity_bits: None,

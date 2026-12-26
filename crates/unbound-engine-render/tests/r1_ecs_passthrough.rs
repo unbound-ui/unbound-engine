@@ -1,6 +1,3 @@
-//! R1 薄 ECS 光照（CSM 级联阴影、点光、聚光）、程序化天空盒与 Bloom 后处理组件壳
-//! 增量透传集成测试（覆盖 `unbound-ui/unbound-engine#221` 全部验收条款）。
-
 use std::f32::consts::FRAC_PI_2;
 use std::fs;
 use std::path::Path;
@@ -96,7 +93,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
     });
     app.insert_resource(bridge.clone());
 
-    // 额外放置一个网格实体，用于验证仅修改 R1 组件时不会触发实例列表修订号递增。
     let mesh_tf = Transform::from_xyz(0.0, 0.0, 0.0);
     let mesh_entity = app.world_mut().spawn((
         mesh_tf,
@@ -104,7 +100,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
         RenderMesh::new(MeshId::new(1)),
     ));
 
-    // 1. 方向光 + CSM 级联阴影薄组件壳。
     let mut csm = CsmShadowConfig::standard([-0.3, -0.9, -0.2], RenderLayerMask::DEFAULT);
     csm.cascade_count = 4;
     let sun_entity = app.world_mut().spawn((DirectionalLightComponent::new(
@@ -115,7 +110,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
     .with_csm_config(csm)
     .with_priority(10),));
 
-    // 2. 点光源薄组件壳（随实体 Transform 自动同步世界坐标）。
     let point_tf = Transform::from_xyz(3.0, 4.5, -2.0);
     let point_entity = app.world_mut().spawn((
         point_tf,
@@ -123,7 +117,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
         PointLightComponent::from_params([0.0, 0.0, 0.0], [1.0, 0.6, 0.2], 12.0, 18.0),
     ));
 
-    // 3. 聚光灯薄组件壳（随实体 Transform 同步位置与 -Z 照射方向，绕 Y 轴旋转 +90 度使 -Z 指向 -X）。
     let spot_tf = Transform {
         translation: Vec3::new(-5.0, 6.0, 1.0),
         rotation: Quat::from_rotation_y(FRAC_PI_2),
@@ -143,12 +136,10 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
         ),
     ));
 
-    // 4. 程序化天空盒薄组件壳。
     let sky_entity = app
         .world_mut()
         .spawn((SkyAtmosphereComponent::sunset().with_priority(5),));
 
-    // 5. Bloom/Tonemap 后处理薄组件壳。
     let bloom_entity = app
         .world_mut()
         .spawn((BloomSettingsComponent::with_bloom(1.1, 0.45, 1.35),));
@@ -184,7 +175,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
     assert_eq!(sky_rev_1, 1);
     assert_eq!(bloom_rev_1, 1);
 
-    // 校验点光与聚光的 Transform 位置/方向自动同步透传至 ViewportBridge。
     let bridge_r1 = bridge.r1_state();
     assert_eq!(
         bridge_r1.primary_csm.as_ref().map(|c| c.cascade_count),
@@ -202,7 +192,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
     );
     assert!((bridge.scene_snapshot().lighting.exposure - 1.35).abs() < 1e-5);
 
-    // 零脏帧：不得触发任何 R1 重建或宿主推送。
     app.step_frame(1.0 / 60.0);
     let retained = app
         .resources()
@@ -217,7 +206,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
     assert_eq!(retained.sky_revision(), sky_rev_1);
     assert_eq!(retained.bloom_revision(), bloom_rev_1);
 
-    // 仅切换 Bloom 开关与曝光：仅递增 bloom_revision，不触碰实例/光照/天空修订号。
     {
         let mut bloom = app
             .world_mut()
@@ -248,7 +236,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
     );
     assert!((bridge.scene_snapshot().lighting.exposure - 0.85).abs() < 1e-5);
 
-    // 仅更新天空盒：仅递增 sky_revision。
     {
         let mut sky = app
             .world_mut()
@@ -272,7 +259,6 @@ fn r1_ecs_incremental_passthrough_without_full_rebuild() {
         Some(SkyAtmosphereConfig::noon())
     );
 
-    // 移除点光源组件并销毁聚光灯实体：通过 DirtySet 增量移除，不触发全量重建。
     app.world_mut()
         .remove_one::<PointLightComponent>(point_entity)
         .expect("remove point light");
@@ -343,14 +329,12 @@ fn r1_multi_viewport_incremental_commits_and_independent_cursors() {
         assert!(rep_a1.bloom_pushed);
         assert_eq!(rep_a1.pushed_point_light_count, 1);
 
-        // 视口 A 再次同步零变更帧：不得重复推送。
         let rep_a2 = vp_a.sync_renderer_incremental(&mut renderer_a, &(), retained, None, 0.016);
         assert!(!rep_a2.lighting_pushed);
         assert!(!rep_a2.sky_pushed);
         assert!(!rep_a2.bloom_pushed);
         assert_eq!(rep_a2.pushed_point_light_count, 0);
 
-        // 视口 B 拥有独立增量游标，首次同步必须完整收到所有 R1 域。
         let rep_b1 = vp_b.sync_renderer_incremental(&mut renderer_b, &(), retained, None, 0.016);
         assert!(rep_b1.lighting_pushed);
         assert!(rep_b1.sky_pushed);
@@ -373,7 +357,6 @@ fn r1_multi_viewport_incremental_commits_and_independent_cursors() {
     assert_eq!(renderer_a.commits[1].point_light_count, 0);
     assert_eq!(renderer_a.commits[1].spot_light_count, 0);
 
-    // 仅关闭 Bloom 后再同步视口 A：仅 bloom_changed == true。
     app.world_mut()
         .get_mut::<BloomSettingsComponent>(bloom)
         .expect("bloom")
@@ -450,14 +433,12 @@ fn r1_upstream_parts_direct_interop_zero_duplication() {
         .expect("retained")
         .r1_render_state();
 
-    // 1. 直接将 ECS 透传的 CsmShadowConfig 交由上游 unbound-3d 计算 CSM 级联。
     let csm_cfg = r1.primary_csm.expect("primary_csm");
     csm_cfg.validate().expect("valid csm config");
     let cam = CameraState::default();
     let plan = compute_csm_cascades(&csm_cfg, &cam).expect("csm cascades");
     assert_eq!(plan.cascades.len(), csm_cfg.cascade_count as usize);
 
-    // 2. 直接将 ECS 透传的 PointLightDesc / SpotLightDesc 交由上游 LightCullingPipeline 打包 GPU Buffer。
     let mut inputs = Vec::new();
     for (i, d) in r1.directional_lights.iter().enumerate() {
         inputs.push(
@@ -504,13 +485,11 @@ fn r1_upstream_parts_direct_interop_zero_duplication() {
     assert_eq!(gpu_buf.header.point_count, 1);
     assert_eq!(gpu_buf.header.spot_count, 1);
 
-    // 3. 直接将 ECS 透传的 SkyAtmosphereConfig 构造上游 SkyAtmospherePart 与 IBL 参数。
     let sky_cfg = r1.sky_atmosphere.expect("sky_atmosphere");
     let sky_part = SkyAtmospherePart::new(sky_cfg).expect("valid sky part");
     let ibl_params = sky_part.config().to_ibl_params();
     assert!(ibl_params.sun_direction.iter().all(|v| v.is_finite()));
 
-    // 4. 直接将 ECS 透传的 BloomTonemapConfig 构造上游 BloomTonemapPart。
     let bloom_cfg = r1.bloom_tonemap.expect("bloom_tonemap");
     let bloom_part = BloomTonemapPart::new(bloom_cfg).expect("valid bloom part");
     assert!(bloom_part.config().bloom_enabled);
@@ -560,7 +539,6 @@ fn r1_pie_reset_and_participant_restore_zero_residue() {
         retained.state_hash()
     };
 
-    // PIE 重置：彻底清空 RetainedRenderWorld 与 ViewportBridge 中的所有 R1 状态（零残留）。
     reset_render_resources_for_pie(app.resources_mut());
     {
         let retained = app
@@ -581,7 +559,6 @@ fn r1_pie_reset_and_participant_restore_zero_residue() {
     assert!(bridge.r1_state().is_empty());
     assert_eq!(bridge.scene_snapshot().lighting, LightingConfig::default());
 
-    // 从 PIE 快照精确恢复并校验 state_hash 比特一致。
     {
         let retained = app
             .resources_mut()

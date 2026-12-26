@@ -1,25 +1,17 @@
-//! Deterministic tick-window combo sequence and chord recognizer for action-game input feel.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use unbound_engine_core::{Blake3Hasher, DeterministicHasher, PieParticipant};
 
 use crate::types::{ActionId, ActionSnapshot, ActionValue};
 
-/// Default upper bound on retained press-edge history entries inside [`ComboRecognizer`]
-/// and [`ChordComboRecognizer`].
 pub const DEFAULT_COMBO_HISTORY_CAPACITY: usize = 64;
 
-/// Default integer-tick input buffer window for single-action consumption in
-/// [`ChordComboRecognizer`].
 pub const DEFAULT_INPUT_BUFFER_WINDOW_TICKS: u64 = 8;
 
-/// Deterministic identifier for a registered combo sequence or chord.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ComboId(pub u32);
 
 impl ComboId {
-    /// Derives a stable, cross-platform 32-bit `ComboId` from a canonical combo name.
     #[must_use]
     pub fn from_name(name: &str) -> Self {
         let mut hasher = DeterministicHasher::new();
@@ -29,7 +21,6 @@ impl ComboId {
     }
 }
 
-/// Ordered sequence of actions and maximum inter-step tick gap defining a combo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComboSequence {
     pub id: ComboId,
@@ -38,7 +29,6 @@ pub struct ComboSequence {
 }
 
 impl ComboSequence {
-    /// Creates a new combo sequence definition.
     #[must_use]
     pub fn new(id: ComboId, steps: Vec<ActionId>, max_gap_ticks: u64) -> Self {
         Self {
@@ -49,7 +39,6 @@ impl ComboSequence {
     }
 }
 
-/// Deterministic match event emitted on the exact tick a combo completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComboMatch {
     pub combo_id: ComboId,
@@ -64,10 +53,6 @@ struct RecordedPress {
     action: ActionId,
 }
 
-/// Pure integer-tick combo sequence recognizer with zero wall-clock dependencies.
-///
-/// Supports registering multiple action sequences (`ActionId` list + `max_gap_ticks`),
-/// feeding per-tick action edges, and resetting transient history on PIE exit/restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComboRecognizer {
     sequences: BTreeMap<ComboId, ComboSequence>,
@@ -82,7 +67,6 @@ impl Default for ComboRecognizer {
 }
 
 impl ComboRecognizer {
-    /// Creates an empty `ComboRecognizer` with [`DEFAULT_COMBO_HISTORY_CAPACITY`].
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -92,7 +76,6 @@ impl ComboRecognizer {
         }
     }
 
-    /// Registers or replaces a combo sequence by [`ComboSequence::id`].
     pub fn register_combo(&mut self, sequence: ComboSequence) {
         if sequence.steps.len() > self.max_history_len {
             self.max_history_len = sequence.steps.len();
@@ -100,32 +83,24 @@ impl ComboRecognizer {
         self.sequences.insert(sequence.id, sequence);
     }
 
-    /// Unregisters a combo sequence by `id`, returning `true` if it existed.
     pub fn unregister_combo(&mut self, id: ComboId) -> bool {
         self.sequences.remove(&id).is_some()
     }
 
-    /// Returns the number of currently registered combo sequences.
     #[must_use]
     pub fn combo_count(&self) -> usize {
         self.sequences.len()
     }
 
-    /// Returns the number of buffered press edges currently retained in history.
     #[must_use]
     pub fn buffered_event_count(&self) -> usize {
         self.history.len()
     }
 
-    /// Clears all buffered press history while keeping registered combo definitions intact.
-    ///
-    /// Intended for PIE exit/reset to guarantee zero cross-session input leakage.
     pub fn reset_for_pie(&mut self) {
         self.history.clear();
     }
 
-    /// Feeds a single `just_pressed` action edge at integer `tick` and returns all combos
-    /// completed on this exact tick in deterministic [`ComboId`] order.
     pub fn feed_action(&mut self, action: ActionId, tick: u64) -> Vec<ComboMatch> {
         self.history.push(RecordedPress { tick, action });
         if self.history.len() > self.max_history_len {
@@ -142,8 +117,6 @@ impl ComboRecognizer {
         matches
     }
 
-    /// Feeds every `just_pressed` digital action from `snapshot` at `snapshot.tick` in
-    /// deterministic `ActionId` order and returns all combos completed on that tick.
     pub fn feed_snapshot(&mut self, snapshot: &ActionSnapshot) -> Vec<ComboMatch> {
         let mut matches = Vec::new();
         for (&action, value) in &snapshot.actions {
@@ -156,7 +129,6 @@ impl ComboRecognizer {
         matches
     }
 
-    /// Computes a deterministic 64-bit hash over registered combos and buffered history.
     #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -177,7 +149,6 @@ impl ComboRecognizer {
         hasher.finish()
     }
 
-    /// Feeds registered combos and buffered history into a `Blake3Hasher`.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.sequences.len() as u64);
         for (id, seq) in &self.sequences {
@@ -225,22 +196,16 @@ fn match_suffix(history: &[RecordedPress], seq: &ComboSequence) -> Option<ComboM
     })
 }
 
-/// Simultaneous or near-simultaneous multi-action chord definition driven by integer `sim_tick`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChordDefinition {
     pub id: ComboId,
-    /// Canonical sorted, deduplicated set of actions required to trigger this chord.
     pub actions: Vec<ActionId>,
-    /// Maximum integer-tick span between the earliest and latest member press.
     pub window_ticks: u64,
-    /// Higher priority chords are evaluated and consume inputs before lower priority chords.
     pub priority: i32,
-    /// When `true` (default), triggering consumes member presses to prevent single-key misfires.
     pub consume_inputs: bool,
 }
 
 impl ChordDefinition {
-    /// Creates a new chord definition with canonicalized action ordering and consumption enabled.
     #[must_use]
     pub fn new(id: ComboId, mut actions: Vec<ActionId>, window_ticks: u64, priority: i32) -> Self {
         actions.sort();
@@ -254,7 +219,6 @@ impl ChordDefinition {
         }
     }
 
-    /// Configures whether matching this chord consumes its constituent buffered presses.
     #[must_use]
     pub const fn with_consume_inputs(mut self, consume: bool) -> Self {
         self.consume_inputs = consume;
@@ -262,7 +226,6 @@ impl ChordDefinition {
     }
 }
 
-/// Ordered action sequence rule with priority, tick windows, and consumption semantics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComboRule {
     pub id: ComboId,
@@ -274,7 +237,6 @@ pub struct ComboRule {
 }
 
 impl ComboRule {
-    /// Creates a new prioritized combo rule with input consumption enabled by default.
     #[must_use]
     pub fn new(id: ComboId, steps: Vec<ActionId>, max_gap_ticks: u64, priority: i32) -> Self {
         Self {
@@ -287,14 +249,12 @@ impl ComboRule {
         }
     }
 
-    /// Sets an optional total tick span limit from the first step to the final step.
     #[must_use]
     pub const fn with_max_total_ticks(mut self, max_total_ticks: u64) -> Self {
         self.max_total_ticks = Some(max_total_ticks);
         self
     }
 
-    /// Configures whether matching this combo consumes its constituent buffered presses.
     #[must_use]
     pub const fn with_consume_inputs(mut self, consume: bool) -> Self {
         self.consume_inputs = consume;
@@ -302,7 +262,6 @@ impl ComboRule {
     }
 }
 
-/// Deterministic match event emitted on the exact integer `sim_tick` a chord triggers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChordMatch {
     pub chord_id: ComboId,
@@ -312,7 +271,6 @@ pub struct ChordMatch {
     pub priority: i32,
 }
 
-/// Output of resolving chords, combo sequences, and unconsumed single actions for one `sim_tick`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputDispatchResult {
     pub sim_tick: u64,
@@ -339,14 +297,6 @@ struct ChordComboPieSnapshot {
     chord_holdback_enabled: bool,
 }
 
-/// Pure integer `sim_tick` deterministic input buffer, chord, and combo sequence recognizer.
-///
-/// Features:
-/// - Configurable integer-tick buffer, chord tolerance, and inter-step combo windows.
-/// - High-priority chord evaluation and input consumption to prevent accidental single-key
-///   misfires (with optional chord grace holdback for staggered chord presses).
-/// - Strict anti-duplicate consumption via per-press sequence IDs and consumption flags.
-/// - Full [`PieParticipant`] snapshot/reset/restore lifecycle with zero cross-session leakage.
 #[derive(Debug, Clone)]
 pub struct ChordComboRecognizer {
     chords: BTreeMap<ComboId, ChordDefinition>,
@@ -384,7 +334,6 @@ impl PartialEq for ChordComboRecognizer {
 impl Eq for ChordComboRecognizer {}
 
 impl ChordComboRecognizer {
-    /// Creates an empty recognizer with default buffer window and history capacity.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -401,7 +350,6 @@ impl ChordComboRecognizer {
         }
     }
 
-    /// Creates a recognizer with a custom integer-tick buffer window.
     #[must_use]
     pub fn with_buffer_window(buffer_window_ticks: u64) -> Self {
         let mut this = Self::new();
@@ -409,30 +357,24 @@ impl ChordComboRecognizer {
         this
     }
 
-    /// Updates the integer-tick window used for single-action buffering.
     pub fn set_buffer_window(&mut self, buffer_window_ticks: u64) {
         self.buffer_window_ticks = buffer_window_ticks;
     }
 
-    /// Returns the configured integer-tick single-action buffer window.
     #[must_use]
     pub const fn buffer_window_ticks(&self) -> u64 {
         self.buffer_window_ticks
     }
 
-    /// Enables or disables holding back single-action dispatch while a staggered chord window
-    /// for that action is still open.
     pub fn set_chord_holdback(&mut self, enabled: bool) {
         self.chord_holdback_enabled = enabled;
     }
 
-    /// Returns whether chord grace holdback is enabled.
     #[must_use]
     pub const fn chord_holdback_enabled(&self) -> bool {
         self.chord_holdback_enabled
     }
 
-    /// Registers or replaces a chord definition by [`ChordDefinition::id`].
     pub fn register_chord(&mut self, chord: ChordDefinition) {
         if chord.actions.len() > self.max_history_len {
             self.max_history_len = chord.actions.len();
@@ -440,18 +382,15 @@ impl ChordComboRecognizer {
         self.chords.insert(chord.id, chord);
     }
 
-    /// Unregisters a chord definition by `id`.
     pub fn unregister_chord(&mut self, id: ComboId) -> bool {
         self.chords.remove(&id).is_some()
     }
 
-    /// Returns the number of registered chord definitions.
     #[must_use]
     pub fn chord_count(&self) -> usize {
         self.chords.len()
     }
 
-    /// Registers or replaces a combo sequence rule by [`ComboRule::id`].
     pub fn register_combo(&mut self, rule: ComboRule) {
         if rule.steps.len() > self.max_history_len {
             self.max_history_len = rule.steps.len();
@@ -459,24 +398,20 @@ impl ChordComboRecognizer {
         self.combos.insert(rule.id, rule);
     }
 
-    /// Unregisters a combo sequence rule by `id`.
     pub fn unregister_combo(&mut self, id: ComboId) -> bool {
         self.combos.remove(&id).is_some()
     }
 
-    /// Returns the number of registered combo rules.
     #[must_use]
     pub fn combo_count(&self) -> usize {
         self.combos.len()
     }
 
-    /// Returns `true` if at least one chord or combo rule is registered.
     #[must_use]
     pub fn has_definitions(&self) -> bool {
         !self.chords.is_empty() || !self.combos.is_empty()
     }
 
-    /// Returns `true` when no definitions are registered and no transient state has been recorded.
     #[must_use]
     pub fn is_pristine(&self) -> bool {
         self.chords.is_empty()
@@ -487,19 +422,16 @@ impl ChordComboRecognizer {
             && self.last_resolved_tick.is_none()
     }
 
-    /// Returns the total number of retained press entries in the buffer.
     #[must_use]
     pub fn buffered_event_count(&self) -> usize {
         self.history.len()
     }
 
-    /// Returns the number of unconsumed press entries currently in the buffer.
     #[must_use]
     pub fn unconsumed_event_count(&self) -> usize {
         self.history.iter().filter(|e| !e.consumed).count()
     }
 
-    /// Records a single `just_pressed` action edge at integer `sim_tick`.
     pub fn push_action(&mut self, action: ActionId, sim_tick: u64) {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
@@ -520,8 +452,6 @@ impl ChordComboRecognizer {
         }
     }
 
-    /// Records every `just_pressed` digital action from `snapshot` at `snapshot.tick`
-    /// in deterministic `ActionId` order.
     pub fn push_snapshot(&mut self, snapshot: &ActionSnapshot) {
         for (&action, value) in &snapshot.actions {
             if let ActionValue::Digital(state) = value
@@ -532,15 +462,11 @@ impl ChordComboRecognizer {
         }
     }
 
-    /// Feeds `snapshot` and resolves all chords, combos, and unconsumed single actions for
-    /// `snapshot.tick`.
     pub fn feed_snapshot(&mut self, snapshot: &ActionSnapshot) -> InputDispatchResult {
         self.push_snapshot(snapshot);
         self.resolve_tick(snapshot.tick)
     }
 
-    /// Resolves registered chords (highest priority first), combo sequences (highest priority
-    /// first), and eligible unconsumed single actions for integer `sim_tick`.
     pub fn resolve_tick(&mut self, sim_tick: u64) -> InputDispatchResult {
         let mut result = InputDispatchResult {
             sim_tick,
@@ -549,7 +475,6 @@ impl ChordComboRecognizer {
             single_actions: Vec::new(),
         };
 
-        // 1. Evaluate chords in deterministic descending priority order.
         let mut sorted_chords: Vec<ChordDefinition> = self.chords.values().cloned().collect();
         sorted_chords.sort_by(|a, b| {
             b.priority
@@ -625,7 +550,6 @@ impl ChordComboRecognizer {
             });
         }
 
-        // 2. Evaluate combo sequences in deterministic descending priority order.
         let mut sorted_combos: Vec<ComboRule> = self.combos.values().cloned().collect();
         sorted_combos.sort_by(|a, b| {
             b.priority
@@ -710,7 +634,6 @@ impl ChordComboRecognizer {
             });
         }
 
-        // 3. Emit eligible unconsumed single actions (respecting chord holdback grace window).
         for idx in 0..self.history.len() {
             let ev = self.history[idx];
             if ev.consumed || ev.dispatched_as_single || ev.sim_tick > sim_tick {
@@ -734,8 +657,6 @@ impl ChordComboRecognizer {
         result
     }
 
-    /// Returns `true` if an unconsumed press of `action` exists within `window_ticks` of
-    /// `sim_tick` and is not currently held back waiting for a higher-priority chord.
     #[must_use]
     pub fn is_action_buffered(&self, action: ActionId, sim_tick: u64, window_ticks: u64) -> bool {
         let hold_window = if self.chord_holdback_enabled {
@@ -752,11 +673,6 @@ impl ChordComboRecognizer {
         })
     }
 
-    /// Consumes the oldest unconsumed buffered press of `action` within `window_ticks` of
-    /// `sim_tick`.
-    ///
-    /// Guarantees strict anti-duplicate consumption: once consumed, the same press cannot be
-    /// consumed again by another call, chord, or combo rule.
     pub fn consume_buffered_action(
         &mut self,
         action: ActionId,
@@ -783,7 +699,6 @@ impl ChordComboRecognizer {
         false
     }
 
-    /// Removes buffered press entries strictly older than `max_age_ticks` relative to `sim_tick`.
     pub fn prune_expired(&mut self, sim_tick: u64, max_age_ticks: u64) {
         self.history.retain(|ev| {
             sim_tick < ev.sim_tick || sim_tick.saturating_sub(ev.sim_tick) <= max_age_ticks
@@ -796,8 +711,6 @@ impl ChordComboRecognizer {
         }
     }
 
-    /// Clears all transient buffered presses, fired-rule tracking, and sequence counters while
-    /// preserving registered chord and combo definitions.
     pub fn reset_for_pie(&mut self) {
         self.history.clear();
         self.fired_rules.clear();
@@ -805,7 +718,6 @@ impl ChordComboRecognizer {
         self.last_resolved_tick = None;
     }
 
-    /// Computes a deterministic 64-bit hash over definitions, configuration, and buffer state.
     #[must_use]
     pub fn state_hash_u64(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
@@ -864,7 +776,6 @@ impl ChordComboRecognizer {
         hasher.finish()
     }
 
-    /// Feeds all definitions, configuration, and buffer state into a `Blake3Hasher`.
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.buffer_window_ticks);
         hasher.write_u64(self.max_history_len as u64);

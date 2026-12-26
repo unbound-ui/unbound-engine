@@ -1,39 +1,24 @@
-//! Deterministic analytic two-bone inverse kinematics (IK) solver.
-
 use std::f32::consts::PI;
 
 use glam::{DVec3, Quat, Vec3};
 
 use crate::skeleton::normalize_quat_safe;
 
-/// Small epsilon guarding against division by zero and degenerate limb lengths.
 const IK_EPSILON: f32 = 1e-6;
 
-/// Squared-length epsilon for pole vector and axis orthogonality checks.
 const AXIS_EPSILON_SQ: f32 = 1e-12;
 
-/// Input specification for the analytic two-bone IK solver.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TwoBoneIkInput {
-    /// Root joint position (e.g. hip or shoulder) in world or model space.
     pub root_pos: Vec3,
-    /// Middle joint position (e.g. knee or elbow) in the same space as `root_pos`.
     pub mid_pos: Vec3,
-    /// End-effector position (e.g. ankle or wrist) in the same space as `root_pos`.
     pub tip_pos: Vec3,
-    /// Desired end-effector target position.
     pub target_pos: Vec3,
-    /// Pole target position that defines the preferred bend plane and direction.
     pub pole_target: Vec3,
-    /// Soft-extension safety margin subtracted from `(upper_len + lower_len)`.
-    ///
-    /// Negative or non-finite values are clamped to `0.0`, and excessively large
-    /// values are clamped to half of total limb length.
     pub max_extension_margin: f32,
 }
 
 impl TwoBoneIkInput {
-    /// Constructs a two-bone IK input with the specified positions and extension margin.
     #[must_use]
     pub const fn new(
         root_pos: Vec3,
@@ -54,27 +39,16 @@ impl TwoBoneIkInput {
     }
 }
 
-/// Output of the deterministic analytic two-bone IK solver.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TwoBoneIkSolution {
-    /// Unit delta rotation for the upper bone in the input coordinate space.
-    ///
-    /// Satisfies `root_pos + upper_rotation * (mid_pos - root_pos) == solved_mid_pos`.
     pub upper_rotation: Quat,
-    /// Unit delta rotation for the lower bone in the input coordinate space.
-    ///
-    /// Satisfies `solved_mid_pos + lower_rotation * (tip_pos - mid_pos) == solved_tip_pos`.
     pub lower_rotation: Quat,
-    /// Solved middle joint position after applying the IK bend.
     pub solved_mid_pos: Vec3,
-    /// Solved end-effector position after reach clamping.
     pub solved_tip_pos: Vec3,
-    /// True when target reach was clamped (over-extended, collapsed, or degenerate).
     pub clamped: bool,
 }
 
 impl TwoBoneIkSolution {
-    /// Returns `true` if all rotations and positions in the solution are finite.
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.upper_rotation.is_finite()
@@ -83,21 +57,12 @@ impl TwoBoneIkSolution {
             && self.solved_tip_pos.is_finite()
     }
 
-    /// Returns the lower bone delta rotation expressed relative to `upper_rotation`.
     #[must_use]
     pub fn lower_local_delta(&self) -> Quat {
         normalize_quat_safe(self.upper_rotation.conjugate() * self.lower_rotation)
     }
 }
 
-/// Solves two-bone inverse kinematics analytically using the Law of Cosines.
-///
-/// Handles degenerate inputs deterministically without `NaN` or division by zero:
-/// - Over-extended targets (including huge finite coordinates) are clamped to
-///   `(upper_len + lower_len - margin)` along the target direction.
-/// - Targets coinciding with `root_pos` clamp to minimum reach along a deterministic axis.
-/// - Collinear, zero-length, or overflowed pole vectors fall back to the input limb plane
-///   or a deterministic orthogonal axis.
 #[must_use]
 pub fn solve_two_bone_ik(input: TwoBoneIkInput) -> TwoBoneIkSolution {
     let root_pos = sanitize_vec3(input.root_pos, Vec3::ZERO);
@@ -204,7 +169,6 @@ pub fn solve_two_bone_ik(input: TwoBoneIkInput) -> TwoBoneIkSolution {
     }
 }
 
-/// Replaces non-finite vector components with the corresponding fallback component.
 fn sanitize_vec3(v: Vec3, fallback: Vec3) -> Vec3 {
     Vec3::new(
         if v.x.is_finite() { v.x } else { fallback.x },
@@ -213,7 +177,6 @@ fn sanitize_vec3(v: Vec3, fallback: Vec3) -> Vec3 {
     )
 }
 
-/// Safely normalizes a `DVec3` into a unit `Vec3`, returning `fallback` when degenerate.
 fn safe_unit_from_dvec3(v: DVec3, fallback: Vec3) -> Vec3 {
     let len = v.length();
     if len.is_finite() && len > 1e-12 {
@@ -225,7 +188,6 @@ fn safe_unit_from_dvec3(v: DVec3, fallback: Vec3) -> Vec3 {
     fallback
 }
 
-/// Normalizes a vector safely, returning `fallback` if length is degenerate or non-finite.
 fn safe_unit_or(v: Vec3, fallback: Vec3) -> Vec3 {
     let len_sq = v.length_squared();
     if len_sq.is_finite() && len_sq > AXIS_EPSILON_SQ {
@@ -237,13 +199,11 @@ fn safe_unit_or(v: Vec3, fallback: Vec3) -> Vec3 {
     fallback
 }
 
-/// Returns a deterministic unit vector orthogonal to `dir`.
 fn orthogonal_axis(dir: Vec3) -> Vec3 {
     let reference = if dir.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
     safe_unit_or(dir.cross(reference), Vec3::Z)
 }
 
-/// Computes a unit bend direction perpendicular to `target_dir`, oriented toward `to_pole`.
 fn resolve_bend_direction(target_dir: Vec3, to_pole: Vec3, fallback_upper: Vec3) -> Vec3 {
     let pole_proj = to_pole - target_dir * to_pole.dot(target_dir);
     let pole_len_sq = pole_proj.length_squared();
@@ -260,7 +220,6 @@ fn resolve_bend_direction(target_dir: Vec3, to_pole: Vec3, fallback_upper: Vec3)
     orthogonal_axis(target_dir)
 }
 
-/// Computes the deterministic shortest-arc unit quaternion rotating `from` to `to`.
 fn rotation_between_unit_vecs(from: Vec3, to: Vec3, fallback_axis: Vec3) -> Quat {
     let dot = from.dot(to).clamp(-1.0, 1.0);
     if !dot.is_finite() || dot >= 1.0 - IK_EPSILON {
@@ -295,13 +254,11 @@ mod tests {
         assert!(!sol.clamped);
         assert!((sol.solved_tip_pos - input.target_pos).length() <= 1e-4);
 
-        // Verify rotations reproduce the solved joint positions.
         let rotated_mid = input.root_pos + sol.upper_rotation * (input.mid_pos - input.root_pos);
         let rotated_tip = rotated_mid + sol.lower_rotation * (input.tip_pos - input.mid_pos);
         assert!((rotated_mid - sol.solved_mid_pos).length() <= 1e-4);
         assert!((rotated_tip - sol.solved_tip_pos).length() <= 1e-4);
 
-        // Knee should bend forward (+Z) toward the pole target.
         assert!(sol.solved_mid_pos.z > input.target_pos.z);
     }
 

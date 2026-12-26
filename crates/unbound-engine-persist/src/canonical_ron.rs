@@ -1,9 +1,3 @@
-//! 规范化 RON 序列化、结构安全扫描与往返字节稳定性校验。
-//!
-//! 本模块确保 `.scene.ron`、`.prefab.ron`、配置表与 Dev 模式存档在跨平台
-//! （Linux / macOS / Windows）下产出 100% 逐字节一致的规范化 RON 文本与 `BLAKE3` 摘要，
-//! 并在反序列化前以纯 CPU 无递归方式拦截非法 UTF-8、超深嵌套与非有限浮点字面量（`NaN` / `±Inf`）。
-
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -12,40 +6,29 @@ use crate::envelope::{
 };
 use crate::error::{PersistError, PersistResult};
 
-/// 规范化 RON 统一缩进（4 空格）。
 pub const CANONICAL_RON_INDENT: &str = "    ";
 
-/// 规范化 RON 统一换行符（跨平台恒定 LF，避免 Windows CRLF 漂移）。
 pub const CANONICAL_RON_NEWLINE: &str = "\n";
 
-/// 规范化 RON 文档产物，包含确定性文本及其 `BLAKE3` 摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalRonDocument {
-    /// 规范化后的 RON UTF-8 文本。
     pub text: String,
-    /// 32 字节 `BLAKE3` 原始摘要。
     pub digest: [u8; 32],
-    /// 小写十六进制 `BLAKE3` 摘要字符串。
     pub digest_hex: String,
 }
 
 impl CanonicalRonDocument {
-    /// 返回规范化 RON 文本切片。
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text
     }
 
-    /// 返回规范化 RON UTF-8 字节切片。
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         self.text.as_bytes()
     }
 }
 
-/// 构造跨平台确定性的 RON `PrettyConfig`。
-///
-/// 显式锁定换行符为 `\n` 与缩进为 4 空格，消除不同操作系统默认换行符差异。
 #[must_use]
 pub fn canonical_pretty_config() -> ron::ser::PrettyConfig {
     ron::ser::PrettyConfig::default()
@@ -56,11 +39,6 @@ pub fn canonical_pretty_config() -> ron::ser::PrettyConfig {
         .struct_names(false)
 }
 
-/// 将任意可序列化值编码为跨平台规范化 RON 文本，并拒绝非有限浮点输出。
-///
-/// # Errors
-///
-/// 当 RON 序列化失败或序列化产物包含非有限浮点字面量（`NaN` / `±Inf`）时返回错误。
 pub fn to_canonical_ron_string<T: Serialize>(value: &T) -> PersistResult<String> {
     let text = ron::ser::to_string_pretty(value, canonical_pretty_config())
         .map_err(|err| PersistError::RonEncode(err.to_string()))?;
@@ -68,11 +46,6 @@ pub fn to_canonical_ron_string<T: Serialize>(value: &T) -> PersistResult<String>
     Ok(text)
 }
 
-/// 将任意可序列化值编码为规范化 RON 文档并计算确定性 `BLAKE3` 摘要。
-///
-/// # Errors
-///
-/// 当 RON 序列化失败或输出包含非有限浮点字面量时返回错误。
 pub fn to_canonical_ron<T: Serialize>(value: &T) -> PersistResult<CanonicalRonDocument> {
     let text = to_canonical_ron_string(value)?;
     let digest = compute_content_digest(text.as_bytes());
@@ -84,12 +57,6 @@ pub fn to_canonical_ron<T: Serialize>(value: &T) -> PersistResult<CanonicalRonDo
     })
 }
 
-/// 从原始字节切片严格解析 RON：先校验 UTF-8、嵌套深度与非有限浮点，再执行严格反序列化。
-///
-/// # Errors
-///
-/// 返回 [`PersistError::InvalidUtf8`]、[`PersistError::NestingDepthExceeded`]、
-/// [`PersistError::NonFiniteFloat`] 或 [`PersistError::RonDecode`]。
 pub fn parse_ron_strict_bytes<T: DeserializeOwned>(
     bytes: &[u8],
     context: &str,
@@ -97,12 +64,6 @@ pub fn parse_ron_strict_bytes<T: DeserializeOwned>(
     parse_ron_strict_bytes_with_depth(bytes, context, DEFAULT_MAX_NESTING_DEPTH)
 }
 
-/// 从原始字节切片严格解析 RON，支持自定义最大嵌套深度。
-///
-/// # Errors
-///
-/// 返回 [`PersistError::InvalidUtf8`]、[`PersistError::NestingDepthExceeded`]、
-/// [`PersistError::NonFiniteFloat`] 或 [`PersistError::RonDecode`]。
 pub fn parse_ron_strict_bytes_with_depth<T: DeserializeOwned>(
     bytes: &[u8],
     context: &str,
@@ -116,12 +77,6 @@ pub fn parse_ron_strict_bytes_with_depth<T: DeserializeOwned>(
     parse_ron_strict_with_depth(text, context, max_depth)
 }
 
-/// 从 UTF-8 字符串严格解析 RON，附带自定义最大嵌套深度与非有限浮点保护。
-///
-/// # Errors
-///
-/// 返回 [`PersistError::NestingDepthExceeded`]、[`PersistError::NonFiniteFloat`]
-/// 或 [`PersistError::RonDecode`]。
 pub fn parse_ron_strict_with_depth<T: DeserializeOwned>(
     input: &str,
     context: &str,
@@ -136,11 +91,6 @@ pub fn parse_ron_strict_with_depth<T: DeserializeOwned>(
         })
 }
 
-/// 将任意合法格式的 RON 文本（含注释、CRLF、不同缩进或键序）解析为强类型 `T` 后重新输出为规范化 RON。
-///
-/// # Errors
-///
-/// 当输入解析或规范化编码失败时返回结构化 [`PersistError`]。
 pub fn canonicalize_ron_typed<T>(input: &str, context: &str) -> PersistResult<CanonicalRonDocument>
 where
     T: Serialize + DeserializeOwned,
@@ -149,12 +99,6 @@ where
     to_canonical_ron(&parsed)
 }
 
-/// 验证给定值在 `encode -> decode -> re-encode -> re-decode` 往返链路中的 RON 文本与 `BLAKE3` 字节稳定性。
-///
-/// # Errors
-///
-/// 若任一阶段编解码失败，或两次规范化输出文本 / `BLAKE3` 哈希 / 还原值不一致，
-/// 则返回结构化 [`PersistError`]。
 pub fn verify_ron_roundtrip_stability<T>(
     value: &T,
     context: &str,
@@ -186,7 +130,6 @@ where
     Ok(first)
 }
 
-/// 无递归校验原始 RON 字节流的 UTF-8 合法性、容器嵌套深度与非有限浮点字面量。
 pub(crate) fn validate_ron_bytes_safety(
     bytes: &[u8],
     context: &str,
@@ -200,10 +143,6 @@ pub(crate) fn validate_ron_bytes_safety(
     validate_ron_text_safety(text, context, max_depth)
 }
 
-/// 无递归单遍扫描 RON 文本：检查容器嵌套深度与非有限浮点字面量（`NaN` / `±Inf`）。
-///
-/// 严格跳过单行注释、嵌套块注释、普通字符串、原始字符串与字符字面量，
-/// 并追踪最近的字段名以便在报错时精确定位行列号与字段上下文。
 pub(crate) fn validate_ron_text_safety(
     text: &str,
     context: &str,
@@ -220,7 +159,6 @@ pub(crate) fn validate_ron_text_safety(
     while i < raw.len() {
         let b = raw[i];
 
-        // 注释跳过：// 单行注释 与 /* ... */ 嵌套块注释。
         if b == b'/' && i + 1 < raw.len() {
             if raw[i + 1] == b'/' {
                 i += 2;
@@ -252,7 +190,6 @@ pub(crate) fn validate_ron_text_safety(
             }
         }
 
-        // 普通双引号字符串跳过。
         if b == b'"' {
             advance_byte(b, &mut i, &mut line, &mut col);
             while i < raw.len() {
@@ -271,7 +208,6 @@ pub(crate) fn validate_ron_text_safety(
             continue;
         }
 
-        // 原始字符串 r"..." / r#"..."# 跳过。
         if b == b'r' {
             let mut j = i + 1;
             let mut hashes = 0_usize;
@@ -305,7 +241,6 @@ pub(crate) fn validate_ron_text_safety(
             }
         }
 
-        // 单引号字符字面量跳过。
         if b == b'\'' {
             advance_byte(b, &mut i, &mut line, &mut col);
             while i < raw.len() {
@@ -324,7 +259,6 @@ pub(crate) fn validate_ron_text_safety(
             continue;
         }
 
-        // 带正负号的非有限浮点字面量：+inf / -inf / +NaN / -NaN / -infinity 等。
         if (b == b'+' || b == b'-') && i + 1 < raw.len() && raw[i + 1].is_ascii_alphabetic() {
             let token_line = line;
             let token_col = col;
@@ -350,7 +284,6 @@ pub(crate) fn validate_ron_text_safety(
             continue;
         }
 
-        // 标识符或无符号关键字（字段名 vs 非有限浮点字面量）。
         if b.is_ascii_alphabetic() || b == b'_' {
             let token_line = line;
             let token_col = col;
@@ -361,7 +294,6 @@ pub(crate) fn validate_ron_text_safety(
             }
             let ident = &text[start..i];
 
-            // 若标识符后紧跟可选空白与 `:`，则它是结构体字段名而非值。
             let mut lookahead = i;
             while lookahead < raw.len() && raw[lookahead].is_ascii_whitespace() {
                 lookahead += 1;
@@ -381,7 +313,6 @@ pub(crate) fn validate_ron_text_safety(
             continue;
         }
 
-        // 跳过数字字面量，防止科学计数法（如 `1e10`）中的字母误触发标识符逻辑。
         if b.is_ascii_digit() {
             while i < raw.len()
                 && (raw[i].is_ascii_alphanumeric() || raw[i] == b'_' || raw[i] == b'.')

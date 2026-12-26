@@ -1,11 +1,3 @@
-//! 确定性延迟命令缓冲队列（`WorldCommandQueue`）。
-//!
-//! 基于 `BTreeMap` 按单调递增提交序列号严格排队延迟结构变更（实体生成、批量生成、
-//! 销毁、组件写入/移除与自定义世界操作），在 [`WorldCommandQueue::flush`] 时按确定性顺序
-//! 一次性提交至 [`World`]：
-//! - 对空队列、重复销毁与过期代际实体句柄保持幂等、零 panic，并在 [`CommandFlushReport`] 中精确统计；
-//! - 提供基于 `BLAKE3` 的队列状态摘要与 [`PieParticipant`] 零残留快照/回滚。
-
 use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,39 +9,28 @@ use crate::ecs::World;
 use crate::hash::Blake3Hasher;
 use crate::pie::PieParticipant;
 
-/// 延迟命令提交序列号（单调递增，决定 [`WorldCommandQueue::flush`] 的严格执行次序）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CommandSequence(u64);
 
 impl CommandSequence {
-    /// 返回底层单调递增序号。
     #[must_use]
     pub const fn raw(self) -> u64 {
         self.0
     }
 }
 
-/// 延迟命令类别标识（用于确定性摘要编码与诊断）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CommandKind {
-    /// 生成单个实体。
     Spawn,
-    /// 批量生成同类组件束实体。
     SpawnBatch,
-    /// 销毁单个实体。
     Despawn,
-    /// 为目标实体写入单个组件。
     InsertComponent,
-    /// 为目标实体批量写入组件束。
     InsertBundle,
-    /// 从目标实体移除单个组件。
     RemoveComponent,
-    /// 自定义确定性世界变更闭包。
     Custom,
 }
 
 impl CommandKind {
-    /// 返回稳定的单字节编码，供 `BLAKE3` 确定性状态哈希消费。
     #[must_use]
     pub const fn stable_code(self) -> u8 {
         match self {
@@ -64,57 +45,36 @@ impl CommandKind {
     }
 }
 
-/// 单次 [`WorldCommandQueue::flush`] 的确定性执行报告。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandFlushReport {
-    /// 本次 `flush` 消费的排队命令总数。
     pub executed_commands: usize,
-    /// 实际生效（非空操作、非跳过）的命令数量。
     pub applied_commands: usize,
-    /// 本次 `flush` 新生成的实体列表（按命令提交顺序排列）。
     pub spawned_entities: Vec<Entity>,
-    /// 本次 `flush` 实际销毁的实体列表（按命令提交顺序排列）。
     pub despawned_entities: Vec<Entity>,
-    /// 本次 `flush` 实际生效的组件写入次数（含单组件与组件束）。
     pub component_writes: usize,
-    /// 本次 `flush` 实际生效的组件移除次数。
     pub component_removals: usize,
-    /// 因目标实体已失效或为过期代际句柄而被幂等跳过的命令次数。
     pub skipped_stale_handles: usize,
-    /// 因同一批次内重复销毁同一实体而被幂等跳过的命令次数。
     pub skipped_duplicate_despawns: usize,
 }
 
 impl CommandFlushReport {
-    /// 判断本次 `flush` 是否未执行任何命令（空队列幂等返回）。
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.executed_commands == 0
     }
 }
 
-/// [`WorldCommandQueue`] 累计遥测统计（跨批次单调累计，支持 PIE 快照与回滚）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorldCommandStats {
-    /// 历史累计入队命令数。
     pub enqueued_total: u64,
-    /// 历史累计 `flush` 调用次数（含空队列调用）。
     pub flush_count: u64,
-    /// 历史累计消费执行的命令总数。
     pub executed_total: u64,
-    /// 历史累计实际生效的命令总数。
     pub applied_total: u64,
-    /// 历史累计新生成实体总数。
     pub spawned_total: u64,
-    /// 历史累计实际销毁实体总数。
     pub despawned_total: u64,
-    /// 历史累计生效的组件写入次数。
     pub component_writes_total: u64,
-    /// 历史累计生效的组件移除次数。
     pub component_removals_total: u64,
-    /// 历史累计跳过的过期代际/失效句柄命令次数。
     pub skipped_stale_total: u64,
-    /// 历史累计跳过的重复销毁命令次数。
     pub skipped_duplicate_despawn_total: u64,
 }
 
@@ -143,10 +103,6 @@ struct CommandQueuePieSnapshot {
     stats: WorldCommandStats,
 }
 
-/// 基于 `BTreeMap` 的确定性延迟 ECS 命令队列（零 `HashMap`、幂等防呆、支持 PIE 零残留回滚）。
-///
-/// 所有结构变更命令均按单调递增的 [`CommandSequence`] 存入 `BTreeMap`，
-/// 调用 [`Self::flush`] 或 [`Self::flush_with_dirty`] 时严格按序列号升序执行。
 #[derive(Default)]
 pub struct WorldCommandQueue {
     pending: BTreeMap<CommandSequence, QueuedCommand>,
@@ -166,7 +122,6 @@ impl fmt::Debug for WorldCommandQueue {
 }
 
 impl WorldCommandQueue {
-    /// 创建空确定性延迟命令队列。
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -212,7 +167,6 @@ impl WorldCommandQueue {
         seq
     }
 
-    /// 排队生成携带初始组件束的新实体，返回分配的确定性序列号。
     pub fn spawn<B>(&mut self, components: B) -> CommandSequence
     where
         B: DynamicBundle + Send + Sync + 'static,
@@ -230,12 +184,10 @@ impl WorldCommandQueue {
         )
     }
 
-    /// 排队生成不携带组件的空实体，返回分配的确定性序列号。
     pub fn spawn_empty(&mut self) -> CommandSequence {
         self.spawn(())
     }
 
-    /// 排队批量生成携带同类组件束的多个实体，返回分配的确定性序列号。
     pub fn spawn_batch<B, I>(&mut self, iter: I) -> CommandSequence
     where
         B: Bundle + Send + Sync + 'static,
@@ -259,7 +211,6 @@ impl WorldCommandQueue {
         )
     }
 
-    /// 排队销毁指定实体（若同一批次重复销毁或目标为过期代际句柄，将在 `flush` 时幂等跳过）。
     pub fn despawn(&mut self, entity: Entity) -> CommandSequence {
         self.enqueue_internal(
             CommandKind::Despawn,
@@ -291,7 +242,6 @@ impl WorldCommandQueue {
         )
     }
 
-    /// 按迭代顺序批量排队多个实体销毁命令，返回成功入队的命令数量。
     pub fn despawn_batch<I>(&mut self, entities: I) -> usize
     where
         I: IntoIterator<Item = Entity>,
@@ -304,7 +254,6 @@ impl WorldCommandQueue {
         count
     }
 
-    /// 排队为目标实体写入单个组件（若目标实体已销毁或为过期代际句柄，将在 `flush` 时幂等跳过）。
     pub fn insert_one<T>(&mut self, entity: Entity, component: T) -> CommandSequence
     where
         T: Component + Send + Sync + 'static,
@@ -329,7 +278,6 @@ impl WorldCommandQueue {
         )
     }
 
-    /// 排队为目标实体批量写入组件束（若目标实体已销毁或为过期代际句柄，将在 `flush` 时幂等跳过）。
     pub fn insert_bundle<B>(&mut self, entity: Entity, components: B) -> CommandSequence
     where
         B: DynamicBundle + Send + Sync + 'static,
@@ -354,7 +302,6 @@ impl WorldCommandQueue {
         )
     }
 
-    /// 排队从目标实体移除单个组件（目标失效时记入过期句柄跳过，组件本就不存在时幂等返回零 panic）。
     pub fn remove_one<T>(&mut self, entity: Entity) -> CommandSequence
     where
         T: Component + Send + Sync + 'static,
@@ -377,7 +324,6 @@ impl WorldCommandQueue {
         )
     }
 
-    /// 排队自定义确定性世界变更操作（按提交序列号顺序执行）。
     pub fn push_custom<F>(&mut self, tag: &'static str, op: F) -> CommandSequence
     where
         F: FnOnce(&mut World) + Send + Sync + 'static,
@@ -394,12 +340,10 @@ impl WorldCommandQueue {
         )
     }
 
-    /// 按提交序列号升序一次性提交所有排队命令至 `world`（空队列保持幂等零 panic）。
     pub fn flush(&mut self, world: &mut World) -> CommandFlushReport {
         self.flush_with_dirty(world, None)
     }
 
-    /// 按提交序列号升序提交所有排队命令至 `world`，并在销毁实体时同步清理 `dirty` 集合残留。
     pub fn flush_with_dirty(
         &mut self,
         world: &mut World,
@@ -457,49 +401,41 @@ impl WorldCommandQueue {
         report
     }
 
-    /// 返回当前待提交队列中的命令数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.pending.len()
     }
 
-    /// 判断当前待提交队列是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
 
-    /// 返回下一个待分配的提交序列号。
     #[must_use]
     pub const fn next_sequence(&self) -> CommandSequence {
         CommandSequence(self.next_sequence)
     }
 
-    /// 返回累计遥测统计快照。
     #[must_use]
     pub const fn stats(&self) -> WorldCommandStats {
         self.stats
     }
 
-    /// 按确定性升序返回当前队列中所有待执行命令的序列号列表。
     #[must_use]
     pub fn pending_sequences(&self) -> Vec<CommandSequence> {
         self.pending.keys().copied().collect()
     }
 
-    /// 清空当前尚未 `flush` 的待提交命令（保留历史序列号与累计统计）。
     pub fn clear_pending(&mut self) {
         self.pending.clear();
     }
 
-    /// 彻底重置命令队列状态（清空待提交命令并归零序列号与全部统计）。
     pub fn reset_all(&mut self) {
         self.pending.clear();
         self.next_sequence = 0;
         self.stats = WorldCommandStats::default();
     }
 
-    /// 计算确定性命令队列 `BLAKE3` 状态哈希（涵盖序列号、累计统计与全部待提交命令元数据）。
     #[must_use]
     pub fn state_hash(&self) -> [u8; 32] {
         let mut hasher = Blake3Hasher::new();
@@ -595,16 +531,15 @@ mod tests {
         let e2 = world.spawn((20_u32,));
         dirty.mark(DirtyDomain::Transform, e1);
 
-        // 先直接销毁 e2，使其成为过期句柄。
         world.despawn(e2).expect("despawn e2");
 
         let mut queue = WorldCommandQueue::new();
         let s0 = queue.despawn(e1);
-        let s1 = queue.despawn(e1); // 同批次重复销毁
-        let s2 = queue.despawn(e2); // 过期代际句柄销毁
-        let s3 = queue.insert_one(e1, 99_u32); // 对刚被销毁的 e1 写入
-        let s4 = queue.insert_one(e2, 88_u32); // 对过期句柄 e2 写入
-        let s5 = queue.remove_one::<u32>(e2); // 对过期句柄 e2 移除组件
+        let s1 = queue.despawn(e1);
+        let s2 = queue.despawn(e2);
+        let s3 = queue.insert_one(e1, 99_u32);
+        let s4 = queue.insert_one(e2, 88_u32);
+        let s5 = queue.remove_one::<u32>(e2);
 
         assert_eq!(queue.pending_sequences(), vec![s0, s1, s2, s3, s4, s5]);
         assert_eq!(s0, CommandSequence(0));
@@ -631,7 +566,6 @@ mod tests {
         let baseline = queue.state_hash();
         queue.capture_pie_snapshot();
 
-        // 模拟 PIE 期间新增未提交与已提交命令。
         let _ = queue.spawn_batch((0..4_u32).map(|v| (v,)));
         let _ = queue.flush(&mut world);
         let _ = queue.spawn((999_u32,));

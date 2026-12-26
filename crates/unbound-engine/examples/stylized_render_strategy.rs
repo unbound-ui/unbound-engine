@@ -1,13 +1,3 @@
-//! 最小自定义风格化 `RenderStrategy` 黄金范例（纯程序化几何体，零重型外部美术资产）。
-//!
-//! 完整演示 `unbound-engine` 与 `unbound-3d` 画风中立架构的标准接入方式：
-//! - 编写零 PBR 依赖的自定义卡通/描边 [`RenderStrategy`]（`cel_base_pass -> cel_outline_pass -> cel_composite_pass`）；
-//! - 使用 64 位 [`RenderLayerMask`]（含高位第 40 位描边层）过滤不同 Pass 的绘制实例；
-//! - 使用自定义 `#[repr(C)]` 风格化材质载荷与 [`MaterialHandle`] 透传至全局材质 SSBO，并绑定程序化 4x1 Ramp 贴图；
-//! - 在同一进程中让主游戏视口运行自定义风格化 `RenderStrategy`、让资产预览视口回落官方 [`DefaultPbrStrategy`]，
-//!   两者共享同一份 [`SharedHostAssetPool`] 并均遵守 `SrgbEncodedUnorm8` 出口契约；
-//! - 验证运行期热切换策略触发 `on_detach`、四阶段 ECS 主循环增量同步、双跑 [`LayeredWorldHash`] 逐比特一致与 `RetainedRenderWorld::reset_for_pie()` 退出零残留清理。
-
 use std::env;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,51 +21,38 @@ use unbound_engine::render::{
     ShaderStage, StencilState, StoreOp, Submesh, TextureRgba8, VertexInputLayout, geometry,
 };
 
-/// 默认确定性仿真种子。
 const DEFAULT_SEED: u64 = 0x5354_594C_0002_2026;
-/// 默认无头回归仿真 Tick 数量。
 const DEFAULT_TICKS: u64 = 120;
-/// 固定仿真步长（秒）。
 const FIXED_DT: f32 = 1.0 / 60.0;
-/// 周期性切换风格化材质与高位描边层的 Tick 间隔。
 const STYLE_TOGGLE_INTERVAL: u64 = 30;
 
-/// 自定义风格化渲染策略名称。
 const STYLIZED_STRATEGY_NAME: &str = "minimal_stylized_cel";
 
-/// 主游戏视口与资产预览视口 ID。
 const MAIN_VIEWPORT_ID: u64 = 101;
 const PREVIEW_VIEWPORT_ID: u64 = 102;
 
-/// 程序化网格资源 ID。
 const MESH_ARENA: MeshId = MeshId::new(10);
 const MESH_CHARACTER: MeshId = MeshId::new(11);
 const MESH_CRYSTAL: MeshId = MeshId::new(12);
 
-/// 自定义风格化材质 SSBO 句柄。
 const MAT_CEL_GROUND: MaterialHandle = MaterialHandle::new(100);
 const MAT_CEL_HERO: MaterialHandle = MaterialHandle::new(101);
 const MAT_CEL_HERO_EMPOWERED: MaterialHandle = MaterialHandle::new(102);
 const MAT_CEL_OUTLINE: MaterialHandle = MaterialHandle::new(103);
 
-/// 64 位 `RenderLayerMask` 业务分层语义（高位第 40 位用于演示无 8 位 Stencil 限制的描边分层）。
 const LAYER_CEL_SURFACE: RenderLayerMask = RenderLayerMask::layer(0);
 const LAYER_CEL_CHARACTER: RenderLayerMask = RenderLayerMask::layer(1);
 const LAYER_CEL_OUTLINE: RenderLayerMask = RenderLayerMask::layer(40);
 
-/// 程序化 4x1 卡通阶梯 Ramp 贴图逻辑 ID。
 const RAMP_TEXTURE_ID: u32 = 10;
-/// 仅用于纯 CPU 声明式 `StrategyFramePlan::validate()` 校验的占位 SPIR-V 魔数头（不可提交给真实 GPU 后端编译）。
 const PLACEHOLDER_CPU_SPIRV_WORDS: [u32; 2] = [0x0723_0203, 0x0001_0500];
 
-/// 命令行解析后的运行配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CliOptions {
     headless: bool,
     ticks: u64,
 }
 
-/// 自定义 `#[repr(C)]` 风格化卡通材质载荷（零 PBR 字段依赖）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct StylizedCelMaterial {
@@ -89,7 +66,6 @@ struct StylizedCelMaterial {
 }
 
 impl StylizedCelMaterial {
-    /// 显式序列化为 64 字节小端字节流，用于写入共享材质 SSBO。
     fn to_le_bytes(self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(64);
         for channel in self
@@ -108,7 +84,6 @@ impl StylizedCelMaterial {
     }
 }
 
-/// 最小自定义风格化卡通 + 反向法线描边 `RenderStrategy`（零 PBR 依赖、零 Vulkan 句柄）。
 struct MinimalStylizedCelStrategy {
     last_extent: Option<(u32, u32)>,
     detach_counter: Arc<AtomicU64>,
@@ -122,7 +97,6 @@ impl MinimalStylizedCelStrategy {
         }
     }
 
-    /// 构造最小声明式 Graphics PSO 描述符（纯 CPU 校验占位 SPIR-V 魔数头）。
     fn make_graphics_pso(
         label: &str,
         cull_mode: CullMode,
@@ -228,7 +202,6 @@ impl RenderStrategy for MinimalStylizedCelStrategy {
             None,
         ));
 
-        // Pass 1：卡通主着色，仅绘制携带 LAYER_CEL_SURFACE 的实例，各自使用其绑定 MaterialHandle。
         plan.add_pass(PassDesc {
             name: String::from("cel_base_pass"),
             kind: PassKind::Graphics,
@@ -268,7 +241,6 @@ impl RenderStrategy for MinimalStylizedCelStrategy {
             })],
         });
 
-        // Pass 2：描边通道，按高位 64 位 LAYER_CEL_OUTLINE 过滤并统一覆盖为 MAT_CEL_OUTLINE。
         plan.add_pass(PassDesc {
             name: String::from("cel_outline_pass"),
             kind: PassKind::Graphics,
@@ -308,7 +280,6 @@ impl RenderStrategy for MinimalStylizedCelStrategy {
             })],
         });
 
-        // Pass 3：风格化合成出口，写入宿主 SrgbEncodedUnorm8 目标画布。
         plan.add_pass(PassDesc {
             name: String::from("cel_composite_pass"),
             kind: PassKind::Graphics,
@@ -343,7 +314,6 @@ impl RenderStrategy for MinimalStylizedCelStrategy {
     }
 }
 
-/// 场景内受 `FixedUpdate` 驱动的风格化实体句柄集合。
 #[derive(Debug, Clone, Copy)]
 struct StylizedSceneEntities {
     character: Entity,
@@ -351,7 +321,6 @@ struct StylizedSceneEntities {
     phase_rad: f32,
 }
 
-/// 多视口路由渲染器：主视口挂载自定义风格化策略，预览视口回落官方 `DefaultPbrStrategy`。
 struct MultiViewportStylizedRenderer {
     stylized_viewport_id: ViewportId,
     detach_counter: Arc<AtomicU64>,
@@ -419,7 +388,6 @@ impl SceneRenderer<CameraState> for MultiViewportStylizedRenderer {
     }
 }
 
-/// 单次确定性无头运行结果摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RunSummary {
     final_hash: LayeredWorldHash,
@@ -431,7 +399,6 @@ struct RunSummary {
     detach_count: u64,
 }
 
-/// 生成程序化风格化舞台地面网格。
 fn build_procedural_arena_mesh() -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -461,7 +428,6 @@ fn build_procedural_arena_mesh() -> MeshData {
     )
 }
 
-/// 生成程序化角色占位网格（圆柱身躯 + 锥顶）。
 fn build_procedural_character_mesh() -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -492,7 +458,6 @@ fn build_procedural_character_mesh() -> MeshData {
     )
 }
 
-/// 生成程序化悬浮晶体网格。
 fn build_procedural_crystal_mesh() -> MeshData {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -514,7 +479,6 @@ fn build_procedural_crystal_mesh() -> MeshData {
     )
 }
 
-/// 生成 4x1 程序化卡通阶梯明暗 Ramp 贴图（16 字节，零外部图片资产）。
 fn build_procedural_cel_ramp_texture() -> Result<TextureRgba8, String> {
     TextureRgba8::new(
         4,
@@ -526,7 +490,6 @@ fn build_procedural_cel_ramp_texture() -> Result<TextureRgba8, String> {
     .map_err(|err| format!("failed to build 4x1 procedural cel ramp texture: {err}"))
 }
 
-/// `Stage::Init`：生成带高位 `RenderLayerMask` 与自定义 `MaterialHandle` 的风格化实体。
 fn init_stylized_scene_system(ctx: &mut SystemContext<'_>) {
     let arena = ctx.world.spawn((
         Transform::IDENTITY,
@@ -572,7 +535,6 @@ fn init_stylized_scene_system(ctx: &mut SystemContext<'_>) {
     });
 }
 
-/// `Stage::FixedUpdate`：驱动角色与晶体运动，并周期性切换材质句柄与描边层掩码。
 fn fixed_update_stylized_system(ctx: &mut SystemContext<'_>) {
     let tick = ctx.time.tick;
     let Some(state) = ctx.resources.get_mut::<StylizedSceneEntities>() else {
@@ -617,12 +579,10 @@ fn fixed_update_stylized_system(ctx: &mut SystemContext<'_>) {
     }
 }
 
-/// `Stage::Update`：演示四阶段循环中的表现层轻状态推进。
 fn update_stylized_system(ctx: &mut SystemContext<'_>) {
     let _alpha = ctx.time.alpha;
 }
 
-/// 运行单次完整无头多视口风格化仿真并返回确定性断言摘要。
 fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
     let mut app = assemble_headless_app(seed);
     app.add_system(Stage::Init, "stylized_init", init_stylized_scene_system);
@@ -642,15 +602,12 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         },
         shared_pool,
     );
-    // 同进程资产预览视口复用同一 SharedHostAssetPool，默认保留 DefaultPbrStrategy。
     let preview_vp = main_vp.spawn_shared_viewport(ViewportBridgeConfig {
         viewport_id: PREVIEW_VIEWPORT_ID,
         debug_label: String::from("golden-stylized-preview"),
         ..ViewportBridgeConfig::default()
     });
 
-    // 仅向共享池注册一次程序化网格、Ramp 贴图与自定义风格化材质，两个视口零重复上传。
-    // 共享材质 SSBO 按 `MaterialHandle` 存储不透明字节载荷，主视口与预览视口各自按所属 `RenderStrategy` 解析而不互相耦合。
     main_vp.set_pool_mesh(MESH_ARENA, build_procedural_arena_mesh());
     main_vp.set_pool_mesh(MESH_CHARACTER, build_procedural_character_mesh());
     main_vp.set_pool_mesh(MESH_CRYSTAL, build_procedural_crystal_mesh());
@@ -703,7 +660,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         Arc::clone(&detach_counter),
     );
 
-    // 按视口自动分发策略：主视口挂载自定义风格化策略，预览视口保持默认 DefaultPbrStrategy。
     if main_vp.apply_renderer_strategy(&renderer) != STYLIZED_STRATEGY_NAME {
         return Err(String::from(
             "main viewport failed to mount stylized strategy",
@@ -715,7 +671,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         ));
     }
 
-    // 验证自定义风格化策略的声明式构图计划（cel_base_pass -> cel_outline_pass -> cel_composite_pass）。
     let mut direct_strategy = MinimalStylizedCelStrategy::new(Arc::clone(&detach_counter));
     direct_strategy.on_resize(640, 360);
     let plan = direct_strategy
@@ -730,7 +685,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         ));
     }
 
-    // 演示运行期热切换与回切：重置主视口至默认 PBR 触发 on_detach，再切回自定义风格化策略。
     main_vp.reset_default_render_strategy();
     if detach_counter.load(Ordering::Relaxed) != 1 {
         return Err(String::from(
@@ -773,7 +727,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         }
     }
 
-    // 确认双视口共享同一资产池（预览视口可直接观测到主视口上传的 3 份网格与 4 份材质）。
     let preview_diag = preview_vp.shared_asset_diagnostics();
     if preview_diag.pool_mesh_count != 3 || preview_diag.material_count != 4 {
         return Err(format!(
@@ -794,7 +747,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
         ));
     }
 
-    // 校验 RetainedRenderWorld 的 PIE 退出零残留清理契约。
     let retained_hash_before_pie = retained.state_hash();
     {
         let retained_mut = app
@@ -821,7 +773,6 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
     })
 }
 
-/// 解析命令行参数（显式校验，拒绝未知参数）。
 fn parse_cli() -> Result<CliOptions, String> {
     let mut headless = false;
     let mut ticks = DEFAULT_TICKS;
@@ -886,7 +837,6 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
-/// 将 32 字节世界哈希截断为前 8 字节十六进制前缀以便日志输出。
 fn format_hash_prefix(hash: &[u8; 32]) -> String {
     let mut out = String::with_capacity(16);
     for byte in &hash[..8] {

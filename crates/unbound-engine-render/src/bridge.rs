@@ -1,9 +1,3 @@
-//! `unbound-3d-host` 离屏视口桥接配置、按视口 `RenderStrategy` 挂载与多视口共享资产池封装。
-//!
-//! 兼容单网格路径（[`ViewportBridge::sync_frame`] / [`ViewportBridge::sync_renderer`]），
-//! 并完整透传 `unbound-3d` 多物体网格池、Instancing、GPU 蒙皮矩阵池、通用材质 SSBO、
-//! 跨视口共享 [`SharedHostAssetPool`]、按视口独立 [`RenderStrategy`] 热切换与增量提交契约。
-
 use std::sync::{Arc, Mutex};
 
 use unbound_3d_core::{
@@ -27,7 +21,6 @@ use crate::{
     SkinMatrixPalette,
 };
 
-/// 将动态分发 `Box<dyn RenderStrategy>` 适配为满足 `RenderStrategy` 约束的薄包装类型。
 struct BoxedRenderStrategy(Box<dyn RenderStrategy>);
 
 impl RenderStrategy for BoxedRenderStrategy {
@@ -52,7 +45,6 @@ impl RenderStrategy for BoxedRenderStrategy {
     }
 }
 
-/// 每个视口独立维护的保留式增量同步游标，避免多视口共享同一 [`RetainedRenderWorld`] 时互相吞掉变更。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct ViewportIncrementalCursor {
     last_instances_revision: Option<u64>,
@@ -66,128 +58,70 @@ struct ViewportIncrementalCursor {
     last_camera_layer_mask_revision: Option<u64>,
 }
 
-/// 单视口增量同步提交包（传递给 [`SceneRenderer::submit_viewport_frame`] 供记录型测试与自定义桥接观测）。
 #[derive(Debug, Clone)]
 pub struct ViewportFrameCommit<'a> {
-    /// 目标视口 ID。
     pub viewport_id: ViewportId,
-    /// 当前视口生效的 [`RenderStrategy`] 名称（默认 `default_pbr`）。
     pub strategy_name: &'a str,
-    /// 当前视口生效策略声明的出口色彩空间契约（恒对齐 `SrgbEncodedUnorm8`）。
     pub output_color_contract: OutputColorContract,
-    /// 本次观测到的 [`RetainedRenderWorld`] 实例修订号。
     pub instances_revision: u64,
-    /// 相对本视口上次提交，实例列表是否发生变化并已推送。
     pub instances_changed: bool,
-    /// 当 `instances_changed == true` 时承载本帧可见实例快照，否则为空切片。
     pub instances: &'a [SceneInstance],
-    /// 本次观测到的 [`SkinMatrixPalette`] 修订号。
     pub skin_revision: u64,
-    /// 相对本视口上次提交，骨骼矩阵池是否发生变化并已推送。
     pub skin_changed: bool,
-    /// 当 `skin_changed == true` 时承载本帧骨骼矩阵池切片，否则为空切片。
     pub skin_matrices: &'a [Mat3x4],
-    /// 本次观测到的 R1 光照与 CSM 修订号。
     pub lighting_revision: u64,
-    /// 相对本视口上次提交，R1 方向光/CSM/点光/聚光是否发生变化并已增量同步。
     pub lighting_changed: bool,
-    /// 当 `lighting_changed == true` 时承载主阴影方向光的上游 [`CsmShadowConfig`]。
     pub primary_csm: Option<CsmShadowConfig>,
-    /// 当 `lighting_changed == true` 时承载本帧同步的点光源切片，否则为空切片。
     pub point_lights: &'a [PointLightDesc],
-    /// 当 `lighting_changed == true` 时承载本帧同步的聚光灯切片，否则为空切片。
     pub spot_lights: &'a [SpotLightDesc],
-    /// 本次观测到的 R1 程序化天空盒修订号。
     pub sky_revision: u64,
-    /// 相对本视口上次提交，R1 程序化天空盒配置是否发生变化。
     pub sky_changed: bool,
-    /// 当 `sky_changed == true` 时承载生效的上游 [`SkyAtmosphereConfig`]。
     pub sky_atmosphere: Option<&'a SkyAtmosphereConfig>,
-    /// 本次观测到的 R1 Bloom/Tonemap 后处理修订号。
     pub bloom_revision: u64,
-    /// 相对本视口上次提交，R1 Bloom/Tonemap 配置是否发生变化。
     pub bloom_changed: bool,
-    /// 当 `bloom_changed == true` 时承载生效的上游 [`BloomTonemapConfig`]。
     pub bloom_tonemap: Option<&'a BloomTonemapConfig>,
-    /// 本次观测到的 R2 GTAO 配置修订号。
     pub gtao_revision: u64,
-    /// 相对本视口上次提交，R2 GTAO 配置是否发生变化。
     pub gtao_changed: bool,
-    /// 当 `gtao_changed == true` 时承载生效的上游 [`GtaoConfig`]。
     pub gtao: Option<&'a GtaoConfig>,
-    /// 本次观测到的 R2 高度雾配置修订号。
     pub height_fog_revision: u64,
-    /// 相对本视口上次提交，R2 高度雾配置是否发生变化。
     pub height_fog_changed: bool,
-    /// 当 `height_fog_changed == true` 时承载生效的上游 [`HeightFogConfig`]。
     pub height_fog: Option<&'a HeightFogConfig>,
-    /// 本次观测到的 R2 抗锯齿配置修订号。
     pub anti_aliasing_revision: u64,
-    /// 相对本视口上次提交，R2 抗锯齿配置是否发生变化。
     pub anti_aliasing_changed: bool,
-    /// 当 `anti_aliasing_changed == true` 时承载生效的上游 [`AntiAliasingConfig`]。
     pub anti_aliasing: Option<&'a AntiAliasingConfig>,
-    /// 本次观测到的主相机 64 位 [`RenderLayerMask`] 修订号。
     pub camera_layer_mask_revision: u64,
-    /// 相对本视口上次提交，主相机 64 位 [`RenderLayerMask`] 是否发生变化。
     pub camera_layer_mask_changed: bool,
-    /// 当前主相机 64 位 [`RenderLayerMask`]。
     pub camera_layer_mask: RenderLayerMask,
-    /// 本帧同步的视口相机快照。
     pub camera: Option<CameraState>,
-    /// 本帧同步的光照与曝光配置。
     pub lighting: LightingConfig,
 }
 
-/// 单视口增量同步执行摘要（纯 CPU 无头可观测）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewportSyncReport {
-    /// 目标视口 ID。
     pub viewport_id: ViewportId,
-    /// 当前视口生效的 [`RenderStrategy`] 名称。
     pub strategy_name: String,
-    /// 当前视口生效策略声明的出口色彩空间契约。
     pub output_color_contract: OutputColorContract,
-    /// 本帧是否向宿主推送了增量实例快照。
     pub instances_pushed: bool,
-    /// 本帧是否向宿主推送了增量骨骼矩阵池。
     pub skin_pushed: bool,
-    /// 本帧是否增量同步了 R1 光照（方向光 CSM、点光与聚光）。
     pub lighting_pushed: bool,
-    /// 本帧是否增量同步了 R1 程序化天空盒配置。
     pub sky_pushed: bool,
-    /// 本帧是否增量同步了 R1 Bloom/Tonemap 后处理配置。
     pub bloom_pushed: bool,
-    /// 本帧是否增量同步了 R2 GTAO 环境光遮蔽配置。
     pub gtao_pushed: bool,
-    /// 本帧是否增量同步了 R2 指数高度雾配置。
     pub height_fog_pushed: bool,
-    /// 本帧是否增量同步了 R2 屏幕空间抗锯齿配置。
     pub anti_aliasing_pushed: bool,
-    /// 本帧是否增量同步了主相机 64 位 [`RenderLayerMask`]。
     pub camera_layer_mask_pushed: bool,
-    /// 本帧推送的可见实例数量（未推送时为 `0`）。
     pub pushed_instance_count: usize,
-    /// 本帧推送的骨骼矩阵数量（未推送时为 `0`）。
     pub pushed_skin_matrix_count: usize,
-    /// 本帧增量推送的点光源数量（未推送时为 `0`）。
     pub pushed_point_light_count: usize,
-    /// 本帧增量推送的聚光灯数量（未推送时为 `0`）。
     pub pushed_spot_light_count: usize,
 }
 
-/// 接入 `unbound-3d-host` 离屏视口的桥接配置骨架。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewportBridgeConfig {
-    /// 与 `unbound-ui` 视口节点绑定的唯一 ID。
     pub viewport_id: u64,
-    /// DevTools 显存统计标签。
     pub debug_label: String,
-    /// 默认渲染画质档位。
     pub quality_tier: RenderQualityTier,
-    /// 是否启用主光单向阴影贴图。
     pub shadows_enabled: bool,
-    /// HDR 离屏背景清屏颜色（线性 RGBA）。
     pub clear_color: [f32; 4],
 }
 
@@ -204,14 +138,12 @@ impl Default for ViewportBridgeConfig {
 }
 
 impl ViewportBridgeConfig {
-    /// 按给定配置应用画质、阴影与清屏参数到宿主控制器。
     fn apply_to_controller(&self, controller: &Viewport3DHostController) {
         controller.set_quality_tier(self.quality_tier);
         controller.set_shadows_enabled(self.shadows_enabled);
         controller.set_clear_color(self.clear_color);
     }
 
-    /// 根据配置创建使用独立资产池与默认 `DefaultPbrStrategy` 的线程安全 [`Viewport3DHostController`]。
     #[must_use]
     pub fn build_host_controller(&self) -> Viewport3DHostController {
         let controller = Viewport3DHostController::new(ViewportId::new(self.viewport_id))
@@ -220,7 +152,6 @@ impl ViewportBridgeConfig {
         controller
     }
 
-    /// 根据配置创建绑定至指定共享 [`SharedHostAssetPool`] 的 [`Viewport3DHostController`]。
     #[must_use]
     pub fn build_host_controller_with_shared_assets(
         &self,
@@ -236,7 +167,6 @@ impl ViewportBridgeConfig {
     }
 }
 
-/// 封装视口配置、共享资产池、按视口 `RenderStrategy` 与 [`Viewport3DHostController`] 的高层桥接对象。
 #[derive(Debug, Clone)]
 pub struct ViewportBridge {
     config: ViewportBridgeConfig,
@@ -271,7 +201,6 @@ fn lock_r2_state(
 }
 
 impl ViewportBridge {
-    /// 按给定配置初始化桥接控制器（默认挂载上游 `DefaultPbrStrategy`）。
     #[must_use]
     pub fn new(config: ViewportBridgeConfig) -> Self {
         let controller = config.build_host_controller();
@@ -284,7 +213,6 @@ impl ViewportBridge {
         }
     }
 
-    /// 按给定配置与跨视口共享 [`SharedHostAssetPool`] 初始化桥接控制器（默认挂载 `DefaultPbrStrategy`）。
     #[must_use]
     pub fn with_shared_assets(
         config: ViewportBridgeConfig,
@@ -300,7 +228,6 @@ impl ViewportBridge {
         }
     }
 
-    /// 启动或视口初始化时按视口挂载自定义 [`RenderStrategy`]。
     #[must_use]
     pub fn with_render_strategy<S: RenderStrategy>(
         config: ViewportBridgeConfig,
@@ -311,7 +238,6 @@ impl ViewportBridge {
         bridge
     }
 
-    /// 同时绑定共享 [`SharedHostAssetPool`] 与自定义 [`RenderStrategy`] 初始化视口桥接。
     #[must_use]
     pub fn with_shared_assets_and_strategy<S: RenderStrategy>(
         config: ViewportBridgeConfig,
@@ -323,13 +249,11 @@ impl ViewportBridge {
         bridge
     }
 
-    /// 基于当前视口的共享 [`SharedHostAssetPool`] 派生新的同进程多视口桥接（默认挂载 `DefaultPbrStrategy`）。
     #[must_use]
     pub fn spawn_shared_viewport(&self, config: ViewportBridgeConfig) -> Self {
         Self::with_shared_assets(config, self.controller.shared_assets().clone())
     }
 
-    /// 基于当前视口的共享 [`SharedHostAssetPool`] 派生新视口并立即挂载指定 [`RenderStrategy`]。
     #[must_use]
     pub fn spawn_shared_viewport_with_strategy<S: RenderStrategy>(
         &self,
@@ -343,84 +267,69 @@ impl ViewportBridge {
         )
     }
 
-    /// 返回桥接配置只读引用。
     #[must_use]
     pub const fn config(&self) -> &ViewportBridgeConfig {
         &self.config
     }
 
-    /// 返回当前视口的 [`ViewportId`]。
     #[must_use]
     pub const fn viewport_id(&self) -> ViewportId {
         self.controller.viewport_id()
     }
 
-    /// 返回底层 [`Viewport3DHostController`] 只读引用。
     #[must_use]
     pub const fn controller(&self) -> &Viewport3DHostController {
         &self.controller
     }
 
-    /// 返回当前视口绑定的跨视口共享 [`SharedHostAssetPool`] 只读引用。
     #[must_use]
     pub const fn shared_assets(&self) -> &SharedHostAssetPool {
         self.controller.shared_assets()
     }
 
-    /// 读取跨视口共享全局资产池运行时诊断快照。
     #[must_use]
     pub fn shared_asset_diagnostics(&self) -> SharedAssetDiagnostics {
         self.controller.shared_asset_diagnostics()
     }
 
-    /// 按视口动态替换为自定义 [`RenderStrategy`]（热切换时自动触发旧策略 `on_detach`）。
     pub fn set_render_strategy<S: RenderStrategy>(&self, strategy: S) {
         self.controller.set_render_strategy(strategy);
     }
 
-    /// 按视口动态替换为动态分发的 `Box<dyn RenderStrategy>`。
     pub fn set_boxed_render_strategy(&self, strategy: Box<dyn RenderStrategy>) {
         self.controller
             .set_render_strategy(BoxedRenderStrategy(strategy));
     }
 
-    /// 将当前视口渲染策略重置为上游默认 `DefaultPbrStrategy`。
     pub fn reset_default_render_strategy(&self) {
         self.controller.reset_default_render_strategy();
     }
 
-    /// 返回当前视口生效的 [`RenderStrategy`] 名称（默认 `default_pbr`）。
     #[must_use]
     pub fn active_strategy_name(&self) -> String {
         self.controller.active_strategy_name()
     }
 
-    /// 返回当前视口挂载策略声明的出口色彩空间契约（恒为 `OutputColorContract::SrgbEncodedUnorm8`）。
     #[must_use]
     pub fn output_color_contract(&self) -> OutputColorContract {
         self.controller.output_color_contract()
     }
 
-    /// 返回当前视口 `RenderStrategy` 替换修订号。
     #[must_use]
     pub fn strategy_revision(&self) -> u64 {
         self.controller.scene_snapshot().strategy_revision
     }
 
-    /// 返回最近一帧由当前视口 [`RenderStrategy`] 生成并通过校验的声明式构图计划。
     #[must_use]
     pub fn last_strategy_plan(&self) -> Option<StrategyFramePlan> {
         self.controller.last_strategy_plan()
     }
 
-    /// 读取当前视口 CPU 影子场景状态快照。
     #[must_use]
     pub fn scene_snapshot(&self) -> HostSceneSnapshot {
         self.controller.scene_snapshot()
     }
 
-    /// 根据 [`SceneRenderer::create_viewport_strategy`] 按视口挂载或重置 [`RenderStrategy`]，
-    /// 并返回生效后的策略名称。
     pub fn apply_renderer_strategy<S, R>(&self, renderer: &R) -> String
     where
         R: SceneRenderer<S>,
@@ -433,20 +342,17 @@ impl ViewportBridge {
         self.active_strategy_name()
     }
 
-    /// 构建可注册至 `unbound-ui` 的离屏渲染通道 [`Unbound3DViewportPass`]。
     #[must_use]
     pub fn build_pass(&self) -> Unbound3DViewportPass {
         self.controller.build_pass()
     }
 
-    /// 将单物体网格、相机与光照状态同步至宿主视口控制器（向后兼容路径）。
     pub fn sync_frame(&self, mesh: MeshData, camera: CameraState, lighting: LightingConfig) {
         self.controller.set_mesh(mesh);
         self.controller.set_camera(Some(camera));
         self.controller.set_lighting(lighting);
     }
 
-    /// 通过通用 [`SceneRenderer`] 同步一帧场景到宿主视口控制器（向后兼容单网格路径）。
     pub fn sync_renderer<S, R>(&self, renderer: &R, scene: &S)
     where
         R: SceneRenderer<S>,
@@ -458,10 +364,6 @@ impl ViewportBridge {
         );
     }
 
-    /// 按本视口独立增量游标同步 [`RetainedRenderWorld`] 与 [`SkinMatrixPalette`] 至宿主控制器。
-    ///
-    /// 多视口共享同一个 [`RetainedRenderWorld`] 时，每个视口独立追踪修订号，
-    /// 不会因为其他视口先行同步而遗漏本视口的增量实例、骨骼或 R1 光照/天空盒/后处理更新。
     pub fn sync_retained_incremental(
         &self,
         retained: &RetainedRenderWorld,
@@ -611,9 +513,6 @@ impl ViewportBridge {
         }
     }
 
-    /// 驱动 [`SceneRenderer`] 准备本帧，按本视口独立游标增量同步至宿主控制器，
-    /// 并将带策略、色彩契约与 R1 光照/天空盒/后处理元数据的 [`ViewportFrameCommit`] 路由提交给
-    /// [`SceneRenderer::submit_viewport_frame`]。
     pub fn sync_renderer_incremental<S, R>(
         &self,
         renderer: &mut R,
@@ -821,9 +720,6 @@ impl ViewportBridge {
         }
     }
 
-    /// 仅在 R1 修订号变化时，将 [`RetainedRenderWorld`] 中的 R1 光照/天空盒/Bloom 状态增量透传至当前视口桥接。
-    ///
-    /// 供 `render_extract_system` 逐帧调用；零变更帧直接返回 `false` 且不触发任何全量重建。
     pub fn sync_r1_from_retained(&self, retained: &RetainedRenderWorld) -> bool {
         let mut cursor = lock_cursor(&self.incremental_cursor);
         let lighting_rev = retained.lighting_revision();
@@ -870,21 +766,16 @@ impl ViewportBridge {
         true
     }
 
-    /// 读取当前视口已增量同步的 R1 光照、程序化天空盒与 Bloom 后处理快照。
     #[must_use]
     pub fn r1_state(&self) -> RetainedR1RenderState {
         lock_r1_state(&self.r1_state).clone()
     }
 
-    /// 清空当前视口缓存的 R1 光照、程序化天空盒与 Bloom 后处理同步状态（PIE 零残留复位）。
     pub fn clear_r1_state(&self) {
         let mut r1 = lock_r1_state(&self.r1_state);
         *r1 = RetainedR1RenderState::default();
     }
 
-    /// 仅在 R2 修订号变化时，将 [`RetainedRenderWorld`] 中的 R2 质感配置与 64 位层掩码增量透传至当前视口桥接。
-    ///
-    /// 供 `render_extract_system` 逐帧调用；零变更帧直接返回 `false` 且不触发任何全量重建。
     pub fn sync_r2_from_retained(&self, retained: &RetainedRenderWorld) -> bool {
         let mut cursor = lock_cursor(&self.incremental_cursor);
         let gtao_rev = retained.gtao_revision();
@@ -934,118 +825,96 @@ impl ViewportBridge {
         true
     }
 
-    /// 读取当前视口已增量同步的 R2 质感配置（GTAO/高度雾/抗锯齿）与 64 位主相机层掩码快照。
     #[must_use]
     pub fn r2_state(&self) -> RetainedR2RenderState {
         *lock_r2_state(&self.r2_state)
     }
 
-    /// 读取当前视口已同步的主相机 64 位 [`RenderLayerMask`]。
     #[must_use]
     pub fn camera_layer_mask(&self) -> RenderLayerMask {
         lock_r2_state(&self.r2_state).camera_layer_mask
     }
 
-    /// 清空当前视口缓存的 R2 质感配置与 64 位层掩码同步状态（PIE 零残留复位）。
     pub fn clear_r2_state(&self) {
         let mut r2 = lock_r2_state(&self.r2_state);
         *r2 = RetainedR2RenderState::default();
     }
 
-    /// 重置当前视口的增量同步游标（PIE 进入/退出零残留隔离）。
     pub fn reset_incremental_cursor(&self) {
         let mut cursor = lock_cursor(&self.incremental_cursor);
         *cursor = ViewportIncrementalCursor::default();
     }
 
-    /// 向多物体网格池注册或更新指定 [`MeshId`] 的静态或蒙皮网格。
     pub fn set_pool_mesh(&self, mesh_id: MeshId, mesh: MeshData) {
         self.controller.set_pool_mesh(mesh_id, mesh);
     }
 
-    /// 从多物体网格池移除指定 [`MeshId`] 的网格资产。
     pub fn remove_pool_mesh(&self, mesh_id: MeshId) -> bool {
         self.controller.remove_pool_mesh(mesh_id)
     }
 
-    /// 清空多物体网格池。
     pub fn clear_pool_meshes(&self) {
         self.controller.clear_pool_meshes();
     }
 
-    /// 提交或替换指定逻辑 ID 的 RGBA8 纹理至共享贴图池。
     pub fn upload_texture(&self, texture_id: u32, texture: TextureRgba8) {
         self.controller.upload_texture(texture_id, texture);
     }
 
-    /// 向共享材质 SSBO 池写入或更新指定 [`MaterialHandle`] 的通用字节块载荷。
     pub fn set_material_bytes(&self, handle: MaterialHandle, bytes: Vec<u8>) {
         self.controller.set_material_bytes(handle, bytes);
     }
 
-    /// 从共享材质 SSBO 池移除指定 [`MaterialHandle`]。
     pub fn remove_material(&self, handle: MaterialHandle) -> bool {
         self.controller.remove_material(handle)
     }
 
-    /// 清空共享材质 SSBO 池中的全部材质条目。
     pub fn clear_materials(&self) {
         self.controller.clear_materials();
     }
 
-    /// 提交多物体 / GPU 实例化场景实例列表至宿主控制器。
     pub fn set_instances(&self, instances: Vec<SceneInstance>) {
         self.controller.set_instances(instances);
     }
 
-    /// 清空多物体实例列表。
     pub fn clear_instances(&self) {
         self.controller.clear_instances();
     }
 
-    /// 提交本帧全局 SSBO 48B [`Mat3x4`] 骨骼矩阵池至宿主控制器。
     pub fn set_skin_matrices(&self, matrices: Vec<Mat3x4>) {
         self.controller.set_skin_matrices(matrices);
     }
 
-    /// 清空全局骨骼矩阵池。
     pub fn clear_skin_matrices(&self) {
         self.controller.clear_skin_matrices();
     }
 
-    /// 更新当前视口相机快照。
     pub fn set_camera(&self, camera: Option<CameraState>) {
         self.controller.set_camera(camera);
     }
 
-    /// 更新当前视口光照与环境配置。
     pub fn set_lighting(&self, lighting: LightingConfig) {
         self.controller.set_lighting(lighting);
     }
 
-    /// 开关世界地面参考网格叠加。
     pub fn set_ground_grid(&self, visible: bool, up_axis: UpAxis, elevation: f32) {
         self.controller.set_ground_grid(visible, up_axis, elevation);
     }
 
-    /// 开关模型 AABB 包围盒框线叠加。
     pub fn set_aabb_bounds(&self, visible: bool) {
         self.controller.set_aabb_bounds(visible);
     }
 
-    /// 读取宿主桥接运行时诊断快照（attach/detach/vram/strategy_swap_count）。
     #[must_use]
     pub fn diagnostics(&self) -> HostDiagnosticsSnapshot {
         self.controller.diagnostics()
     }
 
-    /// 读取最近一帧 Render Graph 导出的纯数据诊断快照。
     #[must_use]
     pub fn render_diagnostics(&self) -> RenderDiagnosticsSnapshot {
         self.controller.render_diagnostics()
     }
 
-    /// 读取剥离墙钟录制耗时（`cpu_record_time_us = 0`）的确定性诊断快照。
     #[must_use]
     pub fn deterministic_render_diagnostics(&self) -> RenderDiagnosticsSnapshot {
         self.controller.render_diagnostics().without_timings()

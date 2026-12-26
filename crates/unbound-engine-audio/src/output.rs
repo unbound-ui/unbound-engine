@@ -1,5 +1,3 @@
-//! 纯 CPU 多声部软件混音引擎（含 4 语义总线叠加、淡出/淡入无咔哒抢占与 `-1.0 dBFS` 主总线防削波）与兼容音频输出句柄。
-
 use std::fmt;
 
 use crate::bus::{AudioBus, MasterDynamicsConfig, MasterDynamicsProcessor};
@@ -7,19 +5,14 @@ use crate::command::DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ;
 use crate::dsp::{OnePoleLowPass, SoftLimiter};
 use crate::snapshot::AudioBusBlendedState;
 
-/// 同时叠加播放的最大声部上限，防止高频战斗事件引发过载或爆音。
 pub const MAX_CONCURRENT_VOICES: usize = 16;
 
-/// 默认淡出抢占时长（毫秒，消除被抢占声部硬截断咔哒声）。
 const STEAL_FADE_OUT_MS: f32 = 15.0;
 
-/// 触发抢占时新入队声部的微淡入时长（毫秒，消除反相满幅替换引起的阶跃跳变）。
 const STEAL_FADE_IN_MS: f32 = 4.0;
 
-/// 淡出尾音队列上限（允许连续抢占而不提前硬切断刚入队的淡出声部）。
 const MAX_FADING_VOICES: usize = MAX_CONCURRENT_VOICES * 2;
 
-/// 单个正在播放的音频声部。
 #[derive(Debug, Clone)]
 struct ActiveVoice {
     sequence_id: u64,
@@ -93,7 +86,6 @@ impl ActiveVoice {
     }
 }
 
-/// 纯软件多声部重采样混音器，负责声部并发控制、无咔哒交叉淡变抢占、线性重采样与 `-1.0 dBFS` 动态防削波。
 #[derive(Debug)]
 pub struct AudioMixEngine {
     device_sample_rate_hz: u32,
@@ -111,19 +103,16 @@ pub struct AudioMixEngine {
 }
 
 impl AudioMixEngine {
-    /// 按目标设备采样率构造混音器（使用默认 `-6 dBFS` 压缩器 + `-1.0 dBFS` 硬限幅配置）。
     #[must_use]
     pub fn new(device_sample_rate_hz: u32) -> Self {
         Self::with_dynamics(device_sample_rate_hz, MasterDynamicsConfig::default())
     }
 
-    /// 按目标设备采样率与自定义主总线动态配置构造混音器。
     #[must_use]
     pub fn with_dynamics(device_sample_rate_hz: u32, dynamics: MasterDynamicsConfig) -> Self {
         Self::with_max_voices(device_sample_rate_hz, MAX_CONCURRENT_VOICES, dynamics)
     }
 
-    /// 按目标设备采样率、自定义最大并发声部数与动态配置构造混音器。
     #[must_use]
     pub fn with_max_voices(
         device_sample_rate_hz: u32,
@@ -152,13 +141,11 @@ impl AudioMixEngine {
         }
     }
 
-    /// 返回混音器配置的最大并发活跃声部上限。
     #[must_use]
     pub const fn max_concurrent_voices(&self) -> usize {
         self.max_concurrent_voices
     }
 
-    /// 返回当前全部活跃声部的确定性 `(sequence_id, priority)` 顺序快照（供抢占淘汰顺序测试断言）。
     #[must_use]
     pub fn active_voice_sequences(&self) -> Vec<(u64, u8)> {
         self.active_voices
@@ -167,19 +154,16 @@ impl AudioMixEngine {
             .collect()
     }
 
-    /// 返回当前混音器目标设备采样率（Hz）。
     #[must_use]
     pub const fn device_sample_rate_hz(&self) -> u32 {
         self.device_sample_rate_hz
     }
 
-    /// 返回当前正在播放的活跃声部数量（不含已进入淡出尾音的被抢占声部）。
     #[must_use]
     pub fn active_voice_count(&self) -> usize {
         self.active_voices.len()
     }
 
-    /// Returns the number of active voices whose priority is at least `min_priority`.
     #[must_use]
     pub fn active_voices_with_priority_at_least(&self, min_priority: u8) -> usize {
         self.active_voices
@@ -188,25 +172,21 @@ impl AudioMixEngine {
             .count()
     }
 
-    /// 返回当前正在执行平滑淡出尾音的被抢占声部数量。
     #[must_use]
     pub fn fading_voice_count(&self) -> usize {
         self.fading_voices.len()
     }
 
-    /// 返回累计触发平滑淡出抢占的次数。
     #[must_use]
     pub const fn stolen_voice_count(&self) -> u64 {
         self.stolen_voices
     }
 
-    /// 返回自上次清场以来观测到的最大绝对采样峰值。
     #[must_use]
     pub const fn peak_abs_sample(&self) -> f32 {
         self.peak_abs_sample
     }
 
-    /// 返回当前生效的主总线硬限幅线性天花板。
     #[must_use]
     pub fn ceiling_linear(&self) -> f32 {
         self.dynamics
@@ -214,18 +194,15 @@ impl AudioMixEngine {
             .min(self.soft_limiter.ceiling())
     }
 
-    /// 返回当前挂载的主总线软限幅器。
     #[must_use]
     pub const fn soft_limiter(&self) -> SoftLimiter {
         self.soft_limiter
     }
 
-    /// 覆盖主总线软限幅器配置（天花板严格不超过 `1.0`）。
     pub fn set_soft_limiter(&mut self, limiter: SoftLimiter) {
         self.soft_limiter = limiter;
     }
 
-    /// 启用或关闭主总线单极点低通滤波器（`None` 表示旁路；畸形截止频率自动清洗且计入遥测）。
     pub fn set_master_lowpass_cutoff_hz(&mut self, cutoff_hz: Option<f32>) {
         match cutoff_hz {
             Some(hz) => {
@@ -246,13 +223,11 @@ impl AudioMixEngine {
         }
     }
 
-    /// 返回当前主总线低通滤波器的生效截止频率（旁路时返回 `None`）。
     #[must_use]
     pub fn master_lowpass_cutoff_hz(&self) -> Option<f32> {
         self.master_lowpass.map(|lpf| lpf.cutoff_hz())
     }
 
-    /// 将平滑后的总线快照低通截止频率应用到主混音低通滤波器。
     pub fn apply_bus_snapshot_state(&mut self, state: AudioBusBlendedState) {
         if state.lowpass_cutoff_hz < DEFAULT_UNOCCLUDED_LPF_CUTOFF_HZ - 1.0 {
             self.set_master_lowpass_cutoff_hz(Some(state.lowpass_cutoff_hz));
@@ -261,24 +236,20 @@ impl AudioMixEngine {
         }
     }
 
-    /// Returns the cumulative count of malformed input parameters or buffers sanitized.
     #[must_use]
     pub const fn sanitized_input_count(&self) -> u64 {
         self.sanitized_inputs
     }
 
-    /// Returns the cumulative count of non-finite PCM samples replaced with `0.0`.
     #[must_use]
     pub const fn sanitized_sample_count(&self) -> u64 {
         self.sanitized_samples
     }
 
-    /// 将一段单声道 PCM 波形推入活跃播放队列；超出上限时按优先级平滑淡出抢占最旧的低优先级声部。
     pub fn push_pcm(&mut self, samples: Vec<f32>, source_sample_rate_hz: u32, priority: u8) {
         self.push_pcm_with_fade(samples, source_sample_rate_hz, priority, STEAL_FADE_OUT_MS);
     }
 
-    /// 按语义总线优先级、默认总线音量与淡出时长推入单声道 PCM 波形（供 4 总线叠加防爆音验证）。
     pub fn push_pcm_on_bus(
         &mut self,
         bus: AudioBus,
@@ -360,7 +331,6 @@ impl AudioMixEngine {
             return;
         }
 
-        // 查找优先级最低且严格最早入队（sequence_id 最小）的声部；仅当新声部优先级不低于它时触发无咔哒交叉淡变抢占。
         if let Some((victim_idx, victim)) = self
             .active_voices
             .iter()
@@ -407,7 +377,6 @@ impl AudioMixEngine {
         }
     }
 
-    /// 立即清空所有活跃与淡出声部并重置主总线动态状态与峰值统计。
     pub fn stop_all(&mut self) {
         self.active_voices.clear();
         self.fading_voices.clear();
@@ -419,7 +388,6 @@ impl AudioMixEngine {
         self.peak_abs_sample = 0.0;
     }
 
-    /// 将所有活跃与淡出尾音声部混合并写入交错多声道浮点输出缓冲，经过压缩器与 `-1.0 dBFS` 硬限幅保护。
     pub fn fill_interleaved(&mut self, output: &mut [f32], channels: usize) {
         let ch = channels.max(1);
         if self.active_voices.is_empty() && self.fading_voices.is_empty() {
@@ -464,7 +432,6 @@ impl AudioMixEngine {
     }
 }
 
-/// 兼容旧版门面导出的音频输出句柄；新代码请优先使用 [`crate::AudioService`]。
 pub struct AudioOutputHandle {
     active: bool,
     device_sample_rate_hz: Option<u32>,
@@ -480,7 +447,6 @@ impl fmt::Debug for AudioOutputHandle {
 }
 
 impl AudioOutputHandle {
-    /// 创建空句柄（不打开任何系统音频设备）。
     #[must_use]
     pub const fn none() -> Self {
         Self {
@@ -489,25 +455,21 @@ impl AudioOutputHandle {
         }
     }
 
-    /// 兼容入口：新架构由 [`crate::AudioService`] 统一接管 `kira 0.12.x` 设备生命周期，此处安全返回无硬件空句柄。
     #[must_use]
     pub const fn try_open_default() -> Self {
         Self::none()
     }
 
-    /// 返回当前是否已挂载独立底层输出流。
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.active
     }
 
-    /// 返回已打开设备的实际输出采样率（Hz）；未打开设备时返回 `None`。
     #[must_use]
     pub const fn device_sample_rate_hz(&self) -> Option<u32> {
         self.device_sample_rate_hz
     }
 
-    /// 兼容推送接口（无硬件句柄下静默忽略）。
     pub fn push_pcm(&self, samples: Vec<f32>, source_sample_rate_hz: u32, priority: u8) {
         let _ = (samples, source_sample_rate_hz, priority);
     }
@@ -547,7 +509,6 @@ mod tests {
         }
         assert_eq!(engine.active_voice_count(), MAX_CONCURRENT_VOICES);
 
-        // 低优先级不得抢占，高优先级触发无咔哒淡出抢占。
         engine.push_pcm(vec![0.5; 2048], 44_100, 0);
         assert_eq!(engine.active_voice_count(), MAX_CONCURRENT_VOICES);
         assert_eq!(engine.stolen_voice_count(), 0);

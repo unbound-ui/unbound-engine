@@ -1,12 +1,3 @@
-//! 确定性编队目标槽位分配与可行走安全投影辅助。
-//!
-//! 面向百级单位编队行军场景，提供：
-//! - 确定性几何偏移生成（楔形 [`FormationPattern::Wedge`]、方阵 [`FormationPattern::Grid`]、
-//!   同心圆形 [`FormationPattern::Circle`]）；
-//! - 靠墙/障碍边界安全留白与连通分量感知的可行走点投影（零 `HashMap`/`HashSet`）；
-//! - 严格防重叠槽位分配与可复用零残留 [`FormationPlanner`]（实现 [`PieParticipant`]）；
-//! - 畸形输入（`NaN`/`±Inf`/负间距/零人数/零朝向/越界锚点）全零 panic 清洗。
-
 use std::collections::VecDeque;
 
 use unbound_engine_core::PieParticipant;
@@ -15,41 +6,25 @@ use unbound_engine_core::math::Vec2;
 use crate::flow_field::{FlowFieldGrid, GridCoord};
 use crate::region_graph::HierarchicalRegionGraph;
 
-/// 默认编队槽位间距（世界单位）。
 pub const DEFAULT_FORMATION_SPACING: f32 = 1.5;
 
-/// 默认障碍投影 BFS 最大搜索半径（单位：网格单元）。
 pub const DEFAULT_MAX_PROJECTION_RADIUS_CELLS: u32 = 24;
 
-/// 4 方向正交邻域偏移（固定顺序确保投影 BFS 确定性）。
 const CARDINAL_OFFSETS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 
-/// 编队几何阵型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormationPattern {
-    /// 楔形（V 字突击阵型），领队位于顶点，两翼对称向后展开。
     Wedge,
-    /// 方阵（行列对齐阵型）；当 `columns == 0` 时自动按 `ceil(sqrt(unit_count))` 计算列数。
-    Grid {
-        /// 每行列数（`0` 表示自动方阵）。
-        columns: u32,
-    },
-    /// 同心圆形阵型（中心 1 人，第 `r` 环均匀排布 `6 * r` 个槽位）。
+    Grid { columns: u32 },
     Circle,
 }
 
-/// 编队槽位分配配置。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FormationConfig {
-    /// 编队阵型。
     pub pattern: FormationPattern,
-    /// 相邻槽位期望间距（世界单位；非有限或 `<= 0.0` 时自动清洗为安全正值）。
     pub spacing: f32,
-    /// 单位碰撞半径（世界单位；非有限或 `< 0.0` 时自动清洗为 `0.0`）。
     pub unit_radius: f32,
-    /// 槽位落入障碍或越界时的最大局部投影搜索半径（网格单元数）。
     pub max_projection_radius_cells: u32,
-    /// 传入 [`HierarchicalRegionGraph`] 时，是否强制所有槽位位于与锚点相同的连通分量内。
     pub enforce_connectivity_to_anchor: bool,
 }
 
@@ -65,22 +40,15 @@ impl Default for FormationConfig {
     }
 }
 
-/// 单个编队目标槽位的分配结果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FormationSlot {
-    /// 槽位序号（`0..unit_count`）。
     pub slot_index: usize,
-    /// 未经障碍投影前的理想世界坐标。
     pub ideal_world_pos: Vec2,
-    /// 最终可行走、靠墙留白且与其他槽位无重叠的世界坐标。
     pub world_pos: Vec2,
-    /// `world_pos` 所在的可行走网格坐标。
     pub grid_coord: GridCoord,
-    /// 是否因障碍、越界、墙边留白或重叠而发生过位置投影/重定位。
     pub projected: bool,
 }
 
-/// 清洗朝向向量；非有限或近零向量回退为 `+Y`（北方）。
 #[must_use]
 fn sanitize_facing(facing: Vec2) -> Vec2 {
     if !facing.is_finite() {
@@ -95,7 +63,6 @@ fn sanitize_facing(facing: Vec2) -> Vec2 {
     if dir.is_finite() { dir } else { Vec2::Y }
 }
 
-/// 清洗单位半径；非有限或负值归零。
 #[must_use]
 fn sanitize_unit_radius(unit_radius: f32) -> f32 {
     if unit_radius.is_finite() && unit_radius > 0.0 {
@@ -105,7 +72,6 @@ fn sanitize_unit_radius(unit_radius: f32) -> f32 {
     }
 }
 
-/// 清洗槽位间距；非有限或非正值回退为默认间距，并保证不小于 `min_floor`。
 #[must_use]
 fn sanitize_spacing(spacing: f32, min_floor: f32) -> f32 {
     let base = if spacing.is_finite() && spacing > 0.0 {
@@ -121,7 +87,6 @@ fn sanitize_spacing(spacing: f32, min_floor: f32) -> f32 {
     base.max(floor)
 }
 
-/// 清洗锚点世界坐标；非有限时回退为网格几何中心。
 #[must_use]
 fn sanitize_anchor(grid: &FlowFieldGrid, anchor: Vec2) -> Vec2 {
     if anchor.is_finite() {
@@ -135,7 +100,6 @@ fn sanitize_anchor(grid: &FlowFieldGrid, anchor: Vec2) -> Vec2 {
     }
 }
 
-/// 生成相对锚点 `(0, 0)` 的确定性编队几何偏移列表（零 panic 清洗畸形输入）。
 #[must_use]
 pub fn generate_formation_offsets(
     pattern: FormationPattern,
@@ -148,14 +112,12 @@ pub fn generate_formation_offsets(
     }
     let safe_spacing = sanitize_spacing(spacing, 0.05);
     let forward = sanitize_facing(facing);
-    // 2D 右手法则：朝向 `forward` 顺时针旋转 90° 为右向量 `(forward.y, -forward.x)`。
     let right = Vec2::new(forward.y, -forward.x);
 
     let mut offsets = Vec::with_capacity(unit_count);
     match pattern {
         FormationPattern::Wedge => {
             offsets.push(Vec2::ZERO);
-            // 沿 ±45° 两翼向后展开，步长系数 0.75 使相邻槽位欧氏距离 >= 1.06 * spacing。
             let wing_step = safe_spacing * 0.75;
             for i in 1..unit_count {
                 let rank = ((i - 1) / 2 + 1) as f32;
@@ -218,7 +180,6 @@ pub fn generate_formation_offsets(
     offsets
 }
 
-/// 将任意世界坐标钳制到网格合法边界内对应的最近网格单元。
 #[must_use]
 fn clamp_world_to_grid_coord(grid: &FlowFieldGrid, world_pos: Vec2) -> GridCoord {
     let rel = (world_pos - grid.origin()) / grid.cell_size();
@@ -241,9 +202,6 @@ fn clamp_world_to_grid_coord(grid: &FlowFieldGrid, world_pos: Vec2) -> GridCoord
     GridCoord::new(gx, gy)
 }
 
-/// 对可行走单元格内的候选世界点执行靠墙/越界安全留白钳制。
-///
-/// 若某方向邻格为障碍物或网格边界，则将点向单元格内侧缩进 `wall_margin`，避免单位贴墙穿模。
 #[must_use]
 fn clamp_point_with_wall_margin(
     grid: &FlowFieldGrid,
@@ -299,14 +257,12 @@ fn clamp_point_with_wall_margin(
     Vec2::new(cx, cy)
 }
 
-/// 进入 PIE 前保存的编队规划器快照。
 #[derive(Debug, Clone)]
 struct FormationPlannerSnapshot {
     last_slots: Vec<FormationSlot>,
     allocation_count: u64,
 }
 
-/// 确定性编队槽位分配器（复用内部 BFS 缓冲，支持 [`PieParticipant`] 零残留复位）。
 #[derive(Debug, Clone, Default)]
 pub struct FormationPlanner {
     bfs_queue: VecDeque<(GridCoord, u32)>,
@@ -320,27 +276,21 @@ pub struct FormationPlanner {
 }
 
 impl FormationPlanner {
-    /// 创建空的编队槽位分配器。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 返回最近一次分配得到的编队槽位切片。
     #[must_use]
     pub fn last_slots(&self) -> &[FormationSlot] {
         &self.last_slots
     }
 
-    /// 返回累计执行编队分配的次数。
     #[must_use]
     pub const fn allocation_count(&self) -> u64 {
         self.allocation_count
     }
 
-    /// 为 `unit_count` 个单位分配可行走、靠墙留白、无重叠且（可选）与锚点连通的编队目标槽位。
-    ///
-    /// 对 `NaN`/`±Inf`/负间距/零人数/越界锚点等畸形输入执行全零 panic 清洗。
     pub fn allocate_slots(
         &mut self,
         grid: &FlowFieldGrid,
@@ -380,7 +330,6 @@ impl FormationPlanner {
         let wall_margin = safe_radius.min(grid.cell_size() * 0.45);
         let single_slot_per_cell = min_sep >= grid.cell_size() * 0.5;
 
-        // 1. 解析锚点所在的可行走基准格及连通分量。
         let start_anchor_coord = clamp_world_to_grid_coord(grid, safe_anchor);
         let Some(resolved_anchor_coord) = self.find_nearest_walkable_cell(grid, start_anchor_coord)
         else {
@@ -392,7 +341,6 @@ impl FormationPlanner {
             None
         };
 
-        // 2. 生成理想几何偏移并逐一安全投影与防重叠落位。
         let offsets =
             generate_formation_offsets(config.pattern, unit_count, safe_spacing, safe_facing);
         let search_radius = config.max_projection_radius_cells.max(1);
@@ -406,7 +354,6 @@ impl FormationPlanner {
                 safe_anchor
             };
 
-            // 快速路径：理想位置落在合法可行走格、连通分量匹配且无重叠。
             if let Some(coord) = grid.world_to_grid(ideal_world_pos)
                 && grid.is_walkable(coord)
                 && component_matches(region_graph, coord, required_component)
@@ -429,7 +376,6 @@ impl FormationPlanner {
                 }
             }
 
-            // 局部投影 BFS：优先从理想位置对应的钳制格向外搜索；若未找到再从锚点连通域兜底搜索。
             let seed = clamp_world_to_grid_coord(grid, ideal_world_pos);
             let found = self
                 .find_free_slot_bfs(
@@ -681,7 +627,6 @@ fn canonical_f32_bits(v: f32) -> u32 {
     }
 }
 
-/// 便捷函数：一次性分配可行走且无重叠的编队目标槽位。
 #[must_use]
 pub fn allocate_formation_slots(
     grid: &FlowFieldGrid,
@@ -697,9 +642,6 @@ pub fn allocate_formation_slots(
         .to_vec()
 }
 
-/// 将单位位置与编队槽位做确定性一对一最近邻分配（零 `HashMap`/`HashSet`，非有限坐标安全返回 `None`）。
-///
-/// 返回与 `unit_positions` 等长的向量，`Some(slot_idx)` 表示分配给该单位的槽位索引。
 #[must_use]
 pub fn assign_units_to_slots_deterministic(
     unit_positions: &[Vec2],
@@ -753,7 +695,6 @@ mod tests {
             return;
         };
 
-        // 零人数安全返回空列表。
         let empty = allocate_formation_slots(
             &grid,
             None,
@@ -764,7 +705,6 @@ mod tests {
         );
         assert!(empty.is_empty());
 
-        // NaN / ±Inf / 负间距 / 负半径 / 零朝向 全零 panic 清洗。
         let malformed_cfg = FormationConfig {
             pattern: FormationPattern::Wedge,
             spacing: f32::NAN,
@@ -786,7 +726,6 @@ mod tests {
             assert!(grid.is_walkable(slot.grid_coord));
         }
 
-        // 负间距同样清洗为正间距。
         let neg_offsets =
             generate_formation_offsets(FormationPattern::Circle, 8, -5.0, Vec2::new(f32::NAN, 0.0));
         assert_eq!(neg_offsets.len(), 8);

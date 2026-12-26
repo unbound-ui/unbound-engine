@@ -1,7 +1,3 @@
-//! End-to-end CLI integration tests for workspace invariant checks in `doctor`
-//! (`glam` single-version lock & zero-gameplay-coupling boundary) and `replay-diff`
-//! deterministic divergence localization.
-
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -56,7 +52,6 @@ fn replay_diff_identical_binary_replays_and_hash_logs_exit_ok_deterministically(
     let replay_a = build_layered_replay(0xabcd_1234, cp_30, cp_60, final_90);
     let replay_b = build_layered_replay(0xabcd_1234, cp_30, cp_60, final_90);
 
-    // Reusable library API should report an exact match.
     let lib_report = diff_replay_files(&replay_a, &replay_b);
     assert!(lib_report.is_match());
     assert_eq!(lib_report.exit_code, EXIT_OK);
@@ -122,7 +117,6 @@ fn replay_diff_identical_binary_replays_and_hash_logs_exit_ok_deterministically(
         3
     );
 
-    // Key-value hash log vs JSONL hash log representing the same timeline must also match.
     let kv_log = [
         "# canonical deterministic hash log",
         &format_hash_log_line(30, &cp_30),
@@ -183,7 +177,6 @@ fn replay_diff_identical_binary_replays_and_hash_logs_exit_ok_deterministically(
         "hash_log"
     );
 
-    // Cross-format comparison: binary `.replay` vs text hash log must also succeed cleanly.
     let cross_out = Command::new(hub_bin())
         .args(["replay-diff", &str_a, &kv_path.to_string_lossy(), "--json"])
         .output()
@@ -308,7 +301,6 @@ fn replay_diff_pinpoints_first_divergent_tick_and_layered_world_hash_diff() {
         vec!["ecs", "input", "rng_clock", "animation"]
     );
 
-    // Missing tick in candidate hash log must be classified as `missing_tick_in_actual`.
     let full_log = [
         format_hash_log_line(30, &cp_30),
         format_hash_log_line(60, &cp_60_expected),
@@ -364,7 +356,6 @@ fn replay_diff_handles_missing_and_corrupt_inputs_with_semantic_exit_codes() {
     fs::write(&valid_path, valid_replay.to_bytes()).expect("write valid replay");
     let valid_str = valid_path.to_string_lossy().into_owned();
 
-    // 1. Missing file -> EXIT_IO (3).
     let missing_path = dir.path().join("does_not_exist.replay");
     let out_missing = Command::new(hub_bin())
         .args(["replay-diff", &valid_str, &missing_path.to_string_lossy()])
@@ -372,7 +363,6 @@ fn replay_diff_handles_missing_and_corrupt_inputs_with_semantic_exit_codes() {
         .expect("spawn replay-diff with missing file");
     assert_eq!(out_missing.status.code(), Some(i32::from(EXIT_IO)));
 
-    // 2. Corrupt/truncated binary `.replay` -> EXIT_REPLAY_FAILED (7).
     let corrupt_replay = dir.path().join("corrupt.replay");
     fs::write(&corrupt_replay, b"UBRPLY01_corrupted_payload").expect("write corrupt replay");
     let out_corrupt = Command::new(hub_bin())
@@ -384,7 +374,6 @@ fn replay_diff_handles_missing_and_corrupt_inputs_with_semantic_exit_codes() {
         Some(i32::from(EXIT_REPLAY_FAILED))
     );
 
-    // 3. Malformed hash log (non-monotonic ticks) -> EXIT_REPLAY_FAILED (7).
     let bad_log = dir.path().join("non_monotonic.log");
     fs::write(
         &bad_log,
@@ -404,7 +393,6 @@ fn replay_diff_handles_missing_and_corrupt_inputs_with_semantic_exit_codes() {
         Some(i32::from(EXIT_REPLAY_FAILED))
     );
 
-    // 4. Empty hash log -> EXIT_REPLAY_FAILED (7).
     let empty_log = dir.path().join("empty.log");
     fs::write(&empty_log, "# only comments\n\n").expect("write empty log");
     let out_empty = Command::new(hub_bin())
@@ -413,7 +401,6 @@ fn replay_diff_handles_missing_and_corrupt_inputs_with_semantic_exit_codes() {
         .expect("spawn replay-diff with empty hash log");
     assert_eq!(out_empty.status.code(), Some(i32::from(EXIT_REPLAY_FAILED)));
 
-    // 5. Missing CLI argument -> EXIT_INVALID_ARGS (2).
     let out_args = Command::new(hub_bin())
         .args(["replay-diff", &valid_str])
         .output()
@@ -427,7 +414,6 @@ fn doctor_validates_glam_single_version_and_zero_gameplay_coupling_invariants() 
     let root = dir.path();
     create_healthy_workspace(root);
 
-    // Populate realistic Cargo.toml, member manifests, Cargo.lock, and clean engine src.
     fs::create_dir_all(root.join("crates/unbound-engine-core/src")).expect("mkdir core src");
     fs::create_dir_all(root.join("crates/unbound-engine-physics/src")).expect("mkdir physics src");
     fs::write(
@@ -451,7 +437,6 @@ fn doctor_validates_glam_single_version_and_zero_gameplay_coupling_invariants() 
     )
     .expect("write clean core lib.rs");
 
-    // Lockfile with single glam 0.33.12 for engine crates + private transitive glam 0.29.3 for 3p crate.
     let healthy_lock = r#"version = 4
 
 [[package]]
@@ -485,7 +470,6 @@ dependencies = [
 "#;
     fs::write(root.join("Cargo.lock"), healthy_lock).expect("write healthy Cargo.lock");
 
-    // Examples are allowed to contain vertical-slice gameplay structs without triggering violations.
     let allowed_example_symbol = concat!("Swarm", "Unit");
     fs::write(
         root.join("crates/unbound-engine/examples/swarm_slice.rs"),
@@ -528,10 +512,6 @@ dependencies = [
         .collect();
     assert_eq!(lock_versions, vec!["0.33.12"]);
 
-    // Inject three invariant violations simultaneously:
-    // 1. Conflicting `glam` versions in Cargo.lock (0.33.12 vs 0.34.0)
-    // 2. Direct non-workspace `glam` override in member Cargo.toml
-    // 3. Forbidden gameplay symbol leaked into engine crate `src/` + forbidden gameplay crate dep.
     let conflicted_lock = r#"version = 4
 
 [[package]]
@@ -624,7 +604,6 @@ dependencies = [
         );
     }
 
-    // Verify real repository root passes both new invariants cleanly.
     let real_repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let real_out = Command::new(hub_bin())
         .args(["doctor", &real_repo_root.to_string_lossy(), "--json"])

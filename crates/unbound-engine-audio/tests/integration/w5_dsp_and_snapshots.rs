@@ -1,10 +1,3 @@
-//! Wave-5 纯 CPU 无头集成测试：
-//! - 64+ 满载并发声部软限幅防削波与零 NaN/±Inf 断言；
-//! - `SoftLimiter` + `OnePoleLowPass` 确定性 DSP 链验证；
-//! - 多总线快照平滑交叉淡入淡出、优先级覆盖与双跑逐比特一致；
-//! - 畸形参数（负采样率 / NaN 截止频率 / 负过渡时间）零 panic 清洗；
-//! - PIE 退出零残留清场与初始状态/快照哈希精确还原。
-
 use std::f32::consts::TAU;
 
 use unbound_engine_audio::{
@@ -178,7 +171,6 @@ fn run_snapshot_schedule_pass() -> Vec<SnapshotTraceStep> {
     assert!(service.activate_bus_snapshot("gameplay", 0.0));
     assert_eq!(service.active_bus_snapshot_name(), Some("gameplay"));
 
-    // 启动向 underwater (priority 5) 的平滑过渡（0.25s = 15 ticks at 60Hz）。
     assert!(service.activate_bus_snapshot("underwater", 0.25));
     assert_eq!(service.active_bus_snapshot_name(), Some("underwater"));
     assert!(service.is_bus_snapshot_transitioning());
@@ -186,7 +178,6 @@ fn run_snapshot_schedule_pass() -> Vec<SnapshotTraceStep> {
     let mut trace = Vec::new();
     for tick in 1..=50_u64 {
         if tick == 10 {
-            // 中途激活更高优先级 pause_menu (priority 10)，应抢占主导并启动新平滑过渡。
             let _ = service
                 .consume_command_event(AudioCommandEvent {
                     sim_tick: tick,
@@ -199,11 +190,9 @@ fn run_snapshot_schedule_pass() -> Vec<SnapshotTraceStep> {
                 .expect("activate pause_menu command should succeed");
             assert_eq!(service.active_bus_snapshot_name(), Some("pause_menu"));
         } else if tick == 15 {
-            // 激活更低优先级 ambient_cave (priority 2)，不得覆盖 pause_menu (priority 10)。
             assert!(service.activate_bus_snapshot("ambient_cave", 0.1));
             assert_eq!(service.active_bus_snapshot_name(), Some("pause_menu"));
         } else if tick == 28 {
-            // pause_menu 已稳态静音 WorldSfx，此时播放 WorldSfx 应被静音拦截，Ui 正常播放。
             let muted_world = service
                 .play(
                     AudioPlayRequest::procedural(
@@ -233,7 +222,6 @@ fn run_snapshot_schedule_pass() -> Vec<SnapshotTraceStep> {
                 "active snapshot LPF cutoff should propagate to playback handle"
             );
 
-            // 停用 pause_menu，应自动平滑回退到次高优先级 underwater (priority 5)。
             let _ = service
                 .consume_command_event(AudioCommandEvent {
                     sim_tick: tick,
@@ -262,7 +250,6 @@ fn run_snapshot_schedule_pass() -> Vec<SnapshotTraceStep> {
         });
     }
 
-    // 第 50 刻应已收敛至 underwater 稳态。
     assert!(!service.is_bus_snapshot_transitioning());
     let final_bgm = service.bus_snapshot_state(AudioBus::BgmAmbience);
     assert!((final_bgm.gain - 0.45).abs() < 1e-4);
@@ -282,7 +269,6 @@ fn w5_multi_snapshot_smooth_blending_priority_override_and_bit_exact_determinism
         "dual-run multi-snapshot transitions and priority switches must be bit-identical"
     );
 
-    // 验证初始向 underwater 过渡期间 BGM 增益与 LPF 单调平滑下降。
     let g1 = f32::from_bits(trace_a[0].bgm_gain_bits);
     let g5 = f32::from_bits(trace_a[4].bgm_gain_bits);
     let g9 = f32::from_bits(trace_a[8].bgm_gain_bits);
@@ -301,7 +287,6 @@ fn w5_multi_snapshot_smooth_blending_priority_override_and_bit_exact_determinism
 
 #[test]
 fn w5_malformed_dsp_and_snapshot_params_sanitized_without_panic() {
-    // 1. 畸形采样率（负值 / 0 / -Inf）与 NaN/Inf/负截止频率：零 panic 清洗。
     let mut lpf_neg_sr = OnePoleLowPass::new(f32::NAN, -48_000.0);
     assert_eq!(lpf_neg_sr.sample_rate_hz(), DEFAULT_DSP_SAMPLE_RATE_HZ);
     assert!(
@@ -318,7 +303,6 @@ fn w5_malformed_dsp_and_snapshot_params_sanitized_without_panic() {
     assert_eq!(lpf_zero_sr.sample_rate_hz(), DEFAULT_DSP_SAMPLE_RATE_HZ);
     assert!(lpf_zero_sr.process_sample(0.5).is_finite());
 
-    // 2. 畸形软限幅参数：零 panic 清洗并严格输出在 [-1.0, 1.0]。
     let limiter = SoftLimiter::new(f32::NAN, -2.0).with_drive(f32::INFINITY);
     assert!(limiter.ceiling() > 0.0 && limiter.ceiling() <= 1.0);
     for input in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30, -1e30] {
@@ -326,7 +310,6 @@ fn w5_malformed_dsp_and_snapshot_params_sanitized_without_panic() {
         assert!(out.is_finite() && (-1.0..=1.0).contains(&out));
     }
 
-    // 3. 畸形快照参数与负过渡时间 / NaN 过渡时间：零 panic 清洗并计入遥测。
     let mut service = AudioService::headless();
     assert!(!service.register_bus_snapshot(AudioBusSnapshot::new("   ", 1)));
 
@@ -361,7 +344,6 @@ fn w5_malformed_dsp_and_snapshot_params_sanitized_without_panic() {
 fn w5_pie_exit_clears_snapshot_transitions_and_restores_exact_hashes() {
     let mut service = AudioService::headless();
 
-    // 编辑态基线：注册一个初始快照并记录进入 PIE 前的精确哈希。
     let editor_base = AudioBusSnapshot::new("editor_default", 0).with_bus_params(
         AudioBus::BgmAmbience,
         0.85,
@@ -375,7 +357,6 @@ fn w5_pie_exit_clears_snapshot_transitions_and_restores_exact_hashes() {
     let pre_pie_snapshot_hash = service.snapshot_state_hash();
     let pie_snapshot = service.capture_pie_snapshot();
 
-    // 进入 PIE：注册运行时快照、触发中途平滑过渡并播放多总线声部。
     let pie_combat = AudioBusSnapshot::new("pie_combat", 8)
         .with_bus_params(AudioBus::BgmAmbience, 0.35, false, 1_500.0)
         .with_bus_params(AudioBus::WorldSfx, 0.9, false, 12_000.0);
@@ -396,7 +377,6 @@ fn w5_pie_exit_clears_snapshot_transitions_and_restores_exact_hashes() {
     assert_ne!(service.state_hash(), pre_pie_state_hash);
     assert_ne!(service.snapshot_state_hash(), pre_pie_snapshot_hash);
 
-    // 退出 PIE：无损还原编辑态快照，彻底清除过渡态并精准还原哈希。
     service.restore_pie_snapshot(&pie_snapshot);
 
     assert!(service.is_pie_clean());

@@ -1,19 +1,3 @@
-//! Deterministic asset dependency graph and reverse invalidation index.
-//!
-//! Pure CPU, headless, and 100% deterministic (`BTreeMap` / `BTreeSet` only; no `HashMap`,
-//! `HashSet`, or wall-clock time):
-//! - Edge semantics: `add_dependency(dependent, dependency)` records that `dependent` depends on
-//!   `dependency` (for example, a scene depends on a prefab, or a parent prefab depends on a child
-//!   prefab).
-//! - When `dependency` changes, the reverse invalidation index computes all transitively affected
-//!   dependents in deterministic topological order (lower-level dependencies before higher-level
-//!   dependents) with diamond dependency deduplication.
-//! - Built-in deterministic three-color iterative DFS provides `O(V + E)` cycle detection and
-//!   returns the closed cycle chain on error.
-//! - Supports minimal reverse impact closure (`impact_closure`), minimal forward topological load
-//!   ordering (`topological_load_order`), and unreachable orphan asset discovery
-//!   (`find_orphan_assets`).
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -28,67 +12,47 @@ const COLOR_UNVISITED: u8 = 0;
 const COLOR_VISITING: u8 = 1;
 const COLOR_VISITED: u8 = 2;
 
-/// Deterministic reverse impact analysis closure for a set of changed assets.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ImpactClosure {
-    /// Changed root assets present in the graph, deduplicated and sorted ascending by [`AssetUid`].
     pub direct_roots: Vec<AssetUid>,
-    /// Downstream assets transitively affected via reverse dependency edges (excluding
-    /// `direct_roots`), ordered topologically (dependencies before dependents).
     pub transitive_dependents: Vec<AssetUid>,
-    /// Minimal closed reverse impact set (`direct_roots` ∪ `transitive_dependents`), ordered
-    /// topologically (dependencies before dependents).
     pub ordered_closure: Vec<AssetUid>,
 }
 
 impl ImpactClosure {
-    /// Returns the total number of assets in the minimal impact closure.
     #[must_use]
     pub fn len(&self) -> usize {
         self.ordered_closure.len()
     }
 
-    /// Returns `true` when no registered assets are impacted.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ordered_closure.is_empty()
     }
 
-    /// Returns `true` if `uid` belongs to this impact closure.
     #[must_use]
     pub fn contains(&self, uid: AssetUid) -> bool {
         self.ordered_closure.contains(&uid)
     }
 }
 
-/// Deterministic asset dependency graph with reverse invalidation index.
-///
-/// Backed exclusively by `BTreeMap` and `BTreeSet` so traversal and topological outputs are
-/// identical regardless of edge insertion order.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct AssetDependencyGraph {
     nodes: BTreeSet<AssetUid>,
-    /// Forward dependency adjacency: `dependent -> {dependencies}`.
     forward: BTreeMap<AssetUid, BTreeSet<AssetUid>>,
-    /// Reverse invalidation index: `dependency -> {dependents}`.
     reverse: BTreeMap<AssetUid, BTreeSet<AssetUid>>,
 }
 
 impl AssetDependencyGraph {
-    /// Creates an empty dependency graph.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Registers an asset node (including isolated nodes with no edges).
     pub fn register_node(&mut self, uid: AssetUid) {
         self.nodes.insert(uid);
     }
 
-    /// Registers a directed dependency edge: `dependent` depends on `dependency`.
-    ///
-    /// Returns `true` if the edge was newly inserted, or `false` if it already existed.
     pub fn add_dependency(&mut self, dependent: AssetUid, dependency: AssetUid) -> bool {
         self.nodes.insert(dependent);
         self.nodes.insert(dependency);
@@ -104,9 +68,6 @@ impl AssetDependencyGraph {
         inserted
     }
 
-    /// Removes a previously registered dependency edge.
-    ///
-    /// Returns `true` if the edge existed and was removed. Both endpoint nodes remain registered.
     pub fn remove_dependency(&mut self, dependent: AssetUid, dependency: AssetUid) -> bool {
         let mut removed = false;
         if let Some(deps) = self.forward.get_mut(&dependent) {
@@ -124,7 +85,6 @@ impl AssetDependencyGraph {
         removed
     }
 
-    /// Removes a node along with all incident forward and reverse edges.
     pub fn remove_node(&mut self, uid: AssetUid) -> bool {
         if !self.nodes.remove(&uid) {
             return false;
@@ -152,38 +112,32 @@ impl AssetDependencyGraph {
         true
     }
 
-    /// Clears all nodes and dependency edges from the graph.
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.forward.clear();
         self.reverse.clear();
     }
 
-    /// Returns `true` if `uid` is registered in the graph.
     #[must_use]
     pub fn contains_node(&self, uid: AssetUid) -> bool {
         self.nodes.contains(&uid)
     }
 
-    /// Returns all registered asset nodes in ascending [`AssetUid`] order.
     #[must_use]
     pub fn all_nodes(&self) -> Vec<AssetUid> {
         self.nodes.iter().copied().collect()
     }
 
-    /// Returns the total number of registered asset nodes.
     #[must_use]
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    /// Returns the total number of registered dependency edges.
     #[must_use]
     pub fn edge_count(&self) -> usize {
         self.forward.values().map(BTreeSet::len).sum()
     }
 
-    /// Returns the direct dependencies of `uid` in ascending `AssetUid` order.
     #[must_use]
     pub fn dependencies_of(&self, uid: AssetUid) -> Vec<AssetUid> {
         self.forward
@@ -192,7 +146,6 @@ impl AssetDependencyGraph {
             .unwrap_or_default()
     }
 
-    /// Returns the direct dependents of `uid` in ascending `AssetUid` order.
     #[must_use]
     pub fn dependents_of(&self, uid: AssetUid) -> Vec<AssetUid> {
         self.reverse
@@ -201,16 +154,11 @@ impl AssetDependencyGraph {
             .unwrap_or_default()
     }
 
-    /// Runs deterministic `O(V + E)` three-color DFS cycle detection.
-    ///
-    /// If a cycle exists, returns the closed [`AssetUid`] chain (with matching first and last
-    /// elements, e.g. `[A, B, A]`); otherwise returns `None`.
     #[must_use]
     pub fn detect_cycle(&self) -> Option<Vec<AssetUid>> {
         self.detect_cycle_in_subset(&self.nodes)
     }
 
-    /// Validates that the graph is acyclic, returning [`AssetError::DependencyCycle`] if not.
     pub fn validate_acyclic(&self) -> Result<(), AssetError> {
         if let Some(chain) = self.detect_cycle() {
             return Err(AssetError::DependencyCycle { chain });
@@ -218,18 +166,10 @@ impl AssetDependencyGraph {
         Ok(())
     }
 
-    /// Computes a deterministic topological order of all nodes (dependencies before dependents).
-    ///
-    /// Returns [`AssetError::DependencyCycle`] if the graph contains a cycle.
     pub fn topological_order(&self) -> Result<Vec<AssetUid>, AssetError> {
         self.topological_sort_subset(&self.nodes)
     }
 
-    /// Computes the minimal deterministic reverse impact closure for `changed` assets.
-    ///
-    /// - Unknown [`AssetUid`]s not registered in the graph are ignored without panicking.
-    /// - Duplicate inputs and diamond dependency paths are deduplicated deterministically.
-    /// - Returns [`AssetError::DependencyCycle`] if the impacted closure contains a cycle.
     pub fn impact_closure(&self, changed: &[AssetUid]) -> Result<ImpactClosure, AssetError> {
         let mut direct_roots_set = BTreeSet::new();
         for &uid in changed {
@@ -267,12 +207,6 @@ impl AssetDependencyGraph {
         })
     }
 
-    /// Computes a deterministic forward topological load order for `targets` and all of their
-    /// transitive dependencies (dependencies before dependents).
-    ///
-    /// - Only nodes reachable forward from `targets` are included (minimal required load closure).
-    /// - Unknown [`AssetUid`]s not registered in the graph are ignored without panicking.
-    /// - Returns [`AssetError::DependencyCycle`] if the required forward closure contains a cycle.
     pub fn topological_load_order(
         &self,
         targets: &[AssetUid],
@@ -301,12 +235,6 @@ impl AssetDependencyGraph {
         self.topological_sort_subset(&required)
     }
 
-    /// Finds all registered assets unreachable via forward dependency traversal from `entry_points`.
-    ///
-    /// - Returned [`AssetUid`]s are sorted in strict ascending order.
-    /// - Safely terminates in `O(V + E)` even when the graph contains cycles (including cyclic
-    ///   orphan islands).
-    /// - Unknown [`AssetUid`]s in `entry_points` are ignored without panicking.
     #[must_use]
     pub fn find_orphan_assets(&self, entry_points: &[AssetUid]) -> Vec<AssetUid> {
         let mut reachable = BTreeSet::new();
@@ -330,21 +258,10 @@ impl AssetDependencyGraph {
         self.nodes.difference(&reachable).copied().collect()
     }
 
-    /// Computes all transitively affected downstream dependents when `changed` is modified.
-    ///
-    /// - Excludes `changed` itself unless a cycle involving `changed` is detected (which returns
-    ///   [`AssetError::DependencyCycle`]).
-    /// - Guarantees topological order: if `X` depends on `Y`, `Y` always precedes `X`.
-    /// - Deduplicates diamond dependencies and multi-path references deterministically.
     pub fn affected_dependents(&self, changed: AssetUid) -> Result<Vec<AssetUid>, AssetError> {
         self.affected_dependents_batch(&[changed])
     }
 
-    /// Computes all transitively affected downstream dependents for a batch of changed assets.
-    ///
-    /// Returns every node reachable by at least one reverse edge from `changed`, deduplicated and
-    /// ordered topologically (dependencies before dependents). Returns
-    /// [`AssetError::DependencyCycle`] if the affected closure contains a cycle.
     pub fn affected_dependents_batch(
         &self,
         changed: &[AssetUid],
@@ -390,8 +307,6 @@ impl AssetDependencyGraph {
         self.topological_sort_subset(&affected)
     }
 
-    /// Computes the full invalidation order including both `changed` roots and all transitive
-    /// dependents, ordered topologically (dependencies before dependents) with diamond dedup.
     pub fn invalidation_order(&self, changed: &[AssetUid]) -> Result<Vec<AssetUid>, AssetError> {
         let mut closure = BTreeSet::new();
         let mut queue = VecDeque::new();
@@ -417,8 +332,6 @@ impl AssetDependencyGraph {
         self.topological_sort_subset(&closure)
     }
 
-    /// Builds a dependency graph by extracting `Scene -> Prefab` and `Prefab -> Prefab` edges
-    /// from an asset directory and its [`AssetIndex`].
     pub fn from_directory(root: &Path, index: &AssetIndex) -> Result<Self, AssetError> {
         let mut graph = Self::new();
         for record in index.iter() {
@@ -454,7 +367,6 @@ impl AssetDependencyGraph {
         Ok(graph)
     }
 
-    /// Runs iterative `O(V + E)` three-color DFS cycle detection over `subset`.
     fn detect_cycle_in_subset(&self, subset: &BTreeSet<AssetUid>) -> Option<Vec<AssetUid>> {
         if subset.is_empty() {
             return None;
@@ -523,7 +435,6 @@ impl AssetDependencyGraph {
         None
     }
 
-    /// Computes a deterministic Kahn topological sort over `subset` (dependencies first).
     fn topological_sort_subset(
         &self,
         subset: &BTreeSet<AssetUid>,

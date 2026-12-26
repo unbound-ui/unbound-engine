@@ -1,12 +1,3 @@
-//! `unbound-engine-physics` Wave-5 物理深化无头集成测试套件。
-//!
-//! 覆盖：
-//! 1. 高速投射物（200..500 m/s）CCD 防穿透薄墙与多障碍反弹确定性；
-//! 2. 确定性批量空间查询（`raycast_batch` / `sweep_sphere_batch` / `shapecast_batch`）
-//!    乱序/并发输入双跑逐比特一致、层级掩码过滤与非有限/零方向/负距离零 panic 清洗；
-//! 3. 极端质量比与零/非有限/超大冲量、外力、速度注入零 panic 与全实体有限性守卫；
-//! 4. `PieParticipant` 高频物理状态变更正常退出与异常 panic 回滚零残留、逐比特哈希一致。
-
 use glam::{Quat, Vec3};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::thread;
@@ -88,7 +79,7 @@ fn ccd_high_speed_projectiles_prevent_thin_wall_tunneling_at_200_to_500_mps() {
         });
 
         let wall_x = 4.0_f32;
-        let wall_half_thickness = 0.025_f32; // 5cm 超薄墙。
+        let wall_half_thickness = 0.025_f32;
         let speeds = [200.0_f32, 350.0_f32, 500.0_f32];
         let mut projectiles: Vec<(Entity, Entity, f32)> = Vec::new();
 
@@ -201,7 +192,6 @@ fn ccd_high_speed_multi_obstacle_ricochet_and_determinism() {
             num_solver_iterations: 4,
         });
 
-        // 封闭薄壁走廊（x ∈ [-3.0, 3.0], z ∈ [-3.0, 3.0]）+ 中心 45° 斜向薄挡板。
         let wall_specs = [
             (Vec3::new(3.0, 1.0, 0.0), Vec3::new(0.03, 2.0, 3.2)),
             (Vec3::new(-3.0, 1.0, 0.0), Vec3::new(0.03, 2.0, 3.2)),
@@ -218,7 +208,6 @@ fn ccd_high_speed_multi_obstacle_ricochet_and_determinism() {
             ));
         }
 
-        // 斜向薄挡板，迫使高速球体在多面障碍间连续反弹。
         world.spawn((
             Transform {
                 translation: Vec3::new(1.1, 1.0, 0.2),
@@ -298,7 +287,6 @@ fn batch_raycast_and_sweep_order_independent_layer_masked_and_dual_run_bit_exact
     let mut dirty = DirtySet::new();
     let mut physics = PhysicsWorld::default();
 
-    // 同距 PROP 对，校验同距按 entity_id 确定性决胜。
     let prop_a = world.spawn((
         Transform::from_xyz(-0.35, 1.0, -3.5),
         RigidBody::fixed(),
@@ -395,7 +383,6 @@ fn batch_raycast_and_sweep_order_independent_layer_masked_and_dual_run_bit_exact
         .with_filter(QueryFilterConfig::default().with_layer_mask(LAYER_PROP)),
     ];
 
-    // 基准顺序执行并验证层掩码过滤与同距决胜。
     let ray_base = physics.raycast_batch(&ray_queries);
     let sweep_base = physics.sweep_sphere_batch(&sweep_queries);
     let shape_base = physics.shapecast_batch(&shape_queries);
@@ -454,7 +441,6 @@ fn batch_raycast_and_sweep_order_independent_layer_masked_and_dual_run_bit_exact
     let sweep_base_key = encode_sweep_batch(&sweep_base);
     let shape_base_key = encode_sweep_batch(&shape_base);
 
-    // 乱序（反转 + 交错）验证输出逐比特一致。
     let mut ray_rev = ray_queries.clone();
     ray_rev.reverse();
     let ray_shuf = vec![
@@ -500,7 +486,6 @@ fn batch_raycast_and_sweep_order_independent_layer_masked_and_dual_run_bit_exact
         shape_base_key
     );
 
-    // 并发多线程只读查询不同排列输入，验证双跑与跨线程逐比特一致。
     let physics_ref = &physics;
     thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -664,7 +649,6 @@ fn extreme_mass_ratios_and_non_finite_impulse_force_guards_stay_finite() {
             Collider::cuboid(30.0, 0.5, 30.0),
         ));
 
-        // 极轻刚体（极小密度与极小附加质量）与极重刚体（超大质量）直接相撞。
         let feather = world.spawn((
             Transform::from_xyz(0.0, 0.5, 0.0),
             RigidBody::dynamic()
@@ -697,7 +681,6 @@ fn extreme_mass_ratios_and_non_finite_impulse_force_guards_stay_finite() {
 
         physics.sync_from_ecs(&mut world, &mut dirty);
 
-        // 注入零冲量、非有限冲量/外力/速度以及超大有限冲量，验证零 panic 且无 NaN 传播。
         for target in [feather, anvil, bystander] {
             physics
                 .apply_impulse(target, Vec3::ZERO)
@@ -834,7 +817,6 @@ fn pie_participant_high_frequency_ccd_and_batch_mutations_normal_and_panic_rollb
     let baseline_ray_key = encode_raycast_batch(&physics.raycast_batch(&probe_rays));
     let baseline_sweep_key = encode_sweep_batch(&physics.sweep_sphere_batch(&probe_sweeps));
 
-    // 构建干净参考基线，用于验证回滚后再步进 30 步完全一致。
     let mut reference = physics
         .clone_for_pie()
         .expect("reference clone must succeed");
@@ -843,7 +825,6 @@ fn pie_participant_high_frequency_ccd_and_batch_mutations_normal_and_panic_rollb
     }
     let expected_post_hash = reference.state_hash().expect("reference post hash");
 
-    // 路径 1：高频 CCD 投射 + 动态增删实体 + 批量查询 -> 正常退出 PIE 回滚。
     {
         let participant: &mut dyn PieParticipant = &mut physics;
         assert_eq!(participant.participant_name(), "physics");
@@ -924,7 +905,6 @@ fn pie_participant_high_frequency_ccd_and_batch_mutations_normal_and_panic_rollb
         baseline_sweep_key
     );
 
-    // 路径 2：高频 CCD + 非有限注入过程中发生异常 panic -> 兜底回滚零残留。
     {
         let participant: &mut dyn PieParticipant = &mut physics;
         participant.capture_pie_snapshot();
@@ -970,7 +950,6 @@ fn pie_participant_high_frequency_ccd_and_batch_mutations_normal_and_panic_rollb
         baseline_sweep_key
     );
 
-    // 验证异常回滚后继续步进 30 步与干净基线逐比特一致。
     for _ in 0..30 {
         let _ = physics.step(dt);
     }

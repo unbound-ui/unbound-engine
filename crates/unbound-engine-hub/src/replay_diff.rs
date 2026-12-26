@@ -1,6 +1,3 @@
-//! Deterministic `.replay` and tick hash-log diffing with `LayeredWorldHash`
-//! subsystem attribution and machine-readable JSON reporting.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,29 +11,21 @@ use crate::doctor::normalize_display_path;
 use crate::json::JsonValue;
 use crate::{EXIT_OK, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, HubError};
 
-/// Stable JSON schema version for machine-readable `replay-diff` reports.
 pub const REPLAY_DIFF_JSON_SCHEMA_VERSION: u64 = 1;
 
-/// Maximum single replay or hash-log file size accepted by `replay-inspect` and `replay-diff` (64 MiB).
 pub const MAX_REPLAY_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Maximum number of files scanned per directory in batch `replay-diff`.
 const MAX_BATCH_REPLAY_FILES: usize = 4096;
 
-/// Maximum directory recursion depth in batch `replay-diff`.
 const MAX_BATCH_DIR_DEPTH: usize = 32;
 
-/// Input artifact format detected for a replay diff operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplaySourceKind {
-    /// Binary `.replay` recording decoded via `ReplayFile::from_bytes`.
     BinaryReplay,
-    /// Line-oriented deterministic hash log (key-value or JSONL).
     HashLog,
 }
 
 impl ReplaySourceKind {
-    /// Returns the stable lowercase label emitted in plain-text and JSON output.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -46,52 +35,33 @@ impl ReplaySourceKind {
     }
 }
 
-/// Optional replay header metadata extracted from binary `.replay` inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayMetadata {
-    /// Replay binary format version (`1` or `2`).
     pub format_version: u16,
-    /// Engine semantic version string.
     pub engine_version: String,
-    /// Deterministic map or slice identifier.
     pub map_id: String,
-    /// Root simulation seed.
     pub seed: u64,
-    /// Fixed simulation tick rate in Hz.
     pub tick_hz: u32,
-    /// Final simulated tick recorded in the replay.
     pub final_tick: u64,
 }
 
-/// Single deterministic tick hash sample on a replay timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayTickEntry {
-    /// Fixed simulation tick index.
     pub tick: u64,
-    /// 64-bit world hash summary for this tick.
     pub world_hash: u64,
-    /// Optional 6-layer `BLAKE3` world hash for subsystem attribution.
     pub layered_hash: Option<LayeredWorldHash>,
 }
 
-/// Normalized deterministic timeline extracted from either a binary `.replay` file
-/// or a text hash log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayTimeline {
-    /// Detected input source format.
     pub source_kind: ReplaySourceKind,
-    /// Optional header metadata (present for binary `.replay` inputs).
     pub metadata: Option<ReplayMetadata>,
-    /// Optional initial world hash prior to tick progression.
     pub initial_world_hash: Option<u64>,
-    /// Optional initial 6-layer world hash prior to tick progression.
     pub initial_layered_hash: Option<LayeredWorldHash>,
-    /// Strictly ordered tick hash samples keyed by simulation tick.
     pub entries: BTreeMap<u64, ReplayTickEntry>,
 }
 
 impl ReplayTimeline {
-    /// Builds a normalized timeline from a decoded [`ReplayFile`].
     #[must_use]
     pub fn from_replay_file(replay: &ReplayFile) -> Self {
         let mut entries = BTreeMap::new();
@@ -105,7 +75,6 @@ impl ReplayTimeline {
                 },
             );
         }
-        // Always include the final tick record if no checkpoint already recorded it.
         entries.entry(replay.final_tick).or_insert(ReplayTickEntry {
             tick: replay.final_tick,
             world_hash: replay.final_world_hash,
@@ -128,8 +97,6 @@ impl ReplayTimeline {
         }
     }
 
-    /// Parses a line-oriented deterministic hash log (key-value or flat JSONL)
-    /// into a normalized [`ReplayTimeline`].
     pub fn parse_hash_log(content: &str) -> Result<Self, String> {
         let mut entries = BTreeMap::new();
         let mut prev_tick: Option<u64> = None;
@@ -173,7 +140,6 @@ impl ReplayTimeline {
         })
     }
 
-    /// Loads a `.replay` binary recording or text hash log from disk.
     pub fn load_from_path(path: &Path) -> Result<Self, HubError> {
         let display = normalize_display_path(path);
         let meta = fs::metadata(path).map_err(|err| HubError::Io {
@@ -223,25 +189,17 @@ impl ReplayTimeline {
     }
 }
 
-/// High-level classification of a `replay-diff` comparison outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DivergenceKind {
-    /// Both timelines matched completely with zero hash or metadata divergence.
     Matched,
-    /// Initial world hashes diverged before tick progression.
     InitialHashMismatch,
-    /// Tick hashes diverged at `first_divergent_tick`.
     HashMismatch,
-    /// Expected timeline has a tick missing from the actual timeline.
     MissingTickInActual,
-    /// Actual timeline has an extra tick missing from the expected timeline.
     MissingTickInExpected,
-    /// All compared hashes matched, but binary replay header metadata diverged.
     MetadataMismatch,
 }
 
 impl DivergenceKind {
-    /// Returns the stable snake_case identifier emitted in plain-text and JSON output.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -255,42 +213,27 @@ impl DivergenceKind {
     }
 }
 
-/// Single mismatched subsystem entry within a [`LayeredWorldHash`] comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayLayerDiffEntry {
-    /// Canonical subsystem layer name (`ecs`, `physics`, `nav`, `input`, `rng_clock`, `animation`).
     pub layer: &'static str,
-    /// Expected 64-character lowercase hex `BLAKE3` digest.
     pub expected: String,
-    /// Actual 64-character lowercase hex `BLAKE3` digest.
     pub actual: String,
 }
 
-/// Detailed 6-layer `LayeredWorldHash` divergence report at the first divergent tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayLayeredDiff {
-    /// Whether the expected snapshot's `world_hash` matches its 6 sub-layer hashes.
     pub expected_valid: bool,
-    /// Whether the actual snapshot's `world_hash` matches its 6 sub-layer hashes.
     pub actual_valid: bool,
-    /// Whether the 32-byte `world_hash` digests are byte-identical.
     pub world_hash_matches: bool,
-    /// Expected 64-character hex `world_hash`.
     pub expected_world_hash: String,
-    /// Actual 64-character hex `world_hash`.
     pub actual_world_hash: String,
-    /// 6-bit subsystem divergence bitmask (`HashLayer::bit_mask`).
     pub divergent_mask: u8,
-    /// Earliest divergent subsystem in canonical `HashLayer::ALL` order.
     pub first_divergent_layer: Option<&'static str>,
-    /// All mismatched subsystem layers in canonical `HashLayer::ALL` order.
     pub divergent_layers: Vec<ReplayLayerDiffEntry>,
-    /// All matching subsystem layers in canonical `HashLayer::ALL` order.
     pub matching_layers: Vec<&'static str>,
 }
 
 impl ReplayLayeredDiff {
-    /// Builds a [`ReplayLayeredDiff`] from expected and actual [`LayeredWorldHash`] values.
     #[must_use]
     pub fn from_hashes(expected: &LayeredWorldHash, actual: &LayeredWorldHash) -> Self {
         let diag: WorldHashDiagnostic = expected.diagnose_against(actual);
@@ -323,53 +266,33 @@ impl ReplayLayeredDiff {
     }
 }
 
-/// Complete deterministic report produced by `replay-diff`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayDiffReport {
-    /// Display path or label of the expected (baseline) replay or hash log.
     pub expected_file: String,
-    /// Display path or label of the actual (candidate) replay or hash log.
     pub actual_file: String,
-    /// Detected format of the expected input.
     pub expected_format: ReplaySourceKind,
-    /// Detected format of the actual input.
     pub actual_format: ReplaySourceKind,
-    /// `true` when zero hash or metadata divergences were found.
     pub matched: bool,
-    /// Standardized semantic exit code (`EXIT_OK` when matched, `EXIT_REPLAY_DIVERGED` otherwise).
     pub exit_code: u8,
-    /// High-level classification of the diff outcome.
     pub divergence_kind: DivergenceKind,
-    /// Number of ticks compared before stopping (or total matched ticks).
     pub compared_ticks: usize,
-    /// Total tick entries present in the expected timeline.
     pub expected_tick_count: usize,
-    /// Total tick entries present in the actual timeline.
     pub actual_tick_count: usize,
-    /// Earliest tick where divergence was observed, if any.
     pub first_divergent_tick: Option<u64>,
-    /// Last tick that matched prior to the first divergence, if any.
     pub last_matched_tick: Option<u64>,
-    /// Expected 64-bit world hash at the first divergent point, if available.
     pub expected_world_hash: Option<u64>,
-    /// Actual 64-bit world hash at the first divergent point, if available.
     pub actual_world_hash: Option<u64>,
-    /// Detailed 6-layer `LayeredWorldHash` attribution when layered hashes are present.
     pub layered_diff: Option<ReplayLayeredDiff>,
-    /// Sorted list of binary replay header metadata mismatches, if any.
     pub metadata_mismatches: Vec<String>,
-    /// Deterministic human-readable summary detail for the divergence.
     pub detail: String,
 }
 
 impl ReplayDiffReport {
-    /// Returns `true` when both inputs are completely consistent.
     #[must_use]
     pub const fn is_match(&self) -> bool {
         self.matched
     }
 
-    /// Renders this report as deterministic plain text.
     #[must_use]
     pub fn to_plain_text(&self) -> String {
         let status = if self.matched { "ok" } else { "diverged" };
@@ -430,7 +353,6 @@ impl ReplayDiffReport {
         lines.join("\n")
     }
 
-    /// Renders this report as deterministic, pretty-printed JSON.
     #[must_use]
     pub fn to_json_string(&self) -> String {
         let layered_json = match &self.layered_diff {
@@ -566,8 +488,6 @@ impl ReplayDiffReport {
     }
 }
 
-/// Compares two in-memory [`ReplayFile`] recordings and produces a deterministic
-/// [`ReplayDiffReport`].
 #[must_use]
 pub fn diff_replay_files(expected: &ReplayFile, actual: &ReplayFile) -> ReplayDiffReport {
     let exp_timeline = ReplayTimeline::from_replay_file(expected);
@@ -575,7 +495,6 @@ pub fn diff_replay_files(expected: &ReplayFile, actual: &ReplayFile) -> ReplayDi
     diff_replay_timelines(&exp_timeline, &act_timeline, "<expected>", "<actual>")
 }
 
-/// Loads and compares two `.replay` files or deterministic hash logs on disk.
 pub fn diff_replay_paths(
     expected_path: &Path,
     actual_path: &Path,
@@ -589,8 +508,6 @@ pub fn diff_replay_paths(
     ))
 }
 
-/// Compares two normalized [`ReplayTimeline`] instances, locating the earliest divergent
-/// tick and computing full 6-layer `LayeredWorldHash` attribution when available.
 #[must_use]
 pub fn diff_replay_timelines(
     expected: &ReplayTimeline,
@@ -600,7 +517,6 @@ pub fn diff_replay_timelines(
 ) -> ReplayDiffReport {
     let metadata_mismatches = collect_metadata_mismatches(&expected.metadata, &actual.metadata);
 
-    // 1. Check initial world hashes when both inputs carry them (binary `.replay` files).
     if let (Some(exp_init), Some(act_init)) =
         (expected.initial_world_hash, actual.initial_world_hash)
     {
@@ -650,7 +566,6 @@ pub fn diff_replay_timelines(
         }
     }
 
-    // 2. Walk the sorted union of ticks across both timelines to locate the earliest divergence.
     let mut all_ticks = BTreeSet::new();
     for &tick in expected.entries.keys() {
         all_ticks.insert(tick);
@@ -1013,7 +928,6 @@ fn build_tick_entry_from_kv(
 
     let mut layered = LayeredWorldHash::from_layer_map(&layers);
     if let Some(explicit_world_hash) = world_hash_blake3 {
-        // Preserve explicit world_hash so tampered digests are detected by `verify_world_hash`.
         layered.world_hash = explicit_world_hash;
     }
 
@@ -1047,7 +961,6 @@ fn parse_u64_hex_field(key: &str, raw: &str, line_no: usize) -> Result<u64, Stri
         .map_err(|_| format!("line {line_no}: invalid hex u64 for `{key}`: `{raw}`"))
 }
 
-/// Formats a [`LayeredWorldHash`] tick entry as a canonical single-line hash log record.
 #[must_use]
 pub fn format_hash_log_line(tick: u64, layered: &LayeredWorldHash) -> String {
     format!(
@@ -1062,7 +975,6 @@ pub fn format_hash_log_line(tick: u64, layered: &LayeredWorldHash) -> String {
     )
 }
 
-/// Maps an [`InputError`] to a stable uppercase machine-readable error code.
 #[must_use]
 pub const fn classify_input_error(err: &InputError) -> &'static str {
     match err {
@@ -1078,7 +990,6 @@ pub const fn classify_input_error(err: &InputError) -> &'static str {
     }
 }
 
-/// Classifies a replay-loading [`HubError`] into `(error_code, is_io)`.
 #[must_use]
 pub fn classify_replay_hub_error(err: &HubError) -> (&'static str, bool) {
     match err {
@@ -1108,56 +1019,36 @@ pub fn classify_replay_hub_error(err: &HubError) -> (&'static str, bool) {
     }
 }
 
-/// Per-file outcome entry inside a deterministic [`ReplayBatchDiffReport`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayBatchEntryReport {
-    /// Lexicographically sorted POSIX relative path within the compared directories.
     pub relative_path: String,
-    /// Entry outcome status (`"ok"`, `"diverged"`, `"failed"`, `"missing_in_actual"`, `"missing_in_expected"`).
     pub status: &'static str,
-    /// Optional stable uppercase error code when an entry failed or was missing.
     pub error_code: Option<&'static str>,
-    /// Optional divergence kind when an entry diverged.
     pub divergence_kind: Option<&'static str>,
-    /// Earliest divergent tick observed for this entry, if any.
     pub first_divergent_tick: Option<u64>,
-    /// Deterministic human-readable detail for this entry.
     pub detail: String,
 }
 
-/// Complete deterministic report produced by batch directory `replay-diff`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayBatchDiffReport {
-    /// Normalized display path of the expected replay directory.
     pub expected_dir: String,
-    /// Normalized display path of the actual replay directory.
     pub actual_dir: String,
-    /// `true` when every compared file matched with zero divergences or load failures.
     pub matched: bool,
-    /// Standardized semantic exit code (`EXIT_OK`, `EXIT_REPLAY_DIVERGED`, or `EXIT_REPLAY_FAILED`).
     pub exit_code: u8,
-    /// Total distinct relative paths evaluated across both directories.
     pub total_files: usize,
-    /// Count of matched files.
     pub matched_count: usize,
-    /// Count of diverged or missing files.
     pub diverged_count: usize,
-    /// Count of corrupt/unreadable files.
     pub failed_count: usize,
-    /// Count of non-UTF-8 directory entries safely skipped without panicking.
     pub non_utf8_skipped: usize,
-    /// Deterministically sorted per-file comparison entries.
     pub entries: Vec<ReplayBatchEntryReport>,
 }
 
 impl ReplayBatchDiffReport {
-    /// Returns `true` when all entries matched cleanly.
     #[must_use]
     pub const fn is_match(&self) -> bool {
         self.matched
     }
 
-    /// Returns the earliest divergent tick across all entries, if any.
     #[must_use]
     pub fn first_divergent_tick(&self) -> Option<u64> {
         self.entries
@@ -1166,7 +1057,6 @@ impl ReplayBatchDiffReport {
             .min()
     }
 
-    /// Renders this batch report as deterministic plain text.
     #[must_use]
     pub fn to_plain_text(&self) -> String {
         let status = if self.matched {
@@ -1196,7 +1086,6 @@ impl ReplayBatchDiffReport {
         lines.join("\n")
     }
 
-    /// Renders this batch report as byte-deterministic RFC 8259 JSON.
     #[must_use]
     pub fn to_json_string(&self) -> String {
         let status = if self.matched {
@@ -1262,10 +1151,6 @@ impl ReplayBatchDiffReport {
     }
 }
 
-/// Deterministically compares two directories of `.replay` / hash-log files in lexicographical order.
-///
-/// Handles empty directories, non-UTF-8 filenames, symlink boundaries, missing/extra files,
-/// and corrupt/truncated replay entries without panicking.
 pub fn diff_replay_directories(
     expected_dir: &Path,
     actual_dir: &Path,

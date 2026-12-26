@@ -1,41 +1,25 @@
-//! Pure CPU deterministic performance percentile recorder, P95 budget evaluator,
-//! and zero-dependency allocation budget reporting primitives.
-//!
-//! Callers supply explicit microsecond samples via [`SimPerfRecorder::record_sample_us`];
-//! this module never reads any wall clock or OS timer.
-
 use std::error::Error;
 use std::fmt;
 
-/// Default P95 regression warning threshold in percent (`+25%`).
 pub const DEFAULT_WARN_REGRESSION_PCT: u32 = 25;
 
-/// Default P95 regression failure threshold in percent (`+50%`).
 pub const DEFAULT_FAIL_REGRESSION_PCT: u32 = 50;
 
-/// Deterministic summary percentiles computed from recorded microsecond samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PerfPercentiles {
-    /// Total number of recorded samples.
     pub sample_count: usize,
-    /// 50th percentile (median) duration in microseconds.
     pub p50_us: u64,
-    /// 95th percentile duration in microseconds.
     pub p95_us: u64,
-    /// 99th percentile duration in microseconds.
     pub p99_us: u64,
-    /// Maximum recorded sample in microseconds.
     pub max_us: u64,
 }
 
-/// Deterministic microsecond sample recorder with exact integer percentile calculation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SimPerfRecorder {
     samples_us: Vec<u64>,
 }
 
 impl SimPerfRecorder {
-    /// Creates an empty performance recorder.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -43,7 +27,6 @@ impl SimPerfRecorder {
         }
     }
 
-    /// Creates an empty performance recorder with pre-allocated sample capacity.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
@@ -51,37 +34,29 @@ impl SimPerfRecorder {
         }
     }
 
-    /// Records a single explicitly measured microsecond sample.
     pub fn record_sample_us(&mut self, elapsed_us: u64) {
         self.samples_us.push(elapsed_us);
     }
 
-    /// Returns the number of recorded samples.
     #[must_use]
     pub fn sample_count(&self) -> usize {
         self.samples_us.len()
     }
 
-    /// Returns `true` when no samples have been recorded.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.samples_us.is_empty()
     }
 
-    /// Returns a slice of all recorded samples in insertion order.
     #[must_use]
     pub fn samples(&self) -> &[u64] {
         &self.samples_us
     }
 
-    /// Clears all recorded samples while preserving allocated capacity.
     pub fn clear(&mut self) {
         self.samples_us.clear();
     }
 
-    /// Computes deterministic P50/P95/P99/Max percentiles via nearest-rank sorting.
-    ///
-    /// Returns all zeros when no samples have been recorded.
     #[must_use]
     pub fn percentiles(&self) -> PerfPercentiles {
         let count = self.samples_us.len();
@@ -110,18 +85,12 @@ fn nearest_rank(sorted: &[u64], percentile: usize) -> u64 {
     sorted[index]
 }
 
-/// Performance budget baseline for P95 regression and hard ceiling evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PerfBudgetBaseline {
-    /// Human-readable identifier for the benchmark or simulation hot path.
     pub metric_name: String,
-    /// Reference P95 latency in microseconds.
     pub baseline_p95_us: u64,
-    /// Absolute maximum allowed P95 latency in microseconds.
     pub hard_max_p95_us: u64,
-    /// Percentage regression above `baseline_p95_us` that triggers a warning (default: 25).
     pub warn_regression_pct: u32,
-    /// Percentage regression above `baseline_p95_us` that triggers a failure (default: 50).
     pub fail_regression_pct: u32,
 }
 
@@ -138,7 +107,6 @@ impl Default for PerfBudgetBaseline {
 }
 
 impl PerfBudgetBaseline {
-    /// Creates a baseline with default warning (`25%`) and failure (`50%`) thresholds.
     #[must_use]
     pub fn new(metric_name: impl Into<String>, baseline_p95_us: u64, hard_max_p95_us: u64) -> Self {
         Self {
@@ -150,7 +118,6 @@ impl PerfBudgetBaseline {
         }
     }
 
-    /// Serializes this baseline into canonical, byte-for-byte deterministic RON text.
     #[must_use]
     pub fn to_ron_string(&self) -> String {
         let escaped_name = escape_ron_string(&self.metric_name);
@@ -163,24 +130,12 @@ impl PerfBudgetBaseline {
         )
     }
 
-    /// Parses a [`PerfBudgetBaseline`] from canonical or hand-authored RON struct syntax.
-    ///
-    /// Supports optional leading struct name (`PerfBudgetBaseline(...)`), line/block comments,
-    /// trailing commas, arbitrary field ordering, and defaults for `warn_regression_pct` (`25`)
-    /// and `fail_regression_pct` (`50`) when omitted.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PerfBaselineParseError`] if the RON syntax is malformed, contains unknown or
-    /// duplicate fields, or omits required fields (`metric_name`, `baseline_p95_us`,
-    /// `hard_max_p95_us`).
     pub fn from_ron_str(input: &str) -> Result<Self, PerfBaselineParseError> {
         let mut parser = RonParser::new(input);
         parser.parse_baseline()
     }
 }
 
-/// Error returned when parsing a [`PerfBudgetBaseline`] from RON text fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PerfBaselineParseError {
     message: String,
@@ -202,53 +157,30 @@ impl fmt::Display for PerfBaselineParseError {
 
 impl Error for PerfBaselineParseError {}
 
-/// Outcome of evaluating measured [`PerfPercentiles`] against a [`PerfBudgetBaseline`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum BudgetVerdict {
-    /// Measured P95 is within both the hard ceiling and regression thresholds.
     Pass,
-    /// Measured P95 exceeded `warn_regression_pct` but stayed within `fail_regression_pct`
-    /// and `hard_max_p95_us`.
-    Warn {
-        /// Percentage increase over `baseline_p95_us`.
-        regression_pct: f64,
-    },
-    /// Measured P95 exceeded `hard_max_p95_us` or `fail_regression_pct`.
-    Fail {
-        /// Human-readable explanation of the budget violation.
-        reason: String,
-    },
+    Warn { regression_pct: f64 },
+    Fail { reason: String },
 }
 
 impl BudgetVerdict {
-    /// Returns `true` if the verdict is [`BudgetVerdict::Pass`].
     #[must_use]
     pub const fn is_pass(&self) -> bool {
         matches!(self, Self::Pass)
     }
 
-    /// Returns `true` if the verdict is [`BudgetVerdict::Warn`].
     #[must_use]
     pub const fn is_warn(&self) -> bool {
         matches!(self, Self::Warn { .. })
     }
 
-    /// Returns `true` if the verdict is [`BudgetVerdict::Fail`].
     #[must_use]
     pub const fn is_fail(&self) -> bool {
         matches!(self, Self::Fail { .. })
     }
 }
 
-/// Evaluates measured performance percentiles against a baseline budget.
-///
-/// Evaluation rules in precedence order:
-/// 1. `measured.p95_us > baseline.hard_max_p95_us` -> [`BudgetVerdict::Fail`].
-/// 2. Regression above `baseline.baseline_p95_us` strictly greater than
-///    `baseline.fail_regression_pct` -> [`BudgetVerdict::Fail`].
-/// 3. Regression above `baseline.baseline_p95_us` strictly greater than
-///    `baseline.warn_regression_pct` -> [`BudgetVerdict::Warn`].
-/// 4. Otherwise -> [`BudgetVerdict::Pass`].
 #[must_use]
 pub fn evaluate_budget(measured: &PerfPercentiles, baseline: &PerfBudgetBaseline) -> BudgetVerdict {
     if measured.p95_us > baseline.hard_max_p95_us {
@@ -301,17 +233,13 @@ pub fn evaluate_budget(measured: &PerfPercentiles, baseline: &PerfBudgetBaseline
     BudgetVerdict::Pass
 }
 
-/// Pure Rust snapshot of cumulative allocation counters for delta calculation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AllocSnapshot {
-    /// Cumulative number of heap allocations observed.
     pub alloc_count: u64,
-    /// Cumulative number of heap bytes allocated.
     pub alloc_bytes: u64,
 }
 
 impl AllocSnapshot {
-    /// Creates an allocation snapshot from explicit count and byte totals.
     #[must_use]
     pub const fn new(alloc_count: u64, alloc_bytes: u64) -> Self {
         Self {
@@ -320,7 +248,6 @@ impl AllocSnapshot {
         }
     }
 
-    /// Computes the saturating delta between `self` (after) and `before`.
     #[must_use]
     pub const fn delta_since(self, before: Self) -> Self {
         Self {
@@ -329,7 +256,6 @@ impl AllocSnapshot {
         }
     }
 
-    /// Converts this snapshot (typically a delta) into an [`AllocBudgetReport`].
     #[must_use]
     pub fn into_report(
         self,
@@ -345,21 +271,15 @@ impl AllocSnapshot {
     }
 }
 
-/// Allocation budget report for hot-path zero-allocation verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllocBudgetReport {
-    /// Human-readable label identifying the measured hot path.
     pub label: String,
-    /// Observed heap allocation count during the measured window.
     pub alloc_count: u64,
-    /// Observed heap bytes allocated during the measured window.
     pub alloc_bytes: u64,
-    /// Maximum allowed heap allocation count (`0` for strict zero-allocation paths).
     pub max_allowed_allocs: u64,
 }
 
 impl AllocBudgetReport {
-    /// Creates an allocation budget report from explicit counts.
     #[must_use]
     pub fn new(
         label: impl Into<String>,
@@ -375,7 +295,6 @@ impl AllocBudgetReport {
         }
     }
 
-    /// Creates an allocation budget report from `before` and `after` [`AllocSnapshot`] values.
     #[must_use]
     pub fn from_snapshots(
         label: impl Into<String>,
@@ -388,7 +307,6 @@ impl AllocBudgetReport {
             .into_report(label, max_allowed_allocs)
     }
 
-    /// Returns `true` when `alloc_count <= max_allowed_allocs`.
     #[must_use]
     pub const fn is_within_budget(&self) -> bool {
         self.alloc_count <= self.max_allowed_allocs

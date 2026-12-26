@@ -1,5 +1,3 @@
-//! `unbound-engine-audio` 纯 CPU 无头集成测试：覆盖 `AC-AUD-01..03`、`AudioService`、防爆音护栏、3D 衰减、占位合成器路由、PIE 零残留清理与 `kira 0.12.x` 混音图。
-
 mod w5_dsp_and_snapshots;
 mod w5_reverb_and_occlusion;
 mod w5_spatial_doppler_groups;
@@ -57,7 +55,6 @@ fn cli_null_driver_selects_zero_hardware_null_backend() {
 fn cooldown_deduplication_and_bus_priority_prevent_starvation() {
     let mut service = AudioService::headless();
 
-    // 同 sim_tick 注入 100 个同类 WorldSfx + 1 个 Ui + 1 个 PlayerCritical。
     for _ in 0..100 {
         let req =
             AudioPlayRequest::procedural("hit_metal", AudioBus::WorldSfx, sample_patch("hit", 0.2));
@@ -94,7 +91,6 @@ fn cooldown_deduplication_and_bus_priority_prevent_starvation() {
             <= service.bus_policy(AudioBus::WorldSfx).max_polyphony
     );
 
-    // 推进 2 刻（33.3ms < 45ms 默认冷却）仍应被冷却拦截。
     let still_cooled = service
         .play(
             AudioPlayRequest::procedural("hit_metal", AudioBus::WorldSfx, sample_patch("hit", 0.2)),
@@ -106,7 +102,6 @@ fn cooldown_deduplication_and_bus_priority_prevent_starvation() {
         Some(AudioRejectionReason::Cooldown)
     );
 
-    // 推进 3 刻（50ms >= 45ms 冷却）应恢复允许播放。
     let allowed = service
         .play(
             AudioPlayRequest::procedural("hit_metal", AudioBus::WorldSfx, sample_patch("hit", 0.2)),
@@ -132,7 +127,6 @@ fn per_bus_max_polyphony_steals_with_fade_out_without_touching_higher_buses() {
     );
     let mut service = AudioService::new(config);
 
-    // 先在 Ui 总线播放 1 个长音，验证不会被 WorldSfx 溢出抢占。
     let _ = service
         .play(
             AudioPlayRequest::procedural("ui_open", AudioBus::Ui, sample_patch("ui_open", 2.0)),
@@ -141,7 +135,6 @@ fn per_bus_max_polyphony_steals_with_fade_out_without_touching_higher_buses() {
         .expect("ui play should succeed");
     assert_eq!(service.active_voices_on(AudioBus::Ui), 1);
 
-    // 连续在 WorldSfx 注入 5 个不同 cue，超过 max_polyphony = 3 触发 2 次淡出抢占。
     for idx in 0..5 {
         let cue = format!("sfx_{idx}");
         let req = AudioPlayRequest::procedural(cue, AudioBus::WorldSfx, sample_patch("sfx", 1.5));
@@ -195,7 +188,6 @@ fn pitch_jitter_is_deterministic_under_same_rng_seed() {
 fn static_vs_streaming_routing_and_ogg_wav_seamless_loop_guardrail() {
     let mut service = AudioService::headless();
 
-    // <5s 短音效走 StaticSoundData。
     let short_sfx = AudioPlayRequest::sfx_file("footstep", "assets/sfx/step.wav", Some(0.45));
     let short_out = service
         .play(short_sfx, 1)
@@ -205,7 +197,6 @@ fn static_vs_streaming_routing_and_ogg_wav_seamless_loop_guardrail() {
         AudioRouting::StaticSound
     );
 
-    // >10s BGM（OGG）允许无缝循环且走 StreamingSoundData。
     let bgm_ogg = AudioPlayRequest::bgm_file("theme_forest", "assets/bgm/forest.ogg", Some(95.0));
     let bgm_out = service
         .play(bgm_ogg, 2)
@@ -217,7 +208,6 @@ fn static_vs_streaming_routing_and_ogg_wav_seamless_loop_guardrail() {
     assert_eq!(service.telemetry().static_routed_count, 1);
     assert_eq!(service.telemetry().streaming_routed_count, 1);
 
-    // 非 OGG/WAV（MP3）开启无缝循环必须显式报错拒绝。
     let invalid_loop =
         AudioPlayRequest::bgm_file("theme_mp3", "assets/bgm/bad_loop.mp3", Some(60.0));
     let err = service
@@ -226,7 +216,6 @@ fn static_vs_streaming_routing_and_ogg_wav_seamless_loop_guardrail() {
     assert_eq!(err, AudioError::UnsupportedLoopFormat { format: "mp3" });
     assert_eq!(service.telemetry().unsupported_loop_format_count, 1);
 
-    // 非循环 MP3 仍可正常按流式播放。
     let non_loop_mp3 = AudioPlayRequest::new(
         "voiceover_mp3",
         AudioBus::BgmAmbience,
@@ -258,7 +247,6 @@ fn fixed_update_sim_tick_idempotency_and_pie_stop_all_cleanup() {
                 AudioBus::PlayerCritical,
                 sample_patch("laser", 2.0),
             );
-            // 故意在同一 sim_tick 发射两条相同 (sim_tick, event_seq = 0) 的幂等事件。
             ctx.events
                 .send(AudioCommandEvent::play(tick, 0, req.clone()));
             ctx.events.send(AudioCommandEvent::play(tick, 0, req));
@@ -281,7 +269,6 @@ fn fixed_update_sim_tick_idempotency_and_pie_stop_all_cleanup() {
     assert_eq!(service.telemetry().dropped_by_sim_tick_dedup, 1);
     assert_eq!(service.active_voices(), 1);
 
-    // 模拟 PIE 退出一键静音清场。
     let service_mut = app
         .resources_mut()
         .get_mut::<AudioService>()
@@ -290,7 +277,6 @@ fn fixed_update_sim_tick_idempotency_and_pie_stop_all_cleanup() {
     assert_eq!(service_mut.active_voices(), 0);
     assert_eq!(service_mut.telemetry().stop_all_count, 1);
 
-    // 清场后冷却表应被重置，同一 cue 在同一 tick 可立即重新播放。
     let replay = service_mut
         .play(
             AudioPlayRequest::procedural(
@@ -334,7 +320,6 @@ fn spatial_3d_attenuation_monotonic_and_early_culling() {
         }
     }
 
-    // 超出 max_distance = 30.0m 触发纯 CPU 早剔除，不占用任何声部槽位。
     let culled = service
         .play(
             AudioPlayRequest::procedural(
@@ -365,7 +350,6 @@ fn mix_engine_sixteen_full_scale_voices_never_clip_above_minus_one_dbfs() {
     for _ in 0..16 {
         mix.push_pcm(vec![1.0_f32; 2048], 44_100, 2);
     }
-    // 连续触发 4 次高优先级抢占，检验无咔哒跳变与硬限幅。
     for _ in 0..4 {
         mix.push_pcm(vec![1.0_f32; 2048], 44_100, 5);
     }
@@ -389,13 +373,10 @@ fn mix_engine_sixteen_full_scale_voices_never_clip_above_minus_one_dbfs() {
     }
 }
 
-/// `AC-AUD-01`：同 `sim_tick` 注入 100 路 `WorldSfx` + `Ui` + `PlayerCritical`，断言高优总线零丢弃/零被抢占，
-/// `WorldSfx` 冷却丢弃 `>= 90` 且多总线高压下各总线并发均严守 `max_polyphony`。
 #[test]
 fn ac_aud_01_four_bus_priority_anti_starvation_and_polyphony_isolation() {
     let mut service = AudioService::headless();
 
-    // 预置 BgmAmbience、Ui 与 PlayerCritical 活跃声部。
     let bgm_out = service
         .play(
             AudioPlayRequest::bgm_file("stage_bgm", "assets/bgm/stage.ogg", Some(120.0)),
@@ -404,7 +385,6 @@ fn ac_aud_01_four_bus_priority_anti_starvation_and_polyphony_isolation() {
         .expect("bgm play should succeed");
     assert!(bgm_out.handle().is_some());
 
-    // 同 sim_tick 注入 100 路同 cue WorldSfx，随后立即注入 Ui 与 PlayerCritical。
     for _ in 0..100 {
         let _ = service
             .play(
@@ -446,7 +426,6 @@ fn ac_aud_01_four_bus_priority_anti_starvation_and_polyphony_isolation() {
             <= service.bus_policy(AudioBus::WorldSfx).max_polyphony
     );
 
-    // 进一步用 24 个不同 cue 饱和 WorldSfx（默认上限 16），验证仅在 WorldSfx 内抢占且不触碰其他 3 条总线。
     for idx in 0..24 {
         let req = AudioPlayRequest::procedural(
             format!("world_burst_{idx}"),
@@ -469,15 +448,12 @@ fn ac_aud_01_four_bus_priority_anti_starvation_and_polyphony_isolation() {
     assert!(service.telemetry().stolen_voices >= 8);
 }
 
-/// `AC-AUD-02`：4 语义总线 16 路满幅叠加 + 播放中段反相连续抢占，断言全流有限、`<= 0.891`（`-1.0 dBFS`）、
-/// 抢占瞬间相邻采样跳变 `< 0.5` 且双跑波形逐比特确定性一致。
 #[test]
 fn ac_aud_02_four_bus_limiter_ceiling_clickless_steal_and_determinism() {
     fn render_four_bus_stress_stream() -> (Vec<f32>, f32, u64, usize) {
         let mut mix = AudioMixEngine::new(44_100);
         assert!((mix.ceiling_linear() - 0.891).abs() < 1e-6);
 
-        // 4 条语义总线各推 4 路满幅信号，共 16 路占满并发槽位。
         for bus in AudioBus::ALL {
             for _ in 0..4 {
                 mix.push_pcm_on_bus(bus, vec![1.0_f32; 4096], 44_100, 1.0);
@@ -488,7 +464,6 @@ fn ac_aud_02_four_bus_limiter_ceiling_clickless_steal_and_determinism() {
         let mut full_stream = Vec::with_capacity(2048);
         let mut chunk = vec![0.0_f32; 256];
 
-        // 先渲染抢占前 256 采样，再在播放中段触发 6 次含反相满幅（-1.0）的高优总线连续抢占。
         mix.fill_interleaved(&mut chunk, 1);
         full_stream.extend_from_slice(&chunk);
 
@@ -513,7 +488,6 @@ fn ac_aud_02_four_bus_limiter_ceiling_clickless_steal_and_determinism() {
     let (stream_a, peak_a, stolen_a, fading_a) = render_four_bus_stress_stream();
     let (stream_b, peak_b, stolen_b, fading_b) = render_four_bus_stress_stream();
 
-    // 确定性双跑逐比特一致。
     assert_eq!(stream_a.len(), stream_b.len());
     for (a, b) in stream_a.iter().zip(stream_b.iter()) {
         assert_eq!(a.to_bits(), b.to_bits());
@@ -524,7 +498,6 @@ fn ac_aud_02_four_bus_limiter_ceiling_clickless_steal_and_determinism() {
     assert!(fading_a > 0);
     assert_eq!(fading_a, fading_b);
 
-    // 硬限幅严格不超过 0.891（-1.0 dBFS），且包含抢占瞬间在内的全部相邻采样跳变 < 0.5。
     assert!(peak_a <= 0.891, "peak {peak_a} exceeded 0.891 ceiling");
     for &sample in &stream_a {
         assert!(sample.is_finite());
@@ -542,7 +515,6 @@ fn ac_aud_02_four_bus_limiter_ceiling_clickless_steal_and_determinism() {
     }
 }
 
-/// `AC-AUD-03`：3D 空间衰减超距早剔除（满槽位下零抢占、零冷却表污染）与 PIE 退出零残留清理。
 #[test]
 fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
     let mut service = AudioService::headless();
@@ -552,7 +524,6 @@ fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
         up: Vec3::Y,
     });
 
-    // 1. 三类衰减曲线在 min=2.0m, max=30.0m 满足近场 1.0、远场 0.0、全程单调非增与末尾 10% 平滑归零。
     for curve in [
         AttenuationCurve::Linear,
         AttenuationCurve::InverseDistance,
@@ -578,8 +549,6 @@ fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
         }
     }
 
-    // 2. 占满 WorldSfx 全部 16 个槽位后注入 20 路超距 3D 音效，验证调度层即刻早剔除：
-    // 不占槽位、不触发抢占、不污染冷却表（同 cue 近场音效同 tick 仍可正常播放）。
     let max_world = service.bus_policy(AudioBus::WorldSfx).max_polyphony;
     for idx in 0..max_world {
         let out = service
@@ -625,7 +594,6 @@ fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
     assert_eq!(service.cooldown_entry_count(), cooldowns_before_cull);
     assert_eq!(service.active_voices_on(AudioBus::WorldSfx), max_world);
 
-    // 同一 tick 的同 cue 近场音效不受超距早剔除冷却影响，可立即播放。
     let near_same_cue = service
         .play(
             AudioPlayRequest::procedural(
@@ -644,12 +612,10 @@ fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
         .expect("in-range sound should succeed");
     assert!(near_same_cue.handle().is_some());
 
-    // 3. PIE 零残留清理与快照无损回滚验证。
     service.stop_all();
     assert!(service.is_pie_clean());
     let pre_pie_snapshot = service.capture_pie_snapshot();
 
-    // 模拟 PIE 运行期间修改音量、听众位姿并产生声部、冷却表与幂等事件键。
     service.set_master_volume(0.35);
     service.set_listener(AudioListenerState {
         position: Vec3::new(12.0, 4.0, -8.0),
@@ -675,7 +641,6 @@ fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
     let stop_count_before_exit = service.telemetry().stop_all_count;
     service.restore_pie_snapshot(&pre_pie_snapshot);
 
-    // 断言退出后 stop_all_count 递增、全表归零、下一 tick 零活跃声部、编辑态参数原样还原。
     assert_eq!(
         service.telemetry().stop_all_count,
         stop_count_before_exit + 1
@@ -691,7 +656,6 @@ fn ac_aud_03_spatial_early_culling_zero_slot_load_and_pie_zero_residue() {
     service.advance_sim_tick(21);
     assert_eq!(service.active_voices(), 0);
 
-    // 独立 clear_cooldowns 接口也可在不停止活跃声部的前提下清零冷却表。
     let _ = service
         .play(
             AudioPlayRequest::procedural(
@@ -786,7 +750,6 @@ fn occlusion_curve_monotonicity_lpf_mapping_and_invalid_input_clamping() {
     assert!((full_eval.occlusion_gain - 0.2).abs() < 1e-6);
     assert!((full_eval.suggested_lpf_cutoff_hz - DEFAULT_OCCLUDED_LPF_CUTOFF_HZ).abs() < 1e-2);
 
-    // Invalid, NaN, infinite, and inverted bounds must clamp safely without NaN propagation.
     let nan_occ = AudioOcclusionParams {
         occlusion: f32::NAN,
         min_gain_scale: f32::NAN,
@@ -817,7 +780,6 @@ fn occlusion_curve_monotonicity_lpf_mapping_and_invalid_input_clamping() {
     let neg_inf_occ = AudioOcclusionParams::with_factor(f32::NEG_INFINITY).sanitized();
     assert_eq!(neg_inf_occ.occlusion, 0.0);
 
-    // Full occlusion with zero minimum gain early-culls without occupying a voice slot.
     let silent_occ = AudioOcclusionParams {
         occlusion: 1.0,
         min_gain_scale: 0.0,
@@ -825,7 +787,6 @@ fn occlusion_curve_monotonicity_lpf_mapping_and_invalid_input_clamping() {
     };
     assert!(evaluate_spatial_gain(&spatial, listener, Some(silent_occ)).is_none());
 
-    // Non-finite spatial coordinates must early-cull safely.
     let nan_spatial = SpatialAudioParams::new(
         Vec3::new(f32::NAN, 0.0, 0.0),
         2.0,
@@ -839,7 +800,6 @@ fn occlusion_curve_monotonicity_lpf_mapping_and_invalid_input_clamping() {
     );
     assert!(nan_spatial_eval.is_none());
 
-    // Verify headless AudioService telemetry and dynamic voice occlusion updates.
     let mut service = AudioService::headless();
     let req = AudioPlayRequest::procedural(
         "occluded_machinery",
@@ -871,7 +831,6 @@ fn occlusion_curve_monotonicity_lpf_mapping_and_invalid_input_clamping() {
 
 #[test]
 fn burst_256_voices_limiter_ceiling_priority_protection_and_cross_frame_stability() {
-    // 1. Service-layer 256-voice same-frame burst across all four semantic buses.
     let mut service = AudioService::headless();
     let mut total_submitted = 0usize;
 
@@ -972,7 +931,6 @@ fn burst_256_voices_limiter_ceiling_priority_protection_and_cross_frame_stabilit
         assert!((MIN_LPF_CUTOFF_HZ..=MAX_LPF_CUTOFF_HZ).contains(&record.suggested_lpf_cutoff_hz));
     }
 
-    // 2. Mix-engine-layer 256-voice same-frame burst + cross-frame fade preemption stability.
     fn run_256_burst_mix() -> (Vec<f32>, f32, u64, usize) {
         let mut mix = AudioMixEngine::new(44_100);
 
@@ -1123,7 +1081,6 @@ fn pie_exit_clears_all_active_voices_and_occlusion_state_after_256_burst() {
 fn ac_aud_01_world_sfx_flood_cooldown_and_high_priority_bus_isolation() {
     let mut service = AudioService::headless();
 
-    // Pre-populate Ui, PlayerCritical, and BgmAmbience voices before the flood.
     for idx in 0..2 {
         let ui = service
             .play(
@@ -1158,8 +1115,6 @@ fn ac_aud_01_world_sfx_flood_cooldown_and_high_priority_bus_isolation() {
         .expect("pre-flood bgm voice should succeed");
     assert!(bgm.handle().is_some());
 
-    // Inject 100 WorldSfx requests on the same sim_tick: 60 identical cues (cooldown flood)
-    // and 40 distinct cues (polyphony quota saturation).
     for idx in 0..100 {
         let cue = if idx < 60 {
             String::from("shared_impact")
@@ -1174,8 +1129,6 @@ fn ac_aud_01_world_sfx_flood_cooldown_and_high_priority_bus_isolation() {
             .expect("world sfx flood should never error");
     }
 
-    // Even with the identical cue name "shared_impact", Ui and PlayerCritical must not be
-    // blocked by WorldSfx cooldowns or starved by WorldSfx polyphony saturation.
     let ui_after = service
         .play(
             AudioPlayRequest::procedural("shared_impact", AudioBus::Ui, sample_patch("ui", 1.0)),
@@ -1223,7 +1176,6 @@ fn ac_aud_02_sixteen_full_scale_preemption_limiter_and_nan_pcm_sanitization() {
         let mut mix = AudioMixEngine::with_dynamics(44_100, malformed_dynamics);
         assert!(mix.ceiling_linear() <= 0.8913);
 
-        // Reject malformed bus gains without panicking or polluting voices.
         mix.push_pcm_on_bus(AudioBus::WorldSfx, vec![1.0; 256], 44_100, f32::NAN);
         mix.push_pcm_on_bus(AudioBus::WorldSfx, vec![1.0; 256], 44_100, f32::INFINITY);
         mix.push_pcm_on_bus(
@@ -1234,8 +1186,6 @@ fn ac_aud_02_sixteen_full_scale_preemption_limiter_and_nan_pcm_sanitization() {
         );
         assert_eq!(mix.active_voice_count(), 0);
 
-        // Fill all 16 concurrent voice slots with full-scale signals (including one buffer
-        // containing NaN / +/-Inf samples that must be sanitized to 0.0 on ingestion).
         for idx in 0..16 {
             let mut pcm = vec![1.0_f32; 4096];
             if idx == 0 {
@@ -1258,7 +1208,6 @@ fn ac_aud_02_sixteen_full_scale_preemption_limiter_and_nan_pcm_sanitization() {
         mix.fill_interleaved(&mut chunk, 1);
         stream.extend_from_slice(&chunk);
 
-        // Trigger continuous opposite-polarity preemptions across 6 blocks.
         for step in 0..6 {
             let polarity = if step % 2 == 0 { -1.0_f32 } else { 1.0_f32 };
             let bus = if step % 2 == 0 {
@@ -1316,8 +1265,6 @@ fn ac_aud_02_sixteen_full_scale_preemption_limiter_and_nan_pcm_sanitization() {
 
 #[test]
 fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() {
-    // 1. Verify all 3 attenuation curves for near plateau, far cutoff, monotonicity,
-    // smooth final-10% tail taper, and invalid min_distance >= max_distance sanitization.
     for curve in [
         AttenuationCurve::Linear,
         AttenuationCurve::InverseDistance,
@@ -1339,11 +1286,9 @@ fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() 
             );
             prev = g;
         }
-        // Smooth tail taper: near max_distance, gain approaches 0.0 without a cliff.
         let near_cutoff = curve.compute_gain(29.9, 2.0, 30.0);
         assert!(near_cutoff > 0.0 && near_cutoff < 0.05);
 
-        // Non-finite inputs must always evaluate to 0.0 without panicking.
         assert_eq!(curve.compute_gain(f32::NAN, 2.0, 30.0), 0.0);
         assert_eq!(curve.compute_gain(f32::INFINITY, 2.0, 30.0), 0.0);
         assert_eq!(curve.compute_gain(f32::NEG_INFINITY, 2.0, 30.0), 0.0);
@@ -1351,8 +1296,6 @@ fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() 
         assert_eq!(curve.compute_gain(5.0, 2.0, f32::NAN), 0.0);
         assert_eq!(curve.compute_gain(5.0, 2.0, f32::INFINITY), 0.0);
 
-        // Invalid min_distance >= max_distance must still honor d >= max_distance => 0.0
-        // and produce finite monotonic gain in [0.0, 1.0] for d < max_distance.
         assert_eq!(curve.compute_gain(10.0, 20.0, 10.0), 0.0);
         assert_eq!(curve.compute_gain(15.0, 20.0, 10.0), 0.0);
         assert_eq!(curve.compute_gain(10.0, 10.0, 10.0), 0.0);
@@ -1362,10 +1305,8 @@ fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() 
         assert!(inverted_mid.is_finite() && (0.0..=1.0).contains(&inverted_mid));
     }
 
-    // 2. Service-level malformed input sanitization and structured telemetry counting.
     let mut service = AudioService::headless();
 
-    // Non-finite master/sfx volume and listener vectors are safely ignored and counted.
     let initial_mixer = *service.mixer();
     let initial_listener = service.listener();
     service.set_master_volume(f32::NAN);
@@ -1380,7 +1321,6 @@ fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() 
     assert_eq!(service.telemetry().malformed_spatial_count, 1);
     assert_eq!(service.telemetry().sanitized_input_count, 3);
 
-    // Non-finite gain and pitch requests are safely rejected and counted.
     for (vol, pitch) in [
         (f32::NAN, 1.0),
         (f32::INFINITY, 1.0),
@@ -1405,7 +1345,6 @@ fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() 
     }
     assert_eq!(service.telemetry().invalid_gain_count, 6);
 
-    // Non-finite 3D coordinates and max_distance <= 0.0 early-cull and increment spatial counters.
     for bad_spatial in [
         SpatialAudioParams::new(
             Vec3::new(f32::NAN, 0.0, 0.0),
@@ -1446,8 +1385,6 @@ fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() 
     assert_eq!(service.telemetry().culled_by_distance, 4);
     assert_eq!(service.telemetry().malformed_spatial_count, 5);
 
-    // Illegal min_distance >= max_distance with finite positive max_distance:
-    // sanitized safely when in range, and early-culled when d >= max_distance.
     let inverted_in_range = service
         .play(
             AudioPlayRequest::procedural(
@@ -1493,7 +1430,6 @@ fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() 
     );
     assert_eq!(service.telemetry().malformed_spatial_count, 7);
 
-    // PcmBuffer with NaN / +/-Inf samples must be sanitized cleanly with zero NaN propagation.
     let pcm_out = service
         .play(
             AudioPlayRequest::new(
@@ -1516,7 +1452,6 @@ fn ac_aud_03_attenuation_curves_monotonicity_and_malformed_input_sanitization() 
 fn ac_aud_03_pie_stop_all_clears_active_voices_and_cooldown_table() {
     let mut service = AudioService::headless();
 
-    // Populate active voices across all 4 buses, cooldown entries, and sim_tick dedup keys.
     for (seq, (bus, cue)) in [
         (AudioBus::Ui, "pie_ui"),
         (AudioBus::PlayerCritical, "pie_crit"),
@@ -1535,7 +1470,6 @@ fn ac_aud_03_pie_stop_all_clears_active_voices_and_cooldown_table() {
         assert!(out.handle().is_some());
     }
 
-    // Verify cooldown is active for WorldSfx on the same tick before stop_all.
     let cooled = service
         .play(
             AudioPlayRequest::procedural("pie_world", AudioBus::WorldSfx, sample_patch("pie", 1.0)),
@@ -1549,7 +1483,6 @@ fn ac_aud_03_pie_stop_all_clears_active_voices_and_cooldown_table() {
     assert_eq!(service.active_occlusion_count(), 4);
     assert!(!service.is_pie_clean());
 
-    // Trigger PIE stop_all exit and assert complete cleanup.
     service.stop_all();
     assert_eq!(service.active_voices(), 0);
     assert_eq!(service.cooldown_entry_count(), 0);
@@ -1558,7 +1491,6 @@ fn ac_aud_03_pie_stop_all_clears_active_voices_and_cooldown_table() {
     assert!(service.is_pie_clean());
     assert_eq!(service.telemetry().stop_all_count, 1);
 
-    // Same cue on the same sim_tick must play immediately because the cooldown table is empty.
     let replayed = service
         .play(
             AudioPlayRequest::procedural("pie_world", AudioBus::WorldSfx, sample_patch("pie", 0.2)),
@@ -1568,37 +1500,30 @@ fn ac_aud_03_pie_stop_all_clears_active_voices_and_cooldown_table() {
     assert!(replayed.handle().is_some());
 }
 
-/// Wave-4：128 声部满载抢占确定性淘汰顺序（低优先级优先 + 同优先级严格 FIFO）与双跑逐比特确定性验证。
 #[test]
 fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_double_run() {
-    // 1. 验证 AudioMixEngine 在满载压力下严格按 (priority ASC, sequence_id ASC) 淘汰，杜绝原地替换误杀新声部。
     let mut order_mix = AudioMixEngine::with_max_voices(44_100, 4, MasterDynamicsConfig::default());
-    // 依次推入 seq 0..3（优先级 1, 2, 1, 3）。
-    order_mix.push_pcm(vec![0.4; 1024], 44_100, 1); // seq 0
-    order_mix.push_pcm(vec![0.4; 1024], 44_100, 2); // seq 1
-    order_mix.push_pcm(vec![0.4; 1024], 44_100, 1); // seq 2
-    order_mix.push_pcm(vec![0.4; 1024], 44_100, 3); // seq 3
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 1);
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 2);
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 1);
+    order_mix.push_pcm(vec![0.4; 1024], 44_100, 3);
 
-    // seq 4（prio 1）应淘汰最旧的 prio 1（seq 0）。
     order_mix.push_pcm(vec![0.4; 1024], 44_100, 1);
     assert_eq!(
         order_mix.active_voice_sequences(),
         vec![(1, 2), (2, 1), (3, 3), (4, 1)]
     );
-    // seq 5（prio 1）应淘汰次旧的 prio 1（seq 2），绝不得误杀刚入队的 seq 4。
     order_mix.push_pcm(vec![0.4; 1024], 44_100, 1);
     assert_eq!(
         order_mix.active_voice_sequences(),
         vec![(1, 2), (3, 3), (4, 1), (5, 1)]
     );
-    // seq 6（prio 0）低于最低活跃优先级 1，不得抢占。
     order_mix.push_pcm(vec![0.4; 1024], 44_100, 0);
     assert_eq!(
         order_mix.active_voice_sequences(),
         vec![(1, 2), (3, 3), (4, 1), (5, 1)]
     );
 
-    // 2. 128 声部满载抢占双跑逐比特确定性（覆盖 AudioMixEngine 波形与 AudioService 状态哈希）。
     struct StressRunResult {
         waveform: Vec<f32>,
         sequences: Vec<(u64, u8)>,
@@ -1660,7 +1585,6 @@ fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_d
             }
         }
 
-        // 空采样恶意输入绝不得在满载时误抢占已有活跃声部或推进 RNG。
         let stolen_before_empty = service.telemetry().stolen_voices;
         let empty_out = service
             .play(
@@ -1725,7 +1649,6 @@ fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_d
     assert_eq!(run_a.record_bits, run_b.record_bits);
     assert_eq!(run_a.record_bits.len(), 128);
 
-    // 3. 单独验证满载混音器对 NaN/±Inf 采样点的安全清洗（零非有限传播且严格守住限幅天花板）。
     let mut nan_mix = AudioMixEngine::with_max_voices(44_100, 16, MasterDynamicsConfig::default());
     let mut dirty_pcm = vec![0.75_f32; 512];
     dirty_pcm[8] = f32::NAN;
@@ -1741,7 +1664,6 @@ fn w4_high_concurrency_128_voice_stealing_deterministic_eviction_and_bit_exact_d
     );
 }
 
-/// Wave-4：空间混响区优先级混合、同优先级重叠次序无关性、球/盒边界平滑过渡与畸形参数守卫。
 #[test]
 fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards() {
     let low_hall = ReverbZone::new(
@@ -1765,7 +1687,6 @@ fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards(
         ReverbPresetParams::small_room(),
     );
 
-    // 1. 高优先级区内部完全覆盖低优先级区；穿越边界时平滑过渡至低优先级区。
     let inside_high = evaluate_reverb_zones(
         [&low_hall, &high_room],
         Vec3::new(2.0, 0.0, 0.0),
@@ -1783,7 +1704,6 @@ fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards(
             ReverbPresetParams::dry(),
         );
         assert!(eval.params.wet_mix.is_finite());
-        // 从 small_room (0.28) 平滑过渡到 hall (0.52)，wet_mix 应单调非减。
         assert!(
             eval.params.wet_mix >= prev_wet - 1e-5,
             "reverb boundary transition should be monotonic at x={x}"
@@ -1799,7 +1719,6 @@ fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards(
     assert_eq!(in_low_only.dominant_zone_id, Some(10));
     assert!((in_low_only.params.wet_mix - ReverbPresetParams::hall().wet_mix).abs() < 1e-5);
 
-    // 走出 Box 过渡带后平滑归零回退干声。
     let outside_all = evaluate_reverb_zones(
         [&low_hall, &high_room],
         Vec3::new(30.0, 0.0, 0.0),
@@ -1809,7 +1728,6 @@ fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards(
     assert_eq!(outside_all.active_zone_count, 0);
     assert_eq!(outside_all.params.wet_mix, 0.0);
 
-    // 2. 同优先级多区重叠必须与输入顺序完全无关。
     let zone_a = ReverbZone::new(
         100,
         3,
@@ -1842,7 +1760,6 @@ fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards(
         0.5 * (ReverbPresetParams::small_room().wet_mix + ReverbPresetParams::cavern().wet_mix);
     assert!((order_ab.params.wet_mix - expected_mid_wet).abs() < 1e-5);
 
-    // 3. ReverbZoneSmoother 时间平滑收敛与 AudioService 集成 + 畸形混响区拦截。
     let mut smoother = ReverbZoneSmoother::new(ReverbPresetParams::dry(), 0.2);
     let target = evaluate_reverb_zones(
         [&zone_b],
@@ -1856,7 +1773,6 @@ fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards(
     }
     assert!((smoother.current().wet_mix - target.params.wet_mix).abs() < 1e-3);
 
-    // 非有限听众坐标与畸形混响区安全兜底零 NaN。
     let nan_eval = evaluate_reverb_zones(
         [&zone_b],
         Vec3::new(f32::NAN, 0.0, 0.0),
@@ -1895,10 +1811,8 @@ fn w4_reverb_zone_priority_blending_overlap_boundary_transitions_and_nan_guards(
     assert!(service.telemetry().reverb_transition_steps >= 60);
 }
 
-/// Wave-4：多障碍物遮挡/阻挡聚合、平滑滤波收敛与多听众/移动听众边界验证。
 #[test]
 fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_boundaries() {
-    // 1. 多障碍物透射乘积：纯阻挡保留混响发送，遮挡同时衰减直达声与混响发送，畸形值零 NaN。
     let pure_obstruction = aggregate_obstacles(&[
         AudioObstacleSample::obstruction_only(0.4),
         AudioObstacleSample::obstruction_only(0.5),
@@ -1919,7 +1833,6 @@ fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_b
     assert!(mixed_obstacles.direct_attenuation_factor >= mixed_obstacles.occlusion);
     assert!((mixed_obstacles.reverb_send_scale - (1.0 - mixed_obstacles.occlusion)).abs() < 1e-5);
 
-    // 2. OcclusionSmoother 起音/释音独立平滑收敛。
     let mut occ_smoother = OcclusionSmoother::new(0.0, 0.0, 0.05, 0.15);
     occ_smoother.set_targets(0.8, 0.4);
     let (mid_occ, mid_obs) = occ_smoother.step(0.02);
@@ -1931,7 +1844,6 @@ fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_b
     assert!((occ_smoother.current_occlusion() - 0.8).abs() < 1e-2);
     assert!((occ_smoother.current_obstruction() - 0.4).abs() < 1e-2);
 
-    // 3. 多听众最近听众选取、平票仲裁与移动听众速度/退化朝向守卫。
     let spatial = SpatialAudioParams::new(
         Vec3::new(50.0, 0.0, 0.0),
         2.0,
@@ -1957,14 +1869,12 @@ fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_b
             },
         ),
     ];
-    // 听众 1 与听众 2 距声源均为 5.0m，确定性平票应选较小 ID（1）。
     let multi = evaluate_multi_listener_spatial_gain(&spatial, &listeners, None)
         .expect("secondary listener within range should hear source");
     assert_eq!(multi.listener_id, 1);
     assert!((multi.distance - 5.0).abs() < 1e-5);
 
     let mut service = AudioService::headless();
-    // 退化共线/零向量朝向应被自动正交修复而非产生 NaN。
     service.set_listener(AudioListenerState {
         position: Vec3::ZERO,
         forward: Vec3::ZERO,
@@ -1972,7 +1882,6 @@ fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_b
     });
     assert!(service.listener().is_valid());
 
-    // 主听众在原点超距，但注册次级听众在 x=48.0 后应可成功播放。
     let culled = service
         .play(
             AudioPlayRequest::procedural(
@@ -2013,7 +1922,6 @@ fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_b
         .handle()
         .expect("secondary listener should bring source into range");
 
-    // 为活跃声部设置多障碍物并按固定步长推进平滑收敛。
     let initial_state = service
         .set_voice_obstacles(
             heard.voice_id,
@@ -2026,7 +1934,6 @@ fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_b
         .expect("voice obstacles update should succeed");
     assert_eq!(initial_state.occlusion_factor, 0.0);
 
-    // 模拟主听众移动并推进 30 刻，验证速度有限且遮挡平滑收敛。
     for tick in 2..=32 {
         service.set_listener(AudioListenerState {
             position: Vec3::new(tick as f32 * 0.1, 0.0, 0.0),
@@ -2044,7 +1951,6 @@ fn w4_multi_obstacle_occlusion_obstruction_smoothing_and_multi_moving_listener_b
     assert!(service.listener_velocity().x > 0.0);
 }
 
-/// Wave-4：PIE `stop_all()` 复位零残留、静音总线恢复与 `state_hash()` 逐比特精确还原验证。
 #[test]
 fn w4_pie_stop_all_zero_residue_muted_bus_restoration_and_exact_state_hash_restore() {
     let mut service = AudioService::new(AudioServiceConfig::headless().with_rng_seed(0x1337_5EED));
@@ -2080,7 +1986,6 @@ fn w4_pie_stop_all_zero_residue_muted_bus_restoration_and_exact_state_hash_resto
     let pre_pie_hash = service.state_hash();
     let pre_pie_snapshot = service.capture_pie_snapshot();
 
-    // 模拟混乱的 PIE 运行态：修改音量、解除/切换静音、增删混响区与次级听众、128 声部爆发、遮挡平滑与幂等事件。
     service.set_master_volume(0.2);
     service.set_bus_muted(AudioBus::BgmAmbience, false);
     service.set_bus_muted(AudioBus::Ui, true);
@@ -2127,7 +2032,6 @@ fn w4_pie_stop_all_zero_residue_muted_bus_restoration_and_exact_state_hash_resto
     assert!(!service.is_pie_clean());
     assert_ne!(service.state_hash(), pre_pie_hash);
 
-    // PIE 退出：恢复快照并验证零残留、静音总线精确还原与状态哈希逐比特一致。
     service.restore_pie_snapshot(&pre_pie_snapshot);
 
     assert!(service.is_pie_clean());
@@ -2146,7 +2050,6 @@ fn w4_pie_stop_all_zero_residue_muted_bus_restoration_and_exact_state_hash_resto
     assert_eq!(service.reverb_zone_count(), 1);
     assert_eq!(service.state_hash(), pre_pie_hash);
 
-    // 验证静音总线确实拦截播放，而非静音总线立即可正常播放。
     let muted_bgm = service
         .play(
             AudioPlayRequest::procedural(

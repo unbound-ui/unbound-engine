@@ -1,6 +1,3 @@
-//! 无头集成测试：确定性时间线增量压缩编解码器、关键帧二分随机定位、
-//! AI-First 预算受控诊断导出（JSON / RON / Markdown）与畸形输入零 panic 校验。
-
 use unbound_engine_core::{EngineApp, Inspectable, Stage, Vec2, Vec3, set_parent};
 use unbound_engine_inspector::{
     CompressedTimeline, DiagnosticExportBudget, DiagnosticExportBundle, DiagnosticExportFormat,
@@ -33,8 +30,6 @@ fn build_inspector() -> HeadlessInspector {
     HeadlessInspector::with_registry(reg)
 }
 
-/// 运行确定性无头仿真并采集多帧完整 [`WorldSummary`] 序列。
-/// 包含静态实体、每帧移动实体、中途生成实体、组件增删与中途销毁实体。
 fn record_headless_timeline(frame_count: usize) -> Vec<WorldSummary> {
     let inspector = build_inspector();
     let mut app = EngineApp::new();
@@ -49,7 +44,6 @@ fn record_headless_timeline(frame_count: usize) -> Vec<WorldSummary> {
             });
     });
 
-    // 多个静态背景实体 + 少量动态实体，便于验证增量压缩比。
     let root = app.world_mut().spawn((
         EntityName::new("RootAnchor"),
         KinematicState {
@@ -156,7 +150,6 @@ fn record_headless_timeline(frame_count: usize) -> Vec<WorldSummary> {
 fn keyframe_and_delta_lossless_roundtrip_and_zero_interval_normalization() {
     let raw_frames = record_headless_timeline(25);
 
-    // 1. 非法 0 间隔必须自动归一化为 1（全关键帧模式）。
     let normalized_cfg = TimelineCodecConfig::new(0);
     assert_eq!(normalized_cfg.normalized_keyframe_interval(), 1);
     let all_kf = CompressedTimeline::encode(&raw_frames, normalized_cfg)
@@ -169,20 +162,18 @@ fn keyframe_and_delta_lossless_roundtrip_and_zero_interval_normalization() {
         raw_frames
     );
 
-    // 2. 周期关键帧（interval = 6）+ 增量补丁无损往返校验。
     let compressed = CompressedTimeline::encode(&raw_frames, TimelineCodecConfig::new(6))
         .expect("encode with interval=6 must succeed");
     assert_eq!(compressed.schema_version, TIMELINE_CODEC_SCHEMA_VERSION);
     assert_eq!(compressed.keyframe_interval, 6);
     assert_eq!(compressed.len(), 25);
-    assert_eq!(compressed.keyframe_count(), 5); // 帧下标 0, 6, 12, 18, 24
+    assert_eq!(compressed.keyframe_count(), 5);
     assert_eq!(compressed.delta_frame_count(), 20);
     assert_eq!(compressed.tick_range(), Some((1, 25)));
 
     let decoded = compressed.decode_all().expect("decode_all must succeed");
     assert_eq!(decoded, raw_frames);
 
-    // 3. 确定性统计摘要校验：存在大量静态实体时应体现显著压缩收益。
     let stats = compressed.stats().expect("stats must succeed");
     assert_eq!(stats.total_frames, 25);
     assert_eq!(stats.keyframe_count, 5);
@@ -199,7 +190,6 @@ fn keyframe_and_delta_lossless_roundtrip_and_zero_interval_normalization() {
     assert!(stats.compression_ratio > 0.0 && stats.compression_ratio < 1.0);
     assert!(stats.space_savings_ratio() > 0.0);
 
-    // 4. 二进制 / JSON / RON 全链路往返无损一致。
     let wire_bytes = compressed.to_bytes().expect("to_bytes");
     let from_wire = CompressedTimeline::from_bytes(&wire_bytes).expect("from_bytes");
     assert_eq!(from_wire, compressed);
@@ -218,7 +208,6 @@ fn keyframe_and_delta_lossless_roundtrip_and_zero_interval_normalization() {
 fn random_access_tick_reconstruction_matches_full_snapshots() {
     let raw_frames = record_headless_timeline(22);
 
-    // 构造稀疏非连续 tick 时间线（取奇数步：tick 1, 3, 5, ..., 21），验证任意 tick 二分定位。
     let sparse_frames: Vec<WorldSummary> = raw_frames
         .iter()
         .enumerate()
@@ -234,7 +223,6 @@ fn random_access_tick_reconstruction_matches_full_snapshots() {
     }
     let compressed = encoder.finish().expect("finish must succeed");
 
-    // 乱序随机访问每一个已录制的 tick，校验与全量快照逐字段完全一致。
     let probe_order = [21_u64, 1, 13, 7, 19, 3, 9, 15, 5, 11, 17];
     for tick in probe_order {
         let reconstructed = compressed
@@ -247,7 +235,6 @@ fn random_access_tick_reconstruction_matches_full_snapshots() {
         assert_eq!(&reconstructed, expected, "mismatch at tick {tick}");
     }
 
-    // 越界与缺失 tick 返回结构化 tick_out_of_range 错误且不 panic。
     for missing_tick in [0_u64, 2, 10, 22, 999] {
         let err = compressed
             .reconstruct_tick(missing_tick)
@@ -264,7 +251,6 @@ fn random_access_tick_reconstruction_matches_full_snapshots() {
         );
     }
 
-    // 空时间线随机定位返回 tick_out_of_range。
     let empty = CompressedTimeline::encode(&[], TimelineCodecConfig::default())
         .expect("encode empty timeline");
     assert!(empty.is_empty());
@@ -285,7 +271,6 @@ fn diagnostic_export_budget_truncation_all_formats_and_empty_timeline() {
     let compressed = CompressedTimeline::encode(&raw_frames, TimelineCodecConfig::new(5))
         .expect("encode timeline");
 
-    // 1. 无上限导出：三种格式均不截断，且 JSON/RON 可解析回结构化导出包。
     for format in [
         DiagnosticExportFormat::Json,
         DiagnosticExportFormat::Ron,
@@ -328,7 +313,6 @@ fn diagnostic_export_budget_truncation_all_formats_and_empty_timeline() {
         }
     }
 
-    // 2. max_frames + max_entities_per_frame 预算截断：精确标注 omitted_frames 与 omitted_entities。
     let capped_budget = DiagnosticExportBudget::unlimited()
         .with_max_frames(Some(4))
         .with_max_entities_per_frame(Some(3));
@@ -354,7 +338,6 @@ fn diagnostic_export_budget_truncation_all_formats_and_empty_timeline() {
         assert_eq!(frame.entities.len(), 3);
     }
 
-    // 3. 中等 max_bytes 与极限小 max_bytes（0 / 1 / 16 / 64 / 512 字节）：零 panic 且严格满足字节上限。
     for format in [
         DiagnosticExportFormat::Json,
         DiagnosticExportFormat::Ron,
@@ -380,7 +363,6 @@ fn diagnostic_export_budget_truncation_all_formats_and_empty_timeline() {
         }
     }
 
-    // 4. 空时间线导出（含无上限与极限小预算）。
     let empty = CompressedTimeline::encode(&[], TimelineCodecConfig::default())
         .expect("encode empty timeline");
     for format in [
@@ -416,7 +398,6 @@ fn malformed_corrupt_truncated_and_incompatible_inputs_never_panic() {
         .expect("encode timeline");
     let valid_bytes = compressed.to_bytes().expect("to_bytes");
 
-    // 1. 截断二进制头与截断负载。
     for cut in [0_usize, 4, 16, 47, 48, valid_bytes.len() - 1] {
         let err = CompressedTimeline::from_bytes(&valid_bytes[..cut])
             .expect_err("truncated bytes must error");
@@ -432,7 +413,6 @@ fn malformed_corrupt_truncated_and_incompatible_inputs_never_panic() {
         );
     }
 
-    // 2. 尾部追加垃圾字节。
     let mut with_trailing = valid_bytes.clone();
     with_trailing.push(0xFF);
     let err = CompressedTimeline::from_bytes(&with_trailing).expect_err("trailing bytes");
@@ -444,7 +424,6 @@ fn malformed_corrupt_truncated_and_incompatible_inputs_never_panic() {
         }
     ));
 
-    // 3. 魔数损坏。
     let mut bad_magic = valid_bytes.clone();
     bad_magic[0] ^= 0xAA;
     let err = CompressedTimeline::from_bytes(&bad_magic).expect_err("bad magic");
@@ -456,7 +435,6 @@ fn malformed_corrupt_truncated_and_incompatible_inputs_never_panic() {
         }
     ));
 
-    // 4. 不兼容版本号（二进制与 JSON）。
     let mut bad_ver = valid_bytes.clone();
     bad_ver[8..12].copy_from_slice(&999_u32.to_le_bytes());
     let err = CompressedTimeline::from_bytes(&bad_ver).expect_err("bad binary version");
@@ -480,7 +458,6 @@ fn malformed_corrupt_truncated_and_incompatible_inputs_never_panic() {
         }
     ));
 
-    // 5. 二进制负载单比特翻转（BLAKE3 校验失败）。
     let mut flipped = valid_bytes.clone();
     let last_idx = flipped.len() - 1;
     flipped[last_idx] ^= 0x01;
@@ -493,13 +470,11 @@ fn malformed_corrupt_truncated_and_incompatible_inputs_never_panic() {
         }
     ));
 
-    // 6. 畸形 / 截断 JSON 与 RON 字符串零 panic。
     for bad_text in ["", "{", "{\"schema_version\":1", "not-json-at-all", "((("] {
         assert!(CompressedTimeline::from_json(bad_text).is_err());
         assert!(CompressedTimeline::from_ron(bad_text).is_err());
     }
 
-    // 7. 篡改 payload_blake3 校验失败。
     let mut tampered = compressed.clone();
     tampered.payload_blake3 = "0".repeat(64);
     let err = tampered.validate().expect_err("tampered blake3");
@@ -511,7 +486,6 @@ fn malformed_corrupt_truncated_and_incompatible_inputs_never_panic() {
         }
     ));
 
-    // 8. 非严格递增 tick 编码返回 invalid_timeline。
     let dup_frames = vec![raw_frames[0].clone(), raw_frames[0].clone()];
     let err = CompressedTimeline::encode(&dup_frames, TimelineCodecConfig::new(4))
         .expect_err("duplicate tick must error");
@@ -534,7 +508,6 @@ fn dual_run_byte_for_byte_determinism_blake3() {
     let timeline_b = CompressedTimeline::encode(&run_b_frames, TimelineCodecConfig::new(5))
         .expect("encode run B");
 
-    // 二进制、JSON、RON 均逐字节一致且 BLAKE3 摘要完全相等。
     let bytes_a = timeline_a.to_bytes().expect("bytes A");
     let bytes_b = timeline_b.to_bytes().expect("bytes B");
     assert_eq!(bytes_a, bytes_b);
@@ -548,7 +521,6 @@ fn dual_run_byte_for_byte_determinism_blake3() {
     let ron_b = timeline_b.to_ron().expect("ron B");
     assert_eq!(ron_a, ron_b);
 
-    // 三种诊断导出格式（无上限 + 预算截断）双跑逐字节一致。
     let budgets = [
         DiagnosticExportBudget::unlimited(),
         DiagnosticExportBudget::unlimited()

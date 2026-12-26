@@ -1,67 +1,39 @@
-//! 确定性 3D 空间衰减辅助、多普勒频移（Doppler Pitch Shift）纯 CPU 守卫与异常输入清洗。
-//!
-//! 本模块全量使用纯 CPU 确定性浮点算术与 `f64` 中间精度，严格处理：
-//! - 非有限坐标/速度/距离（`NaN` / `±Inf`）；
-//! - 负距离、零或负参考/最大距离与倒置区间；
-//! - 超音速逼近（分母归零/转负）与反向超音速远离（分子转负）奇异点；
-//! - 零或负声速、非法多普勒倍率与倒置音高上下限。
-
 use unbound_engine_core::Vec3;
 
-/// 默认空气声速（米/秒，20°C 干空气标准值）。
 pub const DEFAULT_SPEED_OF_SOUND_MPS: f32 = 343.0;
 
-/// 允许的最小安全声速（米/秒）。
 pub const MIN_SPEED_OF_SOUND_MPS: f32 = 1.0;
 
-/// 允许的最大安全声速（米/秒）。
 pub const MAX_SPEED_OF_SOUND_MPS: f32 = 10_000.0;
 
-/// 默认多普勒强度系数（`1.0` 为物理真实比例，`0.0` 为禁用）。
 pub const DEFAULT_DOPPLER_FACTOR: f32 = 1.0;
 
-/// 允许的最大多普勒强度系数。
 pub const MAX_DOPPLER_FACTOR: f32 = 10.0;
 
-/// 默认多普勒音高倍率下限。
 pub const DEFAULT_MIN_DOPPLER_PITCH: f32 = 0.25;
 
-/// 默认多普勒音高倍率上限。
 pub const DEFAULT_MAX_DOPPLER_PITCH: f32 = 4.0;
 
-/// 允许配置的最小安全音高倍率下限。
 pub const MIN_ALLOWED_DOPPLER_PITCH: f32 = 0.125;
 
-/// 允许配置的最大安全音高倍率上限。
 pub const MAX_ALLOWED_DOPPLER_PITCH: f32 = 8.0;
 
-/// 默认衰减滚降系数。
 pub const DEFAULT_ATTENUATION_ROLLOFF: f32 = 1.0;
 
-/// 允许的最小衰减滚降系数。
 pub const MIN_ATTENUATION_ROLLOFF: f32 = 0.1;
 
-/// 允许的最大衰减滚降系数。
 pub const MAX_ATTENUATION_ROLLOFF: f32 = 16.0;
 
-/// 奇异点保护阈值（声速比例），防止分母/分子逼近零导致爆炸或反转。
 const DOPPLER_SINGULARITY_EPSILON: f64 = 1e-4;
 
-/// 最小有效空间间距（米），低于该值视为声源与听者重合。
 const MIN_DOPPLER_DISTANCE_M: f64 = 1e-6;
 
-/// 多普勒频移确定性配置参数。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DopplerConfig {
-    /// 是否启用多普勒频移计算。
     pub enabled: bool,
-    /// 介质声速（米/秒，默认 `343.0`）。
     pub speed_of_sound_mps: f32,
-    /// 多普勒缩放因子（`0.0..=10.0`，默认 `1.0`）。
     pub doppler_factor: f32,
-    /// 最终音高倍率下限（默认 `0.25`）。
     pub min_pitch: f32,
-    /// 最终音高倍率上限（默认 `4.0`）。
     pub max_pitch: f32,
 }
 
@@ -78,7 +50,6 @@ impl Default for DopplerConfig {
 }
 
 impl DopplerConfig {
-    /// 构造显式关闭的多普勒配置。
     #[must_use]
     pub const fn disabled() -> Self {
         Self {
@@ -90,7 +61,6 @@ impl DopplerConfig {
         }
     }
 
-    /// 检查配置是否包含非有限、非正声速、负因子或倒置音高上下限等畸形字段。
     #[must_use]
     pub fn has_malformed_params(&self) -> bool {
         !self.speed_of_sound_mps.is_finite()
@@ -104,7 +74,6 @@ impl DopplerConfig {
             || self.min_pitch > self.max_pitch
     }
 
-    /// 清洗非有限与越界字段，返回保证安全有限的多普勒配置。
     #[must_use]
     pub fn sanitized(self) -> Self {
         let speed_of_sound_mps =
@@ -148,23 +117,16 @@ impl DopplerConfig {
     }
 }
 
-/// 多普勒频移纯 CPU 确定性评估结果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DopplerEvaluation {
-    /// 最终音高倍率（保证有限且位于 `[min_pitch, max_pitch]`）。
     pub pitch_scale: f32,
-    /// 声源沿（听者 -> 声源）单位方向的径向速度（米/秒；负值表示逼近，正值表示远离）。
     pub source_radial_speed_mps: f32,
-    /// 听者沿（听者 -> 声源）单位方向的径向速度（米/秒；正值表示逼近，负值表示远离）。
     pub listener_radial_speed_mps: f32,
-    /// 是否命中超音速/反向奇异点或音高极值钳制保护。
     pub singularity_clamped: bool,
-    /// 输入坐标、速度或配置是否含非有限/畸形参数并触发了安全清洗。
     pub sanitized: bool,
 }
 
 impl DopplerEvaluation {
-    /// 返回无频移（`pitch_scale = 1.0`）的基线结果。
     #[must_use]
     pub const fn neutral(sanitized: bool) -> Self {
         Self {
@@ -177,14 +139,6 @@ impl DopplerEvaluation {
     }
 }
 
-/// 纯 CPU 确定性多普勒频移计算：
-/// `pitch = (c + k * v_listener) / (c + k * v_source)`。
-///
-/// - 方向向量 `u = normalize(source_pos - listener_pos)`；
-/// - `v_listener = dot(listener_vel, u)`（正值表示听者逼近声源）；
-/// - `v_source = dot(source_vel, u)`（负值表示声源逼近听者）；
-/// - 对非有限坐标/速度、零/负声速、声源超音速逼近（分母 `<= 0`）与听者超音速远离（分子 `<= 0`）
-///   执行零 panic 确定性守卫与上下限钳制，保证跨次双跑逐比特一致。
 #[must_use]
 pub fn compute_doppler_pitch(
     source_pos: Vec3,
@@ -262,7 +216,6 @@ pub fn compute_doppler_pitch(
     let max_pitch = f64::from(clean_cfg.max_pitch);
 
     let (clamped_ratio, singularity_clamped) = if den <= min_term && num <= min_term {
-        // 双方均进入超音速反向奇异区：按相对逼近方向确定性收敛到安全边界。
         let approach = v_listener - v_source;
         let bound = if approach > 0.0 {
             max_pitch
@@ -273,10 +226,8 @@ pub fn compute_doppler_pitch(
         };
         (bound, true)
     } else if den <= min_term {
-        // 声源超音速逼近（分母趋近零或转负）：确定性钳制至最大音高。
         (max_pitch, true)
     } else if num <= min_term {
-        // 听者超音速远离（分子趋近零或转负）：确定性钳制至最小音高。
         (min_pitch, true)
     } else {
         let ratio = num / den;
@@ -321,8 +272,6 @@ pub fn compute_doppler_pitch(
     }
 }
 
-/// 清洗衰减滚降系数：非有限或非正值回退至 `DEFAULT_ATTENUATION_ROLLOFF`，
-/// 其余钳制至 `[MIN_ATTENUATION_ROLLOFF, MAX_ATTENUATION_ROLLOFF]`。
 #[must_use]
 pub fn sanitize_attenuation_rolloff(rolloff: f32) -> f32 {
     if rolloff.is_finite() && rolloff > 0.0 {

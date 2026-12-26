@@ -1,6 +1,3 @@
-//! `RetainedRenderWorld` 64 位 `RenderLayerMask` 与通用 `MaterialHandle` 增量同步、
-//! 确定性状态哈希及 `PieParticipant` 零残留回滚纯 CPU 集成测试。
-
 use unbound_engine_core::{DirtyDomain, EngineApp, PieParticipant, Transform};
 use unbound_engine_render::{
     MaterialHandle, MeshId, RenderExtractPlugin, RenderLayer, RenderLayerMask, RenderMesh,
@@ -12,7 +9,6 @@ fn layer_mask_and_material_handle_sync_incrementally_and_handle_removal() {
     let mut app = EngineApp::new();
     app.add_plugin(RenderExtractPlugin);
 
-    // 1. 显式挂载 64 位 RenderLayerMask（包含高位第 40 层）与自定义 MaterialHandle(7)。
     let custom_mask = RenderLayerMask::layer(0) | RenderLayerMask::layer(40);
     let custom_mat = MaterialHandle::new(7);
     let e_explicit = app.world_mut().spawn((
@@ -22,14 +18,12 @@ fn layer_mask_and_material_handle_sync_incrementally_and_handle_removal() {
         custom_mat,
     ));
 
-    // 2. 未显式挂载 RenderLayerMask，但挂载了 RenderVisibility::layers -> 无损升宽。
     let e_fallback_vis = app.world_mut().spawn((
         Transform::from_xyz(-2.0, 0.0, 0.0),
         RenderMesh::new(MeshId::new(11)),
         RenderVisibility::new().with_layers(RenderLayer::CHARACTERS | RenderLayer::EFFECTS),
     ));
 
-    // 3. 均未挂载 -> 回退至 RenderLayerMask::DEFAULT 与 MaterialHandle::INVALID。
     let e_default = app
         .world_mut()
         .spawn((Transform::IDENTITY, RenderMesh::new(MeshId::new(12))));
@@ -72,7 +66,6 @@ fn layer_mask_and_material_handle_sync_incrementally_and_handle_removal() {
             Some(MaterialHandle::INVALID)
         );
 
-        // 按 64 位高位层掩码过滤可见实例：仅命中 e_explicit。
         let high_layer_hits = retained.visible_instances_in_layer(RenderLayerMask::layer(40));
         assert_eq!(high_layer_hits.len(), 1);
         assert_eq!(high_layer_hits[0].mesh_id, MeshId::new(10));
@@ -84,7 +77,6 @@ fn layer_mask_and_material_handle_sync_incrementally_and_handle_removal() {
         .expect("retained")
         .state_hash();
 
-    // 4. 增量修改 e_explicit 的 RenderLayerMask 与 MaterialHandle，仅标脏该实体。
     let updated_mask = RenderLayerMask::layer(63);
     let updated_mat = MaterialHandle::new(42);
     *app.world_mut()
@@ -122,7 +114,6 @@ fn layer_mask_and_material_handle_sync_incrementally_and_handle_removal() {
     };
     assert_ne!(hash_before_mutation, hash_after_mutation);
 
-    // 5. 移除 MaterialHandle 与 RenderLayerMask 组件并标脏 -> 回退默认值。
     let _ = app.world_mut().remove_one::<RenderLayerMask>(e_explicit);
     let _ = app.world_mut().remove_one::<MaterialHandle>(e_explicit);
     app.dirty_mut().mark(DirtyDomain::Render, e_explicit);
@@ -142,7 +133,6 @@ fn layer_mask_and_material_handle_sync_incrementally_and_handle_removal() {
         );
     }
 
-    // 6. 销毁实体并标脏 -> 保留表干净剔除。
     app.world_mut().despawn(e_explicit).expect("despawn");
     app.dirty_mut().mark(DirtyDomain::Render, e_explicit);
     app.step_fixed_ticks(1);
@@ -185,7 +175,6 @@ fn retained_render_world_pie_participant_restores_layer_mask_and_material_handle
         h
     };
 
-    // 模拟 PIE 试玩期修改层级掩码、材质句柄并新增试玩实体。
     *app.world_mut()
         .get_mut::<RenderLayerMask>(entity)
         .expect("layer mask") = RenderLayerMask::layer(60);
@@ -210,7 +199,6 @@ fn retained_render_world_pie_participant_restores_layer_mask_and_material_handle
         assert_ne!(PieParticipant::state_hash(retained), baseline_hash);
         assert_eq!(retained.len(), 2);
 
-        // 先复位再恢复快照，断言零残留逐比特一致。
         retained.reset_pie_state();
         assert!(retained.is_empty());
         assert_ne!(PieParticipant::state_hash(retained), baseline_hash);
