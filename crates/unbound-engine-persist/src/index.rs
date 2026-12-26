@@ -155,7 +155,7 @@ impl SaveIndexDocument {
 
     pub fn to_canonical_ron_bytes(&self) -> PersistResult<Vec<u8>> {
         self.verify_integrity()?;
-        Ok(to_canonical_ron(self)?.into_bytes())
+        Ok(to_canonical_ron(self)?.text.into_bytes())
     }
 
     pub fn from_ron_bytes(bytes: &[u8], context: &str) -> PersistResult<Self> {
@@ -266,8 +266,7 @@ pub fn is_index_in_sync_with_disk(root: &Path, doc: &SaveIndexDocument) -> Persi
         let bak1 = root.join(format!("{slot_name}{PRIMARY_BACKUP_FILE_SUFFIX}"));
         let bak2 = root.join(format!("{slot_name}{SECONDARY_BACKUP_FILE_SUFFIX}"));
 
-        let present_backups =
-            u8::from(bak.exists() || bak1.exists()) + u8::from(bak2.exists());
+        let present_backups = u8::from(bak.exists() || bak1.exists()) + u8::from(bak2.exists());
         if present_backups < entry.backup_generations {
             return Ok(false);
         }

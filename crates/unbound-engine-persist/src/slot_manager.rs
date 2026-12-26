@@ -1315,10 +1315,10 @@ impl SaveSlotManager {
             let primary_backup_alias = self.primary_backup_alias_path(&entry.slot_name)?;
             let secondary_backup = self.secondary_backup_path(&entry.slot_name)?;
 
-            let primary_backup_healthy =
-                (backup.exists() && inspect_envelope_file(&backup).is_ok())
-                    || (primary_backup_alias.exists()
-                        && inspect_envelope_file(&primary_backup_alias).is_ok());
+            let primary_backup_healthy = (backup.exists()
+                && inspect_envelope_file(&backup).is_ok())
+                || (primary_backup_alias.exists()
+                    && inspect_envelope_file(&primary_backup_alias).is_ok());
             let secondary_backup_healthy =
                 secondary_backup.exists() && inspect_envelope_file(&secondary_backup).is_ok();
             let backup_generations =

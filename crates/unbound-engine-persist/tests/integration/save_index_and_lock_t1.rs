@@ -6,8 +6,8 @@ use tempfile::TempDir;
 use unbound_engine_persist::{
     AutosaveRing, ChecksumKind, IndexLoadSource, IndexSlotHealth, PayloadEncoding, PersistError,
     ReadSource, SaveCodec, SaveData, SaveDirLock, SaveIndexDocument, SaveSlotKind, SaveSlotManager,
-    SlotPreview, atomic_write_with_backup, audit_slot_directory_with_codec,
-    compute_content_digest, diagnose_persist_error, load_slot_with_diagnostics,
+    SlotPreview, atomic_write_with_backup, audit_slot_directory_with_codec, compute_content_digest,
+    diagnose_persist_error, load_slot_with_diagnostics,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,9 +396,16 @@ fn ab_double_backup_rotation_bad_primary_guard_double_fault_and_heal_syncs_index
 
     let diag_report =
         load_slot_with_diagnostics(&manager, "hero", &codec).expect("diag load via bak2");
-    assert!(diag_report.diagnostics.contains_code("SLOT_RECOVERED_FROM_BACKUP"));
     assert!(
-        diag_report.diagnostics.render_human_readable().contains(".bak2"),
+        diag_report
+            .diagnostics
+            .contains_code("SLOT_RECOVERED_FROM_BACKUP")
+    );
+    assert!(
+        diag_report
+            .diagnostics
+            .render_human_readable()
+            .contains(".bak2"),
         "diagnostic should identify secondary backup generation"
     );
 
@@ -413,9 +420,7 @@ fn ab_double_backup_rotation_bad_primary_guard_double_fault_and_heal_syncs_index
         assert!(q.exists());
     }
 
-    let after_heal = manager
-        .load_or_rebuild_index()
-        .expect("index after heal");
+    let after_heal = manager.load_or_rebuild_index().expect("index after heal");
     assert_eq!(after_heal.source, IndexLoadSource::PrimaryIndex);
     assert_eq!(
         after_heal.document.slots["hero"].health,
@@ -455,10 +460,20 @@ fn version_too_new_never_falls_back_and_transactional_migration_is_atomic() {
     };
 
     manager
-        .save_slot("future_guard", &v1_codec, &v1_state, &make_preview("v1", 10))
+        .save_slot(
+            "future_guard",
+            &v1_codec,
+            &v1_state,
+            &make_preview("v1", 10),
+        )
         .expect("save v1");
     manager
-        .save_slot("future_guard", &v3_codec, &v3_state, &make_preview("v3", 90))
+        .save_slot(
+            "future_guard",
+            &v3_codec,
+            &v3_state,
+            &make_preview("v3", 90),
+        )
         .expect("save v3");
 
     let err = manager
@@ -473,17 +488,19 @@ fn version_too_new_never_falls_back_and_transactional_migration_is_atomic() {
     ));
 
     manager
-        .save_slot("mig_slot", &v1_codec, &v1_state, &make_preview("mig_v1", 10))
+        .save_slot(
+            "mig_slot",
+            &v1_codec,
+            &v1_state,
+            &make_preview("mig_v1", 10),
+        )
         .expect("save mig_slot v1");
     let mig_primary = manager.primary_path("mig_slot").expect("mig primary");
     let v1_bytes_before = fs::read(&mig_primary).expect("read v1 bytes");
     let index_before = fs::read(manager.index_path()).expect("read index before failed migration");
 
-    let mut failing_v3 = SaveCodec::<SaveData<SaveStateV3>>::new(
-        3,
-        PayloadEncoding::Ron,
-        ChecksumKind::Blake3,
-    );
+    let mut failing_v3 =
+        SaveCodec::<SaveData<SaveStateV3>>::new(3, PayloadEncoding::Ron, ChecksumKind::Blake3);
     failing_v3
         .migrations_mut()
         .register_typed::<SaveData<SaveStateV1>, SaveData<SaveStateV2>, _>(1, |old| {

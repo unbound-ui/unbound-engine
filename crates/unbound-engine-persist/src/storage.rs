@@ -228,8 +228,8 @@ impl SaveDirLock {
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     if attempt + 1 < attempts {
                         if backoff_ms > 0 {
-                            let sleep_ms = backoff_ms
-                                .saturating_mul(u64::try_from(attempt + 1).unwrap_or(1));
+                            let sleep_ms =
+                                backoff_ms.saturating_mul(u64::try_from(attempt + 1).unwrap_or(1));
                             thread::sleep(Duration::from_millis(sleep_ms));
                         }
                     } else {
@@ -479,7 +479,9 @@ impl SaveSlotStore {
 
     pub fn primary_backup_alias_path(&self, slot: &str) -> PersistResult<PathBuf> {
         validate_slot_name(slot)?;
-        Ok(self.root.join(format!("{slot}{PRIMARY_BACKUP_FILE_SUFFIX}")))
+        Ok(self
+            .root
+            .join(format!("{slot}{PRIMARY_BACKUP_FILE_SUFFIX}")))
     }
 
     pub fn secondary_backup_path(&self, slot: &str) -> PersistResult<PathBuf> {
