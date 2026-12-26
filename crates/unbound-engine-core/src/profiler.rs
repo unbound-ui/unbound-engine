@@ -925,13 +925,13 @@ mod tests {
     #[test]
     fn spike_detector_flags_budget_and_p95_outliers() {
         let mut ring = FrameSpanRingBuffer::new(FrameRingConfig {
-            max_frames: 16,
+            max_frames: 32,
             max_spans_per_frame: 16,
-            max_total_spans: 256,
+            max_total_spans: 512,
             max_interned_names: 32,
         });
 
-        for idx in 1..=10u64 {
+        for idx in 1..=25u64 {
             let start = idx * 20_000_000;
             let physics_us = if idx == 7 { 19_500 } else { 3_000 };
             let frame_us = if idx == 7 { 22_000 } else { 5_000 };
