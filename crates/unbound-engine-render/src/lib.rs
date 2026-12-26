@@ -62,13 +62,18 @@ pub use offscreen_qa::{
 pub use plugin::{RenderExtractPlugin, render_extract_system, reset_render_resources_for_pie};
 pub use retained::{
     AntiAliasingSettings, AntiAliasingSettingsComponent, BloomSettingsComponent,
+    ComputeVfxSettings, ComputeVfxSettingsComponent, DecalClusterSettings,
+    DecalClusterSettingsComponent, DiffuseGiSettings, DiffuseGiSettingsComponent,
     DirectionalLightComponent, GtaoSettings, GtaoSettingsComponent, HeightFogSettings,
-    HeightFogSettingsComponent, HiZPyramidSettings, HiZPyramidSettingsComponent,
-    PointLightComponent, RenderExtractStats, RenderMaterialOverride, RenderMesh, RenderSkinning,
-    RetainedR1RenderState, RetainedR2RenderState, RetainedR4RenderState, RetainedRenderWorld,
+    HeightFogSettingsComponent, HiZOcclusionCullSettings, HiZOcclusionCullSettingsComponent,
+    HiZPyramidSettings, HiZPyramidSettingsComponent, PointLightComponent, RenderExtractStats,
+    RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedR1RenderState,
+    RetainedR2RenderState, RetainedR4RenderState, RetainedR5RenderState, RetainedRenderWorld,
     SceneSnapshotSettings, SceneSnapshotSettingsComponent, Sh9IrradianceVolume,
     Sh9IrradianceVolumeComponent, SkinMatrixPalette, SkyAtmosphereComponent, SpotLightComponent,
-    SsrSettings, SsrSettingsComponent, TaaSettings, TaaSettingsComponent,
+    SsgiSettings, SsgiSettingsComponent, SsrSettings, SsrSettingsComponent, TaaSettings,
+    TaaSettingsComponent, VolumetricCloudSettings, VolumetricCloudSettingsComponent,
+    VolumetricFogSettings, VolumetricFogSettingsComponent,
 };
 pub use shadow_cascades::{
     CsmCameraInput, CsmCascadeSet, CsmConfig, MAX_SHADOW_CASCADES, ShadowCascade,
@@ -88,8 +93,9 @@ pub use unbound_3d_host::{
     InspectablePassEntry, PassCaptureSnapshot, PassCaptureTarget, PassChannelRemap,
     PassInspectionTarget, ShaderEntryReloadStatus, ShaderHotReloadStatus, ShaderHotReloader,
     ShaderReloadErrorSummary, ShaderReloadEvent, ShaderReloadPolicy, ShaderToolchainError,
-    ShaderWatchSpec, SharedAssetDiagnostics, SharedHostAssetPool, SlangOptimizationLevel,
-    SlangcToolchain, Viewport3DHostController,
+    ShaderWatchSpec, SharedAssetDiagnostics, SharedHostAssetPool, SharedWorldDomainDiagnostics,
+    SharedWorldStatePool, SlangOptimizationLevel, SlangcToolchain, Viewport3DHostController,
+    ViewportRole,
 };
 pub use unbound_3d_pipelines::ibl::{
     ProceduralIblResources, SkyIblParams, SkyIblSummary, evaluate_sky_ibl_radiance,
@@ -103,14 +109,20 @@ pub use unbound_3d_pipelines::passes::csm_shadow::{
     MAX_CSM_CASCADES, compute_csm_atlas_tiles, compute_csm_cascades_with_aspect,
 };
 pub use unbound_3d_pipelines::passes::{
-    DEFAULT_SSR_EDGE_FADE, DEFAULT_SSR_MAX_DISTANCE, DEFAULT_SSR_ROUGHNESS_FADE_END,
-    DEFAULT_SSR_ROUGHNESS_FADE_START, DEFAULT_SSR_THICKNESS, DEFAULT_TAA_CLAMP_MAX_LUMA,
-    DEFAULT_TAA_HISTORY_BLEND_MAX, DEFAULT_TAA_HISTORY_MIP_LEVELS, DEFAULT_TAA_VARIANCE_CLIP_GAMMA,
-    HIZ_WORKGROUP_SIZE, HiZPyramidConfig, HiZPyramidOutputs, HiZPyramidPart,
-    MAX_TAA_HISTORY_MIP_LEVELS, MAX_TAA_VARIANCE_CLIP_GAMMA, MIN_TAA_VARIANCE_CLIP_GAMMA,
-    SSR_WORKGROUP_SIZE, SkyAtmosphereConfig, SkyAtmosphereOutputs, SkyAtmospherePart, SsrConfig,
-    SsrFrameParams, SsrInputs, SsrOutputs, SsrPart, SsrTraceMode, TaaCameraMatrices,
+    ComputeVfxConfig, ComputeVfxOutputs, ComputeVfxPart, DEFAULT_SSR_EDGE_FADE,
+    DEFAULT_SSR_MAX_DISTANCE, DEFAULT_SSR_ROUGHNESS_FADE_END, DEFAULT_SSR_ROUGHNESS_FADE_START,
+    DEFAULT_SSR_THICKNESS, DEFAULT_TAA_CLAMP_MAX_LUMA, DEFAULT_TAA_HISTORY_BLEND_MAX,
+    DEFAULT_TAA_HISTORY_MIP_LEVELS, DEFAULT_TAA_VARIANCE_CLIP_GAMMA, DdgiCascadeConfig,
+    DdgiOutputs, DdgiPart, DdgiPassConfig, DecalBlendMode, DecalClusterConfig, DecalClusterOutputs,
+    DecalClusterPart, FogMode, GiBaseSource, GpuDecalData, HIZ_WORKGROUP_SIZE,
+    HiZOcclusionCullConfig, HiZOcclusionCullPart, HiZPyramidConfig, HiZPyramidOutputs,
+    HiZPyramidPart, MAX_TAA_HISTORY_MIP_LEVELS, MAX_TAA_VARIANCE_CLIP_GAMMA,
+    MIN_TAA_VARIANCE_CLIP_GAMMA, ParticleBlendMode, SSR_WORKGROUP_SIZE, SkyAtmosphereConfig,
+    SkyAtmosphereOutputs, SkyAtmospherePart, SsgiConfig, SsgiOutputs, SsgiPart, SsgiTraceMode,
+    SsrConfig, SsrFrameParams, SsrInputs, SsrOutputs, SsrPart, SsrTraceMode, TaaCameraMatrices,
     TaaFrameParams, TaaJitterPeriod, TaaOutputs, TaaPart, TaaPassConfig, TaaTemporalState,
+    VolumetricCloudConfig, VolumetricCloudOutputs, VolumetricCloudPart, VolumetricCloudQuality,
+    VolumetricFogConfig, VolumetricFogOutputs, VolumetricFogPart, VolumetricFogTier,
     apply_ndc_jitter, composite_ssr_energy_conserving_cpu, compute_history_mip_extents,
     compute_hiz_full_mip_levels, compute_hiz_mip_extents, downsample_hiz_min_cpu,
     evaluate_sky_radiance, halton_jitter_ndc, halton_jitter_pixels, halton_radical_inverse,
@@ -120,6 +132,7 @@ pub use unbound_3d_pipelines::sh9_bake::{
     bake_sh9_volume_cpu, cubemap_face_dir, sample_sh9_volume_cpu, sample_sh9_volumes_multi_cpu,
     sh9_volume_edge_weight_cpu, upload_sh9_volume,
 };
+pub use unbound_3d_pipelines::strategy::R5AssemblyConfig;
 pub use unbound_3d_pipelines::{
     AntiAliasingOutputs, AntiAliasingPart, AntiAliasingPassConfig, BloomTonemapConfig,
     BloomTonemapOutputs, BloomTonemapPart, CsmCascadeInfo, CsmCascadePlan, CsmShadowConfig,
