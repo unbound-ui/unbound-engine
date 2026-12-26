@@ -104,6 +104,12 @@ impl PeerState {
     }
 
     fn insert_confirmed(&mut self, tick: u64, input: NetInputBytes) -> bool {
+        if self
+            .contiguous_confirmed_tick
+            .is_some_and(|confirmed| tick <= confirmed)
+        {
+            return false;
+        }
         if self.confirmed_inputs.contains_key(&tick) {
             return false;
         }

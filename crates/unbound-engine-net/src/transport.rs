@@ -133,6 +133,29 @@ impl InMemoryNetSim {
         Ok(())
     }
 
+    pub fn set_bidirectional_link_profile(
+        &mut self,
+        a: PlayerHandle,
+        b: PlayerHandle,
+        profile: NetLinkProfile,
+    ) -> Result<(), NetError> {
+        profile.validate()?;
+        self.link_profiles.insert((a, b), profile.clone());
+        self.link_profiles.insert((b, a), profile);
+        Ok(())
+    }
+
+    pub fn clear_link_profile(&mut self, from: PlayerHandle, to: PlayerHandle) {
+        self.link_profiles.remove(&(from, to));
+    }
+
+    #[must_use]
+    pub fn link_profile(&self, from: PlayerHandle, to: PlayerHandle) -> &NetLinkProfile {
+        self.link_profiles
+            .get(&(from, to))
+            .unwrap_or(&self.default_profile)
+    }
+
     #[must_use]
     pub const fn current_tick(&self) -> u64 {
         self.current_tick
@@ -155,6 +178,12 @@ impl InMemoryNetSim {
     pub fn advance_tick(&mut self) {
         self.current_tick = self.current_tick.saturating_add(1);
         self.deliver_due_packets();
+    }
+
+    pub fn advance_ticks(&mut self, ticks: u64) {
+        for _ in 0..ticks {
+            self.advance_tick();
+        }
     }
 
     fn deliver_due_packets(&mut self) {
