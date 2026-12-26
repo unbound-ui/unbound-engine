@@ -599,9 +599,15 @@ pub fn field_snapshot_to_property_desc(
         }
     };
 
-    Ok(PropertyDesc::new(field.name.clone(), value)
+    let display_label = field.label.clone().unwrap_or_else(|| field.name.clone());
+    let description = field
+        .tooltip
+        .clone()
+        .unwrap_or_else(|| field.type_name.clone());
+
+    Ok(PropertyDesc::new(display_label, value)
         .with_kind(kind)
-        .with_description(field.type_name.clone()))
+        .with_description(description))
 }
 
 #[cfg(feature = "editor")]
@@ -610,4 +616,17 @@ pub fn ui_property_to_snapshot_field_value(
     kind: SnapshotFieldKind,
 ) -> Result<FieldValue, ValueConversionError> {
     ui_to_field_value(value, &snapshot_kind_to_field_kind(kind), &[])
+}
+
+#[cfg(feature = "editor")]
+pub fn ui_property_to_field_value_with_variants(
+    value: &UiPropertyValue,
+    kind: SnapshotFieldKind,
+    is_enum: bool,
+    enum_variants: &[VariantMeta],
+) -> Result<FieldValue, ValueConversionError> {
+    if is_enum {
+        return ui_to_field_value(value, &FieldKind::Enum, enum_variants);
+    }
+    ui_to_field_value(value, &snapshot_kind_to_field_kind(kind), enum_variants)
 }

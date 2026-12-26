@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,10 @@ use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 use unbound_3d_ui::{DebugInspectorAction, Viewport3DDebugInspectorPanel};
 use unbound_engine_assets::ComponentRegistry;
 use unbound_engine_core::{EngineApp, Entity, Parent, World};
+use unbound_engine_persist::{
+    CanonicalRonDocument, HotReloadPolicy, RonDiagnosticReport, SceneHotReloadOutcome,
+    SceneHotReloader,
+};
 use unbound_ui::app::{HostCapabilities, HostProfile, ViewBuilder};
 use unbound_ui::icons::FluentIcon;
 use unbound_ui::input::{CommandId, FocusScope, InputChord, ScopeId, TriggerPhase};
@@ -24,6 +29,7 @@ use unbound_ui::workspace::{
     SplitOrientation, TabGroupNode, TabSlot,
 };
 
+use crate::asset_browser::AssetBrowserPanel;
 use crate::error::InspectorError;
 use crate::overlay::{
     DEBUG_OVERLAY_TOGGLE_COMMAND_ID, DEFAULT_DEBUG_OVERLAY_HOTKEY, DebugOverlayState,
@@ -31,14 +37,18 @@ use crate::overlay::{
 use crate::pie::{PieExitReport, PieParticipant, PieSession};
 use crate::protocol::{R4InspectionViewState, R4RenderDiagnosticsSummary};
 use crate::registry::{
-    EntityName, EntityPersistentId, InspectorComponentRegistry, SnapshotFieldKind,
+    EntityName, EntityPersistentId, FieldSnapshot, InspectorComponentRegistry, SnapshotFieldKind,
 };
 use crate::scene_edit::{
     SceneEditCommand, SceneEditError, SceneEditSession, SceneMergeKey, SceneReloadOutcome,
     SceneSyncOutcome,
 };
+use crate::timeline::TimelinePanel;
+#[allow(deprecated)]
 use crate::undo::SceneUndoManager;
-use crate::value_bridge::{field_snapshot_to_property_desc, ui_property_to_snapshot_field_value};
+use crate::value_bridge::{
+    field_snapshot_to_property_desc, ui_property_to_field_value_with_variants,
+};
 
 pub const HIERARCHY_ACTION_VISIBILITY: u32 = 1;
 
@@ -263,6 +273,7 @@ pub struct PropertyRowBinding {
     pub field: String,
     pub kind: SnapshotFieldKind,
     pub read_only: bool,
+    pub is_enum: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -334,27 +345,40 @@ impl InspectorPropertyPanel {
         self.bindings.clear();
 
         for comp in snapshot.components {
-            let mut section = PropertySection::new(comp.name.clone());
-            let mut row_bindings = Vec::with_capacity(comp.fields.len());
+            let mut default_fields: Vec<FieldSnapshot> = Vec::new();
+            let mut grouped_fields: BTreeMap<String, Vec<FieldSnapshot>> = BTreeMap::new();
             for field in comp.fields {
-                let prop_desc = field_snapshot_to_property_desc(&field).map_err(|err| {
-                    InspectorError::Serialization {
-                        format: "value_bridge",
-                        message: err.to_string(),
-                    }
-                })?;
-                section = section.with_row(prop_desc);
-                row_bindings.push(PropertyRowBinding {
-                    node_id: node_id.clone(),
-                    entity_bits: snapshot.entity_bits,
-                    component: comp.name.clone(),
-                    field: field.name,
-                    kind: field.kind,
-                    read_only: field.read_only,
-                });
+                if let Some(group_name) = field.group.clone() {
+                    grouped_fields.entry(group_name).or_default().push(field);
+                } else {
+                    default_fields.push(field);
+                }
             }
-            sections.push(section);
-            self.bindings.push(row_bindings);
+
+            if !default_fields.is_empty() || grouped_fields.is_empty() {
+                let (section, row_bindings) = build_component_section(
+                    comp.name.clone(),
+                    &comp.name,
+                    snapshot.entity_bits,
+                    &node_id,
+                    default_fields,
+                )?;
+                sections.push(section);
+                self.bindings.push(row_bindings);
+            }
+
+            for (group_name, fields) in grouped_fields {
+                let title = format!("{} / {}", comp.name, group_name);
+                let (section, row_bindings) = build_component_section(
+                    title,
+                    &comp.name,
+                    snapshot.entity_bits,
+                    &node_id,
+                    fields,
+                )?;
+                sections.push(section);
+                self.bindings.push(row_bindings);
+            }
         }
 
         Ok(PropertyGridDesc::new(rect, sections).with_label("Entity Inspector"))
@@ -523,13 +547,17 @@ impl InspectorPropertyPanel {
                     binding.entity_bits
                 ),
             })?;
-        let field_val =
-            ui_property_to_snapshot_field_value(ui_value, binding.kind).map_err(|err| {
-                InspectorError::Serialization {
-                    format: "value_bridge",
-                    message: err.to_string(),
-                }
-            })?;
+        let enum_variants = registry.field_enum_variants(&binding.component, &binding.field);
+        let field_val = ui_property_to_field_value_with_variants(
+            ui_value,
+            binding.kind,
+            binding.is_enum,
+            enum_variants,
+        )
+        .map_err(|err| InspectorError::Serialization {
+            format: "value_bridge",
+            message: err.to_string(),
+        })?;
         let merge_key = drag_id.map(|id| {
             SceneMergeKey::new(
                 node_id.clone(),
@@ -567,10 +595,43 @@ impl InspectorPropertyPanel {
     }
 }
 
+fn build_component_section(
+    section_title: String,
+    component_name: &str,
+    entity_bits: u64,
+    node_id: &Option<String>,
+    fields: Vec<FieldSnapshot>,
+) -> Result<(PropertySection, Vec<PropertyRowBinding>), InspectorError> {
+    let mut section = PropertySection::new(section_title);
+    let mut row_bindings = Vec::with_capacity(fields.len());
+    for field in fields {
+        let is_enum = field.is_enum();
+        let prop_desc = field_snapshot_to_property_desc(&field).map_err(|err| {
+            InspectorError::Serialization {
+                format: "value_bridge",
+                message: err.to_string(),
+            }
+        })?;
+        section = section.with_row(prop_desc);
+        row_bindings.push(PropertyRowBinding {
+            node_id: node_id.clone(),
+            entity_bits,
+            component: component_name.to_owned(),
+            field: field.name,
+            kind: field.kind,
+            read_only: field.read_only,
+            is_enum,
+        });
+    }
+    Ok((section, row_bindings))
+}
+
 pub const DOCK_CONTENT_HIERARCHY: ContentId = ContentId(101);
 pub const DOCK_CONTENT_VIEWPORT: ContentId = ContentId(102);
 pub const DOCK_CONTENT_INSPECTOR: ContentId = ContentId(103);
 pub const DOCK_CONTENT_DIAGNOSTICS: ContentId = ContentId(104);
+pub const DOCK_CONTENT_ASSET_BROWSER: ContentId = ContentId(105);
+pub const DOCK_CONTENT_TIMELINE: ContentId = ContentId(106);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorDockLayout {
@@ -594,14 +655,18 @@ impl EditorDockLayout {
             NodeId(2),
             vec![TabSlot::pinned_page(SlotId(12), DOCK_CONTENT_VIEWPORT)],
         ));
-        let diagnostics_group = LayoutNode::TabGroup(TabGroupNode::new(
+        let bottom_group = LayoutNode::TabGroup(TabGroupNode::new(
             NodeId(3),
-            vec![TabSlot::page(SlotId(13), DOCK_CONTENT_DIAGNOSTICS)],
+            vec![
+                TabSlot::page(SlotId(13), DOCK_CONTENT_DIAGNOSTICS),
+                TabSlot::page(SlotId(15), DOCK_CONTENT_ASSET_BROWSER),
+                TabSlot::page(SlotId(16), DOCK_CONTENT_TIMELINE),
+            ],
         ));
         let center_column = LayoutNode::Split(SplitNode {
             id: NodeId(4),
             orientation: SplitOrientation::Vertical,
-            children: vec![viewport_group, diagnostics_group],
+            children: vec![viewport_group, bottom_group],
             weights: vec![0.75, 0.25],
         });
         let inspector_group = LayoutNode::TabGroup(TabGroupNode::new(
@@ -966,29 +1031,44 @@ pub struct EditorShell {
     pub active_scene_id: String,
     pub hierarchy: SceneHierarchyPanel,
     pub property_panel: InspectorPropertyPanel,
+    pub asset_browser: AssetBrowserPanel,
+    pub timeline: TimelinePanel,
     pub dock_layout: EditorDockLayout,
     pub shortcuts: EditorShortcutRouter,
     pub viewport: EditorViewportShell,
     pub debug_overlay: DebugOverlayState,
     pub scene_session: Option<SceneEditSession>,
-    pub undo: SceneUndoManager,
+    scene_file_path: Option<PathBuf>,
+    scene_hot_reloader: Option<SceneHotReloader>,
+    scene_hot_reload_policy: HotReloadPolicy,
+    last_hot_reload_diagnostics: Option<RonDiagnosticReport>,
+    #[allow(deprecated)]
+    pub(crate) undo: SceneUndoManager,
     pub pie: PieSession,
 }
 
 impl Default for EditorShell {
     fn default() -> Self {
+        #[allow(deprecated)]
+        let undo = SceneUndoManager::default();
         Self {
             host_profile: HostProfile::DesktopApp,
             host_capabilities: HostCapabilities::desktop_app(),
             active_scene_id: String::new(),
             hierarchy: SceneHierarchyPanel::default(),
             property_panel: InspectorPropertyPanel::default(),
+            asset_browser: AssetBrowserPanel::default(),
+            timeline: TimelinePanel::default(),
             dock_layout: EditorDockLayout::default(),
             shortcuts: EditorShortcutRouter::default(),
             viewport: EditorViewportShell::default(),
             debug_overlay: DebugOverlayState::default(),
             scene_session: None,
-            undo: SceneUndoManager::default(),
+            scene_file_path: None,
+            scene_hot_reloader: None,
+            scene_hot_reload_policy: HotReloadPolicy::default(),
+            last_hot_reload_diagnostics: None,
+            undo,
             pie: PieSession::default(),
         }
     }
@@ -997,24 +1077,34 @@ impl Default for EditorShell {
 impl EditorShell {
     #[must_use]
     pub fn new(active_scene_id: impl Into<String>) -> Self {
+        #[allow(deprecated)]
+        let undo = SceneUndoManager::new();
         Self {
             host_profile: HostProfile::DesktopApp,
             host_capabilities: HostCapabilities::desktop_app(),
             active_scene_id: active_scene_id.into(),
             hierarchy: SceneHierarchyPanel::new(),
             property_panel: InspectorPropertyPanel::new(),
+            asset_browser: AssetBrowserPanel::new(),
+            timeline: TimelinePanel::new(),
             dock_layout: EditorDockLayout::default_three_pane(),
             shortcuts: EditorShortcutRouter::with_default_bindings(),
             viewport: EditorViewportShell::default(),
             debug_overlay: DebugOverlayState::new(),
             scene_session: None,
-            undo: SceneUndoManager::new(),
+            scene_file_path: None,
+            scene_hot_reloader: None,
+            scene_hot_reload_policy: HotReloadPolicy::default(),
+            last_hot_reload_diagnostics: None,
+            undo,
             pie: PieSession::new(),
         }
     }
 
     pub fn set_scene_session(&mut self, session: SceneEditSession) {
         self.scene_session = Some(session);
+        self.scene_hot_reloader = None;
+        self.last_hot_reload_diagnostics = None;
     }
 
     #[must_use]
@@ -1025,6 +1115,146 @@ impl EditorShell {
     #[must_use]
     pub fn scene_session_mut(&mut self) -> Option<&mut SceneEditSession> {
         self.scene_session.as_mut()
+    }
+
+    pub fn bind_scene_file(
+        &mut self,
+        path: impl Into<PathBuf>,
+        policy: HotReloadPolicy,
+    ) -> Result<(), SceneEditError> {
+        let path = path.into();
+        let session =
+            self.scene_session
+                .as_ref()
+                .ok_or_else(|| SceneEditError::InvalidArgument {
+                    message: String::from("no active SceneEditSession bound to EditorShell"),
+                })?;
+        let reloader =
+            SceneHotReloader::from_scene(session.document().clone(), policy).map_err(|err| {
+                SceneEditError::InvalidArgument {
+                    message: err.to_string(),
+                }
+            })?;
+        self.scene_file_path = Some(path);
+        self.scene_hot_reloader = Some(reloader);
+        self.scene_hot_reload_policy = policy;
+        self.last_hot_reload_diagnostics = None;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn scene_file_path(&self) -> Option<&Path> {
+        self.scene_file_path.as_deref()
+    }
+
+    #[must_use]
+    pub const fn scene_hot_reloader(&self) -> Option<&SceneHotReloader> {
+        self.scene_hot_reloader.as_ref()
+    }
+
+    #[must_use]
+    pub const fn last_hot_reload_diagnostics(&self) -> Option<&RonDiagnosticReport> {
+        self.last_hot_reload_diagnostics.as_ref()
+    }
+
+    pub fn save_scene_atomic(&mut self) -> Result<CanonicalRonDocument, SceneEditError> {
+        let path = self
+            .scene_file_path
+            .clone()
+            .ok_or_else(|| SceneEditError::InvalidArgument {
+                message: String::from("no scene file path bound to EditorShell"),
+            })?;
+        self.save_scene_atomic_to(&path)
+    }
+
+    pub fn save_scene_atomic_to(
+        &mut self,
+        path: &Path,
+    ) -> Result<CanonicalRonDocument, SceneEditError> {
+        if self.pie.is_playing() {
+            return Err(SceneEditError::PieReadOnly);
+        }
+        let session =
+            self.scene_session
+                .as_mut()
+                .ok_or_else(|| SceneEditError::InvalidArgument {
+                    message: String::from("no active SceneEditSession bound to EditorShell"),
+                })?;
+        let saved = session.save_to_file_atomic(path)?;
+        let reloader =
+            SceneHotReloader::from_scene(session.document().clone(), self.scene_hot_reload_policy)
+                .map_err(|err| SceneEditError::InvalidArgument {
+                    message: err.to_string(),
+                })?;
+        self.scene_file_path = Some(path.to_path_buf());
+        self.scene_hot_reloader = Some(reloader);
+        self.last_hot_reload_diagnostics = None;
+        Ok(saved)
+    }
+
+    pub fn poll_scene_hot_reload(
+        &mut self,
+        world: &mut World,
+        inspector: &InspectorComponentRegistry,
+        spawner: &ComponentRegistry,
+    ) -> Result<SceneHotReloadOutcome, SceneEditError> {
+        if self.pie.is_playing() {
+            return Err(SceneEditError::PieReadOnly);
+        }
+        let path = self
+            .scene_file_path
+            .clone()
+            .ok_or_else(|| SceneEditError::InvalidArgument {
+                message: String::from("no scene file path bound to EditorShell"),
+            })?;
+        let session =
+            self.scene_session
+                .as_mut()
+                .ok_or_else(|| SceneEditError::InvalidArgument {
+                    message: String::from("no active SceneEditSession bound to EditorShell"),
+                })?;
+        if self.scene_hot_reloader.is_none() {
+            let reloader = SceneHotReloader::from_scene(
+                session.document().clone(),
+                self.scene_hot_reload_policy,
+            )
+            .map_err(|err| SceneEditError::InvalidArgument {
+                message: err.to_string(),
+            })?;
+            self.scene_hot_reloader = Some(reloader);
+        }
+        let reloader =
+            self.scene_hot_reloader
+                .as_mut()
+                .ok_or_else(|| SceneEditError::InvalidArgument {
+                    message: String::from("scene hot reloader unavailable"),
+                })?;
+        let outcome = reloader.reload_from_file(&path, Some(session.prefabs()));
+        match &outcome {
+            SceneHotReloadOutcome::Unchanged { .. } => {
+                self.last_hot_reload_diagnostics = None;
+            }
+            SceneHotReloadOutcome::Reloaded { .. } => {
+                let canonical = reloader.current().to_canonical_ron().map_err(|err| {
+                    SceneEditError::InvalidArgument {
+                        message: err.to_string(),
+                    }
+                })?;
+                let _ = session.reload_from_ron_and_sync(
+                    canonical.as_str(),
+                    world,
+                    inspector,
+                    spawner,
+                )?;
+                self.hierarchy.sync_from_world(world);
+                self.last_hot_reload_diagnostics = None;
+            }
+            SceneHotReloadOutcome::Rejected { diagnostics, .. } => {
+                session.set_last_diagnostics(diagnostics.clone());
+                self.last_hot_reload_diagnostics = Some(diagnostics.clone());
+            }
+        }
+        Ok(outcome)
     }
 
     pub fn apply_scene_edit(
@@ -1292,11 +1522,16 @@ impl EditorShell {
     pub fn reset(&mut self) {
         self.hierarchy.reset();
         self.property_panel.reset();
+        self.asset_browser.reset();
+        self.timeline.reset();
         self.dock_layout = EditorDockLayout::default_three_pane();
         self.shortcuts.reset();
         self.viewport.reset();
         self.debug_overlay.reset();
         self.scene_session = None;
+        self.scene_file_path = None;
+        self.scene_hot_reloader = None;
+        self.last_hot_reload_diagnostics = None;
         self.undo.clear_all();
         self.pie.reset();
     }

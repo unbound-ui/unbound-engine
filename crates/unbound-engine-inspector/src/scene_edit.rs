@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use unbound_engine_assets::{
@@ -10,7 +11,8 @@ use unbound_engine_core::{Entity, FieldValue, Quat, Transform, Vec3, World};
 use unbound_engine_persist::{
     CanonicalRonDocument, ComponentData, ComponentOverride, FieldOverride, PersistError,
     PrefabLibrary, PrefabTemplate, PropertyValue, ResolvedScene, RonDiagnostic,
-    RonDiagnosticReport, SceneDocument, SceneNode, SceneTransform, diagnose_persist_error,
+    RonDiagnosticReport, SceneDocument, SceneNode, SceneTransform, atomic_write_ron_file,
+    diagnose_persist_error,
 };
 
 use crate::registry::{
@@ -442,6 +444,10 @@ impl SceneEditSession {
         &self.last_diagnostics
     }
 
+    pub fn set_last_diagnostics(&mut self, diagnostics: RonDiagnosticReport) {
+        self.last_diagnostics = diagnostics;
+    }
+
     #[must_use]
     pub fn undo_len(&self) -> usize {
         self.undo_stack.len()
@@ -473,6 +479,17 @@ impl SceneEditSession {
 
     pub fn save_and_update_baseline(&mut self) -> Result<CanonicalRonDocument, SceneEditError> {
         let canonical = self.document.to_canonical_ron()?;
+        self.baseline_ron = canonical.clone();
+        self.dirty = false;
+        self.last_diagnostics = RonDiagnosticReport::new();
+        Ok(canonical)
+    }
+
+    pub fn save_to_file_atomic(
+        &mut self,
+        path: &Path,
+    ) -> Result<CanonicalRonDocument, SceneEditError> {
+        let canonical = atomic_write_ron_file(path, &self.document)?;
         self.baseline_ron = canonical.clone();
         self.dirty = false;
         self.last_diagnostics = RonDiagnosticReport::new();
@@ -690,7 +707,8 @@ impl SceneEditSession {
                     if meta.read_only {
                         continue;
                     }
-                    let field_val = persist_to_field_value(prop_val, &meta.kind, &[])
+                    let enum_variants = inspector.field_enum_variants(comp_name, field_name);
+                    let field_val = persist_to_field_value(prop_val, &meta.kind, enum_variants)
                         .map_err(|err| SceneEditError::WorldSync {
                             message: format!(
                                 "failed to convert `{comp_name}.{field_name}` on node `{node_id}`: {err}"
@@ -799,7 +817,8 @@ impl SceneEditSession {
                 if meta.read_only {
                     continue;
                 }
-                let field_val = persist_to_field_value(prop_val, &meta.kind, &[])
+                let enum_variants = inspector.field_enum_variants(comp_name, field_name);
+                let field_val = persist_to_field_value(prop_val, &meta.kind, enum_variants)
                     .map_err(|err| SceneEditError::WorldSync {
                         message: format!(
                             "failed to convert `{comp_name}.{field_name}` on node `{node_id}`: {err}"
