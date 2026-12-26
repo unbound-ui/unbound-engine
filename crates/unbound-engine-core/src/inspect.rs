@@ -1,14 +1,46 @@
 #![cfg_attr(
     doctest,
-    doc = r"
+    doc = r#"
 ```compile_fail
 use unbound_engine_core::Inspectable;
 
 #[derive(Inspectable)]
-enum BadEnum {
-    A,
-    B,
+union BadUnion {
+    a: i32,
+    b: f32,
 }
+```
+
+```
+use std::collections::BTreeMap;
+use unbound_engine_core::Inspectable;
+use unbound_engine_core::inspect::{FieldKind, FieldValue, InspectField};
+
+#[derive(Debug, PartialEq, Inspectable)]
+enum BehaviorState {
+    Idle,
+    Patrol(#[inspect(min = 0.0, max = 50.0, label = "Speed")] f32),
+    Attack {
+        #[inspect(min = 1.0, group = "Combat", tooltip = "Base attack damage")]
+        damage: f32,
+    },
+}
+
+assert_eq!(BehaviorState::enum_variants().len(), 3);
+let mut state = BehaviorState::Idle;
+assert_eq!(state.active_variant(), Some("Idle"));
+state
+    .set_field(
+        "",
+        FieldValue::Enum {
+            variant: "Attack",
+            fields: BTreeMap::from([("damage".to_string(), FieldValue::F32(15.0))]),
+        },
+    )
+    .expect("variant switch should succeed");
+assert_eq!(state.active_variant(), Some("Attack"));
+assert_eq!(state.get_field("damage"), Ok(FieldValue::F32(15.0)));
+assert_eq!(<BehaviorState as InspectField>::KIND, FieldKind::Enum);
 ```
 
 ```compile_fail
@@ -47,9 +79,10 @@ struct BadAttr {
     value: i32,
 }
 ```
-"
+"#
 )]
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::math::{Quat, Vec2, Vec3};
@@ -75,6 +108,7 @@ pub enum FieldKind {
     Vec2,
     Vec3,
     Quat,
+    Enum,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -84,6 +118,21 @@ pub struct FieldMeta {
     pub kind: FieldKind,
     pub range: Option<NumericRange>,
     pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldUiMeta {
+    pub field_name: &'static str,
+    pub label: Option<&'static str>,
+    pub group: Option<&'static str>,
+    pub tooltip: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VariantMeta {
+    pub name: &'static str,
+    pub fields: &'static [FieldMeta],
+    pub ui_metas: &'static [FieldUiMeta],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +149,10 @@ pub enum FieldValue {
     Vec2(Vec2),
     Vec3(Vec3),
     Quat(Quat),
+    Enum {
+        variant: &'static str,
+        fields: BTreeMap<String, FieldValue>,
+    },
 }
 
 impl FieldValue {
@@ -118,20 +171,26 @@ impl FieldValue {
             Self::Vec2(_) => FieldKind::Vec2,
             Self::Vec3(_) => FieldKind::Vec3,
             Self::Quat(_) => FieldKind::Quat,
+            Self::Enum { .. } => FieldKind::Enum,
         }
     }
 
     #[must_use]
     pub fn as_f64(&self) -> Option<f64> {
-        match *self {
-            Self::I32(v) => Some(f64::from(v)),
-            Self::I64(v) => Some(v as f64),
-            Self::U32(v) => Some(f64::from(v)),
-            Self::U64(v) => Some(v as f64),
-            Self::Usize(v) => Some(v as f64),
-            Self::F32(v) => Some(f64::from(v)),
-            Self::F64(v) => Some(v),
-            Self::Bool(_) | Self::String(_) | Self::Vec2(_) | Self::Vec3(_) | Self::Quat(_) => None,
+        match self {
+            Self::I32(v) => Some(f64::from(*v)),
+            Self::I64(v) => Some(*v as f64),
+            Self::U32(v) => Some(f64::from(*v)),
+            Self::U64(v) => Some(*v as f64),
+            Self::Usize(v) => Some(*v as f64),
+            Self::F32(v) => Some(f64::from(*v)),
+            Self::F64(v) => Some(*v),
+            Self::Bool(_)
+            | Self::String(_)
+            | Self::Vec2(_)
+            | Self::Vec3(_)
+            | Self::Quat(_)
+            | Self::Enum { .. } => None,
         }
     }
 }
@@ -307,26 +366,71 @@ pub trait Inspectable {
     fn get_field(&self, name: &str) -> Result<FieldValue, InspectError>;
 
     fn set_field(&mut self, name: &str, value: FieldValue) -> Result<(), InspectError>;
+
+    fn field_ui_metas() -> &'static [FieldUiMeta]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
+    fn enum_variants() -> &'static [VariantMeta]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
+    fn active_variant(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use unbound_engine_macros::Inspectable;
 
-    use super::{FieldKind, FieldValue, InspectError, Inspectable, NumericRange};
+    use super::{
+        FieldKind, FieldUiMeta, FieldValue, InspectError, InspectField, Inspectable, NumericRange,
+    };
     use crate::math::Vec3;
 
     #[derive(Debug, Inspectable)]
     #[inspect(crate = "crate")]
     struct MotorSpec {
-        #[inspect(min = 0.0, max = 100.0, step = 0.5)]
+        #[inspect(
+            min = 0.0,
+            max = 100.0,
+            step = 0.5,
+            label = "Motor Speed",
+            group = "Propulsion",
+            tooltip = "Target thrust speed"
+        )]
         speed: f32,
-        #[inspect(read_only)]
+        #[inspect(read_only, group = "Identity")]
         serial_id: u64,
         label: String,
         offset: Vec3,
         #[inspect(skip)]
         internal_cache: u32,
+    }
+
+    #[derive(Debug, PartialEq, Inspectable)]
+    #[inspect(crate = "crate")]
+    enum ActuatorMode {
+        Off,
+        Throttle(
+            #[inspect(min = 0.0, max = 1.0, label = "Ratio")] f32,
+            String,
+        ),
+        Vector {
+            #[inspect(group = "Control", tooltip = "Desired direction")]
+            dir: Vec3,
+            #[inspect(read_only)]
+            channel: u32,
+        },
     }
 
     #[test]
@@ -348,6 +452,25 @@ mod tests {
         assert!(fields[1].read_only);
         assert!(fields.iter().all(|f| f.name != "internal_cache"));
 
+        assert_eq!(
+            MotorSpec::field_ui_metas(),
+            &[
+                FieldUiMeta {
+                    field_name: "speed",
+                    label: Some("Motor Speed"),
+                    group: Some("Propulsion"),
+                    tooltip: Some("Target thrust speed"),
+                },
+                FieldUiMeta {
+                    field_name: "serial_id",
+                    label: None,
+                    group: Some("Identity"),
+                    tooltip: None,
+                },
+            ]
+        );
+        assert!(MotorSpec::enum_variants().is_empty());
+
         let mut spec = MotorSpec {
             speed: 12.5,
             serial_id: 77,
@@ -355,6 +478,7 @@ mod tests {
             offset: Vec3::new(1.0, 2.0, 3.0),
             internal_cache: 999,
         };
+        assert_eq!(spec.active_variant(), None);
 
         assert_eq!(spec.get_field("speed"), Ok(FieldValue::F32(12.5)));
         assert_eq!(
@@ -382,6 +506,83 @@ mod tests {
         assert!(matches!(
             spec.set_field("label", FieldValue::Bool(true)),
             Err(InspectError::TypeMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn derive_inspectable_enum_supports_unit_tuple_struct_and_switching() {
+        assert_eq!(ActuatorMode::type_name(), "ActuatorMode");
+        assert!(ActuatorMode::fields().is_empty());
+        let variants = ActuatorMode::enum_variants();
+        assert_eq!(variants.len(), 3);
+        assert_eq!(variants[0].name, "Off");
+        assert!(variants[0].fields.is_empty());
+        assert_eq!(variants[1].name, "Throttle");
+        assert_eq!(variants[1].fields.len(), 2);
+        assert_eq!(variants[1].fields[0].name, "0");
+        assert_eq!(variants[1].fields[1].name, "1");
+        assert_eq!(
+            variants[1].ui_metas,
+            &[FieldUiMeta {
+                field_name: "0",
+                label: Some("Ratio"),
+                group: None,
+                tooltip: None,
+            }]
+        );
+        assert_eq!(variants[2].name, "Vector");
+        assert_eq!(variants[2].fields.len(), 2);
+
+        let mut mode = ActuatorMode::Off;
+        assert_eq!(mode.active_variant(), Some("Off"));
+        assert!(mode.field_metas().is_empty());
+        assert_eq!(<ActuatorMode as InspectField>::KIND, FieldKind::Enum);
+
+        mode.set_field(
+            "",
+            FieldValue::Enum {
+                variant: "Throttle",
+                fields: BTreeMap::from([
+                    ("0".to_string(), FieldValue::F32(0.75)),
+                    ("1".to_string(), FieldValue::String("boost".to_string())),
+                ]),
+            },
+        )
+        .expect("switch to tuple variant");
+        assert_eq!(mode, ActuatorMode::Throttle(0.75, "boost".to_string()));
+        assert_eq!(mode.active_variant(), Some("Throttle"));
+        assert_eq!(mode.get_field("0"), Ok(FieldValue::F32(0.75)));
+        assert_eq!(
+            mode.get_field("1"),
+            Ok(FieldValue::String("boost".to_string()))
+        );
+
+        mode.set_field("0", FieldValue::F32(0.5))
+            .expect("update tuple field");
+        assert_eq!(mode, ActuatorMode::Throttle(0.5, "boost".to_string()));
+        assert!(matches!(
+            mode.set_field("0", FieldValue::F32(1.5)),
+            Err(InspectError::OutOfRange { .. })
+        ));
+
+        mode.set_field(
+            "",
+            FieldValue::Enum {
+                variant: "Vector",
+                fields: BTreeMap::from([("dir".to_string(), FieldValue::Vec3(Vec3::Y))]),
+            },
+        )
+        .expect("switch to struct variant");
+        assert_eq!(
+            mode,
+            ActuatorMode::Vector {
+                dir: Vec3::Y,
+                channel: 0,
+            }
+        );
+        assert!(matches!(
+            mode.set_field("channel", FieldValue::U32(9)),
+            Err(InspectError::ReadOnly(_))
         ));
     }
 }

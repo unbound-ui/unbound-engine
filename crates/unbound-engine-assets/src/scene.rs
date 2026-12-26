@@ -48,6 +48,7 @@ impl From<&FieldValue> for SerializedFieldValue {
             FieldValue::Vec2(v) => Self::Vec2(v.to_array()),
             FieldValue::Vec3(v) => Self::Vec3(v.to_array()),
             FieldValue::Quat(v) => Self::Quat(v.to_array()),
+            FieldValue::Enum { variant, .. } => Self::String((*variant).to_owned()),
         }
     }
 }
