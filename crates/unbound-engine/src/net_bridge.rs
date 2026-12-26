@@ -616,7 +616,7 @@ impl NetBridgeTransport for InMemoryBridgeNetSim {
         let ready_keys: Vec<(u64, u64)> = self
             .queue
             .iter()
-            .take_while(|(&(deliver_tick, _), _)| deliver_tick <= self.sim_tick)
+            .take_while(|((deliver_tick, _), _)| *deliver_tick <= self.sim_tick)
             .filter(|(_, item)| item.to == to)
             .map(|(&key, _)| key)
             .collect();
@@ -718,7 +718,7 @@ pub struct NetBridgeStats {
     pub bundles_exported: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DesyncBisectionResult {
     pub bracket: DivergenceBracket,
     pub exact: ExactTickDivergence,
