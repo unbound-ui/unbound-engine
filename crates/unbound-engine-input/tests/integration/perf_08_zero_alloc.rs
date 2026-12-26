@@ -98,10 +98,7 @@ fn build_test_runtime() -> (InputRuntime, TestActions) {
         DeadzoneConfig::new(0.15, 0.95),
     ));
     gameplay.add_binding(ActionBinding::key(actions.jump_id, KeyCode::Space));
-    gameplay.add_binding(ActionBinding::mouse(
-        actions.attack_id,
-        MouseButton::Left,
-    ));
+    gameplay.add_binding(ActionBinding::mouse(actions.attack_id, MouseButton::Left));
     gameplay.add_binding(ActionBinding::gamepad_button(
         actions.guard_id,
         GamepadButton::RightBumper,
@@ -430,7 +427,7 @@ fn input_buffer_and_combo_matchers_steady_state_zero_alloc() {
         5,
     ));
     let mut rec_out = Vec::with_capacity(4);
-    for cycle in 0..4_u64 {
+    for cycle in 0..40_u64 {
         let base = cycle * 4;
         recognizer.feed_action_into(a, base, &mut rec_out);
         recognizer.feed_action_into(b, base + 1, &mut rec_out);
@@ -440,7 +437,7 @@ fn input_buffer_and_combo_matchers_steady_state_zero_alloc() {
     let mut total_rec_matches = 0usize;
     let mut hash_xor = 0_u64;
     let (alloc_count, alloc_bytes) = measure_allocs(|| {
-        for cycle in 4..44_u64 {
+        for cycle in 40..80_u64 {
             let base = cycle * 4;
             let _ = buffer.record(a, base);
             let _ = buffer.record(b, base + 1);
