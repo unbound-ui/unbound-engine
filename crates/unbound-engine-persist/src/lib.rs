@@ -5,9 +5,11 @@ pub mod diagnostics;
 pub mod diff;
 pub mod envelope;
 pub mod error;
+pub mod hot_reload;
 pub mod id;
 pub mod save;
 pub mod scene;
+pub mod scene_patch;
 pub mod slot_manager;
 pub mod storage;
 
@@ -44,6 +46,11 @@ pub use envelope::{
     verify_envelope_integrity, verify_envelope_integrity_with_limit,
 };
 pub use error::{PersistError, PersistResult};
+pub use hot_reload::{
+    DEFAULT_HOT_RELOAD_MAX_FILE_BYTES, HotReloadOutcome, HotReloadPolicy, RonHotReloadError,
+    RonHotReloader, SceneHotReloadOutcome, SceneHotReloader, ValidatedRonFile,
+    atomic_write_ron_file, validate_ron_file_atomic,
+};
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
 pub use save::{
     LoadedSave, MigrationOutcome, MigrationPlan, MigrationRegistry, MigrationReport,
@@ -54,6 +61,11 @@ pub use scene::{
     PREFAB_SCHEMA_VERSION, PrefabInstance, PrefabLibrary, PrefabTemplate, PropertyValue,
     ResolvedNode, ResolvedScene, RonDocumentMigrator, SCENE_SCHEMA_VERSION, SceneDocument,
     SceneNode, SceneTransform, extract_ron_schema_version,
+};
+pub use scene_patch::{
+    ComponentPatch, NodeFieldPatch, PrefabInstancePatch, PrefabPropagationResult, PropertyPatch,
+    ResolvedNodeChange, SceneNodePatch, ScenePatch, ScenePatchSummary, ValueChange,
+    ValueEntryPatch, extract_prefab_instance_overrides, propagate_prefab_library_update,
 };
 pub use slot_manager::{
     AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, SLOT_KIND_TAG,
