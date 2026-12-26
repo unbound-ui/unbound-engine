@@ -205,13 +205,13 @@ cargo run -p unbound-engine --features editor --example diorama_slice -- --headl
 
 > **重要说明**：本仓库 `crates/unbound-engine/examples/` 中的 `swarm_slice.rs` 与 `diorama_slice.rs` 定位为**纯 CPU 无头确定性回归切片**（不直接创建 OS 窗口），以确保在无头 Linux CI 与无显卡环境下 100% 可复现运行。带有真实 Vulkan 1.3 窗口画面的完整可玩桌面演示维护在独立示例仓库（如 `unbound-ui/unbound-engine-demo-vampire-survivor`），本引擎通过 `unbound-engine::prelude` 统一重导出上游 `unbound-app` 与 `unbound-3d-host` 的窗口宿主接口。
 
-若要在自己的桌面应用中以窗口模式驱动 `swarm_slice` 或 `diorama_slice` 同款仿真循环，只需基于 `unbound_engine::prelude` 装配 `StandardEngineConfig`、`Viewport3DHostController` 与 `run_windowed`（运行环境需支持 Vulkan 1.3 驱动或 Mesa Lavapipe 软光栅）：
+若要在自己的桌面应用中以窗口模式驱动 `swarm_slice` 或 `diorama_slice` 同款仿真循环，只需基于 `unbound_engine::prelude` 装配 `StandardEngineConfig`、`Viewport3DHostController`、`HostProfile` 与 `run_windowed_with_host`（运行环境需支持 Vulkan 1.3 驱动或 Mesa Lavapipe 软光栅）：
 
 ```rust
 use unbound_engine::audio::AudioServiceConfig;
 use unbound_engine::prelude::{
-    AppContext, AppEvent, Application, EventOutcome, StandardEngineConfig,
-    Viewport3DHostController, WindowConfig, assemble_standard_app, run_windowed,
+    AppContext, AppEvent, Application, EventOutcome, HostProfile, StandardEngineConfig,
+    Viewport3DHostController, WindowConfig, assemble_standard_app, run_windowed_with_host,
 };
 
 struct DesktopSliceApp {
@@ -237,13 +237,13 @@ impl DesktopSliceApp {
     }
 }
 
-// 2. 通过 unbound_engine::prelude::run_windowed 接入桌面主循环：
+// 2. 通过 unbound_engine::prelude::run_windowed_with_host 显式声明宿主形态接入主循环：
 //    - 在帧回调中调用 self.engine.step_frame(frame_dt_secs) 推进固定步长仿真与插值提取；
 //    - 通过 self.viewport_host 与 mount_viewport_3d_with_overlay 将 3D 渲染帧与 HUD 覆层挂载到窗口。
 //
 // fn main() -> Result<(), Box<dyn std::error::Error>> {
 //     let window = WindowConfig::new("Unbound Engine Slice", 1280, 720);
-//     run_windowed(window, |_ctx: &mut AppContext| DesktopSliceApp::new())?;
+//     run_windowed_with_host(HostProfile::BareSurface, DesktopSliceApp::new(), window)?;
 //     Ok(())
 // }
 ```

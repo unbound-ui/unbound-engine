@@ -74,8 +74,9 @@ pub mod prelude {
     pub use unbound_3d_ui::{Viewport3DDesc, mount_viewport_3d_with_overlay};
     pub use unbound_app::crash::{CrashPreset, CrashRuntime, CrashRuntimeBuilder};
     pub use unbound_app::prelude::{
-        AppContext, AppEvent, AppKey, Application, Dim, DirtyFlags, EventOutcome, Modifiers,
-        RawNodeDesc, ViewBuilder, WindowConfig, run_windowed,
+        AppContext, AppEvent, AppKey, Application, Dim, DirtyFlags, EventOutcome, HostCapabilities,
+        HostProfile, Modifiers, RawNodeDesc, ViewBuilder, WindowConfig, WindowedRunOptions,
+        run_windowed_with_host, run_windowed_with_options,
     };
     pub use unbound_engine_audio::{
         AudioBackend, AudioEngine, AudioMixEngine, AudioMixerState, AudioOutputHandle,
@@ -134,6 +135,8 @@ mod tests {
         let _persist = persist::PersistSubsystem;
         assert_eq!(i18n::Locale::ALL.len(), 7);
         let _preset: crash::CrashPreset = prelude::CrashPreset::DesktopApp;
+        let _bare_preset: crash::CrashPreset = prelude::CrashPreset::BareSurface;
+        let _host_profile: prelude::HostProfile = prelude::HostProfile::BareSurface;
         let _builder: prelude::CrashRuntimeBuilder =
             prelude::CrashRuntime::builder("unbound-engine-test", std::env::temp_dir())
                 .preset(_preset);
