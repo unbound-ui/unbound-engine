@@ -9,24 +9,41 @@ pub enum UiInputMode {
     UiOnly,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UiInputSourceKind {
     #[default]
     Keyboard,
     Mouse,
+    KeyboardMouse,
     Gamepad,
+    Xbox,
+    PlayStation,
+    Nintendo,
+    GenericGamepad,
     Touch,
 }
 
 impl UiInputSourceKind {
     #[must_use]
     pub const fn shows_focus_ring(self) -> bool {
-        matches!(self, Self::Keyboard | Self::Gamepad)
+        matches!(
+            self,
+            Self::Keyboard
+                | Self::KeyboardMouse
+                | Self::Gamepad
+                | Self::Xbox
+                | Self::PlayStation
+                | Self::Nintendo
+                | Self::GenericGamepad
+        )
     }
 
     #[must_use]
     pub const fn is_gamepad(self) -> bool {
-        matches!(self, Self::Gamepad)
+        matches!(
+            self,
+            Self::Gamepad | Self::Xbox | Self::PlayStation | Self::Nintendo | Self::GenericGamepad
+        )
     }
 
     #[must_use]
@@ -35,11 +52,67 @@ impl UiInputSourceKind {
     }
 
     #[must_use]
+    pub const fn is_keyboard_mouse(self) -> bool {
+        matches!(self, Self::Keyboard | Self::Mouse | Self::KeyboardMouse)
+    }
+
+    #[must_use]
+    pub const fn is_touch(self) -> bool {
+        matches!(self, Self::Touch)
+    }
+
+    #[must_use]
     pub const fn to_focus_cause(self) -> FocusCause {
         match self {
-            Self::Keyboard => FocusCause::Keyboard,
-            Self::Gamepad => FocusCause::Gamepad,
+            Self::Keyboard | Self::KeyboardMouse => FocusCause::Keyboard,
+            Self::Gamepad
+            | Self::Xbox
+            | Self::PlayStation
+            | Self::Nintendo
+            | Self::GenericGamepad => FocusCause::Gamepad,
             Self::Mouse | Self::Touch => FocusCause::Pointer,
+        }
+    }
+
+    #[must_use]
+    pub const fn canonical_prompt_source(self) -> Self {
+        match self {
+            Self::Keyboard | Self::Mouse | Self::KeyboardMouse => Self::KeyboardMouse,
+            Self::Gamepad | Self::GenericGamepad => Self::GenericGamepad,
+            Self::Xbox => Self::Xbox,
+            Self::PlayStation => Self::PlayStation,
+            Self::Nintendo => Self::Nintendo,
+            Self::Touch => Self::Touch,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_tag(self) -> &'static str {
+        match self {
+            Self::Keyboard => "keyboard",
+            Self::Mouse => "mouse",
+            Self::KeyboardMouse => "keyboard_mouse",
+            Self::Gamepad => "gamepad",
+            Self::Xbox => "xbox",
+            Self::PlayStation => "playstation",
+            Self::Nintendo => "nintendo",
+            Self::GenericGamepad => "generic_gamepad",
+            Self::Touch => "touch",
+        }
+    }
+
+    #[must_use]
+    pub const fn state_hash_discriminant(self) -> u64 {
+        match self {
+            Self::Keyboard => 1,
+            Self::Mouse => 2,
+            Self::Gamepad => 3,
+            Self::Touch => 4,
+            Self::KeyboardMouse => 5,
+            Self::Xbox => 6,
+            Self::PlayStation => 7,
+            Self::Nintendo => 8,
+            Self::GenericGamepad => 9,
         }
     }
 }
@@ -287,6 +360,19 @@ struct StackEntry {
     return_focus: ReturnFocusRecord,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UiFocusStateSnapshot {
+    pub trap_depth: usize,
+    pub top_screen: Option<ScreenId>,
+    pub active_scope: Option<ScopeId>,
+    pub trap_level: Option<FocusTrapLevel>,
+    pub active_focus: Option<FocusId>,
+    pub input_source: UiInputSourceKind,
+    pub focus_ring_visible: bool,
+    pub focus_valid: bool,
+    pub state_hash: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct UiScreenStackSnapshot {
     entries: Vec<StackEntry>,
@@ -414,6 +500,14 @@ impl UiScreenStack {
     }
 
     pub fn push(&mut self, descriptor: ScreenDescriptor) -> Option<FocusId> {
+        self.push_filtered(descriptor, |_| true)
+    }
+
+    pub fn push_filtered(
+        &mut self,
+        descriptor: ScreenDescriptor,
+        is_eligible: impl Fn(FocusId) -> bool,
+    ) -> Option<FocusId> {
         if let Some(existing_idx) = self
             .entries
             .iter()
@@ -422,11 +516,11 @@ impl UiScreenStack {
             if existing_idx + 1 == self.entries.len() {
                 let entry = &mut self.entries[existing_idx];
                 entry.descriptor = descriptor;
-                let keep_current = self
-                    .active_focus
-                    .is_some_and(|cur| entry.descriptor.contains_focus_target(cur));
+                let keep_current = self.active_focus.is_some_and(|cur| {
+                    entry.descriptor.contains_focus_target(cur) && is_eligible(cur)
+                });
                 if !keep_current {
-                    self.active_focus = entry.descriptor.desired_focus_target();
+                    self.active_focus = pick_eligible_target(&entry.descriptor, &is_eligible);
                 }
                 self.refresh_focus_ring();
                 return self.active_focus;
@@ -441,7 +535,7 @@ impl UiScreenStack {
             prior_focus: self.active_focus,
             prior_visual_active: self.focus_ring_visible,
         };
-        let next_focus = descriptor.desired_focus_target();
+        let next_focus = pick_eligible_target(&descriptor, &is_eligible);
         self.entries.push(StackEntry {
             descriptor,
             return_focus,
@@ -452,16 +546,31 @@ impl UiScreenStack {
     }
 
     pub fn pop(&mut self) -> Option<ScreenDescriptor> {
+        self.pop_filtered(|_| true)
+    }
+
+    pub fn pop_filtered(
+        &mut self,
+        is_eligible: impl Fn(FocusId) -> bool,
+    ) -> Option<ScreenDescriptor> {
         let Some(popped) = self.entries.pop() else {
             self.active_focus = None;
             self.focus_ring_visible = false;
             return None;
         };
-        self.restore_focus_after_pop(popped.return_focus);
+        self.restore_focus_after_pop_filtered(popped.return_focus, &is_eligible);
         Some(popped.descriptor)
     }
 
     pub fn pop_by_id(&mut self, id: ScreenId) -> Option<ScreenDescriptor> {
+        self.pop_by_id_filtered(id, |_| true)
+    }
+
+    pub fn pop_by_id_filtered(
+        &mut self,
+        id: ScreenId,
+        is_eligible: impl Fn(FocusId) -> bool,
+    ) -> Option<ScreenDescriptor> {
         let idx = self
             .entries
             .iter()
@@ -469,7 +578,7 @@ impl UiScreenStack {
         let was_top = idx + 1 == self.entries.len();
         let removed = self.entries.remove(idx);
         if was_top {
-            self.restore_focus_after_pop(removed.return_focus);
+            self.restore_focus_after_pop_filtered(removed.return_focus, &is_eligible);
         } else if let Some(above) = self.entries.get_mut(idx) {
             above.return_focus = removed.return_focus;
         } else if self.entries.is_empty() {
@@ -480,12 +589,19 @@ impl UiScreenStack {
     }
 
     pub fn dismiss_light_popups(&mut self) -> usize {
+        self.dismiss_light_popups_filtered(|_| true)
+    }
+
+    pub fn dismiss_light_popups_filtered(
+        &mut self,
+        is_eligible: impl Fn(FocusId) -> bool,
+    ) -> usize {
         let mut dismissed = 0usize;
         while let Some(top) = self.top() {
             if top.input_config.light_dismiss
                 || top.focus_trap.level == FocusTrapLevel::LightDismiss
             {
-                let _ = self.pop();
+                let _ = self.pop_filtered(&is_eligible);
                 dismissed += 1;
             } else {
                 break;
@@ -532,9 +648,24 @@ impl UiScreenStack {
         }
         self.active_focus = Some(target);
         match cause {
-            FocusCause::Keyboard => self.input_source = UiInputSourceKind::Keyboard,
-            FocusCause::Gamepad => self.input_source = UiInputSourceKind::Gamepad,
-            FocusCause::Pointer => self.input_source = UiInputSourceKind::Mouse,
+            FocusCause::Keyboard => {
+                if !matches!(
+                    self.input_source,
+                    UiInputSourceKind::Keyboard | UiInputSourceKind::KeyboardMouse
+                ) {
+                    self.input_source = UiInputSourceKind::Keyboard;
+                }
+            }
+            FocusCause::Gamepad => {
+                if !self.input_source.is_gamepad() {
+                    self.input_source = UiInputSourceKind::Gamepad;
+                }
+            }
+            FocusCause::Pointer => {
+                if !self.input_source.is_pointer() {
+                    self.input_source = UiInputSourceKind::Mouse;
+                }
+            }
             FocusCause::Programmatic | FocusCause::Restoration { .. } | FocusCause::Fallback => {}
         }
         self.refresh_focus_ring();
@@ -592,6 +723,18 @@ impl UiScreenStack {
         focusable_targets: Vec<FocusId>,
         desired_focus_target: Option<FocusId>,
     ) -> bool {
+        self.update_screen_focusables_filtered(id, focusable_targets, desired_focus_target, |_| {
+            true
+        })
+    }
+
+    pub fn update_screen_focusables_filtered(
+        &mut self,
+        id: ScreenId,
+        focusable_targets: Vec<FocusId>,
+        desired_focus_target: Option<FocusId>,
+        is_eligible: impl Fn(FocusId) -> bool,
+    ) -> bool {
         let Some(idx) = self
             .entries
             .iter()
@@ -606,7 +749,7 @@ impl UiScreenStack {
             entry.descriptor.focus_trap.desired_focus_target = desired_focus_target;
         }
         if is_top {
-            let _ = self.recover_focus();
+            let _ = self.recover_focus_filtered(is_eligible);
         }
         true
     }
@@ -685,22 +828,53 @@ impl UiScreenStack {
     }
 
     #[must_use]
+    pub fn focus_state_snapshot(&self) -> UiFocusStateSnapshot {
+        let top = self.top();
+        UiFocusStateSnapshot {
+            trap_depth: self.trap_depth(),
+            top_screen: top.map(|d| d.id),
+            active_scope: top.map(|d| d.focus_trap.scope),
+            trap_level: top.map(|d| d.focus_trap.level),
+            active_focus: self.active_focus,
+            input_source: self.input_source,
+            focus_ring_visible: self.focus_ring_visible(),
+            focus_valid: self.is_focus_valid(),
+            state_hash: self.state_hash(),
+        }
+    }
+
+    #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
         hasher.write_u64(self.entries.len() as u64);
         for entry in &self.entries {
             hasher.write_u64(entry.descriptor.id.raw());
+            hasher.write_u64(match entry.descriptor.kind {
+                ScreenLayerKind::Screen => 1,
+                ScreenLayerKind::Popup => 2,
+                ScreenLayerKind::Modal => 3,
+            });
             hasher.write_u64(entry.descriptor.focus_trap.scope.raw());
+            hasher.write_u64(match entry.descriptor.focus_trap.level {
+                FocusTrapLevel::LightDismiss => 1,
+                FocusTrapLevel::Modal => 2,
+            });
+            hasher.write_u64(
+                entry
+                    .descriptor
+                    .focus_trap
+                    .desired_focus_target
+                    .map_or(0, FocusId::raw),
+            );
+            hasher.write_u64(entry.descriptor.focusable_targets.len() as u64);
+            for target in &entry.descriptor.focusable_targets {
+                hasher.write_u64(target.raw());
+            }
             hasher.write_u64(entry.return_focus.prior_focus.map_or(0, FocusId::raw));
             hasher.write_u64(u64::from(entry.return_focus.prior_visual_active));
         }
         hasher.write_u64(self.active_focus.map_or(0, FocusId::raw));
-        hasher.write_u64(match self.input_source {
-            UiInputSourceKind::Keyboard => 1,
-            UiInputSourceKind::Mouse => 2,
-            UiInputSourceKind::Gamepad => 3,
-            UiInputSourceKind::Touch => 4,
-        });
+        hasher.write_u64(self.input_source.state_hash_discriminant());
         hasher.write_u64(match self.visual_policy {
             FocusVisualPolicy::Auto => 1,
             FocusVisualPolicy::Always => 2,
@@ -710,7 +884,11 @@ impl UiScreenStack {
         hasher.finish()
     }
 
-    fn restore_focus_after_pop(&mut self, record: ReturnFocusRecord) {
+    fn restore_focus_after_pop_filtered(
+        &mut self,
+        record: ReturnFocusRecord,
+        is_eligible: &impl Fn(FocusId) -> bool,
+    ) {
         let Some(top) = self.top() else {
             self.active_focus = None;
             self.focus_ring_visible = false;
@@ -718,6 +896,7 @@ impl UiScreenStack {
         };
         if let Some(prior) = record.prior_focus
             && top.contains_focus_target(prior)
+            && is_eligible(prior)
         {
             self.active_focus = Some(prior);
             self.focus_ring_visible = match self.visual_policy {
@@ -729,7 +908,7 @@ impl UiScreenStack {
             };
             return;
         }
-        self.active_focus = top.desired_focus_target();
+        self.active_focus = pick_eligible_target(top, is_eligible);
         self.refresh_focus_ring();
     }
 
@@ -744,4 +923,20 @@ impl UiScreenStack {
             FocusVisualPolicy::Auto => self.input_source.shows_focus_ring(),
         };
     }
+}
+
+fn pick_eligible_target(
+    descriptor: &ScreenDescriptor,
+    is_eligible: &impl Fn(FocusId) -> bool,
+) -> Option<FocusId> {
+    descriptor
+        .desired_focus_target()
+        .filter(|&id| descriptor.contains_focus_target(id) && is_eligible(id))
+        .or_else(|| {
+            descriptor
+                .focusable_targets
+                .iter()
+                .copied()
+                .find(|&id| is_eligible(id))
+        })
 }

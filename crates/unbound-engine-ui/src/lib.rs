@@ -7,6 +7,7 @@ pub mod input;
 pub mod minimap;
 pub mod nav_bridge;
 pub mod projection;
+pub mod prompt_glyph;
 pub mod runtime;
 pub mod stack;
 
@@ -46,8 +47,8 @@ pub use minimap::{
 };
 pub use nav_bridge::{
     Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode,
-    UI_SCROLL_AXIS_SCALE, UiAbstractAction, UiActionFrame, UiNavBridge, UiNavBridgeSnapshot,
-    UiScrollAxis, UiSemanticNavEvent,
+    UI_SCROLL_AXIS_SCALE, UiAbstractAction, UiActionFrame, UiFocusNavigationSnapshot, UiNavBridge,
+    UiNavBridgeSnapshot, UiScrollAxis, UiSemanticNavEvent,
 };
 pub use projection::{
     BEHIND_CAMERA_W_EPSILON, CanvasScaler, EdgeIndicatorProjectedAnchor, MAX_HIDPI_SCALE,
@@ -59,13 +60,18 @@ pub use projection::{
     project_world_anchors_batch_visible, project_world_anchors_with_edge_indicator_batch,
     project_world_to_screen, sanitize_hidpi_scale,
 };
+pub use prompt_glyph::{
+    ActivePromptGlyphSnapshot, ActivePromptGlyphState, DEFAULT_FALLBACK_GLYPH_ICON_ID,
+    PromptGlyphIconKind, PromptGlyphResolutionKind, PromptGlyphSlot, PromptGlyphSpec,
+    PromptGlyphStyleTable, ResolvedPromptGlyph,
+};
 pub use runtime::{
     UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime,
     UiRuntimePieSnapshot, UiSubsystem,
 };
 pub use stack::{
-    FocusTrapSpec, InputConfig, ScreenDescriptor, ScreenId, ScreenLayerKind, UiInputMode,
-    UiInputSourceKind, UiScreenStack, UiScreenStackSnapshot,
+    FocusTrapSpec, InputConfig, ScreenDescriptor, ScreenId, ScreenLayerKind, UiFocusStateSnapshot,
+    UiInputMode, UiInputSourceKind, UiScreenStack, UiScreenStackSnapshot,
 };
 
 #[cfg(test)]

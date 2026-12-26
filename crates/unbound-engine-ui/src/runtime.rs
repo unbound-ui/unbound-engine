@@ -15,7 +15,8 @@ use crate::projection::{
     project_world_anchors_batch, project_world_anchors_with_edge_indicator_batch,
     project_world_to_screen,
 };
-use crate::stack::{UiScreenStack, UiScreenStackSnapshot};
+use crate::prompt_glyph::{ActivePromptGlyphSnapshot, ActivePromptGlyphState};
+use crate::stack::{UiInputSourceKind, UiScreenStack, UiScreenStackSnapshot};
 
 pub const UI_UPDATE_SYSTEM_ORDER: i32 = 100;
 
@@ -30,6 +31,7 @@ pub struct UiRuntimePieSnapshot {
     nav_bridge: UiNavBridgeSnapshot,
     arbiter: UiInputArbiterSnapshot,
     hud: HudFastPathSnapshot,
+    prompt_glyphs: ActivePromptGlyphSnapshot,
     scaler: CanvasScaler,
     pass_contract: UiRenderPassContract,
     viewport_size: Vec2,
@@ -53,6 +55,11 @@ impl UiRuntimePieSnapshot {
     pub const fn hud(&self) -> &HudFastPathSnapshot {
         &self.hud
     }
+
+    #[must_use]
+    pub const fn prompt_glyphs(&self) -> &ActivePromptGlyphSnapshot {
+        &self.prompt_glyphs
+    }
 }
 
 #[derive(Debug)]
@@ -61,6 +68,7 @@ pub struct UiRuntime {
     pub nav_bridge: UiNavBridge,
     pub arbiter: UiInputArbiter,
     pub hud: HudFastPath,
+    pub prompt_glyphs: ActivePromptGlyphState,
     pub scaler: CanvasScaler,
     pub pass_contract: UiRenderPassContract,
     pub viewport_size: Vec2,
@@ -83,6 +91,7 @@ impl UiRuntime {
             nav_bridge: UiNavBridge::new(),
             arbiter: UiInputArbiter::new(),
             hud: HudFastPath::default(),
+            prompt_glyphs: ActivePromptGlyphState::new(),
             scaler: CanvasScaler::default(),
             pass_contract: UiRenderPassContract::default(),
             viewport_size: REFERENCE_RESOLUTION,
@@ -90,6 +99,12 @@ impl UiRuntime {
             projected_anchors: Vec::new(),
             locale_preference: LocalePreference::Auto,
         }
+    }
+
+    pub fn sync_prompt_glyph_source(&mut self, source: UiInputSourceKind) -> bool {
+        self.stack.set_input_source(source);
+        self.prompt_glyphs
+            .set_active_source(source.canonical_prompt_source())
     }
 
     pub fn set_viewport(&mut self, viewport_size: Vec2) -> ScreenLayoutMetrics {
@@ -119,6 +134,7 @@ impl UiRuntime {
             nav_bridge: self.nav_bridge.capture_pie_snapshot(),
             arbiter: self.arbiter.capture_pie_snapshot(),
             hud: self.hud.capture_pie_snapshot(),
+            prompt_glyphs: self.prompt_glyphs.capture_pie_snapshot(),
             scaler: self.scaler,
             pass_contract: self.pass_contract,
             viewport_size: self.viewport_size,
@@ -140,6 +156,7 @@ impl UiRuntime {
         self.nav_bridge.reset_pie_state();
         self.arbiter.reset_pie_state();
         self.hud.reset_pie_state();
+        self.prompt_glyphs.reset_pie_state();
         self.projected_anchors.clear();
         self.active_view_proj = None;
     }
@@ -149,6 +166,8 @@ impl UiRuntime {
         self.nav_bridge.restore_pie_snapshot(&snapshot.nav_bridge);
         self.arbiter.restore_pie_snapshot(&snapshot.arbiter);
         self.hud.restore_pie_snapshot(&snapshot.hud);
+        self.prompt_glyphs
+            .restore_pie_snapshot(&snapshot.prompt_glyphs);
         self.scaler = snapshot.scaler;
         self.pass_contract = snapshot.pass_contract;
         self.viewport_size = snapshot.viewport_size;
@@ -310,6 +329,7 @@ impl UiRuntime {
         hasher.write_u64(self.nav_bridge.state_hash());
         hasher.write_u64(self.arbiter.state_hash());
         hasher.write_u64(self.hud.state_hash());
+        hasher.write_u64(self.prompt_glyphs.state_hash());
         hasher.write_u64(u64::from(canonical_f32_bits(
             self.scaler.reference_resolution.x,
         )));

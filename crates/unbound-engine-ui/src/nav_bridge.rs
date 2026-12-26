@@ -1,7 +1,7 @@
 use unbound_app::{FocusId, NavAction};
 use unbound_engine_core::{DeterministicHasher, Vec2};
 
-use crate::stack::{UiInputSourceKind, UiScreenStack};
+use crate::stack::{UiFocusStateSnapshot, UiInputSourceKind, UiScreenStack};
 
 pub const UI_SCROLL_AXIS_SCALE: f32 = 1000.0;
 
@@ -324,6 +324,68 @@ impl Spatial2DNavigator {
 
         best.map(|(_, _, _, id)| id)
     }
+
+    #[must_use]
+    pub fn find_next_by_vector_with_wrap(
+        &self,
+        origin: &SpatialFocusNode,
+        direction: Vec2,
+        candidates: &[SpatialFocusNode],
+        wrap_around: bool,
+    ) -> Option<FocusId> {
+        if let Some(next) = self.find_next_by_vector(origin, direction, candidates) {
+            return Some(next);
+        }
+        if !wrap_around || !is_valid_rect(origin.rect) || !direction.is_finite() {
+            return None;
+        }
+        let dir = direction.normalize_or_zero();
+        if dir.length_squared() <= 1e-6 {
+            return None;
+        }
+
+        let origin_center = rect_center(origin.rect);
+        let perp = Vec2::new(-dir.y, dir.x);
+        let (o_cross_min, o_cross_max) = project_rect_interval(origin.rect, perp);
+
+        let mut best: Option<(u8, f32, f32, u64, FocusId)> = None;
+        for cand in candidates {
+            if cand.id == origin.id || !cand.is_focusable() {
+                continue;
+            }
+            let cand_center = rect_center(cand.rect);
+            let delta = cand_center - origin_center;
+            let back_proj = -delta.dot(dir);
+            if !back_proj.is_finite() || back_proj <= 1e-5 {
+                continue;
+            }
+            let (c_cross_min, c_cross_max) = project_rect_interval(cand.rect, perp);
+            let cross_overlap = (o_cross_max.min(c_cross_max) - o_cross_min.max(c_cross_min)) > 0.0;
+            let tier: u8 = if cross_overlap { 0 } else { 1 };
+            let cross_dist = delta.dot(perp).abs();
+            if !cross_dist.is_finite() {
+                continue;
+            }
+
+            let replace = match best {
+                None => true,
+                Some((best_tier, best_back, best_cross, best_raw, _)) => {
+                    tier < best_tier
+                        || (tier == best_tier
+                            && (back_proj > best_back + 1e-5
+                                || ((back_proj - best_back).abs() <= 1e-5
+                                    && (cross_dist < best_cross - 1e-5
+                                        || ((cross_dist - best_cross).abs() <= 1e-5
+                                            && cand.id.raw() < best_raw)))))
+                }
+            };
+            if replace {
+                best = Some((tier, back_proj, cross_dist, cand.id.raw(), cand.id));
+            }
+        }
+
+        best.map(|(_, _, _, _, id)| id)
+    }
 }
 
 fn is_valid_rect(r: [f32; 4]) -> bool {
@@ -407,11 +469,20 @@ fn sanitize_non_neg_weight(v: f32, fallback: f32) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UiFocusNavigationSnapshot {
+    pub focus: UiFocusStateSnapshot,
+    pub stick_engaged: bool,
+    pub wrap_around: bool,
+    pub combined_state_hash: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UiNavBridgeSnapshot {
     pub stick_deadzone: f32,
     pub scroll_deadzone: f32,
     pub spatial: Spatial2DNavigator,
+    pub wrap_around: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -419,6 +490,7 @@ pub struct UiNavBridge {
     pub stick_deadzone: f32,
     pub scroll_deadzone: f32,
     pub spatial: Spatial2DNavigator,
+    wrap_around: bool,
     stick_engaged: bool,
 }
 
@@ -435,8 +507,24 @@ impl UiNavBridge {
             stick_deadzone: 0.25,
             scroll_deadzone: 0.15,
             spatial: Spatial2DNavigator::default(),
+            wrap_around: false,
             stick_engaged: false,
         }
+    }
+
+    #[must_use]
+    pub const fn with_wrap_around(mut self, wrap_around: bool) -> Self {
+        self.wrap_around = wrap_around;
+        self
+    }
+
+    pub fn set_wrap_around(&mut self, wrap_around: bool) {
+        self.wrap_around = wrap_around;
+    }
+
+    #[must_use]
+    pub const fn wrap_around(&self) -> bool {
+        self.wrap_around
     }
 
     #[must_use]
@@ -445,11 +533,26 @@ impl UiNavBridge {
     }
 
     #[must_use]
+    pub fn capture_focus_snapshot(&self, stack: &UiScreenStack) -> UiFocusNavigationSnapshot {
+        let focus = stack.focus_state_snapshot();
+        let mut hasher = DeterministicHasher::new();
+        hasher.write_u64(focus.state_hash);
+        hasher.write_u64(self.state_hash());
+        UiFocusNavigationSnapshot {
+            focus,
+            stick_engaged: self.stick_engaged,
+            wrap_around: self.wrap_around,
+            combined_state_hash: hasher.finish(),
+        }
+    }
+
+    #[must_use]
     pub const fn capture_pie_snapshot(&self) -> UiNavBridgeSnapshot {
         UiNavBridgeSnapshot {
             stick_deadzone: self.stick_deadzone,
             scroll_deadzone: self.scroll_deadzone,
             spatial: self.spatial,
+            wrap_around: self.wrap_around,
         }
     }
 
@@ -461,6 +564,7 @@ impl UiNavBridge {
         self.stick_deadzone = snapshot.stick_deadzone;
         self.scroll_deadzone = snapshot.scroll_deadzone;
         self.spatial = snapshot.spatial;
+        self.wrap_around = snapshot.wrap_around;
         self.stick_engaged = false;
     }
 
@@ -484,6 +588,7 @@ impl UiNavBridge {
         hasher.write_u64(u64::from(canonical_f32_bits(
             self.spatial.config.primary_center_weight,
         )));
+        hasher.write_u64(u64::from(self.wrap_around));
         hasher.write_u64(u64::from(self.stick_engaged));
         hasher.finish()
     }
@@ -569,9 +674,12 @@ impl UiNavBridge {
             return stack.recover_focus_filtered(is_eligible);
         };
 
-        let next = self
-            .spatial
-            .find_next_by_vector(origin, direction, &scoped_nodes)?;
+        let next = self.spatial.find_next_by_vector_with_wrap(
+            origin,
+            direction,
+            &scoped_nodes,
+            self.wrap_around,
+        )?;
         let cause = stack.input_source().to_focus_cause();
         if stack.set_focus(next, cause) {
             Some(next)
@@ -601,13 +709,15 @@ impl UiNavBridge {
             NavAction::TabNext => stack.cycle_focus_filtered(true, is_eligible),
             NavAction::TabPrev => stack.cycle_focus_filtered(false, is_eligible),
             NavAction::Home => {
-                let first = stack.top().and_then(|top| {
+                let Some(first) = stack.top().and_then(|top| {
                     top.focusable_targets
                         .iter()
                         .copied()
                         .find(|&id| is_eligible(id))
                         .or_else(|| top.desired_focus_target().filter(|&id| is_eligible(id)))
-                })?;
+                }) else {
+                    return stack.recover_focus_filtered(is_eligible);
+                };
                 let cause = stack.input_source().to_focus_cause();
                 if stack.set_focus(first, cause) {
                     Some(first)
@@ -616,14 +726,16 @@ impl UiNavBridge {
                 }
             }
             NavAction::End => {
-                let last = stack.top().and_then(|top| {
+                let Some(last) = stack.top().and_then(|top| {
                     top.focusable_targets
                         .iter()
                         .rev()
                         .copied()
                         .find(|&id| is_eligible(id))
                         .or_else(|| top.desired_focus_target().filter(|&id| is_eligible(id)))
-                })?;
+                }) else {
+                    return stack.recover_focus_filtered(is_eligible);
+                };
                 let cause = stack.input_source().to_focus_cause();
                 if stack.set_focus(last, cause) {
                     Some(last)

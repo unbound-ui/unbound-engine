@@ -294,25 +294,34 @@ impl UiInputArbiter {
         current: UiInputSourceKind,
         signals: FrameInputSignals,
     ) -> UiInputSourceKind {
+        let current_discrete_active = (signals.keyboard_discrete
+            && matches!(
+                current,
+                UiInputSourceKind::Keyboard | UiInputSourceKind::KeyboardMouse
+            ))
+            || (signals.gamepad_discrete && current.is_gamepad())
+            || (signals.pointer_button_pressed && current == UiInputSourceKind::Mouse)
+            || (signals.touch_active && current == UiInputSourceKind::Touch);
+        if current_discrete_active {
+            return current;
+        }
         let discrete_sources = [
             (signals.keyboard_discrete, UiInputSourceKind::Keyboard),
             (signals.gamepad_discrete, UiInputSourceKind::Gamepad),
             (signals.pointer_button_pressed, UiInputSourceKind::Mouse),
             (signals.touch_active, UiInputSourceKind::Touch),
         ];
-        if discrete_sources
-            .iter()
-            .any(|&(active, kind)| active && kind == current)
-        {
-            return current;
-        }
         for (active, kind) in discrete_sources {
             if active {
                 return kind;
             }
         }
         if signals.gamepad_axis_active {
-            return UiInputSourceKind::Gamepad;
+            return if current.is_gamepad() {
+                current
+            } else {
+                UiInputSourceKind::Gamepad
+            };
         }
         if signals.pointer_moved {
             return UiInputSourceKind::Mouse;
