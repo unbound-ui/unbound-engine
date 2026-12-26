@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use unbound_engine::core::{
     DirtyDomain, Entity, LayeredWorldHash, PreviousTransform, Stage, SystemContext, Transform, Vec3,
 };
+use unbound_engine::host_3d::{PassChannelRemap, PassInspectionTarget};
 use unbound_engine::prelude::{
     DEFAULT_PBR_STRATEGY_NAME, MaterialHandle, OutputColorContract, RenderLayerMask,
     RenderStrategy, SceneRenderer, SharedHostAssetPool, StrategyFrameInput, StrategyFramePlan,
@@ -12,13 +13,15 @@ use unbound_engine::prelude::{
     compute_layered_world_hash,
 };
 use unbound_engine::render::{
-    BlendState, CameraState, CanvasDesc, CanvasDimension, CanvasExtent, CanvasFormat,
-    CanvasLifetime, CanvasUsage, ColorAttachmentDesc, CullMode, DepthState,
-    DepthStencilAttachmentDesc, DrawCommand, DrawPrimitive, FrontFace, GraphicsPipelineDesc,
-    LightingConfig, LoadOp, MeshData, MeshId, PassCommand, PassDesc, PassKind, PassResourceAccess,
-    PassResourceBinding, PbrMaterial, PolygonMode, PrimitiveTopology, RenderCamera, RenderMesh,
-    RenderResult, RetainedRenderWorld, ShaderModuleDesc, ShaderPipelineDesc, ShaderReflectionDesc,
-    ShaderStage, StencilState, StoreOp, Submesh, TextureRgba8, VertexInputLayout, geometry,
+    AntiAliasingSettingsComponent, BlendState, CameraState, CanvasDesc, CanvasDimension,
+    CanvasExtent, CanvasFormat, CanvasLifetime, CanvasUsage, ColorAttachmentDesc, CullMode,
+    DepthState, DepthStencilAttachmentDesc, DrawCommand, DrawPrimitive, FrontFace,
+    GraphicsPipelineDesc, HiZPyramidSettingsComponent, LightingConfig, LoadOp, MeshData, MeshId,
+    PassCommand, PassDesc, PassKind, PassResourceAccess, PassResourceBinding, PbrMaterial,
+    PolygonMode, PrimitiveTopology, RenderCamera, RenderMesh, RenderResult, RetainedRenderWorld,
+    SceneSnapshotSettingsComponent, ShaderModuleDesc, ShaderPipelineDesc, ShaderReflectionDesc,
+    ShaderStage, SkyAtmosphereComponent, StencilState, StoreOp, Submesh, TaaJitterPeriod,
+    TaaSettingsComponent, TextureRgba8, VertexInputLayout, geometry,
 };
 
 const DEFAULT_SEED: u64 = 0x5354_594C_0002_2026;
@@ -335,6 +338,8 @@ struct MultiViewportStylizedRenderer {
     stylized_commits: u64,
     preview_commits: u64,
     last_stylized_outline_hits: usize,
+    stylized_r4_synced: bool,
+    preview_r4_synced: bool,
 }
 
 impl MultiViewportStylizedRenderer {
@@ -347,6 +352,8 @@ impl MultiViewportStylizedRenderer {
             stylized_commits: 0,
             preview_commits: 0,
             last_stylized_outline_hits: 0,
+            stylized_r4_synced: false,
+            preview_r4_synced: false,
         }
     }
 }
@@ -388,8 +395,22 @@ impl SceneRenderer<CameraState> for MultiViewportStylizedRenderer {
                     .filter(|inst| inst.layer_mask.intersects(LAYER_CEL_OUTLINE))
                     .count();
             }
+            if commit.taa_changed
+                && commit.hiz_changed
+                && commit.scene_snapshot_changed
+                && commit.sky_ibl_params.is_some()
+            {
+                self.stylized_r4_synced = true;
+            }
         } else {
             self.preview_commits = self.preview_commits.saturating_add(1);
+            if commit.taa_changed
+                && commit.hiz_changed
+                && commit.scene_snapshot_changed
+                && commit.sky_ibl_params.is_some()
+            {
+                self.preview_r4_synced = true;
+            }
         }
     }
 }
@@ -529,10 +550,27 @@ fn init_stylized_scene_system(ctx: &mut SystemContext<'_>) {
         RenderCamera::primary(),
     ));
 
+    let stylized_r4 = ctx.world.spawn((
+        AntiAliasingSettingsComponent::taa().with_priority(8),
+        TaaSettingsComponent::default()
+            .with_priority(8)
+            .with_jitter_period(TaaJitterPeriod::Period16),
+        HiZPyramidSettingsComponent::enabled()
+            .with_priority(8)
+            .with_mip_levels(4),
+        SceneSnapshotSettingsComponent::half_resolution()
+            .with_priority(8)
+            .with_depth_snapshot(true),
+        SkyAtmosphereComponent::sunset()
+            .with_priority(8)
+            .with_side_effect(true),
+    ));
+
     for entity in [arena, character, crystal] {
         ctx.dirty.mark(DirtyDomain::Render, entity);
         ctx.dirty.mark(DirtyDomain::Transform, entity);
     }
+    ctx.dirty.mark(DirtyDomain::Render, stylized_r4);
 
     let _ = ctx.resources.insert(StylizedSceneEntities {
         character,
@@ -739,6 +777,41 @@ fn run_headless_session(seed: u64, ticks: u64) -> Result<RunSummary, String> {
             "preview viewport did not share asset pool: meshes={}, materials={}",
             preview_diag.pool_mesh_count, preview_diag.material_count
         ));
+    }
+    if !renderer.stylized_r4_synced || !renderer.preview_r4_synced {
+        return Err(String::from(
+            "multi-viewport renderer did not receive R4 state on both viewports",
+        ));
+    }
+    if main_vp.r4_state().taa.as_ref().map(|c| c.jitter_period) != Some(TaaJitterPeriod::Period16)
+        || preview_vp.r4_state().hiz.as_ref().map(|c| c.mip_levels) != Some(4)
+        || preview_vp.r4_state().sky_ibl_params.is_none()
+    {
+        return Err(String::from(
+            "multi-viewport R4 retained state mismatch in stylized_render_strategy",
+        ));
+    }
+    let preview_entries = preview_vp.list_inspectable_passes();
+    if let Some(first_pass) = preview_entries.first() {
+        let oct_target = PassInspectionTarget::primary_output(
+            first_pass.pass_name.clone(),
+            PassChannelRemap::OctahedralNormal,
+        )
+        .with_mip_level(1);
+        preview_vp
+            .set_pass_inspection(Some(oct_target))
+            .map_err(|err| format!("preview viewport OctahedralNormal inspection failed: {err}"))?;
+        let active = preview_vp
+            .active_pass_inspection()
+            .ok_or_else(|| String::from("preview viewport missing active inspection"))?;
+        if active.remap != PassChannelRemap::OctahedralNormal || active.mip_level != 1 {
+            return Err(String::from(
+                "preview viewport OctahedralNormal mip inspection mismatch",
+            ));
+        }
+        preview_vp
+            .set_pass_inspection(None)
+            .map_err(|err| format!("preview viewport clear inspection failed: {err}"))?;
     }
 
     let retained = app
