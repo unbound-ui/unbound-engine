@@ -332,7 +332,7 @@ class TestLockfileHygieneAudit(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(payload["summary"]["violation_count"], 0)
-        self.assertEqual(payload["summary"]["workspace_member_count"], 14)
+        self.assertEqual(payload["summary"]["workspace_member_count"], 15)
         self.assertEqual(payload["glam"]["workspace_glam_spec"], "0.33")
         self.assertEqual(len(payload["glam"]["workspace_glam_versions"]), 1)
         self.assertTrue(payload["glam"]["converged_version"].startswith("0.33."))

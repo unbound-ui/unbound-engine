@@ -3743,6 +3743,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "unbound-engine-net"
+version = "0.1.0"
+dependencies = [
+ "unbound-engine-core",
+]
+
+[[package]]
 name = "unbound-engine-persist"
 version = "0.1.0"
 dependencies = [
