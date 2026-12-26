@@ -1,4 +1,6 @@
 pub mod app;
+pub mod behavior_tree;
+pub mod blackboard;
 pub mod commands;
 pub mod contracts;
 pub mod dirty;
@@ -26,6 +28,14 @@ pub mod timer;
 pub use app::{
     DuplicateSystemDiagnostic, EngineApp, FrameReport, Plugin, ScheduleDiagnostics, Stage, System,
     SystemContext, SystemDescriptor,
+};
+pub use behavior_tree::{
+    BehaviorTree, BehaviorTreeBuilder, BehaviorTreeRunner, BtAbortFn, BtActionFn, BtError,
+    BtGuardContext, BtGuardFn, BtNodeId, BtParallelPolicy, BtRepeatMode, BtStatus, BtTickContext,
+};
+pub use blackboard::{
+    Blackboard, BlackboardError, BlackboardKey, BlackboardTyped, BlackboardValue,
+    BlackboardValueKind,
 };
 pub use commands::{
     CommandFlushReport, CommandKind, CommandSequence, WorldCommandQueue, WorldCommandStats,
