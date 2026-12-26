@@ -84,7 +84,6 @@ fn build_test_tween_player() -> TweenPlayer {
 fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
     let mut engine = EnginePieParticipants::new_headless(0xE4B0_0001);
 
-    // Populate Physics
     {
         let mut temp_world = World::new();
         let mut temp_dirty = DirtySet::new();
@@ -100,26 +99,22 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
             .sync_from_ecs(&mut temp_world, &mut temp_dirty);
     }
 
-    // Populate Nav (NavRuntime + FlowFieldGrid + StaggeredScheduler)
     let mut flow = FlowFieldGrid::new(6, 6, Vec2::ZERO, 1.0).expect("valid 6x6 flow field");
     flow.set_goals(&[GridCoord::new(5, 5)]);
     flow.rebuild_if_needed(0);
     engine.nav = NavPieParticipant::new(0.4).with_flow_field(flow);
 
-    // Populate Animation (AnimatedSkeleton + TweenPlayer)
     engine.animation.push_skeleton(build_test_skeleton());
     engine
         .animation
         .push_tween_player(build_test_tween_player());
 
-    // Populate Audio
     engine.audio.service_mut().register_standard_mixer_presets();
     engine
         .audio
         .service_mut()
         .register_standard_ducking_presets();
 
-    // Populate UI
     engine
         .ui
         .runtime_mut()
@@ -138,7 +133,6 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
     let cfg = TimelineConfig::new(3, 8, 4 * 1024 * 1024, EvictionPolicy::RingOldest, true);
     let mut adapter = PieTimeMachineAdapter::new(1, cfg).expect("valid timeline config");
 
-    // Capture baseline tick 0 across all 5 primary layers + audio + ui
     let _ = adapter
         .capture_engine_keyframe(0, &mut engine)
         .expect("capture tick 0 keyframe");
@@ -161,7 +155,6 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
         ScheduledEntity::new(3, 0),
     ];
 
-    // Advance all 7 subsystems to tick 3
     for tick in 1..=3_u64 {
         let _ = engine.core_runtime.rng_mut().next_u64();
         engine
@@ -190,7 +183,7 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
                 &skel.skeleton,
                 &mut skel.pose,
                 Mat4::IDENTITY,
-                skel.root_motion,
+                skel.root_motion_config,
             );
         }
         for tween in engine.animation.tweens_mut() {
@@ -233,7 +226,6 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
     assert_ne!(tick3_audio, tick0_audio);
     assert_ne!(tick3_ui, tick0_ui);
 
-    // Mutate further to tick 5
     for tick in 4..=5_u64 {
         let _ = engine.core_runtime.rng_mut().next_u64();
         engine
@@ -255,7 +247,6 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
         engine.ui.runtime_mut().step_animations(dt, dt);
     }
 
-    // Restore back to tick 0 and verify bit-exact zero drift across ALL 7 subsystems
     let restored0 = adapter
         .restore_engine_keyframe(0, &mut engine)
         .expect("restore tick 0 keyframe");
@@ -268,7 +259,6 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
     assert_eq!(engine.audio.state_hash(), tick0_audio);
     assert_eq!(engine.ui.state_hash(), tick0_ui);
 
-    // Restore forward to tick 3 and verify bit-exact zero drift across ALL 7 subsystems
     let restored3 = adapter
         .restore_engine_keyframe(3, &mut engine)
         .expect("restore tick 3 keyframe");
@@ -281,7 +271,6 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
     assert_eq!(engine.audio.state_hash(), tick3_audio);
     assert_eq!(engine.ui.state_hash(), tick3_ui);
 
-    // Corrupted nav/animation blobs must fail cleanly without mutating participant state
     let nav_before = engine.nav.state_hash();
     assert!(engine.nav.decode_snapshot_blob(b"BAD!").is_err());
     assert_eq!(engine.nav.state_hash(), nav_before);
@@ -290,7 +279,6 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
     assert!(engine.animation.decode_snapshot_blob(b"BAD!").is_err());
     assert_eq!(engine.animation.state_hash(), anim_before);
 
-    // Verify UiPieParticipant standalone TimeMachineParticipant roundtrip
     let mut ui_pie = UiPieParticipant::new();
     ui_pie.runtime_mut().set_viewport(Vec2::new(1600.0, 900.0));
     let ui_blob = ui_pie.encode_snapshot_blob();
@@ -307,7 +295,6 @@ fn all_engine_pie_participants_time_machine_roundtrip_zero_drift() {
 fn standard_headless_app_time_machine_capture_and_restore_zero_drift() {
     let mut app = assemble_headless_app(0xE4B0_0002);
 
-    // Spawn physics + animation entities on the standard assembled EngineApp
     let phys_entity = app.world_mut().spawn((
         Transform::from_translation(Vec3::new(0.0, 8.0, 0.0)),
         RigidBody::dynamic(),
@@ -317,7 +304,6 @@ fn standard_headless_app_time_machine_capture_and_restore_zero_drift() {
     app.world_mut()
         .spawn((build_test_skeleton(), build_test_tween_player()));
 
-    // Insert FlowFieldGrid alongside default NavRuntime & StaggeredScheduler
     let mut flow = FlowFieldGrid::new(4, 4, Vec2::ZERO, 1.0).expect("valid 4x4 flow field");
     flow.set_goals(&[GridCoord::new(3, 3)]);
     flow.rebuild_if_needed(0);
@@ -363,7 +349,6 @@ fn standard_headless_app_time_machine_capture_and_restore_zero_drift() {
     );
     let snap_rng_clock = unbound_engine::compute_rng_clock_layer_hash(&app);
 
-    // Mutate all standard subsystems and advance to tick 6
     if let Some(input) = app.resources_mut().get_mut::<InputRuntime>() {
         input.push_raw(RawInputEvent::Key {
             code: KeyCode::Space,
@@ -375,10 +360,8 @@ fn standard_headless_app_time_machine_capture_and_restore_zero_drift() {
         flow.rebuild_if_needed(3);
     }
     if let Some(sched) = app.resources_mut().get_mut::<StaggeredScheduler>() {
-        let _ = sched.select_next_due_entities(&[
-            ScheduledEntity::new(1, 0),
-            ScheduledEntity::new(2, 0),
-        ]);
+        let _ = sched
+            .select_next_due_entities(&[ScheduledEntity::new(1, 0), ScheduledEntity::new(2, 0)]);
     }
     if let Some(audio) = app.resources_mut().get_mut::<AudioService>() {
         let _ = audio.activate_mixer_preset(MixerSnapshotPreset::Pause, 0.2);
@@ -391,7 +374,6 @@ fn standard_headless_app_time_machine_capture_and_restore_zero_drift() {
     app.step_fixed_ticks(4);
     assert_eq!(app.tick(), 6);
 
-    // Restore back to tick 2 and verify zero drift across all standard subsystems
     let restored_hash = adapter
         .restore_standard_app_keyframe(2, &mut app)
         .expect("restore standard app keyframe to tick 2");
@@ -468,7 +450,6 @@ fn pie_session_full_bundle_roundtrip_with_all_time_machine_subsystems() {
             .expect("PIE enter must succeed")
     };
 
-    // Mutate play-mode state across subsystems
     play_app.step_fixed_ticks(3);
     let _ = participants.core_runtime.rng_mut().next_u64();
     participants
@@ -485,7 +466,7 @@ fn pie_session_full_bundle_roundtrip_with_all_time_machine_subsystems() {
             &skel.skeleton,
             &mut skel.pose,
             Mat4::IDENTITY,
-            skel.root_motion,
+            skel.root_motion_config,
         );
     }
 
@@ -608,7 +589,6 @@ fn game_host_opt_in_live_ctl_ipc_roundtrip_and_subsystem_hash_sync() {
         compute_inspector_layered_world_hash, parse_live_ctl_addr_env,
     };
 
-    // 1. Default GameWindowConfig must keep live_ctl disabled (opt-in)
     let default_cfg = GameWindowConfig::default();
     assert!(default_cfg.live_ctl_config().is_none());
     assert!(
@@ -618,7 +598,6 @@ fn game_host_opt_in_live_ctl_ipc_roundtrip_and_subsystem_hash_sync() {
             .is_none()
     );
 
-    // 2. Env parser validates loopback-only addresses
     assert_eq!(parse_live_ctl_addr_env(None), Ok(None));
     assert_eq!(parse_live_ctl_addr_env(Some("")), Ok(None));
     assert!(
@@ -635,7 +614,6 @@ fn game_host_opt_in_live_ctl_ipc_roundtrip_and_subsystem_hash_sync() {
         Err(LiveCtlEnvError::InvalidAddr { .. })
     ));
 
-    // 3. Opt-in GameHostApp mounting + automatic tick pumping over real loopback IPC
     struct LiveCtlProbeState {
         engine_app: unbound_engine::core::EngineApp,
     }
@@ -683,7 +661,6 @@ fn game_host_opt_in_live_ctl_ipc_roundtrip_and_subsystem_hash_sync() {
         options.host_capabilities,
     );
 
-    // Verify assembly helpers are available under live-ctl feature
     let probe_app = assemble_headless_app(0xE4B0_0006);
     let _subsystems = collect_inspector_subsystem_hashes(&probe_app);
     let _layered =

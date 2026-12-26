@@ -1061,7 +1061,9 @@ impl<A: Application> GameHostApp<A> {
     #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
     #[must_use]
     pub fn live_ctl_addr(&self) -> Option<SocketAddr> {
-        self.live_ctl_bridge.as_ref().map(LiveCtlHostBridge::local_addr)
+        self.live_ctl_bridge
+            .as_ref()
+            .map(LiveCtlHostBridge::local_addr)
     }
 
     #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]

@@ -80,13 +80,13 @@ pub use game_host::{
     format_startup_error_diagnostic, install_default_game_crash_runtime, run_game,
     run_game_with_crash_runtime,
 };
-#[cfg(any(feature = "debug-overlay", feature = "editor"))]
-pub use game_host::{sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics};
 #[cfg(any(feature = "live-ctl", feature = "debug-overlay", feature = "editor"))]
 pub use game_host::{
     GameLiveCtlConfig, LIVE_CTL_ADDR_ENV, LiveCtlEnvError, LiveCtlHostBridge,
     parse_live_ctl_addr_env,
 };
+#[cfg(any(feature = "debug-overlay", feature = "editor"))]
+pub use game_host::{sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics};
 pub use pie::{
     AnimationPieParticipant, AssetsReloadPieParticipant, AudioPieParticipant,
     CoreRuntimePieParticipant, EnginePieParticipants, GameplayPrimitivesPieParticipant,

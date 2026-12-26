@@ -484,18 +484,19 @@ fn read_u32_slice(
     participant_name: &str,
     field: &str,
 ) -> Result<u32, TimeMachineError> {
-    let end = cursor.checked_add(4).ok_or_else(|| {
-        TimeMachineError::ParticipantDecodeFailed {
+    let end = cursor
+        .checked_add(4)
+        .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
             participant_name: participant_name.to_owned(),
             detail: format!("offset overflow reading {field}"),
-        }
-    })?;
-    let slice = bytes.get(*cursor..end).ok_or_else(|| {
-        TimeMachineError::ParticipantDecodeFailed {
-            participant_name: participant_name.to_owned(),
-            detail: format!("unexpected EOF reading {field}"),
-        }
-    })?;
+        })?;
+    let slice =
+        bytes
+            .get(*cursor..end)
+            .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+                participant_name: participant_name.to_owned(),
+                detail: format!("unexpected EOF reading {field}"),
+            })?;
     *cursor = end;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
@@ -506,12 +507,12 @@ fn read_u8_slice(
     participant_name: &str,
     field: &str,
 ) -> Result<u8, TimeMachineError> {
-    let value = *bytes.get(*cursor).ok_or_else(|| {
-        TimeMachineError::ParticipantDecodeFailed {
+    let value = *bytes
+        .get(*cursor)
+        .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
             participant_name: participant_name.to_owned(),
             detail: format!("unexpected EOF reading {field}"),
-        }
-    })?;
+        })?;
     *cursor += 1;
     Ok(value)
 }
@@ -523,18 +524,19 @@ fn read_len_prefixed_slice<'a>(
     field: &str,
 ) -> Result<&'a [u8], TimeMachineError> {
     let len = read_u32_slice(bytes, cursor, participant_name, field)? as usize;
-    let end = cursor.checked_add(len).ok_or_else(|| {
-        TimeMachineError::ParticipantDecodeFailed {
+    let end = cursor
+        .checked_add(len)
+        .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
             participant_name: participant_name.to_owned(),
             detail: format!("length overflow reading {field}"),
-        }
-    })?;
-    let payload = bytes.get(*cursor..end).ok_or_else(|| {
-        TimeMachineError::ParticipantDecodeFailed {
-            participant_name: participant_name.to_owned(),
-            detail: format!("truncated {field}: expected {len} bytes"),
-        }
-    })?;
+        })?;
+    let payload =
+        bytes
+            .get(*cursor..end)
+            .ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
+                participant_name: participant_name.to_owned(),
+                detail: format!("truncated {field}: expected {len} bytes"),
+            })?;
     *cursor = end;
     Ok(payload)
 }
@@ -682,12 +684,11 @@ impl TimeMachineParticipant for NavPieParticipant {
     fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
         let name = self.participant_name();
         let (runtime_slice, flow_slice, sched_slice) = parse_nav_parts_blob(bytes, name)?;
-        let runtime_bytes = runtime_slice.ok_or_else(|| {
-            TimeMachineError::ParticipantDecodeFailed {
+        let runtime_bytes =
+            runtime_slice.ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
                 participant_name: name.to_owned(),
                 detail: "nav snapshot missing NavRuntime payload".to_owned(),
-            }
-        })?;
+            })?;
         let sched_bytes = sched_slice.ok_or_else(|| TimeMachineError::ParticipantDecodeFailed {
             participant_name: name.to_owned(),
             detail: "nav snapshot missing StaggeredScheduler payload".to_owned(),
@@ -1927,7 +1928,6 @@ impl PieTimeMachineAdapter {
         let mut layer_hashes = BTreeMap::new();
         let mut participant_hashes = BTreeMap::new();
 
-        // 1. RngClock
         let rng = app
             .resources()
             .get::<DeterministicRng>()
@@ -1960,7 +1960,6 @@ impl PieTimeMachineAdapter {
             ),
         );
 
-        // 2. Physics
         if let Some(physics) = app.resources().get::<PhysicsWorld>() {
             let blob = <PhysicsWorld as TimeMachineParticipant>::encode_snapshot_blob(physics);
             let hash = <PhysicsWorld as PieParticipant>::state_hash(physics);
@@ -1972,7 +1971,6 @@ impl PieTimeMachineAdapter {
             );
         }
 
-        // 3. Nav
         let nav_runtime = app.resources().get::<NavRuntime>();
         let nav_flow = app.resources().get::<FlowFieldGrid>();
         let nav_sched = app.resources().get::<StaggeredScheduler>();
@@ -1987,7 +1985,6 @@ impl PieTimeMachineAdapter {
             );
         }
 
-        // 4. Input
         if let Some(input) = app.resources().get::<InputRuntime>() {
             let blob = <InputRuntime as TimeMachineParticipant>::encode_snapshot_blob(input);
             let hash = <InputRuntime as PieParticipant>::state_hash(input);
@@ -1999,7 +1996,6 @@ impl PieTimeMachineAdapter {
             );
         }
 
-        // 5. Animation (world AnimatedSkeleton + TweenPlayer)
         let anim_blob = capture_animation_world_snapshot_blob(app.world());
         let anim_hash = animation_world_state_hash_blake3(app.world());
         layer_hashes.insert(HashLayer::Animation, anim_hash);
@@ -2014,7 +2010,6 @@ impl PieTimeMachineAdapter {
             ),
         );
 
-        // 6. Auxiliary: AudioService
         if let Some(audio) = app.resources().get::<AudioService>() {
             let audio_hash = <AudioService as PieParticipant>::state_hash(audio);
             let audio_bytes = <AudioService as TimeMachineParticipant>::encode_snapshot_blob(audio);
@@ -2022,7 +2017,6 @@ impl PieTimeMachineAdapter {
             self.audio_snapshots.insert(tick, audio_bytes);
         }
 
-        // 7. Auxiliary: UiRuntime
         if let Some(ui) = app.resources().get::<UiRuntime>() {
             let ui_hash = <UiRuntime as PieParticipant>::state_hash(ui);
             let ui_bytes = <UiRuntime as TimeMachineParticipant>::encode_snapshot_blob(ui);
@@ -2055,7 +2049,6 @@ impl PieTimeMachineAdapter {
 
         let mut actual_layer_hashes = BTreeMap::new();
 
-        // 1. RngClock
         if let Some(blob) = snapshot.layer_blob(HashLayer::RngClock) {
             let bytes = &blob.payload;
             if bytes.len() != 45 || bytes[0..4] != CORE_RUNTIME_SNAPSHOT_MAGIC {
@@ -2121,7 +2114,6 @@ impl PieTimeMachineAdapter {
             );
         }
 
-        // 2. Physics
         if let Some(blob) = snapshot.layer_blob(HashLayer::Physics)
             && let Some(physics) = app.resources_mut().get_mut::<PhysicsWorld>()
         {
@@ -2133,7 +2125,6 @@ impl PieTimeMachineAdapter {
             );
         }
 
-        // 3. Nav
         if let Some(blob) = snapshot.layer_blob(HashLayer::Nav) {
             let (runtime_slice, flow_slice, sched_slice) =
                 parse_nav_parts_blob(&blob.payload, "nav")?;
@@ -2160,7 +2151,6 @@ impl PieTimeMachineAdapter {
                 .insert(HashLayer::Nav, crate::assembly::compute_nav_layer_hash(app));
         }
 
-        // 4. Input
         if let Some(blob) = snapshot.layer_blob(HashLayer::Input)
             && let Some(input) = app.resources_mut().get_mut::<InputRuntime>()
         {
@@ -2172,7 +2162,6 @@ impl PieTimeMachineAdapter {
             );
         }
 
-        // 5. Animation
         if let Some(blob) = snapshot.layer_blob(HashLayer::Animation) {
             restore_animation_world_snapshot_blob(app.world_mut(), &blob.payload)?;
             actual_layer_hashes.insert(
@@ -2190,7 +2179,6 @@ impl PieTimeMachineAdapter {
             });
         }
 
-        // 6. Auxiliary: AudioService
         if let Some(audio_bytes) = self.audio_snapshots.get(&tick)
             && let Some(audio) = app.resources_mut().get_mut::<AudioService>()
         {
@@ -2207,7 +2195,6 @@ impl PieTimeMachineAdapter {
             }
         }
 
-        // 7. Auxiliary: UiRuntime
         if let Some(ui_bytes) = self.auxiliary_snapshot_at(tick, "ui")
             && let Some(ui) = app.resources_mut().get_mut::<UiRuntime>()
         {
