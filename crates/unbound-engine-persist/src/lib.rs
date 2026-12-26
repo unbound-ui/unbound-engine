@@ -57,6 +57,13 @@ pub use hot_reload::{
     atomic_write_ron_file, validate_ron_file_atomic,
 };
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
+pub use prefab_guard::{
+    PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
+    PrefabReferenceEdge, analyze_prefab_library, guard_scene_prefab_instantiation,
+};
+pub use prefab_override::{
+    OverrideOperation, OverrideTargetPath, PrefabOverrideEntry, PrefabOverridePatch,
+};
 pub use save::{
     LoadedSave, MigrationOutcome, MigrationPlan, MigrationRegistry, MigrationReport,
     MigrationStepReport, SaveCodec, SaveData, SchemaMigrator,
@@ -71,13 +78,6 @@ pub use scene_patch::{
     ComponentPatch, NodeFieldPatch, PrefabInstancePatch, PrefabPropagationResult, PropertyPatch,
     ResolvedNodeChange, SceneNodePatch, ScenePatch, ScenePatchSummary, ValueChange,
     ValueEntryPatch, extract_prefab_instance_overrides, propagate_prefab_library_update,
-};
-pub use prefab_guard::{
-    PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
-    PrefabReferenceEdge, analyze_prefab_library, guard_scene_prefab_instantiation,
-};
-pub use prefab_override::{
-    OverrideOperation, OverrideTargetPath, PrefabOverrideEntry, PrefabOverridePatch,
 };
 pub use scene_scope::{
     PersistenceScope, ProtectedDetachEntry, SceneScopeError, SceneScopedPersistentRegistry,

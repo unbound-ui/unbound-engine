@@ -12,13 +12,30 @@ use crate::scene::{
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum OverrideTargetPath {
-    RootComponent { component: String },
-    RootComponentField { component: String, field: String },
-    ChildName { child_id: String },
-    ChildEnabled { child_id: String },
-    ChildTransform { child_id: String },
-    ChildTag { child_id: String, tag: String },
-    ChildComponent { child_id: String, component: String },
+    RootComponent {
+        component: String,
+    },
+    RootComponentField {
+        component: String,
+        field: String,
+    },
+    ChildName {
+        child_id: String,
+    },
+    ChildEnabled {
+        child_id: String,
+    },
+    ChildTransform {
+        child_id: String,
+    },
+    ChildTag {
+        child_id: String,
+        tag: String,
+    },
+    ChildComponent {
+        child_id: String,
+        component: String,
+    },
     ChildComponentField {
         child_id: String,
         component: String,
@@ -407,30 +424,45 @@ fn apply_entries_to_instance(instance: &mut PrefabInstance, entries: &[PrefabOve
                 );
             }
             (OverrideTargetPath::ChildName { child_id }, OverrideOperation::SetName(name)) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 child.name = Some(name.clone());
             }
             (
                 OverrideTargetPath::ChildEnabled { child_id },
                 OverrideOperation::SetEnabled(enabled),
             ) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 child.enabled = Some(*enabled);
             }
             (
                 OverrideTargetPath::ChildTransform { child_id },
                 OverrideOperation::SetTransform(transform),
             ) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 child.transform = Some(*transform);
             }
             (OverrideTargetPath::ChildTag { child_id, tag }, OverrideOperation::AddTag) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 child.remove_tags.remove(tag);
                 child.add_tags.insert(tag.clone());
             }
             (OverrideTargetPath::ChildTag { child_id, tag }, OverrideOperation::RemoveTag) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 child.add_tags.remove(tag);
                 child.remove_tags.insert(tag.clone());
             }
@@ -441,7 +473,10 @@ fn apply_entries_to_instance(instance: &mut PrefabInstance, entries: &[PrefabOve
                 },
                 OverrideOperation::SetComponent(data),
             ) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 child
                     .components
                     .insert(component.clone(), ComponentOverride::Replace(data.clone()));
@@ -453,7 +488,10 @@ fn apply_entries_to_instance(instance: &mut PrefabInstance, entries: &[PrefabOve
                 },
                 OverrideOperation::RemoveComponent,
             ) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 child
                     .components
                     .insert(component.clone(), ComponentOverride::Remove);
@@ -466,7 +504,10 @@ fn apply_entries_to_instance(instance: &mut PrefabInstance, entries: &[PrefabOve
                 },
                 OverrideOperation::SetField(value),
             ) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 apply_field_override_entry(
                     &mut child.components,
                     component,
@@ -482,7 +523,10 @@ fn apply_entries_to_instance(instance: &mut PrefabInstance, entries: &[PrefabOve
                 },
                 OverrideOperation::RemoveField,
             ) => {
-                let child = instance.child_overrides.entry(child_id.clone()).or_default();
+                let child = instance
+                    .child_overrides
+                    .entry(child_id.clone())
+                    .or_default();
                 apply_field_override_entry(
                     &mut child.components,
                     component,
@@ -627,13 +671,12 @@ fn is_noop_against_template(template: &PrefabTemplate, entry: &PrefabOverrideEnt
             .get(&template.root_node_id)
             .and_then(|root| root.components.get(component))
             .is_some_and(|base| base == data),
-        (
-            OverrideTargetPath::RootComponent { component },
-            OverrideOperation::RemoveComponent,
-        ) => template
-            .nodes
-            .get(&template.root_node_id)
-            .is_some_and(|root| !root.components.contains_key(component)),
+        (OverrideTargetPath::RootComponent { component }, OverrideOperation::RemoveComponent) => {
+            template
+                .nodes
+                .get(&template.root_node_id)
+                .is_some_and(|root| !root.components.contains_key(component))
+        }
         (
             OverrideTargetPath::RootComponentField { component, field },
             OverrideOperation::SetField(value),
@@ -655,13 +698,12 @@ fn is_noop_against_template(template: &PrefabTemplate, entry: &PrefabOverrideEnt
             .nodes
             .get(child_id)
             .is_some_and(|node| node.name == *name),
-        (
-            OverrideTargetPath::ChildEnabled { child_id },
-            OverrideOperation::SetEnabled(enabled),
-        ) => template
-            .nodes
-            .get(child_id)
-            .is_some_and(|node| node.enabled == *enabled),
+        (OverrideTargetPath::ChildEnabled { child_id }, OverrideOperation::SetEnabled(enabled)) => {
+            template
+                .nodes
+                .get(child_id)
+                .is_some_and(|node| node.enabled == *enabled)
+        }
         (
             OverrideTargetPath::ChildTransform { child_id },
             OverrideOperation::SetTransform(transform),

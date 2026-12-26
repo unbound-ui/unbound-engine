@@ -6,8 +6,7 @@ use unbound_engine_persist::{
     PrefabOverrideEntry, PrefabOverridePatch, PrefabTemplate, PropertyValue, SceneDocument,
     SceneNode, SceneStreamingController, SceneTransform, StreamingAnchor, StreamingBudgetPolicy,
     StreamingCellDescriptor, StreamingCellId, StreamingCellState, StreamingError,
-    StreamingPlanStep, StreamingRegionId, analyze_prefab_library,
-    guard_scene_prefab_instantiation,
+    StreamingPlanStep, StreamingRegionId, analyze_prefab_library, guard_scene_prefab_instantiation,
 };
 
 fn make_template(id: &str, nested_child_prefabs: &[(&str, &str)]) -> PrefabTemplate {
@@ -44,7 +43,10 @@ fn prefab_static_cycle_detection_deduplicates_cycles_and_allows_diamond_dag() {
     cyclic_lib.insert(make_template("prefabs/alpha", &[("link", "prefabs/beta")]));
     cyclic_lib.insert(make_template("prefabs/beta", &[("link", "prefabs/gamma")]));
     cyclic_lib.insert(make_template("prefabs/gamma", &[("link", "prefabs/alpha")]));
-    cyclic_lib.insert(make_template("prefabs/self_loop", &[("self", "prefabs/self_loop")]));
+    cyclic_lib.insert(make_template(
+        "prefabs/self_loop",
+        &[("self", "prefabs/self_loop")],
+    ));
 
     let analysis = analyze_prefab_library(&cyclic_lib, PrefabDepthPolicy::engine_default());
     assert!(!analysis.is_valid());
@@ -127,12 +129,22 @@ fn prefab_depth_guard_enforces_exact_limit_on_library_and_scene() {
     scene.insert_node(node);
 
     assert!(
-        guard_scene_prefab_instantiation(&scene, &lib, PrefabDepthPolicy::new(3), "depth.scene.ron")
-            .is_err()
+        guard_scene_prefab_instantiation(
+            &scene,
+            &lib,
+            PrefabDepthPolicy::new(3),
+            "depth.scene.ron"
+        )
+        .is_err()
     );
     assert!(
-        guard_scene_prefab_instantiation(&scene, &lib, PrefabDepthPolicy::new(4), "depth.scene.ron")
-            .is_ok()
+        guard_scene_prefab_instantiation(
+            &scene,
+            &lib,
+            PrefabDepthPolicy::new(4),
+            "depth.scene.ron"
+        )
+        .is_ok()
     );
 }
 
@@ -213,7 +225,10 @@ fn prefab_override_patch_merge_sort_apply_and_selective_revert_are_deterministic
         panic!("second merge_deterministic must succeed");
     };
     assert_eq!(merged_a, merged_b);
-    assert_eq!(merged_a.content_digest().ok(), merged_b.content_digest().ok());
+    assert_eq!(
+        merged_a.content_digest().ok(),
+        merged_b.content_digest().ok()
+    );
 
     for pair in merged_a.entries.windows(2) {
         assert!(pair[0].path < pair[1].path);
@@ -246,7 +261,10 @@ fn prefab_override_patch_merge_sort_apply_and_selective_revert_are_deterministic
     noisy_inst.overrides.insert(
         String::from("Stats"),
         ComponentOverride::Patch(BTreeMap::from([
-            (String::from("hp"), FieldOverride::Set(PropertyValue::Int(300))),
+            (
+                String::from("hp"),
+                FieldOverride::Set(PropertyValue::Int(300)),
+            ),
             (
                 String::from("speed"),
                 FieldOverride::Set(PropertyValue::Float(4.0)),
@@ -256,15 +274,13 @@ fn prefab_override_patch_merge_sort_apply_and_selective_revert_are_deterministic
     let Ok(pruned) = PrefabOverridePatch::diff_against_template(&template, &noisy_inst) else {
         panic!("diff_against_template must succeed");
     };
-    assert!(
-        !pruned.entries.iter().any(|entry| {
-            entry.path
-                == OverrideTargetPath::RootComponentField {
-                    component: String::from("Stats"),
-                    field: String::from("speed"),
-                }
-        })
-    );
+    assert!(!pruned.entries.iter().any(|entry| {
+        entry.path
+            == OverrideTargetPath::RootComponentField {
+                component: String::from("Stats"),
+                field: String::from("speed"),
+            }
+    }));
 
     let reverted_partial = PrefabOverridePatch::revert_paths(
         &applied,
@@ -413,7 +429,10 @@ fn streaming_controller_enforces_lifecycle_hysteresis_dependencies_pin_and_retry
             StreamingPlanStep::BeginLoad(props_id.clone()),
         ]
     );
-    assert_eq!(ctrl.cell_state(&pinned_id), Some(StreamingCellState::QueuedLoad));
+    assert_eq!(
+        ctrl.cell_state(&pinned_id),
+        Some(StreamingCellState::QueuedLoad)
+    );
 
     assert!(matches!(
         ctrl.notify_activate_succeeded(&core_id),
@@ -487,7 +506,10 @@ fn streaming_controller_enforces_lifecycle_hysteresis_dependencies_pin_and_retry
         vec![StreamingPlanStep::BeginDeactivate(props_id.clone())]
     );
     assert_eq!(ctrl.cell_state(&core_id), Some(StreamingCellState::Active));
-    assert_eq!(ctrl.cell_state(&pinned_id), Some(StreamingCellState::Active));
+    assert_eq!(
+        ctrl.cell_state(&pinned_id),
+        Some(StreamingCellState::Active)
+    );
 
     assert!(ctrl.notify_deactivate_succeeded(&props_id).is_ok());
     let Ok(step_unload_1) = ctrl.evaluate_streaming_tick() else {
@@ -511,8 +533,14 @@ fn streaming_controller_enforces_lifecycle_hysteresis_dependencies_pin_and_retry
         vec![StreamingPlanStep::BeginUnload(core_id.clone())]
     );
     assert!(ctrl.notify_unload_succeeded(&core_id).is_ok());
-    assert_eq!(ctrl.cell_state(&core_id), Some(StreamingCellState::Unloaded));
-    assert_eq!(ctrl.cell_state(&pinned_id), Some(StreamingCellState::Active));
+    assert_eq!(
+        ctrl.cell_state(&core_id),
+        Some(StreamingCellState::Unloaded)
+    );
+    assert_eq!(
+        ctrl.cell_state(&pinned_id),
+        Some(StreamingCellState::Active)
+    );
 
     let events = ctrl.drain_events();
     assert!(!events.is_empty());
