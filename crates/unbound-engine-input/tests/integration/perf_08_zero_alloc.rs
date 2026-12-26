@@ -98,7 +98,7 @@ fn build_test_runtime() -> (InputRuntime, TestActions) {
         DeadzoneConfig::new(0.15, 0.95),
     ));
     gameplay.add_binding(ActionBinding::key(actions.jump_id, KeyCode::Space));
-    gameplay.add_binding(ActionBinding::mouse_button(
+    gameplay.add_binding(ActionBinding::mouse(
         actions.attack_id,
         MouseButton::Left,
     ));
@@ -241,8 +241,10 @@ fn input_runtime_step_fixed_tick_steady_state_zero_alloc() {
             });
 
             let snap = runtime.step_fixed_tick(tick, true);
-            assert!(snap.is_pressed(actions.move_id) || snap.axis_2d(actions.move_id).length() > 0.0);
-            runtime.buffer.prune_expired(tick, 6);
+            assert!(
+                snap.is_pressed(actions.move_id) || snap.axis_2d(actions.move_id).length() > 0.0
+            );
+            runtime.buffer.prune_older_than(tick, 6);
             runtime.flush_haptics_to_backend(&mut pad, 16);
             hash_xor ^= runtime.runtime_hash();
             layer_xor ^= runtime.input_layer_hash()[0];
@@ -408,7 +410,7 @@ fn input_buffer_and_combo_matchers_steady_state_zero_alloc() {
     let mut matcher = ComboSequenceMatcher::with_history_capacity(32);
     matcher.register_rule(ComboMatcherRule::from_actions(
         ComboId::from_name("three_hit"),
-        &[a, b, c],
+        vec![a, b, c],
         5,
         10,
     ));
@@ -626,7 +628,7 @@ fn perf_08_dual_run_and_time_machine_bit_exact_determinism() {
             }
 
             rt.step_fixed_tick_with_dispatch_into(tick, true, &mut dispatch);
-            rt.buffer.prune_expired(tick, 8);
+            rt.buffer.prune_older_than(tick, 8);
             rt.chord_combo.prune_expired(tick, 12);
             runtime_hashes.push(rt.runtime_hash());
             layer_hashes.push(rt.input_layer_hash());

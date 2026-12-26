@@ -500,11 +500,7 @@ impl ChordComboRecognizer {
         self.resolve_tick(snapshot.tick)
     }
 
-    pub fn feed_snapshot_into(
-        &mut self,
-        snapshot: &ActionSnapshot,
-        out: &mut InputDispatchResult,
-    ) {
+    pub fn feed_snapshot_into(&mut self, snapshot: &ActionSnapshot, out: &mut InputDispatchResult) {
         self.push_snapshot(snapshot);
         self.resolve_tick_into(snapshot.tick, out);
     }
@@ -1368,11 +1364,7 @@ impl ComboSequenceMatcher {
         hasher.finalize()
     }
 
-    fn evaluate_at_tick_append(
-        &mut self,
-        current_tick: u64,
-        out: &mut Vec<ComboSequenceMatch>,
-    ) {
+    fn evaluate_at_tick_append(&mut self, current_tick: u64, out: &mut Vec<ComboSequenceMatch>) {
         if self.rules.is_empty() {
             return;
         }

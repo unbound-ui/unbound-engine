@@ -279,17 +279,16 @@ impl PendingInputQueue {
                     RawInputEvent::GamepadDisconnected { id } => {
                         self.scratch_released_buttons.clear();
                         let released_buttons = &mut self.scratch_released_buttons;
-                        self.held_gamepad_buttons
-                            .retain(|&((gid, btn), pressed)| {
-                                if gid == id {
-                                    if pressed {
-                                        released_buttons.push(btn);
-                                    }
-                                    false
-                                } else {
-                                    true
+                        self.held_gamepad_buttons.retain(|&((gid, btn), pressed)| {
+                            if gid == id {
+                                if pressed {
+                                    released_buttons.push(btn);
                                 }
-                            });
+                                false
+                            } else {
+                                true
+                            }
+                        });
                         let cleared_buttons =
                             u32::try_from(self.scratch_released_buttons.len()).unwrap_or(u32::MAX);
                         for j in 0..self.scratch_released_buttons.len() {

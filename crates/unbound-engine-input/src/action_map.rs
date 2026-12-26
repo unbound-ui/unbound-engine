@@ -1074,7 +1074,9 @@ impl InputContextStack {
 
     #[must_use]
     pub fn is_swallowed(&self, binding: DigitalBinding) -> bool {
-        self.swallowed_until_released.binary_search(&binding).is_ok()
+        self.swallowed_until_released
+            .binary_search(&binding)
+            .is_ok()
     }
 
     pub fn release_swallow(&mut self, binding: DigitalBinding) {
