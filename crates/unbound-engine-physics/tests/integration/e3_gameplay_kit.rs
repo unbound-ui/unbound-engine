@@ -744,13 +744,14 @@ mod e4_time_machine_ccd_materials_joints {
             let _ = physics.step(dt);
         }
         let hash_30 = PieParticipant::state_hash(&physics);
-        let keyframe_30 = capture_keyframe_from_participants(30, &mut [&mut physics]);
-        assert!(keyframe_30.verify_integrity().is_ok());
+        let keyframe_30 = capture_keyframe_from_participants(30, &mut [&mut physics])
+            .expect("capture keyframe 30");
+        assert!(keyframe_30.verify_integrity(true).is_ok());
 
         let mut trigger_phases_original = Vec::new();
         for _ in 0..60 {
             let events = physics.step(dt);
-            for ev in events.trigger_events {
+            for ev in events.triggers {
                 if ev.trigger_entity == trigger && ev.other_entity == ball {
                     trigger_phases_original.push(ev.phase);
                 }
@@ -775,7 +776,7 @@ mod e4_time_machine_ccd_materials_joints {
         let mut trigger_phases_replayed = Vec::new();
         for _ in 0..60 {
             let events = physics.step(dt);
-            for ev in events.trigger_events {
+            for ev in events.triggers {
                 if ev.trigger_entity == trigger && ev.other_entity == ball {
                     trigger_phases_replayed.push(ev.phase);
                 }
@@ -841,7 +842,11 @@ mod e4_time_machine_ccd_materials_joints {
         runtime.sync_from_ecs(&mut ecs, &mut dirty);
         runtime
             .joints_mut()
-            .add(anchor, bob, JointConfig::spring(Vec3::ZERO, Vec3::ZERO, 1.2, 60.0, 6.0))
+            .add(
+                anchor,
+                bob,
+                JointConfig::spring(Vec3::ZERO, Vec3::ZERO, 1.2, 60.0, 6.0),
+            )
             .expect("add spring joint");
 
         let motor_cfg = CharacterMotorConfig::platformer();
@@ -861,8 +866,9 @@ mod e4_time_machine_ccd_materials_joints {
             step_script(&mut runtime, tick);
         }
         let hash_25 = PieParticipant::state_hash(&runtime);
-        let kf_25 = capture_keyframe_from_participants(25, &mut [&mut runtime]);
-        assert!(kf_25.verify_integrity().is_ok());
+        let kf_25 = capture_keyframe_from_participants(25, &mut [&mut runtime])
+            .expect("capture keyframe 25");
+        assert!(kf_25.verify_integrity(true).is_ok());
 
         for tick in 25..85 {
             step_script(&mut runtime, tick);
@@ -941,7 +947,7 @@ mod e4_time_machine_ccd_materials_joints {
             0.15,
             Vec3::new(450.0, 0.0, 0.0),
             dt,
-            &ContinuousSweepConfig::stop(),
+            &ContinuousSweepConfig::default(),
             &env_filter,
         );
         assert_eq!(stop_outcome.hit_count, 1);
@@ -958,7 +964,9 @@ mod e4_time_machine_ccd_materials_joints {
             0.15,
             Vec3::new(450.0, 0.0, 0.0),
             dt,
-            &ContinuousSweepConfig::bounce(0.8, 2),
+            &ContinuousSweepConfig::default()
+                .with_restitution(0.8)
+                .with_max_bounces(2),
             &env_filter,
         );
         assert!(bounce_outcome.hit_count >= 1);
@@ -966,8 +974,8 @@ mod e4_time_machine_ccd_materials_joints {
         assert!(bounce_outcome.final_position.x < 5.0);
         assert!(bounce_outcome.final_velocity.x < -100.0);
 
-        let cap_query = CapsuleCastQuery::new(Vec3::ZERO, 0.4, 0.2, Vec3::X, 10.0)
-            .with_filter(env_filter.clone());
+        let cap_query = CapsuleCastQuery::new(Vec3::ZERO, Quat::IDENTITY, 0.4, 0.2, Vec3::X, 10.0)
+            .with_filter(env_filter);
         let cap_hit = physics
             .capsule_cast_query(&cap_query)
             .expect("capsule cast hit");
@@ -988,7 +996,7 @@ mod e4_time_machine_ccd_materials_joints {
             0.2,
             Vec3::new(420.0, 0.0, 0.0),
             dt,
-            &ContinuousSweepConfig::stop(),
+            &ContinuousSweepConfig::default(),
             &env_filter,
         );
         assert_eq!(cap_motion.hit_count, 1);
@@ -1003,7 +1011,7 @@ mod e4_time_machine_ccd_materials_joints {
                 radius: 0.2,
                 direction: Vec3::X,
                 max_distance: 10.0,
-                filter: env_filter.clone(),
+                filter: env_filter,
             },
             BatchCapsuleSweepQuery {
                 query_id: 1,
@@ -1013,7 +1021,7 @@ mod e4_time_machine_ccd_materials_joints {
                 radius: 0.2,
                 direction: Vec3::X,
                 max_distance: 10.0,
-                filter: env_filter.clone(),
+                filter: env_filter,
             },
         ];
         let mut batch_b = batch_a.clone();
@@ -1294,7 +1302,8 @@ mod e4_time_machine_ccd_materials_joints {
             ecs.spawn((
                 Transform::from_xyz(6.0, 2.0, 0.0),
                 RigidBody::fixed(),
-                Collider::cuboid(0.1, 3.0, 8.0).with_collision_groups(CollisionGroups::environment()),
+                Collider::cuboid(0.1, 3.0, 8.0)
+                    .with_collision_groups(CollisionGroups::environment()),
             ));
             ecs.spawn((
                 Transform::from_xyz(0.0, 1.5, 0.0),
@@ -1383,7 +1392,8 @@ mod e4_time_machine_ccd_materials_joints {
                 step_tick(&mut runtime, tick);
             }
             let hash_50 = PieParticipant::state_hash(&runtime);
-            let kf_50 = capture_keyframe_from_participants(50, &mut [&mut runtime]);
+            let kf_50 = capture_keyframe_from_participants(50, &mut [&mut runtime])
+                .expect("capture keyframe 50");
 
             for tick in 50..100 {
                 step_tick(&mut runtime, tick);
@@ -1411,7 +1421,10 @@ mod e4_time_machine_ccd_materials_joints {
         let (a50, a100, a150) = run_simulation(false);
         let (b50, b100, b150) = run_simulation(true);
         assert_eq!(a50, b50, "tick 50 state hash must match across dual runs");
-        assert_eq!(a100, b100, "tick 100 state hash must match across dual runs");
+        assert_eq!(
+            a100, b100,
+            "tick 100 state hash must match across dual runs"
+        );
         assert_eq!(
             a150, b150,
             "tick 150 state hash must match bit-for-bit after rewind and replay"

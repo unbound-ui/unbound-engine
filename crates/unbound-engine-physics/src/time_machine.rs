@@ -228,7 +228,8 @@ impl PhysicsTimeMachineRuntime {
         }
         let decoded: PhysicsRuntimeBlob = rmp_serde::from_slice(bytes)
             .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
-        self.world.restore_from_snapshot_bytes(&decoded.world_bytes)?;
+        self.world
+            .restore_from_snapshot_bytes(&decoded.world_bytes)?;
         self.kcc_states = decoded.kcc_states;
         self.motor_states = decoded.motor_states;
         self.materials = decoded.materials;

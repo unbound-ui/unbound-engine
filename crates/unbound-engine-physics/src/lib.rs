@@ -15,7 +15,9 @@ pub use determinism::{
     det_quat_from_axis_angle, det_sin, det_sqrt, is_enhanced_determinism_enabled,
     verify_feature_combination,
 };
-pub use joints::{JointConfig, JointConstraint, JointConstraintSet, JointId, JointLimits, JointMotor};
+pub use joints::{
+    JointConfig, JointConstraint, JointConstraintSet, JointId, JointLimits, JointMotor,
+};
 pub use kcc::{
     AutostepConfig, CharacterLength, CharacterMotorConfig, CharacterMotorInput,
     CharacterMotorState, KccCollision, KccConfig, KccInput, KccMoveResult, KccState,
@@ -29,8 +31,8 @@ pub use time_machine::PhysicsTimeMachineRuntime;
 pub use types::{
     ActiveContact, ActiveSensorOverlap, BatchCapsuleSweepQuery, BatchRaycastQuery,
     BatchRaycastResult, BatchShapecastQuery, BatchSphereSweepQuery, BatchSweepResult,
-    CapsuleCastQuery, Collider, ColliderShape, CollisionEvent, CollisionEventKind,
-    CollisionGroups, ContinuousSweepConfig, ExternalForce, OverlapHit, PhysicsConfig, PhysicsError,
+    CapsuleCastQuery, Collider, ColliderShape, CollisionEvent, CollisionEventKind, CollisionGroups,
+    ContinuousSweepConfig, ExternalForce, OverlapHit, PhysicsConfig, PhysicsError,
     QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType, SensorEvent, ShapecastHit,
     SphereCastHit, SphereCastQuery, SurfaceProbeHit, SweepHit, SweptMotionOutcome,
 };

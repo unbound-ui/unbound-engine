@@ -230,7 +230,10 @@ impl PhysicsMaterialTable {
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut table = Self::new();
-        table.register(PhysicsMaterialId::DEFAULT, PhysicsMaterial::default_material());
+        table.register(
+            PhysicsMaterialId::DEFAULT,
+            PhysicsMaterial::default_material(),
+        );
         table.register(PhysicsMaterialId::ICE, PhysicsMaterial::ice());
         table.register(PhysicsMaterialId::RUBBER, PhysicsMaterial::rubber());
         table.register(PhysicsMaterialId::METAL, PhysicsMaterial::metal());

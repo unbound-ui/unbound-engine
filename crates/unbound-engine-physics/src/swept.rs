@@ -22,10 +22,7 @@ impl PhysicsWorld {
     }
 
     #[must_use]
-    pub fn sweep_capsule_batch(
-        &self,
-        queries: &[BatchCapsuleSweepQuery],
-    ) -> Vec<BatchSweepResult> {
+    pub fn sweep_capsule_batch(&self, queries: &[BatchCapsuleSweepQuery]) -> Vec<BatchSweepResult> {
         let mut order: Vec<usize> = (0..queries.len()).collect();
         order.sort_by_key(|&idx| {
             let q = &queries[idx];
@@ -188,7 +185,8 @@ impl PhysicsWorld {
                 let elapsed_this_iter = remaining_dt * frac_of_step;
                 if first_hit.is_none() {
                     first_hit = Some(hit);
-                    first_toi_fraction = ((dt - remaining_dt + elapsed_this_iter) / dt).clamp(0.0, 1.0);
+                    first_toi_fraction =
+                        ((dt - remaining_dt + elapsed_this_iter) / dt).clamp(0.0, 1.0);
                 }
                 hit_count = hit_count.saturating_add(1);
                 remaining_dt = (remaining_dt - elapsed_this_iter).max(0.0);

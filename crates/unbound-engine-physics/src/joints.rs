@@ -507,15 +507,15 @@ impl JointConstraintSet {
                     if let Some(lim) = limits {
                         if current_angle < lim.min {
                             let excess = lim.min - current_angle;
-                            let corr = (excess * *stiffness - current_ang_speed.min(0.0) * *damping)
-                                * dt;
+                            let corr =
+                                (excess * *stiffness - current_ang_speed.min(0.0) * *damping) * dt;
                             let torque = world_axis * corr;
                             let _ = physics.apply_torque_impulse(entity_a, -torque);
                             let _ = physics.apply_torque_impulse(entity_b, torque);
                         } else if current_angle > lim.max {
                             let excess = current_angle - lim.max;
-                            let corr = (excess * *stiffness + current_ang_speed.max(0.0) * *damping)
-                                * dt;
+                            let corr =
+                                (excess * *stiffness + current_ang_speed.max(0.0) * *damping) * dt;
                             let torque = world_axis * corr;
                             let _ = physics.apply_torque_impulse(entity_a, torque);
                             let _ = physics.apply_torque_impulse(entity_b, -torque);
