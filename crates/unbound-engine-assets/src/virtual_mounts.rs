@@ -216,7 +216,7 @@ impl MountLayerTier {
         matches!(self, Self::Mod(_))
     }
 
-    const fn sort_rank(self, raw_priority: i32) -> (u8, i32) {
+    const fn sort_rank(self, raw_priority: i32) -> LayerSortRank {
         match self {
             Self::Base => (0, raw_priority),
             Self::Dlc(priority) => (1, priority),
@@ -521,11 +521,15 @@ impl VirtualMountBackend for ShipVfsMount {
 
 type LayerMapKey = (u8, i32, String);
 
+type LayerSortRank = (u8, i32);
+
+type RankedLayerOrigin = (MountLayerOrigin, LayerSortRank);
+
 struct MountedLayer {
     mount_id: String,
     tier: MountLayerTier,
     priority: i32,
-    sort_rank: (u8, i32),
+    sort_rank: LayerSortRank,
     backend: Box<dyn VirtualMountBackend>,
 }
 
@@ -554,9 +558,9 @@ impl std::fmt::Debug for VirtualMountStack {
 }
 
 fn classify_conflict(
-    winner_rank: (u8, i32),
+    winner_rank: LayerSortRank,
     winner: &MountLayerOrigin,
-    shadowed: &[(MountLayerOrigin, (u8, i32))],
+    shadowed: &[RankedLayerOrigin],
 ) -> (AssetConflictKind, Vec<String>) {
     let mut same_priority_contenders = Vec::new();
     for (origin, rank) in shadowed {
@@ -759,8 +763,7 @@ impl VirtualMountStack {
 
     #[must_use]
     pub fn detect_conflicts(&self) -> MountConflictReport {
-        let mut providers_by_path: BTreeMap<String, Vec<(MountLayerOrigin, (u8, i32))>> =
-            BTreeMap::new();
+        let mut providers_by_path: BTreeMap<String, Vec<RankedLayerOrigin>> = BTreeMap::new();
         for layer in self.layers.values().rev() {
             let origin = layer.origin();
             let rank = layer.sort_rank;
