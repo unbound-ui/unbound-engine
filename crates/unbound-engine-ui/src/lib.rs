@@ -21,7 +21,7 @@ pub use anchor_layout::{
 };
 pub use arbiter::{
     FrameInputSignals, HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter,
-    UiInputArbiterSnapshot,
+    UiInputArbiterSnapshot, ViewportPassthroughScope,
 };
 pub use floating_text::{
     DEFAULT_FLOATING_TEXT_CAPACITY, DEFAULT_FLOATING_TEXT_LIFETIME_SECS,

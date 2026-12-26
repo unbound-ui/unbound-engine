@@ -1,5 +1,7 @@
 //! `unbound-engine-inspector` 无头集成测试套件（覆盖三层同心圆、Feature 裁剪、Undo/Redo 与 PIE 兜底）。
 
+#[cfg(feature = "editor")]
+mod editor_pie_passthrough;
 mod repro_and_filtering;
 mod timeline_compression_and_export;
 
