@@ -492,3 +492,218 @@ fn workspace_doctor_with_assets_flag_validates_assets_and_respects_mode() {
             >= 1
     );
 }
+
+#[test]
+fn hub_new_generates_run_game_hot_reload_save_hooks_and_valid_smoke_replay() {
+    let dir = TempDir::new("hub_new_starter");
+    let project_dir = dir.path().join("my-first-game");
+    let project_str = project_dir.to_string_lossy().into_owned();
+
+    let out = Command::new(hub_bin())
+        .args(["new", &project_str, "--template", "minimal", "--json"])
+        .output()
+        .expect("spawn hub new");
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(EXIT_OK)),
+        "hub new failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Verify starter Rust crate, run_game entry, hot-reload assets, save/load hooks, and replay test.
+    let cargo_toml =
+        fs::read_to_string(project_dir.join("Cargo.toml")).expect("read generated Cargo.toml");
+    assert!(cargo_toml.contains("name = \"my_first_game\""));
+    assert!(cargo_toml.contains("unbound-engine"));
+
+    let lib_rs =
+        fs::read_to_string(project_dir.join("src/lib.rs")).expect("read generated src/lib.rs");
+    assert!(lib_rs.contains("HOT_RELOAD_ASSETS_DIR: &str = \"assets\""));
+    assert!(lib_rs.contains("open_hot_reload_assets"));
+    assert!(lib_rs.contains("save_checkpoint"));
+    assert!(lib_rs.contains("load_checkpoint"));
+    assert!(lib_rs.contains("run_headless_replay"));
+
+    let main_rs =
+        fs::read_to_string(project_dir.join("src/main.rs")).expect("read generated src/main.rs");
+    assert!(main_rs.contains("run_game"));
+    assert!(main_rs.contains("GameWindowConfig::new(\"my-first-game\")"));
+    assert!(main_rs.contains("open_hot_reload_assets"));
+    assert!(main_rs.contains("save_checkpoint"));
+    assert!(main_rs.contains("load_checkpoint"));
+
+    let replay_test = fs::read_to_string(project_dir.join("tests/replay_determinism.rs"))
+        .expect("read generated tests/replay_determinism.rs");
+    assert!(replay_test.contains("replays/smoke.replay"));
+    assert!(replay_test.contains("run_headless_replay"));
+    assert!(replay_test.contains("save_checkpoint"));
+
+    // Out-of-the-box golden `replays/smoke.replay` must pass `hub replay-inspect`.
+    let replay_path = project_dir.join("replays/smoke.replay");
+    assert!(replay_path.is_file(), "replays/smoke.replay must exist");
+    let inspect_out = Command::new(hub_bin())
+        .args(["replay-inspect", &replay_path.to_string_lossy(), "--json"])
+        .output()
+        .expect("spawn replay-inspect on generated smoke.replay");
+    assert_eq!(inspect_out.status.code(), Some(i32::from(EXIT_OK)));
+    let inspect_json = parse_json(
+        String::from_utf8(inspect_out.stdout)
+            .expect("utf-8 replay-inspect stdout")
+            .trim(),
+    );
+    let inspect_map = inspect_json.as_object();
+    assert_eq!(inspect_map.get("status").expect("status").as_str(), "ok");
+    assert_eq!(
+        inspect_map
+            .get("total_ticks")
+            .expect("total_ticks")
+            .as_u64(),
+        60
+    );
+    assert_eq!(
+        inspect_map
+            .get("checkpoints")
+            .expect("checkpoints")
+            .as_u64(),
+        1
+    );
+    assert!(
+        inspect_map
+            .get("final_layered_hash")
+            .expect("final_layered_hash")
+            .as_object()
+            .contains_key("world_hash")
+    );
+}
+
+#[test]
+fn hub_doctor_surfaces_real_device_pitfalls_with_pass_warn_fail_and_fix_hints() {
+    let dir = TempDir::new("doctor_pitfalls");
+    let project_dir = dir.path().join("pitfall_game");
+    let project_str = project_dir.to_string_lossy().into_owned();
+
+    let init_out = Command::new(hub_bin())
+        .args(["new", &project_str, "--template", "minimal"])
+        .output()
+        .expect("spawn hub new");
+    assert_eq!(init_out.status.code(), Some(i32::from(EXIT_OK)));
+
+    // 1. Invalid UNBOUND_AUDIO_DRIVER must fail doctor with actionable fix hint.
+    let bad_audio = Command::new(hub_bin())
+        .args(["doctor", &project_str, "--json"])
+        .env("UNBOUND_AUDIO_DRIVER", "invalid_driver")
+        .env_remove("WGPU_BACKEND")
+        .output()
+        .expect("spawn doctor with invalid audio driver");
+    assert_eq!(bad_audio.status.code(), Some(i32::from(EXIT_DOCTOR_FAILED)));
+    let bad_audio_json = parse_json(
+        String::from_utf8(bad_audio.stdout)
+            .expect("utf-8 stdout")
+            .trim(),
+    );
+    let bad_audio_map = bad_audio_json.as_object();
+    assert!(!bad_audio_map.get("healthy").expect("healthy").as_bool());
+    let audio_check = bad_audio_map
+        .get("preflight_checks")
+        .expect("preflight_checks")
+        .as_array()
+        .iter()
+        .find(|item| item.as_object().get("id").expect("id").as_str() == "audio_backend")
+        .expect("audio_backend preflight check")
+        .as_object();
+    assert_eq!(audio_check.get("status").expect("status").as_str(), "fail");
+    assert!(
+        audio_check
+            .get("fix_hint")
+            .expect("fix_hint")
+            .as_str()
+            .contains("UNBOUND_AUDIO_DRIVER")
+    );
+
+    // 2. Invalid WGPU_BACKEND must fail doctor with actionable fix hint while explicit null audio passes.
+    let bad_gpu = Command::new(hub_bin())
+        .args(["doctor", &project_str, "--json"])
+        .env("UNBOUND_AUDIO_DRIVER", "null")
+        .env("WGPU_BACKEND", "not_a_backend")
+        .output()
+        .expect("spawn doctor with invalid WGPU_BACKEND");
+    assert_eq!(bad_gpu.status.code(), Some(i32::from(EXIT_DOCTOR_FAILED)));
+    let bad_gpu_json = parse_json(
+        String::from_utf8(bad_gpu.stdout)
+            .expect("utf-8 stdout")
+            .trim(),
+    );
+    let bad_gpu_checks = bad_gpu_json
+        .as_object()
+        .get("preflight_checks")
+        .expect("preflight_checks")
+        .as_array();
+    let gpu_audio = bad_gpu_checks
+        .iter()
+        .find(|item| item.as_object().get("id").expect("id").as_str() == "audio_backend")
+        .expect("audio_backend")
+        .as_object();
+    assert_eq!(gpu_audio.get("status").expect("status").as_str(), "pass");
+    let gpu_gfx = bad_gpu_checks
+        .iter()
+        .find(|item| item.as_object().get("id").expect("id").as_str() == "graphics_window")
+        .expect("graphics_window")
+        .as_object();
+    assert_eq!(gpu_gfx.get("status").expect("status").as_str(), "fail");
+    assert!(
+        gpu_gfx
+            .get("fix_hint")
+            .expect("fix_hint")
+            .as_str()
+            .contains("WGPU_BACKEND")
+    );
+
+    // 3. Removing starter `src/main.rs` degrades `workspace_health` to `warn` (non-blocking) with fix hint.
+    fs::remove_file(project_dir.join("src/main.rs")).expect("remove src/main.rs");
+    let warn_out = Command::new(hub_bin())
+        .args(["doctor", &project_str, "--json"])
+        .env("UNBOUND_AUDIO_DRIVER", "null")
+        .env_remove("WGPU_BACKEND")
+        .output()
+        .expect("spawn doctor with missing starter src/main.rs");
+    assert_eq!(warn_out.status.code(), Some(i32::from(EXIT_OK)));
+    let warn_json = parse_json(
+        String::from_utf8(warn_out.stdout)
+            .expect("utf-8 stdout")
+            .trim(),
+    );
+    let ws_check = warn_json
+        .as_object()
+        .get("preflight_checks")
+        .expect("preflight_checks")
+        .as_array()
+        .iter()
+        .find(|item| item.as_object().get("id").expect("id").as_str() == "workspace_health")
+        .expect("workspace_health")
+        .as_object();
+    assert_eq!(ws_check.get("status").expect("status").as_str(), "warn");
+    assert!(
+        ws_check
+            .get("fix_hint")
+            .expect("fix_hint")
+            .as_str()
+            .contains("unbound-engine-hub new")
+    );
+
+    // 4. Plain-text output clearly surfaces pass/warn/fail summary and fix hints.
+    let plain_out = Command::new(hub_bin())
+        .args(["doctor", &project_str])
+        .env("UNBOUND_AUDIO_DRIVER", "null")
+        .env_remove("WGPU_BACKEND")
+        .output()
+        .expect("spawn plain doctor");
+    assert_eq!(plain_out.status.code(), Some(i32::from(EXIT_OK)));
+    let plain = String::from_utf8(plain_out.stdout).expect("utf-8 plain stdout");
+    assert!(plain.contains("preflight_checks:"), "plain:\n{plain}");
+    assert!(plain.contains("[pass] id=audio_backend"), "plain:\n{plain}");
+    assert!(
+        plain.contains("[warn] id=workspace_health"),
+        "plain:\n{plain}"
+    );
+    assert!(plain.contains("fix="), "plain:\n{plain}");
+}

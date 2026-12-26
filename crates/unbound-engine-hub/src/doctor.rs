@@ -134,6 +134,95 @@ impl DoctorScope {
     }
 }
 
+/// Diagnostic severity/outcome for a high-level `doctor` preflight check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoctorStatus {
+    /// Check passed with no issues detected.
+    Pass,
+    /// Non-blocking warning (for example, headless CI fallback or optional file missing).
+    Warn,
+    /// Blocking failure that causes `doctor` to exit with [`EXIT_DOCTOR_FAILED`].
+    Fail,
+}
+
+impl DoctorStatus {
+    /// Returns the stable lowercase label emitted in plain-text and JSON reports.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Warn => "warn",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+/// High-level actionable preflight check covering real-device pitfalls and workspace health.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorPreflightCheck {
+    /// Stable machine-readable identifier (`audio_backend`, `graphics_window`, `assets_manifest`, `workspace_health`).
+    pub id: &'static str,
+    /// Diagnostic domain (`audio`, `graphics`, `assets`, `workspace`).
+    pub category: &'static str,
+    /// Check outcome (`pass`, `warn`, or `fail`).
+    pub status: DoctorStatus,
+    /// Concise human- and machine-readable status summary.
+    pub summary: String,
+    /// Optional actionable remediation command or step when `status` is `warn` or `fail`.
+    pub fix_hint: Option<String>,
+}
+
+/// Snapshot of runtime environment variables inspected by `doctor` for real-device pitfalls.
+///
+/// Captured via [`Self::from_env`] in CLI invocations, or constructed explicitly in tests
+/// for deterministic cross-platform verification without mutating process environment state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorEnvironmentSnapshot {
+    /// Operating system identifier (`std::env::consts::OS`, e.g. `"linux"`, `"windows"`, `"macos"`).
+    pub os: &'static str,
+    /// Value of `UNBOUND_AUDIO_DRIVER`, if set.
+    pub audio_driver: Option<String>,
+    /// Whether `UNBOUND_AUDIO_HEADLESS` is set.
+    pub audio_headless: bool,
+    /// Whether `CI` or `GITHUB_ACTIONS` is set.
+    pub ci: bool,
+    /// Value of `DISPLAY` (X11), if set.
+    pub display: Option<String>,
+    /// Value of `WAYLAND_DISPLAY` (Wayland), if set.
+    pub wayland_display: Option<String>,
+    /// Value of `WGPU_BACKEND`, if set.
+    pub wgpu_backend: Option<String>,
+}
+
+impl DoctorEnvironmentSnapshot {
+    /// Captures the current process environment for `doctor` diagnostics.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            os: std::env::consts::OS,
+            audio_driver: std::env::var("UNBOUND_AUDIO_DRIVER").ok(),
+            audio_headless: std::env::var_os("UNBOUND_AUDIO_HEADLESS").is_some(),
+            ci: std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some(),
+            display: std::env::var("DISPLAY").ok(),
+            wayland_display: std::env::var("WAYLAND_DISPLAY").ok(),
+            wgpu_backend: std::env::var("WGPU_BACKEND").ok(),
+        }
+    }
+
+    /// Returns `true` when the environment matches headless/CI conditions where hardware
+    /// audio or desktop display sessions are typically unavailable.
+    #[must_use]
+    pub fn is_headless_session(&self) -> bool {
+        if self.ci || self.audio_headless {
+            return true;
+        }
+        if self.os == "linux" {
+            return !has_non_empty(&self.display) && !has_non_empty(&self.wayland_display);
+        }
+        false
+    }
+}
+
 /// Options controlling `run_doctor_with_options`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorOptions {
@@ -145,6 +234,8 @@ pub struct DoctorOptions {
     pub validation_mode: ValidationMode,
     /// Invoked CLI command name emitted in JSON reports (`"doctor"` or `"preflight"`).
     pub command_name: &'static str,
+    /// Optional explicit runtime environment snapshot (`None` reads live process env).
+    pub environment: Option<DoctorEnvironmentSnapshot>,
 }
 
 impl Default for DoctorOptions {
@@ -154,6 +245,7 @@ impl Default for DoctorOptions {
             assets_dir: None,
             validation_mode: ValidationMode::ShipCook,
             command_name: "doctor",
+            environment: None,
         }
     }
 }
@@ -258,6 +350,8 @@ pub struct DoctorReport {
     pub missing_paths: Vec<String>,
     /// Sorted structured diagnostics covering workspace, invariants, config, `.meta`, and asset references.
     pub diagnostics: Vec<DoctorDiagnostic>,
+    /// Actionable high-level preflight checks (`pass`/`warn`/`fail`) covering audio, graphics, assets, and workspace health.
+    pub preflight_checks: Vec<DoctorPreflightCheck>,
     /// Deterministic inventory of scanned assets, scenes, prefabs, and configs.
     pub inventory: AssetInventory,
     /// Deterministic summary of workspace dependency and zero-gameplay-coupling invariants.
@@ -336,6 +430,44 @@ impl DoctorReport {
                 "  - [{}] code={} category={} path={} message={}",
                 diag.severity, diag.code, diag.category, diag.path, diag.message
             ));
+        }
+        if !self.preflight_checks.is_empty() {
+            let pf_pass = self
+                .preflight_checks
+                .iter()
+                .filter(|c| c.status == DoctorStatus::Pass)
+                .count();
+            let pf_warn = self
+                .preflight_checks
+                .iter()
+                .filter(|c| c.status == DoctorStatus::Warn)
+                .count();
+            let pf_fail = self
+                .preflight_checks
+                .iter()
+                .filter(|c| c.status == DoctorStatus::Fail)
+                .count();
+            lines.push(format!(
+                "preflight_checks: pass={pf_pass} warn={pf_warn} fail={pf_fail}"
+            ));
+            for check in &self.preflight_checks {
+                match &check.fix_hint {
+                    Some(hint) => lines.push(format!(
+                        "  - [{}] id={} category={} summary={} fix={hint}",
+                        check.status.as_str(),
+                        check.id,
+                        check.category,
+                        check.summary
+                    )),
+                    None => lines.push(format!(
+                        "  - [{}] id={} category={} summary={}",
+                        check.status.as_str(),
+                        check.id,
+                        check.category,
+                        check.summary
+                    )),
+                }
+            }
         }
         lines.join("\n")
     }
@@ -513,6 +645,24 @@ impl DoctorReport {
             ),
         ]);
 
+        let preflight_checks_json = self
+            .preflight_checks
+            .iter()
+            .map(|check| {
+                let fix_val = match &check.fix_hint {
+                    Some(hint) => JsonValue::string(hint),
+                    None => JsonValue::Null,
+                };
+                JsonValue::object([
+                    ("category", JsonValue::string(check.category)),
+                    ("fix_hint", fix_val),
+                    ("id", JsonValue::string(check.id)),
+                    ("status", JsonValue::string(check.status.as_str())),
+                    ("summary", JsonValue::string(&check.summary)),
+                ])
+            })
+            .collect();
+
         let root_obj = JsonValue::object([
             ("checks", JsonValue::Array(checks_json)),
             ("command", JsonValue::string(self.command)),
@@ -527,6 +677,7 @@ impl DoctorReport {
             ("inventory", inventory_json),
             ("missing_paths", JsonValue::Array(missing_json)),
             ("passed_count", JsonValue::usize(passed)),
+            ("preflight_checks", JsonValue::Array(preflight_checks_json)),
             ("root", JsonValue::string(&self.root)),
             ("schema_version", JsonValue::U64(DOCTOR_JSON_SCHEMA_VERSION)),
             ("scope", JsonValue::string(self.scope)),
@@ -552,6 +703,7 @@ pub fn run_workspace_doctor(root: &Path) -> DoctorReport {
             assets_dir: None,
             validation_mode: ValidationMode::ShipCook,
             command_name: "doctor",
+            environment: None,
         },
     )
 }
@@ -566,6 +718,7 @@ pub fn run_project_doctor(root: &Path, validation_mode: ValidationMode) -> Docto
             assets_dir: None,
             validation_mode,
             command_name: "preflight",
+            environment: None,
         },
     )
 }
@@ -628,6 +781,11 @@ fn run_workspace_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
         }
     }
 
+    let env_snapshot = options
+        .environment
+        .clone()
+        .unwrap_or_else(DoctorEnvironmentSnapshot::from_env);
+
     finalize_report(
         options.command_name,
         DoctorScope::Workspace,
@@ -639,6 +797,7 @@ fn run_workspace_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
         invariants,
         discovered_crates,
         discovered_examples,
+        &env_snapshot,
     )
 }
 
@@ -688,6 +847,11 @@ fn run_project_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
         validate_manifest_entry_scene(manifest, assets_dir, &inventory, &mut diagnostics);
     }
 
+    let env_snapshot = options
+        .environment
+        .clone()
+        .unwrap_or_else(DoctorEnvironmentSnapshot::from_env);
+
     finalize_report(
         options.command_name,
         DoctorScope::Project,
@@ -699,6 +863,7 @@ fn run_project_scope(root: &Path, options: &DoctorOptions) -> DoctorReport {
         WorkspaceInvariantsReport::default(),
         Vec::new(),
         Vec::new(),
+        &env_snapshot,
     )
 }
 
@@ -714,10 +879,24 @@ fn finalize_report(
     invariants: WorkspaceInvariantsReport,
     discovered_crates: Vec<String>,
     discovered_examples: Vec<String>,
+    env: &DoctorEnvironmentSnapshot,
 ) -> DoctorReport {
     sort_diagnostics(&mut diagnostics);
+    let preflight_checks = build_preflight_checks(
+        scope,
+        root,
+        &checks,
+        &missing_paths,
+        &diagnostics,
+        &inventory,
+        &invariants,
+        env,
+    );
     let has_errors = diagnostics.iter().any(|diag| diag.severity == "error");
-    let healthy = missing_paths.is_empty() && !has_errors;
+    let has_failed_preflight = preflight_checks
+        .iter()
+        .any(|check| check.status == DoctorStatus::Fail);
+    let healthy = missing_paths.is_empty() && !has_errors && !has_failed_preflight;
     let exit_code = if healthy { EXIT_OK } else { EXIT_DOCTOR_FAILED };
 
     DoctorReport {
@@ -729,10 +908,416 @@ fn finalize_report(
         checks,
         missing_paths,
         diagnostics,
+        preflight_checks,
         inventory,
         invariants,
         discovered_crates,
         discovered_examples,
+    }
+}
+
+fn has_non_empty(value: &Option<String>) -> bool {
+    value.as_deref().is_some_and(|text| !text.trim().is_empty())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_preflight_checks(
+    scope: DoctorScope,
+    root: &Path,
+    checks: &[DoctorCheck],
+    missing_paths: &[String],
+    diagnostics: &[DoctorDiagnostic],
+    inventory: &AssetInventory,
+    invariants: &WorkspaceInvariantsReport,
+    env: &DoctorEnvironmentSnapshot,
+) -> Vec<DoctorPreflightCheck> {
+    vec![
+        evaluate_assets_manifest_preflight(scope, diagnostics, inventory),
+        evaluate_audio_backend_preflight(env),
+        evaluate_graphics_window_preflight(env),
+        evaluate_workspace_health_preflight(
+            scope,
+            root,
+            checks,
+            missing_paths,
+            diagnostics,
+            invariants,
+        ),
+    ]
+}
+
+fn evaluate_audio_backend_preflight(env: &DoctorEnvironmentSnapshot) -> DoctorPreflightCheck {
+    let headless = env.is_headless_session();
+    if let Some(raw_driver) = env.audio_driver.as_deref() {
+        let normalized = raw_driver.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "" | "auto" => {
+                if headless {
+                    return DoctorPreflightCheck {
+                        id: "audio_backend",
+                        category: "audio",
+                        status: DoctorStatus::Warn,
+                        summary: String::from(
+                            "UNBOUND_AUDIO_DRIVER is `auto` in a headless/CI session; audio will silently degrade to NullAudioBackend",
+                        ),
+                        fix_hint: Some(String::from(
+                            "set UNBOUND_AUDIO_DRIVER=null for explicit silent runs or UNBOUND_AUDIO_DRIVER=kira-mock to test the mixer headless",
+                        )),
+                    };
+                }
+                DoctorPreflightCheck {
+                    id: "audio_backend",
+                    category: "audio",
+                    status: DoctorStatus::Pass,
+                    summary: String::from(
+                        "UNBOUND_AUDIO_DRIVER=auto ready for desktop kira hardware output",
+                    ),
+                    fix_hint: None,
+                }
+            }
+            "null" | "none" | "headless" => DoctorPreflightCheck {
+                id: "audio_backend",
+                category: "audio",
+                status: DoctorStatus::Pass,
+                summary: format!(
+                    "UNBOUND_AUDIO_DRIVER={normalized} explicitly selects NullAudioBackend (zero hardware audio)"
+                ),
+                fix_hint: None,
+            },
+            "kira-mock" | "mock" => DoctorPreflightCheck {
+                id: "audio_backend",
+                category: "audio",
+                status: DoctorStatus::Pass,
+                summary: format!(
+                    "UNBOUND_AUDIO_DRIVER={normalized} selects deterministic CPU KiraMock mixer"
+                ),
+                fix_hint: None,
+            },
+            "kira" => {
+                if headless {
+                    return DoctorPreflightCheck {
+                        id: "audio_backend",
+                        category: "audio",
+                        status: DoctorStatus::Warn,
+                        summary: String::from(
+                            "UNBOUND_AUDIO_DRIVER=kira is forced in a headless/CI session where hardware audio output may be absent",
+                        ),
+                        fix_hint: Some(String::from(
+                            "use UNBOUND_AUDIO_DRIVER=kira-mock (CPU mixer) or UNBOUND_AUDIO_DRIVER=null in headless environments",
+                        )),
+                    };
+                }
+                DoctorPreflightCheck {
+                    id: "audio_backend",
+                    category: "audio",
+                    status: DoctorStatus::Pass,
+                    summary: String::from(
+                        "UNBOUND_AUDIO_DRIVER=kira configured for hardware audio output",
+                    ),
+                    fix_hint: None,
+                }
+            }
+            other => DoctorPreflightCheck {
+                id: "audio_backend",
+                category: "audio",
+                status: DoctorStatus::Fail,
+                summary: format!(
+                    "unrecognized UNBOUND_AUDIO_DRIVER value `{other}`; runtime would silently fall back to `auto`"
+                ),
+                fix_hint: Some(String::from(
+                    "set UNBOUND_AUDIO_DRIVER to one of: auto, kira, kira-mock, null (or unset it)",
+                )),
+            },
+        }
+    } else if headless {
+        DoctorPreflightCheck {
+            id: "audio_backend",
+            category: "audio",
+            status: DoctorStatus::Warn,
+            summary: String::from(
+                "headless/CI environment detected with UNBOUND_AUDIO_DRIVER unset; audio will silently degrade to NullAudioBackend",
+            ),
+            fix_hint: Some(String::from(
+                "set UNBOUND_AUDIO_DRIVER=null to acknowledge silent headless mode, or UNBOUND_AUDIO_DRIVER=kira-mock to validate mixing",
+            )),
+        }
+    } else {
+        DoctorPreflightCheck {
+            id: "audio_backend",
+            category: "audio",
+            status: DoctorStatus::Pass,
+            summary: String::from(
+                "desktop audio environment ready (UNBOUND_AUDIO_DRIVER defaults to auto/kira)",
+            ),
+            fix_hint: None,
+        }
+    }
+}
+
+fn evaluate_graphics_window_preflight(env: &DoctorEnvironmentSnapshot) -> DoctorPreflightCheck {
+    if let Some(raw_backend) = env.wgpu_backend.as_deref() {
+        let trimmed = raw_backend.trim();
+        if !trimmed.is_empty() {
+            let invalid_tokens: Vec<&str> = trimmed
+                .split(',')
+                .map(str::trim)
+                .filter(|token| {
+                    !token.is_empty()
+                        && !matches!(
+                            token.to_ascii_lowercase().as_str(),
+                            "vulkan" | "dx12" | "metal" | "gl" | "primary" | "secondary" | "all"
+                        )
+                })
+                .collect();
+            if !invalid_tokens.is_empty() {
+                return DoctorPreflightCheck {
+                    id: "graphics_window",
+                    category: "graphics",
+                    status: DoctorStatus::Fail,
+                    summary: format!(
+                        "invalid WGPU_BACKEND value `{trimmed}` (unsupported token(s): {})",
+                        invalid_tokens.join(", ")
+                    ),
+                    fix_hint: Some(String::from(
+                        "set WGPU_BACKEND to a valid backend (vulkan, dx12, metal, gl, primary) or unset it",
+                    )),
+                };
+            }
+        }
+    }
+
+    if env.os == "linux" {
+        let has_x11 = has_non_empty(&env.display);
+        let has_wayland = has_non_empty(&env.wayland_display);
+        if !has_x11 && !has_wayland {
+            return DoctorPreflightCheck {
+                id: "graphics_window",
+                category: "graphics",
+                status: DoctorStatus::Warn,
+                summary: String::from(
+                    "no DISPLAY or WAYLAND_DISPLAY set on linux; desktop run_game window creation requires an active display server",
+                ),
+                fix_hint: Some(String::from(
+                    "launch from an X11/Wayland desktop session, wrap with `xvfb-run -a`, or run headless `.replay` tests",
+                )),
+            };
+        }
+        let server = match (has_wayland, has_x11) {
+            (true, true) => "Wayland + X11",
+            (true, false) => "Wayland",
+            (false, true) => "X11",
+            (false, false) => "none",
+        };
+        return DoctorPreflightCheck {
+            id: "graphics_window",
+            category: "graphics",
+            status: DoctorStatus::Pass,
+            summary: format!("desktop display server detected on linux ({server})"),
+            fix_hint: None,
+        };
+    }
+
+    if env.ci {
+        return DoctorPreflightCheck {
+            id: "graphics_window",
+            category: "graphics",
+            status: DoctorStatus::Warn,
+            summary: format!(
+                "CI runner detected on {}; interactive run_game windowing may lack a hardware GPU adapter",
+                env.os
+            ),
+            fix_hint: Some(String::from(
+                "run headless `.replay` tests in CI or use a desktop/software-rasterizer runner for windowed smoke checks",
+            )),
+        };
+    }
+
+    DoctorPreflightCheck {
+        id: "graphics_window",
+        category: "graphics",
+        status: DoctorStatus::Pass,
+        summary: format!("desktop graphics/windowing environment ready on {}", env.os),
+        fix_hint: None,
+    }
+}
+
+fn evaluate_assets_manifest_preflight(
+    scope: DoctorScope,
+    diagnostics: &[DoctorDiagnostic],
+    inventory: &AssetInventory,
+) -> DoctorPreflightCheck {
+    let asset_errors = diagnostics
+        .iter()
+        .filter(|d| {
+            d.severity == "error" && matches!(d.category, "asset" | "meta" | "reference" | "config")
+        })
+        .count();
+    let asset_warnings = diagnostics
+        .iter()
+        .filter(|d| {
+            d.severity == "warning"
+                && matches!(d.category, "asset" | "meta" | "reference" | "config")
+        })
+        .count();
+
+    if asset_errors > 0 {
+        let dir_hint = inventory.assets_dir.as_deref().unwrap_or("assets");
+        return DoctorPreflightCheck {
+            id: "assets_manifest",
+            category: "assets",
+            status: DoctorStatus::Fail,
+            summary: format!(
+                "asset directory or manifest validation failed with {asset_errors} error(s) and {asset_warnings} warning(s)"
+            ),
+            fix_hint: Some(format!(
+                "run `unbound-engine-hub validate {dir_hint} --mode ship-cook` and fix missing .meta sidecars, manifest keys, or broken scene/prefab refs"
+            )),
+        };
+    }
+
+    if asset_warnings > 0 {
+        let dir_hint = inventory.assets_dir.as_deref().unwrap_or("assets");
+        return DoctorPreflightCheck {
+            id: "assets_manifest",
+            category: "assets",
+            status: DoctorStatus::Warn,
+            summary: format!(
+                "asset directory has {asset_warnings} non-blocking warning(s) (assets={}, orphan_meta={})",
+                inventory.assets.len(),
+                inventory.orphan_meta_files.len()
+            ),
+            fix_hint: Some(format!(
+                "run `unbound-engine-hub validate {dir_hint} --mode ship-cook` before packaging to resolve .meta warnings"
+            )),
+        };
+    }
+
+    match (&inventory.assets_dir, scope) {
+        (Some(_), _) => DoctorPreflightCheck {
+            id: "assets_manifest",
+            category: "assets",
+            status: DoctorStatus::Pass,
+            summary: format!(
+                "assets directory and manifest integrity verified (assets={}, scenes={}, prefabs={})",
+                inventory.assets.len(),
+                inventory.scenes.len(),
+                inventory.prefabs.len()
+            ),
+            fix_hint: None,
+        },
+        (None, DoctorScope::Workspace) => DoctorPreflightCheck {
+            id: "assets_manifest",
+            category: "assets",
+            status: DoctorStatus::Pass,
+            summary: String::from(
+                "workspace root has no top-level assets/ directory configured (pass `--assets <dir>` to inspect a specific asset tree)",
+            ),
+            fix_hint: None,
+        },
+        (None, DoctorScope::Project) => DoctorPreflightCheck {
+            id: "assets_manifest",
+            category: "assets",
+            status: DoctorStatus::Fail,
+            summary: String::from("project assets directory could not be resolved"),
+            fix_hint: Some(String::from(
+                "create an `assets/` directory and verify `assets_dir` in unbound-project.toml",
+            )),
+        },
+    }
+}
+
+fn evaluate_workspace_health_preflight(
+    scope: DoctorScope,
+    root: &Path,
+    checks: &[DoctorCheck],
+    missing_paths: &[String],
+    diagnostics: &[DoctorDiagnostic],
+    invariants: &WorkspaceInvariantsReport,
+) -> DoctorPreflightCheck {
+    let passed = checks.iter().filter(|c| c.ok).count();
+    let total = checks.len();
+
+    match scope {
+        DoctorScope::Workspace => {
+            let invariant_errors = diagnostics
+                .iter()
+                .filter(|d| d.severity == "error" && d.category == "invariant")
+                .count();
+            if !missing_paths.is_empty()
+                || !invariants.glam_single_version_ok
+                || !invariants.zero_gameplay_coupling_ok
+                || invariant_errors > 0
+            {
+                return DoctorPreflightCheck {
+                    id: "workspace_health",
+                    category: "workspace",
+                    status: DoctorStatus::Fail,
+                    summary: format!(
+                        "workspace health failed ({passed}/{total} static checks passed, glam_single_version={}, zero_gameplay_coupling={})",
+                        invariants.glam_single_version_ok, invariants.zero_gameplay_coupling_ok
+                    ),
+                    fix_hint: Some(String::from(
+                        "restore missing workspace files, keep `glam = { workspace = true }` across crates, and remove gameplay symbols from engine crate `src/`",
+                    )),
+                };
+            }
+            DoctorPreflightCheck {
+                id: "workspace_health",
+                category: "workspace",
+                status: DoctorStatus::Pass,
+                summary: format!(
+                    "workspace baseline healthy ({passed}/{total} checks passed, invariants verified)"
+                ),
+                fix_hint: None,
+            }
+        }
+        DoctorScope::Project => {
+            if !missing_paths.is_empty() {
+                return DoctorPreflightCheck {
+                    id: "workspace_health",
+                    category: "workspace",
+                    status: DoctorStatus::Fail,
+                    summary: format!(
+                        "project skeleton incomplete ({passed}/{total} required entries present; missing: {})",
+                        missing_paths.join(", ")
+                    ),
+                    fix_hint: Some(String::from(
+                        "restore missing project files or scaffold a clean starter with `unbound-engine-hub new <target_dir>`",
+                    )),
+                };
+            }
+
+            let mut missing_starter = Vec::new();
+            for rel in ["Cargo.toml", "src/main.rs", "tests/replay_determinism.rs"] {
+                if !root.join(rel).is_file() {
+                    missing_starter.push(rel);
+                }
+            }
+            if !missing_starter.is_empty() {
+                return DoctorPreflightCheck {
+                    id: "workspace_health",
+                    category: "workspace",
+                    status: DoctorStatus::Warn,
+                    summary: format!(
+                        "project manifest/assets healthy ({passed}/{total}), but starter Rust entry/test files are absent ({})",
+                        missing_starter.join(", ")
+                    ),
+                    fix_hint: Some(String::from(
+                        "generate a complete runnable starter with `unbound-engine-hub new <target_dir>` or add Cargo.toml, src/main.rs (`run_game`), and tests/replay_determinism.rs",
+                    )),
+                };
+            }
+
+            DoctorPreflightCheck {
+                id: "workspace_health",
+                category: "workspace",
+                status: DoctorStatus::Pass,
+                summary: format!(
+                    "project workspace healthy ({passed}/{total} required entries + Cargo.toml, src/main.rs, and replay test present)"
+                ),
+                fix_hint: None,
+            }
+        }
     }
 }
 
@@ -1857,4 +2442,127 @@ fn check_zero_gameplay_coupling_boundary(
     }
 
     (boundary_ok, scanned_crates, scanned_files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DoctorEnvironmentSnapshot, DoctorStatus, evaluate_audio_backend_preflight,
+        evaluate_graphics_window_preflight,
+    };
+
+    fn desktop_linux_env() -> DoctorEnvironmentSnapshot {
+        DoctorEnvironmentSnapshot {
+            os: "linux",
+            audio_driver: None,
+            audio_headless: false,
+            ci: false,
+            display: Some(String::from(":0")),
+            wayland_display: None,
+            wgpu_backend: None,
+        }
+    }
+
+    #[test]
+    fn audio_preflight_covers_desktop_headless_explicit_and_invalid_drivers() {
+        let desktop = evaluate_audio_backend_preflight(&desktop_linux_env());
+        assert_eq!(desktop.status, DoctorStatus::Pass);
+        assert!(desktop.fix_hint.is_none());
+
+        let mut headless = desktop_linux_env();
+        headless.display = None;
+        let headless_warn = evaluate_audio_backend_preflight(&headless);
+        assert_eq!(headless_warn.status, DoctorStatus::Warn);
+        assert!(
+            headless_warn
+                .fix_hint
+                .as_deref()
+                .is_some_and(|h| h.contains("UNBOUND_AUDIO_DRIVER"))
+        );
+
+        let mut forced_kira_headless = headless.clone();
+        forced_kira_headless.audio_driver = Some(String::from("kira"));
+        let kira_warn = evaluate_audio_backend_preflight(&forced_kira_headless);
+        assert_eq!(kira_warn.status, DoctorStatus::Warn);
+        assert!(
+            kira_warn
+                .fix_hint
+                .as_deref()
+                .is_some_and(|h| h.contains("kira-mock"))
+        );
+
+        let mut explicit_null = headless.clone();
+        explicit_null.audio_driver = Some(String::from("null"));
+        assert_eq!(
+            evaluate_audio_backend_preflight(&explicit_null).status,
+            DoctorStatus::Pass
+        );
+
+        let mut explicit_mock = headless;
+        explicit_mock.audio_driver = Some(String::from("kira-mock"));
+        assert_eq!(
+            evaluate_audio_backend_preflight(&explicit_mock).status,
+            DoctorStatus::Pass
+        );
+
+        let mut invalid = desktop_linux_env();
+        invalid.audio_driver = Some(String::from("kria"));
+        let invalid_res = evaluate_audio_backend_preflight(&invalid);
+        assert_eq!(invalid_res.status, DoctorStatus::Fail);
+        assert!(
+            invalid_res
+                .fix_hint
+                .as_deref()
+                .is_some_and(|h| h.contains("auto, kira, kira-mock, null"))
+        );
+    }
+
+    #[test]
+    fn graphics_preflight_covers_linux_display_ci_and_wgpu_backend() {
+        let ok_linux = evaluate_graphics_window_preflight(&desktop_linux_env());
+        assert_eq!(ok_linux.status, DoctorStatus::Pass);
+
+        let mut headless_linux = desktop_linux_env();
+        headless_linux.display = None;
+        let warn_linux = evaluate_graphics_window_preflight(&headless_linux);
+        assert_eq!(warn_linux.status, DoctorStatus::Warn);
+        assert!(
+            warn_linux
+                .fix_hint
+                .as_deref()
+                .is_some_and(|h| h.contains("xvfb-run"))
+        );
+
+        let mut bad_backend = desktop_linux_env();
+        bad_backend.wgpu_backend = Some(String::from("directx"));
+        let fail_backend = evaluate_graphics_window_preflight(&bad_backend);
+        assert_eq!(fail_backend.status, DoctorStatus::Fail);
+        assert!(
+            fail_backend
+                .fix_hint
+                .as_deref()
+                .is_some_and(|h| h.contains("WGPU_BACKEND"))
+        );
+
+        let mut valid_backend = desktop_linux_env();
+        valid_backend.wgpu_backend = Some(String::from("vulkan,gl"));
+        assert_eq!(
+            evaluate_graphics_window_preflight(&valid_backend).status,
+            DoctorStatus::Pass
+        );
+
+        let win_ci = DoctorEnvironmentSnapshot {
+            os: "windows",
+            audio_driver: None,
+            audio_headless: false,
+            ci: true,
+            display: None,
+            wayland_display: None,
+            wgpu_backend: None,
+        };
+        assert_eq!(
+            evaluate_graphics_window_preflight(&win_ci).status,
+            DoctorStatus::Warn
+        );
+    }
 }

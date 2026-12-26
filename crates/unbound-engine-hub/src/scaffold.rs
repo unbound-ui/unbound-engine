@@ -9,6 +9,11 @@ use unbound_engine_assets::{
     AssetMeta, AssetRef, AudioSourceAsset, FallbackAsset, ImageSourceAsset, LocalId, PrefabAsset,
     PrefabInstance, SceneAsset, ValidationMode, meta_path_for, validate_asset_directory,
 };
+use unbound_engine_core::{Blake3Hasher, LayeredWorldHash};
+use unbound_engine_input::{
+    ActionId, ActionSnapshot, ActionValue, DigitalState, InputSourceKind, ReplayHeader,
+    ReplayRecorder,
+};
 
 use crate::doctor::{
     DOCTOR_JSON_SCHEMA_VERSION, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
@@ -19,6 +24,18 @@ use crate::{EXIT_OK, EXIT_SCAFFOLD_FAILED};
 
 /// Maximum allowed byte length for a scaffold target directory path.
 pub const MAX_TARGET_PATH_BYTES: usize = 4096;
+
+/// Deterministic RNG seed used by the generated starter `.replay` regression fixture.
+const SMOKE_REPLAY_SEED: u64 = 0x554E_424F_554E_4401;
+
+/// Fixed simulation tick rate (Hz) used by generated starter projects.
+const STARTER_TICK_HZ: u32 = 60;
+
+/// Total ticks recorded in the generated `replays/smoke.replay` fixture.
+const SMOKE_REPLAY_TICKS: u64 = 60;
+
+/// Checkpoint interval (in ticks) for the generated `replays/smoke.replay` fixture.
+const SMOKE_REPLAY_CHECKPOINT_INTERVAL: u64 = 30;
 
 /// Built-in deterministic project scaffold templates.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -605,7 +622,456 @@ fn build_scaffold_files(
         target_display,
     )?;
 
+    let crate_ident = rust_crate_ident(project_name);
+    files.insert(
+        String::from("Cargo.toml"),
+        build_starter_cargo_toml(&crate_ident).into_bytes(),
+    );
+    files.insert(
+        String::from("src/lib.rs"),
+        build_starter_lib_rs(project_name, template).into_bytes(),
+    );
+    files.insert(
+        String::from("src/main.rs"),
+        build_starter_main_rs(project_name, &crate_ident).into_bytes(),
+    );
+    files.insert(
+        String::from("tests/replay_determinism.rs"),
+        build_starter_replay_test_rs(&crate_ident).into_bytes(),
+    );
+    files.insert(
+        String::from("replays/smoke.replay"),
+        build_starter_smoke_replay(project_name, template, target_display)?,
+    );
+
     Ok(files)
+}
+
+fn rust_crate_ident(project_name: &str) -> String {
+    let mut ident = project_name.replace('-', "_");
+    if ident.starts_with(|ch: char| ch.is_ascii_digit()) {
+        ident.insert_str(0, "game_");
+    }
+    ident
+}
+
+fn build_starter_cargo_toml(crate_ident: &str) -> String {
+    format!(
+        r#"[package]
+name = "{crate_ident}"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+unbound-engine = {{ git = "https://github.com/unbound-ui/unbound-engine.git" }}
+"#
+    )
+}
+
+fn build_starter_lib_rs(project_name: &str, template: ScaffoldTemplate) -> String {
+    let template_str = template.as_str();
+    format!(
+        r#"//! Starter game simulation, hot-reload `assets/` convention, minimal save/load hooks,
+//! and deterministic headless `.replay` runner for `{project_name}` ({template_str}).
+
+use std::fs;
+use std::path::Path;
+
+use unbound_engine::assets::{{AssetError, AssetServer, ScanOptions}};
+use unbound_engine::core::{{Blake3Hasher, LayeredWorldHash}};
+use unbound_engine::input::{{
+    ActionId, ActionSnapshot, ActionValue, DigitalState, InputError, InputSourceKind, ReplayFile,
+    ReplayHeader, ReplayRecorder,
+}};
+use unbound_engine::persist::{{PersistError, SaveSlotStore}};
+
+/// Project-relative directory watched for asset hot-reloading in dev builds.
+pub const HOT_RELOAD_ASSETS_DIR: &str = "assets";
+/// Default entry scene relative to [`HOT_RELOAD_ASSETS_DIR`].
+pub const ENTRY_SCENE_PATH: &str = "scenes/main.scene.ron";
+/// Default manual save slot name used by the minimal save/load hooks.
+pub const DEFAULT_SAVE_SLOT: &str = "quicksave";
+/// Template identifier embedded in deterministic hashes and replay metadata.
+pub const TEMPLATE_KIND: &str = "{template_str}";
+/// Deterministic seed used by the out-of-the-box `.replay` smoke test.
+pub const SMOKE_REPLAY_SEED: u64 = 0x{SMOKE_REPLAY_SEED:016x};
+/// Fixed tick rate (Hz) for headless simulation and replay recording.
+pub const FIXED_TICK_HZ: u32 = {STARTER_TICK_HZ};
+/// Default tick count for the smoke `.replay` regression fixture.
+pub const SMOKE_REPLAY_TICKS: u64 = {SMOKE_REPLAY_TICKS};
+/// Checkpoint interval (ticks) for deterministic `.replay` verification.
+pub const SMOKE_REPLAY_CHECKPOINT_INTERVAL: u64 = {SMOKE_REPLAY_CHECKPOINT_INTERVAL};
+
+/// Minimal deterministic gameplay state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameState {{
+    pub tick: u64,
+    pub player_x_mm: i64,
+    pub player_y_mm: i64,
+    pub score: u64,
+}}
+
+impl Default for GameState {{
+    fn default() -> Self {{
+        Self {{
+            tick: 0,
+            player_x_mm: 0,
+            player_y_mm: 0,
+            score: 0,
+        }}
+    }}
+}}
+
+impl GameState {{
+    /// Advances simulation by one fixed tick under deterministic integer kinematics.
+    pub fn step(&mut self, move_right: bool) {{
+        self.tick = self.tick.saturating_add(1);
+        if move_right {{
+            self.player_x_mm = self.player_x_mm.saturating_add(125);
+            self.score = self.score.saturating_add(10);
+        }}
+    }}
+
+    /// Computes a deterministic 6-layer [`LayeredWorldHash`] for replay verification.
+    #[must_use]
+    pub fn layered_world_hash(&self) -> LayeredWorldHash {{
+        let layer = |tag: &[u8]| {{
+            let mut hasher = Blake3Hasher::new();
+            hasher.write_bytes(tag);
+            hasher.write_bytes(TEMPLATE_KIND.as_bytes());
+            hasher.write_u64(self.tick);
+            hasher.write_u64(self.score);
+            hasher.write_i64(self.player_x_mm);
+            hasher.write_i64(self.player_y_mm);
+            hasher.finalize()
+        }};
+        LayeredWorldHash::from_layers(
+            layer(b"starter:ecs"),
+            layer(b"starter:physics"),
+            layer(b"starter:nav"),
+            layer(b"starter:input"),
+            layer(b"starter:rng_clock"),
+            layer(b"starter:animation"),
+        )
+    }}
+
+    /// Encodes state into a compact deterministic byte payload for save slots.
+    #[must_use]
+    pub fn to_save_bytes(&self) -> Vec<u8> {{
+        let mut out = Vec::with_capacity(32);
+        out.extend_from_slice(&self.tick.to_le_bytes());
+        out.extend_from_slice(&self.player_x_mm.to_le_bytes());
+        out.extend_from_slice(&self.player_y_mm.to_le_bytes());
+        out.extend_from_slice(&self.score.to_le_bytes());
+        out
+    }}
+
+    /// Decodes state from bytes produced by [`Self::to_save_bytes`].
+    pub fn from_save_bytes(bytes: &[u8]) -> Result<Self, String> {{
+        if bytes.len() != 32 {{
+            return Err(format!("invalid save payload length: {{}}", bytes.len()));
+        }}
+        let tick = u64::from_le_bytes(bytes[0..8].try_into().map_err(|_| "tick slice")?);
+        let player_x_mm = i64::from_le_bytes(bytes[8..16].try_into().map_err(|_| "x slice")?);
+        let player_y_mm = i64::from_le_bytes(bytes[16..24].try_into().map_err(|_| "y slice")?);
+        let score = u64::from_le_bytes(bytes[24..32].try_into().map_err(|_| "score slice")?);
+        Ok(Self {{
+            tick,
+            player_x_mm,
+            player_y_mm,
+            score,
+        }})
+    }}
+}}
+
+/// Opens the project `assets/` directory in dev hot-reload mode.
+pub fn open_hot_reload_assets(project_root: &Path) -> Result<AssetServer, AssetError> {{
+    AssetServer::from_dev_dir(project_root.join(HOT_RELOAD_ASSETS_DIR), ScanOptions::default())
+}}
+
+/// Writes a minimal atomic save checkpoint (with `.bak` backup) into `saves_dir`.
+pub fn save_checkpoint(
+    saves_dir: &Path,
+    slot: &str,
+    state: &GameState,
+) -> Result<(), PersistError> {{
+    let store = SaveSlotStore::new(saves_dir);
+    store.write_atomic(slot, &state.to_save_bytes())
+}}
+
+/// Loads a minimal save checkpoint from `saves_dir`, falling back to `.bak` if primary is absent.
+pub fn load_checkpoint(saves_dir: &Path, slot: &str) -> Result<GameState, String> {{
+    let store = SaveSlotStore::new(saves_dir);
+    let primary = store.primary_path(slot).map_err(|err| err.to_string())?;
+    let bytes = match fs::read(&primary) {{
+        Ok(data) => data,
+        Err(_) => {{
+            let backup = store.backup_path(slot).map_err(|err| err.to_string())?;
+            fs::read(&backup).map_err(|err| format!("failed to read save slot `{{slot}}`: {{err}}"))?
+        }}
+    }};
+    GameState::from_save_bytes(&bytes)
+}}
+
+/// Runs a pure-CPU headless simulation and returns a deterministic v2 [`ReplayFile`].
+pub fn run_headless_replay(seed: u64, total_ticks: u64) -> Result<ReplayFile, InputError> {{
+    let mut state = GameState::default();
+    let initial_hash = state.layered_world_hash();
+    let header = ReplayHeader::new_layered(
+        seed,
+        env!("CARGO_PKG_VERSION"),
+        "{project_name}",
+        FIXED_TICK_HZ,
+        initial_hash,
+        SMOKE_REPLAY_CHECKPOINT_INTERVAL,
+    );
+    let mut recorder = ReplayRecorder::new(header);
+    let move_right_action = ActionId::from_name("move_right");
+
+    for tick in 0..total_ticks {{
+        let pressed = (10..40).contains(&tick);
+        if tick == 10 || tick == 40 {{
+            let mut snap = ActionSnapshot::new(tick, InputSourceKind::KeyboardMouse);
+            snap.actions.insert(
+                move_right_action,
+                ActionValue::Digital(DigitalState {{
+                    pressed,
+                    just_pressed: tick == 10,
+                    just_released: tick == 40,
+                }}),
+            );
+            recorder.record_tick(&snap)?;
+        }}
+        state.step(pressed);
+        let next_tick = tick + 1;
+        if next_tick < total_ticks && next_tick % SMOKE_REPLAY_CHECKPOINT_INTERVAL == 0 {{
+            recorder.record_layered_checkpoint(next_tick, state.layered_world_hash())?;
+        }}
+    }}
+
+    let final_tick = total_ticks.saturating_sub(1);
+    recorder.finish_layered(final_tick, state.layered_world_hash())
+}}
+"#
+    )
+}
+
+fn build_starter_main_rs(project_name: &str, crate_ident: &str) -> String {
+    format!(
+        r#"//! Minimal desktop entry point wired to `unbound_engine::prelude::run_game`.
+
+use std::path::PathBuf;
+
+use {crate_ident}::{{
+    DEFAULT_SAVE_SLOT, GameState, load_checkpoint, open_hot_reload_assets, save_checkpoint,
+}};
+use unbound_engine::prelude::{{
+    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, GameWindowConfig,
+    PlatformError, ViewBuilder, run_game,
+}};
+
+struct StarterGameApp {{
+    assets_ready: bool,
+    saves_dir: PathBuf,
+}}
+
+impl StarterGameApp {{
+    fn new() -> Self {{
+        let project_root = PathBuf::from(".");
+        let assets_ready = open_hot_reload_assets(&project_root).is_ok();
+        Self {{
+            assets_ready,
+            saves_dir: project_root.join(".saves"),
+        }}
+    }}
+}}
+
+impl Application for StarterGameApp {{
+    type State = GameState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {{
+        let _ = self.assets_ready;
+        load_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT).unwrap_or_default()
+    }}
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {{
+        if let AppEvent::KeyDown {{ key, .. }} = event {{
+            match key {{
+                AppKey::Char('d') | AppKey::ArrowRight => state.step(true),
+                AppKey::F5 => {{
+                    let _ = save_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT, state);
+                }}
+                AppKey::F9 => {{
+                    if let Ok(loaded) = load_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT) {{
+                        *state = loaded;
+                    }}
+                }}
+                _ => {{}}
+            }}
+        }}
+        EventOutcome::new(DirtyFlags::NONE)
+    }}
+
+    fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {{}}
+}}
+
+fn main() -> Result<(), PlatformError> {{
+    let config = GameWindowConfig::new("{project_name}");
+    run_game(StarterGameApp::new(), config)
+}}
+"#
+    )
+}
+
+fn build_starter_replay_test_rs(crate_ident: &str) -> String {
+    format!(
+        r#"//! Out-of-the-box headless `.replay` deterministic regression & save/load smoke test.
+
+use std::fs;
+use std::path::Path;
+
+use {crate_ident}::{{
+    DEFAULT_SAVE_SLOT, GameState, SMOKE_REPLAY_SEED, SMOKE_REPLAY_TICKS, load_checkpoint,
+    run_headless_replay, save_checkpoint,
+}};
+use unbound_engine::input::ReplayFile;
+
+#[test]
+fn headless_replay_matches_golden_fixture_deterministically() {{
+    let run_a = run_headless_replay(SMOKE_REPLAY_SEED, SMOKE_REPLAY_TICKS)
+        .expect("first headless replay run must succeed");
+    let run_b = run_headless_replay(SMOKE_REPLAY_SEED, SMOKE_REPLAY_TICKS)
+        .expect("second headless replay run must succeed");
+
+    assert_eq!(
+        run_a.to_bytes(),
+        run_b.to_bytes(),
+        "two headless replay runs with the same seed must be byte-for-byte identical"
+    );
+
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("replays/smoke.replay");
+    let fixture_bytes = fs::read(&fixture_path).expect("replays/smoke.replay must exist");
+    let golden = ReplayFile::from_bytes(&fixture_bytes).expect("decode golden smoke.replay");
+
+    assert_eq!(run_a.final_tick, golden.final_tick);
+    assert_eq!(run_a.final_layered_hash, golden.final_layered_hash);
+}}
+
+#[test]
+fn minimal_save_and_load_checkpoint_roundtrips_state() {{
+    let saves_dir = std::env::temp_dir().join(format!(
+        "{crate_ident}_save_smoke_{{}}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&saves_dir);
+
+    let mut expected = GameState::default();
+    expected.step(true);
+    expected.step(true);
+
+    save_checkpoint(&saves_dir, DEFAULT_SAVE_SLOT, &expected).expect("save checkpoint");
+    let loaded = load_checkpoint(&saves_dir, DEFAULT_SAVE_SLOT).expect("load checkpoint");
+    assert_eq!(loaded, expected);
+
+    let _ = fs::remove_dir_all(&saves_dir);
+}}
+"#
+    )
+}
+
+fn compute_starter_layered_hash(
+    template: ScaffoldTemplate,
+    tick: u64,
+    score: u64,
+    player_x_mm: i64,
+    player_y_mm: i64,
+) -> LayeredWorldHash {
+    let template_bytes = template.as_str().as_bytes();
+    let layer = |tag: &[u8]| {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_bytes(tag);
+        hasher.write_bytes(template_bytes);
+        hasher.write_u64(tick);
+        hasher.write_u64(score);
+        hasher.write_i64(player_x_mm);
+        hasher.write_i64(player_y_mm);
+        hasher.finalize()
+    };
+    LayeredWorldHash::from_layers(
+        layer(b"starter:ecs"),
+        layer(b"starter:physics"),
+        layer(b"starter:nav"),
+        layer(b"starter:input"),
+        layer(b"starter:rng_clock"),
+        layer(b"starter:animation"),
+    )
+}
+
+fn build_starter_smoke_replay(
+    project_name: &str,
+    template: ScaffoldTemplate,
+    target_display: &str,
+) -> Result<Vec<u8>, ScaffoldFailure> {
+    let mut tick_count: u64 = 0;
+    let mut player_x_mm: i64 = 0;
+    let player_y_mm: i64 = 0;
+    let mut score: u64 = 0;
+
+    let initial_hash =
+        compute_starter_layered_hash(template, tick_count, score, player_x_mm, player_y_mm);
+    let header = ReplayHeader::new_layered(
+        SMOKE_REPLAY_SEED,
+        "0.1.0",
+        project_name,
+        STARTER_TICK_HZ,
+        initial_hash,
+        SMOKE_REPLAY_CHECKPOINT_INTERVAL,
+    );
+    let mut recorder = ReplayRecorder::new(header);
+    let move_right_action = ActionId::from_name("move_right");
+
+    for tick in 0..SMOKE_REPLAY_TICKS {
+        let pressed = (10..40).contains(&tick);
+        if tick == 10 || tick == 40 {
+            let mut snap = ActionSnapshot::new(tick, InputSourceKind::KeyboardMouse);
+            snap.actions.insert(
+                move_right_action,
+                ActionValue::Digital(DigitalState {
+                    pressed,
+                    just_pressed: tick == 10,
+                    just_released: tick == 40,
+                }),
+            );
+            recorder
+                .record_tick(&snap)
+                .map_err(|err| serialize_failure(target_display, &err.to_string()))?;
+        }
+        tick_count = tick_count.saturating_add(1);
+        if pressed {
+            player_x_mm = player_x_mm.saturating_add(125);
+            score = score.saturating_add(10);
+        }
+        let next_tick = tick + 1;
+        if next_tick < SMOKE_REPLAY_TICKS && next_tick % SMOKE_REPLAY_CHECKPOINT_INTERVAL == 0 {
+            let cp_hash =
+                compute_starter_layered_hash(template, tick_count, score, player_x_mm, player_y_mm);
+            recorder
+                .record_layered_checkpoint(next_tick, cp_hash)
+                .map_err(|err| serialize_failure(target_display, &err.to_string()))?;
+        }
+    }
+
+    let final_hash =
+        compute_starter_layered_hash(template, tick_count, score, player_x_mm, player_y_mm);
+    let replay = recorder
+        .finish_layered(SMOKE_REPLAY_TICKS.saturating_sub(1), final_hash)
+        .map_err(|err| serialize_failure(target_display, &err.to_string()))?;
+    Ok(replay.to_bytes())
 }
 
 fn insert_asset_with_meta(
@@ -660,5 +1126,38 @@ fn serialize_failure(target_display: &str, message: &str) -> ScaffoldFailure {
         code: "IO_ERROR",
         target: target_display.to_owned(),
         message: format!("failed to serialize scaffold asset: {message}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use unbound_engine_input::ReplayFile;
+
+    use super::{
+        SMOKE_REPLAY_SEED, SMOKE_REPLAY_TICKS, STARTER_TICK_HZ, ScaffoldTemplate,
+        build_starter_smoke_replay, rust_crate_ident,
+    };
+
+    #[test]
+    fn rust_crate_ident_normalizes_hyphens_and_leading_digits() {
+        assert_eq!(rust_crate_ident("my-first-game"), "my_first_game");
+        assert_eq!(rust_crate_ident("2d-arena"), "game_2d_arena");
+        assert_eq!(rust_crate_ident("clean_name"), "clean_name");
+    }
+
+    #[test]
+    fn generated_smoke_replay_decodes_cleanly_and_is_deterministic() {
+        let bytes_a = build_starter_smoke_replay("demo", ScaffoldTemplate::Minimal, "demo")
+            .expect("generate smoke replay a");
+        let bytes_b = build_starter_smoke_replay("demo", ScaffoldTemplate::Minimal, "demo")
+            .expect("generate smoke replay b");
+        assert_eq!(bytes_a, bytes_b);
+
+        let replay = ReplayFile::from_bytes(&bytes_a).expect("decode smoke replay");
+        assert_eq!(replay.header.seed, SMOKE_REPLAY_SEED);
+        assert_eq!(replay.header.tick_hz, STARTER_TICK_HZ);
+        assert_eq!(replay.final_tick, SMOKE_REPLAY_TICKS - 1);
+        assert_eq!(replay.checkpoints.len(), 1);
+        assert!(replay.final_layered_hash.is_some());
     }
 }
