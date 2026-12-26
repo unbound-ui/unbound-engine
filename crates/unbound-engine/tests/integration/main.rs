@@ -1,3 +1,5 @@
+mod slice_stress_contract;
+
 use std::collections::BTreeMap;
 
 use unbound_engine::animation::{
