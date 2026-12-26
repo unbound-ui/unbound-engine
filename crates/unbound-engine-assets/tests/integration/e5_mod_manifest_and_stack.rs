@@ -79,10 +79,12 @@ fn manifest_rejects_unknown_fields_invalid_id_engine_incompat_and_missing_script
     let bad_id_ron = ron_text.replace("\"community.hardcore\"", "\"Invalid/Mod!\"");
     let bad_id_manifest = ModManifest::from_ron_str(&bad_id_ron).expect("parse raw id");
     let id_report = validate_mod_manifest(&bad_id_manifest, &ModValidationOptions::default());
-    assert!(id_report
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::InvalidModId));
+    assert!(
+        id_report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::InvalidModId)
+    );
 
     let compat_opts = ModValidationOptions {
         engine_version: Some(ModSemVer::new(0, 2, 0)),
@@ -90,10 +92,12 @@ fn manifest_rejects_unknown_fields_invalid_id_engine_incompat_and_missing_script
         game_version: None,
     };
     let compat_report = validate_mod_manifest(&valid, &compat_opts);
-    assert!(compat_report
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::EngineVersionIncompatible));
+    assert!(
+        compat_report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::EngineVersionIncompatible)
+    );
 
     let mut script_mod = build_manifest(
         "community.unprivileged",
@@ -108,14 +112,18 @@ fn manifest_rejects_unknown_fields_invalid_id_engine_incompat_and_missing_script
         max_ops_per_tick: Some(10_000),
     });
     let script_report = validate_mod_manifest(&script_mod, &ModValidationOptions::default());
-    assert!(script_report
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::MissingScriptCapability));
-    assert!(script_report
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::ScriptFileWithoutCapability));
+    assert!(
+        script_report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::MissingScriptCapability)
+    );
+    assert!(
+        script_report
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::ScriptFileWithoutCapability)
+    );
 }
 
 #[test]
@@ -141,22 +149,25 @@ fn resolver_detects_cycles_conflicts_missing_deps_and_max_active_mods() {
     let cycle_res = resolve_mod_load_order(&[a, b], &ModValidationOptions::default());
     assert!(!cycle_res.is_ok());
     assert!(cycle_res.load_order.is_empty());
-    assert!(cycle_res
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::DependencyCycle));
+    assert!(
+        cycle_res
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::DependencyCycle)
+    );
 
     let mut c1 = build_manifest("mod.one", ModSemVer::new(1, 0, 0), ">=0.1.0", &[]);
     let c2 = build_manifest("mod.two", ModSemVer::new(1, 0, 0), ">=0.1.0", &[]);
     c1.conflicts.insert(ModId::parse("mod.two").expect("id"));
     let conflict_res = resolve_mod_load_order(&[c1, c2], &ModValidationOptions::default());
-    assert!(conflict_res
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::ModConflict));
+    assert!(
+        conflict_res
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::ModConflict)
+    );
 
-    let mut missing_dep_mod =
-        build_manifest("mod.orphan", ModSemVer::new(1, 0, 0), ">=0.1.0", &[]);
+    let mut missing_dep_mod = build_manifest("mod.orphan", ModSemVer::new(1, 0, 0), ">=0.1.0", &[]);
     missing_dep_mod.dependencies.insert(
         ModId::parse("mod.absent").expect("id"),
         ModDependency {
@@ -165,21 +176,31 @@ fn resolver_detects_cycles_conflicts_missing_deps_and_max_active_mods() {
             order: ModLoadOrder::LoadAfter,
         },
     );
-    let missing_res =
-        resolve_mod_load_order(&[missing_dep_mod], &ModValidationOptions::default());
-    assert!(missing_res
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::MissingRequiredDependency));
+    let missing_res = resolve_mod_load_order(&[missing_dep_mod], &ModValidationOptions::default());
+    assert!(
+        missing_res
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::MissingRequiredDependency)
+    );
 
     let too_many: Vec<ModManifest> = (0..=MAX_ACTIVE_MODS)
-        .map(|idx| build_manifest(&format!("mod.slot_{idx:03}"), ModSemVer::new(1, 0, 0), ">=0.1.0", &[]))
+        .map(|idx| {
+            build_manifest(
+                &format!("mod.slot_{idx:03}"),
+                ModSemVer::new(1, 0, 0),
+                ">=0.1.0",
+                &[],
+            )
+        })
         .collect();
     let cap_res = resolve_mod_load_order(&too_many, &ModValidationOptions::default());
-    assert!(cap_res
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::MaxActiveModsExceeded));
+    assert!(
+        cap_res
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::MaxActiveModsExceeded)
+    );
 }
 
 #[test]
@@ -307,26 +328,32 @@ fn directory_integrity_detects_missing_undeclared_and_tampered_files() {
 
     fs::write(mod_dir.join("data/items.ron"), b"(sword: 99)").expect("tamper");
     let tampered = verify_mod_directory(&mod_dir, &loaded, sha.clone()).expect("verify tamper");
-    assert!(tampered
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::FileSha256Mismatch));
+    assert!(
+        tampered
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::FileSha256Mismatch)
+    );
 
     fs::write(mod_dir.join("data/items.ron"), files[0].1).expect("restore");
     fs::write(mod_dir.join("data/extra.ron"), b"sneaky").expect("undeclared");
     let undeclared = verify_mod_directory(&mod_dir, &loaded, sha.clone()).expect("verify extra");
-    assert!(undeclared
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::UndeclaredFile));
+    assert!(
+        undeclared
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::UndeclaredFile)
+    );
 
     fs::remove_file(mod_dir.join("data/extra.ron")).expect("clean extra");
     fs::remove_file(mod_dir.join("data/items.ron")).expect("delete declared");
     let missing = verify_mod_directory(&mod_dir, &loaded, sha).expect("verify missing");
-    assert!(missing
-        .diagnostics
-        .iter()
-        .any(|diag| diag.code == ModDiagnosticCode::MissingDeclaredFile));
+    assert!(
+        missing
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::MissingDeclaredFile)
+    );
 }
 
 #[test]

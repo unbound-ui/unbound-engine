@@ -248,9 +248,9 @@ impl ModSemVer {
         let (core, pre) = match trimmed.split_once('-') {
             Some((left, right)) => {
                 if right.is_empty()
-                    || !right.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')
-                    })
+                    || !right
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
                 {
                     return Err(format!("invalid semver prerelease in `{raw}`"));
                 }
@@ -295,11 +295,8 @@ impl PartialOrd for ModSemVer {
 
 impl Ord for ModSemVer {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        let core_cmp = (self.major, self.minor, self.patch).cmp(&(
-            other.major,
-            other.minor,
-            other.patch,
-        ));
+        let core_cmp =
+            (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
         if core_cmp != std::cmp::Ordering::Equal {
             return core_cmp;
         }
@@ -363,11 +360,8 @@ impl VersionComparator {
                 if candidate < &self.version {
                     return false;
                 }
-                let upper = ModSemVer::new(
-                    self.version.major,
-                    self.version.minor.saturating_add(1),
-                    0,
-                );
+                let upper =
+                    ModSemVer::new(self.version.major, self.version.minor.saturating_add(1), 0);
                 candidate < &upper
             }
         }
@@ -464,7 +458,10 @@ impl ModCapability {
 
     #[must_use]
     pub const fn is_script_capability(self) -> bool {
-        matches!(self, Self::ScriptCha | Self::ScriptWasm | Self::NativePlugin)
+        matches!(
+            self,
+            Self::ScriptCha | Self::ScriptWasm | Self::NativePlugin
+        )
     }
 }
 
@@ -903,7 +900,10 @@ pub fn validate_mod_manifest(
                 ModDiagnosticCode::DependencyConflictOverlap,
                 mod_id_opt.clone(),
                 None,
-                format!("mod `{}` both depends on and conflicts with `{dep_id}`", manifest.id),
+                format!(
+                    "mod `{}` both depends on and conflicts with `{dep_id}`",
+                    manifest.id
+                ),
             ));
         }
         if let Err(err) = ModVersionReq::parse(&dep.version_req) {
@@ -1048,7 +1048,10 @@ pub fn validate_mod_manifest(
                 ModDiagnosticCode::InvalidScriptEntry,
                 mod_id_opt.clone(),
                 Some(entry.path.clone()),
-                format!("entry script `{}` must declare at least one stage", entry.path),
+                format!(
+                    "entry script `{}` must declare at least one stage",
+                    entry.path
+                ),
             ));
         }
         if entry.max_ops_per_tick == Some(0) {
@@ -1249,8 +1252,8 @@ fn scan_mod_files_recursive(
             if clean == MOD_MANIFEST_FILE_NAME {
                 continue;
             }
-            let bytes = fs::read(&path)
-                .map_err(|err| AssetError::io(path.display().to_string(), &err))?;
+            let bytes =
+                fs::read(&path).map_err(|err| AssetError::io(path.display().to_string(), &err))?;
             out.insert(clean, bytes);
         }
     }

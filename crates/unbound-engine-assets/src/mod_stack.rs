@@ -168,7 +168,8 @@ impl ModStackController {
 
         let _ = self.unmount_all_mods(stack);
 
-        let mut mounted_records = Vec::with_capacity(resolution.load_order.len());
+        let mut mounted_records: Vec<ActiveModRecord> =
+            Vec::with_capacity(resolution.load_order.len());
         for (rank, mod_id) in resolution.load_order.into_iter().enumerate() {
             let Some(item) = inputs_by_id.remove(&mod_id) else {
                 continue;
@@ -263,7 +264,7 @@ impl ModStackController {
                 }
             }
 
-            let backend = match DirectoryMount::new(dir) {
+            let backend = match DirectoryMount::open(dir) {
                 Ok(mount) => Box::new(mount),
                 Err(err) => {
                     diagnostics.push(ModDiagnostic::new(
@@ -398,7 +399,11 @@ mod tests {
 
         let mut controller = ModStackController::new();
         let snapshot = controller
-            .mount_mods(&mut stack, vec![mod_b, mod_a], &ModValidationOptions::default())
+            .mount_mods(
+                &mut stack,
+                vec![mod_b, mod_a],
+                &ModValidationOptions::default(),
+            )
             .expect("mount mods");
 
         assert_eq!(snapshot.active_mods.len(), 2);
@@ -434,20 +439,17 @@ mod tests {
             .expect("mount base");
         let before_hash = stack.snapshot_blake3().expect("before");
 
-        let bad_mod = make_memory_mod(
-            "evil.mod",
-            &[("engine/internal/boot.ron", b"pwned")],
-            &[],
-        );
+        let bad_mod = make_memory_mod("evil.mod", &[("engine/internal/boot.ron", b"pwned")], &[]);
         let mut controller = ModStackController::new();
         let err = controller
             .mount_mods(&mut stack, vec![bad_mod], &ModValidationOptions::default())
             .expect_err("reserved path must fail");
 
-        assert!(err
-            .diagnostics
-            .iter()
-            .any(|diag| diag.code == ModDiagnosticCode::ReservedNamespaceViolation));
+        assert!(
+            err.diagnostics
+                .iter()
+                .any(|diag| diag.code == ModDiagnosticCode::ReservedNamespaceViolation)
+        );
         assert!(controller.active_mods().is_empty());
         assert_eq!(stack.snapshot_blake3().expect("after"), before_hash);
     }

@@ -125,12 +125,11 @@ pub fn validate_mod_dir_cli(
     options: &ModValidationOptions,
 ) -> Result<ModValidateCliReport, HubError> {
     let display_dir = normalize_display_path(mod_dir);
-    let (manifest, manifest_sha256) = ModManifest::load_from_dir(mod_dir).map_err(|err| {
-        HubError::ModInvalid {
+    let (manifest, manifest_sha256) =
+        ModManifest::load_from_dir(mod_dir).map_err(|err| HubError::ModInvalid {
             code: "MOD_MANIFEST_LOAD_FAILED",
             report: format!("mod-validate: status=failed dir={display_dir}\nerror: {err}"),
-        }
-    })?;
+        })?;
     let report = validate_mod_manifest(&manifest, options);
     if !report.is_ok() {
         return Err(HubError::ModInvalid {
@@ -160,12 +159,11 @@ pub fn verify_mod_dir_cli(
     options: &ModValidationOptions,
 ) -> Result<ModVerifyCliReport, HubError> {
     let display_dir = normalize_display_path(mod_dir);
-    let (manifest, manifest_sha256) = ModManifest::load_from_dir(mod_dir).map_err(|err| {
-        HubError::ModInvalid {
+    let (manifest, manifest_sha256) =
+        ModManifest::load_from_dir(mod_dir).map_err(|err| HubError::ModInvalid {
             code: "MOD_MANIFEST_LOAD_FAILED",
             report: format!("mod-verify: status=failed dir={display_dir}\nerror: {err}"),
-        }
-    })?;
+        })?;
     let validation = validate_mod_manifest(&manifest, options);
     if !validation.is_ok() {
         return Err(HubError::ModInvalid {

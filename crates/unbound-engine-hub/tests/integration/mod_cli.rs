@@ -57,7 +57,10 @@ fn mod_validate_and_verify_cli_succeed_with_json_output() {
     assert_eq!(val_obj["command"].as_str().ok(), Some("mod-validate"));
     assert_eq!(val_obj["status"].as_str().ok(), Some("ok"));
     assert_eq!(val_obj["exit_code"].as_u64().ok(), Some(0));
-    assert_eq!(val_obj["mod_id"].as_str().ok(), Some("community.cli_sample"));
+    assert_eq!(
+        val_obj["mod_id"].as_str().ok(),
+        Some("community.cli_sample")
+    );
 
     let verify_out = run_hub_args([
         "mod-verify",
