@@ -3,12 +3,12 @@ use std::collections::BTreeMap;
 use glam::{Mat4, Quat, Vec3};
 use unbound_engine_animation::{
     AnimStateMachine, AnimStateNode, AnimTransitionRule, AnimatedSkeleton, AnimationClip,
-    AnimationEventMarker, AnimationPlayer, AnimationPlugin, BlendSampleWeight, BoneMask,
-    CompareOp, Ease, FiredAnimationEvent, Interpolation, Joint, JointChannel, JointTransform,
-    PlaybackMode, QuatTrack, Skeleton, TransitionCondition, Tween, TweenLoopMode, TweenPlayer,
-    TweenTarget, TweenValue, Vec3Track, animation_runtime_state_hash,
-    animation_world_state_hash_blake3, blend_clips_weighted, blend_clips_weighted_into,
-    capture_animation_world_snapshot_blob, restore_animation_world_snapshot_blob,
+    AnimationEventMarker, AnimationPlayer, AnimationPlugin, BlendSampleWeight, BoneMask, CompareOp,
+    Ease, FiredAnimationEvent, Interpolation, Joint, JointChannel, JointTransform, PlaybackMode,
+    QuatTrack, Skeleton, TransitionCondition, Tween, TweenLoopMode, TweenPlayer, TweenTarget,
+    TweenValue, Vec3Track, animation_runtime_state_hash, animation_world_state_hash_blake3,
+    blend_clips_weighted, blend_clips_weighted_into, capture_animation_world_snapshot_blob,
+    restore_animation_world_snapshot_blob,
 };
 use unbound_engine_core::{EngineApp, FixedTimestepClock, PieParticipant, Transform};
 
@@ -362,7 +362,10 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
     let r_restore = restore_animation_world_snapshot_blob(app.world_mut(), &snapshot);
     r_restore.expect("restore snapshot");
     assert_eq!(animation_world_state_hash_blake3(app.world()), hash_at_snap);
-    assert_eq!(animation_runtime_state_hash(app.world()), runtime_hash_at_snap);
+    assert_eq!(
+        animation_runtime_state_hash(app.world()),
+        runtime_hash_at_snap
+    );
 
     for tick in 0..30 {
         if tick == 10
@@ -373,8 +376,14 @@ fn plugin_fixed_step_and_time_machine_snapshot_zero_drift() {
         }
         app.step_frame(dt);
     }
-    assert_eq!(animation_world_state_hash_blake3(app.world()), hash_after_run1);
-    assert_eq!(animation_runtime_state_hash(app.world()), runtime_hash_after_run1);
+    assert_eq!(
+        animation_world_state_hash_blake3(app.world()),
+        hash_after_run1
+    );
+    assert_eq!(
+        animation_runtime_state_hash(app.world()),
+        runtime_hash_after_run1
+    );
 
     let mut events_buf: Vec<FiredAnimationEvent> = Vec::with_capacity(8);
     let ev_ptr = events_buf.as_ptr() as usize;

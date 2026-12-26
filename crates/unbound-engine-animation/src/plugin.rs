@@ -460,7 +460,9 @@ fn resolve_entity_world_matrix(world: &World, entity: Entity) -> Mat4 {
 pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
     let dt = ctx.time.fixed_dt;
     let tick = ctx.time.tick;
-    let scratch = ctx.resources.get_or_insert_default::<AnimationSystemScratch>();
+    let scratch = ctx
+        .resources
+        .get_or_insert_default::<AnimationSystemScratch>();
 
     scratch.tween_entities.clear();
     let tween_entities = ctx.world.query_entities_cached::<&TweenPlayer>();
@@ -556,7 +558,9 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
 
 pub fn animation_update_interpolate_system(ctx: &mut SystemContext<'_>) {
     let alpha = ctx.time.alpha;
-    let scratch = ctx.resources.get_or_insert_default::<AnimationSystemScratch>();
+    let scratch = ctx
+        .resources
+        .get_or_insert_default::<AnimationSystemScratch>();
     scratch.anim_entities.clear();
     let anim_entities = ctx.world.query_entities_cached::<&AnimatedSkeleton>();
     scratch.anim_entities.extend_from_slice(anim_entities);

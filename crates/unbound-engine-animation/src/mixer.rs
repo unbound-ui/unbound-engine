@@ -1055,7 +1055,10 @@ impl PoseEvalScratch {
     pub(crate) fn buffer_ptrs_and_caps(&self) -> [(usize, usize); 4] {
         let r0 = (self.reference.as_ptr() as usize, self.reference.capacity());
         let r1 = (self.result.as_ptr() as usize, self.result.capacity());
-        let r2 = (self.layer_pose.as_ptr() as usize, self.layer_pose.capacity());
+        let r2 = (
+            self.layer_pose.as_ptr() as usize,
+            self.layer_pose.capacity(),
+        );
         let r3 = (
             self.slot_scratch.as_ptr() as usize,
             self.slot_scratch.capacity(),

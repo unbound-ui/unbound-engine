@@ -779,7 +779,9 @@ impl AnimStateMachine {
         compiled.rules.clear();
 
         for (idx, (id, node)) in self.states.iter().enumerate() {
-            compiled.state_indices.insert(id.clone(), StateIndex(idx as u32));
+            compiled
+                .state_indices
+                .insert(id.clone(), StateIndex(idx as u32));
             compiled.state_meta.push(CompiledStateMeta {
                 speed_scale: sanitize_param_f32(node.speed).abs(),
                 duration: node.duration,
@@ -815,7 +817,9 @@ impl AnimStateMachine {
                 } else {
                     let next_idx = ParamIndex(compiled.param_values.len() as u32);
                     compiled.param_indices.insert(param_name.clone(), next_idx);
-                    compiled.param_values.push(self.params.get(param_name).copied());
+                    compiled
+                        .param_values
+                        .push(self.params.get(param_name).copied());
                     next_idx
                 };
                 let compiled_cond = match cond {
