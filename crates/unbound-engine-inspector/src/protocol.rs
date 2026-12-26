@@ -1280,6 +1280,16 @@ fn hash_field_value(hasher: &mut blake3::Hasher, value: &SerializedFieldValue) {
                 hasher.update(&canonical_f32_bits(*elem).to_le_bytes());
             }
         }
+        SerializedFieldValue::Enum { variant, fields } => {
+            hasher.update(&(variant.len() as u64).to_le_bytes());
+            hasher.update(variant.as_bytes());
+            hasher.update(&(fields.len() as u64).to_le_bytes());
+            for (k, v) in fields {
+                hasher.update(&(k.len() as u64).to_le_bytes());
+                hasher.update(k.as_bytes());
+                hash_field_value(hasher, v);
+            }
+        }
     }
 }
 

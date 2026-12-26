@@ -13,6 +13,7 @@ pub mod scene_patch;
 pub mod scene_scope;
 pub mod slot_manager;
 pub mod storage;
+pub mod value_bridge;
 
 pub use audit::{
     BatchMigrationAuditReport, SlotAuditEntry, SlotAuditStatus, SlotDryRunSummary,
@@ -82,6 +83,11 @@ pub use storage::{
     RecoveryStatus, SAVE_FILE_EXTENSION, SaveSlotStore, SlotPeekOutcome, SlotReadOutcome,
     TEMP_FILE_SUFFIX, atomic_write_with_backup, backup_path_for, cleanup_stale_temp_files,
     load_with_backup_fallback, temp_path_for, validate_slot_name,
+};
+pub use value_bridge::{
+    ENUM_VARIANT_KEY, MAX_EXACT_F64_INT, MAX_EXACT_F64_UINT, ValueConversionError,
+    f64_to_f32_finite, f64_to_i32_exact, f64_to_i64_exact, f64_to_u32_exact, f64_to_u64_exact,
+    f64_to_usize_exact, validate_quat_components,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

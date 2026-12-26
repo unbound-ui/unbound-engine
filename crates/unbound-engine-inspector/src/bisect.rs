@@ -488,6 +488,17 @@ fn format_field_value(value: &SerializedFieldValue) -> String {
         SerializedFieldValue::Quat([x, y, z, w]) => {
             format!("[{x:.6}, {y:.6}, {z:.6}, {w:.6}]")
         }
+        SerializedFieldValue::Enum { variant, fields } => {
+            if fields.is_empty() {
+                variant.clone()
+            } else {
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", format_field_value(v)))
+                    .collect();
+                format!("{variant} {{ {} }}", parts.join(", "))
+            }
+        }
     }
 }
 

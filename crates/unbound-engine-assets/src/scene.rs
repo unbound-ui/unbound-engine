@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
+use unbound_engine_core::inspect::VariantMeta;
 use unbound_engine_core::{Entity, FieldValue, Inspectable, Quat, Vec2, Vec3, World, set_parent};
 
 use crate::error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
@@ -31,6 +32,11 @@ pub enum SerializedFieldValue {
     Vec2([f32; 2]),
     Vec3([f32; 3]),
     Quat([f32; 4]),
+    Enum {
+        variant: String,
+        #[serde(default)]
+        fields: BTreeMap<String, SerializedFieldValue>,
+    },
 }
 
 impl From<&FieldValue> for SerializedFieldValue {
@@ -48,7 +54,13 @@ impl From<&FieldValue> for SerializedFieldValue {
             FieldValue::Vec2(v) => Self::Vec2(v.to_array()),
             FieldValue::Vec3(v) => Self::Vec3(v.to_array()),
             FieldValue::Quat(v) => Self::Quat(v.to_array()),
-            FieldValue::Enum { variant, .. } => Self::String((*variant).to_owned()),
+            FieldValue::Enum { variant, fields } => Self::Enum {
+                variant: (*variant).to_owned(),
+                fields: fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Self::from(v)))
+                    .collect(),
+            },
         }
     }
 }
@@ -60,6 +72,76 @@ impl From<FieldValue> for SerializedFieldValue {
 }
 
 impl SerializedFieldValue {
+    pub fn validate_finite(&self) -> Result<(), AssetError> {
+        match self {
+            Self::Bool(_)
+            | Self::I32(_)
+            | Self::I64(_)
+            | Self::U32(_)
+            | Self::U64(_)
+            | Self::Usize(_)
+            | Self::String(_) => Ok(()),
+            Self::F32(v) => {
+                if !v.is_finite() {
+                    return Err(AssetError::Serialize {
+                        message: String::from("non-finite f32 field value"),
+                    });
+                }
+                Ok(())
+            }
+            Self::F64(v) => {
+                if !v.is_finite() {
+                    return Err(AssetError::Serialize {
+                        message: String::from("non-finite f64 field value"),
+                    });
+                }
+                Ok(())
+            }
+            Self::Vec2(arr) => {
+                if !arr.iter().all(|v| v.is_finite()) {
+                    return Err(AssetError::Serialize {
+                        message: String::from("non-finite Vec2 field value"),
+                    });
+                }
+                Ok(())
+            }
+            Self::Vec3(arr) => {
+                if !arr.iter().all(|v| v.is_finite()) {
+                    return Err(AssetError::Serialize {
+                        message: String::from("non-finite Vec3 field value"),
+                    });
+                }
+                Ok(())
+            }
+            Self::Quat(arr) => {
+                if !arr.iter().all(|v| v.is_finite()) {
+                    return Err(AssetError::Serialize {
+                        message: String::from("non-finite Quat field value"),
+                    });
+                }
+                let len_sq = Quat::from_array(*arr).length_squared();
+                if !len_sq.is_finite() || len_sq <= f32::EPSILON {
+                    return Err(AssetError::Serialize {
+                        message: String::from("invalid quaternion with zero or non-finite norm"),
+                    });
+                }
+                Ok(())
+            }
+            Self::Enum { fields, .. } => {
+                for value in fields.values() {
+                    value.validate_finite()?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn try_from_field_value(value: &FieldValue) -> Result<Self, AssetError> {
+        let serialized = Self::from(value);
+        serialized.validate_finite()?;
+        Ok(serialized)
+    }
+
     #[must_use]
     pub fn to_field_value(&self) -> FieldValue {
         match self {
@@ -75,6 +157,34 @@ impl SerializedFieldValue {
             Self::Vec2(v) => FieldValue::Vec2(Vec2::from_array(*v)),
             Self::Vec3(v) => FieldValue::Vec3(Vec3::from_array(*v)),
             Self::Quat(v) => FieldValue::Quat(Quat::from_array(*v)),
+            Self::Enum { variant, .. } => FieldValue::String(variant.clone()),
+        }
+    }
+
+    pub fn try_to_field_value(
+        &self,
+        enum_variants: &[VariantMeta],
+    ) -> Result<FieldValue, AssetError> {
+        self.validate_finite()?;
+        match self {
+            Self::Enum { variant, fields } => {
+                let variant_meta = enum_variants
+                    .iter()
+                    .find(|meta| meta.name == variant.as_str())
+                    .ok_or_else(|| AssetError::Inspect {
+                        field: variant.clone(),
+                        message: format!("unknown enum variant `{variant}`"),
+                    })?;
+                let mut converted = BTreeMap::new();
+                for (name, field_value) in fields {
+                    converted.insert(name.clone(), field_value.try_to_field_value(&[])?);
+                }
+                Ok(FieldValue::Enum {
+                    variant: variant_meta.name,
+                    fields: converted,
+                })
+            }
+            other => Ok(other.to_field_value()),
         }
     }
 }
@@ -107,7 +217,8 @@ impl ComponentData {
                     field: meta.name.to_owned(),
                     message: err.to_string(),
                 })?;
-            fields.insert(meta.name.to_owned(), SerializedFieldValue::from(value));
+            let serialized = SerializedFieldValue::try_from_field_value(&value)?;
+            fields.insert(meta.name.to_owned(), serialized);
         }
         Ok(Self { fields })
     }
@@ -116,9 +227,11 @@ impl ComponentData {
         &self,
         component: &mut T,
     ) -> Result<(), AssetError> {
+        let variants = T::enum_variants();
         for (name, value) in &self.fields {
+            let field_value = value.try_to_field_value(variants)?;
             component
-                .set_field(name, value.to_field_value())
+                .set_field(name, field_value)
                 .map_err(|err| AssetError::Inspect {
                     field: name.clone(),
                     message: err.to_string(),

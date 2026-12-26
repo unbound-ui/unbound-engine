@@ -8,6 +8,7 @@ pub mod registry;
 pub mod timeline;
 pub mod timeline_codec;
 pub mod undo;
+pub mod value_bridge;
 
 #[cfg(feature = "debug-overlay")]
 pub mod overlay;
@@ -64,6 +65,12 @@ pub use timeline_codec::{
 };
 pub use unbound_engine_core::{HashLayer, LayerHashDiff, LayeredWorldHash};
 pub use undo::{FieldEditCommand, MergeKey, SceneUndoManager, SceneUndoStack};
+pub use value_bridge::{
+    ENUM_VARIANT_KEY, MAX_EXACT_F64_INT, MAX_EXACT_F64_UINT, ValueConversionError,
+    f64_to_f32_finite, f64_to_i32_exact, f64_to_i64_exact, f64_to_u32_exact, f64_to_u64_exact,
+    f64_to_usize_exact, field_value_to_serialized, serialized_to_field_value,
+    validate_quat_components,
+};
 
 #[cfg(feature = "debug-overlay")]
 pub use overlay::{
@@ -103,6 +110,13 @@ pub use editor::{
 pub use scene_edit::{
     SceneEditCommand, SceneEditError, SceneEditSession, SceneReloadOutcome,
     compute_prefab_override_diff,
+};
+
+#[cfg(feature = "editor")]
+pub use value_bridge::{
+    field_snapshot_to_property_desc, field_value_to_persist, field_value_to_ui,
+    persist_to_field_value, snapshot_kind_to_field_kind, ui_property_to_snapshot_field_value,
+    ui_to_field_value,
 };
 
 #[must_use]
