@@ -359,6 +359,7 @@ impl EditorController {
         Ok(key)
     }
 
+    #[allow(deprecated)]
     pub fn update_gizmo_drag(
         &mut self,
         world: &mut World,
