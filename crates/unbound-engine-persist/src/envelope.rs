@@ -159,8 +159,12 @@ pub fn encode_payload<T: Serialize>(
             let text = crate::canonical_ron::to_canonical_ron_string(value)?;
             Ok(text.into_bytes())
         }
-        PayloadEncoding::MsgPackNamed => rmp_serde::to_vec_named(value)
-            .map_err(|err| PersistError::MsgPackEncode(err.to_string())),
+        PayloadEncoding::MsgPackNamed => {
+            let mut bytes = rmp_serde::to_vec_named(value)
+                .map_err(|err| PersistError::MsgPackEncode(err.to_string()))?;
+            sanitize_msgpack_payload(&mut bytes, "canonical MsgPack encode")?;
+            Ok(bytes)
+        }
     }
 }
 
@@ -403,7 +407,81 @@ fn validate_ron_structure(bytes: &[u8], max_depth: usize) -> PersistResult<()> {
     crate::canonical_ron::validate_ron_bytes_safety(bytes, "save payload", max_depth)
 }
 
+enum MpFrame {
+    Root {
+        remaining: usize,
+    },
+    Array {
+        remaining: usize,
+    },
+    Map {
+        remaining: usize,
+        expecting_key: bool,
+        current_key: Option<String>,
+    },
+}
+
+impl MpFrame {
+    const fn remaining(&self) -> usize {
+        match self {
+            Self::Root { remaining } | Self::Array { remaining } | Self::Map { remaining, .. } => {
+                *remaining
+            }
+        }
+    }
+
+    fn decrement(&mut self) {
+        match self {
+            Self::Root { remaining } | Self::Array { remaining } | Self::Map { remaining, .. } => {
+                *remaining -= 1
+            }
+        }
+    }
+}
+
+enum MpContainer {
+    Array(usize),
+    Map(usize),
+}
+
+impl MpContainer {
+    const fn items(&self) -> usize {
+        match self {
+            Self::Array(items) | Self::Map(items) => *items,
+        }
+    }
+}
+
+fn sanitize_msgpack_payload(bytes: &mut [u8], context: &str) -> PersistResult<()> {
+    let mut neg_zero_f32_offsets = Vec::new();
+    let mut neg_zero_f64_offsets = Vec::new();
+    inspect_msgpack_structure(
+        bytes,
+        usize::MAX,
+        context,
+        Some(&mut neg_zero_f32_offsets),
+        Some(&mut neg_zero_f64_offsets),
+    )?;
+    for offset in neg_zero_f32_offsets {
+        bytes[offset..offset + 4].copy_from_slice(&0.0_f32.to_be_bytes());
+    }
+    for offset in neg_zero_f64_offsets {
+        bytes[offset..offset + 8].copy_from_slice(&0.0_f64.to_be_bytes());
+    }
+    Ok(())
+}
+
 fn validate_msgpack_structure(bytes: &[u8], max_depth: usize) -> PersistResult<()> {
+    inspect_msgpack_structure(bytes, max_depth, "save payload", None, None)
+}
+
+fn inspect_msgpack_structure(
+    bytes: &[u8],
+    max_depth: usize,
+    context: &str,
+    mut neg_zero_f32_offsets: Option<&mut Vec<usize>>,
+    mut neg_zero_f64_offsets: Option<&mut Vec<usize>>,
+) -> PersistResult<()> {
     if bytes.is_empty() {
         return Err(PersistError::MalformedPayload(String::from(
             "empty MessagePack payload",
@@ -411,44 +489,97 @@ fn validate_msgpack_structure(bytes: &[u8], max_depth: usize) -> PersistResult<(
     }
 
     let mut pos = 0_usize;
-    let mut stack = vec![1_usize];
+    let mut stack = vec![MpFrame::Root { remaining: 1 }];
     let mut pending_items = 1_usize;
 
     while let Some(top) = stack.last_mut() {
-        if *top == 0 {
+        if top.remaining() == 0 {
             stack.pop();
             continue;
         }
-        *top -= 1;
+        top.decrement();
         pending_items -= 1;
 
+        let is_map_key = match top {
+            MpFrame::Map { expecting_key, .. } => {
+                let was_expecting_key = *expecting_key;
+                *expecting_key = !was_expecting_key;
+                was_expecting_key
+            }
+            MpFrame::Root { .. } | MpFrame::Array { .. } => false,
+        };
+
+        let marker_pos = pos;
         let marker = read_mp_u8(bytes, &mut pos)?;
-        let container_items = match marker {
+        let mut key_name: Option<String> = None;
+        let container = match marker {
             0x00..=0x7f | 0xc0 | 0xc2 | 0xc3 | 0xe0..=0xff => None,
             0xc1 => {
                 return Err(PersistError::MalformedPayload(String::from(
                     "invalid reserved MessagePack marker 0xc1",
                 )));
             }
-            0x80..=0x8f => Some(usize::from(marker & 0x0f).saturating_mul(2)),
-            0x90..=0x9f => Some(usize::from(marker & 0x0f)),
+            0x80..=0x8f => Some(MpContainer::Map(
+                usize::from(marker & 0x0f).saturating_mul(2),
+            )),
+            0x90..=0x9f => Some(MpContainer::Array(usize::from(marker & 0x0f))),
             0xa0..=0xbf => {
-                skip_mp_bytes(bytes, &mut pos, usize::from(marker & 0x1f))?;
+                let len = usize::from(marker & 0x1f);
+                let str_start = pos;
+                skip_mp_bytes(bytes, &mut pos, len)?;
+                if is_map_key {
+                    key_name = std::str::from_utf8(&bytes[str_start..pos])
+                        .ok()
+                        .map(ToOwned::to_owned);
+                }
                 None
             }
-            0xc4 | 0xd9 => {
+            0xc4 => {
                 let len = usize::from(read_mp_u8(bytes, &mut pos)?);
                 skip_mp_bytes(bytes, &mut pos, len)?;
                 None
             }
-            0xc5 | 0xda => {
+            0xc5 => {
                 let len = usize::from(read_mp_u16(bytes, &mut pos)?);
                 skip_mp_bytes(bytes, &mut pos, len)?;
                 None
             }
-            0xc6 | 0xdb => {
+            0xc6 => {
                 let len = mp_u32_to_usize(read_mp_u32(bytes, &mut pos)?)?;
                 skip_mp_bytes(bytes, &mut pos, len)?;
+                None
+            }
+            0xd9 => {
+                let len = usize::from(read_mp_u8(bytes, &mut pos)?);
+                let str_start = pos;
+                skip_mp_bytes(bytes, &mut pos, len)?;
+                if is_map_key {
+                    key_name = std::str::from_utf8(&bytes[str_start..pos])
+                        .ok()
+                        .map(ToOwned::to_owned);
+                }
+                None
+            }
+            0xda => {
+                let len = usize::from(read_mp_u16(bytes, &mut pos)?);
+                let str_start = pos;
+                skip_mp_bytes(bytes, &mut pos, len)?;
+                if is_map_key {
+                    key_name = std::str::from_utf8(&bytes[str_start..pos])
+                        .ok()
+                        .map(ToOwned::to_owned);
+                }
+                None
+            }
+            0xdb => {
+                let len = mp_u32_to_usize(read_mp_u32(bytes, &mut pos)?)?;
+                let str_start = pos;
+                skip_mp_bytes(bytes, &mut pos, len)?;
+                if is_map_key {
+                    key_name = std::str::from_utf8(&bytes[str_start..pos])
+                        .ok()
+                        .map(ToOwned::to_owned);
+                }
                 None
             }
             0xc7 => {
@@ -479,11 +610,53 @@ fn validate_msgpack_structure(bytes: &[u8], max_depth: usize) -> PersistResult<(
                 skip_mp_bytes(bytes, &mut pos, total)?;
                 None
             }
-            0xca | 0xce | 0xd2 => {
+            0xca => {
+                let float_start = pos;
+                let raw = read_mp_array::<4>(bytes, &mut pos)?;
+                let value = f32::from_be_bytes(raw);
+                if !value.is_finite() {
+                    return Err(PersistError::NonFiniteFloat {
+                        context: context.to_owned(),
+                        field: active_map_field(&stack),
+                        literal: non_finite_literal(value.is_nan(), value.is_sign_negative()),
+                        line: 1,
+                        col: marker_pos.saturating_add(1),
+                    });
+                }
+                if value == 0.0
+                    && value.is_sign_negative()
+                    && let Some(offsets) = neg_zero_f32_offsets.as_deref_mut()
+                {
+                    offsets.push(float_start);
+                }
+                None
+            }
+            0xcb => {
+                let float_start = pos;
+                let raw = read_mp_array::<8>(bytes, &mut pos)?;
+                let value = f64::from_be_bytes(raw);
+                if !value.is_finite() {
+                    return Err(PersistError::NonFiniteFloat {
+                        context: context.to_owned(),
+                        field: active_map_field(&stack),
+                        literal: non_finite_literal(value.is_nan(), value.is_sign_negative()),
+                        line: 1,
+                        col: marker_pos.saturating_add(1),
+                    });
+                }
+                if value == 0.0
+                    && value.is_sign_negative()
+                    && let Some(offsets) = neg_zero_f64_offsets.as_deref_mut()
+                {
+                    offsets.push(float_start);
+                }
+                None
+            }
+            0xce | 0xd2 => {
                 skip_mp_bytes(bytes, &mut pos, 4)?;
                 None
             }
-            0xcb | 0xcf | 0xd3 => {
+            0xcf | 0xd3 => {
                 skip_mp_bytes(bytes, &mut pos, 8)?;
                 None
             }
@@ -511,27 +684,36 @@ fn validate_msgpack_structure(bytes: &[u8], max_depth: usize) -> PersistResult<(
                 skip_mp_bytes(bytes, &mut pos, 17)?;
                 None
             }
-            0xdc => Some(usize::from(read_mp_u16(bytes, &mut pos)?)),
-            0xdd => Some(mp_u32_to_usize(read_mp_u32(bytes, &mut pos)?)?),
+            0xdc => Some(MpContainer::Array(usize::from(read_mp_u16(
+                bytes, &mut pos,
+            )?))),
+            0xdd => Some(MpContainer::Array(mp_u32_to_usize(read_mp_u32(
+                bytes, &mut pos,
+            )?)?)),
             0xde => {
                 let pairs = usize::from(read_mp_u16(bytes, &mut pos)?);
-                Some(pairs.checked_mul(2).ok_or_else(|| {
+                Some(MpContainer::Map(pairs.checked_mul(2).ok_or_else(|| {
                     PersistError::MalformedPayload(String::from(
                         "MessagePack map16 length overflow",
                     ))
-                })?)
+                })?))
             }
             0xdf => {
                 let pairs = mp_u32_to_usize(read_mp_u32(bytes, &mut pos)?)?;
-                Some(pairs.checked_mul(2).ok_or_else(|| {
+                Some(MpContainer::Map(pairs.checked_mul(2).ok_or_else(|| {
                     PersistError::MalformedPayload(String::from(
                         "MessagePack map32 length overflow",
                     ))
-                })?)
+                })?))
             }
         };
 
-        if let Some(items) = container_items {
+        if is_map_key && let Some(MpFrame::Map { current_key, .. }) = stack.last_mut() {
+            *current_key = key_name;
+        }
+
+        if let Some(container) = container {
+            let items = container.items();
             let next_depth = stack.len();
             if next_depth > max_depth {
                 return Err(PersistError::NestingDepthExceeded {
@@ -551,13 +733,21 @@ fn validate_msgpack_structure(bytes: &[u8], max_depth: usize) -> PersistResult<(
                 )));
             }
             if items > 0 {
-                stack.push(items);
+                let frame = match container {
+                    MpContainer::Array(remaining) => MpFrame::Array { remaining },
+                    MpContainer::Map(remaining) => MpFrame::Map {
+                        remaining,
+                        expecting_key: true,
+                        current_key: None,
+                    },
+                };
+                stack.push(frame);
                 pending_items = new_pending;
                 continue;
             }
         }
 
-        while matches!(stack.last(), Some(0)) {
+        while stack.last().is_some_and(|frame| frame.remaining() == 0) {
             stack.pop();
         }
     }
@@ -570,6 +760,31 @@ fn validate_msgpack_structure(bytes: &[u8], max_depth: usize) -> PersistResult<(
     }
 
     Ok(())
+}
+
+fn active_map_field(stack: &[MpFrame]) -> Option<String> {
+    stack.iter().rev().find_map(|frame| match frame {
+        MpFrame::Map { current_key, .. } => current_key.clone(),
+        MpFrame::Root { .. } | MpFrame::Array { .. } => None,
+    })
+}
+
+fn non_finite_literal(is_nan: bool, is_negative: bool) -> String {
+    if is_nan {
+        String::from("NaN")
+    } else if is_negative {
+        String::from("-inf")
+    } else {
+        String::from("inf")
+    }
+}
+
+fn read_mp_array<const N: usize>(bytes: &[u8], pos: &mut usize) -> PersistResult<[u8; N]> {
+    let start = *pos;
+    skip_mp_bytes(bytes, pos, N)?;
+    let mut out = [0_u8; N];
+    out.copy_from_slice(&bytes[start..*pos]);
+    Ok(out)
 }
 
 fn read_mp_u8(bytes: &[u8], pos: &mut usize) -> PersistResult<u8> {
@@ -813,5 +1028,156 @@ mod tests {
             validate_payload_structure(&oom_mp, PayloadEncoding::MsgPackNamed, 64),
             Err(PersistError::MalformedPayload(_))
         ));
+    }
+
+    #[test]
+    fn msgpack_named_rejects_non_finite_floats_matching_canonical_ron() {
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        struct FloatPayload {
+            note: String,
+            ratio: f32,
+            precise: f64,
+            coords: Vec<f32>,
+        }
+
+        let valid = FloatPayload {
+            note: String::from("NaN inf -inf infinity"),
+            ratio: 1.5,
+            precise: -42.25,
+            coords: vec![0.0, 2.0, -3.5],
+        };
+        for encoding in [PayloadEncoding::Ron, PayloadEncoding::MsgPackNamed] {
+            let encoded = encode_payload(&valid, encoding).expect("finite payload must encode");
+            let decoded: FloatPayload =
+                decode_payload(&encoded, encoding).expect("finite payload must decode");
+            assert_eq!(decoded, valid);
+        }
+
+        let cases = [
+            (
+                FloatPayload {
+                    ratio: f32::NAN,
+                    ..valid.clone()
+                },
+                "ratio",
+                "NaN",
+            ),
+            (
+                FloatPayload {
+                    ratio: f32::INFINITY,
+                    ..valid.clone()
+                },
+                "ratio",
+                "inf",
+            ),
+            (
+                FloatPayload {
+                    ratio: f32::NEG_INFINITY,
+                    ..valid.clone()
+                },
+                "ratio",
+                "-inf",
+            ),
+            (
+                FloatPayload {
+                    precise: f64::NAN,
+                    ..valid.clone()
+                },
+                "precise",
+                "NaN",
+            ),
+            (
+                FloatPayload {
+                    precise: f64::INFINITY,
+                    ..valid.clone()
+                },
+                "precise",
+                "inf",
+            ),
+            (
+                FloatPayload {
+                    precise: f64::NEG_INFINITY,
+                    ..valid.clone()
+                },
+                "precise",
+                "-inf",
+            ),
+            (
+                FloatPayload {
+                    coords: vec![1.0, f32::NAN],
+                    ..valid.clone()
+                },
+                "coords",
+                "NaN",
+            ),
+        ];
+
+        for (bad_payload, expected_field, expected_literal) in cases {
+            for encoding in [PayloadEncoding::Ron, PayloadEncoding::MsgPackNamed] {
+                let err = encode_payload(&bad_payload, encoding);
+                assert!(
+                    matches!(
+                        err,
+                        Err(PersistError::NonFiniteFloat {
+                            ref field,
+                            ref literal,
+                            ..
+                        }) if field.as_deref() == Some(expected_field)
+                            && literal == expected_literal
+                    ),
+                    "encoding={encoding:?} expected NonFiniteFloat({expected_field}, {expected_literal}), got {err:?}"
+                );
+            }
+
+            let raw_mp =
+                rmp_serde::to_vec_named(&bad_payload).expect("raw rmp_serde encode for guard test");
+            let decode_err: Result<FloatPayload, PersistError> =
+                decode_payload(&raw_mp, PayloadEncoding::MsgPackNamed);
+            assert!(
+                matches!(
+                    decode_err,
+                    Err(PersistError::NonFiniteFloat {
+                        ref field,
+                        ref literal,
+                        ..
+                    }) if field.as_deref() == Some(expected_field)
+                        && literal == expected_literal
+                ),
+                "decode expected NonFiniteFloat({expected_field}, {expected_literal}), got {decode_err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn msgpack_named_canonicalizes_negative_zero_f32_and_f64() {
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        struct ZeroPayload {
+            a: f32,
+            b: f64,
+            nested: Vec<f32>,
+        }
+
+        let pos = ZeroPayload {
+            a: 0.0_f32,
+            b: 0.0_f64,
+            nested: vec![0.0_f32, 1.0_f32],
+        };
+        let neg = ZeroPayload {
+            a: -0.0_f32,
+            b: -0.0_f64,
+            nested: vec![-0.0_f32, 1.0_f32],
+        };
+
+        let bytes_pos =
+            encode_payload(&pos, PayloadEncoding::MsgPackNamed).expect("encode +0.0 payload");
+        let bytes_neg =
+            encode_payload(&neg, PayloadEncoding::MsgPackNamed).expect("encode -0.0 payload");
+        assert_eq!(bytes_pos, bytes_neg);
+
+        let decoded: ZeroPayload =
+            decode_payload(&bytes_neg, PayloadEncoding::MsgPackNamed).expect("decode normalized");
+        assert!(decoded.a.is_sign_positive());
+        assert!(decoded.b.is_sign_positive());
+        assert!(decoded.nested[0].is_sign_positive());
     }
 }

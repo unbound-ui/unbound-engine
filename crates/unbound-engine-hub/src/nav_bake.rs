@@ -3,6 +3,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use unbound_engine_core::hash::canonical_f32_bits;
 use unbound_engine_core::math::Vec3;
 use unbound_engine_core::{Blake3Hasher, hash_to_hex, hex_to_hash};
 use unbound_engine_nav::{
@@ -1489,17 +1490,6 @@ fn is_safe_relative_tile_path(rel: &str) -> bool {
     rel.starts_with("tiles/") && rel.ends_with(".navmesh")
 }
 
-#[inline]
-fn canonical_f32_bits(value: f32) -> u32 {
-    if value.is_nan() {
-        0x7FC0_0000
-    } else if value == 0.0 {
-        0.0_f32.to_bits()
-    } else {
-        value.to_bits()
-    }
-}
-
 fn map_navmesh_error(code: &'static str, err: NavMeshError) -> NavBakeError {
     match err {
         NavMeshError::IoError(msg) => NavBakeError::io(msg),
@@ -1733,5 +1723,34 @@ box = 8.0, 0.0, 8.0, 10.5, 2.5, 10.5
         assert!(verify_out.contains("\"status\": \"ok\""));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nav_bake_config_hash_canonicalizes_negative_zero_and_nan_via_core() {
+        let cfg_pos = super::TiledNavMeshConfig {
+            origin_xz: [0.0_f32, 0.0_f32],
+            ..super::TiledNavMeshConfig::default()
+        };
+        let cfg_neg = super::TiledNavMeshConfig {
+            origin_xz: [-0.0_f32, -0.0_f32],
+            ..super::TiledNavMeshConfig::default()
+        };
+        assert_eq!(
+            super::compute_config_hash(&cfg_pos),
+            super::compute_config_hash(&cfg_neg)
+        );
+
+        let cfg_nan_a = super::TiledNavMeshConfig {
+            origin_xz: [f32::from_bits(0x7FC0_0001), 0.0],
+            ..super::TiledNavMeshConfig::default()
+        };
+        let cfg_nan_b = super::TiledNavMeshConfig {
+            origin_xz: [f32::from_bits(0x7FFF_FFFF), -0.0],
+            ..super::TiledNavMeshConfig::default()
+        };
+        assert_eq!(
+            super::compute_config_hash(&cfg_nan_a),
+            super::compute_config_hash(&cfg_nan_b)
+        );
     }
 }
