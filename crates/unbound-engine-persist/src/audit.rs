@@ -237,7 +237,6 @@ where
     })
 }
 
-
 pub fn audit_envelopes_dry_run(
     envelopes: &BTreeMap<String, Vec<u8>>,
     migrator: &SchemaMigrator<'_>,

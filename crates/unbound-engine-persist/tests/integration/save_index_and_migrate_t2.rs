@@ -519,8 +519,8 @@ fn slot_recovery_advice_and_indexed_audit_report_l3_total_loss_and_index_drift()
     ring.record_autosave(&mut manager, &codec_v1, &state(3), &preview("auto_2", 30))
         .expect("autosave 2");
 
-    let synced_audit = audit_slot_directory_with_index(temp_dir.path(), &codec_v3)
-        .expect("indexed audit in sync");
+    let synced_audit =
+        audit_slot_directory_with_index(temp_dir.path(), &codec_v3).expect("indexed audit in sync");
     assert_eq!(
         synced_audit.index_audit.status,
         IndexAuditStatus::HealthyInSync
@@ -553,8 +553,8 @@ fn slot_recovery_advice_and_indexed_audit_report_l3_total_loss_and_index_drift()
     let external_path = manager.primary_path("external_slot").expect("ext path");
     atomic_write_with_backup(&external_path, &external_bytes).expect("write ext slot");
 
-    let drifted_audit = audit_slot_directory_with_index(temp_dir.path(), &codec_v3)
-        .expect("indexed audit drifted");
+    let drifted_audit =
+        audit_slot_directory_with_index(temp_dir.path(), &codec_v3).expect("indexed audit drifted");
     assert!(matches!(
         drifted_audit.index_audit.status,
         IndexAuditStatus::Drifted { .. }
@@ -562,8 +562,8 @@ fn slot_recovery_advice_and_indexed_audit_report_l3_total_loss_and_index_drift()
 
     fs::remove_file(manager.index_path()).expect("remove index.ron");
     fs::remove_file(manager.index_backup_path()).expect("remove index.ron.bak1");
-    let missing_audit = audit_slot_directory_with_index(temp_dir.path(), &codec_v3)
-        .expect("indexed audit missing");
+    let missing_audit =
+        audit_slot_directory_with_index(temp_dir.path(), &codec_v3).expect("indexed audit missing");
     assert!(matches!(
         missing_audit.index_audit.status,
         IndexAuditStatus::MissingOrCorrupted { .. }

@@ -1488,8 +1488,11 @@ impl VersionedSubPayload {
     ) -> PersistResult<(Self, MigrationReport)> {
         let _ = self.verify_integrity()?;
         if self.schema_version == migrator.target_version() {
-            let report =
-                migrator.dry_run_payload(self.schema_version, self.encoding, &self.payload_bytes)?;
+            let report = migrator.dry_run_payload(
+                self.schema_version,
+                self.encoding,
+                &self.payload_bytes,
+            )?;
             return Ok((self.clone(), report));
         }
         let outcome = migrator.migrate_payload(

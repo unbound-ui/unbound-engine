@@ -344,7 +344,8 @@ pub(crate) fn apply_incremental_upsert_unlocked(
     min_next_logical_version: u64,
 ) -> PersistResult<SaveIndexDocument> {
     let Some(entry) = inspect_slot_index_entry_from_disk(root, slot_name)? else {
-        let doc = build_index_document_from_disk(root, DEFAULT_DEVICE_ID, min_next_logical_version)?;
+        let doc =
+            build_index_document_from_disk(root, DEFAULT_DEVICE_ID, min_next_logical_version)?;
         let _ = write_index_atomic(root, &doc)?;
         return Ok(doc);
     };
