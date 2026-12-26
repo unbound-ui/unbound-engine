@@ -180,6 +180,122 @@ class TestDeterminismLints(unittest.TestCase):
             self.assertEqual(strict_report["violation_count"], 2)
             self.assertEqual(strict_report["allowlisted_count"], 2)
 
+    def test_detects_new_audit_determinism_rules(self) -> None:
+        """Synthetic workspace must catch TypeId hash iteration, PrettyConfig newline, raw to_bits, duplicate canonical_f32_bits, DefaultHasher, and RandomState."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_file(
+                root / "crates" / "demo-sim" / "src" / "lib.rs",
+                (
+                    "use std::any::TypeId;\n"
+                    "use std::collections::BTreeMap;\n"
+                    "use std::collections::hash_map::{DefaultHasher, RandomState};\n"
+                    "use ron::ser::PrettyConfig;\n"
+                    "\n"
+                    "pub struct Registry {\n"
+                    "    buses: BTreeMap<TypeId, u32>,\n"
+                    "}\n"
+                    "\n"
+                    "impl Registry {\n"
+                    "    pub fn state_hash(&self) -> u64 {\n"
+                    "        let mut total = 0_u64;\n"
+                    "        for v in self.buses.values() {\n"
+                    "            total ^= u64::from(*v);\n"
+                    "        }\n"
+                    "        total\n"
+                    "    }\n"
+                    "}\n"
+                    "\n"
+                    "fn canonical_f32_bits(v: f32) -> u32 {\n"
+                    "    v.to_bits()\n"
+                    "}\n"
+                    "\n"
+                    "pub fn bad_helpers(x: f32) -> u32 {\n"
+                    "    let _h = DefaultHasher::new();\n"
+                    "    let _s = RandomState::new();\n"
+                    "    let _cfg1 = PrettyConfig::new()\n"
+                    "        .struct_names(true);\n"
+                    '    let _cfg2 = PrettyConfig::new().new_line("\\r\\n".to_owned());\n'
+                    "    x.to_bits()\n"
+                    "}\n"
+                ),
+            )
+
+            proc = _run_cli("check_determinism_lints.py", ["--root", str(root), "--json"])
+            self.assertEqual(proc.returncode, 1)
+
+            payload = json.loads(proc.stdout)
+            self.assertFalse(payload["ok"])
+            rules = {item["rule"] for item in payload["violations"]}
+            self.assertEqual(
+                rules,
+                {
+                    "typeid_hash_iteration",
+                    "ron_pretty_missing_newline",
+                    "raw_float_to_bits",
+                    "duplicate_canonical_f32_bits",
+                    "std_default_hasher",
+                    "std_random_state",
+                },
+            )
+            pretty_lines = [
+                item["line"]
+                for item in payload["violations"]
+                if item["rule"] == "ron_pretty_missing_newline"
+            ]
+            self.assertEqual(len(pretty_lines), 2)
+
+    def test_clean_patterns_for_new_rules_do_not_false_positive(self) -> None:
+        """Canonical core hash.rs, LF PrettyConfig, entity.to_bits().get(), and non-hash TypeId loops must pass."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_file(
+                root / "crates" / "unbound-engine-core" / "src" / "hash.rs",
+                (
+                    "pub fn canonical_f32_bits(value: f32) -> u32 {\n"
+                    "    if value.is_nan() {\n"
+                    "        0x7FC0_0000\n"
+                    "    } else if value == 0.0 {\n"
+                    "        0.0_f32.to_bits()\n"
+                    "    } else {\n"
+                    "        value.to_bits()\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            )
+            _write_file(
+                root / "crates" / "demo-sim" / "src" / "lib.rs",
+                (
+                    "use std::any::TypeId;\n"
+                    "use std::collections::BTreeMap;\n"
+                    "use ron::ser::PrettyConfig;\n"
+                    "\n"
+                    "pub struct Registry {\n"
+                    "    buses: BTreeMap<TypeId, u32>,\n"
+                    "}\n"
+                    "\n"
+                    "impl Registry {\n"
+                    "    pub fn clear_all(&mut self) {\n"
+                    "        for v in self.buses.values_mut() {\n"
+                    "            *v = 0;\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n"
+                    "\n"
+                    "pub fn clean_helpers(entity: Entity, v: f32) -> (u64, u32, u32) {\n"
+                    "    let _cfg = PrettyConfig::new()\n"
+                    "        .struct_names(true)\n"
+                    '        .new_line("\\n".to_owned());\n'
+                    "    let _cfg2 = PrettyConfig::default().new_line(String::from(LF));\n"
+                    "    (entity.to_bits().get(), canonical_f32(v).to_bits(), 0.0_f32.to_bits())\n"
+                    "}\n"
+                ),
+            )
+
+            report = check_determinism_lints.run_audit(root)
+            self.assertTrue(report["ok"], msg=json.dumps(report, indent=2))
+            self.assertEqual(report["violation_count"], 0)
+
 
 class TestDocsLinksAudit(unittest.TestCase):
     """Tests for scripts/check_docs_links.py."""
