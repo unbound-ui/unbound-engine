@@ -907,6 +907,7 @@ impl RollbackTimeMachineBridge {
         }
 
         let confirmed_tick = u64::from(config.input_delay);
+        let player_count = usize::from(config.player_count);
         let stats = NetBridgeStats {
             confirmed_tick,
             ..NetBridgeStats::default()
@@ -937,9 +938,9 @@ impl RollbackTimeMachineBridge {
             events: Vec::new(),
             stats,
             encoded_input_scratch: Vec::with_capacity(
-                1 + usize::from(config.player_count) * (2 + MAX_NET_BRIDGE_INPUT_BYTES),
+                1 + player_count * (2 + MAX_NET_BRIDGE_INPUT_BYTES),
             ),
-            redundant_targets_scratch: Vec::with_capacity(usize::from(config.player_count)),
+            redundant_targets_scratch: Vec::with_capacity(player_count),
             layered_reconcile_scratch: Vec::new(),
         })
     }
