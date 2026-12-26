@@ -1338,7 +1338,12 @@ impl EditorShell {
         node.parent = parent;
         node.transform = transform;
         node.prefab = Some(PrefabInstance::new(template_id));
-        self.apply_scene_edit(SceneEditCommand::InsertNode { node }, world, inspector, spawner)
+        self.apply_scene_edit(
+            SceneEditCommand::InsertNode { node },
+            world,
+            inspector,
+            spawner,
+        )
     }
 
     pub fn undo_scene_edit(

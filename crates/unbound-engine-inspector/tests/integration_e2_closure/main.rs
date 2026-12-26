@@ -754,7 +754,10 @@ fn p1_enum_variant_switch_undo_redo_and_pie_restore_end_to_end() {
         .world()
         .get::<UnitConfig>(restored_ent)
         .expect("restored UnitConfig");
-    assert_eq!(restored_cfg.behavior, AiBehaviorMode::Engage { damage: 85.0 });
+    assert_eq!(
+        restored_cfg.behavior,
+        AiBehaviorMode::Engage { damage: 85.0 }
+    );
     assert_eq!(restored_cfg.move_speed, 12.5);
 }
 
