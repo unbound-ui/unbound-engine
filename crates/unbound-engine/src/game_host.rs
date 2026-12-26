@@ -17,6 +17,13 @@ use unbound_app::{
     CursorKind, Edges, FramePacingConfig, FrameRateCap, NodeCursorIcon, PresentSyncMode,
     run_windowed_with_options,
 };
+use unbound_engine_core::LayeredWorldHash;
+use unbound_engine_input::ReplayHeader;
+
+use crate::crash_blackbox::{
+    CrashBlackboxConfig, CrashBlackboxRecorder, DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL,
+    attach_blackbox_to_crash_runtime,
+};
 
 pub const DEFAULT_GAME_WINDOW_TITLE: &str = "Unbound Game";
 pub const DEFAULT_GAME_WINDOW_WIDTH: u32 = 1280;
@@ -184,6 +191,9 @@ pub struct GameWindowConfig {
     pub crash_preset: CrashPreset,
     pub crash_dir: Option<PathBuf>,
     pub auto_install_crash_runtime: bool,
+    pub crash_blackbox_enabled: bool,
+    pub crash_blackbox: Option<CrashBlackboxConfig>,
+    crash_blackbox_recorder: Option<Arc<CrashBlackboxRecorder>>,
     host_capabilities: HostCapabilities,
 }
 
@@ -205,6 +215,9 @@ impl Default for GameWindowConfig {
             crash_preset: DEFAULT_GAME_CRASH_PRESET,
             crash_dir: None,
             auto_install_crash_runtime: true,
+            crash_blackbox_enabled: true,
+            crash_blackbox: None,
+            crash_blackbox_recorder: None,
             host_capabilities: HostCapabilities::bare_surface(),
         }
     }
@@ -344,6 +357,68 @@ impl GameWindowConfig {
     }
 
     #[must_use]
+    pub fn with_crash_blackbox(mut self, config: CrashBlackboxConfig) -> Self {
+        self.crash_blackbox_enabled = config.enabled;
+        self.crash_blackbox = Some(config);
+        self
+    }
+
+    #[must_use]
+    pub fn with_crash_blackbox_enabled(mut self, enabled: bool) -> Self {
+        self.crash_blackbox_enabled = enabled;
+        if let Some(cfg) = &mut self.crash_blackbox {
+            cfg.enabled = enabled;
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_crash_blackbox_recorder(mut self, recorder: Arc<CrashBlackboxRecorder>) -> Self {
+        self.crash_blackbox_enabled = recorder.config().enabled;
+        self.crash_blackbox = Some(recorder.config().clone());
+        self.crash_blackbox_recorder = Some(recorder);
+        self
+    }
+
+    #[must_use]
+    pub fn crash_blackbox_recorder(&self) -> Option<Arc<CrashBlackboxRecorder>> {
+        self.crash_blackbox_recorder.clone()
+    }
+
+    #[must_use]
+    pub fn resolved_crash_blackbox_config(&self) -> Option<CrashBlackboxConfig> {
+        if !self.crash_blackbox_enabled {
+            return None;
+        }
+        if let Some(cfg) = &self.crash_blackbox {
+            return cfg.enabled.then(|| cfg.clone());
+        }
+        Some(CrashBlackboxConfig::for_output_dir(
+            self.resolved_crash_dir(),
+        ))
+    }
+
+    #[must_use]
+    pub fn resolve_or_create_crash_blackbox_recorder(&self) -> Option<Arc<CrashBlackboxRecorder>> {
+        if !self.crash_blackbox_enabled {
+            return None;
+        }
+        if let Some(recorder) = &self.crash_blackbox_recorder {
+            return recorder.config().enabled.then(|| Arc::clone(recorder));
+        }
+        let cfg = self.resolved_crash_blackbox_config()?;
+        let header = ReplayHeader::new_layered(
+            0,
+            env!("CARGO_PKG_VERSION"),
+            &self.title,
+            60,
+            LayeredWorldHash::default(),
+            DEFAULT_CRASH_BLACKBOX_CHECKPOINT_INTERVAL,
+        );
+        CrashBlackboxRecorder::new(cfg, header).ok().map(Arc::new)
+    }
+
+    #[must_use]
     pub fn resolved_crash_dir(&self) -> PathBuf {
         if let Some(dir) = &self.crash_dir {
             return dir.clone();
@@ -357,9 +432,22 @@ impl GameWindowConfig {
     }
 
     #[must_use]
+    pub fn default_crash_runtime_builder_with_blackbox(
+        &self,
+    ) -> (CrashRuntimeBuilder, Option<Arc<CrashBlackboxRecorder>>) {
+        let base = default_game_crash_runtime_builder(&self.title, self.resolved_crash_dir())
+            .preset(self.crash_preset);
+        let recorder = self.resolve_or_create_crash_blackbox_recorder();
+        let builder = match &recorder {
+            Some(rec) => attach_blackbox_to_crash_runtime(base, Arc::clone(rec)),
+            None => base,
+        };
+        (builder, recorder)
+    }
+
+    #[must_use]
     pub fn default_crash_runtime_builder(&self) -> CrashRuntimeBuilder {
-        default_game_crash_runtime_builder(&self.title, self.resolved_crash_dir())
-            .preset(self.crash_preset)
+        self.default_crash_runtime_builder_with_blackbox().0
     }
 
     #[must_use]
@@ -979,6 +1067,8 @@ mod tests {
         assert_eq!(cfg.initial_cursor_mode, GameCursorMode::Normal);
         assert!(!cfg.debug_tools);
         assert_eq!(cfg.crash_preset, CrashPreset::BareSurface);
+        assert!(cfg.crash_blackbox_enabled);
+        assert!(cfg.resolved_crash_blackbox_config().is_some());
 
         let caps = cfg.host_capabilities();
         assert_eq!(caps, HostCapabilities::bare_surface());
@@ -1198,6 +1288,7 @@ mod tests {
     fn game_window_config_wires_default_crash_blackbox_with_override_and_startup_diagnostics() {
         let cfg = GameWindowConfig::new("My First Game!");
         assert!(cfg.auto_install_crash_runtime);
+        assert!(cfg.crash_blackbox_enabled);
         assert!(cfg.crash_dir.is_none());
         let default_dir = default_game_crash_dir(&cfg.title);
         assert!(default_dir.ends_with("my-first-game"));
@@ -1213,8 +1304,28 @@ mod tests {
             .with_crash_dir(&custom_dir)
             .with_crash_preset(CrashPreset::DesktopApp);
         assert_eq!(custom_cfg.resolved_crash_dir(), custom_dir);
-        let policy = custom_cfg.default_crash_runtime_builder().resolve_policy();
+        let blackbox_cfg = custom_cfg
+            .resolved_crash_blackbox_config()
+            .expect("default crash blackbox enabled");
+        assert_eq!(blackbox_cfg.output_dir, custom_dir);
+        let (builder, recorder) = custom_cfg.default_crash_runtime_builder_with_blackbox();
+        assert!(recorder.is_some());
+        let policy = builder.resolve_policy();
         assert_eq!(policy, CrashPreset::DesktopApp.default_policy());
+
+        let blackbox_opted_out =
+            GameWindowConfig::new("NoBlackbox").with_crash_blackbox_enabled(false);
+        assert!(
+            blackbox_opted_out
+                .resolved_crash_blackbox_config()
+                .is_none()
+        );
+        assert!(
+            blackbox_opted_out
+                .default_crash_runtime_builder_with_blackbox()
+                .1
+                .is_none()
+        );
 
         let opted_out = GameWindowConfig::new("ManualCrash").with_auto_crash_runtime(false);
         assert!(install_default_game_crash_runtime(&opted_out).is_none());
