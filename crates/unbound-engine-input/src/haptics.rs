@@ -1018,7 +1018,9 @@ impl HapticController {
         w.write_bool(self.touched);
     }
 
-    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+    pub(crate) fn decode_snapshot(
+        r: &mut crate::time_machine::BinReader<'_>,
+    ) -> Result<Self, String> {
         let max_active_effects = r.read_len()?;
         let enabled = r.read_bool()?;
         let intensity_scale = r.read_f32()?;

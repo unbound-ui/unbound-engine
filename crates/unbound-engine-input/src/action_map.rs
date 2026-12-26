@@ -2099,7 +2099,9 @@ impl ActionMap {
         }
     }
 
-    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+    pub(crate) fn decode_snapshot(
+        r: &mut crate::time_machine::BinReader<'_>,
+    ) -> Result<Self, String> {
         let count = r.read_len()?;
         let mut contexts = BTreeMap::new();
         for _ in 0..count {
@@ -2149,7 +2151,9 @@ impl InputContextStack {
         }
     }
 
-    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+    pub(crate) fn decode_snapshot(
+        r: &mut crate::time_machine::BinReader<'_>,
+    ) -> Result<Self, String> {
         let active_len = r.read_len()?;
         let mut active_ids = Vec::with_capacity(active_len);
         for _ in 0..active_len {

@@ -824,7 +824,9 @@ impl InputAccessibilityLayer {
         }
     }
 
-    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+    pub(crate) fn decode_snapshot(
+        r: &mut crate::time_machine::BinReader<'_>,
+    ) -> Result<Self, String> {
         let toggle_len = r.read_len()?;
         let mut hold_to_toggle = BTreeMap::new();
         for _ in 0..toggle_len {

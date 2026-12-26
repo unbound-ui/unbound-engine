@@ -889,7 +889,9 @@ impl PendingInputQueue {
         }
     }
 
-    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+    pub(crate) fn decode_snapshot(
+        r: &mut crate::time_machine::BinReader<'_>,
+    ) -> Result<Self, String> {
         let pending_len = r.read_len()?;
         let mut pending = Vec::with_capacity(pending_len);
         for _ in 0..pending_len {
@@ -1010,7 +1012,9 @@ impl ActionBuffer {
         }
     }
 
-    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+    pub(crate) fn decode_snapshot(
+        r: &mut crate::time_machine::BinReader<'_>,
+    ) -> Result<Self, String> {
         let len = r.read_len()?;
         let mut buffered_press_ticks = BTreeMap::new();
         for _ in 0..len {

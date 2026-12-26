@@ -40,7 +40,10 @@ impl CtlClientResponse {
             String::from("schema_version"),
             ParsedJson::Number(CTL_JSON_SCHEMA_VERSION.to_string()),
         );
-        root.insert(String::from("command"), ParsedJson::String(String::from("ctl")));
+        root.insert(
+            String::from("command"),
+            ParsedJson::String(String::from("ctl")),
+        );
         root.insert(
             String::from("addr"),
             ParsedJson::String(self.addr.to_string()),
@@ -152,22 +155,24 @@ pub fn send_ctl_request(config: &CtlClientConfig) -> Result<CtlClientResponse, H
     }
 
     let timeout = Duration::from_millis(config.timeout_ms.max(1));
-    let mut stream = TcpStream::connect_timeout(&config.addr, timeout).map_err(|err| {
-        HubError::CtlFailed {
+    let mut stream =
+        TcpStream::connect_timeout(&config.addr, timeout).map_err(|err| HubError::CtlFailed {
             code: "connect_failed",
             report: format!(
                 "failed to connect to live ctl server at `{}`: {err}",
                 config.addr
             ),
             is_io: true,
-        }
-    })?;
+        })?;
     let _ = stream.set_nodelay(true);
     stream
         .set_read_timeout(Some(timeout))
         .map_err(|err| HubError::CtlFailed {
             code: "io_timeout_config",
-            report: format!("failed to configure read timeout for `{}`: {err}", config.addr),
+            report: format!(
+                "failed to configure read timeout for `{}`: {err}",
+                config.addr
+            ),
             is_io: true,
         })?;
     stream
@@ -200,10 +205,7 @@ pub fn send_ctl_request(config: &CtlClientConfig) -> Result<CtlClientResponse, H
         .read_line(&mut response_line)
         .map_err(|err| HubError::CtlFailed {
             code: "read_failed",
-            report: format!(
-                "failed to read ctl response from `{}`: {err}",
-                config.addr
-            ),
+            report: format!("failed to read ctl response from `{}`: {err}", config.addr),
             is_io: true,
         })?;
     let _ = reader.into_inner().shutdown(Shutdown::Both);

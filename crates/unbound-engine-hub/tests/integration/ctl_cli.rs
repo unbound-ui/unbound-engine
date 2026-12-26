@@ -4,15 +4,15 @@ use std::process::Command;
 use std::thread;
 
 use unbound_engine_hub::json::ParsedJson;
-use unbound_engine_hub::{
-    EXIT_CTL_FAILED, EXIT_INVALID_ARGS, EXIT_IO, HubError, run_hub_args,
-};
+use unbound_engine_hub::{EXIT_CTL_FAILED, EXIT_INVALID_ARGS, EXIT_IO, HubError, run_hub_args};
 
 fn hub_bin() -> &'static str {
     env!("CARGO_BIN_EXE_unbound-engine-hub")
 }
 
-fn spawn_mock_ctl_server(expected_requests: usize) -> (std::net::SocketAddr, thread::JoinHandle<()>) {
+fn spawn_mock_ctl_server(
+    expected_requests: usize,
+) -> (std::net::SocketAddr, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock loopback ctl server");
     let addr = listener.local_addr().expect("mock ctl local_addr");
     let handle = thread::spawn(move || {

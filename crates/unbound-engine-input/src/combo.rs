@@ -929,7 +929,9 @@ impl ChordComboRecognizer {
         w.write_opt_u64(self.last_resolved_tick);
     }
 
-    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+    pub(crate) fn decode_snapshot(
+        r: &mut crate::time_machine::BinReader<'_>,
+    ) -> Result<Self, String> {
         let chords_len = r.read_len()?;
         let mut chords = BTreeMap::new();
         for _ in 0..chords_len {

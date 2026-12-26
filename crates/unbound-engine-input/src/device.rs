@@ -916,7 +916,9 @@ impl InputDeviceTracker {
         w.write_bool(self.touched);
     }
 
-    pub(crate) fn decode_snapshot(r: &mut crate::time_machine::BinReader<'_>) -> Result<Self, String> {
+    pub(crate) fn decode_snapshot(
+        r: &mut crate::time_machine::BinReader<'_>,
+    ) -> Result<Self, String> {
         let config = DeviceSwitchConfig {
             gamepad_axis_threshold: r.read_f32()?,
             mouse_delta_threshold: r.read_f32()?,
