@@ -5,8 +5,8 @@ use std::time::Instant;
 use unbound_engine_core::{
     Blake3Hasher, BudgetVerdict, DeterministicRng, EngineApp, EventOverflowPolicy,
     EventReaderCursor, EventRegistry, FixedTimestepClock, LayeredWorldHash, PerfBudgetBaseline,
-    PerfPercentiles, SimPerfRecorder, Stage, Transform, Vec3, World, evaluate_budget,
-    hash_rng_clock, hash_to_hex,
+    PerfPercentiles, PieParticipant, SimPerfRecorder, Stage, Transform, Vec3, World,
+    evaluate_budget, hash_rng_clock, hash_to_hex,
 };
 
 const BENCH_SEED: u64 = 0x5EED_CAFE_1234_5678;

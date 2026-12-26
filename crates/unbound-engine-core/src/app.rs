@@ -16,12 +16,25 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Self; 4] = [
+    pub const COUNT: usize = 4;
+
+    pub const ALL: [Self; Self::COUNT] = [
         Self::Init,
         Self::FixedUpdate,
         Self::Update,
         Self::RenderExtract,
     ];
+
+    #[inline]
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Init => 0,
+            Self::FixedUpdate => 1,
+            Self::Update => 2,
+            Self::RenderExtract => 3,
+        }
+    }
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -116,16 +129,13 @@ struct RegisteredSystem {
 }
 
 struct StageRestoreGuard<'a> {
-    stages: &'a mut BTreeMap<Stage, Vec<RegisteredSystem>>,
-    stage: Stage,
-    systems: Option<Vec<RegisteredSystem>>,
+    slot: &'a mut Vec<RegisteredSystem>,
+    systems: Vec<RegisteredSystem>,
 }
 
 impl Drop for StageRestoreGuard<'_> {
     fn drop(&mut self) {
-        if let Some(systems) = self.systems.take() {
-            self.stages.insert(self.stage, systems);
-        }
+        *self.slot = std::mem::take(&mut self.systems);
     }
 }
 
@@ -149,7 +159,7 @@ pub struct EngineApp {
     events: EventRegistry,
     dirty: DirtySet,
     clock: FixedTimestepClock,
-    stages: BTreeMap<Stage, Vec<RegisteredSystem>>,
+    stages: [Vec<RegisteredSystem>; Stage::COUNT],
     next_sequence: usize,
     initialized: bool,
     frame_count: u64,
@@ -175,7 +185,7 @@ impl EngineApp {
             events: EventRegistry::new(),
             dirty: DirtySet::new(),
             clock,
-            stages: BTreeMap::new(),
+            stages: std::array::from_fn(|_| Vec::new()),
             next_sequence: 0,
             initialized: false,
             frame_count: 0,
@@ -240,7 +250,7 @@ impl EngineApp {
     ) -> &mut Self {
         let sequence = self.next_sequence;
         self.next_sequence = self.next_sequence.saturating_add(1);
-        let list = self.stages.entry(stage).or_default();
+        let list = &mut self.stages[stage.index()];
         list.push(RegisteredSystem {
             order,
             sequence,
@@ -252,20 +262,20 @@ impl EngineApp {
 
     #[must_use]
     pub fn stage_system_count(&self, stage: Stage) -> usize {
-        self.stages.get(&stage).map_or(0, Vec::len)
+        self.stages[stage.index()].len()
     }
 
     #[must_use]
     pub fn total_system_count(&self) -> usize {
-        self.stages.values().map(Vec::len).sum()
+        self.stages.iter().map(Vec::len).sum()
     }
 
     #[must_use]
     pub fn stage_system_names(&self, stage: Stage) -> Vec<&'static str> {
-        self.stages
-            .get(&stage)
-            .map(|list| list.iter().map(|entry| entry.system.name()).collect())
-            .unwrap_or_default()
+        self.stages[stage.index()]
+            .iter()
+            .map(|entry| entry.system.name())
+            .collect()
     }
 
     #[must_use]
@@ -276,7 +286,7 @@ impl EngineApp {
         let mut systems_by_stage = BTreeMap::new();
 
         for stage in Stage::ALL {
-            let entries = self.stages.get(&stage).map(Vec::as_slice).unwrap_or(&[]);
+            let entries = self.stages[stage.index()].as_slice();
             if entries.is_empty() {
                 empty_stages.push(stage);
                 systems_by_stage.insert(stage, Vec::new());
@@ -320,7 +330,7 @@ impl EngineApp {
         let mut hasher = Blake3Hasher::new();
         for stage in Stage::ALL {
             hasher.write_str(stage.as_str());
-            let entries = self.stages.get(&stage).map(Vec::as_slice).unwrap_or(&[]);
+            let entries = self.stages[stage.index()].as_slice();
             hasher.write_u64(entries.len() as u64);
             for entry in entries {
                 hasher.write_i32(entry.order);
@@ -428,25 +438,24 @@ impl EngineApp {
     }
 
     fn run_stage(&mut self, stage: Stage, time: TimeContext) {
-        let Some(systems) = self.stages.remove(&stage) else {
+        let idx = stage.index();
+        if self.stages[idx].is_empty() {
             return;
-        };
+        }
+        let systems = std::mem::take(&mut self.stages[idx]);
         let mut guard = StageRestoreGuard {
-            stages: &mut self.stages,
-            stage,
-            systems: Some(systems),
+            slot: &mut self.stages[idx],
+            systems,
         };
-        if let Some(entries) = guard.systems.as_mut() {
-            for entry in entries {
-                let mut ctx = SystemContext {
-                    world: &mut self.world,
-                    resources: &mut self.resources,
-                    events: &mut self.events,
-                    dirty: &mut self.dirty,
-                    time,
-                };
-                entry.system.run(&mut ctx);
-            }
+        for entry in &mut guard.systems {
+            let mut ctx = SystemContext {
+                world: &mut self.world,
+                resources: &mut self.resources,
+                events: &mut self.events,
+                dirty: &mut self.dirty,
+                time,
+            };
+            entry.system.run(&mut ctx);
         }
     }
 
@@ -691,5 +700,13 @@ mod tests {
 
         app.step_fixed_ticks(1);
         assert_eq!(*app.resources().get::<u32>().expect("counter"), 12);
+    }
+
+    #[test]
+    fn stage_indices_cover_fixed_array_slots_deterministically() {
+        assert_eq!(Stage::ALL.len(), Stage::COUNT);
+        for (expected_idx, stage) in Stage::ALL.iter().enumerate() {
+            assert_eq!(stage.index(), expected_idx);
+        }
     }
 }
