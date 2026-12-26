@@ -316,7 +316,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
-        "  unbound-engine-hub new|scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--dry-run] [--json]",
+        "  unbound-engine-hub new|scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--engine-path <path>] [--dry-run] [--json]",
         "  unbound-engine-hub stress <run|bench|check> [OPTIONS]",
         "  unbound-engine-hub package --out <out_dir> --bin <app_bin> (--assets-dir <dir> | --ubpk <file.ubpk>) --app-name <name> --app-version <ver> --build-id <id> --target-triple <triple> [--symbols-out <dir>] [--symbol <file>]... [--metadata <file>]... [--json]",
         "  unbound-engine-hub package-verify <out_dir> [--symbols-dir <dir>] [--json]",
@@ -1125,6 +1125,7 @@ fn run_scaffold(args: &[String]) -> Result<String, HubError> {
     let mut target_dir: Option<&str> = None;
     let mut project_name: Option<String> = None;
     let mut template = ScaffoldTemplate::Minimal;
+    let mut engine_path: Option<String> = None;
     let mut dry_run = false;
     let mut json_output = false;
     let mut idx = 0;
@@ -1159,6 +1160,17 @@ fn run_scaffold(args: &[String]) -> Result<String, HubError> {
         } else if let Some(value) = arg.strip_prefix("--template=") {
             template = ScaffoldTemplate::parse(value).map_err(HubError::InvalidArguments)?;
             idx += 1;
+        } else if arg == "--engine-path" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--engine-path`",
+                )));
+            };
+            engine_path = Some(value.to_owned());
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--engine-path=") {
+            engine_path = Some(value.to_owned());
+            idx += 1;
         } else if arg.starts_with('-') {
             return Err(HubError::InvalidArguments(format!(
                 "unknown flag `{arg}` for `scaffold`"
@@ -1175,13 +1187,14 @@ fn run_scaffold(args: &[String]) -> Result<String, HubError> {
 
     let Some(target) = target_dir else {
         return Err(HubError::InvalidArguments(String::from(
-            "usage: unbound-engine-hub scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--dry-run] [--json]",
+            "usage: unbound-engine-hub new|scaffold <target_dir> [--name <project_name>] [--template minimal|diorama|swarm] [--engine-path <path>] [--dry-run] [--json]",
         )));
     };
 
     let options = ScaffoldOptions {
         project_name,
         template,
+        engine_path,
         dry_run,
     };
 
@@ -1457,6 +1470,7 @@ mod tests {
         assert!(help.contains("doctor"));
         assert!(help.contains("preflight"));
         assert!(help.contains("scaffold"));
+        assert!(help.contains("--engine-path"));
         assert!(help.contains("package"));
         assert!(help.contains("package-verify"));
         assert!(help.contains("nav-bake"));
@@ -1483,6 +1497,10 @@ mod tests {
         ));
         assert!(matches!(
             run_hub_args(["scaffold", "demo", "--template", "unknown"]),
+            Err(HubError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            run_hub_args(["new", "demo", "--engine-path"]),
             Err(HubError::InvalidArguments(_))
         ));
         assert!(matches!(

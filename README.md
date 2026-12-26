@@ -30,7 +30,7 @@
 | **L1** | **`unbound-engine-persist`** | 严格 RON 数值配置表校验与稠密 `DenseTable` 查表；`SaveCodec` + `SaveData` 版本化二进制信封（Dev `RON` / Ship `MsgPackNamed` + `BLAKE3`/`CRC32`）、原子落盘与 `.bak` 滚动备份。 |
 | **L2** | **`unbound-engine-inspector`** | AI-First 三层同心圆可观测与轻量编辑器：默认无头协议/`ReplayBisector`/`PieSession`/`SceneUndoManager`，按 `debug-overlay` 与 `editor` Feature 零残留裁剪（含 `EditorController`）。 |
 | **L3** | **`unbound-engine`** | 统一聚合门面（`prelude`）、`assemble_headless_app` / `assemble_standard_app` 装配器、6 子层 `LayeredWorldHash` 实时聚合、跨子系统桥接与全 9 类 `EnginePieParticipants` 容器。 |
-| **L3** | **`unbound-engine-hub`** | CLI-first 开发者工具，提供 `validate`、`cook`、`replay-inspect` 与 `examples` 4 个子命令。 |
+| **L3** | **`unbound-engine-hub`** | CLI-first 开发者工具，提供 `new`（`scaffold`/`init`）、`doctor`、`preflight`、`validate`、`cook`、`replay-inspect`、`replay-diff`、`examples` 等子命令。 |
 
 ## 核心架构红线
 
@@ -44,11 +44,12 @@
 
 ### 环境要求
 
-- **Rust 工具链**：见 [`rust-toolchain.toml`](rust-toolchain.toml)（Rust Edition 2024）。
-- **无头 CI / 纯 CPU 回归**：无需 GPU、窗口或声卡即可运行全部单元测试、双品类垂直切片与 Hub CLI。
-- **桌面图形运行**：依赖真实 Vulkan 帧显示的桌面应用需支持 Vulkan 1.3 的显卡驱动（或 Mesa Lavapipe）。
+- **Rust 工具链**：见根目录 [`rust-toolchain.toml`](rust-toolchain.toml)（锁定 `nightly` 通道及 `rustfmt`/`clippy` 组件，Rust Edition 2024）；通过 `unbound-engine-hub new` 创建的新项目也会自动生成同款 `rust-toolchain.toml`。
+- **Linux 系统前置依赖**：`unbound-engine-audio` 在 Linux 上通过 `kira` + `cpal` 链接 ALSA 音频后端，编译前需安装 `libasound2-dev`（Debian/Ubuntu：`sudo apt-get install -y libasound2-dev`）。
+- **无头 CI / 纯 CPU 回归**：无需 GPU、窗口或声卡即可运行全部单元测试、双品类垂直切片、`window_smoke -- --headless` 与 Hub CLI（无声卡环境可设 `UNBOUND_AUDIO_DRIVER=null`）。
+- **桌面图形运行与调试叠层**：真实 Vulkan 窗口运行需支持 Vulkan 1.3 的显卡驱动（或 Mesa Lavapipe）；通过 `game_host::run_game` 与 `GameWindowConfig::with_debug_overlay_from_env()` 接入的窗口应用支持 `UNBOUND_DEBUG_OVERLAY=0/1` 显式开关调试叠层与性能监视器。
 
-### 运行双品类无头垂直切片
+### 运行双品类无头垂直切片与窗口冒烟范例
 
 ```bash
 # 品类 A：大群割草无头垂直切片（FlowField + 空间哈希 + 音频限幅 + HUD 投影 + .replay 双跑校验）
@@ -56,11 +57,25 @@ cargo run -p unbound-engine --example swarm_slice -- --headless --ticks 360
 
 # 品类 B：3D 箱庭动作/解谜无头垂直切片（KCC + 防穿墙相机 + 骨骼挂点 + NavMesh + 场景/存档 + 9 类 PIE 零泄漏）
 cargo run -p unbound-engine --example diorama_slice -- --headless --ticks 360
+
+# 窗口冒烟范例：无头自检 / 实机 60 帧窗口退出 / 开启调试叠层对比
+cargo run -p unbound-engine --example window_smoke -- --headless
+cargo run -p unbound-engine --example window_smoke -- --smoke-frames 60
+UNBOUND_DEBUG_OVERLAY=1 cargo run -p unbound-engine --example window_smoke -- --smoke-frames 60
 ```
 
 ### 使用 `unbound-engine-hub` 开发者 CLI
 
 ```bash
+# 一键创建带最小 HUD、`game_host::run_game`、`rust-toolchain.toml` 与确定性回放测试的新项目
+cargo run -p unbound-engine-hub -- new ./my_game --template minimal
+# 本地/离线端到端验证时指定本地引擎路径依赖
+cargo run -p unbound-engine-hub -- new ./my_game --engine-path ./crates/unbound-engine
+
+# 工作区与实机环境健康体检（检查音频/图形环境变量、项目清单与资产完整性）
+cargo run -p unbound-engine-hub -- doctor .
+cargo run -p unbound-engine-hub -- doctor ./my_game --json
+
 # 查看内置垂直切片与验收命令索引
 cargo run -p unbound-engine-hub -- examples
 
@@ -101,6 +116,6 @@ just gate-check
 
 ## 已知限制
 
-1. **音频硬件输出**：`unbound-engine-audio` 在桌面端通过可选 `audio-output` Feature 与 `kira` 提供实时输出，无头 Linux CI 与无声卡环境默认通过 `NullAudioBackend` 自动静默降级以保持零系统 C 库依赖。
+1. **音频硬件输出**：`unbound-engine-audio` 基于 `kira 0.12.5` + `cpal` 提供跨平台实时硬件音频输出；Linux 平台编译需预先安装 ALSA 开发库 `libasound2-dev`。在无声卡或无头 CI 环境下可通过 `NullAudioBackend` 或设置 `UNBOUND_AUDIO_DRIVER=null` 运行确定性无头仿真。
 2. **无头环境像素渲染**：本仓 CI 无头回归覆盖纯 CPU 确定性基础设施、物理/导航/动画/输入/存档/PIE 零泄漏与 `.replay` 逐比特一致性；真实 Vulkan 帧像素输出依赖支持 Vulkan 1.3 的桌面或软光栅（Mesa Lavapipe）环境。
 3. **当前阶段 Out of Scope**：脚本语言/蓝图集成、多人联机同步、超大开放世界流式分区及移动端/WASM 适配暂不在当前阶段范围内（详见 [`docs/architecture-spec.md`](docs/architecture-spec.md)）。

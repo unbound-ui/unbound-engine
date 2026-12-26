@@ -69,6 +69,7 @@ impl ScaffoldTemplate {
 pub struct ScaffoldOptions {
     pub project_name: Option<String>,
     pub template: ScaffoldTemplate,
+    pub engine_path: Option<String>,
     pub dry_run: bool,
 }
 
@@ -234,9 +235,16 @@ pub fn scaffold_project(
             }
         })?;
 
+    let engine_path = normalize_engine_path(options.engine_path.as_deref(), &target_display)?;
+
     ensure_target_is_empty_or_absent(target_dir, &target_display)?;
 
-    let files = build_scaffold_files(&project_name, options.template, &target_display)?;
+    let files = build_scaffold_files(
+        &project_name,
+        options.template,
+        engine_path.as_deref(),
+        &target_display,
+    )?;
     verify_scaffold_relative_paths(&files, &target_display)?;
 
     let created_files: Vec<String> = files.keys().cloned().collect();
@@ -308,6 +316,32 @@ pub fn scaffold_project(
         prefab_count: doctor_report.inventory.prefabs.len(),
         exit_code: EXIT_OK,
     })
+}
+
+fn normalize_engine_path(
+    raw: Option<&str>,
+    target_display: &str,
+) -> Result<Option<String>, ScaffoldFailure> {
+    let Some(path) = raw else {
+        return Ok(None);
+    };
+    if path.trim().is_empty() || path.contains('\0') || path.chars().any(char::is_control) {
+        return Err(ScaffoldFailure {
+            code: "INVALID_ENGINE_PATH",
+            target: target_display.to_owned(),
+            message: String::from(
+                "engine path must not be empty or contain NUL/control characters",
+            ),
+        });
+    }
+    if path.len() > MAX_TARGET_PATH_BYTES {
+        return Err(ScaffoldFailure {
+            code: "INVALID_ENGINE_PATH",
+            target: target_display.to_owned(),
+            message: format!("engine path exceeds maximum length of {MAX_TARGET_PATH_BYTES} bytes"),
+        });
+    }
+    Ok(Some(path.replace('\\', "/")))
 }
 
 fn validate_target_path(target_dir: &Path, target_display: &str) -> Result<(), ScaffoldFailure> {
@@ -474,6 +508,7 @@ fn count_planned_inventory(files: &BTreeMap<String, Vec<u8>>) -> (usize, usize, 
 fn build_scaffold_files(
     project_name: &str,
     template: ScaffoldTemplate,
+    engine_path: Option<&str>,
     target_display: &str,
 ) -> Result<BTreeMap<String, Vec<u8>>, ScaffoldFailure> {
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -581,7 +616,7 @@ fn build_scaffold_files(
     let crate_ident = rust_crate_ident(project_name);
     files.insert(
         String::from("Cargo.toml"),
-        build_starter_cargo_toml(&crate_ident).into_bytes(),
+        build_starter_cargo_toml(&crate_ident, engine_path).into_bytes(),
     );
     files.insert(
         String::from("rust-toolchain.toml"),
@@ -615,16 +650,30 @@ fn rust_crate_ident(project_name: &str) -> String {
     ident
 }
 
-fn build_starter_cargo_toml(crate_ident: &str) -> String {
-    format!(
-        r#"[package]
-name = "{crate_ident}"
-version = "0.1.0"
-edition = "2024"
+fn escape_toml_basic_string(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
 
-[dependencies]
-unbound-engine = {{ git = "https://github.com/unbound-ui/unbound-engine.git" }}
-"#
+fn build_starter_cargo_toml(crate_ident: &str, engine_path: Option<&str>) -> String {
+    let engine_dep = match engine_path {
+        Some(path) => {
+            let escaped = escape_toml_basic_string(path);
+            format!("unbound-engine = {{ path = \"{escaped}\" }}")
+        }
+        None => String::from(
+            "unbound-engine = { git = \"https://github.com/unbound-ui/unbound-engine.git\" }",
+        ),
+    };
+    format!(
+        "[package]\nname = \"{crate_ident}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{engine_dep}\n"
     )
 }
 
@@ -906,24 +955,38 @@ fn build_starter_main_rs(project_name: &str, crate_ident: &str) -> String {
         r#"//! Minimal desktop entry point wired to `unbound_engine::prelude::run_game`.
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use {crate_ident}::{{
     DEFAULT_SAVE_SLOT, GameState, HOT_RELOAD_ASSETS_DIR, load_checkpoint, open_hot_reload_assets,
     save_checkpoint,
 }};
+use unbound_engine::app::Edges;
+use unbound_engine::app::prelude::{{Align, Justify, TextStyle}};
 use unbound_engine::assets::AssetServer;
 use unbound_engine::prelude::{{
-    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, GameWindowConfig,
-    PlatformError, ViewBuilder, run_game,
+    AppContext, AppEvent, AppKey, Application, Dim, DirtyFlags, EventOutcome, GameWindowConfig,
+    RawNodeDesc, ViewBuilder, run_game,
 }};
+
+const HUD_ROOT_KEY: u64 = 0x7374_6172_7465_0001;
+const HUD_CARD_KEY: u64 = 0x7374_6172_7465_0002;
+const HUD_TITLE_KEY: u64 = 0x7374_6172_7465_0003;
+const HUD_METRICS_KEY: u64 = 0x7374_6172_7465_0004;
+const HUD_POSITION_KEY: u64 = 0x7374_6172_7465_0005;
+const HUD_DEBUG_KEY: u64 = 0x7374_6172_7465_0006;
+const HUD_CONTROLS_KEY: u64 = 0x7374_6172_7465_0007;
+const HUD_STATUS_KEY: u64 = 0x7374_6172_7465_0008;
 
 struct StarterGameApp {{
     assets: Option<AssetServer>,
     saves_dir: PathBuf,
+    debug_overlay: bool,
+    status_message: String,
 }}
 
 impl StarterGameApp {{
-    fn new() -> Self {{
+    fn new(debug_overlay: bool) -> Self {{
         let project_root = PathBuf::from(".");
         let assets = match open_hot_reload_assets(&project_root) {{
             Ok(server) => Some(server),
@@ -937,6 +1000,8 @@ impl StarterGameApp {{
         Self {{
             assets,
             saves_dir: project_root.join(".saves"),
+            debug_overlay,
+            status_message: String::from("Ready"),
         }}
     }}
 }}
@@ -944,14 +1009,20 @@ impl StarterGameApp {{
 impl Application for StarterGameApp {{
     type State = GameState;
 
-    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {{
+    fn init(&mut self, ctx: &mut AppContext) -> Self::State {{
+        if self.debug_overlay {{
+            ctx.set_performance_monitor_visible(true);
+        }}
         if self.assets.is_none() {{
             eprintln!(
                 "[{project_name}] continuing without hot-reload asset server; check `{{HOT_RELOAD_ASSETS_DIR}}/` or run `unbound-engine-hub doctor`"
             );
         }}
         match load_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT) {{
-            Ok(loaded) => loaded,
+            Ok(loaded) => {{
+                self.status_message = format!("Loaded save slot `{{DEFAULT_SAVE_SLOT}}`");
+                loaded
+            }}
             Err(err) => {{
                 eprintln!(
                     "[{project_name}] starting with fresh state (slot `{{DEFAULT_SAVE_SLOT}}` not loaded: {{err}})"
@@ -967,6 +1038,7 @@ impl Application for StarterGameApp {{
         event: AppEvent,
         _ctx: &mut AppContext,
     ) -> EventOutcome {{
+        let mut dirty = DirtyFlags::NONE;
         if let AppEvent::Key {{
             key,
             pressed: true,
@@ -974,34 +1046,135 @@ impl Application for StarterGameApp {{
         }} = event
         {{
             match key {{
-                AppKey::Character('d' | 'D') | AppKey::Right => state.step(true),
+                AppKey::Character('d' | 'D') | AppKey::Right => {{
+                    state.step(true);
+                    self.status_message = format!("Stepped to tick {{}}", state.tick);
+                    dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }}
                 AppKey::F(5) => {{
-                    if let Err(err) = save_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT, state) {{
-                        eprintln!(
-                            "[{project_name}] failed to save slot `{{DEFAULT_SAVE_SLOT}}`: {{err}}"
-                        );
+                    match save_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT, state) {{
+                        Ok(()) => {{
+                            self.status_message = format!(
+                                "Saved slot `{{DEFAULT_SAVE_SLOT}}` at tick {{}}",
+                                state.tick
+                            );
+                        }}
+                        Err(err) => {{
+                            self.status_message = format!("Save failed: {{err}}");
+                            eprintln!(
+                                "[{project_name}] failed to save slot `{{DEFAULT_SAVE_SLOT}}`: {{err}}"
+                            );
+                        }}
                     }}
+                    dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }}
                 AppKey::F(9) => match load_checkpoint(&self.saves_dir, DEFAULT_SAVE_SLOT) {{
-                    Ok(loaded) => *state = loaded,
+                    Ok(loaded) => {{
+                        *state = loaded;
+                        self.status_message = format!(
+                            "Loaded slot `{{DEFAULT_SAVE_SLOT}}` at tick {{}}",
+                            state.tick
+                        );
+                        dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    }}
                     Err(err) => {{
+                        self.status_message = format!("Load failed: {{err}}");
                         eprintln!(
                             "[{project_name}] failed to load slot `{{DEFAULT_SAVE_SLOT}}`: {{err}}"
                         );
+                        dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }}
                 }},
                 _ => {{}}
             }}
         }}
-        EventOutcome::new(DirtyFlags::NONE)
+        EventOutcome::new(dirty)
     }}
 
-    fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {{}}
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {{
+        let metrics_line = format!("Tick: {{}}   Score: {{}}", state.tick, state.score);
+        let position_line = format!(
+            "Position: ({{:.3}}m, {{:.3}}m)",
+            (state.player_x_mm as f32) * 0.001,
+            (state.player_y_mm as f32) * 0.001
+        );
+        let debug_line = if self.debug_overlay {{
+            "Debug Overlay: ON (UNBOUND_DEBUG_OVERLAY=1)"
+        }} else {{
+            "Debug Overlay: OFF (set UNBOUND_DEBUG_OVERLAY=1 to enable)"
+        }};
+        let controls_line =
+            "Controls: [D / Right] Step +10 Score   [F5] Quick Save   [F9] Quick Load";
+        let status_line = format!("Status: {{}}", self.status_message);
+
+        let root_desc = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .column()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .padding(Edges::all(24.0))
+            .fill_rgba([16, 20, 28, 255]);
+
+        let card_border = if self.debug_overlay {{
+            [34, 197, 94, 200]
+        }} else {{
+            [148, 163, 184, 96]
+        }};
+        let card_desc = RawNodeDesc::container()
+            .width(Dim::px(580.0))
+            .column()
+            .gap(12.0)
+            .padding(Edges::all(24.0))
+            .fill_rgba([24, 30, 42, 245])
+            .border_rgba(card_border, 1.5)
+            .radius(12.0);
+
+        let title_style = TextStyle {{
+            font_size: 22.0,
+            weight: 700,
+            ..TextStyle::default()
+        }};
+        let metric_style = TextStyle {{
+            font_size: 16.0,
+            weight: 600,
+            ..TextStyle::default()
+        }};
+        let hint_style = TextStyle {{
+            font_size: 13.0,
+            weight: 500,
+            ..TextStyle::default()
+        }};
+
+        view.container(HUD_ROOT_KEY, root_desc, |root| {{
+            root.container(HUD_CARD_KEY, card_desc, |card| {{
+                let _ = card.text(HUD_TITLE_KEY, "{project_name}", title_style);
+                let _ = card.text(HUD_METRICS_KEY, &metrics_line, metric_style.clone());
+                let _ = card.text(HUD_POSITION_KEY, &position_line, metric_style);
+                let _ = card.text(HUD_DEBUG_KEY, debug_line, hint_style.clone());
+                let _ = card.text(HUD_CONTROLS_KEY, controls_line, hint_style.clone());
+                let _ = card.text(HUD_STATUS_KEY, &status_line, hint_style);
+            }});
+        }});
+    }}
 }}
 
-fn main() -> Result<(), PlatformError> {{
-    let config = GameWindowConfig::new("{project_name}");
-    run_game(StarterGameApp::new(), config)
+fn main() -> ExitCode {{
+    let config = match GameWindowConfig::new("{project_name}").with_debug_overlay_from_env() {{
+        Ok(config) => config,
+        Err(err) => {{
+            eprintln!("[{project_name}] invalid UNBOUND_DEBUG_OVERLAY: {{err}}");
+            return ExitCode::FAILURE;
+        }}
+    }};
+    let debug_overlay = config.debug_tools;
+    match run_game(StarterGameApp::new(debug_overlay), config) {{
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {{
+            eprintln!("[{project_name}] window execution failed: {{err}}");
+            ExitCode::FAILURE
+        }}
+    }}
 }}
 "#
     )
@@ -1335,6 +1508,7 @@ mod tests {
         let dry_options = ScaffoldOptions {
             project_name: Some(String::from("dry-game")),
             template: ScaffoldTemplate::Minimal,
+            engine_path: None,
             dry_run: true,
         };
         let dry_report = scaffold_project(&dry_target, &dry_options).expect("dry-run scaffold");
@@ -1350,6 +1524,7 @@ mod tests {
         let live_options = ScaffoldOptions {
             project_name: Some(String::from("live-game")),
             template: ScaffoldTemplate::Minimal,
+            engine_path: None,
             dry_run: false,
         };
         let live_report = scaffold_project(&live_target, &live_options).expect("live scaffold");
@@ -1368,6 +1543,59 @@ mod tests {
         assert!(content.contains("channel = \"nightly\""));
         assert!(content.contains("components = [\"rustfmt\", \"clippy\"]"));
         assert!(content.contains("profile = \"minimal\""));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scaffold_engine_path_option_writes_local_path_dependency_and_rejects_invalid_values() {
+        let base = std::env::temp_dir().join(format!(
+            "unbound_engine_hub_scaffold_engine_path_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        let local_target = base.join("offline-game");
+        let local_options = ScaffoldOptions {
+            project_name: Some(String::from("offline-game")),
+            template: ScaffoldTemplate::Minimal,
+            engine_path: Some(String::from("..\\..\\crates\\unbound-engine")),
+            dry_run: false,
+        };
+        scaffold_project(&local_target, &local_options).expect("local engine path scaffold");
+
+        let cargo_toml =
+            fs::read_to_string(local_target.join("Cargo.toml")).expect("read Cargo.toml");
+        assert!(
+            cargo_toml.contains("unbound-engine = { path = \"../../crates/unbound-engine\" }"),
+            "unexpected Cargo.toml:\n{cargo_toml}"
+        );
+        assert!(!cargo_toml.contains("git ="));
+
+        let bad_target = base.join("bad-engine-path");
+        let empty_err = scaffold_project(
+            &bad_target,
+            &ScaffoldOptions {
+                project_name: Some(String::from("bad-engine-path")),
+                template: ScaffoldTemplate::Minimal,
+                engine_path: Some(String::from("   ")),
+                dry_run: false,
+            },
+        )
+        .expect_err("blank engine_path must fail");
+        assert_eq!(empty_err.code, "INVALID_ENGINE_PATH");
+
+        let nul_err = scaffold_project(
+            &bad_target,
+            &ScaffoldOptions {
+                project_name: Some(String::from("bad-engine-path")),
+                template: ScaffoldTemplate::Minimal,
+                engine_path: Some(String::from("/tmp/bad\0path")),
+                dry_run: false,
+            },
+        )
+        .expect_err("NUL engine_path must fail");
+        assert_eq!(nul_err.code, "INVALID_ENGINE_PATH");
 
         let _ = fs::remove_dir_all(&base);
     }
