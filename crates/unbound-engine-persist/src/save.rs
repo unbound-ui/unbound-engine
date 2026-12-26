@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::canonical_ron::verify_ron_roundtrip_stability;
 use crate::envelope::{
     ChecksumKind, DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES, EnvelopeHeader,
-    PayloadEncoding, SlotPreview, compute_content_digest, decode_envelope_with_limit,
-    decode_payload, encode_envelope, encode_payload, validate_payload_structure,
+    PayloadEncoding, SlotPreview, compute_content_digest, decode_envelope_borrowed, decode_payload,
+    encode_envelope, encode_envelope_with_payload_into, encode_payload, validate_payload_structure,
     verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
@@ -494,15 +494,19 @@ impl MigrationRegistry {
         Ok(())
     }
 
+    fn validate_registry_health(&self) -> PersistResult<()> {
+        if let Some(&dup) = self.duplicate_registrations.first() {
+            return Err(PersistError::DuplicateMigration { from: dup });
+        }
+        self.detect_any_cycle()
+    }
+
     pub fn plan_chain(
         &self,
         from_version: u32,
         target_version: u32,
     ) -> PersistResult<MigrationPlan> {
-        if let Some(&dup) = self.duplicate_registrations.first() {
-            return Err(PersistError::DuplicateMigration { from: dup });
-        }
-        self.detect_any_cycle()?;
+        self.validate_registry_health()?;
 
         if from_version > target_version {
             return Err(PersistError::VersionTooNew {
@@ -800,6 +804,7 @@ impl MigrationRegistry {
 
         let mut version = from_version;
         let mut current_bytes = initial_bytes;
+        let mut current_digest = initial_digest;
         let mut step_reports = Vec::with_capacity(plan.hop_count());
 
         while version != target_version {
@@ -811,7 +816,7 @@ impl MigrationRegistry {
                     to: version.saturating_add(1),
                 })?;
             let input_bytes = current_bytes.len();
-            let input_digest = compute_content_digest(&current_bytes);
+            let input_digest = current_digest;
             let next_bytes = (step.func)(encoding, &current_bytes)?;
             let output_bytes = next_bytes.len();
             let output_digest = compute_content_digest(&next_bytes);
@@ -827,10 +832,11 @@ impl MigrationRegistry {
             });
 
             current_bytes = next_bytes;
+            current_digest = output_digest;
             version = step.to_version;
         }
 
-        let final_digest = compute_content_digest(&current_bytes);
+        let final_digest = current_digest;
         Ok(MigrationOutcome {
             bytes: current_bytes,
             report: MigrationReport {
@@ -908,18 +914,42 @@ impl<'a> SchemaMigrator<'a> {
         self.dry_run_envelope_with_limit(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)
     }
 
+    fn noop_report_for_borrowed(
+        &self,
+        header: &EnvelopeHeader,
+        payload_slice: &[u8],
+        dry_run: bool,
+    ) -> PersistResult<MigrationReport> {
+        self.registry.validate_registry_health()?;
+        let digest = compute_content_digest(payload_slice);
+        Ok(MigrationReport {
+            from_version: header.schema_version,
+            target_version: self.target_version,
+            encoding: header.encoding,
+            dry_run,
+            version_path: vec![header.schema_version],
+            steps: Vec::new(),
+            initial_digest: digest,
+            final_digest: digest,
+        })
+    }
+
     pub fn dry_run_envelope_with_limit(
         &self,
         envelope_bytes: &[u8],
         max_payload_bytes: usize,
     ) -> PersistResult<MigrationReport> {
-        let (header, payload_bytes) =
-            decode_envelope_with_limit(envelope_bytes, max_payload_bytes)?;
+        let (header, payload_slice) = decode_envelope_borrowed(envelope_bytes, max_payload_bytes)?;
+        if header.schema_version == self.target_version {
+            let report = self.noop_report_for_borrowed(&header, payload_slice, true)?;
+            validate_payload_structure(payload_slice, header.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
+            return Ok(report);
+        }
         let outcome = self.registry.execute_migration(
             header.schema_version,
             self.target_version,
             header.encoding,
-            payload_bytes,
+            payload_slice.to_vec(),
             true,
         )?;
         validate_payload_structure(&outcome.bytes, header.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
@@ -930,13 +960,18 @@ impl<'a> SchemaMigrator<'a> {
         &self,
         envelope_bytes: &[u8],
     ) -> PersistResult<MigrationReport> {
-        let (header, payload_bytes) =
-            decode_envelope_with_limit(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
+        let (header, payload_slice) =
+            decode_envelope_borrowed(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
+        if header.schema_version == self.target_version {
+            let report = self.noop_report_for_borrowed(&header, payload_slice, true)?;
+            let _: T = decode_payload(payload_slice, header.encoding)?;
+            return Ok(report);
+        }
         let outcome = self.registry.execute_migration(
             header.schema_version,
             self.target_version,
             header.encoding,
-            payload_bytes,
+            payload_slice.to_vec(),
             true,
         )?;
         let _: T = decode_payload(&outcome.bytes, header.encoding)?;
@@ -948,10 +983,24 @@ impl<'a> SchemaMigrator<'a> {
         envelope_bytes: &[u8],
         checksum_kind: ChecksumKind,
     ) -> PersistResult<(Vec<u8>, MigrationReport)> {
-        let (header, payload_bytes) =
-            decode_envelope_with_limit(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
-        let outcome =
-            self.migrate_payload(header.schema_version, header.encoding, payload_bytes)?;
+        let (header, payload_slice) =
+            decode_envelope_borrowed(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
+        if header.schema_version == self.target_version {
+            let report = self.noop_report_for_borrowed(&header, payload_slice, false)?;
+            let upgraded = encode_envelope(
+                self.target_version,
+                header.encoding,
+                checksum_kind,
+                &header.preview,
+                payload_slice,
+            )?;
+            return Ok((upgraded, report));
+        }
+        let outcome = self.migrate_payload(
+            header.schema_version,
+            header.encoding,
+            payload_slice.to_vec(),
+        )?;
         let upgraded = encode_envelope(
             self.target_version,
             header.encoding,
@@ -986,10 +1035,28 @@ impl<'a> SchemaMigrator<'a> {
     where
         T: Serialize + DeserializeOwned + PartialEq,
     {
-        let (header, payload_bytes) =
-            decode_envelope_with_limit(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
-        let outcome =
-            self.migrate_payload(header.schema_version, header.encoding, payload_bytes)?;
+        let (header, payload_slice) =
+            decode_envelope_borrowed(envelope_bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
+        if header.schema_version == self.target_version {
+            let report = self.noop_report_for_borrowed(&header, payload_slice, false)?;
+            let data: T = decode_payload(payload_slice, header.encoding)?;
+            if header.encoding == PayloadEncoding::Ron {
+                let _ = verify_ron_roundtrip_stability(&data, "migrated_save_payload")?;
+            }
+            let upgraded = encode_envelope(
+                self.target_version,
+                header.encoding,
+                checksum_kind,
+                &header.preview,
+                payload_slice,
+            )?;
+            return Ok((upgraded, data, report));
+        }
+        let outcome = self.migrate_payload(
+            header.schema_version,
+            header.encoding,
+            payload_slice.to_vec(),
+        )?;
         let data: T = decode_payload(&outcome.bytes, header.encoding)?;
         if header.encoding == PayloadEncoding::Ron {
             let _ = verify_ron_roundtrip_stability(&data, "migrated_save_payload")?;
@@ -1106,6 +1173,21 @@ where
         self.encode_with(data, preview, self.default_encoding, self.default_checksum)
     }
 
+    pub fn encode_into(
+        &self,
+        data: &T,
+        preview: &SlotPreview,
+        out: &mut Vec<u8>,
+    ) -> PersistResult<()> {
+        self.encode_with_into(
+            data,
+            preview,
+            self.default_encoding,
+            self.default_checksum,
+            out,
+        )
+    }
+
     pub fn encode_with(
         &self,
         data: &T,
@@ -1113,13 +1195,26 @@ where
         encoding: PayloadEncoding,
         checksum_kind: ChecksumKind,
     ) -> PersistResult<Vec<u8>> {
-        let payload_bytes = encode_payload(data, encoding)?;
-        encode_envelope(
+        let mut out = Vec::new();
+        self.encode_with_into(data, preview, encoding, checksum_kind, &mut out)?;
+        Ok(out)
+    }
+
+    pub fn encode_with_into(
+        &self,
+        data: &T,
+        preview: &SlotPreview,
+        encoding: PayloadEncoding,
+        checksum_kind: ChecksumKind,
+        out: &mut Vec<u8>,
+    ) -> PersistResult<()> {
+        encode_envelope_with_payload_into(
             self.current_version,
             encoding,
             checksum_kind,
             preview,
-            &payload_bytes,
+            data,
+            out,
         )
     }
 
@@ -1171,16 +1266,7 @@ where
         bytes: &[u8],
         max_payload_bytes: usize,
     ) -> PersistResult<LoadedSave<T>> {
-        self.decode_with_limit_and_report(bytes, max_payload_bytes)
-            .map(|(loaded, _)| loaded)
-    }
-
-    fn decode_with_limit_and_report(
-        &self,
-        bytes: &[u8],
-        max_payload_bytes: usize,
-    ) -> PersistResult<(LoadedSave<T>, MigrationReport)> {
-        let (header, payload_bytes) = decode_envelope_with_limit(bytes, max_payload_bytes)?;
+        let (header, payload_slice) = decode_envelope_borrowed(bytes, max_payload_bytes)?;
         let original_version = header.schema_version;
 
         if original_version > self.current_version {
@@ -1190,24 +1276,81 @@ where
             });
         }
 
+        if original_version == self.current_version {
+            self.migrations.validate_registry_health()?;
+            let data: T = decode_payload(payload_slice, header.encoding)?;
+            return Ok(LoadedSave {
+                header,
+                data,
+                migrated_from: None,
+            });
+        }
+
+        let migrated_bytes = self.migrations.migrate_bytes(
+            original_version,
+            self.current_version,
+            header.encoding,
+            payload_slice.to_vec(),
+        )?;
+        let data: T = decode_payload(&migrated_bytes, header.encoding)?;
+        Ok(LoadedSave {
+            header,
+            data,
+            migrated_from: Some(original_version),
+        })
+    }
+
+    fn decode_with_limit_and_report(
+        &self,
+        bytes: &[u8],
+        max_payload_bytes: usize,
+    ) -> PersistResult<(LoadedSave<T>, MigrationReport)> {
+        let (header, payload_slice) = decode_envelope_borrowed(bytes, max_payload_bytes)?;
+        let original_version = header.schema_version;
+
+        if original_version > self.current_version {
+            return Err(PersistError::VersionTooNew {
+                found: original_version,
+                current: self.current_version,
+            });
+        }
+
+        if original_version == self.current_version {
+            self.migrations.validate_registry_health()?;
+            let data: T = decode_payload(payload_slice, header.encoding)?;
+            let digest = compute_content_digest(payload_slice);
+            let report = MigrationReport {
+                from_version: original_version,
+                target_version: self.current_version,
+                encoding: header.encoding,
+                dry_run: false,
+                version_path: vec![original_version],
+                steps: Vec::new(),
+                initial_digest: digest,
+                final_digest: digest,
+            };
+            return Ok((
+                LoadedSave {
+                    header,
+                    data,
+                    migrated_from: None,
+                },
+                report,
+            ));
+        }
+
         let outcome = self.migrations.migrate_bytes_with_report(
             original_version,
             self.current_version,
             header.encoding,
-            payload_bytes,
+            payload_slice.to_vec(),
         )?;
-        let migrated_from = if original_version < self.current_version {
-            Some(original_version)
-        } else {
-            None
-        };
-
         let data: T = decode_payload(&outcome.bytes, header.encoding)?;
         Ok((
             LoadedSave {
                 header,
                 data,
-                migrated_from,
+                migrated_from: Some(original_version),
             },
             outcome.report,
         ))

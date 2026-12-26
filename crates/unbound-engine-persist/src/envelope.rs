@@ -88,22 +88,40 @@ impl ChecksumKind {
 
     #[must_use]
     pub fn compute(self, data: &[u8]) -> Vec<u8> {
+        self.compute_stack(data).as_slice().to_vec()
+    }
+
+    fn compute_stack(self, data: &[u8]) -> StackChecksum {
         match self {
-            Self::Crc32 => crc32fast::hash(data).to_le_bytes().to_vec(),
-            Self::Blake3 => blake3::hash(data).as_bytes().to_vec(),
+            Self::Crc32 => StackChecksum::Crc32(crc32fast::hash(data).to_le_bytes()),
+            Self::Blake3 => StackChecksum::Blake3(*blake3::hash(data).as_bytes()),
         }
     }
 
     pub fn verify(self, data: &[u8], expected_digest: &[u8]) -> PersistResult<()> {
-        let computed = self.compute(data);
+        let computed = self.compute_stack(data);
         if computed.as_slice() == expected_digest {
             Ok(())
         } else {
             Err(PersistError::ChecksumMismatch {
                 kind: self,
                 expected: encode_hex(expected_digest),
-                actual: encode_hex(&computed),
+                actual: encode_hex(computed.as_slice()),
             })
+        }
+    }
+}
+
+enum StackChecksum {
+    Crc32([u8; 4]),
+    Blake3([u8; 32]),
+}
+
+impl StackChecksum {
+    const fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Crc32(bytes) => bytes,
+            Self::Blake3(bytes) => bytes,
         }
     }
 }
@@ -154,16 +172,54 @@ pub fn encode_payload<T: Serialize>(
     value: &T,
     encoding: PayloadEncoding,
 ) -> PersistResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    encode_payload_into(value, encoding, &mut bytes)?;
+    Ok(bytes)
+}
+
+pub fn encode_payload_into<T: Serialize>(
+    value: &T,
+    encoding: PayloadEncoding,
+    out: &mut Vec<u8>,
+) -> PersistResult<()> {
+    out.clear();
+    append_payload_into(value, encoding, out)
+}
+
+fn append_payload_into<T: Serialize>(
+    value: &T,
+    encoding: PayloadEncoding,
+    out: &mut Vec<u8>,
+) -> PersistResult<()> {
+    let start = out.len();
     match encoding {
         PayloadEncoding::Ron => {
-            let text = crate::canonical_ron::to_canonical_ron_string(value)?;
-            Ok(text.into_bytes())
+            struct VecUtf8Writer<'a>(&'a mut Vec<u8>);
+            impl std::fmt::Write for VecUtf8Writer<'_> {
+                fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                    self.0.extend_from_slice(s.as_bytes());
+                    Ok(())
+                }
+            }
+
+            ron::ser::to_writer_pretty(
+                VecUtf8Writer(out),
+                value,
+                crate::canonical_ron::canonical_pretty_config(),
+            )
+            .map_err(|err| PersistError::RonEncode(err.to_string()))?;
+            crate::canonical_ron::validate_ron_bytes_safety(
+                &out[start..],
+                "canonical RON encode",
+                usize::MAX,
+            )?;
+            Ok(())
         }
         PayloadEncoding::MsgPackNamed => {
-            let mut bytes = rmp_serde::to_vec_named(value)
+            rmp_serde::encode::write_named(&mut *out, value)
                 .map_err(|err| PersistError::MsgPackEncode(err.to_string()))?;
-            sanitize_msgpack_payload(&mut bytes, "canonical MsgPack encode")?;
-            Ok(bytes)
+            sanitize_msgpack_payload(&mut out[start..], "canonical MsgPack encode")?;
+            Ok(())
         }
     }
 }
@@ -214,39 +270,126 @@ pub fn encode_envelope(
     preview: &SlotPreview,
     payload_bytes: &[u8],
 ) -> PersistResult<Vec<u8>> {
-    let preview_bytes = rmp_serde::to_vec_named(preview)
-        .map_err(|err| PersistError::MsgPackEncode(err.to_string()))?;
-    let preview_len =
-        u16::try_from(preview_bytes.len()).map_err(|_| PersistError::PreviewTooLarge {
-            len: preview_bytes.len(),
-        })?;
+    let mut out = Vec::new();
+    encode_envelope_into(
+        schema_version,
+        encoding,
+        checksum_kind,
+        preview,
+        payload_bytes,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+pub fn encode_envelope_into(
+    schema_version: u32,
+    encoding: PayloadEncoding,
+    checksum_kind: ChecksumKind,
+    preview: &SlotPreview,
+    payload_bytes: &[u8],
+    out: &mut Vec<u8>,
+) -> PersistResult<()> {
     let payload_len =
         u64::try_from(payload_bytes.len()).map_err(|_| PersistError::PayloadLengthMismatch {
             declared: u64::MAX,
             actual: payload_bytes.len(),
         })?;
 
-    let total_capacity = ENVELOPE_FIXED_HEADER_LEN
-        .saturating_add(preview_bytes.len())
+    out.clear();
+    let estimated_capacity = ENVELOPE_FIXED_HEADER_LEN
+        .saturating_add(64)
         .saturating_add(payload_bytes.len())
         .saturating_add(checksum_kind.digest_len());
-    let mut out = Vec::with_capacity(total_capacity);
+    out.reserve(estimated_capacity);
+    out.resize(ENVELOPE_FIXED_HEADER_LEN, 0);
 
-    out.extend_from_slice(&ENVELOPE_MAGIC);
-    out.extend_from_slice(&ENVELOPE_VERSION.to_le_bytes());
-    out.push(encoding.to_byte());
-    out.push(CompressionKind::None.to_byte());
-    out.push(checksum_kind.to_byte());
-    out.push(0_u8);
-    out.extend_from_slice(&preview_len.to_le_bytes());
-    out.extend_from_slice(&schema_version.to_le_bytes());
-    out.extend_from_slice(&payload_len.to_le_bytes());
-    out.extend_from_slice(&preview_bytes);
+    rmp_serde::encode::write_named(&mut *out, preview)
+        .map_err(|err| PersistError::MsgPackEncode(err.to_string()))?;
+    let preview_byte_len = out.len().saturating_sub(ENVELOPE_FIXED_HEADER_LEN);
+    let preview_len =
+        u16::try_from(preview_byte_len).map_err(|_| PersistError::PreviewTooLarge {
+            len: preview_byte_len,
+        })?;
+
+    write_fixed_header(
+        &mut out[..ENVELOPE_FIXED_HEADER_LEN],
+        encoding,
+        checksum_kind,
+        preview_len,
+        schema_version,
+        payload_len,
+    );
     out.extend_from_slice(payload_bytes);
 
-    let digest = checksum_kind.compute(&out);
-    out.extend_from_slice(&digest);
-    Ok(out)
+    let digest = checksum_kind.compute_stack(out);
+    out.extend_from_slice(digest.as_slice());
+    Ok(())
+}
+
+pub fn encode_envelope_with_payload_into<T: Serialize>(
+    schema_version: u32,
+    encoding: PayloadEncoding,
+    checksum_kind: ChecksumKind,
+    preview: &SlotPreview,
+    value: &T,
+    out: &mut Vec<u8>,
+) -> PersistResult<()> {
+    out.clear();
+    let estimated_capacity = ENVELOPE_FIXED_HEADER_LEN
+        .saturating_add(128)
+        .saturating_add(checksum_kind.digest_len());
+    out.reserve(estimated_capacity);
+    out.resize(ENVELOPE_FIXED_HEADER_LEN, 0);
+
+    rmp_serde::encode::write_named(&mut *out, preview)
+        .map_err(|err| PersistError::MsgPackEncode(err.to_string()))?;
+    let preview_byte_len = out.len().saturating_sub(ENVELOPE_FIXED_HEADER_LEN);
+    let preview_len =
+        u16::try_from(preview_byte_len).map_err(|_| PersistError::PreviewTooLarge {
+            len: preview_byte_len,
+        })?;
+
+    let payload_start = out.len();
+    append_payload_into(value, encoding, out)?;
+    let payload_byte_len = out.len().saturating_sub(payload_start);
+    let payload_len =
+        u64::try_from(payload_byte_len).map_err(|_| PersistError::PayloadLengthMismatch {
+            declared: u64::MAX,
+            actual: payload_byte_len,
+        })?;
+
+    write_fixed_header(
+        &mut out[..ENVELOPE_FIXED_HEADER_LEN],
+        encoding,
+        checksum_kind,
+        preview_len,
+        schema_version,
+        payload_len,
+    );
+
+    let digest = checksum_kind.compute_stack(out);
+    out.extend_from_slice(digest.as_slice());
+    Ok(())
+}
+
+fn write_fixed_header(
+    header_buf: &mut [u8],
+    encoding: PayloadEncoding,
+    checksum_kind: ChecksumKind,
+    preview_len: u16,
+    schema_version: u32,
+    payload_len: u64,
+) {
+    header_buf[0..4].copy_from_slice(&ENVELOPE_MAGIC);
+    header_buf[4..6].copy_from_slice(&ENVELOPE_VERSION.to_le_bytes());
+    header_buf[6] = encoding.to_byte();
+    header_buf[7] = CompressionKind::None.to_byte();
+    header_buf[8] = checksum_kind.to_byte();
+    header_buf[9] = 0_u8;
+    header_buf[10..12].copy_from_slice(&preview_len.to_le_bytes());
+    header_buf[12..16].copy_from_slice(&schema_version.to_le_bytes());
+    header_buf[16..24].copy_from_slice(&payload_len.to_le_bytes());
 }
 
 pub fn decode_envelope(bytes: &[u8]) -> PersistResult<(EnvelopeHeader, Vec<u8>)> {
@@ -257,8 +400,16 @@ pub fn decode_envelope_with_limit(
     bytes: &[u8],
     max_payload_bytes: usize,
 ) -> PersistResult<(EnvelopeHeader, Vec<u8>)> {
-    let (header, payload_slice, _) = verify_and_split_envelope(bytes, max_payload_bytes)?;
+    let (header, payload_slice) = decode_envelope_borrowed(bytes, max_payload_bytes)?;
     Ok((header, payload_slice.to_vec()))
+}
+
+pub fn decode_envelope_borrowed(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<(EnvelopeHeader, &[u8])> {
+    let (header, payload_slice, _) = verify_and_split_envelope(bytes, max_payload_bytes)?;
+    Ok((header, payload_slice))
 }
 
 pub fn peek_header(bytes: &[u8]) -> PersistResult<EnvelopeHeader> {
@@ -407,7 +558,8 @@ fn validate_ron_structure(bytes: &[u8], max_depth: usize) -> PersistResult<()> {
     crate::canonical_ron::validate_ron_bytes_safety(bytes, "save payload", max_depth)
 }
 
-enum MpFrame {
+#[derive(Clone, Copy)]
+enum MpFrame<'a> {
     Root {
         remaining: usize,
     },
@@ -417,11 +569,11 @@ enum MpFrame {
     Map {
         remaining: usize,
         expecting_key: bool,
-        current_key: Option<String>,
+        current_key: Option<&'a str>,
     },
 }
 
-impl MpFrame {
+impl MpFrame<'_> {
     const fn remaining(&self) -> usize {
         match self {
             Self::Root { remaining } | Self::Array { remaining } | Self::Map { remaining, .. } => {
@@ -436,6 +588,85 @@ impl MpFrame {
                 *remaining -= 1
             }
         }
+    }
+}
+
+const INLINE_MP_STACK_CAP: usize = 32;
+
+struct MpFrameStack<'a> {
+    inline: [MpFrame<'a>; INLINE_MP_STACK_CAP],
+    inline_len: usize,
+    overflow: Vec<MpFrame<'a>>,
+}
+
+impl<'a> MpFrameStack<'a> {
+    const fn new_with_root() -> Self {
+        let mut inline = [MpFrame::Root { remaining: 0 }; INLINE_MP_STACK_CAP];
+        inline[0] = MpFrame::Root { remaining: 1 };
+        Self {
+            inline,
+            inline_len: 1,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.inline_len + self.overflow.len()
+    }
+
+    fn push(&mut self, frame: MpFrame<'a>) {
+        if self.inline_len < INLINE_MP_STACK_CAP {
+            self.inline[self.inline_len] = frame;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(frame);
+        }
+    }
+
+    fn pop(&mut self) {
+        if !self.overflow.is_empty() {
+            let _ = self.overflow.pop();
+        } else if self.inline_len > 0 {
+            self.inline_len -= 1;
+        }
+    }
+
+    fn last(&self) -> Option<&MpFrame<'a>> {
+        if let Some(frame) = self.overflow.last() {
+            Some(frame)
+        } else if self.inline_len > 0 {
+            Some(&self.inline[self.inline_len - 1])
+        } else {
+            None
+        }
+    }
+
+    fn last_mut(&mut self) -> Option<&mut MpFrame<'a>> {
+        if let Some(frame) = self.overflow.last_mut() {
+            Some(frame)
+        } else if self.inline_len > 0 {
+            Some(&mut self.inline[self.inline_len - 1])
+        } else {
+            None
+        }
+    }
+
+    fn active_map_field(&self) -> Option<String> {
+        let from_overflow = self.overflow.iter().rev().find_map(|frame| match frame {
+            MpFrame::Map { current_key, .. } => *current_key,
+            MpFrame::Root { .. } | MpFrame::Array { .. } => None,
+        });
+        if let Some(key) = from_overflow {
+            return Some(key.to_owned());
+        }
+        self.inline[..self.inline_len]
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                MpFrame::Map { current_key, .. } => *current_key,
+                MpFrame::Root { .. } | MpFrame::Array { .. } => None,
+            })
+            .map(ToOwned::to_owned)
     }
 }
 
@@ -489,7 +720,7 @@ fn inspect_msgpack_structure(
     }
 
     let mut pos = 0_usize;
-    let mut stack = vec![MpFrame::Root { remaining: 1 }];
+    let mut stack = MpFrameStack::new_with_root();
     let mut pending_items = 1_usize;
 
     while let Some(top) = stack.last_mut() {
@@ -511,7 +742,7 @@ fn inspect_msgpack_structure(
 
         let marker_pos = pos;
         let marker = read_mp_u8(bytes, &mut pos)?;
-        let mut key_name: Option<String> = None;
+        let mut key_name: Option<&str> = None;
         let container = match marker {
             0x00..=0x7f | 0xc0 | 0xc2 | 0xc3 | 0xe0..=0xff => None,
             0xc1 => {
@@ -528,9 +759,7 @@ fn inspect_msgpack_structure(
                 let str_start = pos;
                 skip_mp_bytes(bytes, &mut pos, len)?;
                 if is_map_key {
-                    key_name = std::str::from_utf8(&bytes[str_start..pos])
-                        .ok()
-                        .map(ToOwned::to_owned);
+                    key_name = std::str::from_utf8(&bytes[str_start..pos]).ok();
                 }
                 None
             }
@@ -554,9 +783,7 @@ fn inspect_msgpack_structure(
                 let str_start = pos;
                 skip_mp_bytes(bytes, &mut pos, len)?;
                 if is_map_key {
-                    key_name = std::str::from_utf8(&bytes[str_start..pos])
-                        .ok()
-                        .map(ToOwned::to_owned);
+                    key_name = std::str::from_utf8(&bytes[str_start..pos]).ok();
                 }
                 None
             }
@@ -565,9 +792,7 @@ fn inspect_msgpack_structure(
                 let str_start = pos;
                 skip_mp_bytes(bytes, &mut pos, len)?;
                 if is_map_key {
-                    key_name = std::str::from_utf8(&bytes[str_start..pos])
-                        .ok()
-                        .map(ToOwned::to_owned);
+                    key_name = std::str::from_utf8(&bytes[str_start..pos]).ok();
                 }
                 None
             }
@@ -576,9 +801,7 @@ fn inspect_msgpack_structure(
                 let str_start = pos;
                 skip_mp_bytes(bytes, &mut pos, len)?;
                 if is_map_key {
-                    key_name = std::str::from_utf8(&bytes[str_start..pos])
-                        .ok()
-                        .map(ToOwned::to_owned);
+                    key_name = std::str::from_utf8(&bytes[str_start..pos]).ok();
                 }
                 None
             }
@@ -617,7 +840,7 @@ fn inspect_msgpack_structure(
                 if !value.is_finite() {
                     return Err(PersistError::NonFiniteFloat {
                         context: context.to_owned(),
-                        field: active_map_field(&stack),
+                        field: stack.active_map_field(),
                         literal: non_finite_literal(value.is_nan(), value.is_sign_negative()),
                         line: 1,
                         col: marker_pos.saturating_add(1),
@@ -638,7 +861,7 @@ fn inspect_msgpack_structure(
                 if !value.is_finite() {
                     return Err(PersistError::NonFiniteFloat {
                         context: context.to_owned(),
-                        field: active_map_field(&stack),
+                        field: stack.active_map_field(),
                         literal: non_finite_literal(value.is_nan(), value.is_sign_negative()),
                         line: 1,
                         col: marker_pos.saturating_add(1),
@@ -762,13 +985,6 @@ fn inspect_msgpack_structure(
     Ok(())
 }
 
-fn active_map_field(stack: &[MpFrame]) -> Option<String> {
-    stack.iter().rev().find_map(|frame| match frame {
-        MpFrame::Map { current_key, .. } => current_key.clone(),
-        MpFrame::Root { .. } | MpFrame::Array { .. } => None,
-    })
-}
-
 fn non_finite_literal(is_nan: bool, is_negative: bool) -> String {
     if is_nan {
         String::from("NaN")
@@ -833,7 +1049,7 @@ fn skip_mp_bytes(bytes: &[u8], pos: &mut usize, count: usize) -> PersistResult<(
     Ok(())
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for &byte in bytes {
