@@ -3,8 +3,8 @@ use std::fmt;
 use std::sync::Mutex;
 
 use unbound_engine_core::{
-    Blake3Hasher, DeterministicRng, EngineApp, HashLayer, PieParticipant, Plugin, Stage, System,
-    SystemContext, TimeMachineError, TimeMachineParticipant, Vec3,
+    Blake3Hasher, DeterministicRng, EngineApp, EventOverflowPolicy, HashLayer, PieParticipant,
+    Plugin, Stage, System, SystemContext, TimeMachineError, TimeMachineParticipant, Vec3,
 };
 
 use crate::AudioMixerState;
@@ -42,6 +42,10 @@ pub const DEFAULT_AUDIO_RNG_SEED: u64 = 0xA0D1_0001_5EED_0060;
 const MAX_PROCESSED_EVENT_KEYS: usize = 4_096;
 
 const MAX_COOLDOWN_ENTRIES: usize = 4_096;
+
+pub const DEFAULT_MAX_PLAYED_RECORDS: usize = 1_024;
+
+pub const DEFAULT_AUDIO_COMMAND_EVENT_CAPACITY: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AudioDriver {
@@ -109,6 +113,7 @@ pub struct AudioServiceConfig {
     pub bus_policies: BTreeMap<AudioBus, AudioBusPolicy>,
     pub dynamics: MasterDynamicsConfig,
     pub stop_all_fade_out_ms: u32,
+    pub max_played_records: usize,
 }
 
 impl Default for AudioServiceConfig {
@@ -125,6 +130,7 @@ impl Default for AudioServiceConfig {
             bus_policies,
             dynamics: MasterDynamicsConfig::default(),
             stop_all_fade_out_ms: 15,
+            max_played_records: DEFAULT_MAX_PLAYED_RECORDS,
         }
     }
 }
@@ -163,6 +169,12 @@ impl AudioServiceConfig {
     #[must_use]
     pub fn with_bus_policy(mut self, bus: AudioBus, policy: AudioBusPolicy) -> Self {
         self.bus_policies.insert(bus, policy.sanitized());
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_played_records(mut self, max_played_records: usize) -> Self {
+        self.max_played_records = max_played_records;
         self
     }
 }
@@ -1178,6 +1190,21 @@ impl AudioService {
     }
 
     #[must_use]
+    pub const fn max_played_records(&self) -> usize {
+        self.config.max_played_records
+    }
+
+    pub fn set_max_played_records(&mut self, max_played_records: usize) {
+        self.config.max_played_records = max_played_records;
+        if max_played_records == 0 {
+            self.played_records.clear();
+        } else if self.played_records.len() > max_played_records {
+            let excess = self.played_records.len() - max_played_records;
+            self.played_records.drain(..excess);
+        }
+    }
+
+    #[must_use]
     pub fn active_voices(&self) -> usize {
         self.active_voices.len()
     }
@@ -2002,20 +2029,27 @@ impl AudioService {
         let active_on_bus = self.active_voices_on(request.bus);
         self.telemetry
             .record_play(request.bus, routing, from_synth, active_on_bus);
-        self.played_records.push(PlayedAudioRecord {
-            voice_id,
-            cue_id: request.cue_id,
-            bus: request.bus,
-            routing,
-            effective_gain,
-            effective_pitch,
-            looping: request.loop_config.enabled,
-            sim_tick,
-            from_synth,
-            rendered_samples,
-            occlusion_factor,
-            suggested_lpf_cutoff_hz,
-        });
+        let max_records = self.config.max_played_records;
+        if max_records > 0 {
+            if self.played_records.len() >= max_records {
+                let excess = self.played_records.len() + 1 - max_records;
+                self.played_records.drain(..excess);
+            }
+            self.played_records.push(PlayedAudioRecord {
+                voice_id,
+                cue_id: request.cue_id,
+                bus: request.bus,
+                routing,
+                effective_gain,
+                effective_pitch,
+                looping: request.loop_config.enabled,
+                sim_tick,
+                from_synth,
+                rendered_samples,
+                occlusion_factor,
+                suggested_lpf_cutoff_hz,
+            });
+        }
 
         Ok(AudioPlayOutcome::Played(AudioPlaybackHandle {
             voice_id,
@@ -2491,7 +2525,10 @@ impl Plugin for AudioPlugin {
     }
 
     fn build(&self, app: &mut EngineApp) {
-        app.register_event::<AudioCommandEvent>();
+        app.register_event_with_policy::<AudioCommandEvent>(
+            Some(DEFAULT_AUDIO_COMMAND_EVENT_CAPACITY),
+            EventOverflowPolicy::DropOldest,
+        );
         app.insert_resource(AudioService::new(self.config.clone()));
         app.add_boxed_system(Stage::Update, 0, Box::new(AudioConsumeSystem));
     }
@@ -2786,5 +2823,69 @@ fn tm_wire_to_bus(wire: u8) -> Result<AudioBus, AudioError> {
         other => Err(AudioError::InvalidSnapshot {
             reason: format!("invalid audio bus tag {other}"),
         }),
+    }
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+
+    fn make_play_request(cue_id: &str) -> AudioPlayRequest {
+        AudioPlayRequest::new(
+            cue_id,
+            AudioBus::Ui,
+            AudioSource::PcmBuffer {
+                samples: vec![0.1; 16],
+                sample_rate_hz: DEFAULT_SAMPLE_RATE_HZ,
+            },
+        )
+    }
+
+    #[test]
+    fn played_records_respects_configured_ring_capacity() {
+        let config = AudioServiceConfig::headless().with_max_played_records(3);
+        let mut service = AudioService::new(config);
+        assert_eq!(service.max_played_records(), 3);
+
+        for i in 0..7_u64 {
+            let cue = format!("cue_{i}");
+            let outcome = service
+                .play_request(make_play_request(&cue), i)
+                .unwrap_or_else(|err| panic!("play_request failed: {err}"));
+            assert!(matches!(outcome, AudioPlayOutcome::Played(_)));
+        }
+
+        let records = service.played_records();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].cue_id, "cue_4");
+        assert_eq!(records[1].cue_id, "cue_5");
+        assert_eq!(records[2].cue_id, "cue_6");
+
+        service.set_max_played_records(2);
+        assert_eq!(service.played_records().len(), 2);
+        assert_eq!(service.played_records()[0].cue_id, "cue_5");
+        assert_eq!(service.played_records()[1].cue_id, "cue_6");
+
+        service.set_max_played_records(0);
+        assert!(service.played_records().is_empty());
+        let outcome = service
+            .play_request(make_play_request("cue_after_zero"), 8)
+            .unwrap_or_else(|err| panic!("play_request failed: {err}"));
+        assert!(matches!(outcome, AudioPlayOutcome::Played(_)));
+        assert!(service.played_records().is_empty());
+    }
+
+    #[test]
+    fn audio_plugin_registers_bounded_command_event_bus() {
+        let mut app = EngineApp::new();
+        app.add_plugin(AudioPlugin::headless());
+        let bus = app
+            .events()
+            .bus::<AudioCommandEvent>()
+            .unwrap_or_else(|| panic!("AudioCommandEvent bus should be registered"));
+        assert_eq!(
+            bus.max_capacity(),
+            Some(DEFAULT_AUDIO_COMMAND_EVENT_CAPACITY)
+        );
     }
 }

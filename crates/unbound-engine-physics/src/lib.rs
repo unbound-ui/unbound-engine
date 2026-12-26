@@ -25,7 +25,7 @@ pub use kcc::{
 };
 pub use layers::{CollisionLayer, TriggerEvent, TriggerPhase, TriggerVolumeTracker};
 pub use materials::{CombineRule, PhysicsMaterial, PhysicsMaterialId, PhysicsMaterialTable};
-pub use plugin::{PhysicsPlugin, physics_fixed_step};
+pub use plugin::{DEFAULT_PHYSICS_EVENT_CAPACITY, PhysicsPlugin, physics_fixed_step};
 pub use queries::{LineOfSightResult, SpatialQueryHelper};
 pub use time_machine::PhysicsTimeMachineRuntime;
 pub use types::{
@@ -36,7 +36,7 @@ pub use types::{
     QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType, SensorEvent, ShapecastHit,
     SphereCastHit, SphereCastQuery, SurfaceProbeHit, SweepHit, SweptMotionOutcome,
 };
-pub use world::{PhysicsWorld, StepEvents};
+pub use world::{MAX_PHYSICS_SNAPSHOT_BYTES, PhysicsWorld, StepEvents};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PhysicsSubsystem;

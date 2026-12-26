@@ -5,7 +5,7 @@ use crate::kcc::{
 };
 use crate::materials::PhysicsMaterialTable;
 use crate::types::{PhysicsConfig, PhysicsError};
-use crate::world::{PhysicsWorld, StepEvents};
+use crate::world::{MAX_PHYSICS_SNAPSHOT_BYTES, PhysicsWorld, StepEvents};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -133,6 +133,10 @@ impl PhysicsTimeMachineRuntime {
 
     pub fn sync_from_ecs(&mut self, ecs: &mut World, dirty: &mut DirtySet) {
         self.world.sync_from_ecs(ecs, dirty);
+        self.kcc_states
+            .retain(|&bits, _| Entity::from_bits(bits).is_some_and(|e| ecs.is_alive(e)));
+        self.motor_states
+            .retain(|&bits, _| Entity::from_bits(bits).is_some_and(|e| ecs.is_alive(e)));
         for entity in ecs.query_entities_sorted::<&KccState>() {
             if let Ok(state) = ecs.get::<KccState>(entity) {
                 self.kcc_states
@@ -226,6 +230,12 @@ impl PhysicsTimeMachineRuntime {
                 "empty physics runtime snapshot blob".to_owned(),
             ));
         }
+        if bytes.len() > MAX_PHYSICS_SNAPSHOT_BYTES {
+            return Err(PhysicsError::SnapshotDeserialize(format!(
+                "physics runtime snapshot exceeds {MAX_PHYSICS_SNAPSHOT_BYTES} bytes (got {})",
+                bytes.len()
+            )));
+        }
         let decoded: PhysicsRuntimeBlob = rmp_serde::from_slice(bytes)
             .map_err(|err| PhysicsError::SnapshotDeserialize(err.to_string()))?;
         self.world
@@ -287,5 +297,40 @@ impl TimeMachineParticipant for PhysicsTimeMachineRuntime {
                 detail: err.to_string(),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+
+    #[test]
+    fn sync_from_ecs_prunes_despawned_kcc_and_motor_states() {
+        let mut ecs = World::new();
+        let mut dirty = DirtySet::default();
+        let mut runtime = PhysicsTimeMachineRuntime::default();
+
+        let alive = ecs.spawn((KccState::default(), CharacterMotorState::default()));
+        let transient = ecs.spawn((KccState::default(), CharacterMotorState::default()));
+
+        runtime.sync_from_ecs(&mut ecs, &mut dirty);
+        assert!(runtime.kcc_state(alive).is_some());
+        assert!(runtime.kcc_state(transient).is_some());
+        assert!(runtime.motor_state(alive).is_some());
+        assert!(runtime.motor_state(transient).is_some());
+
+        let _ = ecs.despawn(transient);
+        runtime.sync_from_ecs(&mut ecs, &mut dirty);
+        assert!(runtime.kcc_state(alive).is_some());
+        assert!(runtime.kcc_state(transient).is_none());
+        assert!(runtime.motor_state(alive).is_some());
+        assert!(runtime.motor_state(transient).is_none());
+    }
+
+    #[test]
+    fn snapshot_restore_rejects_empty_blobs() {
+        let mut runtime = PhysicsTimeMachineRuntime::default();
+        assert!(runtime.restore_from_snapshot_bytes(&[]).is_err());
+        assert!(PhysicsWorld::from_snapshot_bytes(&[]).is_err());
     }
 }
