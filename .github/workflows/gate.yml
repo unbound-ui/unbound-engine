@@ -50,7 +50,7 @@ jobs:
             echo "hakari_check_needed=$has_hakari" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only "$base"..HEAD 2>/dev/null || true)
+          changed=$(git diff --name-only "$base...HEAD" 2>/dev/null || true)
           if [ -z "$changed" ]; then
             echo "code_changed=false" >> "$GITHUB_OUTPUT"
             echo "hakari_check_needed=false" >> "$GITHUB_OUTPUT"
@@ -351,7 +351,7 @@ jobs:
               sys.exit(0)
 
           changed = subprocess.check_output(
-              ["git", "diff", "--name-only", f"{base}..HEAD"],
+              ["git", "diff", "--name-only", f"{base}...HEAD"],
               text=True,
           ).splitlines()
           changed = [c.strip() for c in changed if c.strip()]
@@ -503,6 +503,13 @@ jobs:
           print(f"Generic integration test layout check: OK ({checked} consolidated suite(s) checked).")
           PY
 
+      - name: 校验 4 层架构边界与零调试残留
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          set -euo pipefail
+          python3 scripts/check_layer_boundaries.py --self-test
+          python3 scripts/check_layer_boundaries.py
+
       - name: 安装 cargo-hakari
         if: steps.changes.outputs.hakari_check_needed == 'true'
         uses: taiki-e/install-action@v2
@@ -542,7 +549,7 @@ jobs:
               echo "[gate] fmt.scope=diff：无有效基准提交，跳过全仓格式校验。"
               exit 0
             fi
-            changed_rs=$(git -c core.quotepath=false diff --name-only --diff-filter=ACMR "$base"..HEAD -- '*.rs' | grep -v '^submodules/' || true)
+            changed_rs=$(git -c core.quotepath=false diff --name-only --diff-filter=ACMR "$base...HEAD" -- '*.rs' | grep -v '^submodules/' || true)
             if [ -z "$changed_rs" ]; then
               echo "[gate] fmt.scope=diff：本次变更未涉及 .rs 文件，跳过格式校验。"
               exit 0
