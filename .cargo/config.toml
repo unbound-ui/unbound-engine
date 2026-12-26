@@ -5,6 +5,9 @@
 # --- 用户自定义配置区域 ---
 # 项目特有的 [alias]、rustflags、target 配置请写在受管区域外部
 # 模板更新时仅替换上方 PENGJ_TEMPLATE 区域，本区域内容 100% 保留
+# Windows MSVC debug 默认主线程栈仅 1 MiB，wgpu/DX12/Vulkan 设备初始化易触发 0xC00000FD；统一抬升至 8 MiB
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/STACK:8388608"]
 
 # PENGJ_TEMPLATE_START
 # 由 pengj-templates 托管：update 只替换本块，块外内容归用户所有
