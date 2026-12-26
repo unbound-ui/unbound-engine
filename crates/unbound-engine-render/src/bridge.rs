@@ -7,19 +7,21 @@
 use std::sync::{Arc, Mutex};
 
 use unbound_3d_core::{
-    CameraState, LightingConfig, Mat3x4, MaterialHandle, MeshData, RenderQualityTier, UpAxis,
+    CameraState, LightingConfig, Mat3x4, MaterialHandle, MeshData, PointLightDesc,
+    RenderQualityTier, SpotLightDesc, UpAxis,
 };
 use unbound_3d_host::{
     HostDiagnosticsSnapshot, HostSceneSnapshot, SharedAssetDiagnostics, SharedHostAssetPool,
     Unbound3DViewportPass, Viewport3DHostController,
 };
+use unbound_3d_pipelines::passes::{BloomTonemapConfig, CsmShadowConfig, SkyAtmosphereConfig};
 use unbound_3d_render::{
     MeshId, OutputColorContract, RenderDiagnosticsSnapshot, RenderResult, RenderStrategy,
     SceneInstance, StrategyFrameInput, StrategyFramePlan, TextureRgba8,
 };
 use unbound_gpu::ViewportId;
 
-use crate::{RetainedRenderWorld, SceneRenderer, SkinMatrixPalette};
+use crate::{RetainedR1RenderState, RetainedRenderWorld, SceneRenderer, SkinMatrixPalette};
 
 /// 将动态分发 `Box<dyn RenderStrategy>` 适配为满足 `RenderStrategy` 约束的薄包装类型。
 struct BoxedRenderStrategy(Box<dyn RenderStrategy>);
@@ -51,6 +53,9 @@ impl RenderStrategy for BoxedRenderStrategy {
 struct ViewportIncrementalCursor {
     last_instances_revision: Option<u64>,
     last_skin_revision: Option<u64>,
+    last_lighting_revision: Option<u64>,
+    last_sky_revision: Option<u64>,
+    last_bloom_revision: Option<u64>,
 }
 
 /// 单视口增量同步提交包（传递给 [`SceneRenderer::submit_viewport_frame`] 供记录型测试与自定义桥接观测）。
@@ -74,6 +79,28 @@ pub struct ViewportFrameCommit<'a> {
     pub skin_changed: bool,
     /// 当 `skin_changed == true` 时承载本帧骨骼矩阵池切片，否则为空切片。
     pub skin_matrices: &'a [Mat3x4],
+    /// 本次观测到的 R1 光照与 CSM 修订号。
+    pub lighting_revision: u64,
+    /// 相对本视口上次提交，R1 方向光/CSM/点光/聚光是否发生变化并已增量同步。
+    pub lighting_changed: bool,
+    /// 当 `lighting_changed == true` 时承载主阴影方向光的上游 [`CsmShadowConfig`]。
+    pub primary_csm: Option<CsmShadowConfig>,
+    /// 当 `lighting_changed == true` 时承载本帧同步的点光源切片，否则为空切片。
+    pub point_lights: &'a [PointLightDesc],
+    /// 当 `lighting_changed == true` 时承载本帧同步的聚光灯切片，否则为空切片。
+    pub spot_lights: &'a [SpotLightDesc],
+    /// 本次观测到的 R1 程序化天空盒修订号。
+    pub sky_revision: u64,
+    /// 相对本视口上次提交，R1 程序化天空盒配置是否发生变化。
+    pub sky_changed: bool,
+    /// 当 `sky_changed == true` 时承载生效的上游 [`SkyAtmosphereConfig`]。
+    pub sky_atmosphere: Option<&'a SkyAtmosphereConfig>,
+    /// 本次观测到的 R1 Bloom/Tonemap 后处理修订号。
+    pub bloom_revision: u64,
+    /// 相对本视口上次提交，R1 Bloom/Tonemap 配置是否发生变化。
+    pub bloom_changed: bool,
+    /// 当 `bloom_changed == true` 时承载生效的上游 [`BloomTonemapConfig`]。
+    pub bloom_tonemap: Option<&'a BloomTonemapConfig>,
     /// 本帧同步的视口相机快照。
     pub camera: Option<CameraState>,
     /// 本帧同步的光照与曝光配置。
@@ -93,10 +120,20 @@ pub struct ViewportSyncReport {
     pub instances_pushed: bool,
     /// 本帧是否向宿主推送了增量骨骼矩阵池。
     pub skin_pushed: bool,
+    /// 本帧是否增量同步了 R1 光照（方向光 CSM、点光与聚光）。
+    pub lighting_pushed: bool,
+    /// 本帧是否增量同步了 R1 程序化天空盒配置。
+    pub sky_pushed: bool,
+    /// 本帧是否增量同步了 R1 Bloom/Tonemap 后处理配置。
+    pub bloom_pushed: bool,
     /// 本帧推送的可见实例数量（未推送时为 `0`）。
     pub pushed_instance_count: usize,
     /// 本帧推送的骨骼矩阵数量（未推送时为 `0`）。
     pub pushed_skin_matrix_count: usize,
+    /// 本帧增量推送的点光源数量（未推送时为 `0`）。
+    pub pushed_point_light_count: usize,
+    /// 本帧增量推送的聚光灯数量（未推送时为 `0`）。
+    pub pushed_spot_light_count: usize,
 }
 
 /// 接入 `unbound-3d-host` 离屏视口的桥接配置骨架。
@@ -165,11 +202,20 @@ pub struct ViewportBridge {
     config: ViewportBridgeConfig,
     controller: Viewport3DHostController,
     incremental_cursor: Arc<Mutex<ViewportIncrementalCursor>>,
+    r1_state: Arc<Mutex<RetainedR1RenderState>>,
 }
 
 fn lock_cursor(
     mutex: &Mutex<ViewportIncrementalCursor>,
 ) -> std::sync::MutexGuard<'_, ViewportIncrementalCursor> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn lock_r1_state(
+    mutex: &Mutex<RetainedR1RenderState>,
+) -> std::sync::MutexGuard<'_, RetainedR1RenderState> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -184,6 +230,7 @@ impl ViewportBridge {
             config,
             controller,
             incremental_cursor: Arc::new(Mutex::new(ViewportIncrementalCursor::default())),
+            r1_state: Arc::new(Mutex::new(RetainedR1RenderState::default())),
         }
     }
 
@@ -198,6 +245,7 @@ impl ViewportBridge {
             config,
             controller,
             incremental_cursor: Arc::new(Mutex::new(ViewportIncrementalCursor::default())),
+            r1_state: Arc::new(Mutex::new(RetainedR1RenderState::default())),
         }
     }
 
@@ -362,7 +410,7 @@ impl ViewportBridge {
     /// 按本视口独立增量游标同步 [`RetainedRenderWorld`] 与 [`SkinMatrixPalette`] 至宿主控制器。
     ///
     /// 多视口共享同一个 [`RetainedRenderWorld`] 时，每个视口独立追踪修订号，
-    /// 不会因为其他视口先行同步而遗漏本视口的增量实例或骨骼更新。
+    /// 不会因为其他视口先行同步而遗漏本视口的增量实例、骨骼或 R1 光照/天空盒/后处理更新。
     pub fn sync_retained_incremental(
         &self,
         retained: &RetainedRenderWorld,
@@ -397,12 +445,60 @@ impl ViewportBridge {
         } else {
             (false, 0)
         };
+
+        let lighting_rev = retained.lighting_revision();
+        let sky_rev = retained.sky_revision();
+        let bloom_rev = retained.bloom_revision();
+        let lighting_pushed = cursor.last_lighting_revision != Some(lighting_rev)
+            && (lighting_rev > 0 || cursor.last_lighting_revision.is_some());
+        let sky_pushed = cursor.last_sky_revision != Some(sky_rev)
+            && (sky_rev > 0 || cursor.last_sky_revision.is_some());
+        let bloom_pushed = cursor.last_bloom_revision != Some(bloom_rev)
+            && (bloom_rev > 0 || cursor.last_bloom_revision.is_some());
+
+        let (pushed_point_light_count, pushed_spot_light_count, derived_lighting) =
+            if lighting_pushed || sky_pushed || bloom_pushed {
+                let mut r1 = lock_r1_state(&self.r1_state);
+                let mut pt_count = 0usize;
+                let mut sp_count = 0usize;
+                if lighting_pushed {
+                    let full = retained.r1_render_state();
+                    pt_count = full.point_lights.len();
+                    sp_count = full.spot_lights.len();
+                    r1.directional_lights = full.directional_lights;
+                    r1.primary_csm = full.primary_csm;
+                    r1.point_lights = full.point_lights;
+                    r1.spot_lights = full.spot_lights;
+                    r1.lighting_revision = lighting_rev;
+                    cursor.last_lighting_revision = Some(lighting_rev);
+                    self.controller
+                        .set_shadows_enabled(r1.primary_csm.is_some());
+                }
+                if sky_pushed {
+                    r1.sky_atmosphere = retained.active_sky_atmosphere().cloned();
+                    r1.sky_revision = sky_rev;
+                    cursor.last_sky_revision = Some(sky_rev);
+                }
+                if bloom_pushed {
+                    r1.bloom_tonemap = retained.active_bloom_tonemap().cloned();
+                    r1.bloom_revision = bloom_rev;
+                    cursor.last_bloom_revision = Some(bloom_rev);
+                }
+                let derived = if lighting.is_none() && (lighting_pushed || bloom_pushed) {
+                    Some(r1.derive_lighting_config(LightingConfig::default()))
+                } else {
+                    None
+                };
+                (pt_count, sp_count, derived)
+            } else {
+                (0, 0, None)
+            };
         drop(cursor);
 
         if let Some(cam) = camera {
             self.controller.set_camera(Some(cam));
         }
-        if let Some(light) = lighting {
+        if let Some(light) = lighting.or(derived_lighting) {
             self.controller.set_lighting(light);
         }
 
@@ -412,13 +508,19 @@ impl ViewportBridge {
             output_color_contract: self.output_color_contract(),
             instances_pushed,
             skin_pushed,
+            lighting_pushed,
+            sky_pushed,
+            bloom_pushed,
             pushed_instance_count,
             pushed_skin_matrix_count,
+            pushed_point_light_count,
+            pushed_spot_light_count,
         }
     }
 
     /// 驱动 [`SceneRenderer`] 准备本帧，按本视口独立游标增量同步至宿主控制器，
-    /// 并将带策略与色彩契约元数据的 [`ViewportFrameCommit`] 路由提交给 [`SceneRenderer::submit_viewport_frame`]。
+    /// 并将带策略、色彩契约与 R1 光照/天空盒/后处理元数据的 [`ViewportFrameCommit`] 路由提交给
+    /// [`SceneRenderer::submit_viewport_frame`]。
     pub fn sync_renderer_incremental<S, R>(
         &self,
         renderer: &mut R,
@@ -432,7 +534,7 @@ impl ViewportBridge {
     {
         renderer.prepare_frame(scene, delta_seconds);
         let camera = renderer.camera_state();
-        let lighting = renderer.lighting_config();
+        let mut lighting = renderer.lighting_config();
 
         let mut cursor = lock_cursor(&self.incremental_cursor);
         let instances_rev = retained.instances_revision();
@@ -459,6 +561,57 @@ impl ViewportBridge {
         } else {
             (0, false, &[][..])
         };
+
+        let lighting_revision = retained.lighting_revision();
+        let sky_revision = retained.sky_revision();
+        let bloom_revision = retained.bloom_revision();
+        let lighting_changed = cursor.last_lighting_revision != Some(lighting_revision)
+            && (lighting_revision > 0 || cursor.last_lighting_revision.is_some());
+        let sky_changed = cursor.last_sky_revision != Some(sky_revision)
+            && (sky_revision > 0 || cursor.last_sky_revision.is_some());
+        let bloom_changed = cursor.last_bloom_revision != Some(bloom_revision)
+            && (bloom_revision > 0 || cursor.last_bloom_revision.is_some());
+
+        let mut commit_primary_csm = None;
+        let mut commit_point_lights = Vec::new();
+        let mut commit_spot_lights = Vec::new();
+        let mut commit_sky = None;
+        let mut commit_bloom = None;
+
+        if lighting_changed || sky_changed || bloom_changed {
+            let mut r1 = lock_r1_state(&self.r1_state);
+            if lighting_changed {
+                let full = retained.r1_render_state();
+                commit_primary_csm = full.primary_csm.clone();
+                commit_point_lights = full.point_lights.clone();
+                commit_spot_lights = full.spot_lights.clone();
+                r1.directional_lights = full.directional_lights;
+                r1.primary_csm = full.primary_csm;
+                r1.point_lights = full.point_lights;
+                r1.spot_lights = full.spot_lights;
+                r1.lighting_revision = lighting_revision;
+                cursor.last_lighting_revision = Some(lighting_revision);
+                self.controller
+                    .set_shadows_enabled(r1.primary_csm.is_some());
+            }
+            if sky_changed {
+                let next_sky = retained.active_sky_atmosphere().cloned();
+                commit_sky = next_sky.clone();
+                r1.sky_atmosphere = next_sky;
+                r1.sky_revision = sky_revision;
+                cursor.last_sky_revision = Some(sky_revision);
+            }
+            if bloom_changed {
+                let next_bloom = retained.active_bloom_tonemap().cloned();
+                commit_bloom = next_bloom.clone();
+                r1.bloom_tonemap = next_bloom;
+                r1.bloom_revision = bloom_revision;
+                cursor.last_bloom_revision = Some(bloom_revision);
+            }
+            if lighting_changed || bloom_changed {
+                lighting = r1.derive_lighting_config(lighting);
+            }
+        }
         drop(cursor);
 
         self.controller.set_camera(Some(camera));
@@ -476,6 +629,17 @@ impl ViewportBridge {
             skin_revision,
             skin_changed,
             skin_matrices: skin_slice,
+            lighting_revision,
+            lighting_changed,
+            primary_csm: commit_primary_csm,
+            point_lights: &commit_point_lights,
+            spot_lights: &commit_spot_lights,
+            sky_revision,
+            sky_changed,
+            sky_atmosphere: commit_sky.as_ref(),
+            bloom_revision,
+            bloom_changed,
+            bloom_tonemap: commit_bloom.as_ref(),
             camera: Some(camera),
             lighting,
         };
@@ -487,9 +651,75 @@ impl ViewportBridge {
             output_color_contract,
             instances_pushed: instances_changed,
             skin_pushed: skin_changed,
+            lighting_pushed: lighting_changed,
+            sky_pushed: sky_changed,
+            bloom_pushed: bloom_changed,
             pushed_instance_count: instances_snapshot.len(),
             pushed_skin_matrix_count: if skin_changed { skin_slice.len() } else { 0 },
+            pushed_point_light_count: commit_point_lights.len(),
+            pushed_spot_light_count: commit_spot_lights.len(),
         }
+    }
+
+    /// 仅在 R1 修订号变化时，将 [`RetainedRenderWorld`] 中的 R1 光照/天空盒/Bloom 状态增量透传至当前视口桥接。
+    ///
+    /// 供 `render_extract_system` 逐帧调用；零变更帧直接返回 `false` 且不触发任何全量重建。
+    pub fn sync_r1_from_retained(&self, retained: &RetainedRenderWorld) -> bool {
+        let mut cursor = lock_cursor(&self.incremental_cursor);
+        let lighting_rev = retained.lighting_revision();
+        let sky_rev = retained.sky_revision();
+        let bloom_rev = retained.bloom_revision();
+
+        let lighting_changed = cursor.last_lighting_revision != Some(lighting_rev)
+            && (lighting_rev > 0 || cursor.last_lighting_revision.is_some());
+        let sky_changed = cursor.last_sky_revision != Some(sky_rev)
+            && (sky_rev > 0 || cursor.last_sky_revision.is_some());
+        let bloom_changed = cursor.last_bloom_revision != Some(bloom_rev)
+            && (bloom_rev > 0 || cursor.last_bloom_revision.is_some());
+
+        if !lighting_changed && !sky_changed && !bloom_changed {
+            return false;
+        }
+
+        let mut r1 = lock_r1_state(&self.r1_state);
+        if lighting_changed {
+            let full = retained.r1_render_state();
+            r1.directional_lights = full.directional_lights;
+            r1.primary_csm = full.primary_csm;
+            r1.point_lights = full.point_lights;
+            r1.spot_lights = full.spot_lights;
+            r1.lighting_revision = lighting_rev;
+            cursor.last_lighting_revision = Some(lighting_rev);
+            self.controller
+                .set_shadows_enabled(r1.primary_csm.is_some());
+        }
+        if sky_changed {
+            r1.sky_atmosphere = retained.active_sky_atmosphere().cloned();
+            r1.sky_revision = sky_rev;
+            cursor.last_sky_revision = Some(sky_rev);
+        }
+        if bloom_changed {
+            r1.bloom_tonemap = retained.active_bloom_tonemap().cloned();
+            r1.bloom_revision = bloom_rev;
+            cursor.last_bloom_revision = Some(bloom_rev);
+        }
+        if lighting_changed || bloom_changed {
+            self.controller
+                .set_lighting(r1.derive_lighting_config(LightingConfig::default()));
+        }
+        true
+    }
+
+    /// 读取当前视口已增量同步的 R1 光照、程序化天空盒与 Bloom 后处理快照。
+    #[must_use]
+    pub fn r1_state(&self) -> RetainedR1RenderState {
+        lock_r1_state(&self.r1_state).clone()
+    }
+
+    /// 清空当前视口缓存的 R1 光照、程序化天空盒与 Bloom 后处理同步状态（PIE 零残留复位）。
+    pub fn clear_r1_state(&self) {
+        let mut r1 = lock_r1_state(&self.r1_state);
+        *r1 = RetainedR1RenderState::default();
     }
 
     /// 重置当前视口的增量同步游标（PIE 进入/退出零残留隔离）。

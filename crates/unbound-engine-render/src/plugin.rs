@@ -1,5 +1,6 @@
 //! `RenderExtractPlugin`：将保留式增量同步、主/辅相机提取、PIE 重置与诊断快照桥接接入 `EngineApp`。
 
+use unbound_3d_core::LightingConfig;
 use unbound_engine_core::{EngineApp, Plugin, Resources, Stage, SystemContext};
 
 use crate::batching::RenderBatchPipeline;
@@ -52,6 +53,7 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
     let bridge = resources.get::<ViewportBridge>().cloned();
     if let Some(ref vb) = bridge {
         vb.reset_incremental_cursor();
+        vb.clear_r1_state();
     }
     if let Some(retained) = resources.get_mut::<RetainedRenderWorld>() {
         if let Some(ref vb) = bridge {
@@ -63,6 +65,7 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
         vb.clear_instances();
         vb.clear_skin_matrices();
         vb.set_camera(None);
+        vb.set_lighting(LightingConfig::default());
     }
 
     if let Some(palette) = resources.get_mut::<SkinMatrixPalette>() {
@@ -130,6 +133,8 @@ pub fn render_extract_system(ctx: &mut SystemContext<'_>) {
         let mut stats = retained.extract_dirty(ctx.world, ctx.dirty, &policy, alpha);
         if let Some(ref vb) = bridge {
             let _ = retained.sync_to_host(vb.controller(), skin_palette.as_ref());
+            let r1_pushed = vb.sync_r1_from_retained(retained);
+            retained.set_host_r1_pushed(r1_pushed);
             stats = *retained.last_stats();
             if let Some(cam_state) = primary_camera_state {
                 vb.set_camera(Some(cam_state));

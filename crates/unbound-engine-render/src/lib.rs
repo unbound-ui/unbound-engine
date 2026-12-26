@@ -59,8 +59,8 @@ pub use debug_draw::DebugWireframeQueue;
 pub use diagnostics::RenderDiagnosticsResource;
 pub use light_culling::{
     CulledLight, DEFAULT_MAX_DIRECTIONAL_LIGHTS, DEFAULT_MAX_LOCAL_LIGHTS,
-    DEFAULT_MAX_TOTAL_LIGHTS, LightCullingConfig, LightCullingPipeline, LightCullingStats,
-    LightInput, LightKind,
+    DEFAULT_MAX_TOTAL_LIGHTS, GpuLightPackStats, LightCullingConfig, LightCullingPipeline,
+    LightCullingStats, LightInput, LightKind, pack_gpu_light_buffer_from_culled,
 };
 pub use lod::LodHysteresisSelector;
 pub use materials::{linear_channel_to_srgb, linear_to_srgb, sanitize_linear_color};
@@ -71,8 +71,9 @@ pub use offscreen_qa::{
 };
 pub use plugin::{RenderExtractPlugin, render_extract_system, reset_render_resources_for_pie};
 pub use retained::{
-    RenderExtractStats, RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedRenderWorld,
-    SkinMatrixPalette,
+    BloomSettingsComponent, DirectionalLightComponent, PointLightComponent, RenderExtractStats,
+    RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedR1RenderState, RetainedRenderWorld,
+    SkinMatrixPalette, SkyAtmosphereComponent, SpotLightComponent,
 };
 pub use shadow_cascades::{
     CsmCameraInput, CsmCascadeSet, CsmConfig, MAX_SHADOW_CASCADES, ShadowCascade,
@@ -80,13 +81,29 @@ pub use shadow_cascades::{
 };
 pub use shake::{CameraShakeSample, CameraTraumaShake, CameraTraumaShakeConfig};
 pub use unbound_3d_core::{
-    Aabb, BoundsMode, CameraProjection, CameraState, CullMode, FrontFace, LightingConfig, Mat3x4,
-    MaterialHandle, MeshData, PbrMaterial, PbrVertex, RenderLayerMask, RenderQualityTier,
-    SkinVertex, Submesh, UpAxis,
+    Aabb, BoundsMode, CameraProjection, CameraState, CullMode, FrontFace, GpuDirectionalLight,
+    GpuLightBuffer, GpuLightBufferHeader, GpuPointLight, GpuSpotLight, LightValidationError,
+    LightingConfig, MAX_GPU_DIRECTIONAL_LIGHTS, MAX_GPU_POINT_LIGHTS, MAX_GPU_SPOT_LIGHTS, Mat3x4,
+    MaterialHandle, MeshData, PbrMaterial, PbrVertex, PointLightDesc, RenderLayerMask,
+    RenderQualityTier, SkinVertex, SpotLightDesc, Submesh, UpAxis,
 };
 pub use unbound_3d_host::{
     DEFAULT_PBR_STRATEGY_NAME, DefaultPbrStrategy, HostDiagnosticsSnapshot, HostSceneSnapshot,
     SharedAssetDiagnostics, SharedHostAssetPool, Viewport3DHostController,
+};
+pub use unbound_3d_pipelines::ibl::{
+    ProceduralIblResources, SkyIblParams, SkyIblSummary, evaluate_sky_ibl_radiance,
+    sample_sky_ibl_summary,
+};
+pub use unbound_3d_pipelines::passes::bloom_tonemap::{
+    DEFAULT_BLOOM_KNEE, DEFAULT_BLOOM_MIP_LEVELS, MAX_BLOOM_MIP_LEVELS,
+};
+pub use unbound_3d_pipelines::passes::csm_shadow::{
+    CsmAtlasTile, CsmCascadeCullResult, CsmCasterBounds, CsmPcfKernel, CsmShadowUniform,
+    MAX_CSM_CASCADES, compute_csm_atlas_tiles, compute_csm_cascades_with_aspect,
+};
+pub use unbound_3d_pipelines::passes::{
+    SkyAtmosphereConfig, SkyAtmosphereOutputs, SkyAtmospherePart, evaluate_sky_radiance,
 };
 pub use unbound_3d_pipelines::{
     BloomTonemapConfig, BloomTonemapOutputs, BloomTonemapPart, CsmCascadeInfo, CsmCascadePlan,
