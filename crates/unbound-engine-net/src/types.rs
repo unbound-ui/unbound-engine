@@ -261,7 +261,7 @@ pub struct RollbackConfig {
 
 impl RollbackConfig {
     pub fn validate(&self) -> Result<(), NetError> {
-        if self.player_count < MIN_PLAYER_COUNT || self.player_count > MAX_PLAYER_COUNT {
+        if !(MIN_PLAYER_COUNT..=MAX_PLAYER_COUNT).contains(&self.player_count) {
             return Err(NetError::InvalidConfig {
                 field: "player_count",
                 reason: format!(
@@ -279,7 +279,7 @@ impl RollbackConfig {
                 ),
             });
         }
-        if self.max_rollback_frames == 0 || self.max_rollback_frames > MAX_ALLOWED_ROLLBACK_FRAMES {
+        if !(1..=MAX_ALLOWED_ROLLBACK_FRAMES).contains(&self.max_rollback_frames) {
             return Err(NetError::InvalidConfig {
                 field: "max_rollback_frames",
                 reason: format!(
@@ -297,8 +297,7 @@ impl RollbackConfig {
                 ),
             });
         }
-        if self.max_prediction_frames == 0 || self.max_prediction_frames > self.max_rollback_frames
-        {
+        if !(1..=self.max_rollback_frames).contains(&self.max_prediction_frames) {
             return Err(NetError::InvalidConfig {
                 field: "max_prediction_frames",
                 reason: format!(

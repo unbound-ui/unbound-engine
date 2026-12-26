@@ -70,7 +70,7 @@ impl NetLinkProfile {
     pub fn is_in_blackout(&self, tick: u64) -> bool {
         self.blackout_windows
             .iter()
-            .any(|&(start, end)| tick >= start && tick <= end)
+            .any(|&(start, end)| (start..=end).contains(&tick))
     }
 }
 

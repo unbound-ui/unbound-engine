@@ -177,8 +177,10 @@ impl RollbackSession {
             None
         };
 
-        let mut stats = SessionStats::default();
-        stats.confirmed_tick = confirmed_tick;
+        let stats = SessionStats {
+            confirmed_tick,
+            ..SessionStats::default()
+        };
 
         Ok(Self {
             config,
@@ -357,9 +359,7 @@ impl RollbackSession {
 
             saved_current_slot = true;
             self.stats.rollback_count = self.stats.rollback_count.saturating_add(1);
-            if depth > self.stats.max_rollback_depth {
-                self.stats.max_rollback_depth = depth;
-            }
+            self.stats.max_rollback_depth = self.stats.max_rollback_depth.max(depth);
             self.stats.resimulated_frames = self.stats.resimulated_frames.saturating_add(depth);
             self.events.push(NetEvent::RollbackExecuted {
                 from_tick: self.next_tick,
@@ -779,10 +779,10 @@ mod tests {
             for (idx, pos) in self.positions.iter_mut().enumerate() {
                 let raw = inputs
                     .get(PlayerHandle(idx as u8))
-                    .map(|b| b.as_slice())
+                    .map(NetInputBytes::as_slice)
                     .unwrap_or(&[]);
-                let accel = raw.first().copied().map(i8::cast_signed).unwrap_or(0) as i64;
-                let boost = raw.get(1).copied().unwrap_or(0) as i64;
+                let accel = i64::from(raw.first().copied().map_or(0, u8::cast_signed));
+                let boost = i64::from(raw.get(1).copied().unwrap_or(0));
                 self.velocities[idx] = (self.velocities[idx] + accel).clamp(-16, 16);
                 *pos += self.velocities[idx] + boost;
             }
@@ -1068,7 +1068,7 @@ mod tests {
         });
         let (tick, remote, diag) = desync.expect("expected desync event on P0");
         assert_eq!(remote, PlayerHandle(1));
-        assert!(tick >= 45 && tick <= 60);
+        assert!((45..=60).contains(&tick));
         assert_eq!(diag.first_divergent, Some(HashLayer::Physics));
         assert_eq!(diag.divergent_mask, HashLayer::Physics.bit_mask());
     }

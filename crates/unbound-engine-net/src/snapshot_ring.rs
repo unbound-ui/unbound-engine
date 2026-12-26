@@ -35,7 +35,7 @@ pub struct RollbackSnapshotRing {
 
 impl RollbackSnapshotRing {
     pub fn new(max_rollback_frames: u8) -> Result<Self, NetError> {
-        if max_rollback_frames == 0 || max_rollback_frames > MAX_ALLOWED_ROLLBACK_FRAMES {
+        if !(1..=MAX_ALLOWED_ROLLBACK_FRAMES).contains(&max_rollback_frames) {
             return Err(NetError::InvalidConfig {
                 field: "max_rollback_frames",
                 reason: format!(
