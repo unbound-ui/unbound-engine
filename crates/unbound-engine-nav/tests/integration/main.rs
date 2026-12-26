@@ -14,6 +14,7 @@ use unbound_engine_nav::{
 };
 
 mod e2_nav_bake_integrity;
+mod e4_time_machine_avoidance_carving;
 mod w5_hierarchical_formation;
 
 thread_local! {

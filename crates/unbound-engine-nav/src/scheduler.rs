@@ -1,9 +1,12 @@
 use std::cmp::Reverse;
 use std::fmt;
 
-use unbound_engine_core::PieParticipant;
+use unbound_engine_core::{HashLayer, PieParticipant, TimeMachineError, TimeMachineParticipant};
 
 const MAX_DISTRIBUTION_STRIDE: usize = 65_536;
+const SCHEDULER_SNAPSHOT_MAGIC: [u8; 4] = *b"UESS";
+const SCHEDULER_SNAPSHOT_VERSION: u32 = 1;
+const SCHEDULER_SNAPSHOT_BYTES: usize = 33;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerError {
@@ -211,6 +214,92 @@ impl PieParticipant for StaggeredScheduler {
         }
         hasher.update(&self.rotation_cursor.to_le_bytes());
         *hasher.finalize().as_bytes()
+    }
+}
+
+impl TimeMachineParticipant for StaggeredScheduler {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Nav
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(SCHEDULER_SNAPSHOT_BYTES);
+        out.extend_from_slice(&SCHEDULER_SNAPSHOT_MAGIC);
+        out.extend_from_slice(&SCHEDULER_SNAPSHOT_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.stride.to_le_bytes());
+        match self.max_budget_per_tick {
+            Some(limit) => {
+                out.push(1);
+                out.extend_from_slice(&(limit as u64).to_le_bytes());
+            }
+            None => {
+                out.push(0);
+                out.extend_from_slice(&0_u64.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&self.rotation_cursor.to_le_bytes());
+        out
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        if bytes.len() != SCHEDULER_SNAPSHOT_BYTES {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: format!(
+                    "expected {SCHEDULER_SNAPSHOT_BYTES} bytes, got {}",
+                    bytes.len()
+                ),
+            });
+        }
+        if bytes[0..4] != SCHEDULER_SNAPSHOT_MAGIC {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: "invalid scheduler snapshot magic".to_owned(),
+            });
+        }
+        let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if version != SCHEDULER_SNAPSHOT_VERSION {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: format!("unsupported scheduler snapshot version {version}"),
+            });
+        }
+        let stride = u64::from_le_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        if stride == 0 {
+            return Err(TimeMachineError::ParticipantDecodeFailed {
+                participant_name: self.participant_name().to_owned(),
+                detail: "scheduler snapshot stride must be greater than zero".to_owned(),
+            });
+        }
+        let has_budget = bytes[16];
+        let raw_budget = u64::from_le_bytes([
+            bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23], bytes[24],
+        ]);
+        let max_budget_per_tick = match has_budget {
+            0 => None,
+            1 => Some(usize::try_from(raw_budget).map_err(|_| {
+                TimeMachineError::ParticipantDecodeFailed {
+                    participant_name: self.participant_name().to_owned(),
+                    detail: "scheduler snapshot budget overflows usize".to_owned(),
+                }
+            })?),
+            other => {
+                return Err(TimeMachineError::ParticipantDecodeFailed {
+                    participant_name: self.participant_name().to_owned(),
+                    detail: format!("invalid scheduler budget flag byte: {other}"),
+                });
+            }
+        };
+        let rotation_cursor = u64::from_le_bytes([
+            bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30], bytes[31], bytes[32],
+        ]);
+        self.stride = stride;
+        self.max_budget_per_tick = max_budget_per_tick;
+        self.rotation_cursor = rotation_cursor;
+        self.pie_snapshot = None;
+        Ok(())
     }
 }
 

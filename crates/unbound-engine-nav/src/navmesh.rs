@@ -14,8 +14,10 @@ use landmass::{
 use rerecast::{
     AreaType, ConfigBuilder, DetailNavmesh, HeightfieldBuilder, PolygonNavmesh, TriMesh,
 };
-use unbound_engine_core::PieParticipant;
 use unbound_engine_core::math::Vec3;
+use unbound_engine_core::{HashLayer, PieParticipant, TimeMachineError, TimeMachineParticipant};
+
+use crate::avoidance::{AvoidanceAgent, DeterministicLocalAvoidanceSolver, LocalAvoidanceConfig};
 
 pub const NAVMESH_MAGIC: [u8; 4] = *b"UBNM";
 
@@ -26,6 +28,10 @@ pub const NAVMESH_HEADER_SIZE: usize = 48;
 pub const NAVMESH_CHECKSUM_LEN: usize = 32;
 
 const NAVMESH_HEADER_FLAGS_NONE: u32 = 0;
+
+const NAV_RUNTIME_SNAPSHOT_MAGIC: [u8; 4] = *b"UENR";
+
+const NAV_RUNTIME_SNAPSHOT_VERSION: u32 = 1;
 
 pub const DEADLOCK_STALL_TICKS: u32 = 30;
 
@@ -1276,12 +1282,15 @@ struct NavAgentEntry {
     deadlock_attempt: u32,
     deadlock_mode: DeadlockMode,
     desired_velocity_override: Option<Vec3>,
+    path_waypoints: Vec<Vec3>,
+    path_cursor: usize,
 }
 
 #[derive(Clone)]
 struct IslandRecord {
     id: IslandId,
     mesh: Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
+    asset_bytes: Option<Arc<[u8]>>,
     translation: Vec3,
     rotation: f32,
 }
@@ -1320,12 +1329,15 @@ struct AgentPieSnapshot {
     deadlock_attempt: u32,
     deadlock_mode: DeadlockMode,
     desired_velocity_override: Option<Vec3>,
+    path_waypoints: Vec<Vec3>,
+    path_cursor: usize,
 }
 
 #[derive(Clone)]
 struct IslandPieSnapshot {
     handle: u64,
     mesh: Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
+    asset_bytes: Option<Arc<[u8]>>,
     translation: Vec3,
     rotation: f32,
 }
@@ -1407,12 +1419,23 @@ impl NavRuntime {
         rotation: f32,
     ) -> Result<u64, NavMeshError> {
         let valid_mesh = asset.to_landmass_mesh()?;
-        Ok(self.add_valid_island(valid_mesh, translation, rotation))
+        let asset_bytes: Arc<[u8]> = Arc::from(asset.to_bytes());
+        Ok(self.add_valid_island_internal(valid_mesh, Some(asset_bytes), translation, rotation))
     }
 
     pub fn add_valid_island(
         &mut self,
         mesh: Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
+        translation: Vec3,
+        rotation: f32,
+    ) -> u64 {
+        self.add_valid_island_internal(mesh, None, translation, rotation)
+    }
+
+    fn add_valid_island_internal(
+        &mut self,
+        mesh: Arc<ValidNavigationMesh<YUpCoordinateSystem>>,
+        asset_bytes: Option<Arc<[u8]>>,
         translation: Vec3,
         rotation: f32,
     ) -> u64 {
@@ -1431,6 +1454,7 @@ impl NavRuntime {
             IslandRecord {
                 id: island_id,
                 mesh,
+                asset_bytes,
                 translation: safe_translation,
                 rotation: safe_rotation,
             },
@@ -1516,6 +1540,8 @@ impl NavRuntime {
                 deadlock_attempt: 0,
                 deadlock_mode: DeadlockMode::None,
                 desired_velocity_override: None,
+                path_waypoints: Vec::new(),
+                path_cursor: 0,
             },
         );
         handle
@@ -1535,7 +1561,7 @@ impl NavRuntime {
         agent_handle: u64,
         target: Option<Vec3>,
     ) -> Result<(), NavMeshError> {
-        let safe_target = target.filter(|t| t.is_finite());
+        let safe_target = target.filter(|t| t.is_finite()).map(sanitize_vec3);
         let entry = self
             .agents
             .get_mut(&agent_handle)
@@ -1549,7 +1575,89 @@ impl NavRuntime {
         entry.deadlock_attempt = 0;
         entry.deadlock_mode = DeadlockMode::None;
         entry.desired_velocity_override = None;
+        entry.path_waypoints.clear();
+        entry.path_cursor = 0;
         Ok(())
+    }
+
+    pub fn set_agent_path(
+        &mut self,
+        agent_handle: u64,
+        waypoints: Vec<Vec3>,
+    ) -> Result<(), NavMeshError> {
+        let sanitized: Vec<Vec3> = waypoints
+            .into_iter()
+            .filter(|w| w.is_finite())
+            .map(sanitize_vec3)
+            .collect();
+        let entry = self
+            .agents
+            .get_mut(&agent_handle)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        let agent = self
+            .archipelago
+            .get_agent_mut(entry.id)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        agent.current_target = sanitized.first().copied();
+        entry.path_waypoints = sanitized;
+        entry.path_cursor = 0;
+        entry.stall_ticks = 0;
+        entry.deadlock_attempt = 0;
+        entry.deadlock_mode = DeadlockMode::None;
+        entry.desired_velocity_override = None;
+        Ok(())
+    }
+
+    pub fn compute_and_assign_agent_path(
+        &mut self,
+        agent_handle: u64,
+        goal: Vec3,
+    ) -> Result<Vec<Vec3>, NavMeshError> {
+        let start = self
+            .agent_position(agent_handle)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        let steps = self.find_path(start, goal)?;
+        let mut waypoints = Vec::with_capacity(steps.len());
+        for step in steps {
+            match step {
+                NavPathStep::Waypoint(point) => waypoints.push(point),
+                NavPathStep::AnimationLink {
+                    start_point,
+                    end_point,
+                    ..
+                } => {
+                    waypoints.push(start_point);
+                    waypoints.push(end_point);
+                }
+            }
+        }
+        self.set_agent_path(agent_handle, waypoints.clone())?;
+        Ok(waypoints)
+    }
+
+    pub fn advance_agent_path_cursor(
+        &mut self,
+        agent_handle: u64,
+    ) -> Result<Option<Vec3>, NavMeshError> {
+        let entry = self
+            .agents
+            .get_mut(&agent_handle)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        let agent = self
+            .archipelago
+            .get_agent_mut(entry.id)
+            .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
+        if entry.path_waypoints.is_empty() {
+            return Ok(agent.current_target);
+        }
+        if entry.path_cursor + 1 < entry.path_waypoints.len() {
+            entry.path_cursor += 1;
+            let next_target = entry.path_waypoints[entry.path_cursor];
+            agent.current_target = Some(next_target);
+            Ok(Some(next_target))
+        } else {
+            Ok(entry.path_waypoints.get(entry.path_cursor).copied())
+        }
     }
 
     pub fn sync_agent_state(
@@ -1567,7 +1675,7 @@ impl NavRuntime {
             .get_agent_mut(entry.id)
             .ok_or(NavMeshError::UnknownAgent(agent_handle))?;
         if position.is_finite() {
-            agent.position = position;
+            agent.position = sanitize_vec3(position);
         } else if !agent.position.is_finite() {
             agent.position = sanitize_vec3(entry.last_anchor_pos);
         }
@@ -1638,7 +1746,7 @@ impl NavRuntime {
         };
 
         let safe_position = if position.is_finite() {
-            position
+            sanitize_vec3(position)
         } else {
             prev_pos
         };
@@ -1750,6 +1858,8 @@ impl NavRuntime {
         entry.deadlock_attempt = 0;
         entry.deadlock_mode = DeadlockMode::None;
         entry.desired_velocity_override = None;
+        entry.path_waypoints.clear();
+        entry.path_cursor = 0;
         entry.last_anchor_pos = recovered;
         if let Some(agent) = self.archipelago.get_agent_mut(entry.id) {
             agent.current_target = None;
@@ -1901,6 +2011,62 @@ impl NavRuntime {
         })
     }
 
+    #[must_use]
+    pub fn compute_avoidance_velocities(
+        &self,
+        config: LocalAvoidanceConfig,
+    ) -> BTreeMap<u64, Vec3> {
+        let solver = DeterministicLocalAvoidanceSolver::new(config);
+        let mut input = Vec::with_capacity(self.agents.len());
+        for (&handle, entry) in &self.agents {
+            let Some(agent) = self.archipelago.get_agent(entry.id) else {
+                continue;
+            };
+            if matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. }) {
+                continue;
+            }
+            let pref = if agent.state() == AgentState::Moving {
+                sanitize_vec3(
+                    entry
+                        .desired_velocity_override
+                        .unwrap_or_else(|| *agent.get_desired_velocity()),
+                )
+            } else {
+                Vec3::ZERO
+            };
+            input.push(AvoidanceAgent::new(
+                handle,
+                sanitize_vec3(agent.position),
+                sanitize_vec3(agent.velocity),
+                pref,
+                entry.config.radius,
+                entry.config.max_speed,
+            ));
+        }
+        solver.solve(&input)
+    }
+
+    pub fn step_with_avoidance(
+        &mut self,
+        delta_time: f32,
+        config: LocalAvoidanceConfig,
+    ) -> BTreeMap<u64, Vec3> {
+        self.step(delta_time);
+        let resolved = self.compute_avoidance_velocities(config);
+        for (&handle, &vel) in &resolved {
+            if let Some(entry) = self.agents.get_mut(&handle)
+                && !matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. })
+                && self
+                    .archipelago
+                    .get_agent(entry.id)
+                    .is_some_and(|a| a.state() == AgentState::Moving)
+            {
+                entry.desired_velocity_override = Some(sanitize_vec3(vel));
+            }
+        }
+        resolved
+    }
+
     pub fn step(&mut self, delta_time: f32) {
         let dt = if delta_time.is_finite() && delta_time > 0.0 {
             delta_time
@@ -1908,6 +2074,41 @@ impl NavRuntime {
             1.0 / 60.0
         };
         self.archipelago.update(dt);
+
+        let mut cursor_updates: Vec<(AgentId, Vec3)> = Vec::new();
+        for entry in self.agents.values_mut() {
+            if entry.path_waypoints.is_empty()
+                || entry.path_cursor + 1 >= entry.path_waypoints.len()
+            {
+                continue;
+            }
+            let Some(agent) = self.archipelago.get_agent(entry.id) else {
+                continue;
+            };
+            let current_wp = entry.path_waypoints[entry.path_cursor];
+            let arrival_dist = entry
+                .config
+                .target_reached_distance
+                .unwrap_or(entry.config.radius)
+                .max(0.25);
+            let horizontal_delta = Vec3::new(
+                current_wp.x - agent.position.x,
+                0.0,
+                current_wp.z - agent.position.z,
+            );
+            if horizontal_delta.length_squared() <= arrival_dist * arrival_dist
+                || agent.state() == AgentState::ReachedTarget
+            {
+                entry.path_cursor += 1;
+                let next_wp = entry.path_waypoints[entry.path_cursor];
+                cursor_updates.push((entry.id, next_wp));
+            }
+        }
+        for (agent_id, next_wp) in cursor_updates {
+            if let Some(agent) = self.archipelago.get_agent_mut(agent_id) {
+                agent.current_target = Some(next_wp);
+            }
+        }
 
         self.step_snapshots.clear();
         for (&handle, entry) in &self.agents {
@@ -2342,6 +2543,36 @@ impl NavRuntime {
     }
 
     #[must_use]
+    pub fn agent_velocity(&self, agent_handle: u64) -> Option<Vec3> {
+        let entry = self.agents.get(&agent_handle)?;
+        self.archipelago
+            .get_agent(entry.id)
+            .map(|agent| agent.velocity)
+    }
+
+    #[must_use]
+    pub fn agent_target(&self, agent_handle: u64) -> Option<Vec3> {
+        let entry = self.agents.get(&agent_handle)?;
+        self.archipelago
+            .get_agent(entry.id)
+            .and_then(|agent| agent.current_target)
+    }
+
+    #[must_use]
+    pub fn agent_path_waypoints(&self, agent_handle: u64) -> Option<&[Vec3]> {
+        self.agents
+            .get(&agent_handle)
+            .map(|entry| entry.path_waypoints.as_slice())
+    }
+
+    #[must_use]
+    pub fn agent_path_cursor(&self, agent_handle: u64) -> Option<usize> {
+        self.agents
+            .get(&agent_handle)
+            .map(|entry| entry.path_cursor)
+    }
+
+    #[must_use]
     pub fn agent_state(&self, agent_handle: u64) -> Option<AgentState> {
         let entry = self.agents.get(&agent_handle)?;
         self.archipelago.get_agent(entry.id).map(Agent::state)
@@ -2418,6 +2649,7 @@ impl PieParticipant for NavRuntime {
             .map(|(&handle, rec)| IslandPieSnapshot {
                 handle,
                 mesh: Arc::clone(&rec.mesh),
+                asset_bytes: rec.asset_bytes.clone(),
                 translation: rec.translation,
                 rotation: rec.rotation,
             })
@@ -2451,6 +2683,8 @@ impl PieParticipant for NavRuntime {
                     deadlock_attempt: entry.deadlock_attempt,
                     deadlock_mode: entry.deadlock_mode,
                     desired_velocity_override: entry.desired_velocity_override,
+                    path_waypoints: entry.path_waypoints.clone(),
+                    path_cursor: entry.path_cursor,
                 })
             })
             .collect();
@@ -2502,6 +2736,7 @@ impl PieParticipant for NavRuntime {
                 IslandRecord {
                     id,
                     mesh: snap.mesh,
+                    asset_bytes: snap.asset_bytes,
                     translation: snap.translation,
                     rotation: snap.rotation,
                 },
@@ -2553,6 +2788,8 @@ impl PieParticipant for NavRuntime {
                     deadlock_attempt: snap.deadlock_attempt,
                     deadlock_mode: snap.deadlock_mode,
                     desired_velocity_override: snap.desired_velocity_override,
+                    path_waypoints: snap.path_waypoints,
+                    path_cursor: snap.path_cursor,
                 },
             );
         }
@@ -2568,6 +2805,15 @@ impl PieParticipant for NavRuntime {
             hasher.update(&handle.to_le_bytes());
             hash_vec3(&mut hasher, island.translation);
             hasher.update(&normalize_f32_bits(island.rotation).to_le_bytes());
+            match &island.asset_bytes {
+                Some(bytes) => {
+                    hasher.update(&[1]);
+                    hasher.update(blake3::hash(bytes).as_bytes());
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
         }
 
         hasher.update(&(self.links.len() as u64).to_le_bytes());
@@ -2601,6 +2847,15 @@ impl PieParticipant for NavRuntime {
             hasher.update(&normalize_f32_bits(entry.config.radius).to_le_bytes());
             hasher.update(&normalize_f32_bits(entry.config.desired_speed).to_le_bytes());
             hasher.update(&normalize_f32_bits(entry.config.max_speed).to_le_bytes());
+            match entry.config.target_reached_distance {
+                Some(dist) => {
+                    hasher.update(&[1]);
+                    hasher.update(&normalize_f32_bits(dist).to_le_bytes());
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
             hash_vec3(&mut hasher, entry.last_anchor_pos);
             hasher.update(&entry.stall_ticks.to_le_bytes());
             if entry.deadlock_attempt != 0 {
@@ -2617,8 +2872,420 @@ impl PieParticipant for NavRuntime {
                     hasher.update(&[0]);
                 }
             }
+            hasher.update(&(entry.path_waypoints.len() as u64).to_le_bytes());
+            for &wp in &entry.path_waypoints {
+                hash_vec3(&mut hasher, wp);
+            }
+            hasher.update(&(entry.path_cursor as u64).to_le_bytes());
         }
         *hasher.finalize().as_bytes()
+    }
+}
+
+impl TimeMachineParticipant for NavRuntime {
+    fn hash_layer(&self) -> HashLayer {
+        HashLayer::Nav
+    }
+
+    fn encode_snapshot_blob(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&NAV_RUNTIME_SNAPSHOT_MAGIC);
+        write_u32_le(&mut buf, NAV_RUNTIME_SNAPSHOT_VERSION);
+        write_u64_le(&mut buf, self.next_handle);
+        write_u64_le(&mut buf, self.deadlock_break_count);
+
+        write_u32_le(&mut buf, self.islands.len() as u32);
+        for (&handle, island) in &self.islands {
+            write_u64_le(&mut buf, handle);
+            write_vec3_le(&mut buf, island.translation);
+            write_f32_le(&mut buf, island.rotation);
+            match &island.asset_bytes {
+                Some(bytes) => {
+                    buf.push(1);
+                    write_u32_le(&mut buf, bytes.len() as u32);
+                    buf.extend_from_slice(bytes);
+                }
+                None => {
+                    buf.push(0);
+                }
+            }
+        }
+
+        write_u32_le(&mut buf, self.links.len() as u32);
+        for (&handle, link) in &self.links {
+            write_u64_le(&mut buf, handle);
+            write_vec3_le(&mut buf, link.start_edge.0);
+            write_vec3_le(&mut buf, link.start_edge.1);
+            write_vec3_le(&mut buf, link.end_edge.0);
+            write_vec3_le(&mut buf, link.end_edge.1);
+            write_u64_le(&mut buf, link.kind as u64);
+            write_f32_le(&mut buf, link.cost);
+            buf.push(u8::from(link.bidirectional));
+        }
+
+        write_u32_le(&mut buf, self.agents.len() as u32);
+        for (&handle, entry) in &self.agents {
+            let (position, velocity, target) = self
+                .archipelago
+                .get_agent(entry.id)
+                .map_or((entry.last_anchor_pos, Vec3::ZERO, None), |a| {
+                    (a.position, a.velocity, a.current_target)
+                });
+            write_u64_le(&mut buf, handle);
+            write_vec3_le(&mut buf, position);
+            write_vec3_le(&mut buf, velocity);
+            match target {
+                Some(t) => {
+                    buf.push(1);
+                    write_vec3_le(&mut buf, t);
+                }
+                None => buf.push(0),
+            }
+            write_f32_le(&mut buf, entry.config.radius);
+            write_f32_le(&mut buf, entry.config.desired_speed);
+            write_f32_le(&mut buf, entry.config.max_speed);
+            match entry.config.target_reached_distance {
+                Some(dist) => {
+                    buf.push(1);
+                    write_f32_le(&mut buf, dist);
+                }
+                None => buf.push(0),
+            }
+            encode_link_phase(&mut buf, entry.link_phase);
+            write_vec3_le(&mut buf, entry.last_anchor_pos);
+            write_u32_le(&mut buf, entry.stall_ticks);
+            write_u32_le(&mut buf, entry.deadlock_attempt);
+            encode_deadlock_mode(&mut buf, entry.deadlock_mode);
+            match entry.desired_velocity_override {
+                Some(vel) => {
+                    buf.push(1);
+                    write_vec3_le(&mut buf, vel);
+                }
+                None => buf.push(0),
+            }
+            write_u32_le(&mut buf, entry.path_waypoints.len() as u32);
+            for &wp in &entry.path_waypoints {
+                write_vec3_le(&mut buf, wp);
+            }
+            write_u64_le(&mut buf, entry.path_cursor as u64);
+        }
+
+        buf
+    }
+
+    fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
+        let participant_name = self.participant_name().to_owned();
+        let map_err = |detail: String| TimeMachineError::ParticipantDecodeFailed {
+            participant_name: participant_name.clone(),
+            detail,
+        };
+
+        let mut cursor = BinaryCursor::new(bytes);
+        let magic = cursor
+            .read_exact::<4>()
+            .map_err(|err| map_err(format!("invalid runtime snapshot magic: {err}")))?;
+        if magic != NAV_RUNTIME_SNAPSHOT_MAGIC {
+            return Err(map_err("unexpected NavRuntime snapshot magic".to_owned()));
+        }
+        let version = cursor
+            .read_u32()
+            .map_err(|err| map_err(format!("failed reading snapshot version: {err}")))?;
+        if version != NAV_RUNTIME_SNAPSHOT_VERSION {
+            return Err(map_err(format!(
+                "unsupported NavRuntime snapshot version {version}"
+            )));
+        }
+
+        let next_handle = cursor
+            .read_u64()
+            .map_err(|err| map_err(format!("failed reading next_handle: {err}")))?;
+        let deadlock_break_count = cursor
+            .read_u64()
+            .map_err(|err| map_err(format!("failed reading deadlock_break_count: {err}")))?;
+
+        let island_count = cursor
+            .read_checked_count(25)
+            .map_err(|err| map_err(format!("failed reading island count: {err}")))?;
+        let mut decoded_islands = Vec::with_capacity(island_count);
+        for _ in 0..island_count {
+            let handle = cursor
+                .read_u64()
+                .map_err(|err| map_err(format!("failed reading island handle: {err}")))?;
+            let translation = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading island translation: {err}")))?;
+            let rotation = cursor
+                .read_f32()
+                .map_err(|err| map_err(format!("failed reading island rotation: {err}")))?;
+            let has_asset = cursor
+                .read_u8()
+                .map_err(|err| map_err(format!("failed reading island asset tag: {err}")))?;
+            if has_asset != 1 {
+                return Err(map_err(
+                    "NavRuntime island snapshot lacks embedded UBNM asset bytes".to_owned(),
+                ));
+            }
+            let asset_len = cursor
+                .read_checked_count(1)
+                .map_err(|err| map_err(format!("failed reading island asset len: {err}")))?;
+            let raw_asset = cursor
+                .read_slice(asset_len)
+                .map_err(|err| map_err(format!("failed reading island asset bytes: {err}")))?;
+            let asset = NavMeshAsset::from_bytes(raw_asset)
+                .map_err(|err| map_err(format!("failed decoding island UBNM asset: {err}")))?;
+            let mesh = asset
+                .to_landmass_mesh()
+                .map_err(|err| map_err(format!("failed validating island navmesh: {err}")))?;
+            let asset_bytes: Arc<[u8]> = Arc::from(raw_asset.to_vec());
+            decoded_islands.push((handle, mesh, asset_bytes, translation, rotation));
+        }
+
+        let link_count = cursor
+            .read_checked_count(69)
+            .map_err(|err| map_err(format!("failed reading link count: {err}")))?;
+        let mut decoded_links = Vec::with_capacity(link_count);
+        for _ in 0..link_count {
+            let handle = cursor
+                .read_u64()
+                .map_err(|err| map_err(format!("failed reading link handle: {err}")))?;
+            let s0 = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading link start0: {err}")))?;
+            let s1 = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading link start1: {err}")))?;
+            let e0 = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading link end0: {err}")))?;
+            let e1 = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading link end1: {err}")))?;
+            let kind_u64 = cursor
+                .read_u64()
+                .map_err(|err| map_err(format!("failed reading link kind: {err}")))?;
+            let kind = usize::try_from(kind_u64)
+                .map_err(|_| map_err("link kind overflows usize".to_owned()))?;
+            let cost = cursor
+                .read_f32()
+                .map_err(|err| map_err(format!("failed reading link cost: {err}")))?;
+            let bidir_flag = cursor
+                .read_u8()
+                .map_err(|err| map_err(format!("failed reading link bidirectional flag: {err}")))?;
+            let bidirectional = match bidir_flag {
+                0 => false,
+                1 => true,
+                other => {
+                    return Err(map_err(format!(
+                        "invalid link bidirectional flag byte: {other}"
+                    )));
+                }
+            };
+            decoded_links.push((handle, (s0, s1), (e0, e1), kind, cost, bidirectional));
+        }
+
+        let agent_count = cursor
+            .read_checked_count(60)
+            .map_err(|err| map_err(format!("failed reading agent count: {err}")))?;
+        let mut decoded_agents = Vec::with_capacity(agent_count);
+        for _ in 0..agent_count {
+            let handle = cursor
+                .read_u64()
+                .map_err(|err| map_err(format!("failed reading agent handle: {err}")))?;
+            let position = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading agent position: {err}")))?;
+            let velocity = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading agent velocity: {err}")))?;
+            let target = match cursor
+                .read_u8()
+                .map_err(|err| map_err(format!("failed reading target tag: {err}")))?
+            {
+                0 => None,
+                1 => Some(
+                    cursor
+                        .read_vec3()
+                        .map_err(|err| map_err(format!("failed reading target vec3: {err}")))?,
+                ),
+                other => return Err(map_err(format!("invalid target tag byte: {other}"))),
+            };
+            let radius = cursor
+                .read_f32()
+                .map_err(|err| map_err(format!("failed reading agent radius: {err}")))?;
+            let desired_speed = cursor
+                .read_f32()
+                .map_err(|err| map_err(format!("failed reading agent desired_speed: {err}")))?;
+            let max_speed = cursor
+                .read_f32()
+                .map_err(|err| map_err(format!("failed reading agent max_speed: {err}")))?;
+            let target_reached_distance = match cursor
+                .read_u8()
+                .map_err(|err| map_err(format!("failed reading target_reached tag: {err}")))?
+            {
+                0 => None,
+                1 => Some(cursor.read_f32().map_err(|err| {
+                    map_err(format!("failed reading target_reached_distance: {err}"))
+                })?),
+                other => {
+                    return Err(map_err(format!(
+                        "invalid target_reached_distance tag byte: {other}"
+                    )));
+                }
+            };
+            let config = sanitize_agent_config(NavAgentConfig {
+                radius,
+                desired_speed,
+                max_speed,
+                target_reached_distance,
+            });
+            let link_phase = decode_link_phase(&mut cursor, &map_err)?;
+            let last_anchor_pos = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading last_anchor_pos: {err}")))?;
+            let stall_ticks = cursor
+                .read_u32()
+                .map_err(|err| map_err(format!("failed reading stall_ticks: {err}")))?;
+            let deadlock_attempt = cursor
+                .read_u32()
+                .map_err(|err| map_err(format!("failed reading deadlock_attempt: {err}")))?;
+            let deadlock_mode = decode_deadlock_mode(&mut cursor, &map_err)?;
+            let desired_velocity_override = match cursor
+                .read_u8()
+                .map_err(|err| map_err(format!("failed reading velocity override tag: {err}")))?
+            {
+                0 => None,
+                1 => Some(cursor.read_vec3().map_err(|err| {
+                    map_err(format!("failed reading velocity override vec3: {err}"))
+                })?),
+                other => {
+                    return Err(map_err(format!(
+                        "invalid velocity override tag byte: {other}"
+                    )));
+                }
+            };
+            let wp_count = cursor
+                .read_checked_count(12)
+                .map_err(|err| map_err(format!("failed reading waypoint count: {err}")))?;
+            let mut path_waypoints = Vec::with_capacity(wp_count);
+            for _ in 0..wp_count {
+                path_waypoints.push(
+                    cursor
+                        .read_vec3()
+                        .map_err(|err| map_err(format!("failed reading path waypoint: {err}")))?,
+                );
+            }
+            let path_cursor_u64 = cursor
+                .read_u64()
+                .map_err(|err| map_err(format!("failed reading path_cursor: {err}")))?;
+            let path_cursor = usize::try_from(path_cursor_u64)
+                .map_err(|_| map_err("path_cursor overflows usize".to_owned()))?;
+            if !path_waypoints.is_empty() && path_cursor >= path_waypoints.len() {
+                return Err(map_err(format!(
+                    "path_cursor ({path_cursor}) out of bounds for {} waypoints",
+                    path_waypoints.len()
+                )));
+            }
+            decoded_agents.push(AgentPieSnapshot {
+                handle,
+                position,
+                velocity,
+                target,
+                config,
+                link_phase,
+                last_anchor_pos,
+                stall_ticks,
+                deadlock_attempt,
+                deadlock_mode,
+                desired_velocity_override,
+                path_waypoints,
+                path_cursor,
+            });
+        }
+
+        if !cursor.is_eof() {
+            return Err(map_err(format!(
+                "unexpected trailing bytes in NavRuntime snapshot: {}",
+                cursor.remaining()
+            )));
+        }
+
+        self.reset_pie_state();
+        self.pie_snapshot = None;
+        self.next_handle = next_handle;
+        self.deadlock_break_count = deadlock_break_count;
+
+        for (handle, mesh, asset_bytes, translation, rotation) in decoded_islands {
+            let id = self.archipelago.add_island(Island::new(
+                LandmassTransform {
+                    translation,
+                    rotation,
+                },
+                Arc::clone(&mesh),
+            ));
+            self.islands.insert(
+                handle,
+                IslandRecord {
+                    id,
+                    mesh,
+                    asset_bytes: Some(asset_bytes),
+                    translation,
+                    rotation,
+                },
+            );
+        }
+
+        for (handle, start_edge, end_edge, kind, cost, bidirectional) in decoded_links {
+            let id = self.archipelago.add_animation_link(AnimationLink {
+                start_edge,
+                end_edge,
+                kind,
+                cost,
+                bidirectional,
+            });
+            self.links.insert(
+                handle,
+                AnimationLinkRecord {
+                    id,
+                    start_edge,
+                    end_edge,
+                    kind,
+                    cost,
+                    bidirectional,
+                },
+            );
+            self.link_id_to_handle.insert(id, handle);
+        }
+
+        for snap in decoded_agents {
+            let mut agent = Agent::create(
+                snap.position,
+                snap.velocity,
+                snap.config.radius,
+                snap.config.desired_speed,
+                snap.config.max_speed,
+            );
+            agent.current_target = snap.target;
+            agent.target_reached_condition =
+                TargetReachedCondition::Distance(snap.config.target_reached_distance);
+            let id = self.archipelago.add_agent(agent);
+            self.agents.insert(
+                snap.handle,
+                NavAgentEntry {
+                    id,
+                    config: snap.config,
+                    link_phase: snap.link_phase,
+                    last_anchor_pos: snap.last_anchor_pos,
+                    stall_ticks: snap.stall_ticks,
+                    deadlock_attempt: snap.deadlock_attempt,
+                    deadlock_mode: snap.deadlock_mode,
+                    desired_velocity_override: snap.desired_velocity_override,
+                    path_waypoints: snap.path_waypoints,
+                    path_cursor: snap.path_cursor,
+                },
+            );
+        }
+
+        Ok(())
     }
 }
 
@@ -2736,6 +3403,210 @@ fn find_opposing_blocker(
     best.map(|(_, other)| other)
 }
 
+fn encode_link_phase(buf: &mut Vec<u8>, phase: AnimationLinkPhase) {
+    match phase {
+        AnimationLinkPhase::Idle => buf.push(0),
+        AnimationLinkPhase::Approaching {
+            link_handle,
+            start_point,
+            end_point,
+        } => {
+            buf.push(1);
+            match link_handle {
+                Some(h) => {
+                    buf.push(1);
+                    write_u64_le(buf, h);
+                }
+                None => buf.push(0),
+            }
+            write_vec3_le(buf, start_point);
+            write_vec3_le(buf, end_point);
+        }
+        AnimationLinkPhase::Traversing {
+            link_handle,
+            start_point,
+            end_point,
+            safe_entry_point,
+            progress,
+        } => {
+            buf.push(2);
+            match link_handle {
+                Some(h) => {
+                    buf.push(1);
+                    write_u64_le(buf, h);
+                }
+                None => buf.push(0),
+            }
+            write_vec3_le(buf, start_point);
+            write_vec3_le(buf, end_point);
+            write_vec3_le(buf, safe_entry_point);
+            write_f32_le(buf, progress);
+        }
+        AnimationLinkPhase::Recovering { target_point } => {
+            buf.push(3);
+            write_vec3_le(buf, target_point);
+        }
+    }
+}
+
+fn decode_link_phase<F>(
+    cursor: &mut BinaryCursor<'_>,
+    map_err: &F,
+) -> Result<AnimationLinkPhase, TimeMachineError>
+where
+    F: Fn(String) -> TimeMachineError,
+{
+    let tag = cursor
+        .read_u8()
+        .map_err(|err| map_err(format!("failed reading link_phase tag: {err}")))?;
+    match tag {
+        0 => Ok(AnimationLinkPhase::Idle),
+        1 => {
+            let link_handle = match cursor
+                .read_u8()
+                .map_err(|err| map_err(format!("failed reading link_handle tag: {err}")))?
+            {
+                0 => None,
+                1 => Some(
+                    cursor
+                        .read_u64()
+                        .map_err(|err| map_err(format!("failed reading link_handle: {err}")))?,
+                ),
+                other => return Err(map_err(format!("invalid link_handle tag byte: {other}"))),
+            };
+            let start_point = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading approaching start_point: {err}")))?;
+            let end_point = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading approaching end_point: {err}")))?;
+            Ok(AnimationLinkPhase::Approaching {
+                link_handle,
+                start_point,
+                end_point,
+            })
+        }
+        2 => {
+            let link_handle = match cursor
+                .read_u8()
+                .map_err(|err| map_err(format!("failed reading link_handle tag: {err}")))?
+            {
+                0 => None,
+                1 => Some(
+                    cursor
+                        .read_u64()
+                        .map_err(|err| map_err(format!("failed reading link_handle: {err}")))?,
+                ),
+                other => return Err(map_err(format!("invalid link_handle tag byte: {other}"))),
+            };
+            let start_point = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading traversing start_point: {err}")))?;
+            let end_point = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading traversing end_point: {err}")))?;
+            let safe_entry_point = cursor.read_vec3().map_err(|err| {
+                map_err(format!("failed reading traversing safe_entry_point: {err}"))
+            })?;
+            let progress = cursor
+                .read_f32()
+                .map_err(|err| map_err(format!("failed reading traversing progress: {err}")))?;
+            Ok(AnimationLinkPhase::Traversing {
+                link_handle,
+                start_point,
+                end_point,
+                safe_entry_point,
+                progress,
+            })
+        }
+        3 => {
+            let target_point = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading recovering target_point: {err}")))?;
+            Ok(AnimationLinkPhase::Recovering { target_point })
+        }
+        other => Err(map_err(format!("invalid link_phase tag byte: {other}"))),
+    }
+}
+
+fn encode_deadlock_mode(buf: &mut Vec<u8>, mode: DeadlockMode) {
+    match mode {
+        DeadlockMode::None => buf.push(0),
+        DeadlockMode::Yielding {
+            remaining_ticks,
+            other_handle,
+            retreat_dir,
+        } => {
+            buf.push(1);
+            write_u32_le(buf, remaining_ticks);
+            write_u64_le(buf, other_handle);
+            write_vec3_le(buf, retreat_dir);
+        }
+        DeadlockMode::Proceeding {
+            remaining_ticks,
+            other_handle,
+        } => {
+            buf.push(2);
+            write_u32_le(buf, remaining_ticks);
+            write_u64_le(buf, other_handle);
+        }
+        DeadlockMode::TangentialNudge { remaining_ticks } => {
+            buf.push(3);
+            write_u32_le(buf, remaining_ticks);
+        }
+    }
+}
+
+fn decode_deadlock_mode<F>(
+    cursor: &mut BinaryCursor<'_>,
+    map_err: &F,
+) -> Result<DeadlockMode, TimeMachineError>
+where
+    F: Fn(String) -> TimeMachineError,
+{
+    let tag = cursor
+        .read_u8()
+        .map_err(|err| map_err(format!("failed reading deadlock_mode tag: {err}")))?;
+    match tag {
+        0 => Ok(DeadlockMode::None),
+        1 => {
+            let remaining_ticks = cursor
+                .read_u32()
+                .map_err(|err| map_err(format!("failed reading yielding ticks: {err}")))?;
+            let other_handle = cursor
+                .read_u64()
+                .map_err(|err| map_err(format!("failed reading yielding other_handle: {err}")))?;
+            let retreat_dir = cursor
+                .read_vec3()
+                .map_err(|err| map_err(format!("failed reading yielding retreat_dir: {err}")))?;
+            Ok(DeadlockMode::Yielding {
+                remaining_ticks,
+                other_handle,
+                retreat_dir,
+            })
+        }
+        2 => {
+            let remaining_ticks = cursor
+                .read_u32()
+                .map_err(|err| map_err(format!("failed reading proceeding ticks: {err}")))?;
+            let other_handle = cursor
+                .read_u64()
+                .map_err(|err| map_err(format!("failed reading proceeding other_handle: {err}")))?;
+            Ok(DeadlockMode::Proceeding {
+                remaining_ticks,
+                other_handle,
+            })
+        }
+        3 => {
+            let remaining_ticks = cursor
+                .read_u32()
+                .map_err(|err| map_err(format!("failed reading nudge ticks: {err}")))?;
+            Ok(DeadlockMode::TangentialNudge { remaining_ticks })
+        }
+        other => Err(map_err(format!("invalid deadlock_mode tag byte: {other}"))),
+    }
+}
+
 fn hash_link_phase(hasher: &mut blake3::Hasher, phase: AnimationLinkPhase) {
     match phase {
         AnimationLinkPhase::Idle => {
@@ -2835,6 +3706,11 @@ fn write_u32_le(buf: &mut Vec<u8>, value: u32) {
 }
 
 #[inline]
+fn write_u64_le(buf: &mut Vec<u8>, value: u64) {
+    buf.extend_from_slice(&value.to_le_bytes());
+}
+
+#[inline]
 fn write_f32_le(buf: &mut Vec<u8>, value: f32) {
     buf.extend_from_slice(&normalize_f32_bits(value).to_le_bytes());
 }
@@ -2891,6 +3767,27 @@ impl<'a> BinaryCursor<'a> {
         Ok(count)
     }
 
+    fn read_slice(&mut self, len: usize) -> Result<&'a [u8], NavMeshError> {
+        let end = self
+            .offset
+            .checked_add(len)
+            .ok_or_else(|| NavMeshError::CorruptedAsset {
+                detail: "slice offset overflow in binary payload".to_string(),
+                remediation: "re-capture or re-bake the binary payload",
+            })?;
+        let slice = self
+            .data
+            .get(self.offset..end)
+            .ok_or(NavMeshError::TruncatedAsset {
+                actual_bytes: self.data.len(),
+                expected_min_bytes: end,
+                stage: "payload slice",
+                remediation: "re-capture or re-bake the binary payload",
+            })?;
+        self.offset = end;
+        Ok(slice)
+    }
+
     fn read_exact<const N: usize>(&mut self) -> Result<[u8; N], NavMeshError> {
         let end = self
             .offset
@@ -2920,6 +3817,10 @@ impl<'a> BinaryCursor<'a> {
 
     fn read_u32(&mut self) -> Result<u32, NavMeshError> {
         Ok(u32::from_le_bytes(self.read_exact::<4>()?))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, NavMeshError> {
+        Ok(u64::from_le_bytes(self.read_exact::<8>()?))
     }
 
     fn read_f32(&mut self) -> Result<f32, NavMeshError> {
