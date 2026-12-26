@@ -1612,8 +1612,7 @@ impl RollbackTimeMachineBridge {
                         .push(NetBridgeEvent::DesyncDetected(details.clone()));
                     if let Some(output_dir) = self.config.output_dir.clone() {
                         let artifact = self.export_desync_bundle(&details, &output_dir)?;
-                        self.stats.bundles_exported =
-                            self.stats.bundles_exported.saturating_add(1);
+                        self.stats.bundles_exported = self.stats.bundles_exported.saturating_add(1);
                         self.events
                             .push(NetBridgeEvent::DesyncBundleExported(artifact));
                     }

@@ -12,11 +12,11 @@ use unbound_engine::animation::{
 use unbound_engine::audio::{AudioBus, AudioCommandEvent};
 use unbound_engine::bridge::AnimEventPhaseFilter;
 use unbound_engine::core::{
-    BlackboardKey, BlackboardValue, Blake3Hasher, DeterministicRng, DirtySet, Entity,
-    EventRegistry, EvictionPolicy, GameplayTag, HashLayer, KeyframeSnapshot,
-    LayeredWorldHash, Mat4, PieParticipant, Resources, SystemContext, TimeContext,
-    TimeMachineDriver, TimeMachineError, TimeMachineParticipant, TimelineConfig, Transform, World,
-    capture_keyframe_from_participants, restore_keyframe_to_participants,
+    BlackboardKey, Blake3Hasher, DeterministicRng, DirtySet, Entity, EventRegistry,
+    EvictionPolicy, GameplayTag, HashLayer, KeyframeSnapshot, LayeredWorldHash, Mat4,
+    PieParticipant, Resources, SystemContext, TimeContext, TimeMachineDriver, TimeMachineError,
+    TimeMachineParticipant, TimelineConfig, Transform, World, capture_keyframe_from_participants,
+    restore_keyframe_to_participants,
 };
 use unbound_engine::event_blueprint::{
     BlueprintCommandBuffer, BlueprintEntityState, BlueprintTriggerInput, BpActionExpr,
@@ -180,7 +180,7 @@ fn build_combat_blueprint(anim_graph: &CompiledAnimGraph) -> EventBlueprintRunti
             actions: vec![
                 BpActionExpr::PlayAudio {
                     cue_id: "sfx/slash".to_owned(),
-                    bus: AudioBus::Sfx,
+                    bus: AudioBus::WorldSfx,
                     spatial_from_entity: false,
                     volume_scale: 0.9,
                     pitch: 1.0,
@@ -275,12 +275,13 @@ impl TimeMachineParticipant for ScalarLayerParticipant {
     }
 
     fn decode_snapshot_blob(&mut self, bytes: &[u8]) -> Result<(), TimeMachineError> {
-        let raw: [u8; 8] = bytes
-            .try_into()
-            .map_err(|_| TimeMachineError::ParticipantDecodeFailed {
-                participant_name: self.name.to_owned(),
-                detail: "expected 8-byte scalar blob".to_owned(),
-            })?;
+        let raw: [u8; 8] =
+            bytes
+                .try_into()
+                .map_err(|_| TimeMachineError::ParticipantDecodeFailed {
+                    participant_name: self.name.to_owned(),
+                    detail: "expected 8-byte scalar blob".to_owned(),
+                })?;
         self.value = u64::from_le_bytes(raw);
         Ok(())
     }
@@ -385,14 +386,22 @@ impl FullCrossSubsystemHarness {
             &mut self.command_buffer,
         );
 
-        let time = TimeContext::new(tick, 1.0 / 60.0, 1.0 / 60.0);
-        let mut ctx = SystemContext::new(
-            &mut self.world,
-            &mut self.resources,
-            &mut self.events,
-            &mut self.dirty,
+        let time = TimeContext {
+            fixed_dt: 1.0 / 60.0,
+            frame_dt: 1.0 / 60.0,
+            unscaled_dt: 1.0 / 60.0,
+            alpha: 0.0,
+            tick,
+            is_first_fixed_tick_in_frame: true,
+            fixed_steps_this_frame: 1,
+        };
+        let mut ctx = SystemContext {
+            world: &mut self.world,
+            resources: &mut self.resources,
+            events: &mut self.events,
+            dirty: &mut self.dirty,
             time,
-        );
+        };
         let summary = dispatch_blueprint_commands_to_world(
             &mut ctx,
             &mut self.bp_runtime,
@@ -576,10 +585,11 @@ impl TimeMachineDriver for NetCrossSubsystemDriver {
 fn net_bridge_ggpo_rollback_replay_matches_clean_linear_run_bit_for_bit() {
     let seed = 0x2026_1337_cafe_babe;
     let timeline_cfg = TimelineConfig {
-        keyframe_interval_ticks: 8,
+        keyframe_interval: 8,
         max_keyframes: 64,
         max_memory_bytes: 16 * 1024 * 1024,
-        eviction_policy: EvictionPolicy::DropOldest,
+        eviction_policy: EvictionPolicy::RingOldest,
+        pin_earliest_keyframe: true,
     };
 
     let make_cfg = |player: u8| NetBridgeConfig {
@@ -601,8 +611,8 @@ fn net_bridge_ggpo_rollback_replay_matches_clean_linear_run_bit_for_bit() {
     let mut bridge_p0 =
         RollbackTimeMachineBridge::new(make_cfg(0), header.clone(), timeline_cfg.clone())
             .expect("p0 bridge");
-    let mut bridge_p1 = RollbackTimeMachineBridge::new(make_cfg(1), header, timeline_cfg)
-        .expect("p1 bridge");
+    let mut bridge_p1 =
+        RollbackTimeMachineBridge::new(make_cfg(1), header, timeline_cfg).expect("p1 bridge");
 
     let mut driver_p0 = NetCrossSubsystemDriver::new(seed);
     let mut driver_p1 = NetCrossSubsystemDriver::new(seed);
@@ -620,7 +630,7 @@ fn net_bridge_ggpo_rollback_replay_matches_clean_linear_run_bit_for_bit() {
         loss_rate_ppm: 50_000,
         reorder_rate_ppm: 100_000,
         duplicate_rate_ppm: 50_000,
-        blackout_window: None,
+        blackout_windows: Vec::new(),
     };
     let mut net_sim = InMemoryBridgeNetSim::new(0x9999_u64, profile).expect("net sim");
 
@@ -881,12 +891,10 @@ fn steady_state_buffer_reuse_preserves_determinism_across_repeated_ticks() {
     state
         .tags
         .insert(GameplayTag::new("state.armed").expect("valid tag"));
+    let stamina_key = BlackboardKey::<f64>::new("combat.stamina").expect("valid key");
     state
         .blackboard
-        .set(
-            BlackboardKey::new("combat.stamina").expect("valid key"),
-            BlackboardValue::F64(50.0),
-        )
+        .set(&stamina_key, 50.0)
         .expect("set stamina");
     entities.insert(entity, state);
 
@@ -912,21 +920,24 @@ fn steady_state_buffer_reuse_preserves_determinism_across_repeated_ticks() {
                 payload: AnimEventPayload::None,
             },
         }];
-        let _ = bp_runtime.evaluate_tick(
+        let _ =
+            bp_runtime.evaluate_tick(tick, &input, &mut entities, Some(&anim_graph), &mut cmd_buf);
+        let time = TimeContext {
+            fixed_dt: 1.0 / 60.0,
+            frame_dt: 1.0 / 60.0,
+            unscaled_dt: 1.0 / 60.0,
+            alpha: 0.0,
             tick,
-            &input,
-            &mut entities,
-            Some(&anim_graph),
-            &mut cmd_buf,
-        );
-        let time = TimeContext::new(tick, 1.0 / 60.0, 1.0 / 60.0);
-        let mut ctx = SystemContext::new(
-            &mut world,
-            &mut resources,
-            &mut events,
-            &mut dirty,
+            is_first_fixed_tick_in_frame: true,
+            fixed_steps_this_frame: 1,
+        };
+        let mut ctx = SystemContext {
+            world: &mut world,
+            resources: &mut resources,
+            events: &mut events,
+            dirty: &mut dirty,
             time,
-        );
+        };
         let _ = dispatch_blueprint_commands_to_world(
             &mut ctx,
             &mut bp_runtime,

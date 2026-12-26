@@ -2790,7 +2790,11 @@ pub fn dispatch_blueprint_commands_to_world(
                 }
                 let seq = runtime.audio_event_seq;
                 runtime.audio_event_seq = runtime.audio_event_seq.saturating_add(1);
-                runtime.scratch.dispatch_audio.push(AudioCommandEvent::play(cmd.sim_tick, seq, request));
+                runtime.scratch.dispatch_audio.push(AudioCommandEvent::play(
+                    cmd.sim_tick,
+                    seq,
+                    request,
+                ));
             }
             BlueprintCommandKind::TriggerHaptic {
                 low_frequency,
@@ -2803,7 +2807,10 @@ pub fn dispatch_blueprint_commands_to_world(
                     high_frequency,
                     duration_ticks,
                 );
-                runtime.scratch.dispatch_haptics.push((cmd.sim_tick, haptic));
+                runtime
+                    .scratch
+                    .dispatch_haptics
+                    .push((cmd.sim_tick, haptic));
             }
             BlueprintCommandKind::ApplyImpulse {
                 impulse,
@@ -2817,7 +2824,10 @@ pub fn dispatch_blueprint_commands_to_world(
                 } else {
                     raw
                 };
-                runtime.scratch.dispatch_impulses.push((cmd.entity, world_impulse));
+                runtime
+                    .scratch
+                    .dispatch_impulses
+                    .push((cmd.entity, world_impulse));
             }
             BlueprintCommandKind::RecordTelemetry { tag } => {
                 let counter = runtime.telemetry_records.entry(tag).or_insert(0);
