@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::dep_graph::AssetDependencyGraph;
 use crate::error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity};
 use crate::loader::{
-    AssetLoader, AudioAssetLoader, GltfAssetLoader, ImageAssetLoader, TextAssetLoader,
+    AssetLoader, AudioAssetLoader, EnvironmentImageAssetLoader, GltfAssetLoader, ImageAssetLoader,
+    LightProbeVolumeBlobAssetLoader, TextAssetLoader,
 };
 use crate::meta::{AssetIndex, AssetMeta, AssetRecord, META_SCHEMA_VERSION, ScanOptions};
 use crate::scene::{
@@ -288,7 +289,11 @@ fn validate_record_payload(record: &AssetRecord, bytes: &[u8]) -> Result<(), Ass
             PrefabAssetLoader.load(bytes, &record.meta)?;
         }
         AssetKind::Texture => {
-            ImageAssetLoader.load(bytes, &record.meta)?;
+            if AssetKind::is_environment_map_path(&record.path) {
+                EnvironmentImageAssetLoader.load(bytes, &record.meta)?;
+            } else {
+                ImageAssetLoader.load(bytes, &record.meta)?;
+            }
         }
         AssetKind::Audio => {
             AudioAssetLoader.load(bytes, &record.meta)?;
@@ -303,7 +308,11 @@ fn validate_record_payload(record: &AssetRecord, bytes: &[u8]) -> Result<(), Ass
                 message: err.to_string(),
             })?;
         }
-        AssetKind::Binary => {}
+        AssetKind::Binary => {
+            if AssetKind::is_light_probe_volume_path(&record.path) {
+                LightProbeVolumeBlobAssetLoader.load(bytes, &record.meta)?;
+            }
+        }
     }
     Ok(())
 }

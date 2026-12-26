@@ -14,8 +14,8 @@ use crate::dep_graph::AssetDependencyGraph;
 use crate::error::{AssetError, ValidationMode};
 use crate::handle::{Asset, AssetStorage, FallbackAsset, Handle, LoadState};
 use crate::loader::{
-    AssetLoader, AudioAssetLoader, BinaryAssetLoader, GltfAssetLoader, ImageAssetLoader,
-    TextAssetLoader,
+    AssetLoader, AudioAssetLoader, BinaryAssetLoader, EnvironmentImageAssetLoader, GltfAssetLoader,
+    ImageAssetLoader, LightProbeVolumeBlobAssetLoader, TextAssetLoader,
 };
 use crate::meta::{AssetIndex, AssetMeta, ScanOptions};
 use crate::reload::{
@@ -172,6 +172,8 @@ impl AssetServer {
         self.register_loader(TextAssetLoader);
         self.register_loader(GltfAssetLoader);
         self.register_loader(ImageAssetLoader);
+        self.register_loader(EnvironmentImageAssetLoader);
+        self.register_loader(LightProbeVolumeBlobAssetLoader);
         self.register_loader(AudioAssetLoader);
         self.register_loader(PrefabAssetLoader);
         self.register_loader(SceneAssetLoader);

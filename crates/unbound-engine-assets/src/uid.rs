@@ -113,7 +113,7 @@ impl<'de> Deserialize<'de> for AssetUid {
 pub enum AssetKind {
     /// glTF 2.0 场景/网格源资产（`.gltf` / `.glb`）。
     Gltf,
-    /// 纹理图像源资产（`.png`）。
+    /// 纹理与 HDR 环境贴图源资产（`.png` / `.hdr` / `.exr`）。
     Texture,
     /// 音频源资产（`.wav` / `.ogg`）。
     Audio,
@@ -123,11 +123,25 @@ pub enum AssetKind {
     Prefab,
     /// 通用 RON 配置或数据资产（`.ron`）。
     RonData,
-    /// 未特化的原始二进制资产。
+    /// 未特化的原始二进制资产（含烘焙探针体积 `.sh9` / `.lpv` 等二进制载荷）。
     Binary,
 }
 
 impl AssetKind {
+    /// 判断规范化相对路径是否指向 HDRI / OpenEXR 环境贴图源资产（`.hdr` / `.exr`）。
+    #[must_use]
+    pub fn is_environment_map_path(path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        lower.ends_with(".hdr") || lower.ends_with(".exr")
+    }
+
+    /// 判断规范化相对路径是否指向烘焙 SH9 光照探针体积二进制资产（`.sh9` / `.lpv` / `.sh9.bin`）。
+    #[must_use]
+    pub fn is_light_probe_volume_path(path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        lower.ends_with(".sh9") || lower.ends_with(".lpv") || lower.ends_with(".sh9.bin")
+    }
+
     /// 根据规范化相对路径的后缀推断 [`AssetKind`]。
     #[must_use]
     pub fn from_path(path: &str) -> Self {
@@ -140,7 +154,7 @@ impl AssetKind {
             Self::RonData
         } else if lower.ends_with(".gltf") || lower.ends_with(".glb") {
             Self::Gltf
-        } else if lower.ends_with(".png") {
+        } else if lower.ends_with(".png") || Self::is_environment_map_path(&lower) {
             Self::Texture
         } else if lower.ends_with(".wav") || lower.ends_with(".ogg") {
             Self::Audio
@@ -272,8 +286,20 @@ mod tests {
         assert_eq!(AssetKind::from_path("config/a.ron"), AssetKind::RonData);
         assert_eq!(AssetKind::from_path("mesh/hero.glb"), AssetKind::Gltf);
         assert_eq!(AssetKind::from_path("tex/albedo.PNG"), AssetKind::Texture);
+        assert_eq!(AssetKind::from_path("env/studio.hdr"), AssetKind::Texture);
+        assert_eq!(AssetKind::from_path("env/sky.EXR"), AssetKind::Texture);
+        assert!(AssetKind::is_environment_map_path("env/studio.hdr"));
+        assert!(AssetKind::is_environment_map_path("env/sky.EXR"));
+        assert!(!AssetKind::is_environment_map_path("tex/albedo.png"));
         assert_eq!(AssetKind::from_path("sfx/hit.wav"), AssetKind::Audio);
         assert_eq!(AssetKind::from_path("bgm/theme.ogg"), AssetKind::Audio);
+        assert_eq!(AssetKind::from_path("gi/hall.sh9"), AssetKind::Binary);
+        assert_eq!(AssetKind::from_path("gi/hall.lpv"), AssetKind::Binary);
+        assert_eq!(AssetKind::from_path("gi/hall.sh9.bin"), AssetKind::Binary);
+        assert!(AssetKind::is_light_probe_volume_path("gi/hall.sh9"));
+        assert!(AssetKind::is_light_probe_volume_path("gi/hall.LPV"));
+        assert!(AssetKind::is_light_probe_volume_path("gi/hall.sh9.bin"));
+        assert!(!AssetKind::is_light_probe_volume_path("raw/data.bin"));
         assert_eq!(AssetKind::from_path("raw/data.bin"), AssetKind::Binary);
 
         let r = AssetRef::by_path("levels/a.scene.ron");
