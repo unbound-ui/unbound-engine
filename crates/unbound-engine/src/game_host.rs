@@ -1,4 +1,7 @@
 use std::any::Any;
+use std::error::Error;
+use std::ffi::OsString;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -22,6 +25,41 @@ pub const DEFAULT_GAME_WINDOW_MIN_WIDTH: u32 = 320;
 pub const DEFAULT_GAME_WINDOW_MIN_HEIGHT: u32 = 240;
 pub const DEFAULT_GAME_CRASH_PRESET: CrashPreset = CrashPreset::BareSurface;
 pub const DEFAULT_GAME_CRASH_DIR_ENV: &str = "UNBOUND_CRASH_DIR";
+pub const DEBUG_OVERLAY_ENV: &str = "UNBOUND_DEBUG_OVERLAY";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DebugOverlayEnvError {
+    InvalidValue { raw: String },
+    NotUnicode(OsString),
+}
+
+impl fmt::Display for DebugOverlayEnvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidValue { raw } => write!(
+                f,
+                "invalid {DEBUG_OVERLAY_ENV} value `{raw}`: expected one of `0`, `1`, `false`, or `true`"
+            ),
+            Self::NotUnicode(raw) => write!(
+                f,
+                "non-UTF-8 {DEBUG_OVERLAY_ENV} value `{}`: expected one of `0`, `1`, `false`, or `true`",
+                raw.to_string_lossy()
+            ),
+        }
+    }
+}
+
+impl Error for DebugOverlayEnvError {}
+
+pub fn parse_debug_overlay_env(raw: Option<&str>) -> Result<bool, DebugOverlayEnvError> {
+    match raw {
+        None | Some("0" | "false") => Ok(false),
+        Some("1" | "true") => Ok(true),
+        Some(other) => Err(DebugOverlayEnvError::InvalidValue {
+            raw: other.to_owned(),
+        }),
+    }
+}
 
 pub const GAME_HOST_CONTROLS_ROOT_KEY: u64 = 0x6761_6d65_686f_7374;
 pub const GAME_HOST_CONTROL_DRAG_KEY: u64 = 0x6761_6d65_6472_6167;
@@ -274,6 +312,17 @@ impl GameWindowConfig {
         self.host_capabilities.devtools = enabled;
         self.host_capabilities.perf_overlay = enabled;
         self
+    }
+
+    pub fn with_debug_overlay_from_env(self) -> Result<Self, DebugOverlayEnvError> {
+        let enabled = match std::env::var(DEBUG_OVERLAY_ENV) {
+            Ok(raw) => parse_debug_overlay_env(Some(&raw))?,
+            Err(std::env::VarError::NotPresent) => parse_debug_overlay_env(None)?,
+            Err(std::env::VarError::NotUnicode(raw)) => {
+                return Err(DebugOverlayEnvError::NotUnicode(raw));
+            }
+        };
+        Ok(self.with_debug_tools(enabled))
     }
 
     #[must_use]
@@ -1146,5 +1195,49 @@ mod tests {
         );
         assert!(window_diag.contains("WGPU_BACKEND"));
         assert!(window_diag.contains("unbound-engine-hub doctor"));
+    }
+
+    #[test]
+    fn parse_debug_overlay_env_accepts_only_explicit_boolean_tokens() {
+        assert_eq!(parse_debug_overlay_env(None), Ok(false));
+        assert_eq!(parse_debug_overlay_env(Some("0")), Ok(false));
+        assert_eq!(parse_debug_overlay_env(Some("false")), Ok(false));
+        assert_eq!(parse_debug_overlay_env(Some("1")), Ok(true));
+        assert_eq!(parse_debug_overlay_env(Some("true")), Ok(true));
+
+        for invalid in [
+            "", "yes", "no", "2", " 1 ", " 0 ", "TRUE", "False", "on", "invalid",
+        ] {
+            let err = parse_debug_overlay_env(Some(invalid)).expect_err("must reject invalid env");
+            assert_eq!(
+                err,
+                DebugOverlayEnvError::InvalidValue {
+                    raw: invalid.to_owned()
+                }
+            );
+            let msg = err.to_string();
+            assert!(msg.contains(DEBUG_OVERLAY_ENV));
+            assert!(msg.contains(invalid));
+        }
+    }
+
+    #[test]
+    fn debug_overlay_syncs_host_capability_bits_explicitly() {
+        let clean = GameWindowConfig::new("Clean")
+            .with_debug_tools(parse_debug_overlay_env(Some("0")).expect("0 must parse as false"));
+        assert!(!clean.debug_tools);
+        assert!(!clean.host_capabilities().devtools);
+        assert!(!clean.host_capabilities().perf_overlay);
+
+        let debug = GameWindowConfig::new("Debug")
+            .with_debug_tools(parse_debug_overlay_env(Some("1")).expect("1 must parse as true"));
+        assert!(debug.debug_tools);
+        assert!(debug.host_capabilities().devtools);
+        assert!(debug.host_capabilities().perf_overlay);
+
+        let toggled_off = debug.with_debug_tools(false);
+        assert!(!toggled_off.debug_tools);
+        assert!(!toggled_off.host_capabilities().devtools);
+        assert!(!toggled_off.host_capabilities().perf_overlay);
     }
 }
