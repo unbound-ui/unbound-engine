@@ -2,10 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::AssetError;
 use crate::vfs::{AssetSource, ShipVfsSource};
 
 pub const MOUNT_PRIORITY_BASE: i32 = 0;
+
+pub const MOUNT_PRIORITY_DLC: i32 = 50;
 
 pub const MOUNT_PRIORITY_MOD: i32 = 100;
 
@@ -175,10 +179,144 @@ pub fn normalize_virtual_dir_path(raw: &str) -> Result<String, AssetError> {
     Ok(segments.join("/"))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum MountLayerTier {
+    Base,
+    Dlc(i32),
+    Mod(i32),
+    Patch(i32),
+}
+
+impl MountLayerTier {
+    #[must_use]
+    pub const fn effective_priority(self) -> i32 {
+        match self {
+            Self::Base => MOUNT_PRIORITY_BASE,
+            Self::Dlc(priority) => MOUNT_PRIORITY_DLC.saturating_add(priority),
+            Self::Mod(priority) => MOUNT_PRIORITY_MOD.saturating_add(priority),
+            Self::Patch(priority) => MOUNT_PRIORITY_PATCH.saturating_add(priority),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_raw_priority(priority: i32) -> Self {
+        if priority >= MOUNT_PRIORITY_PATCH {
+            Self::Patch(priority.saturating_sub(MOUNT_PRIORITY_PATCH))
+        } else if priority >= MOUNT_PRIORITY_MOD {
+            Self::Mod(priority.saturating_sub(MOUNT_PRIORITY_MOD))
+        } else if priority >= MOUNT_PRIORITY_DLC {
+            Self::Dlc(priority.saturating_sub(MOUNT_PRIORITY_DLC))
+        } else {
+            Self::Base
+        }
+    }
+
+    #[must_use]
+    pub const fn is_mod(self) -> bool {
+        matches!(self, Self::Mod(_))
+    }
+
+    const fn sort_rank(self, raw_priority: i32) -> LayerSortRank {
+        match self {
+            Self::Base => (0, raw_priority),
+            Self::Dlc(priority) => (1, priority),
+            Self::Mod(priority) => (2, priority),
+            Self::Patch(priority) => (3, priority),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MountDescriptor {
     pub mount_id: String,
     pub priority: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MountLayerOrigin {
+    pub mount_id: String,
+    pub tier: MountLayerTier,
+    pub priority: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AssetConflictKind {
+    DlcOverridesBase,
+    DlcOverridesDlc,
+    ModOverridesBase,
+    ModOverridesDlc,
+    ModOverridesMod,
+    SamePriorityModConflict,
+    PatchOverridesLayer,
+    SamePriorityLayerConflict,
+    LayerOverride,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetConflictRecord {
+    pub path: String,
+    pub kind: AssetConflictKind,
+    pub winner: MountLayerOrigin,
+    pub shadowed: Vec<MountLayerOrigin>,
+    pub same_priority_contenders: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountConflictReport {
+    pub conflicts: Vec<AssetConflictRecord>,
+    pub same_priority_conflict_count: usize,
+    pub mod_override_count: usize,
+    pub mod_vs_mod_conflict_count: usize,
+}
+
+impl MountConflictReport {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.conflicts.is_empty()
+    }
+
+    #[must_use]
+    pub const fn has_same_priority_conflicts(&self) -> bool {
+        self.same_priority_conflict_count > 0
+    }
+
+    #[must_use]
+    pub fn conflicts_for_path(&self, raw_path: &str) -> Option<&AssetConflictRecord> {
+        let clean = normalize_virtual_path(raw_path).ok()?;
+        self.conflicts.iter().find(|entry| entry.path == clean)
+    }
+
+    #[must_use]
+    pub fn conflicts_involving_mount(&self, mount_id: &str) -> Vec<&AssetConflictRecord> {
+        self.conflicts
+            .iter()
+            .filter(|entry| {
+                entry.winner.mount_id == mount_id
+                    || entry
+                        .shadowed
+                        .iter()
+                        .any(|layer| layer.mount_id == mount_id)
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn mod_conflicts(&self) -> Vec<&AssetConflictRecord> {
+        self.conflicts
+            .iter()
+            .filter(|entry| {
+                entry.winner.tier.is_mod() || entry.shadowed.iter().any(|layer| layer.tier.is_mod())
+            })
+            .collect()
+    }
+
+    pub fn to_deterministic_ron(&self) -> Result<String, AssetError> {
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default()).map_err(|err| {
+            AssetError::Serialize {
+                message: err.to_string(),
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -381,16 +519,34 @@ impl VirtualMountBackend for ShipVfsMount {
     }
 }
 
+type LayerMapKey = (u8, i32, String);
+
+type LayerSortRank = (u8, i32);
+
+type RankedLayerOrigin = (MountLayerOrigin, LayerSortRank);
+
 struct MountedLayer {
     mount_id: String,
+    tier: MountLayerTier,
     priority: i32,
+    sort_rank: LayerSortRank,
     backend: Box<dyn VirtualMountBackend>,
+}
+
+impl MountedLayer {
+    fn origin(&self) -> MountLayerOrigin {
+        MountLayerOrigin {
+            mount_id: self.mount_id.clone(),
+            tier: self.tier,
+            priority: self.priority,
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct VirtualMountStack {
-    layers: BTreeMap<(i32, String), MountedLayer>,
-    priority_by_id: BTreeMap<String, i32>,
+    layers: BTreeMap<LayerMapKey, MountedLayer>,
+    key_by_id: BTreeMap<String, LayerMapKey>,
 }
 
 impl std::fmt::Debug for VirtualMountStack {
@@ -401,10 +557,73 @@ impl std::fmt::Debug for VirtualMountStack {
     }
 }
 
+fn classify_conflict(
+    winner_rank: LayerSortRank,
+    winner: &MountLayerOrigin,
+    shadowed: &[RankedLayerOrigin],
+) -> (AssetConflictKind, Vec<String>) {
+    let mut same_priority_contenders = Vec::new();
+    for (origin, rank) in shadowed {
+        if *rank == winner_rank {
+            same_priority_contenders.push(origin.mount_id.clone());
+        }
+    }
+    if !same_priority_contenders.is_empty() {
+        let mut contenders = Vec::with_capacity(same_priority_contenders.len() + 1);
+        contenders.push(winner.mount_id.clone());
+        contenders.extend(same_priority_contenders);
+        let kind = if winner.tier.is_mod() {
+            AssetConflictKind::SamePriorityModConflict
+        } else {
+            AssetConflictKind::SamePriorityLayerConflict
+        };
+        return (kind, contenders);
+    }
+
+    let top_shadowed_tier = shadowed[0].0.tier;
+    let kind = match (winner.tier, top_shadowed_tier) {
+        (MountLayerTier::Patch(_), _) => AssetConflictKind::PatchOverridesLayer,
+        (MountLayerTier::Mod(_), MountLayerTier::Mod(_)) => AssetConflictKind::ModOverridesMod,
+        (MountLayerTier::Mod(_), MountLayerTier::Dlc(_)) => AssetConflictKind::ModOverridesDlc,
+        (MountLayerTier::Mod(_), MountLayerTier::Base) => AssetConflictKind::ModOverridesBase,
+        (MountLayerTier::Dlc(_), MountLayerTier::Dlc(_)) => AssetConflictKind::DlcOverridesDlc,
+        (MountLayerTier::Dlc(_), MountLayerTier::Base) => AssetConflictKind::DlcOverridesBase,
+        _ => AssetConflictKind::LayerOverride,
+    };
+    (kind, Vec::new())
+}
+
 impl VirtualMountStack {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn insert_layer(
+        &mut self,
+        mount_id: impl Into<String>,
+        tier: MountLayerTier,
+        priority: i32,
+        backend: Box<dyn VirtualMountBackend>,
+    ) -> Result<Option<MountDescriptor>, AssetError> {
+        let id = mount_id.into();
+        validate_mount_id(&id)?;
+
+        let previous = self.unmount(&id);
+        let sort_rank = tier.sort_rank(priority);
+        let key = (sort_rank.0, sort_rank.1, id.clone());
+        self.key_by_id.insert(id.clone(), key.clone());
+        self.layers.insert(
+            key,
+            MountedLayer {
+                mount_id: id,
+                tier,
+                priority,
+                sort_rank,
+                backend,
+            },
+        );
+        Ok(previous)
     }
 
     pub fn mount(
@@ -413,20 +632,8 @@ impl VirtualMountStack {
         priority: i32,
         backend: Box<dyn VirtualMountBackend>,
     ) -> Result<Option<MountDescriptor>, AssetError> {
-        let id = mount_id.into();
-        validate_mount_id(&id)?;
-
-        let previous = self.unmount(&id);
-        self.priority_by_id.insert(id.clone(), priority);
-        self.layers.insert(
-            (priority, id.clone()),
-            MountedLayer {
-                mount_id: id,
-                priority,
-                backend,
-            },
-        );
-        Ok(previous)
+        let tier = MountLayerTier::from_raw_priority(priority);
+        self.insert_layer(mount_id, tier, priority, backend)
     }
 
     pub fn mount_memory(
@@ -438,9 +645,28 @@ impl VirtualMountStack {
         self.mount(mount_id, priority, Box::new(mount))
     }
 
+    pub fn mount_tier(
+        &mut self,
+        mount_id: impl Into<String>,
+        tier: MountLayerTier,
+        backend: Box<dyn VirtualMountBackend>,
+    ) -> Result<Option<MountDescriptor>, AssetError> {
+        let priority = tier.effective_priority();
+        self.insert_layer(mount_id, tier, priority, backend)
+    }
+
+    pub fn mount_memory_tier(
+        &mut self,
+        mount_id: impl Into<String>,
+        tier: MountLayerTier,
+        mount: MemoryMount,
+    ) -> Result<Option<MountDescriptor>, AssetError> {
+        self.mount_tier(mount_id, tier, Box::new(mount))
+    }
+
     pub fn unmount(&mut self, mount_id: &str) -> Option<MountDescriptor> {
-        let priority = self.priority_by_id.remove(mount_id)?;
-        let removed = self.layers.remove(&(priority, mount_id.to_owned()))?;
+        let key = self.key_by_id.remove(mount_id)?;
+        let removed = self.layers.remove(&key)?;
         Some(MountDescriptor {
             mount_id: removed.mount_id,
             priority: removed.priority,
@@ -453,6 +679,12 @@ impl VirtualMountStack {
     }
 
     #[must_use]
+    pub fn mount_tier_of(&self, mount_id: &str) -> Option<MountLayerTier> {
+        let key = self.key_by_id.get(mount_id)?;
+        self.layers.get(key).map(|layer| layer.tier)
+    }
+
+    #[must_use]
     pub fn mounts(&self) -> Vec<MountDescriptor> {
         self.layers
             .values()
@@ -461,6 +693,15 @@ impl VirtualMountStack {
                 mount_id: layer.mount_id.clone(),
                 priority: layer.priority,
             })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn mount_origins(&self) -> Vec<MountLayerOrigin> {
+        self.layers
+            .values()
+            .rev()
+            .map(MountedLayer::origin)
             .collect()
     }
 
@@ -487,6 +728,20 @@ impl VirtualMountStack {
         Err(AssetError::NotFound { reference: clean })
     }
 
+    pub fn resolve_layer_chain(&self, raw_path: &str) -> Result<Vec<MountLayerOrigin>, AssetError> {
+        let clean = normalize_virtual_path(raw_path)?;
+        let mut chain = Vec::new();
+        for layer in self.layers.values().rev() {
+            if layer.backend.contains_file(&clean) {
+                chain.push(layer.origin());
+            }
+        }
+        if chain.is_empty() {
+            return Err(AssetError::NotFound { reference: clean });
+        }
+        Ok(chain)
+    }
+
     pub fn read_bytes(&self, raw_path: &str) -> Result<Vec<u8>, AssetError> {
         self.read_resolved(raw_path).map(|resolved| resolved.bytes)
     }
@@ -504,6 +759,87 @@ impl VirtualMountStack {
             }
         }
         Err(AssetError::NotFound { reference: clean })
+    }
+
+    #[must_use]
+    pub fn detect_conflicts(&self) -> MountConflictReport {
+        let mut providers_by_path: BTreeMap<String, Vec<RankedLayerOrigin>> = BTreeMap::new();
+        for layer in self.layers.values().rev() {
+            let origin = layer.origin();
+            let rank = layer.sort_rank;
+            for raw_path in layer.backend.list_files() {
+                if let Ok(clean) = normalize_virtual_path(&raw_path) {
+                    providers_by_path
+                        .entry(clean)
+                        .or_default()
+                        .push((origin.clone(), rank));
+                }
+            }
+        }
+
+        let mut report = MountConflictReport::default();
+        for (path, providers) in providers_by_path {
+            if providers.len() < 2 {
+                continue;
+            }
+            let (winner, winner_rank) = providers[0].clone();
+            let shadowed_with_rank = &providers[1..];
+            let (kind, same_priority_contenders) =
+                classify_conflict(winner_rank, &winner, shadowed_with_rank);
+            let shadowed: Vec<MountLayerOrigin> = shadowed_with_rank
+                .iter()
+                .map(|(origin, _)| origin.clone())
+                .collect();
+
+            if !same_priority_contenders.is_empty() {
+                report.same_priority_conflict_count += 1;
+            }
+            if winner.tier.is_mod() {
+                report.mod_override_count += 1;
+            }
+            if matches!(
+                kind,
+                AssetConflictKind::ModOverridesMod | AssetConflictKind::SamePriorityModConflict
+            ) {
+                report.mod_vs_mod_conflict_count += 1;
+            }
+
+            report.conflicts.push(AssetConflictRecord {
+                path,
+                kind,
+                winner,
+                shadowed,
+                same_priority_contenders,
+            });
+        }
+        report
+    }
+
+    #[must_use]
+    pub fn detect_mod_conflicts(&self) -> MountConflictReport {
+        let full = self.detect_conflicts();
+        let mut filtered = MountConflictReport::default();
+        for record in full.conflicts {
+            let involves_mod = record.winner.tier.is_mod()
+                || record.shadowed.iter().any(|layer| layer.tier.is_mod());
+            if !involves_mod {
+                continue;
+            }
+            if !record.same_priority_contenders.is_empty() {
+                filtered.same_priority_conflict_count += 1;
+            }
+            if record.winner.tier.is_mod() {
+                filtered.mod_override_count += 1;
+            }
+            if matches!(
+                record.kind,
+                AssetConflictKind::ModOverridesMod | AssetConflictKind::SamePriorityModConflict
+            ) {
+                filtered.mod_vs_mod_conflict_count += 1;
+            }
+            filtered.conflicts.push(record);
+        }
+        filtered
     }
 
     #[must_use]
@@ -625,8 +961,9 @@ impl VirtualMountStack {
 #[cfg(test)]
 mod tests {
     use super::{
-        MOUNT_PRIORITY_BASE, MOUNT_PRIORITY_MOD, MOUNT_PRIORITY_PATCH, MemoryMount,
-        VirtualMountStack, normalize_virtual_dir_path, normalize_virtual_path,
+        AssetConflictKind, MOUNT_PRIORITY_BASE, MOUNT_PRIORITY_MOD, MOUNT_PRIORITY_PATCH,
+        MemoryMount, MountLayerTier, VirtualMountStack, normalize_virtual_dir_path,
+        normalize_virtual_path,
     };
     use crate::error::AssetError;
 
@@ -705,5 +1042,82 @@ mod tests {
         let after_mod = stack.read_resolved("config/game.ron").expect("read base");
         assert_eq!(after_mod.mount_id, "base");
         assert_eq!(after_mod.bytes, b"base");
+    }
+
+    #[test]
+    fn tiered_base_dlc_mod_ordering_and_conflict_report() {
+        let mut base = MemoryMount::new();
+        base.insert("config/balance.ron", b"base".to_vec())
+            .expect("base balance");
+        base.insert("shaders/pbr.slang", b"base-slang".to_vec())
+            .expect("base slang");
+
+        let mut dlc = MemoryMount::new();
+        dlc.insert("config/balance.ron", b"dlc".to_vec())
+            .expect("dlc balance");
+
+        let mut mod_low = MemoryMount::new();
+        mod_low
+            .insert("config/balance.ron", b"mod-low".to_vec())
+            .expect("mod low");
+
+        let mut mod_high_a = MemoryMount::new();
+        mod_high_a
+            .insert("config/balance.ron", b"mod-high-a".to_vec())
+            .expect("mod high a");
+
+        let mut mod_high_b = MemoryMount::new();
+        mod_high_b
+            .insert("config/balance.ron", b"mod-high-b".to_vec())
+            .expect("mod high b");
+
+        let mut stack = VirtualMountStack::new();
+        stack
+            .mount_memory_tier("base", MountLayerTier::Base, base)
+            .expect("mount base");
+        stack
+            .mount_memory_tier("dlc_expansion", MountLayerTier::Dlc(500), dlc)
+            .expect("mount dlc");
+        stack
+            .mount_memory_tier("mod_low", MountLayerTier::Mod(1), mod_low)
+            .expect("mount mod_low");
+        stack
+            .mount_memory_tier("mod_high_a", MountLayerTier::Mod(10), mod_high_a)
+            .expect("mount mod_high_a");
+        stack
+            .mount_memory_tier("mod_high_b", MountLayerTier::Mod(10), mod_high_b)
+            .expect("mount mod_high_b");
+
+        assert!(MountLayerTier::Base < MountLayerTier::Dlc(0));
+        assert!(MountLayerTier::Dlc(500) < MountLayerTier::Mod(1));
+        assert!(MountLayerTier::Mod(1) < MountLayerTier::Mod(10));
+
+        let resolved = stack.read_resolved("config/balance.ron").expect("resolved");
+        assert_eq!(resolved.mount_id, "mod_high_b");
+        assert_eq!(resolved.bytes, b"mod-high-b");
+
+        let report = stack.detect_conflicts();
+        assert_eq!(report.conflicts.len(), 1);
+        assert_eq!(report.same_priority_conflict_count, 1);
+        assert_eq!(report.mod_vs_mod_conflict_count, 1);
+        let conflict = report
+            .conflicts_for_path("config/balance.ron")
+            .expect("balance conflict");
+        assert_eq!(conflict.kind, AssetConflictKind::SamePriorityModConflict);
+        assert_eq!(conflict.winner.mount_id, "mod_high_b");
+        assert_eq!(
+            conflict.same_priority_contenders,
+            vec![String::from("mod_high_b"), String::from("mod_high_a")]
+        );
+        assert_eq!(conflict.shadowed.len(), 4);
+
+        assert!(stack.unmount("mod_high_b").is_some());
+        let after_unmount = stack.detect_conflicts();
+        assert!(!after_unmount.has_same_priority_conflicts());
+        let next_conflict = after_unmount
+            .conflicts_for_path("config/balance.ron")
+            .expect("balance conflict after unmount");
+        assert_eq!(next_conflict.kind, AssetConflictKind::ModOverridesMod);
+        assert_eq!(next_conflict.winner.mount_id, "mod_high_a");
     }
 }
