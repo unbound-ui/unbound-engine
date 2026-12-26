@@ -6,6 +6,9 @@ pub mod event_track;
 pub mod gltf_loader;
 #[cfg(feature = "gpu-skinning")]
 pub mod gpu_bridge;
+pub mod graph_compiler;
+pub mod graph_schema;
+pub mod graph_validator;
 pub mod ik;
 pub mod mixer;
 pub mod plugin;
@@ -41,6 +44,27 @@ pub use gpu_bridge::{
     Unbound3dBoundsMode, matrices_as_ssbo_bytes, pack_pose_mat3x4, pack_pose_mat3x4_into,
     pose_joint_world_aabb, resolve_unbound3d_bounds_mode, resolve_world_culling_bounds,
     skin_vertex_mat3x4,
+};
+pub use graph_compiler::{
+    AnimGraphError, AnimGraphEvalSnapshot, AnimGraphEvalState, AnimGraphStepOutput,
+    CompiledAnimGraph, CompiledClipSlot, CompiledConditionExpr, CompiledCrossFade,
+    CompiledMachineId, CompiledMaskId, CompiledNodeId, CompiledParamId, CompiledPoseNode,
+    CompiledState, CompiledStateId, CompiledStateMachine, CompiledTransition, EmittedGraphEvent,
+    StateMachineEvalState, compile_anim_graph, compute_structure_hash,
+};
+pub use graph_schema::{
+    ANIM_GRAPH_SCHEMA_VERSION, ANIM_GRAPH_STRUCTURE_HASH_DOMAIN, AnimGraphAsset, AnimGraphAssetDef,
+    AnimGraphStateDef, AnimParamDef, AnimParamKind, AnimParamLiteral, BlackboardParamBindingDef,
+    BlackboardParamConversion, Blend1DSampleDef, Blend2DSampleDef, BlendEventMode, BlendSyncMode,
+    BoneMaskDef, GraphTransitionDef, MAX_COND_EXPR_DEPTH, MAX_SUB_STATE_MACHINE_DEPTH,
+    MAX_TRANSITIONS_PER_TICK, PoseNodeDef, StateEventEmitDef, StateMachineDef,
+    TransitionConditionExpr, TwoBoneIkNodeDef,
+};
+pub use graph_validator::{
+    DiagnosticSeverity, E_AG_DANGLING_REF, E_AG_DEPTH_OR_BUDGET_EXCEEDED, E_AG_NON_FINITE_FLOAT,
+    E_AG_PARAM_TYPE_MISMATCH, E_AG_POSE_DAG_CYCLE, E_AG_SCHEMA_VERSION,
+    E_AG_ZERO_TIME_TRANSITION_CYCLE, GraphDiagnostic, GraphValidationReport,
+    W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, validate_anim_graph,
 };
 pub use ik::{TwoBoneIkInput, TwoBoneIkSolution, solve_two_bone_ik};
 pub use mixer::{
