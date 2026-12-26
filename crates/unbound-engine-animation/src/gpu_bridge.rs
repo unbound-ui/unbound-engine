@@ -290,11 +290,20 @@ pub fn skin_vertex_mat3x4(
     (skinned_pos, skinned_normal)
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone)]
 pub struct SkinningBatch {
     matrices: Vec<Mat3x4>,
     submissions: Vec<SkinnedEntitySubmission>,
     entity_index: BTreeMap<Entity, usize>,
+    entity_scratch: Vec<Entity>,
+}
+
+impl PartialEq for SkinningBatch {
+    fn eq(&self, other: &Self) -> bool {
+        self.matrices == other.matrices
+            && self.submissions == other.submissions
+            && self.entity_index == other.entity_index
+    }
 }
 
 impl SkinningBatch {
@@ -304,6 +313,7 @@ impl SkinningBatch {
             matrices: Vec::new(),
             submissions: Vec::new(),
             entity_index: BTreeMap::new(),
+            entity_scratch: Vec::new(),
         }
     }
 
@@ -313,6 +323,7 @@ impl SkinningBatch {
             matrices: Vec::with_capacity(joint_capacity),
             submissions: Vec::with_capacity(entity_capacity),
             entity_index: BTreeMap::new(),
+            entity_scratch: Vec::with_capacity(entity_capacity),
         }
     }
 
@@ -380,11 +391,30 @@ impl SkinningBatch {
         let entities = world.query_entities_sorted::<&AnimatedSkeleton>();
         for entity in entities {
             let root_world = resolve_world_matrix(world, entity);
-            let entity_config = world
-                .get::<SkinBoundsConfig>(entity)
-                .ok()
-                .map(|cfg| (*cfg).clone());
-            let effective_config = entity_config.as_ref().unwrap_or(default_config);
+            let entity_config = world.get::<SkinBoundsConfig>(entity).ok();
+            let effective_config = entity_config.as_deref().unwrap_or(default_config);
+
+            if let Ok(animated) = world.get::<AnimatedSkeleton>(entity) {
+                self.push_animated_skeleton(entity, &animated, effective_config, root_world)?;
+            }
+        }
+        Ok(self.submissions.len())
+    }
+
+    pub fn extract_from_world_cached(
+        &mut self,
+        world: &mut World,
+        default_config: &SkinBoundsConfig,
+    ) -> Result<usize, AnimationError> {
+        self.clear();
+        self.entity_scratch.clear();
+        let entities = world.query_entities_cached::<&AnimatedSkeleton>();
+        self.entity_scratch.extend_from_slice(entities);
+        for idx in 0..self.entity_scratch.len() {
+            let entity = self.entity_scratch[idx];
+            let root_world = resolve_world_matrix(world, entity);
+            let entity_config = world.get::<SkinBoundsConfig>(entity).ok();
+            let effective_config = entity_config.as_deref().unwrap_or(default_config);
 
             if let Ok(animated) = world.get::<AnimatedSkeleton>(entity) {
                 self.push_animated_skeleton(entity, &animated, effective_config, root_world)?;

@@ -383,13 +383,20 @@ impl AnimationClip {
         target
     }
 
-    #[must_use]
-    pub fn sample(&self, skeleton: &Skeleton, time: f32, looping: bool) -> Vec<JointTransform> {
+    pub fn sample_into(
+        &self,
+        skeleton: &Skeleton,
+        time: f32,
+        looping: bool,
+        out: &mut [JointTransform],
+    ) {
         let sample_t = self.normalize_time(time, looping);
-        let mut poses = skeleton.default_local_poses();
+        for (dst, joint) in out.iter_mut().zip(skeleton.joints().iter()) {
+            *dst = joint.default_local;
+        }
 
         for (&joint_idx, channel) in &self.channels {
-            if let Some(target) = poses.get_mut(joint_idx) {
+            if let Some(target) = out.get_mut(joint_idx) {
                 if let Some(ref t_track) = channel.translation {
                     target.translation = t_track.sample(sample_t);
                 }
@@ -401,8 +408,49 @@ impl AnimationClip {
                 }
             }
         }
+    }
 
+    #[must_use]
+    pub fn sample(&self, skeleton: &Skeleton, time: f32, looping: bool) -> Vec<JointTransform> {
+        let mut poses = vec![JointTransform::IDENTITY; skeleton.joint_count()];
+        self.sample_into(skeleton, time, looping, &mut poses);
         poses
+    }
+
+    pub fn collect_events_into<'a>(
+        &'a self,
+        prev_time: f32,
+        cur_time: f32,
+        looping: bool,
+        out: &mut Vec<&'a AnimationEventMarker>,
+    ) {
+        out.clear();
+        if self.events.is_empty()
+            || !self.duration.is_finite()
+            || self.duration <= 0.0
+            || !prev_time.is_finite()
+            || !cur_time.is_finite()
+        {
+            return;
+        }
+        if looping && cur_time < prev_time {
+            for marker in &self.events {
+                if marker.time >= prev_time && marker.time < self.duration {
+                    out.push(marker);
+                }
+            }
+            for marker in &self.events {
+                if marker.time >= 0.0 && marker.time < cur_time {
+                    out.push(marker);
+                }
+            }
+        } else if cur_time > prev_time {
+            for marker in &self.events {
+                if marker.time >= prev_time && marker.time < cur_time {
+                    out.push(marker);
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -412,44 +460,20 @@ impl AnimationClip {
         cur_time: f32,
         looping: bool,
     ) -> Vec<&AnimationEventMarker> {
-        if self.events.is_empty()
-            || !self.duration.is_finite()
-            || self.duration <= 0.0
-            || !prev_time.is_finite()
-            || !cur_time.is_finite()
-        {
-            return Vec::new();
-        }
         let mut fired = Vec::new();
-        if looping && cur_time < prev_time {
-            for marker in &self.events {
-                if marker.time >= prev_time && marker.time < self.duration {
-                    fired.push(marker);
-                }
-            }
-            for marker in &self.events {
-                if marker.time >= 0.0 && marker.time < cur_time {
-                    fired.push(marker);
-                }
-            }
-        } else if cur_time > prev_time {
-            for marker in &self.events {
-                if marker.time >= prev_time && marker.time < cur_time {
-                    fired.push(marker);
-                }
-            }
-        }
+        self.collect_events_into(prev_time, cur_time, looping, &mut fired);
         fired
     }
 
-    #[must_use]
-    pub fn collect_events_for_step(
-        &self,
+    pub fn collect_events_for_step_into<'a>(
+        &'a self,
         prev_time: f32,
         step: f32,
         cur_time: f32,
         looping: bool,
-    ) -> Vec<&AnimationEventMarker> {
+        out: &mut Vec<&'a AnimationEventMarker>,
+    ) {
+        out.clear();
         if self.events.is_empty()
             || !self.duration.is_finite()
             || self.duration <= 0.0
@@ -458,10 +482,11 @@ impl AnimationClip {
             || !step.is_finite()
             || step <= 0.0
         {
-            return Vec::new();
+            return;
         }
         if !looping {
-            return self.collect_events(prev_time, cur_time, false);
+            self.collect_events_into(prev_time, cur_time, false, out);
+            return;
         }
 
         let raw_wraps = ((prev_time + step - cur_time) / self.duration).round();
@@ -472,27 +497,39 @@ impl AnimationClip {
         };
 
         if total_wraps == 0 {
-            return self.collect_events(prev_time, cur_time, false);
+            self.collect_events_into(prev_time, cur_time, false, out);
+            return;
         }
 
-        let mut fired = Vec::new();
         for marker in &self.events {
             if marker.time >= prev_time && marker.time < self.duration {
-                fired.push(marker);
+                out.push(marker);
             }
         }
         for _ in 1..total_wraps {
             for marker in &self.events {
                 if marker.time >= 0.0 && marker.time < self.duration {
-                    fired.push(marker);
+                    out.push(marker);
                 }
             }
         }
         for marker in &self.events {
             if marker.time >= 0.0 && marker.time < cur_time {
-                fired.push(marker);
+                out.push(marker);
             }
         }
+    }
+
+    #[must_use]
+    pub fn collect_events_for_step(
+        &self,
+        prev_time: f32,
+        step: f32,
+        cur_time: f32,
+        looping: bool,
+    ) -> Vec<&AnimationEventMarker> {
+        let mut fired = Vec::new();
+        self.collect_events_for_step_into(prev_time, step, cur_time, looping, &mut fired);
         fired
     }
 }
