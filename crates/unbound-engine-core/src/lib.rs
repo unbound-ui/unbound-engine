@@ -19,6 +19,7 @@ pub mod resources;
 pub mod rng;
 pub mod spatial;
 pub mod time;
+pub mod time_machine;
 pub mod timer;
 
 pub use app::{
@@ -85,6 +86,13 @@ pub use time::{
     DEFAULT_FIXED_DT, DEFAULT_MAX_FRAME_DT, DEFAULT_MAX_SUBSTEPS, FixedStepAccumulator,
     FixedTimestepClock, MAX_ALLOWED_SUBSTEPS, MAX_TIME_SCALE, SubstepConfig, SubstepReport,
     TimeContext, TimeScale,
+};
+pub use time_machine::{
+    BranchTakeoverOutcome, DesyncDiff, DesyncSearchStrategy, DesyncStatus, EvictionPolicy,
+    EvictionSummary, KeyframeSnapshot, LayerSnapshotBlob, SeekOutcome, SnapshotTimeline,
+    TickHashSample, TimeMachineDriver, TimeMachineError, TimeMachineParticipant, TimelineConfig,
+    capture_keyframe_from_participants, diff_snapshot_timelines, diff_timelines,
+    restore_keyframe_to_participants,
 };
 pub use timer::{
     CooldownEntry, CooldownPool, DeterministicTimer, MAX_TIMER_TRIGGERS_PER_TICK, TimerError,
