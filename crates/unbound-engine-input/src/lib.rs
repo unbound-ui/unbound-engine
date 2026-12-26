@@ -156,6 +156,8 @@ pub struct InputRuntime {
     pub haptics: HapticController,
     pub current_snapshot: ActionSnapshot,
     pie_snapshot: Option<InputPieSnapshot>,
+    scratch_gamepad_events: Vec<RawInputEvent>,
+    scratch_connected_gamepads: Vec<GamepadId>,
 }
 
 impl InputRuntime {
@@ -172,6 +174,8 @@ impl InputRuntime {
             haptics: HapticController::new(),
             current_snapshot: ActionSnapshot::default(),
             pie_snapshot: None,
+            scratch_gamepad_events: Vec::new(),
+            scratch_connected_gamepads: Vec::new(),
         }
     }
 
@@ -191,16 +195,18 @@ impl InputRuntime {
         for info in backend.connected_gamepads() {
             self.device_tracker.register_gamepad_info(info);
         }
-        let mut events = Vec::new();
-        let count = backend.poll_events(&mut events);
-        for ev in &events {
-            if let RawInputEvent::GamepadConnected { id } = *ev
+        self.scratch_gamepad_events.clear();
+        let count = backend.poll_events(&mut self.scratch_gamepad_events);
+        for &ev in &self.scratch_gamepad_events {
+            if let RawInputEvent::GamepadConnected { id } = ev
                 && let Some(info) = backend.gamepad_info(id)
             {
                 self.device_tracker.register_gamepad_info(info);
             }
         }
-        self.queue.extend(events);
+        self.queue
+            .extend(self.scratch_gamepad_events.iter().copied());
+        self.scratch_gamepad_events.clear();
         count
     }
 
@@ -232,11 +238,12 @@ impl InputRuntime {
         is_first_fixed_tick_in_frame: bool,
     ) -> &ActionSnapshot {
         self.device_tracker.begin_tick();
-        let mut snapshot = self.queue.consume_for_tick(
+        self.queue.consume_for_tick_into(
             tick,
             is_first_fixed_tick_in_frame,
             &self.action_map,
             &mut self.context_stack,
+            &mut self.current_snapshot,
         );
         for &obs in self.queue.last_tick_observations() {
             match obs {
@@ -271,17 +278,20 @@ impl InputRuntime {
             }
         }
         if !self.haptics.is_pristine() {
-            let connected = self.device_tracker.connected_gamepad_ids();
-            let _ = self
-                .haptics
-                .step_tick(tick, self.device_tracker.active_device(), &connected);
+            self.device_tracker
+                .connected_gamepad_ids_into(&mut self.scratch_connected_gamepads);
+            let _ = self.haptics.step_tick(
+                tick,
+                self.device_tracker.active_device(),
+                &self.scratch_connected_gamepads,
+            );
         }
         if !self.accessibility.is_pristine() {
             let focus_lost = self.queue.last_tick_lost_focus();
-            self.accessibility.apply_snapshot(&mut snapshot, focus_lost);
+            self.accessibility
+                .apply_snapshot(&mut self.current_snapshot, focus_lost);
         }
-        self.buffer.record_snapshot(&snapshot);
-        self.current_snapshot = snapshot;
+        self.buffer.record_snapshot(&self.current_snapshot);
         &self.current_snapshot
     }
 
@@ -290,8 +300,20 @@ impl InputRuntime {
         tick: u64,
         is_first_fixed_tick_in_frame: bool,
     ) -> InputDispatchResult {
+        let mut out = InputDispatchResult::default();
+        self.step_fixed_tick_with_dispatch_into(tick, is_first_fixed_tick_in_frame, &mut out);
+        out
+    }
+
+    pub fn step_fixed_tick_with_dispatch_into(
+        &mut self,
+        tick: u64,
+        is_first_fixed_tick_in_frame: bool,
+        out: &mut InputDispatchResult,
+    ) {
         let _ = self.step_fixed_tick(tick, is_first_fixed_tick_in_frame);
-        self.chord_combo.feed_snapshot(&self.current_snapshot)
+        self.chord_combo
+            .feed_snapshot_into(&self.current_snapshot, out);
     }
 
     pub fn reset_pie_state(&mut self) {

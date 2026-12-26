@@ -1,8 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use unbound_engine_core::{Blake3Hasher, DeterministicHasher, Vec2};
 
-use crate::action_map::{ActionKind, ActionMap, BindingSource, DigitalBinding, InputContextStack};
+use crate::action_map::{
+    ActionKind, ActionMap, BindingSource, DigitalBinding, InputContextId, InputContextStack,
+};
 use crate::types::{
     ActionId, ActionSnapshot, ActionValue, DigitalState, GamepadAxis, GamepadButton, GamepadId,
     InputSourceKind, KeyCode, MouseButton, apply_axis1d_deadzone,
@@ -60,17 +62,65 @@ pub enum TickDeviceObservation {
     },
 }
 
+#[inline]
+fn sorted_set_insert<T: Ord>(vec: &mut Vec<T>, item: T) -> bool {
+    match vec.binary_search(&item) {
+        Ok(_) => false,
+        Err(idx) => {
+            vec.insert(idx, item);
+            true
+        }
+    }
+}
+
+#[inline]
+fn sorted_set_remove<T: Ord>(vec: &mut Vec<T>, item: &T) -> bool {
+    match vec.binary_search(item) {
+        Ok(idx) => {
+            vec.remove(idx);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[inline]
+fn sorted_map_insert<K: Ord, V>(vec: &mut Vec<(K, V)>, key: K, value: V) -> Option<V> {
+    match vec.binary_search_by(|(k, _)| k.cmp(&key)) {
+        Ok(idx) => Some(std::mem::replace(&mut vec[idx].1, value)),
+        Err(idx) => {
+            vec.insert(idx, (key, value));
+            None
+        }
+    }
+}
+
+#[inline]
+fn push_unique_binding(vec: &mut Vec<DigitalBinding>, binding: DigitalBinding) {
+    if !vec.contains(&binding) {
+        vec.push(binding);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PendingInputQueue {
     pub(crate) pending: Vec<RawInputEvent>,
-    pub(crate) held_keys: BTreeSet<KeyCode>,
-    pub(crate) held_mouse: BTreeSet<MouseButton>,
-    pub(crate) held_gamepad_buttons: BTreeMap<(GamepadId, GamepadButton), bool>,
-    pub(crate) gamepad_axes: BTreeMap<(GamepadId, GamepadAxis), f32>,
+    pub(crate) held_keys: Vec<KeyCode>,
+    pub(crate) held_mouse: Vec<MouseButton>,
+    pub(crate) held_gamepad_buttons: Vec<((GamepadId, GamepadButton), bool)>,
+    pub(crate) gamepad_axes: Vec<((GamepadId, GamepadAxis), f32)>,
     pub(crate) mouse_delta_accum: Vec2,
     pub(crate) active_source: InputSourceKind,
     pub(crate) last_tick_lost_focus: bool,
     pub(crate) last_tick_observations: Vec<TickDeviceObservation>,
+    scratch_pending: Vec<RawInputEvent>,
+    scratch_just_pressed: Vec<DigitalBinding>,
+    scratch_just_released: Vec<DigitalBinding>,
+    scratch_released_buttons: Vec<GamepadButton>,
+    scratch_context_entries: Vec<(i32, usize, InputContextId, bool)>,
+    scratch_active_contexts: Vec<InputContextId>,
+    scratch_claimed_actions: Vec<ActionId>,
+    scratch_ctx_actions: Vec<(ActionId, ActionValue)>,
 }
 
 impl PendingInputQueue {
@@ -145,15 +195,36 @@ impl PendingInputQueue {
         action_map: &ActionMap,
         context_stack: &mut InputContextStack,
     ) -> ActionSnapshot {
-        let mut just_pressed = BTreeSet::<DigitalBinding>::new();
-        let mut just_released = BTreeSet::<DigitalBinding>::new();
+        let mut snapshot = ActionSnapshot::new(tick, self.active_source);
+        self.consume_for_tick_into(
+            tick,
+            is_first_fixed_tick_in_frame,
+            action_map,
+            context_stack,
+            &mut snapshot,
+        );
+        snapshot
+    }
+
+    pub fn consume_for_tick_into(
+        &mut self,
+        tick: u64,
+        is_first_fixed_tick_in_frame: bool,
+        action_map: &ActionMap,
+        context_stack: &mut InputContextStack,
+        out: &mut ActionSnapshot,
+    ) {
+        self.scratch_just_pressed.clear();
+        self.scratch_just_released.clear();
         self.mouse_delta_accum = Vec2::ZERO;
         self.last_tick_lost_focus = false;
         self.last_tick_observations.clear();
 
         if is_first_fixed_tick_in_frame {
-            let drained = std::mem::take(&mut self.pending);
-            for event in drained {
+            self.scratch_pending.clear();
+            std::mem::swap(&mut self.pending, &mut self.scratch_pending);
+            for i in 0..self.scratch_pending.len() {
+                let event = self.scratch_pending[i];
                 match event {
                     RawInputEvent::Key { code, pressed } => {
                         self.active_source = InputSourceKind::KeyboardMouse;
@@ -161,13 +232,15 @@ impl PendingInputQueue {
                         if pressed {
                             self.last_tick_observations
                                 .push(TickDeviceObservation::KeyboardOrMouseDiscrete);
-                            if self.held_keys.insert(code) && !context_stack.is_swallowed(binding) {
-                                just_pressed.insert(binding);
+                            if sorted_set_insert(&mut self.held_keys, code)
+                                && !context_stack.is_swallowed(binding)
+                            {
+                                push_unique_binding(&mut self.scratch_just_pressed, binding);
                             }
                         } else {
-                            let was_held = self.held_keys.remove(&code);
+                            let was_held = sorted_set_remove(&mut self.held_keys, &code);
                             if was_held && !context_stack.is_swallowed(binding) {
-                                just_released.insert(binding);
+                                push_unique_binding(&mut self.scratch_just_released, binding);
                             }
                             context_stack.release_swallow(binding);
                         }
@@ -178,15 +251,15 @@ impl PendingInputQueue {
                         if pressed {
                             self.last_tick_observations
                                 .push(TickDeviceObservation::KeyboardOrMouseDiscrete);
-                            if self.held_mouse.insert(button)
+                            if sorted_set_insert(&mut self.held_mouse, button)
                                 && !context_stack.is_swallowed(binding)
                             {
-                                just_pressed.insert(binding);
+                                push_unique_binding(&mut self.scratch_just_pressed, binding);
                             }
                         } else {
-                            let was_held = self.held_mouse.remove(&button);
+                            let was_held = sorted_set_remove(&mut self.held_mouse, &button);
                             if was_held && !context_stack.is_swallowed(binding) {
-                                just_released.insert(binding);
+                                push_unique_binding(&mut self.scratch_just_released, binding);
                             }
                             context_stack.release_swallow(binding);
                         }
@@ -204,36 +277,37 @@ impl PendingInputQueue {
                             .push(TickDeviceObservation::GamepadConnected(id));
                     }
                     RawInputEvent::GamepadDisconnected { id } => {
-                        let mut released_buttons = Vec::<GamepadButton>::new();
-                        self.held_gamepad_buttons
-                            .retain(|&(gid, btn), &mut pressed| {
-                                if gid == id {
-                                    if pressed {
-                                        released_buttons.push(btn);
-                                    }
-                                    false
-                                } else {
-                                    true
+                        self.scratch_released_buttons.clear();
+                        let released_buttons = &mut self.scratch_released_buttons;
+                        self.held_gamepad_buttons.retain(|&((gid, btn), pressed)| {
+                            if gid == id {
+                                if pressed {
+                                    released_buttons.push(btn);
                                 }
-                            });
+                                false
+                            } else {
+                                true
+                            }
+                        });
                         let cleared_buttons =
-                            u32::try_from(released_buttons.len()).unwrap_or(u32::MAX);
-                        for btn in released_buttons {
+                            u32::try_from(self.scratch_released_buttons.len()).unwrap_or(u32::MAX);
+                        for j in 0..self.scratch_released_buttons.len() {
+                            let btn = self.scratch_released_buttons[j];
                             let held_elsewhere = self
                                 .held_gamepad_buttons
                                 .iter()
-                                .any(|((_, b), p)| *b == btn && *p);
+                                .any(|&((_, b), p)| b == btn && p);
                             if !held_elsewhere {
                                 let binding = DigitalBinding::GamepadButton(btn);
                                 if !context_stack.is_swallowed(binding) {
-                                    just_released.insert(binding);
+                                    push_unique_binding(&mut self.scratch_just_released, binding);
                                 }
                                 context_stack.release_swallow(binding);
                             }
                         }
 
                         let mut cleared_axes: u32 = 0;
-                        self.gamepad_axes.retain(|&(gid, _), &mut val| {
+                        self.gamepad_axes.retain(|&((gid, _), val)| {
                             if gid == id {
                                 if val != 0.0 {
                                     cleared_axes = cleared_axes.saturating_add(1);
@@ -259,19 +333,21 @@ impl PendingInputQueue {
                     } => {
                         self.active_source = InputSourceKind::Gamepad;
                         let binding = DigitalBinding::GamepadButton(button);
-                        let prev = self
-                            .held_gamepad_buttons
-                            .insert((id, button), pressed)
-                            .unwrap_or(false);
+                        let prev = sorted_map_insert(
+                            &mut self.held_gamepad_buttons,
+                            (id, button),
+                            pressed,
+                        )
+                        .unwrap_or(false);
                         if pressed {
                             self.last_tick_observations
                                 .push(TickDeviceObservation::GamepadButton(id));
                             if !prev && !context_stack.is_swallowed(binding) {
-                                just_pressed.insert(binding);
+                                push_unique_binding(&mut self.scratch_just_pressed, binding);
                             }
                         } else {
                             if prev && !context_stack.is_swallowed(binding) {
-                                just_released.insert(binding);
+                                push_unique_binding(&mut self.scratch_just_released, binding);
                             }
                             context_stack.release_swallow(binding);
                         }
@@ -281,40 +357,40 @@ impl PendingInputQueue {
                         if clean.abs() > 0.15 {
                             self.active_source = InputSourceKind::Gamepad;
                         }
-                        self.gamepad_axes.insert((id, axis), clean);
+                        sorted_map_insert(&mut self.gamepad_axes, (id, axis), clean);
                         self.last_tick_observations
                             .push(TickDeviceObservation::GamepadAxis { id, value: clean });
                     }
                     RawInputEvent::WindowFocusChanged { focused: false } => {
                         self.last_tick_lost_focus = true;
-                        let released_keys = std::mem::take(&mut self.held_keys);
-                        for code in released_keys {
+                        for &code in &self.held_keys {
                             let binding = DigitalBinding::Key(code);
                             if !context_stack.is_swallowed(binding) {
-                                just_released.insert(binding);
+                                push_unique_binding(&mut self.scratch_just_released, binding);
                             }
                             context_stack.release_swallow(binding);
                         }
+                        self.held_keys.clear();
 
-                        let released_mouse = std::mem::take(&mut self.held_mouse);
-                        for button in released_mouse {
+                        for &button in &self.held_mouse {
                             let binding = DigitalBinding::Mouse(button);
                             if !context_stack.is_swallowed(binding) {
-                                just_released.insert(binding);
+                                push_unique_binding(&mut self.scratch_just_released, binding);
                             }
                             context_stack.release_swallow(binding);
                         }
+                        self.held_mouse.clear();
 
-                        let released_pad = std::mem::take(&mut self.held_gamepad_buttons);
-                        for ((_, button), was_pressed) in released_pad {
+                        for &((_, button), was_pressed) in &self.held_gamepad_buttons {
                             if was_pressed {
                                 let binding = DigitalBinding::GamepadButton(button);
                                 if !context_stack.is_swallowed(binding) {
-                                    just_released.insert(binding);
+                                    push_unique_binding(&mut self.scratch_just_released, binding);
                                 }
                                 context_stack.release_swallow(binding);
                             }
                         }
+                        self.held_gamepad_buttons.clear();
 
                         self.gamepad_axes.clear();
                         self.mouse_delta_accum = Vec2::ZERO;
@@ -322,55 +398,78 @@ impl PendingInputQueue {
                     RawInputEvent::WindowFocusChanged { focused: true } => {}
                 }
             }
+            self.scratch_pending.clear();
         }
 
-        let mut snapshot = ActionSnapshot::new(tick, self.active_source);
-        let active_contexts = context_stack.resolved_contexts(action_map);
-        let mut claimed_actions = BTreeSet::<ActionId>::new();
+        out.tick = tick;
+        out.active_source = self.active_source;
 
-        for ctx in active_contexts {
-            let mut ctx_actions = BTreeMap::<ActionId, ActionValue>::new();
+        context_stack.resolved_context_ids_into(
+            action_map,
+            &mut self.scratch_context_entries,
+            &mut self.scratch_active_contexts,
+        );
+        self.scratch_claimed_actions.clear();
+
+        for i in 0..self.scratch_active_contexts.len() {
+            let ctx_id = self.scratch_active_contexts[i];
+            let Some(ctx) = action_map.context(ctx_id) else {
+                continue;
+            };
+            self.scratch_ctx_actions.clear();
             for binding in &ctx.bindings {
-                if claimed_actions.contains(&binding.action) {
+                if self.scratch_claimed_actions.contains(&binding.action) {
                     continue;
                 }
                 let evaluated = self.evaluate_binding(
                     binding.kind,
                     binding.source,
                     binding.deadzone,
-                    &just_pressed,
-                    &just_released,
                     context_stack,
                 );
-                match (ctx_actions.get_mut(&binding.action), evaluated) {
-                    (Some(ActionValue::Digital(existing)), ActionValue::Digital(incoming)) => {
-                        existing.pressed |= incoming.pressed;
-                        existing.just_pressed |= incoming.just_pressed;
-                        existing.just_released |= incoming.just_released;
-                    }
-                    (Some(ActionValue::Axis1D(existing)), ActionValue::Axis1D(incoming)) => {
-                        if incoming.abs() > existing.abs() {
-                            *existing = incoming;
+                if let Some((_, existing_val)) = self
+                    .scratch_ctx_actions
+                    .iter_mut()
+                    .find(|(id, _)| *id == binding.action)
+                {
+                    match (existing_val, evaluated) {
+                        (ActionValue::Digital(existing), ActionValue::Digital(incoming)) => {
+                            existing.pressed |= incoming.pressed;
+                            existing.just_pressed |= incoming.just_pressed;
+                            existing.just_released |= incoming.just_released;
                         }
-                    }
-                    (Some(ActionValue::Axis2D(existing)), ActionValue::Axis2D(incoming)) => {
-                        if incoming.length_squared() > existing.length_squared() {
-                            *existing = incoming;
+                        (ActionValue::Axis1D(existing), ActionValue::Axis1D(incoming)) => {
+                            if incoming.abs() > existing.abs() {
+                                *existing = incoming;
+                            }
                         }
+                        (ActionValue::Axis2D(existing), ActionValue::Axis2D(incoming)) => {
+                            if incoming.length_squared() > existing.length_squared() {
+                                *existing = incoming;
+                            }
+                        }
+                        _ => {}
                     }
-                    (None, value) => {
-                        ctx_actions.insert(binding.action, value.canonical());
-                    }
-                    _ => {}
+                } else {
+                    self.scratch_ctx_actions
+                        .push((binding.action, evaluated.canonical()));
                 }
             }
-            for (action_id, value) in ctx_actions {
-                claimed_actions.insert(action_id);
-                snapshot.set(action_id, value);
+            for &(action_id, value) in &self.scratch_ctx_actions {
+                self.scratch_claimed_actions.push(action_id);
+                let clean = value.canonical();
+                if let Some(slot) = out.actions.get_mut(&action_id) {
+                    *slot = clean;
+                } else {
+                    out.actions.insert(action_id, clean);
+                }
             }
         }
 
-        snapshot
+        if out.actions.len() > self.scratch_claimed_actions.len() {
+            let claimed = &self.scratch_claimed_actions;
+            out.actions.retain(|id, _| claimed.contains(id));
+        }
     }
 
     fn is_digital_held(&self, binding: DigitalBinding, context_stack: &InputContextStack) -> bool {
@@ -378,20 +477,20 @@ impl PendingInputQueue {
             return false;
         }
         match binding {
-            DigitalBinding::Key(code) => self.held_keys.contains(&code),
-            DigitalBinding::Mouse(btn) => self.held_mouse.contains(&btn),
+            DigitalBinding::Key(code) => self.held_keys.binary_search(&code).is_ok(),
+            DigitalBinding::Mouse(btn) => self.held_mouse.binary_search(&btn).is_ok(),
             DigitalBinding::GamepadButton(btn) => self
                 .held_gamepad_buttons
                 .iter()
-                .any(|((_, b), pressed)| *b == btn && *pressed),
+                .any(|&((_, b), pressed)| b == btn && pressed),
         }
     }
 
     fn max_gamepad_axis(&self, axis: GamepadAxis) -> f32 {
         let mut best = 0.0f32;
-        for ((_, a), val) in &self.gamepad_axes {
-            if *a == axis && val.abs() > best.abs() {
-                best = *val;
+        for &((_, a), val) in &self.gamepad_axes {
+            if a == axis && val.abs() > best.abs() {
+                best = val;
             }
         }
         canonical_f32(best)
@@ -402,8 +501,6 @@ impl PendingInputQueue {
         kind: ActionKind,
         source: BindingSource,
         deadzone: crate::types::DeadzoneConfig,
-        just_pressed: &BTreeSet<DigitalBinding>,
-        just_released: &BTreeSet<DigitalBinding>,
         context_stack: &InputContextStack,
     ) -> ActionValue {
         match (kind, source) {
@@ -411,8 +508,8 @@ impl PendingInputQueue {
                 let swallowed = context_stack.is_swallowed(d);
                 ActionValue::Digital(DigitalState {
                     pressed: !swallowed && self.is_digital_held(d, context_stack),
-                    just_pressed: !swallowed && just_pressed.contains(&d),
-                    just_released: !swallowed && just_released.contains(&d),
+                    just_pressed: !swallowed && self.scratch_just_pressed.contains(&d),
+                    just_released: !swallowed && self.scratch_just_released.contains(&d),
                 })
             }
             (ActionKind::Axis1D, BindingSource::GamepadAxis { axis, invert }) => {
@@ -530,16 +627,16 @@ impl PendingInputQueue {
             hasher.write_u32(*btn as u32);
         }
         hasher.write_u64(self.held_gamepad_buttons.len() as u64);
-        for ((gid, btn), pressed) in &self.held_gamepad_buttons {
+        for &((gid, btn), pressed) in &self.held_gamepad_buttons {
             hasher.write_u32(gid.0);
-            hasher.write_u32(*btn as u32);
-            hasher.write_bytes(&[u8::from(*pressed)]);
+            hasher.write_u32(btn as u32);
+            hasher.write_bytes(&[u8::from(pressed)]);
         }
         hasher.write_u64(self.gamepad_axes.len() as u64);
-        for ((gid, axis), val) in &self.gamepad_axes {
+        for &((gid, axis), val) in &self.gamepad_axes {
             hasher.write_u32(gid.0);
-            hasher.write_u32(*axis as u32);
-            hasher.write_f32(*val);
+            hasher.write_u32(axis as u32);
+            hasher.write_f32(val);
         }
         hasher.write_vec2(self.mouse_delta_accum);
         hasher.finish()
@@ -599,16 +696,16 @@ impl PendingInputQueue {
             hasher.write_u32(*btn as u32);
         }
         hasher.write_u64(self.held_gamepad_buttons.len() as u64);
-        for ((gid, btn), pressed) in &self.held_gamepad_buttons {
+        for &((gid, btn), pressed) in &self.held_gamepad_buttons {
             hasher.write_u32(gid.0);
-            hasher.write_u32(*btn as u32);
-            hasher.write_bytes(&[u8::from(*pressed)]);
+            hasher.write_u32(btn as u32);
+            hasher.write_bytes(&[u8::from(pressed)]);
         }
         hasher.write_u64(self.gamepad_axes.len() as u64);
-        for ((gid, axis), val) in &self.gamepad_axes {
+        for &((gid, axis), val) in &self.gamepad_axes {
             hasher.write_u32(gid.0);
-            hasher.write_u32(*axis as u32);
-            hasher.write_f32(*val);
+            hasher.write_u32(axis as u32);
+            hasher.write_f32(val);
         }
         hasher.write_vec2(self.mouse_delta_accum);
     }
@@ -616,7 +713,7 @@ impl PendingInputQueue {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionBuffer {
-    pub(crate) buffered_press_ticks: BTreeMap<ActionId, u64>,
+    pub(crate) buffered_press_ticks: Vec<(ActionId, u64)>,
 }
 
 impl ActionBuffer {
@@ -630,43 +727,56 @@ impl ActionBuffer {
             if let ActionValue::Digital(d) = value
                 && d.just_pressed
             {
-                self.buffered_press_ticks.insert(*action, snapshot.tick);
+                self.record_press(*action, snapshot.tick);
             }
         }
     }
 
     pub fn record_press(&mut self, action: ActionId, tick: u64) {
-        self.buffered_press_ticks.insert(action, tick);
+        match self
+            .buffered_press_ticks
+            .binary_search_by_key(&action, |(a, _)| *a)
+        {
+            Ok(idx) => self.buffered_press_ticks[idx].1 = tick,
+            Err(idx) => self.buffered_press_ticks.insert(idx, (action, tick)),
+        }
     }
 
     #[must_use]
     pub fn is_buffered(&self, action: ActionId, current_tick: u64, window_ticks: u64) -> bool {
         self.buffered_press_ticks
-            .get(&action)
-            .is_some_and(|&t| current_tick >= t && current_tick.saturating_sub(t) <= window_ticks)
+            .binary_search_by_key(&action, |(a, _)| *a)
+            .ok()
+            .is_some_and(|idx| {
+                let t = self.buffered_press_ticks[idx].1;
+                current_tick >= t && current_tick.saturating_sub(t) <= window_ticks
+            })
     }
 
     pub fn consume(&mut self, action: ActionId, current_tick: u64, window_ticks: u64) -> bool {
-        let Some(&recorded_tick) = self.buffered_press_ticks.get(&action) else {
+        let Ok(idx) = self
+            .buffered_press_ticks
+            .binary_search_by_key(&action, |(a, _)| *a)
+        else {
             return false;
         };
+        let recorded_tick = self.buffered_press_ticks[idx].1;
         if current_tick >= recorded_tick
             && current_tick.saturating_sub(recorded_tick) <= window_ticks
         {
-            self.buffered_press_ticks.remove(&action);
+            self.buffered_press_ticks.remove(idx);
             true
         } else {
             if current_tick > recorded_tick {
-                self.buffered_press_ticks.remove(&action);
+                self.buffered_press_ticks.remove(idx);
             }
             false
         }
     }
 
     pub fn prune_older_than(&mut self, current_tick: u64, max_age_ticks: u64) {
-        self.buffered_press_ticks.retain(|_, &mut t| {
-            current_tick < t || current_tick.saturating_sub(t) <= max_age_ticks
-        });
+        self.buffered_press_ticks
+            .retain(|&(_, t)| current_tick < t || current_tick.saturating_sub(t) <= max_age_ticks);
     }
 
     pub fn clear(&mut self) {
@@ -687,18 +797,18 @@ impl ActionBuffer {
     pub fn state_hash(&self) -> u64 {
         let mut hasher = DeterministicHasher::new();
         hasher.write_u64(self.buffered_press_ticks.len() as u64);
-        for (action, tick) in &self.buffered_press_ticks {
+        for &(action, tick) in &self.buffered_press_ticks {
             hasher.write_u32(action.0);
-            hasher.write_u64(*tick);
+            hasher.write_u64(tick);
         }
         hasher.finish()
     }
 
     pub fn write_blake3(&self, hasher: &mut Blake3Hasher) {
         hasher.write_u64(self.buffered_press_ticks.len() as u64);
-        for (action, tick) in &self.buffered_press_ticks {
+        for &(action, tick) in &self.buffered_press_ticks {
             hasher.write_u32(action.0);
-            hasher.write_u64(*tick);
+            hasher.write_u64(tick);
         }
     }
 }
@@ -732,6 +842,18 @@ impl LiveInputSource {
 
     pub fn push_raw(&mut self, event: RawInputEvent) {
         self.queue.push(event);
+    }
+
+    pub fn sample_tick_into(&mut self, tick: u64, out: &mut ActionSnapshot) {
+        let is_first = self.first_fixed_tick_pending;
+        self.first_fixed_tick_pending = false;
+        self.queue.consume_for_tick_into(
+            tick,
+            is_first,
+            &self.action_map,
+            &mut self.context_stack,
+            out,
+        );
     }
 }
 

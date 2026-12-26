@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use unbound_engine_core::{Blake3Hasher, DeterministicHasher, PieParticipant};
 
@@ -102,31 +102,45 @@ impl ComboRecognizer {
     }
 
     pub fn feed_action(&mut self, action: ActionId, tick: u64) -> Vec<ComboMatch> {
+        let mut matches = Vec::new();
+        self.feed_action_append(action, tick, &mut matches);
+        matches
+    }
+
+    pub fn feed_action_into(&mut self, action: ActionId, tick: u64, out: &mut Vec<ComboMatch>) {
+        out.clear();
+        self.feed_action_append(action, tick, out);
+    }
+
+    fn feed_action_append(&mut self, action: ActionId, tick: u64, out: &mut Vec<ComboMatch>) {
         self.history.push(RecordedPress { tick, action });
         if self.history.len() > self.max_history_len {
             let excess = self.history.len() - self.max_history_len;
             self.history.drain(0..excess);
         }
 
-        let mut matches = Vec::new();
         for seq in self.sequences.values() {
             if let Some(matched) = match_suffix(&self.history, seq) {
-                matches.push(matched);
+                out.push(matched);
             }
         }
-        matches
     }
 
     pub fn feed_snapshot(&mut self, snapshot: &ActionSnapshot) -> Vec<ComboMatch> {
         let mut matches = Vec::new();
+        self.feed_snapshot_into(snapshot, &mut matches);
+        matches
+    }
+
+    pub fn feed_snapshot_into(&mut self, snapshot: &ActionSnapshot, out: &mut Vec<ComboMatch>) {
+        out.clear();
         for (&action, value) in &snapshot.actions {
             if let ActionValue::Digital(state) = value
                 && state.just_pressed
             {
-                matches.extend(self.feed_action(action, snapshot.tick));
+                self.feed_action_append(action, snapshot.tick, out);
             }
         }
-        matches
     }
 
     #[must_use]
@@ -302,13 +316,17 @@ pub struct ChordComboRecognizer {
     pub(crate) chords: BTreeMap<ComboId, ChordDefinition>,
     pub(crate) combos: BTreeMap<ComboId, ComboRule>,
     pub(crate) history: Vec<BufferedPressEntry>,
-    pub(crate) fired_rules: BTreeSet<(ComboId, u64)>,
+    pub(crate) fired_rules: Vec<(ComboId, u64)>,
     pub(crate) next_seq: u64,
     pub(crate) buffer_window_ticks: u64,
     pub(crate) max_history_len: usize,
     pub(crate) chord_holdback_enabled: bool,
     pub(crate) last_resolved_tick: Option<u64>,
     pie_snapshot: Option<ChordComboPieSnapshot>,
+    scratch_chord_ids: Vec<ComboId>,
+    scratch_combo_ids: Vec<ComboId>,
+    scratch_matched_indices: Vec<usize>,
+    scratch_unconsumed_indices: Vec<usize>,
 }
 
 impl Default for ChordComboRecognizer {
@@ -340,13 +358,17 @@ impl ChordComboRecognizer {
             chords: BTreeMap::new(),
             combos: BTreeMap::new(),
             history: Vec::new(),
-            fired_rules: BTreeSet::new(),
+            fired_rules: Vec::new(),
             next_seq: 0,
             buffer_window_ticks: DEFAULT_INPUT_BUFFER_WINDOW_TICKS,
             max_history_len: DEFAULT_COMBO_HISTORY_CAPACITY,
             chord_holdback_enabled: true,
             last_resolved_tick: None,
             pie_snapshot: None,
+            scratch_chord_ids: Vec::new(),
+            scratch_combo_ids: Vec::new(),
+            scratch_matched_indices: Vec::new(),
+            scratch_unconsumed_indices: Vec::new(),
         }
     }
 
@@ -462,176 +484,216 @@ impl ChordComboRecognizer {
         }
     }
 
+    pub(crate) fn insert_fired_rule(&mut self, id: ComboId, seq: u64) -> bool {
+        let key = (id, seq);
+        match self.fired_rules.binary_search(&key) {
+            Ok(_) => false,
+            Err(idx) => {
+                self.fired_rules.insert(idx, key);
+                true
+            }
+        }
+    }
+
     pub fn feed_snapshot(&mut self, snapshot: &ActionSnapshot) -> InputDispatchResult {
         self.push_snapshot(snapshot);
         self.resolve_tick(snapshot.tick)
     }
 
+    pub fn feed_snapshot_into(&mut self, snapshot: &ActionSnapshot, out: &mut InputDispatchResult) {
+        self.push_snapshot(snapshot);
+        self.resolve_tick_into(snapshot.tick, out);
+    }
+
     pub fn resolve_tick(&mut self, sim_tick: u64) -> InputDispatchResult {
-        let mut result = InputDispatchResult {
-            sim_tick,
-            chords: Vec::new(),
-            combos: Vec::new(),
-            single_actions: Vec::new(),
-        };
+        let mut result = InputDispatchResult::default();
+        self.resolve_tick_into(sim_tick, &mut result);
+        result
+    }
 
-        let mut sorted_chords: Vec<ChordDefinition> = self.chords.values().cloned().collect();
-        sorted_chords.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then_with(|| b.actions.len().cmp(&a.actions.len()))
-                .then_with(|| a.id.cmp(&b.id))
-        });
+    pub fn resolve_tick_into(&mut self, sim_tick: u64, out: &mut InputDispatchResult) {
+        out.sim_tick = sim_tick;
+        out.chords.clear();
+        out.combos.clear();
+        out.single_actions.clear();
 
-        for chord in &sorted_chords {
-            if chord.actions.is_empty() {
-                continue;
-            }
-            let mut matched_indices = Vec::with_capacity(chord.actions.len());
-            let mut all_found = true;
-
-            for &req_action in &chord.actions {
-                let found_idx = self.history.iter().enumerate().rev().find_map(|(idx, ev)| {
-                    if !ev.consumed
-                        && ev.action == req_action
-                        && sim_tick >= ev.sim_tick
-                        && sim_tick.saturating_sub(ev.sim_tick) <= chord.window_ticks
-                    {
-                        Some(idx)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(idx) = found_idx {
-                    matched_indices.push(idx);
-                } else {
-                    all_found = false;
-                    break;
-                }
-            }
-
-            if !all_found {
-                continue;
-            }
-
-            let mut min_tick = u64::MAX;
-            let mut max_tick = 0u64;
-            let mut max_seq = 0u64;
-            for &idx in &matched_indices {
-                let ev = self.history[idx];
-                min_tick = min_tick.min(ev.sim_tick);
-                max_tick = max_tick.max(ev.sim_tick);
-                max_seq = max_seq.max(ev.seq);
-            }
-
-            if max_tick.saturating_sub(min_tick) > chord.window_ticks
-                || sim_tick.saturating_sub(min_tick) > chord.window_ticks
-            {
-                continue;
-            }
-
-            if !self.fired_rules.insert((chord.id, max_seq)) {
-                continue;
-            }
-
-            if chord.consume_inputs {
-                for &idx in &matched_indices {
-                    self.history[idx].consumed = true;
-                    self.history[idx].dispatched_as_single = true;
-                }
-            }
-
-            result.chords.push(ChordMatch {
-                chord_id: chord.id,
-                first_tick: min_tick,
-                triggered_tick: sim_tick,
-                action_count: chord.actions.len(),
-                priority: chord.priority,
+        if !self.chords.is_empty() {
+            self.scratch_chord_ids.clear();
+            self.scratch_chord_ids.extend(self.chords.keys().copied());
+            let chords = &self.chords;
+            self.scratch_chord_ids.sort_unstable_by(|a, b| {
+                let ca = &chords[a];
+                let cb = &chords[b];
+                cb.priority
+                    .cmp(&ca.priority)
+                    .then_with(|| cb.actions.len().cmp(&ca.actions.len()))
+                    .then_with(|| ca.id.cmp(&cb.id))
             });
+
+            for i in 0..self.scratch_chord_ids.len() {
+                let chord_id = self.scratch_chord_ids[i];
+                let Some(chord) = self.chords.get(&chord_id) else {
+                    continue;
+                };
+                if chord.actions.is_empty() {
+                    continue;
+                }
+                self.scratch_matched_indices.clear();
+                let mut all_found = true;
+
+                for &req_action in &chord.actions {
+                    let found_idx = self.history.iter().enumerate().rev().find_map(|(idx, ev)| {
+                        if !ev.consumed
+                            && ev.action == req_action
+                            && sim_tick >= ev.sim_tick
+                            && sim_tick.saturating_sub(ev.sim_tick) <= chord.window_ticks
+                        {
+                            Some(idx)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(idx) = found_idx {
+                        self.scratch_matched_indices.push(idx);
+                    } else {
+                        all_found = false;
+                        break;
+                    }
+                }
+
+                if !all_found {
+                    continue;
+                }
+
+                let mut min_tick = u64::MAX;
+                let mut max_tick = 0u64;
+                let mut max_seq = 0u64;
+                for &idx in &self.scratch_matched_indices {
+                    let ev = self.history[idx];
+                    min_tick = min_tick.min(ev.sim_tick);
+                    max_tick = max_tick.max(ev.sim_tick);
+                    max_seq = max_seq.max(ev.seq);
+                }
+
+                if max_tick.saturating_sub(min_tick) > chord.window_ticks
+                    || sim_tick.saturating_sub(min_tick) > chord.window_ticks
+                {
+                    continue;
+                }
+
+                let key = (chord.id, max_seq);
+                match self.fired_rules.binary_search(&key) {
+                    Ok(_) => continue,
+                    Err(ins) => self.fired_rules.insert(ins, key),
+                }
+
+                if chord.consume_inputs {
+                    for &idx in &self.scratch_matched_indices {
+                        self.history[idx].consumed = true;
+                        self.history[idx].dispatched_as_single = true;
+                    }
+                }
+
+                out.chords.push(ChordMatch {
+                    chord_id: chord.id,
+                    first_tick: min_tick,
+                    triggered_tick: sim_tick,
+                    action_count: chord.actions.len(),
+                    priority: chord.priority,
+                });
+            }
         }
 
-        let mut sorted_combos: Vec<ComboRule> = self.combos.values().cloned().collect();
-        sorted_combos.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then_with(|| b.steps.len().cmp(&a.steps.len()))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-
-        for rule in &sorted_combos {
-            let step_count = rule.steps.len();
-            if step_count == 0 {
-                continue;
-            }
-
-            let unconsumed_indices: Vec<usize> = self
-                .history
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, ev)| {
-                    if !ev.consumed && ev.sim_tick <= sim_tick {
-                        Some(idx)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-
-            if unconsumed_indices.len() < step_count {
-                continue;
-            }
-
-            let suffix_indices = &unconsumed_indices[unconsumed_indices.len() - step_count..];
-            let mut actions_match = true;
-            for (&hist_idx, &expected_action) in suffix_indices.iter().zip(rule.steps.iter()) {
-                if self.history[hist_idx].action != expected_action {
-                    actions_match = false;
-                    break;
-                }
-            }
-            if !actions_match {
-                continue;
-            }
-
-            let mut timing_ok = true;
-            for pair in suffix_indices.windows(2) {
-                let prev_tick = self.history[pair[0]].sim_tick;
-                let curr_tick = self.history[pair[1]].sim_tick;
-                if curr_tick < prev_tick || curr_tick.saturating_sub(prev_tick) > rule.max_gap_ticks
-                {
-                    timing_ok = false;
-                    break;
-                }
-            }
-            if !timing_ok {
-                continue;
-            }
-
-            let first_ev = self.history[suffix_indices[0]];
-            let last_ev = self.history[suffix_indices[step_count - 1]];
-            if let Some(max_total) = rule.max_total_ticks
-                && last_ev.sim_tick.saturating_sub(first_ev.sim_tick) > max_total
-            {
-                continue;
-            }
-
-            if !self.fired_rules.insert((rule.id, last_ev.seq)) {
-                continue;
-            }
-
-            if rule.consume_inputs {
-                for &hist_idx in suffix_indices {
-                    self.history[hist_idx].consumed = true;
-                    self.history[hist_idx].dispatched_as_single = true;
-                }
-            }
-
-            result.combos.push(ComboMatch {
-                combo_id: rule.id,
-                start_tick: first_ev.sim_tick,
-                triggered_tick: last_ev.sim_tick,
-                step_count,
+        if !self.combos.is_empty() {
+            self.scratch_combo_ids.clear();
+            self.scratch_combo_ids.extend(self.combos.keys().copied());
+            let combos = &self.combos;
+            self.scratch_combo_ids.sort_unstable_by(|a, b| {
+                let ra = &combos[a];
+                let rb = &combos[b];
+                rb.priority
+                    .cmp(&ra.priority)
+                    .then_with(|| rb.steps.len().cmp(&ra.steps.len()))
+                    .then_with(|| ra.id.cmp(&rb.id))
             });
+
+            for i in 0..self.scratch_combo_ids.len() {
+                let rule_id = self.scratch_combo_ids[i];
+                let Some(rule) = self.combos.get(&rule_id) else {
+                    continue;
+                };
+                let step_count = rule.steps.len();
+                if step_count == 0 {
+                    continue;
+                }
+
+                self.scratch_unconsumed_indices.clear();
+                for (idx, ev) in self.history.iter().enumerate() {
+                    if !ev.consumed && ev.sim_tick <= sim_tick {
+                        self.scratch_unconsumed_indices.push(idx);
+                    }
+                }
+
+                if self.scratch_unconsumed_indices.len() < step_count {
+                    continue;
+                }
+
+                let suffix_start = self.scratch_unconsumed_indices.len() - step_count;
+                let suffix_indices = &self.scratch_unconsumed_indices[suffix_start..];
+                let mut actions_match = true;
+                for (&hist_idx, &expected_action) in suffix_indices.iter().zip(rule.steps.iter()) {
+                    if self.history[hist_idx].action != expected_action {
+                        actions_match = false;
+                        break;
+                    }
+                }
+                if !actions_match {
+                    continue;
+                }
+
+                let mut timing_ok = true;
+                for pair in suffix_indices.windows(2) {
+                    let prev_tick = self.history[pair[0]].sim_tick;
+                    let curr_tick = self.history[pair[1]].sim_tick;
+                    if curr_tick < prev_tick
+                        || curr_tick.saturating_sub(prev_tick) > rule.max_gap_ticks
+                    {
+                        timing_ok = false;
+                        break;
+                    }
+                }
+                if !timing_ok {
+                    continue;
+                }
+
+                let first_ev = self.history[suffix_indices[0]];
+                let last_ev = self.history[suffix_indices[step_count - 1]];
+                if let Some(max_total) = rule.max_total_ticks
+                    && last_ev.sim_tick.saturating_sub(first_ev.sim_tick) > max_total
+                {
+                    continue;
+                }
+
+                let key = (rule.id, last_ev.seq);
+                match self.fired_rules.binary_search(&key) {
+                    Ok(_) => continue,
+                    Err(ins) => self.fired_rules.insert(ins, key),
+                }
+
+                if rule.consume_inputs {
+                    for &hist_idx in suffix_indices {
+                        self.history[hist_idx].consumed = true;
+                        self.history[hist_idx].dispatched_as_single = true;
+                    }
+                }
+
+                out.combos.push(ComboMatch {
+                    combo_id: rule.id,
+                    start_tick: first_ev.sim_tick,
+                    triggered_tick: last_ev.sim_tick,
+                    step_count,
+                });
+            }
         }
 
         for idx in 0..self.history.len() {
@@ -650,11 +712,10 @@ impl ChordComboRecognizer {
                 }
             }
             self.history[idx].dispatched_as_single = true;
-            result.single_actions.push(ev.action);
+            out.single_actions.push(ev.action);
         }
 
         self.last_resolved_tick = Some(sim_tick);
-        result
     }
 
     #[must_use]
@@ -987,15 +1048,31 @@ struct MatcherInputEntry {
     consumed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ComboSequenceMatcher {
     rules: BTreeMap<ComboId, ComboMatcherRule>,
     history: Vec<MatcherInputEntry>,
     last_fired_tick: BTreeMap<ComboId, u64>,
-    fired_markers: BTreeSet<(ComboId, u64)>,
+    fired_markers: Vec<(ComboId, u64)>,
     next_seq: u64,
     max_history_len: usize,
+    scratch_rule_ids: Vec<ComboId>,
+    scratch_unconsumed: Vec<usize>,
+    scratch_matched: Vec<usize>,
 }
+
+impl PartialEq for ComboSequenceMatcher {
+    fn eq(&self, other: &Self) -> bool {
+        self.rules == other.rules
+            && self.history == other.history
+            && self.last_fired_tick == other.last_fired_tick
+            && self.fired_markers == other.fired_markers
+            && self.next_seq == other.next_seq
+            && self.max_history_len == other.max_history_len
+    }
+}
+
+impl Eq for ComboSequenceMatcher {}
 
 impl Default for ComboSequenceMatcher {
     fn default() -> Self {
@@ -1015,9 +1092,12 @@ impl ComboSequenceMatcher {
             rules: BTreeMap::new(),
             history: Vec::new(),
             last_fired_tick: BTreeMap::new(),
-            fired_markers: BTreeSet::new(),
+            fired_markers: Vec::new(),
             next_seq: 0,
             max_history_len: max_history_len.max(1),
+            scratch_rule_ids: Vec::new(),
+            scratch_unconsumed: Vec::new(),
+            scratch_matched: Vec::new(),
         }
     }
 
@@ -1067,6 +1147,27 @@ impl ComboSequenceMatcher {
     }
 
     pub fn feed_action(&mut self, action: ActionId, tick: u64) -> Vec<ComboSequenceMatch> {
+        let mut matches = Vec::new();
+        self.feed_action_append(action, tick, &mut matches);
+        matches
+    }
+
+    pub fn feed_action_into(
+        &mut self,
+        action: ActionId,
+        tick: u64,
+        out: &mut Vec<ComboSequenceMatch>,
+    ) {
+        out.clear();
+        self.feed_action_append(action, tick, out);
+    }
+
+    fn feed_action_append(
+        &mut self,
+        action: ActionId,
+        tick: u64,
+        out: &mut Vec<ComboSequenceMatch>,
+    ) {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
         self.history.push(MatcherInputEntry {
@@ -1083,19 +1184,28 @@ impl ComboSequenceMatcher {
                 self.fired_markers.retain(|&(_, s)| s >= min_seq);
             }
         }
-        self.evaluate_at_tick(tick)
+        self.evaluate_at_tick_append(tick, out);
     }
 
     pub fn feed_snapshot(&mut self, snapshot: &ActionSnapshot) -> Vec<ComboSequenceMatch> {
         let mut matches = Vec::new();
+        self.feed_snapshot_into(snapshot, &mut matches);
+        matches
+    }
+
+    pub fn feed_snapshot_into(
+        &mut self,
+        snapshot: &ActionSnapshot,
+        out: &mut Vec<ComboSequenceMatch>,
+    ) {
+        out.clear();
         for (&action, value) in &snapshot.actions {
             if let ActionValue::Digital(state) = value
                 && state.just_pressed
             {
-                matches.extend(self.feed_action(action, snapshot.tick));
+                self.feed_action_append(action, snapshot.tick, out);
             }
         }
-        matches
     }
 
     #[must_use]
@@ -1254,17 +1364,27 @@ impl ComboSequenceMatcher {
         hasher.finalize()
     }
 
-    fn evaluate_at_tick(&mut self, current_tick: u64) -> Vec<ComboSequenceMatch> {
-        let mut sorted_rules: Vec<ComboMatcherRule> = self.rules.values().cloned().collect();
-        sorted_rules.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then_with(|| b.steps.len().cmp(&a.steps.len()))
-                .then_with(|| a.id.cmp(&b.id))
+    fn evaluate_at_tick_append(&mut self, current_tick: u64, out: &mut Vec<ComboSequenceMatch>) {
+        if self.rules.is_empty() {
+            return;
+        }
+        self.scratch_rule_ids.clear();
+        self.scratch_rule_ids.extend(self.rules.keys().copied());
+        let rules = &self.rules;
+        self.scratch_rule_ids.sort_unstable_by(|a, b| {
+            let ra = &rules[a];
+            let rb = &rules[b];
+            rb.priority
+                .cmp(&ra.priority)
+                .then_with(|| rb.steps.len().cmp(&ra.steps.len()))
+                .then_with(|| ra.id.cmp(&rb.id))
         });
 
-        let mut matches = Vec::new();
-        for rule in &sorted_rules {
+        for i in 0..self.scratch_rule_ids.len() {
+            let rule_id = self.scratch_rule_ids[i];
+            let Some(rule) = self.rules.get(&rule_id) else {
+                continue;
+            };
             if rule.steps.is_empty() {
                 continue;
             }
@@ -1275,43 +1395,47 @@ impl ComboSequenceMatcher {
                 continue;
             }
 
-            let unconsumed: Vec<usize> = self
-                .history
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, entry)| {
-                    if !entry.consumed && entry.tick <= current_tick {
-                        Some(idx)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            self.scratch_unconsumed.clear();
+            for (idx, entry) in self.history.iter().enumerate() {
+                if !entry.consumed && entry.tick <= current_tick {
+                    self.scratch_unconsumed.push(idx);
+                }
+            }
 
-            let Some((matched_indices, intervening_count)) =
-                self.match_steps_ending_at(&unconsumed, &rule.steps, rule.max_intervening_actions)
-            else {
+            let Some(intervening_count) = match_steps_ending_at_into(
+                &self.history,
+                &self.scratch_unconsumed,
+                &rule.steps,
+                rule.max_intervening_actions,
+                &mut self.scratch_matched,
+            ) else {
                 continue;
             };
 
-            let first_entry = self.history[matched_indices[0]];
-            let last_entry = self.history[matched_indices[matched_indices.len() - 1]];
+            let first_entry = self.history[self.scratch_matched[0]];
+            let last_entry = self.history[self.scratch_matched[self.scratch_matched.len() - 1]];
             if let Some(max_total) = rule.max_total_ticks
                 && last_entry.tick.saturating_sub(first_entry.tick) > max_total
             {
                 continue;
             }
-            if !self.fired_markers.insert((rule.id, last_entry.seq)) {
-                continue;
+            let marker = (rule.id, last_entry.seq);
+            match self.fired_markers.binary_search(&marker) {
+                Ok(_) => continue,
+                Err(ins) => self.fired_markers.insert(ins, marker),
             }
 
             if rule.consume_inputs {
-                for &hist_idx in &matched_indices {
+                for &hist_idx in &self.scratch_matched {
                     self.history[hist_idx].consumed = true;
                 }
             }
-            self.last_fired_tick.insert(rule.id, current_tick);
-            matches.push(ComboSequenceMatch {
+            if let Some(slot) = self.last_fired_tick.get_mut(&rule.id) {
+                *slot = current_tick;
+            } else {
+                self.last_fired_tick.insert(rule.id, current_tick);
+            }
+            out.push(ComboSequenceMatch {
                 combo_id: rule.id,
                 start_tick: first_entry.tick,
                 triggered_tick: last_entry.tick,
@@ -1320,7 +1444,6 @@ impl ComboSequenceMatcher {
                 priority: rule.priority,
             });
         }
-        matches
     }
 
     fn match_steps_ending_at(
@@ -1329,57 +1452,75 @@ impl ComboSequenceMatcher {
         steps: &[ComboStep],
         max_intervening: usize,
     ) -> Option<(Vec<usize>, usize)> {
-        let step_count = steps.len();
-        if step_count == 0 || unconsumed.len() < step_count {
-            return None;
-        }
-
-        let last_pos = unconsumed.len() - 1;
-        let last_hist_idx = unconsumed[last_pos];
-        if self.history[last_hist_idx].action != steps[step_count - 1].action {
-            return None;
-        }
-
-        let mut matched_rev = Vec::with_capacity(step_count);
-        matched_rev.push(last_hist_idx);
-        let mut cursor = last_pos;
-        let mut intervening = 0usize;
-
-        for step_idx in (0..step_count - 1).rev() {
-            let expected_action = steps[step_idx].action;
-            let allowed_gap = steps[step_idx + 1].max_gap_ticks;
-            let next_tick = self.history[matched_rev[matched_rev.len() - 1]].tick;
-
-            let mut found = None;
-            let mut skipped_here = 0usize;
-            while cursor > 0 {
-                cursor -= 1;
-                let candidate_idx = unconsumed[cursor];
-                let candidate = self.history[candidate_idx];
-                if candidate.tick > next_tick {
-                    return None;
-                }
-                if next_tick.saturating_sub(candidate.tick) > allowed_gap {
-                    return None;
-                }
-                if candidate.action == expected_action {
-                    found = Some(candidate_idx);
-                    break;
-                }
-                skipped_here += 1;
-                if intervening + skipped_here > max_intervening {
-                    return None;
-                }
-            }
-
-            let matched_idx = found?;
-            intervening += skipped_here;
-            matched_rev.push(matched_idx);
-        }
-
-        matched_rev.reverse();
-        Some((matched_rev, intervening))
+        let mut matched = Vec::with_capacity(steps.len());
+        let intervening = match_steps_ending_at_into(
+            &self.history,
+            unconsumed,
+            steps,
+            max_intervening,
+            &mut matched,
+        )?;
+        Some((matched, intervening))
     }
+}
+
+fn match_steps_ending_at_into(
+    history: &[MatcherInputEntry],
+    unconsumed: &[usize],
+    steps: &[ComboStep],
+    max_intervening: usize,
+    out_matched: &mut Vec<usize>,
+) -> Option<usize> {
+    let step_count = steps.len();
+    if step_count == 0 || unconsumed.len() < step_count {
+        return None;
+    }
+
+    let last_pos = unconsumed.len() - 1;
+    let last_hist_idx = unconsumed[last_pos];
+    if history[last_hist_idx].action != steps[step_count - 1].action {
+        return None;
+    }
+
+    out_matched.clear();
+    out_matched.push(last_hist_idx);
+    let mut cursor = last_pos;
+    let mut intervening = 0usize;
+
+    for step_idx in (0..step_count - 1).rev() {
+        let expected_action = steps[step_idx].action;
+        let allowed_gap = steps[step_idx + 1].max_gap_ticks;
+        let next_tick = history[out_matched[out_matched.len() - 1]].tick;
+
+        let mut found = None;
+        let mut skipped_here = 0usize;
+        while cursor > 0 {
+            cursor -= 1;
+            let candidate_idx = unconsumed[cursor];
+            let candidate = history[candidate_idx];
+            if candidate.tick > next_tick {
+                return None;
+            }
+            if next_tick.saturating_sub(candidate.tick) > allowed_gap {
+                return None;
+            }
+            if candidate.action == expected_action {
+                found = Some(candidate_idx);
+                break;
+            }
+            skipped_here += 1;
+            if intervening + skipped_here > max_intervening {
+                return None;
+            }
+        }
+
+        let matched_idx = found?;
+        intervening += skipped_here;
+        out_matched.push(matched_idx);
+    }
+
+    out_matched.reverse();
+    Some(intervening)
 }
 
 #[cfg(test)]

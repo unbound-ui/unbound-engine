@@ -528,11 +528,18 @@ impl InputDeviceTracker {
 
     #[must_use]
     pub fn connected_gamepad_ids(&self) -> Vec<GamepadId> {
-        self.gamepads
-            .values()
-            .filter(|info| info.connected)
-            .map(|info| info.id)
-            .collect()
+        let mut out = Vec::new();
+        self.connected_gamepad_ids_into(&mut out);
+        out
+    }
+
+    pub fn connected_gamepad_ids_into(&self, out: &mut Vec<GamepadId>) {
+        out.clear();
+        for info in self.gamepads.values() {
+            if info.connected {
+                out.push(info.id);
+            }
+        }
     }
 
     #[must_use]

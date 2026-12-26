@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use unbound_engine_core::{Blake3Hasher, DeterministicHasher, PieParticipant, Vec2};
 
@@ -332,7 +332,7 @@ struct InputAccessibilityPieSnapshot {
 #[derive(Debug, Clone, Default)]
 pub struct InputAccessibilityLayer {
     pub(crate) hold_to_toggle: BTreeMap<ActionId, HoldToToggleRule>,
-    pub(crate) latched_toggles: BTreeSet<ActionId>,
+    pub(crate) latched_toggles: Vec<ActionId>,
     pub(crate) axis_1d_curves: BTreeMap<ActionId, StickResponseConfig>,
     pub(crate) axis_2d_curves: BTreeMap<ActionId, StickResponseConfig>,
     pub(crate) default_stick_curve: Option<StickResponseConfig>,
@@ -356,19 +356,31 @@ impl InputAccessibilityLayer {
 
     pub fn set_hold_to_toggle(&mut self, action: ActionId, rule: HoldToToggleRule) {
         if !rule.enabled {
-            self.latched_toggles.remove(&action);
+            self.remove_latched_toggle(action);
         }
         self.hold_to_toggle.insert(action, rule);
     }
 
     pub fn remove_hold_to_toggle(&mut self, action: ActionId) -> bool {
-        self.latched_toggles.remove(&action);
+        self.remove_latched_toggle(action);
         self.hold_to_toggle.remove(&action).is_some()
     }
 
     #[must_use]
     pub fn is_toggled(&self, action: ActionId) -> bool {
-        self.latched_toggles.contains(&action)
+        self.latched_toggles.binary_search(&action).is_ok()
+    }
+
+    pub(crate) fn insert_latched_toggle(&mut self, action: ActionId) {
+        if let Err(idx) = self.latched_toggles.binary_search(&action) {
+            self.latched_toggles.insert(idx, action);
+        }
+    }
+
+    fn remove_latched_toggle(&mut self, action: ActionId) {
+        if let Ok(idx) = self.latched_toggles.binary_search(&action) {
+            self.latched_toggles.remove(idx);
+        }
     }
 
     #[must_use]
@@ -429,7 +441,6 @@ impl InputAccessibilityLayer {
             }
         }
 
-        let mut updates: Vec<(ActionId, DigitalState)> = Vec::new();
         for (&action_id, &rule) in &self.hold_to_toggle {
             if !rule.enabled {
                 continue;
@@ -440,7 +451,7 @@ impl InputAccessibilityLayer {
                 None => None,
             };
 
-            let was_latched = self.latched_toggles.contains(&action_id);
+            let was_latched = self.latched_toggles.binary_search(&action_id).is_ok();
             let mut next_latched = was_latched;
             let mut next_state = DigitalState {
                 pressed: was_latched,
@@ -482,9 +493,11 @@ impl InputAccessibilityLayer {
             }
 
             if next_latched {
-                self.latched_toggles.insert(action_id);
-            } else {
-                self.latched_toggles.remove(&action_id);
+                if let Err(idx) = self.latched_toggles.binary_search(&action_id) {
+                    self.latched_toggles.insert(idx, action_id);
+                }
+            } else if let Ok(idx) = self.latched_toggles.binary_search(&action_id) {
+                self.latched_toggles.remove(idx);
             }
 
             if raw_digital.is_some()
@@ -492,12 +505,14 @@ impl InputAccessibilityLayer {
                 || next_state.just_pressed
                 || next_state.just_released
             {
-                updates.push((action_id, next_state));
+                if let Some(slot) = snapshot.actions.get_mut(&action_id) {
+                    *slot = ActionValue::Digital(next_state);
+                } else {
+                    snapshot
+                        .actions
+                        .insert(action_id, ActionValue::Digital(next_state));
+                }
             }
-        }
-
-        for (action_id, state) in updates {
-            snapshot.set(action_id, ActionValue::Digital(state));
         }
     }
 
