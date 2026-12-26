@@ -23,8 +23,12 @@ pub use error::{AssetError, ValidationIssue, ValidationMode, ValidationSeverity}
 pub use handle::{Asset, FallbackAsset, Handle, LoadState, UntypedHandle};
 pub use loader::{
     AssetLoader, AudioAssetLoader, AudioFormat, AudioSourceAsset, BinaryAsset, BinaryAssetLoader,
+    EnvironmentImageAssetLoader, EnvironmentImageFormat, EnvironmentImageSourceAsset,
     GltfAssetLoader, GltfSourceAsset, ImageAssetLoader, ImageFormat, ImageSourceAsset,
-    RonAssetLoader, TextAsset, TextAssetLoader,
+    LIGHT_PROBE_VOLUME_BLOB_MAGIC, LIGHT_PROBE_VOLUME_BLOB_VERSION,
+    LIGHT_PROBE_VOLUME_HEADER_BYTES, LightProbeVolumeBlobAsset, LightProbeVolumeBlobAssetLoader,
+    OPENEXR_MAGIC, RADIANCE_HDR_MAGIC, RADIANCE_RGBE_MAGIC, RonAssetLoader, SH9_PROBE_STRIDE_BYTES,
+    TextAsset, TextAssetLoader,
 };
 pub use meta::{
     AssetIndex, AssetMeta, AssetRecord, META_EXTENSION, META_SCHEMA_VERSION, ScanOptions,

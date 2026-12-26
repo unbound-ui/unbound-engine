@@ -5,6 +5,7 @@
 //! 严苛门禁与 PIE 队列清理回归）。
 
 mod adversarial_assets;
+mod r4_env_assets;
 mod streaming_and_bundle_verify;
 mod w5_virtual_mounts_and_impact;
 
