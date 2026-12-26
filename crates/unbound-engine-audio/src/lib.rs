@@ -296,8 +296,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioEngine, AudioMixerState, DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch,
-        SfxVoiceSpec, Waveform,
+        AudioBackend, AudioEngine, AudioMixerState, DEFAULT_SAMPLE_RATE_HZ, Envelope,
+        NullAudioBackend, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

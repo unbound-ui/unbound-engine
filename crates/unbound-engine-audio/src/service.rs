@@ -2850,8 +2850,8 @@ mod stability_tests {
         for i in 0..7_u64 {
             let cue = format!("cue_{i}");
             let outcome = service
-                .play_request(make_play_request(&cue), i)
-                .unwrap_or_else(|err| panic!("play_request failed: {err}"));
+                .play(make_play_request(&cue), i)
+                .unwrap_or_else(|err| panic!("play failed: {err}"));
             assert!(matches!(outcome, AudioPlayOutcome::Played(_)));
         }
 
@@ -2869,8 +2869,8 @@ mod stability_tests {
         service.set_max_played_records(0);
         assert!(service.played_records().is_empty());
         let outcome = service
-            .play_request(make_play_request("cue_after_zero"), 8)
-            .unwrap_or_else(|err| panic!("play_request failed: {err}"));
+            .play(make_play_request("cue_after_zero"), 8)
+            .unwrap_or_else(|err| panic!("play failed: {err}"));
         assert!(matches!(outcome, AudioPlayOutcome::Played(_)));
         assert!(service.played_records().is_empty());
     }
