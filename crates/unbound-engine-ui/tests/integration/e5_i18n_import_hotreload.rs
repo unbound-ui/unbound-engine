@@ -32,8 +32,8 @@ fn export_translate_import_full_roundtrip_template_and_diff_is_bit_exact() {
             "\"Welcome, \"\"Hero\"\"!\nLine 2 with {name}\",zh-CN,\"欢迎, \"\"勇士\"\"!\n第二行 {name}\",",
         )
         .replace(
-            "\"Score: {points:int} ({rank})\",zh-CN,,",
-            "\"Score: {points:int} ({rank})\",zh-CN,\"分数: {points:int} ({rank})\",",
+            "Score: {points:int} ({rank}),zh-CN,,",
+            "Score: {points:int} ({rank}),zh-CN,分数: {points:int} ({rank}),",
         )
         .replace(
             "{count:int} gem,zh-CN,,",
@@ -187,11 +187,11 @@ fn strict_and_allow_partial_policies_validate_all_semantic_constraints() {
         "c.empty,text,missing,en-US,Empty Check,zh-CN,   ,\n",
         "d.dup,text,missing,en-US,Duplicate Check,zh-CN,重复一,\n",
         "d.dup,text,missing,en-US,Duplicate Check,zh-CN,重复二,\n",
-        "e.long,text,missing,en-US,Length Check,zh-CN,01234567890123456789,\n",
+        "e.long,text,missing,en-US,Length Check,zh-CN,0123456789012345678901234567890123456789,\n",
         "z.unknown,text,orphan,en-US,,zh-CN,未知键,\n",
     );
 
-    let strict_opts = I18nImportOptions::strict().with_max_field_bytes(16);
+    let strict_opts = I18nImportOptions::strict().with_max_field_bytes(32);
     let digest_before = table.content_digest();
     let state_before = table.state_hash();
 
@@ -214,7 +214,7 @@ fn strict_and_allow_partial_policies_validate_all_semantic_constraints() {
     assert!(kinds.contains(&I18nImportDiagnosticKind::UnknownKey));
 
     // AllowPartial commits valid entries (a.good, first d.dup) while rejecting invalid ones.
-    let partial_opts = I18nImportOptions::allow_partial().with_max_field_bytes(16);
+    let partial_opts = I18nImportOptions::allow_partial().with_max_field_bytes(32);
     let partial_report = import_i18n_csv(&mut table, mixed_csv, &partial_opts)
         .expect("allow_partial must commit valid entries");
     assert!(partial_report.committed);
