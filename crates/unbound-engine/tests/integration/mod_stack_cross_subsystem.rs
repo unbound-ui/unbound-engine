@@ -365,7 +365,16 @@ fn mod_stack_same_stack_save_write_replay_record_and_restore_all_pass() -> TestR
     assert!(!cross_report.legacy_baseline);
 
     let (replayed_hash, _) = run_headless_session(SEED, TICKS, None, Some(&mut player))?;
-    assert_eq!(replayed_hash, recorded_hash);
+    assert_eq!(replayed_hash.ecs_hash, recorded_hash.ecs_hash);
+    assert_eq!(replayed_hash.physics_hash, recorded_hash.physics_hash);
+    assert_eq!(replayed_hash.nav_hash, recorded_hash.nav_hash);
+    assert_eq!(replayed_hash.rng_clock_hash, recorded_hash.rng_clock_hash);
+    assert_eq!(replayed_hash.animation_hash, recorded_hash.animation_hash);
+
+    let (dual_run_hash, _) = run_headless_session(SEED, TICKS, None, None)?;
+    player
+        .verify_final_layered(&dual_run_hash)
+        .map_err(|err| err.to_string())?;
     Ok(())
 }
 
