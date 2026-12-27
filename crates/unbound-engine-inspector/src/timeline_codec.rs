@@ -7,7 +7,7 @@ use unbound_engine_core::hash_to_hex;
 use crate::error::InspectorError;
 use crate::protocol::{
     FrameBudgetSummary, SerializedLayeredWorldHash, WorldSummary, deserialize_json,
-    deserialize_ron, serialize_json, serialize_ron,
+    deserialize_ron, serialize_json, serialize_json_into, serialize_ron,
 };
 use crate::registry::{ComponentSnapshot, EntitySnapshot};
 
@@ -418,27 +418,37 @@ impl CompressedTimeline {
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, InspectorError> {
+        let mut out = Vec::new();
+        self.to_bytes_into(&mut out)?;
+        Ok(out)
+    }
+
+    pub fn to_bytes_into(&self, out: &mut Vec<u8>) -> Result<(), InspectorError> {
         self.validate()?;
-        let payload = serialize_json(self)?;
-        let payload_bytes = payload.as_bytes();
+        out.clear();
+        out.resize(BINARY_HEADER_LEN, 0);
+        if let Err(err) = serde_json::to_writer(&mut *out, self) {
+            out.clear();
+            return Err(InspectorError::Serialization {
+                format: "json",
+                message: err.to_string(),
+            });
+        }
+        let payload_bytes = &out[BINARY_HEADER_LEN..];
         let payload_len = u32::try_from(payload_bytes.len()).map_err(|_| {
+            let len = payload_bytes.len();
+            out.clear();
             codec_err(
                 "invalid_timeline",
-                format!(
-                    "compressed timeline payload exceeds u32::MAX bytes ({})",
-                    payload_bytes.len()
-                ),
+                format!("compressed timeline payload exceeds u32::MAX bytes ({len})"),
             )
         })?;
         let digest = blake3::hash(payload_bytes);
-
-        let mut out = Vec::with_capacity(BINARY_HEADER_LEN + payload_bytes.len());
-        out.extend_from_slice(&TIMELINE_BINARY_MAGIC);
-        out.extend_from_slice(&self.schema_version.to_le_bytes());
-        out.extend_from_slice(&payload_len.to_le_bytes());
-        out.extend_from_slice(digest.as_bytes());
-        out.extend_from_slice(payload_bytes);
-        Ok(out)
+        out[0..8].copy_from_slice(&TIMELINE_BINARY_MAGIC);
+        out[8..12].copy_from_slice(&self.schema_version.to_le_bytes());
+        out[12..16].copy_from_slice(&payload_len.to_le_bytes());
+        out[16..48].copy_from_slice(digest.as_bytes());
+        Ok(())
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, InspectorError> {
@@ -523,6 +533,10 @@ impl CompressedTimeline {
 
     pub fn to_json(&self) -> Result<String, InspectorError> {
         serialize_json(self)
+    }
+
+    pub fn to_json_into(&self, out: &mut Vec<u8>) -> Result<(), InspectorError> {
+        serialize_json_into(self, out)
     }
 
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
