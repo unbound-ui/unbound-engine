@@ -604,9 +604,8 @@ pub fn compare_cross_subsystem_mod_fingerprints(
     recorded_replay: Option<&ReplayModStackFingerprint>,
     current: Option<&EngineModFingerprintPair>,
 ) -> Result<CrossSubsystemModReport, ModBridgeError> {
-    let persist_report =
-        compare_mod_fingerprints(saved_persist, current.map(|pair| &pair.persist))
-            .map_err(|err| ModBridgeError::Persist(err.to_string()))?;
+    let persist_report = compare_mod_fingerprints(saved_persist, current.map(|pair| &pair.persist))
+        .map_err(|err| ModBridgeError::Persist(err.to_string()))?;
     let replay_report =
         compare_replay_mod_fingerprints(recorded_replay, current.map(|pair| &pair.replay))
             .map_err(|err| ModBridgeError::Input(err.to_string()))?;
@@ -636,8 +635,7 @@ pub fn check_cross_subsystem_mod_compatibility(
     current: Option<&EngineModFingerprintPair>,
     policy: EngineModMismatchPolicy,
 ) -> Result<CrossSubsystemModReport, ModBridgeError> {
-    let report =
-        compare_cross_subsystem_mod_fingerprints(saved_persist, recorded_replay, current)?;
+    let report = compare_cross_subsystem_mod_fingerprints(saved_persist, recorded_replay, current)?;
     report.enforce(policy)?;
     Ok(report)
 }

@@ -321,8 +321,8 @@ fn mod_stack_same_stack_save_write_replay_record_and_restore_all_pass() -> TestR
     );
 
     let temp_dir = TempDirGuard::new("mod_stack_happy")?;
-    let mut manager =
-        SaveSlotManager::with_device_id(temp_dir.path(), "headless-ci").map_err(|e| e.to_string())?;
+    let mut manager = SaveSlotManager::with_device_id(temp_dir.path(), "headless-ci")
+        .map_err(|e| e.to_string())?;
     let codec = make_save_codec();
     let mut save_state = BTreeMap::new();
     save_state.insert(String::from("map"), String::from("mod_bridge_arena"));
@@ -383,8 +383,8 @@ fn mod_stack_mismatches_sync_intercept_save_and_replay_with_aligned_diagnostics(
     let replay_bytes = replay_file.to_bytes();
 
     let temp_dir = TempDirGuard::new("mod_stack_mismatches")?;
-    let mut manager =
-        SaveSlotManager::with_device_id(temp_dir.path(), "headless-ci").map_err(|e| e.to_string())?;
+    let mut manager = SaveSlotManager::with_device_id(temp_dir.path(), "headless-ci")
+        .map_err(|e| e.to_string())?;
     let codec = make_save_codec();
     let mut save_state = BTreeMap::new();
     save_state.insert(String::from("stage"), String::from("mismatch_matrix"));
@@ -588,8 +588,8 @@ fn mod_stack_load_order_swap_sync_intercepts_save_and_replay() -> TestResult {
     let replay_bytes = replay_file.to_bytes();
 
     let temp_dir = TempDirGuard::new("mod_stack_order")?;
-    let mut manager =
-        SaveSlotManager::with_device_id(temp_dir.path(), "headless-ci").map_err(|e| e.to_string())?;
+    let mut manager = SaveSlotManager::with_device_id(temp_dir.path(), "headless-ci")
+        .map_err(|e| e.to_string())?;
     let codec = make_save_codec();
     let mut save_state = BTreeMap::new();
     save_state.insert(String::from("order"), String::from("a_then_b"));
@@ -630,13 +630,16 @@ fn legacy_vanilla_save_and_v2_replay_remain_backward_compatible() -> TestResult 
 
     let (_, maybe_replay) = run_headless_session(SEED, TICKS, None, None)?;
     let legacy_replay = maybe_replay.ok_or_else(|| String::from("expected legacy replay file"))?;
-    assert_eq!(legacy_replay.header.format_version, REPLAY_FORMAT_VERSION_V2);
+    assert_eq!(
+        legacy_replay.header.format_version,
+        REPLAY_FORMAT_VERSION_V2
+    );
     assert!(legacy_replay.header.mod_fingerprint.is_none());
     let legacy_replay_bytes = legacy_replay.to_bytes();
 
     let temp_dir = TempDirGuard::new("mod_stack_legacy")?;
-    let mut manager =
-        SaveSlotManager::with_device_id(temp_dir.path(), "headless-ci").map_err(|e| e.to_string())?;
+    let mut manager = SaveSlotManager::with_device_id(temp_dir.path(), "headless-ci")
+        .map_err(|e| e.to_string())?;
     let codec = make_save_codec();
     let mut save_state = BTreeMap::new();
     save_state.insert(String::from("legacy"), String::from("vanilla"));
@@ -753,10 +756,12 @@ fn legacy_vanilla_save_and_v2_replay_remain_backward_compatible() -> TestResult 
     assert!(cross_warn.verdict_consistent);
     assert!(cross_warn.five_kind_diagnostics_aligned);
     assert_eq!(cross_warn.core_mismatches().len(), 2);
-    assert!(cross_warn.core_mismatches().iter().all(|item| matches!(
-        item,
-        EngineCoreModMismatch::ExtraMod { .. }
-    )));
+    assert!(
+        cross_warn
+            .core_mismatches()
+            .iter()
+            .all(|item| matches!(item, EngineCoreModMismatch::ExtraMod { .. }))
+    );
 
     Ok(())
 }
@@ -784,8 +789,7 @@ where
         Err(PersistError::ModStackIncompatible { .. })
     ));
 
-    let replay_for_strict =
-        ReplayFile::from_bytes(replay_bytes).map_err(|err| err.to_string())?;
+    let replay_for_strict = ReplayFile::from_bytes(replay_bytes).map_err(|err| err.to_string())?;
     let replay_strict = ReplayPlayer::new_checked(
         replay_for_strict,
         Some(&current_pair.replay),
@@ -842,12 +846,20 @@ where
     );
 
     if expect_load_order_mismatch {
-        assert!(warn_cross.replay_report.mismatches.iter().any(|kind| {
-            matches!(kind, ReplayModMismatchKind::LoadOrderMismatch { .. })
-        }));
-        assert!(warn_cross.persist_report.mismatches.iter().any(|kind| {
-            matches!(kind, ModMismatchKind::VfsSnapshotHashMismatch { .. })
-        }));
+        assert!(
+            warn_cross
+                .replay_report
+                .mismatches
+                .iter()
+                .any(|kind| { matches!(kind, ReplayModMismatchKind::LoadOrderMismatch { .. }) })
+        );
+        assert!(
+            warn_cross
+                .persist_report
+                .mismatches
+                .iter()
+                .any(|kind| { matches!(kind, ModMismatchKind::VfsSnapshotHashMismatch { .. }) })
+        );
     }
 
     let core = warn_cross.core_mismatches();
