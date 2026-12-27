@@ -17,6 +17,7 @@ pub mod mod_hot_reload;
 pub mod mod_load_order_delta_patch_runtime_bridge;
 pub mod mod_profile_runtime_bridge;
 pub mod mod_runtime_bridge;
+pub mod mod_sandbox_attestation_delta_patch_runtime_bridge;
 pub mod mod_sandbox_attestation_runtime_bridge;
 pub mod mod_sandbox_runtime_bridge;
 pub mod narrative_media_delta_patch_runtime_bridge;
@@ -287,6 +288,26 @@ pub use mod_runtime_bridge::{
     ModRuntimeReloadDiagnostic, ModRuntimeReloadFault, ModRuntimeReloadOutcome,
     ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModRuntimeSaveGateReport,
     ModRuntimeStackState, ModSaveGateVerdict,
+};
+pub use mod_sandbox_attestation_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_MOD_SANDBOX_ATTESTATION_DIAGNOSTICS_LEN,
+    DEFAULT_MAX_MOD_SANDBOX_ATTESTATION_EVENTS_LEN,
+    DEFAULT_MAX_MOD_SANDBOX_ATTESTATION_HISTORY_LEN,
+    DEFAULT_MAX_MOD_SANDBOX_ATTESTATION_ROLLBACK_STACK_LEN,
+    MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_PARTICIPANT_NAME,
+    MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_SCHEMA_VERSION,
+    MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_TX_DIGEST_DOMAIN, ModSandboxAttestationAuditGatePolicy,
+    ModSandboxAttestationBridgeError, ModSandboxAttestationDeltaAuditEvent,
+    ModSandboxAttestationDeltaPatchRuntimeBridge, ModSandboxAttestationDeltaRuntimePolicy,
+    ModSandboxAttestationDeltaRuntimeSnapshot, ModSandboxAttestationDiagnostic,
+    ModSandboxAttestationDiagnosticCode, ModSandboxAttestationDiagnosticSeverity,
+    ModSandboxAttestationEventKind, ModSandboxAttestationGateDecision,
+    ModSandboxAttestationGateVerdict, ModSandboxAttestationHotSwapFault,
+    ModSandboxAttestationHotSwapOutcome, ModSandboxAttestationRollbackOutcome,
+    ModSandboxAttestationStoreLoadMode, ModSandboxAttestationStoreLoadOutcome,
+    ModSandboxAttestationTxRecord, ModSandboxAttestationTxStatus,
 };
 pub use mod_sandbox_attestation_runtime_bridge::{
     ActiveAttestedModRecord, BlockedAttestedModRecord, DEFAULT_MAX_ATTESTATION_AUDIT_EVENTS,
@@ -588,6 +609,27 @@ pub mod prelude {
         ModRuntimeReloadDiagnostic, ModRuntimeReloadFault, ModRuntimeReloadOutcome,
         ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModRuntimeSaveGateReport,
         ModRuntimeStackState, ModSaveGateVerdict,
+    };
+    pub use crate::mod_sandbox_attestation_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_MOD_SANDBOX_ATTESTATION_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_MOD_SANDBOX_ATTESTATION_EVENTS_LEN,
+        DEFAULT_MAX_MOD_SANDBOX_ATTESTATION_HISTORY_LEN,
+        DEFAULT_MAX_MOD_SANDBOX_ATTESTATION_ROLLBACK_STACK_LEN,
+        MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_PARTICIPANT_NAME,
+        MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_SCHEMA_VERSION,
+        MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        MOD_SANDBOX_ATTESTATION_DELTA_BRIDGE_TX_DIGEST_DOMAIN,
+        ModSandboxAttestationAuditGatePolicy, ModSandboxAttestationBridgeError,
+        ModSandboxAttestationDeltaAuditEvent, ModSandboxAttestationDeltaPatchRuntimeBridge,
+        ModSandboxAttestationDeltaRuntimePolicy, ModSandboxAttestationDeltaRuntimeSnapshot,
+        ModSandboxAttestationDiagnostic, ModSandboxAttestationDiagnosticCode,
+        ModSandboxAttestationDiagnosticSeverity, ModSandboxAttestationEventKind,
+        ModSandboxAttestationGateDecision, ModSandboxAttestationGateVerdict,
+        ModSandboxAttestationHotSwapFault, ModSandboxAttestationHotSwapOutcome,
+        ModSandboxAttestationRollbackOutcome, ModSandboxAttestationStoreLoadMode,
+        ModSandboxAttestationStoreLoadOutcome, ModSandboxAttestationTxRecord,
+        ModSandboxAttestationTxStatus,
     };
     pub use crate::mod_sandbox_attestation_runtime_bridge::{
         ActiveAttestedModRecord, BlockedAttestedModRecord, DEFAULT_MAX_ATTESTATION_AUDIT_EVENTS,
