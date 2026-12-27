@@ -409,7 +409,7 @@ fn i18n_variant_audit_blocks_mod_same_priority_conflict_and_illegal_or_reserved_
         "VARIANT_AUDIT_SAME_PRIORITY_CONFLICT"
     );
 
-    // Reserved path (mod.ron) -> EXIT_I18N_VARIANT_AUDIT_CONFLICT (66)
+    // Reserved path (engine/internal/secret.ron) -> EXIT_I18N_VARIANT_AUDIT_CONFLICT (66)
     let reserved_path = dir.path().join("reserved.json");
     fs::write(
         &reserved_path,
@@ -418,10 +418,10 @@ fn i18n_variant_audit_blocks_mod_same_priority_conflict_and_illegal_or_reserved_
                 "default_locale": "en-US",
                 "entries": [
                     {{
-                        "logical_path": "mod.ron",
+                        "logical_path": "engine/internal/secret.ron",
                         "kind": "Narrative",
                         "locale_tag": "en-US",
-                        "variant_path": "narrative/en-US/mod.ron",
+                        "variant_path": "narrative/en-US/secret.ron",
                         "origin": {{"mount_id": "mod.bad", "tier": {{"kind": "Mod", "priority": 1}}, "priority": 1}},
                         "blake3_hex": "{d3}",
                         "byte_size": 64

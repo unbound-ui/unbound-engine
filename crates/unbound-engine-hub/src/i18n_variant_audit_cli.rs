@@ -1337,6 +1337,7 @@ fn load_and_merge_catalogs(
 
     if sources.len() == 1
         && cli_default_locale.is_none()
+        && matches!(sources.first(), Some(ParsedCatalogSource::Sealed(_)))
         && let Some(ParsedCatalogSource::Sealed(catalog)) = sources.pop()
     {
         return Ok(catalog);
@@ -3363,13 +3364,13 @@ mod tests {
         let manifest = format!(
             r#"{{
                 "default_locale": "en-US",
-                "registered_assets": {{ "mod.ron": "Narrative" }},
+                "registered_assets": {{ "engine/internal/secret.ron": "Narrative" }},
                 "entries": [
                     {{
-                        "logical_path": "mod.ron",
+                        "logical_path": "engine/internal/secret.ron",
                         "kind": "Narrative",
                         "locale_tag": "en-US",
-                        "variant_path": "narrative/en-US/mod.ron",
+                        "variant_path": "narrative/en-US/secret.ron",
                         "origin": {{"mount_id": "base", "tier": "Base", "priority": 0}},
                         "blake3_hex": "{d1}",
                         "byte_size": 64
