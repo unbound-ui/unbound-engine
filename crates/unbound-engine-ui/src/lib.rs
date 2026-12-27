@@ -8,6 +8,7 @@ pub mod i18n_export;
 pub mod i18n_font_fallback_view;
 pub mod i18n_glossary_term_view;
 pub mod i18n_import;
+pub mod i18n_locale_catalog_delta_patch_view;
 pub mod i18n_locale_switch_view;
 pub mod i18n_plural_bidi;
 pub mod i18n_qa;
@@ -127,6 +128,39 @@ pub use i18n_import::{
     hot_reload_i18n_csv_batch, hot_reload_i18n_csv_batch_with_scratch, import_i18n_csv,
     import_i18n_csv_with_scratch, parse_rfc4180_csv_into, preview_i18n_csv_import,
     preview_i18n_csv_import_with_scratch,
+};
+pub use i18n_locale_catalog_delta_patch_view::{
+    I18N_LOCALE_CATALOG_DELTA_BATCH_DIGEST_DOMAIN, I18N_LOCALE_CATALOG_DELTA_BATCH_TOKEN_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_DEFAULT_PAGE_SIZE, I18N_LOCALE_CATALOG_DELTA_DIFF_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_ITEM_DIGEST_DOMAIN, I18N_LOCALE_CATALOG_DELTA_MAX_PAGE_SIZE,
+    I18N_LOCALE_CATALOG_DELTA_STATE_DIGEST_DOMAIN, I18N_LOCALE_CATALOG_DELTA_TOKEN_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_VIEW_DIGEST_DOMAIN, I18N_LOCALE_CATALOG_DELTA_VIEW_SCHEMA_VERSION,
+    I18nLocaleCatalogDeltaAnnotationInput, I18nLocaleCatalogDeltaAnnotationView,
+    I18nLocaleCatalogDeltaBatchDecisionStateView, I18nLocaleCatalogDeltaBatchInput,
+    I18nLocaleCatalogDeltaBatchSummaryView, I18nLocaleCatalogDeltaDecisionStateView,
+    I18nLocaleCatalogDeltaDecisionTarget, I18nLocaleCatalogDeltaDiffSummaryView,
+    I18nLocaleCatalogDeltaEntryInput, I18nLocaleCatalogDeltaFilter, I18nLocaleCatalogDeltaOpKind,
+    I18nLocaleCatalogDeltaPagination, I18nLocaleCatalogDeltaPatchAction,
+    I18nLocaleCatalogDeltaPatchActionOutcome, I18nLocaleCatalogDeltaPatchCodecError,
+    I18nLocaleCatalogDeltaPatchError, I18nLocaleCatalogDeltaPatchIntent,
+    I18nLocaleCatalogDeltaPatchItemView, I18nLocaleCatalogDeltaPatchSummary,
+    I18nLocaleCatalogDeltaPatchView, I18nLocaleCatalogDeltaPatchViewModel,
+    I18nLocaleCatalogDeltaReviewPhase, I18nLocaleCatalogDeltaReviewStatus,
+    I18nLocaleCatalogDeltaReviewVerdict, I18nLocaleCatalogDeltaRiskFlagView,
+    I18nLocaleCatalogDeltaRiskInput, I18nLocaleCatalogDeltaRiskKind,
+    I18nLocaleCatalogDeltaRiskSeverity, I18nLocaleCatalogDeltaSortOrder, I18nLocaleContractStatus,
+    I18nLocaleMessageProtectionPolicy, I18nLocaleMessageStatus, I18nLocalePlaceholderDiffView,
+    I18nLocalePlaceholderType, I18nLocalePluralCategory, I18nLocalePluralDiffView,
+    compute_i18n_locale_catalog_delta_batch_token,
+    compute_i18n_locale_catalog_delta_decision_token,
+    format_i18n_locale_catalog_delta_patch_summary,
+    format_i18n_locale_catalog_delta_patch_summary_into,
+    format_i18n_locale_catalog_delta_patch_view_json,
+    format_i18n_locale_catalog_delta_patch_view_json_into,
+    format_i18n_locale_catalog_delta_patch_view_ron,
+    format_i18n_locale_catalog_delta_patch_view_ron_into,
+    parse_i18n_locale_catalog_delta_patch_view_json_strict,
+    parse_i18n_locale_catalog_delta_patch_view_ron_strict,
 };
 pub use i18n_locale_switch_view::{
     DEFAULT_COVERAGE_WARNING_THRESHOLD_PERMILLE, DEFAULT_LOCALE_FALLBACK_TAG,
