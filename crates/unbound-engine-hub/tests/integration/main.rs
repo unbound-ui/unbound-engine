@@ -10,6 +10,7 @@ mod i18n_cli;
 mod i18n_delta_patch_cli;
 mod i18n_font_audit_cli;
 mod i18n_font_fallback_store_cli;
+mod i18n_glossary_term_store_cli;
 mod i18n_variant_audit_cli;
 mod i18n_variant_store_cli;
 mod invariants_replay_diff;

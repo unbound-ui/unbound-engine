@@ -8,6 +8,7 @@ mod i18n_cli;
 mod i18n_delta_patch_cli;
 mod i18n_font_audit_cli;
 mod i18n_font_fallback_store_cli;
+mod i18n_glossary_term_store_cli;
 mod i18n_variant_audit_cli;
 mod i18n_variant_store_cli;
 pub mod json;
@@ -154,6 +155,37 @@ pub use crate::i18n_font_fallback_store_cli::{
     parse_i18n_font_fallback_history_sequence, parse_i18n_font_fallback_snapshot_str,
     prune_i18n_font_fallback_store_cli, save_i18n_font_fallback_snapshot,
     validate_i18n_font_fallback_virtual_path, verify_i18n_font_fallback_store_cli,
+};
+pub use crate::i18n_glossary_term_store_cli::{
+    I18N_GLOSSARY_TERM_ACTIVE_FILE_NAME, I18N_GLOSSARY_TERM_BACKUP_SUFFIX,
+    I18N_GLOSSARY_TERM_CLI_JSON_SCHEMA_VERSION, I18N_GLOSSARY_TERM_CLI_REPORT_DIGEST_DOMAIN,
+    I18N_GLOSSARY_TERM_DEFAULT_MAX_HISTORY, I18N_GLOSSARY_TERM_DEFAULT_MAX_QUARANTINE,
+    I18N_GLOSSARY_TERM_DIFF_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_ENVELOPE_DIGEST_DOMAIN,
+    I18N_GLOSSARY_TERM_FILE_EXTENSION, I18N_GLOSSARY_TERM_HISTORY_DIR_NAME,
+    I18N_GLOSSARY_TERM_MAX_HISTORY_LIMIT, I18N_GLOSSARY_TERM_MAX_LOCALES_PER_TERM,
+    I18N_GLOSSARY_TERM_MAX_PAYLOAD_BYTES, I18N_GLOSSARY_TERM_MAX_QUARANTINE_LIMIT,
+    I18N_GLOSSARY_TERM_MAX_RULES, I18N_GLOSSARY_TERM_MAX_TERMS,
+    I18N_GLOSSARY_TERM_PAYLOAD_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_QUARANTINE_DIR_NAME,
+    I18N_GLOSSARY_TERM_QUARANTINE_SUFFIX, I18N_GLOSSARY_TERM_SCHEMA_VERSION,
+    I18N_GLOSSARY_TERM_STORE_DIR_NAME, I18N_GLOSSARY_TERM_TEMP_SUFFIX,
+    I18nGlossaryComplianceReview, I18nGlossaryComplianceVerdict, I18nGlossaryConsistencyRule,
+    I18nGlossaryDiffKind, I18nGlossaryLockPolicy, I18nGlossaryRuleDiff, I18nGlossaryRuleKind,
+    I18nGlossaryRuleSeverity, I18nGlossaryTermDiff, I18nGlossaryTermEntry,
+    I18nGlossaryTermSnapshot, I18nGlossaryTermSnapshotDiff, I18nGlossaryTermSnapshotSummary,
+    I18nGlossaryTermStoreAuditOptions, I18nGlossaryTermStoreAuditReport,
+    I18nGlossaryTermStoreAuditTransition, I18nGlossaryTermStoreDiffOptions,
+    I18nGlossaryTermStoreDiffReport, I18nGlossaryTermStoreHistoryItem,
+    I18nGlossaryTermStoreInspectOptions, I18nGlossaryTermStoreInspectReport,
+    I18nGlossaryTermStoreIntegrityStatus, I18nGlossaryTermStoreOutputFormat,
+    I18nGlossaryTermStorePruneOptions, I18nGlossaryTermStorePruneReport,
+    I18nGlossaryTermStoreVerifyOptions, I18nGlossaryTermStoreVerifyReport,
+    MAX_I18N_GLOSSARY_TERM_RON_DEPTH, audit_i18n_glossary_term_store_cli,
+    compute_i18n_glossary_term_diff, diff_i18n_glossary_term_store_cli,
+    i18n_glossary_term_history_file_name, i18n_glossary_term_store_usage_text,
+    inspect_i18n_glossary_term_store_cli, parse_i18n_glossary_term_history_sequence,
+    parse_i18n_glossary_term_snapshot_str, prune_i18n_glossary_term_store_cli,
+    save_i18n_glossary_term_snapshot, validate_i18n_glossary_identifier,
+    verify_i18n_glossary_term_store_cli,
 };
 pub use crate::i18n_variant_audit_cli::{
     CustomFallbackChainAssetOutcome, CustomFallbackChainAuditReport,
@@ -601,6 +633,9 @@ pub const EXIT_I18N_FONT_FALLBACK_STORE_FAILED: u8 = 95;
 pub const EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_CORRUPTED: u8 = 96;
 pub const EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_NOT_FOUND: u8 = 97;
 pub const EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_FAILED: u8 = 98;
+pub const EXIT_I18N_GLOSSARY_TERM_STORE_CORRUPTED: u8 = 99;
+pub const EXIT_I18N_GLOSSARY_TERM_STORE_NOT_FOUND: u8 = 100;
+pub const EXIT_I18N_GLOSSARY_TERM_STORE_FAILED: u8 = 101;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1017,6 +1052,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    I18nGlossaryTermStoreCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    I18nGlossaryTermStoreNotFound {
+        code: &'static str,
+        report: String,
+    },
+    I18nGlossaryTermStoreFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1146,6 +1193,9 @@ impl HubError {
             Self::ModDependencyLockPatchStoreFailed { .. } => {
                 EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_FAILED
             }
+            Self::I18nGlossaryTermStoreCorrupted { .. } => EXIT_I18N_GLOSSARY_TERM_STORE_CORRUPTED,
+            Self::I18nGlossaryTermStoreNotFound { .. } => EXIT_I18N_GLOSSARY_TERM_STORE_NOT_FOUND,
+            Self::I18nGlossaryTermStoreFailed { .. } => EXIT_I18N_GLOSSARY_TERM_STORE_FAILED,
         }
     }
 }
@@ -1249,7 +1299,10 @@ impl fmt::Display for HubError {
             | Self::I18nFontFallbackStoreFailed { report, .. }
             | Self::ModDependencyLockPatchStoreCorrupted { report, .. }
             | Self::ModDependencyLockPatchStoreNotFound { report, .. }
-            | Self::ModDependencyLockPatchStoreFailed { report, .. } => {
+            | Self::ModDependencyLockPatchStoreFailed { report, .. }
+            | Self::I18nGlossaryTermStoreCorrupted { report, .. }
+            | Self::I18nGlossaryTermStoreNotFound { report, .. }
+            | Self::I18nGlossaryTermStoreFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1359,6 +1412,9 @@ where
         "i18n-font-fallback-store" => {
             crate::i18n_font_fallback_store_cli::run_i18n_font_fallback_store_subcommand(rest)
         }
+        "i18n-glossary-term-store" => {
+            crate::i18n_glossary_term_store_cli::run_i18n_glossary_term_store_subcommand(rest)
+        }
         "mod-dependency-lock-patch-store" => {
             crate::mod_dependency_lock_patch_store_cli::run_mod_dependency_lock_patch_store_subcommand(rest)
         }
@@ -1439,6 +1495,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-font-fallback-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-coverage-regression] [--min-coverage-bps <u32>] [--fail-on-missing-required] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
