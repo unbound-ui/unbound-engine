@@ -11,6 +11,7 @@ pub mod mod_bridge;
 pub mod mod_hot_reload;
 pub mod mod_profile_runtime_bridge;
 pub mod mod_runtime_bridge;
+pub mod mod_sandbox_attestation_runtime_bridge;
 pub mod mod_sandbox_runtime_bridge;
 pub mod narrative_runtime_bridge;
 pub mod net_bridge;
@@ -185,6 +186,22 @@ pub use mod_runtime_bridge::{
     ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModRuntimeSaveGateReport,
     ModRuntimeStackState, ModSaveGateVerdict,
 };
+pub use mod_sandbox_attestation_runtime_bridge::{
+    ActiveAttestedModRecord, BlockedAttestedModRecord, DEFAULT_MAX_ATTESTATION_AUDIT_EVENTS,
+    DEFAULT_MAX_ATTESTATION_BLOCKED_MODS, MOD_SANDBOX_ATTESTATION_BRIDGE_ADMISSION_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_BRIDGE_PARTICIPANT_NAME,
+    MOD_SANDBOX_ATTESTATION_BRIDGE_PROJECTION_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_BRIDGE_RECONCILE_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_BRIDGE_SCHEMA_VERSION,
+    MOD_SANDBOX_ATTESTATION_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_BRIDGE_STATE_DIGEST_DOMAIN, ModAttestationRuntimeStatus,
+    ModSandboxAttestationAdmissionInput, ModSandboxAttestationAdmissionOutcome,
+    ModSandboxAttestationAuditEvent, ModSandboxAttestationAuditEventKind,
+    ModSandboxAttestationEnforcementMode, ModSandboxAttestationReconcileOutcome,
+    ModSandboxAttestationRuntimeBridge, ModSandboxAttestationRuntimeBridgeError,
+    ModSandboxAttestationRuntimePolicy, ModSandboxAttestationRuntimeProjection,
+    ModSandboxAttestationRuntimeSnapshot, ModSandboxAttestationRuntimeStats,
+};
 pub use mod_sandbox_runtime_bridge::{
     ActiveModQuotaRecord, DEFAULT_MAX_QUARANTINED_MODS, DEFAULT_MAX_SANDBOX_DIAGNOSTICS,
     MOD_SANDBOX_BRIDGE_ADMISSION_DIGEST_DOMAIN, MOD_SANDBOX_BRIDGE_PARTICIPANT_NAME,
@@ -353,6 +370,23 @@ pub mod prelude {
         ModRuntimeReloadDiagnostic, ModRuntimeReloadFault, ModRuntimeReloadOutcome,
         ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModRuntimeSaveGateReport,
         ModRuntimeStackState, ModSaveGateVerdict,
+    };
+    pub use crate::mod_sandbox_attestation_runtime_bridge::{
+        ActiveAttestedModRecord, BlockedAttestedModRecord, DEFAULT_MAX_ATTESTATION_AUDIT_EVENTS,
+        DEFAULT_MAX_ATTESTATION_BLOCKED_MODS,
+        MOD_SANDBOX_ATTESTATION_BRIDGE_ADMISSION_DIGEST_DOMAIN,
+        MOD_SANDBOX_ATTESTATION_BRIDGE_PARTICIPANT_NAME,
+        MOD_SANDBOX_ATTESTATION_BRIDGE_PROJECTION_DIGEST_DOMAIN,
+        MOD_SANDBOX_ATTESTATION_BRIDGE_RECONCILE_DIGEST_DOMAIN,
+        MOD_SANDBOX_ATTESTATION_BRIDGE_SCHEMA_VERSION,
+        MOD_SANDBOX_ATTESTATION_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        MOD_SANDBOX_ATTESTATION_BRIDGE_STATE_DIGEST_DOMAIN, ModAttestationRuntimeStatus,
+        ModSandboxAttestationAdmissionInput, ModSandboxAttestationAdmissionOutcome,
+        ModSandboxAttestationAuditEvent, ModSandboxAttestationAuditEventKind,
+        ModSandboxAttestationEnforcementMode, ModSandboxAttestationReconcileOutcome,
+        ModSandboxAttestationRuntimeBridge, ModSandboxAttestationRuntimeBridgeError,
+        ModSandboxAttestationRuntimePolicy, ModSandboxAttestationRuntimeProjection,
+        ModSandboxAttestationRuntimeSnapshot, ModSandboxAttestationRuntimeStats,
     };
     pub use crate::mod_sandbox_runtime_bridge::{
         ActiveModQuotaRecord, DEFAULT_MAX_QUARANTINED_MODS, DEFAULT_MAX_SANDBOX_DIAGNOSTICS,
