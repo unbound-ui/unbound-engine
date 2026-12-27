@@ -8,6 +8,7 @@ pub mod envelope;
 pub mod error;
 pub mod hot_reload;
 pub mod i18n_delta_patch;
+pub mod i18n_locale_pref_store;
 pub mod i18n_ron_bundle;
 pub mod id;
 pub mod index;
@@ -93,6 +94,27 @@ pub use i18n_delta_patch::{
     to_canonical_loc_rollback_journal_json, to_canonical_loc_rollback_journal_json_into,
     to_canonical_loc_rollback_journal_ron, to_canonical_loc_rollback_journal_ron_into,
     validate_loc_delta_patch_against_base,
+};
+pub use i18n_locale_pref_store::{
+    LOCALE_PREF_DEFAULT_FILE_NAME, LOCALE_PREF_DIGEST_DOMAIN, LOCALE_PREF_FILE_EXTENSION,
+    LOCALE_PREF_JOURNAL_DIGEST_DOMAIN, LOCALE_PREF_JOURNAL_EXTENSION,
+    LOCALE_PREF_JOURNAL_SCHEMA_VERSION, LOCALE_PREF_SCHEMA_VERSION, LocaleFontWeightPreference,
+    LocaleLayoutDirectionPreference, LocalePrefError, LocalePrefExpectedState,
+    LocalePrefFaultInjection, LocalePrefJournalState, LocalePrefRecoveryOutcome,
+    LocalePrefRecoveryReport, LocalePrefRollbackJournal, LocalePrefSaveReport, LocalePrefStore,
+    LocalePreferenceRecord, LocaleTypographyPreferences, MAX_CUSTOM_FALLBACK_LOCALES,
+    MAX_FONT_SCALE_PERCENT, MAX_LETTER_SPACING_MILLI_EM, MAX_LINE_HEIGHT_PERCENT,
+    MIN_FONT_SCALE_PERCENT, MIN_LETTER_SPACING_MILLI_EM, MIN_LINE_HEIGHT_PERCENT,
+    compute_locale_pref_digest, compute_locale_pref_digest_hex, load_locale_pref_file,
+    locale_pref_journal_path_for, parse_locale_pref_journal_json_bytes,
+    parse_locale_pref_journal_json_str, parse_locale_pref_journal_ron_bytes,
+    parse_locale_pref_journal_ron_str, parse_locale_pref_json_bytes, parse_locale_pref_json_str,
+    parse_locale_pref_ron_bytes, parse_locale_pref_ron_str, recover_locale_pref_from_journal,
+    save_locale_pref_atomic, save_locale_pref_atomic_with_fault,
+    to_canonical_locale_pref_journal_json, to_canonical_locale_pref_journal_json_into,
+    to_canonical_locale_pref_journal_ron, to_canonical_locale_pref_journal_ron_into,
+    to_canonical_locale_pref_json, to_canonical_locale_pref_json_into,
+    to_canonical_locale_pref_ron, to_canonical_locale_pref_ron_into,
 };
 pub use i18n_ron_bundle::{
     LOC_RON_DIGEST_DOMAIN, LOC_RON_FILE_EXTENSION, LOC_RON_SCHEMA_VERSION, LocBundleDiffReport,
