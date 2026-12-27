@@ -267,8 +267,8 @@ impl AudioBusSnapshot {
 
 #[derive(Debug, Clone, PartialEq)]
 struct SnapshotTransition {
-    from: BTreeMap<AudioBus, AudioBusBlendedState>,
-    to: BTreeMap<AudioBus, AudioBusSnapshotState>,
+    from: [AudioBusBlendedState; 4],
+    to: [AudioBusSnapshotState; 4],
     elapsed_secs: f32,
     duration_secs: f32,
     target_name: Option<String>,
@@ -376,7 +376,9 @@ impl AudioSnapshotBlender {
         if !self.snapshots.contains_key(name) {
             return false;
         }
-        self.active_snapshots.insert(name.to_owned());
+        if !self.active_snapshots.contains(name) {
+            self.active_snapshots.insert(name.to_owned());
+        }
         self.retune_to_dominant(transition_secs);
         true
     }
@@ -429,13 +431,9 @@ impl AudioSnapshotBlender {
         let shaped = (raw_t * raw_t * (3.0 - 2.0 * raw_t)).clamp(0.0, 1.0);
 
         for bus in AudioBus::ALL {
-            let from = tr.from.get(&bus).copied().unwrap_or_default();
-            let to = tr
-                .to
-                .get(&bus)
-                .copied()
-                .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus))
-                .sanitized();
+            let idx = bus.priority() as usize;
+            let from = tr.from[idx];
+            let to = tr.to[idx].sanitized();
             let blended = if raw_t >= 1.0 {
                 to.to_blended_state()
             } else {
@@ -548,14 +546,9 @@ impl AudioSnapshotBlender {
                     None => hash_u8(&mut h, 0),
                 }
                 for bus in AudioBus::ALL {
-                    hash_blended_state(&mut h, tr.from.get(&bus).copied().unwrap_or_default());
-                    hash_snapshot_state(
-                        &mut h,
-                        tr.to
-                            .get(&bus)
-                            .copied()
-                            .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus)),
-                    );
+                    let idx = bus.priority() as usize;
+                    hash_blended_state(&mut h, tr.from[idx]);
+                    hash_snapshot_state(&mut h, tr.to[idx]);
                 }
             }
             None => hash_u8(&mut h, 0),
@@ -643,14 +636,9 @@ impl AudioSnapshotBlender {
                     None => buf.push(0),
                 }
                 for bus in AudioBus::ALL {
-                    write_blended_state(buf, tr.from.get(&bus).copied().unwrap_or_default());
-                    write_snapshot_state(
-                        buf,
-                        tr.to
-                            .get(&bus)
-                            .copied()
-                            .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus)),
-                    );
+                    let idx = bus.priority() as usize;
+                    write_blended_state(buf, tr.from[idx]);
+                    write_snapshot_state(buf, tr.to[idx]);
                 }
             }
             None => buf.push(0),
@@ -734,11 +722,17 @@ impl AudioSnapshotBlender {
                         });
                     }
                 };
-                let mut from = BTreeMap::new();
-                let mut to = BTreeMap::new();
+                let mut from = [AudioBusBlendedState::default(); 4];
+                let mut to = [
+                    AudioBusSnapshotState::for_bus_default(AudioBus::BgmAmbience),
+                    AudioBusSnapshotState::for_bus_default(AudioBus::WorldSfx),
+                    AudioBusSnapshotState::for_bus_default(AudioBus::PlayerCritical),
+                    AudioBusSnapshotState::for_bus_default(AudioBus::Ui),
+                ];
                 for bus in AudioBus::ALL {
-                    from.insert(bus, read_blended_state(cursor)?);
-                    to.insert(bus, read_snapshot_state(cursor)?.sanitized());
+                    let idx = bus.priority() as usize;
+                    from[idx] = read_blended_state(cursor)?;
+                    to[idx] = read_snapshot_state(cursor)?.sanitized();
                 }
                 let clean_elapsed = if elapsed_secs.is_finite() {
                     elapsed_secs.clamp(0.0, duration_secs)
@@ -783,49 +777,68 @@ impl AudioSnapshotBlender {
 
     fn retune_to_dominant(&mut self, transition_secs: f32) {
         let duration_secs = sanitize_transition_secs(transition_secs);
-        let (target_name, target_buses) = match self.resolve_dominant_snapshot() {
-            Some(snap) => (Some(snap.name.clone()), snap.buses.clone()),
-            None => (None, self.baseline.clone()),
+        let mut target_buses = [
+            AudioBusSnapshotState::for_bus_default(AudioBus::BgmAmbience),
+            AudioBusSnapshotState::for_bus_default(AudioBus::WorldSfx),
+            AudioBusSnapshotState::for_bus_default(AudioBus::PlayerCritical),
+            AudioBusSnapshotState::for_bus_default(AudioBus::Ui),
+        ];
+        let target_name = if let Some(snap) = self.resolve_dominant_snapshot() {
+            for bus in AudioBus::ALL {
+                target_buses[bus.priority() as usize] = snap
+                    .buses
+                    .get(&bus)
+                    .copied()
+                    .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus));
+            }
+            Some(snap.name.as_str())
+        } else {
+            for bus in AudioBus::ALL {
+                target_buses[bus.priority() as usize] = self
+                    .baseline
+                    .get(&bus)
+                    .copied()
+                    .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus));
+            }
+            None
         };
 
-        let same_target = self.dominant_snapshot == target_name
+        let same_target = self.dominant_snapshot.as_deref() == target_name
             && self
                 .transition
                 .as_ref()
-                .is_none_or(|tr| tr.target_name == target_name && tr.to == target_buses);
+                .is_none_or(|tr| tr.target_name.as_deref() == target_name && tr.to == target_buses);
         if same_target && !self.needs_reblend(&target_buses) {
             return;
         }
 
-        self.dominant_snapshot = target_name.clone();
+        let target_name_owned = target_name.map(str::to_owned);
+        self.dominant_snapshot = target_name_owned.clone();
         if duration_secs <= 1e-6 {
             self.transition = None;
             for bus in AudioBus::ALL {
-                let state = target_buses
-                    .get(&bus)
-                    .copied()
-                    .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus));
+                let state = target_buses[bus.priority() as usize];
                 self.current.insert(bus, state.to_blended_state());
             }
         } else {
+            let mut from = [AudioBusBlendedState::default(); 4];
+            for bus in AudioBus::ALL {
+                from[bus.priority() as usize] = self.current_bus_state(bus);
+            }
             self.transition = Some(SnapshotTransition {
-                from: self.current.clone(),
+                from,
                 to: target_buses,
                 elapsed_secs: 0.0,
                 duration_secs,
-                target_name,
+                target_name: target_name_owned,
             });
         }
     }
 
-    fn needs_reblend(&self, target_buses: &BTreeMap<AudioBus, AudioBusSnapshotState>) -> bool {
+    fn needs_reblend(&self, target_buses: &[AudioBusSnapshotState; 4]) -> bool {
         for bus in AudioBus::ALL {
             let cur = self.current_bus_state(bus);
-            let target = target_buses
-                .get(&bus)
-                .copied()
-                .unwrap_or_else(|| AudioBusSnapshotState::for_bus_default(bus))
-                .to_blended_state();
+            let target = target_buses[bus.priority() as usize].to_blended_state();
             if (cur.gain - target.gain).abs() > 1e-5
                 || cur.muted != target.muted
                 || (cur.lowpass_cutoff_hz - target.lowpass_cutoff_hz).abs() > 1e-2

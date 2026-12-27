@@ -377,27 +377,27 @@ pub struct OcclusionEvaluation {
     pub sanitized_input: bool,
 }
 
-#[must_use]
-pub fn trace_occlusion_ray(
+fn trace_occlusion_ray_core(
     source: Vec3,
     listener: Vec3,
     obstacles: &[OcclusionObstacle],
     config: OcclusionSolverConfig,
-) -> (OcclusionEvaluation, Vec<OcclusionRayHit>) {
+    mut hits_out: Option<&mut Vec<OcclusionRayHit>>,
+) -> OcclusionEvaluation {
+    if let Some(hits) = hits_out.as_deref_mut() {
+        hits.clear();
+    }
     let clean_cfg = config.sanitized();
     if !source.is_finite() || !listener.is_finite() {
-        return (
-            OcclusionEvaluation {
-                occlusion: 0.0,
-                transmission_gain: 1.0,
-                lpf_cutoff_hz: clean_cfg.unoccluded_lpf_cutoff_hz,
-                hit_count: 0,
-                grazing_hit_count: 0,
-                total_penetration_meters: 0.0,
-                sanitized_input: true,
-            },
-            Vec::new(),
-        );
+        return OcclusionEvaluation {
+            occlusion: 0.0,
+            transmission_gain: 1.0,
+            lpf_cutoff_hz: clean_cfg.unoccluded_lpf_cutoff_hz,
+            hit_count: 0,
+            grazing_hit_count: 0,
+            total_penetration_meters: 0.0,
+            sanitized_input: true,
+        };
     }
 
     let dx = f64::from(listener.x) - f64::from(source.x);
@@ -405,18 +405,15 @@ pub fn trace_occlusion_ray(
     let dz = f64::from(listener.z) - f64::from(source.z);
     let segment_len = (dx * dx + dy * dy + dz * dz).sqrt();
     if !segment_len.is_finite() || segment_len <= 1e-6 {
-        return (
-            OcclusionEvaluation {
-                occlusion: 0.0,
-                transmission_gain: 1.0,
-                lpf_cutoff_hz: clean_cfg.unoccluded_lpf_cutoff_hz,
-                hit_count: 0,
-                grazing_hit_count: 0,
-                total_penetration_meters: 0.0,
-                sanitized_input: !segment_len.is_finite(),
-            },
-            Vec::new(),
-        );
+        return OcclusionEvaluation {
+            occlusion: 0.0,
+            transmission_gain: 1.0,
+            lpf_cutoff_hz: clean_cfg.unoccluded_lpf_cutoff_hz,
+            hit_count: 0,
+            grazing_hit_count: 0,
+            total_penetration_meters: 0.0,
+            sanitized_input: !segment_len.is_finite(),
+        };
     }
 
     let origin = [
@@ -427,8 +424,8 @@ pub fn trace_occlusion_ray(
     let dir = [dx, dy, dz];
     let eps = f64::from(clean_cfg.edge_epsilon);
 
-    let mut hits = Vec::new();
     let mut transmittance = 1.0_f64;
+    let mut hit_count = 0_usize;
     let mut grazing_hit_count = 0_usize;
     let mut total_penetration = 0.0_f64;
     let mut sanitized_input = false;
@@ -470,32 +467,56 @@ pub fn trace_occlusion_ray(
 
         transmittance *= 1.0 - f64::from(eff_occ);
         total_penetration += penetration;
+        hit_count += 1;
 
-        hits.push(OcclusionRayHit {
-            obstacle_id: clean_obs.obstacle_id,
-            entry_t: entry_t as f32,
-            exit_t: exit_t as f32,
-            penetration_meters: penetration as f32,
-            grazing,
-            effective_occlusion: eff_occ,
-        });
+        if let Some(hits) = hits_out.as_deref_mut() {
+            hits.push(OcclusionRayHit {
+                obstacle_id: clean_obs.obstacle_id,
+                entry_t: entry_t as f32,
+                exit_t: exit_t as f32,
+                penetration_meters: penetration as f32,
+                grazing,
+                effective_occlusion: eff_occ,
+            });
+        }
     }
 
     let occlusion = (1.0 - transmittance).clamp(0.0, 1.0) as f32;
     let transmission_gain = clean_cfg.transmission_gain_for(occlusion);
     let lpf_cutoff_hz = clean_cfg.lpf_cutoff_hz_for(occlusion);
 
-    let eval = OcclusionEvaluation {
+    OcclusionEvaluation {
         occlusion,
         transmission_gain,
         lpf_cutoff_hz,
-        hit_count: hits.len(),
+        hit_count,
         grazing_hit_count,
         total_penetration_meters: total_penetration as f32,
         sanitized_input,
-    };
+    }
+}
 
+#[must_use]
+pub fn trace_occlusion_ray(
+    source: Vec3,
+    listener: Vec3,
+    obstacles: &[OcclusionObstacle],
+    config: OcclusionSolverConfig,
+) -> (OcclusionEvaluation, Vec<OcclusionRayHit>) {
+    let mut hits = Vec::new();
+    let eval = trace_occlusion_ray_core(source, listener, obstacles, config, Some(&mut hits));
     (eval, hits)
+}
+
+#[must_use]
+pub fn trace_occlusion_ray_into(
+    source: Vec3,
+    listener: Vec3,
+    obstacles: &[OcclusionObstacle],
+    config: OcclusionSolverConfig,
+    hits_out: &mut Vec<OcclusionRayHit>,
+) -> OcclusionEvaluation {
+    trace_occlusion_ray_core(source, listener, obstacles, config, Some(hits_out))
 }
 
 #[must_use]
@@ -505,7 +526,7 @@ pub fn evaluate_occlusion_ray(
     obstacles: &[OcclusionObstacle],
     config: OcclusionSolverConfig,
 ) -> OcclusionEvaluation {
-    trace_occlusion_ray(source, listener, obstacles, config).0
+    trace_occlusion_ray_core(source, listener, obstacles, config, None)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

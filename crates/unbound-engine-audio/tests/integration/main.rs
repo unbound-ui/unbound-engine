@@ -1,6 +1,7 @@
 mod e3_spatial_mixer_presets;
 mod e4_timemachine_concurrency_doppler;
 mod perf05_zero_alloc;
+mod perf_zero_alloc_and_determinism;
 mod w5_dsp_and_snapshots;
 mod w5_reverb_and_occlusion;
 mod w5_spatial_doppler_groups;
@@ -27,6 +28,24 @@ unsafe impl GlobalAlloc for ThreadCountingAllocator {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { SystemAlloc.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+            }
+        });
+        unsafe { SystemAlloc.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+            }
+        });
+        unsafe { SystemAlloc.realloc(ptr, layout, new_size) }
     }
 }
 

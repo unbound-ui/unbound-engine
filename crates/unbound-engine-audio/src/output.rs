@@ -99,9 +99,11 @@ impl ActiveVoice {
 pub struct AudioMixEngine {
     device_sample_rate_hz: u32,
     max_concurrent_voices: usize,
+    max_recycled_buffers: usize,
     next_sequence_id: u64,
     active_voices: Vec<ActiveVoice>,
     fading_voices: Vec<ActiveVoice>,
+    recycled_buffers: Vec<Vec<f32>>,
     dynamics: MasterDynamicsProcessor,
     soft_limiter: SoftLimiter,
     master_lowpass: Option<OnePoleLowPass>,
@@ -131,15 +133,18 @@ impl AudioMixEngine {
         let sr = device_sample_rate_hz.max(8_000);
         let max_voices = max_concurrent_voices.max(1);
         let max_fading = max_voices.saturating_mul(2).max(MAX_FADING_VOICES);
+        let max_recycled = max_voices.saturating_add(max_fading);
         let dynamics_proc = MasterDynamicsProcessor::new(sr, dynamics);
         let ceiling = dynamics_proc.ceiling_linear();
         let soft_limiter = SoftLimiter::new(ceiling * 0.85, ceiling);
         Self {
             device_sample_rate_hz: sr,
             max_concurrent_voices: max_voices,
+            max_recycled_buffers: max_recycled,
             next_sequence_id: 0,
             active_voices: Vec::with_capacity(max_voices),
             fading_voices: Vec::with_capacity(max_fading),
+            recycled_buffers: Vec::with_capacity(max_recycled),
             dynamics: dynamics_proc,
             soft_limiter,
             master_lowpass: None,
@@ -255,14 +260,81 @@ impl AudioMixEngine {
         self.sanitized_samples
     }
 
+    fn take_recycled_buffer(&mut self, samples: &[f32]) -> Vec<f32> {
+        let mut buf = if let Some(idx) = self
+            .recycled_buffers
+            .iter()
+            .position(|b| b.capacity() >= samples.len())
+        {
+            self.recycled_buffers.swap_remove(idx)
+        } else if let Some(reused) = self.recycled_buffers.pop() {
+            reused
+        } else {
+            Vec::with_capacity(samples.len())
+        };
+        buf.clear();
+        buf.extend_from_slice(samples);
+        buf
+    }
+
+    fn recycle_buffer(&mut self, mut buf: Vec<f32>) {
+        if self.recycled_buffers.len() < self.max_recycled_buffers && buf.capacity() > 0 {
+            buf.clear();
+            self.recycled_buffers.push(buf);
+        }
+    }
+
     pub fn push_pcm(&mut self, samples: Vec<f32>, source_sample_rate_hz: u32, priority: u8) {
         self.push_pcm_with_fade(samples, source_sample_rate_hz, priority, STEAL_FADE_OUT_MS);
+    }
+
+    pub fn push_pcm_slice(&mut self, samples: &[f32], source_sample_rate_hz: u32, priority: u8) {
+        if samples.is_empty() {
+            return;
+        }
+        let buf = self.take_recycled_buffer(samples);
+        self.push_pcm_with_fade(buf, source_sample_rate_hz, priority, STEAL_FADE_OUT_MS);
     }
 
     pub fn push_pcm_on_bus(
         &mut self,
         bus: AudioBus,
         mut samples: Vec<f32>,
+        source_sample_rate_hz: u32,
+        gain: f32,
+    ) {
+        if !gain.is_finite() || gain <= 0.0 {
+            self.sanitized_inputs = self.sanitized_inputs.saturating_add(1);
+            self.recycle_buffer(samples);
+            return;
+        }
+        if samples.is_empty() {
+            self.recycle_buffer(samples);
+            return;
+        }
+        let policy = bus.default_policy();
+        let scale = (policy.volume * gain.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        if scale <= 0.0 {
+            self.recycle_buffer(samples);
+            return;
+        }
+        if (scale - 1.0).abs() > 1e-6 {
+            for sample in &mut samples {
+                *sample *= scale;
+            }
+        }
+        self.push_pcm_with_fade(
+            samples,
+            source_sample_rate_hz,
+            bus.priority(),
+            policy.fade_out_ms as f32,
+        );
+    }
+
+    pub fn push_pcm_slice_on_bus(
+        &mut self,
+        bus: AudioBus,
+        samples: &[f32],
         source_sample_rate_hz: u32,
         gain: f32,
     ) {
@@ -278,13 +350,14 @@ impl AudioMixEngine {
         if scale <= 0.0 {
             return;
         }
+        let mut buf = self.take_recycled_buffer(samples);
         if (scale - 1.0).abs() > 1e-6 {
-            for sample in &mut samples {
+            for sample in &mut buf {
                 *sample *= scale;
             }
         }
         self.push_pcm_with_fade(
-            samples,
+            buf,
             source_sample_rate_hz,
             bus.priority(),
             policy.fade_out_ms as f32,
@@ -378,17 +451,36 @@ impl AudioMixEngine {
                     })
                     .map(|(idx, _)| idx);
                 if let Some(evict_idx) = oldest_fading {
-                    self.fading_voices.remove(evict_idx);
+                    let evicted = self.fading_voices.remove(evict_idx);
+                    self.recycle_buffer(evicted.samples);
                 }
             }
             self.fading_voices.push(stolen);
             self.stolen_voices = self.stolen_voices.saturating_add(1);
+        } else {
+            self.recycle_buffer(new_voice.samples);
         }
     }
 
     pub fn stop_all(&mut self) {
-        self.active_voices.clear();
-        self.fading_voices.clear();
+        for voice in self.active_voices.drain(..) {
+            if self.recycled_buffers.len() < self.max_recycled_buffers
+                && voice.samples.capacity() > 0
+            {
+                let mut buf = voice.samples;
+                buf.clear();
+                self.recycled_buffers.push(buf);
+            }
+        }
+        for voice in self.fading_voices.drain(..) {
+            if self.recycled_buffers.len() < self.max_recycled_buffers
+                && voice.samples.capacity() > 0
+            {
+                let mut buf = voice.samples;
+                buf.clear();
+                self.recycled_buffers.push(buf);
+            }
+        }
         self.next_sequence_id = 0;
         self.dynamics.reset();
         if let Some(lpf) = &mut self.master_lowpass {
@@ -436,9 +528,41 @@ impl AudioMixEngine {
         }
         chunks.into_remainder().fill(0.0);
 
-        self.active_voices.retain(|voice| !voice.is_finished());
-        self.fading_voices.retain(|voice| !voice.is_finished());
+        recycle_finished_voices(
+            &mut self.active_voices,
+            &mut self.recycled_buffers,
+            self.max_recycled_buffers,
+        );
+        recycle_finished_voices(
+            &mut self.fading_voices,
+            &mut self.recycled_buffers,
+            self.max_recycled_buffers,
+        );
     }
+}
+
+fn recycle_finished_voices(
+    voices: &mut Vec<ActiveVoice>,
+    recycled_buffers: &mut Vec<Vec<f32>>,
+    max_recycled: usize,
+) {
+    let mut write_idx = 0;
+    let len = voices.len();
+    for read_idx in 0..len {
+        if voices[read_idx].is_finished() {
+            let mut buf = std::mem::take(&mut voices[read_idx].samples);
+            if recycled_buffers.len() < max_recycled && buf.capacity() > 0 {
+                buf.clear();
+                recycled_buffers.push(buf);
+            }
+        } else {
+            if write_idx != read_idx {
+                voices.swap(write_idx, read_idx);
+            }
+            write_idx += 1;
+        }
+    }
+    voices.truncate(write_idx);
 }
 
 pub struct AudioOutputHandle {
