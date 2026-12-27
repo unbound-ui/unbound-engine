@@ -22,6 +22,7 @@ mod e5_mod_manifest_lockfile;
 mod e5_mod_overlay_diff;
 mod e5_mod_resolver;
 mod e5_mod_sandbox_attestation;
+mod e5_mod_sandbox_attestation_delta_patch;
 mod e5_mod_sandbox_quota;
 mod e5_mod_sandbox_quota_delta_patch;
 mod e5_narrative_media_bundle;

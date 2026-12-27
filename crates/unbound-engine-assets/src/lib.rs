@@ -27,6 +27,7 @@ pub mod mod_manifest_lockfile;
 pub mod mod_overlay_diff;
 pub mod mod_resolver;
 pub mod mod_sandbox_attestation;
+pub mod mod_sandbox_attestation_delta_patch;
 pub mod mod_sandbox_quota;
 pub mod mod_sandbox_quota_delta_patch;
 pub mod mod_stack;
@@ -339,6 +340,35 @@ pub use mod_sandbox_attestation::{
     compute_audit_package_digest_blake3, compute_audit_package_digest_blake3_into,
     issue_mod_sandbox_attestation, issue_mod_sandbox_attestation_for_bundle,
     issue_mod_sandbox_attestation_for_delta_plan, verify_mod_sandbox_attestation,
+};
+pub use mod_sandbox_attestation_delta_patch::{
+    MAX_MOD_SANDBOX_ATTESTATION_DELTA_BYTES, MAX_MOD_SANDBOX_TRUST_CHAIN_DEPTH,
+    MOD_SANDBOX_ATTESTATION_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_SCHEMA_VERSION,
+    MOD_SANDBOX_ATTESTATION_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    MOD_SANDBOX_TRUST_BASELINE_DIGEST_DOMAIN, ModSandboxAttestationDeltaApplyOutcome,
+    ModSandboxAttestationDeltaDiagnostic, ModSandboxAttestationDeltaDiagnosticCode,
+    ModSandboxAttestationDeltaDiagnosticReport, ModSandboxAttestationDeltaDiagnosticSeverity,
+    ModSandboxAttestationDeltaDiagnosticSummary, ModSandboxAttestationDeltaError,
+    ModSandboxAttestationDeltaOpKind, ModSandboxAttestationDeltaPatch,
+    ModSandboxAttestationDeltaPreflightOptions, ModSandboxAttestationDeltaRollbackPlan,
+    ModSandboxAttestationDeltaStats, ModSandboxAttestationDeltaVerificationReport,
+    ModSandboxAttestationRecord, ModSandboxAttestationRecordDelta, ModSandboxRevocationDelta,
+    ModSandboxRevocationEntry, ModSandboxRevocationKey, ModSandboxRevocationSeverity,
+    ModSandboxRevocationTargetKind, ModSandboxSignaturePolicy, ModSandboxTrustAnchor,
+    ModSandboxTrustAnchorDelta, ModSandboxTrustBaselineSnapshot,
+    ModSandboxTrustBaselineSnapshotBuilder, ModSandboxTrustTier,
+    apply_mod_sandbox_attestation_delta, apply_mod_sandbox_attestation_delta_cloned,
+    apply_mod_sandbox_attestation_delta_cloned_with_options,
+    apply_mod_sandbox_attestation_delta_rollback,
+    apply_mod_sandbox_attestation_delta_rollback_cloned,
+    apply_mod_sandbox_attestation_delta_with_options, diagnose_mod_sandbox_attestation_delta,
+    diagnose_mod_sandbox_attestation_delta_with_options, plan_mod_sandbox_attestation_delta,
+    validate_baseline_identifier, verify_mod_sandbox_attestation_delta,
+    verify_mod_sandbox_attestation_delta_with_options,
 };
 pub use mod_sandbox_quota::{
     MAX_MOD_SANDBOX_QUOTA_BYTES, MOD_SANDBOX_AUDIT_REPORT_DIGEST_DOMAIN,
