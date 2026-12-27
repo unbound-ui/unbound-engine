@@ -3,6 +3,7 @@ pub mod diff;
 pub mod error;
 pub mod flamegraph_export;
 pub mod graph_schema;
+pub mod i18n_asset_variant_panel;
 pub mod i18n_font_locale_panel;
 pub mod i18n_qa_panel;
 pub mod live_ctl;
@@ -76,6 +77,15 @@ pub use graph_schema::{
     W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, W_BP_CASCADE_BUDGET_EXCEEDED,
     sanitize_signed_f32, sort_diagnostics_deterministically, validate_anim_graph_ron,
     validate_event_blueprint_ron,
+};
+pub use i18n_asset_variant_panel::{
+    I18N_ASSET_VARIANT_PANEL_DIGEST_DOMAIN, I18N_ASSET_VARIANT_PANEL_SCHEMA_VERSION,
+    I18nAssetVariantAlert, I18nAssetVariantAlertKind, I18nAssetVariantFilter,
+    I18nAssetVariantHealthStatus, I18nAssetVariantLocaleSummary,
+    I18nAssetVariantOverrideLayerEntry, I18nAssetVariantPanel, I18nAssetVariantPanelInput,
+    I18nAssetVariantPanelSnapshot, I18nAssetVariantResolutionStatus, I18nAssetVariantRow,
+    I18nAssetVariantSeverity, I18nAssetVariantSortOrder, I18nAssetVariantSummary,
+    classify_audit_finding_severity, classify_variant_alert_severity,
 };
 pub use i18n_font_locale_panel::{
     DEFAULT_TEXT_EXPANSION_BUDGET_PERMILLE, FontFallbackHitEntry,
