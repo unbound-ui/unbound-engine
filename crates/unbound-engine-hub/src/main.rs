@@ -49,6 +49,7 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ScaffoldFailed { report, .. }
         | HubError::ReplayFailed { report, .. }
         | HubError::ReplayDiverged { report, .. }
+        | HubError::ReplayModMismatch { report, .. }
         | HubError::BundleFailed { report, .. }
         | HubError::BundleChanged { report, .. }
         | HubError::StressDeterminismFailed { report, .. }
