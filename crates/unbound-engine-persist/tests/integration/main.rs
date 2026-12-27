@@ -12,6 +12,7 @@ mod i18n_variant_store;
 mod mod_lockfile_store;
 mod mod_migration_audit;
 mod mod_quarantine_store;
+mod mod_sandbox_audit_store;
 mod mod_save_policy;
 mod mod_stack_fingerprint;
 mod perf_07_zero_alloc_determinism;

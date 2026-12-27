@@ -18,6 +18,7 @@ pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
 pub mod mod_profile_store;
 pub mod mod_quarantine_store;
+pub mod mod_sandbox_audit_store;
 pub mod mod_save_policy;
 pub mod narrative_checkpoint_store;
 pub mod prefab_guard;
@@ -224,6 +225,31 @@ pub use mod_quarantine_store::{
     ModQuarantinePrunePolicy, ModQuarantinePruneReport, ModQuarantineRecoveryJournal,
     ModQuarantineRecoveryOutcome, ModQuarantineRecoveryReport, ModQuarantineStore,
     ModQuarantineTxReport, derive_quarantine_entry_id,
+};
+pub use mod_sandbox_audit_store::{
+    MOD_SANDBOX_AUDIT_ACTIVE_FILE_NAME, MOD_SANDBOX_AUDIT_BACKUP_SUFFIX,
+    MOD_SANDBOX_AUDIT_BPS_SCALE, MOD_SANDBOX_AUDIT_DEFAULT_MAX_HISTORY,
+    MOD_SANDBOX_AUDIT_DEFAULT_MAX_QUARANTINE, MOD_SANDBOX_AUDIT_DIFF_DIGEST_DOMAIN,
+    MOD_SANDBOX_AUDIT_FILE_EXTENSION, MOD_SANDBOX_AUDIT_HISTORY_DIR_NAME,
+    MOD_SANDBOX_AUDIT_LEDGER_DIGEST_DOMAIN, MOD_SANDBOX_AUDIT_MAX_ENTRIES,
+    MOD_SANDBOX_AUDIT_MAX_HISTORY_LIMIT, MOD_SANDBOX_AUDIT_MAX_PAYLOAD_BYTES,
+    MOD_SANDBOX_AUDIT_MAX_QUARANTINE_LIMIT, MOD_SANDBOX_AUDIT_POLICY_DIGEST_DOMAIN,
+    MOD_SANDBOX_AUDIT_QUARANTINE_DIR_NAME, MOD_SANDBOX_AUDIT_QUARANTINE_SUFFIX,
+    MOD_SANDBOX_AUDIT_SCHEMA_VERSION, MOD_SANDBOX_AUDIT_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_SANDBOX_AUDIT_STORE_DIR_NAME, MOD_SANDBOX_AUDIT_TEMP_SUFFIX, ModSandboxAggregateQuotaDelta,
+    ModSandboxAggregateQuotaMetrics, ModSandboxAuditDiff, ModSandboxAuditDiffKind,
+    ModSandboxAuditEntryDiff, ModSandboxAuditFaultInjection, ModSandboxAuditLedgerEntry,
+    ModSandboxAuditQuarantineRecord, ModSandboxAuditRecoveryReport, ModSandboxAuditRecoverySource,
+    ModSandboxAuditRollbackReport, ModSandboxAuditSafeLoadOutcome, ModSandboxAuditSaveReport,
+    ModSandboxAuditSnapshot, ModSandboxAuditSnapshotSummary, ModSandboxAuditStore,
+    ModSandboxAuditStoreConfig, ModSandboxAuditStoreError, ModSandboxPackageKind,
+    ModSandboxPolicyDiff, ModSandboxPolicyPreset, ModSandboxPolicyRecord, ModSandboxQuotaMetrics,
+    ModSandboxStringSetDiff, ModSandboxUtilizationDelta, ModSandboxVerdict,
+    diff_mod_sandbox_audit_snapshots, parse_mod_sandbox_audit_snapshot_json_bytes,
+    parse_mod_sandbox_audit_snapshot_json_str, parse_mod_sandbox_audit_snapshot_ron_bytes,
+    parse_mod_sandbox_audit_snapshot_ron_str, to_canonical_mod_sandbox_audit_snapshot_json,
+    to_canonical_mod_sandbox_audit_snapshot_json_into, to_canonical_mod_sandbox_audit_snapshot_ron,
+    to_canonical_mod_sandbox_audit_snapshot_ron_into,
 };
 pub use mod_save_policy::{
     BatchModSavePolicyReport, MOD_SAVE_POLICY_SCHEMA_VERSION, ModHazardKind, ModQuarantineManifest,
