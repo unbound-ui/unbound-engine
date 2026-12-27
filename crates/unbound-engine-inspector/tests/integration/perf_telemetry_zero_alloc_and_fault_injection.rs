@@ -795,9 +795,21 @@ fn fault_injection_out_of_bounds_indices_corrupt_payloads_and_sequential_determi
 
     // 3. Corrupt binary timeline & out-of-range tick reconstruction.
     let err = CompressedTimeline::from_bytes(&[]).expect_err("empty bytes must fail");
-    assert!(matches!(err, InspectorError::Serialization { .. }));
+    assert!(matches!(
+        err,
+        InspectorError::TimelineCodec {
+            kind: "truncated_input",
+            ..
+        }
+    ));
     let err = CompressedTimeline::from_bytes(&[0_u8; 48]).expect_err("bad magic must fail");
-    assert!(matches!(err, InspectorError::Serialization { .. }));
+    assert!(matches!(
+        err,
+        InspectorError::TimelineCodec {
+            kind: "corrupt_payload",
+            ..
+        }
+    ));
 
     // 4. Sequential sampling snapshot determinism across two independent runs.
     let run_sequential_capture = || -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, String) {
