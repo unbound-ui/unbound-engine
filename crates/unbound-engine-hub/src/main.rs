@@ -106,6 +106,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModLockfileViolation { report, .. }
         | HubError::ModLockfileProfileDrift { report, .. }
         | HubError::ModLockfileFailed { report, .. }
+        | HubError::I18nVariantAuditConflict { report, .. }
+        | HubError::I18nVariantAuditCoverage { report, .. }
+        | HubError::I18nVariantAuditFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
