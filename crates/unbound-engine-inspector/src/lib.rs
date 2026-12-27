@@ -3,6 +3,7 @@ pub mod diff;
 pub mod error;
 pub mod flamegraph_export;
 pub mod graph_schema;
+pub mod i18n_font_locale_panel;
 pub mod i18n_qa_panel;
 pub mod live_ctl;
 pub mod mod_conflict_panel;
@@ -74,6 +75,15 @@ pub use graph_schema::{
     W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, W_BP_CASCADE_BUDGET_EXCEEDED,
     sanitize_signed_f32, sort_diagnostics_deterministically, validate_anim_graph_ron,
     validate_event_blueprint_ron,
+};
+pub use i18n_font_locale_panel::{
+    DEFAULT_TEXT_EXPANSION_BUDGET_PERMILLE, FontFallbackHitEntry,
+    I18N_FONT_LOCALE_PANEL_DIGEST_DOMAIN, I18N_FONT_LOCALE_PANEL_SCHEMA_VERSION,
+    I18nFontLocaleAction, I18nFontLocaleAlert, I18nFontLocaleAlertSeverity, I18nFontLocaleFilter,
+    I18nFontLocalePanel, I18nFontLocaleSnapshot, I18nFontLocaleSortOrder, I18nFontLocaleSummary,
+    I18nMissingGlyphReason, I18nScriptGroup, LocaleCandidateEntry, LocaleCandidateStatus,
+    LocalePackCatalogInput, LocaleTextDirection, MAX_PSEUDO_EXPANSION_PERMILLE,
+    PseudoPreviewConfig, PseudoPreviewMode, TextExpansionWarning,
 };
 pub use i18n_qa_panel::{
     I18N_QA_PANEL_DIGEST_DOMAIN, I18N_QA_PANEL_SCHEMA_VERSION, I18nHotReloadRecord,

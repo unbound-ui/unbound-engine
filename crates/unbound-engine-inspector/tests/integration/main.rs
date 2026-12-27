@@ -1,6 +1,7 @@
 mod anim_graph_and_event_bp;
 #[cfg(feature = "editor")]
 mod editor_pie_passthrough;
+mod i18n_font_locale_panel;
 mod i18n_qa_panel;
 mod live_ctl;
 mod mod_conflict_panel;
