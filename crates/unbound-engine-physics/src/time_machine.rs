@@ -208,8 +208,14 @@ impl PhysicsTimeMachineRuntime {
     }
 
     pub fn step(&mut self, dt: f32) -> StepEvents {
+        let mut events = StepEvents::default();
+        self.step_into(dt, &mut events);
+        events
+    }
+
+    pub fn step_into(&mut self, dt: f32, out: &mut StepEvents) {
         self.joints.solve(&mut self.world, dt);
-        self.world.step(dt)
+        self.world.step_into(dt, out);
     }
 
     pub fn to_snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsError> {

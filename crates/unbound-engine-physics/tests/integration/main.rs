@@ -1,4 +1,5 @@
 mod e3_gameplay_kit;
+mod hardening_determinism;
 mod perf_zero_alloc;
 mod spatial_kcc_stress;
 mod w5_ccd_batch_queries;
