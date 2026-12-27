@@ -861,7 +861,9 @@ fn long_headless_multi_subsystem_soak_600_ticks_bit_exact_determinism() {
         .last()
         .expect("at least one soak checkpoint")
         .layered_hash;
-    let replay_file = recorder.finish_layered(TOTAL_TICKS, final_layered);
+    let replay_file = recorder
+        .finish_layered(TOTAL_TICKS, final_layered)
+        .expect("finish layered soak replay");
 
     let run_b = execute_long_headless_soak(SEED, TOTAL_TICKS, None, None);
 
