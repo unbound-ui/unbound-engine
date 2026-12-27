@@ -5,6 +5,7 @@ pub mod debug_viz;
 pub mod event_blueprint;
 pub mod game_host;
 pub mod i18n_bridge;
+pub mod i18n_font_fallback_runtime_bridge;
 pub mod i18n_hot_reload_bridge;
 pub mod i18n_variant_runtime_bridge;
 pub mod mod_bridge;
@@ -131,6 +132,21 @@ pub use i18n_bridge::{
     I18N_BRIDGE_SNAPSHOT_VERSION, I18N_BRIDGE_STATE_DIGEST_DOMAIN, I18N_BRIDGE_SWITCH_EVENT_DOMAIN,
     I18nBridgeError, I18nCsvReloadBatch, I18nCsvReloadRequest, I18nHotReloadAuditEvent,
     I18nRuntimeBridge, I18nRuntimeCheckpoint, I18nSafepointPhase, LocaleSwitchEvent,
+};
+pub use i18n_font_fallback_runtime_bridge::{
+    DEFAULT_MAX_FONT_FALLBACK_DIAGNOSTICS_LEN, DEFAULT_MAX_FONT_FALLBACK_HISTORY_LEN,
+    GlyphCoveragePolicy, I18N_FONT_FALLBACK_BRIDGE_PARTICIPANT_NAME,
+    I18N_FONT_FALLBACK_BRIDGE_REPORT_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_BRIDGE_RESOLUTION_DIGEST_DOMAIN, I18N_FONT_FALLBACK_BRIDGE_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_BRIDGE_STATE_DIGEST_DOMAIN, I18nFontChainDiff, I18nFontChainDiffStatus,
+    I18nFontChainResolution, I18nFontFallbackChangeKind, I18nFontFallbackChangeReport,
+    I18nFontFallbackDiagnosticEntry, I18nFontFallbackDiagnosticKind,
+    I18nFontFallbackDiagnosticSeverity, I18nFontFallbackHistoryEntry,
+    I18nFontFallbackRegistryPatch, I18nFontFallbackRuntimeBridge,
+    I18nFontFallbackRuntimeBridgeError, I18nFontFallbackRuntimePolicy,
+    I18nFontFallbackRuntimeSnapshot, I18nFontFallbackRuntimeStats, I18nFontRuntimeOverride,
+    I18nGlyphResolutionOutcome,
 };
 pub use i18n_hot_reload_bridge::{
     I18N_HOT_RELOAD_BRIDGE_SCHEMA_VERSION, I18N_HOT_RELOAD_DIAGNOSTIC_SNAPSHOT_DOMAIN,
@@ -316,6 +332,21 @@ pub mod prelude {
         I18N_BRIDGE_SWITCH_EVENT_DOMAIN, I18nBridgeError, I18nCsvReloadBatch, I18nCsvReloadRequest,
         I18nHotReloadAuditEvent, I18nRuntimeBridge, I18nRuntimeCheckpoint, I18nSafepointPhase,
         LocaleSwitchEvent,
+    };
+    pub use crate::i18n_font_fallback_runtime_bridge::{
+        DEFAULT_MAX_FONT_FALLBACK_DIAGNOSTICS_LEN, DEFAULT_MAX_FONT_FALLBACK_HISTORY_LEN,
+        GlyphCoveragePolicy, I18N_FONT_FALLBACK_BRIDGE_PARTICIPANT_NAME,
+        I18N_FONT_FALLBACK_BRIDGE_REPORT_DIGEST_DOMAIN,
+        I18N_FONT_FALLBACK_BRIDGE_RESOLUTION_DIGEST_DOMAIN,
+        I18N_FONT_FALLBACK_BRIDGE_SCHEMA_VERSION, I18N_FONT_FALLBACK_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        I18N_FONT_FALLBACK_BRIDGE_STATE_DIGEST_DOMAIN, I18nFontChainDiff, I18nFontChainDiffStatus,
+        I18nFontChainResolution, I18nFontFallbackChangeKind, I18nFontFallbackChangeReport,
+        I18nFontFallbackDiagnosticEntry, I18nFontFallbackDiagnosticKind,
+        I18nFontFallbackDiagnosticSeverity, I18nFontFallbackHistoryEntry,
+        I18nFontFallbackRegistryPatch, I18nFontFallbackRuntimeBridge,
+        I18nFontFallbackRuntimeBridgeError, I18nFontFallbackRuntimePolicy,
+        I18nFontFallbackRuntimeSnapshot, I18nFontFallbackRuntimeStats, I18nFontRuntimeOverride,
+        I18nGlyphResolutionOutcome,
     };
     pub use crate::i18n_hot_reload_bridge::{
         I18N_HOT_RELOAD_BRIDGE_SCHEMA_VERSION, I18N_HOT_RELOAD_DIAGNOSTIC_SNAPSHOT_DOMAIN,
