@@ -257,26 +257,39 @@ impl CompiledAnimGraph {
         self.state_machines.get(machine_id as usize)
     }
 
+    pub(crate) fn resolve_bone_mask_weights_into(
+        &self,
+        mask_id: CompiledMaskId,
+        skeleton: &Skeleton,
+        out: &mut Vec<f32>,
+    ) {
+        let joint_count = skeleton.joint_count();
+        out.clear();
+        let Some((_, mask_def)) = self.mask_defs.get(mask_id as usize) else {
+            out.resize(joint_count, 1.0);
+            return;
+        };
+        let default_w = sanitize_unit_weight(mask_def.default_weight);
+        out.resize(joint_count, default_w);
+        for bone in &mask_def.include_bones {
+            if let Some(idx) = skeleton.joint_index(bone) {
+                out[idx] = 1.0;
+            }
+        }
+        for bone in &mask_def.exclude_bones {
+            if let Some(idx) = skeleton.joint_index(bone) {
+                out[idx] = 0.0;
+            }
+        }
+    }
+
     pub(crate) fn resolve_bone_mask(
         &self,
         mask_id: CompiledMaskId,
         skeleton: &Skeleton,
     ) -> BoneMask {
-        let Some((_, mask_def)) = self.mask_defs.get(mask_id as usize) else {
-            return BoneMask::all(skeleton.joint_count());
-        };
-        let default_w = sanitize_unit_weight(mask_def.default_weight);
-        let mut weights = vec![default_w; skeleton.joint_count()];
-        for bone in &mask_def.include_bones {
-            if let Some(idx) = skeleton.joint_index(bone) {
-                weights[idx] = 1.0;
-            }
-        }
-        for bone in &mask_def.exclude_bones {
-            if let Some(idx) = skeleton.joint_index(bone) {
-                weights[idx] = 0.0;
-            }
-        }
+        let mut weights = Vec::with_capacity(skeleton.joint_count());
+        self.resolve_bone_mask_weights_into(mask_id, skeleton, &mut weights);
         BoneMask::from_weights(weights)
     }
 
@@ -1525,26 +1538,35 @@ pub(crate) fn resolve_weight(
     sanitize_unit_weight(weight_literal)
 }
 
+pub(crate) fn blend_pose_pair_into(
+    from: &[JointTransform],
+    to: &[JointTransform],
+    alpha: f32,
+    out: &mut Vec<JointTransform>,
+) {
+    let w = sanitize_unit_weight(alpha);
+    out.clear();
+    for (i, a) in from.iter().enumerate() {
+        if let Some(&b) = to.get(i) {
+            out.push(a.blend(b, w));
+        } else {
+            out.push(a.sanitized());
+        }
+    }
+}
+
 pub(crate) fn blend_pose_pair(
     from: &[JointTransform],
     to: &[JointTransform],
     alpha: f32,
 ) -> Vec<JointTransform> {
-    let w = sanitize_unit_weight(alpha);
-    from.iter()
-        .enumerate()
-        .map(|(i, a)| {
-            if let Some(&b) = to.get(i) {
-                a.blend(b, w)
-            } else {
-                a.sanitized()
-            }
-        })
-        .collect()
+    let mut out = Vec::with_capacity(from.len());
+    blend_pose_pair_into(from, to, alpha, &mut out);
+    out
 }
 
 #[expect(clippy::too_many_arguments)]
-pub(crate) fn apply_two_bone_ik_to_local_pose(
+pub(crate) fn apply_two_bone_ik_to_local_pose_with_scratch(
     skeleton: &Skeleton,
     local_poses: &mut [JointTransform],
     root_bone: &str,
@@ -1554,6 +1576,7 @@ pub(crate) fn apply_two_bone_ik_to_local_pose(
     pole_target: Vec3,
     max_extension_margin: f32,
     weight: f32,
+    model_matrices: &mut Vec<Mat4>,
 ) {
     let (Some(root_idx), Some(mid_idx), Some(tip_idx)) = (
         skeleton.joint_index(root_bone),
@@ -1564,7 +1587,8 @@ pub(crate) fn apply_two_bone_ik_to_local_pose(
     };
 
     let joint_count = skeleton.joint_count();
-    let mut model_matrices = vec![Mat4::IDENTITY; joint_count];
+    model_matrices.clear();
+    model_matrices.resize(joint_count, Mat4::IDENTITY);
     for &idx in skeleton.eval_order() {
         let local_mat = local_poses
             .get(idx)
@@ -1604,13 +1628,43 @@ pub(crate) fn apply_two_bone_ik_to_local_pose(
     }
 }
 
-pub(crate) fn eval_compiled_condition(
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn apply_two_bone_ik_to_local_pose(
+    skeleton: &Skeleton,
+    local_poses: &mut [JointTransform],
+    root_bone: &str,
+    mid_bone: &str,
+    tip_bone: &str,
+    target_pos: Vec3,
+    pole_target: Vec3,
+    max_extension_margin: f32,
+    weight: f32,
+) {
+    let mut model_matrices = Vec::with_capacity(skeleton.joint_count());
+    apply_two_bone_ik_to_local_pose_with_scratch(
+        skeleton,
+        local_poses,
+        root_bone,
+        mid_bone,
+        tip_bone,
+        target_pos,
+        pole_target,
+        max_extension_margin,
+        weight,
+        &mut model_matrices,
+    );
+}
+
+pub(crate) fn eval_compiled_condition_with_lookup<F>(
     expr: &CompiledConditionExpr,
     params: &[AnimParamLiteral],
     normalized_time: f32,
-    active_notifies: &BTreeSet<String>,
+    is_notify_active: &F,
     used_triggers: &mut Vec<CompiledParamId>,
-) -> bool {
+) -> bool
+where
+    F: Fn(&str) -> bool,
+{
     match expr {
         CompiledConditionExpr::Always => true,
         CompiledConditionExpr::ParamCmp { param_id, op, rhs } => {
@@ -1643,27 +1697,27 @@ pub(crate) fn eval_compiled_condition(
         CompiledConditionExpr::NormalizedTimeReached(threshold) => {
             normalized_time + 1e-6 >= *threshold
         }
-        CompiledConditionExpr::NotifyActive { notify_name } => {
-            active_notifies.contains(notify_name)
-        }
+        CompiledConditionExpr::NotifyActive { notify_name } => is_notify_active(notify_name),
         CompiledConditionExpr::Not(inner) => {
-            let mut inner_triggers = Vec::new();
-            !eval_compiled_condition(
+            let saved_len = used_triggers.len();
+            let result = !eval_compiled_condition_with_lookup(
                 inner,
                 params,
                 normalized_time,
-                active_notifies,
-                &mut inner_triggers,
-            )
+                is_notify_active,
+                used_triggers,
+            );
+            used_triggers.truncate(saved_len);
+            result
         }
         CompiledConditionExpr::And(children) => {
             let start_len = used_triggers.len();
             for child in children {
-                if !eval_compiled_condition(
+                if !eval_compiled_condition_with_lookup(
                     child,
                     params,
                     normalized_time,
-                    active_notifies,
+                    is_notify_active,
                     used_triggers,
                 ) {
                     used_triggers.truncate(start_len);
@@ -1675,11 +1729,11 @@ pub(crate) fn eval_compiled_condition(
         CompiledConditionExpr::Or(children) => {
             for child in children {
                 let start_len = used_triggers.len();
-                if eval_compiled_condition(
+                if eval_compiled_condition_with_lookup(
                     child,
                     params,
                     normalized_time,
-                    active_notifies,
+                    is_notify_active,
                     used_triggers,
                 ) {
                     return true;
@@ -1689,6 +1743,22 @@ pub(crate) fn eval_compiled_condition(
             false
         }
     }
+}
+
+pub(crate) fn eval_compiled_condition(
+    expr: &CompiledConditionExpr,
+    params: &[AnimParamLiteral],
+    normalized_time: f32,
+    active_notifies: &BTreeSet<String>,
+    used_triggers: &mut Vec<CompiledParamId>,
+) -> bool {
+    eval_compiled_condition_with_lookup(
+        expr,
+        params,
+        normalized_time,
+        &|name| active_notifies.contains(name),
+        used_triggers,
+    )
 }
 
 #[inline]

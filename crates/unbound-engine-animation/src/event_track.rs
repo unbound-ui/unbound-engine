@@ -736,17 +736,35 @@ impl EventTriggerCursor {
         &self.last_fired
     }
 
+    pub fn flush_active_notifies_into(
+        &mut self,
+        track: &AnimationEventTrack,
+        reason: NotifyEndReason,
+        out: &mut Vec<AnimationEvent>,
+    ) {
+        out.clear();
+        self.drain_active_notifies(track, self.current_time, reason, out);
+        if !out.is_empty() {
+            self.record_fired(out);
+        }
+    }
+
     pub fn flush_active_notifies(
         &mut self,
         track: &AnimationEventTrack,
         reason: NotifyEndReason,
     ) -> Vec<AnimationEvent> {
         let mut ended = Vec::new();
-        self.drain_active_notifies(track, self.current_time, reason, &mut ended);
-        if !ended.is_empty() {
-            self.record_fired(&ended);
-        }
+        self.flush_active_notifies_into(track, reason, &mut ended);
         ended
+    }
+
+    pub fn notify_state_exited_into(
+        &mut self,
+        track: &AnimationEventTrack,
+        out: &mut Vec<AnimationEvent>,
+    ) {
+        self.flush_active_notifies_into(track, NotifyEndReason::StateExited, out);
     }
 
     pub fn notify_state_exited(&mut self, track: &AnimationEventTrack) -> Vec<AnimationEvent> {
@@ -796,17 +814,18 @@ impl EventTriggerCursor {
         ended
     }
 
-    pub fn advance(
+    pub fn advance_into(
         &mut self,
         track: &AnimationEventTrack,
         delta_seconds: f32,
-    ) -> Vec<AnimationEvent> {
+        out: &mut Vec<AnimationEvent>,
+    ) {
+        out.clear();
         let delta = sanitize_signed_f32(delta_seconds);
-        let mut fired = Vec::new();
 
         if delta == 0.0 {
             self.last_fired.clear();
-            return fired;
+            return;
         }
 
         let duration = track.duration();
@@ -814,19 +833,19 @@ impl EventTriggerCursor {
             self.current_time = 0.0;
             if !self.zero_duration_fired {
                 if delta > 0.0 {
-                    track.collect_forward(0.0, true, 0.0, true, &mut fired);
+                    track.collect_forward(0.0, true, 0.0, true, out);
                 } else {
-                    track.collect_backward(0.0, true, 0.0, true, &mut fired);
+                    track.collect_backward(0.0, true, 0.0, true, out);
                 }
                 for notify in track.notify_states.values() {
-                    fired.push(Self::make_notify_event(
+                    out.push(Self::make_notify_event(
                         0.0,
                         notify,
                         AnimNotifyPhase::Begin {
                             notify_id: notify.notify_id,
                         },
                     ));
-                    fired.push(Self::make_notify_event(
+                    out.push(Self::make_notify_event(
                         0.0,
                         notify,
                         AnimNotifyPhase::End {
@@ -837,19 +856,28 @@ impl EventTriggerCursor {
                 }
                 self.zero_duration_fired = true;
             }
-            self.record_fired(&fired);
-            return fired;
+            self.record_fired(out);
+            return;
         }
 
         self.current_time = sanitize_non_negative_f32(self.current_time).min(duration);
 
         if delta > 0.0 {
-            self.advance_forward(track, duration, f64::from(delta), &mut fired);
+            self.advance_forward(track, duration, f64::from(delta), out);
         } else {
-            self.advance_backward(track, duration, f64::from(-delta), &mut fired);
+            self.advance_backward(track, duration, f64::from(-delta), out);
         }
 
-        self.record_fired(&fired);
+        self.record_fired(out);
+    }
+
+    pub fn advance(
+        &mut self,
+        track: &AnimationEventTrack,
+        delta_seconds: f32,
+    ) -> Vec<AnimationEvent> {
+        let mut fired = Vec::new();
+        self.advance_into(track, delta_seconds, &mut fired);
         fired
     }
 
