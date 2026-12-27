@@ -6,6 +6,7 @@ pub mod graph_schema;
 pub mod i18n_qa_panel;
 pub mod live_ctl;
 pub mod mod_conflict_panel;
+pub mod mod_hot_reload_panel;
 pub mod mod_save_quarantine_panel;
 pub mod mod_stack_panel;
 pub mod pie;
@@ -116,6 +117,18 @@ pub use mod_conflict_panel::{
     ModDependencyDiagnosticEntry, ModTopologyDiagnosticCategory, ModTopologyNode,
     ModTopologySortOrder, classify_owner_flip_severity, classify_resolve_diagnostic_category,
     classify_resolve_severity, classify_shadow_kind_severity, diff_mod_conflict_panels,
+};
+pub use mod_hot_reload_panel::{
+    HotReloadAffectedModEntry, HotReloadCheckpointView, HotReloadColdRestartEntry,
+    HotReloadInvalidationAssetEntry, HotReloadModImpactChange, HotReloadShadowedEventEntry,
+    HotReloadTransactionEntry, HotReloadTransactionStatusChange, HotReloadTriggerEventEntry,
+    MOD_HOT_RELOAD_PANEL_DIGEST_DOMAIN, MOD_HOT_RELOAD_PANEL_SCHEMA_VERSION,
+    ModHotReloadPanelDiff, ModHotReloadPanelFilter, ModHotReloadPanelInput,
+    ModHotReloadPanelSnapshot, ModHotReloadPanelSummary, ModHotReloadReasonCode,
+    ModHotReloadRollbackStats, ModHotReloadSortOrder, ModHotReloadTransactionInput,
+    ModHotReloadTransactionOutcome, classify_hot_reload_strategy_severity,
+    classify_invalidation_reason_severity, classify_transaction_outcome_severity,
+    diff_mod_hot_reload_panels,
 };
 pub use mod_save_quarantine_panel::{
     MOD_SAVE_QUARANTINE_PANEL_DIGEST_DOMAIN, MOD_SAVE_QUARANTINE_PANEL_SCHEMA_VERSION,
