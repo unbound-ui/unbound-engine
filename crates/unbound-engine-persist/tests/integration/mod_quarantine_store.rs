@@ -110,7 +110,7 @@ fn quarantine_from_policy_report_and_restore_roundtrip() {
 
     write_modded_slot(&mut manager, "slot_compatible", &save_ok, &runtime);
     write_modded_slot(
-        &manager,
+        &mut manager,
         "slot_downgraded",
         &save_downgraded,
         &downgraded_stack,
