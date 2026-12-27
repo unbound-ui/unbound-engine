@@ -19,8 +19,7 @@ use crate::envelope::{
 use crate::error::{PersistError, PersistResult};
 use crate::id::PersistentIdGenerator;
 use crate::mod_fingerprint::{
-    ModCompatibilityReport, ModMismatchPolicy, ModStackFingerprint,
-    check_preview_mod_compatibility,
+    ModCompatibilityReport, ModMismatchPolicy, ModStackFingerprint, check_preview_mod_compatibility,
 };
 use crate::slot_manager::{
     MAX_MIGRATION_ARCHIVES_PER_SLOT, MIGRATIONS_ARCHIVE_DIR_NAME, SLOT_MIGRATED_FROM_TAG,

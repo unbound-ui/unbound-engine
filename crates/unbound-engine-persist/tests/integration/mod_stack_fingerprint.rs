@@ -52,7 +52,13 @@ fn legacy_save_without_mod_fingerprint_stays_backward_compatible() {
     let bytes = codec.encode(&data, &legacy_preview).expect("encode legacy");
 
     let header = peek_header(&bytes).expect("peek legacy header");
-    assert!(header.preview.mod_fingerprint().expect("parse fp").is_none());
+    assert!(
+        header
+            .preview
+            .mod_fingerprint()
+            .expect("parse fp")
+            .is_none()
+    );
 
     let checked_none = codec
         .decode_with_mod_check(&bytes, None, ModMismatchPolicy::Strict)
@@ -223,7 +229,12 @@ fn slot_manager_load_detects_all_five_mismatch_classes_under_strict_and_warn() {
     .unwrap();
 
     let strict_err = mgr
-        .load_slot_with_mod_check("slot_diag", &codec, Some(&runtime_fp), ModMismatchPolicy::Strict)
+        .load_slot_with_mod_check(
+            "slot_diag",
+            &codec,
+            Some(&runtime_fp),
+            ModMismatchPolicy::Strict,
+        )
         .expect_err("Strict must reject mismatched mod stack");
     let strict_report = match strict_err {
         PersistError::ModStackIncompatible { report } => report,
@@ -232,7 +243,12 @@ fn slot_manager_load_detects_all_five_mismatch_classes_under_strict_and_warn() {
     assert_eq!(strict_report.mismatch_count(), 5);
 
     let warn_loaded = mgr
-        .load_slot_with_mod_check("slot_diag", &codec, Some(&runtime_fp), ModMismatchPolicy::Warn)
+        .load_slot_with_mod_check(
+            "slot_diag",
+            &codec,
+            Some(&runtime_fp),
+            ModMismatchPolicy::Warn,
+        )
         .expect("Warn must return data plus structured diagnostics");
     assert_eq!(warn_loaded.outcome.loaded.data, data);
     assert_eq!(warn_loaded.mod_report, *strict_report);

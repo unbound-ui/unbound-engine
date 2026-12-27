@@ -724,11 +724,9 @@ mod tests {
     fn stack_digest_is_deterministic_and_roundtrips_canonical_ron() {
         let mod_a = ModFingerprintEntry::new("alpha.mod", "1.0.0", sample_hash(10)).unwrap();
         let mod_b = ModFingerprintEntry::new("beta.mod", "2.1.3", sample_hash(20)).unwrap();
-        let fp1 = ModStackFingerprint::from_unsorted(
-            vec![mod_b.clone(), mod_a.clone()],
-            sample_hash(99),
-        )
-        .unwrap();
+        let fp1 =
+            ModStackFingerprint::from_unsorted(vec![mod_b.clone(), mod_a.clone()], sample_hash(99))
+                .unwrap();
         let fp2 = ModStackFingerprint::new(vec![mod_a, mod_b], sample_hash(99)).unwrap();
 
         assert_eq!(

@@ -124,8 +124,7 @@ pub use scene_streaming::{
 pub use slot_manager::{
     AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, MAX_MIGRATION_ARCHIVES_PER_SLOT,
     MAX_QUARANTINE_FILES, MIGRATIONS_ARCHIVE_DIR_NAME, ModCheckedSlotLoadOutcome,
-    QUARANTINE_DIR_NAME,
-    QuarantineDiagnosticRecord, SLOT_ACTIVE_MODS_DIGEST_TAG, SLOT_KIND_TAG,
+    QUARANTINE_DIR_NAME, QuarantineDiagnosticRecord, SLOT_ACTIVE_MODS_DIGEST_TAG, SLOT_KIND_TAG,
     SLOT_LOGICAL_VERSION_TAG, SLOT_MIGRATED_FROM_TAG, SLOT_MIGRATION_PATH_TAG, SaveSlotKind,
     SaveSlotManager, SaveSlotMeta, SlotHealReport, SlotHealth, SlotLoadSelfHealOutcome,
     SlotRecoveryAdvice, SlotSelfHealAction, SlotSelfHealEvent, SlotVerificationEntry,

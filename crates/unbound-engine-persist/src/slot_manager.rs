@@ -18,15 +18,14 @@ use crate::envelope::{
     verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
-use crate::mod_fingerprint::{
-    ModCompatibilityReport, ModMismatchPolicy, ModStackFingerprint,
-    check_preview_mod_compatibility,
-};
 use crate::index::{
     DEFAULT_DEVICE_ID, IndexLoadOutcome, IndexLoadSource, SaveIndexDocument, SaveSlotIndexEntry,
     apply_incremental_remove_unlocked, apply_incremental_upsert_unlocked,
     build_index_document_from_disk, index_backup_path_for, index_path_for,
     is_index_in_sync_with_disk, read_index_with_backup, write_index_atomic,
+};
+use crate::mod_fingerprint::{
+    ModCompatibilityReport, ModMismatchPolicy, ModStackFingerprint, check_preview_mod_compatibility,
 };
 use crate::save::{LoadedSave, MigrationReport, SaveCodec, TransactionalSaveMigrator};
 use crate::storage::{
@@ -605,11 +604,8 @@ impl SaveSlotManager {
         T: Serialize + DeserializeOwned,
     {
         let outcome = self.load_slot(slot, codec)?;
-        let mod_report = check_preview_mod_compatibility(
-            &outcome.loaded.header.preview,
-            expected_mods,
-            policy,
-        )?;
+        let mod_report =
+            check_preview_mod_compatibility(&outcome.loaded.header.preview, expected_mods, policy)?;
         Ok(ModCheckedSlotLoadOutcome {
             outcome,
             mod_report,
