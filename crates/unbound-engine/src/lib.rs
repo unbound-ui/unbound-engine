@@ -6,6 +6,7 @@ pub mod event_blueprint;
 pub mod game_host;
 pub mod i18n_bridge;
 pub mod i18n_font_fallback_runtime_bridge;
+pub mod i18n_glossary_term_runtime_bridge;
 pub mod i18n_hot_reload_bridge;
 pub mod i18n_variant_runtime_bridge;
 pub mod mod_bridge;
@@ -148,6 +149,20 @@ pub use i18n_font_fallback_runtime_bridge::{
     I18nFontFallbackRuntimeBridgeError, I18nFontFallbackRuntimePolicy,
     I18nFontFallbackRuntimeSnapshot, I18nFontFallbackRuntimeStats, I18nFontRuntimeOverride,
     I18nGlyphResolutionOutcome,
+};
+pub use i18n_glossary_term_runtime_bridge::{
+    DEFAULT_MAX_I18N_GLOSSARY_DIAGNOSTICS_LEN, DEFAULT_MAX_I18N_GLOSSARY_EVENTS_LEN,
+    DEFAULT_MAX_I18N_GLOSSARY_HISTORY_LEN, DEFAULT_MAX_I18N_GLOSSARY_ROLLBACK_STACK_LEN,
+    I18N_GLOSSARY_TERM_BRIDGE_PARTICIPANT_NAME, I18N_GLOSSARY_TERM_BRIDGE_SCHEMA_VERSION,
+    I18N_GLOSSARY_TERM_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_GLOSSARY_TERM_BRIDGE_STATE_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_BRIDGE_TX_DIGEST_DOMAIN,
+    I18nGlossaryActiveRuleSummary, I18nGlossaryActiveTermSummary, I18nGlossaryComplianceGatePolicy,
+    I18nGlossaryStoreLoadMode, I18nGlossaryTermDiagnosticCode, I18nGlossaryTermDiagnosticSeverity,
+    I18nGlossaryTermEventKind, I18nGlossaryTermHotSwapFault, I18nGlossaryTermRuntimeBridge,
+    I18nGlossaryTermRuntimeBridgeError, I18nGlossaryTermRuntimeDiagnostic,
+    I18nGlossaryTermRuntimeEvent, I18nGlossaryTermRuntimePolicy, I18nGlossaryTermRuntimeSnapshot,
+    I18nGlossaryTermRuntimeStats, I18nGlossaryTermTxHistoryEntry, I18nGlossaryTermTxKind,
+    I18nGlossaryTermTxOutcome, I18nGlossaryTermTxStatus,
 };
 pub use i18n_hot_reload_bridge::{
     I18N_HOT_RELOAD_BRIDGE_SCHEMA_VERSION, I18N_HOT_RELOAD_DIAGNOSTIC_SNAPSHOT_DOMAIN,
@@ -364,6 +379,22 @@ pub mod prelude {
         I18nFontFallbackRuntimeBridgeError, I18nFontFallbackRuntimePolicy,
         I18nFontFallbackRuntimeSnapshot, I18nFontFallbackRuntimeStats, I18nFontRuntimeOverride,
         I18nGlyphResolutionOutcome,
+    };
+    pub use crate::i18n_glossary_term_runtime_bridge::{
+        DEFAULT_MAX_I18N_GLOSSARY_DIAGNOSTICS_LEN, DEFAULT_MAX_I18N_GLOSSARY_EVENTS_LEN,
+        DEFAULT_MAX_I18N_GLOSSARY_HISTORY_LEN, DEFAULT_MAX_I18N_GLOSSARY_ROLLBACK_STACK_LEN,
+        I18N_GLOSSARY_TERM_BRIDGE_PARTICIPANT_NAME, I18N_GLOSSARY_TERM_BRIDGE_SCHEMA_VERSION,
+        I18N_GLOSSARY_TERM_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        I18N_GLOSSARY_TERM_BRIDGE_STATE_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_BRIDGE_TX_DIGEST_DOMAIN,
+        I18nGlossaryActiveRuleSummary, I18nGlossaryActiveTermSummary,
+        I18nGlossaryComplianceGatePolicy, I18nGlossaryStoreLoadMode,
+        I18nGlossaryTermDiagnosticCode, I18nGlossaryTermDiagnosticSeverity,
+        I18nGlossaryTermEventKind, I18nGlossaryTermHotSwapFault, I18nGlossaryTermRuntimeBridge,
+        I18nGlossaryTermRuntimeBridgeError, I18nGlossaryTermRuntimeDiagnostic,
+        I18nGlossaryTermRuntimeEvent, I18nGlossaryTermRuntimePolicy,
+        I18nGlossaryTermRuntimeSnapshot, I18nGlossaryTermRuntimeStats,
+        I18nGlossaryTermTxHistoryEntry, I18nGlossaryTermTxKind, I18nGlossaryTermTxOutcome,
+        I18nGlossaryTermTxStatus,
     };
     pub use crate::i18n_hot_reload_bridge::{
         I18N_HOT_RELOAD_BRIDGE_SCHEMA_VERSION, I18N_HOT_RELOAD_DIAGNOSTIC_SNAPSHOT_DOMAIN,
