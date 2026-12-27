@@ -30,6 +30,7 @@ mod mod_overlay_cli;
 mod mod_profile_delta_patch_store_cli;
 mod mod_profile_store_cli;
 mod mod_quarantine_cli;
+mod mod_quarantine_delta_patch_store_cli;
 mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
 mod mod_sandbox_attestation_delta_patch_store_cli;
@@ -659,6 +660,56 @@ pub use crate::mod_quarantine_cli::{
     derive_quarantine_entry_id, list_quarantine_cli, mod_quarantine_usage_text,
     purge_quarantine_cli, quarantine_slots_cli, recover_quarantine_cli, restore_quarantine_cli,
 };
+pub use crate::mod_quarantine_delta_patch_store_cli::{
+    MOD_QUARANTINE_DELTA_PATCH_ACTIVE_FILE_NAME, MOD_QUARANTINE_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_QUARANTINE_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_QUARANTINE_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_QUARANTINE_DELTA_PATCH_DIFF_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_PATCH_FILE_EXTENSION,
+    MOD_QUARANTINE_DELTA_PATCH_HISTORY_DIR_NAME, MOD_QUARANTINE_DELTA_PATCH_MAX_ACTOR_LEN,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_AFFECTED_VERSIONS,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_BLOCKLIST_ENTRIES, MOD_QUARANTINE_DELTA_PATCH_MAX_DELTAS,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_HISTORY_LIMIT, MOD_QUARANTINE_DELTA_PATCH_MAX_ID_LEN,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_QUARANTINE_ENTRIES,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_TARGET_VALUE_LEN, MOD_QUARANTINE_DELTA_PATCH_MAX_TEXT_LEN,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_WORKSPACE_ID_LEN, MOD_QUARANTINE_DELTA_PATCH_MIN_ID_LEN,
+    MOD_QUARANTINE_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_QUARANTINE_DIR_NAME, MOD_QUARANTINE_DELTA_PATCH_QUARANTINE_SUFFIX,
+    MOD_QUARANTINE_DELTA_PATCH_SCHEMA_VERSION, MOD_QUARANTINE_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    MOD_QUARANTINE_DELTA_PATCH_STORE_DIR_NAME, MOD_QUARANTINE_DELTA_PATCH_TEMP_SUFFIX,
+    ModQuarantineDeltaAuditFinding, ModQuarantineDeltaAuditSeverity,
+    ModQuarantineDeltaBlocklistChange, ModQuarantineDeltaBlocklistEnforcement,
+    ModQuarantineDeltaBlocklistRuleRecord, ModQuarantineDeltaBlocklistScope,
+    ModQuarantineDeltaEntryChange, ModQuarantineDeltaEntryRecord, ModQuarantineDeltaOpKind,
+    ModQuarantineDeltaPatchBuildParams, ModQuarantineDeltaPatchDiff,
+    ModQuarantineDeltaPatchDiffEntry, ModQuarantineDeltaPatchDiffKind,
+    ModQuarantineDeltaPatchSnapshot, ModQuarantineDeltaPatchStats,
+    ModQuarantineDeltaPatchStoreAuditItem, ModQuarantineDeltaPatchStoreAuditOptions,
+    ModQuarantineDeltaPatchStoreAuditReport, ModQuarantineDeltaPatchStoreDiffOptions,
+    ModQuarantineDeltaPatchStoreDiffReport, ModQuarantineDeltaPatchStoreFileCheck,
+    ModQuarantineDeltaPatchStoreHistoryItem, ModQuarantineDeltaPatchStoreInspectOptions,
+    ModQuarantineDeltaPatchStoreInspectReport, ModQuarantineDeltaPatchStoreIntegrityStatus,
+    ModQuarantineDeltaPatchStoreOutputFormat, ModQuarantineDeltaPatchStorePruneOptions,
+    ModQuarantineDeltaPatchStorePruneReport, ModQuarantineDeltaPatchStoreVerifyOptions,
+    ModQuarantineDeltaPatchStoreVerifyReport, ModQuarantineDeltaPatchSummary,
+    ModQuarantineDeltaPreflightAudit, ModQuarantineDeltaPreflightVerdict,
+    ModQuarantineDeltaProtectedRuleChange, ModQuarantineDeltaProtectedRuleOpKind,
+    ModQuarantineDeltaReasonKind, ModQuarantineDeltaSeverity, ModQuarantineDeltaStatus,
+    audit_mod_quarantine_delta_patch_store_cli, compute_mod_quarantine_delta_patch_diff,
+    compute_mod_quarantine_domain_digest_hex, compute_mod_quarantine_patch_stats,
+    compute_mod_quarantine_preflight_audit, diff_mod_quarantine_delta_patch_store_cli,
+    inspect_mod_quarantine_delta_patch_store_cli, mod_quarantine_delta_patch_history_file_name,
+    mod_quarantine_delta_patch_store_usage_text, parse_mod_quarantine_delta_patch_history_sequence,
+    parse_mod_quarantine_snapshot_from_json, parse_mod_quarantine_snapshot_from_ron,
+    prune_mod_quarantine_delta_patch_store_cli, run_mod_quarantine_delta_patch_store_subcommand,
+    save_mod_quarantine_delta_patch_snapshot, serialize_mod_quarantine_snapshot_to_canonical_json,
+    serialize_mod_quarantine_snapshot_to_canonical_ron,
+    verify_mod_quarantine_delta_patch_store_cli,
+};
 pub use crate::mod_resolve_cli::{
     MAX_MOD_RESOLVE_INPUTS, MOD_RESOLVE_CLI_JSON_SCHEMA_VERSION, ModResolveCliOptions,
     ModResolveCliReport, ModResolveOutputFormat, mod_resolve_usage_text, resolve_mod_paths_cli,
@@ -1236,6 +1287,12 @@ pub const EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 135;
 pub const EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 136;
 /// 叙事对话增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
 pub const EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 137;
+/// Mod 隔离区增量补丁存储离线校验失败退出码（文件损坏、双层 BLAKE3 摘要篡改、状态机/预检违规、哈希链断链或严格模式残留）。
+pub const EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 138;
+/// Mod 隔离区增量补丁存储合规审计或差异策略门禁违规退出码。
+pub const EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 139;
+/// Mod 隔离区增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
+pub const EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 140;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1808,6 +1865,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModQuarantineDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    ModQuarantineDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    ModQuarantineDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2042,6 +2111,15 @@ impl HubError {
             Self::NarrativeDialogueDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ModQuarantineDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::ModQuarantineDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::ModQuarantineDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2184,7 +2262,10 @@ impl fmt::Display for HubError {
             | Self::ModProfileDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::NarrativeDialogueDeltaPatchStoreVerifyFailed { report, .. }
             | Self::NarrativeDialogueDeltaPatchStoreAuditViolation { report, .. }
-            | Self::NarrativeDialogueDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::NarrativeDialogueDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::ModQuarantineDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::ModQuarantineDeltaPatchStoreAuditViolation { report, .. }
+            | Self::ModQuarantineDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2324,6 +2405,11 @@ where
                 rest,
             )
         }
+        "mod-quarantine-delta-patch-store" => {
+            crate::mod_quarantine_delta_patch_store_cli::run_mod_quarantine_delta_patch_store_subcommand(
+                rest,
+            )
+        }
         "i18n-glossary-term-store" => {
             crate::i18n_glossary_term_store_cli::run_i18n_glossary_term_store_subcommand(rest)
         }
@@ -2435,6 +2521,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-font-fallback-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--require-approved] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-font-removal] [--fail-on-chain-removal] [--fail-on-default-locale-change] [--fail-on-unapproved] [--fail-on-rollback] [--disallow-rollback] [--disallow-font-removal] [--disallow-chain-removal] [--disallow-default-locale-change] [--min-coverage-bps <u32>] [--max-total-deltas <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-profile-delta-patch-store <inspect|verify|diff|audit|prune> <store_dir> [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-protected-change] [--fail-on-core-mod-change] [--fail-on-pointer-change] [--fail-on-blocked] [--max-deltas <n>] [--max-findings <n>] [--allow-warning] [--allow-blocked] [--allow-protected-change] [--allow-core-mod-change] [--allow-pointer-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-dialogue-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-change] [--fail-on-locked-graph-change] [--fail-on-protected-node-change] [--fail-on-mainline-policy-change] [--fail-on-header-change] [--fail-on-rejected] [--max-deltas <n>] [--max-findings <n>] [--allow-requires-approval] [--allow-rejected] [--allow-locked-graph-change] [--allow-protected-node-change] [--allow-mainline-policy-change] [--allow-header-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub mod-quarantine-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-change] [--fail-on-policy-epoch-regression] [--fail-on-policy-epoch-change] [--fail-on-locked-quarantine-change] [--fail-on-permanent-blocklist-relaxation] [--fail-on-protected-rule-change] [--fail-on-blocked] [--max-deltas <n>] [--max-findings <n>] [--allow-warning] [--allow-blocked] [--allow-policy-epoch-regression] [--allow-policy-epoch-change] [--allow-locked-quarantine-change] [--allow-permanent-blocklist-relaxation] [--allow-protected-rule-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-capability-policy-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-dangerous-grant] [--max-risk low|elevated|high|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-load-order-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-conflict-override] [--max-risk clean|advisory|conflict-resolved|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -4289,7 +4376,9 @@ mod tests {
         EXIT_MOD_PROFILE_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_PROFILE_STORE_AUDIT_VIOLATION,
         EXIT_MOD_PROFILE_STORE_IO_OR_FORMAT_ERROR, EXIT_MOD_PROFILE_STORE_VERIFY_FAILED,
         EXIT_MOD_QUARANTINE_CONFLICT, EXIT_MOD_QUARANTINE_CORRUPTED,
-        EXIT_MOD_QUARANTINE_CRASH_SIMULATED, EXIT_MOD_QUARANTINE_FAILED,
+        EXIT_MOD_QUARANTINE_CRASH_SIMULATED, EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_QUARANTINE_FAILED,
         EXIT_MOD_QUARANTINE_NOT_FOUND, EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
         EXIT_MOD_QUARANTINE_ROLLED_BACK, EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED,
         EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION,
@@ -4654,6 +4743,9 @@ mod tests {
             EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_MOD_QUARANTINE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
