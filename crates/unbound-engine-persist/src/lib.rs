@@ -14,6 +14,7 @@ pub mod i18n_ron_bundle;
 pub mod i18n_variant_store;
 pub mod id;
 pub mod index;
+pub mod mod_dependency_lock_patch_store;
 pub mod mod_fingerprint;
 pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
@@ -193,6 +194,35 @@ pub use index::{
     SaveIndexDocument, SaveSlotIndexEntry, index_backup_path_for, index_path_for,
     is_index_in_sync_with_disk, read_index_with_backup, rebuild_index_from_disk,
     rebuild_index_from_disk_with_device, write_index_atomic,
+};
+pub use mod_dependency_lock_patch_store::{
+    MOD_DEPENDENCY_LOCK_PATCH_ACTIVE_FILE_NAME, MOD_DEPENDENCY_LOCK_PATCH_BACKUP_SUFFIX,
+    MOD_DEPENDENCY_LOCK_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_DEPENDENCY_LOCK_PATCH_DEFAULT_MAX_QUARANTINE, MOD_DEPENDENCY_LOCK_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_DEPENDENCY_LOCK_PATCH_ENVELOPE_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_PATCH_FILE_EXTENSION,
+    MOD_DEPENDENCY_LOCK_PATCH_HISTORY_DIR_NAME, MOD_DEPENDENCY_LOCK_PATCH_MAX_BASELINE_ENTRIES,
+    MOD_DEPENDENCY_LOCK_PATCH_MAX_HISTORY_LIMIT, MOD_DEPENDENCY_LOCK_PATCH_MAX_OPERATIONS,
+    MOD_DEPENDENCY_LOCK_PATCH_MAX_PAYLOAD_BYTES, MOD_DEPENDENCY_LOCK_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_DEPENDENCY_LOCK_PATCH_PAYLOAD_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_PATCH_QUARANTINE_DIR_NAME,
+    MOD_DEPENDENCY_LOCK_PATCH_QUARANTINE_SUFFIX, MOD_DEPENDENCY_LOCK_PATCH_SCHEMA_VERSION,
+    MOD_DEPENDENCY_LOCK_PATCH_STORE_DIR_NAME, MOD_DEPENDENCY_LOCK_PATCH_TEMP_SUFFIX,
+    ModDependencyLockEntry, ModDependencyLockPatchDiff, ModDependencyLockPatchDiffKind,
+    ModDependencyLockPatchFaultInjection, ModDependencyLockPatchQuarantineRecord,
+    ModDependencyLockPatchRecoveryReport, ModDependencyLockPatchRecoverySource,
+    ModDependencyLockPatchRollbackReport, ModDependencyLockPatchSafeLoadOutcome,
+    ModDependencyLockPatchSaveReport, ModDependencyLockPatchSnapshot, ModDependencyLockPatchStore,
+    ModDependencyLockPatchStoreConfig, ModDependencyLockPatchStoreError,
+    ModDependencyLockPatchSummary, ModDependencyOperationDiff, ModDependencyPatchOpKind,
+    ModDependencyPatchOperation, ModDependencyRiskLevel, ModDependencyUpgradeAudit,
+    ModDependencyUpgradeVerdict, diff_mod_dependency_lock_patch_snapshots,
+    parse_mod_dependency_lock_patch_snapshot_json_bytes,
+    parse_mod_dependency_lock_patch_snapshot_json_str,
+    parse_mod_dependency_lock_patch_snapshot_ron_bytes,
+    parse_mod_dependency_lock_patch_snapshot_ron_str,
+    to_canonical_mod_dependency_lock_patch_snapshot_json,
+    to_canonical_mod_dependency_lock_patch_snapshot_json_into,
+    to_canonical_mod_dependency_lock_patch_snapshot_ron,
+    to_canonical_mod_dependency_lock_patch_snapshot_ron_into, validate_patch_id,
 };
 pub use mod_fingerprint::{
     DIGEST_HEX_LEN, MAX_ACTIVE_MODS, MOD_FINGERPRINT_SCHEMA_VERSION, MOD_ID_MAX_LEN,
