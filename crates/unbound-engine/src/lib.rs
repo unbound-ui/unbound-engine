@@ -4,6 +4,7 @@ pub mod crash_blackbox;
 pub mod debug_viz;
 pub mod event_blueprint;
 pub mod game_host;
+pub mod mod_bridge;
 pub mod net_bridge;
 pub mod pie;
 pub mod scene_manager;
@@ -116,6 +117,13 @@ pub use game_host::{
     sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics,
     sync_game_host_r5_debug_overlay, sync_game_host_r5_performance_metrics,
 };
+pub use mod_bridge::{
+    CrossSubsystemModReport, EngineCoreModMismatch, EngineModDescriptor, EngineModFingerprintPair,
+    EngineModMismatchPolicy, EngineModStackDescriptor, ModBridgeError,
+    check_cross_subsystem_mod_compatibility, check_save_preview_and_replay_mod_compatibility,
+    compare_cross_subsystem_mod_fingerprints, derive_mod_fingerprints_from_snapshot,
+    verify_fingerprint_pair_equivalence,
+};
 pub use net_bridge::{
     DEFAULT_NET_BRIDGE_REDUNDANT_WINDOW, DEFAULT_NET_BRIDGE_TAIL_BYTES,
     DEFAULT_NET_BRIDGE_TAIL_TICKS, DESYNC_BUNDLE_DIR_NAME, DESYNC_REPORT_FILE_NAME,
@@ -201,6 +209,13 @@ pub mod prelude {
     pub use crate::game_host::{
         GameLiveCtlConfig, LIVE_CTL_ADDR_ENV, LiveCtlEnvError, LiveCtlHostBridge,
         parse_live_ctl_addr_env,
+    };
+    pub use crate::mod_bridge::{
+        CrossSubsystemModReport, EngineCoreModMismatch, EngineModDescriptor,
+        EngineModFingerprintPair, EngineModMismatchPolicy, EngineModStackDescriptor,
+        ModBridgeError, check_cross_subsystem_mod_compatibility,
+        check_save_preview_and_replay_mod_compatibility, compare_cross_subsystem_mod_fingerprints,
+        derive_mod_fingerprints_from_snapshot, verify_fingerprint_pair_equivalence,
     };
     pub use crate::net_bridge::{
         DESYNC_BUNDLE_DIR_NAME, DESYNC_REPORT_FILE_NAME, DesyncBisectionResult,
