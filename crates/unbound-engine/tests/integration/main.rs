@@ -21,6 +21,7 @@ mod mod_dependency_lock_runtime_bridge;
 mod mod_hot_reload_tx;
 mod mod_load_order_delta_patch_runtime_bridge;
 mod mod_profile_delta_patch_runtime_bridge;
+mod mod_quarantine_delta_patch_runtime_bridge;
 mod mod_runtime_bridge;
 mod mod_sandbox_attestation_delta_patch_runtime_bridge;
 mod mod_stack_cross_subsystem;
