@@ -4,6 +4,7 @@ mod assets_perf_and_fault_injection;
 mod e2_bundle_diagnostics;
 mod e5_i18n_asset_variant;
 mod e5_i18n_font_fallback;
+mod e5_i18n_variant_delta_patch;
 mod e5_mod_bundle_integrity;
 mod e5_mod_config_patch_and_fingerprint;
 mod e5_mod_delta_bundle;
