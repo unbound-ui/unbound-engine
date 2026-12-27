@@ -10,6 +10,7 @@ pub mod i18n_font_fallback;
 pub mod i18n_font_fallback_delta_patch;
 pub mod i18n_glossary_term_delta_patch;
 pub mod i18n_locale_catalog_delta_patch;
+pub mod i18n_locale_pref_delta_patch;
 pub mod i18n_variant_delta_patch;
 pub mod loader;
 pub mod meta;
@@ -148,6 +149,31 @@ pub use i18n_locale_catalog_delta_patch::{
     diagnose_i18n_locale_catalog_delta_with_options, plan_i18n_locale_catalog_delta,
     validate_locale_catalog_identifier, validate_locale_message_key,
     verify_i18n_locale_catalog_delta, verify_i18n_locale_catalog_delta_with_options,
+};
+pub use i18n_locale_pref_delta_patch::{
+    I18N_LOCALE_PREF_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_LOCALE_PREF_DELTA_PATCH_DIGEST_DOMAIN,
+    I18N_LOCALE_PREF_DELTA_PAYLOAD_DIGEST_DOMAIN, I18N_LOCALE_PREF_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    I18N_LOCALE_PREF_DELTA_SCHEMA_VERSION, I18N_LOCALE_PREF_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    I18N_LOCALE_PREF_SNAPSHOT_DIGEST_DOMAIN, LOCK_KEY_FALLBACK_CHAIN, LOCK_KEY_PRIMARY_LOCALE,
+    LocalePrefDeltaApplyOutcome, LocalePrefDeltaDiagnostic, LocalePrefDeltaDiagnosticCode,
+    LocalePrefDeltaDiagnosticReport, LocalePrefDeltaDiagnosticSeverity,
+    LocalePrefDeltaDiagnosticSummary, LocalePrefDeltaError, LocalePrefDeltaOpKind,
+    LocalePrefDeltaPatch, LocalePrefDeltaPreflightOptions, LocalePrefDeltaRollbackPlan,
+    LocalePrefDeltaStats, LocalePrefDeltaVerificationReport, LocalePrefDomain,
+    LocalePrefFallbackChainDelta, LocalePrefLockDelta, LocalePrefLockDeltaOp,
+    LocalePrefOverrideDelta, LocalePrefOverrideDeltaOp, LocalePrefOverrideEntry,
+    LocalePrefScalarDelta, LocalePrefSnapshot, LocalePrefSnapshotBuilder,
+    MAX_I18N_LOCALE_PREF_DELTA_BYTES, MAX_LOCALE_PREF_FALLBACK_CHAIN_LEN,
+    MAX_LOCALE_PREF_PROFILE_ID_LEN, MAX_LOCALE_PREF_TAG_LEN, MAX_LOCALE_PREF_TAGS_PER_OVERRIDE,
+    MAX_LOCALE_PREF_VALUE_LEN, apply_i18n_locale_pref_delta, apply_i18n_locale_pref_delta_cloned,
+    apply_i18n_locale_pref_delta_cloned_with_options, apply_i18n_locale_pref_delta_rollback,
+    apply_i18n_locale_pref_delta_rollback_cloned, apply_i18n_locale_pref_delta_with_options,
+    build_i18n_locale_pref_rollback_plan, diagnose_i18n_locale_pref_delta,
+    diagnose_i18n_locale_pref_delta_with_options, plan_i18n_locale_pref_delta,
+    plan_i18n_locale_pref_delta_with_rollback, preflight_i18n_locale_pref_delta,
+    preflight_i18n_locale_pref_delta_with_options, validate_locale_pref_bcp47_tag,
+    validate_locale_pref_key, validate_locale_pref_lock_key, validate_locale_pref_profile_id,
+    verify_i18n_locale_pref_delta, verify_i18n_locale_pref_delta_with_options,
 };
 pub use i18n_variant_delta_patch::{
     I18N_VARIANT_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_VARIANT_DELTA_PATCH_DIGEST_DOMAIN,
