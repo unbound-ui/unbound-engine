@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod error;
 pub mod handle;
 pub mod hot_reload_tx;
+pub mod i18n_asset_variant;
 pub mod i18n_font_fallback;
 pub mod loader;
 pub mod meta;
@@ -52,6 +53,17 @@ pub use hot_reload_tx::{
     HotReloadBatchOutcome, HotReloadShadowed, HotReloadStageFailure, HotReloadStagingTable,
     HotReloadTxCoordinator, MountFileChange, Phase0FilterReport, StagedReloadEntry,
     StagedReloadStatus, filter_winning_layer_changes,
+};
+pub use i18n_asset_variant::{
+    AssetVariantAuditFinding, AssetVariantAuditFindingKind, AssetVariantAuditOptions,
+    AssetVariantAuditSeverity, AssetVariantEntry, AssetVariantKind, AssetVariantLayerConflict,
+    AssetVariantOverrideRecord, AssetVariantPolicy, AssetVariantResolution,
+    AssetVariantSeveritySummary, AssetVariantSlot, I18N_ASSET_VARIANT_AUDIT_DIGEST_DOMAIN,
+    I18N_ASSET_VARIANT_CATALOG_DIGEST_DOMAIN, I18N_ASSET_VARIANT_RESOLUTION_DIGEST_DOMAIN,
+    I18N_ASSET_VARIANT_SCHEMA_VERSION, I18nAssetVariantAuditReport, I18nAssetVariantCatalog,
+    I18nAssetVariantCatalogBuilder, I18nAssetVariantError, I18nAssetVariantResolver,
+    LocaleVariantCoverage, MAX_ASSET_VARIANT_CATALOG_BYTES, MAX_VARIANT_MOUNT_ID_LEN,
+    validate_variant_virtual_path,
 };
 pub use i18n_font_fallback::{
     CodepointRange, FontAssetDescriptor, FontAuditOptions, FontCoverageAuditReport,
