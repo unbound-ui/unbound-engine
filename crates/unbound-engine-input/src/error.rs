@@ -3,6 +3,7 @@ use std::fmt;
 use unbound_engine_core::{HashLayer, LayeredWorldHash};
 
 use crate::action_map::{BindingConflict, InputContextId};
+use crate::replay_mod_fingerprint::ReplayModMismatchReport;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
@@ -52,6 +53,10 @@ pub enum InputError {
     ContextNotFound(InputContextId),
     BindingConflict {
         conflicts: Vec<BindingConflict>,
+    },
+    InvalidModFingerprint(String),
+    ModStackMismatch {
+        report: Box<ReplayModMismatchReport>,
     },
     BackendInit(String),
     RumbleFailed(String),
@@ -132,6 +137,10 @@ impl fmt::Display for InputError {
                     conflicts.len()
                 )
             }
+            Self::InvalidModFingerprint(reason) => {
+                write!(f, "invalid replay mod fingerprint: {reason}")
+            }
+            Self::ModStackMismatch { report } => write!(f, "{report}"),
             Self::BackendInit(msg) => write!(f, "gamepad backend initialization failed: {msg}"),
             Self::RumbleFailed(msg) => write!(f, "gamepad rumble failed: {msg}"),
         }

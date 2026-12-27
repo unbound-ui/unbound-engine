@@ -13,6 +13,7 @@ pub mod queue;
 pub mod remap_profile;
 pub mod replay;
 pub mod replay_codec;
+pub mod replay_mod_fingerprint;
 mod time_machine_codec;
 pub mod types;
 
@@ -64,7 +65,8 @@ pub use remap_profile::{REMAP_PROFILE_SCHEMA_VERSION, RemapProfile};
 pub use replay::{
     DEFAULT_INPUT_WINDOW_PRE_TICKS, DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS,
     DivergenceBracket, ExactTickDivergence, REPLAY_FORMAT_VERSION, REPLAY_FORMAT_VERSION_V1,
-    REPLAY_FORMAT_VERSION_V2, REPLAY_MAGIC, ReplayCheckpoint, ReplayDeltaFrame,
+    REPLAY_FORMAT_VERSION_V2, REPLAY_FORMAT_VERSION_V3, REPLAY_MAGIC, ReplayCheckpoint,
+    ReplayDeltaFrame,
     ReplayDivergenceTracker, ReplayFile, ReplayHeader, ReplayInputWindowEntry, ReplayPlayer,
     ReplayRecorder, ReplayStats, ReplayTailExport, ReplayTailWindow, bisect_divergent_tick,
     fold_blake3_to_u64, locate_divergence_bracket,
@@ -72,6 +74,15 @@ pub use replay::{
 pub use replay_codec::{
     INPUT_STREAM_MAGIC, INPUT_STREAM_VERSION, InputReplayCodec, InputStreamHeader,
     MAX_INPUT_STREAM_EVENTS, TickInputEvent,
+};
+pub use replay_mod_fingerprint::{
+    REPLAY_DIGEST_HEX_LEN, REPLAY_MAX_ACTIVE_MODS, REPLAY_MOD_FINGERPRINT_SCHEMA_VERSION,
+    REPLAY_MOD_ID_MAX_LEN, REPLAY_MOD_ID_MIN_LEN, REPLAY_MOD_VERSION_MAX_LEN,
+    ReplayModEntryFingerprint, ReplayModMismatchKind, ReplayModMismatchPolicy,
+    ReplayModMismatchReport, ReplayModStackFingerprint, check_replay_mod_compatibility,
+    compare_replay_mod_fingerprints, format_digest_hex_32, format_digest_hex_32_buf,
+    format_digest_hex_32_into, parse_digest_hex_32, validate_replay_mod_id,
+    validate_replay_mod_version,
 };
 pub use types::{
     ActionId, ActionSnapshot, ActionValue, AnalogDeadzoneConfig, DeadzoneConfig, DigitalState,
