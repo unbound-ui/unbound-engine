@@ -142,6 +142,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::I18nGlossaryTermStoreCorrupted { report, .. }
         | HubError::I18nGlossaryTermStoreNotFound { report, .. }
         | HubError::I18nGlossaryTermStoreFailed { report, .. }
+        | HubError::ModCapabilityPolicyStoreCorrupted { report, .. }
+        | HubError::ModCapabilityPolicyStoreNotFound { report, .. }
+        | HubError::ModCapabilityPolicyStoreFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
