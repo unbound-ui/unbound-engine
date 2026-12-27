@@ -19,10 +19,8 @@ use unbound_engine_persist::{
 pub const MOD_RUNTIME_BRIDGE_SCHEMA_VERSION: u32 = 1;
 pub const MOD_RUNTIME_STACK_FINGERPRINT_DOMAIN: &[u8] =
     b"unbound-engine:mod-runtime-stack-fingerprint:v1\0";
-pub const MOD_RUNTIME_RELOAD_TX_DIGEST_DOMAIN: &[u8] =
-    b"unbound-engine:mod-runtime-reload-tx:v1\0";
-pub const MOD_RUNTIME_SAVE_GATE_DIGEST_DOMAIN: &[u8] =
-    b"unbound-engine:mod-runtime-save-gate:v1\0";
+pub const MOD_RUNTIME_RELOAD_TX_DIGEST_DOMAIN: &[u8] = b"unbound-engine:mod-runtime-reload-tx:v1\0";
+pub const MOD_RUNTIME_SAVE_GATE_DIGEST_DOMAIN: &[u8] = b"unbound-engine:mod-runtime-save-gate:v1\0";
 
 /// 单个 Mod 注册到引擎运行时桥接层的输入描述。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -620,12 +618,11 @@ impl ModRuntimeBridge {
                 report: Box::new(resolve_report),
             });
         }
-        let load_plan = resolve_report
-            .plan
-            .clone()
-            .ok_or_else(|| ModRuntimeBridgeError::DependencyResolutionFailed {
+        let load_plan = resolve_report.plan.clone().ok_or_else(|| {
+            ModRuntimeBridgeError::DependencyResolutionFailed {
                 report: Box::new(resolve_report.clone()),
-            })?;
+            }
+        })?;
 
         let mut entries_by_id: BTreeMap<ModId, &ModRuntimeEntryInput> = BTreeMap::new();
         for entry in &spec.mods {
@@ -1004,8 +1001,7 @@ impl ModRuntimeBridge {
             }
         };
 
-        if let ModRuntimeReloadFault::RejectDuringCommit { code, detail } =
-            &request.fault_injection
+        if let ModRuntimeReloadFault::RejectDuringCommit { code, detail } = &request.fault_injection
         {
             let outcome = build_rollback_outcome(
                 request.tick,
