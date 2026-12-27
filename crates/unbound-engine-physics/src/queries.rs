@@ -33,9 +33,7 @@ impl<'a> SpatialQueryHelper<'a> {
         filter: &QueryFilterConfig,
     ) -> Option<RaycastHit> {
         self.world
-            .raycast_all(origin, direction, max_distance, solid, filter)
-            .into_iter()
-            .next()
+            .raycast_closest_deterministic(origin, direction, max_distance, solid, filter)
     }
 
     #[must_use]
@@ -49,6 +47,19 @@ impl<'a> SpatialQueryHelper<'a> {
     ) -> Vec<RaycastHit> {
         self.world
             .raycast_all(origin, direction, max_distance, solid, filter)
+    }
+
+    pub fn raycast_all_into(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        solid: bool,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<RaycastHit>,
+    ) {
+        self.world
+            .raycast_all_into(origin, direction, max_distance, solid, filter, out);
     }
 
     #[must_use]
@@ -115,6 +126,24 @@ impl<'a> SpatialQueryHelper<'a> {
             .sweep_shape_all(shape, origin, rotation, direction, max_distance, filter)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shape cast helper requires explicit shape, pose, direction, max_distance, filter, and output buffer"
+    )]
+    pub fn cast_shape_all_into(
+        &self,
+        shape: &ColliderShape,
+        origin: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        self.world
+            .sweep_shape_all_into(shape, origin, rotation, direction, max_distance, filter, out);
+    }
+
     #[must_use]
     pub fn cast_sphere_nearest(
         &self,
@@ -139,6 +168,19 @@ impl<'a> SpatialQueryHelper<'a> {
     ) -> Vec<SweepHit> {
         self.world
             .sweep_sphere_all(origin, radius, direction, max_distance, filter)
+    }
+
+    pub fn cast_sphere_all_into(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        self.world
+            .sweep_sphere_all_into(origin, radius, direction, max_distance, filter, out);
     }
 
     #[must_use]
@@ -191,6 +233,33 @@ impl<'a> SpatialQueryHelper<'a> {
             max_distance,
             filter,
         )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "capsule cast helper requires explicit origin, dimensions, rotation, direction, max_distance, filter, and output buffer"
+    )]
+    pub fn cast_capsule_all_into(
+        &self,
+        origin: Vec3,
+        half_height: f32,
+        radius: f32,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        self.world.sweep_capsule_all_into(
+            origin,
+            rotation,
+            half_height,
+            radius,
+            direction,
+            max_distance,
+            filter,
+            out,
+        );
     }
 
     #[must_use]
@@ -280,6 +349,31 @@ impl<'a> SpatialQueryHelper<'a> {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "box cast helper requires explicit origin, extents, rotation, direction, max_distance, filter, and output buffer"
+    )]
+    pub fn cast_box_all_into(
+        &self,
+        origin: Vec3,
+        half_extents: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        self.world.sweep_shape_all_into(
+            &ColliderShape::Cuboid { half_extents },
+            origin,
+            rotation,
+            direction,
+            max_distance,
+            filter,
+            out,
+        );
+    }
+
     #[must_use]
     pub fn overlap_sphere(
         &self,
@@ -290,6 +384,16 @@ impl<'a> SpatialQueryHelper<'a> {
         self.world.overlap_sphere(center, radius, filter)
     }
 
+    pub fn overlap_sphere_into(
+        &self,
+        center: Vec3,
+        radius: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        self.world.overlap_sphere_into(center, radius, filter, out);
+    }
+
     #[must_use]
     pub fn nearest_in_sphere(
         &self,
@@ -297,10 +401,7 @@ impl<'a> SpatialQueryHelper<'a> {
         radius: f32,
         filter: &QueryFilterConfig,
     ) -> Option<OverlapHit> {
-        self.world
-            .overlap_sphere(center, radius, filter)
-            .into_iter()
-            .next()
+        self.world.nearest_in_sphere(center, radius, filter)
     }
 
     #[must_use]
@@ -314,6 +415,19 @@ impl<'a> SpatialQueryHelper<'a> {
     ) -> Vec<OverlapHit> {
         self.world
             .overlap_capsule(center, rotation, half_height, radius, filter)
+    }
+
+    pub fn overlap_capsule_into(
+        &self,
+        center: Vec3,
+        half_height: f32,
+        radius: f32,
+        rotation: Quat,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        self.world
+            .overlap_capsule_into(center, rotation, half_height, radius, filter, out);
     }
 
     #[must_use]
@@ -332,6 +446,23 @@ impl<'a> SpatialQueryHelper<'a> {
         )
     }
 
+    pub fn overlap_box_into(
+        &self,
+        center: Vec3,
+        half_extents: Vec3,
+        rotation: Quat,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        self.world.overlap_shape_into(
+            &ColliderShape::Cuboid { half_extents },
+            center,
+            rotation,
+            filter,
+            out,
+        );
+    }
+
     #[must_use]
     pub fn overlap_shape(
         &self,
@@ -343,6 +474,18 @@ impl<'a> SpatialQueryHelper<'a> {
         self.world.overlap_shape(shape, position, rotation, filter)
     }
 
+    pub fn overlap_shape_into(
+        &self,
+        shape: &ColliderShape,
+        position: Vec3,
+        rotation: Quat,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        self.world
+            .overlap_shape_into(shape, position, rotation, filter, out);
+    }
+
     #[must_use]
     pub fn overlap_cone(
         &self,
@@ -352,6 +495,21 @@ impl<'a> SpatialQueryHelper<'a> {
         half_angle_radians: f32,
         filter: &QueryFilterConfig,
     ) -> Vec<OverlapHit> {
+        let mut hits = Vec::new();
+        self.overlap_cone_into(origin, forward, range, half_angle_radians, filter, &mut hits);
+        hits
+    }
+
+    pub fn overlap_cone_into(
+        &self,
+        origin: Vec3,
+        forward: Vec3,
+        range: f32,
+        half_angle_radians: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        out.clear();
         if !origin.is_finite()
             || !forward.is_finite()
             || !range.is_finite()
@@ -359,32 +517,29 @@ impl<'a> SpatialQueryHelper<'a> {
             || !half_angle_radians.is_finite()
             || half_angle_radians < 0.0
         {
-            return Vec::new();
+            return;
         }
         let fwd_len_sq = forward.length_squared();
         if !fwd_len_sq.is_finite() || fwd_len_sq <= 1.0e-12 {
-            return Vec::new();
+            return;
         }
         let unit_forward = forward / det_sqrt(fwd_len_sq);
         let clamped_half = half_angle_radians.clamp(0.0, std::f32::consts::PI);
         let min_cos = det_cos(clamped_half);
 
-        self.world
-            .overlap_sphere(origin, range, filter)
-            .into_iter()
-            .filter(|hit| {
-                let to_hit = hit.closest_point - origin;
-                let len_sq = to_hit.length_squared();
-                if !len_sq.is_finite() {
-                    return false;
-                }
-                if len_sq <= 1.0e-12 {
-                    return true;
-                }
-                let dir = to_hit / det_sqrt(len_sq);
-                dir.dot(unit_forward) >= min_cos
-            })
-            .collect()
+        self.world.overlap_sphere_into(origin, range, filter, out);
+        out.retain(|hit| {
+            let to_hit = hit.closest_point - origin;
+            let len_sq = to_hit.length_squared();
+            if !len_sq.is_finite() {
+                return false;
+            }
+            if len_sq <= 1.0e-12 {
+                return true;
+            }
+            let dir = to_hit / det_sqrt(len_sq);
+            dir.dot(unit_forward) >= min_cos
+        });
     }
 
     #[must_use]

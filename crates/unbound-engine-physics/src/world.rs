@@ -34,7 +34,7 @@ use rapier3d::pipeline::{
 };
 use rapier3d::prelude::ActiveCollisionTypes;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use unbound_engine_core::{
     DirtyDomain, DirtySet, Entity, EventRegistry, PieParticipant, Transform, World,
@@ -61,6 +61,28 @@ pub struct StepEvents {
     pub collisions: Vec<CollisionEvent>,
     pub sensors: Vec<SensorEvent>,
     pub triggers: Vec<TriggerEvent>,
+}
+
+impl StepEvents {
+    #[must_use]
+    pub fn with_capacity(collisions: usize, sensors: usize, triggers: usize) -> Self {
+        Self {
+            collisions: Vec::with_capacity(collisions),
+            sensors: Vec::with_capacity(sensors),
+            triggers: Vec::with_capacity(triggers),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.collisions.clear();
+        self.sensors.clear();
+        self.triggers.clear();
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.collisions.is_empty() && self.sensors.is_empty() && self.triggers.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -857,10 +879,13 @@ impl PhysicsWorld {
                             .get::<Transform>(entity)
                             .map(|t| *t)
                             .unwrap_or(Transform::IDENTITY);
+                        let safe_pos = sanitize_finite_vec3(transform.translation);
+                        let safe_rot = det_normalize_quat(transform.rotation);
+                        let safe_local_offset = sanitize_finite_vec3(collider_comp.local_offset);
+                        let safe_local_rot = det_normalize_quat(collider_comp.local_rotation);
                         let world_pose = to_rapier_pose(&Transform {
-                            translation: transform.translation
-                                + transform.rotation * collider_comp.local_offset,
-                            rotation: transform.rotation * collider_comp.local_rotation,
+                            translation: safe_pos + safe_rot * safe_local_offset,
+                            rotation: safe_rot * safe_local_rot,
                             scale: Vec3::ONE,
                         });
                         collider.set_position(world_pose);
@@ -996,9 +1021,7 @@ impl PhysicsWorld {
     }
 
     pub fn step_into(&mut self, dt: f32, out: &mut StepEvents) {
-        out.collisions.clear();
-        out.sensors.clear();
-        out.triggers.clear();
+        out.clear();
 
         if dt.is_finite() && dt > 0.0 {
             self.state.integration_parameters.dt = dt.clamp(1.0e-5, 1.0);
@@ -1953,27 +1976,7 @@ impl PhysicsWorld {
         solid: bool,
         filter: &QueryFilterConfig,
     ) -> Option<RaycastHit> {
-        let dir = det_normalize_vec3(direction)?;
-        if !origin.is_finite() || !max_distance.is_finite() || max_distance <= 0.0 {
-            return None;
-        }
-        let ray = Ray::new(to_rapier_vec(origin), to_rapier_vec(dir));
-        let query_pipeline = self.state.broad_phase.as_query_pipeline(
-            self.state.narrow_phase.query_dispatcher(),
-            &self.state.bodies,
-            &self.state.colliders,
-            self.build_query_filter(filter),
-        );
-        let (handle, intersection) =
-            query_pipeline.cast_ray_and_get_normal(&ray, max_distance, solid)?;
-        let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
-        let point = from_rapier_vec(ray.point_at(intersection.time_of_impact));
-        Some(RaycastHit {
-            entity,
-            distance: intersection.time_of_impact,
-            point,
-            normal: from_rapier_vec(intersection.normal),
-        })
+        self.raycast_closest_deterministic(origin, direction, max_distance, solid, filter)
     }
 
     #[must_use]
@@ -1985,11 +1988,26 @@ impl PhysicsWorld {
         solid: bool,
         filter: &QueryFilterConfig,
     ) -> Vec<RaycastHit> {
+        let mut hits = Vec::new();
+        self.raycast_all_into(origin, direction, max_distance, solid, filter, &mut hits);
+        hits
+    }
+
+    pub fn raycast_all_into(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        solid: bool,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<RaycastHit>,
+    ) {
+        out.clear();
         let Some(dir) = det_normalize_vec3(direction) else {
-            return Vec::new();
+            return;
         };
         if !origin.is_finite() || !max_distance.is_finite() || max_distance <= 0.0 {
-            return Vec::new();
+            return;
         }
         let ray = Ray::new(to_rapier_vec(origin), to_rapier_vec(dir));
         let query_pipeline = self.state.broad_phase.as_query_pipeline(
@@ -1998,11 +2016,10 @@ impl PhysicsWorld {
             &self.state.colliders,
             self.build_query_filter(filter),
         );
-        let mut hits = Vec::new();
         for (handle, _, intersection) in query_pipeline.intersect_ray(ray, max_distance, solid) {
             if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
                 let distance = canonical_distance(intersection.time_of_impact);
-                hits.push(RaycastHit {
+                out.push(RaycastHit {
                     entity,
                     distance,
                     point: sanitize_finite_vec3(from_rapier_vec(ray.point_at(distance))),
@@ -2010,8 +2027,7 @@ impl PhysicsWorld {
                 });
             }
         }
-        hits.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
-        hits
+        out.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
     }
 
     #[must_use]
@@ -2032,7 +2048,6 @@ impl PhysicsWorld {
         {
             return None;
         }
-        let shared = build_shared_shape(shape).ok()?;
         let pose = to_rapier_pose(&Transform {
             translation: origin,
             rotation,
@@ -2050,15 +2065,16 @@ impl PhysicsWorld {
             &self.state.colliders,
             self.build_query_filter(filter),
         );
-        let (handle, hit) =
-            query_pipeline.cast_shape(&pose, to_rapier_vec(velocity), shared.as_ref(), options)?;
+        let (handle, hit) = with_raw_shape(shape, |raw_shape| {
+            query_pipeline.cast_shape(&pose, to_rapier_vec(velocity), raw_shape, options)
+        })??;
         let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
         Some(ShapecastHit {
             entity,
-            distance: hit.time_of_impact,
-            witness_world: from_rapier_vec(hit.witness1),
-            witness_local: from_rapier_vec(hit.witness2),
-            normal: from_rapier_vec(hit.normal1),
+            distance: canonical_distance(hit.time_of_impact.clamp(0.0, max_toi)),
+            witness_world: sanitize_finite_vec3(from_rapier_vec(hit.witness1)),
+            witness_local: sanitize_finite_vec3(from_rapier_vec(hit.witness2)),
+            normal: sanitize_finite_vec3(from_rapier_vec(hit.normal1)),
         })
     }
 
@@ -2102,9 +2118,9 @@ impl PhysicsWorld {
         let entity = self.entity_from_collider_parts(handle.into_raw_parts())?;
         Some(SphereCastHit {
             entity,
-            distance: hit.time_of_impact.clamp(0.0, max_distance),
-            point: from_rapier_vec(hit.witness1),
-            normal: from_rapier_vec(hit.normal1),
+            distance: canonical_distance(hit.time_of_impact.clamp(0.0, max_distance)),
+            point: sanitize_finite_vec3(from_rapier_vec(hit.witness1)),
+            normal: sanitize_finite_vec3(from_rapier_vec(hit.normal1)),
         })
     }
 
@@ -2140,12 +2156,23 @@ impl PhysicsWorld {
         rotation: Quat,
         filter: &QueryFilterConfig,
     ) -> Vec<Entity> {
+        let mut entities = Vec::new();
+        self.intersect_shape_into(shape, position, rotation, filter, &mut entities);
+        entities
+    }
+
+    pub fn intersect_shape_into(
+        &self,
+        shape: &ColliderShape,
+        position: Vec3,
+        rotation: Quat,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<Entity>,
+    ) {
+        out.clear();
         if !position.is_finite() || !rotation.is_finite() {
-            return Vec::new();
+            return;
         }
-        let Ok(shared) = build_shared_shape(shape) else {
-            return Vec::new();
-        };
         let pose = to_rapier_pose(&Transform {
             translation: position,
             rotation,
@@ -2157,19 +2184,33 @@ impl PhysicsWorld {
             &self.state.colliders,
             self.build_query_filter(filter),
         );
-        let mut entities = BTreeSet::new();
-        for (handle, _) in query_pipeline.intersect_shape(pose, shared.as_ref()) {
-            if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
-                entities.insert(entity);
+        let _ = with_raw_shape(shape, |raw_shape| {
+            for (handle, _) in query_pipeline.intersect_shape(pose, raw_shape) {
+                if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
+                    out.push(entity);
+                }
             }
-        }
-        entities.into_iter().collect()
+        });
+        out.sort_unstable();
+        out.dedup();
     }
 
     #[must_use]
     pub fn intersect_point(&self, point: Vec3, filter: &QueryFilterConfig) -> Vec<Entity> {
+        let mut entities = Vec::new();
+        self.intersect_point_into(point, filter, &mut entities);
+        entities
+    }
+
+    pub fn intersect_point_into(
+        &self,
+        point: Vec3,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<Entity>,
+    ) {
+        out.clear();
         if !point.is_finite() {
-            return Vec::new();
+            return;
         }
         let query_pipeline = self.state.broad_phase.as_query_pipeline(
             self.state.narrow_phase.query_dispatcher(),
@@ -2177,29 +2218,27 @@ impl PhysicsWorld {
             &self.state.colliders,
             self.build_query_filter(filter),
         );
-        let mut entities = BTreeSet::new();
         for (handle, _) in query_pipeline.intersect_point(to_rapier_vec(point)) {
             if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
-                entities.insert(entity);
+                out.push(entity);
             }
         }
-        entities.into_iter().collect()
+        out.sort_unstable();
+        out.dedup();
     }
 
-    #[must_use]
-    pub fn overlap_shape(
+    fn overlap_raw_shape_into(
         &self,
-        shape: &ColliderShape,
+        shape: &dyn Shape,
         position: Vec3,
         rotation: Quat,
         filter: &QueryFilterConfig,
-    ) -> Vec<OverlapHit> {
+        out: &mut Vec<OverlapHit>,
+    ) {
+        out.clear();
         if !position.is_finite() || !rotation.is_finite() {
-            return Vec::new();
+            return;
         }
-        let Ok(shared) = build_shared_shape(shape) else {
-            return Vec::new();
-        };
         let pose = to_rapier_pose(&Transform {
             translation: position,
             rotation,
@@ -2212,9 +2251,8 @@ impl PhysicsWorld {
             self.build_query_filter(filter),
         );
         let query_center = to_rapier_vec(position);
-        let mut best_by_entity: BTreeMap<u64, OverlapHit> = BTreeMap::new();
 
-        for (handle, collider) in query_pipeline.intersect_shape(pose, shared.as_ref()) {
+        for (handle, collider) in query_pipeline.intersect_shape(pose, shape) {
             let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) else {
                 continue;
             };
@@ -2228,25 +2266,51 @@ impl PhysicsWorld {
             } else {
                 canonical_distance(det_sqrt((closest_point - position).length_squared()))
             };
-            let hit = OverlapHit {
+            out.push(OverlapHit {
                 entity,
                 distance,
                 closest_point,
-            };
-            let bits = entity.to_bits().get();
-            match best_by_entity.get(&bits) {
-                Some(existing)
-                    if deterministic_hit_key(existing.distance, existing.entity)
-                        <= deterministic_hit_key(hit.distance, hit.entity) => {}
-                _ => {
-                    best_by_entity.insert(bits, hit);
-                }
-            }
+            });
         }
 
-        let mut hits: Vec<OverlapHit> = best_by_entity.into_values().collect();
-        hits.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
+        out.sort_unstable_by_key(|hit| {
+            (
+                hit.entity.to_bits().get(),
+                deterministic_hit_key(hit.distance, hit.entity),
+            )
+        });
+        out.dedup_by_key(|hit| hit.entity);
+        out.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
+    }
+
+    #[must_use]
+    pub fn overlap_shape(
+        &self,
+        shape: &ColliderShape,
+        position: Vec3,
+        rotation: Quat,
+        filter: &QueryFilterConfig,
+    ) -> Vec<OverlapHit> {
+        let mut hits = Vec::new();
+        self.overlap_shape_into(shape, position, rotation, filter, &mut hits);
         hits
+    }
+
+    pub fn overlap_shape_into(
+        &self,
+        shape: &ColliderShape,
+        position: Vec3,
+        rotation: Quat,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        out.clear();
+        if !position.is_finite() || !rotation.is_finite() {
+            return;
+        }
+        let _ = with_raw_shape(shape, |raw_shape| {
+            self.overlap_raw_shape_into(raw_shape, position, rotation, filter, out);
+        });
     }
 
     #[must_use]
@@ -2256,12 +2320,79 @@ impl PhysicsWorld {
         radius: f32,
         filter: &QueryFilterConfig,
     ) -> Vec<OverlapHit> {
-        self.overlap_shape(
-            &ColliderShape::Ball { radius },
-            center,
-            Quat::IDENTITY,
-            filter,
-        )
+        let mut hits = Vec::new();
+        self.overlap_sphere_into(center, radius, filter, &mut hits);
+        hits
+    }
+
+    pub fn overlap_sphere_into(
+        &self,
+        center: Vec3,
+        radius: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        out.clear();
+        if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return;
+        }
+        let raw = Ball::new(radius);
+        self.overlap_raw_shape_into(&raw, center, Quat::IDENTITY, filter, out);
+    }
+
+    #[must_use]
+    pub fn nearest_in_sphere(
+        &self,
+        center: Vec3,
+        radius: f32,
+        filter: &QueryFilterConfig,
+    ) -> Option<OverlapHit> {
+        if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
+        let raw = Ball::new(radius);
+        let pose = to_rapier_pose(&Transform {
+            translation: center,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        });
+        let query_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let query_center = to_rapier_vec(center);
+        let mut best: Option<((u32, u64), OverlapHit)> = None;
+
+        for (handle, collider) in query_pipeline.intersect_shape(pose, &raw) {
+            let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) else {
+                continue;
+            };
+            let projection =
+                collider
+                    .shape()
+                    .project_point(collider.position(), query_center, true);
+            let closest_point = sanitize_finite_vec3(from_rapier_vec(projection.point));
+            let distance = if projection.is_inside {
+                0.0
+            } else {
+                canonical_distance(det_sqrt((closest_point - center).length_squared()))
+            };
+            let key = deterministic_hit_key(distance, entity);
+            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                best = Some((
+                    key,
+                    OverlapHit {
+                        entity,
+                        distance,
+                        closest_point,
+                    },
+                ));
+            }
+        }
+
+        best.map(|(_, hit)| hit)
     }
 
     #[must_use]
@@ -2273,15 +2404,32 @@ impl PhysicsWorld {
         radius: f32,
         filter: &QueryFilterConfig,
     ) -> Vec<OverlapHit> {
-        self.overlap_shape(
-            &ColliderShape::CapsuleY {
-                half_height,
-                radius,
-            },
-            center,
-            rotation,
-            filter,
-        )
+        let mut hits = Vec::new();
+        self.overlap_capsule_into(center, rotation, half_height, radius, filter, &mut hits);
+        hits
+    }
+
+    pub fn overlap_capsule_into(
+        &self,
+        center: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        out.clear();
+        if !center.is_finite()
+            || !rotation.is_finite()
+            || !half_height.is_finite()
+            || half_height < 0.0
+            || !radius.is_finite()
+            || radius <= 0.0
+        {
+            return;
+        }
+        let raw = Capsule::new_y(half_height, radius);
+        self.overlap_raw_shape_into(&raw, center, rotation, filter, out);
     }
 
     #[must_use]
@@ -2291,15 +2439,122 @@ impl PhysicsWorld {
         max: Vec3,
         filter: &QueryFilterConfig,
     ) -> Vec<OverlapHit> {
+        let mut hits = Vec::new();
+        self.overlap_aabb_into(min, max, filter, &mut hits);
+        hits
+    }
+
+    pub fn overlap_aabb_into(
+        &self,
+        min: Vec3,
+        max: Vec3,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        out.clear();
         let Some((center, half_extents)) = aabb_center_and_half_extents(min, max) else {
-            return Vec::new();
+            return;
         };
-        self.overlap_shape(
-            &ColliderShape::Cuboid { half_extents },
-            center,
-            Quat::IDENTITY,
-            filter,
-        )
+        let raw = Cuboid::new(to_rapier_vec(half_extents));
+        self.overlap_raw_shape_into(&raw, center, Quat::IDENTITY, filter, out);
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "raw shape sweep-all requires shape, pose, direction, max_distance, filter, and output buffer"
+    )]
+    fn sweep_raw_shape_all_into(
+        &self,
+        shape: &dyn Shape,
+        origin: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        out.clear();
+        let Some(dir) = det_normalize_vec3(direction) else {
+            return;
+        };
+        if !origin.is_finite()
+            || !rotation.is_finite()
+            || !max_distance.is_finite()
+            || max_distance <= 0.0
+        {
+            return;
+        }
+        let end_translation = origin + dir * max_distance;
+        if !end_translation.is_finite() {
+            return;
+        }
+
+        let start_pose = to_rapier_pose(&Transform {
+            translation: origin,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let end_pose = to_rapier_pose(&Transform {
+            translation: end_translation,
+            rotation,
+            scale: Vec3::ONE,
+        });
+        let swept_aabb = shape
+            .compute_aabb(&start_pose)
+            .merged(&shape.compute_aabb(&end_pose));
+        if !aabb_is_finite(&swept_aabb) {
+            return;
+        }
+
+        let broad_pipeline = self.state.broad_phase.as_query_pipeline(
+            self.state.narrow_phase.query_dispatcher(),
+            &self.state.bodies,
+            &self.state.colliders,
+            self.build_query_filter(filter),
+        );
+        let options = ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+
+        for (target_handle, _) in broad_pipeline.intersect_aabb_conservative(swept_aabb) {
+            let Some(entity) = self.entity_from_collider_parts(target_handle.into_raw_parts())
+            else {
+                continue;
+            };
+            let predicate =
+                |handle: ColliderHandle, _: &rapier3d::geometry::Collider| handle == target_handle;
+            let target_pipeline = self.state.broad_phase.as_query_pipeline(
+                self.state.narrow_phase.query_dispatcher(),
+                &self.state.bodies,
+                &self.state.colliders,
+                QueryFilter::default().predicate(&predicate),
+            );
+            if let Some((_, hit)) =
+                target_pipeline.cast_shape(&start_pose, to_rapier_vec(dir), shape, options)
+            {
+                let distance = canonical_distance(hit.time_of_impact.clamp(0.0, max_distance));
+                let point = sanitize_finite_vec3(from_rapier_vec(hit.witness1));
+                let normal = det_normalize_vec3(from_rapier_vec(hit.normal1)).unwrap_or(Vec3::ZERO);
+                out.push(SweepHit {
+                    entity,
+                    distance,
+                    point,
+                    normal,
+                });
+            }
+        }
+
+        out.sort_unstable_by_key(|hit| {
+            (
+                hit.entity.to_bits().get(),
+                deterministic_hit_key(hit.distance, hit.entity),
+            )
+        });
+        out.dedup_by_key(|hit| hit.entity);
+        out.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
     }
 
     #[must_use]
@@ -2312,87 +2567,45 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Vec<SweepHit> {
-        let Some(dir) = det_normalize_vec3(direction) else {
-            return Vec::new();
-        };
-        if !origin.is_finite()
-            || !rotation.is_finite()
-            || !max_distance.is_finite()
-            || max_distance <= 0.0
-        {
-            return Vec::new();
-        }
-        let Ok(shared) = build_shared_shape(shape) else {
-            return Vec::new();
-        };
-
-        let start_pose = to_rapier_pose(&Transform {
-            translation: origin,
-            rotation,
-            scale: Vec3::ONE,
-        });
-        let end_pose = to_rapier_pose(&Transform {
-            translation: origin + dir * max_distance,
-            rotation,
-            scale: Vec3::ONE,
-        });
-        let swept_aabb = shared
-            .compute_aabb(&start_pose)
-            .merged(&shared.compute_aabb(&end_pose));
-
-        let broad_pipeline = self.state.broad_phase.as_query_pipeline(
-            self.state.narrow_phase.query_dispatcher(),
-            &self.state.bodies,
-            &self.state.colliders,
-            self.build_query_filter(filter),
-        );
-        let mut candidates: BTreeMap<u64, ColliderHandle> = BTreeMap::new();
-        for (handle, _) in broad_pipeline.intersect_aabb_conservative(swept_aabb) {
-            if let Some(entity) = self.entity_from_collider_parts(handle.into_raw_parts()) {
-                candidates.insert(entity.to_bits().get(), handle);
-            }
-        }
-
-        let options = ShapeCastOptions {
-            max_time_of_impact: max_distance,
-            target_distance: 0.0,
-            stop_at_penetration: true,
-            compute_impact_geometry_on_penetration: true,
-        };
         let mut hits = Vec::new();
-
-        for (entity_bits, target_handle) in candidates {
-            let Some(entity) = Entity::from_bits(entity_bits) else {
-                continue;
-            };
-            let predicate =
-                |handle: ColliderHandle, _: &rapier3d::geometry::Collider| handle == target_handle;
-            let target_pipeline = self.state.broad_phase.as_query_pipeline(
-                self.state.narrow_phase.query_dispatcher(),
-                &self.state.bodies,
-                &self.state.colliders,
-                QueryFilter::default().predicate(&predicate),
-            );
-            if let Some((_, hit)) = target_pipeline.cast_shape(
-                &start_pose,
-                to_rapier_vec(dir),
-                shared.as_ref(),
-                options,
-            ) {
-                let distance = canonical_distance(hit.time_of_impact.clamp(0.0, max_distance));
-                let point = sanitize_finite_vec3(from_rapier_vec(hit.witness1));
-                let normal = det_normalize_vec3(from_rapier_vec(hit.normal1)).unwrap_or(Vec3::ZERO);
-                hits.push(SweepHit {
-                    entity,
-                    distance,
-                    point,
-                    normal,
-                });
-            }
-        }
-
-        hits.sort_unstable_by_key(|hit| deterministic_hit_key(hit.distance, hit.entity));
+        self.sweep_shape_all_into(
+            shape,
+            origin,
+            rotation,
+            direction,
+            max_distance,
+            filter,
+            &mut hits,
+        );
         hits
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shape sweep-all requires explicit shape, pose, direction, max_distance, filter, and output buffer"
+    )]
+    pub fn sweep_shape_all_into(
+        &self,
+        shape: &ColliderShape,
+        origin: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        out.clear();
+        let _ = with_raw_shape(shape, |raw_shape| {
+            self.sweep_raw_shape_all_into(
+                raw_shape,
+                origin,
+                rotation,
+                direction,
+                max_distance,
+                filter,
+                out,
+            );
+        });
     }
 
     fn sweep_raw_shape_closest(
@@ -2412,6 +2625,10 @@ impl PhysicsWorld {
         {
             return None;
         }
+        let end_translation = origin + dir * max_distance;
+        if !end_translation.is_finite() {
+            return None;
+        }
 
         let start_pose = to_rapier_pose(&Transform {
             translation: origin,
@@ -2419,13 +2636,16 @@ impl PhysicsWorld {
             scale: Vec3::ONE,
         });
         let end_pose = to_rapier_pose(&Transform {
-            translation: origin + dir * max_distance,
+            translation: end_translation,
             rotation,
             scale: Vec3::ONE,
         });
         let swept_aabb = shape
             .compute_aabb(&start_pose)
             .merged(&shape.compute_aabb(&end_pose));
+        if !aabb_is_finite(&swept_aabb) {
+            return None;
+        }
 
         let broad_pipeline = self.state.broad_phase.as_query_pipeline(
             self.state.narrow_phase.query_dispatcher(),
@@ -2479,7 +2699,7 @@ impl PhysicsWorld {
         best.map(|(_, hit)| hit)
     }
 
-    fn raycast_closest_deterministic(
+    pub(crate) fn raycast_closest_deterministic(
         &self,
         origin: Vec3,
         direction: Vec3,
@@ -2530,156 +2750,9 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Option<SweepHit> {
-        match shape {
-            ColliderShape::Ball { radius } => {
-                if !radius.is_finite() || *radius <= 0.0 {
-                    return None;
-                }
-                let raw = Ball::new(*radius);
-                self.sweep_raw_shape_closest(
-                    &raw,
-                    origin,
-                    rotation,
-                    direction,
-                    max_distance,
-                    filter,
-                )
-            }
-            ColliderShape::Cuboid { half_extents } => {
-                if !half_extents.is_finite()
-                    || half_extents.x <= 0.0
-                    || half_extents.y <= 0.0
-                    || half_extents.z <= 0.0
-                {
-                    return None;
-                }
-                let raw = Cuboid::new(to_rapier_vec(*half_extents));
-                self.sweep_raw_shape_closest(
-                    &raw,
-                    origin,
-                    rotation,
-                    direction,
-                    max_distance,
-                    filter,
-                )
-            }
-            ColliderShape::CapsuleY {
-                half_height,
-                radius,
-            } => {
-                if !half_height.is_finite()
-                    || *half_height < 0.0
-                    || !radius.is_finite()
-                    || *radius <= 0.0
-                {
-                    return None;
-                }
-                let raw = Capsule::new_y(*half_height, *radius);
-                self.sweep_raw_shape_closest(
-                    &raw,
-                    origin,
-                    rotation,
-                    direction,
-                    max_distance,
-                    filter,
-                )
-            }
-            ColliderShape::CapsuleX {
-                half_height,
-                radius,
-            } => {
-                if !half_height.is_finite()
-                    || *half_height < 0.0
-                    || !radius.is_finite()
-                    || *radius <= 0.0
-                {
-                    return None;
-                }
-                let raw = Capsule::new_x(*half_height, *radius);
-                self.sweep_raw_shape_closest(
-                    &raw,
-                    origin,
-                    rotation,
-                    direction,
-                    max_distance,
-                    filter,
-                )
-            }
-            ColliderShape::CapsuleZ {
-                half_height,
-                radius,
-            } => {
-                if !half_height.is_finite()
-                    || *half_height < 0.0
-                    || !radius.is_finite()
-                    || *radius <= 0.0
-                {
-                    return None;
-                }
-                let raw = Capsule::new_z(*half_height, *radius);
-                self.sweep_raw_shape_closest(
-                    &raw,
-                    origin,
-                    rotation,
-                    direction,
-                    max_distance,
-                    filter,
-                )
-            }
-            ColliderShape::Cylinder {
-                half_height,
-                radius,
-            } => {
-                if !half_height.is_finite()
-                    || *half_height <= 0.0
-                    || !radius.is_finite()
-                    || *radius <= 0.0
-                {
-                    return None;
-                }
-                let raw = Cylinder::new(*half_height, *radius);
-                self.sweep_raw_shape_closest(
-                    &raw,
-                    origin,
-                    rotation,
-                    direction,
-                    max_distance,
-                    filter,
-                )
-            }
-            ColliderShape::Cone {
-                half_height,
-                radius,
-            } => {
-                if !half_height.is_finite()
-                    || *half_height <= 0.0
-                    || !radius.is_finite()
-                    || *radius <= 0.0
-                {
-                    return None;
-                }
-                let raw = Cone::new(*half_height, *radius);
-                self.sweep_raw_shape_closest(
-                    &raw,
-                    origin,
-                    rotation,
-                    direction,
-                    max_distance,
-                    filter,
-                )
-            }
-            ColliderShape::TriMesh { .. } | ColliderShape::ConvexHull { .. } => {
-                let shared = build_shared_shape(shape).ok()?;
-                self.sweep_raw_shape_closest(
-                    shared.as_ref(),
-                    origin,
-                    rotation,
-                    direction,
-                    max_distance,
-                    filter,
-                )
-            }
-        }
+        with_raw_shape(shape, |raw| {
+            self.sweep_raw_shape_closest(raw, origin, rotation, direction, max_distance, filter)
+        })?
     }
 
     #[must_use]
@@ -2691,14 +2764,34 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Vec<SweepHit> {
-        self.sweep_shape_all(
-            &ColliderShape::Ball { radius },
+        let mut hits = Vec::new();
+        self.sweep_sphere_all_into(origin, radius, direction, max_distance, filter, &mut hits);
+        hits
+    }
+
+    pub fn sweep_sphere_all_into(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        out.clear();
+        if !radius.is_finite() || radius <= 0.0 {
+            return;
+        }
+        let raw = Ball::new(radius);
+        self.sweep_raw_shape_all_into(
+            &raw,
             origin,
             Quat::IDENTITY,
             direction,
             max_distance,
             filter,
-        )
+            out,
+        );
     }
 
     #[must_use]
@@ -2739,17 +2832,49 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Vec<SweepHit> {
-        self.sweep_shape_all(
-            &ColliderShape::CapsuleY {
-                half_height,
-                radius,
-            },
+        let mut hits = Vec::new();
+        self.sweep_capsule_all_into(
+            origin,
+            rotation,
+            half_height,
+            radius,
+            direction,
+            max_distance,
+            filter,
+            &mut hits,
+        );
+        hits
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "capsule sweep requires explicit origin, orientation, dimensions, direction, distance, filter, and output buffer"
+    )]
+    pub fn sweep_capsule_all_into(
+        &self,
+        origin: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        out.clear();
+        if !half_height.is_finite() || half_height < 0.0 || !radius.is_finite() || radius <= 0.0 {
+            return;
+        }
+        let raw = Capsule::new_y(half_height, radius);
+        self.sweep_raw_shape_all_into(
+            &raw,
             origin,
             rotation,
             direction,
             max_distance,
             filter,
-        )
+            out,
+        );
     }
 
     #[must_use]
@@ -2783,17 +2908,34 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilterConfig,
     ) -> Vec<SweepHit> {
+        let mut hits = Vec::new();
+        self.sweep_aabb_all_into(min, max, direction, max_distance, filter, &mut hits);
+        hits
+    }
+
+    pub fn sweep_aabb_all_into(
+        &self,
+        min: Vec3,
+        max: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilterConfig,
+        out: &mut Vec<SweepHit>,
+    ) {
+        out.clear();
         let Some((center, half_extents)) = aabb_center_and_half_extents(min, max) else {
-            return Vec::new();
+            return;
         };
-        self.sweep_shape_all(
-            &ColliderShape::Cuboid { half_extents },
+        let raw = Cuboid::new(to_rapier_vec(half_extents));
+        self.sweep_raw_shape_all_into(
+            &raw,
             center,
             Quat::IDENTITY,
             direction,
             max_distance,
             filter,
-        )
+            out,
+        );
     }
 
     #[must_use]
@@ -2819,8 +2961,21 @@ impl PhysicsWorld {
 
     #[must_use]
     pub fn raycast_batch(&self, queries: &[BatchRaycastQuery]) -> Vec<BatchRaycastResult> {
-        let mut order: Vec<usize> = (0..queries.len()).collect();
-        order.sort_unstable_by_key(|&idx| {
+        let mut results = Vec::with_capacity(queries.len());
+        self.raycast_batch_into(queries, &mut results);
+        results
+    }
+
+    pub fn raycast_batch_into(
+        &self,
+        queries: &[BatchRaycastQuery],
+        out: &mut Vec<BatchRaycastResult>,
+    ) {
+        out.clear();
+        if queries.is_empty() {
+            return;
+        }
+        let sort_key = |idx: usize| {
             let q = &queries[idx];
             (
                 q.query_id,
@@ -2831,10 +2986,8 @@ impl PhysicsWorld {
                 query_filter_sort_key(&q.filter),
                 idx,
             )
-        });
-
-        let mut results = Vec::with_capacity(order.len());
-        for idx in order {
+        };
+        let mut push_query = |idx: usize| {
             let q = &queries[idx];
             let hit = self.raycast_closest_deterministic(
                 q.origin,
@@ -2843,18 +2996,54 @@ impl PhysicsWorld {
                 q.solid,
                 &q.filter,
             );
-            results.push(BatchRaycastResult {
+            out.push(BatchRaycastResult {
                 query_id: q.query_id,
                 hit,
             });
+        };
+
+        if queries.windows(2).all(|w| w[0].query_id < w[1].query_id) {
+            for idx in 0..queries.len() {
+                push_query(idx);
+            }
+            return;
         }
-        results
+        if queries.len() <= 64 {
+            let mut stack_order = [0_usize; 64];
+            let order = &mut stack_order[..queries.len()];
+            for (slot, idx) in order.iter_mut().enumerate() {
+                *idx = slot;
+            }
+            order.sort_unstable_by_key(|&idx| sort_key(idx));
+            for &idx in order.iter() {
+                push_query(idx);
+            }
+            return;
+        }
+        let mut order: Vec<usize> = (0..queries.len()).collect();
+        order.sort_unstable_by_key(|&idx| sort_key(idx));
+        for idx in order {
+            push_query(idx);
+        }
     }
 
     #[must_use]
     pub fn sweep_sphere_batch(&self, queries: &[BatchSphereSweepQuery]) -> Vec<BatchSweepResult> {
-        let mut order: Vec<usize> = (0..queries.len()).collect();
-        order.sort_unstable_by_key(|&idx| {
+        let mut results = Vec::with_capacity(queries.len());
+        self.sweep_sphere_batch_into(queries, &mut results);
+        results
+    }
+
+    pub fn sweep_sphere_batch_into(
+        &self,
+        queries: &[BatchSphereSweepQuery],
+        out: &mut Vec<BatchSweepResult>,
+    ) {
+        out.clear();
+        if queries.is_empty() {
+            return;
+        }
+        let sort_key = |idx: usize| {
             let q = &queries[idx];
             (
                 q.query_id,
@@ -2865,24 +3054,58 @@ impl PhysicsWorld {
                 query_filter_sort_key(&q.filter),
                 idx,
             )
-        });
-
-        let mut results = Vec::with_capacity(order.len());
-        for idx in order {
+        };
+        let mut push_query = |idx: usize| {
             let q = &queries[idx];
             let hit = self.sweep_sphere(q.origin, q.radius, q.direction, q.max_distance, &q.filter);
-            results.push(BatchSweepResult {
+            out.push(BatchSweepResult {
                 query_id: q.query_id,
                 hit,
             });
+        };
+
+        if queries.windows(2).all(|w| w[0].query_id < w[1].query_id) {
+            for idx in 0..queries.len() {
+                push_query(idx);
+            }
+            return;
         }
-        results
+        if queries.len() <= 64 {
+            let mut stack_order = [0_usize; 64];
+            let order = &mut stack_order[..queries.len()];
+            for (slot, idx) in order.iter_mut().enumerate() {
+                *idx = slot;
+            }
+            order.sort_unstable_by_key(|&idx| sort_key(idx));
+            for &idx in order.iter() {
+                push_query(idx);
+            }
+            return;
+        }
+        let mut order: Vec<usize> = (0..queries.len()).collect();
+        order.sort_unstable_by_key(|&idx| sort_key(idx));
+        for idx in order {
+            push_query(idx);
+        }
     }
 
     #[must_use]
     pub fn shapecast_batch(&self, queries: &[BatchShapecastQuery]) -> Vec<BatchSweepResult> {
-        let mut order: Vec<usize> = (0..queries.len()).collect();
-        order.sort_unstable_by_key(|&idx| {
+        let mut results = Vec::with_capacity(queries.len());
+        self.shapecast_batch_into(queries, &mut results);
+        results
+    }
+
+    pub fn shapecast_batch_into(
+        &self,
+        queries: &[BatchShapecastQuery],
+        out: &mut Vec<BatchSweepResult>,
+    ) {
+        out.clear();
+        if queries.is_empty() {
+            return;
+        }
+        let sort_key = |idx: usize| {
             let q = &queries[idx];
             (
                 q.query_id,
@@ -2893,10 +3116,8 @@ impl PhysicsWorld {
                 query_filter_sort_key(&q.filter),
                 idx,
             )
-        });
-
-        let mut results = Vec::with_capacity(order.len());
-        for idx in order {
+        };
+        let mut push_query = |idx: usize| {
             let q = &queries[idx];
             let hit = self.sweep_shape(
                 &q.shape,
@@ -2906,12 +3127,35 @@ impl PhysicsWorld {
                 q.max_distance,
                 &q.filter,
             );
-            results.push(BatchSweepResult {
+            out.push(BatchSweepResult {
                 query_id: q.query_id,
                 hit,
             });
+        };
+
+        if queries.windows(2).all(|w| w[0].query_id < w[1].query_id) {
+            for idx in 0..queries.len() {
+                push_query(idx);
+            }
+            return;
         }
-        results
+        if queries.len() <= 64 {
+            let mut stack_order = [0_usize; 64];
+            let order = &mut stack_order[..queries.len()];
+            for (slot, idx) in order.iter_mut().enumerate() {
+                *idx = slot;
+            }
+            order.sort_unstable_by_key(|&idx| sort_key(idx));
+            for &idx in order.iter() {
+                push_query(idx);
+            }
+            return;
+        }
+        let mut order: Vec<usize> = (0..queries.len()).collect();
+        order.sort_unstable_by_key(|&idx| sort_key(idx));
+        for idx in order {
+            push_query(idx);
+        }
     }
 
     #[expect(
@@ -2931,6 +3175,10 @@ impl PhysicsWorld {
         let mut best: Option<((u32, u64), SurfaceProbeHit)> = None;
 
         if probe_radius > 0.0 {
+            let end_translation = origin + unit_dir * max_distance;
+            if !end_translation.is_finite() {
+                return None;
+            }
             let ball = Ball::new(probe_radius);
             let start_pose = to_rapier_pose(&Transform {
                 translation: origin,
@@ -2938,13 +3186,16 @@ impl PhysicsWorld {
                 scale: Vec3::ONE,
             });
             let end_pose = to_rapier_pose(&Transform {
-                translation: origin + unit_dir * max_distance,
+                translation: end_translation,
                 rotation: Quat::IDENTITY,
                 scale: Vec3::ONE,
             });
             let swept_aabb = ball
                 .compute_aabb(&start_pose)
                 .merged(&ball.compute_aabb(&end_pose));
+            if !aabb_is_finite(&swept_aabb) {
+                return None;
+            }
 
             let broad_pipeline = self.state.broad_phase.as_query_pipeline(
                 self.state.narrow_phase.query_dispatcher(),
@@ -3113,7 +3364,14 @@ impl PhysicsWorld {
     }
 
     pub fn to_snapshot_bytes(&self) -> Result<Vec<u8>, PhysicsError> {
-        rmp_serde::to_vec(&self.state)
+        let mut bytes = Vec::new();
+        self.to_snapshot_bytes_into(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn to_snapshot_bytes_into(&self, out: &mut Vec<u8>) -> Result<(), PhysicsError> {
+        out.clear();
+        rmp_serde::encode::write(out, &self.state)
             .map_err(|err| PhysicsError::SnapshotSerialize(err.to_string()))
     }
 
@@ -3873,6 +4131,13 @@ fn validate_state_integrity(state: &PhysicsWorldState) -> Result<(), PhysicsErro
             "invalid integration dt in physics snapshot".to_owned(),
         ));
     }
+    if state.integration_parameters.max_ccd_substeps == 0
+        || state.integration_parameters.num_solver_iterations == 0
+    {
+        return Err(PhysicsError::SnapshotDeserialize(
+            "invalid solver parameters in physics snapshot".to_owned(),
+        ));
+    }
     if state.entity_to_body.len() != state.body_to_entity.len() {
         return Err(PhysicsError::SnapshotDeserialize(
             "mismatched entity_to_body and body_to_entity table sizes".to_owned(),
@@ -4285,6 +4550,113 @@ fn build_rapier_body(comp: &RigidBody, transform: &Transform) -> rapier3d::dynam
         builder = builder.lock_translations();
     }
     builder.build()
+}
+
+#[inline]
+fn aabb_is_finite(aabb: &rapier3d::parry::bounding_volume::Aabb) -> bool {
+    aabb.mins.x.is_finite()
+        && aabb.mins.y.is_finite()
+        && aabb.mins.z.is_finite()
+        && aabb.maxs.x.is_finite()
+        && aabb.maxs.y.is_finite()
+        && aabb.maxs.z.is_finite()
+}
+
+fn with_raw_shape<R>(shape: &ColliderShape, f: impl FnOnce(&dyn Shape) -> R) -> Option<R> {
+    match shape {
+        ColliderShape::Ball { radius } => {
+            if !radius.is_finite() || *radius <= 0.0 {
+                return None;
+            }
+            let raw = Ball::new(*radius);
+            Some(f(&raw))
+        }
+        ColliderShape::Cuboid { half_extents } => {
+            if !half_extents.is_finite()
+                || half_extents.x <= 0.0
+                || half_extents.y <= 0.0
+                || half_extents.z <= 0.0
+            {
+                return None;
+            }
+            let raw = Cuboid::new(to_rapier_vec(*half_extents));
+            Some(f(&raw))
+        }
+        ColliderShape::CapsuleY {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height < 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return None;
+            }
+            let raw = Capsule::new_y(*half_height, *radius);
+            Some(f(&raw))
+        }
+        ColliderShape::CapsuleX {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height < 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return None;
+            }
+            let raw = Capsule::new_x(*half_height, *radius);
+            Some(f(&raw))
+        }
+        ColliderShape::CapsuleZ {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height < 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return None;
+            }
+            let raw = Capsule::new_z(*half_height, *radius);
+            Some(f(&raw))
+        }
+        ColliderShape::Cylinder {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height <= 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return None;
+            }
+            let raw = Cylinder::new(*half_height, *radius);
+            Some(f(&raw))
+        }
+        ColliderShape::Cone {
+            half_height,
+            radius,
+        } => {
+            if !half_height.is_finite()
+                || *half_height <= 0.0
+                || !radius.is_finite()
+                || *radius <= 0.0
+            {
+                return None;
+            }
+            let raw = Cone::new(*half_height, *radius);
+            Some(f(&raw))
+        }
+        ColliderShape::TriMesh { .. } | ColliderShape::ConvexHull { .. } => {
+            let shared = build_shared_shape(shape).ok()?;
+            Some(f(shared.as_ref()))
+        }
+    }
 }
 
 fn build_shared_shape(shape: &ColliderShape) -> Result<SharedShape, PhysicsError> {

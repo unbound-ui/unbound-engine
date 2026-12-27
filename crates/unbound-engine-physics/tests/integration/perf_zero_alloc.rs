@@ -4,9 +4,11 @@ use std::cell::Cell;
 use glam::{Quat, Vec3};
 use unbound_engine_core::{DirtyDomain, DirtySet, Entity, EventRegistry, Transform, World};
 use unbound_engine_physics::{
-    ActiveContact, ActiveSensorOverlap, Collider, ColliderShape, CollisionEvent, ExternalForce,
-    PhysicsConfig, PhysicsWorld, QueryFilterConfig, RigidBody, SensorEvent, StepEvents,
-    TriggerEvent, TriggerPhase,
+    ActiveContact, ActiveSensorOverlap, BatchCapsuleSweepQuery, BatchRaycastQuery,
+    BatchRaycastResult, BatchShapecastQuery, BatchSphereSweepQuery, BatchSweepResult, Collider,
+    ColliderShape, CollisionEvent, ExternalForce, OverlapHit, PhysicsConfig, PhysicsWorld,
+    QueryFilterConfig, RaycastHit, RigidBody, SensorEvent, StepEvents, SweepHit, TriggerEvent,
+    TriggerPhase,
 };
 
 struct CountingAllocator;
@@ -449,4 +451,366 @@ fn slot_index_stays_consistent_across_despawn_respawn_and_snapshot_restore() {
         )
         .expect("in-place restored collider hit");
     assert_eq!(hit4.entity, second);
+}
+
+#[test]
+fn zero_alloc_spatial_and_batch_queries_into_paths() {
+    let (_world, _dirty, physics, floor, wall, dynamic) = spawn_test_scene();
+    let filter = QueryFilterConfig::default()
+        .exclude_sensors()
+        .exclude_entity(dynamic);
+    let helper = physics.queries();
+
+    let mut ray_hits: Vec<RaycastHit> = Vec::with_capacity(16);
+    let ray_ref = physics.raycast_all(Vec3::new(0.0, 1.5, 0.0), Vec3::X, 6.0, true, &filter);
+    let (_, ray_all_allocs, _) = count_allocations(|| {
+        physics.raycast_all_into(
+            Vec3::new(0.0, 1.5, 0.0),
+            Vec3::X,
+            6.0,
+            true,
+            &filter,
+            &mut ray_hits,
+        );
+    });
+    assert_eq!(ray_all_allocs, 0);
+    assert_eq!(ray_hits, ray_ref);
+
+    let (nearest_ray, nearest_ray_allocs, _) = count_allocations(|| {
+        helper.raycast_nearest(Vec3::new(0.0, 1.5, 0.0), Vec3::X, 6.0, true, &filter)
+    });
+    assert_eq!(nearest_ray_allocs, 0);
+    assert_eq!(nearest_ray, ray_ref.first().copied());
+
+    let (los, los_allocs, _) = count_allocations(|| {
+        helper.line_of_sight(Vec3::new(0.0, 1.5, 0.0), Vec3::new(5.0, 1.5, 0.0), &filter)
+    });
+    assert_eq!(los_allocs, 0);
+    assert!(!los.clear);
+    assert_eq!(los.obstruction.expect("los obstruction").entity, wall);
+
+    let (shapecast_hit, shapecast_allocs, _) = count_allocations(|| {
+        physics.shapecast(
+            &ColliderShape::Cuboid {
+                half_extents: Vec3::splat(0.2),
+            },
+            Vec3::new(0.0, 1.5, 0.0),
+            Quat::IDENTITY,
+            Vec3::X,
+            6.0,
+            &filter,
+        )
+    });
+    assert_eq!(shapecast_allocs, 0);
+    assert_eq!(shapecast_hit.expect("shapecast hit").entity, wall);
+
+    let mut point_entities: Vec<Entity> = Vec::with_capacity(16);
+    let point_ref = physics.intersect_point(Vec3::new(0.0, -0.25, 0.0), &filter);
+    let (_, point_allocs, _) = count_allocations(|| {
+        physics.intersect_point_into(Vec3::new(0.0, -0.25, 0.0), &filter, &mut point_entities);
+    });
+    assert_eq!(point_allocs, 0);
+    assert_eq!(point_entities, point_ref);
+    assert!(point_entities.contains(&floor));
+
+    let mut shape_entities: Vec<Entity> = Vec::with_capacity(16);
+    let shape_ref = physics.intersect_shape(
+        &ColliderShape::Ball { radius: 4.0 },
+        Vec3::new(0.0, 1.0, 0.0),
+        Quat::IDENTITY,
+        &filter,
+    );
+    let (_, shape_allocs, _) = count_allocations(|| {
+        physics.intersect_shape_into(
+            &ColliderShape::Ball { radius: 4.0 },
+            Vec3::new(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            &filter,
+            &mut shape_entities,
+        );
+    });
+    assert_eq!(shape_allocs, 0);
+    assert_eq!(shape_entities, shape_ref);
+
+    let mut overlap_buf: Vec<OverlapHit> = Vec::with_capacity(16);
+    let overlap_sphere_ref = physics.overlap_sphere(Vec3::new(0.0, 1.0, 0.0), 4.0, &filter);
+    let (_, overlap_sphere_allocs, _) = count_allocations(|| {
+        physics.overlap_sphere_into(Vec3::new(0.0, 1.0, 0.0), 4.0, &filter, &mut overlap_buf);
+    });
+    assert_eq!(overlap_sphere_allocs, 0);
+    assert_eq!(overlap_buf, overlap_sphere_ref);
+
+    let (nearest_sphere, nearest_sphere_allocs, _) =
+        count_allocations(|| helper.nearest_in_sphere(Vec3::new(0.0, 1.0, 0.0), 4.0, &filter));
+    assert_eq!(nearest_sphere_allocs, 0);
+    assert_eq!(nearest_sphere, overlap_sphere_ref.first().copied());
+
+    let overlap_cap_ref =
+        physics.overlap_capsule(Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, 1.0, 3.0, &filter);
+    let (_, overlap_cap_allocs, _) = count_allocations(|| {
+        physics.overlap_capsule_into(
+            Vec3::new(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            1.0,
+            3.0,
+            &filter,
+            &mut overlap_buf,
+        );
+    });
+    assert_eq!(overlap_cap_allocs, 0);
+    assert_eq!(overlap_buf, overlap_cap_ref);
+
+    let overlap_aabb_ref =
+        physics.overlap_aabb(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(4.0, 3.0, 1.0), &filter);
+    let (_, overlap_aabb_allocs, _) = count_allocations(|| {
+        physics.overlap_aabb_into(
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(4.0, 3.0, 1.0),
+            &filter,
+            &mut overlap_buf,
+        );
+    });
+    assert_eq!(overlap_aabb_allocs, 0);
+    assert_eq!(overlap_buf, overlap_aabb_ref);
+
+    let cone_ref = helper.overlap_cone(
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::X,
+        5.0,
+        0.75,
+        &filter,
+    );
+    let (_, cone_allocs, _) = count_allocations(|| {
+        helper.overlap_cone_into(
+            Vec3::new(0.0, 1.5, 0.0),
+            Vec3::X,
+            5.0,
+            0.75,
+            &filter,
+            &mut overlap_buf,
+        );
+    });
+    assert_eq!(cone_allocs, 0);
+    assert_eq!(overlap_buf, cone_ref);
+
+    let mut sweep_buf: Vec<SweepHit> = Vec::with_capacity(16);
+    let sweep_sphere_ref =
+        physics.sweep_sphere_all(Vec3::new(0.0, 1.5, 0.0), 0.25, Vec3::X, 6.0, &filter);
+    let (_, sweep_sphere_allocs, _) = count_allocations(|| {
+        physics.sweep_sphere_all_into(
+            Vec3::new(0.0, 1.5, 0.0),
+            0.25,
+            Vec3::X,
+            6.0,
+            &filter,
+            &mut sweep_buf,
+        );
+    });
+    assert_eq!(sweep_sphere_allocs, 0);
+    assert_eq!(sweep_buf, sweep_sphere_ref);
+
+    let sweep_cap_ref = physics.sweep_capsule_all(
+        Vec3::new(0.0, 1.5, 0.0),
+        Quat::IDENTITY,
+        0.4,
+        0.2,
+        Vec3::X,
+        6.0,
+        &filter,
+    );
+    let (_, sweep_cap_allocs, _) = count_allocations(|| {
+        physics.sweep_capsule_all_into(
+            Vec3::new(0.0, 1.5, 0.0),
+            Quat::IDENTITY,
+            0.4,
+            0.2,
+            Vec3::X,
+            6.0,
+            &filter,
+            &mut sweep_buf,
+        );
+    });
+    assert_eq!(sweep_cap_allocs, 0);
+    assert_eq!(sweep_buf, sweep_cap_ref);
+
+    let sweep_aabb_ref = physics.sweep_aabb_all(
+        Vec3::new(-0.2, 1.3, -0.2),
+        Vec3::new(0.2, 1.7, 0.2),
+        Vec3::X,
+        6.0,
+        &filter,
+    );
+    let (_, sweep_aabb_allocs, _) = count_allocations(|| {
+        physics.sweep_aabb_all_into(
+            Vec3::new(-0.2, 1.3, -0.2),
+            Vec3::new(0.2, 1.7, 0.2),
+            Vec3::X,
+            6.0,
+            &filter,
+            &mut sweep_buf,
+        );
+    });
+    assert_eq!(sweep_aabb_allocs, 0);
+    assert_eq!(sweep_buf, sweep_aabb_ref);
+
+    let ray_batch_queries = [
+        BatchRaycastQuery::new(3, Vec3::new(0.0, 1.5, 0.0), Vec3::X, 6.0)
+            .with_filter(filter),
+        BatchRaycastQuery::new(1, Vec3::new(0.0, 2.0, 0.0), Vec3::NEG_Y, 5.0)
+            .with_filter(filter),
+        BatchRaycastQuery::new(2, Vec3::new(0.0, 1.5, 0.0), Vec3::NEG_X, 6.0)
+            .with_filter(filter),
+    ];
+    let ray_batch_ref = physics.raycast_batch(&ray_batch_queries);
+    let mut ray_batch_out: Vec<BatchRaycastResult> = Vec::with_capacity(8);
+    let (_, ray_batch_allocs, _) = count_allocations(|| {
+        physics.raycast_batch_into(&ray_batch_queries, &mut ray_batch_out);
+    });
+    assert_eq!(ray_batch_allocs, 0);
+    assert_eq!(ray_batch_out, ray_batch_ref);
+
+    let sphere_batch_queries = [
+        BatchSphereSweepQuery::new(2, Vec3::new(0.0, 1.5, 0.0), 0.25, Vec3::X, 6.0)
+            .with_filter(filter),
+        BatchSphereSweepQuery::new(1, Vec3::new(0.0, 2.0, 0.0), 0.25, Vec3::NEG_Y, 5.0)
+            .with_filter(filter),
+    ];
+    let sphere_batch_ref = physics.sweep_sphere_batch(&sphere_batch_queries);
+    let mut sweep_batch_out: Vec<BatchSweepResult> = Vec::with_capacity(8);
+    let (_, sphere_batch_allocs, _) = count_allocations(|| {
+        physics.sweep_sphere_batch_into(&sphere_batch_queries, &mut sweep_batch_out);
+    });
+    assert_eq!(sphere_batch_allocs, 0);
+    assert_eq!(sweep_batch_out, sphere_batch_ref);
+
+    let shape_batch_queries = [
+        BatchShapecastQuery::new(
+            2,
+            ColliderShape::Cuboid {
+                half_extents: Vec3::splat(0.2),
+            },
+            Vec3::new(0.0, 1.5, 0.0),
+            Quat::IDENTITY,
+            Vec3::X,
+            6.0,
+        )
+        .with_filter(filter),
+        BatchShapecastQuery::new(
+            1,
+            ColliderShape::Ball { radius: 0.25 },
+            Vec3::new(0.0, 2.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::NEG_Y,
+            5.0,
+        )
+        .with_filter(filter),
+    ];
+    let shape_batch_ref = physics.shapecast_batch(&shape_batch_queries);
+    let (_, shape_batch_allocs, _) = count_allocations(|| {
+        physics.shapecast_batch_into(&shape_batch_queries, &mut sweep_batch_out);
+    });
+    assert_eq!(shape_batch_allocs, 0);
+    assert_eq!(sweep_batch_out, shape_batch_ref);
+
+    let capsule_batch_queries = [
+        BatchCapsuleSweepQuery::new(
+            2,
+            Vec3::new(0.0, 1.5, 0.0),
+            Quat::IDENTITY,
+            0.35,
+            0.2,
+            Vec3::X,
+            6.0,
+        )
+        .with_filter(filter),
+        BatchCapsuleSweepQuery::new(
+            1,
+            Vec3::new(0.0, 2.0, 0.0),
+            Quat::IDENTITY,
+            0.35,
+            0.2,
+            Vec3::NEG_Y,
+            5.0,
+        )
+        .with_filter(filter),
+    ];
+    let capsule_batch_ref = physics.sweep_capsule_batch(&capsule_batch_queries);
+    let (_, capsule_batch_allocs, _) = count_allocations(|| {
+        physics.sweep_capsule_batch_into(&capsule_batch_queries, &mut sweep_batch_out);
+    });
+    assert_eq!(capsule_batch_allocs, 0);
+    assert_eq!(sweep_batch_out, capsule_batch_ref);
+}
+
+#[test]
+fn steady_state_multi_body_step_sync_and_snapshot_buffer_reuse() {
+    let mut world = World::new();
+    let mut dirty = DirtySet::new();
+    let mut physics = PhysicsWorld::new(PhysicsConfig::default());
+
+    world.spawn((
+        Transform::from_translation(Vec3::new(0.0, -0.5, 0.0)),
+        RigidBody::fixed(),
+        Collider::cuboid(30.0, 0.5, 30.0),
+    ));
+    for i in 0..8 {
+        let x = (i as f32 - 3.5) * 2.0;
+        world.spawn((
+            Transform::from_translation(Vec3::new(x, 0.5, 0.0)),
+            RigidBody::dynamic(),
+            Collider::cuboid(0.45, 0.45, 0.45),
+        ));
+    }
+    world.spawn((
+        Transform::from_translation(Vec3::new(0.0, 0.5, 0.0)),
+        RigidBody::fixed(),
+        Collider::cuboid(10.0, 1.5, 2.0).with_sensor(true),
+    ));
+
+    let mut events = StepEvents::with_capacity(64, 64, 64);
+    for _ in 0..180 {
+        physics.sync_from_ecs(&mut world, &mut dirty);
+        physics.step_into(1.0 / 60.0, &mut events);
+        physics.sync_to_ecs(&mut world, &mut dirty);
+    }
+
+    let col_cap = events.collisions.capacity();
+    let sen_cap = events.sensors.capacity();
+    let trg_cap = events.triggers.capacity();
+
+    let (_, sync_from_allocs, _) = count_allocations(|| {
+        physics.sync_from_ecs(&mut world, &mut dirty);
+    });
+    assert_eq!(sync_from_allocs, 0);
+
+    let (_, step_allocs, _) = count_allocations(|| {
+        physics.step_into(1.0 / 60.0, &mut events);
+    });
+    assert_eq!(
+        step_allocs, 0,
+        "steady-state settled multi-body step_into must not allocate"
+    );
+
+    let (_, sync_to_allocs, _) = count_allocations(|| {
+        physics.sync_to_ecs(&mut world, &mut dirty);
+    });
+    assert_eq!(sync_to_allocs, 0);
+
+    assert_eq!(events.collisions.capacity(), col_cap);
+    assert_eq!(events.sensors.capacity(), sen_cap);
+    assert_eq!(events.triggers.capacity(), trg_cap);
+
+    let expected_snapshot = physics.to_snapshot_bytes().expect("snapshot bytes");
+    let mut snap_buf = Vec::with_capacity(expected_snapshot.len() + 256);
+    let snap_cap = snap_buf.capacity();
+    let (snap_res, snap_allocs, _) = count_allocations(|| {
+        physics.to_snapshot_bytes_into(&mut snap_buf)
+    });
+    snap_res.expect("to_snapshot_bytes_into must succeed");
+    assert_eq!(snap_buf, expected_snapshot);
+    assert_eq!(snap_buf.capacity(), snap_cap);
+    assert_eq!(
+        snap_allocs, 0,
+        "to_snapshot_bytes_into with pre-sized buffer must not allocate"
+    );
 }
