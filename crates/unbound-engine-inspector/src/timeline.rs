@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::InspectorError;
 use crate::protocol::{
     SnapshotFormat, StepExecutionReport, deserialize_json, deserialize_ron, serialize_json,
-    serialize_ron,
+    serialize_json_into, serialize_ron,
 };
 
 pub const DEFAULT_TIMELINE_CAPACITY: usize = 120;
@@ -20,6 +20,10 @@ pub struct FrameTimelineSnapshot {
 impl FrameTimelineSnapshot {
     pub fn to_json(&self) -> Result<String, InspectorError> {
         serialize_json(self)
+    }
+
+    pub fn to_json_into(&self, out: &mut Vec<u8>) -> Result<(), InspectorError> {
+        serialize_json_into(self, out)
     }
 
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
@@ -117,10 +121,45 @@ impl FrameTimelineRing {
     }
 
     #[must_use]
+    pub fn get_chronological(&self, index: usize) -> Option<&StepExecutionReport> {
+        if index >= self.len {
+            return None;
+        }
+        let cap = self.slots.len();
+        let start = (self.write_cursor + cap - self.len) % cap;
+        let idx = (start + index) % cap;
+        self.slots[idx].as_ref()
+    }
+
+    #[must_use]
+    pub fn find_by_tick(&self, tick: u64) -> Option<&StepExecutionReport> {
+        if self.len == 0 {
+            return None;
+        }
+        let cap = self.slots.len();
+        let start = (self.write_cursor + cap - self.len) % cap;
+        for offset in 0..self.len {
+            let idx = (start + offset) % cap;
+            if let Some(entry) = self.slots[idx].as_ref()
+                && entry.tick == tick
+            {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
+    #[must_use]
     pub fn entries_chronological(&self) -> Vec<&StepExecutionReport> {
         let mut out = Vec::with_capacity(self.len);
+        self.entries_chronological_into(&mut out);
+        out
+    }
+
+    pub fn entries_chronological_into<'a>(&'a self, out: &mut Vec<&'a StepExecutionReport>) {
+        out.clear();
         if self.len == 0 {
-            return out;
+            return;
         }
         let cap = self.slots.len();
         let start = (self.write_cursor + cap - self.len) % cap;
@@ -130,46 +169,118 @@ impl FrameTimelineRing {
                 out.push(entry);
             }
         }
-        out
     }
 
     #[must_use]
     pub fn query_tick_range(&self, start_tick: u64, end_tick: u64) -> Vec<&StepExecutionReport> {
+        let mut out = Vec::new();
+        self.query_tick_range_into(start_tick, end_tick, &mut out);
+        out
+    }
+
+    pub fn query_tick_range_into<'a>(
+        &'a self,
+        start_tick: u64,
+        end_tick: u64,
+        out: &mut Vec<&'a StepExecutionReport>,
+    ) {
+        out.clear();
         if start_tick > end_tick || self.len == 0 {
-            return Vec::new();
+            return;
         }
-        self.entries_chronological()
-            .into_iter()
-            .filter(|entry| entry.tick >= start_tick && entry.tick <= end_tick)
-            .collect()
+        let cap = self.slots.len();
+        let start = (self.write_cursor + cap - self.len) % cap;
+        for offset in 0..self.len {
+            let idx = (start + offset) % cap;
+            if let Some(entry) = self.slots[idx].as_ref()
+                && entry.tick >= start_tick
+                && entry.tick <= end_tick
+            {
+                out.push(entry);
+            }
+        }
     }
 
     #[must_use]
     pub fn snapshot(&self) -> FrameTimelineSnapshot {
-        let entries = self.entries_chronological().into_iter().cloned().collect();
-        FrameTimelineSnapshot {
+        let mut out = FrameTimelineSnapshot {
             capacity: self.capacity(),
             total_recorded: self.total_recorded,
-            entries,
+            entries: Vec::with_capacity(self.len),
+        };
+        self.snapshot_into(&mut out);
+        out
+    }
+
+    pub fn snapshot_into(&self, out: &mut FrameTimelineSnapshot) {
+        out.capacity = self.capacity();
+        out.total_recorded = self.total_recorded;
+        out.entries.clear();
+        if self.len == 0 {
+            return;
+        }
+        let cap = self.slots.len();
+        let start = (self.write_cursor + cap - self.len) % cap;
+        for offset in 0..self.len {
+            let idx = (start + offset) % cap;
+            if let Some(entry) = self.slots[idx].as_ref() {
+                out.entries.push(entry.clone());
+            }
         }
     }
 
     #[must_use]
     pub fn snapshot_tick_range(&self, start_tick: u64, end_tick: u64) -> FrameTimelineSnapshot {
-        let entries = self
-            .query_tick_range(start_tick, end_tick)
-            .into_iter()
-            .cloned()
-            .collect();
-        FrameTimelineSnapshot {
+        let mut out = FrameTimelineSnapshot {
             capacity: self.capacity(),
             total_recorded: self.total_recorded,
-            entries,
+            entries: Vec::new(),
+        };
+        self.snapshot_tick_range_into(start_tick, end_tick, &mut out);
+        out
+    }
+
+    pub fn snapshot_tick_range_into(
+        &self,
+        start_tick: u64,
+        end_tick: u64,
+        out: &mut FrameTimelineSnapshot,
+    ) {
+        out.capacity = self.capacity();
+        out.total_recorded = self.total_recorded;
+        out.entries.clear();
+        if start_tick > end_tick || self.len == 0 {
+            return;
+        }
+        let cap = self.slots.len();
+        let start = (self.write_cursor + cap - self.len) % cap;
+        for offset in 0..self.len {
+            let idx = (start + offset) % cap;
+            if let Some(entry) = self.slots[idx].as_ref()
+                && entry.tick >= start_tick
+                && entry.tick <= end_tick
+            {
+                out.entries.push(entry.clone());
+            }
         }
     }
 
     pub fn to_json(&self) -> Result<String, InspectorError> {
-        self.snapshot().to_json()
+        let mut buf = Vec::new();
+        self.to_json_into(&mut buf)?;
+        String::from_utf8(buf).map_err(|err| InspectorError::Serialization {
+            format: "json",
+            message: err.to_string(),
+        })
+    }
+
+    pub fn to_json_into(&self, out: &mut Vec<u8>) -> Result<(), InspectorError> {
+        let view = FrameTimelineSnapshotRef {
+            capacity: self.capacity(),
+            total_recorded: self.total_recorded,
+            entries: FrameTimelineEntriesSeq { ring: self },
+        };
+        serialize_json_into(&view, out)
     }
 
     pub fn to_ron(&self) -> Result<String, InspectorError> {
@@ -180,6 +291,22 @@ impl FrameTimelineRing {
         match format {
             SnapshotFormat::Json => self.to_json(),
             SnapshotFormat::Ron => self.to_ron(),
+        }
+    }
+
+    pub fn export_into(
+        &self,
+        format: SnapshotFormat,
+        out: &mut Vec<u8>,
+    ) -> Result<(), InspectorError> {
+        match format {
+            SnapshotFormat::Json => self.to_json_into(out),
+            SnapshotFormat::Ron => {
+                out.clear();
+                let ron = self.to_ron()?;
+                out.extend_from_slice(ron.as_bytes());
+                Ok(())
+            }
         }
     }
 
@@ -375,10 +502,7 @@ impl TimelinePanel {
     #[must_use]
     pub fn selected_report(&self) -> Option<&StepExecutionReport> {
         let target = self.selected_tick?;
-        self.ring
-            .entries_chronological()
-            .into_iter()
-            .find(|entry| entry.tick == target)
+        self.ring.find_by_tick(target)
     }
 
     #[must_use]
@@ -412,5 +536,35 @@ impl TimelinePanel {
         self.zoom = 1.0;
         self.selected_tick = None;
         self.markers.clear();
+    }
+}
+
+#[derive(Serialize)]
+struct FrameTimelineSnapshotRef<'a> {
+    capacity: usize,
+    total_recorded: u64,
+    entries: FrameTimelineEntriesSeq<'a>,
+}
+
+struct FrameTimelineEntriesSeq<'a> {
+    ring: &'a FrameTimelineRing,
+}
+
+impl Serialize for FrameTimelineEntriesSeq<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+
+        let mut seq = serializer.serialize_seq(Some(self.ring.len))?;
+        if self.ring.len > 0 {
+            let cap = self.ring.slots.len();
+            let start = (self.ring.write_cursor + cap - self.ring.len) % cap;
+            for offset in 0..self.ring.len {
+                let idx = (start + offset) % cap;
+                if let Some(entry) = self.ring.slots[idx].as_ref() {
+                    seq.serialize_element(entry)?;
+                }
+            }
+        }
+        seq.end()
     }
 }

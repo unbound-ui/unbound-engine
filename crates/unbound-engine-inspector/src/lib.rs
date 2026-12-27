@@ -48,7 +48,8 @@ pub use flamegraph_export::{
     DEFAULT_TRACE_MAIN_THREAD_NAME, DEFAULT_TRACE_PROCESS_ID, FlamegraphNodeSummary,
     FlamegraphSummary, SerializedFlameFrameNode, SerializedFlameFrameTree,
     SerializedFoldedStackEntry, SerializedHotspotEntry, SerializedSpikeFrame,
-    aggregate_flamegraph_nodes, compute_sha256_hex, parse_stage_name, summarize_flamegraph,
+    aggregate_flamegraph_nodes, compute_sha256_hex, compute_sha256_hex_into, parse_stage_name,
+    summarize_flamegraph,
 };
 pub use graph_schema::{
     ANIM_GRAPH_SCHEMA_VERSION, ANIM_GRAPH_STRUCTURE_HASH_DOMAIN, AnimEventPhaseFilterDoc,

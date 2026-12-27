@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
@@ -380,10 +381,18 @@ impl SnapshotCursor {
 
     #[must_use]
     pub fn encode(&self) -> String {
-        format!(
+        let mut out = String::with_capacity(20 + self.query_fingerprint.len());
+        self.encode_into(&mut out);
+        out
+    }
+
+    pub fn encode_into(&self, out: &mut String) {
+        out.clear();
+        let _ = write!(
+            out,
             "v1:{:016x}:{}",
             self.after_entity_bits, self.query_fingerprint
-        )
+        );
     }
 
     pub fn decode(token: &str) -> Result<Self, InspectorError> {
@@ -623,6 +632,10 @@ impl FilteredWorldSnapshot {
         serialize_json(self)
     }
 
+    pub fn to_json_into(&self, out: &mut Vec<u8>) -> Result<(), InspectorError> {
+        serialize_json_into(self, out)
+    }
+
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
         deserialize_json(input)
     }
@@ -653,6 +666,10 @@ impl WorldSummary {
         serialize_json(self)
     }
 
+    pub fn to_json_into(&self, out: &mut Vec<u8>) -> Result<(), InspectorError> {
+        serialize_json_into(self, out)
+    }
+
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
         deserialize_json(input)
     }
@@ -680,6 +697,10 @@ pub struct StepExecutionReport {
 impl StepExecutionReport {
     pub fn to_json(&self) -> Result<String, InspectorError> {
         serialize_json(self)
+    }
+
+    pub fn to_json_into(&self, out: &mut Vec<u8>) -> Result<(), InspectorError> {
+        serialize_json_into(self, out)
     }
 
     pub fn from_json(input: &str) -> Result<Self, InspectorError> {
@@ -823,7 +844,11 @@ impl HeadlessInspector {
             Some(limit) => start.saturating_add(limit).min(matched_entity_count),
             None => matched_entity_count,
         };
-        let page = matched[start..end].to_vec();
+        matched.truncate(end);
+        if start > 0 {
+            matched.drain(..start);
+        }
+        let page = matched;
 
         let layered = self.compute_layered_world_hash_with_subsystems(app, subsystems);
         let layered_hash = SerializedLayeredWorldHash::from_layered(&layered);
@@ -851,6 +876,25 @@ impl HeadlessInspector {
         match format {
             SnapshotFormat::Json => summary.to_json(),
             SnapshotFormat::Ron => summary.to_ron(),
+        }
+    }
+
+    pub fn export_world_snapshot_into(
+        &self,
+        app: &EngineApp,
+        query: &EntityQuery,
+        format: SnapshotFormat,
+        out: &mut Vec<u8>,
+    ) -> Result<(), InspectorError> {
+        let summary = self.snapshot_world(app, query);
+        match format {
+            SnapshotFormat::Json => summary.to_json_into(out),
+            SnapshotFormat::Ron => {
+                out.clear();
+                let ron = summary.to_ron()?;
+                out.extend_from_slice(ron.as_bytes());
+                Ok(())
+            }
         }
     }
 
@@ -938,7 +982,11 @@ impl HeadlessInspector {
             Some(limit) => start.saturating_add(limit).min(matched_entity_count),
             None => matched_entity_count,
         };
-        let page = matched[start..end].to_vec();
+        matched.truncate(end);
+        if start > 0 {
+            matched.drain(..start);
+        }
+        let page = matched;
         let page_size = page.len();
         let has_more = end < matched_entity_count;
         let next_cursor = if has_more {
@@ -979,6 +1027,25 @@ impl HeadlessInspector {
         match format {
             SnapshotFormat::Json => snapshot.to_json(),
             SnapshotFormat::Ron => snapshot.to_ron(),
+        }
+    }
+
+    pub fn export_filtered_world_snapshot_into(
+        &self,
+        app: &EngineApp,
+        query: &EntityFilterQuery,
+        format: SnapshotFormat,
+        out: &mut Vec<u8>,
+    ) -> Result<(), InspectorError> {
+        let snapshot = self.query_world(app, query)?;
+        match format {
+            SnapshotFormat::Json => snapshot.to_json_into(out),
+            SnapshotFormat::Ron => {
+                out.clear();
+                let ron = snapshot.to_ron()?;
+                out.extend_from_slice(ron.as_bytes());
+                Ok(())
+            }
         }
     }
 
@@ -1153,6 +1220,34 @@ pub(crate) fn serialize_json<T: Serialize>(value: &T) -> Result<String, Inspecto
         format: "json",
         message: err.to_string(),
     })
+}
+
+pub(crate) fn serialize_json_into<T: Serialize>(
+    value: &T,
+    out: &mut Vec<u8>,
+) -> Result<(), InspectorError> {
+    out.clear();
+    if let Err(err) = serde_json::to_writer(&mut *out, value) {
+        out.clear();
+        return Err(InspectorError::Serialization {
+            format: "json",
+            message: err.to_string(),
+        });
+    }
+    Ok(())
+}
+
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
 pub(crate) fn deserialize_json<T: for<'de> Deserialize<'de>>(
@@ -1433,26 +1528,30 @@ impl R4RenderDiagnosticsSummary {
                 continue;
             }
             active_pass_names.push(pass.name.clone());
-            let lower = pass.name.to_ascii_lowercase();
-            if lower.contains("taa") {
+            let name = pass.name.as_str();
+            if contains_ascii_case_insensitive(name, "taa") {
                 taa_pass_executed = true;
             }
-            if lower.contains("hiz") || lower.contains("hi_z") {
+            if contains_ascii_case_insensitive(name, "hiz")
+                || contains_ascii_case_insensitive(name, "hi_z")
+            {
                 hiz_pass_executed = true;
             }
-            if lower.contains("ssr") {
+            if contains_ascii_case_insensitive(name, "ssr") {
                 ssr_pass_executed = true;
             }
-            if lower.contains("sh9") {
+            if contains_ascii_case_insensitive(name, "sh9") {
                 sh9_pass_executed = true;
             }
-            if lower.contains("sky") {
+            if contains_ascii_case_insensitive(name, "sky") {
                 sky_pass_executed = true;
             }
-            if lower.contains("snapshot") {
+            if contains_ascii_case_insensitive(name, "snapshot") {
                 scene_snapshot_pass_executed = true;
             }
-            if lower.contains("prepass") || lower.contains("depth_normal") {
+            if contains_ascii_case_insensitive(name, "prepass")
+                || contains_ascii_case_insensitive(name, "depth_normal")
+            {
                 prepass_executed = true;
             }
         }
@@ -1480,28 +1579,33 @@ impl R4RenderDiagnosticsSummary {
     #[must_use]
     pub fn active_r4_stage_labels(&self) -> Vec<&'static str> {
         let mut stages = Vec::new();
+        self.active_r4_stage_labels_into(&mut stages);
+        stages
+    }
+
+    pub fn active_r4_stage_labels_into(&self, out: &mut Vec<&'static str>) {
+        out.clear();
         if self.prepass_executed {
-            stages.push("Prepass");
+            out.push("Prepass");
         }
         if self.hiz_pass_executed {
-            stages.push("Hi-Z");
+            out.push("Hi-Z");
         }
         if self.ssr_pass_executed {
-            stages.push("SSR");
+            out.push("SSR");
         }
         if self.taa_pass_executed {
-            stages.push("TAA");
+            out.push("TAA");
         }
         if self.sh9_pass_executed {
-            stages.push("SH9");
+            out.push("SH9");
         }
         if self.sky_pass_executed {
-            stages.push("Sky");
+            out.push("Sky");
         }
         if self.scene_snapshot_pass_executed {
-            stages.push("Snapshot");
+            out.push("Snapshot");
         }
-        stages
     }
 }
 
@@ -1673,28 +1777,33 @@ impl R5FeatureStateSnapshot {
     #[must_use]
     pub fn active_feature_labels(&self) -> Vec<&'static str> {
         let mut labels = Vec::new();
+        self.active_feature_labels_into(&mut labels);
+        labels
+    }
+
+    pub fn active_feature_labels_into(&self, out: &mut Vec<&'static str>) {
+        out.clear();
         if self.hiz_cull_enabled {
-            labels.push("HiZ-Cull");
+            out.push("HiZ-Cull");
         }
         if self.decal_cluster_enabled {
-            labels.push("Decals");
+            out.push("Decals");
         }
         if self.ddgi_enabled {
-            labels.push("DDGI");
+            out.push("DDGI");
         }
         if self.ssgi_enabled {
-            labels.push("SSGI");
+            out.push("SSGI");
         }
         if self.volumetric_fog_enabled {
-            labels.push("VolumetricFog");
+            out.push("VolumetricFog");
         }
         if self.volumetric_cloud_enabled {
-            labels.push("VolumetricCloud");
+            out.push("VolumetricCloud");
         }
         if self.compute_vfx_enabled {
-            labels.push("ComputeVFX");
+            out.push("ComputeVFX");
         }
-        labels
     }
 
     #[must_use]
@@ -1745,35 +1854,41 @@ impl R5RenderDiagnosticsSummary {
             if pass.status != RenderPassStatus::Executed {
                 continue;
             }
-            let lower = pass.name.to_ascii_lowercase();
+            let name = pass.name.as_str();
             let mut matched = false;
-            if lower.contains("hiz_cull") || lower.contains("occlusion_cull") {
+            if contains_ascii_case_insensitive(name, "hiz_cull")
+                || contains_ascii_case_insensitive(name, "occlusion_cull")
+            {
                 hiz_cull_pass_executed = true;
                 matched = true;
             }
-            if lower.contains("decal") {
+            if contains_ascii_case_insensitive(name, "decal") {
                 decal_pass_executed = true;
                 matched = true;
             }
-            if lower.contains("ddgi") {
+            if contains_ascii_case_insensitive(name, "ddgi") {
                 ddgi_pass_executed = true;
                 matched = true;
             }
-            if lower.contains("ssgi") {
+            if contains_ascii_case_insensitive(name, "ssgi") {
                 ssgi_pass_executed = true;
                 matched = true;
             }
-            if lower.contains("volumetric_fog") || lower.contains("froxel") {
+            if contains_ascii_case_insensitive(name, "volumetric_fog")
+                || contains_ascii_case_insensitive(name, "froxel")
+            {
                 volumetric_fog_pass_executed = true;
                 matched = true;
             }
-            if lower.contains("volumetric_cloud") || lower.contains("cloud") {
+            if contains_ascii_case_insensitive(name, "volumetric_cloud")
+                || contains_ascii_case_insensitive(name, "cloud")
+            {
                 volumetric_cloud_pass_executed = true;
                 matched = true;
             }
-            if lower.contains("compute_vfx")
-                || lower.contains("gpu_particle")
-                || lower.contains("vfx")
+            if contains_ascii_case_insensitive(name, "compute_vfx")
+                || contains_ascii_case_insensitive(name, "gpu_particle")
+                || contains_ascii_case_insensitive(name, "vfx")
             {
                 compute_vfx_pass_executed = true;
                 matched = true;
@@ -1801,27 +1916,32 @@ impl R5RenderDiagnosticsSummary {
     #[must_use]
     pub fn active_r5_stage_labels(&self) -> Vec<&'static str> {
         let mut stages = Vec::new();
+        self.active_r5_stage_labels_into(&mut stages);
+        stages
+    }
+
+    pub fn active_r5_stage_labels_into(&self, out: &mut Vec<&'static str>) {
+        out.clear();
         if self.hiz_cull_pass_executed {
-            stages.push("HiZ-Cull");
+            out.push("HiZ-Cull");
         }
         if self.decal_pass_executed {
-            stages.push("Decals");
+            out.push("Decals");
         }
         if self.ddgi_pass_executed {
-            stages.push("DDGI");
+            out.push("DDGI");
         }
         if self.ssgi_pass_executed {
-            stages.push("SSGI");
+            out.push("SSGI");
         }
         if self.volumetric_fog_pass_executed {
-            stages.push("VolumetricFog");
+            out.push("VolumetricFog");
         }
         if self.volumetric_cloud_pass_executed {
-            stages.push("VolumetricCloud");
+            out.push("VolumetricCloud");
         }
         if self.compute_vfx_pass_executed {
-            stages.push("ComputeVFX");
+            out.push("ComputeVFX");
         }
-        stages
     }
 }
