@@ -1,8 +1,5 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use unbound_app::{FocusCause, FocusId, NavAction, PointerButton, ScopeId};
-use unbound_engine_core::{Blake3Hasher, DeterministicHasher, Mat4, Vec2, Vec3};
+use unbound_engine_core::{DeterministicHasher, Vec2, Vec3};
 use unbound_engine_ui::{
     ActivePromptGlyphState, CanvasScaler, FloatingAnchorItem, FloatingAnchorLayoutConfig,
     FloatingHudPool, FloatingHudSpawnDesc, FloatingPlacement, HudAnimClockKind, HudFastPath,
@@ -10,79 +7,17 @@ use unbound_engine_ui::{
     MinimapProjector, PromptGlyphSlot, REFERENCE_RESOLUTION, SafeAreaInsets, ScalePolicy,
     ScreenDescriptor, ScreenId, Spatial2DNavigator, SpatialFocusNeighbors, SpatialFocusNode,
     SwallowKey, ToastPriority, ToastQueue, ToastRequest, UiAbstractAction, UiActionFrame,
-    UiInputArbiter, UiInputSourceKind, UiNavBridge, UiRuntime, UiScreenStack,
-    VirtualListConfig, VirtualListModel, VirtualListNavDirection, WorldAnchor3D,
-    floating_anchor_layout_hash, map_anchors_to_safe_area, minimap_projection_hash,
-    project_world_anchors_batch, project_world_anchors_with_edge_indicator_batch,
-    resolve_floating_anchors_batch, resolve_floating_anchors_batch_with_scratch,
+    UiInputArbiter, UiInputSourceKind, UiNavBridge, UiRuntime, UiScreenStack, VirtualListConfig,
+    VirtualListModel, VirtualListNavDirection, WorldAnchor3D, floating_anchor_layout_hash,
+    map_anchors_to_safe_area, minimap_projection_hash, project_world_anchors_batch,
+    project_world_anchors_with_edge_indicator_batch, resolve_floating_anchors_batch,
+    resolve_floating_anchors_batch_with_scratch,
 };
 use unbound_ui::gpu::NineSliceInsets;
 use unbound_ui::math::Rect;
 use unbound_widgets::ViewportOverlayRegion;
 
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
-}
-
-#[global_allocator]
-static GLOBAL_ALLOC: CountingAllocator = CountingAllocator;
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING_ENABLED.with(|enabled| {
-            if enabled.get() {
-                ALLOC_COUNT.with(|count| count.set(count.get() + 1));
-                ALLOC_BYTES.with(|bytes| bytes.set(bytes.get() + layout.size()));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        COUNTING_ENABLED.with(|enabled| {
-            if enabled.get() {
-                ALLOC_COUNT.with(|count| count.set(count.get() + 1));
-                ALLOC_BYTES.with(|bytes| bytes.set(bytes.get() + layout.size()));
-            }
-        });
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        COUNTING_ENABLED.with(|enabled| {
-            if enabled.get() {
-                ALLOC_COUNT.with(|count| count.set(count.get() + 1));
-                ALLOC_BYTES.with(|bytes| bytes.set(bytes.get() + new_size));
-            }
-        });
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-fn measure_thread_allocs<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
-    ALLOC_COUNT.with(|count| count.set(0));
-    ALLOC_BYTES.with(|bytes| bytes.set(0));
-    COUNTING_ENABLED.with(|enabled| enabled.set(true));
-    let result = f();
-    COUNTING_ENABLED.with(|enabled| enabled.set(false));
-    let allocs = ALLOC_COUNT.with(Cell::get);
-    let bytes = ALLOC_BYTES.with(Cell::get);
-    (result, allocs, bytes)
-}
-
-fn make_view_proj(eye: Vec3, target: Vec3, aspect: f32) -> Mat4 {
-    let view = Mat4::look_at_rh(eye, target, Vec3::Y);
-    let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, aspect, 0.1, 200.0);
-    proj * view
-}
+use super::{measure_thread_allocations, test_view_proj};
 
 fn build_complex_focus_nodes() -> Vec<SpatialFocusNode> {
     let mut nodes = Vec::with_capacity(32);
@@ -196,7 +131,13 @@ fn steady_state_layout_hit_test_navigation_and_draw_list_zero_alloc() {
         &mut large_out,
     );
 
-    let view_proj = make_view_proj(Vec3::new(0.0, 4.0, 12.0), Vec3::ZERO, 16.0 / 9.0);
+    let view_proj = test_view_proj(
+        Vec3::new(0.0, 4.0, 12.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        std::f32::consts::FRAC_PI_2,
+        16.0 / 9.0,
+    );
     let anchors: Vec<WorldAnchor3D> = (0..48u64)
         .rev()
         .map(|i| {
@@ -218,7 +159,12 @@ fn steady_state_layout_hit_test_navigation_and_draw_list_zero_alloc() {
         Vec2::new(16.0, 16.0),
         &mut edge_out,
     );
-    map_anchors_to_safe_area(&projected_out, &metrics, Vec2::new(16.0, 16.0), &mut safe_out);
+    map_anchors_to_safe_area(
+        &projected_out,
+        &metrics,
+        Vec2::new(16.0, 16.0),
+        &mut safe_out,
+    );
 
     let nodes = build_complex_focus_nodes();
     let active_targets: Vec<FocusId> = nodes
@@ -285,7 +231,7 @@ fn steady_state_layout_hit_test_navigation_and_draw_list_zero_alloc() {
     arbiter.clear_swallowed();
 
     let mut hud = HudFastPath::with_floating_capacity(16);
-    hud.upsert_bar(1, 0.75, [200.0, 24.0], NineSliceInsets::all(4.0));
+    hud.upsert_bar(1, 0.75, [200.0, 24.0], NineSliceInsets::uniform(4.0));
     for i in 0..16 {
         let _ = hud.spawn_floating_text_str(
             "CRIT -99999999",
@@ -354,7 +300,7 @@ fn steady_state_layout_hit_test_navigation_and_draw_list_zero_alloc() {
 
     let navigator = Spatial2DNavigator::default();
 
-    let (_, allocs, bytes) = measure_thread_allocs(|| {
+    let allocs = measure_thread_allocations(|| {
         for frame_idx in 0..60u64 {
             // 1. Layout pass: stack scratch + external scratch + projection + virtual list
             resolve_floating_anchors_batch(&small_items, &metrics, layout_cfg, &mut small_out);
@@ -456,12 +402,11 @@ fn steady_state_layout_hit_test_navigation_and_draw_list_zero_alloc() {
 
     assert_eq!(
         allocs, 0,
-        "steady-state UI layout, hit-test, navigation, and draw-list loop must perform 0 heap allocations (allocated {bytes} bytes across {allocs} calls)"
+        "steady-state UI layout, hit-test, navigation, and draw-list loop must perform 0 heap allocations (observed {allocs})"
     );
-    assert_eq!(bytes, 0);
 }
 
-fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> ([u8; 32], u64, u64) {
+fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> (u64, u64, u64) {
     let mut ui = UiRuntime::new();
     let mut nodes = build_complex_focus_nodes();
     let active_targets: Vec<FocusId> = nodes
@@ -501,9 +446,9 @@ fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> ([u8; 3
     ui.nav_bridge.set_wrap_around(true);
 
     ui.hud
-        .upsert_bar(1, 0.85, [240.0, 28.0], NineSliceInsets::all(4.0));
+        .upsert_bar(1, 0.85, [240.0, 28.0], NineSliceInsets::uniform(4.0));
     ui.hud
-        .upsert_bar(2, 0.40, [180.0, 20.0], NineSliceInsets::all(2.0));
+        .upsert_bar(2, 0.40, [180.0, 20.0], NineSliceInsets::uniform(2.0));
     ui.prompt_glyphs
         .upsert_slot(PromptGlyphSlot::new("confirm", "ui.confirm").with_order(1));
     ui.prompt_glyphs
@@ -560,7 +505,7 @@ fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> ([u8; 3
     let mut minimap_out = Vec::with_capacity(24);
     let mut nav_events = Vec::with_capacity(16);
 
-    let mut stream_hasher = Blake3Hasher::new();
+    let mut stream_hasher = DeterministicHasher::new();
     let mut last_layout_hash = 0u64;
 
     for tick in 0..96u64 {
@@ -629,7 +574,7 @@ fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> ([u8; 3
             .translate_frame_into(&frame, &mut ui.stack, &mut nav_events);
         for &ev in &nav_events {
             let next_focus = ui.nav_bridge.apply_semantic_event(ev, &nodes, &mut ui.stack);
-            stream_hasher.update(&next_focus.map_or(0u64, FocusId::raw).to_le_bytes());
+            stream_hasher.write_u64(next_focus.map_or(0u64, FocusId::raw));
         }
         let _ = ui.sync_prompt_glyph_source(frame.source);
         let glyph_count = ui.prompt_glyphs.resolve_visible_slots_cached().len() as u64;
@@ -696,10 +641,12 @@ fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> ([u8; 3
 
         // World anchor projection + minimap projection
         let angle = (tick as f32) * 0.04;
-        let view_proj = make_view_proj(
+        let view_proj = test_view_proj(
             Vec3::new(angle.sin() * 14.0, 5.0, angle.cos() * 14.0),
             Vec3::ZERO,
-            metrics.viewport_size.x / metrics.viewport_size.y,
+            Vec3::Y,
+            std::f32::consts::FRAC_PI_2,
+            metrics.physical_viewport.x / metrics.physical_viewport.y,
         );
         let mut world_anchors: Vec<WorldAnchor3D> = (0..16u64)
             .map(|i| {
@@ -758,22 +705,22 @@ fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> ([u8; 3
         // Fold per-frame deterministic fingerprint
         let mut frame_hasher = DeterministicHasher::new();
         frame_hasher.write_u64(last_layout_hash);
-        frame_hasher.write_u64(minimap_hash);
+        frame_hasher.write_bytes(&minimap_hash);
         frame_hasher.write_u64(ui.state_hash());
         frame_hasher.write_u64(toasts.state_hash());
         frame_hasher.write_u64(focused_row as u64);
-        frame_hasher.write_u64(vis.render_start as u64);
-        frame_hasher.write_u64(vis.render_end as u64);
+        frame_hasher.write_u64(vis.start as u64);
+        frame_hasher.write_u64(vis.end as u64);
         frame_hasher.write_u64(glyph_count);
         frame_hasher.write_u64(route_tag(route_press));
         frame_hasher.write_u64(route_tag(route_release));
         frame_hasher.write_u64(route_tag(route_digital));
         frame_hasher.write_u64(expired_toasts.len() as u64);
         frame_hasher.write_u64(projected_anchors.len() as u64);
-        stream_hasher.update(&frame_hasher.finish().to_le_bytes());
+        stream_hasher.write_u64(frame_hasher.finish());
     }
 
-    (stream_hasher.finalize(), ui.state_hash(), last_layout_hash)
+    (stream_hasher.finish(), ui.state_hash(), last_layout_hash)
 }
 
 fn route_tag(target: InputRouteTarget) -> u64 {
@@ -800,7 +747,6 @@ fn complex_nested_ui_dynamic_constraints_and_concurrent_inputs_bit_deterministic
         "permuted unordered anchor/marker/focus inputs must remain bit-identical across runs"
     );
 
-    // Verify FocusCause programmatic/keyboard focus recovery stays valid and deterministic
     let mut stack = UiScreenStack::new();
     let s1 = ScreenId::new(99);
     let f1 = FocusId::new(901);
