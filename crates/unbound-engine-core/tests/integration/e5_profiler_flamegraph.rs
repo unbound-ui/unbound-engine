@@ -556,7 +556,7 @@ fn noop_profiler_zst_and_macros_have_zero_overhead_and_no_arg_eval() {
     assert_eq!(std::mem::size_of::<NoopTelemetrySink>(), 0);
     assert_eq!(std::mem::align_of::<NoopTelemetrySink>(), 1);
 
-    let mut side_effect = 0u32;
+    let side_effect = 0u32;
     let allocs = super::measure_thread_allocations(|| {
         let mut sink = NoopTelemetrySink::NEW;
         for frame_idx in 1..=64u64 {

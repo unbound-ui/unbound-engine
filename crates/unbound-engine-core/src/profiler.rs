@@ -1125,7 +1125,7 @@ mod tests {
         frame_guard.finish();
         sink.end_frame(100, 1, false);
 
-        let mut evaluated = false;
+        let evaluated = false;
         crate::profile_scope!(SpanCategory::Physics, {
             evaluated = true;
             "must_not_evaluate"
