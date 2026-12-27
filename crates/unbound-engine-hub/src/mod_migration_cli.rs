@@ -324,13 +324,16 @@ fn validate_mod_id(id: &str) -> Result<(), String> {
 }
 
 fn parse_hex32(input: &str, field: &str) -> Result<[u8; 32], String> {
-    if input.len() != 64 || !input.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if input.len() != 64
+        || !input
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(format!(
             "field `{field}` must be a 64-character lowercase hexadecimal digest"
         ));
     }
-    hex_to_hash(input)
-        .ok_or_else(|| format!("field `{field}` contains invalid hexadecimal digest"))
+    hex_to_hash(input).ok_or_else(|| format!("field `{field}` contains invalid hexadecimal digest"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,7 +513,10 @@ impl ModMigrationAuditCliReport {
             return Some((EXIT_MOD_MIGRATION_MISSING, "MOD_MIGRATION_MISSING_MODS"));
         }
         if self.fail_on_breaking && self.breaking_count > 0 {
-            return Some((EXIT_MOD_MIGRATION_BREAKING, "MOD_MIGRATION_BREAKING_CHANGES"));
+            return Some((
+                EXIT_MOD_MIGRATION_BREAKING,
+                "MOD_MIGRATION_BREAKING_CHANGES",
+            ));
         }
         if let Some(threshold) = self.fail_on_risk
             && self.risk_level >= threshold
@@ -561,7 +567,11 @@ impl ModMigrationAuditCliReport {
             self.baseline_stack_digest, self.target_stack_digest
         );
         if !self.diagnostic_codes.is_empty() {
-            let _ = write!(out, "\ndiagnostic_codes: {}", self.diagnostic_codes.join(","));
+            let _ = write!(
+                out,
+                "\ndiagnostic_codes: {}",
+                self.diagnostic_codes.join(",")
+            );
         }
         for entry in &self.entries {
             let _ = write!(
@@ -1073,16 +1083,14 @@ pub fn compare_mod_migration_snapshots(
         overall_risk = overall_risk.max(vfs_risk);
     }
 
-    let classification = if missing_count > 0
-        || breaking_count > 0
-        || overall_risk >= ModMigrationRiskLevel::High
-    {
-        ModMigrationClassification::Blocked
-    } else if overall_risk > ModMigrationRiskLevel::None {
-        ModMigrationClassification::Warning
-    } else {
-        ModMigrationClassification::Compatible
-    };
+    let classification =
+        if missing_count > 0 || breaking_count > 0 || overall_risk >= ModMigrationRiskLevel::High {
+            ModMigrationClassification::Blocked
+        } else if overall_risk > ModMigrationRiskLevel::None {
+            ModMigrationClassification::Warning
+        } else {
+            ModMigrationClassification::Compatible
+        };
 
     let baseline_stack_digest = baseline.compute_canonical_stack_digest_hex();
     let target_stack_digest = target.compute_canonical_stack_digest_hex();
@@ -1326,17 +1334,17 @@ pub fn parse_mod_stack_snapshot_str(
         .map(str::to_ascii_lowercase);
 
     let parsed = match ext.as_deref() {
-        Some("json") => ParsedJson::parse(trimmed)
-            .map_err(|err| format!("invalid JSON snapshot: {err}"))?,
-        Some("ron") => parse_ron_to_json(trimmed)
-            .map_err(|err| format!("invalid RON snapshot: {err}"))?,
+        Some("json") => {
+            ParsedJson::parse(trimmed).map_err(|err| format!("invalid JSON snapshot: {err}"))?
+        }
+        Some("ron") => {
+            parse_ron_to_json(trimmed).map_err(|err| format!("invalid RON snapshot: {err}"))?
+        }
         _ => {
             if trimmed.starts_with('{') {
-                ParsedJson::parse(trimmed)
-                    .map_err(|err| format!("invalid JSON snapshot: {err}"))?
+                ParsedJson::parse(trimmed).map_err(|err| format!("invalid JSON snapshot: {err}"))?
             } else {
-                parse_ron_to_json(trimmed)
-                    .map_err(|err| format!("invalid RON snapshot: {err}"))?
+                parse_ron_to_json(trimmed).map_err(|err| format!("invalid RON snapshot: {err}"))?
             }
         }
     };
@@ -1432,7 +1440,12 @@ fn snapshot_from_parsed_json(root_val: &ParsedJson) -> Result<ModMigrationStackS
         for key in entry_obj.keys() {
             if !matches!(
                 key.as_str(),
-                "id" | "mod_id" | "version" | "manifest_sha256" | "rank" | "load_order" | "priority"
+                "id" | "mod_id"
+                    | "version"
+                    | "manifest_sha256"
+                    | "rank"
+                    | "load_order"
+                    | "priority"
             ) {
                 return Err(format!("unknown field `{key}` in `active_mods[{idx}]`"));
             }
@@ -1463,12 +1476,15 @@ fn snapshot_from_parsed_json(root_val: &ParsedJson) -> Result<ModMigrationStackS
             .map_err(|_| format!("`active_mods[{idx}].manifest_sha256` must be a hex string"))?;
         let manifest_sha256 = parse_hex32(manifest_hex, "manifest_sha256")?;
 
-        let explicit_rank = match entry_obj.get("rank").or_else(|| entry_obj.get("load_order")) {
+        let explicit_rank = match entry_obj
+            .get("rank")
+            .or_else(|| entry_obj.get("load_order"))
+        {
             None | Some(ParsedJson::Null) => None,
             Some(val) => {
-                let rank_u64 = val
-                    .as_u64()
-                    .map_err(|_| format!("`active_mods[{idx}].rank` must be an unsigned integer"))?;
+                let rank_u64 = val.as_u64().map_err(|_| {
+                    format!("`active_mods[{idx}].rank` must be an unsigned integer")
+                })?;
                 let rank_usize = usize::try_from(rank_u64)
                     .map_err(|_| format!("`active_mods[{idx}].rank` out of range"))?;
                 Some(rank_usize)
@@ -1984,7 +2000,10 @@ mod tests {
             true,
             Some(ModMigrationRiskLevel::Low),
         );
-        assert_eq!(report.classification, ModMigrationClassification::Compatible);
+        assert_eq!(
+            report.classification,
+            ModMigrationClassification::Compatible
+        );
         assert_eq!(report.risk_level, ModMigrationRiskLevel::None);
         assert_eq!(report.missing_count, 0);
         assert_eq!(report.breaking_count, 0);
