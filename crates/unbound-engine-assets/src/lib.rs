@@ -27,6 +27,7 @@ pub mod mod_overlay_diff;
 pub mod mod_resolver;
 pub mod mod_sandbox_attestation;
 pub mod mod_sandbox_quota;
+pub mod mod_sandbox_quota_delta_patch;
 pub mod mod_stack;
 pub mod narrative_media_bundle;
 pub mod narrative_media_delta_patch;
@@ -326,6 +327,24 @@ pub use mod_sandbox_quota::{
     ModDeltaEntryAction, ModPackageKind, ModSandboxAuditReport, ModSandboxAuditSeverity,
     ModSandboxAuditVerdict, ModSandboxQuotaError, ModSandboxQuotaPolicy, ModSandboxQuotaPreset,
     ModSandboxUtilization, ModSandboxViolation, ModSandboxViolationKind, audit_mod_sandbox_quota,
+};
+pub use mod_sandbox_quota_delta_patch::{
+    MAX_MOD_SANDBOX_QUOTA_DELTA_BYTES, MOD_SANDBOX_QUOTA_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_DIGEST_DOMAIN, MOD_SANDBOX_QUOTA_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_SCHEMA_VERSION, MOD_SANDBOX_QUOTA_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    ModSandboxQuotaDeltaApplyOutcome, ModSandboxQuotaDeltaDiagnostic,
+    ModSandboxQuotaDeltaDiagnosticCode, ModSandboxQuotaDeltaDiagnosticReport,
+    ModSandboxQuotaDeltaDiagnosticSeverity, ModSandboxQuotaDeltaDiagnosticSummary,
+    ModSandboxQuotaDeltaError, ModSandboxQuotaDeltaPatch, ModSandboxQuotaDeltaPreflightOptions,
+    ModSandboxQuotaDeltaRollbackPlan, ModSandboxQuotaDeltaSafetyCeiling, ModSandboxQuotaDeltaStats,
+    ModSandboxQuotaDeltaVerificationReport, ModSandboxQuotaScalarDelta, ModSandboxQuotaScalarField,
+    ModSandboxQuotaSetEntryDelta, ModSandboxQuotaSetField, ModSandboxQuotaSetOpKind,
+    apply_mod_sandbox_quota_delta, apply_mod_sandbox_quota_delta_cloned,
+    apply_mod_sandbox_quota_delta_cloned_with_options, apply_mod_sandbox_quota_delta_rollback,
+    apply_mod_sandbox_quota_delta_rollback_cloned, apply_mod_sandbox_quota_delta_with_options,
+    diagnose_mod_sandbox_quota_delta, diagnose_mod_sandbox_quota_delta_with_options,
+    plan_mod_sandbox_quota_delta, validate_quota_policy_label, verify_mod_sandbox_quota_delta,
+    verify_mod_sandbox_quota_delta_with_options,
 };
 pub use mod_stack::{
     ActiveModRecord, MOD_STACK_FINGERPRINT_DIGEST_DOMAIN, MOD_STACK_FINGERPRINT_SCHEMA_VERSION,
