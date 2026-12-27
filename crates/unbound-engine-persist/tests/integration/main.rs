@@ -5,6 +5,7 @@ mod diff_and_batch_audit;
 mod e3_scene_scope;
 mod e5_mod_profile_store;
 mod e5_narrative_checkpoint_store;
+mod e5_narrative_dialogue_delta_patch_store;
 mod i18n_delta_patch;
 mod i18n_font_fallback_delta_patch_store;
 mod i18n_font_fallback_store;

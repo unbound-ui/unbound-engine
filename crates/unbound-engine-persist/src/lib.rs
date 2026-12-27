@@ -34,6 +34,7 @@ pub mod mod_sandbox_audit_store;
 pub mod mod_sandbox_quota_delta_patch_store;
 pub mod mod_save_policy;
 pub mod narrative_checkpoint_store;
+pub mod narrative_dialogue_delta_patch_store;
 pub mod narrative_dialogue_state_store;
 pub mod narrative_media_bundle_store;
 pub mod narrative_media_delta_patch_store;
@@ -775,6 +776,53 @@ pub use narrative_checkpoint_store::{
     to_canonical_narrative_checkpoint_json, to_canonical_narrative_checkpoint_json_into,
     to_canonical_narrative_checkpoint_ron, to_canonical_narrative_checkpoint_ron_into,
     validate_narrative_id,
+};
+pub use narrative_dialogue_delta_patch_store::{
+    NARRATIVE_DIALOGUE_DELTA_PATCH_ACTIVE_FILE_NAME, NARRATIVE_DIALOGUE_DELTA_PATCH_BACKUP_SUFFIX,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_FILE_EXTENSION, NARRATIVE_DIALOGUE_DELTA_PATCH_HISTORY_DIR_NAME,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_CHOICES_PER_NODE, NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_DELTAS,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_FLAGS_PER_ELEMENT,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_GRAPHS, NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_ID_LEN, NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_NODES_PER_GRAPH,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_TEXT_LEN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_WORKSPACE_ID_LEN, NARRATIVE_DIALOGUE_DELTA_PATCH_MIN_ID_LEN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_QUARANTINE_SUFFIX,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_SCHEMA_VERSION,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_DIR_NAME, NARRATIVE_DIALOGUE_DELTA_PATCH_TEMP_SUFFIX,
+    NarrativeDialogueDeltaApprovalOptions, NarrativeDialogueDeltaAuditFinding,
+    NarrativeDialogueDeltaAuditSeverity, NarrativeDialogueDeltaChoice,
+    NarrativeDialogueDeltaGraphChange, NarrativeDialogueDeltaGraphRecord,
+    NarrativeDialogueDeltaNode, NarrativeDialogueDeltaNodeKind, NarrativeDialogueDeltaOpKind,
+    NarrativeDialogueDeltaPatchBuildParams, NarrativeDialogueDeltaPatchDiff,
+    NarrativeDialogueDeltaPatchDiffChangeKind, NarrativeDialogueDeltaPatchDiffEntry,
+    NarrativeDialogueDeltaPatchFaultInjection, NarrativeDialogueDeltaPatchQuarantineRecord,
+    NarrativeDialogueDeltaPatchRecoveryReport, NarrativeDialogueDeltaPatchRecoverySource,
+    NarrativeDialogueDeltaPatchRollbackReport, NarrativeDialogueDeltaPatchSafeLoadOutcome,
+    NarrativeDialogueDeltaPatchSaveReport, NarrativeDialogueDeltaPatchSnapshot,
+    NarrativeDialogueDeltaPatchStats, NarrativeDialogueDeltaPatchStore,
+    NarrativeDialogueDeltaPatchStoreConfig, NarrativeDialogueDeltaPatchStoreError,
+    NarrativeDialogueDeltaPatchSummary, NarrativeDialogueDeltaPreflightAudit,
+    NarrativeDialogueDeltaPreflightVerdict, NarrativeDialogueDeltaProtectionPolicy,
+    NarrativeDialogueDeltaStringChange, NarrativeDialogueProtectedGraphDeltaOp,
+    NarrativeDialogueSetBaselineSnapshot, apply_narrative_dialogue_delta_patch_to_baseline,
+    apply_narrative_dialogue_delta_patch_to_baseline_with_options,
+    diff_narrative_dialogue_delta_patch_snapshots, parse_narrative_dialogue_delta_patch_json_bytes,
+    parse_narrative_dialogue_delta_patch_json_str, parse_narrative_dialogue_delta_patch_ron_bytes,
+    parse_narrative_dialogue_delta_patch_ron_str, to_canonical_narrative_dialogue_delta_patch_json,
+    to_canonical_narrative_dialogue_delta_patch_json_into,
+    to_canonical_narrative_dialogue_delta_patch_ron,
+    to_canonical_narrative_dialogue_delta_patch_ron_into, validate_narrative_dialogue_id,
+    validate_narrative_dialogue_patch_id,
 };
 pub use narrative_dialogue_state_store::{
     NARRATIVE_DIALOGUE_STATE_ACTIVE_FILE_NAME, NARRATIVE_DIALOGUE_STATE_BACKUP_SUFFIX,
