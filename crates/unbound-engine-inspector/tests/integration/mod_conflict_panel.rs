@@ -57,7 +57,13 @@ fn build_manifest(
 
 #[test]
 fn healthy_topology_with_zero_conflicts_reports_clean_panel() {
-    let core = build_manifest("core_framework", "Core Framework", ModSemVer::new(1, 2, 0), &[], &[]);
+    let core = build_manifest(
+        "core_framework",
+        "Core Framework",
+        ModSemVer::new(1, 2, 0),
+        &[],
+        &[],
+    );
     let weapons = build_manifest(
         "weapons_pack",
         "Weapons Pack",
@@ -322,7 +328,13 @@ fn cycle_missing_dependency_version_mismatch_and_multi_mod_contention_surface_al
 
 #[test]
 fn filtering_by_severity_mod_id_and_asset_prefix_is_deterministic() {
-    let base_mod = build_manifest("mod_base_lib", "Base Lib", ModSemVer::new(1, 0, 0), &[], &[]);
+    let base_mod = build_manifest(
+        "mod_base_lib",
+        "Base Lib",
+        ModSemVer::new(1, 0, 0),
+        &[],
+        &[],
+    );
     let combat_mod = build_manifest(
         "mod_combat",
         "Combat",

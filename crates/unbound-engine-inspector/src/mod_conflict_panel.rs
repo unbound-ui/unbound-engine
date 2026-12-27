@@ -627,7 +627,8 @@ pub fn diff_mod_conflict_panels(
         .map(ModDependencyDiagnosticEntry::diagnostic_id)
         .collect();
     let added_diagnostics: Vec<String> = after_diags.difference(&before_diags).cloned().collect();
-    let resolved_diagnostics: Vec<String> = before_diags.difference(&after_diags).cloned().collect();
+    let resolved_diagnostics: Vec<String> =
+        before_diags.difference(&after_diags).cloned().collect();
 
     let before_contentions: BTreeSet<&str> = before
         .asset_contentions
