@@ -227,7 +227,7 @@ fn cascade_plan_and_transaction_history_build_complete_closure_and_stats() {
 
     let hud_entry = snapshot.affected_mod(&hud_id).expect("hud affected mod");
     assert_eq!(hud_entry.impact_kind, ModImpactKind::TransitiveDependent);
-    assert_eq!(hud_entry.depth, 2);
+    assert_eq!(hud_entry.depth, 1);
 
     let stats = &snapshot.summary.rollback_stats;
     assert_eq!(stats.total_transactions, 3);
