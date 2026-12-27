@@ -1018,9 +1018,13 @@ pub fn audit_ui_i18n_reflow(
                     }
                 }
             } else if config.warn_utilization_permille > 0 {
-                let peak_util = metrics
-                    .width_utilization_permille
-                    .max(metrics.line_utilization_permille);
+                let peak_util = if slot.single_line || slot.max_lines == 1 {
+                    metrics.width_utilization_permille
+                } else {
+                    let total_budget = u64::from(slot.max_line_width_units)
+                        .saturating_mul(u64::from(slot.max_lines));
+                    ceil_permille(metrics.total_width_units, total_budget)
+                };
                 if peak_util >= config.warn_utilization_permille {
                     issues.push(ReflowAuditIssue {
                         kind: ReflowAuditIssueKind::NearBudgetCapacity,
