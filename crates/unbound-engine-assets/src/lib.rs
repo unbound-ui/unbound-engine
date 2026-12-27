@@ -7,6 +7,7 @@ pub mod handle;
 pub mod hot_reload_tx;
 pub mod loader;
 pub mod meta;
+pub mod mod_bundle;
 pub mod mod_config_patch;
 pub mod mod_manifest;
 pub mod mod_stack;
@@ -58,6 +59,15 @@ pub use loader::{
 pub use meta::{
     AssetIndex, AssetMeta, AssetRecord, META_EXTENSION, META_SCHEMA_VERSION, ScanOptions,
     is_meta_path, meta_path_for,
+};
+pub use mod_bundle::{
+    MAX_MOD_BUNDLE_ENTRIES, MAX_MOD_BUNDLE_INDEX_BYTES, MOD_BUNDLE_CONTENT_DOMAIN,
+    MOD_BUNDLE_DIGEST_DOMAIN, MOD_BUNDLE_HEADER_LEN, MOD_BUNDLE_MAGIC, MOD_BUNDLE_TRAILER_LEN,
+    MOD_BUNDLE_VERSION, ModBundle, ModBundleEntry, ModBundleError, ModBundleIndex,
+    ModBundleInspection, ModBundlePackOptions, ModBundleUnpackOptions, ModBundleVerificationReport,
+    UnpackedModBundle, compute_mod_bundle_content_digests, inspect_mod_bundle, pack_mod_bundle,
+    pack_mod_bundle_from_dir, unpack_mod_bundle_to_dir, unpack_mod_bundle_to_memory,
+    verify_mod_bundle,
 };
 pub use mod_config_patch::{
     AppliedPatchRecord, CONFIG_PATCH_DIGEST_DOMAIN, CONFIG_PATCH_SCHEMA_VERSION,
