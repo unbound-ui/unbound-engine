@@ -9,6 +9,7 @@ pub mod error;
 pub mod hot_reload;
 pub mod i18n_delta_patch;
 pub mod i18n_font_fallback_store;
+pub mod i18n_glossary_term_store;
 pub mod i18n_locale_pref_store;
 pub mod i18n_ron_bundle;
 pub mod i18n_variant_store;
@@ -133,6 +134,32 @@ pub use i18n_font_fallback_store::{
     to_canonical_i18n_font_fallback_snapshot_json_into,
     to_canonical_i18n_font_fallback_snapshot_ron,
     to_canonical_i18n_font_fallback_snapshot_ron_into, validate_i18n_font_virtual_path,
+};
+pub use i18n_glossary_term_store::{
+    I18N_GLOSSARY_TERM_ACTIVE_FILE_NAME, I18N_GLOSSARY_TERM_BACKUP_SUFFIX,
+    I18N_GLOSSARY_TERM_DEFAULT_MAX_HISTORY, I18N_GLOSSARY_TERM_DEFAULT_MAX_QUARANTINE,
+    I18N_GLOSSARY_TERM_DIFF_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_ENVELOPE_DIGEST_DOMAIN,
+    I18N_GLOSSARY_TERM_FILE_EXTENSION, I18N_GLOSSARY_TERM_HISTORY_DIR_NAME,
+    I18N_GLOSSARY_TERM_MAX_HISTORY_LIMIT, I18N_GLOSSARY_TERM_MAX_LOCALES_PER_TERM,
+    I18N_GLOSSARY_TERM_MAX_PAYLOAD_BYTES, I18N_GLOSSARY_TERM_MAX_QUARANTINE_LIMIT,
+    I18N_GLOSSARY_TERM_MAX_RULES, I18N_GLOSSARY_TERM_MAX_TERMS,
+    I18N_GLOSSARY_TERM_PAYLOAD_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_QUARANTINE_DIR_NAME,
+    I18N_GLOSSARY_TERM_QUARANTINE_SUFFIX, I18N_GLOSSARY_TERM_SCHEMA_VERSION,
+    I18N_GLOSSARY_TERM_STORE_DIR_NAME, I18N_GLOSSARY_TERM_TEMP_SUFFIX,
+    I18nGlossaryComplianceReview, I18nGlossaryComplianceVerdict, I18nGlossaryConsistencyRule,
+    I18nGlossaryDiffKind, I18nGlossaryLockPolicy, I18nGlossaryRuleDiff, I18nGlossaryRuleKind,
+    I18nGlossaryRuleSeverity, I18nGlossaryTermDiff, I18nGlossaryTermEntry,
+    I18nGlossaryTermFaultInjection, I18nGlossaryTermQuarantineRecord,
+    I18nGlossaryTermRecoveryReport, I18nGlossaryTermRecoverySource, I18nGlossaryTermRollbackReport,
+    I18nGlossaryTermSafeLoadOutcome, I18nGlossaryTermSaveReport, I18nGlossaryTermSnapshot,
+    I18nGlossaryTermSnapshotDiff, I18nGlossaryTermSnapshotSummary, I18nGlossaryTermStore,
+    I18nGlossaryTermStoreConfig, I18nGlossaryTermStoreError, diff_i18n_glossary_term_snapshots,
+    parse_i18n_glossary_term_snapshot_json_bytes, parse_i18n_glossary_term_snapshot_json_str,
+    parse_i18n_glossary_term_snapshot_ron_bytes, parse_i18n_glossary_term_snapshot_ron_str,
+    to_canonical_i18n_glossary_term_snapshot_json,
+    to_canonical_i18n_glossary_term_snapshot_json_into,
+    to_canonical_i18n_glossary_term_snapshot_ron,
+    to_canonical_i18n_glossary_term_snapshot_ron_into, validate_glossary_identifier,
 };
 pub use i18n_locale_pref_store::{
     LOCALE_PREF_DEFAULT_FILE_NAME, LOCALE_PREF_DIGEST_DOMAIN, LOCALE_PREF_FILE_EXTENSION,
