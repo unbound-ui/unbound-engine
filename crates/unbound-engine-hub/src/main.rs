@@ -109,6 +109,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::I18nVariantAuditConflict { report, .. }
         | HubError::I18nVariantAuditCoverage { report, .. }
         | HubError::I18nVariantAuditFailed { report, .. }
+        | HubError::ModDeltaBundleRejected { report, .. }
+        | HubError::ModDeltaBundleChanges { report, .. }
+        | HubError::ModDeltaBundleFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
