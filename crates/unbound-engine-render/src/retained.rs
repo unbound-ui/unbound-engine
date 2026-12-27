@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use unbound_3d_core::{
-    AntiAliasingConfig, AntiAliasingMode, BoundsMode, GtaoConfig, HeightFogConfig, LightingConfig,
-    Mat3x4, MaterialHandle, PointLightDesc, RenderLayerMask, SpotLightDesc,
+    AntiAliasingConfig, AntiAliasingMode, BoundsMode, CullMode, FrontFace, GtaoConfig,
+    HeightFogConfig, LightingConfig, Mat3x4, MaterialHandle, PointLightDesc, RenderLayerMask,
+    SpotLightDesc,
 };
 use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_pipelines::{
@@ -12,14 +14,15 @@ use unbound_3d_pipelines::{
     passes::{
         BloomTonemapConfig, ComputeVfxConfig, CsmShadowConfig, DdgiCascadeConfig, DdgiPassConfig,
         DecalClusterConfig, FogMode, GiBaseSource, HiZOcclusionCullConfig, HiZPyramidConfig,
-        SkyAtmosphereConfig, SsgiConfig, SsgiTraceMode, SsrConfig, SsrTraceMode, TaaJitterPeriod,
-        TaaPassConfig, VolumetricCloudConfig, VolumetricCloudQuality, VolumetricFogConfig,
-        VolumetricFogTier,
+        MainPbrMdiConfig, SkyAtmosphereConfig, SsgiConfig, SsgiTraceMode, SsrConfig, SsrTraceMode,
+        TaaJitterPeriod, TaaPassConfig, VolumetricCloudConfig, VolumetricCloudQuality,
+        VolumetricFogConfig, VolumetricFogTier,
     },
+    renderer::PbrExecutionBackend,
     strategy::R5AssemblyConfig,
 };
 use unbound_3d_render::{
-    CanvasExtent, CanvasFormat, MeshId, SceneInstance,
+    CanvasExtent, CanvasFormat, MeshId, PassQueueHint, SceneInstance,
     batching::RenderPassBucket,
     sh9::{
         GpuSh9VolumeDesc, SH9_VOLUME_FLAG_ENABLED, Sh9VolumeDescInput, Sh9VolumeValidationError,
@@ -1862,6 +1865,50 @@ impl RetainedR5RenderState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetainedR7RenderState {
+    pub execution_backend: PbrExecutionBackend,
+    pub main_pbr_mdi: Option<MainPbrMdiConfig>,
+    pub pass_queue_hints: BTreeMap<String, PassQueueHint>,
+    pub async_compute_enabled: bool,
+    pub pipeline_cache_path: Option<PathBuf>,
+    pub r7_revision: u64,
+}
+
+impl Default for RetainedR7RenderState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RetainedR7RenderState {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            execution_backend: PbrExecutionBackend::RenderGraphUnified,
+            main_pbr_mdi: None,
+            pass_queue_hints: BTreeMap::new(),
+            async_compute_enabled: false,
+            pipeline_cache_path: None,
+            r7_revision: 0,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.execution_backend == PbrExecutionBackend::RenderGraphUnified
+            && self.main_pbr_mdi.is_none()
+            && self.pass_queue_hints.is_empty()
+            && !self.async_compute_enabled
+            && self.pipeline_cache_path.is_none()
+    }
+
+    pub fn reset_for_pie(&mut self) {
+        *self = Self::new();
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkinMatrixPalette {
     matrices: Vec<Mat3x4>,
@@ -1997,6 +2044,7 @@ struct RetainedPieSnapshot {
     volumetric_fog_settings: BTreeMap<Entity, VolumetricFogSettingsComponent>,
     volumetric_cloud_settings: BTreeMap<Entity, VolumetricCloudSettingsComponent>,
     compute_vfx_settings: BTreeMap<Entity, ComputeVfxSettingsComponent>,
+    r7_state: RetainedR7RenderState,
     camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
@@ -2052,6 +2100,7 @@ pub struct RetainedRenderWorld {
     volumetric_fog_settings: BTreeMap<Entity, VolumetricFogSettingsComponent>,
     volumetric_cloud_settings: BTreeMap<Entity, VolumetricCloudSettingsComponent>,
     compute_vfx_settings: BTreeMap<Entity, ComputeVfxSettingsComponent>,
+    r7_state: RetainedR7RenderState,
     camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
@@ -2109,6 +2158,7 @@ impl Clone for RetainedRenderWorld {
             volumetric_fog_settings: self.volumetric_fog_settings.clone(),
             volumetric_cloud_settings: self.volumetric_cloud_settings.clone(),
             compute_vfx_settings: self.compute_vfx_settings.clone(),
+            r7_state: self.r7_state.clone(),
             camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
@@ -2175,6 +2225,7 @@ impl RetainedRenderWorld {
             volumetric_fog_settings: BTreeMap::new(),
             volumetric_cloud_settings: BTreeMap::new(),
             compute_vfx_settings: BTreeMap::new(),
+            r7_state: RetainedR7RenderState::new(),
             camera_layer_mask: RenderLayerMask::DEFAULT,
             next_instance_id: 1,
             frame_index: 0,
@@ -2764,6 +2815,96 @@ impl RetainedRenderWorld {
         self.last_stats.host_r5_pushed = pushed;
     }
 
+    #[inline]
+    #[must_use]
+    pub const fn r7_revision(&self) -> u64 {
+        self.r7_state.r7_revision
+    }
+
+    #[must_use]
+    pub fn r7_render_state(&self) -> RetainedR7RenderState {
+        self.r7_state.clone()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_r7_empty(&self) -> bool {
+        self.r7_state.is_empty()
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn execution_backend(&self) -> PbrExecutionBackend {
+        self.r7_state.execution_backend
+    }
+
+    pub fn set_execution_backend(&mut self, backend: PbrExecutionBackend) {
+        if self.r7_state.execution_backend != backend {
+            self.r7_state.execution_backend = backend;
+            self.r7_state.r7_revision = self.r7_state.r7_revision.wrapping_add(1);
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn main_pbr_mdi(&self) -> Option<&MainPbrMdiConfig> {
+        self.r7_state.main_pbr_mdi.as_ref()
+    }
+
+    pub fn set_main_pbr_mdi(&mut self, config: Option<MainPbrMdiConfig>) {
+        if self.r7_state.main_pbr_mdi != config {
+            self.r7_state.main_pbr_mdi = config;
+            self.r7_state.r7_revision = self.r7_state.r7_revision.wrapping_add(1);
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn pass_queue_hints(&self) -> &BTreeMap<String, PassQueueHint> {
+        &self.r7_state.pass_queue_hints
+    }
+
+    pub fn set_pass_queue_hint(&mut self, pass_name: impl Into<String>, hint: PassQueueHint) {
+        let key = pass_name.into();
+        if self.r7_state.pass_queue_hints.get(&key) != Some(&hint) {
+            self.r7_state.pass_queue_hints.insert(key, hint);
+            self.r7_state.r7_revision = self.r7_state.r7_revision.wrapping_add(1);
+        }
+    }
+
+    pub fn clear_pass_queue_hints(&mut self) {
+        if !self.r7_state.pass_queue_hints.is_empty() {
+            self.r7_state.pass_queue_hints.clear();
+            self.r7_state.r7_revision = self.r7_state.r7_revision.wrapping_add(1);
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn async_compute_enabled(&self) -> bool {
+        self.r7_state.async_compute_enabled
+    }
+
+    pub fn set_async_compute_enabled(&mut self, enabled: bool) {
+        if self.r7_state.async_compute_enabled != enabled {
+            self.r7_state.async_compute_enabled = enabled;
+            self.r7_state.r7_revision = self.r7_state.r7_revision.wrapping_add(1);
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn pipeline_cache_path(&self) -> Option<&PathBuf> {
+        self.r7_state.pipeline_cache_path.as_ref()
+    }
+
+    pub fn set_pipeline_cache_path(&mut self, path: Option<PathBuf>) {
+        if self.r7_state.pipeline_cache_path != path {
+            self.r7_state.pipeline_cache_path = path;
+            self.r7_state.r7_revision = self.r7_state.r7_revision.wrapping_add(1);
+        }
+    }
+
     #[must_use]
     pub fn transparent_material_params_of(
         &self,
@@ -2976,6 +3117,7 @@ impl RetainedRenderWorld {
             &self.volumetric_cloud_settings,
             &self.compute_vfx_settings,
         );
+        hash_r7_state(&mut hasher, &self.r7_state);
 
         hasher.finalize()
     }
@@ -3062,6 +3204,13 @@ impl RetainedRenderWorld {
             self.compute_vfx_settings.clear();
             self.compute_vfx_revision = self.compute_vfx_revision.wrapping_add(1);
         }
+        if !self.r7_state.is_empty() {
+            let next_rev = self.r7_state.r7_revision.wrapping_add(1);
+            self.r7_state = RetainedR7RenderState {
+                r7_revision: next_rev,
+                ..RetainedR7RenderState::new()
+            };
+        }
         if self.camera_layer_mask != RenderLayerMask::DEFAULT {
             self.camera_layer_mask = RenderLayerMask::DEFAULT;
             self.camera_layer_mask_revision = self.camera_layer_mask_revision.wrapping_add(1);
@@ -3090,6 +3239,7 @@ impl RetainedRenderWorld {
         self.volumetric_fog_settings.clear();
         self.volumetric_cloud_settings.clear();
         self.compute_vfx_settings.clear();
+        self.r7_state.reset_for_pie();
         self.camera_layer_mask = RenderLayerMask::DEFAULT;
         self.next_instance_id = 1;
         self.frame_index = 0;
@@ -3813,6 +3963,7 @@ impl PieParticipant for RetainedRenderWorld {
             volumetric_fog_settings: self.volumetric_fog_settings.clone(),
             volumetric_cloud_settings: self.volumetric_cloud_settings.clone(),
             compute_vfx_settings: self.compute_vfx_settings.clone(),
+            r7_state: self.r7_state.clone(),
             camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
@@ -3873,6 +4024,7 @@ impl PieParticipant for RetainedRenderWorld {
             self.volumetric_fog_settings = saved.volumetric_fog_settings;
             self.volumetric_cloud_settings = saved.volumetric_cloud_settings;
             self.compute_vfx_settings = saved.compute_vfx_settings;
+            self.r7_state = saved.r7_state;
             self.camera_layer_mask = saved.camera_layer_mask;
             self.next_instance_id = saved.next_instance_id;
             self.frame_index = saved.frame_index;
@@ -3915,6 +4067,55 @@ fn hash_str(hasher: &mut Blake3Hasher, s: &str) {
     hasher.write_u64(s.len() as u64);
     for &b in s.as_bytes() {
         hasher.write_u32(u32::from(b));
+    }
+}
+
+fn hash_r7_state(hasher: &mut Blake3Hasher, state: &RetainedR7RenderState) {
+    hasher.write_u64(state.r7_revision);
+    hasher.write_u32(match state.execution_backend {
+        PbrExecutionBackend::DirectLegacy => 0,
+        PbrExecutionBackend::RenderGraphUnified => 1,
+    });
+    match state.main_pbr_mdi {
+        Some(ref cfg) => {
+            hasher.write_bool(true);
+            hasher.write_bool(cfg.enabled);
+            hasher.write_u32(cfg.color_format as u32);
+            hasher.write_u32(cfg.depth_format as u32);
+            hasher.write_bool(cfg.reverse_z);
+            hasher.write_bool(cfg.depth_write);
+            hasher.write_u32(match cfg.cull_mode {
+                CullMode::None => 0,
+                CullMode::Back => 1,
+                CullMode::Front => 2,
+            });
+            hasher.write_u32(match cfg.front_face {
+                FrontFace::CounterClockwise => 0,
+                FrontFace::Clockwise => 1,
+            });
+            for &v in &cfg.clear_color {
+                hasher.write_f32(v);
+            }
+            hasher.write_bool(cfg.side_effect);
+        }
+        None => hasher.write_bool(false),
+    }
+    hasher.write_u64(state.pass_queue_hints.len() as u64);
+    for (pass_name, hint) in &state.pass_queue_hints {
+        hash_str(hasher, pass_name);
+        hasher.write_u32(match hint {
+            PassQueueHint::Auto => 0,
+            PassQueueHint::Graphics => 1,
+            PassQueueHint::AsyncCompute => 2,
+        });
+    }
+    hasher.write_bool(state.async_compute_enabled);
+    match state.pipeline_cache_path {
+        Some(ref path) => {
+            hasher.write_bool(true);
+            hash_str(hasher, &path.to_string_lossy());
+        }
+        None => hasher.write_bool(false),
     }
 }
 

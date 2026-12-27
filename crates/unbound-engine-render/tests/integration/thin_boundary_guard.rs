@@ -465,3 +465,47 @@ fn render_crate_reuses_exact_upstream_unbound_3d_r6_types() {
         TypeId::of::<unbound_3d_pipelines::R6VolumetricCloudShadowRuntime>()
     );
 }
+
+#[test]
+fn render_crate_reuses_exact_upstream_unbound_3d_r7_types() {
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::PbrExecutionBackend>(),
+        TypeId::of::<unbound_3d_pipelines::renderer::PbrExecutionBackend>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::MainPbrPassInjection>(),
+        TypeId::of::<unbound_3d_pipelines::strategy::MainPbrPassInjection>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::MainPbrMdiPart>(),
+        TypeId::of::<unbound_3d_pipelines::passes::MainPbrMdiPart>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::MainPbrMdiConfig>(),
+        TypeId::of::<unbound_3d_pipelines::passes::MainPbrMdiConfig>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::AsyncComputeDiagnostics>(),
+        TypeId::of::<unbound_3d_render::vk_helpers::AsyncComputeDiagnostics>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::AsyncComputeMode>(),
+        TypeId::of::<unbound_3d_render::vk_helpers::AsyncComputeMode>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::AsyncComputeFallbackReason>(),
+        TypeId::of::<unbound_3d_render::vk_helpers::AsyncComputeFallbackReason>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::PipelineCacheLoadOutcome>(),
+        TypeId::of::<unbound_3d_render::cache_store::PipelineCacheLoadOutcome>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::PipelineCacheInvalidateReason>(),
+        TypeId::of::<unbound_3d_render::cache_store::PipelineCacheInvalidateReason>()
+    );
+    assert_eq!(
+        TypeId::of::<unbound_engine_render::PassQueueHint>(),
+        TypeId::of::<unbound_3d_render::PassQueueHint>()
+    );
+}

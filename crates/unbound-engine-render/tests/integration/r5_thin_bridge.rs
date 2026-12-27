@@ -718,3 +718,273 @@ fn r6_thin_bridge_passthrough_assembly_commit_and_pie_zero_residual() {
         "PIE snapshot restore must preserve exact R6 state hash with zero residual"
     );
 }
+
+#[test]
+fn r7_thin_bridge_passthrough_diagnostics_and_pie_zero_residual() {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use unbound_3d_render::vk_helpers::AsyncComputeCapabilities;
+    use unbound_engine_render::{
+        AsyncComputeDiagnostics, AsyncComputeFallbackReason, AsyncComputeMode, MainPbrMdiConfig,
+        MainPbrMdiPart, MainPbrPassInjection, PassQueueHint, PbrExecutionBackend,
+        PipelineCacheInvalidateReason, PipelineCacheLoadOutcome, RenderDiagnosticsResource,
+        RenderQualityTier,
+    };
+
+    let custom_mdi = MainPbrMdiConfig {
+        enabled: true,
+        side_effect: true,
+        clear_color: [0.1, 0.2, 0.3, 1.0],
+        ..MainPbrMdiConfig::standard()
+    };
+    let mdi_part = MainPbrMdiPart::new(custom_mdi.clone()).expect("valid MainPbrMdiConfig");
+    assert_eq!(mdi_part.config(), &custom_mdi);
+    let empty_injection = MainPbrPassInjection::new();
+    assert!(empty_injection.pipelines.is_empty());
+
+    let cache_path = PathBuf::from("cache/r7_pipeline.bin");
+    let cfg = ViewportBridgeConfig {
+        viewport_id: 701,
+        debug_label: String::from("r7-config-passthrough"),
+        quality_tier: RenderQualityTier::Studio,
+        shadows_enabled: true,
+        clear_color: [0.03, 0.04, 0.06, 1.0],
+    };
+    let mut initial_r7 = cfg.default_r7_state();
+    initial_r7.execution_backend = PbrExecutionBackend::DirectLegacy;
+    initial_r7.async_compute_enabled = true;
+    initial_r7.pipeline_cache_path = Some(cache_path.clone());
+    let configured_bridge = cfg.build_bridge_with_r7(initial_r7);
+    let configured_r7 = configured_bridge.r7_state();
+    assert_eq!(
+        configured_r7.execution_backend,
+        PbrExecutionBackend::DirectLegacy
+    );
+    assert!(configured_r7.async_compute_enabled);
+    assert_eq!(configured_r7.pipeline_cache_path, Some(cache_path.clone()));
+
+    let build_r7_world = || {
+        let mut app = EngineApp::new();
+        app.add_plugin(RenderExtractPlugin);
+        let bridge = ViewportBridge::new(ViewportBridgeConfig {
+            viewport_id: 702,
+            ..ViewportBridgeConfig::default()
+        });
+        let _ = app.resources_mut().insert(bridge);
+        {
+            let retained = app
+                .resources_mut()
+                .get_mut::<RetainedRenderWorld>()
+                .expect("retained");
+            retained.set_execution_backend(PbrExecutionBackend::DirectLegacy);
+            retained.set_main_pbr_mdi(Some(custom_mdi.clone()));
+            retained.set_pass_queue_hint("ddgi_trace_shade", PassQueueHint::AsyncCompute);
+            retained.set_pass_queue_hint("main_hdr_pbr", PassQueueHint::Graphics);
+            retained.set_async_compute_enabled(true);
+            retained.set_pipeline_cache_path(Some(cache_path.clone()));
+        }
+        app.step_frame(1.0 / 60.0);
+        app
+    };
+
+    let mut app_a = build_r7_world();
+    let app_b = build_r7_world();
+
+    let hash_a = app_a
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained a")
+        .state_hash();
+    let hash_b = app_b
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained b")
+        .state_hash();
+    assert_eq!(
+        hash_a, hash_b,
+        "identical R7 retained states must produce deterministic identical state hashes"
+    );
+
+    let bridge = app_a
+        .resources()
+        .get::<ViewportBridge>()
+        .expect("bridge a")
+        .clone();
+    let r7 = bridge.r7_state();
+    assert!(!r7.is_empty());
+    assert_eq!(r7.execution_backend, PbrExecutionBackend::DirectLegacy);
+    assert_eq!(r7.main_pbr_mdi, Some(custom_mdi.clone()));
+    assert_eq!(
+        r7.pass_queue_hints.get("ddgi_trace_shade"),
+        Some(&PassQueueHint::AsyncCompute)
+    );
+    assert_eq!(
+        r7.pass_queue_hints.get("main_hdr_pbr"),
+        Some(&PassQueueHint::Graphics)
+    );
+    assert!(r7.async_compute_enabled);
+    assert_eq!(r7.pipeline_cache_path, Some(cache_path.clone()));
+
+    #[derive(Default)]
+    struct R7CommitProbe {
+        r7_revision: u64,
+        r7_changed: bool,
+        execution_backend: PbrExecutionBackend,
+        main_pbr_mdi: Option<MainPbrMdiConfig>,
+        pass_queue_hints: BTreeMap<String, PassQueueHint>,
+        async_compute_enabled: bool,
+        pipeline_cache_path: Option<PathBuf>,
+    }
+
+    impl SceneRenderer<()> for R7CommitProbe {
+        fn prepare_frame(&mut self, _scene: &(), _delta_seconds: f32) {}
+
+        fn build_mesh_data(&self, _scene: &()) -> MeshData {
+            MeshData::new(Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        }
+
+        fn camera_state(&self) -> CameraState {
+            CameraState::default()
+        }
+
+        fn lighting_config(&self) -> LightingConfig {
+            LightingConfig::default()
+        }
+
+        fn submit_viewport_frame(&mut self, commit: &ViewportFrameCommit<'_>) {
+            self.r7_revision = commit.r7_revision;
+            self.r7_changed = commit.r7_changed;
+            self.execution_backend = commit.execution_backend;
+            self.main_pbr_mdi = commit.main_pbr_mdi.cloned();
+            self.pass_queue_hints = commit.pass_queue_hints.clone();
+            self.async_compute_enabled = commit.async_compute_enabled;
+            self.pipeline_cache_path = commit.pipeline_cache_path.cloned();
+        }
+    }
+
+    let fresh_bridge = ViewportBridge::new(ViewportBridgeConfig {
+        viewport_id: 703,
+        ..ViewportBridgeConfig::default()
+    });
+    let mut probe = R7CommitProbe::default();
+    let (report_1, report_2) = {
+        let retained = app_a
+            .resources()
+            .get::<RetainedRenderWorld>()
+            .expect("retained a");
+        let r1 =
+            fresh_bridge.sync_renderer_incremental(&mut probe, &(), retained, None, 1.0 / 60.0);
+        let r2 =
+            fresh_bridge.sync_renderer_incremental(&mut probe, &(), retained, None, 1.0 / 60.0);
+        (r1, r2)
+    };
+    assert!(report_1.r7_pushed);
+    assert!(!report_2.r7_pushed);
+    assert!(!probe.r7_changed);
+    assert_eq!(probe.execution_backend, PbrExecutionBackend::DirectLegacy);
+    assert_eq!(probe.main_pbr_mdi, Some(custom_mdi));
+    assert_eq!(
+        probe.pass_queue_hints.get("ddgi_trace_shade"),
+        Some(&PassQueueHint::AsyncCompute)
+    );
+    assert!(probe.async_compute_enabled);
+    assert_eq!(probe.pipeline_cache_path, Some(cache_path));
+
+    let async_diag = AsyncComputeDiagnostics {
+        requested_enabled: true,
+        active_mode: AsyncComputeMode::SingleQueueFallback,
+        async_compute_active: false,
+        fallback_reason: Some(AsyncComputeFallbackReason::CpuDeviceForcedFallback),
+        capabilities: AsyncComputeCapabilities {
+            is_cpu_device: true,
+            graphics_queue_family: 0,
+            compute_queue_family: None,
+            dedicated_compute_family: false,
+            compute_queue_count: 0,
+            timeline_semaphore_feature: true,
+            synchronization2_feature: true,
+        },
+        active_compute_queue_family: 0,
+        requires_qfot: false,
+    };
+    let cache_outcome =
+        PipelineCacheLoadOutcome::Rebuilt(PipelineCacheInvalidateReason::MissingFile);
+    {
+        let diag = app_a
+            .resources_mut()
+            .get_mut::<RenderDiagnosticsResource>()
+            .expect("diagnostics");
+        diag.update_r7_diagnostics(
+            PbrExecutionBackend::DirectLegacy,
+            Some(async_diag),
+            Some(cache_outcome),
+        );
+        assert_eq!(diag.execution_backend(), PbrExecutionBackend::DirectLegacy);
+        assert_eq!(diag.async_compute(), Some(async_diag));
+        assert_eq!(diag.pipeline_cache_outcome(), Some(cache_outcome));
+    }
+
+    {
+        let retained = app_a
+            .resources_mut()
+            .get_mut::<RetainedRenderWorld>()
+            .expect("retained a mut");
+        retained.capture_pie_snapshot();
+    }
+
+    reset_render_resources_for_pie(app_a.resources_mut());
+    {
+        let retained = app_a
+            .resources()
+            .get::<RetainedRenderWorld>()
+            .expect("retained after reset");
+        assert!(retained.is_r7_empty());
+        assert_eq!(
+            retained.execution_backend(),
+            PbrExecutionBackend::RenderGraphUnified
+        );
+        assert!(retained.main_pbr_mdi().is_none());
+        assert!(retained.pass_queue_hints().is_empty());
+        assert!(!retained.async_compute_enabled());
+        assert!(retained.pipeline_cache_path().is_none());
+
+        let reset_r7 = bridge.r7_state();
+        assert!(reset_r7.is_empty());
+        assert_eq!(
+            reset_r7.execution_backend,
+            PbrExecutionBackend::RenderGraphUnified
+        );
+        assert!(reset_r7.main_pbr_mdi.is_none());
+        assert!(reset_r7.pass_queue_hints.is_empty());
+        assert!(!reset_r7.async_compute_enabled);
+        assert!(reset_r7.pipeline_cache_path.is_none());
+
+        let diag = app_a
+            .resources()
+            .get::<RenderDiagnosticsResource>()
+            .expect("diagnostics after reset");
+        assert_eq!(
+            diag.execution_backend(),
+            PbrExecutionBackend::RenderGraphUnified
+        );
+        assert!(diag.async_compute().is_none());
+        assert!(diag.pipeline_cache_outcome().is_none());
+    }
+
+    {
+        let retained = app_a
+            .resources_mut()
+            .get_mut::<RetainedRenderWorld>()
+            .expect("retained a mut restore");
+        retained.restore_pie_snapshot();
+    }
+    let restored_hash = app_a
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained a restored")
+        .state_hash();
+    assert_eq!(
+        restored_hash, hash_a,
+        "PIE snapshot restore must preserve exact R7 state hash with zero residual"
+    );
+}

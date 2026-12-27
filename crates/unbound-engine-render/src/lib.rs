@@ -68,11 +68,11 @@ pub use retained::{
     HeightFogSettingsComponent, HiZOcclusionCullSettings, HiZOcclusionCullSettingsComponent,
     HiZPyramidSettings, HiZPyramidSettingsComponent, PointLightComponent, RenderExtractStats,
     RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedR1RenderState,
-    RetainedR2RenderState, RetainedR4RenderState, RetainedR5RenderState, RetainedRenderWorld,
-    SceneSnapshotSettings, SceneSnapshotSettingsComponent, Sh9IrradianceVolume,
-    Sh9IrradianceVolumeComponent, SkinMatrixPalette, SkyAtmosphereComponent, SpotLightComponent,
-    SsgiSettings, SsgiSettingsComponent, SsrSettings, SsrSettingsComponent, TaaSettings,
-    TaaSettingsComponent, VolumetricCloudSettings, VolumetricCloudSettingsComponent,
+    RetainedR2RenderState, RetainedR4RenderState, RetainedR5RenderState, RetainedR7RenderState,
+    RetainedRenderWorld, SceneSnapshotSettings, SceneSnapshotSettingsComponent,
+    Sh9IrradianceVolume, Sh9IrradianceVolumeComponent, SkinMatrixPalette, SkyAtmosphereComponent,
+    SpotLightComponent, SsgiSettings, SsgiSettingsComponent, SsrSettings, SsrSettingsComponent,
+    TaaSettings, TaaSettingsComponent, VolumetricCloudSettings, VolumetricCloudSettingsComponent,
     VolumetricFogSettings, VolumetricFogSettingsComponent,
 };
 pub use shadow_cascades::{
@@ -117,23 +117,25 @@ pub use unbound_3d_pipelines::passes::{
     DecalClusterPart, FogMode, GiBaseSource, GpuDecalData, HIZ_WORKGROUP_SIZE,
     HiZOcclusionCullConfig, HiZOcclusionCullPart, HiZPyramidConfig, HiZPyramidOutputs,
     HiZPyramidPart, MAX_TAA_HISTORY_MIP_LEVELS, MAX_TAA_VARIANCE_CLIP_GAMMA,
-    MIN_TAA_VARIANCE_CLIP_GAMMA, ParticleBlendMode, SSR_WORKGROUP_SIZE, SkyAtmosphereConfig,
-    SkyAtmosphereOutputs, SkyAtmospherePart, SsgiConfig, SsgiOutputs, SsgiPart, SsgiTraceMode,
-    SsrConfig, SsrFrameParams, SsrInputs, SsrOutputs, SsrPart, SsrTraceMode, TaaCameraMatrices,
-    TaaFrameParams, TaaJitterPeriod, TaaOutputs, TaaPart, TaaPassConfig, TaaTemporalState,
-    VolumetricCloudConfig, VolumetricCloudOutputs, VolumetricCloudPart, VolumetricCloudQuality,
-    VolumetricFogConfig, VolumetricFogOutputs, VolumetricFogPart, VolumetricFogTier,
-    apply_ndc_jitter, composite_ssr_energy_conserving_cpu, compute_history_mip_extents,
-    compute_hiz_full_mip_levels, compute_hiz_mip_extents, downsample_hiz_min_cpu,
-    evaluate_sky_radiance, halton_jitter_ndc, halton_jitter_pixels, halton_radical_inverse,
+    MIN_TAA_VARIANCE_CLIP_GAMMA, MainPbrMdiConfig, MainPbrMdiPart, ParticleBlendMode,
+    SSR_WORKGROUP_SIZE, SkyAtmosphereConfig, SkyAtmosphereOutputs, SkyAtmospherePart, SsgiConfig,
+    SsgiOutputs, SsgiPart, SsgiTraceMode, SsrConfig, SsrFrameParams, SsrInputs, SsrOutputs,
+    SsrPart, SsrTraceMode, TaaCameraMatrices, TaaFrameParams, TaaJitterPeriod, TaaOutputs, TaaPart,
+    TaaPassConfig, TaaTemporalState, VolumetricCloudConfig, VolumetricCloudOutputs,
+    VolumetricCloudPart, VolumetricCloudQuality, VolumetricFogConfig, VolumetricFogOutputs,
+    VolumetricFogPart, VolumetricFogTier, apply_ndc_jitter, composite_ssr_energy_conserving_cpu,
+    compute_history_mip_extents, compute_hiz_full_mip_levels, compute_hiz_mip_extents,
+    downsample_hiz_min_cpu, evaluate_sky_radiance, halton_jitter_ndc, halton_jitter_pixels,
+    halton_radical_inverse,
 };
+pub use unbound_3d_pipelines::renderer::PbrExecutionBackend;
 pub use unbound_3d_pipelines::sh9_bake::{
     UploadedSh9Volume, bake_sh9_probe_from_cubemap_faces, bake_sh9_probe_from_radiance_fn,
     bake_sh9_volume_cpu, cubemap_face_dir, sample_sh9_volume_cpu, sample_sh9_volumes_multi_cpu,
     sh9_volume_edge_weight_cpu, upload_sh9_volume,
 };
 pub use unbound_3d_pipelines::strategy::{
-    R5AssemblyConfig, R6HiZMdiRuntime, R6VolumetricCloudShadowRuntime,
+    MainPbrPassInjection, R5AssemblyConfig, R6HiZMdiRuntime, R6VolumetricCloudShadowRuntime,
 };
 pub use unbound_3d_pipelines::{
     AntiAliasingOutputs, AntiAliasingPart, AntiAliasingPassConfig, BloomTonemapConfig,
@@ -157,10 +159,14 @@ pub use unbound_3d_pipelines::{
     evaluate_sky_coupling, evaluate_sky_transmittance, pack_dynamic_motion_instances,
     volumetric_fog_ddgi_inscatter_cpu,
 };
+pub use unbound_3d_render::cache_store::{PipelineCacheInvalidateReason, PipelineCacheLoadOutcome};
 pub use unbound_3d_render::sh9::{
     GpuSh9Probe, GpuSh9VolumeDesc, MAX_SH9_VOLUME_PROBES, SH_C0, SH_C1, SH_C2_XX, SH_C2_XY,
     SH_C2_ZZ, SH9_VOLUME_FLAG_ENABLED, SH9_VOLUME_FLAG_WRAP_FALLBACK_SKY, Sh9VolumeDescInput,
     Sh9VolumeValidationError,
+};
+pub use unbound_3d_render::vk_helpers::{
+    AsyncComputeDiagnostics, AsyncComputeFallbackReason, AsyncComputeMode,
 };
 pub use unbound_3d_render::{
     BindlessBufferHandle, BindlessResourcePool, BindlessSamplerHandle, BindlessTextureHandle,
@@ -168,7 +174,7 @@ pub use unbound_3d_render::{
     CanvasUsage, ColorAttachmentDesc, CullingDiagnostics, DepthState, DepthStencilAttachmentDesc,
     DrawCommand, DrawPrimitive, GraphicsPipelineDesc, GroundGridConfig, ImageBarrierDesc,
     LineVertex, LoadOp, Mat4Array, MeshId, OutputColorContract, PassCommand, PassDesc, PassKind,
-    PassResourceAccess, PassResourceBinding, PolygonMode, PrimitiveTopology,
+    PassQueueHint, PassResourceAccess, PassResourceBinding, PolygonMode, PrimitiveTopology,
     RenderDiagnosticsSnapshot, RenderPassDiagnostics, RenderPassStatus, RenderResourceDiagnostics,
     RenderResult, RenderStrategy, SceneInstance, ShaderModuleDesc, ShaderPipelineDesc,
     ShaderReflectionDesc, ShaderStage, StencilState, StoreOp, StrategyFrameInput,
