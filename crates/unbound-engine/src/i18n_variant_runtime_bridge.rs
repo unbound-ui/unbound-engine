@@ -243,7 +243,7 @@ impl VariantConstraintRule {
         true
     }
 
-    const fn specificity_rank(&self) -> (u8, u8, u8, i32) {
+    fn specificity_rank(&self) -> (u8, u8, u8, i32) {
         let locale_spec = u8::from(self.locale_tag.is_some());
         let platform_spec = u8::from(self.platform.is_some());
         let quality_spec =
