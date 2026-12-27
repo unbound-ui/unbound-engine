@@ -448,10 +448,13 @@ fn i18n_bridge_fault_injection_malformed_csv_and_placeholder_mismatch_rollback_z
     assert_eq!(bridge.generation(), 0);
 
     // Case 3: Raw key leak injection must roll back in strict mode.
-    let raw_leak_batch = I18nCsvReloadBatch::strict(vec![I18nCsvReloadRequest::new(
-        "raw_leak.csv",
-        "key,form,placeholders,zh-CN\nmenu.title,text,,menu.title.leaked\n",
-    )]);
+    let raw_leak_batch = I18nCsvReloadBatch::new(
+        vec![I18nCsvReloadRequest::new(
+            "raw_leak.csv",
+            "key,form,placeholders,zh-CN\nmenu.title,text,,menu.title.leaked\n",
+        )],
+        I18nImportOptions::strict().with_reject_raw_key_leaks(true),
+    );
     let err3 = bridge
         .commit_batch_at_safepoint(&raw_leak_batch)
         .expect_err("raw key leak must roll back");
