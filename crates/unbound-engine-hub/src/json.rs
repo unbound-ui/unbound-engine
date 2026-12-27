@@ -35,9 +35,14 @@ impl JsonValue {
         Self::Object(map)
     }
 
+    pub(crate) fn write_pretty_into(&self, out: &mut String) {
+        out.clear();
+        write_pretty(self, 0, out);
+    }
+
     pub(crate) fn to_pretty_string(&self) -> String {
         let mut out = String::with_capacity(256);
-        write_pretty(self, 0, &mut out);
+        self.write_pretty_into(&mut out);
         out
     }
 }

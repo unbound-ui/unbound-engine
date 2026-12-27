@@ -19,6 +19,7 @@ mod mod_migration_cli;
 mod mod_overlay_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
+mod narrative_media_audit_cli;
 mod nav_bake;
 mod package;
 mod qa_farm;
@@ -211,6 +212,15 @@ pub use crate::mod_resolve_cli::{
     MAX_MOD_RESOLVE_INPUTS, MOD_RESOLVE_CLI_JSON_SCHEMA_VERSION, ModResolveCliOptions,
     ModResolveCliReport, ModResolveOutputFormat, mod_resolve_usage_text, resolve_mod_paths_cli,
 };
+pub use crate::narrative_media_audit_cli::{
+    MAX_NARRATIVE_MEDIA_AUDIT_FILE_BYTES, MAX_NARRATIVE_MEDIA_AUDIT_MANIFEST_FILES,
+    NARRATIVE_MEDIA_AUDIT_CLI_DIGEST_DOMAIN, NARRATIVE_MEDIA_AUDIT_CLI_JSON_SCHEMA_VERSION,
+    NARRATIVE_MEDIA_RESOLVE_CLI_DIGEST_DOMAIN, NARRATIVE_MEDIA_RESOLVE_CLI_JSON_SCHEMA_VERSION,
+    NarrativeMediaAuditCliOptions, NarrativeMediaAuditCliReport, NarrativeMediaAuditOutputFormat,
+    NarrativeMediaResolveCliOptions, NarrativeMediaResolveCliReport, NarrativeMediaResolveEntry,
+    audit_narrative_media_cli, narrative_media_audit_usage_text,
+    parse_narrative_media_manifest_str, resolve_narrative_media_cli,
+};
 pub use crate::nav_bake::{
     MAX_NAV_INPUT_BYTES, MAX_NAV_MANIFEST_BYTES, NAV_BAKE_COMMAND_JSON_SCHEMA_VERSION,
     NAV_BAKE_MANIFEST_FILE, NAV_BAKE_MANIFEST_SCHEMA_VERSION, NAV_BAKE_TILES_DIR,
@@ -355,6 +365,9 @@ pub const EXIT_I18N_VARIANT_AUDIT_FAILED: u8 = 68;
 pub const EXIT_MOD_DELTA_BUNDLE_REJECTED: u8 = 69;
 pub const EXIT_MOD_DELTA_BUNDLE_CHANGES: u8 = 70;
 pub const EXIT_MOD_DELTA_BUNDLE_FAILED: u8 = 71;
+pub const EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED: u8 = 72;
+pub const EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING: u8 = 73;
+pub const EXIT_NARRATIVE_MEDIA_AUDIT_FAILED: u8 = 74;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -663,6 +676,18 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    NarrativeMediaAuditRejected {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeMediaResolveMissing {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeMediaAuditFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -759,6 +784,9 @@ impl HubError {
             Self::ModDeltaBundleChanges { .. } => EXIT_MOD_DELTA_BUNDLE_CHANGES,
             Self::ModDeltaBundleFailed { is_io: true, .. } => EXIT_IO,
             Self::ModDeltaBundleFailed { is_io: false, .. } => EXIT_MOD_DELTA_BUNDLE_FAILED,
+            Self::NarrativeMediaAuditRejected { .. } => EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED,
+            Self::NarrativeMediaResolveMissing { .. } => EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
+            Self::NarrativeMediaAuditFailed { .. } => EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
         }
     }
 }
@@ -835,7 +863,10 @@ impl fmt::Display for HubError {
             | Self::I18nVariantAuditFailed { report, .. }
             | Self::ModDeltaBundleRejected { report, .. }
             | Self::ModDeltaBundleChanges { report, .. }
-            | Self::ModDeltaBundleFailed { report, .. } => {
+            | Self::ModDeltaBundleFailed { report, .. }
+            | Self::NarrativeMediaAuditRejected { report, .. }
+            | Self::NarrativeMediaResolveMissing { report, .. }
+            | Self::NarrativeMediaAuditFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -941,6 +972,9 @@ where
         "i18n-variant-audit" => {
             crate::i18n_variant_audit_cli::run_i18n_variant_audit_subcommand(rest)
         }
+        "narrative-media-audit" => {
+            crate::narrative_media_audit_cli::run_narrative_media_audit_subcommand(rest)
+        }
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -997,6 +1031,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
+        "  unbound-engine-hub narrative-media-audit [audit|resolve] --manifest <manifest.ron|json>... [--default-locale <tag>] [--locale <tag>]... [--fallback-chain <l1,l2,...>] [--line <line_key>]... [--scene <scene_id>]... [--policy allow-fallback|require-exact|require-language] [--fail-on-default-fallback] [--fail-on-conflict] [--fail-on-warning] [--strict] [--format text|json|ron] [--out <path>]",
     ]
     .join("\n")
 }
@@ -2822,12 +2857,14 @@ mod tests {
         EXIT_MOD_QUARANTINE_CRASH_SIMULATED, EXIT_MOD_QUARANTINE_FAILED,
         EXIT_MOD_QUARANTINE_NOT_FOUND, EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
         EXIT_MOD_QUARANTINE_ROLLED_BACK, EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED,
-        EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_TAMPERED, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED,
-        EXIT_OK, EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED,
-        EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED,
-        EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,
-        EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED,
-        EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
+        EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_TAMPERED, EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
+        EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED, EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
+        EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED,
+        EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID,
+        EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED, EXIT_REPLAY_DIVERGED,
+        EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED, EXIT_STRESS_DETERMINISM_FAILED,
+        EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED, EXIT_VALIDATION_FAILED, HubCli,
+        HubError, run_hub_args,
     };
 
     #[test]
@@ -3119,6 +3156,9 @@ mod tests {
             EXIT_MOD_DELTA_BUNDLE_REJECTED,
             EXIT_MOD_DELTA_BUNDLE_CHANGES,
             EXIT_MOD_DELTA_BUNDLE_FAILED,
+            EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED,
+            EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
+            EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
