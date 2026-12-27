@@ -7,6 +7,7 @@ pub mod handle;
 pub mod hot_reload_tx;
 pub mod i18n_asset_variant;
 pub mod i18n_font_fallback;
+pub mod i18n_font_fallback_delta_patch;
 pub mod i18n_variant_delta_patch;
 pub mod loader;
 pub mod meta;
@@ -79,6 +80,27 @@ pub use i18n_font_fallback::{
     I18N_FONT_FALLBACK_CONFIG_DIGEST_DOMAIN, I18N_FONT_FALLBACK_SCHEMA_VERSION, KeyCoverageAudit,
     MAX_FONT_FALLBACK_CONFIG_BYTES, MAX_FONT_ID_LEN, MAX_FONT_LOCALE_LEN, MissingGlyphRecord,
     ResolvedFontChain, ResolvedFontEntry, TofuSeverity, UnicodeRangeSet, validate_font_id,
+};
+pub use i18n_font_fallback_delta_patch::{
+    FontAssetDescriptorDelta, FontEntryConstraintDelta, FontEntryPolicyConstraint,
+    FontFallbackDeltaApplyOutcome, FontFallbackDeltaDiagnostic, FontFallbackDeltaDiagnosticCode,
+    FontFallbackDeltaDiagnosticReport, FontFallbackDeltaDiagnosticSeverity,
+    FontFallbackDeltaDiagnosticSummary, FontFallbackDeltaError, FontFallbackDeltaOpKind,
+    FontFallbackDeltaPatch, FontFallbackDeltaPreflightOptions, FontFallbackDeltaRollbackPlan,
+    FontFallbackDeltaStats, FontFallbackDeltaVerificationReport, FontFallbackPolicyManifest,
+    FontFallbackPolicyManifestBuilder, FontLocaleFallbackChainDelta, FontLocaleRuleDelta,
+    FontPlatformConstraint, FontPlatformConstraintDelta, FontPlatformTarget,
+    FontScriptCoveragePolicy, FontScriptCoveragePolicyDelta, FontScriptFallbackDelta,
+    I18N_FONT_FALLBACK_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DIGEST_DOMAIN, I18N_FONT_FALLBACK_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_SCHEMA_VERSION, I18N_FONT_FALLBACK_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_POLICY_MANIFEST_DIGEST_DOMAIN, MAX_I18N_FONT_FALLBACK_DELTA_BYTES,
+    apply_i18n_font_fallback_delta, apply_i18n_font_fallback_delta_cloned,
+    apply_i18n_font_fallback_delta_cloned_with_options, apply_i18n_font_fallback_delta_rollback,
+    apply_i18n_font_fallback_delta_rollback_cloned, apply_i18n_font_fallback_delta_with_options,
+    diagnose_i18n_font_fallback_delta, diagnose_i18n_font_fallback_delta_with_options,
+    plan_i18n_font_fallback_delta, verify_i18n_font_fallback_delta,
+    verify_i18n_font_fallback_delta_with_options,
 };
 pub use i18n_variant_delta_patch::{
     I18N_VARIANT_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_VARIANT_DELTA_PATCH_DIGEST_DOMAIN,
