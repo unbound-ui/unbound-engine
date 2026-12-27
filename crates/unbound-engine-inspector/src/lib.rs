@@ -17,6 +17,7 @@ pub mod mod_sandbox_quota_panel;
 pub mod mod_save_quarantine_panel;
 pub mod mod_stack_panel;
 pub mod narrative_checkpoint_panel;
+pub mod narrative_dialogue_state_panel;
 pub mod narrative_media_bundle_panel;
 pub mod pie;
 pub mod protocol;
@@ -241,6 +242,21 @@ pub use narrative_checkpoint_panel::{
     NarrativeCheckpointRow, NarrativeCheckpointSortOrder, NarrativeCheckpointSummary,
     NarrativeCheckpointVersionDiff, NarrativeOrphanAnchorPolicyView,
     classify_narrative_checkpoint_alert_severity, classify_narrative_checkpoint_status_severity,
+};
+pub use narrative_dialogue_state_panel::{
+    NARRATIVE_DIALOGUE_STATE_BPS_SCALE, NARRATIVE_DIALOGUE_STATE_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_STATE_PANEL_DIGEST_DOMAIN, NARRATIVE_DIALOGUE_STATE_PANEL_SCHEMA_VERSION,
+    NarrativeDialogueAlert, NarrativeDialogueAlertKind, NarrativeDialogueDiffKind,
+    NarrativeDialogueHealthStatus, NarrativeDialogueIntegrityStatus,
+    NarrativeDialoguePanelSeverity, NarrativeDialogueQuarantineInput,
+    NarrativeDialogueQuarantineRow, NarrativeDialogueRecoveryInput,
+    NarrativeDialogueRecoverySourceView, NarrativeDialogueSortOrder, NarrativeDialogueStateFilter,
+    NarrativeDialogueStatePanel, NarrativeDialogueStatePanelInput,
+    NarrativeDialogueStatePanelSnapshot, NarrativeDialogueStateRecordInput,
+    NarrativeDialogueStateRow, NarrativeDialogueStateSummary, NarrativeDialogueVarTypeView,
+    NarrativeDialogueVarValueView, NarrativeDialogueVariableDiffRow, NarrativeDialogueVariableRow,
+    NarrativeDialogueVariableSortOrder, NarrativeDialogueVersionDiff,
+    classify_narrative_dialogue_alert_severity, classify_narrative_dialogue_integrity_severity,
 };
 pub use narrative_media_bundle_panel::{
     NARRATIVE_MEDIA_BUNDLE_PANEL_DIGEST_DOMAIN, NARRATIVE_MEDIA_BUNDLE_PANEL_SCHEMA_VERSION,
