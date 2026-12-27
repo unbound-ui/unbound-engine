@@ -12,9 +12,9 @@ use unbound_engine::assets::{
 use unbound_engine::core::{DeterministicRng, LayeredWorldHash, Transform, Vec3};
 use unbound_engine::input::{
     ActionBinding, ActionId, ActionMap, InputContext, InputContextId, InputContextStack,
-    InputError, InputRuntime, KeyCode, REPLAY_FORMAT_VERSION_V2, REPLAY_FORMAT_VERSION_V3,
-    RawInputEvent, ReplayFile, ReplayHeader, ReplayModMismatchKind, ReplayModMismatchPolicy,
-    ReplayPlayer, ReplayRecorder,
+    InputError, InputRuntime, InputSource, KeyCode, REPLAY_FORMAT_VERSION_V2,
+    REPLAY_FORMAT_VERSION_V3, RawInputEvent, ReplayFile, ReplayHeader, ReplayModMismatchKind,
+    ReplayModMismatchPolicy, ReplayPlayer, ReplayRecorder,
 };
 use unbound_engine::persist::{
     ChecksumKind, ModMismatchKind, ModMismatchPolicy, PayloadEncoding, PersistError, SaveCodec,
