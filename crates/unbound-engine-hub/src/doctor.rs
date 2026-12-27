@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -298,34 +299,33 @@ impl DoctorReport {
             .filter(|diag| diag.severity == "warning")
             .count();
 
-        let mut lines = Vec::with_capacity(self.checks.len() + self.diagnostics.len() + 8);
-        lines.push(format!(
-            "{}: status={status} scope={} root={} checks={} passed={passed} failed={failed} errors={error_count} warnings={warning_count}",
+        let mut out = String::with_capacity(
+            256 + (self.checks.len() + self.diagnostics.len() + self.preflight_checks.len()) * 96,
+        );
+        let _ = write!(
+            out,
+            "{}: status={status} scope={} root={} checks={} passed={passed} failed={failed} errors={error_count} warnings={warning_count}\ndiscovered_crates: {}\ndiscovered_examples: {}",
             self.command,
             self.scope,
             self.root,
-            self.checks.len()
-        ));
-        lines.push(format!(
-            "discovered_crates: {}",
-            self.discovered_crates.len()
-        ));
-        lines.push(format!(
-            "discovered_examples: {}",
+            self.checks.len(),
+            self.discovered_crates.len(),
             self.discovered_examples.len()
-        ));
+        );
         if self.scope == DoctorScope::Workspace.as_str() {
-            lines.push(format!(
-                "invariants: glam_single_version={} zero_gameplay_coupling={} scanned_crates={} scanned_files={}",
+            let _ = write!(
+                out,
+                "\ninvariants: glam_single_version={} zero_gameplay_coupling={} scanned_crates={} scanned_files={}",
                 self.invariants.glam_single_version_ok,
                 self.invariants.zero_gameplay_coupling_ok,
                 self.invariants.scanned_engine_crates.len(),
                 self.invariants.scanned_source_files,
-            ));
+            );
         }
         if self.inventory.assets_dir.is_some() {
-            lines.push(format!(
-                "asset_inventory: assets={} scenes={} prefabs={} configs={} orphan_meta={} dep_edges={} missing_refs={} dep_cycles={} orphan_assets={}",
+            let _ = write!(
+                out,
+                "\nasset_inventory: assets={} scenes={} prefabs={} configs={} orphan_meta={} dep_edges={} missing_refs={} dep_cycles={} orphan_assets={}",
                 self.inventory.assets.len(),
                 self.inventory.scenes.len(),
                 self.inventory.prefabs.len(),
@@ -335,23 +335,25 @@ impl DoctorReport {
                 self.inventory.missing_references.len(),
                 self.inventory.dependency_cycles.len(),
                 self.inventory.orphan_assets.len(),
-            ));
+            );
         }
         for check in &self.checks {
             let marker = if check.ok { "ok" } else { "missing" };
-            lines.push(format!(
-                "  - [{marker}] id={} kind={} path={} detail={}",
+            let _ = write!(
+                out,
+                "\n  - [{marker}] id={} kind={} path={} detail={}",
                 check.id, check.kind, check.path, check.detail
-            ));
+            );
         }
         for diag in &self.diagnostics {
             if diag.category == "workspace" {
                 continue;
             }
-            lines.push(format!(
-                "  - [{}] code={} category={} path={} message={}",
+            let _ = write!(
+                out,
+                "\n  - [{}] code={} category={} path={} message={}",
                 diag.severity, diag.code, diag.category, diag.path, diag.message
-            ));
+            );
         }
         if !self.preflight_checks.is_empty() {
             let pf_pass = self
@@ -369,29 +371,36 @@ impl DoctorReport {
                 .iter()
                 .filter(|c| c.status == DoctorStatus::Fail)
                 .count();
-            lines.push(format!(
-                "preflight_checks: pass={pf_pass} warn={pf_warn} fail={pf_fail}"
-            ));
+            let _ = write!(
+                out,
+                "\npreflight_checks: pass={pf_pass} warn={pf_warn} fail={pf_fail}"
+            );
             for check in &self.preflight_checks {
                 match &check.fix_hint {
-                    Some(hint) => lines.push(format!(
-                        "  - [{}] id={} category={} summary={} fix={hint}",
-                        check.status.as_str(),
-                        check.id,
-                        check.category,
-                        check.summary
-                    )),
-                    None => lines.push(format!(
-                        "  - [{}] id={} category={} summary={}",
-                        check.status.as_str(),
-                        check.id,
-                        check.category,
-                        check.summary
-                    )),
+                    Some(hint) => {
+                        let _ = write!(
+                            out,
+                            "\n  - [{}] id={} category={} summary={} fix={hint}",
+                            check.status.as_str(),
+                            check.id,
+                            check.category,
+                            check.summary
+                        );
+                    }
+                    None => {
+                        let _ = write!(
+                            out,
+                            "\n  - [{}] id={} category={} summary={}",
+                            check.status.as_str(),
+                            check.id,
+                            check.category,
+                            check.summary
+                        );
+                    }
                 }
             }
         }
-        lines.join("\n")
+        out
     }
 
     #[must_use]
@@ -2009,7 +2018,12 @@ fn list_sorted_rs_stems(dir: &Path) -> Vec<String> {
 }
 
 pub(crate) fn normalize_display_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    let raw = path.to_string_lossy();
+    if raw.contains('\\') {
+        raw.replace('\\', "/")
+    } else {
+        raw.into_owned()
+    }
 }
 
 const FORBIDDEN_GAMEPLAY_SYMBOLS: &[&str] = &[

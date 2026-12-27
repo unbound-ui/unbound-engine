@@ -2,6 +2,7 @@ mod anim_cli;
 mod asset_bundle_validator_cli;
 mod bundle_cli;
 mod cas_cli;
+mod cli_determinism_and_fault_injection;
 mod ctl_and_scaffold_contract;
 mod doctor_scaffold;
 mod e5_audit_closure;

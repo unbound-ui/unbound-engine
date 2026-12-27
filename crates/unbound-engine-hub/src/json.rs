@@ -36,7 +36,7 @@ impl JsonValue {
     }
 
     pub(crate) fn to_pretty_string(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(256);
         write_pretty(self, 0, &mut out);
         out
     }
@@ -96,28 +96,43 @@ fn write_pretty(value: &JsonValue, indent: usize, out: &mut String) {
     }
 }
 
-fn push_indent(spaces: usize, out: &mut String) {
-    for _ in 0..spaces {
-        out.push(' ');
+fn push_indent(mut spaces: usize, out: &mut String) {
+    const SPACES: &str = "                                ";
+    while spaces > 0 {
+        let chunk = spaces.min(SPACES.len());
+        out.push_str(&SPACES[..chunk]);
+        spaces -= chunk;
     }
 }
 
 fn write_escaped_string(text: &str, out: &mut String) {
     out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
+    let bytes = text.as_bytes();
+    let mut flush_start = 0;
+    for (idx, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            0x08 => Some("\\b"),
+            0x0c => Some("\\f"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x00..=0x1f => None,
+            _ => continue,
+        };
+        if idx > flush_start {
+            out.push_str(&text[flush_start..idx]);
         }
+        if let Some(seq) = esc {
+            out.push_str(seq);
+        } else {
+            let _ = write!(out, "\\u{:04x}", u32::from(b));
+        }
+        flush_start = idx + 1;
+    }
+    if flush_start < text.len() {
+        out.push_str(&text[flush_start..]);
     }
     out.push('"');
 }
@@ -275,9 +290,10 @@ impl Parser<'_> {
             }
             self.pos += 1;
             let value = self.parse_value()?;
-            if map.insert(key.clone(), value).is_some() {
+            if map.contains_key(&key) {
                 return Err(format!("duplicate JSON key `{key}`"));
             }
+            map.insert(key, value);
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -364,13 +380,16 @@ impl Parser<'_> {
                     other => return Err(format!("invalid escape 0x{other:02x}")),
                 }
             } else {
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
+                let start = self.pos;
+                while self.pos < self.bytes.len()
+                    && self.bytes[self.pos] != b'"'
+                    && self.bytes[self.pos] != b'\\'
+                {
+                    self.pos += 1;
+                }
+                let chunk = std::str::from_utf8(&self.bytes[start..self.pos])
                     .map_err(|_| String::from("invalid utf-8 in JSON string"))?;
-                let Some(ch) = rest.chars().next() else {
-                    return Err(String::from("unexpected EOF in JSON string"));
-                };
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                out.push_str(chunk);
             }
         }
         Err(String::from("unterminated JSON string"))
