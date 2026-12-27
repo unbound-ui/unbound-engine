@@ -6,6 +6,7 @@ pub mod graph_schema;
 pub mod i18n_asset_variant_panel;
 pub mod i18n_font_locale_panel;
 pub mod i18n_qa_panel;
+pub mod i18n_variant_history_panel;
 pub mod live_ctl;
 pub mod mod_conflict_panel;
 pub mod mod_delta_bundle_panel;
@@ -104,6 +105,21 @@ pub use i18n_qa_panel::{
     I18nHotReloadStatus, I18nLocaleSortOrder, I18nQaAlert, I18nQaAlertKind, I18nQaPanelDiff,
     I18nQaPanelFilter, I18nQaPanelInput, I18nQaPanelSnapshot, I18nQaPanelSummary, I18nQaSeverity,
     LocaleCoverageRow, PseudoLocalizationState, compute_coverage_permille, diff_i18n_qa_panels,
+};
+pub use i18n_variant_history_panel::{
+    I18N_VARIANT_HISTORY_COVERAGE_BPS_SCALE, I18N_VARIANT_HISTORY_DIFF_DIGEST_DOMAIN,
+    I18N_VARIANT_HISTORY_PANEL_DIGEST_DOMAIN, I18N_VARIANT_HISTORY_PANEL_SCHEMA_VERSION,
+    I18nVariantHistoryAlert, I18nVariantHistoryAlertKind, I18nVariantHistoryDiffKind,
+    I18nVariantHistoryEntryDiffRow, I18nVariantHistoryEntryInput, I18nVariantHistoryFilter,
+    I18nVariantHistoryHealthStatus, I18nVariantHistoryLocaleCoverage,
+    I18nVariantHistoryLocaleCoverageDiffRow, I18nVariantHistoryPanel, I18nVariantHistoryPanelInput,
+    I18nVariantHistoryPanelSnapshot, I18nVariantHistoryQuarantineInput,
+    I18nVariantHistoryQuarantineRow, I18nVariantHistoryRecoveryInput,
+    I18nVariantHistoryRecoverySource, I18nVariantHistoryRollbackPreflight,
+    I18nVariantHistoryRollbackReadiness, I18nVariantHistorySeverity,
+    I18nVariantHistorySnapshotInput, I18nVariantHistorySnapshotRow, I18nVariantHistorySortOrder,
+    I18nVariantHistorySummary, I18nVariantHistoryVersionDiff, classify_history_alert_severity,
+    classify_recovery_source_severity,
 };
 pub use live_ctl::{
     ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS, AnimGraphInspectParams, AnimGraphInspectReply,
