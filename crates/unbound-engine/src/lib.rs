@@ -7,6 +7,7 @@ pub mod game_host;
 pub mod i18n_bridge;
 pub mod mod_bridge;
 pub mod mod_hot_reload;
+pub mod mod_runtime_bridge;
 pub mod net_bridge;
 pub mod pie;
 pub mod scene_manager;
@@ -138,6 +139,15 @@ pub use mod_hot_reload::{
     ModHotReloadCandidate, ModHotReloadCheckpoint, ModHotReloadCoordinator, ModHotReloadError,
     ModRuntimeConfigSnapshot, ModSafepointPhase, compute_world_hash_with_mod_state,
 };
+pub use mod_runtime_bridge::{
+    MOD_RUNTIME_BRIDGE_SCHEMA_VERSION, MOD_RUNTIME_RELOAD_TX_DIGEST_DOMAIN,
+    MOD_RUNTIME_SAVE_GATE_DIGEST_DOMAIN, MOD_RUNTIME_STACK_FINGERPRINT_DOMAIN,
+    ModRuntimeBatchSaveGateReport, ModRuntimeBootstrapSpec, ModRuntimeBridge,
+    ModRuntimeBridgeError, ModRuntimeEntryInput, ModRuntimeInvalidationEvent,
+    ModRuntimeReloadDiagnostic, ModRuntimeReloadFault, ModRuntimeReloadOutcome,
+    ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModRuntimeSaveGateReport,
+    ModRuntimeStackState, ModSaveGateVerdict,
+};
 pub use net_bridge::{
     DEFAULT_NET_BRIDGE_REDUNDANT_WINDOW, DEFAULT_NET_BRIDGE_TAIL_BYTES,
     DEFAULT_NET_BRIDGE_TAIL_TICKS, DESYNC_BUNDLE_DIR_NAME, DESYNC_REPORT_FILE_NAME,
@@ -243,6 +253,15 @@ pub mod prelude {
         MOD_HOT_RELOAD_WORLD_BINDING_DOMAIN, ModConfigConflictPolicy, ModHotReloadAuditEvent,
         ModHotReloadCandidate, ModHotReloadCheckpoint, ModHotReloadCoordinator, ModHotReloadError,
         ModRuntimeConfigSnapshot, ModSafepointPhase, compute_world_hash_with_mod_state,
+    };
+    pub use crate::mod_runtime_bridge::{
+        MOD_RUNTIME_BRIDGE_SCHEMA_VERSION, MOD_RUNTIME_RELOAD_TX_DIGEST_DOMAIN,
+        MOD_RUNTIME_SAVE_GATE_DIGEST_DOMAIN, MOD_RUNTIME_STACK_FINGERPRINT_DOMAIN,
+        ModRuntimeBatchSaveGateReport, ModRuntimeBootstrapSpec, ModRuntimeBridge,
+        ModRuntimeBridgeError, ModRuntimeEntryInput, ModRuntimeInvalidationEvent,
+        ModRuntimeReloadDiagnostic, ModRuntimeReloadFault, ModRuntimeReloadOutcome,
+        ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModRuntimeSaveGateReport,
+        ModRuntimeStackState, ModSaveGateVerdict,
     };
     pub use crate::net_bridge::{
         DESYNC_BUNDLE_DIR_NAME, DESYNC_REPORT_FILE_NAME, DesyncBisectionResult,
