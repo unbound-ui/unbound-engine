@@ -2,6 +2,7 @@ mod anim_graph_and_event_bp;
 #[cfg(feature = "editor")]
 mod editor_pie_passthrough;
 mod i18n_asset_variant_panel;
+mod i18n_font_fallback_delta_patch_panel;
 mod i18n_font_fallback_panel;
 mod i18n_font_locale_panel;
 mod i18n_glossary_term_panel;

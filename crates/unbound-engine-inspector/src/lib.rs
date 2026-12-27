@@ -4,6 +4,7 @@ pub mod error;
 pub mod flamegraph_export;
 pub mod graph_schema;
 pub mod i18n_asset_variant_panel;
+pub mod i18n_font_fallback_delta_patch_panel;
 pub mod i18n_font_fallback_panel;
 pub mod i18n_font_locale_panel;
 pub mod i18n_glossary_term_panel;
@@ -101,6 +102,37 @@ pub use i18n_asset_variant_panel::{
     I18nAssetVariantPanelSnapshot, I18nAssetVariantResolutionStatus, I18nAssetVariantRow,
     I18nAssetVariantSeverity, I18nAssetVariantSortOrder, I18nAssetVariantSummary,
     classify_audit_finding_severity, classify_variant_alert_severity,
+};
+pub use i18n_font_fallback_delta_patch_panel::{
+    I18N_FONT_FALLBACK_DELTA_MAX_WEIGHT, I18N_FONT_FALLBACK_DELTA_MIN_WEIGHT,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_PANEL_BPS_SCALE,
+    I18N_FONT_FALLBACK_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_PANEL_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_DELTA_PATCH_REPORT_DIGEST_DOMAIN, I18nFontFallbackAuditFindingInput,
+    I18nFontFallbackAuditFindingRow, I18nFontFallbackDeltaApprovalStatusView,
+    I18nFontFallbackDeltaAuditStatusView, I18nFontFallbackDeltaEntryRow,
+    I18nFontFallbackDeltaEntrySortOrder, I18nFontFallbackDeltaOpKindView,
+    I18nFontFallbackDeltaPatchAlert, I18nFontFallbackDeltaPatchAlertKind,
+    I18nFontFallbackDeltaPatchDiffKindView, I18nFontFallbackDeltaPatchFilter,
+    I18nFontFallbackDeltaPatchHealthStatus, I18nFontFallbackDeltaPatchPanel,
+    I18nFontFallbackDeltaPatchPanelInput, I18nFontFallbackDeltaPatchPanelSnapshot,
+    I18nFontFallbackDeltaPatchQuarantineInput, I18nFontFallbackDeltaPatchQuarantineRow,
+    I18nFontFallbackDeltaPatchRecoveryInput, I18nFontFallbackDeltaPatchRecoverySourceView,
+    I18nFontFallbackDeltaPatchSeverity, I18nFontFallbackDeltaPatchSnapshotInput,
+    I18nFontFallbackDeltaPatchSnapshotRow, I18nFontFallbackDeltaPatchSortOrder,
+    I18nFontFallbackDeltaPatchSummary, I18nFontFallbackDeltaPatchVersionDiff,
+    I18nFontFallbackDeltaPlatformView, I18nFontFallbackDeltaRiskTransitionKind,
+    I18nFontFallbackDeltaRoleView, I18nFontFallbackDeltaRollbackReadiness,
+    I18nFontFallbackDeltaScriptView, I18nFontFallbackDeltaSimulationOutcome,
+    I18nFontFallbackDeltaValidationReport, I18nFontFallbackDescriptorInput,
+    I18nFontFallbackEntryDiffRow, I18nFontFallbackFontDeltaInput,
+    I18nFontFallbackLocaleChainDeltaInput, I18nFontFallbackLocaleChainDeltaRow,
+    I18nFontFallbackPreflightAuditInput, I18nFontFallbackRiskTransitionRow,
+    I18nFontFallbackScriptPolicyDeltaInput, I18nFontFallbackScriptPolicyDeltaRow,
+    classify_font_fallback_delta_alert_severity, classify_font_fallback_delta_approval_severity,
+    classify_font_fallback_delta_audit_severity, classify_font_fallback_delta_recovery_severity,
+    classify_font_fallback_delta_rollback_severity, diff_i18n_font_fallback_delta_patch_snapshots,
 };
 pub use i18n_font_fallback_panel::{
     I18N_FONT_FALLBACK_DIFF_DIGEST_DOMAIN, I18N_FONT_FALLBACK_PANEL_BPS_SCALE,
