@@ -12,6 +12,7 @@ pub mod i18n_variant_delta_patch;
 pub mod loader;
 pub mod meta;
 pub mod mod_bundle;
+pub mod mod_capability_policy_patch;
 pub mod mod_config_patch;
 pub mod mod_delta_bundle;
 pub mod mod_dependency_lock_patch;
@@ -138,6 +139,27 @@ pub use mod_bundle::{
     UnpackedModBundle, compute_mod_bundle_content_digests, inspect_mod_bundle, pack_mod_bundle,
     pack_mod_bundle_from_dir, unpack_mod_bundle_to_dir, unpack_mod_bundle_to_memory,
     verify_mod_bundle,
+};
+pub use mod_capability_policy_patch::{
+    DEFAULT_MAX_SCRIPT_CALL_DEPTH, DEFAULT_MAX_SCRIPT_FRAME_BUDGET_US,
+    DEFAULT_MAX_SCRIPT_HEAP_BYTES, DEFAULT_MAX_SCRIPT_OPS_PER_TICK,
+    MAX_MOD_CAPABILITY_POLICY_PATCH_BYTES, MOD_CAPABILITY_POLICY_MANIFEST_DIGEST_DOMAIN,
+    MOD_CAPABILITY_POLICY_PATCH_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_PATCH_SCHEMA_VERSION,
+    MOD_CAPABILITY_POLICY_PREFLIGHT_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_ROLLBACK_DIGEST_DOMAIN,
+    ModCapabilityPolicyApplyOutcome, ModCapabilityPolicyEntry, ModCapabilityPolicyEntryDelta,
+    ModCapabilityPolicyManifest, ModCapabilityPolicyManifestBuilder, ModCapabilityPolicyPatch,
+    ModCapabilityPolicyPatchError, ModCapabilityPolicyPatchStats,
+    ModCapabilityPolicyPreflightOptions, ModCapabilityPolicyPreflightReport,
+    ModCapabilityPolicyRollbackPlan, ModHostApiCapability, ModHostCapabilityDelta,
+    ModPolicyDeltaOpKind, ModPolicyDomainDelta, ModPolicyPatchDiagnostic,
+    ModPolicyPatchDiagnosticCode, ModPolicyPatchDiagnosticSeverity,
+    ModPolicyPatchDiagnosticSummary, ModPolicyScopeDelta, ModPolicySetOpKind, ModScriptBudgetDelta,
+    ModScriptBudgetPolicy, apply_mod_capability_policy_patch,
+    apply_mod_capability_policy_patch_cloned, apply_mod_capability_policy_patch_with_options,
+    apply_mod_capability_policy_rollback, apply_mod_capability_policy_rollback_cloned,
+    plan_mod_capability_policy_patch, preflight_mod_capability_policy_patch,
+    preflight_mod_capability_policy_patch_with_options, validate_policy_fs_scope,
+    validate_policy_network_domain,
 };
 pub use mod_config_patch::{
     AppliedPatchRecord, CONFIG_PATCH_DIGEST_DOMAIN, CONFIG_PATCH_SCHEMA_VERSION,
