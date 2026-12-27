@@ -15,6 +15,7 @@ mod e5_mod_delta_bundle;
 mod e5_mod_dependency_lock_patch;
 mod e5_mod_hot_reload_plan;
 mod e5_mod_i18n_overlay;
+mod e5_mod_i18n_overlay_delta_patch;
 mod e5_mod_load_order_delta_patch;
 mod e5_mod_manifest_and_stack;
 mod e5_mod_manifest_lockfile;

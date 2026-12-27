@@ -20,6 +20,7 @@ pub mod mod_delta_bundle;
 pub mod mod_dependency_lock_patch;
 pub mod mod_hot_reload_plan;
 pub mod mod_i18n_overlay;
+pub mod mod_i18n_overlay_delta_patch;
 pub mod mod_load_order_delta_patch;
 pub mod mod_manifest;
 pub mod mod_manifest_lockfile;
@@ -251,6 +252,25 @@ pub use mod_i18n_overlay::{
     ResolvedI18nLookup, build_locale_fallback_chain, extract_named_placeholders,
     merge_mod_i18n_overlays, merge_mod_i18n_overlays_for_active_mods, normalize_locale_tag,
     validate_i18n_key,
+};
+pub use mod_i18n_overlay_delta_patch::{
+    MAX_MOD_I18N_OVERLAY_DELTA_BYTES, MOD_I18N_OVERLAY_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    MOD_I18N_OVERLAY_DELTA_PATCH_DIGEST_DOMAIN, MOD_I18N_OVERLAY_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    MOD_I18N_OVERLAY_DELTA_ROLLBACK_DIGEST_DOMAIN, MOD_I18N_OVERLAY_DELTA_SCHEMA_VERSION,
+    MOD_I18N_OVERLAY_DELTA_VERIFICATION_DIGEST_DOMAIN, MOD_I18N_OVERLAY_MANIFEST_DIGEST_DOMAIN,
+    ModI18nEntryDelta, ModI18nLayerDelta, ModI18nOverlayDeltaApplyOutcome,
+    ModI18nOverlayDeltaDiagnostic, ModI18nOverlayDeltaDiagnosticCode,
+    ModI18nOverlayDeltaDiagnosticReport, ModI18nOverlayDeltaDiagnosticSeverity,
+    ModI18nOverlayDeltaDiagnosticSummary, ModI18nOverlayDeltaError, ModI18nOverlayDeltaOpKind,
+    ModI18nOverlayDeltaPatch, ModI18nOverlayDeltaPreflightOptions, ModI18nOverlayDeltaRollbackPlan,
+    ModI18nOverlayDeltaStats, ModI18nOverlayDeltaVerificationReport, ModI18nOverlayLayer,
+    ModI18nOverlayManifest, ModI18nOverlayManifestBuilder, ModI18nProtectionDelta,
+    ModI18nProtectionScope, apply_mod_i18n_overlay_delta, apply_mod_i18n_overlay_delta_cloned,
+    apply_mod_i18n_overlay_delta_cloned_with_options, apply_mod_i18n_overlay_delta_rollback,
+    apply_mod_i18n_overlay_delta_rollback_cloned, apply_mod_i18n_overlay_delta_with_options,
+    diagnose_mod_i18n_overlay_delta, diagnose_mod_i18n_overlay_delta_with_options,
+    plan_mod_i18n_overlay_delta, validate_locked_namespace, validate_manifest_identifier,
+    verify_mod_i18n_overlay_delta, verify_mod_i18n_overlay_delta_with_options,
 };
 pub use mod_load_order_delta_patch::{
     MAX_MOD_LOAD_ORDER_DELTA_BYTES, MOD_LOAD_ORDER_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
