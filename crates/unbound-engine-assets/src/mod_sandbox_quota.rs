@@ -930,9 +930,8 @@ pub fn audit_mod_sandbox_quota(
         let domain = normalize_domain(&entry.mount_domain);
         let (canonical_path, path_error, key_path) = match normalize_virtual_path(&entry.raw_path) {
             Ok(norm) => {
-                let norm_str = norm.into_owned();
-                let key = norm_str.clone();
-                (Some(norm_str), None, key)
+                let key = norm.clone();
+                (Some(norm), None, key)
             }
             Err(err) => (None, Some(err.to_string()), entry.raw_path.clone()),
         };
