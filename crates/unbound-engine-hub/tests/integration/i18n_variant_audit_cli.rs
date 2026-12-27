@@ -168,7 +168,10 @@ fn i18n_variant_audit_all_green_with_ron_json_roundtrip_and_custom_fallback_chai
     assert!(roundtrip.verify_self_digest());
     assert!(!roundtrip.has_errors());
     assert_eq!(roundtrip.same_priority_conflict_count, 0);
-    assert_eq!(roundtrip.locale_coverage["zh-Hant-TW"].regional_fallbacks, 2);
+    assert_eq!(
+        roundtrip.locale_coverage["zh-Hant-TW"].regional_fallbacks,
+        2
+    );
 
     let json_stdout = run_hub_args([
         "i18n-variant-audit",

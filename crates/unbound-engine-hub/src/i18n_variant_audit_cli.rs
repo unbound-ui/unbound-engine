@@ -554,11 +554,7 @@ impl I18nVariantResolveCliReport {
         } else {
             JsonValue::string("VARIANT_RESOLVE_MISSING_VARIANT")
         };
-        let entries_json: Vec<JsonValue> = self
-            .entries
-            .iter()
-            .map(resolve_entry_to_json)
-            .collect();
+        let entries_json: Vec<JsonValue> = self.entries.iter().map(resolve_entry_to_json).collect();
         JsonValue::object([
             (
                 "catalog_digest_blake3",
@@ -1476,8 +1472,8 @@ fn parse_catalog_input_internal(
         ));
     }
 
-    let is_json = trimmed.starts_with('{')
-        || path_hint.is_some_and(|p| path_has_extension(p, "json"));
+    let is_json =
+        trimmed.starts_with('{') || path_hint.is_some_and(|p| path_has_extension(p, "json"));
 
     if is_json {
         let parsed = ParsedJson::parse(trimmed).map_err(|err| {
@@ -1890,8 +1886,8 @@ fn parse_config_internal(
         ));
     }
 
-    let is_json = trimmed.starts_with('{')
-        || path_hint.is_some_and(|p| path_has_extension(p, "json"));
+    let is_json =
+        trimmed.starts_with('{') || path_hint.is_some_and(|p| path_has_extension(p, "json"));
     let parsed = if is_json {
         ParsedJson::parse(trimmed).map_err(|err| {
             variant_audit_error(
@@ -2293,16 +2289,15 @@ fn custom_chain_report_to_json(report: &CustomFallbackChainAuditReport) -> JsonV
 
 fn resolve_entry_to_json(entry: &I18nVariantResolveEntry) -> JsonValue {
     if let Some(res) = &entry.resolution {
-        let req_chain: Vec<JsonValue> = res
-            .requested_chain
-            .iter()
-            .map(JsonValue::string)
-            .collect();
+        let req_chain: Vec<JsonValue> = res.requested_chain.iter().map(JsonValue::string).collect();
         JsonValue::object([
             ("blake3_hex", JsonValue::string(&res.blake3_hex)),
             ("byte_size", JsonValue::U64(res.byte_size)),
             ("fallback_depth", JsonValue::usize(res.fallback_depth)),
-            ("hit_default_locale", JsonValue::Bool(res.hit_default_locale)),
+            (
+                "hit_default_locale",
+                JsonValue::Bool(res.hit_default_locale),
+            ),
             ("kind", JsonValue::string(res.kind.as_str())),
             ("logical_path", JsonValue::string(&entry.logical_path)),
             ("matched_locale", JsonValue::string(&res.matched_locale)),
@@ -2685,7 +2680,10 @@ fn require_json_str<'a>(
                 format,
                 false,
                 "VARIANT_CATALOG_INVALID",
-                format!("missing required field `{key}` in `{}`", display_hint(path_hint)),
+                format!(
+                    "missing required field `{key}` in `{}`",
+                    display_hint(path_hint)
+                ),
             )
         })?
         .as_str()
@@ -2710,42 +2708,27 @@ fn parse_json_i32(
     command: &str,
     format: I18nVariantAuditOutputFormat,
 ) -> Result<i32, HubError> {
-    match val {
-        ParsedJson::U64(n) => i32::try_from(*n).map_err(|_| {
-            variant_audit_error(
-                command,
-                format,
-                false,
-                "VARIANT_CATALOG_INVALID",
-                format!(
-                    "`{field}` value {n} out of i32 range in `{}`",
-                    display_hint(path_hint)
-                ),
-            )
-        }),
-        ParsedJson::I64(n) => i32::try_from(*n).map_err(|_| {
-            variant_audit_error(
-                command,
-                format,
-                false,
-                "VARIANT_CATALOG_INVALID",
-                format!(
-                    "`{field}` value {n} out of i32 range in `{}`",
-                    display_hint(path_hint)
-                ),
-            )
-        }),
-        other => Err(variant_audit_error(
+    let n = val.as_i64().map_err(|err| {
+        variant_audit_error(
+            command,
+            format,
+            false,
+            "VARIANT_CATALOG_INVALID",
+            format!("`{field}` in `{}`: {err}", display_hint(path_hint)),
+        )
+    })?;
+    i32::try_from(n).map_err(|_| {
+        variant_audit_error(
             command,
             format,
             false,
             "VARIANT_CATALOG_INVALID",
             format!(
-                "`{field}` in `{}` must be an integer, found {other:?}",
+                "`{field}` value {n} out of i32 range in `{}`",
                 display_hint(path_hint)
             ),
-        )),
-    }
+        )
+    })
 }
 
 fn display_hint(path_hint: Option<&Path>) -> String {
@@ -3229,16 +3212,15 @@ impl<'a> RonParser<'a> {
             .map_err(|_| String::from("invalid UTF-8 in RON number"))?
             .replace('_', "");
         if raw.starts_with('-') {
-            let n = raw
+            let _ = raw
                 .parse::<i64>()
                 .map_err(|err| format!("invalid RON i64 `{raw}`: {err}"))?;
-            Ok(ParsedJson::I64(n))
         } else {
-            let n = raw
+            let _ = raw
                 .parse::<u64>()
                 .map_err(|err| format!("invalid RON u64 `{raw}`: {err}"))?;
-            Ok(ParsedJson::U64(n))
         }
+        Ok(ParsedJson::Number(raw))
     }
 
     fn expect_byte(&mut self, expected: u8) -> Result<(), String> {
@@ -3368,7 +3350,10 @@ mod tests {
         let cat_ron = parse_variant_catalog_str(&ron_manifest, None).expect("parse RON manifest");
         let cat_json =
             parse_variant_catalog_str(&json_manifest, None).expect("parse JSON manifest");
-        assert_eq!(cat_ron.catalog_digest_blake3, cat_json.catalog_digest_blake3);
+        assert_eq!(
+            cat_ron.catalog_digest_blake3,
+            cat_json.catalog_digest_blake3
+        );
         assert_eq!(cat_ron, cat_json);
     }
 
@@ -3392,8 +3377,8 @@ mod tests {
                 ]
             }}"#
         );
-        let err = parse_variant_catalog_str(&manifest, None)
-            .expect_err("reserved path must be rejected");
+        let err =
+            parse_variant_catalog_str(&manifest, None).expect_err("reserved path must be rejected");
         assert_eq!(err.exit_code(), EXIT_I18N_VARIANT_AUDIT_CONFLICT);
     }
 }
