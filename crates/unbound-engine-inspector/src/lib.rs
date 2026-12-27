@@ -7,6 +7,7 @@ pub mod i18n_asset_variant_panel;
 pub mod i18n_font_fallback_panel;
 pub mod i18n_font_locale_panel;
 pub mod i18n_glossary_term_panel;
+pub mod i18n_locale_catalog_delta_patch_panel;
 pub mod i18n_qa_panel;
 pub mod i18n_variant_history_panel;
 pub mod live_ctl;
@@ -142,6 +143,31 @@ pub use i18n_glossary_term_panel::{
     I18nGlossaryTermVersionDiff, classify_glossary_alert_severity,
     classify_glossary_recovery_severity, classify_glossary_rule_severity,
     classify_glossary_verdict_severity, diff_i18n_glossary_term_panel_snapshots,
+};
+pub use i18n_locale_catalog_delta_patch_panel::{
+    I18N_LOCALE_CATALOG_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_PANEL_BPS_SCALE,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_PANEL_SCHEMA_VERSION, I18nLocaleCatalogAuditFindingInput,
+    I18nLocaleCatalogAuditFindingRow, I18nLocaleCatalogDeltaApprovalStatusView,
+    I18nLocaleCatalogDeltaAuditStatusView, I18nLocaleCatalogDeltaEntryRow,
+    I18nLocaleCatalogDeltaEntrySortOrder, I18nLocaleCatalogDeltaOpKindView,
+    I18nLocaleCatalogDeltaPatchAlert, I18nLocaleCatalogDeltaPatchAlertKind,
+    I18nLocaleCatalogDeltaPatchDiffKindView, I18nLocaleCatalogDeltaPatchFilter,
+    I18nLocaleCatalogDeltaPatchHealthStatus, I18nLocaleCatalogDeltaPatchPanel,
+    I18nLocaleCatalogDeltaPatchPanelInput, I18nLocaleCatalogDeltaPatchPanelSnapshot,
+    I18nLocaleCatalogDeltaPatchQuarantineInput, I18nLocaleCatalogDeltaPatchQuarantineRow,
+    I18nLocaleCatalogDeltaPatchRecoveryInput, I18nLocaleCatalogDeltaPatchRecoverySourceView,
+    I18nLocaleCatalogDeltaPatchSeverity, I18nLocaleCatalogDeltaPatchSnapshotInput,
+    I18nLocaleCatalogDeltaPatchSnapshotRow, I18nLocaleCatalogDeltaPatchSortOrder,
+    I18nLocaleCatalogDeltaPatchSummary, I18nLocaleCatalogDeltaPatchVersionDiff,
+    I18nLocaleCatalogEntryDiffRow, I18nLocaleCatalogPreflightAuditInput,
+    I18nLocaleCatalogRiskTransitionKind, I18nLocaleCatalogRiskTransitionRow,
+    I18nLocaleMessageDeltaInput, I18nLocaleMessageProtectionPolicyView,
+    I18nLocaleMessageRecordInput, I18nLocaleMessageStatusView, I18nLocalePlaceholderTypeView,
+    I18nLocalePluralCategoryView, classify_locale_catalog_alert_severity,
+    classify_locale_catalog_approval_severity, classify_locale_catalog_audit_severity,
+    classify_locale_catalog_recovery_severity, diff_i18n_locale_catalog_delta_patch_snapshots,
 };
 pub use i18n_qa_panel::{
     I18N_QA_PANEL_DIGEST_DOMAIN, I18N_QA_PANEL_SCHEMA_VERSION, I18nHotReloadRecord,

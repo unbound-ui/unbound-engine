@@ -25,6 +25,7 @@ pub mod mod_i18n_overlay_delta_patch_store;
 pub mod mod_load_order_delta_patch_store;
 pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
+pub mod mod_profile_delta_patch_store;
 pub mod mod_profile_store;
 pub mod mod_quarantine_store;
 pub mod mod_sandbox_attestation_delta_patch_store;
@@ -530,6 +531,37 @@ pub use mod_migration_audit::{
     audit_envelopes_mod_compatibility, audit_slot_directory_mod_compatibility,
     audit_slot_manager_cloud_mod_compatibility, diff_mod_load_order, diff_mod_stacks,
     map_mod_mismatch_diagnostic_code,
+};
+pub use mod_profile_delta_patch_store::{
+    MOD_PROFILE_DELTA_PATCH_ACTIVE_FILE_NAME, MOD_PROFILE_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_PROFILE_DELTA_PATCH_BASELINE_DIGEST_DOMAIN, MOD_PROFILE_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_PROFILE_DELTA_PATCH_DEFAULT_MAX_QUARANTINE, MOD_PROFILE_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_PROFILE_DELTA_PATCH_FILE_EXTENSION, MOD_PROFILE_DELTA_PATCH_HISTORY_DIR_NAME,
+    MOD_PROFILE_DELTA_PATCH_MAX_AUDIT_FINDINGS, MOD_PROFILE_DELTA_PATCH_MAX_DELTAS,
+    MOD_PROFILE_DELTA_PATCH_MAX_HISTORY_LIMIT, MOD_PROFILE_DELTA_PATCH_MAX_ID_LEN,
+    MOD_PROFILE_DELTA_PATCH_MAX_MODS_PER_PROFILE, MOD_PROFILE_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_PROFILE_DELTA_PATCH_MAX_PROFILES, MOD_PROFILE_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_PROFILE_DELTA_PATCH_MAX_TEXT_LEN, MOD_PROFILE_DELTA_PATCH_MIN_ID_LEN,
+    MOD_PROFILE_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN, MOD_PROFILE_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    MOD_PROFILE_DELTA_PATCH_QUARANTINE_SUFFIX, MOD_PROFILE_DELTA_PATCH_SCHEMA_VERSION,
+    MOD_PROFILE_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN, MOD_PROFILE_DELTA_PATCH_STORE_DIR_NAME,
+    MOD_PROFILE_DELTA_PATCH_TEMP_SUFFIX, ModProfileCoreModChangeKind,
+    ModProfileDeltaApprovalOptions, ModProfileDeltaAuditFinding, ModProfileDeltaAuditSeverity,
+    ModProfileDeltaCoreModChange, ModProfileDeltaModEntry, ModProfileDeltaOpKind,
+    ModProfileDeltaPatchBuildParams, ModProfileDeltaPatchDiff, ModProfileDeltaPatchDiffEntry,
+    ModProfileDeltaPatchDiffKind, ModProfileDeltaPatchFaultInjection,
+    ModProfileDeltaPatchQuarantineRecord, ModProfileDeltaPatchRecoveryReport,
+    ModProfileDeltaPatchRecoverySource, ModProfileDeltaPatchReplayReport,
+    ModProfileDeltaPatchRollbackReport, ModProfileDeltaPatchSafeLoadOutcome,
+    ModProfileDeltaPatchSaveReport, ModProfileDeltaPatchSnapshot, ModProfileDeltaPatchStats,
+    ModProfileDeltaPatchStore, ModProfileDeltaPatchStoreConfig, ModProfileDeltaPatchStoreError,
+    ModProfileDeltaPatchSummary, ModProfileDeltaPreflightAudit, ModProfileDeltaPreflightVerdict,
+    ModProfileDeltaProfileChange, ModProfileDeltaProfileRecord, ModProfileDeltaProtectionPolicy,
+    ModProfileScalarDelta, ModProfileSetBaselineSnapshot, parse_mod_profile_delta_patch_json_bytes,
+    parse_mod_profile_delta_patch_json_str, parse_mod_profile_delta_patch_ron_bytes,
+    parse_mod_profile_delta_patch_ron_str, to_canonical_mod_profile_delta_patch_json,
+    to_canonical_mod_profile_delta_patch_json_into, to_canonical_mod_profile_delta_patch_ron,
+    to_canonical_mod_profile_delta_patch_ron_into,
 };
 pub use mod_profile_store::{
     MOD_PROFILE_ACTIVE_DIGEST_DOMAIN, MOD_PROFILE_ACTIVE_FILE_NAME,
