@@ -12,6 +12,7 @@ pub mod i18n_reflow_audit;
 pub mod input;
 pub mod localization;
 pub mod minimap;
+pub mod mod_manager_view;
 pub mod narrative_lint;
 pub mod nav_bridge;
 pub mod projection;
@@ -122,6 +123,16 @@ pub use minimap::{
     MinimapConfig, MinimapMarkerInput, MinimapObserver, MinimapProjector, MinimapRotationMode,
     MinimapShape, MinimapViewport, ProjectedMinimapMarker, minimap_projection_hash,
     minimap_projection_hash_hex,
+};
+pub use mod_manager_view::{
+    MOD_MANAGER_DIFF_DIGEST_DOMAIN, MOD_MANAGER_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_MANAGER_STATE_DIGEST_DOMAIN, MOD_MANAGER_VIEW_SCHEMA_VERSION, ModChangeEntry,
+    ModChangeKind, ModCommitOutcome, ModConflictBadge, ModConflictKind, ModConflictLevelFilter,
+    ModConflictMarker, ModConflictSeverity, ModConflictSummary, ModDraftDiff, ModEditError,
+    ModEditOp, ModEntryDescriptor, ModListFilter, ModManagerViewSnapshot, ModManagerViewState,
+    ModReloadPolicy, ModStatusFilter, ModViewItem, format_mod_draft_diff_json,
+    format_mod_draft_diff_json_into, format_mod_manager_snapshot_json,
+    format_mod_manager_snapshot_json_into,
 };
 pub use narrative_lint::{
     NARRATIVE_LINT_REPORT_SCHEMA_VERSION, NarrativeLintCode, NarrativeLintConfig,
