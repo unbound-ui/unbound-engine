@@ -23,6 +23,7 @@ pub mod mod_stack_panel;
 pub mod narrative_checkpoint_panel;
 pub mod narrative_dialogue_state_panel;
 pub mod narrative_media_bundle_panel;
+pub mod narrative_media_delta_patch_panel;
 pub mod pie;
 pub mod protocol;
 pub mod registry;
@@ -345,6 +346,32 @@ pub use narrative_media_bundle_panel::{
     NarrativeMediaOverrideLayerEntry, NarrativeMediaPanelSeverity, NarrativeMediaSceneSummary,
     NarrativeMediaSortOrder, NarrativeMediaTrackResolutionStatus, NarrativeMediaTrackRow,
     classify_narrative_alert_severity, classify_narrative_audit_finding_severity,
+};
+pub use narrative_media_delta_patch_panel::{
+    NARRATIVE_MEDIA_DELTA_PATCH_DIFF_DIGEST_DOMAIN, NARRATIVE_MEDIA_DELTA_PATCH_PANEL_BPS_SCALE,
+    NARRATIVE_MEDIA_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_PATCH_PANEL_SCHEMA_VERSION, NarrativeMediaAssetVariantDeltaInput,
+    NarrativeMediaAuditFindingInput, NarrativeMediaAuditFindingRow,
+    NarrativeMediaCategorySummaryRow, NarrativeMediaDeltaAssetVariantKindView,
+    NarrativeMediaDeltaAuditStatusView, NarrativeMediaDeltaCategoryView,
+    NarrativeMediaDeltaEntryDiffRow, NarrativeMediaDeltaEntryRow,
+    NarrativeMediaDeltaEntrySortOrder, NarrativeMediaDeltaLayerTierView,
+    NarrativeMediaDeltaOpKindView, NarrativeMediaDeltaPatchAlert,
+    NarrativeMediaDeltaPatchAlertKind, NarrativeMediaDeltaPatchDiffKindView,
+    NarrativeMediaDeltaPatchFilter, NarrativeMediaDeltaPatchHealthStatus,
+    NarrativeMediaDeltaPatchPanel, NarrativeMediaDeltaPatchPanelInput,
+    NarrativeMediaDeltaPatchPanelSnapshot, NarrativeMediaDeltaPatchQuarantineInput,
+    NarrativeMediaDeltaPatchQuarantineRow, NarrativeMediaDeltaPatchRecoveryInput,
+    NarrativeMediaDeltaPatchRecoverySourceView, NarrativeMediaDeltaPatchSeverity,
+    NarrativeMediaDeltaPatchSnapshotInput, NarrativeMediaDeltaPatchSnapshotRow,
+    NarrativeMediaDeltaPatchSortOrder, NarrativeMediaDeltaPatchSummary,
+    NarrativeMediaDeltaPatchVersionDiff, NarrativeMediaDeltaRiskTransitionKind,
+    NarrativeMediaDeltaRiskTransitionRow, NarrativeMediaLocaleCoverageDiffRow,
+    NarrativeMediaLocaleCoverageInput, NarrativeMediaLocaleCoverageRow,
+    NarrativeMediaPreflightAuditInput, NarrativeMediaSubtitleDeltaInput,
+    NarrativeMediaVoiceoverDeltaInput, classify_narrative_media_audit_severity,
+    classify_narrative_media_delta_alert_severity, classify_narrative_media_recovery_severity,
+    diff_narrative_media_delta_patch_snapshots,
 };
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
