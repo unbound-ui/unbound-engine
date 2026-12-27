@@ -2,7 +2,11 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
+use unbound_3d_render::cache_store::{PipelineCacheInvalidateReason, PipelineCacheLoadOutcome};
 use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
+use unbound_3d_render::vk_helpers::{
+    AsyncComputeDiagnostics, AsyncComputeFallbackReason, AsyncComputeMode,
+};
 use unbound_3d_render::{CullingDiagnostics, RenderDiagnosticsSnapshot, RenderPassStatus};
 use unbound_3d_ui::{
     DebugInspectorAction, Viewport3DDebugInspectorPanel, apply_debug_panel_action_to_host,
@@ -57,6 +61,12 @@ pub const PERF_METRIC_R6_PIPELINE: &str = "3D R6 Pipeline";
 pub const PERF_METRIC_R6_ATMOSPHERE_COUPLING: &str = "3D Sky/Cloud R6";
 
 pub const PERF_METRIC_R6_DDGI_FOG: &str = "3D DDGI/Fog R6";
+
+pub const PERF_METRIC_R7_BACKEND: &str = "3D R7 Backend";
+
+pub const PERF_METRIC_R7_ASYNC_COMPUTE: &str = "3D Async Compute";
+
+pub const PERF_METRIC_R7_PIPELINE_CACHE: &str = "3D Pipeline Cache";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct R6PipelineFeatureStateSnapshot {
@@ -251,6 +261,176 @@ impl R6PipelineDiagnosticsSummary {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum R7ExecutionBackendView {
+    #[default]
+    RenderGraphUnified,
+    DirectLegacy,
+}
+
+impl R7ExecutionBackendView {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RenderGraphUnified => "RenderGraphUnified",
+            Self::DirectLegacy => "DirectLegacy",
+        }
+    }
+
+    #[must_use]
+    pub fn from_backend_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "RenderGraphUnified" | "render_graph_unified" => Some(Self::RenderGraphUnified),
+            "DirectLegacy" | "direct_legacy" => Some(Self::DirectLegacy),
+            _ => None,
+        }
+    }
+}
+
+#[must_use]
+pub const fn async_compute_mode_label(mode: AsyncComputeMode) -> &'static str {
+    match mode {
+        AsyncComputeMode::SingleQueueFallback => "SingleQueueFallback",
+        AsyncComputeMode::DedicatedAsyncCompute => "DedicatedAsyncCompute",
+    }
+}
+
+#[must_use]
+pub const fn async_compute_fallback_reason_label(
+    reason: AsyncComputeFallbackReason,
+) -> &'static str {
+    match reason {
+        AsyncComputeFallbackReason::DisabledByRequest => "DisabledByRequest",
+        AsyncComputeFallbackReason::CpuDeviceForcedFallback => "CpuDeviceForcedFallback",
+        AsyncComputeFallbackReason::NoDedicatedComputeFamily => "NoDedicatedComputeFamily",
+        AsyncComputeFallbackReason::MissingTimelineSemaphoreFeature => {
+            "MissingTimelineSemaphoreFeature"
+        }
+        AsyncComputeFallbackReason::MissingSynchronization2Feature => {
+            "MissingSynchronization2Feature"
+        }
+        AsyncComputeFallbackReason::MissingComputeQueueHandle => "MissingComputeQueueHandle",
+        AsyncComputeFallbackReason::SameQueueFamilyAsGraphics => "SameQueueFamilyAsGraphics",
+    }
+}
+
+#[must_use]
+pub const fn pipeline_cache_status_label(outcome: PipelineCacheLoadOutcome) -> &'static str {
+    match outcome {
+        PipelineCacheLoadOutcome::Loaded => "Loaded",
+        PipelineCacheLoadOutcome::Rebuilt(_) => "Rebuilt",
+    }
+}
+
+#[must_use]
+pub const fn pipeline_cache_invalidate_reason_label(
+    reason: PipelineCacheInvalidateReason,
+) -> &'static str {
+    match reason {
+        PipelineCacheInvalidateReason::MissingFile => "MissingFile",
+        PipelineCacheInvalidateReason::IoError => "IoError",
+        PipelineCacheInvalidateReason::EmptyInput => "EmptyInput",
+        PipelineCacheInvalidateReason::TruncatedHeader => "TruncatedHeader",
+        PipelineCacheInvalidateReason::InvalidMagic => "InvalidMagic",
+        PipelineCacheInvalidateReason::UnsupportedFormatVersion { .. } => {
+            "UnsupportedFormatVersion"
+        }
+        PipelineCacheInvalidateReason::VendorIdMismatch { .. } => "VendorIdMismatch",
+        PipelineCacheInvalidateReason::DeviceIdMismatch { .. } => "DeviceIdMismatch",
+        PipelineCacheInvalidateReason::PipelineCacheUuidMismatch => "PipelineCacheUuidMismatch",
+        PipelineCacheInvalidateReason::EmptyPayload => "EmptyPayload",
+        PipelineCacheInvalidateReason::CrcMismatch { .. } => "CrcMismatch",
+        PipelineCacheInvalidateReason::DriverRejected => "DriverRejected",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R7AsyncComputeDiagnosticsSummary {
+    pub requested_enabled: bool,
+    pub active_mode: String,
+    pub async_compute_active: bool,
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
+    pub active_compute_queue_family: u32,
+    pub requires_qfot: bool,
+    pub is_cpu_device: bool,
+}
+
+impl R7AsyncComputeDiagnosticsSummary {
+    #[must_use]
+    pub fn from_diagnostics(diag: &AsyncComputeDiagnostics) -> Self {
+        Self {
+            requested_enabled: diag.requested_enabled,
+            active_mode: async_compute_mode_label(diag.active_mode).to_owned(),
+            async_compute_active: diag.async_compute_active,
+            fallback_reason: diag
+                .fallback_reason
+                .map(|reason| async_compute_fallback_reason_label(reason).to_owned()),
+            active_compute_queue_family: diag.active_compute_queue_family,
+            requires_qfot: diag.requires_qfot,
+            is_cpu_device: diag.capabilities.is_cpu_device,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R7PipelineCacheDiagnosticsSummary {
+    pub status: String,
+    pub loaded: bool,
+    #[serde(default)]
+    pub invalidate_reason: Option<String>,
+    #[serde(default)]
+    pub invalidate_detail: Option<String>,
+}
+
+impl R7PipelineCacheDiagnosticsSummary {
+    #[must_use]
+    pub fn from_outcome(outcome: PipelineCacheLoadOutcome) -> Self {
+        match outcome {
+            PipelineCacheLoadOutcome::Loaded => Self {
+                status: pipeline_cache_status_label(outcome).to_owned(),
+                loaded: true,
+                invalidate_reason: None,
+                invalidate_detail: None,
+            },
+            PipelineCacheLoadOutcome::Rebuilt(reason) => Self {
+                status: pipeline_cache_status_label(outcome).to_owned(),
+                loaded: false,
+                invalidate_reason: Some(pipeline_cache_invalidate_reason_label(reason).to_owned()),
+                invalidate_detail: Some(reason.to_string()),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R7RenderDiagnosticsSummary {
+    #[serde(default)]
+    pub execution_backend: R7ExecutionBackendView,
+    #[serde(default)]
+    pub async_compute: Option<R7AsyncComputeDiagnosticsSummary>,
+    #[serde(default)]
+    pub pipeline_cache: Option<R7PipelineCacheDiagnosticsSummary>,
+}
+
+impl R7RenderDiagnosticsSummary {
+    #[must_use]
+    pub fn from_parts(
+        execution_backend: R7ExecutionBackendView,
+        async_compute: Option<AsyncComputeDiagnostics>,
+        pipeline_cache_outcome: Option<PipelineCacheLoadOutcome>,
+    ) -> Self {
+        Self {
+            execution_backend,
+            async_compute: async_compute
+                .as_ref()
+                .map(R7AsyncComputeDiagnosticsSummary::from_diagnostics),
+            pipeline_cache: pipeline_cache_outcome
+                .map(R7PipelineCacheDiagnosticsSummary::from_outcome),
+        }
+    }
+}
+
 #[must_use]
 fn sanitize_r6_weight(weight: f32) -> f32 {
     if weight.is_finite() && weight > 0.0 {
@@ -425,6 +605,8 @@ pub struct DebugOverlaySummary {
     pub r5_diagnostics: R5RenderDiagnosticsSummary,
     #[serde(default)]
     pub r6_diagnostics: R6PipelineDiagnosticsSummary,
+    #[serde(default)]
+    pub r7_diagnostics: R7RenderDiagnosticsSummary,
 }
 
 #[derive(Debug, Clone)]
@@ -442,6 +624,9 @@ pub struct DebugOverlayState {
     host_diagnostics: Option<HostDiagnosticsSnapshot>,
     r5_feature_state: R5FeatureStateSnapshot,
     r6_feature_state: R6PipelineFeatureStateSnapshot,
+    r7_execution_backend: R7ExecutionBackendView,
+    r7_async_compute: Option<AsyncComputeDiagnostics>,
+    r7_pipeline_cache_outcome: Option<PipelineCacheLoadOutcome>,
 }
 
 impl Default for DebugOverlayState {
@@ -467,6 +652,9 @@ impl DebugOverlayState {
             host_diagnostics: None,
             r5_feature_state: R5FeatureStateSnapshot::default(),
             r6_feature_state: R6PipelineFeatureStateSnapshot::default(),
+            r7_execution_backend: R7ExecutionBackendView::default(),
+            r7_async_compute: None,
+            r7_pipeline_cache_outcome: None,
         }
     }
 
@@ -820,6 +1008,111 @@ impl DebugOverlayState {
         ]
     }
 
+    pub fn set_r7_execution_backend(&mut self, backend: R7ExecutionBackendView) {
+        self.r7_execution_backend = backend;
+    }
+
+    #[must_use]
+    pub const fn r7_execution_backend(&self) -> R7ExecutionBackendView {
+        self.r7_execution_backend
+    }
+
+    pub fn set_r7_async_compute_diagnostics(
+        &mut self,
+        diagnostics: Option<AsyncComputeDiagnostics>,
+    ) {
+        self.r7_async_compute = diagnostics;
+    }
+
+    #[must_use]
+    pub const fn r7_async_compute_diagnostics(&self) -> Option<AsyncComputeDiagnostics> {
+        self.r7_async_compute
+    }
+
+    pub fn set_r7_pipeline_cache_outcome(&mut self, outcome: Option<PipelineCacheLoadOutcome>) {
+        self.r7_pipeline_cache_outcome = outcome;
+    }
+
+    #[must_use]
+    pub const fn r7_pipeline_cache_outcome(&self) -> Option<PipelineCacheLoadOutcome> {
+        self.r7_pipeline_cache_outcome
+    }
+
+    pub fn update_r7_diagnostics(
+        &mut self,
+        execution_backend: R7ExecutionBackendView,
+        async_compute: Option<AsyncComputeDiagnostics>,
+        pipeline_cache_outcome: Option<PipelineCacheLoadOutcome>,
+    ) {
+        self.r7_execution_backend = execution_backend;
+        self.r7_async_compute = async_compute;
+        self.r7_pipeline_cache_outcome = pipeline_cache_outcome;
+    }
+
+    #[must_use]
+    pub fn r7_diagnostics_summary(&self) -> R7RenderDiagnosticsSummary {
+        R7RenderDiagnosticsSummary::from_parts(
+            self.r7_execution_backend,
+            self.r7_async_compute,
+            self.r7_pipeline_cache_outcome,
+        )
+    }
+
+    #[must_use]
+    pub fn r7_performance_custom_metrics(&self) -> Vec<CustomMetric> {
+        let r7 = self.r7_diagnostics_summary();
+        let backend_metric =
+            CustomMetric::new(PERF_METRIC_R7_BACKEND, r7.execution_backend.label())
+                .with_detail(format!(
+                    "{} exec / {} culled",
+                    self.diagnostics.executed_pass_count, self.diagnostics.culled_pass_count
+                ))
+                .with_group(PERF_METRIC_GROUP_3D);
+
+        let async_compute_metric = if let Some(ac) = &r7.async_compute {
+            let detail = if let Some(reason) = &ac.fallback_reason {
+                format!(
+                    "active:{} | reason:{} | qf:{} | qfot:{}",
+                    on_off_label(ac.async_compute_active),
+                    reason,
+                    ac.active_compute_queue_family,
+                    on_off_label(ac.requires_qfot)
+                )
+            } else {
+                format!(
+                    "active:{} | qf:{} | qfot:{}",
+                    on_off_label(ac.async_compute_active),
+                    ac.active_compute_queue_family,
+                    on_off_label(ac.requires_qfot)
+                )
+            };
+            CustomMetric::new(PERF_METRIC_R7_ASYNC_COMPUTE, ac.active_mode.clone())
+                .with_detail(detail)
+                .with_group(PERF_METRIC_GROUP_3D)
+        } else {
+            CustomMetric::new(PERF_METRIC_R7_ASYNC_COMPUTE, "Unavailable")
+                .with_detail("unreported")
+                .with_group(PERF_METRIC_GROUP_3D)
+        };
+
+        let pipeline_cache_metric = if let Some(cache) = &r7.pipeline_cache {
+            let detail = match (&cache.invalidate_reason, &cache.invalidate_detail) {
+                (Some(reason), Some(desc)) => format!("{reason} | {desc}"),
+                (Some(reason), None) => reason.clone(),
+                (None, _) => "persisted cache hit".to_owned(),
+            };
+            CustomMetric::new(PERF_METRIC_R7_PIPELINE_CACHE, cache.status.clone())
+                .with_detail(detail)
+                .with_group(PERF_METRIC_GROUP_3D)
+        } else {
+            CustomMetric::new(PERF_METRIC_R7_PIPELINE_CACHE, "Unavailable")
+                .with_detail("unreported")
+                .with_group(PERF_METRIC_GROUP_3D)
+        };
+
+        vec![backend_metric, async_compute_metric, pipeline_cache_metric]
+    }
+
     pub fn sync_viewport_r5_routing(
         &mut self,
         host: &Viewport3DHostController,
@@ -1106,6 +1399,7 @@ impl DebugOverlayState {
             r4_diagnostics: self.r4_diagnostics_summary(),
             r5_diagnostics: self.r5_diagnostics_summary(),
             r6_diagnostics: self.r6_diagnostics_summary(),
+            r7_diagnostics: self.r7_diagnostics_summary(),
         }
     }
 
@@ -1122,6 +1416,9 @@ impl DebugOverlayState {
         self.host_diagnostics = None;
         self.r5_feature_state = R5FeatureStateSnapshot::default();
         self.r6_feature_state = R6PipelineFeatureStateSnapshot::default();
+        self.r7_execution_backend = R7ExecutionBackendView::default();
+        self.r7_async_compute = None;
+        self.r7_pipeline_cache_outcome = None;
     }
 }
 
@@ -1290,5 +1587,303 @@ mod tests {
         let mut ctx = AppContext::new(UiVec2::new(1280.0, 720.0));
         overlay.sync_performance_metrics(&mut ctx);
         DebugOverlayState::clear_performance_metrics(&mut ctx);
+    }
+
+    #[test]
+    fn r7_diagnostics_default_state_metrics_and_backward_compat_deserialization() {
+        use super::{
+            DebugOverlaySummary, PERF_METRIC_R7_ASYNC_COMPUTE, PERF_METRIC_R7_BACKEND,
+            PERF_METRIC_R7_PIPELINE_CACHE, R7ExecutionBackendView, R7RenderDiagnosticsSummary,
+        };
+
+        let overlay = DebugOverlayState::new();
+        assert_eq!(
+            overlay.r7_execution_backend(),
+            R7ExecutionBackendView::RenderGraphUnified
+        );
+        assert!(overlay.r7_async_compute_diagnostics().is_none());
+        assert!(overlay.r7_pipeline_cache_outcome().is_none());
+
+        let summary = overlay.r7_diagnostics_summary();
+        assert_eq!(summary, R7RenderDiagnosticsSummary::default());
+        assert_eq!(
+            summary.execution_backend,
+            R7ExecutionBackendView::RenderGraphUnified
+        );
+        assert!(summary.async_compute.is_none());
+        assert!(summary.pipeline_cache.is_none());
+
+        let metrics = overlay.r7_performance_custom_metrics();
+        assert_eq!(metrics.len(), 3);
+        assert!(
+            metrics
+                .iter()
+                .all(|m| m.group.as_deref() == Some(PERF_METRIC_GROUP_3D))
+        );
+        assert_eq!(metrics[0].label, PERF_METRIC_R7_BACKEND);
+        assert_eq!(metrics[0].value, "RenderGraphUnified");
+        assert_eq!(metrics[0].detail.as_deref(), Some("0 exec / 0 culled"));
+        assert_eq!(metrics[1].label, PERF_METRIC_R7_ASYNC_COMPUTE);
+        assert_eq!(metrics[1].value, "Unavailable");
+        assert_eq!(metrics[1].detail.as_deref(), Some("unreported"));
+        assert_eq!(metrics[2].label, PERF_METRIC_R7_PIPELINE_CACHE);
+        assert_eq!(metrics[2].value, "Unavailable");
+        assert_eq!(metrics[2].detail.as_deref(), Some("unreported"));
+
+        assert_eq!(overlay.performance_custom_metrics().len(), 6);
+
+        let full_summary = overlay.summary();
+        let mut legacy_json: serde_json::Value =
+            serde_json::to_value(&full_summary).expect("serialize overlay summary to json value");
+        let _ = legacy_json
+            .as_object_mut()
+            .expect("summary json object")
+            .remove("r7_diagnostics");
+        let decoded: DebugOverlaySummary = serde_json::from_value(legacy_json)
+            .expect("deserialize legacy overlay summary without r7_diagnostics");
+        assert_eq!(
+            decoded.r7_diagnostics,
+            R7RenderDiagnosticsSummary::default()
+        );
+    }
+
+    #[test]
+    fn r7_diagnostics_readonly_formatting_determinism_and_pie_reset() {
+        use unbound_3d_render::cache_store::{
+            PipelineCacheInvalidateReason, PipelineCacheLoadOutcome,
+        };
+        use unbound_3d_render::vk_helpers::{
+            AsyncComputeCapabilities, AsyncComputeDiagnostics, AsyncComputeFallbackReason,
+            AsyncComputeMode,
+        };
+
+        use super::{
+            DebugOverlaySummary, PERF_METRIC_R7_ASYNC_COMPUTE, PERF_METRIC_R7_BACKEND,
+            PERF_METRIC_R7_PIPELINE_CACHE, R7ExecutionBackendView, R7RenderDiagnosticsSummary,
+            async_compute_fallback_reason_label, async_compute_mode_label,
+            pipeline_cache_invalidate_reason_label, pipeline_cache_status_label,
+        };
+
+        assert_eq!(
+            R7ExecutionBackendView::from_backend_name("RenderGraphUnified"),
+            Some(R7ExecutionBackendView::RenderGraphUnified)
+        );
+        assert_eq!(
+            R7ExecutionBackendView::from_backend_name("DirectLegacy"),
+            Some(R7ExecutionBackendView::DirectLegacy)
+        );
+        assert_eq!(R7ExecutionBackendView::from_backend_name("unknown"), None);
+
+        assert_eq!(
+            async_compute_mode_label(AsyncComputeMode::SingleQueueFallback),
+            "SingleQueueFallback"
+        );
+        assert_eq!(
+            async_compute_mode_label(AsyncComputeMode::DedicatedAsyncCompute),
+            "DedicatedAsyncCompute"
+        );
+        for (reason, expected) in [
+            (
+                AsyncComputeFallbackReason::DisabledByRequest,
+                "DisabledByRequest",
+            ),
+            (
+                AsyncComputeFallbackReason::CpuDeviceForcedFallback,
+                "CpuDeviceForcedFallback",
+            ),
+            (
+                AsyncComputeFallbackReason::NoDedicatedComputeFamily,
+                "NoDedicatedComputeFamily",
+            ),
+            (
+                AsyncComputeFallbackReason::MissingTimelineSemaphoreFeature,
+                "MissingTimelineSemaphoreFeature",
+            ),
+            (
+                AsyncComputeFallbackReason::MissingSynchronization2Feature,
+                "MissingSynchronization2Feature",
+            ),
+            (
+                AsyncComputeFallbackReason::MissingComputeQueueHandle,
+                "MissingComputeQueueHandle",
+            ),
+            (
+                AsyncComputeFallbackReason::SameQueueFamilyAsGraphics,
+                "SameQueueFamilyAsGraphics",
+            ),
+        ] {
+            assert_eq!(async_compute_fallback_reason_label(reason), expected);
+        }
+
+        assert_eq!(
+            pipeline_cache_status_label(PipelineCacheLoadOutcome::Loaded),
+            "Loaded"
+        );
+        assert_eq!(
+            pipeline_cache_status_label(PipelineCacheLoadOutcome::Rebuilt(
+                PipelineCacheInvalidateReason::MissingFile
+            )),
+            "Rebuilt"
+        );
+        for (reason, expected) in [
+            (PipelineCacheInvalidateReason::MissingFile, "MissingFile"),
+            (PipelineCacheInvalidateReason::IoError, "IoError"),
+            (PipelineCacheInvalidateReason::EmptyInput, "EmptyInput"),
+            (
+                PipelineCacheInvalidateReason::TruncatedHeader,
+                "TruncatedHeader",
+            ),
+            (PipelineCacheInvalidateReason::InvalidMagic, "InvalidMagic"),
+            (
+                PipelineCacheInvalidateReason::UnsupportedFormatVersion {
+                    found: 2,
+                    expected: 1,
+                },
+                "UnsupportedFormatVersion",
+            ),
+            (
+                PipelineCacheInvalidateReason::VendorIdMismatch {
+                    found: 0x10DE,
+                    expected: 0x1002,
+                },
+                "VendorIdMismatch",
+            ),
+            (
+                PipelineCacheInvalidateReason::DeviceIdMismatch {
+                    found: 1,
+                    expected: 2,
+                },
+                "DeviceIdMismatch",
+            ),
+            (
+                PipelineCacheInvalidateReason::PipelineCacheUuidMismatch,
+                "PipelineCacheUuidMismatch",
+            ),
+            (PipelineCacheInvalidateReason::EmptyPayload, "EmptyPayload"),
+            (
+                PipelineCacheInvalidateReason::CrcMismatch {
+                    expected: 0x1111_2222,
+                    actual: 0x3333_4444,
+                },
+                "CrcMismatch",
+            ),
+            (
+                PipelineCacheInvalidateReason::DriverRejected,
+                "DriverRejected",
+            ),
+        ] {
+            assert_eq!(pipeline_cache_invalidate_reason_label(reason), expected);
+        }
+
+        let fallback_async = AsyncComputeDiagnostics {
+            requested_enabled: true,
+            active_mode: AsyncComputeMode::SingleQueueFallback,
+            async_compute_active: false,
+            fallback_reason: Some(AsyncComputeFallbackReason::CpuDeviceForcedFallback),
+            capabilities: AsyncComputeCapabilities {
+                is_cpu_device: true,
+                graphics_queue_family: 0,
+                compute_queue_family: None,
+                dedicated_compute_family: false,
+                compute_queue_count: 0,
+                timeline_semaphore_feature: true,
+                synchronization2_feature: true,
+            },
+            active_compute_queue_family: 0,
+            requires_qfot: false,
+        };
+        let rebuilt_cache =
+            PipelineCacheLoadOutcome::Rebuilt(PipelineCacheInvalidateReason::CrcMismatch {
+                expected: 0xDEAD_BEEF,
+                actual: 0xCAFE_BABE,
+            });
+
+        let mut overlay = DebugOverlayState::new();
+        overlay.update_r7_diagnostics(
+            R7ExecutionBackendView::DirectLegacy,
+            Some(fallback_async),
+            Some(rebuilt_cache),
+        );
+        assert_eq!(
+            overlay.r7_execution_backend(),
+            R7ExecutionBackendView::DirectLegacy
+        );
+        assert_eq!(overlay.r7_async_compute_diagnostics(), Some(fallback_async));
+        assert_eq!(overlay.r7_pipeline_cache_outcome(), Some(rebuilt_cache));
+
+        let metrics_a = overlay.r7_performance_custom_metrics();
+        let metrics_b = overlay.r7_performance_custom_metrics();
+        assert_eq!(metrics_a, metrics_b);
+        assert_eq!(metrics_a[0].label, PERF_METRIC_R7_BACKEND);
+        assert_eq!(metrics_a[0].value, "DirectLegacy");
+        assert_eq!(metrics_a[1].label, PERF_METRIC_R7_ASYNC_COMPUTE);
+        assert_eq!(metrics_a[1].value, "SingleQueueFallback");
+        assert_eq!(
+            metrics_a[1].detail.as_deref(),
+            Some("active:Off | reason:CpuDeviceForcedFallback | qf:0 | qfot:Off")
+        );
+        assert_eq!(metrics_a[2].label, PERF_METRIC_R7_PIPELINE_CACHE);
+        assert_eq!(metrics_a[2].value, "Rebuilt");
+        let cache_detail = metrics_a[2].detail.as_deref().expect("cache detail");
+        assert!(cache_detail.starts_with("CrcMismatch | "));
+        assert!(cache_detail.contains("0xdeadbeef"));
+
+        let summary = overlay.summary();
+        let json_a = serde_json::to_string(&summary).expect("serialize summary a");
+        let json_b = serde_json::to_string(&overlay.summary()).expect("serialize summary b");
+        assert_eq!(json_a, json_b);
+        let decoded: DebugOverlaySummary =
+            serde_json::from_str(&json_a).expect("deserialize summary with r7");
+        assert_eq!(decoded.r7_diagnostics, summary.r7_diagnostics);
+
+        let dedicated_async = AsyncComputeDiagnostics {
+            requested_enabled: true,
+            active_mode: AsyncComputeMode::DedicatedAsyncCompute,
+            async_compute_active: true,
+            fallback_reason: None,
+            capabilities: AsyncComputeCapabilities {
+                is_cpu_device: false,
+                graphics_queue_family: 0,
+                compute_queue_family: Some(2),
+                dedicated_compute_family: true,
+                compute_queue_count: 1,
+                timeline_semaphore_feature: true,
+                synchronization2_feature: true,
+            },
+            active_compute_queue_family: 2,
+            requires_qfot: true,
+        };
+        overlay.set_r7_execution_backend(R7ExecutionBackendView::RenderGraphUnified);
+        overlay.set_r7_async_compute_diagnostics(Some(dedicated_async));
+        overlay.set_r7_pipeline_cache_outcome(Some(PipelineCacheLoadOutcome::Loaded));
+
+        let dedicated_metrics = overlay.r7_performance_custom_metrics();
+        assert_eq!(dedicated_metrics[0].value, "RenderGraphUnified");
+        assert_eq!(dedicated_metrics[1].value, "DedicatedAsyncCompute");
+        assert_eq!(
+            dedicated_metrics[1].detail.as_deref(),
+            Some("active:On | qf:2 | qfot:On")
+        );
+        assert_eq!(dedicated_metrics[2].value, "Loaded");
+        assert_eq!(
+            dedicated_metrics[2].detail.as_deref(),
+            Some("persisted cache hit")
+        );
+
+        overlay.reset();
+        assert_eq!(
+            overlay.r7_execution_backend(),
+            R7ExecutionBackendView::RenderGraphUnified
+        );
+        assert!(overlay.r7_async_compute_diagnostics().is_none());
+        assert!(overlay.r7_pipeline_cache_outcome().is_none());
+        assert_eq!(
+            overlay.r7_diagnostics_summary(),
+            R7RenderDiagnosticsSummary::default()
+        );
+        let reset_metrics = overlay.r7_performance_custom_metrics();
+        assert_eq!(reset_metrics[0].value, "RenderGraphUnified");
+        assert_eq!(reset_metrics[1].value, "Unavailable");
+        assert_eq!(reset_metrics[2].value, "Unavailable");
     }
 }
