@@ -30,6 +30,7 @@ mod e5_mod_sandbox_quota_delta_patch;
 mod e5_narrative_dialogue_delta_patch;
 mod e5_narrative_media_bundle;
 mod e5_narrative_media_delta_patch;
+mod mod_manifest_lockfile_delta_patch;
 mod mod_quarantine_delta_patch;
 mod narrative_quest_delta_patch;
 mod patch_bundle_and_closure;
