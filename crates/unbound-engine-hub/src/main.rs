@@ -136,6 +136,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::I18nFontFallbackStoreCorrupted { report, .. }
         | HubError::I18nFontFallbackStoreNotFound { report, .. }
         | HubError::I18nFontFallbackStoreFailed { report, .. }
+        | HubError::ModDependencyLockPatchStoreCorrupted { report, .. }
+        | HubError::ModDependencyLockPatchStoreNotFound { report, .. }
+        | HubError::ModDependencyLockPatchStoreFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
