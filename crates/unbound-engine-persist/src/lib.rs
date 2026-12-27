@@ -18,6 +18,7 @@ pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
 pub mod mod_profile_store;
 pub mod mod_quarantine_store;
+pub mod mod_sandbox_attestation_store;
 pub mod mod_sandbox_audit_store;
 pub mod mod_save_policy;
 pub mod narrative_checkpoint_store;
@@ -227,6 +228,39 @@ pub use mod_quarantine_store::{
     ModQuarantinePrunePolicy, ModQuarantinePruneReport, ModQuarantineRecoveryJournal,
     ModQuarantineRecoveryOutcome, ModQuarantineRecoveryReport, ModQuarantineStore,
     ModQuarantineTxReport, derive_quarantine_entry_id,
+};
+pub use mod_sandbox_attestation_store::{
+    MOD_SANDBOX_ATTESTATION_ACTIVE_FILE_NAME, MOD_SANDBOX_ATTESTATION_BACKUP_SUFFIX,
+    MOD_SANDBOX_ATTESTATION_BUNDLE_RECORD_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_CATALOG_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_DEFAULT_MAX_HISTORY,
+    MOD_SANDBOX_ATTESTATION_DEFAULT_MAX_QUARANTINE, MOD_SANDBOX_ATTESTATION_DIFF_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_FILE_EXTENSION, MOD_SANDBOX_ATTESTATION_HISTORY_DIR_NAME,
+    MOD_SANDBOX_ATTESTATION_MAX_BUNDLES, MOD_SANDBOX_ATTESTATION_MAX_HISTORY_LIMIT,
+    MOD_SANDBOX_ATTESTATION_MAX_PAYLOAD_BYTES, MOD_SANDBOX_ATTESTATION_MAX_QUARANTINE_LIMIT,
+    MOD_SANDBOX_ATTESTATION_MAX_REVOCATIONS, MOD_SANDBOX_ATTESTATION_QUARANTINE_DIR_NAME,
+    MOD_SANDBOX_ATTESTATION_QUARANTINE_SUFFIX,
+    MOD_SANDBOX_ATTESTATION_REVOCATION_LIST_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_SNAPSHOT_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_STORE_DIR_NAME,
+    MOD_SANDBOX_ATTESTATION_STORE_SCHEMA_VERSION, MOD_SANDBOX_ATTESTATION_TEMP_SUFFIX,
+    MOD_SANDBOX_ATTESTATION_TOMBSTONE_DIGEST_DOMAIN, ModSandboxAttestationBundleDiff,
+    ModSandboxAttestationComplianceDecision, ModSandboxAttestationDiff,
+    ModSandboxAttestationDiffKind, ModSandboxAttestationEvaluation,
+    ModSandboxAttestationFaultInjection, ModSandboxAttestationQuarantineRecord,
+    ModSandboxAttestationRecord, ModSandboxAttestationRecoveryReport,
+    ModSandboxAttestationRecoverySource, ModSandboxAttestationRollbackReport,
+    ModSandboxAttestationSafeLoadOutcome, ModSandboxAttestationSaveReport,
+    ModSandboxAttestationSnapshot, ModSandboxAttestationSnapshotSummary,
+    ModSandboxAttestationStore, ModSandboxAttestationStoreConfig, ModSandboxAttestationStoreError,
+    ModSandboxRevocationDiff, ModSandboxRevocationEnforcement, ModSandboxRevocationEntry,
+    ModSandboxRevocationReason, ModSandboxRevocationTargetKind,
+    diff_mod_sandbox_attestation_snapshots, parse_mod_sandbox_attestation_snapshot_json_bytes,
+    parse_mod_sandbox_attestation_snapshot_json_str,
+    parse_mod_sandbox_attestation_snapshot_ron_bytes,
+    parse_mod_sandbox_attestation_snapshot_ron_str,
+    to_canonical_mod_sandbox_attestation_snapshot_json,
+    to_canonical_mod_sandbox_attestation_snapshot_json_into,
+    to_canonical_mod_sandbox_attestation_snapshot_ron,
+    to_canonical_mod_sandbox_attestation_snapshot_ron_into,
 };
 pub use mod_sandbox_audit_store::{
     MOD_SANDBOX_AUDIT_ACTIVE_FILE_NAME, MOD_SANDBOX_AUDIT_BACKUP_SUFFIX,
