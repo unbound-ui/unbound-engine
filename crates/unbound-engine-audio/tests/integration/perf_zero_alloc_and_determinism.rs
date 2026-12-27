@@ -141,7 +141,7 @@ fn steady_state_synth_occlusion_snapshot_ducking_reverb_zero_alloc() {
 
     let mut blender = AudioSnapshotBlender::new();
     blender.register_standard_presets();
-    assert!(blender.activate_preset(MixerSnapshotPreset::PauseMenu, 0.5));
+    assert!(blender.activate_preset(MixerSnapshotPreset::Pause, 0.5));
 
     let mut ducking = BusDuckingController::new();
     ducking.register_standard_presets();
@@ -534,7 +534,7 @@ fn service_multilistener_spatial_priority_preemption_bit_exact_determinism() {
                 sim_tick: 1,
                 event_seq: 1,
                 command: AudioCommand::ActivateMixerPreset {
-                    preset: MixerSnapshotPreset::Combat,
+                    preset: MixerSnapshotPreset::Underwater,
                     transition_secs: 0.25,
                 },
             },
