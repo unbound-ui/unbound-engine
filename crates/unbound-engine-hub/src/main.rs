@@ -130,6 +130,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModSandboxAttestationDenied { report, .. }
         | HubError::ModSandboxAttestationNotFound { report, .. }
         | HubError::ModSandboxAttestationFailed { report, .. }
+        | HubError::NarrativeDialogueStateCorrupted { report, .. }
+        | HubError::NarrativeDialogueStateNotFound { report, .. }
+        | HubError::NarrativeDialogueStateFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())

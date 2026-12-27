@@ -23,6 +23,7 @@ mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
 mod mod_sandbox_audit_cli;
 mod narrative_checkpoint_cli;
+mod narrative_dialogue_state_cli;
 mod narrative_media_audit_cli;
 mod narrative_media_bundle_cli;
 mod nav_bake;
@@ -291,6 +292,37 @@ pub use crate::narrative_checkpoint_cli::{
     parse_narrative_checkpoint_record_str, recover_narrative_checkpoint_cli,
     rollback_narrative_checkpoint_cli, save_narrative_checkpoint_record,
 };
+pub use crate::narrative_dialogue_state_cli::{
+    MAX_NARRATIVE_DIALOGUE_STATE_RON_DEPTH, NARRATIVE_DIALOGUE_STATE_ACTIVE_FILE_NAME,
+    NARRATIVE_DIALOGUE_STATE_BACKUP_SUFFIX, NARRATIVE_DIALOGUE_STATE_CLI_JSON_SCHEMA_VERSION,
+    NARRATIVE_DIALOGUE_STATE_CLI_REPORT_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_STATE_DEFAULT_MAX_HISTORY, NARRATIVE_DIALOGUE_STATE_DEFAULT_MAX_QUARANTINE,
+    NARRATIVE_DIALOGUE_STATE_DIFF_DIGEST_DOMAIN, NARRATIVE_DIALOGUE_STATE_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_STATE_FILE_EXTENSION, NARRATIVE_DIALOGUE_STATE_HISTORY_DIR_NAME,
+    NARRATIVE_DIALOGUE_STATE_MAX_FALLBACK_LOCALES, NARRATIVE_DIALOGUE_STATE_MAX_HISTORY_LIMIT,
+    NARRATIVE_DIALOGUE_STATE_MAX_ID_LEN, NARRATIVE_DIALOGUE_STATE_MAX_PAYLOAD_BYTES,
+    NARRATIVE_DIALOGUE_STATE_MAX_QUARANTINE_LIMIT, NARRATIVE_DIALOGUE_STATE_MAX_STRING_VALUE_LEN,
+    NARRATIVE_DIALOGUE_STATE_MAX_VARIABLES, NARRATIVE_DIALOGUE_STATE_MAX_VISITED_NODES,
+    NARRATIVE_DIALOGUE_STATE_PERMILLE_SCALE, NARRATIVE_DIALOGUE_STATE_QUARANTINE_DIR_NAME,
+    NARRATIVE_DIALOGUE_STATE_QUARANTINE_SUFFIX, NARRATIVE_DIALOGUE_STATE_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_STATE_SNAPSHOT_SCHEMA_VERSION, NARRATIVE_DIALOGUE_STATE_STORE_DIR_NAME,
+    NARRATIVE_DIALOGUE_STATE_TEMP_SUFFIX, NarrativeDialogueDiffKind,
+    NarrativeDialogueStateAuditOptions, NarrativeDialogueStateAuditReport,
+    NarrativeDialogueStateAuditTransition, NarrativeDialogueStateDiff,
+    NarrativeDialogueStateDiffOptions, NarrativeDialogueStateDiffReport,
+    NarrativeDialogueStateHistoryItem, NarrativeDialogueStateInspectOptions,
+    NarrativeDialogueStateInspectReport, NarrativeDialogueStateIntegrityStatus,
+    NarrativeDialogueStateOutputFormat, NarrativeDialogueStatePruneOptions,
+    NarrativeDialogueStatePruneReport, NarrativeDialogueStateSnapshot,
+    NarrativeDialogueStateSnapshotSummary, NarrativeDialogueStateVerifyOptions,
+    NarrativeDialogueStateVerifyReport, NarrativeDialogueVarValue, NarrativeDialogueVariableDiff,
+    audit_narrative_dialogue_state_cli, compute_narrative_dialogue_state_diff,
+    diff_narrative_dialogue_state_cli, inspect_narrative_dialogue_state_cli,
+    narrative_dialogue_state_history_file_name, narrative_dialogue_state_usage_text,
+    parse_narrative_dialogue_state_history_sequence, parse_narrative_dialogue_state_snapshot_str,
+    prune_narrative_dialogue_state_cli, save_narrative_dialogue_state_snapshot,
+    validate_narrative_dialogue_identifier, verify_narrative_dialogue_state_cli,
+};
 pub use crate::narrative_media_audit_cli::{
     MAX_NARRATIVE_MEDIA_AUDIT_FILE_BYTES, MAX_NARRATIVE_MEDIA_AUDIT_MANIFEST_FILES,
     NARRATIVE_MEDIA_AUDIT_CLI_DIGEST_DOMAIN, NARRATIVE_MEDIA_AUDIT_CLI_JSON_SCHEMA_VERSION,
@@ -494,6 +526,9 @@ pub const EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED: u8 = 86;
 pub const EXIT_MOD_SANDBOX_ATTESTATION_DENIED: u8 = 87;
 pub const EXIT_MOD_SANDBOX_ATTESTATION_NOT_FOUND: u8 = 88;
 pub const EXIT_MOD_SANDBOX_ATTESTATION_FAILED: u8 = 89;
+pub const EXIT_NARRATIVE_DIALOGUE_STATE_CORRUPTED: u8 = 90;
+pub const EXIT_NARRATIVE_DIALOGUE_STATE_NOT_FOUND: u8 = 91;
+pub const EXIT_NARRATIVE_DIALOGUE_STATE_FAILED: u8 = 92;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -874,6 +909,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    NarrativeDialogueStateCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeDialogueStateNotFound {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeDialogueStateFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -988,6 +1035,9 @@ impl HubError {
             Self::ModSandboxAttestationDenied { .. } => EXIT_MOD_SANDBOX_ATTESTATION_DENIED,
             Self::ModSandboxAttestationNotFound { .. } => EXIT_MOD_SANDBOX_ATTESTATION_NOT_FOUND,
             Self::ModSandboxAttestationFailed { .. } => EXIT_MOD_SANDBOX_ATTESTATION_FAILED,
+            Self::NarrativeDialogueStateCorrupted { .. } => EXIT_NARRATIVE_DIALOGUE_STATE_CORRUPTED,
+            Self::NarrativeDialogueStateNotFound { .. } => EXIT_NARRATIVE_DIALOGUE_STATE_NOT_FOUND,
+            Self::NarrativeDialogueStateFailed { .. } => EXIT_NARRATIVE_DIALOGUE_STATE_FAILED,
         }
     }
 }
@@ -1082,7 +1132,10 @@ impl fmt::Display for HubError {
             | Self::NarrativeMediaBundleFailed { report, .. }
             | Self::ModSandboxAttestationDenied { report, .. }
             | Self::ModSandboxAttestationNotFound { report, .. }
-            | Self::ModSandboxAttestationFailed { report, .. } => {
+            | Self::ModSandboxAttestationFailed { report, .. }
+            | Self::NarrativeDialogueStateCorrupted { report, .. }
+            | Self::NarrativeDialogueStateNotFound { report, .. }
+            | Self::NarrativeDialogueStateFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1198,6 +1251,9 @@ where
         "narrative-checkpoint" => {
             crate::narrative_checkpoint_cli::run_narrative_checkpoint_subcommand(rest)
         }
+        "narrative-dialogue-state" => {
+            crate::narrative_dialogue_state_cli::run_narrative_dialogue_state_subcommand(rest)
+        }
         "narrative-media-audit" => {
             crate::narrative_media_audit_cli::run_narrative_media_audit_subcommand(rest)
         }
@@ -1264,6 +1320,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub narrative-dialogue-state <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-audit [audit|resolve] --manifest <manifest.ron|json>... [--default-locale <tag>] [--locale <tag>]... [--fallback-chain <l1,l2,...>] [--line <line_key>]... [--scene <scene_id>]... [--policy allow-fallback|require-exact|require-language] [--fail-on-default-fallback] [--fail-on-conflict] [--fail-on-warning] [--strict] [--format text|json|ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-bundle <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
     ]

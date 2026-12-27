@@ -25,6 +25,7 @@ mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
 mod mod_sandbox_audit_cli;
 mod narrative_checkpoint_cli;
+mod narrative_dialogue_state_cli;
 mod narrative_media_audit_cli;
 mod narrative_media_bundle_cli;
 mod package_cli;
