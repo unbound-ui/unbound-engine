@@ -22,6 +22,7 @@ mod mod_load_order_delta_patch_store;
 mod mod_lockfile_store;
 mod mod_migration_audit;
 mod mod_profile_delta_patch_store;
+mod mod_quarantine_delta_patch_store;
 mod mod_quarantine_store;
 mod mod_sandbox_attestation_delta_patch_store;
 mod mod_sandbox_attestation_store;
