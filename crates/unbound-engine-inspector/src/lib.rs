@@ -3,6 +3,7 @@ pub mod diff;
 pub mod error;
 pub mod flamegraph_export;
 pub mod graph_schema;
+pub mod i18n_qa_panel;
 pub mod live_ctl;
 pub mod mod_stack_panel;
 pub mod pie;
@@ -70,6 +71,12 @@ pub use graph_schema::{
     W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, W_BP_CASCADE_BUDGET_EXCEEDED,
     sanitize_signed_f32, sort_diagnostics_deterministically, validate_anim_graph_ron,
     validate_event_blueprint_ron,
+};
+pub use i18n_qa_panel::{
+    I18N_QA_PANEL_DIGEST_DOMAIN, I18N_QA_PANEL_SCHEMA_VERSION, I18nHotReloadRecord,
+    I18nHotReloadStatus, I18nLocaleSortOrder, I18nQaAlert, I18nQaAlertKind, I18nQaPanelDiff,
+    I18nQaPanelFilter, I18nQaPanelInput, I18nQaPanelSnapshot, I18nQaPanelSummary, I18nQaSeverity,
+    LocaleCoverageRow, PseudoLocalizationState, compute_coverage_permille, diff_i18n_qa_panels,
 };
 pub use live_ctl::{
     ANIM_GRAPH_INSPECT_MAX_RECENT_EVENTS, AnimGraphInspectParams, AnimGraphInspectReply,
