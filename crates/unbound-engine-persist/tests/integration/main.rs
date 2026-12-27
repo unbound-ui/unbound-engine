@@ -4,6 +4,7 @@ mod cloud_sync_t3;
 mod diff_and_batch_audit;
 mod e3_scene_scope;
 mod e5_mod_profile_store;
+mod e5_narrative_checkpoint_store;
 mod i18n_delta_patch;
 mod i18n_locale_pref_store;
 mod i18n_ron_bundle;

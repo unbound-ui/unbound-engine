@@ -17,6 +17,7 @@ pub mod mod_migration_audit;
 pub mod mod_profile_store;
 pub mod mod_quarantine_store;
 pub mod mod_save_policy;
+pub mod narrative_checkpoint_store;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
@@ -195,6 +196,24 @@ pub use mod_save_policy::{
     POLICY_DIAG_VFS_HASH_DRIFT, QuarantineManifestEntry, SlotModPolicyEvaluation,
     compare_mod_versions, evaluate_audit_report_mod_policy, evaluate_envelopes_mod_policy,
     evaluate_slot_directory_mod_policy, evaluate_slot_mod_policy, evaluate_slots_mod_policy,
+};
+pub use narrative_checkpoint_store::{
+    NARRATIVE_CHECKPOINT_BACKUP_SUFFIX, NARRATIVE_CHECKPOINT_DEFAULT_MAX_CHECKPOINTS,
+    NARRATIVE_CHECKPOINT_DIGEST_DOMAIN, NARRATIVE_CHECKPOINT_DIR_NAME,
+    NARRATIVE_CHECKPOINT_FILE_EXTENSION, NARRATIVE_CHECKPOINT_INDEX_DIGEST_DOMAIN,
+    NARRATIVE_CHECKPOINT_INDEX_FILE_NAME, NARRATIVE_CHECKPOINT_INDEX_SCHEMA_VERSION,
+    NARRATIVE_CHECKPOINT_MAX_ANCHORS, NARRATIVE_CHECKPOINT_MAX_LIMIT,
+    NARRATIVE_CHECKPOINT_MAX_ORPHAN_AUDITS, NARRATIVE_CHECKPOINT_SCHEMA_VERSION,
+    NARRATIVE_CHECKPOINT_TEMP_SUFFIX, NARRATIVE_ID_MAX_LEN, NarrativeAnchorState,
+    NarrativeCheckpointError, NarrativeCheckpointFaultInjection, NarrativeCheckpointIndex,
+    NarrativeCheckpointRecord, NarrativeCheckpointRecoveryReport,
+    NarrativeCheckpointRollbackReport, NarrativeCheckpointSaveReport, NarrativeCheckpointStore,
+    NarrativeCheckpointStoreConfig, NarrativeCheckpointSummary, OrphanAnchorAuditEntry,
+    OrphanAnchorPolicy, parse_narrative_checkpoint_json_bytes, parse_narrative_checkpoint_json_str,
+    parse_narrative_checkpoint_ron_bytes, parse_narrative_checkpoint_ron_str,
+    to_canonical_narrative_checkpoint_json, to_canonical_narrative_checkpoint_json_into,
+    to_canonical_narrative_checkpoint_ron, to_canonical_narrative_checkpoint_ron_into,
+    validate_narrative_id,
 };
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
