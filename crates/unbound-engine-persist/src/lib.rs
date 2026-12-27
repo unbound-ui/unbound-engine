@@ -27,6 +27,7 @@ pub mod mod_profile_store;
 pub mod mod_quarantine_store;
 pub mod mod_sandbox_attestation_store;
 pub mod mod_sandbox_audit_store;
+pub mod mod_sandbox_quota_delta_patch_store;
 pub mod mod_save_policy;
 pub mod narrative_checkpoint_store;
 pub mod narrative_dialogue_state_store;
@@ -527,6 +528,50 @@ pub use mod_sandbox_audit_store::{
     parse_mod_sandbox_audit_snapshot_ron_str, to_canonical_mod_sandbox_audit_snapshot_json,
     to_canonical_mod_sandbox_audit_snapshot_json_into, to_canonical_mod_sandbox_audit_snapshot_ron,
     to_canonical_mod_sandbox_audit_snapshot_ron_into,
+};
+pub use mod_sandbox_quota_delta_patch_store::{
+    MOD_SANDBOX_QUOTA_BPS_SCALE, MOD_SANDBOX_QUOTA_DELTA_PATCH_ACTIVE_FILE_NAME,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_CATALOG_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_DIFF_DIGEST_DOMAIN, MOD_SANDBOX_QUOTA_DELTA_PATCH_FILE_EXTENSION,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_HISTORY_DIR_NAME,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_MAX_AUDIT_FINDINGS, MOD_SANDBOX_QUOTA_DELTA_PATCH_MAX_DELTAS,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_MAX_PATCH_ID_LEN,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_MIN_PATCH_ID_LEN,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_QUARANTINE_SUFFIX, MOD_SANDBOX_QUOTA_DELTA_PATCH_SCHEMA_VERSION,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_DIR_NAME, MOD_SANDBOX_QUOTA_DELTA_PATCH_TEMP_SUFFIX,
+    MOD_SANDBOX_QUOTA_HARD_MAX_ASSET_CACHE_BYTES, MOD_SANDBOX_QUOTA_HARD_MAX_CPU_BUDGET_US,
+    MOD_SANDBOX_QUOTA_HARD_MAX_FILE_HANDLES, MOD_SANDBOX_QUOTA_HARD_MAX_FRAME_SLICE_US,
+    MOD_SANDBOX_QUOTA_HARD_MAX_MEMORY_BYTES, MOD_SANDBOX_QUOTA_HARD_MAX_RATE_OPS_PER_SEC,
+    ModSandboxQuotaCatalogSnapshot, ModSandboxQuotaDeltaApprovalOptions,
+    ModSandboxQuotaDeltaAuditFinding, ModSandboxQuotaDeltaAuditStatus, ModSandboxQuotaDeltaOpKind,
+    ModSandboxQuotaDeltaPatchBuildParams, ModSandboxQuotaDeltaPatchDiff,
+    ModSandboxQuotaDeltaPatchDiffChangeKind, ModSandboxQuotaDeltaPatchDiffEntry,
+    ModSandboxQuotaDeltaPatchFaultInjection, ModSandboxQuotaDeltaPatchQuarantineRecord,
+    ModSandboxQuotaDeltaPatchRecoveryReport, ModSandboxQuotaDeltaPatchRecoverySource,
+    ModSandboxQuotaDeltaPatchRollbackReport, ModSandboxQuotaDeltaPatchSafeLoadOutcome,
+    ModSandboxQuotaDeltaPatchSaveReport, ModSandboxQuotaDeltaPatchSnapshot,
+    ModSandboxQuotaDeltaPatchStats, ModSandboxQuotaDeltaPatchStore,
+    ModSandboxQuotaDeltaPatchStoreConfig, ModSandboxQuotaDeltaPatchStoreError,
+    ModSandboxQuotaDeltaPatchSummary, ModSandboxQuotaDeltaPreflightAudit, ModSandboxQuotaEntry,
+    ModSandboxQuotaEntryDelta, ModSandboxQuotaHardCeiling, ModSandboxQuotaLimits,
+    ModSandboxQuotaLockPolicy, ModSandboxQuotaTier, apply_mod_sandbox_quota_delta_patch_to_catalog,
+    apply_mod_sandbox_quota_delta_patch_to_catalog_with_options,
+    diff_mod_sandbox_quota_delta_patch_snapshots, parse_mod_sandbox_quota_delta_patch_json_bytes,
+    parse_mod_sandbox_quota_delta_patch_json_str, parse_mod_sandbox_quota_delta_patch_ron_bytes,
+    parse_mod_sandbox_quota_delta_patch_ron_str, to_canonical_mod_sandbox_quota_delta_patch_json,
+    to_canonical_mod_sandbox_quota_delta_patch_json_into,
+    to_canonical_mod_sandbox_quota_delta_patch_ron,
+    to_canonical_mod_sandbox_quota_delta_patch_ron_into, validate_mod_sandbox_quota_delta_patch_id,
+    validate_mod_sandbox_quota_profile_id,
 };
 pub use mod_save_policy::{
     BatchModSavePolicyReport, MOD_SAVE_POLICY_SCHEMA_VERSION, ModHazardKind, ModQuarantineManifest,
