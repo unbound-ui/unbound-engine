@@ -50,7 +50,10 @@ fn export_translate_import_full_roundtrip_template_and_diff_is_bit_exact() {
         .import_i18n_csv(&translated_diff_zh, &I18nImportOptions::strict())
         .expect("translated diff CSV must import cleanly");
 
-    assert_eq!(diff_report.schema_version, I18N_IMPORT_REPORT_SCHEMA_VERSION);
+    assert_eq!(
+        diff_report.schema_version,
+        I18N_IMPORT_REPORT_SCHEMA_VERSION
+    );
     assert_eq!(diff_report.format, I18nCsvFormat::Diff);
     assert!(diff_report.committed);
     assert!(!diff_report.rolled_back);
@@ -77,9 +80,8 @@ fn export_translate_import_full_roundtrip_template_and_diff_is_bit_exact() {
     assert_eq!(export_i18n_template_csv(&restored), template_csv);
 
     // 3. Re-importing the exact same template CSV is idempotent (all unchanged, digest identical).
-    let repeat_report =
-        import_i18n_csv(&mut restored, &template_csv, &I18nImportOptions::strict())
-            .expect("idempotent re-import must succeed");
+    let repeat_report = import_i18n_csv(&mut restored, &template_csv, &I18nImportOptions::strict())
+        .expect("idempotent re-import must succeed");
     assert_eq!(repeat_report.added_count, 0);
     assert_eq!(repeat_report.updated_count, 0);
     assert_eq!(repeat_report.unchanged_count, 10);
@@ -98,15 +100,21 @@ fn export_translate_import_full_roundtrip_template_and_diff_is_bit_exact() {
         .expect("partial plural form patch must merge");
     assert_eq!(patch_report.updated_count, 1);
     assert_eq!(
-        restored.format_plural(Locale::ZhCn, "bag.gems", 0, &[]).text,
+        restored
+            .format_plural(Locale::ZhCn, "bag.gems", 0, &[])
+            .text,
         "没有宝石"
     );
     assert_eq!(
-        restored.format_plural(Locale::ZhCn, "bag.gems", 1, &[]).text,
+        restored
+            .format_plural(Locale::ZhCn, "bag.gems", 1, &[])
+            .text,
         "1 枚宝石"
     );
     assert_eq!(
-        restored.format_plural(Locale::ZhCn, "bag.gems", 5, &[]).text,
+        restored
+            .format_plural(Locale::ZhCn, "bag.gems", 5, &[])
+            .text,
         "5 颗宝石"
     );
 }
@@ -236,10 +244,7 @@ fn transactional_batch_hot_reload_rolls_back_atomically_on_later_failure() {
     let mut table = LocalizationTable::with_locale_chain(Locale::ZhCn, Locale::EnUs, Locale::EnUs);
     table.insert_batch(
         Locale::EnUs,
-        [
-            ("hud.start", "Start"),
-            ("hud.score", "Score: {points:int}"),
-        ],
+        [("hud.start", "Start"), ("hud.score", "Score: {points:int}")],
     );
     table.insert(Locale::ZhCn, "hud.start", "旧开始");
 

@@ -1654,9 +1654,7 @@ fn validate_and_stage_cell(
         return;
     }
 
-    let patch = staged_patches
-        .entry((locale, key.to_owned()))
-        .or_default();
+    let patch = staged_patches.entry((locale, key.to_owned())).or_default();
     match form {
         "text" => patch.text = Some(text.to_owned()),
         "zero" => patch.zero = Some(text.to_owned()),
@@ -1706,7 +1704,11 @@ fn check_placeholders_against_base(
 fn parse_header(
     scratch: &I18nImportScratch,
     options: &I18nImportOptions,
-) -> (Option<ParsedHeader>, I18nCsvFormat, Vec<I18nImportDiagnostic>) {
+) -> (
+    Option<ParsedHeader>,
+    I18nCsvFormat,
+    Vec<I18nImportDiagnostic>,
+) {
     let col_count = scratch.row_len(0);
     let mut diagnostics = Vec::new();
     let mut cols: BTreeMap<String, usize> = BTreeMap::new();
@@ -1758,12 +1760,7 @@ fn parse_header(
         if !diagnostics.is_empty() {
             return (None, format, diagnostics);
         }
-        if let (
-            Some(&key_col),
-            Some(&form_col),
-            Some(&target_locale_col),
-            Some(&target_text_col),
-        ) = (
+        if let (Some(&key_col), Some(&form_col), Some(&target_locale_col), Some(&target_text_col)) = (
             cols.get("key"),
             cols.get("form"),
             cols.get("target_locale"),
