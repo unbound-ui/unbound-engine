@@ -19,6 +19,7 @@ mod e5_mod_manager_view;
 mod e5_mod_profile_editor_view;
 mod e5_mod_quarantine_view;
 mod e5_mod_sandbox_attestation_view;
+mod e5_mod_sandbox_quota_delta_patch_view;
 mod e5_mod_sandbox_review_view;
 mod e5_narrative_checkpoint_review_view;
 mod e5_narrative_hud_view;
