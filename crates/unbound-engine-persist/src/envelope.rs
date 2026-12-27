@@ -146,6 +146,28 @@ pub struct SlotPreview {
     pub tags: BTreeMap<String, String>,
 }
 
+impl SlotPreview {
+    pub fn mod_fingerprint(
+        &self,
+    ) -> PersistResult<Option<crate::mod_fingerprint::ModStackFingerprint>> {
+        crate::mod_fingerprint::ModStackFingerprint::from_preview(self)
+    }
+
+    pub fn set_mod_fingerprint(
+        &mut self,
+        fingerprint: &crate::mod_fingerprint::ModStackFingerprint,
+    ) -> PersistResult<()> {
+        fingerprint.stamp_into_preview(self)
+    }
+
+    pub fn clear_mod_fingerprint(&mut self) {
+        self.tags
+            .remove(crate::mod_fingerprint::SLOT_MOD_FINGERPRINT_TAG);
+        self.tags
+            .remove(crate::slot_manager::SLOT_ACTIVE_MODS_DIGEST_TAG);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvelopeHeader {
     pub envelope_version: u16,

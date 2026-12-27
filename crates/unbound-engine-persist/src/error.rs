@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use crate::config::ValidationError;
 use crate::envelope::ChecksumKind;
+use crate::mod_fingerprint::ModCompatibilityReport;
 
 pub type PersistResult<T> = Result<T, PersistError>;
 
@@ -126,6 +127,9 @@ pub enum PersistError {
     UnsupportedIndexVersion {
         found: u32,
         expected: u32,
+    },
+    ModStackIncompatible {
+        report: Box<ModCompatibilityReport>,
     },
     Io {
         operation: &'static str,
@@ -340,6 +344,7 @@ impl fmt::Display for PersistError {
                     "unsupported save slot index schema version: found {found}, expected {expected}"
                 )
             }
+            Self::ModStackIncompatible { report } => write!(f, "{report}"),
             Self::Io {
                 operation,
                 path,

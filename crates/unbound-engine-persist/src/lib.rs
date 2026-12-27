@@ -9,6 +9,7 @@ pub mod error;
 pub mod hot_reload;
 pub mod id;
 pub mod index;
+pub mod mod_fingerprint;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
@@ -78,6 +79,13 @@ pub use index::{
     is_index_in_sync_with_disk, read_index_with_backup, rebuild_index_from_disk,
     rebuild_index_from_disk_with_device, write_index_atomic,
 };
+pub use mod_fingerprint::{
+    DIGEST_HEX_LEN, MAX_ACTIVE_MODS, MOD_FINGERPRINT_SCHEMA_VERSION, MOD_ID_MAX_LEN,
+    MOD_ID_MIN_LEN, ModCompatibilityReport, ModFingerprintEntry, ModMismatchKind,
+    ModMismatchPolicy, ModStackFingerprint, SLOT_MOD_FINGERPRINT_TAG,
+    check_preview_mod_compatibility, compare_mod_fingerprints, format_digest_hex_32,
+    parse_digest_hex_32, validate_mod_id, validate_mod_version,
+};
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
     PrefabReferenceEdge, analyze_prefab_library, guard_scene_prefab_instantiation,
@@ -115,8 +123,8 @@ pub use scene_streaming::{
 };
 pub use slot_manager::{
     AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, MAX_MIGRATION_ARCHIVES_PER_SLOT,
-    MAX_QUARANTINE_FILES, MIGRATIONS_ARCHIVE_DIR_NAME, QUARANTINE_DIR_NAME,
-    QuarantineDiagnosticRecord, SLOT_ACTIVE_MODS_DIGEST_TAG, SLOT_KIND_TAG,
+    MAX_QUARANTINE_FILES, MIGRATIONS_ARCHIVE_DIR_NAME, ModCheckedSlotLoadOutcome,
+    QUARANTINE_DIR_NAME, QuarantineDiagnosticRecord, SLOT_ACTIVE_MODS_DIGEST_TAG, SLOT_KIND_TAG,
     SLOT_LOGICAL_VERSION_TAG, SLOT_MIGRATED_FROM_TAG, SLOT_MIGRATION_PATH_TAG, SaveSlotKind,
     SaveSlotManager, SaveSlotMeta, SlotHealReport, SlotHealth, SlotLoadSelfHealOutcome,
     SlotRecoveryAdvice, SlotSelfHealAction, SlotSelfHealEvent, SlotVerificationEntry,
