@@ -844,7 +844,13 @@ fn fault_injection_out_of_bounds_indices_corrupt_payloads_and_sequential_determi
         let err = compressed
             .reconstruct_tick(u64::MAX)
             .expect_err("out-of-range tick must fail");
-        assert!(matches!(err, InspectorError::Serialization { .. }));
+        assert!(matches!(
+            err,
+            InspectorError::TimelineCodec {
+                kind: "tick_out_of_range",
+                ..
+            }
+        ));
 
         let mut timeline_bytes = Vec::new();
         compressed
