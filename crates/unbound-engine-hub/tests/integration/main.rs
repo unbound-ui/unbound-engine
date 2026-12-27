@@ -8,6 +8,7 @@ mod doctor_scaffold;
 mod e5_audit_closure;
 mod invariants_replay_diff;
 mod mod_audit_cli;
+mod mod_bundle_cli;
 mod mod_cli;
 mod package_cli;
 mod qa_farm_cli;

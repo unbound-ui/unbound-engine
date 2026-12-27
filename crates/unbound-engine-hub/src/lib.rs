@@ -6,6 +6,7 @@ mod ctl;
 mod doctor;
 pub mod json;
 mod mod_audit;
+mod mod_bundle_cli;
 mod mod_cli;
 mod nav_bake;
 mod package;
@@ -72,6 +73,11 @@ pub use crate::mod_audit::{
     ModAuditActiveMod, ModAuditAppliedPatch, ModAuditCliReport, ModAuditConfigTargetReport,
     ModAuditConflictRecord, ModAuditDiagnostic, ModAuditFingerprintSummary, ModAuditOptions,
     ModAuditOriginRecord, audit_mod_stack_cli,
+};
+pub use crate::mod_bundle_cli::{
+    MOD_BUNDLE_VERIFY_JSON_SCHEMA_VERSION, MOD_PACK_JSON_SCHEMA_VERSION,
+    MOD_UNPACK_JSON_SCHEMA_VERSION, ModBundleVerifyCliReport, ModPackCliReport, ModUnpackCliReport,
+    pack_mod_bundle_cli, unpack_mod_bundle_cli, verify_mod_bundle_cli,
 };
 pub use crate::mod_cli::{
     MOD_VALIDATE_JSON_SCHEMA_VERSION, MOD_VERIFY_JSON_SCHEMA_VERSION, ModValidateCliReport,
@@ -488,6 +494,9 @@ where
         "mod-validate" => crate::mod_cli::run_mod_validate(rest),
         "mod-verify" => crate::mod_cli::run_mod_verify(rest),
         "mod-audit" => crate::mod_audit::run_mod_audit(rest),
+        "mod-pack" => crate::mod_bundle_cli::run_mod_pack(rest),
+        "mod-bundle-verify" => crate::mod_bundle_cli::run_mod_bundle_verify(rest),
+        "mod-unpack" => crate::mod_bundle_cli::run_mod_unpack(rest),
         "qa-farm" => crate::qa_farm::run_qa_farm_subcommand(rest),
         "cas" | "cook-cache" => crate::cas_cli::run_cas_subcommand(rest),
         "anim-check" => crate::anim_cli::run_anim_check(rest),
@@ -525,6 +534,9 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-validate <mod_dir> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
         "  unbound-engine-hub mod-verify <mod_dir> [--engine-version <semver>] [--json]",
         "  unbound-engine-hub mod-audit [--base <base_dir>] [--mod <mod_dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--strict] [--export-fingerprint <out.json>] [--json]",
+        "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
+        "  unbound-engine-hub mod-bundle-verify <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
+        "  unbound-engine-hub mod-unpack <bundle_file> --out <target_dir> [--overwrite] [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
         "  unbound-engine-hub qa-farm <run|merge> [OPTIONS]",
         "  unbound-engine-hub cas <inspect|verify|gc|plan-reload> [OPTIONS]",
         "  unbound-engine-hub anim-check <file_or_dir> [--strict] [--json]",
