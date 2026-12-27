@@ -112,6 +112,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModDeltaBundleRejected { report, .. }
         | HubError::ModDeltaBundleChanges { report, .. }
         | HubError::ModDeltaBundleFailed { report, .. }
+        | HubError::NarrativeMediaAuditRejected { report, .. }
+        | HubError::NarrativeMediaResolveMissing { report, .. }
+        | HubError::NarrativeMediaAuditFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
