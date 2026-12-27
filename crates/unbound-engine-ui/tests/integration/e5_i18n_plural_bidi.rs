@@ -60,7 +60,10 @@ fn cldr_plural_boundaries_cover_all_target_language_families() {
         PluralCategory::Other,
         PluralCategory::Other,
     ];
-    assert_eq!(plural_rule_family_for_tag("fr-FR"), PluralRuleFamily::French);
+    assert_eq!(
+        plural_rule_family_for_tag("fr-FR"),
+        PluralRuleFamily::French
+    );
     let actual_fr: Vec<PluralCategory> = boundaries
         .iter()
         .map(|&n| classify_cldr_plural_int("fr-FR", n))
@@ -103,7 +106,10 @@ fn cldr_plural_boundaries_cover_all_target_language_families() {
         PluralCategory::Many,
         PluralCategory::Few,
     ];
-    assert_eq!(plural_rule_family_for_tag("pl-PL"), PluralRuleFamily::Polish);
+    assert_eq!(
+        plural_rule_family_for_tag("pl-PL"),
+        PluralRuleFamily::Polish
+    );
     let actual_pl: Vec<PluralCategory> = boundaries
         .iter()
         .map(|&n| classify_cldr_plural_int("pl-PL", n))
@@ -122,7 +128,10 @@ fn cldr_plural_boundaries_cover_all_target_language_families() {
         PluralCategory::Other,
         PluralCategory::Other,
     ];
-    assert_eq!(plural_rule_family_for_tag("ar-EG"), PluralRuleFamily::Arabic);
+    assert_eq!(
+        plural_rule_family_for_tag("ar-EG"),
+        PluralRuleFamily::Arabic
+    );
     assert_eq!(required_plural_categories("ar-EG"), &PluralCategory::ALL);
     let actual_ar: Vec<PluralCategory> = boundaries
         .iter()

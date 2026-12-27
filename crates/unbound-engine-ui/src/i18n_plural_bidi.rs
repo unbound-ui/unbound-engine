@@ -945,7 +945,14 @@ pub fn audit_plural_bidi(entries: &[PluralBidiAuditEntry]) -> PluralBidiAuditRep
         let probe_text = entry
             .messages
             .get(PluralCategory::Other)
-            .or_else(|| entry.messages.templates().values().next().map(String::as_str))
+            .or_else(|| {
+                entry
+                    .messages
+                    .templates()
+                    .values()
+                    .next()
+                    .map(String::as_str)
+            })
             .unwrap_or("");
         let resolved_dir =
             resolve_text_direction(&canonical_locale, probe_text, entry.direction_hint);
@@ -962,9 +969,10 @@ pub fn audit_plural_bidi(entries: &[PluralBidiAuditEntry]) -> PluralBidiAuditRep
             sample_evaluation_count += 1;
             let requested = classify_cldr_plural_int(&canonical_locale, count);
             *category_counts.entry(requested).or_insert(0) += 1;
-            if let Some(diag) = entry
-                .messages
-                .render_into(&canonical_locale, &entry.key, count, &mut scratch)
+            if let Some(diag) =
+                entry
+                    .messages
+                    .render_into(&canonical_locale, &entry.key, count, &mut scratch)
             {
                 diagnostics.push(diag);
             }
@@ -1403,8 +1411,8 @@ mod tests {
         TextDirection, audit_plural_bidi, classify_cldr_plural_int, detect_first_strong_direction,
         export_plural_bidi_audit_json, export_plural_bidi_audit_json_into, is_rtl_locale_tag,
         isolate_bidi_segment, isolate_bidi_segment_into, mirror_span_horizontal,
-        mirror_span_horizontal_f32, plural_rule_family_for_tag,
-        render_template_with_bidi_isolates, resolve_text_direction,
+        mirror_span_horizontal_f32, plural_rule_family_for_tag, render_template_with_bidi_isolates,
+        resolve_text_direction,
     };
 
     #[test]
@@ -1435,7 +1443,10 @@ mod tests {
             assert_eq!(classify_cldr_plural_int(locale, 21), PluralCategory::Other);
         }
 
-        assert_eq!(plural_rule_family_for_tag("fr-FR"), PluralRuleFamily::French);
+        assert_eq!(
+            plural_rule_family_for_tag("fr-FR"),
+            PluralRuleFamily::French
+        );
         assert_eq!(classify_cldr_plural_int("fr-FR", 0), PluralCategory::One);
         assert_eq!(classify_cldr_plural_int("fr-FR", 1), PluralCategory::One);
         assert_eq!(classify_cldr_plural_int("fr-FR", 2), PluralCategory::Other);
@@ -1457,21 +1468,33 @@ mod tests {
             assert_eq!(classify_cldr_plural_int(locale, 102), PluralCategory::Few);
         }
 
-        assert_eq!(plural_rule_family_for_tag("pl-PL"), PluralRuleFamily::Polish);
+        assert_eq!(
+            plural_rule_family_for_tag("pl-PL"),
+            PluralRuleFamily::Polish
+        );
         assert_eq!(classify_cldr_plural_int("pl-PL", 1), PluralCategory::One);
         assert_eq!(classify_cldr_plural_int("pl-PL", 2), PluralCategory::Few);
         assert_eq!(classify_cldr_plural_int("pl-PL", 21), PluralCategory::Many);
         assert_eq!(classify_cldr_plural_int("pl-PL", 102), PluralCategory::Few);
 
-        assert_eq!(plural_rule_family_for_tag("ar-SA"), PluralRuleFamily::Arabic);
+        assert_eq!(
+            plural_rule_family_for_tag("ar-SA"),
+            PluralRuleFamily::Arabic
+        );
         assert_eq!(classify_cldr_plural_int("ar-SA", 0), PluralCategory::Zero);
         assert_eq!(classify_cldr_plural_int("ar-SA", 1), PluralCategory::One);
         assert_eq!(classify_cldr_plural_int("ar-SA", 2), PluralCategory::Two);
         assert_eq!(classify_cldr_plural_int("ar-SA", 3), PluralCategory::Few);
         assert_eq!(classify_cldr_plural_int("ar-SA", 11), PluralCategory::Many);
         assert_eq!(classify_cldr_plural_int("ar-SA", 21), PluralCategory::Many);
-        assert_eq!(classify_cldr_plural_int("ar-SA", 100), PluralCategory::Other);
-        assert_eq!(classify_cldr_plural_int("ar-SA", 102), PluralCategory::Other);
+        assert_eq!(
+            classify_cldr_plural_int("ar-SA", 100),
+            PluralCategory::Other
+        );
+        assert_eq!(
+            classify_cldr_plural_int("ar-SA", 102),
+            PluralCategory::Other
+        );
 
         assert_eq!(classify_cldr_plural_int("en-US", -1), PluralCategory::One);
         assert_eq!(
