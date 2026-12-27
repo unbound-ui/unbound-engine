@@ -7,9 +7,7 @@ use unbound_engine_core::{Blake3Hasher, PieParticipant};
 
 use crate::blend_tree::BlendSampleWeight;
 use crate::clip::AnimationClip;
-use crate::event_track::{
-    AnimNotifyPhase, AnimationEvent, EventTriggerCursor, NotifyEndReason,
-};
+use crate::event_track::{AnimNotifyPhase, AnimationEvent, EventTriggerCursor, NotifyEndReason};
 use crate::graph_compiler::{
     CompiledAnimGraph, CompiledMachineId, CompiledNodeId, CompiledParamId, CompiledPoseNode,
     CompiledStateId, CompiledStateMachine, CompiledTransition, EmittedGraphEvent,

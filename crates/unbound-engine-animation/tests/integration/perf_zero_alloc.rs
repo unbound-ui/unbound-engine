@@ -715,9 +715,7 @@ fn build_hardening_anim_graph() -> unbound_engine_animation::AnimGraphAsset {
                     exit_time: None,
                     interruptible: true,
                     allow_self_transition: false,
-                    condition: TransitionConditionExpr::TriggerFired(
-                        "attack_trigger".to_string(),
-                    ),
+                    condition: TransitionConditionExpr::TriggerFired("attack_trigger".to_string()),
                 },
                 GraphTransitionDef {
                     rule_id: "loco_to_strafe".to_string(),
@@ -759,7 +757,9 @@ fn build_hardening_anim_graph() -> unbound_engine_animation::AnimGraphAsset {
                     interruptible: true,
                     allow_self_transition: false,
                     condition: TransitionConditionExpr::Not(Box::new(
-                        TransitionConditionExpr::NotifyActive("attack_window".to_string()),
+                        TransitionConditionExpr::NotifyActive {
+                            notify_name: "attack_window".to_string(),
+                        },
                     )),
                 },
             ],
@@ -836,7 +836,7 @@ fn anim_graph_steady_state_step_fixed_into_zero_heap_allocations() {
 
     let mut runtime = AnimGraphRuntime::from_asset(&asset, &skeleton).expect("compile graph");
     let mut ref_runtime = runtime.clone();
-    let rm_cfg = Some(RootMotionConfig::default());
+    let rm_cfg = Some(RootMotionConfig::new(0));
     let dt = 1.0 / 60.0;
 
     let mut fired_events: Vec<FiredAnimationEvent> = Vec::with_capacity(16);
@@ -898,7 +898,10 @@ fn anim_graph_steady_state_step_fixed_into_zero_heap_allocations() {
         let _ = ref_runtime.step_fixed(&skeleton, &clips, dt, Mat4::IDENTITY, rm_cfg);
     }
     assert_eq!(runtime.blake3_state_hash(), ref_runtime.blake3_state_hash());
-    assert_poses_bit_exact(runtime.pose().local_poses(), ref_runtime.pose().local_poses());
+    assert_poses_bit_exact(
+        runtime.pose().local_poses(),
+        ref_runtime.pose().local_poses(),
+    );
 }
 
 #[test]
@@ -917,21 +920,21 @@ fn blend_trees_mixer_and_skin_packing_into_zero_heap_allocations() {
         make_motion_clip("run", 1.0, 0.0, 3.0, 1.1),
     ];
 
-    let tree_1d = BlendTree1D::new(vec![
-        BlendSample1D::new(0.0, 0),
-        BlendSample1D::new(2.0, 1),
-        BlendSample1D::new(5.0, 2),
+    let tree_1d = BlendTree1D::from_samples(vec![
+        BlendSample1D::new(0, 0.0),
+        BlendSample1D::new(1, 2.0),
+        BlendSample1D::new(2, 5.0),
     ]);
-    let space_1d = BlendSpace1D::new(vec![
-        BlendSample1D::new(0.0, 0),
-        BlendSample1D::new(2.0, 1),
-        BlendSample1D::new(5.0, 2),
+    let space_1d = BlendSpace1D::from_samples(vec![
+        BlendSample1D::new(0, 0.0),
+        BlendSample1D::new(1, 2.0),
+        BlendSample1D::new(2, 5.0),
     ]);
-    let tree_2d = BlendTree2D::new(vec![
-        BlendSample2D::new(Vec2::new(0.0, 0.0), 0),
-        BlendSample2D::new(Vec2::new(1.0, 0.0), 1),
-        BlendSample2D::new(Vec2::new(0.0, 1.0), 2),
-        BlendSample2D::new(Vec2::new(1.0, 1.0), 2),
+    let tree_2d = BlendTree2D::from_samples(vec![
+        BlendSample2D::new(0, Vec2::new(0.0, 0.0)),
+        BlendSample2D::new(1, Vec2::new(1.0, 0.0)),
+        BlendSample2D::new(2, Vec2::new(0.0, 1.0)),
+        BlendSample2D::new(2, Vec2::new(1.0, 1.0)),
     ]);
 
     let mut sm = AnimStateMachine::new();
@@ -1053,7 +1056,10 @@ fn blend_trees_mixer_and_skin_packing_into_zero_heap_allocations() {
     // Verify bit-exact parity with allocating counterparts.
     assert_eq!(w1d, tree_1d.evaluate_weights(3.9));
     assert_eq!(ws1d, space_1d.evaluate_weights(3.9));
-    assert_eq!(w2d, tree_2d.evaluate_weights(Vec2::new(39.0 * 0.02, 1.0 - 39.0 * 0.02)));
+    assert_eq!(
+        w2d,
+        tree_2d.evaluate_weights(Vec2::new(39.0 * 0.02, 1.0 - 39.0 * 0.02))
+    );
     assert_eq!(sm_weights, sm.evaluate_clip_weights());
     assert_poses_bit_exact(
         &masked_pose,
@@ -1079,9 +1085,11 @@ fn animation_player_multi_layer_steady_state_zero_heap_allocations() {
 
     let mut player = AnimationPlayer::new(clips);
     let upper_mask = BoneMask::from_subtree(&skeleton, "spine").expect("upper mask");
-    let _ = player.add_override_layer("upper_override", 0.5, Some(upper_mask.clone()));
+    let _ = player.add_layer("upper_override", 0.5, Some(upper_mask.clone()));
     let _ = player.add_additive_layer("upper_additive", 0.3, Some(upper_mask));
-    player.play(0, 0, PlaybackMode::Loop, 1.0).expect("play base");
+    player
+        .play(0, 0, PlaybackMode::Loop, 1.0)
+        .expect("play base");
     player
         .play(1, 1, PlaybackMode::Loop, 1.0)
         .expect("play override");
@@ -1094,13 +1102,20 @@ fn animation_player_multi_layer_steady_state_zero_heap_allocations() {
 
     let mut pose = SkeletonPose::from_skeleton(&skeleton);
     let mut events_buf: Vec<FiredAnimationEvent> = Vec::with_capacity(16);
-    let rm_cfg = Some(RootMotionConfig::default());
+    let rm_cfg = Some(RootMotionConfig::new(0));
     let dt = 1.0 / 60.0;
 
     // Warm up internal PoseEvalScratch buffers.
     for _ in 0..2 {
         let _ = player
-            .step_fixed_into(dt, &skeleton, &mut pose, Mat4::IDENTITY, rm_cfg, &mut events_buf)
+            .step_fixed_into(
+                dt,
+                &skeleton,
+                &mut pose,
+                Mat4::IDENTITY,
+                rm_cfg,
+                &mut events_buf,
+            )
             .expect("warmup step");
     }
 
@@ -1160,7 +1175,7 @@ fn anim_graph_complex_transitions_blends_events_and_rollback_bit_exact_determini
     walk.add_event(AnimationEventMarker::new(0.25, "walk.footstep"));
 
     let clips = vec![aim_upper, attack, idle, run, strafe, walk];
-    let rm_cfg = Some(RootMotionConfig::default());
+    let rm_cfg = Some(RootMotionConfig::new(0));
     let dt = 1.0 / 60.0;
 
     #[derive(Debug, PartialEq)]
@@ -1186,10 +1201,7 @@ fn anim_graph_complex_transitions_blends_events_and_rollback_bit_exact_determini
         let _ = rt.set_param("speed", AnimParamLiteral::Float(speed));
         let _ = rt.set_param(
             "move_dir",
-            AnimParamLiteral::Vec2([
-                ((tick as f32) * 0.13).sin(),
-                ((tick as f32) * 0.17).cos(),
-            ]),
+            AnimParamLiteral::Vec2([((tick as f32) * 0.13).sin(), ((tick as f32) * 0.17).cos()]),
         );
         let _ = rt.set_param(
             "aim_weight",
@@ -1215,7 +1227,7 @@ fn anim_graph_complex_transitions_blends_events_and_rollback_bit_exact_determini
 
         for tick in 0..80 {
             if capture_tick == Some(tick) {
-                captured_blob = Some(rt.capture_state());
+                captured_blob = Some(rt.encode_snapshot_blob());
             }
             apply_inputs(&mut rt, tick);
             let summary = rt.step_fixed_into(
@@ -1245,7 +1257,10 @@ fn anim_graph_complex_transitions_blends_events_and_rollback_bit_exact_determini
     // 1. Cross-run bit-exact determinism across all 80 ticks.
     assert_eq!(run_a.len(), run_b.len());
     for (tick, (lhs, rhs)) in run_a.iter().zip(run_b.iter()).enumerate() {
-        assert_eq!(lhs.state_hash, rhs.state_hash, "state_hash mismatch at tick {tick}");
+        assert_eq!(
+            lhs.state_hash, rhs.state_hash,
+            "state_hash mismatch at tick {tick}"
+        );
         assert_poses_bit_exact(&lhs.local_poses, &rhs.local_poses);
         assert_eq!(
             lhs.root_motion_bits, rhs.root_motion_bits,
@@ -1291,7 +1306,7 @@ fn anim_graph_complex_transitions_blends_events_and_rollback_bit_exact_determini
     let _ = replay_rt.fire_trigger("attack_trigger");
     let _ = replay_rt.step_fixed(&skeleton, &clips, dt, Mat4::IDENTITY, rm_cfg);
     replay_rt
-        .restore_state(&blob)
+        .decode_snapshot_blob(&blob)
         .expect("restore tick 15 snapshot");
 
     let mut fired_events = Vec::with_capacity(16);
