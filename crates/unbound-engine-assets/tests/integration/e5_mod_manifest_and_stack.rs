@@ -379,3 +379,151 @@ fn reserved_namespaces_are_rejected_in_manifest_and_mount_controller() {
         );
     }
 }
+
+#[test]
+fn manifest_ron_pretty_uses_lf_newlines_and_rejects_path_traversal() {
+    let valid = build_manifest(
+        "community.lf_check",
+        ModSemVer::new(1, 0, 0),
+        ">=0.1.0, <0.2.0",
+        &[("data/balance.ron", b"(hp: 50)")],
+    );
+    let ron_text = valid.to_ron_pretty().expect("serialize mod.ron");
+    assert!(!ron_text.contains('\r'), "mod.ron must use LF newlines only");
+    let roundtrip = ModManifest::from_ron_str(&ron_text).expect("roundtrip mod.ron");
+    assert_eq!(roundtrip, valid);
+
+    for bad_path in ["../escape.ron", "/abs/escape.ron", "C:/win/escape.ron"] {
+        let mut bad = valid.clone();
+        bad.integrity.files.insert(
+            bad_path.to_owned(),
+            ModFileDigest {
+                bytes: 4,
+                sha256: sha256_hex(b"evil"),
+                blake3: None,
+            },
+        );
+        let report = validate_mod_manifest(&bad, &ModValidationOptions::default());
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diag| diag.code == ModDiagnosticCode::InvalidFilePath),
+            "expected InvalidFilePath for `{bad_path}`"
+        );
+    }
+}
+
+#[test]
+fn mod_stack_controller_atomic_rollback_and_directory_mount_tamper_guard() {
+    let mut stack = VirtualMountStack::new();
+    let mut base = MemoryMount::new();
+    base.insert("data/item.ron", b"base".to_vec())
+        .expect("base insert");
+    stack
+        .mount_memory("base", MOUNT_PRIORITY_BASE, base)
+        .expect("mount base");
+
+    let valid_manifest = build_manifest(
+        "community.valid_overlay",
+        ModSemVer::new(1, 0, 0),
+        ">=0.1.0, <0.2.0",
+        &[("data/item.ron", b"overlay-v1")],
+    );
+    let valid_sha = sha256_hex(valid_manifest.to_ron_pretty().expect("ron").as_bytes());
+    let mut valid_mem = MemoryMount::new();
+    valid_mem
+        .insert("data/item.ron", b"overlay-v1".to_vec())
+        .expect("mem insert");
+
+    let mut controller = ModStackController::new();
+    let opts = ModValidationOptions {
+        engine_version: Some(ModSemVer::new(0, 1, 0)),
+        game_id: None,
+        game_version: None,
+    };
+    let snap_v1 = controller
+        .mount_mods(
+            &mut stack,
+            vec![ModMountInput {
+                manifest: valid_manifest,
+                manifest_sha256: valid_sha,
+                backend: Box::new(valid_mem),
+            }],
+            &opts,
+        )
+        .expect("mount valid overlay");
+    assert_eq!(
+        stack.read_bytes("data/item.ron").expect("read v1"),
+        b"overlay-v1"
+    );
+
+    let reserved_manifest = build_manifest(
+        "community.reserved_attack",
+        ModSemVer::new(1, 0, 0),
+        ">=0.1.0, <0.2.0",
+        &[("engine/internal/boot.ron", b"hacked")],
+    );
+    let reserved_sha = sha256_hex(reserved_manifest.to_ron_pretty().expect("ron").as_bytes());
+    let mut reserved_mem = MemoryMount::new();
+    reserved_mem
+        .insert("engine/internal/boot.ron", b"hacked".to_vec())
+        .expect("mem insert");
+
+    let err = controller
+        .mount_mods(
+            &mut stack,
+            vec![ModMountInput {
+                manifest: reserved_manifest,
+                manifest_sha256: reserved_sha,
+                backend: Box::new(reserved_mem),
+            }],
+            &opts,
+        )
+        .expect_err("reserved namespace mount must fail atomically");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|diag| diag.code == ModDiagnosticCode::ReservedNamespaceViolation)
+    );
+    assert_eq!(controller.active_mods(), snap_v1.active_mods.as_slice());
+    assert_eq!(
+        stack.snapshot_blake3().expect("hash preserved"),
+        snap_v1.vfs_snapshot_blake3
+    );
+
+    let removed = controller.unmount_all_mods(&mut stack);
+    assert_eq!(removed.len(), 1);
+    assert!(controller.active_mods().is_empty());
+    assert_eq!(
+        stack.read_bytes("data/item.ron").expect("fallback to base"),
+        b"base"
+    );
+
+    let temp = TempDir::new().expect("temp dir");
+    let mod_dir = temp.path().join("disk_mod");
+    let files = [("data/item.ron", b"disk-overlay" as &[u8])];
+    let disk_manifest = build_manifest(
+        "community.disk_overlay",
+        ModSemVer::new(1, 0, 0),
+        ">=0.1.0, <0.2.0",
+        &files,
+    );
+    write_mod_dir(&mod_dir, &disk_manifest, &files);
+
+    let disk_snap = controller
+        .mount_mod_directories(&mut stack, std::slice::from_ref(&mod_dir), &opts)
+        .expect("mount valid disk mod");
+    assert_eq!(disk_snap.active_mods.len(), 1);
+    assert_eq!(
+        stack.read_bytes("data/item.ron").expect("read disk mod"),
+        b"disk-overlay"
+    );
+
+    fs::write(mod_dir.join("data/item.ron"), b"tampered-disk").expect("tamper file");
+    let tamper_err = controller
+        .mount_mod_directories(&mut stack, &[mod_dir], &opts)
+        .expect_err("tampered disk mod must be rejected");
+    assert!(tamper_err.has_tamper_error());
+    assert_eq!(controller.active_mods(), disk_snap.active_mods.as_slice());
+}

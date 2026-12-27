@@ -133,3 +133,57 @@ fn mod_verify_returns_exit_mod_tampered_on_file_modification_and_undeclared_file
         other => panic!("expected HubError::ModTampered, got {other:?}"),
     }
 }
+
+#[test]
+fn mod_cli_json_is_deterministic_and_detects_undeclared_and_missing_files() {
+    let temp = TempDir::new("mod_cli_det_and_tamper");
+    let mod_dir = temp.path().join("sample_mod");
+    create_valid_mod_fixture(&mod_dir);
+    let mod_dir_str = mod_dir.to_string_lossy().into_owned();
+
+    let val_a = run_hub_args([
+        "mod-validate",
+        mod_dir_str.as_str(),
+        "--engine-version=0.1.5",
+        "--json",
+    ])
+    .expect("first mod-validate");
+    let val_b = run_hub_args([
+        "mod-validate",
+        mod_dir_str.as_str(),
+        "--engine-version=0.1.5",
+        "--json",
+    ])
+    .expect("second mod-validate");
+    assert_eq!(val_a, val_b);
+
+    let ver_a = run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"])
+        .expect("first mod-verify");
+    let ver_b = run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"])
+        .expect("second mod-verify");
+    assert_eq!(ver_a, ver_b);
+
+    fs::write(mod_dir.join("patches/undeclared.ron"), b"(sneaky: true)")
+        .expect("write undeclared");
+    let undeclared_err = run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"])
+        .expect_err("undeclared file must fail");
+    assert_eq!(undeclared_err.exit_code(), EXIT_MOD_TAMPERED);
+    match undeclared_err {
+        HubError::ModTampered { report, .. } => {
+            assert!(report.contains("UNDECLARED_FILE"));
+        }
+        other => panic!("expected HubError::ModTampered, got {other:?}"),
+    }
+
+    fs::remove_file(mod_dir.join("patches/undeclared.ron")).expect("clean undeclared");
+    fs::remove_file(mod_dir.join("patches/balance.ron")).expect("remove declared");
+    let missing_err = run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"])
+        .expect_err("missing declared file must fail");
+    assert_eq!(missing_err.exit_code(), EXIT_MOD_TAMPERED);
+    match missing_err {
+        HubError::ModTampered { report, .. } => {
+            assert!(report.contains("MISSING_DECLARED_FILE"));
+        }
+        other => panic!("expected HubError::ModTampered, got {other:?}"),
+    }
+}
