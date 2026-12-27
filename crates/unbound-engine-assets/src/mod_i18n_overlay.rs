@@ -1038,22 +1038,10 @@ pub fn merge_mod_i18n_overlays(
 
     diagnostics.sort_by(|a, b| {
         (
-            &a.locale,
-            &a.key,
-            a.severity,
-            a.kind,
-            &a.source,
-            a.blocked,
-            &a.message,
+            &a.locale, &a.key, a.severity, a.kind, &a.source, a.blocked, &a.message,
         )
             .cmp(&(
-                &b.locale,
-                &b.key,
-                b.severity,
-                b.kind,
-                &b.source,
-                b.blocked,
-                &b.message,
+                &b.locale, &b.key, b.severity, b.kind, &b.source, b.blocked, &b.message,
             ))
     });
 
@@ -1563,9 +1551,8 @@ mod tests {
         let mut broken_mod = ModI18nOverlay::new(ModId::parse("broken_i18n").expect("id"), 100);
         broken_mod.insert_entry("zh-CN", "hud.hp", "血量：{hp}");
 
-        let snapshot =
-            merge_mod_i18n_overlays(&base, &[broken_mod], &I18nMergeOptions::default())
-                .expect("merge");
+        let snapshot = merge_mod_i18n_overlays(&base, &[broken_mod], &I18nMergeOptions::default())
+            .expect("merge");
 
         assert!(snapshot.has_errors());
         assert_eq!(snapshot.blocked_override_count, 1);

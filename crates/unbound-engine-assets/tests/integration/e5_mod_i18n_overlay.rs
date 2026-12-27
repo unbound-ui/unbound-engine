@@ -3,9 +3,8 @@ use std::collections::BTreeSet;
 use unbound_engine_assets::{
     ActiveModRecord, BaseI18nCatalog, DEFAULT_FALLBACK_LOCALE, I18nDiagnosticKind,
     I18nDiagnosticSeverity, I18nLayerOrigin, I18nMergeOptions, I18nOverlayError,
-    MOD_I18N_OVERLAY_SCHEMA_VERSION, ModCapability, ModId, ModI18nOverlay, ModSemVer,
-    build_locale_fallback_chain, merge_mod_i18n_overlays,
-    merge_mod_i18n_overlays_for_active_mods,
+    MOD_I18N_OVERLAY_SCHEMA_VERSION, ModCapability, ModI18nOverlay, ModId, ModSemVer,
+    build_locale_fallback_chain, merge_mod_i18n_overlays, merge_mod_i18n_overlays_for_active_mods,
 };
 
 fn active_mod(id: &str, priority: i32, with_overlay_cap: bool) -> ActiveModRecord {
@@ -40,12 +39,9 @@ fn normal_override_shadow_chain_and_locale_fallback_resolution() {
     let mut mod_theme = ModI18nOverlay::new(ModId::parse("theme_pack").expect("theme id"), 20);
     mod_theme.insert_entry("zh-CN", "menu.title", "无界引擎：星际主题");
 
-    let snapshot = merge_mod_i18n_overlays(
-        &base,
-        &[mod_core, mod_theme],
-        &I18nMergeOptions::default(),
-    )
-    .expect("merge overlays");
+    let snapshot =
+        merge_mod_i18n_overlays(&base, &[mod_core, mod_theme], &I18nMergeOptions::default())
+            .expect("merge overlays");
 
     assert_eq!(snapshot.schema_version, MOD_I18N_OVERLAY_SCHEMA_VERSION);
     assert!(!snapshot.has_errors());
@@ -112,7 +108,10 @@ fn active_mods_binding_enforces_priority_and_capabilities() {
     let mut mod_b = ModI18nOverlay::new(ModId::parse("beta_mod").expect("b"), 1);
     mod_b.insert_entry("en", "item.sword", "Beta Greatsword");
 
-    let active = vec![active_mod("alpha_mod", 10, true), active_mod("beta_mod", 50, true)];
+    let active = vec![
+        active_mod("alpha_mod", 10, true),
+        active_mod("beta_mod", 50, true),
+    ];
     let snapshot = merge_mod_i18n_overlays_for_active_mods(
         &base,
         &active,
@@ -176,12 +175,9 @@ fn detects_multi_mod_override_and_same_priority_conflicts() {
     let mut mod_c = ModI18nOverlay::new(ModId::parse("mod_gamma").expect("c"), 10);
     mod_c.insert_entry("en", "quest.end", "Gamma End");
 
-    let snapshot = merge_mod_i18n_overlays(
-        &base,
-        &[mod_a, mod_b, mod_c],
-        &I18nMergeOptions::default(),
-    )
-    .expect("merge");
+    let snapshot =
+        merge_mod_i18n_overlays(&base, &[mod_a, mod_b, mod_c], &I18nMergeOptions::default())
+            .expect("merge");
 
     assert!(snapshot.has_conflicts());
     assert_eq!(snapshot.conflicts.len(), 2);
@@ -234,9 +230,8 @@ fn intercepts_placeholder_mismatch_malformed_empty_and_missing_required_keys() {
     bad_mod.insert_entry("en", "ui.confirm", "   ");
     bad_mod.insert_entry("en", "ui.broken_fmt", "Broken {unclosed");
 
-    let snapshot =
-        merge_mod_i18n_overlays(&base, &[bad_mod.clone()], &I18nMergeOptions::default())
-            .expect("merge strict");
+    let snapshot = merge_mod_i18n_overlays(&base, &[bad_mod.clone()], &I18nMergeOptions::default())
+        .expect("merge strict");
 
     assert!(snapshot.has_errors());
     assert_eq!(snapshot.blocked_override_count, 3);
@@ -250,7 +245,9 @@ fn intercepts_placeholder_mismatch_malformed_empty_and_missing_required_keys() {
     assert_eq!(fallback_damage.resolved_locale, "en");
     assert_eq!(fallback_damage.value, "{attacker} dealt {amount} damage");
 
-    let confirm = snapshot.entry("en", "ui.confirm").expect("confirm preserved");
+    let confirm = snapshot
+        .entry("en", "ui.confirm")
+        .expect("confirm preserved");
     assert_eq!(confirm.value, "Confirm");
     assert_eq!(confirm.owner, I18nLayerOrigin::Base);
 
@@ -267,9 +264,7 @@ fn intercepts_placeholder_mismatch_malformed_empty_and_missing_required_keys() {
         d.kind == I18nDiagnosticKind::EmptyTranslation && d.key == "ui.confirm" && d.blocked
     }));
     assert!(snapshot.diagnostics.iter().any(|d| {
-        d.kind == I18nDiagnosticKind::MalformedPlaceholder
-            && d.key == "ui.broken_fmt"
-            && d.blocked
+        d.kind == I18nDiagnosticKind::MalformedPlaceholder && d.key == "ui.broken_fmt" && d.blocked
     }));
     assert!(snapshot.diagnostics.iter().any(|d| {
         d.kind == I18nDiagnosticKind::MissingRequiredKey && d.key == "ui.missing_critical"
