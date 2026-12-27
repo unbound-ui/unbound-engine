@@ -1635,7 +1635,6 @@ impl DebugOverlayState {
         ]
     }
 
-
     pub fn sync_viewport_r5_routing(
         &mut self,
         host: &Viewport3DHostController,
@@ -2426,7 +2425,10 @@ mod tests {
             overlay.r7_execution_backend(),
             R7ExecutionBackendView::RenderGraphUnified
         );
-        assert_eq!(overlay.r8_geometry_path(), R8GeometryPathView::ClassicMainPbr);
+        assert_eq!(
+            overlay.r8_geometry_path(),
+            R8GeometryPathView::ClassicMainPbr
+        );
         assert_eq!(overlay.r8_shadow_path(), R8ShadowPathView::Csm);
         assert!(overlay.r8_retained_state().is_empty());
         assert_eq!(overlay.r8_retained_state().r8_revision, 0);
@@ -2763,7 +2765,10 @@ mod tests {
             overlay.r7_execution_backend(),
             R7ExecutionBackendView::RenderGraphUnified
         );
-        assert_eq!(overlay.r8_geometry_path(), R8GeometryPathView::ClassicMainPbr);
+        assert_eq!(
+            overlay.r8_geometry_path(),
+            R8GeometryPathView::ClassicMainPbr
+        );
         assert_eq!(overlay.r8_shadow_path(), R8ShadowPathView::Csm);
         assert!(overlay.r8_retained_state().is_empty());
         assert!(overlay.r8_pipeline_cache_path().is_none());
