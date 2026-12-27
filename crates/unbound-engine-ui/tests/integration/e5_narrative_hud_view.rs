@@ -609,7 +609,7 @@ fn adapts_runtime_dialogue_view_into_hud_projection() {
     let tags = unbound_engine_core::GameplayTagSet::new();
     let mut commands = NarrativeCommandBuffer::default();
     runtime
-        .start("dlg_citadel_vault", &tags, None, None, &mut commands)
+        .start_dialogue("dlg_citadel_vault", &tags, None, None, &mut commands)
         .expect("start dialogue");
 
     let placeholders = std::collections::BTreeMap::new();
