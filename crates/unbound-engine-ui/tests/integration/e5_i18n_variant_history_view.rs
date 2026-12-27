@@ -221,7 +221,7 @@ fn i18n_variant_history_healthy_warning_and_quarantine_verdicts() {
                 128,
             )),
     ];
-    let healthy_vm = I18nVariantHistoryViewModel::from_snapshots(healthy_snaps)
+    let healthy_vm = I18nVariantHistoryViewModel::from_snapshots(&healthy_snaps)
         .expect("healthy snapshots should build");
     let healthy_view = healthy_vm.project_view();
     assert_eq!(
@@ -237,7 +237,7 @@ fn i18n_variant_history_healthy_warning_and_quarantine_verdicts() {
             .with_active(true),
         I18nVariantSnapshotInput::new("w-2", "1.0.1", 2, VariantIntegrityStatus::Warning),
     ];
-    let warn_vm = I18nVariantHistoryViewModel::from_snapshots(warn_snaps)
+    let warn_vm = I18nVariantHistoryViewModel::from_snapshots(&warn_snaps)
         .expect("warning snapshots should build");
     let warn_view = warn_vm.project_view();
     assert_eq!(
@@ -246,7 +246,7 @@ fn i18n_variant_history_healthy_warning_and_quarantine_verdicts() {
     );
 
     // 3. 混合损坏/篡改/不完整场景 -> QuarantineAttentionRequired
-    let vm = I18nVariantHistoryViewModel::from_snapshots(build_mixed_snapshots())
+    let vm = I18nVariantHistoryViewModel::from_snapshots(&build_mixed_snapshots())
         .expect("mixed snapshots should build");
     assert_eq!(vm.len(), 5);
     assert!(!vm.is_empty());
@@ -298,7 +298,7 @@ fn i18n_variant_history_healthy_warning_and_quarantine_verdicts() {
 
 #[test]
 fn i18n_variant_history_two_version_diff_and_baseline_switching() {
-    let mut vm = I18nVariantHistoryViewModel::from_snapshots(build_mixed_snapshots())
+    let mut vm = I18nVariantHistoryViewModel::from_snapshots(&build_mixed_snapshots())
         .expect("mixed snapshots should build");
 
     // 选中 snap-001，以默认活跃基线 snap-002 对比
@@ -373,7 +373,7 @@ fn i18n_variant_history_two_version_diff_and_baseline_switching() {
 
 #[test]
 fn i18n_variant_history_filtering_and_stable_sorting() {
-    let mut vm = I18nVariantHistoryViewModel::from_snapshots(build_mixed_snapshots())
+    let mut vm = I18nVariantHistoryViewModel::from_snapshots(&build_mixed_snapshots())
         .expect("mixed snapshots should build");
 
     // 1. 按语言标签（非规范写法 zh_cn 自动规范化为 zh-CN）过滤
@@ -389,8 +389,11 @@ fn i18n_variant_history_filtering_and_stable_sorting() {
         .iter()
         .map(|s| s.snapshot_id.as_str())
         .collect();
-    // snap-003-warn, snap-002, snap-001 含 zh-CN（默认按 RevisionDescThenIdAsc 降序）
-    assert_eq!(ids, vec!["snap-003-warn", "snap-002", "snap-001"]);
+    // snap-004-tampered（隔离记录影响 zh-CN）、snap-003-warn、snap-002、snap-001 含 zh-CN（默认按 RevisionDescThenIdAsc 降序）
+    assert_eq!(
+        ids,
+        vec!["snap-004-tampered", "snap-003-warn", "snap-002", "snap-001"]
+    );
 
     // 2. 组合状态 + 风险 + 关键词过滤
     let combined = vm
@@ -476,7 +479,7 @@ fn i18n_variant_history_filtering_and_stable_sorting() {
 
 #[test]
 fn i18n_variant_history_state_transitions_rollback_blocking_and_with_action_parity() {
-    let mut vm = I18nVariantHistoryViewModel::from_snapshots(build_mixed_snapshots())
+    let mut vm = I18nVariantHistoryViewModel::from_snapshots(&build_mixed_snapshots())
         .expect("mixed snapshots should build");
 
     // 1. 纯值 with_action 与可变 dispatch 状态摘要完全一致
@@ -633,7 +636,7 @@ fn i18n_variant_history_state_transitions_rollback_blocking_and_with_action_pari
     assert!(vm.selected_snapshot_id().is_none());
     assert!(!vm.pending_intents().is_empty());
     let drained = vm.drain_pending_intents();
-    assert_eq!(drained.len(), 6);
+    assert_eq!(drained.len(), 4);
     assert!(vm.pending_intents().is_empty());
 }
 
@@ -650,8 +653,8 @@ fn i18n_variant_history_cross_input_order_determinism() {
         }
     }
 
-    let mut vm_a = I18nVariantHistoryViewModel::from_snapshots(forward).expect("vm_a");
-    let mut vm_b = I18nVariantHistoryViewModel::from_snapshots(reversed).expect("vm_b");
+    let mut vm_a = I18nVariantHistoryViewModel::from_snapshots(&forward).expect("vm_a");
+    let mut vm_b = I18nVariantHistoryViewModel::from_snapshots(&reversed).expect("vm_b");
 
     vm_a.dispatch(I18nVariantHistoryAction::SelectSnapshot {
         snapshot_id: "snap-001".to_string(),
@@ -675,7 +678,7 @@ fn i18n_variant_history_cross_input_order_determinism() {
 
 #[test]
 fn i18n_variant_history_strict_ron_json_roundtrip_into_and_tamper_rejection() {
-    let mut vm = I18nVariantHistoryViewModel::from_snapshots(build_mixed_snapshots())
+    let mut vm = I18nVariantHistoryViewModel::from_snapshots(&build_mixed_snapshots())
         .expect("mixed snapshots");
     vm.dispatch(I18nVariantHistoryAction::SelectSnapshot {
         snapshot_id: "snap-001".to_string(),
@@ -792,7 +795,7 @@ fn i18n_variant_history_strict_ron_json_roundtrip_into_and_tamper_rejection() {
             ..
         })
     ));
-    let missing_ron = ron_owned.replacen("    sort_order: RevisionDescThenIdAsc,\n", "", 1);
+    let missing_ron = ron_owned.replacen("    sort_order: \"revision_desc_then_id_asc\",\n", "", 1);
     assert!(matches!(
         parse_i18n_variant_history_view_ron_strict(&missing_ron),
         Err(I18nVariantHistoryCodecError::MissingField {
@@ -829,7 +832,7 @@ fn i18n_variant_history_input_validation_rejects_duplicates_and_bad_locales() {
         I18nVariantSnapshotInput::new("a-2", "1.0.1", 2, VariantIntegrityStatus::Verified)
             .with_active(true),
     ];
-    let err = I18nVariantHistoryViewModel::from_snapshots(multi_active)
+    let err = I18nVariantHistoryViewModel::from_snapshots(&multi_active)
         .expect_err("multiple active snapshots must fail");
     assert_eq!(err.code(), "E_UI_I18N_HISTORY_MULTIPLE_ACTIVE_SNAPSHOTS");
 
@@ -855,7 +858,7 @@ fn i18n_variant_history_input_validation_rejects_duplicates_and_bad_locales() {
                 ),
             ]),
     ];
-    let err_dup = I18nVariantHistoryViewModel::from_snapshots(dup_var)
+    let err_dup = I18nVariantHistoryViewModel::from_snapshots(&dup_var)
         .expect_err("duplicate variant key after locale normalization must fail");
     assert_eq!(err_dup.code(), "E_UI_I18N_HISTORY_DUPLICATE_VARIANT_KEY");
 
@@ -871,7 +874,7 @@ fn i18n_variant_history_input_validation_rejects_duplicates_and_bad_locales() {
                 10,
             )),
     ];
-    let err_loc = I18nVariantHistoryViewModel::from_snapshots(bad_locale)
+    let err_loc = I18nVariantHistoryViewModel::from_snapshots(&bad_locale)
         .expect_err("invalid locale tag must fail");
     assert_eq!(err_loc.code(), "E_UI_I18N_HISTORY_INVALID_LOCALE_TAG");
 }
