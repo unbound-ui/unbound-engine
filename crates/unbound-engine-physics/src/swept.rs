@@ -23,8 +23,21 @@ impl PhysicsWorld {
 
     #[must_use]
     pub fn sweep_capsule_batch(&self, queries: &[BatchCapsuleSweepQuery]) -> Vec<BatchSweepResult> {
-        let mut order: Vec<usize> = (0..queries.len()).collect();
-        order.sort_by_key(|&idx| {
+        let mut results = Vec::with_capacity(queries.len());
+        self.sweep_capsule_batch_into(queries, &mut results);
+        results
+    }
+
+    pub fn sweep_capsule_batch_into(
+        &self,
+        queries: &[BatchCapsuleSweepQuery],
+        out: &mut Vec<BatchSweepResult>,
+    ) {
+        out.clear();
+        if queries.is_empty() {
+            return;
+        }
+        let sort_key = |idx: usize| {
             let q = &queries[idx];
             (
                 q.query_id,
@@ -35,11 +48,10 @@ impl PhysicsWorld {
                 canonical_vec3_bits(q.direction),
                 canonical_f32_bits(q.max_distance),
                 query_filter_sort_key(&q.filter),
+                idx,
             )
-        });
-
-        let mut results = Vec::with_capacity(order.len());
-        for idx in order {
+        };
+        let mut push_query = |idx: usize| {
             let q = &queries[idx];
             let hit = self.sweep_capsule(
                 q.origin,
@@ -50,12 +62,35 @@ impl PhysicsWorld {
                 q.max_distance,
                 &q.filter,
             );
-            results.push(BatchSweepResult {
+            out.push(BatchSweepResult {
                 query_id: q.query_id,
                 hit,
             });
+        };
+
+        if queries.windows(2).all(|w| w[0].query_id < w[1].query_id) {
+            for idx in 0..queries.len() {
+                push_query(idx);
+            }
+            return;
         }
-        results
+        if queries.len() <= 64 {
+            let mut stack_order = [0_usize; 64];
+            let order = &mut stack_order[..queries.len()];
+            for (slot, idx) in order.iter_mut().enumerate() {
+                *idx = slot;
+            }
+            order.sort_unstable_by_key(|&idx| sort_key(idx));
+            for &idx in order.iter() {
+                push_query(idx);
+            }
+            return;
+        }
+        let mut order: Vec<usize> = (0..queries.len()).collect();
+        order.sort_unstable_by_key(|&idx| sort_key(idx));
+        for idx in order {
+            push_query(idx);
+        }
     }
 
     #[must_use]

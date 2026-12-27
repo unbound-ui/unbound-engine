@@ -354,15 +354,24 @@ impl TriggerVolumeTracker {
 
     #[must_use]
     pub fn active_overlaps(&self) -> Vec<ActiveSensorOverlap> {
-        self.active_pairs
-            .iter()
-            .filter_map(|&(trigger_bits, other_bits)| {
-                Some(ActiveSensorOverlap {
-                    sensor_entity: Entity::from_bits(trigger_bits)?,
-                    other_entity: Entity::from_bits(other_bits)?,
-                })
-            })
-            .collect()
+        let mut overlaps = Vec::with_capacity(self.active_pairs.len());
+        self.active_overlaps_into(&mut overlaps);
+        overlaps
+    }
+
+    pub fn active_overlaps_into(&self, out: &mut Vec<ActiveSensorOverlap>) {
+        out.clear();
+        for &(trigger_bits, other_bits) in &self.active_pairs {
+            if let (Some(sensor_entity), Some(other_entity)) = (
+                Entity::from_bits(trigger_bits),
+                Entity::from_bits(other_bits),
+            ) {
+                out.push(ActiveSensorOverlap {
+                    sensor_entity,
+                    other_entity,
+                });
+            }
+        }
     }
 
     #[must_use]
