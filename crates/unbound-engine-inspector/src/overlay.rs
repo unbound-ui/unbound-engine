@@ -52,6 +52,219 @@ pub const PERF_METRIC_R5_FOG_MODE: &str = "3D Fog Mode";
 
 pub const PERF_METRIC_R5_VIEWPORT_ROLE: &str = "3D Viewport Role";
 
+pub const PERF_METRIC_R6_PIPELINE: &str = "3D R6 Pipeline";
+
+pub const PERF_METRIC_R6_ATMOSPHERE_COUPLING: &str = "3D Sky/Cloud R6";
+
+pub const PERF_METRIC_R6_DDGI_FOG: &str = "3D DDGI/Fog R6";
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct R6PipelineFeatureStateSnapshot {
+    #[serde(default)]
+    pub hiz_mdi_enabled: bool,
+    #[serde(default)]
+    pub sky_cloud_coupling_enabled: bool,
+    #[serde(default)]
+    pub volumetric_cloud_shadow_enabled: bool,
+    #[serde(default)]
+    pub ddgi_probe_relocation_enabled: bool,
+    #[serde(default)]
+    pub volumetric_fog_gi_indirect_weight: f32,
+}
+
+impl Default for R6PipelineFeatureStateSnapshot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl R6PipelineFeatureStateSnapshot {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            hiz_mdi_enabled: false,
+            sky_cloud_coupling_enabled: false,
+            volumetric_cloud_shadow_enabled: false,
+            ddgi_probe_relocation_enabled: false,
+            volumetric_fog_gi_indirect_weight: 0.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_hiz_mdi_enabled(mut self, enabled: bool) -> Self {
+        self.hiz_mdi_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_sky_cloud_coupling_enabled(mut self, enabled: bool) -> Self {
+        self.sky_cloud_coupling_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_volumetric_cloud_shadow_enabled(mut self, enabled: bool) -> Self {
+        self.volumetric_cloud_shadow_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_ddgi_probe_relocation_enabled(mut self, enabled: bool) -> Self {
+        self.ddgi_probe_relocation_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_volumetric_fog_gi_indirect_weight(mut self, weight: f32) -> Self {
+        self.volumetric_fog_gi_indirect_weight = sanitize_r6_weight(weight);
+        self
+    }
+
+    #[must_use]
+    pub fn sanitized_gi_indirect_weight(&self) -> f32 {
+        sanitize_r6_weight(self.volumetric_fog_gi_indirect_weight)
+    }
+
+    #[must_use]
+    pub fn volumetric_fog_gi_indirect_active(&self) -> bool {
+        self.sanitized_gi_indirect_weight() > 0.0
+    }
+
+    #[must_use]
+    pub fn is_any_feature_enabled(&self) -> bool {
+        self.hiz_mdi_enabled
+            || self.sky_cloud_coupling_enabled
+            || self.volumetric_cloud_shadow_enabled
+            || self.ddgi_probe_relocation_enabled
+            || self.volumetric_fog_gi_indirect_active()
+    }
+
+    #[must_use]
+    pub fn active_feature_labels(&self) -> Vec<&'static str> {
+        let mut labels = Vec::new();
+        if self.hiz_mdi_enabled {
+            labels.push("HiZ-MDI");
+        }
+        if self.sky_cloud_coupling_enabled {
+            labels.push("SkyCloudCoupling");
+        }
+        if self.volumetric_cloud_shadow_enabled {
+            labels.push("CloudShadow2D");
+        }
+        if self.ddgi_probe_relocation_enabled {
+            labels.push("DDGI-Relocation");
+        }
+        if self.volumetric_fog_gi_indirect_active() {
+            labels.push("VolFog-GI");
+        }
+        labels
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct R6PipelineDiagnosticsSummary {
+    pub executed_pass_count: u32,
+    pub culled_pass_count: u32,
+    pub hiz_mdi_pass_executed: bool,
+    pub cloud_shadow_pass_executed: bool,
+    pub ddgi_relocation_pass_executed: bool,
+    pub volumetric_fog_gi_pass_executed: bool,
+    #[serde(default)]
+    pub active_r6_pass_names: Vec<String>,
+    #[serde(default)]
+    pub feature_state: R6PipelineFeatureStateSnapshot,
+}
+
+impl R6PipelineDiagnosticsSummary {
+    #[must_use]
+    pub fn from_render_diagnostics_and_state(
+        diag: &RenderDiagnosticsSnapshot,
+        mut feature_state: R6PipelineFeatureStateSnapshot,
+    ) -> Self {
+        feature_state.volumetric_fog_gi_indirect_weight =
+            feature_state.sanitized_gi_indirect_weight();
+        let fog_gi_active = feature_state.volumetric_fog_gi_indirect_active();
+        let mut active_r6_pass_names = Vec::new();
+        let mut hiz_mdi_pass_executed = false;
+        let mut cloud_shadow_pass_executed = false;
+        let mut ddgi_relocation_pass_executed = false;
+        let mut volumetric_fog_gi_pass_executed = false;
+
+        for pass in &diag.passes {
+            if pass.status != RenderPassStatus::Executed {
+                continue;
+            }
+            let lower = pass.name.to_ascii_lowercase();
+            let mut matched = false;
+            if lower.contains("hiz_mdi")
+                || lower.contains("mdi_compact")
+                || lower.contains("indirect_compact")
+            {
+                hiz_mdi_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("cloud_shadow") {
+                cloud_shadow_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("ddgi_reloc") || lower.contains("probe_reloc") {
+                ddgi_relocation_pass_executed = true;
+                matched = true;
+            }
+            if fog_gi_active && (lower.contains("volumetric_fog") || lower.contains("froxel")) {
+                volumetric_fog_gi_pass_executed = true;
+                matched = true;
+            }
+            if matched {
+                active_r6_pass_names.push(pass.name.clone());
+            }
+        }
+
+        Self {
+            executed_pass_count: diag.executed_pass_count,
+            culled_pass_count: diag.culled_pass_count,
+            hiz_mdi_pass_executed,
+            cloud_shadow_pass_executed,
+            ddgi_relocation_pass_executed,
+            volumetric_fog_gi_pass_executed,
+            active_r6_pass_names,
+            feature_state,
+        }
+    }
+
+    #[must_use]
+    pub fn active_r6_stage_labels(&self) -> Vec<&'static str> {
+        let mut stages = Vec::new();
+        if self.hiz_mdi_pass_executed {
+            stages.push("HiZ-MDI");
+        }
+        if self.cloud_shadow_pass_executed {
+            stages.push("CloudShadow2D");
+        }
+        if self.ddgi_relocation_pass_executed {
+            stages.push("DDGI-Relocation");
+        }
+        if self.volumetric_fog_gi_pass_executed {
+            stages.push("VolFog-GI");
+        }
+        stages
+    }
+}
+
+#[must_use]
+fn sanitize_r6_weight(weight: f32) -> f32 {
+    if weight.is_finite() && weight > 0.0 {
+        weight
+    } else {
+        0.0
+    }
+}
+
+#[must_use]
+const fn on_off_label(enabled: bool) -> &'static str {
+    if enabled { "On" } else { "Off" }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DebugVizToggles {
     #[serde(default)]
@@ -210,6 +423,8 @@ pub struct DebugOverlaySummary {
     pub r4_diagnostics: R4RenderDiagnosticsSummary,
     #[serde(default)]
     pub r5_diagnostics: R5RenderDiagnosticsSummary,
+    #[serde(default)]
+    pub r6_diagnostics: R6PipelineDiagnosticsSummary,
 }
 
 #[derive(Debug, Clone)]
@@ -226,6 +441,7 @@ pub struct DebugOverlayState {
     active_inspection: Option<R4InspectionViewState>,
     host_diagnostics: Option<HostDiagnosticsSnapshot>,
     r5_feature_state: R5FeatureStateSnapshot,
+    r6_feature_state: R6PipelineFeatureStateSnapshot,
 }
 
 impl Default for DebugOverlayState {
@@ -250,6 +466,7 @@ impl DebugOverlayState {
             active_inspection: None,
             host_diagnostics: None,
             r5_feature_state: R5FeatureStateSnapshot::default(),
+            r6_feature_state: R6PipelineFeatureStateSnapshot::default(),
         }
     }
 
@@ -516,6 +733,91 @@ impl DebugOverlayState {
     #[must_use]
     pub const fn r5_feature_state(&self) -> &R5FeatureStateSnapshot {
         &self.r5_feature_state
+    }
+
+    pub fn set_r6_feature_state(&mut self, mut state: R6PipelineFeatureStateSnapshot) {
+        state.volumetric_fog_gi_indirect_weight = state.sanitized_gi_indirect_weight();
+        self.r6_feature_state = state;
+    }
+
+    #[must_use]
+    pub const fn r6_feature_state(&self) -> &R6PipelineFeatureStateSnapshot {
+        &self.r6_feature_state
+    }
+
+    #[must_use]
+    pub const fn hiz_mdi_enabled(&self) -> bool {
+        self.r6_feature_state.hiz_mdi_enabled
+    }
+
+    #[must_use]
+    pub const fn sky_cloud_coupling_enabled(&self) -> bool {
+        self.r6_feature_state.sky_cloud_coupling_enabled
+    }
+
+    #[must_use]
+    pub const fn volumetric_cloud_shadow_enabled(&self) -> bool {
+        self.r6_feature_state.volumetric_cloud_shadow_enabled
+    }
+
+    #[must_use]
+    pub const fn ddgi_probe_relocation_enabled(&self) -> bool {
+        self.r6_feature_state.ddgi_probe_relocation_enabled
+    }
+
+    #[must_use]
+    pub fn volumetric_fog_gi_indirect_weight(&self) -> f32 {
+        self.r6_feature_state.sanitized_gi_indirect_weight()
+    }
+
+    #[must_use]
+    pub fn r6_diagnostics_summary(&self) -> R6PipelineDiagnosticsSummary {
+        R6PipelineDiagnosticsSummary::from_render_diagnostics_and_state(
+            &self.diagnostics,
+            self.r6_feature_state,
+        )
+    }
+
+    #[must_use]
+    pub fn r6_performance_custom_metrics(&self) -> Vec<CustomMetric> {
+        let r6 = self.r6_diagnostics_summary();
+        let stages = r6.active_r6_stage_labels();
+        let configured = r6.feature_state.active_feature_labels();
+        let pipeline_value = if !stages.is_empty() {
+            stages.join(" | ")
+        } else if !configured.is_empty() {
+            configured.join(" | ")
+        } else {
+            "Off".to_owned()
+        };
+        let state = &r6.feature_state;
+        vec![
+            CustomMetric::new(PERF_METRIC_R6_PIPELINE, pipeline_value)
+                .with_detail(format!(
+                    "{} passes | mdi:{}",
+                    r6.active_r6_pass_names.len(),
+                    on_off_label(state.hiz_mdi_enabled)
+                ))
+                .with_group(PERF_METRIC_GROUP_3D),
+            CustomMetric::new(
+                PERF_METRIC_R6_ATMOSPHERE_COUPLING,
+                format!(
+                    "sky-cloud:{} | shadow2d:{}",
+                    on_off_label(state.sky_cloud_coupling_enabled),
+                    on_off_label(state.volumetric_cloud_shadow_enabled)
+                ),
+            )
+            .with_group(PERF_METRIC_GROUP_3D),
+            CustomMetric::new(
+                PERF_METRIC_R6_DDGI_FOG,
+                format!(
+                    "reloc:{} | fog-gi:{:.2}",
+                    on_off_label(state.ddgi_probe_relocation_enabled),
+                    state.sanitized_gi_indirect_weight()
+                ),
+            )
+            .with_group(PERF_METRIC_GROUP_3D),
+        ]
     }
 
     pub fn sync_viewport_r5_routing(
@@ -803,6 +1105,7 @@ impl DebugOverlayState {
             active_inspection: self.active_inspection.clone(),
             r4_diagnostics: self.r4_diagnostics_summary(),
             r5_diagnostics: self.r5_diagnostics_summary(),
+            r6_diagnostics: self.r6_diagnostics_summary(),
         }
     }
 
@@ -818,6 +1121,7 @@ impl DebugOverlayState {
         self.active_inspection = None;
         self.host_diagnostics = None;
         self.r5_feature_state = R5FeatureStateSnapshot::default();
+        self.r6_feature_state = R6PipelineFeatureStateSnapshot::default();
     }
 }
 
