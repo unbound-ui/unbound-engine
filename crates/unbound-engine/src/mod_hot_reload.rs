@@ -773,16 +773,23 @@ fn evaluate_candidate_snapshot(
             error,
         })?;
 
-        if !report.conflicts.is_empty() {
+        let mod_conflicts: Vec<ConfigPatchConflict> = report
+            .conflicts
+            .iter()
+            .filter(|c| matches!(c.previous_origin, ConfigPatchOrigin::Mod { .. }))
+            .cloned()
+            .collect();
+
+        if !mod_conflicts.is_empty() {
             match conflict_policy {
                 ModConfigConflictPolicy::Strict => {
                     return Err(ModHotReloadError::StrictConflictRejected {
                         target_config,
-                        conflicts: report.conflicts,
+                        conflicts: mod_conflicts,
                     });
                 }
                 ModConfigConflictPolicy::Warn => {
-                    warnings.extend(report.conflicts.iter().cloned());
+                    warnings.extend(mod_conflicts);
                 }
             }
         }
