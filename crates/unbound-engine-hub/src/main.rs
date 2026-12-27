@@ -133,6 +133,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::NarrativeDialogueStateCorrupted { report, .. }
         | HubError::NarrativeDialogueStateNotFound { report, .. }
         | HubError::NarrativeDialogueStateFailed { report, .. }
+        | HubError::I18nFontFallbackStoreCorrupted { report, .. }
+        | HubError::I18nFontFallbackStoreNotFound { report, .. }
+        | HubError::I18nFontFallbackStoreFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
