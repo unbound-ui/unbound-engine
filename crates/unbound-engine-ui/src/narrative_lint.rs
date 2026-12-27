@@ -1481,7 +1481,7 @@ fn conjuncts_contradict(conjuncts: &[&ConditionExpr]) -> bool {
     let mut var_permille_cmps: BTreeMap<&str, Vec<(CmpOp, i64)>> = BTreeMap::new();
     let mut var_bool_cmps: BTreeMap<&str, Vec<(CmpOp, bool)>> = BTreeMap::new();
     let mut var_types: BTreeMap<&str, u8> = BTreeMap::new();
-    let mut stat_cmps: BTreeMap<StatId, Vec<(CmpOp, i64)>> = BTreeMap::new();
+    let mut stat_cmps: BTreeMap<&StatId, Vec<(CmpOp, i64)>> = BTreeMap::new();
     let mut obj_count_cmps: BTreeMap<(&str, &str), Vec<(CmpOp, u32)>> = BTreeMap::new();
 
     for &expr in conjuncts {
@@ -1547,7 +1547,7 @@ fn conjuncts_contradict(conjuncts: &[&ConditionExpr]) -> bool {
                 rhs_permille,
             } => {
                 stat_cmps
-                    .entry(*stat)
+                    .entry(stat)
                     .or_default()
                     .push((*op, *rhs_permille));
             }
