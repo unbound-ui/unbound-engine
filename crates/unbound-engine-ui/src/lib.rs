@@ -5,6 +5,7 @@ pub mod floating_text;
 pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
+pub mod i18n_font_fallback_delta_patch_view;
 pub mod i18n_font_fallback_view;
 pub mod i18n_glossary_term_view;
 pub mod i18n_import;
@@ -85,6 +86,47 @@ pub use i18n_export::{
     export_i18n_audit_json, export_i18n_audit_json_into, export_i18n_diff_csv,
     export_i18n_diff_csv_into, export_i18n_template_csv, export_i18n_template_csv_into,
     format_i18n_audit_json, format_i18n_audit_json_into,
+};
+pub use i18n_font_fallback_delta_patch_view::{
+    I18N_FONT_FALLBACK_DELTA_PATCH_BATCH_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_BATCH_TOKEN_DOMAIN, I18N_FONT_FALLBACK_DELTA_PATCH_BPS_SCALE,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DEFAULT_PAGE_SIZE,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DEFAULT_WARN_COVERAGE_BPS,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_ITEM_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_ANNOTATIONS, I18N_FONT_FALLBACK_DELTA_PATCH_MAX_CHAIN_LEN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_PAGE_SIZE,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_SIZE_ADJUST_BPS,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_WEIGHT_CLASS,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MIN_SIZE_ADJUST_BPS,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MIN_WEIGHT_CLASS,
+    I18N_FONT_FALLBACK_DELTA_PATCH_STATE_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_TOKEN_DOMAIN, I18N_FONT_FALLBACK_DELTA_PATCH_VIEW_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_VIEW_SCHEMA_VERSION, I18nFontFallbackDeltaAction,
+    I18nFontFallbackDeltaAnnotationView, I18nFontFallbackDeltaBatchInput,
+    I18nFontFallbackDeltaBatchReviewStateView, I18nFontFallbackDeltaBatchView,
+    I18nFontFallbackDeltaCodecError, I18nFontFallbackDeltaCoverageSummary,
+    I18nFontFallbackDeltaDiffLineView, I18nFontFallbackDeltaDisposition,
+    I18nFontFallbackDeltaEntryInput, I18nFontFallbackDeltaError, I18nFontFallbackDeltaFilter,
+    I18nFontFallbackDeltaFontSpec, I18nFontFallbackDeltaIntent, I18nFontFallbackDeltaItemView,
+    I18nFontFallbackDeltaOpKind, I18nFontFallbackDeltaPagination,
+    I18nFontFallbackDeltaPatchSummary, I18nFontFallbackDeltaPatchView,
+    I18nFontFallbackDeltaPatchViewModel, I18nFontFallbackDeltaReviewPhase,
+    I18nFontFallbackDeltaReviewStateView, I18nFontFallbackDeltaReviewVerdict,
+    I18nFontFallbackDeltaRiskFlagView, I18nFontFallbackDeltaRiskKind,
+    I18nFontFallbackDeltaRiskSeverity, I18nFontFallbackDeltaRole,
+    I18nFontFallbackDeltaRollbackPreviewView, I18nFontFallbackDeltaScript,
+    I18nFontFallbackDeltaScriptCoverageView, I18nFontFallbackDeltaSortOrder,
+    I18nFontFallbackDeltaTargetKind, compute_i18n_font_fallback_delta_batch_confirmation_token,
+    compute_i18n_font_fallback_delta_confirmation_token,
+    format_i18n_font_fallback_delta_patch_summary,
+    format_i18n_font_fallback_delta_patch_summary_into,
+    format_i18n_font_fallback_delta_patch_view_json,
+    format_i18n_font_fallback_delta_patch_view_json_into,
+    format_i18n_font_fallback_delta_patch_view_ron,
+    format_i18n_font_fallback_delta_patch_view_ron_into,
+    parse_i18n_font_fallback_delta_patch_view_json_strict,
+    parse_i18n_font_fallback_delta_patch_view_ron_strict,
 };
 pub use i18n_font_fallback_view::{
     FontChainValidationStatus, FontFallbackDispositionTarget, FontFallbackHealthStatus,
