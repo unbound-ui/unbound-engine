@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use unbound_3d_host::{HostDiagnosticsSnapshot, Viewport3DHostController};
+use unbound_3d_host::{HostDiagnosticsSnapshot, PbrExecutionBackend, Viewport3DHostController};
 use unbound_3d_render::cache_store::{PipelineCacheInvalidateReason, PipelineCacheLoadOutcome};
 use unbound_3d_render::render_graph::{PassChannelRemap, PassInspectionTarget};
 use unbound_3d_render::vk_helpers::{
@@ -67,6 +68,16 @@ pub const PERF_METRIC_R7_BACKEND: &str = "3D R7 Backend";
 pub const PERF_METRIC_R7_ASYNC_COMPUTE: &str = "3D Async Compute";
 
 pub const PERF_METRIC_R7_PIPELINE_CACHE: &str = "3D Pipeline Cache";
+
+pub const PERF_METRIC_R8_BACKEND: &str = "3D R8 Backend";
+
+pub const PERF_METRIC_R8_GEOMETRY_PATH: &str = "3D R8 Geometry";
+
+pub const PERF_METRIC_R8_SHADOW_PATH: &str = "3D R8 Shadow";
+
+pub const PERF_METRIC_R8_ASYNC_COMPUTE: &str = "3D R8 Async Compute";
+
+pub const PERF_METRIC_R8_PIPELINE_CACHE: &str = "3D R8 Pipeline Cache";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct R6PipelineFeatureStateSnapshot {
@@ -285,6 +296,20 @@ impl R7ExecutionBackendView {
             _ => None,
         }
     }
+
+    #[must_use]
+    pub const fn from_pbr_execution_backend(backend: PbrExecutionBackend) -> Self {
+        match backend {
+            PbrExecutionBackend::RenderGraphUnified => Self::RenderGraphUnified,
+            PbrExecutionBackend::DirectLegacy => Self::DirectLegacy,
+        }
+    }
+}
+
+impl From<PbrExecutionBackend> for R7ExecutionBackendView {
+    fn from(backend: PbrExecutionBackend) -> Self {
+        Self::from_pbr_execution_backend(backend)
+    }
 }
 
 #[must_use]
@@ -428,6 +453,310 @@ impl R7RenderDiagnosticsSummary {
             pipeline_cache: pipeline_cache_outcome
                 .map(R7PipelineCacheDiagnosticsSummary::from_outcome),
         }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum R8GeometryPathView {
+    #[default]
+    ClassicMainPbr,
+    VisibilityBuffer,
+}
+
+impl R8GeometryPathView {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClassicMainPbr => "ClassicMainPbr",
+            Self::VisibilityBuffer => "VisibilityBuffer",
+        }
+    }
+
+    #[must_use]
+    pub fn from_path_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "ClassicMainPbr" | "classic_main_pbr" => Some(Self::ClassicMainPbr),
+            "VisibilityBuffer" | "visibility_buffer" => Some(Self::VisibilityBuffer),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum R8ShadowPathView {
+    #[default]
+    Csm,
+    Vsm,
+}
+
+impl R8ShadowPathView {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Csm => "Csm",
+            Self::Vsm => "Vsm",
+        }
+    }
+
+    #[must_use]
+    pub fn from_path_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "Csm" | "csm" => Some(Self::Csm),
+            "Vsm" | "vsm" => Some(Self::Vsm),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct R8VisibilityBufferStateSnapshot {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub reverse_z: bool,
+    #[serde(default)]
+    pub enable_frustum_cull: bool,
+    #[serde(default)]
+    pub enable_backface_cull: bool,
+}
+
+impl R8VisibilityBufferStateSnapshot {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            configured: false,
+            width: 0,
+            height: 0,
+            reverse_z: false,
+            enable_frustum_cull: false,
+            enable_backface_cull: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_dimensions(
+        width: u32,
+        height: u32,
+        reverse_z: bool,
+        enable_frustum_cull: bool,
+        enable_backface_cull: bool,
+    ) -> Self {
+        Self {
+            configured: true,
+            width,
+            height,
+            reverse_z,
+            enable_frustum_cull,
+            enable_backface_cull,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct R8VsmStateSnapshot {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub page_size: u32,
+    #[serde(default)]
+    pub page_table_dim: u32,
+    #[serde(default)]
+    pub sun_clipmap_levels: u32,
+    #[serde(default)]
+    pub max_local_lights: u32,
+    #[serde(default)]
+    pub physical_pool_pages_x: u32,
+    #[serde(default)]
+    pub physical_pool_pages_y: u32,
+    #[serde(default)]
+    pub max_dirty_pages_per_frame: u32,
+    #[serde(default)]
+    pub reverse_z: bool,
+}
+
+impl R8VsmStateSnapshot {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            configured: false,
+            page_size: 0,
+            page_table_dim: 0,
+            sun_clipmap_levels: 0,
+            max_local_lights: 0,
+            physical_pool_pages_x: 0,
+            physical_pool_pages_y: 0,
+            max_dirty_pages_per_frame: 0,
+            reverse_z: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn physical_pool_page_count(&self) -> u32 {
+        self.physical_pool_pages_x
+            .saturating_mul(self.physical_pool_pages_y)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R8RetainedStateSnapshot {
+    #[serde(default)]
+    pub geometry_path: R8GeometryPathView,
+    #[serde(default)]
+    pub shadow_path: R8ShadowPathView,
+    #[serde(default)]
+    pub visibility_buffer: Option<R8VisibilityBufferStateSnapshot>,
+    #[serde(default)]
+    pub vsm: Option<R8VsmStateSnapshot>,
+    #[serde(default)]
+    pub r8_revision: u64,
+}
+
+impl R8RetainedStateSnapshot {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            geometry_path: R8GeometryPathView::ClassicMainPbr,
+            shadow_path: R8ShadowPathView::Csm,
+            visibility_buffer: None,
+            vsm: None,
+            r8_revision: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.geometry_path == R8GeometryPathView::ClassicMainPbr
+            && self.shadow_path == R8ShadowPathView::Csm
+            && self.visibility_buffer.is_none()
+            && self.vsm.is_none()
+    }
+
+    #[must_use]
+    pub const fn with_geometry_path(mut self, path: R8GeometryPathView) -> Self {
+        self.geometry_path = path;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_shadow_path(mut self, path: R8ShadowPathView) -> Self {
+        self.shadow_path = path;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_visibility_buffer(
+        mut self,
+        visibility_buffer: Option<R8VisibilityBufferStateSnapshot>,
+    ) -> Self {
+        self.visibility_buffer = visibility_buffer;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_vsm(mut self, vsm: Option<R8VsmStateSnapshot>) -> Self {
+        self.vsm = vsm;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_r8_revision(mut self, revision: u64) -> Self {
+        self.r8_revision = revision;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R8RenderDiagnosticsSummary {
+    #[serde(default)]
+    pub execution_backend: R7ExecutionBackendView,
+    #[serde(default)]
+    pub geometry_path: R8GeometryPathView,
+    #[serde(default)]
+    pub shadow_path: R8ShadowPathView,
+    #[serde(default)]
+    pub retained_state: R8RetainedStateSnapshot,
+    #[serde(default)]
+    pub pipeline_cache_path: Option<String>,
+    #[serde(default)]
+    pub async_compute: Option<R7AsyncComputeDiagnosticsSummary>,
+    #[serde(default)]
+    pub pipeline_cache: Option<R7PipelineCacheDiagnosticsSummary>,
+    #[serde(default)]
+    pub visibility_buffer_pass_executed: bool,
+    #[serde(default)]
+    pub vsm_pass_executed: bool,
+    #[serde(default)]
+    pub active_r8_pass_names: Vec<String>,
+}
+
+impl R8RenderDiagnosticsSummary {
+    #[must_use]
+    pub fn from_parts(
+        diag: &RenderDiagnosticsSnapshot,
+        execution_backend: R7ExecutionBackendView,
+        retained_state: R8RetainedStateSnapshot,
+        pipeline_cache_path: Option<&Path>,
+        async_compute: Option<AsyncComputeDiagnostics>,
+        pipeline_cache_outcome: Option<PipelineCacheLoadOutcome>,
+    ) -> Self {
+        let mut active_r8_pass_names = Vec::new();
+        let mut visibility_buffer_pass_executed = false;
+        let mut vsm_pass_executed = false;
+
+        for pass in &diag.passes {
+            if pass.status != RenderPassStatus::Executed {
+                continue;
+            }
+            let lower = pass.name.to_ascii_lowercase();
+            let mut matched = false;
+            if lower.contains("visibility_buffer")
+                || lower.contains("visbuf")
+                || lower.contains("cluster_cull")
+            {
+                visibility_buffer_pass_executed = true;
+                matched = true;
+            }
+            if lower.contains("vsm") || lower.contains("virtual_shadow") {
+                vsm_pass_executed = true;
+                matched = true;
+            }
+            if matched {
+                active_r8_pass_names.push(pass.name.clone());
+            }
+        }
+
+        Self {
+            execution_backend,
+            geometry_path: retained_state.geometry_path,
+            shadow_path: retained_state.shadow_path,
+            retained_state,
+            pipeline_cache_path: pipeline_cache_path
+                .map(|path| path.to_string_lossy().into_owned()),
+            async_compute: async_compute
+                .as_ref()
+                .map(R7AsyncComputeDiagnosticsSummary::from_diagnostics),
+            pipeline_cache: pipeline_cache_outcome
+                .map(R7PipelineCacheDiagnosticsSummary::from_outcome),
+            visibility_buffer_pass_executed,
+            vsm_pass_executed,
+            active_r8_pass_names,
+        }
+    }
+
+    #[must_use]
+    pub fn active_r8_stage_labels(&self) -> Vec<&'static str> {
+        let mut stages = Vec::new();
+        if self.visibility_buffer_pass_executed {
+            stages.push("VisibilityBuffer");
+        }
+        if self.vsm_pass_executed {
+            stages.push("VSM");
+        }
+        stages
     }
 }
 
@@ -607,6 +936,8 @@ pub struct DebugOverlaySummary {
     pub r6_diagnostics: R6PipelineDiagnosticsSummary,
     #[serde(default)]
     pub r7_diagnostics: R7RenderDiagnosticsSummary,
+    #[serde(default)]
+    pub r8_diagnostics: R8RenderDiagnosticsSummary,
 }
 
 #[derive(Debug, Clone)]
@@ -627,6 +958,8 @@ pub struct DebugOverlayState {
     r7_execution_backend: R7ExecutionBackendView,
     r7_async_compute: Option<AsyncComputeDiagnostics>,
     r7_pipeline_cache_outcome: Option<PipelineCacheLoadOutcome>,
+    r8_retained_state: R8RetainedStateSnapshot,
+    r8_pipeline_cache_path: Option<PathBuf>,
 }
 
 impl Default for DebugOverlayState {
@@ -655,6 +988,8 @@ impl DebugOverlayState {
             r7_execution_backend: R7ExecutionBackendView::default(),
             r7_async_compute: None,
             r7_pipeline_cache_outcome: None,
+            r8_retained_state: R8RetainedStateSnapshot::default(),
+            r8_pipeline_cache_path: None,
         }
     }
 
@@ -760,6 +1095,7 @@ impl DebugOverlayState {
         self.host_diagnostics = Some(host.diagnostics());
         self.r5_feature_state.viewport_routing.viewport_role = host.viewport_role();
         self.r5_feature_state.viewport_routing.scene_domain_id = host.scene_domain_id();
+        self.sync_r8_diagnostics_from_host(host);
     }
 
     pub fn apply_viewport_debug_action(
@@ -1112,6 +1448,193 @@ impl DebugOverlayState {
 
         vec![backend_metric, async_compute_metric, pipeline_cache_metric]
     }
+    pub fn set_r8_execution_backend(&mut self, backend: PbrExecutionBackend) {
+        self.r7_execution_backend = R7ExecutionBackendView::from_pbr_execution_backend(backend);
+    }
+
+    pub fn set_r8_geometry_path(&mut self, path: R8GeometryPathView) {
+        self.r8_retained_state.geometry_path = path;
+    }
+
+    #[must_use]
+    pub const fn r8_geometry_path(&self) -> R8GeometryPathView {
+        self.r8_retained_state.geometry_path
+    }
+
+    pub fn set_r8_shadow_path(&mut self, path: R8ShadowPathView) {
+        self.r8_retained_state.shadow_path = path;
+    }
+
+    #[must_use]
+    pub const fn r8_shadow_path(&self) -> R8ShadowPathView {
+        self.r8_retained_state.shadow_path
+    }
+
+    pub fn set_r8_retained_state(&mut self, state: R8RetainedStateSnapshot) {
+        self.r8_retained_state = state;
+    }
+
+    #[must_use]
+    pub const fn r8_retained_state(&self) -> &R8RetainedStateSnapshot {
+        &self.r8_retained_state
+    }
+
+    pub fn set_r8_pipeline_cache_path(&mut self, path: Option<PathBuf>) {
+        self.r8_pipeline_cache_path = path;
+    }
+
+    #[must_use]
+    pub fn r8_pipeline_cache_path(&self) -> Option<&Path> {
+        self.r8_pipeline_cache_path.as_deref()
+    }
+
+    pub fn update_r8_diagnostics(
+        &mut self,
+        execution_backend: R7ExecutionBackendView,
+        retained_state: R8RetainedStateSnapshot,
+        pipeline_cache_path: Option<PathBuf>,
+        async_compute: Option<AsyncComputeDiagnostics>,
+        pipeline_cache_outcome: Option<PipelineCacheLoadOutcome>,
+    ) {
+        self.r7_execution_backend = execution_backend;
+        self.r8_retained_state = retained_state;
+        self.r8_pipeline_cache_path = pipeline_cache_path;
+        self.r7_async_compute = async_compute;
+        self.r7_pipeline_cache_outcome = pipeline_cache_outcome;
+    }
+
+    pub fn sync_r8_diagnostics_from_host(&mut self, host: &Viewport3DHostController) {
+        self.r7_execution_backend =
+            R7ExecutionBackendView::from_pbr_execution_backend(host.pbr_execution_backend());
+        self.r8_pipeline_cache_path = host.pipeline_cache_path();
+        self.r7_async_compute = host.async_compute_diagnostics();
+        self.r7_pipeline_cache_outcome = host.pipeline_cache_load_outcome();
+    }
+
+    #[must_use]
+    pub fn r8_diagnostics_summary(&self) -> R8RenderDiagnosticsSummary {
+        R8RenderDiagnosticsSummary::from_parts(
+            &self.diagnostics,
+            self.r7_execution_backend,
+            self.r8_retained_state.clone(),
+            self.r8_pipeline_cache_path.as_deref(),
+            self.r7_async_compute,
+            self.r7_pipeline_cache_outcome,
+        )
+    }
+
+    #[must_use]
+    pub fn r8_performance_custom_metrics(&self) -> Vec<CustomMetric> {
+        let r8 = self.r8_diagnostics_summary();
+        let backend_metric =
+            CustomMetric::new(PERF_METRIC_R8_BACKEND, r8.execution_backend.label())
+                .with_detail(format!(
+                    "{} exec / {} culled | r8_rev:{}",
+                    self.diagnostics.executed_pass_count,
+                    self.diagnostics.culled_pass_count,
+                    r8.retained_state.r8_revision
+                ))
+                .with_group(PERF_METRIC_GROUP_3D);
+
+        let geometry_detail = if let Some(vb) = r8.retained_state.visibility_buffer {
+            format!(
+                "visbuf:{}x{} | rev_z:{} | frustum:{} | backface:{} | pass:{}",
+                vb.width,
+                vb.height,
+                on_off_label(vb.reverse_z),
+                on_off_label(vb.enable_frustum_cull),
+                on_off_label(vb.enable_backface_cull),
+                on_off_label(r8.visibility_buffer_pass_executed)
+            )
+        } else {
+            format!(
+                "visbuf:Off | pass:{}",
+                on_off_label(r8.visibility_buffer_pass_executed)
+            )
+        };
+        let geometry_metric =
+            CustomMetric::new(PERF_METRIC_R8_GEOMETRY_PATH, r8.geometry_path.label())
+                .with_detail(geometry_detail)
+                .with_group(PERF_METRIC_GROUP_3D);
+
+        let shadow_detail = if let Some(vsm) = r8.retained_state.vsm {
+            format!(
+                "vsm:{}px {}x{} | clips:{} | pool:{} | dirty:{} | pass:{}",
+                vsm.page_size,
+                vsm.page_table_dim,
+                vsm.page_table_dim,
+                vsm.sun_clipmap_levels,
+                vsm.physical_pool_page_count(),
+                vsm.max_dirty_pages_per_frame,
+                on_off_label(r8.vsm_pass_executed)
+            )
+        } else {
+            format!("vsm:Off | pass:{}", on_off_label(r8.vsm_pass_executed))
+        };
+        let shadow_metric = CustomMetric::new(PERF_METRIC_R8_SHADOW_PATH, r8.shadow_path.label())
+            .with_detail(shadow_detail)
+            .with_group(PERF_METRIC_GROUP_3D);
+
+        let async_compute_metric = if let Some(ac) = &r8.async_compute {
+            let detail = if let Some(reason) = &ac.fallback_reason {
+                format!(
+                    "active:{} | reason:{} | qf:{} | qfot:{}",
+                    on_off_label(ac.async_compute_active),
+                    reason,
+                    ac.active_compute_queue_family,
+                    on_off_label(ac.requires_qfot)
+                )
+            } else {
+                format!(
+                    "active:{} | qf:{} | qfot:{}",
+                    on_off_label(ac.async_compute_active),
+                    ac.active_compute_queue_family,
+                    on_off_label(ac.requires_qfot)
+                )
+            };
+            CustomMetric::new(PERF_METRIC_R8_ASYNC_COMPUTE, ac.active_mode.clone())
+                .with_detail(detail)
+                .with_group(PERF_METRIC_GROUP_3D)
+        } else {
+            CustomMetric::new(PERF_METRIC_R8_ASYNC_COMPUTE, "Unavailable")
+                .with_detail("unreported")
+                .with_group(PERF_METRIC_GROUP_3D)
+        };
+
+        let pipeline_cache_metric = if let Some(cache) = &r8.pipeline_cache {
+            let outcome_detail = match (&cache.invalidate_reason, &cache.invalidate_detail) {
+                (Some(reason), Some(desc)) => format!("{reason} | {desc}"),
+                (Some(reason), None) => reason.clone(),
+                (None, _) => "persisted cache hit".to_owned(),
+            };
+            let detail = if let Some(path) = &r8.pipeline_cache_path {
+                format!("{outcome_detail} | path:{path}")
+            } else {
+                outcome_detail
+            };
+            CustomMetric::new(PERF_METRIC_R8_PIPELINE_CACHE, cache.status.clone())
+                .with_detail(detail)
+                .with_group(PERF_METRIC_GROUP_3D)
+        } else {
+            let detail = if let Some(path) = &r8.pipeline_cache_path {
+                format!("unreported | path:{path}")
+            } else {
+                "unreported".to_owned()
+            };
+            CustomMetric::new(PERF_METRIC_R8_PIPELINE_CACHE, "Unavailable")
+                .with_detail(detail)
+                .with_group(PERF_METRIC_GROUP_3D)
+        };
+
+        vec![
+            backend_metric,
+            geometry_metric,
+            shadow_metric,
+            async_compute_metric,
+            pipeline_cache_metric,
+        ]
+    }
+
 
     pub fn sync_viewport_r5_routing(
         &mut self,
@@ -1400,6 +1923,7 @@ impl DebugOverlayState {
             r5_diagnostics: self.r5_diagnostics_summary(),
             r6_diagnostics: self.r6_diagnostics_summary(),
             r7_diagnostics: self.r7_diagnostics_summary(),
+            r8_diagnostics: self.r8_diagnostics_summary(),
         }
     }
 
@@ -1419,6 +1943,8 @@ impl DebugOverlayState {
         self.r7_execution_backend = R7ExecutionBackendView::default();
         self.r7_async_compute = None;
         self.r7_pipeline_cache_outcome = None;
+        self.r8_retained_state = R8RetainedStateSnapshot::default();
+        self.r8_pipeline_cache_path = None;
     }
 }
 
@@ -1885,5 +2411,371 @@ mod tests {
         assert_eq!(reset_metrics[0].value, "RenderGraphUnified");
         assert_eq!(reset_metrics[1].value, "Unavailable");
         assert_eq!(reset_metrics[2].value, "Unavailable");
+    }
+    #[test]
+    fn r8_diagnostics_default_state_metrics_and_backward_compat_deserialization() {
+        use super::{
+            DebugOverlaySummary, PERF_METRIC_R8_ASYNC_COMPUTE, PERF_METRIC_R8_BACKEND,
+            PERF_METRIC_R8_GEOMETRY_PATH, PERF_METRIC_R8_PIPELINE_CACHE,
+            PERF_METRIC_R8_SHADOW_PATH, R7ExecutionBackendView, R8GeometryPathView,
+            R8RenderDiagnosticsSummary, R8RetainedStateSnapshot, R8ShadowPathView,
+        };
+
+        let overlay = DebugOverlayState::new();
+        assert_eq!(
+            overlay.r7_execution_backend(),
+            R7ExecutionBackendView::RenderGraphUnified
+        );
+        assert_eq!(overlay.r8_geometry_path(), R8GeometryPathView::ClassicMainPbr);
+        assert_eq!(overlay.r8_shadow_path(), R8ShadowPathView::Csm);
+        assert!(overlay.r8_retained_state().is_empty());
+        assert_eq!(overlay.r8_retained_state().r8_revision, 0);
+        assert!(overlay.r8_pipeline_cache_path().is_none());
+
+        let summary = overlay.r8_diagnostics_summary();
+        assert_eq!(summary, R8RenderDiagnosticsSummary::default());
+        assert_eq!(
+            summary.execution_backend,
+            R7ExecutionBackendView::RenderGraphUnified
+        );
+        assert_eq!(summary.geometry_path, R8GeometryPathView::ClassicMainPbr);
+        assert_eq!(summary.shadow_path, R8ShadowPathView::Csm);
+        assert_eq!(summary.retained_state, R8RetainedStateSnapshot::default());
+        assert!(summary.pipeline_cache_path.is_none());
+        assert!(summary.async_compute.is_none());
+        assert!(summary.pipeline_cache.is_none());
+        assert!(!summary.visibility_buffer_pass_executed);
+        assert!(!summary.vsm_pass_executed);
+        assert!(summary.active_r8_pass_names.is_empty());
+        assert!(summary.active_r8_stage_labels().is_empty());
+
+        let metrics = overlay.r8_performance_custom_metrics();
+        assert_eq!(metrics.len(), 5);
+        assert!(
+            metrics
+                .iter()
+                .all(|m| m.group.as_deref() == Some(PERF_METRIC_GROUP_3D))
+        );
+        assert_eq!(metrics[0].label, PERF_METRIC_R8_BACKEND);
+        assert_eq!(metrics[0].value, "RenderGraphUnified");
+        assert_eq!(
+            metrics[0].detail.as_deref(),
+            Some("0 exec / 0 culled | r8_rev:0")
+        );
+        assert_eq!(metrics[1].label, PERF_METRIC_R8_GEOMETRY_PATH);
+        assert_eq!(metrics[1].value, "ClassicMainPbr");
+        assert_eq!(metrics[1].detail.as_deref(), Some("visbuf:Off | pass:Off"));
+        assert_eq!(metrics[2].label, PERF_METRIC_R8_SHADOW_PATH);
+        assert_eq!(metrics[2].value, "Csm");
+        assert_eq!(metrics[2].detail.as_deref(), Some("vsm:Off | pass:Off"));
+        assert_eq!(metrics[3].label, PERF_METRIC_R8_ASYNC_COMPUTE);
+        assert_eq!(metrics[3].value, "Unavailable");
+        assert_eq!(metrics[3].detail.as_deref(), Some("unreported"));
+        assert_eq!(metrics[4].label, PERF_METRIC_R8_PIPELINE_CACHE);
+        assert_eq!(metrics[4].value, "Unavailable");
+        assert_eq!(metrics[4].detail.as_deref(), Some("unreported"));
+
+        assert_eq!(overlay.performance_custom_metrics().len(), 6);
+
+        let full_summary = overlay.summary();
+        let mut legacy_json: serde_json::Value =
+            serde_json::to_value(&full_summary).expect("serialize overlay summary to json value");
+        let _ = legacy_json
+            .as_object_mut()
+            .expect("summary json object")
+            .remove("r8_diagnostics");
+        let decoded: DebugOverlaySummary = serde_json::from_value(legacy_json)
+            .expect("deserialize legacy overlay summary without r8_diagnostics");
+        assert_eq!(
+            decoded.r8_diagnostics,
+            R8RenderDiagnosticsSummary::default()
+        );
+    }
+
+    #[test]
+    fn r8_diagnostics_readonly_formatting_host_sync_determinism_and_pie_reset() {
+        use std::path::{Path, PathBuf};
+
+        use unbound_3d_host::{PbrExecutionBackend, Viewport3DHostController};
+        use unbound_3d_render::cache_store::{
+            PipelineCacheInvalidateReason, PipelineCacheLoadOutcome,
+        };
+        use unbound_3d_render::vk_helpers::{
+            AsyncComputeCapabilities, AsyncComputeDiagnostics, AsyncComputeFallbackReason,
+            AsyncComputeMode,
+        };
+        use unbound_ui::widgets::ViewportId;
+
+        use super::{
+            DebugOverlaySummary, PERF_METRIC_R8_ASYNC_COMPUTE, PERF_METRIC_R8_BACKEND,
+            PERF_METRIC_R8_GEOMETRY_PATH, PERF_METRIC_R8_PIPELINE_CACHE,
+            PERF_METRIC_R8_SHADOW_PATH, R7ExecutionBackendView, R8GeometryPathView,
+            R8RenderDiagnosticsSummary, R8RetainedStateSnapshot, R8ShadowPathView,
+            R8VisibilityBufferStateSnapshot, R8VsmStateSnapshot,
+        };
+
+        assert_eq!(
+            R7ExecutionBackendView::from(PbrExecutionBackend::RenderGraphUnified),
+            R7ExecutionBackendView::RenderGraphUnified
+        );
+        assert_eq!(
+            R7ExecutionBackendView::from(PbrExecutionBackend::DirectLegacy),
+            R7ExecutionBackendView::DirectLegacy
+        );
+        assert_eq!(
+            R8GeometryPathView::from_path_name("ClassicMainPbr"),
+            Some(R8GeometryPathView::ClassicMainPbr)
+        );
+        assert_eq!(
+            R8GeometryPathView::from_path_name("visibility_buffer"),
+            Some(R8GeometryPathView::VisibilityBuffer)
+        );
+        assert_eq!(R8GeometryPathView::from_path_name("unknown"), None);
+        assert_eq!(
+            R8ShadowPathView::from_path_name("Csm"),
+            Some(R8ShadowPathView::Csm)
+        );
+        assert_eq!(
+            R8ShadowPathView::from_path_name("vsm"),
+            Some(R8ShadowPathView::Vsm)
+        );
+        assert_eq!(R8ShadowPathView::from_path_name("unknown"), None);
+
+        let host = Viewport3DHostController::new(ViewportId::new(8801));
+        host.set_pbr_execution_backend(PbrExecutionBackend::DirectLegacy);
+        host.set_pipeline_cache_path(Some(PathBuf::from("cache/r8_pipeline.bin")));
+
+        let mut overlay = DebugOverlayState::new();
+        overlay.sync_viewport_debug_panel(&host);
+        assert_eq!(
+            overlay.r7_execution_backend(),
+            R7ExecutionBackendView::DirectLegacy
+        );
+        assert_eq!(
+            overlay.r8_pipeline_cache_path(),
+            Some(Path::new("cache/r8_pipeline.bin"))
+        );
+        let synced_metrics = overlay.r8_performance_custom_metrics();
+        assert_eq!(synced_metrics[0].value, "DirectLegacy");
+        assert_eq!(
+            synced_metrics[4].detail.as_deref(),
+            Some("unreported | path:cache/r8_pipeline.bin")
+        );
+
+        let vb_state =
+            R8VisibilityBufferStateSnapshot::from_dimensions(1920, 1080, true, true, false);
+        let vsm_state = R8VsmStateSnapshot {
+            configured: true,
+            page_size: 128,
+            page_table_dim: 32,
+            sun_clipmap_levels: 4,
+            max_local_lights: 64,
+            physical_pool_pages_x: 16,
+            physical_pool_pages_y: 8,
+            max_dirty_pages_per_frame: 24,
+            reverse_z: true,
+        };
+        assert_eq!(vsm_state.physical_pool_page_count(), 128);
+
+        let retained = R8RetainedStateSnapshot::new()
+            .with_geometry_path(R8GeometryPathView::VisibilityBuffer)
+            .with_shadow_path(R8ShadowPathView::Vsm)
+            .with_visibility_buffer(Some(vb_state))
+            .with_vsm(Some(vsm_state))
+            .with_r8_revision(7);
+        assert!(!retained.is_empty());
+
+        let diag = RenderDiagnosticsSnapshot {
+            passes: vec![
+                RenderPassDiagnostics {
+                    name: "r8_cluster_cull".to_owned(),
+                    execution_order: Some(0),
+                    status: RenderPassStatus::Executed,
+                    reads: Vec::new(),
+                    writes: vec!["visible_clusters".to_owned()],
+                    draw_calls: 0,
+                    triangles: 0,
+                    cpu_record_time_us: 35,
+                },
+                RenderPassDiagnostics {
+                    name: "r8_visibility_buffer".to_owned(),
+                    execution_order: Some(1),
+                    status: RenderPassStatus::Executed,
+                    reads: vec!["visible_clusters".to_owned()],
+                    writes: vec!["visbuf_id".to_owned()],
+                    draw_calls: 18,
+                    triangles: 92_000,
+                    cpu_record_time_us: 110,
+                },
+                RenderPassDiagnostics {
+                    name: "r8_vsm_page_table".to_owned(),
+                    execution_order: Some(2),
+                    status: RenderPassStatus::Executed,
+                    reads: Vec::new(),
+                    writes: vec!["vsm_physical_pool".to_owned()],
+                    draw_calls: 6,
+                    triangles: 24_000,
+                    cpu_record_time_us: 64,
+                },
+                RenderPassDiagnostics {
+                    name: "vsm_debug_overlay".to_owned(),
+                    execution_order: None,
+                    status: RenderPassStatus::Culled,
+                    reads: Vec::new(),
+                    writes: Vec::new(),
+                    draw_calls: 0,
+                    triangles: 0,
+                    cpu_record_time_us: 0,
+                },
+            ],
+            executed_pass_count: 3,
+            culled_pass_count: 1,
+            draw_calls: 24,
+            triangles: 116_000,
+            ..RenderDiagnosticsSnapshot::default()
+        };
+        overlay.update_frame(
+            1.0 / 60.0,
+            FrameReport {
+                fixed_steps: 1,
+                tick: 9,
+                frame_count: 12,
+                alpha: 0.5,
+            },
+            diag,
+        );
+
+        let fallback_async = AsyncComputeDiagnostics {
+            requested_enabled: true,
+            active_mode: AsyncComputeMode::SingleQueueFallback,
+            async_compute_active: false,
+            fallback_reason: Some(AsyncComputeFallbackReason::NoDedicatedComputeFamily),
+            capabilities: AsyncComputeCapabilities {
+                is_cpu_device: false,
+                graphics_queue_family: 0,
+                compute_queue_family: None,
+                dedicated_compute_family: false,
+                compute_queue_count: 0,
+                timeline_semaphore_feature: true,
+                synchronization2_feature: true,
+            },
+            active_compute_queue_family: 0,
+            requires_qfot: false,
+        };
+        let rebuilt_cache =
+            PipelineCacheLoadOutcome::Rebuilt(PipelineCacheInvalidateReason::CrcMismatch {
+                expected: 0xDEAD_BEEF,
+                actual: 0xCAFE_BABE,
+            });
+
+        overlay.update_r8_diagnostics(
+            R7ExecutionBackendView::RenderGraphUnified,
+            retained.clone(),
+            Some(PathBuf::from("cache/r8_pipeline.bin")),
+            Some(fallback_async),
+            Some(rebuilt_cache),
+        );
+        assert_eq!(
+            overlay.r8_geometry_path(),
+            R8GeometryPathView::VisibilityBuffer
+        );
+        assert_eq!(overlay.r8_shadow_path(), R8ShadowPathView::Vsm);
+        assert_eq!(overlay.r8_retained_state(), &retained);
+
+        let r8_summary = overlay.r8_diagnostics_summary();
+        assert!(r8_summary.visibility_buffer_pass_executed);
+        assert!(r8_summary.vsm_pass_executed);
+        assert_eq!(
+            r8_summary.active_r8_stage_labels(),
+            vec!["VisibilityBuffer", "VSM"]
+        );
+        assert_eq!(
+            r8_summary.active_r8_pass_names,
+            vec![
+                "r8_cluster_cull".to_owned(),
+                "r8_visibility_buffer".to_owned(),
+                "r8_vsm_page_table".to_owned()
+            ]
+        );
+        assert_eq!(
+            r8_summary.pipeline_cache_path.as_deref(),
+            Some("cache/r8_pipeline.bin")
+        );
+
+        let metrics_a = overlay.r8_performance_custom_metrics();
+        let metrics_b = overlay.r8_performance_custom_metrics();
+        assert_eq!(metrics_a, metrics_b);
+        assert_eq!(metrics_a[0].label, PERF_METRIC_R8_BACKEND);
+        assert_eq!(metrics_a[0].value, "RenderGraphUnified");
+        assert_eq!(
+            metrics_a[0].detail.as_deref(),
+            Some("3 exec / 1 culled | r8_rev:7")
+        );
+        assert_eq!(metrics_a[1].label, PERF_METRIC_R8_GEOMETRY_PATH);
+        assert_eq!(metrics_a[1].value, "VisibilityBuffer");
+        assert_eq!(
+            metrics_a[1].detail.as_deref(),
+            Some("visbuf:1920x1080 | rev_z:On | frustum:On | backface:Off | pass:On")
+        );
+        assert_eq!(metrics_a[2].label, PERF_METRIC_R8_SHADOW_PATH);
+        assert_eq!(metrics_a[2].value, "Vsm");
+        assert_eq!(
+            metrics_a[2].detail.as_deref(),
+            Some("vsm:128px 32x32 | clips:4 | pool:128 | dirty:24 | pass:On")
+        );
+        assert_eq!(metrics_a[3].label, PERF_METRIC_R8_ASYNC_COMPUTE);
+        assert_eq!(metrics_a[3].value, "SingleQueueFallback");
+        assert_eq!(
+            metrics_a[3].detail.as_deref(),
+            Some("active:Off | reason:NoDedicatedComputeFamily | qf:0 | qfot:Off")
+        );
+        assert_eq!(metrics_a[4].label, PERF_METRIC_R8_PIPELINE_CACHE);
+        assert_eq!(metrics_a[4].value, "Rebuilt");
+        let cache_detail = metrics_a[4].detail.as_deref().expect("r8 cache detail");
+        assert!(cache_detail.starts_with("CrcMismatch | "));
+        assert!(cache_detail.contains("path:cache/r8_pipeline.bin"));
+
+        let summary = overlay.summary();
+        let json_a = serde_json::to_string(&summary).expect("serialize summary a");
+        let json_b = serde_json::to_string(&overlay.summary()).expect("serialize summary b");
+        assert_eq!(json_a, json_b);
+        let decoded: DebugOverlaySummary =
+            serde_json::from_str(&json_a).expect("deserialize summary with r8");
+        assert_eq!(decoded.r8_diagnostics, summary.r8_diagnostics);
+
+        overlay.set_r8_execution_backend(PbrExecutionBackend::DirectLegacy);
+        overlay.set_r8_geometry_path(R8GeometryPathView::ClassicMainPbr);
+        overlay.set_r8_shadow_path(R8ShadowPathView::Csm);
+        overlay.set_r8_pipeline_cache_path(None);
+        overlay.set_r7_pipeline_cache_outcome(Some(PipelineCacheLoadOutcome::Loaded));
+        let updated_metrics = overlay.r8_performance_custom_metrics();
+        assert_eq!(updated_metrics[0].value, "DirectLegacy");
+        assert_eq!(updated_metrics[1].value, "ClassicMainPbr");
+        assert_eq!(updated_metrics[2].value, "Csm");
+        assert_eq!(updated_metrics[4].value, "Loaded");
+        assert_eq!(
+            updated_metrics[4].detail.as_deref(),
+            Some("persisted cache hit")
+        );
+
+        overlay.reset();
+        assert_eq!(
+            overlay.r7_execution_backend(),
+            R7ExecutionBackendView::RenderGraphUnified
+        );
+        assert_eq!(overlay.r8_geometry_path(), R8GeometryPathView::ClassicMainPbr);
+        assert_eq!(overlay.r8_shadow_path(), R8ShadowPathView::Csm);
+        assert!(overlay.r8_retained_state().is_empty());
+        assert!(overlay.r8_pipeline_cache_path().is_none());
+        assert_eq!(
+            overlay.r8_diagnostics_summary(),
+            R8RenderDiagnosticsSummary::default()
+        );
+        let reset_metrics = overlay.r8_performance_custom_metrics();
+        assert_eq!(reset_metrics[0].value, "RenderGraphUnified");
+        assert_eq!(reset_metrics[1].value, "ClassicMainPbr");
+        assert_eq!(reset_metrics[2].value, "Csm");
+        assert_eq!(reset_metrics[3].value, "Unavailable");
+        assert_eq!(reset_metrics[4].value, "Unavailable");
     }
 }
