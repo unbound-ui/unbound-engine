@@ -6,6 +6,7 @@ pub mod event_blueprint;
 pub mod game_host;
 pub mod i18n_bridge;
 pub mod i18n_hot_reload_bridge;
+pub mod i18n_variant_runtime_bridge;
 pub mod mod_bridge;
 pub mod mod_hot_reload;
 pub mod mod_profile_runtime_bridge;
@@ -138,6 +139,19 @@ pub use i18n_hot_reload_bridge::{
     I18nHotReloadPolicy, I18nHotReloadRollbackReason, I18nHotReloadTxOutcome,
     I18nHotReloadTxRequest, I18nHotReloadTxStatus, I18nLocaleSwitchOutcome,
     I18nOverrideConflictPolicy,
+};
+pub use i18n_variant_runtime_bridge::{
+    DEFAULT_MAX_VARIANT_DIAGNOSTICS_LEN, DEFAULT_MAX_VARIANT_HISTORY_LEN,
+    I18N_VARIANT_BRIDGE_PARTICIPANT_NAME, I18N_VARIANT_BRIDGE_REPORT_DIGEST_DOMAIN,
+    I18N_VARIANT_BRIDGE_RESOLUTION_DIGEST_DOMAIN, I18N_VARIANT_BRIDGE_SCHEMA_VERSION,
+    I18N_VARIANT_BRIDGE_SNAPSHOT_DIGEST_DOMAIN, I18N_VARIANT_BRIDGE_STATE_DIGEST_DOMAIN,
+    I18nVariantAssetDiff, I18nVariantAssetDiffStatus, I18nVariantCatalogPatch,
+    I18nVariantChangeKind, I18nVariantChangeReport, I18nVariantDiagnosticEntry,
+    I18nVariantDiagnosticKind, I18nVariantDiagnosticSeverity, I18nVariantHistoryEntry,
+    I18nVariantResolutionOutcome, I18nVariantRuntimeBridge, I18nVariantRuntimeBridgeError,
+    I18nVariantRuntimeOverride, I18nVariantRuntimePolicy, I18nVariantRuntimeSnapshot,
+    I18nVariantRuntimeStats, VariantConstraintProfile, VariantConstraintRule,
+    VariantPlatformProfile, VariantQualityTier,
 };
 pub use mod_bridge::{
     CrossSubsystemModReport, EngineCoreModMismatch, EngineModDescriptor, EngineModFingerprintPair,
@@ -294,6 +308,19 @@ pub mod prelude {
         I18nHotReloadPolicy, I18nHotReloadRollbackReason, I18nHotReloadTxOutcome,
         I18nHotReloadTxRequest, I18nHotReloadTxStatus, I18nLocaleSwitchOutcome,
         I18nOverrideConflictPolicy,
+    };
+    pub use crate::i18n_variant_runtime_bridge::{
+        DEFAULT_MAX_VARIANT_DIAGNOSTICS_LEN, DEFAULT_MAX_VARIANT_HISTORY_LEN,
+        I18N_VARIANT_BRIDGE_PARTICIPANT_NAME, I18N_VARIANT_BRIDGE_REPORT_DIGEST_DOMAIN,
+        I18N_VARIANT_BRIDGE_RESOLUTION_DIGEST_DOMAIN, I18N_VARIANT_BRIDGE_SCHEMA_VERSION,
+        I18N_VARIANT_BRIDGE_SNAPSHOT_DIGEST_DOMAIN, I18N_VARIANT_BRIDGE_STATE_DIGEST_DOMAIN,
+        I18nVariantAssetDiff, I18nVariantAssetDiffStatus, I18nVariantCatalogPatch,
+        I18nVariantChangeKind, I18nVariantChangeReport, I18nVariantDiagnosticEntry,
+        I18nVariantDiagnosticKind, I18nVariantDiagnosticSeverity, I18nVariantHistoryEntry,
+        I18nVariantResolutionOutcome, I18nVariantRuntimeBridge, I18nVariantRuntimeBridgeError,
+        I18nVariantRuntimeOverride, I18nVariantRuntimePolicy, I18nVariantRuntimeSnapshot,
+        I18nVariantRuntimeStats, VariantConstraintProfile, VariantConstraintRule,
+        VariantPlatformProfile, VariantQualityTier,
     };
     pub use crate::mod_bridge::{
         CrossSubsystemModReport, EngineCoreModMismatch, EngineModDescriptor,

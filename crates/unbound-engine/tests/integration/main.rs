@@ -10,6 +10,7 @@ mod e5_mod_profile_bridge;
 mod e5_mod_sandbox_runtime_bridge;
 mod e5_narrative_runtime_bridge;
 mod i18n_runtime_bridge;
+mod i18n_variant_runtime_bridge;
 mod mod_hot_reload_tx;
 mod mod_runtime_bridge;
 mod mod_stack_cross_subsystem;
