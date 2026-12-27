@@ -326,7 +326,9 @@ fn override_conflict_and_missing_keys_return_expected_exit_codes() {
     let conflict_obj = parsed_conflict.as_object().expect("JSON root");
     assert_eq!(conflict_obj["conflict_count"].as_u64().unwrap(), 1);
     assert_eq!(
-        conflict_obj["same_priority_conflict_count"].as_u64().unwrap(),
+        conflict_obj["same_priority_conflict_count"]
+            .as_u64()
+            .unwrap(),
         1
     );
 

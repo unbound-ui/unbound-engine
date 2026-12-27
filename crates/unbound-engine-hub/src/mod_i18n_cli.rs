@@ -287,9 +287,8 @@ impl ModI18nAuditCliReport {
 
         let fallback_chains_obj =
             JsonValue::object(self.snapshot.fallback_chains.iter().map(|(locale, chain)| {
-                let chain_arr = JsonValue::Array(
-                    chain.iter().map(|tag| JsonValue::string(tag)).collect(),
-                );
+                let chain_arr =
+                    JsonValue::Array(chain.iter().map(|tag| JsonValue::string(tag)).collect());
                 (locale.clone(), chain_arr)
             }));
 
@@ -498,13 +497,11 @@ pub(crate) fn run_mod_i18n_audit(args: &[String]) -> Result<String, HubError> {
             idx += 1;
         } else if arg == "--format" {
             let value = require_flag_value(args, idx, "--format")?;
-            let parsed =
-                ModI18nOutputFormat::parse(value).map_err(HubError::InvalidArguments)?;
+            let parsed = ModI18nOutputFormat::parse(value).map_err(HubError::InvalidArguments)?;
             set_output_format(&mut format, parsed)?;
             idx += 2;
         } else if let Some(value) = arg.strip_prefix("--format=") {
-            let parsed =
-                ModI18nOutputFormat::parse(value).map_err(HubError::InvalidArguments)?;
+            let parsed = ModI18nOutputFormat::parse(value).map_err(HubError::InvalidArguments)?;
             set_output_format(&mut format, parsed)?;
             idx += 1;
         } else if arg == "--json" {
@@ -824,7 +821,10 @@ fn parse_csv_entries(
                 format,
                 EXIT_MOD_I18N_FAILED,
                 "MOD_I18N_CSV_PARSE_FAILED",
-                &format!("CSV `{display}` row {} must have at least 2 columns", idx + 1),
+                &format!(
+                    "CSV `{display}` row {} must have at least 2 columns",
+                    idx + 1
+                ),
                 false,
             ));
         }
@@ -1346,9 +1346,7 @@ fn parse_priority_flag(raw: &str) -> Result<(ModId, i32), HubError> {
         )));
     };
     let mod_id = ModId::parse(raw_id.trim()).map_err(|err| {
-        HubError::InvalidArguments(format!(
-            "invalid mod id `{raw_id}` in `--priority`: {err}"
-        ))
+        HubError::InvalidArguments(format!("invalid mod id `{raw_id}` in `--priority`: {err}"))
     })?;
     let priority = raw_priority.trim().parse::<i32>().map_err(|_| {
         HubError::InvalidArguments(format!(
