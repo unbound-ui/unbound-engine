@@ -515,6 +515,51 @@ impl HudFastPath {
         id
     }
 
+    pub fn spawn_floating_text_str(
+        &mut self,
+        text: &str,
+        origin: Vec2,
+        velocity: Vec2,
+        lifetime_secs: f32,
+        clock: HudAnimClockKind,
+    ) -> u64 {
+        let id = self.next_floating_id;
+        self.next_floating_id = self.next_floating_id.saturating_add(1);
+        let safe_lifetime = if lifetime_secs.is_finite() && lifetime_secs > 0.01 {
+            lifetime_secs
+        } else {
+            0.5
+        };
+
+        let slot_idx = self
+            .floating_texts
+            .iter()
+            .position(|entry| !entry.active)
+            .or_else(|| {
+                self.floating_texts
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| a.elapsed_secs.total_cmp(&b.elapsed_secs))
+                    .map(|(idx, _)| idx)
+            });
+
+        if let Some(idx) = slot_idx {
+            let entry = &mut self.floating_texts[idx];
+            entry.id = id;
+            entry.active = true;
+            entry.text.clear();
+            entry.text.push_str(text);
+            entry.velocity = velocity;
+            entry.elapsed_secs = 0.0;
+            entry.lifetime_secs = safe_lifetime;
+            entry.clock = clock;
+            entry.transform = RenderTransform2D::from_translation(origin);
+            entry.dirty = HudDirtyState::volatile_clean();
+            entry.dirty.mark_paint();
+        }
+        id
+    }
+
     #[must_use]
     pub fn floating_capacity(&self) -> usize {
         self.floating_texts.len()
@@ -532,7 +577,15 @@ impl HudFastPath {
 
     pub fn clear_floating_texts(&mut self) {
         for entry in &mut self.floating_texts {
-            *entry = FloatingTextEntry::reset_inactive();
+            entry.id = 0;
+            entry.active = false;
+            entry.text.clear();
+            entry.velocity = Vec2::ZERO;
+            entry.elapsed_secs = 0.0;
+            entry.lifetime_secs = 0.0;
+            entry.clock = HudAnimClockKind::Scaled;
+            entry.transform = RenderTransform2D::default();
+            entry.dirty = HudDirtyState::volatile_clean();
         }
         self.next_floating_id = 1;
     }

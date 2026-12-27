@@ -369,13 +369,27 @@ pub fn resolve_tooltip_anchor(
     }
 }
 
+const STACK_ANCHOR_SCRATCH_CAP: usize = 32;
+
 pub fn resolve_floating_anchors_batch(
     items: &[FloatingAnchorItem],
     metrics: &ScreenLayoutMetrics,
     config: FloatingAnchorLayoutConfig,
     out: &mut Vec<ResolvedFloatingAnchor>,
 ) {
-    let mut scratch = Vec::new();
+    if items.is_empty() {
+        out.clear();
+        return;
+    }
+    if items.len() <= STACK_ANCHOR_SCRATCH_CAP {
+        let mut stack_buf = [items[0]; STACK_ANCHOR_SCRATCH_CAP];
+        let slice = &mut stack_buf[..items.len()];
+        slice.copy_from_slice(items);
+        slice.sort_unstable_by_key(|item| (Reverse(item.priority), item.id));
+        resolve_floating_anchors_sorted_slice(slice, metrics, config, out);
+        return;
+    }
+    let mut scratch = Vec::with_capacity(items.len());
     resolve_floating_anchors_batch_with_scratch(items, metrics, config, &mut scratch, out);
 }
 
@@ -386,20 +400,29 @@ pub fn resolve_floating_anchors_batch_with_scratch(
     scratch: &mut Vec<FloatingAnchorItem>,
     out: &mut Vec<ResolvedFloatingAnchor>,
 ) {
-    out.clear();
     if items.is_empty() {
+        out.clear();
         return;
     }
 
     scratch.clear();
     scratch.extend_from_slice(items);
     scratch.sort_unstable_by_key(|item| (Reverse(item.priority), item.id));
+    resolve_floating_anchors_sorted_slice(scratch.as_slice(), metrics, config, out);
+}
 
+fn resolve_floating_anchors_sorted_slice(
+    sorted_items: &[FloatingAnchorItem],
+    metrics: &ScreenLayoutMetrics,
+    config: FloatingAnchorLayoutConfig,
+    out: &mut Vec<ResolvedFloatingAnchor>,
+) {
+    out.clear();
     let bounds = sanitized_padded_safe_rect(metrics.safe_area_rect, config.safe_margin);
     let min_spacing = sanitize_non_neg(config.min_spacing);
-    out.reserve(scratch.len());
+    out.reserve(sorted_items.len());
 
-    for &item in scratch.as_slice() {
+    for &item in sorted_items {
         let request =
             TooltipAnchorRequest::at_point(item.anchor_position, item.size, item.preferred)
                 .with_gap(item.gap)

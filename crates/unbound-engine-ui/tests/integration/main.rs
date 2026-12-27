@@ -2,6 +2,7 @@ mod e2_prompt_glyph_and_focus;
 mod e4_time_machine_and_primitives;
 mod e5_dialogue_quest;
 mod perf_06_zero_alloc;
+mod perf_zero_alloc_and_determinism;
 mod pie_viewport_passthrough;
 mod w4_focus_and_projection;
 mod w5_hud_pool_and_anchors;
