@@ -139,6 +139,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModDependencyLockPatchStoreCorrupted { report, .. }
         | HubError::ModDependencyLockPatchStoreNotFound { report, .. }
         | HubError::ModDependencyLockPatchStoreFailed { report, .. }
+        | HubError::I18nGlossaryTermStoreCorrupted { report, .. }
+        | HubError::I18nGlossaryTermStoreNotFound { report, .. }
+        | HubError::I18nGlossaryTermStoreFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
