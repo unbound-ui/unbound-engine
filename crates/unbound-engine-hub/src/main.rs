@@ -115,6 +115,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::NarrativeMediaAuditRejected { report, .. }
         | HubError::NarrativeMediaResolveMissing { report, .. }
         | HubError::NarrativeMediaAuditFailed { report, .. }
+        | HubError::ModSandboxAuditBlocked { report, .. }
+        | HubError::ModSandboxAuditWarn { report, .. }
+        | HubError::ModSandboxAuditFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
