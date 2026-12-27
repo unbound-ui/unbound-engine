@@ -20,6 +20,7 @@ pub mod index;
 pub mod mod_capability_policy_patch_store;
 pub mod mod_dependency_lock_patch_store;
 pub mod mod_fingerprint;
+pub mod mod_i18n_overlay_delta_patch_store;
 pub mod mod_load_order_delta_patch_store;
 pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
@@ -379,6 +380,47 @@ pub use mod_fingerprint::{
     ModMismatchPolicy, ModStackFingerprint, SLOT_MOD_FINGERPRINT_TAG,
     check_preview_mod_compatibility, compare_mod_fingerprints, format_digest_hex_32,
     parse_digest_hex_32, validate_mod_id, validate_mod_version,
+};
+pub use mod_i18n_overlay_delta_patch_store::{
+    MOD_I18N_OVERLAY_DELTA_PATCH_ACTIVE_FILE_NAME, MOD_I18N_OVERLAY_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_I18N_OVERLAY_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_I18N_OVERLAY_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_I18N_OVERLAY_DELTA_PATCH_DIFF_DIGEST_DOMAIN, MOD_I18N_OVERLAY_DELTA_PATCH_FILE_EXTENSION,
+    MOD_I18N_OVERLAY_DELTA_PATCH_HISTORY_DIR_NAME,
+    MOD_I18N_OVERLAY_DELTA_PATCH_MANIFEST_DIGEST_DOMAIN,
+    MOD_I18N_OVERLAY_DELTA_PATCH_MAX_AUDIT_FINDINGS, MOD_I18N_OVERLAY_DELTA_PATCH_MAX_DELTAS,
+    MOD_I18N_OVERLAY_DELTA_PATCH_MAX_HISTORY_LIMIT, MOD_I18N_OVERLAY_DELTA_PATCH_MAX_PATCH_ID_LEN,
+    MOD_I18N_OVERLAY_DELTA_PATCH_MAX_PAYLOAD_BYTES, MOD_I18N_OVERLAY_DELTA_PATCH_MAX_PLACEHOLDERS,
+    MOD_I18N_OVERLAY_DELTA_PATCH_MAX_QUARANTINE_LIMIT, MOD_I18N_OVERLAY_DELTA_PATCH_MAX_TEXT_LEN,
+    MOD_I18N_OVERLAY_DELTA_PATCH_MIN_PATCH_ID_LEN,
+    MOD_I18N_OVERLAY_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_I18N_OVERLAY_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    MOD_I18N_OVERLAY_DELTA_PATCH_QUARANTINE_SUFFIX, MOD_I18N_OVERLAY_DELTA_PATCH_SCHEMA_VERSION,
+    MOD_I18N_OVERLAY_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_I18N_OVERLAY_DELTA_PATCH_STORE_DIR_NAME, MOD_I18N_OVERLAY_DELTA_PATCH_TEMP_SUFFIX,
+    ModI18nOverlayDeltaApprovalOptions, ModI18nOverlayDeltaAuditFinding,
+    ModI18nOverlayDeltaAuditStatus, ModI18nOverlayDeltaOpKind, ModI18nOverlayDeltaPatchBuildParams,
+    ModI18nOverlayDeltaPatchDiff, ModI18nOverlayDeltaPatchDiffChangeKind,
+    ModI18nOverlayDeltaPatchDiffEntry, ModI18nOverlayDeltaPatchFaultInjection,
+    ModI18nOverlayDeltaPatchQuarantineRecord, ModI18nOverlayDeltaPatchRecoveryReport,
+    ModI18nOverlayDeltaPatchRecoverySource, ModI18nOverlayDeltaPatchRollbackReport,
+    ModI18nOverlayDeltaPatchSafeLoadOutcome, ModI18nOverlayDeltaPatchSaveReport,
+    ModI18nOverlayDeltaPatchSnapshot, ModI18nOverlayDeltaPatchStats, ModI18nOverlayDeltaPatchStore,
+    ModI18nOverlayDeltaPatchStoreConfig, ModI18nOverlayDeltaPatchStoreError,
+    ModI18nOverlayDeltaPatchSummary, ModI18nOverlayDeltaPreflightAudit, ModI18nOverlayEntryDelta,
+    ModI18nOverlayLayerDelta, ModI18nOverlayLayerRecord, ModI18nOverlayLockPolicy,
+    ModI18nOverlayManifestSnapshot, ModI18nOverlayPlaceholderContractDelta,
+    ModI18nOverlayPolicyDelta, ModI18nOverlayPolicyTargetKind,
+    apply_mod_i18n_overlay_delta_patch_to_manifest,
+    apply_mod_i18n_overlay_delta_patch_to_manifest_with_options,
+    diff_mod_i18n_overlay_delta_patch_snapshots, parse_mod_i18n_overlay_delta_patch_json_bytes,
+    parse_mod_i18n_overlay_delta_patch_json_str, parse_mod_i18n_overlay_delta_patch_ron_bytes,
+    parse_mod_i18n_overlay_delta_patch_ron_str, to_canonical_mod_i18n_overlay_delta_patch_json,
+    to_canonical_mod_i18n_overlay_delta_patch_json_into,
+    to_canonical_mod_i18n_overlay_delta_patch_ron,
+    to_canonical_mod_i18n_overlay_delta_patch_ron_into, validate_mod_i18n_overlay_delta_patch_id,
+    validate_mod_i18n_overlay_key, validate_mod_i18n_overlay_manifest_id,
+    validate_mod_i18n_overlay_mod_id,
 };
 pub use mod_load_order_delta_patch_store::{
     MOD_LOAD_ORDER_DELTA_PATCH_ACTIVE_FILE_NAME, MOD_LOAD_ORDER_DELTA_PATCH_BACKUP_SUFFIX,
