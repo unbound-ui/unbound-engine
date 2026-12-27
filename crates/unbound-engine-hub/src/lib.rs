@@ -11,6 +11,7 @@ mod i18n_font_fallback_delta_patch_store_cli;
 mod i18n_font_fallback_store_cli;
 mod i18n_glossary_term_store_cli;
 mod i18n_locale_catalog_delta_patch_store_cli;
+mod i18n_locale_pref_store_cli;
 mod i18n_variant_audit_cli;
 mod i18n_variant_delta_patch_store_cli;
 mod i18n_variant_store_cli;
@@ -291,6 +292,37 @@ pub use crate::i18n_locale_catalog_delta_patch_store_cli::{
     to_canonical_i18n_locale_catalog_delta_patch_ron, validate_i18n_locale_catalog_delta_patch_id,
     validate_i18n_locale_catalog_id, validate_i18n_locale_message_key,
     verify_i18n_locale_catalog_delta_patch_store_cli,
+};
+pub use crate::i18n_locale_pref_store_cli::{
+    I18N_LOCALE_PREF_DEFAULT_FILE_NAME, I18N_LOCALE_PREF_DIGEST_DOMAIN,
+    I18N_LOCALE_PREF_FILE_EXTENSION, I18N_LOCALE_PREF_JOURNAL_DIGEST_DOMAIN,
+    I18N_LOCALE_PREF_JOURNAL_EXTENSION, I18N_LOCALE_PREF_JOURNAL_SCHEMA_VERSION,
+    I18N_LOCALE_PREF_MAX_CUSTOM_FALLBACK_LOCALES, I18N_LOCALE_PREF_MAX_FONT_SCALE_PERCENT,
+    I18N_LOCALE_PREF_MAX_LETTER_SPACING_MILLI_EM, I18N_LOCALE_PREF_MAX_LINE_HEIGHT_PERCENT,
+    I18N_LOCALE_PREF_MAX_PAYLOAD_BYTES, I18N_LOCALE_PREF_MIN_FONT_SCALE_PERCENT,
+    I18N_LOCALE_PREF_MIN_LETTER_SPACING_MILLI_EM, I18N_LOCALE_PREF_MIN_LINE_HEIGHT_PERCENT,
+    I18N_LOCALE_PREF_SCHEMA_VERSION, I18N_LOCALE_PREF_STORE_CLI_JSON_SCHEMA_VERSION,
+    I18nLocaleFontWeightPreference, I18nLocaleLayoutDirectionPreference,
+    I18nLocalePrefAuditViolation, I18nLocalePrefDiffEntry, I18nLocalePrefDiffKind,
+    I18nLocalePrefJournalState, I18nLocalePrefJournalSummary, I18nLocalePrefRecordSummary,
+    I18nLocalePrefRecoveryOutcome, I18nLocalePrefRollbackJournal, I18nLocalePrefStoreAuditOptions,
+    I18nLocalePrefStoreAuditReport, I18nLocalePrefStoreDiffOptions, I18nLocalePrefStoreDiffReport,
+    I18nLocalePrefStoreInspectOptions, I18nLocalePrefStoreInspectReport,
+    I18nLocalePrefStoreIntegrityStatus, I18nLocalePrefStoreOutputFormat,
+    I18nLocalePrefStoreRecoverOptions, I18nLocalePrefStoreRecoverReport,
+    I18nLocalePrefStoreVerifyOptions, I18nLocalePrefStoreVerifyReport, I18nLocalePreferenceRecord,
+    I18nLocaleTypographyPreferences, audit_i18n_locale_pref_store_cli,
+    compute_i18n_locale_pref_diff_entries, compute_i18n_locale_pref_digest_hex,
+    compute_i18n_locale_pref_domain_digest_hex, compute_i18n_locale_pref_journal_digest_hex,
+    diff_i18n_locale_pref_store_cli, i18n_locale_pref_journal_path_for,
+    i18n_locale_pref_store_usage_text, inspect_i18n_locale_pref_store_cli,
+    parse_i18n_locale_pref_auto_str, parse_i18n_locale_pref_journal_ron_str,
+    parse_i18n_locale_pref_json_str, parse_i18n_locale_pref_ron_str,
+    recover_i18n_locale_pref_store_cli, run_i18n_locale_pref_store_subcommand,
+    save_i18n_locale_pref_journal, save_i18n_locale_pref_record,
+    serialize_i18n_locale_pref_journal_to_canonical_ron,
+    serialize_i18n_locale_pref_to_canonical_json, serialize_i18n_locale_pref_to_canonical_ron,
+    validate_bcp47_locale, verify_i18n_locale_pref_store_cli,
 };
 pub use crate::i18n_variant_audit_cli::{
     CustomFallbackChainAssetOutcome, CustomFallbackChainAuditReport,
@@ -1424,6 +1456,12 @@ pub const EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 144;
 pub const EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 145;
 /// Mod 清单锁文件增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
 pub const EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 146;
+/// i18n 本地化偏好存储离线校验失败退出码（文件损坏、BLAKE3 摘要篡改、schema 版本非法、字段越界或回滚日志一致性校验失败）。
+pub const EXIT_I18N_LOCALE_PREF_STORE_VERIFY_FAILED: u8 = 147;
+/// i18n 本地化偏好存储离线合规审计或差异策略门禁违规退出码。
+pub const EXIT_I18N_LOCALE_PREF_STORE_AUDIT_VIOLATION: u8 = 148;
+/// i18n 本地化偏好存储读写、缺失文件或参数/格式错误退出码。
+pub const EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR: u8 = 149;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2032,6 +2070,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    I18nLocalePrefStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    I18nLocalePrefStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    I18nLocalePrefStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2293,6 +2343,15 @@ impl HubError {
             Self::ModManifestLockfileDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::I18nLocalePrefStoreVerifyFailed { .. } => {
+                EXIT_I18N_LOCALE_PREF_STORE_VERIFY_FAILED
+            }
+            Self::I18nLocalePrefStoreAuditViolation { .. } => {
+                EXIT_I18N_LOCALE_PREF_STORE_AUDIT_VIOLATION
+            }
+            Self::I18nLocalePrefStoreIoOrFormatError { .. } => {
+                EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2444,7 +2503,10 @@ impl fmt::Display for HubError {
             | Self::NarrativeQuestDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::ModManifestLockfileDeltaPatchStoreVerifyFailed { report, .. }
             | Self::ModManifestLockfileDeltaPatchStoreAuditViolation { report, .. }
-            | Self::ModManifestLockfileDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::ModManifestLockfileDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::I18nLocalePrefStoreVerifyFailed { report, .. }
+            | Self::I18nLocalePrefStoreAuditViolation { report, .. }
+            | Self::I18nLocalePrefStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2630,6 +2692,9 @@ where
                 rest,
             )
         }
+        "i18n-locale-pref-store" => {
+            crate::i18n_locale_pref_store_cli::run_i18n_locale_pref_store_subcommand(rest)
+        }
         "narrative-checkpoint" => {
             crate::narrative_checkpoint_cli::run_narrative_checkpoint_subcommand(rest)
         }
@@ -2721,6 +2786,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-variant-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-audit-regression] [--fail-on-blocked] [--fail-on-payload-increase] [--require-clean] [--fail-on-warnings] [--max-findings <usize>] [--max-payload-bytes <u64>] [--disallow-fallback-changes] [--disallow-default-locale-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-locale-catalog-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-protected-change] [--fail-on-placeholder-drift] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-protected-change] [--disallow-placeholder-drift] [--disallow-locale-change] [--disallow-fallback-locale-change] [--disallow-catalog-id-change] [--max-findings <usize>] [--max-char-width <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub i18n-locale-pref-store <inspect|verify|diff|audit|recover> [OPTIONS]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-dialogue-state <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-audit [audit|resolve] --manifest <manifest.ron|json>... [--default-locale <tag>] [--locale <tag>]... [--fallback-chain <l1,l2,...>] [--line <line_key>]... [--scene <scene_id>]... [--policy allow-fallback|require-exact|require-language] [--fail-on-default-fallback] [--fail-on-conflict] [--fail-on-warning] [--strict] [--format text|json|ron] [--out <path>]",
@@ -4545,9 +4611,11 @@ mod tests {
         EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_VERIFY_FAILED,
         EXIT_I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
-        EXIT_I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_AUDIT_CONFLICT,
-        EXIT_I18N_VARIANT_AUDIT_COVERAGE, EXIT_I18N_VARIANT_AUDIT_FAILED,
-        EXIT_I18N_VARIANT_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_VERIFY_FAILED,
+        EXIT_I18N_LOCALE_PREF_STORE_AUDIT_VIOLATION,
+        EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR, EXIT_I18N_LOCALE_PREF_STORE_VERIFY_FAILED,
+        EXIT_I18N_VARIANT_AUDIT_CONFLICT, EXIT_I18N_VARIANT_AUDIT_COVERAGE,
+        EXIT_I18N_VARIANT_AUDIT_FAILED, EXIT_I18N_VARIANT_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_STORE_CORRUPTED,
         EXIT_I18N_VARIANT_STORE_FAILED, EXIT_I18N_VARIANT_STORE_NOT_FOUND, EXIT_INVALID_ARGS,
@@ -4948,6 +5016,9 @@ mod tests {
             EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_I18N_LOCALE_PREF_STORE_VERIFY_FAILED,
+            EXIT_I18N_LOCALE_PREF_STORE_AUDIT_VIOLATION,
+            EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
