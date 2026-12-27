@@ -4,6 +4,7 @@ pub mod error;
 pub mod flamegraph_export;
 pub mod graph_schema;
 pub mod i18n_asset_variant_panel;
+pub mod i18n_font_fallback_panel;
 pub mod i18n_font_locale_panel;
 pub mod i18n_qa_panel;
 pub mod i18n_variant_history_panel;
@@ -93,6 +94,23 @@ pub use i18n_asset_variant_panel::{
     I18nAssetVariantPanelSnapshot, I18nAssetVariantResolutionStatus, I18nAssetVariantRow,
     I18nAssetVariantSeverity, I18nAssetVariantSortOrder, I18nAssetVariantSummary,
     classify_audit_finding_severity, classify_variant_alert_severity,
+};
+pub use i18n_font_fallback_panel::{
+    I18N_FONT_FALLBACK_DIFF_DIGEST_DOMAIN, I18N_FONT_FALLBACK_PANEL_BPS_SCALE,
+    I18N_FONT_FALLBACK_PANEL_DIGEST_DOMAIN, I18N_FONT_FALLBACK_PANEL_SCHEMA_VERSION,
+    I18nFontFallbackAlert, I18nFontFallbackAlertKind, I18nFontFallbackAlertTransitionKind,
+    I18nFontFallbackAlertTransitionRow, I18nFontFallbackChainEntryRow,
+    I18nFontFallbackDiffKindView, I18nFontFallbackEntryInput, I18nFontFallbackFilter,
+    I18nFontFallbackHealthStatus, I18nFontFallbackLocaleDiffRow, I18nFontFallbackLocaleRow,
+    I18nFontFallbackPanel, I18nFontFallbackPanelInput, I18nFontFallbackPanelSnapshot,
+    I18nFontFallbackQuarantineInput, I18nFontFallbackQuarantineRow, I18nFontFallbackRecoveryInput,
+    I18nFontFallbackRecoverySourceView, I18nFontFallbackRoleView, I18nFontFallbackScriptProfile,
+    I18nFontFallbackSeverity, I18nFontFallbackSnapshotInput, I18nFontFallbackSnapshotRow,
+    I18nFontFallbackSortOrder, I18nFontFallbackSummary, I18nFontFallbackVersionDiff,
+    I18nFontGlyphCoverageDiffRow, I18nFontGlyphCoverageRow, I18nFontGlyphCoverageStatus,
+    I18nFontLocaleRowSortOrder, I18nGlyphCoverageDiagnosticInput, I18nLocaleFontPolicyInput,
+    classify_font_fallback_alert_severity, classify_font_fallback_recovery_severity,
+    classify_glyph_coverage_severity, diff_font_fallback_snapshots,
 };
 pub use i18n_font_locale_panel::{
     DEFAULT_TEXT_EXPANSION_BUDGET_PERMILLE, FontFallbackHitEntry,
