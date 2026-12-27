@@ -13,6 +13,7 @@ mod mod_lockfile_panel;
 mod mod_sandbox_quota_panel;
 mod mod_save_quarantine_panel;
 mod mod_stack_panel;
+mod narrative_checkpoint_panel;
 mod narrative_media_bundle_panel;
 mod perf_flamegraph_ctl;
 mod perf_telemetry_zero_alloc_and_fault_injection;
