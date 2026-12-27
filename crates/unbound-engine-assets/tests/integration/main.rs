@@ -31,6 +31,7 @@ mod e5_narrative_dialogue_delta_patch;
 mod e5_narrative_media_bundle;
 mod e5_narrative_media_delta_patch;
 mod i18n_plural_rule_delta_patch;
+mod mod_hot_reload_plan_delta_patch;
 mod mod_manifest_lockfile_delta_patch;
 mod mod_quarantine_delta_patch;
 mod narrative_quest_delta_patch;
