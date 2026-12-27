@@ -1442,7 +1442,10 @@ impl ModManagerViewState {
 
             for incompat_id in &desc.incompatibilities {
                 if incompat_id != &entry.mod_id
-                    && matches!(index_and_enabled.get(incompat_id.as_str()), Some(&(_, true)))
+                    && matches!(
+                        index_and_enabled.get(incompat_id.as_str()),
+                        Some(&(_, true))
+                    )
                 {
                     push_marker(
                         &mut markers_by_mod,
@@ -2143,7 +2146,9 @@ mod tests {
 
         assert_eq!(summary.max_severity, ModConflictSeverity::Error);
         assert_eq!(
-            summary.counts_by_kind.get(&ModConflictKind::MissingDependency),
+            summary
+                .counts_by_kind
+                .get(&ModConflictKind::MissingDependency),
             Some(&1)
         );
         assert_eq!(
@@ -2153,7 +2158,9 @@ mod tests {
             Some(&1)
         );
         assert_eq!(
-            summary.counts_by_kind.get(&ModConflictKind::OverrideConflict),
+            summary
+                .counts_by_kind
+                .get(&ModConflictKind::OverrideConflict),
             Some(&2)
         );
 

@@ -286,7 +286,9 @@ fn conflict_badges_aggregate_dependencies_incompatibilities_and_overrides() {
         None
     );
     assert_eq!(
-        updated.counts_by_kind.get(&ModConflictKind::IncompatibleMod),
+        updated
+            .counts_by_kind
+            .get(&ModConflictKind::IncompatibleMod),
         None
     );
     assert_eq!(
@@ -454,7 +456,10 @@ fn draft_diff_reload_requirements_commit_and_rollback_semantics() {
         applied.diff.changes[0].kind,
         ModChangeKind::EnabledAndReordered
     );
-    assert_eq!(applied.diff.reload_requirement, ModReloadPolicy::FullRestart);
+    assert_eq!(
+        applied.diff.reload_requirement,
+        ModReloadPolicy::FullRestart
+    );
     assert_eq!(applied.state_hash_hex(), state.state_hash_hex());
     assert_eq!(state.committed_order()[0], "meta.credits");
 }
