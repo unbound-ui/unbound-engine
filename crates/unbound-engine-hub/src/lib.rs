@@ -15,6 +15,7 @@ mod mod_audit;
 mod mod_bundle_cli;
 mod mod_cli;
 mod mod_delta_bundle_cli;
+mod mod_dependency_lock_patch_store_cli;
 mod mod_i18n_cli;
 mod mod_lockfile_cli;
 mod mod_migration_cli;
@@ -217,6 +218,37 @@ pub use crate::mod_delta_bundle_cli::{
     ModDeltaBundleVerifyCliReport, apply_mod_delta_bundle_cli, mod_delta_bundle_usage_text,
     parse_mod_delta_manifest_str, parse_mod_delta_plan_str, plan_mod_delta_bundle_cli,
     verify_mod_delta_bundle_cli,
+};
+pub use crate::mod_dependency_lock_patch_store_cli::{
+    MAX_MOD_DEPENDENCY_LOCK_PATCH_RON_DEPTH, MOD_DEPENDENCY_LOCK_PATCH_ACTIVE_FILE_NAME,
+    MOD_DEPENDENCY_LOCK_PATCH_BACKUP_SUFFIX, MOD_DEPENDENCY_LOCK_PATCH_CLI_JSON_SCHEMA_VERSION,
+    MOD_DEPENDENCY_LOCK_PATCH_CLI_REPORT_DIGEST_DOMAIN,
+    MOD_DEPENDENCY_LOCK_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_DEPENDENCY_LOCK_PATCH_DEFAULT_MAX_QUARANTINE, MOD_DEPENDENCY_LOCK_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_DEPENDENCY_LOCK_PATCH_ENVELOPE_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_PATCH_FILE_EXTENSION,
+    MOD_DEPENDENCY_LOCK_PATCH_HISTORY_DIR_NAME, MOD_DEPENDENCY_LOCK_PATCH_MAX_BASELINE_ENTRIES,
+    MOD_DEPENDENCY_LOCK_PATCH_MAX_HISTORY_LIMIT, MOD_DEPENDENCY_LOCK_PATCH_MAX_OPERATIONS,
+    MOD_DEPENDENCY_LOCK_PATCH_MAX_PAYLOAD_BYTES, MOD_DEPENDENCY_LOCK_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_DEPENDENCY_LOCK_PATCH_PAYLOAD_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_PATCH_QUARANTINE_DIR_NAME,
+    MOD_DEPENDENCY_LOCK_PATCH_QUARANTINE_SUFFIX, MOD_DEPENDENCY_LOCK_PATCH_SCHEMA_VERSION,
+    MOD_DEPENDENCY_LOCK_PATCH_STORE_DIR_NAME, MOD_DEPENDENCY_LOCK_PATCH_TEMP_SUFFIX,
+    ModDependencyLockEntry, ModDependencyLockPatchDiff, ModDependencyLockPatchDiffKind,
+    ModDependencyLockPatchSnapshot, ModDependencyLockPatchStoreAuditOptions,
+    ModDependencyLockPatchStoreAuditReport, ModDependencyLockPatchStoreAuditTransition,
+    ModDependencyLockPatchStoreDiffOptions, ModDependencyLockPatchStoreDiffReport,
+    ModDependencyLockPatchStoreHistoryItem, ModDependencyLockPatchStoreInspectOptions,
+    ModDependencyLockPatchStoreInspectReport, ModDependencyLockPatchStoreIntegrityStatus,
+    ModDependencyLockPatchStoreOutputFormat, ModDependencyLockPatchStorePruneOptions,
+    ModDependencyLockPatchStorePruneReport, ModDependencyLockPatchStoreVerifyOptions,
+    ModDependencyLockPatchStoreVerifyReport, ModDependencyLockPatchSummary,
+    ModDependencyPatchOpKind, ModDependencyPatchOperation, ModDependencyPatchOperationDiff,
+    ModDependencyRiskLevel, ModDependencyUpgradeAudit, ModDependencyUpgradeVerdict,
+    audit_mod_dependency_lock_patch_store_cli, compute_mod_dependency_lock_patch_diff,
+    diff_mod_dependency_lock_patch_store_cli, inspect_mod_dependency_lock_patch_store_cli,
+    mod_dependency_lock_patch_history_file_name, mod_dependency_lock_patch_store_usage_text,
+    parse_mod_dependency_lock_patch_history_sequence, parse_mod_dependency_lock_patch_snapshot_str,
+    prune_mod_dependency_lock_patch_store_cli, save_mod_dependency_lock_patch_snapshot,
+    validate_mod_id, validate_mod_version, verify_mod_dependency_lock_patch_store_cli,
 };
 pub use crate::mod_i18n_cli::{
     MAX_MOD_I18N_FILE_BYTES, MAX_MOD_I18N_OVERLAY_INPUTS, MOD_I18N_AUDIT_CLI_JSON_SCHEMA_VERSION,
@@ -566,6 +598,9 @@ pub const EXIT_NARRATIVE_DIALOGUE_STATE_FAILED: u8 = 92;
 pub const EXIT_I18N_FONT_FALLBACK_STORE_CORRUPTED: u8 = 93;
 pub const EXIT_I18N_FONT_FALLBACK_STORE_NOT_FOUND: u8 = 94;
 pub const EXIT_I18N_FONT_FALLBACK_STORE_FAILED: u8 = 95;
+pub const EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_CORRUPTED: u8 = 96;
+pub const EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_NOT_FOUND: u8 = 97;
+pub const EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_FAILED: u8 = 98;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -970,6 +1005,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModDependencyLockPatchStoreCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    ModDependencyLockPatchStoreNotFound {
+        code: &'static str,
+        report: String,
+    },
+    ModDependencyLockPatchStoreFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1090,6 +1137,15 @@ impl HubError {
             Self::I18nFontFallbackStoreCorrupted { .. } => EXIT_I18N_FONT_FALLBACK_STORE_CORRUPTED,
             Self::I18nFontFallbackStoreNotFound { .. } => EXIT_I18N_FONT_FALLBACK_STORE_NOT_FOUND,
             Self::I18nFontFallbackStoreFailed { .. } => EXIT_I18N_FONT_FALLBACK_STORE_FAILED,
+            Self::ModDependencyLockPatchStoreCorrupted { .. } => {
+                EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_CORRUPTED
+            }
+            Self::ModDependencyLockPatchStoreNotFound { .. } => {
+                EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_NOT_FOUND
+            }
+            Self::ModDependencyLockPatchStoreFailed { .. } => {
+                EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_FAILED
+            }
         }
     }
 }
@@ -1190,7 +1246,10 @@ impl fmt::Display for HubError {
             | Self::NarrativeDialogueStateFailed { report, .. }
             | Self::I18nFontFallbackStoreCorrupted { report, .. }
             | Self::I18nFontFallbackStoreNotFound { report, .. }
-            | Self::I18nFontFallbackStoreFailed { report, .. } => {
+            | Self::I18nFontFallbackStoreFailed { report, .. }
+            | Self::ModDependencyLockPatchStoreCorrupted { report, .. }
+            | Self::ModDependencyLockPatchStoreNotFound { report, .. }
+            | Self::ModDependencyLockPatchStoreFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1300,6 +1359,9 @@ where
         "i18n-font-fallback-store" => {
             crate::i18n_font_fallback_store_cli::run_i18n_font_fallback_store_subcommand(rest)
         }
+        "mod-dependency-lock-patch-store" => {
+            crate::mod_dependency_lock_patch_store_cli::run_mod_dependency_lock_patch_store_subcommand(rest)
+        }
         "i18n-variant-audit" => {
             crate::i18n_variant_audit_cli::run_i18n_variant_audit_subcommand(rest)
         }
@@ -1358,6 +1420,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-quarantine <quarantine|list|restore|recover|purge> [OPTIONS]",
         "  unbound-engine-hub mod-lockfile <verify|diff> [OPTIONS]",
         "  unbound-engine-hub mod-delta-bundle <plan|verify|apply> [OPTIONS]",
+        "  unbound-engine-hub mod-dependency-lock-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--max-risk compatible|minor-upgrade|breaking-risk|blocked] [--require-auto-applicable] [--fail-on-blocked] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-resolve [--mod <mod_dir_or_manifest>]... [--manifest <mod.ron>]... [--mods-dir <dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--max-active-mods <usize>] [--priority <mod_id>=<i32>]... [--hard-before <mod_id>:<target_id>]... [--hard-after <mod_id>:<target_id>]... [--soft-before <mod_id>:<target_id>]... [--soft-after <mod_id>:<target_id>]... [--format json|text] [--json] [--out <path>] [--fail-on-error] [--fail-on-warning]",
         "  unbound-engine-hub mod-sandbox-attestation <verify|inspect|diff|check-revocation> [OPTIONS]",
         "  unbound-engine-hub mod-sandbox-audit [audit|show-policy|presets] [--manifest <manifest.ron|json>] [--preset strict|standard|permissive] [--policy <policy.ron|json>] [--fail-on-warn] [--format text|json|ron] [--out <path>]",
