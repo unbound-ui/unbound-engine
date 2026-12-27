@@ -190,11 +190,10 @@ fn narrative_checkpoint_inspect_diff_rollback_green_paths_and_out_atomic_write()
     ])
     .expect("diff json should succeed");
     let diff_json = parse_json(&diff_json_raw);
-    let diff_obj = json_get(&diff_json, "diff");
-    assert_eq!(json_u64(diff_obj, "from_generation"), 1);
-    assert_eq!(json_u64(diff_obj, "to_generation"), 2);
-    assert!(json_bool(diff_obj, "locale_changed"));
-    assert!(json_bool(diff_obj, "policy_changed"));
+    assert_eq!(json_u64(&diff_json, "from_generation"), 1);
+    assert_eq!(json_u64(&diff_json, "to_generation"), 2);
+    assert!(json_bool(&diff_json, "locale_changed"));
+    assert!(json_bool(&diff_json, "orphan_policy_changed"));
 
     let rollback_out = temp.path().join("out/rollback.json");
     let rollback_raw = run_hub_args([
