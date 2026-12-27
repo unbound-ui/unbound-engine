@@ -3642,6 +3642,7 @@ dependencies = [
  "unbound-engine-ui",
  "unbound-gpu",
  "unbound-i18n",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3653,6 +3654,7 @@ dependencies = [
  "gltf",
  "unbound-3d-core",
  "unbound-engine-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3665,6 +3667,7 @@ dependencies = [
  "serde",
  "tempfile",
  "unbound-engine-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3673,6 +3676,7 @@ version = "0.1.0"
 dependencies = [
  "kira",
  "unbound-engine-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3683,6 +3687,7 @@ dependencies = [
  "hecs",
  "rayon",
  "unbound-engine-macros",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3693,6 +3698,7 @@ dependencies = [
  "unbound-engine-core",
  "unbound-engine-input",
  "unbound-engine-nav",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3701,6 +3707,7 @@ version = "0.1.0"
 dependencies = [
  "gilrs",
  "unbound-engine-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3719,6 +3726,7 @@ dependencies = [
  "unbound-engine-persist",
  "unbound-text",
  "unbound-ui",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3740,6 +3748,7 @@ dependencies = [
  "rerecast",
  "tempfile",
  "unbound-engine-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3747,6 +3756,7 @@ name = "unbound-engine-net"
 version = "0.1.0"
 dependencies = [
  "unbound-engine-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3762,6 +3772,7 @@ dependencies = [
  "tempfile",
  "toml",
  "unbound-engine-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3774,6 +3785,7 @@ dependencies = [
  "rmp-serde",
  "serde",
  "unbound-engine-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3787,6 +3799,7 @@ dependencies = [
  "unbound-3d-render",
  "unbound-engine-core",
  "unbound-gpu",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3800,6 +3813,7 @@ dependencies = [
  "unbound-text",
  "unbound-ui",
  "unbound-widgets",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -4717,6 +4731,38 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "workspace-hack"
+version = "0.1.0"
+dependencies = [
+ "approx",
+ "arrayvec",
+ "bitflags",
+ "bytemuck",
+ "byteorder",
+ "crossbeam-utils",
+ "either",
+ "glam 0.33.12",
+ "hashbrown 0.17.2",
+ "indexmap",
+ "log",
+ "memchr",
+ "num-complex",
+ "num-traits",
+ "once_cell",
+ "serde",
+ "serde_core",
+ "serde_json",
+ "smallvec",
+ "stable_deref_trait",
+ "syn 2.0.119",
+ "syn 3.0.10",
+ "thiserror 2.0.24",
+ "tracing",
+ "uuid",
+ "zerocopy",
+]
 
 [[package]]
 name = "x11rb"

@@ -3,8 +3,16 @@ name: Rust 工作区 CI
 
 on:
   pull_request:
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - ".agents/**"
   push:
     branches: [main]
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - ".agents/**"
   workflow_dispatch:
     inputs:
       jobs:
@@ -339,6 +347,12 @@ jobs:
           cargo run --release -p unbound-engine --example physics_rewind_slice -- --headless
           cargo run --release -p unbound-engine --example platformer_slice -- --headless
 
+      - name: 安装 cargo-nextest
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+
       - name: 运行资产 Ship Cook 与 Hub 集成测试硬门禁
         env:
           RUSTC_WRAPPER: sccache
@@ -346,7 +360,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo run --release -p unbound-engine-hub -- examples
-          cargo test --release -p unbound-engine-hub --test integration
+          cargo nextest run --release -p unbound-engine-hub --test integration
 
       - name: 输出 sccache 命中统计
         if: always()

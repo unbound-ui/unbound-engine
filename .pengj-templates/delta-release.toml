@@ -1,0 +1,39 @@
+# PENGJ_TEMPLATE_START
+# .pengj-templates/delta-release.toml —— 增量更新发布配置骨架
+#
+# 【本块由模板托管】update 只替换 START/END 之间的说明，块以下的配置值归项目所有，永不被覆盖。
+#
+# 工作方式：
+#   - 基于 `unbound-updater` 生成与具体打包工具解耦的静态 `update-manifest.json`（Schema v1），
+#     纯普通 HTTP GET 分发，兼容 GitHub Releases 及任意静态 CDN / 加速镜像。
+#   - 列入 `immutable_components` 的重型组件在内容未变化时跨版本复用首次发布时的不可变 URL，
+#     发布端零重复上传、客户端哈希命中零重复下载。
+#   - 列入 `delta_targets` 的高频变动大二进制文件按最近 `window` 个历史版本生成纯 Rust bsdiff
+#     单跳差分补丁；补丁体积超过目标压缩包 `patch_threshold` 时自动省略并无缝回退单文件完整包。
+#   - 开源与私有双轨通用：开源仓请与 `.pengj-templates/release.toml` 的 `[release.delta]`
+#     （配合 `release-manual-reusable.yml`）保持一致；私有仓请与 `.pengj-templates/ci-worker.toml`
+#     的 `[release.delta]` 及 `[[release.target]].delta_root`（配合 `release-run.yml`）保持一致。
+#
+# 字段说明：
+#   channel              —— 写入清单的发布通道（默认 `"stable"`）
+#   window               —— 历史基线滑动窗口大小 K（默认 `3`，范围 `1..=10`）
+#   patch_threshold      —— 差分补丁占压缩目标体积的最大比例阈值，超出则省略（默认 `0.70`，范围 `(0, 1]`）
+#   compression          —— 归档与补丁压缩算法：`"lz"`（默认）| `"none"`
+#   manifest_prefix      —— 生成清单的文件名前缀（默认 `"update-manifest"`）
+#   immutable_components —— 内容不变时跨版本复用不可变 URL 的组件或相对路径前缀列表
+#   delta_targets        —— 可选，参与二进制差分补丁生成的相对文件路径列表
+#
+# 可选 Ed25519 签名：
+#   配置 Actions Secret `RELEASE_ED25519_PRIVATE_KEY_HEX`（64 位十六进制 32 字节私钥种子）后，
+#   CI 自动推导并注入编译期环境变量 `UNBOUND_RELEASE_ED25519_PUBLIC_KEY_HEX` 且为每份清单
+#   签发 `signature_ed25519_hex`（详见 pengj-templates `docs/guides/release-ed25519-signing.md`）。
+# PENGJ_TEMPLATE_END
+
+# 项目专属增量发布默认配置（示例路径使用通用 `myapp` 布局）：
+channel = "stable"
+window = 3
+patch_threshold = 0.70
+compression = "lz"
+manifest_prefix = "update-manifest"
+immutable_components = []
+delta_targets = []

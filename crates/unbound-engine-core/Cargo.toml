@@ -12,6 +12,7 @@ glam = { workspace = true }
 hecs = { workspace = true }
 rayon = { version = "1.10", optional = true }
 unbound-engine-macros = { workspace = true }
+workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [[bench]]
 name = "core_microbench"
