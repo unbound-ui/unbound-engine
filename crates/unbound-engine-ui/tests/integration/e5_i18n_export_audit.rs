@@ -13,7 +13,11 @@ fn template_csv_is_strictly_sorted_rfc4180_and_insertion_order_independent() {
     let mut table_a =
         LocalizationTable::with_locale_chain(Locale::ZhCn, Locale::EnUs, Locale::EnUs);
     table_a.insert(Locale::ZhCn, "z.quote", "她说: \"你好, 世界\"\n第二行");
-    table_a.insert(Locale::EnUs, "z.quote", "She said: \"Hello, World\"\nLine 2");
+    table_a.insert(
+        Locale::EnUs,
+        "z.quote",
+        "She said: \"Hello, World\"\nLine 2",
+    );
     table_a.insert_plural(
         Locale::EnUs,
         "bag.gems",
@@ -49,7 +53,11 @@ fn template_csv_is_strictly_sorted_rfc4180_and_insertion_order_independent() {
         "bag.gems",
         PluralForms::with_zero("No gems", "{count:int} gem", "{count:int} gems"),
     );
-    table_b.insert(Locale::EnUs, "z.quote", "She said: \"Hello, World\"\nLine 2");
+    table_b.insert(
+        Locale::EnUs,
+        "z.quote",
+        "She said: \"Hello, World\"\nLine 2",
+    );
     table_b.insert(Locale::ZhCn, "z.quote", "她说: \"你好, 世界\"\n第二行");
 
     let csv_a = export_i18n_template_csv(&table_a);
@@ -168,7 +176,10 @@ fn audit_and_json_export_distinguish_missing_fallback_orphan_mismatch_and_leak()
     assert_eq!(report, table.audit_i18n_with_required_keys(&required));
     assert_eq!(report.schema_version, I18N_AUDIT_JSON_SCHEMA_VERSION);
     assert!(!report.is_clean());
-    assert_eq!(report.locales, vec![Locale::EnUs, Locale::JaJp, Locale::ZhCn]);
+    assert_eq!(
+        report.locales,
+        vec![Locale::EnUs, Locale::JaJp, Locale::ZhCn]
+    );
     assert_eq!(report.reference_key_count, 3);
 
     assert!(
@@ -183,7 +194,12 @@ fn audit_and_json_export_distinguish_missing_fallback_orphan_mismatch_and_leak()
             .iter()
             .any(|e| e.locale == Locale::JaJp && e.key == "hud.absent_everywhere")
     );
-    assert!(!report.fallback_only_keys.iter().any(|e| e.key == "hud.absent_everywhere"));
+    assert!(
+        !report
+            .fallback_only_keys
+            .iter()
+            .any(|e| e.key == "hud.absent_everywhere")
+    );
 
     assert!(report.fallback_only_keys.iter().any(|e| {
         e.locale == Locale::JaJp && e.key == "hud.only_base" && e.resolved_locale == Locale::EnUs

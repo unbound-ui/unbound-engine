@@ -974,9 +974,9 @@ mod tests {
         assert!(diff_a.contains(
             "hud.hp,text,placeholder_mismatch,en-US,HP: {cur:int}/{max:int},zh-CN,生命: {cur}/{max:int},\"{cur:int}, {max:int}\"\n"
         ));
-        assert!(diff_a.contains(
-            "hud.title,text,fallback_only,en-US,\"Title, \"\"Main\"\"\",zh-CN,,\n"
-        ));
+        assert!(
+            diff_a.contains("hud.title,text,fallback_only,en-US,\"Title, \"\"Main\"\"\",zh-CN,,\n")
+        );
     }
 
     #[test]
@@ -996,7 +996,10 @@ mod tests {
         let report = audit_i18n(&table);
         assert_eq!(report.schema_version, I18N_AUDIT_JSON_SCHEMA_VERSION);
         assert!(!report.is_clean());
-        assert_eq!(report.locales, vec![Locale::EnUs, Locale::JaJp, Locale::ZhCn]);
+        assert_eq!(
+            report.locales,
+            vec![Locale::EnUs, Locale::JaJp, Locale::ZhCn]
+        );
         assert!(
             report
                 .missing_keys
