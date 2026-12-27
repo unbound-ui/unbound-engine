@@ -10,6 +10,7 @@ mod nav_bake;
 mod package;
 mod qa_farm;
 mod replay_diff;
+mod replay_mod_audit;
 mod scaffold;
 mod stress;
 
@@ -24,7 +25,7 @@ use unbound_engine_assets::{
     ValidationSeverity, cook_directory, validate_asset_directory,
 };
 use unbound_engine_core::time_machine::DesyncSearchStrategy;
-use unbound_engine_input::{InputError, ReplayFile};
+use unbound_engine_input::{InputError, ReplayFile, ReplayModMismatchPolicy};
 
 pub use crate::anim_cli::{
     ANIM_CHECK_JSON_SCHEMA_VERSION, AnimCheckDiagnostic, AnimCheckReport, AnimCheckSeverity,
@@ -108,11 +109,19 @@ pub use crate::replay_diff::{
     ReplayBatchEntryReport, ReplayDiffOptions, ReplayDiffReport, ReplayLayerDiffEntry,
     ReplayLayeredDiff, ReplayMetadata, ReplaySourceKind, ReplayTickEntry, ReplayTimeline,
     classify_input_error, classify_replay_hub_error, diff_replay_directories,
-    diff_replay_directories_with_options, diff_replay_directories_with_strategy, diff_replay_files,
-    diff_replay_files_with_options, diff_replay_files_with_strategy, diff_replay_paths,
+    diff_replay_directories_with_mod_audit, diff_replay_directories_with_options,
+    diff_replay_directories_with_strategy, diff_replay_files, diff_replay_files_with_options,
+    diff_replay_files_with_strategy, diff_replay_paths, diff_replay_paths_with_mod_audit,
     diff_replay_paths_with_options, diff_replay_paths_with_strategy, diff_replay_timelines,
-    diff_replay_timelines_with_options, diff_replay_timelines_with_strategy, format_hash_log_line,
-    parse_search_strategy, search_strategy_name,
+    diff_replay_timelines_with_mod_audit, diff_replay_timelines_with_options,
+    diff_replay_timelines_with_strategy, format_hash_log_line, parse_search_strategy,
+    search_strategy_name,
+};
+pub use crate::replay_mod_audit::{
+    MAX_MOD_BASELINE_BYTES, REPLAY_MOD_AUDIT_JSON_SCHEMA_VERSION, ReplayModAuditReport,
+    ReplayModEntrySummary, ReplayModFingerprintSummary, ReplayModMismatchEntry,
+    load_mod_baseline_from_path, mod_mismatch_kind_name, mod_mismatch_policy_name,
+    parse_mod_baseline_json, parse_mod_mismatch_policy,
 };
 pub use crate::scaffold::{
     MAX_TARGET_PATH_BYTES, STARTER_RUST_TOOLCHAIN_TOML, ScaffoldFailure, ScaffoldOptions,
@@ -164,6 +173,7 @@ pub const EXIT_CAS_CORRUPTED: u8 = 27;
 pub const EXIT_CAS_GC_FAILED: u8 = 28;
 pub const EXIT_RELOAD_PLAN_FAILED: u8 = 29;
 pub const EXIT_ANIM_CHECK_FAILED: u8 = 30;
+pub const EXIT_REPLAY_MOD_MISMATCH: u8 = 31;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -201,6 +211,10 @@ pub enum HubError {
     ReplayDiverged {
         report: String,
         first_divergent_tick: Option<u64>,
+    },
+    ReplayModMismatch {
+        report: String,
+        mismatch_count: usize,
     },
     BundleFailed {
         code: &'static str,
@@ -312,6 +326,7 @@ impl HubError {
             Self::ReplayFailed { is_io: true, .. } => EXIT_IO,
             Self::ReplayFailed { is_io: false, .. } => EXIT_REPLAY_FAILED,
             Self::ReplayDiverged { .. } => EXIT_REPLAY_DIVERGED,
+            Self::ReplayModMismatch { .. } => EXIT_REPLAY_MOD_MISMATCH,
             Self::BundleFailed { is_io: true, .. } => EXIT_IO,
             Self::BundleFailed { is_io: false, .. } => EXIT_BUNDLE_FAILED,
             Self::BundleChanged { .. } => EXIT_BUNDLE_CHANGED,
@@ -355,6 +370,7 @@ impl fmt::Display for HubError {
             | Self::ScaffoldFailed { report, .. }
             | Self::ReplayFailed { report, .. }
             | Self::ReplayDiverged { report, .. }
+            | Self::ReplayModMismatch { report, .. }
             | Self::BundleFailed { report, .. }
             | Self::BundleChanged { report, .. }
             | Self::StressDeterminismFailed { report, .. }
@@ -478,8 +494,8 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub cook <asset_dir> <out.ubpk> [--json]",
         "  unbound-engine-hub bundle-verify <bundle.ubpk> [--json]",
         "  unbound-engine-hub bundle-diff <old.ubpk> <new.ubpk> [--json] [--fail-on-changes]",
-        "  unbound-engine-hub replay-inspect <file.replay> [--json]",
-        "  unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--json]",
+        "  unbound-engine-hub replay-inspect <file.replay> [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
+        "  unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
@@ -682,18 +698,45 @@ fn run_cook(args: &[String]) -> Result<String, HubError> {
 
 fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
     let mut replay_path: Option<&str> = None;
+    let mut mod_baseline_path: Option<&str> = None;
+    let mut mod_policy = ReplayModMismatchPolicy::Strict;
     let mut json_output = false;
+    let mut idx = 0;
 
-    for arg in args {
-        let arg = arg.as_str();
+    while idx < args.len() {
+        let arg = args[idx].as_str();
         if arg == "--json" {
             json_output = true;
+            idx += 1;
+        } else if arg == "--mod-baseline" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--mod-baseline`",
+                )));
+            };
+            mod_baseline_path = Some(value);
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--mod-baseline=") {
+            mod_baseline_path = Some(value);
+            idx += 1;
+        } else if arg == "--mod-policy" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--mod-policy` (expected `strict` or `warn`)",
+                )));
+            };
+            mod_policy = parse_mod_mismatch_policy(value).map_err(HubError::InvalidArguments)?;
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--mod-policy=") {
+            mod_policy = parse_mod_mismatch_policy(value).map_err(HubError::InvalidArguments)?;
+            idx += 1;
         } else if arg.starts_with('-') {
             return Err(HubError::InvalidArguments(format!(
                 "unknown flag `{arg}` for `replay-inspect`"
             )));
         } else if replay_path.is_none() {
             replay_path = Some(arg);
+            idx += 1;
         } else {
             return Err(HubError::InvalidArguments(format!(
                 "unexpected positional argument `{arg}` for `replay-inspect`"
@@ -703,13 +746,20 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
 
     let Some(replay_path) = replay_path else {
         return Err(HubError::InvalidArguments(String::from(
-            "usage: unbound-engine-hub replay-inspect <file.replay> [--json]",
+            "usage: unbound-engine-hub replay-inspect <file.replay> [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
         )));
     };
 
     if replay_path.trim().is_empty() || replay_path.contains('\0') {
         return Err(HubError::InvalidArguments(String::from(
             "replay path must not be empty or contain NUL bytes",
+        )));
+    }
+    if let Some(baseline) = mod_baseline_path
+        && (baseline.trim().is_empty() || baseline.contains('\0'))
+    {
+        return Err(HubError::InvalidArguments(String::from(
+            "mod baseline path must not be empty or contain NUL bytes",
         )));
     }
 
@@ -829,8 +879,117 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
         }
     };
 
+    let mod_fingerprint_summary = match &replay.header.mod_fingerprint {
+        Some(fp) => match ReplayModFingerprintSummary::from_fingerprint(fp) {
+            Ok(summary) => Some(summary),
+            Err(err) => {
+                if json_output {
+                    let code = classify_input_error(&err);
+                    let message = err.to_string();
+                    return Err(HubError::ReplayFailed {
+                        code,
+                        report: format_replay_inspect_failure_json(
+                            &display_path,
+                            code,
+                            EXIT_REPLAY_FAILED,
+                            &message,
+                        ),
+                        is_io: false,
+                    });
+                }
+                return Err(HubError::Replay(err));
+            }
+        },
+        None => None,
+    };
+
+    let mut mod_baseline_display: Option<String> = None;
+    let mod_audit = if let Some(baseline_raw) = mod_baseline_path {
+        let baseline_path = Path::new(baseline_raw);
+        let baseline_display = normalize_display_path(baseline_path);
+        mod_baseline_display = Some(baseline_display);
+        let baseline_fp = match load_mod_baseline_from_path(baseline_path) {
+            Ok(fp) => fp,
+            Err(err) => {
+                if json_output {
+                    let (code, is_io) = classify_replay_hub_error(&err);
+                    let exit_code = if is_io { EXIT_IO } else { EXIT_REPLAY_FAILED };
+                    let message = err.to_string();
+                    return Err(HubError::ReplayFailed {
+                        code,
+                        report: format_replay_inspect_failure_json(
+                            &display_path,
+                            code,
+                            exit_code,
+                            &message,
+                        ),
+                        is_io,
+                    });
+                }
+                return Err(err);
+            }
+        };
+        let raw_report = match replay
+            .check_mod_compatibility(baseline_fp.as_ref(), ReplayModMismatchPolicy::Warn)
+        {
+            Ok(report) => report,
+            Err(err) => {
+                if json_output {
+                    let code = classify_input_error(&err);
+                    let message = err.to_string();
+                    return Err(HubError::ReplayFailed {
+                        code,
+                        report: format_replay_inspect_failure_json(
+                            &display_path,
+                            code,
+                            EXIT_REPLAY_FAILED,
+                            &message,
+                        ),
+                        is_io: false,
+                    });
+                }
+                return Err(HubError::Replay(err));
+            }
+        };
+        match ReplayModAuditReport::from_mismatch_report(&raw_report) {
+            Ok(audit) => Some(audit),
+            Err(err) => {
+                if json_output {
+                    let code = classify_input_error(&err);
+                    let message = err.to_string();
+                    return Err(HubError::ReplayFailed {
+                        code,
+                        report: format_replay_inspect_failure_json(
+                            &display_path,
+                            code,
+                            EXIT_REPLAY_FAILED,
+                            &message,
+                        ),
+                        is_io: false,
+                    });
+                }
+                return Err(HubError::Replay(err));
+            }
+        }
+    } else {
+        None
+    };
+
+    let mod_mismatch_failed = mod_policy == ReplayModMismatchPolicy::Strict
+        && mod_audit.as_ref().is_some_and(|audit| !audit.compatible);
+    let status_label = if mod_mismatch_failed {
+        "mod_mismatch"
+    } else {
+        "ok"
+    };
+    let exit_code = if mod_mismatch_failed {
+        EXIT_REPLAY_MOD_MISMATCH
+    } else {
+        EXIT_OK
+    };
+
     let total_ticks = replay.final_tick.saturating_add(1);
-    if json_output {
+    let rendered = if json_output {
         let layered_json = match &replay.final_layered_hash {
             Some(layered) => JsonValue::object([
                 (
@@ -856,6 +1015,19 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
             None => JsonValue::Null,
         };
 
+        let mod_fp_json = match &mod_fingerprint_summary {
+            Some(summary) => summary.to_json_value(),
+            None => JsonValue::Null,
+        };
+        let mod_audit_json = match &mod_audit {
+            Some(audit) => audit.to_json_value(),
+            None => JsonValue::Null,
+        };
+        let mod_baseline_json = match &mod_baseline_display {
+            Some(path_str) => JsonValue::string(path_str),
+            None => JsonValue::Null,
+        };
+
         let checkpoint_interval = replay.header.checkpoint_interval_ticks;
         let payload = JsonValue::object([
             (
@@ -869,7 +1041,8 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
                 "engine_version",
                 JsonValue::string(&replay.header.engine_version),
             ),
-            ("file", JsonValue::string(replay_path)),
+            ("exit_code", JsonValue::U64(u64::from(exit_code))),
+            ("file", JsonValue::string(&display_path)),
             ("final_layered_hash", layered_json),
             ("final_tick", JsonValue::U64(replay.final_tick)),
             (
@@ -885,58 +1058,95 @@ fn run_replay_inspect(args: &[String]) -> Result<String, HubError> {
                 JsonValue::string(format!("0x{:016x}", replay.header.initial_world_hash)),
             ),
             ("map_id", JsonValue::string(&replay.header.map_id)),
+            ("mod_audit", mod_audit_json),
+            ("mod_baseline", mod_baseline_json),
+            ("mod_fingerprint", mod_fp_json),
+            (
+                "mod_policy",
+                JsonValue::string(mod_mismatch_policy_name(mod_policy)),
+            ),
+            (
+                "schema_version",
+                JsonValue::U64(REPLAY_INSPECT_JSON_SCHEMA_VERSION),
+            ),
             (
                 "seed",
                 JsonValue::string(format!("0x{:016x}", replay.header.seed)),
             ),
-            ("status", JsonValue::string("ok")),
+            ("status", JsonValue::string(status_label)),
             ("tick_hz", JsonValue::U64(u64::from(replay.header.tick_hz))),
             ("total_ticks", JsonValue::U64(total_ticks)),
         ]);
-        return Ok(payload.to_pretty_string());
+        payload.to_pretty_string()
+    } else {
+        let mut lines = vec![
+            format!("replay-inspect: status={status_label} file={display_path}"),
+            format!("format_version: {}", replay.header.format_version),
+            format!("engine_version: {}", replay.header.engine_version),
+            format!("map_id: {}", replay.header.map_id),
+            format!("seed: 0x{:016x}", replay.header.seed),
+            format!("tick_hz: {}", replay.header.tick_hz),
+            format!("total_ticks: {total_ticks}"),
+            format!("final_tick: {}", replay.final_tick),
+            format!("delta_frames: {}", replay.frames.len()),
+            format!("checkpoints: {}", replay.checkpoints.len()),
+            format!(
+                "checkpoint_interval_ticks: {}",
+                replay.header.checkpoint_interval_ticks
+            ),
+            format!(
+                "initial_world_hash: 0x{:016x}",
+                replay.header.initial_world_hash
+            ),
+            format!("final_world_hash: 0x{:016x}", replay.final_world_hash),
+        ];
+
+        if let Some(layered) = &replay.final_layered_hash {
+            let world_hex = encode_hex(&layered.world_hash);
+            let ecs_hex = encode_hex(&layered.ecs_hash);
+            let physics_hex = encode_hex(&layered.physics_hash);
+            let nav_hex = encode_hex(&layered.nav_hash);
+            let input_hex = encode_hex(&layered.input_hash);
+            let rng_hex = encode_hex(&layered.rng_clock_hash);
+            let anim_hex = encode_hex(&layered.animation_hash);
+
+            lines.push(format!("final_layered_world_hash: {world_hex}"));
+            lines.push(format!("final_layer_ecs: {ecs_hex}"));
+            lines.push(format!("final_layer_physics: {physics_hex}"));
+            lines.push(format!("final_layer_nav: {nav_hex}"));
+            lines.push(format!("final_layer_input: {input_hex}"));
+            lines.push(format!("final_layer_rng_clock: {rng_hex}"));
+            lines.push(format!("final_layer_animation: {anim_hex}"));
+        }
+
+        if let Some(summary) = &mod_fingerprint_summary {
+            lines.extend(summary.to_plain_lines("mod_fingerprint_"));
+        } else {
+            lines.push(String::from("mod_fingerprint: none (legacy)"));
+        }
+
+        if let Some(baseline_str) = &mod_baseline_display {
+            lines.push(format!(
+                "mod_baseline: {baseline_str} (policy={})",
+                mod_mismatch_policy_name(mod_policy)
+            ));
+        }
+        if let Some(audit) = &mod_audit {
+            lines.extend(audit.to_plain_lines());
+        }
+
+        lines.join("\n")
+    };
+
+    if mod_mismatch_failed {
+        let mismatch_count = mod_audit.as_ref().map_or(0, |audit| audit.mismatch_count);
+        return Err(HubError::ReplayModMismatch {
+            report: rendered,
+            mismatch_count,
+        });
     }
 
-    let mut lines = vec![
-        format!("replay-inspect: status=ok file={replay_path}"),
-        format!("format_version: {}", replay.header.format_version),
-        format!("engine_version: {}", replay.header.engine_version),
-        format!("map_id: {}", replay.header.map_id),
-        format!("seed: 0x{:016x}", replay.header.seed),
-        format!("tick_hz: {}", replay.header.tick_hz),
-        format!("total_ticks: {total_ticks}"),
-        format!("final_tick: {}", replay.final_tick),
-        format!("delta_frames: {}", replay.frames.len()),
-        format!("checkpoints: {}", replay.checkpoints.len()),
-        format!(
-            "checkpoint_interval_ticks: {}",
-            replay.header.checkpoint_interval_ticks
-        ),
-        format!(
-            "initial_world_hash: 0x{:016x}",
-            replay.header.initial_world_hash
-        ),
-        format!("final_world_hash: 0x{:016x}", replay.final_world_hash),
-    ];
-
-    if let Some(layered) = &replay.final_layered_hash {
-        let world_hex = encode_hex(&layered.world_hash);
-        let ecs_hex = encode_hex(&layered.ecs_hash);
-        let physics_hex = encode_hex(&layered.physics_hash);
-        let nav_hex = encode_hex(&layered.nav_hash);
-        let input_hex = encode_hex(&layered.input_hash);
-        let rng_hex = encode_hex(&layered.rng_clock_hash);
-        let anim_hex = encode_hex(&layered.animation_hash);
-
-        lines.push(format!("final_layered_world_hash: {world_hex}"));
-        lines.push(format!("final_layer_ecs: {ecs_hex}"));
-        lines.push(format!("final_layer_physics: {physics_hex}"));
-        lines.push(format!("final_layer_nav: {nav_hex}"));
-        lines.push(format!("final_layer_input: {input_hex}"));
-        lines.push(format!("final_layer_rng_clock: {rng_hex}"));
-        lines.push(format!("final_layer_animation: {anim_hex}"));
-    }
-
-    Ok(lines.join("\n"))
+    Ok(rendered)
 }
 
 fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
@@ -944,6 +1154,8 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
     let mut json_output = false;
     let mut strategy = DesyncSearchStrategy::Binary;
     let mut window_overlap = false;
+    let mut mod_baseline_path: Option<&str> = None;
+    let mut mod_policy = ReplayModMismatchPolicy::Strict;
     let mut idx = 0;
 
     while idx < args.len() {
@@ -965,6 +1177,28 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
         } else if let Some(value) = arg.strip_prefix("--strategy=") {
             strategy = parse_search_strategy(value).map_err(HubError::InvalidArguments)?;
             idx += 1;
+        } else if arg == "--mod-baseline" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--mod-baseline`",
+                )));
+            };
+            mod_baseline_path = Some(value);
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--mod-baseline=") {
+            mod_baseline_path = Some(value);
+            idx += 1;
+        } else if arg == "--mod-policy" {
+            let Some(value) = args.get(idx + 1).map(String::as_str) else {
+                return Err(HubError::InvalidArguments(String::from(
+                    "missing value for `--mod-policy` (expected `strict` or `warn`)",
+                )));
+            };
+            mod_policy = parse_mod_mismatch_policy(value).map_err(HubError::InvalidArguments)?;
+            idx += 2;
+        } else if let Some(value) = arg.strip_prefix("--mod-policy=") {
+            mod_policy = parse_mod_mismatch_policy(value).map_err(HubError::InvalidArguments)?;
+            idx += 1;
         } else if arg.starts_with('-') {
             return Err(HubError::InvalidArguments(format!(
                 "unknown flag `{arg}` for `replay-diff`"
@@ -977,7 +1211,7 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
 
     if positional.len() != 2 {
         return Err(HubError::InvalidArguments(String::from(
-            "usage: unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--json]",
+            "usage: unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
         )));
     }
 
@@ -995,17 +1229,59 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
             "replay-diff paths must not be empty or contain NUL bytes",
         )));
     }
+    if let Some(baseline) = mod_baseline_path
+        && (baseline.trim().is_empty() || baseline.contains('\0'))
+    {
+        return Err(HubError::InvalidArguments(String::from(
+            "mod baseline path must not be empty or contain NUL bytes",
+        )));
+    }
 
     let expected_path = Path::new(positional[0]);
     let actual_path = Path::new(positional[1]);
     let exp_display = normalize_display_path(expected_path);
     let act_display = normalize_display_path(actual_path);
 
+    let loaded_mod_baseline = if let Some(baseline_raw) = mod_baseline_path {
+        match load_mod_baseline_from_path(Path::new(baseline_raw)) {
+            Ok(fp) => Some(fp),
+            Err(err) => {
+                if json_output {
+                    let (code, is_io) = classify_replay_hub_error(&err);
+                    let exit_code = if is_io { EXIT_IO } else { EXIT_REPLAY_FAILED };
+                    let message = err.to_string();
+                    return Err(HubError::ReplayFailed {
+                        code,
+                        report: format_replay_diff_failure_json(
+                            &exp_display,
+                            &act_display,
+                            "mod_baseline",
+                            code,
+                            exit_code,
+                            &message,
+                        ),
+                        is_io,
+                    });
+                }
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
+    let mod_baseline_ref = loaded_mod_baseline.as_ref().map(Option::as_ref);
+
     let exp_is_dir = fs::metadata(expected_path).is_ok_and(|meta| meta.is_dir());
     let act_is_dir = fs::metadata(actual_path).is_ok_and(|meta| meta.is_dir());
 
     if exp_is_dir && act_is_dir {
-        match diff_replay_directories_with_options(expected_path, actual_path, diff_options) {
+        match diff_replay_directories_with_mod_audit(
+            expected_path,
+            actual_path,
+            diff_options,
+            mod_baseline_ref,
+            mod_policy,
+        ) {
             Ok(batch) => {
                 let rendered = if json_output {
                     batch.to_json_string()
@@ -1014,6 +1290,11 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
                 };
                 if batch.exit_code == EXIT_OK {
                     return Ok(rendered);
+                } else if batch.exit_code == EXIT_REPLAY_MOD_MISMATCH {
+                    return Err(HubError::ReplayModMismatch {
+                        report: rendered,
+                        mismatch_count: batch.diverged_count,
+                    });
                 } else if batch.exit_code == EXIT_REPLAY_DIVERGED {
                     return Err(HubError::ReplayDiverged {
                         report: rendered,
@@ -1125,12 +1406,14 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
         }
     };
 
-    let report = diff_replay_timelines_with_options(
+    let report = diff_replay_timelines_with_mod_audit(
         &expected,
         &actual,
         &exp_display,
         &act_display,
         diff_options,
+        mod_baseline_ref,
+        mod_policy,
     );
     let rendered = if json_output {
         report.to_json_string()
@@ -1145,6 +1428,15 @@ fn run_replay_diff(args: &[String]) -> Result<String, HubError> {
             code: "NO_OVERLAPPING_WINDOW",
             report: rendered,
             is_io: false,
+        })
+    } else if report.exit_code == EXIT_REPLAY_MOD_MISMATCH {
+        let mismatch_count = report
+            .mod_audit
+            .as_ref()
+            .map_or(0, |audit| audit.mismatch_count);
+        Err(HubError::ReplayModMismatch {
+            report: rendered,
+            mismatch_count,
         })
     } else {
         Err(HubError::ReplayDiverged {

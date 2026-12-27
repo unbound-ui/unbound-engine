@@ -8,11 +8,17 @@ use unbound_engine_core::time_machine::{
 use unbound_engine_core::{
     HashLayer, LayeredWorldHash, WorldHashDiagnostic, hash_to_hex, hex_to_hash,
 };
-use unbound_engine_input::{InputError, REPLAY_MAGIC, ReplayFile, fold_blake3_to_u64};
+use unbound_engine_input::{
+    InputError, REPLAY_MAGIC, ReplayFile, ReplayModMismatchPolicy, ReplayModStackFingerprint,
+    fold_blake3_to_u64,
+};
 
 use crate::doctor::normalize_display_path;
 use crate::json::{JsonValue, ParsedJson};
-use crate::{EXIT_OK, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, HubError};
+use crate::replay_mod_audit::ReplayModAuditReport;
+use crate::{
+    EXIT_OK, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_REPLAY_MOD_MISMATCH, HubError,
+};
 
 pub const REPLAY_DIFF_JSON_SCHEMA_VERSION: u64 = 1;
 
@@ -94,6 +100,7 @@ pub struct ReplayTickEntry {
 pub struct ReplayTimeline {
     pub source_kind: ReplaySourceKind,
     pub metadata: Option<ReplayMetadata>,
+    pub mod_fingerprint: Option<ReplayModStackFingerprint>,
     pub initial_world_hash: Option<u64>,
     pub initial_layered_hash: Option<LayeredWorldHash>,
     pub entries: BTreeMap<u64, ReplayTickEntry>,
@@ -134,6 +141,7 @@ impl ReplayTimeline {
         Self {
             source_kind: self.source_kind,
             metadata: self.metadata.clone(),
+            mod_fingerprint: self.mod_fingerprint.clone(),
             initial_world_hash: None,
             initial_layered_hash: None,
             entries,
@@ -169,6 +177,7 @@ impl ReplayTimeline {
                 tick_hz: replay.header.tick_hz,
                 final_tick: replay.final_tick,
             }),
+            mod_fingerprint: replay.header.mod_fingerprint.clone(),
             initial_world_hash: Some(replay.header.initial_world_hash),
             initial_layered_hash: replay.header.initial_layered_hash,
             entries,
@@ -184,6 +193,7 @@ impl ReplayTimeline {
                 Ok(Self {
                     source_kind: ReplaySourceKind::TimelineCheckpoint,
                     metadata: None,
+                    mod_fingerprint: None,
                     initial_world_hash: None,
                     initial_layered_hash: None,
                     entries,
@@ -258,6 +268,7 @@ impl ReplayTimeline {
                 Ok(Self {
                     source_kind: ReplaySourceKind::TimelineCheckpoint,
                     metadata,
+                    mod_fingerprint: None,
                     initial_world_hash,
                     initial_layered_hash,
                     entries,
@@ -306,6 +317,7 @@ impl ReplayTimeline {
         Ok(Self {
             source_kind: ReplaySourceKind::HashLog,
             metadata: None,
+            mod_fingerprint: None,
             initial_world_hash: None,
             initial_layered_hash: None,
             entries,
@@ -425,6 +437,7 @@ pub enum DivergenceKind {
     MissingTickInActual,
     MissingTickInExpected,
     MetadataMismatch,
+    ModStackMismatch,
     NoOverlappingWindow,
 }
 
@@ -438,6 +451,7 @@ impl DivergenceKind {
             Self::MissingTickInActual => "missing_tick_in_actual",
             Self::MissingTickInExpected => "missing_tick_in_expected",
             Self::MetadataMismatch => "metadata_mismatch",
+            Self::ModStackMismatch => "mod_stack_mismatch",
             Self::NoOverlappingWindow => "no_overlapping_window",
         }
     }
@@ -535,6 +549,7 @@ pub struct ReplayDiffReport {
     pub actual_world_hash: Option<u64>,
     pub layered_diff: Option<ReplayLayeredDiff>,
     pub metadata_mismatches: Vec<String>,
+    pub mod_audit: Option<ReplayModAuditReport>,
     pub window_aligned: bool,
     pub overlap_window: Option<(u64, u64)>,
     pub detail: String,
@@ -548,7 +563,15 @@ impl ReplayDiffReport {
 
     #[must_use]
     pub fn to_plain_text(&self) -> String {
-        let status = if self.matched { "ok" } else { "diverged" };
+        let status = if self.matched {
+            "ok"
+        } else if self.exit_code == EXIT_REPLAY_FAILED {
+            "failed"
+        } else if self.exit_code == EXIT_REPLAY_MOD_MISMATCH {
+            "mod_mismatch"
+        } else {
+            "diverged"
+        };
         let mut lines = vec![
             format!(
                 "replay-diff: status={status} divergence={} strategy={} probes={} compared_ticks={} expected_ticks={} actual_ticks={}",
@@ -610,6 +633,9 @@ impl ReplayDiffReport {
         }
         for mismatch in &self.metadata_mismatches {
             lines.push(format!("  - metadata: {mismatch}"));
+        }
+        if let Some(mod_audit) = &self.mod_audit {
+            lines.extend(mod_audit.to_plain_lines());
         }
         if !self.detail.is_empty() {
             lines.push(format!("detail: {}", self.detail));
@@ -740,6 +766,13 @@ impl ReplayDiffReport {
             ("matched", JsonValue::Bool(self.matched)),
             ("metadata_mismatches", JsonValue::Array(metadata_json)),
             (
+                "mod_audit",
+                match &self.mod_audit {
+                    Some(audit) => audit.to_json_value(),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
                 "overlap_window",
                 match self.overlap_window {
                     Some((start_tick, end_tick)) => JsonValue::object([
@@ -764,6 +797,8 @@ impl ReplayDiffReport {
                     "ok"
                 } else if self.exit_code == EXIT_REPLAY_FAILED {
                     "failed"
+                } else if self.exit_code == EXIT_REPLAY_MOD_MISMATCH {
+                    "mod_mismatch"
                 } else {
                     "diverged"
                 }),
@@ -840,12 +875,34 @@ pub fn diff_replay_paths_with_options(
     actual_path: &Path,
     options: ReplayDiffOptions,
 ) -> Result<ReplayDiffReport, HubError> {
+    diff_replay_paths_with_mod_audit(
+        expected_path,
+        actual_path,
+        options,
+        None,
+        ReplayModMismatchPolicy::Strict,
+    )
+}
+
+pub fn diff_replay_paths_with_mod_audit(
+    expected_path: &Path,
+    actual_path: &Path,
+    options: ReplayDiffOptions,
+    mod_baseline: Option<Option<&ReplayModStackFingerprint>>,
+    mod_policy: ReplayModMismatchPolicy,
+) -> Result<ReplayDiffReport, HubError> {
     let expected = ReplayTimeline::load_from_path(expected_path)?;
     let actual = ReplayTimeline::load_from_path(actual_path)?;
     let exp_label = normalize_display_path(expected_path);
     let act_label = normalize_display_path(actual_path);
-    Ok(diff_replay_timelines_with_options(
-        &expected, &actual, &exp_label, &act_label, options,
+    Ok(diff_replay_timelines_with_mod_audit(
+        &expected,
+        &actual,
+        &exp_label,
+        &act_label,
+        options,
+        mod_baseline,
+        mod_policy,
     ))
 }
 
@@ -887,6 +944,68 @@ pub fn diff_replay_timelines_with_strategy(
 
 #[must_use]
 pub fn diff_replay_timelines_with_options(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    options: ReplayDiffOptions,
+) -> ReplayDiffReport {
+    diff_replay_timelines_with_mod_audit(
+        expected,
+        actual,
+        expected_label,
+        actual_label,
+        options,
+        None,
+        ReplayModMismatchPolicy::Strict,
+    )
+}
+
+#[must_use]
+pub fn diff_replay_timelines_with_mod_audit(
+    expected: &ReplayTimeline,
+    actual: &ReplayTimeline,
+    expected_label: &str,
+    actual_label: &str,
+    options: ReplayDiffOptions,
+    mod_baseline: Option<Option<&ReplayModStackFingerprint>>,
+    mod_policy: ReplayModMismatchPolicy,
+) -> ReplayDiffReport {
+    let mut report =
+        diff_replay_timelines_inner(expected, actual, expected_label, actual_label, options);
+
+    let mod_audit = if let Some(baseline_opt) = mod_baseline {
+        ReplayModAuditReport::compare(baseline_opt, actual.mod_fingerprint.as_ref()).ok()
+    } else if expected.mod_fingerprint.is_some() || actual.mod_fingerprint.is_some() {
+        ReplayModAuditReport::compare(
+            expected.mod_fingerprint.as_ref(),
+            actual.mod_fingerprint.as_ref(),
+        )
+        .ok()
+    } else {
+        None
+    };
+
+    if let Some(ref audit) = mod_audit
+        && !audit.compatible
+        && mod_policy == ReplayModMismatchPolicy::Strict
+        && report.matched
+    {
+        report.matched = false;
+        report.exit_code = EXIT_REPLAY_MOD_MISMATCH;
+        report.divergence_kind = DivergenceKind::ModStackMismatch;
+        report.detail = format!(
+            "all compared tick hashes matched, but replay mod stack differed ({} mismatch(es))",
+            audit.mismatch_count
+        );
+    }
+
+    report.mod_audit = mod_audit;
+    report
+}
+
+#[must_use]
+fn diff_replay_timelines_inner(
     expected: &ReplayTimeline,
     actual: &ReplayTimeline,
     expected_label: &str,
@@ -956,6 +1075,7 @@ pub fn diff_replay_timelines_with_options(
                 actual_world_hash: Some(act_init),
                 layered_diff: init_layered_diff,
                 metadata_mismatches,
+                mod_audit: None,
                 window_aligned: false,
                 overlap_window: None,
                 detail,
@@ -1005,6 +1125,7 @@ fn diff_replay_timelines_window_overlap(
             actual_world_hash: None,
             layered_diff: None,
             metadata_mismatches,
+            mod_audit: None,
             window_aligned: true,
             overlap_window: None,
             detail: String::from("cannot compute overlapping tick window on empty timeline"),
@@ -1033,6 +1154,7 @@ fn diff_replay_timelines_window_overlap(
             actual_world_hash: None,
             layered_diff: None,
             metadata_mismatches,
+            mod_audit: None,
             window_aligned: true,
             overlap_window: None,
             detail: format!(
@@ -1067,6 +1189,7 @@ fn diff_replay_timelines_window_overlap(
             actual_world_hash: None,
             layered_diff: None,
             metadata_mismatches,
+            mod_audit: None,
             window_aligned: true,
             overlap_window: Some((overlap_start, overlap_end)),
             detail: format!(
@@ -1193,6 +1316,7 @@ fn diff_layered_timelines_via_time_machine(
                 actual_world_hash: act_world_hash,
                 layered_diff,
                 metadata_mismatches,
+                mod_audit: None,
                 window_aligned: false,
                 overlap_window: None,
                 detail,
@@ -1226,6 +1350,7 @@ fn diff_layered_timelines_via_time_machine(
                 actual_world_hash: None,
                 layered_diff: None,
                 metadata_mismatches,
+                mod_audit: None,
                 window_aligned: false,
                 overlap_window: None,
                 detail: format!(
@@ -1254,6 +1379,7 @@ fn diff_layered_timelines_via_time_machine(
             actual_world_hash: act_world_hash,
             layered_diff: None,
             metadata_mismatches,
+            mod_audit: None,
             window_aligned: false,
             overlap_window: None,
             detail: format!(
@@ -1310,6 +1436,7 @@ fn diff_layered_timelines_via_time_machine(
                         actual_world_hash: Some(act_entry.world_hash),
                         layered_diff: layered_mismatch,
                         metadata_mismatches,
+                        mod_audit: None,
                         window_aligned: false,
                         overlap_window: None,
                         detail,
@@ -1404,6 +1531,7 @@ fn diff_u64_timelines_linear(
                         actual_world_hash: Some(act_entry.world_hash),
                         layered_diff,
                         metadata_mismatches,
+                        mod_audit: None,
                         window_aligned: false,
                         overlap_window: None,
                         detail,
@@ -1432,6 +1560,7 @@ fn diff_u64_timelines_linear(
                     actual_world_hash: None,
                     layered_diff: None,
                     metadata_mismatches,
+                    mod_audit: None,
                     window_aligned: false,
                     overlap_window: None,
                     detail: format!(
@@ -1459,6 +1588,7 @@ fn diff_u64_timelines_linear(
                     actual_world_hash: Some(act_entry.world_hash),
                     layered_diff: None,
                     metadata_mismatches,
+                    mod_audit: None,
                     window_aligned: false,
                     overlap_window: None,
                     detail: format!(
@@ -1515,6 +1645,7 @@ fn finalize_matched_or_metadata_report(
             actual_world_hash: None,
             layered_diff: None,
             metadata_mismatches,
+            mod_audit: None,
             window_aligned: false,
             overlap_window: None,
             detail: String::from(
@@ -1908,6 +2039,8 @@ pub const fn classify_input_error(err: &InputError) -> &'static str {
         InputError::InvalidLayeredWorldHash { .. } => "INVALID_LAYERED_HASH",
         InputError::LayeredCheckpointMismatch { .. } => "CHECKPOINT_MISMATCH",
         InputError::NonMonotonicTick { .. } => "NON_MONOTONIC_TICK",
+        InputError::InvalidModFingerprint(_) => "INVALID_MOD_FINGERPRINT",
+        InputError::ModStackMismatch { .. } => "MOD_STACK_MISMATCH",
         _ => "REPLAY_ERROR",
     }
 }
@@ -1985,6 +2118,8 @@ impl ReplayBatchDiffReport {
             "ok"
         } else if self.failed_count > 0 {
             "failed"
+        } else if self.exit_code == EXIT_REPLAY_MOD_MISMATCH {
+            "mod_mismatch"
         } else {
             "diverged"
         };
@@ -2014,6 +2149,8 @@ impl ReplayBatchDiffReport {
             "ok"
         } else if self.failed_count > 0 {
             "failed"
+        } else if self.exit_code == EXIT_REPLAY_MOD_MISMATCH {
+            "mod_mismatch"
         } else {
             "diverged"
         };
@@ -2100,6 +2237,22 @@ pub fn diff_replay_directories_with_options(
     actual_dir: &Path,
     options: ReplayDiffOptions,
 ) -> Result<ReplayBatchDiffReport, HubError> {
+    diff_replay_directories_with_mod_audit(
+        expected_dir,
+        actual_dir,
+        options,
+        None,
+        ReplayModMismatchPolicy::Strict,
+    )
+}
+
+pub fn diff_replay_directories_with_mod_audit(
+    expected_dir: &Path,
+    actual_dir: &Path,
+    options: ReplayDiffOptions,
+    mod_baseline: Option<Option<&ReplayModStackFingerprint>>,
+    mod_policy: ReplayModMismatchPolicy,
+) -> Result<ReplayBatchDiffReport, HubError> {
     let expected_display = normalize_display_path(expected_dir);
     let actual_display = normalize_display_path(actual_dir);
 
@@ -2143,6 +2296,7 @@ pub fn diff_replay_directories_with_options(
     let mut entries = Vec::with_capacity(all_rel_paths.len());
     let mut matched_count = 0_usize;
     let mut diverged_count = 0_usize;
+    let mut mod_mismatch_count = 0_usize;
     let mut failed_count = 0_usize;
 
     for rel in all_rel_paths {
@@ -2178,7 +2332,13 @@ pub fn diff_replay_directories_with_options(
             (true, true) => {
                 let exp_path = expected_dir.join(&rel);
                 let act_path = actual_dir.join(&rel);
-                match diff_replay_paths_with_options(&exp_path, &act_path, options) {
+                match diff_replay_paths_with_mod_audit(
+                    &exp_path,
+                    &act_path,
+                    options,
+                    mod_baseline,
+                    mod_policy,
+                ) {
                     Ok(report) if report.is_match() => {
                         matched_count += 1;
                         entries.push(ReplayBatchEntryReport {
@@ -2196,6 +2356,18 @@ pub fn diff_replay_directories_with_options(
                             relative_path: rel,
                             status: "failed",
                             error_code: Some("NO_OVERLAPPING_WINDOW"),
+                            divergence_kind: Some(report.divergence_kind.as_str()),
+                            first_divergent_tick: None,
+                            detail: report.detail,
+                        });
+                    }
+                    Ok(report) if report.exit_code == EXIT_REPLAY_MOD_MISMATCH => {
+                        diverged_count += 1;
+                        mod_mismatch_count += 1;
+                        entries.push(ReplayBatchEntryReport {
+                            relative_path: rel,
+                            status: "mod_mismatch",
+                            error_code: Some("MOD_STACK_MISMATCH"),
                             divergence_kind: Some(report.divergence_kind.as_str()),
                             first_divergent_tick: None,
                             detail: report.detail,
@@ -2234,8 +2406,10 @@ pub fn diff_replay_directories_with_options(
     let matched = failed_count == 0 && diverged_count == 0;
     let exit_code = if failed_count > 0 {
         EXIT_REPLAY_FAILED
-    } else if diverged_count > 0 {
+    } else if diverged_count > mod_mismatch_count {
         EXIT_REPLAY_DIVERGED
+    } else if mod_mismatch_count > 0 {
+        EXIT_REPLAY_MOD_MISMATCH
     } else {
         EXIT_OK
     };

@@ -10,6 +10,7 @@ mod invariants_replay_diff;
 mod mod_cli;
 mod package_cli;
 mod qa_farm_cli;
+mod replay_mod_fingerprint_cli;
 mod stress_cli;
 mod w5_scaffold_and_diagnostics_determinism;
 
