@@ -9,8 +9,8 @@ use unbound_engine_assets::{
     MOUNT_PRIORITY_DLC, MOUNT_PRIORITY_MOD, MOUNT_PRIORITY_PATCH, ModId, ModLayerDelta,
     ModLayerDeltaKind, ModOverlayDiffReport, ModOverlaySnapshot, ModOverlayStats, ModSemVer,
     ModStackController, ModStackError, ModValidationOptions, MountLayerTier, OverlayAssetChange,
-    OverlayLayerKind, OverlayLayerRef, VirtualMountStack,
-    audit_mod_stack_snapshot, audit_virtual_mount_stack, diff_mod_stacks,
+    OverlayLayerKind, OverlayLayerRef, VirtualMountStack, audit_mod_stack_snapshot,
+    audit_virtual_mount_stack, diff_mod_stacks,
 };
 
 use crate::doctor::normalize_display_path;
@@ -837,24 +837,23 @@ fn diff_mod_overlay_internal(
     options: &ModOverlayDiffOptions,
     json_output: bool,
 ) -> Result<ModOverlayDiffCliReport, HubError> {
-    let (before_snapshot, after_snapshot) =
-        if let (Some(before_path), Some(after_path)) =
-            (&options.before_snapshot, &options.after_snapshot)
-        {
-            let before = load_snapshot_from_file(before_path, json_output)?;
-            let after = load_snapshot_from_file(after_path, json_output)?;
-            (before, after)
-        } else if let (Some(before_opts), Some(after_opts)) =
-            (&options.before_stack, &options.after_stack)
-        {
-            let before = build_overlay_snapshot(before_opts, "mod-overlay-diff", json_output)?;
-            let after = build_overlay_snapshot(after_opts, "mod-overlay-diff", json_output)?;
-            (before, after)
-        } else {
-            return Err(HubError::InvalidArguments(
-                mod_overlay_diff_usage_text().to_owned(),
-            ));
-        };
+    let (before_snapshot, after_snapshot) = if let (Some(before_path), Some(after_path)) =
+        (&options.before_snapshot, &options.after_snapshot)
+    {
+        let before = load_snapshot_from_file(before_path, json_output)?;
+        let after = load_snapshot_from_file(after_path, json_output)?;
+        (before, after)
+    } else if let (Some(before_opts), Some(after_opts)) =
+        (&options.before_stack, &options.after_stack)
+    {
+        let before = build_overlay_snapshot(before_opts, "mod-overlay-diff", json_output)?;
+        let after = build_overlay_snapshot(after_opts, "mod-overlay-diff", json_output)?;
+        (before, after)
+    } else {
+        return Err(HubError::InvalidArguments(
+            mod_overlay_diff_usage_text().to_owned(),
+        ));
+    };
 
     let diff = diff_mod_stacks(&before_snapshot, &after_snapshot);
 
@@ -1337,10 +1336,7 @@ fn parse_shadow_kind(raw: &str) -> Result<AssetShadowKind, String> {
     }
 }
 
-fn required_str<'a>(
-    obj: &'a BTreeMap<String, ParsedJson>,
-    field: &str,
-) -> Result<&'a str, String> {
+fn required_str<'a>(obj: &'a BTreeMap<String, ParsedJson>, field: &str) -> Result<&'a str, String> {
     obj.get(field)
         .ok_or_else(|| format!("missing field `{field}`"))?
         .as_str()
@@ -1397,7 +1393,11 @@ fn required_bool(obj: &BTreeMap<String, ParsedJson>, field: &str) -> Result<bool
 }
 
 fn snapshot_to_json_value(snapshot: &ModOverlaySnapshot) -> JsonValue {
-    let layers = snapshot.layers.iter().map(layer_ref_to_json_value).collect();
+    let layers = snapshot
+        .layers
+        .iter()
+        .map(layer_ref_to_json_value)
+        .collect();
     let assets = snapshot
         .assets
         .values()
@@ -1416,7 +1416,10 @@ fn snapshot_to_json_value(snapshot: &ModOverlaySnapshot) -> JsonValue {
                     ),
                 ),
                 ("winner", layer_ref_to_json_value(&ownership.winner)),
-                ("winning_byte_len", JsonValue::U64(ownership.winning_byte_len)),
+                (
+                    "winning_byte_len",
+                    JsonValue::U64(ownership.winning_byte_len),
+                ),
                 (
                     "winning_content_blake3",
                     JsonValue::string(&ownership.winning_content_blake3),
@@ -1764,16 +1767,17 @@ fn map_mod_stack_error(
     err: &ModStackError,
     json_output: bool,
 ) -> HubError {
-    let (code, is_io) = match err {
-        ModStackError::Io { .. } => ("MOD_OVERLAY_IO_ERROR", true),
-        _ => ("MOD_OVERLAY_STACK_INVALID", false),
+    let code = if err.has_tamper_error() {
+        "MOD_OVERLAY_STACK_TAMPERED"
+    } else {
+        "MOD_OVERLAY_STACK_INVALID"
     };
     format_overlay_failure(
         command,
         schema_version,
         code,
         &err.to_string(),
-        is_io,
+        false,
         json_output,
     )
 }
@@ -1863,15 +1867,15 @@ mod tests {
     fn snapshot_json_roundtrips_from_raw_and_cli_wrapper_and_detects_tamper() {
         let mut stack = VirtualMountStack::new();
         let mut base = MemoryMount::new();
-        base.insert_file("textures/hero.png", b"base-hero".to_vec())
+        base.insert("textures/hero.png", b"base-hero".to_vec())
             .expect("insert base file");
         let mut mod_a = MemoryMount::new();
         mod_a
-            .insert_file("textures/hero.png", b"mod-a-hero".to_vec())
+            .insert("textures/hero.png", b"mod-a-hero".to_vec())
             .expect("insert mod_a file");
         let mut mod_b = MemoryMount::new();
         mod_b
-            .insert_file("textures/hero.png", b"mod-b-hero".to_vec())
+            .insert("textures/hero.png", b"mod-b-hero".to_vec())
             .expect("insert mod_b file");
 
         stack
@@ -1918,11 +1922,11 @@ mod tests {
     fn overlay_asset_change_kind_owner_flip_gate_matches_contract() {
         let mut stack_before = VirtualMountStack::new();
         let mut base = MemoryMount::new();
-        base.insert_file("config/ui.ron", b"v1".to_vec())
+        base.insert("config/ui.ron", b"v1".to_vec())
             .expect("insert base");
         let mut mod_a = MemoryMount::new();
         mod_a
-            .insert_file("config/ui.ron", b"alpha".to_vec())
+            .insert("config/ui.ron", b"alpha".to_vec())
             .expect("insert mod_a");
         stack_before
             .mount("base", MOUNT_PRIORITY_BASE, Box::new(base))
@@ -1934,11 +1938,11 @@ mod tests {
         let mut stack_after = VirtualMountStack::new();
         let mut base2 = MemoryMount::new();
         base2
-            .insert_file("config/ui.ron", b"v1".to_vec())
+            .insert("config/ui.ron", b"v1".to_vec())
             .expect("insert base2");
         let mut mod_b = MemoryMount::new();
         mod_b
-            .insert_file("config/ui.ron", b"beta".to_vec())
+            .insert("config/ui.ron", b"beta".to_vec())
             .expect("insert mod_b");
         stack_after
             .mount("base", MOUNT_PRIORITY_BASE, Box::new(base2))
