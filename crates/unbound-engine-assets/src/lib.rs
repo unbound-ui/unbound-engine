@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod error;
 pub mod handle;
 pub mod hot_reload_tx;
+pub mod i18n_font_fallback;
 pub mod loader;
 pub mod meta;
 pub mod mod_bundle;
@@ -51,6 +52,14 @@ pub use hot_reload_tx::{
     HotReloadBatchOutcome, HotReloadShadowed, HotReloadStageFailure, HotReloadStagingTable,
     HotReloadTxCoordinator, MountFileChange, Phase0FilterReport, StagedReloadEntry,
     StagedReloadStatus, filter_winning_layer_changes,
+};
+pub use i18n_font_fallback::{
+    CodepointRange, FontAssetDescriptor, FontAuditOptions, FontCoverageAuditReport,
+    FontFallbackError, FontFallbackRegistry, FontFallbackRegistryBuilder, FontMatchSource,
+    FontRole, FontScript, GlyphHitStat, I18N_FONT_AUDIT_REPORT_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_CONFIG_DIGEST_DOMAIN, I18N_FONT_FALLBACK_SCHEMA_VERSION, KeyCoverageAudit,
+    MAX_FONT_FALLBACK_CONFIG_BYTES, MAX_FONT_ID_LEN, MAX_FONT_LOCALE_LEN, MissingGlyphRecord,
+    ResolvedFontChain, ResolvedFontEntry, TofuSeverity, UnicodeRangeSet, validate_font_id,
 };
 pub use loader::{
     AssetLoader, AudioAssetLoader, AudioFormat, AudioSourceAsset, BinaryAsset, BinaryAssetLoader,
