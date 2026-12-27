@@ -19,6 +19,7 @@ pub mod mod_hot_reload_panel;
 pub mod mod_load_order_delta_patch_panel;
 pub mod mod_lockfile_panel;
 pub mod mod_sandbox_attestation_panel;
+pub mod mod_sandbox_quota_delta_patch_panel;
 pub mod mod_sandbox_quota_panel;
 pub mod mod_save_quarantine_panel;
 pub mod mod_stack_panel;
@@ -329,6 +330,36 @@ pub use mod_sandbox_attestation_panel::{
     ModSandboxAttestationUtilizationOverview, ModSandboxAttestationViolationEntry,
     classify_attestation_diagnostic_category, classify_attestation_diagnostic_severity,
     classify_attestation_violation_severity, diff_mod_sandbox_attestation_panels,
+};
+pub use mod_sandbox_quota_delta_patch_panel::{
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_PANEL_BPS_SCALE,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_PATCH_PANEL_SCHEMA_VERSION,
+    MOD_SANDBOX_QUOTA_PANEL_HARD_MAX_ASSET_CACHE_BYTES,
+    MOD_SANDBOX_QUOTA_PANEL_HARD_MAX_CPU_BUDGET_US, MOD_SANDBOX_QUOTA_PANEL_HARD_MAX_FILE_HANDLES,
+    MOD_SANDBOX_QUOTA_PANEL_HARD_MAX_FRAME_SLICE_US, MOD_SANDBOX_QUOTA_PANEL_HARD_MAX_MEMORY_BYTES,
+    MOD_SANDBOX_QUOTA_PANEL_HARD_MAX_RATE_OPS_PER_SEC, ModSandboxQuotaAuditFindingInput,
+    ModSandboxQuotaAuditFindingRow, ModSandboxQuotaDeltaApprovalStatusView,
+    ModSandboxQuotaDeltaAuditStatusView, ModSandboxQuotaDeltaEntryDiffRow,
+    ModSandboxQuotaDeltaEntryRow, ModSandboxQuotaDeltaEntrySortOrder,
+    ModSandboxQuotaDeltaOpKindView, ModSandboxQuotaDeltaPatchAlert,
+    ModSandboxQuotaDeltaPatchAlertKind, ModSandboxQuotaDeltaPatchDiffKindView,
+    ModSandboxQuotaDeltaPatchFilter, ModSandboxQuotaDeltaPatchHealthStatus,
+    ModSandboxQuotaDeltaPatchPanel, ModSandboxQuotaDeltaPatchPanelInput,
+    ModSandboxQuotaDeltaPatchPanelSnapshot, ModSandboxQuotaDeltaPatchQuarantineInput,
+    ModSandboxQuotaDeltaPatchQuarantineRow, ModSandboxQuotaDeltaPatchRecoveryInput,
+    ModSandboxQuotaDeltaPatchRecoveryRow, ModSandboxQuotaDeltaPatchRecoverySourceView,
+    ModSandboxQuotaDeltaPatchSeverity, ModSandboxQuotaDeltaPatchSnapshotInput,
+    ModSandboxQuotaDeltaPatchSnapshotRow, ModSandboxQuotaDeltaPatchSortOrder,
+    ModSandboxQuotaDeltaPatchSummary, ModSandboxQuotaDeltaPatchVersionDiff,
+    ModSandboxQuotaEntryDeltaInput, ModSandboxQuotaEntryInput, ModSandboxQuotaLimitsInput,
+    ModSandboxQuotaLockPolicyView, ModSandboxQuotaPreflightAuditInput,
+    ModSandboxQuotaProfileSummaryRow, ModSandboxQuotaRiskTransitionKind,
+    ModSandboxQuotaRiskTransitionRow, ModSandboxQuotaTierView,
+    classify_sandbox_quota_alert_severity, classify_sandbox_quota_approval_severity,
+    classify_sandbox_quota_audit_severity, classify_sandbox_quota_recovery_severity,
+    diff_mod_sandbox_quota_delta_patch_snapshots,
 };
 pub use mod_sandbox_quota_panel::{
     MOD_SANDBOX_QUOTA_PANEL_DIGEST_DOMAIN, MOD_SANDBOX_QUOTA_PANEL_SCHEMA_VERSION,
