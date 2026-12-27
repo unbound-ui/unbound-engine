@@ -704,8 +704,7 @@ pub fn diff_i18n_qa_panels(
         }
     }
 
-    let before_alerts: BTreeSet<String> =
-        before.alerts.iter().map(I18nQaAlert::alert_id).collect();
+    let before_alerts: BTreeSet<String> = before.alerts.iter().map(I18nQaAlert::alert_id).collect();
     let after_alerts: BTreeSet<String> = after.alerts.iter().map(I18nQaAlert::alert_id).collect();
     let added_alerts: Vec<String> = after_alerts.difference(&before_alerts).cloned().collect();
     let resolved_alerts: Vec<String> = before_alerts.difference(&after_alerts).cloned().collect();
@@ -838,20 +837,21 @@ impl I18nQaPanelSnapshot {
             if locale.is_empty() {
                 continue;
             }
-            let entry = coverage_by_locale
-                .entry(locale.clone())
-                .or_insert_with(|| LocaleCoverageRow {
-                    locale: locale.clone(),
-                    is_active: false,
-                    fallback_rank: None,
-                    total_keys: 0,
-                    translated_keys: 0,
-                    missing_keys: 0,
-                    fallback_keys: 0,
-                    coverage_permille: 0,
-                    alert_count: 0,
-                    max_alert_severity: None,
-                });
+            let entry =
+                coverage_by_locale
+                    .entry(locale.clone())
+                    .or_insert_with(|| LocaleCoverageRow {
+                        locale: locale.clone(),
+                        is_active: false,
+                        fallback_rank: None,
+                        total_keys: 0,
+                        translated_keys: 0,
+                        missing_keys: 0,
+                        fallback_keys: 0,
+                        coverage_permille: 0,
+                        alert_count: 0,
+                        max_alert_severity: None,
+                    });
             entry.total_keys = entry.total_keys.max(row.total_keys);
             entry.translated_keys = entry
                 .translated_keys
@@ -1270,11 +1270,7 @@ impl I18nQaPanelSnapshot {
             .iter()
             .filter(|rec| rec.status == I18nHotReloadStatus::RolledBack)
             .count();
-        let latest_revision = self
-            .hot_reload_records
-            .iter()
-            .map(|rec| rec.revision)
-            .max();
+        let latest_revision = self.hot_reload_records.iter().map(|rec| rec.revision).max();
         if hot_reload_rollback_count > 0 {
             bump_max_severity(&mut highest_severity, I18nQaSeverity::Error);
         }
@@ -1406,7 +1402,12 @@ fn encode_panel_canonical_bytes_into(snapshot: &I18nQaPanelSnapshot, out: &mut V
     }
 
     out.push(u8::from(snapshot.pseudo_localization.enabled));
-    out.extend_from_slice(&snapshot.pseudo_localization.expansion_permille.to_le_bytes());
+    out.extend_from_slice(
+        &snapshot
+            .pseudo_localization
+            .expansion_permille
+            .to_le_bytes(),
+    );
     out.push(u8::from(snapshot.pseudo_localization.accent_marks));
     out.push(u8::from(snapshot.pseudo_localization.bracket_delimiters));
     out.push(u8::from(snapshot.pseudo_localization.rtl_mirror));
@@ -1647,9 +1648,13 @@ mod tests {
         assert_eq!(first, buf);
 
         let mut compact = vec![b'Y'; 16];
-        snap_a.to_compact_json_into(&mut compact).expect("compact 1");
+        snap_a
+            .to_compact_json_into(&mut compact)
+            .expect("compact 1");
         let first_compact = compact.clone();
-        snap_b.to_compact_json_into(&mut compact).expect("compact 2");
+        snap_b
+            .to_compact_json_into(&mut compact)
+            .expect("compact 2");
         assert_eq!(first_compact, compact);
         assert!(!first_compact.contains(&b'\n'));
     }
@@ -1689,14 +1694,16 @@ mod tests {
                 LocaleCoverageRow::new("en-US", 100, 100, 0, 0),
                 LocaleCoverageRow::new("zh-Hans", 100, 90, 10, 0),
             ],
-            alerts: vec![I18nQaAlert::new(
-                "zh-Hans",
-                "ui.menu",
-                "play.title",
-                I18nQaAlertKind::TextExpansionOverflow,
-                "title overflow",
-            )
-            .with_overflow_metrics(30, 20)],
+            alerts: vec![
+                I18nQaAlert::new(
+                    "zh-Hans",
+                    "ui.menu",
+                    "play.title",
+                    I18nQaAlertKind::TextExpansionOverflow,
+                    "title overflow",
+                )
+                .with_overflow_metrics(30, 20),
+            ],
             hot_reload_records: vec![I18nHotReloadRecord {
                 revision: 7,
                 tick: 500,

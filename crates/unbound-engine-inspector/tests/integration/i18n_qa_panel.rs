@@ -116,7 +116,10 @@ fn multi_locale_coverage_summary_and_sort_orders_are_integer_deterministic() {
     );
     assert_eq!(snapshot.summary.overall_coverage_permille, 911);
     assert_eq!(snapshot.summary.health_status, "error");
-    assert_eq!(snapshot.summary.highest_severity, Some(I18nQaSeverity::Error));
+    assert_eq!(
+        snapshot.summary.highest_severity,
+        Some(I18nQaSeverity::Error)
+    );
     assert_eq!(snapshot.summary.latest_revision, Some(12));
     assert_eq!(snapshot.summary.hot_reload_rollback_count, 1);
 
@@ -166,7 +169,10 @@ fn alert_filtering_boundaries_cover_locale_namespace_kind_severity_and_prefix() 
     assert_eq!(overflow_view.alerts[0].locale, "de-DE");
     assert_eq!(overflow_view.alerts[0].expansion_permille, Some(1450));
     assert_eq!(
-        overflow_view.summary.alert_counts_by_kind.get("text_expansion_overflow"),
+        overflow_view
+            .summary
+            .alert_counts_by_kind
+            .get("text_expansion_overflow"),
         Some(&1)
     );
 
