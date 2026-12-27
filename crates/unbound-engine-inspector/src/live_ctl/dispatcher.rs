@@ -254,6 +254,73 @@ impl LiveCtlDispatcher {
         }
     }
 
+    pub fn dispatch_ndjson_bytes(
+        &mut self,
+        app: &mut EngineApp,
+        raw: &[u8],
+        codec: &NdjsonCodec,
+    ) -> CtlResponse {
+        match codec.decode_request_bytes(raw) {
+            Ok(request) => self.dispatch_request(app, &request),
+            Err(err) => {
+                self.commands_dispatched = self.commands_dispatched.saturating_add(1);
+                self.commands_failed = self.commands_failed.saturating_add(1);
+                CtlResponse::err(CtlRequestId::Number(0), err)
+            }
+        }
+    }
+
+    pub fn dispatch_ndjson_line_into(
+        &mut self,
+        app: &mut EngineApp,
+        line: &str,
+        codec: &NdjsonCodec,
+        out: &mut Vec<u8>,
+    ) -> Result<(), CtlError> {
+        match codec.decode_request_line(line) {
+            Ok(request) => {
+                self.commands_dispatched = self.commands_dispatched.saturating_add(1);
+                let command = match CtlCommand::from_request(&request) {
+                    Ok(cmd) => cmd,
+                    Err(err) => {
+                        self.commands_failed = self.commands_failed.saturating_add(1);
+                        return codec.encode_err_response_into(&request.id, &err, out);
+                    }
+                };
+                match self.execute_command(app, command) {
+                    Ok(result) => encode_command_result_into(&request.id, &result, codec, out),
+                    Err(err) => {
+                        self.commands_failed = self.commands_failed.saturating_add(1);
+                        codec.encode_err_response_into(&request.id, &err, out)
+                    }
+                }
+            }
+            Err(err) => {
+                self.commands_dispatched = self.commands_dispatched.saturating_add(1);
+                self.commands_failed = self.commands_failed.saturating_add(1);
+                codec.encode_err_response_into(&CtlRequestId::Number(0), &err, out)
+            }
+        }
+    }
+
+    pub fn dispatch_command_into(
+        &mut self,
+        app: &mut EngineApp,
+        id: &CtlRequestId,
+        command: CtlCommand,
+        codec: &NdjsonCodec,
+        out: &mut Vec<u8>,
+    ) -> Result<(), CtlError> {
+        self.commands_dispatched = self.commands_dispatched.saturating_add(1);
+        match self.execute_command(app, command) {
+            Ok(result) => encode_command_result_into(id, &result, codec, out),
+            Err(err) => {
+                self.commands_failed = self.commands_failed.saturating_add(1);
+                codec.encode_err_response_into(id, &err, out)
+            }
+        }
+    }
+
     pub fn dispatch_request(&mut self, app: &mut EngineApp, request: &CtlRequest) -> CtlResponse {
         self.commands_dispatched = self.commands_dispatched.saturating_add(1);
         let command = match CtlCommand::from_request(request) {
@@ -1226,9 +1293,62 @@ fn validate_relative_export_path(raw: &str) -> Result<PathBuf, CtlError> {
     Ok(clean)
 }
 
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_command_result_into(
+    id: &CtlRequestId,
+    result: &CtlCommandResult,
+    codec: &NdjsonCodec,
+    out: &mut Vec<u8>,
+) -> Result<(), CtlError> {
+    match result {
+        CtlCommandResult::Ping(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::Capabilities(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::WorldSummary(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::WorldQueryEntities(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::WorldInspectEntity(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::WorldSetField(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::WorldStepTicks(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::InputInject(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::SnapshotHash(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::PerfTelemetry(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::PerfFlamegraph(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::PerfBudgetReport(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::PerfTraceExport(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::PerfProfilerControl(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::TimeMachineStatus(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::TimeMachineSnapshot(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::TimeMachineSeek(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::TimeMachineStep(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::TimeMachineBranch(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::TimeMachineDiff(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::AnimGraphInspect(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::AnimGraphSetParam(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::AnimGraphValidate(v) => codec.encode_ok_response_into(id, v, out),
+        CtlCommandResult::EventBpTraceTick(v) => codec.encode_ok_response_into(id, v, out),
+    }
+}
+
 fn enforce_flamegraph_inline_budget(reply: &mut PerfFlamegraphReply, max_bytes: usize) {
-    let encoded_len =
-        |r: &PerfFlamegraphReply| serde_json::to_string(r).map_or(usize::MAX, |s| s.len());
+    let encoded_len = |r: &PerfFlamegraphReply| {
+        let mut counter = CountingWriter(0);
+        if serde_json::to_writer(&mut counter, r).is_ok() {
+            counter.0
+        } else {
+            usize::MAX
+        }
+    };
     if encoded_len(reply) <= max_bytes {
         return;
     }

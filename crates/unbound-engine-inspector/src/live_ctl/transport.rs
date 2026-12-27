@@ -166,13 +166,20 @@ pub fn serve_ndjson_stream<R: BufRead, W: Write>(
     codec: &NdjsonCodec,
 ) -> Result<usize, CtlError> {
     let mut processed = 0_usize;
-    while let Some(line) = codec.read_line_frame(reader)? {
+    let mut read_buf = Vec::with_capacity(256);
+    let mut write_buf = Vec::with_capacity(512);
+    while codec.read_line_frame_into(reader, &mut read_buf)? {
+        let line = std::str::from_utf8(&read_buf).map_err(|err| {
+            CtlError::new(
+                CtlErrorCode::ParseError,
+                format!("invalid UTF-8 in NDJSON frame: {err}"),
+            )
+        })?;
         if line.trim().is_empty() {
             continue;
         }
-        let response = dispatcher.dispatch_ndjson_line(app, &line, codec);
-        let encoded = codec.encode_response(&response)?;
-        codec.write_line_frame(writer, &encoded)?;
+        dispatcher.dispatch_ndjson_line_into(app, line, codec, &mut write_buf)?;
+        codec.write_line_frame_bytes(writer, &write_buf)?;
         processed = processed.saturating_add(1);
     }
     Ok(processed)

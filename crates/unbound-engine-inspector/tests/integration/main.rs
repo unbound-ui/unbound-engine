@@ -3,6 +3,7 @@ mod anim_graph_and_event_bp;
 mod editor_pie_passthrough;
 mod live_ctl;
 mod perf_flamegraph_ctl;
+mod perf_telemetry_zero_alloc_and_fault_injection;
 mod r4_inspector_passthrough;
 mod repro_and_filtering;
 #[cfg(feature = "editor")]

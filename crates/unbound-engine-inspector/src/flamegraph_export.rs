@@ -278,12 +278,14 @@ pub fn summarize_flamegraph(
     FlamegraphSummary::from_report(&report, node_tree)
 }
 
+type NodeKey<'a> = (&'a str, &'static str, &'static str);
+
 #[derive(Default)]
-struct NodeAggregate {
-    name: String,
+struct NodeAggregate<'a> {
+    name: &'a str,
     stack_path: String,
-    category: String,
-    stage: Option<String>,
+    category: &'static str,
+    stage: Option<&'static str>,
     depth: u16,
     call_count: u64,
     total_ns: u128,
@@ -291,7 +293,7 @@ struct NodeAggregate {
     max_ns: u64,
     alloc_count_total: u64,
     alloc_bytes_total: u64,
-    children: BTreeMap<String, NodeAggregate>,
+    children: BTreeMap<NodeKey<'a>, NodeAggregate<'a>>,
 }
 
 /// Aggregates span hierarchies across the queried frames into a deterministic call tree.
@@ -307,14 +309,19 @@ pub fn aggregate_flamegraph_nodes(
 
     let effective_max_depth = query.max_depth.clamp(1, MAX_SPAN_DEPTH);
     let mut total_window_frame_ns: u128 = 0;
-    let mut roots: BTreeMap<String, NodeAggregate> = BTreeMap::new();
+    let mut roots: BTreeMap<NodeKey<'_>, NodeAggregate<'_>> = BTreeMap::new();
+    let mut child_ns_by_parent: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut children_map: BTreeMap<u32, Vec<SpanRecord>> = BTreeMap::new();
+    let mut root_spans: Vec<SpanRecord> = Vec::new();
 
     for frame in &selected {
         total_window_frame_ns = total_window_frame_ns.saturating_add(u128::from(frame.duration_ns));
         let spans = ring.frame_spans(frame);
-        let child_ns_by_parent = compute_direct_child_ns(&spans);
-        let mut children_map: BTreeMap<u32, Vec<SpanRecord>> = BTreeMap::new();
-        let mut root_spans = Vec::new();
+        compute_direct_child_ns_into(&spans, &mut child_ns_by_parent);
+        for kids in children_map.values_mut() {
+            kids.clear();
+        }
+        root_spans.clear();
 
         for span in &spans {
             if span.parent_id == 0 {
@@ -343,12 +350,12 @@ pub fn aggregate_flamegraph_nodes(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_span_subtree(
-    ring: &FrameSpanRingBuffer,
+fn accumulate_span_subtree<'a>(
+    ring: &'a FrameSpanRingBuffer,
     span: &SpanRecord,
     children_map: &BTreeMap<u32, Vec<SpanRecord>>,
     child_ns_by_parent: &BTreeMap<u32, u64>,
-    siblings: &mut BTreeMap<String, NodeAggregate>,
+    siblings: &mut BTreeMap<NodeKey<'a>, NodeAggregate<'a>>,
     parent_path: &str,
     depth: usize,
     max_depth: usize,
@@ -357,13 +364,6 @@ fn accumulate_span_subtree(
     if depth >= max_depth {
         return;
     }
-
-    let name = ring.resolve_name(span.name_id);
-    let stack_path = if parent_path.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{parent_path};{name}")
-    };
 
     let stage = span.stage();
     let stage_allowed = match (stage_filter, stage) {
@@ -375,22 +375,28 @@ fn accumulate_span_subtree(
         return;
     }
 
+    let name = ring.resolve_name(span.name_id);
+    let category_str = span.category_enum().as_str();
+    let stage_str = stage.map_or("", Stage::as_str);
+
     let direct_child_ns = child_ns_by_parent.get(&span.span_id).copied().unwrap_or(0);
     let self_ns = span.duration_ns.saturating_sub(direct_child_ns);
 
-    let key = format!(
-        "{}|{}|{}",
-        name,
-        span.category_enum().as_str(),
-        stage.map_or("", Stage::as_str)
-    );
-    let node = siblings.entry(key).or_insert_with(|| NodeAggregate {
-        name: name.to_owned(),
-        stack_path: stack_path.clone(),
-        category: span.category_enum().as_str().to_owned(),
-        stage: stage.map(|s| s.as_str().to_owned()),
-        depth: depth as u16,
-        ..NodeAggregate::default()
+    let key: NodeKey<'a> = (name, category_str, stage_str);
+    let node = siblings.entry(key).or_insert_with(|| {
+        let stack_path = if parent_path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{parent_path};{name}")
+        };
+        NodeAggregate {
+            name,
+            stack_path,
+            category: category_str,
+            stage: stage.map(Stage::as_str),
+            depth: depth as u16,
+            ..NodeAggregate::default()
+        }
     });
     node.call_count = node.call_count.saturating_add(1);
     node.total_ns = node.total_ns.saturating_add(u128::from(span.duration_ns));
@@ -404,14 +410,16 @@ fn accumulate_span_subtree(
         .saturating_add(u64::from(span.alloc_bytes_delta));
 
     if let Some(kids) = children_map.get(&span.span_id) {
+        let child_parent_path = node.stack_path.as_str();
+        let child_siblings = &mut node.children;
         for kid in kids {
             accumulate_span_subtree(
                 ring,
                 kid,
                 children_map,
                 child_ns_by_parent,
-                &mut node.children,
-                &stack_path,
+                child_siblings,
+                child_parent_path,
                 depth + 1,
                 max_depth,
                 stage_filter,
@@ -421,7 +429,7 @@ fn accumulate_span_subtree(
 }
 
 fn finalize_node_aggregates(
-    nodes: BTreeMap<String, NodeAggregate>,
+    nodes: BTreeMap<NodeKey<'_>, NodeAggregate<'_>>,
     total_window_frame_ns: u128,
     min_duration_us: u64,
 ) -> Vec<FlamegraphNodeSummary> {
@@ -441,10 +449,10 @@ fn finalize_node_aggregates(
         let children =
             finalize_node_aggregates(agg.children, total_window_frame_ns, min_duration_us);
         out.push(FlamegraphNodeSummary {
-            name: agg.name,
+            name: agg.name.to_owned(),
             stack_path: agg.stack_path,
-            category: agg.category,
-            stage: agg.stage,
+            category: agg.category.to_owned(),
+            stage: agg.stage.map(str::to_owned),
             depth: agg.depth,
             call_count: agg.call_count,
             total_us,
@@ -553,7 +561,15 @@ impl ChromeTraceExporter {
         ring: &FrameSpanRingBuffer,
         config: &ChromeTraceExportConfig,
     ) -> ChromeTraceDocument {
+        Self::export_document_with_frame_count(ring, config).0
+    }
+
+    fn export_document_with_frame_count(
+        ring: &FrameSpanRingBuffer,
+        config: &ChromeTraceExportConfig,
+    ) -> (ChromeTraceDocument, usize) {
         let selected = select_frames_for_window(ring, config.last_n_frames, config.frame_range);
+        let captured_frames = selected.len();
         let diag = ring.diagnostics();
         let frame_range = match (selected.first(), selected.last()) {
             (Some(first), Some(last)) => Some([first.frame_index, last.frame_index]),
@@ -645,24 +661,49 @@ impl ChromeTraceExporter {
             0.0
         };
 
-        ChromeTraceDocument {
-            display_time_unit: CHROME_TRACE_DISPLAY_TIME_UNIT.to_owned(),
-            metadata: ChromeTraceMetadata {
-                engine: CHROME_TRACE_ENGINE_NAME.to_owned(),
-                schema_version: CHROME_TRACE_SCHEMA_VERSION,
-                fixed_dt_ms,
-                frame_range,
-                dropped_spans: diag.dropped_spans,
+        (
+            ChromeTraceDocument {
+                display_time_unit: CHROME_TRACE_DISPLAY_TIME_UNIT.to_owned(),
+                metadata: ChromeTraceMetadata {
+                    engine: CHROME_TRACE_ENGINE_NAME.to_owned(),
+                    schema_version: CHROME_TRACE_SCHEMA_VERSION,
+                    fixed_dt_ms,
+                    frame_range,
+                    dropped_spans: diag.dropped_spans,
+                },
+                trace_events: events,
             },
-            trace_events: events,
+            captured_frames,
+        )
+    }
+
+    pub fn export_json_into(
+        ring: &FrameSpanRingBuffer,
+        config: &ChromeTraceExportConfig,
+        out: &mut Vec<u8>,
+    ) -> Result<(), InspectorError> {
+        let (document, _) = Self::export_document_with_frame_count(ring, config);
+        out.clear();
+        let res = if config.pretty {
+            serde_json::to_writer_pretty(&mut *out, &document)
+        } else {
+            serde_json::to_writer(&mut *out, &document)
+        };
+        if let Err(err) = res {
+            out.clear();
+            return Err(InspectorError::Serialization {
+                format: "chrome_trace_json",
+                message: err.to_string(),
+            });
         }
+        Ok(())
     }
 
     pub fn export(
         ring: &FrameSpanRingBuffer,
         config: &ChromeTraceExportConfig,
     ) -> Result<ChromeTraceExportOutput, InspectorError> {
-        let document = Self::export_document(ring, config);
+        let (document, captured_frames) = Self::export_document_with_frame_count(ring, config);
         let json = if config.pretty {
             serde_json::to_string_pretty(&document)
         } else {
@@ -673,8 +714,6 @@ impl ChromeTraceExporter {
             message: err.to_string(),
         })?;
 
-        let selected = select_frames_for_window(ring, config.last_n_frames, config.frame_range);
-        let captured_frames = selected.len();
         let frame_index_range = document.metadata.frame_range;
         let event_count = document.trace_events.len();
         let bytes = json.len();
@@ -695,6 +734,14 @@ impl ChromeTraceExporter {
 /// Computes a standard FIPS 180-4 SHA-256 hex digest without external crate dependencies.
 #[must_use]
 pub fn compute_sha256_hex(data: &[u8]) -> String {
+    let mut out = String::with_capacity(64);
+    compute_sha256_hex_into(data, &mut out);
+    out
+}
+
+/// Computes a standard FIPS 180-4 SHA-256 hex digest directly into `out` with zero heap
+/// allocations when `out` has at least 64 bytes of capacity.
+pub fn compute_sha256_hex_into(data: &[u8], out: &mut String) {
     const K: [u32; 64] = [
         0x428a_2f98,
         0x7137_4491,
@@ -772,18 +819,9 @@ pub fn compute_sha256_hex(data: &[u8]) -> String {
         0x1f83_d9ab,
         0x5be0_cd19,
     ];
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
     let mut w = [0_u32; 64];
-    for chunk in padded.chunks_exact(64) {
+
+    let compress = |state: &mut [u32; 8], w: &mut [u32; 64], chunk: &[u8]| {
         for (i, word) in chunk.chunks_exact(4).enumerate() {
             w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
@@ -796,7 +834,7 @@ pub fn compute_sha256_hex(data: &[u8]) -> String {
                 .wrapping_add(s1);
         }
 
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
@@ -827,17 +865,32 @@ pub fn compute_sha256_hex(data: &[u8]) -> String {
         state[5] = state[5].wrapping_add(f);
         state[6] = state[6].wrapping_add(g);
         state[7] = state[7].wrapping_add(h);
+    };
+
+    let chunks = data.chunks_exact(64);
+    let rem = chunks.remainder();
+    for chunk in chunks {
+        compress(&mut state, &mut w, chunk);
+    }
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut tail = [0_u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let tail_len = if rem.len() < 56 { 64 } else { 128 };
+    tail[tail_len - 8..tail_len].copy_from_slice(&bit_len.to_be_bytes());
+    for chunk in tail[..tail_len].chunks_exact(64) {
+        compress(&mut state, &mut w, chunk);
     }
 
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
+    out.clear();
     for word in state {
         for byte in word.to_be_bytes() {
             out.push(HEX[(byte >> 4) as usize] as char);
             out.push(HEX[(byte & 0x0f) as usize] as char);
         }
     }
-    out
 }
 
 #[must_use]
@@ -878,15 +931,14 @@ fn select_frames_for_window(
     all
 }
 
-fn compute_direct_child_ns(spans: &[SpanRecord]) -> BTreeMap<u32, u64> {
-    let mut by_parent: BTreeMap<u32, u64> = BTreeMap::new();
+fn compute_direct_child_ns_into(spans: &[SpanRecord], by_parent: &mut BTreeMap<u32, u64>) {
+    by_parent.clear();
     for span in spans {
         if span.parent_id != 0 {
             let entry = by_parent.entry(span.parent_id).or_insert(0);
             *entry = entry.saturating_add(span.duration_ns);
         }
     }
-    by_parent
 }
 
 fn ns_to_us_f64(ns: u64) -> f64 {
