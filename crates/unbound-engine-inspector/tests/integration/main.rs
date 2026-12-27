@@ -9,6 +9,7 @@ mod i18n_variant_history_panel;
 mod live_ctl;
 mod mod_conflict_panel;
 mod mod_delta_bundle_panel;
+mod mod_dependency_lock_panel;
 mod mod_hot_reload_panel;
 mod mod_lockfile_panel;
 mod mod_sandbox_attestation_panel;

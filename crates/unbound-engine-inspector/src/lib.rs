@@ -11,6 +11,7 @@ pub mod i18n_variant_history_panel;
 pub mod live_ctl;
 pub mod mod_conflict_panel;
 pub mod mod_delta_bundle_panel;
+pub mod mod_dependency_lock_panel;
 pub mod mod_hot_reload_panel;
 pub mod mod_lockfile_panel;
 pub mod mod_sandbox_attestation_panel;
@@ -186,6 +187,25 @@ pub use mod_delta_bundle_panel::{
     ModDeltaBundleSummary, ModDeltaChangeKind, ModDeltaDiffEntry, ModDeltaEntryRollbackFeasibility,
     ModDeltaRollbackPreview, ModDeltaRollbackStatus, ModDeltaSortOrder,
     classify_delta_alert_severity,
+};
+pub use mod_dependency_lock_panel::{
+    MOD_DEPENDENCY_LOCK_DIFF_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_PANEL_BPS_SCALE,
+    MOD_DEPENDENCY_LOCK_PANEL_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_PANEL_SCHEMA_VERSION,
+    ModDependencyLockAlert, ModDependencyLockAlertKind, ModDependencyLockBaselineDiffRow,
+    ModDependencyLockBaselineEntryInput, ModDependencyLockBaselineRow,
+    ModDependencyLockDiffKindView, ModDependencyLockFilter, ModDependencyLockHealthStatus,
+    ModDependencyLockOpDiffRow, ModDependencyLockOpRow, ModDependencyLockOpSortOrder,
+    ModDependencyLockPanel, ModDependencyLockPanelInput, ModDependencyLockPanelSnapshot,
+    ModDependencyLockPatchOpInput, ModDependencyLockQuarantineInput,
+    ModDependencyLockQuarantineRow, ModDependencyLockRecoveryInput,
+    ModDependencyLockRecoverySourceView, ModDependencyLockRiskTransitionKind,
+    ModDependencyLockRiskTransitionRow, ModDependencyLockSeverity, ModDependencyLockSnapshotInput,
+    ModDependencyLockSnapshotRow, ModDependencyLockSortOrder, ModDependencyLockSummary,
+    ModDependencyLockVersionDiff, ModDependencyPatchOpKindView, ModDependencyRiskLevelView,
+    ModDependencyUpgradeAuditInput, ModDependencyUpgradeVerdictView,
+    classify_dependency_lock_alert_severity, classify_dependency_lock_recovery_severity,
+    classify_dependency_risk_severity, classify_upgrade_verdict_severity,
+    diff_mod_dependency_lock_snapshots,
 };
 pub use mod_hot_reload_panel::{
     HotReloadAffectedModEntry, HotReloadCheckpointView, HotReloadColdRestartEntry,
