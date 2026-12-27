@@ -164,7 +164,7 @@ fn mod_audit_multi_mod_override_chain_and_arg_order_invariance() {
         &mod_b,
         "community.beta",
         ModSemVer::new(1, 1, 0),
-        &[("community.alpha", ModLoadOrder::After)],
+        &[("community.alpha", ModLoadOrder::LoadAfter)],
         true,
         &[("patches/beta.ron", &beta_patch)],
     );
@@ -311,7 +311,7 @@ fn mod_audit_conflict_warn_and_strict_modes() {
         &mod_overhaul,
         "community.overhaul",
         ModSemVer::new(1, 0, 0),
-        &[("community.balance", ModLoadOrder::After)],
+        &[("community.balance", ModLoadOrder::LoadAfter)],
         true,
         &[("patches/overhaul.ron", &overhaul_patch)],
     );
@@ -331,7 +331,7 @@ fn mod_audit_conflict_warn_and_strict_modes() {
         &mod_tweak,
         "community.tweak",
         ModSemVer::new(1, 0, 0),
-        &[("community.overhaul", ModLoadOrder::After)],
+        &[("community.overhaul", ModLoadOrder::LoadAfter)],
         true,
         &[("patches/tweak.ron", &tweak_patch)],
     );
@@ -363,7 +363,9 @@ fn mod_audit_conflict_warn_and_strict_modes() {
         Some(u64::from(EXIT_OK))
     );
     assert_eq!(warn_obj["strict"].as_bool().ok(), Some(false));
-    let total_conflicts = warn_obj["total_conflicts"].as_u64().expect("total_conflicts");
+    let total_conflicts = warn_obj["total_conflicts"]
+        .as_u64()
+        .expect("total_conflicts");
     assert!(total_conflicts >= 3);
 
     let target0 = warn_obj["config_targets"].as_array().expect("targets")[0]
@@ -663,9 +665,18 @@ fn mod_audit_export_fingerprint_determinism_and_replay_baseline_compat() {
 
     let bytes_a = fs::read(&fp_a).expect("read fp_a");
     let bytes_b = fs::read(&fp_b).expect("read fp_b");
-    assert_eq!(bytes_a, bytes_b, "exported fingerprint must be bit-identical");
-    assert!(!bytes_a.contains(&b'\r'), "exported fingerprint must use LF only");
-    assert!(bytes_a.ends_with(b"\n"), "exported fingerprint must end with LF");
+    assert_eq!(
+        bytes_a, bytes_b,
+        "exported fingerprint must be bit-identical"
+    );
+    assert!(
+        !bytes_a.contains(&b'\r'),
+        "exported fingerprint must use LF only"
+    );
+    assert!(
+        bytes_a.ends_with(b"\n"),
+        "exported fingerprint must end with LF"
+    );
 
     // Verify exported fingerprint is directly consumable by hub replay baseline loader.
     let loaded = load_mod_baseline_from_path(&fp_a)
@@ -752,8 +763,14 @@ fn mod_audit_cross_platform_path_determinism() {
     .expect("run B");
 
     // All path fields in JSON must use normalized '/' separators with no raw backslashes.
-    assert!(!out_a.contains("\\\\"), "JSON must not contain Windows backslashes:\n{out_a}");
-    assert!(!out_b.contains("\\\\"), "JSON must not contain Windows backslashes:\n{out_b}");
+    assert!(
+        !out_a.contains("\\\\"),
+        "JSON must not contain Windows backslashes:\n{out_a}"
+    );
+    assert!(
+        !out_b.contains("\\\\"),
+        "JSON must not contain Windows backslashes:\n{out_b}"
+    );
 
     assert_eq!(
         normalize_root(&out_a, temp_a.path()),

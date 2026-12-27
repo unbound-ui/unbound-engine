@@ -710,10 +710,12 @@ fn audit_mod_stack_internal(
         }
     };
 
-    let fingerprint = snapshot.to_fingerprint().map_err(|err| HubError::ModInvalid {
-        code: "MOD_STACK_FINGERPRINT_INVALID",
-        report: format!("mod-audit: status=failed\nerror: {err}"),
-    })?;
+    let fingerprint = snapshot
+        .to_fingerprint()
+        .map_err(|err| HubError::ModInvalid {
+            code: "MOD_STACK_FINGERPRINT_INVALID",
+            report: format!("mod-audit: status=failed\nerror: {err}"),
+        })?;
 
     let replay_entries: Vec<ReplayModEntryFingerprint> = snapshot
         .active_mods
