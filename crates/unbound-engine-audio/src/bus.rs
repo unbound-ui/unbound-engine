@@ -265,6 +265,11 @@ impl MasterDynamicsProcessor {
     }
 
     #[must_use]
+    pub const fn sample_rate_hz(&self) -> u32 {
+        self.sample_rate_hz
+    }
+
+    #[must_use]
     pub const fn ceiling_linear(&self) -> f32 {
         self.ceiling_linear
     }

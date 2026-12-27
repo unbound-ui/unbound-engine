@@ -799,7 +799,7 @@ fn context_priority_swallow_replay_and_time_machine_bit_exact_determinism() {
 
         let mut player = ReplayPlayer::new(decoded_replay);
         let mut replay_snap = ActionSnapshot::default();
-        let mut live_check = LiveInputSource::new(
+        let live_check = LiveInputSource::new(
             build_hardening_runtime().0.action_map,
             build_hardening_runtime().0.context_stack,
         );
