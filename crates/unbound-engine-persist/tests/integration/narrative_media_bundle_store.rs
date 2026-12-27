@@ -573,7 +573,7 @@ fn cross_input_order_determinism_and_ron_json_into_buffer_reuse_are_byte_identic
     let e_a = sample_entry(
         "dialogue.boss.010",
         "scene.citadel",
-        "en_us",
+        "en-us",
         base_origin(),
         Some("audio/vo/en-US/boss_010.ogg"),
         b"boss-010-en",
@@ -588,7 +588,7 @@ fn cross_input_order_determinism_and_ron_json_into_buffer_reuse_are_byte_identic
     let e_b = sample_entry(
         "dialogue.alpha.001",
         "scene.prologue",
-        "zh_hans",
+        "zh-hans",
         mod_origin("mod.cn", 50),
         None,
         b"",
@@ -603,7 +603,7 @@ fn cross_input_order_determinism_and_ron_json_into_buffer_reuse_are_byte_identic
     let e_c = sample_entry(
         "dialogue.alpha.001",
         "scene.prologue",
-        "ja_jp",
+        "ja-jp",
         patch_origin("patch-1", 10),
         Some("audio/vo/ja-JP/alpha_001.ogg"),
         b"alpha-001-ja",
@@ -633,11 +633,11 @@ fn cross_input_order_determinism_and_ron_json_into_buffer_reuse_are_byte_identic
     let snap_order_a = NarrativeMediaBundleSnapshot::new(
         7,
         "2.0.0",
-        "en_us",
+        "en-us",
         vec![
-            String::from("ja_jp"),
-            String::from("zh_hans"),
-            String::from("en_us"),
+            String::from("ja-jp"),
+            String::from("zh-hans"),
+            String::from("en-us"),
         ],
         vec![e_a.clone(), e_b.clone(), e_c.clone()],
         NarrativeMediaBundleAuditSummary::default(),

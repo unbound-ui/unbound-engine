@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tempfile::{Builder, NamedTempFile};
 
-use crate::canonical_ron::canonical_pretty_config;
-use crate::envelope::{DEFAULT_MAX_NESTING_DEPTH, validate_ron_text_safety};
+use crate::canonical_ron::{canonical_pretty_config, validate_ron_text_safety};
+use crate::envelope::DEFAULT_MAX_NESTING_DEPTH;
 use crate::error::PersistError;
 use crate::i18n_ron_bundle::validate_bcp47_locale;
 use crate::mod_fingerprint::DIGEST_HEX_LEN;
