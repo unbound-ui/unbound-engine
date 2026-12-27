@@ -32,6 +32,7 @@ mod mod_profile_store_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
+mod mod_sandbox_attestation_delta_patch_store_cli;
 mod mod_sandbox_audit_cli;
 mod mod_sandbox_quota_delta_patch_store_cli;
 mod narrative_checkpoint_cli;

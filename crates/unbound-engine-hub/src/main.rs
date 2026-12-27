@@ -166,6 +166,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModI18nOverlayDeltaPatchStoreVerifyFailed { report, .. }
         | HubError::ModI18nOverlayDeltaPatchStoreAuditViolation { report, .. }
         | HubError::ModI18nOverlayDeltaPatchStoreIoOrFormatError { report, .. }
+        | HubError::ModSandboxAttestationDeltaPatchStoreVerifyFailed { report, .. }
+        | HubError::ModSandboxAttestationDeltaPatchStoreAuditViolation { report, .. }
+        | HubError::ModSandboxAttestationDeltaPatchStoreIoOrFormatError { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
