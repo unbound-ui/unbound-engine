@@ -388,11 +388,11 @@ impl ModCompatibilityIssue {
     #[must_use]
     pub fn with_versions(
         mut self,
-        expected_version: Option<impl Into<String>>,
-        actual_version: Option<impl Into<String>>,
+        expected_version: Option<&str>,
+        actual_version: Option<&str>,
     ) -> Self {
-        self.expected_version = expected_version.map(Into::into);
-        self.actual_version = actual_version.map(Into::into);
+        self.expected_version = expected_version.map(str::to_owned);
+        self.actual_version = actual_version.map(str::to_owned);
         self
     }
 

@@ -142,8 +142,8 @@ fn multi_reason_projection_sorting_and_filtering_work_deterministically() {
         sort_order: QuarantineSortOrder::ReadinessThenRiskDesc,
     })
     .expect("set readiness sort order");
-    let readiness_order: Vec<&str> = vm
-        .snapshot()
+    let readiness_snap = vm.snapshot();
+    let readiness_order: Vec<&str> = readiness_snap
         .entries
         .iter()
         .map(|entry| entry.slot_id.as_str())
@@ -191,8 +191,8 @@ fn multi_reason_projection_sorting_and_filtering_work_deterministically() {
         sort_order: QuarantineSortOrder::SlotIdAsc,
     })
     .expect("sort by slot asc");
-    let slot_asc: Vec<&str> = vm
-        .snapshot()
+    let slot_asc_snap = vm.snapshot();
+    let slot_asc: Vec<&str> = slot_asc_snap
         .entries
         .iter()
         .map(|entry| entry.slot_id.as_str())
