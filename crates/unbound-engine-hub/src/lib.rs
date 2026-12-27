@@ -27,6 +27,7 @@ mod mod_load_order_delta_patch_store_cli;
 mod mod_lockfile_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
+mod mod_profile_delta_patch_store_cli;
 mod mod_profile_store_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
@@ -575,6 +576,41 @@ pub use crate::mod_overlay_cli::{
     ModOverlayDiffCliReport, ModOverlayDiffOptions, audit_mod_overlay_cli, diff_mod_overlay_cli,
     diff_mod_overlay_snapshots_cli, mod_overlay_audit_usage_text, mod_overlay_diff_usage_text,
     parse_mod_overlay_snapshot_json,
+};
+pub use crate::mod_profile_delta_patch_store_cli::{
+    MOD_PROFILE_DELTA_PATCH_ACTIVE_FILE_NAME, MOD_PROFILE_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_PROFILE_DELTA_PATCH_BASELINE_DIGEST_DOMAIN, MOD_PROFILE_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_PROFILE_DELTA_PATCH_DEFAULT_MAX_QUARANTINE, MOD_PROFILE_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_PROFILE_DELTA_PATCH_FILE_EXTENSION, MOD_PROFILE_DELTA_PATCH_HISTORY_DIR_NAME,
+    MOD_PROFILE_DELTA_PATCH_MAX_AUDIT_FINDINGS, MOD_PROFILE_DELTA_PATCH_MAX_DELTAS,
+    MOD_PROFILE_DELTA_PATCH_MAX_HISTORY_LIMIT, MOD_PROFILE_DELTA_PATCH_MAX_ID_LEN,
+    MOD_PROFILE_DELTA_PATCH_MAX_MODS_PER_PROFILE, MOD_PROFILE_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_PROFILE_DELTA_PATCH_MAX_PROFILES, MOD_PROFILE_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_PROFILE_DELTA_PATCH_MAX_TEXT_LEN, MOD_PROFILE_DELTA_PATCH_MIN_ID_LEN,
+    MOD_PROFILE_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN, MOD_PROFILE_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    MOD_PROFILE_DELTA_PATCH_QUARANTINE_SUFFIX, MOD_PROFILE_DELTA_PATCH_SCHEMA_VERSION,
+    MOD_PROFILE_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_PROFILE_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION, MOD_PROFILE_DELTA_PATCH_STORE_DIR_NAME,
+    MOD_PROFILE_DELTA_PATCH_TEMP_SUFFIX, ModProfileCoreModChangeKind, ModProfileDeltaAuditFinding,
+    ModProfileDeltaAuditSeverity, ModProfileDeltaCoreModChange, ModProfileDeltaModEntry,
+    ModProfileDeltaOpKind, ModProfileDeltaPatchBuildParams, ModProfileDeltaPatchDiffEntry,
+    ModProfileDeltaPatchDiffKind, ModProfileDeltaPatchSnapshot, ModProfileDeltaPatchStats,
+    ModProfileDeltaPatchStoreAuditOptions, ModProfileDeltaPatchStoreAuditReport,
+    ModProfileDeltaPatchStoreAuditTransition, ModProfileDeltaPatchStoreDiffOptions,
+    ModProfileDeltaPatchStoreDiffReport, ModProfileDeltaPatchStoreFileCheck,
+    ModProfileDeltaPatchStoreHistoryItem, ModProfileDeltaPatchStoreInspectOptions,
+    ModProfileDeltaPatchStoreInspectReport, ModProfileDeltaPatchStoreIntegrityStatus,
+    ModProfileDeltaPatchStoreOutputFormat, ModProfileDeltaPatchStorePruneOptions,
+    ModProfileDeltaPatchStorePruneReport, ModProfileDeltaPatchStoreVerifyOptions,
+    ModProfileDeltaPatchStoreVerifyReport, ModProfileDeltaPatchSummary,
+    ModProfileDeltaPreflightAudit, ModProfileDeltaPreflightVerdict, ModProfileDeltaProfileChange,
+    ModProfileDeltaProfileRecord, ModProfileDeltaProtectionPolicy, ModProfileScalarDelta,
+    audit_mod_profile_delta_patch_store_cli, compute_mod_profile_delta_patch_diff,
+    diff_mod_profile_delta_patch_store_cli, inspect_mod_profile_delta_patch_store_cli,
+    mod_profile_delta_patch_history_file_name, parse_mod_profile_delta_patch_history_sequence,
+    parse_snapshot_from_json, parse_snapshot_from_ron, prune_mod_profile_delta_patch_store_cli,
+    run_mod_profile_delta_patch_store_subcommand, save_mod_profile_delta_patch_snapshot,
+    serialize_snapshot_to_canonical_ron, verify_mod_profile_delta_patch_store_cli,
 };
 pub use crate::mod_profile_store_cli::{
     MAX_MOD_PROFILE_STORE_RON_DEPTH, MOD_PROFILE_ACTIVE_DIGEST_DOMAIN,
@@ -1133,6 +1169,12 @@ pub const EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 129;
 pub const EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 130;
 /// 国际化字体回退增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
 pub const EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 131;
+/// Mod 配置档增量补丁存储离线校验失败退出码（文件损坏、双层 BLAKE3 摘要篡改、哈希链断链或严格模式残留）。
+pub const EXIT_MOD_PROFILE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 132;
+/// Mod 配置档增量补丁存储合规审计或差异门禁违规退出码。
+pub const EXIT_MOD_PROFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 133;
+/// Mod 配置档增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
+pub const EXIT_MOD_PROFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 134;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1681,6 +1723,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModProfileDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    ModProfileDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    ModProfileDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1897,6 +1951,15 @@ impl HubError {
             Self::I18nFontFallbackDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ModProfileDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_MOD_PROFILE_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::ModProfileDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_MOD_PROFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::ModProfileDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_MOD_PROFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2033,7 +2096,10 @@ impl fmt::Display for HubError {
             | Self::ModSandboxAttestationDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::I18nFontFallbackDeltaPatchStoreVerifyFailed { report, .. }
             | Self::I18nFontFallbackDeltaPatchStoreAuditViolation { report, .. }
-            | Self::I18nFontFallbackDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::I18nFontFallbackDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::ModProfileDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::ModProfileDeltaPatchStoreAuditViolation { report, .. }
+            | Self::ModProfileDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2163,6 +2229,11 @@ where
                 rest,
             )
         }
+        "mod-profile-delta-patch-store" => {
+            crate::mod_profile_delta_patch_store_cli::run_mod_profile_delta_patch_store_subcommand(
+                rest,
+            )
+        }
         "i18n-glossary-term-store" => {
             crate::i18n_glossary_term_store_cli::run_i18n_glossary_term_store_subcommand(rest)
         }
@@ -2272,6 +2343,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-font-fallback-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-coverage-regression] [--min-coverage-bps <u32>] [--fail-on-missing-required] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-font-fallback-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--require-approved] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-font-removal] [--fail-on-chain-removal] [--fail-on-default-locale-change] [--fail-on-unapproved] [--fail-on-rollback] [--disallow-rollback] [--disallow-font-removal] [--disallow-chain-removal] [--disallow-default-locale-change] [--min-coverage-bps <u32>] [--max-total-deltas <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub mod-profile-delta-patch-store <inspect|verify|diff|audit|prune> <store_dir> [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-protected-change] [--fail-on-core-mod-change] [--fail-on-pointer-change] [--fail-on-blocked] [--max-deltas <n>] [--max-findings <n>] [--allow-warning] [--allow-blocked] [--allow-protected-change] [--allow-core-mod-change] [--allow-pointer-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-capability-policy-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-dangerous-grant] [--max-risk low|elevated|high|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-load-order-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-conflict-override] [--max-risk clean|advisory|conflict-resolved|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -4121,13 +4193,15 @@ mod tests {
         EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION, EXIT_MOD_MIGRATION_BREAKING,
         EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING, EXIT_MOD_OVERLAY_CONFLICT,
         EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP,
-        EXIT_MOD_PROFILE_STORE_AUDIT_VIOLATION, EXIT_MOD_PROFILE_STORE_IO_OR_FORMAT_ERROR,
-        EXIT_MOD_PROFILE_STORE_VERIFY_FAILED, EXIT_MOD_QUARANTINE_CONFLICT,
-        EXIT_MOD_QUARANTINE_CORRUPTED, EXIT_MOD_QUARANTINE_CRASH_SIMULATED,
-        EXIT_MOD_QUARANTINE_FAILED, EXIT_MOD_QUARANTINE_NOT_FOUND,
-        EXIT_MOD_QUARANTINE_RECOVERY_FAILED, EXIT_MOD_QUARANTINE_ROLLED_BACK,
-        EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED, EXIT_MOD_RESOLVE_WARNING,
-        EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_PROFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_PROFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_MOD_PROFILE_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_PROFILE_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_PROFILE_STORE_IO_OR_FORMAT_ERROR, EXIT_MOD_PROFILE_STORE_VERIFY_FAILED,
+        EXIT_MOD_QUARANTINE_CONFLICT, EXIT_MOD_QUARANTINE_CORRUPTED,
+        EXIT_MOD_QUARANTINE_CRASH_SIMULATED, EXIT_MOD_QUARANTINE_FAILED,
+        EXIT_MOD_QUARANTINE_NOT_FOUND, EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
+        EXIT_MOD_QUARANTINE_ROLLED_BACK, EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED,
+        EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_VERIFY_FAILED,
         EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED, EXIT_MOD_SANDBOX_AUDIT_WARN,
@@ -4480,6 +4554,9 @@ mod tests {
             EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_MOD_PROFILE_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_MOD_PROFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_MOD_PROFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
