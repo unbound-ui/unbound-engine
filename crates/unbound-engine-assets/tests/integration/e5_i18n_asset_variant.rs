@@ -308,7 +308,11 @@ fn rejects_reserved_and_invalid_virtual_paths() {
         );
     }
 
-    for reserved in ["mod.ron", "mods/custom/banner.png"] {
+    for reserved in [
+        "engine/internal/title.png",
+        "crash-bundle/report.json",
+        "meta/package-manifest.json",
+    ] {
         assert!(
             matches!(
                 validate_variant_virtual_path(reserved),

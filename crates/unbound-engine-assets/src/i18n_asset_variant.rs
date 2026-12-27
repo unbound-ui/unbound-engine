@@ -2764,11 +2764,15 @@ mod tests {
             Err(I18nAssetVariantError::InvalidVirtualPath { .. })
         ));
         assert!(matches!(
-            validate_variant_virtual_path("mod.ron"),
+            validate_variant_virtual_path("engine/internal/title.png"),
             Err(I18nAssetVariantError::ReservedPath { .. })
         ));
         assert!(matches!(
-            validate_variant_virtual_path("mods/override.png"),
+            validate_variant_virtual_path("crash-bundle/dump.bin"),
+            Err(I18nAssetVariantError::ReservedPath { .. })
+        ));
+        assert!(matches!(
+            validate_variant_virtual_path("meta/package-manifest.json"),
             Err(I18nAssetVariantError::ReservedPath { .. })
         ));
     }
