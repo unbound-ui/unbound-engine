@@ -5,6 +5,7 @@ mod e2_bundle_diagnostics;
 mod e5_i18n_asset_variant;
 mod e5_i18n_font_fallback;
 mod e5_i18n_font_fallback_delta_patch;
+mod e5_i18n_glossary_term_delta_patch;
 mod e5_i18n_variant_delta_patch;
 mod e5_mod_bundle_integrity;
 mod e5_mod_capability_policy_patch;
