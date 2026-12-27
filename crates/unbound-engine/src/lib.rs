@@ -10,6 +10,7 @@ pub mod i18n_glossary_term_runtime_bridge;
 pub mod i18n_hot_reload_bridge;
 pub mod i18n_variant_runtime_bridge;
 pub mod mod_bridge;
+pub mod mod_capability_policy_runtime_bridge;
 pub mod mod_dependency_lock_runtime_bridge;
 pub mod mod_hot_reload;
 pub mod mod_profile_runtime_bridge;
@@ -192,6 +193,23 @@ pub use mod_bridge::{
     check_cross_subsystem_mod_compatibility, check_save_preview_and_replay_mod_compatibility,
     compare_cross_subsystem_mod_fingerprints, derive_mod_fingerprints_from_snapshot,
     verify_fingerprint_pair_equivalence,
+};
+pub use mod_capability_policy_runtime_bridge::{
+    DEFAULT_MAX_MOD_CAPABILITY_POLICY_DIAGNOSTICS_LEN,
+    DEFAULT_MAX_MOD_CAPABILITY_POLICY_EVENTS_LEN, DEFAULT_MAX_MOD_CAPABILITY_POLICY_HISTORY_LEN,
+    DEFAULT_MAX_MOD_CAPABILITY_POLICY_ROLLBACK_STACK_LEN,
+    MOD_CAPABILITY_POLICY_BRIDGE_PARTICIPANT_NAME, MOD_CAPABILITY_POLICY_BRIDGE_SCHEMA_VERSION,
+    MOD_CAPABILITY_POLICY_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_CAPABILITY_POLICY_BRIDGE_STATE_DIGEST_DOMAIN,
+    MOD_CAPABILITY_POLICY_BRIDGE_TX_DIGEST_DOMAIN, ModCapabilityPolicyActiveModSummary,
+    ModCapabilityPolicyApprovalGatePolicy, ModCapabilityPolicyDiagnosticCode,
+    ModCapabilityPolicyDiagnosticSeverity, ModCapabilityPolicyEventKind,
+    ModCapabilityPolicyHotSwapFault, ModCapabilityPolicyRuntimeBridge,
+    ModCapabilityPolicyRuntimeBridgeError, ModCapabilityPolicyRuntimeDiagnostic,
+    ModCapabilityPolicyRuntimeEvent, ModCapabilityPolicyRuntimePolicy,
+    ModCapabilityPolicyRuntimeSnapshot, ModCapabilityPolicyRuntimeStats,
+    ModCapabilityPolicyStoreLoadMode, ModCapabilityPolicyTxHistoryEntry, ModCapabilityPolicyTxKind,
+    ModCapabilityPolicyTxOutcome, ModCapabilityPolicyTxStatus,
 };
 pub use mod_dependency_lock_runtime_bridge::{
     DEFAULT_MAX_MOD_DEPENDENCY_LOCK_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_DEPENDENCY_LOCK_EVENTS_LEN,
@@ -424,6 +442,24 @@ pub mod prelude {
         ModBridgeError, check_cross_subsystem_mod_compatibility,
         check_save_preview_and_replay_mod_compatibility, compare_cross_subsystem_mod_fingerprints,
         derive_mod_fingerprints_from_snapshot, verify_fingerprint_pair_equivalence,
+    };
+    pub use crate::mod_capability_policy_runtime_bridge::{
+        DEFAULT_MAX_MOD_CAPABILITY_POLICY_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_MOD_CAPABILITY_POLICY_EVENTS_LEN,
+        DEFAULT_MAX_MOD_CAPABILITY_POLICY_HISTORY_LEN,
+        DEFAULT_MAX_MOD_CAPABILITY_POLICY_ROLLBACK_STACK_LEN,
+        MOD_CAPABILITY_POLICY_BRIDGE_PARTICIPANT_NAME, MOD_CAPABILITY_POLICY_BRIDGE_SCHEMA_VERSION,
+        MOD_CAPABILITY_POLICY_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        MOD_CAPABILITY_POLICY_BRIDGE_STATE_DIGEST_DOMAIN,
+        MOD_CAPABILITY_POLICY_BRIDGE_TX_DIGEST_DOMAIN, ModCapabilityPolicyActiveModSummary,
+        ModCapabilityPolicyApprovalGatePolicy, ModCapabilityPolicyDiagnosticCode,
+        ModCapabilityPolicyDiagnosticSeverity, ModCapabilityPolicyEventKind,
+        ModCapabilityPolicyHotSwapFault, ModCapabilityPolicyRuntimeBridge,
+        ModCapabilityPolicyRuntimeBridgeError, ModCapabilityPolicyRuntimeDiagnostic,
+        ModCapabilityPolicyRuntimeEvent, ModCapabilityPolicyRuntimePolicy,
+        ModCapabilityPolicyRuntimeSnapshot, ModCapabilityPolicyRuntimeStats,
+        ModCapabilityPolicyStoreLoadMode, ModCapabilityPolicyTxHistoryEntry,
+        ModCapabilityPolicyTxKind, ModCapabilityPolicyTxOutcome, ModCapabilityPolicyTxStatus,
     };
     pub use crate::mod_dependency_lock_runtime_bridge::{
         DEFAULT_MAX_MOD_DEPENDENCY_LOCK_DIAGNOSTICS_LEN,
