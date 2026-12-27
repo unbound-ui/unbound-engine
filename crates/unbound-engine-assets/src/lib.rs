@@ -33,6 +33,7 @@ pub mod mod_sandbox_attestation_delta_patch;
 pub mod mod_sandbox_quota;
 pub mod mod_sandbox_quota_delta_patch;
 pub mod mod_stack;
+pub mod narrative_dialogue_delta_patch;
 pub mod narrative_media_bundle;
 pub mod narrative_media_delta_patch;
 pub mod patch_bundle;
@@ -454,6 +455,44 @@ pub use mod_stack::{
     ActiveModRecord, MOD_STACK_FINGERPRINT_DIGEST_DOMAIN, MOD_STACK_FINGERPRINT_SCHEMA_VERSION,
     ModFingerprintEntry, ModMountInput, ModStackController, ModStackError, ModStackFingerprint,
     ModStackFingerprintError, ModStackSnapshot,
+};
+pub use narrative_dialogue_delta_patch::{
+    MAX_NARRATIVE_DIALOGUE_CHOICE_ID_LEN, MAX_NARRATIVE_DIALOGUE_CHOICES_PER_NODE,
+    MAX_NARRATIVE_DIALOGUE_DELTA_BYTES, MAX_NARRATIVE_DIALOGUE_DESCRIPTION_LEN,
+    MAX_NARRATIVE_DIALOGUE_FLAG_ID_LEN, MAX_NARRATIVE_DIALOGUE_FLAGS_PER_ELEMENT,
+    MAX_NARRATIVE_DIALOGUE_GRAPH_ID_LEN, MAX_NARRATIVE_DIALOGUE_GRAPHS_PER_SET,
+    MAX_NARRATIVE_DIALOGUE_METADATA_ENTRIES, MAX_NARRATIVE_DIALOGUE_METADATA_KEY_LEN,
+    MAX_NARRATIVE_DIALOGUE_METADATA_VALUE_LEN, MAX_NARRATIVE_DIALOGUE_NAME_LEN,
+    MAX_NARRATIVE_DIALOGUE_NODE_ID_LEN, MAX_NARRATIVE_DIALOGUE_NODES_PER_GRAPH,
+    MAX_NARRATIVE_DIALOGUE_SPEAKER_ID_LEN, MAX_NARRATIVE_DIALOGUE_TAG_LEN,
+    MAX_NARRATIVE_DIALOGUE_TAGS, MAX_NARRATIVE_DIALOGUE_WORKSPACE_ID_LEN,
+    NARRATIVE_DIALOGUE_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_DIGEST_DOMAIN, NARRATIVE_DIALOGUE_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_ROLLBACK_DIGEST_DOMAIN, NARRATIVE_DIALOGUE_DELTA_SCHEMA_VERSION,
+    NARRATIVE_DIALOGUE_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_SET_SNAPSHOT_DIGEST_DOMAIN, NarrativeDialogueChoice,
+    NarrativeDialogueDeltaApplyOutcome, NarrativeDialogueDeltaDiagnostic,
+    NarrativeDialogueDeltaDiagnosticCode, NarrativeDialogueDeltaDiagnosticReport,
+    NarrativeDialogueDeltaDiagnosticSeverity, NarrativeDialogueDeltaDiagnosticSummary,
+    NarrativeDialogueDeltaError, NarrativeDialogueDeltaOpKind, NarrativeDialogueDeltaPatch,
+    NarrativeDialogueDeltaPreflightOptions, NarrativeDialogueDeltaRollbackPlan,
+    NarrativeDialogueDeltaStats, NarrativeDialogueDeltaVerificationReport,
+    NarrativeDialogueGraphDelta, NarrativeDialogueGraphDeltaOp, NarrativeDialogueGraphRecord,
+    NarrativeDialogueNode, NarrativeDialogueNodeKind, NarrativeDialogueProtectedGraphDelta,
+    NarrativeDialogueProtectedGraphDeltaOp, NarrativeDialogueProtectionPolicy,
+    NarrativeDialogueScalarDelta, NarrativeDialogueSetSnapshot,
+    NarrativeDialogueSetSnapshotBuilder, apply_narrative_dialogue_delta,
+    apply_narrative_dialogue_delta_cloned, apply_narrative_dialogue_delta_cloned_with_options,
+    apply_narrative_dialogue_delta_rollback, apply_narrative_dialogue_delta_rollback_cloned,
+    apply_narrative_dialogue_delta_with_options, build_narrative_dialogue_rollback_plan,
+    diagnose_narrative_dialogue_delta, diagnose_narrative_dialogue_delta_with_options,
+    plan_narrative_dialogue_delta, plan_narrative_dialogue_delta_with_rollback,
+    preflight_narrative_dialogue_delta, preflight_narrative_dialogue_delta_with_options,
+    validate_narrative_dialogue_choice_id, validate_narrative_dialogue_flag_id,
+    validate_narrative_dialogue_graph_id, validate_narrative_dialogue_loc_key,
+    validate_narrative_dialogue_node_id, validate_narrative_dialogue_speaker_id,
+    validate_narrative_dialogue_workspace_id, verify_narrative_dialogue_delta,
+    verify_narrative_dialogue_delta_with_options,
 };
 pub use narrative_media_bundle::{
     LipSyncCue, LipSyncViseme, MAX_LIP_SYNC_WEIGHT_PERMILLE, MAX_NARRATIVE_KEY_LEN,
