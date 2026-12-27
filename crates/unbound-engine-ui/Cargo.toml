@@ -10,6 +10,7 @@ unbound-i18n.workspace = true
 unbound-ui.workspace = true
 unbound-widgets.workspace = true
 unbound-3d-ui.workspace = true
+workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 unbound-text = { workspace = true, features = ["backend-swash"] }

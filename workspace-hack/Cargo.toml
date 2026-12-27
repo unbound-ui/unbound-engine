@@ -1,0 +1,65 @@
+[package]
+name = "workspace-hack"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+### BEGIN HAKARI SECTION
+[dependencies]
+approx = { version = "0.5", default-features = false, features = ["std"] }
+arrayvec = { version = "0.7", default-features = false, features = ["serde", "std"] }
+bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "avx512_simd", "derive", "extern_crate_alloc", "min_const_generics", "wasm_simd"] }
+byteorder = { version = "1" }
+crossbeam-utils = { version = "0.8" }
+either = { version = "1", default-features = false, features = ["use_std"] }
+glam = { version = "0.33", features = ["approx", "bytemuck", "libm", "mint", "nostd-libm", "scalar-math", "serde"] }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more", "serde"] }
+indexmap = { version = "2", features = ["serde"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+memchr = { version = "2" }
+num-complex = { version = "0.4" }
+num-traits = { version = "0.2", features = ["i128", "libm"] }
+once_cell = { version = "1" }
+serde = { version = "1", features = ["alloc", "derive", "rc"] }
+serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
+serde_json = { version = "1", features = ["raw_value"] }
+smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
+stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
+thiserror = { version = "2" }
+tracing = { version = "0.1" }
+uuid = { version = "1", features = ["serde"] }
+zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
+
+[build-dependencies]
+approx = { version = "0.5", default-features = false, features = ["std"] }
+arrayvec = { version = "0.7", default-features = false, features = ["serde", "std"] }
+bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "avx512_simd", "derive", "extern_crate_alloc", "min_const_generics", "wasm_simd"] }
+byteorder = { version = "1" }
+crossbeam-utils = { version = "0.8" }
+either = { version = "1", default-features = false, features = ["use_std"] }
+glam = { version = "0.33", features = ["approx", "bytemuck", "libm", "mint", "nostd-libm", "scalar-math", "serde"] }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more", "serde"] }
+indexmap = { version = "2", features = ["serde"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+memchr = { version = "2" }
+num-complex = { version = "0.4" }
+num-traits = { version = "0.2", features = ["i128", "libm"] }
+once_cell = { version = "1" }
+serde = { version = "1", features = ["alloc", "derive", "rc"] }
+serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
+serde_json = { version = "1", features = ["raw_value"] }
+smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
+stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit-mut"] }
+thiserror = { version = "2" }
+tracing = { version = "0.1" }
+uuid = { version = "1", features = ["serde"] }
+zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
+
+### END HAKARI SECTION
+
+[lints]
+workspace = true

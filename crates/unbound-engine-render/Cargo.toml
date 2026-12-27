@@ -11,6 +11,7 @@ unbound-3d-pipelines.workspace = true
 unbound-3d-host.workspace = true
 unbound-gpu.workspace = true
 bytemuck.workspace = true
+workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [lints]
 workspace = true

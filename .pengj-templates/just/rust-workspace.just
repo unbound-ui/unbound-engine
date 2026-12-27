@@ -2,27 +2,51 @@
 # 由 justfile 主入口按层条件 import；项目若有自己的编排，请在 manifest 里设
 # options["just_recipes"] = "none"，把这些配方留给项目专属区。
 
-
-# 全工作区构建
+# 全工作区构建（Windows 走全局排队 + Idle 优先级）
+[windows]
 build *ARGS:
-    cargo build --workspace {{ARGS}}
+    @$d = if (Get-Command pengj-templates-cli -ErrorAction SilentlyContinue) { pengj-templates-cli worktree target-dir --dir . 2>$null }; $env:CARGO_TARGET_DIR = if ($LASTEXITCODE -eq 0 -and $d) { $d } elseif ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }; bque run -- cargo build --workspace {{ARGS}}
+    @if (Get-Command pengj-templates-cli -ErrorAction SilentlyContinue) { pengj-templates-cli target prune --auto --dir . }
+[unix]
+build *ARGS:
+    CARGO_TARGET_DIR="$(command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli worktree target-dir --dir . 2>/dev/null || printf '%s' "${CARGO_TARGET_DIR:-target}")" cargo build --workspace {{ARGS}}
+    @command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli target prune --auto --dir . || true
 
-# 全工作区检查
+# 全工作区检查（clippy 警告视为错误）
+[windows]
 check *ARGS:
-    cargo clippy --no-deps --workspace --all-targets --all-features -- -D warnings {{ARGS}}
+    @$d = if (Get-Command pengj-templates-cli -ErrorAction SilentlyContinue) { pengj-templates-cli worktree target-dir --dir . 2>$null }; $env:CARGO_TARGET_DIR = if ($LASTEXITCODE -eq 0 -and $d) { $d } elseif ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }; bque run -- cargo clippy --no-deps --workspace --all-targets --all-features -- -D warnings {{ARGS}}
+    @if (Get-Command pengj-templates-cli -ErrorAction SilentlyContinue) { pengj-templates-cli target prune --auto --dir . }
+[unix]
+check *ARGS:
+    CARGO_TARGET_DIR="$(command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli worktree target-dir --dir . 2>/dev/null || printf '%s' "${CARGO_TARGET_DIR:-target}")" cargo clippy --no-deps --workspace --all-targets --all-features -- -D warnings {{ARGS}}
+    @command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli target prune --auto --dir . || true
 
 # 全工作区测试（cargo-nextest）
+[windows]
 test *ARGS:
-    cargo nextest run --workspace --all-features {{ARGS}}
+    @$d = if (Get-Command pengj-templates-cli -ErrorAction SilentlyContinue) { pengj-templates-cli worktree target-dir --dir . 2>$null }; $env:CARGO_TARGET_DIR = if ($LASTEXITCODE -eq 0 -and $d) { $d } elseif ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }; bque run -- cargo nextest run --workspace --all-features {{ARGS}}
+    @if (Get-Command pengj-templates-cli -ErrorAction SilentlyContinue) { pengj-templates-cli target prune --auto --dir . }
+[unix]
+test *ARGS:
+    CARGO_TARGET_DIR="$(command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli worktree target-dir --dir . 2>/dev/null || printf '%s' "${CARGO_TARGET_DIR:-target}")" cargo nextest run --workspace --all-features {{ARGS}}
+    @command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli target prune --auto --dir . || true
 
 # 全工作区文档测试（仅用于 doctest；cargo-nextest 不执行文档测试）
+[windows]
 test-doc *ARGS:
-    cargo test --workspace --doc --all-features {{ARGS}}
+    @$d = if (Get-Command pengj-templates-cli -ErrorAction SilentlyContinue) { pengj-templates-cli worktree target-dir --dir . 2>$null }; $env:CARGO_TARGET_DIR = if ($LASTEXITCODE -eq 0 -and $d) { $d } elseif ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }; bque run -- cargo test --workspace --doc --all-features {{ARGS}}
+[unix]
+test-doc *ARGS:
+    CARGO_TARGET_DIR="$(command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli worktree target-dir --dir . 2>/dev/null || printf '%s' "${CARGO_TARGET_DIR:-target}")" cargo test --workspace --doc --all-features {{ARGS}}
 
-# 专项基准测试
+# 专项基准测试（自动挂起后台编译，提供纯净 CPU 环境）
+[windows]
 bench *ARGS:
-    cargo bench --workspace {{ARGS}}
-
+    @$d = if (Get-Command pengj-templates-cli -ErrorAction SilentlyContinue) { pengj-templates-cli worktree target-dir --dir . 2>$null }; $env:CARGO_TARGET_DIR = if ($LASTEXITCODE -eq 0 -and $d) { $d } elseif ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }; bque bench -- cargo bench --workspace {{ARGS}}
+[unix]
+bench *ARGS:
+    CARGO_TARGET_DIR="$(command -v pengj-templates-cli >/dev/null 2>&1 && pengj-templates-cli worktree target-dir --dir . 2>/dev/null || printf '%s' "${CARGO_TARGET_DIR:-target}")" cargo bench --workspace {{ARGS}}
 
 
 # 代码就地格式化（轻量，不排队）
@@ -64,6 +88,9 @@ hakari-check:
 [unix]
 hakari-check:
     @if [ ! -f .config/hakari.toml ]; then echo 'No .config/hakari.toml found; skipping hakari-check.'; exit 0; fi; cargo hakari generate --diff && cargo hakari manage-deps --dry-run && cargo hakari verify
+
+# 校验 cargo-hakari workspace-hack 一致性（hakari-check 别名）
+hakari-verify: hakari-check
 
 # 修剪陈旧的 target/ 编译产物（保留近期已编译依赖；支持 --dry-run / --keep-days / --max-size）
 clean-stale *ARGS:

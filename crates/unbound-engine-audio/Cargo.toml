@@ -10,6 +10,7 @@ audio-output = ["dep:kira"]
 [dependencies]
 unbound-engine-core = { workspace = true }
 kira = { workspace = true, default-features = false, features = ["ogg", "vorbis", "wav", "pcm"], optional = true }
+workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 kira = { workspace = true, default-features = false, features = ["cpal", "ogg", "vorbis", "wav", "pcm"], optional = true }
