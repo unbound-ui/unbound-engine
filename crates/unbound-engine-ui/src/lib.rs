@@ -24,6 +24,7 @@ pub mod mod_i18n_overlay_delta_patch_view;
 pub mod mod_load_order_delta_patch_view;
 pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
+pub mod mod_quarantine_delta_patch_view;
 pub mod mod_quarantine_view;
 pub mod mod_sandbox_attestation_delta_patch_view;
 pub mod mod_sandbox_attestation_view;
@@ -405,6 +406,37 @@ pub use mod_profile_editor_view::{
     format_mod_profile_editor_view_json, format_mod_profile_editor_view_json_into,
     format_mod_profile_editor_view_ron, format_mod_profile_editor_view_ron_into,
     parse_mod_profile_editor_view_json_strict, parse_mod_profile_editor_view_ron_strict,
+};
+pub use mod_quarantine_delta_patch_view::{
+    MOD_QUARANTINE_DELTA_PATCH_BATCH_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_PATCH_BATCH_TOKEN_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_BPS_SCALE, MOD_QUARANTINE_DELTA_PATCH_CONTENT_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_DEFAULT_PAGE_SIZE, MOD_QUARANTINE_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_DIGEST_HEX_LEN, MOD_QUARANTINE_DELTA_PATCH_ITEM_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_ANNOTATIONS, MOD_QUARANTINE_DELTA_PATCH_MAX_PAGE_SIZE,
+    MOD_QUARANTINE_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_STATE_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_PATCH_TOKEN_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_VIEW_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_PATCH_VIEW_SCHEMA_VERSION,
+    ModBlocklistEnforcement, ModBlocklistRuleState, ModBlocklistScope,
+    ModQuarantineDeltaAnnotationInput, ModQuarantineDeltaAnnotationView,
+    ModQuarantineDeltaApprovalPolicy, ModQuarantineDeltaBatchSummaryView,
+    ModQuarantineDeltaDecisionStateView, ModQuarantineDeltaFilter, ModQuarantineDeltaItemInput,
+    ModQuarantineDeltaItemKind, ModQuarantineDeltaItemView, ModQuarantineDeltaOpKind,
+    ModQuarantineDeltaPagination, ModQuarantineDeltaPatchAction,
+    ModQuarantineDeltaPatchActionOutcome, ModQuarantineDeltaPatchBatchInput,
+    ModQuarantineDeltaPatchCodecError, ModQuarantineDeltaPatchError, ModQuarantineDeltaPatchIntent,
+    ModQuarantineDeltaPatchView, ModQuarantineDeltaPatchViewModel, ModQuarantineDeltaSortOrder,
+    ModQuarantineDiffLineKind, ModQuarantineDiffLineView, ModQuarantineEntryState,
+    ModQuarantinePolicyViolationLevel, ModQuarantineReasonKind, ModQuarantineReviewPhase,
+    ModQuarantineReviewStatus, ModQuarantineReviewVerdict, ModQuarantineRiskFlagView,
+    ModQuarantineRiskKind, ModQuarantineRollbackPreviewView, ModQuarantineSeverity,
+    ModQuarantineStatus, compute_mod_quarantine_delta_batch_token,
+    compute_mod_quarantine_delta_content_blake3_hex, compute_mod_quarantine_delta_decision_token,
+    compute_mod_quarantine_delta_payload_blake3_hex, compute_mod_quarantine_delta_view_digest,
+    format_mod_quarantine_delta_patch_summary, format_mod_quarantine_delta_patch_summary_into,
+    format_mod_quarantine_delta_patch_view_json, format_mod_quarantine_delta_patch_view_json_into,
+    format_mod_quarantine_delta_patch_view_ron, format_mod_quarantine_delta_patch_view_ron_into,
+    is_valid_quarantine_digest_hex, parse_mod_quarantine_delta_patch_view_json_strict,
+    parse_mod_quarantine_delta_patch_view_ron_strict,
 };
 pub use mod_quarantine_view::{
     MOD_QUARANTINE_DISCARD_TOKEN_DOMAIN, MOD_QUARANTINE_ENTRY_DIGEST_DOMAIN,

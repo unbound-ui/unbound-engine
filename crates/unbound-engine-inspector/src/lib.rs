@@ -19,6 +19,7 @@ pub mod mod_dependency_lock_panel;
 pub mod mod_hot_reload_panel;
 pub mod mod_load_order_delta_patch_panel;
 pub mod mod_lockfile_panel;
+pub mod mod_manifest_lockfile_delta_patch_panel;
 pub mod mod_quarantine_delta_patch_panel;
 pub mod mod_sandbox_attestation_panel;
 pub mod mod_sandbox_quota_delta_patch_panel;
@@ -350,6 +351,39 @@ pub use mod_lockfile_panel::{
     ModLockfileModEntry, ModLockfilePanel, ModLockfilePanelInput, ModLockfilePanelSnapshot,
     ModLockfileSeverity, ModLockfileSortOrder, ModLockfileSummary, classify_drift_kind_severity,
     classify_lockfile_violation_severity,
+};
+pub use mod_manifest_lockfile_delta_patch_panel::{
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_PANEL_BPS_SCALE,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_PANEL_SCHEMA_VERSION,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_REPORT_DIGEST_DOMAIN, ModLockfileProtectedModDeltaInput,
+    ModLockfileProtectedModDeltaRow, ModLockfileProtectedModDiffRow,
+    ModLockfileProtectedModOpKindView, ModLockfileSignatureStatusView, ModLockfileSourceKindView,
+    ModManifestLockLevelView, ModManifestLockfileAuditFindingInput,
+    ModManifestLockfileAuditFindingRow, ModManifestLockfileDeltaApprovalStatusView,
+    ModManifestLockfileDeltaAuditStatusView, ModManifestLockfileDeltaEntryRow,
+    ModManifestLockfileDeltaEntrySortOrder, ModManifestLockfileDeltaOpKindView,
+    ModManifestLockfileDeltaPatchAlert, ModManifestLockfileDeltaPatchAlertKind,
+    ModManifestLockfileDeltaPatchDiffKindView, ModManifestLockfileDeltaPatchFilter,
+    ModManifestLockfileDeltaPatchHealthStatus, ModManifestLockfileDeltaPatchPanel,
+    ModManifestLockfileDeltaPatchPanelInput, ModManifestLockfileDeltaPatchPanelSnapshot,
+    ModManifestLockfileDeltaPatchQuarantineInput, ModManifestLockfileDeltaPatchQuarantineRow,
+    ModManifestLockfileDeltaPatchRecoveryInput, ModManifestLockfileDeltaPatchRecoverySourceView,
+    ModManifestLockfileDeltaPatchSeverity, ModManifestLockfileDeltaPatchSnapshotInput,
+    ModManifestLockfileDeltaPatchSnapshotRow, ModManifestLockfileDeltaPatchSortOrder,
+    ModManifestLockfileDeltaPatchSummary, ModManifestLockfileDeltaPatchVersionDiff,
+    ModManifestLockfileDeltaRiskTransitionKind, ModManifestLockfileDeltaRollbackReadiness,
+    ModManifestLockfileDeltaSimulationOutcome, ModManifestLockfileDeltaValidationReport,
+    ModManifestLockfileEntryDeltaInput, ModManifestLockfileEntryDiffRow,
+    ModManifestLockfileEntryInput, ModManifestLockfilePreflightAuditInput,
+    ModManifestLockfileRiskTransitionRow, classify_mod_manifest_lockfile_delta_alert_severity,
+    classify_mod_manifest_lockfile_delta_approval_severity,
+    classify_mod_manifest_lockfile_delta_audit_severity,
+    classify_mod_manifest_lockfile_delta_recovery_severity,
+    classify_mod_manifest_lockfile_delta_rollback_severity,
+    diff_mod_manifest_lockfile_delta_patch_snapshots,
+    simulate_mod_manifest_lockfile_delta_apply_and_rollback,
 };
 pub use mod_quarantine_delta_patch_panel::{
     MOD_QUARANTINE_DELTA_PATCH_DIFF_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_PATCH_PANEL_BPS_SCALE,
