@@ -21,6 +21,7 @@ pub mod mod_config_patch;
 pub mod mod_delta_bundle;
 pub mod mod_dependency_lock_patch;
 pub mod mod_hot_reload_plan;
+pub mod mod_hot_reload_plan_delta_patch;
 pub mod mod_i18n_overlay;
 pub mod mod_i18n_overlay_delta_patch;
 pub mod mod_load_order_delta_patch;
@@ -311,6 +312,43 @@ pub use mod_hot_reload_plan::{
     ModHotReloadPlanOptions, ModHotReloadStrategy, ModImpactKind, RollbackAssetBaseline,
     RollbackCheckpointSummary, ShadowedModChangeEvent, plan_mod_hot_reload,
     plan_mod_hot_reload_with_options,
+};
+pub use mod_hot_reload_plan_delta_patch::{
+    MAX_HOT_RELOAD_APPROVAL_TOKEN_LEN, MAX_HOT_RELOAD_ASSET_PATHS_PER_STEP,
+    MAX_HOT_RELOAD_DEPS_PER_STEP, MAX_HOT_RELOAD_METADATA_ENTRIES, MAX_HOT_RELOAD_METADATA_KEY_LEN,
+    MAX_HOT_RELOAD_METADATA_VALUE_LEN, MAX_HOT_RELOAD_MOUNT_EDGES, MAX_HOT_RELOAD_MOUNT_ID_LEN,
+    MAX_HOT_RELOAD_PLAN_ID_LEN, MAX_HOT_RELOAD_STAGE_ID_LEN, MAX_HOT_RELOAD_STAGES,
+    MAX_HOT_RELOAD_STEP_ID_LEN, MAX_HOT_RELOAD_STEPS_PER_STAGE, MAX_HOT_RELOAD_TAG_LEN,
+    MAX_HOT_RELOAD_TAGS, MAX_HOT_RELOAD_WORKSPACE_ID_LEN, MAX_MOD_HOT_RELOAD_PLAN_DELTA_BYTES,
+    MOD_HOT_RELOAD_PLAN_CONFLICT_REPORT_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_DIGEST_DOMAIN, MOD_HOT_RELOAD_PLAN_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_ROLLBACK_DIGEST_DOMAIN, MOD_HOT_RELOAD_PLAN_DELTA_SCHEMA_VERSION,
+    MOD_HOT_RELOAD_PLAN_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_SNAPSHOT_DIGEST_DOMAIN, ModHotReloadCheckpointPolicy,
+    ModHotReloadCheckpointPolicyDelta, ModHotReloadExecutionStrategy, ModHotReloadMountEdge,
+    ModHotReloadMountEdgeDelta, ModHotReloadPlanAuditSummary, ModHotReloadPlanConflictItem,
+    ModHotReloadPlanConflictKind, ModHotReloadPlanConflictReport,
+    ModHotReloadPlanDeltaApplyOutcome, ModHotReloadPlanDeltaDiagnostic,
+    ModHotReloadPlanDeltaDiagnosticCode, ModHotReloadPlanDeltaDiagnosticReport,
+    ModHotReloadPlanDeltaDiagnosticSeverity, ModHotReloadPlanDeltaDiagnosticSummary,
+    ModHotReloadPlanDeltaError, ModHotReloadPlanDeltaOpKind, ModHotReloadPlanDeltaPatch,
+    ModHotReloadPlanDeltaPreflightOptions, ModHotReloadPlanDeltaRollbackPlan,
+    ModHotReloadPlanDeltaStats, ModHotReloadPlanDeltaVerificationReport, ModHotReloadPlanSnapshot,
+    ModHotReloadPlanSnapshotBuilder, ModHotReloadProtectedModDelta,
+    ModHotReloadProtectedStageDelta, ModHotReloadStageDelta, ModHotReloadStagePhase,
+    ModHotReloadStageSpec, ModHotReloadStepKind, ModHotReloadStepSpec, ModHotReloadStrategyDelta,
+    apply_mod_hot_reload_plan_delta, apply_mod_hot_reload_plan_delta_cloned,
+    apply_mod_hot_reload_plan_delta_cloned_with_options, apply_mod_hot_reload_plan_delta_rollback,
+    apply_mod_hot_reload_plan_delta_rollback_cloned, apply_mod_hot_reload_plan_delta_with_options,
+    build_mod_hot_reload_plan_rollback_plan, detect_mod_hot_reload_plan_patch_conflicts,
+    diagnose_mod_hot_reload_plan_delta, diagnose_mod_hot_reload_plan_delta_with_options,
+    plan_mod_hot_reload_plan_delta, plan_mod_hot_reload_plan_delta_with_rollback,
+    preflight_mod_hot_reload_plan_delta, preflight_mod_hot_reload_plan_delta_with_options,
+    validate_hot_reload_approval_token, validate_hot_reload_digest_hex,
+    validate_hot_reload_plan_id, validate_hot_reload_stage_id, validate_hot_reload_step_id,
+    validate_hot_reload_workspace_id, verify_mod_hot_reload_plan_delta,
+    verify_mod_hot_reload_plan_delta_with_options,
 };
 pub use mod_i18n_overlay::{
     BaseI18nCatalog, DEFAULT_FALLBACK_LOCALE, I18nAuditDiagnostic, I18nDiagnosticKind,
