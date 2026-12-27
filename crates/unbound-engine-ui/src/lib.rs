@@ -16,6 +16,7 @@ pub mod i18n_variant_history_view;
 pub mod input;
 pub mod localization;
 pub mod minimap;
+pub mod mod_capability_policy_view;
 pub mod mod_dependency_lock_view;
 pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
@@ -202,6 +203,28 @@ pub use minimap::{
     MinimapConfig, MinimapMarkerInput, MinimapObserver, MinimapProjector, MinimapRotationMode,
     MinimapShape, MinimapViewport, ProjectedMinimapMarker, minimap_projection_hash,
     minimap_projection_hash_hex,
+};
+pub use mod_capability_policy_view::{
+    MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_CALL_DEPTH,
+    MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_FRAME_BUDGET_US,
+    MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_HEAP_BYTES, MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_OPS_PER_TICK,
+    MOD_CAPABILITY_POLICY_DIFF_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_ITEM_DIGEST_DOMAIN,
+    MOD_CAPABILITY_POLICY_STATE_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_TOKEN_DOMAIN,
+    MOD_CAPABILITY_POLICY_VIEW_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_VIEW_SCHEMA_VERSION,
+    ModCapabilityDispositionTarget, ModCapabilityHostKind, ModCapabilityHotReloadPolicy,
+    ModCapabilityIsolationLevel, ModCapabilityPolicyAction, ModCapabilityPolicyActionOutcome,
+    ModCapabilityPolicyCodecError, ModCapabilityPolicyDiffView, ModCapabilityPolicyEntryInput,
+    ModCapabilityPolicyError, ModCapabilityPolicyFilter, ModCapabilityPolicyIntent,
+    ModCapabilityPolicyItemView, ModCapabilityPolicySetDiffView, ModCapabilityPolicySortOrder,
+    ModCapabilityPolicySummary, ModCapabilityPolicyView, ModCapabilityPolicyViewModel,
+    ModCapabilityReviewPhase, ModCapabilityReviewStateView, ModCapabilityReviewStatus,
+    ModCapabilityReviewVerdict, ModCapabilityScriptBudgetView, ModCapabilityViolationKind,
+    ModCapabilityViolationSeverity, ModCapabilityViolationView,
+    compute_capability_policy_approval_token, diff_mod_capability_policy_views,
+    format_mod_capability_policy_summary, format_mod_capability_policy_summary_into,
+    format_mod_capability_policy_view_json, format_mod_capability_policy_view_json_into,
+    format_mod_capability_policy_view_ron, format_mod_capability_policy_view_ron_into,
+    parse_mod_capability_policy_view_json_strict, parse_mod_capability_policy_view_ron_strict,
 };
 pub use mod_dependency_lock_view::{
     MOD_DEPENDENCY_LOCK_DIFF_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_ITEM_DIGEST_DOMAIN,
