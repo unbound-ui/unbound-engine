@@ -17,6 +17,7 @@ pub mod mod_profile_runtime_bridge;
 pub mod mod_runtime_bridge;
 pub mod mod_sandbox_attestation_runtime_bridge;
 pub mod mod_sandbox_runtime_bridge;
+pub mod narrative_media_delta_patch_runtime_bridge;
 pub mod narrative_runtime_bridge;
 pub mod net_bridge;
 pub mod pie;
@@ -279,6 +280,23 @@ pub use mod_sandbox_runtime_bridge::{
     ModSandboxRuntimePolicy, ModSandboxRuntimeProjection, ModSandboxRuntimeSnapshot,
     ModSandboxRuntimeStats, ModSandboxWarningAdmissionMode, QuarantinedModRecord,
 };
+pub use narrative_media_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_DIAGNOSTICS_LEN,
+    DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_EVENTS_LEN, DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_HISTORY_LEN,
+    DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_ROLLBACK_STACK_LEN,
+    NARRATIVE_MEDIA_DELTA_BRIDGE_PARTICIPANT_NAME, NARRATIVE_MEDIA_DELTA_BRIDGE_SCHEMA_VERSION,
+    NARRATIVE_MEDIA_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_BRIDGE_TX_DIGEST_DOMAIN, NarrativeMediaDeltaActiveSummary,
+    NarrativeMediaDeltaAuditGatePolicy, NarrativeMediaDeltaDiagnosticCode,
+    NarrativeMediaDeltaDiagnosticSeverity, NarrativeMediaDeltaEventKind,
+    NarrativeMediaDeltaHotSwapFault, NarrativeMediaDeltaPatchRuntimeBridge,
+    NarrativeMediaDeltaRuntimeBridgeError, NarrativeMediaDeltaRuntimeDiagnostic,
+    NarrativeMediaDeltaRuntimeEvent, NarrativeMediaDeltaRuntimePolicy,
+    NarrativeMediaDeltaRuntimeSnapshot, NarrativeMediaDeltaRuntimeStats,
+    NarrativeMediaDeltaStoreLoadMode, NarrativeMediaDeltaTxHistoryEntry, NarrativeMediaDeltaTxKind,
+    NarrativeMediaDeltaTxOutcome, NarrativeMediaDeltaTxStatus,
+};
 pub use narrative_runtime_bridge::{
     DEFAULT_MAX_NARRATIVE_HISTORY_LEN, NARRATIVE_BRIDGE_PARTICIPANT_NAME,
     NARRATIVE_BRIDGE_PROJECTION_DIGEST_DOMAIN, NARRATIVE_BRIDGE_SCHEMA_VERSION,
@@ -529,6 +547,24 @@ pub mod prelude {
         ModSandboxRecomputeOutcome, ModSandboxRuntimeBridge, ModSandboxRuntimeBridgeError,
         ModSandboxRuntimePolicy, ModSandboxRuntimeProjection, ModSandboxRuntimeSnapshot,
         ModSandboxRuntimeStats, ModSandboxWarningAdmissionMode, QuarantinedModRecord,
+    };
+    pub use crate::narrative_media_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_EVENTS_LEN,
+        DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_HISTORY_LEN,
+        DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_ROLLBACK_STACK_LEN,
+        NARRATIVE_MEDIA_DELTA_BRIDGE_PARTICIPANT_NAME, NARRATIVE_MEDIA_DELTA_BRIDGE_SCHEMA_VERSION,
+        NARRATIVE_MEDIA_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        NARRATIVE_MEDIA_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        NARRATIVE_MEDIA_DELTA_BRIDGE_TX_DIGEST_DOMAIN, NarrativeMediaDeltaActiveSummary,
+        NarrativeMediaDeltaAuditGatePolicy, NarrativeMediaDeltaDiagnosticCode,
+        NarrativeMediaDeltaDiagnosticSeverity, NarrativeMediaDeltaEventKind,
+        NarrativeMediaDeltaHotSwapFault, NarrativeMediaDeltaPatchRuntimeBridge,
+        NarrativeMediaDeltaRuntimeBridgeError, NarrativeMediaDeltaRuntimeDiagnostic,
+        NarrativeMediaDeltaRuntimeEvent, NarrativeMediaDeltaRuntimePolicy,
+        NarrativeMediaDeltaRuntimeSnapshot, NarrativeMediaDeltaRuntimeStats,
+        NarrativeMediaDeltaStoreLoadMode, NarrativeMediaDeltaTxHistoryEntry,
+        NarrativeMediaDeltaTxKind, NarrativeMediaDeltaTxOutcome, NarrativeMediaDeltaTxStatus,
     };
     pub use crate::narrative_runtime_bridge::{
         DEFAULT_MAX_NARRATIVE_HISTORY_LEN, NARRATIVE_BRIDGE_PARTICIPANT_NAME,
