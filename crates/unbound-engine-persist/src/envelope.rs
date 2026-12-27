@@ -627,7 +627,11 @@ pub fn verify_envelope_frame_integrity_with_limit(
     max_payload_bytes: usize,
 ) -> PersistResult<(EnvelopeFrameRef<'_>, [u8; 32])> {
     let frame = decode_envelope_frame_borrowed(bytes, max_payload_bytes)?;
-    validate_payload_structure(frame.payload_bytes, frame.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
+    validate_payload_structure(
+        frame.payload_bytes,
+        frame.encoding,
+        DEFAULT_MAX_NESTING_DEPTH,
+    )?;
     Ok((frame, compute_content_digest(bytes)))
 }
 

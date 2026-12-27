@@ -240,13 +240,9 @@ fn steady_state_frame_encode_decode_checksum_and_scratch_are_zero_alloc() {
         );
     }
 
-    let sub = VersionedSubPayload::encode_typed(
-        "inventory",
-        2,
-        PayloadEncoding::MsgPackNamed,
-        &snapshot,
-    )
-    .expect("encode sub payload");
+    let sub =
+        VersionedSubPayload::encode_typed("inventory", 2, PayloadEncoding::MsgPackNamed, &snapshot)
+            .expect("encode sub payload");
     let (allocs, bytes) = measure_allocs(|| {
         let _ = sub
             .verify_integrity()
@@ -627,15 +623,17 @@ fn fault_injection_conflict_copy_dirty_file_isolation_protects_healthy_slots() {
     let conflicts_dir = conflicts_dir_for(dir_a.path());
     assert!(conflicts_dir.exists());
 
-    let dirty_truncated_path =
-        conflict_file_path(dir_a.path(), "hero_slot", "dev_rogue_trunc", 99)
-            .expect("dirty trunc path");
+    let dirty_truncated_path = conflict_file_path(dir_a.path(), "hero_slot", "dev_rogue_trunc", 99)
+        .expect("dirty trunc path");
     fs::write(&dirty_truncated_path, &ENVELOPE_MAGIC[..2]).expect("write dirty truncated conflict");
 
     let dirty_magic_path = conflict_file_path(dir_a.path(), "hero_slot", "dev_rogue_magic", 100)
         .expect("dirty magic path");
-    fs::write(&dirty_magic_path, b"BAD!corrupted_conflict_payload_bytes_0000")
-        .expect("write dirty magic conflict");
+    fs::write(
+        &dirty_magic_path,
+        b"BAD!corrupted_conflict_payload_bytes_0000",
+    )
+    .expect("write dirty magic conflict");
 
     let summary = mgr_a.verify_all_slots().expect("verify all slots");
     assert!(summary.all_primary_healthy());
@@ -802,7 +800,10 @@ fn fault_injection_multi_round_atomic_overwrite_rollback_and_quarantine() {
         ));
     }
 
-    assert_eq!(fs::read(&primary_path).expect("v4 intact"), healthy_v4_bytes);
+    assert_eq!(
+        fs::read(&primary_path).expect("v4 intact"),
+        healthy_v4_bytes
+    );
     assert_eq!(fs::read(&bak1_path).expect("v3 intact"), healthy_v3_bytes);
     assert_eq!(fs::read(&bak2_path).expect("v2 intact"), healthy_v2_bytes);
     assert!(
