@@ -5,6 +5,7 @@ pub mod debug_viz;
 pub mod event_blueprint;
 pub mod game_host;
 pub mod i18n_bridge;
+pub mod i18n_font_fallback_delta_patch_runtime_bridge;
 pub mod i18n_font_fallback_runtime_bridge;
 pub mod i18n_glossary_term_runtime_bridge;
 pub mod i18n_hot_reload_bridge;
@@ -139,6 +140,27 @@ pub use i18n_bridge::{
     I18N_BRIDGE_SNAPSHOT_VERSION, I18N_BRIDGE_STATE_DIGEST_DOMAIN, I18N_BRIDGE_SWITCH_EVENT_DOMAIN,
     I18nBridgeError, I18nCsvReloadBatch, I18nCsvReloadRequest, I18nHotReloadAuditEvent,
     I18nRuntimeBridge, I18nRuntimeCheckpoint, I18nSafepointPhase, LocaleSwitchEvent,
+};
+pub use i18n_font_fallback_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_I18N_FONT_FALLBACK_DELTA_DIAGNOSTICS_LEN,
+    DEFAULT_MAX_I18N_FONT_FALLBACK_DELTA_EVENTS_LEN,
+    DEFAULT_MAX_I18N_FONT_FALLBACK_DELTA_HISTORY_LEN,
+    DEFAULT_MAX_I18N_FONT_FALLBACK_DELTA_ROLLBACK_STACK_LEN,
+    I18N_FONT_FALLBACK_DELTA_BRIDGE_PARTICIPANT_NAME,
+    I18N_FONT_FALLBACK_DELTA_BRIDGE_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_BRIDGE_TX_DIGEST_DOMAIN, I18nFontFallbackDeltaBridgeError,
+    I18nFontFallbackDeltaDiagnosticCode, I18nFontFallbackDeltaDiagnosticSeverity,
+    I18nFontFallbackDeltaEventKind, I18nFontFallbackDeltaGateDecision,
+    I18nFontFallbackDeltaGateVerdict, I18nFontFallbackDeltaHotSwapFault,
+    I18nFontFallbackDeltaHotSwapOutcome, I18nFontFallbackDeltaPatchRuntimeBridge,
+    I18nFontFallbackDeltaResolvedChain, I18nFontFallbackDeltaRollbackOutcome,
+    I18nFontFallbackDeltaRuntimeDiagnostic, I18nFontFallbackDeltaRuntimeEvent,
+    I18nFontFallbackDeltaRuntimePolicy, I18nFontFallbackDeltaRuntimeSnapshot,
+    I18nFontFallbackDeltaRuntimeStats, I18nFontFallbackDeltaStoreLoadMode,
+    I18nFontFallbackDeltaStoreLoadOutcome, I18nFontFallbackDeltaTxKind,
+    I18nFontFallbackDeltaTxRecord, I18nFontFallbackDeltaTxStatus,
 };
 pub use i18n_font_fallback_runtime_bridge::{
     DEFAULT_MAX_FONT_FALLBACK_DIAGNOSTICS_LEN, DEFAULT_MAX_FONT_FALLBACK_HISTORY_LEN,
@@ -456,6 +478,27 @@ pub mod prelude {
         I18N_BRIDGE_SWITCH_EVENT_DOMAIN, I18nBridgeError, I18nCsvReloadBatch, I18nCsvReloadRequest,
         I18nHotReloadAuditEvent, I18nRuntimeBridge, I18nRuntimeCheckpoint, I18nSafepointPhase,
         LocaleSwitchEvent,
+    };
+    pub use crate::i18n_font_fallback_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_I18N_FONT_FALLBACK_DELTA_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_I18N_FONT_FALLBACK_DELTA_EVENTS_LEN,
+        DEFAULT_MAX_I18N_FONT_FALLBACK_DELTA_HISTORY_LEN,
+        DEFAULT_MAX_I18N_FONT_FALLBACK_DELTA_ROLLBACK_STACK_LEN,
+        I18N_FONT_FALLBACK_DELTA_BRIDGE_PARTICIPANT_NAME,
+        I18N_FONT_FALLBACK_DELTA_BRIDGE_SCHEMA_VERSION,
+        I18N_FONT_FALLBACK_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        I18N_FONT_FALLBACK_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        I18N_FONT_FALLBACK_DELTA_BRIDGE_TX_DIGEST_DOMAIN, I18nFontFallbackDeltaBridgeError,
+        I18nFontFallbackDeltaDiagnosticCode, I18nFontFallbackDeltaDiagnosticSeverity,
+        I18nFontFallbackDeltaEventKind, I18nFontFallbackDeltaGateDecision,
+        I18nFontFallbackDeltaGateVerdict, I18nFontFallbackDeltaHotSwapFault,
+        I18nFontFallbackDeltaHotSwapOutcome, I18nFontFallbackDeltaPatchRuntimeBridge,
+        I18nFontFallbackDeltaResolvedChain, I18nFontFallbackDeltaRollbackOutcome,
+        I18nFontFallbackDeltaRuntimeDiagnostic, I18nFontFallbackDeltaRuntimeEvent,
+        I18nFontFallbackDeltaRuntimePolicy, I18nFontFallbackDeltaRuntimeSnapshot,
+        I18nFontFallbackDeltaRuntimeStats, I18nFontFallbackDeltaStoreLoadMode,
+        I18nFontFallbackDeltaStoreLoadOutcome, I18nFontFallbackDeltaTxKind,
+        I18nFontFallbackDeltaTxRecord, I18nFontFallbackDeltaTxStatus,
     };
     pub use crate::i18n_font_fallback_runtime_bridge::{
         DEFAULT_MAX_FONT_FALLBACK_DIAGNOSTICS_LEN, DEFAULT_MAX_FONT_FALLBACK_HISTORY_LEN,
