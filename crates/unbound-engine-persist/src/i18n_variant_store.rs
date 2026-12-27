@@ -2887,7 +2887,7 @@ fn rollback_from_backup(
 }
 
 fn validate_ron_safety(input: &str, context: &str) -> Result<(), I18nVariantStoreError> {
-    validate_ron_text_safety(input, DEFAULT_MAX_NESTING_DEPTH).map_err(|err| match err {
+    validate_ron_text_safety(input, context, DEFAULT_MAX_NESTING_DEPTH).map_err(|err| match err {
         PersistError::NestingDepthExceeded { depth, max_depth } => {
             I18nVariantStoreError::NestingDepthExceeded { depth, max_depth }
         }
