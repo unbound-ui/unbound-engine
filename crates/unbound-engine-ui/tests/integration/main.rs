@@ -13,6 +13,7 @@ mod e5_mod_profile_editor_view;
 mod e5_mod_quarantine_view;
 mod e5_narrative_hud_view;
 mod e5_narrative_lint_audit;
+mod e5_narrative_media_subtitle_view;
 mod perf_06_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod pie_viewport_passthrough;
