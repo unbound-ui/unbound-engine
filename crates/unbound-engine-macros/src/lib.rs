@@ -109,32 +109,33 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
         return a_len;
     }
 
-    let mut matrix = vec![vec![0usize; b_len + 1]; a_len + 1];
-    for (i, row) in matrix.iter_mut().enumerate() {
+    let cols = b_len + 1;
+    let mut matrix = vec![0usize; (a_len + 1) * cols];
+    for (i, row) in matrix.chunks_exact_mut(cols).enumerate() {
         row[0] = i;
     }
-    for (j, cell) in matrix[0].iter_mut().enumerate() {
+    for (j, cell) in matrix.iter_mut().take(cols).enumerate() {
         *cell = j;
     }
 
     for i in 1..=a_len {
         for j in 1..=b_len {
             let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
-            let mut best = (matrix[i - 1][j] + 1)
-                .min(matrix[i][j - 1] + 1)
-                .min(matrix[i - 1][j - 1] + cost);
+            let mut best = (matrix[(i - 1) * cols + j] + 1)
+                .min(matrix[i * cols + (j - 1)] + 1)
+                .min(matrix[(i - 1) * cols + (j - 1)] + cost);
             if i > 1
                 && j > 1
                 && a_chars[i - 1] == b_chars[j - 2]
                 && a_chars[i - 2] == b_chars[j - 1]
             {
-                best = best.min(matrix[i - 2][j - 2] + 1);
+                best = best.min(matrix[(i - 2) * cols + (j - 2)] + 1);
             }
-            matrix[i][j] = best;
+            matrix[i * cols + j] = best;
         }
     }
 
-    matrix[a_len][b_len]
+    matrix[a_len * cols + b_len]
 }
 
 fn suggest_field_attr(key: &str) -> Option<&'static str> {
@@ -240,6 +241,44 @@ fn parse_string_attr_value(
     Ok((value, val_span))
 }
 
+fn reject_flag_arguments(input: ParseStream<'_>, key: &str) -> syn::Result<()> {
+    if input.peek(Token![=]) {
+        let eq: Token![=] = input.parse()?;
+        return Err(Error::new(
+            eq.span(),
+            format!("flag `{key}` in #[inspect(...)] does not take a value"),
+        ));
+    }
+    if input.peek(syn::token::Paren) {
+        let content;
+        let paren = syn::parenthesized!(content in input);
+        let _ = content.parse::<TokenStream2>();
+        return Err(Error::new(
+            paren.span.join(),
+            format!("flag `{key}` in #[inspect(...)] does not take arguments"),
+        ));
+    }
+    if input.peek(syn::token::Bracket) {
+        let content;
+        let bracket = syn::bracketed!(content in input);
+        let _ = content.parse::<TokenStream2>();
+        return Err(Error::new(
+            bracket.span.join(),
+            format!("flag `{key}` in #[inspect(...)] does not take arguments"),
+        ));
+    }
+    if input.peek(syn::token::Brace) {
+        let content;
+        let brace = syn::braced!(content in input);
+        let _ = content.parse::<TokenStream2>();
+        return Err(Error::new(
+            brace.span.join(),
+            format!("flag `{key}` in #[inspect(...)] does not take arguments"),
+        ));
+    }
+    Ok(())
+}
+
 impl Parse for FieldAttrList {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         if input.is_empty() {
@@ -251,7 +290,14 @@ impl Parse for FieldAttrList {
 
         let mut items = Vec::new();
         while !input.is_empty() {
-            let ident = Ident::parse_any(input)?;
+            let ident = Ident::parse_any(input).map_err(|_| {
+                Error::new(
+                    input.span(),
+                    format!(
+                        "expected #[inspect(...)] field attribute name; expected one of: {ALLOWED_FIELD_ATTRS}"
+                    ),
+                )
+            })?;
             let key = ident.to_string();
             match key.as_str() {
                 "min" => {
@@ -303,41 +349,11 @@ impl Parse for FieldAttrList {
                     });
                 }
                 "read_only" | "readonly" => {
-                    if input.peek(Token![=]) {
-                        let eq: Token![=] = input.parse()?;
-                        return Err(Error::new(
-                            eq.span(),
-                            format!("flag `{key}` in #[inspect(...)] does not take a value"),
-                        ));
-                    }
-                    if input.peek(syn::token::Paren) {
-                        let content;
-                        let paren = syn::parenthesized!(content in input);
-                        let _ = content.parse::<TokenStream2>();
-                        return Err(Error::new(
-                            paren.span.join(),
-                            format!("flag `{key}` in #[inspect(...)] does not take arguments"),
-                        ));
-                    }
+                    reject_flag_arguments(input, &key)?;
                     items.push(FieldAttrItem::ReadOnly(ident.span()));
                 }
                 "skip" => {
-                    if input.peek(Token![=]) {
-                        let eq: Token![=] = input.parse()?;
-                        return Err(Error::new(
-                            eq.span(),
-                            "flag `skip` in #[inspect(...)] does not take a value",
-                        ));
-                    }
-                    if input.peek(syn::token::Paren) {
-                        let content;
-                        let paren = syn::parenthesized!(content in input);
-                        let _ = content.parse::<TokenStream2>();
-                        return Err(Error::new(
-                            paren.span.join(),
-                            "flag `skip` in #[inspect(...)] does not take arguments",
-                        ));
-                    }
+                    reject_flag_arguments(input, "skip")?;
                     items.push(FieldAttrItem::Skip(ident.span()));
                 }
                 _ => {
@@ -397,14 +413,24 @@ impl Parse for ContainerAttrItem {
                     "container attribute `crate` requires a string path, e.g. `crate = \"path::to::core\"`",
                 ));
             }
-            let lit: LitStr = input.parse()?;
+            let lit: LitStr = input.parse().map_err(|_| {
+                Error::new(
+                    input.span(),
+                    "container attribute `crate` requires a string path, e.g. `crate = \"path::to::core\"`",
+                )
+            })?;
             if lit.value().trim().is_empty() {
                 return Err(Error::new_spanned(
                     &lit,
                     "container #[inspect(crate = \"...\")] path must not be empty",
                 ));
             }
-            let core_path: Path = lit.parse()?;
+            let core_path: Path = lit.parse().map_err(|err| {
+                Error::new_spanned(
+                    &lit,
+                    format!("invalid module path in container #[inspect(crate = \"...\")]: {err}"),
+                )
+            })?;
             if core_path
                 .segments
                 .iter()
@@ -462,8 +488,11 @@ fn normalize_zero(value: f64) -> f64 {
 }
 
 fn unraw_ident(ident: &Ident) -> String {
-    let raw = ident.to_string();
-    raw.strip_prefix("r#").unwrap_or(&raw).to_string()
+    let mut raw = ident.to_string();
+    if raw.starts_with("r#") {
+        raw.drain(..2);
+    }
+    raw
 }
 
 fn parse_signed_number(input: ParseStream<'_>) -> syn::Result<(f64, Span)> {
@@ -505,12 +534,6 @@ fn parse_container_config(attrs: &[Attribute]) -> syn::Result<ContainerConfig> {
         if !attr.path().is_ident("inspect") {
             continue;
         }
-        if seen_crate {
-            return Err(Error::new_spanned(
-                attr,
-                "duplicate container #[inspect(crate = \"...\")] attribute",
-            ));
-        }
         let list = match &attr.meta {
             Meta::List(list) if matches!(list.delimiter, MacroDelimiter::Paren(_)) => list,
             _ => {
@@ -527,6 +550,12 @@ fn parse_container_config(attrs: &[Attribute]) -> syn::Result<ContainerConfig> {
             ));
         }
         let item: ContainerAttrItem = list.parse_args()?;
+        if seen_crate {
+            return Err(Error::new_spanned(
+                attr,
+                "duplicate container #[inspect(crate = \"...\")] attribute",
+            ));
+        }
         cfg.core_path = item.core_path;
         seen_crate = true;
     }
@@ -954,9 +983,9 @@ fn expand_struct(
     let struct_ident = &input.ident;
     let struct_name_str = unraw_ident(struct_ident);
 
-    let named_fields: Vec<&syn::Field> = match fields {
-        Fields::Named(fields) => fields.named.iter().collect(),
-        Fields::Unit => Vec::new(),
+    let named_fields = match fields {
+        Fields::Named(fields) => Some(&fields.named),
+        Fields::Unit => None,
         Fields::Unnamed(fields) => {
             return Err(Error::new_spanned(
                 fields,
@@ -965,17 +994,18 @@ fn expand_struct(
         }
     };
 
+    let field_count = named_fields.map_or(0, syn::punctuated::Punctuated::len);
     let mut errors: Option<Error> = None;
-    let mut meta_entries = Vec::new();
+    let mut meta_entries = Vec::with_capacity(field_count);
     let mut ui_meta_entries = Vec::new();
-    let mut get_arms = Vec::new();
-    let mut set_arms = Vec::new();
-    let mut active_field_types = Vec::new();
+    let mut get_arms = Vec::with_capacity(field_count);
+    let mut set_arms = Vec::with_capacity(field_count);
+    let mut active_field_types = Vec::with_capacity(field_count);
     let mut has_writable_field = false;
     let mut has_unconditional_writable_field = false;
     let value_ident = format_ident!("value");
 
-    for field in named_fields {
+    for field in named_fields.into_iter().flatten() {
         let cfg = match parse_field_config(&field.attrs) {
             Ok(cfg) => cfg,
             Err(err) => {
@@ -1169,9 +1199,14 @@ fn expand_struct(
     })
 }
 
+enum VariantFieldKind<'a> {
+    Unnamed,
+    Named(&'a Ident),
+}
+
 struct ParsedVariantField<'a> {
     field_name: String,
-    member_ident: Option<&'a Ident>,
+    kind: VariantFieldKind<'a>,
     binding_ident: Ident,
     field_ty: &'a Type,
     cfg: FieldConfig,
@@ -1186,16 +1221,17 @@ fn expand_enum(
 ) -> syn::Result<TokenStream2> {
     let enum_ident = &input.ident;
     let enum_name_str = unraw_ident(enum_ident);
+    let variant_count = data_enum.variants.len();
 
     let mut errors: Option<Error> = None;
-    let mut variant_meta_entries = Vec::new();
-    let mut active_variant_arms = Vec::new();
-    let mut field_metas_arms = Vec::new();
-    let mut get_field_arms = Vec::new();
-    let mut set_field_arms = Vec::new();
-    let mut to_field_value_arms = Vec::new();
-    let mut same_variant_update_arms = Vec::new();
-    let mut switch_variant_arms = Vec::new();
+    let mut variant_meta_entries = Vec::with_capacity(variant_count);
+    let mut active_variant_arms = Vec::with_capacity(variant_count);
+    let mut field_metas_arms = Vec::with_capacity(variant_count);
+    let mut get_field_arms = Vec::with_capacity(variant_count);
+    let mut set_field_arms = Vec::with_capacity(variant_count);
+    let mut to_field_value_arms = Vec::with_capacity(variant_count);
+    let mut same_variant_update_arms = Vec::with_capacity(variant_count);
+    let mut switch_variant_arms = Vec::with_capacity(variant_count);
     let mut inspect_field_types = Vec::new();
     let mut default_types = Vec::new();
 
@@ -1256,7 +1292,7 @@ fn expand_enum(
 
                     parsed_fields.push(ParsedVariantField {
                         field_name,
-                        member_ident: None,
+                        kind: VariantFieldKind::Unnamed,
                         binding_ident: format_ident!("__field_{idx}"),
                         field_ty,
                         cfg,
@@ -1308,7 +1344,7 @@ fn expand_enum(
 
                     parsed_fields.push(ParsedVariantField {
                         field_name,
-                        member_ident: Some(member_ident),
+                        kind: VariantFieldKind::Named(member_ident),
                         binding_ident: format_ident!("__field_{idx}"),
                         field_ty,
                         cfg,
@@ -1380,6 +1416,7 @@ fn expand_enum(
         let mut variant_set_arms = Vec::new();
         let mut to_map_inserts = Vec::new();
         let mut known_key_arms = Vec::new();
+        let mut read_only_consume_arms = Vec::new();
         let mut same_variant_apply_stmts = Vec::new();
         let mut construct_decls = Vec::new();
         let mut construct_apply_stmts = Vec::new();
@@ -1437,6 +1474,14 @@ fn expand_enum(
                         );
                     }
                 });
+                read_only_consume_arms.push(quote! {
+                    #(#cfg_attrs)*
+                    #field_name => {
+                        return ::core::result::Result::Err(
+                            #core_path::inspect::InspectError::ReadOnly(__key)
+                        );
+                    }
+                });
                 construct_decls.push(quote! {
                     #(#cfg_attrs)*
                     let #binding: #field_ty = ::core::default::Default::default();
@@ -1466,7 +1511,9 @@ fn expand_enum(
                     build_range_check_tokens(core_path, field_name, &field_val_ident, &pf.cfg);
                 same_variant_apply_stmts.push(quote! {
                     #(#cfg_attrs)*
-                    if let ::core::option::Option::Some(#field_val_ident) = __fields.remove(#field_name) {
+                    if let ::core::option::Option::Some(#field_val_ident) =
+                        ::std::collections::BTreeMap::remove(&mut __fields, #field_name)
+                    {
                         #map_range_check
                         #core_path::inspect::InspectField::set_from_field_value(
                             #binding,
@@ -1482,7 +1529,9 @@ fn expand_enum(
                 });
                 construct_apply_stmts.push(quote! {
                     #(#cfg_attrs)*
-                    if let ::core::option::Option::Some(#field_val_ident) = __fields.remove(#field_name) {
+                    if let ::core::option::Option::Some(#field_val_ident) =
+                        ::std::collections::BTreeMap::remove(&mut __fields, #field_name)
+                    {
                         #map_range_check
                         #core_path::inspect::InspectField::set_from_field_value(
                             &mut #binding,
@@ -1571,23 +1620,56 @@ fn expand_enum(
             }
         });
 
-        let key_validation = quote! {
-            for __key in __fields.keys() {
-                match __key.as_str() {
-                    #(#known_key_arms)*
-                    _ => {
-                        return ::core::result::Result::Err(
-                            #core_path::inspect::InspectError::UnknownField(
-                                ::core::clone::Clone::clone(__key)
-                            )
-                        );
+        let key_validation = if known_key_arms.is_empty() {
+            quote! {
+                let mut __fields = __fields;
+                if let ::core::option::Option::Some((__key, _)) =
+                    ::std::collections::BTreeMap::pop_first(&mut __fields)
+                {
+                    return ::core::result::Result::Err(
+                        #core_path::inspect::InspectError::UnknownField(__key)
+                    );
+                }
+            }
+        } else if !has_writable {
+            quote! {
+                for (__key, _) in __fields {
+                    match __key.as_str() {
+                        #(#read_only_consume_arms)*
+                        _ => {
+                            return ::core::result::Result::Err(
+                                #core_path::inspect::InspectError::UnknownField(__key)
+                            );
+                        }
+                    }
+                }
+            }
+        } else {
+            quote! {
+                if !::std::collections::BTreeMap::is_empty(&__fields) {
+                    for __key in ::std::collections::BTreeMap::keys(&__fields) {
+                        match __key.as_str() {
+                            #(#known_key_arms)*
+                            _ => {
+                                return ::core::result::Result::Err(
+                                    #core_path::inspect::InspectError::UnknownField(
+                                        ::core::clone::Clone::clone(__key)
+                                    )
+                                );
+                            }
+                        }
                     }
                 }
             }
         };
 
-        let same_variant_fields_binding = if has_writable {
-            quote!(let mut __fields = __fields;)
+        let same_variant_apply_block = if has_writable {
+            quote! {
+                if !::std::collections::BTreeMap::is_empty(&__fields) {
+                    let mut __fields = __fields;
+                    #(#same_variant_apply_stmts)*
+                }
+            }
         } else {
             TokenStream2::new()
         };
@@ -1596,16 +1678,20 @@ fn expand_enum(
             #(#variant_cfg_attrs)*
             (#variant_name, #mut_pat) => {
                 #key_validation
-                #same_variant_fields_binding
-                #(#same_variant_apply_stmts)*
+                #same_variant_apply_block
                 ::core::result::Result::Ok(())
             }
         });
 
         let construct_expr =
             build_variant_constructor(variant_ident, &variant.fields, &parsed_fields);
-        let switch_fields_binding = if has_writable {
-            quote!(let mut __fields = __fields;)
+        let construct_apply_block = if has_writable {
+            quote! {
+                if !::std::collections::BTreeMap::is_empty(&__fields) {
+                    let mut __fields = __fields;
+                    #(#construct_apply_stmts)*
+                }
+            }
         } else {
             TokenStream2::new()
         };
@@ -1614,9 +1700,8 @@ fn expand_enum(
             #(#variant_cfg_attrs)*
             #variant_name => {
                 #key_validation
-                #switch_fields_binding
                 #(#construct_decls)*
-                #(#construct_apply_stmts)*
+                #construct_apply_block
                 *self = #construct_expr;
                 ::core::result::Result::Ok(())
             }
@@ -1849,10 +1934,12 @@ fn build_variant_pattern(
         }
         Fields::Named(_) => {
             let mut has_ignored = false;
-            let mut elems = Vec::new();
+            let mut elems = Vec::with_capacity(parsed.len());
             for pf in parsed {
+                let VariantFieldKind::Named(member) = pf.kind else {
+                    continue;
+                };
                 let cfg_attrs = &pf.cfg_attrs;
-                let member = pf.member_ident.expect("named field must have ident");
                 let bind = &pf.binding_ident;
                 if pf.skipped || (is_mut && pf.cfg.read_only.is_some()) {
                     has_ignored = true;
@@ -1894,11 +1981,13 @@ fn build_variant_constructor(
         Fields::Named(_) => {
             let elems: Vec<TokenStream2> = parsed
                 .iter()
-                .map(|pf| {
+                .filter_map(|pf| {
+                    let VariantFieldKind::Named(member) = pf.kind else {
+                        return None;
+                    };
                     let cfg_attrs = &pf.cfg_attrs;
-                    let member = pf.member_ident.expect("named field must have ident");
                     let bind = &pf.binding_ident;
-                    quote!(#(#cfg_attrs)* #member: #bind)
+                    Some(quote!(#(#cfg_attrs)* #member: #bind))
                 })
                 .collect();
             quote!(Self::#variant_ident { #(#elems),* })
@@ -2914,5 +3003,162 @@ mod tests {
         assert!(baseline.contains(":: unbound_engine_core :: inspect :: FieldUiMeta"));
         assert!(!baseline.contains(concat!("Hash", "Map")));
         assert!(!baseline.contains(concat!("Hash", "Set")));
+    }
+
+    #[test]
+    fn enum_expansion_is_byte_deterministic_and_uses_zero_alloc_fast_paths() {
+        let input: DeriveInput = parse_quote! {
+            enum ActionState<T> {
+                Idle,
+                AllSkipped(#[inspect(skip)] u64),
+                ReadOnlyOnly {
+                    #[inspect(read_only, label = "Id")]
+                    id: u64,
+                },
+                Active {
+                    #[inspect(min = 0.0, max = 100.0, step = 1.0, group = "Combat")]
+                    power: f32,
+                    r#type: T,
+                },
+            }
+        };
+
+        let baseline = expand_ok(&input);
+        let baseline_hash = fnv1a_64(baseline.as_bytes());
+        for _ in 0..8 {
+            let current = expand_ok(&input);
+            assert_eq!(current, baseline);
+            assert_eq!(fnv1a_64(current.as_bytes()), baseline_hash);
+        }
+
+        assert!(baseline.contains(":: std :: collections :: BTreeMap :: pop_first"));
+        assert!(baseline.contains("for (__key , _) in __fields"));
+        assert!(baseline.contains(":: std :: collections :: BTreeMap :: is_empty (& __fields)"));
+        assert!(baseline.contains(":: std :: collections :: BTreeMap :: keys (& __fields)"));
+        assert!(baseline.contains(":: std :: collections :: BTreeMap :: remove (& mut __fields"));
+        assert!(baseline.contains("InspectError :: UnknownField (__key)"));
+        assert!(baseline.contains("InspectError :: ReadOnly (__key)"));
+        assert!(!baseline.contains("Vec :: new"));
+        assert!(!baseline.contains("vec !"));
+        assert!(!baseline.contains(concat!("Hash", "Map")));
+        assert!(!baseline.contains(concat!("Hash", "Set")));
+    }
+
+    #[test]
+    fn struct_expansion_uses_static_const_slices_without_hot_path_heap_allocations() {
+        let input: DeriveInput = parse_quote! {
+            struct ZeroAllocStruct {
+                #[inspect(min = 0.0, max = 10.0, label = "Weight", group = "Physics", tooltip = "Mass")]
+                weight: f32,
+                #[inspect(read_only)]
+                tag: u64,
+                active: bool,
+            }
+        };
+
+        let out = expand_ok(&input);
+        assert!(out.contains("const { let fields : & ["));
+        assert!(out.contains("const { let ui_metas : & ["));
+        assert!(!out.contains("Vec :: new"));
+        assert!(!out.contains("vec !"));
+        assert!(!out.contains("String :: new"));
+        assert!(!out.contains("Clone :: clone"));
+        assert!(!out.contains("format !"));
+    }
+
+    #[test]
+    fn hardened_container_and_field_diagnostics_cover_boundary_inputs() {
+        let valid_crate_then_unknown: DeriveInput = parse_quote! {
+            #[inspect(crate = "crate::a")]
+            #[inspect(foo = "bar")]
+            struct S { x: i32 }
+        };
+        assert!(
+            expand_err(&valid_crate_then_unknown)
+                .contains("unknown container #[inspect(...)] attribute `foo`")
+        );
+
+        let valid_crate_then_empty: DeriveInput = parse_quote! {
+            #[inspect(crate = "crate::a")]
+            #[inspect()]
+            struct S { x: i32 }
+        };
+        assert!(
+            expand_err(&valid_crate_then_empty).contains("empty container #[inspect()] attribute")
+        );
+
+        let non_str_crate_ident: DeriveInput = parse_quote! {
+            #[inspect(crate = my_core)]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&non_str_crate_ident).contains("requires a string path"));
+
+        let non_str_crate_int: DeriveInput = parse_quote! {
+            #[inspect(crate = 123)]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&non_str_crate_int).contains("requires a string path"));
+
+        let invalid_crate_path: DeriveInput = parse_quote! {
+            #[inspect(crate = "crate::123")]
+            struct S { x: i32 }
+        };
+        assert!(expand_err(&invalid_crate_path).contains("invalid module path in container"));
+
+        let leading_comma_field: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(, min = 0.0)]
+                x: f32,
+            }
+        };
+        assert!(
+            expand_err(&leading_comma_field)
+                .contains("expected #[inspect(...)] field attribute name")
+        );
+
+        let double_comma_field: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(min = 0.0, , max = 1.0)]
+                x: f32,
+            }
+        };
+        assert!(
+            expand_err(&double_comma_field)
+                .contains("expected #[inspect(...)] field attribute name")
+        );
+
+        let literal_field_key: DeriveInput = parse_quote! {
+            struct S {
+                #[inspect(123)]
+                x: f32,
+            }
+        };
+        assert!(
+            expand_err(&literal_field_key)
+                .contains("expected #[inspect(...)] field attribute name")
+        );
+
+        let flag_bracket_cases: [DeriveInput; 4] = [
+            parse_quote! { struct S { #[inspect(skip[true])] x: i32 } },
+            parse_quote! { struct S { #[inspect(skip{true})] x: i32 } },
+            parse_quote! { struct S { #[inspect(read_only[true])] x: i32 } },
+            parse_quote! { struct S { #[inspect(readonly{true})] x: i32 } },
+        ];
+        for input in flag_bracket_cases {
+            assert!(expand_err(&input).contains("does not take arguments"));
+        }
+    }
+
+    #[test]
+    fn damerau_levenshtein_flat_buffer_matches_expected_edit_distances() {
+        assert_eq!(super::damerau_levenshtein("", ""), 0);
+        assert_eq!(super::damerau_levenshtein("min", ""), 3);
+        assert_eq!(super::damerau_levenshtein("", "label"), 5);
+        assert_eq!(super::damerau_levenshtein("label", "label"), 0);
+        assert_eq!(super::damerau_levenshtein("lable", "label"), 1);
+        assert_eq!(super::damerau_levenshtein("label", "lable"), 1);
+        assert_eq!(super::damerau_levenshtein("toltip", "tooltip"), 1);
+        assert_eq!(super::damerau_levenshtein("grup", "group"), 1);
+        assert_eq!(super::damerau_levenshtein("read_only", "readonly"), 1);
     }
 }
