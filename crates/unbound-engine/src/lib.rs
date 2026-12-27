@@ -5,6 +5,7 @@ pub mod debug_viz;
 pub mod event_blueprint;
 pub mod game_host;
 pub mod i18n_bridge;
+pub mod i18n_hot_reload_bridge;
 pub mod mod_bridge;
 pub mod mod_hot_reload;
 pub mod mod_runtime_bridge;
@@ -126,6 +127,15 @@ pub use i18n_bridge::{
     I18nBridgeError, I18nCsvReloadBatch, I18nCsvReloadRequest, I18nHotReloadAuditEvent,
     I18nRuntimeBridge, I18nRuntimeCheckpoint, I18nSafepointPhase, LocaleSwitchEvent,
 };
+pub use i18n_hot_reload_bridge::{
+    I18N_HOT_RELOAD_BRIDGE_SCHEMA_VERSION, I18N_HOT_RELOAD_DIAGNOSTIC_SNAPSHOT_DOMAIN,
+    I18N_HOT_RELOAD_STATE_DIGEST_DOMAIN, I18N_HOT_RELOAD_TX_DIGEST_DOMAIN,
+    I18nHotReloadBootstrapSpec, I18nHotReloadBridge, I18nHotReloadBridgeError,
+    I18nHotReloadDiagnostic, I18nHotReloadDiagnosticSnapshot, I18nHotReloadHistoryEntry,
+    I18nHotReloadPolicy, I18nHotReloadRollbackReason, I18nHotReloadTxOutcome,
+    I18nHotReloadTxRequest, I18nHotReloadTxStatus, I18nLocaleSwitchOutcome,
+    I18nOverrideConflictPolicy,
+};
 pub use mod_bridge::{
     CrossSubsystemModReport, EngineCoreModMismatch, EngineModDescriptor, EngineModFingerprintPair,
     EngineModMismatchPolicy, EngineModStackDescriptor, ModBridgeError,
@@ -240,6 +250,15 @@ pub mod prelude {
         I18N_BRIDGE_SWITCH_EVENT_DOMAIN, I18nBridgeError, I18nCsvReloadBatch, I18nCsvReloadRequest,
         I18nHotReloadAuditEvent, I18nRuntimeBridge, I18nRuntimeCheckpoint, I18nSafepointPhase,
         LocaleSwitchEvent,
+    };
+    pub use crate::i18n_hot_reload_bridge::{
+        I18N_HOT_RELOAD_BRIDGE_SCHEMA_VERSION, I18N_HOT_RELOAD_DIAGNOSTIC_SNAPSHOT_DOMAIN,
+        I18N_HOT_RELOAD_STATE_DIGEST_DOMAIN, I18N_HOT_RELOAD_TX_DIGEST_DOMAIN,
+        I18nHotReloadBootstrapSpec, I18nHotReloadBridge, I18nHotReloadBridgeError,
+        I18nHotReloadDiagnostic, I18nHotReloadDiagnosticSnapshot, I18nHotReloadHistoryEntry,
+        I18nHotReloadPolicy, I18nHotReloadRollbackReason, I18nHotReloadTxOutcome,
+        I18nHotReloadTxRequest, I18nHotReloadTxStatus, I18nLocaleSwitchOutcome,
+        I18nOverrideConflictPolicy,
     };
     pub use crate::mod_bridge::{
         CrossSubsystemModReport, EngineCoreModMismatch, EngineModDescriptor,

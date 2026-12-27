@@ -5,6 +5,7 @@ mod e3_l3_default_assembly;
 mod e3_scene_manager;
 mod e4_host_live_ctl_and_time_machine;
 mod e5_blackbox_host_wiring;
+mod e5_i18n_hot_reload_bridge;
 mod i18n_runtime_bridge;
 mod mod_hot_reload_tx;
 mod mod_runtime_bridge;
