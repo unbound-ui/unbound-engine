@@ -21,6 +21,7 @@ mod mod_overlay_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
 mod mod_sandbox_audit_cli;
+mod narrative_checkpoint_cli;
 mod narrative_media_audit_cli;
 mod nav_bake;
 mod package;
@@ -246,6 +247,30 @@ pub use crate::mod_sandbox_audit_cli::{
     audit_mod_sandbox_cli, mod_sandbox_audit_usage_text, parse_mod_sandbox_package_input_str,
     parse_mod_sandbox_policy_str, show_mod_sandbox_policy_cli,
 };
+pub use crate::narrative_checkpoint_cli::{
+    MAX_NARRATIVE_CHECKPOINT_RON_DEPTH, NARRATIVE_CHECKPOINT_BACKUP_SUFFIX,
+    NARRATIVE_CHECKPOINT_CLI_JSON_SCHEMA_VERSION, NARRATIVE_CHECKPOINT_CLI_REPORT_DIGEST_DOMAIN,
+    NARRATIVE_CHECKPOINT_DEFAULT_MAX_CHECKPOINTS, NARRATIVE_CHECKPOINT_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_CHECKPOINT_DIGEST_DOMAIN, NARRATIVE_CHECKPOINT_DIR_NAME,
+    NARRATIVE_CHECKPOINT_FILE_EXTENSION, NARRATIVE_CHECKPOINT_INDEX_DIGEST_DOMAIN,
+    NARRATIVE_CHECKPOINT_INDEX_FILE_NAME, NARRATIVE_CHECKPOINT_INDEX_SCHEMA_VERSION,
+    NARRATIVE_CHECKPOINT_MAX_ANCHORS, NARRATIVE_CHECKPOINT_MAX_LIMIT,
+    NARRATIVE_CHECKPOINT_MAX_ORPHAN_AUDITS, NARRATIVE_CHECKPOINT_MAX_PAYLOAD_BYTES,
+    NARRATIVE_CHECKPOINT_SCHEMA_VERSION, NARRATIVE_CHECKPOINT_TEMP_SUFFIX, NARRATIVE_ID_MAX_LEN,
+    NarrativeCheckpointAnchorDiff, NarrativeCheckpointAnchorState, NarrativeCheckpointDiff,
+    NarrativeCheckpointDiffKind, NarrativeCheckpointDiffOptions, NarrativeCheckpointDiffReport,
+    NarrativeCheckpointHistoryItem, NarrativeCheckpointIndex, NarrativeCheckpointInspectOptions,
+    NarrativeCheckpointInspectReport, NarrativeCheckpointIntegrityStatus,
+    NarrativeCheckpointOutputFormat, NarrativeCheckpointRecord, NarrativeCheckpointRecoverOptions,
+    NarrativeCheckpointRecoverReport, NarrativeCheckpointRollbackOptions,
+    NarrativeCheckpointRollbackReport, NarrativeCheckpointSaveResult, NarrativeCheckpointSummary,
+    NarrativeOrphanAnchorPolicy, NarrativeOrphanAuditEntry, checkpoint_file_name_for_gen,
+    compute_narrative_checkpoint_diff, diff_narrative_checkpoint_cli,
+    inspect_narrative_checkpoint_cli, narrative_checkpoint_usage_text,
+    parse_checkpoint_file_generation, parse_narrative_checkpoint_index_str,
+    parse_narrative_checkpoint_record_str, recover_narrative_checkpoint_cli,
+    rollback_narrative_checkpoint_cli, save_narrative_checkpoint_record,
+};
 pub use crate::narrative_media_audit_cli::{
     MAX_NARRATIVE_MEDIA_AUDIT_FILE_BYTES, MAX_NARRATIVE_MEDIA_AUDIT_MANIFEST_FILES,
     NARRATIVE_MEDIA_AUDIT_CLI_DIGEST_DOMAIN, NARRATIVE_MEDIA_AUDIT_CLI_JSON_SCHEMA_VERSION,
@@ -408,6 +433,9 @@ pub const EXIT_MOD_SANDBOX_AUDIT_FAILED: u8 = 77;
 pub const EXIT_I18N_VARIANT_STORE_CORRUPTED: u8 = 78;
 pub const EXIT_I18N_VARIANT_STORE_NOT_FOUND: u8 = 79;
 pub const EXIT_I18N_VARIANT_STORE_FAILED: u8 = 80;
+pub const EXIT_NARRATIVE_CHECKPOINT_CORRUPTED: u8 = 81;
+pub const EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND: u8 = 82;
+pub const EXIT_NARRATIVE_CHECKPOINT_FAILED: u8 = 83;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -752,6 +780,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    NarrativeCheckpointCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeCheckpointNotFound {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeCheckpointFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -857,6 +897,9 @@ impl HubError {
             Self::I18nVariantStoreCorrupted { .. } => EXIT_I18N_VARIANT_STORE_CORRUPTED,
             Self::I18nVariantStoreNotFound { .. } => EXIT_I18N_VARIANT_STORE_NOT_FOUND,
             Self::I18nVariantStoreFailed { .. } => EXIT_I18N_VARIANT_STORE_FAILED,
+            Self::NarrativeCheckpointCorrupted { .. } => EXIT_NARRATIVE_CHECKPOINT_CORRUPTED,
+            Self::NarrativeCheckpointNotFound { .. } => EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
+            Self::NarrativeCheckpointFailed { .. } => EXIT_NARRATIVE_CHECKPOINT_FAILED,
         }
     }
 }
@@ -942,7 +985,10 @@ impl fmt::Display for HubError {
             | Self::ModSandboxAuditFailed { report, .. }
             | Self::I18nVariantStoreCorrupted { report, .. }
             | Self::I18nVariantStoreNotFound { report, .. }
-            | Self::I18nVariantStoreFailed { report, .. } => {
+            | Self::I18nVariantStoreFailed { report, .. }
+            | Self::NarrativeCheckpointCorrupted { report, .. }
+            | Self::NarrativeCheckpointNotFound { report, .. }
+            | Self::NarrativeCheckpointFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1052,6 +1098,9 @@ where
         "i18n-variant-store" => {
             crate::i18n_variant_store_cli::run_i18n_variant_store_subcommand(rest)
         }
+        "narrative-checkpoint" => {
+            crate::narrative_checkpoint_cli::run_narrative_checkpoint_subcommand(rest)
+        }
         "narrative-media-audit" => {
             crate::narrative_media_audit_cli::run_narrative_media_audit_subcommand(rest)
         }
@@ -1113,6 +1162,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-audit [audit|resolve] --manifest <manifest.ron|json>... [--default-locale <tag>] [--locale <tag>]... [--fallback-chain <l1,l2,...>] [--line <line_key>]... [--scene <scene_id>]... [--policy allow-fallback|require-exact|require-language] [--fail-on-default-fallback] [--fail-on-conflict] [--fail-on-warning] [--strict] [--format text|json|ron] [--out <path>]",
     ]
     .join("\n")
@@ -2942,14 +2992,15 @@ mod tests {
         EXIT_MOD_QUARANTINE_NOT_FOUND, EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
         EXIT_MOD_QUARANTINE_ROLLED_BACK, EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED,
         EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED,
-        EXIT_MOD_SANDBOX_AUDIT_WARN, EXIT_MOD_TAMPERED, EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
-        EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED, EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
-        EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED,
-        EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID,
-        EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED, EXIT_REPLAY_DIVERGED,
-        EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED, EXIT_STRESS_DETERMINISM_FAILED,
-        EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED, EXIT_VALIDATION_FAILED, HubCli,
-        HubError, run_hub_args,
+        EXIT_MOD_SANDBOX_AUDIT_WARN, EXIT_MOD_TAMPERED, EXIT_NARRATIVE_CHECKPOINT_CORRUPTED,
+        EXIT_NARRATIVE_CHECKPOINT_FAILED, EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
+        EXIT_NARRATIVE_MEDIA_AUDIT_FAILED, EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED,
+        EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED,
+        EXIT_OK, EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED,
+        EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED,
+        EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,
+        EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED,
+        EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
     };
 
     #[test]
@@ -3250,6 +3301,9 @@ mod tests {
             EXIT_I18N_VARIANT_STORE_CORRUPTED,
             EXIT_I18N_VARIANT_STORE_NOT_FOUND,
             EXIT_I18N_VARIANT_STORE_FAILED,
+            EXIT_NARRATIVE_CHECKPOINT_CORRUPTED,
+            EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
+            EXIT_NARRATIVE_CHECKPOINT_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {

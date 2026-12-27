@@ -121,6 +121,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::I18nVariantStoreCorrupted { report, .. }
         | HubError::I18nVariantStoreNotFound { report, .. }
         | HubError::I18nVariantStoreFailed { report, .. }
+        | HubError::NarrativeCheckpointCorrupted { report, .. }
+        | HubError::NarrativeCheckpointNotFound { report, .. }
+        | HubError::NarrativeCheckpointFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
