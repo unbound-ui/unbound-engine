@@ -547,6 +547,9 @@ impl ModQuarantineEntry {
             })?;
         out.clear();
         out.push_str(&encoded);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
         Ok(())
     }
 
@@ -921,6 +924,9 @@ impl ModQuarantineCatalog {
             })?;
         out.clear();
         out.push_str(&encoded);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
         Ok(())
     }
 
@@ -1174,6 +1180,9 @@ impl ModQuarantineRecoveryJournal {
             })?;
         out.clear();
         out.push_str(&encoded);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
         Ok(())
     }
 
