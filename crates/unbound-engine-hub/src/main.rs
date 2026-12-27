@@ -100,6 +100,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModQuarantineCrashSimulated { report, .. }
         | HubError::ModQuarantineRecoveryFailed { report, .. }
         | HubError::ModQuarantineFailed { report, .. }
+        | HubError::I18nFontAuditCritical { report, .. }
+        | HubError::I18nFontAuditWarning { report, .. }
+        | HubError::I18nFontAuditFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
