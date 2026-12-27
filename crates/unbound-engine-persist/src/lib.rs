@@ -27,6 +27,7 @@ pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
 pub mod mod_profile_delta_patch_store;
 pub mod mod_profile_store;
+pub mod mod_quarantine_delta_patch_store;
 pub mod mod_quarantine_store;
 pub mod mod_sandbox_attestation_delta_patch_store;
 pub mod mod_sandbox_attestation_store;
@@ -577,6 +578,52 @@ pub use mod_profile_store::{
     parse_mod_profile_json_str, parse_mod_profile_ron_bytes, parse_mod_profile_ron_str,
     to_canonical_mod_profile_json, to_canonical_mod_profile_json_into,
     to_canonical_mod_profile_ron, to_canonical_mod_profile_ron_into, validate_profile_id,
+};
+pub use mod_quarantine_delta_patch_store::{
+    MOD_QUARANTINE_DELTA_PATCH_ACTIVE_FILE_NAME, MOD_QUARANTINE_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_QUARANTINE_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_QUARANTINE_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_QUARANTINE_DELTA_PATCH_DIFF_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_PATCH_FILE_EXTENSION,
+    MOD_QUARANTINE_DELTA_PATCH_HISTORY_DIR_NAME, MOD_QUARANTINE_DELTA_PATCH_MAX_ACTOR_LEN,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_AFFECTED_VERSIONS,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_BLOCKLIST_ENTRIES, MOD_QUARANTINE_DELTA_PATCH_MAX_DELTAS,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_HISTORY_LIMIT, MOD_QUARANTINE_DELTA_PATCH_MAX_ID_LEN,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_QUARANTINE_ENTRIES,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_TARGET_VALUE_LEN, MOD_QUARANTINE_DELTA_PATCH_MAX_TEXT_LEN,
+    MOD_QUARANTINE_DELTA_PATCH_MAX_WORKSPACE_ID_LEN, MOD_QUARANTINE_DELTA_PATCH_MIN_ID_LEN,
+    MOD_QUARANTINE_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_QUARANTINE_DIR_NAME, MOD_QUARANTINE_DELTA_PATCH_QUARANTINE_SUFFIX,
+    MOD_QUARANTINE_DELTA_PATCH_SCHEMA_VERSION, MOD_QUARANTINE_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_STORE_DIR_NAME, MOD_QUARANTINE_DELTA_PATCH_TEMP_SUFFIX,
+    ModQuarantineBaselineSnapshot, ModQuarantineDeltaApprovalOptions,
+    ModQuarantineDeltaAuditFinding, ModQuarantineDeltaAuditSeverity,
+    ModQuarantineDeltaBlocklistChange, ModQuarantineDeltaBlocklistEnforcement,
+    ModQuarantineDeltaBlocklistRuleRecord, ModQuarantineDeltaBlocklistScope,
+    ModQuarantineDeltaEntryChange, ModQuarantineDeltaEntryRecord, ModQuarantineDeltaOpKind,
+    ModQuarantineDeltaPatchBuildParams, ModQuarantineDeltaPatchDiff,
+    ModQuarantineDeltaPatchDiffEntry, ModQuarantineDeltaPatchDiffKind,
+    ModQuarantineDeltaPatchFaultInjection, ModQuarantineDeltaPatchQuarantineRecord,
+    ModQuarantineDeltaPatchRecoveryReport, ModQuarantineDeltaPatchRecoverySource,
+    ModQuarantineDeltaPatchReplayReport, ModQuarantineDeltaPatchRollbackReport,
+    ModQuarantineDeltaPatchSafeLoadOutcome, ModQuarantineDeltaPatchSaveReport,
+    ModQuarantineDeltaPatchSnapshot, ModQuarantineDeltaPatchStats, ModQuarantineDeltaPatchStore,
+    ModQuarantineDeltaPatchStoreConfig, ModQuarantineDeltaPatchStoreError,
+    ModQuarantineDeltaPatchSummary, ModQuarantineDeltaPreflightAudit,
+    ModQuarantineDeltaPreflightVerdict, ModQuarantineDeltaProtectedRuleChange,
+    ModQuarantineDeltaProtectedRuleOpKind, ModQuarantineDeltaReasonKind,
+    ModQuarantineDeltaSeverity, ModQuarantineDeltaStatus,
+    apply_mod_quarantine_delta_patch_to_baseline,
+    apply_mod_quarantine_delta_patch_to_baseline_with_options,
+    diff_mod_quarantine_delta_patch_snapshots, parse_mod_quarantine_delta_patch_json_bytes,
+    parse_mod_quarantine_delta_patch_json_str, parse_mod_quarantine_delta_patch_ron_bytes,
+    parse_mod_quarantine_delta_patch_ron_str, to_canonical_mod_quarantine_delta_patch_json,
+    to_canonical_mod_quarantine_delta_patch_json_into, to_canonical_mod_quarantine_delta_patch_ron,
+    to_canonical_mod_quarantine_delta_patch_ron_into, validate_mod_quarantine_delta_patch_id,
+    validate_mod_quarantine_entry_id, validate_mod_quarantine_rule_id,
 };
 pub use mod_quarantine_store::{
     MOD_QUARANTINE_CATALOG_DIGEST_DOMAIN, MOD_QUARANTINE_CATALOG_FILE_NAME,
