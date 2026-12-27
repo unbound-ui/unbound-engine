@@ -12,6 +12,7 @@ pub mod i18n_glossary_term_delta_patch;
 pub mod i18n_locale_catalog_delta_patch;
 pub mod i18n_locale_pref_delta_patch;
 pub mod i18n_plural_rule_delta_patch;
+pub mod i18n_subtitle_timing_delta_patch;
 pub mod i18n_variant_delta_patch;
 pub mod loader;
 pub mod meta;
@@ -216,6 +217,41 @@ pub use i18n_plural_rule_delta_patch::{
     validate_placeholder_name, validate_plural_approval_token, validate_plural_locale_tag,
     validate_plural_workspace_id, validate_protected_key_prefix, verify_i18n_plural_rule_delta,
     verify_i18n_plural_rule_delta_with_options,
+};
+pub use i18n_subtitle_timing_delta_patch::{
+    DEFAULT_SUBTITLE_MAX_CPS_BPS, DEFAULT_SUBTITLE_MAX_LINES, DEFAULT_SUBTITLE_MIN_GAP_MS,
+    I18N_SUBTITLE_TIMING_CONFLICT_REPORT_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_ROLLBACK_DIGEST_DOMAIN, I18N_SUBTITLE_TIMING_DELTA_SCHEMA_VERSION,
+    I18N_SUBTITLE_TIMING_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_SNAPSHOT_DIGEST_DOMAIN, I18nSubtitleTimingApplyOptions,
+    I18nSubtitleTimingApplyOutcome, I18nSubtitleTimingApplyStatus, I18nSubtitleTimingConflict,
+    I18nSubtitleTimingConflictKind, I18nSubtitleTimingConflictReport, I18nSubtitleTimingDeltaPatch,
+    I18nSubtitleTimingDeltaPatchError, I18nSubtitleTimingDeltaPayload,
+    I18nSubtitleTimingDeltaStats, I18nSubtitleTimingDiagnosticReport, I18nSubtitleTimingIssue,
+    I18nSubtitleTimingIssueCode, I18nSubtitleTimingPreflightReport,
+    I18nSubtitleTimingPreflightStatus, I18nSubtitleTimingRollbackPlan, I18nSubtitleTimingSnapshot,
+    I18nSubtitleTimingSnapshotBuilder, I18nSubtitleTimingVerificationReport,
+    MAX_I18N_SUBTITLE_TIMING_DELTA_BYTES, MAX_LIP_SYNC_CUES_PER_TRACK, MAX_LOCKED_LOCALES,
+    MAX_PROTECTED_SCENE_IDS, MAX_SUBTITLE_APPROVAL_TOKEN_LEN, MAX_SUBTITLE_CPS_BPS_LIMIT,
+    MAX_SUBTITLE_CUES_PER_TRACK, MAX_SUBTITLE_LINE_COUNT, MAX_SUBTITLE_MIN_GAP_MS,
+    MAX_SUBTITLE_TIMING_LINES, MAX_SUBTITLE_TIMING_LOCALE_LEN, MAX_SUBTITLE_TIMING_PATCH_ID_LEN,
+    MAX_SUBTITLE_TIMING_SPEAKER_ID_LEN, MAX_SUBTITLE_TIMING_WORKSPACE_ID_LEN,
+    MAX_SUBTITLE_TRACK_DURATION_MS, MAX_SUBTITLE_TRACKS_PER_LINE, SpeakerIdChange,
+    SubtitleCueEntry, SubtitleTimingLineDelta, SubtitleTimingLineEntry, SubtitleTrackTimingSpec,
+    apply_i18n_subtitle_timing_delta, apply_i18n_subtitle_timing_delta_cloned,
+    apply_i18n_subtitle_timing_delta_cloned_with_options,
+    apply_i18n_subtitle_timing_delta_rollback, apply_i18n_subtitle_timing_delta_rollback_cloned,
+    apply_i18n_subtitle_timing_delta_rollback_with_options,
+    apply_i18n_subtitle_timing_delta_with_options, build_i18n_subtitle_timing_rollback_plan,
+    detect_i18n_subtitle_timing_patch_conflicts, diagnose_i18n_subtitle_timing_delta,
+    diagnose_i18n_subtitle_timing_delta_with_options, plan_i18n_subtitle_timing_delta,
+    plan_i18n_subtitle_timing_delta_with_rollback, preflight_i18n_subtitle_timing_delta,
+    preflight_i18n_subtitle_timing_delta_with_options, validate_subtitle_approval_token,
+    validate_subtitle_timing_id, validate_subtitle_timing_locale,
+    verify_i18n_subtitle_timing_delta, verify_i18n_subtitle_timing_delta_with_options,
 };
 pub use i18n_variant_delta_patch::{
     I18N_VARIANT_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_VARIANT_DELTA_PATCH_DIGEST_DOMAIN,
