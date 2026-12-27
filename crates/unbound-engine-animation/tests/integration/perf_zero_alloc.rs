@@ -821,10 +821,11 @@ fn anim_graph_steady_state_step_fixed_into_zero_heap_allocations() {
     let asset = build_hardening_anim_graph();
 
     // Alphabetical clip keys: aim_upper(0), attack(1), idle(2), run(3), strafe(4), walk(5).
-    // Include a long-running notify state that stays active across the measured steady-state window
-    // to verify derived active notifies incur zero heap allocations while steady.
+    // Include event markers & notify states outside the measured 30-tick window so event cursor
+    // scanning & draining runs every tick without emitting owned String event payloads.
     let mut aim_upper = make_graph_clip("aim_upper", 10.0, 0.0, 0.3, 0.2);
-    aim_upper.add_notify_state(AnimationNotifyState::new(77, 0.01, 9.0, "steady_aim"));
+    aim_upper.add_event(AnimationEventMarker::new(5.0, "aim.late_event"));
+    aim_upper.add_notify_state(AnimationNotifyState::new(77, 5.5, 8.0, "late_aim_window"));
     let clips = vec![
         aim_upper,
         make_graph_clip("attack", 1.0, 0.5, 0.6, 0.4),
@@ -835,6 +836,7 @@ fn anim_graph_steady_state_step_fixed_into_zero_heap_allocations() {
     ];
 
     let mut runtime = AnimGraphRuntime::from_asset(&asset, &skeleton).expect("compile graph");
+    runtime.set_notify_active("steady_aim", true);
     let mut ref_runtime = runtime.clone();
     let rm_cfg = Some(RootMotionConfig::new(0));
     let dt = 1.0 / 60.0;
@@ -842,8 +844,8 @@ fn anim_graph_steady_state_step_fixed_into_zero_heap_allocations() {
     let mut fired_events: Vec<FiredAnimationEvent> = Vec::with_capacity(16);
     let mut state_events: Vec<EmittedGraphEvent> = Vec::with_capacity(8);
 
-    // Warm up both Blend1D, Blend2D, active crossfade, LayeredBlendPerBone, TwoBoneIk, and
-    // derived active notify tracking so all internal scratch buffers reach steady-state capacity.
+    // Warm up Blend1D, Blend2D, active crossfade, LayeredBlendPerBone, TwoBoneIk, and
+    // active notify lookup so all internal scratch buffers reach steady-state capacity.
     runtime.set_param("combat_mode", AnimParamLiteral::Bool(true));
     ref_runtime.set_param("combat_mode", AnimParamLiteral::Bool(true));
     for _ in 0..4 {
