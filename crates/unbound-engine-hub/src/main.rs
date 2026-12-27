@@ -58,6 +58,10 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::PackageTampered { report, .. }
         | HubError::NavBakeFailed { report, .. }
         | HubError::NavVerifyFailed { report, .. }
+        | HubError::CrashInspectFailed { report, .. }
+        | HubError::CrashInspectMismatch { report, .. }
+        | HubError::CtlFailed { report, .. }
+        | HubError::CtlRpcError { report, .. }
         | HubError::ModInvalid { report, .. }
         | HubError::ModTampered { report, .. }
         | HubError::QaFarmMatrixFailed { report, .. }
@@ -66,6 +70,7 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::CasCorrupted { report, .. }
         | HubError::CasGcFailed { report, .. }
         | HubError::ReloadPlanFailed { report, .. }
+        | HubError::AnimCheckFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())

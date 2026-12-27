@@ -14,7 +14,7 @@ mod scaffold;
 mod stress;
 
 use std::collections::BTreeSet;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -393,7 +393,8 @@ impl std::error::Error for HubError {}
 impl From<AssetError> for HubError {
     fn from(err: AssetError) -> Self {
         match err {
-            AssetError::ValidationFailed { issues } => {
+            AssetError::ValidationFailed { mut issues } => {
+                sort_validation_issues_in_place(&mut issues);
                 let report = format_validation_failure(&issues);
                 Self::ValidationFailed { issues, report }
             }
@@ -630,15 +631,15 @@ fn run_cook(args: &[String]) -> Result<String, HubError> {
 
     let report = match cook_directory(asset_dir, output_pak, CookOptions::default()) {
         Ok(report) => report,
-        Err(AssetError::ValidationFailed { issues }) => {
-            let sorted = sort_validation_issues(&issues);
+        Err(AssetError::ValidationFailed { mut issues }) => {
+            sort_validation_issues_in_place(&mut issues);
             let rendered = if json_output {
-                format_cook_failure_json(positional[0], output_pak, &sorted, &bundle_report)
+                format_cook_failure_json(positional[0], output_pak, &issues, &bundle_report)
             } else {
-                format_validation_failure(&sorted)
+                format_validation_failure(&issues)
             };
             return Err(HubError::ValidationFailed {
-                issues: sorted,
+                issues,
                 report: rendered,
             });
         }
@@ -1549,21 +1550,29 @@ fn format_examples_json() -> String {
     .to_pretty_string()
 }
 
-fn sort_validation_issues(issues: &[ValidationIssue]) -> Vec<ValidationIssue> {
-    let mut sorted = issues.to_vec();
-    sorted.sort_by(|a, b| {
+fn sort_validation_issues_in_place(issues: &mut [ValidationIssue]) {
+    issues.sort_by(|a, b| {
         let sev_a = severity_rank(a.severity);
         let sev_b = severity_rank(b.severity);
-        let uid_a = a.uid.map(|id| id.to_hex());
-        let uid_b = b.uid.map(|id| id.to_hex());
-        (a.path.as_str(), sev_a, uid_a, a.message.as_str()).cmp(&(
+        (a.path.as_str(), sev_a, a.uid, a.message.as_str()).cmp(&(
             b.path.as_str(),
             sev_b,
-            uid_b,
+            b.uid,
             b.message.as_str(),
         ))
     });
-    sorted
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
 const fn severity_rank(severity: ValidationSeverity) -> u8 {
@@ -1604,21 +1613,27 @@ fn bundle_report_error_issues(report: &AssetValidationReport) -> Vec<ValidationI
             message: format!("[{}] {}", diag.code, diag.message),
         });
     }
-    sort_validation_issues(&issues)
+    sort_validation_issues_in_place(&mut issues);
+    issues
 }
 
 fn merge_bundle_issues(
     base_issues: &[ValidationIssue],
     bundle_report: &AssetValidationReport,
 ) -> Vec<ValidationIssue> {
-    let mut merged = base_issues.to_vec();
+    let mut merged = Vec::with_capacity(
+        base_issues.len()
+            + bundle_report.missing_references.len()
+            + bundle_report.dependency_cycles.len(),
+    );
+    merged.extend_from_slice(base_issues);
     for missing in &bundle_report.missing_references {
         let target_desc = missing.target.describe();
         let already_present = merged.iter().any(|issue| {
             issue.path == missing.source_path
                 && (issue.message.contains(&target_desc)
-                    || issue.message.to_ascii_lowercase().contains("not found")
-                    || issue.message.to_ascii_lowercase().contains("missing"))
+                    || contains_ascii_ignore_case(&issue.message, "not found")
+                    || contains_ascii_ignore_case(&issue.message, "missing"))
         });
         if !already_present {
             merged.push(ValidationIssue {
@@ -1641,8 +1656,7 @@ fn merge_bundle_issues(
             .cloned()
             .unwrap_or_else(|| String::from("<dependency-graph>"));
         let already_present = merged.iter().any(|issue| {
-            let lower = issue.message.to_ascii_lowercase();
-            lower.contains("cycle")
+            contains_ascii_ignore_case(&issue.message, "cycle")
                 && (issue.path == first_path || cycle.paths.contains(&issue.path))
         });
         if !already_present {
@@ -1655,7 +1669,8 @@ fn merge_bundle_issues(
         }
     }
 
-    sort_validation_issues(&merged)
+    sort_validation_issues_in_place(&mut merged);
+    merged
 }
 
 fn asset_diagnostic_to_json(diag: &AssetDiagnostic) -> JsonValue {
@@ -1772,9 +1787,10 @@ fn bundle_report_to_json(report: &AssetValidationReport) -> JsonValue {
     ])
 }
 
-fn append_bundle_validation_text(lines: &mut Vec<String>, report: &AssetValidationReport) {
-    lines.push(format!(
-        "bundle_validation: assets={} dependencies={} missing_references={} dependency_cycles={} orphan_assets={} errors={} warnings={}",
+fn append_bundle_validation_text(out: &mut String, report: &AssetValidationReport) {
+    let _ = write!(
+        out,
+        "\nbundle_validation: assets={} dependencies={} missing_references={} dependency_cycles={} orphan_assets={} errors={} warnings={}",
         report.total_assets,
         report.total_dependencies,
         report.missing_references.len(),
@@ -1782,28 +1798,31 @@ fn append_bundle_validation_text(lines: &mut Vec<String>, report: &AssetValidati
         report.orphan_assets.len(),
         report.error_count(),
         report.warning_count()
-    ));
+    );
     for missing in &report.missing_references {
-        lines.push(format!(
-            "  - [error] code=E_MISSING_REF source={} uid={} target={}",
+        let _ = write!(
+            out,
+            "\n  - [error] code=E_MISSING_REF source={} uid={} target={}",
             missing.source_path,
             missing.source_uid.to_hex(),
             missing.target.describe()
-        ));
+        );
     }
     for cycle in &report.dependency_cycles {
-        lines.push(format!(
-            "  - [error] code=E_DEP_CYCLE chain={}",
+        let _ = write!(
+            out,
+            "\n  - [error] code=E_DEP_CYCLE chain={}",
             cycle.paths.join(" -> ")
-        ));
+        );
     }
     for orphan in &report.orphan_assets {
-        lines.push(format!(
-            "  - [warning] code=W_ORPHAN_ASSET path={} uid={} kind={:?}",
+        let _ = write!(
+            out,
+            "\n  - [warning] code=W_ORPHAN_ASSET path={} uid={} kind={:?}",
             orphan.path,
             orphan.uid.to_hex(),
             orphan.kind
-        ));
+        );
     }
 }
 
@@ -1823,22 +1842,22 @@ fn format_validate_text(
         .filter(|issue| issue.severity == ValidationSeverity::Warning)
         .count();
 
-    let mut lines = Vec::with_capacity(
-        issues.len()
-            + bundle_report.missing_references.len()
-            + bundle_report.dependency_cycles.len()
-            + bundle_report.orphan_assets.len()
-            + 3,
-    );
-    lines.push(format!(
+    let extra_lines = issues.len()
+        + bundle_report.missing_references.len()
+        + bundle_report.dependency_cycles.len()
+        + bundle_report.orphan_assets.len();
+    let mut out = String::with_capacity(192 + extra_lines * 112);
+    let _ = write!(
+        out,
         "validate: status={status} mode={mode_label} dir={dir} issues={} warnings={warning_count} errors={error_count}",
         issues.len()
-    ));
+    );
     for issue in issues {
-        lines.push(format_issue_line(issue));
+        out.push('\n');
+        write_issue_line(&mut out, issue);
     }
-    append_bundle_validation_text(&mut lines, bundle_report);
-    lines.join("\n")
+    append_bundle_validation_text(&mut out, bundle_report);
+    out
 }
 
 fn format_cook_failure_text(
@@ -1846,14 +1865,18 @@ fn format_cook_failure_text(
     output_pak: &Path,
     bundle_report: &AssetValidationReport,
 ) -> String {
-    let mut lines = Vec::new();
-    lines.push(format!(
+    let extra_lines = bundle_report.missing_references.len()
+        + bundle_report.dependency_cycles.len()
+        + bundle_report.orphan_assets.len();
+    let mut out = String::with_capacity(192 + extra_lines * 112);
+    let _ = write!(
+        out,
         "cook: status=failed dir={dir} output={} errors={}",
         output_pak.display(),
         bundle_report.error_count()
-    ));
-    append_bundle_validation_text(&mut lines, bundle_report);
-    lines.join("\n")
+    );
+    append_bundle_validation_text(&mut out, bundle_report);
+    out
 }
 
 fn format_cook_failure_json(
@@ -1962,29 +1985,32 @@ fn parse_validation_mode(raw: &str) -> Result<ValidationMode, HubError> {
 }
 
 fn format_validation_failure(issues: &[ValidationIssue]) -> String {
-    let mut lines = Vec::with_capacity(issues.len() + 1);
-    lines.push(format!(
+    let mut out = String::with_capacity(64 + issues.len() * 112);
+    let _ = write!(
+        out,
         "validate: status=failed mode=ship-cook issues={}",
         issues.len()
-    ));
+    );
     for issue in issues {
-        lines.push(format_issue_line(issue));
+        out.push('\n');
+        write_issue_line(&mut out, issue);
     }
-    lines.join("\n")
+    out
 }
 
-fn format_issue_line(issue: &ValidationIssue) -> String {
+fn write_issue_line(out: &mut String, issue: &ValidationIssue) {
     let severity = match issue.severity {
         ValidationSeverity::Warning => "warning",
         ValidationSeverity::Error => "error",
     };
-    let uid = issue
-        .uid
-        .map_or_else(|| String::from("none"), |id| id.to_hex());
-    format!(
-        "  - [{severity}] uid={uid} path={} reason={}",
-        issue.path, issue.message
-    )
+    let _ = write!(out, "  - [{severity}] uid=");
+    match issue.uid {
+        Some(id) => {
+            let _ = write!(out, "{:032x}", id.as_u128());
+        }
+        None => out.push_str("none"),
+    }
+    let _ = write!(out, " path={} reason={}", issue.path, issue.message);
 }
 
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {

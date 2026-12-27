@@ -1591,12 +1591,22 @@ fn collect_files_sorted(root: &Path, ext: &str) -> Result<Vec<PathBuf>, CasError
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    collect_files_recursive(root, ext, &mut out)?;
+    collect_files_recursive(root, ext, 0, &mut out)?;
     out.sort();
     Ok(out)
 }
 
-fn collect_files_recursive(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<(), CasError> {
+const MAX_CAS_WALK_DEPTH: usize = 32;
+
+fn collect_files_recursive(
+    dir: &Path,
+    ext: &str,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), CasError> {
+    if depth > MAX_CAS_WALK_DEPTH {
+        return Ok(());
+    }
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir).map_err(|err| CasError::io(normalize_display_path(dir), &err))? {
         let entry = entry.map_err(|err| CasError::io(normalize_display_path(dir), &err))?;
@@ -1605,9 +1615,15 @@ fn collect_files_recursive(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Res
     entries.sort();
 
     for path in entries {
-        if path.is_dir() {
-            collect_files_recursive(&path, ext, out)?;
-        } else if path.is_file()
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_files_recursive(&path, ext, depth + 1, out)?;
+        } else if meta.is_file()
             && path
                 .extension()
                 .and_then(|s| s.to_str())

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,7 @@ pub const MAX_SUB_STATE_MACHINE_DEPTH: usize = 8;
 pub const MAX_COND_EXPR_DEPTH: usize = 16;
 pub const BP_MAX_ACTIONS_PER_RULE: usize = 32;
 pub const MAX_ANIM_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ANIM_WALK_DEPTH: usize = 64;
 
 pub const E_AG_SCHEMA_VERSION: &str = "E_AG_SCHEMA_VERSION";
 pub const E_AG_DANGLING_REF: &str = "E_AG_DANGLING_REF";
@@ -130,8 +132,9 @@ impl AnimCheckReport {
     #[must_use]
     pub fn to_plain_text(&self) -> String {
         let status = if self.passed() { "ok" } else { "failed" };
-        let mut lines = Vec::with_capacity(self.diagnostics.len() + 2);
-        lines.push(format!(
+        let mut out = String::with_capacity(160 + self.diagnostics.len() * 128);
+        let _ = write!(
+            out,
             "anim-check: status={status} target={} strict={} files={} anim_graphs={} event_blueprints={} errors={} warnings={}",
             self.target,
             self.strict,
@@ -140,19 +143,20 @@ impl AnimCheckReport {
             self.event_blueprint_count,
             self.error_count,
             self.warning_count
-        ));
+        );
         for diag in &self.diagnostics {
-            lines.push(format!(
-                "  - [{}] code={} asset={} file={} location={} message={}",
+            let _ = write!(
+                out,
+                "\n  - [{}] code={} asset={} file={} location={} message={}",
                 diag.severity.as_str(),
                 diag.code,
                 diag.asset_id,
                 diag.file,
                 diag.location,
                 diag.message
-            ));
+            );
         }
-        lines.join("\n")
+        out
     }
 
     #[must_use]
@@ -240,6 +244,11 @@ pub(crate) fn run_anim_check(args: &[String]) -> Result<String, HubError> {
                 let display = normalize_display_path(path);
                 let (code, is_io, message) = match err {
                     HubError::Io { message, .. } => ("IO_ERROR", true, message),
+                    HubError::AnimCheckFailed {
+                        code,
+                        report,
+                        is_io,
+                    } => (code, is_io, report),
                     other => ("ANIM_CHECK_FAILED", false, other.to_string()),
                 };
                 let exit_code = if is_io {
@@ -306,9 +315,20 @@ fn detect_file_kind(path: &Path) -> Option<AssetFileKind> {
 
 fn collect_anim_files(
     root: &Path,
-    out: &mut Vec<(PathBuf, AssetFileKind)>,
+    depth: usize,
+    out: &mut Vec<(PathBuf, String, AssetFileKind)>,
 ) -> Result<(), HubError> {
-    let mut entries: Vec<PathBuf> = Vec::new();
+    if depth > MAX_ANIM_WALK_DEPTH {
+        return Err(HubError::AnimCheckFailed {
+            code: "DIRECTORY_DEPTH_EXCEEDED",
+            report: format!(
+                "anim-check directory `{}` exceeds maximum recursion depth of {MAX_ANIM_WALK_DEPTH}",
+                normalize_display_path(root)
+            ),
+            is_io: false,
+        });
+    }
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
     let rd = fs::read_dir(root).map_err(|err| HubError::Io {
         path: normalize_display_path(root),
         message: err.to_string(),
@@ -318,18 +338,24 @@ fn collect_anim_files(
             path: normalize_display_path(root),
             message: err.to_string(),
         })?;
-        entries.push(entry.path());
+        let path = entry.path();
+        entries.push((normalize_display_path(&path), path));
     }
-    entries.sort_by(|a, b| normalize_display_path(a).cmp(&normalize_display_path(b)));
-    for path in entries {
-        let meta = fs::metadata(&path).map_err(|err| HubError::Io {
-            path: normalize_display_path(&path),
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (display, path) in entries {
+        let meta = fs::symlink_metadata(&path).map_err(|err| HubError::Io {
+            path: display.clone(),
             message: err.to_string(),
         })?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
-            collect_anim_files(&path, out)?;
-        } else if let Some(kind) = detect_file_kind(&path) {
-            out.push((path, kind));
+            collect_anim_files(&path, depth + 1, out)?;
+        } else if meta.is_file()
+            && let Some(kind) = detect_file_kind(&path)
+        {
+            out.push((path, display, kind));
         }
     }
     Ok(())
@@ -342,11 +368,11 @@ pub fn check_anim_assets_path(path: &Path, strict: bool) -> Result<AnimCheckRepo
         message: err.to_string(),
     })?;
 
-    let mut targets: Vec<(PathBuf, AssetFileKind)> = Vec::new();
+    let mut targets: Vec<(PathBuf, String, AssetFileKind)> = Vec::new();
     if meta.is_dir() {
-        collect_anim_files(path, &mut targets)?;
+        collect_anim_files(path, 0, &mut targets)?;
     } else if let Some(kind) = detect_file_kind(path) {
-        targets.push((path.to_path_buf(), kind));
+        targets.push((path.to_path_buf(), display_target.clone(), kind));
     } else {
         return Err(HubError::AnimCheckFailed {
             code: "UNSUPPORTED_FILE_EXTENSION",
@@ -361,8 +387,7 @@ pub fn check_anim_assets_path(path: &Path, strict: bool) -> Result<AnimCheckRepo
     let mut anim_graph_count = 0usize;
     let mut event_blueprint_count = 0usize;
 
-    for (file_path, kind) in &targets {
-        let file_display = normalize_display_path(file_path);
+    for (file_path, file_display, kind) in &targets {
         let file_meta = fs::metadata(file_path).map_err(|err| HubError::Io {
             path: file_display.clone(),
             message: err.to_string(),
@@ -376,7 +401,7 @@ pub fn check_anim_assets_path(path: &Path, strict: bool) -> Result<AnimCheckRepo
                 AnimCheckSeverity::Error,
                 code,
                 "<oversized>",
-                &file_display,
+                file_display.as_str(),
                 "document",
                 format!(
                     "file size {} exceeds maximum allowed {MAX_ANIM_ASSET_BYTES} bytes",
@@ -385,19 +410,43 @@ pub fn check_anim_assets_path(path: &Path, strict: bool) -> Result<AnimCheckRepo
             ));
             continue;
         }
-        let text = fs::read_to_string(file_path).map_err(|err| HubError::Io {
+        let raw_bytes = fs::read(file_path).map_err(|err| HubError::Io {
             path: file_display.clone(),
             message: err.to_string(),
         })?;
+        let text = match String::from_utf8(raw_bytes) {
+            Ok(text) => text,
+            Err(_) => {
+                let code = match kind {
+                    AssetFileKind::AnimGraph => {
+                        anim_graph_count += 1;
+                        E_AG_SCHEMA_VERSION
+                    }
+                    AssetFileKind::EventBlueprint => {
+                        event_blueprint_count += 1;
+                        E_BP_SCHEMA_VERSION
+                    }
+                };
+                diagnostics.push(AnimCheckDiagnostic::new(
+                    AnimCheckSeverity::Error,
+                    code,
+                    "<parse_error>",
+                    file_display.as_str(),
+                    "document",
+                    "file is not valid UTF-8",
+                ));
+                continue;
+            }
+        };
 
         match kind {
             AssetFileKind::AnimGraph => {
                 anim_graph_count += 1;
-                check_anim_graph_source(&text, &file_display, &mut diagnostics);
+                check_anim_graph_source(&text, file_display, &mut diagnostics);
             }
             AssetFileKind::EventBlueprint => {
                 event_blueprint_count += 1;
-                check_event_blueprint_source(&text, &file_display, &mut diagnostics);
+                check_event_blueprint_source(&text, file_display, &mut diagnostics);
             }
         }
     }
@@ -618,25 +667,37 @@ impl<'a> RonParser<'a> {
         self.pos += 1; // skip '"'
         let mut out = String::new();
         while self.pos < self.src.len() {
+            let chunk_start = self.pos;
+            while self.pos < self.src.len()
+                && self.src[self.pos] != b'"'
+                && self.src[self.pos] != b'\\'
+            {
+                self.pos += 1;
+            }
+            if self.pos > chunk_start {
+                let chunk = std::str::from_utf8(&self.src[chunk_start..self.pos])
+                    .map_err(|_| String::from("invalid utf-8 in string literal"))?;
+                out.push_str(chunk);
+            }
+            if self.pos >= self.src.len() {
+                break;
+            }
             let b = self.src[self.pos];
             self.pos += 1;
-            match b {
-                b'"' => return Ok(out),
-                b'\\' => {
-                    if self.pos >= self.src.len() {
-                        return Err(String::from("unterminated escape sequence"));
-                    }
-                    let esc = self.src[self.pos];
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        other => out.push(other as char),
-                    }
-                }
+            if b == b'"' {
+                return Ok(out);
+            }
+            if self.pos >= self.src.len() {
+                return Err(String::from("unterminated escape sequence"));
+            }
+            let esc = self.src[self.pos];
+            self.pos += 1;
+            match esc {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
                 other => out.push(other as char),
             }
         }
@@ -687,7 +748,13 @@ impl<'a> RonParser<'a> {
         }
         let raw = std::str::from_utf8(&self.src[start..self.pos])
             .map_err(|_| String::from("invalid utf-8 in number"))?;
-        let cleaned = raw.replace('_', "");
+        let owned;
+        let cleaned = if raw.as_bytes().contains(&b'_') {
+            owned = raw.replace('_', "");
+            owned.as_str()
+        } else {
+            raw
+        };
         if is_float {
             cleaned
                 .parse::<f64>()
@@ -800,7 +867,9 @@ impl<'a> RonParser<'a> {
         // Peek ahead to check whether this is a named-field struct `(field: val, ...)` or tuple `(v1, v2)`.
         let saved_pos = self.pos;
         let is_struct = if self.peek().is_some_and(is_ident_start) {
-            let _ = self.parse_ident_raw();
+            while self.pos < self.src.len() && is_ident_cont(self.src[self.pos]) {
+                self.pos += 1;
+            }
             let _ = self.skip_ws_and_comments();
             let colon = self.peek() == Some(b':');
             self.pos = saved_pos;
@@ -1584,8 +1653,9 @@ fn validate_hub_state_machine<'a>(
         }
     }
 
-    for ((from, prio), rules) in priority_buckets {
+    for ((from, prio), mut rules) in priority_buckets {
         if rules.len() > 1 {
+            rules.sort_unstable();
             diagnostics.push(AnimCheckDiagnostic::new(
                 AnimCheckSeverity::Warning,
                 W_AG_AMBIGUOUS_PRIORITY,
