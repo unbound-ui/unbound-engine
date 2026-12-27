@@ -1,3 +1,32 @@
+# PENGJ_TEMPLATE_START
+# .github/visual-manifest.toml —— 声明式视觉交付契约（v2）
+#
+# 本文件是以下三条链路的单一事实源：
+# 1. 服务端视觉门禁（`gate.yml` / `gate check-visual`）：硬拦截任何空壳脚本条目，
+#    按需运行 `[capture].coverage_check_cmd` 界面覆盖对账钩子，并在 PR 改动命中
+#    `ui_paths` 时校验原生 `user-attachments` 证据（或 `[skip-visual: <理由>]` /
+#    `[visual-scenes-unchanged: <理由>]` 显式声明）。
+# 2. 免编译实况视觉采集 CI（`visual-capture-reusable.yml`）：永不从零编译，按显式
+#    `platforms` 列表与模块组成 `platform × board` 二维矩阵消费预编译产物并实拍上墙。
+# 3. 主干实况视觉画廊（`visual-boards`）：采用三级声明结构 `[[visual_boards]]` →
+#    `[[surfaces]]` → `states` / `flows`；模块画廊 Issue 通过正文顶部隐藏锚点
+#    `<!-- visual-board-id: <board_id> -->` 与 `visual-board` 标签幂等自发现或自动建单
+#    （绝不反向写回仓库文件）；异常画面如实覆盖上墙并原地标记告警，汇总至总览目录与
+#    仓库唯一「视觉回归追踪 Issue」。
+#
+# 省流量媒体红线：
+# - 统一通过 `gh >= v2.107.0 --attach` 直传目标仓原生 `user-attachments`（私有仓严禁上传至公开代理仓）。
+# - 静态图：统一 WebP（`q=82–85`，单张目标 `< 300 KB`、硬上限 `1 MiB`）；画廊预检 `--check-file`
+#   硬拦截 PNG。
+# - 短视频：统一高压缩 H.264 MP4（`libx264` + `yuv420p` + `CRF 28` + `15–20fps` + `-movflags +faststart`，
+#   无声加 `-an`，`<= 20s`、目标 `< 1.5 MiB`、硬上限 `4 MiB`），裸链接独占一行（严禁进 Markdown 表格；
+#   画廊预检硬拦截 WebM 与 GIF）。
+# - 自适应多平台排版：1 平台单图、2–3 平台并排对比表、4+ 平台与短视频纵向堆叠。
+#
+# 完整 Schema 说明见 pengj-templates 的 `docs/spec/visual-delivery-manifest.md`。
+# 顶部受管说明块随 `pengj-templates-cli update` 刷新；下方配置值归本项目所有（已列入 update_ignore）。
+# PENGJ_TEMPLATE_END
+
 # Visual QA acceptance manifest for unbound-engine (L3 offscreen & L3.5 live-desktop).
 # Referenced by .github/workflows/gate.yml, .github/workflows/live-desktop.yml, and qa-accept.
 
