@@ -29,6 +29,7 @@ pub mod narrative_checkpoint_panel;
 pub mod narrative_dialogue_state_panel;
 pub mod narrative_media_bundle_panel;
 pub mod narrative_media_delta_patch_panel;
+pub mod narrative_quest_delta_patch_panel;
 pub mod pie;
 pub mod protocol;
 pub mod registry;
@@ -514,6 +515,34 @@ pub use narrative_media_delta_patch_panel::{
     NarrativeMediaVoiceoverDeltaInput, classify_narrative_media_audit_severity,
     classify_narrative_media_delta_alert_severity, classify_narrative_media_recovery_severity,
     diff_narrative_media_delta_patch_snapshots,
+};
+pub use narrative_quest_delta_patch_panel::{
+    NARRATIVE_QUEST_DELTA_PATCH_DIFF_DIGEST_DOMAIN, NARRATIVE_QUEST_DELTA_PATCH_PANEL_BPS_SCALE,
+    NARRATIVE_QUEST_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_PANEL_SCHEMA_VERSION,
+    NARRATIVE_QUEST_DELTA_PATCH_REPORT_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_SIMULATION_DIGEST_DOMAIN, NarrativeQuestAuditFindingInput,
+    NarrativeQuestAuditFindingRow, NarrativeQuestDeltaAuditStatusView,
+    NarrativeQuestDeltaEntryDiffRow, NarrativeQuestDeltaEntryInput, NarrativeQuestDeltaEntryRow,
+    NarrativeQuestDeltaEntrySortOrder, NarrativeQuestDeltaOpKindView,
+    NarrativeQuestDeltaPatchAlert, NarrativeQuestDeltaPatchAlertKind,
+    NarrativeQuestDeltaPatchDiffKindView, NarrativeQuestDeltaPatchFilter,
+    NarrativeQuestDeltaPatchHealthStatus, NarrativeQuestDeltaPatchPanel,
+    NarrativeQuestDeltaPatchPanelInput, NarrativeQuestDeltaPatchPanelSnapshot,
+    NarrativeQuestDeltaPatchSeverity, NarrativeQuestDeltaPatchSnapshotInput,
+    NarrativeQuestDeltaPatchSnapshotRow, NarrativeQuestDeltaPatchSortOrder,
+    NarrativeQuestDeltaPatchSummary, NarrativeQuestDeltaPatchVersionDiff,
+    NarrativeQuestDeltaQuarantineInput, NarrativeQuestDeltaQuarantineRow,
+    NarrativeQuestDeltaRecoveryInput, NarrativeQuestDeltaRecoveryRow,
+    NarrativeQuestDeltaRecoverySourceView, NarrativeQuestDeltaRiskTransitionKind,
+    NarrativeQuestDeltaRiskTransitionRow, NarrativeQuestDeltaRollbackReadiness,
+    NarrativeQuestDeltaSimulationOutcome, NarrativeQuestDeltaValidationReport,
+    NarrativeQuestPolicyViolationLevel, NarrativeQuestProtectedDeltaOpView,
+    NarrativeQuestProtectedPolicyDeltaInput, NarrativeQuestProtectionPolicyView,
+    NarrativeQuestStageDeltaInput, NarrativeQuestStageKindView,
+    classify_narrative_quest_audit_severity, classify_narrative_quest_delta_alert_severity,
+    classify_narrative_quest_policy_violation_level, classify_narrative_quest_recovery_severity,
+    diff_narrative_quest_delta_patch_snapshots, simulate_apply_and_rollback,
 };
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
