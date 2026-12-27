@@ -4,6 +4,7 @@ pub mod crash_blackbox;
 pub mod debug_viz;
 pub mod event_blueprint;
 pub mod game_host;
+pub mod i18n_bridge;
 pub mod mod_bridge;
 pub mod mod_hot_reload;
 pub mod net_bridge;
@@ -118,6 +119,12 @@ pub use game_host::{
     sync_game_host_r4_debug_overlay, sync_game_host_r4_performance_metrics,
     sync_game_host_r5_debug_overlay, sync_game_host_r5_performance_metrics,
 };
+pub use i18n_bridge::{
+    I18N_BRIDGE_PARTICIPANT_NAME, I18N_BRIDGE_RELOAD_EVENT_DOMAIN, I18N_BRIDGE_SNAPSHOT_MAGIC,
+    I18N_BRIDGE_SNAPSHOT_VERSION, I18N_BRIDGE_STATE_DIGEST_DOMAIN, I18N_BRIDGE_SWITCH_EVENT_DOMAIN,
+    I18nBridgeError, I18nCsvReloadBatch, I18nCsvReloadRequest, I18nHotReloadAuditEvent,
+    I18nRuntimeBridge, I18nRuntimeCheckpoint, I18nSafepointPhase, LocaleSwitchEvent,
+};
 pub use mod_bridge::{
     CrossSubsystemModReport, EngineCoreModMismatch, EngineModDescriptor, EngineModFingerprintPair,
     EngineModMismatchPolicy, EngineModStackDescriptor, ModBridgeError,
@@ -216,6 +223,13 @@ pub mod prelude {
     pub use crate::game_host::{
         GameLiveCtlConfig, LIVE_CTL_ADDR_ENV, LiveCtlEnvError, LiveCtlHostBridge,
         parse_live_ctl_addr_env,
+    };
+    pub use crate::i18n_bridge::{
+        I18N_BRIDGE_PARTICIPANT_NAME, I18N_BRIDGE_RELOAD_EVENT_DOMAIN, I18N_BRIDGE_SNAPSHOT_MAGIC,
+        I18N_BRIDGE_SNAPSHOT_VERSION, I18N_BRIDGE_STATE_DIGEST_DOMAIN,
+        I18N_BRIDGE_SWITCH_EVENT_DOMAIN, I18nBridgeError, I18nCsvReloadBatch, I18nCsvReloadRequest,
+        I18nHotReloadAuditEvent, I18nRuntimeBridge, I18nRuntimeCheckpoint, I18nSafepointPhase,
+        LocaleSwitchEvent,
     };
     pub use crate::mod_bridge::{
         CrossSubsystemModReport, EngineCoreModMismatch, EngineModDescriptor,
