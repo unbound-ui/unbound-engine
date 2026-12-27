@@ -118,6 +118,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModSandboxAuditBlocked { report, .. }
         | HubError::ModSandboxAuditWarn { report, .. }
         | HubError::ModSandboxAuditFailed { report, .. }
+        | HubError::I18nVariantStoreCorrupted { report, .. }
+        | HubError::I18nVariantStoreNotFound { report, .. }
+        | HubError::I18nVariantStoreFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())

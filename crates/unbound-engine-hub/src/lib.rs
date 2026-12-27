@@ -8,6 +8,7 @@ mod i18n_cli;
 mod i18n_delta_patch_cli;
 mod i18n_font_audit_cli;
 mod i18n_variant_audit_cli;
+mod i18n_variant_store_cli;
 pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
@@ -125,6 +126,31 @@ pub use crate::i18n_variant_audit_cli::{
     MAX_I18N_VARIANT_AUDIT_FILE_BYTES, MAX_I18N_VARIANT_AUDIT_RON_DEPTH, audit_i18n_variant_cli,
     i18n_variant_audit_usage_text, parse_variant_audit_config_str, parse_variant_catalog_str,
     resolve_i18n_variant_cli,
+};
+pub use crate::i18n_variant_store_cli::{
+    I18N_VARIANT_ACTIVE_FILE_NAME, I18N_VARIANT_BACKUP_SUFFIX, I18N_VARIANT_CATALOG_DIGEST_DOMAIN,
+    I18N_VARIANT_DIFF_DIGEST_DOMAIN, I18N_VARIANT_FILE_EXTENSION, I18N_VARIANT_HISTORY_DIR_NAME,
+    I18N_VARIANT_QUARANTINE_DIR_NAME, I18N_VARIANT_QUARANTINE_SUFFIX,
+    I18N_VARIANT_SNAPSHOT_DIGEST_DOMAIN, I18N_VARIANT_SNAPSHOT_SCHEMA_VERSION,
+    I18N_VARIANT_STORE_CLI_JSON_SCHEMA_VERSION, I18N_VARIANT_STORE_CLI_REPORT_DIGEST_DOMAIN,
+    I18N_VARIANT_STORE_COVERAGE_BPS_SCALE, I18N_VARIANT_STORE_DEFAULT_MAX_HISTORY,
+    I18N_VARIANT_STORE_DEFAULT_MAX_QUARANTINE, I18N_VARIANT_STORE_DIR_NAME,
+    I18N_VARIANT_STORE_MAX_ENTRIES, I18N_VARIANT_STORE_MAX_HISTORY_LIMIT,
+    I18N_VARIANT_STORE_MAX_MOUNT_ID_LEN, I18N_VARIANT_STORE_MAX_PAYLOAD_BYTES,
+    I18N_VARIANT_STORE_MAX_QUARANTINE_LIMIT, I18N_VARIANT_TEMP_SUFFIX, I18nVariantStoreAssetKind,
+    I18nVariantStoreDiffKind, I18nVariantStoreDiffOptions, I18nVariantStoreDiffReport,
+    I18nVariantStoreEntry, I18nVariantStoreEntryDiff, I18nVariantStoreHistoryItem,
+    I18nVariantStoreInspectOptions, I18nVariantStoreInspectReport, I18nVariantStoreIntegrityStatus,
+    I18nVariantStoreLayerTier, I18nVariantStoreLocaleCoverage, I18nVariantStoreLocaleCoverageDiff,
+    I18nVariantStoreManifestDiff, I18nVariantStoreOrigin, I18nVariantStoreOutputFormat,
+    I18nVariantStoreQuarantineRecord, I18nVariantStoreRecoverOptions,
+    I18nVariantStoreRecoverReport, I18nVariantStoreRecoverySource, I18nVariantStoreRollbackOptions,
+    I18nVariantStoreRollbackReport, I18nVariantStoreSnapshot, I18nVariantStoreSnapshotSummary,
+    MAX_I18N_VARIANT_STORE_RON_DEPTH, compute_manifest_diff, diff_i18n_variant_store_cli,
+    history_file_name_for_seq, i18n_variant_store_usage_text, inspect_i18n_variant_store_cli,
+    parse_history_file_sequence, parse_i18n_variant_store_snapshot_str,
+    recover_i18n_variant_store_cli, rollback_i18n_variant_store_cli,
+    save_i18n_variant_store_snapshot,
 };
 use crate::json::JsonValue;
 pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
@@ -379,6 +405,9 @@ pub const EXIT_NARRATIVE_MEDIA_AUDIT_FAILED: u8 = 74;
 pub const EXIT_MOD_SANDBOX_AUDIT_BLOCKED: u8 = 75;
 pub const EXIT_MOD_SANDBOX_AUDIT_WARN: u8 = 76;
 pub const EXIT_MOD_SANDBOX_AUDIT_FAILED: u8 = 77;
+pub const EXIT_I18N_VARIANT_STORE_CORRUPTED: u8 = 78;
+pub const EXIT_I18N_VARIANT_STORE_NOT_FOUND: u8 = 79;
+pub const EXIT_I18N_VARIANT_STORE_FAILED: u8 = 80;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -711,6 +740,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    I18nVariantStoreCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    I18nVariantStoreNotFound {
+        code: &'static str,
+        report: String,
+    },
+    I18nVariantStoreFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -813,6 +854,9 @@ impl HubError {
             Self::ModSandboxAuditBlocked { .. } => EXIT_MOD_SANDBOX_AUDIT_BLOCKED,
             Self::ModSandboxAuditWarn { .. } => EXIT_MOD_SANDBOX_AUDIT_WARN,
             Self::ModSandboxAuditFailed { .. } => EXIT_MOD_SANDBOX_AUDIT_FAILED,
+            Self::I18nVariantStoreCorrupted { .. } => EXIT_I18N_VARIANT_STORE_CORRUPTED,
+            Self::I18nVariantStoreNotFound { .. } => EXIT_I18N_VARIANT_STORE_NOT_FOUND,
+            Self::I18nVariantStoreFailed { .. } => EXIT_I18N_VARIANT_STORE_FAILED,
         }
     }
 }
@@ -895,7 +939,10 @@ impl fmt::Display for HubError {
             | Self::NarrativeMediaAuditFailed { report, .. }
             | Self::ModSandboxAuditBlocked { report, .. }
             | Self::ModSandboxAuditWarn { report, .. }
-            | Self::ModSandboxAuditFailed { report, .. } => {
+            | Self::ModSandboxAuditFailed { report, .. }
+            | Self::I18nVariantStoreCorrupted { report, .. }
+            | Self::I18nVariantStoreNotFound { report, .. }
+            | Self::I18nVariantStoreFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1002,6 +1049,9 @@ where
         "i18n-variant-audit" => {
             crate::i18n_variant_audit_cli::run_i18n_variant_audit_subcommand(rest)
         }
+        "i18n-variant-store" => {
+            crate::i18n_variant_store_cli::run_i18n_variant_store_subcommand(rest)
+        }
         "narrative-media-audit" => {
             crate::narrative_media_audit_cli::run_narrative_media_audit_subcommand(rest)
         }
@@ -1062,6 +1112,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
+        "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-audit [audit|resolve] --manifest <manifest.ron|json>... [--default-locale <tag>] [--locale <tag>]... [--fallback-chain <l1,l2,...>] [--line <line_key>]... [--scene <scene_id>]... [--policy allow-fallback|require-exact|require-language] [--fail-on-default-fallback] [--fail-on-conflict] [--fail-on-warning] [--strict] [--format text|json|ron] [--out <path>]",
     ]
     .join("\n")
@@ -2878,13 +2929,15 @@ mod tests {
         EXIT_I18N_DELTA_RECOVERY_FAILED, EXIT_I18N_DELTA_ROLLED_BACK, EXIT_I18N_FAILED,
         EXIT_I18N_FONT_AUDIT_CRITICAL, EXIT_I18N_FONT_AUDIT_FAILED, EXIT_I18N_FONT_AUDIT_WARNING,
         EXIT_I18N_VARIANT_AUDIT_CONFLICT, EXIT_I18N_VARIANT_AUDIT_COVERAGE,
-        EXIT_I18N_VARIANT_AUDIT_FAILED, EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_DELTA_BUNDLE_CHANGES,
-        EXIT_MOD_DELTA_BUNDLE_FAILED, EXIT_MOD_DELTA_BUNDLE_REJECTED, EXIT_MOD_I18N_CONFLICT,
-        EXIT_MOD_I18N_FAILED, EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH,
-        EXIT_MOD_INVALID, EXIT_MOD_LOCKFILE_FAILED, EXIT_MOD_LOCKFILE_PROFILE_DRIFT,
-        EXIT_MOD_LOCKFILE_VIOLATION, EXIT_MOD_MIGRATION_BREAKING, EXIT_MOD_MIGRATION_FAILED,
-        EXIT_MOD_MIGRATION_MISSING, EXIT_MOD_OVERLAY_CONFLICT, EXIT_MOD_OVERLAY_FAILED,
-        EXIT_MOD_OVERLAY_OWNER_FLIP, EXIT_MOD_QUARANTINE_CONFLICT, EXIT_MOD_QUARANTINE_CORRUPTED,
+        EXIT_I18N_VARIANT_AUDIT_FAILED, EXIT_I18N_VARIANT_STORE_CORRUPTED,
+        EXIT_I18N_VARIANT_STORE_FAILED, EXIT_I18N_VARIANT_STORE_NOT_FOUND, EXIT_INVALID_ARGS,
+        EXIT_IO, EXIT_MOD_DELTA_BUNDLE_CHANGES, EXIT_MOD_DELTA_BUNDLE_FAILED,
+        EXIT_MOD_DELTA_BUNDLE_REJECTED, EXIT_MOD_I18N_CONFLICT, EXIT_MOD_I18N_FAILED,
+        EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH, EXIT_MOD_INVALID,
+        EXIT_MOD_LOCKFILE_FAILED, EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION,
+        EXIT_MOD_MIGRATION_BREAKING, EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING,
+        EXIT_MOD_OVERLAY_CONFLICT, EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP,
+        EXIT_MOD_QUARANTINE_CONFLICT, EXIT_MOD_QUARANTINE_CORRUPTED,
         EXIT_MOD_QUARANTINE_CRASH_SIMULATED, EXIT_MOD_QUARANTINE_FAILED,
         EXIT_MOD_QUARANTINE_NOT_FOUND, EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
         EXIT_MOD_QUARANTINE_ROLLED_BACK, EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED,
@@ -3194,6 +3247,9 @@ mod tests {
             EXIT_MOD_SANDBOX_AUDIT_BLOCKED,
             EXIT_MOD_SANDBOX_AUDIT_WARN,
             EXIT_MOD_SANDBOX_AUDIT_FAILED,
+            EXIT_I18N_VARIANT_STORE_CORRUPTED,
+            EXIT_I18N_VARIANT_STORE_NOT_FOUND,
+            EXIT_I18N_VARIANT_STORE_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
