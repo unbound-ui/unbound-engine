@@ -6,6 +6,7 @@ mod e3_scene_scope;
 mod i18n_delta_patch;
 mod i18n_ron_bundle;
 mod mod_migration_audit;
+mod mod_quarantine_store;
 mod mod_save_policy;
 mod mod_stack_fingerprint;
 mod perf_07_zero_alloc_determinism;
