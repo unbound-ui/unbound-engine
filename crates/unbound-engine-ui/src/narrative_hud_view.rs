@@ -1433,54 +1433,54 @@ impl NarrativeHudViewModel {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
         hash_str(&mut h, NARRATIVE_HUD_STATE_DIGEST_DOMAIN);
-        h.update_u32(NARRATIVE_HUD_VIEW_SCHEMA_VERSION);
-        h.update_u64(self.view_revision);
+        h.write_u32(NARRATIVE_HUD_VIEW_SCHEMA_VERSION);
+        h.write_u64(self.view_revision);
         hash_str(&mut h, self.locale.tag());
         hash_opt_str(&mut h, self.tracked_quest_id.as_deref());
         hash_filter(&mut h, &self.filter);
 
-        h.update_u32(u32::try_from(self.expanded_quests.len()).unwrap_or(u32::MAX));
+        h.write_u32(u32::try_from(self.expanded_quests.len()).unwrap_or(u32::MAX));
         for id in &self.expanded_quests {
             hash_str(&mut h, id);
         }
 
         match &self.dialogue {
             Some(panel) => {
-                h.update(&[1]);
+                h.write_bytes(&[1]);
                 hash_str(&mut h, &panel.dialogue_id);
                 hash_str(&mut h, &panel.node_id);
                 hash_str(&mut h, &panel.speaker_id);
                 hash_str(&mut h, &panel.speaker_key);
                 hash_str(&mut h, &panel.body_key);
-                h.update(&[u8::from(panel.is_choice_node)]);
-                h.update_u32(u32::try_from(panel.choices.len()).unwrap_or(u32::MAX));
+                h.write_bytes(&[u8::from(panel.is_choice_node)]);
+                h.write_u32(u32::try_from(panel.choices.len()).unwrap_or(u32::MAX));
                 for ch in &panel.choices {
-                    h.update(&ch.option_index.to_le_bytes());
+                    h.write_bytes(&ch.option_index.to_le_bytes());
                     hash_str(&mut h, &ch.option_id);
                     hash_str(&mut h, &ch.label_key);
-                    h.update(&[u8::from(ch.available)]);
+                    h.write_bytes(&[u8::from(ch.available)]);
                     hash_opt_str(&mut h, ch.lock_hint_key.as_deref());
                 }
             }
-            None => h.update(&[0]),
+            None => h.write_bytes(&[0]),
         }
 
-        h.update_u32(u32::try_from(self.quests.len()).unwrap_or(u32::MAX));
+        h.write_u32(u32::try_from(self.quests.len()).unwrap_or(u32::MAX));
         for quest in self.quests.values() {
             hash_str(&mut h, &quest.quest_id);
             hash_str(&mut h, &quest.title_key);
             hash_str(&mut h, &quest.stage_id);
             hash_opt_str(&mut h, quest.stage_title_key.as_deref());
-            h.update(&[quest.status.sort_rank()]);
-            h.update(&quest.priority.to_le_bytes());
-            h.update(&[u8::from(quest.pinned)]);
-            h.update_u32(u32::try_from(quest.objectives.len()).unwrap_or(u32::MAX));
+            h.write_bytes(&[quest.status.sort_rank()]);
+            h.write_bytes(&quest.priority.to_le_bytes());
+            h.write_bytes(&[u8::from(quest.pinned)]);
+            h.write_u32(u32::try_from(quest.objectives.len()).unwrap_or(u32::MAX));
             for obj in &quest.objectives {
                 hash_str(&mut h, &obj.objective_id);
                 hash_str(&mut h, &obj.description_key);
-                h.update_u32(obj.current);
-                h.update_u32(obj.target);
-                h.update(&[u8::from(obj.optional)]);
+                h.write_u32(obj.current);
+                h.write_u32(obj.target);
+                h.write_bytes(&[u8::from(obj.optional)]);
             }
         }
 
@@ -1813,17 +1813,17 @@ fn audit_projected_bindings(
 // ============================================================================
 
 fn hash_str(h: &mut Blake3Hasher, value: &str) {
-    h.update_u64(u64::try_from(value.len()).unwrap_or(u64::MAX));
-    h.update(value.as_bytes());
+    h.write_u64(u64::try_from(value.len()).unwrap_or(u64::MAX));
+    h.write_bytes(value.as_bytes());
 }
 
 fn hash_opt_str(h: &mut Blake3Hasher, value: Option<&str>) {
     match value {
         Some(v) => {
-            h.update(&[1]);
+            h.write_bytes(&[1]);
             hash_str(h, v);
         }
-        None => h.update(&[0]),
+        None => h.write_bytes(&[0]),
     }
 }
 
@@ -1831,9 +1831,9 @@ fn hash_loc_binding(h: &mut Blake3Hasher, binding: &NarrativeLocBinding) {
     hash_str(h, &binding.key);
     hash_str(h, &binding.requested_locale);
     hash_opt_str(h, binding.resolved_locale.as_deref());
-    h.update(&[binding.status.code()]);
+    h.write_bytes(&[binding.status.code()]);
     hash_str(h, &binding.rendered_text);
-    h.update(&[
+    h.write_bytes(&[
         u8::from(binding.fallback_hit),
         u8::from(binding.missing_degraded),
         u8::from(binding.raw_key_leak_suspected),
@@ -1841,11 +1841,11 @@ fn hash_loc_binding(h: &mut Blake3Hasher, binding: &NarrativeLocBinding) {
 }
 
 fn hash_filter(h: &mut Blake3Hasher, filter: &NarrativeHudFilter) {
-    h.update_u32(u32::try_from(filter.statuses.len()).unwrap_or(u32::MAX));
+    h.write_u32(u32::try_from(filter.statuses.len()).unwrap_or(u32::MAX));
     for status in &filter.statuses {
-        h.update(&[status.sort_rank()]);
+        h.write_bytes(&[status.sort_rank()]);
     }
-    h.update(&[
+    h.write_bytes(&[
         u8::from(filter.pinned_only),
         u8::from(filter.tracked_only),
         u8::from(filter.include_completed_objectives),
@@ -1856,15 +1856,15 @@ fn hash_filter(h: &mut Blake3Hasher, filter: &NarrativeHudFilter) {
 fn compute_loc_audit_digest(report: &NarrativeLocAuditReport) -> [u8; 32] {
     let mut h = Blake3Hasher::new();
     hash_str(&mut h, NARRATIVE_HUD_AUDIT_DIGEST_DOMAIN);
-    h.update_u32(NARRATIVE_HUD_VIEW_SCHEMA_VERSION);
+    h.write_u32(NARRATIVE_HUD_VIEW_SCHEMA_VERSION);
     hash_str(&mut h, &report.requested_locale);
-    h.update_u32(report.total_bindings_audited);
-    h.update_u32(report.exact_count);
-    h.update_u32(report.fallback_count);
-    h.update_u32(report.missing_key_count);
-    h.update_u32(report.raw_key_leak_count);
-    h.update_u32(report.invalid_key_count);
-    h.update_u32(u32::try_from(report.findings.len()).unwrap_or(u32::MAX));
+    h.write_u32(report.total_bindings_audited);
+    h.write_u32(report.exact_count);
+    h.write_u32(report.fallback_count);
+    h.write_u32(report.missing_key_count);
+    h.write_u32(report.raw_key_leak_count);
+    h.write_u32(report.invalid_key_count);
+    h.write_u32(u32::try_from(report.findings.len()).unwrap_or(u32::MAX));
     for finding in &report.findings {
         hash_str(&mut h, &finding.slot_path);
         hash_str(&mut h, &finding.key);
@@ -1879,87 +1879,87 @@ fn compute_loc_audit_digest(report: &NarrativeLocAuditReport) -> [u8; 32] {
 fn compute_snapshot_digest(snapshot: &NarrativeHudViewSnapshot) -> [u8; 32] {
     let mut h = Blake3Hasher::new();
     hash_str(&mut h, NARRATIVE_HUD_SNAPSHOT_DIGEST_DOMAIN);
-    h.update_u32(snapshot.schema_version);
-    h.update_u64(snapshot.view_revision);
+    h.write_u32(snapshot.schema_version);
+    h.write_u64(snapshot.view_revision);
     hash_str(&mut h, &snapshot.active_locale);
     hash_opt_str(&mut h, snapshot.tracked_quest_id.as_deref());
     hash_filter(&mut h, &snapshot.filter);
-    h.update_u32(snapshot.total_quests);
-    h.update_u32(snapshot.visible_quests);
+    h.write_u32(snapshot.total_quests);
+    h.write_u32(snapshot.visible_quests);
 
     match &snapshot.dialogue {
         Some(panel) => {
-            h.update(&[1]);
+            h.write_bytes(&[1]);
             hash_str(&mut h, &panel.dialogue_id);
             hash_str(&mut h, &panel.node_id);
             hash_str(&mut h, &panel.speaker_id);
             hash_loc_binding(&mut h, &panel.speaker);
             hash_loc_binding(&mut h, &panel.body);
-            h.update(&[
+            h.write_bytes(&[
                 u8::from(panel.is_choice_node),
                 u8::from(panel.fallback_hit),
                 u8::from(panel.missing_degraded),
                 u8::from(panel.raw_key_leak_detected),
             ]);
-            h.update_u32(u32::try_from(panel.choices.len()).unwrap_or(u32::MAX));
+            h.write_u32(u32::try_from(panel.choices.len()).unwrap_or(u32::MAX));
             for choice in &panel.choices {
-                h.update(&choice.option_index.to_le_bytes());
+                h.write_bytes(&choice.option_index.to_le_bytes());
                 hash_str(&mut h, &choice.option_id);
                 hash_loc_binding(&mut h, &choice.label);
-                h.update(&[
+                h.write_bytes(&[
                     u8::from(choice.available),
                     u8::from(choice.fallback_hit),
                     u8::from(choice.missing_degraded),
                 ]);
                 match &choice.lock_hint {
                     Some(hint) => {
-                        h.update(&[1]);
+                        h.write_bytes(&[1]);
                         hash_loc_binding(&mut h, hint);
                     }
-                    None => h.update(&[0]),
+                    None => h.write_bytes(&[0]),
                 }
             }
         }
-        None => h.update(&[0]),
+        None => h.write_bytes(&[0]),
     }
 
-    h.update_u32(u32::try_from(snapshot.quests.len()).unwrap_or(u32::MAX));
+    h.write_u32(u32::try_from(snapshot.quests.len()).unwrap_or(u32::MAX));
     for quest in &snapshot.quests {
         hash_str(&mut h, &quest.quest_id);
         hash_loc_binding(&mut h, &quest.title);
         hash_str(&mut h, &quest.stage_id);
         match &quest.stage_title {
             Some(st) => {
-                h.update(&[1]);
+                h.write_bytes(&[1]);
                 hash_loc_binding(&mut h, st);
             }
-            None => h.update(&[0]),
+            None => h.write_bytes(&[0]),
         }
         hash_str(&mut h, quest.status.as_str());
         hash_loc_binding(&mut h, &quest.status_label);
-        h.update(&quest.priority.to_le_bytes());
-        h.update(&[
+        h.write_bytes(&quest.priority.to_le_bytes());
+        h.write_bytes(&[
             u8::from(quest.pinned),
             u8::from(quest.tracked),
             u8::from(quest.objectives_expanded),
             u8::from(quest.fallback_hit),
             u8::from(quest.missing_degraded),
         ]);
-        h.update_u32(quest.completed_required_objectives);
-        h.update_u32(quest.total_required_objectives);
-        h.update(&quest.progress_permille.to_le_bytes());
-        h.update_u32(u32::try_from(quest.objectives.len()).unwrap_or(u32::MAX));
+        h.write_u32(quest.completed_required_objectives);
+        h.write_u32(quest.total_required_objectives);
+        h.write_bytes(&quest.progress_permille.to_le_bytes());
+        h.write_u32(u32::try_from(quest.objectives.len()).unwrap_or(u32::MAX));
         for obj in &quest.objectives {
             hash_str(&mut h, &obj.objective_id);
             hash_loc_binding(&mut h, &obj.description);
-            h.update_u32(obj.current);
-            h.update_u32(obj.target);
-            h.update(&[u8::from(obj.completed), u8::from(obj.optional)]);
-            h.update(&obj.progress_permille.to_le_bytes());
+            h.write_u32(obj.current);
+            h.write_u32(obj.target);
+            h.write_bytes(&[u8::from(obj.completed), u8::from(obj.optional)]);
+            h.write_bytes(&obj.progress_permille.to_le_bytes());
         }
     }
 
-    h.update(&snapshot.loc_audit.digest_blake3);
+    h.write_bytes(&snapshot.loc_audit.digest_blake3);
     h.finalize()
 }
 
