@@ -10,6 +10,7 @@ pub mod i18n_locale_switch_view;
 pub mod i18n_plural_bidi;
 pub mod i18n_qa;
 pub mod i18n_reflow_audit;
+pub mod i18n_variant_history_view;
 pub mod input;
 pub mod localization;
 pub mod minimap;
@@ -129,6 +130,22 @@ pub use i18n_reflow_audit::{
     UiSlotKind, UiTextSlotBudget, audit_ui_i18n_reflow, export_reflow_audit_json,
     export_reflow_audit_json_into, format_reflow_audit_json, format_reflow_audit_json_into,
     measure_text_reflow, mirror_floating_placement,
+};
+pub use i18n_variant_history_view::{
+    I18N_VARIANT_HISTORY_DIFF_DIGEST_DOMAIN, I18N_VARIANT_HISTORY_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_VARIANT_HISTORY_STATE_DIGEST_DOMAIN, I18N_VARIANT_HISTORY_VIEW_DIGEST_DOMAIN,
+    I18N_VARIANT_HISTORY_VIEW_SCHEMA_VERSION, I18nVariantHistoryAction,
+    I18nVariantHistoryActionOutcome, I18nVariantHistoryCodecError, I18nVariantHistoryError,
+    I18nVariantHistoryFilter, I18nVariantHistoryIntent, I18nVariantHistorySummary,
+    I18nVariantHistoryView, I18nVariantHistoryViewModel, I18nVariantSnapshotInput,
+    I18nVariantSnapshotView, I18nVariantVersionDiffView, VariantAssetDiffEntryView,
+    VariantAssetEntryInput, VariantAssetEntryView, VariantAssetKind, VariantDiffChangeKind,
+    VariantHistoryOverallVerdict, VariantHistorySortOrder, VariantIntegrityStatus,
+    VariantQuarantineRecordInput, VariantQuarantineRecordView, VariantRollbackRisk,
+    VariantSnapshotDisposition, format_i18n_variant_history_view_json,
+    format_i18n_variant_history_view_json_into, format_i18n_variant_history_view_ron,
+    format_i18n_variant_history_view_ron_into, parse_i18n_variant_history_view_json_strict,
+    parse_i18n_variant_history_view_ron_strict,
 };
 pub use input::InputMapper;
 pub use localization::{

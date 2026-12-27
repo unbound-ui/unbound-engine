@@ -7,6 +7,7 @@ mod e5_i18n_locale_switch_view;
 mod e5_i18n_plural_bidi;
 mod e5_i18n_pseudo_qa;
 mod e5_i18n_reflow_audit;
+mod e5_i18n_variant_history_view;
 mod e5_localization_table;
 mod e5_mod_manager_view;
 mod e5_mod_profile_editor_view;
