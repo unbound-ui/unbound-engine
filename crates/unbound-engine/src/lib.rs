@@ -9,6 +9,7 @@ pub mod i18n_font_fallback_runtime_bridge;
 pub mod i18n_hot_reload_bridge;
 pub mod i18n_variant_runtime_bridge;
 pub mod mod_bridge;
+pub mod mod_dependency_lock_runtime_bridge;
 pub mod mod_hot_reload;
 pub mod mod_profile_runtime_bridge;
 pub mod mod_runtime_bridge;
@@ -176,6 +177,22 @@ pub use mod_bridge::{
     check_cross_subsystem_mod_compatibility, check_save_preview_and_replay_mod_compatibility,
     compare_cross_subsystem_mod_fingerprints, derive_mod_fingerprints_from_snapshot,
     verify_fingerprint_pair_equivalence,
+};
+pub use mod_dependency_lock_runtime_bridge::{
+    DEFAULT_MAX_MOD_DEPENDENCY_LOCK_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_DEPENDENCY_LOCK_EVENTS_LEN,
+    DEFAULT_MAX_MOD_DEPENDENCY_LOCK_HISTORY_LEN,
+    DEFAULT_MAX_MOD_DEPENDENCY_LOCK_ROLLBACK_STACK_LEN,
+    MOD_DEPENDENCY_LOCK_BRIDGE_PARTICIPANT_NAME, MOD_DEPENDENCY_LOCK_BRIDGE_SCHEMA_VERSION,
+    MOD_DEPENDENCY_LOCK_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_DEPENDENCY_LOCK_BRIDGE_STATE_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_BRIDGE_TX_DIGEST_DOMAIN,
+    ModDependencyLockActiveModSummary, ModDependencyLockDiagnosticCode,
+    ModDependencyLockDiagnosticSeverity, ModDependencyLockEventKind, ModDependencyLockHotSwapFault,
+    ModDependencyLockRuntimeBridge, ModDependencyLockRuntimeBridgeError,
+    ModDependencyLockRuntimeDiagnostic, ModDependencyLockRuntimeEvent,
+    ModDependencyLockRuntimePolicy, ModDependencyLockRuntimeSnapshot,
+    ModDependencyLockRuntimeStats, ModDependencyLockStoreLoadMode, ModDependencyLockTxHistoryEntry,
+    ModDependencyLockTxKind, ModDependencyLockTxOutcome, ModDependencyLockTxStatus,
+    ModDependencyLockUpgradeGatePolicy,
 };
 pub use mod_hot_reload::{
     MOD_HOT_RELOAD_AUDIT_DIGEST_DOMAIN, MOD_HOT_RELOAD_STATE_DIGEST_DOMAIN,
@@ -376,6 +393,22 @@ pub mod prelude {
         ModBridgeError, check_cross_subsystem_mod_compatibility,
         check_save_preview_and_replay_mod_compatibility, compare_cross_subsystem_mod_fingerprints,
         derive_mod_fingerprints_from_snapshot, verify_fingerprint_pair_equivalence,
+    };
+    pub use crate::mod_dependency_lock_runtime_bridge::{
+        DEFAULT_MAX_MOD_DEPENDENCY_LOCK_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_MOD_DEPENDENCY_LOCK_EVENTS_LEN, DEFAULT_MAX_MOD_DEPENDENCY_LOCK_HISTORY_LEN,
+        DEFAULT_MAX_MOD_DEPENDENCY_LOCK_ROLLBACK_STACK_LEN,
+        MOD_DEPENDENCY_LOCK_BRIDGE_PARTICIPANT_NAME, MOD_DEPENDENCY_LOCK_BRIDGE_SCHEMA_VERSION,
+        MOD_DEPENDENCY_LOCK_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        MOD_DEPENDENCY_LOCK_BRIDGE_STATE_DIGEST_DOMAIN,
+        MOD_DEPENDENCY_LOCK_BRIDGE_TX_DIGEST_DOMAIN, ModDependencyLockActiveModSummary,
+        ModDependencyLockDiagnosticCode, ModDependencyLockDiagnosticSeverity,
+        ModDependencyLockEventKind, ModDependencyLockHotSwapFault, ModDependencyLockRuntimeBridge,
+        ModDependencyLockRuntimeBridgeError, ModDependencyLockRuntimeDiagnostic,
+        ModDependencyLockRuntimeEvent, ModDependencyLockRuntimePolicy,
+        ModDependencyLockRuntimeSnapshot, ModDependencyLockRuntimeStats,
+        ModDependencyLockStoreLoadMode, ModDependencyLockTxHistoryEntry, ModDependencyLockTxKind,
+        ModDependencyLockTxOutcome, ModDependencyLockTxStatus, ModDependencyLockUpgradeGatePolicy,
     };
     pub use crate::mod_hot_reload::{
         MOD_HOT_RELOAD_AUDIT_DIGEST_DOMAIN, MOD_HOT_RELOAD_STATE_DIGEST_DOMAIN,
