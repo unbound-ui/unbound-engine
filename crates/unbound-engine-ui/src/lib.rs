@@ -10,6 +10,7 @@ pub mod i18n_qa;
 pub mod input;
 pub mod localization;
 pub mod minimap;
+pub mod narrative_lint;
 pub mod nav_bridge;
 pub mod projection;
 pub mod prompt_glyph;
@@ -96,6 +97,14 @@ pub use minimap::{
     MinimapConfig, MinimapMarkerInput, MinimapObserver, MinimapProjector, MinimapRotationMode,
     MinimapShape, MinimapViewport, ProjectedMinimapMarker, minimap_projection_hash,
     minimap_projection_hash_hex,
+};
+pub use narrative_lint::{
+    NARRATIVE_LINT_REPORT_SCHEMA_VERSION, NarrativeLintCode, NarrativeLintConfig,
+    NarrativeLintDiagnostic, NarrativeLintReport, NarrativeLintScope, NarrativeLintSeverity,
+    export_narrative_lint_report_json, export_narrative_lint_report_json_into,
+    export_narrative_lint_report_json_with_config,
+    export_narrative_lint_report_json_with_config_into, format_narrative_lint_report_json,
+    format_narrative_lint_report_json_into, lint_narrative, lint_narrative_with_config,
 };
 pub use nav_bridge::{
     Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode,

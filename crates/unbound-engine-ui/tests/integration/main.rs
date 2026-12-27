@@ -5,6 +5,7 @@ mod e5_i18n_export_audit;
 mod e5_i18n_import_hotreload;
 mod e5_i18n_pseudo_qa;
 mod e5_localization_table;
+mod e5_narrative_lint_audit;
 mod perf_06_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod pie_viewport_passthrough;
