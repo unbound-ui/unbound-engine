@@ -178,7 +178,7 @@ impl LocEntry {
         }
     }
 
-    fn for_each_form<'a>(&'a self, mut f: impl FnMut(&'static str, &'a str)) {
+    pub(crate) fn for_each_form<'a>(&'a self, mut f: impl FnMut(&'static str, &'a str)) {
         match self {
             Self::Text(text) => f("text", text.as_str()),
             Self::Plural(forms) => {
@@ -191,7 +191,7 @@ impl LocEntry {
         }
     }
 
-    fn collect_placeholders(&self) -> Result<BTreeMap<String, PlaceholderKind>, String> {
+    pub(crate) fn collect_placeholders(&self) -> Result<BTreeMap<String, PlaceholderKind>, String> {
         let mut combined = BTreeMap::new();
         match self {
             Self::Text(text) => {
@@ -1381,7 +1381,11 @@ impl LocalizationTable {
         hasher.finish()
     }
 
-    fn resolve_entry(
+    pub(crate) fn entries_map(&self) -> &BTreeMap<Locale, BTreeMap<String, LocEntry>> {
+        &self.entries
+    }
+
+    pub(crate) fn resolve_entry(
         &self,
         requested: Locale,
         key: &str,
@@ -1550,7 +1554,7 @@ fn is_valid_placeholder_name(name: &str) -> bool {
     bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn format_placeholder_signature(map: &BTreeMap<String, PlaceholderKind>) -> String {
+pub(crate) fn format_placeholder_signature(map: &BTreeMap<String, PlaceholderKind>) -> String {
     let mut parts = Vec::with_capacity(map.len());
     for (name, kind) in map {
         match kind {
