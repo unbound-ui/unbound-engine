@@ -1155,7 +1155,7 @@ impl NarrativeRuntimeBridge {
 
         self.push_history_entry(tick, &current_id, &speaker_id, &body_key, None);
         self.current_node_id = Some(next_id);
-        let proj = self.enter_current_node(tick, None)?;
+        let proj = self.enter_current_node(tick)?;
         Ok(Some(proj))
     }
 
