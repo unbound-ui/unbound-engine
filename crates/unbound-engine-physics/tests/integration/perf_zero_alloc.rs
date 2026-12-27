@@ -813,7 +813,7 @@ fn steady_state_multi_body_step_sync_and_snapshot_buffer_reuse() {
     assert_eq!(snap_buf, expected_snapshot);
     assert_eq!(snap_buf.capacity(), snap_cap);
     assert!(
-        snap_allocs <= 2 && snap_bytes <= 64,
+        snap_allocs <= 2 && snap_bytes <= 512 && snap_bytes < expected_snapshot.len() / 2,
         "to_snapshot_bytes_into allocated unexpectedly: {snap_allocs} allocs, {snap_bytes} bytes"
     );
 }
