@@ -15,6 +15,7 @@ mod mod_quarantine_store;
 mod mod_sandbox_audit_store;
 mod mod_save_policy;
 mod mod_stack_fingerprint;
+mod narrative_dialogue_state_store;
 mod narrative_media_bundle_store;
 mod perf_07_zero_alloc_determinism;
 mod perf_zero_alloc_and_fault_injection;
