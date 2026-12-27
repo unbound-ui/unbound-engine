@@ -54,10 +54,11 @@ pub use graph_compiler::{
     StateMachineEvalState, compile_anim_graph, compute_structure_hash,
 };
 pub use graph_runtime::{
-    AnimGraphRuntime, AnimGraphRuntimeStepOutput, CrossFadeRuntime, E_AG_HOT_RELOAD_ORPHAN_STATE,
-    GraphHotReloadOrphanPolicy, HotReloadError, HotReloadReport, I_AG_HOT_RELOAD_CROSSFADE_ENDED,
-    I_AG_HOT_RELOAD_PARAM_DROPPED, I_AG_HOT_RELOAD_PARAM_RETYPED, NodePlaybackRuntime,
-    SampleCursorState, StateMachineRuntime, W_AG_HOT_RELOAD_ORPHAN_RESET,
+    AnimGraphEvalScratch, AnimGraphRuntime, AnimGraphRuntimeStepOutput, AnimGraphStepSummary,
+    CrossFadeRuntime, E_AG_HOT_RELOAD_ORPHAN_STATE, GraphHotReloadOrphanPolicy, HotReloadError,
+    HotReloadReport, I_AG_HOT_RELOAD_CROSSFADE_ENDED, I_AG_HOT_RELOAD_PARAM_DROPPED,
+    I_AG_HOT_RELOAD_PARAM_RETYPED, NodePlaybackRuntime, SampleCursorState, StateMachineRuntime,
+    W_AG_HOT_RELOAD_ORPHAN_RESET,
 };
 pub use graph_schema::{
     ANIM_GRAPH_SCHEMA_VERSION, ANIM_GRAPH_STRUCTURE_HASH_DOMAIN, AnimGraphAsset, AnimGraphAssetDef,
@@ -76,7 +77,8 @@ pub use graph_validator::{
 pub use ik::{TwoBoneIkInput, TwoBoneIkSolution, solve_two_bone_ik};
 pub use mixer::{
     AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, LayerBlendMode,
-    PlaybackMode, PoseEvalScratch, blend_poses_additive, blend_poses_masked,
+    PlaybackMode, PoseEvalScratch, blend_poses_additive, blend_poses_additive_into,
+    blend_poses_masked, blend_poses_masked_into,
 };
 pub use plugin::{
     AnimatedSkeleton, AnimationPlugin, EntityAnimationEvent, animation_fixed_step_system,

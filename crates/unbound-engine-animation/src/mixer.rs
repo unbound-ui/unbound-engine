@@ -3,7 +3,9 @@ use unbound_engine_core::{Blake3Hasher, PieParticipant};
 
 use crate::clip::AnimationClip;
 use crate::error::AnimationError;
-use crate::event_track::{AnimEventPayload, AnimNotifyPhase, EventTriggerCursor, NotifyEndReason};
+use crate::event_track::{
+    AnimEventPayload, AnimNotifyPhase, AnimationEvent, EventTriggerCursor, NotifyEndReason,
+};
 use crate::pose::SkeletonPose;
 use crate::root_motion::{
     RootMotionConfig, RootMotionDelta, extract_clip_root_motion, strip_root_motion_from_pose,
@@ -254,21 +256,21 @@ fn sanitize_vec3(v: glam::Vec3, fallback: glam::Vec3) -> glam::Vec3 {
     )
 }
 
-#[must_use]
-pub fn blend_poses_masked(
+pub(crate) fn blend_poses_masked_weights_into(
     base: &[JointTransform],
     overlay: &[JointTransform],
-    mask: &BoneMask,
+    mask_weights: &[f32],
     layer_weight: f32,
-) -> Vec<JointTransform> {
+    out: &mut Vec<JointTransform>,
+) {
     let global_w = sanitize_weight(layer_weight);
-    let mut out = Vec::with_capacity(base.len());
+    out.clear();
     for (idx, base_pose) in base.iter().enumerate() {
         let base_t = sanitize_vec3(base_pose.translation, glam::Vec3::ZERO);
         let base_r = normalize_quat_safe(base_pose.rotation);
         let base_s = sanitize_vec3(base_pose.scale, glam::Vec3::ONE);
 
-        let mask_w = sanitize_weight(mask.weight(idx));
+        let mask_w = sanitize_weight(mask_weights.get(idx).copied().unwrap_or(0.0));
         let effective_w = sanitize_weight(global_w * mask_w);
         let Some(overlay_pose) = overlay.get(idx) else {
             out.push(JointTransform {
@@ -306,6 +308,27 @@ pub fn blend_poses_masked(
             });
         }
     }
+}
+
+pub fn blend_poses_masked_into(
+    base: &[JointTransform],
+    overlay: &[JointTransform],
+    mask: &BoneMask,
+    layer_weight: f32,
+    out: &mut Vec<JointTransform>,
+) {
+    blend_poses_masked_weights_into(base, overlay, mask.weights(), layer_weight, out);
+}
+
+#[must_use]
+pub fn blend_poses_masked(
+    base: &[JointTransform],
+    overlay: &[JointTransform],
+    mask: &BoneMask,
+    layer_weight: f32,
+) -> Vec<JointTransform> {
+    let mut out = Vec::with_capacity(base.len());
+    blend_poses_masked_into(base, overlay, mask, layer_weight, &mut out);
     out
 }
 
@@ -353,18 +376,18 @@ fn blend_joint_additive(
     }
 }
 
-#[must_use]
-pub fn blend_poses_additive(
+pub(crate) fn blend_poses_additive_weights_into(
     base: &[JointTransform],
     additive: &[JointTransform],
     reference: &[JointTransform],
-    mask: &BoneMask,
+    mask_weights: &[f32],
     layer_weight: f32,
-) -> Vec<JointTransform> {
+    out: &mut Vec<JointTransform>,
+) {
     let global_w = sanitize_weight(layer_weight);
-    let mut out = Vec::with_capacity(base.len());
+    out.clear();
     for (idx, &base_pose) in base.iter().enumerate() {
-        let mask_w = sanitize_weight(mask.weight(idx));
+        let mask_w = sanitize_weight(mask_weights.get(idx).copied().unwrap_or(0.0));
         let effective_w = sanitize_weight(global_w * mask_w);
         let Some(&add_pose) = additive.get(idx) else {
             out.push(base_pose.sanitized());
@@ -381,6 +404,29 @@ pub fn blend_poses_additive(
             effective_w,
         ));
     }
+}
+
+pub fn blend_poses_additive_into(
+    base: &[JointTransform],
+    additive: &[JointTransform],
+    reference: &[JointTransform],
+    mask: &BoneMask,
+    layer_weight: f32,
+    out: &mut Vec<JointTransform>,
+) {
+    blend_poses_additive_weights_into(base, additive, reference, mask.weights(), layer_weight, out);
+}
+
+#[must_use]
+pub fn blend_poses_additive(
+    base: &[JointTransform],
+    additive: &[JointTransform],
+    reference: &[JointTransform],
+    mask: &BoneMask,
+    layer_weight: f32,
+) -> Vec<JointTransform> {
+    let mut out = Vec::with_capacity(base.len());
+    blend_poses_additive_into(base, additive, reference, mask, layer_weight, &mut out);
     out
 }
 
@@ -760,6 +806,7 @@ impl AnimationLayer {
     ) -> Vec<FiredAnimationEvent> {
         let mut events = Vec::new();
         let mut rm_contributions = Vec::new();
+        let mut event_scratch = Vec::new();
         let _ = self.advance_internal_into(
             layer_index,
             dt,
@@ -767,6 +814,7 @@ impl AnimationLayer {
             None,
             &mut events,
             &mut rm_contributions,
+            &mut event_scratch,
         );
         events
     }
@@ -781,6 +829,7 @@ impl AnimationLayer {
     ) -> (Vec<FiredAnimationEvent>, RootMotionDelta) {
         let mut events = Vec::new();
         let mut rm_contributions = Vec::new();
+        let mut event_scratch = Vec::new();
         let (delta, _) = self.advance_internal_into(
             layer_index,
             dt,
@@ -788,10 +837,12 @@ impl AnimationLayer {
             Some((skeleton, root_motion)),
             &mut events,
             &mut rm_contributions,
+            &mut event_scratch,
         );
         (events, delta)
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn advance_internal_into(
         &mut self,
         layer_index: usize,
@@ -800,6 +851,7 @@ impl AnimationLayer {
         root_motion: Option<(&Skeleton, RootMotionConfig)>,
         out_events: &mut Vec<FiredAnimationEvent>,
         rm_contributions: &mut Vec<(f32, RootMotionDelta)>,
+        event_scratch: &mut Vec<AnimationEvent>,
     ) -> (RootMotionDelta, f32) {
         if !self.pending_events.is_empty() {
             out_events.extend(self.pending_events.drain(..));
@@ -831,10 +883,9 @@ impl AnimationLayer {
             let next_t = advance_playback_time(prev_t, dt, clean_speed, clip.duration, looping);
 
             if clean_speed != 0.0 {
-                let collected = slot
-                    .event_cursor
-                    .advance(clip.event_track(), dt * clean_speed);
-                for ev in collected {
+                slot.event_cursor
+                    .advance_into(clip.event_track(), dt * clean_speed, event_scratch);
+                for ev in event_scratch.drain(..) {
                     out_events.push(FiredAnimationEvent {
                         layer_index,
                         clip_index: slot.clip_index,
@@ -900,7 +951,9 @@ impl AnimationLayer {
                 && sanitize_weight(slot.weight) <= 1e-6
                 && let Some(clip) = clips.get(slot.clip_index)
             {
-                for ev in slot.event_cursor.notify_state_exited(clip.event_track()) {
+                slot.event_cursor
+                    .notify_state_exited_into(clip.event_track(), event_scratch);
+                for ev in event_scratch.drain(..) {
                     out_events.push(FiredAnimationEvent {
                         layer_index,
                         clip_index: slot.clip_index,
@@ -1037,6 +1090,7 @@ pub struct PoseEvalScratch {
     layer_pose: Vec<JointTransform>,
     slot_scratch: Vec<JointTransform>,
     rm_contributions: Vec<(f32, RootMotionDelta)>,
+    event_scratch: Vec<AnimationEvent>,
 }
 
 impl PoseEvalScratch {
@@ -1048,6 +1102,7 @@ impl PoseEvalScratch {
             layer_pose: Vec::new(),
             slot_scratch: Vec::new(),
             rm_contributions: Vec::new(),
+            event_scratch: Vec::new(),
         }
     }
 
@@ -1475,6 +1530,7 @@ impl AnimationPlayer {
                     Some((skeleton, cfg)),
                     out_events,
                     &mut scratch.rm_contributions,
+                    &mut scratch.event_scratch,
                 );
                 if rm_coverage <= 1e-6 {
                     continue;
@@ -1508,6 +1564,7 @@ impl AnimationPlayer {
                     None,
                     out_events,
                     &mut scratch.rm_contributions,
+                    &mut scratch.event_scratch,
                 );
             }
         }

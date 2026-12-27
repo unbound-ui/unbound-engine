@@ -7,19 +7,22 @@ use unbound_engine_core::{Blake3Hasher, PieParticipant};
 
 use crate::blend_tree::BlendSampleWeight;
 use crate::clip::AnimationClip;
-use crate::event_track::{AnimNotifyPhase, EventTriggerCursor, NotifyEndReason};
+use crate::event_track::{AnimNotifyPhase, AnimationEvent, EventTriggerCursor, NotifyEndReason};
 use crate::graph_compiler::{
     CompiledAnimGraph, CompiledMachineId, CompiledNodeId, CompiledParamId, CompiledPoseNode,
     CompiledStateId, CompiledStateMachine, CompiledTransition, EmittedGraphEvent,
-    apply_two_bone_ik_to_local_pose, blend_pose_pair, compile_anim_graph, eval_compiled_condition,
-    resolve_weight,
+    apply_two_bone_ik_to_local_pose_with_scratch, blend_pose_pair_into, compile_anim_graph,
+    eval_compiled_condition_with_lookup, resolve_weight,
 };
 use crate::graph_schema::{
     AnimGraphAsset, AnimParamLiteral, BlendEventMode, BlendSyncMode, MAX_TRANSITIONS_PER_TICK,
     sanitize_non_negative_f32, sanitize_signed_f32, sanitize_unit_weight,
 };
 use crate::graph_validator::{DiagnosticSeverity, GraphDiagnostic, GraphValidationReport};
-use crate::mixer::{FiredAnimationEvent, LayerBlendMode, blend_poses_additive, blend_poses_masked};
+use crate::mixer::{
+    FiredAnimationEvent, LayerBlendMode, blend_poses_additive_weights_into,
+    blend_poses_masked_weights_into,
+};
 use crate::pose::SkeletonPose;
 use crate::root_motion::{
     RootMotionConfig, RootMotionDelta, extract_clip_root_motion, strip_root_motion_from_pose,
@@ -171,6 +174,39 @@ pub struct AnimGraphRuntimeStepOutput {
     pub capped_by_transition_budget: bool,
 }
 
+/// Summary metadata produced by [`AnimGraphRuntime::step_fixed_into`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct AnimGraphStepSummary {
+    pub root_motion: RootMotionDelta,
+    pub total_transitions_this_tick: usize,
+    pub capped_by_transition_budget: bool,
+}
+
+/// Reusable scratch buffers for zero-allocation steady-state [`AnimGraphRuntime`] evaluation.
+#[derive(Debug, Default, Clone)]
+pub struct AnimGraphEvalScratch {
+    node_root_motions: Vec<RootMotionDelta>,
+    blend_weights_cache: Vec<Vec<BlendSampleWeight>>,
+    blend_2d_raw_weights: Vec<f64>,
+    event_scratch: Vec<AnimationEvent>,
+    matched_triggers: Vec<CompiledParamId>,
+    bind_pose: Vec<JointTransform>,
+    node_poses: Vec<Vec<JointTransform>>,
+    blend_accum_t: Vec<Vec3>,
+    blend_accum_s: Vec<Vec3>,
+    blend_accum_r: Vec<glam::Vec4>,
+    blend_ref_r: Vec<Option<Quat>>,
+    blend_sample_pose: Vec<JointTransform>,
+    mask_weights: Vec<f32>,
+    ik_model_matrices: Vec<Mat4>,
+}
+
+impl PartialEq for AnimGraphEvalScratch {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Full deterministic runtime for a [`CompiledAnimGraph`] (ADR-0009 T2).
 ///
 /// Features:
@@ -198,6 +234,7 @@ pub struct AnimGraphRuntime {
     pub(crate) last_events: Vec<FiredAnimationEvent>,
     pub(crate) reload_locked: bool,
     pub(crate) pie_snapshot: Option<Vec<u8>>,
+    pub(crate) eval_scratch: AnimGraphEvalScratch,
 }
 
 impl AnimGraphRuntime {
@@ -226,6 +263,7 @@ impl AnimGraphRuntime {
             last_events: Vec::new(),
             reload_locked: false,
             pie_snapshot: None,
+            eval_scratch: AnimGraphEvalScratch::default(),
         }
     }
 
@@ -365,6 +403,7 @@ impl AnimGraphRuntime {
                 playback,
                 clips,
                 NotifyEndReason::Cancelled,
+                &mut self.eval_scratch.event_scratch,
                 &mut ended,
             );
         }
@@ -402,18 +441,91 @@ impl AnimGraphRuntime {
         root_world: Mat4,
         root_motion_config: Option<RootMotionConfig>,
     ) -> AnimGraphRuntimeStepOutput {
-        let dt = sanitize_non_negative_f32(dt_fixed);
-        self.triggers_consumed_this_tick.fill(false);
-
-        let mut fired_events: Vec<FiredAnimationEvent> = Vec::new();
-        let mut state_events: Vec<EmittedGraphEvent> = Vec::new();
+        let mut fired_events = Vec::new();
+        let mut state_events = Vec::new();
+        let summary = self.step_fixed_into(
+            skeleton,
+            clips,
+            dt_fixed,
+            root_world,
+            root_motion_config,
+            &mut fired_events,
+            &mut state_events,
+        );
+        let root_idx = self.compiled.root_node() as usize;
         let node_count = self.compiled.nodes().len();
-        let mut node_root_motions = vec![RootMotionDelta::ZERO; node_count];
-        let mut blend_weights_cache: Vec<Vec<BlendSampleWeight>> = vec![Vec::new(); node_count];
+        let local_poses = if root_idx < node_count {
+            self.eval_scratch
+                .node_poses
+                .get(root_idx)
+                .cloned()
+                .unwrap_or_else(|| self.eval_scratch.bind_pose.clone())
+        } else {
+            self.eval_scratch.bind_pose.clone()
+        };
+        AnimGraphRuntimeStepOutput {
+            local_poses,
+            root_motion: summary.root_motion,
+            fired_events,
+            state_events,
+            total_transitions_this_tick: summary.total_transitions_this_tick,
+            capped_by_transition_budget: summary.capped_by_transition_budget,
+        }
+    }
+
+    /// Zero-allocation steady-state variant of [`Self::step_fixed`] that reuses internal scratch
+    /// buffers and writes emitted events into caller-supplied buffers.
+    ///
+    /// The evaluated local/world/skinning pose is committed into [`Self::pose`].
+    #[expect(clippy::too_many_arguments)]
+    pub fn step_fixed_into(
+        &mut self,
+        skeleton: &Skeleton,
+        clips: &[AnimationClip],
+        dt_fixed: f32,
+        root_world: Mat4,
+        root_motion_config: Option<RootMotionConfig>,
+        out_fired_events: &mut Vec<FiredAnimationEvent>,
+        out_state_events: &mut Vec<EmittedGraphEvent>,
+    ) -> AnimGraphStepSummary {
+        let dt = sanitize_non_negative_f32(dt_fixed);
+        out_fired_events.clear();
+        out_state_events.clear();
+
+        let Self {
+            compiled,
+            params,
+            triggers_consumed_this_tick,
+            machines,
+            node_playbacks,
+            manual_active_notifies,
+            derived_active_notifies,
+            pose,
+            last_root_motion,
+            last_events,
+            eval_scratch,
+            ..
+        } = self;
+
+        triggers_consumed_this_tick.fill(false);
+
+        let node_count = compiled.nodes().len();
+        eval_scratch.node_root_motions.clear();
+        eval_scratch
+            .node_root_motions
+            .resize(node_count, RootMotionDelta::ZERO);
+        if eval_scratch.blend_weights_cache.len() < node_count {
+            eval_scratch
+                .blend_weights_cache
+                .resize_with(node_count, Vec::new);
+        }
+        for cache in &mut eval_scratch.blend_weights_cache[..node_count] {
+            cache.clear();
+        }
 
         // Phase A: Advance playback clocks, event cursors, and extract per-leaf root motion.
         for node_idx in 0..node_count {
-            let node = &self.compiled.nodes()[node_idx];
+            let node = &compiled.nodes()[node_idx];
             match node {
                 CompiledPoseNode::ClipPlayer {
                     clip_slot,
@@ -423,7 +535,7 @@ impl AnimGraphRuntime {
                     let clip_idx = *clip_slot as usize;
                     let step_dt = sanitize_non_negative_f32(dt * speed.abs());
                     if let Some(NodePlaybackRuntime::Clip { time_sec, cursor }) =
-                        self.node_playbacks.get_mut(node_idx)
+                        node_playbacks.get_mut(node_idx)
                     {
                         let prev_time = *time_sec;
                         let next_time = sanitize_non_negative_f32(prev_time + step_dt);
@@ -431,9 +543,13 @@ impl AnimGraphRuntime {
                         cursor.set_looping(*looping);
 
                         if let Some(clip) = clips.get(clip_idx) {
-                            let events = cursor.advance(clip.event_track(), step_dt);
-                            for ev in events {
-                                fired_events.push(FiredAnimationEvent {
+                            cursor.advance_into(
+                                clip.event_track(),
+                                step_dt,
+                                &mut eval_scratch.event_scratch,
+                            );
+                            for ev in eval_scratch.event_scratch.drain(..) {
+                                out_fired_events.push(FiredAnimationEvent {
                                     layer_index: node_idx,
                                     clip_index: clip_idx,
                                     event_id: ev.name,
@@ -442,7 +558,7 @@ impl AnimGraphRuntime {
                                 });
                             }
                             if let Some(rm_cfg) = root_motion_config {
-                                node_root_motions[node_idx] = extract_clip_root_motion(
+                                eval_scratch.node_root_motions[node_idx] = extract_clip_root_motion(
                                     clip, skeleton, rm_cfg, prev_time, step_dt, 1.0, *looping,
                                 );
                             }
@@ -455,20 +571,20 @@ impl AnimGraphRuntime {
                     sync_mode,
                     event_mode,
                 } => {
-                    let p = self
-                        .params
+                    let p = params
                         .get(*param_id as usize)
                         .and_then(|v| v.as_float())
                         .unwrap_or(0.0);
-                    let weights = space.evaluate_weights(p);
+                    let weights = &mut eval_scratch.blend_weights_cache[node_idx];
+                    space.evaluate_weights_into(p, weights);
                     if let Some(NodePlaybackRuntime::Blend {
                         normalized_phase,
                         sample_cursors,
-                    }) = self.node_playbacks.get_mut(node_idx)
+                    }) = node_playbacks.get_mut(node_idx)
                     {
-                        node_root_motions[node_idx] = advance_blend_node_playback(
+                        eval_scratch.node_root_motions[node_idx] = advance_blend_node_playback(
                             node_idx,
-                            &weights,
+                            weights,
                             *sync_mode,
                             *event_mode,
                             dt,
@@ -477,10 +593,10 @@ impl AnimGraphRuntime {
                             root_motion_config,
                             normalized_phase,
                             sample_cursors,
-                            &mut fired_events,
+                            &mut eval_scratch.event_scratch,
+                            out_fired_events,
                         );
                     }
-                    blend_weights_cache[node_idx] = weights;
                 }
                 CompiledPoseNode::Blend2D {
                     param_id,
@@ -488,20 +604,24 @@ impl AnimGraphRuntime {
                     sync_mode,
                     event_mode,
                 } => {
-                    let [x, y] = self
-                        .params
+                    let [x, y] = params
                         .get(*param_id as usize)
                         .and_then(|v| v.as_vec2())
                         .unwrap_or([0.0, 0.0]);
-                    let weights = tree.evaluate_weights(Vec2::new(x, y));
+                    let weights = &mut eval_scratch.blend_weights_cache[node_idx];
+                    tree.evaluate_weights_into(
+                        Vec2::new(x, y),
+                        &mut eval_scratch.blend_2d_raw_weights,
+                        weights,
+                    );
                     if let Some(NodePlaybackRuntime::Blend {
                         normalized_phase,
                         sample_cursors,
-                    }) = self.node_playbacks.get_mut(node_idx)
+                    }) = node_playbacks.get_mut(node_idx)
                     {
-                        node_root_motions[node_idx] = advance_blend_node_playback(
+                        eval_scratch.node_root_motions[node_idx] = advance_blend_node_playback(
                             node_idx,
-                            &weights,
+                            weights,
                             *sync_mode,
                             *event_mode,
                             dt,
@@ -510,26 +630,30 @@ impl AnimGraphRuntime {
                             root_motion_config,
                             normalized_phase,
                             sample_cursors,
-                            &mut fired_events,
+                            &mut eval_scratch.event_scratch,
+                            out_fired_events,
                         );
                     }
-                    blend_weights_cache[node_idx] = weights;
                 }
                 _ => {}
             }
         }
 
         // Rebuild derived active notify names from all live EventTriggerCursors.
-        self.rebuild_derived_active_notifies(clips);
-        let combined_notifies = self.active_notifies();
+        rebuild_derived_active_notifies_in_place(
+            compiled,
+            node_playbacks,
+            clips,
+            derived_active_notifies,
+        );
 
         // Phase B: Advance every state machine with bounded transitions per tick.
         let mut total_transitions_this_tick = 0_usize;
         let mut capped_by_transition_budget = false;
 
-        for machine_idx in 0..self.compiled.state_machines().len() {
-            let sm = &self.compiled.state_machines()[machine_idx];
-            let Some(m_state) = self.machines.get_mut(machine_idx) else {
+        for machine_idx in 0..compiled.state_machines().len() {
+            let sm = &compiled.state_machines()[machine_idx];
+            let Some(m_state) = machines.get_mut(machine_idx) else {
                 continue;
             };
             m_state.transitions_this_tick = 0;
@@ -565,13 +689,11 @@ impl AnimGraphRuntime {
 
                 let cur_state_idx = m_state.active_state;
                 let cur_state = &sm.states[cur_state_idx as usize];
-                let duration = self
-                    .compiled
-                    .representative_duration(cur_state.pose_node, clips);
+                let duration = compiled.representative_duration(cur_state.pose_node, clips);
                 let normalized_time = sanitize_unit_weight(m_state.state_time_sec / duration);
 
                 let mut matched_rule: Option<&CompiledTransition> = None;
-                let mut matched_triggers: Vec<CompiledParamId> = Vec::new();
+                eval_scratch.matched_triggers.clear();
 
                 for rule in &sm.transitions {
                     let from_matches = match rule.from {
@@ -589,13 +711,16 @@ impl AnimGraphRuntime {
                     {
                         continue;
                     }
-                    matched_triggers.clear();
-                    if eval_compiled_condition(
+                    eval_scratch.matched_triggers.clear();
+                    if eval_compiled_condition_with_lookup(
                         &rule.condition,
-                        &self.params,
+                        params,
                         normalized_time,
-                        &combined_notifies,
-                        &mut matched_triggers,
+                        &|name| {
+                            derived_active_notifies.contains(name)
+                                || manual_active_notifies.contains(name)
+                        },
+                        &mut eval_scratch.matched_triggers,
                     ) {
                         matched_rule = Some(rule);
                         break;
@@ -611,11 +736,8 @@ impl AnimGraphRuntime {
                     break;
                 }
 
-                for trigger_id in &matched_triggers {
-                    if let Some(slot) = self
-                        .triggers_consumed_this_tick
-                        .get_mut(*trigger_id as usize)
-                    {
+                for trigger_id in &eval_scratch.matched_triggers {
+                    if let Some(slot) = triggers_consumed_this_tick.get_mut(*trigger_id as usize) {
                         *slot = true;
                     }
                 }
@@ -626,14 +748,14 @@ impl AnimGraphRuntime {
 
                 let prev_state = &sm.states[cur_state_idx as usize];
                 for ev in &prev_state.exit_events {
-                    state_events.push(EmittedGraphEvent {
+                    out_state_events.push(EmittedGraphEvent {
                         machine_id: machine_idx as CompiledMachineId,
                         state_id: prev_state.state_id.clone(),
                         event_id: ev.event_id.clone(),
                         payload: ev.payload.clone(),
                         is_enter: false,
                     });
-                    fired_events.push(FiredAnimationEvent {
+                    out_fired_events.push(FiredAnimationEvent {
                         layer_index: prev_state.pose_node as usize,
                         clip_index: 0,
                         event_id: ev.event_id.clone(),
@@ -655,14 +777,15 @@ impl AnimGraphRuntime {
                     let next_pose_node = sm.states[rule.to as usize].pose_node;
                     if prev_state.pose_node != next_pose_node {
                         let prev_idx = prev_state.pose_node as usize;
-                        if let Some(playback) = self.node_playbacks.get_mut(prev_idx) {
+                        if let Some(playback) = node_playbacks.get_mut(prev_idx) {
                             flush_playback_notifies(
                                 prev_idx,
-                                self.compiled.nodes().get(prev_idx),
+                                compiled.nodes().get(prev_idx),
                                 playback,
                                 clips,
                                 NotifyEndReason::StateExited,
-                                &mut fired_events,
+                                &mut eval_scratch.event_scratch,
+                                out_fired_events,
                             );
                         }
                     }
@@ -678,14 +801,14 @@ impl AnimGraphRuntime {
 
                 let next_state = &sm.states[rule.to as usize];
                 for ev in &next_state.enter_events {
-                    state_events.push(EmittedGraphEvent {
+                    out_state_events.push(EmittedGraphEvent {
                         machine_id: machine_idx as CompiledMachineId,
                         state_id: next_state.state_id.clone(),
                         event_id: ev.event_id.clone(),
                         payload: ev.payload.clone(),
                         is_enter: true,
                     });
-                    fired_events.push(FiredAnimationEvent {
+                    out_fired_events.push(FiredAnimationEvent {
                         layer_index: next_state.pose_node as usize,
                         clip_index: 0,
                         event_id: ev.event_id.clone(),
@@ -702,77 +825,113 @@ impl AnimGraphRuntime {
 
         // Phase C: Self-consume all latched Triggers at end of FixedUpdate so parallel state
         // machines observed identical trigger values within the same tick.
-        for (idx, consumed) in self.triggers_consumed_this_tick.iter().enumerate() {
-            if *consumed && let Some(AnimParamLiteral::Trigger(flag)) = self.params.get_mut(idx) {
+        for (idx, consumed) in triggers_consumed_this_tick.iter().enumerate() {
+            if *consumed && let Some(AnimParamLiteral::Trigger(flag)) = params.get_mut(idx) {
                 *flag = false;
             }
         }
 
-        self.rebuild_derived_active_notifies(clips);
+        rebuild_derived_active_notifies_in_place(
+            compiled,
+            node_playbacks,
+            clips,
+            derived_active_notifies,
+        );
 
         // Phase D: Single linear forward scan over Kahn-flattened Pose DAG (child_idx < parent_idx).
-        let bind_pose = skeleton.default_local_poses();
-        let mut node_poses: Vec<Vec<JointTransform>> = Vec::with_capacity(node_count);
+        eval_scratch.bind_pose.clear();
+        eval_scratch
+            .bind_pose
+            .extend(skeleton.joints().iter().map(|j| j.default_local));
+        if eval_scratch.node_poses.len() < node_count {
+            eval_scratch.node_poses.resize_with(node_count, Vec::new);
+        }
 
-        for (node_idx, node) in self.compiled.nodes().iter().enumerate() {
-            let pose = match node {
+        for (node_idx, node) in compiled.nodes().iter().enumerate() {
+            let (prev_poses, rest) = eval_scratch.node_poses.split_at_mut(node_idx);
+            let dst_pose = &mut rest[0];
+            match node {
                 CompiledPoseNode::ClipPlayer {
                     clip_slot, looping, ..
                 } => {
-                    let time = match self.node_playbacks.get(node_idx) {
+                    let time = match node_playbacks.get(node_idx) {
                         Some(NodePlaybackRuntime::Clip { time_sec, .. }) => *time_sec,
                         _ => 0.0,
                     };
-                    let mut sampled = clips.get(*clip_slot as usize).map_or_else(
-                        || bind_pose.clone(),
-                        |clip| clip.sample(skeleton, time, *looping),
-                    );
-                    if let Some(rm_cfg) = root_motion_config {
-                        strip_root_motion_from_pose(&mut sampled, skeleton, rm_cfg);
+                    if let Some(clip) = clips.get(*clip_slot as usize) {
+                        dst_pose.resize(skeleton.joint_count(), JointTransform::IDENTITY);
+                        clip.sample_into(skeleton, time, *looping, dst_pose);
+                    } else {
+                        dst_pose.clear();
+                        dst_pose.extend_from_slice(&eval_scratch.bind_pose);
                     }
-                    sampled
+                    if let Some(rm_cfg) = root_motion_config {
+                        strip_root_motion_from_pose(dst_pose, skeleton, rm_cfg);
+                    }
                 }
                 CompiledPoseNode::Blend1D { .. } | CompiledPoseNode::Blend2D { .. } => {
-                    let weights = &blend_weights_cache[node_idx];
-                    let sample_cursors = match self.node_playbacks.get(node_idx) {
+                    let weights = &eval_scratch.blend_weights_cache[node_idx];
+                    let sample_cursors = match node_playbacks.get(node_idx) {
                         Some(NodePlaybackRuntime::Blend { sample_cursors, .. }) => {
                             Some(sample_cursors)
                         }
                         _ => None,
                     };
-                    let mut blended = blend_clips_with_sample_times(
+                    blend_clips_with_sample_times_into(
                         weights,
                         sample_cursors,
                         skeleton,
                         clips,
-                        &bind_pose,
+                        &eval_scratch.bind_pose,
+                        &mut eval_scratch.blend_accum_t,
+                        &mut eval_scratch.blend_accum_s,
+                        &mut eval_scratch.blend_accum_r,
+                        &mut eval_scratch.blend_ref_r,
+                        &mut eval_scratch.blend_sample_pose,
+                        dst_pose,
                     );
                     if let Some(rm_cfg) = root_motion_config {
-                        strip_root_motion_from_pose(&mut blended, skeleton, rm_cfg);
+                        strip_root_motion_from_pose(dst_pose, skeleton, rm_cfg);
                     }
-                    blended
                 }
                 CompiledPoseNode::StateMachine { machine_id } => {
-                    let sm = &self.compiled.state_machines()[*machine_id as usize];
-                    let m_state = &self.machines[*machine_id as usize];
+                    let sm = &compiled.state_machines()[*machine_id as usize];
+                    let m_state = &machines[*machine_id as usize];
                     if let Some(cf) = m_state.active_crossfade {
                         let from_node = sm.states[cf.from_state as usize].pose_node as usize;
                         let to_node = sm.states[cf.to_state as usize].pose_node as usize;
                         let alpha = cf.alpha();
-                        node_root_motions[node_idx] =
-                            node_root_motions[from_node].lerp(node_root_motions[to_node], alpha);
-                        blend_pose_pair(&node_poses[from_node], &node_poses[to_node], alpha)
+                        eval_scratch.node_root_motions[node_idx] = eval_scratch.node_root_motions
+                            [from_node]
+                            .lerp(eval_scratch.node_root_motions[to_node], alpha);
+                        let from_pose = prev_poses
+                            .get(from_node)
+                            .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice);
+                        let to_pose = prev_poses
+                            .get(to_node)
+                            .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice);
+                        blend_pose_pair_into(from_pose, to_pose, alpha, dst_pose);
                     } else {
                         let active_node =
                             sm.states[m_state.active_state as usize].pose_node as usize;
-                        node_root_motions[node_idx] = node_root_motions[active_node];
-                        node_poses[active_node].clone()
+                        eval_scratch.node_root_motions[node_idx] =
+                            eval_scratch.node_root_motions[active_node];
+                        let src_pose = prev_poses
+                            .get(active_node)
+                            .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice);
+                        dst_pose.clear();
+                        dst_pose.extend_from_slice(src_pose);
                     }
                 }
                 CompiledPoseNode::SubStateMachine { target_node } => {
                     let target_idx = *target_node as usize;
-                    node_root_motions[node_idx] = node_root_motions[target_idx];
-                    node_poses[target_idx].clone()
+                    eval_scratch.node_root_motions[node_idx] =
+                        eval_scratch.node_root_motions[target_idx];
+                    let src_pose = prev_poses
+                        .get(target_idx)
+                        .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice);
+                    dst_pose.clear();
+                    dst_pose.extend_from_slice(src_pose);
                 }
                 CompiledPoseNode::LayeredBlendPerBone {
                     base,
@@ -784,22 +943,35 @@ impl AnimGraphRuntime {
                 } => {
                     let base_idx = *base as usize;
                     let overlay_idx = *overlay as usize;
-                    node_root_motions[node_idx] = node_root_motions[base_idx];
-                    let weight = resolve_weight(&self.params, *weight_param, *weight_literal);
-                    let mask = self.compiled.resolve_bone_mask(*mask_id, skeleton);
+                    eval_scratch.node_root_motions[node_idx] =
+                        eval_scratch.node_root_motions[base_idx];
+                    let weight = resolve_weight(params, *weight_param, *weight_literal);
+                    compiled.resolve_bone_mask_weights_into(
+                        *mask_id,
+                        skeleton,
+                        &mut eval_scratch.mask_weights,
+                    );
+                    let base_pose = prev_poses
+                        .get(base_idx)
+                        .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice);
+                    let overlay_pose = prev_poses
+                        .get(overlay_idx)
+                        .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice);
                     match blend_mode {
-                        LayerBlendMode::Override => blend_poses_masked(
-                            &node_poses[base_idx],
-                            &node_poses[overlay_idx],
-                            &mask,
+                        LayerBlendMode::Override => blend_poses_masked_weights_into(
+                            base_pose,
+                            overlay_pose,
+                            &eval_scratch.mask_weights,
                             weight,
+                            dst_pose,
                         ),
-                        LayerBlendMode::Additive => blend_poses_additive(
-                            &node_poses[base_idx],
-                            &node_poses[overlay_idx],
-                            &bind_pose,
-                            &mask,
+                        LayerBlendMode::Additive => blend_poses_additive_weights_into(
+                            base_pose,
+                            overlay_pose,
+                            &eval_scratch.bind_pose,
+                            &eval_scratch.mask_weights,
                             weight,
+                            dst_pose,
                         ),
                     }
                 }
@@ -815,13 +987,18 @@ impl AnimGraphRuntime {
                     weight_literal,
                 } => {
                     let src_idx = *source as usize;
-                    node_root_motions[node_idx] = node_root_motions[src_idx];
-                    let mut pose = node_poses[src_idx].clone();
-                    let weight = resolve_weight(&self.params, *weight_param, *weight_literal);
+                    eval_scratch.node_root_motions[node_idx] =
+                        eval_scratch.node_root_motions[src_idx];
+                    let src_pose = prev_poses
+                        .get(src_idx)
+                        .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice);
+                    dst_pose.clear();
+                    dst_pose.extend_from_slice(src_pose);
+                    let weight = resolve_weight(params, *weight_param, *weight_literal);
                     if weight > 1e-6 {
-                        apply_two_bone_ik_to_local_pose(
+                        apply_two_bone_ik_to_local_pose_with_scratch(
                             skeleton,
-                            &mut pose,
+                            dst_pose,
                             root_bone,
                             mid_bone,
                             tip_bone,
@@ -829,38 +1006,48 @@ impl AnimGraphRuntime {
                             Vec3::from_array(*pole_target),
                             *max_extension_margin,
                             weight,
+                            &mut eval_scratch.ik_model_matrices,
                         );
                     }
-                    pose
                 }
                 CompiledPoseNode::PoseCache { source }
                 | CompiledPoseNode::OutputPose { source } => {
                     let src_idx = *source as usize;
-                    node_root_motions[node_idx] = node_root_motions[src_idx];
-                    node_poses[src_idx].clone()
+                    eval_scratch.node_root_motions[node_idx] =
+                        eval_scratch.node_root_motions[src_idx];
+                    let src_pose = prev_poses
+                        .get(src_idx)
+                        .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice);
+                    dst_pose.clear();
+                    dst_pose.extend_from_slice(src_pose);
                 }
-            };
-            node_poses.push(pose);
+            }
         }
 
-        let root_idx = self.compiled.root_node() as usize;
-        let local_poses = node_poses.get(root_idx).cloned().unwrap_or(bind_pose);
-        let root_motion = node_root_motions
+        let root_idx = compiled.root_node() as usize;
+        let root_pose = if root_idx < node_count {
+            eval_scratch
+                .node_poses
+                .get(root_idx)
+                .map_or(eval_scratch.bind_pose.as_slice(), Vec::as_slice)
+        } else {
+            eval_scratch.bind_pose.as_slice()
+        };
+        let root_motion = eval_scratch
+            .node_root_motions
             .get(root_idx)
             .copied()
             .unwrap_or(RootMotionDelta::ZERO)
             .sanitized();
 
-        let _ = self.pose.commit_fixed_local_poses(skeleton, &local_poses);
-        self.pose.evaluate(skeleton, root_world);
-        self.last_root_motion = root_motion;
-        self.last_events = fired_events.clone();
+        let _ = pose.commit_fixed_local_poses(skeleton, root_pose);
+        pose.evaluate(skeleton, root_world);
+        *last_root_motion = root_motion;
+        last_events.clear();
+        last_events.extend(out_fired_events.iter().cloned());
 
-        AnimGraphRuntimeStepOutput {
-            local_poses,
+        AnimGraphStepSummary {
             root_motion,
-            fired_events,
-            state_events,
             total_transitions_this_tick,
             capped_by_transition_budget,
         }
@@ -1154,6 +1341,7 @@ impl AnimGraphRuntime {
                     old_pb,
                     clips,
                     NotifyEndReason::Cancelled,
+                    &mut self.eval_scratch.event_scratch,
                     &mut cancelled_events,
                 );
             }
@@ -1297,35 +1485,12 @@ impl AnimGraphRuntime {
     }
 
     fn rebuild_derived_active_notifies(&mut self, clips: &[AnimationClip]) {
-        self.derived_active_notifies.clear();
-        for (node_idx, pb) in self.node_playbacks.iter().enumerate() {
-            match pb {
-                NodePlaybackRuntime::None => {}
-                NodePlaybackRuntime::Clip { cursor, .. } => {
-                    if let Some(CompiledPoseNode::ClipPlayer { clip_slot, .. }) =
-                        self.compiled.nodes().get(node_idx)
-                        && let Some(clip) = clips.get(*clip_slot as usize)
-                    {
-                        for &notify_id in cursor.active_notifies() {
-                            if let Some(ns) = clip.event_track().notify_state(notify_id) {
-                                self.derived_active_notifies.insert(ns.name.clone());
-                            }
-                        }
-                    }
-                }
-                NodePlaybackRuntime::Blend { sample_cursors, .. } => {
-                    for (&clip_idx, sc) in sample_cursors {
-                        if let Some(clip) = clips.get(clip_idx) {
-                            for &notify_id in sc.cursor.active_notifies() {
-                                if let Some(ns) = clip.event_track().notify_state(notify_id) {
-                                    self.derived_active_notifies.insert(ns.name.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        rebuild_derived_active_notifies_in_place(
+            &self.compiled,
+            &self.node_playbacks,
+            clips,
+            &mut self.derived_active_notifies,
+        );
     }
 }
 
@@ -1511,12 +1676,107 @@ where
     }
 }
 
+fn is_notify_name_active_in_playbacks(
+    compiled: &CompiledAnimGraph,
+    node_playbacks: &[NodePlaybackRuntime],
+    clips: &[AnimationClip],
+    target_name: &str,
+) -> bool {
+    for (node_idx, pb) in node_playbacks.iter().enumerate() {
+        match pb {
+            NodePlaybackRuntime::None => {}
+            NodePlaybackRuntime::Clip { cursor, .. } => {
+                if let Some(CompiledPoseNode::ClipPlayer { clip_slot, .. }) =
+                    compiled.nodes().get(node_idx)
+                    && let Some(clip) = clips.get(*clip_slot as usize)
+                {
+                    for &notify_id in cursor.active_notifies() {
+                        if let Some(ns) = clip.event_track().notify_state(notify_id)
+                            && ns.name == target_name
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            NodePlaybackRuntime::Blend { sample_cursors, .. } => {
+                for (&clip_idx, sc) in sample_cursors {
+                    if let Some(clip) = clips.get(clip_idx) {
+                        for &notify_id in sc.cursor.active_notifies() {
+                            if let Some(ns) = clip.event_track().notify_state(notify_id)
+                                && ns.name == target_name
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn rebuild_derived_active_notifies_in_place(
+    compiled: &CompiledAnimGraph,
+    node_playbacks: &[NodePlaybackRuntime],
+    clips: &[AnimationClip],
+    derived_active_notifies: &mut BTreeSet<String>,
+) {
+    let mut any_active = false;
+    for (node_idx, pb) in node_playbacks.iter().enumerate() {
+        match pb {
+            NodePlaybackRuntime::None => {}
+            NodePlaybackRuntime::Clip { cursor, .. } => {
+                if let Some(CompiledPoseNode::ClipPlayer { clip_slot, .. }) =
+                    compiled.nodes().get(node_idx)
+                    && let Some(clip) = clips.get(*clip_slot as usize)
+                {
+                    for &notify_id in cursor.active_notifies() {
+                        if let Some(ns) = clip.event_track().notify_state(notify_id) {
+                            any_active = true;
+                            if !derived_active_notifies.contains(ns.name.as_str()) {
+                                derived_active_notifies.insert(ns.name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            NodePlaybackRuntime::Blend { sample_cursors, .. } => {
+                for (&clip_idx, sc) in sample_cursors {
+                    if let Some(clip) = clips.get(clip_idx) {
+                        for &notify_id in sc.cursor.active_notifies() {
+                            if let Some(ns) = clip.event_track().notify_state(notify_id) {
+                                any_active = true;
+                                if !derived_active_notifies.contains(ns.name.as_str()) {
+                                    derived_active_notifies.insert(ns.name.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !any_active {
+        if !derived_active_notifies.is_empty() {
+            derived_active_notifies.clear();
+        }
+        return;
+    }
+
+    derived_active_notifies
+        .retain(|name| is_notify_name_active_in_playbacks(compiled, node_playbacks, clips, name));
+}
+
 fn flush_playback_notifies(
     node_idx: usize,
     node: Option<&CompiledPoseNode>,
     playback: &mut NodePlaybackRuntime,
     clips: &[AnimationClip],
     reason: NotifyEndReason,
+    event_scratch: &mut Vec<AnimationEvent>,
     out: &mut Vec<FiredAnimationEvent>,
 ) {
     match playback {
@@ -1525,8 +1785,8 @@ fn flush_playback_notifies(
             if let Some(CompiledPoseNode::ClipPlayer { clip_slot, .. }) = node {
                 let clip_idx = *clip_slot as usize;
                 if let Some(clip) = clips.get(clip_idx) {
-                    let ended = cursor.flush_active_notifies(clip.event_track(), reason);
-                    for ev in ended {
+                    cursor.flush_active_notifies_into(clip.event_track(), reason, event_scratch);
+                    for ev in event_scratch.drain(..) {
                         out.push(FiredAnimationEvent {
                             layer_index: node_idx,
                             clip_index: clip_idx,
@@ -1541,8 +1801,9 @@ fn flush_playback_notifies(
         NodePlaybackRuntime::Blend { sample_cursors, .. } => {
             for (&clip_idx, sc) in sample_cursors {
                 if let Some(clip) = clips.get(clip_idx) {
-                    let ended = sc.cursor.flush_active_notifies(clip.event_track(), reason);
-                    for ev in ended {
+                    sc.cursor
+                        .flush_active_notifies_into(clip.event_track(), reason, event_scratch);
+                    for ev in event_scratch.drain(..) {
                         out.push(FiredAnimationEvent {
                             layer_index: node_idx,
                             clip_index: clip_idx,
@@ -1569,6 +1830,7 @@ fn advance_blend_node_playback(
     root_motion_config: Option<RootMotionConfig>,
     normalized_phase: &mut f32,
     sample_cursors: &mut BTreeMap<usize, SampleCursorState>,
+    event_scratch: &mut Vec<AnimationEvent>,
     fired_events: &mut Vec<FiredAnimationEvent>,
 ) -> RootMotionDelta {
     if weights.is_empty() {
@@ -1644,9 +1906,11 @@ fn advance_blend_node_playback(
             }
         };
 
-        let events = entry.cursor.advance(clip.event_track(), step_dt);
+        entry
+            .cursor
+            .advance_into(clip.event_track(), step_dt, event_scratch);
         if should_emit {
-            for ev in events {
+            for ev in event_scratch.drain(..) {
                 fired_events.push(FiredAnimationEvent {
                     layer_index: node_idx,
                     clip_index: clip_idx,
@@ -1655,6 +1919,8 @@ fn advance_blend_node_playback(
                     phase: ev.phase,
                 });
             }
+        } else {
+            event_scratch.clear();
         }
 
         if let Some(rm_cfg) = root_motion_config {
@@ -1667,20 +1933,31 @@ fn advance_blend_node_playback(
     total_rm
 }
 
-fn blend_clips_with_sample_times(
+#[expect(clippy::too_many_arguments)]
+fn blend_clips_with_sample_times_into(
     weights: &[BlendSampleWeight],
     sample_cursors: Option<&BTreeMap<usize, SampleCursorState>>,
     skeleton: &Skeleton,
     clips: &[AnimationClip],
     bind_pose: &[JointTransform],
-) -> Vec<JointTransform> {
+    accum_t: &mut Vec<Vec3>,
+    accum_s: &mut Vec<Vec3>,
+    accum_r: &mut Vec<glam::Vec4>,
+    ref_r: &mut Vec<Option<Quat>>,
+    scratch: &mut Vec<JointTransform>,
+    out: &mut Vec<JointTransform>,
+) {
     let joint_count = skeleton.joint_count();
-    let mut accum_t = vec![Vec3::ZERO; joint_count];
-    let mut accum_s = vec![Vec3::ZERO; joint_count];
-    let mut accum_r = vec![glam::Vec4::ZERO; joint_count];
-    let mut ref_r: Vec<Option<Quat>> = vec![None; joint_count];
+    accum_t.clear();
+    accum_t.resize(joint_count, Vec3::ZERO);
+    accum_s.clear();
+    accum_s.resize(joint_count, Vec3::ZERO);
+    accum_r.clear();
+    accum_r.resize(joint_count, glam::Vec4::ZERO);
+    ref_r.clear();
+    ref_r.resize(joint_count, None);
+    scratch.resize(joint_count, JointTransform::IDENTITY);
     let mut total_weight = 0.0_f32;
-    let mut scratch = vec![JointTransform::IDENTITY; joint_count];
 
     for sample in weights {
         let w = sanitize_unit_weight(sample.weight);
@@ -1693,7 +1970,7 @@ fn blend_clips_with_sample_times(
         let time = sample_cursors
             .and_then(|m| m.get(&sample.clip_index))
             .map_or(0.0, |sc| sc.time_sec);
-        clip.sample_into(skeleton, time, true, &mut scratch);
+        clip.sample_into(skeleton, time, true, scratch);
 
         for i in 0..joint_count {
             let jt = scratch[i].sanitized();
@@ -1712,25 +1989,27 @@ fn blend_clips_with_sample_times(
         total_weight += w;
     }
 
+    out.clear();
     if total_weight <= 1e-6 {
-        return bind_pose.to_vec();
+        out.extend_from_slice(bind_pose);
+        return;
     }
 
     let inv_w = 1.0 / total_weight;
-    (0..joint_count)
-        .map(|i| {
-            let translation = accum_t[i] * inv_w;
-            let scale = accum_s[i] * inv_w;
-            let r = accum_r[i];
-            let rotation = normalize_quat_safe(Quat::from_xyzw(r.x, r.y, r.z, r.w));
+    for i in 0..joint_count {
+        let translation = accum_t[i] * inv_w;
+        let scale = accum_s[i] * inv_w;
+        let r = accum_r[i];
+        let rotation = normalize_quat_safe(Quat::from_xyzw(r.x, r.y, r.z, r.w));
+        out.push(
             JointTransform {
                 translation,
                 rotation,
                 scale,
             }
-            .sanitized()
-        })
-        .collect()
+            .sanitized(),
+        );
+    }
 }
 
 fn sort_diagnostics(diagnostics: &mut [GraphDiagnostic]) {

@@ -308,17 +308,21 @@ impl SkeletonPose {
         (skinned_pos, skinned_normal)
     }
 
+    pub fn pack_skin_matrices_mat3x4_into(&self, out: &mut Vec<[[f32; 4]; 3]>) {
+        out.clear();
+        for mat in &self.skin_matrices {
+            let r0 = mat.row(0).to_array();
+            let r1 = mat.row(1).to_array();
+            let r2 = mat.row(2).to_array();
+            out.push([r0, r1, r2]);
+        }
+    }
+
     #[must_use]
     pub fn pack_skin_matrices_mat3x4(&self) -> Vec<[[f32; 4]; 3]> {
-        self.skin_matrices
-            .iter()
-            .map(|mat| {
-                let r0 = mat.row(0).to_array();
-                let r1 = mat.row(1).to_array();
-                let r2 = mat.row(2).to_array();
-                [r0, r1, r2]
-            })
-            .collect()
+        let mut out = Vec::with_capacity(self.skin_matrices.len());
+        self.pack_skin_matrices_mat3x4_into(&mut out);
+        out
     }
 
     #[must_use]

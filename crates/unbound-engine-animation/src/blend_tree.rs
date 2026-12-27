@@ -103,21 +103,22 @@ impl BlendTree1D {
         });
     }
 
-    #[must_use]
-    pub fn evaluate_weights(&self, param: f32) -> Vec<BlendSampleWeight> {
+    pub fn evaluate_weights_into(&self, param: f32, out: &mut Vec<BlendSampleWeight>) {
+        out.clear();
         let Some(first) = self.samples.first() else {
-            return Vec::new();
+            return;
         };
         if self.samples.len() == 1 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: first.clip_index,
                 weight: 1.0,
                 speed: first.speed,
-            }];
+            });
+            return;
         }
 
         let Some(last) = self.samples.last() else {
-            return Vec::new();
+            return;
         };
 
         let clean_param = if param.is_nan() {
@@ -131,10 +132,12 @@ impl BlendTree1D {
         };
 
         if clean_param <= first.threshold {
-            return equal_weights_at_threshold(&self.samples, first.threshold);
+            equal_weights_at_threshold_into(&self.samples, first.threshold, out);
+            return;
         }
         if clean_param >= last.threshold {
-            return equal_weights_at_threshold(&self.samples, last.threshold);
+            equal_weights_at_threshold_into(&self.samples, last.threshold, out);
+            return;
         }
 
         let mut right_idx = self.samples.len() - 1;
@@ -147,31 +150,39 @@ impl BlendTree1D {
 
         let right = self.samples[right_idx];
         if (right.threshold - clean_param).abs() <= 1e-6 {
-            return equal_weights_at_threshold(&self.samples, right.threshold);
+            equal_weights_at_threshold_into(&self.samples, right.threshold, out);
+            return;
         }
 
         let left_idx = right_idx.saturating_sub(1);
         let left = self.samples[left_idx];
         let span = f64::from(right.threshold) - f64::from(left.threshold);
         if !span.is_finite() || span <= 1e-12 {
-            return equal_weights_at_threshold(&self.samples, left.threshold);
+            equal_weights_at_threshold_into(&self.samples, left.threshold, out);
+            return;
         }
 
         let t = ((f64::from(clean_param) - f64::from(left.threshold)) / span).clamp(0.0, 1.0);
         let w_right = t as f32;
         let w_left = (1.0 - t) as f32;
-        normalize_weight_entries(vec![
-            BlendSampleWeight {
-                clip_index: left.clip_index,
-                weight: w_left,
-                speed: left.speed,
-            },
-            BlendSampleWeight {
-                clip_index: right.clip_index,
-                weight: w_right,
-                speed: right.speed,
-            },
-        ])
+        out.push(BlendSampleWeight {
+            clip_index: left.clip_index,
+            weight: w_left,
+            speed: left.speed,
+        });
+        out.push(BlendSampleWeight {
+            clip_index: right.clip_index,
+            weight: w_right,
+            speed: right.speed,
+        });
+        normalize_weight_entries_in_place(out);
+    }
+
+    #[must_use]
+    pub fn evaluate_weights(&self, param: f32) -> Vec<BlendSampleWeight> {
+        let mut out = Vec::new();
+        self.evaluate_weights_into(param, &mut out);
+        out
     }
 
     #[must_use]
@@ -293,39 +304,42 @@ impl BlendSpace1D {
             .dedup_by(|later, earlier| (later.threshold - earlier.threshold).abs() <= 1e-6);
     }
 
-    #[must_use]
-    pub fn evaluate_weights(&self, param: f32) -> Vec<BlendSampleWeight> {
+    pub fn evaluate_weights_into(&self, param: f32, out: &mut Vec<BlendSampleWeight>) {
+        out.clear();
         let Some(first) = self.samples.first() else {
-            return Vec::new();
+            return;
         };
         if self.samples.len() == 1 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: first.clip_index,
                 weight: 1.0,
                 speed: first.speed,
-            }];
+            });
+            return;
         }
 
         let Some(last) = self.samples.last() else {
-            return Vec::new();
+            return;
         };
 
         let clamped = sanitize_query_axis(param, first.threshold, last.threshold)
             .clamp(first.threshold, last.threshold);
 
         if clamped <= first.threshold || (clamped - first.threshold).abs() <= 1e-6 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: first.clip_index,
                 weight: 1.0,
                 speed: first.speed,
-            }];
+            });
+            return;
         }
         if clamped >= last.threshold || (last.threshold - clamped).abs() <= 1e-6 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: last.clip_index,
                 weight: 1.0,
                 speed: last.speed,
-            }];
+            });
+            return;
         }
 
         let mut right_idx = self.samples.len() - 1;
@@ -338,61 +352,71 @@ impl BlendSpace1D {
 
         let right = self.samples[right_idx];
         if (right.threshold - clamped).abs() <= 1e-6 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: right.clip_index,
                 weight: 1.0,
                 speed: right.speed,
-            }];
+            });
+            return;
         }
 
         let left = self.samples[right_idx.saturating_sub(1)];
         if (clamped - left.threshold).abs() <= 1e-6 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: left.clip_index,
                 weight: 1.0,
                 speed: left.speed,
-            }];
+            });
+            return;
         }
 
         let span = f64::from(right.threshold) - f64::from(left.threshold);
         if !span.is_finite() || span <= 1e-12 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: left.clip_index,
                 weight: 1.0,
                 speed: left.speed,
-            }];
+            });
+            return;
         }
 
         let t = ((f64::from(clamped) - f64::from(left.threshold)) / span).clamp(0.0, 1.0);
         let (w_left, w_right) = exact_unit_pair(1.0 - t, t);
 
         if w_left <= 1e-6 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: right.clip_index,
                 weight: 1.0,
                 speed: right.speed,
-            }];
+            });
+            return;
         }
         if w_right <= 1e-6 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: left.clip_index,
                 weight: 1.0,
                 speed: left.speed,
-            }];
+            });
+            return;
         }
 
-        vec![
-            BlendSampleWeight {
-                clip_index: left.clip_index,
-                weight: w_left,
-                speed: left.speed,
-            },
-            BlendSampleWeight {
-                clip_index: right.clip_index,
-                weight: w_right,
-                speed: right.speed,
-            },
-        ]
+        out.push(BlendSampleWeight {
+            clip_index: left.clip_index,
+            weight: w_left,
+            speed: left.speed,
+        });
+        out.push(BlendSampleWeight {
+            clip_index: right.clip_index,
+            weight: w_right,
+            speed: right.speed,
+        });
+    }
+
+    #[must_use]
+    pub fn evaluate_weights(&self, param: f32) -> Vec<BlendSampleWeight> {
+        let mut out = Vec::new();
+        self.evaluate_weights_into(param, &mut out);
+        out
     }
 
     #[must_use]
@@ -404,9 +428,13 @@ impl BlendSpace1D {
         map
     }
 
-    #[must_use]
-    pub fn sanitize_and_normalize_weights(entries: &[BlendSampleWeight]) -> Vec<BlendSampleWeight> {
-        let mut merged: BTreeMap<usize, (f64, f32)> = BTreeMap::new();
+    pub fn sanitize_and_normalize_weights_into(
+        entries: &[BlendSampleWeight],
+        merged_scratch: &mut Vec<(usize, f64, f32)>,
+        out: &mut Vec<BlendSampleWeight>,
+    ) {
+        out.clear();
+        merged_scratch.clear();
         for entry in entries {
             let clean_w = if entry.weight.is_finite() && entry.weight > 0.0 {
                 f64::from(entry.weight)
@@ -417,63 +445,74 @@ impl BlendSpace1D {
                 continue;
             }
             let clean_speed = sanitize_speed(entry.speed);
-            merged
-                .entry(entry.clip_index)
-                .and_modify(|(w_acc, _)| *w_acc += clean_w)
-                .or_insert((clean_w, clean_speed));
+            if let Some(existing) = merged_scratch
+                .iter_mut()
+                .find(|(idx, _, _)| *idx == entry.clip_index)
+            {
+                existing.1 += clean_w;
+            } else {
+                merged_scratch.push((entry.clip_index, clean_w, clean_speed));
+            }
         }
 
-        if merged.is_empty() {
-            return Vec::new();
+        if merged_scratch.is_empty() {
+            return;
         }
 
-        let total: f64 = merged.values().map(|(w, _)| *w).sum();
+        // In-place insertion sort by clip_index (zero allocation, deterministic ascending order).
+        for i in 1..merged_scratch.len() {
+            let mut j = i;
+            while j > 0 && merged_scratch[j - 1].0 > merged_scratch[j].0 {
+                merged_scratch.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+
+        let total: f64 = merged_scratch.iter().map(|(_, w, _)| *w).sum();
         if !total.is_finite() || total <= 1e-12 {
-            return Vec::new();
+            return;
         }
 
-        let items: Vec<(usize, f64, f32)> = merged
-            .into_iter()
-            .map(|(clip_index, (w, speed))| (clip_index, (w / total).clamp(0.0, 1.0), speed))
-            .collect();
+        for item in merged_scratch.iter_mut() {
+            item.1 = (item.1 / total).clamp(0.0, 1.0);
+        }
 
-        if items.len() == 1 {
-            let (clip_index, _, speed) = items[0];
-            return vec![BlendSampleWeight {
+        if merged_scratch.len() == 1 {
+            let (clip_index, _, speed) = merged_scratch[0];
+            out.push(BlendSampleWeight {
                 clip_index,
                 weight: 1.0,
                 speed,
-            }];
+            });
+            return;
         }
 
-        if items.len() == 2 {
-            let (w0, w1) = exact_unit_pair(items[0].1, items[1].1);
-            let mut out = Vec::with_capacity(2);
+        if merged_scratch.len() == 2 {
+            let (w0, w1) = exact_unit_pair(merged_scratch[0].1, merged_scratch[1].1);
             if w0 > 0.0 {
                 out.push(BlendSampleWeight {
-                    clip_index: items[0].0,
+                    clip_index: merged_scratch[0].0,
                     weight: w0,
-                    speed: items[0].2,
+                    speed: merged_scratch[0].2,
                 });
             }
             if w1 > 0.0 {
                 out.push(BlendSampleWeight {
-                    clip_index: items[1].0,
+                    clip_index: merged_scratch[1].0,
                     weight: w1,
-                    speed: items[1].2,
+                    speed: merged_scratch[1].2,
                 });
             }
             if out.len() == 1 {
                 out[0].weight = 1.0;
             }
-            return out;
+            return;
         }
 
-        let mut out = Vec::with_capacity(items.len());
-        let last_idx = items.len() - 1;
+        let last_idx = merged_scratch.len() - 1;
         let mut prefix_sum = 0.0_f32;
 
-        for (idx, (clip_index, norm_w, speed)) in items.into_iter().enumerate() {
+        for (idx, &(clip_index, norm_w, speed)) in merged_scratch.iter().enumerate() {
             if idx == last_idx {
                 if prefix_sum < 1.0_f32 {
                     let mut rem = (1.0_f32 - prefix_sum).clamp(0.0, 1.0);
@@ -505,6 +544,13 @@ impl BlendSpace1D {
         if out.len() == 1 {
             out[0].weight = 1.0;
         }
+    }
+
+    #[must_use]
+    pub fn sanitize_and_normalize_weights(entries: &[BlendSampleWeight]) -> Vec<BlendSampleWeight> {
+        let mut merged_scratch = Vec::new();
+        let mut out = Vec::new();
+        Self::sanitize_and_normalize_weights_into(entries, &mut merged_scratch, &mut out);
         out
     }
 
@@ -673,17 +719,23 @@ impl BlendTree2D {
         });
     }
 
-    #[must_use]
-    pub fn evaluate_weights(&self, param: Vec2) -> Vec<BlendSampleWeight> {
+    pub fn evaluate_weights_into(
+        &self,
+        param: Vec2,
+        raw_weights_scratch: &mut Vec<f64>,
+        out: &mut Vec<BlendSampleWeight>,
+    ) {
+        out.clear();
         let Some(first) = self.samples.first() else {
-            return Vec::new();
+            return;
         };
         if self.samples.len() == 1 {
-            return vec![BlendSampleWeight {
+            out.push(BlendSampleWeight {
                 clip_index: first.clip_index,
                 weight: 1.0,
                 speed: first.speed,
-            }];
+            });
+            return;
         }
 
         let mut min_x = first.position.x;
@@ -700,31 +752,32 @@ impl BlendTree2D {
         let px = f64::from(sanitize_query_axis(param.x, min_x, max_x));
         let py = f64::from(sanitize_query_axis(param.y, min_y, max_y));
 
-        let mut exact_hits = Vec::new();
-        for (idx, sample) in self.samples.iter().enumerate() {
+        let mut exact_count = 0_usize;
+        for sample in &self.samples {
             let dx = px - f64::from(sample.position.x);
             let dy = py - f64::from(sample.position.y);
             if dx * dx + dy * dy <= 1e-12 {
-                exact_hits.push(idx);
+                exact_count += 1;
             }
         }
-        if !exact_hits.is_empty() {
-            let inv = (1.0_f64 / exact_hits.len() as f64) as f32;
-            let entries = exact_hits
-                .into_iter()
-                .map(|idx| {
-                    let s = self.samples[idx];
-                    BlendSampleWeight {
-                        clip_index: s.clip_index,
+        if exact_count > 0 {
+            let inv = (1.0_f64 / exact_count as f64) as f32;
+            for sample in &self.samples {
+                let dx = px - f64::from(sample.position.x);
+                let dy = py - f64::from(sample.position.y);
+                if dx * dx + dy * dy <= 1e-12 {
+                    out.push(BlendSampleWeight {
+                        clip_index: sample.clip_index,
                         weight: inv,
-                        speed: s.speed,
-                    }
-                })
-                .collect();
-            return normalize_weight_entries(entries);
+                        speed: sample.speed,
+                    });
+                }
+            }
+            normalize_weight_entries_in_place(out);
+            return;
         }
 
-        let mut raw_weights: Vec<f64> = Vec::with_capacity(self.samples.len());
+        raw_weights_scratch.clear();
         let mut weight_sum = 0.0_f64;
 
         for (i, si) in self.samples.iter().enumerate() {
@@ -759,7 +812,7 @@ impl BlendTree2D {
             } else {
                 0.0
             };
-            raw_weights.push(clean_influence);
+            raw_weights_scratch.push(clean_influence);
             weight_sum += clean_influence;
         }
 
@@ -774,35 +827,40 @@ impl BlendTree2D {
                 }
             }
             let eps = best_dist_sq.abs() * 1e-9 + 1e-12;
-            let entries: Vec<BlendSampleWeight> = self
-                .samples
-                .iter()
-                .filter(|sample| {
-                    let dx = px - f64::from(sample.position.x);
-                    let dy = py - f64::from(sample.position.y);
-                    (dx * dx + dy * dy - best_dist_sq).abs() <= eps
-                })
-                .map(|s| BlendSampleWeight {
-                    clip_index: s.clip_index,
-                    weight: 1.0,
-                    speed: s.speed,
-                })
-                .collect();
-            return normalize_weight_entries(entries);
+            for sample in &self.samples {
+                let dx = px - f64::from(sample.position.x);
+                let dy = py - f64::from(sample.position.y);
+                if (dx * dx + dy * dy - best_dist_sq).abs() <= eps {
+                    out.push(BlendSampleWeight {
+                        clip_index: sample.clip_index,
+                        weight: 1.0,
+                        speed: sample.speed,
+                    });
+                }
+            }
+            normalize_weight_entries_in_place(out);
+            return;
         }
 
-        let mut entries = Vec::with_capacity(self.samples.len());
-        for (sample, &raw_w) in self.samples.iter().zip(raw_weights.iter()) {
+        for (sample, &raw_w) in self.samples.iter().zip(raw_weights_scratch.iter()) {
             let norm = (raw_w / weight_sum) as f32;
             if norm.is_finite() && norm > 1e-6 {
-                entries.push(BlendSampleWeight {
+                out.push(BlendSampleWeight {
                     clip_index: sample.clip_index,
                     weight: norm,
                     speed: sample.speed,
                 });
             }
         }
-        normalize_weight_entries(entries)
+        normalize_weight_entries_in_place(out);
+    }
+
+    #[must_use]
+    pub fn evaluate_weights(&self, param: Vec2) -> Vec<BlendSampleWeight> {
+        let mut raw_weights_scratch = Vec::with_capacity(self.samples.len());
+        let mut out = Vec::with_capacity(self.samples.len());
+        self.evaluate_weights_into(param, &mut raw_weights_scratch, &mut out);
+        out
     }
 
     #[must_use]
@@ -1004,32 +1062,37 @@ fn sanitize_speed(speed: f32) -> f32 {
     }
 }
 
-fn equal_weights_at_threshold(samples: &[BlendSample1D], threshold: f32) -> Vec<BlendSampleWeight> {
-    let entries: Vec<BlendSampleWeight> = samples
-        .iter()
-        .filter(|s| (s.threshold - threshold).abs() <= 1e-6)
-        .map(|s| BlendSampleWeight {
-            clip_index: s.clip_index,
-            weight: 1.0,
-            speed: s.speed,
-        })
-        .collect();
-    normalize_weight_entries(entries)
+fn equal_weights_at_threshold_into(
+    samples: &[BlendSample1D],
+    threshold: f32,
+    out: &mut Vec<BlendSampleWeight>,
+) {
+    out.clear();
+    for s in samples {
+        if (s.threshold - threshold).abs() <= 1e-6 {
+            out.push(BlendSampleWeight {
+                clip_index: s.clip_index,
+                weight: 1.0,
+                speed: s.speed,
+            });
+        }
+    }
+    normalize_weight_entries_in_place(out);
 }
 
-fn normalize_weight_entries(mut entries: Vec<BlendSampleWeight>) -> Vec<BlendSampleWeight> {
+fn normalize_weight_entries_in_place(entries: &mut Vec<BlendSampleWeight>) {
     entries.retain(|e| e.weight.is_finite() && e.weight > 1e-6);
     if entries.is_empty() {
-        return entries;
+        return;
     }
 
     let sum: f64 = entries.iter().map(|e| f64::from(e.weight)).sum();
     if !sum.is_finite() || sum <= 1e-12 {
         let uniform = (1.0_f64 / entries.len() as f64) as f32;
-        for e in &mut entries {
+        for e in entries.iter_mut() {
             e.weight = uniform;
         }
-        return entries;
+        return;
     }
 
     let mut running = 0.0_f64;
@@ -1046,13 +1109,11 @@ fn normalize_weight_entries(mut entries: Vec<BlendSampleWeight>) -> Vec<BlendSam
         }
     }
 
-    for entry in &mut entries {
+    for entry in entries.iter_mut() {
         if entry.weight == 0.0 {
             entry.weight = 0.0;
         }
     }
-
-    entries
 }
 
 #[cfg(test)]

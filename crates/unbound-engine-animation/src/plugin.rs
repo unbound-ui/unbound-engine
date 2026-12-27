@@ -4,7 +4,9 @@ use unbound_engine_core::{
     PieParticipant, Plugin, Stage, SystemContext, Transform, World,
 };
 
+use crate::blend_tree::BlendSampleWeight;
 use crate::event_track::{AnimEventPayload, AnimNotifyPhase};
+use crate::graph_compiler::EmittedGraphEvent;
 use crate::graph_runtime::AnimGraphRuntime;
 use crate::mixer::{AnimationPlayer, FiredAnimationEvent, LayerBlendMode, PlaybackMode};
 use crate::pose::{BoneSocketSet, SkeletonPose};
@@ -403,6 +405,7 @@ pub fn animation_runtime_state_hash(world: &World) -> u64 {
 fn resolve_state_node_playback(
     sm: &AnimStateMachine,
     node: &AnimStateNode,
+    blend_weights: &mut Vec<BlendSampleWeight>,
 ) -> (usize, PlaybackMode, f32) {
     let mode = if node.looping {
         PlaybackMode::Loop
@@ -414,8 +417,8 @@ fn resolve_state_node_playback(
             .param(param_name)
             .and_then(AnimParamValue::as_float)
             .unwrap_or(0.0);
-        let weights = space.evaluate_weights(param_value);
-        if let Some(best) = weights.iter().max_by(|a, b| {
+        space.evaluate_weights_into(param_value, blend_weights);
+        if let Some(best) = blend_weights.iter().max_by(|a, b| {
             a.weight
                 .total_cmp(&b.weight)
                 .then_with(|| b.clip_index.cmp(&a.clip_index))
@@ -452,6 +455,8 @@ struct AnimationSystemScratch {
     anim_entities: Vec<Entity>,
     layer_weight_updates: Vec<(usize, f32)>,
     pending_events: Vec<FiredAnimationEvent>,
+    graph_state_events: Vec<EmittedGraphEvent>,
+    blend_weights: Vec<BlendSampleWeight>,
 }
 
 fn step_state_machine_into_player(
@@ -459,6 +464,7 @@ fn step_state_machine_into_player(
     layer_index: usize,
     dt: f32,
     player: &mut AnimationPlayer,
+    blend_weights: &mut Vec<BlendSampleWeight>,
 ) {
     if sm.is_empty() {
         return;
@@ -468,18 +474,20 @@ fn step_state_machine_into_player(
         .get(layer_index)
         .is_some_and(|layer| !layer.slots().is_empty());
     if !layer_has_slots && let Some(current_node) = sm.current_node() {
-        let (clip_index, mode, speed) = resolve_state_node_playback(sm, current_node);
+        let (clip_index, mode, speed) =
+            resolve_state_node_playback(sm, current_node, blend_weights);
         let _ = player.play(layer_index, clip_index, mode, speed);
         emit_state_node_events(player, layer_index, clip_index, &current_node.enter_events);
     }
 
     if let Some(transition) = sm.step(dt) {
         if let Some(from_node) = sm.node(&transition.from) {
-            let (from_clip, _, _) = resolve_state_node_playback(sm, from_node);
+            let (from_clip, _, _) = resolve_state_node_playback(sm, from_node, blend_weights);
             emit_state_node_events(player, layer_index, from_clip, &from_node.exit_events);
         }
         if let Some(target_node) = sm.node(&transition.to) {
-            let (clip_index, mode, speed) = resolve_state_node_playback(sm, target_node);
+            let (clip_index, mode, speed) =
+                resolve_state_node_playback(sm, target_node, blend_weights);
             let _ = player.crossfade(layer_index, clip_index, transition.duration, mode, speed);
             emit_state_node_events(player, layer_index, clip_index, &target_node.enter_events);
         }
@@ -572,20 +580,27 @@ pub fn animation_fixed_step_system(ctx: &mut SystemContext<'_>) {
             } = &mut *anim;
 
             if let Some(graph) = anim_graph.as_mut() {
-                let output = graph.step_fixed(
+                let summary = graph.step_fixed_into(
                     skeleton,
                     player.clips(),
                     dt,
                     root_world,
                     *root_motion_config,
+                    &mut scratch.pending_events,
+                    &mut scratch.graph_state_events,
                 );
-                let _ = pose.commit_fixed_local_poses(skeleton, &output.local_poses);
+                let _ = pose.commit_fixed_local_poses(skeleton, graph.pose().local_poses());
                 pose.evaluate(skeleton, root_world);
-                *last_root_motion = output.root_motion;
-                scratch.pending_events.extend(output.fired_events);
+                *last_root_motion = summary.root_motion;
             } else {
                 if let Some(sm) = state_machine.as_mut() {
-                    step_state_machine_into_player(sm, *state_machine_layer, dt, player);
+                    step_state_machine_into_player(
+                        sm,
+                        *state_machine_layer,
+                        dt,
+                        player,
+                        &mut scratch.blend_weights,
+                    );
                 }
 
                 if let Ok(rm_delta) = player.step_fixed_into(

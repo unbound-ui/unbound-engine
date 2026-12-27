@@ -7,6 +7,75 @@ mod state_machine_runtime;
 mod time_machine_snapshot;
 mod w5_state_machine_and_blend_tree;
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+struct ThreadCountingAllocator;
+
+thread_local! {
+    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static THREAD_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[global_allocator]
+static GLOBAL_ALLOC: ThreadCountingAllocator = ThreadCountingAllocator;
+
+unsafe impl GlobalAlloc for ThreadCountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOCATIONS.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOCATIONS.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = COUNTING_ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                let _ = THREAD_ALLOCATIONS.try_with(|count| {
+                    count.set(count.get().saturating_add(1));
+                });
+            }
+        });
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+struct CountingGuard;
+
+impl Drop for CountingGuard {
+    fn drop(&mut self) {
+        let _ = COUNTING_ENABLED.try_with(|enabled| enabled.set(false));
+    }
+}
+
+pub(crate) fn measure_thread_allocations<F: FnOnce()>(f: F) -> usize {
+    THREAD_ALLOCATIONS.with(|count| count.set(0));
+    COUNTING_ENABLED.with(|enabled| enabled.set(true));
+    let _guard = CountingGuard;
+    f();
+    COUNTING_ENABLED.with(|enabled| enabled.set(false));
+    THREAD_ALLOCATIONS.with(Cell::get)
+}
+
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::fs;

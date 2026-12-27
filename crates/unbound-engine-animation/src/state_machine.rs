@@ -1185,15 +1185,40 @@ impl AnimStateMachine {
         }
     }
 
-    #[must_use]
-    pub fn evaluate_clip_weights(&self) -> Vec<BlendSampleWeight> {
-        let state_weights = self.active_blend_weights();
-        if state_weights.is_empty() {
-            return Vec::new();
-        }
-        let mut raw = Vec::new();
-        for (state_id, state_w) in state_weights {
-            let Some(node) = self.states.get(&state_id) else {
+    pub fn evaluate_clip_weights_into(
+        &self,
+        space_scratch: &mut Vec<BlendSampleWeight>,
+        raw_scratch: &mut Vec<BlendSampleWeight>,
+        merged_scratch: &mut Vec<(usize, f64, f32)>,
+        out: &mut Vec<BlendSampleWeight>,
+    ) {
+        out.clear();
+        raw_scratch.clear();
+
+        let state_weights: [Option<(&AnimStateId, f32)>; 2] =
+            if let Some(cf) = &self.active_transition {
+                if cf.from == cf.to {
+                    [Some((&cf.to, 1.0)), None]
+                } else {
+                    let (sw, tw) = cf.weights();
+                    if sw <= 0.0 {
+                        [Some((&cf.to, 1.0)), None]
+                    } else if tw <= 0.0 {
+                        [Some((&cf.from, 1.0)), None]
+                    } else {
+                        [Some((&cf.from, sw)), Some((&cf.to, tw))]
+                    }
+                }
+            } else {
+                match &self.current_state {
+                    Some(id) => [Some((id, 1.0)), None],
+                    None => [None, None],
+                }
+            };
+
+        for entry in state_weights.into_iter().flatten() {
+            let (state_id, state_w) = entry;
+            let Some(node) = self.states.get(state_id) else {
                 continue;
             };
             if let Some((param_name, space)) = &node.blend_space {
@@ -1202,22 +1227,42 @@ impl AnimStateMachine {
                     .get(param_name)
                     .and_then(|v| v.as_float())
                     .map_or(0.0, sanitize_param_f32);
-                for entry in space.evaluate_weights(value) {
-                    raw.push(BlendSampleWeight {
-                        clip_index: entry.clip_index,
-                        weight: entry.weight * state_w,
-                        speed: entry.speed * node.speed,
+                space.evaluate_weights_into(value, space_scratch);
+                for sample in space_scratch.iter() {
+                    raw_scratch.push(BlendSampleWeight {
+                        clip_index: sample.clip_index,
+                        weight: sample.weight * state_w,
+                        speed: sample.speed * node.speed,
                     });
                 }
             } else {
-                raw.push(BlendSampleWeight {
+                raw_scratch.push(BlendSampleWeight {
                     clip_index: node.clip_index,
                     weight: state_w,
                     speed: node.speed,
                 });
             }
         }
-        BlendSpace1D::sanitize_and_normalize_weights(&raw)
+
+        if raw_scratch.is_empty() {
+            return;
+        }
+        BlendSpace1D::sanitize_and_normalize_weights_into(raw_scratch, merged_scratch, out);
+    }
+
+    #[must_use]
+    pub fn evaluate_clip_weights(&self) -> Vec<BlendSampleWeight> {
+        let mut space_scratch = Vec::new();
+        let mut raw_scratch = Vec::new();
+        let mut merged_scratch = Vec::new();
+        let mut out = Vec::new();
+        self.evaluate_clip_weights_into(
+            &mut space_scratch,
+            &mut raw_scratch,
+            &mut merged_scratch,
+            &mut out,
+        );
+        out
     }
 }
 
