@@ -404,8 +404,12 @@ fn mod_bundle_rejects_bad_manifest_reserved_path_and_non_empty_target() {
     // 4. Reserved namespace file in mod_dir -> EXIT_MOD_INVALID during mod-pack.
     let reserved_mod = temp.path().join("reserved_mod");
     create_valid_mod_fixture(&reserved_mod);
-    fs::create_dir_all(reserved_mod.join("engine")).expect("mkdir engine");
-    fs::write(reserved_mod.join("engine/override.ron"), b"(bad: true)").expect("write reserved");
+    fs::create_dir_all(reserved_mod.join("engine/internal")).expect("mkdir engine/internal");
+    fs::write(
+        reserved_mod.join("engine/internal/override.ron"),
+        b"(bad: true)",
+    )
+    .expect("write reserved");
     let reserved_mod_str = reserved_mod.to_string_lossy().into_owned();
     let reserved_out = temp.path().join("reserved.ubmb");
     let reserved_out_str = reserved_out.to_string_lossy().into_owned();
