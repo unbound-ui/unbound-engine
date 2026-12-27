@@ -7,6 +7,7 @@ mod e4_host_live_ctl_and_time_machine;
 mod e5_blackbox_host_wiring;
 mod i18n_runtime_bridge;
 mod mod_hot_reload_tx;
+mod mod_runtime_bridge;
 mod mod_stack_cross_subsystem;
 mod r4_integration;
 mod r5_integration;

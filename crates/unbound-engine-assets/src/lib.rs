@@ -12,6 +12,7 @@ pub mod mod_config_patch;
 pub mod mod_hot_reload_plan;
 pub mod mod_i18n_overlay;
 pub mod mod_manifest;
+pub mod mod_manifest_lockfile;
 pub mod mod_overlay_diff;
 pub mod mod_resolver;
 pub mod mod_stack;
@@ -107,6 +108,17 @@ pub use mod_manifest::{
     RESERVED_MOD_PREFIXES, ScriptBackendKind, ScriptEntrySpec, ScriptStage, blake3_hex,
     build_mod_integrity_manifest, is_reserved_mod_path, is_valid_hex_digest, is_valid_mod_id,
     resolve_mod_load_order, sha256_bytes, sha256_hex, validate_mod_manifest, verify_mod_directory,
+};
+pub use mod_manifest_lockfile::{
+    MAX_MOD_LOCKFILE_BYTES, MOD_LOCKFILE_DIFF_DIGEST_DOMAIN, MOD_LOCKFILE_MOD_DIGEST_DOMAIN,
+    MOD_LOCKFILE_VERIFICATION_DIGEST_DOMAIN, MOD_MANIFEST_LOCKFILE_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_SCHEMA_VERSION, ModLockedAssetEntry, ModLockedModEntry,
+    ModLockfileAssetChangeKind, ModLockfileAssetDiffEntry, ModLockfileDiagnostic,
+    ModLockfileDiffReport, ModLockfileError, ModLockfileModChangeKind, ModLockfileModDiffEntry,
+    ModLockfileModInput, ModLockfileObservedMod, ModLockfileVerificationReport,
+    ModLockfileVerificationStatus, ModLockfileVerifyOptions, ModLockfileViolationKind,
+    ModManifestLockfile, build_mod_lockfile, build_mod_lockfile_from_plan, diff_mod_lockfiles,
+    verify_mod_lockfile, verify_mod_lockfile_with_options,
 };
 pub use mod_overlay_diff::{
     AssetOverlayOwnership, AssetShadowConflict, AssetShadowKind, MOD_OVERLAY_AUDIT_DIGEST_DOMAIN,

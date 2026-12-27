@@ -88,6 +88,11 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModI18nPlaceholderMismatch { report, .. }
         | HubError::ModI18nMissing { report, .. }
         | HubError::ModI18nFailed { report, .. }
+        | HubError::I18nDeltaBaseDrift { report, .. }
+        | HubError::I18nDeltaConflict { report, .. }
+        | HubError::I18nDeltaRolledBack { report, .. }
+        | HubError::I18nDeltaRecoveryFailed { report, .. }
+        | HubError::I18nDeltaFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
