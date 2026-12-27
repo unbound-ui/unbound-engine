@@ -21,6 +21,7 @@ pub mod mod_quarantine_store;
 pub mod mod_sandbox_audit_store;
 pub mod mod_save_policy;
 pub mod narrative_checkpoint_store;
+pub mod narrative_media_bundle_store;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
@@ -279,6 +280,35 @@ pub use narrative_checkpoint_store::{
     to_canonical_narrative_checkpoint_json, to_canonical_narrative_checkpoint_json_into,
     to_canonical_narrative_checkpoint_ron, to_canonical_narrative_checkpoint_ron_into,
     validate_narrative_id,
+};
+pub use narrative_media_bundle_store::{
+    NARRATIVE_MEDIA_BUNDLE_ACTIVE_FILE_NAME, NARRATIVE_MEDIA_BUNDLE_BACKUP_SUFFIX,
+    NARRATIVE_MEDIA_BUNDLE_BPS_SCALE, NARRATIVE_MEDIA_BUNDLE_CATALOG_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_BUNDLE_DEFAULT_MAX_HISTORY, NARRATIVE_MEDIA_BUNDLE_DEFAULT_MAX_QUARANTINE,
+    NARRATIVE_MEDIA_BUNDLE_DIFF_DIGEST_DOMAIN, NARRATIVE_MEDIA_BUNDLE_FILE_EXTENSION,
+    NARRATIVE_MEDIA_BUNDLE_HISTORY_DIR_NAME, NARRATIVE_MEDIA_BUNDLE_MAX_ENTRIES,
+    NARRATIVE_MEDIA_BUNDLE_MAX_HISTORY_LIMIT, NARRATIVE_MEDIA_BUNDLE_MAX_ID_LEN,
+    NARRATIVE_MEDIA_BUNDLE_MAX_LOCALES, NARRATIVE_MEDIA_BUNDLE_MAX_MOUNT_ID_LEN,
+    NARRATIVE_MEDIA_BUNDLE_MAX_PAYLOAD_BYTES, NARRATIVE_MEDIA_BUNDLE_MAX_QUARANTINE_LIMIT,
+    NARRATIVE_MEDIA_BUNDLE_QUARANTINE_DIR_NAME, NARRATIVE_MEDIA_BUNDLE_QUARANTINE_SUFFIX,
+    NARRATIVE_MEDIA_BUNDLE_SNAPSHOT_DIGEST_DOMAIN, NARRATIVE_MEDIA_BUNDLE_SNAPSHOT_SCHEMA_VERSION,
+    NARRATIVE_MEDIA_BUNDLE_STORE_DIR_NAME, NARRATIVE_MEDIA_BUNDLE_TEMP_SUFFIX,
+    NarrativeMediaAuditStatus, NarrativeMediaBundleAuditDiff, NarrativeMediaBundleAuditSummary,
+    NarrativeMediaBundleDiff, NarrativeMediaBundleFaultInjection,
+    NarrativeMediaBundleQuarantineRecord, NarrativeMediaBundleRecoveryReport,
+    NarrativeMediaBundleRecoverySource, NarrativeMediaBundleRollbackReport,
+    NarrativeMediaBundleSafeLoadOutcome, NarrativeMediaBundleSaveReport,
+    NarrativeMediaBundleSnapshot, NarrativeMediaBundleSnapshotSummary, NarrativeMediaBundleStore,
+    NarrativeMediaBundleStoreConfig, NarrativeMediaBundleStoreError, NarrativeMediaDiffKind,
+    NarrativeMediaEntryDiff, NarrativeMediaEntrySummary, NarrativeMediaLayerTier,
+    NarrativeMediaLocaleCoverageDiff, NarrativeMediaLocaleMetrics, NarrativeMediaOrigin,
+    diff_narrative_media_bundle_snapshots, parse_narrative_media_bundle_snapshot_json_bytes,
+    parse_narrative_media_bundle_snapshot_json_str,
+    parse_narrative_media_bundle_snapshot_ron_bytes, parse_narrative_media_bundle_snapshot_ron_str,
+    to_canonical_narrative_media_bundle_snapshot_json,
+    to_canonical_narrative_media_bundle_snapshot_json_into,
+    to_canonical_narrative_media_bundle_snapshot_ron,
+    to_canonical_narrative_media_bundle_snapshot_ron_into, validate_narrative_media_virtual_path,
 };
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
