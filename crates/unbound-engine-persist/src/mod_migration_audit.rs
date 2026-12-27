@@ -238,49 +238,49 @@ pub fn diff_mod_load_order(
 
                 let (change_kind, diagnostic_code) =
                     match (version_diff, digest_diff, order_changed) {
-                    (true, true, _) => {
-                        version_changed_count += 1;
-                        manifest_digest_changed_count += 1;
-                        if order_changed {
-                            order_changed_count += 1;
+                        (true, true, _) => {
+                            version_changed_count += 1;
+                            manifest_digest_changed_count += 1;
+                            if order_changed {
+                                order_changed_count += 1;
+                            }
+                            (
+                                ModEntryChangeKind::VersionAndDigestChanged,
+                                Some(String::from(DIAG_MOD_VERSION_MISMATCH)),
+                            )
                         }
-                        (
-                            ModEntryChangeKind::VersionAndDigestChanged,
-                            Some(String::from(DIAG_MOD_VERSION_MISMATCH)),
-                        )
-                    }
-                    (true, false, _) => {
-                        version_changed_count += 1;
-                        if order_changed {
-                            order_changed_count += 1;
+                        (true, false, _) => {
+                            version_changed_count += 1;
+                            if order_changed {
+                                order_changed_count += 1;
+                            }
+                            (
+                                ModEntryChangeKind::VersionChanged,
+                                Some(String::from(DIAG_MOD_VERSION_MISMATCH)),
+                            )
                         }
-                        (
-                            ModEntryChangeKind::VersionChanged,
-                            Some(String::from(DIAG_MOD_VERSION_MISMATCH)),
-                        )
-                    }
-                    (false, true, _) => {
-                        manifest_digest_changed_count += 1;
-                        if order_changed {
-                            order_changed_count += 1;
+                        (false, true, _) => {
+                            manifest_digest_changed_count += 1;
+                            if order_changed {
+                                order_changed_count += 1;
+                            }
+                            (
+                                ModEntryChangeKind::ManifestDigestChanged,
+                                Some(String::from(DIAG_MOD_MANIFEST_DIGEST_MISMATCH)),
+                            )
                         }
-                        (
-                            ModEntryChangeKind::ManifestDigestChanged,
-                            Some(String::from(DIAG_MOD_MANIFEST_DIGEST_MISMATCH)),
-                        )
-                    }
-                    (false, false, true) => {
-                        order_changed_count += 1;
-                        (
-                            ModEntryChangeKind::OrderChanged,
-                            Some(String::from(DIAG_MOD_LOAD_ORDER_CHANGED)),
-                        )
-                    }
-                    (false, false, false) => {
-                        unchanged_count += 1;
-                        (ModEntryChangeKind::Unchanged, None)
-                    }
-                };
+                        (false, false, true) => {
+                            order_changed_count += 1;
+                            (
+                                ModEntryChangeKind::OrderChanged,
+                                Some(String::from(DIAG_MOD_LOAD_ORDER_CHANGED)),
+                            )
+                        }
+                        (false, false, false) => {
+                            unchanged_count += 1;
+                            (ModEntryChangeKind::Unchanged, None)
+                        }
+                    };
 
                 entries.push(ModEntryDiff {
                     mod_id: mod_id.to_owned(),
@@ -457,8 +457,7 @@ impl BatchModMigrationAuditReport {
     }
 
     pub fn from_ron_str(input: &str, context: &str) -> PersistResult<Self> {
-        let report: Self =
-            parse_ron_strict_with_depth(input, context, DEFAULT_MAX_NESTING_DEPTH)?;
+        let report: Self = parse_ron_strict_with_depth(input, context, DEFAULT_MAX_NESTING_DEPTH)?;
         if report.schema_version != MOD_MIGRATION_AUDIT_SCHEMA_VERSION {
             return Err(PersistError::MalformedPayload(format!(
                 "unsupported BatchModMigrationAuditReport schema_version {} (expected {MOD_MIGRATION_AUDIT_SCHEMA_VERSION})",
@@ -664,7 +663,9 @@ fn audit_single_slot_with_backup(
 
     let summary = match &last_backup_error {
         Some(bak_err) => {
-            format!("corrupted envelope: primary failed ({primary_error}); backup failed ({bak_err})")
+            format!(
+                "corrupted envelope: primary failed ({primary_error}); backup failed ({bak_err})"
+            )
         }
         None => format!("corrupted envelope: primary failed ({primary_error}); no healthy backup"),
     };
@@ -891,9 +892,8 @@ fn recommend_strategy_for_mismatches(mismatches: &[ModMismatchKind]) -> ModMigra
         }
     }
 
-    let category_count = usize::from(has_missing)
-        + usize::from(has_extra)
-        + usize::from(has_version_or_digest);
+    let category_count =
+        usize::from(has_missing) + usize::from(has_extra) + usize::from(has_version_or_digest);
 
     if category_count > 1 {
         ModMigrationStrategy::ManualModStackReconciliation
@@ -1195,8 +1195,7 @@ impl CloudModSyncAuditReport {
     }
 
     pub fn from_ron_str(input: &str, context: &str) -> PersistResult<Self> {
-        let report: Self =
-            parse_ron_strict_with_depth(input, context, DEFAULT_MAX_NESTING_DEPTH)?;
+        let report: Self = parse_ron_strict_with_depth(input, context, DEFAULT_MAX_NESTING_DEPTH)?;
         if report.schema_version != MOD_MIGRATION_AUDIT_SCHEMA_VERSION {
             return Err(PersistError::MalformedPayload(format!(
                 "unsupported CloudModSyncAuditReport schema_version {} (expected {MOD_MIGRATION_AUDIT_SCHEMA_VERSION})",
@@ -1272,8 +1271,7 @@ impl BatchCloudModSyncAuditReport {
     }
 
     pub fn from_ron_str(input: &str, context: &str) -> PersistResult<Self> {
-        let report: Self =
-            parse_ron_strict_with_depth(input, context, DEFAULT_MAX_NESTING_DEPTH)?;
+        let report: Self = parse_ron_strict_with_depth(input, context, DEFAULT_MAX_NESTING_DEPTH)?;
         if report.schema_version != MOD_MIGRATION_AUDIT_SCHEMA_VERSION {
             return Err(PersistError::MalformedPayload(format!(
                 "unsupported BatchCloudModSyncAuditReport schema_version {} (expected {MOD_MIGRATION_AUDIT_SCHEMA_VERSION})",
@@ -1436,10 +1434,11 @@ pub fn audit_cloud_sync_mod_compatibility(
                 CloudSyncDecision::AlreadySynced => {
                     if local_vs_remote_incompatible {
                         code_set.insert(String::from(DIAG_CLOUD_MOD_STACK_INCOMPATIBLE));
-                        let strategy = local_vs_remote_report.as_ref().map_or(
-                            ModMigrationStrategy::ManualModStackReconciliation,
-                            |rep| recommend_strategy_for_mismatches(&rep.mismatches),
-                        );
+                        let strategy = local_vs_remote_report
+                            .as_ref()
+                            .map_or(ModMigrationStrategy::ManualModStackReconciliation, |rep| {
+                                recommend_strategy_for_mismatches(&rep.mismatches)
+                            });
                         (
                             CloudModSyncVerdict::BlockedModStackDivergence,
                             false,
@@ -1452,10 +1451,11 @@ pub fn audit_cloud_sync_mod_compatibility(
                         && (local_vs_runtime_incompatible || remote_vs_runtime_incompatible)
                     {
                         code_set.insert(String::from(DIAG_CLOUD_RUNTIME_MOD_MISMATCH));
-                        let strategy = local_vs_runtime_report.as_ref().map_or(
-                            ModMigrationStrategy::ManualModStackReconciliation,
-                            |rep| recommend_strategy_for_mismatches(&rep.mismatches),
-                        );
+                        let strategy = local_vs_runtime_report
+                            .as_ref()
+                            .map_or(ModMigrationStrategy::ManualModStackReconciliation, |rep| {
+                                recommend_strategy_for_mismatches(&rep.mismatches)
+                            });
                         (
                             CloudModSyncVerdict::BlockedRuntimeModMismatch,
                             false,
@@ -1478,10 +1478,11 @@ pub fn audit_cloud_sync_mod_compatibility(
                 CloudSyncDecision::FastForwardRemote => {
                     if local_vs_remote_incompatible {
                         code_set.insert(String::from(DIAG_CLOUD_MOD_STACK_INCOMPATIBLE));
-                        let strategy = local_vs_remote_report.as_ref().map_or(
-                            ModMigrationStrategy::ManualModStackReconciliation,
-                            |rep| recommend_strategy_for_mismatches(&rep.mismatches),
-                        );
+                        let strategy = local_vs_remote_report
+                            .as_ref()
+                            .map_or(ModMigrationStrategy::ManualModStackReconciliation, |rep| {
+                                recommend_strategy_for_mismatches(&rep.mismatches)
+                            });
                         (
                             CloudModSyncVerdict::BlockedModStackDivergence,
                             false,
@@ -1493,10 +1494,11 @@ pub fn audit_cloud_sync_mod_compatibility(
                     } else if policy == ModMismatchPolicy::Strict && remote_vs_runtime_incompatible
                     {
                         code_set.insert(String::from(DIAG_CLOUD_RUNTIME_MOD_MISMATCH));
-                        let strategy = remote_vs_runtime_report.as_ref().map_or(
-                            ModMigrationStrategy::ManualModStackReconciliation,
-                            |rep| recommend_strategy_for_mismatches(&rep.mismatches),
-                        );
+                        let strategy = remote_vs_runtime_report
+                            .as_ref()
+                            .map_or(ModMigrationStrategy::ManualModStackReconciliation, |rep| {
+                                recommend_strategy_for_mismatches(&rep.mismatches)
+                            });
                         (
                             CloudModSyncVerdict::BlockedRuntimeModMismatch,
                             false,
@@ -1519,10 +1521,11 @@ pub fn audit_cloud_sync_mod_compatibility(
                 CloudSyncDecision::FastForwardLocal => {
                     if local_vs_remote_incompatible {
                         code_set.insert(String::from(DIAG_CLOUD_MOD_STACK_INCOMPATIBLE));
-                        let strategy = local_vs_remote_report.as_ref().map_or(
-                            ModMigrationStrategy::ManualModStackReconciliation,
-                            |rep| recommend_strategy_for_mismatches(&rep.mismatches),
-                        );
+                        let strategy = local_vs_remote_report
+                            .as_ref()
+                            .map_or(ModMigrationStrategy::ManualModStackReconciliation, |rep| {
+                                recommend_strategy_for_mismatches(&rep.mismatches)
+                            });
                         (
                             CloudModSyncVerdict::BlockedModStackDivergence,
                             false,
@@ -1533,10 +1536,11 @@ pub fn audit_cloud_sync_mod_compatibility(
                         )
                     } else if policy == ModMismatchPolicy::Strict && local_vs_runtime_incompatible {
                         code_set.insert(String::from(DIAG_CLOUD_RUNTIME_MOD_MISMATCH));
-                        let strategy = local_vs_runtime_report.as_ref().map_or(
-                            ModMigrationStrategy::ManualModStackReconciliation,
-                            |rep| recommend_strategy_for_mismatches(&rep.mismatches),
-                        );
+                        let strategy = local_vs_runtime_report
+                            .as_ref()
+                            .map_or(ModMigrationStrategy::ManualModStackReconciliation, |rep| {
+                                recommend_strategy_for_mismatches(&rep.mismatches)
+                            });
                         (
                             CloudModSyncVerdict::BlockedRuntimeModMismatch,
                             false,
@@ -1585,10 +1589,11 @@ pub fn audit_cloud_sync_mod_compatibility(
         (Some(_), None) => {
             if policy == ModMismatchPolicy::Strict && local_vs_runtime_incompatible {
                 code_set.insert(String::from(DIAG_CLOUD_RUNTIME_MOD_MISMATCH));
-                let strategy = local_vs_runtime_report.as_ref().map_or(
-                    ModMigrationStrategy::ManualModStackReconciliation,
-                    |rep| recommend_strategy_for_mismatches(&rep.mismatches),
-                );
+                let strategy = local_vs_runtime_report
+                    .as_ref()
+                    .map_or(ModMigrationStrategy::ManualModStackReconciliation, |rep| {
+                        recommend_strategy_for_mismatches(&rep.mismatches)
+                    });
                 (
                     CloudModSyncVerdict::BlockedRuntimeModMismatch,
                     false,
@@ -1609,10 +1614,11 @@ pub fn audit_cloud_sync_mod_compatibility(
         (None, Some(_)) => {
             if policy == ModMismatchPolicy::Strict && remote_vs_runtime_incompatible {
                 code_set.insert(String::from(DIAG_CLOUD_RUNTIME_MOD_MISMATCH));
-                let strategy = remote_vs_runtime_report.as_ref().map_or(
-                    ModMigrationStrategy::ManualModStackReconciliation,
-                    |rep| recommend_strategy_for_mismatches(&rep.mismatches),
-                );
+                let strategy = remote_vs_runtime_report
+                    .as_ref()
+                    .map_or(ModMigrationStrategy::ManualModStackReconciliation, |rep| {
+                        recommend_strategy_for_mismatches(&rep.mismatches)
+                    });
                 (
                     CloudModSyncVerdict::BlockedRuntimeModMismatch,
                     false,
@@ -1850,11 +1856,7 @@ fn load_local_cloud_snapshot_read_only(
         }
     }
 
-    if saw_any {
-        last_err.map(Err)
-    } else {
-        None
-    }
+    if saw_any { last_err.map(Err) } else { None }
 }
 
 fn build_corrupted_cloud_slot_report(
@@ -2298,17 +2300,21 @@ fn write_cloud_audit_json_body(report: &CloudModSyncAuditReport, out: &mut Strin
         report.conflict_attribution.local_metadata_error.as_deref(),
     );
     out.push_str(",\"local_vs_remote_incompatible\":");
-    out.push_str(if report.conflict_attribution.local_vs_remote_incompatible {
-        "true"
-    } else {
-        "false"
-    });
+    out.push_str(
+        if report.conflict_attribution.local_vs_remote_incompatible {
+            "true"
+        } else {
+            "false"
+        },
+    );
     out.push_str(",\"local_vs_runtime_incompatible\":");
-    out.push_str(if report.conflict_attribution.local_vs_runtime_incompatible {
-        "true"
-    } else {
-        "false"
-    });
+    out.push_str(
+        if report.conflict_attribution.local_vs_runtime_incompatible {
+            "true"
+        } else {
+            "false"
+        },
+    );
     out.push_str(",\"reason\":");
     write_json_str(out, &report.conflict_attribution.reason);
     out.push_str(",\"remote_metadata_error\":");
@@ -2317,11 +2323,13 @@ fn write_cloud_audit_json_body(report: &CloudModSyncAuditReport, out: &mut Strin
         report.conflict_attribution.remote_metadata_error.as_deref(),
     );
     out.push_str(",\"remote_vs_runtime_incompatible\":");
-    out.push_str(if report.conflict_attribution.remote_vs_runtime_incompatible {
-        "true"
-    } else {
-        "false"
-    });
+    out.push_str(
+        if report.conflict_attribution.remote_vs_runtime_incompatible {
+            "true"
+        } else {
+            "false"
+        },
+    );
     out.push_str("},\"diagnostic_codes\":");
     write_json_str_slice(out, &report.diagnostic_codes);
     out.push_str(",\"lineage_decision\":");
@@ -2444,10 +2452,7 @@ mod tests {
             by_id["delta.audio"].change_kind,
             ModEntryChangeKind::ManifestDigestChanged
         );
-        assert_eq!(
-            by_id["epsilon.fx"].change_kind,
-            ModEntryChangeKind::Added
-        );
+        assert_eq!(by_id["epsilon.fx"].change_kind, ModEntryChangeKind::Added);
         assert_eq!(
             by_id["gamma.ui"].change_kind,
             ModEntryChangeKind::OrderChanged
@@ -2523,8 +2528,14 @@ mod tests {
             panic!("cloud audit failed");
         };
 
-        assert_eq!(report.lineage_decision, Some(CloudSyncDecision::FastForwardRemote));
-        assert_eq!(report.verdict, CloudModSyncVerdict::BlockedModStackDivergence);
+        assert_eq!(
+            report.lineage_decision,
+            Some(CloudSyncDecision::FastForwardRemote)
+        );
+        assert_eq!(
+            report.verdict,
+            CloudModSyncVerdict::BlockedModStackDivergence
+        );
         assert!(!report.allow_silent_overwrite);
         assert!(report.is_blocked());
         assert!(report.conflict_attribution.local_vs_remote_incompatible);

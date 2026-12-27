@@ -72,7 +72,10 @@ fn empty_and_nonexistent_directory_produces_deterministic_empty_audit_report() {
     )
     .expect("empty dir should succeed");
 
-    assert_eq!(report_missing.schema_version, MOD_MIGRATION_AUDIT_SCHEMA_VERSION);
+    assert_eq!(
+        report_missing.schema_version,
+        MOD_MIGRATION_AUDIT_SCHEMA_VERSION
+    );
     assert_eq!(report_missing.total_slots, 0);
     assert!(report_missing.is_all_compatible());
     assert!(!report_missing.has_blocked_slots());
@@ -183,8 +186,8 @@ fn batch_audit_classifies_legacy_modern_and_all_five_mismatch_classes_read_only(
     .expect("save manifest");
 
     // 6. VfsSnapshotHashMismatch only
-    let fp_vfs = ModStackFingerprint::new(runtime_fp.active_mods.clone(), sample_hash(99))
-        .expect("fp_vfs");
+    let fp_vfs =
+        ModStackFingerprint::new(runtime_fp.active_mods.clone(), sample_hash(99)).expect("fp_vfs");
     mgr.save_slot_with_mod_fingerprint(
         "s06_vfs_only",
         &codec,
@@ -401,11 +404,9 @@ fn fault_injection_handles_backup_recovery_corrupted_envelope_and_corrupted_meta
     let dir = TempDir::new().expect("tempdir");
     let mut mgr = SaveSlotManager::new(dir.path()).expect("manager");
     let codec = SaveCodec::<AuditTestSave>::new(1, PayloadEncoding::Ron, ChecksumKind::Blake3);
-    let runtime_fp = ModStackFingerprint::new(
-        vec![mod_entry("alpha.core", "1.0.0", 1)],
-        sample_hash(10),
-    )
-    .expect("runtime fp");
+    let runtime_fp =
+        ModStackFingerprint::new(vec![mod_entry("alpha.core", "1.0.0", 1)], sample_hash(10))
+            .expect("runtime fp");
 
     // Slot 1: save twice so .bak exists, then corrupt primary -> should recover via backup as Warning
     mgr.save_slot_with_mod_fingerprint(
@@ -424,8 +425,11 @@ fn fault_injection_handles_backup_recovery_corrupted_envelope_and_corrupted_meta
         &runtime_fp,
     )
     .expect("save v2");
-    fs::write(mgr.primary_path("slot_bak_ok").expect("p"), b"BROKEN_PRIMARY")
-        .expect("corrupt primary");
+    fs::write(
+        mgr.primary_path("slot_bak_ok").expect("p"),
+        b"BROKEN_PRIMARY",
+    )
+    .expect("corrupt primary");
 
     // Slot 2: corrupt primary with no backup -> Blocked + DIAG_MOD_CORRUPTED_ENVELOPE
     mgr.save_slot_with_mod_fingerprint(
@@ -515,11 +519,9 @@ fn cloud_sync_batch_audit_blocks_silent_overwrite_and_attributes_conflicts() {
         SaveSlotManager::with_device_id(dir_remote.path(), "pc_remote").expect("remote");
     let codec = SaveCodec::<AuditTestSave>::new(1, PayloadEncoding::Ron, ChecksumKind::Blake3);
 
-    let fp_v1 = ModStackFingerprint::new(
-        vec![mod_entry("alpha.core", "1.0.0", 1)],
-        sample_hash(10),
-    )
-    .expect("fp_v1");
+    let fp_v1 =
+        ModStackFingerprint::new(vec![mod_entry("alpha.core", "1.0.0", 1)], sample_hash(10))
+            .expect("fp_v1");
     let fp_v2 = ModStackFingerprint::new(
         vec![
             mod_entry("alpha.core", "1.0.0", 1),
@@ -559,7 +561,9 @@ fn cloud_sync_batch_audit_blocks_silent_overwrite_and_attributes_conflicts() {
     let base_bytes =
         fs::read(local_mgr.primary_path("slot_b_ff_mod_diverge").expect("p")).expect("read base");
     fs::write(
-        remote_mgr.primary_path("slot_b_ff_mod_diverge").expect("rp"),
+        remote_mgr
+            .primary_path("slot_b_ff_mod_diverge")
+            .expect("rp"),
         &base_bytes,
     )
     .expect("copy base to remote");
@@ -572,8 +576,12 @@ fn cloud_sync_batch_audit_blocks_silent_overwrite_and_attributes_conflicts() {
             &fp_v2,
         )
         .expect("advance remote with fp_v2");
-    let remote_ff_bytes =
-        fs::read(remote_mgr.primary_path("slot_b_ff_mod_diverge").expect("rp")).expect("read rff");
+    let remote_ff_bytes = fs::read(
+        remote_mgr
+            .primary_path("slot_b_ff_mod_diverge")
+            .expect("rp"),
+    )
+    .expect("read rff");
     adapter
         .seed_remote_envelope("slot_b_ff_mod_diverge", remote_ff_bytes)
         .expect("seed ff diverged");
@@ -643,7 +651,12 @@ fn cloud_sync_batch_audit_blocks_silent_overwrite_and_attributes_conflicts() {
     adapter
         .seed_remote_envelope(
             "slot_e_remote_mismatch",
-            fs::read(remote_mgr.primary_path("slot_e_remote_mismatch").expect("rp")).expect("read"),
+            fs::read(
+                remote_mgr
+                    .primary_path("slot_e_remote_mismatch")
+                    .expect("rp"),
+            )
+            .expect("read"),
         )
         .expect("seed remote only");
 
@@ -678,8 +691,14 @@ fn cloud_sync_batch_audit_blocks_silent_overwrite_and_attributes_conflicts() {
     );
 
     let ff_rep = &batch.slots["slot_b_ff_mod_diverge"];
-    assert_eq!(ff_rep.lineage_decision, Some(CloudSyncDecision::FastForwardRemote));
-    assert_eq!(ff_rep.verdict, CloudModSyncVerdict::BlockedModStackDivergence);
+    assert_eq!(
+        ff_rep.lineage_decision,
+        Some(CloudSyncDecision::FastForwardRemote)
+    );
+    assert_eq!(
+        ff_rep.verdict,
+        CloudModSyncVerdict::BlockedModStackDivergence
+    );
     assert!(!ff_rep.allow_silent_overwrite);
     assert!(
         ff_rep
@@ -762,11 +781,9 @@ fn cross_directory_insertion_order_and_export_are_bit_for_bit_deterministic() {
         sample_hash(50),
     )
     .expect("target fp");
-    let fp_old = ModStackFingerprint::new(
-        vec![mod_entry("alpha.core", "1.0.0", 1)],
-        sample_hash(49),
-    )
-    .expect("old fp");
+    let fp_old =
+        ModStackFingerprint::new(vec![mod_entry("alpha.core", "1.0.0", 1)], sample_hash(49))
+            .expect("old fp");
 
     // Populate dir_a in reverse lexicographical order with identical logical versions.
     let mut mgr_a = SaveSlotManager::with_device_id(dir_a.path(), "dev_fixed").expect("mgr_a");
@@ -859,7 +876,10 @@ fn cross_directory_insertion_order_and_export_are_bit_for_bit_deterministic() {
     let order_diff = diff_mod_load_order(&order_a, &order_b, None, None).expect("order diff");
     assert!(order_diff.load_order_changed);
     assert_eq!(order_diff.order_changed_count, 2);
-    assert_eq!(order_diff.entries[0].change_kind, ModEntryChangeKind::OrderChanged);
+    assert_eq!(
+        order_diff.entries[0].change_kind,
+        ModEntryChangeKind::OrderChanged
+    );
     assert_eq!(
         order_diff.entries[0].diagnostic_code.as_deref(),
         Some(DIAG_MOD_LOAD_ORDER_CHANGED)
