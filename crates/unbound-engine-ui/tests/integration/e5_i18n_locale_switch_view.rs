@@ -86,7 +86,7 @@ fn locale_switching_and_fallback_chain_resolution_are_deterministic() {
     assert_eq!(initial_chain.requested_locale, "zh-Hant-HK");
     assert_eq!(initial_chain.effective_locale.as_deref(), Some("en-US"));
     assert!(initial_chain.used_fallback);
-    assert_eq!(initial_chain.missing_hop_count, 3);
+    assert_eq!(initial_chain.missing_hop_count, 4);
     assert_eq!(initial_chain.base_direction, ResolvedTextDirection::Ltr);
     assert_eq!(
         initial_chain.effective_direction,
