@@ -2433,7 +2433,7 @@ fn write_semver(out: &mut Vec<u8>, version: &ModSemVer) {
     out.extend_from_slice(&version.major.to_le_bytes());
     out.extend_from_slice(&version.minor.to_le_bytes());
     out.extend_from_slice(&version.patch.to_le_bytes());
-    write_opt_str(out, version.pre_release.as_deref());
+    write_opt_str(out, version.pre.as_deref());
 }
 
 fn encode_lower_hex(bytes: &[u8; 32]) -> String {
