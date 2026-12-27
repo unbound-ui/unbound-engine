@@ -4,6 +4,7 @@ pub mod dialogue;
 pub mod floating_text;
 pub mod hud;
 pub mod i18n;
+pub mod i18n_export;
 pub mod input;
 pub mod localization;
 pub mod minimap;
@@ -51,6 +52,14 @@ pub use i18n::{
     LocalePreference, default_preferences_path, load_default_locale_preference,
     load_locale_preference_from_path, save_default_locale_preference,
     save_locale_preference_to_path,
+};
+pub use i18n_export::{
+    I18N_AUDIT_JSON_SCHEMA_VERSION, I18N_FALLBACK_ONLY_CODE, I18nAuditReport, I18nDiffStatus,
+    I18nFallbackOnlyEntry, I18nLocaleCoverage, I18nMissingKeyEntry, I18nOrphanKeyEntry,
+    I18nPlaceholderMismatchEntry, I18nRawKeyLeakEntry, audit_i18n, audit_i18n_with_required_keys,
+    export_i18n_audit_json, export_i18n_audit_json_into, export_i18n_diff_csv,
+    export_i18n_diff_csv_into, export_i18n_template_csv, export_i18n_template_csv_into,
+    format_i18n_audit_json, format_i18n_audit_json_into,
 };
 pub use input::InputMapper;
 pub use localization::{
