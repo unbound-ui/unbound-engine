@@ -12,6 +12,7 @@ pub mod mod_conflict_panel;
 pub mod mod_delta_bundle_panel;
 pub mod mod_hot_reload_panel;
 pub mod mod_lockfile_panel;
+pub mod mod_sandbox_attestation_panel;
 pub mod mod_sandbox_quota_panel;
 pub mod mod_save_quarantine_panel;
 pub mod mod_stack_panel;
@@ -184,6 +185,20 @@ pub use mod_lockfile_panel::{
     ModLockfileModEntry, ModLockfilePanel, ModLockfilePanelInput, ModLockfilePanelSnapshot,
     ModLockfileSeverity, ModLockfileSortOrder, ModLockfileSummary, classify_drift_kind_severity,
     classify_lockfile_violation_severity,
+};
+pub use mod_sandbox_attestation_panel::{
+    MOD_SANDBOX_ATTESTATION_DIFF_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_PANEL_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_PANEL_SCHEMA_VERSION, ModSandboxAttestationDiagnosticCategory,
+    ModSandboxAttestationDiagnosticEntry, ModSandboxAttestationEpochStatus,
+    ModSandboxAttestationFilter, ModSandboxAttestationIntegrityView, ModSandboxAttestationPanel,
+    ModSandboxAttestationPanelDiff, ModSandboxAttestationPanelInput,
+    ModSandboxAttestationPanelSeverity, ModSandboxAttestationPanelSnapshot,
+    ModSandboxAttestationPanelVerdict, ModSandboxAttestationRevocationHit,
+    ModSandboxAttestationRevocationScope, ModSandboxAttestationRevocationView,
+    ModSandboxAttestationSortOrder, ModSandboxAttestationSummary,
+    ModSandboxAttestationUtilizationOverview, ModSandboxAttestationViolationEntry,
+    classify_attestation_diagnostic_category, classify_attestation_diagnostic_severity,
+    classify_attestation_violation_severity, diff_mod_sandbox_attestation_panels,
 };
 pub use mod_sandbox_quota_panel::{
     MOD_SANDBOX_QUOTA_PANEL_DIGEST_DOMAIN, MOD_SANDBOX_QUOTA_PANEL_SCHEMA_VERSION,
