@@ -6,6 +6,7 @@ mod e5_i18n_asset_variant;
 mod e5_i18n_font_fallback;
 mod e5_mod_bundle_integrity;
 mod e5_mod_config_patch_and_fingerprint;
+mod e5_mod_delta_bundle;
 mod e5_mod_hot_reload_plan;
 mod e5_mod_i18n_overlay;
 mod e5_mod_manifest_and_stack;
