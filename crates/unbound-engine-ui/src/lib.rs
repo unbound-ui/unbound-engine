@@ -5,6 +5,7 @@ pub mod floating_text;
 pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
+pub mod i18n_import;
 pub mod input;
 pub mod localization;
 pub mod minimap;
@@ -60,6 +61,15 @@ pub use i18n_export::{
     export_i18n_audit_json, export_i18n_audit_json_into, export_i18n_diff_csv,
     export_i18n_diff_csv_into, export_i18n_template_csv, export_i18n_template_csv_into,
     format_i18n_audit_json, format_i18n_audit_json_into,
+};
+pub use i18n_import::{
+    DEFAULT_MAX_CSV_FIELD_BYTES, I18N_IMPORT_REPORT_SCHEMA_VERSION, I18nCsvFormat,
+    I18nCsvParseError, I18nImportAction, I18nImportDiagnostic, I18nImportDiagnosticKind,
+    I18nImportEntryOutcome, I18nImportError, I18nImportOptions, I18nImportPolicy, I18nImportReport,
+    I18nImportScratch, format_i18n_import_report_json, format_i18n_import_report_json_into,
+    hot_reload_i18n_csv_batch, hot_reload_i18n_csv_batch_with_scratch, import_i18n_csv,
+    import_i18n_csv_with_scratch, parse_rfc4180_csv_into, preview_i18n_csv_import,
+    preview_i18n_csv_import_with_scratch,
 };
 pub use input::InputMapper;
 pub use localization::{

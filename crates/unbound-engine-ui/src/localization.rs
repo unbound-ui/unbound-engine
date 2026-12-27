@@ -1385,6 +1385,10 @@ impl LocalizationTable {
         &self.entries
     }
 
+    pub(crate) fn entries_map_mut(&mut self) -> &mut BTreeMap<Locale, BTreeMap<String, LocEntry>> {
+        &mut self.entries
+    }
+
     pub(crate) fn resolve_entry(
         &self,
         requested: Locale,
