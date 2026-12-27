@@ -5,6 +5,7 @@ mod diff_and_batch_audit;
 mod e3_scene_scope;
 mod i18n_ron_bundle;
 mod mod_migration_audit;
+mod mod_save_policy;
 mod mod_stack_fingerprint;
 mod perf_07_zero_alloc_determinism;
 mod perf_zero_alloc_and_fault_injection;

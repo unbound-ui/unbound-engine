@@ -12,6 +12,7 @@ pub mod id;
 pub mod index;
 pub mod mod_fingerprint;
 pub mod mod_migration_audit;
+pub mod mod_save_policy;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
@@ -113,6 +114,17 @@ pub use mod_migration_audit::{
     audit_envelopes_mod_compatibility, audit_slot_directory_mod_compatibility,
     audit_slot_manager_cloud_mod_compatibility, diff_mod_load_order, diff_mod_stacks,
     map_mod_mismatch_diagnostic_code,
+};
+pub use mod_save_policy::{
+    BatchModSavePolicyReport, MOD_SAVE_POLICY_SCHEMA_VERSION, ModHazardKind, ModQuarantineManifest,
+    ModSaveOpenDecision, ModSavePolicyConfig, ModSavePolicyMode, ModSlotHazard, ModVersionRelation,
+    POLICY_DIAG_CORRUPTED_SLOT, POLICY_DIAG_EXTRA_MOD, POLICY_DIAG_MANIFEST_HASH_DRIFT,
+    POLICY_DIAG_PROTECTED_MOD_MISSING, POLICY_DIAG_QUARANTINE_READ_ONLY,
+    POLICY_DIAG_SOFT_DEGRADE_LIMIT_EXCEEDED, POLICY_DIAG_SOFT_DEGRADE_MISSING,
+    POLICY_DIAG_STRICT_BLOCKED, POLICY_DIAG_VERSION_DOWNGRADE, POLICY_DIAG_VERSION_UPGRADE,
+    POLICY_DIAG_VFS_HASH_DRIFT, QuarantineManifestEntry, SlotModPolicyEvaluation,
+    compare_mod_versions, evaluate_audit_report_mod_policy, evaluate_envelopes_mod_policy,
+    evaluate_slot_directory_mod_policy, evaluate_slot_mod_policy, evaluate_slots_mod_policy,
 };
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
