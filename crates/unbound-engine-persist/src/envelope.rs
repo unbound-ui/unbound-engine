@@ -91,6 +91,17 @@ impl ChecksumKind {
         self.compute_stack(data).as_slice().to_vec()
     }
 
+    pub fn compute_into(self, data: &[u8], out: &mut Vec<u8>) {
+        let digest = self.compute_stack(data);
+        out.clear();
+        out.extend_from_slice(digest.as_slice());
+    }
+
+    pub fn compute_hex_into(self, data: &[u8], out: &mut String) {
+        let digest = self.compute_stack(data);
+        encode_hex_into(digest.as_slice(), out);
+    }
+
     fn compute_stack(self, data: &[u8]) -> StackChecksum {
         match self {
             Self::Crc32 => StackChecksum::Crc32(crc32fast::hash(data).to_le_bytes()),
@@ -159,9 +170,98 @@ pub fn compute_content_digest(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvelopeFrameRef<'a> {
+    pub envelope_version: u16,
+    pub encoding: PayloadEncoding,
+    pub compression: CompressionKind,
+    pub checksum_kind: ChecksumKind,
+    pub schema_version: u32,
+    pub payload_len: u64,
+    pub preview_bytes: &'a [u8],
+    pub payload_bytes: &'a [u8],
+    pub checksum_bytes: &'a [u8],
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct EnvelopeScratch {
+    buffer: Vec<u8>,
+}
+
+impl EnvelopeScratch {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            buffer: Vec::with_capacity(capacity),
+        }
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buffer
+    }
+
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.buffer.capacity()
+    }
+
+    pub fn clear(&mut self) {
+        self.buffer.clear();
+    }
+
+    pub fn encode_envelope(
+        &mut self,
+        schema_version: u32,
+        encoding: PayloadEncoding,
+        checksum_kind: ChecksumKind,
+        preview: &SlotPreview,
+        payload_bytes: &[u8],
+    ) -> PersistResult<&[u8]> {
+        encode_envelope_into(
+            schema_version,
+            encoding,
+            checksum_kind,
+            preview,
+            payload_bytes,
+            &mut self.buffer,
+        )?;
+        Ok(&self.buffer)
+    }
+
+    pub fn encode_envelope_with_payload<T: Serialize>(
+        &mut self,
+        schema_version: u32,
+        encoding: PayloadEncoding,
+        checksum_kind: ChecksumKind,
+        preview: &SlotPreview,
+        value: &T,
+    ) -> PersistResult<&[u8]> {
+        encode_envelope_with_payload_into(
+            schema_version,
+            encoding,
+            checksum_kind,
+            preview,
+            value,
+            &mut self.buffer,
+        )?;
+        Ok(&self.buffer)
+    }
+}
+
 #[must_use]
 pub fn compute_content_digest_hex(bytes: &[u8]) -> String {
     encode_hex(&compute_content_digest(bytes))
+}
+
+pub fn compute_content_digest_hex_into(bytes: &[u8], out: &mut String) {
+    let digest = compute_content_digest(bytes);
+    encode_hex_into(&digest, out);
 }
 
 pub fn verify_content_digest(bytes: &[u8], expected_digest: &[u8; 32]) -> PersistResult<()> {
@@ -412,41 +512,10 @@ pub fn decode_envelope_borrowed(
     Ok((header, payload_slice))
 }
 
-pub fn peek_header(bytes: &[u8]) -> PersistResult<EnvelopeHeader> {
-    peek_header_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
-}
-
-pub fn peek_header_with_limit(
+pub fn decode_envelope_frame_borrowed(
     bytes: &[u8],
     max_payload_bytes: usize,
-) -> PersistResult<EnvelopeHeader> {
-    let (header, _, _) = verify_and_split_envelope(bytes, max_payload_bytes)?;
-    Ok(header)
-}
-
-pub fn verify_envelope_integrity(bytes: &[u8]) -> PersistResult<EnvelopeIntegrityReport> {
-    verify_envelope_integrity_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
-}
-
-pub fn verify_envelope_integrity_with_limit(
-    bytes: &[u8],
-    max_payload_bytes: usize,
-) -> PersistResult<EnvelopeIntegrityReport> {
-    let (header, payload_slice, stored_digest) =
-        verify_and_split_envelope(bytes, max_payload_bytes)?;
-    validate_payload_structure(payload_slice, header.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
-    Ok(EnvelopeIntegrityReport {
-        header,
-        checksum_hex: encode_hex(stored_digest),
-        content_digest: compute_content_digest(bytes),
-        total_bytes: bytes.len(),
-    })
-}
-
-fn verify_and_split_envelope(
-    bytes: &[u8],
-    max_payload_bytes: usize,
-) -> PersistResult<(EnvelopeHeader, &[u8], &[u8])> {
+) -> PersistResult<EnvelopeFrameRef<'_>> {
     if bytes.len() < ENVELOPE_FIXED_HEADER_LEN {
         return Err(PersistError::TruncatedEnvelope {
             expected: ENVELOPE_FIXED_HEADER_LEN,
@@ -533,25 +602,97 @@ fn verify_and_split_envelope(
     }
 
     let signed_region = &bytes[..payload_end];
-    let stored_digest = &bytes[payload_end..];
-    checksum_kind.verify(signed_region, stored_digest)?;
+    let checksum_bytes = &bytes[payload_end..];
+    checksum_kind.verify(signed_region, checksum_bytes)?;
 
     let preview_bytes = &bytes[ENVELOPE_FIXED_HEADER_LEN..preview_end];
     validate_msgpack_structure(preview_bytes, DEFAULT_MAX_NESTING_DEPTH)?;
-    let preview: SlotPreview = rmp_serde::from_slice(preview_bytes)
-        .map_err(|err| PersistError::PreviewDecodeFailed(err.to_string()))?;
 
-    let header = EnvelopeHeader {
+    let payload_bytes = &bytes[preview_end..payload_end];
+    Ok(EnvelopeFrameRef {
         envelope_version,
         encoding,
         compression,
         checksum_kind,
         schema_version,
         payload_len: payload_len_u64,
+        preview_bytes,
+        payload_bytes,
+        checksum_bytes,
+    })
+}
+
+pub fn verify_envelope_frame_integrity_with_limit(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<(EnvelopeFrameRef<'_>, [u8; 32])> {
+    let frame = decode_envelope_frame_borrowed(bytes, max_payload_bytes)?;
+    validate_payload_structure(
+        frame.payload_bytes,
+        frame.encoding,
+        DEFAULT_MAX_NESTING_DEPTH,
+    )?;
+    Ok((frame, compute_content_digest(bytes)))
+}
+
+pub fn peek_header(bytes: &[u8]) -> PersistResult<EnvelopeHeader> {
+    peek_header_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
+}
+
+pub fn peek_header_with_limit(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<EnvelopeHeader> {
+    let (header, _, _) = verify_and_split_envelope(bytes, max_payload_bytes)?;
+    Ok(header)
+}
+
+pub fn verify_envelope_integrity(bytes: &[u8]) -> PersistResult<EnvelopeIntegrityReport> {
+    verify_envelope_integrity_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
+}
+
+pub fn verify_envelope_integrity_with_limit(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<EnvelopeIntegrityReport> {
+    let (header, payload_slice, stored_digest) =
+        verify_and_split_envelope(bytes, max_payload_bytes)?;
+    validate_payload_structure(payload_slice, header.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
+    Ok(EnvelopeIntegrityReport {
+        header,
+        checksum_hex: encode_hex(stored_digest),
+        content_digest: compute_content_digest(bytes),
+        total_bytes: bytes.len(),
+    })
+}
+
+pub(crate) fn verify_envelope_integrity_without_hex(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<(EnvelopeHeader, [u8; 32], usize)> {
+    let (header, payload_slice, _) = verify_and_split_envelope(bytes, max_payload_bytes)?;
+    validate_payload_structure(payload_slice, header.encoding, DEFAULT_MAX_NESTING_DEPTH)?;
+    Ok((header, compute_content_digest(bytes), bytes.len()))
+}
+
+fn verify_and_split_envelope(
+    bytes: &[u8],
+    max_payload_bytes: usize,
+) -> PersistResult<(EnvelopeHeader, &[u8], &[u8])> {
+    let frame = decode_envelope_frame_borrowed(bytes, max_payload_bytes)?;
+    let preview: SlotPreview = rmp_serde::from_slice(frame.preview_bytes)
+        .map_err(|err| PersistError::PreviewDecodeFailed(err.to_string()))?;
+
+    let header = EnvelopeHeader {
+        envelope_version: frame.envelope_version,
+        encoding: frame.encoding,
+        compression: frame.compression,
+        checksum_kind: frame.checksum_kind,
+        schema_version: frame.schema_version,
+        payload_len: frame.payload_len,
         preview,
     };
-    let payload_slice = &bytes[preview_end..payload_end];
-    Ok((header, payload_slice, stored_digest))
+    Ok((header, frame.payload_bytes, frame.checksum_bytes))
 }
 
 fn validate_ron_structure(bytes: &[u8], max_depth: usize) -> PersistResult<()> {
@@ -683,9 +824,45 @@ impl MpContainer {
     }
 }
 
+const INLINE_OFFSET_STACK_CAP: usize = 32;
+
+struct InlineOffsetStack {
+    inline: [usize; INLINE_OFFSET_STACK_CAP],
+    inline_len: usize,
+    overflow: Vec<usize>,
+}
+
+impl InlineOffsetStack {
+    const fn new() -> Self {
+        Self {
+            inline: [0; INLINE_OFFSET_STACK_CAP],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, offset: usize) {
+        if self.inline_len < INLINE_OFFSET_STACK_CAP {
+            self.inline[self.inline_len] = offset;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(offset);
+        }
+    }
+
+    fn for_each<F: FnMut(usize)>(&self, mut f: F) {
+        for &offset in &self.inline[..self.inline_len] {
+            f(offset);
+        }
+        for &offset in &self.overflow {
+            f(offset);
+        }
+    }
+}
+
 fn sanitize_msgpack_payload(bytes: &mut [u8], context: &str) -> PersistResult<()> {
-    let mut neg_zero_f32_offsets = Vec::new();
-    let mut neg_zero_f64_offsets = Vec::new();
+    let mut neg_zero_f32_offsets = InlineOffsetStack::new();
+    let mut neg_zero_f64_offsets = InlineOffsetStack::new();
     inspect_msgpack_structure(
         bytes,
         usize::MAX,
@@ -693,12 +870,12 @@ fn sanitize_msgpack_payload(bytes: &mut [u8], context: &str) -> PersistResult<()
         Some(&mut neg_zero_f32_offsets),
         Some(&mut neg_zero_f64_offsets),
     )?;
-    for offset in neg_zero_f32_offsets {
+    neg_zero_f32_offsets.for_each(|offset| {
         bytes[offset..offset + 4].copy_from_slice(&0.0_f32.to_be_bytes());
-    }
-    for offset in neg_zero_f64_offsets {
+    });
+    neg_zero_f64_offsets.for_each(|offset| {
         bytes[offset..offset + 8].copy_from_slice(&0.0_f64.to_be_bytes());
-    }
+    });
     Ok(())
 }
 
@@ -710,8 +887,8 @@ fn inspect_msgpack_structure(
     bytes: &[u8],
     max_depth: usize,
     context: &str,
-    mut neg_zero_f32_offsets: Option<&mut Vec<usize>>,
-    mut neg_zero_f64_offsets: Option<&mut Vec<usize>>,
+    mut neg_zero_f32_offsets: Option<&mut InlineOffsetStack>,
+    mut neg_zero_f64_offsets: Option<&mut InlineOffsetStack>,
 ) -> PersistResult<()> {
     if bytes.is_empty() {
         return Err(PersistError::MalformedPayload(String::from(
@@ -1049,13 +1226,32 @@ fn skip_mp_bytes(bytes: &[u8], pos: &mut usize, count: usize) -> PersistResult<(
     Ok(())
 }
 
-pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex_into(bytes: &[u8], out: &mut String) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    out.clear();
+    let needed = bytes.len().saturating_mul(2);
+    if out.capacity() < needed {
+        out.reserve(needed);
+    }
     for &byte in bytes {
         out.push(char::from(HEX[usize::from(byte >> 4)]));
         out.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
+}
+
+pub(crate) fn digest_to_hex_stack(digest: &[u8; 32]) -> [u8; 64] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0_u8; 64];
+    for (idx, &byte) in digest.iter().enumerate() {
+        out[idx * 2] = HEX[usize::from(byte >> 4)];
+        out[idx * 2 + 1] = HEX[usize::from(byte & 0x0f)];
+    }
+    out
+}
+
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    encode_hex_into(bytes, &mut out);
     out
 }
 

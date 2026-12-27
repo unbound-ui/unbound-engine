@@ -54,13 +54,15 @@ pub use diff::{
 };
 pub use envelope::{
     ChecksumKind, CompressionKind, DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES,
-    ENVELOPE_FIXED_HEADER_LEN, ENVELOPE_MAGIC, ENVELOPE_VERSION, EnvelopeHeader,
-    EnvelopeIntegrityReport, PayloadEncoding, SlotPreview, compute_content_digest,
-    compute_content_digest_hex, decode_envelope, decode_envelope_borrowed,
-    decode_envelope_with_limit, decode_payload, decode_payload_with_depth, encode_envelope,
-    encode_envelope_into, encode_envelope_with_payload_into, encode_payload, encode_payload_into,
-    peek_header, peek_header_with_limit, validate_payload_structure, verify_content_digest,
-    verify_envelope_integrity, verify_envelope_integrity_with_limit,
+    ENVELOPE_FIXED_HEADER_LEN, ENVELOPE_MAGIC, ENVELOPE_VERSION, EnvelopeFrameRef, EnvelopeHeader,
+    EnvelopeIntegrityReport, EnvelopeScratch, PayloadEncoding, SlotPreview, compute_content_digest,
+    compute_content_digest_hex, compute_content_digest_hex_into, decode_envelope,
+    decode_envelope_borrowed, decode_envelope_frame_borrowed, decode_envelope_with_limit,
+    decode_payload, decode_payload_with_depth, encode_envelope, encode_envelope_into,
+    encode_envelope_with_payload_into, encode_payload, encode_payload_into, peek_header,
+    peek_header_with_limit, validate_payload_structure, verify_content_digest,
+    verify_envelope_frame_integrity_with_limit, verify_envelope_integrity,
+    verify_envelope_integrity_with_limit,
 };
 pub use error::{PersistError, PersistResult};
 pub use hot_reload::{

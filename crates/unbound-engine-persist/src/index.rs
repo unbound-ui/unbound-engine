@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::canonical_ron::{parse_ron_strict_bytes, to_canonical_ron, to_canonical_ron_string};
 use crate::cloud_sync::{SaveLineage, has_pending_conflicts};
 use crate::envelope::{
-    EnvelopeIntegrityReport, SlotPreview, compute_content_digest_hex, verify_envelope_integrity,
+    EnvelopeIntegrityReport, SlotPreview, compute_content_digest, compute_content_digest_hex,
+    digest_to_hex_stack, encode_hex, verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
 use crate::slot_manager::{
@@ -150,11 +151,19 @@ impl SaveIndexDocument {
                 });
             }
         }
-        let computed = self.compute_body_digest_hex()?;
-        if computed != self.index_digest_hex {
+        let payload = SaveIndexDigestPayload {
+            schema_version: self.schema_version,
+            next_logical_version: self.next_logical_version,
+            device_id: &self.device_id,
+            slots: &self.slots,
+        };
+        let canonical = to_canonical_ron_string(&payload)?;
+        let computed_digest = compute_content_digest(canonical.as_bytes());
+        let computed_hex_bytes = digest_to_hex_stack(&computed_digest);
+        if self.index_digest_hex.as_bytes() != computed_hex_bytes.as_slice() {
             return Err(PersistError::IndexDigestMismatch {
                 expected: self.index_digest_hex.clone(),
-                actual: computed,
+                actual: encode_hex(&computed_digest),
             });
         }
         Ok(())
