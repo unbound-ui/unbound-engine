@@ -2636,7 +2636,7 @@ mod tests {
 
     fn make_active_mod(id: &str, priority: i32) -> ActiveModRecord {
         ActiveModRecord {
-            id: ModId::new(id).expect("valid mod id"),
+            id: ModId::parse(id).expect("valid mod id"),
             version: ModSemVer::new(1, 0, 0),
             priority,
             mount_id: format!("mod:{id}"),
@@ -2646,7 +2646,7 @@ mod tests {
     }
 
     fn make_overlay(id: &str, priority: i32, entries: &[(&str, &str, &str)]) -> ModI18nOverlay {
-        let mut overlay = ModI18nOverlay::new(ModId::new(id).expect("valid mod id"), priority);
+        let mut overlay = ModI18nOverlay::new(ModId::parse(id).expect("valid mod id"), priority);
         for &(locale, key, val) in entries {
             overlay.insert_entry(locale, key, val);
         }

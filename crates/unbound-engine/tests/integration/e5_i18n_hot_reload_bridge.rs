@@ -30,7 +30,7 @@ fn build_base_catalog() -> BaseI18nCatalog {
 
 fn active_mod(id: &str, priority: i32, capabilities: Vec<ModCapability>) -> ActiveModRecord {
     ActiveModRecord {
-        id: ModId::new(id).expect("valid mod id"),
+        id: ModId::parse(id).expect("valid mod id"),
         version: ModSemVer::new(1, 0, 0),
         priority,
         mount_id: format!("mod:{id}"),
@@ -40,7 +40,7 @@ fn active_mod(id: &str, priority: i32, capabilities: Vec<ModCapability>) -> Acti
 }
 
 fn mod_overlay(id: &str, priority: i32, entries: &[(&str, &str, &str)]) -> ModI18nOverlay {
-    let mut overlay = ModI18nOverlay::new(ModId::new(id).expect("valid mod id"), priority);
+    let mut overlay = ModI18nOverlay::new(ModId::parse(id).expect("valid mod id"), priority);
     for &(locale, key, value) in entries {
         overlay.insert_entry(locale, key, value);
     }
@@ -170,7 +170,7 @@ fn multi_mod_overlay_transactional_commit_and_priority_resolution() {
     assert_eq!(
         resolved_en.owner,
         I18nLayerOrigin::Mod {
-            mod_id: ModId::new("community-zh").expect("mod id"),
+            mod_id: ModId::parse("community-zh").expect("mod id"),
             priority: 30,
         }
     );
