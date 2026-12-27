@@ -17,8 +17,7 @@ pub const REPLAY_MOD_VERSION_MAX_LEN: usize = 64;
 
 pub const REPLAY_DIGEST_HEX_LEN: usize = 64;
 
-const REPLAY_STACK_DIGEST_DOMAIN: &[u8] =
-    b"unbound-engine-input:replay-mod-stack-fingerprint:v1\0";
+const REPLAY_STACK_DIGEST_DOMAIN: &[u8] = b"unbound-engine-input:replay-mod-stack-fingerprint:v1\0";
 
 const HEX_LOWER_DIGITS: &[u8; 16] = b"0123456789abcdef";
 

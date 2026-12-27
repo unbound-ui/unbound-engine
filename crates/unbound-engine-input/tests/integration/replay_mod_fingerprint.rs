@@ -8,8 +8,8 @@ use unbound_engine_input::{
     ReplayFile, ReplayHeader, ReplayModEntryFingerprint, ReplayModMismatchKind,
     ReplayModMismatchPolicy, ReplayModStackFingerprint, ReplayPlayer, ReplayRecorder,
     ReplayTailWindow, check_replay_mod_compatibility, compare_replay_mod_fingerprints,
-    format_digest_hex_32, format_digest_hex_32_buf, format_digest_hex_32_into,
-    parse_digest_hex_32, validate_replay_mod_id, validate_replay_mod_version,
+    format_digest_hex_32, format_digest_hex_32_buf, format_digest_hex_32_into, parse_digest_hex_32,
+    validate_replay_mod_id, validate_replay_mod_version,
 };
 
 fn sample_hash(seed: u8) -> [u8; 32] {
@@ -75,14 +75,8 @@ fn legacy_v1_and_v2_replays_decode_without_mod_fingerprint_and_stay_byte_identic
     assert_eq!(v1_decoded.header.mod_fingerprint, None);
     assert_eq!(v1_decoded.to_bytes(), v1_bytes);
 
-    let v2_header = ReplayHeader::new_layered(
-        77,
-        "0.2.0",
-        "golden_arena",
-        60,
-        sample_layered_hash(1),
-        10,
-    );
+    let v2_header =
+        ReplayHeader::new_layered(77, "0.2.0", "golden_arena", 60, sample_layered_hash(1), 10);
     let v2_replay = make_sample_replay(v2_header);
     assert_eq!(v2_replay.header.format_version, REPLAY_FORMAT_VERSION_V2);
     assert_eq!(v2_replay.header.mod_fingerprint, None);
@@ -133,8 +127,8 @@ fn multi_mod_fingerprint_roundtrips_bit_deterministically_across_codec_slice_and
         REPLAY_FORMAT_VERSION_V3
     );
 
-    let decoded = ReplayFile::from_bytes(&encoded_a)
-        .unwrap_or_else(|err| panic!("v3 decode failed: {err}"));
+    let decoded =
+        ReplayFile::from_bytes(&encoded_a).unwrap_or_else(|err| panic!("v3 decode failed: {err}"));
     assert_eq!(decoded, replay);
     assert_eq!(decoded.header.format_version, REPLAY_FORMAT_VERSION_V3);
     assert_eq!(decoded.header.mod_fingerprint, Some(fingerprint.clone()));
@@ -148,7 +142,10 @@ fn multi_mod_fingerprint_roundtrips_bit_deterministically_across_codec_slice_and
     let sliced_bytes = sliced.to_bytes();
     let sliced_decoded = ReplayFile::from_bytes(&sliced_bytes)
         .unwrap_or_else(|err| panic!("sliced v3 decode failed: {err}"));
-    assert_eq!(sliced_decoded.header.mod_fingerprint, Some(fingerprint.clone()));
+    assert_eq!(
+        sliced_decoded.header.mod_fingerprint,
+        Some(fingerprint.clone())
+    );
 
     let mut tail = ReplayTailWindow::new(header, 16, 64 * 1024)
         .unwrap_or_else(|err| panic!("tail window init failed: {err}"));
@@ -165,10 +162,7 @@ fn multi_mod_fingerprint_roundtrips_bit_deterministically_across_codec_slice_and
         tail_export.replay.header.format_version,
         REPLAY_FORMAT_VERSION_V3
     );
-    assert_eq!(
-        tail_export.replay.header.mod_fingerprint,
-        Some(fingerprint)
-    );
+    assert_eq!(tail_export.replay.header.mod_fingerprint, Some(fingerprint));
     let tail_bytes = tail_export.replay.to_bytes();
     let tail_decoded = ReplayFile::from_bytes(&tail_bytes)
         .unwrap_or_else(|err| panic!("tail v3 decode failed: {err}"));
@@ -307,10 +301,12 @@ fn mismatch_detection_covers_all_six_categories_and_strict_vs_warn_policies() {
         ReplayModMismatchKind::LoadOrderMismatch { mod_id, expected_rank: 4, actual_rank: 0 }
         if mod_id == "epsilon.order"
     )));
-    assert!(report.mismatches.iter().any(|m| matches!(
-        m,
-        ReplayModMismatchKind::VfsSnapshotHashMismatch { .. }
-    )));
+    assert!(
+        report
+            .mismatches
+            .iter()
+            .any(|m| matches!(m, ReplayModMismatchKind::VfsSnapshotHashMismatch { .. }))
+    );
 
     let strict_err = report.enforce(ReplayModMismatchPolicy::Strict);
     assert!(matches!(
@@ -323,16 +319,22 @@ fn mismatch_detection_covers_all_six_categories_and_strict_vs_warn_policies() {
         ReplayHeader::new_layered(7, "0.3.0", "arena", 60, sample_layered_hash(5), 10)
             .with_mod_fingerprint(recorded.clone()),
     );
-    let strict_player =
-        ReplayPlayer::new_checked(replay.clone(), Some(&current), ReplayModMismatchPolicy::Strict);
+    let strict_player = ReplayPlayer::new_checked(
+        replay.clone(),
+        Some(&current),
+        ReplayModMismatchPolicy::Strict,
+    );
     assert!(matches!(
         strict_player,
         Err(InputError::ModStackMismatch { .. })
     ));
 
-    let (warn_player, warn_report) =
-        ReplayPlayer::new_checked(replay.clone(), Some(&current), ReplayModMismatchPolicy::Warn)
-            .unwrap_or_else(|err| panic!("warn player failed: {err}"));
+    let (warn_player, warn_report) = ReplayPlayer::new_checked(
+        replay.clone(),
+        Some(&current),
+        ReplayModMismatchPolicy::Warn,
+    )
+    .unwrap_or_else(|err| panic!("warn player failed: {err}"));
     assert_eq!(warn_report, report);
     assert!(
         warn_player
@@ -398,11 +400,9 @@ fn legacy_replay_and_vanilla_runtime_are_compatible_while_modded_mismatch_is_fla
     assert!(report_vanilla.is_compatible());
     assert!(report_vanilla.legacy_baseline);
 
-    let modded = ReplayModStackFingerprint::new(
-        vec![make_entry("extra.mod", "1.0.0", 9)],
-        sample_hash(77),
-    )
-    .unwrap_or_else(|err| panic!("modded fp failed: {err}"));
+    let modded =
+        ReplayModStackFingerprint::new(vec![make_entry("extra.mod", "1.0.0", 9)], sample_hash(77))
+            .unwrap_or_else(|err| panic!("modded fp failed: {err}"));
     let strict_legacy_vs_modded =
         legacy_replay.check_mod_compatibility(Some(&modded), ReplayModMismatchPolicy::Strict);
     assert!(matches!(

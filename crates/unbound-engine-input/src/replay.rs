@@ -1978,7 +1978,9 @@ impl<'a> ByteReader<'a> {
         }
     }
 
-    fn read_opt_mod_fingerprint(&mut self) -> Result<Option<ReplayModStackFingerprint>, InputError> {
+    fn read_opt_mod_fingerprint(
+        &mut self,
+    ) -> Result<Option<ReplayModStackFingerprint>, InputError> {
         match self.read_u8()? {
             0 => Ok(None),
             1 => {
