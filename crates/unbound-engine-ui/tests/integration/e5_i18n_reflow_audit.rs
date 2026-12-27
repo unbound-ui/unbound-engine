@@ -124,7 +124,11 @@ fn clean_multilingual_slots_and_mirrored_rtl_anchors_yield_zero_issues() {
 
     assert_eq!(report.schema_version, I18N_REFLOW_AUDIT_SCHEMA_VERSION);
     assert!(!I18N_REFLOW_AUDIT_DIGEST_DOMAIN.is_empty());
-    assert!(report.is_clean(), "expected clean report: {:?}", report.issues);
+    assert!(
+        report.is_clean(),
+        "expected clean report: {:?}",
+        report.issues
+    );
     assert!(!report.has_errors());
     assert_eq!(report.error_count(), 0);
     assert_eq!(report.warning_count(), 0);

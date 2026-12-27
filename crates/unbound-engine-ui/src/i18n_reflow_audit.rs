@@ -931,11 +931,7 @@ pub fn audit_ui_i18n_reflow(
 
             let expected_rtl_span = if resolved_dir.is_rtl() && slot.mirror_in_rtl {
                 slot.ltr_span.map(|span| {
-                    mirror_span_horizontal(
-                        config.container_width,
-                        span,
-                        ResolvedTextDirection::Rtl,
-                    )
+                    mirror_span_horizontal(config.container_width, span, ResolvedTextDirection::Rtl)
                 })
             } else {
                 None
@@ -1016,10 +1012,7 @@ pub fn audit_ui_i18n_reflow(
                             overflow_permille: l_over,
                             detail: format!(
                                 "wrapped lines {} exceed slot '{}' budget {} (+{} permille)",
-                                metrics.wrapped_lines,
-                                slot.slot_id,
-                                slot.max_lines,
-                                l_over,
+                                metrics.wrapped_lines, slot.slot_id, slot.max_lines, l_over,
                             ),
                         });
                     }
@@ -1902,12 +1895,10 @@ mod tests {
         ];
 
         let cfg = ReflowAuditConfig::default().with_container_width(1920);
-        let obs = [RtlAnchorObservation::new(
-            "ar-SA",
-            "hud.ammo",
-            HorizontalSpan::new(1640, 240),
-        )
-        .with_observed_placement(FloatingPlacement::Left)];
+        let obs = [
+            RtlAnchorObservation::new("ar-SA", "hud.ammo", HorizontalSpan::new(1640, 240))
+                .with_observed_placement(FloatingPlacement::Left),
+        ];
 
         let report = audit_ui_i18n_reflow(&slots, &entries, &obs, &cfg);
         assert!(report.is_clean(), "unexpected issues: {:?}", report.issues);
