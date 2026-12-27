@@ -14,6 +14,7 @@ pub mod id;
 pub mod index;
 pub mod mod_fingerprint;
 pub mod mod_migration_audit;
+pub mod mod_profile_store;
 pub mod mod_quarantine_store;
 pub mod mod_save_policy;
 pub mod prefab_guard;
@@ -156,6 +157,20 @@ pub use mod_migration_audit::{
     audit_envelopes_mod_compatibility, audit_slot_directory_mod_compatibility,
     audit_slot_manager_cloud_mod_compatibility, diff_mod_load_order, diff_mod_stacks,
     map_mod_mismatch_diagnostic_code,
+};
+pub use mod_profile_store::{
+    MOD_PROFILE_ACTIVE_DIGEST_DOMAIN, MOD_PROFILE_ACTIVE_FILE_NAME,
+    MOD_PROFILE_ACTIVE_SCHEMA_VERSION, MOD_PROFILE_BACKUP_SUFFIX, MOD_PROFILE_DEFAULT_MAX_HISTORY,
+    MOD_PROFILE_DIGEST_DOMAIN, MOD_PROFILE_FILE_EXTENSION, MOD_PROFILE_HISTORY_DIR_NAME,
+    MOD_PROFILE_ID_MAX_LEN, MOD_PROFILE_ID_MIN_LEN, MOD_PROFILE_MAX_ENTRIES,
+    MOD_PROFILE_MAX_HISTORY_LIMIT, MOD_PROFILE_NAME_MAX_LEN, MOD_PROFILE_PROFILES_DIR_NAME,
+    MOD_PROFILE_SCHEMA_VERSION, MOD_PROFILE_STORE_DIR_NAME, MOD_PROFILE_TEMP_SUFFIX,
+    ModProfileActivePointer, ModProfileDocument, ModProfileEntry, ModProfileFaultInjection,
+    ModProfileRecoveryReport, ModProfileRollbackReport, ModProfileSaveReport, ModProfileStore,
+    ModProfileStoreConfig, ModProfileStoreError, ModProfileSummary, parse_mod_profile_json_bytes,
+    parse_mod_profile_json_str, parse_mod_profile_ron_bytes, parse_mod_profile_ron_str,
+    to_canonical_mod_profile_json, to_canonical_mod_profile_json_into,
+    to_canonical_mod_profile_ron, to_canonical_mod_profile_ron_into, validate_profile_id,
 };
 pub use mod_quarantine_store::{
     MOD_QUARANTINE_CATALOG_DIGEST_DOMAIN, MOD_QUARANTINE_CATALOG_FILE_NAME,
