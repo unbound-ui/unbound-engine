@@ -22,6 +22,7 @@ mod mod_migration_cli;
 mod mod_overlay_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
+mod mod_sandbox_attestation_cli;
 mod mod_sandbox_audit_cli;
 mod narrative_checkpoint_cli;
 mod narrative_media_audit_cli;
