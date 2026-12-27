@@ -23,6 +23,7 @@ mod mod_resolve_cli;
 mod mod_sandbox_audit_cli;
 mod narrative_checkpoint_cli;
 mod narrative_media_audit_cli;
+mod narrative_media_bundle_cli;
 mod nav_bake;
 mod package;
 mod qa_farm;
@@ -280,6 +281,38 @@ pub use crate::narrative_media_audit_cli::{
     audit_narrative_media_cli, narrative_media_audit_usage_text,
     parse_narrative_media_manifest_str, resolve_narrative_media_cli,
 };
+pub use crate::narrative_media_bundle_cli::{
+    MAX_NARRATIVE_MEDIA_BUNDLE_RON_DEPTH, NARRATIVE_MEDIA_BUNDLE_ACTIVE_FILE_NAME,
+    NARRATIVE_MEDIA_BUNDLE_BACKUP_SUFFIX, NARRATIVE_MEDIA_BUNDLE_BPS_SCALE,
+    NARRATIVE_MEDIA_BUNDLE_CATALOG_DIGEST_DOMAIN, NARRATIVE_MEDIA_BUNDLE_CLI_JSON_SCHEMA_VERSION,
+    NARRATIVE_MEDIA_BUNDLE_CLI_REPORT_DIGEST_DOMAIN, NARRATIVE_MEDIA_BUNDLE_DEFAULT_MAX_HISTORY,
+    NARRATIVE_MEDIA_BUNDLE_DEFAULT_MAX_QUARANTINE, NARRATIVE_MEDIA_BUNDLE_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_BUNDLE_FILE_EXTENSION, NARRATIVE_MEDIA_BUNDLE_HISTORY_DIR_NAME,
+    NARRATIVE_MEDIA_BUNDLE_MAX_ENTRIES, NARRATIVE_MEDIA_BUNDLE_MAX_HISTORY_LIMIT,
+    NARRATIVE_MEDIA_BUNDLE_MAX_ID_LEN, NARRATIVE_MEDIA_BUNDLE_MAX_LOCALES,
+    NARRATIVE_MEDIA_BUNDLE_MAX_MOUNT_ID_LEN, NARRATIVE_MEDIA_BUNDLE_MAX_PAYLOAD_BYTES,
+    NARRATIVE_MEDIA_BUNDLE_MAX_QUARANTINE_LIMIT, NARRATIVE_MEDIA_BUNDLE_QUARANTINE_DIR_NAME,
+    NARRATIVE_MEDIA_BUNDLE_QUARANTINE_SUFFIX, NARRATIVE_MEDIA_BUNDLE_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_BUNDLE_SNAPSHOT_SCHEMA_VERSION, NARRATIVE_MEDIA_BUNDLE_STORE_DIR_NAME,
+    NARRATIVE_MEDIA_BUNDLE_TEMP_SUFFIX, NarrativeMediaBundleAuditDiff,
+    NarrativeMediaBundleAuditStatus, NarrativeMediaBundleAuditSummary, NarrativeMediaBundleDiff,
+    NarrativeMediaBundleDiffKind, NarrativeMediaBundleDiffOptions, NarrativeMediaBundleDiffReport,
+    NarrativeMediaBundleEntry, NarrativeMediaBundleEntryDiff, NarrativeMediaBundleHistoryItem,
+    NarrativeMediaBundleInspectOptions, NarrativeMediaBundleInspectReport,
+    NarrativeMediaBundleIntegrityStatus, NarrativeMediaBundleLayerTier,
+    NarrativeMediaBundleLocaleCoverageDiff, NarrativeMediaBundleLocaleGap,
+    NarrativeMediaBundleLocaleMetrics, NarrativeMediaBundleOrigin,
+    NarrativeMediaBundleOutputFormat, NarrativeMediaBundleQuarantineRecord,
+    NarrativeMediaBundleRecoverOptions, NarrativeMediaBundleRecoverReport,
+    NarrativeMediaBundleRecoverySource, NarrativeMediaBundleRollbackOptions,
+    NarrativeMediaBundleRollbackReport, NarrativeMediaBundleSnapshot,
+    NarrativeMediaBundleSnapshotSummary, compute_narrative_media_bundle_diff,
+    diff_narrative_media_bundle_cli, inspect_narrative_media_bundle_cli,
+    narrative_media_bundle_history_file_name, narrative_media_bundle_usage_text,
+    parse_narrative_media_bundle_history_sequence, parse_narrative_media_bundle_snapshot_str,
+    recover_narrative_media_bundle_cli, rollback_narrative_media_bundle_cli,
+    save_narrative_media_bundle_snapshot,
+};
 pub use crate::nav_bake::{
     MAX_NAV_INPUT_BYTES, MAX_NAV_MANIFEST_BYTES, NAV_BAKE_COMMAND_JSON_SCHEMA_VERSION,
     NAV_BAKE_MANIFEST_FILE, NAV_BAKE_MANIFEST_SCHEMA_VERSION, NAV_BAKE_TILES_DIR,
@@ -436,6 +469,9 @@ pub const EXIT_I18N_VARIANT_STORE_FAILED: u8 = 80;
 pub const EXIT_NARRATIVE_CHECKPOINT_CORRUPTED: u8 = 81;
 pub const EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND: u8 = 82;
 pub const EXIT_NARRATIVE_CHECKPOINT_FAILED: u8 = 83;
+pub const EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED: u8 = 84;
+pub const EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND: u8 = 85;
+pub const EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED: u8 = 86;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -792,6 +828,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    NarrativeMediaBundleCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeMediaBundleNotFound {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeMediaBundleFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -900,6 +948,9 @@ impl HubError {
             Self::NarrativeCheckpointCorrupted { .. } => EXIT_NARRATIVE_CHECKPOINT_CORRUPTED,
             Self::NarrativeCheckpointNotFound { .. } => EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
             Self::NarrativeCheckpointFailed { .. } => EXIT_NARRATIVE_CHECKPOINT_FAILED,
+            Self::NarrativeMediaBundleCorrupted { .. } => EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED,
+            Self::NarrativeMediaBundleNotFound { .. } => EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND,
+            Self::NarrativeMediaBundleFailed { .. } => EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED,
         }
     }
 }
@@ -988,7 +1039,10 @@ impl fmt::Display for HubError {
             | Self::I18nVariantStoreFailed { report, .. }
             | Self::NarrativeCheckpointCorrupted { report, .. }
             | Self::NarrativeCheckpointNotFound { report, .. }
-            | Self::NarrativeCheckpointFailed { report, .. } => {
+            | Self::NarrativeCheckpointFailed { report, .. }
+            | Self::NarrativeMediaBundleCorrupted { report, .. }
+            | Self::NarrativeMediaBundleNotFound { report, .. }
+            | Self::NarrativeMediaBundleFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1104,6 +1158,9 @@ where
         "narrative-media-audit" => {
             crate::narrative_media_audit_cli::run_narrative_media_audit_subcommand(rest)
         }
+        "narrative-media-bundle" => {
+            crate::narrative_media_bundle_cli::run_narrative_media_bundle_subcommand(rest)
+        }
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -1164,6 +1221,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-audit [audit|resolve] --manifest <manifest.ron|json>... [--default-locale <tag>] [--locale <tag>]... [--fallback-chain <l1,l2,...>] [--line <line_key>]... [--scene <scene_id>]... [--policy allow-fallback|require-exact|require-language] [--fail-on-default-fallback] [--fail-on-conflict] [--fail-on-warning] [--strict] [--format text|json|ron] [--out <path>]",
+        "  unbound-engine-hub narrative-media-bundle <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
     ]
     .join("\n")
 }
@@ -2995,12 +3053,14 @@ mod tests {
         EXIT_MOD_SANDBOX_AUDIT_WARN, EXIT_MOD_TAMPERED, EXIT_NARRATIVE_CHECKPOINT_CORRUPTED,
         EXIT_NARRATIVE_CHECKPOINT_FAILED, EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
         EXIT_NARRATIVE_MEDIA_AUDIT_FAILED, EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED,
-        EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED,
-        EXIT_OK, EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED,
-        EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED,
-        EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,
-        EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED,
-        EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
+        EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED, EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED,
+        EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND, EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
+        EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED,
+        EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID,
+        EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED, EXIT_REPLAY_DIVERGED,
+        EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED, EXIT_STRESS_DETERMINISM_FAILED,
+        EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED, EXIT_VALIDATION_FAILED, HubCli,
+        HubError, run_hub_args,
     };
 
     #[test]
@@ -3304,6 +3364,9 @@ mod tests {
             EXIT_NARRATIVE_CHECKPOINT_CORRUPTED,
             EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
             EXIT_NARRATIVE_CHECKPOINT_FAILED,
+            EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED,
+            EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND,
+            EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
