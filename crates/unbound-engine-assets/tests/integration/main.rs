@@ -6,6 +6,7 @@ mod e5_mod_bundle_integrity;
 mod e5_mod_config_patch_and_fingerprint;
 mod e5_mod_manifest_and_stack;
 mod e5_mod_overlay_diff;
+mod e5_mod_resolver;
 mod patch_bundle_and_closure;
 mod r4_env_assets;
 mod streaming_and_bundle_verify;
