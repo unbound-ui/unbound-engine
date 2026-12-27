@@ -11,6 +11,7 @@ mod mod_hot_reload_panel;
 mod mod_lockfile_panel;
 mod mod_save_quarantine_panel;
 mod mod_stack_panel;
+mod narrative_media_bundle_panel;
 mod perf_flamegraph_ctl;
 mod perf_telemetry_zero_alloc_and_fault_injection;
 mod r4_inspector_passthrough;

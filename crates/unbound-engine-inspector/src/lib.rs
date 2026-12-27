@@ -13,6 +13,7 @@ pub mod mod_hot_reload_panel;
 pub mod mod_lockfile_panel;
 pub mod mod_save_quarantine_panel;
 pub mod mod_stack_panel;
+pub mod narrative_media_bundle_panel;
 pub mod pie;
 pub mod protocol;
 pub mod registry;
@@ -183,6 +184,15 @@ pub use mod_stack_panel::{
     ModStackPanelInput, ModStackPanelSummary, ModStackPanelView, ModStackSortOrder,
     PatchConflictEntry, PatchConflictSource, ShadowedLayerLink, classify_asset_conflict_severity,
     classify_patch_conflict_severity, diff_mod_stack_panels,
+};
+pub use narrative_media_bundle_panel::{
+    NARRATIVE_MEDIA_BUNDLE_PANEL_DIGEST_DOMAIN, NARRATIVE_MEDIA_BUNDLE_PANEL_SCHEMA_VERSION,
+    NarrativeMediaAlert, NarrativeMediaAlertKind, NarrativeMediaBundleFilter,
+    NarrativeMediaBundlePanel, NarrativeMediaBundlePanelInput, NarrativeMediaBundlePanelSnapshot,
+    NarrativeMediaBundleSummary, NarrativeMediaHealthStatus, NarrativeMediaLocaleSummary,
+    NarrativeMediaOverrideLayerEntry, NarrativeMediaPanelSeverity, NarrativeMediaSceneSummary,
+    NarrativeMediaSortOrder, NarrativeMediaTrackResolutionStatus, NarrativeMediaTrackRow,
+    classify_narrative_alert_severity, classify_narrative_audit_finding_severity,
 };
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
