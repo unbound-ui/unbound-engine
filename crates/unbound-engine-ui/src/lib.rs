@@ -17,6 +17,7 @@ pub mod minimap;
 pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
 pub mod mod_quarantine_view;
+pub mod mod_sandbox_attestation_view;
 pub mod mod_sandbox_review_view;
 pub mod narrative_checkpoint_review_view;
 pub mod narrative_hud_view;
@@ -198,6 +199,28 @@ pub use mod_quarantine_view::{
     format_mod_quarantine_snapshot_json_into, format_mod_quarantine_snapshot_ron,
     format_mod_quarantine_snapshot_ron_into, parse_mod_quarantine_snapshot_json_strict,
     parse_mod_quarantine_snapshot_ron_strict,
+};
+pub use mod_sandbox_attestation_view::{
+    AttestationAuditVerdict, AttestationComplianceStatus, AttestationDispositionStateView,
+    AttestationDispositionTarget, AttestationEpochWindowStatus, AttestationIntegrityStatus,
+    AttestationPackageKind, AttestationPolicyPreset, AttestationQuotaUtilizationView,
+    AttestationReviewPhase, AttestationRevocationChannel, AttestationRevocationHitView,
+    AttestationRiskLevel, AttestationViolationSeverity, AttestationViolationView,
+    MOD_SANDBOX_ATTESTATION_DEFAULT_WARN_THRESHOLD_BPS, MOD_SANDBOX_ATTESTATION_DIFF_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_ITEM_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_QUOTA_FULL_BPS,
+    MOD_SANDBOX_ATTESTATION_STATE_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_TOKEN_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_VIEW_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_VIEW_SCHEMA_VERSION,
+    ModSandboxAttestationAction, ModSandboxAttestationActionOutcome,
+    ModSandboxAttestationCodecError, ModSandboxAttestationDiffView,
+    ModSandboxAttestationEntryInput, ModSandboxAttestationError, ModSandboxAttestationFilter,
+    ModSandboxAttestationIntent, ModSandboxAttestationItemView, ModSandboxAttestationSortOrder,
+    ModSandboxAttestationSummary, ModSandboxAttestationView, ModSandboxAttestationViewModel,
+    ModSandboxRevocationListInput, compute_attestation_disposition_confirmation_token,
+    compute_attestation_quota_bps, evaluate_epoch_window, format_mod_sandbox_attestation_summary,
+    format_mod_sandbox_attestation_summary_into, format_mod_sandbox_attestation_view_json,
+    format_mod_sandbox_attestation_view_json_into, format_mod_sandbox_attestation_view_ron,
+    format_mod_sandbox_attestation_view_ron_into, parse_mod_sandbox_attestation_view_json_strict,
+    parse_mod_sandbox_attestation_view_ron_strict,
 };
 pub use mod_sandbox_review_view::{
     MOD_SANDBOX_REVIEW_DEFAULT_WARN_THRESHOLD_BPS, MOD_SANDBOX_REVIEW_PACK_DIGEST_DOMAIN,
