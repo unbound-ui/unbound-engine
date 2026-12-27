@@ -10,6 +10,7 @@ pub mod hot_reload;
 pub mod i18n_delta_patch;
 pub mod i18n_locale_pref_store;
 pub mod i18n_ron_bundle;
+pub mod i18n_variant_store;
 pub mod id;
 pub mod index;
 pub mod mod_fingerprint;
@@ -129,6 +130,27 @@ pub use i18n_ron_bundle::{
     merge_loc_overlay, parse_loc_ron_bytes, parse_loc_ron_str,
     to_canonical_ron as to_canonical_loc_ron, to_canonical_ron_into as to_canonical_loc_ron_into,
     validate_bcp47_locale,
+};
+pub use i18n_variant_store::{
+    I18N_VARIANT_ACTIVE_FILE_NAME, I18N_VARIANT_BACKUP_SUFFIX, I18N_VARIANT_CATALOG_DIGEST_DOMAIN,
+    I18N_VARIANT_COVERAGE_BPS_SCALE, I18N_VARIANT_DEFAULT_MAX_HISTORY,
+    I18N_VARIANT_DEFAULT_MAX_QUARANTINE, I18N_VARIANT_DIFF_DIGEST_DOMAIN,
+    I18N_VARIANT_FILE_EXTENSION, I18N_VARIANT_HISTORY_DIR_NAME, I18N_VARIANT_MAX_ENTRIES,
+    I18N_VARIANT_MAX_HISTORY_LIMIT, I18N_VARIANT_MAX_MOUNT_ID_LEN, I18N_VARIANT_MAX_PAYLOAD_BYTES,
+    I18N_VARIANT_MAX_QUARANTINE_LIMIT, I18N_VARIANT_QUARANTINE_DIR_NAME,
+    I18N_VARIANT_QUARANTINE_SUFFIX, I18N_VARIANT_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_VARIANT_SNAPSHOT_SCHEMA_VERSION, I18N_VARIANT_STORE_DIR_NAME, I18N_VARIANT_TEMP_SUFFIX,
+    I18nLocaleCoverageDiff, I18nLocaleCoverageMetrics, I18nVariantActiveRecoverySource,
+    I18nVariantAssetKind, I18nVariantDiffKind, I18nVariantEntry, I18nVariantEntryDiff,
+    I18nVariantFaultInjection, I18nVariantLayerTier, I18nVariantManifestDiff,
+    I18nVariantManifestSnapshot, I18nVariantOrigin, I18nVariantQuarantineRecord,
+    I18nVariantRecoveryReport, I18nVariantRollbackReport, I18nVariantSafeLoadOutcome,
+    I18nVariantSaveReport, I18nVariantSnapshotSummary, I18nVariantStore, I18nVariantStoreConfig,
+    I18nVariantStoreError, diff_i18n_variant_snapshots, parse_i18n_variant_snapshot_json_bytes,
+    parse_i18n_variant_snapshot_json_str, parse_i18n_variant_snapshot_ron_bytes,
+    parse_i18n_variant_snapshot_ron_str, to_canonical_i18n_variant_snapshot_json,
+    to_canonical_i18n_variant_snapshot_json_into, to_canonical_i18n_variant_snapshot_ron,
+    to_canonical_i18n_variant_snapshot_ron_into, validate_i18n_variant_virtual_path,
 };
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
 pub use index::{
