@@ -1442,7 +1442,7 @@ impl LocalizationTable {
 
 #[must_use]
 pub fn is_raw_key_leak(text: &str) -> bool {
-    looks_like_raw_i18n_key(text) || contains_raw_i18n_key_token(text)
+    looks_like_raw_i18n_key(text) || contains_raw_i18n_key_token(text).is_some()
 }
 
 pub fn resolve_strict_locale_tag(tag: &str) -> Result<Locale, LocalizationError> {
@@ -1471,7 +1471,7 @@ pub fn resolve_strict_locale_tag(tag: &str) -> Result<Locale, LocalizationError>
 pub fn parse_template_placeholders(
     template: &str,
 ) -> Result<BTreeMap<String, PlaceholderKind>, String> {
-    let mut placeholders = BTreeMap::new();
+    let mut placeholders: BTreeMap<String, PlaceholderKind> = BTreeMap::new();
     let bytes = template.as_bytes();
     let mut i = 0;
 
