@@ -7,6 +7,7 @@ mod doctor;
 mod i18n_cli;
 mod i18n_delta_patch_cli;
 mod i18n_font_audit_cli;
+mod i18n_variant_audit_cli;
 pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
@@ -110,6 +111,17 @@ pub use crate::i18n_font_audit_cli::{
     I18nFontResolveCliOptions, I18nFontResolveCliReport, MAX_I18N_FONT_AUDIT_FILE_BYTES,
     MAX_I18N_FONT_AUDIT_INPUT_FILES, audit_i18n_font_cli, i18n_font_audit_usage_text,
     parse_font_registry_str, resolve_i18n_font_cli,
+};
+pub use crate::i18n_variant_audit_cli::{
+    CustomFallbackChainAssetOutcome, CustomFallbackChainAuditReport,
+    I18N_VARIANT_AUDIT_BUNDLE_DIGEST_DOMAIN, I18N_VARIANT_AUDIT_CLI_JSON_SCHEMA_VERSION,
+    I18N_VARIANT_RESOLVE_BUNDLE_DIGEST_DOMAIN, I18N_VARIANT_RESOLVE_CLI_JSON_SCHEMA_VERSION,
+    I18nVariantAuditCliOptions, I18nVariantAuditCliReport, I18nVariantAuditConfig,
+    I18nVariantAuditOutputFormat, I18nVariantResolveCliOptions, I18nVariantResolveCliReport,
+    I18nVariantResolveEntry, MAX_I18N_VARIANT_AUDIT_CATALOG_FILES,
+    MAX_I18N_VARIANT_AUDIT_FILE_BYTES, MAX_I18N_VARIANT_AUDIT_RON_DEPTH, audit_i18n_variant_cli,
+    i18n_variant_audit_usage_text, parse_variant_audit_config_str, parse_variant_catalog_str,
+    resolve_i18n_variant_cli,
 };
 use crate::json::JsonValue;
 pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
@@ -325,6 +337,9 @@ pub const EXIT_I18N_FONT_AUDIT_FAILED: u8 = 62;
 pub const EXIT_MOD_LOCKFILE_VIOLATION: u8 = 63;
 pub const EXIT_MOD_LOCKFILE_PROFILE_DRIFT: u8 = 64;
 pub const EXIT_MOD_LOCKFILE_FAILED: u8 = 65;
+pub const EXIT_I18N_VARIANT_AUDIT_CONFLICT: u8 = 66;
+pub const EXIT_I18N_VARIANT_AUDIT_COVERAGE: u8 = 67;
+pub const EXIT_I18N_VARIANT_AUDIT_FAILED: u8 = 68;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -607,6 +622,19 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    I18nVariantAuditConflict {
+        code: &'static str,
+        report: String,
+    },
+    I18nVariantAuditCoverage {
+        code: &'static str,
+        report: String,
+    },
+    I18nVariantAuditFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -695,6 +723,10 @@ impl HubError {
             Self::ModLockfileProfileDrift { .. } => EXIT_MOD_LOCKFILE_PROFILE_DRIFT,
             Self::ModLockfileFailed { is_io: true, .. } => EXIT_IO,
             Self::ModLockfileFailed { is_io: false, .. } => EXIT_MOD_LOCKFILE_FAILED,
+            Self::I18nVariantAuditConflict { .. } => EXIT_I18N_VARIANT_AUDIT_CONFLICT,
+            Self::I18nVariantAuditCoverage { .. } => EXIT_I18N_VARIANT_AUDIT_COVERAGE,
+            Self::I18nVariantAuditFailed { is_io: true, .. } => EXIT_IO,
+            Self::I18nVariantAuditFailed { is_io: false, .. } => EXIT_I18N_VARIANT_AUDIT_FAILED,
         }
     }
 }
@@ -765,7 +797,10 @@ impl fmt::Display for HubError {
             | Self::I18nFontAuditFailed { report, .. }
             | Self::ModLockfileViolation { report, .. }
             | Self::ModLockfileProfileDrift { report, .. }
-            | Self::ModLockfileFailed { report, .. } => {
+            | Self::ModLockfileFailed { report, .. }
+            | Self::I18nVariantAuditConflict { report, .. }
+            | Self::I18nVariantAuditCoverage { report, .. }
+            | Self::I18nVariantAuditFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -867,6 +902,9 @@ where
         "i18n-delta-apply" => crate::i18n_delta_patch_cli::run_i18n_delta_apply(rest),
         "i18n-delta-recover" => crate::i18n_delta_patch_cli::run_i18n_delta_recover(rest),
         "i18n-font-audit" => crate::i18n_font_audit_cli::run_i18n_font_audit_subcommand(rest),
+        "i18n-variant-audit" => {
+            crate::i18n_variant_audit_cli::run_i18n_variant_audit_subcommand(rest)
+        }
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -921,6 +959,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-delta-apply (--target <target.loc.ron> --patch <patch.loc.patch.ron|json> | <target.loc.ron> <patch.loc.patch.ron|json>) [--out <out.loc.ron>] [--journal <rollback.loc.rollback.ron>] [--patch-format auto|ron|json] [--dry-run] [--fault none|before-write|after-write|post-verify] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
+        "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
     ]
     .join("\n")
 }
@@ -2735,6 +2774,8 @@ mod tests {
         EXIT_I18N_DELTA_BASE_DRIFT, EXIT_I18N_DELTA_CONFLICT, EXIT_I18N_DELTA_FAILED,
         EXIT_I18N_DELTA_RECOVERY_FAILED, EXIT_I18N_DELTA_ROLLED_BACK, EXIT_I18N_FAILED,
         EXIT_I18N_FONT_AUDIT_CRITICAL, EXIT_I18N_FONT_AUDIT_FAILED, EXIT_I18N_FONT_AUDIT_WARNING,
+        EXIT_I18N_VARIANT_AUDIT_CONFLICT, EXIT_I18N_VARIANT_AUDIT_COVERAGE,
+        EXIT_I18N_VARIANT_AUDIT_FAILED,
         EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_I18N_CONFLICT, EXIT_MOD_I18N_FAILED,
         EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH, EXIT_MOD_INVALID,
         EXIT_MOD_LOCKFILE_FAILED, EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION,
@@ -3035,6 +3076,9 @@ mod tests {
             EXIT_MOD_LOCKFILE_VIOLATION,
             EXIT_MOD_LOCKFILE_PROFILE_DRIFT,
             EXIT_MOD_LOCKFILE_FAILED,
+            EXIT_I18N_VARIANT_AUDIT_CONFLICT,
+            EXIT_I18N_VARIANT_AUDIT_COVERAGE,
+            EXIT_I18N_VARIANT_AUDIT_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
