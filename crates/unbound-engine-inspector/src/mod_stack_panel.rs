@@ -14,8 +14,7 @@ use crate::error::InspectorError;
 use crate::protocol::deserialize_json;
 
 pub const MOD_STACK_PANEL_SCHEMA_VERSION: u32 = 1;
-pub const MOD_STACK_PANEL_DIGEST_DOMAIN: &[u8] =
-    b"unbound-engine-inspector:mod-stack-panel:v1\0";
+pub const MOD_STACK_PANEL_DIGEST_DOMAIN: &[u8] = b"unbound-engine-inspector:mod-stack-panel:v1\0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ModConflictSeverity {
@@ -635,7 +634,9 @@ impl ModStackPanelView {
             let all_files = stack.list_all_files();
             total_virtual_file_count = all_files.len();
             for file in &all_files {
-                *winning_files_by_mount.entry(file.mount_id.clone()).or_insert(0) += 1;
+                *winning_files_by_mount
+                    .entry(file.mount_id.clone())
+                    .or_insert(0) += 1;
             }
             raw_asset_conflicts = stack.detect_conflicts().conflicts;
             match stack.snapshot_blake3() {
@@ -1132,16 +1133,15 @@ impl ModStackPanelView {
             .collect();
         diagnostics.sort_by(compare_diagnostics);
 
-        let config_report_digests: BTreeMap<String, String> =
-            if let Some(prefix) = &path_prefix {
-                self.config_report_digests
-                    .iter()
-                    .filter(|(target, _)| matches_virtual_path_prefix(target, prefix))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            } else {
-                self.config_report_digests.clone()
-            };
+        let config_report_digests: BTreeMap<String, String> = if let Some(prefix) = &path_prefix {
+            self.config_report_digests
+                .iter()
+                .filter(|(target, _)| matches_virtual_path_prefix(target, prefix))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        } else {
+            self.config_report_digests.clone()
+        };
 
         let mut out = Self {
             schema_version: self.schema_version,
@@ -1229,7 +1229,11 @@ impl ModStackPanelView {
     #[must_use]
     pub fn one_click_diagnostic_summary(&self) -> String {
         let mut out = String::with_capacity(256);
-        let _ = writeln!(out, "Mod Stack Diagnostic Summary ({})", self.summary.health_status);
+        let _ = writeln!(
+            out,
+            "Mod Stack Diagnostic Summary ({})",
+            self.summary.health_status
+        );
         let _ = writeln!(out, "summary: {}", self.summary.one_line_summary);
         let _ = writeln!(
             out,
@@ -1350,8 +1354,7 @@ impl ModStackPanelView {
             .filter(|c| {
                 matches!(
                     c.kind,
-                    AssetConflictKind::ModOverridesMod
-                        | AssetConflictKind::SamePriorityModConflict
+                    AssetConflictKind::ModOverridesMod | AssetConflictKind::SamePriorityModConflict
                 )
             })
             .count();
@@ -1693,7 +1696,10 @@ fn encode_panel_canonical_bytes_into(view: &ModStackPanelView, out: &mut Vec<u8>
         out.push(patch_conflict_kind_tag(patch.kind));
         out.push(patch.severity.rank());
         out.push(u8::from(patch.previous_origin.is_base));
-        write_opt_str(out, patch.previous_origin.mod_id.as_ref().map(ModId::as_str));
+        write_opt_str(
+            out,
+            patch.previous_origin.mod_id.as_ref().map(ModId::as_str),
+        );
         write_opt_str(out, patch.previous_origin.patch_id.as_deref());
         match patch.previous_origin.priority {
             Some(p) => {
@@ -2095,7 +2101,10 @@ mod tests {
         let diff = diff_mod_stack_panels(&ModStackPanelView::empty(), &view);
         assert!(!diff.is_empty());
         assert_eq!(diff.added_layers.len(), 2);
-        assert_eq!(diff.added_asset_conflicts, vec![String::from("textures/hero.png")]);
+        assert_eq!(
+            diff.added_asset_conflicts,
+            vec![String::from("textures/hero.png")]
+        );
 
         let text_summary = view.one_click_diagnostic_summary();
         assert!(text_summary.contains("MOD_PANEL_FINGERPRINT_INVALID"));

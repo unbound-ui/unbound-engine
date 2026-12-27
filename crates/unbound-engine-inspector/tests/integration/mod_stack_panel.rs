@@ -17,12 +17,7 @@ fn hex64(ch: char) -> String {
     std::iter::repeat_n(ch, 64).collect()
 }
 
-fn build_manifest(
-    id: &str,
-    name: &str,
-    version: ModSemVer,
-    caps: &[ModCapability],
-) -> ModManifest {
+fn build_manifest(id: &str, name: &str, version: ModSemVer, caps: &[ModCapability]) -> ModManifest {
     ModManifest {
         schema_version: MOD_MANIFEST_SCHEMA_VERSION,
         id: ModId::parse(id).expect("valid mod id"),
@@ -202,10 +197,19 @@ fn multi_mod_shadowing_chain_and_config_patch_attribution_filters_deterministica
     assert_eq!(hud_chain.kind, AssetConflictKind::ModOverridesMod);
     assert_eq!(hud_chain.severity, ModConflictSeverity::Warning);
     assert_eq!(hud_chain.winner_mount_id, "mod:combat_beta");
-    let chain_mounts: Vec<&str> = hud_chain.chain.iter().map(|l| l.mount_id.as_str()).collect();
+    let chain_mounts: Vec<&str> = hud_chain
+        .chain
+        .iter()
+        .map(|l| l.mount_id.as_str())
+        .collect();
     assert_eq!(
         chain_mounts,
-        vec!["mod:combat_beta", "mod:combat_alpha", "dlc:expansion", "base"]
+        vec![
+            "mod:combat_beta",
+            "mod:combat_alpha",
+            "dlc:expansion",
+            "base"
+        ]
     );
 
     let weapons_chain = view

@@ -102,10 +102,10 @@ pub use live_ctl::{
 };
 pub use mod_stack_panel::{
     AssetShadowChainEntry, MOD_STACK_PANEL_DIGEST_DOMAIN, MOD_STACK_PANEL_SCHEMA_VERSION,
-    ModConflictSeverity, ModLayerEntry, ModPanelDiagnostic, ModStackPanelDiff,
-    ModStackPanelFilter, ModStackPanelInput, ModStackPanelSummary, ModStackPanelView,
-    ModStackSortOrder, PatchConflictEntry, PatchConflictSource, ShadowedLayerLink,
-    classify_asset_conflict_severity, classify_patch_conflict_severity, diff_mod_stack_panels,
+    ModConflictSeverity, ModLayerEntry, ModPanelDiagnostic, ModStackPanelDiff, ModStackPanelFilter,
+    ModStackPanelInput, ModStackPanelSummary, ModStackPanelView, ModStackSortOrder,
+    PatchConflictEntry, PatchConflictSource, ShadowedLayerLink, classify_asset_conflict_severity,
+    classify_patch_conflict_severity, diff_mod_stack_panels,
 };
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
