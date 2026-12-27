@@ -47,6 +47,8 @@ pub fn reset_render_resources_for_pie(resources: &mut Resources) {
         vb.clear_r2_state();
         vb.clear_r4_state();
         vb.clear_r5_state();
+        vb.clear_r7_state();
+        vb.clear_r8_state();
     }
     if let Some(retained) = resources.get_mut::<RetainedRenderWorld>() {
         if let Some(ref vb) = bridge {
@@ -115,7 +117,7 @@ pub fn render_extract_system(ctx: &mut SystemContext<'_>) {
     let skin_palette = ctx.resources.get::<SkinMatrixPalette>().cloned();
     let bridge = ctx.resources.get::<ViewportBridge>().cloned();
 
-    let extract_stats = {
+    let (extract_stats, geometry_path, shadow_path) = {
         let retained = ctx.resources.get_or_insert_default::<RetainedRenderWorld>();
         let mut stats = retained.extract_dirty(ctx.world, ctx.dirty, &policy, alpha);
         if let Some(cam_mask) = primary_camera_layer_mask {
@@ -131,12 +133,13 @@ pub fn render_extract_system(ctx: &mut SystemContext<'_>) {
             retained.set_host_r4_pushed(r4_pushed);
             let r5_pushed = vb.sync_r5_from_retained(retained);
             retained.set_host_r5_pushed(r5_pushed);
+            let _ = vb.sync_r8_from_retained(retained);
             stats = *retained.last_stats();
             if let Some(cam_state) = primary_camera_state {
                 vb.set_camera(Some(cam_state));
             }
         }
-        stats
+        (stats, retained.geometry_path(), retained.shadow_path())
     };
 
     let diag = ctx
@@ -147,4 +150,6 @@ pub fn render_extract_system(ctx: &mut SystemContext<'_>) {
     } else {
         diag.update_extract_stats(extract_stats);
     }
+    diag.set_geometry_path(geometry_path);
+    diag.set_shadow_path(shadow_path);
 }

@@ -15,26 +15,27 @@ use unbound_3d_host::{
     Viewport3DHostController, ViewportRole,
 };
 use unbound_3d_pipelines::{
-    DdgiProbeRelocationConfig, SceneSnapshotConfig, VolumetricCloudShadowConfig,
+    DdgiProbeRelocationConfig, PbrExecutionBackend, PbrGeometryPath, PbrShadowPath,
+    SceneSnapshotConfig, VisibilityBufferConfig, VolumetricCloudShadowConfig, VsmPageTableConfig,
     ibl::SkyIblParams,
     passes::{
         BloomTonemapConfig, ComputeVfxConfig, CsmShadowConfig, DdgiPassConfig, DecalClusterConfig,
         FogMode, HiZOcclusionCullConfig, HiZPyramidConfig, MainPbrMdiConfig, SkyAtmosphereConfig,
         SsgiConfig, SsrConfig, TaaPassConfig, VolumetricCloudConfig, VolumetricFogConfig,
     },
-    renderer::PbrExecutionBackend,
     strategy::R5AssemblyConfig,
 };
 use unbound_3d_render::{
-    MeshId, OutputColorContract, PassQueueHint, RenderDiagnosticsSnapshot, RenderResult,
-    RenderStrategy, SceneInstance, StrategyFrameInput, StrategyFramePlan, TextureRgba8,
-    sh9::Sh9VolumeDescInput,
+    AsyncComputeDiagnostics, MeshId, OutputColorContract, PassQueueHint, PipelineCacheLoadOutcome,
+    RenderDiagnosticsSnapshot, RenderResult, RenderStrategy, SceneInstance, StrategyFrameInput,
+    StrategyFramePlan, TextureRgba8, sh9::Sh9VolumeDescInput,
 };
 use unbound_gpu::ViewportId;
 
 use crate::{
     RetainedR1RenderState, RetainedR2RenderState, RetainedR4RenderState, RetainedR5RenderState,
-    RetainedR7RenderState, RetainedRenderWorld, SceneRenderer, SkinMatrixPalette,
+    RetainedR7RenderState, RetainedR8RenderState, RetainedRenderWorld, SceneRenderer,
+    SkinMatrixPalette,
 };
 
 struct BoxedRenderStrategy(Box<dyn RenderStrategy>);
@@ -84,6 +85,7 @@ struct ViewportIncrementalCursor {
     last_volumetric_cloud_revision: Option<u64>,
     last_compute_vfx_revision: Option<u64>,
     last_r7_revision: Option<u64>,
+    last_r8_revision: Option<u64>,
     last_camera_layer_mask_revision: Option<u64>,
 }
 
@@ -167,6 +169,12 @@ pub struct ViewportFrameCommit<'a> {
     pub pass_queue_hints: &'a BTreeMap<String, PassQueueHint>,
     pub async_compute_enabled: bool,
     pub pipeline_cache_path: Option<&'a PathBuf>,
+    pub r8_revision: u64,
+    pub r8_changed: bool,
+    pub geometry_path: PbrGeometryPath,
+    pub shadow_path: PbrShadowPath,
+    pub visibility_buffer: Option<&'a VisibilityBufferConfig>,
+    pub vsm: Option<&'a VsmPageTableConfig>,
     pub camera_layer_mask_revision: u64,
     pub camera_layer_mask_changed: bool,
     pub camera_layer_mask: RenderLayerMask,
@@ -200,6 +208,7 @@ pub struct ViewportSyncReport {
     pub volumetric_cloud_pushed: bool,
     pub compute_vfx_pushed: bool,
     pub r7_pushed: bool,
+    pub r8_pushed: bool,
     pub camera_layer_mask_pushed: bool,
     pub pushed_instance_count: usize,
     pub pushed_skin_matrix_count: usize,
@@ -249,6 +258,25 @@ impl ViewportBridgeConfig {
         ViewportBridge::with_shared_assets(self, asset_pool).with_r7_state(r7_state)
     }
 
+    #[must_use]
+    pub const fn default_r8_state(&self) -> RetainedR8RenderState {
+        RetainedR8RenderState::new()
+    }
+
+    #[must_use]
+    pub fn build_bridge_with_r8(self, r8_state: RetainedR8RenderState) -> ViewportBridge {
+        ViewportBridge::new(self).with_r8_state(r8_state)
+    }
+
+    #[must_use]
+    pub fn build_bridge_with_shared_assets_and_r8(
+        self,
+        asset_pool: SharedHostAssetPool,
+        r8_state: RetainedR8RenderState,
+    ) -> ViewportBridge {
+        ViewportBridge::with_shared_assets(self, asset_pool).with_r8_state(r8_state)
+    }
+
     fn apply_to_controller(&self, controller: &Viewport3DHostController) {
         controller.set_quality_tier(self.quality_tier);
         controller.set_shadows_enabled(self.shadows_enabled);
@@ -288,6 +316,7 @@ pub struct ViewportBridge {
     r4_state: Arc<Mutex<RetainedR4RenderState>>,
     r5_state: Arc<Mutex<RetainedR5RenderState>>,
     r7_state: Arc<Mutex<RetainedR7RenderState>>,
+    r8_state: Arc<Mutex<RetainedR8RenderState>>,
 }
 
 fn lock_cursor(
@@ -338,11 +367,20 @@ fn lock_r7_state(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn lock_r8_state(
+    mutex: &Mutex<RetainedR8RenderState>,
+) -> std::sync::MutexGuard<'_, RetainedR8RenderState> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl ViewportBridge {
     #[must_use]
     pub fn new(config: ViewportBridgeConfig) -> Self {
         let controller = config.build_host_controller();
         let initial_r7 = config.default_r7_state();
+        let initial_r8 = config.default_r8_state();
         Self {
             config,
             controller,
@@ -352,6 +390,7 @@ impl ViewportBridge {
             r4_state: Arc::new(Mutex::new(RetainedR4RenderState::default())),
             r5_state: Arc::new(Mutex::new(RetainedR5RenderState::default())),
             r7_state: Arc::new(Mutex::new(initial_r7)),
+            r8_state: Arc::new(Mutex::new(initial_r8)),
         }
     }
 
@@ -362,6 +401,7 @@ impl ViewportBridge {
     ) -> Self {
         let controller = config.build_host_controller_with_shared_assets(asset_pool);
         let initial_r7 = config.default_r7_state();
+        let initial_r8 = config.default_r8_state();
         Self {
             config,
             controller,
@@ -371,17 +411,34 @@ impl ViewportBridge {
             r4_state: Arc::new(Mutex::new(RetainedR4RenderState::default())),
             r5_state: Arc::new(Mutex::new(RetainedR5RenderState::default())),
             r7_state: Arc::new(Mutex::new(initial_r7)),
+            r8_state: Arc::new(Mutex::new(initial_r8)),
         }
     }
 
     #[must_use]
     pub fn with_r7_state(self, r7_state: RetainedR7RenderState) -> Self {
+        self.controller
+            .set_pbr_execution_backend(r7_state.execution_backend);
+        self.controller
+            .set_pipeline_cache_path(r7_state.pipeline_cache_path.clone());
         *lock_r7_state(&self.r7_state) = r7_state;
         self
     }
 
+    #[must_use]
+    pub fn with_r8_state(self, r8_state: RetainedR8RenderState) -> Self {
+        *lock_r8_state(&self.r8_state) = r8_state;
+        self
+    }
+
     pub fn set_execution_backend(&self, backend: PbrExecutionBackend) {
+        self.controller.set_pbr_execution_backend(backend);
         lock_r7_state(&self.r7_state).execution_backend = backend;
+    }
+
+    #[must_use]
+    pub fn pbr_execution_backend(&self) -> PbrExecutionBackend {
+        self.controller.pbr_execution_backend()
     }
 
     pub fn set_async_compute_enabled(&self, enabled: bool) {
@@ -389,7 +446,39 @@ impl ViewportBridge {
     }
 
     pub fn set_pipeline_cache_path(&self, path: Option<PathBuf>) {
+        self.controller.set_pipeline_cache_path(path.clone());
         lock_r7_state(&self.r7_state).pipeline_cache_path = path;
+    }
+
+    #[must_use]
+    pub fn pipeline_cache_path(&self) -> Option<PathBuf> {
+        self.controller.pipeline_cache_path()
+    }
+
+    #[must_use]
+    pub fn async_compute_diagnostics(&self) -> Option<AsyncComputeDiagnostics> {
+        self.controller.async_compute_diagnostics()
+    }
+
+    #[must_use]
+    pub fn pipeline_cache_load_outcome(&self) -> Option<PipelineCacheLoadOutcome> {
+        self.controller.pipeline_cache_load_outcome()
+    }
+
+    pub fn set_geometry_path(&self, path: PbrGeometryPath) {
+        lock_r8_state(&self.r8_state).geometry_path = path;
+    }
+
+    pub fn set_shadow_path(&self, path: PbrShadowPath) {
+        lock_r8_state(&self.r8_state).shadow_path = path;
+    }
+
+    pub fn set_visibility_buffer(&self, config: Option<VisibilityBufferConfig>) {
+        lock_r8_state(&self.r8_state).visibility_buffer = config;
+    }
+
+    pub fn set_vsm(&self, config: Option<VsmPageTableConfig>) {
+        lock_r8_state(&self.r8_state).vsm = config;
     }
 
     pub fn set_main_pbr_mdi(&self, config: Option<MainPbrMdiConfig>) {
@@ -817,9 +906,22 @@ impl ViewportBridge {
         let r7_pushed = cursor.last_r7_revision != Some(r7_rev)
             && (r7_rev > 0 || cursor.last_r7_revision.is_some());
         if r7_pushed {
+            let next_r7 = retained.r7_render_state();
+            self.controller
+                .set_pbr_execution_backend(next_r7.execution_backend);
+            self.controller
+                .set_pipeline_cache_path(next_r7.pipeline_cache_path.clone());
             let mut r7 = lock_r7_state(&self.r7_state);
-            *r7 = retained.r7_render_state();
+            *r7 = next_r7;
             cursor.last_r7_revision = Some(r7_rev);
+        }
+        let r8_rev = retained.r8_revision();
+        let r8_pushed = cursor.last_r8_revision != Some(r8_rev)
+            && (r8_rev > 0 || cursor.last_r8_revision.is_some());
+        if r8_pushed {
+            let mut r8 = lock_r8_state(&self.r8_state);
+            *r8 = retained.r8_render_state();
+            cursor.last_r8_revision = Some(r8_rev);
         }
         drop(cursor);
 
@@ -855,6 +957,7 @@ impl ViewportBridge {
             volumetric_cloud_pushed,
             compute_vfx_pushed,
             r7_pushed,
+            r8_pushed,
             camera_layer_mask_pushed,
             pushed_instance_count,
             pushed_skin_matrix_count,
@@ -1203,12 +1306,28 @@ impl ViewportBridge {
             && (r7_revision > 0 || cursor.last_r7_revision.is_some());
         let commit_r7 = if r7_changed {
             let next = retained.r7_render_state();
+            self.controller
+                .set_pbr_execution_backend(next.execution_backend);
+            self.controller
+                .set_pipeline_cache_path(next.pipeline_cache_path.clone());
             let mut r7 = lock_r7_state(&self.r7_state);
             *r7 = next.clone();
             cursor.last_r7_revision = Some(r7_revision);
             next
         } else {
             lock_r7_state(&self.r7_state).clone()
+        };
+        let r8_revision = retained.r8_revision();
+        let r8_changed = cursor.last_r8_revision != Some(r8_revision)
+            && (r8_revision > 0 || cursor.last_r8_revision.is_some());
+        let commit_r8 = if r8_changed {
+            let next = retained.r8_render_state();
+            let mut r8 = lock_r8_state(&self.r8_state);
+            *r8 = next.clone();
+            cursor.last_r8_revision = Some(r8_revision);
+            next
+        } else {
+            lock_r8_state(&self.r8_state).clone()
         };
         drop(cursor);
 
@@ -1296,6 +1415,12 @@ impl ViewportBridge {
             pass_queue_hints: &commit_r7.pass_queue_hints,
             async_compute_enabled: commit_r7.async_compute_enabled,
             pipeline_cache_path: commit_r7.pipeline_cache_path.as_ref(),
+            r8_revision,
+            r8_changed,
+            geometry_path: commit_r8.geometry_path,
+            shadow_path: commit_r8.shadow_path,
+            visibility_buffer: commit_r8.visibility_buffer.as_ref(),
+            vsm: commit_r8.vsm.as_ref(),
             camera_layer_mask_revision,
             camera_layer_mask_changed,
             camera_layer_mask: commit_camera_layer_mask,
@@ -1329,6 +1454,7 @@ impl ViewportBridge {
             volumetric_cloud_pushed: volumetric_cloud_changed,
             compute_vfx_pushed: compute_vfx_changed,
             r7_pushed: r7_changed,
+            r8_pushed: r8_changed,
             camera_layer_mask_pushed: camera_layer_mask_changed,
             pushed_instance_count: instances_snapshot.len(),
             pushed_skin_matrix_count: if skin_changed { skin_slice.len() } else { 0 },
@@ -1645,8 +1771,13 @@ impl ViewportBridge {
         if !r7_changed {
             return false;
         }
+        let next_r7 = retained.r7_render_state();
+        self.controller
+            .set_pbr_execution_backend(next_r7.execution_backend);
+        self.controller
+            .set_pipeline_cache_path(next_r7.pipeline_cache_path.clone());
         let mut r7 = lock_r7_state(&self.r7_state);
-        *r7 = retained.r7_render_state();
+        *r7 = next_r7;
         cursor.last_r7_revision = Some(r7_rev);
         true
     }
@@ -1657,8 +1788,35 @@ impl ViewportBridge {
     }
 
     pub fn clear_r7_state(&self) {
+        self.controller
+            .set_pbr_execution_backend(PbrExecutionBackend::RenderGraphUnified);
+        self.controller.set_pipeline_cache_path(None);
         let mut r7 = lock_r7_state(&self.r7_state);
         r7.reset_for_pie();
+    }
+
+    pub fn sync_r8_from_retained(&self, retained: &RetainedRenderWorld) -> bool {
+        let mut cursor = lock_cursor(&self.incremental_cursor);
+        let r8_rev = retained.r8_revision();
+        let r8_changed = cursor.last_r8_revision != Some(r8_rev)
+            && (r8_rev > 0 || cursor.last_r8_revision.is_some());
+        if !r8_changed {
+            return false;
+        }
+        let mut r8 = lock_r8_state(&self.r8_state);
+        *r8 = retained.r8_render_state();
+        cursor.last_r8_revision = Some(r8_rev);
+        true
+    }
+
+    #[must_use]
+    pub fn r8_state(&self) -> RetainedR8RenderState {
+        lock_r8_state(&self.r8_state).clone()
+    }
+
+    pub fn clear_r8_state(&self) {
+        let mut r8 = lock_r8_state(&self.r8_state);
+        r8.reset_for_pie();
     }
 
     pub fn reset_for_pie(&self) {
@@ -1668,6 +1826,7 @@ impl ViewportBridge {
         self.clear_r4_state();
         self.clear_r5_state();
         self.clear_r7_state();
+        self.clear_r8_state();
     }
 
     pub fn reset_incremental_cursor(&self) {
