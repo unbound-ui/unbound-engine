@@ -8,6 +8,7 @@ pub mod envelope;
 pub mod error;
 pub mod hot_reload;
 pub mod i18n_delta_patch;
+pub mod i18n_font_fallback_store;
 pub mod i18n_locale_pref_store;
 pub mod i18n_ron_bundle;
 pub mod i18n_variant_store;
@@ -102,6 +103,35 @@ pub use i18n_delta_patch::{
     to_canonical_loc_rollback_journal_json, to_canonical_loc_rollback_journal_json_into,
     to_canonical_loc_rollback_journal_ron, to_canonical_loc_rollback_journal_ron_into,
     validate_loc_delta_patch_against_base,
+};
+pub use i18n_font_fallback_store::{
+    I18N_FONT_FALLBACK_ACTIVE_FILE_NAME, I18N_FONT_FALLBACK_BACKUP_SUFFIX,
+    I18N_FONT_FALLBACK_COVERAGE_BPS_SCALE, I18N_FONT_FALLBACK_DEFAULT_MAX_HISTORY,
+    I18N_FONT_FALLBACK_DEFAULT_MAX_QUARANTINE, I18N_FONT_FALLBACK_DIFF_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_FILE_EXTENSION, I18N_FONT_FALLBACK_HISTORY_DIR_NAME,
+    I18N_FONT_FALLBACK_MAX_CHAIN_LEN, I18N_FONT_FALLBACK_MAX_DIAGNOSTICS,
+    I18N_FONT_FALLBACK_MAX_HISTORY_LIMIT, I18N_FONT_FALLBACK_MAX_LOCALES,
+    I18N_FONT_FALLBACK_MAX_PAYLOAD_BYTES, I18N_FONT_FALLBACK_MAX_QUARANTINE_LIMIT,
+    I18N_FONT_FALLBACK_MAX_SIZE_ADJUST_BPS, I18N_FONT_FALLBACK_MAX_WEIGHT_CLASS,
+    I18N_FONT_FALLBACK_MIN_SIZE_ADJUST_BPS, I18N_FONT_FALLBACK_MIN_WEIGHT_CLASS,
+    I18N_FONT_FALLBACK_POLICY_DIGEST_DOMAIN, I18N_FONT_FALLBACK_QUARANTINE_DIR_NAME,
+    I18N_FONT_FALLBACK_QUARANTINE_SUFFIX, I18N_FONT_FALLBACK_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_SNAPSHOT_DIGEST_DOMAIN, I18N_FONT_FALLBACK_STORE_DIR_NAME,
+    I18N_FONT_FALLBACK_TEMP_SUFFIX, I18nFontFallbackDiffKind, I18nFontFallbackEntry,
+    I18nFontFallbackFaultInjection, I18nFontFallbackPolicyDiff, I18nFontFallbackPolicySnapshot,
+    I18nFontFallbackQuarantineRecord, I18nFontFallbackRecoveryReport,
+    I18nFontFallbackRecoverySource, I18nFontFallbackRole, I18nFontFallbackRollbackReport,
+    I18nFontFallbackSafeLoadOutcome, I18nFontFallbackSaveReport, I18nFontFallbackSnapshotSummary,
+    I18nFontFallbackStore, I18nFontFallbackStoreConfig, I18nFontFallbackStoreError,
+    I18nFontScriptProfile, I18nGlyphCoverageDiagnostic, I18nGlyphCoverageDiff,
+    I18nGlyphCoverageStatus, I18nLocaleFontPolicy, I18nLocaleFontPolicyDiff,
+    compute_glyph_coverage_bps, diff_i18n_font_fallback_snapshots,
+    parse_i18n_font_fallback_snapshot_json_bytes, parse_i18n_font_fallback_snapshot_json_str,
+    parse_i18n_font_fallback_snapshot_ron_bytes, parse_i18n_font_fallback_snapshot_ron_str,
+    to_canonical_i18n_font_fallback_snapshot_json,
+    to_canonical_i18n_font_fallback_snapshot_json_into,
+    to_canonical_i18n_font_fallback_snapshot_ron,
+    to_canonical_i18n_font_fallback_snapshot_ron_into, validate_i18n_font_virtual_path,
 };
 pub use i18n_locale_pref_store::{
     LOCALE_PREF_DEFAULT_FILE_NAME, LOCALE_PREF_DIGEST_DOMAIN, LOCALE_PREF_FILE_EXTENSION,
