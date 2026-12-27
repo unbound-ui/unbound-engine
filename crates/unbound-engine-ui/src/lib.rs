@@ -24,6 +24,7 @@ pub mod mod_load_order_delta_patch_view;
 pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
 pub mod mod_quarantine_view;
+pub mod mod_sandbox_attestation_delta_patch_view;
 pub mod mod_sandbox_attestation_view;
 pub mod mod_sandbox_quota_delta_patch_view;
 pub mod mod_sandbox_review_view;
@@ -376,6 +377,46 @@ pub use mod_quarantine_view::{
     format_mod_quarantine_snapshot_json_into, format_mod_quarantine_snapshot_ron,
     format_mod_quarantine_snapshot_ron_into, parse_mod_quarantine_snapshot_json_strict,
     parse_mod_quarantine_snapshot_ron_strict,
+};
+pub use mod_sandbox_attestation_delta_patch_view::{
+    MOD_SANDBOX_ATTESTATION_DELTA_BATCH_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_BATCH_TOKEN_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_DEFAULT_PAGE_SIZE,
+    MOD_SANDBOX_ATTESTATION_DELTA_DIFF_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_DELTA_DIGEST_HEX_LEN,
+    MOD_SANDBOX_ATTESTATION_DELTA_ITEM_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_MAX_CHAIN_DEPTH, MOD_SANDBOX_ATTESTATION_DELTA_MAX_PAGE_SIZE,
+    MOD_SANDBOX_ATTESTATION_DELTA_MAX_TEXT_LEN, MOD_SANDBOX_ATTESTATION_DELTA_STATE_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_TOKEN_DOMAIN, MOD_SANDBOX_ATTESTATION_DELTA_VIEW_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_VIEW_SCHEMA_VERSION, ModSandboxAttestationDeltaAnnotationInput,
+    ModSandboxAttestationDeltaAnnotationView, ModSandboxAttestationDeltaAuditStatus,
+    ModSandboxAttestationDeltaBatchDecisionStateView, ModSandboxAttestationDeltaBatchInput,
+    ModSandboxAttestationDeltaBatchSummaryView, ModSandboxAttestationDeltaDecisionStateView,
+    ModSandboxAttestationDeltaDecisionTarget, ModSandboxAttestationDeltaDiffSummaryView,
+    ModSandboxAttestationDeltaEntryInput, ModSandboxAttestationDeltaFilter,
+    ModSandboxAttestationDeltaKind, ModSandboxAttestationDeltaLockPolicy,
+    ModSandboxAttestationDeltaOpKind, ModSandboxAttestationDeltaPagination,
+    ModSandboxAttestationDeltaPatchAction, ModSandboxAttestationDeltaPatchActionOutcome,
+    ModSandboxAttestationDeltaPatchCodecError, ModSandboxAttestationDeltaPatchError,
+    ModSandboxAttestationDeltaPatchIntent, ModSandboxAttestationDeltaPatchItemView,
+    ModSandboxAttestationDeltaPatchSummary, ModSandboxAttestationDeltaPatchView,
+    ModSandboxAttestationDeltaPatchViewModel, ModSandboxAttestationDeltaReviewPhase,
+    ModSandboxAttestationDeltaReviewStatus, ModSandboxAttestationDeltaReviewVerdict,
+    ModSandboxAttestationDeltaRevocationSeverity, ModSandboxAttestationDeltaRevocationTargetKind,
+    ModSandboxAttestationDeltaRiskFlagView, ModSandboxAttestationDeltaRiskInput,
+    ModSandboxAttestationDeltaRiskKind, ModSandboxAttestationDeltaRiskSeverity,
+    ModSandboxAttestationDeltaSignaturePolicy, ModSandboxAttestationDeltaSortOrder,
+    ModSandboxAttestationDeltaTrustTier, ModSandboxAttestationDiffLineKind,
+    ModSandboxAttestationDiffLineView, ModSandboxAttestationRollbackPreviewView,
+    compute_mod_sandbox_attestation_delta_batch_token,
+    compute_mod_sandbox_attestation_delta_decision_token,
+    format_mod_sandbox_attestation_delta_patch_summary,
+    format_mod_sandbox_attestation_delta_patch_summary_into,
+    format_mod_sandbox_attestation_delta_patch_view_json,
+    format_mod_sandbox_attestation_delta_patch_view_json_into,
+    format_mod_sandbox_attestation_delta_patch_view_ron,
+    format_mod_sandbox_attestation_delta_patch_view_ron_into, is_valid_attestation_digest_hex,
+    parse_mod_sandbox_attestation_delta_patch_view_json_strict,
+    parse_mod_sandbox_attestation_delta_patch_view_ron_strict,
 };
 pub use mod_sandbox_attestation_view::{
     AttestationAuditVerdict, AttestationComplianceStatus, AttestationDispositionStateView,
