@@ -1,6 +1,6 @@
 use unbound_engine::assets::{
     AssetVariantEntry, AssetVariantKind, AssetVariantPolicy, BaseI18nCatalog,
-    I18nAssetVariantCatalog, I18nMergeOptions, MOUNT_PRIORITY_BASE, ModI18nOverlay,
+    I18nAssetVariantCatalog, I18nMergeOptions, MOUNT_PRIORITY_BASE, ModI18nOverlay, ModId,
     MountLayerOrigin, MountLayerTier, blake3_hex, merge_mod_i18n_overlays,
 };
 use unbound_engine::core::PieParticipant;
@@ -19,10 +19,10 @@ fn base_origin() -> MountLayerOrigin {
     }
 }
 
-fn mod_origin(id: &str, priority: u32) -> MountLayerOrigin {
+fn mod_origin(id: &str, priority: i32) -> MountLayerOrigin {
     MountLayerOrigin {
         mount_id: id.to_owned(),
-        tier: MountLayerTier::Mod,
+        tier: MountLayerTier::Mod(priority),
         priority,
     }
 }
@@ -400,7 +400,8 @@ fn live_locale_switch_fallback_chain_and_hot_catalog_updates_preserve_progress()
     );
     assert_eq!(secret_proj.body.resolved_locale.as_deref(), Some("en"));
 
-    let mut ja_mod = ModI18nOverlay::new("jp_story_patch", 100);
+    let mut ja_mod =
+        ModI18nOverlay::new(ModId::parse("jp_story_patch").expect("valid mod id"), 100);
     ja_mod.insert_entry("ja-JP", "dlg.secret.body", "誓約者のみが隠し門を知る。");
     let updated_snapshot = merge_mod_i18n_overlays(&base, &[ja_mod], &I18nMergeOptions::default())
         .expect("merge jp mod");
@@ -576,9 +577,9 @@ fn pie_enter_exit_and_participant_trait_zero_residue_rollback() {
 fn cross_input_order_determinism_and_canonical_ron_json_roundtrip() {
     let base = build_base_catalog();
 
-    let mut mod_a = ModI18nOverlay::new("mod_alpha", 10);
+    let mut mod_a = ModI18nOverlay::new(ModId::parse("mod_alpha").expect("valid mod id"), 10);
     mod_a.insert_entry("zh-Hans-CN", "dlg.intro.body", "烽火台已灭（Alpha）。");
-    let mut mod_b = ModI18nOverlay::new("mod_beta", 20);
+    let mut mod_b = ModI18nOverlay::new(ModId::parse("mod_beta").expect("valid mod id"), 20);
     mod_b.insert_entry("zh-Hans-CN", "dlg.intro.body", "烽火台已灭（Beta）。");
 
     let mut bridge_forward = NarrativeRuntimeBridge::from_catalogs(
