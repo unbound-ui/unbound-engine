@@ -3216,6 +3216,7 @@ fn require_json_u32(obj: &BTreeMap<String, ParsedJson>, key: &str) -> Result<u32
 
 #[derive(Debug, Clone)]
 enum RonValue {
+    #[allow(dead_code)]
     Bool(bool),
     Int(i128),
     Str(String),

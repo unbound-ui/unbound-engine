@@ -19,6 +19,26 @@ use unbound_engine_hub::{
 };
 
 use super::{TempDir, parse_json};
+use unbound_engine_hub::ParsedJson;
+
+fn json_get<'a>(val: &'a ParsedJson, key: &str) -> &'a ParsedJson {
+    val.as_object()
+        .expect("json object")
+        .get(key)
+        .unwrap_or_else(|| panic!("missing JSON key `{key}`"))
+}
+
+fn json_u64(val: &ParsedJson, key: &str) -> u64 {
+    json_get(val, key).as_u64().expect("json u64")
+}
+
+fn json_str<'a>(val: &'a ParsedJson, key: &str) -> &'a str {
+    json_get(val, key).as_str().expect("json str")
+}
+
+fn json_bool(val: &ParsedJson, key: &str) -> bool {
+    json_get(val, key).as_bool().expect("json bool")
+}
 
 fn hex64(ch: char) -> String {
     std::iter::repeat_n(ch, 64).collect()
@@ -131,9 +151,9 @@ fn narrative_checkpoint_inspect_diff_rollback_green_paths_and_out_atomic_write()
         inspect_raw
     );
     let inspect_json = parse_json(&inspect_raw);
-    assert_eq!(inspect_json.get_u64("schema_version"), Some(1));
-    assert_eq!(inspect_json.get_str("integrity_status"), Some("healthy"));
-    assert_eq!(inspect_json.get_u64("latest_generation"), Some(2));
+    assert_eq!(json_u64(&inspect_json, "schema_version"), 1);
+    assert_eq!(json_str(&inspect_json, "integrity_status"), "healthy");
+    assert_eq!(json_u64(&inspect_json, "latest_generation"), 2);
 
     let diff_out = temp.path().join("out/diff.ron");
     let diff_raw = run_hub_args([
@@ -170,11 +190,11 @@ fn narrative_checkpoint_inspect_diff_rollback_green_paths_and_out_atomic_write()
     ])
     .expect("diff json should succeed");
     let diff_json = parse_json(&diff_json_raw);
-    let diff_obj = diff_json.get("diff").expect("diff object");
-    assert_eq!(diff_obj.get_u64("from_generation"), Some(1));
-    assert_eq!(diff_obj.get_u64("to_generation"), Some(2));
-    assert_eq!(diff_obj.get_bool("locale_changed"), Some(true));
-    assert_eq!(diff_obj.get_bool("policy_changed"), Some(true));
+    let diff_obj = json_get(&diff_json, "diff");
+    assert_eq!(json_u64(diff_obj, "from_generation"), 1);
+    assert_eq!(json_u64(diff_obj, "to_generation"), 2);
+    assert!(json_bool(diff_obj, "locale_changed"));
+    assert!(json_bool(diff_obj, "policy_changed"));
 
     let rollback_out = temp.path().join("out/rollback.json");
     let rollback_raw = run_hub_args([
@@ -196,9 +216,9 @@ fn narrative_checkpoint_inspect_diff_rollback_green_paths_and_out_atomic_write()
         rollback_raw
     );
     let rollback_json = parse_json(&rollback_raw);
-    assert_eq!(rollback_json.get_u64("previous_generation"), Some(2));
-    assert_eq!(rollback_json.get_u64("restored_from_generation"), Some(1));
-    assert_eq!(rollback_json.get_u64("new_generation"), Some(3));
+    assert_eq!(json_u64(&rollback_json, "previous_generation"), 2);
+    assert_eq!(json_u64(&rollback_json, "restored_from_generation"), 1);
+    assert_eq!(json_u64(&rollback_json, "new_generation"), 3);
 
     let post_inspect = inspect_narrative_checkpoint_cli(&NarrativeCheckpointInspectOptions {
         store_dir: store_dir.clone(),
@@ -260,8 +280,8 @@ fn narrative_checkpoint_recover_dry_run_restores_backups_and_is_idempotent() {
     .expect_err("dry-run recover on dirty store should return exit 81");
     assert_eq!(dry_err.exit_code(), EXIT_NARRATIVE_CHECKPOINT_CORRUPTED);
     let dry_json = parse_json(&dry_err.to_string());
-    assert_eq!(dry_json.get_bool("dry_run"), Some(true));
-    assert_eq!(dry_json.get_bool("is_clean"), Some(false));
+    assert!(json_bool(&dry_json, "dry_run"));
+    assert!(!json_bool(&dry_json, "is_clean"));
     assert!(stale_tmp.exists(), "dry-run must not remove files");
 
     let apply_err = run_hub_args([
@@ -273,8 +293,8 @@ fn narrative_checkpoint_recover_dry_run_restores_backups_and_is_idempotent() {
     .expect_err("recover that performs cleanup should return exit 81");
     assert_eq!(apply_err.exit_code(), EXIT_NARRATIVE_CHECKPOINT_CORRUPTED);
     let apply_json = parse_json(&apply_err.to_string());
-    assert_eq!(apply_json.get_bool("dry_run"), Some(false));
-    assert_eq!(apply_json.get_bool("index_restored"), Some(true));
+    assert!(!json_bool(&apply_json, "dry_run"));
+    assert!(json_bool(&apply_json, "index_restored"));
     assert!(!stale_tmp.exists(), "stale tmp must be removed");
     assert!(!orphan_file.exists(), "orphan file must be removed");
 
@@ -286,8 +306,8 @@ fn narrative_checkpoint_recover_dry_run_restores_backups_and_is_idempotent() {
     ])
     .expect("idempotent second recover must succeed with exit 0");
     let second_json = parse_json(&second_raw);
-    assert_eq!(second_json.get_bool("is_clean"), Some(true));
-    assert_eq!(second_json.get_u64("latest_generation"), Some(2));
+    assert!(json_bool(&second_json, "is_clean"));
+    assert_eq!(json_u64(&second_json, "latest_generation"), 2);
 
     let restored_gen2 = parse_narrative_checkpoint_record_str(
         &fs::read_to_string(&gen2_path).expect("read restored gen2"),
