@@ -10,6 +10,7 @@ pub mod mod_bridge;
 pub mod mod_hot_reload;
 pub mod mod_profile_runtime_bridge;
 pub mod mod_runtime_bridge;
+pub mod narrative_runtime_bridge;
 pub mod net_bridge;
 pub mod pie;
 pub mod scene_manager;
@@ -169,6 +170,17 @@ pub use mod_runtime_bridge::{
     ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModRuntimeSaveGateReport,
     ModRuntimeStackState, ModSaveGateVerdict,
 };
+pub use narrative_runtime_bridge::{
+    DEFAULT_MAX_NARRATIVE_HISTORY_LEN, NARRATIVE_BRIDGE_PARTICIPANT_NAME,
+    NARRATIVE_BRIDGE_PROJECTION_DIGEST_DOMAIN, NARRATIVE_BRIDGE_SCHEMA_VERSION,
+    NARRATIVE_BRIDGE_SNAPSHOT_DIGEST_DOMAIN, NARRATIVE_BRIDGE_STATE_DIGEST_DOMAIN,
+    NarrativeAssetSlotRef, NarrativeChoiceSpec, NarrativeDiagnosticEntry, NarrativeDiagnosticKind,
+    NarrativeDiagnosticStats, NarrativeGraphSpec, NarrativeHistoryEntry, NarrativeNodeProjection,
+    NarrativeNodeSpec, NarrativeResolutionStatus, NarrativeRuntimeBridge,
+    NarrativeRuntimeBridgeError, NarrativeRuntimePolicy, NarrativeRuntimeSnapshot,
+    NarrativeSessionStatus, ResolvedNarrativeAssetVariant, ResolvedNarrativeChoice,
+    ResolvedNarrativeText,
+};
 pub use net_bridge::{
     DEFAULT_NET_BRIDGE_REDUNDANT_WINDOW, DEFAULT_NET_BRIDGE_TAIL_BYTES,
     DEFAULT_NET_BRIDGE_TAIL_TICKS, DESYNC_BUNDLE_DIR_NAME, DESYNC_REPORT_FILE_NAME,
@@ -302,6 +314,17 @@ pub mod prelude {
         ModRuntimeReloadDiagnostic, ModRuntimeReloadFault, ModRuntimeReloadOutcome,
         ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModRuntimeSaveGateReport,
         ModRuntimeStackState, ModSaveGateVerdict,
+    };
+    pub use crate::narrative_runtime_bridge::{
+        DEFAULT_MAX_NARRATIVE_HISTORY_LEN, NARRATIVE_BRIDGE_PARTICIPANT_NAME,
+        NARRATIVE_BRIDGE_PROJECTION_DIGEST_DOMAIN, NARRATIVE_BRIDGE_SCHEMA_VERSION,
+        NARRATIVE_BRIDGE_SNAPSHOT_DIGEST_DOMAIN, NARRATIVE_BRIDGE_STATE_DIGEST_DOMAIN,
+        NarrativeAssetSlotRef, NarrativeChoiceSpec, NarrativeDiagnosticEntry,
+        NarrativeDiagnosticKind, NarrativeDiagnosticStats, NarrativeGraphSpec,
+        NarrativeHistoryEntry, NarrativeNodeProjection, NarrativeNodeSpec,
+        NarrativeResolutionStatus, NarrativeRuntimeBridge, NarrativeRuntimeBridgeError,
+        NarrativeRuntimePolicy, NarrativeRuntimeSnapshot, NarrativeSessionStatus,
+        ResolvedNarrativeAssetVariant, ResolvedNarrativeChoice, ResolvedNarrativeText,
     };
     pub use crate::net_bridge::{
         DESYNC_BUNDLE_DIR_NAME, DESYNC_REPORT_FILE_NAME, DesyncBisectionResult,
