@@ -26,6 +26,7 @@ pub mod mod_load_order_delta_patch;
 pub mod mod_manifest;
 pub mod mod_manifest_lockfile;
 pub mod mod_overlay_diff;
+pub mod mod_profile_delta_patch;
 pub mod mod_resolver;
 pub mod mod_sandbox_attestation;
 pub mod mod_sandbox_attestation_delta_patch;
@@ -346,6 +347,33 @@ pub use mod_overlay_diff::{
     ModOverlaySnapshot, ModOverlayStats, OverlayAssetChange, OverlayAssetChangeKind,
     OverlayLayerKind, OverlayLayerRef, audit_mod_overlay_stack, audit_mod_stack_snapshot,
     audit_virtual_mount_stack, diff_mod_stacks, diff_virtual_mount_stacks,
+};
+pub use mod_profile_delta_patch::{
+    MAX_MOD_PROFILE_DELTA_BYTES, MAX_MOD_PROFILE_DESCRIPTION_LEN, MAX_MOD_PROFILE_ID_LEN,
+    MAX_MOD_PROFILE_METADATA_ENTRIES, MAX_MOD_PROFILE_METADATA_KEY_LEN,
+    MAX_MOD_PROFILE_METADATA_VALUE_LEN, MAX_MOD_PROFILE_NAME_LEN, MAX_MOD_PROFILE_OVERRIDE_KEY_LEN,
+    MAX_MOD_PROFILE_OVERRIDE_VALUE_LEN, MAX_MOD_PROFILE_OVERRIDES_PER_MOD, MAX_MOD_PROFILE_TAG_LEN,
+    MAX_MOD_PROFILE_TAGS, MAX_MOD_PROFILE_WORKSPACE_ID_LEN, MAX_MOD_PROFILES_PER_SET,
+    MAX_MODS_PER_PROFILE, MOD_PROFILE_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    MOD_PROFILE_DELTA_PATCH_DIGEST_DOMAIN, MOD_PROFILE_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    MOD_PROFILE_DELTA_ROLLBACK_DIGEST_DOMAIN, MOD_PROFILE_DELTA_SCHEMA_VERSION,
+    MOD_PROFILE_DELTA_VERIFICATION_DIGEST_DOMAIN, MOD_PROFILE_SET_SNAPSHOT_DIGEST_DOMAIN,
+    ModProfileCoreModDelta, ModProfileCoreModDeltaOp, ModProfileDeltaApplyOutcome,
+    ModProfileDeltaDiagnostic, ModProfileDeltaDiagnosticCode, ModProfileDeltaDiagnosticReport,
+    ModProfileDeltaDiagnosticSeverity, ModProfileDeltaDiagnosticSummary, ModProfileDeltaError,
+    ModProfileDeltaOpKind, ModProfileDeltaPatch, ModProfileDeltaPreflightOptions,
+    ModProfileDeltaRollbackPlan, ModProfileDeltaStats, ModProfileDeltaVerificationReport,
+    ModProfileModEntry, ModProfileProtectionPolicy, ModProfileRecord, ModProfileRecordDelta,
+    ModProfileRecordDeltaOp, ModProfileScalarDelta, ModProfileSetSnapshot,
+    ModProfileSetSnapshotBuilder, apply_mod_profile_delta, apply_mod_profile_delta_cloned,
+    apply_mod_profile_delta_cloned_with_options, apply_mod_profile_delta_rollback,
+    apply_mod_profile_delta_rollback_cloned, apply_mod_profile_delta_with_options,
+    build_mod_profile_rollback_plan, diagnose_mod_profile_delta,
+    diagnose_mod_profile_delta_with_options, plan_mod_profile_delta,
+    plan_mod_profile_delta_with_rollback, preflight_mod_profile_delta,
+    preflight_mod_profile_delta_with_options, validate_mod_profile_id,
+    validate_mod_profile_override_key, validate_mod_profile_workspace_id, verify_mod_profile_delta,
+    verify_mod_profile_delta_with_options,
 };
 pub use mod_resolver::{
     MOD_RESOLVE_PLAN_DIGEST_DOMAIN, MOD_RESOLVE_PLAN_SCHEMA_VERSION,

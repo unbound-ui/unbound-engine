@@ -21,6 +21,7 @@ mod e5_mod_load_order_delta_patch;
 mod e5_mod_manifest_and_stack;
 mod e5_mod_manifest_lockfile;
 mod e5_mod_overlay_diff;
+mod e5_mod_profile_delta_patch;
 mod e5_mod_resolver;
 mod e5_mod_sandbox_attestation;
 mod e5_mod_sandbox_attestation_delta_patch;

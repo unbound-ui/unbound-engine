@@ -13,6 +13,7 @@ mod mod_conflict_panel;
 mod mod_delta_bundle_panel;
 mod mod_dependency_lock_panel;
 mod mod_hot_reload_panel;
+mod mod_load_order_delta_patch_panel;
 mod mod_lockfile_panel;
 mod mod_sandbox_attestation_panel;
 mod mod_sandbox_quota_panel;

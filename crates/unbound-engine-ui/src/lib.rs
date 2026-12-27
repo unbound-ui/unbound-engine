@@ -24,6 +24,7 @@ pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
 pub mod mod_quarantine_view;
 pub mod mod_sandbox_attestation_view;
+pub mod mod_sandbox_quota_delta_patch_view;
 pub mod mod_sandbox_review_view;
 pub mod narrative_checkpoint_review_view;
 pub mod narrative_hud_view;
@@ -362,6 +363,43 @@ pub use mod_sandbox_attestation_view::{
     format_mod_sandbox_attestation_view_json_into, format_mod_sandbox_attestation_view_ron,
     format_mod_sandbox_attestation_view_ron_into, parse_mod_sandbox_attestation_view_json_strict,
     parse_mod_sandbox_attestation_view_ron_strict,
+};
+pub use mod_sandbox_quota_delta_patch_view::{
+    MOD_SANDBOX_QUOTA_DELTA_BATCH_DIGEST_DOMAIN, MOD_SANDBOX_QUOTA_DELTA_BATCH_TOKEN_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_BPS_SCALE, MOD_SANDBOX_QUOTA_DELTA_DEFAULT_PAGE_SIZE,
+    MOD_SANDBOX_QUOTA_DELTA_DIFF_DIGEST_DOMAIN, MOD_SANDBOX_QUOTA_DELTA_ESCALATION_BLOCK_BPS,
+    MOD_SANDBOX_QUOTA_DELTA_ESCALATION_WARN_BPS,
+    MOD_SANDBOX_QUOTA_DELTA_HARD_MAX_CAPABILITY_SWITCH,
+    MOD_SANDBOX_QUOTA_DELTA_HARD_MAX_CONCURRENT_TASKS,
+    MOD_SANDBOX_QUOTA_DELTA_HARD_MAX_CPU_BUDGET_US, MOD_SANDBOX_QUOTA_DELTA_HARD_MAX_FILE_HANDLES,
+    MOD_SANDBOX_QUOTA_DELTA_HARD_MAX_FRAME_SLICE_US, MOD_SANDBOX_QUOTA_DELTA_HARD_MAX_MEMORY_BYTES,
+    MOD_SANDBOX_QUOTA_DELTA_HARD_MAX_NETWORK_IPC_RATE,
+    MOD_SANDBOX_QUOTA_DELTA_HARD_MAX_STORAGE_BYTES, MOD_SANDBOX_QUOTA_DELTA_ITEM_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_MAX_PAGE_SIZE, MOD_SANDBOX_QUOTA_DELTA_STATE_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_TOKEN_DOMAIN, MOD_SANDBOX_QUOTA_DELTA_VIEW_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_DELTA_VIEW_SCHEMA_VERSION, ModSandboxQuotaCategory,
+    ModSandboxQuotaDecisionTarget, ModSandboxQuotaDeltaAnnotationInput,
+    ModSandboxQuotaDeltaAnnotationView, ModSandboxQuotaDeltaBatchDecisionStateView,
+    ModSandboxQuotaDeltaBatchInput, ModSandboxQuotaDeltaBatchSummaryView,
+    ModSandboxQuotaDeltaDecisionStateView, ModSandboxQuotaDeltaDiffSummaryView,
+    ModSandboxQuotaDeltaEntryInput, ModSandboxQuotaDeltaFilter, ModSandboxQuotaDeltaOpKind,
+    ModSandboxQuotaDeltaPagination, ModSandboxQuotaDeltaPatchAction,
+    ModSandboxQuotaDeltaPatchActionOutcome, ModSandboxQuotaDeltaPatchCodecError,
+    ModSandboxQuotaDeltaPatchError, ModSandboxQuotaDeltaPatchIntent,
+    ModSandboxQuotaDeltaPatchItemView, ModSandboxQuotaDeltaPatchSummary,
+    ModSandboxQuotaDeltaPatchView, ModSandboxQuotaDeltaPatchViewModel,
+    ModSandboxQuotaDeltaRiskFlagView, ModSandboxQuotaDeltaRiskInput, ModSandboxQuotaLockPolicy,
+    ModSandboxQuotaReviewPhase, ModSandboxQuotaReviewStatus, ModSandboxQuotaReviewVerdict,
+    ModSandboxQuotaRiskKind, ModSandboxQuotaRiskSeverity, ModSandboxQuotaSortOrder,
+    compute_mod_sandbox_quota_delta_batch_token, compute_mod_sandbox_quota_delta_decision_token,
+    format_mod_sandbox_quota_delta_patch_summary,
+    format_mod_sandbox_quota_delta_patch_summary_into,
+    format_mod_sandbox_quota_delta_patch_view_json,
+    format_mod_sandbox_quota_delta_patch_view_json_into,
+    format_mod_sandbox_quota_delta_patch_view_ron,
+    format_mod_sandbox_quota_delta_patch_view_ron_into,
+    parse_mod_sandbox_quota_delta_patch_view_json_strict,
+    parse_mod_sandbox_quota_delta_patch_view_ron_strict,
 };
 pub use mod_sandbox_review_view::{
     MOD_SANDBOX_REVIEW_DEFAULT_WARN_THRESHOLD_BPS, MOD_SANDBOX_REVIEW_PACK_DIGEST_DOMAIN,

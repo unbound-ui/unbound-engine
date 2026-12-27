@@ -15,6 +15,7 @@ pub mod mod_conflict_panel;
 pub mod mod_delta_bundle_panel;
 pub mod mod_dependency_lock_panel;
 pub mod mod_hot_reload_panel;
+pub mod mod_load_order_delta_patch_panel;
 pub mod mod_lockfile_panel;
 pub mod mod_sandbox_attestation_panel;
 pub mod mod_sandbox_quota_panel;
@@ -259,6 +260,28 @@ pub use mod_hot_reload_panel::{
     ModHotReloadSortOrder, ModHotReloadTransactionInput, ModHotReloadTransactionOutcome,
     classify_hot_reload_strategy_severity, classify_invalidation_reason_severity,
     classify_transaction_outcome_severity, diff_mod_hot_reload_panels,
+};
+pub use mod_load_order_delta_patch_panel::{
+    MOD_LOAD_ORDER_DELTA_PATCH_DIFF_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_PATCH_PANEL_BPS_SCALE,
+    MOD_LOAD_ORDER_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_PATCH_PANEL_SCHEMA_VERSION, ModLoadOrderApprovalStatusView,
+    ModLoadOrderBaselineDiffRow, ModLoadOrderBaselineEntryInput, ModLoadOrderBaselineRow,
+    ModLoadOrderConflictFindingInput, ModLoadOrderConflictFindingRow, ModLoadOrderConflictKindView,
+    ModLoadOrderDeltaActionView, ModLoadOrderDeltaOpInput, ModLoadOrderDeltaOpRow,
+    ModLoadOrderDeltaOpSortOrder, ModLoadOrderDeltaPatchAlert, ModLoadOrderDeltaPatchAlertKind,
+    ModLoadOrderDeltaPatchDiffKindView, ModLoadOrderDeltaPatchFilter,
+    ModLoadOrderDeltaPatchHealthStatus, ModLoadOrderDeltaPatchPanel,
+    ModLoadOrderDeltaPatchPanelInput, ModLoadOrderDeltaPatchPanelSnapshot,
+    ModLoadOrderDeltaPatchQuarantineInput, ModLoadOrderDeltaPatchQuarantineRow,
+    ModLoadOrderDeltaPatchRecoveryInput, ModLoadOrderDeltaPatchRecoverySourceView,
+    ModLoadOrderDeltaPatchSeverity, ModLoadOrderDeltaPatchSnapshotInput,
+    ModLoadOrderDeltaPatchSnapshotRow, ModLoadOrderDeltaPatchSortOrder,
+    ModLoadOrderDeltaPatchSummary, ModLoadOrderDeltaPatchVersionDiff, ModLoadOrderLockPolicyView,
+    ModLoadOrderOpDiffRow, ModLoadOrderPreflightAuditInput, ModLoadOrderPriorityTierView,
+    ModLoadOrderRiskLevelView, ModLoadOrderRiskTransitionKind, ModLoadOrderRiskTransitionRow,
+    classify_load_order_alert_severity, classify_load_order_approval_severity,
+    classify_load_order_recovery_severity, classify_load_order_risk_severity,
+    diff_mod_load_order_delta_patch_snapshots,
 };
 pub use mod_lockfile_panel::{
     MOD_LOCKFILE_PANEL_DIGEST_DOMAIN, MOD_LOCKFILE_PANEL_SCHEMA_VERSION, ModLockfileDriftItem,
