@@ -6,6 +6,7 @@ pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
 pub mod i18n_import;
+pub mod i18n_plural_bidi;
 pub mod i18n_qa;
 pub mod input;
 pub mod localization;
@@ -72,6 +73,19 @@ pub use i18n_import::{
     hot_reload_i18n_csv_batch, hot_reload_i18n_csv_batch_with_scratch, import_i18n_csv,
     import_i18n_csv_with_scratch, parse_rfc4180_csv_into, preview_i18n_csv_import,
     preview_i18n_csv_import_with_scratch,
+};
+pub use i18n_plural_bidi::{
+    BIDI_FSI, BIDI_LRI, BIDI_PDI, BIDI_RLI, BidiIsolateMode, HorizontalSpan,
+    I18N_PLURAL_BIDI_DIGEST_DOMAIN, I18N_PLURAL_BIDI_REPORT_SCHEMA_VERSION, PluralBidiAuditEntry,
+    PluralBidiAuditReport, PluralCategory, PluralDiagnostic, PluralFallbackReason,
+    PluralMessageSet, PluralRenderOutcome, PluralRuleFamily, ResolvedTextDirection, TextDirection,
+    audit_plural_bidi, classify_cldr_plural_int, detect_first_strong_direction,
+    export_plural_bidi_audit_json, export_plural_bidi_audit_json_into,
+    format_plural_bidi_audit_json, format_plural_bidi_audit_json_into, is_rtl_locale_tag,
+    isolate_bidi_segment, isolate_bidi_segment_into, mirror_span_horizontal,
+    mirror_span_horizontal_f32, normalize_language_subtag, plural_rule_family_for_tag,
+    render_template_with_bidi_isolates, render_template_with_bidi_isolates_into,
+    required_plural_categories, resolve_text_direction,
 };
 pub use i18n_qa::{
     DEFAULT_MAX_EXPANSION_RATIO_PERMILLE, DEFAULT_MIN_BASE_CHARS_FOR_EXPANSION,
