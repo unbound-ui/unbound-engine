@@ -288,7 +288,13 @@ fn zero_alloc_steady_state_ndjson_codec_and_live_ctl_dispatch() {
         .encode_response_into(&resp, &mut enc_buf)
         .expect("warmup encode_response_into");
     dispatcher
-        .dispatch_command_into(&mut app, &req_id, CtlCommand::Ping, &codec, &mut dispatch_buf)
+        .dispatch_command_into(
+            &mut app,
+            &req_id,
+            CtlCommand::Ping,
+            &codec,
+            &mut dispatch_buf,
+        )
         .expect("warmup ping dispatch");
     dispatcher
         .dispatch_command_into(
@@ -445,9 +451,7 @@ fn zero_alloc_steady_state_snapshot_serialization_cursor_and_sha256() {
             world_summary
                 .to_json_into(&mut json_buf)
                 .expect("world_summary json");
-            filtered
-                .to_json_into(&mut json_buf)
-                .expect("filtered json");
+            filtered.to_json_into(&mut json_buf).expect("filtered json");
             step_report
                 .to_json_into(&mut json_buf)
                 .expect("step_report json");
@@ -515,7 +519,10 @@ fn fault_injection_malformed_frames_oversized_payloads_and_gated_commands() {
     let mut bad_rpc = CtlRequest::new(1_u64, CTL_METHOD_PING, json!(null));
     bad_rpc.jsonrpc = "1.0".to_owned();
     let resp = dispatcher.dispatch_request(&mut app, &bad_rpc);
-    assert_eq!(resp.error.expect("bad rpc").kind, CtlErrorCode::InvalidRequest);
+    assert_eq!(
+        resp.error.expect("bad rpc").kind,
+        CtlErrorCode::InvalidRequest
+    );
 
     let mut bad_ver = CtlRequest::new(2_u64, CTL_METHOD_PING, json!(null));
     bad_ver.protocol_version = LIVE_CTL_PROTOCOL_VERSION + 7;
@@ -554,7 +561,10 @@ fn fault_injection_malformed_frames_oversized_payloads_and_gated_commands() {
         .encode_request_into(&ping_req, &mut buf)
         .expect_err("oversized encode must fail");
     assert_eq!(err.kind, CtlErrorCode::FrameTooLarge);
-    assert!(buf.is_empty(), "out buffer must be cleared on FrameTooLarge");
+    assert!(
+        buf.is_empty(),
+        "out buffer must be cleared on FrameTooLarge"
+    );
 
     let unbounded_payload = vec![b'a'; 1024];
     let mut unbounded_reader = Cursor::new(unbounded_payload.as_slice());
@@ -670,7 +680,11 @@ fn fault_injection_malformed_frames_oversized_payloads_and_gated_commands() {
         assert_eq!(err.kind, CtlErrorCode::MutationDisabled);
         assert_eq!(err.code, CtlErrorCode::MutationDisabled.numeric_code());
     }
-    assert_eq!(app.tick(), tick_before, "read-only mode must not mutate tick");
+    assert_eq!(
+        app.tick(),
+        tick_before,
+        "read-only mode must not mutate tick"
+    );
 
     // Step limit boundary when mutations are enabled.
     dispatcher.set_config(LiveCtlConfig {
@@ -678,11 +692,17 @@ fn fault_injection_malformed_frames_oversized_payloads_and_gated_commands() {
         allow_world_mutations: true,
     });
     let zero_step = dispatcher
-        .dispatch_command(&mut app, CtlCommand::WorldStepTicks(StepTicksParams { ticks: 0 }))
+        .dispatch_command(
+            &mut app,
+            CtlCommand::WorldStepTicks(StepTicksParams { ticks: 0 }),
+        )
         .expect_err("ticks=0 must fail");
     assert_eq!(zero_step.kind, CtlErrorCode::InvalidParams);
     let over_step = dispatcher
-        .dispatch_command(&mut app, CtlCommand::WorldStepTicks(StepTicksParams { ticks: 11 }))
+        .dispatch_command(
+            &mut app,
+            CtlCommand::WorldStepTicks(StepTicksParams { ticks: 11 }),
+        )
         .expect_err("ticks>max_step_ticks must fail");
     assert_eq!(over_step.kind, CtlErrorCode::StepLimitExceeded);
 
@@ -691,8 +711,9 @@ fn fault_injection_malformed_frames_oversized_payloads_and_gated_commands() {
     let stream_input = format!("{{broken_json\n{ping_line}");
     let mut reader = Cursor::new(stream_input.as_bytes());
     let mut writer = Vec::new();
-    let processed = serve_ndjson_stream(&mut dispatcher, &mut app, &mut reader, &mut writer, &codec)
-        .expect("serve_ndjson_stream must not fail on malformed JSON line");
+    let processed =
+        serve_ndjson_stream(&mut dispatcher, &mut app, &mut reader, &mut writer, &codec)
+            .expect("serve_ndjson_stream must not fail on malformed JSON line");
     assert_eq!(processed, 2);
     let output_str = std::str::from_utf8(&writer).expect("utf8 output");
     let lines: Vec<&str> = output_str.lines().collect();
@@ -747,7 +768,10 @@ fn fault_injection_out_of_bounds_indices_corrupt_payloads_and_sequential_determi
         let err = SnapshotCursor::decode(bad_cursor).expect_err("corrupt cursor must fail");
         assert!(matches!(
             err,
-            InspectorError::Serialization { format: "cursor", .. }
+            InspectorError::Serialization {
+                format: "cursor",
+                ..
+            }
         ));
     }
 
@@ -843,5 +867,8 @@ fn fault_injection_out_of_bounds_indices_corrupt_payloads_and_sequential_determi
 
     let run_a = run_sequential_capture();
     let run_b = run_sequential_capture();
-    assert_eq!(run_a, run_b, "sequential sampling snapshots must be bit-for-bit deterministic");
+    assert_eq!(
+        run_a, run_b,
+        "sequential sampling snapshots must be bit-for-bit deterministic"
+    );
 }

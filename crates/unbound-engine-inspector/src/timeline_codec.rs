@@ -434,16 +434,15 @@ impl CompressedTimeline {
                 message: err.to_string(),
             });
         }
-        let payload_bytes = &out[BINARY_HEADER_LEN..];
-        let payload_len = u32::try_from(payload_bytes.len()).map_err(|_| {
-            let len = payload_bytes.len();
+        let payload_raw_len = out.len() - BINARY_HEADER_LEN;
+        let Ok(payload_len) = u32::try_from(payload_raw_len) else {
             out.clear();
-            codec_err(
+            return Err(codec_err(
                 "invalid_timeline",
-                format!("compressed timeline payload exceeds u32::MAX bytes ({len})"),
-            )
-        })?;
-        let digest = blake3::hash(payload_bytes);
+                format!("compressed timeline payload exceeds u32::MAX bytes ({payload_raw_len})"),
+            ));
+        };
+        let digest = blake3::hash(&out[BINARY_HEADER_LEN..]);
         out[0..8].copy_from_slice(&TIMELINE_BINARY_MAGIC);
         out[8..12].copy_from_slice(&self.schema_version.to_le_bytes());
         out[12..16].copy_from_slice(&payload_len.to_le_bytes());
