@@ -293,7 +293,10 @@ impl fmt::Display for LocalizationError {
             Self::InvalidLocaleTag { tag } => {
                 write!(f, "invalid or unsupported locale tag '{tag}'")
             }
-            Self::EmptyKey => write!(f, "localization key must not be empty or contain whitespace"),
+            Self::EmptyKey => write!(
+                f,
+                "localization key must not be empty or contain whitespace"
+            ),
             Self::DuplicateKey { key } => {
                 write!(f, "duplicate localization key '{key}' in bundle")
             }
@@ -309,7 +312,11 @@ impl fmt::Display for LocalizationError {
                 "invalid placeholder syntax in key '{key}' (template '{template}'): {reason}"
             ),
             Self::MissingKey { locale, key } => {
-                write!(f, "missing localization key '{key}' for locale '{}'", locale.tag())
+                write!(
+                    f,
+                    "missing localization key '{key}' for locale '{}'",
+                    locale.tag()
+                )
             }
         }
     }
@@ -1284,10 +1291,7 @@ impl LocalizationTable {
                     severity: LocalizationDiagnosticKind::MissingKey.severity(),
                     locale: self.base_locale,
                     key: key.clone(),
-                    detail: format!(
-                        "missing key in base locale '{}'",
-                        self.base_locale.tag()
-                    ),
+                    detail: format!("missing key in base locale '{}'", self.base_locale.tag()),
                 });
             }
         }
@@ -1812,10 +1816,7 @@ impl<'a> RonParser<'a> {
             return Err(self.syntax_err("expected identifier, found end of input"));
         };
         if !(first.is_ascii_alphabetic() || first == b'_') {
-            return Err(self.syntax_err(format!(
-                "expected identifier, found '{}'",
-                first as char
-            )));
+            return Err(self.syntax_err(format!("expected identifier, found '{}'", first as char)));
         }
         self.advance_byte();
         while let Some(b) = self.peek() {
@@ -1843,9 +1844,9 @@ impl<'a> RonParser<'a> {
             }
         }
         if digits.is_empty() {
-            return Err(self.syntax_err(format!(
-                "expected unsigned integer at byte offset {start}"
-            )));
+            return Err(
+                self.syntax_err(format!("expected unsigned integer at byte offset {start}"))
+            );
         }
         digits
             .parse::<u32>()
@@ -1945,9 +1946,9 @@ impl<'a> RonParser<'a> {
         if self.peek() != Some(b'(') {
             let name = self.parse_ident()?;
             if name != "LocaleBundleDef" {
-                return Err(self.syntax_err(format!(
-                    "expected 'LocaleBundleDef' or '(', found '{name}'"
-                )));
+                return Err(
+                    self.syntax_err(format!("expected 'LocaleBundleDef' or '(', found '{name}'"))
+                );
             }
         }
         self.expect_byte(b'(')?;
@@ -2194,9 +2195,7 @@ impl<'a> RonParser<'a> {
                 self.expect_byte(b')')?;
                 Ok(Some(value))
             }
-            _ => Err(self.syntax_err(format!(
-                "expected 'Some(...)' or 'None', found '{ident}'"
-            ))),
+            _ => Err(self.syntax_err(format!("expected 'Some(...)' or 'None', found '{ident}'"))),
         }
     }
 }
