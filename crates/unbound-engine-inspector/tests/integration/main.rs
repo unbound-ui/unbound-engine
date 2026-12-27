@@ -5,6 +5,7 @@ mod i18n_asset_variant_panel;
 mod i18n_font_fallback_panel;
 mod i18n_font_locale_panel;
 mod i18n_glossary_term_panel;
+mod i18n_locale_catalog_delta_patch_panel;
 mod i18n_qa_panel;
 mod i18n_variant_history_panel;
 mod live_ctl;
