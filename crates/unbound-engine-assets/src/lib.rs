@@ -9,6 +9,7 @@ pub mod loader;
 pub mod meta;
 pub mod mod_bundle;
 pub mod mod_config_patch;
+pub mod mod_hot_reload_plan;
 pub mod mod_i18n_overlay;
 pub mod mod_manifest;
 pub mod mod_overlay_diff;
@@ -79,6 +80,14 @@ pub use mod_config_patch::{
     MAX_CONFIG_PATCH_PATH_LEN, MAX_CONFIG_PATCH_PATH_SEGMENTS, ModConfigPatch,
     is_reserved_config_patch_path, merge_mod_config_patches,
     merge_mod_config_patches_for_active_mods, normalize_config_patch_path,
+};
+pub use mod_hot_reload_plan::{
+    AffectedModRecord, AssetInvalidationReason, ColdRestartReason, InvalidationAssetEntry,
+    MOD_HOT_RELOAD_CHECKPOINT_DIGEST_DOMAIN, MOD_HOT_RELOAD_PLAN_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_SCHEMA_VERSION, ModChangeEvent, ModChangeEventKind, ModHotReloadPlan,
+    ModHotReloadPlanOptions, ModHotReloadStrategy, ModImpactKind, RollbackAssetBaseline,
+    RollbackCheckpointSummary, ShadowedModChangeEvent, plan_mod_hot_reload,
+    plan_mod_hot_reload_with_options,
 };
 pub use mod_i18n_overlay::{
     BaseI18nCatalog, DEFAULT_FALLBACK_LOCALE, I18nAuditDiagnostic, I18nDiagnosticKind,
