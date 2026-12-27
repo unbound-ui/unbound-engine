@@ -8,6 +8,7 @@ pub mod i18n_font_locale_panel;
 pub mod i18n_qa_panel;
 pub mod live_ctl;
 pub mod mod_conflict_panel;
+pub mod mod_delta_bundle_panel;
 pub mod mod_hot_reload_panel;
 pub mod mod_lockfile_panel;
 pub mod mod_save_quarantine_panel;
@@ -138,6 +139,14 @@ pub use mod_conflict_panel::{
     ModDependencyDiagnosticEntry, ModTopologyDiagnosticCategory, ModTopologyNode,
     ModTopologySortOrder, classify_owner_flip_severity, classify_resolve_diagnostic_category,
     classify_resolve_severity, classify_shadow_kind_severity, diff_mod_conflict_panels,
+};
+pub use mod_delta_bundle_panel::{
+    MOD_DELTA_BUNDLE_PANEL_DIGEST_DOMAIN, MOD_DELTA_BUNDLE_PANEL_SCHEMA_VERSION, ModDeltaAlertKind,
+    ModDeltaAlertSeverity, ModDeltaApplyVerdict, ModDeltaBundleAlert, ModDeltaBundleFilter,
+    ModDeltaBundlePanel, ModDeltaBundlePanelInput, ModDeltaBundlePanelSnapshot,
+    ModDeltaBundleSummary, ModDeltaChangeKind, ModDeltaDiffEntry, ModDeltaEntryRollbackFeasibility,
+    ModDeltaRollbackPreview, ModDeltaRollbackStatus, ModDeltaSortOrder,
+    classify_delta_alert_severity,
 };
 pub use mod_hot_reload_panel::{
     HotReloadAffectedModEntry, HotReloadCheckpointView, HotReloadColdRestartEntry,
