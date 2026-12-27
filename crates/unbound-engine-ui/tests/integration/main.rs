@@ -26,6 +26,7 @@ mod e5_narrative_hud_view;
 mod e5_narrative_lint_audit;
 mod e5_narrative_media_delta_patch_view;
 mod e5_narrative_media_subtitle_view;
+mod mod_i18n_overlay_delta_patch_view;
 mod perf_06_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod pie_viewport_passthrough;

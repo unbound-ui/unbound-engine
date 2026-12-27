@@ -19,6 +19,7 @@ pub mod localization;
 pub mod minimap;
 pub mod mod_capability_policy_view;
 pub mod mod_dependency_lock_view;
+pub mod mod_i18n_overlay_delta_patch_view;
 pub mod mod_load_order_delta_patch_view;
 pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
@@ -279,6 +280,40 @@ pub use mod_dependency_lock_view::{
     format_mod_dependency_lock_view_json_into, format_mod_dependency_lock_view_ron,
     format_mod_dependency_lock_view_ron_into, parse_mod_dependency_lock_view_json_strict,
     parse_mod_dependency_lock_view_ron_strict, parse_semver_triple,
+};
+pub use mod_i18n_overlay_delta_patch_view::{
+    MOD_I18N_OVERLAY_DELTA_BATCH_DIGEST_DOMAIN, MOD_I18N_OVERLAY_DELTA_BATCH_TOKEN_DOMAIN,
+    MOD_I18N_OVERLAY_DELTA_DEFAULT_PAGE_SIZE, MOD_I18N_OVERLAY_DELTA_DIFF_DIGEST_DOMAIN,
+    MOD_I18N_OVERLAY_DELTA_ITEM_DIGEST_DOMAIN, MOD_I18N_OVERLAY_DELTA_MAX_PAGE_SIZE,
+    MOD_I18N_OVERLAY_DELTA_MAX_PLACEHOLDERS, MOD_I18N_OVERLAY_DELTA_MAX_TEXT_LEN,
+    MOD_I18N_OVERLAY_DELTA_STATE_DIGEST_DOMAIN, MOD_I18N_OVERLAY_DELTA_TOKEN_DOMAIN,
+    MOD_I18N_OVERLAY_DELTA_VIEW_DIGEST_DOMAIN, MOD_I18N_OVERLAY_DELTA_VIEW_SCHEMA_VERSION,
+    ModI18nOverlayDeltaAnnotationInput, ModI18nOverlayDeltaAnnotationView,
+    ModI18nOverlayDeltaBatchDecisionStateView, ModI18nOverlayDeltaBatchInput,
+    ModI18nOverlayDeltaBatchSummaryView, ModI18nOverlayDeltaDecisionStateView,
+    ModI18nOverlayDeltaDecisionTarget, ModI18nOverlayDeltaDiffSummaryView,
+    ModI18nOverlayDeltaEntryInput, ModI18nOverlayDeltaFilter, ModI18nOverlayDeltaKind,
+    ModI18nOverlayDeltaOpKind, ModI18nOverlayDeltaPagination, ModI18nOverlayDeltaPatchAction,
+    ModI18nOverlayDeltaPatchActionOutcome, ModI18nOverlayDeltaPatchCodecError,
+    ModI18nOverlayDeltaPatchError, ModI18nOverlayDeltaPatchIntent,
+    ModI18nOverlayDeltaPatchItemView, ModI18nOverlayDeltaPatchSummary,
+    ModI18nOverlayDeltaPatchView, ModI18nOverlayDeltaPatchViewModel,
+    ModI18nOverlayDeltaReviewPhase, ModI18nOverlayDeltaReviewStatus,
+    ModI18nOverlayDeltaReviewVerdict, ModI18nOverlayDeltaRiskFlagView,
+    ModI18nOverlayDeltaRiskInput, ModI18nOverlayDeltaRiskKind, ModI18nOverlayDeltaRiskSeverity,
+    ModI18nOverlayDeltaSortOrder, ModI18nOverlayDiffLineKind, ModI18nOverlayDiffLineView,
+    ModI18nOverlayLockPolicy, ModI18nOverlayPlaceholderContractStatus,
+    ModI18nOverlayPlaceholderDiffStatus, ModI18nOverlayPlaceholderDiffView,
+    ModI18nOverlayPolicyTargetKind, ModI18nOverlayRollbackPreviewView,
+    compute_mod_i18n_overlay_delta_batch_token, compute_mod_i18n_overlay_delta_decision_token,
+    extract_mod_i18n_overlay_placeholders, format_mod_i18n_overlay_delta_patch_summary,
+    format_mod_i18n_overlay_delta_patch_summary_into,
+    format_mod_i18n_overlay_delta_patch_view_json,
+    format_mod_i18n_overlay_delta_patch_view_json_into,
+    format_mod_i18n_overlay_delta_patch_view_ron,
+    format_mod_i18n_overlay_delta_patch_view_ron_into,
+    parse_mod_i18n_overlay_delta_patch_view_json_strict,
+    parse_mod_i18n_overlay_delta_patch_view_ron_strict,
 };
 pub use mod_load_order_delta_patch_view::{
     MOD_LOAD_ORDER_DELTA_BATCH_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_BATCH_TOKEN_DOMAIN,
