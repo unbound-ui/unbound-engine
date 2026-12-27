@@ -5,8 +5,7 @@ use unbound_engine_assets::{
     MOUNT_PRIORITY_PATCH, MemoryMount, ModCapability, ModChangeEvent, ModDependency,
     ModHotReloadStrategy, ModId, ModImpactKind, ModIntegrityAlgorithm, ModIntegrityManifest,
     ModLoadOrder, ModLoadPlan, ModManifest, ModOverlaySnapshot, ModResolveInput, ModResolveOptions,
-    ModSemVer, VirtualMountStack, audit_virtual_mount_stack, plan_mod_hot_reload,
-    resolve_mod_plan,
+    ModSemVer, VirtualMountStack, audit_virtual_mount_stack, plan_mod_hot_reload, resolve_mod_plan,
 };
 use unbound_engine_inspector::{
     MOD_HOT_RELOAD_PANEL_SCHEMA_VERSION, ModConflictSeverity, ModHotReloadPanelDiff,
@@ -219,7 +218,10 @@ fn cascade_plan_and_transaction_history_build_complete_closure_and_stats() {
     let weapons_entry = snapshot
         .affected_mod(&weapons_id)
         .expect("weapons affected mod");
-    assert_eq!(weapons_entry.impact_kind, ModImpactKind::TransitiveDependent);
+    assert_eq!(
+        weapons_entry.impact_kind,
+        ModImpactKind::TransitiveDependent
+    );
     assert_eq!(weapons_entry.depth, 1);
     assert_eq!(weapons_entry.invalidated_asset_count, 2);
 
@@ -548,9 +550,8 @@ fn permutation_invariance_and_reusable_buffer_exports_are_byte_identical() {
     assert!(compact_1.ends_with(b"\n"));
     assert!(!compact_1.windows(2).any(|w| w == b"\r\n"));
 
-    let parsed = ModHotReloadPanelSnapshot::from_json(
-        std::str::from_utf8(&pretty_1).expect("utf8 pretty"),
-    )
-    .expect("roundtrip snapshot");
+    let parsed =
+        ModHotReloadPanelSnapshot::from_json(std::str::from_utf8(&pretty_1).expect("utf8 pretty"))
+            .expect("roundtrip snapshot");
     assert_eq!(parsed, snap_1);
 }

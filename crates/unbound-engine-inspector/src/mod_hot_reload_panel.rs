@@ -1266,11 +1266,7 @@ impl ModHotReloadPanelSnapshot {
                     return false;
                 }
                 let mod_refs: Vec<&ModId> = asset.owner_mod_id.iter().collect();
-                let mount_refs: Vec<&str> = asset
-                    .owner_mount_id
-                    .as_deref()
-                    .into_iter()
-                    .collect();
+                let mount_refs: Vec<&str> = asset.owner_mount_id.as_deref().into_iter().collect();
                 if !filter.matches_any_mod_or_mount(&mod_refs, &mount_refs) {
                     return false;
                 }
@@ -1361,10 +1357,8 @@ impl ModHotReloadPanelSnapshot {
                 if !filter.impact_kinds.is_empty() {
                     let trigger_set: BTreeSet<&ModId> = tx.trigger_mods.iter().collect();
                     let has_direct = !tx.trigger_mods.is_empty();
-                    let has_transitive = tx
-                        .affected_mods
-                        .iter()
-                        .any(|id| !trigger_set.contains(id));
+                    let has_transitive =
+                        tx.affected_mods.iter().any(|id| !trigger_set.contains(id));
                     let matches_impact = (filter.impact_kinds.contains(&ModImpactKind::Direct)
                         && has_direct)
                         || (filter
@@ -1442,9 +1436,7 @@ impl ModHotReloadPanelSnapshot {
     pub fn transactions_for_mod(&self, mod_id: &ModId) -> Vec<&HotReloadTransactionEntry> {
         self.transactions
             .iter()
-            .filter(|tx| {
-                tx.trigger_mods.contains(mod_id) || tx.affected_mods.contains(mod_id)
-            })
+            .filter(|tx| tx.trigger_mods.contains(mod_id) || tx.affected_mods.contains(mod_id))
             .collect()
     }
 
@@ -1928,11 +1920,8 @@ pub fn diff_mod_hot_reload_panels(
         .iter()
         .map(|tx| (tx.tx_id, tx))
         .collect();
-    let after_tx: BTreeMap<u64, &HotReloadTransactionEntry> = after
-        .transactions
-        .iter()
-        .map(|tx| (tx.tx_id, tx))
-        .collect();
+    let after_tx: BTreeMap<u64, &HotReloadTransactionEntry> =
+        after.transactions.iter().map(|tx| (tx.tx_id, tx)).collect();
 
     let mut added_transaction_ids = Vec::new();
     let mut removed_transaction_ids = Vec::new();
@@ -2057,10 +2046,7 @@ fn normalize_transaction_input(raw: &ModHotReloadTransactionInput) -> HotReloadT
     }
 }
 
-fn compare_affected_mods(
-    a: &HotReloadAffectedModEntry,
-    b: &HotReloadAffectedModEntry,
-) -> Ordering {
+fn compare_affected_mods(a: &HotReloadAffectedModEntry, b: &HotReloadAffectedModEntry) -> Ordering {
     a.depth
         .cmp(&b.depth)
         .then_with(|| a.impact_kind.cmp(&b.impact_kind))
@@ -2095,12 +2081,14 @@ fn sort_transactions(
     sort_order: ModHotReloadSortOrder,
 ) {
     transactions.sort_by(|a, b| match sort_order {
-        ModHotReloadSortOrder::SequenceAscending => {
-            a.sequence.cmp(&b.sequence).then_with(|| a.tx_id.cmp(&b.tx_id))
-        }
-        ModHotReloadSortOrder::SequenceDescending => {
-            b.sequence.cmp(&a.sequence).then_with(|| b.tx_id.cmp(&a.tx_id))
-        }
+        ModHotReloadSortOrder::SequenceAscending => a
+            .sequence
+            .cmp(&b.sequence)
+            .then_with(|| a.tx_id.cmp(&b.tx_id)),
+        ModHotReloadSortOrder::SequenceDescending => b
+            .sequence
+            .cmp(&a.sequence)
+            .then_with(|| b.tx_id.cmp(&a.tx_id)),
         ModHotReloadSortOrder::OutcomeSeverityDescending => b
             .outcome
             .severity_rank()
@@ -2560,8 +2548,9 @@ mod tests {
             plan_digest_blake3: [0x44; 32],
         };
         let mut scratch = Vec::new();
-        plan.rollback_checkpoint.checkpoint_digest_blake3 =
-            plan.rollback_checkpoint.compute_digest_blake3_into(&mut scratch);
+        plan.rollback_checkpoint.checkpoint_digest_blake3 = plan
+            .rollback_checkpoint
+            .compute_digest_blake3_into(&mut scratch);
         plan.plan_digest_blake3 = plan.compute_digest_blake3_into(&mut scratch);
         plan
     }
@@ -2705,7 +2694,10 @@ mod tests {
         assert!(!diff.is_empty());
         assert!(diff.state_hash_changed);
         assert!(diff.strategy_changed);
-        assert_eq!(diff.before_strategy, Some(ModHotReloadStrategy::CascadeReload));
+        assert_eq!(
+            diff.before_strategy,
+            Some(ModHotReloadStrategy::CascadeReload)
+        );
         assert_eq!(
             diff.after_strategy,
             Some(ModHotReloadStrategy::ColdRestartRequired)
@@ -2727,7 +2719,10 @@ mod tests {
         assert_eq!(filtered.affected_mods.len(), 1);
         assert_eq!(filtered.affected_mods[0].mod_id.as_str(), "weapons_pack");
         assert_eq!(filtered.invalidation_assets.len(), 1);
-        assert_eq!(filtered.invalidation_assets[0].path, "mods/weapons/swords.ron");
+        assert_eq!(
+            filtered.invalidation_assets[0].path,
+            "mods/weapons/swords.ron"
+        );
         assert_eq!(filtered.transactions.len(), 1);
         assert_eq!(filtered.transactions[0].tx_id, 2);
     }
