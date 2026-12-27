@@ -15,6 +15,7 @@ mod mod_cli;
 mod mod_i18n_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
+mod mod_quarantine_cli;
 mod mod_resolve_cli;
 mod package_cli;
 mod qa_farm_cli;
