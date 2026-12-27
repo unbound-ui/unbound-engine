@@ -18,6 +18,7 @@ pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
 pub mod mod_quarantine_view;
 pub mod mod_sandbox_review_view;
+pub mod narrative_checkpoint_review_view;
 pub mod narrative_hud_view;
 pub mod narrative_lint;
 pub mod narrative_media_subtitle_view;
@@ -212,6 +213,32 @@ pub use mod_sandbox_review_view::{
     format_mod_sandbox_review_view_json, format_mod_sandbox_review_view_json_into,
     format_mod_sandbox_review_view_ron, format_mod_sandbox_review_view_ron_into,
     parse_mod_sandbox_review_view_json_strict, parse_mod_sandbox_review_view_ron_strict,
+};
+pub use narrative_checkpoint_review_view::{
+    NARRATIVE_CHECKPOINT_REVIEW_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_CHECKPOINT_REVIEW_IMPACT_DIGEST_DOMAIN,
+    NARRATIVE_CHECKPOINT_REVIEW_ITEM_DIGEST_DOMAIN,
+    NARRATIVE_CHECKPOINT_REVIEW_STATE_DIGEST_DOMAIN, NARRATIVE_CHECKPOINT_REVIEW_TOKEN_DOMAIN,
+    NARRATIVE_CHECKPOINT_REVIEW_VIEW_DIGEST_DOMAIN,
+    NARRATIVE_CHECKPOINT_REVIEW_VIEW_SCHEMA_VERSION, NarrativeCheckpointAnchorChangeKind,
+    NarrativeCheckpointAnchorDiffView, NarrativeCheckpointAnchorInput,
+    NarrativeCheckpointAnchorView, NarrativeCheckpointEntryInput, NarrativeCheckpointImpactRisk,
+    NarrativeCheckpointOrphanAuditInput, NarrativeCheckpointOrphanAuditView,
+    NarrativeCheckpointOrphanPolicy, NarrativeCheckpointReviewAction,
+    NarrativeCheckpointReviewActionOutcome, NarrativeCheckpointReviewCodecError,
+    NarrativeCheckpointReviewError, NarrativeCheckpointReviewFilter,
+    NarrativeCheckpointReviewIntent, NarrativeCheckpointReviewSortOrder,
+    NarrativeCheckpointReviewSummary, NarrativeCheckpointReviewVerdict,
+    NarrativeCheckpointReviewView, NarrativeCheckpointReviewViewModel,
+    NarrativeCheckpointRollbackImpactView, NarrativeCheckpointTimelineItemView,
+    NarrativeCheckpointTxStatus, NarrativeCheckpointVersionDiffView, NarrativeRollbackReviewPhase,
+    NarrativeRollbackReviewStateView, compute_narrative_rollback_confirmation_token,
+    format_narrative_checkpoint_review_summary, format_narrative_checkpoint_review_summary_into,
+    format_narrative_checkpoint_review_view_json,
+    format_narrative_checkpoint_review_view_json_into, format_narrative_checkpoint_review_view_ron,
+    format_narrative_checkpoint_review_view_ron_into,
+    parse_narrative_checkpoint_review_view_json_strict,
+    parse_narrative_checkpoint_review_view_ron_strict,
 };
 pub use narrative_hud_view::{
     DialogueChoiceInput, DialogueChoiceView, DialoguePanelInput, DialoguePanelView,
