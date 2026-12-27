@@ -53,7 +53,13 @@ pub use i18n::{
     save_locale_preference_to_path,
 };
 pub use input::InputMapper;
-pub use localization::{LocalizationStatus, LocalizationTable, LocalizedResolution};
+pub use localization::{
+    FormatIntoOutcome, LOCALE_BUNDLE_SCHEMA_VERSION, LocArg, LocEntry, LocaleBundleDef,
+    LocalizationAuditReport, LocalizationAuditSeverity, LocalizationDiagnostic,
+    LocalizationDiagnosticKind, LocalizationError, LocalizationStatus, LocalizationTable,
+    LocalizedResolution, PlaceholderKind, PluralForms, TableMissingKeyPolicy, is_raw_key_leak,
+    parse_template_placeholders, resolve_strict_locale_tag,
+};
 pub use minimap::{
     DEFAULT_MINIMAP_WORLD_RADIUS, MAX_MINIMAP_ZOOM, MIN_MINIMAP_ZOOM, MinimapClampPolicy,
     MinimapConfig, MinimapMarkerInput, MinimapObserver, MinimapProjector, MinimapRotationMode,
