@@ -308,3 +308,216 @@ fn editor_controller_and_shell_passthrough_r4_inspection_views() {
     assert!(host.active_pass_inspection().is_none());
     assert!(controller.active_debug_inspection().is_none());
 }
+
+#[cfg(feature = "debug-overlay")]
+#[test]
+fn debug_overlay_r6_diagnostics_default_off_passthrough_and_reset() {
+    use unbound_engine_core::FrameReport;
+    use unbound_engine_inspector::overlay::{
+        PERF_METRIC_R6_ATMOSPHERE_COUPLING, PERF_METRIC_R6_DDGI_FOG, PERF_METRIC_R6_PIPELINE,
+        R6PipelineFeatureStateSnapshot,
+    };
+    use unbound_engine_inspector::{DebugOverlayState, DebugOverlaySummary, PERF_METRIC_GROUP_3D};
+    use unbound_ui::widgets::{CustomMetric, PerformanceSnapshot};
+
+    let mut overlay = DebugOverlayState::new();
+    assert!(!overlay.hiz_mdi_enabled());
+    assert!(!overlay.sky_cloud_coupling_enabled());
+    assert!(!overlay.volumetric_cloud_shadow_enabled());
+    assert!(!overlay.ddgi_probe_relocation_enabled());
+    assert_eq!(overlay.volumetric_fog_gi_indirect_weight(), 0.0);
+    assert!(!overlay.r6_feature_state().is_any_feature_enabled());
+    assert!(
+        overlay
+            .r6_feature_state()
+            .active_feature_labels()
+            .is_empty()
+    );
+
+    let default_r6 = overlay.r6_diagnostics_summary();
+    assert!(!default_r6.hiz_mdi_pass_executed);
+    assert!(!default_r6.cloud_shadow_pass_executed);
+    assert!(!default_r6.ddgi_relocation_pass_executed);
+    assert!(!default_r6.volumetric_fog_gi_pass_executed);
+    assert!(default_r6.active_r6_pass_names.is_empty());
+    assert!(default_r6.active_r6_stage_labels().is_empty());
+
+    let default_metrics = overlay.r6_performance_custom_metrics();
+    assert_eq!(default_metrics.len(), 3);
+    assert!(
+        default_metrics
+            .iter()
+            .all(|m| m.group.as_deref() == Some(PERF_METRIC_GROUP_3D))
+    );
+    assert_eq!(default_metrics[0].label, PERF_METRIC_R6_PIPELINE);
+    assert_eq!(default_metrics[0].value, "Off");
+    assert_eq!(
+        default_metrics[0].detail.as_deref(),
+        Some("0 passes | mdi:Off")
+    );
+    assert_eq!(default_metrics[1].label, PERF_METRIC_R6_ATMOSPHERE_COUPLING);
+    assert_eq!(default_metrics[1].value, "sky-cloud:Off | shadow2d:Off");
+    assert_eq!(default_metrics[2].label, PERF_METRIC_R6_DDGI_FOG);
+    assert_eq!(default_metrics[2].value, "reloc:Off | fog-gi:0.00");
+
+    assert_eq!(overlay.performance_custom_metrics().len(), 6);
+    let mut perf_snapshot = PerformanceSnapshot {
+        custom_metrics: vec![CustomMetric::new("Host Metric", "ok")],
+        ..PerformanceSnapshot::default()
+    };
+    overlay.apply_to_performance_snapshot(&mut perf_snapshot);
+    assert_eq!(perf_snapshot.custom_metrics.len(), 7);
+
+    let r6_state = R6PipelineFeatureStateSnapshot::new()
+        .with_hiz_mdi_enabled(true)
+        .with_sky_cloud_coupling_enabled(true)
+        .with_volumetric_cloud_shadow_enabled(true)
+        .with_ddgi_probe_relocation_enabled(true)
+        .with_volumetric_fog_gi_indirect_weight(1.75);
+    overlay.set_r6_feature_state(r6_state);
+
+    assert!(overlay.hiz_mdi_enabled());
+    assert!(overlay.sky_cloud_coupling_enabled());
+    assert!(overlay.volumetric_cloud_shadow_enabled());
+    assert!(overlay.ddgi_probe_relocation_enabled());
+    assert!((overlay.volumetric_fog_gi_indirect_weight() - 1.75).abs() < 1e-6);
+    assert!(overlay.r6_feature_state().is_any_feature_enabled());
+    assert_eq!(
+        overlay.r6_feature_state().active_feature_labels(),
+        vec![
+            "HiZ-MDI",
+            "SkyCloudCoupling",
+            "CloudShadow2D",
+            "DDGI-Relocation",
+            "VolFog-GI",
+        ]
+    );
+
+    let diag = RenderDiagnosticsSnapshot {
+        passes: vec![
+            RenderPassDiagnostics {
+                name: "hiz_mdi_compact".to_owned(),
+                execution_order: Some(0),
+                status: RenderPassStatus::Executed,
+                reads: Vec::new(),
+                writes: vec!["mdi_indirect_buf".to_owned()],
+                draw_calls: 1,
+                triangles: 0,
+                cpu_record_time_us: 15,
+            },
+            RenderPassDiagnostics {
+                name: "volumetric_cloud_shadow".to_owned(),
+                execution_order: Some(1),
+                status: RenderPassStatus::Executed,
+                reads: Vec::new(),
+                writes: vec!["cloud_shadow_2d".to_owned()],
+                draw_calls: 1,
+                triangles: 2,
+                cpu_record_time_us: 22,
+            },
+            RenderPassDiagnostics {
+                name: "ddgi_probe_relocation".to_owned(),
+                execution_order: Some(2),
+                status: RenderPassStatus::Executed,
+                reads: Vec::new(),
+                writes: vec!["ddgi_probe_meta".to_owned()],
+                draw_calls: 1,
+                triangles: 0,
+                cpu_record_time_us: 18,
+            },
+            RenderPassDiagnostics {
+                name: "volumetric_fog_integrate".to_owned(),
+                execution_order: Some(3),
+                status: RenderPassStatus::Executed,
+                reads: vec!["ddgi_irradiance".to_owned()],
+                writes: vec!["volumetric_fog_volume".to_owned()],
+                draw_calls: 1,
+                triangles: 0,
+                cpu_record_time_us: 28,
+            },
+            RenderPassDiagnostics {
+                name: "culled_cloud_shadow".to_owned(),
+                execution_order: None,
+                status: RenderPassStatus::Culled,
+                reads: Vec::new(),
+                writes: Vec::new(),
+                draw_calls: 0,
+                triangles: 0,
+                cpu_record_time_us: 0,
+            },
+        ],
+        executed_pass_count: 4,
+        culled_pass_count: 1,
+        ..RenderDiagnosticsSnapshot::default()
+    };
+    overlay.update_frame(
+        1.0 / 60.0,
+        FrameReport {
+            fixed_steps: 1,
+            tick: 24,
+            frame_count: 24,
+            alpha: 0.0,
+        },
+        diag,
+    );
+
+    let active_r6 = overlay.r6_diagnostics_summary();
+    assert!(active_r6.hiz_mdi_pass_executed);
+    assert!(active_r6.cloud_shadow_pass_executed);
+    assert!(active_r6.ddgi_relocation_pass_executed);
+    assert!(active_r6.volumetric_fog_gi_pass_executed);
+    assert_eq!(active_r6.active_r6_pass_names.len(), 4);
+    assert_eq!(
+        active_r6.active_r6_stage_labels(),
+        vec!["HiZ-MDI", "CloudShadow2D", "DDGI-Relocation", "VolFog-GI"]
+    );
+
+    let active_metrics = overlay.r6_performance_custom_metrics();
+    assert_eq!(active_metrics.len(), 3);
+    assert_eq!(
+        active_metrics[0].value,
+        "HiZ-MDI | CloudShadow2D | DDGI-Relocation | VolFog-GI"
+    );
+    assert_eq!(
+        active_metrics[0].detail.as_deref(),
+        Some("4 passes | mdi:On")
+    );
+    assert_eq!(active_metrics[1].value, "sky-cloud:On | shadow2d:On");
+    assert_eq!(active_metrics[2].value, "reloc:On | fog-gi:1.75");
+
+    assert_eq!(overlay.performance_custom_metrics().len(), 6);
+    overlay.apply_to_performance_snapshot(&mut perf_snapshot);
+    assert_eq!(perf_snapshot.custom_metrics.len(), 7);
+
+    let summary = overlay.summary();
+    assert_eq!(summary.r6_diagnostics, active_r6);
+    let json = serde_json::to_string(&summary).expect("serialize overlay summary with r6");
+    let decoded: DebugOverlaySummary =
+        serde_json::from_str(&json).expect("deserialize overlay summary with r6");
+    assert_eq!(decoded.r6_diagnostics, active_r6);
+
+    overlay.set_r6_feature_state(R6PipelineFeatureStateSnapshot {
+        volumetric_fog_gi_indirect_weight: f32::NAN,
+        ..R6PipelineFeatureStateSnapshot::default()
+    });
+    assert_eq!(overlay.volumetric_fog_gi_indirect_weight(), 0.0);
+    assert!(
+        !overlay
+            .r6_feature_state()
+            .volumetric_fog_gi_indirect_active()
+    );
+
+    overlay.set_r6_feature_state(
+        R6PipelineFeatureStateSnapshot::new().with_volumetric_fog_gi_indirect_weight(-0.5),
+    );
+    assert_eq!(overlay.volumetric_fog_gi_indirect_weight(), 0.0);
+
+    overlay.reset();
+    assert!(!overlay.hiz_mdi_enabled());
+    assert!(!overlay.sky_cloud_coupling_enabled());
+    assert!(!overlay.volumetric_cloud_shadow_enabled());
+    assert!(!overlay.ddgi_probe_relocation_enabled());
+    assert_eq!(overlay.volumetric_fog_gi_indirect_weight(), 0.0);
+    assert!(!overlay.r6_diagnostics_summary().hiz_mdi_pass_executed);
+    assert_eq!(overlay.r6_performance_custom_metrics()[0].value, "Off");
+}
