@@ -9,6 +9,7 @@ pub mod loader;
 pub mod meta;
 pub mod mod_bundle;
 pub mod mod_config_patch;
+pub mod mod_i18n_overlay;
 pub mod mod_manifest;
 pub mod mod_overlay_diff;
 pub mod mod_resolver;
@@ -78,6 +79,15 @@ pub use mod_config_patch::{
     MAX_CONFIG_PATCH_PATH_LEN, MAX_CONFIG_PATCH_PATH_SEGMENTS, ModConfigPatch,
     is_reserved_config_patch_path, merge_mod_config_patches,
     merge_mod_config_patches_for_active_mods, normalize_config_patch_path,
+};
+pub use mod_i18n_overlay::{
+    BaseI18nCatalog, DEFAULT_FALLBACK_LOCALE, I18nAuditDiagnostic, I18nDiagnosticKind,
+    I18nDiagnosticSeverity, I18nEntrySource, I18nLayerOrigin, I18nMergeOptions, I18nOverlayError,
+    I18nOverrideConflict, MAX_I18N_KEY_LEN, MAX_I18N_LOCALE_LEN, MOD_I18N_OVERLAY_DIGEST_DOMAIN,
+    MOD_I18N_OVERLAY_SCHEMA_VERSION, MergedI18nEntry, ModI18nOverlay, ModI18nOverlaySnapshot,
+    ResolvedI18nLookup, build_locale_fallback_chain, extract_named_placeholders,
+    merge_mod_i18n_overlays, merge_mod_i18n_overlays_for_active_mods, normalize_locale_tag,
+    validate_i18n_key,
 };
 pub use mod_manifest::{
     MAX_ACTIVE_MODS, MAX_MOD_ID_LEN, MAX_MOD_MANIFEST_BYTES, MIN_MOD_ID_LEN,
