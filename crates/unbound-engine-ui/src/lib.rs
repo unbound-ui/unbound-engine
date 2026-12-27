@@ -5,6 +5,7 @@ pub mod floating_text;
 pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
+pub mod i18n_font_fallback_view;
 pub mod i18n_import;
 pub mod i18n_locale_switch_view;
 pub mod i18n_plural_bidi;
@@ -75,6 +76,25 @@ pub use i18n_export::{
     export_i18n_audit_json, export_i18n_audit_json_into, export_i18n_diff_csv,
     export_i18n_diff_csv_into, export_i18n_template_csv, export_i18n_template_csv_into,
     format_i18n_audit_json, format_i18n_audit_json_into,
+};
+pub use i18n_font_fallback_view::{
+    FontChainValidationStatus, FontFallbackDispositionTarget, FontFallbackHealthStatus,
+    FontFallbackHopView, FontFallbackReviewPhase, FontFallbackReviewStateView,
+    FontFallbackRiskLevel, FontScriptCoverageInput, FontScriptCoverageView, FontScriptKind,
+    I18N_FONT_FALLBACK_DEFAULT_WARN_COVERAGE_BPS, I18N_FONT_FALLBACK_DIFF_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_FULL_COVERAGE_BPS, I18N_FONT_FALLBACK_ITEM_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_STATE_DIGEST_DOMAIN, I18N_FONT_FALLBACK_TOKEN_DOMAIN,
+    I18N_FONT_FALLBACK_VIEW_DIGEST_DOMAIN, I18N_FONT_FALLBACK_VIEW_SCHEMA_VERSION,
+    I18nFontFallbackAction, I18nFontFallbackActionOutcome, I18nFontFallbackChainInput,
+    I18nFontFallbackCodecError, I18nFontFallbackDiffView, I18nFontFallbackError,
+    I18nFontFallbackFilter, I18nFontFallbackIntent, I18nFontFallbackItemView,
+    I18nFontFallbackSortOrder, I18nFontFallbackSummary, I18nFontFallbackView,
+    I18nFontFallbackViewModel, MissingGlyphDiagnosticView, MissingGlyphSeverity,
+    compute_font_fallback_confirmation_token, compute_script_coverage_bps,
+    format_i18n_font_fallback_summary, format_i18n_font_fallback_summary_into,
+    format_i18n_font_fallback_view_json, format_i18n_font_fallback_view_json_into,
+    format_i18n_font_fallback_view_ron, format_i18n_font_fallback_view_ron_into,
+    parse_i18n_font_fallback_view_json_strict, parse_i18n_font_fallback_view_ron_strict,
 };
 pub use i18n_import::{
     DEFAULT_MAX_CSV_FIELD_BYTES, I18N_IMPORT_REPORT_SCHEMA_VERSION, I18nCsvFormat,
