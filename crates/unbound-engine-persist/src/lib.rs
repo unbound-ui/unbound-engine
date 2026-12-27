@@ -7,6 +7,7 @@ pub mod diff;
 pub mod envelope;
 pub mod error;
 pub mod hot_reload;
+pub mod i18n_ron_bundle;
 pub mod id;
 pub mod index;
 pub mod mod_fingerprint;
@@ -71,6 +72,17 @@ pub use hot_reload::{
     DEFAULT_HOT_RELOAD_MAX_FILE_BYTES, HotReloadOutcome, HotReloadPolicy, RonHotReloadError,
     RonHotReloader, SceneHotReloadOutcome, SceneHotReloader, ValidatedRonFile,
     atomic_write_ron_file, validate_ron_file_atomic,
+};
+pub use i18n_ron_bundle::{
+    LOC_RON_DIGEST_DOMAIN, LOC_RON_FILE_EXTENSION, LOC_RON_SCHEMA_VERSION, LocBundleDiffReport,
+    LocConflictResolution, LocEntryDiff, LocEntryDiffKind, LocMergeAuditReport, LocMergePolicy,
+    LocOverlayConflict, LocOverlayConflictKind, LocOverlayMergeOutcome, LocRonBundle, LocRonEntry,
+    LocRonError, LocRonMetadata, LocRonReloadDiagnostic, LocRonReloadOutcome, LocRonStore,
+    atomic_write_loc_ron_file, compute_digest as compute_loc_ron_digest,
+    compute_digest_hex as compute_loc_ron_digest_hex, diff_loc_bundles, is_valid_bcp47_locale,
+    merge_loc_overlay, parse_loc_ron_bytes, parse_loc_ron_str,
+    to_canonical_ron as to_canonical_loc_ron, to_canonical_ron_into as to_canonical_loc_ron_into,
+    validate_bcp47_locale,
 };
 pub use id::{PersistentId, PersistentIdGenerator, PersistentIdMap};
 pub use index::{
