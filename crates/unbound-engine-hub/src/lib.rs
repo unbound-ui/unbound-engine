@@ -6,6 +6,7 @@ mod ctl;
 mod doctor;
 mod i18n_cli;
 mod i18n_delta_patch_cli;
+mod i18n_font_audit_cli;
 pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
@@ -100,6 +101,14 @@ pub use crate::i18n_delta_patch_cli::{
     diff_i18n_delta_cli, i18n_delta_apply_usage_text, i18n_delta_diff_usage_text,
     i18n_delta_recover_usage_text, parse_loc_ron_str, recover_i18n_delta_cli,
     rollback_journal_path_for,
+};
+pub use crate::i18n_font_audit_cli::{
+    I18N_FONT_AUDIT_BUNDLE_DIGEST_DOMAIN, I18N_FONT_AUDIT_CLI_JSON_SCHEMA_VERSION,
+    I18N_FONT_RESOLVE_BUNDLE_DIGEST_DOMAIN, I18N_FONT_RESOLVE_CLI_JSON_SCHEMA_VERSION,
+    I18nFontAuditCliOptions, I18nFontAuditCliReport, I18nFontAuditOutputFormat,
+    I18nFontResolveCliOptions, I18nFontResolveCliReport, MAX_I18N_FONT_AUDIT_FILE_BYTES,
+    MAX_I18N_FONT_AUDIT_INPUT_FILES, audit_i18n_font_cli, i18n_font_audit_usage_text,
+    parse_font_registry_str, resolve_i18n_font_cli,
 };
 use crate::json::JsonValue;
 pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
@@ -298,6 +307,9 @@ pub const EXIT_MOD_QUARANTINE_ROLLED_BACK: u8 = 56;
 pub const EXIT_MOD_QUARANTINE_CRASH_SIMULATED: u8 = 57;
 pub const EXIT_MOD_QUARANTINE_RECOVERY_FAILED: u8 = 58;
 pub const EXIT_MOD_QUARANTINE_FAILED: u8 = 59;
+pub const EXIT_I18N_FONT_AUDIT_CRITICAL: u8 = 60;
+pub const EXIT_I18N_FONT_AUDIT_WARNING: u8 = 61;
+pub const EXIT_I18N_FONT_AUDIT_FAILED: u8 = 62;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -554,6 +566,19 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    I18nFontAuditCritical {
+        code: &'static str,
+        report: String,
+    },
+    I18nFontAuditWarning {
+        code: &'static str,
+        report: String,
+    },
+    I18nFontAuditFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -634,6 +659,10 @@ impl HubError {
             Self::ModQuarantineRecoveryFailed { .. } => EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
             Self::ModQuarantineFailed { is_io: true, .. } => EXIT_IO,
             Self::ModQuarantineFailed { is_io: false, .. } => EXIT_MOD_QUARANTINE_FAILED,
+            Self::I18nFontAuditCritical { .. } => EXIT_I18N_FONT_AUDIT_CRITICAL,
+            Self::I18nFontAuditWarning { .. } => EXIT_I18N_FONT_AUDIT_WARNING,
+            Self::I18nFontAuditFailed { is_io: true, .. } => EXIT_IO,
+            Self::I18nFontAuditFailed { is_io: false, .. } => EXIT_I18N_FONT_AUDIT_FAILED,
         }
     }
 }
@@ -698,7 +727,10 @@ impl fmt::Display for HubError {
             | Self::ModQuarantineRolledBack { report, .. }
             | Self::ModQuarantineCrashSimulated { report, .. }
             | Self::ModQuarantineRecoveryFailed { report, .. }
-            | Self::ModQuarantineFailed { report, .. } => {
+            | Self::ModQuarantineFailed { report, .. }
+            | Self::I18nFontAuditCritical { report, .. }
+            | Self::I18nFontAuditWarning { report, .. }
+            | Self::I18nFontAuditFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -798,6 +830,7 @@ where
         "i18n-delta-diff" => crate::i18n_delta_patch_cli::run_i18n_delta_diff(rest),
         "i18n-delta-apply" => crate::i18n_delta_patch_cli::run_i18n_delta_apply(rest),
         "i18n-delta-recover" => crate::i18n_delta_patch_cli::run_i18n_delta_recover(rest),
+        "i18n-font-audit" => crate::i18n_font_audit_cli::run_i18n_font_audit_subcommand(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -850,6 +883,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-delta-diff (--base <base.loc.ron> --target <target.loc.ron> | <base.loc.ron> <target.loc.ron>) [--out <patch.loc.patch.ron|json>] [--patch-format ron|json] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-delta-apply (--target <target.loc.ron> --patch <patch.loc.patch.ron|json> | <target.loc.ron> <patch.loc.patch.ron|json>) [--out <out.loc.ron>] [--journal <rollback.loc.rollback.ron>] [--patch-format auto|ron|json] [--dry-run] [--fault none|before-write|after-write|post-verify] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
+        "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
     ]
     .join("\n")
 }
@@ -2663,6 +2697,7 @@ mod tests {
         EXIT_CTL_FAILED, EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED, EXIT_I18N_AUDIT_FAILED,
         EXIT_I18N_DELTA_BASE_DRIFT, EXIT_I18N_DELTA_CONFLICT, EXIT_I18N_DELTA_FAILED,
         EXIT_I18N_DELTA_RECOVERY_FAILED, EXIT_I18N_DELTA_ROLLED_BACK, EXIT_I18N_FAILED,
+        EXIT_I18N_FONT_AUDIT_CRITICAL, EXIT_I18N_FONT_AUDIT_FAILED, EXIT_I18N_FONT_AUDIT_WARNING,
         EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_I18N_CONFLICT, EXIT_MOD_I18N_FAILED,
         EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH, EXIT_MOD_INVALID,
         EXIT_MOD_MIGRATION_BREAKING, EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING,
@@ -2956,6 +2991,9 @@ mod tests {
             EXIT_MOD_QUARANTINE_CRASH_SIMULATED,
             EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
             EXIT_MOD_QUARANTINE_FAILED,
+            EXIT_I18N_FONT_AUDIT_CRITICAL,
+            EXIT_I18N_FONT_AUDIT_WARNING,
+            EXIT_I18N_FONT_AUDIT_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
