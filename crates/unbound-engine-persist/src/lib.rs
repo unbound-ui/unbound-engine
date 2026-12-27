@@ -15,6 +15,7 @@ pub mod i18n_ron_bundle;
 pub mod i18n_variant_store;
 pub mod id;
 pub mod index;
+pub mod mod_capability_policy_patch_store;
 pub mod mod_dependency_lock_patch_store;
 pub mod mod_fingerprint;
 pub mod mod_lockfile_store;
@@ -221,6 +222,45 @@ pub use index::{
     SaveIndexDocument, SaveSlotIndexEntry, index_backup_path_for, index_path_for,
     is_index_in_sync_with_disk, read_index_with_backup, rebuild_index_from_disk,
     rebuild_index_from_disk_with_device, write_index_atomic,
+};
+pub use mod_capability_policy_patch_store::{
+    MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_CALL_DEPTH,
+    MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_FRAME_BUDGET_US,
+    MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_HEAP_BYTES, MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_OPS_PER_TICK,
+    MOD_CAPABILITY_POLICY_PATCH_ACTIVE_FILE_NAME, MOD_CAPABILITY_POLICY_PATCH_BACKUP_SUFFIX,
+    MOD_CAPABILITY_POLICY_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_CAPABILITY_POLICY_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_CAPABILITY_POLICY_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_CAPABILITY_POLICY_PATCH_ENVELOPE_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_PATCH_FILE_EXTENSION,
+    MOD_CAPABILITY_POLICY_PATCH_HISTORY_DIR_NAME, MOD_CAPABILITY_POLICY_PATCH_MAX_BASELINE_ENTRIES,
+    MOD_CAPABILITY_POLICY_PATCH_MAX_HISTORY_LIMIT, MOD_CAPABILITY_POLICY_PATCH_MAX_OPERATIONS,
+    MOD_CAPABILITY_POLICY_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_CAPABILITY_POLICY_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_CAPABILITY_POLICY_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_CAPABILITY_POLICY_PATCH_QUARANTINE_DIR_NAME, MOD_CAPABILITY_POLICY_PATCH_QUARANTINE_SUFFIX,
+    MOD_CAPABILITY_POLICY_PATCH_SCHEMA_VERSION, MOD_CAPABILITY_POLICY_PATCH_STORE_DIR_NAME,
+    MOD_CAPABILITY_POLICY_PATCH_TEMP_SUFFIX, ModCapabilityApprovalStatus,
+    ModCapabilityBlockingFinding, ModCapabilityBudgetDelta, ModCapabilityDomainDelta,
+    ModCapabilityHostApi, ModCapabilityHostApiDelta, ModCapabilityPatchOpKind,
+    ModCapabilityPolicyBaselineEntry, ModCapabilityPolicyOpDiff, ModCapabilityPolicyPatchDiff,
+    ModCapabilityPolicyPatchDiffKind, ModCapabilityPolicyPatchFaultInjection,
+    ModCapabilityPolicyPatchOp, ModCapabilityPolicyPatchQuarantineRecord,
+    ModCapabilityPolicyPatchRecoveryReport, ModCapabilityPolicyPatchRecoverySource,
+    ModCapabilityPolicyPatchRollbackReport, ModCapabilityPolicyPatchSafeLoadOutcome,
+    ModCapabilityPolicyPatchSaveReport, ModCapabilityPolicyPatchSnapshot,
+    ModCapabilityPolicyPatchStore, ModCapabilityPolicyPatchStoreConfig,
+    ModCapabilityPolicyPatchStoreError, ModCapabilityPolicyPatchSummary,
+    ModCapabilityPreflightAudit, ModCapabilityRiskLevel, ModCapabilityScopeDelta,
+    ModCapabilityScriptBudget, ModCapabilitySetOpKind, diff_mod_capability_policy_patch_snapshots,
+    parse_mod_capability_policy_patch_snapshot_json_bytes,
+    parse_mod_capability_policy_patch_snapshot_json_str,
+    parse_mod_capability_policy_patch_snapshot_ron_bytes,
+    parse_mod_capability_policy_patch_snapshot_ron_str,
+    to_canonical_mod_capability_policy_patch_snapshot_json,
+    to_canonical_mod_capability_policy_patch_snapshot_json_into,
+    to_canonical_mod_capability_policy_patch_snapshot_ron,
+    to_canonical_mod_capability_policy_patch_snapshot_ron_into, validate_capability_fs_scope,
+    validate_capability_network_domain, validate_capability_policy_patch_id,
 };
 pub use mod_dependency_lock_patch_store::{
     MOD_DEPENDENCY_LOCK_PATCH_ACTIVE_FILE_NAME, MOD_DEPENDENCY_LOCK_PATCH_BACKUP_SUFFIX,
