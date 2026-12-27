@@ -18,6 +18,7 @@ pub mod localization;
 pub mod minimap;
 pub mod mod_capability_policy_view;
 pub mod mod_dependency_lock_view;
+pub mod mod_load_order_delta_patch_view;
 pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
 pub mod mod_quarantine_view;
@@ -243,6 +244,31 @@ pub use mod_dependency_lock_view::{
     format_mod_dependency_lock_view_json_into, format_mod_dependency_lock_view_ron,
     format_mod_dependency_lock_view_ron_into, parse_mod_dependency_lock_view_json_strict,
     parse_mod_dependency_lock_view_ron_strict, parse_semver_triple,
+};
+pub use mod_load_order_delta_patch_view::{
+    MOD_LOAD_ORDER_DELTA_BATCH_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_BATCH_TOKEN_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_DEFAULT_PAGE_SIZE, MOD_LOAD_ORDER_DELTA_DIFF_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_ITEM_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_MAX_PAGE_SIZE,
+    MOD_LOAD_ORDER_DELTA_STATE_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_TOKEN_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_VIEW_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_VIEW_SCHEMA_VERSION,
+    ModLoadOrderDeltaAnnotationInput, ModLoadOrderDeltaAnnotationView,
+    ModLoadOrderDeltaBatchDecisionStateView, ModLoadOrderDeltaBatchInput,
+    ModLoadOrderDeltaBatchSummaryView, ModLoadOrderDeltaDecisionStateView,
+    ModLoadOrderDeltaDecisionTarget, ModLoadOrderDeltaDiffSummaryView, ModLoadOrderDeltaEntryInput,
+    ModLoadOrderDeltaFilter, ModLoadOrderDeltaOpKind, ModLoadOrderDeltaPagination,
+    ModLoadOrderDeltaPatchAction, ModLoadOrderDeltaPatchActionOutcome,
+    ModLoadOrderDeltaPatchCodecError, ModLoadOrderDeltaPatchError, ModLoadOrderDeltaPatchIntent,
+    ModLoadOrderDeltaPatchItemView, ModLoadOrderDeltaPatchSummary, ModLoadOrderDeltaPatchView,
+    ModLoadOrderDeltaPatchViewModel, ModLoadOrderDeltaReviewPhase, ModLoadOrderDeltaReviewStatus,
+    ModLoadOrderDeltaReviewVerdict, ModLoadOrderDeltaRiskFlagView, ModLoadOrderDeltaRiskInput,
+    ModLoadOrderDeltaRiskKind, ModLoadOrderDeltaRiskSeverity, ModLoadOrderDeltaSortOrder,
+    ModLoadOrderOverridePolicy, ModLoadOrderPinPolicy, compute_mod_load_order_delta_batch_token,
+    compute_mod_load_order_delta_decision_token, format_mod_load_order_delta_patch_summary,
+    format_mod_load_order_delta_patch_summary_into, format_mod_load_order_delta_patch_view_json,
+    format_mod_load_order_delta_patch_view_json_into, format_mod_load_order_delta_patch_view_ron,
+    format_mod_load_order_delta_patch_view_ron_into,
+    parse_mod_load_order_delta_patch_view_json_strict,
+    parse_mod_load_order_delta_patch_view_ron_strict,
 };
 pub use mod_manager_view::{
     MOD_MANAGER_DIFF_DIGEST_DOMAIN, MOD_MANAGER_SNAPSHOT_DIGEST_DOMAIN,

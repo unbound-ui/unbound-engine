@@ -13,6 +13,7 @@ mod e5_i18n_variant_history_view;
 mod e5_localization_table;
 mod e5_mod_capability_policy_view;
 mod e5_mod_dependency_lock_view;
+mod e5_mod_load_order_delta_patch_view;
 mod e5_mod_manager_view;
 mod e5_mod_profile_editor_view;
 mod e5_mod_quarantine_view;
