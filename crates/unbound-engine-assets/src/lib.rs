@@ -21,6 +21,7 @@ pub mod mod_resolver;
 pub mod mod_sandbox_quota;
 pub mod mod_stack;
 pub mod narrative_media_bundle;
+pub mod narrative_media_delta_patch;
 pub mod patch_bundle;
 pub mod reload;
 pub mod scene;
@@ -191,6 +192,20 @@ pub use narrative_media_bundle::{
     NarrativeMediaError, NarrativeMediaLayerConflict, NarrativeMediaResolver, NarrativeMediaSlot,
     ResolvedNarrativeLine, SubtitleCue, validate_narrative_line_key, validate_narrative_scene_id,
     validate_narrative_virtual_path,
+};
+pub use narrative_media_delta_patch::{
+    MAX_NARRATIVE_MEDIA_DELTA_BYTES, NARRATIVE_MEDIA_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_PATCH_DIGEST_DOMAIN, NARRATIVE_MEDIA_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_SCHEMA_VERSION, NARRATIVE_MEDIA_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    NarrativeLineSpecDelta, NarrativeMediaAudioAssetDelta, NarrativeMediaBindingDelta,
+    NarrativeMediaBindingKey, NarrativeMediaDeltaApplyOutcome, NarrativeMediaDeltaDiagnostic,
+    NarrativeMediaDeltaDiagnosticCode, NarrativeMediaDeltaDiagnosticReport,
+    NarrativeMediaDeltaDiagnosticSeverity, NarrativeMediaDeltaDiagnosticSummary,
+    NarrativeMediaDeltaError, NarrativeMediaDeltaOpKind, NarrativeMediaDeltaPatch,
+    NarrativeMediaDeltaRollbackPlan, NarrativeMediaDeltaStats,
+    NarrativeMediaDeltaVerificationReport, apply_narrative_media_delta,
+    apply_narrative_media_delta_cloned, diagnose_narrative_media_delta, plan_narrative_media_delta,
+    verify_narrative_media_delta,
 };
 pub use patch_bundle::{
     AssetSnapshot, AssetSnapshotEntry, ChunkDeltaOp, ContentDigest, CookRecipeInput,
