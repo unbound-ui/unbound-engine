@@ -23,10 +23,9 @@ use crate::canonical_ron::{canonical_pretty_config, validate_ron_text_safety};
 use crate::envelope::{DEFAULT_MAX_NESTING_DEPTH, compute_content_digest, encode_hex};
 use crate::error::PersistError;
 use crate::i18n_ron_bundle::{
-    LocRonBundle, LocRonEntry, LocRonError, LocRonMetadata,
-    atomic_write_loc_ron_file, compute_digest_hex as compute_loc_ron_digest_hex,
-    parse_loc_ron_bytes, parse_loc_ron_str, to_canonical_ron as to_canonical_loc_ron,
-    validate_bcp47_locale,
+    LocRonBundle, LocRonEntry, LocRonError, LocRonMetadata, atomic_write_loc_ron_file,
+    compute_digest_hex as compute_loc_ron_digest_hex, parse_loc_ron_bytes, parse_loc_ron_str,
+    to_canonical_ron as to_canonical_loc_ron, validate_bcp47_locale,
 };
 use crate::storage::TEMP_FILE_SUFFIX;
 
@@ -240,10 +239,9 @@ impl fmt::Display for LocDeltaPatchError {
                 "unsupported {kind} schema_version {found} (expected {expected})"
             ),
             Self::BundleError { source } => write!(f, "localization bundle error: {source}"),
-            Self::LocaleMismatch { expected, actual } => write!(
-                f,
-                "locale mismatch: expected {expected:?}, got {actual:?}"
-            ),
+            Self::LocaleMismatch { expected, actual } => {
+                write!(f, "locale mismatch: expected {expected:?}, got {actual:?}")
+            }
             Self::InvalidDigestHex { field, value } => write!(
                 f,
                 "invalid 64-char lowercase BLAKE3 hex digest in {field} ({value:?})"
@@ -259,10 +257,9 @@ impl fmt::Display for LocDeltaPatchError {
             Self::InvalidEntryKey { key, reason } => {
                 write!(f, "invalid delta entry key {key:?}: {reason}")
             }
-            Self::InvalidPluralForm { key, form } => write!(
-                f,
-                "invalid CLDR plural form {form:?} for key {key:?}"
-            ),
+            Self::InvalidPluralForm { key, form } => {
+                write!(f, "invalid CLDR plural form {form:?} for key {key:?}")
+            }
             Self::InvalidVariantKey {
                 key,
                 variant,
@@ -472,8 +469,7 @@ impl LocDeltaPatch {
         validate_digest_hex("target_digest_hex", &self.target_digest_hex)?;
 
         if let Some(LocOptionalFieldDelta::Set(fallback)) = &self.metadata.fallback_locale {
-            let normalized_fallback =
-                validate_bcp47_locale(fallback, "metadata.fallback_locale")?;
+            let normalized_fallback = validate_bcp47_locale(fallback, "metadata.fallback_locale")?;
             if normalized_fallback == normalized_locale {
                 return Err(LocDeltaPatchError::ConflictingOperation {
                     key: String::from("metadata.fallback_locale"),
@@ -962,31 +958,34 @@ pub fn parse_loc_delta_patch_ron_str(
     input: &str,
     context: &str,
 ) -> Result<LocDeltaPatch, LocDeltaPatchError> {
-    validate_ron_text_safety(input, context, DEFAULT_MAX_NESTING_DEPTH).map_err(|err| match err {
-        PersistError::NestingDepthExceeded { depth, max_depth } => {
-            LocDeltaPatchError::NestingDepthExceeded { depth, max_depth }
-        }
-        PersistError::InvalidUtf8 {
-            context: ctx,
-            valid_up_to,
-            message,
-        } => LocDeltaPatchError::InvalidUtf8 {
-            context: ctx,
-            valid_up_to,
-            message,
+    validate_ron_text_safety(input, context, DEFAULT_MAX_NESTING_DEPTH).map_err(
+        |err| match err {
+            PersistError::NestingDepthExceeded { depth, max_depth } => {
+                LocDeltaPatchError::NestingDepthExceeded { depth, max_depth }
+            }
+            PersistError::InvalidUtf8 {
+                context: ctx,
+                valid_up_to,
+                message,
+            } => LocDeltaPatchError::InvalidUtf8 {
+                context: ctx,
+                valid_up_to,
+                message,
+            },
+            other => LocDeltaPatchError::RonCodec {
+                context: context.to_owned(),
+                message: other.to_string(),
+            },
         },
-        other => LocDeltaPatchError::RonCodec {
-            context: context.to_owned(),
-            message: other.to_string(),
-        },
-    })?;
+    )?;
 
-    let patch: LocDeltaPatch = ron::Options::default().from_str(input).map_err(|err| {
-        LocDeltaPatchError::RonCodec {
-            context: context.to_owned(),
-            message: err.to_string(),
-        }
-    })?;
+    let patch: LocDeltaPatch =
+        ron::Options::default()
+            .from_str(input)
+            .map_err(|err| LocDeltaPatchError::RonCodec {
+                context: context.to_owned(),
+                message: err.to_string(),
+            })?;
     patch.validate()?;
     Ok(patch)
 }
@@ -1352,31 +1351,34 @@ pub fn parse_loc_rollback_journal_ron_str(
     input: &str,
     context: &str,
 ) -> Result<LocRollbackJournal, LocDeltaPatchError> {
-    validate_ron_text_safety(input, context, DEFAULT_MAX_NESTING_DEPTH).map_err(|err| match err {
-        PersistError::NestingDepthExceeded { depth, max_depth } => {
-            LocDeltaPatchError::NestingDepthExceeded { depth, max_depth }
-        }
-        PersistError::InvalidUtf8 {
-            context: ctx,
-            valid_up_to,
-            message,
-        } => LocDeltaPatchError::InvalidUtf8 {
-            context: ctx,
-            valid_up_to,
-            message,
+    validate_ron_text_safety(input, context, DEFAULT_MAX_NESTING_DEPTH).map_err(
+        |err| match err {
+            PersistError::NestingDepthExceeded { depth, max_depth } => {
+                LocDeltaPatchError::NestingDepthExceeded { depth, max_depth }
+            }
+            PersistError::InvalidUtf8 {
+                context: ctx,
+                valid_up_to,
+                message,
+            } => LocDeltaPatchError::InvalidUtf8 {
+                context: ctx,
+                valid_up_to,
+                message,
+            },
+            other => LocDeltaPatchError::RonCodec {
+                context: context.to_owned(),
+                message: other.to_string(),
+            },
         },
-        other => LocDeltaPatchError::RonCodec {
-            context: context.to_owned(),
-            message: other.to_string(),
-        },
-    })?;
+    )?;
 
-    let journal: LocRollbackJournal = ron::Options::default().from_str(input).map_err(|err| {
-        LocDeltaPatchError::RonCodec {
-            context: context.to_owned(),
-            message: err.to_string(),
-        }
-    })?;
+    let journal: LocRollbackJournal =
+        ron::Options::default()
+            .from_str(input)
+            .map_err(|err| LocDeltaPatchError::RonCodec {
+                context: context.to_owned(),
+                message: err.to_string(),
+            })?;
     journal.validate()?;
     Ok(journal)
 }
@@ -1642,7 +1644,8 @@ fn execute_automatic_rollback(
 }
 
 fn verify_disk_bundle_digest(path: &Path, expected_digest_hex: &str) -> Result<(), String> {
-    let bytes = fs::read(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    let bytes =
+        fs::read(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
     let ctx = path.display().to_string();
     let parsed = parse_loc_ron_bytes(&bytes, &ctx)
         .map_err(|err| format!("failed to parse {}: {err}", path.display()))?;
@@ -1741,7 +1744,11 @@ fn persist_temp_with_retry(
                     temp = err.file;
                     continue;
                 }
-                return Err(LocDeltaPatchError::io("persist_temp_file", target, &err.error));
+                return Err(LocDeltaPatchError::io(
+                    "persist_temp_file",
+                    target,
+                    &err.error,
+                ));
             }
         }
     }
@@ -2271,19 +2278,11 @@ impl<'a> JsonParser<'a> {
         let start = self.pos;
         if self.bytes[self.pos] == b'0' {
             self.pos += 1;
-            if self
-                .bytes
-                .get(self.pos)
-                .is_some_and(u8::is_ascii_digit)
-            {
+            if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
                 return Err(self.err("leading zeros are not allowed in JSON numbers"));
             }
         } else {
-            while self
-                .bytes
-                .get(self.pos)
-                .is_some_and(u8::is_ascii_digit)
-            {
+            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
                 self.pos += 1;
             }
         }
@@ -2480,7 +2479,10 @@ fn get_required_string(
 ) -> Result<String, LocDeltaPatchError> {
     match map.get(field) {
         Some(JsonValue::String(s)) => Ok(s.clone()),
-        _ => Err(json_err(context, format!("missing or non-string field {field:?}"))),
+        _ => Err(json_err(
+            context,
+            format!("missing or non-string field {field:?}"),
+        )),
     }
 }
 
@@ -2492,7 +2494,10 @@ fn get_optional_string(
     match map.get(field) {
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::String(s)) => Ok(Some(s.clone())),
-        _ => Err(json_err(context, format!("field {field:?} must be string or null"))),
+        _ => Err(json_err(
+            context,
+            format!("field {field:?} must be string or null"),
+        )),
     }
 }
 
@@ -2504,7 +2509,10 @@ fn get_optional_u64(
     match map.get(field) {
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::U64(n)) => Ok(Some(*n)),
-        _ => Err(json_err(context, format!("field {field:?} must be u64 or null"))),
+        _ => Err(json_err(
+            context,
+            format!("field {field:?} must be u64 or null"),
+        )),
     }
 }
 
@@ -2517,12 +2525,18 @@ fn get_string_set(
         return Ok(BTreeSet::new());
     };
     let JsonValue::Array(items) = val else {
-        return Err(json_err(context, format!("field {field:?} must be string array")));
+        return Err(json_err(
+            context,
+            format!("field {field:?} must be string array"),
+        ));
     };
     let mut set = BTreeSet::new();
     for item in items {
         let JsonValue::String(s) = item else {
-            return Err(json_err(context, format!("non-string element in {field:?}")));
+            return Err(json_err(
+                context,
+                format!("non-string element in {field:?}"),
+            ));
         };
         set.insert(s.clone());
     }
@@ -2538,7 +2552,10 @@ fn get_string_map(
         return Ok(BTreeMap::new());
     };
     let JsonValue::Object(obj) = val else {
-        return Err(json_err(context, format!("field {field:?} must be string map object")));
+        return Err(json_err(
+            context,
+            format!("field {field:?} must be string map object"),
+        ));
     };
     let mut out = BTreeMap::new();
     for (k, v) in obj {
@@ -2665,7 +2682,10 @@ fn decode_patch_from_json(
                     return Err(json_err(context, "modify operation must not contain entry"));
                 }
                 let Some(changes_val) = op_obj.get("changes") else {
-                    return Err(json_err(context, "modify operation requires changes object"));
+                    return Err(json_err(
+                        context,
+                        "modify operation requires changes object",
+                    ));
                 };
                 let changes_obj = expect_json_object(
                     changes_val,
@@ -2840,9 +2860,9 @@ mod tests {
         ));
 
         let mut empty_key_patch = patch.clone();
-        empty_key_patch.operations.push(LocDeltaOp::Remove {
-            key: String::new(),
-        });
+        empty_key_patch
+            .operations
+            .push(LocDeltaOp::Remove { key: String::new() });
         assert!(matches!(
             empty_key_patch.validate(),
             Err(LocDeltaPatchError::InvalidEntryKey { .. })
