@@ -5,6 +5,7 @@ pub mod flamegraph_export;
 pub mod graph_schema;
 pub mod i18n_qa_panel;
 pub mod live_ctl;
+pub mod mod_conflict_panel;
 pub mod mod_stack_panel;
 pub mod pie;
 pub mod protocol;
@@ -106,6 +107,14 @@ pub use live_ctl::{
     TimeMachineSnapshotParams, TimeMachineSnapshotReply, TimeMachineStatusReply,
     TimeMachineStepParams, TimeMachineStepReply, TraceExportFormat, TraceExportMode,
     WorldSummaryParams, default_live_ctl_timeline_config, serve_ndjson_stream,
+};
+pub use mod_conflict_panel::{
+    AssetOverrideContentionEntry, AssetOwnerFlipEntry, MOD_CONFLICT_PANEL_DIGEST_DOMAIN,
+    MOD_CONFLICT_PANEL_SCHEMA_VERSION, ModConflictPanelDiff, ModConflictPanelFilter,
+    ModConflictPanelInput, ModConflictPanelSnapshot, ModConflictPanelSummary,
+    ModDependencyDiagnosticEntry, ModTopologyDiagnosticCategory, ModTopologyNode,
+    ModTopologySortOrder, classify_owner_flip_severity, classify_resolve_diagnostic_category,
+    classify_resolve_severity, classify_shadow_kind_severity, diff_mod_conflict_panels,
 };
 pub use mod_stack_panel::{
     AssetShadowChainEntry, MOD_STACK_PANEL_DIGEST_DOMAIN, MOD_STACK_PANEL_SCHEMA_VERSION,

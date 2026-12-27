@@ -3,6 +3,7 @@ mod anim_graph_and_event_bp;
 mod editor_pie_passthrough;
 mod i18n_qa_panel;
 mod live_ctl;
+mod mod_conflict_panel;
 mod mod_stack_panel;
 mod perf_flamegraph_ctl;
 mod perf_telemetry_zero_alloc_and_fault_injection;
