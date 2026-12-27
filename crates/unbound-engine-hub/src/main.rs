@@ -181,6 +181,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModQuarantineDeltaPatchStoreVerifyFailed { report, .. }
         | HubError::ModQuarantineDeltaPatchStoreAuditViolation { report, .. }
         | HubError::ModQuarantineDeltaPatchStoreIoOrFormatError { report, .. }
+        | HubError::NarrativeQuestDeltaPatchStoreVerifyFailed { report, .. }
+        | HubError::NarrativeQuestDeltaPatchStoreAuditViolation { report, .. }
+        | HubError::NarrativeQuestDeltaPatchStoreIoOrFormatError { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
