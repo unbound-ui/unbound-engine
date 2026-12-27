@@ -10,6 +10,7 @@ pub mod i18n_glossary_term_panel;
 pub mod i18n_qa_panel;
 pub mod i18n_variant_history_panel;
 pub mod live_ctl;
+pub mod mod_capability_policy_panel;
 pub mod mod_conflict_panel;
 pub mod mod_delta_bundle_panel;
 pub mod mod_dependency_lock_panel;
@@ -189,6 +190,28 @@ pub use live_ctl::{
     TimeMachineSnapshotParams, TimeMachineSnapshotReply, TimeMachineStatusReply,
     TimeMachineStepParams, TimeMachineStepReply, TraceExportFormat, TraceExportMode,
     WorldSummaryParams, default_live_ctl_timeline_config, serve_ndjson_stream,
+};
+pub use mod_capability_policy_panel::{
+    MOD_CAPABILITY_POLICY_DIFF_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_PANEL_BPS_SCALE,
+    MOD_CAPABILITY_POLICY_PANEL_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_PANEL_SCHEMA_VERSION,
+    ModCapabilityApprovalStatusView, ModCapabilityBaselineDiffRow, ModCapabilityBaselineEntryInput,
+    ModCapabilityBaselineRow, ModCapabilityBlockingFindingInput, ModCapabilityBlockingFindingRow,
+    ModCapabilityBudgetDeltaInput, ModCapabilityDomainDeltaInput, ModCapabilityHostApiDeltaInput,
+    ModCapabilityHostApiView, ModCapabilityPatchOpKindView, ModCapabilityPolicyAlert,
+    ModCapabilityPolicyAlertKind, ModCapabilityPolicyDiffKindView, ModCapabilityPolicyFilter,
+    ModCapabilityPolicyHealthStatus, ModCapabilityPolicyOpDiffRow, ModCapabilityPolicyOpRow,
+    ModCapabilityPolicyOpSortOrder, ModCapabilityPolicyPanel, ModCapabilityPolicyPanelInput,
+    ModCapabilityPolicyPanelSnapshot, ModCapabilityPolicyPatchOpInput,
+    ModCapabilityPolicyQuarantineInput, ModCapabilityPolicyQuarantineRow,
+    ModCapabilityPolicyRecoveryInput, ModCapabilityPolicyRecoverySourceView,
+    ModCapabilityPolicyRiskTransitionKind, ModCapabilityPolicySeverity,
+    ModCapabilityPolicySnapshotInput, ModCapabilityPolicySnapshotRow, ModCapabilityPolicySortOrder,
+    ModCapabilityPolicySummary, ModCapabilityPolicyVersionDiff, ModCapabilityPreflightAuditInput,
+    ModCapabilityRiskLevelView, ModCapabilityRiskTransitionRow, ModCapabilityScopeDeltaInput,
+    ModCapabilityScriptBudgetInput, ModCapabilitySetOpKindView,
+    classify_capability_approval_severity, classify_capability_policy_alert_severity,
+    classify_capability_recovery_severity, classify_capability_risk_severity,
+    diff_mod_capability_policy_snapshots,
 };
 pub use mod_conflict_panel::{
     AssetOverrideContentionEntry, AssetOwnerFlipEntry, MOD_CONFLICT_PANEL_DIGEST_DOMAIN,
