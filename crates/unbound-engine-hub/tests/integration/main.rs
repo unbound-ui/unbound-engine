@@ -32,6 +32,7 @@ mod mod_overlay_cli;
 mod mod_profile_delta_patch_store_cli;
 mod mod_profile_store_cli;
 mod mod_quarantine_cli;
+mod mod_quarantine_delta_patch_store_cli;
 mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
 mod mod_sandbox_attestation_delta_patch_store_cli;
