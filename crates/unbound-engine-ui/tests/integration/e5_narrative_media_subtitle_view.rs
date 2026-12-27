@@ -191,7 +191,10 @@ fn timeline_cue_window_switching_seek_pause_resume_and_skip() {
     let err = vm
         .dispatch(NarrativeMediaSubtitleAction::AdvanceTimeline { delta_ms: 100 })
         .expect_err("advance while paused must fail");
-    assert_eq!(err.code(), "NMS_PLAYBACK_NOT_PLAYING");
+    assert_eq!(
+        err.code(),
+        "E_UI_NARRATIVE_MEDIA_INVALID_TRANSPORT_TRANSITION"
+    );
 
     // Resume and advance past end of line (3_000ms) -> Completed.
     vm.dispatch(NarrativeMediaSubtitleAction::ResumePlayback)
@@ -207,7 +210,7 @@ fn timeline_cue_window_switching_seek_pause_resume_and_skip() {
 
     // Skip current dialogue moves to ch1.intro.002 and resets playhead to 0.
     let skipped = vm
-        .dispatch(NarrativeMediaSubtitleAction::SkipCurrentDialogue)
+        .dispatch(NarrativeMediaSubtitleAction::SkipCurrentLine)
         .expect("skip to line 2");
     assert_eq!(
         skipped.view.active_line_key.as_deref(),
@@ -215,29 +218,24 @@ fn timeline_cue_window_switching_seek_pause_resume_and_skip() {
     );
     assert_eq!(skipped.view.playhead_ms, 0);
     assert!(matches!(
-        skipped.emitted_intents.as_slice(),
-        [NarrativeMediaSubtitleIntent::SkipDialogue {
-            from_line_key,
-            to_line_key,
-        }] if from_line_key == "ch1.intro.001" && to_line_key.as_deref() == Some("ch1.intro.002")
+        &skipped.intent,
+        NarrativeMediaSubtitleIntent::LineSkipped {
+            skipped_line_key,
+            next_line_key,
+        } if skipped_line_key == "ch1.intro.001" && next_line_key == "ch1.intro.002"
     ));
 
-    // Skip to ch1.intro.003, then skip past last line -> Completed with to_line_key = None.
-    vm.dispatch(NarrativeMediaSubtitleAction::SkipCurrentDialogue)
+    // Skip to ch1.intro.003, then skipping past last line is rejected with NoNextLineToSkip.
+    vm.dispatch(NarrativeMediaSubtitleAction::SkipCurrentLine)
         .expect("skip to line 3");
     let end_skip = vm
-        .dispatch(NarrativeMediaSubtitleAction::SkipCurrentDialogue)
-        .expect("skip past last line");
-    assert_eq!(
-        end_skip.view.transport_state,
-        PlaybackTransportState::Completed
-    );
+        .dispatch(NarrativeMediaSubtitleAction::SkipCurrentLine)
+        .expect_err("skip past last line must fail");
     assert!(matches!(
-        end_skip.emitted_intents.as_slice(),
-        [NarrativeMediaSubtitleIntent::SkipDialogue {
-            from_line_key,
-            to_line_key: None,
-        }] if from_line_key == "ch1.intro.003"
+        end_skip,
+        NarrativeMediaSubtitleError::NoNextLineToSkip {
+            ref current_line_key,
+        } if current_line_key == "ch1.intro.003"
     ));
 }
 
@@ -267,10 +265,10 @@ fn bilingual_fallback_badges_rtl_bidi_and_alert_filters() {
         TrackMatchStatus::FallbackChain
     );
     assert_eq!(
-        active1.primary_voiceover.resolved_locale_tag.as_deref(),
+        active1.primary_voiceover.matched_locale.as_deref(),
         Some("zh-Hant")
     );
-    assert_eq!(active1.primary_voiceover.fallback_depth, 1);
+    assert_eq!(active1.primary_voiceover.fallback_depth, Some(1));
     assert_eq!(
         active1.primary_subtitle.match_status,
         TrackMatchStatus::FallbackChain
@@ -303,12 +301,12 @@ fn bilingual_fallback_badges_rtl_bidi_and_alert_filters() {
         TrackMatchStatus::FallbackChain
     );
     assert_eq!(
-        active2.primary_voiceover.resolved_locale_tag.as_deref(),
+        active2.primary_voiceover.matched_locale.as_deref(),
         Some("zh")
     );
     assert!(active2.sync_drift_warning);
     assert_eq!(active2.effective_sync_offset_ms, 260);
-    assert!(active2.has_timeline_conflict);
+    assert!(active2.primary_subtitle.has_timeline_conflict);
 
     // Select ch1.intro.003: missing voiceover and missing subtitle (muted badge).
     let line3 = vm
@@ -321,7 +319,7 @@ fn bilingual_fallback_badges_rtl_bidi_and_alert_filters() {
         active3.primary_voiceover.match_status,
         TrackMatchStatus::MissingMuted
     );
-    assert!(active3.primary_voiceover.muted_badge);
+    assert!(active3.primary_voiceover.muted_missing_badge);
     assert_eq!(
         active3.primary_subtitle.match_status,
         TrackMatchStatus::MissingMuted
@@ -333,14 +331,12 @@ fn bilingual_fallback_badges_rtl_bidi_and_alert_filters() {
             filter: NarrativeMediaSubtitleFilter::new().with_timeline_conflict_only(true),
         })
         .expect("filter timeline conflict");
-    assert_eq!(conflict_filtered.view.visible_lines.len(), 1);
-    assert_eq!(
-        conflict_filtered.view.visible_lines[0].line_key,
-        "ch1.intro.002"
-    );
-    assert!(conflict_filtered.view.visible_alerts.iter().any(|a| a.kind
-        == MediaSubtitleAlertKind::SubtitleTimelineConflict
-        && a.severity == MediaSubtitleAlertSeverity::Error));
+    assert_eq!(conflict_filtered.view.lines.len(), 1);
+    assert_eq!(conflict_filtered.view.lines[0].line_key, "ch1.intro.002");
+    assert!(conflict_filtered.view.alerts.iter().any(|a| {
+        a.kind == MediaSubtitleAlertKind::TimelineCueConflict
+            && a.severity == MediaSubtitleAlertSeverity::Error
+    }));
 
     // Filter by sync_drift_only -> only ch1.intro.002.
     let drift_filtered = vm
@@ -348,13 +344,10 @@ fn bilingual_fallback_badges_rtl_bidi_and_alert_filters() {
             filter: NarrativeMediaSubtitleFilter::new().with_sync_drift_only(true),
         })
         .expect("filter sync drift");
-    assert_eq!(drift_filtered.view.visible_lines.len(), 1);
-    assert_eq!(
-        drift_filtered.view.visible_lines[0].line_key,
-        "ch1.intro.002"
-    );
+    assert_eq!(drift_filtered.view.lines.len(), 1);
+    assert_eq!(drift_filtered.view.lines[0].line_key, "ch1.intro.002");
 
-    // Filter by missing_only -> ch1.intro.003 (and ch1.intro.002 secondary ar-SA missing).
+    // Filter by missing_only -> includes ch1.intro.003.
     let missing_filtered = vm
         .dispatch(NarrativeMediaSubtitleAction::SetFilter {
             filter: NarrativeMediaSubtitleFilter::new().with_missing_only(true),
@@ -363,7 +356,7 @@ fn bilingual_fallback_badges_rtl_bidi_and_alert_filters() {
     assert!(
         missing_filtered
             .view
-            .visible_lines
+            .lines
             .iter()
             .any(|l| l.line_key == "ch1.intro.003")
     );
@@ -381,12 +374,12 @@ fn accessibility_prefs_pure_value_with_action_and_boundary_guardrails() {
         .with_font_scale(SubtitleFontScale::ExtraLarge)
         .with_high_contrast_background(true)
         .with_position(SubtitlePosition::Top)
-        .with_direction_hint(TextDirection::ForceRtl)
+        .with_direction_hint(TextDirection::Rtl)
         .with_sync_drift_warn_threshold_ms(100)
         .with_manual_sync_offset_ms(-120);
 
     let (next_vm, outcome) = base_vm
-        .with_action(NarrativeMediaSubtitleAction::UpdateAccessibility {
+        .with_action(NarrativeMediaSubtitleAction::UpdateAccessibilityPrefs {
             prefs: custom_prefs.clone(),
         })
         .expect("pure-value accessibility update");
@@ -403,7 +396,7 @@ fn accessibility_prefs_pure_value_with_action_and_boundary_guardrails() {
     );
     assert!(outcome.view.accessibility.high_contrast_background);
     assert_eq!(outcome.view.accessibility.position, SubtitlePosition::Top);
-    // ForceRtl overrides LTR en-US subtitle direction.
+    // Explicit TextDirection::Rtl overrides LTR en-US subtitle direction.
     assert_eq!(
         outcome
             .view
@@ -429,7 +422,7 @@ fn accessibility_prefs_pure_value_with_action_and_boundary_guardrails() {
 
     // 1. Out-of-range manual sync offset.
     let bad_offset = vm
-        .dispatch(NarrativeMediaSubtitleAction::UpdateAccessibility {
+        .dispatch(NarrativeMediaSubtitleAction::UpdateAccessibilityPrefs {
             prefs: SubtitleAccessibilityPrefs::new()
                 .with_manual_sync_offset_ms(MAX_SYNC_OFFSET_ABS_MS + 1),
         })
@@ -439,15 +432,18 @@ fn accessibility_prefs_pure_value_with_action_and_boundary_guardrails() {
         NarrativeMediaSubtitleError::SyncOffsetOutOfRange { .. }
     ));
 
-    // 2. Zero sync drift warn threshold.
-    let bad_threshold = vm
-        .dispatch(NarrativeMediaSubtitleAction::UpdateAccessibility {
-            prefs: SubtitleAccessibilityPrefs::new().with_sync_drift_warn_threshold_ms(0),
+    // 2. Seek out of bounds (> duration_ms).
+    let bad_seek = vm
+        .dispatch(NarrativeMediaSubtitleAction::SeekTimeline {
+            position_ms: 99_999,
         })
-        .expect_err("zero threshold");
+        .expect_err("seek out of bounds");
     assert!(matches!(
-        bad_threshold,
-        NarrativeMediaSubtitleError::InvalidSyncDriftThreshold { threshold_ms: 0 }
+        bad_seek,
+        NarrativeMediaSubtitleError::SeekOutOfBounds {
+            position_ms: 99_999,
+            ..
+        }
     ));
 
     // 3. Invalid locale tag.
@@ -472,15 +468,16 @@ fn accessibility_prefs_pure_value_with_action_and_boundary_guardrails() {
         NarrativeMediaSubtitleError::LineNotFound { .. }
     ));
 
-    // 5. Zero delta_ms advance.
-    vm.dispatch(NarrativeMediaSubtitleAction::ResumePlayback)
-        .expect("resume");
-    let zero_delta = vm
-        .dispatch(NarrativeMediaSubtitleAction::AdvanceTimeline { delta_ms: 0 })
-        .expect_err("zero advance delta");
+    // 5. Pause when Stopped is rejected with InvalidTransportTransition.
+    let bad_pause = vm
+        .dispatch(NarrativeMediaSubtitleAction::PausePlayback)
+        .expect_err("pause when stopped");
     assert!(matches!(
-        zero_delta,
-        NarrativeMediaSubtitleError::InvalidAdvanceDelta { delta_ms: 0 }
+        bad_pause,
+        NarrativeMediaSubtitleError::InvalidTransportTransition {
+            current_state: PlaybackTransportState::Stopped,
+            ..
+        }
     ));
 }
 
@@ -507,7 +504,7 @@ fn cross_input_order_determinism_is_byte_identical() {
     let view_a = vm_a.project_view();
     let view_b = vm_b.project_view();
     assert_eq!(view_a, view_b);
-    assert_eq!(view_a.view_digest_blake3, view_b.view_digest_blake3);
+    assert_eq!(view_a.digest_blake3, view_b.digest_blake3);
     assert_eq!(view_a.to_json(), view_b.to_json());
     assert_eq!(view_a.to_ron(), view_b.to_ron());
 }
