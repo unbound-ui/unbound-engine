@@ -90,7 +90,7 @@ fn legacy_save_without_mod_fingerprint_stays_backward_compatible() {
                 &report.mismatches[0],
                 ModMismatchKind::ExtraMod { mod_id, .. } if mod_id == "combat.rebalance"
             ));
-            let diag = diagnose_persist_error(&strict_err, "slot_legacy");
+            let diag = diagnose_persist_error(None, "slot_legacy", &strict_err);
             assert_eq!(diag.code, "MOD_STACK_INCOMPATIBLE");
         }
         other => panic!("unexpected error: {other}"),
