@@ -7,6 +7,7 @@ pub mod handle;
 pub mod hot_reload_tx;
 pub mod i18n_asset_variant;
 pub mod i18n_font_fallback;
+pub mod i18n_variant_delta_patch;
 pub mod loader;
 pub mod meta;
 pub mod mod_bundle;
@@ -77,6 +78,21 @@ pub use i18n_font_fallback::{
     I18N_FONT_FALLBACK_CONFIG_DIGEST_DOMAIN, I18N_FONT_FALLBACK_SCHEMA_VERSION, KeyCoverageAudit,
     MAX_FONT_FALLBACK_CONFIG_BYTES, MAX_FONT_ID_LEN, MAX_FONT_LOCALE_LEN, MissingGlyphRecord,
     ResolvedFontChain, ResolvedFontEntry, TofuSeverity, UnicodeRangeSet, validate_font_id,
+};
+pub use i18n_variant_delta_patch::{
+    I18N_VARIANT_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_VARIANT_DELTA_PATCH_DIGEST_DOMAIN,
+    I18N_VARIANT_DELTA_ROLLBACK_DIGEST_DOMAIN, I18N_VARIANT_DELTA_SCHEMA_VERSION,
+    I18N_VARIANT_DELTA_VERIFICATION_DIGEST_DOMAIN, I18N_VARIANT_MANIFEST_DIGEST_DOMAIN,
+    I18nFallbackChainDelta, I18nRegisteredAssetDelta, I18nVariantConstraint,
+    I18nVariantConstraintDelta, I18nVariantDeltaApplyOutcome, I18nVariantDeltaDiagnostic,
+    I18nVariantDeltaDiagnosticCode, I18nVariantDeltaDiagnosticReport,
+    I18nVariantDeltaDiagnosticSeverity, I18nVariantDeltaDiagnosticSummary, I18nVariantDeltaError,
+    I18nVariantDeltaOpKind, I18nVariantDeltaPatch, I18nVariantDeltaRollbackPlan,
+    I18nVariantDeltaStats, I18nVariantDeltaVerificationReport, I18nVariantEntryDelta,
+    I18nVariantKey, I18nVariantManifest, I18nVariantManifestBuilder, MAX_I18N_VARIANT_DELTA_BYTES,
+    VariantPlatformTarget, VariantQualityTier, apply_i18n_variant_delta,
+    apply_i18n_variant_delta_cloned, diagnose_i18n_variant_delta, plan_i18n_variant_delta,
+    verify_i18n_variant_delta,
 };
 pub use loader::{
     AssetLoader, AudioAssetLoader, AudioFormat, AudioSourceAsset, BinaryAsset, BinaryAssetLoader,
