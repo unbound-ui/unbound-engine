@@ -16,6 +16,7 @@ pub mod mod_capability_policy_runtime_bridge;
 pub mod mod_dependency_lock_runtime_bridge;
 pub mod mod_hot_reload;
 pub mod mod_load_order_delta_patch_runtime_bridge;
+pub mod mod_profile_delta_patch_runtime_bridge;
 pub mod mod_profile_runtime_bridge;
 pub mod mod_runtime_bridge;
 pub mod mod_sandbox_attestation_delta_patch_runtime_bridge;
@@ -291,6 +292,22 @@ pub use mod_load_order_delta_patch_runtime_bridge::{
     ModLoadOrderRuntimeEvent, ModLoadOrderRuntimePolicy, ModLoadOrderRuntimeSnapshot,
     ModLoadOrderRuntimeStats, ModLoadOrderStoreLoadMode, ModLoadOrderStorePreflightReport,
     ModLoadOrderTxHistoryEntry, ModLoadOrderTxKind, ModLoadOrderTxOutcome, ModLoadOrderTxStatus,
+};
+pub use mod_profile_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_MOD_PROFILE_DELTA_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_PROFILE_DELTA_EVENTS_LEN,
+    DEFAULT_MAX_MOD_PROFILE_DELTA_HISTORY_LEN, DEFAULT_MAX_MOD_PROFILE_DELTA_ROLLBACK_STACK_LEN,
+    MOD_PROFILE_DELTA_BRIDGE_PARTICIPANT_NAME, MOD_PROFILE_DELTA_BRIDGE_SCHEMA_VERSION,
+    MOD_PROFILE_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN, MOD_PROFILE_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+    MOD_PROFILE_DELTA_BRIDGE_TX_DIGEST_DOMAIN, ModProfileDeltaAuditGatePolicy,
+    ModProfileDeltaBridgeError, ModProfileDeltaDiagnosticSeverity, ModProfileDeltaEventKind,
+    ModProfileDeltaGateDecision, ModProfileDeltaGateVerdict, ModProfileDeltaHotSwapFault,
+    ModProfileDeltaHotSwapOutcome, ModProfileDeltaPatchRuntimeBridge,
+    ModProfileDeltaPersistRequest, ModProfileDeltaPreviewOutcome, ModProfileDeltaReplayOutcome,
+    ModProfileDeltaRollbackOutcome, ModProfileDeltaRuntimeDiagnostic,
+    ModProfileDeltaRuntimeDiagnosticCode, ModProfileDeltaRuntimeEvent,
+    ModProfileDeltaRuntimePolicy, ModProfileDeltaRuntimeSnapshot, ModProfileDeltaStatusSummary,
+    ModProfileDeltaStoreLoadMode, ModProfileDeltaStoreLoadOutcome, ModProfileDeltaTxRecord,
+    ModProfileDeltaTxStatus,
 };
 pub use mod_profile_runtime_bridge::{
     MOD_PROFILE_BRIDGE_ACTIVATION_DIGEST_DOMAIN, MOD_PROFILE_BRIDGE_PARTICIPANT_NAME,
@@ -633,6 +650,24 @@ pub mod prelude {
         ModLoadOrderRuntimeSnapshot, ModLoadOrderRuntimeStats, ModLoadOrderStoreLoadMode,
         ModLoadOrderStorePreflightReport, ModLoadOrderTxHistoryEntry, ModLoadOrderTxKind,
         ModLoadOrderTxOutcome, ModLoadOrderTxStatus,
+    };
+    pub use crate::mod_profile_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_MOD_PROFILE_DELTA_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_PROFILE_DELTA_EVENTS_LEN,
+        DEFAULT_MAX_MOD_PROFILE_DELTA_HISTORY_LEN,
+        DEFAULT_MAX_MOD_PROFILE_DELTA_ROLLBACK_STACK_LEN,
+        MOD_PROFILE_DELTA_BRIDGE_PARTICIPANT_NAME, MOD_PROFILE_DELTA_BRIDGE_SCHEMA_VERSION,
+        MOD_PROFILE_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        MOD_PROFILE_DELTA_BRIDGE_STATE_DIGEST_DOMAIN, MOD_PROFILE_DELTA_BRIDGE_TX_DIGEST_DOMAIN,
+        ModProfileDeltaAuditGatePolicy, ModProfileDeltaBridgeError,
+        ModProfileDeltaDiagnosticSeverity, ModProfileDeltaEventKind, ModProfileDeltaGateDecision,
+        ModProfileDeltaGateVerdict, ModProfileDeltaHotSwapFault, ModProfileDeltaHotSwapOutcome,
+        ModProfileDeltaPatchRuntimeBridge, ModProfileDeltaPersistRequest,
+        ModProfileDeltaPreviewOutcome, ModProfileDeltaReplayOutcome,
+        ModProfileDeltaRollbackOutcome, ModProfileDeltaRuntimeDiagnostic,
+        ModProfileDeltaRuntimeDiagnosticCode, ModProfileDeltaRuntimeEvent,
+        ModProfileDeltaRuntimePolicy, ModProfileDeltaRuntimeSnapshot, ModProfileDeltaStatusSummary,
+        ModProfileDeltaStoreLoadMode, ModProfileDeltaStoreLoadOutcome, ModProfileDeltaTxRecord,
+        ModProfileDeltaTxStatus,
     };
     pub use crate::mod_profile_runtime_bridge::{
         MOD_PROFILE_BRIDGE_ACTIVATION_DIGEST_DOMAIN, MOD_PROFILE_BRIDGE_PARTICIPANT_NAME,
