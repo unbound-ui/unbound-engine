@@ -781,6 +781,9 @@ impl PhysicsWorld {
                     let Ok(body_comp) = world.get::<RigidBody>(entity) else {
                         continue;
                     };
+                    if !is_physics_dirty && matches!(body_comp.body_type, RigidBodyType::Dynamic) {
+                        continue;
+                    }
                     let transform = world
                         .get::<Transform>(entity)
                         .map(|t| *t)
@@ -951,9 +954,11 @@ impl PhysicsWorld {
         }
 
         for &handle in self.state.entity_to_body.values() {
-            if let Some(body) = self.state.bodies.get_mut(handle)
-                && body.is_dynamic()
-            {
+            let needs_reset = self.state.bodies.get(handle).is_some_and(|body| {
+                body.is_dynamic()
+                    && (body.user_force() != Vector::ZERO || body.user_torque() != Vector::ZERO)
+            });
+            if needs_reset && let Some(body) = self.state.bodies.get_mut(handle) {
                 body.reset_forces(false);
                 body.reset_torques(false);
             }
@@ -2866,15 +2871,7 @@ impl PhysicsWorld {
             return;
         }
         let raw = Capsule::new_y(half_height, radius);
-        self.sweep_raw_shape_all_into(
-            &raw,
-            origin,
-            rotation,
-            direction,
-            max_distance,
-            filter,
-            out,
-        );
+        self.sweep_raw_shape_all_into(&raw, origin, rotation, direction, max_distance, filter, out);
     }
 
     #[must_use]

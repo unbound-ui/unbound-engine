@@ -560,8 +560,11 @@ fn zero_alloc_spatial_and_batch_queries_into_paths() {
     assert_eq!(overlap_cap_allocs, 0);
     assert_eq!(overlap_buf, overlap_cap_ref);
 
-    let overlap_aabb_ref =
-        physics.overlap_aabb(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(4.0, 3.0, 1.0), &filter);
+    let overlap_aabb_ref = physics.overlap_aabb(
+        Vec3::new(-1.0, -1.0, -1.0),
+        Vec3::new(4.0, 3.0, 1.0),
+        &filter,
+    );
     let (_, overlap_aabb_allocs, _) = count_allocations(|| {
         physics.overlap_aabb_into(
             Vec3::new(-1.0, -1.0, -1.0),
@@ -573,13 +576,7 @@ fn zero_alloc_spatial_and_batch_queries_into_paths() {
     assert_eq!(overlap_aabb_allocs, 0);
     assert_eq!(overlap_buf, overlap_aabb_ref);
 
-    let cone_ref = helper.overlap_cone(
-        Vec3::new(0.0, 1.5, 0.0),
-        Vec3::X,
-        5.0,
-        0.75,
-        &filter,
-    );
+    let cone_ref = helper.overlap_cone(Vec3::new(0.0, 1.5, 0.0), Vec3::X, 5.0, 0.75, &filter);
     let (_, cone_allocs, _) = count_allocations(|| {
         helper.overlap_cone_into(
             Vec3::new(0.0, 1.5, 0.0),
@@ -654,12 +651,9 @@ fn zero_alloc_spatial_and_batch_queries_into_paths() {
     assert_eq!(sweep_buf, sweep_aabb_ref);
 
     let ray_batch_queries = [
-        BatchRaycastQuery::new(3, Vec3::new(0.0, 1.5, 0.0), Vec3::X, 6.0)
-            .with_filter(filter),
-        BatchRaycastQuery::new(1, Vec3::new(0.0, 2.0, 0.0), Vec3::NEG_Y, 5.0)
-            .with_filter(filter),
-        BatchRaycastQuery::new(2, Vec3::new(0.0, 1.5, 0.0), Vec3::NEG_X, 6.0)
-            .with_filter(filter),
+        BatchRaycastQuery::new(3, Vec3::new(0.0, 1.5, 0.0), Vec3::X, 6.0).with_filter(filter),
+        BatchRaycastQuery::new(1, Vec3::new(0.0, 2.0, 0.0), Vec3::NEG_Y, 5.0).with_filter(filter),
+        BatchRaycastQuery::new(2, Vec3::new(0.0, 1.5, 0.0), Vec3::NEG_X, 6.0).with_filter(filter),
     ];
     let ray_batch_ref = physics.raycast_batch(&ray_batch_queries);
     let mut ray_batch_out: Vec<BatchRaycastResult> = Vec::with_capacity(8);
@@ -803,9 +797,8 @@ fn steady_state_multi_body_step_sync_and_snapshot_buffer_reuse() {
     let expected_snapshot = physics.to_snapshot_bytes().expect("snapshot bytes");
     let mut snap_buf = Vec::with_capacity(expected_snapshot.len() + 256);
     let snap_cap = snap_buf.capacity();
-    let (snap_res, snap_allocs, _) = count_allocations(|| {
-        physics.to_snapshot_bytes_into(&mut snap_buf)
-    });
+    let (snap_res, snap_allocs, _) =
+        count_allocations(|| physics.to_snapshot_bytes_into(&mut snap_buf));
     snap_res.expect("to_snapshot_bytes_into must succeed");
     assert_eq!(snap_buf, expected_snapshot);
     assert_eq!(snap_buf.capacity(), snap_cap);

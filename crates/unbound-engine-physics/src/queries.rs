@@ -140,8 +140,15 @@ impl<'a> SpatialQueryHelper<'a> {
         filter: &QueryFilterConfig,
         out: &mut Vec<SweepHit>,
     ) {
-        self.world
-            .sweep_shape_all_into(shape, origin, rotation, direction, max_distance, filter, out);
+        self.world.sweep_shape_all_into(
+            shape,
+            origin,
+            rotation,
+            direction,
+            max_distance,
+            filter,
+            out,
+        );
     }
 
     #[must_use]
@@ -496,7 +503,14 @@ impl<'a> SpatialQueryHelper<'a> {
         filter: &QueryFilterConfig,
     ) -> Vec<OverlapHit> {
         let mut hits = Vec::new();
-        self.overlap_cone_into(origin, forward, range, half_angle_radians, filter, &mut hits);
+        self.overlap_cone_into(
+            origin,
+            forward,
+            range,
+            half_angle_radians,
+            filter,
+            &mut hits,
+        );
         hits
     }
 

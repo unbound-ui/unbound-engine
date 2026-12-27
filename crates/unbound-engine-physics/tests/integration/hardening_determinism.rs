@@ -3,8 +3,7 @@ use unbound_engine_core::{DirtySet, Entity, Transform, World};
 use unbound_engine_physics::{
     BatchCapsuleSweepQuery, BatchRaycastQuery, BatchShapecastQuery, BatchSphereSweepQuery,
     Collider, ColliderShape, ExternalForce, MAX_PHYSICS_SNAPSHOT_BYTES, PhysicsConfig,
-    PhysicsError, PhysicsWorld, QueryFilterConfig, RigidBody, StepEvents,
-    det_quat_from_axis_angle,
+    PhysicsError, PhysicsWorld, QueryFilterConfig, RigidBody, StepEvents, det_quat_from_axis_angle,
 };
 
 fn build_replay_scene() -> (World, DirtySet, PhysicsWorld, Vec<Entity>) {
@@ -104,7 +103,10 @@ fn multi_round_step_and_snapshot_rollback_replay_is_bit_exact() {
         events_b.push(step_events);
     }
 
-    assert_eq!(events_a, events_b, "independent runs must emit identical event sequences");
+    assert_eq!(
+        events_a, events_b,
+        "independent runs must emit identical event sequences"
+    );
     assert_eq!(
         phys_a.state_hash().expect("hash a"),
         phys_b.state_hash().expect("hash b"),
@@ -282,7 +284,10 @@ fn empty_world_extreme_inputs_and_overlapping_colliders_are_safe_and_determinist
             overlap_c,
         ] {
             if let Some(t) = physics.body_transform(entity) {
-                assert!(t.translation.is_finite(), "body translation must remain finite");
+                assert!(
+                    t.translation.is_finite(),
+                    "body translation must remain finite"
+                );
                 assert!(t.rotation.is_finite(), "body rotation must remain finite");
             }
             if let Some(v) = physics.body_linear_velocity(entity) {
@@ -292,8 +297,16 @@ fn empty_world_extreme_inputs_and_overlapping_colliders_are_safe_and_determinist
 
         // Extreme / degenerate query inputs must never panic
         let filter = QueryFilterConfig::default();
-        assert!(physics.raycast(Vec3::NAN, Vec3::X, 10.0, true, &filter).is_none());
-        assert!(physics.raycast(Vec3::ZERO, Vec3::ZERO, 10.0, true, &filter).is_none());
+        assert!(
+            physics
+                .raycast(Vec3::NAN, Vec3::X, 10.0, true, &filter)
+                .is_none()
+        );
+        assert!(
+            physics
+                .raycast(Vec3::ZERO, Vec3::ZERO, 10.0, true, &filter)
+                .is_none()
+        );
         assert!(
             physics
                 .raycast(Vec3::ZERO, Vec3::X, f32::INFINITY, true, &filter)
@@ -319,11 +332,7 @@ fn empty_world_extreme_inputs_and_overlapping_colliders_are_safe_and_determinist
                 .overlap_aabb(Vec3::splat(2.0), Vec3::splat(1.0), &filter)
                 .is_empty()
         );
-        assert!(
-            physics
-                .overlap_sphere(Vec3::NAN, 1.0, &filter)
-                .is_empty()
-        );
+        assert!(physics.overlap_sphere(Vec3::NAN, 1.0, &filter).is_empty());
 
         let ray_batch = physics.raycast_batch(&[
             BatchRaycastQuery::new(2, Vec3::NAN, Vec3::X, 5.0),
