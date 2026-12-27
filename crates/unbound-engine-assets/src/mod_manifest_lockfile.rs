@@ -17,8 +17,7 @@ pub const MOD_LOCKFILE_MOD_DIGEST_DOMAIN: &[u8] =
     b"unbound-engine-assets:mod-lockfile-mod-entry:v1\0";
 pub const MOD_LOCKFILE_VERIFICATION_DIGEST_DOMAIN: &[u8] =
     b"unbound-engine-assets:mod-lockfile-verification:v1\0";
-pub const MOD_LOCKFILE_DIFF_DIGEST_DOMAIN: &[u8] =
-    b"unbound-engine-assets:mod-lockfile-diff:v1\0";
+pub const MOD_LOCKFILE_DIFF_DIGEST_DOMAIN: &[u8] = b"unbound-engine-assets:mod-lockfile-diff:v1\0";
 
 mod hex32_serde {
     use serde::{Deserializer, Serializer, de};
@@ -84,7 +83,9 @@ mod opt_hex32_serde {
     {
         let opt = Option::<String>::deserialize(deserializer)?;
         match opt {
-            Some(value) => decode_lower_hex_32(&value).map(Some).map_err(de::Error::custom),
+            Some(value) => decode_lower_hex_32(&value)
+                .map(Some)
+                .map_err(de::Error::custom),
             None => Ok(None),
         }
     }
@@ -593,11 +594,8 @@ pub fn build_mod_lockfile_from_plan(
     manifest_digests: &BTreeMap<ModId, [u8; 32]>,
 ) -> Result<ModManifestLockfile, ModLockfileError> {
     let inputs = plan.entries.iter().map(|entry| {
-        let mut input = ModLockfileModInput::new(
-            entry.id.clone(),
-            entry.version.clone(),
-            entry.index,
-        );
+        let mut input =
+            ModLockfileModInput::new(entry.id.clone(), entry.version.clone(), entry.index);
         if let Some(digest) = manifest_digests.get(&entry.id) {
             input = input.with_manifest_blake3(*digest);
         }
@@ -2072,11 +2070,13 @@ mod tests {
 
     #[test]
     fn ron_and_json_roundtrip_and_buffer_reuse_are_byte_identical() {
-        let lockfile = build_mod_lockfile([
-            ModLockfileModInput::new(mod_id("core.base"), ModSemVer::new(1, 0, 0), 0)
-                .with_manifest_bytes(b"manifest-core")
-                .with_asset_bytes("data/rules.ron", b"rules-v1"),
-        ])
+        let lockfile = build_mod_lockfile([ModLockfileModInput::new(
+            mod_id("core.base"),
+            ModSemVer::new(1, 0, 0),
+            0,
+        )
+        .with_manifest_bytes(b"manifest-core")
+        .with_asset_bytes("data/rules.ron", b"rules-v1")])
         .expect("build");
 
         let ron_a = lockfile.to_canonical_ron().expect("ron");

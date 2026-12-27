@@ -103,7 +103,11 @@ fn lockfile_built_from_resolved_plan_passes_strict_verification() {
         ],
         &ModResolveOptions::default(),
     );
-    assert!(report.is_ok(), "resolve diagnostics: {:?}", report.diagnostics);
+    assert!(
+        report.is_ok(),
+        "resolve diagnostics: {:?}",
+        report.diagnostics
+    );
     let plan = report.plan.expect("resolved plan");
 
     let mut mod_assets: BTreeMap<ModId, Vec<ModLockedAssetEntry>> = BTreeMap::new();
@@ -260,8 +264,7 @@ fn strict_verifier_intercepts_all_tamper_and_drift_classes_and_honors_options() 
         allow_extra_assets: true,
         verify_lockfile_self_digest: true,
     };
-    let relaxed_report =
-        verify_mod_lockfile_with_options(&lockfile, observed_tampered, &relaxed);
+    let relaxed_report = verify_mod_lockfile_with_options(&lockfile, observed_tampered, &relaxed);
     assert!(relaxed_report.is_failed());
     assert_eq!(
         relaxed_report.count_by_kind(ModLockfileViolationKind::ExtraMod),
