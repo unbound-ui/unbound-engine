@@ -1673,6 +1673,7 @@ fn finalize_matched_or_metadata_report(
         actual_world_hash: None,
         layered_diff: None,
         metadata_mismatches,
+        mod_audit: None,
         window_aligned: false,
         overlap_window: None,
         detail: format!("all {compared_ticks} tick hashes matched deterministically"),
