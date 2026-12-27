@@ -11,6 +11,7 @@ pub mod loader;
 pub mod meta;
 pub mod mod_bundle;
 pub mod mod_config_patch;
+pub mod mod_delta_bundle;
 pub mod mod_hot_reload_plan;
 pub mod mod_i18n_overlay;
 pub mod mod_manifest;
@@ -102,6 +103,13 @@ pub use mod_config_patch::{
     MAX_CONFIG_PATCH_PATH_LEN, MAX_CONFIG_PATCH_PATH_SEGMENTS, ModConfigPatch,
     is_reserved_config_patch_path, merge_mod_config_patches,
     merge_mod_config_patches_for_active_mods, normalize_config_patch_path,
+};
+pub use mod_delta_bundle::{
+    MAX_MOD_DELTA_BYTES, MOD_DELTA_MANIFEST_DIGEST_DOMAIN, MOD_DELTA_PLAN_DIGEST_DOMAIN,
+    MOD_DELTA_SCHEMA_VERSION, MOD_DELTA_VERIFICATION_DIGEST_DOMAIN, ModDeltaEntry, ModDeltaError,
+    ModDeltaFileDigest, ModDeltaManifest, ModDeltaOpKind, ModDeltaPlan, ModDeltaStats,
+    ModDeltaVerificationReport, apply_mod_delta, apply_mod_delta_cloned, plan_mod_delta,
+    validate_mod_delta_path, verify_mod_delta,
 };
 pub use mod_hot_reload_plan::{
     AffectedModRecord, AssetInvalidationReason, ColdRestartReason, InvalidationAssetEntry,
