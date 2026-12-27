@@ -8,6 +8,7 @@ pub mod i18n_bridge;
 pub mod i18n_font_fallback_runtime_bridge;
 pub mod i18n_glossary_term_runtime_bridge;
 pub mod i18n_hot_reload_bridge;
+pub mod i18n_locale_catalog_delta_patch_runtime_bridge;
 pub mod i18n_variant_runtime_bridge;
 pub mod mod_bridge;
 pub mod mod_capability_policy_runtime_bridge;
@@ -175,6 +176,25 @@ pub use i18n_hot_reload_bridge::{
     I18nHotReloadPolicy, I18nHotReloadRollbackReason, I18nHotReloadTxOutcome,
     I18nHotReloadTxRequest, I18nHotReloadTxStatus, I18nLocaleSwitchOutcome,
     I18nOverrideConflictPolicy,
+};
+pub use i18n_locale_catalog_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_I18N_LOCALE_CATALOG_DIAGNOSTICS_LEN, DEFAULT_MAX_I18N_LOCALE_CATALOG_EVENTS_LEN,
+    DEFAULT_MAX_I18N_LOCALE_CATALOG_HISTORY_LEN,
+    DEFAULT_MAX_I18N_LOCALE_CATALOG_ROLLBACK_STACK_LEN,
+    I18N_LOCALE_CATALOG_DELTA_BRIDGE_PARTICIPANT_NAME,
+    I18N_LOCALE_CATALOG_DELTA_BRIDGE_SCHEMA_VERSION,
+    I18N_LOCALE_CATALOG_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_BRIDGE_TX_DIGEST_DOMAIN, I18nLocaleCatalogActiveMessageSummary,
+    I18nLocaleCatalogAuditGatePolicy, I18nLocaleCatalogDeltaPatchRuntimeBridge,
+    I18nLocaleCatalogDiagnosticCode, I18nLocaleCatalogDiagnosticSeverity,
+    I18nLocaleCatalogEventKind, I18nLocaleCatalogGateVerdict, I18nLocaleCatalogHotSwapFault,
+    I18nLocaleCatalogRuntimeBridgeError, I18nLocaleCatalogRuntimeDiagnostic,
+    I18nLocaleCatalogRuntimeEvent, I18nLocaleCatalogRuntimePolicy,
+    I18nLocaleCatalogRuntimeSnapshot, I18nLocaleCatalogRuntimeStats,
+    I18nLocaleCatalogStoreLoadMode, I18nLocaleCatalogStorePreflightReport,
+    I18nLocaleCatalogTxHistoryEntry, I18nLocaleCatalogTxKind, I18nLocaleCatalogTxOutcome,
+    I18nLocaleCatalogTxStatus,
 };
 pub use i18n_variant_runtime_bridge::{
     DEFAULT_MAX_VARIANT_DIAGNOSTICS_LEN, DEFAULT_MAX_VARIANT_HISTORY_LEN,
@@ -455,6 +475,25 @@ pub mod prelude {
         I18nHotReloadPolicy, I18nHotReloadRollbackReason, I18nHotReloadTxOutcome,
         I18nHotReloadTxRequest, I18nHotReloadTxStatus, I18nLocaleSwitchOutcome,
         I18nOverrideConflictPolicy,
+    };
+    pub use crate::i18n_locale_catalog_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_I18N_LOCALE_CATALOG_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_I18N_LOCALE_CATALOG_EVENTS_LEN, DEFAULT_MAX_I18N_LOCALE_CATALOG_HISTORY_LEN,
+        DEFAULT_MAX_I18N_LOCALE_CATALOG_ROLLBACK_STACK_LEN,
+        I18N_LOCALE_CATALOG_DELTA_BRIDGE_PARTICIPANT_NAME,
+        I18N_LOCALE_CATALOG_DELTA_BRIDGE_SCHEMA_VERSION,
+        I18N_LOCALE_CATALOG_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        I18N_LOCALE_CATALOG_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        I18N_LOCALE_CATALOG_DELTA_BRIDGE_TX_DIGEST_DOMAIN, I18nLocaleCatalogActiveMessageSummary,
+        I18nLocaleCatalogAuditGatePolicy, I18nLocaleCatalogDeltaPatchRuntimeBridge,
+        I18nLocaleCatalogDiagnosticCode, I18nLocaleCatalogDiagnosticSeverity,
+        I18nLocaleCatalogEventKind, I18nLocaleCatalogGateVerdict, I18nLocaleCatalogHotSwapFault,
+        I18nLocaleCatalogRuntimeBridgeError, I18nLocaleCatalogRuntimeDiagnostic,
+        I18nLocaleCatalogRuntimeEvent, I18nLocaleCatalogRuntimePolicy,
+        I18nLocaleCatalogRuntimeSnapshot, I18nLocaleCatalogRuntimeStats,
+        I18nLocaleCatalogStoreLoadMode, I18nLocaleCatalogStorePreflightReport,
+        I18nLocaleCatalogTxHistoryEntry, I18nLocaleCatalogTxKind, I18nLocaleCatalogTxOutcome,
+        I18nLocaleCatalogTxStatus,
     };
     pub use crate::i18n_variant_runtime_bridge::{
         DEFAULT_MAX_VARIANT_DIAGNOSTICS_LEN, DEFAULT_MAX_VARIANT_HISTORY_LEN,
