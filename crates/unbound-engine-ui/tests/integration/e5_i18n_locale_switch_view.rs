@@ -1,13 +1,12 @@
 use unbound_engine_ui::{
     BIDI_LRI, BIDI_PDI, BIDI_RLI, DEFAULT_COVERAGE_WARNING_THRESHOLD_PERMILLE,
-    DEFAULT_LOCALE_FALLBACK_TAG, DEFAULT_MISSING_KEY_MARKER,
-    I18N_LOCALE_SWITCH_DIFF_DIGEST_DOMAIN, I18N_LOCALE_SWITCH_SNAPSHOT_DIGEST_DOMAIN,
-    I18N_LOCALE_SWITCH_STATE_DIGEST_DOMAIN, I18N_LOCALE_SWITCH_VIEW_SCHEMA_VERSION,
-    LocaleDirectionFilter, LocaleFallbackHopStatus, LocaleHotReloadScope, LocalePackAvailability,
-    LocalePackDescriptor, LocalePackFilter, LocaleSwitchChangeKind, LocaleSwitchEditError,
-    LocaleSwitchEditOp, LocaleSwitchViewState, MAX_PSEUDO_EXPANSION_PERCENT,
-    PseudoTranslationMode, ResolvedTextDirection, extract_region_code,
-    format_locale_switch_diff_json, format_locale_switch_diff_json_into,
+    DEFAULT_LOCALE_FALLBACK_TAG, DEFAULT_MISSING_KEY_MARKER, I18N_LOCALE_SWITCH_DIFF_DIGEST_DOMAIN,
+    I18N_LOCALE_SWITCH_SNAPSHOT_DIGEST_DOMAIN, I18N_LOCALE_SWITCH_STATE_DIGEST_DOMAIN,
+    I18N_LOCALE_SWITCH_VIEW_SCHEMA_VERSION, LocaleDirectionFilter, LocaleFallbackHopStatus,
+    LocaleHotReloadScope, LocalePackAvailability, LocalePackDescriptor, LocalePackFilter,
+    LocaleSwitchChangeKind, LocaleSwitchEditError, LocaleSwitchEditOp, LocaleSwitchViewState,
+    MAX_PSEUDO_EXPANSION_PERCENT, PseudoTranslationMode, ResolvedTextDirection,
+    extract_region_code, format_locale_switch_diff_json, format_locale_switch_diff_json_into,
     format_locale_switch_snapshot_json, format_locale_switch_snapshot_json_into,
     normalize_locale_tag_canonical,
 };
@@ -89,7 +88,10 @@ fn locale_switching_and_fallback_chain_resolution_are_deterministic() {
     assert!(initial_chain.used_fallback);
     assert_eq!(initial_chain.missing_hop_count, 3);
     assert_eq!(initial_chain.base_direction, ResolvedTextDirection::Ltr);
-    assert_eq!(initial_chain.effective_direction, ResolvedTextDirection::Ltr);
+    assert_eq!(
+        initial_chain.effective_direction,
+        ResolvedTextDirection::Ltr
+    );
     assert!(!initial_chain.bidi_mirrored);
 
     // 通过草稿设置显式回退链 zh-Hant-TW -> zh-Hans-CN，应立即命中 zh-Hant-TW
@@ -101,7 +103,10 @@ fn locale_switching_and_fallback_chain_resolution_are_deterministic() {
         Ok(true)
     );
     let explicit_chain = state.resolve_fallback_chain();
-    assert_eq!(explicit_chain.effective_locale.as_deref(), Some("zh-Hant-TW"));
+    assert_eq!(
+        explicit_chain.effective_locale.as_deref(),
+        Some("zh-Hant-TW")
+    );
     assert!(explicit_chain.used_fallback);
     assert!(
         explicit_chain
@@ -135,7 +140,10 @@ fn locale_switching_and_fallback_chain_resolution_are_deterministic() {
     assert!(diff.has_changes);
     assert!(diff.requires_layout_reflow);
     assert_eq!(diff.reload_scope, LocaleHotReloadScope::FullLocaleReload);
-    assert_eq!(diff.committed_effective_direction, ResolvedTextDirection::Ltr);
+    assert_eq!(
+        diff.committed_effective_direction,
+        ResolvedTextDirection::Ltr
+    );
     assert_eq!(diff.draft_effective_direction, ResolvedTextDirection::Rtl);
     assert!(
         diff.changes
@@ -167,12 +175,9 @@ fn locale_switching_and_fallback_chain_resolution_are_deterministic() {
 
 #[test]
 fn region_direction_coverage_filters_and_warning_counts_are_exact() {
-    let state = LocaleSwitchViewState::from_descriptors(
-        &build_locale_pack_fixture(),
-        "ar-SA",
-        "en-US",
-    )
-    .with_coverage_warning_threshold_permille(950);
+    let state =
+        LocaleSwitchViewState::from_descriptors(&build_locale_pack_fixture(), "ar-SA", "en-US")
+            .with_coverage_warning_threshold_permille(950);
 
     // 全局汇总校验（200, 196, 184, 160, 190, 200 -> 覆盖率千分比 1000, 980, 920, 800, 950, 1000）
     let summary = state.coverage_summary();
@@ -191,9 +196,8 @@ fn region_direction_coverage_filters_and_warning_counts_are_exact() {
     assert_eq!(summary.active_missing_key_count, 40);
 
     // RTL 过滤
-    let rtl_snap = state.view_snapshot(
-        &LocalePackFilter::all().with_direction(LocaleDirectionFilter::RtlOnly),
-    );
+    let rtl_snap = state
+        .view_snapshot(&LocalePackFilter::all().with_direction(LocaleDirectionFilter::RtlOnly));
     assert_eq!(rtl_snap.visible_pack_count, 2);
     assert_eq!(
         rtl_snap

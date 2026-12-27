@@ -574,7 +574,11 @@ impl LocalePackDescriptor {
     #[must_use]
     pub fn coverage_permille(&self) -> u32 {
         if self.total_required_keys == 0 {
-            return if self.missing_keys.is_empty() { 1000 } else { 0 };
+            return if self.missing_keys.is_empty() {
+                1000
+            } else {
+                0
+            };
         }
         let effective = self.effective_translated_count() as u128;
         let total = self.total_required_keys as u128;
@@ -1371,7 +1375,12 @@ impl LocaleSwitchViewState {
             reload_scope = reload_scope.max_requirement(scope);
             changes.push(LocaleSwitchChangeEntry {
                 kind: LocaleSwitchChangeKind::PseudoModeChanged,
-                before: self.committed.debug_settings.pseudo_mode.as_str().to_owned(),
+                before: self
+                    .committed
+                    .debug_settings
+                    .pseudo_mode
+                    .as_str()
+                    .to_owned(),
                 after: active_cfg.debug_settings.pseudo_mode.as_str().to_owned(),
                 reload_scope: scope,
             });
@@ -1804,7 +1813,10 @@ impl LocaleSwitchViewState {
         };
 
         // 1. 活跃语言及其父级子标签截断链
-        for (idx, tag) in expand_bcp47_parents(&cfg.active_locale).into_iter().enumerate() {
+        for (idx, tag) in expand_bcp47_parents(&cfg.active_locale)
+            .into_iter()
+            .enumerate()
+        {
             let reason = if idx == 0 {
                 "requested_active_locale"
             } else {
@@ -2111,7 +2123,10 @@ pub fn format_locale_switch_snapshot_json_into(
     push_json_str(out, snapshot.debug_settings.pseudo_mode.as_str());
     out.push_str(",\n");
     out.push_str("    \"pseudo_expansion_percent\": ");
-    push_u32_into(out, u32::from(snapshot.debug_settings.pseudo_expansion_percent));
+    push_u32_into(
+        out,
+        u32::from(snapshot.debug_settings.pseudo_expansion_percent),
+    );
     out.push_str(",\n");
     out.push_str("    \"highlight_missing_keys\": ");
     push_bool_into(out, snapshot.debug_settings.highlight_missing_keys);
@@ -2711,9 +2726,8 @@ mod tests {
     #[test]
     fn direction_and_region_filters_and_coverage_permille_are_exact() {
         let state = LocaleSwitchViewState::from_descriptors(&sample_packs(), "ar-SA", "en-US");
-        let rtl_snap = state.view_snapshot(
-            &LocalePackFilter::all().with_direction(LocaleDirectionFilter::RtlOnly),
-        );
+        let rtl_snap = state
+            .view_snapshot(&LocalePackFilter::all().with_direction(LocaleDirectionFilter::RtlOnly));
         assert_eq!(rtl_snap.visible_pack_count, 1);
         assert_eq!(rtl_snap.packs[0].locale_tag, "ar-SA");
         assert_eq!(rtl_snap.packs[0].region_code, "SA");
@@ -2759,7 +2773,10 @@ mod tests {
         let diff = state.diff_against_committed();
         assert!(diff.has_changes);
         assert!(diff.requires_layout_reflow);
-        assert_eq!(diff.committed_effective_direction, ResolvedTextDirection::Ltr);
+        assert_eq!(
+            diff.committed_effective_direction,
+            ResolvedTextDirection::Ltr
+        );
         assert_eq!(diff.draft_effective_direction, ResolvedTextDirection::Rtl);
 
         let mut preview_buf = "DIRTY_BUFFER".to_owned();
