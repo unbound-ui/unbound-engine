@@ -13,6 +13,7 @@ pub mod i18n_ron_bundle;
 pub mod id;
 pub mod index;
 pub mod mod_fingerprint;
+pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
 pub mod mod_profile_store;
 pub mod mod_quarantine_store;
@@ -143,6 +144,22 @@ pub use mod_fingerprint::{
     ModMismatchPolicy, ModStackFingerprint, SLOT_MOD_FINGERPRINT_TAG,
     check_preview_mod_compatibility, compare_mod_fingerprints, format_digest_hex_32,
     parse_digest_hex_32, validate_mod_id, validate_mod_version,
+};
+pub use mod_lockfile_store::{
+    MOD_LOCKFILE_ACTIVE_DIGEST_DOMAIN, MOD_LOCKFILE_ACTIVE_FILE_NAME,
+    MOD_LOCKFILE_ACTIVE_SCHEMA_VERSION, MOD_LOCKFILE_BACKUP_SUFFIX,
+    MOD_LOCKFILE_DEFAULT_MAX_HISTORY, MOD_LOCKFILE_FILE_EXTENSION, MOD_LOCKFILE_FINGERPRINT_DOMAIN,
+    MOD_LOCKFILE_HISTORY_DIR_NAME, MOD_LOCKFILE_MAX_ENTRIES, MOD_LOCKFILE_MAX_HISTORY_LIMIT,
+    MOD_LOCKFILE_SCHEMA_VERSION, MOD_LOCKFILE_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_LOCKFILE_SNAPSHOTS_DIR_NAME, MOD_LOCKFILE_STORE_DIR_NAME, MOD_LOCKFILE_TEMP_SUFFIX,
+    ModLockfileActivePointer, ModLockfileBindingReport, ModLockfileDriftItem, ModLockfileDriftKind,
+    ModLockfileEntry, ModLockfileFaultInjection, ModLockfileRecoveryReport,
+    ModLockfileRollbackReport, ModLockfileSaveReport, ModLockfileSnapshot, ModLockfileStore,
+    ModLockfileStoreConfig, ModLockfileStoreError, ModLockfileSummary,
+    parse_mod_lockfile_json_bytes, parse_mod_lockfile_json_str, parse_mod_lockfile_ron_bytes,
+    parse_mod_lockfile_ron_str, to_canonical_mod_lockfile_json,
+    to_canonical_mod_lockfile_json_into, to_canonical_mod_lockfile_ron,
+    to_canonical_mod_lockfile_ron_into, verify_lockfile_profile_binding,
 };
 pub use mod_migration_audit::{
     BatchCloudModSyncAuditReport, BatchModMigrationAuditReport, CloudModConflictAttribution,
