@@ -19,6 +19,7 @@ pub mod mod_manifest_lockfile;
 pub mod mod_overlay_diff;
 pub mod mod_resolver;
 pub mod mod_stack;
+pub mod narrative_media_bundle;
 pub mod patch_bundle;
 pub mod reload;
 pub mod scene;
@@ -168,6 +169,19 @@ pub use mod_stack::{
     ActiveModRecord, MOD_STACK_FINGERPRINT_DIGEST_DOMAIN, MOD_STACK_FINGERPRINT_SCHEMA_VERSION,
     ModFingerprintEntry, ModMountInput, ModStackController, ModStackError, ModStackFingerprint,
     ModStackFingerprintError, ModStackSnapshot,
+};
+pub use narrative_media_bundle::{
+    LipSyncCue, LipSyncViseme, MAX_LIP_SYNC_WEIGHT_PERMILLE, MAX_NARRATIVE_KEY_LEN,
+    MAX_NARRATIVE_MEDIA_BUNDLE_BYTES, MAX_NARRATIVE_MOUNT_ID_LEN,
+    NARRATIVE_MEDIA_AUDIT_DIGEST_DOMAIN, NARRATIVE_MEDIA_BUNDLE_SCHEMA_VERSION,
+    NARRATIVE_MEDIA_MANIFEST_DIGEST_DOMAIN, NARRATIVE_MEDIA_RESOLUTION_DIGEST_DOMAIN,
+    NarrativeAuditFinding, NarrativeAuditFindingKind, NarrativeAuditOptions,
+    NarrativeAuditSeverity, NarrativeAuditSeveritySummary, NarrativeFallbackPolicy,
+    NarrativeLineSpec, NarrativeLocaleCoverage, NarrativeMediaAuditReport,
+    NarrativeMediaBindingEntry, NarrativeMediaBundleBuilder, NarrativeMediaBundleManifest,
+    NarrativeMediaError, NarrativeMediaLayerConflict, NarrativeMediaResolver, NarrativeMediaSlot,
+    ResolvedNarrativeLine, SubtitleCue, validate_narrative_line_key, validate_narrative_scene_id,
+    validate_narrative_virtual_path,
 };
 pub use patch_bundle::{
     AssetSnapshot, AssetSnapshotEntry, ChunkDeltaOp, ContentDigest, CookRecipeInput,
