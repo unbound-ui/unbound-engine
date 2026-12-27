@@ -8,6 +8,7 @@ pub mod envelope;
 pub mod error;
 pub mod hot_reload;
 pub mod i18n_delta_patch;
+pub mod i18n_font_fallback_delta_patch_store;
 pub mod i18n_font_fallback_store;
 pub mod i18n_glossary_term_store;
 pub mod i18n_locale_catalog_delta_patch_store;
@@ -113,6 +114,49 @@ pub use i18n_delta_patch::{
     to_canonical_loc_rollback_journal_json, to_canonical_loc_rollback_journal_json_into,
     to_canonical_loc_rollback_journal_ron, to_canonical_loc_rollback_journal_ron_into,
     validate_loc_delta_patch_against_base,
+};
+pub use i18n_font_fallback_delta_patch_store::{
+    I18N_FONT_FALLBACK_DELTA_PATCH_ACTIVE_FILE_NAME,
+    I18N_FONT_FALLBACK_DELTA_PATCH_APPROVAL_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_BACKUP_SUFFIX,
+    I18N_FONT_FALLBACK_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_BPS_SCALE, I18N_FONT_FALLBACK_DELTA_PATCH_CONTENT_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_FILE_EXTENSION,
+    I18N_FONT_FALLBACK_DELTA_PATCH_GENESIS_CHAIN_HEX,
+    I18N_FONT_FALLBACK_DELTA_PATCH_HISTORY_DIR_NAME, I18N_FONT_FALLBACK_DELTA_PATCH_MAX_CHAIN_LEN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_DELTAS, I18N_FONT_FALLBACK_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_ID_LEN, I18N_FONT_FALLBACK_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_TEXT_LEN, I18N_FONT_FALLBACK_DELTA_PATCH_MIN_ID_LEN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    I18N_FONT_FALLBACK_DELTA_PATCH_QUARANTINE_SUFFIX,
+    I18N_FONT_FALLBACK_DELTA_PATCH_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_DELTA_PATCH_STATE_CHAIN_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_STORE_DIR_NAME, I18N_FONT_FALLBACK_DELTA_PATCH_TEMP_SUFFIX,
+    I18nFontEntryDelta, I18nFontFallbackApprovalChallenge, I18nFontFallbackApprovalToken,
+    I18nFontFallbackBaseline, I18nFontFallbackDeltaDiffKind, I18nFontFallbackDeltaFontEntry,
+    I18nFontFallbackDeltaOpKind, I18nFontFallbackDeltaPatchBuildParams,
+    I18nFontFallbackDeltaPatchCommitReport, I18nFontFallbackDeltaPatchFaultHook,
+    I18nFontFallbackDeltaPatchLoadOutcome, I18nFontFallbackDeltaPatchQuarantineRecord,
+    I18nFontFallbackDeltaPatchRecord, I18nFontFallbackDeltaPatchRecoverySource,
+    I18nFontFallbackDeltaPatchRollbackReport, I18nFontFallbackDeltaPatchStore,
+    I18nFontFallbackDeltaPatchStoreConfig, I18nFontFallbackDeltaPatchStoreError,
+    I18nFontFallbackDeltaPatchSummary, I18nFontFallbackDeltaRole, I18nFontFallbackDeltaScript,
+    I18nFontFallbackDeltaStats, I18nFontFallbackFontDiffEntry, I18nFontFallbackLoadPolicy,
+    I18nFontFallbackLocaleChainDiffEntry, I18nFontFallbackLocaleFallbackChainDiffEntry,
+    I18nFontFallbackRecoveryDiagnosticEvent, I18nFontFallbackScriptChainDiffEntry,
+    I18nFontFallbackStructuredDiff, I18nLocaleChainDelta, I18nLocaleFallbackChainDelta,
+    I18nScriptChainDelta, apply_i18n_font_fallback_delta_patch_to_baseline,
+    diff_i18n_font_fallback_baselines, parse_i18n_font_fallback_delta_patch_json_bytes,
+    parse_i18n_font_fallback_delta_patch_json_str, parse_i18n_font_fallback_delta_patch_ron_bytes,
+    parse_i18n_font_fallback_delta_patch_ron_str, to_canonical_i18n_font_fallback_delta_patch_json,
+    to_canonical_i18n_font_fallback_delta_patch_json_into,
+    to_canonical_i18n_font_fallback_delta_patch_ron,
+    to_canonical_i18n_font_fallback_delta_patch_ron_into,
+    validate_i18n_font_fallback_delta_patch_id,
 };
 pub use i18n_font_fallback_store::{
     I18N_FONT_FALLBACK_ACTIVE_FILE_NAME, I18N_FONT_FALLBACK_BACKUP_SUFFIX,

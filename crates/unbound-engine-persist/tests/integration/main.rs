@@ -6,6 +6,7 @@ mod e3_scene_scope;
 mod e5_mod_profile_store;
 mod e5_narrative_checkpoint_store;
 mod i18n_delta_patch;
+mod i18n_font_fallback_delta_patch_store;
 mod i18n_font_fallback_store;
 mod i18n_glossary_term_store;
 mod i18n_locale_catalog_delta_patch_store;
