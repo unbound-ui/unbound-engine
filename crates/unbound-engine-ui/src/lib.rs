@@ -15,6 +15,7 @@ pub mod localization;
 pub mod minimap;
 pub mod mod_manager_view;
 pub mod mod_quarantine_view;
+pub mod narrative_hud_view;
 pub mod narrative_lint;
 pub mod nav_bridge;
 pub mod projection;
@@ -163,6 +164,18 @@ pub use mod_quarantine_view::{
     format_mod_quarantine_snapshot_json_into, format_mod_quarantine_snapshot_ron,
     format_mod_quarantine_snapshot_ron_into, parse_mod_quarantine_snapshot_json_strict,
     parse_mod_quarantine_snapshot_ron_strict,
+};
+pub use narrative_hud_view::{
+    DialogueChoiceInput, DialogueChoiceView, DialoguePanelInput, DialoguePanelView,
+    NARRATIVE_HUD_AUDIT_DIGEST_DOMAIN, NARRATIVE_HUD_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_HUD_STATE_DIGEST_DOMAIN, NARRATIVE_HUD_VIEW_SCHEMA_VERSION, NarrativeHudAction,
+    NarrativeHudActionError, NarrativeHudActionOutcome, NarrativeHudCodecError, NarrativeHudFilter,
+    NarrativeHudIntent, NarrativeHudViewModel, NarrativeHudViewSnapshot, NarrativeLocAuditFinding,
+    NarrativeLocAuditKind, NarrativeLocAuditReport, NarrativeLocBinding, NarrativeLocStatus,
+    NarrativeQuestStatus, QuestObjectiveInput, QuestObjectiveView, QuestTrackerCardView,
+    QuestTrackerInput, format_narrative_hud_snapshot_json, format_narrative_hud_snapshot_json_into,
+    format_narrative_hud_snapshot_ron, format_narrative_hud_snapshot_ron_into,
+    parse_narrative_hud_snapshot_json_strict, parse_narrative_hud_snapshot_ron_strict,
 };
 pub use narrative_lint::{
     NARRATIVE_LINT_REPORT_SCHEMA_VERSION, NarrativeLintCode, NarrativeLintConfig,
