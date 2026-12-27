@@ -27,6 +27,10 @@ use crate::index::{
 use crate::mod_fingerprint::{
     ModCompatibilityReport, ModMismatchPolicy, ModStackFingerprint, check_preview_mod_compatibility,
 };
+use crate::mod_migration_audit::{
+    BatchCloudModSyncAuditReport, BatchModMigrationAuditReport,
+    audit_slot_directory_mod_compatibility, audit_slot_manager_cloud_mod_compatibility,
+};
 use crate::save::{LoadedSave, MigrationReport, SaveCodec, TransactionalSaveMigrator};
 use crate::storage::{
     AtomicWriteReport, BACKUP_FILE_SUFFIX, LoadRecoveryOutcome, PRIMARY_BACKUP_FILE_SUFFIX,
@@ -610,6 +614,23 @@ impl SaveSlotManager {
             outcome,
             mod_report,
         })
+    }
+
+    pub fn audit_mod_compatibility(
+        &self,
+        target_mods: Option<&ModStackFingerprint>,
+        policy: ModMismatchPolicy,
+    ) -> PersistResult<BatchModMigrationAuditReport> {
+        audit_slot_directory_mod_compatibility(&self.root, target_mods, policy)
+    }
+
+    pub fn audit_cloud_sync_mod_compatibility(
+        &self,
+        adapter: &dyn CloudSyncAdapter,
+        runtime_mods: Option<&ModStackFingerprint>,
+        policy: ModMismatchPolicy,
+    ) -> PersistResult<BatchCloudModSyncAuditReport> {
+        audit_slot_manager_cloud_mod_compatibility(self, adapter, runtime_mods, policy)
     }
 
     pub fn delete_slot(&self, slot: &str) -> PersistResult<()> {

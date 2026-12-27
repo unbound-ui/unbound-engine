@@ -10,6 +10,7 @@ pub mod hot_reload;
 pub mod id;
 pub mod index;
 pub mod mod_fingerprint;
+pub mod mod_migration_audit;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
@@ -85,6 +86,21 @@ pub use mod_fingerprint::{
     ModMismatchPolicy, ModStackFingerprint, SLOT_MOD_FINGERPRINT_TAG,
     check_preview_mod_compatibility, compare_mod_fingerprints, format_digest_hex_32,
     parse_digest_hex_32, validate_mod_id, validate_mod_version,
+};
+pub use mod_migration_audit::{
+    BatchCloudModSyncAuditReport, BatchModMigrationAuditReport, CloudModConflictAttribution,
+    CloudModSyncAuditReport, CloudModSyncVerdict, DIAG_CLOUD_LINEAGE_AND_MOD_CONFLICT,
+    DIAG_CLOUD_LINEAGE_CONFLICT, DIAG_CLOUD_METADATA_CORRUPTED, DIAG_CLOUD_MOD_STACK_INCOMPATIBLE,
+    DIAG_CLOUD_RUNTIME_MOD_MISMATCH, DIAG_MOD_BACKUP_RECOVERED, DIAG_MOD_CORRUPTED_ENVELOPE,
+    DIAG_MOD_CORRUPTED_METADATA, DIAG_MOD_EXTRA, DIAG_MOD_LEGACY_BASELINE,
+    DIAG_MOD_LOAD_ORDER_CHANGED, DIAG_MOD_MANIFEST_DIGEST_MISMATCH, DIAG_MOD_MISSING,
+    DIAG_MOD_VERSION_MISMATCH, DIAG_MOD_VFS_SNAPSHOT_MISMATCH, MOD_MIGRATION_AUDIT_SCHEMA_VERSION,
+    ModAuditClassification, ModEntryChangeKind, ModEntryDiff, ModMigrationPlanStep,
+    ModMigrationStrategy, ModStackEvolutionDiff, SlotModAuditEntry,
+    audit_cloud_sync_mod_compatibility, audit_cloud_sync_snapshots_batch,
+    audit_envelopes_mod_compatibility, audit_slot_directory_mod_compatibility,
+    audit_slot_manager_cloud_mod_compatibility, diff_mod_load_order, diff_mod_stacks,
+    map_mod_mismatch_diagnostic_code,
 };
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
