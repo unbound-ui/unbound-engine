@@ -1,6 +1,7 @@
 mod e2_prompt_glyph_and_focus;
 mod e4_time_machine_and_primitives;
 mod e5_dialogue_quest;
+mod e5_i18n_export_audit;
 mod e5_localization_table;
 mod perf_06_zero_alloc;
 mod perf_zero_alloc_and_determinism;
