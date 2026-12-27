@@ -6,6 +6,7 @@ pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
 pub mod i18n_import;
+pub mod i18n_qa;
 pub mod input;
 pub mod localization;
 pub mod minimap;
@@ -70,6 +71,17 @@ pub use i18n_import::{
     hot_reload_i18n_csv_batch, hot_reload_i18n_csv_batch_with_scratch, import_i18n_csv,
     import_i18n_csv_with_scratch, parse_rfc4180_csv_into, preview_i18n_csv_import,
     preview_i18n_csv_import_with_scratch,
+};
+pub use i18n_qa::{
+    DEFAULT_MAX_EXPANSION_RATIO_PERMILLE, DEFAULT_MIN_BASE_CHARS_FOR_EXPANSION,
+    DEFAULT_PSEUDO_EXPANSION_PERCENT, DEFAULT_PSEUDO_PAD_PATTERN, DEFAULT_PSEUDO_PREFIX,
+    DEFAULT_PSEUDO_SUFFIX, I18N_QA_REPORT_SCHEMA_VERSION, I18nQaConfig, I18nQaIssue,
+    I18nQaIssueKind, I18nQaReport, I18nQaSeverity, PseudoLocaleConfig, audit_i18n_qa,
+    audit_i18n_qa_with_config, build_pseudo_locale_bundle, build_pseudo_locale_bundle_from_def,
+    export_i18n_qa_report_json, export_i18n_qa_report_json_into,
+    export_i18n_qa_report_json_with_config, export_i18n_qa_report_json_with_config_into,
+    format_i18n_qa_report_json, format_i18n_qa_report_json_into, pseudolocalize_entry,
+    pseudolocalize_text, pseudolocalize_text_into,
 };
 pub use input::InputMapper;
 pub use localization::{
