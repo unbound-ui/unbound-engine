@@ -75,6 +75,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::AnimCheckFailed { report, .. }
         | HubError::I18nAuditFailed { report, .. }
         | HubError::I18nFailed { report, .. }
+        | HubError::ModOverlayConflict { report, .. }
+        | HubError::ModOverlayOwnerFlip { report, .. }
+        | HubError::ModOverlayFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())

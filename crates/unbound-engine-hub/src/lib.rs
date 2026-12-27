@@ -9,6 +9,7 @@ pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
 mod mod_cli;
+mod mod_overlay_cli;
 mod nav_bake;
 mod package;
 mod qa_farm;
@@ -96,6 +97,13 @@ pub use crate::mod_bundle_cli::{
 pub use crate::mod_cli::{
     MOD_VALIDATE_JSON_SCHEMA_VERSION, MOD_VERIFY_JSON_SCHEMA_VERSION, ModValidateCliReport,
     ModVerifyCliReport, validate_mod_dir_cli, verify_mod_dir_cli,
+};
+pub use crate::mod_overlay_cli::{
+    MAX_OVERLAY_SNAPSHOT_JSON_BYTES, MOD_OVERLAY_AUDIT_CLI_JSON_SCHEMA_VERSION,
+    MOD_OVERLAY_DIFF_CLI_JSON_SCHEMA_VERSION, ModOverlayAuditCliReport, ModOverlayAuditOptions,
+    ModOverlayDiffCliReport, ModOverlayDiffOptions, audit_mod_overlay_cli, diff_mod_overlay_cli,
+    diff_mod_overlay_snapshots_cli, mod_overlay_audit_usage_text, mod_overlay_diff_usage_text,
+    parse_mod_overlay_snapshot_json,
 };
 pub use crate::nav_bake::{
     MAX_NAV_INPUT_BYTES, MAX_NAV_MANIFEST_BYTES, NAV_BAKE_COMMAND_JSON_SCHEMA_VERSION,
@@ -204,6 +212,9 @@ pub const EXIT_REPLAY_MOD_MISMATCH: u8 = 31;
 pub const EXIT_MOD_AUDIT_CONFLICT: u8 = 32;
 pub const EXIT_I18N_AUDIT_FAILED: u8 = 33;
 pub const EXIT_I18N_FAILED: u8 = 34;
+pub const EXIT_MOD_OVERLAY_CONFLICT: u8 = 35;
+pub const EXIT_MOD_OVERLAY_OWNER_FLIP: u8 = 36;
+pub const EXIT_MOD_OVERLAY_FAILED: u8 = 37;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -354,6 +365,19 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    ModOverlayConflict {
+        code: &'static str,
+        report: String,
+    },
+    ModOverlayOwnerFlip {
+        code: &'static str,
+        report: String,
+    },
+    ModOverlayFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -403,6 +427,10 @@ impl HubError {
             Self::I18nAuditFailed { .. } => EXIT_I18N_AUDIT_FAILED,
             Self::I18nFailed { is_io: true, .. } => EXIT_IO,
             Self::I18nFailed { is_io: false, .. } => EXIT_I18N_FAILED,
+            Self::ModOverlayConflict { .. } => EXIT_MOD_OVERLAY_CONFLICT,
+            Self::ModOverlayOwnerFlip { .. } => EXIT_MOD_OVERLAY_OWNER_FLIP,
+            Self::ModOverlayFailed { is_io: true, .. } => EXIT_IO,
+            Self::ModOverlayFailed { is_io: false, .. } => EXIT_MOD_OVERLAY_FAILED,
         }
     }
 }
@@ -442,7 +470,10 @@ impl fmt::Display for HubError {
             | Self::ReloadPlanFailed { report, .. }
             | Self::AnimCheckFailed { report, .. }
             | Self::I18nAuditFailed { report, .. }
-            | Self::I18nFailed { report, .. } => {
+            | Self::I18nFailed { report, .. }
+            | Self::ModOverlayConflict { report, .. }
+            | Self::ModOverlayOwnerFlip { report, .. }
+            | Self::ModOverlayFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -524,6 +555,8 @@ where
         "mod-validate" => crate::mod_cli::run_mod_validate(rest),
         "mod-verify" => crate::mod_cli::run_mod_verify(rest),
         "mod-audit" => crate::mod_audit::run_mod_audit(rest),
+        "mod-overlay-audit" => crate::mod_overlay_cli::run_mod_overlay_audit(rest),
+        "mod-overlay-diff" => crate::mod_overlay_cli::run_mod_overlay_diff(rest),
         "mod-pack" => crate::mod_bundle_cli::run_mod_pack(rest),
         "mod-bundle-verify" => crate::mod_bundle_cli::run_mod_bundle_verify(rest),
         "mod-unpack" => crate::mod_bundle_cli::run_mod_unpack(rest),
@@ -567,6 +600,8 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-validate <mod_dir> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
         "  unbound-engine-hub mod-verify <mod_dir> [--engine-version <semver>] [--json]",
         "  unbound-engine-hub mod-audit [--base <base_dir>] [--mod <mod_dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--strict] [--export-fingerprint <out.json>] [--json]",
+        "  unbound-engine-hub mod-overlay-audit [--base <base_dir>] [--mod <mod_dir>]... [--dlc <dlc_dir>]... [--patch <patch_dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <snapshot.json>] [--fail-on-conflict] [--json]",
+        "  unbound-engine-hub mod-overlay-diff (<before.json> <after.json> | --before <before.json> --after <after.json> | --before-base <dir> [--before-mod <dir>]... --after-base <dir> [--after-mod <dir>]...) [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <diff.json>] [--fail-on-owner-flip] [--json]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
         "  unbound-engine-hub mod-bundle-verify <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
         "  unbound-engine-hub mod-unpack <bundle_file> --out <target_dir> [--overwrite] [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
