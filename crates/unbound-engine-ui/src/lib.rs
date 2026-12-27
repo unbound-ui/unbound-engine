@@ -5,6 +5,7 @@ pub mod floating_text;
 pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
+pub mod i18n_font_fallback_view;
 pub mod i18n_import;
 pub mod i18n_locale_switch_view;
 pub mod i18n_plural_bidi;
@@ -17,6 +18,7 @@ pub mod minimap;
 pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
 pub mod mod_quarantine_view;
+pub mod mod_sandbox_attestation_view;
 pub mod mod_sandbox_review_view;
 pub mod narrative_checkpoint_review_view;
 pub mod narrative_hud_view;
@@ -74,6 +76,25 @@ pub use i18n_export::{
     export_i18n_audit_json, export_i18n_audit_json_into, export_i18n_diff_csv,
     export_i18n_diff_csv_into, export_i18n_template_csv, export_i18n_template_csv_into,
     format_i18n_audit_json, format_i18n_audit_json_into,
+};
+pub use i18n_font_fallback_view::{
+    FontChainValidationStatus, FontFallbackDispositionTarget, FontFallbackHealthStatus,
+    FontFallbackHopView, FontFallbackReviewPhase, FontFallbackReviewStateView,
+    FontFallbackRiskLevel, FontScriptCoverageInput, FontScriptCoverageView, FontScriptKind,
+    I18N_FONT_FALLBACK_DEFAULT_WARN_COVERAGE_BPS, I18N_FONT_FALLBACK_DIFF_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_FULL_COVERAGE_BPS, I18N_FONT_FALLBACK_ITEM_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_STATE_DIGEST_DOMAIN, I18N_FONT_FALLBACK_TOKEN_DOMAIN,
+    I18N_FONT_FALLBACK_VIEW_DIGEST_DOMAIN, I18N_FONT_FALLBACK_VIEW_SCHEMA_VERSION,
+    I18nFontFallbackAction, I18nFontFallbackActionOutcome, I18nFontFallbackChainInput,
+    I18nFontFallbackCodecError, I18nFontFallbackDiffView, I18nFontFallbackError,
+    I18nFontFallbackFilter, I18nFontFallbackIntent, I18nFontFallbackItemView,
+    I18nFontFallbackSortOrder, I18nFontFallbackSummary, I18nFontFallbackView,
+    I18nFontFallbackViewModel, MissingGlyphDiagnosticView, MissingGlyphSeverity,
+    compute_font_fallback_confirmation_token, compute_script_coverage_bps,
+    format_i18n_font_fallback_summary, format_i18n_font_fallback_summary_into,
+    format_i18n_font_fallback_view_json, format_i18n_font_fallback_view_json_into,
+    format_i18n_font_fallback_view_ron, format_i18n_font_fallback_view_ron_into,
+    parse_i18n_font_fallback_view_json_strict, parse_i18n_font_fallback_view_ron_strict,
 };
 pub use i18n_import::{
     DEFAULT_MAX_CSV_FIELD_BYTES, I18N_IMPORT_REPORT_SCHEMA_VERSION, I18nCsvFormat,
@@ -198,6 +219,28 @@ pub use mod_quarantine_view::{
     format_mod_quarantine_snapshot_json_into, format_mod_quarantine_snapshot_ron,
     format_mod_quarantine_snapshot_ron_into, parse_mod_quarantine_snapshot_json_strict,
     parse_mod_quarantine_snapshot_ron_strict,
+};
+pub use mod_sandbox_attestation_view::{
+    AttestationAuditVerdict, AttestationComplianceStatus, AttestationDispositionStateView,
+    AttestationDispositionTarget, AttestationEpochWindowStatus, AttestationIntegrityStatus,
+    AttestationPackageKind, AttestationPolicyPreset, AttestationQuotaUtilizationView,
+    AttestationReviewPhase, AttestationRevocationChannel, AttestationRevocationHitView,
+    AttestationRiskLevel, AttestationViolationSeverity, AttestationViolationView,
+    MOD_SANDBOX_ATTESTATION_DEFAULT_WARN_THRESHOLD_BPS, MOD_SANDBOX_ATTESTATION_DIFF_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_ITEM_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_QUOTA_FULL_BPS,
+    MOD_SANDBOX_ATTESTATION_STATE_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_TOKEN_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_VIEW_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_VIEW_SCHEMA_VERSION,
+    ModSandboxAttestationAction, ModSandboxAttestationActionOutcome,
+    ModSandboxAttestationCodecError, ModSandboxAttestationDiffView,
+    ModSandboxAttestationEntryInput, ModSandboxAttestationError, ModSandboxAttestationFilter,
+    ModSandboxAttestationIntent, ModSandboxAttestationItemView, ModSandboxAttestationSortOrder,
+    ModSandboxAttestationSummary, ModSandboxAttestationView, ModSandboxAttestationViewModel,
+    ModSandboxRevocationListInput, compute_attestation_disposition_confirmation_token,
+    compute_attestation_quota_bps, evaluate_epoch_window, format_mod_sandbox_attestation_summary,
+    format_mod_sandbox_attestation_summary_into, format_mod_sandbox_attestation_view_json,
+    format_mod_sandbox_attestation_view_json_into, format_mod_sandbox_attestation_view_ron,
+    format_mod_sandbox_attestation_view_ron_into, parse_mod_sandbox_attestation_view_json_strict,
+    parse_mod_sandbox_attestation_view_ron_strict,
 };
 pub use mod_sandbox_review_view::{
     MOD_SANDBOX_REVIEW_DEFAULT_WARN_THRESHOLD_BPS, MOD_SANDBOX_REVIEW_PACK_DIGEST_DOMAIN,

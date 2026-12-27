@@ -8,11 +8,13 @@ pub mod envelope;
 pub mod error;
 pub mod hot_reload;
 pub mod i18n_delta_patch;
+pub mod i18n_font_fallback_store;
 pub mod i18n_locale_pref_store;
 pub mod i18n_ron_bundle;
 pub mod i18n_variant_store;
 pub mod id;
 pub mod index;
+pub mod mod_dependency_lock_patch_store;
 pub mod mod_fingerprint;
 pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
@@ -103,6 +105,35 @@ pub use i18n_delta_patch::{
     to_canonical_loc_rollback_journal_ron, to_canonical_loc_rollback_journal_ron_into,
     validate_loc_delta_patch_against_base,
 };
+pub use i18n_font_fallback_store::{
+    I18N_FONT_FALLBACK_ACTIVE_FILE_NAME, I18N_FONT_FALLBACK_BACKUP_SUFFIX,
+    I18N_FONT_FALLBACK_COVERAGE_BPS_SCALE, I18N_FONT_FALLBACK_DEFAULT_MAX_HISTORY,
+    I18N_FONT_FALLBACK_DEFAULT_MAX_QUARANTINE, I18N_FONT_FALLBACK_DIFF_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_FILE_EXTENSION, I18N_FONT_FALLBACK_HISTORY_DIR_NAME,
+    I18N_FONT_FALLBACK_MAX_CHAIN_LEN, I18N_FONT_FALLBACK_MAX_DIAGNOSTICS,
+    I18N_FONT_FALLBACK_MAX_HISTORY_LIMIT, I18N_FONT_FALLBACK_MAX_LOCALES,
+    I18N_FONT_FALLBACK_MAX_PAYLOAD_BYTES, I18N_FONT_FALLBACK_MAX_QUARANTINE_LIMIT,
+    I18N_FONT_FALLBACK_MAX_SIZE_ADJUST_BPS, I18N_FONT_FALLBACK_MAX_WEIGHT_CLASS,
+    I18N_FONT_FALLBACK_MIN_SIZE_ADJUST_BPS, I18N_FONT_FALLBACK_MIN_WEIGHT_CLASS,
+    I18N_FONT_FALLBACK_POLICY_DIGEST_DOMAIN, I18N_FONT_FALLBACK_QUARANTINE_DIR_NAME,
+    I18N_FONT_FALLBACK_QUARANTINE_SUFFIX, I18N_FONT_FALLBACK_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_SNAPSHOT_DIGEST_DOMAIN, I18N_FONT_FALLBACK_STORE_DIR_NAME,
+    I18N_FONT_FALLBACK_TEMP_SUFFIX, I18nFontFallbackDiffKind, I18nFontFallbackEntry,
+    I18nFontFallbackFaultInjection, I18nFontFallbackPolicyDiff, I18nFontFallbackPolicySnapshot,
+    I18nFontFallbackQuarantineRecord, I18nFontFallbackRecoveryReport,
+    I18nFontFallbackRecoverySource, I18nFontFallbackRole, I18nFontFallbackRollbackReport,
+    I18nFontFallbackSafeLoadOutcome, I18nFontFallbackSaveReport, I18nFontFallbackSnapshotSummary,
+    I18nFontFallbackStore, I18nFontFallbackStoreConfig, I18nFontFallbackStoreError,
+    I18nFontScriptProfile, I18nGlyphCoverageDiagnostic, I18nGlyphCoverageDiff,
+    I18nGlyphCoverageStatus, I18nLocaleFontPolicy, I18nLocaleFontPolicyDiff,
+    compute_glyph_coverage_bps, diff_i18n_font_fallback_snapshots,
+    parse_i18n_font_fallback_snapshot_json_bytes, parse_i18n_font_fallback_snapshot_json_str,
+    parse_i18n_font_fallback_snapshot_ron_bytes, parse_i18n_font_fallback_snapshot_ron_str,
+    to_canonical_i18n_font_fallback_snapshot_json,
+    to_canonical_i18n_font_fallback_snapshot_json_into,
+    to_canonical_i18n_font_fallback_snapshot_ron,
+    to_canonical_i18n_font_fallback_snapshot_ron_into, validate_i18n_font_virtual_path,
+};
 pub use i18n_locale_pref_store::{
     LOCALE_PREF_DEFAULT_FILE_NAME, LOCALE_PREF_DIGEST_DOMAIN, LOCALE_PREF_FILE_EXTENSION,
     LOCALE_PREF_JOURNAL_DIGEST_DOMAIN, LOCALE_PREF_JOURNAL_EXTENSION,
@@ -163,6 +194,35 @@ pub use index::{
     SaveIndexDocument, SaveSlotIndexEntry, index_backup_path_for, index_path_for,
     is_index_in_sync_with_disk, read_index_with_backup, rebuild_index_from_disk,
     rebuild_index_from_disk_with_device, write_index_atomic,
+};
+pub use mod_dependency_lock_patch_store::{
+    MOD_DEPENDENCY_LOCK_PATCH_ACTIVE_FILE_NAME, MOD_DEPENDENCY_LOCK_PATCH_BACKUP_SUFFIX,
+    MOD_DEPENDENCY_LOCK_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_DEPENDENCY_LOCK_PATCH_DEFAULT_MAX_QUARANTINE, MOD_DEPENDENCY_LOCK_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_DEPENDENCY_LOCK_PATCH_ENVELOPE_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_PATCH_FILE_EXTENSION,
+    MOD_DEPENDENCY_LOCK_PATCH_HISTORY_DIR_NAME, MOD_DEPENDENCY_LOCK_PATCH_MAX_BASELINE_ENTRIES,
+    MOD_DEPENDENCY_LOCK_PATCH_MAX_HISTORY_LIMIT, MOD_DEPENDENCY_LOCK_PATCH_MAX_OPERATIONS,
+    MOD_DEPENDENCY_LOCK_PATCH_MAX_PAYLOAD_BYTES, MOD_DEPENDENCY_LOCK_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_DEPENDENCY_LOCK_PATCH_PAYLOAD_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_PATCH_QUARANTINE_DIR_NAME,
+    MOD_DEPENDENCY_LOCK_PATCH_QUARANTINE_SUFFIX, MOD_DEPENDENCY_LOCK_PATCH_SCHEMA_VERSION,
+    MOD_DEPENDENCY_LOCK_PATCH_STORE_DIR_NAME, MOD_DEPENDENCY_LOCK_PATCH_TEMP_SUFFIX,
+    ModDependencyLockEntry, ModDependencyLockPatchDiff, ModDependencyLockPatchDiffKind,
+    ModDependencyLockPatchFaultInjection, ModDependencyLockPatchQuarantineRecord,
+    ModDependencyLockPatchRecoveryReport, ModDependencyLockPatchRecoverySource,
+    ModDependencyLockPatchRollbackReport, ModDependencyLockPatchSafeLoadOutcome,
+    ModDependencyLockPatchSaveReport, ModDependencyLockPatchSnapshot, ModDependencyLockPatchStore,
+    ModDependencyLockPatchStoreConfig, ModDependencyLockPatchStoreError,
+    ModDependencyLockPatchSummary, ModDependencyOperationDiff, ModDependencyPatchOpKind,
+    ModDependencyPatchOperation, ModDependencyRiskLevel, ModDependencyUpgradeAudit,
+    ModDependencyUpgradeVerdict, diff_mod_dependency_lock_patch_snapshots,
+    parse_mod_dependency_lock_patch_snapshot_json_bytes,
+    parse_mod_dependency_lock_patch_snapshot_json_str,
+    parse_mod_dependency_lock_patch_snapshot_ron_bytes,
+    parse_mod_dependency_lock_patch_snapshot_ron_str,
+    to_canonical_mod_dependency_lock_patch_snapshot_json,
+    to_canonical_mod_dependency_lock_patch_snapshot_json_into,
+    to_canonical_mod_dependency_lock_patch_snapshot_ron,
+    to_canonical_mod_dependency_lock_patch_snapshot_ron_into, validate_patch_id,
 };
 pub use mod_fingerprint::{
     DIGEST_HEX_LEN, MAX_ACTIVE_MODS, MOD_FINGERPRINT_SCHEMA_VERSION, MOD_ID_MAX_LEN,
