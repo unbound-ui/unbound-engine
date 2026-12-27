@@ -175,7 +175,10 @@ fn build_diamond_world() -> (
 
     let mut hotfix = MemoryMount::new();
     hotfix
-        .insert("textures/shared_atlas.png", b"patch-atlas-override".to_vec())
+        .insert(
+            "textures/shared_atlas.png",
+            b"patch-atlas-override".to_vec(),
+        )
         .expect("insert patch atlas");
     stack
         .mount_memory("patch:hotfix", MOUNT_PRIORITY_PATCH, hotfix)
@@ -222,7 +225,10 @@ fn single_file_hot_swap_and_shadowed_filter_with_rollback_checkpoint() {
         plan.rollback_checkpoint.baseline_overlay_digest_blake3,
         snapshot.audit_digest_blake3
     );
-    assert_eq!(plan.rollback_checkpoint.guarded_mods, vec![mod_id("ui_skin")]);
+    assert_eq!(
+        plan.rollback_checkpoint.guarded_mods,
+        vec![mod_id("ui_skin")]
+    );
     assert_eq!(plan.rollback_checkpoint.asset_baselines.len(), 1);
     assert_eq!(
         plan.rollback_checkpoint.asset_baselines[0].path,
