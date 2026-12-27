@@ -4,6 +4,7 @@ mod assets_perf_and_fault_injection;
 mod e2_bundle_diagnostics;
 mod e5_mod_bundle_integrity;
 mod e5_mod_config_patch_and_fingerprint;
+mod e5_mod_hot_reload_plan;
 mod e5_mod_i18n_overlay;
 mod e5_mod_manifest_and_stack;
 mod e5_mod_overlay_diff;
