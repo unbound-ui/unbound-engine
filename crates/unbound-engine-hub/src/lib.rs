@@ -5,6 +5,7 @@ mod crash_inspect;
 mod ctl;
 mod doctor;
 mod i18n_cli;
+mod i18n_delta_patch_cli;
 pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
@@ -83,6 +84,21 @@ pub use crate::i18n_cli::{
     diff_i18n_paths, extract_placeholders, format_rfc4180_csv, generate_pseudo_i18n_csv,
     i18n_audit_usage_text, i18n_diff_usage_text, i18n_pseudo_usage_text, parse_rfc4180_csv,
     pseudolocalize_text,
+};
+pub use crate::i18n_delta_patch_cli::{
+    I18N_DELTA_APPLY_CLI_JSON_SCHEMA_VERSION, I18N_DELTA_DIFF_CLI_JSON_SCHEMA_VERSION,
+    I18N_DELTA_RECOVER_CLI_JSON_SCHEMA_VERSION, I18nDeltaApplyCliOptions, I18nDeltaApplyCliReport,
+    I18nDeltaDiffCliOptions, I18nDeltaDiffCliReport, I18nDeltaFaultMode, I18nDeltaOutputFormat,
+    I18nDeltaPatchEncoding, I18nDeltaPatchInputFormat, I18nDeltaRecoverCliOptions,
+    I18nDeltaRecoverCliReport, I18nDeltaRecoveryOutcome, LOC_DELTA_PATCH_DIGEST_DOMAIN,
+    LOC_DELTA_PATCH_SCHEMA_VERSION, LOC_ROLLBACK_JOURNAL_DIGEST_DOMAIN,
+    LOC_ROLLBACK_JOURNAL_EXTENSION, LOC_ROLLBACK_JOURNAL_SCHEMA_VERSION, LOC_RON_DIGEST_DOMAIN,
+    LOC_RON_SCHEMA_VERSION, LocDeltaOp, LocDeltaPatch, LocEntryModification, LocMetadataDelta,
+    LocOptionalFieldDelta, LocRollbackJournal, LocRollbackJournalState, LocRonBundle, LocRonEntry,
+    LocRonMetadata, MAX_I18N_DELTA_FILE_BYTES, MAX_I18N_DELTA_NESTING_DEPTH, apply_i18n_delta_cli,
+    diff_i18n_delta_cli, i18n_delta_apply_usage_text, i18n_delta_diff_usage_text,
+    i18n_delta_recover_usage_text, parse_loc_ron_str, recover_i18n_delta_cli,
+    rollback_journal_path_for,
 };
 use crate::json::JsonValue;
 pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
@@ -249,6 +265,11 @@ pub const EXIT_MOD_I18N_CONFLICT: u8 = 44;
 pub const EXIT_MOD_I18N_PLACEHOLDER_MISMATCH: u8 = 45;
 pub const EXIT_MOD_I18N_MISSING: u8 = 46;
 pub const EXIT_MOD_I18N_FAILED: u8 = 47;
+pub const EXIT_I18N_DELTA_BASE_DRIFT: u8 = 48;
+pub const EXIT_I18N_DELTA_CONFLICT: u8 = 49;
+pub const EXIT_I18N_DELTA_ROLLED_BACK: u8 = 50;
+pub const EXIT_I18N_DELTA_RECOVERY_FAILED: u8 = 51;
+pub const EXIT_I18N_DELTA_FAILED: u8 = 52;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -455,6 +476,27 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    I18nDeltaBaseDrift {
+        code: &'static str,
+        report: String,
+    },
+    I18nDeltaConflict {
+        code: &'static str,
+        report: String,
+    },
+    I18nDeltaRolledBack {
+        code: &'static str,
+        report: String,
+    },
+    I18nDeltaRecoveryFailed {
+        code: &'static str,
+        report: String,
+    },
+    I18nDeltaFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -521,6 +563,12 @@ impl HubError {
             Self::ModI18nMissing { .. } => EXIT_MOD_I18N_MISSING,
             Self::ModI18nFailed { is_io: true, .. } => EXIT_IO,
             Self::ModI18nFailed { is_io: false, .. } => EXIT_MOD_I18N_FAILED,
+            Self::I18nDeltaBaseDrift { .. } => EXIT_I18N_DELTA_BASE_DRIFT,
+            Self::I18nDeltaConflict { .. } => EXIT_I18N_DELTA_CONFLICT,
+            Self::I18nDeltaRolledBack { .. } => EXIT_I18N_DELTA_ROLLED_BACK,
+            Self::I18nDeltaRecoveryFailed { .. } => EXIT_I18N_DELTA_RECOVERY_FAILED,
+            Self::I18nDeltaFailed { is_io: true, .. } => EXIT_IO,
+            Self::I18nDeltaFailed { is_io: false, .. } => EXIT_I18N_DELTA_FAILED,
         }
     }
 }
@@ -573,7 +621,12 @@ impl fmt::Display for HubError {
             | Self::ModI18nConflict { report, .. }
             | Self::ModI18nPlaceholderMismatch { report, .. }
             | Self::ModI18nMissing { report, .. }
-            | Self::ModI18nFailed { report, .. } => {
+            | Self::ModI18nFailed { report, .. }
+            | Self::I18nDeltaBaseDrift { report, .. }
+            | Self::I18nDeltaConflict { report, .. }
+            | Self::I18nDeltaRolledBack { report, .. }
+            | Self::I18nDeltaRecoveryFailed { report, .. }
+            | Self::I18nDeltaFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -669,6 +722,9 @@ where
         "i18n-audit" => crate::i18n_cli::run_i18n_audit(rest),
         "i18n-diff" => crate::i18n_cli::run_i18n_diff(rest),
         "i18n-pseudo" => crate::i18n_cli::run_i18n_pseudo(rest),
+        "i18n-delta-diff" => crate::i18n_delta_patch_cli::run_i18n_delta_diff(rest),
+        "i18n-delta-apply" => crate::i18n_delta_patch_cli::run_i18n_delta_apply(rest),
+        "i18n-delta-recover" => crate::i18n_delta_patch_cli::run_i18n_delta_recover(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -717,6 +773,9 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-audit (--base <base_csv_or_dir> --target <target_csv_or_dir> | <base_csv_or_dir> <target_csv_or_dir>) [--max-expansion-permille <u32>] [--min-base-chars <usize>] [--strict] [--fail-on-warnings] [--json]",
         "  unbound-engine-hub i18n-diff (<old_csv_or_dir> <new_csv_or_dir> | --old <old_csv_or_dir> --new <new_csv_or_dir>) [--fail-on-changes] [--json]",
         "  unbound-engine-hub i18n-pseudo (<base_csv_or_dir> | --base <base_csv_or_dir>) --out <out.csv> [--expansion-percent <u16>] [--prefix <str>] [--suffix <str>] [--pad <str>] [--json]",
+        "  unbound-engine-hub i18n-delta-diff (--base <base.loc.ron> --target <target.loc.ron> | <base.loc.ron> <target.loc.ron>) [--out <patch.loc.patch.ron|json>] [--patch-format ron|json] [--format json|text] [--json]",
+        "  unbound-engine-hub i18n-delta-apply (--target <target.loc.ron> --patch <patch.loc.patch.ron|json> | <target.loc.ron> <patch.loc.patch.ron|json>) [--out <out.loc.ron>] [--journal <rollback.loc.rollback.ron>] [--patch-format auto|ron|json] [--dry-run] [--keep-journal] [--fault none|before-write|after-write|post-verify] [--format json|text] [--json]",
+        "  unbound-engine-hub i18n-delta-recover (--target <target.loc.ron> | <target.loc.ron>) [--journal <rollback.loc.rollback.ron>] [--keep-journal] [--format json|text] [--json]",
     ]
     .join("\n")
 }
@@ -2786,6 +2845,26 @@ mod tests {
             EXIT_CAS_GC_FAILED,
             EXIT_RELOAD_PLAN_FAILED,
             EXIT_ANIM_CHECK_FAILED,
+            EXIT_I18N_AUDIT_FAILED,
+            EXIT_I18N_FAILED,
+            EXIT_MOD_OVERLAY_CONFLICT,
+            EXIT_MOD_OVERLAY_OWNER_FLIP,
+            EXIT_MOD_OVERLAY_FAILED,
+            EXIT_MOD_MIGRATION_MISSING,
+            EXIT_MOD_MIGRATION_BREAKING,
+            EXIT_MOD_MIGRATION_FAILED,
+            EXIT_MOD_RESOLVE_ERROR,
+            EXIT_MOD_RESOLVE_WARNING,
+            EXIT_MOD_RESOLVE_FAILED,
+            EXIT_MOD_I18N_CONFLICT,
+            EXIT_MOD_I18N_PLACEHOLDER_MISMATCH,
+            EXIT_MOD_I18N_MISSING,
+            EXIT_MOD_I18N_FAILED,
+            EXIT_I18N_DELTA_BASE_DRIFT,
+            EXIT_I18N_DELTA_CONFLICT,
+            EXIT_I18N_DELTA_ROLLED_BACK,
+            EXIT_I18N_DELTA_RECOVERY_FAILED,
+            EXIT_I18N_DELTA_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
