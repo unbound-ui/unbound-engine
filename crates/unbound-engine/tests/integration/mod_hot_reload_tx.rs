@@ -295,7 +295,7 @@ fn safepoint_hot_reload_commits_with_monotonic_generation_and_audit_keys() -> Te
             ModSemVer::new(1, 1, 0),
             true,
             &[("data/beta.txt", b"v1")],
-            &[("alpha.core", ModLoadOrder::After)],
+            &[("alpha.core", ModLoadOrder::LoadAfter)],
         )?,
     ])?;
     let mut patches_v2 = BTreeMap::new();
@@ -408,7 +408,7 @@ fn strict_conflict_malformed_patch_and_fingerprint_failure_rollback_zero_polluti
             ModSemVer::new(1, 0, 0),
             true,
             &[("data/beta.txt", b"v2")],
-            &[("alpha.core", ModLoadOrder::After)],
+            &[("alpha.core", ModLoadOrder::LoadAfter)],
         )?,
     ])?;
     let mut conflict_patches = BTreeMap::new();
@@ -574,7 +574,7 @@ fn warn_policy_allows_override_conflicts_and_records_deterministic_diagnostics()
             ModSemVer::new(1, 0, 0),
             true,
             &[("data/beta.txt", b"b")],
-            &[("alpha.core", ModLoadOrder::After)],
+            &[("alpha.core", ModLoadOrder::LoadAfter)],
         )?,
     ])?;
 
@@ -786,10 +786,7 @@ struct DualRunSummary {
 fn execute_multi_round_hot_reload_simulation() -> TestResult<DualRunSummary> {
     let mut app = assemble_headless_app(0xD0A1_2930);
     let engine = EnginePieParticipants::new_headless(0xD0A1_2930);
-    let actor = app
-        .world_mut()
-        .spawn((Transform::from_xyz(0.0, 0.0, 0.0),))
-        .id();
+    let actor = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, 0.0),));
 
     let base_vfs = build_base_vfs_stack()?;
     let vanilla_hash = base_vfs.snapshot_blake3().map_err(|err| err.to_string())?;
@@ -806,7 +803,7 @@ fn execute_multi_round_hot_reload_simulation() -> TestResult<DualRunSummary> {
 
         let speed = read_int_config(&coordinator, "data/balance.ron", "move_speed") as f32;
         let damage = read_int_config(&coordinator, "data/balance.ron", "weapon.damage") as f32;
-        if let Some(mut transform) = app.world_mut().get_mut::<Transform>(actor) {
+        if let Ok(mut transform) = app.world_mut().get_mut::<Transform>(actor) {
             transform.translation += Vec3::new(speed * 0.1, damage * 0.01, 0.25);
         }
 
@@ -862,7 +859,7 @@ fn execute_multi_round_hot_reload_simulation() -> TestResult<DualRunSummary> {
                         ModSemVer::new(1, 0, 0),
                         true,
                         &[("data/beta.txt", b"round2")],
-                        &[("alpha.core", ModLoadOrder::After)],
+                        &[("alpha.core", ModLoadOrder::LoadAfter)],
                     )?,
                 ])?;
                 let mut patches = BTreeMap::new();
@@ -917,7 +914,7 @@ fn execute_multi_round_hot_reload_simulation() -> TestResult<DualRunSummary> {
                         ModSemVer::new(1, 0, 0),
                         true,
                         &[("data/beta.txt", b"round3")],
-                        &[("alpha.core", ModLoadOrder::After)],
+                        &[("alpha.core", ModLoadOrder::LoadAfter)],
                     )?,
                 ])?;
                 let mut patches = BTreeMap::new();
