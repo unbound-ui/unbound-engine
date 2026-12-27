@@ -13,6 +13,7 @@ pub mod meta;
 pub mod mod_bundle;
 pub mod mod_config_patch;
 pub mod mod_delta_bundle;
+pub mod mod_dependency_lock_patch;
 pub mod mod_hot_reload_plan;
 pub mod mod_i18n_overlay;
 pub mod mod_manifest;
@@ -130,6 +131,21 @@ pub use mod_delta_bundle::{
     ModDeltaFileDigest, ModDeltaManifest, ModDeltaOpKind, ModDeltaPlan, ModDeltaStats,
     ModDeltaVerificationReport, apply_mod_delta, apply_mod_delta_cloned, plan_mod_delta,
     validate_mod_delta_path, verify_mod_delta,
+};
+pub use mod_dependency_lock_patch::{
+    MAX_MOD_DEPENDENCY_LOCK_PATCH_BYTES, MOD_DEPENDENCY_LOCK_PATCH_DIGEST_DOMAIN,
+    MOD_DEPENDENCY_LOCK_PATCH_SCHEMA_VERSION, MOD_DEPENDENCY_LOCK_PREFLIGHT_DIGEST_DOMAIN,
+    MOD_DEPENDENCY_LOCK_ROLLBACK_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_SNAPSHOT_DIGEST_DOMAIN,
+    ModAssetFingerprintDelta, ModConflictDelta, ModDependencyConstraintOpKind,
+    ModDependencyEdgeDelta, ModDependencyLockApplyOutcome, ModDependencyLockPatch,
+    ModDependencyLockPatchError, ModDependencyLockPatchOptions, ModDependencyLockPatchStats,
+    ModDependencyLockPreflightReport, ModDependencyLockRollbackPlan, ModDependencyLockSnapshot,
+    ModDependencyLockSnapshotBuilder, ModEntryLockDelta, ModLockPatchDiagnostic,
+    ModLockPatchDiagnosticCode, ModLockPatchDiagnosticSeverity, ModLockPatchDiagnosticSummary,
+    ModLockPatchOpKind, apply_mod_dependency_lock_patch, apply_mod_dependency_lock_patch_cloned,
+    apply_mod_dependency_lock_patch_with_options, apply_mod_dependency_lock_rollback,
+    apply_mod_dependency_lock_rollback_cloned, plan_mod_dependency_lock_patch,
+    preflight_mod_dependency_lock_patch, preflight_mod_dependency_lock_patch_with_options,
 };
 pub use mod_hot_reload_plan::{
     AffectedModRecord, AssetInvalidationReason, ColdRestartReason, InvalidationAssetEntry,
