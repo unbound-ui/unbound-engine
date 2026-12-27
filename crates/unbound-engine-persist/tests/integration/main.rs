@@ -8,6 +8,7 @@ mod e5_narrative_checkpoint_store;
 mod i18n_delta_patch;
 mod i18n_locale_pref_store;
 mod i18n_ron_bundle;
+mod mod_lockfile_store;
 mod mod_migration_audit;
 mod mod_quarantine_store;
 mod mod_save_policy;
