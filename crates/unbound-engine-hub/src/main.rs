@@ -187,6 +187,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModManifestLockfileDeltaPatchStoreVerifyFailed { report, .. }
         | HubError::ModManifestLockfileDeltaPatchStoreAuditViolation { report, .. }
         | HubError::ModManifestLockfileDeltaPatchStoreIoOrFormatError { report, .. }
+        | HubError::I18nLocalePrefStoreVerifyFailed { report, .. }
+        | HubError::I18nLocalePrefStoreAuditViolation { report, .. }
+        | HubError::I18nLocalePrefStoreIoOrFormatError { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
