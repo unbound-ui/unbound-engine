@@ -86,17 +86,17 @@ fn lockfile_built_from_resolved_plan_passes_strict_verification() {
         "gameplay.combat",
         ModSemVer::new(1, 2, 0),
         combat_files,
-        &[("core.base", ModLoadOrder::After)],
+        &[("core.base", ModLoadOrder::LoadAfter)],
     );
     let ui_manifest = build_manifest(
         "ui.hud",
         ModSemVer::new(1, 0, 3),
         ui_files,
-        &[("gameplay.combat", ModLoadOrder::After)],
+        &[("gameplay.combat", ModLoadOrder::LoadAfter)],
     );
 
     let report = resolve_mod_plan(
-        [
+        &[
             ModResolveInput::from_manifest(ui_manifest.clone()),
             ModResolveInput::from_manifest(combat_manifest.clone()),
             ModResolveInput::from_manifest(core_manifest.clone()),
