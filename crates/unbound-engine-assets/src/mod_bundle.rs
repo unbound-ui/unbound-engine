@@ -154,7 +154,10 @@ impl fmt::Display for ModBundleError {
         match self {
             Self::Io { path, message } => write!(f, "I/O error at `{path}`: {message}"),
             Self::InvalidMagic { found } => {
-                write!(f, "invalid UBMB magic bytes: expected `UBMB`, found {found:?}")
+                write!(
+                    f,
+                    "invalid UBMB magic bytes: expected `UBMB`, found {found:?}"
+                )
             }
             Self::TruncatedBundle {
                 expected_min,
@@ -222,7 +225,10 @@ impl fmt::Display for ModBundleError {
                 write!(f, "mod bundle payload must not include `{path}`")
             }
             Self::ReservedNamespaceViolation { path } => {
-                write!(f, "mod bundle path `{path}` targets reserved engine namespace")
+                write!(
+                    f,
+                    "mod bundle path `{path}` targets reserved engine namespace"
+                )
             }
             Self::NonCanonicalEntryOrder { previous, current } => write!(
                 f,
@@ -249,7 +255,10 @@ impl fmt::Display for ModBundleError {
                 write!(f, "declared file `{path}` is missing from mod bundle")
             }
             Self::UndeclaredFile { path } => {
-                write!(f, "undeclared file `{path}` is not registered in mod manifest")
+                write!(
+                    f,
+                    "undeclared file `{path}` is not registered in mod manifest"
+                )
             }
             Self::FileSizeMismatch {
                 path,
@@ -296,10 +305,16 @@ impl fmt::Display for ModBundleError {
                 "manifest integrity.bundle_sha256 mismatch: expected `{expected}`, actual `{actual}`"
             ),
             Self::TargetDirectoryNotEmpty { path } => {
-                write!(f, "unpack target directory `{path}` already exists and is not empty")
+                write!(
+                    f,
+                    "unpack target directory `{path}` already exists and is not empty"
+                )
             }
             Self::SymlinkRejected { path } => {
-                write!(f, "symbolic link rejected during mod bundle operation: `{path}`")
+                write!(
+                    f,
+                    "symbolic link rejected during mod bundle operation: `{path}`"
+                )
             }
             Self::Asset(err) => write!(f, "{err}"),
         }
@@ -819,12 +834,13 @@ fn parse_and_check_envelope(bytes: &[u8]) -> Result<ParsedEnvelope<'_>, ModBundl
 
     let body_end = bytes.len() - MOD_BUNDLE_TRAILER_LEN;
     let body = &bytes[..body_end];
-    let stored_trailer: [u8; 32] = bytes[body_end..]
-        .try_into()
-        .map_err(|_| ModBundleError::TruncatedBundle {
-            expected_min: min_len,
-            actual: bytes.len(),
-        })?;
+    let stored_trailer: [u8; 32] =
+        bytes[body_end..]
+            .try_into()
+            .map_err(|_| ModBundleError::TruncatedBundle {
+                expected_min: min_len,
+                actual: bytes.len(),
+            })?;
     let computed_trailer = compute_bundle_trailer_blake3(body);
     let expected_blake3 = encode_lower_hex_32(&stored_trailer);
     let actual_blake3 = encode_lower_hex_32(&computed_trailer);
@@ -972,12 +988,13 @@ fn verify_and_extract_inner(
             });
         }
 
-        let start = usize::try_from(entry.offset).map_err(|_| ModBundleError::EntryOutOfBounds {
-            path: clean.clone(),
-            offset: entry.offset,
-            length: entry.length,
-            payload_len: envelope.payload.len(),
-        })?;
+        let start =
+            usize::try_from(entry.offset).map_err(|_| ModBundleError::EntryOutOfBounds {
+                path: clean.clone(),
+                offset: entry.offset,
+                length: entry.length,
+                payload_len: envelope.payload.len(),
+            })?;
         let len = usize::try_from(entry.length).map_err(|_| ModBundleError::EntryOutOfBounds {
             path: clean.clone(),
             offset: entry.offset,
@@ -1000,14 +1017,14 @@ fn verify_and_extract_inner(
                 payload_len: envelope.payload.len(),
             });
         }
-        expected_offset = expected_offset
-            .checked_add(entry.length)
-            .ok_or_else(|| ModBundleError::EntryOutOfBounds {
+        expected_offset = expected_offset.checked_add(entry.length).ok_or_else(|| {
+            ModBundleError::EntryOutOfBounds {
                 path: clean.clone(),
                 offset: entry.offset,
                 length: entry.length,
                 payload_len: envelope.payload.len(),
-            })?;
+            }
+        })?;
 
         let Some(declared_digest) = envelope.manifest.integrity.files.get(&clean) else {
             return Err(ModBundleError::UndeclaredFile { path: clean });

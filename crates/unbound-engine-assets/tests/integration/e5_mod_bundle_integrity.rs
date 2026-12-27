@@ -128,7 +128,9 @@ fn mod_bundle_dir_pack_verify_unpack_closed_loop() {
     assert_eq!(dir_bundle.bundle_blake3, mem_bundle.bundle_blake3);
     assert_eq!(dir_bundle.bundle_sha256, mem_bundle.bundle_sha256);
 
-    dir_bundle.write_to_file(&bundle_file).expect("write bundle file");
+    dir_bundle
+        .write_to_file(&bundle_file)
+        .expect("write bundle file");
     let disk_bytes = fs::read(&bundle_file).expect("read bundle file");
 
     let inspected = inspect_mod_bundle(&disk_bytes).expect("inspect bundle");
@@ -279,10 +281,7 @@ fn mod_bundle_pack_validates_bundle_sha256_and_dual_digests() {
 
 #[test]
 fn mod_bundle_pack_fault_injection_paths_registration_and_digests() {
-    let files: Vec<(&str, &[u8])> = vec![
-        ("data/a.ron", b"(a: 1)"),
-        ("data/b.ron", b"(b: 2)"),
-    ];
+    let files: Vec<(&str, &[u8])> = vec![("data/a.ron", b"(a: 1)"), ("data/b.ron", b"(b: 2)")];
     let manifest = build_manifest(
         "community.fault_pack",
         ModSemVer::new(1, 0, 0),
@@ -317,8 +316,12 @@ fn mod_bundle_pack_fault_injection_paths_registration_and_digests() {
         ));
     }
 
-    let err_self = pack_mod_bundle(&manifest, [(MOD_MANIFEST_FILE_NAME, b"x".as_slice())], &opts)
-        .expect_err("reject mod.ron in payload");
+    let err_self = pack_mod_bundle(
+        &manifest,
+        [(MOD_MANIFEST_FILE_NAME, b"x".as_slice())],
+        &opts,
+    )
+    .expect_err("reject mod.ron in payload");
     assert!(matches!(
         err_self,
         ModBundleError::SelfReferencingManifest { .. }
@@ -393,8 +396,12 @@ fn mod_bundle_verify_and_unpack_fault_injection_tamper_truncation_and_forged_ind
         &files,
         true,
     );
-    let bundle = pack_mod_bundle(&manifest, files.iter().copied(), &ModBundlePackOptions::default())
-        .expect("pack bundle");
+    let bundle = pack_mod_bundle(
+        &manifest,
+        files.iter().copied(),
+        &ModBundlePackOptions::default(),
+    )
+    .expect("pack bundle");
 
     let err_short = inspect_mod_bundle(&bundle.as_bytes()[..16]).expect_err("reject short header");
     assert!(matches!(err_short, ModBundleError::TruncatedBundle { .. }));
@@ -423,9 +430,12 @@ fn mod_bundle_verify_and_unpack_fault_injection_tamper_truncation_and_forged_ind
     tampered[mid] ^= 0x01;
     let temp = TempDir::new().expect("tempdir");
     let untouched_dir = temp.path().join("must_not_exist");
-    let err_unpack =
-        unpack_mod_bundle_to_dir(&tampered, &untouched_dir, &ModBundleUnpackOptions::default())
-            .expect_err("fail-fast before touching disk");
+    let err_unpack = unpack_mod_bundle_to_dir(
+        &tampered,
+        &untouched_dir,
+        &ModBundleUnpackOptions::default(),
+    )
+    .expect_err("fail-fast before touching disk");
     assert!(matches!(
         err_unpack,
         ModBundleError::BundleChecksumMismatch { .. }
