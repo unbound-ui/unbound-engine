@@ -26,6 +26,7 @@ pub mod mod_sandbox_review_view;
 pub mod narrative_checkpoint_review_view;
 pub mod narrative_hud_view;
 pub mod narrative_lint;
+pub mod narrative_media_delta_patch_view;
 pub mod narrative_media_subtitle_view;
 pub mod nav_bridge;
 pub mod projection;
@@ -362,6 +363,35 @@ pub use narrative_lint::{
     export_narrative_lint_report_json_with_config,
     export_narrative_lint_report_json_with_config_into, format_narrative_lint_report_json,
     format_narrative_lint_report_json_into, lint_narrative, lint_narrative_with_config,
+};
+pub use narrative_media_delta_patch_view::{
+    NARRATIVE_MEDIA_DELTA_BATCH_DIGEST_DOMAIN, NARRATIVE_MEDIA_DELTA_BATCH_TOKEN_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_DEFAULT_BYTE_DELTA_WARN_BYTES,
+    NARRATIVE_MEDIA_DELTA_DEFAULT_DURATION_DRIFT_WARN_MS, NARRATIVE_MEDIA_DELTA_DEFAULT_PAGE_SIZE,
+    NARRATIVE_MEDIA_DELTA_DIFF_DIGEST_DOMAIN, NARRATIVE_MEDIA_DELTA_ITEM_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_MAX_PAGE_SIZE, NARRATIVE_MEDIA_DELTA_STATE_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_TOKEN_DOMAIN, NARRATIVE_MEDIA_DELTA_VIEW_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_VIEW_SCHEMA_VERSION, NarrativeMediaDeltaAnnotationInput,
+    NarrativeMediaDeltaAnnotationView, NarrativeMediaDeltaBatchDecisionStateView,
+    NarrativeMediaDeltaBatchInput, NarrativeMediaDeltaBatchSummaryView,
+    NarrativeMediaDeltaDecisionStateView, NarrativeMediaDeltaDecisionTarget,
+    NarrativeMediaDeltaDiffSummaryView, NarrativeMediaDeltaEntryInput, NarrativeMediaDeltaFilter,
+    NarrativeMediaDeltaLayerTier, NarrativeMediaDeltaOpKind, NarrativeMediaDeltaPagination,
+    NarrativeMediaDeltaPatchAction, NarrativeMediaDeltaPatchActionOutcome,
+    NarrativeMediaDeltaPatchCodecError, NarrativeMediaDeltaPatchError,
+    NarrativeMediaDeltaPatchIntent, NarrativeMediaDeltaPatchItemView,
+    NarrativeMediaDeltaPatchSummary, NarrativeMediaDeltaPatchView,
+    NarrativeMediaDeltaPatchViewModel, NarrativeMediaDeltaReviewPhase,
+    NarrativeMediaDeltaReviewStatus, NarrativeMediaDeltaReviewVerdict,
+    NarrativeMediaDeltaRiskFlagView, NarrativeMediaDeltaRiskInput, NarrativeMediaDeltaRiskKind,
+    NarrativeMediaDeltaRiskSeverity, NarrativeMediaDeltaSortOrder, NarrativeMediaDeltaTrackKind,
+    compute_narrative_media_delta_batch_token, compute_narrative_media_delta_decision_token,
+    format_narrative_media_delta_patch_summary, format_narrative_media_delta_patch_summary_into,
+    format_narrative_media_delta_patch_view_json,
+    format_narrative_media_delta_patch_view_json_into, format_narrative_media_delta_patch_view_ron,
+    format_narrative_media_delta_patch_view_ron_into,
+    parse_narrative_media_delta_patch_view_json_strict,
+    parse_narrative_media_delta_patch_view_ron_strict,
 };
 pub use narrative_media_subtitle_view::{
     ActivePlaybackProjection, ActiveSubtitleCueView, DEFAULT_SYNC_DRIFT_WARN_THRESHOLD_MS,
