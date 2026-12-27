@@ -8,7 +8,8 @@ use crate::canonical_ron::{
     parse_ron_strict_bytes, parse_ron_strict_with_depth, to_canonical_ron_string,
 };
 use crate::envelope::{
-    DEFAULT_MAX_NESTING_DEPTH, SlotPreview, encode_hex, verify_envelope_integrity,
+    DEFAULT_MAX_NESTING_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES, SlotPreview, encode_hex, encode_hex_into,
+    verify_envelope_integrity, verify_envelope_integrity_without_hex,
 };
 use crate::error::{PersistError, PersistResult};
 use crate::index::DEFAULT_DEVICE_ID;
@@ -156,6 +157,81 @@ impl SaveLineage {
         })
     }
 
+    pub fn advance_in_place(
+        &mut self,
+        device_id: &str,
+        previous_digest_hex: &str,
+    ) -> PersistResult<()> {
+        validate_device_id(device_id)?;
+        if previous_digest_hex.is_empty() {
+            return Err(PersistError::MalformedPayload(String::from(
+                "previous_digest_hex cannot be empty when advancing lineage",
+            )));
+        }
+
+        self.device_id.clear();
+        self.device_id.push_str(device_id);
+        self.lamport_clock = self.lamport_clock.saturating_add(1).max(1);
+
+        match &mut self.parent_digest_hex {
+            Some(parent) => {
+                parent.clear();
+                parent.push_str(previous_digest_hex);
+            }
+            None => {
+                self.parent_digest_hex = Some(previous_digest_hex.to_owned());
+            }
+        }
+
+        if let Some(existing_idx) = self
+            .ancestors
+            .iter()
+            .position(|item| item == previous_digest_hex)
+        {
+            self.ancestors[..=existing_idx].rotate_right(1);
+        } else if self.ancestors.len() >= MAX_LINEAGE_ANCESTORS {
+            self.ancestors.truncate(MAX_LINEAGE_ANCESTORS);
+            self.ancestors.rotate_right(1);
+            self.ancestors[0].clear();
+            self.ancestors[0].push_str(previous_digest_hex);
+        } else {
+            self.ancestors.insert(0, previous_digest_hex.to_owned());
+        }
+
+        Ok(())
+    }
+
+    pub fn compute_lineage_digest(&self) -> PersistResult<[u8; 32]> {
+        self.validate()?;
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"unbound-lineage-v1\0");
+        hasher.update(&(self.device_id.len() as u64).to_le_bytes());
+        hasher.update(self.device_id.as_bytes());
+        hasher.update(&self.lamport_clock.to_le_bytes());
+        match &self.parent_digest_hex {
+            Some(parent) => {
+                hasher.update(&[1_u8]);
+                hasher.update(&(parent.len() as u64).to_le_bytes());
+                hasher.update(parent.as_bytes());
+            }
+            None => {
+                hasher.update(&[0_u8]);
+            }
+        }
+        hasher.update(&(self.ancestors.len() as u64).to_le_bytes());
+        for ancestor in &self.ancestors {
+            hasher.update(&(ancestor.len() as u64).to_le_bytes());
+            hasher.update(ancestor.as_bytes());
+        }
+        Ok(*hasher.finalize().as_bytes())
+    }
+
+    pub fn compute_lineage_digest_hex_into(&self, out: &mut String) -> PersistResult<()> {
+        let digest = self.compute_lineage_digest()?;
+        encode_hex_into(&digest, out);
+        Ok(())
+    }
+
     #[must_use]
     pub fn contains_ancestor(&self, digest_hex: &str) -> bool {
         if digest_hex.is_empty() {
@@ -192,7 +268,12 @@ impl SaveLineage {
 
     pub fn stamp_into_preview(&self, preview: &mut SlotPreview) -> PersistResult<()> {
         let encoded = self.to_canonical_ron_string()?;
-        preview.tags.insert(String::from(SLOT_LINEAGE_TAG), encoded);
+        if let Some(existing) = preview.tags.get_mut(SLOT_LINEAGE_TAG) {
+            existing.clear();
+            existing.push_str(&encoded);
+        } else {
+            preview.tags.insert(String::from(SLOT_LINEAGE_TAG), encoded);
+        }
         Ok(())
     }
 }
@@ -213,23 +294,23 @@ impl CloudSlotSnapshot {
     pub fn from_envelope_bytes(slot_name: impl Into<String>, bytes: &[u8]) -> PersistResult<Self> {
         let slot_name = slot_name.into();
         validate_slot_name(&slot_name)?;
-        let report = verify_envelope_integrity(bytes)?;
-        let logical_version = report
-            .header
+        let (header, content_digest, total_bytes) =
+            verify_envelope_integrity_without_hex(bytes, DEFAULT_MAX_PAYLOAD_BYTES)?;
+        let logical_version = header
             .preview
             .tags
             .get(SLOT_LOGICAL_VERSION_TAG)
             .and_then(|raw| raw.parse::<u64>().ok())
             .unwrap_or(0);
-        let lineage = SaveLineage::from_preview(&report.header.preview)?.unwrap_or_default();
+        let lineage = SaveLineage::from_preview(&header.preview)?.unwrap_or_default();
         Ok(Self {
             slot_name,
-            content_digest_hex: encode_hex(&report.content_digest),
-            schema_version: report.header.schema_version,
+            content_digest_hex: encode_hex(&content_digest),
+            schema_version: header.schema_version,
             logical_version,
-            byte_len: report.total_bytes,
+            byte_len: total_bytes,
             lineage,
-            preview: report.header.preview,
+            preview: header.preview,
         })
     }
 }

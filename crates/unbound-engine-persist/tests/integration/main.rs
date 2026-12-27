@@ -4,6 +4,7 @@ mod cloud_sync_t3;
 mod diff_and_batch_audit;
 mod e3_scene_scope;
 mod perf_07_zero_alloc_determinism;
+mod perf_zero_alloc_and_fault_injection;
 mod save_index_and_lock_t1;
 mod save_index_and_migrate_t2;
 mod scene_diff_patch_hotreload;
