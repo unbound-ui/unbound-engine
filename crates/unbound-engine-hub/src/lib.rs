@@ -36,6 +36,7 @@ mod mod_sandbox_attestation_delta_patch_store_cli;
 mod mod_sandbox_audit_cli;
 mod mod_sandbox_quota_delta_patch_store_cli;
 mod narrative_checkpoint_cli;
+mod narrative_dialogue_delta_patch_store_cli;
 mod narrative_dialogue_state_cli;
 mod narrative_media_audit_cli;
 mod narrative_media_bundle_cli;
@@ -829,6 +830,60 @@ pub use crate::narrative_checkpoint_cli::{
     parse_narrative_checkpoint_record_str, recover_narrative_checkpoint_cli,
     rollback_narrative_checkpoint_cli, save_narrative_checkpoint_record,
 };
+pub use crate::narrative_dialogue_delta_patch_store_cli::{
+    NARRATIVE_DIALOGUE_DELTA_PATCH_ACTIVE_FILE_NAME, NARRATIVE_DIALOGUE_DELTA_PATCH_BACKUP_SUFFIX,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_FILE_EXTENSION, NARRATIVE_DIALOGUE_DELTA_PATCH_HISTORY_DIR_NAME,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_CHOICES_PER_NODE, NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_DELTAS,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_FLAGS_PER_ELEMENT,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_GRAPHS, NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_ID_LEN, NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_NODES_PER_GRAPH,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_TEXT_LEN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_MAX_WORKSPACE_ID_LEN, NARRATIVE_DIALOGUE_DELTA_PATCH_MIN_ID_LEN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_QUARANTINE_SUFFIX,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_SCHEMA_VERSION,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_DIR_NAME, NARRATIVE_DIALOGUE_DELTA_PATCH_TEMP_SUFFIX,
+    NarrativeDialogueDeltaAuditFinding, NarrativeDialogueDeltaAuditSeverity,
+    NarrativeDialogueDeltaChoice, NarrativeDialogueDeltaGraphChange,
+    NarrativeDialogueDeltaGraphRecord, NarrativeDialogueDeltaNode, NarrativeDialogueDeltaNodeKind,
+    NarrativeDialogueDeltaOpKind, NarrativeDialogueDeltaPatchBuildParams,
+    NarrativeDialogueDeltaPatchDiffChangeKind, NarrativeDialogueDeltaPatchDiffEntry,
+    NarrativeDialogueDeltaPatchSnapshot, NarrativeDialogueDeltaPatchStats,
+    NarrativeDialogueDeltaPatchStoreAuditItem, NarrativeDialogueDeltaPatchStoreAuditOptions,
+    NarrativeDialogueDeltaPatchStoreAuditReport, NarrativeDialogueDeltaPatchStoreDiffOptions,
+    NarrativeDialogueDeltaPatchStoreDiffReport, NarrativeDialogueDeltaPatchStoreFileCheck,
+    NarrativeDialogueDeltaPatchStoreHistoryItem, NarrativeDialogueDeltaPatchStoreInspectOptions,
+    NarrativeDialogueDeltaPatchStoreInspectReport, NarrativeDialogueDeltaPatchStoreIntegrityStatus,
+    NarrativeDialogueDeltaPatchStoreOutputFormat, NarrativeDialogueDeltaPatchStorePruneOptions,
+    NarrativeDialogueDeltaPatchStorePruneReport, NarrativeDialogueDeltaPatchStoreVerifyOptions,
+    NarrativeDialogueDeltaPatchStoreVerifyReport, NarrativeDialogueDeltaPatchSummary,
+    NarrativeDialogueDeltaPreflightAudit, NarrativeDialogueDeltaPreflightVerdict,
+    NarrativeDialogueDeltaProtectionPolicy, NarrativeDialogueDeltaStringChange,
+    NarrativeDialogueProtectedGraphDeltaOp, audit_narrative_dialogue_delta_patch_store_cli,
+    compute_narrative_dialogue_delta_patch_diff, compute_narrative_dialogue_patch_stats,
+    diff_narrative_dialogue_delta_patch_store_cli,
+    inspect_narrative_dialogue_delta_patch_store_cli,
+    narrative_dialogue_delta_patch_history_file_name,
+    narrative_dialogue_delta_patch_store_usage_text,
+    parse_narrative_dialogue_delta_patch_history_sequence,
+    parse_narrative_dialogue_snapshot_from_json, parse_narrative_dialogue_snapshot_from_ron,
+    prune_narrative_dialogue_delta_patch_store_cli,
+    run_narrative_dialogue_delta_patch_store_subcommand,
+    save_narrative_dialogue_delta_patch_snapshot,
+    serialize_narrative_dialogue_snapshot_to_canonical_json,
+    serialize_narrative_dialogue_snapshot_to_canonical_ron,
+    verify_narrative_dialogue_delta_patch_store_cli,
+};
 pub use crate::narrative_dialogue_state_cli::{
     MAX_NARRATIVE_DIALOGUE_STATE_RON_DEPTH, NARRATIVE_DIALOGUE_STATE_ACTIVE_FILE_NAME,
     NARRATIVE_DIALOGUE_STATE_BACKUP_SUFFIX, NARRATIVE_DIALOGUE_STATE_CLI_JSON_SCHEMA_VERSION,
@@ -1175,6 +1230,12 @@ pub const EXIT_MOD_PROFILE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 132;
 pub const EXIT_MOD_PROFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 133;
 /// Mod 配置档增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
 pub const EXIT_MOD_PROFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 134;
+/// 叙事对话增量补丁存储离线校验失败退出码（文件损坏、双层 BLAKE3 摘要篡改、图拓扑违规、哈希链断链或严格模式残留）。
+pub const EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 135;
+/// 叙事对话增量补丁存储合规审计或差异策略违规退出码。
+pub const EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 136;
+/// 叙事对话增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
+pub const EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 137;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1735,6 +1796,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    NarrativeDialogueDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeDialogueDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeDialogueDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1960,6 +2033,15 @@ impl HubError {
             Self::ModProfileDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_MOD_PROFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::NarrativeDialogueDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::NarrativeDialogueDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::NarrativeDialogueDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2099,7 +2181,10 @@ impl fmt::Display for HubError {
             | Self::I18nFontFallbackDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::ModProfileDeltaPatchStoreVerifyFailed { report, .. }
             | Self::ModProfileDeltaPatchStoreAuditViolation { report, .. }
-            | Self::ModProfileDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::ModProfileDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::NarrativeDialogueDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::NarrativeDialogueDeltaPatchStoreAuditViolation { report, .. }
+            | Self::NarrativeDialogueDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2234,6 +2319,11 @@ where
                 rest,
             )
         }
+        "narrative-dialogue-delta-patch-store" => {
+            crate::narrative_dialogue_delta_patch_store_cli::run_narrative_dialogue_delta_patch_store_subcommand(
+                rest,
+            )
+        }
         "i18n-glossary-term-store" => {
             crate::i18n_glossary_term_store_cli::run_i18n_glossary_term_store_subcommand(rest)
         }
@@ -2344,6 +2434,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-font-fallback-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-coverage-regression] [--min-coverage-bps <u32>] [--fail-on-missing-required] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-font-fallback-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--require-approved] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-font-removal] [--fail-on-chain-removal] [--fail-on-default-locale-change] [--fail-on-unapproved] [--fail-on-rollback] [--disallow-rollback] [--disallow-font-removal] [--disallow-chain-removal] [--disallow-default-locale-change] [--min-coverage-bps <u32>] [--max-total-deltas <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-profile-delta-patch-store <inspect|verify|diff|audit|prune> <store_dir> [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-protected-change] [--fail-on-core-mod-change] [--fail-on-pointer-change] [--fail-on-blocked] [--max-deltas <n>] [--max-findings <n>] [--allow-warning] [--allow-blocked] [--allow-protected-change] [--allow-core-mod-change] [--allow-pointer-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub narrative-dialogue-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-change] [--fail-on-locked-graph-change] [--fail-on-protected-node-change] [--fail-on-mainline-policy-change] [--fail-on-header-change] [--fail-on-rejected] [--max-deltas <n>] [--max-findings <n>] [--allow-requires-approval] [--allow-rejected] [--allow-locked-graph-change] [--allow-protected-node-change] [--allow-mainline-policy-change] [--allow-header-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-capability-policy-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-dangerous-grant] [--max-risk low|elevated|high|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-load-order-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-conflict-override] [--max-risk clean|advisory|conflict-resolved|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -4209,7 +4300,10 @@ mod tests {
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_TAMPERED,
         EXIT_NARRATIVE_CHECKPOINT_CORRUPTED, EXIT_NARRATIVE_CHECKPOINT_FAILED,
-        EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND, EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
+        EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
+        EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
         EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED, EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED,
         EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED, EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND,
         EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED,
@@ -4557,6 +4651,9 @@ mod tests {
             EXIT_MOD_PROFILE_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_MOD_PROFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_MOD_PROFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
