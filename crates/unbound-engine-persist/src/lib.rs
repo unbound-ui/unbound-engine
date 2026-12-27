@@ -13,6 +13,7 @@ pub mod id;
 pub mod index;
 pub mod mod_fingerprint;
 pub mod mod_migration_audit;
+pub mod mod_quarantine_store;
 pub mod mod_save_policy;
 pub mod prefab_guard;
 pub mod prefab_override;
@@ -133,6 +134,19 @@ pub use mod_migration_audit::{
     audit_envelopes_mod_compatibility, audit_slot_directory_mod_compatibility,
     audit_slot_manager_cloud_mod_compatibility, diff_mod_load_order, diff_mod_stacks,
     map_mod_mismatch_diagnostic_code,
+};
+pub use mod_quarantine_store::{
+    MOD_QUARANTINE_CATALOG_DIGEST_DOMAIN, MOD_QUARANTINE_CATALOG_FILE_NAME,
+    MOD_QUARANTINE_DIR_NAME, MOD_QUARANTINE_ENTRIES_DIR_NAME, MOD_QUARANTINE_ENTRY_DIGEST_DOMAIN,
+    MOD_QUARANTINE_ENTRY_FILE_EXTENSION, MOD_QUARANTINE_ID_DOMAIN,
+    MOD_QUARANTINE_JOURNAL_DIGEST_DOMAIN, MOD_QUARANTINE_JOURNAL_FILE_EXTENSION,
+    MOD_QUARANTINE_JOURNAL_SCHEMA_VERSION, MOD_QUARANTINE_JOURNALS_DIR_NAME,
+    MOD_QUARANTINE_STORE_SCHEMA_VERSION, ModQuarantineBatchReport, ModQuarantineCatalog,
+    ModQuarantineEntry, ModQuarantineEntryStatus, ModQuarantineError, ModQuarantineFaultInjection,
+    ModQuarantineFilter, ModQuarantineJournalState, ModQuarantineOperation,
+    ModQuarantinePrunePolicy, ModQuarantinePruneReport, ModQuarantineRecoveryJournal,
+    ModQuarantineRecoveryOutcome, ModQuarantineRecoveryReport, ModQuarantineStore,
+    ModQuarantineTxReport, derive_quarantine_entry_id,
 };
 pub use mod_save_policy::{
     BatchModSavePolicyReport, MOD_SAVE_POLICY_SCHEMA_VERSION, ModHazardKind, ModQuarantineManifest,
