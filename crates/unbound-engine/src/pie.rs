@@ -28,6 +28,7 @@ use unbound_engine_ui::{UiRuntime, UiRuntimePieSnapshot};
 
 use crate::assembly::compute_ecs_layer_hash;
 use crate::bridge::{ActivePromptGlyphState, AnimEventBridgeState};
+use crate::mod_hot_reload::ModHotReloadCoordinator;
 use crate::scene_manager::SceneManager;
 
 const ALL_DIRTY_DOMAINS: [DirtyDomain; 7] = [
@@ -1691,6 +1692,11 @@ impl<'a> PieParticipantBundle<'a> {
         gameplay: &'a mut GameplayPrimitivesPieParticipant,
     ) -> Self {
         self.with_participant(gameplay)
+    }
+
+    #[must_use]
+    pub fn with_mod_hot_reload(self, coordinator: &'a mut ModHotReloadCoordinator) -> Self {
+        self.with_participant(coordinator)
     }
 
     #[must_use]
