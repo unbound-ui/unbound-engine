@@ -26,6 +26,7 @@ mod mod_load_order_delta_patch_store_cli;
 mod mod_lockfile_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
+mod mod_profile_store_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
