@@ -12,6 +12,7 @@ mod mod_audit;
 mod mod_bundle_cli;
 mod mod_cli;
 mod mod_i18n_cli;
+mod mod_lockfile_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
 mod mod_quarantine_cli;
@@ -131,6 +132,17 @@ pub use crate::mod_i18n_cli::{
     MAX_MOD_I18N_FILE_BYTES, MAX_MOD_I18N_OVERLAY_INPUTS, MOD_I18N_AUDIT_CLI_JSON_SCHEMA_VERSION,
     ModI18nAuditCliOptions, ModI18nAuditCliReport, ModI18nOutputFormat, audit_mod_i18n_cli,
     mod_i18n_audit_usage_text,
+};
+pub use crate::mod_lockfile_cli::{
+    MAX_MOD_LOCKFILE_CLI_FILE_BYTES, MAX_MOD_LOCKFILE_CLI_INPUT_MODS,
+    MOD_LOCKFILE_DIFF_CLI_DIGEST_DOMAIN, MOD_LOCKFILE_DIFF_CLI_JSON_SCHEMA_VERSION,
+    MOD_LOCKFILE_VERIFY_CLI_DIGEST_DOMAIN, MOD_LOCKFILE_VERIFY_CLI_JSON_SCHEMA_VERSION,
+    MOD_PROFILE_ACTIVE_POINTER_DIGEST_DOMAIN, MOD_PROFILE_ACTIVE_POINTER_SCHEMA_VERSION,
+    MOD_PROFILE_STORE_DIGEST_DOMAIN, MOD_PROFILE_STORE_SCHEMA_VERSION, ModLockfileDiffCliOptions,
+    ModLockfileDiffCliReport, ModLockfileOutputFormat, ModLockfileProfileDriftEntry,
+    ModLockfileVerifyCliOptions, ModLockfileVerifyCliReport, ModProfileDocumentSnapshot,
+    ModProfileDriftKind, ModProfileEntrySnapshot, diff_mod_lockfile_profile_cli,
+    mod_lockfile_usage_text, parse_mod_profile_document_str, verify_mod_lockfile_cli,
 };
 pub use crate::mod_migration_cli::{
     DIAG_MOD_MIGRATION_EXTRA, DIAG_MOD_MIGRATION_LOAD_ORDER_CHANGED,
@@ -310,6 +322,9 @@ pub const EXIT_MOD_QUARANTINE_FAILED: u8 = 59;
 pub const EXIT_I18N_FONT_AUDIT_CRITICAL: u8 = 60;
 pub const EXIT_I18N_FONT_AUDIT_WARNING: u8 = 61;
 pub const EXIT_I18N_FONT_AUDIT_FAILED: u8 = 62;
+pub const EXIT_MOD_LOCKFILE_VIOLATION: u8 = 63;
+pub const EXIT_MOD_LOCKFILE_PROFILE_DRIFT: u8 = 64;
+pub const EXIT_MOD_LOCKFILE_FAILED: u8 = 65;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -579,6 +594,19 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    ModLockfileViolation {
+        code: &'static str,
+        report: String,
+    },
+    ModLockfileProfileDrift {
+        code: &'static str,
+        report: String,
+    },
+    ModLockfileFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -663,6 +691,10 @@ impl HubError {
             Self::I18nFontAuditWarning { .. } => EXIT_I18N_FONT_AUDIT_WARNING,
             Self::I18nFontAuditFailed { is_io: true, .. } => EXIT_IO,
             Self::I18nFontAuditFailed { is_io: false, .. } => EXIT_I18N_FONT_AUDIT_FAILED,
+            Self::ModLockfileViolation { .. } => EXIT_MOD_LOCKFILE_VIOLATION,
+            Self::ModLockfileProfileDrift { .. } => EXIT_MOD_LOCKFILE_PROFILE_DRIFT,
+            Self::ModLockfileFailed { is_io: true, .. } => EXIT_IO,
+            Self::ModLockfileFailed { is_io: false, .. } => EXIT_MOD_LOCKFILE_FAILED,
         }
     }
 }
@@ -730,7 +762,10 @@ impl fmt::Display for HubError {
             | Self::ModQuarantineFailed { report, .. }
             | Self::I18nFontAuditCritical { report, .. }
             | Self::I18nFontAuditWarning { report, .. }
-            | Self::I18nFontAuditFailed { report, .. } => {
+            | Self::I18nFontAuditFailed { report, .. }
+            | Self::ModLockfileViolation { report, .. }
+            | Self::ModLockfileProfileDrift { report, .. }
+            | Self::ModLockfileFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -813,6 +848,7 @@ where
         "mod-verify" => crate::mod_cli::run_mod_verify(rest),
         "mod-audit" => crate::mod_audit::run_mod_audit(rest),
         "mod-i18n-audit" => crate::mod_i18n_cli::run_mod_i18n_audit(rest),
+        "mod-lockfile" => crate::mod_lockfile_cli::run_mod_lockfile_subcommand(rest),
         "mod-migration-audit" => crate::mod_migration_cli::run_mod_migration_audit(rest),
         "mod-overlay-audit" => crate::mod_overlay_cli::run_mod_overlay_audit(rest),
         "mod-overlay-diff" => crate::mod_overlay_cli::run_mod_overlay_diff(rest),
@@ -869,6 +905,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-overlay-audit [--base <base_dir>] [--mod <mod_dir>]... [--dlc <dlc_dir>]... [--patch <patch_dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <snapshot.json>] [--fail-on-conflict] [--json]",
         "  unbound-engine-hub mod-overlay-diff (<before.json> <after.json> | --before <before.json> --after <after.json> | --before-base <dir> [--before-mod <dir>]... --after-base <dir> [--after-mod <dir>]...) [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <diff.json>] [--fail-on-owner-flip] [--json]",
         "  unbound-engine-hub mod-quarantine <quarantine|list|restore|recover|purge> [OPTIONS]",
+        "  unbound-engine-hub mod-lockfile <verify|diff> [OPTIONS]",
         "  unbound-engine-hub mod-resolve [--mod <mod_dir_or_manifest>]... [--manifest <mod.ron>]... [--mods-dir <dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--max-active-mods <usize>] [--priority <mod_id>=<i32>]... [--hard-before <mod_id>:<target_id>]... [--hard-after <mod_id>:<target_id>]... [--soft-before <mod_id>:<target_id>]... [--soft-after <mod_id>:<target_id>]... [--format json|text] [--json] [--out <path>] [--fail-on-error] [--fail-on-warning]",
         "  unbound-engine-hub mod-i18n-audit --base <catalog_json_or_dir> [--mod <overlay_json_or_mod_dir>]... [--default-locale <tag>] [--require-key <key>]... [--priority <mod_id>=<i32>]... [--allow-placeholder-mismatch] [--allow-malformed-placeholders] [--allow-empty-translations] [--format json|text] [--json] [--out <path>] [--fail-on-conflict] [--fail-on-placeholder-mismatch] [--fail-on-missing] [--fail-on-error]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
@@ -2700,6 +2737,7 @@ mod tests {
         EXIT_I18N_FONT_AUDIT_CRITICAL, EXIT_I18N_FONT_AUDIT_FAILED, EXIT_I18N_FONT_AUDIT_WARNING,
         EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_I18N_CONFLICT, EXIT_MOD_I18N_FAILED,
         EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH, EXIT_MOD_INVALID,
+        EXIT_MOD_LOCKFILE_FAILED, EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION,
         EXIT_MOD_MIGRATION_BREAKING, EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING,
         EXIT_MOD_OVERLAY_CONFLICT, EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP,
         EXIT_MOD_QUARANTINE_CONFLICT, EXIT_MOD_QUARANTINE_CORRUPTED,
@@ -2994,6 +3032,9 @@ mod tests {
             EXIT_I18N_FONT_AUDIT_CRITICAL,
             EXIT_I18N_FONT_AUDIT_WARNING,
             EXIT_I18N_FONT_AUDIT_FAILED,
+            EXIT_MOD_LOCKFILE_VIOLATION,
+            EXIT_MOD_LOCKFILE_PROFILE_DRIFT,
+            EXIT_MOD_LOCKFILE_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
