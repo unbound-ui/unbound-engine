@@ -9,8 +9,8 @@ use unbound_3d_core::{
 use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_pipelines::{
     DdgiProbeRelocationConfig, DefaultPbrStrategy, PbrExecutionBackend, PbrGeometryPath,
-    PbrShadowPath, SceneSnapshotConfig, TransparentRefractionMaterialParams, VisibilityBufferConfig,
-    VolumetricCloudShadowConfig, VsmPageTableConfig,
+    PbrShadowPath, SceneSnapshotConfig, TransparentRefractionMaterialParams,
+    VisibilityBufferConfig, VolumetricCloudShadowConfig, VsmPageTableConfig,
     ibl::SkyIblParams,
     passes::{
         BloomTonemapConfig, ComputeVfxConfig, CsmShadowConfig, DdgiCascadeConfig, DdgiPassConfig,
@@ -3027,7 +3027,6 @@ impl RetainedRenderWorld {
         }
     }
 
-
     #[must_use]
     pub fn transparent_material_params_of(
         &self,
@@ -4305,7 +4304,6 @@ fn hash_r8_state(hasher: &mut Blake3Hasher, state: &RetainedR8RenderState) {
         None => hasher.write_bool(false),
     }
 }
-
 
 fn hash_r1_state(
     hasher: &mut Blake3Hasher,

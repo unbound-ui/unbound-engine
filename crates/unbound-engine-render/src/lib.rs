@@ -129,11 +129,6 @@ pub use unbound_3d_pipelines::passes::{
     downsample_hiz_min_cpu, evaluate_sky_radiance, halton_jitter_ndc, halton_jitter_pixels,
     halton_radical_inverse,
 };
-pub use unbound_3d_pipelines::{
-    ClusterCullPart, PbrExecutionBackend, PbrGeometryPath, PbrShadowPath, VisibilityBufferConfig,
-    VisibilityBufferOutputs, VisibilityBufferPart, VisibilityBufferPlanIds, VsmError,
-    VsmFrameStats, VsmPageTableConfig, VsmPart, VsmPlanIds,
-};
 pub use unbound_3d_pipelines::sh9_bake::{
     UploadedSh9Volume, bake_sh9_probe_from_cubemap_faces, bake_sh9_probe_from_radiance_fn,
     bake_sh9_volume_cpu, cubemap_face_dir, sample_sh9_volume_cpu, sample_sh9_volumes_multi_cpu,
@@ -164,7 +159,13 @@ pub use unbound_3d_pipelines::{
     evaluate_sky_coupling, evaluate_sky_transmittance, pack_dynamic_motion_instances,
     volumetric_fog_ddgi_inscatter_cpu,
 };
+pub use unbound_3d_pipelines::{
+    ClusterCullPart, PbrExecutionBackend, PbrGeometryPath, PbrShadowPath, VisibilityBufferConfig,
+    VisibilityBufferOutputs, VisibilityBufferPart, VisibilityBufferPlanIds, VsmError,
+    VsmFrameStats, VsmPageTableConfig, VsmPart, VsmPlanIds,
+};
 pub use unbound_3d_render::cache_store::{PipelineCacheInvalidateReason, PipelineCacheLoadOutcome};
+pub use unbound_3d_render::render_graph::HistoryInitPlacement;
 pub use unbound_3d_render::sh9::{
     GpuSh9Probe, GpuSh9VolumeDesc, MAX_SH9_VOLUME_PROBES, SH_C0, SH_C1, SH_C2_XX, SH_C2_XY,
     SH_C2_ZZ, SH9_VOLUME_FLAG_ENABLED, SH9_VOLUME_FLAG_WRAP_FALLBACK_SKY, Sh9VolumeDescInput,
@@ -173,7 +174,6 @@ pub use unbound_3d_render::sh9::{
 pub use unbound_3d_render::vk_helpers::{
     AsyncComputeDiagnostics, AsyncComputeFallbackReason, AsyncComputeMode,
 };
-pub use unbound_3d_render::render_graph::HistoryInitPlacement;
 pub use unbound_3d_render::{
     BindlessBufferHandle, BindlessResourcePool, BindlessSamplerHandle, BindlessTextureHandle,
     BlendState, CanvasDesc, CanvasDimension, CanvasExtent, CanvasFormat, CanvasId, CanvasLifetime,
