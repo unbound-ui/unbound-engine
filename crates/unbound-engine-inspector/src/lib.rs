@@ -6,6 +6,7 @@ pub mod graph_schema;
 pub mod i18n_asset_variant_panel;
 pub mod i18n_font_fallback_panel;
 pub mod i18n_font_locale_panel;
+pub mod i18n_glossary_term_panel;
 pub mod i18n_qa_panel;
 pub mod i18n_variant_history_panel;
 pub mod live_ctl;
@@ -121,6 +122,23 @@ pub use i18n_font_locale_panel::{
     I18nMissingGlyphReason, I18nScriptGroup, LocaleCandidateEntry, LocaleCandidateStatus,
     LocalePackCatalogInput, LocaleTextDirection, MAX_PSEUDO_EXPANSION_PERMILLE,
     PseudoPreviewConfig, PseudoPreviewMode, TextExpansionWarning,
+};
+pub use i18n_glossary_term_panel::{
+    I18N_GLOSSARY_TERM_DIFF_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_PANEL_BPS_SCALE,
+    I18N_GLOSSARY_TERM_PANEL_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_PANEL_SCHEMA_VERSION,
+    I18nGlossaryComplianceReviewInput, I18nGlossaryComplianceVerdictView,
+    I18nGlossaryConsistencyRuleInput, I18nGlossaryEntrySortOrder, I18nGlossaryLockPolicyView,
+    I18nGlossaryRuleDiffRow, I18nGlossaryRuleKindView, I18nGlossaryRuleRow,
+    I18nGlossaryRuleSeverityView, I18nGlossaryTermAlert, I18nGlossaryTermAlertKind,
+    I18nGlossaryTermDiffKindView, I18nGlossaryTermDiffRow, I18nGlossaryTermEntryInput,
+    I18nGlossaryTermFilter, I18nGlossaryTermHealthStatus, I18nGlossaryTermPanel,
+    I18nGlossaryTermPanelInput, I18nGlossaryTermPanelSeverity, I18nGlossaryTermPanelSnapshot,
+    I18nGlossaryTermQuarantineInput, I18nGlossaryTermQuarantineRow, I18nGlossaryTermRecoveryInput,
+    I18nGlossaryTermRecoverySourceView, I18nGlossaryTermRow, I18nGlossaryTermSnapshotInput,
+    I18nGlossaryTermSnapshotRow, I18nGlossaryTermSortOrder, I18nGlossaryTermSummary,
+    I18nGlossaryTermVersionDiff, classify_glossary_alert_severity,
+    classify_glossary_recovery_severity, classify_glossary_rule_severity,
+    classify_glossary_verdict_severity, diff_i18n_glossary_term_panel_snapshots,
 };
 pub use i18n_qa_panel::{
     I18N_QA_PANEL_DIGEST_DOMAIN, I18N_QA_PANEL_SCHEMA_VERSION, I18nHotReloadRecord,
