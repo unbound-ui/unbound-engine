@@ -27,6 +27,7 @@ pub mod mod_manifest;
 pub mod mod_manifest_lockfile;
 pub mod mod_overlay_diff;
 pub mod mod_profile_delta_patch;
+pub mod mod_quarantine_delta_patch;
 pub mod mod_resolver;
 pub mod mod_sandbox_attestation;
 pub mod mod_sandbox_attestation_delta_patch;
@@ -375,6 +376,39 @@ pub use mod_profile_delta_patch::{
     preflight_mod_profile_delta_with_options, validate_mod_profile_id,
     validate_mod_profile_override_key, validate_mod_profile_workspace_id, verify_mod_profile_delta,
     verify_mod_profile_delta_with_options,
+};
+pub use mod_quarantine_delta_patch::{
+    MAX_MOD_BLOCKLIST_ENTRIES, MAX_MOD_BLOCKLIST_RULE_ID_LEN, MAX_MOD_QUARANTINE_ACTOR_LEN,
+    MAX_MOD_QUARANTINE_AFFECTED_VERSIONS, MAX_MOD_QUARANTINE_DELTA_BYTES,
+    MAX_MOD_QUARANTINE_ENTRIES, MAX_MOD_QUARANTINE_ENTRY_ID_LEN,
+    MAX_MOD_QUARANTINE_METADATA_ENTRIES, MAX_MOD_QUARANTINE_METADATA_KEY_LEN,
+    MAX_MOD_QUARANTINE_METADATA_VALUE_LEN, MAX_MOD_QUARANTINE_REASON_LEN,
+    MAX_MOD_QUARANTINE_TAG_LEN, MAX_MOD_QUARANTINE_TAGS, MAX_MOD_QUARANTINE_TARGET_VALUE_LEN,
+    MAX_MOD_QUARANTINE_WORKSPACE_ID_LEN, MOD_QUARANTINE_CONFLICT_REPORT_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_PATCH_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PAYLOAD_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_SCHEMA_VERSION, MOD_QUARANTINE_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    MOD_QUARANTINE_SNAPSHOT_DIGEST_DOMAIN, ModBlocklistEnforcement, ModBlocklistEntry,
+    ModBlocklistEntryDelta, ModBlocklistEntryDeltaOp, ModBlocklistScope, ModQuarantineAuditSummary,
+    ModQuarantineConflictItem, ModQuarantineConflictKind, ModQuarantineConflictReport,
+    ModQuarantineDeltaApplyOutcome, ModQuarantineDeltaDiagnostic, ModQuarantineDeltaDiagnosticCode,
+    ModQuarantineDeltaDiagnosticReport, ModQuarantineDeltaDiagnosticSeverity,
+    ModQuarantineDeltaDiagnosticSummary, ModQuarantineDeltaError, ModQuarantineDeltaOpKind,
+    ModQuarantineDeltaPatch, ModQuarantineDeltaPreflightOptions, ModQuarantineDeltaRollbackPlan,
+    ModQuarantineDeltaStats, ModQuarantineDeltaVerificationReport, ModQuarantineEntry,
+    ModQuarantineEntryDelta, ModQuarantineEntryDeltaOp, ModQuarantineProtectedRuleDelta,
+    ModQuarantineProtectedRuleDeltaOp, ModQuarantineReasonKind, ModQuarantineSeverity,
+    ModQuarantineSnapshot, ModQuarantineSnapshotBuilder, ModQuarantineStatus,
+    apply_mod_quarantine_delta, apply_mod_quarantine_delta_cloned,
+    apply_mod_quarantine_delta_cloned_with_options, apply_mod_quarantine_delta_rollback,
+    apply_mod_quarantine_delta_rollback_cloned, apply_mod_quarantine_delta_with_options,
+    build_mod_quarantine_rollback_plan, detect_mod_quarantine_patch_conflicts,
+    diagnose_mod_quarantine_delta, diagnose_mod_quarantine_delta_with_options,
+    plan_mod_quarantine_delta, plan_mod_quarantine_delta_with_rollback,
+    preflight_mod_quarantine_delta, preflight_mod_quarantine_delta_with_options,
+    validate_mod_blocklist_rule_id, validate_mod_quarantine_entry_id,
+    validate_mod_quarantine_workspace_id, verify_mod_quarantine_delta,
+    verify_mod_quarantine_delta_with_options,
 };
 pub use mod_resolver::{
     MOD_RESOLVE_PLAN_DIGEST_DOMAIN, MOD_RESOLVE_PLAN_SCHEMA_VERSION,
