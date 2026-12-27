@@ -27,6 +27,7 @@ mod mod_i18n_cli;
 mod mod_i18n_overlay_delta_patch_store_cli;
 mod mod_load_order_delta_patch_store_cli;
 mod mod_lockfile_cli;
+mod mod_manifest_lockfile_delta_patch_store_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
 mod mod_profile_delta_patch_store_cli;
