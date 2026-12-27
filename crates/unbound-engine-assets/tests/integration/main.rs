@@ -15,6 +15,7 @@ mod e5_mod_overlay_diff;
 mod e5_mod_resolver;
 mod e5_mod_sandbox_quota;
 mod e5_narrative_media_bundle;
+mod e5_narrative_media_delta_patch;
 mod patch_bundle_and_closure;
 mod r4_env_assets;
 mod streaming_and_bundle_verify;
