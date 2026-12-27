@@ -7,6 +7,7 @@ mod doctor;
 mod i18n_cli;
 mod i18n_delta_patch_cli;
 mod i18n_font_audit_cli;
+mod i18n_font_fallback_delta_patch_store_cli;
 mod i18n_font_fallback_store_cli;
 mod i18n_glossary_term_store_cli;
 mod i18n_locale_catalog_delta_patch_store_cli;
@@ -131,6 +132,43 @@ pub use crate::i18n_font_audit_cli::{
     I18nFontResolveCliOptions, I18nFontResolveCliReport, MAX_I18N_FONT_AUDIT_FILE_BYTES,
     MAX_I18N_FONT_AUDIT_INPUT_FILES, audit_i18n_font_cli, i18n_font_audit_usage_text,
     parse_font_registry_str, resolve_i18n_font_cli,
+};
+pub use crate::i18n_font_fallback_delta_patch_store_cli::{
+    I18N_FONT_FALLBACK_DELTA_PATCH_ACTIVE_FILE_NAME, I18N_FONT_FALLBACK_DELTA_PATCH_BACKUP_SUFFIX,
+    I18N_FONT_FALLBACK_DELTA_PATCH_BPS_SCALE, I18N_FONT_FALLBACK_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    I18N_FONT_FALLBACK_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    I18N_FONT_FALLBACK_DELTA_PATCH_FILE_EXTENSION,
+    I18N_FONT_FALLBACK_DELTA_PATCH_GENESIS_CHAIN_HEX,
+    I18N_FONT_FALLBACK_DELTA_PATCH_HISTORY_DIR_NAME, I18N_FONT_FALLBACK_DELTA_PATCH_MAX_CHAIN_LEN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_DELTAS, I18N_FONT_FALLBACK_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_ID_LEN, I18N_FONT_FALLBACK_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    I18N_FONT_FALLBACK_DELTA_PATCH_MAX_TEXT_LEN, I18N_FONT_FALLBACK_DELTA_PATCH_MIN_ID_LEN,
+    I18N_FONT_FALLBACK_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    I18N_FONT_FALLBACK_DELTA_PATCH_QUARANTINE_SUFFIX,
+    I18N_FONT_FALLBACK_DELTA_PATCH_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_DELTA_PATCH_STORE_DIR_NAME, I18N_FONT_FALLBACK_DELTA_PATCH_TEMP_SUFFIX,
+    I18nFontEntryDelta, I18nFontFallbackApprovalToken, I18nFontFallbackDeltaFontEntry,
+    I18nFontFallbackDeltaOpKind, I18nFontFallbackDeltaPatchBuildParams,
+    I18nFontFallbackDeltaPatchRecord, I18nFontFallbackDeltaPatchStoreAuditOptions,
+    I18nFontFallbackDeltaPatchStoreAuditReport, I18nFontFallbackDeltaPatchStoreAuditTransition,
+    I18nFontFallbackDeltaPatchStoreDiffOptions, I18nFontFallbackDeltaPatchStoreDiffReport,
+    I18nFontFallbackDeltaPatchStoreFileCheck, I18nFontFallbackDeltaPatchStoreHistoryItem,
+    I18nFontFallbackDeltaPatchStoreInspectOptions, I18nFontFallbackDeltaPatchStoreInspectReport,
+    I18nFontFallbackDeltaPatchStoreIntegrityStatus, I18nFontFallbackDeltaPatchStoreOutputFormat,
+    I18nFontFallbackDeltaPatchStorePruneOptions, I18nFontFallbackDeltaPatchStorePruneReport,
+    I18nFontFallbackDeltaPatchStoreVerifyOptions, I18nFontFallbackDeltaPatchStoreVerifyReport,
+    I18nFontFallbackDeltaPatchSummary, I18nFontFallbackDeltaRole, I18nFontFallbackDeltaScript,
+    I18nFontFallbackDeltaStats, I18nLocaleChainDelta, I18nLocaleFallbackChainDelta,
+    I18nScriptChainDelta, audit_i18n_font_fallback_delta_patch_store_cli,
+    compute_approval_blake3_hex, diff_i18n_font_fallback_delta_patch_store_cli,
+    i18n_font_fallback_delta_patch_history_file_name,
+    inspect_i18n_font_fallback_delta_patch_store_cli, parse_record_from_json,
+    parse_record_from_ron, prune_i18n_font_fallback_delta_patch_store_cli,
+    run_i18n_font_fallback_delta_patch_store_subcommand,
+    save_i18n_font_fallback_delta_patch_record, serialize_record_to_canonical_ron,
+    validate_slug_id, verify_i18n_font_fallback_delta_patch_store_cli,
 };
 pub use crate::i18n_font_fallback_store_cli::{
     I18N_FONT_FALLBACK_ACTIVE_FILE_NAME, I18N_FONT_FALLBACK_BACKUP_SUFFIX,
@@ -1089,6 +1127,12 @@ pub const EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 126
 pub const EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 127;
 /// Mod 沙箱安全证明增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
 pub const EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 128;
+/// 国际化字体回退增量补丁存储离线校验失败退出码（文件损坏、双层 BLAKE3 摘要/审批令牌篡改、哈希链断链、增量冲突或严格模式残留）。
+pub const EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 129;
+/// 国际化字体回退增量补丁存储合规审计或差异门禁违规退出码。
+pub const EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 130;
+/// 国际化字体回退增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
+pub const EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 131;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1625,6 +1669,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    I18nFontFallbackDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    I18nFontFallbackDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    I18nFontFallbackDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1832,6 +1888,15 @@ impl HubError {
             Self::ModSandboxAttestationDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::I18nFontFallbackDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::I18nFontFallbackDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::I18nFontFallbackDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -1965,7 +2030,10 @@ impl fmt::Display for HubError {
             | Self::ModI18nOverlayDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::ModSandboxAttestationDeltaPatchStoreVerifyFailed { report, .. }
             | Self::ModSandboxAttestationDeltaPatchStoreAuditViolation { report, .. }
-            | Self::ModSandboxAttestationDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::ModSandboxAttestationDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::I18nFontFallbackDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::I18nFontFallbackDeltaPatchStoreAuditViolation { report, .. }
+            | Self::I18nFontFallbackDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2090,6 +2158,11 @@ where
         "i18n-font-fallback-store" => {
             crate::i18n_font_fallback_store_cli::run_i18n_font_fallback_store_subcommand(rest)
         }
+        "i18n-font-fallback-delta-patch-store" => {
+            crate::i18n_font_fallback_delta_patch_store_cli::run_i18n_font_fallback_delta_patch_store_subcommand(
+                rest,
+            )
+        }
         "i18n-glossary-term-store" => {
             crate::i18n_glossary_term_store_cli::run_i18n_glossary_term_store_subcommand(rest)
         }
@@ -2198,6 +2271,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-font-fallback-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-coverage-regression] [--min-coverage-bps <u32>] [--fail-on-missing-required] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub i18n-font-fallback-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--require-approved] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-font-removal] [--fail-on-chain-removal] [--fail-on-default-locale-change] [--fail-on-unapproved] [--fail-on-rollback] [--disallow-rollback] [--disallow-font-removal] [--disallow-chain-removal] [--disallow-default-locale-change] [--min-coverage-bps <u32>] [--max-total-deltas <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-capability-policy-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-dangerous-grant] [--max-risk low|elevated|high|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-load-order-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-conflict-override] [--max-risk clean|advisory|conflict-resolved|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -4025,6 +4099,9 @@ mod tests {
         EXIT_I18N_DELTA_BASE_DRIFT, EXIT_I18N_DELTA_CONFLICT, EXIT_I18N_DELTA_FAILED,
         EXIT_I18N_DELTA_RECOVERY_FAILED, EXIT_I18N_DELTA_ROLLED_BACK, EXIT_I18N_FAILED,
         EXIT_I18N_FONT_AUDIT_CRITICAL, EXIT_I18N_FONT_AUDIT_FAILED, EXIT_I18N_FONT_AUDIT_WARNING,
+        EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_VERIFY_FAILED,
         EXIT_I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_AUDIT_CONFLICT,
@@ -4400,6 +4477,9 @@ mod tests {
             EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_I18N_FONT_FALLBACK_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
