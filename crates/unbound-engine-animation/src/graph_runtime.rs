@@ -859,6 +859,7 @@ impl AnimGraphRuntime {
                         _ => 0.0,
                     };
                     if let Some(clip) = clips.get(*clip_slot as usize) {
+                        dst_pose.resize(skeleton.joint_count(), JointTransform::IDENTITY);
                         clip.sample_into(skeleton, time, *looping, dst_pose);
                     } else {
                         dst_pose.clear();
@@ -1955,6 +1956,7 @@ fn blend_clips_with_sample_times_into(
     accum_r.resize(joint_count, glam::Vec4::ZERO);
     ref_r.clear();
     ref_r.resize(joint_count, None);
+    scratch.resize(joint_count, JointTransform::IDENTITY);
     let mut total_weight = 0.0_f32;
 
     for sample in weights {
