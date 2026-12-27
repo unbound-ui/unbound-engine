@@ -18,6 +18,7 @@ pub mod mod_manifest;
 pub mod mod_manifest_lockfile;
 pub mod mod_overlay_diff;
 pub mod mod_resolver;
+pub mod mod_sandbox_quota;
 pub mod mod_stack;
 pub mod narrative_media_bundle;
 pub mod patch_bundle;
@@ -164,6 +165,14 @@ pub use mod_resolver::{
     ModLoadPlanEntry, ModResolveDiagnostic, ModResolveDiagnosticCode, ModResolveInput,
     ModResolveOptions, ModResolveReport, ModResolveSeverity, resolve_mod_manifests,
     resolve_mod_plan,
+};
+pub use mod_sandbox_quota::{
+    MAX_MOD_SANDBOX_QUOTA_BYTES, MOD_SANDBOX_AUDIT_REPORT_DIGEST_DOMAIN,
+    MOD_SANDBOX_BASIS_POINTS_SCALE, MOD_SANDBOX_POLICY_DIGEST_DOMAIN,
+    MOD_SANDBOX_QUOTA_SCHEMA_VERSION, ModAuditAssetEntry, ModAuditPackageInput,
+    ModDeltaEntryAction, ModPackageKind, ModSandboxAuditReport, ModSandboxAuditSeverity,
+    ModSandboxAuditVerdict, ModSandboxQuotaError, ModSandboxQuotaPolicy, ModSandboxQuotaPreset,
+    ModSandboxUtilization, ModSandboxViolation, ModSandboxViolationKind, audit_mod_sandbox_quota,
 };
 pub use mod_stack::{
     ActiveModRecord, MOD_STACK_FINGERPRINT_DIGEST_DOMAIN, MOD_STACK_FINGERPRINT_SCHEMA_VERSION,

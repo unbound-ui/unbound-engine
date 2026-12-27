@@ -13,6 +13,7 @@ mod e5_mod_manifest_and_stack;
 mod e5_mod_manifest_lockfile;
 mod e5_mod_overlay_diff;
 mod e5_mod_resolver;
+mod e5_mod_sandbox_quota;
 mod e5_narrative_media_bundle;
 mod patch_bundle_and_closure;
 mod r4_env_assets;
