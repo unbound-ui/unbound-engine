@@ -774,8 +774,8 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-diff (<old_csv_or_dir> <new_csv_or_dir> | --old <old_csv_or_dir> --new <new_csv_or_dir>) [--fail-on-changes] [--json]",
         "  unbound-engine-hub i18n-pseudo (<base_csv_or_dir> | --base <base_csv_or_dir>) --out <out.csv> [--expansion-percent <u16>] [--prefix <str>] [--suffix <str>] [--pad <str>] [--json]",
         "  unbound-engine-hub i18n-delta-diff (--base <base.loc.ron> --target <target.loc.ron> | <base.loc.ron> <target.loc.ron>) [--out <patch.loc.patch.ron|json>] [--patch-format ron|json] [--format json|text] [--json]",
-        "  unbound-engine-hub i18n-delta-apply (--target <target.loc.ron> --patch <patch.loc.patch.ron|json> | <target.loc.ron> <patch.loc.patch.ron|json>) [--out <out.loc.ron>] [--journal <rollback.loc.rollback.ron>] [--patch-format auto|ron|json] [--dry-run] [--keep-journal] [--fault none|before-write|after-write|post-verify] [--format json|text] [--json]",
-        "  unbound-engine-hub i18n-delta-recover (--target <target.loc.ron> | <target.loc.ron>) [--journal <rollback.loc.rollback.ron>] [--keep-journal] [--format json|text] [--json]",
+        "  unbound-engine-hub i18n-delta-apply (--target <target.loc.ron> --patch <patch.loc.patch.ron|json> | <target.loc.ron> <patch.loc.patch.ron|json>) [--out <out.loc.ron>] [--journal <rollback.loc.rollback.ron>] [--patch-format auto|ron|json] [--dry-run] [--fault none|before-write|after-write|post-verify] [--format json|text] [--json]",
+        "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
     ]
     .join("\n")
 }
@@ -2586,8 +2586,15 @@ mod tests {
     use super::{
         EXIT_ANIM_CHECK_FAILED, EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED, EXIT_CAS_CORRUPTED,
         EXIT_CAS_GC_FAILED, EXIT_CRASH_INSPECT_FAILED, EXIT_CRASH_INSPECT_MISMATCH,
-        EXIT_CTL_FAILED, EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED, EXIT_INVALID_ARGS, EXIT_IO,
-        EXIT_MOD_INVALID, EXIT_MOD_TAMPERED, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK,
+        EXIT_CTL_FAILED, EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED, EXIT_I18N_AUDIT_FAILED,
+        EXIT_I18N_DELTA_BASE_DRIFT, EXIT_I18N_DELTA_CONFLICT, EXIT_I18N_DELTA_FAILED,
+        EXIT_I18N_DELTA_RECOVERY_FAILED, EXIT_I18N_DELTA_ROLLED_BACK, EXIT_I18N_FAILED,
+        EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_I18N_CONFLICT, EXIT_MOD_I18N_FAILED,
+        EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH, EXIT_MOD_INVALID,
+        EXIT_MOD_MIGRATION_BREAKING, EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING,
+        EXIT_MOD_OVERLAY_CONFLICT, EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP,
+        EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED, EXIT_MOD_RESOLVE_WARNING,
+        EXIT_MOD_TAMPERED, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK,
         EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED,
         EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED,
         EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,

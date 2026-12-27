@@ -26,21 +26,19 @@ fn sample_base_loc_ron() -> &'static str {
         "(\n",
         "    schema_version: 1,\n",
         "    locale: \"en-US\",\n",
-        "    fallback_locale: Some(\"en\"),\n",
         "    metadata: (\n",
+        "        domain: Some(\"game.ui\"),\n",
+        "        author: Some(\"alice\"),\n",
+        "        fallback_locale: Some(\"en\"),\n",
         "        revision: 1,\n",
-        "        translator: Some(\"alice\"),\n",
-        "        source_commit: Some(\"aaaa1111\"),\n",
-        "        notes: Some(\"initial release\"),\n",
+        "        tags: [\n",
+        "            \"combat\",\n",
+        "            \"hud\",\n",
+        "        ],\n",
         "    ),\n",
         "    entries: {\n",
         "        \"hud.health\": (\n",
         "            text: \"HP: {current}/{max}\",\n",
-        "            context: Some(\"combat hud\"),\n",
-        "            tags: [\n",
-        "                \"combat\",\n",
-        "                \"hud\",\n",
-        "            ],\n",
         "            plurals: {\n",
         "                \"one\": \"{count} heart\",\n",
         "                \"other\": \"{count} hearts\",\n",
@@ -48,22 +46,19 @@ fn sample_base_loc_ron() -> &'static str {
         "            variants: {\n",
         "                \"gamepad\": \"HP {current}/{max}\",\n",
         "            },\n",
-        "        ),\n",
-        "        \"menu.play\": (\n",
-        "            text: \"Play\",\n",
-        "            context: Some(\"main menu\"),\n",
-        "            tags: [\n",
-        "                \"ui\",\n",
-        "            ],\n",
-        "            plurals: {},\n",
-        "            variants: {},\n",
+        "            context: Some(\"combat hud\"),\n",
         "        ),\n",
         "        \"menu.obsolete\": (\n",
         "            text: \"Old Entry\",\n",
-        "            context: None,\n",
-        "            tags: [],\n",
         "            plurals: {},\n",
         "            variants: {},\n",
+        "            context: None,\n",
+        "        ),\n",
+        "        \"menu.play\": (\n",
+        "            text: \"Play\",\n",
+        "            plurals: {},\n",
+        "            variants: {},\n",
+        "            context: Some(\"main menu\"),\n",
         "        ),\n",
         "    },\n",
         ")\n",
@@ -75,22 +70,20 @@ fn sample_target_loc_ron() -> &'static str {
         "(\n",
         "    schema_version: 1,\n",
         "    locale: \"en-US\",\n",
-        "    fallback_locale: Some(\"en\"),\n",
         "    metadata: (\n",
+        "        domain: Some(\"game.ui\"),\n",
+        "        author: Some(\"bob\"),\n",
+        "        fallback_locale: Some(\"en\"),\n",
         "        revision: 2,\n",
-        "        translator: Some(\"bob\"),\n",
-        "        source_commit: Some(\"bbbb2222\"),\n",
-        "        notes: None,\n",
+        "        tags: [\n",
+        "            \"combat\",\n",
+        "            \"hud\",\n",
+        "            \"v2\",\n",
+        "        ],\n",
         "    ),\n",
         "    entries: {\n",
         "        \"hud.health\": (\n",
         "            text: \"Health: {current}/{max}\",\n",
-        "            context: Some(\"combat hud v2\"),\n",
-        "            tags: [\n",
-        "                \"combat\",\n",
-        "                \"hud\",\n",
-        "                \"v2\",\n",
-        "            ],\n",
         "            plurals: {\n",
         "                \"one\": \"{count} HP\",\n",
         "                \"other\": \"{count} HP\",\n",
@@ -99,24 +92,19 @@ fn sample_target_loc_ron() -> &'static str {
         "                \"gamepad\": \"HP {current}/{max}\",\n",
         "                \"short\": \"{current}/{max}\",\n",
         "            },\n",
+        "            context: Some(\"combat hud v2\"),\n",
         "        ),\n",
         "        \"menu.play\": (\n",
         "            text: \"Play\",\n",
-        "            context: Some(\"main menu\"),\n",
-        "            tags: [\n",
-        "                \"ui\",\n",
-        "            ],\n",
         "            plurals: {},\n",
         "            variants: {},\n",
+        "            context: Some(\"main menu\"),\n",
         "        ),\n",
         "        \"menu.settings\": (\n",
         "            text: \"Settings\",\n",
-        "            context: Some(\"main menu\"),\n",
-        "            tags: [\n",
-        "                \"ui\",\n",
-        "            ],\n",
         "            plurals: {},\n",
         "            variants: {},\n",
+        "            context: Some(\"main menu\"),\n",
         "        ),\n",
         "    },\n",
         ")\n",
@@ -157,36 +145,41 @@ fn diff_and_apply_ron_and_json_roundtrip_end_to_end() {
     assert_eq!(
         diff_ron_map
             .get("command")
-            .and_then(|v| v.as_str())
-            .expect("command"),
+            .expect("command")
+            .as_str()
+            .expect("str"),
         "i18n-delta-diff"
     );
     assert_eq!(
         diff_ron_map
             .get("status")
-            .and_then(|v| v.as_str())
-            .expect("status"),
+            .expect("status")
+            .as_str()
+            .expect("str"),
         "ok"
     );
     assert_eq!(
         diff_ron_map
             .get("added_count")
-            .and_then(|v| v.as_u64())
-            .expect("added_count"),
+            .expect("added_count")
+            .as_u64()
+            .expect("u64"),
         1
     );
     assert_eq!(
         diff_ron_map
             .get("modified_count")
-            .and_then(|v| v.as_u64())
-            .expect("modified_count"),
+            .expect("modified_count")
+            .as_u64()
+            .expect("u64"),
         1
     );
     assert_eq!(
         diff_ron_map
             .get("removed_count")
-            .and_then(|v| v.as_u64())
-            .expect("removed_count"),
+            .expect("removed_count")
+            .as_u64()
+            .expect("u64"),
         1
     );
 
@@ -239,12 +232,14 @@ fn diff_and_apply_ron_and_json_roundtrip_end_to_end() {
     ])
     .expect("dry-run apply should succeed");
     let dry_json = parse_json(&dry_run_out);
-    assert_eq!(
+    assert!(
         dry_json
             .as_object()
-            .and_then(|m| m.get("dry_run"))
-            .and_then(|v| v.as_bool()),
-        Some(true)
+            .expect("json object")
+            .get("dry_run")
+            .expect("dry_run")
+            .as_bool()
+            .expect("bool")
     );
     assert_eq!(
         fs::read_to_string(&live_ron).expect("read live_ron after dry-run"),
@@ -267,7 +262,8 @@ fn diff_and_apply_ron_and_json_roundtrip_end_to_end() {
     assert_eq!(
         apply_ron_cmd.status.code(),
         Some(i32::from(EXIT_OK)),
-        "expected exit 0, stderr={}",
+        "expected exit 0, stdout={}, stderr={}",
+        String::from_utf8_lossy(&apply_ron_cmd.stdout),
         String::from_utf8_lossy(&apply_ron_cmd.stderr)
     );
     let apply_ron_stdout = String::from_utf8(apply_ron_cmd.stdout).expect("utf-8 stdout");
@@ -275,17 +271,37 @@ fn diff_and_apply_ron_and_json_roundtrip_end_to_end() {
     assert_eq!(
         apply_ron_json
             .as_object()
-            .and_then(|m| m.get("status"))
-            .and_then(|v| v.as_str()),
-        Some("ok")
+            .expect("json object")
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("str"),
+        "ok"
     );
     assert_eq!(
         fs::read_to_string(&live_ron).expect("read applied live_ron"),
         sample_target_loc_ron()
     );
+
+    // Committed journal exists and recover on it returns already_committed
+    let journal_path = rollback_journal_path_for(&live_ron);
     assert!(
-        !rollback_journal_path_for(&live_ron).exists(),
-        "rollback journal must be cleaned up after committed apply"
+        journal_path.is_file(),
+        "committed rollback journal should exist"
+    );
+    let journal_s = journal_path.to_string_lossy().into_owned();
+    let rec_committed = run_hub_args(["i18n-delta-recover", "--journal", &journal_s, "--json"])
+        .expect("recover on committed journal should succeed");
+    let rec_committed_json = parse_json(&rec_committed);
+    assert_eq!(
+        rec_committed_json
+            .as_object()
+            .expect("json object")
+            .get("outcome")
+            .expect("outcome")
+            .as_str()
+            .expect("str"),
+        "already_committed"
     );
 
     // 5. Apply JSON patch to separate --out path and compare byte-for-byte
@@ -327,7 +343,6 @@ fn base_drift_interception_returns_distinct_exit_code_and_preserves_target() {
     run_hub_args(["i18n-delta-diff", &base_s, &target_s, "--out", &patch_s])
         .expect("diff should succeed");
 
-    // Mutate one entry in drifted copy so its BLAKE3 digest differs from patch.base_digest_hex
     let drifted_content = sample_base_loc_ron().replace("\"Play\"", "\"Start Game\"");
     write_file(&drifted_path, &drifted_content);
 
@@ -344,19 +359,24 @@ fn base_drift_interception_returns_distinct_exit_code_and_preserves_target() {
     let HubError::I18nDeltaBaseDrift { code, report } = err else {
         panic!("expected I18nDeltaBaseDrift, got {err:?}");
     };
-    assert_eq!(code, "I18N_DELTA_BASE_DRIFT");
+    assert_eq!(code, "LOC_DELTA_BASE_DIGEST_MISMATCH");
     let parsed = parse_json(&report);
     let map = parsed.as_object().expect("json object");
     assert_eq!(
-        map.get("exit_code").and_then(|v| v.as_u64()),
-        Some(u64::from(EXIT_I18N_DELTA_BASE_DRIFT))
+        map.get("exit_code")
+            .expect("exit_code")
+            .as_u64()
+            .expect("u64"),
+        u64::from(EXIT_I18N_DELTA_BASE_DRIFT)
     );
     assert_eq!(
-        map.get("error_code").and_then(|v| v.as_str()),
-        Some("I18N_DELTA_BASE_DRIFT")
+        map.get("error_code")
+            .expect("error_code")
+            .as_str()
+            .expect("str"),
+        "LOC_DELTA_BASE_DIGEST_MISMATCH"
     );
 
-    // Binary CLI must also emit structured JSON on stdout and exit with EXIT_I18N_DELTA_BASE_DRIFT
     let bin = env!("CARGO_BIN_EXE_unbound-engine-hub");
     let output = Command::new(bin)
         .args([
@@ -378,12 +398,14 @@ fn base_drift_interception_returns_distinct_exit_code_and_preserves_target() {
     assert_eq!(
         cli_json
             .as_object()
-            .and_then(|m| m.get("status"))
-            .and_then(|v| v.as_str()),
-        Some("failed")
+            .expect("json object")
+            .get("status")
+            .expect("status")
+            .as_str()
+            .expect("str"),
+        "base_drift"
     );
 
-    // Target file must remain completely untouched
     assert_eq!(
         fs::read_to_string(&drifted_path).expect("read drifted file"),
         drifted_content
@@ -413,7 +435,6 @@ fn conflict_interception_returns_distinct_exit_code() {
     run_hub_args(["i18n-delta-diff", &base_s, &target_s, "--out", &patch_s])
         .expect("diff should succeed");
 
-    // Locale mismatch between en-US patch and zh-CN target must trigger EXIT_I18N_DELTA_CONFLICT
     let err = run_hub_args([
         "i18n-delta-apply",
         "--target",
@@ -458,23 +479,28 @@ fn fault_injection_rolls_back_atomically_and_recover_is_idempotent() {
             &patch_s,
             "--fault",
             "after-write",
-            "--keep-journal",
             "--json",
         ])
         .output()
         .expect("spawn unbound-engine-hub binary");
     assert_eq!(
         fault_output.status.code(),
-        Some(i32::from(EXIT_I18N_DELTA_ROLLED_BACK))
+        Some(i32::from(EXIT_I18N_DELTA_ROLLED_BACK)),
+        "stdout={}, stderr={}",
+        String::from_utf8_lossy(&fault_output.stdout),
+        String::from_utf8_lossy(&fault_output.stderr)
     );
     let fault_stdout = String::from_utf8(fault_output.stdout).expect("utf-8 stdout");
     let fault_json = parse_json(fault_stdout.trim());
     assert_eq!(
         fault_json
             .as_object()
-            .and_then(|m| m.get("error_code"))
-            .and_then(|v| v.as_str()),
-        Some("I18N_DELTA_ROLLED_BACK")
+            .expect("json object")
+            .get("error_code")
+            .expect("error_code")
+            .as_str()
+            .expect("str"),
+        "LOC_DELTA_ROLLED_BACK"
     );
     assert_eq!(
         fs::read_to_string(&live_path).expect("read live_path after rollback"),
@@ -484,8 +510,9 @@ fn fault_injection_rolls_back_atomically_and_recover_is_idempotent() {
 
     // 2. Simulate an interrupted crash (journal stuck in Prepared, target corrupted on disk)
     let journal_path = rollback_journal_path_for(&live_path);
-    assert!(journal_path.is_file(), "kept journal should exist");
-    let journal_text = fs::read_to_string(&journal_path).expect("read kept journal");
+    assert!(journal_path.is_file(), "rollback journal should exist");
+    let journal_s = journal_path.to_string_lossy().into_owned();
+    let journal_text = fs::read_to_string(&journal_path).expect("read journal");
     let prepared_journal = journal_text.replace("state: RolledBack,", "state: Prepared,");
     assert_ne!(
         journal_text, prepared_journal,
@@ -494,36 +521,38 @@ fn fault_injection_rolls_back_atomically_and_recover_is_idempotent() {
     write_file(&journal_path, &prepared_journal);
     write_file(&live_path, "CORRUPTED_PARTIAL_WRITE");
 
-    // 3. First recover restores target byte-for-byte and removes journal
-    let rec1 = run_hub_args(["i18n-delta-recover", "--target", &live_s, "--json"])
+    // 3. First recover restores target byte-for-byte
+    let rec1 = run_hub_args(["i18n-delta-recover", "--journal", &journal_s, "--json"])
         .expect("first recover should restore target");
     let rec1_json = parse_json(&rec1);
     assert_eq!(
         rec1_json
             .as_object()
-            .and_then(|m| m.get("outcome"))
-            .and_then(|v| v.as_str()),
-        Some("restored_from_journal")
+            .expect("json object")
+            .get("outcome")
+            .expect("outcome")
+            .as_str()
+            .expect("str"),
+        "restored"
     );
     assert_eq!(
         fs::read_to_string(&live_path).expect("read recovered live_path"),
         sample_base_loc_ron()
     );
-    assert!(
-        !journal_path.exists(),
-        "journal should be removed after recovery"
-    );
 
-    // 4. Second recover is idempotent (no_journal_present) and keeps target untouched
-    let rec2 = run_hub_args(["i18n-delta-recover", &live_s, "--json"])
+    // 4. Second recover is idempotent and produces identical verified digest & target bytes
+    let rec2 = run_hub_args(["i18n-delta-recover", &journal_s, "--json"])
         .expect("second recover should be idempotent");
     let rec2_json = parse_json(&rec2);
     assert_eq!(
         rec2_json
             .as_object()
-            .and_then(|m| m.get("outcome"))
-            .and_then(|v| v.as_str()),
-        Some("no_journal_present")
+            .expect("json object")
+            .get("outcome")
+            .expect("outcome")
+            .as_str()
+            .expect("str"),
+        "restored"
     );
     assert_eq!(
         fs::read_to_string(&live_path).expect("read live_path after second recover"),
@@ -535,7 +564,7 @@ fn fault_injection_rolls_back_atomically_and_recover_is_idempotent() {
         &journal_path,
         "(\n    schema_version: 1,\n    corrupted: true\n)\n",
     );
-    let bad_rec = run_hub_args(["i18n-delta-recover", "--target", &live_s, "--json"])
+    let bad_rec = run_hub_args(["i18n-delta-recover", "--journal", &journal_s, "--json"])
         .expect_err("corrupted journal must fail recovery");
     assert_eq!(bad_rec.exit_code(), EXIT_I18N_DELTA_RECOVERY_FAILED);
     assert!(matches!(bad_rec, HubError::I18nDeltaRecoveryFailed { .. }));
@@ -563,32 +592,28 @@ fn cross_input_ordering_and_crlf_produce_byte_identical_patches_and_outputs() {
         "(\r\n",
         "    schema_version: 1,\r\n",
         "    locale: \"en-US\",\r\n",
-        "    fallback_locale: Some(\"en\"),\r\n",
         "    metadata: (\r\n",
-        "        notes: Some(\"initial release\"),\r\n",
-        "        source_commit: Some(\"aaaa1111\"),\r\n",
-        "        translator: Some(\"alice\"),\r\n",
+        "        tags: [\"hud\", \"combat\"],\r\n",
         "        revision: 1,\r\n",
+        "        fallback_locale: Some(\"en\"),\r\n",
+        "        author: Some(\"alice\"),\r\n",
+        "        domain: Some(\"game.ui\"),\r\n",
         "    ),\r\n",
         "    entries: {\r\n",
-        "        \"menu.obsolete\": (\r\n",
-        "            text: \"Old Entry\",\r\n",
-        "            context: None,\r\n",
-        "            tags: [],\r\n",
-        "            plurals: {},\r\n",
-        "            variants: {},\r\n",
-        "        ),\r\n",
         "        \"menu.play\": (\r\n",
         "            text: \"Play\",\r\n",
-        "            context: Some(\"main menu\"),\r\n",
-        "            tags: [\"ui\"],\r\n",
         "            plurals: {},\r\n",
         "            variants: {},\r\n",
+        "            context: Some(\"main menu\"),\r\n",
+        "        ),\r\n",
+        "        \"menu.obsolete\": (\r\n",
+        "            text: \"Old Entry\",\r\n",
+        "            plurals: {},\r\n",
+        "            variants: {},\r\n",
+        "            context: None,\r\n",
         "        ),\r\n",
         "        \"hud.health\": (\r\n",
         "            text: \"HP: {current}/{max}\",\r\n",
-        "            context: Some(\"combat hud\"),\r\n",
-        "            tags: [\"hud\", \"combat\"],\r\n",
         "            plurals: {\r\n",
         "                \"other\": \"{count} hearts\",\r\n",
         "                \"one\": \"{count} heart\",\r\n",
@@ -596,6 +621,7 @@ fn cross_input_ordering_and_crlf_produce_byte_identical_patches_and_outputs() {
         "            variants: {\r\n",
         "                \"gamepad\": \"HP {current}/{max}\",\r\n",
         "            },\r\n",
+        "            context: Some(\"combat hud\"),\r\n",
         "        ),\r\n",
         "    },\r\n",
         ")\r\n",
@@ -604,25 +630,22 @@ fn cross_input_ordering_and_crlf_produce_byte_identical_patches_and_outputs() {
         "(\r\n",
         "    schema_version: 1,\r\n",
         "    locale: \"en-US\",\r\n",
-        "    fallback_locale: Some(\"en\"),\r\n",
         "    metadata: (\r\n",
+        "        domain: Some(\"game.ui\"),\r\n",
+        "        author: Some(\"bob\"),\r\n",
+        "        fallback_locale: Some(\"en\"),\r\n",
         "        revision: 2,\r\n",
-        "        translator: Some(\"bob\"),\r\n",
-        "        source_commit: Some(\"bbbb2222\"),\r\n",
-        "        notes: None,\r\n",
+        "        tags: [\"v2\", \"hud\", \"combat\"],\r\n",
         "    ),\r\n",
         "    entries: {\r\n",
         "        \"menu.settings\": (\r\n",
         "            text: \"Settings\",\r\n",
-        "            context: Some(\"main menu\"),\r\n",
-        "            tags: [\"ui\"],\r\n",
         "            plurals: {},\r\n",
         "            variants: {},\r\n",
+        "            context: Some(\"main menu\"),\r\n",
         "        ),\r\n",
         "        \"hud.health\": (\r\n",
         "            text: \"Health: {current}/{max}\",\r\n",
-        "            context: Some(\"combat hud v2\"),\r\n",
-        "            tags: [\"v2\", \"hud\", \"combat\"],\r\n",
         "            plurals: {\r\n",
         "                \"other\": \"{count} HP\",\r\n",
         "                \"one\": \"{count} HP\",\r\n",
@@ -631,13 +654,13 @@ fn cross_input_ordering_and_crlf_produce_byte_identical_patches_and_outputs() {
         "                \"short\": \"{current}/{max}\",\r\n",
         "                \"gamepad\": \"HP {current}/{max}\",\r\n",
         "            },\r\n",
+        "            context: Some(\"combat hud v2\"),\r\n",
         "        ),\r\n",
         "        \"menu.play\": (\r\n",
         "            text: \"Play\",\r\n",
-        "            context: Some(\"main menu\"),\r\n",
-        "            tags: [\"ui\"],\r\n",
         "            plurals: {},\r\n",
         "            variants: {},\r\n",
+        "            context: Some(\"main menu\"),\r\n",
         "        ),\r\n",
         "    },\r\n",
         ")\r\n",
@@ -676,15 +699,19 @@ fn cross_input_ordering_and_crlf_produce_byte_identical_patches_and_outputs() {
 
     let digest_a = parse_json(&report_ron_a)
         .as_object()
-        .and_then(|m| m.get("patch_digest_hex"))
-        .and_then(|v| v.as_str())
+        .expect("json object")
+        .get("patch_digest_hex")
         .expect("patch_digest_hex A")
+        .as_str()
+        .expect("str")
         .to_owned();
     let digest_b = parse_json(&report_ron_b)
         .as_object()
-        .and_then(|m| m.get("patch_digest_hex"))
-        .and_then(|v| v.as_str())
+        .expect("json object")
+        .get("patch_digest_hex")
         .expect("patch_digest_hex B")
+        .as_str()
+        .expect("str")
         .to_owned();
     assert_eq!(digest_a, digest_b);
 

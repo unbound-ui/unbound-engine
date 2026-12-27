@@ -4286,7 +4286,7 @@ fn json_expect_obj<'a>(
     context: &str,
     allowed: &[&str],
 ) -> Result<&'a BTreeMap<String, ParsedJson>, DeltaError> {
-    let Some(map) = value.as_object() else {
+    let Ok(map) = value.as_object() else {
         return Err(json_err(context, "expected JSON object"));
     };
     for key in map.keys() {
@@ -4302,7 +4302,7 @@ fn json_required_str(
     field: &str,
     context: &str,
 ) -> Result<String, DeltaError> {
-    match map.get(field).and_then(ParsedJson::as_str) {
+    match map.get(field).and_then(|v| v.as_str().ok()) {
         Some(s) => Ok(s.to_owned()),
         None => Err(json_err(
             context,
@@ -4336,7 +4336,7 @@ fn json_optional_u64(
         Some(val) => val
             .as_u64()
             .map(Some)
-            .ok_or_else(|| json_err(context, format!("field {field:?} must be u64 or null"))),
+            .map_err(|_| json_err(context, format!("field {field:?} must be u64 or null"))),
     }
 }
 
@@ -4348,12 +4348,12 @@ fn json_string_set(
     let Some(val) = map.get(field) else {
         return Ok(BTreeSet::new());
     };
-    let Some(arr) = val.as_array() else {
+    let Ok(arr) = val.as_array() else {
         return Err(json_err(context, format!("field {field:?} must be array")));
     };
     let mut set = BTreeSet::new();
     for item in arr {
-        let Some(s) = item.as_str() else {
+        let Ok(s) = item.as_str() else {
             return Err(json_err(
                 context,
                 format!("non-string element in {field:?}"),
@@ -4372,12 +4372,12 @@ fn json_string_map(
     let Some(val) = map.get(field) else {
         return Ok(BTreeMap::new());
     };
-    let Some(obj) = val.as_object() else {
+    let Ok(obj) = val.as_object() else {
         return Err(json_err(context, format!("field {field:?} must be object")));
     };
     let mut out = BTreeMap::new();
     for (k, v) in obj {
-        let Some(s) = v.as_str() else {
+        let Ok(s) = v.as_str() else {
             return Err(json_err(
                 context,
                 format!("non-string value in {field}.{k}"),
@@ -4427,7 +4427,7 @@ fn parse_loc_delta_patch_json_str(input: &str, context: &str) -> Result<LocDelta
 
     let schema_version = root
         .get("schema_version")
-        .and_then(ParsedJson::as_u64)
+        .and_then(|v| v.as_u64().ok())
         .and_then(|n| u32::try_from(n).ok())
         .ok_or_else(|| json_err(context, "missing or invalid schema_version"))?;
     let locale = json_required_str(root, "locale", context)?;
@@ -4459,7 +4459,7 @@ fn parse_loc_delta_patch_json_str(input: &str, context: &str) -> Result<LocDelta
         LocMetadataDelta::default()
     };
 
-    let Some(ops_arr) = root.get("operations").and_then(ParsedJson::as_array) else {
+    let Some(ops_arr) = root.get("operations").and_then(|v| v.as_array().ok()) else {
         return Err(json_err(context, "missing or non-array operations field"));
     };
     let mut operations = Vec::with_capacity(ops_arr.len());
