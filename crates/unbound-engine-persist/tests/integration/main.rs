@@ -10,6 +10,7 @@ mod i18n_font_fallback_store;
 mod i18n_glossary_term_store;
 mod i18n_locale_pref_store;
 mod i18n_ron_bundle;
+mod i18n_variant_delta_patch_store;
 mod i18n_variant_store;
 mod mod_capability_policy_patch_store;
 mod mod_dependency_lock_patch_store;

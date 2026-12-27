@@ -12,6 +12,7 @@ pub mod i18n_font_fallback_store;
 pub mod i18n_glossary_term_store;
 pub mod i18n_locale_pref_store;
 pub mod i18n_ron_bundle;
+pub mod i18n_variant_delta_patch_store;
 pub mod i18n_variant_store;
 pub mod id;
 pub mod index;
@@ -195,6 +196,35 @@ pub use i18n_ron_bundle::{
     merge_loc_overlay, parse_loc_ron_bytes, parse_loc_ron_str,
     to_canonical_ron as to_canonical_loc_ron, to_canonical_ron_into as to_canonical_loc_ron_into,
     validate_bcp47_locale,
+};
+pub use i18n_variant_delta_patch_store::{
+    I18N_VARIANT_DELTA_PATCH_ACTIVE_FILE_NAME, I18N_VARIANT_DELTA_PATCH_BACKUP_SUFFIX,
+    I18N_VARIANT_DELTA_PATCH_DEFAULT_MAX_HISTORY, I18N_VARIANT_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    I18N_VARIANT_DELTA_PATCH_DIFF_DIGEST_DOMAIN, I18N_VARIANT_DELTA_PATCH_FILE_EXTENSION,
+    I18N_VARIANT_DELTA_PATCH_HISTORY_DIR_NAME, I18N_VARIANT_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    I18N_VARIANT_DELTA_PATCH_MAX_DELTAS, I18N_VARIANT_DELTA_PATCH_MAX_FALLBACK_CHAIN_LEN,
+    I18N_VARIANT_DELTA_PATCH_MAX_HISTORY_LIMIT, I18N_VARIANT_DELTA_PATCH_MAX_PATCH_ID_LEN,
+    I18N_VARIANT_DELTA_PATCH_MAX_PAYLOAD_BYTES, I18N_VARIANT_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    I18N_VARIANT_DELTA_PATCH_MIN_PATCH_ID_LEN, I18N_VARIANT_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    I18N_VARIANT_DELTA_PATCH_QUARANTINE_DIR_NAME, I18N_VARIANT_DELTA_PATCH_QUARANTINE_SUFFIX,
+    I18N_VARIANT_DELTA_PATCH_SCHEMA_VERSION, I18N_VARIANT_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_VARIANT_DELTA_PATCH_STORE_DIR_NAME, I18N_VARIANT_DELTA_PATCH_TEMP_SUFFIX,
+    I18nFallbackChainDelta, I18nRegisteredAssetDelta, I18nVariantConstraintDelta,
+    I18nVariantDeltaAuditFinding, I18nVariantDeltaAuditStatus, I18nVariantDeltaConstraint,
+    I18nVariantDeltaKey, I18nVariantDeltaOpKind, I18nVariantDeltaPatchBuildParams,
+    I18nVariantDeltaPatchDiff, I18nVariantDeltaPatchDiffChangeKind, I18nVariantDeltaPatchDiffEntry,
+    I18nVariantDeltaPatchFaultInjection, I18nVariantDeltaPatchQuarantineRecord,
+    I18nVariantDeltaPatchRecoveryReport, I18nVariantDeltaPatchRecoverySource,
+    I18nVariantDeltaPatchRollbackReport, I18nVariantDeltaPatchSafeLoadOutcome,
+    I18nVariantDeltaPatchSaveReport, I18nVariantDeltaPatchSnapshot, I18nVariantDeltaPatchStats,
+    I18nVariantDeltaPatchStore, I18nVariantDeltaPatchStoreConfig, I18nVariantDeltaPatchStoreError,
+    I18nVariantDeltaPatchSummary, I18nVariantDeltaPlatformTarget, I18nVariantDeltaPreflightAudit,
+    I18nVariantDeltaQualityTier, I18nVariantEntryDelta, apply_i18n_variant_delta_patch_to_snapshot,
+    diff_i18n_variant_delta_patch_snapshots, parse_i18n_variant_delta_patch_json_bytes,
+    parse_i18n_variant_delta_patch_json_str, parse_i18n_variant_delta_patch_ron_bytes,
+    parse_i18n_variant_delta_patch_ron_str, to_canonical_i18n_variant_delta_patch_json,
+    to_canonical_i18n_variant_delta_patch_json_into, to_canonical_i18n_variant_delta_patch_ron,
+    to_canonical_i18n_variant_delta_patch_ron_into, validate_i18n_variant_delta_patch_id,
 };
 pub use i18n_variant_store::{
     I18N_VARIANT_ACTIVE_FILE_NAME, I18N_VARIANT_BACKUP_SUFFIX, I18N_VARIANT_CATALOG_DIGEST_DOMAIN,
