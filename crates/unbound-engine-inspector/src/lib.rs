@@ -19,6 +19,7 @@ pub mod mod_dependency_lock_panel;
 pub mod mod_hot_reload_panel;
 pub mod mod_load_order_delta_patch_panel;
 pub mod mod_lockfile_panel;
+pub mod mod_quarantine_delta_patch_panel;
 pub mod mod_sandbox_attestation_panel;
 pub mod mod_sandbox_quota_delta_patch_panel;
 pub mod mod_sandbox_quota_panel;
@@ -348,6 +349,35 @@ pub use mod_lockfile_panel::{
     ModLockfileModEntry, ModLockfilePanel, ModLockfilePanelInput, ModLockfilePanelSnapshot,
     ModLockfileSeverity, ModLockfileSortOrder, ModLockfileSummary, classify_drift_kind_severity,
     classify_lockfile_violation_severity,
+};
+pub use mod_quarantine_delta_patch_panel::{
+    MOD_QUARANTINE_DELTA_PATCH_DIFF_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_PATCH_PANEL_BPS_SCALE,
+    MOD_QUARANTINE_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_PATCH_PANEL_SCHEMA_VERSION,
+    MOD_QUARANTINE_DELTA_PATCH_REPORT_DIGEST_DOMAIN, ModBlocklistDeltaEntryRow,
+    ModBlocklistEnforcementView, ModBlocklistEntryDeltaInput, ModBlocklistEntryDiffRow,
+    ModBlocklistEntryInput, ModBlocklistScopeView, ModQuarantineAuditFindingInput,
+    ModQuarantineAuditFindingRow, ModQuarantineDeltaApprovalStatusView,
+    ModQuarantineDeltaAuditStatusView, ModQuarantineDeltaEntryRow,
+    ModQuarantineDeltaEntrySortOrder, ModQuarantineDeltaOpKindView, ModQuarantineDeltaPatchAlert,
+    ModQuarantineDeltaPatchAlertKind, ModQuarantineDeltaPatchDiffKindView,
+    ModQuarantineDeltaPatchFilter, ModQuarantineDeltaPatchHealthStatus,
+    ModQuarantineDeltaPatchPanel, ModQuarantineDeltaPatchPanelInput,
+    ModQuarantineDeltaPatchPanelSnapshot, ModQuarantineDeltaPatchQuarantineInput,
+    ModQuarantineDeltaPatchQuarantineRow, ModQuarantineDeltaPatchRecoveryInput,
+    ModQuarantineDeltaPatchRecoverySourceView, ModQuarantineDeltaPatchSeverity,
+    ModQuarantineDeltaPatchSnapshotInput, ModQuarantineDeltaPatchSnapshotRow,
+    ModQuarantineDeltaPatchSortOrder, ModQuarantineDeltaPatchSummary,
+    ModQuarantineDeltaPatchVersionDiff, ModQuarantineDeltaRiskTransitionKind,
+    ModQuarantineDeltaRollbackReadiness, ModQuarantineDeltaSimulationOutcome,
+    ModQuarantineDeltaValidationReport, ModQuarantineEntryDeltaInput, ModQuarantineEntryDiffRow,
+    ModQuarantineEntryInput, ModQuarantinePreflightAuditInput,
+    ModQuarantineProtectedRuleDeltaInput, ModQuarantineProtectedRuleDeltaRow,
+    ModQuarantineProtectedRuleOpKindView, ModQuarantineReasonKindView,
+    ModQuarantineRiskTransitionRow, ModQuarantineSeverityView, ModQuarantineStatusView,
+    classify_mod_quarantine_delta_alert_severity, classify_mod_quarantine_delta_approval_severity,
+    classify_mod_quarantine_delta_audit_severity, classify_mod_quarantine_delta_recovery_severity,
+    classify_mod_quarantine_delta_rollback_severity, diff_mod_quarantine_delta_patch_snapshots,
 };
 pub use mod_sandbox_attestation_panel::{
     MOD_SANDBOX_ATTESTATION_DIFF_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_PANEL_DIGEST_DOMAIN,
