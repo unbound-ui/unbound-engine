@@ -7,6 +7,7 @@ pub mod diff;
 pub mod envelope;
 pub mod error;
 pub mod hot_reload;
+pub mod i18n_delta_patch;
 pub mod i18n_ron_bundle;
 pub mod id;
 pub mod index;
@@ -73,6 +74,24 @@ pub use hot_reload::{
     DEFAULT_HOT_RELOAD_MAX_FILE_BYTES, HotReloadOutcome, HotReloadPolicy, RonHotReloadError,
     RonHotReloader, SceneHotReloadOutcome, SceneHotReloader, ValidatedRonFile,
     atomic_write_ron_file, validate_ron_file_atomic,
+};
+pub use i18n_delta_patch::{
+    LOC_DELTA_PATCH_DIGEST_DOMAIN, LOC_DELTA_PATCH_FILE_EXTENSION, LOC_DELTA_PATCH_SCHEMA_VERSION,
+    LOC_ROLLBACK_JOURNAL_DIGEST_DOMAIN, LOC_ROLLBACK_JOURNAL_EXTENSION,
+    LOC_ROLLBACK_JOURNAL_SCHEMA_VERSION, LocAtomicPatchReport, LocDeltaOp, LocDeltaPatch,
+    LocDeltaPatchError, LocEntryModification, LocMetadataDelta, LocOptionalFieldDelta,
+    LocPatchFaultInjection, LocRollbackJournal, LocRollbackJournalState,
+    LocRollbackRecoveryOutcome, LocRollbackRecoveryReport, apply_loc_delta_patch,
+    apply_loc_delta_patch_atomic, apply_loc_delta_patch_atomic_with_fault, compute_loc_delta_patch,
+    compute_loc_delta_patch_digest, compute_loc_delta_patch_digest_hex,
+    parse_loc_delta_patch_json_bytes, parse_loc_delta_patch_json_str,
+    parse_loc_delta_patch_ron_bytes, parse_loc_delta_patch_ron_str,
+    parse_loc_rollback_journal_ron_str, recover_loc_bundle_from_journal, rollback_journal_path_for,
+    to_canonical_loc_delta_patch_json, to_canonical_loc_delta_patch_json_into,
+    to_canonical_loc_delta_patch_ron, to_canonical_loc_delta_patch_ron_into,
+    to_canonical_loc_rollback_journal_json, to_canonical_loc_rollback_journal_json_into,
+    to_canonical_loc_rollback_journal_ron, to_canonical_loc_rollback_journal_ron_into,
+    validate_loc_delta_patch_against_base,
 };
 pub use i18n_ron_bundle::{
     LOC_RON_DIGEST_DOMAIN, LOC_RON_FILE_EXTENSION, LOC_RON_SCHEMA_VERSION, LocBundleDiffReport,

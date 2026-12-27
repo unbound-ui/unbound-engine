@@ -8,6 +8,7 @@ pub mod i18n_export;
 pub mod i18n_import;
 pub mod i18n_plural_bidi;
 pub mod i18n_qa;
+pub mod i18n_reflow_audit;
 pub mod input;
 pub mod localization;
 pub mod minimap;
@@ -97,6 +98,16 @@ pub use i18n_qa::{
     export_i18n_qa_report_json_with_config, export_i18n_qa_report_json_with_config_into,
     format_i18n_qa_report_json, format_i18n_qa_report_json_into, pseudolocalize_entry,
     pseudolocalize_text, pseudolocalize_text_into,
+};
+pub use i18n_reflow_audit::{
+    DEFAULT_NARROW_CHAR_UNITS, DEFAULT_PSEUDO_LOCALE_TAG, DEFAULT_REFLOW_CONTAINER_WIDTH,
+    DEFAULT_REFLOW_WARN_UTILIZATION_PERMILLE, DEFAULT_RTL_CHAR_UNITS, DEFAULT_WIDE_CHAR_UNITS,
+    I18N_REFLOW_AUDIT_DIGEST_DOMAIN, I18N_REFLOW_AUDIT_SCHEMA_VERSION, ReflowAuditConfig,
+    ReflowAuditIssue, ReflowAuditIssueKind, ReflowAuditReport, ReflowAuditSeverity,
+    ReflowAuditTextEntry, ReflowSlotEvaluation, RtlAnchorObservation, TextReflowMetrics,
+    UiSlotKind, UiTextSlotBudget, audit_ui_i18n_reflow, export_reflow_audit_json,
+    export_reflow_audit_json_into, format_reflow_audit_json, format_reflow_audit_json_into,
+    measure_text_reflow, mirror_floating_placement,
 };
 pub use input::InputMapper;
 pub use localization::{

@@ -3,6 +3,7 @@ mod atomic_saves_and_slots;
 mod cloud_sync_t3;
 mod diff_and_batch_audit;
 mod e3_scene_scope;
+mod i18n_delta_patch;
 mod i18n_ron_bundle;
 mod mod_migration_audit;
 mod mod_save_policy;
