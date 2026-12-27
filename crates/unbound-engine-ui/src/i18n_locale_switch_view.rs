@@ -2417,14 +2417,39 @@ pub fn format_locale_switch_diff_json_into(diff: &LocaleSwitchDraftDiff, out: &m
     out.push_str("]\n}\n");
 }
 
-/// 将任意 BCP-47 语言标签规范化为统一格式（如 `zh_hans_cn` -> `zh-Hans-CN`）。
+/// 将任意 BCP-47 语言标签规范化为标准大小写格式（如 `zh_hans_cn` -> `zh-Hans-CN`）。
 #[must_use]
 pub fn normalize_locale_tag_canonical(tag: &str) -> String {
     let trimmed = tag.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    normalize_bcp47_tag(trimmed)
+    let normalized = normalize_bcp47_tag(trimmed);
+    let mut out = String::with_capacity(normalized.len());
+    for (idx, subtag) in normalized.split('-').enumerate() {
+        if subtag.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('-');
+        }
+        if idx == 0 {
+            out.push_str(&subtag.to_ascii_lowercase());
+        } else if subtag.len() == 4 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+            let mut chars = subtag.chars();
+            if let Some(first) = chars.next() {
+                out.push(first.to_ascii_uppercase());
+                for ch in chars {
+                    out.push(ch.to_ascii_lowercase());
+                }
+            }
+        } else if subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+            out.push_str(&subtag.to_ascii_uppercase());
+        } else {
+            out.push_str(&subtag.to_ascii_lowercase());
+        }
+    }
+    out
 }
 
 /// 从规范化 BCP-47 标签中提取大写区域子标签（如 `zh-Hans-CN` -> `"CN"`，`es-419` -> `"419"`）。
