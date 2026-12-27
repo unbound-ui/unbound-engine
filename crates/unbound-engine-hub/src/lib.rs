@@ -25,6 +25,7 @@ mod mod_i18n_cli;
 mod mod_i18n_overlay_delta_patch_store_cli;
 mod mod_load_order_delta_patch_store_cli;
 mod mod_lockfile_cli;
+mod mod_manifest_lockfile_delta_patch_store_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
 mod mod_profile_delta_patch_store_cli;
@@ -560,6 +561,76 @@ pub use crate::mod_lockfile_cli::{
     ModLockfileVerifyCliOptions, ModLockfileVerifyCliReport, ModProfileDocumentSnapshot,
     ModProfileDriftKind, ModProfileEntrySnapshot, diff_mod_lockfile_profile_cli,
     mod_lockfile_usage_text, parse_mod_profile_document_str, verify_mod_lockfile_cli,
+};
+pub use crate::mod_manifest_lockfile_delta_patch_store_cli::{
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_ACTIVE_FILE_NAME,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_FILE_EXTENSION,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_HISTORY_DIR_NAME,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_ACTOR_LEN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_APPROVAL_TOKEN_LEN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_ASSETS_PER_MOD,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_DELTAS,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_DEPS_PER_MOD,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_ENTRIES,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_ID_LEN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_SOURCE_URI_LEN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_TEXT_LEN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MAX_WORKSPACE_ID_LEN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MIN_APPROVAL_TOKEN_LEN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_MIN_ID_LEN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_QUARANTINE_SUFFIX,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_SCHEMA_VERSION,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_DIR_NAME,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_TEMP_SUFFIX, ModManifestLockfileDeltaAssetChecksum,
+    ModManifestLockfileDeltaAuditFinding, ModManifestLockfileDeltaAuditSeverity,
+    ModManifestLockfileDeltaCompatConstraint, ModManifestLockfileDeltaDependencyRef,
+    ModManifestLockfileDeltaEngineVersionChange, ModManifestLockfileDeltaEntryChange,
+    ModManifestLockfileDeltaEntryRecord, ModManifestLockfileDeltaLockLevel,
+    ModManifestLockfileDeltaOpKind, ModManifestLockfileDeltaPatchBuildParams,
+    ModManifestLockfileDeltaPatchDiff, ModManifestLockfileDeltaPatchDiffEntry,
+    ModManifestLockfileDeltaPatchDiffKind, ModManifestLockfileDeltaPatchSnapshot,
+    ModManifestLockfileDeltaPatchStats, ModManifestLockfileDeltaPatchStoreAuditItem,
+    ModManifestLockfileDeltaPatchStoreAuditOptions, ModManifestLockfileDeltaPatchStoreAuditReport,
+    ModManifestLockfileDeltaPatchStoreDiffOptions, ModManifestLockfileDeltaPatchStoreDiffReport,
+    ModManifestLockfileDeltaPatchStoreFileCheck, ModManifestLockfileDeltaPatchStoreHistoryItem,
+    ModManifestLockfileDeltaPatchStoreInspectOptions,
+    ModManifestLockfileDeltaPatchStoreInspectReport,
+    ModManifestLockfileDeltaPatchStoreIntegrityStatus,
+    ModManifestLockfileDeltaPatchStoreOutputFormat, ModManifestLockfileDeltaPatchStorePruneOptions,
+    ModManifestLockfileDeltaPatchStorePruneReport, ModManifestLockfileDeltaPatchStoreVerifyOptions,
+    ModManifestLockfileDeltaPatchStoreVerifyReport, ModManifestLockfileDeltaPatchSummary,
+    ModManifestLockfileDeltaPreflightAudit, ModManifestLockfileDeltaPreflightVerdict,
+    ModManifestLockfileDeltaProtectedModChange, ModManifestLockfileDeltaProtectedModOpKind,
+    ModManifestLockfileDeltaSignatureStatus, ModManifestLockfileDeltaSourceKind,
+    ModManifestLockfileDeltaSourceRecord, audit_mod_manifest_lockfile_delta_patch_store_cli,
+    compute_mod_manifest_lockfile_delta_patch_diff,
+    compute_mod_manifest_lockfile_domain_digest_hex, compute_mod_manifest_lockfile_patch_stats,
+    compute_mod_manifest_lockfile_preflight_audit,
+    diff_mod_manifest_lockfile_delta_patch_store_cli,
+    inspect_mod_manifest_lockfile_delta_patch_store_cli,
+    mod_manifest_lockfile_delta_patch_history_file_name,
+    mod_manifest_lockfile_delta_patch_store_usage_text,
+    parse_mod_manifest_lockfile_delta_patch_history_sequence,
+    parse_mod_manifest_lockfile_snapshot_from_json, parse_mod_manifest_lockfile_snapshot_from_ron,
+    prune_mod_manifest_lockfile_delta_patch_store_cli,
+    run_mod_manifest_lockfile_delta_patch_store_subcommand,
+    save_mod_manifest_lockfile_delta_patch_snapshot,
+    serialize_mod_manifest_lockfile_snapshot_to_canonical_json,
+    serialize_mod_manifest_lockfile_snapshot_to_canonical_ron,
+    verify_mod_manifest_lockfile_delta_patch_store_cli,
 };
 pub use crate::mod_migration_cli::{
     DIAG_MOD_MIGRATION_EXTRA, DIAG_MOD_MIGRATION_LOAD_ORDER_CHANGED,
@@ -1347,6 +1418,12 @@ pub const EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 141;
 pub const EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 142;
 /// 叙事任务增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
 pub const EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 143;
+/// Mod 清单锁文件增量补丁存储离线校验失败退出码（文件损坏、双层 BLAKE3 摘要篡改、哈希链断链、受保护/固定锁条目契约非法或严格模式残留）。
+pub const EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 144;
+/// Mod 清单锁文件增量补丁存储合规审计或差异策略门禁违规退出码。
+pub const EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 145;
+/// Mod 清单锁文件增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
+pub const EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 146;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1943,6 +2020,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModManifestLockfileDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    ModManifestLockfileDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    ModManifestLockfileDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2195,6 +2284,15 @@ impl HubError {
             Self::NarrativeQuestDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ModManifestLockfileDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::ModManifestLockfileDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::ModManifestLockfileDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2343,7 +2441,10 @@ impl fmt::Display for HubError {
             | Self::ModQuarantineDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::NarrativeQuestDeltaPatchStoreVerifyFailed { report, .. }
             | Self::NarrativeQuestDeltaPatchStoreAuditViolation { report, .. }
-            | Self::NarrativeQuestDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::NarrativeQuestDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::ModManifestLockfileDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::ModManifestLockfileDeltaPatchStoreAuditViolation { report, .. }
+            | Self::ModManifestLockfileDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2493,6 +2594,11 @@ where
                 rest,
             )
         }
+        "mod-manifest-lockfile-delta-patch-store" => {
+            crate::mod_manifest_lockfile_delta_patch_store_cli::run_mod_manifest_lockfile_delta_patch_store_subcommand(
+                rest,
+            )
+        }
         "i18n-glossary-term-store" => {
             crate::i18n_glossary_term_store_cli::run_i18n_glossary_term_store_subcommand(rest)
         }
@@ -2606,6 +2712,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub narrative-dialogue-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-change] [--fail-on-locked-graph-change] [--fail-on-protected-node-change] [--fail-on-mainline-policy-change] [--fail-on-header-change] [--fail-on-rejected] [--max-deltas <n>] [--max-findings <n>] [--allow-requires-approval] [--allow-rejected] [--allow-locked-graph-change] [--allow-protected-node-change] [--allow-mainline-policy-change] [--allow-header-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-quarantine-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-change] [--fail-on-policy-epoch-regression] [--fail-on-policy-epoch-change] [--fail-on-locked-quarantine-change] [--fail-on-permanent-blocklist-relaxation] [--fail-on-protected-rule-change] [--fail-on-blocked] [--max-deltas <n>] [--max-findings <n>] [--allow-warning] [--allow-blocked] [--allow-policy-epoch-regression] [--allow-policy-epoch-change] [--allow-locked-quarantine-change] [--allow-permanent-blocklist-relaxation] [--allow-protected-rule-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-quest-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-change] [--fail-on-locked-quest-change] [--fail-on-protected-stage-change] [--fail-on-mainline-policy-change] [--fail-on-default-locale-change] [--fail-on-blocked] [--max-deltas <n>] [--max-findings <n>] [--allow-requires-approval] [--allow-blocked] [--allow-locked-quest-change] [--allow-protected-stage-change] [--allow-mainline-policy-change] [--allow-default-locale-change] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub mod-manifest-lockfile-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--require-active] [--require-contiguous-sequence] [--require-chain] [--from <seq|path|active>] [--to <seq|path|active>] [--fail-on-change] [--fail-on-engine-version-change] [--fail-on-protected-entry-downgrade] [--fail-on-protected-entry-removal] [--fail-on-protected-mod-set-removal] [--fail-on-unsigned-or-revoked] [--fail-on-blocked] [--max-deltas <n>] [--max-findings <n>] [--allow-warning] [--allow-blocked] [--allow-engine-version-change] [--allow-protected-entry-downgrade] [--allow-protected-entry-removal] [--allow-protected-mod-set-removal] [--allow-unsigned-or-revoked] [--require-approval-notes] [--keep-history <n>] [--keep-quarantine <n>] [--remove-temp] [--remove-backup] [--apply | --dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-capability-policy-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-dangerous-grant] [--max-risk low|elevated|high|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-load-order-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-conflict-override] [--max-risk clean|advisory|conflict-resolved|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -4452,7 +4559,10 @@ mod tests {
         EXIT_MOD_INVALID, EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_CORRUPTED,
         EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_FAILED,
         EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_NOT_FOUND, EXIT_MOD_LOCKFILE_FAILED,
-        EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION, EXIT_MOD_MIGRATION_BREAKING,
+        EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION,
+        EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_MIGRATION_BREAKING,
         EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING, EXIT_MOD_OVERLAY_CONFLICT,
         EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP,
         EXIT_MOD_PROFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
@@ -4835,6 +4945,9 @@ mod tests {
             EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_MOD_MANIFEST_LOCKFILE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
