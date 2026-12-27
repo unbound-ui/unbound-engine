@@ -145,6 +145,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModCapabilityPolicyStoreCorrupted { report, .. }
         | HubError::ModCapabilityPolicyStoreNotFound { report, .. }
         | HubError::ModCapabilityPolicyStoreFailed { report, .. }
+        | HubError::NarrativeMediaDeltaPatchStoreCorrupted { report, .. }
+        | HubError::NarrativeMediaDeltaPatchStoreNotFound { report, .. }
+        | HubError::NarrativeMediaDeltaPatchStoreFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
