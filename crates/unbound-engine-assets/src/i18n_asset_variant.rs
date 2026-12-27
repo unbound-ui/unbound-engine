@@ -1190,6 +1190,7 @@ impl<'a> I18nAssetVariantResolver<'a> {
         let requested_lang = primary_language_subtag(&requested_primary);
         let locales_map = self.catalog.variants.get(&normalized_path);
 
+        let mut matched: Option<(usize, String, &AssetVariantSlot)> = None;
         if let Some(locales) = locales_map {
             for (depth, candidate) in normalized_chain.iter().enumerate() {
                 let allowed = match policy {
@@ -1203,30 +1204,34 @@ impl<'a> I18nAssetVariantResolver<'a> {
                     continue;
                 }
                 if let Some(slot) = locales.get(candidate) {
-                    let used_fallback = depth > 0;
-                    let hit_default_locale =
-                        used_fallback && candidate == &self.catalog.default_locale;
-                    let mut resolution = AssetVariantResolution {
-                        logical_path: normalized_path,
-                        kind: slot.active.kind,
-                        requested_chain: normalized_chain,
-                        matched_locale: candidate.clone(),
-                        variant_path: slot.active.variant_path.clone(),
-                        used_fallback,
-                        fallback_depth: depth,
-                        hit_default_locale,
-                        origin: slot.active.origin.clone(),
-                        override_count: slot.override_count(),
-                        blake3_hex: slot.active.blake3_hex.clone(),
-                        byte_size: slot.active.byte_size,
-                        resolution_digest_blake3: [0_u8; 32],
-                    };
-                    let mut scratch = Vec::with_capacity(256);
-                    resolution.resolution_digest_blake3 =
-                        resolution.compute_digest_blake3_into(&mut scratch);
-                    return Ok(resolution);
+                    matched = Some((depth, candidate.clone(), slot));
+                    break;
                 }
             }
+        }
+
+        if let Some((depth, matched_locale, slot)) = matched {
+            let used_fallback = depth > 0;
+            let hit_default_locale = used_fallback && matched_locale == self.catalog.default_locale;
+            let mut resolution = AssetVariantResolution {
+                logical_path: normalized_path,
+                kind: slot.active.kind,
+                requested_chain: normalized_chain,
+                matched_locale,
+                variant_path: slot.active.variant_path.clone(),
+                used_fallback,
+                fallback_depth: depth,
+                hit_default_locale,
+                origin: slot.active.origin.clone(),
+                override_count: slot.override_count(),
+                blake3_hex: slot.active.blake3_hex.clone(),
+                byte_size: slot.active.byte_size,
+                resolution_digest_blake3: [0_u8; 32],
+            };
+            let mut scratch = Vec::with_capacity(256);
+            resolution.resolution_digest_blake3 =
+                resolution.compute_digest_blake3_into(&mut scratch);
+            return Ok(resolution);
         }
 
         Err(I18nAssetVariantError::VariantNotFound {
