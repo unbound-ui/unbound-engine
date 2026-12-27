@@ -135,7 +135,7 @@ fn build_workspace_fixture() -> (ModLoadPlan, ModOverlaySnapshot) {
         .mount_memory("patch:hotfix", MOUNT_PRIORITY_PATCH, patch_mount)
         .expect("mount patch");
 
-    let overlay = audit_virtual_mount_stack(&stack);
+    let overlay = audit_virtual_mount_stack(&stack).expect("audit virtual mount stack");
     (load_plan, overlay)
 }
 
