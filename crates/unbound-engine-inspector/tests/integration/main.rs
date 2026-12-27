@@ -6,6 +6,7 @@ mod i18n_qa_panel;
 mod live_ctl;
 mod mod_conflict_panel;
 mod mod_hot_reload_panel;
+mod mod_lockfile_panel;
 mod mod_save_quarantine_panel;
 mod mod_stack_panel;
 mod perf_flamegraph_ctl;

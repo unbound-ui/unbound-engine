@@ -8,6 +8,7 @@ pub mod i18n_qa_panel;
 pub mod live_ctl;
 pub mod mod_conflict_panel;
 pub mod mod_hot_reload_panel;
+pub mod mod_lockfile_panel;
 pub mod mod_save_quarantine_panel;
 pub mod mod_stack_panel;
 pub mod pie;
@@ -138,6 +139,13 @@ pub use mod_hot_reload_panel::{
     ModHotReloadSortOrder, ModHotReloadTransactionInput, ModHotReloadTransactionOutcome,
     classify_hot_reload_strategy_severity, classify_invalidation_reason_severity,
     classify_transaction_outcome_severity, diff_mod_hot_reload_panels,
+};
+pub use mod_lockfile_panel::{
+    MOD_LOCKFILE_PANEL_DIGEST_DOMAIN, MOD_LOCKFILE_PANEL_SCHEMA_VERSION, ModLockfileDriftItem,
+    ModLockfileDriftKind, ModLockfileFilter, ModLockfileIntegrityState, ModLockfileLaunchVerdict,
+    ModLockfileModEntry, ModLockfilePanel, ModLockfilePanelInput, ModLockfilePanelSnapshot,
+    ModLockfileSeverity, ModLockfileSortOrder, ModLockfileSummary, classify_drift_kind_severity,
+    classify_lockfile_violation_severity,
 };
 pub use mod_save_quarantine_panel::{
     MOD_SAVE_QUARANTINE_PANEL_DIGEST_DOMAIN, MOD_SAVE_QUARANTINE_PANEL_SCHEMA_VERSION,
