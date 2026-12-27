@@ -7,6 +7,7 @@ mod doctor;
 mod i18n_cli;
 mod i18n_delta_patch_cli;
 mod i18n_font_audit_cli;
+mod i18n_font_fallback_store_cli;
 mod i18n_variant_audit_cli;
 mod i18n_variant_store_cli;
 pub mod json;
@@ -119,6 +120,39 @@ pub use crate::i18n_font_audit_cli::{
     I18nFontResolveCliOptions, I18nFontResolveCliReport, MAX_I18N_FONT_AUDIT_FILE_BYTES,
     MAX_I18N_FONT_AUDIT_INPUT_FILES, audit_i18n_font_cli, i18n_font_audit_usage_text,
     parse_font_registry_str, resolve_i18n_font_cli,
+};
+pub use crate::i18n_font_fallback_store_cli::{
+    I18N_FONT_FALLBACK_ACTIVE_FILE_NAME, I18N_FONT_FALLBACK_BACKUP_SUFFIX,
+    I18N_FONT_FALLBACK_CLI_JSON_SCHEMA_VERSION, I18N_FONT_FALLBACK_CLI_REPORT_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_COVERAGE_BPS_SCALE, I18N_FONT_FALLBACK_DEFAULT_MAX_HISTORY,
+    I18N_FONT_FALLBACK_DEFAULT_MAX_QUARANTINE, I18N_FONT_FALLBACK_DIFF_DIGEST_DOMAIN,
+    I18N_FONT_FALLBACK_FILE_EXTENSION, I18N_FONT_FALLBACK_HISTORY_DIR_NAME,
+    I18N_FONT_FALLBACK_MAX_CHAIN_LEN, I18N_FONT_FALLBACK_MAX_DIAGNOSTICS,
+    I18N_FONT_FALLBACK_MAX_HISTORY_LIMIT, I18N_FONT_FALLBACK_MAX_LOCALES,
+    I18N_FONT_FALLBACK_MAX_PAYLOAD_BYTES, I18N_FONT_FALLBACK_MAX_QUARANTINE_LIMIT,
+    I18N_FONT_FALLBACK_MAX_SIZE_ADJUST_BPS, I18N_FONT_FALLBACK_MAX_WEIGHT_CLASS,
+    I18N_FONT_FALLBACK_MIN_SIZE_ADJUST_BPS, I18N_FONT_FALLBACK_MIN_WEIGHT_CLASS,
+    I18N_FONT_FALLBACK_POLICY_DIGEST_DOMAIN, I18N_FONT_FALLBACK_QUARANTINE_DIR_NAME,
+    I18N_FONT_FALLBACK_QUARANTINE_SUFFIX, I18N_FONT_FALLBACK_SCHEMA_VERSION,
+    I18N_FONT_FALLBACK_SNAPSHOT_DIGEST_DOMAIN, I18N_FONT_FALLBACK_STORE_DIR_NAME,
+    I18N_FONT_FALLBACK_TEMP_SUFFIX, I18nFontFallbackCoverageStatus, I18nFontFallbackDiffKind,
+    I18nFontFallbackEntry, I18nFontFallbackPolicyDiff, I18nFontFallbackPolicySnapshot,
+    I18nFontFallbackRole, I18nFontFallbackScriptProfile, I18nFontFallbackSnapshotSummary,
+    I18nFontFallbackStoreAuditOptions, I18nFontFallbackStoreAuditReport,
+    I18nFontFallbackStoreAuditTransition, I18nFontFallbackStoreDiffOptions,
+    I18nFontFallbackStoreDiffReport, I18nFontFallbackStoreHistoryItem,
+    I18nFontFallbackStoreInspectOptions, I18nFontFallbackStoreInspectReport,
+    I18nFontFallbackStoreIntegrityStatus, I18nFontFallbackStoreOutputFormat,
+    I18nFontFallbackStorePruneOptions, I18nFontFallbackStorePruneReport,
+    I18nFontFallbackStoreVerifyOptions, I18nFontFallbackStoreVerifyReport,
+    I18nGlyphCoverageDiagnostic, I18nGlyphCoverageDiff, I18nLocaleFontPolicy,
+    I18nLocaleFontPolicyDiff, MAX_I18N_FONT_FALLBACK_RON_DEPTH, audit_i18n_font_fallback_store_cli,
+    compute_i18n_font_fallback_diff, compute_i18n_font_glyph_coverage_bps,
+    diff_i18n_font_fallback_store_cli, i18n_font_fallback_history_file_name,
+    i18n_font_fallback_store_usage_text, inspect_i18n_font_fallback_store_cli,
+    parse_i18n_font_fallback_history_sequence, parse_i18n_font_fallback_snapshot_str,
+    prune_i18n_font_fallback_store_cli, save_i18n_font_fallback_snapshot,
+    validate_i18n_font_fallback_virtual_path, verify_i18n_font_fallback_store_cli,
 };
 pub use crate::i18n_variant_audit_cli::{
     CustomFallbackChainAssetOutcome, CustomFallbackChainAuditReport,
@@ -529,6 +563,9 @@ pub const EXIT_MOD_SANDBOX_ATTESTATION_FAILED: u8 = 89;
 pub const EXIT_NARRATIVE_DIALOGUE_STATE_CORRUPTED: u8 = 90;
 pub const EXIT_NARRATIVE_DIALOGUE_STATE_NOT_FOUND: u8 = 91;
 pub const EXIT_NARRATIVE_DIALOGUE_STATE_FAILED: u8 = 92;
+pub const EXIT_I18N_FONT_FALLBACK_STORE_CORRUPTED: u8 = 93;
+pub const EXIT_I18N_FONT_FALLBACK_STORE_NOT_FOUND: u8 = 94;
+pub const EXIT_I18N_FONT_FALLBACK_STORE_FAILED: u8 = 95;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -921,6 +958,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    I18nFontFallbackStoreCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    I18nFontFallbackStoreNotFound {
+        code: &'static str,
+        report: String,
+    },
+    I18nFontFallbackStoreFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1038,6 +1087,9 @@ impl HubError {
             Self::NarrativeDialogueStateCorrupted { .. } => EXIT_NARRATIVE_DIALOGUE_STATE_CORRUPTED,
             Self::NarrativeDialogueStateNotFound { .. } => EXIT_NARRATIVE_DIALOGUE_STATE_NOT_FOUND,
             Self::NarrativeDialogueStateFailed { .. } => EXIT_NARRATIVE_DIALOGUE_STATE_FAILED,
+            Self::I18nFontFallbackStoreCorrupted { .. } => EXIT_I18N_FONT_FALLBACK_STORE_CORRUPTED,
+            Self::I18nFontFallbackStoreNotFound { .. } => EXIT_I18N_FONT_FALLBACK_STORE_NOT_FOUND,
+            Self::I18nFontFallbackStoreFailed { .. } => EXIT_I18N_FONT_FALLBACK_STORE_FAILED,
         }
     }
 }
@@ -1135,7 +1187,10 @@ impl fmt::Display for HubError {
             | Self::ModSandboxAttestationFailed { report, .. }
             | Self::NarrativeDialogueStateCorrupted { report, .. }
             | Self::NarrativeDialogueStateNotFound { report, .. }
-            | Self::NarrativeDialogueStateFailed { report, .. } => {
+            | Self::NarrativeDialogueStateFailed { report, .. }
+            | Self::I18nFontFallbackStoreCorrupted { report, .. }
+            | Self::I18nFontFallbackStoreNotFound { report, .. }
+            | Self::I18nFontFallbackStoreFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1242,6 +1297,9 @@ where
         "i18n-delta-apply" => crate::i18n_delta_patch_cli::run_i18n_delta_apply(rest),
         "i18n-delta-recover" => crate::i18n_delta_patch_cli::run_i18n_delta_recover(rest),
         "i18n-font-audit" => crate::i18n_font_audit_cli::run_i18n_font_audit_subcommand(rest),
+        "i18n-font-fallback-store" => {
+            crate::i18n_font_fallback_store_cli::run_i18n_font_fallback_store_subcommand(rest)
+        }
         "i18n-variant-audit" => {
             crate::i18n_variant_audit_cli::run_i18n_variant_audit_subcommand(rest)
         }
@@ -1317,6 +1375,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-delta-apply (--target <target.loc.ron> --patch <patch.loc.patch.ron|json> | <target.loc.ron> <patch.loc.patch.ron|json>) [--out <out.loc.ron>] [--journal <rollback.loc.rollback.ron>] [--patch-format auto|ron|json] [--dry-run] [--fault none|before-write|after-write|post-verify] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
+        "  unbound-engine-hub i18n-font-fallback-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-coverage-regression] [--min-coverage-bps <u32>] [--fail-on-missing-required] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
