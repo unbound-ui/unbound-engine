@@ -32,6 +32,7 @@ mod narrative_checkpoint_cli;
 mod narrative_dialogue_state_cli;
 mod narrative_media_audit_cli;
 mod narrative_media_bundle_cli;
+mod narrative_media_delta_patch_store_cli;
 mod package_cli;
 mod qa_farm_cli;
 mod replay_mod_fingerprint_cli;
