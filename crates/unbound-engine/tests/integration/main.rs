@@ -11,6 +11,7 @@ mod e5_mod_sandbox_attestation_runtime_bridge;
 mod e5_mod_sandbox_runtime_bridge;
 mod e5_narrative_runtime_bridge;
 mod i18n_font_fallback_runtime_bridge;
+mod i18n_glossary_term_runtime_bridge;
 mod i18n_runtime_bridge;
 mod i18n_variant_runtime_bridge;
 mod mod_dependency_lock_runtime_bridge;
