@@ -18,6 +18,7 @@ pub mod mod_manifest;
 pub mod mod_manifest_lockfile;
 pub mod mod_overlay_diff;
 pub mod mod_resolver;
+pub mod mod_sandbox_attestation;
 pub mod mod_sandbox_quota;
 pub mod mod_stack;
 pub mod narrative_media_bundle;
@@ -166,6 +167,19 @@ pub use mod_resolver::{
     ModLoadPlanEntry, ModResolveDiagnostic, ModResolveDiagnosticCode, ModResolveInput,
     ModResolveOptions, ModResolveReport, ModResolveSeverity, resolve_mod_manifests,
     resolve_mod_plan,
+};
+pub use mod_sandbox_attestation::{
+    MAX_MOD_SANDBOX_ATTESTATION_BYTES, MOD_SANDBOX_ATTESTATION_BUNDLE_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_PACKAGE_DIGEST_DOMAIN, MOD_SANDBOX_ATTESTATION_SCHEMA_VERSION,
+    MOD_SANDBOX_ATTESTATION_VERIFY_REPORT_DIGEST_DOMAIN, ModSandboxAttestationBundle,
+    ModSandboxAttestationDecision, ModSandboxAttestationDiagnostic,
+    ModSandboxAttestationDiagnosticKind, ModSandboxAttestationDiagnosticSeverity,
+    ModSandboxAttestationError, ModSandboxAttestationIssueOptions,
+    ModSandboxAttestationVerificationReport, ModSandboxAttestationVerifyOptions,
+    ModSandboxRevocationList, audit_input_from_mod_bundle, audit_input_from_mod_delta_plan,
+    compute_audit_package_digest_blake3, compute_audit_package_digest_blake3_into,
+    issue_mod_sandbox_attestation, issue_mod_sandbox_attestation_for_bundle,
+    issue_mod_sandbox_attestation_for_delta_plan, verify_mod_sandbox_attestation,
 };
 pub use mod_sandbox_quota::{
     MAX_MOD_SANDBOX_QUOTA_BYTES, MOD_SANDBOX_AUDIT_REPORT_DIGEST_DOMAIN,
