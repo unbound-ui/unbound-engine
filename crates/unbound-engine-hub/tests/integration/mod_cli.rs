@@ -157,14 +157,13 @@ fn mod_cli_json_is_deterministic_and_detects_undeclared_and_missing_files() {
     .expect("second mod-validate");
     assert_eq!(val_a, val_b);
 
-    let ver_a = run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"])
-        .expect("first mod-verify");
-    let ver_b = run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"])
-        .expect("second mod-verify");
+    let ver_a =
+        run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"]).expect("first mod-verify");
+    let ver_b =
+        run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"]).expect("second mod-verify");
     assert_eq!(ver_a, ver_b);
 
-    fs::write(mod_dir.join("patches/undeclared.ron"), b"(sneaky: true)")
-        .expect("write undeclared");
+    fs::write(mod_dir.join("patches/undeclared.ron"), b"(sneaky: true)").expect("write undeclared");
     let undeclared_err = run_hub_args(["mod-verify", mod_dir_str.as_str(), "--json"])
         .expect_err("undeclared file must fail");
     assert_eq!(undeclared_err.exit_code(), EXIT_MOD_TAMPERED);

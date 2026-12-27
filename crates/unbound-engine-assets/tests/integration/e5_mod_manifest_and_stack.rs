@@ -389,7 +389,10 @@ fn manifest_ron_pretty_uses_lf_newlines_and_rejects_path_traversal() {
         &[("data/balance.ron", b"(hp: 50)")],
     );
     let ron_text = valid.to_ron_pretty().expect("serialize mod.ron");
-    assert!(!ron_text.contains('\r'), "mod.ron must use LF newlines only");
+    assert!(
+        !ron_text.contains('\r'),
+        "mod.ron must use LF newlines only"
+    );
     let roundtrip = ModManifest::from_ron_str(&ron_text).expect("roundtrip mod.ron");
     assert_eq!(roundtrip, valid);
 
