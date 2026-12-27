@@ -15,6 +15,7 @@ pub mod i18n_variant_history_view;
 pub mod input;
 pub mod localization;
 pub mod minimap;
+pub mod mod_dependency_lock_view;
 pub mod mod_manager_view;
 pub mod mod_profile_editor_view;
 pub mod mod_quarantine_view;
@@ -182,6 +183,23 @@ pub use minimap::{
     MinimapConfig, MinimapMarkerInput, MinimapObserver, MinimapProjector, MinimapRotationMode,
     MinimapShape, MinimapViewport, ProjectedMinimapMarker, minimap_projection_hash,
     minimap_projection_hash_hex,
+};
+pub use mod_dependency_lock_view::{
+    MOD_DEPENDENCY_LOCK_DIFF_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_ITEM_DIGEST_DOMAIN,
+    MOD_DEPENDENCY_LOCK_STATE_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_TOKEN_DOMAIN,
+    MOD_DEPENDENCY_LOCK_VIEW_DIGEST_DOMAIN, MOD_DEPENDENCY_LOCK_VIEW_SCHEMA_VERSION,
+    ModDependencyLockAction, ModDependencyLockActionOutcome, ModDependencyLockChangeInput,
+    ModDependencyLockCodecError, ModDependencyLockDiffView, ModDependencyLockError,
+    ModDependencyLockFilter, ModDependencyLockIntent, ModDependencyLockItemView,
+    ModDependencyLockSortOrder, ModDependencyLockSummary, ModDependencyLockView,
+    ModDependencyLockViewModel, ModLockChangeKind, ModLockConflictKind, ModLockConflictSeverity,
+    ModLockConflictView, ModLockDispositionTarget, ModLockReviewPhase, ModLockReviewStateView,
+    ModLockReviewStatus, ModLockRiskLevel, ModLockVerdict,
+    compute_mod_dependency_lock_confirmation_token, format_mod_dependency_lock_summary,
+    format_mod_dependency_lock_summary_into, format_mod_dependency_lock_view_json,
+    format_mod_dependency_lock_view_json_into, format_mod_dependency_lock_view_ron,
+    format_mod_dependency_lock_view_ron_into, parse_mod_dependency_lock_view_json_strict,
+    parse_mod_dependency_lock_view_ron_strict, parse_semver_triple,
 };
 pub use mod_manager_view::{
     MOD_MANAGER_DIFF_DIGEST_DOMAIN, MOD_MANAGER_SNAPSHOT_DIGEST_DOMAIN,
