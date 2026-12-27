@@ -6,6 +6,7 @@ pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
 pub mod i18n_font_fallback_view;
+pub mod i18n_glossary_term_view;
 pub mod i18n_import;
 pub mod i18n_locale_switch_view;
 pub mod i18n_plural_bidi;
@@ -96,6 +97,24 @@ pub use i18n_font_fallback_view::{
     format_i18n_font_fallback_view_json, format_i18n_font_fallback_view_json_into,
     format_i18n_font_fallback_view_ron, format_i18n_font_fallback_view_ron_into,
     parse_i18n_font_fallback_view_json_strict, parse_i18n_font_fallback_view_ron_strict,
+};
+pub use i18n_glossary_term_view::{
+    GlossaryDispositionTarget, GlossaryReviewPhase, GlossaryReviewStateView, GlossaryReviewVerdict,
+    GlossaryTermEntryInput, GlossaryTermLockPolicy, GlossaryTermReviewStatus,
+    GlossaryViolationKind, GlossaryViolationSeverity, GlossaryViolationView,
+    I18N_GLOSSARY_TERM_DIFF_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_ITEM_DIGEST_DOMAIN,
+    I18N_GLOSSARY_TERM_STATE_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_TOKEN_DOMAIN,
+    I18N_GLOSSARY_TERM_VIEW_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_VIEW_SCHEMA_VERSION,
+    I18nGlossaryTableDiffView, I18nGlossaryTermAction, I18nGlossaryTermActionOutcome,
+    I18nGlossaryTermCodecError, I18nGlossaryTermDiffView, I18nGlossaryTermError,
+    I18nGlossaryTermFilter, I18nGlossaryTermIntent, I18nGlossaryTermItemView,
+    I18nGlossaryTermSortOrder, I18nGlossaryTermSummary, I18nGlossaryTermView,
+    I18nGlossaryTermViewModel, compute_glossary_approval_token, diff_i18n_glossary_term_views,
+    extract_glossary_placeholders, format_i18n_glossary_term_summary,
+    format_i18n_glossary_term_summary_into, format_i18n_glossary_term_view_json,
+    format_i18n_glossary_term_view_json_into, format_i18n_glossary_term_view_ron,
+    format_i18n_glossary_term_view_ron_into, parse_i18n_glossary_term_view_json_strict,
+    parse_i18n_glossary_term_view_ron_strict,
 };
 pub use i18n_import::{
     DEFAULT_MAX_CSV_FIELD_BYTES, I18N_IMPORT_REPORT_SCHEMA_VERSION, I18nCsvFormat,
