@@ -10,6 +10,7 @@ pub mod meta;
 pub mod mod_bundle;
 pub mod mod_config_patch;
 pub mod mod_manifest;
+pub mod mod_overlay_diff;
 pub mod mod_stack;
 pub mod patch_bundle;
 pub mod reload;
@@ -86,6 +87,14 @@ pub use mod_manifest::{
     RESERVED_MOD_PREFIXES, ScriptBackendKind, ScriptEntrySpec, ScriptStage, blake3_hex,
     build_mod_integrity_manifest, is_reserved_mod_path, is_valid_hex_digest, is_valid_mod_id,
     resolve_mod_load_order, sha256_bytes, sha256_hex, validate_mod_manifest, verify_mod_directory,
+};
+pub use mod_overlay_diff::{
+    AssetOverlayOwnership, AssetShadowConflict, AssetShadowKind, MOD_OVERLAY_AUDIT_DIGEST_DOMAIN,
+    MOD_OVERLAY_AUDIT_SCHEMA_VERSION, MOD_OVERLAY_DIFF_DIGEST_DOMAIN,
+    MOD_OVERLAY_DIFF_SCHEMA_VERSION, ModLayerDelta, ModLayerDeltaKind, ModOverlayDiffReport,
+    ModOverlaySnapshot, ModOverlayStats, OverlayAssetChange, OverlayAssetChangeKind,
+    OverlayLayerKind, OverlayLayerRef, audit_mod_overlay_stack, audit_mod_stack_snapshot,
+    audit_virtual_mount_stack, diff_mod_stacks, diff_virtual_mount_stacks,
 };
 pub use mod_stack::{
     ActiveModRecord, MOD_STACK_FINGERPRINT_DIGEST_DOMAIN, MOD_STACK_FINGERPRINT_SCHEMA_VERSION,
