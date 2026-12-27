@@ -65,6 +65,7 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::CtlRpcError { report, .. }
         | HubError::ModInvalid { report, .. }
         | HubError::ModTampered { report, .. }
+        | HubError::ModAuditConflict { report, .. }
         | HubError::QaFarmMatrixFailed { report, .. }
         | HubError::QaFarmBisectFailed { report, .. }
         | HubError::QaFarmConfigInvalid { report, .. }

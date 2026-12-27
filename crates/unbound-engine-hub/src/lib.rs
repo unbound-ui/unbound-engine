@@ -5,6 +5,7 @@ mod crash_inspect;
 mod ctl;
 mod doctor;
 pub mod json;
+mod mod_audit;
 mod mod_cli;
 mod nav_bake;
 mod package;
@@ -66,6 +67,12 @@ pub use crate::doctor::{
 };
 use crate::json::JsonValue;
 pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
+pub use crate::mod_audit::{
+    MAX_BASE_CONFIG_BYTES, MAX_MOD_CONFIG_PATCH_BYTES, MOD_AUDIT_JSON_SCHEMA_VERSION,
+    ModAuditActiveMod, ModAuditAppliedPatch, ModAuditCliReport, ModAuditConfigTargetReport,
+    ModAuditConflictRecord, ModAuditDiagnostic, ModAuditFingerprintSummary, ModAuditOptions,
+    ModAuditOriginRecord, audit_mod_stack_cli,
+};
 pub use crate::mod_cli::{
     MOD_VALIDATE_JSON_SCHEMA_VERSION, MOD_VERIFY_JSON_SCHEMA_VERSION, ModValidateCliReport,
     ModVerifyCliReport, validate_mod_dir_cli, verify_mod_dir_cli,
@@ -174,6 +181,7 @@ pub const EXIT_CAS_GC_FAILED: u8 = 28;
 pub const EXIT_RELOAD_PLAN_FAILED: u8 = 29;
 pub const EXIT_ANIM_CHECK_FAILED: u8 = 30;
 pub const EXIT_REPLAY_MOD_MISMATCH: u8 = 31;
+pub const EXIT_MOD_AUDIT_CONFLICT: u8 = 32;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -280,6 +288,10 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModAuditConflict {
+        code: &'static str,
+        report: String,
+    },
     QaFarmMatrixFailed {
         code: &'static str,
         report: String,
@@ -346,6 +358,7 @@ impl HubError {
             Self::CtlRpcError { .. } => EXIT_CTL_RPC_ERROR,
             Self::ModInvalid { .. } => EXIT_MOD_INVALID,
             Self::ModTampered { .. } => EXIT_MOD_TAMPERED,
+            Self::ModAuditConflict { .. } => EXIT_MOD_AUDIT_CONFLICT,
             Self::QaFarmMatrixFailed { .. } => EXIT_QA_FARM_MATRIX_FAILED,
             Self::QaFarmBisectFailed { .. } => EXIT_QA_FARM_BISECT_FAILED,
             Self::QaFarmConfigInvalid { .. } => EXIT_QA_FARM_CONFIG_INVALID,
@@ -386,6 +399,7 @@ impl fmt::Display for HubError {
             | Self::CtlRpcError { report, .. }
             | Self::ModInvalid { report, .. }
             | Self::ModTampered { report, .. }
+            | Self::ModAuditConflict { report, .. }
             | Self::QaFarmMatrixFailed { report, .. }
             | Self::QaFarmBisectFailed { report, .. }
             | Self::QaFarmConfigInvalid { report, .. }
@@ -473,6 +487,7 @@ where
         "ctl" => crate::ctl::run_ctl(rest),
         "mod-validate" => crate::mod_cli::run_mod_validate(rest),
         "mod-verify" => crate::mod_cli::run_mod_verify(rest),
+        "mod-audit" => crate::mod_audit::run_mod_audit(rest),
         "qa-farm" => crate::qa_farm::run_qa_farm_subcommand(rest),
         "cas" | "cook-cache" => crate::cas_cli::run_cas_subcommand(rest),
         "anim-check" => crate::anim_cli::run_anim_check(rest),
@@ -509,6 +524,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub ctl --addr <host:port> (--method <rpc> [--params <json>] | --stdin) [--timeout-ms <ms>] [--json]",
         "  unbound-engine-hub mod-validate <mod_dir> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
         "  unbound-engine-hub mod-verify <mod_dir> [--engine-version <semver>] [--json]",
+        "  unbound-engine-hub mod-audit [--base <base_dir>] [--mod <mod_dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--strict] [--export-fingerprint <out.json>] [--json]",
         "  unbound-engine-hub qa-farm <run|merge> [OPTIONS]",
         "  unbound-engine-hub cas <inspect|verify|gc|plan-reload> [OPTIONS]",
         "  unbound-engine-hub anim-check <file_or_dir> [--strict] [--json]",
