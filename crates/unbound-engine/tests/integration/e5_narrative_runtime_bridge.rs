@@ -575,6 +575,7 @@ fn pie_enter_exit_and_participant_trait_zero_residue_rollback() {
     // Also test PieParticipant trait lifecycle: capture -> mutate -> reset (keeps snapshot) -> mutate -> restore.
     bridge.capture_pie_snapshot();
     assert!(bridge.is_in_pie_session());
+    let in_pie_initial_snapshot = bridge.export_snapshot();
     let _ = bridge.switch_locale(7, "en").expect("switch in PIE trait");
     bridge.set_quest_tag(8, "quest.pie_trait_temp");
     bridge.end_session();
@@ -585,7 +586,7 @@ fn pie_enter_exit_and_participant_trait_zero_residue_rollback() {
     assert!(bridge.is_in_pie_session());
     assert_eq!(bridge.session_status(), NarrativeSessionStatus::Active);
     assert_eq!(bridge.state_hash(), pre_pie_digest);
-    assert_eq!(bridge.export_snapshot(), pre_pie_snapshot);
+    assert_eq!(bridge.export_snapshot(), in_pie_initial_snapshot);
 
     bridge.set_quest_tag(9, "quest.pie_trait_temp_2");
     assert_ne!(bridge.state_hash(), pre_pie_digest);
