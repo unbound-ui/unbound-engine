@@ -20,10 +20,10 @@ use unbound_engine::audio::{
 use unbound_engine::bridge::AnimEventPhaseFilter;
 use unbound_engine::core::{
     DesyncStatus, DeterministicRng, DirtyDomain, DirtySet, Entity, EventRegistry, EvictionPolicy,
-    FsmEvent, FsmState, GameplayTag, HashLayer, HitstopRequest, KeyframeSnapshot, LayeredWorldHash,
-    Mat4, ModifierId, ModifierOp, PieParticipant, PreviousTransform, Quat, Resources, StatId,
+    FsmEvent, FsmState, GameplayTag, HitstopRequest, KeyframeSnapshot, LayeredWorldHash, Mat4,
+    ModifierId, ModifierOp, PieParticipant, PreviousTransform, Quat, Resources, StatId,
     StatModifier, StateMachine, SystemContext, TimeContext, TimeMachineDriver, TimeMachineError,
-    TimeMachineParticipant, TimelineConfig, Transform, Vec2, Vec3, World,
+    TimeMachineParticipant, TimelineConfig, Transform, TransitionOutcome, Vec2, Vec3, World,
     capture_keyframe_from_participants, restore_keyframe_to_participants,
 };
 use unbound_engine::event_blueprint::{
@@ -577,10 +577,13 @@ fn execute_long_headless_soak(
             let _ = flow.rebuild_if_needed(tick);
         }
 
-        let _ = gameplay.time_scale_mut().tick(fixed_dt).expect("tick time scale");
+        let _ = gameplay
+            .time_scale_mut()
+            .tick(fixed_dt)
+            .expect("tick time scale");
         let fired = gameplay
             .timers_mut()
-            .tick_with(fixed_dt, |_| {})
+            .tick_with(fixed_dt, |_, _| {})
             .expect("tick timers");
         timer_triggers += fired as u64;
 
@@ -598,14 +601,9 @@ fn execute_long_headless_soak(
 
         if tick % 45 == 5 && gameplay.cooldowns_mut().try_use("dash").expect("try dash") {
             let mod_id = gameplay.stats_mut().allocate_modifier_id();
-            let boost = StatModifier::timed(
-                mod_id,
-                speed_stat.clone(),
-                ModifierOp::Additive,
-                1.5,
-                0.4,
-            )
-            .expect("valid timed modifier");
+            let boost =
+                StatModifier::timed(mod_id, speed_stat.clone(), ModifierOp::Additive, 1.5, 0.4)
+                    .expect("valid timed modifier");
             let _ = gameplay.stats_mut().add_modifier(boost).expect("add boost");
         }
         if tick % 90 == 12 {
@@ -622,7 +620,7 @@ fn execute_long_headless_soak(
             _ => None,
         };
         if let Some(ev) = fsm_event
-            && fsm.trigger(ev, &mut ()).is_ok()
+            && matches!(fsm.trigger(ev, &mut ()), TransitionOutcome::Transitioned(_))
         {
             fsm_transitions += 1;
         }
@@ -693,15 +691,26 @@ fn execute_long_headless_soak(
             .expect("flow grid")
             .sample_flow_vec2(Vec2::new(hero_pos.x, hero_pos.z));
 
-        let speed_scale = gameplay
-            .stats_mut()
-            .get_value(&speed_stat)
-            .unwrap_or(4.5) as f32;
+        let speed_scale = gameplay.stats_mut().get_value(&speed_stat).unwrap_or(4.5) as f32;
         let preferred_hero = Vec3::new(flow_dir.x, 0.0, flow_dir.y) * (speed_scale * 0.25);
         let agents = [
             AvoidanceAgent::new(1, hero_pos, Vec3::ZERO, preferred_hero, 0.4, 3.0),
-            AvoidanceAgent::new(2, ally_pos_a, Vec3::ZERO, Vec3::new(-0.4, 0.0, 0.2), 0.4, 2.0),
-            AvoidanceAgent::new(3, ally_pos_b, Vec3::ZERO, Vec3::new(0.3, 0.0, -0.2), 0.4, 2.0),
+            AvoidanceAgent::new(
+                2,
+                ally_pos_a,
+                Vec3::ZERO,
+                Vec3::new(-0.4, 0.0, 0.2),
+                0.4,
+                2.0,
+            ),
+            AvoidanceAgent::new(
+                3,
+                ally_pos_b,
+                Vec3::ZERO,
+                Vec3::new(0.3, 0.0, -0.2),
+                0.4,
+                2.0,
+            ),
         ];
         avoidance_solver.solve_into(&agents, &mut avoidance_scratch, &mut avoidance_out);
         let hero_avoid_vel = avoidance_out
@@ -856,9 +865,8 @@ fn long_headless_multi_subsystem_soak_600_ticks_bit_exact_determinism() {
 
     let run_b = execute_long_headless_soak(SEED, TOTAL_TICKS, None, None);
 
-    let mut replay_player = ReplayPlayer::from_replay(replay_file);
-    let run_replay =
-        execute_long_headless_soak(SEED, TOTAL_TICKS, Some(&mut replay_player), None);
+    let mut replay_player = ReplayPlayer::new(replay_file);
+    let run_replay = execute_long_headless_soak(SEED, TOTAL_TICKS, Some(&mut replay_player), None);
 
     assert_eq!(run_a.checkpoints.len(), 7);
     assert_eq!(run_a.checkpoints, run_b.checkpoints);
@@ -867,7 +875,10 @@ fn long_headless_multi_subsystem_soak_600_ticks_bit_exact_determinism() {
     for (cp_a, cp_b) in run_a.checkpoints.iter().zip(run_b.checkpoints.iter()) {
         assert_eq!(cp_a.tick, cp_b.tick);
         assert_eq!(cp_a.layered_hash.ecs_hash, cp_b.layered_hash.ecs_hash);
-        assert_eq!(cp_a.layered_hash.physics_hash, cp_b.layered_hash.physics_hash);
+        assert_eq!(
+            cp_a.layered_hash.physics_hash,
+            cp_b.layered_hash.physics_hash
+        );
         assert_eq!(cp_a.layered_hash.nav_hash, cp_b.layered_hash.nav_hash);
         assert_eq!(cp_a.layered_hash.input_hash, cp_b.layered_hash.input_hash);
         assert_eq!(
@@ -1055,13 +1066,9 @@ impl ChaosCrossSubsystemDriver {
         if recover {
             let _ = self.anim_runtime.fire_trigger("recover_trigger");
         }
-        let anim_out = self.anim_runtime.step_fixed(
-            &self.skeleton,
-            &self.clips,
-            dt,
-            Mat4::IDENTITY,
-            None,
-        );
+        let anim_out =
+            self.anim_runtime
+                .step_fixed(&self.skeleton, &self.clips, dt, Mat4::IDENTITY, None);
 
         self.trigger_scratch.clear();
         BlueprintTriggerInput::push_from_emitted_graph_events(
@@ -1274,13 +1281,8 @@ fn chaotic_pulse_input(player: NetPlayerHandle, step: u64) -> NetBridgeInputByte
 #[test]
 fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
     const SEED: u64 = 0xCA05_2026_0228;
-    let timeline_cfg = TimelineConfig::new(
-        8,
-        64,
-        16 * 1024 * 1024,
-        EvictionPolicy::RingOldest,
-        true,
-    );
+    let timeline_cfg =
+        TimelineConfig::new(8, 64, 16 * 1024 * 1024, EvictionPolicy::RingOldest, true);
 
     let make_cfg = |player: u8| NetBridgeConfig {
         session_id: "l3-chaos-soak".to_owned(),
@@ -1301,9 +1303,8 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
     let mut bridge_p0 =
         RollbackTimeMachineBridge::new(make_cfg(0), header.clone(), timeline_cfg.clone())
             .expect("p0 bridge");
-    let mut bridge_p1 =
-        RollbackTimeMachineBridge::new(make_cfg(1), header, timeline_cfg.clone())
-            .expect("p1 bridge");
+    let mut bridge_p1 = RollbackTimeMachineBridge::new(make_cfg(1), header, timeline_cfg.clone())
+        .expect("p1 bridge");
 
     let mut driver_p0 = ChaosCrossSubsystemDriver::new(SEED);
     let mut driver_p1 = ChaosCrossSubsystemDriver::new(SEED);
@@ -1352,8 +1353,12 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
     let idle = NetBridgeInputBytes::from_slice(&[0, 0]).expect("idle input");
     for _ in 0..24_u64 {
         net_sim.advance_sim_tick();
-        bridge_p0.poll_transport(&mut net_sim).expect("p0 drain poll");
-        bridge_p1.poll_transport(&mut net_sim).expect("p1 drain poll");
+        bridge_p0
+            .poll_transport(&mut net_sim)
+            .expect("p0 drain poll");
+        bridge_p1
+            .poll_transport(&mut net_sim)
+            .expect("p1 drain poll");
         let _ = bridge_p0
             .step_frame(&mut driver_p0, idle.clone())
             .expect("p0 drain step");
@@ -1407,10 +1412,11 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
         let clean_hash = clean_driver
             .step_tick(tick, Some(recorded))
             .expect("clean step");
-        let p0_hash = bridge_p0
-            .local_world_hash_at(tick)
-            .expect("p0 tick hash");
-        assert_eq!(clean_hash, p0_hash, "mismatch against rollback run at tick {tick}");
+        let p0_hash = bridge_p0.local_world_hash_at(tick).expect("p0 tick hash");
+        assert_eq!(
+            clean_hash, p0_hash,
+            "mismatch against rollback run at tick {tick}"
+        );
         reference_hashes.insert(tick, clean_hash);
 
         if tick % 8 == 0 {
@@ -1440,7 +1446,10 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
         .expect("branch takeover must succeed");
     assert_eq!(takeover.branch_id, 2);
     assert_eq!(takeover.forked_from_tick, fork_tick);
-    assert_eq!(clean_driver.current_world_hash(), reference_hashes[&fork_tick]);
+    assert_eq!(
+        clean_driver.current_world_hash(),
+        reference_hashes[&fork_tick]
+    );
 
     let mut editing_app = assemble_headless_app(SEED);
     let inspector_reg = InspectorComponentRegistry::new();
@@ -1477,7 +1486,13 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
                 .with_state_machine(&mut pie_fsm);
             assert_eq!(bundle.len(), 15);
             pie_session
-                .enter(&editing_app, &inspector_reg, &asset_reg, bundle.as_mut_slice(), 0)
+                .enter(
+                    &editing_app,
+                    &inspector_reg,
+                    &asset_reg,
+                    bundle.as_mut_slice(),
+                    0,
+                )
                 .expect("enter pie round")
         };
         assert_eq!(pie_session.state(), &PieState::Playing);
@@ -1496,11 +1511,14 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
             pressed: true,
         });
         let _ = pie_engine.input.step_fixed_tick(round + 1, true);
-        pie_engine.audio.service_mut().set_listener(AudioListenerState {
-            position: Vec3::new(3.0, 1.0, round as f32),
-            forward: Vec3::NEG_Z,
-            up: Vec3::Y,
-        });
+        pie_engine
+            .audio
+            .service_mut()
+            .set_listener(AudioListenerState {
+                position: Vec3::new(3.0, 1.0, round as f32),
+                forward: Vec3::NEG_Z,
+                up: Vec3::Y,
+            });
         let _ = pie_engine.audio.service_mut().play(
             AudioPlayRequest::procedural(
                 "pie_pulse",
@@ -1509,8 +1527,14 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
             ),
             round + 1,
         );
-        let _ = pie_gameplay.timers_mut().tick(0.25).expect("pie timer tick");
-        let _ = pie_gameplay.cooldowns_mut().try_use("chaos_dash").expect("pie dash");
+        let _ = pie_gameplay
+            .timers_mut()
+            .tick(0.25)
+            .expect("pie timer tick");
+        let _ = pie_gameplay
+            .cooldowns_mut()
+            .try_use("chaos_dash")
+            .expect("pie dash");
         let mod_id = pie_gameplay.stats_mut().allocate_modifier_id();
         let _ = pie_gameplay
             .stats_mut()
@@ -1521,7 +1545,10 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
             .expect("add pie mod");
         let _ = pie_fsm.trigger(SoakFsmEvent::BeginPatrol, &mut ());
 
-        assert_ne!(pie_engine.layered_world_hash(&editing_app), baseline_layered);
+        assert_ne!(
+            pie_engine.layered_world_hash(&editing_app),
+            baseline_layered
+        );
         assert_ne!(pie_gameplay.state_hash(), baseline_gameplay);
         assert_ne!(pie_fsm.state_hash(), baseline_fsm);
 
@@ -1542,10 +1569,16 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
                 .expect("exit pie round")
         };
 
-        assert!(report.is_zero_leak(), "PIE round {round} leaked: {report:?}");
+        assert!(
+            report.is_zero_leak(),
+            "PIE round {round} leaked: {report:?}"
+        );
         assert_eq!(report.participant_count, 15);
         assert!(pie_engine.all_transient_states_clean());
-        assert_eq!(pie_engine.layered_world_hash(&editing_app), baseline_layered);
+        assert_eq!(
+            pie_engine.layered_world_hash(&editing_app),
+            baseline_layered
+        );
         assert_eq!(pie_engine.full_pie_state_hash(&editing_app), baseline_full);
         assert_eq!(pie_gameplay.state_hash(), baseline_gameplay);
         assert_eq!(pie_fsm.state_hash(), baseline_fsm);
@@ -1557,7 +1590,13 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
             .with_gameplay_primitives(&mut pie_gameplay)
             .with_state_machine(&mut pie_fsm);
         pie_session
-            .enter(&editing_app, &inspector_reg, &asset_reg, bundle.as_mut_slice(), 0)
+            .enter(
+                &editing_app,
+                &inspector_reg,
+                &asset_reg,
+                bundle.as_mut_slice(),
+                0,
+            )
             .expect("enter panic pie round")
     };
     let _ = pie_engine.core_runtime.rng_mut().next_u64();
@@ -1588,7 +1627,10 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
     };
     assert!(panic_report.recovered_from_panic);
     assert!(panic_report.is_zero_leak());
-    assert_eq!(pie_engine.layered_world_hash(&editing_app), baseline_layered);
+    assert_eq!(
+        pie_engine.layered_world_hash(&editing_app),
+        baseline_layered
+    );
     assert_eq!(pie_engine.full_pie_state_hash(&editing_app), baseline_full);
     assert_eq!(pie_gameplay.state_hash(), baseline_gameplay);
     assert_eq!(pie_fsm.state_hash(), baseline_fsm);
@@ -1832,7 +1874,9 @@ fn cross_subsystem_save_game_cloud_lineage_and_corruption_fault_injection() {
 
     let cold_mgr_b =
         SaveSlotManager::with_device_id(&root_b, "device-beta").expect("cold reload device B");
-    let verify_b = cold_mgr_b.verify_all_slots().expect("verify device B slots");
+    let verify_b = cold_mgr_b
+        .verify_all_slots()
+        .expect("verify device B slots");
     assert!(verify_b.all_valid());
     assert_eq!(verify_b.total_slots, 3);
 
@@ -1840,14 +1884,22 @@ fn cross_subsystem_save_game_cloud_lineage_and_corruption_fault_injection() {
         .load_slot("slot_primary", &codec)
         .expect("load beta slot_primary");
     assert_eq!(
-        loaded_beta.loaded.data.get("branch.marker").map(String::as_str),
+        loaded_beta
+            .loaded
+            .data
+            .get("branch.marker")
+            .map(String::as_str),
         Some("beta_local")
     );
     let loaded_fork = cold_mgr_b
         .load_slot("slot_primary_cloud_fork", &codec)
         .expect("load forked alpha slot");
     assert_eq!(
-        loaded_fork.loaded.data.get("branch.marker").map(String::as_str),
+        loaded_fork
+            .loaded
+            .data
+            .get("branch.marker")
+            .map(String::as_str),
         Some("alpha_cloud")
     );
 
