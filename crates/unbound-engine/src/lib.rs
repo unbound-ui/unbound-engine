@@ -13,6 +13,7 @@ pub mod mod_bridge;
 pub mod mod_capability_policy_runtime_bridge;
 pub mod mod_dependency_lock_runtime_bridge;
 pub mod mod_hot_reload;
+pub mod mod_load_order_delta_patch_runtime_bridge;
 pub mod mod_profile_runtime_bridge;
 pub mod mod_runtime_bridge;
 pub mod mod_sandbox_attestation_runtime_bridge;
@@ -233,6 +234,20 @@ pub use mod_hot_reload::{
     MOD_HOT_RELOAD_WORLD_BINDING_DOMAIN, ModConfigConflictPolicy, ModHotReloadAuditEvent,
     ModHotReloadCandidate, ModHotReloadCheckpoint, ModHotReloadCoordinator, ModHotReloadError,
     ModRuntimeConfigSnapshot, ModSafepointPhase, compute_world_hash_with_mod_state,
+};
+pub use mod_load_order_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_MOD_LOAD_ORDER_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_LOAD_ORDER_EVENTS_LEN,
+    DEFAULT_MAX_MOD_LOAD_ORDER_HISTORY_LEN, DEFAULT_MAX_MOD_LOAD_ORDER_ROLLBACK_STACK_LEN,
+    MOD_LOAD_ORDER_DELTA_BRIDGE_PARTICIPANT_NAME, MOD_LOAD_ORDER_DELTA_BRIDGE_SCHEMA_VERSION,
+    MOD_LOAD_ORDER_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_BRIDGE_STATE_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_BRIDGE_TX_DIGEST_DOMAIN,
+    ModLoadOrderActiveModSummary, ModLoadOrderApprovalGatePolicy,
+    ModLoadOrderDeltaPatchRuntimeBridge, ModLoadOrderDiagnosticCode,
+    ModLoadOrderDiagnosticSeverity, ModLoadOrderEventKind, ModLoadOrderGateVerdict,
+    ModLoadOrderHotSwapFault, ModLoadOrderRuntimeBridgeError, ModLoadOrderRuntimeDiagnostic,
+    ModLoadOrderRuntimeEvent, ModLoadOrderRuntimePolicy, ModLoadOrderRuntimeSnapshot,
+    ModLoadOrderRuntimeStats, ModLoadOrderStoreLoadMode, ModLoadOrderStorePreflightReport,
+    ModLoadOrderTxHistoryEntry, ModLoadOrderTxKind, ModLoadOrderTxOutcome, ModLoadOrderTxStatus,
 };
 pub use mod_profile_runtime_bridge::{
     MOD_PROFILE_BRIDGE_ACTIVATION_DIGEST_DOMAIN, MOD_PROFILE_BRIDGE_PARTICIPANT_NAME,
@@ -500,6 +515,21 @@ pub mod prelude {
         MOD_HOT_RELOAD_WORLD_BINDING_DOMAIN, ModConfigConflictPolicy, ModHotReloadAuditEvent,
         ModHotReloadCandidate, ModHotReloadCheckpoint, ModHotReloadCoordinator, ModHotReloadError,
         ModRuntimeConfigSnapshot, ModSafepointPhase, compute_world_hash_with_mod_state,
+    };
+    pub use crate::mod_load_order_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_MOD_LOAD_ORDER_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_LOAD_ORDER_EVENTS_LEN,
+        DEFAULT_MAX_MOD_LOAD_ORDER_HISTORY_LEN, DEFAULT_MAX_MOD_LOAD_ORDER_ROLLBACK_STACK_LEN,
+        MOD_LOAD_ORDER_DELTA_BRIDGE_PARTICIPANT_NAME, MOD_LOAD_ORDER_DELTA_BRIDGE_SCHEMA_VERSION,
+        MOD_LOAD_ORDER_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        MOD_LOAD_ORDER_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        MOD_LOAD_ORDER_DELTA_BRIDGE_TX_DIGEST_DOMAIN, ModLoadOrderActiveModSummary,
+        ModLoadOrderApprovalGatePolicy, ModLoadOrderDeltaPatchRuntimeBridge,
+        ModLoadOrderDiagnosticCode, ModLoadOrderDiagnosticSeverity, ModLoadOrderEventKind,
+        ModLoadOrderGateVerdict, ModLoadOrderHotSwapFault, ModLoadOrderRuntimeBridgeError,
+        ModLoadOrderRuntimeDiagnostic, ModLoadOrderRuntimeEvent, ModLoadOrderRuntimePolicy,
+        ModLoadOrderRuntimeSnapshot, ModLoadOrderRuntimeStats, ModLoadOrderStoreLoadMode,
+        ModLoadOrderStorePreflightReport, ModLoadOrderTxHistoryEntry, ModLoadOrderTxKind,
+        ModLoadOrderTxOutcome, ModLoadOrderTxStatus,
     };
     pub use crate::mod_profile_runtime_bridge::{
         MOD_PROFILE_BRIDGE_ACTIVATION_DIGEST_DOMAIN, MOD_PROFILE_BRIDGE_PARTICIPANT_NAME,

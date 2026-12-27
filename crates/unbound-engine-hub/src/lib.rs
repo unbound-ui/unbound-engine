@@ -24,6 +24,7 @@ mod mod_load_order_delta_patch_store_cli;
 mod mod_lockfile_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
+mod mod_profile_store_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
@@ -435,6 +436,32 @@ pub use crate::mod_overlay_cli::{
     diff_mod_overlay_snapshots_cli, mod_overlay_audit_usage_text, mod_overlay_diff_usage_text,
     parse_mod_overlay_snapshot_json,
 };
+pub use crate::mod_profile_store_cli::{
+    MAX_MOD_PROFILE_STORE_RON_DEPTH, MOD_PROFILE_ACTIVE_DIGEST_DOMAIN,
+    MOD_PROFILE_ACTIVE_FILE_NAME, MOD_PROFILE_ACTIVE_SCHEMA_VERSION, MOD_PROFILE_BACKUP_SUFFIX,
+    MOD_PROFILE_DEFAULT_MAX_HISTORY, MOD_PROFILE_DEFAULT_MAX_QUARANTINE,
+    MOD_PROFILE_DIFF_DIGEST_DOMAIN, MOD_PROFILE_DOCUMENT_DIGEST_DOMAIN,
+    MOD_PROFILE_DOCUMENT_SCHEMA_VERSION, MOD_PROFILE_FILE_EXTENSION, MOD_PROFILE_HISTORY_DIR_NAME,
+    MOD_PROFILE_ID_MAX_LEN, MOD_PROFILE_ID_MIN_LEN, MOD_PROFILE_MAX_ENTRIES,
+    MOD_PROFILE_MAX_HISTORY_LIMIT, MOD_PROFILE_MAX_PAYLOAD_BYTES, MOD_PROFILE_MAX_QUARANTINE_LIMIT,
+    MOD_PROFILE_NAME_MAX_LEN, MOD_PROFILE_PROFILES_DIR_NAME, MOD_PROFILE_QUARANTINE_DIR_NAME,
+    MOD_PROFILE_QUARANTINE_SUFFIX, MOD_PROFILE_STORE_CLI_JSON_SCHEMA_VERSION,
+    MOD_PROFILE_STORE_CLI_REPORT_DIGEST_DOMAIN, MOD_PROFILE_STORE_DIR_NAME,
+    MOD_PROFILE_TEMP_SUFFIX, ModProfileAuditRiskLevel, ModProfileStoreActivePointer,
+    ModProfileStoreAuditOptions, ModProfileStoreAuditReport, ModProfileStoreAuditTransition,
+    ModProfileStoreDiff, ModProfileStoreDiffKind, ModProfileStoreDiffOptions,
+    ModProfileStoreDiffReport, ModProfileStoreDocument, ModProfileStoreEntry,
+    ModProfileStoreEntryDiff, ModProfileStoreHistoryItem, ModProfileStoreInspectOptions,
+    ModProfileStoreInspectReport, ModProfileStoreIntegrityStatus, ModProfileStoreOutputFormat,
+    ModProfileStoreProfileItem, ModProfileStorePruneOptions, ModProfileStorePruneReport,
+    ModProfileStoreSummary, ModProfileStoreVerifyOptions, ModProfileStoreVerifyReport,
+    audit_mod_profile_store_cli, compute_mod_profile_store_diff, diff_mod_profile_store_cli,
+    inspect_mod_profile_store_cli, mod_profile_history_file_name, mod_profile_store_usage_text,
+    parse_mod_profile_active_pointer_str, parse_mod_profile_history_generation,
+    parse_mod_profile_store_document_str, prune_mod_profile_store_cli,
+    run_mod_profile_store_subcommand, save_mod_profile_store_document,
+    set_mod_profile_store_active_profile, validate_mod_profile_id, verify_mod_profile_store_cli,
+};
 pub use crate::mod_quarantine_cli::{
     MAX_MOD_QUARANTINE_FILE_BYTES, MAX_MOD_QUARANTINE_NESTING_DEPTH,
     MOD_QUARANTINE_CATALOG_DIGEST_DOMAIN, MOD_QUARANTINE_CATALOG_FILE_NAME,
@@ -812,6 +839,12 @@ pub const EXIT_I18N_VARIANT_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 111;
 pub const EXIT_I18N_VARIANT_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 112;
 /// 多语言资产变体增量补丁存储读写、缺失目录/序号或格式错误退出码。
 pub const EXIT_I18N_VARIANT_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 113;
+/// Mod 配置文件集存储离线校验失败退出码（文件损坏、未知字段、BLAKE3 摘要篡改、激活绑定不匹配或严格模式残留）。
+pub const EXIT_MOD_PROFILE_STORE_VERIFY_FAILED: u8 = 114;
+/// Mod 配置文件集存储策略审计或差异门禁违规退出码。
+pub const EXIT_MOD_PROFILE_STORE_AUDIT_VIOLATION: u8 = 115;
+/// Mod 配置文件集存储读写、缺失目录/配置档/世代或参数/格式错误退出码。
+pub const EXIT_MOD_PROFILE_STORE_IO_OR_FORMAT_ERROR: u8 = 116;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1288,6 +1321,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModProfileStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    ModProfileStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    ModProfileStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1454,6 +1499,11 @@ impl HubError {
             Self::I18nVariantDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_I18N_VARIANT_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ModProfileStoreVerifyFailed { .. } => EXIT_MOD_PROFILE_STORE_VERIFY_FAILED,
+            Self::ModProfileStoreAuditViolation { .. } => EXIT_MOD_PROFILE_STORE_AUDIT_VIOLATION,
+            Self::ModProfileStoreIoOrFormatError { .. } => {
+                EXIT_MOD_PROFILE_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -1572,7 +1622,10 @@ impl fmt::Display for HubError {
             | Self::ModLoadOrderDeltaPatchStoreFailed { report, .. }
             | Self::I18nVariantDeltaPatchStoreVerifyFailed { report, .. }
             | Self::I18nVariantDeltaPatchStoreAuditViolation { report, .. }
-            | Self::I18nVariantDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::I18nVariantDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::ModProfileStoreVerifyFailed { report, .. }
+            | Self::ModProfileStoreAuditViolation { report, .. }
+            | Self::ModProfileStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1694,6 +1747,9 @@ where
         "mod-load-order-delta-patch-store" => {
             crate::mod_load_order_delta_patch_store_cli::run_mod_load_order_delta_patch_store_subcommand(rest)
         }
+        "mod-profile-store" => {
+            crate::mod_profile_store_cli::run_mod_profile_store_subcommand(rest)
+        }
         "i18n-variant-audit" => {
             crate::i18n_variant_audit_cli::run_i18n_variant_audit_subcommand(rest)
         }
@@ -1782,6 +1838,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-capability-policy-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-dangerous-grant] [--max-risk low|elevated|high|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-load-order-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-conflict-override] [--max-risk clean|advisory|conflict-resolved|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub mod-profile-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--profile <id>] [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-unpin] [--fail-on-lockfile-change] [--fail-on-order-change] [--max-risk clean|advisory|elevated|blocked] [--require-active] [--require-lockfile] [--require-all-pinned] [--disallow-disabled] [--disallow-prerelease] [--max-enabled <usize>] [--max-entries <usize>] [--forbid-mod <mod_id>]... [--require-mod <mod_id>]... [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-variant-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-audit-regression] [--fail-on-blocked] [--fail-on-payload-increase] [--require-clean] [--fail-on-warnings] [--max-findings <usize>] [--max-payload-bytes <u64>] [--disallow-fallback-changes] [--disallow-default-locale-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -3617,7 +3674,9 @@ mod tests {
         EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_NOT_FOUND, EXIT_MOD_LOCKFILE_FAILED,
         EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION, EXIT_MOD_MIGRATION_BREAKING,
         EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING, EXIT_MOD_OVERLAY_CONFLICT,
-        EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP, EXIT_MOD_QUARANTINE_CONFLICT,
+        EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP,
+        EXIT_MOD_PROFILE_STORE_AUDIT_VIOLATION, EXIT_MOD_PROFILE_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_MOD_PROFILE_STORE_VERIFY_FAILED, EXIT_MOD_QUARANTINE_CONFLICT,
         EXIT_MOD_QUARANTINE_CORRUPTED, EXIT_MOD_QUARANTINE_CRASH_SIMULATED,
         EXIT_MOD_QUARANTINE_FAILED, EXIT_MOD_QUARANTINE_NOT_FOUND,
         EXIT_MOD_QUARANTINE_RECOVERY_FAILED, EXIT_MOD_QUARANTINE_ROLLED_BACK,
@@ -3951,6 +4010,9 @@ mod tests {
             EXIT_I18N_VARIANT_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_I18N_VARIANT_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_I18N_VARIANT_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_MOD_PROFILE_STORE_VERIFY_FAILED,
+            EXIT_MOD_PROFILE_STORE_AUDIT_VIOLATION,
+            EXIT_MOD_PROFILE_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
