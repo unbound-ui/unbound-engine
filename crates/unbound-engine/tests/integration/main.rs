@@ -12,6 +12,7 @@ mod e5_mod_sandbox_runtime_bridge;
 mod e5_narrative_runtime_bridge;
 mod i18n_font_fallback_runtime_bridge;
 mod i18n_glossary_term_runtime_bridge;
+mod i18n_locale_catalog_delta_patch_runtime_bridge;
 mod i18n_runtime_bridge;
 mod i18n_variant_runtime_bridge;
 mod mod_capability_policy_runtime_bridge;
