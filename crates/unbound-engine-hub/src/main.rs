@@ -151,6 +151,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModLoadOrderDeltaPatchStoreCorrupted { report, .. }
         | HubError::ModLoadOrderDeltaPatchStoreNotFound { report, .. }
         | HubError::ModLoadOrderDeltaPatchStoreFailed { report, .. }
+        | HubError::I18nVariantDeltaPatchStoreVerifyFailed { report, .. }
+        | HubError::I18nVariantDeltaPatchStoreAuditViolation { report, .. }
+        | HubError::I18nVariantDeltaPatchStoreIoOrFormatError { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
