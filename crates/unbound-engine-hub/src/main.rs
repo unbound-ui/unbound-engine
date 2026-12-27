@@ -84,6 +84,10 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModResolveError { report, .. }
         | HubError::ModResolveWarning { report, .. }
         | HubError::ModResolveFailed { report, .. }
+        | HubError::ModI18nConflict { report, .. }
+        | HubError::ModI18nPlaceholderMismatch { report, .. }
+        | HubError::ModI18nMissing { report, .. }
+        | HubError::ModI18nFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
