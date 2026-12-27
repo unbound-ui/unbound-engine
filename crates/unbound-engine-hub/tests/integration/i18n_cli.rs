@@ -65,7 +65,12 @@ fn i18n_audit_passes_clean_catalog_including_rfc4180_multiline_and_escaped_quote
     assert_eq!(obj["coverage_permille"].as_u64().ok(), Some(1000));
     assert_eq!(obj["error_count"].as_u64().ok(), Some(0));
     assert_eq!(obj["warning_count"].as_u64().ok(), Some(0));
-    assert!(obj["diagnostics"].as_array().expect("diagnostics").is_empty());
+    assert!(
+        obj["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .is_empty()
+    );
 
     let bin = env!("CARGO_BIN_EXE_unbound-engine-hub");
     let output = Command::new(bin)
@@ -189,7 +194,10 @@ fn i18n_audit_detects_missing_orphan_empty_placeholder_and_expansion_and_gates_s
         ])
         .output()
         .expect("spawn unbound-engine-hub");
-    assert_eq!(output.status.code(), Some(i32::from(EXIT_I18N_AUDIT_FAILED)));
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(EXIT_I18N_AUDIT_FAILED))
+    );
     let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
     let cli_json = ParsedJson::parse(stdout.trim()).expect("cli failure json");
     assert_eq!(
@@ -236,10 +244,7 @@ fn i18n_diff_reports_added_removed_modified_and_fail_on_changes_gate() {
     assert_eq!(obj["removed_count"].as_u64().ok(), Some(1));
     assert_eq!(obj["modified_count"].as_u64().ok(), Some(1));
     assert_eq!(obj["unchanged_count"].as_u64().ok(), Some(1));
-    assert_eq!(
-        obj["diff_blake3"].as_str().expect("diff_blake3").len(),
-        64
-    );
+    assert_eq!(obj["diff_blake3"].as_str().expect("diff_blake3").len(), 64);
 
     let err = run_hub_args([
         "i18n-diff",
@@ -317,14 +322,8 @@ fn i18n_pseudo_roundtrip_preserves_placeholders_multiline_and_passes_strict_audi
     assert!(rows[1][1].contains('\n'));
 
     // Auditing the generated pseudo CSV against base in strict mode must pass with 0 errors.
-    let audit_json = run_hub_args([
-        "i18n-audit",
-        &base_str,
-        &pseudo_str,
-        "--strict",
-        "--json",
-    ])
-    .expect("pseudo CSV must pass strict audit against base");
+    let audit_json = run_hub_args(["i18n-audit", &base_str, &pseudo_str, "--strict", "--json"])
+        .expect("pseudo CSV must pass strict audit against base");
     let audit_parsed = ParsedJson::parse(&audit_json).expect("parse audit json");
     let audit_obj = audit_parsed.as_object().expect("audit obj");
     assert_eq!(audit_obj["error_count"].as_u64().ok(), Some(0));
@@ -409,10 +408,22 @@ fn i18n_commands_are_byte_identical_across_row_and_file_split_orders() {
     );
 
     // Audit reports from reordered directories must share identical hashes and metrics.
-    let audit_a = run_hub_args(["i18n-audit", &dir_a_str, &target_a_str, "--strict", "--json"])
-        .expect("audit A");
-    let audit_b = run_hub_args(["i18n-audit", &dir_b_str, &target_b_str, "--strict", "--json"])
-        .expect("audit B");
+    let audit_a = run_hub_args([
+        "i18n-audit",
+        &dir_a_str,
+        &target_a_str,
+        "--strict",
+        "--json",
+    ])
+    .expect("audit A");
+    let audit_b = run_hub_args([
+        "i18n-audit",
+        &dir_b_str,
+        &target_b_str,
+        "--strict",
+        "--json",
+    ])
+    .expect("audit B");
     let obj_a = ParsedJson::parse(&audit_a).expect("parse A");
     let obj_b = ParsedJson::parse(&audit_b).expect("parse B");
     let map_a = obj_a.as_object().expect("map A");
@@ -430,10 +441,10 @@ fn i18n_commands_are_byte_identical_across_row_and_file_split_orders() {
     let out_a_str = out_a.to_string_lossy().into_owned();
     let out_b_str = out_b.to_string_lossy().into_owned();
 
-    let pseudo_a = run_hub_args(["i18n-pseudo", &dir_a_str, "--out", &out_a_str, "--json"])
-        .expect("pseudo A");
-    let pseudo_b = run_hub_args(["i18n-pseudo", &dir_b_str, "--out", &out_b_str, "--json"])
-        .expect("pseudo B");
+    let pseudo_a =
+        run_hub_args(["i18n-pseudo", &dir_a_str, "--out", &out_a_str, "--json"]).expect("pseudo A");
+    let pseudo_b =
+        run_hub_args(["i18n-pseudo", &dir_b_str, "--out", &out_b_str, "--json"]).expect("pseudo B");
     let p_a = ParsedJson::parse(&pseudo_a).expect("parse pseudo A");
     let p_b = ParsedJson::parse(&pseudo_b).expect("parse pseudo B");
     assert_eq!(

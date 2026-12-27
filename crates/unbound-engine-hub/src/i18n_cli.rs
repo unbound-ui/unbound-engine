@@ -1488,7 +1488,9 @@ pub fn parse_rfc4180_csv(input: &str) -> Result<Vec<Vec<String>>, String> {
                     field_started = true;
                 }
                 '"' => {
-                    return Err(format!("unescaped quote inside unquoted field on line {line}"));
+                    return Err(format!(
+                        "unescaped quote inside unquoted field on line {line}"
+                    ));
                 }
                 ',' => {
                     current_row.push(std::mem::take(&mut field));
@@ -1543,9 +1545,7 @@ pub fn format_rfc4180_csv(rows: &[[String; 2]]) -> String {
 }
 
 fn write_csv_field(value: &str, out: &mut String) {
-    let needs_quotes = value
-        .chars()
-        .any(|c| matches!(c, ',' | '"' | '\n' | '\r'));
+    let needs_quotes = value.chars().any(|c| matches!(c, ',' | '"' | '\n' | '\r'));
     if !needs_quotes {
         out.push_str(value);
         return;
@@ -1840,11 +1840,7 @@ fn map_load_error(
     err: &I18nLoadError,
     json_output: bool,
 ) -> HubError {
-    let exit_code = if err.is_io {
-        EXIT_IO
-    } else {
-        EXIT_I18N_FAILED
-    };
+    let exit_code = if err.is_io { EXIT_IO } else { EXIT_I18N_FAILED };
     let report = if json_output {
         JsonValue::object([
             ("command", JsonValue::string(command)),
