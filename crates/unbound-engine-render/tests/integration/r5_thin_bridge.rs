@@ -988,3 +988,322 @@ fn r7_thin_bridge_passthrough_diagnostics_and_pie_zero_residual() {
         "PIE snapshot restore must preserve exact R7 state hash with zero residual"
     );
 }
+
+#[test]
+fn r8_thin_bridge_passthrough_host_forwarding_diagnostics_and_pie_zero_residual() {
+    use std::path::PathBuf;
+    use unbound_3d_render::vk_helpers::AsyncComputeCapabilities;
+    use unbound_engine_render::{
+        AsyncComputeDiagnostics, AsyncComputeFallbackReason, AsyncComputeMode, DefaultPbrStrategy,
+        PbrExecutionBackend, PbrGeometryPath, PbrShadowPath, PipelineCacheInvalidateReason,
+        PipelineCacheLoadOutcome, RenderDiagnosticsResource, RenderQualityTier,
+        VisibilityBufferConfig, VsmPageTableConfig,
+    };
+
+    let visbuf_cfg = VisibilityBufferConfig {
+        enable_backface_cull: false,
+        clear_color: [0.05, 0.08, 0.12, 1.0],
+        ..VisibilityBufferConfig::standard(1280, 720)
+    };
+    let vsm_cfg = VsmPageTableConfig {
+        page_size: 128,
+        page_table_dim: 8,
+        sun_clipmap_levels: 3,
+        max_local_lights: 4,
+        physical_pool_pages_x: 8,
+        physical_pool_pages_y: 8,
+        max_dirty_pages_per_frame: 64,
+        clipmap_base_world_extent: 24.0,
+        clipmap_depth_range: 160.0,
+        reverse_z: true,
+    };
+    let cache_path = PathBuf::from("cache/r8_pipeline.bin");
+
+    let cfg = ViewportBridgeConfig {
+        viewport_id: 801,
+        debug_label: String::from("r8-config-passthrough"),
+        quality_tier: RenderQualityTier::Studio,
+        shadows_enabled: true,
+        clear_color: [0.03, 0.04, 0.06, 1.0],
+    };
+    let mut initial_r8 = cfg.default_r8_state();
+    initial_r8.geometry_path = PbrGeometryPath::VisibilityBuffer;
+    initial_r8.shadow_path = PbrShadowPath::Vsm;
+    initial_r8.visibility_buffer = Some(visbuf_cfg.clone());
+    initial_r8.vsm = Some(vsm_cfg);
+
+    let mut strategy = DefaultPbrStrategy::new();
+    initial_r8
+        .apply_to_strategy(&mut strategy)
+        .expect("valid R8 strategy config");
+    assert_eq!(strategy.geometry_path(), PbrGeometryPath::VisibilityBuffer);
+    assert_eq!(strategy.shadow_path(), PbrShadowPath::Vsm);
+    assert_eq!(strategy.r8_visibility_buffer_config(), Some(&visbuf_cfg));
+    assert_eq!(strategy.r8_vsm_config(), Some(&vsm_cfg));
+
+    let configured_bridge = cfg.build_bridge_with_r8(initial_r8);
+    let configured_r8 = configured_bridge.r8_state();
+    assert_eq!(
+        configured_r8.geometry_path,
+        PbrGeometryPath::VisibilityBuffer
+    );
+    assert_eq!(configured_r8.shadow_path, PbrShadowPath::Vsm);
+    assert_eq!(configured_r8.visibility_buffer, Some(visbuf_cfg.clone()));
+    assert_eq!(configured_r8.vsm, Some(vsm_cfg));
+    assert!(configured_bridge.async_compute_diagnostics().is_none());
+    assert!(configured_bridge.pipeline_cache_load_outcome().is_none());
+
+    configured_bridge.set_execution_backend(PbrExecutionBackend::DirectLegacy);
+    configured_bridge.set_pipeline_cache_path(Some(cache_path.clone()));
+    assert_eq!(
+        configured_bridge.pbr_execution_backend(),
+        PbrExecutionBackend::DirectLegacy
+    );
+    assert_eq!(
+        configured_bridge.controller().pbr_execution_backend(),
+        PbrExecutionBackend::DirectLegacy
+    );
+    assert_eq!(
+        configured_bridge.pipeline_cache_path(),
+        Some(cache_path.clone())
+    );
+    assert_eq!(
+        configured_bridge.controller().pipeline_cache_path(),
+        Some(cache_path.clone())
+    );
+
+    let build_r8_world = || {
+        let mut app = EngineApp::new();
+        app.add_plugin(RenderExtractPlugin);
+        let bridge = ViewportBridge::new(ViewportBridgeConfig {
+            viewport_id: 802,
+            ..ViewportBridgeConfig::default()
+        });
+        let _ = app.resources_mut().insert(bridge);
+        {
+            let retained = app
+                .resources_mut()
+                .get_mut::<RetainedRenderWorld>()
+                .expect("retained");
+            retained.set_execution_backend(PbrExecutionBackend::DirectLegacy);
+            retained.set_pipeline_cache_path(Some(cache_path.clone()));
+            retained.set_geometry_path(PbrGeometryPath::VisibilityBuffer);
+            retained.set_shadow_path(PbrShadowPath::Vsm);
+            retained.set_visibility_buffer(Some(visbuf_cfg.clone()));
+            retained.set_vsm(Some(vsm_cfg));
+        }
+        app.step_frame(1.0 / 60.0);
+        app
+    };
+
+    let mut app_a = build_r8_world();
+    let app_b = build_r8_world();
+
+    let hash_a = app_a
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained a")
+        .state_hash();
+    let hash_b = app_b
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained b")
+        .state_hash();
+    assert_eq!(
+        hash_a, hash_b,
+        "identical R8 retained states must produce deterministic identical state hashes"
+    );
+
+    let bridge = app_a
+        .resources()
+        .get::<ViewportBridge>()
+        .expect("bridge a")
+        .clone();
+    assert_eq!(
+        bridge.pbr_execution_backend(),
+        PbrExecutionBackend::DirectLegacy
+    );
+    assert_eq!(bridge.pipeline_cache_path(), Some(cache_path.clone()));
+    let r8 = bridge.r8_state();
+    assert!(!r8.is_empty());
+    assert_eq!(r8.geometry_path, PbrGeometryPath::VisibilityBuffer);
+    assert_eq!(r8.shadow_path, PbrShadowPath::Vsm);
+    assert_eq!(r8.visibility_buffer, Some(visbuf_cfg.clone()));
+    assert_eq!(r8.vsm, Some(vsm_cfg));
+
+    {
+        let diag = app_a
+            .resources()
+            .get::<RenderDiagnosticsResource>()
+            .expect("diagnostics after extract");
+        assert_eq!(diag.execution_backend(), PbrExecutionBackend::DirectLegacy);
+        assert_eq!(diag.geometry_path(), PbrGeometryPath::VisibilityBuffer);
+        assert_eq!(diag.shadow_path(), PbrShadowPath::Vsm);
+    }
+
+    #[derive(Default)]
+    struct R8CommitProbe {
+        r8_revision: u64,
+        r8_changed: bool,
+        geometry_path: PbrGeometryPath,
+        shadow_path: PbrShadowPath,
+        visibility_buffer: Option<VisibilityBufferConfig>,
+        vsm: Option<VsmPageTableConfig>,
+    }
+
+    impl SceneRenderer<()> for R8CommitProbe {
+        fn prepare_frame(&mut self, _scene: &(), _delta_seconds: f32) {}
+
+        fn build_mesh_data(&self, _scene: &()) -> MeshData {
+            MeshData::new(Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        }
+
+        fn camera_state(&self) -> CameraState {
+            CameraState::default()
+        }
+
+        fn lighting_config(&self) -> LightingConfig {
+            LightingConfig::default()
+        }
+
+        fn submit_viewport_frame(&mut self, commit: &ViewportFrameCommit<'_>) {
+            self.r8_revision = commit.r8_revision;
+            self.r8_changed = commit.r8_changed;
+            self.geometry_path = commit.geometry_path;
+            self.shadow_path = commit.shadow_path;
+            self.visibility_buffer = commit.visibility_buffer.cloned();
+            self.vsm = commit.vsm.copied();
+        }
+    }
+
+    let fresh_bridge = ViewportBridge::new(ViewportBridgeConfig {
+        viewport_id: 803,
+        ..ViewportBridgeConfig::default()
+    });
+    let mut probe = R8CommitProbe::default();
+    let (report_1, report_2) = {
+        let retained = app_a
+            .resources()
+            .get::<RetainedRenderWorld>()
+            .expect("retained a");
+        let r1 =
+            fresh_bridge.sync_renderer_incremental(&mut probe, &(), retained, None, 1.0 / 60.0);
+        let r2 =
+            fresh_bridge.sync_renderer_incremental(&mut probe, &(), retained, None, 1.0 / 60.0);
+        (r1, r2)
+    };
+    assert!(report_1.r8_pushed);
+    assert!(!report_2.r8_pushed);
+    assert!(!probe.r8_changed);
+    assert!(probe.r8_revision > 0);
+    assert_eq!(probe.geometry_path, PbrGeometryPath::VisibilityBuffer);
+    assert_eq!(probe.shadow_path, PbrShadowPath::Vsm);
+    assert_eq!(probe.visibility_buffer, Some(visbuf_cfg));
+    assert_eq!(probe.vsm, Some(vsm_cfg));
+    assert_eq!(
+        fresh_bridge.pbr_execution_backend(),
+        PbrExecutionBackend::DirectLegacy
+    );
+    assert_eq!(fresh_bridge.pipeline_cache_path(), Some(cache_path));
+
+    let async_diag = AsyncComputeDiagnostics {
+        requested_enabled: true,
+        active_mode: AsyncComputeMode::SingleQueueFallback,
+        async_compute_active: false,
+        fallback_reason: Some(AsyncComputeFallbackReason::CpuDeviceForcedFallback),
+        capabilities: AsyncComputeCapabilities {
+            is_cpu_device: true,
+            graphics_queue_family: 0,
+            compute_queue_family: None,
+            dedicated_compute_family: false,
+            compute_queue_count: 0,
+            timeline_semaphore_feature: true,
+            synchronization2_feature: true,
+        },
+        active_compute_queue_family: 0,
+        requires_qfot: false,
+    };
+    let cache_outcome =
+        PipelineCacheLoadOutcome::Rebuilt(PipelineCacheInvalidateReason::MissingFile);
+    {
+        let diag = app_a
+            .resources_mut()
+            .get_mut::<RenderDiagnosticsResource>()
+            .expect("diagnostics");
+        diag.update_r8_diagnostics(
+            PbrExecutionBackend::DirectLegacy,
+            PbrGeometryPath::VisibilityBuffer,
+            PbrShadowPath::Vsm,
+            Some(async_diag),
+            Some(cache_outcome),
+        );
+        assert_eq!(diag.execution_backend(), PbrExecutionBackend::DirectLegacy);
+        assert_eq!(diag.geometry_path(), PbrGeometryPath::VisibilityBuffer);
+        assert_eq!(diag.shadow_path(), PbrShadowPath::Vsm);
+        assert_eq!(diag.async_compute(), Some(async_diag));
+        assert_eq!(diag.pipeline_cache_outcome(), Some(cache_outcome));
+    }
+
+    {
+        let retained = app_a
+            .resources_mut()
+            .get_mut::<RetainedRenderWorld>()
+            .expect("retained a mut");
+        retained.capture_pie_snapshot();
+    }
+
+    reset_render_resources_for_pie(app_a.resources_mut());
+    {
+        let retained = app_a
+            .resources()
+            .get::<RetainedRenderWorld>()
+            .expect("retained after reset");
+        assert!(retained.is_r8_empty());
+        assert_eq!(retained.geometry_path(), PbrGeometryPath::ClassicMainPbr);
+        assert_eq!(retained.shadow_path(), PbrShadowPath::Csm);
+        assert!(retained.visibility_buffer().is_none());
+        assert!(retained.vsm().is_none());
+
+        let reset_r8 = bridge.r8_state();
+        assert!(reset_r8.is_empty());
+        assert_eq!(reset_r8.geometry_path, PbrGeometryPath::ClassicMainPbr);
+        assert_eq!(reset_r8.shadow_path, PbrShadowPath::Csm);
+        assert!(reset_r8.visibility_buffer.is_none());
+        assert!(reset_r8.vsm.is_none());
+        assert_eq!(
+            bridge.pbr_execution_backend(),
+            PbrExecutionBackend::RenderGraphUnified
+        );
+        assert!(bridge.pipeline_cache_path().is_none());
+
+        let diag = app_a
+            .resources()
+            .get::<RenderDiagnosticsResource>()
+            .expect("diagnostics after reset");
+        assert_eq!(
+            diag.execution_backend(),
+            PbrExecutionBackend::RenderGraphUnified
+        );
+        assert_eq!(diag.geometry_path(), PbrGeometryPath::ClassicMainPbr);
+        assert_eq!(diag.shadow_path(), PbrShadowPath::Csm);
+        assert!(diag.async_compute().is_none());
+        assert!(diag.pipeline_cache_outcome().is_none());
+    }
+
+    {
+        let retained = app_a
+            .resources_mut()
+            .get_mut::<RetainedRenderWorld>()
+            .expect("retained a mut restore");
+        retained.restore_pie_snapshot();
+    }
+    let restored_hash = app_a
+        .resources()
+        .get::<RetainedRenderWorld>()
+        .expect("retained a restored")
+        .state_hash();
+    assert_eq!(
+        restored_hash, hash_a,
+        "PIE snapshot restore must preserve exact R8 state hash with zero residual"
+    );
+}

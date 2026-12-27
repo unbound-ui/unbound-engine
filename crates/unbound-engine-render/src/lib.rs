@@ -69,11 +69,12 @@ pub use retained::{
     HiZPyramidSettings, HiZPyramidSettingsComponent, PointLightComponent, RenderExtractStats,
     RenderMaterialOverride, RenderMesh, RenderSkinning, RetainedR1RenderState,
     RetainedR2RenderState, RetainedR4RenderState, RetainedR5RenderState, RetainedR7RenderState,
-    RetainedRenderWorld, SceneSnapshotSettings, SceneSnapshotSettingsComponent,
-    Sh9IrradianceVolume, Sh9IrradianceVolumeComponent, SkinMatrixPalette, SkyAtmosphereComponent,
-    SpotLightComponent, SsgiSettings, SsgiSettingsComponent, SsrSettings, SsrSettingsComponent,
-    TaaSettings, TaaSettingsComponent, VolumetricCloudSettings, VolumetricCloudSettingsComponent,
-    VolumetricFogSettings, VolumetricFogSettingsComponent,
+    RetainedR8RenderState, RetainedRenderWorld, SceneSnapshotSettings,
+    SceneSnapshotSettingsComponent, Sh9IrradianceVolume, Sh9IrradianceVolumeComponent,
+    SkinMatrixPalette, SkyAtmosphereComponent, SpotLightComponent, SsgiSettings,
+    SsgiSettingsComponent, SsrSettings, SsrSettingsComponent, TaaSettings, TaaSettingsComponent,
+    VolumetricCloudSettings, VolumetricCloudSettingsComponent, VolumetricFogSettings,
+    VolumetricFogSettingsComponent,
 };
 pub use shadow_cascades::{
     CsmCameraInput, CsmCascadeSet, CsmConfig, MAX_SHADOW_CASCADES, ShadowCascade,
@@ -128,7 +129,11 @@ pub use unbound_3d_pipelines::passes::{
     downsample_hiz_min_cpu, evaluate_sky_radiance, halton_jitter_ndc, halton_jitter_pixels,
     halton_radical_inverse,
 };
-pub use unbound_3d_pipelines::renderer::PbrExecutionBackend;
+pub use unbound_3d_pipelines::{
+    ClusterCullPart, PbrExecutionBackend, PbrGeometryPath, PbrShadowPath, VisibilityBufferConfig,
+    VisibilityBufferOutputs, VisibilityBufferPart, VisibilityBufferPlanIds, VsmError,
+    VsmFrameStats, VsmPageTableConfig, VsmPart, VsmPlanIds,
+};
 pub use unbound_3d_pipelines::sh9_bake::{
     UploadedSh9Volume, bake_sh9_probe_from_cubemap_faces, bake_sh9_probe_from_radiance_fn,
     bake_sh9_volume_cpu, cubemap_face_dir, sample_sh9_volume_cpu, sample_sh9_volumes_multi_cpu,
@@ -168,17 +173,21 @@ pub use unbound_3d_render::sh9::{
 pub use unbound_3d_render::vk_helpers::{
     AsyncComputeDiagnostics, AsyncComputeFallbackReason, AsyncComputeMode,
 };
+pub use unbound_3d_render::render_graph::HistoryInitPlacement;
 pub use unbound_3d_render::{
     BindlessBufferHandle, BindlessResourcePool, BindlessSamplerHandle, BindlessTextureHandle,
     BlendState, CanvasDesc, CanvasDimension, CanvasExtent, CanvasFormat, CanvasId, CanvasLifetime,
-    CanvasUsage, ColorAttachmentDesc, CullingDiagnostics, DepthState, DepthStencilAttachmentDesc,
-    DrawCommand, DrawPrimitive, GraphicsPipelineDesc, GroundGridConfig, ImageBarrierDesc,
-    LineVertex, LoadOp, Mat4Array, MeshId, OutputColorContract, PassCommand, PassDesc, PassKind,
-    PassQueueHint, PassResourceAccess, PassResourceBinding, PolygonMode, PrimitiveTopology,
-    RenderDiagnosticsSnapshot, RenderPassDiagnostics, RenderPassStatus, RenderResourceDiagnostics,
-    RenderResult, RenderStrategy, SceneInstance, ShaderModuleDesc, ShaderPipelineDesc,
-    ShaderReflectionDesc, ShaderStage, StencilState, StoreOp, StrategyFrameInput,
-    StrategyFramePlan, TextureRgba8, VertexInputLayout,
+    CanvasUsage, ColorAttachmentDesc, CullingDiagnostics, DEFAULT_FRAMES_IN_FLIGHT,
+    DeferredResourceRetireQueue, DepthState, DepthStencilAttachmentDesc, DrawCommand,
+    DrawPrimitive, FrameInFlightConfig, FrameInFlightRing, FrameSlotTicket, GraphicsPipelineDesc,
+    GroundGridConfig, ImageBarrierDesc, LineVertex, LoadOp, MAX_FRAMES_IN_FLIGHT,
+    MIN_FRAMES_IN_FLIGHT, Mat4Array, MeshId, OutputColorContract, PassCommand, PassDesc, PassKind,
+    PassQueueHint, PassResourceAccess, PassResourceBinding, PlannedQfotBarrier, PolygonMode,
+    PrimitiveTopology, QueueDomain, RenderDiagnosticsSnapshot, RenderPassDiagnostics,
+    RenderPassStatus, RenderResourceDiagnostics, RenderResult, RenderStrategy, SceneInstance,
+    SegmentedSubmitConfig, SegmentedSubmitReport, ShaderModuleDesc, ShaderPipelineDesc,
+    ShaderReflectionDesc, ShaderStage, StagingAllocation, StagingRingAllocator, StencilState,
+    StoreOp, StrategyFrameInput, StrategyFramePlan, TextureRgba8, VertexInputLayout,
 };
 pub use visibility::{RenderLayer, RenderVisibility, VisibilityPolicy};
 

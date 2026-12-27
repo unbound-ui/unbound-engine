@@ -8,8 +8,9 @@ use unbound_3d_core::{
 };
 use unbound_3d_host::Viewport3DHostController;
 use unbound_3d_pipelines::{
-    DdgiProbeRelocationConfig, SceneSnapshotConfig, TransparentRefractionMaterialParams,
-    VolumetricCloudShadowConfig,
+    DdgiProbeRelocationConfig, DefaultPbrStrategy, PbrExecutionBackend, PbrGeometryPath,
+    PbrShadowPath, SceneSnapshotConfig, TransparentRefractionMaterialParams, VisibilityBufferConfig,
+    VolumetricCloudShadowConfig, VsmPageTableConfig,
     ibl::SkyIblParams,
     passes::{
         BloomTonemapConfig, ComputeVfxConfig, CsmShadowConfig, DdgiCascadeConfig, DdgiPassConfig,
@@ -18,11 +19,10 @@ use unbound_3d_pipelines::{
         TaaJitterPeriod, TaaPassConfig, VolumetricCloudConfig, VolumetricCloudQuality,
         VolumetricFogConfig, VolumetricFogTier,
     },
-    renderer::PbrExecutionBackend,
     strategy::R5AssemblyConfig,
 };
 use unbound_3d_render::{
-    CanvasExtent, CanvasFormat, MeshId, PassQueueHint, SceneInstance,
+    CanvasExtent, CanvasFormat, MeshId, PassQueueHint, RenderResult, SceneInstance,
     batching::RenderPassBucket,
     sh9::{
         GpuSh9VolumeDesc, SH9_VOLUME_FLAG_ENABLED, Sh9VolumeDescInput, Sh9VolumeValidationError,
@@ -1909,6 +1909,55 @@ impl RetainedR7RenderState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetainedR8RenderState {
+    pub geometry_path: PbrGeometryPath,
+    pub shadow_path: PbrShadowPath,
+    pub visibility_buffer: Option<VisibilityBufferConfig>,
+    pub vsm: Option<VsmPageTableConfig>,
+    pub r8_revision: u64,
+}
+
+impl Default for RetainedR8RenderState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RetainedR8RenderState {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            geometry_path: PbrGeometryPath::ClassicMainPbr,
+            shadow_path: PbrShadowPath::Csm,
+            visibility_buffer: None,
+            vsm: None,
+            r8_revision: 0,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.geometry_path == PbrGeometryPath::ClassicMainPbr
+            && self.shadow_path == PbrShadowPath::Csm
+            && self.visibility_buffer.is_none()
+            && self.vsm.is_none()
+    }
+
+    pub fn apply_to_strategy(&self, strategy: &mut DefaultPbrStrategy) -> RenderResult<()> {
+        strategy.set_r8_visibility_buffer(self.visibility_buffer.clone())?;
+        strategy.set_r8_vsm(self.vsm)?;
+        strategy.set_geometry_path(self.geometry_path);
+        strategy.set_shadow_path(self.shadow_path);
+        Ok(())
+    }
+
+    pub fn reset_for_pie(&mut self) {
+        *self = Self::new();
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkinMatrixPalette {
     matrices: Vec<Mat3x4>,
@@ -2045,6 +2094,7 @@ struct RetainedPieSnapshot {
     volumetric_cloud_settings: BTreeMap<Entity, VolumetricCloudSettingsComponent>,
     compute_vfx_settings: BTreeMap<Entity, ComputeVfxSettingsComponent>,
     r7_state: RetainedR7RenderState,
+    r8_state: RetainedR8RenderState,
     camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
@@ -2101,6 +2151,7 @@ pub struct RetainedRenderWorld {
     volumetric_cloud_settings: BTreeMap<Entity, VolumetricCloudSettingsComponent>,
     compute_vfx_settings: BTreeMap<Entity, ComputeVfxSettingsComponent>,
     r7_state: RetainedR7RenderState,
+    r8_state: RetainedR8RenderState,
     camera_layer_mask: RenderLayerMask,
     next_instance_id: u32,
     frame_index: u64,
@@ -2159,6 +2210,7 @@ impl Clone for RetainedRenderWorld {
             volumetric_cloud_settings: self.volumetric_cloud_settings.clone(),
             compute_vfx_settings: self.compute_vfx_settings.clone(),
             r7_state: self.r7_state.clone(),
+            r8_state: self.r8_state.clone(),
             camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
@@ -2226,6 +2278,7 @@ impl RetainedRenderWorld {
             volumetric_cloud_settings: BTreeMap::new(),
             compute_vfx_settings: BTreeMap::new(),
             r7_state: RetainedR7RenderState::new(),
+            r8_state: RetainedR8RenderState::new(),
             camera_layer_mask: RenderLayerMask::DEFAULT,
             next_instance_id: 1,
             frame_index: 0,
@@ -2905,6 +2958,76 @@ impl RetainedRenderWorld {
         }
     }
 
+    #[inline]
+    #[must_use]
+    pub const fn r8_revision(&self) -> u64 {
+        self.r8_state.r8_revision
+    }
+
+    #[must_use]
+    pub fn r8_render_state(&self) -> RetainedR8RenderState {
+        self.r8_state.clone()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_r8_empty(&self) -> bool {
+        self.r8_state.is_empty()
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn geometry_path(&self) -> PbrGeometryPath {
+        self.r8_state.geometry_path
+    }
+
+    pub fn set_geometry_path(&mut self, path: PbrGeometryPath) {
+        if self.r8_state.geometry_path != path {
+            self.r8_state.geometry_path = path;
+            self.r8_state.r8_revision = self.r8_state.r8_revision.wrapping_add(1);
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn shadow_path(&self) -> PbrShadowPath {
+        self.r8_state.shadow_path
+    }
+
+    pub fn set_shadow_path(&mut self, path: PbrShadowPath) {
+        if self.r8_state.shadow_path != path {
+            self.r8_state.shadow_path = path;
+            self.r8_state.r8_revision = self.r8_state.r8_revision.wrapping_add(1);
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn visibility_buffer(&self) -> Option<&VisibilityBufferConfig> {
+        self.r8_state.visibility_buffer.as_ref()
+    }
+
+    pub fn set_visibility_buffer(&mut self, config: Option<VisibilityBufferConfig>) {
+        if self.r8_state.visibility_buffer != config {
+            self.r8_state.visibility_buffer = config;
+            self.r8_state.r8_revision = self.r8_state.r8_revision.wrapping_add(1);
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn vsm(&self) -> Option<&VsmPageTableConfig> {
+        self.r8_state.vsm.as_ref()
+    }
+
+    pub fn set_vsm(&mut self, config: Option<VsmPageTableConfig>) {
+        if self.r8_state.vsm != config {
+            self.r8_state.vsm = config;
+            self.r8_state.r8_revision = self.r8_state.r8_revision.wrapping_add(1);
+        }
+    }
+
+
     #[must_use]
     pub fn transparent_material_params_of(
         &self,
@@ -3118,6 +3241,7 @@ impl RetainedRenderWorld {
             &self.compute_vfx_settings,
         );
         hash_r7_state(&mut hasher, &self.r7_state);
+        hash_r8_state(&mut hasher, &self.r8_state);
 
         hasher.finalize()
     }
@@ -3211,6 +3335,13 @@ impl RetainedRenderWorld {
                 ..RetainedR7RenderState::new()
             };
         }
+        if !self.r8_state.is_empty() {
+            let next_rev = self.r8_state.r8_revision.wrapping_add(1);
+            self.r8_state = RetainedR8RenderState {
+                r8_revision: next_rev,
+                ..RetainedR8RenderState::new()
+            };
+        }
         if self.camera_layer_mask != RenderLayerMask::DEFAULT {
             self.camera_layer_mask = RenderLayerMask::DEFAULT;
             self.camera_layer_mask_revision = self.camera_layer_mask_revision.wrapping_add(1);
@@ -3240,6 +3371,7 @@ impl RetainedRenderWorld {
         self.volumetric_cloud_settings.clear();
         self.compute_vfx_settings.clear();
         self.r7_state.reset_for_pie();
+        self.r8_state.reset_for_pie();
         self.camera_layer_mask = RenderLayerMask::DEFAULT;
         self.next_instance_id = 1;
         self.frame_index = 0;
@@ -3964,6 +4096,7 @@ impl PieParticipant for RetainedRenderWorld {
             volumetric_cloud_settings: self.volumetric_cloud_settings.clone(),
             compute_vfx_settings: self.compute_vfx_settings.clone(),
             r7_state: self.r7_state.clone(),
+            r8_state: self.r8_state.clone(),
             camera_layer_mask: self.camera_layer_mask,
             next_instance_id: self.next_instance_id,
             frame_index: self.frame_index,
@@ -4025,6 +4158,7 @@ impl PieParticipant for RetainedRenderWorld {
             self.volumetric_cloud_settings = saved.volumetric_cloud_settings;
             self.compute_vfx_settings = saved.compute_vfx_settings;
             self.r7_state = saved.r7_state;
+            self.r8_state = saved.r8_state;
             self.camera_layer_mask = saved.camera_layer_mask;
             self.next_instance_id = saved.next_instance_id;
             self.frame_index = saved.frame_index;
@@ -4118,6 +4252,60 @@ fn hash_r7_state(hasher: &mut Blake3Hasher, state: &RetainedR7RenderState) {
         None => hasher.write_bool(false),
     }
 }
+
+fn hash_r8_state(hasher: &mut Blake3Hasher, state: &RetainedR8RenderState) {
+    hasher.write_u64(state.r8_revision);
+    hasher.write_u32(match state.geometry_path {
+        PbrGeometryPath::ClassicMainPbr => 0,
+        PbrGeometryPath::VisibilityBuffer => 1,
+    });
+    hasher.write_u32(match state.shadow_path {
+        PbrShadowPath::Csm => 0,
+        PbrShadowPath::Vsm => 1,
+    });
+    match state.visibility_buffer {
+        Some(ref cfg) => {
+            hasher.write_bool(true);
+            hasher.write_u32(cfg.width);
+            hasher.write_u32(cfg.height);
+            hasher.write_u32(cfg.hdr_format.as_raw() as u32);
+            hasher.write_u32(cfg.depth_format.as_raw() as u32);
+            hasher.write_bool(cfg.reverse_z);
+            hasher.write_u32(match cfg.cull_mode {
+                CullMode::None => 0,
+                CullMode::Back => 1,
+                CullMode::Front => 2,
+            });
+            hasher.write_u32(match cfg.front_face {
+                FrontFace::CounterClockwise => 0,
+                FrontFace::Clockwise => 1,
+            });
+            hasher.write_bool(cfg.enable_frustum_cull);
+            hasher.write_bool(cfg.enable_backface_cull);
+            for &v in &cfg.clear_color {
+                hasher.write_f32(v);
+            }
+        }
+        None => hasher.write_bool(false),
+    }
+    match state.vsm {
+        Some(ref cfg) => {
+            hasher.write_bool(true);
+            hasher.write_u32(cfg.page_size);
+            hasher.write_u32(cfg.page_table_dim);
+            hasher.write_u32(cfg.sun_clipmap_levels);
+            hasher.write_u32(cfg.max_local_lights);
+            hasher.write_u32(cfg.physical_pool_pages_x);
+            hasher.write_u32(cfg.physical_pool_pages_y);
+            hasher.write_u32(cfg.max_dirty_pages_per_frame);
+            hasher.write_f32(cfg.clipmap_base_world_extent);
+            hasher.write_f32(cfg.clipmap_depth_range);
+            hasher.write_bool(cfg.reverse_z);
+        }
+        None => hasher.write_bool(false),
+    }
+}
+
 
 fn hash_r1_state(
     hasher: &mut Blake3Hasher,
