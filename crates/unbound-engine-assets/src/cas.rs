@@ -583,7 +583,7 @@ impl LocalCasStore {
                 reason: String::from("CAS recipe record is not valid UTF-8"),
             });
         };
-        let record = match CasRecipeRecord::from_ron(&ron_text) {
+        let record = match CasRecipeRecord::from_ron(ron_text) {
             Ok(rec) => rec,
             Err(err) => {
                 return Ok(CasLookupOutcome::Corrupted {

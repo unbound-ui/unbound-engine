@@ -1412,6 +1412,8 @@ pub struct NavRuntime {
     cursor_updates_scratch: Vec<(AgentId, Vec3)>,
     avoidance_scratch: AvoidanceScratch,
     avoidance_output_scratch: Vec<(u64, Vec3)>,
+    path_scratch: Vec<NavPathStep>,
+    preferred_vel_scratch: Vec<(u64, Vec3)>,
     pie_snapshot: Option<NavRuntimePieSnapshot>,
 }
 
@@ -1447,6 +1449,8 @@ impl NavRuntime {
             cursor_updates_scratch: Vec::new(),
             avoidance_scratch: AvoidanceScratch::new(),
             avoidance_output_scratch: Vec::new(),
+            path_scratch: Vec::new(),
+            preferred_vel_scratch: Vec::new(),
             pie_snapshot: None,
         }
     }
@@ -2148,6 +2152,46 @@ impl NavRuntime {
         out.into_iter().collect()
     }
 
+    fn compute_deterministic_preferred_velocity(
+        &self,
+        position: Vec3,
+        target: Vec3,
+        desired_speed: f32,
+        path_scratch: &mut Vec<NavPathStep>,
+    ) -> Vec3 {
+        let safe_pos = sanitize_vec3(position);
+        let safe_speed = sanitize_non_negative_cost(desired_speed);
+        if safe_speed <= 0.0 {
+            return Vec3::ZERO;
+        }
+        if self.find_path_into(safe_pos, target, path_scratch).is_ok() {
+            let mut chosen_waypoint: Option<Vec3> = None;
+            for &step in path_scratch.as_slice() {
+                match step {
+                    NavPathStep::Waypoint(point) => {
+                        let delta = Vec3::new(point.x - safe_pos.x, 0.0, point.z - safe_pos.z);
+                        chosen_waypoint = Some(point);
+                        if delta.length_squared() > 1e-4 {
+                            break;
+                        }
+                    }
+                    NavPathStep::AnimationLink { start_point, .. } => {
+                        chosen_waypoint = Some(start_point);
+                        break;
+                    }
+                }
+            }
+            if let Some(wp) = chosen_waypoint {
+                let dir = Vec3::new(wp.x - safe_pos.x, 0.0, wp.z - safe_pos.z).normalize_or_zero();
+                if dir.length_squared() > 1e-6 {
+                    return sanitize_vec3(dir * safe_speed);
+                }
+            }
+        }
+        let fallback_dir = horizontal_intent_dir(safe_pos, Vec3::ZERO, Some(target));
+        sanitize_vec3(fallback_dir * safe_speed)
+    }
+
     pub fn step_with_avoidance_into(
         &mut self,
         delta_time: f32,
@@ -2155,6 +2199,51 @@ impl NavRuntime {
         out: &mut Vec<(u64, Vec3)>,
     ) {
         self.step(delta_time);
+
+        // Bypass landmass's internal dodgy_2d avoidance velocity (whose VisibilitySet
+        // iterates HashSet<u32> in random order and yields non-deterministic obstacle
+        // constraints) by deriving pure straight-path preferred velocities before
+        // running our deterministic ORCA/RVO solver.
+        let mut path_scratch = std::mem::take(&mut self.path_scratch);
+        let mut pref_updates = std::mem::take(&mut self.preferred_vel_scratch);
+        pref_updates.clear();
+        for (&handle, entry) in &self.agents {
+            if entry.desired_velocity_override.is_some()
+                || matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. })
+            {
+                continue;
+            }
+            let Some(agent) = self.archipelago.get_agent(entry.id) else {
+                continue;
+            };
+            let pref = if agent.state() == AgentState::Moving
+                && let Some(target) = agent.current_target
+            {
+                self.compute_deterministic_preferred_velocity(
+                    agent.position,
+                    target,
+                    agent.desired_speed,
+                    &mut path_scratch,
+                )
+            } else {
+                Vec3::ZERO
+            };
+            pref_updates.push((handle, pref));
+        }
+        self.path_scratch = path_scratch;
+
+        let mut pref_idx = 0;
+        for (&handle, entry) in &mut self.agents {
+            while pref_idx < pref_updates.len() && pref_updates[pref_idx].0 < handle {
+                pref_idx += 1;
+            }
+            if pref_idx < pref_updates.len() && pref_updates[pref_idx].0 == handle {
+                entry.desired_velocity_override = Some(pref_updates[pref_idx].1);
+                pref_idx += 1;
+            }
+        }
+        self.preferred_vel_scratch = pref_updates;
+
         let solver = DeterministicLocalAvoidanceSolver::new(config);
         let mut scratch = std::mem::take(&mut self.avoidance_scratch);
         solver.solve_iter_into(self.avoidance_agents_iter(), &mut scratch, out);
@@ -2168,13 +2257,16 @@ impl NavRuntime {
             if out_idx < out.len() && out[out_idx].0 == handle {
                 let vel = out[out_idx].1;
                 out_idx += 1;
-                if !matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. })
-                    && self
+                if !matches!(entry.link_phase, AnimationLinkPhase::Traversing { .. }) {
+                    let is_moving = self
                         .archipelago
                         .get_agent(entry.id)
-                        .is_some_and(|a| a.state() == AgentState::Moving)
-                {
-                    entry.desired_velocity_override = Some(sanitize_vec3(vel));
+                        .is_some_and(|a| a.state() == AgentState::Moving);
+                    entry.desired_velocity_override = Some(if is_moving {
+                        sanitize_vec3(vel)
+                    } else {
+                        Vec3::ZERO
+                    });
                 }
             }
         }
@@ -2841,6 +2933,8 @@ impl PieParticipant for NavRuntime {
         self.cursor_updates_scratch.clear();
         self.avoidance_scratch.clear();
         self.avoidance_output_scratch.clear();
+        self.path_scratch.clear();
+        self.preferred_vel_scratch.clear();
         self.archipelago.update(1.0 / 60.0);
     }
 
