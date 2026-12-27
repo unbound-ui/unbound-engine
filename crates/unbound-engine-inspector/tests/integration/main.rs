@@ -4,6 +4,7 @@ mod editor_pie_passthrough;
 mod i18n_asset_variant_panel;
 mod i18n_font_locale_panel;
 mod i18n_qa_panel;
+mod i18n_variant_history_panel;
 mod live_ctl;
 mod mod_conflict_panel;
 mod mod_delta_bundle_panel;
