@@ -37,6 +37,7 @@ pub mod mod_stack;
 pub mod narrative_dialogue_delta_patch;
 pub mod narrative_media_bundle;
 pub mod narrative_media_delta_patch;
+pub mod narrative_quest_delta_patch;
 pub mod patch_bundle;
 pub mod reload;
 pub mod scene;
@@ -554,6 +555,43 @@ pub use narrative_media_delta_patch::{
     NarrativeMediaDeltaVerificationReport, apply_narrative_media_delta,
     apply_narrative_media_delta_cloned, diagnose_narrative_media_delta, plan_narrative_media_delta,
     verify_narrative_media_delta,
+};
+pub use narrative_quest_delta_patch::{
+    MAX_NARRATIVE_QUEST_DELTA_BYTES, MAX_NARRATIVE_QUEST_FLAG_ID_LEN,
+    MAX_NARRATIVE_QUEST_FLAGS_PER_ELEMENT, MAX_NARRATIVE_QUEST_ID_LEN,
+    MAX_NARRATIVE_QUEST_METADATA_ENTRIES, MAX_NARRATIVE_QUEST_METADATA_KEY_LEN,
+    MAX_NARRATIVE_QUEST_METADATA_VALUE_LEN, MAX_NARRATIVE_QUEST_OBJECTIVE_ID_LEN,
+    MAX_NARRATIVE_QUEST_OBJECTIVES_PER_STAGE, MAX_NARRATIVE_QUEST_PREREQUISITES,
+    MAX_NARRATIVE_QUEST_REWARD_TAGS, MAX_NARRATIVE_QUEST_STAGE_ID_LEN,
+    MAX_NARRATIVE_QUEST_STAGES_PER_QUEST, MAX_NARRATIVE_QUEST_TAG_LEN, MAX_NARRATIVE_QUEST_TAGS,
+    MAX_NARRATIVE_QUEST_TRANSITION_ID_LEN, MAX_NARRATIVE_QUEST_TRANSITIONS_PER_STAGE,
+    MAX_NARRATIVE_QUEST_WORKSPACE_ID_LEN, MAX_NARRATIVE_QUESTS_PER_SET,
+    NARRATIVE_QUEST_CONFLICT_REPORT_DIGEST_DOMAIN, NARRATIVE_QUEST_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_DIGEST_DOMAIN, NARRATIVE_QUEST_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_ROLLBACK_DIGEST_DOMAIN, NARRATIVE_QUEST_DELTA_SCHEMA_VERSION,
+    NARRATIVE_QUEST_DELTA_VERIFICATION_DIGEST_DOMAIN, NARRATIVE_QUEST_SET_SNAPSHOT_DIGEST_DOMAIN,
+    NarrativeQuestConflictItem, NarrativeQuestConflictKind, NarrativeQuestConflictReport,
+    NarrativeQuestDeltaApplyOutcome, NarrativeQuestDeltaDiagnostic,
+    NarrativeQuestDeltaDiagnosticCode, NarrativeQuestDeltaDiagnosticReport,
+    NarrativeQuestDeltaDiagnosticSeverity, NarrativeQuestDeltaDiagnosticSummary,
+    NarrativeQuestDeltaError, NarrativeQuestDeltaOpKind, NarrativeQuestDeltaPatch,
+    NarrativeQuestDeltaPreflightOptions, NarrativeQuestDeltaRollbackPlan, NarrativeQuestDeltaStats,
+    NarrativeQuestDeltaVerificationReport, NarrativeQuestGraphDelta, NarrativeQuestGraphDeltaOp,
+    NarrativeQuestProtectedDelta, NarrativeQuestProtectedDeltaOp, NarrativeQuestScalarDelta,
+    NarrativeQuestSetSnapshot, NarrativeQuestSetSnapshotBuilder, QuestGraphRecord, QuestObjective,
+    QuestProtectionPolicy, QuestStage, QuestStageKind, QuestTransition,
+    apply_narrative_quest_delta, apply_narrative_quest_delta_cloned,
+    apply_narrative_quest_delta_cloned_with_options, apply_narrative_quest_delta_rollback,
+    apply_narrative_quest_delta_rollback_cloned, apply_narrative_quest_delta_with_options,
+    build_narrative_quest_rollback_plan, detect_narrative_quest_patch_conflicts,
+    diagnose_narrative_quest_delta, diagnose_narrative_quest_delta_with_options,
+    plan_narrative_quest_delta, plan_narrative_quest_delta_with_rollback,
+    preflight_narrative_quest_delta, preflight_narrative_quest_delta_with_options,
+    validate_narrative_quest_flag_id, validate_narrative_quest_id,
+    validate_narrative_quest_loc_key, validate_narrative_quest_objective_id,
+    validate_narrative_quest_stage_id, validate_narrative_quest_transition_id,
+    validate_narrative_quest_workspace_id, verify_narrative_quest_delta,
+    verify_narrative_quest_delta_with_options,
 };
 pub use patch_bundle::{
     AssetSnapshot, AssetSnapshotEntry, ChunkDeltaOp, ContentDigest, CookRecipeInput,
