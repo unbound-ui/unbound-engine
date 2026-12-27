@@ -10,6 +10,7 @@ pub mod hot_reload;
 pub mod i18n_delta_patch;
 pub mod i18n_font_fallback_store;
 pub mod i18n_glossary_term_store;
+pub mod i18n_locale_catalog_delta_patch_store;
 pub mod i18n_locale_pref_store;
 pub mod i18n_ron_bundle;
 pub mod i18n_variant_delta_patch_store;
@@ -164,6 +165,54 @@ pub use i18n_glossary_term_store::{
     to_canonical_i18n_glossary_term_snapshot_json_into,
     to_canonical_i18n_glossary_term_snapshot_ron,
     to_canonical_i18n_glossary_term_snapshot_ron_into, validate_glossary_identifier,
+};
+pub use i18n_locale_catalog_delta_patch_store::{
+    I18N_LOCALE_CATALOG_DELTA_PATCH_ACTIVE_FILE_NAME,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_BACKUP_SUFFIX,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_CATALOG_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_FILE_EXTENSION,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_HISTORY_DIR_NAME,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_MAX_AUDIT_FINDINGS, I18N_LOCALE_CATALOG_DELTA_PATCH_MAX_DELTAS,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_MAX_PATCH_ID_LEN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_MAX_PLACEHOLDERS,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_MAX_TEXT_LEN, I18N_LOCALE_CATALOG_DELTA_PATCH_MIN_PATCH_ID_LEN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_QUARANTINE_SUFFIX,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_SCHEMA_VERSION,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_DIR_NAME, I18N_LOCALE_CATALOG_DELTA_PATCH_TEMP_SUFFIX,
+    I18nLocaleCatalogDeltaApprovalOptions, I18nLocaleCatalogDeltaAuditFinding,
+    I18nLocaleCatalogDeltaAuditStatus, I18nLocaleCatalogDeltaOpKind,
+    I18nLocaleCatalogDeltaPatchBuildParams, I18nLocaleCatalogDeltaPatchDiff,
+    I18nLocaleCatalogDeltaPatchDiffChangeKind, I18nLocaleCatalogDeltaPatchDiffEntry,
+    I18nLocaleCatalogDeltaPatchFaultInjection, I18nLocaleCatalogDeltaPatchQuarantineRecord,
+    I18nLocaleCatalogDeltaPatchRecoveryReport, I18nLocaleCatalogDeltaPatchRecoverySource,
+    I18nLocaleCatalogDeltaPatchRollbackReport, I18nLocaleCatalogDeltaPatchSafeLoadOutcome,
+    I18nLocaleCatalogDeltaPatchSaveReport, I18nLocaleCatalogDeltaPatchSnapshot,
+    I18nLocaleCatalogDeltaPatchStats, I18nLocaleCatalogDeltaPatchStore,
+    I18nLocaleCatalogDeltaPatchStoreConfig, I18nLocaleCatalogDeltaPatchStoreError,
+    I18nLocaleCatalogDeltaPatchSummary, I18nLocaleCatalogDeltaPreflightAudit,
+    I18nLocaleCatalogSnapshot, I18nLocaleMessageDelta, I18nLocaleMessageProtectionPolicy,
+    I18nLocaleMessageRecord, I18nLocaleMessageStatus, I18nLocalePlaceholderType,
+    I18nLocalePluralCategory, apply_i18n_locale_catalog_delta_patch_to_catalog,
+    apply_i18n_locale_catalog_delta_patch_to_catalog_with_options,
+    diff_i18n_locale_catalog_delta_patch_snapshots,
+    parse_i18n_locale_catalog_delta_patch_json_bytes,
+    parse_i18n_locale_catalog_delta_patch_json_str,
+    parse_i18n_locale_catalog_delta_patch_ron_bytes, parse_i18n_locale_catalog_delta_patch_ron_str,
+    to_canonical_i18n_locale_catalog_delta_patch_json,
+    to_canonical_i18n_locale_catalog_delta_patch_json_into,
+    to_canonical_i18n_locale_catalog_delta_patch_ron,
+    to_canonical_i18n_locale_catalog_delta_patch_ron_into,
+    validate_i18n_locale_catalog_delta_patch_id, validate_i18n_locale_catalog_id,
+    validate_i18n_locale_message_key,
 };
 pub use i18n_locale_pref_store::{
     LOCALE_PREF_DEFAULT_FILE_NAME, LOCALE_PREF_DIGEST_DOMAIN, LOCALE_PREF_FILE_EXTENSION,
