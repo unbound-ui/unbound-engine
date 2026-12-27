@@ -17,8 +17,16 @@ fn hub_bin() -> &'static str {
 }
 
 fn normalize_root(text: &str, root: &Path) -> String {
-    let norm_root = root.to_string_lossy().replace('\\', "/");
-    text.replace('\\', "/").replace(&norm_root, "<ROOT>")
+    let raw_root = root.to_string_lossy();
+    let posix_root = raw_root.replace('\\', "/");
+    let json_escaped_root = raw_root.replace('\\', "\\\\").replace('"', "\\\"");
+    let json_posix_root = posix_root.replace('"', "\\\"");
+    text.replace(&json_escaped_root, "<ROOT>")
+        .replace(&json_posix_root, "<ROOT>")
+        .replace(raw_root.as_ref(), "<ROOT>")
+        .replace(&posix_root, "<ROOT>")
+        .replace("\\\\", "/")
+        .replace('\\', "/")
 }
 
 const VALID_UTF8_GRAPH_RON: &str = r#"// 中文注释：动画图确定性测试
@@ -580,4 +588,32 @@ fn cli_fault_injection_missing_and_corrupt_inputs_stable_exit_codes() {
         .output()
         .expect("spawn --help");
     assert_eq!(help_out.status.code(), Some(i32::from(EXIT_OK)));
+}
+
+#[test]
+fn normalize_root_handles_windows_json_escaped_raw_and_posix_paths() {
+    let win_root_a = Path::new(r"C:\Users\RUNNER~1\Temp\val_a");
+    let win_root_b = Path::new(r"C:\Users\RUNNER~1\Temp\val_b");
+
+    let json_a = r#"{"dir":"C:\\Users\\RUNNER~1\\Temp\\val_a","f":"C:\\Users\\RUNNER~1\\Temp\\val_a\\sub\\a.ron"}"#;
+    let json_b = r#"{"dir":"C:\\Users\\RUNNER~1\\Temp\\val_b","f":"C:\\Users\\RUNNER~1\\Temp\\val_b\\sub\\a.ron"}"#;
+    assert_eq!(
+        normalize_root(json_a, win_root_a),
+        normalize_root(json_b, win_root_b)
+    );
+    assert_eq!(
+        normalize_root(json_a, win_root_a),
+        r#"{"dir":"<ROOT>","f":"<ROOT>/sub/a.ron"}"#
+    );
+
+    let raw_a = r"dir=C:\Users\RUNNER~1\Temp\val_a\sub\a.ron";
+    let raw_b = r"dir=C:\Users\RUNNER~1\Temp\val_b\sub\a.ron";
+    assert_eq!(
+        normalize_root(raw_a, win_root_a),
+        normalize_root(raw_b, win_root_b)
+    );
+    assert_eq!(normalize_root(raw_a, win_root_a), "dir=<ROOT>/sub/a.ron");
+
+    let posix_a = "dir=C:/Users/RUNNER~1/Temp/val_a/sub/a.ron";
+    assert_eq!(normalize_root(posix_a, win_root_a), "dir=<ROOT>/sub/a.ron");
 }
