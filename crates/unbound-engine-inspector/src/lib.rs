@@ -3,9 +3,11 @@ pub mod diff;
 pub mod error;
 pub mod flamegraph_export;
 pub mod graph_schema;
+pub mod i18n_font_locale_panel;
 pub mod i18n_qa_panel;
 pub mod live_ctl;
 pub mod mod_conflict_panel;
+pub mod mod_hot_reload_panel;
 pub mod mod_save_quarantine_panel;
 pub mod mod_stack_panel;
 pub mod pie;
@@ -74,6 +76,15 @@ pub use graph_schema::{
     sanitize_signed_f32, sort_diagnostics_deterministically, validate_anim_graph_ron,
     validate_event_blueprint_ron,
 };
+pub use i18n_font_locale_panel::{
+    DEFAULT_TEXT_EXPANSION_BUDGET_PERMILLE, FontFallbackHitEntry,
+    I18N_FONT_LOCALE_PANEL_DIGEST_DOMAIN, I18N_FONT_LOCALE_PANEL_SCHEMA_VERSION,
+    I18nFontLocaleAction, I18nFontLocaleAlert, I18nFontLocaleAlertSeverity, I18nFontLocaleFilter,
+    I18nFontLocalePanel, I18nFontLocaleSnapshot, I18nFontLocaleSortOrder, I18nFontLocaleSummary,
+    I18nMissingGlyphReason, I18nScriptGroup, LocaleCandidateEntry, LocaleCandidateStatus,
+    LocalePackCatalogInput, LocaleTextDirection, MAX_PSEUDO_EXPANSION_PERMILLE,
+    PseudoPreviewConfig, PseudoPreviewMode, TextExpansionWarning,
+};
 pub use i18n_qa_panel::{
     I18N_QA_PANEL_DIGEST_DOMAIN, I18N_QA_PANEL_SCHEMA_VERSION, I18nHotReloadRecord,
     I18nHotReloadStatus, I18nLocaleSortOrder, I18nQaAlert, I18nQaAlertKind, I18nQaPanelDiff,
@@ -116,6 +127,17 @@ pub use mod_conflict_panel::{
     ModDependencyDiagnosticEntry, ModTopologyDiagnosticCategory, ModTopologyNode,
     ModTopologySortOrder, classify_owner_flip_severity, classify_resolve_diagnostic_category,
     classify_resolve_severity, classify_shadow_kind_severity, diff_mod_conflict_panels,
+};
+pub use mod_hot_reload_panel::{
+    HotReloadAffectedModEntry, HotReloadCheckpointView, HotReloadColdRestartEntry,
+    HotReloadInvalidationAssetEntry, HotReloadModImpactChange, HotReloadShadowedEventEntry,
+    HotReloadTransactionEntry, HotReloadTransactionStatusChange, HotReloadTriggerEventEntry,
+    MOD_HOT_RELOAD_PANEL_DIGEST_DOMAIN, MOD_HOT_RELOAD_PANEL_SCHEMA_VERSION, ModHotReloadPanelDiff,
+    ModHotReloadPanelFilter, ModHotReloadPanelInput, ModHotReloadPanelSnapshot,
+    ModHotReloadPanelSummary, ModHotReloadReasonCode, ModHotReloadRollbackStats,
+    ModHotReloadSortOrder, ModHotReloadTransactionInput, ModHotReloadTransactionOutcome,
+    classify_hot_reload_strategy_severity, classify_invalidation_reason_severity,
+    classify_transaction_outcome_severity, diff_mod_hot_reload_panels,
 };
 pub use mod_save_quarantine_panel::{
     MOD_SAVE_QUARANTINE_PANEL_DIGEST_DOMAIN, MOD_SAVE_QUARANTINE_PANEL_SCHEMA_VERSION,

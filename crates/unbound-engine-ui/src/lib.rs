@@ -6,6 +6,7 @@ pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
 pub mod i18n_import;
+pub mod i18n_locale_switch_view;
 pub mod i18n_plural_bidi;
 pub mod i18n_qa;
 pub mod i18n_reflow_audit;
@@ -75,6 +76,20 @@ pub use i18n_import::{
     hot_reload_i18n_csv_batch, hot_reload_i18n_csv_batch_with_scratch, import_i18n_csv,
     import_i18n_csv_with_scratch, parse_rfc4180_csv_into, preview_i18n_csv_import,
     preview_i18n_csv_import_with_scratch,
+};
+pub use i18n_locale_switch_view::{
+    DEFAULT_COVERAGE_WARNING_THRESHOLD_PERMILLE, DEFAULT_LOCALE_FALLBACK_TAG,
+    DEFAULT_MISSING_KEY_MARKER, I18N_LOCALE_SWITCH_DIFF_DIGEST_DOMAIN,
+    I18N_LOCALE_SWITCH_SNAPSHOT_DIGEST_DOMAIN, I18N_LOCALE_SWITCH_STATE_DIGEST_DOMAIN,
+    I18N_LOCALE_SWITCH_VIEW_SCHEMA_VERSION, LocaleCoverageSummary, LocaleDebugSettings,
+    LocaleDirectionFilter, LocaleFallbackHop, LocaleFallbackHopStatus, LocaleHotReloadScope,
+    LocalePackAvailability, LocalePackDescriptor, LocalePackFilter, LocalePackViewItem,
+    LocaleSwitchChangeEntry, LocaleSwitchChangeKind, LocaleSwitchCommitOutcome,
+    LocaleSwitchDraftDiff, LocaleSwitchEditError, LocaleSwitchEditOp, LocaleSwitchViewSnapshot,
+    LocaleSwitchViewState, MAX_PSEUDO_EXPANSION_PERCENT, PseudoTranslationMode,
+    ResolvedFallbackChain, extract_region_code, format_locale_switch_diff_json,
+    format_locale_switch_diff_json_into, format_locale_switch_snapshot_json,
+    format_locale_switch_snapshot_json_into, normalize_locale_tag_canonical,
 };
 pub use i18n_plural_bidi::{
     BIDI_FSI, BIDI_LRI, BIDI_PDI, BIDI_RLI, BidiIsolateMode, HorizontalSpan,

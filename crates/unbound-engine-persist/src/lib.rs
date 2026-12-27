@@ -8,11 +8,13 @@ pub mod envelope;
 pub mod error;
 pub mod hot_reload;
 pub mod i18n_delta_patch;
+pub mod i18n_locale_pref_store;
 pub mod i18n_ron_bundle;
 pub mod id;
 pub mod index;
 pub mod mod_fingerprint;
 pub mod mod_migration_audit;
+pub mod mod_profile_store;
 pub mod mod_quarantine_store;
 pub mod mod_save_policy;
 pub mod prefab_guard;
@@ -94,6 +96,27 @@ pub use i18n_delta_patch::{
     to_canonical_loc_rollback_journal_ron, to_canonical_loc_rollback_journal_ron_into,
     validate_loc_delta_patch_against_base,
 };
+pub use i18n_locale_pref_store::{
+    LOCALE_PREF_DEFAULT_FILE_NAME, LOCALE_PREF_DIGEST_DOMAIN, LOCALE_PREF_FILE_EXTENSION,
+    LOCALE_PREF_JOURNAL_DIGEST_DOMAIN, LOCALE_PREF_JOURNAL_EXTENSION,
+    LOCALE_PREF_JOURNAL_SCHEMA_VERSION, LOCALE_PREF_SCHEMA_VERSION, LocaleFontWeightPreference,
+    LocaleLayoutDirectionPreference, LocalePrefError, LocalePrefExpectedState,
+    LocalePrefFaultInjection, LocalePrefJournalState, LocalePrefRecoveryOutcome,
+    LocalePrefRecoveryReport, LocalePrefRollbackJournal, LocalePrefSaveReport, LocalePrefStore,
+    LocalePreferenceRecord, LocaleTypographyPreferences, MAX_CUSTOM_FALLBACK_LOCALES,
+    MAX_FONT_SCALE_PERCENT, MAX_LETTER_SPACING_MILLI_EM, MAX_LINE_HEIGHT_PERCENT,
+    MIN_FONT_SCALE_PERCENT, MIN_LETTER_SPACING_MILLI_EM, MIN_LINE_HEIGHT_PERCENT,
+    compute_locale_pref_digest, compute_locale_pref_digest_hex, load_locale_pref_file,
+    locale_pref_journal_path_for, parse_locale_pref_journal_json_bytes,
+    parse_locale_pref_journal_json_str, parse_locale_pref_journal_ron_bytes,
+    parse_locale_pref_journal_ron_str, parse_locale_pref_json_bytes, parse_locale_pref_json_str,
+    parse_locale_pref_ron_bytes, parse_locale_pref_ron_str, recover_locale_pref_from_journal,
+    save_locale_pref_atomic, save_locale_pref_atomic_with_fault,
+    to_canonical_locale_pref_journal_json, to_canonical_locale_pref_journal_json_into,
+    to_canonical_locale_pref_journal_ron, to_canonical_locale_pref_journal_ron_into,
+    to_canonical_locale_pref_json, to_canonical_locale_pref_json_into,
+    to_canonical_locale_pref_ron, to_canonical_locale_pref_ron_into,
+};
 pub use i18n_ron_bundle::{
     LOC_RON_DIGEST_DOMAIN, LOC_RON_FILE_EXTENSION, LOC_RON_SCHEMA_VERSION, LocBundleDiffReport,
     LocConflictResolution, LocEntryDiff, LocEntryDiffKind, LocMergeAuditReport, LocMergePolicy,
@@ -134,6 +157,20 @@ pub use mod_migration_audit::{
     audit_envelopes_mod_compatibility, audit_slot_directory_mod_compatibility,
     audit_slot_manager_cloud_mod_compatibility, diff_mod_load_order, diff_mod_stacks,
     map_mod_mismatch_diagnostic_code,
+};
+pub use mod_profile_store::{
+    MOD_PROFILE_ACTIVE_DIGEST_DOMAIN, MOD_PROFILE_ACTIVE_FILE_NAME,
+    MOD_PROFILE_ACTIVE_SCHEMA_VERSION, MOD_PROFILE_BACKUP_SUFFIX, MOD_PROFILE_DEFAULT_MAX_HISTORY,
+    MOD_PROFILE_DIGEST_DOMAIN, MOD_PROFILE_FILE_EXTENSION, MOD_PROFILE_HISTORY_DIR_NAME,
+    MOD_PROFILE_ID_MAX_LEN, MOD_PROFILE_ID_MIN_LEN, MOD_PROFILE_MAX_ENTRIES,
+    MOD_PROFILE_MAX_HISTORY_LIMIT, MOD_PROFILE_NAME_MAX_LEN, MOD_PROFILE_PROFILES_DIR_NAME,
+    MOD_PROFILE_SCHEMA_VERSION, MOD_PROFILE_STORE_DIR_NAME, MOD_PROFILE_TEMP_SUFFIX,
+    ModProfileActivePointer, ModProfileDocument, ModProfileEntry, ModProfileFaultInjection,
+    ModProfileRecoveryReport, ModProfileRollbackReport, ModProfileSaveReport, ModProfileStore,
+    ModProfileStoreConfig, ModProfileStoreError, ModProfileSummary, parse_mod_profile_json_bytes,
+    parse_mod_profile_json_str, parse_mod_profile_ron_bytes, parse_mod_profile_ron_str,
+    to_canonical_mod_profile_json, to_canonical_mod_profile_json_into,
+    to_canonical_mod_profile_ron, to_canonical_mod_profile_ron_into, validate_profile_id,
 };
 pub use mod_quarantine_store::{
     MOD_QUARANTINE_CATALOG_DIGEST_DOMAIN, MOD_QUARANTINE_CATALOG_FILE_NAME,

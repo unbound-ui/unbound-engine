@@ -6,6 +6,7 @@ mod ctl;
 mod doctor;
 mod i18n_cli;
 mod i18n_delta_patch_cli;
+mod i18n_font_audit_cli;
 pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
@@ -13,6 +14,7 @@ mod mod_cli;
 mod mod_i18n_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
+mod mod_quarantine_cli;
 mod mod_resolve_cli;
 mod nav_bake;
 mod package;
@@ -100,6 +102,14 @@ pub use crate::i18n_delta_patch_cli::{
     i18n_delta_recover_usage_text, parse_loc_ron_str, recover_i18n_delta_cli,
     rollback_journal_path_for,
 };
+pub use crate::i18n_font_audit_cli::{
+    I18N_FONT_AUDIT_BUNDLE_DIGEST_DOMAIN, I18N_FONT_AUDIT_CLI_JSON_SCHEMA_VERSION,
+    I18N_FONT_RESOLVE_BUNDLE_DIGEST_DOMAIN, I18N_FONT_RESOLVE_CLI_JSON_SCHEMA_VERSION,
+    I18nFontAuditCliOptions, I18nFontAuditCliReport, I18nFontAuditOutputFormat,
+    I18nFontResolveCliOptions, I18nFontResolveCliReport, MAX_I18N_FONT_AUDIT_FILE_BYTES,
+    MAX_I18N_FONT_AUDIT_INPUT_FILES, audit_i18n_font_cli, i18n_font_audit_usage_text,
+    parse_font_registry_str, resolve_i18n_font_cli,
+};
 use crate::json::JsonValue;
 pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
 pub use crate::mod_audit::{
@@ -140,6 +150,26 @@ pub use crate::mod_overlay_cli::{
     ModOverlayDiffCliReport, ModOverlayDiffOptions, audit_mod_overlay_cli, diff_mod_overlay_cli,
     diff_mod_overlay_snapshots_cli, mod_overlay_audit_usage_text, mod_overlay_diff_usage_text,
     parse_mod_overlay_snapshot_json,
+};
+pub use crate::mod_quarantine_cli::{
+    MAX_MOD_QUARANTINE_FILE_BYTES, MAX_MOD_QUARANTINE_NESTING_DEPTH,
+    MOD_QUARANTINE_CATALOG_DIGEST_DOMAIN, MOD_QUARANTINE_CATALOG_FILE_NAME,
+    MOD_QUARANTINE_CLI_JSON_SCHEMA_VERSION, MOD_QUARANTINE_DIR_NAME,
+    MOD_QUARANTINE_ENTRIES_DIR_NAME, MOD_QUARANTINE_ENTRY_DIGEST_DOMAIN,
+    MOD_QUARANTINE_ENTRY_FILE_EXTENSION, MOD_QUARANTINE_ID_DOMAIN,
+    MOD_QUARANTINE_JOURNAL_DIGEST_DOMAIN, MOD_QUARANTINE_JOURNAL_FILE_EXTENSION,
+    MOD_QUARANTINE_JOURNAL_SCHEMA_VERSION, MOD_QUARANTINE_JOURNALS_DIR_NAME,
+    MOD_QUARANTINE_SAVE_FILE_EXTENSION, MOD_QUARANTINE_STORE_SCHEMA_VERSION,
+    ModQuarantineArchiveOptions, ModQuarantineArchiveReport, ModQuarantineCatalog,
+    ModQuarantineCatalogFormat, ModQuarantineEntry, ModQuarantineEntryStatus,
+    ModQuarantineFaultMode, ModQuarantineFilter, ModQuarantineJournalState,
+    ModQuarantineListOptions, ModQuarantineListReport, ModQuarantineOperation,
+    ModQuarantineOutputFormat, ModQuarantinePurgeOptions, ModQuarantinePurgeReport,
+    ModQuarantineRecoverItemReport, ModQuarantineRecoverOptions, ModQuarantineRecoverReport,
+    ModQuarantineRecoveryJournal, ModQuarantineRecoveryOutcome, ModQuarantineRestoreOptions,
+    ModQuarantineRestoreReport, ModQuarantineSaveDecision, ModQuarantineSlotInput,
+    derive_quarantine_entry_id, list_quarantine_cli, mod_quarantine_usage_text,
+    purge_quarantine_cli, quarantine_slots_cli, recover_quarantine_cli, restore_quarantine_cli,
 };
 pub use crate::mod_resolve_cli::{
     MAX_MOD_RESOLVE_INPUTS, MOD_RESOLVE_CLI_JSON_SCHEMA_VERSION, ModResolveCliOptions,
@@ -270,6 +300,16 @@ pub const EXIT_I18N_DELTA_CONFLICT: u8 = 49;
 pub const EXIT_I18N_DELTA_ROLLED_BACK: u8 = 50;
 pub const EXIT_I18N_DELTA_RECOVERY_FAILED: u8 = 51;
 pub const EXIT_I18N_DELTA_FAILED: u8 = 52;
+pub const EXIT_MOD_QUARANTINE_NOT_FOUND: u8 = 53;
+pub const EXIT_MOD_QUARANTINE_CONFLICT: u8 = 54;
+pub const EXIT_MOD_QUARANTINE_CORRUPTED: u8 = 55;
+pub const EXIT_MOD_QUARANTINE_ROLLED_BACK: u8 = 56;
+pub const EXIT_MOD_QUARANTINE_CRASH_SIMULATED: u8 = 57;
+pub const EXIT_MOD_QUARANTINE_RECOVERY_FAILED: u8 = 58;
+pub const EXIT_MOD_QUARANTINE_FAILED: u8 = 59;
+pub const EXIT_I18N_FONT_AUDIT_CRITICAL: u8 = 60;
+pub const EXIT_I18N_FONT_AUDIT_WARNING: u8 = 61;
+pub const EXIT_I18N_FONT_AUDIT_FAILED: u8 = 62;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -497,6 +537,48 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    ModQuarantineNotFound {
+        code: &'static str,
+        report: String,
+    },
+    ModQuarantineConflict {
+        code: &'static str,
+        report: String,
+    },
+    ModQuarantineCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    ModQuarantineRolledBack {
+        code: &'static str,
+        report: String,
+    },
+    ModQuarantineCrashSimulated {
+        code: &'static str,
+        report: String,
+    },
+    ModQuarantineRecoveryFailed {
+        code: &'static str,
+        report: String,
+    },
+    ModQuarantineFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
+    I18nFontAuditCritical {
+        code: &'static str,
+        report: String,
+    },
+    I18nFontAuditWarning {
+        code: &'static str,
+        report: String,
+    },
+    I18nFontAuditFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -569,6 +651,18 @@ impl HubError {
             Self::I18nDeltaRecoveryFailed { .. } => EXIT_I18N_DELTA_RECOVERY_FAILED,
             Self::I18nDeltaFailed { is_io: true, .. } => EXIT_IO,
             Self::I18nDeltaFailed { is_io: false, .. } => EXIT_I18N_DELTA_FAILED,
+            Self::ModQuarantineNotFound { .. } => EXIT_MOD_QUARANTINE_NOT_FOUND,
+            Self::ModQuarantineConflict { .. } => EXIT_MOD_QUARANTINE_CONFLICT,
+            Self::ModQuarantineCorrupted { .. } => EXIT_MOD_QUARANTINE_CORRUPTED,
+            Self::ModQuarantineRolledBack { .. } => EXIT_MOD_QUARANTINE_ROLLED_BACK,
+            Self::ModQuarantineCrashSimulated { .. } => EXIT_MOD_QUARANTINE_CRASH_SIMULATED,
+            Self::ModQuarantineRecoveryFailed { .. } => EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
+            Self::ModQuarantineFailed { is_io: true, .. } => EXIT_IO,
+            Self::ModQuarantineFailed { is_io: false, .. } => EXIT_MOD_QUARANTINE_FAILED,
+            Self::I18nFontAuditCritical { .. } => EXIT_I18N_FONT_AUDIT_CRITICAL,
+            Self::I18nFontAuditWarning { .. } => EXIT_I18N_FONT_AUDIT_WARNING,
+            Self::I18nFontAuditFailed { is_io: true, .. } => EXIT_IO,
+            Self::I18nFontAuditFailed { is_io: false, .. } => EXIT_I18N_FONT_AUDIT_FAILED,
         }
     }
 }
@@ -626,7 +720,17 @@ impl fmt::Display for HubError {
             | Self::I18nDeltaConflict { report, .. }
             | Self::I18nDeltaRolledBack { report, .. }
             | Self::I18nDeltaRecoveryFailed { report, .. }
-            | Self::I18nDeltaFailed { report, .. } => {
+            | Self::I18nDeltaFailed { report, .. }
+            | Self::ModQuarantineNotFound { report, .. }
+            | Self::ModQuarantineConflict { report, .. }
+            | Self::ModQuarantineCorrupted { report, .. }
+            | Self::ModQuarantineRolledBack { report, .. }
+            | Self::ModQuarantineCrashSimulated { report, .. }
+            | Self::ModQuarantineRecoveryFailed { report, .. }
+            | Self::ModQuarantineFailed { report, .. }
+            | Self::I18nFontAuditCritical { report, .. }
+            | Self::I18nFontAuditWarning { report, .. }
+            | Self::I18nFontAuditFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -712,6 +816,7 @@ where
         "mod-migration-audit" => crate::mod_migration_cli::run_mod_migration_audit(rest),
         "mod-overlay-audit" => crate::mod_overlay_cli::run_mod_overlay_audit(rest),
         "mod-overlay-diff" => crate::mod_overlay_cli::run_mod_overlay_diff(rest),
+        "mod-quarantine" => crate::mod_quarantine_cli::run_mod_quarantine_subcommand(rest),
         "mod-resolve" => crate::mod_resolve_cli::run_mod_resolve(rest),
         "mod-pack" => crate::mod_bundle_cli::run_mod_pack(rest),
         "mod-bundle-verify" => crate::mod_bundle_cli::run_mod_bundle_verify(rest),
@@ -725,6 +830,7 @@ where
         "i18n-delta-diff" => crate::i18n_delta_patch_cli::run_i18n_delta_diff(rest),
         "i18n-delta-apply" => crate::i18n_delta_patch_cli::run_i18n_delta_apply(rest),
         "i18n-delta-recover" => crate::i18n_delta_patch_cli::run_i18n_delta_recover(rest),
+        "i18n-font-audit" => crate::i18n_font_audit_cli::run_i18n_font_audit_subcommand(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -762,6 +868,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-migration-audit (<baseline_file> <target_file> | --baseline <file> --target <file>) [--format json|text] [--json] [--out <path>] [--fail-on-breaking] [--fail-on-missing] [--fail-on-risk <low|medium|high|critical>]",
         "  unbound-engine-hub mod-overlay-audit [--base <base_dir>] [--mod <mod_dir>]... [--dlc <dlc_dir>]... [--patch <patch_dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <snapshot.json>] [--fail-on-conflict] [--json]",
         "  unbound-engine-hub mod-overlay-diff (<before.json> <after.json> | --before <before.json> --after <after.json> | --before-base <dir> [--before-mod <dir>]... --after-base <dir> [--after-mod <dir>]...) [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <diff.json>] [--fail-on-owner-flip] [--json]",
+        "  unbound-engine-hub mod-quarantine <quarantine|list|restore|recover|purge> [OPTIONS]",
         "  unbound-engine-hub mod-resolve [--mod <mod_dir_or_manifest>]... [--manifest <mod.ron>]... [--mods-dir <dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--max-active-mods <usize>] [--priority <mod_id>=<i32>]... [--hard-before <mod_id>:<target_id>]... [--hard-after <mod_id>:<target_id>]... [--soft-before <mod_id>:<target_id>]... [--soft-after <mod_id>:<target_id>]... [--format json|text] [--json] [--out <path>] [--fail-on-error] [--fail-on-warning]",
         "  unbound-engine-hub mod-i18n-audit --base <catalog_json_or_dir> [--mod <overlay_json_or_mod_dir>]... [--default-locale <tag>] [--require-key <key>]... [--priority <mod_id>=<i32>]... [--allow-placeholder-mismatch] [--allow-malformed-placeholders] [--allow-empty-translations] [--format json|text] [--json] [--out <path>] [--fail-on-conflict] [--fail-on-placeholder-mismatch] [--fail-on-missing] [--fail-on-error]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
@@ -776,6 +883,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-delta-diff (--base <base.loc.ron> --target <target.loc.ron> | <base.loc.ron> <target.loc.ron>) [--out <patch.loc.patch.ron|json>] [--patch-format ron|json] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-delta-apply (--target <target.loc.ron> --patch <patch.loc.patch.ron|json> | <target.loc.ron> <patch.loc.patch.ron|json>) [--out <out.loc.ron>] [--journal <rollback.loc.rollback.ron>] [--patch-format auto|ron|json] [--dry-run] [--fault none|before-write|after-write|post-verify] [--format json|text] [--json]",
         "  unbound-engine-hub i18n-delta-recover (--journal <rollback.loc.rollback.ron> | <rollback.loc.rollback.ron>) [--target <target.loc.ron>] [--format json|text] [--json]",
+        "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
     ]
     .join("\n")
 }
@@ -2589,13 +2697,17 @@ mod tests {
         EXIT_CTL_FAILED, EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED, EXIT_I18N_AUDIT_FAILED,
         EXIT_I18N_DELTA_BASE_DRIFT, EXIT_I18N_DELTA_CONFLICT, EXIT_I18N_DELTA_FAILED,
         EXIT_I18N_DELTA_RECOVERY_FAILED, EXIT_I18N_DELTA_ROLLED_BACK, EXIT_I18N_FAILED,
+        EXIT_I18N_FONT_AUDIT_CRITICAL, EXIT_I18N_FONT_AUDIT_FAILED, EXIT_I18N_FONT_AUDIT_WARNING,
         EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_I18N_CONFLICT, EXIT_MOD_I18N_FAILED,
         EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH, EXIT_MOD_INVALID,
         EXIT_MOD_MIGRATION_BREAKING, EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING,
         EXIT_MOD_OVERLAY_CONFLICT, EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP,
-        EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED, EXIT_MOD_RESOLVE_WARNING,
-        EXIT_MOD_TAMPERED, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK,
-        EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED,
+        EXIT_MOD_QUARANTINE_CONFLICT, EXIT_MOD_QUARANTINE_CORRUPTED,
+        EXIT_MOD_QUARANTINE_CRASH_SIMULATED, EXIT_MOD_QUARANTINE_FAILED,
+        EXIT_MOD_QUARANTINE_NOT_FOUND, EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
+        EXIT_MOD_QUARANTINE_ROLLED_BACK, EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED,
+        EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_TAMPERED, EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED,
+        EXIT_OK, EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED,
         EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED,
         EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,
         EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED,
@@ -2872,6 +2984,16 @@ mod tests {
             EXIT_I18N_DELTA_ROLLED_BACK,
             EXIT_I18N_DELTA_RECOVERY_FAILED,
             EXIT_I18N_DELTA_FAILED,
+            EXIT_MOD_QUARANTINE_NOT_FOUND,
+            EXIT_MOD_QUARANTINE_CONFLICT,
+            EXIT_MOD_QUARANTINE_CORRUPTED,
+            EXIT_MOD_QUARANTINE_ROLLED_BACK,
+            EXIT_MOD_QUARANTINE_CRASH_SIMULATED,
+            EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
+            EXIT_MOD_QUARANTINE_FAILED,
+            EXIT_I18N_FONT_AUDIT_CRITICAL,
+            EXIT_I18N_FONT_AUDIT_WARNING,
+            EXIT_I18N_FONT_AUDIT_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {

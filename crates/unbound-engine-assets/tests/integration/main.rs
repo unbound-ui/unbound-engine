@@ -2,6 +2,7 @@ mod adr0008_cas_and_hot_reload_tx;
 mod adversarial_assets;
 mod assets_perf_and_fault_injection;
 mod e2_bundle_diagnostics;
+mod e5_i18n_font_fallback;
 mod e5_mod_bundle_integrity;
 mod e5_mod_config_patch_and_fingerprint;
 mod e5_mod_hot_reload_plan;

@@ -93,6 +93,16 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::I18nDeltaRolledBack { report, .. }
         | HubError::I18nDeltaRecoveryFailed { report, .. }
         | HubError::I18nDeltaFailed { report, .. }
+        | HubError::ModQuarantineNotFound { report, .. }
+        | HubError::ModQuarantineConflict { report, .. }
+        | HubError::ModQuarantineCorrupted { report, .. }
+        | HubError::ModQuarantineRolledBack { report, .. }
+        | HubError::ModQuarantineCrashSimulated { report, .. }
+        | HubError::ModQuarantineRecoveryFailed { report, .. }
+        | HubError::ModQuarantineFailed { report, .. }
+        | HubError::I18nFontAuditCritical { report, .. }
+        | HubError::I18nFontAuditWarning { report, .. }
+        | HubError::I18nFontAuditFailed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
