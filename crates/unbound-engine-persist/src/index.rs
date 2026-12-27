@@ -12,6 +12,7 @@ use crate::envelope::{
     digest_to_hex_stack, encode_hex, verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
+use crate::mod_fingerprint::ModStackFingerprint;
 use crate::slot_manager::{
     SLOT_ACTIVE_MODS_DIGEST_TAG, SLOT_KIND_TAG, SLOT_LOGICAL_VERSION_TAG, SaveSlotKind,
 };
@@ -486,7 +487,13 @@ fn index_entry_from_report(
         .preview
         .tags
         .get(SLOT_ACTIVE_MODS_DIGEST_TAG)
-        .cloned();
+        .cloned()
+        .or_else(|| {
+            ModStackFingerprint::from_preview(&report.header.preview)
+                .ok()
+                .flatten()
+                .and_then(|fp| fp.compute_stack_digest_hex().ok())
+        });
     let lineage = SaveLineage::from_preview(&report.header.preview)
         .ok()
         .flatten()

@@ -18,6 +18,10 @@ use crate::envelope::{
     verify_envelope_integrity,
 };
 use crate::error::{PersistError, PersistResult};
+use crate::mod_fingerprint::{
+    ModCompatibilityReport, ModMismatchPolicy, ModStackFingerprint,
+    check_preview_mod_compatibility,
+};
 use crate::index::{
     DEFAULT_DEVICE_ID, IndexLoadOutcome, IndexLoadSource, SaveIndexDocument, SaveSlotIndexEntry,
     apply_incremental_remove_unlocked, apply_incremental_upsert_unlocked,
@@ -119,6 +123,16 @@ impl SaveSlotMeta {
     pub fn content_digest_hex(&self) -> String {
         encode_digest_hex(&self.content_digest)
     }
+
+    pub fn mod_fingerprint(&self) -> PersistResult<Option<ModStackFingerprint>> {
+        self.preview.mod_fingerprint()
+    }
+}
+
+#[derive(Debug)]
+pub struct ModCheckedSlotLoadOutcome<T> {
+    pub outcome: LoadRecoveryOutcome<T>,
+    pub mod_report: ModCompatibilityReport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,6 +509,22 @@ impl SaveSlotManager {
         self.save_slot_with_kind(slot, SaveSlotKind::Manual, version, codec, data, preview)
     }
 
+    pub fn save_slot_with_mod_fingerprint<T>(
+        &mut self,
+        slot: &str,
+        codec: &SaveCodec<T>,
+        data: &T,
+        preview: &SlotPreview,
+        fingerprint: &ModStackFingerprint,
+    ) -> PersistResult<AtomicWriteReport>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        let mut stamped = preview.clone();
+        fingerprint.stamp_into_preview(&mut stamped)?;
+        self.save_slot(slot, codec, data, &stamped)
+    }
+
     pub fn save_slot_at_version<T>(
         &mut self,
         slot: &str,
@@ -562,6 +592,28 @@ impl SaveSlotManager {
     {
         let primary = self.primary_path(slot)?;
         load_with_backup_fallback(&primary, codec)
+    }
+
+    pub fn load_slot_with_mod_check<T>(
+        &self,
+        slot: &str,
+        codec: &SaveCodec<T>,
+        expected_mods: Option<&ModStackFingerprint>,
+        policy: ModMismatchPolicy,
+    ) -> PersistResult<ModCheckedSlotLoadOutcome<T>>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        let outcome = self.load_slot(slot, codec)?;
+        let mod_report = check_preview_mod_compatibility(
+            &outcome.loaded.header.preview,
+            expected_mods,
+            policy,
+        )?;
+        Ok(ModCheckedSlotLoadOutcome {
+            outcome,
+            mod_report,
+        })
     }
 
     pub fn delete_slot(&self, slot: &str) -> PersistResult<()> {

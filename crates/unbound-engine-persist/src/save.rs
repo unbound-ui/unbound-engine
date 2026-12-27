@@ -18,6 +18,10 @@ use crate::envelope::{
 };
 use crate::error::{PersistError, PersistResult};
 use crate::id::PersistentIdGenerator;
+use crate::mod_fingerprint::{
+    ModCompatibilityReport, ModMismatchPolicy, ModStackFingerprint,
+    check_preview_mod_compatibility,
+};
 use crate::slot_manager::{
     MAX_MIGRATION_ARCHIVES_PER_SLOT, MIGRATIONS_ARCHIVE_DIR_NAME, SLOT_MIGRATED_FROM_TAG,
     SLOT_MIGRATION_PATH_TAG, SaveSlotManager, TransactionalMigrationReport,
@@ -1140,6 +1144,12 @@ pub struct LoadedSave<T> {
     pub migrated_from: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModCheckedLoadedSave<T> {
+    pub loaded: LoadedSave<T>,
+    pub mod_report: ModCompatibilityReport,
+}
+
 pub struct SaveCodec<T> {
     current_version: u32,
     default_encoding: PayloadEncoding,
@@ -1199,6 +1209,17 @@ where
         self.encode_with(data, preview, self.default_encoding, self.default_checksum)
     }
 
+    pub fn encode_with_mod_fingerprint(
+        &self,
+        data: &T,
+        preview: &SlotPreview,
+        fingerprint: &ModStackFingerprint,
+    ) -> PersistResult<Vec<u8>> {
+        let mut stamped = preview.clone();
+        fingerprint.stamp_into_preview(&mut stamped)?;
+        self.encode(data, &stamped)
+    }
+
     pub fn encode_into(
         &self,
         data: &T,
@@ -1246,6 +1267,68 @@ where
 
     pub fn decode(&self, bytes: &[u8]) -> PersistResult<LoadedSave<T>> {
         self.decode_with_limit(bytes, DEFAULT_MAX_PAYLOAD_BYTES)
+    }
+
+    pub fn decode_with_mod_check(
+        &self,
+        bytes: &[u8],
+        expected_mods: Option<&ModStackFingerprint>,
+        policy: ModMismatchPolicy,
+    ) -> PersistResult<ModCheckedLoadedSave<T>> {
+        self.decode_with_limit_and_mod_check(
+            bytes,
+            DEFAULT_MAX_PAYLOAD_BYTES,
+            expected_mods,
+            policy,
+        )
+    }
+
+    pub fn decode_with_limit_and_mod_check(
+        &self,
+        bytes: &[u8],
+        max_payload_bytes: usize,
+        expected_mods: Option<&ModStackFingerprint>,
+        policy: ModMismatchPolicy,
+    ) -> PersistResult<ModCheckedLoadedSave<T>> {
+        let (header, payload_slice) = decode_envelope_borrowed(bytes, max_payload_bytes)?;
+        let mod_report = check_preview_mod_compatibility(&header.preview, expected_mods, policy)?;
+        let original_version = header.schema_version;
+
+        if original_version > self.current_version {
+            return Err(PersistError::VersionTooNew {
+                found: original_version,
+                current: self.current_version,
+            });
+        }
+
+        if original_version == self.current_version {
+            self.migrations.validate_registry_health()?;
+            let data: T = decode_payload(payload_slice, header.encoding)?;
+            return Ok(ModCheckedLoadedSave {
+                loaded: LoadedSave {
+                    header,
+                    data,
+                    migrated_from: None,
+                },
+                mod_report,
+            });
+        }
+
+        let migrated_bytes = self.migrations.migrate_bytes(
+            original_version,
+            self.current_version,
+            header.encoding,
+            payload_slice.to_vec(),
+        )?;
+        let data: T = decode_payload(&migrated_bytes, header.encoding)?;
+        Ok(ModCheckedLoadedSave {
+            loaded: LoadedSave {
+                header,
+                data,
+                migrated_from: Some(original_version),
+            },
+            mod_report,
+        })
     }
 
     pub fn decode_with_report(

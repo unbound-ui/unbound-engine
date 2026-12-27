@@ -3,6 +3,7 @@ mod atomic_saves_and_slots;
 mod cloud_sync_t3;
 mod diff_and_batch_audit;
 mod e3_scene_scope;
+mod mod_stack_fingerprint;
 mod perf_07_zero_alloc_determinism;
 mod perf_zero_alloc_and_fault_injection;
 mod save_index_and_lock_t1;
