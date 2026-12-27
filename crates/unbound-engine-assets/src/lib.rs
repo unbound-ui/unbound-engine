@@ -7,6 +7,7 @@ pub mod handle;
 pub mod hot_reload_tx;
 pub mod loader;
 pub mod meta;
+pub mod mod_config_patch;
 pub mod mod_manifest;
 pub mod mod_stack;
 pub mod patch_bundle;
@@ -58,6 +59,14 @@ pub use meta::{
     AssetIndex, AssetMeta, AssetRecord, META_EXTENSION, META_SCHEMA_VERSION, ScanOptions,
     is_meta_path, meta_path_for,
 };
+pub use mod_config_patch::{
+    AppliedPatchRecord, CONFIG_PATCH_DIGEST_DOMAIN, CONFIG_PATCH_SCHEMA_VERSION,
+    ConfigPatchConflict, ConfigPatchConflictKind, ConfigPatchError, ConfigPatchMergeReport,
+    ConfigPatchOp, ConfigPatchOrigin, ConfigPatchValue, MAX_CONFIG_PATCH_DEPTH,
+    MAX_CONFIG_PATCH_PATH_LEN, MAX_CONFIG_PATCH_PATH_SEGMENTS, ModConfigPatch,
+    is_reserved_config_patch_path, merge_mod_config_patches,
+    merge_mod_config_patches_for_active_mods, normalize_config_patch_path,
+};
 pub use mod_manifest::{
     MAX_ACTIVE_MODS, MAX_MOD_ID_LEN, MAX_MOD_MANIFEST_BYTES, MIN_MOD_ID_LEN,
     MOD_MANIFEST_FILE_NAME, MOD_MANIFEST_SCHEMA_VERSION, ModCapability, ModDependency,
@@ -69,7 +78,9 @@ pub use mod_manifest::{
     resolve_mod_load_order, sha256_bytes, sha256_hex, validate_mod_manifest, verify_mod_directory,
 };
 pub use mod_stack::{
-    ActiveModRecord, ModMountInput, ModStackController, ModStackError, ModStackSnapshot,
+    ActiveModRecord, MOD_STACK_FINGERPRINT_DIGEST_DOMAIN, MOD_STACK_FINGERPRINT_SCHEMA_VERSION,
+    ModFingerprintEntry, ModMountInput, ModStackController, ModStackError, ModStackFingerprint,
+    ModStackFingerprintError, ModStackSnapshot,
 };
 pub use patch_bundle::{
     AssetSnapshot, AssetSnapshotEntry, ChunkDeltaOp, ContentDigest, CookRecipeInput,
