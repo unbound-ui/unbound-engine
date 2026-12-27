@@ -39,6 +39,7 @@ pub mod narrative_dialogue_delta_patch_store;
 pub mod narrative_dialogue_state_store;
 pub mod narrative_media_bundle_store;
 pub mod narrative_media_delta_patch_store;
+pub mod narrative_quest_delta_patch_store;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
@@ -968,6 +969,49 @@ pub use narrative_media_delta_patch_store::{
     to_canonical_narrative_media_delta_patch_snapshot_ron,
     to_canonical_narrative_media_delta_patch_snapshot_ron_into,
     validate_narrative_media_delta_patch_id, validate_narrative_media_delta_virtual_path,
+};
+pub use narrative_quest_delta_patch_store::{
+    NARRATIVE_QUEST_DELTA_PATCH_ACTIVE_FILE_NAME, NARRATIVE_QUEST_DELTA_PATCH_BACKUP_SUFFIX,
+    NARRATIVE_QUEST_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    NARRATIVE_QUEST_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    NARRATIVE_QUEST_DELTA_PATCH_DIFF_DIGEST_DOMAIN, NARRATIVE_QUEST_DELTA_PATCH_FILE_EXTENSION,
+    NARRATIVE_QUEST_DELTA_PATCH_HISTORY_DIR_NAME, NARRATIVE_QUEST_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_DELTAS, NARRATIVE_QUEST_DELTA_PATCH_MAX_FLAGS_PER_ELEMENT,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_HISTORY_LIMIT, NARRATIVE_QUEST_DELTA_PATCH_MAX_ID_LEN,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_OBJECTIVES_PER_STAGE,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_PAYLOAD_BYTES, NARRATIVE_QUEST_DELTA_PATCH_MAX_PREREQUISITES,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_QUARANTINE_LIMIT, NARRATIVE_QUEST_DELTA_PATCH_MAX_QUESTS,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_STAGES_PER_QUEST, NARRATIVE_QUEST_DELTA_PATCH_MAX_TEXT_LEN,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_TRANSITIONS_PER_STAGE,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_WORKSPACE_ID_LEN, NARRATIVE_QUEST_DELTA_PATCH_MIN_ID_LEN,
+    NARRATIVE_QUEST_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_QUARANTINE_DIR_NAME, NARRATIVE_QUEST_DELTA_PATCH_QUARANTINE_SUFFIX,
+    NARRATIVE_QUEST_DELTA_PATCH_SCHEMA_VERSION, NARRATIVE_QUEST_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_STORE_DIR_NAME, NARRATIVE_QUEST_DELTA_PATCH_TEMP_SUFFIX,
+    NarrativeQuestDeltaApprovalOptions, NarrativeQuestDeltaAuditFinding,
+    NarrativeQuestDeltaAuditSeverity, NarrativeQuestDeltaGraphRecord, NarrativeQuestDeltaObjective,
+    NarrativeQuestDeltaOpKind, NarrativeQuestDeltaPatchBuildParams, NarrativeQuestDeltaPatchDiff,
+    NarrativeQuestDeltaPatchDiffChangeKind, NarrativeQuestDeltaPatchDiffEntry,
+    NarrativeQuestDeltaPatchFaultInjection, NarrativeQuestDeltaPatchQuarantineRecord,
+    NarrativeQuestDeltaPatchRecoveryReport, NarrativeQuestDeltaPatchRecoverySource,
+    NarrativeQuestDeltaPatchRollbackReport, NarrativeQuestDeltaPatchSafeLoadOutcome,
+    NarrativeQuestDeltaPatchSaveReport, NarrativeQuestDeltaPatchSnapshot,
+    NarrativeQuestDeltaPatchStats, NarrativeQuestDeltaPatchStore,
+    NarrativeQuestDeltaPatchStoreConfig, NarrativeQuestDeltaPatchStoreError,
+    NarrativeQuestDeltaPatchSummary, NarrativeQuestDeltaPreflightAudit,
+    NarrativeQuestDeltaPreflightVerdict, NarrativeQuestDeltaProtectionPolicy,
+    NarrativeQuestDeltaQuestChange, NarrativeQuestDeltaStage, NarrativeQuestDeltaStageKind,
+    NarrativeQuestDeltaStringChange, NarrativeQuestDeltaTransition, NarrativeQuestProtectedDeltaOp,
+    NarrativeQuestSetBaselineSnapshot, apply_narrative_quest_delta_patch_to_baseline,
+    apply_narrative_quest_delta_patch_to_baseline_with_options,
+    diff_narrative_quest_delta_patch_snapshots, parse_narrative_quest_delta_patch_json_bytes,
+    parse_narrative_quest_delta_patch_json_str, parse_narrative_quest_delta_patch_ron_bytes,
+    parse_narrative_quest_delta_patch_ron_str, to_canonical_narrative_quest_delta_patch_json,
+    to_canonical_narrative_quest_delta_patch_json_into,
+    to_canonical_narrative_quest_delta_patch_ron,
+    to_canonical_narrative_quest_delta_patch_ron_into, validate_narrative_quest_id,
+    validate_narrative_quest_patch_id,
 };
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
