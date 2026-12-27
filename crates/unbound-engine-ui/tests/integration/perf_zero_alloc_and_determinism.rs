@@ -551,7 +551,10 @@ fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> (u64, u
 
         // High-concurrency mixed input event stream
         let stick = if tick % 3 == 0 {
-            Vec2::new(((tick % 7) as f32 - 3.0) * 0.3, ((tick % 5) as f32 - 2.0) * 0.4)
+            Vec2::new(
+                ((tick % 7) as f32 - 3.0) * 0.3,
+                ((tick % 5) as f32 - 2.0) * 0.4,
+            )
         } else {
             Vec2::ZERO
         };
@@ -573,7 +576,9 @@ fn run_complex_determinism_simulation(reverse_unordered_inputs: bool) -> (u64, u
         ui.nav_bridge
             .translate_frame_into(&frame, &mut ui.stack, &mut nav_events);
         for &ev in &nav_events {
-            let next_focus = ui.nav_bridge.apply_semantic_event(ev, &nodes, &mut ui.stack);
+            let next_focus = ui
+                .nav_bridge
+                .apply_semantic_event(ev, &nodes, &mut ui.stack);
             stream_hasher.write_u64(next_focus.map_or(0u64, FocusId::raw));
         }
         let _ = ui.sync_prompt_glyph_source(frame.source);

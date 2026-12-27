@@ -750,9 +750,8 @@ impl UiNavBridge {
         };
 
         let Some(resolved_next) = next_candidate else {
-            return stack.recover_focus_filtered(|id| {
-                nodes.iter().any(|n| n.id == id && n.is_focusable())
-            });
+            return stack
+                .recover_focus_filtered(|id| nodes.iter().any(|n| n.id == id && n.is_focusable()));
         };
 
         let next = resolved_next?;
