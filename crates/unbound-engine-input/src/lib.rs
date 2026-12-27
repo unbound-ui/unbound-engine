@@ -192,16 +192,16 @@ impl InputRuntime {
     }
 
     pub fn poll_gamepad_backend(&mut self, backend: &mut dyn GamepadBackend) -> usize {
-        for info in backend.connected_gamepads() {
-            self.device_tracker.register_gamepad_info(info);
-        }
+        backend.visit_connected_gamepads(&mut |info| {
+            self.device_tracker.sync_gamepad_info(info);
+        });
         self.scratch_gamepad_events.clear();
         let count = backend.poll_events(&mut self.scratch_gamepad_events);
         for &ev in &self.scratch_gamepad_events {
-            if let RawInputEvent::GamepadConnected { id } = ev
-                && let Some(info) = backend.gamepad_info(id)
-            {
-                self.device_tracker.register_gamepad_info(info);
+            if let RawInputEvent::GamepadConnected { id } = ev {
+                backend.visit_gamepad_info(id, &mut |info| {
+                    self.device_tracker.sync_gamepad_info(info);
+                });
             }
         }
         self.queue
@@ -383,6 +383,10 @@ impl InputRuntime {
     #[must_use]
     pub fn export_state_hash(&self) -> [u8; 32] {
         self.input_layer_hash()
+    }
+
+    pub fn encode_snapshot_blob_into(&self, out: &mut Vec<u8>) {
+        time_machine_codec::encode_input_runtime_into(self, out);
     }
 
     #[must_use]

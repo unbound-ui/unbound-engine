@@ -881,6 +881,44 @@ impl ScriptedInputSource {
     pub fn insert_snapshot(&mut self, snapshot: ActionSnapshot) {
         self.schedule.insert(snapshot.tick, snapshot);
     }
+
+    pub fn sample_tick_into(&mut self, tick: u64, out: &mut ActionSnapshot) {
+        if let Some(exact) = self.schedule.get(&tick) {
+            self.current.tick = exact.tick;
+            self.current.active_source = exact.active_source;
+            for (&id, &val) in &exact.actions {
+                if let Some(slot) = self.current.actions.get_mut(&id) {
+                    *slot = val;
+                } else {
+                    self.current.actions.insert(id, val);
+                }
+            }
+            if self.current.actions.len() > exact.actions.len() {
+                self.current
+                    .actions
+                    .retain(|id, _| exact.actions.contains_key(id));
+            }
+        } else {
+            self.current.tick = tick;
+            for val in self.current.actions.values_mut() {
+                *val = val.without_edges();
+            }
+        }
+
+        out.tick = self.current.tick;
+        out.active_source = self.current.active_source;
+        for (&id, &val) in &self.current.actions {
+            if let Some(slot) = out.actions.get_mut(&id) {
+                *slot = val;
+            } else {
+                out.actions.insert(id, val);
+            }
+        }
+        if out.actions.len() > self.current.actions.len() {
+            let current = &self.current.actions;
+            out.actions.retain(|id, _| current.contains_key(id));
+        }
+    }
 }
 
 impl InputSource for ScriptedInputSource {

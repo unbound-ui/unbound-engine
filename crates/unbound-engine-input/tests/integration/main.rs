@@ -4,6 +4,7 @@ mod chord_rebind_focus;
 mod hardware_dx;
 mod macro_and_conflict_matrix;
 mod perf_08_zero_alloc;
+mod perf_zero_alloc_and_determinism;
 mod rebinding_buffer_combo;
 mod remap_profile_and_time_machine;
 

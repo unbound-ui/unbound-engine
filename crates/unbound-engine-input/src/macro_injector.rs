@@ -329,36 +329,58 @@ impl InputScriptPlayer {
     }
 
     pub fn collect_events_for_tick(&mut self, tick: u64) -> Vec<RawInputEvent> {
+        let mut out = Vec::new();
+        let _ = self.collect_events_for_tick_into(tick, &mut out);
+        out
+    }
+
+    pub fn collect_events_for_tick_into(
+        &mut self,
+        tick: u64,
+        out: &mut Vec<RawInputEvent>,
+    ) -> usize {
+        out.clear();
         if !self.active {
-            return Vec::new();
+            return 0;
         }
         if let Some(prev) = self.last_dispatched_tick
             && tick <= prev
         {
-            return Vec::new();
+            return 0;
         }
         let Some(offset) = tick.checked_sub(self.start_tick) else {
-            return Vec::new();
+            return 0;
         };
         self.last_dispatched_tick = Some(tick);
         let Some(events) = self.schedule.get(&offset) else {
-            return Vec::new();
+            return 0;
         };
-        let sanitized: Vec<RawInputEvent> = events
-            .iter()
-            .copied()
-            .map(sanitize_raw_input_event)
-            .collect();
-        self.injected_event_count = self
-            .injected_event_count
-            .saturating_add(sanitized.len() as u64);
-        sanitized
+        out.extend(events.iter().copied().map(sanitize_raw_input_event));
+        self.injected_event_count = self.injected_event_count.saturating_add(out.len() as u64);
+        out.len()
     }
 
     pub fn inject_into_queue(&mut self, tick: u64, queue: &mut PendingInputQueue) -> usize {
-        let events = self.collect_events_for_tick(tick);
+        if !self.active {
+            return 0;
+        }
+        if let Some(prev) = self.last_dispatched_tick
+            && tick <= prev
+        {
+            return 0;
+        }
+        let Some(offset) = tick.checked_sub(self.start_tick) else {
+            return 0;
+        };
+        self.last_dispatched_tick = Some(tick);
+        let Some(events) = self.schedule.get(&offset) else {
+            return 0;
+        };
         let count = events.len();
-        queue.extend(events);
+        for &ev in events {
+            queue.push(sanitize_raw_input_event(ev));
+        }
+        self.injected_event_count = self.injected_event_count.saturating_add(count as u64);
         count
     }
 

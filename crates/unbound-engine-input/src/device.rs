@@ -516,6 +516,36 @@ impl InputDeviceTracker {
         self.touched = true;
     }
 
+    pub fn sync_gamepad_info(&mut self, info: &GamepadInfo) {
+        let id = info.id;
+        let family = info.family;
+        match self.gamepads.get_mut(&id) {
+            Some(existing) => {
+                if existing.name != info.name {
+                    existing.name.clear();
+                    existing.name.push_str(&info.name);
+                }
+                existing.vendor_id = info.vendor_id;
+                existing.product_id = info.product_id;
+                existing.family = family;
+            }
+            None => {
+                self.gamepads.insert(id, info.clone());
+            }
+        }
+        if self.is_gamepad_connected(id)
+            && let ActiveInputDevice::Gamepad {
+                id: active_id,
+                family: active_family,
+            } = self.active_device
+            && active_id == id
+            && active_family != family
+        {
+            self.active_device = ActiveInputDevice::Gamepad { id, family };
+        }
+        self.touched = true;
+    }
+
     #[must_use]
     pub fn gamepad_info(&self, id: GamepadId) -> Option<&GamepadInfo> {
         self.gamepads.get(&id)

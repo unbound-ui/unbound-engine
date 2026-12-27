@@ -617,6 +617,7 @@ impl ChordComboRecognizer {
                     .then_with(|| ra.id.cmp(&rb.id))
             });
 
+            let mut unconsumed_dirty = true;
             for i in 0..self.scratch_combo_ids.len() {
                 let rule_id = self.scratch_combo_ids[i];
                 let Some(rule) = self.combos.get(&rule_id) else {
@@ -627,11 +628,14 @@ impl ChordComboRecognizer {
                     continue;
                 }
 
-                self.scratch_unconsumed_indices.clear();
-                for (idx, ev) in self.history.iter().enumerate() {
-                    if !ev.consumed && ev.sim_tick <= sim_tick {
-                        self.scratch_unconsumed_indices.push(idx);
+                if unconsumed_dirty {
+                    self.scratch_unconsumed_indices.clear();
+                    for (idx, ev) in self.history.iter().enumerate() {
+                        if !ev.consumed && ev.sim_tick <= sim_tick {
+                            self.scratch_unconsumed_indices.push(idx);
+                        }
                     }
+                    unconsumed_dirty = false;
                 }
 
                 if self.scratch_unconsumed_indices.len() < step_count {
@@ -685,6 +689,7 @@ impl ChordComboRecognizer {
                         self.history[hist_idx].consumed = true;
                         self.history[hist_idx].dispatched_as_single = true;
                     }
+                    unconsumed_dirty = true;
                 }
 
                 out.combos.push(ComboMatch {
@@ -1221,31 +1226,24 @@ impl ComboSequenceMatcher {
             return None;
         }
 
-        let unconsumed: Vec<usize> = self
+        let has_unconsumed = self
             .history
             .iter()
-            .enumerate()
-            .filter_map(|(idx, entry)| {
-                if !entry.consumed && entry.tick <= current_tick {
-                    Some(idx)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if unconsumed.is_empty() {
+            .any(|entry| !entry.consumed && entry.tick <= current_tick);
+        if !has_unconsumed {
             return None;
         }
 
         for matched_len in (1..rule.steps.len()).rev() {
             let prefix = &rule.steps[..matched_len];
-            let Some((matched_indices, _)) =
-                self.match_steps_ending_at(&unconsumed, prefix, rule.max_intervening_actions)
-            else {
+            let Some((first_tick, last_tick)) = match_steps_ending_at_tick_span(
+                &self.history,
+                current_tick,
+                prefix,
+                rule.max_intervening_actions,
+            ) else {
                 continue;
             };
-            let first_tick = self.history[matched_indices[0]].tick;
-            let last_tick = self.history[matched_indices[matched_len - 1]].tick;
             let next_step = rule.steps[matched_len];
             let elapsed_since_last = current_tick.saturating_sub(last_tick);
             if elapsed_since_last > next_step.max_gap_ticks {
@@ -1380,6 +1378,7 @@ impl ComboSequenceMatcher {
                 .then_with(|| ra.id.cmp(&rb.id))
         });
 
+        let mut unconsumed_dirty = true;
         for i in 0..self.scratch_rule_ids.len() {
             let rule_id = self.scratch_rule_ids[i];
             let Some(rule) = self.rules.get(&rule_id) else {
@@ -1395,11 +1394,14 @@ impl ComboSequenceMatcher {
                 continue;
             }
 
-            self.scratch_unconsumed.clear();
-            for (idx, entry) in self.history.iter().enumerate() {
-                if !entry.consumed && entry.tick <= current_tick {
-                    self.scratch_unconsumed.push(idx);
+            if unconsumed_dirty {
+                self.scratch_unconsumed.clear();
+                for (idx, entry) in self.history.iter().enumerate() {
+                    if !entry.consumed && entry.tick <= current_tick {
+                        self.scratch_unconsumed.push(idx);
+                    }
                 }
+                unconsumed_dirty = false;
             }
 
             let Some(intervening_count) = match_steps_ending_at_into(
@@ -1429,6 +1431,7 @@ impl ComboSequenceMatcher {
                 for &hist_idx in &self.scratch_matched {
                     self.history[hist_idx].consumed = true;
                 }
+                unconsumed_dirty = true;
             }
             if let Some(slot) = self.last_fired_tick.get_mut(&rule.id) {
                 *slot = current_tick;
@@ -1445,23 +1448,75 @@ impl ComboSequenceMatcher {
             });
         }
     }
+}
 
-    fn match_steps_ending_at(
-        &self,
-        unconsumed: &[usize],
-        steps: &[ComboStep],
-        max_intervening: usize,
-    ) -> Option<(Vec<usize>, usize)> {
-        let mut matched = Vec::with_capacity(steps.len());
-        let intervening = match_steps_ending_at_into(
-            &self.history,
-            unconsumed,
-            steps,
-            max_intervening,
-            &mut matched,
-        )?;
-        Some((matched, intervening))
+fn match_steps_ending_at_tick_span(
+    history: &[MatcherInputEntry],
+    current_tick: u64,
+    steps: &[ComboStep],
+    max_intervening: usize,
+) -> Option<(u64, u64)> {
+    let step_count = steps.len();
+    if step_count == 0 {
+        return None;
     }
+
+    let mut cursor = history.len();
+    let mut last_idx = None;
+    while cursor > 0 {
+        cursor -= 1;
+        let entry = history[cursor];
+        if !entry.consumed && entry.tick <= current_tick {
+            last_idx = Some(cursor);
+            break;
+        }
+    }
+    let last_hist_idx = last_idx?;
+    let last_entry = history[last_hist_idx];
+    if last_entry.action != steps[step_count - 1].action {
+        return None;
+    }
+
+    let last_tick = last_entry.tick;
+    let mut next_tick = last_tick;
+    let mut first_tick = last_tick;
+    let mut intervening = 0usize;
+
+    for step_idx in (0..step_count - 1).rev() {
+        let expected_action = steps[step_idx].action;
+        let allowed_gap = steps[step_idx + 1].max_gap_ticks;
+
+        let mut found_tick = None;
+        let mut skipped_here = 0usize;
+        while cursor > 0 {
+            cursor -= 1;
+            let candidate = history[cursor];
+            if candidate.consumed || candidate.tick > current_tick {
+                continue;
+            }
+            if candidate.tick > next_tick {
+                return None;
+            }
+            if next_tick.saturating_sub(candidate.tick) > allowed_gap {
+                return None;
+            }
+            if candidate.action == expected_action {
+                found_tick = Some(candidate.tick);
+                break;
+            }
+            skipped_here += 1;
+            if intervening + skipped_here > max_intervening {
+                return None;
+            }
+        }
+
+        let matched_tick = found_tick?;
+        intervening += skipped_here;
+        next_tick = matched_tick;
+        first_tick = matched_tick;
+    }
+
+    Some((first_tick, last_tick))
 }
 
 fn match_steps_ending_at_into(

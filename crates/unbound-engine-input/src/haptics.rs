@@ -281,24 +281,27 @@ impl HapticTrace {
 
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut payload = Vec::new();
-        payload.extend_from_slice(&(self.motor_frames.len() as u32).to_le_bytes());
-        for frame in &self.motor_frames {
-            payload.extend_from_slice(&frame.tick.to_le_bytes());
-            payload.extend_from_slice(&frame.gamepad.0.to_le_bytes());
-            payload.extend_from_slice(&canonical_f32(frame.level.strong).to_bits().to_le_bytes());
-            payload.extend_from_slice(&canonical_f32(frame.level.weak).to_bits().to_le_bytes());
-        }
-        let mut checksum_hasher = DeterministicHasher::new();
-        checksum_hasher.write_bytes(&payload);
-        let checksum = checksum_hasher.finish();
+        let mut out = Vec::with_capacity(14 + 4 + self.motor_frames.len().saturating_mul(20));
+        self.to_bytes_into(&mut out);
+        out
+    }
 
-        let mut out = Vec::with_capacity(4 + 2 + 8 + payload.len());
+    pub fn to_bytes_into(&self, out: &mut Vec<u8>) {
+        out.clear();
         out.extend_from_slice(HAPTIC_TRACE_MAGIC);
         out.extend_from_slice(&HAPTIC_TRACE_VERSION.to_le_bytes());
-        out.extend_from_slice(&checksum.to_le_bytes());
-        out.extend_from_slice(&payload);
-        out
+        out.extend_from_slice(&0_u64.to_le_bytes());
+        out.extend_from_slice(&(self.motor_frames.len() as u32).to_le_bytes());
+        for frame in &self.motor_frames {
+            out.extend_from_slice(&frame.tick.to_le_bytes());
+            out.extend_from_slice(&frame.gamepad.0.to_le_bytes());
+            out.extend_from_slice(&canonical_f32(frame.level.strong).to_bits().to_le_bytes());
+            out.extend_from_slice(&canonical_f32(frame.level.weak).to_bits().to_le_bytes());
+        }
+        let mut checksum_hasher = DeterministicHasher::new();
+        checksum_hasher.write_bytes(&out[14..]);
+        let checksum = checksum_hasher.finish();
+        out[6..14].copy_from_slice(&checksum.to_le_bytes());
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, InputError> {
@@ -627,18 +630,15 @@ impl HapticController {
         self.touched = true;
         self.active_effects.clear();
         self.current_levels.clear();
-        let non_zero_pads: Vec<GamepadId> = self
-            .last_recorded_levels
-            .iter()
-            .filter_map(|(&gid, lvl)| (!lvl.is_zero()).then_some(gid))
-            .collect();
-        for gid in non_zero_pads {
-            if self.recording_enabled {
-                self.trace.motor_frames.push(HapticTraceEntry {
-                    tick,
-                    gamepad: gid,
-                    level: RumbleMotorLevel::ZERO,
-                });
+        if self.recording_enabled {
+            for (&gid, lvl) in &self.last_recorded_levels {
+                if !lvl.is_zero() {
+                    self.trace.motor_frames.push(HapticTraceEntry {
+                        tick,
+                        gamepad: gid,
+                        level: RumbleMotorLevel::ZERO,
+                    });
+                }
             }
         }
         self.last_recorded_levels.clear();
