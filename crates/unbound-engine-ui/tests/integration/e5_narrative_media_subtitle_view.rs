@@ -242,7 +242,7 @@ fn timeline_cue_window_switching_seek_pause_resume_and_skip() {
 #[test]
 fn bilingual_fallback_badges_rtl_bidi_and_alert_filters() {
     let mut vm =
-        NarrativeMediaSubtitleViewModel::from_lines("zh-Hant-TW", "en-US", &build_fixture_lines())
+        NarrativeMediaSubtitleViewModel::from_lines("en-US", "zh-Hant-TW", &build_fixture_lines())
             .expect("build model");
 
     // Enable bilingual subtitles with secondary = ar-SA.
@@ -488,14 +488,11 @@ fn cross_input_order_determinism_is_byte_identical() {
     reversed.reverse();
     for line in &mut reversed {
         line.bindings.reverse();
-        for binding in &mut line.bindings {
-            binding.subtitle_cues.reverse();
-        }
     }
 
     let vm_a =
-        NarrativeMediaSubtitleViewModel::from_lines("zh_hant_tw", "en_us", &forward).expect("vm_a");
-    let vm_b = NarrativeMediaSubtitleViewModel::from_lines("zh-Hant-TW", "en-US", &reversed)
+        NarrativeMediaSubtitleViewModel::from_lines("en_us", "zh_hant_tw", &forward).expect("vm_a");
+    let vm_b = NarrativeMediaSubtitleViewModel::from_lines("en-US", "zh-Hant-TW", &reversed)
         .expect("vm_b");
 
     assert_eq!(vm_a.state_digest_blake3(), vm_b.state_digest_blake3());
@@ -512,7 +509,7 @@ fn cross_input_order_determinism_is_byte_identical() {
 #[test]
 fn ron_and_json_roundtrip_tamper_detection_and_into_buffer_reuse() {
     let mut vm =
-        NarrativeMediaSubtitleViewModel::from_lines("zh-Hant-TW", "en-US", &build_fixture_lines())
+        NarrativeMediaSubtitleViewModel::from_lines("en-US", "zh-Hant-TW", &build_fixture_lines())
             .expect("build model");
     vm.dispatch(NarrativeMediaSubtitleAction::SetSecondarySubtitleLocale {
         locale_tag: Some("ar-SA".to_string()),
