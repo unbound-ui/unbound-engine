@@ -8,6 +8,7 @@ pub mod hot_reload_tx;
 pub mod i18n_asset_variant;
 pub mod i18n_font_fallback;
 pub mod i18n_font_fallback_delta_patch;
+pub mod i18n_glossary_term_delta_patch;
 pub mod i18n_variant_delta_patch;
 pub mod loader;
 pub mod meta;
@@ -102,6 +103,25 @@ pub use i18n_font_fallback_delta_patch::{
     diagnose_i18n_font_fallback_delta, diagnose_i18n_font_fallback_delta_with_options,
     plan_i18n_font_fallback_delta, verify_i18n_font_fallback_delta,
     verify_i18n_font_fallback_delta_with_options,
+};
+pub use i18n_glossary_term_delta_patch::{
+    GlossaryConsistencyRule, GlossaryConsistencyRuleDelta, GlossaryRuleKind, GlossaryRuleSeverity,
+    GlossaryTermDeltaApplyOutcome, GlossaryTermDeltaDiagnostic, GlossaryTermDeltaDiagnosticCode,
+    GlossaryTermDeltaDiagnosticReport, GlossaryTermDeltaDiagnosticSeverity,
+    GlossaryTermDeltaDiagnosticSummary, GlossaryTermDeltaError, GlossaryTermDeltaOpKind,
+    GlossaryTermDeltaPatch, GlossaryTermDeltaPreflightOptions, GlossaryTermDeltaRollbackPlan,
+    GlossaryTermDeltaStats, GlossaryTermDeltaVerificationReport, GlossaryTermEntry,
+    GlossaryTermEntryDelta, GlossaryTermLockPolicy, GlossaryTermManifest,
+    GlossaryTermManifestBuilder, I18N_GLOSSARY_TERM_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    I18N_GLOSSARY_TERM_DELTA_PATCH_DIGEST_DOMAIN, I18N_GLOSSARY_TERM_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    I18N_GLOSSARY_TERM_DELTA_SCHEMA_VERSION, I18N_GLOSSARY_TERM_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    I18N_GLOSSARY_TERM_MANIFEST_DIGEST_DOMAIN, MAX_I18N_GLOSSARY_TERM_DELTA_BYTES,
+    apply_i18n_glossary_term_delta, apply_i18n_glossary_term_delta_cloned,
+    apply_i18n_glossary_term_delta_cloned_with_options, apply_i18n_glossary_term_delta_rollback,
+    apply_i18n_glossary_term_delta_rollback_cloned, apply_i18n_glossary_term_delta_with_options,
+    diagnose_i18n_glossary_term_delta, diagnose_i18n_glossary_term_delta_with_options,
+    plan_i18n_glossary_term_delta, validate_glossary_term_identifier,
+    verify_i18n_glossary_term_delta, verify_i18n_glossary_term_delta_with_options,
 };
 pub use i18n_variant_delta_patch::{
     I18N_VARIANT_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_VARIANT_DELTA_PATCH_DIGEST_DOMAIN,
