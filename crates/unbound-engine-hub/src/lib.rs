@@ -9,6 +9,7 @@ pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
 mod mod_cli;
+mod mod_migration_cli;
 mod mod_overlay_cli;
 mod nav_bake;
 mod package;
@@ -97,6 +98,18 @@ pub use crate::mod_bundle_cli::{
 pub use crate::mod_cli::{
     MOD_VALIDATE_JSON_SCHEMA_VERSION, MOD_VERIFY_JSON_SCHEMA_VERSION, ModValidateCliReport,
     ModVerifyCliReport, validate_mod_dir_cli, verify_mod_dir_cli,
+};
+pub use crate::mod_migration_cli::{
+    DIAG_MOD_MIGRATION_EXTRA, DIAG_MOD_MIGRATION_LOAD_ORDER_CHANGED,
+    DIAG_MOD_MIGRATION_MANIFEST_DIGEST_MISMATCH, DIAG_MOD_MIGRATION_MISSING,
+    DIAG_MOD_MIGRATION_VERSION_MISMATCH, DIAG_MOD_MIGRATION_VFS_SNAPSHOT_MISMATCH,
+    MAX_MOD_MIGRATION_ACTIVE_MODS, MAX_MOD_MIGRATION_RON_DEPTH, MAX_MOD_MIGRATION_SNAPSHOT_BYTES,
+    MOD_MIGRATION_AUDIT_CLI_JSON_SCHEMA_VERSION, MOD_MIGRATION_FINGERPRINT_SCHEMA_VERSION,
+    ModMigrationAuditCliReport, ModMigrationAuditOptions, ModMigrationChangeKind,
+    ModMigrationClassification, ModMigrationEntryAudit, ModMigrationFingerprintEntry,
+    ModMigrationOutputFormat, ModMigrationRiskLevel, ModMigrationStackSnapshot,
+    ModVersionDriftKind, audit_mod_migration_files, compare_mod_migration_snapshots,
+    mod_migration_audit_usage_text, parse_mod_stack_snapshot_str,
 };
 pub use crate::mod_overlay_cli::{
     MAX_OVERLAY_SNAPSHOT_JSON_BYTES, MOD_OVERLAY_AUDIT_CLI_JSON_SCHEMA_VERSION,
@@ -215,6 +228,9 @@ pub const EXIT_I18N_FAILED: u8 = 34;
 pub const EXIT_MOD_OVERLAY_CONFLICT: u8 = 35;
 pub const EXIT_MOD_OVERLAY_OWNER_FLIP: u8 = 36;
 pub const EXIT_MOD_OVERLAY_FAILED: u8 = 37;
+pub const EXIT_MOD_MIGRATION_MISSING: u8 = 38;
+pub const EXIT_MOD_MIGRATION_BREAKING: u8 = 39;
+pub const EXIT_MOD_MIGRATION_FAILED: u8 = 40;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -378,6 +394,19 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    ModMigrationMissing {
+        code: &'static str,
+        report: String,
+    },
+    ModMigrationBreaking {
+        code: &'static str,
+        report: String,
+    },
+    ModMigrationFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -431,6 +460,10 @@ impl HubError {
             Self::ModOverlayOwnerFlip { .. } => EXIT_MOD_OVERLAY_OWNER_FLIP,
             Self::ModOverlayFailed { is_io: true, .. } => EXIT_IO,
             Self::ModOverlayFailed { is_io: false, .. } => EXIT_MOD_OVERLAY_FAILED,
+            Self::ModMigrationMissing { .. } => EXIT_MOD_MIGRATION_MISSING,
+            Self::ModMigrationBreaking { .. } => EXIT_MOD_MIGRATION_BREAKING,
+            Self::ModMigrationFailed { is_io: true, .. } => EXIT_IO,
+            Self::ModMigrationFailed { is_io: false, .. } => EXIT_MOD_MIGRATION_FAILED,
         }
     }
 }
@@ -473,7 +506,10 @@ impl fmt::Display for HubError {
             | Self::I18nFailed { report, .. }
             | Self::ModOverlayConflict { report, .. }
             | Self::ModOverlayOwnerFlip { report, .. }
-            | Self::ModOverlayFailed { report, .. } => {
+            | Self::ModOverlayFailed { report, .. }
+            | Self::ModMigrationMissing { report, .. }
+            | Self::ModMigrationBreaking { report, .. }
+            | Self::ModMigrationFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -555,6 +591,7 @@ where
         "mod-validate" => crate::mod_cli::run_mod_validate(rest),
         "mod-verify" => crate::mod_cli::run_mod_verify(rest),
         "mod-audit" => crate::mod_audit::run_mod_audit(rest),
+        "mod-migration-audit" => crate::mod_migration_cli::run_mod_migration_audit(rest),
         "mod-overlay-audit" => crate::mod_overlay_cli::run_mod_overlay_audit(rest),
         "mod-overlay-diff" => crate::mod_overlay_cli::run_mod_overlay_diff(rest),
         "mod-pack" => crate::mod_bundle_cli::run_mod_pack(rest),
@@ -600,6 +637,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-validate <mod_dir> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
         "  unbound-engine-hub mod-verify <mod_dir> [--engine-version <semver>] [--json]",
         "  unbound-engine-hub mod-audit [--base <base_dir>] [--mod <mod_dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--strict] [--export-fingerprint <out.json>] [--json]",
+        "  unbound-engine-hub mod-migration-audit (<baseline_file> <target_file> | --baseline <file> --target <file>) [--format json|text] [--json] [--out <path>] [--fail-on-breaking] [--fail-on-missing] [--fail-on-risk <low|medium|high|critical>]",
         "  unbound-engine-hub mod-overlay-audit [--base <base_dir>] [--mod <mod_dir>]... [--dlc <dlc_dir>]... [--patch <patch_dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <snapshot.json>] [--fail-on-conflict] [--json]",
         "  unbound-engine-hub mod-overlay-diff (<before.json> <after.json> | --before <before.json> --after <after.json> | --before-base <dir> [--before-mod <dir>]... --after-base <dir> [--after-mod <dir>]...) [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <diff.json>] [--fail-on-owner-flip] [--json]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
