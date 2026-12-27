@@ -25,6 +25,7 @@ pub mod mod_i18n_overlay_delta_patch;
 pub mod mod_load_order_delta_patch;
 pub mod mod_manifest;
 pub mod mod_manifest_lockfile;
+pub mod mod_manifest_lockfile_delta_patch;
 pub mod mod_overlay_diff;
 pub mod mod_profile_delta_patch;
 pub mod mod_quarantine_delta_patch;
@@ -342,6 +343,44 @@ pub use mod_manifest_lockfile::{
     ModLockfileVerificationStatus, ModLockfileVerifyOptions, ModLockfileViolationKind,
     ModManifestLockfile, build_mod_lockfile, build_mod_lockfile_from_plan, diff_mod_lockfiles,
     verify_mod_lockfile, verify_mod_lockfile_with_options,
+};
+pub use mod_manifest_lockfile_delta_patch::{
+    MAX_MOD_LOCKFILE_APPROVAL_TOKEN_LEN, MAX_MOD_LOCKFILE_ASSETS_PER_MOD,
+    MAX_MOD_LOCKFILE_DEPS_PER_MOD, MAX_MOD_LOCKFILE_ENTRIES, MAX_MOD_LOCKFILE_METADATA_ENTRIES,
+    MAX_MOD_LOCKFILE_METADATA_KEY_LEN, MAX_MOD_LOCKFILE_METADATA_VALUE_LEN,
+    MAX_MOD_LOCKFILE_SOURCE_URI_LEN, MAX_MOD_LOCKFILE_TAG_LEN, MAX_MOD_LOCKFILE_TAGS,
+    MAX_MOD_LOCKFILE_WORKSPACE_ID_LEN, MAX_MOD_MANIFEST_LOCKFILE_DELTA_BYTES,
+    MOD_MANIFEST_LOCKFILE_CONFLICT_REPORT_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PATCH_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_DELTA_ROLLBACK_DIGEST_DOMAIN, MOD_MANIFEST_LOCKFILE_DELTA_SCHEMA_VERSION,
+    MOD_MANIFEST_LOCKFILE_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    MOD_MANIFEST_LOCKFILE_SNAPSHOT_DIGEST_DOMAIN, ModLockfileAssetChecksum,
+    ModLockfileCompatConstraint, ModLockfileDependencyRef, ModLockfileEngineVersionDelta,
+    ModLockfileProtectedModDelta, ModLockfileSignatureStatus, ModLockfileSourceKind,
+    ModLockfileSourceRecord, ModManifestLockLevel, ModManifestLockfileAuditSummary,
+    ModManifestLockfileConflictItem, ModManifestLockfileConflictKind,
+    ModManifestLockfileConflictReport, ModManifestLockfileDeltaApplyOutcome,
+    ModManifestLockfileDeltaDiagnostic, ModManifestLockfileDeltaDiagnosticCode,
+    ModManifestLockfileDeltaDiagnosticReport, ModManifestLockfileDeltaDiagnosticSeverity,
+    ModManifestLockfileDeltaDiagnosticSummary, ModManifestLockfileDeltaError,
+    ModManifestLockfileDeltaOpKind, ModManifestLockfileDeltaPatch,
+    ModManifestLockfileDeltaPreflightOptions, ModManifestLockfileDeltaRollbackPlan,
+    ModManifestLockfileDeltaStats, ModManifestLockfileDeltaVerificationReport,
+    ModManifestLockfileEntry, ModManifestLockfileEntryDelta, ModManifestLockfileSnapshot,
+    ModManifestLockfileSnapshotBuilder, apply_mod_manifest_lockfile_delta,
+    apply_mod_manifest_lockfile_delta_cloned,
+    apply_mod_manifest_lockfile_delta_cloned_with_options,
+    apply_mod_manifest_lockfile_delta_rollback, apply_mod_manifest_lockfile_delta_rollback_cloned,
+    apply_mod_manifest_lockfile_delta_with_options, build_mod_manifest_lockfile_rollback_plan,
+    detect_mod_manifest_lockfile_patch_conflicts, diagnose_mod_manifest_lockfile_delta,
+    diagnose_mod_manifest_lockfile_delta_with_options, plan_mod_manifest_lockfile_delta,
+    plan_mod_manifest_lockfile_delta_with_rollback, preflight_mod_manifest_lockfile_delta,
+    preflight_mod_manifest_lockfile_delta_with_options, validate_mod_lockfile_approval_token,
+    validate_mod_lockfile_checksum_hex, validate_mod_lockfile_source_uri,
+    validate_mod_lockfile_workspace_id, verify_mod_manifest_lockfile_delta,
+    verify_mod_manifest_lockfile_delta_with_options,
 };
 pub use mod_overlay_diff::{
     AssetOverlayOwnership, AssetShadowConflict, AssetShadowKind, MOD_OVERLAY_AUDIT_DIGEST_DOMAIN,
