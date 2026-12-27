@@ -11,6 +11,7 @@ pub mod mod_bundle;
 pub mod mod_config_patch;
 pub mod mod_manifest;
 pub mod mod_overlay_diff;
+pub mod mod_resolver;
 pub mod mod_stack;
 pub mod patch_bundle;
 pub mod reload;
@@ -95,6 +96,13 @@ pub use mod_overlay_diff::{
     ModOverlaySnapshot, ModOverlayStats, OverlayAssetChange, OverlayAssetChangeKind,
     OverlayLayerKind, OverlayLayerRef, audit_mod_overlay_stack, audit_mod_stack_snapshot,
     audit_virtual_mount_stack, diff_mod_stacks, diff_virtual_mount_stacks,
+};
+pub use mod_resolver::{
+    MOD_RESOLVE_PLAN_DIGEST_DOMAIN, MOD_RESOLVE_PLAN_SCHEMA_VERSION,
+    MOD_RESOLVE_REPORT_DIGEST_DOMAIN, ModConstraintStrength, ModLoadOrderConstraint, ModLoadPlan,
+    ModLoadPlanEntry, ModResolveDiagnostic, ModResolveDiagnosticCode, ModResolveInput,
+    ModResolveOptions, ModResolveReport, ModResolveSeverity, resolve_mod_manifests,
+    resolve_mod_plan,
 };
 pub use mod_stack::{
     ActiveModRecord, MOD_STACK_FINGERPRINT_DIGEST_DOMAIN, MOD_STACK_FINGERPRINT_SCHEMA_VERSION,
