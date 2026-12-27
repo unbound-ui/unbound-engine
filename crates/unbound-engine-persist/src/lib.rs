@@ -28,6 +28,7 @@ pub mod mod_save_policy;
 pub mod narrative_checkpoint_store;
 pub mod narrative_dialogue_state_store;
 pub mod narrative_media_bundle_store;
+pub mod narrative_media_delta_patch_store;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
@@ -500,6 +501,46 @@ pub use narrative_media_bundle_store::{
     to_canonical_narrative_media_bundle_snapshot_json_into,
     to_canonical_narrative_media_bundle_snapshot_ron,
     to_canonical_narrative_media_bundle_snapshot_ron_into, validate_narrative_media_virtual_path,
+};
+pub use narrative_media_delta_patch_store::{
+    NARRATIVE_MEDIA_DELTA_PATCH_ACTIVE_FILE_NAME, NARRATIVE_MEDIA_DELTA_PATCH_BACKUP_SUFFIX,
+    NARRATIVE_MEDIA_DELTA_PATCH_BPS_SCALE, NARRATIVE_MEDIA_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    NARRATIVE_MEDIA_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    NARRATIVE_MEDIA_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_PATCH_ENVELOPE_DIGEST_DOMAIN, NARRATIVE_MEDIA_DELTA_PATCH_FILE_EXTENSION,
+    NARRATIVE_MEDIA_DELTA_PATCH_HISTORY_DIR_NAME, NARRATIVE_MEDIA_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_LOCALES, NARRATIVE_MEDIA_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_SUBTITLE_DELTAS,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_VARIANT_DELTAS,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_VOICEOVER_DELTAS,
+    NARRATIVE_MEDIA_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_PATCH_QUARANTINE_DIR_NAME, NARRATIVE_MEDIA_DELTA_PATCH_QUARANTINE_SUFFIX,
+    NARRATIVE_MEDIA_DELTA_PATCH_SCHEMA_VERSION, NARRATIVE_MEDIA_DELTA_PATCH_STORE_DIR_NAME,
+    NARRATIVE_MEDIA_DELTA_PATCH_TEMP_SUFFIX, NarrativeMediaAssetVariantDelta,
+    NarrativeMediaDeltaAssetVariantKind, NarrativeMediaDeltaAuditFinding,
+    NarrativeMediaDeltaAuditStatus, NarrativeMediaDeltaLayerTier, NarrativeMediaDeltaOpKind,
+    NarrativeMediaDeltaPatchDiff, NarrativeMediaDeltaPatchDiffKind,
+    NarrativeMediaDeltaPatchFaultInjection, NarrativeMediaDeltaPatchQuarantineRecord,
+    NarrativeMediaDeltaPatchRecoveryReport, NarrativeMediaDeltaPatchRecoverySource,
+    NarrativeMediaDeltaPatchRollbackReport, NarrativeMediaDeltaPatchSafeLoadOutcome,
+    NarrativeMediaDeltaPatchSaveReport, NarrativeMediaDeltaPatchSnapshot,
+    NarrativeMediaDeltaPatchStore, NarrativeMediaDeltaPatchStoreConfig,
+    NarrativeMediaDeltaPatchStoreError, NarrativeMediaDeltaPatchSummary,
+    NarrativeMediaDeltaPreflightAudit, NarrativeMediaLocaleCoverageDelta,
+    NarrativeMediaLocaleCoverageDeltaDiff, NarrativeMediaSubtitleTrackDelta,
+    NarrativeMediaTrackDeltaDiff, NarrativeMediaVariantDeltaDiff,
+    NarrativeMediaVoiceoverTrackDelta, compute_narrative_media_coverage_bps,
+    diff_narrative_media_delta_patch_snapshots,
+    parse_narrative_media_delta_patch_snapshot_json_bytes,
+    parse_narrative_media_delta_patch_snapshot_json_str,
+    parse_narrative_media_delta_patch_snapshot_ron_bytes,
+    parse_narrative_media_delta_patch_snapshot_ron_str,
+    to_canonical_narrative_media_delta_patch_snapshot_json,
+    to_canonical_narrative_media_delta_patch_snapshot_json_into,
+    to_canonical_narrative_media_delta_patch_snapshot_ron,
+    to_canonical_narrative_media_delta_patch_snapshot_ron_into,
+    validate_narrative_media_delta_patch_id, validate_narrative_media_delta_virtual_path,
 };
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
