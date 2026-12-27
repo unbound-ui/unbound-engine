@@ -459,7 +459,12 @@ fn mod_bundle_verify_and_unpack_fault_injection_tamper_truncation_and_forged_ind
 
     let mut unsorted_index = bundle.index.clone();
     unsorted_index.entries.swap(0, 1);
-    let forged_unsorted = forge_raw_bundle(&unsorted_index, &bundle.payload_section);
+    unsorted_index.entries[0].offset = 0;
+    unsorted_index.entries[1].offset = unsorted_index.entries[0].length;
+    let mut swapped_payload = Vec::new();
+    swapped_payload.extend_from_slice(files[1].1);
+    swapped_payload.extend_from_slice(files[0].1);
+    let forged_unsorted = forge_raw_bundle(&unsorted_index, &swapped_payload);
     let err_order = verify_mod_bundle(&forged_unsorted, &ModValidationOptions::default())
         .expect_err("reject non-canonical order even with valid trailer");
     assert!(matches!(
