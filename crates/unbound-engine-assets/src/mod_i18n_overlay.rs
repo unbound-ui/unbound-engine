@@ -590,19 +590,25 @@ impl ModI18nOverlaySnapshot {
         let fallback_chain =
             build_locale_fallback_chain(&normalized_requested, &self.default_locale)?;
 
-        for candidate in &fallback_chain {
-            if let Some(entry) = self.entries.get(candidate).and_then(|map| map.get(key)) {
-                return Ok(Some(ResolvedI18nLookup {
-                    requested_locale: normalized_requested.clone(),
-                    resolved_locale: candidate.clone(),
-                    key: key.to_owned(),
-                    value: entry.value.clone(),
-                    owner: entry.owner.clone(),
-                    fallback_chain,
-                    used_fallback: *candidate != normalized_requested,
-                    shadowed_sources: entry.shadowed_sources.clone(),
-                }));
-            }
+        let matched = fallback_chain.iter().find_map(|candidate| {
+            self.entries
+                .get(candidate)
+                .and_then(|map| map.get(key))
+                .map(|entry| (candidate.clone(), entry))
+        });
+
+        if let Some((resolved_locale, entry)) = matched {
+            let used_fallback = resolved_locale != normalized_requested;
+            return Ok(Some(ResolvedI18nLookup {
+                requested_locale: normalized_requested,
+                resolved_locale,
+                key: key.to_owned(),
+                value: entry.value.clone(),
+                owner: entry.owner.clone(),
+                fallback_chain,
+                used_fallback,
+                shadowed_sources: entry.shadowed_sources.clone(),
+            }));
         }
 
         Ok(None)
@@ -863,7 +869,7 @@ pub fn merge_mod_i18n_overlays(
                         locale: locale.clone(),
                         key: key.clone(),
                         source: Some(origin.clone()),
-                        expected_placeholders: expected.unwrap_or_default(),
+                        expected_placeholders: expected.clone().unwrap_or_default(),
                         actual_placeholders: BTreeSet::new(),
                         blocked,
                         message: format!(
@@ -888,7 +894,7 @@ pub fn merge_mod_i18n_overlays(
                             locale: locale.clone(),
                             key: key.clone(),
                             source: Some(origin.clone()),
-                            expected_placeholders: expected.unwrap_or_default(),
+                            expected_placeholders: expected.clone().unwrap_or_default(),
                             actual_placeholders: BTreeSet::new(),
                             blocked,
                             message: format!(
