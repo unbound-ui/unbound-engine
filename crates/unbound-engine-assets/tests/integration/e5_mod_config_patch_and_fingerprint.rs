@@ -99,7 +99,10 @@ fn multi_mod_config_patch_priority_lex_order_and_conflict_audit() {
     base.insert(String::from("combat"), ConfigPatchValue::Map(combat));
 
     let mut economy = BTreeMap::new();
-    economy.insert(String::from("gold_rate"), ConfigPatchValue::from_f64(1.0).expect("f64"));
+    economy.insert(
+        String::from("gold_rate"),
+        ConfigPatchValue::from_f64(1.0).expect("f64"),
+    );
     base.insert(String::from("economy"), ConfigPatchValue::Map(economy));
 
     let mut merge_entries = BTreeMap::new();
@@ -194,25 +197,38 @@ fn multi_mod_config_patch_priority_lex_order_and_conflict_audit() {
         .cloned()
         .expect("damage conflicts");
     assert_eq!(damage_conflicts.len(), 3);
-    assert_eq!(damage_conflicts[0].kind, ConfigPatchConflictKind::ValueOverridden);
+    assert_eq!(
+        damage_conflicts[0].kind,
+        ConfigPatchConflictKind::ValueOverridden
+    );
     assert_eq!(damage_conflicts[0].previous_origin, ConfigPatchOrigin::Base);
     assert_eq!(damage_conflicts[0].winning_priority, MOUNT_PRIORITY_MOD);
 
-    assert_eq!(damage_conflicts[1].kind, ConfigPatchConflictKind::TypeReplaced);
-    assert_eq!(damage_conflicts[1].winning_mod_id.as_str(), "community.overhaul");
+    assert_eq!(
+        damage_conflicts[1].kind,
+        ConfigPatchConflictKind::TypeReplaced
+    );
+    assert_eq!(
+        damage_conflicts[1].winning_mod_id.as_str(),
+        "community.overhaul"
+    );
     assert_eq!(damage_conflicts[1].winning_priority, MOUNT_PRIORITY_MOD + 1);
 
-    assert_eq!(damage_conflicts[2].kind, ConfigPatchConflictKind::TypeReplaced);
-    assert_eq!(damage_conflicts[2].winning_mod_id.as_str(), "community.tweak");
+    assert_eq!(
+        damage_conflicts[2].kind,
+        ConfigPatchConflictKind::TypeReplaced
+    );
+    assert_eq!(
+        damage_conflicts[2].winning_mod_id.as_str(),
+        "community.tweak"
+    );
     assert_eq!(damage_conflicts[2].winning_priority, MOUNT_PRIORITY_MOD + 2);
 
     let overhaul_conflicts =
         report_1.conflicts_for_mod(&ModId::parse("community.overhaul").expect("id"));
-    assert!(
-        overhaul_conflicts.iter().any(|c| {
-            c.path == "combat.legacy_flag" && c.kind == ConfigPatchConflictKind::KeyRemoved
-        })
-    );
+    assert!(overhaul_conflicts.iter().any(|c| {
+        c.path == "combat.legacy_flag" && c.kind == ConfigPatchConflictKind::KeyRemoved
+    }));
 
     let mut canonical_a = Vec::from(b"stale".as_slice());
     let mut canonical_b = Vec::new();
@@ -334,7 +350,15 @@ fn active_mod_capability_and_priority_alignment_enforced() {
 fn config_patch_fault_injection_rejects_malformed_and_cyclic_inputs() {
     let base = BTreeMap::new();
 
-    for bad_path in ["", ".leading", "trailing.", "a..b", "a/b", "a b", "../escape"] {
+    for bad_path in [
+        "",
+        ".leading",
+        "trailing.",
+        "a..b",
+        "a/b",
+        "a b",
+        "../escape",
+    ] {
         let patch = make_patch(
             "p.badpath",
             "community.fault",

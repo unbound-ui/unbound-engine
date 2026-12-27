@@ -922,12 +922,13 @@ fn dfs_string_cycle(
 }
 
 fn validate_op_path(patch_id: &str, raw_path: &str) -> Result<String, ConfigPatchError> {
-    let canonical =
-        normalize_config_patch_path(raw_path).map_err(|reason| ConfigPatchError::MalformedPath {
+    let canonical = normalize_config_patch_path(raw_path).map_err(|reason| {
+        ConfigPatchError::MalformedPath {
             patch_id: patch_id.to_owned(),
             path: raw_path.to_owned(),
             reason,
-        })?;
+        }
+    })?;
     if is_reserved_config_patch_path(&canonical) {
         return Err(ConfigPatchError::ReservedConfigPath {
             patch_id: patch_id.to_owned(),
@@ -1243,7 +1244,10 @@ mod tests {
         let mut base = BTreeMap::new();
         let mut combat = BTreeMap::new();
         combat.insert(String::from("damage"), ConfigPatchValue::Int(10));
-        combat.insert(String::from("crit_rate"), ConfigPatchValue::from_f64(0.1).expect("f64"));
+        combat.insert(
+            String::from("crit_rate"),
+            ConfigPatchValue::from_f64(0.1).expect("f64"),
+        );
         base.insert(String::from("combat"), ConfigPatchValue::Map(combat));
 
         let patch_a = make_patch(
@@ -1271,18 +1275,26 @@ mod tests {
             &[patch_a.clone(), patch_b.clone()],
         )
         .expect("merge ab");
-        let report_ba =
-            merge_mod_config_patches("config/gameplay.ron", &base, &[patch_b, patch_a])
-                .expect("merge ba");
+        let report_ba = merge_mod_config_patches("config/gameplay.ron", &base, &[patch_b, patch_a])
+            .expect("merge ba");
 
-        assert_eq!(report_ab.merged_digest_blake3, report_ba.merged_digest_blake3);
+        assert_eq!(
+            report_ab.merged_digest_blake3,
+            report_ba.merged_digest_blake3
+        );
         assert_eq!(
             report_ab.flattened.get("combat.damage"),
             Some(&ConfigPatchValue::Int(35))
         );
         assert_eq!(report_ab.conflicts.len(), 2);
-        assert_eq!(report_ab.conflicts[0].previous_origin, ConfigPatchOrigin::Base);
-        assert_eq!(report_ab.conflicts[0].winning_mod_id.as_str(), "community.alpha");
+        assert_eq!(
+            report_ab.conflicts[0].previous_origin,
+            ConfigPatchOrigin::Base
+        );
+        assert_eq!(
+            report_ab.conflicts[0].winning_mod_id.as_str(),
+            "community.alpha"
+        );
         assert_eq!(
             report_ab.conflicts[1].previous_origin,
             ConfigPatchOrigin::Mod {
@@ -1291,7 +1303,10 @@ mod tests {
                 priority: MOUNT_PRIORITY_MOD,
             }
         );
-        assert_eq!(report_ab.conflicts[1].winning_mod_id.as_str(), "community.beta");
+        assert_eq!(
+            report_ab.conflicts[1].winning_mod_id.as_str(),
+            "community.beta"
+        );
     }
 
     #[test]
