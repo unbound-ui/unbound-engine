@@ -1,9 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use unbound_engine::assets::{
     AssetInvalidationReason, BaseI18nCatalog, I18nMergeOptions, MOD_MANIFEST_SCHEMA_VERSION,
-    MemoryMount, ModCapability, ModChangeEvent, ModDependency, ModGameCompat, ModHotReloadStrategy,
-    ModI18nOverlay, ModId, ModLoadOrderConstraint, ModManifest, ModOverlaySnapshot,
-    ModResolveInput, ModSemVer, ModVersionReq, MountDescriptor, MountLayerTier, VirtualMountStack,
-    audit_mod_overlay_stack, sha256_hex,
+    MemoryMount, ModCapability, ModChangeEvent, ModDependency, ModHotReloadStrategy,
+    ModI18nOverlay, ModId, ModIntegrityAlgorithm, ModIntegrityManifest, ModLoadOrder,
+    ModLoadOrderConstraint, ModManifest, ModOverlaySnapshot, ModResolveInput, ModSemVer,
+    MountLayerTier, VirtualMountStack, audit_mod_overlay_stack, sha256_hex,
 };
 use unbound_engine::core::Blake3Hasher;
 use unbound_engine::persist::{
@@ -15,28 +17,37 @@ use unbound_engine::{
     ModRuntimeReloadFault, ModRuntimeReloadRequest, ModRuntimeReloadStatus, ModSaveGateVerdict,
 };
 
-fn make_manifest(id: &str, version: (u64, u64, u64), deps: Vec<(&str, &str)>) -> ModManifest {
+fn make_manifest(id: &str, version: (u32, u32, u32), deps: Vec<(&str, &str)>) -> ModManifest {
     ModManifest {
         schema_version: MOD_MANIFEST_SCHEMA_VERSION,
-        id: ModId::new(id).expect("valid mod id"),
+        id: ModId::parse(id).expect("valid mod id"),
         name: format!("Mod {id}"),
         version: ModSemVer::new(version.0, version.1, version.2),
-        author: "spec293".to_owned(),
-        description: format!("integration test mod {id}"),
-        game_compat: ModGameCompat {
-            min: ModSemVer::new(0, 1, 0),
-            max: None,
-        },
-        capabilities: vec![ModCapability::AssetsOverlay, ModCapability::ConfigPatch],
+        engine_compat: ">=0.1.0".to_owned(),
+        game_compat: None,
+        capabilities: [ModCapability::AssetsOverlay, ModCapability::ConfigPatch]
+            .into_iter()
+            .collect(),
         dependencies: deps
             .into_iter()
-            .map(|(dep_id, req)| ModDependency {
-                id: ModId::new(dep_id).expect("valid dep id"),
-                version_req: ModVersionReq::parse(req).expect("valid version req"),
-                optional: false,
+            .map(|(dep_id, req)| {
+                (
+                    ModId::parse(dep_id).expect("valid dep id"),
+                    ModDependency {
+                        version_req: req.to_owned(),
+                        optional: false,
+                        order: ModLoadOrder::LoadAfter,
+                    },
+                )
             })
             .collect(),
+        conflicts: BTreeSet::new(),
         entry_scripts: Vec::new(),
+        integrity: ModIntegrityManifest {
+            algorithm: ModIntegrityAlgorithm::Sha256,
+            files: BTreeMap::new(),
+            bundle_sha256: None,
+        },
     }
 }
 
@@ -53,10 +64,7 @@ fn make_three_mod_overlay(
     base.insert("ui/theme.ron", b"base_theme".to_vec())
         .expect("insert base theme");
     stack
-        .mount(
-            MountDescriptor::new("base", MountLayerTier::Base, 0).expect("base mount"),
-            Box::new(base),
-        )
+        .mount_memory_tier("base", MountLayerTier::Base, base)
         .expect("mount base");
 
     let mut m_core = MemoryMount::new();
@@ -64,10 +72,7 @@ fn make_three_mod_overlay(
         .insert("data/items.ron", core_items.to_vec())
         .expect("insert core items");
     stack
-        .mount(
-            MountDescriptor::new("mod:core_lib", MountLayerTier::Mod, 100).expect("core mount"),
-            Box::new(m_core),
-        )
+        .mount_memory_tier("mod:core_lib", MountLayerTier::Mod(100), m_core)
         .expect("mount core");
 
     let mut m_exp = MemoryMount::new();
@@ -75,20 +80,14 @@ fn make_three_mod_overlay(
         .insert("data/quests.ron", expansion_quests.to_vec())
         .expect("insert exp quests");
     stack
-        .mount(
-            MountDescriptor::new("mod:quest_pack", MountLayerTier::Mod, 200).expect("exp mount"),
-            Box::new(m_exp),
-        )
+        .mount_memory_tier("mod:quest_pack", MountLayerTier::Mod(200), m_exp)
         .expect("mount exp");
 
     let mut m_ui = MemoryMount::new();
     m_ui.insert("ui/theme.ron", ui_theme.to_vec())
         .expect("insert ui theme");
     stack
-        .mount(
-            MountDescriptor::new("mod:ui_polish", MountLayerTier::Mod, 300).expect("ui mount"),
-            Box::new(m_ui),
-        )
+        .mount_memory_tier("mod:ui_polish", MountLayerTier::Mod(300), m_ui)
         .expect("mount ui");
 
     let overlay = audit_mod_overlay_stack(&stack, &[]).expect("audit overlay");
@@ -113,13 +112,13 @@ fn make_three_mod_entries() -> Vec<ModRuntimeEntryInput> {
     let quest_manifest = make_manifest("quest_pack", (1, 1, 0), vec![("core_lib", "^1.0.0")]);
     let ui_manifest = make_manifest("ui_polish", (2, 0, 0), vec![("quest_pack", "^1.1.0")]);
 
-    let mut core_i18n = ModI18nOverlay::new(ModId::new("core_lib").expect("id"), 100);
+    let mut core_i18n = ModI18nOverlay::new(ModId::parse("core_lib").expect("id"), 100);
     core_i18n.insert_entry("en", "hud.welcome", "Core Welcome {player}");
 
-    let mut quest_i18n = ModI18nOverlay::new(ModId::new("quest_pack").expect("id"), 200);
+    let mut quest_i18n = ModI18nOverlay::new(ModId::parse("quest_pack").expect("id"), 200);
     quest_i18n.insert_entry("en", "hud.quest_count", "Active Quests: {count}");
 
-    let mut ui_i18n = ModI18nOverlay::new(ModId::new("ui_polish").expect("id"), 300);
+    let mut ui_i18n = ModI18nOverlay::new(ModId::parse("ui_polish").expect("id"), 300);
     ui_i18n.insert_entry("en", "hud.welcome", "Polished Welcome {player}");
     ui_i18n.insert_entry("zh-Hans", "hud.welcome", "精修欢迎 {player}");
 
@@ -128,7 +127,7 @@ fn make_three_mod_entries() -> Vec<ModRuntimeEntryInput> {
             ModResolveInput::from_manifest(ui_manifest)
                 .with_priority(300)
                 .with_order_constraint(ModLoadOrderConstraint::soft_after(
-                    ModId::new("core_lib").expect("id"),
+                    ModId::parse("core_lib").expect("id"),
                 )),
             sha256_hex(b"manifest:ui_polish:2.0.0"),
         )
@@ -161,9 +160,9 @@ fn mod_runtime_bridge_bootstrap_and_hot_reload_commit_with_cascade() {
     assert_eq!(
         bridge.active_state().active_mod_ids(),
         vec![
-            ModId::new("core_lib").expect("id"),
-            ModId::new("quest_pack").expect("id"),
-            ModId::new("ui_polish").expect("id"),
+            ModId::parse("core_lib").expect("id"),
+            ModId::parse("quest_pack").expect("id"),
+            ModId::parse("ui_polish").expect("id"),
         ]
     );
     let resolved = bridge
@@ -175,21 +174,21 @@ fn mod_runtime_bridge_bootstrap_and_hot_reload_commit_with_cascade() {
     assert_eq!(resolved.value, "精修欢迎 {player}");
 
     // Update core_lib asset + ui_polish i18n overlay in a single hot reload transaction.
-    let mut updated_ui_i18n = ModI18nOverlay::new(ModId::new("ui_polish").expect("id"), 300);
+    let mut updated_ui_i18n = ModI18nOverlay::new(ModId::parse("ui_polish").expect("id"), 300);
     updated_ui_i18n.insert_entry("en", "hud.welcome", "Polished V2 Welcome {player}");
     updated_ui_i18n.insert_entry("zh-Hans", "hud.welcome", "精修V2欢迎 {player}");
 
-    let mut updated_core_i18n = ModI18nOverlay::new(ModId::new("core_lib").expect("id"), 100);
+    let mut updated_core_i18n = ModI18nOverlay::new(ModId::parse("core_lib").expect("id"), 100);
     updated_core_i18n.insert_entry("en", "hud.welcome", "Core Welcome {player}");
 
-    let mut updated_quest_i18n = ModI18nOverlay::new(ModId::new("quest_pack").expect("id"), 200);
+    let mut updated_quest_i18n = ModI18nOverlay::new(ModId::parse("quest_pack").expect("id"), 200);
     updated_quest_i18n.insert_entry("en", "hud.quest_count", "Active Quests: {count}");
 
     let baseline_fp = bridge.runtime_stack_fingerprint_blake3();
     let req = ModRuntimeReloadRequest::new(
         42,
         vec![ModChangeEvent::asset_file(
-            ModId::new("core_lib").expect("id"),
+            ModId::parse("core_lib").expect("id"),
             "data/items.ron",
         )],
         vfs_v2,
@@ -241,7 +240,7 @@ fn mod_runtime_bridge_atomic_rollback_across_fault_stages_and_cold_restart() {
         ModRuntimeBootstrapSpec::new(vfs_v1, overlay_v1, make_base_i18n())
             .with_mods(make_three_mod_entries())
             .with_i18n_options(I18nMergeOptions {
-                strict_placeholder_match: true,
+                reject_placeholder_mismatch: true,
                 ..I18nMergeOptions::default()
             }),
     )
@@ -252,7 +251,7 @@ fn mod_runtime_bridge_atomic_rollback_across_fault_stages_and_cold_restart() {
     let cold_outcome = bridge.apply_hot_reload(ModRuntimeReloadRequest::new(
         5,
         vec![ModChangeEvent::manifest_topology(
-            ModId::new("core_lib").expect("id"),
+            ModId::parse("core_lib").expect("id"),
             "added new dependency edge",
         )],
         vfs_v2,
@@ -271,7 +270,7 @@ fn mod_runtime_bridge_atomic_rollback_across_fault_stages_and_cold_restart() {
         ModRuntimeReloadRequest::new(
             6,
             vec![ModChangeEvent::asset_file(
-                ModId::new("core_lib").expect("id"),
+                ModId::parse("core_lib").expect("id"),
                 "data/items.ron",
             )],
             vfs_v2,
@@ -287,13 +286,13 @@ fn mod_runtime_bridge_atomic_rollback_across_fault_stages_and_cold_restart() {
     assert_eq!(bridge.active_state(), &baseline);
 
     // 3. Real i18n placeholder mismatch error -> rolled back with zero mutation.
-    let mut bad_i18n = ModI18nOverlay::new(ModId::new("ui_polish").expect("id"), 300);
+    let mut bad_i18n = ModI18nOverlay::new(ModId::parse("ui_polish").expect("id"), 300);
     bad_i18n.insert_entry("en", "hud.welcome", "Broken placeholder {wrong_var}");
     let i18n_fail_outcome = bridge.apply_hot_reload(
         ModRuntimeReloadRequest::new(
             7,
             vec![ModChangeEvent::asset_file(
-                ModId::new("ui_polish").expect("id"),
+                ModId::parse("ui_polish").expect("id"),
                 "ui/theme.ron",
             )],
             vfs_v2,
@@ -316,7 +315,7 @@ fn mod_runtime_bridge_atomic_rollback_across_fault_stages_and_cold_restart() {
         ModRuntimeReloadRequest::new(
             8,
             vec![ModChangeEvent::asset_file(
-                ModId::new("ui_polish").expect("id"),
+                ModId::parse("ui_polish").expect("id"),
                 "ui/theme.ron",
             )],
             vfs_v2,

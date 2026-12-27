@@ -1804,33 +1804,40 @@ fn write_batch_save_gate_report_json(
 mod tests {
     use super::*;
     use unbound_engine_assets::{
-        MOD_MANIFEST_SCHEMA_VERSION, MemoryMount, ModCapability, ModDependency, ModGameCompat,
-        ModManifest, ModSemVer, ModVersionReq, MountDescriptor, MountLayerTier, VirtualMountStack,
-        audit_mod_overlay_stack, sha256_hex,
+        MOD_MANIFEST_SCHEMA_VERSION, MemoryMount, ModCapability, ModDependency,
+        ModIntegrityAlgorithm, ModIntegrityManifest, ModLoadOrder, ModManifest, ModSemVer,
+        MountLayerTier, VirtualMountStack, audit_mod_overlay_stack, sha256_hex,
     };
 
-    fn test_manifest(id: &str, version: (u64, u64, u64), deps: Vec<(&str, &str)>) -> ModManifest {
+    fn test_manifest(id: &str, version: (u32, u32, u32), deps: Vec<(&str, &str)>) -> ModManifest {
         ModManifest {
             schema_version: MOD_MANIFEST_SCHEMA_VERSION,
-            id: ModId::new(id).expect("valid mod id"),
+            id: ModId::parse(id).expect("valid mod id"),
             name: format!("Mod {id}"),
             version: ModSemVer::new(version.0, version.1, version.2),
-            author: "tester".to_owned(),
-            description: "unit test mod".to_owned(),
-            game_compat: ModGameCompat {
-                min: ModSemVer::new(0, 1, 0),
-                max: None,
-            },
-            capabilities: vec![ModCapability::AssetsOverlay],
+            engine_compat: ">=0.1.0".to_owned(),
+            game_compat: None,
+            capabilities: [ModCapability::AssetsOverlay].into_iter().collect(),
             dependencies: deps
                 .into_iter()
-                .map(|(dep_id, req)| ModDependency {
-                    id: ModId::new(dep_id).expect("valid dep id"),
-                    version_req: ModVersionReq::parse(req).expect("valid req"),
-                    optional: false,
+                .map(|(dep_id, req)| {
+                    (
+                        ModId::parse(dep_id).expect("valid dep id"),
+                        ModDependency {
+                            version_req: req.to_owned(),
+                            optional: false,
+                            order: ModLoadOrder::LoadAfter,
+                        },
+                    )
                 })
                 .collect(),
+            conflicts: BTreeSet::new(),
             entry_scripts: Vec::new(),
+            integrity: ModIntegrityManifest {
+                algorithm: ModIntegrityAlgorithm::Sha256,
+                files: BTreeMap::new(),
+                bundle_sha256: None,
+            },
         }
     }
 
@@ -1843,10 +1850,7 @@ mod tests {
         base.insert("data/items.ron", b"base_items".to_vec())
             .expect("insert base");
         stack
-            .mount(
-                MountDescriptor::new("base", MountLayerTier::Base, 0).expect("base desc"),
-                Box::new(base),
-            )
+            .mount_memory_tier("base", MountLayerTier::Base, base)
             .expect("mount base");
 
         let mut mod_a = MemoryMount::new();
@@ -1854,11 +1858,7 @@ mod tests {
             .insert("data/items.ron", mod_a_bytes.to_vec())
             .expect("insert mod_a");
         stack
-            .mount(
-                MountDescriptor::new("mod:alpha_core", MountLayerTier::Mod, 100)
-                    .expect("mod_a desc"),
-                Box::new(mod_a),
-            )
+            .mount_memory_tier("mod:alpha_core", MountLayerTier::Mod(100), mod_a)
             .expect("mount mod_a");
 
         let mut mod_b = MemoryMount::new();
@@ -1866,10 +1866,7 @@ mod tests {
             .insert("data/quests.ron", mod_b_bytes.to_vec())
             .expect("insert mod_b");
         stack
-            .mount(
-                MountDescriptor::new("mod:beta_ext", MountLayerTier::Mod, 200).expect("mod_b desc"),
-                Box::new(mod_b),
-            )
+            .mount_memory_tier("mod:beta_ext", MountLayerTier::Mod(200), mod_b)
             .expect("mount mod_b");
 
         let overlay = audit_mod_overlay_stack(&stack, &[]).expect("audit overlay");
@@ -1883,10 +1880,10 @@ mod tests {
         let m_a = test_manifest("alpha_core", (1, 0, 0), vec![]);
         let m_b = test_manifest("beta_ext", (1, 2, 0), vec![("alpha_core", "^1.0.0")]);
 
-        let mut ov_a = ModI18nOverlay::new(ModId::new("alpha_core").expect("id"), 100);
+        let mut ov_a = ModI18nOverlay::new(ModId::parse("alpha_core").expect("id"), 100);
         ov_a.insert_entry("en", "ui.title", "Alpha Core {name}");
 
-        let mut ov_b = ModI18nOverlay::new(ModId::new("beta_ext").expect("id"), 200);
+        let mut ov_b = ModI18nOverlay::new(ModId::parse("beta_ext").expect("id"), 200);
         ov_b.insert_entry("en", "ui.title", "Beta Ext {name}");
 
         vec![
@@ -1926,8 +1923,8 @@ mod tests {
         assert_eq!(
             bridge_a.active_state().active_mod_ids(),
             vec![
-                ModId::new("alpha_core").expect("id"),
-                ModId::new("beta_ext").expect("id"),
+                ModId::parse("alpha_core").expect("id"),
+                ModId::parse("beta_ext").expect("id"),
             ]
         );
         assert_eq!(
@@ -1961,7 +1958,7 @@ mod tests {
         let fail_req = ModRuntimeReloadRequest::new(
             10,
             vec![ModChangeEvent::asset_file(
-                ModId::new("alpha_core").expect("id"),
+                ModId::parse("alpha_core").expect("id"),
                 "data/items.ron",
             )],
             vfs_v2,
@@ -1981,7 +1978,7 @@ mod tests {
         let ok_req = ModRuntimeReloadRequest::new(
             11,
             vec![ModChangeEvent::asset_file(
-                ModId::new("alpha_core").expect("id"),
+                ModId::parse("alpha_core").expect("id"),
                 "data/items.ron",
             )],
             vfs_v2,
