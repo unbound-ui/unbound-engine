@@ -558,7 +558,8 @@ impl ModManifest {
             .depth_limit(16)
             .struct_names(true)
             .separate_tuple_members(true)
-            .enumerate_arrays(false);
+            .enumerate_arrays(false)
+            .new_line("\n");
         ron::ser::to_string_pretty(self, config).map_err(|err| AssetError::Serialize {
             message: err.to_string(),
         })

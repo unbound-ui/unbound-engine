@@ -457,6 +457,12 @@ pub fn diagnose_persist_error(
             format!("unsupported save slot index schema v{found} (expected v{expected})"),
             "Upgrade the client or rebuild `index.ron` from compatible `.ubnd` envelopes.",
         ),
+        PersistError::ModStackIncompatible { report } => RonDiagnostic::error(
+            "MOD_STACK_INCOMPATIBLE",
+            context,
+            report.to_string(),
+            "Align active mods and VFS snapshot with the save slot fingerprint, or reload using ModMismatchPolicy::Warn.",
+        ),
         other => RonDiagnostic::error(
             "PERSIST_ERROR",
             context,
