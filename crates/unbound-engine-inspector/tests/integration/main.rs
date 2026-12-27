@@ -21,6 +21,7 @@ mod mod_stack_panel;
 mod narrative_checkpoint_panel;
 mod narrative_dialogue_state_panel;
 mod narrative_media_bundle_panel;
+mod narrative_media_delta_patch_panel;
 mod perf_flamegraph_ctl;
 mod perf_telemetry_zero_alloc_and_fault_injection;
 mod r4_inspector_passthrough;
