@@ -282,7 +282,10 @@ impl fmt::Display for ModHotReloadError {
                 "mod stack fingerprint mismatch: expected `{expected_digest_hex}`, computed `{actual_digest_hex}`"
             ),
             Self::BridgeDerivationFailed(err) => {
-                write!(f, "cross-subsystem mod fingerprint derivation failed: {err}")
+                write!(
+                    f,
+                    "cross-subsystem mod fingerprint derivation failed: {err}"
+                )
             }
             Self::PatchAuditFailed {
                 target_config,
@@ -597,9 +600,7 @@ impl ModHotReloadCoordinator {
 
         if self.state_hash() != checkpoint.coordinator_hash_blake3 {
             return Err(ModHotReloadError::InvalidCheckpoint {
-                detail: String::from(
-                    "restored coordinator hash does not match checkpoint digest",
-                ),
+                detail: String::from("restored coordinator hash does not match checkpoint digest"),
             });
         }
         Ok(())
@@ -1025,7 +1026,9 @@ mod tests {
         assert_eq!(coordinator.generation(), 0);
         assert!(coordinator.is_at_safepoint());
         assert_eq!(
-            coordinator.active().config_value("data/balance.ron", "max_hp"),
+            coordinator
+                .active()
+                .config_value("data/balance.ron", "max_hp"),
             Some(&ConfigPatchValue::Int(100))
         );
 
@@ -1070,7 +1073,10 @@ mod tests {
         assert_eq!(event.generation_before, 0);
         assert_eq!(event.generation_after, 1);
         assert_eq!(event.applied_at_tick, 1);
-        assert_eq!(event.new_stack_digest_blake3, expected_fp.stack_digest_blake3);
+        assert_eq!(
+            event.new_stack_digest_blake3,
+            expected_fp.stack_digest_blake3
+        );
         assert!(!event.has_warnings());
         assert_eq!(event.total_affected_keys(), 1);
         assert!(
@@ -1081,7 +1087,9 @@ mod tests {
         );
         assert_eq!(coordinator.generation(), 1);
         assert_eq!(
-            coordinator.active().config_value("data/balance.ron", "max_hp"),
+            coordinator
+                .active()
+                .config_value("data/balance.ron", "max_hp"),
             Some(&ConfigPatchValue::Int(150))
         );
         assert_eq!(coordinator.audit_log().len(), 1);
@@ -1211,7 +1219,9 @@ mod tests {
         assert_eq!(coordinator.current_tick(), 0);
         assert!(coordinator.audit_log().is_empty());
         assert_eq!(
-            coordinator.active().config_value("data/balance.ron", "max_hp"),
+            coordinator
+                .active()
+                .config_value("data/balance.ron", "max_hp"),
             Some(&ConfigPatchValue::Int(100))
         );
         Ok(())

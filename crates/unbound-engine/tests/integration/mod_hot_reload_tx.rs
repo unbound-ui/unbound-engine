@@ -26,8 +26,11 @@ fn build_base_vfs_stack() -> TestResult<VirtualMountStack> {
         b"(max_hp: 100, move_speed: 5, weapon: (damage: 10, cooldown_ms: 500))\n".to_vec(),
     )
     .map_err(|err| err.to_string())?;
-    base.insert("data/economy.ron", b"(gold_rate: 100, drop_bonus: 1)\n".to_vec())
-        .map_err(|err| err.to_string())?;
+    base.insert(
+        "data/economy.ron",
+        b"(gold_rate: 100, drop_bonus: 1)\n".to_vec(),
+    )
+    .map_err(|err| err.to_string())?;
     stack
         .mount_memory("base", MOUNT_PRIORITY_BASE, base)
         .map_err(|err| err.to_string())?;
@@ -253,7 +256,10 @@ fn safepoint_hot_reload_commits_with_monotonic_generation_and_audit_keys() -> Te
         Some(&BTreeSet::from([String::from("gold_rate")]))
     );
     assert_eq!(coordinator.generation(), 1);
-    assert_eq!(read_int_config(&coordinator, "data/balance.ron", "max_hp"), 140);
+    assert_eq!(
+        read_int_config(&coordinator, "data/balance.ron", "max_hp"),
+        140
+    );
     assert_eq!(
         read_int_config(&coordinator, "data/balance.ron", "weapon.damage"),
         18
@@ -331,7 +337,10 @@ fn safepoint_hot_reload_commits_with_monotonic_generation_and_audit_keys() -> Te
     assert_eq!(ev2.generation_before, 1);
     assert_eq!(ev2.generation_after, 2);
     assert_eq!(ev2.applied_at_tick, 11);
-    assert_eq!(ev2.previous_stack_digest_blake3, ev1.new_stack_digest_blake3);
+    assert_eq!(
+        ev2.previous_stack_digest_blake3,
+        ev1.new_stack_digest_blake3
+    );
     assert_eq!(
         ev2.affected_config_keys.get("data/balance.ron"),
         Some(&BTreeSet::from([String::from("move_speed")]))
@@ -608,7 +617,10 @@ fn warn_policy_allows_override_conflicts_and_records_deterministic_diagnostics()
     assert!(event.has_warnings());
     assert_eq!(event.warnings.len(), 1);
     assert_eq!(event.warnings[0].path, "weapon.damage");
-    assert_eq!(event.warnings[0].kind, ConfigPatchConflictKind::ValueOverridden);
+    assert_eq!(
+        event.warnings[0].kind,
+        ConfigPatchConflictKind::ValueOverridden
+    );
     assert_eq!(event.warnings[0].winning_mod_id.as_str(), "beta.overhaul");
     assert_eq!(event.warnings[0].winning_patch_id, "beta.dmg");
     assert_eq!(
@@ -680,7 +692,10 @@ fn pie_session_exit_and_time_machine_checkpoint_restore_baseline_mod_stack() -> 
         .commit_candidate_at_safepoint(ModHotReloadCandidate::new(snap_v1.clone(), patches_v1))
         .map_err(|err| err.to_string())?;
     assert_eq!(coordinator.generation(), 1);
-    assert_eq!(read_int_config(&coordinator, "data/balance.ron", "max_hp"), 180);
+    assert_eq!(
+        read_int_config(&coordinator, "data/balance.ron", "max_hp"),
+        180
+    );
 
     // Capture Time Machine checkpoint at generation 1
     let checkpoint_gen1 = coordinator.capture_checkpoint();
@@ -716,7 +731,10 @@ fn pie_session_exit_and_time_machine_checkpoint_restore_baseline_mod_stack() -> 
     assert_eq!(coordinator.generation(), 1);
     assert_eq!(coordinator.current_tick(), 1);
     assert_eq!(coordinator.state_hash(), gen1_hash);
-    assert_eq!(read_int_config(&coordinator, "data/balance.ron", "max_hp"), 180);
+    assert_eq!(
+        read_int_config(&coordinator, "data/balance.ron", "max_hp"),
+        180
+    );
 
     // Stage an uncommitted candidate before exiting PIE to ensure zero transient leak.
     coordinator.stage_candidate(ModHotReloadCandidate::new(snap_v1, BTreeMap::new()));
@@ -744,7 +762,10 @@ fn pie_session_exit_and_time_machine_checkpoint_restore_baseline_mod_stack() -> 
     assert!(!coordinator.has_staged_candidate());
     assert!(coordinator.is_at_safepoint());
     assert_eq!(coordinator.state_hash(), pre_mod_hash);
-    assert_eq!(read_int_config(&coordinator, "data/balance.ron", "max_hp"), 100);
+    assert_eq!(
+        read_int_config(&coordinator, "data/balance.ron", "max_hp"),
+        100
+    );
     assert_eq!(engine.layered_world_hash(&editing_app), pre_world_hash);
     assert_eq!(
         compute_world_hash_with_mod_state(&engine.layered_world_hash(&editing_app), &coordinator),
@@ -779,7 +800,9 @@ fn execute_multi_round_hot_reload_simulation() -> TestResult<DualRunSummary> {
     let mut checkpoint_after_round1 = None;
 
     for tick in 1..=12_u64 {
-        coordinator.begin_step(tick).map_err(|err| err.to_string())?;
+        coordinator
+            .begin_step(tick)
+            .map_err(|err| err.to_string())?;
 
         let speed = read_int_config(&coordinator, "data/balance.ron", "move_speed") as f32;
         let damage = read_int_config(&coordinator, "data/balance.ron", "weapon.damage") as f32;

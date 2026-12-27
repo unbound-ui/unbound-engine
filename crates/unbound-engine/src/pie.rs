@@ -28,8 +28,8 @@ use unbound_engine_ui::{UiRuntime, UiRuntimePieSnapshot};
 
 use crate::assembly::compute_ecs_layer_hash;
 use crate::bridge::{ActivePromptGlyphState, AnimEventBridgeState};
-use crate::scene_manager::SceneManager;
 use crate::mod_hot_reload::ModHotReloadCoordinator;
+use crate::scene_manager::SceneManager;
 
 const ALL_DIRTY_DOMAINS: [DirtyDomain; 7] = [
     DirtyDomain::Transform,
