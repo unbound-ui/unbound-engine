@@ -19,6 +19,7 @@ mod mod_cli;
 mod mod_delta_bundle_cli;
 mod mod_dependency_lock_patch_store_cli;
 mod mod_i18n_cli;
+mod mod_load_order_delta_patch_store_cli;
 mod mod_lockfile_cli;
 mod mod_migration_cli;
 mod mod_overlay_cli;
@@ -328,6 +329,41 @@ pub use crate::mod_i18n_cli::{
     MAX_MOD_I18N_FILE_BYTES, MAX_MOD_I18N_OVERLAY_INPUTS, MOD_I18N_AUDIT_CLI_JSON_SCHEMA_VERSION,
     ModI18nAuditCliOptions, ModI18nAuditCliReport, ModI18nOutputFormat, audit_mod_i18n_cli,
     mod_i18n_audit_usage_text,
+};
+pub use crate::mod_load_order_delta_patch_store_cli::{
+    MAX_MOD_LOAD_ORDER_DELTA_PATCH_RON_DEPTH, MOD_LOAD_ORDER_DELTA_PATCH_ACTIVE_FILE_NAME,
+    MOD_LOAD_ORDER_DELTA_PATCH_BACKUP_SUFFIX, MOD_LOAD_ORDER_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_LOAD_ORDER_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_LOAD_ORDER_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_PATCH_ENVELOPE_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_PATCH_FILE_EXTENSION,
+    MOD_LOAD_ORDER_DELTA_PATCH_HISTORY_DIR_NAME, MOD_LOAD_ORDER_DELTA_PATCH_MAX_BASELINE_ENTRIES,
+    MOD_LOAD_ORDER_DELTA_PATCH_MAX_HISTORY_LIMIT, MOD_LOAD_ORDER_DELTA_PATCH_MAX_OPERATIONS,
+    MOD_LOAD_ORDER_DELTA_PATCH_MAX_PAYLOAD_BYTES, MOD_LOAD_ORDER_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_LOAD_ORDER_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_PATCH_QUARANTINE_DIR_NAME, MOD_LOAD_ORDER_DELTA_PATCH_QUARANTINE_SUFFIX,
+    MOD_LOAD_ORDER_DELTA_PATCH_SCHEMA_VERSION,
+    MOD_LOAD_ORDER_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    MOD_LOAD_ORDER_DELTA_PATCH_STORE_CLI_REPORT_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_PATCH_STORE_DIR_NAME, MOD_LOAD_ORDER_DELTA_PATCH_TEMP_SUFFIX,
+    ModLoadOrderApprovalVerdict, ModLoadOrderConflictFinding, ModLoadOrderConflictKind,
+    ModLoadOrderDeltaOp, ModLoadOrderDeltaOpKind, ModLoadOrderDeltaPatchDiff,
+    ModLoadOrderDeltaPatchDiffKind, ModLoadOrderDeltaPatchSnapshot,
+    ModLoadOrderDeltaPatchStoreAuditOptions, ModLoadOrderDeltaPatchStoreAuditReport,
+    ModLoadOrderDeltaPatchStoreAuditTransition, ModLoadOrderDeltaPatchStoreDiffOptions,
+    ModLoadOrderDeltaPatchStoreDiffReport, ModLoadOrderDeltaPatchStoreHistoryItem,
+    ModLoadOrderDeltaPatchStoreInspectOptions, ModLoadOrderDeltaPatchStoreInspectReport,
+    ModLoadOrderDeltaPatchStoreIntegrityStatus, ModLoadOrderDeltaPatchStoreOutputFormat,
+    ModLoadOrderDeltaPatchStorePruneOptions, ModLoadOrderDeltaPatchStorePruneReport,
+    ModLoadOrderDeltaPatchStoreVerifyOptions, ModLoadOrderDeltaPatchStoreVerifyReport,
+    ModLoadOrderDeltaPatchSummary, ModLoadOrderEntry, ModLoadOrderOpDiff,
+    ModLoadOrderPreflightAudit, ModLoadOrderRiskLevel, audit_mod_load_order_delta_patch_store_cli,
+    compute_mod_load_order_delta_patch_diff, diff_mod_load_order_delta_patch_store_cli,
+    inspect_mod_load_order_delta_patch_store_cli, mod_load_order_delta_patch_history_file_name,
+    mod_load_order_delta_patch_store_usage_text, parse_mod_load_order_delta_patch_history_sequence,
+    parse_mod_load_order_delta_patch_snapshot_str, prune_mod_load_order_delta_patch_store_cli,
+    run_mod_load_order_delta_patch_store_subcommand, save_mod_load_order_delta_patch_snapshot,
+    validate_load_order_override_domain, validate_load_order_patch_id,
+    verify_mod_load_order_delta_patch_store_cli,
 };
 pub use crate::mod_lockfile_cli::{
     MAX_MOD_LOCKFILE_CLI_FILE_BYTES, MAX_MOD_LOCKFILE_CLI_INPUT_MODS,
@@ -727,6 +763,9 @@ pub const EXIT_MOD_CAPABILITY_POLICY_STORE_FAILED: u8 = 104;
 pub const EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED: u8 = 105;
 pub const EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_NOT_FOUND: u8 = 106;
 pub const EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_FAILED: u8 = 107;
+pub const EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_CORRUPTED: u8 = 108;
+pub const EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_NOT_FOUND: u8 = 109;
+pub const EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_FAILED: u8 = 110;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1179,6 +1218,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModLoadOrderDeltaPatchStoreCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    ModLoadOrderDeltaPatchStoreNotFound {
+        code: &'static str,
+        report: String,
+    },
+    ModLoadOrderDeltaPatchStoreFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1327,6 +1378,15 @@ impl HubError {
             Self::NarrativeMediaDeltaPatchStoreFailed { .. } => {
                 EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_FAILED
             }
+            Self::ModLoadOrderDeltaPatchStoreCorrupted { .. } => {
+                EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_CORRUPTED
+            }
+            Self::ModLoadOrderDeltaPatchStoreNotFound { .. } => {
+                EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_NOT_FOUND
+            }
+            Self::ModLoadOrderDeltaPatchStoreFailed { .. } => {
+                EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_FAILED
+            }
         }
     }
 }
@@ -1439,7 +1499,10 @@ impl fmt::Display for HubError {
             | Self::ModCapabilityPolicyStoreFailed { report, .. }
             | Self::NarrativeMediaDeltaPatchStoreCorrupted { report, .. }
             | Self::NarrativeMediaDeltaPatchStoreNotFound { report, .. }
-            | Self::NarrativeMediaDeltaPatchStoreFailed { report, .. } => {
+            | Self::NarrativeMediaDeltaPatchStoreFailed { report, .. }
+            | Self::ModLoadOrderDeltaPatchStoreCorrupted { report, .. }
+            | Self::ModLoadOrderDeltaPatchStoreNotFound { report, .. }
+            | Self::ModLoadOrderDeltaPatchStoreFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1558,6 +1621,9 @@ where
         "mod-capability-policy-store" => {
             crate::mod_capability_policy_store_cli::run_mod_capability_policy_store_subcommand(rest)
         }
+        "mod-load-order-delta-patch-store" => {
+            crate::mod_load_order_delta_patch_store_cli::run_mod_load_order_delta_patch_store_subcommand(rest)
+        }
         "i18n-variant-audit" => {
             crate::i18n_variant_audit_cli::run_i18n_variant_audit_subcommand(rest)
         }
@@ -1640,6 +1706,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-font-fallback-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-coverage-regression] [--min-coverage-bps <u32>] [--fail-on-missing-required] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-capability-policy-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-dangerous-grant] [--max-risk low|elevated|high|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub mod-load-order-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-conflict-override] [--max-risk clean|advisory|conflict-resolved|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -3467,19 +3534,22 @@ mod tests {
         EXIT_IO, EXIT_MOD_DELTA_BUNDLE_CHANGES, EXIT_MOD_DELTA_BUNDLE_FAILED,
         EXIT_MOD_DELTA_BUNDLE_REJECTED, EXIT_MOD_I18N_CONFLICT, EXIT_MOD_I18N_FAILED,
         EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH, EXIT_MOD_INVALID,
-        EXIT_MOD_LOCKFILE_FAILED, EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION,
-        EXIT_MOD_MIGRATION_BREAKING, EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING,
-        EXIT_MOD_OVERLAY_CONFLICT, EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP,
-        EXIT_MOD_QUARANTINE_CONFLICT, EXIT_MOD_QUARANTINE_CORRUPTED,
-        EXIT_MOD_QUARANTINE_CRASH_SIMULATED, EXIT_MOD_QUARANTINE_FAILED,
-        EXIT_MOD_QUARANTINE_NOT_FOUND, EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
-        EXIT_MOD_QUARANTINE_ROLLED_BACK, EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED,
-        EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED,
-        EXIT_MOD_SANDBOX_AUDIT_WARN, EXIT_MOD_TAMPERED, EXIT_NARRATIVE_CHECKPOINT_CORRUPTED,
-        EXIT_NARRATIVE_CHECKPOINT_FAILED, EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
-        EXIT_NARRATIVE_MEDIA_AUDIT_FAILED, EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED,
-        EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED, EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED,
-        EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND, EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED,
+        EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_CORRUPTED,
+        EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_FAILED,
+        EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_NOT_FOUND, EXIT_MOD_LOCKFILE_FAILED,
+        EXIT_MOD_LOCKFILE_PROFILE_DRIFT, EXIT_MOD_LOCKFILE_VIOLATION, EXIT_MOD_MIGRATION_BREAKING,
+        EXIT_MOD_MIGRATION_FAILED, EXIT_MOD_MIGRATION_MISSING, EXIT_MOD_OVERLAY_CONFLICT,
+        EXIT_MOD_OVERLAY_FAILED, EXIT_MOD_OVERLAY_OWNER_FLIP, EXIT_MOD_QUARANTINE_CONFLICT,
+        EXIT_MOD_QUARANTINE_CORRUPTED, EXIT_MOD_QUARANTINE_CRASH_SIMULATED,
+        EXIT_MOD_QUARANTINE_FAILED, EXIT_MOD_QUARANTINE_NOT_FOUND,
+        EXIT_MOD_QUARANTINE_RECOVERY_FAILED, EXIT_MOD_QUARANTINE_ROLLED_BACK,
+        EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED, EXIT_MOD_RESOLVE_WARNING,
+        EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED, EXIT_MOD_SANDBOX_AUDIT_WARN,
+        EXIT_MOD_TAMPERED, EXIT_NARRATIVE_CHECKPOINT_CORRUPTED, EXIT_NARRATIVE_CHECKPOINT_FAILED,
+        EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND, EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
+        EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED, EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED,
+        EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED, EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND,
+        EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED,
         EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_FAILED,
         EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_NOT_FOUND, EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
         EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED,
@@ -3797,6 +3867,9 @@ mod tests {
             EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED,
             EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_NOT_FOUND,
             EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_FAILED,
+            EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_CORRUPTED,
+            EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_NOT_FOUND,
+            EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
