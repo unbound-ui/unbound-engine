@@ -170,7 +170,10 @@ fn anim_check_multi_file_deep_dir_order_independent_byte_determinism_json_and_te
         .args(["anim-check", &root_a, "--strict", "--json"])
         .output()
         .expect("spawn unbound-engine-hub anim-check");
-    assert_eq!(bin_out.status.code(), Some(i32::from(EXIT_ANIM_CHECK_FAILED)));
+    assert_eq!(
+        bin_out.status.code(),
+        Some(i32::from(EXIT_ANIM_CHECK_FAILED))
+    );
     assert!(
         bin_out.stderr.is_empty(),
         "expected empty stderr in --json mode, got: {}",
@@ -182,8 +185,8 @@ fn anim_check_multi_file_deep_dir_order_independent_byte_determinism_json_and_te
     // Multi-byte UTF-8 graph_id must round-trip cleanly without Latin-1 corruption.
     let utf8_file = dir_a.path().join("a_zone/tier1/sub/hero.animgraph.ron");
     let utf8_str = utf8_file.to_string_lossy().into_owned();
-    let utf8_ok = run_hub_args(["anim-check", &utf8_str, "--json"])
-        .expect("valid UTF-8 animgraph must pass");
+    let utf8_ok =
+        run_hub_args(["anim-check", &utf8_str, "--json"]).expect("valid UTF-8 animgraph must pass");
     let utf8_parsed = parse_json(&utf8_ok);
     assert_eq!(
         utf8_parsed
@@ -304,8 +307,14 @@ fn validate_and_doctor_multi_file_out_of_order_byte_determinism() {
     let ws_files = [
         ("Cargo.toml", "[workspace]\nmembers = []\n"),
         ("README.md", "# test\n"),
-        ("crates/unbound-engine/examples/swarm_slice.rs", "fn main() {}\n"),
-        ("crates/unbound-engine/examples/diorama_slice.rs", "fn main() {}\n"),
+        (
+            "crates/unbound-engine/examples/swarm_slice.rs",
+            "fn main() {}\n",
+        ),
+        (
+            "crates/unbound-engine/examples/diorama_slice.rs",
+            "fn main() {}\n",
+        ),
     ];
     for (rel, body) in ws_files {
         let p = ws_a.path().join(rel);
@@ -374,7 +383,10 @@ fn anim_check_fault_injection_truncated_corrupt_utf8_missing_and_depth_exit_code
         .args(["anim-check", &txt_str, "--json"])
         .output()
         .expect("spawn anim-check unsupported ext");
-    assert_eq!(out_ext.status.code(), Some(i32::from(EXIT_ANIM_CHECK_FAILED)));
+    assert_eq!(
+        out_ext.status.code(),
+        Some(i32::from(EXIT_ANIM_CHECK_FAILED))
+    );
     assert!(out_ext.stderr.is_empty());
     let ext_json = parse_json(std::str::from_utf8(&out_ext.stdout).expect("utf-8").trim());
     assert_eq!(
@@ -421,7 +433,10 @@ fn anim_check_fault_injection_truncated_corrupt_utf8_missing_and_depth_exit_code
         .args(["anim-check", &corrupt_str, "--json"])
         .output()
         .expect("spawn anim-check corrupt #2");
-    assert_eq!(out_corrupt_1.status.code(), Some(i32::from(EXIT_ANIM_CHECK_FAILED)));
+    assert_eq!(
+        out_corrupt_1.status.code(),
+        Some(i32::from(EXIT_ANIM_CHECK_FAILED))
+    );
     assert_eq!(out_corrupt_1.stdout, out_corrupt_2.stdout);
     assert!(out_corrupt_1.stderr.is_empty());
 
@@ -429,7 +444,9 @@ fn anim_check_fault_injection_truncated_corrupt_utf8_missing_and_depth_exit_code
     let corrupt_parsed = parse_json(corrupt_stdout.trim());
     let corrupt_obj = corrupt_parsed.as_object().expect("obj");
     assert_eq!(
-        corrupt_obj.get("files_checked").and_then(|v| v.as_u64().ok()),
+        corrupt_obj
+            .get("files_checked")
+            .and_then(|v| v.as_u64().ok()),
         Some(5)
     );
     assert_eq!(
@@ -451,7 +468,10 @@ fn anim_check_fault_injection_truncated_corrupt_utf8_missing_and_depth_exit_code
         .args(["anim-check", &deep_root_str, "--json"])
         .output()
         .expect("spawn anim-check deep dir");
-    assert_eq!(out_deep.status.code(), Some(i32::from(EXIT_ANIM_CHECK_FAILED)));
+    assert_eq!(
+        out_deep.status.code(),
+        Some(i32::from(EXIT_ANIM_CHECK_FAILED))
+    );
     assert!(out_deep.stderr.is_empty());
     let deep_json = parse_json(std::str::from_utf8(&out_deep.stdout).expect("utf-8").trim());
     assert_eq!(
@@ -516,7 +536,10 @@ fn cli_fault_injection_missing_and_corrupt_inputs_stable_exit_codes() {
         .args(["doctor", &missing_ws_str, "--json"])
         .output()
         .expect("spawn doctor missing");
-    assert_eq!(doc_missing.status.code(), Some(i32::from(EXIT_DOCTOR_FAILED)));
+    assert_eq!(
+        doc_missing.status.code(),
+        Some(i32::from(EXIT_DOCTOR_FAILED))
+    );
     assert!(doc_missing.stderr.is_empty());
     let doc_missing_stdout = std::str::from_utf8(&doc_missing.stdout).expect("utf-8");
     let doc_missing_json = parse_json(doc_missing_stdout.trim());
