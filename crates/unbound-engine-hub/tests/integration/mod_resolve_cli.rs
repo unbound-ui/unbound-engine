@@ -69,7 +69,15 @@ fn write_mod_dir(
 #[test]
 fn healthy_dependency_topology_passes_all_gates_and_exports_lf() {
     let temp = TempDir::new("mod_resolve_healthy");
-    let core_dir = write_mod_dir(temp.path(), "core", "core.base", (1, 0, 0), "^0.1.0", &[], &[]);
+    let core_dir = write_mod_dir(
+        temp.path(),
+        "core",
+        "core.base",
+        (1, 0, 0),
+        "^0.1.0",
+        &[],
+        &[],
+    );
     let content_dir = write_mod_dir(
         temp.path(),
         "content",
@@ -410,7 +418,15 @@ fn soft_order_warning_intercepted_only_when_fail_on_warning_enabled() {
 #[test]
 fn byte_identical_stdout_and_exported_files_across_mod_arg_permutations() {
     let temp = TempDir::new("mod_resolve_determinism");
-    let d1 = write_mod_dir(temp.path(), "m1", "core.math", (1, 0, 0), "^0.1.0", &[], &[]);
+    let d1 = write_mod_dir(
+        temp.path(),
+        "m1",
+        "core.math",
+        (1, 0, 0),
+        "^0.1.0",
+        &[],
+        &[],
+    );
     let d2 = write_mod_dir(
         temp.path(),
         "m2",

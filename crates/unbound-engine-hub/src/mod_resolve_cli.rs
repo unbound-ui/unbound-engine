@@ -829,11 +829,7 @@ fn format_resolve_failure(
     }
 }
 
-fn require_flag_value<'a>(
-    args: &'a [String],
-    idx: usize,
-    flag: &str,
-) -> Result<&'a str, HubError> {
+fn require_flag_value<'a>(args: &'a [String], idx: usize, flag: &str) -> Result<&'a str, HubError> {
     args.get(idx + 1)
         .map(String::as_str)
         .ok_or_else(|| HubError::InvalidArguments(format!("missing value for `{flag}`")))
