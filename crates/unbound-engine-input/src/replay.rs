@@ -4,6 +4,10 @@ use unbound_engine_core::{DeterministicHasher, HashLayer, LayerHashDiff, Layered
 
 use crate::error::InputError;
 use crate::queue::InputSource;
+use crate::replay_mod_fingerprint::{
+    REPLAY_MAX_ACTIVE_MODS, ReplayModEntryFingerprint, ReplayModMismatchPolicy,
+    ReplayModMismatchReport, ReplayModStackFingerprint, check_replay_mod_compatibility,
+};
 use crate::types::{
     ActionId, ActionSnapshot, ActionValue, DigitalState, InputSourceKind, canonical_f32,
 };
@@ -13,6 +17,8 @@ pub const REPLAY_MAGIC: &[u8; 8] = b"UBRPLY01";
 pub const REPLAY_FORMAT_VERSION_V1: u16 = 1;
 
 pub const REPLAY_FORMAT_VERSION_V2: u16 = 2;
+
+pub const REPLAY_FORMAT_VERSION_V3: u16 = 3;
 
 pub const REPLAY_FORMAT_VERSION: u16 = REPLAY_FORMAT_VERSION_V2;
 
@@ -39,6 +45,7 @@ pub struct ReplayHeader {
     pub initial_world_hash: u64,
     pub initial_layered_hash: Option<LayeredWorldHash>,
     pub checkpoint_interval_ticks: u64,
+    pub mod_fingerprint: Option<ReplayModStackFingerprint>,
 }
 
 impl ReplayHeader {
@@ -60,6 +67,7 @@ impl ReplayHeader {
             initial_world_hash,
             initial_layered_hash: None,
             checkpoint_interval_ticks,
+            mod_fingerprint: None,
         }
     }
 
@@ -81,15 +89,31 @@ impl ReplayHeader {
             initial_world_hash: fold_blake3_to_u64(&initial_layered_hash.world_hash),
             initial_layered_hash: Some(initial_layered_hash),
             checkpoint_interval_ticks,
+            mod_fingerprint: None,
         }
     }
 
     #[must_use]
     pub fn with_initial_layered_hash(mut self, layered_hash: LayeredWorldHash) -> Self {
-        self.format_version = REPLAY_FORMAT_VERSION_V2;
+        self.format_version = self.format_version.max(REPLAY_FORMAT_VERSION_V2);
         self.initial_world_hash = fold_blake3_to_u64(&layered_hash.world_hash);
         self.initial_layered_hash = Some(layered_hash);
         self
+    }
+
+    #[must_use]
+    pub fn with_mod_fingerprint(mut self, fingerprint: ReplayModStackFingerprint) -> Self {
+        self.format_version = self.format_version.max(REPLAY_FORMAT_VERSION_V3);
+        self.mod_fingerprint = Some(fingerprint);
+        self
+    }
+
+    pub fn check_mod_compatibility(
+        &self,
+        current: Option<&ReplayModStackFingerprint>,
+        policy: ReplayModMismatchPolicy,
+    ) -> Result<ReplayModMismatchReport, InputError> {
+        check_replay_mod_compatibility(self.mod_fingerprint.as_ref(), current, policy)
     }
 }
 
@@ -409,8 +433,13 @@ impl ReplayFile {
 
     pub fn to_bytes_into(&self, out: &mut Vec<u8>) {
         out.clear();
+        let effective_version = if self.header.mod_fingerprint.is_some() {
+            self.header.format_version.max(REPLAY_FORMAT_VERSION_V3)
+        } else {
+            self.header.format_version
+        };
         out.extend_from_slice(REPLAY_MAGIC);
-        write_u16(out, self.header.format_version);
+        write_u16(out, effective_version);
         write_u64(out, self.header.seed);
         write_str(out, &self.header.engine_version);
         write_str(out, &self.header.map_id);
@@ -420,10 +449,14 @@ impl ReplayFile {
         write_u64(out, self.final_tick);
         write_u64(out, self.final_world_hash);
 
-        let is_v2 = self.header.format_version >= REPLAY_FORMAT_VERSION_V2;
+        let is_v2 = effective_version >= REPLAY_FORMAT_VERSION_V2;
+        let is_v3 = effective_version >= REPLAY_FORMAT_VERSION_V3;
         if is_v2 {
             write_opt_layered_hash(out, self.header.initial_layered_hash.as_ref());
             write_opt_layered_hash(out, self.final_layered_hash.as_ref());
+        }
+        if is_v3 {
+            write_opt_mod_fingerprint(out, self.header.mod_fingerprint.as_ref());
         }
 
         write_u32(out, self.frames.len() as u32);
@@ -477,14 +510,17 @@ impl ReplayFile {
             return Err(InputError::InvalidReplayHeader("magic mismatch"));
         }
         let format_version = reader.read_u16()?;
-        if format_version != REPLAY_FORMAT_VERSION_V1 && format_version != REPLAY_FORMAT_VERSION_V2
+        if format_version != REPLAY_FORMAT_VERSION_V1
+            && format_version != REPLAY_FORMAT_VERSION_V2
+            && format_version != REPLAY_FORMAT_VERSION_V3
         {
             return Err(InputError::UnsupportedReplayVersion {
                 found: format_version,
-                expected: REPLAY_FORMAT_VERSION,
+                expected: REPLAY_FORMAT_VERSION_V3,
             });
         }
         let is_v2 = format_version >= REPLAY_FORMAT_VERSION_V2;
+        let is_v3 = format_version >= REPLAY_FORMAT_VERSION_V3;
 
         let seed = reader.read_u64()?;
         let engine_version = reader.read_string()?;
@@ -502,6 +538,11 @@ impl ReplayFile {
         };
         let final_layered_hash = if is_v2 {
             reader.read_opt_layered_hash(Some(final_tick))?
+        } else {
+            None
+        };
+        let mod_fingerprint = if is_v3 {
+            reader.read_opt_mod_fingerprint()?
         } else {
             None
         };
@@ -582,6 +623,7 @@ impl ReplayFile {
                 initial_world_hash,
                 initial_layered_hash,
                 checkpoint_interval_ticks,
+                mod_fingerprint,
             },
             frames,
             checkpoints,
@@ -589,6 +631,14 @@ impl ReplayFile {
             final_world_hash,
             final_layered_hash,
         })
+    }
+
+    pub fn check_mod_compatibility(
+        &self,
+        current: Option<&ReplayModStackFingerprint>,
+        policy: ReplayModMismatchPolicy,
+    ) -> Result<ReplayModMismatchReport, InputError> {
+        self.header.check_mod_compatibility(current, policy)
     }
 
     pub fn locate_divergence_against(
@@ -622,7 +672,11 @@ impl ReplayFile {
         let window_end = divergent_tick.saturating_add(post_ticks).min(total_ticks);
 
         let mut header = self.header.clone();
-        header.format_version = REPLAY_FORMAT_VERSION_V2;
+        header.format_version = if header.mod_fingerprint.is_some() {
+            header.format_version.max(REPLAY_FORMAT_VERSION_V3)
+        } else {
+            header.format_version.max(REPLAY_FORMAT_VERSION_V2)
+        };
         if window_start > 0
             && let Some(baseline_cp) = self
                 .checkpoints
@@ -904,7 +958,7 @@ impl ReplayRecorder {
             });
         }
         self.last_checkpoint_tick = Some(tick);
-        self.header.format_version = REPLAY_FORMAT_VERSION_V2;
+        self.header.format_version = self.header.format_version.max(REPLAY_FORMAT_VERSION_V2);
         self.checkpoints
             .push(ReplayCheckpoint::layered(tick, layered_hash));
         Ok(())
@@ -942,7 +996,7 @@ impl ReplayRecorder {
                 tick: Some(final_tick),
             });
         }
-        self.header.format_version = REPLAY_FORMAT_VERSION_V2;
+        self.header.format_version = self.header.format_version.max(REPLAY_FORMAT_VERSION_V2);
         Ok(ReplayFile {
             header: self.header,
             frames: self.frames,
@@ -996,7 +1050,11 @@ impl ReplayTailWindow {
                 "tail window limits must be positive",
             ));
         }
-        header.format_version = REPLAY_FORMAT_VERSION_V2;
+        header.format_version = if header.mod_fingerprint.is_some() {
+            header.format_version.max(REPLAY_FORMAT_VERSION_V3)
+        } else {
+            header.format_version.max(REPLAY_FORMAT_VERSION_V2)
+        };
         let initial_anchor = match header.initial_layered_hash {
             Some(layered) => {
                 if !layered.verify_world_hash() {
@@ -1130,7 +1188,7 @@ impl ReplayTailWindow {
             });
         }
         self.last_checkpoint_tick = Some(tick);
-        self.header.format_version = REPLAY_FORMAT_VERSION_V2;
+        self.header.format_version = self.header.format_version.max(REPLAY_FORMAT_VERSION_V2);
         let cp = ReplayCheckpoint::layered(tick, layered_hash);
         self.retained_checkpoint_bytes = self
             .retained_checkpoint_bytes
@@ -1201,7 +1259,11 @@ impl ReplayTailWindow {
         }
 
         let mut header = self.header.clone();
-        header.format_version = REPLAY_FORMAT_VERSION_V2;
+        header.format_version = if header.mod_fingerprint.is_some() {
+            header.format_version.max(REPLAY_FORMAT_VERSION_V3)
+        } else {
+            header.format_version.max(REPLAY_FORMAT_VERSION_V2)
+        };
 
         let anchor = self.anchor_checkpoint.unwrap_or_else(|| {
             header.initial_layered_hash.map_or_else(
@@ -1407,6 +1469,13 @@ impl ReplayTailWindow {
             .or(self.header.initial_layered_hash)
             .map_or(1, |_| 1 + 32 * 7);
         let final_layered_bytes = 1 + 32 * 7;
+        let mod_fingerprint_bytes = if let Some(fp) = &self.header.mod_fingerprint {
+            fp.encoded_byte_len()
+        } else if self.header.format_version >= REPLAY_FORMAT_VERSION_V3 {
+            1
+        } else {
+            0
+        };
         let anchor_cp_bytes = self
             .anchor_checkpoint
             .as_ref()
@@ -1430,6 +1499,7 @@ impl ReplayTailWindow {
         base_header
             .saturating_add(anchor_layered_bytes)
             .saturating_add(final_layered_bytes)
+            .saturating_add(mod_fingerprint_bytes)
             .saturating_add(anchor_cp_bytes)
             .saturating_add(self.retained_checkpoint_bytes)
             .saturating_add(self.retained_frame_bytes)
@@ -1488,6 +1558,23 @@ impl ReplayPlayer {
             current_actions: BTreeMap::new(),
             checkpoint_map,
         }
+    }
+
+    pub fn new_checked(
+        replay: ReplayFile,
+        current_mods: Option<&ReplayModStackFingerprint>,
+        policy: ReplayModMismatchPolicy,
+    ) -> Result<(Self, ReplayModMismatchReport), InputError> {
+        let report = replay.check_mod_compatibility(current_mods, policy)?;
+        Ok((Self::new(replay), report))
+    }
+
+    pub fn check_mod_compatibility(
+        &self,
+        current: Option<&ReplayModStackFingerprint>,
+        policy: ReplayModMismatchPolicy,
+    ) -> Result<ReplayModMismatchReport, InputError> {
+        self.replay.check_mod_compatibility(current, policy)
     }
 
     #[must_use]
@@ -1762,6 +1849,23 @@ fn write_opt_layered_hash(out: &mut Vec<u8>, hash: Option<&LayeredWorldHash>) {
     }
 }
 
+fn write_opt_mod_fingerprint(out: &mut Vec<u8>, fingerprint: Option<&ReplayModStackFingerprint>) {
+    match fingerprint {
+        None => out.push(0),
+        Some(fp) => {
+            out.push(1);
+            write_u32(out, fp.schema_version);
+            out.extend_from_slice(&fp.vfs_snapshot_blake3);
+            write_u32(out, fp.active_mods.len() as u32);
+            for entry in &fp.active_mods {
+                write_str(out, &entry.mod_id);
+                write_str(out, &entry.version);
+                out.extend_from_slice(&entry.manifest_sha256);
+            }
+        }
+    }
+}
+
 fn write_action_value(out: &mut Vec<u8>, val: ActionValue) {
     match val.canonical() {
         ActionValue::Digital(d) => {
@@ -1870,6 +1974,45 @@ impl<'a> ByteReader<'a> {
             }
             _ => Err(InputError::InvalidReplayHeader(
                 "invalid layered hash presence flag",
+            )),
+        }
+    }
+
+    fn read_opt_mod_fingerprint(
+        &mut self,
+    ) -> Result<Option<ReplayModStackFingerprint>, InputError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => {
+                let schema_version = self.read_u32()?;
+                let vfs_snapshot_blake3 = self.read_hash_32()?;
+                let mod_count = self.read_u32()? as usize;
+                if mod_count > REPLAY_MAX_ACTIVE_MODS {
+                    return Err(InputError::InvalidModFingerprint(format!(
+                        "active_mods count {mod_count} exceeds REPLAY_MAX_ACTIVE_MODS ({REPLAY_MAX_ACTIVE_MODS})"
+                    )));
+                }
+                let mut active_mods = Vec::with_capacity(mod_count);
+                for _ in 0..mod_count {
+                    let mod_id = self.read_string()?;
+                    let version = self.read_string()?;
+                    let manifest_sha256 = self.read_hash_32()?;
+                    active_mods.push(ReplayModEntryFingerprint {
+                        mod_id,
+                        version,
+                        manifest_sha256,
+                    });
+                }
+                let fingerprint = ReplayModStackFingerprint {
+                    schema_version,
+                    active_mods,
+                    vfs_snapshot_blake3,
+                };
+                fingerprint.validate()?;
+                Ok(Some(fingerprint))
+            }
+            _ => Err(InputError::InvalidReplayHeader(
+                "invalid mod fingerprint presence flag",
             )),
         }
     }

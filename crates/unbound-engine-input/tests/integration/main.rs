@@ -7,6 +7,7 @@ mod perf_08_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod rebinding_buffer_combo;
 mod remap_profile_and_time_machine;
+mod replay_mod_fingerprint;
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
