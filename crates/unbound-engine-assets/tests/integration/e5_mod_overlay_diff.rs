@@ -274,7 +274,7 @@ fn multi_mod_same_priority_conflict_and_mod_stack_snapshot_integration() {
             "expansion_mod",
             ModSemVer::new(1, 2, 0),
             &[("data/items.ron", b"expansion-items")],
-            &[("core_mod", ModLoadOrder::After)],
+            &[("core_mod", ModLoadOrder::LoadAfter)],
         ),
     ];
     let stack_snapshot = controller
