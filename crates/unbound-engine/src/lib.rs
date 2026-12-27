@@ -22,6 +22,7 @@ pub mod mod_runtime_bridge;
 pub mod mod_sandbox_attestation_delta_patch_runtime_bridge;
 pub mod mod_sandbox_attestation_runtime_bridge;
 pub mod mod_sandbox_runtime_bridge;
+pub mod narrative_dialogue_delta_patch_runtime_bridge;
 pub mod narrative_media_delta_patch_runtime_bridge;
 pub mod narrative_runtime_bridge;
 pub mod net_bridge;
@@ -374,6 +375,28 @@ pub use mod_sandbox_runtime_bridge::{
     ModSandboxRecomputeOutcome, ModSandboxRuntimeBridge, ModSandboxRuntimeBridgeError,
     ModSandboxRuntimePolicy, ModSandboxRuntimeProjection, ModSandboxRuntimeSnapshot,
     ModSandboxRuntimeStats, ModSandboxWarningAdmissionMode, QuarantinedModRecord,
+};
+pub use narrative_dialogue_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_NARRATIVE_DIALOGUE_DELTA_DIAGNOSTICS_LEN,
+    DEFAULT_MAX_NARRATIVE_DIALOGUE_DELTA_EVENTS_LEN,
+    DEFAULT_MAX_NARRATIVE_DIALOGUE_DELTA_HISTORY_LEN,
+    DEFAULT_MAX_NARRATIVE_DIALOGUE_DELTA_ROLLBACK_STACK_LEN,
+    NARRATIVE_DIALOGUE_DELTA_BRIDGE_PARTICIPANT_NAME,
+    NARRATIVE_DIALOGUE_DELTA_BRIDGE_SCHEMA_VERSION,
+    NARRATIVE_DIALOGUE_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_DELTA_BRIDGE_TX_DIGEST_DOMAIN, NarrativeDialogueDeltaAuditGatePolicy,
+    NarrativeDialogueDeltaBridgeError, NarrativeDialogueDeltaDiagnosticSeverity,
+    NarrativeDialogueDeltaEventKind, NarrativeDialogueDeltaGateDecision,
+    NarrativeDialogueDeltaGateVerdict, NarrativeDialogueDeltaHotSwapFault,
+    NarrativeDialogueDeltaHotSwapOutcome, NarrativeDialogueDeltaPatchRuntimeBridge,
+    NarrativeDialogueDeltaPersistRequest, NarrativeDialogueDeltaPreviewOutcome,
+    NarrativeDialogueDeltaReplayOutcome, NarrativeDialogueDeltaRollbackOutcome,
+    NarrativeDialogueDeltaRuntimeDiagnostic, NarrativeDialogueDeltaRuntimeDiagnosticCode,
+    NarrativeDialogueDeltaRuntimeEvent, NarrativeDialogueDeltaRuntimePolicy,
+    NarrativeDialogueDeltaRuntimeSnapshot, NarrativeDialogueDeltaStatusSummary,
+    NarrativeDialogueDeltaStoreLoadMode, NarrativeDialogueDeltaStoreLoadOutcome,
+    NarrativeDialogueDeltaTxRecord, NarrativeDialogueDeltaTxStatus,
 };
 pub use narrative_media_delta_patch_runtime_bridge::{
     DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_DIAGNOSTICS_LEN,
@@ -736,6 +759,28 @@ pub mod prelude {
         ModSandboxRecomputeOutcome, ModSandboxRuntimeBridge, ModSandboxRuntimeBridgeError,
         ModSandboxRuntimePolicy, ModSandboxRuntimeProjection, ModSandboxRuntimeSnapshot,
         ModSandboxRuntimeStats, ModSandboxWarningAdmissionMode, QuarantinedModRecord,
+    };
+    pub use crate::narrative_dialogue_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_NARRATIVE_DIALOGUE_DELTA_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_NARRATIVE_DIALOGUE_DELTA_EVENTS_LEN,
+        DEFAULT_MAX_NARRATIVE_DIALOGUE_DELTA_HISTORY_LEN,
+        DEFAULT_MAX_NARRATIVE_DIALOGUE_DELTA_ROLLBACK_STACK_LEN,
+        NARRATIVE_DIALOGUE_DELTA_BRIDGE_PARTICIPANT_NAME,
+        NARRATIVE_DIALOGUE_DELTA_BRIDGE_SCHEMA_VERSION,
+        NARRATIVE_DIALOGUE_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        NARRATIVE_DIALOGUE_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        NARRATIVE_DIALOGUE_DELTA_BRIDGE_TX_DIGEST_DOMAIN, NarrativeDialogueDeltaAuditGatePolicy,
+        NarrativeDialogueDeltaBridgeError, NarrativeDialogueDeltaDiagnosticSeverity,
+        NarrativeDialogueDeltaEventKind, NarrativeDialogueDeltaGateDecision,
+        NarrativeDialogueDeltaGateVerdict, NarrativeDialogueDeltaHotSwapFault,
+        NarrativeDialogueDeltaHotSwapOutcome, NarrativeDialogueDeltaPatchRuntimeBridge,
+        NarrativeDialogueDeltaPersistRequest, NarrativeDialogueDeltaPreviewOutcome,
+        NarrativeDialogueDeltaReplayOutcome, NarrativeDialogueDeltaRollbackOutcome,
+        NarrativeDialogueDeltaRuntimeDiagnostic, NarrativeDialogueDeltaRuntimeDiagnosticCode,
+        NarrativeDialogueDeltaRuntimeEvent, NarrativeDialogueDeltaRuntimePolicy,
+        NarrativeDialogueDeltaRuntimeSnapshot, NarrativeDialogueDeltaStatusSummary,
+        NarrativeDialogueDeltaStoreLoadMode, NarrativeDialogueDeltaStoreLoadOutcome,
+        NarrativeDialogueDeltaTxRecord, NarrativeDialogueDeltaTxStatus,
     };
     pub use crate::narrative_media_delta_patch_runtime_bridge::{
         DEFAULT_MAX_NARRATIVE_MEDIA_DELTA_DIAGNOSTICS_LEN,
