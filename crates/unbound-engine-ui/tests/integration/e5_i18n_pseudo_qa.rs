@@ -1,8 +1,8 @@
 use unbound_engine_ui::{
     DEFAULT_MAX_EXPANSION_RATIO_PERMILLE, DEFAULT_PSEUDO_EXPANSION_PERCENT,
-    I18N_QA_REPORT_SCHEMA_VERSION, I18nQaConfig, I18nQaIssueKind, I18nQaSeverity, LocArg,
-    LocEntry, LocaleBundleDef, LocalizationStatus, LocalizationTable, PluralForms,
-    PseudoLocaleConfig, audit_i18n_qa, audit_i18n_qa_with_config, build_pseudo_locale_bundle,
+    I18N_QA_REPORT_SCHEMA_VERSION, I18nQaConfig, I18nQaIssueKind, I18nQaSeverity, LocArg, LocEntry,
+    LocaleBundleDef, LocalizationStatus, LocalizationTable, PluralForms, PseudoLocaleConfig,
+    audit_i18n_qa, audit_i18n_qa_with_config, build_pseudo_locale_bundle,
     build_pseudo_locale_bundle_from_def, export_i18n_qa_report_json,
     export_i18n_qa_report_json_into, export_i18n_qa_report_json_with_config,
     export_i18n_qa_report_json_with_config_into, format_i18n_qa_report_json,
@@ -169,7 +169,11 @@ fn pseudo_locale_bundle_mounts_into_table_for_lossless_switching_and_passes_qa()
     // Default 35% pseudo-localization stays well below the 2000 permille (2.0x) QA limit
     // and introduces zero QA issues.
     let qa_report = audit_i18n_qa(&table);
-    assert!(qa_report.is_clean(), "unexpected QA issues: {:?}", qa_report.issues);
+    assert!(
+        qa_report.is_clean(),
+        "unexpected QA issues: {:?}",
+        qa_report.issues
+    );
     assert_eq!(qa_report.error_count(), 0);
     assert_eq!(qa_report.warning_count(), 0);
 }
