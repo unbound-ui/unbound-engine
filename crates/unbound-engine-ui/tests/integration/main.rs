@@ -9,6 +9,7 @@ mod e5_i18n_pseudo_qa;
 mod e5_i18n_reflow_audit;
 mod e5_localization_table;
 mod e5_mod_manager_view;
+mod e5_mod_quarantine_view;
 mod e5_narrative_lint_audit;
 mod perf_06_zero_alloc;
 mod perf_zero_alloc_and_determinism;
