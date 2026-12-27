@@ -37,6 +37,18 @@ fn presets_pass_clean_full_bundle_and_delta_patch() {
             ModAuditAssetEntry::new("i18n/zh-cn/items.json", 2_048)
                 .with_mount_domain("mod")
                 .with_content_blake3_hex(digest(b"items-zh")),
+            ModAuditAssetEntry::new("data/loot/table.csv", 1_024)
+                .with_mount_domain("mod")
+                .with_content_blake3_hex(digest(b"loot-csv")),
+            ModAuditAssetEntry::new("ui/hud/layout.ron", 1_024)
+                .with_mount_domain("mod")
+                .with_content_blake3_hex(digest(b"hud-ron")),
+            ModAuditAssetEntry::new("scenes/arena/main.ron", 2_048)
+                .with_mount_domain("mod")
+                .with_content_blake3_hex(digest(b"arena-ron")),
+            ModAuditAssetEntry::new("prefabs/hero.ron", 1_024)
+                .with_mount_domain("mod")
+                .with_content_blake3_hex(digest(b"hero-ron")),
         ],
     );
 
@@ -58,12 +70,12 @@ fn presets_pass_clean_full_bundle_and_delta_patch() {
         assert!(report.verify_self_digest());
         assert_eq!(report.policy_preset, preset);
         assert_eq!(report.policy_digest_blake3, policy.compute_digest_blake3());
-        assert_eq!(report.utilization.file_count, 4);
-        assert_eq!(report.utilization.total_bytes, 55_296);
+        assert_eq!(report.utilization.file_count, 8);
+        assert_eq!(report.utilization.total_bytes, 60_416);
         assert_eq!(report.utilization.largest_file_bytes, 32_768);
         assert_eq!(report.utilization.max_observed_path_depth, 3);
         assert_eq!(report.utilization.override_entry_count, 1);
-        assert_eq!(report.utilization.override_ratio_bps, 2_500);
+        assert_eq!(report.utilization.override_ratio_bps, 1_250);
     }
 
     let delta_input = ModAuditPackageInput::delta_patch(
