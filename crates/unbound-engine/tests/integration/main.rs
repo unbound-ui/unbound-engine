@@ -5,6 +5,7 @@ mod e3_l3_default_assembly;
 mod e3_scene_manager;
 mod e4_host_live_ctl_and_time_machine;
 mod e5_blackbox_host_wiring;
+mod mod_stack_cross_subsystem;
 mod r4_integration;
 mod r5_integration;
 mod slice_stress_contract;
