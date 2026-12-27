@@ -635,7 +635,10 @@ pub fn resolve_mod_plan(
                 } else {
                     (target.clone(), id.clone())
                 };
-                conflict_declarers.entry(pair).or_default().insert(id.clone());
+                conflict_declarers
+                    .entry(pair)
+                    .or_default()
+                    .insert(id.clone());
             }
         }
     }
@@ -1590,7 +1593,10 @@ mod tests {
         assert!(report.cycles.is_empty());
         let plan = report.plan.as_ref().expect("empty plan");
         assert!(plan.is_empty());
-        assert_eq!(plan.plan_digest_blake3, ModLoadPlan::empty().plan_digest_blake3);
+        assert_eq!(
+            plan.plan_digest_blake3,
+            ModLoadPlan::empty().plan_digest_blake3
+        );
         let json = report.to_deterministic_json(false);
         assert!(json.ends_with('\n'));
         assert!(!json.contains("\r\n"));
@@ -1613,7 +1619,11 @@ mod tests {
             r1.to_deterministic_json(true),
             r2.to_deterministic_json(true)
         );
-        let ids: Vec<String> = r1.load_order().into_iter().map(|id| id.to_string()).collect();
+        let ids: Vec<String> = r1
+            .load_order()
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
         assert_eq!(ids, vec!["mod.beta", "mod.gamma", "mod.alpha"]);
     }
 
@@ -1628,7 +1638,10 @@ mod tests {
         assert!(!r1.is_ok());
         assert_eq!(r1.report_digest_blake3, r2.report_digest_blake3);
         assert_eq!(r1.diagnostics.len(), 1);
-        assert_eq!(r1.diagnostics[0].code, ModResolveDiagnosticCode::MutualConflict);
+        assert_eq!(
+            r1.diagnostics[0].code,
+            ModResolveDiagnosticCode::MutualConflict
+        );
         assert_eq!(
             r1.diagnostics[0].mod_id.as_ref().map(ModId::as_str),
             Some("mod.alpha")
@@ -1704,7 +1717,11 @@ mod tests {
         assert_eq!(plan.applied_hard_edges, 1);
         assert_eq!(plan.applied_soft_edges, 0);
         assert_eq!(plan.dropped_soft_edges, 1);
-        let ids: Vec<String> = plan.mod_ids().into_iter().map(|id| id.to_string()).collect();
+        let ids: Vec<String> = plan
+            .mod_ids()
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
         assert_eq!(ids, vec!["mod.alpha", "mod.beta"]);
     }
 }

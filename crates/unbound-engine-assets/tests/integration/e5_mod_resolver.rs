@@ -202,13 +202,7 @@ fn soft_cycle_is_dropped_while_hard_order_is_preserved() {
 
 #[test]
 fn missing_dependency_version_mismatch_and_engine_incompatibility_diagnostics() {
-    let mut base = build_manifest(
-        "mod.base",
-        ModSemVer::new(1, 0, 0),
-        ">=0.2.0",
-        &[],
-        &[],
-    );
+    let mut base = build_manifest("mod.base", ModSemVer::new(1, 0, 0), ">=0.2.0", &[], &[]);
     base.game_compat = Some(ModGameCompat {
         game_id: String::from("survivor"),
         version_req: String::from(">=2.0.0"),
@@ -264,7 +258,10 @@ fn mutual_conflict_bidirectional_from_manifest_and_input_overrides() {
         &[],
     ));
 
-    let r1 = resolve_mod_plan(&[zeta.clone(), omega.clone(), alpha.clone()], &opts_engine_0_1_5());
+    let r1 = resolve_mod_plan(
+        &[zeta.clone(), omega.clone(), alpha.clone()],
+        &opts_engine_0_1_5(),
+    );
     let r2 = resolve_mod_plan(&[alpha, zeta, omega], &opts_engine_0_1_5());
     assert!(!r1.is_ok());
     assert!(r1.plan.is_none());
@@ -325,7 +322,10 @@ fn empty_set_and_buffer_reuse_bit_exact_determinism() {
     assert!(empty_report.is_ok());
     let empty_plan = empty_report.plan.as_ref().expect("empty plan");
     assert!(empty_plan.is_empty());
-    assert_eq!(empty_plan.plan_digest_blake3, ModLoadPlan::empty().plan_digest_blake3);
+    assert_eq!(
+        empty_plan.plan_digest_blake3,
+        ModLoadPlan::empty().plan_digest_blake3
+    );
 
     let m1 = ModResolveInput::from_manifest(build_manifest(
         "mod.one",
