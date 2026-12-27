@@ -3,6 +3,7 @@ mod e4_time_machine_and_primitives;
 mod e5_dialogue_quest;
 mod e5_i18n_export_audit;
 mod e5_i18n_import_hotreload;
+mod e5_i18n_locale_switch_view;
 mod e5_i18n_plural_bidi;
 mod e5_i18n_pseudo_qa;
 mod e5_i18n_reflow_audit;
