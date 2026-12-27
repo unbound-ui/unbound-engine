@@ -124,7 +124,10 @@ impl fmt::Display for I18nAssetVariantError {
                 write!(f, "invalid virtual asset path `{raw_path}`: {reason}")
             }
             Self::ReservedPath { path } => {
-                write!(f, "virtual asset path `{path}` targets a reserved namespace")
+                write!(
+                    f,
+                    "virtual asset path `{path}` targets a reserved namespace"
+                )
             }
             Self::InvalidLocale { locale, reason } => {
                 write!(f, "invalid locale tag `{locale}`: {reason}")
@@ -174,7 +177,10 @@ impl fmt::Display for I18nAssetVariantError {
                 "i18n asset variant payload size {bytes} bytes exceeds maximum {max_bytes} bytes"
             ),
             Self::Deserialize { format, message } => {
-                write!(f, "failed to deserialize i18n asset variant {format}: {message}")
+                write!(
+                    f,
+                    "failed to deserialize i18n asset variant {format}: {message}"
+                )
             }
             Self::SelfDigestMismatch {
                 expected_hex,
@@ -184,7 +190,10 @@ impl fmt::Display for I18nAssetVariantError {
                 "i18n asset variant digest mismatch: expected {expected_hex}, computed {actual_hex}"
             ),
             Self::NonCanonicalOrder { message } => {
-                write!(f, "non-canonical ordering in i18n asset variant data: {message}")
+                write!(
+                    f,
+                    "non-canonical ordering in i18n asset variant data: {message}"
+                )
             }
         }
     }
@@ -251,7 +260,6 @@ impl AssetVariantPolicy {
             Self::RequireLanguageMatch => "RequireLanguageMatch",
         }
     }
-
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -462,10 +470,7 @@ impl I18nAssetVariantCatalogBuilder {
     }
 
     #[must_use]
-    pub fn add_variants(
-        mut self,
-        entries: impl IntoIterator<Item = AssetVariantEntry>,
-    ) -> Self {
+    pub fn add_variants(mut self, entries: impl IntoIterator<Item = AssetVariantEntry>) -> Self {
         self.entries.extend(entries);
         self
     }
@@ -716,12 +721,11 @@ impl I18nAssetVariantCatalog {
             format: "JSON",
             message,
         })?;
-        let parsed = decode_catalog_json(&value).map_err(|message| {
-            I18nAssetVariantError::Deserialize {
+        let parsed =
+            decode_catalog_json(&value).map_err(|message| I18nAssetVariantError::Deserialize {
                 format: "JSON",
                 message,
-            }
-        })?;
+            })?;
         parsed.validate_integrity()?;
         Ok(parsed)
     }
@@ -1238,12 +1242,13 @@ impl<'a> I18nAssetVariantResolver<'a> {
         locale: &str,
         policy: AssetVariantPolicy,
     ) -> Result<AssetVariantResolution, I18nAssetVariantError> {
-        let chain = build_locale_fallback_chain(locale, &self.catalog.default_locale).map_err(
-            |err| I18nAssetVariantError::InvalidLocale {
-                locale: locale.to_owned(),
-                reason: err.to_string(),
-            },
-        )?;
+        let chain =
+            build_locale_fallback_chain(locale, &self.catalog.default_locale).map_err(|err| {
+                I18nAssetVariantError::InvalidLocale {
+                    locale: locale.to_owned(),
+                    reason: err.to_string(),
+                }
+            })?;
         let refs: Vec<&str> = chain.iter().map(String::as_str).collect();
         self.resolve(logical_path, &refs, policy)
     }
@@ -1381,7 +1386,10 @@ impl<'a> I18nAssetVariantResolver<'a> {
                             kind: AssetVariantAuditFindingKind::MissingVariant,
                             logical_path: logical_path.clone(),
                             locale_tag: Some(locale.clone()),
-                            detail: format!("no {kind:?} variant matched under policy {:?}", options.policy),
+                            detail: format!(
+                                "no {kind:?} variant matched under policy {:?}",
+                                options.policy
+                            ),
                         });
                     }
                 }
@@ -1431,12 +1439,11 @@ impl<'a> I18nAssetVariantResolver<'a> {
 }
 
 pub fn validate_variant_virtual_path(raw: &str) -> Result<String, I18nAssetVariantError> {
-    let normalized = normalize_virtual_path(raw).map_err(|err| {
-        I18nAssetVariantError::InvalidVirtualPath {
+    let normalized =
+        normalize_virtual_path(raw).map_err(|err| I18nAssetVariantError::InvalidVirtualPath {
             raw_path: raw.to_owned(),
             reason: err.to_string(),
-        }
-    })?;
+        })?;
     if is_reserved_mod_path(&normalized) {
         return Err(I18nAssetVariantError::ReservedPath { path: normalized });
     }
@@ -2280,9 +2287,12 @@ fn expect_array<'a>(value: &'a JsonValue, field: &str) -> Result<&'a [JsonValue]
 fn decode_mount_origin_json(value: &JsonValue) -> Result<MountLayerOrigin, String> {
     let obj = expect_object(value, "MountLayerOrigin")?;
     check_allowed_fields(obj, &["mount_id", "tier", "priority"], "MountLayerOrigin")?;
-    let mount_id = expect_str(req_field(obj, "mount_id", "MountLayerOrigin")?, "mount_id")?
-        .to_owned();
-    let tier_obj = expect_object(req_field(obj, "tier", "MountLayerOrigin")?, "MountLayerTier")?;
+    let mount_id =
+        expect_str(req_field(obj, "mount_id", "MountLayerOrigin")?, "mount_id")?.to_owned();
+    let tier_obj = expect_object(
+        req_field(obj, "tier", "MountLayerOrigin")?,
+        "MountLayerTier",
+    )?;
     check_allowed_fields(tier_obj, &["kind", "priority"], "MountLayerTier")?;
     let tier_kind = expect_str(req_field(tier_obj, "kind", "MountLayerTier")?, "kind")?;
     let tier_prio = req_field(tier_obj, "priority", "MountLayerTier")?;

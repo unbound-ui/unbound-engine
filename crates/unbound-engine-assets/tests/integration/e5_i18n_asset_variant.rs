@@ -174,7 +174,10 @@ fn build_sample_catalog(reverse_order: bool) -> I18nAssetVariantCatalog {
     for (path, kind) in registered {
         builder = builder.register_logical_asset(path, kind);
     }
-    builder.add_variants(entries).build().expect("sample catalog")
+    builder
+        .add_variants(entries)
+        .build()
+        .expect("sample catalog")
 }
 
 #[test]
@@ -191,7 +194,11 @@ fn multilevel_fallback_chain_and_policy_resolution() {
     // Exact hit on zh-Hant-TW with Patch winning over Mod.
     let tw_chain = ["zh-Hant-TW", "zh-Hant", "zh", "en-US"];
     let tw_banner = resolver
-        .resolve("ui/banner.png", &tw_chain, AssetVariantPolicy::AllowFallback)
+        .resolve(
+            "ui/banner.png",
+            &tw_chain,
+            AssetVariantPolicy::AllowFallback,
+        )
         .expect("tw banner");
     assert_eq!(tw_banner.matched_locale, "zh-Hant-TW");
     assert_eq!(tw_banner.variant_path, "ui/patch_tw/banner.png");
