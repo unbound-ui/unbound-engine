@@ -14,6 +14,7 @@ mod invariants_replay_diff;
 mod mod_audit_cli;
 mod mod_bundle_cli;
 mod mod_cli;
+mod mod_delta_bundle_cli;
 mod mod_i18n_cli;
 mod mod_lockfile_cli;
 mod mod_migration_cli;

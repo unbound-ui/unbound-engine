@@ -12,6 +12,7 @@ pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
 mod mod_cli;
+mod mod_delta_bundle_cli;
 mod mod_i18n_cli;
 mod mod_lockfile_cli;
 mod mod_migration_cli;
@@ -139,6 +140,17 @@ pub use crate::mod_bundle_cli::{
 pub use crate::mod_cli::{
     MOD_VALIDATE_JSON_SCHEMA_VERSION, MOD_VERIFY_JSON_SCHEMA_VERSION, ModValidateCliReport,
     ModVerifyCliReport, validate_mod_dir_cli, verify_mod_dir_cli,
+};
+pub use crate::mod_delta_bundle_cli::{
+    MAX_MOD_DELTA_BUNDLE_CLI_FILE_BYTES, MOD_DELTA_BUNDLE_APPLY_CLI_DIGEST_DOMAIN,
+    MOD_DELTA_BUNDLE_APPLY_CLI_JSON_SCHEMA_VERSION, MOD_DELTA_BUNDLE_PLAN_CLI_DIGEST_DOMAIN,
+    MOD_DELTA_BUNDLE_PLAN_CLI_JSON_SCHEMA_VERSION, MOD_DELTA_BUNDLE_VERIFY_CLI_DIGEST_DOMAIN,
+    MOD_DELTA_BUNDLE_VERIFY_CLI_JSON_SCHEMA_VERSION, ModDeltaBundleApplyCliOptions,
+    ModDeltaBundleApplyCliReport, ModDeltaBundleArtifactFormat, ModDeltaBundleOutputFormat,
+    ModDeltaBundlePlanCliOptions, ModDeltaBundlePlanCliReport, ModDeltaBundleVerifyCliOptions,
+    ModDeltaBundleVerifyCliReport, apply_mod_delta_bundle_cli, mod_delta_bundle_usage_text,
+    parse_mod_delta_manifest_str, parse_mod_delta_plan_str, plan_mod_delta_bundle_cli,
+    verify_mod_delta_bundle_cli,
 };
 pub use crate::mod_i18n_cli::{
     MAX_MOD_I18N_FILE_BYTES, MAX_MOD_I18N_OVERLAY_INPUTS, MOD_I18N_AUDIT_CLI_JSON_SCHEMA_VERSION,
@@ -340,6 +352,9 @@ pub const EXIT_MOD_LOCKFILE_FAILED: u8 = 65;
 pub const EXIT_I18N_VARIANT_AUDIT_CONFLICT: u8 = 66;
 pub const EXIT_I18N_VARIANT_AUDIT_COVERAGE: u8 = 67;
 pub const EXIT_I18N_VARIANT_AUDIT_FAILED: u8 = 68;
+pub const EXIT_MOD_DELTA_BUNDLE_REJECTED: u8 = 69;
+pub const EXIT_MOD_DELTA_BUNDLE_CHANGES: u8 = 70;
+pub const EXIT_MOD_DELTA_BUNDLE_FAILED: u8 = 71;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -635,6 +650,19 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    ModDeltaBundleRejected {
+        code: &'static str,
+        report: String,
+    },
+    ModDeltaBundleChanges {
+        code: &'static str,
+        report: String,
+    },
+    ModDeltaBundleFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -727,6 +755,10 @@ impl HubError {
             Self::I18nVariantAuditCoverage { .. } => EXIT_I18N_VARIANT_AUDIT_COVERAGE,
             Self::I18nVariantAuditFailed { is_io: true, .. } => EXIT_IO,
             Self::I18nVariantAuditFailed { is_io: false, .. } => EXIT_I18N_VARIANT_AUDIT_FAILED,
+            Self::ModDeltaBundleRejected { .. } => EXIT_MOD_DELTA_BUNDLE_REJECTED,
+            Self::ModDeltaBundleChanges { .. } => EXIT_MOD_DELTA_BUNDLE_CHANGES,
+            Self::ModDeltaBundleFailed { is_io: true, .. } => EXIT_IO,
+            Self::ModDeltaBundleFailed { is_io: false, .. } => EXIT_MOD_DELTA_BUNDLE_FAILED,
         }
     }
 }
@@ -800,7 +832,10 @@ impl fmt::Display for HubError {
             | Self::ModLockfileFailed { report, .. }
             | Self::I18nVariantAuditConflict { report, .. }
             | Self::I18nVariantAuditCoverage { report, .. }
-            | Self::I18nVariantAuditFailed { report, .. } => {
+            | Self::I18nVariantAuditFailed { report, .. }
+            | Self::ModDeltaBundleRejected { report, .. }
+            | Self::ModDeltaBundleChanges { report, .. }
+            | Self::ModDeltaBundleFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -882,6 +917,7 @@ where
         "mod-validate" => crate::mod_cli::run_mod_validate(rest),
         "mod-verify" => crate::mod_cli::run_mod_verify(rest),
         "mod-audit" => crate::mod_audit::run_mod_audit(rest),
+        "mod-delta-bundle" => crate::mod_delta_bundle_cli::run_mod_delta_bundle_subcommand(rest),
         "mod-i18n-audit" => crate::mod_i18n_cli::run_mod_i18n_audit(rest),
         "mod-lockfile" => crate::mod_lockfile_cli::run_mod_lockfile_subcommand(rest),
         "mod-migration-audit" => crate::mod_migration_cli::run_mod_migration_audit(rest),
@@ -944,6 +980,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-overlay-diff (<before.json> <after.json> | --before <before.json> --after <after.json> | --before-base <dir> [--before-mod <dir>]... --after-base <dir> [--after-mod <dir>]...) [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--out <diff.json>] [--fail-on-owner-flip] [--json]",
         "  unbound-engine-hub mod-quarantine <quarantine|list|restore|recover|purge> [OPTIONS]",
         "  unbound-engine-hub mod-lockfile <verify|diff> [OPTIONS]",
+        "  unbound-engine-hub mod-delta-bundle <plan|verify|apply> [OPTIONS]",
         "  unbound-engine-hub mod-resolve [--mod <mod_dir_or_manifest>]... [--manifest <mod.ron>]... [--mods-dir <dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--max-active-mods <usize>] [--priority <mod_id>=<i32>]... [--hard-before <mod_id>:<target_id>]... [--hard-after <mod_id>:<target_id>]... [--soft-before <mod_id>:<target_id>]... [--soft-after <mod_id>:<target_id>]... [--format json|text] [--json] [--out <path>] [--fail-on-error] [--fail-on-warning]",
         "  unbound-engine-hub mod-i18n-audit --base <catalog_json_or_dir> [--mod <overlay_json_or_mod_dir>]... [--default-locale <tag>] [--require-key <key>]... [--priority <mod_id>=<i32>]... [--allow-placeholder-mismatch] [--allow-malformed-placeholders] [--allow-empty-translations] [--format json|text] [--json] [--out <path>] [--fail-on-conflict] [--fail-on-placeholder-mismatch] [--fail-on-missing] [--fail-on-error]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
@@ -2775,7 +2812,8 @@ mod tests {
         EXIT_I18N_DELTA_RECOVERY_FAILED, EXIT_I18N_DELTA_ROLLED_BACK, EXIT_I18N_FAILED,
         EXIT_I18N_FONT_AUDIT_CRITICAL, EXIT_I18N_FONT_AUDIT_FAILED, EXIT_I18N_FONT_AUDIT_WARNING,
         EXIT_I18N_VARIANT_AUDIT_CONFLICT, EXIT_I18N_VARIANT_AUDIT_COVERAGE,
-        EXIT_I18N_VARIANT_AUDIT_FAILED, EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_I18N_CONFLICT,
+        EXIT_I18N_VARIANT_AUDIT_FAILED, EXIT_INVALID_ARGS, EXIT_IO, EXIT_MOD_DELTA_BUNDLE_CHANGES,
+        EXIT_MOD_DELTA_BUNDLE_FAILED, EXIT_MOD_DELTA_BUNDLE_REJECTED, EXIT_MOD_I18N_CONFLICT,
         EXIT_MOD_I18N_FAILED, EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH,
         EXIT_MOD_INVALID, EXIT_MOD_LOCKFILE_FAILED, EXIT_MOD_LOCKFILE_PROFILE_DRIFT,
         EXIT_MOD_LOCKFILE_VIOLATION, EXIT_MOD_MIGRATION_BREAKING, EXIT_MOD_MIGRATION_FAILED,
@@ -3078,6 +3116,9 @@ mod tests {
             EXIT_I18N_VARIANT_AUDIT_CONFLICT,
             EXIT_I18N_VARIANT_AUDIT_COVERAGE,
             EXIT_I18N_VARIANT_AUDIT_FAILED,
+            EXIT_MOD_DELTA_BUNDLE_REJECTED,
+            EXIT_MOD_DELTA_BUNDLE_CHANGES,
+            EXIT_MOD_DELTA_BUNDLE_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
