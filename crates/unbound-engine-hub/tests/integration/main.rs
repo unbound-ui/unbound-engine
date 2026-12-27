@@ -11,6 +11,7 @@ mod invariants_replay_diff;
 mod mod_audit_cli;
 mod mod_bundle_cli;
 mod mod_cli;
+mod mod_migration_cli;
 mod mod_overlay_cli;
 mod package_cli;
 mod qa_farm_cli;
