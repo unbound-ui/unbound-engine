@@ -6,6 +6,7 @@ mod cli_determinism_and_fault_injection;
 mod ctl_and_scaffold_contract;
 mod doctor_scaffold;
 mod e5_audit_closure;
+mod i18n_cli;
 mod invariants_replay_diff;
 mod mod_audit_cli;
 mod mod_bundle_cli;

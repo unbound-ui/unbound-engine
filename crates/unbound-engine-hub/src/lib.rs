@@ -4,6 +4,7 @@ mod cas_cli;
 mod crash_inspect;
 mod ctl;
 mod doctor;
+mod i18n_cli;
 pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
@@ -65,6 +66,19 @@ pub use crate::doctor::{
     DoctorEnvironmentSnapshot, DoctorOptions, DoctorPreflightCheck, DoctorReport, DoctorScope,
     DoctorStatus, PROJECT_MANIFEST_FILE, PROJECT_MANIFEST_SCHEMA_VERSION,
     WorkspaceInvariantsReport, run_doctor_with_options, run_project_doctor, run_workspace_doctor,
+};
+pub use crate::i18n_cli::{
+    DEFAULT_MAX_EXPANSION_RATIO_PERMILLE, DEFAULT_MIN_BASE_CHARS_FOR_EXPANSION,
+    DEFAULT_PSEUDO_EXPANSION_PERCENT, DEFAULT_PSEUDO_PAD_PATTERN, DEFAULT_PSEUDO_PREFIX,
+    DEFAULT_PSEUDO_SUFFIX, E_I18N_DUPLICATE_KEY, E_I18N_EMPTY_TRANSLATION,
+    E_I18N_MALFORMED_PLACEHOLDER, E_I18N_MISSING_KEY, E_I18N_PLACEHOLDER_MISMATCH,
+    I18N_AUDIT_JSON_SCHEMA_VERSION, I18N_DIFF_JSON_SCHEMA_VERSION,
+    I18N_PSEUDO_JSON_SCHEMA_VERSION, I18nAuditDiagnostic, I18nAuditOptions, I18nAuditReport,
+    I18nDiagnosticSeverity, I18nDiffEntry, I18nDiffModifiedEntry, I18nDiffReport,
+    I18nPseudoOptions, I18nPseudoReport, MAX_I18N_FILE_BYTES, W_I18N_EXCESSIVE_EXPANSION,
+    W_I18N_ORPHAN_KEY, audit_i18n_paths, diff_i18n_paths, extract_placeholders,
+    format_rfc4180_csv, generate_pseudo_i18n_csv, i18n_audit_usage_text, i18n_diff_usage_text,
+    i18n_pseudo_usage_text, parse_rfc4180_csv, pseudolocalize_text,
 };
 use crate::json::JsonValue;
 pub use crate::json::{MAX_JSON_PARSE_DEPTH, ParsedJson};
@@ -188,6 +202,8 @@ pub const EXIT_RELOAD_PLAN_FAILED: u8 = 29;
 pub const EXIT_ANIM_CHECK_FAILED: u8 = 30;
 pub const EXIT_REPLAY_MOD_MISMATCH: u8 = 31;
 pub const EXIT_MOD_AUDIT_CONFLICT: u8 = 32;
+pub const EXIT_I18N_AUDIT_FAILED: u8 = 33;
+pub const EXIT_I18N_FAILED: u8 = 34;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -329,6 +345,15 @@ pub enum HubError {
         report: String,
         is_io: bool,
     },
+    I18nAuditFailed {
+        code: &'static str,
+        report: String,
+    },
+    I18nFailed {
+        code: &'static str,
+        report: String,
+        is_io: bool,
+    },
 }
 
 impl HubError {
@@ -375,6 +400,9 @@ impl HubError {
             Self::ReloadPlanFailed { is_io: false, .. } => EXIT_RELOAD_PLAN_FAILED,
             Self::AnimCheckFailed { is_io: true, .. } => EXIT_IO,
             Self::AnimCheckFailed { is_io: false, .. } => EXIT_ANIM_CHECK_FAILED,
+            Self::I18nAuditFailed { .. } => EXIT_I18N_AUDIT_FAILED,
+            Self::I18nFailed { is_io: true, .. } => EXIT_IO,
+            Self::I18nFailed { is_io: false, .. } => EXIT_I18N_FAILED,
         }
     }
 }
@@ -412,7 +440,9 @@ impl fmt::Display for HubError {
             | Self::CasCorrupted { report, .. }
             | Self::CasGcFailed { report, .. }
             | Self::ReloadPlanFailed { report, .. }
-            | Self::AnimCheckFailed { report, .. } => {
+            | Self::AnimCheckFailed { report, .. }
+            | Self::I18nAuditFailed { report, .. }
+            | Self::I18nFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -500,6 +530,9 @@ where
         "qa-farm" => crate::qa_farm::run_qa_farm_subcommand(rest),
         "cas" | "cook-cache" => crate::cas_cli::run_cas_subcommand(rest),
         "anim-check" => crate::anim_cli::run_anim_check(rest),
+        "i18n-audit" => crate::i18n_cli::run_i18n_audit(rest),
+        "i18n-diff" => crate::i18n_cli::run_i18n_diff(rest),
+        "i18n-pseudo" => crate::i18n_cli::run_i18n_pseudo(rest),
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -540,6 +573,9 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub qa-farm <run|merge> [OPTIONS]",
         "  unbound-engine-hub cas <inspect|verify|gc|plan-reload> [OPTIONS]",
         "  unbound-engine-hub anim-check <file_or_dir> [--strict] [--json]",
+        "  unbound-engine-hub i18n-audit (--base <base_csv_or_dir> --target <target_csv_or_dir> | <base_csv_or_dir> <target_csv_or_dir>) [--max-expansion-permille <u32>] [--min-base-chars <usize>] [--strict] [--fail-on-warnings] [--json]",
+        "  unbound-engine-hub i18n-diff (<old_csv_or_dir> <new_csv_or_dir> | --old <old_csv_or_dir> --new <new_csv_or_dir>) [--fail-on-changes] [--json]",
+        "  unbound-engine-hub i18n-pseudo (<base_csv_or_dir> | --base <base_csv_or_dir>) --out <out.csv> [--expansion-percent <u16>] [--prefix <str>] [--suffix <str>] [--pad <str>] [--json]",
     ]
     .join("\n")
 }
