@@ -171,7 +171,7 @@ fn pseudo_loc_and_long_translations_are_intercepted_with_overflow_ratios() {
             "quest.desc",
             "Explorez les ruines anciennes et retrouvez tous les fragments perdus du noyau.",
         ),
-        ReflowAuditTextEntry::new("en-US", "quest.desc", "Explore ancient ruins."),
+        ReflowAuditTextEntry::new("en-US", "quest.desc", "Visit old ruins."),
     ];
 
     let cfg = ReflowAuditConfig::default()
