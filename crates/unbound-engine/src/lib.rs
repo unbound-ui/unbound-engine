@@ -18,6 +18,7 @@ pub mod mod_hot_reload;
 pub mod mod_load_order_delta_patch_runtime_bridge;
 pub mod mod_profile_delta_patch_runtime_bridge;
 pub mod mod_profile_runtime_bridge;
+pub mod mod_quarantine_delta_patch_runtime_bridge;
 pub mod mod_runtime_bridge;
 pub mod mod_sandbox_attestation_delta_patch_runtime_bridge;
 pub mod mod_sandbox_attestation_runtime_bridge;
@@ -319,6 +320,25 @@ pub use mod_profile_runtime_bridge::{
     ModProfileBridgeDiagnostic, ModProfileLockfileFailurePolicy, ModProfileRuntimeBridge,
     ModProfileRuntimeBridgeError, ModProfileRuntimePolicy, ModProfileRuntimeSnapshot,
     ModProfileSaveGateOutcome,
+};
+pub use mod_quarantine_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_MOD_QUARANTINE_DELTA_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_QUARANTINE_DELTA_EVENTS_LEN,
+    DEFAULT_MAX_MOD_QUARANTINE_DELTA_HISTORY_LEN,
+    DEFAULT_MAX_MOD_QUARANTINE_DELTA_ROLLBACK_STACK_LEN,
+    MOD_QUARANTINE_DELTA_BRIDGE_PARTICIPANT_NAME, MOD_QUARANTINE_DELTA_BRIDGE_SCHEMA_VERSION,
+    MOD_QUARANTINE_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_QUARANTINE_DELTA_BRIDGE_STATE_DIGEST_DOMAIN, MOD_QUARANTINE_DELTA_BRIDGE_TX_DIGEST_DOMAIN,
+    ModQuarantineDeltaAuditGatePolicy, ModQuarantineDeltaBridgeError,
+    ModQuarantineDeltaDiagnosticSeverity, ModQuarantineDeltaEventKind,
+    ModQuarantineDeltaGateDecision, ModQuarantineDeltaGateVerdict, ModQuarantineDeltaHotSwapFault,
+    ModQuarantineDeltaHotSwapOutcome, ModQuarantineDeltaPatchRuntimeBridge,
+    ModQuarantineDeltaPersistRequest, ModQuarantineDeltaPreviewOutcome,
+    ModQuarantineDeltaReplayOutcome, ModQuarantineDeltaRollbackOutcome,
+    ModQuarantineDeltaRuntimeDiagnostic, ModQuarantineDeltaRuntimeDiagnosticCode,
+    ModQuarantineDeltaRuntimeEvent, ModQuarantineDeltaRuntimePolicy,
+    ModQuarantineDeltaRuntimeSnapshot, ModQuarantineDeltaStatusSummary,
+    ModQuarantineDeltaStoreLoadMode, ModQuarantineDeltaStoreLoadOutcome,
+    ModQuarantineDeltaTxRecord, ModQuarantineDeltaTxStatus,
 };
 pub use mod_runtime_bridge::{
     MOD_RUNTIME_BRIDGE_SCHEMA_VERSION, MOD_RUNTIME_RELOAD_TX_DIGEST_DOMAIN,
@@ -701,6 +721,25 @@ pub mod prelude {
         ModProfileBridgeDiagnostic, ModProfileLockfileFailurePolicy, ModProfileRuntimeBridge,
         ModProfileRuntimeBridgeError, ModProfileRuntimePolicy, ModProfileRuntimeSnapshot,
         ModProfileSaveGateOutcome,
+    };
+    pub use crate::mod_quarantine_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_MOD_QUARANTINE_DELTA_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_MOD_QUARANTINE_DELTA_EVENTS_LEN, DEFAULT_MAX_MOD_QUARANTINE_DELTA_HISTORY_LEN,
+        DEFAULT_MAX_MOD_QUARANTINE_DELTA_ROLLBACK_STACK_LEN,
+        MOD_QUARANTINE_DELTA_BRIDGE_PARTICIPANT_NAME, MOD_QUARANTINE_DELTA_BRIDGE_SCHEMA_VERSION,
+        MOD_QUARANTINE_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        MOD_QUARANTINE_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        MOD_QUARANTINE_DELTA_BRIDGE_TX_DIGEST_DOMAIN, ModQuarantineDeltaAuditGatePolicy,
+        ModQuarantineDeltaBridgeError, ModQuarantineDeltaDiagnosticSeverity,
+        ModQuarantineDeltaEventKind, ModQuarantineDeltaGateDecision, ModQuarantineDeltaGateVerdict,
+        ModQuarantineDeltaHotSwapFault, ModQuarantineDeltaHotSwapOutcome,
+        ModQuarantineDeltaPatchRuntimeBridge, ModQuarantineDeltaPersistRequest,
+        ModQuarantineDeltaPreviewOutcome, ModQuarantineDeltaReplayOutcome,
+        ModQuarantineDeltaRollbackOutcome, ModQuarantineDeltaRuntimeDiagnostic,
+        ModQuarantineDeltaRuntimeDiagnosticCode, ModQuarantineDeltaRuntimeEvent,
+        ModQuarantineDeltaRuntimePolicy, ModQuarantineDeltaRuntimeSnapshot,
+        ModQuarantineDeltaStatusSummary, ModQuarantineDeltaStoreLoadMode,
+        ModQuarantineDeltaStoreLoadOutcome, ModQuarantineDeltaTxRecord, ModQuarantineDeltaTxStatus,
     };
     pub use crate::mod_runtime_bridge::{
         MOD_RUNTIME_BRIDGE_SCHEMA_VERSION, MOD_RUNTIME_RELOAD_TX_DIGEST_DOMAIN,
