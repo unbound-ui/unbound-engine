@@ -1093,7 +1093,6 @@ pub fn recover_i18n_variant_store_cli(
     let mut quarantined_records = Vec::new();
     let mut valid_history: BTreeMap<u64, I18nVariantStoreSnapshot> = BTreeMap::new();
 
-    // 1. Inspect history snapshots first so fallback restoration candidates are known.
     if history_dir.is_dir() {
         let mut names = collect_sorted_file_names(&history_dir, options.format)?;
         names.retain(|name| name.ends_with(I18N_VARIANT_FILE_EXTENSION));
@@ -1136,7 +1135,6 @@ pub fn recover_i18n_variant_store_cli(
         }
     }
 
-    // 2. Inspect active snapshot; quarantine and fall back to newest valid history if corrupt.
     let mut active_healthy_snap: Option<I18nVariantStoreSnapshot> = None;
     let mut active_was_corrupt = false;
     if active_path.exists() {
@@ -1674,10 +1672,6 @@ fn run_rollback_cli(args: &[String]) -> Result<String, HubError> {
     }
     Ok(rendered)
 }
-
-// ============================================================================
-// Report Rendering (LF-terminated, zero-reallocation `*_into(&mut String)`)
-// ============================================================================
 
 impl I18nVariantStoreInspectReport {
     #[must_use]
@@ -2465,10 +2459,6 @@ impl I18nVariantStoreRollbackReport {
     }
 }
 
-// ============================================================================
-// Snapshot Parsing (RON & JSON, CRLF/LF normalized, depth-bounded)
-// ============================================================================
-
 pub fn parse_i18n_variant_store_snapshot_str(
     input: &str,
 ) -> Result<I18nVariantStoreSnapshot, String> {
@@ -2634,10 +2624,6 @@ fn require_json_i32(obj: &BTreeMap<String, ParsedJson>, key: &str) -> Result<i32
     i32::try_from(v).map_err(|_| format!("JSON field `{key}` value {v} out of i32 range"))
 }
 
-// ============================================================================
-// Depth-Bounded RON Parser for Snapshot Wire Compatibility
-// ============================================================================
-
 #[derive(Debug, Clone)]
 enum RonValue {
     Bool(bool),
@@ -2759,7 +2745,6 @@ impl<'a> RonParser<'a> {
         }
         self.skip_ws_and_comments()?;
         if self.peek() == Some(b'(') {
-            // Check whether this is a named struct `Name(field: val)` or tuple variant `Mod(10)`.
             let saved_pos = self.pos;
             if self.looks_like_named_struct()? {
                 return self.parse_struct();
@@ -3252,10 +3237,6 @@ fn require_ron_i32(fields: &BTreeMap<String, RonValue>, key: &str) -> Result<i32
     }
 }
 
-// ============================================================================
-// Wire-Compatible BLAKE3 Digests, Coverage & Diff Computation
-// ============================================================================
-
 fn encode_len(hasher: &mut Blake3Hasher, len: usize) {
     hasher.write_u64(len as u64);
 }
@@ -3681,10 +3662,6 @@ fn compute_rollback_report_digest(report: &I18nVariantStoreRollbackReport) -> St
     hash_to_hex(&hasher.finalize())
 }
 
-// ============================================================================
-// Filesystem, Quarantine & Atomic I/O Helpers
-// ============================================================================
-
 fn resolve_store_dir(path: &Path) -> PathBuf {
     if path.join(I18N_VARIANT_ACTIVE_FILE_NAME).exists()
         || path.join(I18N_VARIANT_HISTORY_DIR_NAME).is_dir()
@@ -4036,12 +4013,8 @@ fn atomic_write_and_verify(target: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-// ============================================================================
-// Validation, Formatting & Error Helpers
-// ============================================================================
-
 fn normalize_locale_tag_checked(raw: &str) -> Result<String, String> {
-    normalize_locale_tag(raw).ok_or_else(|| format!("invalid BCP-47 locale tag `{raw}`"))
+    normalize_locale_tag(raw).map_err(|_| format!("invalid BCP-47 locale tag `{raw}`"))
 }
 
 fn validate_virtual_asset_path(path: &str) -> Result<(), String> {

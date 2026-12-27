@@ -103,7 +103,6 @@ fn build_snapshot_v2(reverse_entries: bool) -> I18nVariantStoreSnapshot {
     );
 
     let mut entries = vec![
-        // Unchanged
         I18nVariantStoreEntry {
             logical_path: String::from("ui/title.png"),
             kind: I18nVariantStoreAssetKind::Texture,
@@ -117,7 +116,6 @@ fn build_snapshot_v2(reverse_entries: bool) -> I18nVariantStoreSnapshot {
             blake3_hex: digest_of(b"v1-title-en"),
             byte_size: 1000,
         },
-        // Modified zh-Hans title
         I18nVariantStoreEntry {
             logical_path: String::from("ui/title.png"),
             kind: I18nVariantStoreAssetKind::Texture,
@@ -131,7 +129,6 @@ fn build_snapshot_v2(reverse_entries: bool) -> I18nVariantStoreSnapshot {
             blake3_hex: digest_of(b"v2-title-zh"),
             byte_size: 1500,
         },
-        // Added zh-Hans intro (now 100% coverage for zh-Hans)
         I18nVariantStoreEntry {
             logical_path: String::from("audio/intro.ogg"),
             kind: I18nVariantStoreAssetKind::Audio,
@@ -145,7 +142,6 @@ fn build_snapshot_v2(reverse_entries: bool) -> I18nVariantStoreSnapshot {
             blake3_hex: digest_of(b"v2-intro-zh"),
             byte_size: 2500,
         },
-        // Removed en-US audio/intro.ogg (so en-US drops from 10000 bps to 5000 bps)
     ];
     if reverse_entries {
         entries.reverse();
@@ -173,7 +169,6 @@ fn i18n_variant_store_inspect_diff_rollback_green_paths_and_out_atomic_write() {
     let store_dir = seed_two_version_store(dir.path(), false);
     let store_str = store_dir.to_string_lossy().into_owned();
 
-    // 1. inspect --json
     let inspect_json = run_hub_args(["i18n-variant-store", "inspect", &store_str, "--json"])
         .expect("inspect should succeed");
     assert!(inspect_json.ends_with('\n'));
@@ -230,7 +225,6 @@ fn i18n_variant_store_inspect_diff_rollback_green_paths_and_out_atomic_write() {
         5_000
     );
 
-    // 2. diff --from 1 --to 2 --format json --out <file>
     let diff_out_json = dir.path().join("out/diff.json");
     let diff_out_json_str = diff_out_json.to_string_lossy().into_owned();
     let diff_json = run_hub_args([
@@ -316,7 +310,6 @@ fn i18n_variant_store_inspect_diff_rollback_green_paths_and_out_atomic_write() {
         -5_000
     );
 
-    // 3. diff --format ron --out <file> & text
     let diff_out_ron = dir.path().join("out/diff.ron");
     let diff_out_ron_str = diff_out_ron.to_string_lossy().into_owned();
     let diff_ron = run_hub_args([
@@ -351,7 +344,6 @@ fn i18n_variant_store_inspect_diff_rollback_green_paths_and_out_atomic_write() {
     .expect("diff text should succeed");
     assert!(diff_text.contains("added=1 removed=1 modified=1 unchanged=1"));
 
-    // 4. rollback --to 1
     let rb_json = run_hub_args([
         "i18n-variant-store",
         "rollback",
@@ -380,7 +372,6 @@ fn i18n_variant_store_inspect_diff_rollback_green_paths_and_out_atomic_write() {
         1
     );
 
-    // Confirm active snapshot is now seq 1
     let inspect_after = run_hub_args(["i18n-variant-store", "inspect", &store_str, "--json"])
         .expect("inspect after rollback");
     let after_parsed = parse_json(&inspect_after);
@@ -406,7 +397,6 @@ fn i18n_variant_store_recover_dry_run_and_quarantine_exit_code_78() {
     let store_dir = seed_two_version_store(dir.path(), false);
     let store_str = store_dir.to_string_lossy().into_owned();
 
-    // Tamper active snapshot and history seq 2
     let active_path = store_dir.join(I18N_VARIANT_ACTIVE_FILE_NAME);
     let history_v2_path = store_dir
         .join(I18N_VARIANT_HISTORY_DIR_NAME)
@@ -416,13 +406,11 @@ fn i18n_variant_store_recover_dry_run_and_quarantine_exit_code_78() {
     tampered_v2 = tampered_v2.replace("1500", "9999");
     fs::write(&history_v2_path, tampered_v2).expect("corrupt history v2");
 
-    // inspect must fail with exit code 78
     let inspect_err = run_hub_args(["i18n-variant-store", "inspect", &store_str, "--json"])
         .expect_err("corrupted store inspect must fail");
     assert_eq!(inspect_err.exit_code(), EXIT_I18N_VARIANT_STORE_CORRUPTED);
     assert_eq!(inspect_err.exit_code(), 78);
 
-    // recover --dry-run must report corruption (exit 78) without mutating disk
     let dry_err = run_hub_args([
         "i18n-variant-store",
         "recover",
@@ -461,7 +449,6 @@ fn i18n_variant_store_recover_dry_run_and_quarantine_exit_code_78() {
         "dry-run must not delete corrupt history"
     );
 
-    // Execute real recovery -> quarantines active & history v2, restores active from history v1
     let rec_err = run_hub_args(["i18n-variant-store", "recover", &store_str, "--json"])
         .expect_err("recover triggering quarantine must return exit 78");
     assert_eq!(rec_err.exit_code(), EXIT_I18N_VARIANT_STORE_CORRUPTED);
@@ -495,7 +482,6 @@ fn i18n_variant_store_recover_dry_run_and_quarantine_exit_code_78() {
         .count();
     assert_eq!(q_count, 2);
 
-    // Subsequent recover & inspect on healed store must return exit 0 (healthy)
     let healed_recover = run_hub_args(["i18n-variant-store", "recover", &store_str, "--json"])
         .expect("healed store recover must succeed with exit 0");
     let healed_json = parse_json(&healed_recover);
@@ -536,7 +522,6 @@ fn i18n_variant_store_exit_codes_78_79_80_in_binary_and_api() {
     let store_str = store_dir.to_string_lossy().into_owned();
     let bin = env!("CARGO_BIN_EXE_unbound-engine-hub");
 
-    // 79: missing sequence on diff and rollback
     let diff_missing = Command::new(bin)
         .args([
             "i18n-variant-store",
@@ -568,7 +553,6 @@ fn i18n_variant_store_exit_codes_78_79_80_in_binary_and_api() {
     assert_eq!(rb_missing.exit_code(), EXIT_I18N_VARIANT_STORE_NOT_FOUND);
     assert_eq!(rb_missing.exit_code(), 79);
 
-    // 80: missing store dir / invalid args / invalid format
     let missing_dir_out = Command::new(bin)
         .args([
             "i18n-variant-store",
@@ -589,7 +573,6 @@ fn i18n_variant_store_exit_codes_78_79_80_in_binary_and_api() {
     assert_eq!(bad_args.exit_code(), EXIT_I18N_VARIANT_STORE_FAILED);
     assert_eq!(bad_args.exit_code(), 80);
 
-    // 78: tampered active file via binary
     fs::write(
         store_dir.join(I18N_VARIANT_ACTIVE_FILE_NAME),
         "not valid ron",
@@ -626,7 +609,6 @@ fn i18n_variant_store_determinism_crlf_ron_json_roundtrip_and_into_reuse() {
     let store_a = seed_two_version_store(dir_a.path(), false);
     let store_b = seed_two_version_store(dir_b.path(), true);
 
-    // Rewrite store_b files with CRLF line endings to verify CRLF/LF byte determinism
     let active_b = store_b.join(I18N_VARIANT_ACTIVE_FILE_NAME);
     let active_b_text = fs::read_to_string(&active_b).expect("read active_b");
     fs::write(&active_b, active_b_text.replace('\n', "\r\n")).expect("write CRLF active_b");
@@ -638,7 +620,6 @@ fn i18n_variant_store_determinism_crlf_ron_json_roundtrip_and_into_reuse() {
         fs::write(&hist_b, txt.replace('\n', "\r\n")).expect("write CRLF hist_b");
     }
 
-    // RON <-> JSON roundtrip on snapshot
     let snap_from_ron = parse_i18n_variant_store_snapshot_str(&active_b_text).expect("parse ron");
     let snap_json = snap_from_ron.to_deterministic_json();
     let snap_from_json = parse_i18n_variant_store_snapshot_str(&snap_json.replace('\n', "\r\n"))
@@ -649,7 +630,6 @@ fn i18n_variant_store_determinism_crlf_ron_json_roundtrip_and_into_reuse() {
         snap_from_json.to_canonical_ron()
     );
 
-    // Compare inspect/diff/recover/rollback report digests across input order & CRLF/LF
     let inspect_a = inspect_i18n_variant_store_cli(&I18nVariantStoreInspectOptions {
         store_dir: store_a.clone(),
         format: I18nVariantStoreOutputFormat::Json,
@@ -702,7 +682,6 @@ fn i18n_variant_store_determinism_crlf_ron_json_roundtrip_and_into_reuse() {
     })
     .expect("rollback_a");
 
-    // Verify `*_into(&mut String)` consistency and zero reallocation across all formats
     let mut buf = String::with_capacity(16_384);
     let ptr = buf.as_ptr();
     let cap = buf.capacity();
