@@ -18,6 +18,7 @@ pub mod mod_profile_editor_view;
 pub mod mod_quarantine_view;
 pub mod narrative_hud_view;
 pub mod narrative_lint;
+pub mod narrative_media_subtitle_view;
 pub mod nav_bridge;
 pub mod projection;
 pub mod prompt_glyph;
@@ -198,6 +199,23 @@ pub use narrative_lint::{
     export_narrative_lint_report_json_with_config,
     export_narrative_lint_report_json_with_config_into, format_narrative_lint_report_json,
     format_narrative_lint_report_json_into, lint_narrative, lint_narrative_with_config,
+};
+pub use narrative_media_subtitle_view::{
+    ActivePlaybackProjection, ActiveSubtitleCueView, DEFAULT_SYNC_DRIFT_WARN_THRESHOLD_MS,
+    MAX_SYNC_OFFSET_ABS_MS, MediaSubtitleAlertKind, MediaSubtitleAlertSeverity,
+    MediaSubtitleAlertView, NARRATIVE_MEDIA_SUBTITLE_LINE_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_SUBTITLE_STATE_DIGEST_DOMAIN, NARRATIVE_MEDIA_SUBTITLE_VIEW_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_SUBTITLE_VIEW_SCHEMA_VERSION, NarrativeMediaLineSummaryView,
+    NarrativeMediaSubtitleAction, NarrativeMediaSubtitleActionOutcome,
+    NarrativeMediaSubtitleCodecError, NarrativeMediaSubtitleCueInput, NarrativeMediaSubtitleError,
+    NarrativeMediaSubtitleFilter, NarrativeMediaSubtitleIntent, NarrativeMediaSubtitleView,
+    NarrativeMediaSubtitleViewModel, NarrativePlaybackLineInput, NarrativeTrackBindingInput,
+    PlaybackTransportState, SubtitleAccessibilityPrefs, SubtitleFontScale, SubtitlePosition,
+    SubtitleTrackProjection, TrackMatchStatus, VoiceoverTrackProjection,
+    format_narrative_media_subtitle_view_json, format_narrative_media_subtitle_view_json_into,
+    format_narrative_media_subtitle_view_ron, format_narrative_media_subtitle_view_ron_into,
+    parse_narrative_media_subtitle_view_json_strict,
+    parse_narrative_media_subtitle_view_ron_strict,
 };
 pub use nav_bridge::{
     Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode,
