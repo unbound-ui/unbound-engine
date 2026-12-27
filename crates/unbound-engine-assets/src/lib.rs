@@ -11,6 +11,7 @@ pub mod i18n_font_fallback_delta_patch;
 pub mod i18n_glossary_term_delta_patch;
 pub mod i18n_locale_catalog_delta_patch;
 pub mod i18n_locale_pref_delta_patch;
+pub mod i18n_plural_rule_delta_patch;
 pub mod i18n_variant_delta_patch;
 pub mod loader;
 pub mod meta;
@@ -179,6 +180,41 @@ pub use i18n_locale_pref_delta_patch::{
     preflight_i18n_locale_pref_delta_with_options, validate_locale_pref_bcp47_tag,
     validate_locale_pref_key, validate_locale_pref_lock_key, validate_locale_pref_profile_id,
     verify_i18n_locale_pref_delta, verify_i18n_locale_pref_delta_with_options,
+};
+pub use i18n_plural_rule_delta_patch::{
+    I18N_PLURAL_RULE_CONFLICT_REPORT_DIGEST_DOMAIN,
+    I18N_PLURAL_RULE_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_PLURAL_RULE_DELTA_PATCH_DIGEST_DOMAIN,
+    I18N_PLURAL_RULE_DELTA_PAYLOAD_DIGEST_DOMAIN, I18N_PLURAL_RULE_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    I18N_PLURAL_RULE_DELTA_SCHEMA_VERSION, I18N_PLURAL_RULE_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    I18N_PLURAL_RULE_SNAPSHOT_DIGEST_DOMAIN, I18nPluralRuleAuditSummary,
+    I18nPluralRuleConflictItem, I18nPluralRuleConflictKind, I18nPluralRuleConflictReport,
+    I18nPluralRuleDeltaApplyOutcome, I18nPluralRuleDeltaDiagnostic,
+    I18nPluralRuleDeltaDiagnosticCode, I18nPluralRuleDeltaDiagnosticReport,
+    I18nPluralRuleDeltaDiagnosticSeverity, I18nPluralRuleDeltaDiagnosticSummary,
+    I18nPluralRuleDeltaError, I18nPluralRuleDeltaOpKind, I18nPluralRuleDeltaPatch,
+    I18nPluralRuleDeltaPreflightOptions, I18nPluralRuleDeltaRollbackPlan, I18nPluralRuleDeltaStats,
+    I18nPluralRuleDeltaVerificationReport, I18nPluralRuleSnapshot, I18nPluralRuleSnapshotBuilder,
+    LocalePluralRuleDelta, LocalePluralRuleSet, MAX_CONTRACT_KEY_LEN,
+    MAX_I18N_PLURAL_RULE_DELTA_BYTES, MAX_PLACEHOLDER_CONTRACTS, MAX_PLACEHOLDER_NAME_LEN,
+    MAX_PLACEHOLDER_SLOTS_PER_CONTRACT, MAX_PLURAL_APPROVAL_TOKEN_LEN, MAX_PLURAL_FORMAT_HINT_LEN,
+    MAX_PLURAL_LOCALE_LEN, MAX_PLURAL_LOCALES, MAX_PLURAL_METADATA_ENTRIES,
+    MAX_PLURAL_METADATA_KEY_LEN, MAX_PLURAL_METADATA_VALUE_LEN, MAX_PLURAL_NOTES_LEN,
+    MAX_PLURAL_PREDICATES_PER_BRANCH, MAX_PLURAL_RANGES_PER_PREDICATE, MAX_PLURAL_TAG_LEN,
+    MAX_PLURAL_TAGS, MAX_PLURAL_WORKSPACE_ID_LEN, MAX_PROTECTED_KEY_PREFIXES,
+    PlaceholderContractDelta, PlaceholderFormatContract, PlaceholderSlotSpec, PlaceholderValueType,
+    PluralBaseLocaleDelta, PluralIntRange, PluralMetadataDelta, PluralModuloCondition,
+    PluralPredicateClause, PluralRuleBranch, PluralRuleCategory, ProtectedKeyPrefixDelta,
+    apply_i18n_plural_rule_delta, apply_i18n_plural_rule_delta_cloned,
+    apply_i18n_plural_rule_delta_cloned_with_options, apply_i18n_plural_rule_delta_rollback,
+    apply_i18n_plural_rule_delta_rollback_cloned, apply_i18n_plural_rule_delta_with_options,
+    build_i18n_plural_rule_rollback_plan, detect_i18n_plural_rule_patch_conflicts,
+    diagnose_i18n_plural_rule_delta, diagnose_i18n_plural_rule_delta_with_options,
+    parse_placeholder_tokens, plan_i18n_plural_rule_delta,
+    plan_i18n_plural_rule_delta_with_rollback, preflight_i18n_plural_rule_delta,
+    preflight_i18n_plural_rule_delta_with_options, validate_contract_message_key,
+    validate_placeholder_name, validate_plural_approval_token, validate_plural_locale_tag,
+    validate_plural_workspace_id, validate_protected_key_prefix, verify_i18n_plural_rule_delta,
+    verify_i18n_plural_rule_delta_with_options,
 };
 pub use i18n_variant_delta_patch::{
     I18N_VARIANT_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_VARIANT_DELTA_PATCH_DIGEST_DOMAIN,
