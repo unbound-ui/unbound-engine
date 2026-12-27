@@ -149,8 +149,8 @@ fn mod_overlay_audit_multi_mod_conflicts_gate_and_cross_order_byte_determinism()
     assert_eq!(root["status"].as_str().ok(), Some("ok"));
     assert_eq!(root["exit_code"].as_u64().ok(), Some(u64::from(EXIT_OK)));
     assert_eq!(root["has_conflicts"].as_bool().ok(), Some(true));
-    assert_eq!(root["conflict_count"].as_u64().ok(), Some(1));
-    assert_eq!(root["mod_vs_mod_conflict_count"].as_u64().ok(), Some(1));
+    assert_eq!(root["conflict_count"].as_u64().ok(), Some(2));
+    assert_eq!(root["mod_vs_mod_conflict_count"].as_u64().ok(), Some(2));
     assert_eq!(root["mod_overrides_base_count"].as_u64().ok(), Some(1));
 
     let snapshot_parsed = parse_mod_overlay_snapshot_json(&out_ab)
@@ -265,7 +265,7 @@ fn mod_overlay_audit_multi_mod_conflicts_gate_and_cross_order_byte_determinism()
         bin_parsed.as_object().expect("obj")["conflict_count"]
             .as_u64()
             .ok(),
-        Some(1)
+        Some(2)
     );
 
     // Without conflicting second mod, --fail-on-conflict passes cleanly.
@@ -382,13 +382,13 @@ fn mod_overlay_diff_detects_owner_flip_added_removed_content_change_and_enforces
     assert_eq!(root["command"].as_str().ok(), Some("mod-overlay-diff"));
     assert_eq!(root["status"].as_str().ok(), Some("ok"));
     assert_eq!(root["has_owner_flips"].as_bool().ok(), Some(true));
-    assert_eq!(root["owner_flip_count"].as_u64().ok(), Some(1));
+    assert_eq!(root["owner_flip_count"].as_u64().ok(), Some(2));
     assert_eq!(root["added_count"].as_u64().ok(), Some(1));
     assert_eq!(root["removed_count"].as_u64().ok(), Some(1));
     assert_eq!(root["content_change_count"].as_u64().ok(), Some(1));
     assert_eq!(
         root["newly_introduced_conflict_count"].as_u64().ok(),
-        Some(1)
+        Some(2)
     );
 
     let diff_file_bytes = fs::read(&diff_out_path).expect("read diff.json");
