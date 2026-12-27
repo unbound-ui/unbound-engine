@@ -1806,12 +1806,6 @@ impl LocaleSwitchViewState {
         let mut candidates: Vec<(String, &'static str)> = Vec::new();
         let mut seen = BTreeSet::new();
 
-        let mut push_candidate = |tag: String, reason: &'static str| {
-            if !tag.is_empty() && seen.insert(tag.clone()) {
-                candidates.push((tag, reason));
-            }
-        };
-
         // 1. 活跃语言及其父级子标签截断链
         for (idx, tag) in expand_bcp47_parents(&cfg.active_locale)
             .into_iter()
@@ -1822,7 +1816,7 @@ impl LocaleSwitchViewState {
             } else {
                 "bcp47_parent_fallback"
             };
-            push_candidate(tag, reason);
+            push_fallback_candidate(&mut candidates, &mut seen, tag, reason);
         }
 
         // 2. 已匹配活跃语言或父级语言包声明的回退提示
@@ -1830,7 +1824,12 @@ impl LocaleSwitchViewState {
         for tag in initial_tags {
             if let Some(pack) = self.packs.get(&tag) {
                 for hint in &pack.fallback_hints {
-                    push_candidate(hint.clone(), "pack_fallback_hint");
+                    push_fallback_candidate(
+                        &mut candidates,
+                        &mut seen,
+                        hint.clone(),
+                        "pack_fallback_hint",
+                    );
                 }
             }
         }
@@ -1838,7 +1837,12 @@ impl LocaleSwitchViewState {
         // 3. 显式回退链覆盖
         for tag in &cfg.explicit_fallback_chain {
             for parent in expand_bcp47_parents(tag) {
-                push_candidate(parent, "explicit_fallback_chain");
+                push_fallback_candidate(
+                    &mut candidates,
+                    &mut seen,
+                    parent,
+                    "explicit_fallback_chain",
+                );
             }
         }
 
@@ -1852,7 +1856,7 @@ impl LocaleSwitchViewState {
             } else {
                 "base_fallback_parent"
             };
-            push_candidate(tag, reason);
+            push_fallback_candidate(&mut candidates, &mut seen, tag, reason);
         }
 
         let force_skip_first = cfg.debug_settings.force_fallback_preview
@@ -2438,6 +2442,17 @@ pub fn extract_region_code(locale_tag: &str) -> String {
         }
     }
     String::new()
+}
+
+fn push_fallback_candidate(
+    candidates: &mut Vec<(String, &'static str)>,
+    seen: &mut BTreeSet<String>,
+    tag: String,
+    reason: &'static str,
+) {
+    if !tag.is_empty() && seen.insert(tag.clone()) {
+        candidates.push((tag, reason));
+    }
 }
 
 fn expand_bcp47_parents(locale_tag: &str) -> Vec<String> {
