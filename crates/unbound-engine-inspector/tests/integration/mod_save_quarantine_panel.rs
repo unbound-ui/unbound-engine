@@ -152,9 +152,8 @@ fn build_corrupted_slot(slot_id: &str) -> ModSaveSlotRecordInput {
 
 #[test]
 fn all_clean_slots_produce_zero_quarantine_alerts_and_uniform_policy_previews() {
-    let target_digest = String::from(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    );
+    let target_digest =
+        String::from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     let input = ModSaveQuarantinePanelInput {
         active_policy_mode: ModSavePolicyModeView::StrictBlock,
         target_stack_digest_hex: Some(target_digest.clone()),
@@ -169,7 +168,10 @@ fn all_clean_slots_produce_zero_quarantine_alerts_and_uniform_policy_previews() 
     };
 
     let snapshot = ModSaveQuarantinePanelSnapshot::from_input(&input);
-    assert_eq!(snapshot.schema_version, MOD_SAVE_QUARANTINE_PANEL_SCHEMA_VERSION);
+    assert_eq!(
+        snapshot.schema_version,
+        MOD_SAVE_QUARANTINE_PANEL_SCHEMA_VERSION
+    );
     assert_eq!(snapshot.summary.health_status, "clean");
     assert_eq!(snapshot.summary.highest_risk_level, ModSaveRiskLevel::Clean);
     assert_eq!(snapshot.summary.total_slot_count, 3);
@@ -184,7 +186,12 @@ fn all_clean_slots_produce_zero_quarantine_alerts_and_uniform_policy_previews() 
 
     let slot_ids: Vec<&str> = snapshot.slots.iter().map(|s| s.slot_id.as_str()).collect();
     assert_eq!(slot_ids, vec!["autosave", "slot_01", "slot_02"]);
-    assert!(snapshot.slot_by_id("autosave").expect("autosave").legacy_baseline);
+    assert!(
+        snapshot
+            .slot_by_id("autosave")
+            .expect("autosave")
+            .legacy_baseline
+    );
 
     for mode in ModSavePolicyModeView::ALL {
         let preview = snapshot.policy_preview(mode).expect("policy preview");
@@ -230,7 +237,10 @@ fn fault_slots_aggregate_quarantine_reasons_and_compare_all_three_policy_modes()
     assert_eq!(snapshot.summary.hash_drifted_slot_count, 2);
     assert_eq!(snapshot.summary.vfs_drifted_slot_count, 2);
     assert_eq!(snapshot.summary.corrupted_slot_count, 1);
-    assert_eq!(snapshot.summary.highest_risk_level, ModSaveRiskLevel::Critical);
+    assert_eq!(
+        snapshot.summary.highest_risk_level,
+        ModSaveRiskLevel::Critical
+    );
     assert_eq!(snapshot.summary.health_status, "critical");
 
     // Verify all 3 policy mode previews.
@@ -347,7 +357,9 @@ fn filtering_by_slot_mod_risk_reason_and_dual_snapshot_diff_work_deterministical
     // and `slot_new_corrupt` is added.
     let mut soft_slot = build_missing_mod_slot("campaign_02", "foliage_hd");
     soft_slot.active_decision = ModSaveOpenDecisionView::AllowSoftDegraded;
-    soft_slot.hazards.retain(|h| h.reason == ModSaveQuarantineReason::MissingMod);
+    soft_slot
+        .hazards
+        .retain(|h| h.reason == ModSaveQuarantineReason::MissingMod);
     soft_slot.hazards[0].blocking = false;
     soft_slot.hazards[0].diagnostic_code = String::from("MOD_POLICY_SOFT_DEGRADE_MISSING");
     soft_slot.vfs_hash_drifted = false;
@@ -550,19 +562,11 @@ fn persist_policy_reports_ingest_directly_into_panel_with_three_mode_comparison(
         manifest_sha256: [0x44; 32],
     };
 
-    let current_stack = ModStackFingerprint::new(
-        vec![core_v1.clone(), weapons_drifted.clone()],
-        [0xaa; 32],
-    );
+    let current_stack =
+        ModStackFingerprint::new(vec![core_v1.clone(), weapons_drifted.clone()], [0xaa; 32]);
     let clean_saved = current_stack.clone();
-    let missing_saved = ModStackFingerprint::new(
-        vec![core_v1, weapons_drifted, fx_v1],
-        [0xbb; 32],
-    );
-    let downgrade_drift_saved = ModStackFingerprint::new(
-        vec![core_v2, weapons_saved],
-        [0xcc; 32],
-    );
+    let missing_saved = ModStackFingerprint::new(vec![core_v1, weapons_drifted, fx_v1], [0xbb; 32]);
+    let downgrade_drift_saved = ModStackFingerprint::new(vec![core_v2, weapons_saved], [0xcc; 32]);
 
     let slots = [
         ("slot_clean", Some(&clean_saved)),
@@ -570,12 +574,9 @@ fn persist_policy_reports_ingest_directly_into_panel_with_three_mode_comparison(
         ("slot_downgrade_drift", Some(&downgrade_drift_saved)),
     ];
 
-    let strict_report = evaluate_slots_mod_policy(
-        slots,
-        Some(&current_stack),
-        &ModSavePolicyConfig::strict(),
-    )
-    .expect("strict report");
+    let strict_report =
+        evaluate_slots_mod_policy(slots, Some(&current_stack), &ModSavePolicyConfig::strict())
+            .expect("strict report");
     let soft_report = evaluate_slots_mod_policy(
         slots,
         Some(&current_stack),
@@ -612,9 +613,7 @@ fn persist_policy_reports_ingest_directly_into_panel_with_three_mode_comparison(
         2
     );
     assert_eq!(
-        panel
-            .active_report_digest_hex
-            .as_deref(),
+        panel.active_report_digest_hex.as_deref(),
         Some(strict_report.report_digest_hex.as_str())
     );
 }

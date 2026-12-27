@@ -306,7 +306,9 @@ impl ModSaveSlotHazardEntry {
         };
         Self {
             reason,
-            mod_id: mod_id.map(|raw| raw.into().trim().to_owned()).filter(|s| !s.is_empty()),
+            mod_id: mod_id
+                .map(|raw| raw.into().trim().to_owned())
+                .filter(|s| !s.is_empty()),
             diagnostic_code: diagnostic_code.into().trim().to_owned(),
             blocking,
             risk_level,
@@ -478,15 +480,15 @@ impl ModSaveSlotEntry {
     /// Returns `true` if this slot has zero hazards and is clean.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.risk_level == ModSaveRiskLevel::Clean
-            && !self.quarantined
-            && self.hazards.is_empty()
+        self.risk_level == ModSaveRiskLevel::Clean && !self.quarantined && self.hazards.is_empty()
     }
 
     /// Returns the open decision for this slot under the specified policy mode, if available.
     #[must_use]
     pub fn decision_under(&self, mode: ModSavePolicyModeView) -> Option<ModSaveOpenDecisionView> {
-        self.policy_outcomes.get(&mode).map(|outcome| outcome.decision)
+        self.policy_outcomes
+            .get(&mode)
+            .map(|outcome| outcome.decision)
     }
 }
 
@@ -1291,11 +1293,7 @@ impl ModSaveQuarantinePanelSnapshot {
                 continue;
             }
             let extra_outcomes = preview_outcomes_by_slot.get(&slot_id);
-            let entry = canonicalize_slot_entry(
-                raw_slot,
-                input.active_policy_mode,
-                extra_outcomes,
-            );
+            let entry = canonicalize_slot_entry(raw_slot, input.active_policy_mode, extra_outcomes);
             slots_by_id.insert(slot_id, entry);
         }
 
@@ -2221,10 +2219,10 @@ fn build_policy_previews(
         let mut slot_decisions = BTreeMap::new();
 
         for slot in slots {
-            let decision = slot
-                .policy_outcomes
-                .get(&mode)
-                .map_or_else(|| simulate_slot_policy_outcome(slot, mode).decision, |o| o.decision);
+            let decision = slot.policy_outcomes.get(&mode).map_or_else(
+                || simulate_slot_policy_outcome(slot, mode).decision,
+                |o| o.decision,
+            );
             match decision {
                 ModSaveOpenDecisionView::AllowReadWrite => allow_read_write_count += 1,
                 ModSaveOpenDecisionView::AllowSoftDegraded => allow_soft_degraded_count += 1,
@@ -2239,10 +2237,8 @@ fn build_policy_previews(
         let openable_slot_count = total_slots.saturating_sub(blocked_count);
         let writable_slot_count = allow_read_write_count.saturating_add(allow_soft_degraded_count);
 
-        let (report_digest_hex, quarantine_manifest_digest_hex) = preview_meta
-            .get(&mode)
-            .cloned()
-            .unwrap_or_else(|| {
+        let (report_digest_hex, quarantine_manifest_digest_hex) =
+            preview_meta.get(&mode).cloned().unwrap_or_else(|| {
                 if mode == active_mode {
                     (
                         active_report_digest_hex.clone(),
@@ -2353,7 +2349,9 @@ fn normalize_string_list(values: &[String]) -> BTreeSet<String> {
 }
 
 fn normalize_opt_string(value: Option<&str>) -> Option<String> {
-    value.map(|raw| raw.trim().to_owned()).filter(|s| !s.is_empty())
+    value
+        .map(|raw| raw.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 fn serialize_pretty_lf_json_into<T: Serialize>(
@@ -2576,7 +2574,10 @@ mod tests {
     #[test]
     fn empty_and_all_clean_slots_report_zero_quarantine_alerts() {
         let empty = ModSaveQuarantinePanelSnapshot::empty();
-        assert_eq!(empty.schema_version, MOD_SAVE_QUARANTINE_PANEL_SCHEMA_VERSION);
+        assert_eq!(
+            empty.schema_version,
+            MOD_SAVE_QUARANTINE_PANEL_SCHEMA_VERSION
+        );
         assert_eq!(empty.summary.health_status, "clean");
         assert_eq!(empty.summary.total_slot_count, 0);
         assert_eq!(empty.summary.quarantined_slot_count, 0);
