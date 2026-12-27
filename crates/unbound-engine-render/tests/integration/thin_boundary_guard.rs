@@ -565,8 +565,8 @@ fn render_crate_reuses_exact_upstream_unbound_3d_r8_types() {
         TypeId::of::<unbound_3d_render::StagingRingAllocator>()
     );
     assert_eq!(
-        TypeId::of::<unbound_engine_render::DeferredResourceRetireQueue>(),
-        TypeId::of::<unbound_3d_render::DeferredResourceRetireQueue>()
+        TypeId::of::<unbound_engine_render::DeferredResourceRetireQueue<u64>>(),
+        TypeId::of::<unbound_3d_render::DeferredResourceRetireQueue<u64>>()
     );
     assert_eq!(
         TypeId::of::<unbound_engine_render::QueueDomain>(),
