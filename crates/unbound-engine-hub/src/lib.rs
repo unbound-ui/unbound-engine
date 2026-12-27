@@ -20,6 +20,7 @@ mod mod_migration_cli;
 mod mod_overlay_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
+mod mod_sandbox_attestation_cli;
 mod mod_sandbox_audit_cli;
 mod narrative_checkpoint_cli;
 mod narrative_media_audit_cli;
@@ -240,6 +241,24 @@ pub use crate::mod_quarantine_cli::{
 pub use crate::mod_resolve_cli::{
     MAX_MOD_RESOLVE_INPUTS, MOD_RESOLVE_CLI_JSON_SCHEMA_VERSION, ModResolveCliOptions,
     ModResolveCliReport, ModResolveOutputFormat, mod_resolve_usage_text, resolve_mod_paths_cli,
+};
+pub use crate::mod_sandbox_attestation_cli::{
+    MAX_MOD_SANDBOX_ATTESTATION_BATCH_INPUTS, MAX_MOD_SANDBOX_ATTESTATION_CLI_FILE_BYTES,
+    MOD_SANDBOX_ATTESTATION_CLI_JSON_SCHEMA_VERSION,
+    MOD_SANDBOX_ATTESTATION_DIFF_CLI_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_INSPECT_CLI_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_REVOCATION_CLI_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_VERIFY_CLI_DIGEST_DOMAIN, ModSandboxAttestationDiffCliOptions,
+    ModSandboxAttestationDiffCliReport, ModSandboxAttestationDiffSubjectKind,
+    ModSandboxAttestationInspectCliOptions, ModSandboxAttestationInspectCliReport,
+    ModSandboxAttestationOutputFormat, ModSandboxAttestationUtilizationDelta,
+    ModSandboxAttestationVerifyCliOptions, ModSandboxAttestationVerifyCliReport,
+    ModSandboxRevocationCategory, ModSandboxRevocationCheckCliOptions,
+    ModSandboxRevocationCheckCliReport, ModSandboxRevocationCheckEntry,
+    check_mod_sandbox_revocation_cli, diff_mod_sandbox_attestation_cli,
+    inspect_mod_sandbox_attestation_cli, mod_sandbox_attestation_usage_text,
+    parse_mod_sandbox_attestation_bundle_str, parse_mod_sandbox_revocation_list_str,
+    parse_mod_sandbox_verification_report_str, verify_mod_sandbox_attestation_cli,
 };
 pub use crate::mod_sandbox_audit_cli::{
     MAX_MOD_SANDBOX_AUDIT_FILE_BYTES, MOD_SANDBOX_AUDIT_CLI_DIGEST_DOMAIN,
@@ -472,6 +491,9 @@ pub const EXIT_NARRATIVE_CHECKPOINT_FAILED: u8 = 83;
 pub const EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED: u8 = 84;
 pub const EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND: u8 = 85;
 pub const EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED: u8 = 86;
+pub const EXIT_MOD_SANDBOX_ATTESTATION_DENIED: u8 = 87;
+pub const EXIT_MOD_SANDBOX_ATTESTATION_NOT_FOUND: u8 = 88;
+pub const EXIT_MOD_SANDBOX_ATTESTATION_FAILED: u8 = 89;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -840,6 +862,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModSandboxAttestationDenied {
+        code: &'static str,
+        report: String,
+    },
+    ModSandboxAttestationNotFound {
+        code: &'static str,
+        report: String,
+    },
+    ModSandboxAttestationFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -951,6 +985,9 @@ impl HubError {
             Self::NarrativeMediaBundleCorrupted { .. } => EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED,
             Self::NarrativeMediaBundleNotFound { .. } => EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND,
             Self::NarrativeMediaBundleFailed { .. } => EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED,
+            Self::ModSandboxAttestationDenied { .. } => EXIT_MOD_SANDBOX_ATTESTATION_DENIED,
+            Self::ModSandboxAttestationNotFound { .. } => EXIT_MOD_SANDBOX_ATTESTATION_NOT_FOUND,
+            Self::ModSandboxAttestationFailed { .. } => EXIT_MOD_SANDBOX_ATTESTATION_FAILED,
         }
     }
 }
@@ -1042,7 +1079,10 @@ impl fmt::Display for HubError {
             | Self::NarrativeCheckpointFailed { report, .. }
             | Self::NarrativeMediaBundleCorrupted { report, .. }
             | Self::NarrativeMediaBundleNotFound { report, .. }
-            | Self::NarrativeMediaBundleFailed { report, .. } => {
+            | Self::NarrativeMediaBundleFailed { report, .. }
+            | Self::ModSandboxAttestationDenied { report, .. }
+            | Self::ModSandboxAttestationNotFound { report, .. }
+            | Self::ModSandboxAttestationFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1132,6 +1172,9 @@ where
         "mod-overlay-diff" => crate::mod_overlay_cli::run_mod_overlay_diff(rest),
         "mod-quarantine" => crate::mod_quarantine_cli::run_mod_quarantine_subcommand(rest),
         "mod-resolve" => crate::mod_resolve_cli::run_mod_resolve(rest),
+        "mod-sandbox-attestation" => {
+            crate::mod_sandbox_attestation_cli::run_mod_sandbox_attestation_subcommand(rest)
+        }
         "mod-sandbox-audit" => crate::mod_sandbox_audit_cli::run_mod_sandbox_audit_subcommand(rest),
         "mod-pack" => crate::mod_bundle_cli::run_mod_pack(rest),
         "mod-bundle-verify" => crate::mod_bundle_cli::run_mod_bundle_verify(rest),
@@ -1202,6 +1245,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-lockfile <verify|diff> [OPTIONS]",
         "  unbound-engine-hub mod-delta-bundle <plan|verify|apply> [OPTIONS]",
         "  unbound-engine-hub mod-resolve [--mod <mod_dir_or_manifest>]... [--manifest <mod.ron>]... [--mods-dir <dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--max-active-mods <usize>] [--priority <mod_id>=<i32>]... [--hard-before <mod_id>:<target_id>]... [--hard-after <mod_id>:<target_id>]... [--soft-before <mod_id>:<target_id>]... [--soft-after <mod_id>:<target_id>]... [--format json|text] [--json] [--out <path>] [--fail-on-error] [--fail-on-warning]",
+        "  unbound-engine-hub mod-sandbox-attestation <verify|inspect|diff|check-revocation> [OPTIONS]",
         "  unbound-engine-hub mod-sandbox-audit [audit|show-policy|presets] [--manifest <manifest.ron|json>] [--preset strict|standard|permissive] [--policy <policy.ron|json>] [--fail-on-warn] [--format text|json|ron] [--out <path>]",
         "  unbound-engine-hub mod-i18n-audit --base <catalog_json_or_dir> [--mod <overlay_json_or_mod_dir>]... [--default-locale <tag>] [--require-key <key>]... [--priority <mod_id>=<i32>]... [--allow-placeholder-mismatch] [--allow-malformed-placeholders] [--allow-empty-translations] [--format json|text] [--json] [--out <path>] [--fail-on-conflict] [--fail-on-placeholder-mismatch] [--fail-on-missing] [--fail-on-error]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
