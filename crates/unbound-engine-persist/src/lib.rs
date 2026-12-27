@@ -21,6 +21,7 @@ pub mod mod_quarantine_store;
 pub mod mod_sandbox_audit_store;
 pub mod mod_save_policy;
 pub mod narrative_checkpoint_store;
+pub mod narrative_dialogue_state_store;
 pub mod narrative_media_bundle_store;
 pub mod prefab_guard;
 pub mod prefab_override;
@@ -280,6 +281,35 @@ pub use narrative_checkpoint_store::{
     to_canonical_narrative_checkpoint_json, to_canonical_narrative_checkpoint_json_into,
     to_canonical_narrative_checkpoint_ron, to_canonical_narrative_checkpoint_ron_into,
     validate_narrative_id,
+};
+pub use narrative_dialogue_state_store::{
+    NARRATIVE_DIALOGUE_STATE_ACTIVE_FILE_NAME, NARRATIVE_DIALOGUE_STATE_BACKUP_SUFFIX,
+    NARRATIVE_DIALOGUE_STATE_DEFAULT_MAX_HISTORY, NARRATIVE_DIALOGUE_STATE_DEFAULT_MAX_QUARANTINE,
+    NARRATIVE_DIALOGUE_STATE_DIFF_DIGEST_DOMAIN, NARRATIVE_DIALOGUE_STATE_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_STATE_FILE_EXTENSION, NARRATIVE_DIALOGUE_STATE_HISTORY_DIR_NAME,
+    NARRATIVE_DIALOGUE_STATE_MAX_FALLBACK_LOCALES, NARRATIVE_DIALOGUE_STATE_MAX_HISTORY_LIMIT,
+    NARRATIVE_DIALOGUE_STATE_MAX_ID_LEN, NARRATIVE_DIALOGUE_STATE_MAX_PAYLOAD_BYTES,
+    NARRATIVE_DIALOGUE_STATE_MAX_QUARANTINE_LIMIT, NARRATIVE_DIALOGUE_STATE_MAX_STRING_VALUE_LEN,
+    NARRATIVE_DIALOGUE_STATE_MAX_VARIABLES, NARRATIVE_DIALOGUE_STATE_MAX_VISITED_NODES,
+    NARRATIVE_DIALOGUE_STATE_PERMILLE_SCALE, NARRATIVE_DIALOGUE_STATE_QUARANTINE_DIR_NAME,
+    NARRATIVE_DIALOGUE_STATE_QUARANTINE_SUFFIX, NARRATIVE_DIALOGUE_STATE_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_DIALOGUE_STATE_SNAPSHOT_SCHEMA_VERSION, NARRATIVE_DIALOGUE_STATE_STORE_DIR_NAME,
+    NARRATIVE_DIALOGUE_STATE_TEMP_SUFFIX, NarrativeDialogueDiffKind, NarrativeDialogueStateDiff,
+    NarrativeDialogueStateFaultInjection, NarrativeDialogueStateQuarantineRecord,
+    NarrativeDialogueStateRecoveryReport, NarrativeDialogueStateRecoverySource,
+    NarrativeDialogueStateRollbackReport, NarrativeDialogueStateSafeLoadOutcome,
+    NarrativeDialogueStateSaveReport, NarrativeDialogueStateSnapshot,
+    NarrativeDialogueStateSnapshotSummary, NarrativeDialogueStateStore,
+    NarrativeDialogueStateStoreConfig, NarrativeDialogueStateStoreError, NarrativeDialogueVarValue,
+    NarrativeDialogueVariableDiff, diff_narrative_dialogue_state_snapshots,
+    parse_narrative_dialogue_state_snapshot_json_bytes,
+    parse_narrative_dialogue_state_snapshot_json_str,
+    parse_narrative_dialogue_state_snapshot_ron_bytes,
+    parse_narrative_dialogue_state_snapshot_ron_str,
+    to_canonical_narrative_dialogue_state_snapshot_json,
+    to_canonical_narrative_dialogue_state_snapshot_json_into,
+    to_canonical_narrative_dialogue_state_snapshot_ron,
+    to_canonical_narrative_dialogue_state_snapshot_ron_into, validate_dialogue_identifier,
 };
 pub use narrative_media_bundle_store::{
     NARRATIVE_MEDIA_BUNDLE_ACTIVE_FILE_NAME, NARRATIVE_MEDIA_BUNDLE_BACKUP_SUFFIX,
