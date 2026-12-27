@@ -16,6 +16,7 @@ mod i18n_variant_store_cli;
 mod invariants_replay_diff;
 mod mod_audit_cli;
 mod mod_bundle_cli;
+mod mod_capability_policy_store_cli;
 mod mod_cli;
 mod mod_delta_bundle_cli;
 mod mod_dependency_lock_patch_store_cli;

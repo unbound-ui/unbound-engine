@@ -14,6 +14,7 @@ mod i18n_variant_store_cli;
 pub mod json;
 mod mod_audit;
 mod mod_bundle_cli;
+pub mod mod_capability_policy_store_cli;
 mod mod_cli;
 mod mod_delta_bundle_cli;
 mod mod_dependency_lock_patch_store_cli;
@@ -235,6 +236,46 @@ pub use crate::mod_bundle_cli::{
     MOD_BUNDLE_VERIFY_JSON_SCHEMA_VERSION, MOD_PACK_JSON_SCHEMA_VERSION,
     MOD_UNPACK_JSON_SCHEMA_VERSION, ModBundleVerifyCliReport, ModPackCliReport, ModUnpackCliReport,
     pack_mod_bundle_cli, unpack_mod_bundle_cli, verify_mod_bundle_cli,
+};
+pub use crate::mod_capability_policy_store_cli::{
+    MAX_MOD_CAPABILITY_POLICY_PATCH_RON_DEPTH, MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_CALL_DEPTH,
+    MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_FRAME_BUDGET_US,
+    MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_HEAP_BYTES, MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_OPS_PER_TICK,
+    MOD_CAPABILITY_POLICY_PATCH_ACTIVE_FILE_NAME, MOD_CAPABILITY_POLICY_PATCH_BACKUP_SUFFIX,
+    MOD_CAPABILITY_POLICY_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_CAPABILITY_POLICY_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_CAPABILITY_POLICY_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_CAPABILITY_POLICY_PATCH_ENVELOPE_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_PATCH_FILE_EXTENSION,
+    MOD_CAPABILITY_POLICY_PATCH_HISTORY_DIR_NAME, MOD_CAPABILITY_POLICY_PATCH_MAX_BASELINE_ENTRIES,
+    MOD_CAPABILITY_POLICY_PATCH_MAX_HISTORY_LIMIT, MOD_CAPABILITY_POLICY_PATCH_MAX_OPERATIONS,
+    MOD_CAPABILITY_POLICY_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_CAPABILITY_POLICY_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_CAPABILITY_POLICY_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_CAPABILITY_POLICY_PATCH_QUARANTINE_DIR_NAME, MOD_CAPABILITY_POLICY_PATCH_QUARANTINE_SUFFIX,
+    MOD_CAPABILITY_POLICY_PATCH_SCHEMA_VERSION, MOD_CAPABILITY_POLICY_PATCH_STORE_DIR_NAME,
+    MOD_CAPABILITY_POLICY_PATCH_TEMP_SUFFIX, MOD_CAPABILITY_POLICY_STORE_CLI_JSON_SCHEMA_VERSION,
+    MOD_CAPABILITY_POLICY_STORE_CLI_REPORT_DIGEST_DOMAIN, ModCapabilityApprovalStatus,
+    ModCapabilityBlockingFinding, ModCapabilityBudgetDelta, ModCapabilityDomainDelta,
+    ModCapabilityHostApi, ModCapabilityHostApiDelta, ModCapabilityPatchOpKind,
+    ModCapabilityPolicyBaselineEntry, ModCapabilityPolicyOpDiff, ModCapabilityPolicyPatchDiff,
+    ModCapabilityPolicyPatchDiffKind, ModCapabilityPolicyPatchOp, ModCapabilityPolicyPatchSnapshot,
+    ModCapabilityPolicyPatchSummary, ModCapabilityPolicyStoreAuditOptions,
+    ModCapabilityPolicyStoreAuditReport, ModCapabilityPolicyStoreAuditTransition,
+    ModCapabilityPolicyStoreDiffOptions, ModCapabilityPolicyStoreDiffReport,
+    ModCapabilityPolicyStoreHistoryItem, ModCapabilityPolicyStoreInspectOptions,
+    ModCapabilityPolicyStoreInspectReport, ModCapabilityPolicyStoreIntegrityStatus,
+    ModCapabilityPolicyStoreOutputFormat, ModCapabilityPolicyStorePruneOptions,
+    ModCapabilityPolicyStorePruneReport, ModCapabilityPolicyStoreVerifyOptions,
+    ModCapabilityPolicyStoreVerifyReport, ModCapabilityPreflightAudit, ModCapabilityRiskLevel,
+    ModCapabilityScopeDelta, ModCapabilityScriptBudget, ModCapabilitySetOpKind,
+    audit_mod_capability_policy_store_cli, compute_mod_capability_policy_patch_diff,
+    diff_mod_capability_policy_store_cli, inspect_mod_capability_policy_store_cli,
+    mod_capability_policy_history_file_name, mod_capability_policy_store_usage_text,
+    parse_mod_capability_policy_history_sequence, parse_mod_capability_policy_patch_snapshot_str,
+    prune_mod_capability_policy_store_cli, run_mod_capability_policy_store_subcommand,
+    save_mod_capability_policy_patch_snapshot, validate_capability_fs_scope,
+    validate_capability_network_domain, validate_capability_policy_patch_id,
+    verify_mod_capability_policy_store_cli,
 };
 pub use crate::mod_cli::{
     MOD_VALIDATE_JSON_SCHEMA_VERSION, MOD_VERIFY_JSON_SCHEMA_VERSION, ModValidateCliReport,
@@ -636,6 +677,9 @@ pub const EXIT_MOD_DEPENDENCY_LOCK_PATCH_STORE_FAILED: u8 = 98;
 pub const EXIT_I18N_GLOSSARY_TERM_STORE_CORRUPTED: u8 = 99;
 pub const EXIT_I18N_GLOSSARY_TERM_STORE_NOT_FOUND: u8 = 100;
 pub const EXIT_I18N_GLOSSARY_TERM_STORE_FAILED: u8 = 101;
+pub const EXIT_MOD_CAPABILITY_POLICY_STORE_CORRUPTED: u8 = 102;
+pub const EXIT_MOD_CAPABILITY_POLICY_STORE_NOT_FOUND: u8 = 103;
+pub const EXIT_MOD_CAPABILITY_POLICY_STORE_FAILED: u8 = 104;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1064,6 +1108,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModCapabilityPolicyStoreCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    ModCapabilityPolicyStoreNotFound {
+        code: &'static str,
+        report: String,
+    },
+    ModCapabilityPolicyStoreFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1196,6 +1252,13 @@ impl HubError {
             Self::I18nGlossaryTermStoreCorrupted { .. } => EXIT_I18N_GLOSSARY_TERM_STORE_CORRUPTED,
             Self::I18nGlossaryTermStoreNotFound { .. } => EXIT_I18N_GLOSSARY_TERM_STORE_NOT_FOUND,
             Self::I18nGlossaryTermStoreFailed { .. } => EXIT_I18N_GLOSSARY_TERM_STORE_FAILED,
+            Self::ModCapabilityPolicyStoreCorrupted { .. } => {
+                EXIT_MOD_CAPABILITY_POLICY_STORE_CORRUPTED
+            }
+            Self::ModCapabilityPolicyStoreNotFound { .. } => {
+                EXIT_MOD_CAPABILITY_POLICY_STORE_NOT_FOUND
+            }
+            Self::ModCapabilityPolicyStoreFailed { .. } => EXIT_MOD_CAPABILITY_POLICY_STORE_FAILED,
         }
     }
 }
@@ -1302,7 +1365,10 @@ impl fmt::Display for HubError {
             | Self::ModDependencyLockPatchStoreFailed { report, .. }
             | Self::I18nGlossaryTermStoreCorrupted { report, .. }
             | Self::I18nGlossaryTermStoreNotFound { report, .. }
-            | Self::I18nGlossaryTermStoreFailed { report, .. } => {
+            | Self::I18nGlossaryTermStoreFailed { report, .. }
+            | Self::ModCapabilityPolicyStoreCorrupted { report, .. }
+            | Self::ModCapabilityPolicyStoreNotFound { report, .. }
+            | Self::ModCapabilityPolicyStoreFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1418,6 +1484,9 @@ where
         "mod-dependency-lock-patch-store" => {
             crate::mod_dependency_lock_patch_store_cli::run_mod_dependency_lock_patch_store_subcommand(rest)
         }
+        "mod-capability-policy-store" => {
+            crate::mod_capability_policy_store_cli::run_mod_capability_policy_store_subcommand(rest)
+        }
         "i18n-variant-audit" => {
             crate::i18n_variant_audit_cli::run_i18n_variant_audit_subcommand(rest)
         }
@@ -1496,6 +1565,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-font-audit [audit|resolve] --registry <config.ron|json> [--input <loc_file_or_dir>]... [--locale <tag>]... [--format text|json|ron] [--out <path>] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-font-fallback-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-coverage-regression] [--min-coverage-bps <u32>] [--fail-on-missing-required] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-glossary-term-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-verdict-regression] [--require-publishable] [--fail-on-rejected] [--fail-on-warnings] [--max-findings <usize>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub mod-capability-policy-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-risk-escalation] [--fail-on-dangerous-grant] [--max-risk low|elevated|high|blocked] [--require-approved] [--fail-on-blocked] [--fail-on-warnings] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-variant-audit [audit|resolve] --catalog <catalog.ron|json>... [--config <config.ron|json>] [--locale <tag>]... [--fallback-chain <l1,l2,...>]... [--policy allow-fallback|require-exact|require-language] [--format text|json|ron] [--out <path>] [--fail-on-default-fallback] [--fail-on-warning] [--strict]",
         "  unbound-engine-hub i18n-variant-store <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
