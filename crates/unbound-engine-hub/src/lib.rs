@@ -19,6 +19,7 @@ mod mod_migration_cli;
 mod mod_overlay_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
+mod mod_sandbox_audit_cli;
 mod narrative_media_audit_cli;
 mod nav_bake;
 mod package;
@@ -212,6 +213,13 @@ pub use crate::mod_resolve_cli::{
     MAX_MOD_RESOLVE_INPUTS, MOD_RESOLVE_CLI_JSON_SCHEMA_VERSION, ModResolveCliOptions,
     ModResolveCliReport, ModResolveOutputFormat, mod_resolve_usage_text, resolve_mod_paths_cli,
 };
+pub use crate::mod_sandbox_audit_cli::{
+    MAX_MOD_SANDBOX_AUDIT_FILE_BYTES, MOD_SANDBOX_AUDIT_CLI_DIGEST_DOMAIN,
+    MOD_SANDBOX_AUDIT_CLI_JSON_SCHEMA_VERSION, ModSandboxAuditCliOptions, ModSandboxAuditCliReport,
+    ModSandboxAuditOutputFormat, ModSandboxPolicyCliOptions, ModSandboxPolicyCliReport,
+    audit_mod_sandbox_cli, mod_sandbox_audit_usage_text, parse_mod_sandbox_package_input_str,
+    parse_mod_sandbox_policy_str, show_mod_sandbox_policy_cli,
+};
 pub use crate::narrative_media_audit_cli::{
     MAX_NARRATIVE_MEDIA_AUDIT_FILE_BYTES, MAX_NARRATIVE_MEDIA_AUDIT_MANIFEST_FILES,
     NARRATIVE_MEDIA_AUDIT_CLI_DIGEST_DOMAIN, NARRATIVE_MEDIA_AUDIT_CLI_JSON_SCHEMA_VERSION,
@@ -368,6 +376,9 @@ pub const EXIT_MOD_DELTA_BUNDLE_FAILED: u8 = 71;
 pub const EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED: u8 = 72;
 pub const EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING: u8 = 73;
 pub const EXIT_NARRATIVE_MEDIA_AUDIT_FAILED: u8 = 74;
+pub const EXIT_MOD_SANDBOX_AUDIT_BLOCKED: u8 = 75;
+pub const EXIT_MOD_SANDBOX_AUDIT_WARN: u8 = 76;
+pub const EXIT_MOD_SANDBOX_AUDIT_FAILED: u8 = 77;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -688,6 +699,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModSandboxAuditBlocked {
+        code: &'static str,
+        report: String,
+    },
+    ModSandboxAuditWarn {
+        code: &'static str,
+        report: String,
+    },
+    ModSandboxAuditFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -787,6 +810,9 @@ impl HubError {
             Self::NarrativeMediaAuditRejected { .. } => EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED,
             Self::NarrativeMediaResolveMissing { .. } => EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
             Self::NarrativeMediaAuditFailed { .. } => EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
+            Self::ModSandboxAuditBlocked { .. } => EXIT_MOD_SANDBOX_AUDIT_BLOCKED,
+            Self::ModSandboxAuditWarn { .. } => EXIT_MOD_SANDBOX_AUDIT_WARN,
+            Self::ModSandboxAuditFailed { .. } => EXIT_MOD_SANDBOX_AUDIT_FAILED,
         }
     }
 }
@@ -866,7 +892,10 @@ impl fmt::Display for HubError {
             | Self::ModDeltaBundleFailed { report, .. }
             | Self::NarrativeMediaAuditRejected { report, .. }
             | Self::NarrativeMediaResolveMissing { report, .. }
-            | Self::NarrativeMediaAuditFailed { report, .. } => {
+            | Self::NarrativeMediaAuditFailed { report, .. }
+            | Self::ModSandboxAuditBlocked { report, .. }
+            | Self::ModSandboxAuditWarn { report, .. }
+            | Self::ModSandboxAuditFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -956,6 +985,7 @@ where
         "mod-overlay-diff" => crate::mod_overlay_cli::run_mod_overlay_diff(rest),
         "mod-quarantine" => crate::mod_quarantine_cli::run_mod_quarantine_subcommand(rest),
         "mod-resolve" => crate::mod_resolve_cli::run_mod_resolve(rest),
+        "mod-sandbox-audit" => crate::mod_sandbox_audit_cli::run_mod_sandbox_audit_subcommand(rest),
         "mod-pack" => crate::mod_bundle_cli::run_mod_pack(rest),
         "mod-bundle-verify" => crate::mod_bundle_cli::run_mod_bundle_verify(rest),
         "mod-unpack" => crate::mod_bundle_cli::run_mod_unpack(rest),
@@ -1016,6 +1046,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-lockfile <verify|diff> [OPTIONS]",
         "  unbound-engine-hub mod-delta-bundle <plan|verify|apply> [OPTIONS]",
         "  unbound-engine-hub mod-resolve [--mod <mod_dir_or_manifest>]... [--manifest <mod.ron>]... [--mods-dir <dir>]... [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--max-active-mods <usize>] [--priority <mod_id>=<i32>]... [--hard-before <mod_id>:<target_id>]... [--hard-after <mod_id>:<target_id>]... [--soft-before <mod_id>:<target_id>]... [--soft-after <mod_id>:<target_id>]... [--format json|text] [--json] [--out <path>] [--fail-on-error] [--fail-on-warning]",
+        "  unbound-engine-hub mod-sandbox-audit [audit|show-policy|presets] [--manifest <manifest.ron|json>] [--preset strict|standard|permissive] [--policy <policy.ron|json>] [--fail-on-warn] [--format text|json|ron] [--out <path>]",
         "  unbound-engine-hub mod-i18n-audit --base <catalog_json_or_dir> [--mod <overlay_json_or_mod_dir>]... [--default-locale <tag>] [--require-key <key>]... [--priority <mod_id>=<i32>]... [--allow-placeholder-mismatch] [--allow-malformed-placeholders] [--allow-empty-translations] [--format json|text] [--json] [--out <path>] [--fail-on-conflict] [--fail-on-placeholder-mismatch] [--fail-on-missing] [--fail-on-error]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
         "  unbound-engine-hub mod-bundle-verify <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
@@ -2857,7 +2888,8 @@ mod tests {
         EXIT_MOD_QUARANTINE_CRASH_SIMULATED, EXIT_MOD_QUARANTINE_FAILED,
         EXIT_MOD_QUARANTINE_NOT_FOUND, EXIT_MOD_QUARANTINE_RECOVERY_FAILED,
         EXIT_MOD_QUARANTINE_ROLLED_BACK, EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED,
-        EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_TAMPERED, EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
+        EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED,
+        EXIT_MOD_SANDBOX_AUDIT_WARN, EXIT_MOD_TAMPERED, EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
         EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED, EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
         EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED,
         EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID,
@@ -3159,6 +3191,9 @@ mod tests {
             EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED,
             EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
             EXIT_NARRATIVE_MEDIA_AUDIT_FAILED,
+            EXIT_MOD_SANDBOX_AUDIT_BLOCKED,
+            EXIT_MOD_SANDBOX_AUDIT_WARN,
+            EXIT_MOD_SANDBOX_AUDIT_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
