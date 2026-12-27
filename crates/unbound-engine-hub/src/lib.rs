@@ -30,6 +30,7 @@ mod mod_profile_store_cli;
 mod mod_quarantine_cli;
 mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
+mod mod_sandbox_attestation_delta_patch_store_cli;
 mod mod_sandbox_audit_cli;
 mod mod_sandbox_quota_delta_patch_store_cli;
 mod narrative_checkpoint_cli;
@@ -605,6 +606,74 @@ pub use crate::mod_sandbox_attestation_cli::{
     parse_mod_sandbox_attestation_bundle_str, parse_mod_sandbox_revocation_list_str,
     parse_mod_sandbox_verification_report_str, verify_mod_sandbox_attestation_cli,
 };
+pub use crate::mod_sandbox_attestation_delta_patch_store_cli::{
+    MAX_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_RON_DEPTH,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_ACTIVE_FILE_NAME,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_CLI_REPORT_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_FILE_EXTENSION,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_HISTORY_DIR_NAME,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MAX_CHAIN_DEPTH,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MAX_DELTAS,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MAX_PATCH_ID_LEN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MAX_TEXT_LEN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_MIN_PATCH_ID_LEN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_QUARANTINE_SUFFIX,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_SCHEMA_VERSION,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_DIR_NAME,
+    MOD_SANDBOX_ATTESTATION_DELTA_PATCH_TEMP_SUFFIX, ModSandboxAttestationDeltaAuditFinding,
+    ModSandboxAttestationDeltaAuditStatus, ModSandboxAttestationDeltaLockPolicy,
+    ModSandboxAttestationDeltaOpKind, ModSandboxAttestationDeltaPatchBuildParams,
+    ModSandboxAttestationDeltaPatchDiff, ModSandboxAttestationDeltaPatchDiffChangeKind,
+    ModSandboxAttestationDeltaPatchDiffEntry, ModSandboxAttestationDeltaPatchSnapshot,
+    ModSandboxAttestationDeltaPatchStats, ModSandboxAttestationDeltaPatchStoreAuditOptions,
+    ModSandboxAttestationDeltaPatchStoreAuditReport,
+    ModSandboxAttestationDeltaPatchStoreAuditTransition,
+    ModSandboxAttestationDeltaPatchStoreDiffOptions,
+    ModSandboxAttestationDeltaPatchStoreDiffReport, ModSandboxAttestationDeltaPatchStoreFileCheck,
+    ModSandboxAttestationDeltaPatchStoreHistoryItem,
+    ModSandboxAttestationDeltaPatchStoreInspectOptions,
+    ModSandboxAttestationDeltaPatchStoreInspectReport,
+    ModSandboxAttestationDeltaPatchStoreIntegrityStatus,
+    ModSandboxAttestationDeltaPatchStoreOutputFormat,
+    ModSandboxAttestationDeltaPatchStorePruneOptions,
+    ModSandboxAttestationDeltaPatchStorePruneReport,
+    ModSandboxAttestationDeltaPatchStoreVerifyOptions,
+    ModSandboxAttestationDeltaPatchStoreVerifyReport, ModSandboxAttestationDeltaPatchSummary,
+    ModSandboxAttestationDeltaPreflightAudit, ModSandboxAttestationDeltaRecord,
+    ModSandboxAttestationDeltaRecordDelta, ModSandboxAttestationDeltaRevocationDelta,
+    ModSandboxAttestationDeltaRevocationEntry, ModSandboxAttestationDeltaRevocationKey,
+    ModSandboxAttestationDeltaRevocationSeverity, ModSandboxAttestationDeltaRevocationTargetKind,
+    ModSandboxAttestationDeltaSignaturePolicy, ModSandboxAttestationDeltaTrustAnchor,
+    ModSandboxAttestationDeltaTrustAnchorDelta, ModSandboxAttestationDeltaTrustTier,
+    audit_mod_sandbox_attestation_delta_patch_store_cli,
+    compute_mod_sandbox_attestation_delta_patch_diff,
+    diff_mod_sandbox_attestation_delta_patch_store_cli,
+    inspect_mod_sandbox_attestation_delta_patch_store_cli,
+    mod_sandbox_attestation_delta_patch_history_file_name,
+    mod_sandbox_attestation_delta_patch_store_usage_text,
+    parse_mod_sandbox_attestation_delta_patch_history_sequence,
+    parse_mod_sandbox_attestation_delta_patch_snapshot_str,
+    prune_mod_sandbox_attestation_delta_patch_store_cli,
+    run_mod_sandbox_attestation_delta_patch_store_subcommand,
+    save_mod_sandbox_attestation_delta_patch_snapshot,
+    to_canonical_mod_sandbox_attestation_delta_patch_json,
+    to_canonical_mod_sandbox_attestation_delta_patch_ron,
+    validate_mod_sandbox_attestation_baseline_id, validate_mod_sandbox_attestation_delta_patch_id,
+    validate_mod_sandbox_attestation_mod_id, verify_mod_sandbox_attestation_delta_patch_store_cli,
+};
 pub use crate::mod_sandbox_audit_cli::{
     MAX_MOD_SANDBOX_AUDIT_FILE_BYTES, MOD_SANDBOX_AUDIT_CLI_DIGEST_DOMAIN,
     MOD_SANDBOX_AUDIT_CLI_JSON_SCHEMA_VERSION, ModSandboxAuditCliOptions, ModSandboxAuditCliReport,
@@ -1014,6 +1083,12 @@ pub const EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 123;
 pub const EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 124;
 /// Mod 本地化覆写层增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
 pub const EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 125;
+/// Mod 沙箱安全证明增量补丁存储离线校验失败退出码（文件损坏、未知字段、双层 BLAKE3 摘要篡改、序号不一致或严格模式残留）。
+pub const EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 126;
+/// Mod 沙箱安全证明增量补丁存储合规审计或差异门禁违规退出码。
+pub const EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 127;
+/// Mod 沙箱安全证明增量补丁存储读写、缺失目录/序号或参数/格式错误退出码。
+pub const EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 128;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1538,6 +1613,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModSandboxAttestationDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    ModSandboxAttestationDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    ModSandboxAttestationDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1736,6 +1823,15 @@ impl HubError {
             Self::ModI18nOverlayDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ModSandboxAttestationDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::ModSandboxAttestationDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::ModSandboxAttestationDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -1866,7 +1962,10 @@ impl fmt::Display for HubError {
             | Self::ModSandboxQuotaDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::ModI18nOverlayDeltaPatchStoreVerifyFailed { report, .. }
             | Self::ModI18nOverlayDeltaPatchStoreAuditViolation { report, .. }
-            | Self::ModI18nOverlayDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::ModI18nOverlayDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::ModSandboxAttestationDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::ModSandboxAttestationDeltaPatchStoreAuditViolation { report, .. }
+            | Self::ModSandboxAttestationDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1958,6 +2057,11 @@ where
         "mod-resolve" => crate::mod_resolve_cli::run_mod_resolve(rest),
         "mod-sandbox-attestation" => {
             crate::mod_sandbox_attestation_cli::run_mod_sandbox_attestation_subcommand(rest)
+        }
+        "mod-sandbox-attestation-delta-patch-store" => {
+            crate::mod_sandbox_attestation_delta_patch_store_cli::run_mod_sandbox_attestation_delta_patch_store_subcommand(
+                rest,
+            )
         }
         "mod-sandbox-audit" => crate::mod_sandbox_audit_cli::run_mod_sandbox_audit_subcommand(rest),
         "mod-sandbox-quota-delta-patch-store" => {
@@ -2079,6 +2183,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-sandbox-quota-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-privilege-escalation] [--fail-on-locked-mutation] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-privilege-escalation] [--disallow-locked-mutation] [--disallow-profile-id-change] [--max-findings <usize>] [--max-memory-bytes <u64>] [--max-cpu-budget-us <u64>] [--max-frame-slice-us <u64>] [--max-file-handles <u32>] [--max-asset-cache-bytes <u64>] [--max-rate-ops-per-sec <u64>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-i18n-audit --base <catalog_json_or_dir> [--mod <overlay_json_or_mod_dir>]... [--default-locale <tag>] [--require-key <key>]... [--priority <mod_id>=<i32>]... [--allow-placeholder-mismatch] [--allow-malformed-placeholders] [--allow-empty-translations] [--format json|text] [--json] [--out <path>] [--fail-on-conflict] [--fail-on-placeholder-mismatch] [--fail-on-missing] [--fail-on-error]",
         "  unbound-engine-hub mod-i18n-overlay-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-policy-downgrade] [--fail-on-contract-change] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-policy-downgrade] [--disallow-contract-change] [--disallow-manifest-id-change] [--disallow-default-locale-change] [--max-findings <usize>] [--max-total-deltas <u64>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub mod-sandbox-attestation-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-trust-tier-downgrade] [--fail-on-signature-policy-downgrade] [--fail-on-locked-change] [--fail-on-high-risk-revocation-removal] [--fail-on-audit-regression] [--fail-on-blocked] [--require-approved] [--fail-on-warnings] [--disallow-trust-tier-downgrade] [--disallow-signature-policy-downgrade] [--disallow-protected-mutation] [--disallow-immutable-mutation] [--disallow-revocation-rollback] [--disallow-high-risk-revocation-removal] [--min-trust-tier <tier>] [--min-signature-policy <policy>] [--max-chain-depth <u8>] [--max-findings <usize>] [--max-total-deltas <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",
         "  unbound-engine-hub mod-bundle-verify <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
         "  unbound-engine-hub mod-unpack <bundle_file> --out <target_dir> [--overwrite] [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--json]",
@@ -3945,6 +4050,9 @@ mod tests {
         EXIT_MOD_QUARANTINE_FAILED, EXIT_MOD_QUARANTINE_NOT_FOUND,
         EXIT_MOD_QUARANTINE_RECOVERY_FAILED, EXIT_MOD_QUARANTINE_ROLLED_BACK,
         EXIT_MOD_RESOLVE_ERROR, EXIT_MOD_RESOLVE_FAILED, EXIT_MOD_RESOLVE_WARNING,
+        EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_VERIFY_FAILED,
         EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED, EXIT_MOD_SANDBOX_AUDIT_WARN,
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
@@ -4289,6 +4397,9 @@ mod tests {
             EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
