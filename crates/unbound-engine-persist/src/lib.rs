@@ -18,6 +18,7 @@ pub mod index;
 pub mod mod_capability_policy_patch_store;
 pub mod mod_dependency_lock_patch_store;
 pub mod mod_fingerprint;
+pub mod mod_load_order_delta_patch_store;
 pub mod mod_lockfile_store;
 pub mod mod_migration_audit;
 pub mod mod_profile_store;
@@ -298,6 +299,39 @@ pub use mod_fingerprint::{
     ModMismatchPolicy, ModStackFingerprint, SLOT_MOD_FINGERPRINT_TAG,
     check_preview_mod_compatibility, compare_mod_fingerprints, format_digest_hex_32,
     parse_digest_hex_32, validate_mod_id, validate_mod_version,
+};
+pub use mod_load_order_delta_patch_store::{
+    MOD_LOAD_ORDER_DELTA_PATCH_ACTIVE_FILE_NAME, MOD_LOAD_ORDER_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_LOAD_ORDER_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_LOAD_ORDER_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_LOAD_ORDER_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_PATCH_ENVELOPE_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_PATCH_FILE_EXTENSION,
+    MOD_LOAD_ORDER_DELTA_PATCH_HISTORY_DIR_NAME, MOD_LOAD_ORDER_DELTA_PATCH_MAX_BASELINE_ENTRIES,
+    MOD_LOAD_ORDER_DELTA_PATCH_MAX_HISTORY_LIMIT, MOD_LOAD_ORDER_DELTA_PATCH_MAX_OPERATIONS,
+    MOD_LOAD_ORDER_DELTA_PATCH_MAX_PAYLOAD_BYTES, MOD_LOAD_ORDER_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_LOAD_ORDER_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_PATCH_QUARANTINE_DIR_NAME, MOD_LOAD_ORDER_DELTA_PATCH_QUARANTINE_SUFFIX,
+    MOD_LOAD_ORDER_DELTA_PATCH_SCHEMA_VERSION, MOD_LOAD_ORDER_DELTA_PATCH_STORE_DIR_NAME,
+    MOD_LOAD_ORDER_DELTA_PATCH_TEMP_SUFFIX, ModLoadOrderApprovalVerdict,
+    ModLoadOrderConflictFinding, ModLoadOrderConflictKind, ModLoadOrderDeltaOp,
+    ModLoadOrderDeltaOpKind, ModLoadOrderDeltaPatchDiff, ModLoadOrderDeltaPatchDiffKind,
+    ModLoadOrderDeltaPatchFaultInjection, ModLoadOrderDeltaPatchQuarantineRecord,
+    ModLoadOrderDeltaPatchRecoveryReport, ModLoadOrderDeltaPatchRecoverySource,
+    ModLoadOrderDeltaPatchRollbackReport, ModLoadOrderDeltaPatchSafeLoadOutcome,
+    ModLoadOrderDeltaPatchSaveReport, ModLoadOrderDeltaPatchSnapshot, ModLoadOrderDeltaPatchStore,
+    ModLoadOrderDeltaPatchStoreConfig, ModLoadOrderDeltaPatchStoreError,
+    ModLoadOrderDeltaPatchSummary, ModLoadOrderEntry, ModLoadOrderOpDiff,
+    ModLoadOrderPreflightAudit, ModLoadOrderRiskLevel, audit_load_order_conflicts,
+    diff_mod_load_order_delta_patch_snapshots,
+    parse_mod_load_order_delta_patch_snapshot_json_bytes,
+    parse_mod_load_order_delta_patch_snapshot_json_str,
+    parse_mod_load_order_delta_patch_snapshot_ron_bytes,
+    parse_mod_load_order_delta_patch_snapshot_ron_str,
+    to_canonical_mod_load_order_delta_patch_snapshot_json,
+    to_canonical_mod_load_order_delta_patch_snapshot_json_into,
+    to_canonical_mod_load_order_delta_patch_snapshot_ron,
+    to_canonical_mod_load_order_delta_patch_snapshot_ron_into, validate_load_order_override_domain,
+    validate_load_order_patch_id,
 };
 pub use mod_lockfile_store::{
     MOD_LOCKFILE_ACTIVE_DIGEST_DOMAIN, MOD_LOCKFILE_ACTIVE_FILE_NAME,
