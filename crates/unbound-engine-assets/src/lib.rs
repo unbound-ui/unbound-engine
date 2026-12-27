@@ -9,6 +9,7 @@ pub mod i18n_asset_variant;
 pub mod i18n_font_fallback;
 pub mod i18n_font_fallback_delta_patch;
 pub mod i18n_glossary_term_delta_patch;
+pub mod i18n_locale_catalog_delta_patch;
 pub mod i18n_variant_delta_patch;
 pub mod loader;
 pub mod meta;
@@ -123,6 +124,27 @@ pub use i18n_glossary_term_delta_patch::{
     diagnose_i18n_glossary_term_delta, diagnose_i18n_glossary_term_delta_with_options,
     plan_i18n_glossary_term_delta, validate_glossary_term_identifier,
     verify_i18n_glossary_term_delta, verify_i18n_glossary_term_delta_with_options,
+};
+pub use i18n_locale_catalog_delta_patch::{
+    I18N_LOCALE_CATALOG_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_PATCH_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_DELTA_ROLLBACK_DIGEST_DOMAIN, I18N_LOCALE_CATALOG_DELTA_SCHEMA_VERSION,
+    I18N_LOCALE_CATALOG_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    I18N_LOCALE_CATALOG_MANIFEST_DIGEST_DOMAIN, LocaleCatalogDeltaApplyOutcome,
+    LocaleCatalogDeltaDiagnostic, LocaleCatalogDeltaDiagnosticCode,
+    LocaleCatalogDeltaDiagnosticReport, LocaleCatalogDeltaDiagnosticSeverity,
+    LocaleCatalogDeltaDiagnosticSummary, LocaleCatalogDeltaError, LocaleCatalogDeltaOpKind,
+    LocaleCatalogDeltaPatch, LocaleCatalogDeltaPreflightOptions, LocaleCatalogDeltaRollbackPlan,
+    LocaleCatalogDeltaStats, LocaleCatalogDeltaVerificationReport, LocaleCatalogManifest,
+    LocaleCatalogManifestBuilder, LocaleMessageEntry, LocaleMessageEntryDelta,
+    LocaleMessageProtectionPolicy, LocaleMessageStatus, LocalePlaceholderType,
+    LocalePluralCategory, MAX_I18N_LOCALE_CATALOG_DELTA_BYTES, apply_i18n_locale_catalog_delta,
+    apply_i18n_locale_catalog_delta_cloned, apply_i18n_locale_catalog_delta_cloned_with_options,
+    apply_i18n_locale_catalog_delta_rollback, apply_i18n_locale_catalog_delta_rollback_cloned,
+    apply_i18n_locale_catalog_delta_with_options, diagnose_i18n_locale_catalog_delta,
+    diagnose_i18n_locale_catalog_delta_with_options, plan_i18n_locale_catalog_delta,
+    validate_locale_catalog_identifier, validate_locale_message_key,
+    verify_i18n_locale_catalog_delta, verify_i18n_locale_catalog_delta_with_options,
 };
 pub use i18n_variant_delta_patch::{
     I18N_VARIANT_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, I18N_VARIANT_DELTA_PATCH_DIGEST_DOMAIN,

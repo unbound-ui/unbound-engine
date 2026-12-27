@@ -30,6 +30,7 @@ mod narrative_checkpoint_cli;
 mod narrative_dialogue_state_cli;
 mod narrative_media_audit_cli;
 mod narrative_media_bundle_cli;
+mod narrative_media_delta_patch_store_cli;
 mod nav_bake;
 mod package;
 mod qa_farm;
@@ -503,6 +504,49 @@ pub use crate::narrative_media_bundle_cli::{
     recover_narrative_media_bundle_cli, rollback_narrative_media_bundle_cli,
     save_narrative_media_bundle_snapshot,
 };
+pub use crate::narrative_media_delta_patch_store_cli::{
+    MAX_NARRATIVE_MEDIA_DELTA_PATCH_RON_DEPTH, NARRATIVE_MEDIA_DELTA_PATCH_ACTIVE_FILE_NAME,
+    NARRATIVE_MEDIA_DELTA_PATCH_BACKUP_SUFFIX, NARRATIVE_MEDIA_DELTA_PATCH_BPS_SCALE,
+    NARRATIVE_MEDIA_DELTA_PATCH_CLI_REPORT_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    NARRATIVE_MEDIA_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    NARRATIVE_MEDIA_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_PATCH_ENVELOPE_DIGEST_DOMAIN, NARRATIVE_MEDIA_DELTA_PATCH_FILE_EXTENSION,
+    NARRATIVE_MEDIA_DELTA_PATCH_HISTORY_DIR_NAME, NARRATIVE_MEDIA_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_LOCALES, NARRATIVE_MEDIA_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_SUBTITLE_DELTAS,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_VARIANT_DELTAS,
+    NARRATIVE_MEDIA_DELTA_PATCH_MAX_VOICEOVER_DELTAS,
+    NARRATIVE_MEDIA_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    NARRATIVE_MEDIA_DELTA_PATCH_QUARANTINE_DIR_NAME, NARRATIVE_MEDIA_DELTA_PATCH_QUARANTINE_SUFFIX,
+    NARRATIVE_MEDIA_DELTA_PATCH_SCHEMA_VERSION,
+    NARRATIVE_MEDIA_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    NARRATIVE_MEDIA_DELTA_PATCH_STORE_DIR_NAME, NARRATIVE_MEDIA_DELTA_PATCH_TEMP_SUFFIX,
+    NarrativeMediaAssetVariantDelta, NarrativeMediaDeltaAssetVariantKind,
+    NarrativeMediaDeltaAuditFinding, NarrativeMediaDeltaAuditStatus, NarrativeMediaDeltaLayerTier,
+    NarrativeMediaDeltaOpKind, NarrativeMediaDeltaPatchDiff, NarrativeMediaDeltaPatchDiffKind,
+    NarrativeMediaDeltaPatchSnapshot, NarrativeMediaDeltaPatchStoreAuditOptions,
+    NarrativeMediaDeltaPatchStoreAuditReport, NarrativeMediaDeltaPatchStoreAuditTransition,
+    NarrativeMediaDeltaPatchStoreDiffOptions, NarrativeMediaDeltaPatchStoreDiffReport,
+    NarrativeMediaDeltaPatchStoreHistoryItem, NarrativeMediaDeltaPatchStoreInspectOptions,
+    NarrativeMediaDeltaPatchStoreInspectReport, NarrativeMediaDeltaPatchStoreIntegrityStatus,
+    NarrativeMediaDeltaPatchStoreOutputFormat, NarrativeMediaDeltaPatchStorePruneOptions,
+    NarrativeMediaDeltaPatchStorePruneReport, NarrativeMediaDeltaPatchStoreVerifyOptions,
+    NarrativeMediaDeltaPatchStoreVerifyReport, NarrativeMediaDeltaPatchSummary,
+    NarrativeMediaDeltaPreflightAudit, NarrativeMediaLocaleCoverageDelta,
+    NarrativeMediaLocaleCoverageDeltaDiff, NarrativeMediaSubtitleTrackDelta,
+    NarrativeMediaTrackDeltaDiff, NarrativeMediaVariantDeltaDiff,
+    NarrativeMediaVoiceoverTrackDelta, audit_narrative_media_delta_patch_store_cli,
+    compute_narrative_media_delta_coverage_bps, compute_narrative_media_delta_patch_diff,
+    diff_narrative_media_delta_patch_store_cli, inspect_narrative_media_delta_patch_store_cli,
+    narrative_media_delta_patch_history_file_name, narrative_media_delta_patch_store_usage_text,
+    parse_narrative_media_delta_patch_history_sequence,
+    parse_narrative_media_delta_patch_snapshot_str, prune_narrative_media_delta_patch_store_cli,
+    run_narrative_media_delta_patch_store_subcommand, save_narrative_media_delta_patch_snapshot,
+    validate_narrative_media_delta_patch_id, validate_narrative_media_delta_virtual_path,
+    verify_narrative_media_delta_patch_store_cli,
+};
 pub use crate::nav_bake::{
     MAX_NAV_INPUT_BYTES, MAX_NAV_MANIFEST_BYTES, NAV_BAKE_COMMAND_JSON_SCHEMA_VERSION,
     NAV_BAKE_MANIFEST_FILE, NAV_BAKE_MANIFEST_SCHEMA_VERSION, NAV_BAKE_TILES_DIR,
@@ -680,6 +724,9 @@ pub const EXIT_I18N_GLOSSARY_TERM_STORE_FAILED: u8 = 101;
 pub const EXIT_MOD_CAPABILITY_POLICY_STORE_CORRUPTED: u8 = 102;
 pub const EXIT_MOD_CAPABILITY_POLICY_STORE_NOT_FOUND: u8 = 103;
 pub const EXIT_MOD_CAPABILITY_POLICY_STORE_FAILED: u8 = 104;
+pub const EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED: u8 = 105;
+pub const EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_NOT_FOUND: u8 = 106;
+pub const EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_FAILED: u8 = 107;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -1120,6 +1167,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    NarrativeMediaDeltaPatchStoreCorrupted {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeMediaDeltaPatchStoreNotFound {
+        code: &'static str,
+        report: String,
+    },
+    NarrativeMediaDeltaPatchStoreFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -1259,6 +1318,15 @@ impl HubError {
                 EXIT_MOD_CAPABILITY_POLICY_STORE_NOT_FOUND
             }
             Self::ModCapabilityPolicyStoreFailed { .. } => EXIT_MOD_CAPABILITY_POLICY_STORE_FAILED,
+            Self::NarrativeMediaDeltaPatchStoreCorrupted { .. } => {
+                EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED
+            }
+            Self::NarrativeMediaDeltaPatchStoreNotFound { .. } => {
+                EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_NOT_FOUND
+            }
+            Self::NarrativeMediaDeltaPatchStoreFailed { .. } => {
+                EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_FAILED
+            }
         }
     }
 }
@@ -1368,7 +1436,10 @@ impl fmt::Display for HubError {
             | Self::I18nGlossaryTermStoreFailed { report, .. }
             | Self::ModCapabilityPolicyStoreCorrupted { report, .. }
             | Self::ModCapabilityPolicyStoreNotFound { report, .. }
-            | Self::ModCapabilityPolicyStoreFailed { report, .. } => {
+            | Self::ModCapabilityPolicyStoreFailed { report, .. }
+            | Self::NarrativeMediaDeltaPatchStoreCorrupted { report, .. }
+            | Self::NarrativeMediaDeltaPatchStoreNotFound { report, .. }
+            | Self::NarrativeMediaDeltaPatchStoreFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -1505,6 +1576,9 @@ where
         "narrative-media-bundle" => {
             crate::narrative_media_bundle_cli::run_narrative_media_bundle_subcommand(rest)
         }
+        "narrative-media-delta-patch-store" => {
+            crate::narrative_media_delta_patch_store_cli::run_narrative_media_delta_patch_store_subcommand(rest)
+        }
         "help" | "--help" | "-h" => Ok(usage_text()),
         other => Err(HubError::InvalidArguments(format!(
             "unknown subcommand `{other}`\n\n{}",
@@ -1572,6 +1646,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub narrative-dialogue-state <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-audit [audit|resolve] --manifest <manifest.ron|json>... [--default-locale <tag>] [--locale <tag>]... [--fallback-chain <l1,l2,...>] [--line <line_key>]... [--scene <scene_id>]... [--policy allow-fallback|require-exact|require-language] [--fail-on-default-fallback] [--fail-on-conflict] [--fail-on-warning] [--strict] [--format text|json|ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-bundle <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <seq>] [--to <seq>] [--dry-run] [--max-quarantine <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
+        "  unbound-engine-hub narrative-media-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-audit-regression] [--fail-on-coverage-regression] [--require-passed] [--fail-on-failed] [--fail-on-pending] [--fail-on-warnings] [--max-blocking <usize>] [--max-warnings <usize>] [--min-voiceover-coverage-bps <u32>] [--min-subtitle-coverage-bps <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
     ]
     .join("\n")
 }
@@ -3404,7 +3479,9 @@ mod tests {
         EXIT_NARRATIVE_CHECKPOINT_FAILED, EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
         EXIT_NARRATIVE_MEDIA_AUDIT_FAILED, EXIT_NARRATIVE_MEDIA_AUDIT_REJECTED,
         EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED, EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED,
-        EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND, EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
+        EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND, EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED,
+        EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_FAILED,
+        EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_NOT_FOUND, EXIT_NARRATIVE_MEDIA_RESOLVE_MISSING,
         EXIT_NAV_BAKE_FAILED, EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED,
         EXIT_PACKAGE_TAMPERED, EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID,
         EXIT_QA_FARM_MATRIX_FAILED, EXIT_RELOAD_PLAN_FAILED, EXIT_REPLAY_DIVERGED,
@@ -3717,6 +3794,9 @@ mod tests {
             EXIT_NARRATIVE_MEDIA_BUNDLE_CORRUPTED,
             EXIT_NARRATIVE_MEDIA_BUNDLE_NOT_FOUND,
             EXIT_NARRATIVE_MEDIA_BUNDLE_FAILED,
+            EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_CORRUPTED,
+            EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_NOT_FOUND,
+            EXIT_NARRATIVE_MEDIA_DELTA_PATCH_STORE_FAILED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
