@@ -19,6 +19,7 @@ pub mod mod_delta_bundle;
 pub mod mod_dependency_lock_patch;
 pub mod mod_hot_reload_plan;
 pub mod mod_i18n_overlay;
+pub mod mod_load_order_delta_patch;
 pub mod mod_manifest;
 pub mod mod_manifest_lockfile;
 pub mod mod_overlay_diff;
@@ -227,6 +228,25 @@ pub use mod_i18n_overlay::{
     ResolvedI18nLookup, build_locale_fallback_chain, extract_named_placeholders,
     merge_mod_i18n_overlays, merge_mod_i18n_overlays_for_active_mods, normalize_locale_tag,
     validate_i18n_key,
+};
+pub use mod_load_order_delta_patch::{
+    MAX_MOD_LOAD_ORDER_DELTA_BYTES, MOD_LOAD_ORDER_DELTA_DIAGNOSTIC_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_PATCH_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_DELTA_SCHEMA_VERSION, MOD_LOAD_ORDER_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    MOD_LOAD_ORDER_MANIFEST_DIGEST_DOMAIN, ModLoadOrderDeltaApplyOutcome,
+    ModLoadOrderDeltaDiagnostic, ModLoadOrderDeltaDiagnosticCode,
+    ModLoadOrderDeltaDiagnosticReport, ModLoadOrderDeltaDiagnosticSeverity,
+    ModLoadOrderDeltaDiagnosticSummary, ModLoadOrderDeltaError, ModLoadOrderDeltaOpKind,
+    ModLoadOrderDeltaPatch, ModLoadOrderDeltaPreflightOptions, ModLoadOrderDeltaRollbackPlan,
+    ModLoadOrderDeltaStats, ModLoadOrderDeltaVerificationReport, ModLoadOrderEntry,
+    ModLoadOrderEntryDelta, ModLoadOrderManifest, ModLoadOrderManifestBuilder,
+    ModLoadOrderPinPolicy, ModOverrideConflictPolicy, apply_mod_load_order_delta,
+    apply_mod_load_order_delta_cloned, apply_mod_load_order_delta_cloned_with_options,
+    apply_mod_load_order_delta_rollback, apply_mod_load_order_delta_rollback_cloned,
+    apply_mod_load_order_delta_with_options, diagnose_mod_load_order_delta,
+    diagnose_mod_load_order_delta_with_options, plan_mod_load_order_delta,
+    validate_load_order_profile_id, verify_mod_load_order_delta,
+    verify_mod_load_order_delta_with_options,
 };
 pub use mod_manifest::{
     MAX_ACTIVE_MODS, MAX_MOD_ID_LEN, MAX_MOD_MANIFEST_BYTES, MIN_MOD_ID_LEN,
