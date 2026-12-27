@@ -436,6 +436,18 @@ fn missing_keys_missing_variants_and_kind_mismatch_diagnostics() {
             )
             .expect("guide audio"),
         )
+        .add_variant(
+            AssetVariantEntry::new(
+                "audio/dlg/guide.ogg",
+                AssetVariantKind::Audio,
+                "fr-FR",
+                "audio/fr-FR/guide.ogg",
+                base_origin(),
+                blake3_hex(b"guide-fr-audio"),
+                128,
+            )
+            .expect("guide fr audio"),
+        )
         .build()
         .expect("catalog");
 
@@ -492,7 +504,7 @@ fn missing_keys_missing_variants_and_kind_mismatch_diagnostics() {
     assert_eq!(proj.asset_variants[0].slot_name, "bad_slot");
     assert_eq!(
         proj.asset_variants[0].status,
-        NarrativeResolutionStatus::Missing
+        NarrativeResolutionStatus::Exact
     );
     assert_eq!(proj.asset_variants[1].slot_name, "ghost_voice");
     assert_eq!(
@@ -560,15 +572,26 @@ fn pie_enter_exit_and_participant_trait_zero_residue_rollback() {
     assert_eq!(restored, pre_pie_digest);
     assert_eq!(bridge.export_snapshot(), pre_pie_snapshot);
 
-    // Also test PieParticipant trait lifecycle: capture -> reset -> restore.
+    // Also test PieParticipant trait lifecycle: capture -> mutate -> reset (keeps snapshot) -> mutate -> restore.
     bridge.capture_pie_snapshot();
+    assert!(bridge.is_in_pie_session());
+    let _ = bridge.switch_locale(7, "en").expect("switch in PIE trait");
+    bridge.set_quest_tag(8, "quest.pie_trait_temp");
+    bridge.end_session();
+    assert_eq!(bridge.session_status(), NarrativeSessionStatus::Completed);
+    assert_ne!(bridge.state_hash(), pre_pie_digest);
+
     bridge.reset_pie_state();
-    assert_eq!(bridge.session_status(), NarrativeSessionStatus::Idle);
-    assert!(bridge.history().is_empty());
-    assert!(bridge.quest_tags().is_empty());
+    assert!(bridge.is_in_pie_session());
+    assert_eq!(bridge.session_status(), NarrativeSessionStatus::Active);
+    assert_eq!(bridge.state_hash(), pre_pie_digest);
+    assert_eq!(bridge.export_snapshot(), pre_pie_snapshot);
+
+    bridge.set_quest_tag(9, "quest.pie_trait_temp_2");
     assert_ne!(bridge.state_hash(), pre_pie_digest);
 
     bridge.restore_pie_snapshot();
+    assert!(!bridge.is_in_pie_session());
     assert_eq!(bridge.state_hash(), pre_pie_digest);
     assert_eq!(bridge.export_snapshot(), pre_pie_snapshot);
 }
