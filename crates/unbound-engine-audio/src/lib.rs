@@ -4,6 +4,7 @@ pub mod bus;
 pub mod command;
 pub mod dsp;
 pub mod ducking;
+pub mod dynamic_music_director;
 pub mod mixer_snapshot;
 pub mod music;
 pub mod occlusion;
@@ -58,6 +59,15 @@ pub use dsp::{
 pub use ducking::{
     BusDuckingBusState, BusDuckingController, BusDuckingEnvelopeState, BusDuckingPreset,
     BusDuckingRule, MAX_DUCKING_TIME_SECS,
+};
+pub use dynamic_music_director::{
+    BPM_MILLI_SCALE, DEFAULT_DIRECTOR_BPM_MILLI, DEFAULT_DIRECTOR_TICK_RATE_HZ,
+    DEFAULT_STEM_FADE_TICKS, DynamicMusicDirector, INTENSITY_BPS_MAX, IntensityState,
+    IntensityTier, MAX_DIRECTOR_BPM_MILLI, MAX_DIRECTOR_TICK_RATE_HZ, MICRO_BEATS_PER_BEAT,
+    MIN_DIRECTOR_BPM_MILLI, MusicDirectorCommand, MusicDirectorError, MusicDirectorTickOutput,
+    MusicGridPosition, MusicQuantizeGrid, MusicSegmentDef, MusicSegmentId, MusicStemId,
+    PendingSegmentTransition, SegmentQuantizeBoundary, StemTrackDef, StingerId, StingerTrigger,
+    WEIGHT_BPS_MAX, hash_director_commands,
 };
 pub use mixer_snapshot::{
     ActiveSnapshotLayer, BusMixParams, DEFAULT_BUS_GAIN_DB, DEFAULT_HPF_FREQ_HZ,
