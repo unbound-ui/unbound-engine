@@ -958,3 +958,13 @@ pub use residency_budget::{
     RESIDENCY_EVICTION_PLAN_HASH_DOMAIN, ResidencyBudgetConfig, ResidencyBudgetGovernor,
     ResidencyBudgetSnapshot, ResidencyError, ResidencyPriority, ResidencyUsageSummary,
 };
+
+pub mod hot_reload_cascade;
+pub use hot_reload_cascade::{
+    CascadeCommitReceipt, CascadeRollbackReceipt, CascadeTransactionPhase,
+    CascadeTransactionSummary, HOT_RELOAD_CASCADE_PLAN_HASH_DOMAIN,
+    HOT_RELOAD_CASCADE_STATE_HASH_DOMAIN, HotReloadAssetNode, HotReloadCascadeCoordinator,
+    HotReloadCascadeError, HotReloadCascadeSnapshot, HotReloadDependencyGraph, ReloadAuditEntry,
+    ReloadAuditEventKind, ReloadCascadeBatch, ReloadCascadePlan, ReloadCascadeStep,
+    StagedAssetUpdate,
+};
