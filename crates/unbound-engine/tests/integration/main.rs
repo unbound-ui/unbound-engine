@@ -32,6 +32,7 @@ mod narrative_media_delta_patch_runtime_bridge;
 mod narrative_quest_delta_patch_runtime_bridge;
 mod r4_integration;
 mod r5_integration;
+mod script_sandbox_tests;
 mod slice_stress_contract;
 
 use std::collections::BTreeMap;

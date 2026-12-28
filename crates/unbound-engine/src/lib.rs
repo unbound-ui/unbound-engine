@@ -32,6 +32,7 @@ pub mod narrative_runtime_bridge;
 pub mod net_bridge;
 pub mod pie;
 pub mod scene_manager;
+pub mod script_sandbox;
 
 pub use unbound_3d_host as host_3d;
 pub use unbound_3d_ui as ui_3d;
@@ -537,6 +538,17 @@ pub use scene_manager::{
     SceneStepBudget, SceneStepReport, StagedEntityNode, StagedEntityPlan,
     commit_ready_scenes_in_app, step_scene_staging_in_app,
 };
+pub use script_sandbox::{
+    DEFAULT_SCRIPT_MAX_AUDIT_ENTRIES, DEFAULT_SCRIPT_MAX_CALL_DEPTH,
+    DEFAULT_SCRIPT_MAX_EVENTS_PER_TICK, DEFAULT_SCRIPT_MAX_INSTRUCTIONS,
+    DEFAULT_SCRIPT_MAX_MEMORY_BYTES, InMemoryScriptHostBridge, SCRIPT_SANDBOX_OUTPUT_DIGEST_DOMAIN,
+    SCRIPT_SANDBOX_PARTICIPANT_NAME, SCRIPT_SANDBOX_PROGRAM_DIGEST_DOMAIN,
+    SCRIPT_SANDBOX_SCHEMA_VERSION, SCRIPT_SANDBOX_STATE_DIGEST_DOMAIN, ScriptAuditDecision,
+    ScriptAuditEntry, ScriptBudget, ScriptBudgetKind, ScriptBudgetMeter, ScriptBudgetUsage,
+    ScriptCapability, ScriptCapabilitySet, ScriptEmittedEvent, ScriptExecutionContext, ScriptFloat,
+    ScriptHostBridge, ScriptInstruction, ScriptInvocationResult, ScriptPieRollbackReport,
+    ScriptPolicy, ScriptProgram, ScriptSandboxError, ScriptValue,
+};
 
 pub mod prelude {
     pub use crate::assembly::{
@@ -999,6 +1011,18 @@ pub mod prelude {
         PhysicsSceneCleanupHook, SceneCommitReport, SceneEntityCleanupHook, SceneLoadSource,
         SceneManager, SceneManagerError, SceneStagingPhase, SceneStepBudget, SceneStepReport,
         commit_ready_scenes_in_app, step_scene_staging_in_app,
+    };
+    pub use crate::script_sandbox::{
+        DEFAULT_SCRIPT_MAX_AUDIT_ENTRIES, DEFAULT_SCRIPT_MAX_CALL_DEPTH,
+        DEFAULT_SCRIPT_MAX_EVENTS_PER_TICK, DEFAULT_SCRIPT_MAX_INSTRUCTIONS,
+        DEFAULT_SCRIPT_MAX_MEMORY_BYTES, InMemoryScriptHostBridge,
+        SCRIPT_SANDBOX_OUTPUT_DIGEST_DOMAIN, SCRIPT_SANDBOX_PARTICIPANT_NAME,
+        SCRIPT_SANDBOX_PROGRAM_DIGEST_DOMAIN, SCRIPT_SANDBOX_SCHEMA_VERSION,
+        SCRIPT_SANDBOX_STATE_DIGEST_DOMAIN, ScriptAuditDecision, ScriptAuditEntry, ScriptBudget,
+        ScriptBudgetKind, ScriptBudgetMeter, ScriptBudgetUsage, ScriptCapability,
+        ScriptCapabilitySet, ScriptEmittedEvent, ScriptExecutionContext, ScriptFloat,
+        ScriptHostBridge, ScriptInstruction, ScriptInvocationResult, ScriptPieRollbackReport,
+        ScriptPolicy, ScriptProgram, ScriptSandboxError, ScriptValue,
     };
     pub use unbound_3d_host::Viewport3DHostController;
     pub use unbound_3d_ui::{Viewport3DDesc, mount_viewport_3d_with_overlay};
