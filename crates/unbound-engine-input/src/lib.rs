@@ -1,5 +1,6 @@
 pub mod accessibility;
 pub mod action_map;
+pub mod aim_assist_magnetism_filter;
 pub mod analog_deadzone_calibrator;
 pub mod chord_sequence_matcher;
 pub mod combo;
@@ -35,6 +36,11 @@ pub use action_map::{
     ActionBinding, ActionKind, ActionMap, ActionRebindProfile, BindingConflict, BindingOverride,
     BindingPatch, BindingSource, DigitalBinding, InputContext, InputContextId, InputContextStack,
     PhysicalInput,
+};
+pub use aim_assist_magnetism_filter::{
+    AIM_ASSIST_BPS_SCALE, AIM_ASSIST_MAGNETISM_FILTER_HASH_DOMAIN,
+    AIM_ASSIST_MAGNETISM_TIME_BASE_MS, AIM_ASSIST_STICK_MAX, AIM_ASSIST_STICK_MIN, AimAssistConfig,
+    AimAssistMagnetismFilter, AimAssistOutput, AimTargetCandidate,
 };
 pub use analog_deadzone_calibrator::{
     ANALOG_DEADZONE_CALIBRATOR_HASH_DOMAIN, AnalogDeadzoneCalibrator, BPS_SCALE,
