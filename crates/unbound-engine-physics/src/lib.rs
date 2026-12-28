@@ -4,6 +4,7 @@ pub mod contact_impulse_router;
 pub mod determinism;
 pub mod explosion_blast_occlusion_solver;
 pub mod fracture_debris_budget;
+pub mod grapple_tether_constraint_solver;
 pub mod joints;
 pub mod kcc;
 pub mod kcc_locomotion;
@@ -65,6 +66,11 @@ pub use fracture_debris_budget::{
     DEFAULT_SLEEP_SPEED_SQ_THRESHOLD, DebrisBudgetConfig, DebrisBudgetError, DebrisCategoryId,
     DebrisEntry, DebrisId, DebrisPriority, DebrisSpawnOutcome, DebrisState, DebrisStepReport,
     FRACTURE_DEBRIS_BUDGET_HASH_DOMAIN, FractureDebrisBudget,
+};
+pub use grapple_tether_constraint_solver::{
+    GRAPPLE_TETHER_CONSTRAINT_SOLVER_HASH_DOMAIN, GrappleTetherConstraintSolver,
+    TETHER_PERMILLE_SCALE, TetherBodySample, TetherError, TetherId, TetherSpec, TetherState,
+    TetherStepOutput,
 };
 pub use joints::{
     BreakableConfig, JointBreakReason, JointBrokenEvent, JointConfig, JointConstraint,

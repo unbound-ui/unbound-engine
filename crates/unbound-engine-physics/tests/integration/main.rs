@@ -4,6 +4,7 @@ mod contact_impulse_router;
 mod e3_gameplay_kit;
 mod explosion_blast_occlusion_solver_tests;
 mod fracture_debris_budget;
+mod grapple_tether_constraint_solver_tests;
 mod hardening_determinism;
 mod kcc_locomotion;
 mod perf_zero_alloc;
