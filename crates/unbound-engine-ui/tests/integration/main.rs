@@ -1,4 +1,5 @@
 mod accessibility_tree;
+mod damage_number_cluster;
 mod e2_prompt_glyph_and_focus;
 mod e4_time_machine_and_primitives;
 mod e5_dialogue_quest;
