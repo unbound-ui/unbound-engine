@@ -14,6 +14,7 @@ pub mod i18n_locale_pref_delta_patch;
 pub mod i18n_plural_rule_delta_patch;
 pub mod i18n_subtitle_timing_delta_patch;
 pub mod i18n_variant_delta_patch;
+pub mod i18n_voiceover_dubbing_delta_patch;
 pub mod loader;
 pub mod meta;
 pub mod mod_bundle;
@@ -268,6 +269,49 @@ pub use i18n_variant_delta_patch::{
     VariantPlatformTarget, VariantQualityTier, apply_i18n_variant_delta,
     apply_i18n_variant_delta_cloned, diagnose_i18n_variant_delta, plan_i18n_variant_delta,
     verify_i18n_variant_delta,
+};
+pub use i18n_voiceover_dubbing_delta_patch::{
+    DEFAULT_VOICEOVER_LIP_SYNC_TOLERANCE_MS, DEFAULT_VOICEOVER_MAX_COMPRESSION_BPS,
+    DEFAULT_VOICEOVER_MAX_EXPANSION_BPS, DEFAULT_VOICEOVER_MAX_TRACK_DURATION_MS,
+    I18N_VOICEOVER_DUBBING_CONFLICT_REPORT_DIGEST_DOMAIN,
+    I18N_VOICEOVER_DUBBING_DELTA_PATCH_DIGEST_DOMAIN,
+    I18N_VOICEOVER_DUBBING_DELTA_PAYLOAD_DIGEST_DOMAIN,
+    I18N_VOICEOVER_DUBBING_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    I18N_VOICEOVER_DUBBING_DELTA_SCHEMA_VERSION, I18N_VOICEOVER_DUBBING_DIAGNOSTIC_DIGEST_DOMAIN,
+    I18N_VOICEOVER_DUBBING_PREFLIGHT_DIGEST_DOMAIN, I18N_VOICEOVER_DUBBING_SNAPSHOT_DIGEST_DOMAIN,
+    I18N_VOICEOVER_DUBBING_VERIFICATION_DIGEST_DOMAIN, I18nVoiceoverDubbingApplyOptions,
+    I18nVoiceoverDubbingApplyOutcome, I18nVoiceoverDubbingApplyStatus,
+    I18nVoiceoverDubbingConflict, I18nVoiceoverDubbingConflictKind,
+    I18nVoiceoverDubbingConflictReport, I18nVoiceoverDubbingDeltaPatch,
+    I18nVoiceoverDubbingDeltaPatchError, I18nVoiceoverDubbingDeltaPayload,
+    I18nVoiceoverDubbingDeltaStats, I18nVoiceoverDubbingDiagnosticReport,
+    I18nVoiceoverDubbingIssue, I18nVoiceoverDubbingIssueCode, I18nVoiceoverDubbingPreflightReport,
+    I18nVoiceoverDubbingPreflightStatus, I18nVoiceoverDubbingRollbackPlan,
+    I18nVoiceoverDubbingSnapshot, I18nVoiceoverDubbingSnapshotBuilder,
+    I18nVoiceoverDubbingVerificationReport, MAX_I18N_VOICEOVER_DUBBING_DELTA_BYTES,
+    MAX_VOICEOVER_ACTOR_ID_LEN, MAX_VOICEOVER_APPROVAL_TOKEN_LEN, MAX_VOICEOVER_CUES,
+    MAX_VOICEOVER_DURATION_COMPRESSION_BPS, MAX_VOICEOVER_DURATION_EXPANSION_BPS,
+    MAX_VOICEOVER_LIP_SYNC_CUES_PER_TRACK, MAX_VOICEOVER_LIP_SYNC_TOLERANCE_MS,
+    MAX_VOICEOVER_LOCALE_LEN, MAX_VOICEOVER_LOCKED_MASTER_LOCALES, MAX_VOICEOVER_PATCH_ID_LEN,
+    MAX_VOICEOVER_PROTECTED_SPEAKERS, MAX_VOICEOVER_PROTECTED_VOICES_PER_SPEAKER,
+    MAX_VOICEOVER_SPEAKER_ID_LEN, MAX_VOICEOVER_TRACK_DURATION_MS, MAX_VOICEOVER_TRACKS_PER_CUE,
+    MAX_VOICEOVER_WORKSPACE_ID_LEN, MIN_VOICEOVER_APPROVAL_TOKEN_LEN, VOICEOVER_BPS_DENOMINATOR,
+    VoiceoverBudgetPolicyChange, VoiceoverDubbingBudgetPolicy, VoiceoverDubbingCueDelta,
+    VoiceoverDubbingCueEntry, VoiceoverDurationChange, VoiceoverLocaleChange,
+    VoiceoverStringChange, VoiceoverTrackBinding, VoiceoverTrackModification,
+    apply_i18n_voiceover_dubbing_delta, apply_i18n_voiceover_dubbing_delta_cloned,
+    apply_i18n_voiceover_dubbing_delta_cloned_with_options,
+    apply_i18n_voiceover_dubbing_delta_rollback,
+    apply_i18n_voiceover_dubbing_delta_rollback_cloned,
+    apply_i18n_voiceover_dubbing_delta_rollback_cloned_with_options,
+    apply_i18n_voiceover_dubbing_delta_rollback_with_options,
+    apply_i18n_voiceover_dubbing_delta_with_options, build_i18n_voiceover_dubbing_rollback_plan,
+    detect_i18n_voiceover_dubbing_patch_conflicts, diagnose_i18n_voiceover_dubbing_delta,
+    diagnose_i18n_voiceover_dubbing_delta_with_options, plan_i18n_voiceover_dubbing_delta,
+    plan_i18n_voiceover_dubbing_delta_with_rollback, preflight_i18n_voiceover_dubbing_delta,
+    preflight_i18n_voiceover_dubbing_delta_with_options, validate_voiceover_approval_token,
+    validate_voiceover_identifier, validate_voiceover_locale, verify_i18n_voiceover_dubbing_delta,
+    verify_i18n_voiceover_dubbing_delta_with_options,
 };
 pub use loader::{
     AssetLoader, AudioAssetLoader, AudioFormat, AudioSourceAsset, BinaryAsset, BinaryAssetLoader,
