@@ -1,4 +1,5 @@
 pub mod bandwidth_shaper;
+pub mod client_input_redundancy_encoder;
 pub mod clock_sync_estimator;
 pub mod delta_codec;
 pub mod desync_forensics;
@@ -27,6 +28,15 @@ pub use bandwidth_shaper::{
     MIN_MTU_BYTES, NetworkBandwidthConfig, NetworkBandwidthController, PacketPriority,
     PacketRequest, PriorityPacketScheduler, PrioritySchedulerConfig, PriorityWeights,
     ScheduledBatch, ScheduledPacketSlice, TokenBucketConfig, TokenBucketShaper,
+};
+pub use client_input_redundancy_encoder::{
+    AckFeedback, CLIENT_INPUT_REDUNDANCY_DECODER_HASH_DOMAIN,
+    CLIENT_INPUT_REDUNDANCY_ENCODER_HASH_DOMAIN, ClientInputFrame, ClientInputRedundancyDecoder,
+    ClientInputRedundancyEncoder, DEFAULT_REDUNDANCY_MAX_PACKET_BYTES,
+    DEFAULT_REDUNDANCY_MAX_PAYLOAD_BYTES, DEFAULT_REDUNDANCY_PER_PACKET,
+    DEFAULT_REDUNDANCY_WINDOW_FRAMES, DecodePacketOutcome, MAX_ALLOWED_REDUNDANCY_PACKET_BYTES,
+    MAX_ALLOWED_REDUNDANCY_PAYLOAD_BYTES, MAX_ALLOWED_REDUNDANCY_PER_PACKET,
+    MAX_ALLOWED_REDUNDANCY_WINDOW_FRAMES, RedundancyCodecError, RedundancyConfig,
 };
 pub use clock_sync_estimator::{
     CLOCK_SYNC_BPS_SCALE, CLOCK_SYNC_HASH_DOMAIN, ClockSample, ClockSlewAdvice, ClockSyncAction,
