@@ -11,6 +11,7 @@ pub mod gamepad;
 pub mod gesture_recognizer;
 pub mod haptics;
 pub mod haptics_scheduler;
+pub mod hold_charge_release_tracker;
 pub mod input_buffer;
 pub mod macro_injector;
 pub mod motion_input;
@@ -89,6 +90,11 @@ pub use haptics_scheduler::{
     HapticSchedulerConfig, HapticSchedulerEvent, HapticWaveform, HapticWaveformScheduler,
     HotplugReassignPolicy, KeyframeWaveform, PriorityDuckingConfig, SlotBindingState,
     SlotHapticLimiter, WaveformKeyframe,
+};
+pub use hold_charge_release_tracker::{
+    ChargeActionId, ChargeActionSpec, ChargeEvent, ChargeSpecError, ChargeState,
+    HOLD_CHARGE_RELEASE_TRACKER_HASH_DOMAIN, HoldChargeReleaseTracker, OverchargePolicy,
+    PerfectWindow,
 };
 pub use input_buffer::{
     BufferedInput, DEFAULT_INPUT_BUFFER_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW, InputBuffer,
