@@ -10,6 +10,7 @@ mod w5_command_buffer_and_hierarchy;
 mod w5_core_stress;
 mod w5_event_bus_and_schedule;
 mod wf1_det_hash;
+mod wf1_schedule_dag;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

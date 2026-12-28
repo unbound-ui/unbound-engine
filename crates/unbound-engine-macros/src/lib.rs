@@ -12,10 +12,21 @@ use syn::{
     ReturnType, Token, Type, UnOp, parse_macro_input,
 };
 
+mod det_hash;
+
 #[proc_macro_derive(Inspectable, attributes(inspect))]
 pub fn derive_inspectable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_inspectable(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+#[proc_macro_derive(DeterministicHash, attributes(det_hash))]
+pub fn derive_deterministic_hash(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match det_hash::expand_deterministic_hash(&input) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.to_compile_error().into(),
     }
@@ -117,7 +128,7 @@ struct VariantAttrList {
     items: Vec<VariantAttrItem>,
 }
 
-fn damerau_levenshtein(a: &str, b: &str) -> usize {
+pub(crate) fn damerau_levenshtein(a: &str, b: &str) -> usize {
     let a_chars: Vec<char> = a.chars().collect();
     let b_chars: Vec<char> = b.chars().collect();
     let a_len = a_chars.len();
@@ -217,7 +228,7 @@ fn suggest_container_attr(key: &str) -> Option<&'static str> {
     }
 }
 
-fn combine_error(acc: &mut Option<Error>, err: Error) {
+pub(crate) fn combine_error(acc: &mut Option<Error>, err: Error) {
     match acc {
         Some(existing) => existing.combine(err),
         None => *acc = Some(err),
@@ -882,7 +893,7 @@ fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
     Ok(cfg)
 }
 
-fn collect_cfg_attrs(attrs: &[Attribute]) -> Vec<&Attribute> {
+pub(crate) fn collect_cfg_attrs(attrs: &[Attribute]) -> Vec<&Attribute> {
     attrs
         .iter()
         .filter(|attr| attr.path().is_ident("cfg"))
@@ -908,7 +919,7 @@ fn token_stream_uses_ident(stream: TokenStream2, params: &BTreeSet<String>) -> b
     false
 }
 
-fn type_uses_generic_params(ty: &Type, params: &BTreeSet<String>) -> bool {
+pub(crate) fn type_uses_generic_params(ty: &Type, params: &BTreeSet<String>) -> bool {
     match ty {
         Type::Path(tp) => {
             if let Some(qself) = &tp.qself
