@@ -1,6 +1,7 @@
 pub mod app;
 pub mod behavior_tree;
 pub mod blackboard;
+pub mod command_ledger;
 pub mod commands;
 pub mod contracts;
 pub mod det_hash;
@@ -44,6 +45,13 @@ pub use behavior_tree::{
 pub use blackboard::{
     Blackboard, BlackboardError, BlackboardKey, BlackboardTyped, BlackboardValue,
     BlackboardValueKind,
+};
+pub use command_ledger::{
+    CommandConflictDiagnostic, CommandConflictPolicy, CommandLedger, CommandLedgerConfig,
+    CommandLedgerError, CommandLedgerKey, CommandOperation, CommandOutcome, CommandPriority,
+    CommandTarget, CommandValue, CommitReceipt, CommittedCommandRecord, ConflictResolutionRecord,
+    DEFAULT_MAX_AUDIT_HISTORY, DEFAULT_MAX_COMMANDS_PER_TICK, DEFAULT_MAX_TX_DEPTH, LedgerCommand,
+    MAX_CUSTOM_STAGE_BARRIER, StageBarrier,
 };
 pub use commands::{
     CommandFlushReport, CommandKind, CommandSequence, WorldCommandQueue, WorldCommandStats,
