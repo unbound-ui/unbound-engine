@@ -2,6 +2,7 @@ pub mod acoustic_portal;
 pub mod ambient_zone_crossfader;
 pub mod audio_footstep_surface_material_router;
 pub mod audio_lowpass_occlusion_filter_planner;
+pub mod audio_voice_stealing_priority_arbiter;
 pub mod backend;
 pub mod bus;
 pub mod combat_mix_intensity_governor;
@@ -72,6 +73,17 @@ pub use audio_lowpass_occlusion_filter_planner::{
     MAX_OCCLUSION_CUTOFF_HZ, MIN_OCCLUSION_CUTOFF_HZ, OCCLUSION_BPS_SCALE, OcclusionBarrierLayer,
     OcclusionEmitterId, OcclusionFilterConfig, OcclusionFilterError, OcclusionFilterOutput,
     OcclusionFilterTarget, OcclusionMaterialId, OcclusionMaterialProfile,
+};
+pub use audio_voice_stealing_priority_arbiter::{
+    AUDIO_VOICE_STEALING_PRIORITY_ARBITER_HASH_DOMAIN, ActiveStealableVoice,
+    AudioVoiceStealingPriorityArbiter, DEFAULT_AGE_PENALTY_PER_TICK,
+    DEFAULT_DISTANCE_PENALTY_PER_METER, DEFAULT_FADE_OUT_GRACE_TICKS,
+    DEFAULT_MAX_AGE_PENALTY_TICKS, DEFAULT_MAX_AUDIBLE_DISTANCE_MM, DEFAULT_MAX_DISTANCE_PENALTY,
+    DEFAULT_MAX_FADING_VOICES, DEFAULT_MAX_PHYSICAL_VOICES, DEFAULT_PRIORITY_WEIGHT,
+    DEFAULT_STEAL_EVENT_LOG_CAPACITY, FadingStealVoice, VOICE_STEAL_FADE_GAIN_BPS_SCALE,
+    VoiceStealArbiterConfig, VoiceStealArbiterError, VoiceStealArbiterStats, VoiceStealCueId,
+    VoiceStealDecision, VoiceStealEvent, VoiceStealId, VoiceStealRejectReason, VoiceStealRequest,
+    VoiceStealTickSummary,
 };
 pub use backend::{AudioBackendKind, AudioError};
 pub use bus::{
