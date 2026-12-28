@@ -1,5 +1,6 @@
 pub mod accessibility;
 pub mod action_map;
+pub mod chord_sequence_matcher;
 pub mod combo;
 pub mod conflict_matrix;
 pub mod device;
@@ -31,6 +32,10 @@ pub use action_map::{
     ActionBinding, ActionKind, ActionMap, ActionRebindProfile, BindingConflict, BindingOverride,
     BindingPatch, BindingSource, DigitalBinding, InputContext, InputContextId, InputContextStack,
     PhysicalInput,
+};
+pub use chord_sequence_matcher::{
+    CHORD_SEQUENCE_MATCHER_HASH_DOMAIN, ChordBinding, ChordEvent, ChordId, ChordKey,
+    ChordMatcherError, ChordSequenceMatcher, ChordState, RepeatCadence,
 };
 pub use combo::{
     ChordComboRecognizer, ChordDefinition, ChordMatch, ComboId, ComboMatch, ComboMatcherRule,

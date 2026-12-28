@@ -1,6 +1,7 @@
 mod accessibility_replay_codec;
 mod boundary_and_determinism_stress;
 mod chord_rebind_focus;
+mod chord_sequence_matcher;
 mod gesture_recognizer;
 mod haptics_scheduler;
 mod hardware_dx;
