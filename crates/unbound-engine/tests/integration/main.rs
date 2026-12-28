@@ -10,6 +10,7 @@ mod e5_mod_profile_bridge;
 mod e5_mod_sandbox_attestation_runtime_bridge;
 mod e5_mod_sandbox_runtime_bridge;
 mod e5_narrative_runtime_bridge;
+mod frame_pacing_watchdog;
 mod i18n_font_fallback_delta_patch_runtime_bridge;
 mod i18n_font_fallback_runtime_bridge;
 mod i18n_glossary_term_runtime_bridge;
