@@ -9,6 +9,7 @@ mod perf_zero_alloc;
 mod projectile_ballistics_stepper;
 mod soft_body_chain;
 mod spatial_kcc_stress;
+mod surface_friction_slip_solver_tests;
 mod vehicle_raycast_suspension;
 mod w5_ccd_batch_queries;
 mod w5_triggers_layers_and_sleep;
