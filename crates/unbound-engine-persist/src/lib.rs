@@ -53,6 +53,7 @@ pub mod prefab_override;
 pub mod save;
 pub mod save_atomic_staging_ledger;
 pub mod save_branch_lineage_tracker;
+pub mod save_chunk_compression_budget_planner;
 pub mod save_compression_ledger;
 pub mod save_delta_checkpoint;
 pub mod save_integrity_repair;
@@ -1466,6 +1467,16 @@ pub use save_atomic_staging_ledger::{
 pub use save_branch_lineage_tracker::{
     LineageError, LineagePruneReport, SAVE_BRANCH_LINEAGE_TRACKER_STATE_DOMAIN, SaveBranchId,
     SaveBranchLineageTracker, SaveLineageNode, SaveNodeId,
+};
+pub use save_chunk_compression_budget_planner::{
+    COMPRESSION_RATIO_BPS_DENOMINATOR, ChunkCompressionPriority, CompletedChunkRecord,
+    CompressionBudgetConfig, CompressionBudgetPlannerError, CompressionCompletionReceipt,
+    CompressionPlannerStats, DEFAULT_FRAME_BYTE_BUDGET, DEFAULT_FRAME_TIME_BUDGET_US,
+    DEFAULT_MAX_CHUNKS_PER_FRAME, DEFAULT_MAX_RECEIPT_HISTORY, DEFAULT_STARVATION_WAIT_THRESHOLD,
+    DirtyChunkRequest, FrameCompressionBatch, PendingChunkEntry,
+    SAVE_CHUNK_COMPRESSION_BUDGET_PLANNER_STATE_DOMAIN, SaveChunkCompressionBudgetPlanner,
+    ScheduledChunkTask, SubmitChunkOutcome, compute_compression_ratio_bps,
+    compute_compression_savings_bps,
 };
 pub use save_compression_ledger::{
     ChunkDigest, CompressedChunkRecord, CompressionCodec, CompressionLedgerConfig,
