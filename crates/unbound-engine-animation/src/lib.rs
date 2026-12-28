@@ -14,6 +14,7 @@ pub mod graph_validator;
 pub mod ik;
 pub mod inertialize;
 pub mod mixer;
+pub mod motion_matching;
 pub mod plugin;
 pub mod pose;
 pub mod root_motion;
@@ -100,6 +101,12 @@ pub use mixer::{
     AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, LayerBlendMode,
     PlaybackMode, PoseEvalScratch, blend_poses_additive, blend_poses_additive_into,
     blend_poses_masked, blend_poses_masked_into,
+};
+pub use motion_matching::{
+    FeatureWeights, MIN_FEATURE_STD_DEV, MOTION_FEATURE_DIM, MOTION_MATCHING_HASH_DOMAIN,
+    MOTION_TRAJECTORY_HORIZONS_SEC, MotionDatabaseConfig, MotionFeatureVector, MotionFrameKey,
+    MotionFrameSample, MotionMatchError, MotionMatchResult, MotionMatcher, MotionMatchingDatabase,
+    MotionQuery,
 };
 pub use plugin::{
     AnimatedSkeleton, AnimationPlugin, EntityAnimationEvent, animation_fixed_step_system,
