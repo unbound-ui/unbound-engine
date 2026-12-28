@@ -59,6 +59,7 @@ pub mod save_integrity_repair;
 pub mod save_schema_migration;
 pub mod save_slot_quarantine_ledger;
 pub mod save_storage_quota_eviction_planner;
+pub mod save_telemetry_ring_journal;
 pub mod scene;
 pub mod scene_patch;
 pub mod scene_scope;
@@ -1508,6 +1509,10 @@ pub use save_slot_quarantine_ledger::{
 pub use save_storage_quota_eviction_planner::{
     EvictionPlan, QuotaSlotEntry, QuotaSlotId, SAVE_STORAGE_QUOTA_EVICTION_PLANNER_STATE_DOMAIN,
     SaveQuotaConfig, SaveQuotaError, SaveSlotCategory, SaveStorageQuotaEvictionPlanner,
+};
+pub use save_telemetry_ring_journal::{
+    SAVE_TELEMETRY_RING_JOURNAL_STATE_DOMAIN, SaveOpKind, SaveOpSummary, SaveTelemetryRecord,
+    SaveTelemetryRingJournal, TelemetryJournalError,
 };
 pub use scene::{
     ComponentData, ComponentOverride, FieldOverride, MAX_PREFAB_INHERITANCE_DEPTH, NodeOverride,
