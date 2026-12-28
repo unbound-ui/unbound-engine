@@ -7,6 +7,7 @@ pub mod flow_field;
 pub mod formation;
 pub mod navmesh;
 pub mod off_mesh_link;
+pub mod path_corridor;
 pub mod region_graph;
 pub mod scheduler;
 pub mod tiled_navmesh;
@@ -58,6 +59,12 @@ pub use off_mesh_link::{
     OffMeshLinkEndpoint, OffMeshLinkError, OffMeshLinkId, OffMeshLinkKind, OffMeshLinkKindMask,
     OffMeshLinkPlanner, OffMeshLinkRegistry, OffMeshLinkSegment, StitchedNavPath,
     StitchedNavSegment, WalkSegment,
+};
+pub use path_corridor::{
+    CorridorAgentId, CorridorCorner, CorridorCornerKind, CorridorInvalidationReport,
+    CorridorMoveOutcome, CorridorMoveStatus, CorridorNavTopology, CorridorOffMeshTransition,
+    CorridorOptimizationOutcome, CorridorPolyId, CorridorPolygon, CorridorPortal, PathCorridor,
+    PathCorridorConfig, PathCorridorError, PathCorridorManager, QuantizedPoint3,
 };
 pub use region_graph::{
     DEFAULT_REGION_CHUNK_SIZE, HierarchicalRegionGraph, NO_REGION, RegionGraphError,
