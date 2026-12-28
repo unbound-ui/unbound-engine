@@ -1,4 +1,5 @@
 pub mod additive_blend_mask;
+pub mod anim_blend_layer_weight_governor;
 pub mod anim_root_motion_step_accumulator;
 pub mod blend_tree;
 pub mod clip;
@@ -43,6 +44,15 @@ pub use additive_blend_mask::{
     LayeredPoseBlendSnapshot, LayeredPoseBlendSolver, MAX_WEIGHT_BPS, PoseBlendLayer,
     align_quat_hemisphere, blake3_layered_pose_hash, canonicalize_hemisphere_quat,
     sanitize_weight_f32, stable_bone_id_from_name, weight_bps_to_f32, weight_f32_to_bps,
+};
+pub use anim_blend_layer_weight_governor::{
+    ANIM_BLEND_LAYER_WEIGHT_GOVERNOR_HASH_DOMAIN, AnimBlendLayerWeightGovernor,
+    BLEND_LAYER_DEFAULT_CULL_THRESHOLD_BPS, BLEND_LAYER_DEFAULT_MAX_LAYERS,
+    BLEND_LAYER_DEFAULT_MAX_STEP_DT_MS, BLEND_LAYER_WEIGHT_BPS_MAX, BLEND_LAYER_WEIGHT_BPS_SCALE,
+    BlendLayerEffectiveWeight, BlendLayerGovernorConfig, BlendLayerGovernorError, BlendLayerId,
+    BlendLayerKind, BlendLayerSpec, BlendLayerState, BlendLayerWeightSnapshot,
+    BlendTransitionCurve, BlendTransitionPolicy, WeightNormalizationMode,
+    evaluate_transition_curve_bps, lerp_weight_bps,
 };
 pub use anim_root_motion_step_accumulator::{
     ANIM_ROOT_MOTION_STEP_ACCUMULATOR_HASH_DOMAIN, AnimRootMotionStepAccumulator,
