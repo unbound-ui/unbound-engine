@@ -17,6 +17,7 @@ mod i18n_ron_bundle;
 mod i18n_subtitle_timing_delta_patch_store;
 mod i18n_variant_delta_patch_store;
 mod i18n_variant_store;
+mod i18n_voiceover_dubbing_delta_patch_store;
 mod mod_capability_policy_patch_store;
 mod mod_dependency_lock_patch_store;
 mod mod_hot_reload_plan_delta_patch_store;
