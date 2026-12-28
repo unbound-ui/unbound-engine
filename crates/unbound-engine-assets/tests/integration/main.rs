@@ -2,6 +2,7 @@ mod adr0008_cas_and_hot_reload_tx;
 mod adversarial_assets;
 mod asset_cook_cache;
 mod asset_gc_planner;
+mod asset_lod_tier_budget_planner;
 mod asset_pack_planner;
 mod asset_preload_manifest_planner;
 mod assets_perf_and_fault_injection;
