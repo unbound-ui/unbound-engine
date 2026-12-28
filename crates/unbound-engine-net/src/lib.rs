@@ -10,6 +10,7 @@ pub mod jitter_buffer;
 pub mod lag_compensation;
 pub mod matchmaking_lobby_readiness_fsm;
 pub mod net_interest_grid_relevance_culler;
+pub mod net_snapshot_delta_ack_window_tracker;
 pub mod net_state_reconciliation_drift_meter;
 pub mod packet_fragment_reassembler;
 pub mod packet_pacing_burst_scheduler;
@@ -129,6 +130,15 @@ pub use net_interest_grid_relevance_culler::{
     NetInterestGridRelevanceCuller, ObserverCullDiagnostics, ObserverCullPlan,
     RelevanceCullerConfig, RelevanceCullerError, RelevanceDistanceMetric, ReplicableEntitySpec,
     SelectedReplicationEntry, TickCullBatch,
+};
+pub use net_snapshot_delta_ack_window_tracker::{
+    ACK_RATE_BPS_SCALE, ACK_RATE_PERMILLE_SCALE, ACK_WINDOW_BITS, AckProcessOutcome,
+    AckWindowConfig, AckWindowError, AckWindowGlobalTelemetry, DEFAULT_ACK_HISTORY_WINDOW_SIZE,
+    DEFAULT_ACK_TIMEOUT_TICKS, DEFAULT_ACK_WINDOW_MAX_PEERS, MAX_ALLOWED_ACK_HISTORY_WINDOW_SIZE,
+    MAX_ALLOWED_ACK_TIMEOUT_TICKS, MAX_ALLOWED_ACK_WINDOW_PEERS,
+    NET_SNAPSHOT_DELTA_ACK_WINDOW_TRACKER_HASH_DOMAIN, NetSnapshotDeltaAckWindowTracker,
+    PeerAckWindowSnapshot, PeerTimeoutReport, RemoteAckPacket, SentSnapshotRecord,
+    SentSnapshotStatus, SnapshotAckPeerId, TimeoutSweepReport,
 };
 pub use net_state_reconciliation_drift_meter::{
     DEFAULT_CONSECUTIVE_CORRECTION_ALERT_THRESHOLD, DEFAULT_DRIFT_WINDOW_SIZE,
