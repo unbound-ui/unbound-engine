@@ -13,6 +13,7 @@ pub mod projectile_ballistics_stepper;
 pub mod queries;
 pub mod soft_body_chain;
 pub mod spatial_query_solver;
+pub mod surface_friction_slip_solver;
 pub mod swept;
 pub mod time_machine;
 pub mod trigger_volume;
@@ -92,6 +93,13 @@ pub use spatial_query_solver::{
     QueryPrimitive, RayQuery, ShapeSweepQuery, SpatialHit, SpatialHitSorter, SpatialQueryFilter,
     SpatialQueryReport, SweepShape, digest_spatial_hit, digest_spatial_hits,
     digest_spatial_hits_hex,
+};
+pub use surface_friction_slip_solver::{
+    DEFAULT_DYNAMIC_MU_BPS, DEFAULT_GRIP_RECOVERY_RATE_BPS_PER_SEC,
+    DEFAULT_GRIP_RECOVERY_SPEED_MM_S, DEFAULT_SLIP_ENTRY_SPEED_MM_S, DEFAULT_STATIC_MU_BPS,
+    FRICTION_BPS_SCALE, FrictionRegime, MICROSECONDS_PER_SECOND,
+    SURFACE_FRICTION_SLIP_SOLVER_HASH_DOMAIN, SlipStepInput, SlipStepOutput, SurfaceBodyId,
+    SurfaceFrictionProfile, SurfaceFrictionSlipSolver, SurfaceMaterialId,
 };
 pub use time_machine::PhysicsTimeMachineRuntime;
 pub use trigger_volume::{
