@@ -2,6 +2,7 @@ mod buoyancy_drag;
 mod ccd_batch_query;
 mod contact_impulse_router;
 mod e3_gameplay_kit;
+mod explosion_blast_occlusion_solver_tests;
 mod fracture_debris_budget;
 mod hardening_determinism;
 mod kcc_locomotion;
