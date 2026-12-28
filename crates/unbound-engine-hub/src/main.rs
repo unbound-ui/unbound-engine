@@ -202,6 +202,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::I18nSubtitleTimingDeltaPatchStoreVerifyFailed { report, .. }
         | HubError::I18nSubtitleTimingDeltaPatchStoreAuditViolation { report, .. }
         | HubError::I18nSubtitleTimingDeltaPatchStoreIoOrFormatError { report, .. }
+        | HubError::ModSandboxAuditStoreVerifyFailed { report, .. }
+        | HubError::ModSandboxAuditStoreAuditViolation { report, .. }
+        | HubError::ModSandboxAuditStoreIoOrFormatError { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
