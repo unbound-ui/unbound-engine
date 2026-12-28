@@ -7,6 +7,7 @@ mod hit_reaction_impulse_blender;
 mod look_at_aim_solver_tests;
 mod motion_matching_tests;
 mod perf_zero_alloc;
+mod pose_lod_update_budgeter_tests;
 mod root_motion_timeline_tests;
 mod spring_bone_tests;
 mod state_machine_blend_tree;
