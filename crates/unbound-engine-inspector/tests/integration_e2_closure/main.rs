@@ -266,8 +266,8 @@ fn p0_2_editor_shell_mounts_asset_browser_timeline_and_extended_dock_layout() {
     assert_ne!(DOCK_CONTENT_ASSET_BROWSER, DOCK_CONTENT_TIMELINE);
 
     let mut source = InMemoryAssetBrowserDataSource::new();
-    let uid_scene = AssetUid::from_bytes([1; 16]);
-    let uid_tex = AssetUid::from_bytes([2; 16]);
+    let uid_scene = AssetUid::from_u128(u128::from_be_bytes([1; 16]));
+    let uid_tex = AssetUid::from_u128(u128::from_be_bytes([2; 16]));
     source.insert(
         AssetBrowserEntry::new(uid_scene, AssetKind::Scene, "levels/arena.scene.ron")
             .with_tag("playable"),
@@ -548,7 +548,7 @@ fn p0_3_scene_hot_reload_atomic_save_and_config_table_hot_edit_end_to_end() {
     );
 
     assert!(table_session.undo().expect("undo reload"));
-    assert!(table_session.raw().weapons.get("plasma_bow").is_none());
+    assert!(!table_session.raw().weapons.contains_key("plasma_bow"));
     assert!(table_session.undo().expect("undo steel edit"));
     assert_eq!(
         table_session
@@ -809,8 +809,8 @@ fn p1_asset_browser_selected_prefab_instantiates_into_scene_session() {
     shell.set_scene_session(session);
 
     let mut source = InMemoryAssetBrowserDataSource::new();
-    let uid_prefab = AssetUid::from_bytes([11; 16]);
-    let uid_tex = AssetUid::from_bytes([12; 16]);
+    let uid_prefab = AssetUid::from_u128(u128::from_be_bytes([11; 16]));
+    let uid_tex = AssetUid::from_u128(u128::from_be_bytes([12; 16]));
     source.insert(AssetBrowserEntry::new(
         uid_prefab,
         AssetKind::Prefab,
@@ -868,6 +868,7 @@ fn p1_asset_browser_selected_prefab_instantiates_into_scene_session() {
     assert_eq!(cfg.move_speed, 16.0);
     assert_eq!(cfg.behavior, AiBehaviorMode::Patrol(9.5));
     assert_eq!(cfg.unit_id, 501);
+    drop(cfg);
 
     assert!(
         shell

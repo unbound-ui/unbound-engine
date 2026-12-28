@@ -44,6 +44,7 @@ pub enum RollbackRequest {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetEvent {
     RollbackExecuted {
@@ -248,7 +249,7 @@ impl RollbackSession {
 
     pub fn drain_events_into(&mut self, out: &mut Vec<NetEvent>) {
         out.clear();
-        out.extend(self.events.drain(..));
+        out.append(&mut self.events);
     }
 
     pub fn drain_outbound(&mut self) -> Vec<(PlayerHandle, NetPacket)> {
@@ -257,7 +258,7 @@ impl RollbackSession {
 
     pub fn drain_outbound_into(&mut self, out: &mut Vec<(PlayerHandle, NetPacket)>) {
         out.clear();
-        out.extend(self.outbound.drain(..));
+        out.append(&mut self.outbound);
     }
 
     pub fn poll_transport<T: NetTransport>(&mut self, transport: &mut T) -> Result<(), NetError> {

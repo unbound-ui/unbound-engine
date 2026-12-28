@@ -380,7 +380,7 @@ fn accessibility_prefs_pure_value_with_action_and_boundary_guardrails() {
 
     let (next_vm, outcome) = base_vm
         .with_action(NarrativeMediaSubtitleAction::UpdateAccessibilityPrefs {
-            prefs: custom_prefs.clone(),
+            prefs: custom_prefs,
         })
         .expect("pure-value accessibility update");
 

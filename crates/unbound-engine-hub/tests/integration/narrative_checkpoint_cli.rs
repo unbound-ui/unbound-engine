@@ -44,6 +44,7 @@ fn hex64(ch: char) -> String {
     std::iter::repeat_n(ch, 64).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sample_record(
     generation: u64,
     sim_tick: u64,

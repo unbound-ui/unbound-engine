@@ -93,7 +93,7 @@ fn steady_state_multichannel_mix_dsp_and_voice_recycling_zero_alloc() {
                 1 => mix.fill_interleaved(&mut out_quad, 4),
                 _ => mix.fill_interleaved(&mut out_surround, 6),
             }
-            for (dst, src) in dsp_scratch.iter_mut().zip(out_stereo.chunks_exact(2)) {
+            for (dst, src) in dsp_scratch.iter_mut().zip(out_stereo.as_chunks::<2>().0) {
                 *dst = src[0];
             }
             lpf.process_slice(&mut dsp_scratch);
@@ -529,7 +529,7 @@ fn service_multilistener_spatial_priority_preemption_bit_exact_determinism() {
             ReverbPresetParams::cavern(),
         ));
 
-        let events = vec![
+        let events = [
             AudioCommandEvent {
                 sim_tick: 1,
                 event_seq: 1,

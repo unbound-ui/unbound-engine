@@ -3427,7 +3427,7 @@ fn decode_loc_audit(
         take_required(format, OBJ, &mut map, "digest_blake3")?,
     )?;
     let digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| NarrativeHudCodecError::InvalidDigestHex {
+        hex_to_hash(&digest_hex).ok_or(NarrativeHudCodecError::InvalidDigestHex {
             format,
             field: "loc_audit.digest_blake3",
             value: digest_hex,

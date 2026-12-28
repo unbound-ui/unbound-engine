@@ -586,6 +586,7 @@ fn encode_nav_parts_blob(
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn parse_nav_parts_blob<'a>(
     bytes: &'a [u8],
     participant_name: &str,

@@ -429,6 +429,7 @@ impl ModCompatibilityIssue {
         self
     }
 
+    #[allow(clippy::type_complexity)]
     fn canonical_sort_key(
         &self,
     ) -> (
@@ -1335,7 +1336,7 @@ impl ModQuarantineViewModel {
                 let entry = self
                     .entries
                     .get(&slot_id)
-                    .ok_or_else(|| ModQuarantineActionError::UnknownSlot { slot_id })?;
+                    .ok_or(ModQuarantineActionError::UnknownSlot { slot_id })?;
                 Ok(ModQuarantineActionOutcome::RecoveryPreview(
                     build_recovery_preview(entry),
                 ))
@@ -2264,7 +2265,7 @@ fn decode_snapshot_value(
         &mut fields,
         "sort_order",
     )?;
-    let sort_order = QuarantineSortOrder::from_str_strict(&sort_order_raw).ok_or_else(|| {
+    let sort_order = QuarantineSortOrder::from_str_strict(&sort_order_raw).ok_or({
         ModQuarantineCodecError::InvalidValue {
             format,
             field: "sort_order",
@@ -2329,7 +2330,7 @@ fn decode_filter(
     let mut fields = expect_map(format, "ModQuarantineFilter", val)?;
     let min_risk_level =
         match take_opt_str(format, "ModQuarantineFilter", &mut fields, "min_risk_level")? {
-            Some(raw) => Some(QuarantineRiskLevel::from_str_strict(&raw).ok_or_else(|| {
+            Some(raw) => Some(QuarantineRiskLevel::from_str_strict(&raw).ok_or({
                 ModQuarantineCodecError::InvalidValue {
                     format,
                     field: "min_risk_level",
@@ -2339,7 +2340,7 @@ fn decode_filter(
             None => None,
         };
     let reason = match take_opt_str(format, "ModQuarantineFilter", &mut fields, "reason")? {
-        Some(raw) => Some(QuarantineReason::from_str_strict(&raw).ok_or_else(|| {
+        Some(raw) => Some(QuarantineReason::from_str_strict(&raw).ok_or({
             ModQuarantineCodecError::InvalidValue {
                 format,
                 field: "reason",
@@ -2349,7 +2350,7 @@ fn decode_filter(
         None => None,
     };
     let readiness = match take_opt_str(format, "ModQuarantineFilter", &mut fields, "readiness")? {
-        Some(raw) => Some(RecoveryReadiness::from_str_strict(&raw).ok_or_else(|| {
+        Some(raw) => Some(RecoveryReadiness::from_str_strict(&raw).ok_or({
             ModQuarantineCodecError::InvalidValue {
                 format,
                 field: "readiness",
@@ -2414,7 +2415,7 @@ fn decode_summary(
     let risk_map = expect_map(format, "counts_by_risk", risk_map_raw)?;
     let mut counts_by_risk = BTreeMap::new();
     for (k, v) in risk_map {
-        let risk = QuarantineRiskLevel::from_str_strict(&k).ok_or_else(|| {
+        let risk = QuarantineRiskLevel::from_str_strict(&k).ok_or({
             ModQuarantineCodecError::InvalidValue {
                 format,
                 field: "counts_by_risk",
@@ -2434,7 +2435,7 @@ fn decode_summary(
     let reason_map = expect_map(format, "counts_by_reason", reason_map_raw)?;
     let mut counts_by_reason = BTreeMap::new();
     for (k, v) in reason_map {
-        let reason = QuarantineReason::from_str_strict(&k).ok_or_else(|| {
+        let reason = QuarantineReason::from_str_strict(&k).ok_or({
             ModQuarantineCodecError::InvalidValue {
                 format,
                 field: "counts_by_reason",
@@ -2499,7 +2500,7 @@ fn decode_entry(
     let mut reasons = BTreeSet::new();
     for item in reasons_list {
         let raw = expect_str(format, "reasons", item)?;
-        let reason = QuarantineReason::from_str_strict(&raw).ok_or_else(|| {
+        let reason = QuarantineReason::from_str_strict(&raw).ok_or({
             ModQuarantineCodecError::InvalidValue {
                 format,
                 field: "reasons",
@@ -2515,7 +2516,7 @@ fn decode_entry(
         &mut fields,
         "primary_reason",
     )?;
-    let primary_reason = QuarantineReason::from_str_strict(&primary_raw).ok_or_else(|| {
+    let primary_reason = QuarantineReason::from_str_strict(&primary_raw).ok_or({
         ModQuarantineCodecError::InvalidValue {
             format,
             field: "primary_reason",
@@ -2529,7 +2530,7 @@ fn decode_entry(
         &mut fields,
         "risk_level",
     )?;
-    let risk_level = QuarantineRiskLevel::from_str_strict(&risk_raw).ok_or_else(|| {
+    let risk_level = QuarantineRiskLevel::from_str_strict(&risk_raw).ok_or({
         ModQuarantineCodecError::InvalidValue {
             format,
             field: "risk_level",
@@ -2538,7 +2539,7 @@ fn decode_entry(
     })?;
 
     let readiness_raw = take_str(format, "QuarantinedSaveEntryView", &mut fields, "readiness")?;
-    let readiness = RecoveryReadiness::from_str_strict(&readiness_raw).ok_or_else(|| {
+    let readiness = RecoveryReadiness::from_str_strict(&readiness_raw).ok_or({
         ModQuarantineCodecError::InvalidValue {
             format,
             field: "readiness",
@@ -2574,7 +2575,7 @@ fn decode_entry(
         "entry_digest_blake3",
     )?;
     let entry_digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| ModQuarantineCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(ModQuarantineCodecError::InvalidValue {
             format,
             field: "entry_digest_blake3",
             value: digest_hex,
@@ -2644,7 +2645,7 @@ fn decode_issue(
     let mut fields = expect_map(format, "ModCompatibilityIssue", val)?;
     let mod_id = take_str(format, "ModCompatibilityIssue", &mut fields, "mod_id")?;
     let reason_raw = take_str(format, "ModCompatibilityIssue", &mut fields, "reason")?;
-    let reason = QuarantineReason::from_str_strict(&reason_raw).ok_or_else(|| {
+    let reason = QuarantineReason::from_str_strict(&reason_raw).ok_or({
         ModQuarantineCodecError::InvalidValue {
             format,
             field: "reason",

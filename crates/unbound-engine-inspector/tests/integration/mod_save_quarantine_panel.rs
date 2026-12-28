@@ -563,10 +563,13 @@ fn persist_policy_reports_ingest_directly_into_panel_with_three_mode_comparison(
     };
 
     let current_stack =
-        ModStackFingerprint::new(vec![core_v1.clone(), weapons_drifted.clone()], [0xaa; 32]);
+        ModStackFingerprint::new(vec![core_v1.clone(), weapons_drifted.clone()], [0xaa; 32])
+            .expect("valid current stack");
     let clean_saved = current_stack.clone();
-    let missing_saved = ModStackFingerprint::new(vec![core_v1, weapons_drifted, fx_v1], [0xbb; 32]);
-    let downgrade_drift_saved = ModStackFingerprint::new(vec![core_v2, weapons_saved], [0xcc; 32]);
+    let missing_saved = ModStackFingerprint::new(vec![core_v1, weapons_drifted, fx_v1], [0xbb; 32])
+        .expect("valid missing saved");
+    let downgrade_drift_saved = ModStackFingerprint::new(vec![core_v2, weapons_saved], [0xcc; 32])
+        .expect("valid downgrade drift saved");
 
     let slots = [
         ("slot_clean", Some(&clean_saved)),

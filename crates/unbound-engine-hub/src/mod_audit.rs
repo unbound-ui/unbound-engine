@@ -723,7 +723,7 @@ fn audit_mod_stack_internal(
         .map(|record| {
             ReplayModEntryFingerprint::from_hex(
                 record.id.as_str(),
-                &record.version.to_string(),
+                record.version.to_string(),
                 &record.manifest_sha256,
             )
         })
@@ -1072,6 +1072,7 @@ fn collect_patch_files_recursive(
     Ok(())
 }
 
+#[allow(clippy::result_large_err)]
 fn load_base_config_map(
     base_dir: Option<&Path>,
     target_config: &str,

@@ -204,7 +204,7 @@ struct RawTypeFields<r#in = f32> {
     r#where: String,
 }
 
-#[allow(non_camel_case_types)]
+#[allow(non_camel_case_types, clippy::enum_variant_names)]
 #[derive(Debug, PartialEq, Inspectable)]
 #[inspect(crate = "crate::enum_and_ui_meta::full_mock_core")]
 enum r#type {

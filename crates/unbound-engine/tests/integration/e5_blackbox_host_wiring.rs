@@ -174,7 +174,7 @@ fn e5_fixed_update_auto_feed_zero_hash_drift_and_real_aslr_panic_bundle_contract
         };
         if let Some(ev) = key_event {
             if let Some(input) = baseline_app.resources_mut().get_mut::<InputRuntime>() {
-                input.push_raw(ev.clone());
+                input.push_raw(ev);
             }
             if let Some(input) = tracked_app.resources_mut().get_mut::<InputRuntime>() {
                 input.push_raw(ev);

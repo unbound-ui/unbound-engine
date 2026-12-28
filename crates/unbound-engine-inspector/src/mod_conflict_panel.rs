@@ -402,10 +402,7 @@ impl ModConflictPanelFilter {
         {
             return false;
         }
-        if !self.severities.is_empty() && !self.severities.contains(&severity) {
-            return false;
-        }
-        true
+        !(!self.severities.is_empty() && !self.severities.contains(&severity))
     }
 
     fn matches_category(&self, category: ModTopologyDiagnosticCategory) -> bool {
