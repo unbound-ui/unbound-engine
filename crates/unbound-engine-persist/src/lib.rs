@@ -58,6 +58,7 @@ pub mod save_delta_checkpoint;
 pub mod save_integrity_repair;
 pub mod save_migration_dryrun_validator;
 pub mod save_schema_migration;
+pub mod save_slot_corruption_quarantine_vault;
 pub mod save_slot_quarantine_ledger;
 pub mod save_storage_quota_eviction_planner;
 pub mod save_telemetry_ring_journal;
@@ -1506,6 +1507,13 @@ pub use save_schema_migration::{
     SchemaSpec, UnknownFieldPolicy, UpgradeFaultPoint, UpgradePhase, apply_compatibility_policy,
     check_pie_write_compatibility, deserialize_schema_document, migrate_document_with_policy,
     serialize_canonical_lf, verify_canonical_lf, verify_dual_run_migration_determinism,
+};
+pub use save_slot_corruption_quarantine_vault::{
+    DEFAULT_VAULT_HEALTHY_RING_CAPACITY, DEFAULT_VAULT_MAX_PAYLOAD_BYTES,
+    DEFAULT_VAULT_QUARANTINE_CAPACITY, HealthyGenerationCopy, QuarantineVaultConfig,
+    QuarantineVaultError, QuarantinedSnapshot, SAVE_SLOT_CORRUPTION_QUARANTINE_VAULT_STATE_DOMAIN,
+    SaveSlotCorruptionQuarantineVault, VaultCommitOutcome, VaultCorruptionKind,
+    VaultSlotDiagnostics, VaultSlotHealth, VaultSummaryDiagnostics, compute_vault_payload_digest,
 };
 pub use save_slot_quarantine_ledger::{
     BackupCandidate, BackupGenId, CorruptionReason, QuarantineConfig, QuarantineRecord,

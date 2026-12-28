@@ -53,6 +53,7 @@ mod save_index_and_migrate_t2;
 mod save_integrity_repair;
 mod save_migration_dryrun_validator_tests;
 mod save_schema_migration;
+mod save_slot_corruption_quarantine_vault;
 mod save_slot_quarantine_ledger_tests;
 mod save_storage_quota_eviction_planner_tests;
 mod save_telemetry_ring_journal_tests;
