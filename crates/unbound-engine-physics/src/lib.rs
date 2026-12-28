@@ -2,6 +2,7 @@ pub mod buoyancy_drag;
 pub mod ccd_batch_query;
 pub mod contact_impulse_router;
 pub mod determinism;
+pub mod fracture_debris_budget;
 pub mod joints;
 pub mod kcc;
 pub mod kcc_locomotion;
@@ -47,6 +48,12 @@ pub use determinism::{
     DeterminismGuardError, det_acos, det_atan2, det_cos, det_extract_twist_angle,
     det_quat_from_axis_angle, det_sin, det_sqrt, is_enhanced_determinism_enabled,
     verify_feature_combination,
+};
+pub use fracture_debris_budget::{
+    DEFAULT_CATEGORY_MAX_DEBRIS, DEFAULT_MAX_TOTAL_DEBRIS, DEFAULT_SLEEP_CONSECUTIVE_TICKS,
+    DEFAULT_SLEEP_SPEED_SQ_THRESHOLD, DebrisBudgetConfig, DebrisBudgetError, DebrisCategoryId,
+    DebrisEntry, DebrisId, DebrisPriority, DebrisSpawnOutcome, DebrisState, DebrisStepReport,
+    FRACTURE_DEBRIS_BUDGET_HASH_DOMAIN, FractureDebrisBudget,
 };
 pub use joints::{
     BreakableConfig, JointBreakReason, JointBrokenEvent, JointConfig, JointConstraint,
