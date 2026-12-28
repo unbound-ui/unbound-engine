@@ -5,6 +5,7 @@ pub mod command_ledger;
 pub mod commands;
 pub mod contracts;
 pub mod det_hash;
+pub mod deterministic_task_budget;
 pub mod dirty;
 pub mod ecs;
 pub mod events;
@@ -58,6 +59,13 @@ pub use commands::{
 };
 pub use contracts::{CameraTarget, InputState};
 pub use det_hash::DeterministicHash;
+pub use deterministic_task_budget::{
+    BudgetedTaskId, DEFAULT_AGING_BOOST_PER_TICK, DEFAULT_FRAME_UNIT_BUDGET,
+    DEFAULT_MAX_PENDING_TASKS, DEFAULT_MAX_STARVATION_OVERRIDE_PER_TICK,
+    DEFAULT_STARVATION_THRESHOLD_TICKS, DeterministicTaskBudget, TASK_BUDGET_HASH_DOMAIN,
+    TaskBudgetConfig, TaskBudgetError, TaskPriority, TaskRecord, TaskSliceGrant, TaskSliceSpec,
+    TickBudgetReport,
+};
 pub use dirty::{DirtyDomain, DirtySet};
 pub use ecs::{
     Bundle, CommandBuffer, Component, ComponentError, DynamicBundle, EcsError, Entity,

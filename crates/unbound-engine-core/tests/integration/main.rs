@@ -1,5 +1,6 @@
 mod alloc_guard_p2;
 mod command_ledger;
+mod deterministic_task_budget;
 mod e3_behavior_tree_blackboard;
 mod e3_gameplay_primitives;
 mod e3_scene_stack;
