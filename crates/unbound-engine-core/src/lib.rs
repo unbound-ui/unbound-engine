@@ -8,6 +8,7 @@ pub mod contracts;
 pub mod cooldown_charge_tracker;
 pub mod det_hash;
 pub mod deterministic_combat_hit_window_ledger;
+pub mod deterministic_cooldown_charge_recharge_ledger;
 pub mod deterministic_status_effect_stack_ledger;
 pub mod deterministic_task_budget;
 pub mod dirty;
@@ -87,6 +88,15 @@ pub use deterministic_combat_hit_window_ledger::{
     DefenseWindowKind, DefenseWindowState, DeterministicCombatHitWindowLedger,
     HitArbitrationPolicy, HitCandidate, HitDedupRecord, HitLedgerConfig, HitResolutionOutcome,
     HitResolutionRecord, HitWindowLedgerError, HitWindowPhase, HitboxWindowSpec, TickCleanupReport,
+};
+pub use deterministic_cooldown_charge_recharge_ledger::{
+    CHARGE_LEDGER_HASTE_BPS_BASE, CHARGE_LEDGER_MAX_HASTE_BPS, ChargeAbilityId,
+    ChargeConsumeOutcome, ChargeEntityId, ChargeRechargeEvent, ChargeRechargeEventKind,
+    ChargeRechargeLedgerConfig, ChargeRechargeLedgerError, ChargeRechargeLedgerStats,
+    ChargeRechargeTickReport, ChargeSlotKey, ChargeSlotSpec, ChargeSlotState,
+    CooldownReductionOutcome, DEFAULT_MAX_CHARGE_LEDGER_EVENTS, DEFAULT_MAX_CHARGE_LEDGER_SLOTS,
+    DETERMINISTIC_COOLDOWN_CHARGE_RECHARGE_LEDGER_HASH_DOMAIN,
+    DeterministicCooldownChargeRechargeLedger,
 };
 pub use deterministic_status_effect_stack_ledger::{
     DEFAULT_MAX_STATUS_AUDIT_RECORDS, DEFAULT_MAX_STATUS_DEFINITIONS, DEFAULT_MAX_STATUS_ENTITIES,
