@@ -23,6 +23,7 @@ mod nav_chokepoint_queue_arbiter_integration;
 mod nav_congestion_reroute_planner;
 mod nav_door_clearance_reservation_arbiter;
 mod nav_dynamic_bridge_gate_arbiter_integration;
+mod nav_elevator_platform_boarding_scheduler;
 mod nav_escort_leash_tether_planner_tests;
 mod nav_flank_slot_allocator_integration;
 mod nav_formation_slot_rebalancer_tests;

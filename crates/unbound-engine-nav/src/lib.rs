@@ -10,6 +10,7 @@ pub mod nav_chokepoint_queue_arbiter;
 pub mod nav_congestion_reroute_planner;
 pub mod nav_door_clearance_reservation_arbiter;
 pub mod nav_dynamic_bridge_gate_arbiter;
+pub mod nav_elevator_platform_boarding_scheduler;
 pub mod nav_escort_leash_tether_planner;
 pub mod nav_flank_slot_allocator;
 pub mod nav_formation_slot_rebalancer;
@@ -81,6 +82,13 @@ pub use nav_door_clearance_reservation_arbiter::{
 pub use nav_dynamic_bridge_gate_arbiter::{
     BridgeArbiterDecision, BridgeGateConfig, BridgeGateError, BridgeGateId, BridgeGateState,
     BridgePassageRequest, BridgeTickReport, NavDynamicBridgeGateArbiter, RerouteReason,
+};
+pub use nav_elevator_platform_boarding_scheduler::{
+    BoardingAgentPhase, BoardingAgentSnapshot, BoardingCallRequest, BoardingCancelOutcome,
+    BoardingDecision, ElevatorBoardingError, ElevatorBoardingStats, ElevatorBoardingTickReport,
+    ElevatorPlatformConfig, ElevatorPlatformId, NavElevatorPlatformBoardingScheduler,
+    PlatformDoorPhase, PlatformStatusSnapshot, PlatformStopId, PlatformStopSpec,
+    PlatformTravelDirection,
 };
 pub use nav_escort_leash_tether_planner::{
     EscortAgentId, EscortDirective, EscortLeashConfig, EscortLeashError, EscortLeashState,
