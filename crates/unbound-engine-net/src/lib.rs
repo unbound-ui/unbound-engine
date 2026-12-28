@@ -1,6 +1,7 @@
 pub mod delta_codec;
 pub mod desync_forensics;
 pub mod protocol;
+pub mod rollback_snapshot;
 pub mod session;
 pub mod snapshot_ring;
 pub mod transport;
@@ -22,6 +23,13 @@ pub use desync_forensics::{
 };
 pub use protocol::{
     ChecksumHeartbeat, InputAckEntry, LayeredChecksumExchange, NetPacket, RedundantInputPacket,
+};
+pub use rollback_snapshot::{
+    CompressedRollbackSnapshotRing, DEFAULT_KEYFRAME_INTERVAL, DEFAULT_MAX_ROLLBACK_SNAPSHOT_BYTES,
+    DEFAULT_ROLLBACK_SNAPSHOT_CAPACITY, MAX_ROLLBACK_SNAPSHOT_BYTES,
+    MAX_ROLLBACK_SNAPSHOT_CAPACITY, RollbackRestoreResult, RollbackSnapshotConfig,
+    RollbackSnapshotError, RollbackSnapshotMetrics, SnapshotFrameKind, StoredSnapshotMeta,
+    decode_keyframe_rle, decode_xor_delta_rle, encode_keyframe_rle, encode_xor_delta_rle,
 };
 pub use session::{
     DEFAULT_TIME_SYNC_TICK_DURATION_US, DEFAULT_TIME_SYNC_WINDOW_SIZE, MAX_TIME_SYNC_DRIFT_PPM,
