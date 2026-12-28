@@ -13,6 +13,7 @@ pub mod nav_escort_leash_tether_planner;
 pub mod nav_flank_slot_allocator;
 pub mod nav_formation_slot_rebalancer;
 pub mod nav_jump_link_reservation;
+pub mod nav_ladder_climb_slot_arbiter;
 pub mod navmesh;
 pub mod off_mesh_link;
 pub mod path_corridor;
@@ -91,6 +92,12 @@ pub use nav_jump_link_reservation::{
     LinkTraversalDirection as JumpLinkTraversalDirection, MAX_LINK_QUEUE_LEN, MAX_MANAGED_LINKS,
     NavJumpLinkReservation, ReservationDecision, ReservationGrant, ReservationRejectReason,
     ReservationRequest,
+};
+pub use nav_ladder_climb_slot_arbiter::{
+    LadderAgentStatus, LadderArbiterStats, LadderArbiterTickReport, LadderChannelConfig,
+    LadderChannelId, LadderChannelSnapshot, LadderChannelStats, LadderClimbDirection,
+    LadderClimbError, LadderClimberSnapshot, LadderProgressOutcome, LadderQueuedAgentSnapshot,
+    LadderSlotDecision, LadderSlotRequest, LadderYieldReason, NavLadderClimbSlotArbiter,
 };
 pub use navmesh::{
     AnimationLinkArcSample, AnimationLinkPhase, DEADLOCK_STALL_TICKS, NAVMESH_CHECKSUM_LEN,
