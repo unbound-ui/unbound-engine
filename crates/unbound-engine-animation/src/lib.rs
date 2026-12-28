@@ -20,6 +20,7 @@ pub mod root_motion;
 pub mod root_motion_timeline;
 pub mod skeleton;
 pub mod snapshot;
+pub mod spring_bone;
 pub mod state_machine;
 pub mod sync_group;
 pub mod tween;
@@ -126,6 +127,13 @@ pub use skeleton::{
 pub use snapshot::{
     AnimationTimeMachineParticipant, MAGIC_ANIM_GRAPH, animation_world_state_hash_blake3,
     capture_animation_world_snapshot_blob, restore_animation_world_snapshot_blob,
+};
+pub use spring_bone::{
+    MIN_SEGMENT_LENGTH, SPRING_BONE_HASH_DOMAIN, SPRING_BONE_SNAPSHOT_VERSION,
+    SpringBoneChainConfig, SpringBoneDynamics, SpringBoneError, SpringBoneNodeConfig,
+    SpringBoneNodeState, SpringBoneSnapshot, SpringBoneSolver, SpringBoneSolverConfig,
+    SpringBoneStepReport, SpringCapsuleCollider, SpringChainAnchor, SpringCollider,
+    SpringSphereCollider,
 };
 pub use state_machine::{
     AnimParamValue, AnimStateId, AnimStateMachine, AnimStateNode, AnimTransitionRule, CompareOp,
