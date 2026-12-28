@@ -30,6 +30,7 @@ mod e5_narrative_media_subtitle_view;
 mod focus_navigation;
 mod i18n_font_fallback_delta_patch_view;
 mod i18n_plural_rule_delta_patch_view;
+mod minimap_ping_router;
 mod mod_hot_reload_plan_delta_patch_view;
 mod mod_i18n_overlay_delta_patch_view;
 mod mod_quarantine_delta_patch_view;
