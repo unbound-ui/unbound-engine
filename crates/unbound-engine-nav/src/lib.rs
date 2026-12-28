@@ -1,6 +1,7 @@
 pub mod area_flags;
 pub mod avoidance;
 pub mod avoidance_ext;
+pub mod crowd_orca;
 pub mod dynamic_obstacle;
 pub mod flow_field;
 pub mod formation;
@@ -20,6 +21,10 @@ pub use avoidance::{
 pub use avoidance_ext::{
     AvoidanceAgentState, AvoidanceExtConfig, AvoidancePriority, AvoidanceSolveOutcome,
     PriorityAvoidanceScratch, solve_priority_avoidance, solve_priority_avoidance_into,
+};
+pub use crowd_orca::{
+    OrcaAgent, OrcaAgentId, OrcaAgentStepResult, OrcaConfig, OrcaCrowdSolver, OrcaDeadlockStatus,
+    OrcaHalfPlane, OrcaObstacleId, OrcaStaticSegment, OrcaStepReport,
 };
 pub use dynamic_obstacle::{
     DynamicObstacle, DynamicObstacleBatch, DynamicObstacleChange, DynamicObstacleChangeKind,

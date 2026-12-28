@@ -14,6 +14,7 @@ use unbound_engine_nav::{
 };
 
 mod avoidance_ext;
+mod crowd_orca;
 mod dynamic_obstacle;
 mod e2_nav_bake_integrity;
 mod e4_time_machine_avoidance_carving;
