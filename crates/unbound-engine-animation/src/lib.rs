@@ -14,6 +14,7 @@ pub mod graph_schema;
 pub mod graph_validator;
 pub mod ik;
 pub mod inertialize;
+pub mod look_at_aim_solver;
 pub mod mixer;
 pub mod motion_matching;
 pub mod plugin;
@@ -102,6 +103,12 @@ pub use ik::{
 pub use inertialize::{
     InertializeCurve, Inertializer, JointVelocity, apply_axis_angle_offset, blake3_pose_hash,
     shortest_arc_axis_angle,
+};
+pub use look_at_aim_solver::{
+    AimChainConfig, AimEntityOutput, AimEntityState, AimJointConfig, AimJointDelta, AimJointState,
+    AimTargetRequest, LOOK_AT_AIM_HASH_DOMAIN, LookAtAimSnapshot, LookAtAimSolver,
+    MAX_AIM_ENTITIES, MAX_AIM_JOINTS, MILLIDEG_FULL_TURN, MILLIDEG_HALF_TURN, WEIGHT_BPS_SCALE,
+    angle_delta_mdeg, normalize_angle_mdeg, select_highest_priority_request,
 };
 pub use mixer::{
     AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, LayerBlendMode,
