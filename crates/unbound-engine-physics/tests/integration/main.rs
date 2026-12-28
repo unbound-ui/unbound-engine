@@ -1,4 +1,5 @@
 mod buoyancy_drag;
+mod buoyant_pontoon_stability_solver_tests;
 mod ccd_batch_query;
 mod contact_impulse_router;
 mod conveyor_belt_surface_solver_tests;

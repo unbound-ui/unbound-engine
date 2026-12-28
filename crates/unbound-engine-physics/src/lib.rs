@@ -1,4 +1,5 @@
 pub mod buoyancy_drag;
+pub mod buoyant_pontoon_stability_solver;
 pub mod ccd_batch_query;
 pub mod contact_impulse_router;
 pub mod conveyor_belt_surface_solver;
@@ -36,6 +37,16 @@ pub use buoyancy_drag::{
     RATIO_QUANTIZATION_SCALE, SubmersionEvent, SubmersionEventKind, SubmersionState, VolumeShape,
     WindFalloff, WindFieldKind, WindForceField, ZoneBlendMode, digest_step_outputs,
     digest_step_outputs_hex, quantize_force_magnitude, quantize_submersion_ratio,
+};
+pub use buoyant_pontoon_stability_solver::{
+    BUOYANT_PONTOON_STABILITY_SOLVER_HASH_DOMAIN, BuoyantPontoonStabilitySolver,
+    DEFAULT_CAPSIZING_CONFIRM_TICKS, DEFAULT_CAPSIZING_TILT_THRESHOLD_BPS,
+    DEFAULT_CAPSIZING_TORQUE_THRESHOLD_MN_MM, DEFAULT_HULL_WEIGHT_MN,
+    DEFAULT_LISTING_TILT_THRESHOLD_BPS, DEFAULT_LISTING_TORQUE_THRESHOLD_MN_MM,
+    DEFAULT_MAX_PONTOONS, DEFAULT_SUNK_BUOYANCY_RATIO_BPS, DEFAULT_SUNK_CONFIRM_TICKS,
+    DEFAULT_TILT_DAMPING_BPS, DEFAULT_TORQUE_TO_TILT_DIVISOR, PONTOON_BPS_SCALE, PontoonId,
+    PontoonOffsetMm, PontoonSolverError, PontoonSpec, PontoonStabilityConfig,
+    PontoonStabilityState, PontoonStabilityStepReport, PontoonTickForce, WaterSurfaceInput,
 };
 pub use ccd_batch_query::{
     CcdBatchConfig, CcdBatchQueryPipeline, CcdBatchQueryRequest, CcdBatchTickReport,
