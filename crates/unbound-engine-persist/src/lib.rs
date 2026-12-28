@@ -56,6 +56,7 @@ pub mod save_branch_lineage_tracker;
 pub mod save_compression_ledger;
 pub mod save_delta_checkpoint;
 pub mod save_integrity_repair;
+pub mod save_migration_dryrun_validator;
 pub mod save_schema_migration;
 pub mod save_slot_quarantine_ledger;
 pub mod save_storage_quota_eviction_planner;
@@ -1490,6 +1491,11 @@ pub use save_integrity_repair::{
     SAVE_INTEGRITY_RING_STATE_DOMAIN, SaveGenerationEnvelope, SaveGenerationRing,
     SaveIntegrityRepairError, SaveRecoveryOutcome, SaveRecoveryReport, SaveRecoveryStatus,
     SaveRepairCode, SaveRepairPolicy, validate_repair_slot_name,
+};
+pub use save_migration_dryrun_validator::{
+    DryrunAuditReport, DryrunBlockReason, DryrunPolicy, DryrunStepSummary, DryrunValidatorError,
+    DryrunVerdict, MigrationFieldChange, MigrationFieldChangeKind, MigrationStepSpec,
+    RollbackRiskLevel, SAVE_MIGRATION_DRYRUN_VALIDATOR_STATE_DOMAIN, SaveMigrationDryrunValidator,
 };
 pub use save_schema_migration::{
     ATOMIC_UPGRADE_BACKUP_SUFFIX, ATOMIC_UPGRADE_STAGE_SUFFIX, AtomicUpgradeReport,
