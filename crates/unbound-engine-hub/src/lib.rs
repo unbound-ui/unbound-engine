@@ -40,6 +40,7 @@ mod mod_resolve_cli;
 mod mod_sandbox_attestation_cli;
 mod mod_sandbox_attestation_delta_patch_store_cli;
 mod mod_sandbox_audit_cli;
+mod mod_sandbox_audit_store_cli;
 mod mod_sandbox_quota_delta_patch_store_cli;
 pub mod mod_save_policy_cli;
 mod narrative_checkpoint_cli;
@@ -1108,6 +1109,45 @@ pub use crate::mod_sandbox_audit_cli::{
     audit_mod_sandbox_cli, mod_sandbox_audit_usage_text, parse_mod_sandbox_package_input_str,
     parse_mod_sandbox_policy_str, show_mod_sandbox_policy_cli,
 };
+pub use crate::mod_sandbox_audit_store_cli::{
+    MOD_SANDBOX_AUDIT_ACTIVE_FILE_NAME, MOD_SANDBOX_AUDIT_BACKUP_SUFFIX,
+    MOD_SANDBOX_AUDIT_BPS_SCALE, MOD_SANDBOX_AUDIT_DEFAULT_MAX_HISTORY,
+    MOD_SANDBOX_AUDIT_DEFAULT_MAX_QUARANTINE, MOD_SANDBOX_AUDIT_DIFF_DIGEST_DOMAIN,
+    MOD_SANDBOX_AUDIT_FILE_EXTENSION, MOD_SANDBOX_AUDIT_HISTORY_DIR_NAME,
+    MOD_SANDBOX_AUDIT_LEDGER_DIGEST_DOMAIN, MOD_SANDBOX_AUDIT_MAX_ENTRIES,
+    MOD_SANDBOX_AUDIT_MAX_HISTORY_LIMIT, MOD_SANDBOX_AUDIT_MAX_PAYLOAD_BYTES,
+    MOD_SANDBOX_AUDIT_MAX_QUARANTINE_LIMIT, MOD_SANDBOX_AUDIT_POLICY_DIGEST_DOMAIN,
+    MOD_SANDBOX_AUDIT_QUARANTINE_DIR_NAME, MOD_SANDBOX_AUDIT_QUARANTINE_SUFFIX,
+    MOD_SANDBOX_AUDIT_SCHEMA_VERSION, MOD_SANDBOX_AUDIT_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_SANDBOX_AUDIT_STORE_CLI_JSON_SCHEMA_VERSION, MOD_SANDBOX_AUDIT_STORE_DIR_NAME,
+    MOD_SANDBOX_AUDIT_TEMP_SUFFIX, ModSandboxAuditAggregateQuotaDelta,
+    ModSandboxAuditAggregateQuotaMetrics, ModSandboxAuditDiffRecord, ModSandboxAuditEntryDiffKind,
+    ModSandboxAuditEntryDiffRecord, ModSandboxAuditLedgerEntryRecord, ModSandboxAuditPackageKind,
+    ModSandboxAuditPolicyDiff, ModSandboxAuditPolicyPreset, ModSandboxAuditPolicyRecord,
+    ModSandboxAuditQuotaMetrics, ModSandboxAuditSnapshotRecord, ModSandboxAuditStoreAuditOptions,
+    ModSandboxAuditStoreAuditReport, ModSandboxAuditStoreDiffOptions,
+    ModSandboxAuditStoreDiffReport, ModSandboxAuditStoreDiffTarget,
+    ModSandboxAuditStoreExportFormat, ModSandboxAuditStoreExportOptions,
+    ModSandboxAuditStoreFileCheck, ModSandboxAuditStoreInspectOptions,
+    ModSandboxAuditStoreInspectReport, ModSandboxAuditStoreIntegrityStatus,
+    ModSandboxAuditStoreOutputFormat, ModSandboxAuditStoreQuarantineRecord,
+    ModSandboxAuditStoreRecoverOptions, ModSandboxAuditStoreRecoverReport,
+    ModSandboxAuditStoreRecoverySource, ModSandboxAuditStoreRollbackOptions,
+    ModSandboxAuditStoreRollbackReport, ModSandboxAuditStoreSnapshotSummary,
+    ModSandboxAuditStoreVerifyOptions, ModSandboxAuditStoreVerifyReport,
+    ModSandboxAuditStringSetDiff, ModSandboxAuditUtilizationDelta, ModSandboxAuditVerdictKind,
+    audit_mod_sandbox_audit_store_cli, compute_mod_sandbox_audit_snapshot_diff,
+    diff_mod_sandbox_audit_store_cli, export_mod_sandbox_audit_store_cli,
+    inspect_mod_sandbox_audit_store_cli, mod_sandbox_audit_history_file_name,
+    mod_sandbox_audit_store_usage_text, parse_mod_sandbox_audit_history_sequence,
+    parse_mod_sandbox_audit_snapshot_auto, parse_mod_sandbox_audit_snapshot_from_json,
+    parse_mod_sandbox_audit_snapshot_from_ron, recover_mod_sandbox_audit_store_cli,
+    rollback_mod_sandbox_audit_store_cli, run_mod_sandbox_audit_store_subcommand,
+    save_mod_sandbox_audit_snapshot_to_store,
+    serialize_mod_sandbox_audit_snapshot_to_canonical_json,
+    serialize_mod_sandbox_audit_snapshot_to_canonical_ron, verify_mod_sandbox_audit_store_cli,
+    write_mod_sandbox_audit_store_atomic_lf,
+};
 pub use crate::mod_sandbox_quota_delta_patch_store_cli::{
     MAX_MOD_SANDBOX_QUOTA_DELTA_PATCH_RON_DEPTH, MOD_SANDBOX_QUOTA_BPS_SCALE,
     MOD_SANDBOX_QUOTA_DELTA_PATCH_ACTIVE_FILE_NAME, MOD_SANDBOX_QUOTA_DELTA_PATCH_BACKUP_SUFFIX,
@@ -1708,6 +1748,12 @@ pub const EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 159;
 pub const EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 160;
 /// 本地化字幕与口型时序增量补丁存储 IO、参数、格式或存储读写错误退出码。
 pub const EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 161;
+/// Mod 沙箱审计存储完整性、schema、单调序号或域分离 BLAKE3 摘要校验失败退出码。
+pub const EXIT_MOD_SANDBOX_AUDIT_STORE_VERIFY_FAILED: u8 = 162;
+/// Mod 沙箱审计存储离线策略与合规门禁违规退出码。
+pub const EXIT_MOD_SANDBOX_AUDIT_STORE_AUDIT_VIOLATION: u8 = 163;
+/// Mod 沙箱审计存储 IO、参数、格式或存储读写错误退出码。
+pub const EXIT_MOD_SANDBOX_AUDIT_STORE_IO_OR_FORMAT_ERROR: u8 = 164;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2385,6 +2431,21 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    /// Mod 沙箱审计存储完整性、schema、单调序号或域分离 BLAKE3 校验失败（退出码 `162`）。
+    ModSandboxAuditStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    /// Mod 沙箱审计存储离线策略与合规门禁违规（退出码 `163`）。
+    ModSandboxAuditStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    /// Mod 沙箱审计存储 IO、参数、格式或存储读写错误（退出码 `164`）。
+    ModSandboxAuditStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2685,6 +2746,15 @@ impl HubError {
             Self::I18nSubtitleTimingDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ModSandboxAuditStoreVerifyFailed { .. } => {
+                EXIT_MOD_SANDBOX_AUDIT_STORE_VERIFY_FAILED
+            }
+            Self::ModSandboxAuditStoreAuditViolation { .. } => {
+                EXIT_MOD_SANDBOX_AUDIT_STORE_AUDIT_VIOLATION
+            }
+            Self::ModSandboxAuditStoreIoOrFormatError { .. } => {
+                EXIT_MOD_SANDBOX_AUDIT_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2851,7 +2921,10 @@ impl fmt::Display for HubError {
             | Self::ModHotReloadPlanDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::I18nSubtitleTimingDeltaPatchStoreVerifyFailed { report, .. }
             | Self::I18nSubtitleTimingDeltaPatchStoreAuditViolation { report, .. }
-            | Self::I18nSubtitleTimingDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::I18nSubtitleTimingDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::ModSandboxAuditStoreVerifyFailed { report, .. }
+            | Self::ModSandboxAuditStoreAuditViolation { report, .. }
+            | Self::ModSandboxAuditStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -3049,6 +3122,9 @@ where
         "mod-hot-reload-plan-delta-patch-store" => {
             crate::mod_hot_reload_plan_delta_patch_store_cli::run_mod_hot_reload_plan_delta_patch_store_subcommand(rest)
         }
+        "mod-sandbox-audit-store" => {
+            crate::mod_sandbox_audit_store_cli::run_mod_sandbox_audit_store_subcommand(rest)
+        }
         "mod-save-policy" => crate::mod_save_policy_cli::run_mod_save_policy_subcommand(rest),
         "narrative-checkpoint" => {
             crate::narrative_checkpoint_cli::run_narrative_checkpoint_subcommand(rest)
@@ -3145,6 +3221,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-plural-rule-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
         "  unbound-engine-hub i18n-subtitle-timing-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
         "  unbound-engine-hub mod-hot-reload-plan-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
+        "  unbound-engine-hub mod-sandbox-audit-store <inspect|verify|diff|audit|rollback|recover|export> (<store_dir> | --store <store_dir>) [OPTIONS]",
         "  unbound-engine-hub mod-save-policy <evaluate-slot|evaluate-dir|evaluate-audit|quarantine-generate|quarantine-verify|summary> [OPTIONS]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-dialogue-state <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -5014,7 +5091,10 @@ mod tests {
         EXIT_MOD_RESOLVE_WARNING, EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_MOD_SANDBOX_ATTESTATION_DELTA_PATCH_STORE_VERIFY_FAILED,
-        EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED, EXIT_MOD_SANDBOX_AUDIT_WARN,
+        EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED,
+        EXIT_MOD_SANDBOX_AUDIT_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_SANDBOX_AUDIT_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_MOD_SANDBOX_AUDIT_STORE_VERIFY_FAILED, EXIT_MOD_SANDBOX_AUDIT_WARN,
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_SAVE_POLICY_BLOCKED,
@@ -5400,6 +5480,9 @@ mod tests {
             EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_MOD_SANDBOX_AUDIT_STORE_VERIFY_FAILED,
+            EXIT_MOD_SANDBOX_AUDIT_STORE_AUDIT_VIOLATION,
+            EXIT_MOD_SANDBOX_AUDIT_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
