@@ -22,6 +22,7 @@ pub mod motion_warp_target_aligner;
 pub mod plugin;
 pub mod pose;
 pub mod pose_lod_update_budgeter;
+pub mod procedural_recoil_spring_solver;
 pub mod root_motion;
 pub mod root_motion_timeline;
 pub mod skeleton;
@@ -146,6 +147,11 @@ pub use pose_lod_update_budgeter::{
     AnimActorId, POSE_LOD_BPS_SCALE, POSE_LOD_UPDATE_BUDGETER_HASH_DOMAIN, PoseLodActorInput,
     PoseLodBudgetConfig, PoseLodBudgetSnapshot, PoseLodTickDecision, PoseLodTier,
     PoseLodUpdateBudgeter,
+};
+pub use procedural_recoil_spring_solver::{
+    MAX_RECOIL_SUBSTEP_MS, PROCEDURAL_RECOIL_HASH_DOMAIN, ProceduralRecoilSpringSolver,
+    RECOIL_PERMILLE_SCALE, RecoilError, RecoilImpulse, RecoilPoseOffset, RecoilRigId,
+    RecoilSpringProfile,
 };
 pub use root_motion::{
     RootMotionConfig, RootMotionDelta, RootMotionKccHandoff, extract_clip_root_motion,
