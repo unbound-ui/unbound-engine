@@ -1,6 +1,7 @@
 mod anim_cli;
 mod asset_audit_cli;
 mod asset_bundle_validator_cli;
+mod asset_gc_audit_cli;
 mod bundle_cli;
 mod cas_cli;
 mod cli_determinism_and_fault_injection;

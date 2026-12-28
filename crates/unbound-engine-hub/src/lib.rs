@@ -1,5 +1,6 @@
 mod anim_cli;
 mod asset_audit_cli;
+mod asset_gc_audit_cli;
 mod asset_graph_audit_cli;
 mod bundle;
 mod cas_cli;
@@ -94,6 +95,15 @@ pub use crate::asset_audit_cli::{
     AssetAuditOrphanAsset, AssetAuditOutputFormat, AssetAuditReport, AssetAuditSeverity,
     MAX_ASSET_AUDIT_FILE_BYTES, MAX_ASSET_AUDIT_FILES, MAX_ASSET_AUDIT_PARSE_DEPTH,
     MAX_ASSET_AUDIT_WALK_DEPTH, asset_audit_usage_text, audit_project_assets_path,
+};
+pub use crate::asset_gc_audit_cli::{
+    ASSET_GC_AUDIT_REPORT_HASH_DOMAIN, ASSET_GC_AUDIT_SCHEMA_VERSION, AssetGcAuditError,
+    AssetGcAuditExitCode, AssetGcAuditInput, AssetGcAuditNode, AssetGcAuditOutputFormat,
+    AssetGcAuditReport, AssetGcCycle, AssetGcDanglingRef, AssetGcOrphanEntry,
+    MAX_ASSET_GC_AUDIT_ASSETS, MAX_ASSET_GC_AUDIT_CYCLES, MAX_ASSET_GC_AUDIT_FILE_BYTES,
+    MAX_ASSET_GC_AUDIT_ROOTS, asset_gc_audit_usage_text, evaluate_asset_gc_audit,
+    evaluate_asset_gc_audit_path, load_asset_gc_audit_input_from_path,
+    parse_asset_gc_audit_input_json,
 };
 pub use crate::asset_graph_audit_cli::{
     ASSET_GRAPH_AUDIT_GRAPH_DIGEST_DOMAIN, ASSET_GRAPH_AUDIT_JSON_SCHEMA_VERSION,
@@ -1845,6 +1855,9 @@ pub const EXIT_MOD_COMPAT_MALFORMED: u8 = 182;
 pub const EXIT_PERF_GATE_REGRESSION: u8 = 183;
 pub const EXIT_PERF_GATE_SCHEMA_MISMATCH: u8 = 184;
 pub const EXIT_PERF_GATE_INVALID_INPUT: u8 = 185;
+pub const EXIT_ASSET_GC_AUDIT_PASSED: u8 = 186;
+pub const EXIT_ASSET_GC_AUDIT_VIOLATION: u8 = 187;
+pub const EXIT_ASSET_GC_AUDIT_INVALID_INPUT: u8 = 188;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2621,6 +2634,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    AssetGcAuditPassed {
+        code: &'static str,
+        report: String,
+    },
+    AssetGcAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    AssetGcAuditInvalidInput {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2951,6 +2976,9 @@ impl HubError {
             Self::PerfGateRegression { .. } => EXIT_PERF_GATE_REGRESSION,
             Self::PerfGateSchemaMismatch { .. } => EXIT_PERF_GATE_SCHEMA_MISMATCH,
             Self::PerfGateInvalidInput { .. } => EXIT_PERF_GATE_INVALID_INPUT,
+            Self::AssetGcAuditPassed { .. } => EXIT_ASSET_GC_AUDIT_PASSED,
+            Self::AssetGcAuditViolation { .. } => EXIT_ASSET_GC_AUDIT_VIOLATION,
+            Self::AssetGcAuditInvalidInput { .. } => EXIT_ASSET_GC_AUDIT_INVALID_INPUT,
         }
     }
 }
@@ -3141,7 +3169,10 @@ impl fmt::Display for HubError {
             | Self::ModCompatMalformed { report, .. }
             | Self::PerfGateRegression { report, .. }
             | Self::PerfGateSchemaMismatch { report, .. }
-            | Self::PerfGateInvalidInput { report, .. } => {
+            | Self::PerfGateInvalidInput { report, .. }
+            | Self::AssetGcAuditPassed { report, .. }
+            | Self::AssetGcAuditViolation { report, .. }
+            | Self::AssetGcAuditInvalidInput { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -3212,6 +3243,7 @@ where
         "replay-profile" => crate::replay_profile_cli::run_replay_profile(rest),
         "replay-verify" => crate::replay_verify_cli::run_replay_verify(rest),
         "asset-audit" => crate::asset_audit_cli::run_asset_audit(rest),
+        "asset-gc-audit" => crate::asset_gc_audit_cli::run_asset_gc_audit(rest),
         "asset-graph-audit" => crate::asset_graph_audit_cli::run_asset_graph_audit(rest),
         "mod-compat-matrix" => crate::mod_compat_matrix_cli::run_mod_compat_matrix(rest),
         "perf-gate" => crate::perf_regression_gate_cli::run_perf_gate(rest),
@@ -3388,6 +3420,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub replay-profile <file.replay> [--max-tick-gap <ticks>] [--fail-on-anomaly] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub replay-verify <target_path> [--expected-digest <hex>] [--max-tick-gap <ticks>] [--strict-schema <version>] [--fail-on-warning] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub asset-audit <project_dir> [--strict-orphans] [--format text|markdown|json] [--markdown] [--json]",
+        "  unbound-engine-hub asset-gc-audit <manifest_path> [--format json|text|markdown] [--json] [--markdown]",
         "  unbound-engine-hub asset-graph-audit <manifest_path> [--max-budget-bytes <bytes>] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub mod-compat-matrix <mods_dir> [--fail-on-overlap] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub perf-gate <baseline.json> <candidate.json> [--policy <path>] [--format json|text] [--json]",
@@ -5268,7 +5301,8 @@ mod tests {
 
     use super::{
         EXIT_ANIM_CHECK_FAILED, EXIT_ASSET_AUDIT_IO_ERROR, EXIT_ASSET_AUDIT_MALFORMED,
-        EXIT_ASSET_AUDIT_VIOLATION, EXIT_ASSET_GRAPH_AUDIT_IO_ERROR,
+        EXIT_ASSET_AUDIT_VIOLATION, EXIT_ASSET_GC_AUDIT_INVALID_INPUT, EXIT_ASSET_GC_AUDIT_PASSED,
+        EXIT_ASSET_GC_AUDIT_VIOLATION, EXIT_ASSET_GRAPH_AUDIT_IO_ERROR,
         EXIT_ASSET_GRAPH_AUDIT_MALFORMED, EXIT_ASSET_GRAPH_AUDIT_VIOLATION, EXIT_BUNDLE_CHANGED,
         EXIT_BUNDLE_FAILED, EXIT_CAS_CORRUPTED, EXIT_CAS_GC_FAILED, EXIT_CRASH_INSPECT_FAILED,
         EXIT_CRASH_INSPECT_MISMATCH, EXIT_CTL_FAILED, EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED,
@@ -5742,6 +5776,9 @@ mod tests {
             EXIT_PERF_GATE_REGRESSION,
             EXIT_PERF_GATE_SCHEMA_MISMATCH,
             EXIT_PERF_GATE_INVALID_INPUT,
+            EXIT_ASSET_GC_AUDIT_PASSED,
+            EXIT_ASSET_GC_AUDIT_VIOLATION,
+            EXIT_ASSET_GC_AUDIT_INVALID_INPUT,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
