@@ -19,6 +19,7 @@ pub mod projectile_ballistics_stepper;
 pub mod queries;
 pub mod soft_body_chain;
 pub mod spatial_query_solver;
+pub mod spring_damper_suspension_equilibrium;
 pub mod surface_friction_slip_solver;
 pub mod swept;
 pub mod time_machine;
@@ -140,6 +141,14 @@ pub use spatial_query_solver::{
     QueryPrimitive, RayQuery, ShapeSweepQuery, SpatialHit, SpatialHitSorter, SpatialQueryFilter,
     SpatialQueryReport, SweepShape, digest_spatial_hit, digest_spatial_hits,
     digest_spatial_hits_hex,
+};
+pub use spring_damper_suspension_equilibrium::{
+    DEFAULT_EQUILIBRIUM_LOAD_TOLERANCE_MN, DEFAULT_EQUILIBRIUM_VELOCITY_TOLERANCE_MM_S,
+    DEFAULT_MAX_SUSPENSION_CHANNELS, DEFAULT_SUSPENSION_DT_MS, DEFAULT_TARGET_SPRUNG_WEIGHT_MN,
+    SPRING_DAMPER_SUSPENSION_EQUILIBRIUM_HASH_DOMAIN, SUSPENSION_BPS_SCALE, SUSPENSION_MILLI_SCALE,
+    SpringDamperSuspensionEquilibrium, SuspensionChannelId, SuspensionChannelOutput,
+    SuspensionChannelSpec, SuspensionContactState, SuspensionEquilibriumConfig,
+    SuspensionEquilibriumError, SuspensionEquilibriumStepReport, SuspensionStepInput,
 };
 pub use surface_friction_slip_solver::{
     DEFAULT_DYNAMIC_MU_BPS, DEFAULT_GRIP_RECOVERY_RATE_BPS_PER_SEC,
