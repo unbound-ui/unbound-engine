@@ -14,6 +14,7 @@ pub mod snapshot;
 pub mod spatial;
 pub mod synth;
 pub mod telemetry;
+pub mod voice_arbiter;
 
 use std::marker::PhantomData;
 
@@ -94,6 +95,17 @@ pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
 };
 pub use telemetry::{AudioRejectionReason, AudioTelemetry, PlayedAudioRecord};
+pub use voice_arbiter::{
+    ActiveArbiterVoice, ConcurrencyGroupConfig, ConcurrencyGroupId, DEFAULT_ARBITER_FADE_OUT_MS,
+    DEFAULT_ARBITER_MAX_TOTAL_VOICES, DEFAULT_OCCLUSION_GAIN_EXPONENT, DEFAULT_OCCLUSION_MIN_GAIN,
+    DistanceAttenuationModel, DopplerRatioResult, DopplerSolverConfig, MAX_ARBITER_FADE_OUT_MS,
+    MAX_COALESCE_GAIN_BOOST, MIN_ARBITER_FADE_OUT_MS, OcclusionDspMapping, OcclusionDspTarget,
+    SpatialAcousticsInput, SpatialAcousticsSolution, SpatialAcousticsSolver, TriggerDeduplicator,
+    TriggerDeduplicatorTelemetry, TriggerKey, TriggerThrottleDecision, TriggerThrottlePolicy,
+    VoiceAdmissionDecision, VoiceAdmissionRequest, VoiceArbiter, VoiceArbiterConfig,
+    VoiceArbiterTelemetry, VoiceId, VoiceRejectReason, VoiceStealPolicy, ms_to_sample_frames,
+    ms_to_ticks, solve_doppler_ratio,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioMixerState {

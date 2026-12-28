@@ -23,6 +23,7 @@ pub mod profiler;
 pub mod resources;
 pub mod rng;
 pub mod scene;
+pub mod schedule_conditions;
 pub mod schedule_dag;
 pub mod spatial;
 pub mod time;
@@ -113,6 +114,11 @@ pub use rng::DeterministicRng;
 pub use scene::{
     SceneEntry, SceneHandle, SceneLifecycleEvent, SceneLifecyclePhase, SceneLoadMode,
     SceneMembership, SceneStack, SceneStackError, collect_entities_for_scene,
+};
+pub use schedule_conditions::{
+    ConditionContext, ConditionEvaluation, ConditionExpr, ConditionalScheduleFilter,
+    DependencySkipPolicy, FixedTick, GatedSchedulePlan, GatedScheduleWave, RunCondition,
+    ScheduleConditionError, SkipReason, SkippedSystemDiagnostic,
 };
 pub use schedule_dag::{
     ScheduleDag, ScheduleDagError, SchedulePlan, ScheduleTieBreak, ScheduleWave,

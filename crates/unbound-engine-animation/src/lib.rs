@@ -19,6 +19,7 @@ pub mod root_motion;
 pub mod skeleton;
 pub mod snapshot;
 pub mod state_machine;
+pub mod sync_group;
 pub mod tween;
 
 pub use blend_tree::{
@@ -111,6 +112,12 @@ pub use snapshot::{
 pub use state_machine::{
     AnimParamValue, AnimStateId, AnimStateMachine, AnimStateNode, AnimTransitionRule, CompareOp,
     CrossFadeTransition, TransitionCondition,
+};
+pub use sync_group::{
+    SyncGroup, SyncGroupConfig, SyncGroupSnapshot, SyncGroupStepOutput, SyncMarker, SyncMarkerKind,
+    SyncMarkerSegment, SyncMemberConfig, SyncMemberEvaluation, SyncMemberId, SyncMemberState,
+    SyncMode, SyncTrack, circular_weighted_mean_phase, lerp_phase_wrapped, shortest_phase_delta,
+    wrap_unit_phase,
 };
 pub use tween::{
     Ease, MaterialTweenParams, Tween, TweenLoopMode, TweenPlayer, TweenTarget, TweenValue,
