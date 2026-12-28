@@ -2,6 +2,7 @@ pub mod acoustic_portal;
 pub mod backend;
 pub mod bus;
 pub mod command;
+pub mod doppler_emitter;
 pub mod dsp;
 pub mod ducking;
 pub mod dynamic_music_director;
@@ -48,6 +49,18 @@ pub use command::{
     MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, MultiListenerEvaluation, STATIC_SFX_MAX_SECS,
     STREAMING_BGM_MIN_SECS, SpatialAudioParams, SpatialGainEvaluation,
     evaluate_multi_listener_spatial_gain, evaluate_spatial_gain,
+};
+pub use doppler_emitter::{
+    COINCIDENT_DISTANCE_EPSILON, DEFAULT_DOPPLER_MAX_DISTANCE, DEFAULT_DOPPLER_MAX_PITCH,
+    DEFAULT_DOPPLER_MIN_PITCH, DEFAULT_DOPPLER_REFERENCE_DISTANCE, DEFAULT_DOPPLER_ROLLOFF_FACTOR,
+    DEFAULT_DOPPLER_SCALE, DEFAULT_DOPPLER_SMOOTHING_SECS, DEFAULT_DOPPLER_SPEED_OF_SOUND_MPS,
+    DOPPLER_EMITTER_HASH_DOMAIN, DOPPLER_SINGULARITY_EPSILON, DopplerAttenuationCurve,
+    DopplerConfig as DopplerEmitterConfig, DopplerEmitterError, DopplerEmitterId,
+    DopplerEmitterRegistry, DopplerModulation, EmitterMotion, ListenerMotion,
+    MAX_ALLOWED_PITCH_RATIO, MAX_DOPPLER_DISTANCE, MAX_DOPPLER_ROLLOFF_FACTOR, MAX_DOPPLER_SCALE,
+    MAX_DOPPLER_SMOOTHING_SECS, MAX_DOPPLER_SPEED_OF_SOUND_MPS, MIN_ALLOWED_PITCH_RATIO,
+    MIN_DOPPLER_DISTANCE, MIN_DOPPLER_SPEED_OF_SOUND_MPS, evaluate_attenuation_curve,
+    evaluate_doppler_modulation,
 };
 pub use dsp::{
     BiquadCoefficients, BiquadFilter, BiquadKind, DEFAULT_BIQUAD_CUTOFF_HZ, DEFAULT_BIQUAD_Q,

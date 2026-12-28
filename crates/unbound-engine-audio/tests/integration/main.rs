@@ -1,4 +1,5 @@
 mod acoustic_portal;
+mod doppler_emitter;
 mod dsp_biquad_chain;
 mod dynamic_music_director;
 mod e2_mixer_snapshot;
