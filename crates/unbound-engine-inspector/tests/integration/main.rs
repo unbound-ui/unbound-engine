@@ -9,6 +9,7 @@ mod i18n_glossary_term_panel;
 mod i18n_locale_catalog_delta_patch_panel;
 mod i18n_plural_rule_delta_patch_panel;
 mod i18n_qa_panel;
+mod i18n_subtitle_timing_delta_patch_panel;
 mod i18n_variant_history_panel;
 mod live_ctl;
 mod mod_capability_policy_panel;
