@@ -6,6 +6,7 @@ pub mod error;
 pub mod handle;
 pub mod hot_reload_tx;
 pub mod i18n_asset_variant;
+pub mod i18n_bidi_reflow_budget_delta_patch;
 pub mod i18n_font_fallback;
 pub mod i18n_font_fallback_delta_patch;
 pub mod i18n_glossary_term_delta_patch;
@@ -91,6 +92,48 @@ pub use i18n_asset_variant::{
     I18nAssetVariantCatalogBuilder, I18nAssetVariantError, I18nAssetVariantResolver,
     LocaleVariantCoverage, MAX_ASSET_VARIANT_CATALOG_BYTES, MAX_VARIANT_MOUNT_ID_LEN,
     validate_variant_virtual_path,
+};
+pub use i18n_bidi_reflow_budget_delta_patch::{
+    BidiDirection, BidiIsolationMode, HudMirrorStrategy, I18N_BIDI_REFLOW_BPS_DENOMINATOR,
+    I18N_BIDI_REFLOW_BUDGET_DELTA_SCHEMA_VERSION, I18N_BIDI_REFLOW_BUDGET_SCHEMA_VERSION,
+    I18N_BIDI_REFLOW_CONFLICT_REPORT_DIGEST_DOMAIN, I18N_BIDI_REFLOW_DIAGNOSTIC_DIGEST_DOMAIN,
+    I18N_BIDI_REFLOW_ENTRY_DIGEST_DOMAIN, I18N_BIDI_REFLOW_LOCALE_POLICY_DIGEST_DOMAIN,
+    I18N_BIDI_REFLOW_PATCH_DIGEST_DOMAIN, I18N_BIDI_REFLOW_PAYLOAD_DIGEST_DOMAIN,
+    I18N_BIDI_REFLOW_PREFLIGHT_DIGEST_DOMAIN, I18N_BIDI_REFLOW_ROLLBACK_DIGEST_DOMAIN,
+    I18N_BIDI_REFLOW_SNAPSHOT_DIGEST_DOMAIN, I18N_BIDI_REFLOW_VERIFICATION_DIGEST_DOMAIN,
+    I18nBidiReflowBudgetApplyOptions, I18nBidiReflowBudgetApplyOutcome,
+    I18nBidiReflowBudgetApplyStatus, I18nBidiReflowBudgetConflictKind,
+    I18nBidiReflowBudgetConflictReport, I18nBidiReflowBudgetDeltaPatch,
+    I18nBidiReflowBudgetDeltaPatchError, I18nBidiReflowBudgetDeltaPayload,
+    I18nBidiReflowBudgetDeltaStats, I18nBidiReflowBudgetDiagnosticReport,
+    I18nBidiReflowBudgetIssue, I18nBidiReflowBudgetIssueCode, I18nBidiReflowBudgetIssueSeverity,
+    I18nBidiReflowBudgetPatchConflict, I18nBidiReflowBudgetPreflightReport,
+    I18nBidiReflowBudgetPreflightStatus, I18nBidiReflowBudgetRollbackPlan,
+    I18nBidiReflowBudgetSnapshot, I18nBidiReflowBudgetSnapshotBuilder,
+    I18nBidiReflowBudgetVerificationReport, LocaleBidiPolicy,
+    MAX_I18N_BIDI_REFLOW_APPROVAL_TOKEN_LEN, MAX_I18N_BIDI_REFLOW_ENTRIES,
+    MAX_I18N_BIDI_REFLOW_EXPANSION_BPS, MAX_I18N_BIDI_REFLOW_IDENTIFIER_LEN,
+    MAX_I18N_BIDI_REFLOW_LINE_HEIGHT_SCALE_BPS, MAX_I18N_BIDI_REFLOW_LINE_OVERFLOW_BPS,
+    MAX_I18N_BIDI_REFLOW_LOCALE_LEN, MAX_I18N_BIDI_REFLOW_LOCALES,
+    MAX_I18N_BIDI_REFLOW_PAYLOAD_BYTES, MAX_I18N_BIDI_REFLOW_SLOT_ID_LEN,
+    MAX_I18N_BIDI_REFLOW_SLOT_LINES, MAX_I18N_BIDI_REFLOW_SLOT_WIDTH_PX,
+    MIN_I18N_BIDI_REFLOW_APPROVAL_TOKEN_LEN, MIN_I18N_BIDI_REFLOW_CONTRACTION_BPS,
+    MIN_I18N_BIDI_REFLOW_FONT_SCALE_BPS, PseudoLocQaGatePolicy, ReflowOverflowPolicy,
+    SlotReflowBudgetEntry, apply_i18n_bidi_reflow_budget_delta,
+    apply_i18n_bidi_reflow_budget_delta_cloned,
+    apply_i18n_bidi_reflow_budget_delta_cloned_with_options,
+    apply_i18n_bidi_reflow_budget_delta_rollback,
+    apply_i18n_bidi_reflow_budget_delta_rollback_cloned,
+    apply_i18n_bidi_reflow_budget_delta_rollback_cloned_with_options,
+    apply_i18n_bidi_reflow_budget_delta_rollback_with_options,
+    apply_i18n_bidi_reflow_budget_delta_with_options, bidi_reflow_entry_key,
+    build_i18n_bidi_reflow_budget_rollback_plan, detect_i18n_bidi_reflow_budget_patch_conflicts,
+    diagnose_i18n_bidi_reflow_budget_delta, diagnose_i18n_bidi_reflow_budget_delta_with_options,
+    is_valid_bidi_reflow_approval_token, is_valid_bidi_reflow_identifier,
+    is_valid_bidi_reflow_locale, is_valid_bidi_reflow_slot_id, plan_i18n_bidi_reflow_budget_delta,
+    plan_i18n_bidi_reflow_budget_delta_with_rollback, preflight_i18n_bidi_reflow_budget_delta,
+    preflight_i18n_bidi_reflow_budget_delta_with_options, verify_i18n_bidi_reflow_budget_delta,
+    verify_i18n_bidi_reflow_budget_delta_with_options,
 };
 pub use i18n_font_fallback::{
     CodepointRange, FontAssetDescriptor, FontAuditOptions, FontCoverageAuditReport,
