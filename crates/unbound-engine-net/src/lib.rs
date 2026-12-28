@@ -8,6 +8,7 @@ pub mod entity_interpolation;
 pub mod interest_management;
 pub mod jitter_buffer;
 pub mod lag_compensation;
+pub mod matchmaking_lobby_readiness_fsm;
 pub mod packet_fragment_reassembler;
 pub mod packet_pacing_burst_scheduler;
 pub mod peer_heartbeat_timeout_monitor;
@@ -109,6 +110,10 @@ pub use lag_compensation::{
     LagRewindQuery, MAX_ALLOWED_REWIND_TICKS, MAX_HIT_VOLUME_RADIUS, MAX_LAG_HISTORY_CAPACITY,
     MAX_QUANTIZED_COORD, QuantizedRay, RAY_T_PPM_SCALE, ResolvedRewindTarget, RewindClampReason,
     interpolate_hit_volume_shape, lerp_i64_bps, lerp_quantized_position, lerp_u64_bps,
+};
+pub use matchmaking_lobby_readiness_fsm::{
+    LobbyConfig, LobbyError, LobbyMember, LobbyPeerId, LobbyPhase,
+    MATCHMAKING_LOBBY_READINESS_FSM_HASH_DOMAIN, MatchmakingLobbyReadinessFsm,
 };
 pub use packet_fragment_reassembler::{
     DEFAULT_MAX_FRAGMENT_PAYLOAD_BYTES, DEFAULT_MAX_FRAGMENTS_PER_MESSAGE,
