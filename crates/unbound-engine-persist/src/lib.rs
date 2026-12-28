@@ -61,6 +61,7 @@ pub mod save_migration_dryrun_validator;
 pub mod save_schema_migration;
 pub mod save_slot_corruption_quarantine_vault;
 pub mod save_slot_quarantine_ledger;
+pub mod save_snapshot_retention_tier_planner;
 pub mod save_storage_quota_eviction_planner;
 pub mod save_telemetry_ring_journal;
 pub mod scene;
@@ -1530,6 +1531,13 @@ pub use save_slot_quarantine_ledger::{
     BackupCandidate, BackupGenId, CorruptionReason, QuarantineConfig, QuarantineRecord,
     RecoveryPlan, SAVE_SLOT_QUARANTINE_LEDGER_STATE_DOMAIN, SaveSlotId, SaveSlotQuarantineLedger,
     SlotHealthState,
+};
+pub use save_snapshot_retention_tier_planner::{
+    RetentionActionKind, RetentionActionReason, RetentionPlanAction, RetentionTier,
+    RetentionTierPlan, RetentionTierPlannerConfig, RetentionTierPlannerError,
+    RetentionTierPlannerStats, SAVE_SNAPSHOT_RETENTION_TIER_PLANNER_STATE_DOMAIN,
+    SaveSnapshotRetentionTierPlanner, SnapshotRetentionMetadata, SnapshotRetentionPriority,
+    TierQuotaPolicy, TierUsageSummary,
 };
 pub use save_storage_quota_eviction_planner::{
     EvictionPlan, QuotaSlotEntry, QuotaSlotId, SAVE_STORAGE_QUOTA_EVICTION_PLANNER_STATE_DOMAIN,
