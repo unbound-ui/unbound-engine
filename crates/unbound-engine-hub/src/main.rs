@@ -35,7 +35,9 @@ fn main() -> ExitCode {
             if let Some(json_report) = structured_json_report(&err) {
                 println!("{json_report}");
             } else if let HubError::AssetGcAuditPassed { report, .. }
-            | HubError::AssetGcAuditViolation { report, .. } = &err
+            | HubError::AssetGcAuditViolation { report, .. }
+            | HubError::ModI18nGatePassed { report, .. }
+            | HubError::ModI18nGateViolation { report, .. } = &err
             {
                 println!("{report}");
             } else {
@@ -233,6 +235,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::AssetGcAuditPassed { report, .. }
         | HubError::AssetGcAuditViolation { report, .. }
         | HubError::AssetGcAuditInvalidInput { report, .. }
+        | HubError::ModI18nGatePassed { report, .. }
+        | HubError::ModI18nGateViolation { report, .. }
+        | HubError::ModI18nGateInvalidInput { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
