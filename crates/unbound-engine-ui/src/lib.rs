@@ -6,6 +6,7 @@ pub mod dialogue;
 pub mod floating_text;
 pub mod focus_navigation;
 pub mod hud;
+pub mod hud_offscreen_waypoint_projector;
 pub mod i18n;
 pub mod i18n_export;
 pub mod i18n_font_fallback_delta_patch_view;
@@ -113,6 +114,14 @@ pub use hud::{
     FloatingHudPoolSnapshot, FloatingHudSpawnDesc, FloatingTextEntry, HudAnimClockKind,
     HudBarEntry, HudDirtyState, HudFastPath, HudFastPathSnapshot, HudSpring, HudTimeDelta,
     RenderTransform2D,
+};
+pub use hud_offscreen_waypoint_projector::{
+    DEFAULT_OFFSCREEN_CLUSTER_SPACING_PX, DEFAULT_OFFSCREEN_MAX_VISIBLE_INDICATORS,
+    DEFAULT_OFFSCREEN_SAFE_MARGIN_PX, DEFAULT_OFFSCREEN_VIEWPORT_HEIGHT_PX,
+    DEFAULT_OFFSCREEN_VIEWPORT_WIDTH_PX, HUD_OFFSCREEN_WAYPOINT_PROJECTOR_PIE_PARTICIPANT_NAME,
+    HUD_OFFSCREEN_WAYPOINT_PROJECTOR_STATE_HASH_DOMAIN, HudOffscreenWaypointProjector,
+    OFFSCREEN_DIRECTION_BPS_SCALE, OffscreenProjectorConfig, ProjectedWaypointIndicator,
+    ScreenEdge, WaypointId, WaypointScreenSample,
 };
 pub use i18n::{
     LocalePreference, default_preferences_path, load_default_locale_preference,
