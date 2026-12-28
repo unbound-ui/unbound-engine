@@ -13,6 +13,7 @@ mod macro_and_conflict_matrix;
 mod motion_input;
 mod perf_08_zero_alloc;
 mod perf_zero_alloc_and_determinism;
+mod radial_stick_flick_detector;
 mod rebinding_buffer_combo;
 mod remap_profile_and_time_machine;
 mod remapping_solver;
