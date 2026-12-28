@@ -950,3 +950,11 @@ mod tests {
         assert!(clock.fixed_dt() > 0.0);
     }
 }
+
+pub mod residency_budget;
+pub use residency_budget::{
+    AssetResidencyEntry, BudgetScope, DEFAULT_RESIDENCY_MAX_TOTAL_BYTES, EvictionCandidate,
+    EvictionPlan, EvictionReason, RESIDENCY_BUDGET_STATE_HASH_DOMAIN,
+    RESIDENCY_EVICTION_PLAN_HASH_DOMAIN, ResidencyBudgetConfig, ResidencyBudgetGovernor,
+    ResidencyBudgetSnapshot, ResidencyError, ResidencyPriority, ResidencyUsageSummary,
+};
