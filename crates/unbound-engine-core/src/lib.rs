@@ -8,6 +8,7 @@ pub mod contracts;
 pub mod cooldown_charge_tracker;
 pub mod det_hash;
 pub mod deterministic_combat_hit_window_ledger;
+pub mod deterministic_status_effect_stack_ledger;
 pub mod deterministic_task_budget;
 pub mod dirty;
 pub mod ecs;
@@ -86,6 +87,17 @@ pub use deterministic_combat_hit_window_ledger::{
     DefenseWindowKind, DefenseWindowState, DeterministicCombatHitWindowLedger,
     HitArbitrationPolicy, HitCandidate, HitDedupRecord, HitLedgerConfig, HitResolutionOutcome,
     HitResolutionRecord, HitWindowLedgerError, HitWindowPhase, HitboxWindowSpec, TickCleanupReport,
+};
+pub use deterministic_status_effect_stack_ledger::{
+    DEFAULT_MAX_STATUS_AUDIT_RECORDS, DEFAULT_MAX_STATUS_DEFINITIONS, DEFAULT_MAX_STATUS_ENTITIES,
+    DEFAULT_MAX_STATUS_IMMUNITIES_PER_ENTITY, DEFAULT_MAX_STATUS_INSTANCES_PER_ENTITY,
+    DETERMINISTIC_STATUS_EFFECT_STACK_LEDGER_HASH_DOMAIN, DeterministicStatusEffectStackLedger,
+    StatusActiveInstance, StatusApplyOutcome, StatusApplyReport, StatusAuditEvent,
+    StatusAuditRecord, StatusDispelOrder, StatusDispelReport, StatusDispelRequest,
+    StatusEffectApplyRequest, StatusEffectDefinition, StatusEffectId, StatusEffectLedgerConfig,
+    StatusEffectLedgerError, StatusEntityId, StatusEntitySnapshot, StatusImmunityEntry,
+    StatusImmunityId, StatusInstanceId, StatusLedgerStats, StatusModifierSummary,
+    StatusStackPolicy, StatusStatChannel, StatusTickReport,
 };
 pub use deterministic_task_budget::{
     BudgetedTaskId, DEFAULT_AGING_BOOST_PER_TICK, DEFAULT_FRAME_UNIT_BUDGET,
