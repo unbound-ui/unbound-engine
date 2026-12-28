@@ -1,6 +1,7 @@
 pub mod accessibility_tree;
 pub mod anchor_layout;
 pub mod arbiter;
+pub mod compass_bearing_marker_projector;
 pub mod damage_number_cluster;
 pub mod dialogue;
 pub mod floating_text;
@@ -81,6 +82,15 @@ pub use anchor_layout::{
 pub use arbiter::{
     FrameInputSignals, HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter,
     UiInputArbiterSnapshot, ViewportPassthroughScope,
+};
+pub use compass_bearing_marker_projector::{
+    COMPASS_BEARING_MARKER_PROJECTOR_PIE_PARTICIPANT_NAME,
+    COMPASS_BEARING_MARKER_PROJECTOR_STATE_HASH_DOMAIN, COMPASS_FULL_CIRCLE_MDEG,
+    COMPASS_HALF_CIRCLE_MDEG, COMPASS_QUARTER_CIRCLE_MDEG, CompassBearingMarkerProjector,
+    CompassConfig, CompassEdgePin, CompassError, CompassMarkerId, CompassMarkerInput,
+    DEFAULT_COMPASS_BAR_WIDTH_PX, DEFAULT_COMPASS_FOV_MDEG, DEFAULT_COMPASS_MAX_RENDERED_SLOTS,
+    DEFAULT_COMPASS_MAX_VISIBLE_RANGE_MM, DEFAULT_COMPASS_MIN_CLUSTER_GAP_PX, ProjectedCompassSlot,
+    atan2_mdeg, normalize_heading_mdeg, signed_relative_bearing_mdeg,
 };
 pub use damage_number_cluster::{
     ActiveDamageCluster, DAMAGE_NUMBER_CLUSTER_PIE_PARTICIPANT_NAME,
