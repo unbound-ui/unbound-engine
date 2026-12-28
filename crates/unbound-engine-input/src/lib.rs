@@ -3,6 +3,7 @@ pub mod action_map;
 pub mod adaptive_trigger_resistance_curve;
 pub mod aim_assist_magnetism_filter;
 pub mod analog_deadzone_calibrator;
+pub mod camera_orbit_damping_filter;
 pub mod chord_sequence_matcher;
 pub mod combo;
 pub mod conflict_matrix;
@@ -56,6 +57,12 @@ pub use analog_deadzone_calibrator::{
     MAX_CALIBRATED_STICKS, MAX_CURVE_KNOTS, MAX_DRIFT_SAMPLES,
     ResponseCurve as CalibratorResponseCurve, StickCalibrationError, StickCalibrationProfile,
     isqrt_u64,
+};
+pub use camera_orbit_damping_filter::{
+    CAMERA_ORBIT_BPS_SCALE, CAMERA_ORBIT_DAMPING_FILTER_HASH_DOMAIN, CAMERA_ORBIT_FULL_TURN_MDEG,
+    CAMERA_ORBIT_INPUT_MAX_BPS, CAMERA_ORBIT_INPUT_MIN_BPS, CAMERA_ORBIT_MAX_PITCH_LIMIT_MDEG,
+    CAMERA_ORBIT_MIN_PITCH_LIMIT_MDEG, CameraOrbitConfig, CameraOrbitDampingFilter,
+    CameraOrbitError, CameraOrbitSample,
 };
 pub use chord_sequence_matcher::{
     CHORD_SEQUENCE_MATCHER_HASH_DOMAIN, ChordBinding, ChordEvent, ChordId, ChordKey,

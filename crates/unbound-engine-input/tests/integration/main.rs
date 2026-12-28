@@ -3,6 +3,7 @@ mod adaptive_trigger_resistance_curve_tests;
 mod aim_assist_magnetism_filter;
 mod analog_deadzone_calibrator;
 mod boundary_and_determinism_stress;
+mod camera_orbit_damping_filter_tests;
 mod chord_rebind_focus;
 mod chord_sequence_matcher;
 mod gesture_recognizer;
