@@ -27,6 +27,7 @@ mod mod_sandbox_attestation_delta_patch_runtime_bridge;
 mod mod_stack_cross_subsystem;
 mod narrative_dialogue_delta_patch_runtime_bridge;
 mod narrative_media_delta_patch_runtime_bridge;
+mod narrative_quest_delta_patch_runtime_bridge;
 mod r4_integration;
 mod r5_integration;
 mod slice_stress_contract;
