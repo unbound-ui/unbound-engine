@@ -59,6 +59,7 @@ pub mod scene;
 pub mod scene_patch;
 pub mod scene_scope;
 pub mod scene_streaming;
+pub mod settings_profile_override_stack;
 pub mod slot_manager;
 pub mod storage;
 pub mod value_bridge;
@@ -1506,6 +1507,10 @@ pub use scene_streaming::{
     StreamingCellDescriptor, StreamingCellId, StreamingCellState, StreamingError,
     StreamingPlanStep, StreamingRegionId, StreamingTickScratch, StreamingTransitionEvent,
     StreamingTransitionReason,
+};
+pub use settings_profile_override_stack::{
+    ResolvedSetting, SETTINGS_PROFILE_OVERRIDE_STACK_STATE_DOMAIN, SettingConstraint, SettingLayer,
+    SettingValue, SettingValueKind, SettingsDiffEntry, SettingsError, SettingsProfileOverrideStack,
 };
 pub use slot_manager::{
     AutosaveRing, AutosaveRotationReport, DEFAULT_AUTOSAVE_PREFIX, MAX_MIGRATION_ARCHIVES_PER_SLOT,
