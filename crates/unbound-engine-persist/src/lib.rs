@@ -50,6 +50,7 @@ pub mod prefab_guard;
 pub mod prefab_merge;
 pub mod prefab_override;
 pub mod save;
+pub mod save_compression_ledger;
 pub mod save_delta_checkpoint;
 pub mod save_integrity_repair;
 pub mod save_schema_migration;
@@ -1442,6 +1443,13 @@ pub use save::{
     MigrationStepReport, MigrationValidationReport, SaveCodec, SaveData, SchemaMigrator,
     SubSchemaBundle, SubSchemaPolicy, TransactionalSaveMigrator, VersionedSubPayload,
     list_pre_migrate_archives,
+};
+pub use save_compression_ledger::{
+    ChunkDigest, CompressedChunkRecord, CompressionCodec, CompressionLedgerConfig,
+    CompressionLedgerError, CompressionLedgerStats, DEFAULT_COMPRESSION_CHUNK_SIZE,
+    DEFAULT_MAX_CHUNK_COUNT, DEFAULT_MAX_EXPANDED_BYTES, SAVE_COMPRESSION_LEDGER_SCHEMA_VERSION,
+    SAVE_COMPRESSION_LEDGER_STATE_DOMAIN, SaveBlockManifest, SaveCompressionLedger,
+    decode_deterministic_rle, encode_deterministic_rle,
 };
 pub use save_delta_checkpoint::{
     ChainDiagnostics, ChainVerificationError, ChainVerificationReport, CheckpointFrame,
