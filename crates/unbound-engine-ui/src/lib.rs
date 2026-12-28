@@ -44,6 +44,7 @@ pub mod nav_bridge;
 pub mod projection;
 pub mod prompt_glyph;
 pub mod quest;
+pub mod radial_wheel_controller;
 pub mod rich_text_bidi;
 pub mod runtime;
 pub mod stack;
@@ -813,6 +814,13 @@ pub use quest::{
     QuestGraphDef, QuestInstanceState, QuestObjectiveDef, QuestOutcome, QuestRuntime,
     QuestStageDef, QuestStageKind, QuestStatus, QuestTransitionDef, ResolvedObjectiveView,
     ResolvedQuestView, validate_identifier, validate_loc_key,
+};
+pub use radial_wheel_controller::{
+    DEFAULT_HYSTERESIS_ANGLE_DEG, DEFAULT_INNER_CANCEL_RADIUS, DEFAULT_MAX_DEPTH,
+    DEFAULT_START_ANGLE_DEG, RADIAL_WHEEL_PIE_PARTICIPANT_NAME, RADIAL_WHEEL_STATE_HASH_DOMAIN,
+    RadialDisabledSlotPolicy, RadialEvent, RadialInput, RadialSlotId, RadialSlotSpec,
+    RadialWheelConfig, RadialWheelController, RadialWheelError, clamp_hysteresis_deg,
+    normalize_angle_deg, shortest_angular_distance_deg,
 };
 pub use rich_text_bidi::{
     DEFAULT_RICH_TEXT_BOLD_EXTRA_UNITS, DEFAULT_RICH_TEXT_HIGHLIGHT_COLOR,
