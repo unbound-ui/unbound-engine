@@ -1,4 +1,5 @@
 mod accessibility_replay_codec;
+mod aim_assist_magnetism_filter;
 mod analog_deadzone_calibrator;
 mod boundary_and_determinism_stress;
 mod chord_rebind_focus;
