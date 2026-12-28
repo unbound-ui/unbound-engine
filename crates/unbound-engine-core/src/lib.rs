@@ -8,6 +8,7 @@ pub mod contracts;
 pub mod cooldown_charge_tracker;
 pub mod det_hash;
 pub mod deterministic_combat_hit_window_ledger;
+pub mod deterministic_combo_chain_decay_ledger;
 pub mod deterministic_cooldown_charge_recharge_ledger;
 pub mod deterministic_status_effect_stack_ledger;
 pub mod deterministic_task_budget;
@@ -88,6 +89,16 @@ pub use deterministic_combat_hit_window_ledger::{
     DefenseWindowKind, DefenseWindowState, DeterministicCombatHitWindowLedger,
     HitArbitrationPolicy, HitCandidate, HitDedupRecord, HitLedgerConfig, HitResolutionOutcome,
     HitResolutionRecord, HitWindowLedgerError, HitWindowPhase, HitboxWindowSpec, TickCleanupReport,
+};
+pub use deterministic_combo_chain_decay_ledger::{
+    COMBO_MAX_MULTIPLIER_BPS, COMBO_MULTIPLIER_BPS_BASE, ComboChainDecayConfig,
+    ComboChainDecayError, ComboChainEvent, ComboChainEventKind, ComboChainLedgerStats,
+    ComboDecayPhase, ComboDecayTickReport, ComboEntityId, ComboFreezeState, ComboHitOutcome,
+    ComboResetReason, ComboTierId, ComboTierThreshold, DEFAULT_COMBO_DECAY_WINDOW_TICKS,
+    DEFAULT_COMBO_GRACE_PERIOD_TICKS, DEFAULT_COMBO_STEP_DOWN_DELTA,
+    DEFAULT_COMBO_STEP_DOWN_INTERVAL_TICKS, DEFAULT_MAX_COMBO_ENTITIES, DEFAULT_MAX_COMBO_EVENTS,
+    DEFAULT_MAX_COMBO_TIERS, DETERMINISTIC_COMBO_CHAIN_DECAY_LEDGER_HASH_DOMAIN,
+    DeterministicComboChainDecayLedger, EntityComboState, scale_combo_bps,
 };
 pub use deterministic_cooldown_charge_recharge_ledger::{
     CHARGE_LEDGER_HASTE_BPS_BASE, CHARGE_LEDGER_MAX_HASTE_BPS, ChargeAbilityId,
