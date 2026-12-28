@@ -19,6 +19,7 @@ pub mod haptics_scheduler;
 pub mod hold_charge_release_tracker;
 pub mod input_buffer;
 pub mod input_repeat_debounce_filter;
+pub mod input_trigger_deadzone_hysteresis_gate;
 pub mod macro_injector;
 pub mod motion_input;
 pub mod player_router;
@@ -137,6 +138,11 @@ pub use input_buffer::{
 pub use input_repeat_debounce_filter::{
     DebounceRepeatConfig, DigitalKeyId, INPUT_REPEAT_DEBOUNCE_FILTER_HASH_DOMAIN,
     InputRepeatDebounceFilter, KeyStepEvent, SocdAxisId, SocdPairDef, SocdPolicy,
+};
+pub use input_trigger_deadzone_hysteresis_gate::{
+    INPUT_TRIGGER_DEADZONE_HYSTERESIS_GATE_HASH_DOMAIN, InputTriggerDeadzoneHysteresisGate,
+    TRIGGER_GATE_BPS_SCALE, TriggerChannelState, TriggerChannelUpdate, TriggerGateChannelId,
+    TriggerGateConfig, TriggerGateError, TriggerGateEvent, TriggerGateEventKind, TriggerPullStage,
 };
 pub use macro_injector::{InputMacroStep, InputScriptPlayer, sanitize_raw_input_event};
 pub use motion_input::{

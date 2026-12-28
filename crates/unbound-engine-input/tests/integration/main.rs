@@ -13,6 +13,7 @@ mod haptics_scheduler;
 mod hardware_dx;
 mod hold_charge_release_tracker;
 mod input_repeat_debounce_filter;
+mod input_trigger_deadzone_hysteresis_gate;
 mod macro_and_conflict_matrix;
 mod motion_input;
 mod perf_08_zero_alloc;
