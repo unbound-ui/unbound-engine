@@ -1,3 +1,4 @@
+pub mod asset_browser;
 pub mod bisect;
 pub mod diff;
 pub mod error;
@@ -48,8 +49,6 @@ pub mod overlay;
 #[cfg(feature = "editor")]
 pub mod anim_graph_panel;
 #[cfg(feature = "editor")]
-pub mod asset_browser;
-#[cfg(feature = "editor")]
 pub mod config_table;
 #[cfg(feature = "editor")]
 pub mod controller;
@@ -60,6 +59,12 @@ pub mod event_bp_panel;
 #[cfg(feature = "editor")]
 pub mod scene_edit;
 
+pub use asset_browser::{
+    ASSET_BROWSER_DIGEST_DOMAIN, AssetBrowserDataSource, AssetBrowserEntry, AssetBrowserFilter,
+    AssetBrowserIndex, AssetBrowserPanel, AssetBrowserQuery, AssetBrowserViewModel,
+    AssetDependencySummary, AssetDirectoryNode, AssetKindFilter, AssetSortDirection, AssetSortKey,
+    BrokenAssetReference, InMemoryAssetBrowserDataSource,
+};
 pub use bisect::{
     DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS, DivergenceReport, EntityComponentDiff,
     EntityDiffSummary, LayerDivergence, MAX_TOP_ENTITY_DIFFS, MinimalReproSlice,
@@ -725,12 +730,6 @@ pub use unbound_3d_ui::{
     CaptureSnapshotBadge, DEBUG_INSPECTOR_DEFAULT_WIDTH, DebugBufferOption, DebugInspectorAction,
     DebugInspectorPart, DebugLayerToggle, ShaderReloadBadgeState, Viewport3DDebugInspectorLabels,
     Viewport3DDebugInspectorPanel, remap_display_label,
-};
-
-#[cfg(feature = "editor")]
-pub use asset_browser::{
-    AssetBrowserDataSource, AssetBrowserEntry, AssetBrowserFilter, AssetBrowserPanel,
-    InMemoryAssetBrowserDataSource,
 };
 
 #[cfg(feature = "editor")]
