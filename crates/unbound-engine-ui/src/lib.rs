@@ -1,3 +1,4 @@
+pub mod accessibility_tree;
 pub mod anchor_layout;
 pub mod arbiter;
 pub mod dialogue;
@@ -49,6 +50,18 @@ pub mod time_machine;
 pub mod toast;
 pub mod virtual_list;
 
+pub use accessibility_tree::{
+    A11Y_ANNOUNCEMENT_HASH_DOMAIN, A11Y_PREFERENCES_HASH_DOMAIN, A11Y_RUNTIME_HASH_DOMAIN,
+    A11Y_TREE_HASH_DOMAIN, A11yBounds, A11yDiffEntry, A11yDiffKind, A11yLivePoliteness, A11yNode,
+    A11yNodeId, A11yRole, A11yStateFlags, A11yTree, A11yTreeDiff, A11yTreeError, A11yTreeSnapshot,
+    A11yValue, AccessibilityPreferences, AccessibilityRuntime, AnnouncementAuditRecord,
+    AnnouncementDecision, AnnouncementEntry, AnnouncementQueue, AnnouncementQueueConfig,
+    AnnouncementRequest, ColorBlindFilterPreset, DEFAULT_ANNOUNCEMENT_AUDIT_CAPACITY,
+    DEFAULT_ANNOUNCEMENT_DEDUP_WINDOW_TICKS, DEFAULT_ANNOUNCEMENT_QUEUE_CAPACITY,
+    DEFAULT_LONG_PRESS_CONFIRM_MS, DEFAULT_MIN_HIT_TARGET_PX, DEFAULT_TEXT_SCALE_MAX,
+    DEFAULT_TEXT_SCALE_MIN, HitTargetAuditIssue, HitTargetValidation, MAX_HIT_TARGET_THRESHOLD_PX,
+    MAX_LONG_PRESS_CONFIRM_MS, MIN_HIT_TARGET_THRESHOLD_PX, MIN_LONG_PRESS_CONFIRM_MS,
+};
 pub use anchor_layout::{
     DEFAULT_FLOATING_MIN_SPACING, DEFAULT_MAX_AVOIDANCE_STEPS, FloatingAnchorItem,
     FloatingAnchorLayoutConfig, FloatingPlacement, FloatingRect, ResolvedFloatingAnchor,
