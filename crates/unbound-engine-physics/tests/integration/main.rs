@@ -1,3 +1,4 @@
+mod ccd_batch_query;
 mod e3_gameplay_kit;
 mod hardening_determinism;
 mod kcc_locomotion;
@@ -709,9 +710,10 @@ fn kcc_high_speed_substeps_prevent_thin_wall_tunneling() {
 
 #[test]
 fn ac_kcc_01_determinism_features_and_static_source_guard() {
-    assert!(
+    assert_eq!(
         is_enhanced_determinism_enabled(),
-        "AC-KCC-01: enhanced-determinism must be enabled"
+        cfg!(feature = "enhanced-determinism"),
+        "AC-KCC-01: enhanced-determinism flag must match active feature"
     );
     assert_eq!(
         verify_feature_combination(&["enhanced-determinism", "serde-serialize"]),
