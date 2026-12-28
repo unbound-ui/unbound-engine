@@ -1,5 +1,6 @@
 pub mod acoustic_portal;
 pub mod ambient_zone_crossfader;
+pub mod audio_lowpass_occlusion_filter_planner;
 pub mod backend;
 pub mod bus;
 pub mod combat_mix_intensity_governor;
@@ -47,6 +48,15 @@ pub use acoustic_portal::{
 pub use ambient_zone_crossfader::{
     AMBIENT_ZONE_CROSSFADER_HASH_DOMAIN, AmbientLayerId, AmbientMixOutput, AmbientZoneCrossfader,
     AmbientZoneId, AmbientZoneSpec, MAX_AMBIENT_GAIN_BPS, ZoneSample,
+};
+pub use audio_lowpass_occlusion_filter_planner::{
+    AUDIO_LOWPASS_OCCLUSION_FILTER_PLANNER_HASH_DOMAIN, AudioLowpassOcclusionFilterPlanner,
+    DEFAULT_DRY_OCCLUDE_STEP_MDB_PER_TICK, DEFAULT_DRY_RECOVER_STEP_MDB_PER_TICK,
+    DEFAULT_MAX_DRY_ATTENUATION_MDB, DEFAULT_OCCLUDE_STEP_HZ_PER_TICK,
+    DEFAULT_OCCLUDED_MIN_CUTOFF_HZ, DEFAULT_OPEN_CUTOFF_HZ, DEFAULT_RECOVER_STEP_HZ_PER_TICK,
+    MAX_OCCLUSION_CUTOFF_HZ, MIN_OCCLUSION_CUTOFF_HZ, OCCLUSION_BPS_SCALE, OcclusionBarrierLayer,
+    OcclusionEmitterId, OcclusionFilterConfig, OcclusionFilterError, OcclusionFilterOutput,
+    OcclusionFilterTarget, OcclusionMaterialId, OcclusionMaterialProfile,
 };
 pub use backend::{AudioBackendKind, AudioError};
 pub use bus::{
