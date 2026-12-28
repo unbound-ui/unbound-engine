@@ -6,6 +6,7 @@ pub mod device;
 pub mod error;
 pub mod frame_injector;
 pub mod gamepad;
+pub mod gesture_recognizer;
 pub mod haptics;
 pub mod haptics_scheduler;
 pub mod input_buffer;
@@ -52,6 +53,15 @@ pub use frame_injector::{
 #[cfg(feature = "gamepad")]
 pub use gamepad::GilrsBackend;
 pub use gamepad::{GamepadBackend, NullGamepadBackend, RumbleHandle, RumbleSpec};
+pub use gesture_recognizer::{
+    DEFAULT_CHORD_WINDOW_TICKS, DEFAULT_DOUBLE_TAP_WINDOW_TICKS, DEFAULT_FLICK_COOLDOWN_TICKS,
+    DEFAULT_FLICK_DEADZONE, DEFAULT_FLICK_MIN_MAGNITUDE, DEFAULT_FLICK_MIN_SPEED_PER_TICK,
+    DEFAULT_FLICK_WINDOW_TICKS, DEFAULT_HOLD_DURATION_TICKS, DEFAULT_TAP_MAX_TICKS,
+    DEFAULT_WINDOW_SCALE_PERMILLE, DIGITAL_GESTURE_ARBITRATION_ORDER, FlickDirection,
+    FlickDirectionFilter, GestureCancelReason, GestureError, GestureEvent, GestureId, GestureKind,
+    GesturePhase, GestureRecognizer, GestureRule, GestureSpec, MAX_WINDOW_SCALE_PERMILLE,
+    MIN_WINDOW_SCALE_PERMILLE, hash_event_batch, is_valid_player_slot, scale_window_ticks,
+};
 pub use haptics::{
     DEFAULT_MAX_ACTIVE_HAPTIC_EFFECTS, HAPTIC_TRACE_MAGIC, HAPTIC_TRACE_VERSION, HapticCommand,
     HapticController, HapticTarget, HapticTrace, HapticTraceEntry, HapticTraceEvent,
