@@ -3,6 +3,7 @@ mod alloc_guard_p2;
 mod command_ledger;
 mod cooldown_charge_tracker;
 mod deterministic_combat_hit_window_ledger;
+mod deterministic_cooldown_charge_recharge_ledger;
 mod deterministic_status_effect_stack_ledger;
 mod deterministic_task_budget;
 mod e3_behavior_tree_blackboard;
